@@ -4295,8 +4295,8 @@ struct Window {
 // It shares the existing material resolver and immutable command ordering,
 // but never dispatches a GS raster or marks canonical VRAM as written.
 void draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache &cache,
-                           std::uint32_t (&record)[kPrimWords]) {
-    if (!g_pc_scene || !hw::scene_unclipped_visible(cache.setup,record)) return;
+                           std::uint32_t (&record)[kPrimWords], bool from_vu = false) {
+    if (!g_pc_scene || !hw::scene_unclipped_visible(cache.setup,record,from_vu)) return;
     emit_all();
     auto &b=g_batch;
     const auto *s=cache.setup;
@@ -4319,9 +4319,9 @@ void draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache
     reset_batch(); // discard the temporary shape; canonical queue is unchanged
 }
 
-void draw(const State &st, const Vertex *v, int count) {
+static void draw_impl(const State &st, const Vertex *v, int count, bool native_only) {
     if (g_image.active && !g_image.pending.empty()) flush_image();
-    if (draw_original_hud(st,v,count))return;
+    if (!native_only && draw_original_hud(st,v,count))return;
     std::uint64_t attr = st.prim;
     if (!(st.prmodecont & 1u)) attr = (st.prim & 7u) | (st.prmode & ~7ull);
     const std::uint32_t prim = static_cast<std::uint32_t>(st.prim) & 7u;
@@ -4420,6 +4420,10 @@ void draw(const State &st, const Vertex *v, int count) {
         break;
     }
     default:
+        return;
+    }
+    if (native_only) {
+        draw_native_unclipped(st,attr,cache,rec,true);
         return;
     }
     minx = std::max(minx, 0);
@@ -4640,6 +4644,16 @@ void draw(const State &st, const Vertex *v, int count) {
         g_why = kWhySize;
         emit_all();
     }
+}
+
+void draw(const State &st, const Vertex *v, int count) {
+    draw_impl(st,v,count,false);
+}
+
+void draw_native_vu(const State &st, const Vertex *v, int count) {
+    const auto prim=st.prim&7u;
+    if (!g_pc_scene || count!=3 || prim<3 || prim>5) return;
+    draw_impl(st,v,count,true);
 }
 
 void image_begin(const State &s) {

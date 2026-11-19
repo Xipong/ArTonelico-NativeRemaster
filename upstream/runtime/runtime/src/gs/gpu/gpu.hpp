@@ -29,6 +29,7 @@ extern Mode g_current_mode;  // set by init(); read through mode() on every shap
 inline Mode mode() { return g_current_mode; }
 bool init(Mode m, const SurfaceTarget *target = nullptr);
 void draw(const State &s, const Vertex *v, int count);
+void draw_native_vu(const State &s, const Vertex *v, int count);
 // Render owner: atomic admission, owned canvas copy, ordered framebuffer write.
 bool draw_native_ui(const State &, const at1::native_ui::Canvas &, const char **reason = nullptr);
 // Render owner: owned full-window layer, sealed only with its exact source frame.
