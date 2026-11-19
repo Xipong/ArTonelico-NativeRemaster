@@ -13,8 +13,8 @@ enum class Action : std::uint8_t {
     cancel, confirm, square, triangle, l1, r1, l2, r2, l3, r3, start, select,
     help, menu, count
 };
-enum class Source : std::uint8_t { desktop, controller, automation, count };
-enum class Edge : std::uint8_t { press, release, reset };
+enum class Source : std::uint8_t { desktop, controller, automation, pointer, navigation, count };
+enum class Edge : std::uint8_t { press, release, reset, reset_all };
 struct Event {
     Action action{};
     Edge edge{};
@@ -58,6 +58,7 @@ public:
         }
     };
     bool submit(Event event) {
+        if(event.edge==Edge::reset_all) { reset_all(event.timestamp); return true; }
         if (event.port>=2 || unsigned(event.edge)>unsigned(Edge::reset) || unsigned(event.source)>=unsigned(Source::count) ||
             (event.edge!=Edge::reset && !bit(event.action))) return false;
         auto &held=producer_[unsigned(event.source)][event.port];
@@ -84,16 +85,18 @@ public:
         if (port>=2 || unsigned(source)>=unsigned(Source::count)) return;
         const auto changed=producer_[unsigned(source)][port]^actions;
         for (unsigned i=0;i<unsigned(Action::count);++i) if(changed&(1u<<i))
-            submit({Action(i),(actions&(1u<<i))?Edge::press:Edge::release,source,std::uint8_t(port),0,time});
+            if(!submit({Action(i),(actions&(1u<<i))?Edge::press:Edge::release,source,std::uint8_t(port),0,time})) return;
     }
     void revoke(Source source,unsigned port,std::uint32_t time=0) {
         if (port>=2 || unsigned(source)>=unsigned(Source::count)) return;
         // A focus/menu/disconnect boundary invalidates even a completed tap
         // which the simulation has not yet consumed.
         std::size_t keep=0;
+        const auto before=size_;
         for(std::size_t i=0;i<size_;++i)
             if(pending_[i].source!=source || pending_[i].port!=port) pending_[keep++]=pending_[i];
         size_=keep;
+        if(before==keep && !producer_[unsigned(source)][port] && !consumer_[unsigned(source)][port])return;
         submit({Action{},Edge::reset,source,std::uint8_t(port),0,time});
     }
     void reset_all(std::uint32_t time=0) {
@@ -108,7 +111,7 @@ public:
         if(reset_pending_) {
             for(unsigned p=0;p<2;++p) frame.released[p]=aggregate(p);
             consumer_={}; reset_pending_=false;
-            frame.events[frame.count++]={Action{},Edge::reset,Source::automation,0,reset_sequence_,reset_timestamp_};
+            frame.events[frame.count++]={Action{},Edge::reset_all,Source::automation,0,reset_sequence_,reset_timestamp_};
         }
         for(std::size_t i=0;i<size_;++i) {
             const auto &event=pending_[i];

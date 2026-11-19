@@ -33,7 +33,7 @@ int main() {
     send(Action::cancel,Edge::press);frame=input.latch(); assert(frame.down[0]==cancel);
     input.reset_all();send(Action::confirm,Edge::press,Source::controller,1);
     frame=input.latch();assert(frame.released[0]==cancel && frame.down[0]==0 && frame.down[1]==confirm);
-    assert(frame.events[0].edge==Edge::reset && frame.events[0].sequence<frame.events[1].sequence);
+    assert(frame.events[0].edge==Edge::reset_all && frame.events[0].sequence<frame.events[1].sequence);
     // All original encodings round-trip through native actions.
     for(unsigned mask=0;mask<65536;++mask)assert(source_buttons(native_actions(std::uint16_t(mask)))==mask);
     // Every edge remains visible to native consumers, even multiple taps in one tick.
