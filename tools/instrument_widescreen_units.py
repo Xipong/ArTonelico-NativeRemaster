@@ -91,6 +91,10 @@ BATTLE_HUD_TILES = ((0x120590, '00120570', '00120620', 13, 15, 72),
 FALLBACK_SITES = ((0x1329b4, 18), (0x1329c8, 19))
 MOVIE_ANCHOR = 'L_0014D554:\n    c.budget -= 2;\n'
 MOVIE_CALL = f'    {SESSION}.movie_packet();\n'
+MODEL_VISIBILITY_OLD = ('    if (c.r[2].d[0] != 0ull) { c.r[16].d[0] = '
+                        'ld64((c.r[29].w[0]));  goto L_0014FD20; }\n')
+MODEL_VISIBILITY_NEW = MODEL_VISIBILITY_OLD.replace(
+    '!= 0ull)', f'!= 0ull && !{SESSION}.native_model_visible(c, 0x0014FCECu))')
 GAUGE_UNIT = 'unit_0032.cpp'
 # Start label, the original call's return PC, and the call's budget (including
 # its delay slot). Keep that jal and its continuation, remove only data prep.
@@ -98,6 +102,7 @@ GAUGE_SPANS = ((0x1cad50, 0x1cadb4, 4, 'prepare_tint'),
                (0x1cadb4, 0x1cae58, 18, 'prepare_fill'))
 GAUGE_INCLUDE = '#include "at1_encounter_gauge.hpp"\n'
 ADAPTER_SOURCES = ('native/at1_ui_coordinates.hpp', 'native/at1_widescreen.hpp', 'native/at1_widescreen.cpp',
+                   'native/at1_model_visibility.hpp', 'native/at1_model_visibility_sources.hpp',
                    'native/at1_hud_packets.hpp', 'native/at1_window_ui.hpp', 'native/at1_native_ui.hpp',
                    'native/at1_battle_hud.hpp',
                    'native/at1_encounter_gauge.hpp', 'native/at1_encounter_gauge.cpp')
@@ -328,9 +333,19 @@ def party_bar_stage(source, inverse=False):
 
 
 def composition_original(name, source):
-    """Inverse only the exact 0003/0005/0006 producer; authenticate the full original."""
-    if name not in ('unit_0003.cpp','unit_0005.cpp','unit_0006.cpp'):
+    """Inverse exact supported producers; authenticate each complete original."""
+    if name not in ('unit_0003.cpp','unit_0005.cpp','unit_0006.cpp','unit_0013.cpp'):
         raise ValueError('unsupported wide inverse unit')
+    if name == 'unit_0013.cpp':
+        accepted = (COMPOSITION_UNITS[name], FASTBOOT_0013_SHA256)
+        if sha(source.encode()) in accepted: return source
+        if not source.startswith(INCLUDE): raise ValueError('missing canonical model wide prefix')
+        raw = model_visibility_stage(source[len(INCLUDE):], inverse=True)
+        movie = MOVIE_ANCHOR.replace('\n', '\n' + MOVIE_CALL, 1)
+        if raw.count(movie) != 1: raise ValueError('model inverse movie seam drift')
+        raw = raw.replace(movie, MOVIE_ANCHOR, 1)
+        if sha(raw.encode()) not in accepted: raise ValueError('model inverse complete source drift')
+        return raw
     if sha(source.encode()) == COMPOSITION_UNITS[name]:
         return source
     if not source.startswith(INCLUDE):
@@ -353,6 +368,15 @@ def composition_original(name, source):
     if sha(raw.encode()) != COMPOSITION_UNITS[name]:
         raise ValueError('wide inverse complete source drift')
     return raw
+
+
+def model_visibility_stage(source, inverse=False):
+    a, b = source.index('L_0014FCCC:\n'), source.index('L_0014FD2C:\n')
+    body = source[a:b]
+    old, new = (MODEL_VISIBILITY_NEW, MODEL_VISIBILITY_OLD) if inverse else (MODEL_VISIBILITY_OLD, MODEL_VISIBILITY_NEW)
+    if body.count(old) != 1 or (not inverse and 'native_model_visible' in source):
+        raise ValueError('model visibility branch drift')
+    return source[:a] + body.replace(old, new, 1) + source[b:]
 
 
 def composition_transform(files, apply):
@@ -445,6 +469,10 @@ def composition_transform(files, apply):
     if apply:
         label, first = MOVIE_ANCHOR.splitlines(keepends=True)
         texts['unit_0013.cpp'] = texts['unit_0013.cpp'].replace(MOVIE_ANCHOR, label + MOVIE_CALL + first, 1)
+    model = model_visibility_stage(texts['unit_0013.cpp'])
+    hooks['0014FCEC'] = {'unit': 'unit_0013.cpp', 'kind': 'native static model horizontal visibility',
+                          'statement_sha256': sha(MODEL_VISIBILITY_OLD.encode())}
+    if apply: texts['unit_0013.cpp'] = model
     original_arrow=texts['unit_0005.cpp']
     changed_arrow=category_arrow_stage(original_arrow)
     for pc in ('00114490','001146EC','0011471C'):

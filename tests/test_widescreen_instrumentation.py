@@ -80,7 +80,8 @@ def put_sources(folder):
                 source += (f'L_{pc:08X}:\n    {{ const bool t = c.r[2].d[0] != 0ull; '
                            'if (t) { return; } }\n' + f'L_{pc+8:08X}:\n')
         path.write_text(source)
-    (folder / 'unit_0013.cpp').write_text('#include "units.hpp"\n' + wide.MOVIE_ANCHOR)
+    (folder / 'unit_0013.cpp').write_text('#include "units.hpp"\n' + wide.MOVIE_ANCHOR +
+        'L_0014FCCC:\nL_0014FCEC:\n' + wide.MODEL_VISIBILITY_OLD + 'L_0014FD2C:\n')
     (folder / wide.GAUGE_UNIT).write_text('#include "units.hpp"\n' + ''.join(
         f'L_{start:08X}:\n    // fake prep\n    c.budget -= {budget};\n'
         f'    {{ c.r[31].sd[0] = static_cast<std::int32_t>(0x{resume:08X}u); fake_draw(); }}\n'
@@ -207,7 +208,7 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
         '00114490', '001146EC', '0011471C', '001149AC', '00114A00',
         '00114E98', '00114F14', '00115C58', '00115C8C', '0011A110', '0011A1B0',
         '00120C90', '00120C98', '00131E28', '00131ED8', '001329B4', '001329C8', '0014D554',
-        '001CAD50', '001CADB4', '00120590', '001205C0', '001209C8', '001209D0',
+        '001CAD50', '001CADB4', '00120590', '001205C0', '001209C8', '001209D0', '0014FCEC',
     }
     gauge = (output / wide.GAUGE_UNIT).read_text()
     assert gauge.removeprefix(wide.GAUGE_INCLUDE).replace(
@@ -226,6 +227,8 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
         if owner == wide.GAUGE_UNIT:
             continue
         restored = (output / owner).read_text().removeprefix(wide.INCLUDE)
+        if owner == 'unit_0013.cpp':
+            restored = wide.model_visibility_stage(restored, inverse=True)
         if owner == 'unit_0008.cpp':
             delay_observation = ('\n    (void)ps2::at1_widescreen::session().party_panel_xyz(c, 0x49d7c8u, c.r[14].d[0]);\n'
                                  '    ps2::at1_widescreen::session().hud_panel_store(c, 0x49d7c8u, (c.r[13].w[0] + 88u), c.r[14].d[0]);')
