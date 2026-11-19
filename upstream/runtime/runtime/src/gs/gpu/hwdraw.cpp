@@ -1156,33 +1156,44 @@ bool scene_material_af(const std::uint32_t *s, const std::uint32_t *r,
 // preceding this batch. The PC pass reads their actual subpixels, not a
 // sample-zero approximation, before the current GS batch writes anything.
 bool scene_ct16_effect(const std::uint32_t *s, const std::uint32_t *r, bool replacement,
-                       bool frozen, const Pg &batch_writes, float (&shift)[2]) {
-    if (replacement || frozen || r[1] != 0x101u || s[3] != 1u || s[14] != 2u || (s[12]&31u) || s[24]!=~0u ||
+                       bool frozen, const Pg &batch_writes, float (&shift)[2], const char **reason = nullptr) {
+    if (r[1] != 0x101u || s[3] != 1u || s[14] != 2u ||
         (s[0]&(2u|8u|16u|16384u))!=(2u|8u|16u|16384u)) return false;
+    const auto refuse = [reason](const char *why) {
+        if (reason) *reason = why;
+        return false;
+    };
+    if (replacement) return refuse("CT16 effect has an HD replacement");
+    if (frozen) return refuse("CT16 effect in a frozen-snapshot batch");
+    if ((s[12]&31u) || s[24]!=~0u) return refuse("CT16 effect source alignment or decode");
     UsedTex u;
     for (unsigned i=0; i<2; ++i) {
         const unsigned lg = i ? s[15]>>8 : s[15]&255u;
         const unsigned mode = (s[7]>>(24u+2u*i))&3u;
         const auto region = s[18+i];
-        if (lg>10 || mode==3 || (mode==2 && ((region&65535u)>(region>>16) || (region>>16)>=(1u<<lg)))) return false;
+        if (lg>10 || mode==3 || (mode==2 && ((region&65535u)>(region>>16) || (region>>16)>=(1u<<lg))))
+            return refuse("CT16 effect wrap or texture window");
         const float origin=f(r[4+i]), extent=f(r[6+i]);
         const float first=f(r[15+i])/16.0f, last=f(r[18+i])/16.0f;
         if (!std::isfinite(origin) || std::floor(origin)!=origin || !std::isfinite(extent) ||
             extent<=0 || std::floor(extent)!=extent || !std::isfinite(first) || !std::isfinite(last) ||
-            std::abs(first)>2048 || std::abs(last)>2048) return false;
+            std::abs(first)>2048 || std::abs(last)>2048) return refuse("CT16 effect fractional edge or UV bounds");
         const float gradient=(last-first)/extent;
         // Preserve the GS 'near 1:1' tent-filter (rt_copy) fallback. These
         // dyadic slopes are exactly representable and never take that path.
         const float speed=std::abs(gradient);
-        if ((speed!=0.5f && speed!=1.0f && speed!=2.0f) || double(gradient)*extent!=double(last)-first) return false;
+        if ((speed!=0.5f && speed!=1.0f && speed!=2.0f) || double(gradient)*extent!=double(last)-first)
+            return refuse("CT16 effect UV slope");
         shift[i]=gradient*0.5f; // the GS's sprite sample phase, in logical texels
         (i ? u.v0 : u.u0)=std::min(first,last)-shift[i];
         (i ? u.v1 : u.u1)=std::max(first,last)-shift[i];
     }
     u.any=true;
     Rect footprint;
-    if (!used_rect(s,u,footprint)) return false;
-    return !(scene_pages(s[12],s[13],s[14],footprint)&batch_writes).any();
+    if (!used_rect(s,u,footprint)) return refuse("CT16 effect unknown source footprint");
+    if ((scene_pages(s[12],s[13],s[14],footprint)&batch_writes).any())
+        return refuse("CT16 effect source may alias color or depth writes");
+    return true;
 }
 
 // First PC sample whose center is on or after a logical scissor edge.
@@ -1491,14 +1502,15 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         const bool feedback = scene_translated_feedback(s, r, !rgba8.empty(), feedback_offset) ||
                               scene_bilinear_feedback(s,r,!rgba8.empty(),feedback_offset,feedback_phase);
         float effect_shift[2]{};
-        const bool ct16_effect = !feedback && scene_ct16_effect(s,r,!rgba8.empty(),b.frozen_snapshot,material_writes,effect_shift);
+        const char *effect_refusal = nullptr;
+        const bool ct16_effect = !feedback && scene_ct16_effect(s,r,!rgba8.empty(),b.frozen_snapshot,material_writes,effect_shift,&effect_refusal);
         // Canonical non-identity reads snapshot at the batch boundary. Small
         // cached self-reads may deliberately share that snapshot, so a fresh
         // per-primitive copy is only equivalent for a single-primitive batch.
         if (feedback && b.prim_count != 1 && (b.frozen_snapshot || !scene_identity_feedback(s,r,!rgba8.empty())))
             return fail("feedback needs single-primitive frozen snapshot");
         if ((s[0] & 2u) && !feedback && !ct16_effect && !scene_texture_ok(s, r, rgba8))
-            return fail("render-target feedback or unknown texture bounds");
+            return fail(effect_refusal ? effect_refusal : "render-target feedback or unknown texture bounds");
         if (!pipelines_ok(l)) return fail("pipeline unavailable");
         const auto axis = [&](std::uint32_t a, std::uint32_t n, std::uint32_t target, std::uint32_t *xy, std::uint32_t *wh) {
             *xy = scene_edge(std::min(a & 65535u, n), target, n);

@@ -95,10 +95,12 @@ rect[1]=0x101; rect[6]=std::bit_cast<unsigned>(64.f); rect[7]=std::bit_cast<unsi
 rect[15]=std::bit_cast<unsigned>(64.f*16); rect[18]=std::bit_cast<unsigned>(128.f*16);
 rect[19]=std::bit_cast<unsigned>(32.f*16);
 check(scene_ct16_effect(effect,rect,false,false,{},shift)&&shift[0]==0.5f&&shift[1]==0.25f);
-check(!scene_ct16_effect(effect,rect,false,false,writes,shift));
-check(!scene_ct16_effect(effect,rect,false,true,{},shift));
+const char *refusal=nullptr;
+check(!scene_ct16_effect(effect,rect,false,false,writes,shift,&refusal)&&std::strstr(refusal,"may alias"));
+check(!scene_ct16_effect(effect,rect,false,true,{},shift,&refusal)&&std::strstr(refusal,"frozen-snapshot"));
 check(!scene_ct16_effect(effect,rect,true,false,{},shift));
-rect[18]=std::bit_cast<unsigned>(127.f*16); check(!scene_ct16_effect(effect,rect,false,false,{},shift));
+rect[18]=std::bit_cast<unsigned>(127.f*16);
+check(!scene_ct16_effect(effect,rect,false,false,{},shift,&refusal)&&std::strstr(refusal,"UV slope"));
 rect[18]=std::bit_cast<unsigned>(128.f*16);
 effect[7]=3u<<24; check(!scene_ct16_effect(effect,rect,false,false,{},shift));
 effect[7]=0; effect[12]=65; check(!scene_ct16_effect(effect,rect,false,false,{},shift));
