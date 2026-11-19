@@ -11,6 +11,9 @@ The original GS 640 × 448 domain is confined to `ui_coordinates::source`.
 Those adapters describe original packets and controls. They are not the window
 canvas and are not enlarged by replacing their constants globally.
 
+The original party status HUD and field encounter meter are connected through
+the source-owned native layer described in [native-window-hud.md](native-window-hud.md).
+
 ## Window canvas and actual compositor
 
 `native/at1_window_ui.hpp` is mirrored into the runtime include directory.

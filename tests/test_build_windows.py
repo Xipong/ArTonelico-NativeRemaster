@@ -249,6 +249,9 @@ def test_system_native_sources_do_not_require_russian_text_modules(fixture_repo)
         'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp',
         'native/at1_native_ui_bridge.hpp': 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp',
         'native/at1_pc_settings_model.hpp': 'runtime/include/at1_pc_settings_model.hpp',
+        'native/at1_ui_coordinates.hpp': 'runtime/include/at1_ui_coordinates.hpp',
+        'native/at1_pc_layout.hpp': 'runtime/include/at1_pc_layout.hpp',
+        'native/at1_window_ui.hpp': 'runtime/include/at1_window_ui.hpp',
     }
     assert not (module.SYSTEM_NATIVE_SOURCES.keys() & module.RU_NATIVE_SOURCES.keys())
     assert module.validate_native_sources(fixture_repo) == expected
@@ -587,7 +590,8 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
                     result['module_sources'] = {'native/'+owner+ext: module.digest(ROOT/('native/'+owner+ext))
                                                 for owner in owners for ext in ('.hpp','.cpp')}
                     if mode == 'ui_text':
-                        for name in ('at1_native_ui.hpp', 'at1_text_layout.hpp', 'at1_pc_settings_model.hpp'):
+                        for name in ('at1_native_ui.hpp', 'at1_text_layout.hpp', 'at1_ui_coordinates.hpp',
+                                     'at1_pc_layout.hpp', 'at1_window_ui.hpp', 'at1_pc_settings_model.hpp'):
                             public = 'native/' + name
                             result['module_sources'][public] = module.digest(ROOT / public)
                         result['source_profile'] = module.ui_source_profile(ROOT)
