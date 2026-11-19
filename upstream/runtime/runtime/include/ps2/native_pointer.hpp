@@ -18,4 +18,8 @@ void native_pointer_submitted(std::uint64_t frame, bool viewport_matches);
 // Presentation owner -> EE modal coordinator mailbox. Exact queued frame;
 // false also retires a failed/skipped surface presentation. Never reads RAM.
 void native_pointer_presented(std::uint64_t frame, bool success);
+// The actual render route may fall back to the original 4:3 raster even when
+// the source requested a native wide scene. Keep surface success independent:
+// keyboard owners and separately presented native window pages still work.
+void native_pointer_presented(std::uint64_t frame, bool success, bool source_viewport_matches);
 }

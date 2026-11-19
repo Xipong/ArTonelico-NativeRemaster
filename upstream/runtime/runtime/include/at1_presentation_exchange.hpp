@@ -22,10 +22,15 @@ public:
         return false;
     }
     // Render thread: never reads guest RAM, resolves owners or runs callbacks.
-    bool acknowledge(std::uint64_t frame,bool success) {
+    // A pointer record can additionally lose source viewport compatibility
+    // without turning a successfully presented native UI/keyboard frame into
+    // a failed picture. Render completion can revoke, never grant, this proof.
+    bool acknowledge(std::uint64_t frame,bool success,bool source_viewport_matches=true) {
         std::lock_guard lock(mutex_);
         if(frame<=last_ack_)return false;
         for(auto &slot:submitted_) if(slot.frame==frame){
+            if constexpr(requires { slot.viewport_matches; })
+                slot.viewport_matches=slot.viewport_matches && source_viewport_matches;
             slot.acknowledged=true;slot.success=success;last_ack_=frame;return true;
         }
         return false;

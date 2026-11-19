@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <iostream>
 struct Record {std::uint64_t frame{},identity{};bool acknowledged{},success{};bool operator==(const Record&)const=default;};
+struct PointerRecord {std::uint64_t frame{};bool acknowledged{},success{},viewport_matches{true};};
 // Exact old coordinator policy, deliberately independent of the extracted class.
 struct Old {
  std::array<Record,3> slots{};std::uint64_t last{};
@@ -41,5 +42,26 @@ int main(){
  Exchange threaded;std::atomic<unsigned> phase{0};
  std::thread render([&]{for(unsigned i=1;i<=128;++i){while(phase.load()!=2*i-1)std::this_thread::yield();assert(threaded.acknowledge(i,i%2));phase.store(2*i);}});
  for(unsigned i=1;i<=128;++i){assert(threaded.submit({i,i+1000}));phase.store(2*i-1);while(phase.load()!=2*i)std::this_thread::yield();auto out=threaded.drain_acknowledged();assert(out[0]==(Record{i,i+1000,true,bool(i%2)}));}
- render.join();std::cout<<"presentation exchange: exact old policy differential and EE/render transport PASS\n";
+ render.join();
+ // Actual surface success and source-coordinate compatibility are independent.
+ // A renderer refusal revokes only the latter and cannot bless a source stamp
+ // which already failed the movie/mixed/ownership check on the EE thread.
+ ps2::at1_input::PresentationExchange<PointerRecord,4> pointer;
+ assert(pointer.submit({301,false,false,true}));
+ assert(pointer.submit({302,false,false,false}));
+ assert(pointer.submit({303,false,false,true}));
+ assert(pointer.submit({304,false,false,true}));
+ std::thread fallback_render([&]{
+  assert(pointer.acknowledge(301,true,false));
+  assert(pointer.acknowledge(302,true,true));
+  assert(pointer.acknowledge(303,false,true));
+  assert(pointer.acknowledge(304,true,true));
+ });fallback_render.join();
+ const auto pictures=pointer.drain_acknowledged();
+ assert(pictures[0].success && !pictures[0].viewport_matches);
+ assert(pictures[1].success && !pictures[1].viewport_matches);
+ assert(!pictures[2].success && pictures[2].viewport_matches);
+ assert(pictures[3].success && pictures[3].viewport_matches);
+ assert(!pointer.acknowledge(301,true,true));
+ std::cout<<"presentation exchange: old policy, EE/render transport and independent viewport verdict PASS\n";
 }

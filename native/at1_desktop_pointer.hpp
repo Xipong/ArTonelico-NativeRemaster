@@ -66,7 +66,8 @@ public:
     void on_frame_submitted(std::span<const std::uint8_t> ram, std::uint64_t frame,
                             bool viewport_matches = true);
     // Render AFTER checked actual surface present; success=false for skip/failure.
-    bool on_frame_presented(std::uint64_t frame, bool success);
+    bool on_frame_presented(std::uint64_t frame, bool success,
+                            bool source_viewport_matches = true);
     Owner owner() const noexcept { return owner_; } // EE diagnostics only
     at1_crafting_pointer::Binding main_menu_binding() const noexcept;
 private:

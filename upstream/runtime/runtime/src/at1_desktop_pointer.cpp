@@ -2352,8 +2352,8 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
     collection_token_=frame+1; dialogue_.begin_frame(collection_token_);
     if (!presentation_.submit(s)) revoke(); // bounded refusal, never latest-draw fallback
 }
-bool Coordinator::on_frame_presented(std::uint64_t frame, bool success) {
-    return presentation_.acknowledge(frame,success); // retired/unsubmitted ACK cannot clear the next owner
+bool Coordinator::on_frame_presented(std::uint64_t frame, bool success, bool source_viewport_matches) {
+    return presentation_.acknowledge(frame,success,source_viewport_matches); // retired/unsubmitted ACK cannot clear the next owner
 }
 Coordinator &session() {
     static Coordinator coordinator(desktop_input::pointer_bridge(),at1_pointer::session(),at1_dialogue_pointer::session());
