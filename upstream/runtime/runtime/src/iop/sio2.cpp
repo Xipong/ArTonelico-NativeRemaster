@@ -25,7 +25,7 @@
 
 #ifdef _WIN32
 #include <io.h>
-#elif !defined(__EMSCRIPTEN__)
+#else
 #include <unistd.h>
 #endif
 
@@ -380,7 +380,6 @@ CardFile read_card_file(const std::string &file, std::vector<std::uint8_t> &data
 // on each run (so the card as it was when the game started is kept) and then at most every kBackupEvery while the game goes on
 // saving. Only a file that passes card_problem is copied, a copy the same as the newest one is not made again, and the newest
 // kKeepBackups are kept. A card file found damaged when a run starts is replaced by the newest good copy (load_card).
-// Not in the browser build: its files live in the page's storage, where ten 8 MB copies would not fit.
 constexpr std::size_t kKeepBackups = 10;
 constexpr std::chrono::minutes kBackupEvery{15};
 
@@ -426,10 +425,6 @@ std::vector<std::filesystem::path> list_backups(const std::string &card) {
 // about to be written fails the check, so the file there may be the last whole card). Called with the card lock held, before the
 // file is replaced; a copy that cannot be made is said once and does not stop the card write.
 void back_up(Card &c, bool must) {
-#ifdef __EMSCRIPTEN__
-    (void)c;
-    (void)must;
-#else
     namespace fs = std::filesystem;
     const auto now = std::chrono::steady_clock::now();
     if (!must && c.backed_up && now - c.backup_time < kBackupEvery) return;
@@ -458,19 +453,12 @@ void back_up(Card &c, bool must) {
     std::fprintf(stderr, "[mc] backup of the card file before it is replaced: %s\n", os::utf8(target).c_str());
     const std::vector<fs::path> all = list_backups(c.file);
     for (std::size_t i = kKeepBackups; i < all.size(); ++i) fs::remove(all[i], error);
-#endif
 }
 
 // The card file `named` is damaged (or empty) and must not be used: the newest backup that passes the check takes its place. A
 // damaged file is first moved aside to "<name>.damaged-<date>_<time>.ps2", never deleted (its newest saves may still be worth
 // something to a tool such as mymc). Returns false, with nothing changed, when there is no good backup or the file cannot be moved.
 bool restore_backup(const std::string &named, bool empty, std::vector<std::uint8_t> &data) {
-#ifdef __EMSCRIPTEN__
-    (void)named;
-    (void)empty;
-    (void)data;
-    return false;
-#else
     std::string why;
     for (const std::filesystem::path &backup : list_backups(named)) {
         std::vector<std::uint8_t> got;
@@ -494,10 +482,8 @@ bool restore_backup(const std::string &named, bool empty, std::vector<std::uint8
         return true;
     }
     return false;
-#endif
 }
 
-#ifndef __EMSCRIPTEN__
 // The fixed 8 MB PS2 filesystem layout documented in scripts/mcformat.py ([mymc] format and [ps2sdk mcman] mcman_format2).
 // Only the superblock, indirect FAT, FAT and two root directory entries are written. All other pages (including both
 // backup blocks) are erased. This builds a new image in memory; it never takes existing card data as input.
@@ -563,7 +549,6 @@ bool no_card_history(const std::filesystem::path &card) {
     }
     return !error;
 }
-#endif
 
 // A card file that is there but cannot be used is never taken as a blank card: the game would offer to format it, and the
 // formatted card would then be written over the file and the saves in it would be gone. When the file is damaged (the wrong size,
@@ -581,7 +566,6 @@ void load_card() {
     const std::string &named = g_options.memcard_path;
     const std::string fresh = beside(named, "fresh");
     bool pc_default = false;
-#ifndef __EMSCRIPTEN__
     const auto target = os::path(named);
     pc_default = os::env("PS2_PC_DEFAULT_CARD") == "1" && !g_options.game_dir.empty() && target.is_absolute() &&
                  target == os::path(g_options.game_dir) / "card.ps2";
@@ -589,7 +573,6 @@ void load_card() {
         std::fprintf(stderr, "[mc] default PC card or lock path cannot be used safely; no card is mounted: %s\n", named.c_str());
         return;
     }
-#endif
     bool busy = false;
     std::string why;
     if (!c.owner.take(named + ".lock", busy, why, pc_default)) {
@@ -607,7 +590,6 @@ void load_card() {
     std::vector<std::uint8_t> data;
     c.file = named;
     CardFile got = read_card_file(named, data, why);
-#ifndef __EMSCRIPTEN__
     if (pc_default && got == CardFile::missing) {
         if (!os::path_without_links(target) || !no_card_history(target)) {
             std::fprintf(stderr, "[mc] default card is missing, but its path or neighboring card files need attention; no card is created: %s\n", named.c_str());
@@ -621,7 +603,6 @@ void load_card() {
         got = CardFile::good;
         std::fprintf(stderr, "[mc] created an empty formatted PC card: %s\n", named.c_str());
     }
-#endif
     const bool has_backups = !list_backups(named).empty();
     if ((got == CardFile::damaged && (has_backups || data.size() == kCardBytes)) || (got == CardFile::empty && has_backups)) {
         std::fprintf(stderr, "[mc] warning: the memory card %s is damaged: %s.\n", named.c_str(), got == CardFile::empty ? "the file is empty" : why.c_str());
