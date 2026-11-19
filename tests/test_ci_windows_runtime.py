@@ -4,7 +4,10 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 import zipfile
@@ -69,6 +72,7 @@ class SDKCache(unittest.TestCase):
             'cmake':['cmake-3.31.8-windows-x86_64/bin/cmake.exe'],
             'ninja':['ninja.exe'],
             'sdl':['SDL2-2.32.10/x86_64-w64-mingw32/bin/SDL2.dll',
+                   'SDL2-2.32.10/x86_64-w64-mingw32/include/SDL2/SDL.h',
                    'SDL2-2.32.10/x86_64-w64-mingw32/lib/cmake/SDL2/sdl2-config.cmake'],
             'wgpu':['lib/libwgpu_native.a','include/webgpu/webgpu.h'],
         }
@@ -134,4 +138,91 @@ class SDKCache(unittest.TestCase):
         self.assertEqual(first,(23,False));self.assertEqual(second,(23,True))
         self.assertEqual(len(calls),1)
         self.assertFalse((self.root/'out2/ready.json').exists())
+
+
+class CIWorkspaceIntegration(unittest.TestCase):
+    """Exercise the actual driver staging and invocation path without Windows."""
+    def test_fresh_runs_reuse_stable_sources_and_separate_ninja_graphs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);src=root/'checkout';src.mkdir()
+            def write(path,content):
+                path.parent.mkdir(parents=True,exist_ok=True);path.write_text(content)
+            write(src/'upstream/runtime/host/main.cpp','int main() {}\n')
+            write(src/'upstream/runtime/LICENSE','runtime license')
+            write(src/'upstream/runtime/runtime/src/ipu/NOTICE','ipu notice')
+            write(src/'native/port_launcher.cpp','int launcher;\n')
+            write(src/'licenses/project.txt','project license')
+            subprocess.run(['git','init','-q',src],check=True)
+            subprocess.run(['git','-C',src,'add','.'],check=True)
+            subprocess.run(['git','-C',src,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
+                            'commit','-qm','fixture'],check=True)
+            sdk=ci.sdk_paths(root/'sdk')
+            for name in ('cc','cmake','ninja'):write(sdk[name],'tool')
+            write(sdk['sdl']/'bin/SDL2.dll','dll')
+            write(sdk['sdl']/'include/SDL2/SDL.h','SDL license')
+            write(root/'boot.elf','ELF fixture')
+            commands=[];game_text=['int game;\n']
+            def invoke(*args,**kwargs):
+                args=[str(value) for value in args];commands.append(args)
+                if args[0]==str(sdk['cmake']):
+                    if '-B' in args:
+                        build=Path(args[args.index('-B')+1]);runtime=Path(args[args.index('-S')+1])
+                        write(build/'build.ninja','retained graph')
+                        write(build/'compile_commands.json',json.dumps([{
+                            'file':str(runtime/'host/main.cpp'),
+                            'command':'clang++ -DPS2_GPU -DPS2_WINDOW -DAT1_EMBEDDED_PLAYER'}]))
+                    else:
+                        build=Path(args[args.index('--build')+1]);target=args[args.index('--target')+1]
+                        write(build/(target+'.exe'),'fixture binary')
+                elif args[0].endswith('eerecomp.exe'):
+                    write(Path(args[args.index('--out')+1])/'unit.cpp',game_text[0])
+                return SimpleNamespace(stdout='--game-data --render-percent',returncode=0)
+            helpers=ci.build_helpers()
+            with mock.patch.object(sys,'path',[str(ROOT/'tools'),*sys.path]):
+                import build_windows
+                import package_port
+                with mock.patch.object(ci,'run',side_effect=invoke), \
+                        mock.patch.object(build_windows,'NATIVE_TRANSFORMS',()), \
+                        mock.patch.object(build_windows,'bootstrap_entries',return_value={}), \
+                        mock.patch.object(package_port,'pe_imports',return_value={}), \
+                        mock.patch.dict('os.environ',{}):
+                    results=[];generated=[]
+                    for number in range(3):
+                        if number==2:game_text[0]='int changed_game;\n'
+                        work=root/f'work{number}';work.mkdir()
+                        out=root/f'output{number}';(out/'notices').mkdir(parents=True)
+                        cache={'notice_packages':0}
+                        with helpers.Workspace(root/'cache',{'fixture':'ci'}) as workspace:
+                            result=ci.compile_and_package(src,work,out,root/'boot.elf','0'*40,
+                                sdk,workspace,7,{},cache)
+                            results.append(result);generated.append(workspace.generated)
+                    self.assertEqual(generated,[generated[0]]*3)
+                    self.assertFalse(results[0]['build_cache']['workspace_reused'])
+                    self.assertTrue(results[1]['build_cache']['workspace_reused'])
+                    self.assertEqual(results[1]['build_cache']['runtime_sources']['copied'],0)
+                    self.assertEqual(results[1]['build_cache']['native_sources']['copied'],0)
+                    self.assertEqual(results[1]['build_cache']['generated_sources']['copied'],0)
+                    self.assertEqual(results[2]['build_cache']['generated_sources']['copied'],1)
+                    configs=[args for args in commands if '-B' in args]
+                    player_configs=[args for args in configs if args[-1]!='-DPS2_GENERATED=']
+                    translator_configs=[args for args in configs if args[-1]=='-DPS2_GENERATED=']
+                    self.assertEqual(len(player_configs),3)
+                    self.assertEqual(len(translator_configs),3)
+                    self.assertTrue(all(args[-1]==f'-DPS2_GENERATED={generated[0]}' for args in player_configs))
+                    self.assertTrue(all(Path(args[args.index('-B')+1]).name=='translator-build'
+                                        for args in translator_configs))
+                    builds=[args for args in commands if '--build' in args]
+                    self.assertTrue(all(args[-2:]==['--parallel','7'] for args in builds))
+                    for result in results:
+                        self.assertEqual(result['source_sha'],'0'*40)
+                        self.assertTrue({'source_sync','translator','generation','compile','package'}
+                                        <=set(result['timings_seconds']))
+
+    def test_actions_restores_previous_commit_cache_and_saves_new_run_key(self):
+        workflow=(ROOT/'.github/workflows/windows-runtime.yml').read_text()
+        self.assertIn('restore-keys:',workflow)
+        self.assertIn('${{ inputs.source_sha }}-${{ github.run_id }}-${{ github.run_attempt }}',workflow)
+        self.assertIn('${{ runner.temp }}/at1-cache/builds',workflow)
+        self.assertIn('--no-build-cache',workflow)
+        self.assertNotIn("--parallel','2'",(ROOT/'tools/ci_windows_runtime.py').read_text())
 if __name__=='__main__':unittest.main()
