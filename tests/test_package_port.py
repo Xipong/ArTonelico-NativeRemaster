@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import configparser
+import errno
 import hashlib
 import importlib.util
 import json
@@ -1543,6 +1544,28 @@ module.main()
             with self.assertRaises(FileExistsError):
                 port.export(args)
         self.assertEqual(self.destination.read_bytes(), b'concurrent owner sentinel')
+
+    def test_verified_zip_is_published_without_copy_on_the_same_volume(self):
+        args = self.direct_source_args()
+        actual_verify = port.verify_archive
+        observed = {}
+        def verified(path):
+            observed['file'] = path
+            observed['stat'] = path.stat()
+            return actual_verify(path)
+        with mock.patch.object(port, 'verify_archive', side_effect=verified):
+            result = port.export(args)
+        final = self.destination.stat()
+        self.assertEqual((final.st_dev, final.st_ino), (observed['stat'].st_dev, observed['stat'].st_ino))
+        self.assertEqual(result['publication'], 'same-inode')
+        self.assertFalse(observed['file'].exists())
+        self.assertEqual(actual_verify(self.destination)['sha256'], result['sha256'])
+
+    def test_verified_zip_can_still_publish_across_volumes(self):
+        with mock.patch.object(port.os, 'link', side_effect=OSError(errno.EXDEV, 'other volume')):
+            result = port.export(self.direct_source_args())
+        self.assertEqual(result['publication'], 'verified-copy')
+        self.assertEqual(port.verify_archive(self.destination)['sha256'], result['sha256'])
 
     def test_safe_member_windows_aliases(self):
         for name in ['../x', '/x', 'C:/x', 'C:x', 'a\\b', 'a//b', 'a/./b', 'a/../b', 'a.', 'x/NUL.txt', 'x:y', 'a\x00b']:

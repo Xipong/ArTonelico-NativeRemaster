@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import configparser
+import errno
 import hashlib
 import importlib.util
 import json
@@ -2451,7 +2452,8 @@ def export(args) -> dict:
                 'dependencies': manifest['dependencies'], 'provenance': manifest['provenance'], 'archive_created': False}
     if not os.environ.get('AGENT_OUT_DIR') or not os.environ.get('AGENT_RUN_DIR'):
         fail('run export through agent-storage (AGENT_OUT_DIR/AGENT_RUN_DIR required)')
-    # No unpacked staging tree. Only a temporary archive plus the final archive.
+    # On one filesystem publish the verified archive itself, with no second
+    # multi-gigabyte write. The link is exclusive even if a writer raced us.
     temporary = None
     created = False
     try:
@@ -2480,15 +2482,31 @@ def export(args) -> dict:
         # Re-discover names and re-hash all sources/receipts after ZIP generation.
         if prepare(args)[1] != manifest:
             fail('source/payload/receipt changed during export')
-        with destination.open('xb') as output:
+        with temporary.open('r+b') as stream:
+            os.fsync(stream.fileno())
+        try:
+            os.link(temporary, destination)
+        except OSError as error:
+            if error.errno not in (errno.EXDEV, errno.EOPNOTSUPP, errno.ENOSYS, errno.EPERM) and getattr(error,'winerror',None) not in (1, 17, 50):
+                raise
+            # Another volume or a filesystem without hard links. Preserve
+            # the existing exclusive copy and independent content readback.
+            with destination.open('xb') as output:
+                created = True
+                with temporary.open('rb') as source:
+                    shutil.copyfileobj(source, output, 4 << 20)
+                output.flush()
+                os.fsync(output.fileno())
+            if digest(destination) != verified['sha256']:
+                fail('published archive readback mismatch')
+            publication = 'verified-copy'
+        else:
             created = True
-            with temporary.open('rb') as source:
-                shutil.copyfileobj(source, output, 4 << 20)
-            output.flush()
-            os.fsync(output.fileno())
-        if digest(destination) != verified['sha256']:
-            fail('published archive readback mismatch')
+            if not temporary.samefile(destination) or destination.stat().st_size != verified['size']:
+                fail('published archive identity mismatch')
+            publication = 'same-inode'
         return {'status': 'exported', 'archive': str(destination), **verified,
+                'publication': publication,
                 'game_launched': False, 'deck_proton_tested': False}
     except BaseException:
         if created:
