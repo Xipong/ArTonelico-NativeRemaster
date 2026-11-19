@@ -56,14 +56,15 @@ int main() {
     }
     // Exhaustively compare the integer transport rectangle to the exact
     // half-open logical hit. Fractional right edges used to lose one sample.
+    for (int units : {16,96})
     for (const auto r : {std::array{161,161,321,337},std::array{1600,3201,4399,5927},
-                        std::array{0,0,10240,7168},std::array{10239,7167,10240,7168}}) {
-        const auto n=ui::normalized_bounds(r,16);
+                        std::array{0,0,640*units,448*units},std::array{640*units-1,448*units-1,640*units,448*units}}) {
+        const auto n=ui::normalized_bounds(r,units);
         const int cx=(n[0]+n[2]-1)/2,cy=(n[1]+n[3]-1)/2;
         for (int x=0;x<65536;++x)
-            check(ui::normalized_hit(x,cy,r,16)==(x>=n[0]&&x<n[2]));
+            check(ui::normalized_hit(x,cy,r,units)==(x>=n[0]&&x<n[2]));
         for (int y=0;y<65536;++y)
-            check(ui::normalized_hit(cx,y,r,16)==(y>=n[1]&&y<n[3]));
+            check(ui::normalized_hit(cx,y,r,units)==(y>=n[1]&&y<n[3]));
     }
     check(!ui::normalized_hit(65536,0,{0,0,640,448}));
     check(ui::normalized_hit(65535,65535,{0,0,640,448}));

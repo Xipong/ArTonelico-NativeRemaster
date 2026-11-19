@@ -180,7 +180,6 @@ constexpr Plate child_plate(unsigned i, bool wide) {
     if (wide) { p.x = wide_left; p.width = wide_width; }
     return p;
 }
-constexpr int wide_x4(int x) { return int(::at1::ui_coordinates::wide_numerator(x,320)); }
 // Invert only the column anchors. The glyph packet's existing 3/4 X sampling
 // still preserves the physical aspect of the 14px font at 16:9.
 constexpr int wide_text_left(int origin) { return (4*(origin+wide_left+wide_inset)-320+2)/3; }
@@ -401,7 +400,8 @@ bool child_chrome_at(std::uint32_t h,unsigned slot,Plate p,bool arrow) {
         read<std::uint16_t>(sprite+12)==p.height;
 }
 constexpr std::array<int,4> plate_box(Plate p,int x,int y) {
-    return {4*(x+p.x),4*(y+p.y),4*(x+p.x+p.width),4*(y+p.y+p.height)};
+    return {pointer_units*(x+p.x),pointer_units*(y+p.y),
+            pointer_units*(x+p.x+p.width),pointer_units*(y+p.y+p.height)};
 }
 void decorate_child_chrome(std::uint32_t h, const PageBinding &b, const HostView &v,
                            unsigned selected, bool waiting) {
@@ -718,13 +718,15 @@ bool draw_pc_row(std::u32string_view text,int left,int right,int y,at1::native_u
     const auto split = text.find(U": ");
     std::vector<ui::Quad> name, value;
     if (!ui::line(text.substr(0,split),0,y,raster,name) || name.empty()) return false;
-    const int name_width = name.back().x + name.back().size;
+    const auto name_width = ui::right24(name.back());
     if (split != text.npos && !ui::line(text.substr(split+2),0,y,raster,value)) return false;
-    const int value_width = value.empty()?0:value.back().x+value.back().size;
-    if (name_width + (value_width ? 10 + value_width : 0) > right-left) return false;
-    const int name_x = value_width ? left : (left+right-name_width)/2;
-    for (auto &q : name) { q.x += name_x; out.push_back(std::move(q)); }
-    for (auto &q : value) { q.x += right-value_width; out.push_back(std::move(q)); }
+    const auto value_width = value.empty()?0:ui::right24(value.back());
+    if (name_width + (value_width ? 10*24 + value_width : 0) > (right-left)*24) return false;
+    // A 14px tile advances by even fixed24 units, so centered labels also
+    // retain an exact position. Right-aligned values keep their fractional pen.
+    const auto name_x = value_width ? left*24 : ((left+right)*24-name_width)/2;
+    for (auto &q : name) { ui::position24(q,ui::origin24(q)+name_x); out.push_back(std::move(q)); }
+    for (auto &q : value) { ui::position24(q,ui::origin24(q)+right*24-value_width); out.push_back(std::move(q)); }
     return true;
 }
 }
@@ -1030,9 +1032,12 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
             auto &box=pointer.bounds[is_root?0:i-1];
             if (wide_child) box=plate_box(child_plate(i-1,true),origin_x,origin_y);
             else {
-                const int left=canvas.x+quads[first].x,right=canvas.x+quads.back().x+quads.back().size;
-                box={pointer.wide?wide_x4(left):4*left,4*(canvas.y+y),
-                     pointer.wide?wide_x4(right):4*right,4*(canvas.y+y+14)};
+                const auto left=canvas.x*24+ui::origin24(quads[first]),right=canvas.x*24+ui::right24(quads.back());
+                const auto screen_x=[&](std::int64_t x24) {
+                    return int(pointer.wide?::at1::ui_coordinates::wide_numerator(x24,320*24):4*x24);
+                };
+                box={screen_x(left),pointer_units*(canvas.y+y),
+                     screen_x(right),pointer_units*(canvas.y+y+14)};
             }
             std::copy_n(PS2_RAM+source,61,pointer.text[is_root?0:i-1].begin());
         }
@@ -1136,7 +1141,7 @@ bool pointer_take(unsigned &row,bool &cancel,int *step,int *level) {
         if(cmd.action==desktop_input::PointerAction::cancel){if(p.root)continue;cancel=true;pointer_revoke();bridge.clear();return true;}
         // Compare fixed-point intervals directly in the normalized viewport.
         const auto within=[&](const std::array<int,4> &r) {
-            return ::at1::ui_coordinates::normalized_hit(cmd.x,cmd.y,r,4);
+            return ::at1::ui_coordinates::normalized_hit(cmd.x,cmd.y,r,pointer_units);
         };
         if(cmd.action==desktop_input::PointerAction::activate && p.arrow_row<rows)
             for(unsigned i=0;i<p.arrows.size();++i)if(within(p.arrows[i])) {

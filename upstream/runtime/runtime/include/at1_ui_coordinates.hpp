@@ -87,10 +87,11 @@ constexpr Viewport normalized_viewport(bool wide, std::uint64_t revision) noexce
 constexpr bool normalized_point(int x, int y) noexcept {
     return x >= 0 && x < normalized_extent && y >= 0 && y < normalized_extent;
 }
-// Bounds may be integral, quarter-pixel or fixed16. Cross multiplication keeps
+// Bounds may be integral, quarter-pixel, fixed16, or fixed96 after the native
+// glyph pen's fixed24 advance and the 3/4 affine. Cross multiplication keeps
 // fractional right/bottom edges exact and excludes them consistently.
 constexpr bool normalized_hit(int x, int y, const std::array<int,4> &bounds, int units = 1) noexcept {
-    if (!normalized_point(x, y) || (units != 1 && units != 4 && units != 16) ||
+    if (!normalized_point(x, y) || (units != 1 && units != 4 && units != 16 && units != 96) ||
         bounds[0] >= bounds[2] || bounds[1] >= bounds[3]) return false;
     const auto px = std::int64_t(x) * width * units, py = std::int64_t(y) * height * units;
     return px >= std::int64_t(bounds[0]) * normalized_extent &&
@@ -99,7 +100,7 @@ constexpr bool normalized_hit(int x, int y, const std::array<int,4> &bounds, int
            py < std::int64_t(bounds[3]) * normalized_extent;
 }
 constexpr std::array<int,4> normalized_bounds(const std::array<int,4> &bounds, int units = 1) noexcept {
-    if ((units != 1 && units != 4 && units != 16) || bounds[0] < 0 || bounds[1] < 0 ||
+    if ((units != 1 && units != 4 && units != 16 && units != 96) || bounds[0] < 0 || bounds[1] < 0 ||
         bounds[2] > width * units || bounds[3] > height * units ||
         bounds[0] >= bounds[2] || bounds[1] >= bounds[3]) return {};
     // BOTH endpoints use ceil: n < fractional_right is represented by

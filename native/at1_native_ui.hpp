@@ -323,14 +323,16 @@ inline bool line(std::u32string_view text, int x, int y, Raster raster, std::vec
     // Keep the pen in 1/24 logical pixels. Rounding every 24px-font advance
     // separately at 14px accumulates a half-pixel error per glyph and makes
     // otherwise fitting PC labels drift into adjacent controls or refuse.
-    // Only each absolute quad origin is rounded; anchors and raster tiles stay
-    // unchanged. Retain the existing minimum one-pixel advance contract.
+    // Keep each absolute origin exact through alignment and atlas transport;
+    // only the renderer quantizes to its sample lattice. Retain the existing
+    // minimum one-pixel advance contract.
     int pen = 0;
     for (auto scalar : text) {
         Glyph glyph;
-        const int origin = x + (pen + 12) / 24;
-        if (!raster(scalar, glyph) || glyph.advance <= 0 || glyph.advance > 24 || origin > 432 - 14) return false;
-        next.push_back({origin, y, 14, glyph});
+        const int origin = x*24 + pen;
+        if (!raster(scalar, glyph) || glyph.advance <= 0 || glyph.advance > 24 || origin > (432 - 14)*24) return false;
+        Quad quad{0,y,14,glyph};position24(quad,origin);
+        next.push_back(std::move(quad));
         pen += std::max(24, glyph.advance * 14);
     }
     out.insert(out.end(), next.begin(), next.end());

@@ -14,7 +14,8 @@ logical position. No new full-screen scale or font replacement is introduced.
 | OS input | Coordinates in the same units as its fitted viewport |
 | Host-to-game pointer transport | Half-open integer domain `[0, 65536)` on each axis |
 | Original GS packet stores | 1/16 logical pixels plus the original XYOFFSET |
-| Native PC pointer rectangles | Quarter-pixels, or fixed16 for captured original controls |
+| Native PC glyph positions | 1/24 logical pixels, including alignment and advances |
+| Native PC pointer rectangles | 1/96 logical pixels after the 3/4 affine; fixed16 for captured original controls |
 | Raster bounds | Floor the first edge and ceil the last edge, once at the raster boundary |
 
 `Viewport` and `Rect` are shared types. The EVD, main menu, battle, shop, recipe,
@@ -51,9 +52,20 @@ through its owned atlas records. Both density-grid and direct 96px coverage
 renderers consume that same position; the scene-canvas consumer converts it to
 floating point only at its raster boundary. A fractional trailing cell belongs
 to its spatial bucket and cannot disappear through integer bounds truncation.
+The current PC-page producer keeps those fractions when measuring a row,
+centering an action or aligning a setting value against the existing right
+inset. Its published pointer bounds use the same submitted glyph endpoints;
+the wider plate hit areas keep their existing plate geometry. Original captured
+controls retain their original fixed16 source bounds.
+
 The offscreen Vulkan fixture includes fractional origins and rejects a deliberate
 shader change that rounds them back to whole logical pixels. This exercises the
 shipping shader at scales 1–6; it does not establish retail font appearance.
+The admitted PC-page fixture uses current settings-model rows and checks exact
+13/24-em advances, centered and right-aligned labels, and the resulting pointer
+snapshot. It also verifies that an overflowing fractional glyph rejects the
+whole line without publishing a partial label. No font family, row height or
+combat-name offset is selected from a screenshot.
 
 ## Camera interpolation remains a separate scene-ownership change
 
