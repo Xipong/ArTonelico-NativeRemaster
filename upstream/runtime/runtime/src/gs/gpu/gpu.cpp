@@ -1776,10 +1776,11 @@ bool scene_static_sprite_texture(const std::uint32_t *setup, const std::uint32_t
     const auto source=pages(setup[12],setup[13],setup[14],bounds[0]&65535u,bounds[1]&65535u,
                             bounds[0]>>16,bounds[1]>>16);
     if (source.lo>=source.hi || source.hi>kMemorySize) return false;
-    // An unaligned TBP can straddle one more physical page than the logical
-    // GS page count. The provenance scan must include that last page too.
-    const Range ownership{source.lo&~8191ull,(source.hi+8191)&~8191ull};
-    return !rendered(ownership);
+    // Positive upload provenance is stronger than the legacy page heuristic:
+    // partial uploads may clear g_rendered, while CT24 preserves native alpha.
+    // The certificate checks every physical 256-byte block, including the
+    // final straddled page of an unaligned TBP. CT32 must also prove alpha.
+    return g_scene_rgb_uploads.covers(source.lo,source.hi,setup[14]==PSMCT32);
 }
 
 std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32_t &hi) {

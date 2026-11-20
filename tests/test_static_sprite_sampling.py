@@ -15,9 +15,11 @@ def producer_source():
 #include <cassert>
 #include <iostream>
 constexpr unsigned kMemorySize=4u<<20;
+constexpr unsigned PSMCT32=0,PSMCT24=1;
 namespace hw {
 '''
     code += next(line for line in header.splitlines() if 'kSceneStaticSprite =' in line) + '\n}\n'
+    code += scope(gpu, 'struct SceneRgbUploads {') + ' g_scene_rgb_uploads;\n'
     code += '''struct Range{std::uint64_t lo,hi;};
 std::array<bool,512> g_rendered{};Range source_range{0x300000,0x314000};unsigned footprint[7]{};
 Range pages(unsigned bp,unsigned bw,unsigned psm,unsigned x0,unsigned y0,unsigned x1,unsigned y1){
@@ -39,20 +41,32 @@ int main(){
  s[0]=2|16;s[12]=0x3000;s[13]=10;s[14]=1;s[15]=10|(5u<<8);r[1]=1;
  const auto put=[&](unsigned at,float value){r[at]=std::bit_cast<unsigned>(value);};
  const auto title=[&]{r={};r[1]=1;put(6,640);put(7,32);put(15,8);put(16,8);put(18,10248);put(19,520);};
+ const auto certify=[&](bool whole_word){for(auto at=source_range.lo;at<source_range.hi;at+=256)g_scene_rgb_uploads.uploaded_block(at>>8,whole_word);};
  title();ck(native_sprite_sampling::unit_texel_centers(s.data(),r.data(),bounds));
  ck(bounds[0]==(639u<<16)&&bounds[1]==(31u<<16));
+ // A cleared legacy rendered bit is not positive upload provenance.
+ ck(!rendered(source_range));mark(true,s.data(),r.data());ck(r[1]==1);
+ certify(false);
  mark(true,s.data(),r.data());ck(r[1]==(1u|hw::kSceneStaticSprite));
  ck(footprint[0]==0x3000&&footprint[1]==10&&footprint[2]==1&&footprint[3]==0&&footprint[4]==0&&footprint[5]==639&&footprint[6]==31);
  title();mark(false,s.data(),r.data());ck(r[1]==1);
- g_rendered.fill(true);mark(true,s.data(),r.data());ck(r[1]==1);g_rendered.fill(false);
+ // CT24 can replace RGB while retained high-lane native samples keep the
+ // original rendered flag set. Its separate RGB certificate is sufficient.
+ g_rendered.fill(true);mark(true,s.data(),r.data());ck(r[1]==(1u|hw::kSceneStaticSprite));g_rendered.fill(false);title();
+ g_scene_rgb_uploads.invalidate(source_range.lo,source_range.hi);mark(true,s.data(),r.data());ck(r[1]==1);certify(false);
  // The generic upscaled flag may come from unused pages in a broad TEX0
  // envelope. It is safe only when this exact footprint proves static.
  title();r[1]|=0x100;mark(true,s.data(),r.data());ck(r[1]==(1u|0x100u|hw::kSceneStaticSprite));
- title();r[1]|=0x100;g_rendered.fill(true);mark(true,s.data(),r.data());ck(r[1]==(1u|0x100u));g_rendered.fill(false);title();
- // TBP may start inside a physical page; the final straddled page must not
- // disappear from the real rendered() ownership scan.
- source_range={256,8448};g_rendered[1]=true;mark(true,s.data(),r.data());ck(r[1]==1);
- g_rendered[1]=false;mark(true,s.data(),r.data());ck(r[1]==(1u|hw::kSceneStaticSprite));title();
+ title();r[1]|=0x100;g_scene_rgb_uploads.reset();mark(true,s.data(),r.data());ck(r[1]==(1u|0x100u));certify(false);title();
+ // RGB-only CT24 uploads cannot certify a later CT32 alpha consumer.
+ s[14]=PSMCT32;mark(true,s.data(),r.data());ck(r[1]==1);
+ certify(true);mark(true,s.data(),r.data());ck(r[1]==(1u|hw::kSceneStaticSprite));s[14]=PSMCT24;title();
+ // TBP may start inside a physical page. Require the final straddled block,
+ // without requiring unrelated blocks before or after the sampled span.
+ source_range={256,8448};g_scene_rgb_uploads.reset();
+ for(unsigned block=1;block<32;++block)g_scene_rgb_uploads.uploaded_block(block,false);
+ mark(true,s.data(),r.data());ck(r[1]==1);
+ g_scene_rgb_uploads.uploaded_block(32,false);mark(true,s.data(),r.data());ck(r[1]==(1u|hw::kSceneStaticSprite));title();
  for(Range invalid:{Range{0,0},Range{0x300000,kMemorySize+1}}){source_range=invalid;mark(true,s.data(),r.data());ck(r[1]==1);}
  source_range={0x300000,0x314000};
  // All integer translations and both geometry/UV directions keep exactly

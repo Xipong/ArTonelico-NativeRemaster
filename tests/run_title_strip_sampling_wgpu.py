@@ -53,6 +53,9 @@ int main(int argc,char **argv){
  using namespace live;
  SC=Scene{};SD=DeferredScene{};LV={};LV.cap_bytes=1ull<<30;
  SC.width=std::stoul(argv[2]);SC.height=std::stoul(argv[3]);SC.logical_w=640;SC.logical_h=448;
+ // The synthetic VRAM input below fills these exact 320 CT24 blocks. Use
+ // the real positive certificate; broader nominal allocation pages stay unknown.
+ for(auto at=source_range.lo;at<source_range.hi;at+=256)g_scene_rgb_uploads.uploaded_block(at>>8,false);
  const bool linear=std::stoul(argv[4]),clamp=std::stoul(argv[5]),flip=std::stoul(argv[6]),clip=std::stoul(argv[7]);
  std::array<unsigned,80>s{};s[0]=s[40]=2048;s[3]=s[43]=1;
  s[10]=s[50]=639u<<16;s[11]=s[51]=447u<<16;
