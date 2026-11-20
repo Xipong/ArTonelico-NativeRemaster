@@ -32,6 +32,7 @@ struct SceneBatch {
 
 };
 inline constexpr std::uint32_t kSceneStaticTexture = 0x800u; // whole stock texture has no rendered subpixels
+inline constexpr std::uint32_t kSceneStaticSprite = 0x1000u; // authored unit sprite footprint has no rendered subpixels
 struct SceneDisplay {
     std::uint32_t fbp, fbw, psm, dbx, dby, width, height, scratch_at;
     bool halved, overlay;

@@ -4,6 +4,7 @@
 #include "at1_scene_provenance.hpp"
 #include "at1_scene_capture.hpp"
 #include "sprite_motion_candidate.hpp"
+#include "sprite_texture_bounds.hpp"
 #include "gpu.hpp"
 #include "../readback_profile.hpp"
 #include "hwdraw.hpp"
@@ -1688,6 +1689,20 @@ bool scene_requires_mip_selection(std::span<const std::uint32_t> setups,
         if ((max_level != 0 && min >= 2) || mag != (min == 1 || min >= 4)) return true;
     }
     return false;
+}
+
+bool scene_static_sprite_texture(const std::uint32_t *setup, const std::uint32_t *rec) {
+    std::array<std::uint32_t,2> bounds;
+    if (!native_sprite_sampling::unit_texel_centers(setup,rec,bounds)) return false;
+    // Title strips upload 640x32 pixels into a nominal 1024x32 texture. The
+    // unused allocation tail is not sampled, and may belong to another target.
+    const auto source=pages(setup[12],setup[13],setup[14],bounds[0]&65535u,bounds[1]&65535u,
+                            bounds[0]>>16,bounds[1]>>16);
+    if (source.lo>=source.hi || source.hi>kMemorySize) return false;
+    // An unaligned TBP can straddle one more physical page than the logical
+    // GS page count. The provenance scan must include that last page too.
+    const Range ownership{source.lo&~8191ull,(source.hi+8191)&~8191ull};
+    return !rendered(ownership);
 }
 
 std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32_t &hi) {
@@ -4623,6 +4638,7 @@ void draw(const State &st, const Vertex *v, int count) {
                                 (1u<<(setup[15]&255u))-1,(1u<<(setup[15]>>8))-1);
         if (source.lo<source.hi && source.hi<=kMemorySize && !rendered(source)) rec[1]|=hw::kSceneStaticTexture;
     }
+    if (g_pc_scene && scene_static_sprite_texture(setup,rec)) rec[1]|=hw::kSceneStaticSprite;
     rec[0] = setup_index;
     rec[2] = static_cast<std::uint32_t>(minx) | (static_cast<std::uint32_t>(miny) << 16);
     rec[3] = static_cast<std::uint32_t>(maxx) | (static_cast<std::uint32_t>(maxy) << 16);

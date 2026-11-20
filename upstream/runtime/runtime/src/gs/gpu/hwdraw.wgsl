@@ -507,6 +507,17 @@ fn shade(in: VOut) -> Shaded {
         let sh = i32(1u << th);
         let tex = load_tex(b);
         let source = setups[b + 41u];
+        if ((source & 32u) != 0u) {
+            // Stock 1:1 sprites such as the title's 640x32 upload strips use
+            // half-texel endpoints. Native subpixels past the last GS sample
+            // must stay on its texel, not wrap into row zero or an atlas neighbour.
+            // The original point/linear filter remains in force inside the art.
+            let bounds = vec2<u32>(setups[b+42u],setups[b+43u]);
+            let lo = vec2<f32>(bounds & vec2<u32>(65535u)) + vec2<f32>(0.5);
+            let hi = vec2<f32>(bounds >> vec2<u32>(16u)) + vec2<f32>(0.5);
+            let uv = clamp(vec2<f32>(u,vv),lo,hi);
+            u=uv.x; vv=uv.y;
+        }
         let linear = (flags & F_BILINEAR) != 0u;
         let direct_color = tex.tpsm == 0u || tex.tpsm == 1u || tex.tpsm == 2u || tex.tpsm == 0x0Au;
         let material = (in.si & MATERIAL_AF) != 0u && source == 0u && linear &&
