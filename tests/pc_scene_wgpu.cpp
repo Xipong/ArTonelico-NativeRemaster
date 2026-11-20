@@ -143,7 +143,7 @@ void draw_point_atlas_probes() {
     flush_all();
 }
 
-void dump(WGPUBuffer from, std::size_t bytes, const std::string &name) {
+void readback(WGPUBuffer from, std::size_t bytes, auto consume) {
     WGPUMapAsyncStatus status = WGPUMapAsyncStatus_Aborted;
     auto cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
     cb.mode = WGPUCallbackMode_AllowProcessEvents;
@@ -155,8 +155,94 @@ void dump(WGPUBuffer from, std::size_t bytes, const std::string &name) {
     require(status == WGPUMapAsyncStatus_Success, "readback map");
     const auto *data = static_cast<const char *>(wgpuBufferGetConstMappedRange(from,0,bytes));
     require(data, "readback range");
-    std::ofstream f(name,std::ios::binary); f.write(data,bytes); require(bool(f),"readback write");
+    consume(data);
     wgpuBufferUnmap(from);
+}
+
+void dump(WGPUBuffer from, std::size_t bytes, const std::string &name) {
+    readback(from, bytes, [&](const char *data) {
+        std::ofstream f(name,std::ios::binary); f.write(data,bytes); require(bool(f),"readback write");
+    });
+}
+
+void title_strips(const native_video::SceneExtent &size) {
+    constexpr U bp[] = {0x3600,0x3800}, bw = width / 64;
+    const auto color = [](U strip, U row) { return (strip ? 181u : 57u) | ((32u+row*6u)<<8) | (75u<<16); };
+    const U samples = g_scale*g_scale;
+    // One GS page row per image. Upload only these two texture footprints.
+    std::vector<U> texels(width * 32 * samples);
+    for (U strip=0; strip<2; ++strip) {
+        for (U y=0; y<32; ++y) for (U x=0; x<width; ++x) {
+            const auto word = (address32(bp[strip],bw,x,y)-bp[strip]*256)/4;
+            std::fill_n(texels.data()+word*samples,samples,color(strip,y));
+        }
+        wgpuQueueWriteBuffer(g_queue,g_vram,std::uint64_t(bp[strip])*256*samples,texels.data(),texels.size()*4);
+    }
+
+    State s{};
+    s.prmodecont = s.colclamp = 1;
+    s.texa = 128;
+    auto &c = s.ctx[0];
+    c.frame = 0x8cu | (10ull << 16) | (1ull << 24);
+    c.zbuf = 1ull << 32;
+    c.xyoffset = 1728ull * 16 | (1824ull * 16 << 32);
+    c.scissor = (639ull << 16) | (447ull << 48);
+    const auto vertex = [](U x,U y,U u,U v) {
+        Vertex p{};
+        p.x = (1728+x)*16; p.y = (1824+y)*16; p.u=u; p.v=v;
+        p.r = p.g = p.b = p.a = 128;
+        return p;
+    };
+    const auto sprite = [&](U y,U h,U v) {
+        const Vertex pair[] = {vertex(0,y,8,v),vertex(width,y+h,width*16+8,v+h*16)};
+        ++g_setup_generation;
+        draw(s,pair,2);
+    };
+    s.prim = 6;
+    sprite(0,height,0);
+    s.prim = 0x116;
+    for (U i=0; i<3; ++i) {
+        c.tex0 = bp[i%2] | (std::uint64_t(bw)<<14) | (1ull<<20) | (10ull<<26) | (5ull<<30) | (1ull<<34) | (1ull<<35);
+        sprite(i*32,32,i == 2 ? 16*16+8 : 8); // Third strip has an authored repeat within its covered GS cells.
+    }
+    flush_all();
+    const auto picture = hw::scene_picture({0x1180,bw,1,0,0,width,height,0,false,false,720},true);
+    require(picture.width == size.width && picture.height == size.height && picture.sprites == 3,
+            "title strips not admitted by production batching");
+    const U pitch = (size.width * 4 + 255) & ~255u;
+    const auto bytes = std::uint64_t(pitch) * size.height;
+    const auto raw = make_buffer(bytes,WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
+    hw::scene_position(static_cast<U>(g_commands.size()));
+    hw::scene_seal(raw,pitch);
+    submit();
+
+    U protected_rows{}, repeat_rows{};
+    readback(raw,bytes,[&](const char *data) {
+        for (U y=0; y<size.height; ++y) {
+            const double pos = (y+0.5)*height/size.height;
+            if (pos >= 96) break;
+            const U strip = U(pos)/32;
+            const double v = pos-strip*32+0.5+(strip == 2 ? 16 : 0);
+            if (std::abs(v-std::round(v)) < 0.01) continue; // vendor-dependent interpolation ties
+            const U texel = U(v);
+            const U row = strip < 2 ? std::min(texel,31u) : texel%32;
+            for (const U x : {size.width/4,size.width/2,3*size.width/4}) {
+                U pixel{};
+                std::memcpy(&pixel,data+std::size_t(y)*pitch+x*4,4);
+                if ((pixel & 0xffffffu) != color(strip%2,row)) {
+                    std::cerr << "title strip=" << strip << " row=" << y << " expected texel=" << row
+                              << " actual RGB=0x" << std::hex << (pixel & 0xffffffu) << std::dec << '\n';
+                    require(false,"title strip edge or authored repeat sampled the wrong row");
+                }
+            }
+            protected_rows += strip < 2 && texel == 32;
+            repeat_rows += strip == 2 && texel >= 32;
+        }
+    });
+    wgpuBufferRelease(raw);
+    require(protected_rows && repeat_rows,"did not exercise both edge and repeat");
+    std::cout << "PASS title strips " << size.width << 'x' << size.height << ": " << protected_rows
+              << " protected fringe rows, " << repeat_rows << " authored repeat rows\n";
 }
 
 int replay(char **argv) {
@@ -166,12 +252,16 @@ int replay(char **argv) {
     g_render_percent = std::stoi(argv[2]);
     const auto rect = native_video::fit(ow,oh,true);
     const auto size = native_video::scene_extent(rect.width,rect.height,g_render_percent);
-    require(g_scale == (g_render_percent == 100 ? 4u : 5u), "canonical scale");
+    const bool strips = std::string_view(argv[1]) == "--title-strips";
+    // The seam is in the PC scene's independent output lattice, so the
+    // headless one-sample backing grid is enough for this regression.
+    require(g_scale == (strips ? 1u : g_render_percent == 100 ? 4u : 5u), "canonical scale");
     // Supply the presentation attachment offscreen; this is the same scene
     // setup the windowed production owner requests, with no HWND or swapchain.
     hw::Context ctx{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kGsShader};
     require(g_pc_scene = hw::scene_init(ctx), "hwdraw init");
     hw::scene_extent(size.width,size.height,width,height);
+    if (strips) { title_strips(size); return 0; }
     std::vector<U> pal(512);
     for (U i=0;i<pal.size();++i) pal[i]=(0x40+i%65)<<24|((i*71)&255)<<16|((i*137)&255)<<8|((i*47)&255);
     wgpuQueueWriteBuffer(g_queue,g_clut,0,pal.data(),pal.size()*4);

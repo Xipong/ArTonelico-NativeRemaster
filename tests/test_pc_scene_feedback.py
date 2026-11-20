@@ -46,7 +46,7 @@ void make_shadow(Gen&g,bool=false){g.shadow=g.shadow_view=&g;}
 bool decodable_of(const unsigned*){return true;}
 bool pipelines_ok(const Look&){return true;}
 bool scene_texture_ok(const unsigned*s,const unsigned*,std::span<const unsigned>){return !(s[0]&2);}
-bool scene_indexed_point_sprite(const unsigned*,const unsigned*,bool){return false;}
+bool scene_bounded_point_sprite(const unsigned*,const unsigned*,bool){return false;}
 unsigned scene_point_span(float,float,float,float){return 0;}
 bool scene_discrete_shape_ok(const unsigned*,const unsigned*r){return (r[1]&255)<2;}
 void scene_discrete_shape_vertices(const unsigned*,unsigned){std::abort();}

@@ -857,14 +857,20 @@ Pg scene_pages(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, const Rect
     return p;
 }
 
-// Keep the scene's continuous geometry and sampling phase inside the original
-// indexed sprite's atlas footprint. At a physical edge its point filter can
-// otherwise reach texels the GS never covered, including the next atlas tile.
-bool scene_indexed_point_sprite(const std::uint32_t *s, const std::uint32_t *r, bool rgba8) {
+// Keep the continuous point sampler inside the sprite's original GS texel
+// footprint. Otherwise the last fraction of a pixel can reach the next atlas
+// tile, or wrap a title background strip back to its first row.
+bool scene_bounded_point_sprite(const std::uint32_t *s, const std::uint32_t *r, bool rgba8) {
     constexpr unsigned texture = 2, fixed_uv = 16, bilinear = 16384;
     if (rgba8 || (r[1] & 3u) != 1 || (s[0] & (texture | fixed_uv | bilinear)) != (texture | fixed_uv)) return false;
     switch (s[14]) {
     case 0x13: case 0x14: case 0x1B: case 0x24: case 0x2C: return true;
+    case 1: // AT1 title: independently textured 640x32 CT24 strips with a half-texel phase.
+        return s[15] == (10u | (5u << 8)) && ((s[7] >> 26) & 3u) == 0 &&
+               std::floor(f(r[4])) == f(r[4]) && std::floor(f(r[5])) == f(r[5]) &&
+               f(r[6]) == 640.0f && f(r[7]) == 32.0f &&
+               f(r[15]) == 8.0f && f(r[16]) == 8.0f &&
+               f(r[18]) == 640*16+8 && f(r[19]) == 32*16+8;
     default: return false;
     }
 }
@@ -1708,9 +1714,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             // Snapshot the shifted source footprint, including nonzero bilinear taps.
             std::memcpy(copy.rect, source_copy, sizeof source_copy);
         }
-        const bool atlas_bounds = scene_indexed_point_sprite(s, r, l.scene_rgba8);
+        const bool point_bounds = scene_bounded_point_sprite(s, r, l.scene_rgba8);
         std::uint32_t si = base + r[0];
-        if (atlas_bounds || feedback || ct16_effect) {
+        if (point_bounds || feedback || ct16_effect) {
             // Shape-local texture phase and bounds do not belong to the GS setup.
             si = static_cast<std::uint32_t>(LV.setups.size() / kHwSetup);
             LV.setups.resize(LV.setups.size() + kHwSetup, 0);
@@ -1727,8 +1733,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         } else if (ct16_effect) {
             w[41] = 16u; // disjoint CT16 texture on the GS subpixel grid
             std::memcpy(w+44,effect.shift,sizeof effect.shift);
-        } else if (atlas_bounds) {
-            w[41] = 4u; // original indexed sprite footprint in words 42 and 43
+        } else if (point_bounds) {
+            w[41] = 4u; // original GS sprite footprint in words 42 and 43
             w[42] = scene_point_span(f(r[4]), f(r[6]), f(r[15]), f(r[18]));
             w[43] = scene_point_span(f(r[5]), f(r[7]), f(r[16]), f(r[19]));
         } else {
