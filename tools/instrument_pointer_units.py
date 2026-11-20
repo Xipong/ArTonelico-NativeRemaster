@@ -62,6 +62,36 @@ MENU_LABELS = {
 MENU_WORDS = {0x2bec78:0x27bdffa0, 0x2bec40:0x27bdfff0,0x2bf4ec:0x340caf30, 0x2bf064:0x27bdffe0, 0x2bf544:0x5600000a,
               0x2bf5b0:0x240f0001, 0x2bf5dc:0x0040802d, 0x2bf6ac:0x0c042162,
               0x2bf6cc:0x019d6821}
+# Independent field-only hooks in two untouched translator units. Whole
+# current units are authenticated before even opt-in hooks are inserted.
+FIELD_UNITS = {
+    'unit_0026.cpp': ('53106ecfb500faed7449154091949ea020188ee4150cb0fd4e0172d0f8a44651',
+                      {0x199758: 0xd9f60020, 0x198fe0: 0x0c041ad4}),
+    'unit_0030.cpp': ('d909a16d6d746e0607a147eafe6e500b26e5c39a72938d0ff12cd48b44f81441',
+                      {0x1c0eb4: 0x27bdff90, 0x1c1548: 0x0282a025, 0x1c15a4: 0x262f0560}),
+}
+
+
+def instrument_field(files, data):
+    result, hooks = {}, {}
+    for name, (digest, sites) in FIELD_UNITS.items():
+        original = files.get(name)
+        if original is None or sha(original) != digest:
+            raise ValueError('pinned field AOT source drift: ' + name)
+        text = original.decode()
+        for pc, word in sites.items():
+            if struct.unpack_from('<I', data, pc-0xff000)[0] != word:
+                raise ValueError(f'original field instruction drift {pc:08X}')
+            label = f'L_{pc:08X}:\n'
+            if text.count(label) != 1:
+                raise ValueError('field direct label drift: ' + label.strip())
+            hook = f'    {DESKTOP_SESSION}.field_observe(c, 0x{pc:08X}u, {MUTABLE_RAM});\n'
+            text = text.replace(label,label+hook,1)
+            hooks[f'{pc:08X}']={'unit':name,'placement':'pre_direct_field_label','word':f'{word:08X}'}
+        result[name]=(DESKTOP_INCLUDE+text).encode()
+    return result,hooks
+
+
 def _input_source_profiles():
     # This producer historically supports spec_from_file_location without adding
     # its directory to sys.path. Load the adjacent manifest, not a global module.
@@ -213,6 +243,9 @@ def instrument(folder, output, elf, binding=None, *, desktop_modal=False):
             transformed[name]=text.replace(anchor,f'L_{pc:08X}:\n'+call(pc).replace(SESSION,DESKTOP_SESSION)+first,1).encode()
             desktop_hooks[f'{pc:08X}']={'unit':name,'placement':'pre_direct_native_lifetime_label',
                                       'word':f'{MENU_WORDS[pc]:08X}'}
+        field_transformed, field_hooks = instrument_field(files,data)
+        transformed.update(field_transformed)
+        desktop_hooks.update(field_hooks)
     for pc, (name, _) in LABELS.items():
         text = transformed[name].decode()
         label = f'L_{pc:08X}:\n'

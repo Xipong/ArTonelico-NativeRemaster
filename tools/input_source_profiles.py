@@ -18,7 +18,8 @@ DESKTOP_SUPPORT_HEADERS = (
     'native/at1_bounded_jsonl_sink.hpp', 'native/at1_source_title_session.hpp', 'native/at1_title_source.hpp',
     'native/at1_interaction_environment.hpp', 'native/at1_draw_evidence_buffer.hpp',
     'native/at1_source_ram_view.hpp', 'native/at1_extra_source.hpp',
-    'native/at1_source_media.hpp')
+    'native/at1_source_media.hpp', 'native/at1_field_pointer.hpp',
+    'native/at1_field_grid.hpp', 'native/at1_field_floor_picker.hpp')
 # Coordinator owns Shop bridges even when Recipe source hooks are disabled.
 # Keep this transitive C++ dependency in the desktop and menu receipt closure.
 SHOP_SOURCES = ('native/at1_shop_pointer.hpp', 'native/at1_shop_pointer.cpp')

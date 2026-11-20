@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_ui_owner.hpp"
+#include "at1_field_pointer.hpp"
 #include "at1_extra_source.hpp"
 #include "at1_source_title_session.hpp"
 #include "at1_source_media.hpp"
@@ -40,6 +41,7 @@ public:
     // on_frame_submitted then opens N+2. Never retag a last draw at submission.
     // EE before next native draw/input (also called by our AOT wrappers).
     void frame_boundary(std::span<const std::uint8_t> ram);
+    void field_observe(Cpu &, std::uint32_t pc, std::span<std::uint8_t> ram);
     void before_instruction(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
     // Direct recipe AOT seams; all run on EE. Shared 11e870 stays selector_pressed.
     void items_target_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
@@ -101,6 +103,7 @@ private:
         Owner owner{};
         bool valid{}, acknowledged{}, success{}, viewport_matches{true}, list_packet_proven{};
         bool pc_submitted_viewport_matches{};
+        at1_field_pointer::Image field{};
         at1_pointer::Snapshot choice{};
         at1_crafting_pointer::Snapshot menu{};
         at1_dialogue_pointer::Snapshot dialogue{};
@@ -150,6 +153,9 @@ private:
     KeyboardMenuBinding save_binding(std::span<const std::uint8_t>) const;
     void save_observe(Cpu &, std::uint32_t, std::span<const std::uint8_t>);
     bool clock_ok(std::uint64_t frame) const;
+    bool field_unblocked(std::span<const std::uint8_t>) const;
+    bool field_enabled_{};
+    at1_field_pointer::Walk field_;
     void refresh(std::span<const std::uint8_t> ram, bool start_collection = true);
     void handoff(Owner next);
     void revoke();

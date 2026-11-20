@@ -141,6 +141,8 @@ bool Coordinator::bind_cold_boot(std::string_view hash) {
     items_=at1_items_pointer::Bridge(enabled_ ? hash : std::string_view{});
     recipe_=at1_recipe_pointer::Bridge(enabled_ ? hash : std::string_view{});
     battle_=at1_battle_pointer::Bridge(enabled_ ? hash : std::string_view{});
+    const auto *field=std::getenv("AT1_FIELD_MOUSE");
+    field_enabled_=enabled_&&field&&std::string_view(field)=="1";
     return enabled_;
 }
 bool Coordinator::serial(std::uint64_t &v) {
@@ -148,6 +150,7 @@ bool Coordinator::serial(std::uint64_t &v) {
     ++v; return true;
 }
 void Coordinator::revoke() {
+    field_.reset();
     title_navigation_={};title_evidence_.revoke();
     extra_navigation_={};extra_evidence_.revoke();
     music_navigation_={};music_evidence_.revoke();movie_navigation_={};movie_evidence_.revoke();
@@ -185,7 +188,7 @@ void Coordinator::handoff(Owner next) {
     dialogue_slot_=0; dialogue_generation_=0;
 }
 void Coordinator::cancel() {
-    enabled_=false; revoke(); item_target_.reset(); owner_=Owner::none;
+    enabled_=field_enabled_=false; revoke(); item_target_.reset(); owner_=Owner::none;
     choice_.cancel(); dialogue_.bind_boot({});
     shop_.bind({});shop_identity_={};
     items_.reset(); items_identity_={};
@@ -1086,7 +1089,6 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
                    (battle_identity_.stage==at1_battle_pointer::Stage::command ||
                     battle_identity_.stage==at1_battle_pointer::Stage::target)) next=Owner::battle;
         else if (!in_battle && choice_active) next=Owner::choice;
-        if (next==Owner::none) { handoff(Owner::none);return; }
     }
     else if (recipe.active) next=Owner::recipe;
     else if (menu_depth_) {
@@ -1113,7 +1115,9 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
             }
         }
     }
+    if(next==Owner::none && field_unblocked(ram) && field_.eligible(ram,collection_token_))next=Owner::field;
     handoff(next);
+    if(next==Owner::none&&environment_.wide_layout())return;
     auto shop=shop_binding(ram);if(!shop.active)shop=shop_quantity_binding(ram);if(!shop.active)shop=shop_confirmation_binding(ram);
     if(shop!=shop_identity_) {revoke();serial(epoch_);shop_identity_=shop;}
     shop_.bind(shop);
@@ -1222,7 +1226,13 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             recipe_pending_=battle_pending_=false;
             battle_acked_.clear();
         }
-        if(owner_==Owner::music_hall) {
+        if(owner_==Owner::field) {
+            if(!s.viewport_matches || !field_unblocked(ram) || s.field.frame!=s.frame ||
+               s.field.viewport!=environment_.revision() || s.field.wide!=environment_.wide_layout() ||
+               !field_.matches(s.field,ram)) {revoke();continue;}
+            field_.remember(s.field);
+            transport_.publish({desktop_input::SurfaceKind::menu,epoch_,s.frame,false,true});
+        } else if(owner_==Owner::music_hall) {
             if(!(s.music==music_binding(ram)))continue;
             transport_.clear();music_navigation_=s.music;
             desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
@@ -1398,6 +1408,64 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
     }
 }
 void Coordinator::frame_boundary(std::span<const std::uint8_t> ram) { refresh(ram); flush(ram); }
+bool Coordinator::field_unblocked(std::span<const std::uint8_t> ram) const {
+    const auto battle=u32(ram,0x863dd0);
+    if(!field_enabled_||!environment_.available()||menu_depth_||framework_depth_||
+       save_entry_stack_||equipment_entry_stack_||equipment_object_||title_session_.object()||
+       extra_session_.object()||items_.binding().active||recipe_.binding().active||
+       at1_system_menu::pointer_live()||(battle&&range(ram,battle,0x1b2ba0)))
+        return false;
+    const auto c=choice_.binding();
+    if(c.generation&&c.group>=0&&range(ram,c.descriptor,1111)&&ram[c.descriptor+1110])return false;
+    constexpr auto b=at1_dialogue_pointer::base;
+    // Suppress even source transitions that have not reached a clickable
+    // dialogue state. Modal owners never share the field command queue.
+    return range(ram,b,2420)&&!ram[b+2410];
+}
+void Coordinator::field_observe(Cpu &c,std::uint32_t pc,std::span<std::uint8_t> ram) {
+    if(!field_enabled_)return;
+    using namespace at1_field_pointer;
+    const Site *site=nullptr;
+    for(const auto &s:sites)if(s.pc==pc){site=&s;break;}
+    if(!site||!range(ram,pc,4)||u32(ram,pc)!=site->word){field_enabled_=false;if(owner_==Owner::field)handoff(Owner::none);return;}
+    if(pc==sweep_pc) {
+        if(owner_==Owner::field)field_.after_sweep(c,ram,collection_token_);
+        return;
+    }
+    frame_boundary(ram);
+    if(!field_unblocked(ram))return;
+    if(pc==begin_pc) {
+        if(!begin_owner(c,ram)){
+            if(owner_==Owner::field)handoff(Owner::none);
+            return;
+        }
+        if(owner_==Owner::none)handoff(Owner::field);
+        if(owner_==Owner::field&&!field_.tick(area(ram),collection_token_,c.r[29].w[0]))
+            handoff(Owner::none);
+        return;
+    }
+    if(owner_!=Owner::field)return;
+    if(pc==camera_pc) {field_.capture(c,ram,collection_token_,environment_.revision(),environment_.wide_layout());return;}
+    if(pc==draw_done_pc) {field_.draw_done(c,ram,collection_token_);return;}
+    if(pc!=drive_pc||!field_.on_source_frame(ram,collection_token_)||
+       !motion_owner(c,ram,field_.stack(),drive_pc))return;
+    if(manual(c,ram)){field_.stop();transport_.clear();return;}
+    desktop_input::PointerCommand command{}, latest{};
+    bool have_click=false;
+    // PointerBridge has a 16-entry mailbox. Resolve only the most recent
+    // intent in this tick, never walking a stale queued direction first.
+    for(unsigned n=0;n<16&&transport_.take(frame_,epoch_,command);++n) {
+        if(command.action==desktop_input::PointerAction::cancel||command.action==desktop_input::PointerAction::activate){
+            latest=command;have_click=true;
+        }
+    }
+    if(have_click){
+        if(latest.action==desktop_input::PointerAction::cancel)field_.stop();
+        else field_.click(ram,latest.presented_frame,environment_.revision(),environment_.wide_layout(),latest.x,latest.y);
+    }
+    field_.drive(c,ram,collection_token_);
+}
+
 void Coordinator::menu_lifetime(Cpu &c, std::uint32_t pc, std::span<const std::uint8_t> ram) {
     const auto site=std::find_if(std::begin(menu_words),std::end(menu_words),[pc](const auto &w){return w[0]==pc;});
     if (site==std::end(menu_words)) return;
@@ -2304,7 +2372,10 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
     last_submitted_=frame;
     Submitted s{}; s.frame=frame; s.epoch=epoch_; s.owner=owner_;
     s.viewport_matches=viewport_matches;
-    if(owner_==Owner::pc_page) {
+    if(owner_==Owner::field) {
+        s.field=field_.collected(ram,frame);
+        s.valid=viewport_matches&&s.field.frame==frame&&field_unblocked(ram);
+    } else if(owner_==Owner::pc_page) {
         s.pc_submitted_viewport_matches=viewport_matches;
         s.valid=at1_system_menu::pointer_collect(frame,environment_.revision(),s.pc);
     } else if(owner_==Owner::music_hall) {
