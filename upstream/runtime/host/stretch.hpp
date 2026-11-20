@@ -11,6 +11,7 @@
 // docs/sound.md explains the choices.
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -72,6 +73,7 @@ struct PipeConfig {
     double pace_ms = 80.0;        // the emulation waits while more than this is waiting
     double pace_stretch_ms = 120.0;  // minimum recovery headroom; a long recent gap may require more
     double restart_ms = 50.0;     // after running dry: play again once this much is waiting
+    int master_volume = 100;     // initial final gain; zero is silent from the first callback
 };
 
 struct PipeStats {
@@ -107,6 +109,8 @@ public:
     void request_adaptive(bool enabled) { adaptive_requested_.store(enabled, std::memory_order_relaxed); }
     bool adaptive_requested() const { return adaptive_requested_.load(std::memory_order_relaxed); }
     // Output-only focus gate: the callback keeps consuming source PCM/clock.
+    void request_volume(int percent) { volume_requested_.store(std::clamp(percent,0,100),std::memory_order_relaxed); }
+    int volume_requested() const { return volume_requested_.load(std::memory_order_relaxed); }
     void request_muted(bool muted) { muted_requested_.store(muted, std::memory_order_relaxed); }
     bool muted_requested() const { return muted_requested_.load(std::memory_order_relaxed); }
     // Callback only: the mode of this render block, stable even if host requests change.
@@ -154,6 +158,8 @@ private:
     PipeConfig config_; // immutable startup tuning
     std::atomic<bool> adaptive_requested_;
     bool adaptive_active_; // callback only
+    std::atomic<int> volume_requested_{100};
+    int volume_gain_=100*focus_ramp_frames; // callback-only, exact unity and smooth updates
     std::atomic<bool> muted_requested_{false};
     static constexpr int focus_ramp_frames=240; // 5 ms at the source/device callback rate
     int output_gain_=focus_ramp_frames; // callback only, shared gain for the stereo pair

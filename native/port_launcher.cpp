@@ -952,6 +952,7 @@ const char *help = "ArTonelico (Windows x64 native player)\n"
     "--audio-device NAME : exact unique name from ArTonelico.exe --list-audio-devices; empty = system default\n"
     "--background-audio play|mute : default play; mute only final output while unfocused\n"
     "--audio-buffer 256|512|1024|2048 : requested output frames on next launch; default 1024\n"
+    "--master-volume 0..100 : final output volume, preserves original BGM/SE balance\n"
     "--audio-mode adaptive|direct : default adaptive; direct disables host time-stretch and notice tones, not game effects\n"
     "--resource-pack FILE : one source manifest for text, DDS and music; omitted sources use original data\n"
     "--music-pack FILE : optional lossless manifest; separate read-only pack directory; unsupported tracks use original audio\n"
@@ -997,7 +998,7 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
     W root = executable_dir(), config;
     std::set<W> seen;
     const Settings keys{{L"--game-data", L"game_data"}, {L"--cursor-scale", L"cursor_scale"}, {L"--fps-limit", L"fps_limit"}, {L"--present-mode", L"present_mode"}, {L"--frame-latency", L"frame_latency"},
-        {L"--textures", L"textures"}, {L"--music-pack", L"music_pack"}, {L"--resource-pack", L"resource_pack"}, {L"--audio-mode", L"audio_mode"}, {L"--audio-device", L"audio_device"}, {L"--background-audio", L"background_audio"}, {L"--audio-buffer", L"audio_buffer"}, {L"--profile", L"profile"},
+        {L"--textures", L"textures"}, {L"--music-pack", L"music_pack"}, {L"--resource-pack", L"resource_pack"}, {L"--master-volume", L"master_volume"}, {L"--audio-mode", L"audio_mode"}, {L"--audio-device", L"audio_device"}, {L"--background-audio", L"background_audio"}, {L"--audio-buffer", L"audio_buffer"}, {L"--profile", L"profile"},
         {L"--user-data", L"user_data"}, {L"--width", L"width"}, {L"--height", L"height"}, {L"--render-percent", L"render_percent"}, {L"--fullscreen", L"fullscreen"},
         {L"--language", L"language"}, {L"--text-package", L"text_package"}, {L"--ui-text-package", L"ui_text_package"}, {L"--text-edits", L"text_edits"}, {L"--text-mode", L"text_mode"},
         {L"--text-font-profile", L"text_font_profile"}, {L"--text-proportional", L"text_proportional"}, {L"--native-labels-package", L"native_labels_package"},

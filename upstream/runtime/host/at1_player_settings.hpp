@@ -45,8 +45,8 @@ template<class Char> inline int parse_render_percent(std::basic_string_view<Char
     return std::find(render_percentages.begin(),render_percentages.end(),value)!=render_percentages.end()?value:0;
 }
 inline void require(bool ok, const std::string &why) { if (!ok) throw std::runtime_error(why); }
-inline const std::set<std::string> player_keys{"game_data","textures","music_pack","resource_pack","audio_mode","audio_device","background_audio","audio_buffer","profile","width","height","render_percent","widescreen","fullscreen","language","wall_textures","soundtrack","fps_limit","present_mode","frame_latency","cursor_scale","no_limit"};
-inline const std::set<std::string> ini_keys{"textures","music_pack","resource_pack","audio_mode","audio_device","background_audio","audio_buffer","profile","width","height","render_percent","fullscreen","user_data","language","wall_textures","soundtrack","text_package","ui_text_package","text_edits","battle_text","native_labels_package","native_battle_names","native_battle_commands","text_mode","text_font_profile","text_proportional","widescreen","skip_opening","game_data","cursor_scale","fps_limit","present_mode","frame_latency","no_limit"};
+inline const std::set<std::string> player_keys{"game_data","textures","music_pack","resource_pack","audio_mode","master_volume","audio_device","background_audio","audio_buffer","profile","width","height","render_percent","widescreen","fullscreen","language","wall_textures","soundtrack","fps_limit","present_mode","frame_latency","cursor_scale","no_limit"};
+inline const std::set<std::string> ini_keys{"textures","music_pack","resource_pack","audio_mode","master_volume","audio_device","background_audio","audio_buffer","profile","width","height","render_percent","fullscreen","user_data","language","wall_textures","soundtrack","text_package","ui_text_package","text_edits","battle_text","native_labels_package","native_battle_names","native_battle_commands","text_mode","text_font_profile","text_proportional","widescreen","skip_opening","game_data","cursor_scale","fps_limit","present_mode","frame_latency","no_limit"};
 // Read old video choices without making them executable or writable settings.
 // Keep them in the read snapshot so even a concurrent edit to a retired value
 // prevents Keep from overwriting the file. Launch and an explicit successful
@@ -104,10 +104,15 @@ inline std::map<std::basic_string<Char>,std::basic_string<Char>> audio_environme
     const auto text=[](const char*p){Text out;while(*p)out.push_back(Char(*p++));return out;};
     const auto read=[&](const char*key,const char*fallback){auto i=values.find(text(key));return i==values.end()?text(fallback):i->second;};
     const auto background=read("background_audio","play"),buffer=read("audio_buffer","1024"),device=read("audio_device","");
+    const auto volume=read("master_volume","100");
+    unsigned percent=0;
+    require(!volume.empty()&&volume.size()<=3,"master_volume must be 0..100");
+    for(const auto ch:volume){require(ch>=Char('0')&&ch<=Char('9'),"master_volume must be 0..100");percent=percent*10+unsigned(ch-Char('0'));}
+    require(percent<=100,"master_volume must be 0..100");
     valid_audio_device(device);
     require(background==text("play")||background==text("mute"),"background_audio must be play or mute");
     require(buffer==text("256")||buffer==text("512")||buffer==text("1024")||buffer==text("2048"),"audio_buffer must be 256, 512, 1024 or 2048 frames");
-    return {{text("PS2_AUDIO_BACKGROUND"),background},{text("PS2_AUDIO_BUFFER"),buffer},{text("PS2_AUDIO_DEVICE"),device}};
+    return {{text("PS2_MASTER_VOLUME"),volume},{text("PS2_AUDIO_BACKGROUND"),background},{text("PS2_AUDIO_BUFFER"),buffer},{text("PS2_AUDIO_DEVICE"),device}};
 }
 // Canonical advanced presentation configuration, shared by native launcher/GUI.
 // Auto adds no override: the backend keeps its supported-mode/default policy.
@@ -247,6 +252,7 @@ struct Video {
     int render_percent=default_render_percent;
     bool widescreen=false;
     int present_mode=-1,frame_latency=-1; // -1 preserves unknown keys; host startup supplies requested values
+    int master_volume=-1; // -1 preserves unknown saved setting; 0..100 output-only gain
     int audio_mode=-1; // -1 preserves unknown legacy setting; 0 adaptive, 1 direct
     bool audio_device_known=false; // unknown snapshots preserve the saved exact name
     std::optional<std::string> texture_pack, music_pack; // persisted paths; nullopt leaves the current setting alone
@@ -262,6 +268,7 @@ inline Settings video_patch(const Video &v) {
     require(std::find(render_percentages.begin(),render_percentages.end(),v.render_percent)!=render_percentages.end(),"invalid render percentage");
     require(v.cursor==0||v.cursor==100||v.cursor==150||v.cursor==200,"invalid cursor setting");
     require(v.present_mode>=-1&&v.present_mode<int(presentation_modes.size())&&v.frame_latency>=-1&&v.frame_latency<=8,"invalid presentation setting");
+    require(v.master_volume>=-1&&v.master_volume<=100,"invalid master volume");
     require(v.audio_mode>=-1&&v.audio_mode<=1,"invalid audio mode");
     require(v.audio_background>=-1&&v.audio_background<=1,"invalid background audio");
     require(v.audio_buffer==-1||std::find(audio_buffers.begin(),audio_buffers.end(),v.audio_buffer)!=audio_buffers.end(),"invalid audio buffer");
@@ -272,6 +279,7 @@ inline Settings video_patch(const Video &v) {
     if(v.audio_device_known){valid_audio_device(v.audio_device);patch["audio_device"]=v.audio_device;}
     if(v.audio_background>=0)patch["background_audio"]=v.audio_background?"mute":"play";
     if(v.audio_buffer>=0)patch["audio_buffer"]=std::to_string(v.audio_buffer);
+    if(v.master_volume>=0)patch["master_volume"]=std::to_string(v.master_volume);
     if(v.audio_mode>=0)patch["audio_mode"]=v.audio_mode?"direct":"adaptive";
     if(v.present_mode>=0)patch["present_mode"]=presentation_modes[std::size_t(v.present_mode)];
     if(v.frame_latency>=0)patch["frame_latency"]=std::to_string(v.frame_latency);

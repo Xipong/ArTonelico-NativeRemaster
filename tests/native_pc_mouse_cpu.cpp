@@ -171,36 +171,59 @@ int main() {
     host.audio=true;page::host_publish(host);check(!page::pointer_live());
     check(page::host_complete(request,host,true));update();check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
     check(!desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
-    const char* audio[]{"  Audio: Direct","  Background: Mute","  Buffer (restart): 512","  Output (restart): Named","  Basic settings"};
+    const char* audio[]{"  Master volume: 100%","  Audio: Direct","  Background: Mute","  Output (restart): Named","  More audio settings"};
     for(unsigned i=0;i<5;++i)page::string(h,i+1,audio[i]);
-    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,4>{{{0,page::Command::audio_mode},{1,page::Command::background_audio},{2,page::Command::audio_buffer},{3,page::Command::audio_output}}}){
+    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,4>{{{0,page::Command::master_volume},{1,page::Command::audio_mode},{2,page::Command::background_audio},{3,page::Command::audio_output}}}){
         draw();seal();click(row);update();check(page::host_take(request)&&request.command==command);
         check(page::host_complete(request,host,true));update();
     }
+    const std::array editable{page::Command::master_volume,page::Command::audio_mode,page::Command::background_audio,page::Command::audio_output};
     for(unsigned row=0;row<7;++row)for(int step:{-1,1}){
         draw();seal();const auto &r=page::pointer_shown.bounds[row];
         const int x=int(std::int64_t(r[0]+r[2])*65536/(2*pu*640)),y=int(std::int64_t(r[1]+r[3])*65536/(2*pu*448));
         check(transport.wheel(ps2::pc_frame,x,y,step).owned);update();
         const bool changed=page::host_take(request);check(changed==(row<4));
-        if(changed){check(request.step==step);check(page::host_complete(request,host,true));update();}
+        if(changed){
+            check(request.command==editable[row]&&request.step==step);
+            if(row==0)host.master_volume=step<0?95:100;
+            check(page::host_complete(request,host,true));update();
+            if(row==0)page::string(h,1,at1::pc_settings::build(host,0).rows[0].c_str());
+        }
     }
+    const auto write_audio_page=[&]{
+        const auto model=at1::pc_settings::build(host,0);
+        for(unsigned i=0;i<5;++i)page::string(h,i+1,model.rows[i].c_str());
+    };
+    draw();seal();click(4);update();
+    check(page::host_take(request)&&request.command==page::Command::audio_levels);
+    host.audio_levels=true;page::host_publish(host);check(!page::pointer_live());
+    check(page::host_complete(request,host,true));update();write_audio_page();
+    check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
+    draw();seal();click(0);update();
+    check(page::host_take(request)&&request.command==page::Command::audio_buffer);
+    check(page::host_complete(request,host,true));update();
     draw();seal();
     host.soundtrack_available=true;page::host_publish(host);check(!page::pointer_live());
-    const auto soundtrack=at1::pc_settings::build(host,4);
-    page::string(h,5,soundtrack.rows[4].c_str());
-    draw();seal();click(4);update();
+    write_audio_page();draw();seal();click(1);update();
     check(page::host_take(request)&&request.command==page::Command::soundtrack);
     check(page::host_complete(request,host,true));update();
     draw();seal();
-    const auto &soundtrack_row=page::pointer_shown.bounds[4];
+    const auto &soundtrack_row=page::pointer_shown.bounds[1];
     const int sx=int(std::int64_t(soundtrack_row[0]+soundtrack_row[2])*65536/(2*pu*640));
     const int sy=int(std::int64_t(soundtrack_row[1]+soundtrack_row[3])*65536/(2*pu*448));
     check(transport.wheel(ps2::pc_frame,sx,sy,-1).owned);update();
     check(page::host_take(request)&&request.command==page::Command::soundtrack&&request.step==-1);
     check(page::host_complete(request,host,true));update();
-    host.soundtrack_available=false;page::host_publish(host);page::string(h,5,audio[4]);
-    draw();seal();click(4);update();check(page::host_take(request)&&request.command==page::Command::basic);
-    host.audio=false;page::host_publish(host);check(!page::pointer_live());
+    draw();seal();click(4);update();
+    check(page::host_take(request)&&request.command==page::Command::audio);
+    host.audio_levels=false;page::host_publish(host);check(!page::pointer_live());
+    check(page::host_complete(request,host,true));update();write_audio_page();
+    draw();seal();click(4);update();
+    check(page::host_take(request)&&request.command==page::Command::audio_levels);
+    host.audio_levels=true;host.soundtrack_available=false;
+    check(page::host_complete(request,host,true));update();write_audio_page();
+    draw();seal();click(1);update();check(page::host_take(request)&&request.command==page::Command::basic);
+    host.audio=false;host.audio_levels=false;page::host_publish(host);check(!page::pointer_live());
     check(page::host_complete(request,host,true));update();check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
     for(unsigned i=0;i<9;++i)page::string(h,i,lines[i]);
     // Real Apply and Back follow the same native host transaction, not raw pad RAM.

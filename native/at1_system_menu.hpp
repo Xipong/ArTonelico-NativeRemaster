@@ -59,15 +59,16 @@ bool prepare(Cpu &, const Binding &);
 // settings transaction (including preview, keep, cancel and focus-loss rollback).
 // No host publication => the original six-row menu, with no stack extension.
 enum class Command : std::uint32_t {
-    begin, resolution, fullscreen, fps, cursor, render_percent, apply, cancel, advanced, basic, present_mode, frame_latency, audio_mode, audio, background_audio, audio_buffer, audio_output, display, aspect, language, wall_textures, soundtrack, controls, key_edit, key_page, key_save, controls_back, packs, packs_back, choose_textures, clear_textures, choose_music, clear_music
+    begin, resolution, fullscreen, fps, cursor, render_percent, apply, cancel, advanced, basic, present_mode, frame_latency, audio_mode, audio, background_audio, audio_buffer, audio_output, display, aspect, language, wall_textures, soundtrack, controls, key_edit, key_page, key_save, controls_back, packs, packs_back, choose_textures, clear_textures, choose_music, clear_music, audio_levels, master_volume
 };
-inline constexpr bool navigation_command(Command c) {return c==Command::advanced||c==Command::basic||c==Command::audio||c==Command::display||c==Command::controls||c==Command::key_page||c==Command::controls_back||c==Command::packs||c==Command::packs_back;}
-inline constexpr std::array<Command,5> row_commands(bool advanced,bool audio=false,bool walls_available=false,bool soundtrack_available=false,bool controls=false,bool packs=false,bool packs_available=false) {
+inline constexpr bool navigation_command(Command c) {return c==Command::audio_levels||c==Command::advanced||c==Command::basic||c==Command::audio||c==Command::display||c==Command::controls||c==Command::key_page||c==Command::controls_back||c==Command::packs||c==Command::packs_back;}
+inline constexpr std::array<Command,5> row_commands(bool advanced,bool audio=false,bool walls_available=false,bool soundtrack_available=false,bool controls=false,bool packs=false,bool packs_available=false,bool audio_levels=false) {
+    if(audio_levels)return {Command::audio_buffer,soundtrack_available?Command::soundtrack:Command::basic,Command::audio_mode,Command::background_audio,Command::audio};
     if(packs)return {Command::choose_textures,Command::clear_textures,Command::choose_music,Command::clear_music,Command::packs_back};
     if(controls)return {Command::key_edit,Command::key_edit,Command::key_edit,Command::key_edit,Command::key_page};
     // The two existing page identity bits also key the presented mouse ticket.
     if(advanced&&audio)return {Command::aspect,Command::render_percent,Command::advanced,Command::language,packs_available?Command::packs:Command::basic};
-    if(audio)return {Command::audio_mode,Command::background_audio,Command::audio_buffer,Command::audio_output,soundtrack_available?Command::soundtrack:Command::basic};
+    if(audio)return {Command::master_volume,Command::audio_mode,Command::background_audio,Command::audio_output,Command::audio_levels};
     return advanced?std::array{Command::cursor,walls_available?Command::wall_textures:Command::display,Command::present_mode,Command::frame_latency,Command::controls}
                    :std::array{Command::resolution,Command::fullscreen,Command::fps,Command::display,Command::audio};
 }
@@ -124,7 +125,7 @@ inline constexpr int pointer_units=96; // exact fixed24 glyph pen after 3/4 X af
 struct PointerSnapshot {
     std::uint64_t generation{}, frame{}, viewport{}, epoch{};
     std::uint32_t owner{}, header{};
-    bool wide{}, root{}, advanced{}, audio{}, walls_available{}, soundtrack_available{}, controls{}, packs{}, packs_available{};
+    bool wide{}, root{}, advanced{}, audio{}, audio_levels{}, walls_available{}, soundtrack_available{}, controls{}, packs{}, packs_available{};
     unsigned controls_page{};bool key_capture{};
     std::array<RootTarget,20> original{};
     std::array<std::array<int,4>,7> bounds{}; // screen edges in pointer_units per pixel

@@ -21,10 +21,11 @@ struct HostView {
     bool packs=false, packs_available=false, texture_pack_set=false, music_pack_set=false, texture_pack_pending=false, music_pack_pending=false;
     bool soundtrack_available = false, next_installed_soundtrack = false, soundtrack_pending = false;
     bool fullscreen = false;
-    bool advanced = false, audio = false, controls = false, key_capture = false;
+    bool advanced = false, audio = false, audio_levels = false, controls = false, key_capture = false;
     unsigned controls_page = 0;
     std::array<std::array<char,61>,4> key_rows{};
     int present_mode = 0, frame_latency = 0;
+    int master_volume = 100;
     int audio_mode = -1; // 0 adaptive, 1 direct, -1 unknown
     int audio_background = -1, audio_buffer = 1024;
     bool audio_output_default=true;
@@ -67,6 +68,13 @@ inline std::string context_note(const View &view,unsigned selected) {
     if(selected==5)return view.save_for_restart?"Applies on next launch":
                           view.unchanged?"Edit a setting first":"15 s to keep; else restore";
     if(selected==6)return "Back; discard unapplied edits";
+    if(view.audio_levels) {
+        if(selected==0)return "Buffer: smaller may underrun";
+        if(selected==1)return view.soundtrack_available?"Soundtrack: next launch":"Return to basic settings";
+        if(selected==2)return view.audio_mode==1?"Direct: no stretch, may gap":"Adaptive: smooth slowdowns";
+        if(selected==3)return view.audio_background==1?"Mute: source keeps running":"Play: sound while unfocused";
+        return "Return to Audio settings";
+    }
     if(view.advanced&&view.audio) {
         if(selected==0)return view.next_widescreen?"Partial 16:9; restart only":"Original 4:3; restart only";
         if(selected==1) {
@@ -79,11 +87,11 @@ inline std::string context_note(const View &view,unsigned selected) {
                               (view.next_russian||view.russian_available)?"Language: next launch":"Russian package unavailable";
         if(selected==4)return view.packs_available?"Choose external graphics/music":"Return to basic settings";
     } else if(view.audio) {
-        if(selected==0)return view.audio_mode==1?"Direct: no stretch, may gap":"Adaptive: smooth slowdowns";
-        if(selected==1)return view.audio_background==1?"Mute: source keeps running":"Play: sound while unfocused";
-        if(selected==2)return "Buffer: smaller may underrun";
+        if(selected==0)return "Final volume; BGM/SE unchanged";
+        if(selected==1)return view.audio_mode==1?"Direct: no stretch, may gap":"Adaptive: smooth slowdowns";
+        if(selected==2)return view.audio_background==1?"Mute: source keeps running":"Play: sound while unfocused";
         if(selected==3)return view.audio_output_default?"System default on next launch":bounded(view.audio_output_name);
-        if(selected==4)return view.soundtrack_available?"Soundtrack: next launch":"Return to display settings";
+        if(selected==4)return "Buffer and soundtrack";
     } else if(view.advanced) {
         if(selected==0)return view.cursor?"Size also follows display DPI":"Auto: window size and DPI";
         if(selected==1)return view.walls_available?"Wall textures: next launch":"Display and language";
@@ -127,14 +135,18 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
         std::snprintf(rows[4].data(),128,"Controls");
     }
     if(view.audio) {
-        std::snprintf(rows[0].data(),128,"Audio: %s",view.audio_mode==0?"Adaptive":view.audio_mode==1?"Direct":"Unknown");
-        std::snprintf(rows[1].data(),128,"Background: %s",view.audio_background==1?"Mute":"Play");
-        std::snprintf(rows[2].data(),128,"Buffer (restart): %d",view.audio_buffer);
+        std::snprintf(rows[0].data(),128,"Master volume: %d%%",view.master_volume);
+        std::snprintf(rows[1].data(),128,"Audio: %s",view.audio_mode==0?"Adaptive":view.audio_mode==1?"Direct":"Unknown");
+        std::snprintf(rows[2].data(),128,"Background: %s",view.audio_background==1?"Mute":"Play");
         std::snprintf(rows[3].data(),128,"Output (restart): %s",view.audio_output_default?"Default":"Named");
-        std::snprintf(rows[4].data(),128,"Basic settings");
-        if (!view.advanced && view.soundtrack_available)
-            std::snprintf(rows[4].data(),128,"Soundtrack: %s%s",view.next_installed_soundtrack?"Installed":"Original",
-                          view.soundtrack_pending?" *":"");
+        std::snprintf(rows[4].data(),128,"More audio settings");
+        if(view.audio_levels) {
+            rows[3]=rows[2];rows[2]=rows[1];
+            std::snprintf(rows[0].data(),128,"Buffer (restart): %d",view.audio_buffer);
+            std::snprintf(rows[1].data(),128,"Basic settings");
+            if(view.soundtrack_available)std::snprintf(rows[1].data(),128,"Soundtrack: %s%s",view.next_installed_soundtrack?"Installed":"Original",view.soundtrack_pending?" *":"");
+            std::snprintf(rows[4].data(),128,"Audio settings");
+        }
     }
     if(view.advanced&&view.audio) {
         std::snprintf(rows[0].data(),128,"Aspect: %s%s",view.next_widescreen?"16:9 (partial)":"4:3 (classic)",view.aspect_pending?" *":"");
@@ -191,6 +203,10 @@ struct Message {
     std::u32string_view default_text;
 };
 inline constexpr Message note_translations[]{
+    {"Open More audio settings.","audio.levels.open",U"Откройте другие настройки"},
+    {"Buffer and soundtrack","audio.levels.hint",U"Буфер и музыка"},
+    {"Final volume; BGM/SE unchanged","audio.volume.hint",U"Баланс музыки и звуков прежний"},
+    {"Return to Audio settings","audio.levels.back",U"Назад к настройкам звука"},
     {"Texture change: next launch","packs.texture_pending",U"Текстуры: после перезапуска"},
     {"Music change: next launch","packs.music_pending",U"Музыка: после перезапуска"},
     {"Custom texture folder saved","packs.texture_saved",U"Папка текстур сохранена"},
@@ -284,6 +300,7 @@ static_assert([] {
 inline constexpr Message settings_labels[]{
     {"Output (restart): Default", "audio.output.default", U"Выход (рестарт): системный"},
     {"Output (restart): Named", "audio.output.named", U"Выход (рестарт): выбранный"},
+    {"More audio settings","audio.levels",U"Другие настройки звука"},
     {"Audio settings", "menu.audio", U"Настройки звука"},
     {"Background: Mute", "audio.background.mute", U"В фоне: без звука"},
     {"Background: Play", "audio.background.play", U"В фоне: со звуком"},
@@ -347,7 +364,7 @@ inline std::optional<at1::pc_settings_text::Fields> text_fields(std::string_view
         key == "soundtrack.original" || key == "soundtrack.installed" || key == "packs.texture_choose" || key == "packs.music_choose") return Fields(pending_fields);
     if (key == "display.fps.cap" || key == "display.fps.old") return Fields(fps_fields);
     if (key == "audio.buffer.frames" || key == "display.queue.frames") return Fields(frames_fields);
-    if (key == "cursor.size.percent" || key == "cursor.legacy.percent") return Fields(percent_fields);
+    if (key == "audio.master.percent" || key == "cursor.size.percent" || key == "cursor.legacy.percent") return Fields(percent_fields);
     if (key == "preview.countdown") return Fields(seconds_fields);
     if (key == "display.mode.value" || key == "display.queue.value")
         return Fields(value_fields);
@@ -481,7 +498,8 @@ inline bool russian_line(unsigned index, std::string_view source, std::u32string
         const auto percent = ascii(suffix.ends_with('%') ? suffix.substr(0, suffix.size() - 1) : suffix);
         return append(key, std::u32string(label) + original, {percent});
     };
-    return cursor_value(cursor_prefix, "cursor.size.percent", U"Размер курсора: ") ||
+    return cursor_value("Master volume: ", "audio.master.percent", U"Общая громкость: ") ||
+           cursor_value(cursor_prefix, "cursor.size.percent", U"Размер курсора: ") ||
            cursor_value(old_cursor_prefix, "cursor.legacy.percent", U"Курсор: ") ||
            value("Buffer (restart): ", "audio.buffer.frames", U"Буфер (перезапуск): ") ||
            value("Mode: ", "display.mode.value", U"Вывод: ") ||

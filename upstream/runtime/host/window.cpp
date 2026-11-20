@@ -975,6 +975,7 @@ bool set_player_video(const host_settings::Video &target,std::string &error) {
     g_cursor.set_scale(target.cursor);g_cursor.update(g_window);
     // Only request callback-owned changes after fallible window/GPU operations.
     // Preview cancellation/timeout uses this same setter and restores audio too.
+    if(g_pipe&&target.master_volume>=0)g_pipe->request_volume(target.master_volume);
     if(g_pipe&&target.audio_mode>=0)g_pipe->request_adaptive(target.audio_mode==0);
     if(g_pipe&&target.audio_background>=0)g_pipe->request_muted(target.audio_background==1&&!g_desktop.focused());
     // Store only the values consumed by this live transaction.
@@ -982,6 +983,7 @@ bool set_player_video(const host_settings::Video &target,std::string &error) {
     g_live_video.fps=target.fps;g_live_video.cursor=target.cursor;
     g_live_video.render_percent=target.render_percent;g_live_video.present_mode=target.present_mode;
     g_live_video.frame_latency=target.frame_latency;
+    if(target.master_volume>=0)g_live_video.master_volume=target.master_volume;
     if(target.audio_mode>=0)g_live_video.audio_mode=target.audio_mode;
     if(target.audio_background>=0)g_live_video.audio_background=target.audio_background;
     std::fprintf(stderr,"[settings] host window %dx%d fullscreen=%d present_cap=%d cursor=%d render_percent=%d present_mode=%d frame_latency=%d; EE/audio speed unchanged\n",
@@ -1074,7 +1076,7 @@ void load_pc_settings_text(const std::filesystem::path &settings_path) {
 }
 
 std::string audio_output_label(const std::string&);
-bool g_system_settings = false, g_system_advanced = false, g_system_audio = false, g_system_packs = false;
+bool g_system_settings = false, g_system_advanced = false, g_system_audio = false, g_system_audio_levels = false, g_system_packs = false;
 bool content_packs_available() {
 #if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER) && defined(PS2_GPU)
     return !g_settings.path.empty();
@@ -1203,7 +1205,7 @@ ps2::at1_system_menu::HostView system_settings_view() {
     result.recovery = g_settings.recovery;
     result.save_for_restart = g_system_settings && g_settings.restart_only();
     result.unchanged = !g_system_settings || g_settings.draft == g_settings.current;
-    result.advanced = g_system_settings && g_system_advanced;result.audio=g_system_settings&&g_system_audio;
+    result.advanced = g_system_settings && g_system_advanced;result.audio=g_system_settings&&g_system_audio;result.audio_levels=result.audio&&g_system_audio_levels;
     result.widescreen = ps2::g_options.widescreen;
     result.packs=g_system_settings&&g_system_packs;result.packs_available=content_packs_available();
     const auto &video = g_system_settings ? g_settings.draft : g_settings.current;
@@ -1227,7 +1229,7 @@ ps2::at1_system_menu::HostView system_settings_view() {
     result.soundtrack_pending = video.soundtrack != g_settings.boot.soundtrack;
     result.render_percent=video.render_percent;
     result.width=video.width; result.height=video.height; result.fullscreen=video.fullscreen;
-    result.fps=video.fps; result.cursor=video.cursor;result.audio_mode=video.audio_mode;result.audio_background=video.audio_background;result.audio_buffer=video.audio_buffer;
+    result.fps=video.fps; result.cursor=video.cursor;result.master_volume=video.master_volume;result.audio_mode=video.audio_mode;result.audio_background=video.audio_background;result.audio_buffer=video.audio_buffer;
     result.audio_output_default=video.audio_device.empty();
     // Keep exact UTF-8 identity in settings; the source widget gets a numbered,
     // bounded ASCII preview. Enumerate only while displaying the Audio page.
@@ -1269,7 +1271,7 @@ ps2::at1_system_menu::HostView system_settings_view() {
 bool reset_system_settings() {
     if (g_system_settings && !g_settings.cancel(set_player_video)) return false;
     g_system_controls=false;g_controls_capture=-1;g_controls_note.clear();
-    g_system_settings = false;g_system_advanced=false;g_system_audio=false;g_system_packs=false;
+    g_system_settings = false;g_system_advanced=false;g_system_audio=false;g_system_audio_levels=false;g_system_packs=false;
     ps2::at1_system_menu::host_reset();
     return true;
 }
@@ -1339,7 +1341,7 @@ void service_system_settings() {
             case page::Command::cancel: action=quickmenu::Command::cancel; break;
             case page::Command::advanced:case page::Command::basic:case page::Command::display:
             case page::Command::present_mode:case page::Command::frame_latency:case page::Command::audio_mode:
-            case page::Command::audio:case page::Command::background_audio:case page::Command::audio_buffer:case page::Command::audio_output:break;
+            case page::Command::master_volume:case page::Command::audio_levels:case page::Command::audio:case page::Command::background_audio:case page::Command::audio_buffer:case page::Command::audio_output:break;
             case page::Command::language:case page::Command::wall_textures:case page::Command::soundtrack:break;
             case page::Command::controls:case page::Command::controls_back:case page::Command::packs:case page::Command::packs_back:
             case page::Command::choose_textures:case page::Command::clear_textures:case page::Command::choose_music:case page::Command::clear_music:
@@ -1347,7 +1349,7 @@ void service_system_settings() {
             }
             const bool page_request=page::navigation_command(request.command);
             const bool advanced_field=request.command==page::Command::present_mode||request.command==page::Command::frame_latency;
-            const bool audio_field=request.command==page::Command::audio_mode||request.command==page::Command::background_audio||request.command==page::Command::audio_buffer||request.command==page::Command::audio_output;
+            const bool audio_field=request.command==page::Command::master_volume||request.command==page::Command::audio_mode||request.command==page::Command::background_audio||request.command==page::Command::audio_buffer||request.command==page::Command::audio_output;
             const bool language_field=request.command==page::Command::language;
             const bool walls_field = request.command == page::Command::wall_textures;
             const bool soundtrack_field = request.command == page::Command::soundtrack;
@@ -1355,12 +1357,13 @@ void service_system_settings() {
                 if(g_settings.preview){if(!g_settings.recovery)g_settings.note="Keep or cancel the preview before editing.";}
                 else if(page_request) {
                     g_system_advanced=request.command==page::Command::advanced||request.command==page::Command::display;
-                    g_system_audio=request.command==page::Command::audio||request.command==page::Command::display;
+                    g_system_audio=request.command==page::Command::audio||request.command==page::Command::audio_levels||request.command==page::Command::display;
+                    g_system_audio_levels=request.command==page::Command::audio_levels;
                     accepted=true;g_settings.note.clear();
                 } else if (soundtrack_field) {
                     using Soundtrack = at1_player_settings::Soundtrack;
                     auto &soundtrack = g_settings.draft.soundtrack;
-                    if (!g_system_audio || g_system_advanced) g_settings.note = "Open Audio settings first.";
+                    if (!g_system_audio || g_system_advanced || !g_system_audio_levels) g_settings.note = "Open More audio settings.";
                     else if (g_settings.path.empty() || soundtrack == Soundtrack::unavailable)
                         g_settings.note = "Soundtrack pack unavailable";
                     else {
@@ -1393,6 +1396,8 @@ void service_system_settings() {
                         g_settings.draft.present_mode=host_settings::cycle(std::max(0,g_settings.draft.present_mode),request.step,{0,1,2,3,4});
                     else if(request.command==page::Command::frame_latency)
                         g_settings.draft.frame_latency=host_settings::cycle(std::max(0,g_settings.draft.frame_latency),request.step,{0,1,2,3,4,5,6,7,8});
+                    else if(request.command==page::Command::master_volume)
+                        g_settings.draft.master_volume=std::clamp(g_settings.draft.master_volume+(request.step<0?-5:5),0,100);
                     else if(request.command==page::Command::audio_mode)
                         g_settings.draft.audio_mode=host_settings::cycle(g_settings.draft.audio_mode,request.step,{0,1});
                     else if(request.command==page::Command::background_audio)
@@ -1406,8 +1411,8 @@ void service_system_settings() {
                        !(g_system_advanced&&g_system_audio))g_settings.note="Open Display settings first.";
             else if (request.command == page::Command::begin || request.command == page::Command::cancel || g_system_settings) {
                 accepted=edit_player_setting(action, request.step);
-                if (request.command==page::Command::begin) {g_system_settings=accepted;g_system_advanced=false;g_system_audio=false;g_system_packs=false;}
-                if (request.command==page::Command::cancel && accepted) {g_system_settings=false;g_system_advanced=false;g_system_audio=false;g_system_packs=false;}
+                if (request.command==page::Command::begin) {g_system_settings=accepted;g_system_advanced=false;g_system_audio=false;g_system_audio_levels=false;g_system_packs=false;}
+                if (request.command==page::Command::cancel && accepted) {g_system_settings=false;g_system_advanced=false;g_system_audio=false;g_system_audio_levels=false;g_system_packs=false;}
             }
         }
         page::host_complete(request, system_settings_view(), accepted);
@@ -2786,6 +2791,11 @@ bool open_window(bool fullscreen) {
     g_settings.current.wall_textures = at1_player_settings::wall_textures(ps2::os::env("PS2_PLAYER_WALL_TEXTURES"));
     g_settings.current.soundtrack = at1_player_settings::soundtrack(ps2::os::env("PS2_PLAYER_SOUNDTRACK"));
     g_settings.current.fps=present_fps;g_settings.current.cursor=cursor_scale;
+    g_settings.current.master_volume=100;
+    try {
+        const auto env=at1_player_settings::audio_environment(at1_player_settings::Settings{{"master_volume",ps2::os::env("PS2_MASTER_VOLUME").empty()?"100":ps2::os::env("PS2_MASTER_VOLUME")}});
+        g_settings.current.master_volume=std::stoi(env.at("PS2_MASTER_VOLUME"));
+    } catch(...) {} // invalid direct-run environment retains unity
     g_settings.current.audio_mode=ps2::os::env("PS2_AUDIO_STRETCH")=="0"?1:0;
     g_settings.current.audio_device=ps2::os::env("PS2_AUDIO_DEVICE");
     try{at1_player_settings::valid_audio_device(g_settings.current.audio_device);g_settings.current.audio_device_known=true;}catch(...){g_settings.current.audio_device_known=false;}
@@ -2915,6 +2925,7 @@ bool open_window(bool fullscreen) {
     static ps2sound::PipeConfig config;
     const std::string stretch = ps2::os::env("PS2_AUDIO_STRETCH"), stretch_max = ps2::os::env("PS2_AUDIO_STRETCH_MAX");
     config.stretch = stretch != "0";
+    config.master_volume=g_settings.current.master_volume;
     if (const double limit = std::atof(stretch_max.c_str()); limit >= 1.5 && limit <= 20.0) config.max_ratio = limit;
     static ps2sound::SoundPipe pipe(config);
     g_pipe = &pipe;
@@ -2935,6 +2946,7 @@ bool open_window(bool fullscreen) {
         if(g_pipe)g_pipe->flush();
         g_beep_request.store(-1);
     });
+    g_pipe->request_volume(g_settings.current.master_volume);
     g_audio_ops.buffer_frames=static_cast<std::uint16_t>(g_settings.current.audio_buffer);
     g_audio_ops.requested_name=ps2::os::env("PS2_AUDIO_DEVICE");
     g_pipe->request_muted(g_live_video.audio_background==1&&!g_desktop.focused());
