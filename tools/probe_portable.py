@@ -291,7 +291,10 @@ def main() -> int:
     if not planned_files_match(plan, winpath(source)):
         raise RuntimeError('public dry-run chose a different boot source: ' + planned.stdout[-2000:])
     plan_text = plan.get('environment', {}).get('PS2_AT1_TEXT_PACKAGE')
-    expected_language = a.language or ('ru-opening' if a.resource_pack and plan_text else 'japanese')
+    # The installed INI can select a translation without a CLI override or a
+    # manifest. Infer that default from the actual plan; explicit requests still
+    # have to match the executed language in accepted().
+    expected_language = a.language or ('ru-opening' if plan_text else 'japanese')
     if a.require_nemo_arrival and not plan_text:
         raise RuntimeError('the selected resource manifest did not configure a translation')
     if a.check_first_save and any(data.iterdir()):
@@ -410,7 +413,7 @@ def main() -> int:
         ok = ok and fresh_save
     if a.no_hd and not external_hd_disabled(plan, text):
         ok = False
-    surface = re.findall(r'^\[gpu\] presenting with (\w+) \(the surface offers [^\r\n]+\), frame latency ([^\r\n]+)$', text, re.M)
+    surface = re.findall(r'^\[gpu\] presenting with (\w+) \(the surface offers [^\r\n]+\), frame latency ([^\r\n]+)\r?$', text, re.M)
     surface_mode, surface_latency = surface[-1] if surface else (None, None)
     expected_mode = {'fifo':'Fifo','mailbox':'Mailbox','immediate':'Immediate','relaxed':'FifoRelaxed'}.get(a.present_mode or '')
     expected_latency = (None if a.frame_latency is None else
