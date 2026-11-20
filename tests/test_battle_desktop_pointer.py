@@ -106,9 +106,9 @@ void render_sword(int offset=0,bool finish=true){
  bp::notify(c,bp::Seam::draw_end); // deliberately NOT a collection seal
  if(finish){c={};c.budget=100000;c.r[4].w[0]=0x200;c.r[5].w[0]=W;c.r[29].w[0]=SP;c.r[31].w[0]=0x1cf1d0;label_native(c,0,0);}
 }
-void submit(bool success=true){
+void submit(bool success=true,bool viewport_matches=true){
  ++tick;co.on_frame_submitted(ram(),tick);
- bool ok=false;std::thread render([&]{ok=co.on_frame_presented(tick,success);});render.join();
+ bool ok=false;std::thread render([&]{ok=co.on_frame_presented(tick,success,viewport_matches);});render.join();
  check(ok,"matching submitted render ACK");co.frame_boundary(ram());
 }
 void present(int offset=0){render_sword(offset);submit();}
@@ -128,7 +128,7 @@ void target_birth(){
  c.r[18].w[0]=B;c.r[29].w[0]=SP;st32(SP+40,0x1cf830);bp::notify(c,bp::Seam::target_ready);
  check(co.owner()==dp::Owner::battle&&co.battle_binding().stage==bp::Stage::target&&co.battle_binding().active,"target native lifetime");
 }
-void target_present(int offset=0,bool scratch=false){
+void target_present(int offset=0,bool scratch=false,bool viewport_matches=true){
  // Post-projection producer seam fixture. The separate target witness executes
  // actual original actor/sprite/GS packet producers rather than these bytes.
  Cpu c{};c.r[4].w[0]=B;bp::notify(c,bp::Seam::target_draw_begin);
@@ -139,7 +139,7 @@ void target_present(int offset=0,bool scratch=false){
  const int xy[4][2]={{300,120},{360,120},{300,200},{360,200}};
  for(int i=0;i<4;++i){st32(p+64+32*i,(1728+xy[i][0]+offset)*16);st32(p+68+32*i,(1824+xy[i][1])*16);st32(s+128+16*i,ld32(p+64+32*i));st32(s+132+16*i,ld32(p+68+32*i));}
  c.r[29].w[0]=s;c.r[20].w[0]=ENEMY2+28080;c.r[12].w[0]=p;c.r[16].w[0]=writer;bp::notify(c,bp::Seam::body_drawn);
- c.r[23].w[0]=B;bp::notify(c,bp::Seam::target_draw_end);submit();
+ c.r[23].w[0]=B;bp::notify(c,bp::Seam::target_draw_end);submit(true,viewport_matches);
 }
 void target_accept(unsigned pad=0,unsigned fault=0){
  setup_cpu();st32(0xadea30,pad);g_cpu.budget=100000;g_cpu.r[4].w[0]=B;g_cpu.r[29].w[0]=SP;g_cpu.r[31].w[0]=0x1cf874;
@@ -318,6 +318,25 @@ int main(int argc,char **argv){try{
  target_accept();check(target_setters==target_before&&!co.battle_binding().active&&ld16(TARGET+104)==0,"slot reuse resurrected ACK target");
  target_birth();target_present();click(320,140);tick+=3;target_before=target_setters;target_accept();
  check(target_setters==target_before&&ld16(TARGET+104)==0,"stale target ACK accepted");
+ // In widescreen, source x=[460,520] appears at display x=[425,470].
+ // Click display x=430 (source x=466.67), outside the untransformed quad.
+ transport.publish_environment({true,true,true,7});
+ const auto click_wide=[&](int display_x) {
+   return transport.click_window(tick,2*display_x,225,{0,0,1280,720},7,false);
+ };
+ target_birth();target_present(160,true);
+ check(click_wide(430).owned,"native wide ACK did not publish target");
+ target_present(160,true,false);target_before=target_setters;target_accept();
+ check(target_setters==target_before&&ld16(TARGET+104)==0&&!click_wide(430).owned,
+       "pillarboxed fallback ACK retained a queued wide target");
+ target_birth();target_present(160,true);
+ click_wide(495);target_before=target_setters;target_accept();
+ check(target_setters==target_before&&ld16(TARGET+104)==0,"raw unprojected coordinate selected a wide target");
+ check(click_wide(430).owned,"native wide ACK did not publish target");
+ target_present(70,true);target_accept();
+ check(target_setters==target_before+1&&ld16(TARGET+88)==202&&ld16(TARGET+104)==1,
+       "wide exact historical image did not commit the clicked original target");
+ transport.publish_environment({true,true,false,7});
  // Transport's legacy event freshness stays separate from clicked image token.
  transport.publish({desktop_input::SurfaceKind::menu,999,tick-1,false,false});transport.click(tick,1,2,false);
  desktop_input::PointerCommand command{};check(transport.take(tick,999,command)&&command.frame==tick&&command.presented_frame==tick-1,"transport clocks conflated");
@@ -328,7 +347,7 @@ int main(int argc,char **argv){try{
   check(!desktop_input::keyboard_navigation().active(tick,transport.environment()),"battle birth inherited lease");
   if(target)target_present();else present();
   check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"battle ACK lacks lease");
-  if(wide)check(!click(320,140).owned,"wide battle leaked pointer geometry");
+  if(wide&&!target)check(!click(320,140).owned,"wide command leaked unproven pointer geometry");
   for(unsigned f=0;f<120;++f){++tick;co.frame_boundary(ram());
    check(pressed(g_cpu,0x1000)==0x1000,"battle changed native keyboard operand");
    check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"battle keyboard lifetime oscillated");}

@@ -55,6 +55,17 @@ Binding: actual retail ELF SHA256 `2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b
 
 Command opening не считается ready: W countdown12/phase1 должен завершиться original `0x13ce60/0x13d1d8` до countdown0/phase0, scale100/100, alpha128, W+13=1; selector flags&0x300=0x300, raw phase W+1464==W+1468. Closing/animation refused.
 
+## Native widescreen target stage
+
+The same single-living-enemy Attack target now accepts clicks in 16:9 only
+after successful presentation with a matching source viewport. Enemy body
+packets retain original GS coordinates; the click reverses the native scene
+projection `x_display = 0.75 * x_source + 80` using the shared normalized
+source viewport. Pillarboxed fallback images cannot admit wide target clicks.
+The wide command ring remains keyboard/gamepad-only; its label/sword display
+binding was not established by this target change. No battle rules, target
+setter, command result, HP or global pad input are changed.
+
 ## Реальная geometry
 
 ### Attack sword / label

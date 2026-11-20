@@ -1302,7 +1302,9 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             }
             battle_presented_=s.battle; battle_presented_valid_=s.viewport_matches;
             battle_acked_.remember(s.battle);
-            if (!environment_.wide_layout() && s.viewport_matches) transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,s.battle.binding.stage==at1_battle_pointer::Stage::target,true});
+            const bool target=s.battle.binding.stage==at1_battle_pointer::Stage::target;
+            if (s.viewport_matches && (target || !environment_.wide_layout()))
+                transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,target,true});
             else transport_.clear(); // source ACK admits keys, never guessed wide hits
             battle_navigation_=s.battle.binding;
             desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
@@ -1543,7 +1545,10 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
     const auto b=battle_identity_; const auto w=b.owner+bp::ring_offset;
     if (seam==Seam::target_draw_begin && b.stage==bp::Stage::target) {
         battle_collected_valid_=false;
-        if (c.r[4].w[0]==b.owner) battle_.begin_draw(ram,b,collection_token_,{0,0,65536,65536,environment_.revision()});
+        // Body seams read original GS X/Y. Use the exact inverse of the
+        // native wide scene's centered affine, only consumed after matched ACK.
+        if (c.r[4].w[0]==b.owner) battle_.begin_draw(ram,b,collection_token_,
+            ::at1::ui_coordinates::source::normalized_viewport(environment_.wide_layout(),environment_.revision()));
         else battle_.reset();
     } else if (seam==Seam::target_draw_end && b.stage==bp::Stage::target) {
         if (c.r[23].w[0]==b.owner)
@@ -1580,7 +1585,7 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
         if(seam==Seam::before_selector&&b.stage==bp::Stage::command&&battle_pending_&&battle_.wheel_pending())return;
 
         battle_.cancel(); battle_pending_=false;
-        if (environment_.wide_layout()) return; // authenticated keyboard-only source owner
+        if (environment_.wide_layout() && b.stage!=bp::Stage::target) return; // ring/label geometry not proven wide
         if (!battle_presented_valid_ || consumed_battle_==b.generation) return;
         desktop_input::PointerCommand command{};
         for (unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,command);++n) {
