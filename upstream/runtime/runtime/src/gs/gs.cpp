@@ -1,5 +1,7 @@
 #include "at1_model_transport.hpp"
+#include "at1_scene_capture.hpp"
 #include "at1_title_backdrop.hpp"
+#include "at1_new_game_transition.hpp"
 #include "at1_fmv_hooks.hpp"
 #include "at1_ordered_gif_capture.hpp"
 #include "gs.hpp"
@@ -78,6 +80,7 @@ constexpr bool gpu_on() { return false; }
 // includes the VU outbox, and no pointer/pending native work enters a savestate.
 enum class TitleOp { none, begin, finish, cancel };
 enum class FmvOp { none, begin, finish };
+enum class NewGameOp { none, begin, finish };
 struct NativeUiRequest : std::enable_shared_from_this<NativeUiRequest> {
     const at1::native_ui::Canvas *canvas = nullptr;
     const at1::window_ui::Canvas *window = nullptr;
@@ -87,6 +90,9 @@ struct NativeUiRequest : std::enable_shared_from_this<NativeUiRequest> {
     at1_fmv::Frame *movie_frame{};
     std::uint64_t movie_id{};
     FmvOp movie_op{};
+    at1_new_game_transition::Frame new_game_frame{};
+    std::uint64_t new_game_id{};
+    NewGameOp new_game_op{};
     std::atomic<std::uint32_t> done{0};
     bool accepted = false;
 };
@@ -97,22 +103,29 @@ bool native_sprite_ready();
 // Only the synchronous, prevalidated replay sets this. No queued work can
 // run while it is set; retail transfers and draws outside replay are untouched.
 void (*title_replay)(const State &, const Vertex *) = nullptr;
+// FMV and complete CT24 strips retain IMAGE and share this draw-only slot.
 void (*fmv_kick)(const State &, const Vertex *) = nullptr;
 #endif
-struct TitleCapture : OrderedGifCapture<at1_title_backdrop::max_capture_qwc> {
+struct TitleCapture : OrderedGifCapture<std::max(at1_title_backdrop::max_capture_qwc, at1_title_backdrop::strip_stream_qwc)> {
     at1_title_backdrop::Plan plan{};
-    void replay() { OrderedGifCapture::replay(gif::render); }
+    std::vector<std::uint8_t> snapshot;
+    void replay() {
+        OrderedGifCapture::replay(gif::render);
+        plan = {};
+        snapshot.clear();
+    }
 };
 TitleCapture g_title_capture;
 // Nothing outside this PATH3 run may be reordered: drain the saved prefix
 // before any other operation (including reset, vblank, overflow or PATH1/2).
 bool stage_title_gif(const queue::Header &h, const std::uint8_t *payload) {
     if (!g_title_capture.id) return false;
-    if (h.type == queue::kNativeUi) {
+    if (h.type == queue::kNativeUi && h.bytes == sizeof(std::uintptr_t)) {
         std::uintptr_t pointer;
         std::memcpy(&pointer, payload, sizeof pointer);
         const auto *req = reinterpret_cast<NativeUiRequest *>(pointer);
-        if (req->title_op != TitleOp::none && req->title_id == g_title_capture.id) return false;
+        if ((req->title_op == TitleOp::finish || req->title_op == TitleOp::cancel) &&
+            req->title_id == g_title_capture.id) return false;
     }
     if (h.type == queue::kGif && h.arg0 == 3 && g_title_capture.append(payload, h.arg1, h.bytes)) return true;
     static bool reported = false;
@@ -125,6 +138,40 @@ bool stage_title_gif(const queue::Header &h, const std::uint8_t *payload) {
     g_title_capture.replay();
     return false;
 }
+#ifdef PS2_GPU
+bool strip_draw_state(const at1_title_backdrop::Plan &p, const State &s) {
+    using namespace at1_title_backdrop;
+    const auto &c = s.ctx[0];
+    const unsigned fb = c.frame & 511u, bp = p.tex0 & 0x3fffu;
+    constexpr auto frame = (10ull << 16) | (1ull << 24);
+    constexpr auto scissor = ((width - 1ull) << 16) | ((height - 1ull) << 48);
+    if ((c.frame & ~511ull) != frame || c.scissor != scissor || c.test || !(c.zbuf & (1ull << 32)) ||
+        c.clamp || c.tex1 || c.fba || c.alpha != 0x44 || s.prmodecont != 1 || s.texa != 128 ||
+        s.texclut || s.scanmsk || s.dthe || s.colclamp != 1 || s.pabe || s.count ||
+        (c.xyoffset & ~0xffff0000ffffull) || (c.xyoffset & 0x000f0000000full) || (p.x & 15u) || (p.y & 15u)) return false;
+
+    // In this profile both CT24 regions have a 10-page stride, and each
+    // 640x32 upload covers one complete physical row of 10 GS pages.
+    // Forbid wrap and any write/read overlap with that rolling scratch.
+    const unsigned scratch = bp / 32, end = fb + 10 * strips;
+    if ((bp & 31u) || !scratch || scratch + 10 > 512 || end > 512 ||
+        (fb < scratch + 10 && scratch < end)) return false;
+
+    const int x = (int(p.x) - int(c.xyoffset & 65535u)) / 16;
+    const int y = (int(p.y) - int(c.xyoffset >> 32 & 65535u)) / 16;
+    if (x >= int(width) || x <= -int(width) || y >= int(height) || y <= -int(height)) return false;
+    // The exact TEX0 admits only CLD=1/CBP0/CSM1/CPSM32/CSA0. Its 16 reads
+    // are the CT32 swizzle words at x=0..7,y=0..1 on page 0 (gs.wgsl).
+    // CT24 shares this address mapping; no other framebuffer page can alias
+    // those words. Advance a write only if the clipped first retail strip
+    // would already have made that same write before later CLD requests.
+    if (!fb && x <= 7 && x + int(width) > 0)
+        for (int py = 0; py < 2; ++py)
+            if (py >= y + int(strip_height) && py < y + int(height)) return false;
+    return true;
+}
+#endif
+
 bool render_title(const NativeUiRequest &request, bool transfer_blocked) {
 #ifdef PS2_GPU
     auto &capture = g_title_capture;
@@ -132,7 +179,17 @@ bool render_title(const NativeUiRequest &request, bool transfer_blocked) {
         if (capture.id) capture.replay();
         if (transfer_blocked || !gpu_on() || !native_sprite_ready() || !gif::native_ui_render_ready() ||
             at1::model_transport::receiver.active()) return false;
-        capture.plan = *request.title;
+        auto plan = *request.title;
+        if (plan.draw_only) {
+            if (!strip_draw_state(plan, g_state)) return false;
+            const auto rgb = plan.layers[0].rgb;
+            // The EE waiter owns the source bytes until this admission
+            // returns. The render transaction owns its immutable snapshot.
+            try { capture.snapshot.assign(rgb.begin(), rgb.end()); }
+            catch (const std::bad_alloc &) { return false; }
+            plan.layers[0].rgb = capture.snapshot;
+        }
+        capture.plan = plan;
         capture.id = request.title_id;
         return true;
     }
@@ -148,6 +205,29 @@ bool render_title(const NativeUiRequest &request, bool transfer_blocked) {
         }
         capture.replay();
         return false;
+    }
+    if (capture.plan.draw_only) {
+        if (!native_sprite_ready() || !gif::native_ui_render_ready() || !strip_draw_state(capture.plan, g_state) ||
+            !at1_title_backdrop::qualify_strips(capture.stream(), capture.plan, sampling) ||
+            !gpu::prepare_title(g_state, capture.plan)) {
+            capture.replay();
+            return false;
+        }
+        // Unlike the title skip, this scope intercepts ONLY raster kicks.
+        // The real GIF/GS path executes every IMAGE, CLD and TEXFLUSH.
+        static unsigned kicks;
+        struct Scope {
+            Scope() {
+                kicks = 0;
+                fmv_kick = [](const State &s, const Vertex *v) {
+                    if (kicks++ == 0) gpu::consume_title_sprite(s, v);
+                };
+            }
+            ~Scope() { fmv_kick = nullptr; }
+        } scope;
+        capture.replay();
+        assert(kicks == at1_title_backdrop::strips);
+        return true;
     }
     at1_title_backdrop::PacketMismatch mismatch;
     if (!at1_title_backdrop::qualify(std::span(capture.bytes).first(capture.used), capture.plan, sampling, first, &mismatch)) {
@@ -189,8 +269,73 @@ bool render_title(const NativeUiRequest &request, bool transfer_blocked) {
     return false;
 #endif
 }
+// One bounded launcher control for both title producers, so an A/B can
+// reach New Game without silently using the new transfer in both runs.
+bool use_original_title() {
+    static const bool enabled = [] {
+        const auto *v = std::getenv("PS2_AT1_TITLE_ORIGINAL");
+        if (!v || (std::strcmp(v, "1") && std::strcmp(v, "unclamped"))) return false;
+        std::fputs("[native-title] QA uses the original strip producer\n", stderr);
+        return true;
+    }();
+    return enabled;
+}
+
+thread_local at1_new_game_transition::Snapshot g_new_game_snapshot;
 #ifdef PS2_GPU
 OrderedGifCapture<at1_fmv::transaction_qwc, 1024> g_fmv_capture;
+OrderedGifCapture<at1_new_game_transition::stream_qwc> g_new_game_capture;
+bool g_new_game_replay{};
+bool stage_new_game_gif(const queue::Header &h, const std::uint8_t *payload) {
+    bool own = false;
+    if (h.type == queue::kNativeUi && h.bytes == sizeof(std::uintptr_t)) {
+        std::uintptr_t pointer;
+        std::memcpy(&pointer, payload, sizeof pointer);
+        const auto &req = *reinterpret_cast<const NativeUiRequest *>(pointer);
+        own = req.new_game_op == NewGameOp::finish && req.new_game_id == g_new_game_capture.id;
+    }
+    // Use the original header, including any provenance trailer. A foreign
+    // item flushes the saved prefix before normal GIF delivery.
+    return g_new_game_capture.stage(h, payload, own, gif::render);
+}
+
+bool render_new_game(const NativeUiRequest &request, bool transfer_blocked) {
+    auto &capture = g_new_game_capture;
+    const bool ready = !transfer_blocked && gpu_on() && native_sprite_ready() && gif::native_ui_render_ready() &&
+        !g_title_capture.id && !g_fmv_capture.id && !at1::model_transport::receiver.active();
+    if (request.new_game_op == NewGameOp::begin) {
+        if (use_original_title() || !ready || capture.id || !request.new_game_id) return false;
+        capture.id = request.new_game_id;
+        return true;
+    }
+    if (capture.id != request.new_game_id) return false;
+    if (!ready || !at1_new_game_transition::qualify(capture.stream(), request.new_game_frame)) {
+        capture.replay(gif::render);
+        return false;
+    }
+    // One real host-to-local CT24 IMAGE, not a sprite or window overlay.
+    // The normal upload backend owns VRAM, the high byte and PC-scene mirrors.
+    const auto frame = request.new_game_frame;
+    State transfer{};
+    transfer.bitbltbuf = at1_new_game_transition::ct24;
+    transfer.trxpos = at1_new_game_transition::tile_position(0, frame.page);
+    transfer.trxreg = at1_new_game_transition::width | (std::uint64_t(at1_new_game_transition::height) << 32);
+    gpu::image_begin(transfer);
+    gpu::image_data_resident(frame.rgb.data(), frame.rgb.size());
+    // Replay GIF and GS bookkeeping, but not the just-replaced image writes.
+    struct ReplayScope {
+        ReplayScope() { g_new_game_replay = true; }
+        ~ReplayScope() { g_new_game_replay = false; }
+    } replay;
+    capture.replay(gif::render);
+    static unsigned reported_pages{};
+    if (const unsigned bit = frame.page ? 2u : 1u; !(reported_pages & bit)) {
+        reported_pages |= bit;
+        std::fprintf(stderr, "[native-new-game] page=%u result=whole-ct24\n", frame.page);
+    }
+    return true;
+}
+
 at1_fmv::FrameMaterial g_fmv_material;
 at1_fmv::FrameReplay *g_fmv_replay{};
 struct MovieCounters { unsigned accepted{}, refused{}, opening{}, ending{}, roll{}, roll_refused{}; };
@@ -220,7 +365,8 @@ bool render_fmv(NativeUiRequest &request, bool transfer_blocked) {
     const auto picture = request.movie_frame ? request.movie_frame->picture : 0;
     const auto record = request.movie_frame ? request.movie_frame->record : 0;
     auto &counts = g_fmv_counts;
-    const bool roll = record==85;
+    const auto *movie = at1_fmv::retail_movie(record);
+    const bool roll = movie && movie->family == at1_fmv::MovieFamily::roll;
     const bool log_refusal = (roll ? counts.roll_refused : counts.refused) < 4;
     at1_fmv::Refusal why;
     const auto before = g_state.ctx[0];
@@ -238,8 +384,8 @@ bool render_fmv(NativeUiRequest &request, bool transfer_blocked) {
         }, log_refusal ? &why : nullptr);
     if (committed) {
         ++counts.accepted;
-        if (record == 35) ++counts.opening;
-        else if (record == 94) ++counts.ending;
+        if (movie && movie->family == at1_fmv::MovieFamily::opening) ++counts.opening;
+        else if (movie && movie->family == at1_fmv::MovieFamily::ending) ++counts.ending;
         else if (roll) ++counts.roll;
     } else {
         ++counts.refused;
@@ -614,7 +760,7 @@ std::size_t g_carried = 0;
 
 void feed_image(const std::uint8_t *data, std::size_t bytes) {
 #ifdef PS2_GPU
-    if (!title_replay && gpu_on() && (g_state.trxdir & 3u) == 0) gpu::image_data(data, bytes);
+    if (!title_replay && !g_new_game_replay && gpu_on() && (g_state.trxdir & 3u) == 0) gpu::image_data(data, bytes);
 #else
     (void)data, (void)bytes;
 #endif
@@ -823,6 +969,7 @@ void soft_reset() {
 }
 
 void reset() {
+    g_new_game_snapshot.clear();
     g_shadow = DownloadKey{};
     {
         std::lock_guard lock(g_cache_mutex);
@@ -1035,6 +1182,7 @@ thread_local const Cpu *lease_cpu;
 thread_local std::uint32_t lease_sp;
 thread_local std::uint64_t lease_id, next_id;
 thread_local unsigned lease_branch;
+thread_local bool lease_draw_only;
 bool active(const Cpu &c) { return lease_cpu == &c && lease_sp == c.r[29].w[0]; }
 }
 
@@ -1065,13 +1213,7 @@ static bool refuse(unsigned mode, SourceCheck check, const char *render_reason) 
     return false;
 }
 bool arm(Cpu &c, std::uint32_t packet, bool transition, bool direct) {
-    static const bool original = [] {
-        const auto *v=std::getenv("PS2_AT1_TITLE_ORIGINAL");
-        if (!v || (std::strcmp(v,"1") && std::strcmp(v,"unclamped"))) return false;
-        std::fputs("[native-title] QA uses the original strip producer\n",stderr);
-        return true;
-    }();
-    if (original) return false;
+    if (use_original_title()) return false;
     SourceCheck check;
     const auto plan = from_source({PS2_RAM, kRamSize}, c.r[29].w[0], packet, transition, direct, &check);
     if (check == SourceCheck::unrelated) return false;
@@ -1084,11 +1226,12 @@ bool arm(Cpu &c, std::uint32_t packet, bool transition, bool direct) {
     if (!++next_id) ++next_id;
     if (!submit(TitleOp::begin, next_id, &plan)) return refuse(mode, check, "render-begin");
     lease_id = next_id; lease_branch = mode;
+    lease_draw_only = false;
     lease_cpu = &c; lease_sp = c.r[29].w[0];
     return true;
 }
 bool finish(const Cpu &c) {
-    if (!active(c)) return false;
+    if (!active(c) || lease_draw_only) return false;
     lease_cpu = nullptr;
     return submit(TitleOp::finish, lease_id) || refuse(lease_branch, SourceCheck::ready, "packet-or-render-commit");
 }
@@ -1097,6 +1240,103 @@ void end(const Cpu &c) {
     lease_cpu = nullptr;
     submit(TitleOp::cancel, lease_id);
 }
+
+void arm_strips(Cpu &c, std::uint32_t packet) {
+    if (use_original_title() || lease_cpu || !gpu_on() || !queue::active() || queue::role() != queue::Role::Emulation ||
+        (!queue::vu_active() && !gif::native_ui_transfer_ready())) return;
+    const auto plan = from_source({PS2_RAM, kRamSize}, c.r[29].w[0], packet, false, false, nullptr, true);
+    if (!plan.count) return;
+    if (!++next_id) ++next_id;
+    if (!submit(TitleOp::begin, next_id, &plan)) return;
+    lease_id = next_id;
+    lease_cpu = &c;
+    lease_sp = c.r[29].w[0];
+    lease_draw_only = true;
+}
+
+void end_strips(const Cpu &c, bool complete) {
+    // An unwinding callee may already have changed SP; this cancellation
+    // site is specific to the authenticated strip producer. Only its normal
+    // epilogue may commit, and then at the same stack frame that armed it.
+    if (!lease_draw_only || lease_cpu != &c || (complete && !active(c))) return;
+    lease_cpu = nullptr;
+    const bool blocked = !queue::vu_active() && !gif::native_ui_transfer_ready();
+    const bool committed = submit(complete && !blocked ? TitleOp::finish : TitleOp::cancel, lease_id);
+    if (committed) {
+        static bool reported = false;
+        if (!reported) {
+            reported = true;
+            std::fputs("[native-backdrop] source-bound CT24 strip transaction: one draw, original transfers\n", stderr);
+        }
+    }
+}
+}
+
+namespace at1_new_game_transition {
+#ifdef PS2_GPU
+namespace {
+thread_local const Cpu *armed_cpu;
+thread_local std::uint32_t armed_sp;
+thread_local unsigned armed_page;
+thread_local std::uint64_t next_id, armed_id;
+
+bool submit(NewGameOp op, std::uint64_t id, Frame frame = {}) {
+    std::shared_ptr<NativeUiRequest> request;
+    try { request = std::make_shared<NativeUiRequest>(); }
+    catch (const std::bad_alloc &) { return false; } // no queue write; following work drains any prefix
+    request->new_game_frame = frame;
+    request->new_game_id = id;
+    request->new_game_op = op;
+    const auto pointer = reinterpret_cast<std::uintptr_t>(request.get());
+    queue::post(queue::kNativeUi, 0, 0, &pointer, sizeof pointer);
+    queue::outbox().flush();
+    for (auto done = request->done.load(std::memory_order_acquire); !done; done = request->done.load(std::memory_order_acquire))
+        queue::wait(request->done, done);
+    return request->accepted;
+}
+}
+#endif
+
+void freeze(const Cpu &cpu) {
+#ifdef PS2_GPU
+    if (!use_original_title() && gpu_on() && queue::active() && queue::role() == queue::Role::Emulation)
+        g_new_game_snapshot.freeze(cpu, Source({PS2_RAM, kRamSize}));
+#else
+    (void)cpu;
+#endif
+}
+
+void arm(const Cpu &cpu) {
+#ifdef PS2_GPU
+    if (!gpu_on() || !queue::active() || queue::role() != queue::Role::Emulation ||
+        (!queue::vu_active() && !gif::native_ui_transfer_ready())) return;
+    const auto frame = g_new_game_snapshot.direct(cpu, Source({PS2_RAM, kRamSize}));
+    if (frame.rgb.empty()) return;
+    if (!++next_id) ++next_id;
+    if (!submit(NewGameOp::begin, next_id)) return;
+    armed_cpu = &cpu;
+    armed_sp = cpu.r[29].w[0];
+    armed_page = frame.page;
+    armed_id = next_id;
+#else
+    (void)cpu;
+#endif
+}
+
+void finish(const Cpu &cpu) {
+#ifdef PS2_GPU
+    if (armed_cpu != &cpu || armed_sp != cpu.r[29].w[0]) return;
+    armed_cpu = nullptr;
+    // Recheck the owner's memory and bank after BIOS submission; the actual
+    // queued GIF is checked independently against the same frozen value.
+    const auto frame = g_new_game_snapshot.direct(cpu, Source({PS2_RAM, kRamSize}));
+    submit(NewGameOp::finish, armed_id, frame.page == armed_page ? frame : Frame{});
+#else
+    (void)cpu;
+#endif
+}
+
+void end(const Cpu &cpu) { g_new_game_snapshot.end(cpu); }
 }
 
 namespace at1_fmv {
@@ -1122,12 +1362,11 @@ bool send_movie(FmvOp op, std::uint64_t token, Frame *frame = nullptr) try {
 
 void arm(const Cpu &c) {
 #ifdef PS2_GPU
-    // AT_OP01 and point-sampled OP_ROLL1 passed live A/B. ENDING20 is still
-    // opt-in. All enabled profiles must still pass the whole transaction.
+    // The same whole-transaction gate applies to every authenticated retail
+    // profile. Original playback remains a bounded QA control.
     static const Playback playback = [] {
         const char *mode=std::getenv("PS2_AT1_FMV_MODE");
         if (mode && !std::strcmp(mode,"original")) return Playback::original;
-        if (mode && !std::strcmp(mode,"whole-qa")) return Playback::qa_whole;
         return Playback::player;
     }();
     if (playback == Playback::original || !queue::active() || queue::role() != queue::Role::Emulation || !gpu_on() ||
@@ -1169,13 +1408,26 @@ void finish(const Cpu &c) {
     const int needed = prim == 0 ? 1 : (prim == 1 || prim == 2 || prim == 6) ? 2 : prim == 7 ? 1 : 3;
     if (s.count < needed) return;
     if (draw) {
+        namespace hse = at1_scene_capture::hse_gif;
+        auto *const observation=hse::active;
+        [[maybe_unused]] unsigned endpoint=0;
+        if(observation) [[unlikely]] {
+            // CPU primitive assembly, independently of trace/raster admission.
+            const auto attrs=(s.prmodecont&1u)?s.prim:s.prmode;
+            endpoint=observation->kick(prim,s.queue,needed,s.ctx[(attrs>>9)&1u].tex0);
+        }
         if(at1::model_transport::receiver.active()) at1::model_transport::receiver.primitive(static_cast<unsigned>(needed));
         if (!trace::g_any || trace::draw(s, needed)) {
             at1_scene_provenance::primitive(prim,s.queue,needed);
 #ifdef PS2_GPU
             if (title_replay) title_replay(s, s.queue);
             else if (fmv_kick) fmv_kick(s, s.queue);
-            else if (gpu_on()) gpu::draw(s, s.queue, needed);
+            else if (gpu_on()) {
+                if(endpoint) [[unlikely]] {
+                    const hse::RasterScope scope(observation->claim,endpoint,&s,s.queue);
+                    gpu::draw(s, s.queue, needed);
+                } else gpu::draw(s, s.queue, needed);
+            }
 #endif
         }
         ++g_primitives;
@@ -1299,7 +1551,7 @@ void write(std::uint32_t reg, std::uint64_t value) {
         g_transfer = Transfer{};
         g_carried = 0;
 #ifdef PS2_GPU
-        if (gpu_on() && !title_replay) {
+        if (gpu_on() && !title_replay && !g_new_game_replay) {
             if ((value & 3u) == 0) gpu::image_begin(s);
             else if ((value & 3u) == 2) gpu::local_copy(s);
             else if ((value & 3u) == 1) download_source(s);
@@ -1678,6 +1930,9 @@ void write_privileged(std::uint32_t address, std::uint64_t value) {
             g_finish_pending = 0;
             g_finish_queued = 0;
             g_csr = 0x551B4000ull;
+            // Invalidate before enqueue: held/queued claims must not cross
+            // CSR reset, and valid post-reset traffic keeps its new epoch.
+            at1_scene_capture::reset_battle_hse();
             if (queue::active()) queue::post(queue::kSoftReset, 0, 0, nullptr, 0);
             else soft_reset();
         }
@@ -1940,23 +2195,38 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             step_cpu = hitch::thread_cpu_ms();
             if (!cpu_at_start) cpu_at_start = step_cpu;
         }
-        if (g_title_capture.id && stage_title_gif(h, payload)) {
-            queue::render().pop(h);
-            continue;
-        }
 #ifdef PS2_GPU
-        if (stage_fmv_gif(h, payload)) {
+        if (g_new_game_capture.id && stage_new_game_gif(h, payload)) {
             queue::render().pop(h);
             continue;
         }
 #endif
+        // Protected title/FMV staging gets the original header extent; a
+        // staged item does not retain an HSE claim. Pop the actual ring header.
+        if (g_title_capture.id
+#ifdef PS2_GPU
+            || g_fmv_capture.id
+#endif
+        ) {
+            auto original=h;
+            if (h.type == queue::kGif && !(g_title_capture.id && g_title_capture.plan.draw_only))
+                original.bytes = gif::stream_bytes(h.arg0,h.arg1,h.bytes);
+            if (stage_title_gif(original,payload)
+#ifdef PS2_GPU
+                || stage_fmv_gif(original,payload)
+#endif
+            ) {
+                queue::render().pop(h);
+                continue;
+            }
+        }
         std::optional<hitch::GifWork> gif_work;
         switch (h.type) {
         case queue::kGif: {
             if (hitch_on) gif_work.emplace();
             hitch::GifWork::Message sample(gif_work ? &*gif_work : nullptr,step_start);
             if(at1::model_transport::receiver.active()) at1::model_transport::receiver.packet(h.arg0);
-            gif::render(static_cast<int>(h.arg0), payload, h.arg1);
+            gif::render_queued(static_cast<int>(h.arg0), payload, h.arg1, h.bytes);
             break;
         }
         case queue::kModelOwnership: {
@@ -2007,7 +2277,11 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             std::uintptr_t pointer;
             std::memcpy(&pointer, payload, sizeof pointer);
             auto request = reinterpret_cast<NativeUiRequest *>(pointer)->shared_from_this();
-            if (request->movie_op != FmvOp::none) {
+            if (request->new_game_op != NewGameOp::none) {
+#ifdef PS2_GPU
+                request->accepted = render_new_game(*request, h.arg0 != 0);
+#endif
+            } else if (request->movie_op != FmvOp::none) {
 #ifdef PS2_GPU
                 request->accepted = render_fmv(*request, h.arg0 != 0);
 #endif
@@ -2268,6 +2542,7 @@ void serve_state(const void *payload) {
 
 void state(ps2::state::Stream &s) {
     s.tag("gs");
+    if (s.loading()) g_new_game_snapshot.clear();
     if (!queue::active()) {
         render_state(s);
         return;

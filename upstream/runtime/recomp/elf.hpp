@@ -28,7 +28,7 @@ public:
     const std::map<std::uint32_t, std::string> &symbols() const { return symbols_; }
     std::pair<std::uint32_t, std::uint32_t> text() const { return text_; }
 
-    std::optional<std::uint32_t> word(std::uint32_t address) const;
+    std::optional<std::uint32_t> word(std::uint32_t address, bool initialized_only = false) const;
     bool executable(std::uint32_t address) const;
     void add_symbol(std::uint32_t address, std::string name) { symbols_[address] = std::move(name); }
 

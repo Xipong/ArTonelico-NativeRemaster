@@ -114,7 +114,7 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
         if(at1::model_transport::sender.running()) model_marker(at1::model_transport::sender.payload(address,{data,bytes}));
         vif::transfer(1, data, qwc); break;
     case 2: {
-        const auto deliver_gif = [&](const std::uint8_t *data) {
+        const auto deliver_gif = [&](const std::uint8_t *data, std::span<const at1_scene_capture::hse_gif::Claim> hse = {}) {
             // Observe only value-owned ranges in the pinned HSE flush scope. This
             // does not change the ordinary GIF route or confer scene permission.
             if(at1_hse_dma_hooks::active) at1_hse_dma_hooks::observe_dma(address,{data,bytes},(g_ch[2].chcr&0xdu)==1u,ee::live::has_loaded_libraries());
@@ -137,7 +137,10 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
                 at1::native_packets::discard_dma_range(address & (kScratchpadSize - 1), bytes);
             }
             // Ordinary RAM GIF transfers do not consume an original scratch bank.
+            // Caption and the separate 112-byte scene owner keep precedence.
+            // Their earlier branches retire this diagnostic join, never post twice.
             if (scene) gif::transfer_scene(*scene);
+            else if (!hse.empty()) gif::transfer_hse(data,qwc,hse);
             else gif::transfer(3, data, qwc);
         };
         if (at1_scene_capture::enabled.load(std::memory_order_relaxed) && at1_scene_capture::frame_number)

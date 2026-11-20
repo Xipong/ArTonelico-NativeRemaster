@@ -234,7 +234,7 @@ int number(const W &s, int lo, int hi, const char *name) { return int(decimal(s,
 using MusicPackCheck = bool (*)(const fs::path &);
 struct Diagnostics {
     W frames, snapshot, scene_capture, scene_audit, present_dir, frame_timing;
-    W qa_original_music_cue, qa_midpoint_output;
+    W qa_original_music_cue, qa_midpoint_output, qa_gpu_backend;
     uint64_t scene_audit_last = 0, qa_scene_replay = 0;
     int hitch_ms = 0;
     bool qa_clut_observe = false;
@@ -697,6 +697,7 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     if (diagnostics.qa_midpoint_present) p.environment[L"PS2_GPU_MIDPOINT_PRESENT"] = L"1";
     if (diagnostics.qa_fmv_whole || diagnostics.qa_fmv_original)
         p.environment[L"PS2_AT1_FMV_MODE"] = diagnostics.qa_fmv_original ? L"original" : L"whole-qa";
+    if (!diagnostics.qa_gpu_backend.empty()) p.environment[L"PS2_GPU_BACKEND"] = diagnostics.qa_gpu_backend;
     if (diagnostics.qa_title_original || diagnostics.qa_title_unclamped)
         p.environment[L"PS2_AT1_TITLE_ORIGINAL"] = diagnostics.qa_title_unclamped ? L"unclamped" : L"1";
     if (!diagnostics.qa_midpoint_output.empty()) {
@@ -974,6 +975,7 @@ const char *help = "ArTonelico (Windows x64 native player)\n"
     "--frame-timing PATH : per-refresh timing to a new .txt inside user-data; requires --frames\n"
     "--hitch-ms 40..1000 : log the source of long stalls in a bounded --frame-timing run\n"
     "--qa-clut-observe : count palette reuse opportunities without skipping loads; requires --hitch-ms\n"
+    "--qa-gpu-backend vulkan|dx12 : request an exact native backend; requires bounded --frames\n"
     "--snapshot PATH : new .ppm inside user-data, existing parent; no overwrite\n"
     "--present-frame FRAME --present-dir DIR : capture actual native presented frames; repeat up to 64 distinct frames within --frames\n"
     "                          Existing user-data directory; output present_00001.ppm etc. when the requested frame is presented\n"
@@ -1016,12 +1018,17 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
         else if (arg == L"--no-limit") diagnostics.no_limit = true;
         else if (arg == L"--frames" || arg == L"--press" || arg == L"--snapshot" || arg == L"--scene-capture" || arg == L"--scene-audit" ||
                  arg == L"--present-frame" || arg == L"--present-dir" || arg == L"--frame-timing" || arg == L"--hitch-ms" ||
-                 arg == L"--qa-original-music-cue" || arg == L"--qa-require-native-adx" || arg == L"--qa-scene-replay" || arg == L"--qa-midpoint-output") {
+                 arg == L"--qa-original-music-cue" || arg == L"--qa-require-native-adx" || arg == L"--qa-scene-replay" ||
+                 arg == L"--qa-midpoint-output" || arg == L"--qa-gpu-backend") {
             require(i + 1 < args.size(), "missing value: " + utf8(arg));
             W value = args[++i];
             if (arg == L"--frames") { decimal(value, 1, UINT64_MAX, "--frames"); diagnostics.frames = value; }
             else if (arg == L"--press") { validate_press(value); diagnostics.presses.push_back(value); }
             else if (arg == L"--hitch-ms") diagnostics.hitch_ms = number(value, 40, 1000, "--hitch-ms");
+            else if (arg == L"--qa-gpu-backend") {
+                require(value == L"vulkan" || value == L"dx12", "--qa-gpu-backend must be vulkan or dx12");
+                diagnostics.qa_gpu_backend = value;
+            }
             else if (arg == L"--qa-scene-replay")
                 diagnostics.qa_scene_replay = decimal(value, 2, 999999999999999999ull, "--qa-scene-replay");
             else if (arg == L"--qa-original-music-cue" || arg == L"--qa-require-native-adx") {
@@ -1078,6 +1085,10 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
         decimal(diagnostics.frames, 2, 36000, "--frames for --hitch-ms");
     }
     require(!diagnostics.silent || !diagnostics.frames.empty(), "--silent requires --frames");
+    if (!diagnostics.qa_gpu_backend.empty()) {
+        require(!diagnostics.frames.empty(), "--qa-gpu-backend requires --frames");
+        decimal(diagnostics.frames, 1, 36000, "--frames for --qa-gpu-backend");
+    }
     if (diagnostics.qa_fmv_whole || diagnostics.qa_fmv_original) {
         require(!(diagnostics.qa_fmv_whole && diagnostics.qa_fmv_original), "select only one movie QA mode");
         require(!diagnostics.frames.empty(), "movie QA mode requires --frames");

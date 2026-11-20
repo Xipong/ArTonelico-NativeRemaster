@@ -93,19 +93,22 @@ private:
             if(y)navigation|=at1::input::bit(y<0?Action::up:Action::down);
             // Install the new owner before releasing the old one so an arrow
             // held across a lease transition never gains a synthetic edge.
-            replace(Source::navigation,0,navigation,time,activity);
+            // Overflow resets both owners and the physical snapshot; the
+            // desktop actions computed before it must not survive that reset.
+            if(!replace(Source::navigation,0,navigation,time,activity)) return;
             actions&=~std::uint32_t(15);
         }
-        replace(Source::desktop,0,actions,time,activity);
+        if(!replace(Source::desktop,0,actions,time,activity)) return;
         if(!menu_navigation_)revoke(Source::navigation,0,time);
     }
-    void replace(Source source,unsigned port,std::uint32_t actions,std::uint32_t time,bool activity=true) {
-        if(port>=2) return;
+    bool replace(Source source,unsigned port,std::uint32_t actions,std::uint32_t time,bool activity=true) {
+        if(port>=2) return false;
         auto &held=held_[unsigned(source)][port];
         const auto changed=held^actions; held=actions;
         if(changed)active_[unsigned(source)][port]=true;
         for(unsigned a=0;a<unsigned(Action::count);++a) if(changed&(1u<<a))
-            if(!enqueue({{Action(a),(actions&(1u<<a))?Edge::press:Edge::release,source,std::uint8_t(port),0,time},Target::game,false,{},activity})) return;
+            if(!enqueue({{Action(a),(actions&(1u<<a))?Edge::press:Edge::release,source,std::uint8_t(port),0,time},Target::game,false,{},activity})) return false;
+        return true;
     }
     bool enqueue(RoutedAction event) {
         if(size_==queue_.size()) {

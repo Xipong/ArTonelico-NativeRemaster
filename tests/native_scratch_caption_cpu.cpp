@@ -50,6 +50,9 @@ namespace ps2::gif {
 std::vector<std::uint8_t> last_bytes;unsigned deliveries=0,native_deliveries=0;
 at1::native_packets::Message last_message;
 void transfer(int,const std::uint8_t*d,unsigned n){++deliveries;last_bytes.assign(d,d+n*16);}
+void transfer_hse(const std::uint8_t *data,unsigned qwc,std::span<const at1_scene_capture::hse_gif::Claim>) {
+    transfer(3,data,qwc); // controlled GIF boundary; the real consumer has its own regression
+}
 void transfer_native(const at1::native_packets::Message&m){++native_deliveries;last_message=m;transfer(3,m.packet.data(),m.qwc);}
 void transfer_scene(const at1_scene_provenance::Message&){throw std::runtime_error("unexpected scene transfer");}
 }

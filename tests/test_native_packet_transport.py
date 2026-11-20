@@ -14,16 +14,21 @@ def production_transport_source():
         'Path g_paths[4],g_scan[4]; std::uint64_t g_tags[4][4]{},g_last_tag[4][2]{}; int g_missing[4]{},g_runaway[4]{};',
         'constexpr int kEndPacket=0x100; unsigned g_stat=0; void note(int&,int,unsigned,char,unsigned){} bool exists(unsigned){return true;}',
         'template<typename Sink>\n'+scope(gif,'void walk(Path &p,'),
-        scope(gif,'struct GsSink {')+';',
+        'namespace hse=at1_scene_capture::hse_gif;',
+        scope(gif,'struct GsSink {')+';', scope(gif,'struct HseSink : GsSink {')+';',
+        scope(gif,'void render_hse('),
         scope(gif,'void scan(Path &p,'),scope(gif,'struct Held {')+' g_held;',
-        scope(gif,'bool hold_here() {'),scope(gif,'void out(int path,'),
+        scope(gif,'bool hold_here() {'),scope(gif,'void out(int path,'),scope(gif,'[[gnu::noinline]] void out_range('),
         scope(gif,'std::uint32_t packet_length('),scope(gif,'void release(bool only_one)'),
         scope(gif,'bool native_ui_transfer_ready() {'),scope(gif,'bool native_ui_render_ready() {'),
         scope(gif,'void drop_held() {'),scope(gif,'void reset_scan() {'),
         scope(gif,'void reset() {'),scope(gif,'void render_reset() {'),scope(gif,'void render(int path,'),
         scope(gif,'void transfer_native('),scope(gif,'bool native_packet_render_ready() {'),
         scope(gif,'void render_native('),scope(gif,'void transfer_scene('),scope(gif,'void render_scene('),
-        scope(gif,'void transfer(int path,')]
+        scope(gif,'static void transfer_impl('),scope(gif,'void transfer(int path,'),scope(gif,'void transfer_hse('),
+        scope(gif,'static unsigned trailer_count('),scope(gif,'std::uint32_t stream_bytes('),
+        scope(gif,'[[gnu::noinline]] static void handle_trailer('),scope(gif,'void transfer_queued('),scope(gif,'void render_queued('),
+        scope(gif,'void set_path3_masked(')]
     gs=(RT/'src/gs/gs.cpp').read_text()
     source=(ROOT/'tests/native_packet_transport_cpu.cpp').read_text()
     source=source.replace('/* ACTUAL_GIF */','\n'.join(pieces))
@@ -37,7 +42,7 @@ def test_native_packet_transport():
         tmp=Path(tmp);(tmp/'test.cpp').write_text(source)
         p=subprocess.run(['g++','-std=c++20','-DPS2_GPU','-O1','-g','-Wall','-Wextra','-Werror',
             '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
-            '-I'+str(ROOT/'native'),'-I'+str(RT/'include'),str(tmp/'test.cpp'),'-o',str(tmp/'test')],
+            '-I'+str(ROOT/'native'),'-I'+str(RT/'include'),'-I'+str(RT/'src'),str(tmp/'test.cpp'),'-o',str(tmp/'test')],
             capture_output=True,text=True,timeout=90)
         assert p.returncode==0,p.stdout+p.stderr
         p=subprocess.run([str(tmp/'test')],capture_output=True,text=True,timeout=60,

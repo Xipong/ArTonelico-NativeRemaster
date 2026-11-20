@@ -44,3 +44,23 @@ so the witness does not authorize treating the two lists as a translation
 pair. The next handoff is from the authenticated writers to the exact
 ordered DMA copy with the appropriate reset and lifetime boundaries.
 Receipt: `logs/agent-runs/at1-battle-hse-provenance-8e92fc815e3b4258b4bf38bc372d3ae0/kept/out/`.
+
+## Consecutive retail triangle packets
+
+`tests/test_battle_hse_midpoint.py` uses the two captured packets from
+EE 30380 and 30381 (cel 10, part 14, same UV/material fields). The production
+`kind=0` shapes are sampled half-way, tile lists rebuilt by `tiles::build_now`,
+and the result executed on independent `isolated_replay` resources. No
+blending of rendered endpoint images is used.
+
+At 640×448 the output matched both the separately compiled midpoint packet
+and the independent source-geometry oracle in every RGBA pixel, with 11,259
+midpoint pixels covered. Reusing the left endpoint's tile list gave 76 RGB
+mismatches. Missing kicks, altered ALPHA and stale/wrong-submit ownership
+are rejected; all six captured live bindings remain unchanged. ASan/UBSan
+run with the raster suite: 17 passed on offscreen Vulkan/llvmpipe.
+
+The two poses originate in captured game packets. Texture, palette,
+background and other GS state are fixture inputs. The test does not justify
+compositing over the existing rendered actor or sending a new live present.
+Receipt: `logs/agent-runs/at1-kind0-mid-final-c6afdf33db634fa38249f3757104f81f/kept/out/pytest.log`.

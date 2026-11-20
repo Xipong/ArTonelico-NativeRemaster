@@ -110,5 +110,24 @@ int main(){
  begin();SC.fbp=0x1180;SC.color_pages.reset();SC.color_pages.set(0x1180/32);
  can_mirror=false;scene_writer(0,0x11a000,1,ct24,params);
  check(!SC.valid && mirrored.empty());
+ // A stock 40×28 CT24 transfer must not become 1120 extra compute/copy
+ // pairs. Keep ordinary patches, then fall back for either owned bank.
+ can_mirror=true;scene_submitted();begin();account(sprite,texture);
+ SC.fbp=0;SC.color_pages.set();mirrored.clear();
+ SD.boundary=49;SD.fbp=0x1180;SD.fbw=10;SD.fpsm=1;SD.color_pages.set(140);
+ SD.gen=std::make_unique<Gen>(Gen{43});
+ for(unsigned i=0;i!=1120;++i){
+  ct24[3]=i%40*16;ct24[4]=i/40*16;
+  scene_writer(0,8192,1,ct24,params);
+  if(i+1==kSceneCt24MirrorLimit)check(SC.valid && mirrored.size()==kSceneCt24MirrorLimit);
+ }
+ check(!SC.valid && mirrored.size()==kSceneCt24MirrorLimit);
+ ct24[3]=0;ct24[4]=448;
+ scene_writer(140*8192,141*8192,1,ct24,params);
+ check(!SD.boundary && mirrored.size()==kSceneCt24MirrorLimit);
+ scene_submitted();begin();account(sprite,texture);mirrored.clear();
+ SC.fbp=0x1180;SC.color_pages.reset();SC.color_pages.set(140);
+ scene_writer(140*8192,141*8192,1,ct24,params);
+ check(SC.valid && mirrored.size()==1);
  std::printf("PASS scene sprite ownership %u checks\n",checks);
 }

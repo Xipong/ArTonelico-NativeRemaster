@@ -70,6 +70,20 @@ int main() {
     queue.set_menu_navigation(keys,false);drain();frame=game.latch();
     assert(frame.down[0]==at1::input::bit(Action::up) && !frame.pressed[0] && !frame.released[0]);
     queue.revoke(Source::desktop,0);drain();game.latch();
+    // One SDL event can update both navigation and desktop ownership. An
+    // overflow in the first update must discard the second one's stale keys.
+    queue.set_menu_navigation(keys,true);
+    queue.desktop(keys,10,true);drain();
+    assert(game.latch().down[0]==at1::input::bit(Action::confirm));
+    for(int i=0;i<256;++i)queue.menu(Action::up,Edge::press);
+    queue.desktop(keys,20,true);drain();frame=game.latch();
+    assert(!frame.buttons(0) && frame.released[0]==at1::input::bit(Action::confirm));
+    assert(!queue.held(Source::desktop,0) && !queue.held(Source::navigation,0));
+    queue.desktop(keys,10,false);queue.desktop(keys,20,false);drain();
+    assert(!game.latch().buttons(0));
+    queue.desktop(keys,10,true);queue.desktop(keys,10,false);drain();
+    assert(game.latch().buttons(0)==(1u<<13) && !game.latch().buttons(0));
+    queue.set_menu_navigation(keys,false);drain();
     // Delayed pointer dispatch retains the old two-frame acceptance window and
     // the source-owned drag retarget rule, while focus/owner resets stay final.
     desktop_input::PointerBridge bridge;

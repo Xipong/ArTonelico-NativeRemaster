@@ -139,6 +139,19 @@ def presentation_statistics(text: str) -> dict:
             for key, value in re.findall(r'\b([a-z][a-z0-9_]*)=([0-9]+(?:\.[0-9]+)?)(?= |$)', lines[-1])}
 
 
+def presentation_deadline(text: str) -> dict | None:
+    rows = [line for line in text.splitlines() if line.startswith('[present-deadline] ')]
+    if not rows:
+        return None
+    match = re.fullmatch(r'\[present-deadline\] recent_slots=(\d{1,3}) late_p95_ms=(\d{1,16}\.\d{3}) late_p99_ms=(\d{1,16}\.\d{3}) resyncs=(\d{1,20})', rows[-1])
+    if not match:
+        return None
+    count, p95, p99, resyncs = int(match[1]), float(match[2]), float(match[3]), int(match[4])
+    if not 1 <= count <= 240 or p95 > p99:
+        return None
+    return dict(recent_slots=count, late_p95_ms=p95, late_p99_ms=p99, resyncs=resyncs)
+
+
 def present_capture_info(path: Path, frame: int) -> dict:
     with path.open('rb') as source:
         magic, metadata, dimensions, depth = (source.readline(256).rstrip(b'\n') for _ in range(4))
@@ -183,7 +196,7 @@ def main() -> int:
     p.add_argument('--game-data', type=Path, help='native component tree; defaults to root/game-data')
     p.add_argument('--frames', type=int, default=1200)
     p.add_argument('--timeout', type=int, default=150)
-    p.add_argument('--route', action='store_true', help='explicit bounded controller route through the first battle, up to 36000 frames')
+    p.add_argument('--route', action='store_true', help='explicit bounded campaign route, up to 60000 frames')
     p.add_argument('--check-first-save', action='store_true', help='require native initialization and mounting of a fresh default save file (use a route that reaches the card)')
     resources = p.add_mutually_exclusive_group()
     resources.add_argument('--language', choices=['japanese', 'ru-opening'])
@@ -192,6 +205,7 @@ def main() -> int:
     p.add_argument('--require-nemo-arrival', action='store_true', help='require publication of the first translated arrival line; no map/menu approximation')
     p.add_argument('--fps-limit', type=int, help='explicit native presentation-cap consumer smoke')
     p.add_argument('--present-mode', choices=('auto','fifo','mailbox','immediate','relaxed'), help='request an exact mode from the public player')
+    p.add_argument('--qa-gpu-backend', choices=('vulkan','dx12'), help='request an exact backend from the public player')
     p.add_argument('--frame-latency', type=int, choices=range(9), help='driver frame-latency hint; 0 is automatic')
     p.add_argument('--cursor-scale', choices=['auto','100','150','200'], help='explicit cursor policy in public plan')
     p.add_argument('--width', type=int, default=1280, help='actual QA client width, not a performance fallback')
@@ -205,7 +219,7 @@ def main() -> int:
     title.add_argument('--qa-title-original', action='store_true', help='use original title strips for a same-player A/B')
     title.add_argument('--qa-title-unclamped', action='store_true', help='reproduce old high-resolution title-strip sampling without the mitigation')
     movies = p.add_mutually_exclusive_group()
-    movies.add_argument('--qa-fmv-whole', action='store_true', help='also test authenticated whole-frame ENDING20')
+    movies.add_argument('--qa-fmv-whole', action='store_true', help='legacy QA alias for the normal whole-frame policy')
     movies.add_argument('--qa-fmv-original', action='store_true', help='use original strips for a same-player movie A/B')
     diagnostics = p.add_mutually_exclusive_group()
     diagnostics.add_argument('--present-frame', action='append', type=int, default=[], help='capture the final drawable at this exact source frame (repeatable)')
@@ -213,7 +227,7 @@ def main() -> int:
     p.add_argument('--hitch-ms', type=int, help='diagnose stalls above this threshold (40..1000, with --frame-timing)')
     p.add_argument('--qa-clut-observe', action='store_true', help='count locale CLUT reuse opportunities; requires --hitch-ms')
     a = p.parse_args()
-    max_frames, max_timeout = (36000,1050) if a.route else (14400,600)
+    max_frames, max_timeout = (60000,1050) if a.route else (14400,600)
     if not os.environ.get('AGENT_RUN_DIR') or not 1 <= a.frames <= max_frames or not 1 <= a.timeout <= max_timeout:
         p.error(f'use agent-storage; bounded frames 1..{max_frames} and timeout 1..{max_timeout}')
     if a.resource_pack and (a.no_hd or not a.resource_pack.is_file()):
@@ -270,6 +284,8 @@ def main() -> int:
         native += ['--fps-limit', str(a.fps_limit)]
     if a.present_mode is not None:
         native += ['--present-mode', a.present_mode]
+    if a.qa_gpu_backend is not None:
+        native += ['--qa-gpu-backend', a.qa_gpu_backend]
     if a.frame_latency is not None:
         native += ['--frame-latency', str(a.frame_latency)]
     if a.cursor_scale is not None:
@@ -421,6 +437,10 @@ def main() -> int:
     if ((expected_mode and surface_mode != expected_mode) or
             (expected_latency and surface_latency != expected_latency)):
         ok = False
+    backend = re.findall(r'^\[gpu\] graphics API: (Vulkan|Direct3D 12)(?: |\r?$)', text, re.M)
+    actual_backend = {'Vulkan':'vulkan','Direct3D 12':'dx12'}.get(backend[-1]) if backend else None
+    if a.qa_gpu_backend is not None and actual_backend != a.qa_gpu_backend:
+        ok = False
     capture = None
     if snapshot.is_file():
         from PIL import Image
@@ -432,6 +452,7 @@ def main() -> int:
               'boot_source': {'kind': 'game-data', 'path': str(source),
                               'inside_player': source.is_relative_to(root), 'explicit_override': a.game_data is not None},
               'renderer': 'native', 'language': expected_language,
+              'gpu_backend': {'requested': a.qa_gpu_backend, 'actual': actual_backend},
               'resource_pack': {'path': str(a.resource_pack.resolve()),
                                 'sha256': hashlib.sha256(a.resource_pack.read_bytes()).hexdigest(),
                                 'planned_text_package': plan_text} if a.resource_pack else None,
@@ -440,6 +461,7 @@ def main() -> int:
               'qa_card_seed_sha256': card_seed,
               'hd_disabled': a.no_hd,
               'presentation_statistics': presentation_statistics(text),
+              'presentation_deadline': presentation_deadline(text),
               'surface_presentation': {'requested_mode': a.present_mode, 'actual_mode': surface_mode,
                                        'requested_latency_hint': a.frame_latency, 'actual_latency_hint': surface_latency},
               'root': str(root), 'launcher_sha256': hashlib.sha256(launcher.read_bytes()).hexdigest(),

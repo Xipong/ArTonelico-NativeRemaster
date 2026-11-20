@@ -87,6 +87,14 @@ void phase_stall_and_live_change() {
     assert(live.begin(zero + milliseconds(6)));
     assert(live.begin(zero + seconds(2)));
     assert(!live.begin(zero + seconds(2))); // no backlog burst after a stall
+    const auto late = live.snapshot();
+    assert(late.deadline_samples == 2 && late.deadline_resyncs == 1);
+    assert(late.deadline_p99_ms == 1989.0);
+    live.configure(200); // reapplying the same setting preserves its evidence
+    assert(live.snapshot().deadline_samples == 2);
+    live.configure(0);
+    assert(live.begin(zero+seconds(2)) && live.begin(zero+seconds(2)));
+    assert(live.snapshot().deadline_samples == 0 && live.snapshot().deadline_resyncs == 0);
 }
 
 void bounded_distribution_and_failure() {
@@ -103,6 +111,15 @@ void bounded_distribution_and_failure() {
     assert(result.presents == 301 && result.failed == 300 && result.intervals == 300);
     assert(result.recent_intervals == 240 && result.interval_ms == 45150);
     assert(result.median_ms == 180.5 && result.p95_ms == 288 && result.p99_ms == 298 && result.max_ms == 300);
+
+    hp::Boundary reservations;
+    reservations.configure(100); // 10 ms exact period, independent of EE and ACK
+    assert(reservations.begin(zero));
+    for (int i=1;i<=300;++i)
+        assert(reservations.begin(zero+10ms*i+microseconds(i*10)));
+    const auto d=reservations.snapshot();
+    assert(d.deadline_samples==240 && d.deadline_resyncs==0 && d.presents==0);
+    assert(std::abs(d.deadline_p95_ms-2.88)<1e-9 && std::abs(d.deadline_p99_ms-2.98)<1e-9);
 
     hp::Boundary single;
     single.completed(true, zero);

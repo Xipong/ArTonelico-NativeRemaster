@@ -109,13 +109,31 @@ void Ring::start(std::size_t capacity) {
 void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes) {
     if (sizeof(Header) + align16(bytes) > spill_above_) [[unlikely]] post_spilled(type, arg0, arg1, data, bytes);
     else put(Header{type, bytes, arg0, arg1}, data, bytes);
+    note_post(type,bytes);
+}
+
+void Ring::post_with_trailer(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes,
+                             const void *trailer, std::uint32_t trailer_bytes) {
+    const auto total=std::uint64_t(bytes)+trailer_bytes;
+    if (!trailer_bytes || total>UINT32_MAX || sizeof(Header)+align16(total)>spill_above_) {
+        post(type,arg0,arg1,data,bytes);
+        return;
+    }
+    put<true>(Header{type,static_cast<std::uint32_t>(total),arg0,arg1},data,bytes,trailer,trailer_bytes);
+    note_post(type,static_cast<std::uint32_t>(total));
+}
+
+void Ring::note_post(Type type, std::uint32_t bytes) {
     if (qs_on()) { QStats &q = g_qs[this == &g_render ? 0 : 1]; q.posts.fetch_add(1, std::memory_order_relaxed); q.bytes.fetch_add(sizeof(Header) + align16(bytes), std::memory_order_relaxed); }
     if (qmax_on()) [[unlikely]] note_size(this == &g_render ? 0 : 1, type, bytes);
 }
 
-// Writes one message (the header and ring_bytes of data) at the head; ring_bytes is never more than a quarter of the ring (post()).
-void Ring::put(const Header &header, const void *data, std::uint32_t ring_bytes) {
-    const std::uint64_t need = sizeof(Header) + align16(ring_bytes);
+// Writes and publishes one message. The payload and optional trailer are
+// copied before advancing the head; the existing one-quarter limit still holds.
+template<bool WithTrailer>
+void Ring::put(const Header &header, const void *data, std::uint32_t ring_bytes,
+               const void *trailer, std::uint32_t trailer_bytes) {
+    const std::uint64_t need = sizeof(Header) + align16(WithTrailer?header.bytes:ring_bytes);
     std::uint64_t head = write_;
     const std::uint64_t pos = head & mask_;
     const std::uint64_t pad = pos + need > capacity_ ? capacity_ - pos : 0;
@@ -133,6 +151,7 @@ void Ring::put(const Header &header, const void *data, std::uint32_t ring_bytes)
     std::uint8_t *at = buffer_.get() + (head & mask_);
     std::memcpy(at, &header, sizeof header);
     if (ring_bytes) std::memcpy(at + sizeof header, data, ring_bytes);
+    if constexpr (WithTrailer) std::memcpy(at + sizeof header + ring_bytes, trailer, trailer_bytes);
     write_ = head + need;
     if (!holding_ || write_ - published_ >= kBatchBytes) publish();
 }

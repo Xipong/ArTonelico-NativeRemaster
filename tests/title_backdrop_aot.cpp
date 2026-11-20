@@ -19,6 +19,8 @@ constexpr unsigned kMaxDepth=32;
 unsigned game_dma, authored, ordinary, uploads, commits, whole;
 unsigned mutation;
 unsigned accepted_id, whole_rgba[2];
+bool strips_run;
+unsigned palette, expected_rgb;
 void deliver(unsigned path,const std::uint8_t *p,unsigned n) {
     if (!stage_title_gif({queue::kGif,n*16,path,n},p)) gif::render(path,p,n);
 }
@@ -71,7 +73,15 @@ void unit_008F(Cpu &c,unsigned entry,unsigned) {
             deliver(3,fast<std::uint8_t>(rr+(n-7)*16),7);
             c.pc=c.r[31].w[0];return;
         }
-        deliver(3,fast<std::uint8_t>(rr),n);
+        if (strips_run && authored==14 && mutation==7) {
+            Reg128 ad[2]{};
+            ad[0].d[0]=0x1000000000008001ull; ad[0].d[1]=0xe;
+            ad[1].d[0]=0x48; ad[1].d[1]=0x42; // PATH1 ALPHA_1, after 13 original draws
+            deliver(1,reinterpret_cast<const std::uint8_t *>(ad),2);
+            assert(!g_title_capture.id && ordinary==13 && uploads==1120 && !whole);
+        }
+        if (strips_run && authored==7 && mutation==8) c.budget=-1;
+        if (!(strips_run && authored==14 && mutation==9)) deliver(3,fast<std::uint8_t>(rr),n);
     } else assert(entry==132 || entry==253);
     c.pc=c.r[31].w[0];
 }
@@ -93,7 +103,7 @@ void slow_st16(unsigned,std::uint16_t) {std::abort();}
 void slow_st32(unsigned a,unsigned v) {assert((a>>28)==2); st32(a&0xfffffff,v);}
 void slow_st64(unsigned a,std::uint64_t v) {assert((a>>28)==2); st64(a&0xfffffff,v);}
 void slow_st128(unsigned,const Reg128&) {std::abort();}
-bool preempt(Cpu&) {std::abort();}
+bool preempt(Cpu&) {assert(strips_run && mutation==8); return true;}
 std::uint64_t now(){return 0;}
 std::uint64_t scheduled_at(int){std::abort();}
 void schedule(int,std::uint64_t,std::function<void()>){std::abort();}
@@ -103,6 +113,9 @@ namespace ps2::os { FILE *open(const char *path,const char *mode){return std::fo
 namespace ps2::hw { void intc_raise(unsigned){std::abort();} }
 namespace ps2::vu { unsigned g_trace_vu1_pc; void trace_dump(const char*){std::abort();} }
 namespace ps2::gs::queue {
+void Ring::post_with_trailer(Type,std::uint32_t,std::uint32_t,const void*,std::uint32_t,const void*,std::uint32_t) {
+    std::abort(); // HSE observation is not armed in this fixture
+}
 bool active(){return true;}
 bool vu_active(){return false;}
 Role &role(){static Role r=Role::Emulation; return r;}
@@ -125,10 +138,15 @@ namespace ps2::gs::gpu {
 Mode g_current_mode=Mode::primary;
 void draw(const State &s,const Vertex *v,int count) {
     assert(count==2 && s.prim==0x156 && v[1].y-v[0].y==32*16);
+    if (strips_run && ordinary==13 && mutation==7) assert(s.ctx[0].alpha==0x48);
     ++ordinary;
 }
 bool prepare_title(const State &,const title::Plan &p) {
     assert(!accepted_id && !ordinary && !uploads);
+    if (strips_run) {
+        assert(p.draw_only && p.count==1 && p.layers[0].rgb.front()==expected_rgb);
+        assert(p.layers[0].rgb.data()!=PS2_RAM+front && p.layers[0].rgb.data()!=PS2_RAM+back);
+    }
     if (p.direct) {
         assert(!authored && p.count==1 && (p.frame_page==0 || p.frame_page==140));
         ++whole;
@@ -136,7 +154,8 @@ bool prepare_title(const State &,const title::Plan &p) {
     return true;
 }
 void consume_title_sprite(const State &s,const Vertex *v) {
-    assert(accepted_id && whole<2 && s.prim==0x156 && s.ctx[0].tex0==tex && v[1].y-v[0].y==32*16);
+    assert(accepted_id && whole<2 && s.prim==0x156 && s.ctx[0].tex0==(strips_run ? title::strip_tex0|bp : tex) && v[1].y-v[0].y==32*16);
+    if (strips_run) assert(uploads==80 && palette==1);
     whole_rgba[whole++]=v[0].r|(unsigned(v[0].g)<<8)|(unsigned(v[0].b)<<16)|(unsigned(v[0].a)<<24);
     --accepted_id;
 }
@@ -146,7 +165,7 @@ void texflush(){}
 void flush(){}
 void wait_idle(){}
 void local_copy(const State &){std::abort();}
-void load_clut(std::uint64_t,std::uint64_t){std::abort();}
+void load_clut(std::uint64_t tex0,std::uint64_t){assert(strips_run && tex0==(title::strip_tex0|bp)); ++palette;}
 void download(std::uint8_t*,unsigned,unsigned){std::abort();}
 bool download_async(std::uint8_t*,unsigned,unsigned,unsigned){std::abort();}
 void reset_title(){std::abort();}
@@ -233,4 +252,38 @@ int main(int argc,char **argv) {
         }
     }
     std::puts("PASS authenticated AOT -> exact authored PATH3 -> GS ACK; one/two/direct, mutated packet and foreign caller fallback");
+
+    strips_run=true;
+    for (unsigned trial=0; trial<8; ++trial) {
+        const unsigned src=trial==1 ? back : front;
+        for (unsigned i=0;i<14;++i) build(new_chain+i*step,src+i*640*32*3,32,0,bp);
+        mutation=trial==4 ? 7 : trial==5 ? 8 : trial==7 ? 9 : 0;
+        game_dma=authored=ordinary=uploads=commits=whole=accepted_id=palette=0;
+        gif::render_reset(); g_state=State{}; g_state.prmodecont=g_state.colclamp=1; g_state.texa=128;
+        auto &env=g_state.ctx[0];
+        env.frame=(trial==1 ? 140 : 0)|(10ull<<16)|(1ull<<24);
+        env.alpha=0x44; env.xyoffset=(1728ull<<4)|(std::uint64_t(1824+(trial==2 ? 31 : trial==3 ? 415 : 7))<<36);
+        env.scissor=(639ull<<16)|(447ull<<48); env.zbuf=1ull<<32;
+        st64(0xadec40,title::strip_tex0|bp);
+        st32(packet,bank0); st32(packet+4,bank0); st32(packet+48,0); st32(packet+64,0);
+        st32(globals+8,128); st32(globals+12,0); st32(globals+16,0x604020);
+        st64(sp+16,trial==1 ? 0x19ab04 : 0x18b950); st64(sp+48,0);
+        expected_rgb=ld8(src);
+        if (trial==6) { // late REF mismatch: entire source chain must qualify before arming
+            const unsigned addr=new_chain+13*step+9*16;
+            st64(addr,ld64(addr)+(768ull<<32));
+        }
+        Cpu c{}; c.budget=1000000; set32(c.r[29],sp); set32(c.r[31],returned);
+        set32(c.r[28],gp); set32(c.r[4],packet);
+        gen::unit_000D(c,47,0);
+        assert(!g_title_capture.id && !accepted_id && !fmv_kick);
+        const unsigned posted=trial==5 ? 7 : 14;
+        const unsigned kicked=posted-unsigned(trial==7);
+        assert((trial==5 ? (c.pc==(0x134838|kUnwind)) : (c.pc==returned && c.r[29].w[0]==sp)));
+        assert(game_dma==posted && uploads==80*posted && authored==posted && palette==kicked);
+        assert(commits==unsigned(trial<2) && whole==commits && ordinary==(trial<2 ? 0 : kicked));
+        std::printf("CT24 trial=%u source-first=%u authored=%u images=%u cld=%u raster=%u/%u\n",
+                    trial,expected_rgb,authored,uploads,palette,ordinary,whole);
+    }
+    std::puts("PASS shared retail CT24 AOT producer: two payloads, both banks, CLUT alias, PATH1, unwind, late REF, incomplete GIF");
 }

@@ -81,6 +81,6 @@ def test_exact_desktop_chain(tmp_path,with_recipe):
     for public,staged in build.DESKTOP_NATIVE_SOURCES.items():
         path=runtime/staged;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes((ROOT/public).read_bytes())
     assert build.validate_pointer_sources(runtime,result)
-    code=(ROOT/'tools/build_windows.py').read_text()
-    assert code.index("('menu_keyboard', args.pointer_hooks and args.dialogue_pointer_hooks") < code.index("('ui_text', args.ui_text_hooks")
-    assert code.index("('recipe_pointer', args.recipe_pointer_hooks") < code.index("('menu_keyboard', args.pointer_hooks and args.dialogue_pointer_hooks") < code.index("('battle_pointer', args.battle_pointer_hooks")
+    stages = [name for name, _ in build.NATIVE_TRANSFORMS]
+    assert stages.index('recipe_pointer') < stages.index('menu_keyboard')
+    assert stages.index('menu_keyboard') < min(stages.index('battle_pointer'), stages.index('ui_text'))

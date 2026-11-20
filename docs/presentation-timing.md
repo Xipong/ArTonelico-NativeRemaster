@@ -108,6 +108,12 @@ successful presentation gaps; `recent_intervals` states the actual sample count.
 Median averages the middle pair for even counts; percentiles use nearest rank.
 The window title uses the same snapshot. These are completed native-presentation
 call gaps, not GPU execution times, scanout measurements or whole-session tails.
+`[present-deadline]` separately measures how late the render owner reserved the
+last 240 capped slots, before acquisition/submission. It excludes rejected early
+attempts and the first slot at a new rate. `resyncs` counts reservations at least
+one whole period late since the last rate change. An absent line means no capped
+deadline samples, not zero lateness. `probe_portable.py` publishes this optional
+measurement as `presentation_deadline` without altering presentation acceptance.
 A scheduled SDL cap normally avoids making capped attempts; timer polls do not
 inflate the `capped` counter.
 
@@ -366,6 +372,62 @@ A pinned Nemo CPU fixture finds 2045 of 2046 ring entries reusable, plus the
 triggering request; this deliberately repetitive fixture is not the story
 route and does not establish that changing reuse would eliminate its stall.
 
+An isolated candidate in `tests/run_clut_locale_reuse_cpu.py` uses the last
+load only, ordinary T4/T8 with a CT32 palette source, unchanged page writes,
+and unchanged locale/battle mirror stamps. Its ASan/UBSan A/B reduced 2047
+physical palette loads to one and removed the single full-ring submit for
+that burst. All eight checkpoints matched, including partial CSA, palette
+edits, queued draw, reset, TEXFLUSH and catalogue changes. This is an
+emulated palette witness, not a GPU timing test. The archived broad observer
+count (12,289 candidates out of 20,460 loads in ten slow full epochs) is not
+the new predicate's hit count. The default renderer is unchanged.
+Receipt: `logs/agent-runs/at1-clut-locale-ab-65e55f0125f34877992744f459dadff9/kept/out/clut-locale-reuse.json`.
+
+In the Windows DX12/DXC A/B (`7331531c…`, one EXE, 31,000 requested EE
+refreshes, FIFO/1, no readback, same Russian pack and controller timeline),
+the unmodified policy reached the frame limit. Its narrow observer found
+zero eligible loads or triggers in nine logged slow full-ring epochs;
+25 full-ring submits occurred over the complete run. A 3,079-command submit
+spent 955.74 ms in encoder finish (2.15 ms in encode, 20.83 ms in queue).
+With narrow reuse enabled the nine logged slow full epochs also had zero
+eligible loads or triggers. This run stopped after EE 27,355 when
+`wgpuQueueWriteBuffer` reported `Parent device is lost`; the preceding log
+had a 3,370-command full-ring submit. The underlying cause of device loss
+is not established, nor is its causality from reuse. The candidate does not
+address these observed hitches and was not added to the default renderer.
+Future work should reproduce and bound the actual full-ring command shape,
+not infer eligible reuse from the earlier broad observer or the CPU burst.
+Receipt: `logs/agent-runs/at1-clut-live-ab-0285556360b249feabe9a09265169f35/kept/out/clut-live-ab.zip`.
+
+### Earlier submission at 512 actual palette loads
+
+An isolated same-EXE comparison (`b375e0f7…`, DX12/DXC, same QA profiles,
+input and `nemo.at1pack`) used the ordinary ordered flush and submit at 512
+loads instead of waiting for the hardware slot-ring limit of 2046. Slot
+allocation, palette loads and guest order were left intact. Both arms
+reached EE 31,000 with no device loss or present failures. The canonical
+default remains unchanged.
+
+| EE 27,300–27,400 | Original ring threshold | Early limit 512 |
+| --- | ---: | ---: |
+| Maximum commands in one submit | 3,371 | 852 |
+| Longest encoder finish on render owner (wall time) | 1,121.15 ms | 142.39 ms |
+| Longest EE interval | 1,160.48 ms | 295.88 ms |
+| Median EE interval | 89.14 ms | 106.55 ms |
+| EE intervals over 50 ms | 62 | 62 |
+
+192,206 load records were executed in each arm in this window. Over the
+entire run the control submitted at ring capacity 32 times; the candidate
+cut 210 times and never filled the ring. The reduction is in the worst
+stalls, not their frequency or an overall frame pacing fix. Timestamp
+queries sampled ordinary passes only, not any of the forced cuts; no GPU
+compute speedup or live pixel identity can be inferred from this trace.
+Twelve CPU checks covered all 512 entries in each of 2,051 palettes,
+ordered dependent draws, VRAM and fixture output in direct/post modes.
+
+- Windows raw timing and replay analyser: `logs/agent-runs/at1-clut-cap-live-e02f9379420846c8aa9d152aa627a892/kept/out/clut-cap-live.zip`.
+- Executable CPU fixture and private overlay recipe: `logs/agent-runs/at1-clut-cap-cpu-dbcfe28a6a174c4d84d828b49d3cbe8a/kept/out/clut-cap-fixture.zip`.
+
 ## Warm only observed render descriptors
 
 Scene setup pre-creates `0x00007035` (VRAM source-alpha), `0x00807035`
@@ -404,7 +466,7 @@ must not be called hitch-free on this evidence.
 Receipt: `logs/agent-runs/at1-next-forest-and-title-28286592e7274355ac0da1ec54ad6e7f/kept/out/result.zip`
 (`title.zip`).
 
-## FreeSync host capability, not scanout
+## FreeSync capability and fixed scanout control
 
 Read-only checks on the RX 6800 XT host found an active DP path at nominal
 240 Hz. AMD ADL `FreeSyncState_Get` returned `current=0x7` (including
@@ -414,9 +476,65 @@ Read-only checks on the RX 6800 XT host found an active DP path at nominal
 driver settings and topology; they do not show whether the game's swap
 chain engaged variable scanout.
 
-To isolate that remaining question on an authorized foreground window,
-use the active output and a flip-model tearing-eligible chain, then measure
-actual vblank intervals at 90 and 137 presents/s. Distinguish 11.11 and
-7.30 ms from a fixed 4.17 ms cadence or its multiples. An app-present
-counter alone is not a measurement of refresh. No foreground test or
-monitor setting change was made for the capability check.
+The passive desktop control measured fixed 240 Hz at the GPU output
+(RX 6800 XT → DisplayPort → Odyssey G65B), without changing settings.
+Over 5.600 s the median time between active-line crossings was 4.167063 ms
+(`D3DKMTGetScanLine`), versus 4.166950 ms between `DxgKrnl/VSyncInterrupt`
+events. The two streams matched on 1,335 events (99.40% of IRQs), with
+0.024 ms p99 phase residual and no ETW event loss. This measures the GPU's
+output timing, not the panel optically. The external receipt contains the
+observer source, capture/analyzer commands and raw samples:
+`logs/agent-runs/at1-scanout-observer-6cf3c063a58e45aaa59229fb67932855/kept/out/scanout-observer.tar.gz`.
+
+### Windows in-game scanout
+
+On the same Odyssey G65B output, the title test used the normal WebGPU
+scheduler, no exact-frame readback, and kept the settings and monitor mode
+unchanged. App rate comes from PresentMon for the exact game PID. Raster and
+IRQ are independently measured in the same 7.6 s window.
+
+| Mode | App presents/s | Active-line median | IRQ 181 median |
+| --- | ---: | ---: | ---: |
+| Desktop control | — | 4.167089 ms | 4.167000 ms |
+| Windowed Immediate, cap 90 | 90.029 | 4.167061 ms | 4.167000 ms |
+| Windowed Immediate, cap 137 | 137.004 | 4.167041 ms | 4.167200 ms |
+| Borderless fullscreen Immediate, cap 90 | 90.004 | 11.077364 ms | 11.073500 ms |
+| Borderless fullscreen Immediate, cap 137 | 136.999 | 7.361627 ms | 7.357800 ms |
+| Borderless fullscreen FIFO, cap 60 | 60.010 | 8.364007 ms | 8.370500 ms |
+
+Windowed Immediate stayed at fixed 240 Hz (`Composed: Flip`, no tearing
+eligibility). Fullscreen Immediate reached `Hardware: Independent Flip`
+with tearing eligibility. At 90/137, raster–IRQ matching covered 684/1019
+pairs (p99 residual 0.0135/0.0119 ms). Fewer than 4% of intervals were
+multiples of the fixed 240 Hz period; the physical GPU cadence tracked the
+cap change, not just new app frames. This is positive VRR evidence for the
+fullscreen route on this monitor, not a steady-cadence pass: the stricter
+observer verdict stayed `inconclusive` because only around 92% (90) and
+63% (137) of IRQ intervals fell in the requested cap bands. FIFO at 60
+showed two scans per displayed frame rather than a fixed 240 Hz control.
+The desktop was the fixed control. No proof of panel optics or campaign
+performance is claimed. Raw data and per-mode receipts:
+`logs/agent-runs/at1-vrr-live-guarded-edb8ddeb683d40afb718ac9d6ed5d7e5/kept/out/vrr.tar.gz`,
+`logs/agent-runs/at1-vrr-desktop-control-f45cd3e7e49747be8780b509f5009f12/kept/out/vrr.tar.gz`.
+
+To locate the uneven pacing, join PresentMon's `TimeInQPC + MsUntilDisplayed`
+for the game's exact PID and flip chain to the same target's IRQ 181. Use
+one-to-one matches within 0.2 ms, discard the first and last 1/3 s of the IRQ
+capture, and compare only consecutive IRQ pairs for which both app presents
+were matched. This uses the IRQ/PresentMon overlap, not the shorter three-way
+raster/IRQ/PresentMon window above. For these matches the p99 timestamp
+residual was under 0.034 ms in both series.
+
+| Cap | Paired intervals | App p99 | Scanout p99 | Within ±0.45 ms (app / scanout) | In-band app interval, out-of-band scanout |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 90 | 833 | 11.734 ms | 11.841 ms | 803 / 750 | 58 |
+| 137 | 1267 | 8.471 ms | 8.353 ms | 1122 / 817 | 327 |
+
+The 137-FPS tail already exists at the app boundary, but the app cadence
+alone cannot account for the display-band misses. `MsInPresentAPI` p99 was
+0.153 ms at 137 (0.136 ms at 90); the change in present-to-display latency
+between adjacent frames had a p99 of +0.537 ms at 137 (+0.507 ms at 90).
+The API-call time is not time spent waiting before the call or end-to-end
+input latency. Do not retune the global cap based on IRQ jitter alone; separate
+render-owner deadline lateness, fence/acquire waits, and present-to-display
+variation in the next hardware capture.

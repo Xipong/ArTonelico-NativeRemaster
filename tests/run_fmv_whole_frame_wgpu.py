@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offscreen retail ENDING20 / OP_ROLL1 GS replay (no OS surface or game launch)."""
+"""Offscreen GS replay for source-bound retail movies (no OS surface or game launch)."""
 from argparse import ArgumentParser
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -25,8 +25,24 @@ import inspect_movie_strip_sources as retail  # pyright: ignore[reportMissingImp
 
 W, H, OW, OH = 640, 448, 1365, 767
 MOVIES = {
-    94: ('movie/ed/ending20.sfd', W, H, 240, 'be22764f602ab8c5853027988151f151d4bb2d79751cae3c97d2ccf69c02d1b4'),
+    35: ('movie/AT_OP01.sfd', W, H, 84, 'bab59780df3ed15fe3a106a5b3e494b88ae01ffd1df5c17078067e8ae70fc769'),
+    41: ('movie/AT_OP02.sfd', W, H, 84, '6010c92214fd3f8209405c989f8b087706787972772d3e60fc6e12e3a3c060'),
+    42: ('movie/csl/MLV1.sfd', W, H, 84, 'fbf7697ffc68b59d91865dff5ef997d4dd6677b08d8d0a44a99c053b1b60161c'),
+    72: ('movie/cs/OSV1.sfd', W, H, 84, '117bd4cd8ab5507539b3cd3ca07ea2c1825b89299ad7e3de5231aeb6fdf46e81'),
     85: ('movie/op/OP_roll1.sfd', 320, 224, 84, '6a102f2dd6ff0ae89cb846ab9d0a17734ee51607004b7e29277144c0836f2f9a'),
+    86: ('movie/op/OP_roll2.sfd', 320, 224, 84, '5364636f58c8887ee138b70ff6c445427ad4f885f287b8633673532e65ea7464'),
+    87: ('movie/op/OP_roll3.sfd', 320, 224, 84, '6a898dfffce5889756346af5efaaafd33da9c508e7bedcd1381a35d646e111e3'),
+    88: ('movie/op/OP_roll4.sfd', 320, 224, 84, '0446eb885977d376e2e09bd17ef95662e501a046ca527301a0b14c193066494d'),
+    89: ('movie/op/OP_roll5.sfd', 320, 224, 84, 'f9c213ca0f8a8b92a0988c77f274380108dc6e5f50a74ac01d3248e5119247e9'),
+    90: ('movie/op/OP_roll6.sfd', 320, 224, 84, '89164703d52955d846a3b843b6322f3af5dfcc937de46e69cceb2c55718f6728'),
+    91: ('movie/op/OP_roll7.sfd', 320, 224, 84, '5c14d69a6d47d853ed8511213bce050773ce588924743eb1013b315a3a5461a7'),
+    92: ('movie/op/M000_010.sfd', 320, 224, 84, '1061e4f5ab2ad4e1e970c05d20a2c229dbce459d9bf962518fd036a98acb5779'),
+    94: ('movie/ed/ending20.sfd', W, H, 240, 'be22764f602ab8c5853027988151f151d4bb2d79751cae3c97d2ccf69c02d1b4'),
+    95: ('movie/ed/ending31.sfd', W, H, 240, '02590776d4993d850521f88d8749011bfdd44b1e372fe3e444ceff81cd24833a'),
+    96: ('movie/ed/ending34.sfd', W, H, 420, '6aa8ff6e0e1d25d4a6ebf0c1aac879ab1cca7a45178a488a93d988bd83ce6721'),
+    97: ('movie/event/syu_OP.sfd', W, H, 720, 'd317111739c8672e06eecb6b183ae0c279a0b620ed3dab3ea3ea3884126db9cd'),
+    98: ('movie/event/syu_OP2.sfd', W, H, 420, '4fdc4b4b0616b876bf0c0bac0ae74d7842fc9eed31a6b809ae932e158f03568f'),
+    101: ('movie/op0B.sfd', W, H, 144, 'a55a87b7b77f1a4e182e08d7803912eb255e5e43a2ba443acc239687a959f50f'),
 }
 AOT_SHA = '793cd929ef03f316d8622248045afe0a0c3c2207938d8ccceaf859ec432820e2'
 
@@ -104,6 +120,15 @@ def build(args):
     for p,b in bound.items():
         local(p).parent.mkdir(parents=True,exist_ok=True)
         local(p).write_bytes(b)
+    scale=getattr(args,'internal_scale',1)
+    if scale!=1:
+        # The public headless initializer deliberately has no scale knob.
+        # Set only its initial grid in the private compiler copy; allocation,
+        # swizzle, pipelines and every subsequent renderer command are real.
+        gpu=G/'gpu.cpp'
+        marker=b'int requested_scale = 1;'
+        assert bound[gpu].count(marker)==1
+        local(gpu).write_bytes(bound[gpu].replace(marker,f'int requested_scale = {scale};'.encode()))
     bindings=(TEST/'tim1_gs_gpu_boundaries.cpp').read_text().split('// Experimental hardware raster route')[0]
     bindings+='\nnamespace ps2 { unsigned video_options(){return 0;} namespace hitch { double thread_cpu_ms(){return 0;} } }\n'
     (obj/'boundaries.cpp').write_text(bindings)
@@ -136,22 +161,23 @@ def build(args):
     return exe,{str(p.relative_to(ROOT)): retail.sha(b) for p,b in bound.items()}
 
 
-def point_2x_rgb(planes, iw, ih):
+def ipu_rgb(planes, iw, ih):
     # Independent oracle in planar coordinates; no decoder-object, strip
     # unpacking or raster interpolation shared with the Vulkan render.
     luma = 149*np.maximum(planes[0].astype(np.int32).reshape(ih,iw)-16,0)
     cb,cr = (p.astype(np.int32).reshape(ih//2,iw//2).repeat(2,0).repeat(2,1)-128 for p in planes[1:])
     rgb = np.stack((luma+204*cr,luma-50*cb-104*cr,luma+258*cb),axis=2)
-    return np.clip((rgb+64)>>7,0,255).astype(np.uint8).repeat(2,0).repeat(2,1)
+    return np.clip((rgb+64)>>7,0,255).astype(np.uint8)
 
 
-def verify(work, out, proof, planes):
+def verify(work, out, proof, planes, scale=1):
+    scan_w, scan_h = W*scale, H*scale
     def read(name, blit=False):
         if blit:
             return np.fromfile(work/(name+'-blit.rgba'),np.uint8).reshape(OH,(OW+63)&~63,4)[:,:OW]
-        return np.fromfile(work/(name+'.rgba'),np.uint8).reshape(H,W,4)
+        return np.fromfile(work/(name+'.rgba'),np.uint8).reshape(scan_h,scan_w,4)
     results={}
-    roll = proof['record']==85
+    roll = proof['decoded_size'] == [320, 224]
     for kind in (('point',) if roll else ('point','blend')):
         old=read(kind+'-legacy')
         new=read(kind+'-whole')
@@ -161,9 +187,10 @@ def verify(work, out, proof, planes):
         assert np.array_equal(new_blit,read(kind+'-repeat',True))
         assert not np.any(new_blit[:,:171,:3]) and not np.any(new_blit[:,1193:,:3])
         assert np.all(new_blit[:,:,3] == 255)
-        band=np.zeros(W,dtype=bool)
-        for x in range(proof['strip_dst_width'],W,proof['strip_dst_width']):
-            band[x-1:x+1]=True
+        band=np.zeros(scan_w,dtype=bool)
+        step=proof['strip_dst_width']*scale
+        for x in range(step,scan_w,step):
+            band[x-scale:x+scale]=True
         delta=np.abs(old[:,:,:3].astype(np.int16)-new[:,:,:3].astype(np.int16)).max(axis=2)
         assert np.std(new[:,:,:3])>15, 'missing retail image'
         measured={'diff_pixels':int(np.count_nonzero(delta)), 'max_rgb_delta':int(delta.max()),
@@ -171,21 +198,24 @@ def verify(work, out, proof, planes):
                   'diff_rgba_pixels':int(np.count_nonzero(np.any(old!=new,axis=2))),
                   'blit_diff_rgba_pixels':int(np.count_nonzero(np.any(old_blit!=new_blit,axis=2)))}
         if roll:
-            expected=point_2x_rgb(planes,*proof['decoded_size'])
+            samples_per_texel = 2*scale
+            expected=ipu_rgb(planes,*proof['decoded_size']).repeat(samples_per_texel,0).repeat(samples_per_texel,1)
             for label,pixels in (('legacy',old),('whole',new)):
                 measured[label+'_point_2x_oracle_diff_pixels']=int(np.count_nonzero(np.any(pixels[:,:,:3]!=expected,axis=2)))
         else:
             assert np.max(delta[:,1:-1][:,~band[1:-1]]) <= 1, (kind, measured)
             assert np.max(delta) <= 2, (kind, measured)
             if kind == 'blend':
-                assert np.all(new[341:349,147:166,:3] == [37,130,240])
+                assert np.all(new[341*scale:349*scale,147*scale:166*scale,:3] == [37,130,240])
             else:
-                assert not np.any(new[341:349,147:166,:3]), 'clean retail crop includes a test element'
+                assert not np.all(new[341*scale:349*scale,147*scale:166*scale,:3] == [37,130,240]), 'clean retail crop includes the test overlay'
         results[kind]=measured
     before,after=(read('point-'+kind,not roll) for kind in ('legacy','whole'))
     # Same unscaled physical crop; for the 2× case show the GS pixels before final blit.
     coords=(0,240,464,432) if roll else (650,283,1055,689)
-    title='OP_ROLL1' if roll else 'ENDING20'
+    if scale==3:
+        coords=(640,680,1104,872)
+    title=Path(proof['movie']).stem.upper()
     panels=[Image.fromarray(p[:,:,:3]).crop(coords) for p in (before,after)]
     w,h=panels[0].size
     sheet=Image.new('RGB',(w,2*(h+22)),(25,25,25)); draw=ImageDraw.Draw(sheet)
@@ -193,8 +223,8 @@ def verify(work, out, proof, planes):
         y=i*(h+22); sheet.paste(panel,(0,y+22)); draw.text((5,y+4),label,fill=(235,235,235))
     sheet.save(out/f'{title.lower()}-compare.png')
     if not roll:
-        Image.fromarray(after[:,:,:3]).save(out/'ending20-4x3.png')
-    return {'scanout': [W,H], 'offscreen_surface': [OW,OH], 'viewport': [171,0,1022,767],
+        Image.fromarray(after[:,:,:3]).save(out/f'{title.lower()}-4x3.png')
+    return {'scanout': [W*scale,H*scale], 'offscreen_surface': [OW,OH], 'viewport': [171,0,1022,767],
             'crop_space': 'scanout' if roll else 'offscreen_surface', 'crop_ltrb': coords, 'cases': results}
 
 
@@ -203,8 +233,11 @@ def main():
     for k in ('elf','sfd','unit','work-dir','out-dir','wgpu-library'):
         p.add_argument('--'+k,type=lambda x: Path(x).resolve(),required=True)
     p.add_argument('--record',type=int,choices=MOVIES,default=94)
-    p.add_argument('--frame',type=int,help='zero-based decoded index (default: 240 for ENDING20, 84 for OP_ROLL1)')
+    p.add_argument('--frame',type=int,help='zero-based decoded index; defaults to a nonblank frame selected for each movie')
+    p.add_argument('--internal-scale',type=int,choices=(1,3),default=1)
     args=p.parse_args()
+    if args.internal_scale==3 and MOVIES[args.record][1]!=320:
+        p.error('3x scanout oracle is currently for a 320×224 point-sampled source')
     if args.frame is None:
         args.frame=MOVIES[args.record][3]
     if args.frame < 0:
@@ -214,19 +247,30 @@ def main():
     proof,planes=fixture(args)
     exe,binding=build(args)
     env={k:v for k,v in os.environ.items() if not k.startswith('PS2_')}
-    env.update(PS2_GPU_BACKEND='vulkan',PS2_GPU_FALLBACK='1',PS2_GPU_SUBMIT_THREAD='0',PS2_TILE_THREAD='0',PS2_SCALE='1')
-    run=subprocess.run([str(exe),str(args.work_dir)],env=env,capture_output=True,text=True,timeout=180)
+    env.update(PS2_GPU_BACKEND='vulkan', PS2_GPU_FALLBACK='1', PS2_GPU_SUBMIT_THREAD='0', PS2_TILE_THREAD='0')
+    command=[str(exe),str(args.work_dir)]
+    if args.internal_scale!=1:
+        command.append(str(args.internal_scale))
+    run=subprocess.run(command,env=env,capture_output=True,text=True,timeout=180)
     print(run.stdout+run.stderr,flush=True)
     assert run.returncode == 0 and 'PASS FMV' in run.stdout and 'Validation Error' not in run.stderr
     device=next(line for line in run.stderr.splitlines() if line.startswith('[gpu]') and ' on Vulkan' in line)
-    comparison=verify(args.work_dir,args.out_dir,proof,planes)
-    passed=args.record!=85 or not any(comparison['cases']['point'].values())
+    comparison=verify(args.work_dir,args.out_dir,proof,planes,args.internal_scale)
+    point=comparison['cases']['point']
+    passed=not any(point.values())
+    if args.internal_scale==3 and proof['decoded_size']==[320,224]:
+        # At a dense grid the original strip implementation may hit padding.
+        # Accept only the independent continuous-source oracle, not old-path pixels.
+        passed=point['whole_point_2x_oracle_diff_pixels']==0
+    gpu_path=G/'gpu.cpp'
     report={'status':'PASS' if passed else 'FAIL', 'source':proof,'source_binding':binding, 'device':device,
+            'fixture_grid_override':args.internal_scale if args.internal_scale!=1 else None,
+            'compiled_gpu_cpp_sha256':retail.sha((args.work_dir/'bound'/gpu_path.relative_to(ROOT)).read_bytes()),
             'observer':run.stdout.strip().splitlines(), **comparison}
     (args.out_dir/'report.json').write_text(json.dumps(report,indent=2)+'\n')
     print(json.dumps(report['cases']))
     if not passed:
-        p.exit(1,'OP_ROLL1: Point 2x pixel parity failed; see report.json and comparison crop\n')
+        p.exit(1,f"{proof['movie']}: point pixel parity failed; see report.json and comparison crop\n")
 
 
 if __name__=='__main__':

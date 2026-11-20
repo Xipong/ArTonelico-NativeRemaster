@@ -128,11 +128,14 @@ Image Image::raw(std::uint32_t address, std::vector<std::uint8_t> bytes, std::pa
     return image;
 }
 
-std::optional<std::uint32_t> Image::word(std::uint32_t address) const {
+std::optional<std::uint32_t> Image::word(std::uint32_t address, bool initialized_only) const {
     for (const auto &segment : segments_) {
-        if (address >= segment.address && address - segment.address + 4 <= segment.bytes.size()) {
+        if (address < segment.address) continue;
+        const std::size_t offset = address - segment.address;
+        if (std::uint64_t(offset) + 4 <= segment.bytes.size()) {
+            if (initialized_only && offset + 4 > segment.initialized_size) return std::nullopt;
             std::uint32_t value;
-            std::memcpy(&value, segment.bytes.data() + (address - segment.address), 4);
+            std::memcpy(&value, segment.bytes.data() + offset, 4);
             return value;
         }
     }

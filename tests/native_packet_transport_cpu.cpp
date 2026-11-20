@@ -8,6 +8,7 @@
 #include "at1_hse_dma_hooks.hpp"
 #pragma GCC diagnostic pop
 #include "ps2/memory.hpp"
+#include "gs/gif.hpp"
 #include <deque>
 #include <iostream>
 #include <stdexcept>
@@ -61,8 +62,17 @@ void post(Type type,unsigned a,unsigned b,const void*data,unsigned bytes){
  const auto*p=static_cast<const std::uint8_t*>(data);Item item{type,a,b,{}};
  if(bytes)item.bytes.assign(p,p+bytes);
  (who==Role::Emulation&&vu_on?vu_messages:render_messages).push_back(std::move(item));
-}
-}
+ }
+ struct Outbox {
+ void post_with_trailer(Type type,unsigned a,unsigned b,const void *data,unsigned bytes,const void *trailer,unsigned n) {
+  const auto *suffix=static_cast<const std::uint8_t*>(trailer);
+  post(type,a,b,data,bytes);
+  auto &item=(who==Role::Emulation&&vu_on?vu_messages:render_messages).back();
+  item.bytes.insert(item.bytes.end(),suffix,suffix+n);
+ }
+ };
+ Outbox outbox(){return {};}
+ }
 bool native_sprite_ready(){return !trace;}
 namespace gpu {bool draw_native_ui(State&,const at1::native_ui::Canvas&c,const char ** = nullptr){if(reject_gpu||!at1::native_ui::valid(c))return false;if(at1::hud_packets::active)caption_hud.push_back(*at1::hud_packets::active);native_positions.push_back(writes.size());++native_draws;return true;}}
 void retire_native_texture(const at1::native_ui::Canvas&c){
@@ -130,7 +140,7 @@ void drain(bool vu){
  if(vu)ps2::gif::transfer_native(m);else ps2::gif::render_native(m);}
  else if(item.type==ps2::gs::queue::kGifScene){check(item.bytes.size()==sizeof(ps2::at1_scene_provenance::Message));ps2::at1_scene_provenance::Message m;std::memcpy(&m,item.bytes.data(),sizeof m);
  if(vu)ps2::gif::transfer_scene(m);else ps2::gif::render_scene(m);}
- else if(item.type==ps2::gs::queue::kGif){if(vu)ps2::gif::transfer(int(item.arg0),item.bytes.data(),item.arg1);else ps2::gif::render(int(item.arg0),item.bytes.data(),item.arg1);}
+ else if(item.type==ps2::gs::queue::kGif){if(vu)ps2::gif::transfer_queued(int(item.arg0),item.bytes.data(),item.arg1,item.bytes.size());else ps2::gif::render_queued(int(item.arg0),item.bytes.data(),item.arg1,item.bytes.size());}
  else {if(vu){ps2::gif::drop_held();ps2::gs::queue::post(item.type,item.arg0,item.arg1,nullptr,0);}else ps2::gif::render_reset();}
  }
 }
@@ -350,7 +360,9 @@ int main(){try{
     const auto &queue=test.mode==2?ps2::gs::queue::vu_messages:ps2::gs::queue::render_messages;
     check(queue.size()==1);
     check(queue.front().type==ps2::gs::queue::kGif&&queue.front().arg0==3&&queue.front().arg1==22);
-    check(queue.front().bytes==bytes);
+    const auto &msg=queue.front();
+    check(ps2::gif::stream_bytes(3,22,msg.bytes.size())==bytes.size());
+    check(std::equal(bytes.begin(),bytes.end(),msg.bytes.begin()));
    }
    // The EE may reuse the whole bank before either consumer runs. The actual
    // queued or held payload must remain the one witnessed at DMA submission.

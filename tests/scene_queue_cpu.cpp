@@ -1,5 +1,7 @@
-#include "at1_scene_provenance.hpp"
+#include "at1_scene_capture.hpp"
+#include "at1_model_transport.hpp"
 #include "at1_native_ui.hpp"
+#include "at1_hud_packets.hpp"
 #include "gs/gs.hpp"
 #include "gs/queue.hpp"
 #include <cassert>
@@ -10,9 +12,11 @@ using ps2::Reg128;
 namespace ps2::gs {
 State g_state{};unsigned g_writes[128]{};unsigned g_primitives{};const char *g_gsseq=nullptr;
 std::vector<std::array<Vertex,2>> draws;
-bool cpu_raster(){return true;}
+bool gpu_on(){return true;}
+void (*title_replay)(const State &,const Vertex *)=nullptr;
+void (*fmv_kick)(const State &,const Vertex *)=nullptr;
 namespace trace {bool g_any=false;bool draw(State&,int){return true;}}
-namespace raster {void draw(const State&,const Vertex*v,int n){assert(n==2);draws.push_back({v[0],v[1]});}}
+namespace gpu {void draw(const State&,const Vertex*v,int n){assert(n==2);draws.push_back({v[0],v[1]});}}
 void write(std::uint32_t reg,std::uint64_t value){if(reg==0){g_state.prim=value;g_state.count=0;}else if(reg==6)g_state.ctx[0].tex0=value;}
 void write_packed_generic(std::uint32_t reg,const Reg128&q){write(reg,q.d[0]);}
 /* ACTUAL_GS */
@@ -20,6 +24,7 @@ void write_packed_generic(std::uint32_t reg,const Reg128&q){write(reg,q.d[0]);}
 /* ACTUAL_WALK */
 struct Sink {
  int path=3;const p::Message *scene=nullptr;const p::Claim *scene_claim=nullptr;
+ at1::hud_packets::Walker hud{};
  /* ACTUAL_TAG */
  void tag(const Path&p,const Reg128&q){ps2::gs::g_state.q=1.0f;if(((q.d[0]>>46)&1)&&p.flg==0)ps2::gs::write(0,(q.d[0]>>47)&0x7ff);}
  static bool runs(std::uint64_t,unsigned){return true;}
@@ -28,7 +33,6 @@ struct Sink {
  void image(const std::uint8_t*,unsigned){}
  /* ACTUAL_RUN */
 };
-namespace ps2::gs::external {bool on=false;bool selected(){return on;}}
 namespace transport {
 using namespace ps2;using GsSink=::Sink;
 Path g_paths[4],g_scan[4];bool ready=true;unsigned scans=0,fallbacks=0;std::vector<std::uint8_t> fallback_bytes;
@@ -80,13 +84,13 @@ int main(){
  // A claim pointing at equal bytes inside an active predecessor is not a tag.
  gs::g_state={};Path predecessor{};predecessor.active=true;predecessor.flg=2;predecessor.nloop=14;
  Sink hidden;hidden.scene=&delivered;auto before=p::primitive_count;walk(predecessor,delivered.stream.data(),14,hidden);assert(p::primitive_count==before);
- // Execute production envelope routing with controlled hold/external status.
+ // Execute production envelope routing with controlled hold status.
  delivered.serial=100;p::configure(true);gs::g_state={};transport::render_scene(delivered);
  assert(p::primitive_count==1);const auto count=p::primitive_count;
  transport::render_scene(delivered);assert(p::primitive_count==count); // original bytes still render
  delivered.serial=101;transport::g_paths[1].active=true;transport::render_scene(delivered);assert(p::primitive_count==count);transport::g_paths[1]={};
- gs::external::on=true;transport::transfer_scene(delivered);assert(transport::fallback_bytes==std::vector<std::uint8_t>(delivered.stream.begin(),delivered.stream.begin()+224));gs::external::on=false;
  transport::ready=false;transport::transfer_scene(delivered);transport::ready=true;
+ assert(transport::fallback_bytes==std::vector<std::uint8_t>(delivered.stream.begin(),delivered.stream.begin()+224));
  // Actual EE -> VU -> render branches, including per-hop owned payload copies.
  gs::queue::vu().start(65536);gs::queue::render().start(65536);gs::queue::role()=gs::queue::Role::Emulation;
  transport::transfer_scene(delivered);assert(gs::queue::vu().peek(h,bytes)&&h.type==gs::queue::kGifScene);

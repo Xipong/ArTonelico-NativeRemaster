@@ -14,7 +14,7 @@ namespace {
 using namespace at1_fmv;
 using U = std::uint32_t;
 constexpr U ox=1728*16, oy=1824*16, temp=0x3000;
-constexpr U loop=0x1e10000, object=loop+208, ready=object+56, decoded=0x1400000;
+constexpr U loop=0x1e10000, decoded=0x1400000;
 constexpr U tint=0x80808080, background=0x804c321a, caption=0x80f08225;
 constexpr U out_w=1365, out_h=767, pitch=(out_w*4+255)&~255u;
 
@@ -108,15 +108,18 @@ void blit_4_3(const std::string &name,U w,U h) {
     wgpuBufferRelease(uniform);
 }
 
-int run(const std::string &dir) {
+int run(const std::string &dir,unsigned scale) {
     std::vector<std::uint8_t> ram(0x2000000);
     const auto put=[&](U addr,U word){std::memcpy(ram.data()+addr,&word,4);};
     std::ifstream f(dir+"/source.bin",std::ios::binary);
     std::array<U,12> source_words{}; // record, 5 retail table words, 6 path words
     f.read(reinterpret_cast<char *>(source_words.data()),sizeof source_words);
     const U record=source_words[0];
-    require(bool(f) && (record==85 || record==94),"source fixture record");
-    const auto g=geometry(record);
+    const auto *movie=retail_movie(record);
+    require(bool(f) && movie && source_words[1]==movie->path_addr,"source fixture record/path");
+    const bool vm=record==92;
+    const U object=vm ? source::vm_object : loop+208, ready=object+56;
+    const auto g=movie->geometry;
     const auto iw=g.decoded_width(), ih=g.decoded_height();
     const auto descriptor=loop-g.strips()*96;
     std::vector<std::array<U,21>> desc(g.strips());
@@ -125,13 +128,14 @@ int run(const std::string &dir) {
     f.read(reinterpret_cast<char *>(yuv.data()),yuv.size()); require(bool(f),"source fixture size");
     require(f.peek()==EOF,"trailing fixture bytes");
     for (U i=0;i<5;++i) put(source::movie_table+record*20+4*i,source_words[1+i]);
-    require(source_words[1]==(record==85 ? 0x990e80u : 0x990f58u),"retail name address");
     for (U i=0;i<6;++i) put(source_words[1]+4*i,source_words[6+i]);
     for (U i=0;i<desc[0].size();++i) put(descriptor+4*i,desc[0][i]);
-    put(source::current_record,record); put(object+200,31);
+    put(source::current_record,vm ? 35u : record);
+    if (vm) { put(source::vm_movie,1); put(source::vm_movie+4,record); }
+    put(object+200,31); put(object+204,(source_words[2]>>16)&255u);
     put(object+412,source_words[3]);put(object+416,source_words[4]);
     put(loop+20,temp);put(loop+32,decoded);put(loop+40,descriptor);
-    put(loop+152,0x14d5f8);put(loop+160,0x14cec0);put(loop+192,0x14d034);
+    put(loop+152,0x14d5f8);put(loop+160,0x14cec0);put(loop+192,vm ? source::vm_poll_return : source::poll_return);
     put(ready,decoded);put(ready+12,iw);put(ready+16,ih);
     for (U i=0;i<g.strips();++i) for (U j=0;j<ih/16;++j) {
         std::uint8_t raw[384];
@@ -142,11 +146,11 @@ int run(const std::string &dir) {
         ps2::ipu::convert_block<false>(raw,ram.data()+decoded+i*g.strip_size()+j*1024);
     }
     build_tables(); require(init(Mode::primary),"production headless GS");
-    require(wgpuGetVersion()==0x1d000101 && g_scale==1,"pinned WGPU / GS scale");
+    require(wgpuGetVersion()==0x1d000101 && g_scale==scale,"pinned WGPU / GS scale");
     const DisplaySource source{0,10,0,0,0,width,height,false,{}};
     const auto snapshot=[&](const std::string &name) {
         std::vector<U> rgba;U w=0,h=0;
-        require(display(source,rgba,w,h) && w==width && h==height,"GS scanout dimensions");
+        require(display(source,rgba,w,h) && w==width*scale && h==height*scale,"GS scanout dimensions");
         write_pixels(dir+"/"+name+".rgba",rgba.data(),rgba.size());
         blit_4_3(dir+"/"+name+"-blit.rgba",w,h);
         return rgba;
@@ -191,7 +195,7 @@ int run(const std::string &dir) {
         const auto repeated=snapshot(test+"-repeat");
         require(old_count>=g.strips() && new_count==(filter ? 3u : 2u),"whole image did not remove strip rasters");
         require(repeated==replaced,"readback repeat changed the held frame");
-        if (filter) require((replaced[341*width+147]&0xffffffu)==(caption&0xffffffu),"later overlay order");
+        if (filter) require((replaced[(341*width*scale+147)*scale]&0xffffffu)==(caption&0xffffffu),"later overlay order");
         std::cout<<test<<" legacy_rasters="<<old_count<<" whole_rasters="<<new_count<<'\n';
     }
     std::cout<<"PASS FMV whole image, held source scanout, 4:3 production blit"<<(g.scale==1 ? " and overlay" : "")<<'\n';
@@ -200,7 +204,7 @@ int run(const std::string &dir) {
 }
 }
 int main(int argc,char **argv) {
-    if (argc!=2) return 2;
-    try { return ps2::gs::gpu::run(argv[1]); }
+    if (argc<2 || argc>3 || (argc==3 && std::string_view(argv[2])!="3")) return 2;
+    try { return ps2::gs::gpu::run(argv[1],argc==3?3u:1u); }
     catch (const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; }
 }

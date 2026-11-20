@@ -76,6 +76,7 @@ void swizzle_tables(std::vector<std::uint32_t> &out);
 namespace ps2::gs::gpu {
 using GifWork = ps2::hitch::GifWork;
 namespace rb = ::ps2::gs::readback_profile;
+namespace hse = ::ps2::at1_scene_capture::hse_gif;
 
 namespace {
 
@@ -136,6 +137,7 @@ static_assert(kPrimWords == tiles::kPrimWords, "the tile lists (tiles.cpp) read 
 constexpr std::uint32_t kKindMask = 0xFFu, kUpscaledSource = 0x100u, kExactRtNearest = 0x200u;
 static_assert(kKindMask == tiles::kKindMask, "the tile lists (tiles.cpp) read the shape records");
 constexpr std::uint32_t kSetupWords = 40;  // 25 fields, then the texture, frame and depth formats as the shader needs them (fmt_words)
+static_assert(kPrimWords==hse::kShapeWords && kSetupWords==hse::kSetupWords && kParamStride/4==hse::kParamWords);
 constexpr std::uint32_t kMipWords = 8;     // the mipmap words of a setup, in a table beside the setups (Batch::mips, make_mip)
 constexpr std::uint32_t kDecodedWords = 4u << 20;
 constexpr std::uint32_t kDecodePrims = 64;
@@ -604,7 +606,7 @@ struct TitleBackdrop {
     };
     std::array<Entry, 8> cache;
     unsigned next{}, cursor{}, count{};
-    std::uint64_t version{};
+    std::uint64_t version{}, backdrop_version{};
     std::uint64_t tex0{};
     std::uint32_t x{}, y{};
     std::array<std::uint32_t, 2> rgba{};
@@ -614,16 +616,17 @@ struct TitleBackdrop {
     std::vector<std::pair<std::shared_ptr<const at1::hd::Image>, std::uint32_t>> payloads;
     std::atomic<std::uint64_t> one{}, two{}, direct{}, layers{}, hit{}, miss{};
 
-    std::shared_ptr<const at1::hd::Image> image(std::span<const std::uint8_t> rgb) {
+    std::shared_ptr<const at1::hd::Image> image(std::span<const std::uint8_t> rgb, bool draw_only) {
         using namespace at1_title_backdrop;
         if (rgb.size() != rgb_bytes) return {};
         for (const auto &e : cache)
-            if (e.rgb.size() == rgb.size() && std::memcmp(e.rgb.data(), rgb.data(), rgb.size()) == 0) {
-                hit.fetch_add(1, std::memory_order_relaxed);
+            if (e.rgb.size() == rgb.size() && e.image->key.starts_with("at1-title/") != draw_only &&
+                std::memcmp(e.rgb.data(), rgb.data(), rgb.size()) == 0) {
+                if (!draw_only) hit.fetch_add(1, std::memory_order_relaxed);
                 return e.image;
             }
         auto im = std::make_shared<at1::hd::Image>();
-        im->key = "at1-title/" + std::to_string(++version);
+        im->key = draw_only ? "at1-backdrop/" + std::to_string(++backdrop_version) : "at1-title/" + std::to_string(++version);
         im->width = width; im->height = height; im->format = 4;
         im->blocks.resize(width * height);
         for (unsigned y = 0; y < height; ++y) for (unsigned x = 0; x < width; ++x) {
@@ -632,7 +635,7 @@ struct TitleBackdrop {
         }
         cache[next] = {std::vector<std::uint8_t>(rgb.begin(), rgb.end()), im};
         next = (next + 1) % cache.size();
-        miss.fetch_add(1, std::memory_order_relaxed);
+        if (!draw_only) miss.fetch_add(1, std::memory_order_relaxed);
         return im;
     }
 } g_title_backdrop;
@@ -787,6 +790,7 @@ struct Job {
     WGPUTexture texture = nullptr;  // present this surface texture after the submit (with its view)
     WGPUTextureView view = nullptr;
     std::uint64_t present_frame = 0;  // travels with this encoder/texture, never a later global frame
+    std::uint64_t hse_submission = 0; // only qualified raster commands, never a present acknowledgement
     WindowReceipts window_receipts{};
     bool source_viewport_matches = true; // exact retained source geometry for this encoder
     rb::Token readback_profile;  // diagnostic identity only; no guest/scheduling state
@@ -2090,6 +2094,7 @@ void drop_stream() {
 }
 
 void reset_batch() {
+    if(hse::raster_count && !g_shapes.empty())hse::raster_discard_open(g_serial,g_shapes.begin);
     drop_stream();
     Batch &b = g_batch;
     exact_reset();
@@ -2143,6 +2148,7 @@ void flush_batch() {
         return;
     }
     std::uint32_t prims = static_cast<std::uint32_t>(b.prims.size() / kPrimWords);
+    const auto original_prims=prims;
     const std::uint32_t hd_offset = [&]{
         const GifWork::Scope sample(GifWork::hd);
         return g_title_backdrop.batch ? title_material(g_serial) : plan_hd(prims,&prims);
@@ -2204,6 +2210,8 @@ void flush_batch() {
     }
     g_commands.push_back({kRaster, std::min(lists.tiles, 1024u), (lists.tiles + 1023) / 1024, param, mip_offset != 0xFFFFFFFFu});
     at1_scene_provenance::gpu_batch(g_serial,prim_offset,prims,static_cast<unsigned>(g_commands.size()-1),param);
+    if(hse::raster_count)hse::raster_batch(g_serial,prim_offset,prims,static_cast<unsigned>(g_commands.size()-1),param,
+        static_cast<unsigned>(b.setups.size()/kSetupWords),prims!=original_prims);
     g_shape_params.push_back(param);
     if (job) {  // the helper has the records; the slots wait for its numbers
         job->param = param;
@@ -2332,7 +2340,10 @@ struct ReadbackCopy {
 };
 void submit(WGPUTextureView present_view = nullptr, std::uint64_t present_frame = 0, ReadbackCopy readback = {});
 
-std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uint32_t lead_bits) {
+std::atomic<std::uint64_t> g_whole_upload_hits{}, g_whole_upload_fills{}, g_whole_upload_fallbacks{};
+
+std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uint32_t lead_bits,
+                           bool prefer_resident = false) {
     Image &im = g_image;
     const std::uint64_t bits = static_cast<std::uint64_t>(size) * 8;
     if (bits <= lead_bits) return 0;
@@ -2345,18 +2356,23 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
     if (n >= kCacheMinBytes) {
         const std::uint64_t key = content_key(bytes, n);
         bool cached = cache_find(key, bytes, n, offset);
-        if (!cached && ++g_cache_seen[key] >= 2) {
+        const bool reused = cached;
+        if (!cached && (prefer_resident || ++g_cache_seen[key] >= 2)) {
             cached = cache_insert(key, bytes, n, offset);
             // The ring cannot evict its oldest entry while the pending submit reads it. A texture drawn every frame
             // is read again before the next insert, so without a submit here the cache would take nothing new
             // once it wraps, and every upload from then on goes through the per-submit buffer.
-            if (!cached && !g_cache_ring.empty() && g_cache_ring.front().used == g_serial) {
+            if (!prefer_resident && !cached && !g_cache_ring.empty() && g_cache_ring.front().used == g_serial) {
                 emit_all();
                 submit(nullptr);
                 cached = cache_insert(key, bytes, n, offset);
             }
         }
         if (cached) source = 0x80000000u;
+        if (prefer_resident) {
+            auto &counter = reused ? g_whole_upload_hits : cached ? g_whole_upload_fills : g_whole_upload_fallbacks;
+            counter.fetch_add(1, std::memory_order_relaxed);
+        }
         if (g_cache_seen.size() > 65536) g_cache_seen.clear();
     }
     if (!source) offset = arena_append(bytes, n);
@@ -2552,6 +2568,30 @@ struct LiveSubmissions {
     }
 } g_live_submissions;
 
+// Register only after the exact command buffer reaches the real queue, on
+// whichever owner submitted it. The existing device polls deliver the status;
+// no new wait, pool allocation, present, or replay dependency.
+void hse_submitted(std::uint64_t serial) {
+    using Stage=hse::RasterStage;
+    if(!serial || !hse::raster_submit_status(serial,Stage::prepared,Stage::submitted))return;
+    static std::array<std::atomic<std::uint64_t>,16> callbacks{};
+    for(auto &token:callbacks){
+        std::uint64_t idle=0;
+        if(!token.compare_exchange_strong(idle,serial))continue;
+        WGPUQueueWorkDoneCallbackInfo cb=WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
+        cb.mode=WGPUCallbackMode_AllowProcessEvents;
+        cb.userdata1=&token;
+        cb.callback=[](WGPUQueueWorkDoneStatus status,WGPUStringView,void *data,void *) {
+            const auto owner=static_cast<std::atomic<std::uint64_t> *>(data)->exchange(0);
+            hse::raster_submit_status(owner,Stage::submitted,
+                status==WGPUQueueWorkDoneStatus_Success?Stage::completed:Stage::failed);
+        };
+        wgpuQueueOnSubmittedWorkDone(g_queue,cb);
+        return;
+    }
+    hse::raster_submit_status(serial,Stage::submitted,Stage::unobserved);
+}
+
 namespace post {
 // The calls submit() makes after recording, in the same order (upload_data, the parameter records, finish, submit, the timestamps' map,
 // the poll; then present()'s present and releases).
@@ -2575,6 +2615,8 @@ void run(Job &j) {
     WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(j.enc, nullptr);
     require_live_device();
     g_live_submissions.submit(cmd);
+    hse_submitted(j.hse_submission);
+    j.hse_submission=0;
     rb::add(profile, rb::queue_submit);
     wgpuCommandBufferRelease(cmd);
     wgpuCommandEncoderRelease(j.enc);
@@ -2888,6 +2930,11 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         finish_tiles(true);
     }
     place_shapes();
+    const auto prepare_hse = [](bool skip) {
+        return hse::raster_count && hse::raster_prepare(g_serial,g_commands,g_param_records,
+            {g_arena.data(),g_arena.size()},{g_shapes.words.data(),g_shapes.begin},g_shapes.size(),
+            [](const Command &c){return c.pipeline==kRaster;},skip);
+    };
     if(at1_scene_provenance::enabled.load(std::memory_order_relaxed))
         at1_scene_provenance::gpu_capture(g_serial,g_commands,g_param_records,
             std::span<const std::uint32_t>(g_arena.data(),g_arena.size()),
@@ -2895,6 +2942,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
             [](const Command &c){return c.pipeline==kRaster;});
     if (g_bench.capturing) bench_capture();
     if (g_profile_out && !present_view && g_timestamps && frame_count() >= g_profile_from && frame_count() < g_profile_to) {
+        prepare_hse(true);
         write_blit();
         rb::add(profile, rb::profile_route);
         profile_submit(readback);
@@ -2981,6 +3029,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
             if (list.find(kEntryPoints[k]) != std::string::npos) mask |= 1u << k;
         return mask;
     }();
+    const auto hse_submission=prepare_hse((skip&(1u<<kRaster))!=0)?g_serial:0;
     std::uint32_t command_index = 0;
     for (const Command &c : g_commands) {
         if (card_work && hw::scene_before(command_index)) {  // the card's work that goes before this command (the order of the command stream)
@@ -3059,6 +3108,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     if (async) {
         post::Job &j = post::slot();
         j.enc = enc;
+        j.hse_submission=hse_submission;
         j.readback_profile = rb::post_token(profile);
         j.measure = measure;
         j.data = g_data;
@@ -3102,6 +3152,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         wt::Scope s(wt::kSubmit);
         require_live_device();
         g_live_submissions.submit(cmd);
+        hse_submitted(hse_submission);
         rb::add(profile, rb::queue_submit);
     }
     {
@@ -4973,8 +5024,9 @@ struct Window {
 // It shares the existing material resolver and immutable command ordering,
 // but never dispatches a GS raster or marks canonical VRAM as written.
 void draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache &cache,
-                           std::uint32_t (&record)[kPrimWords]) {
+                           std::uint32_t (&record)[kPrimWords],const hse::RasterKey *hse_key) {
     if (!g_pc_scene || !hw::scene_unclipped_visible(cache.setup,record)) return;
+    hse::raster_decline(hse_key,hse::RasterStage::hw_only);
     emit_all();
     auto &b=g_batch;
     const auto *s=cache.setup;
@@ -4998,6 +5050,7 @@ void draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache
 }
 
 void draw(const State &st, const Vertex *v, int count) {
+    const auto *const hse_key=hse::raster_scope?hse::take_raster(&st,v,count):nullptr;
     if (g_image.active && !g_image.pending.empty()) flush_image();
     if (draw_original_hud(st,v,count))return;
     std::uint64_t attr = st.prim;
@@ -5043,7 +5096,10 @@ void draw(const State &st, const Vertex *v, int count) {
         if (count < 3) return;
         // the corners, the edge rule and the box as vectors (setup.hpp; tests/draw_setup.cpp checks it against the scalar arithmetic)
         int box[4];
-        if (!prim_setup::triangle(rec, box, v, ofx, ofy, samples, setup[10], setup[11], fst, iip)) return;
+        if (!prim_setup::triangle(rec, box, v, ofx, ofy, samples, setup[10], setup[11], fst, iip)) {
+            hse::raster_decline(hse_key,hse::RasterStage::culled);
+            return;
+        }
         minx = box[0];
         miny = box[1];
         maxx = box[2];
@@ -5105,7 +5161,8 @@ void draw(const State &st, const Vertex *v, int count) {
     maxx = std::min(maxx, 2047);
     maxy = std::min(maxy, 2047);
     if (minx > maxx || miny > maxy) {
-        draw_native_unclipped(st,attr,cache,rec);
+        draw_native_unclipped(st,attr,cache,rec,hse_key);
+        hse::raster_decline(hse_key,hse::RasterStage::culled);
         return;
     }
     if (stat::g_on) stat::shape(st, attr, v, count, flags, minx, miny, maxx, maxy, cache.tex.lo, cache.tex.hi);
@@ -5319,6 +5376,8 @@ void draw(const State &st, const Vertex *v, int count) {
     static_assert(kPrimWords==28&&kSetupWords==40);
     if(at1_scene_provenance::active.claim&&!g_hd.enabled()&&!g_profile_out)
         at1_scene_provenance::gpu_shape(g_serial,b.prims.begin+b.prims.size()-kPrimWords,rec[1]&kKindMask);
+    if(hse_key && !g_profile_out)
+        hse::raster_append(*hse_key,g_serial,b.prims.begin+b.prims.size()-kPrimWords,rec[1]&kKindMask);
     // Every kStreamStep shapes of a big batch go to the tile helper at once (tiles.hpp), so its lists are mostly built when the batch ends.
     if (const std::size_t words = b.prims.size(); words % (kPrimWords * tiles::kStreamStep) == 0) {
         const std::uint32_t shapes = static_cast<std::uint32_t>(words / kPrimWords);
@@ -5360,12 +5419,13 @@ void draw_fmv(const State &s, const Vertex (&v)[2], std::shared_ptr<const ::at1:
 bool prepare_title(const State &s, const at1_title_backdrop::Plan &plan) {
     auto &title = g_title_backdrop;
     if (g_mode != Mode::primary || !g_device || g_bench.configured || g_profile_out || title.count || g_image.active ||
+        (plan.draw_only && (g_hd.enabled() || plan.direct || plan.count != 1)) ||
         !plan.count || plan.count > 2 || plan.x > 65535u - 640u*16 || plan.y > 65535u - 448u*16 ||
         (!plan.direct && ((s.ctx[0].clamp & 0xau) || ((s.ctx[0].tex1 >> 2) & 7u)))) return false;
     std::array<std::shared_ptr<const at1::hd::Image>, 2> images;
     try {
         for (unsigned i = 0; i < plan.count; ++i) {
-            images[i] = title.image(plan.layers[i].rgb);
+            images[i] = title.image(plan.layers[i].rgb, plan.draw_only);
             if (!images[i]) return false;
         }
     } catch (const std::bad_alloc &) { return false; }
@@ -5392,7 +5452,7 @@ bool prepare_title(const State &s, const at1_title_backdrop::Plan &plan) {
     title.cursor = 0;
     title.count = plan.count;
     title_pending = true;
-    (plan.count == 1 ? title.one : title.two).fetch_add(1,std::memory_order_relaxed);
+    if (!plan.draw_only) (plan.count == 1 ? title.one : title.two).fetch_add(1,std::memory_order_relaxed);
     return true;
 }
 
@@ -5457,6 +5517,20 @@ void image_data(const std::uint8_t *data, std::size_t bytes) {
         return;
     }
     im.pending.insert(im.pending.end(), data, data + bytes);
+}
+
+void image_data_resident(const std::uint8_t *data, std::size_t bytes) {
+    const Image &im = g_image;
+    if (!im.active || im.dpsm != PSMCT24 || im.done || im.lead_bits || !im.pending.empty() ||
+        bytes != std::uint64_t(im.total) * 3) {
+        image_data(data, bytes);
+        return;
+    }
+    // Reuse source bytes across destination banks/fades; the GPU still writes
+    // RGB to the current bank and preserves its alpha. A pinned/full cache
+    // falls back to the ordinary arena instead of forcing another submit.
+    queue_upload(data, bytes, 0, true);
+    finish_image_if_done();
 }
 
 void local_copy(const State &s) {
@@ -5838,6 +5912,10 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
 
 void stats() {
     const auto load = [](const auto &n) { return static_cast<unsigned long long>(n.load(std::memory_order_relaxed)); };
+    const auto whole_hits=load(g_whole_upload_hits), whole_fills=load(g_whole_upload_fills), whole_fallbacks=load(g_whole_upload_fallbacks);
+    if (whole_hits || whole_fills || whole_fallbacks)
+        std::fprintf(stderr,"[native-new-game-io] resident_reads=%llu host_uploads=%llu arena_fallback=%llu\n",
+                     whole_hits, whole_fills, whole_fallbacks);
     const auto &title=g_title_backdrop;
     if(load(title.one)||load(title.two)||load(title.direct)) {
         std::fprintf(stderr,"[native-title] admitted_one=%llu admitted_two=%llu admitted_direct=%llu layers=%llu content_hits=%llu content_misses=%llu\n",

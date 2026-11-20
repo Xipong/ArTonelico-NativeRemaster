@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import struct
 import subprocess
 import sys
 import tempfile
@@ -74,7 +75,10 @@ def composed():
     stage.mkdir()
     entries = stage/'bootstrap-entries.txt'
     entries.write_text(''.join(f'{value:x}\n' for value in seeds.values()))
-    command = [str(translator), str(elf), '--entries', str(entries), '--out', str(stage)]
+    # Frozen historical translators predate the option; a source-bound fresh
+    # portable translator must exercise the current production profile.
+    aot_args = build.retail_aot_args(report['elf_sha256']) if portable else ()
+    command = [str(translator), str(elf), '--entries', str(entries), *aot_args, '--out', str(stage)]
     p = subprocess.run(command, capture_output=True, text=True, timeout=120)
     assert p.returncode == 0, p.stdout+p.stderr
     report['translation'] = {'status': 'PASS', 'command': command,
@@ -120,6 +124,38 @@ def composed():
         yield modules, receipts, stages, report
     finally:
         (out/'instrumentation-composition.json').write_text(json.dumps(report, indent=2)+'\n')
+
+
+def test_retail_battle_switch_survives_production_composition(composed):
+    _, _, stages, report = composed
+    if '--indexed-jump-table' not in report['translation']['command']:
+        pytest.skip('fresh retail translator required (tests/run_portable.py --aot)')
+    elf = Path(report['elf']).read_bytes()
+    # Exact pinned ELF: PT_LOAD maps file 0x1000 to guest 0x100000.
+    start = 0xA27A1C - 0x100000 + 0x1000
+    slots = struct.unpack_from('<51I', elf, start)
+    assert slots[0] == 0x26C3D0 and len(set(slots)) == 47
+    for stage in ('raw', 'texture_label'):
+        root = stages[stage]
+        registry = re.findall(r'\{(0x[0-9A-F]+)u, (\d+)u, &(unit_[0-9A-F]+), entries_[0-9A-F]+\}',
+                              (root/'table.cpp').read_text())
+        missing = set(slots)
+        for base_hex, size, unit in registry:
+            base = int(base_hex, 16)
+            covered = {pc for pc in missing if base <= pc < base + int(size)}
+            if not covered:
+                continue
+            source = (root/(unit+'.cpp')).read_text()
+            dense = re.search(r'entries_[0-9A-F]+\[\d+\] = \{(.*?)\};', source, re.S)
+            assert dense, unit
+            entries = list(map(int, re.findall(r'\d+', dense[1])))
+            for pc in covered:
+                entry = entries[(pc-base)//4]
+                assert entry and f'case {entry}u: goto L_{pc:08X};' in source
+                assert f'\nL_{pc:08X}:\n' in source
+            missing -= covered
+        assert not missing, (stage, missing)
+    report['retail_battle_switch'] = {'slots': len(slots), 'registered_targets': len(set(slots))}
 
 
 def event_readiness_slice(final, output):

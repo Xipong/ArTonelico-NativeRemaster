@@ -157,6 +157,41 @@ def bind_title_backdrop(source):
             source.replace(anchor, anchor + f'    {ns}::end(c);\n', 1))
 
 
+def bind_whole_backdrop(source):
+    """Observe the complete shared 1345E8 single-layer strip branch, never skip it."""
+    ns = 'ps2::gs::at1_title_backdrop'
+    head, epilogue = 'L_00134840:\n', 'L_001348A4:\n'
+    start, stop = 'L_00134838:\n', epilogue
+    if any(source.count(anchor) != 1 for anchor in (start, head, stop)):
+        raise ValueError('missing/duplicate CT24 backdrop producer seam')
+    i, j = source.index(start), source.index(stop)
+    body = source[i:j]
+    body = body.replace(head, head + f'    if (!c.r[16].w[0]) {ns}::arm_strips(c, c.r[18].w[0]);\n', 1)
+    for pc in (0x134840, 0x134854, 0x13485c, 0x134888, 0x134890):
+        guard = f'if (c.pc != 0x{pc:08X}u) [[unlikely]] return;'
+        if body.count(guard) != 1:
+            raise ValueError('missing CT24 backdrop exit')
+        body = body.replace(guard, guard.replace('return;', f'{{ {ns}::end_strips(c, false); return; }}'), 1)
+    safe_point = 'if (c.budget < 0 && preempt(c)) {'
+    if body.count(safe_point) != 1:
+        raise ValueError('missing CT24 backdrop preemption point')
+    body = body.replace(safe_point, safe_point + f' {ns}::end_strips(c, false);', 1)
+    return source[:i] + body + epilogue + f'    {ns}::end_strips(c, true);\n' + source[j+len(epilogue):]
+
+
+def bind_new_game_transition(name, source):
+    # After the full-unit pin. These are observers: original calls and the
+    # separate fade at 2CDD38 keep their authored order and continuation.
+    sites = {'unit_0073.cpp': ((0x2cdcf8, 'freeze'), (0x2cdd60, 'end')),
+             'unit_000D.cpp': ((0x1345b4, 'arm'), (0x1345d8, 'finish'))}
+    for pc, action in sites[name]:
+        anchor = f'L_{pc:08X}:\n'
+        if source.count(anchor) != 1:
+            raise ValueError('missing/duplicate New Game transition seam')
+        source = source.replace(anchor, anchor + f'    ps2::gs::at1_new_game_transition::{action}(c);\n', 1)
+    return '#include "at1_new_game_transition.hpp"\n' + source
+
+
 def instrument(folder, output, elf):
     folder, output = plain_path(folder), plain_path(output)
     if output.exists() or output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
@@ -173,7 +208,9 @@ def instrument(folder, output, elf):
     result = dict(files)
     for name in UNIT_SHA256:
         result[name] = transform_unit(name, files[name].decode()).encode()
-    result['unit_000D.cpp'] = bind_title_backdrop(result['unit_000D.cpp'].decode()).encode()
+    result['unit_000D.cpp'] = bind_whole_backdrop(bind_title_backdrop(result['unit_000D.cpp'].decode())).encode()
+    for name in ('unit_0073.cpp', 'unit_000D.cpp'):
+        result[name] = bind_new_game_transition(name, result[name].decode()).encode()
     project=Path(__file__).resolve().parents[1]
     from instrument_pointer_units import DESKTOP_SOURCES
     receipt = {'adapter_sources': {n: sha((project/n).read_bytes()) for n in DESKTOP_SOURCES}, 'format': 'at1-menu-keyboard-v1', 'elf_sha256': ELF_SHA256,

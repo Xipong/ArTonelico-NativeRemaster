@@ -1,12 +1,15 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 #include "at1_native_packets.hpp"
 #include "at1_scene_provenance.hpp"
 
 namespace ps2::state {
 class Stream;
 }
+
+namespace ps2::at1_scene_capture::hse_gif { struct Claim; }
 
 namespace ps2::gif {
 
@@ -15,6 +18,11 @@ void state(ps2::state::Stream &s);
 void reset();
 void stats();
 void transfer(int path, const std::uint8_t *data, std::uint32_t qwc);
+void transfer_hse(const std::uint8_t *data, std::uint32_t qwc, std::span<const at1_scene_capture::hse_gif::Claim>);
+void transfer_queued(int path, const std::uint8_t *data, std::uint32_t qwc, std::uint32_t bytes);
+void render_queued(int path, const std::uint8_t *data, std::uint32_t qwc, std::uint32_t bytes);
+// Title/FMV see only the original bytes. If either stages this item, HSE metadata is retired.
+std::uint32_t stream_bytes(int path, std::uint32_t qwc, std::uint32_t bytes);
 // An XGKICK packet that did not end within VU1's data memory (kicked at `address`): end it, so the next kick starts a new packet
 void end_runaway_kick(std::uint32_t address);
 void render(int path, const std::uint8_t *data, std::uint32_t qwc);
