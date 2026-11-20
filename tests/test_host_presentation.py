@@ -123,6 +123,51 @@ int main(){
         run=subprocess.run([str(binary)],capture_output=True,text=True,timeout=10)
         self.assertEqual(run.returncode,0,run.stdout+run.stderr)
 
+    def test_exact_capture_fences_an_empty_vu_input(self):
+        from run_isolated_replay_linux import scope
+        system=(ROOT/'upstream/runtime/runtime/src/system.cpp').read_text()
+        drain=scope(system,'void drain_vu_thread() {')
+        source=r'''
+#include "ps2/os.hpp"
+#include <cassert>
+namespace ps2 {
+namespace gs::queue {
+enum class Role { Emulation,Vu,Render };
+Role current=Role::Emulation;
+bool active=true;
+struct Ring { bool input_empty=true; bool empty()const{return input_empty;} } input;
+Role role(){return current;}
+bool vu_active(){return active;}
+Ring& vu(){return input;}
+}
+int fences=0;
+void sync_vu_thread(){++fences;}
+''' + drain + r'''
+}
+int main(int argc,char **argv){
+    assert(argc==2);const int mode=std::atoi(argv[1]);
+    ps2::os::set_env("PS2_NATIVE_SNAPSHOT",mode==2?"raw.ppm":"");
+    ps2::os::set_env("PS2_PRESENT_CAPTURE_FRAMES",mode==1?"42":"");
+    ps2::drain_vu_thread();assert(ps2::fences==(mode?1:0));
+    ps2::gs::queue::input.input_empty=false;
+    ps2::drain_vu_thread();assert(ps2::fences==(mode?2:1));
+    ps2::gs::queue::active=false;
+    ps2::drain_vu_thread();assert(ps2::fences==(mode?2:1));
+    ps2::gs::queue::active=true;ps2::gs::queue::current=ps2::gs::queue::Role::Render;
+    ps2::drain_vu_thread();assert(ps2::fences==(mode?2:1));
+}
+'''
+        unit=self.out/'capture-vu-fence.cpp';unit.write_text(source)
+        binary=self.out/'capture-vu-fence'
+        compiler=shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
+        result=subprocess.run(compiler+['-std=c++20','-Wall','-Wextra','-Werror',
+                              '-I'+str(ROOT/'upstream/runtime/runtime/include'),str(unit),'-o',str(binary)],
+                              capture_output=True,text=True,timeout=90)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        for mode in ('0','1','2'):
+            run=subprocess.run([str(binary),mode],capture_output=True,text=True,timeout=10)
+            self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+
     def test_gpu_reset_and_async_completion_seams(self):
         source = (ROOT / 'upstream/runtime/runtime/src/gs/gpu/gpu.cpp').read_text()
         reset = source.split('void reset_downloads(bool cancel_pending) {', 1)[1].split('\n}', 1)[0]

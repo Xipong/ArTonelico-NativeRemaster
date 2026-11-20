@@ -1109,7 +1109,8 @@ void drain_vu_thread() {
     // An empty input ring can still have the VU's final output batch unpublished.
     // An explicitly requested native tail capture needs an acknowledged fence
     // even when the input ring already looks empty.
-    static const bool native_tail = !os::env("PS2_NATIVE_SNAPSHOT").empty();
+    static const bool native_tail = !os::env("PS2_NATIVE_SNAPSHOT").empty() ||
+                                    !os::env("PS2_PRESENT_CAPTURE_FRAMES").empty();
     if (!native_tail && gs::queue::vu().empty()) return;
     sync_vu_thread();
 }
