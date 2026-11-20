@@ -85,6 +85,7 @@ struct {std::vector<unsigned>prims{0},setups=std::vector<unsigned>(40),mips=std:
 std::vector<unsigned>g_commands,g_arena;bool g_pc_scene=true;constexpr unsigned kSetupWords=40,kMipWords=8;
 unsigned lo=0,hi=0;unsigned snapshot_batch(unsigned,unsigned&a,unsigned&z){a=lo;z=hi;return hi-lo;}
 std::uint64_t frame_count(){return 42;}
+struct GifWork { enum { scene }; struct Scope { explicit Scope(int) {} }; };
 """+scope(s,'bool scene_requires_mip_selection(')+"""
 void handoff(){unsigned prims=1,hd_offset=~0u, snapshot_lo=0,snapshot_hi=0;
 """+s[begin:end]+"""}

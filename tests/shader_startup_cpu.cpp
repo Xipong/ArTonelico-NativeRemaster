@@ -80,8 +80,12 @@ bool scene_unclipped_visible(const std::uint32_t *, const std::uint32_t *) { ret
 void scene_reset() {}
 }
 namespace at1::hd {
+// No decoder or worker is started by this startup fixture.
+class Consumer::Worker {};
+Consumer::Consumer(Locate locate, std::size_t budget) : locate_(std::move(locate)), budget_(budget) {}
+Consumer::~Consumer() = default;
 void Consumer::enable_original_tracking(bool) {}
-void Consumer::configure(const std::string &, const std::string &, const std::string &) {
+void Consumer::configure(const std::string &, const std::string &, const std::string &, UserHdLoading) {
     if (fake::init_failure == "hd") throw std::runtime_error("injected texture configuration error");
 }
 }

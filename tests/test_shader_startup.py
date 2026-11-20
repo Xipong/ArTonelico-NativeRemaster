@@ -121,6 +121,7 @@ void SDL_GetWindowSizeInPixels(void *, int *w, int *h) { *w = 1920; *h = 1080; }
 const char *SDL_GetError() { return "fake WMInfo unavailable"; }
 void *g_window = reinterpret_cast<void *>(1);
 bool g_gpu_present = false;
+struct { bool start() { return true; } void finish() {} } g_frame_log;
 ''' + host_attach + '\nint host_startup() {\n' + prefix + r'''
     (void)want_native_snapshot;
     return 0;
