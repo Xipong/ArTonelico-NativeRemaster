@@ -63,12 +63,31 @@ public:
     WGPUTextureUsage extra_usage() const { return copy_src_ ? WGPUTextureUsage_CopySrc : WGPUTextureUsage_None; }
     bool armed() const { return copy_src_ && !request_.frames.empty(); }
     bool pending() const { return buffer_ != nullptr; }
+    bool requested(std::uint64_t frame) const {
+        return copy_src_ && std::binary_search(request_.frames.begin(), request_.frames.end(), frame);
+    }
+    // Render owner, after its presentation worker has drained. Retire missing
+    // requests as well as successful ones: an absent source must not keep the
+    // diagnostic submission budget active for the rest of the session.
+    void discard(std::uint64_t frame, const char *reason) {
+        if (!requested(frame)) return;
+        std::fprintf(stderr, "[present-capture] frame %llu: not saved (%s)\n",
+                     static_cast<unsigned long long>(frame), reason);
+        retire(frame);
+    }
+    void discard_before(std::uint64_t frame) {
+        while (armed() && request_.frames.front() < frame)
+            discard(request_.frames.front(), "source was not retained");
+    }
+    void discard_all(const char *reason) {
+        while (armed()) discard(request_.frames.front(), reason);
+    }
 
     // Called after the scene and overlay pass. The producer and present owner
     // are serialized by the same post::drain() that guards the acquired image.
     void encode(WGPUDevice device, WGPUCommandEncoder encoder, WGPUTexture texture,
                 std::uint64_t source_frame, const std::uint32_t (&blit)[8], std::uint64_t max_buffer_size) {
-        if (!texture || !std::binary_search(request_.frames.begin(), request_.frames.end(), source_frame)) return;
+        if (!texture || !requested(source_frame) || pending()) return;
         const auto width = wgpuTextureGetWidth(texture), height = wgpuTextureGetHeight(texture);
         constexpr std::uint64_t max_bytes = 128ull << 20;
         const auto stride = (std::uint64_t{width} * 4 + 255) & ~std::uint64_t{255};
@@ -145,7 +164,7 @@ private:
     std::size_t size() const { return static_cast<std::size_t>(stride_) * height_; }
     void retire(std::uint64_t frame) {
         const auto it = std::lower_bound(request_.frames.begin(), request_.frames.end(), frame);
-        request_.frames.erase(it); // encode admitted this exact request
+        if (it != request_.frames.end() && *it == frame) request_.frames.erase(it);
     }
     bool write(const std::uint8_t *pixels) const {
         // Drop alpha and remove only copy-row padding. No resize, crop, rotation
