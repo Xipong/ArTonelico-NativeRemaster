@@ -640,6 +640,50 @@ class LauncherTests(unittest.TestCase):
                 self.assertFalse(payload['launched'])
                 self.assertFalse((self.fixture / 'user-data').exists())
 
+    def test_retired_video_ini_upgrade_preserves_files_and_cli_precedence(self):
+        data = self.root / 'old-video-player'; data.mkdir()
+        config = self.root / 'old-video-defaults.ini'
+        config.write_text('[launcher]\nrenderer=pcsx2\nscale=2\nrender_percent=150\n', encoding='utf-8')
+        prefs = data / 'player-settings.ini'
+        prefs.write_text('[launcher]\nrenderer=native\nscale=6\nfps_limit=144\n', encoding='utf-8')
+        before = {p: p.read_bytes() for p in (config, prefs)}
+        for extra, percent in [((), '150'), (('--render-percent', '75'), '75')]:
+            result, payload = self.call('--dry-run', '--config', builder.winpath(config),
+                                        '--user-data', builder.winpath(data), *extra)
+            self.assertEqual(result.returncode, 0, payload)
+            self.assertEqual(payload['renderer'], 'native')
+            self.assertEqual(payload['environment']['PS2_RENDER_PERCENT'], percent)
+            self.assertEqual(payload['environment']['PS2_PRESENT_FPS'], '144')
+            self.assertNotIn('PS2_SCALE', payload['environment'])
+            self.assertIn('Ignoring retired INI renderer=pcsx2', result.stderr)
+            self.assertIn('Ignoring retired INI scale=6', result.stderr)
+        self.assertEqual({p: p.read_bytes() for p in before}, before)
+        self.assertFalse((data / 'logs').exists())
+        config.write_text('[launcher]\nrenderer=pcsx2\nscale=6\n', encoding='utf-8')
+        result, payload = self.call('--dry-run', '--config', builder.winpath(config),
+                                    '--user-data', builder.winpath(data))
+        self.assertEqual(result.returncode, 0, payload)
+        self.assertEqual(payload['environment']['PS2_RENDER_PERCENT'], '100')
+        for invalid in ('renderer=gpu', 'scale=7', 'scale=2\nscale=4'):
+            prefs.write_text('[launcher]\n' + invalid + '\n', encoding='utf-8')
+            result, payload = self.call('--dry-run', '--config', builder.winpath(config),
+                                        '--user-data', builder.winpath(data), '--render-percent', '100')
+            self.assertEqual(result.returncode, 2, payload)
+            self.assertFalse(payload['launched'])
+
+    def test_location_record_cannot_hide_retired_video_keys(self):
+        anchor = self.root / 'old-video-location'; anchor.mkdir()
+        config = self.root / 'old-video-location-defaults.ini'
+        config.write_text('[launcher]\nuser_data=' + builder.winpath(anchor) + '\n', encoding='utf-8')
+        record = anchor / 'player-location.ini'
+        for text in ('renderer=pcsx2', 'user_data=isolated-player\nscale=4'):
+            record.write_text('[launcher]\n' + text + '\n', encoding='utf-8')
+            result, payload = self.call('--dry-run', '--config', builder.winpath(config))
+            self.assertEqual(result.returncode, 2, payload)
+            self.assertIn('invalid player location record', payload['error'])
+            self.assertFalse(payload['launched'])
+        self.assertFalse((anchor / 'logs').exists())
+
     def test_native_snapshot_contract_and_explicit_options(self):
         data = self.root / 'native snapshots'; data.mkdir()
         shot = data / 'closing.ppm'
