@@ -68,7 +68,14 @@ void dispatch(Cpu &c,std::uint32_t,unsigned depth){
 }
 void target_input_native(Cpu&,unsigned,unsigned);void target_query_native(Cpu&,unsigned,unsigned);
 void target_commit_native(Cpu&,unsigned,unsigned);void target_accept_native(Cpu&,unsigned,unsigned);
-void observe(Cpu &c,bp::Seam seam){co.battle_observe(c,seam,ram());}
+bool refuse_sword_producer=false;
+void observe(Cpu &c,bp::Seam seam){
+ if(refuse_sword_producer&&seam==bp::Seam::primitive_drawn){
+  Cpu proxy=c;proxy.r[31].w[0]=0x12de68;proxy.r[13].w[0]=4; // final-vertex cull
+  co.battle_observe(proxy,seam,ram());return;
+ }
+ co.battle_observe(c,seam,ram());
+}
 unsigned pressed(Cpu &c,unsigned original){return co.selector_pressed(c,{g_ram,kRamSize},original);}
 void setup_cpu(){
  using namespace ps2::kernel;
@@ -98,11 +105,19 @@ void render_sword(int offset=0,bool finish=true){
  st32(T+64,0x12de68);st32(T+104,0x12ddec);st32(T+128,0x2ba488);
  float coords[4][2]={{280,160},{340,160},{280,220},{340,220}};
  for(int i=0;i<4;++i){float v[4]={coords[i][0]+offset,coords[i][1],1024,1};std::memcpy(g_ram+ICON+i*16,v,16);}
- st32(ICON+224,0);
+ st32(ICON+208,0);st32(ICON+224,0);
+ constexpr unsigned PACKET=0x500c00;
+ st32(0x200,PACKET);st32(0x200+48,0);
+ st32(0xadeae0,0);st32(0xadeaf0,0); // stable material boundary, no packet flush
  c={};c.budget=100000;c.r[16].w[0]=ICON;c.r[18].w[0]=0x200;c.r[29].w[0]=T;
  for(int i=0;i<4;++i)c.vu0.vf[16+i].f[i]=2;
  c.vu0.vf[0].f[3]=1;c.vu0.vf[19].f[0]=3456;c.vu0.vf[19].f[1]=3648;
  project_native(c,0,0);check(c.pc==0x12de68,"original projection continuation");
+ check(ld32(0x200)==PACKET+224&&ld64(PACKET)==0xd02a400000008001ull&&ld64(PACKET+8)==0x5125125125126ull,
+       "original sword GIF tag and complete strip");
+ for(int i=0;i<4;++i)
+  check(ld32(PACKET+64+48*i)==ld32(ICON+144+16*i)&&ld32(PACKET+68+48*i)==ld32(ICON+148+16*i),
+        "original packet contains the exact four hit-test vertices");
  bp::notify(c,bp::Seam::draw_end); // deliberately NOT a collection seal
  if(finish){c={};c.budget=100000;c.r[4].w[0]=0x200;c.r[5].w[0]=W;c.r[29].w[0]=SP;c.r[31].w[0]=0x1cf1d0;label_native(c,0,0);}
 }
@@ -337,6 +352,23 @@ int main(int argc,char **argv){try{
  check(target_setters==target_before+1&&ld16(TARGET+88)==202&&ld16(TARGET+104)==1,
        "wide exact historical image did not commit the clicked original target");
  transport.publish_environment({true,true,false,7});
+ // Wide sword: current label is not Attack (ID3 selected). Exact original
+ // uncolored strip at source x=[410,470] becomes display x=[387.5,432.5].
+ transport.publish_environment({true,true,true,7});
+ const auto sword_wide=[&](int display_x){
+   return transport.click_window(tick,2*display_x,305,{0,0,1280,720},7,false);
+ };
+ birth();st16(W+1068,0);refuse_sword_producer=true;present(130);refuse_sword_producer=false;
+ check(!sword_wide(400).owned,"wide sword admitted counter without original draw return");
+ birth();present(130);
+ sword_wide(455);before=dispatch_count;accept();
+ check(dispatch_count==before&&ld16(A+598)!=0,"untransformed sword hit selected Attack");
+ check(!transport.wheel(tick,41000,27000,1).owned,"wide sword swallowed unproven ring wheel");
+ check(sword_wide(400).owned,"wide sword not published after original draw and native scene ACK");
+ present(230);accept();
+ check(dispatch_count==before+1&&ld16(A+598)==0,"wide presented sword did not select Attack through original command");
+ std::cout<<"wide emitted Attack sword -> exact ACK -> original command ID0 PASS\n";
+ transport.publish_environment({true,true,false,7});
  // Transport's legacy event freshness stays separate from clicked image token.
  transport.publish({desktop_input::SurfaceKind::menu,999,tick-1,false,false});transport.click(tick,1,2,false);
  desktop_input::PointerCommand command{};check(transport.take(tick,999,command)&&command.frame==tick&&command.presented_frame==tick-1,"transport clocks conflated");
@@ -347,7 +379,6 @@ int main(int argc,char **argv){try{
   check(!desktop_input::keyboard_navigation().active(tick,transport.environment()),"battle birth inherited lease");
   if(target)target_present();else present();
   check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"battle ACK lacks lease");
-  if(wide&&!target)check(!click(320,140).owned,"wide command leaked unproven pointer geometry");
   for(unsigned f=0;f<120;++f){++tick;co.frame_boundary(ram());
    check(pressed(g_cpu,0x1000)==0x1000,"battle changed native keyboard operand");
    check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"battle keyboard lifetime oscillated");}
@@ -411,6 +442,20 @@ def test_battle_desktop_kernel_coordinator(tmp_path):
  if(e==165){identity_native(c,0,d);return;}if(e==166){sincos_native(c,0,d);return;}if(e==173){rotate_native(c,0,d);return;}
  throw std::runtime_error("unselected matrix dependency");}
 '''+headers[hi:]
+    # Execute the original sword packet producer, not merely its projection
+    # plus a scripted GS callback. Exact full unit pinned; renderer is external.
+    unit4 = (GENERATED/'unit_0004.cpp').read_text()
+    assert hashlib.sha256(unit4.encode()).hexdigest() == 'a599c27afd01a5eabc99716e2e11cf49e3d927c10f35266489c8acfcec498909'
+    bodies += wrap('sword_packet_native', part(unit4, 0x1120b8, 0x1122a8))
+    headers += r'''
+void unit_0001(Cpu&,unsigned,unsigned){throw std::runtime_error("unexpected sword packet flush");}
+void unit_0003(Cpu &c,unsigned e,unsigned){
+ if(e!=92&&e!=175)throw std::runtime_error("unexpected sword GS state");
+ c.pc=c.r[31].w[0];
+}
+'''
+    headers = headers.replace('if(e!=151)throw std::runtime_error("projected GS submission boundary");c.pc=c.r[31].w[0];',
+                              'if(e!=151)throw std::runtime_error("unselected GS continuation");sword_packet_native(c,0,0);')
     # Pin the complete newly exercised matrix unit; original selector already
     # authenticated by transform_unit. Do not trust a tiny callback substring.
     matrix = (GENERATED/'unit_0090.cpp').read_text()
@@ -437,6 +482,7 @@ def test_battle_desktop_kernel_coordinator(tmp_path):
     definitions = definitions.replace('click_pending=false;', '')
     decls = fixture.HARNESS[fixture.HARNESS.index('void setter_native'):fixture.HARNESS.index('int native_stage=')]
     decls += '\nvoid target_setter_native(Cpu&,unsigned,unsigned);void target_input_native(Cpu&,unsigned,unsigned);void target_query_native(Cpu&,unsigned,unsigned);void target_commit_native(Cpu&,unsigned,unsigned);void target_accept_native(Cpu&,unsigned,unsigned);\n'
+    decls += '\nvoid sword_packet_native(Cpu&,unsigned,unsigned);\n'
     decls += '\nvoid init_native(Cpu&,unsigned,unsigned);void dimensions_native(Cpu&,unsigned,unsigned);void clear_native(Cpu&,unsigned,unsigned);\nvoid identity_native(Cpu&,unsigned,unsigned);void sincos_native(Cpu&,unsigned,unsigned);void rotate_native(Cpu&,unsigned,unsigned);\n'
     source = tmp_path/'battle-desktop.cpp'
     source.write_text('#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+prefix+

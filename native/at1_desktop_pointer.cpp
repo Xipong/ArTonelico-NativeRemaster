@@ -1303,8 +1303,8 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             battle_presented_=s.battle; battle_presented_valid_=s.viewport_matches;
             battle_acked_.remember(s.battle);
             const bool target=s.battle.binding.stage==at1_battle_pointer::Stage::target;
-            if (s.viewport_matches && (target || !environment_.wide_layout()))
-                transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,target,true});
+            if (s.viewport_matches)
+                transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,target,target||!environment_.wide_layout()});
             else transport_.clear(); // source ACK admits keys, never guessed wide hits
             battle_navigation_=s.battle.binding;
             desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
@@ -1560,14 +1560,22 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
                           {PS2_SPR,kScratchpadSize});
     } else if (seam==Seam::draw_begin && b.stage==bp::Stage::command) {
         battle_collected_valid_=false;
-        if (c.r[5].w[0]==w) battle_.begin_draw(ram,b,collection_token_,{0,0,65536,65536,environment_.revision()});
+        if (c.r[5].w[0]==w) battle_.begin_draw(ram,b,collection_token_,
+            ::at1::ui_coordinates::source::normalized_viewport(environment_.wide_layout(),environment_.revision()));
         else battle_.reset();
     } else if (seam==Seam::icon_enter) {
         battle_.icon_enter(ram,{0x2ba288,c.r[5].w[0],c.r[6].w[0],sp});
     } else if (seam==Seam::primitive_drawn) {
-        battle_.primitive_draw(ram,{0x12d134,sp,c.r[16].w[0],c.r[10].w[0],c.r[13].w[0]});
+        const auto primitive=c.r[16].w[0];
+        // The wide proof is specifically the uncolored strip. Both cull and
+        // draw reach PRE12d134 (even with count 4); only the completed
+        // 1120b8 packet producer returns with RA=12d134.
+        const bool completed_strip=c.r[31].w[0]==0x12d134 && range(ram,primitive,240) &&
+            u32(ram,0xc26aa0)==0 && u32(ram,primitive+224)==0;
+        if (!environment_.wide_layout() || completed_strip)
+            battle_.primitive_draw(ram,{0x12d134,sp,primitive,c.r[10].w[0],c.r[13].w[0],completed_strip});
     } else if (seam==Seam::label_drawn && b.stage==bp::Stage::command && c.r[17].w[0]==w && u32(ram,sp+24)==0x1cf1d0) {
-        battle_.label_draw(ram,{0x2ba510,c.r[17].w[0],sp});
+        if (!environment_.wide_layout()) battle_.label_draw(ram,{0x2ba510,c.r[17].w[0],sp});
         // The sword precedes the label. draw_end is too early to seal, and a
         // non-Attack selected label must not erase the independently drawn sword.
         battle_collected_valid_=battle_.finish_draw(ram,b,battle_collected_);
@@ -1585,7 +1593,6 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
         if(seam==Seam::before_selector&&b.stage==bp::Stage::command&&battle_pending_&&battle_.wheel_pending())return;
 
         battle_.cancel(); battle_pending_=false;
-        if (environment_.wide_layout() && b.stage!=bp::Stage::target) return; // ring/label geometry not proven wide
         if (!battle_presented_valid_ || consumed_battle_==b.generation) return;
         desktop_input::PointerCommand command{};
         for (unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,command);++n) {

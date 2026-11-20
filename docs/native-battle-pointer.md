@@ -62,9 +62,16 @@ after successful presentation with a matching source viewport. Enemy body
 packets retain original GS coordinates; the click reverses the native scene
 projection `x_display = 0.75 * x_source + 80` using the shared normalized
 source viewport. Pillarboxed fallback images cannot admit wide target clicks.
-The wide command ring remains keyboard/gamepad-only; its label/sword display
-binding was not established by this target change. No battle rules, target
-setter, command result, HP or global pad input are changed.
+The wide Attack sword uses the same inverse only on the uncolored original
+triangle strip: PRE `12d134` must be the return from `1120b8`, not a cull
+exit (which can also leave a vertex counter at four). The packet writer
+clobbers r13, so actual successful return also fixes missing uncolored sword
+hits at 4:3 without changing its other admitted paths. The original producer
+copies all four projected XYZ values verbatim into the strip whose GIFtag
+comes from `94b580`, with no alternate HUD placement in this call chain.
+A successful matching native scene ACK is still required. Native caption
+replacement, colored sword and wide ring scrolling are not admitted. This
+does not change battle rules, setters, command results, HP or global pad input.
 
 ## Реальная geometry
 
@@ -72,7 +79,7 @@ setter, command result, HP or global pad input are changed.
 
 `0x1cf1ac → 0x2ba8e8 → 0x2ba528` проецирует ring origin в W+1104/+1108; `0x2ba288` выбирает настоящий Attack item. PRE `0x12d134`, r16=primitive, читает завершённые GS XYZ `primitive+144+16*i`, после original projection. X/16−1728, Y/16−1824; hit-test — два triangle-strip triangles, не общий AABB сцены.
 
-Icon stack = PRE2ba288.sp−640; primitive==icon_stack, draw_sp+144==icon_stack; saved-ra `[draw_sp+64]=0x12de68`, +104=`0x12ddec`, +128=`0x2ba488`. Native emitted counter — r13=4 non-coloured / r10=4 coloured. Partial/cull/offscreen capture не получает старую geometry.
+Icon stack = PRE2ba288.sp−640; primitive==icon_stack, draw_sp+144==icon_stack; saved-ra `[draw_sp+64]=0x12de68`, +104=`0x12ddec`, +128=`0x2ba488`. Legacy projection counters: r13=4 (uncolored), r10=4 (colored). The completed uncolored packet return is stronger: a final-vertex cull can leave r13=4, and the emitted packet writer clobbers it. Partial/offscreen capture never reuses old geometry.
 
 Label появляется ПОСЛЕ ring draw_end. PRE `0x2ba510`, r17=W, `[sp+24]=0x1cf1d0`, после actual `0x119060`; только selected Attack0. Exact source type25 template `0x4a3978`, width135/height29, source0x49df10, command glyph template0x49de30 и native origin `(W+1104−196,W+1108−26)`. Collection seal — label seam, НЕ `0x2ba8b8`.
 

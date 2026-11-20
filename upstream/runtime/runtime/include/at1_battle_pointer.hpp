@@ -53,6 +53,7 @@ bool same_identity_surface(const Snapshot &, const Snapshot &);
 struct IconCall { std::uint32_t pc{}, ring{}, item{}, stack{}; }; // PRE 2ba288
 struct PrimitiveDraw {
     std::uint32_t pc{}, stack{}, primitive{}, counter10{}, counter13{};
+    bool completed_uncolored_strip{}; // authenticated original 1120b8 return
 }; // PRE 12d134, AFTER original projection and draw, BEFORE saved regs restore
 struct LabelDraw { std::uint32_t pc{}, ring{}, stack{}; }; // PRE 2ba510, r17=W
 struct BodyEnter { std::uint32_t pc{}, actor{}, stack{}; }; // 1d573c / 1db800
