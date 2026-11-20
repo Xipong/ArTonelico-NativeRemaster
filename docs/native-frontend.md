@@ -130,10 +130,4 @@ The extracted **V16.4-dev3 / nativeV16g** production PLAYER was exercised withou
 
 Evidence: `logs/agent-runs/at-v16g-public-settings-52283451516e465697aca77f365f82c8/kept/out/{remaster-public.json,remaster-public-evidence.zip}` and `builds/ArTonelicoNative/releases/native-remaster-v16.4-dev3/qa/{actual-main.png,actual-settings.png}`. NativeSHA15fb603770979e6ae88d0251e0c28dfbb80354eceaca9889e85bda574664a9be; exact launcherSHAe9721a97bff4523f92dddaef7e0086365399c034bce5ce58acf0ec389048069d. Independent THIS PLAYER JP600/594presents andRU1200/1177 boots exited0 with bundled source insidePLAYER. Earlier567/280/30.0519FPS receipt remains historical at `at-v16-public-settings-ade653a2932d4a62aa4e3d6cbd2c2fae`, not the current measurement.
 
-Repeat the actual, non-fixture GUI→game check with native Windows Python and a fresh owned output directory:
-
-```powershell
-python tools/windows_frontend_game_probe.py --root 'C:\owned PLAYER' --output 'C:\owned QA output'
-```
-
-This developer tool needs the SOURCE tree (including its existing Win32 helper), not Python on the player's machine. It creates new player data exclusively and refuses an input-desktop worker. It does not certify all campaign stages or all physical monitor modes.
+The Win32 frontend probe was removed along with the legacy path. For the current embedded player, use the public-launcher checks in [Portable source validation](portable-validation.md) with fresh, isolated user data. The historical Win32 run does not certify the current in-game settings menu or physical monitor modes.

@@ -802,7 +802,7 @@ struct DeferredScene {
     std::unique_ptr<Gen> gen;
     Pg color_pages;
     std::uint64_t boundary = 0;
-    std::uint32_t fbp = 0, fbw = 0, triangles = 0, rgba8_draws = 0;
+    std::uint32_t fbp = 0, fbw = 0, fpsm = 0, triangles = 0, rgba8_draws = 0;
     std::uint32_t sprites = 0, canvases = 0, ct16_effects = 0;
     bool non_movie_source = false;
 } SD;
@@ -924,9 +924,6 @@ Pg scene_pages(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, const Rect
     return p;
 }
 
-// Keep the scene's continuous geometry and sampling phase inside the original
-// indexed sprite's atlas footprint. At a physical edge its point filter can
-// otherwise reach texels the GS never covered, including the next atlas tile.
 bool scene_indexed_point_sprite(const std::uint32_t *s, const std::uint32_t *r, bool rgba8) {
     constexpr unsigned texture = 2, fixed_uv = 16, bilinear = 16384;
     if (rgba8 || (r[1] & 3u) != 1 || (s[0] & (texture | fixed_uv | bilinear)) != (texture | fixed_uv)) return false;
@@ -1493,6 +1490,7 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
         SD.boundary = SC.boundary;
         SD.fbp = SC.fbp;
         SD.fbw = SC.fbw;
+        SD.fpsm = SC.fpsm;
         SD.triangles = SC.triangles;
         SD.rgba8_draws = SC.rgba8_draws;
         SD.sprites = SC.sprites; SD.canvases = SC.canvases;
@@ -1504,15 +1502,67 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
     scene_reset_work();
 }
 
-void scene_writer(std::uint64_t lo, std::uint64_t hi) {
+namespace live {
+// CT24's 64x32 page swizzle repeats each page. Only mirror complete-row
+// chunks with an unwrapped, page-aligned base and the full packed RGB source.
+Rect scene_ct24_upload(const std::uint32_t *u) {
+    constexpr std::uint32_t max_pages = 512;
+    if ((u[0] & 31u) || !u[1] || u[1] > 63 || u[2] != 1 ||
+        u[3] >= u[1]*64u || u[4] >= 2048 || !u[5] || u[5] > 64 ||
+        !u[7] || u[6] % u[5] || u[7] % u[5] || u[7] / u[5] > 64 ||
+        (u[10] & 0x7fffffffu) != 24) return {};
+    const auto x1 = u[3] + u[5] - 1;
+    const std::uint64_t y0 = std::uint64_t(u[4]) + u[6] / u[5];
+    const auto y1 = y0 + u[7] / u[5] - 1;
+    if (x1 >= std::min(u[1]*64u, 2048u) || y1 >= 2048 ||
+        u[0] / 32 + x1 / 64 + (y1 / 32) * u[1] >= max_pages) return {};
+    Rect r;
+    r.add(int(u[3]), int(y0), int(x1), int(y1));
+    return r;
+}
+
+bool scene_mirror_upload(Gen &g, const Rect &rect, const std::uint32_t *u,
+                         std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, SceneUploadParams params);
+} // namespace live
+
+void scene_writer(std::uint64_t lo, std::uint64_t hi, std::uint32_t psm, const std::uint32_t *upload,
+                  SceneUploadParams params) {
     using namespace live;
     if (hi <= lo || (!SC.valid && !SD.boundary)) return;
-    const Pg writes = pages_bytes(lo, hi);
-    if (SD.boundary && (writes & SD.color_pages).any()) SD.boundary = 0;
-    if (SC.valid && (writes & (SC.color_pages | SC.depth_pages)).any()) {
+    const Rect rect = upload && params && psm == 1 ? scene_ct24_upload(upload) : Rect{};
+    const Pg writes = rect.empty() ? pages_bytes(lo, hi) : scene_pages(upload[0], upload[1], psm, rect);
+    // gs.wgsl::locate + store only change bits 24..31 in these three
+    // indexed formats, independently of pitch/swizzle/wrapping. CT24 owns
+    // bits 0..23; later indexed sampling still reads the actual GS VRAM in
+    // command order. CT32 and any live depth remain conservative.
+    const bool upper = psm == 0x1bu || psm == 0x24u || psm == 0x2cu;
+    const auto colour_conflict = [&](std::uint32_t colour_psm, const Pg &colour) {
+        return !(upper && colour_psm == 1) && (writes & colour).any();
+    };
+    const auto mirror = [&](Gen *g, std::uint32_t bp, std::uint32_t bw, std::uint32_t fmt) {
+        return !rect.empty() && g && scene_mirror_upload(*g, rect, upload, bp, bw, fmt, params);
+    };
+    if (SD.boundary && colour_conflict(SD.fpsm,SD.color_pages) &&
+        !mirror(SD.gen.get(), SD.fbp, SD.fbw, SD.fpsm)) SD.boundary = 0;
+    if (SC.valid && ((writes & SC.depth_pages).any() ||
+        (colour_conflict(SC.fpsm,SC.color_pages) && !mirror(SC.gen.get(), SC.fbp, SC.fbw, SC.fpsm)))) {
         SC.culprit[0] = static_cast<std::uint32_t>(lo);
         SC.culprit[1] = static_cast<std::uint32_t>(hi);
-        scene_refuse("local-memory write");
+        SC.culprit[2] = psm;
+        SC.culprit[3] = SC.fbp;
+        SC.culprit[4] = SC.fpsm;
+        SC.culprit[5] = SC.depth ? SC.zpsm : ~0u;
+        if (upload) {
+            // Each pair fits in 16 bits except the first index / pixel count,
+            // which may span an entire 4095 x 4095 transfer. Do not truncate.
+            SC.culprit[0] = upload[0] | (upload[1] << 16);
+            SC.culprit[2] = upload[2] | (upload[5] << 16);
+            SC.culprit[1] = upload[3] | (upload[4] << 16);
+            SC.culprit[3] = upload[6];
+            SC.culprit[4] = upload[7];
+            SC.culprit[5] = SC.fbp | (SC.fbw << 16) | (SC.fpsm << 24);
+        }
+        scene_refuse(upload ? "local-memory upload" : "local-memory write");
     }
 }
 
@@ -1534,6 +1584,82 @@ bool scene_unclipped_visible(const std::uint32_t *s, const std::uint32_t *r) {
         left < right && top < bottom && scene_project_x(right) > 0 && scene_project_x(left) < SC.logical_w &&
         bottom > std::max(0.0f,clip_top) && top < std::min(float(SC.logical_h),clip_bottom);
 }
+
+namespace live {
+LOp *scene_canvas_op(Gen &g, std::uint32_t x0, std::uint32_t y0, std::uint32_t width, std::uint32_t height) {
+    auto &ctx = LV.ctx;
+    if (width > SC.canvas_w || height > SC.canvas_h) {
+        auto td = WGPU_TEXTURE_DESCRIPTOR_INIT;
+        td.dimension = WGPUTextureDimension_2D;
+        td.size = {std::max(width, SC.canvas_w), std::max(height, SC.canvas_h), 1};
+        td.mipLevelCount = td.sampleCount = 1;
+        td.format = WGPUTextureFormat_RGBA8Unorm;
+        td.usage = WGPUTextureUsage_StorageBinding | WGPUTextureUsage_CopySrc;
+        const auto scratch = memlog::new_texture(ctx.device, &td);
+        const auto view = scratch ? wgpuTextureCreateView(scratch, nullptr) : nullptr;
+        if (!view) {
+            if (scratch) memlog::del_texture(scratch);
+            return nullptr;
+        }
+        if (SC.canvas_view) wgpuTextureViewRelease(SC.canvas_view);
+        if (SC.canvas_scratch) memlog::del_texture(SC.canvas_scratch);
+        SC.canvas_scratch = scratch;
+        SC.canvas_view = view;
+        SC.canvas_w = td.size.width;
+        SC.canvas_h = td.size.height;
+    }
+    // A pending op owns the previous scratch if a later edit grows it.
+    WGPUBindGroupEntry entries[] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
+    entries[0].binding = 0;
+    entries[0].textureView = g.color_view;
+    entries[1].binding = 1;
+    entries[1].textureView = SC.canvas_view;
+    auto desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    desc.layout = g_gpu.scene_canvas_layout;
+    desc.entryCount = std::size(entries);
+    desc.entries = entries;
+    const auto group = memlog::new_group(ctx.device, &desc);
+    if (!group) return nullptr;
+
+    auto &op = push_op(LOp::SceneCanvas, &g);
+    op.rect[0] = x0;
+    op.rect[1] = y0;
+    op.rect[2] = width;
+    op.rect[3] = height;
+    op.canvas_group = group;
+    wgpuTextureAddRef(SC.canvas_scratch);
+    op.canvas_scratch = SC.canvas_scratch;
+    return &op;
+}
+
+// Rebase whole rows of pages without changing their swizzled byte addresses:
+// e.g. (BP=0,Y=448) aliases (BP=0x1180,Y=0) at pitch 640.
+Rect scene_upload_rebase(Rect r, const std::uint32_t *u, std::uint32_t bp, std::uint32_t bw,
+                         std::uint32_t psm, std::uint32_t logical_w, std::uint32_t logical_h) {
+    if (psm != 1 || bw != u[1] || (bp & 31u) || bw*64u != logical_w) return {};
+    const int delta_pages = int(bp / 32) - int(u[0] / 32);
+    if (delta_pages % int(bw)) return {};
+    const int delta_y = delta_pages / int(bw) * 32;
+    r.y0 -= delta_y;
+    r.y1 -= delta_y;
+    return r.y0 >= 0 && r.y1 < int(logical_h) ? r : Rect{};
+}
+
+bool scene_mirror_upload(Gen &g, const Rect &rect, const std::uint32_t *u,
+                         std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, SceneUploadParams params) {
+    const Rect r = scene_upload_rebase(rect,u,bp,bw,psm,SC.logical_w,SC.logical_h);
+    if (r.empty() || !g_gpu.scene_canvas) return false;
+    const auto x0 = scene_x_edge(float(r.x0)), x1 = scene_x_edge(float(r.x1 + 1));
+    const auto y0 = scene_edge(r.y0, SC.height, SC.logical_h), y1 = scene_edge(r.y1 + 1, SC.height, SC.logical_h);
+    if (x1 <= x0 || y1 <= y0) return true; // no native sample is inside the upload
+    auto *op = scene_canvas_op(g, x0, y0, x1 - x0, y1 - y0);
+    if (!op) return false;
+    op->param = params({bp, bw, std::uint32_t(r.x0), std::uint32_t(r.y0), u[5], u[7]/u[5],
+        u[8], u[9], u[10], 0, 0, 1, 0, 0, 0, 0, 0,
+        SC.logical_w, SC.logical_h, x0, y0, x1 - x0, y1 - y0, std::uint32_t(SC.widescreen), 1});
+    return true;
+}
+} // namespace live
 
 SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
                          std::uint32_t param_offset, std::uint64_t lo, std::uint64_t hi) {
@@ -1570,50 +1696,9 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
     const auto [y0, y1] = axis(y, y + canvas.height, target.top, target.bottom, SC.logical_h, SC.height);
     if (x1 <= x0 || y1 <= y0) return {0, 0, 0, 0, SC.logical_w, SC.logical_h, SC.widescreen};
     const auto width = x1 - x0, height = y1 - y0;
-    auto &ctx = LV.ctx;
-    if (width > SC.canvas_w || height > SC.canvas_h) {
-        auto td = WGPU_TEXTURE_DESCRIPTOR_INIT;
-        td.dimension = WGPUTextureDimension_2D;
-        td.size = {std::max(width, SC.canvas_w), std::max(height, SC.canvas_h), 1};
-        td.mipLevelCount = td.sampleCount = 1;
-        td.format = WGPUTextureFormat_RGBA8Unorm;
-        td.usage = WGPUTextureUsage_StorageBinding | WGPUTextureUsage_CopySrc;
-        const auto scratch = memlog::new_texture(ctx.device, &td);
-        const auto view = scratch ? wgpuTextureCreateView(scratch, nullptr) : nullptr;
-        if (!view) {
-            if (scratch) memlog::del_texture(scratch);
-            return {};
-        }
-        if (SC.canvas_view) wgpuTextureViewRelease(SC.canvas_view);
-        if (SC.canvas_scratch) memlog::del_texture(SC.canvas_scratch);
-        SC.canvas_scratch = scratch;
-        SC.canvas_view = view;
-        SC.canvas_w = td.size.width;
-        SC.canvas_h = td.size.height;
-    }
-    // The group retains this scratch generation if another canvas grows it
-    // before submission. Hold the texture separately for the ordered copy.
-    WGPUBindGroupEntry entries[] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
-    entries[0].binding = 0;
-    entries[0].textureView = SC.gen->color_view;
-    entries[1].binding = 1;
-    entries[1].textureView = SC.canvas_view;
-    auto desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-    desc.layout = g_gpu.scene_canvas_layout;
-    desc.entryCount = std::size(entries);
-    desc.entries = entries;
-    const auto group = memlog::new_group(ctx.device, &desc);
-    if (!group) return {};
-
-    auto &op = push_op(LOp::SceneCanvas, SC.gen.get());
-    op.param = param_offset;
-    op.rect[0] = x0;
-    op.rect[1] = y0;
-    op.rect[2] = width;
-    op.rect[3] = height;
-    op.canvas_group = group;
-    wgpuTextureAddRef(SC.canvas_scratch);
-    op.canvas_scratch = SC.canvas_scratch;
+    auto *op = scene_canvas_op(*SC.gen, x0, y0, width, height);
+    if (!op) return {};
+    op->param = param_offset;
     ++SC.canvases; // only a successfully owned, nonempty native draw qualifies
     return {x0, y0, width, height, SC.logical_w, SC.logical_h, SC.widescreen};
 }

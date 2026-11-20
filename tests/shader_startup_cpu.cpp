@@ -80,6 +80,7 @@ bool scene_unclipped_visible(const std::uint32_t *, const std::uint32_t *) { ret
 void scene_reset() {}
 }
 namespace at1::hd {
+void Consumer::enable_original_tracking(bool) {}
 void Consumer::configure(const std::string &, const std::string &, const std::string &) {
     if (fake::init_failure == "hd") throw std::runtime_error("injected texture configuration error");
 }

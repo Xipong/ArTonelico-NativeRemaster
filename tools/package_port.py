@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import configparser
+import errno
 import hashlib
 import importlib.util
 import json
@@ -2440,6 +2441,28 @@ def verify_archive(path: Path) -> dict:
             'membership_crc_sha256_verified': True, 'provenance': manifest['provenance']}
 
 
+def _rename_zip_exclusive(source: Path, destination: Path) -> None:
+    if os.name == 'nt':
+        # Unlike POSIX rename, Windows os.rename refuses an existing target.
+        os.rename(source, destination)
+        return
+    if sys.platform.startswith('linux'):
+        import ctypes
+        rename = getattr(ctypes.CDLL(None, use_errno=True), 'renameat2', None)
+        if rename is not None:
+            rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+            rename.restype = ctypes.c_int
+            if not rename(-100, os.fsencode(source), -100, os.fsencode(destination), 1):  # AT_FDCWD, RENAME_NOREPLACE
+                return
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error), str(destination))
+    fail('destination volume has no exclusive ZIP publication operation')
+
+
+def _zip_work_dir(scratch: Path, destination: Path) -> Path:
+    return scratch if scratch.stat().st_dev == destination.parent.stat().st_dev else destination.parent
+
+
 def export(args) -> dict:
     destination = args.destination.absolute()
     if destination.exists() or destination.is_symlink():
@@ -2460,11 +2483,14 @@ def export(args) -> dict:
                 'dependencies': manifest['dependencies'], 'provenance': manifest['provenance'], 'archive_created': False}
     if not os.environ.get('AGENT_OUT_DIR') or not os.environ.get('AGENT_RUN_DIR'):
         fail('run export through agent-storage (AGENT_OUT_DIR/AGENT_RUN_DIR required)')
-    # No unpacked staging tree. Only a temporary archive plus the final archive.
+    # Publish the verified archive itself. When the output is on another
+    # volume, the hidden staging file belongs to that explicit output folder.
+    work_dir = _zip_work_dir(Path(os.environ['AGENT_OUT_DIR']), destination)
     temporary = None
+    original = None
     created = False
     try:
-        with tempfile.NamedTemporaryFile(dir=os.environ['AGENT_OUT_DIR'], suffix='.zip', delete=False) as stream:
+        with tempfile.NamedTemporaryFile(dir=work_dir, prefix='.at1-publish-', suffix='.zip', delete=False) as stream:
             temporary = Path(stream.name)
         with zipfile.ZipFile(temporary, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=True) as archive:
             for name, value in sorted(payload.files.items()):
@@ -2489,19 +2515,35 @@ def export(args) -> dict:
         # Re-discover names and re-hash all sources/receipts after ZIP generation.
         if prepare(args)[1] != manifest:
             fail('source/payload/receipt changed during export')
-        with destination.open('xb') as output:
+        with temporary.open('r+b') as stream:
+            os.fsync(stream.fileno())
+        original = temporary.stat(follow_symlinks=False)
+        try:
+            os.link(temporary, destination)
+        except OSError as error:
+            if error.errno not in (errno.EXDEV, errno.EOPNOTSUPP, errno.ENOSYS, errno.EPERM) and getattr(error,'winerror',None) not in (1, 17, 50):
+                raise
+            _rename_zip_exclusive(temporary, destination)
             created = True
-            with temporary.open('rb') as source:
-                shutil.copyfileobj(source, output, 4 << 20)
-            output.flush()
-            os.fsync(output.fileno())
-        if digest(destination) != verified['sha256']:
-            fail('published archive readback mismatch')
+            temporary = None
+            publication = 'exclusive-rename'
+        else:
+            created = True
+            publication = 'same-inode'
+        published = destination.stat(follow_symlinks=False)
+        if (not stat.S_ISREG(published.st_mode) or not os.path.samestat(original,published) or
+                published.st_size != verified['size'] or published.st_mtime_ns != original.st_mtime_ns):
+            fail('published archive identity mismatch')
         return {'status': 'exported', 'archive': str(destination), **verified,
+                'publication': publication,
                 'game_launched': False, 'deck_proton_tested': False}
     except BaseException:
-        if created:
-            destination.unlink()
+        if created and original is not None:
+            try:
+                if os.path.samestat(original, destination.stat(follow_symlinks=False)):
+                    destination.unlink()
+            except FileNotFoundError:
+                pass
         raise
     finally:
         if temporary is not None:

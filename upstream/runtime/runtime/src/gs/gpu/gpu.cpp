@@ -2290,10 +2290,16 @@ void emit_pre() {
             }
         }
 
-        if (g_pc_scene && !clut)
-            for (std::size_t k = i; k < j; ++k) hw::scene_writer(g_pre[k].range.lo, g_pre[k].range.hi);
         if (clut) g_commands.push_back({kLoadClut, (count + 15) / 16, 1, push_params({offset, count})});  // one workgroup per 16 palette loads (CLUT_CHUNK in gs.wgsl)
         else dispatch_linear(kUpload, total, push_params({offset, count, total}));
+        if (g_pc_scene && !clut) {
+            // This group has disjoint writes. Mirror admitted color edits at
+            // its boundary, before either the next draw or a scene seal.
+            hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
+            for (std::size_t k = i; k < j; ++k)
+                hw::scene_writer(g_pre[k].range.lo, g_pre[k].range.hi, g_pre[k].rec[2], g_pre[k].rec,
+                    [](const std::initializer_list<std::uint32_t> &p) { return push_params(p) * kParamStride; });
+        }
 
         i = j;
     }
@@ -5464,7 +5470,7 @@ void local_copy(const State &s) {
         const int dx = static_cast<int>(pos >> 32) & 0x7FF, dy = static_cast<int>(pos >> 48) & 0x7FF;
         const Range to = pages(std::uint32_t(buf >> 32) & 0x3FFFu, std::uint32_t(buf >> 48) & 0x3Fu, std::uint32_t(buf >> 56) & 0x3Fu,
                                dx, dy, dx + static_cast<int>(w) - 1, dy + static_cast<int>(h) - 1);
-        hw::scene_writer(to.lo, to.hi);
+        hw::scene_writer(to.lo, to.hi, std::uint32_t(buf >> 56) & 0x3Fu);
     }
 
     if (stat::g_on) stat::local_copy(static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu,
