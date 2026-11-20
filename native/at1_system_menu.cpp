@@ -4,12 +4,15 @@
 #include "ps2/system.hpp"
 #include "desktop_pointer.hpp"
 #include "at1_input_prompts.hpp"
+#include <atomic>
 #include <cstddef>
 #include <cstdlib>
 #include <cstdio>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #ifdef _WIN32
 #include "at1_font_raster.hpp"
 #define WIN32_LEAN_AND_MEAN
@@ -152,6 +155,7 @@ struct PcSettingsText {
     ::at1::pc_settings_text::Catalog catalog;
     ::at1::native_ui::Raster bitmap;
 };
+std::mutex pc_settings_text_mutex;
 std::shared_ptr<const PcSettingsText> pc_settings_text;
 constexpr std::uint32_t extra_bytes = 6144, magic = 0x31504353;
 constexpr std::uint32_t root_offset = 64, widget_bytes = 48, string_bytes = 128;
@@ -462,7 +466,10 @@ void send(std::uint32_t h, Command command, int step) {
 void host_set_pc_settings_text(::at1::pc_settings_text::Catalog catalog, ::at1::native_ui::Raster fallback) {
     std::shared_ptr<const PcSettingsText> next;
     if (!catalog.empty()) next = std::make_shared<PcSettingsText>(PcSettingsText{std::move(catalog), fallback});
-    std::atomic_store_explicit(&pc_settings_text, std::move(next), std::memory_order_release);
+    {
+        std::lock_guard lock(pc_settings_text_mutex);
+        pc_settings_text.swap(next);
+    }
 }
 
 void host_publish(const HostView &value) {
@@ -1044,7 +1051,10 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     const int canvas_y = is_root ? 0 : child_canvas_y;
     ui::Canvas canvas{origin_x,origin_y+canvas_y,432,canvas_height,{},2};
     std::vector<ui::Quad> quads;
-    const auto language = std::atomic_load_explicit(&pc_settings_text, std::memory_order_acquire);
+    const auto language = [] {
+        std::lock_guard lock(pc_settings_text_mutex);
+        return pc_settings_text;
+    }();
     const auto original_raster = ui::rasterizer.load();
     ui::Glyph probe;
     // Localization replaces strings, not the typeface. Use the same prepared
