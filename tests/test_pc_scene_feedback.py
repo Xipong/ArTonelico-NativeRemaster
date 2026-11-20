@@ -24,7 +24,8 @@ float f(unsigned v){return std::bit_cast<float>(v);}float g_round=.496f;
 '''
  for sig in ['enum Factor {','struct Look {','struct Rect {']:
   c+=scope(s,sig)+';\n'
- for sig in ['bool scene_ct24_dest_alpha(','bool blend_of(','Look classify(']:
+ c+=scope(s,'struct PipelineSite {')+';\n'
+ for sig in ['bool scene_ct24_dest_alpha(','bool blend_of(','Look classify(','bool scene_overbright_source_over(','void use_gs_source_over(']:
   if sig in s:c+=scope(s,sig)+'\n'
  c+=scope(h,'struct SceneBatch {')+';\n'
  c+='namespace hw {\n'+next(x.split(' //')[0] for x in h.splitlines() if 'kSceneStaticTexture =' in x)+'\n}\n'
@@ -44,7 +45,7 @@ Pg scene_pages(unsigned,unsigned,unsigned,const Rect&){Pg p;p.set(1);return p;}
 std::unique_ptr<Gen> make_gen(unsigned,unsigned,unsigned,unsigned){return std::make_unique<Gen>();}
 void make_shadow(Gen&g,bool=false){g.shadow=g.shadow_view=&g;}
 bool decodable_of(const unsigned*){return true;}
-bool pipelines_ok(const Look&){return true;}
+bool pipelines_ok(const Look&, const PipelineSite&){return true;}
 bool scene_texture_ok(const unsigned*s,const unsigned*,std::span<const unsigned>,std::span<const unsigned>){return !(s[0]&2);}
 bool scene_indexed_point_sprite(const unsigned*,const unsigned*,bool){return false;}
 bool scene_static_sprite_bounds(const unsigned*,const unsigned*,bool,const Pg&,std::array<unsigned,2>&){return false;}
@@ -57,7 +58,7 @@ void scene_feedback_target_edges(std::size_t,const unsigned*,bool){}
 '''+ '\n'.join(scope(s,x)+( ';' if x.endswith('{') else '') for x in (
  'struct UsedTex {','bool used_rect(','bool scene_replacement_payload(','bool scene_identity_feedback(',
  'std::int32_t scene_feedback_shift(','bool scene_translated_feedback(','bool scene_feedback_phase(',
- 'bool scene_bilinear_feedback(','bool scene_feedback_copy(','bool scene_feedback_destination(','bool scene_material_af(','struct SceneCt16 {','bool scene_ct16_effect('))+'\n}\n'+scope(s,'void scene_batch(')+'\n'
+ 'bool scene_bilinear_feedback(','bool scene_feedback_copy(','bool scene_sprite_destination(','bool scene_material_af(','struct SceneCt16 {','bool scene_ct16_effect('))+'\n}\n'+scope(s,'void scene_batch(')+'\n'
  return c
 class Test(unittest.TestCase):
  def test_batch(self):

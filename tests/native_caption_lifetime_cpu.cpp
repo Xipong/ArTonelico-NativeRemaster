@@ -1,4 +1,5 @@
 #include "at1_caption_transport.hpp"
+#include "at1_scene_capture.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/memory.hpp"
 
@@ -20,6 +21,7 @@ struct Sender {
 
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
+bool g_watch_on=false;
 bool g_halted = false, g_state_request = false;
 std::atomic<int> g_state_operation{0};
 unsigned event_calls{}, refill_calls{};
@@ -48,14 +50,6 @@ namespace at1_hse_dma_hooks {
 bool active = false;
 void observe_dma(std::uint32_t, std::span<const std::uint8_t>, bool, bool) {
     throw std::runtime_error("unexpected HSE diagnostic");
-}
-}
-
-namespace at1_scene_provenance {
-struct Message {};
-std::atomic<bool> enabled{false};
-bool observe_dma(std::uint32_t, std::span<const std::uint8_t>, bool, Message *) {
-    throw std::runtime_error("unexpected scene diagnostic");
 }
 }
 

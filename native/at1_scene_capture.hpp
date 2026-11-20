@@ -3,6 +3,7 @@
 // complete scene coverage. Own every sampled byte; never expose guest pointers
 // as dereferenceable resources, change CPU/RAM, or replay a guest draw function.
 #include "ps2/memory.hpp"
+#include "at1_battle_pointer.hpp"
 #include "at1_scene_provenance.hpp"
 #include <array>
 #include <atomic>
@@ -57,6 +58,8 @@ struct SpritePending { unsigned stack{}, actor{}, component{}, index{}, packet{}
 inline SpritePending sprite_pending;
 
 inline std::mutex report_mutex;
+inline void configure_battle_hse() noexcept;
+inline void retire_battle_hse() noexcept;
 inline void configure(bool on, std::uint64_t (*number)() = nullptr) {
     // Host startup/shutdown only: never reconfigure beneath a running EE.
     enabled.store(on);
@@ -65,12 +68,14 @@ inline void configure(bool on, std::uint64_t (*number)() = nullptr) {
     frame_number = number;
     active = have_retained = have_previous = false;
     pending = {}; retained = {}; previous = {}; stats = {};sprite_pending={};
+    configure_battle_hse();
 }
 // Same EE owner as scratch/DMAC invalidation. Keep the diagnostic counts,
 // but never use endpoints (or a half-built sprite) across guest replacement.
 inline void retire_for_guest_reset() {
     at1_scene_provenance::invalidate();
     if(!enabled.load(std::memory_order_relaxed))return;
+    retire_battle_hse();
     scene_registry_revision::configure(true);
     std::lock_guard lock(report_mutex);
     if(active)++stats.interrupted;
@@ -206,6 +211,288 @@ inline bool latest(Frame &out) {
     if(!have_retained)return false;
     out=retained;return true;
 }
+// Separate retail battle producer. This is an EE-thread-only observer, not a
+// claim for the 112-byte world sprite join.
+struct BattleHsePacket {
+    std::uint64_t source_frame{};
+    unsigned battle{}, actor{}, actor_id{}, side{}, resource{}, cel{},
+        ordinal{}, part_count{}, part{}, writer_pc{}, scratch_offset{};
+    std::array<std::uint8_t,176> packet{};
+    std::array<std::uint8_t,64> projected{};
+    // Optional handoff to the EE-side DMA observer. Never consult live
+    // scratch revisions on the render thread; matching still is not DMA proof.
+    std::array<scratch_revision::Snapshot,3> completed_writes{};
+    bool scratch_unchanged() const noexcept {
+        for(const auto &s:completed_writes)if(!scratch_revision::matches(s))return false;
+        return true;
+    }
+};
+
+class BattleHsePacketObserver {
+    static constexpr unsigned kWriter=0xade9c0, kBattleRoot=0x863dd0,
+        kFirstActor=0xdfee0, kActorStride=35904, kSprite=28080;
+    unsigned battle_{}, actor_{}, id_{}, side_{}, context_{}, stack_{};
+    std::uint64_t frame_{};
+    bool renderer_{};
+    struct Pending {
+        unsigned pc{}, packet{}, part{}, ordinal{}, count{}, resource{}, cel{}, z_override{};
+        std::array<scratch_revision::Snapshot,3> writes{}; // qwords 0..4,5..9,6..10
+    } pending_;
+
+    static bool ram(unsigned at, unsigned n, unsigned align=4) noexcept {
+        return at>=0x100000 && at<=kRamSize-n && !(at&(align-1));
+    }
+    static unsigned word(unsigned at) noexcept {return load<std::uint32_t>(PS2_RAM+at);}
+    static bool code_matches() noexcept {
+        // FNV detects live drift; the AOT owner authenticates the complete ELF/units.
+        constexpr unsigned spans[][3]={
+            {0x12fe80,0x1c,0x8b9dda4e}, {0x1d573c,0x2ac,0xf99d22c6},
+            {0x1db800,0x158,0x6b1563a8}, {0x127a88,0x578,0x2ea0c9c4},
+            {0x128000,0x7d8,0x2ddab0f3}, {0x128f2c,0x110,0x45e4394c},
+        };
+        for(const auto &s:spans){
+            unsigned h=2166136261u;
+            for(unsigned i=0;i<s[1];++i) h=(h^PS2_RAM[s[0]+i])*16777619u;
+            if(h!=s[2])return false;
+        }
+        return true;
+    }
+    bool owns(std::uint64_t frame) const noexcept {
+        return actor_ && !g_watch_on && frame==frame_ && word(kBattleRoot)==battle_ &&
+            word(actor_+36)==id_ && word(actor_+32)==side_ &&
+            PS2_RAM[actor_+8] && PS2_RAM[actor_+35817] && word(context_)==kWriter;
+    }
+    bool sprite_stack(const Cpu &c) const noexcept {
+        const auto sp=c.r[29].w[0];
+        return sp==stack_-496 && c.r[20].w[0]==actor_+kSprite && c.r[16].w[0]==kWriter &&
+            load<std::uint64_t>(PS2_RAM+sp+296)==0x127ab0 &&
+            load<std::uint64_t>(PS2_RAM+sp+352)==0x1db93c &&
+            load<std::uint64_t>(PS2_RAM+sp+384)==0x1d582c &&
+            load<std::uint64_t>(PS2_RAM+sp+472)==0x12fe90;
+    }
+    static bool written_exactly(const Pending &p,
+        std::array<scratch_revision::Snapshot,3> &completed) noexcept {
+        // Both arms execute the same per-qword writes through the shared tail.
+        // Unwritten packed lanes are not inferred to be zero.
+        const unsigned xyz=1u+unsigned(p.z_override!=0);
+        const unsigned deltas[]={2,1,4,2,xyz,2,xyz,2,xyz,2,xyz};
+        constexpr unsigned first[]={0,5,6};
+        for(unsigned i=0;i<p.writes.size();++i){
+            const auto &before=p.writes[i];
+            const auto after=scratch_revision::snapshot80(before.offset);
+            completed[i]=after;
+            if(!before.epoch || after.epoch!=before.epoch)return false;
+            for(unsigned q=0;q<5;++q){
+                const auto a=before.revisions[q], b=after.revisions[q];
+                if(b<a || b-a!=deltas[first[i]+q])return false;
+            }
+        }
+        return true;
+    }
+public:
+    // AOT EE owner only. The thunk return retires the in-flight writer, not
+    // packets already completed and waiting for their normal DMA flush.
+    void clear() noexcept {*this={};}
+
+    // PRE 1d573c; new actor entry invalidates the previous invocation.
+    bool actor_enter(const Cpu &c,std::uint64_t frame) noexcept {
+        clear();
+        const auto actor=c.r[5].w[0], sp=c.r[29].w[0], ctx=c.r[4].w[0];
+        if(g_watch_on || c.r[31].d[0]!=0x12fe90 || sp<496 || !ram(sp-496,496,16) ||
+           !ram(ctx,1184,16) || word(ctx)!=kWriter)return false;
+        const auto b=word(kBattleRoot);
+        if(!ram(b,kFirstActor+23*kActorStride,16) || actor<b+kFirstActor)return false;
+        const auto off=actor-(b+kFirstActor);
+        if(off%kActorStride || off/kActorStride>=23 || !code_matches())return false;
+        battle_=b; actor_=actor; id_=word(actor+36); side_=word(actor+32);
+        context_=ctx; stack_=sp; frame_=frame;
+        if(owns(frame))return true;
+        clear();return false;
+    }
+
+    // PRE 1db800, only the renderer called by this actor invocation.
+    bool renderer_enter(const Cpu &c,std::uint64_t frame) noexcept {
+        if(renderer_ || !owns(frame) || c.r[31].d[0]!=0x1d582c || c.r[29].w[0]!=stack_-96 ||
+           c.r[4].w[0]!=context_ || c.r[5].w[0]!=actor_+kSprite-16){clear();return false;}
+        renderer_=true;return true;
+    }
+
+    // PRE 12820c / 1285c0: both calculate the new cursor from r13, not r12.
+    bool reserve(const Cpu &c,std::uint64_t frame,unsigned pc) noexcept {
+        if(pending_.pc || !renderer_ || !owns(frame) || !sprite_stack(c) ||
+           (pc!=0x12820c && pc!=0x1285c0)){clear();return false;}
+        const auto sp=c.r[29].w[0], packet=c.r[13].w[0], part=c.r[19].w[0];
+        const auto ordinal=word(sp+208), count=word(sp+196);
+        if(packet<kScratchpadBase || !ram(part,28) || ordinal>=count || count>255 ||
+           word(kWriter)!=packet)return false;
+        const auto offset=packet-kScratchpadBase;
+        if((offset&15) || offset>=kScratchpadSize || offset%8192>8192-176)return false;
+        const auto resource=word(actor_+kSprite+8);
+        if(!ram(resource,20))return false;
+        pending_={pc,packet,part,ordinal,count,resource,load<std::uint16_t>(PS2_RAM+actor_+kSprite+126),word(sp+192),
+            {scratch_revision::snapshot80(offset),scratch_revision::snapshot80(offset+80),
+             scratch_revision::snapshot80(offset+96)}};
+        return true;
+    }
+
+    // PRE 128728: culls also reach this label; only an exact reservation can
+    // complete. One value per successful tail, no allocation or replay handle.
+    bool finish(const Cpu &c,std::uint64_t frame,BattleHsePacket &out) noexcept {
+        const auto p=pending_;pending_={};
+        if(!p.pc)return false;
+        if(!owns(frame) || !sprite_stack(c)){clear();return false;}
+        const auto sp=c.r[29].w[0];
+        if(c.r[12].w[0]!=p.packet || c.r[19].w[0]!=p.part || word(sp+208)!=p.ordinal || word(sp+196)!=p.count ||
+           word(sp+192)!=p.z_override || word(actor_+kSprite+8)!=p.resource ||
+           load<std::uint16_t>(PS2_RAM+actor_+kSprite+126)!=p.cel || word(kWriter)!=p.packet+176)return false;
+        const auto offset=p.packet-kScratchpadBase;
+        const auto *bytes=PS2_SPR+offset;
+        const auto alpha=load<std::uint32_t>(bytes+44);
+        if(load<std::uint64_t>(bytes)!=0xa0aa400000008001ull ||
+           load<std::uint64_t>(bytes+8)!=0xffffff5353535316ull || !alpha || alpha>255)return false;
+        BattleHsePacket value{frame_,battle_,actor_,id_,side_,p.resource,p.cel,p.ordinal,p.count,p.part,p.pc,offset};
+        if(!written_exactly(p,value.completed_writes))return false;
+        std::memcpy(value.projected.data(),PS2_RAM+sp+128,value.projected.size());
+        for(unsigned i=0;i<4;++i){
+            const auto *projected=value.projected.data()+16*i;
+            const auto *xyz=bytes+64+32*i;
+            if(std::memcmp(xyz,projected,8) || std::memcmp(xyz+12,projected+12,4) ||
+               load<std::uint32_t>(xyz+8)!=(p.z_override?p.z_override:load<std::uint32_t>(projected+8)))return false;
+        }
+        std::memcpy(value.packet.data(),bytes,value.packet.size());
+        out=value;return true;
+    }
+};
+
+// Independent bounded EE journal. A CPU packet gets DMA provenance only at
+// the ordered channel-2 handoff; it never becomes a scene/GPU claim.
+class BattleHseCapture {
+    enum class State : std::uint8_t { cpu_only, waiting, dma };
+    struct Receipt {
+        BattleHsePacket source{};
+        std::uint64_t dma_sequence{};
+        unsigned dma_address{}, dma_qwc{};
+        State state{};
+    };
+    static constexpr unsigned kBank=8192, kRecent=256, kPacket=176;
+    std::array<Receipt,kRecent> recent_{};
+    unsigned next_{}, size_{}, waiting_{};
+    std::uint64_t observed_{}, joined_{}, dma_sequence_{};
+
+    void discard(Receipt &r) noexcept {
+        if(r.state==State::waiting){r.state=State::cpu_only;--waiting_;}
+    }
+public:
+    BattleHsePacketObserver writer;
+    void configure() noexcept {
+        retire();next_=size_=0;observed_=joined_=dma_sequence_=0;
+    }
+    void retire() noexcept {
+        writer.clear();
+        if(waiting_)for(auto &r:recent_)discard(r);
+    }
+    void remember(const BattleHsePacket &packet) noexcept {
+        // Only a successful writer tail calls this. Stale or ambiguous ranges
+        // cannot lend their identity to a newer packet at the same address.
+        auto &r=recent_[next_];
+        bool unambiguous=true;
+        if(waiting_)for(auto &older:recent_)if(older.state==State::waiting){
+            const auto a=older.source.scratch_offset, b=packet.scratch_offset;
+            if(a<b+kPacket&&b<a+kPacket){unambiguous&=!older.source.scratch_unchanged();discard(older);}
+        }
+        discard(r);
+        r={packet};
+        if(unambiguous&&packet.scratch_unchanged()){r.state=State::waiting;++waiting_;}
+        next_=(next_+1)%kRecent;
+        if(size_<kRecent)++size_;
+        ++observed_;
+    }
+
+    template<class Deliver>
+    [[gnu::noinline]] void transfer(unsigned address, std::span<const std::uint8_t> bytes,
+                                 bool normal, bool libraries, std::uint64_t frame, Deliver &&deliver) {
+        const auto sequence=++dma_sequence_; // EE channel-2 order, not a render-queue serial
+        if(libraries||g_watch_on){retire();deliver(bytes.data());return;}
+        if(!waiting_||!(address&0x80000000u)){deliver(bytes.data());return;}
+        const auto bank=(address&(kScratchpadSize-1))/kBank*kBank;
+        const bool supported=normal&&address==(0x80000000u|bank)&&
+            bytes.size()>=kPacket&&bytes.size()<=kBank&&!(bytes.size()&15);
+        const bool crosses=bytes.size()>kBank-(address&(kBank-1));
+        std::array<Receipt*,kRecent> matches;
+        unsigned count=0;
+        for(auto &r:recent_)if(r.state==State::waiting){
+            const auto &p=r.source;
+            const bool in_bank=p.scratch_offset/kBank==bank/kBank;
+            if(p.source_frame!=frame){discard(r);continue;}
+            if(!in_bank&&!crosses)continue;
+            discard(r); // every transfer touching the bank is terminal
+            if(supported&&in_bank&&p.scratch_offset-bank<=bytes.size()-kPacket&&p.scratch_unchanged())
+                matches[count++]=&r;
+        }
+        if(!count){deliver(bytes.data());return;}
+        // The copy accepted below is the one passed to the original GIF
+        // delivery owner, not a second read of SPR or a second submission.
+        alignas(16) std::array<std::uint8_t,kBank> owned;
+        std::memcpy(owned.data(),bytes.data(),bytes.size());
+        deliver(owned.data());
+        for(unsigned i=0;i<count;++i){
+            auto &r=*matches[i];const auto &p=r.source;
+            if(!std::memcmp(owned.data()+p.scratch_offset-bank,p.packet.data(),kPacket)){
+                r.state=State::dma;r.dma_sequence=sequence;r.dma_address=address;
+                r.dma_qwc=unsigned(bytes.size()/16);++joined_;
+            }
+        }
+    }
+    void report(std::FILE *file) const {
+        std::fprintf(file,",\"battle_hse\":{\"scope\":\"ee-channel2-path3-handoff\",\"gif_identity_proven\":false,\"gpu_identity_proven\":false,\"observed\":%llu,\"dma_joined\":%llu,\"evicted\":%llu,\"packets\":[",
+                     (unsigned long long)observed_,(unsigned long long)joined_,(unsigned long long)(observed_-size_));
+        auto hex=[&](const auto &bytes){for(auto byte:bytes)std::fprintf(file,"%02x",unsigned(byte));};
+        for(unsigned i=0;i<size_;++i){
+            const auto &r=recent_[(next_+kRecent-size_+i)%kRecent];const auto &p=r.source;
+            std::fprintf(file,"%s{\"source_frame\":%llu,\"scratch_epoch\":%llu,\"battle\":%u,\"actor\":%u,\"actor_id\":%u,\"side\":%u,\"resource\":%u,\"cel\":%u,\"ordinal\":%u,\"part_count\":%u,\"part\":%u,\"writer_pc\":%u,\"scratch_offset\":%u,\"dma\":",
+                 i?",":"",(unsigned long long)p.source_frame,(unsigned long long)p.completed_writes[0].epoch,
+                 p.battle,p.actor,p.actor_id,p.side,p.resource,p.cel,p.ordinal,p.part_count,p.part,p.writer_pc,p.scratch_offset);
+            if(r.state==State::dma)
+                std::fprintf(file,"{\"sequence\":%llu,\"address\":%u,\"qwc\":%u,\"offset\":%u}",
+                         (unsigned long long)r.dma_sequence,r.dma_address,r.dma_qwc,p.scratch_offset-(r.dma_address&0x3fffu));
+            else std::fputs("null",file);
+            std::fputs(",\"packet\":\"",file);hex(p.packet);
+            std::fputs("\",\"projected\":\"",file);hex(p.projected);std::fputs("\"}",file);
+        }
+        std::fputs("]}",file);
+    }
+};
+inline BattleHseCapture battle_hse;
+inline void configure_battle_hse() noexcept {battle_hse.configure();}
+inline void retire_battle_hse() noexcept {battle_hse.retire();}
+
+// True only for new observation-only seams. The existing body callbacks
+// still go through the original desktop/pointer observer after this branch.
+inline bool dispatch_battle_hse(const Cpu &c, at1_battle_pointer::Seam seam) noexcept {
+    using at1_battle_pointer::Seam;
+    const bool own=seam==Seam::hse_thunk_return||seam==Seam::hse_reserve_a||seam==Seam::hse_reserve_b;
+    if(!enabled.load(std::memory_order_relaxed)||!frame_number)return own;
+    auto &writer=battle_hse.writer;
+    switch(seam){
+    case Seam::body_enter: writer.actor_enter(c,frame_number()); break;
+    case Seam::body_renderer: writer.renderer_enter(c,frame_number()); break;
+    case Seam::hse_reserve_a: case Seam::hse_reserve_b: {
+        const unsigned pc=seam==Seam::hse_reserve_a?0x12820c:0x1285c0;
+        if(load<std::uint32_t>(PS2_RAM+pc)==0x25af00b0)writer.reserve(c,frame_number(),pc);
+        else writer.clear();
+        break;
+    }
+    case Seam::body_drawn: {
+        BattleHsePacket packet;
+        if(writer.finish(c,frame_number(),packet))battle_hse.remember(packet);
+        break;
+    }
+    case Seam::hse_thunk_return: writer.clear(); break;
+    default: break;
+    }
+    return own;
+}
+
 // Called only after the EE has joined. No live CPU, no GPU state and no guest
 // resources are replayed. Existing raster presentation is the explicit fallback.
 inline bool write_report(std::FILE *file) {
@@ -234,6 +521,7 @@ inline bool write_report(std::FILE *file) {
         std::fputc(']',file);
     }
     at1_scene_provenance::write_report(file);
+    battle_hse.report(file);
     std::fputs("}\n",file);return !std::ferror(file);
 }
 }

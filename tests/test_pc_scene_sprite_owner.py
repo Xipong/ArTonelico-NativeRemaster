@@ -43,6 +43,8 @@ void account(const std::uint32_t *r,const std::uint32_t *s,Look l={}) {
  struct {unsigned fpsm=1;} b;
  const bool triangle=(r[1]&3u)==0;
  unsigned rgba8_draws=0, ct16_effects=0;
+ // This fixture does not supply an authenticated whole-image descriptor.
+ const auto title_direct=[](const std::uint32_t *,const std::uint32_t *){return false;};
 '''+cpp[a:b]+cpp[q:end]+'(void)rgba8_draws; (void)ct16_effects;\n}\n'
     return prefix
 class Owner(unittest.TestCase):

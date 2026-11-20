@@ -42,7 +42,7 @@ int main() {
     menu::HostView host;host.available=true;host.width=1280;host.height=720;host.fullscreen=true;host.fps=120;
     auto line=[](unsigned index){
         std::string result;
-        const auto address=h+menu::strings_offset+index*menu::string_bytes;
+        const auto address=menu::string_address(h,index);
         for(unsigned i=0;i<menu::line_glyphs && g_ram[address+2*i];++i) {
             const auto pair=std::uint16_t(g_ram[address+2*i]*256u+g_ram[address+2*i+1]);
             const auto it=std::find(menu::page_glyphs.begin(),menu::page_glyphs.end(),pair);
@@ -76,7 +76,8 @@ int main() {
         menu::decorate_page(c,binding);assert(!std::memcmp(&c,&cpu,sizeof c));
         const auto expected=at1::pc_settings::build(candidate,selected);
         for(unsigned i=0;i<7;++i)assert(line(i+1)==expected.rows[i].substr(0,30));
-        assert(line(8)==expected.note.substr(0,30));
+        const auto note=line(8)+line(menu::help_continuation);
+        assert(note==expected.note.substr(0,30));
         const auto chrome=h+menu::child_offset;
         const auto accent=chrome+8*48, left=chrome+17*48, right=chrome+18*48;
         const auto half=[](unsigned p){return ps2::ld16(p);};
@@ -90,7 +91,7 @@ int main() {
         // These exact encoded source strings also feed the native Cyrillic
         // renderer; every authored row/help must survive both consumers.
         for(unsigned i=1;i<=8;++i) {
-            std::u32string ru;assert(menu::pc_line(i,line(i),ru));
+            std::u32string ru;assert(menu::pc_line(i,i==8?note:line(i),ru));
             assert(ru.size()<=menu::line_glyphs);
         }
         for(unsigned i=0;i<before.size();++i) {
@@ -112,10 +113,12 @@ int main() {
     host.widescreen=true;menu::host_publish(host);menu::decorate_page(c,binding);
     // Wide preserves the retail width and a shallower staircase in the
     // source domain. Both halves of the original chrome share the step.
-    for(unsigned i=0;i<8;++i) {
+    for(unsigned i=0;i<7;++i) {
         assert(ld16(chrome+i*48+4)==43+4*i && ld32(chrome+i*48+16)==322);
         assert(ld16(chrome+(9+i)*48+4)==43+4*i && ld32(chrome+(9+i)*48+16)==322);
     }
+    assert(ld16(chrome+7*48+4)==142 && ld16(chrome+7*48+6)==236 && ld32(chrome+7*48+16)==262);
+    assert(ld16(chrome+16*48+8)==0xffff); // no source frame bytes in this fixture
     assert(ld16(chrome+8*48+4)==51 && ld32(chrome+8*48+16)==322);
     assert(ld16(chrome+17*48+4)==31 && ld16(chrome+18*48+4)==377);
     const auto title=h+menu::child_text_offset;

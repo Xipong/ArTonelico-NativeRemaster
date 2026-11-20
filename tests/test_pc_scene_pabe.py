@@ -45,7 +45,57 @@ class Pabe(unittest.TestCase):
   with tempfile.TemporaryDirectory() as d:
    p=Path(d);(p/'t.cpp').write_text(code);subprocess.run(['g++','-std=c++20','-fsanitize=address,undefined','-no-pie',str(p/'t.cpp'),'-o',str(p/'t')],check=True);subprocess.run([str(p/'t')],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
   self.assertIn('l.pabe_pass << 24',s)
-  self.assertIn('pipeline_for(pabe_unblended(l), false, false)',s)
   self.assertIn('return l.pabe_pass || l.two_pass',s)
   self.assertIn('if (r.look.pabe_pass == 1)',s)
+ def test_pipeline_cache_and_bounded_diagnostics(self):
+  runtime=ROOT/'upstream/runtime/runtime'
+  with tempfile.TemporaryDirectory() as d:
+   binary=Path(d)/'pipeline-trace'
+   subprocess.run(['g++','-std=c++20','-O1','-Wno-subobject-linkage','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
+                   '-pthread','-I'+str(runtime/'include'),'-I'+str(ROOT/'tests/vendor/wgpu-native/include'),
+                   str(ROOT/'tests/pc_scene_pipeline_trace_cpu.cpp'),'-o',str(binary)],check=True)
+   env={k:v for k,v in os.environ.items() if not k.startswith('PS2_')}
+   off=subprocess.run([str(binary)],check=True,env=env,capture_output=True,text=True)
+   self.assertNotIn('[hw-pipeline]',off.stderr)
+   on=subprocess.run([str(binary)],check=True,env=dict(env,PS2_HITCH_LOG='30'),capture_output=True,text=True)
+   direct=subprocess.run([str(binary)],check=True,env=dict(env,PS2_HW_PIPELINE_LOG='1'),capture_output=True,text=True)
+   self.assertEqual(direct.stderr.count('[hw-pipeline] site='),64)
+   lines=[line for line in on.stderr.splitlines() if line.startswith('[hw-pipeline] site=')]
+   self.assertEqual(len(lines),64)
+   self.assertEqual(on.stderr.count('[hw-pipeline] budget exhausted'),1)
+   self.assertTrue(all(len(line)<350 for line in lines))
+   color,complement,depth,alpha,failed=lines[:5]
+   for line in lines[:4]:
+    self.assertIn('site=admit frame=1310 command=4 primitive=2 setup=1 fbp=118 ',line)
+    self.assertIn('polls=0 result=ok',line)
+   self.assertIn('depth=0 alpha=0 bmode=1 rgba8=0 pabe=1',color)
+   self.assertIn('depth=0 alpha=0 bmode=0 rgba8=0 pabe=2',complement)
+   self.assertIn('depth=1 alpha=0',depth)
+   self.assertIn('depth=0 alpha=1',alpha)
+   self.assertEqual(len({line.split('key=')[1].split()[0] for line in lines[:5]}),5)
+   self.assertIn('site=encode',failed)
+   self.assertIn('polls=1 result=failed',failed)
+   self.assertGreater(float(color.split('create_ms=')[1].split()[0]),5.0)
+   self.assertGreater(float(failed.split('poll_ms=')[1].split()[0]),5.0)
+   for mode in ('startup', 'startup-dual', 'startup-retry', 'startup-disabled'):
+    with self.subTest(mode=mode):
+     run=subprocess.run([str(binary),mode],env=dict(env,PS2_HW_PIPELINE_LOG='1'),capture_output=True,text=True)
+     self.assertEqual(run.returncode,0,run.stderr)
+     rows=[row for row in run.stderr.splitlines() if row.startswith('[hw-pipeline] site=')]
+     if mode=='startup-disabled':
+      self.assertEqual(rows,[])
+      continue
+     retry=mode=='startup-retry'
+     self.assertEqual(len(rows),8 if retry else 4)
+     for i,(rgba8,bmode,key,site) in enumerate([(0,1,'0x00007035','frame=1310 command=7 primitive=0 setup=0'),
+                                             (1,1,'0x00807035','frame=30226 command=6 primitive=180 setup=93'),
+                                             (1,4,'0x04807034','frame=1309 command=2 primitive=0 setup=0'),
+                                             (0,2,'0x00107013','frame=1342 command=7 primitive=10 setup=10')]):
+      startup=rows[i]
+      self.assertIn('site=startup ',startup)
+      self.assertIn(f'key={key} entry=fs depth=0 alpha=0 bmode={bmode} rgba8={rgba8} pabe=0',startup)
+      self.assertIn('polls=1 result=failed' if retry else 'polls=0 result=ok',startup)
+      if retry:
+       self.assertIn(f'site=admit {site} fbp=4480 key={key}',rows[i+4])
+       self.assertIn('polls=1 result=failed',rows[i+4])
 if __name__=='__main__':unittest.main()

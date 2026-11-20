@@ -114,30 +114,37 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
         if(at1::model_transport::sender.running()) model_marker(at1::model_transport::sender.payload(address,{data,bytes}));
         vif::transfer(1, data, qwc); break;
     case 2: {
-        // Observe only value-owned ranges in the pinned HSE flush scope. This
-        // does not change the ordinary GIF route or confer scene permission.
-        if(at1_hse_dma_hooks::active) at1_hse_dma_hooks::observe_dma(address,{data,bytes},(g_ch[2].chcr&0xdu)==1u,ee::live::has_loaded_libraries());
-        std::optional<at1_scene_provenance::Message> scene;
-        if(at1_scene_provenance::enabled.load(std::memory_order_relaxed)){
-            scene.emplace();
-            if(!at1_scene_provenance::observe_dma(address,std::span<const std::uint8_t>(data,std::size_t(qwc)*16),ee::live::has_loaded_libraries(),&*scene))scene.reset();
-        }
-        if (ee::live::has_loaded_libraries()) {
-            at1::native_packets::discard_pending();
-        } else if (qwc && qwc<=512 && (address==0x80000000u || address==0x80002000u)) {
-            // Seal makes its own bank terminal, even when no claim matches.
-            at1::native_packets::Message message;
-            if (at1::native_packets::seal(address & 0x3fffu, {data,bytes}, message)) {
-                at1::native_packets::sealed_count.fetch_add(message.claim_count,std::memory_order_relaxed);
-                gif::transfer_native(message);
-                break;
+        const auto deliver_gif = [&](const std::uint8_t *data) {
+            // Observe only value-owned ranges in the pinned HSE flush scope. This
+            // does not change the ordinary GIF route or confer scene permission.
+            if(at1_hse_dma_hooks::active) at1_hse_dma_hooks::observe_dma(address,{data,bytes},(g_ch[2].chcr&0xdu)==1u,ee::live::has_loaded_libraries());
+            std::optional<at1_scene_provenance::Message> scene;
+            if(at1_scene_provenance::enabled.load(std::memory_order_relaxed)){
+                scene.emplace();
+                if(!at1_scene_provenance::observe_dma(address,std::span<const std::uint8_t>(data,std::size_t(qwc)*16),ee::live::has_loaded_libraries(),&*scene))scene.reset();
             }
-        } else if (address & 0x80000000u) {
-            at1::native_packets::discard_dma_range(address & (kScratchpadSize - 1), bytes);
-        }
-        // Ordinary RAM GIF transfers do not consume an original scratch bank.
-        if (scene) gif::transfer_scene(*scene);
-        else gif::transfer(3, data, qwc);
+            if (ee::live::has_loaded_libraries()) {
+                at1::native_packets::discard_pending();
+            } else if (qwc && qwc<=512 && (address==0x80000000u || address==0x80002000u)) {
+                // Seal makes its own bank terminal, even when no claim matches.
+                at1::native_packets::Message message;
+                if (at1::native_packets::seal(address & 0x3fffu, {data,bytes}, message)) {
+                    at1::native_packets::sealed_count.fetch_add(message.claim_count,std::memory_order_relaxed);
+                    gif::transfer_native(message);
+                    return;
+                }
+            } else if (address & 0x80000000u) {
+                at1::native_packets::discard_dma_range(address & (kScratchpadSize - 1), bytes);
+            }
+            // Ordinary RAM GIF transfers do not consume an original scratch bank.
+            if (scene) gif::transfer_scene(*scene);
+            else gif::transfer(3, data, qwc);
+        };
+        if (at1_scene_capture::enabled.load(std::memory_order_relaxed) && at1_scene_capture::frame_number)
+            at1_scene_capture::battle_hse.transfer(address, {data,bytes}, (g_ch[2].chcr&0xdu)==1u,
+                ee::live::has_loaded_libraries(), at1_scene_capture::frame_number(), deliver_gif);
+        else
+            deliver_gif(data);
         break;
     }
     case 9:

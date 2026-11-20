@@ -3,6 +3,7 @@
 #include "at1_native_ui_bridge.hpp"
 #include "sprite_texture_bounds.hpp"
 
+#include "ps2/hitch.hpp"
 #include "ps2/os.hpp"
 #include "../gs.hpp"
 
@@ -247,9 +248,10 @@ struct Look {
     std::uint32_t mask = 15;  // colour write mask: 1 red, 2 green, 4 blue, 8 alpha
     float constant = 0;
     bool scene_rgba8 = false;
+    bool gs_source_over = false;
     unsigned pabe_pass = 0; // 1: blended alpha-bit7, 2: unblended complement; exact scene only
     bool operator==(const Look &o) const {
-        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant && scene_rgba8 == o.scene_rgba8 && pabe_pass == o.pabe_pass;
+        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant && scene_rgba8 == o.scene_rgba8 && pabe_pass == o.pabe_pass && gs_source_over == o.gs_source_over;
     }
 };
 
@@ -404,6 +406,20 @@ Look classify(const std::uint32_t *s, bool decodable) {
     return l;
 }
 
+// AT1's field marker uses bilinear T8/CT16 with TEXA and MODULATE/RGBA.
+// In this family TEXA provides a bound even without reading the palette.
+// Only pay for a destination read when the shaded alpha can exceed 0x80;
+// the UNORM blender cannot represent that extrapolation. Leave other stock
+// materials, ordinary translucency, HD replacements and PABE on their routes.
+bool scene_overbright_source_over(const std::uint32_t *s, const std::uint32_t *r, const Look &l) {
+    constexpr auto flags = 2u | 8u | 16u | 8192u | 16384u; // TME/ABE/FST/TCC/bilinear
+    if ((r[1] & 255u) != 1 || !l.blend || !l.mask || l.scene_rgba8 || l.pabe_pass ||
+        s[3] != 1 || s[14] != 0x13 || s[16] != 2 || (s[0] & flags) != flags ||
+        ((s[7] >> 12) & 0x3ffu) != 0x44u) return false; // (Cs-Cd)*As+Cd, MODULATE
+    const auto max_alpha = std::max(s[20] & 255u, (s[20] >> 8) & 255u);
+    return ((max_alpha * (r[13] >> 24)) >> 7) > 128;
+}
+
 struct Rect {
     int x0 = 1 << 30, y0 = 1 << 30, x1 = -1, y1 = -1;
     bool empty() const { return x1 < x0 || y1 < y0; }
@@ -467,10 +483,37 @@ WGPUBlendFactor factor_of(std::uint32_t f) {
 
 std::uint32_t pipe_key(const Look &l, bool depth_only, bool alpha_only) {
     const bool dual = g_dual && l.alpha_two && !depth_only && !alpha_only;
-    return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | ((dual ? 1u : 0u) << 19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22) | ((l.scene_rgba8 ? 1u : 0u) << 23) | (l.pabe_pass << 24);
+    return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | ((dual ? 1u : 0u) << 19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22) | ((l.scene_rgba8 ? 1u : 0u) << 23) | (l.pabe_pass << 24) | ((l.gs_source_over ? 1u : 0u) << 26);
 }
 
-WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_only) {
+void use_gs_source_over(Look &l) {
+    l.gs_source_over = true;
+    l.blend = l.alpha_out = false;
+}
+
+struct PipelineSite {
+    std::uint64_t frame;
+    std::uint32_t command, primitive, setup, fbp;
+};
+enum class PipelineUse { Draw, Startup };
+
+// Cold native scene PSOs only, not the canonical startup shaders. Follow the
+// launcher-supported hitch log unless the direct runtime override is set.
+// Bound logging per process, and never sample the clock on a cache hit.
+bool trace_pipeline_miss() {
+    static const bool enabled = [] {
+        const auto *value = std::getenv("PS2_HW_PIPELINE_LOG");
+        return value ? std::strcmp(value, "1") == 0 : ps2::hitch::on();
+    }();
+    if (!enabled) return false;
+    static unsigned remaining = 64;
+    if (!remaining) return false;
+    if (!--remaining) std::fputs("[hw-pipeline] budget exhausted after the next miss record\n", stderr);
+    return true;
+}
+
+WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_only,
+                                  std::uint32_t key, const PipelineSite *site, PipelineUse use) {
     const bool dual = g_dual && l.alpha_two && !depth_only && !alpha_only;
     Context &c = *g_gpu.ctx;
     WGPUVertexAttribute attrs[6] = {};
@@ -518,11 +561,12 @@ WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_onl
     k[1].key = sv("ALPHA_ONLY");
     k[1].value = alpha_only ? 1.0 : 0.0;
     // BMODE 2 / 3 = the shader computes the product floor / ceil(Cs * C) itself; BMODE 1 = the colour is moved down by whole levels so that the
-    // card's rounding to nearest comes out as the chip's cutting down (the forms that multiply the target as well)
+    // card's rounding to nearest comes out as the chip's cutting down. BMODE 4 computes the full GS source-over
+    // against a snapshot; the color attachment blend is disabled for that draw.
     const bool colour_draw = !depth_only && !alpha_only && g_round > 0.0f;
     const bool shifted = colour_draw && l.blend && !l.premul && l.src >= kSrcA;
     k[2].key = sv("BMODE");
-    k[2].value = !colour_draw || (!l.blend && !l.premul) ? 0.0 : l.premul == 1 ? 2.0 : l.premul == 2 ? 3.0 : shifted ? 1.0 : 0.0;
+    k[2].value = !colour_draw ? 0.0 : l.gs_source_over ? 4.0 : l.premul == 1 ? 2.0 : l.premul == 2 ? 3.0 : shifted ? 1.0 : 0.0;
     k[3].key = sv("BFAC");
     k[3].value = l.fix ? 1.0 : 0.0;
     k[4].key = sv("BINV");
@@ -555,38 +599,60 @@ WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_onl
     d.multisample.count = 1;
     d.multisample.mask = 0xFFFFFFFFu;
     d.fragment = &fs;
-    const bool check = true;
-    if (check) wgpuDevicePushErrorScope(c.device, WGPUErrorFilter_Validation);
+    const bool trace = trace_pipeline_miss();
+    using Clock = std::chrono::steady_clock;
+    const auto mark = [trace] { return trace ? Clock::now() : Clock::time_point{}; };
+    wgpuDevicePushErrorScope(c.device, WGPUErrorFilter_Validation);
+    const auto start = mark();
     WGPURenderPipeline p = memlog::new_rpipe(c.device, &d);
-    if (check) {  // a pipeline that does not build sends the draw to the painter
-        bool done = false, bad = false;
-        struct Scope { bool *done, *bad; } scope{&done, &bad};
-        WGPUPopErrorScopeCallbackInfo cb = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
-        cb.mode = WGPUCallbackMode_AllowProcessEvents;
-        cb.callback = [](WGPUPopErrorScopeStatus, WGPUErrorType type, WGPUStringView message, void *u1, void *) {
-            Scope *s2 = static_cast<Scope *>(u1);
-            if (type != WGPUErrorType_NoError) {
-                *s2->bad = true;
-                std::fprintf(stderr, "[hw] a pipeline did not build: %.*s\n", static_cast<int>(message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length), message.data);
-            }
-            *s2->done = true;
-        };
-        cb.userdata1 = &scope;
-        wgpuDevicePopErrorScope(c.device, cb);
-        while (!done) wgpuDevicePoll(c.device, true, nullptr);
-        if (bad) {
-            if (p) memlog::del_rpipe(p);
-            p = nullptr;
+    const auto created = mark();
+    // A pipeline that does not build sends the draw to the painter.
+    struct Scope { bool done = false, bad = false; } scope;
+    WGPUPopErrorScopeCallbackInfo cb = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+    cb.mode = WGPUCallbackMode_AllowProcessEvents;
+    cb.callback = [](WGPUPopErrorScopeStatus, WGPUErrorType type, WGPUStringView message, void *u1, void *) {
+        auto &s = *static_cast<Scope *>(u1);
+        if (type != WGPUErrorType_NoError) {
+            s.bad = true;
+            std::fprintf(stderr, "[hw] a pipeline did not build: %.*s\n", static_cast<int>(message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length), message.data);
         }
+        s.done = true;
+    };
+    cb.userdata1 = &scope;
+    wgpuDevicePopErrorScope(c.device, cb);
+    const auto popped = mark();
+    unsigned polls = 0;
+    while (!scope.done) {
+        if (trace) ++polls;
+        wgpuDevicePoll(c.device, true, nullptr);
+    }
+    const auto validated = mark();
+    if (scope.bad) {
+        if (p) memlog::del_rpipe(p);
+        p = nullptr;
+    }
+    if (trace) {
+        const auto ms = [](auto duration) { return std::chrono::duration<double, std::milli>(duration).count(); };
+        const PipelineSite s = site ? *site : PipelineSite{};
+        const char *phase = use == PipelineUse::Startup ? "startup" : site ? "admit" : "encode";
+        std::fprintf(stderr, "[hw-pipeline] site=%s frame=%llu command=%u primitive=%u setup=%u fbp=%u key=0x%08x "
+                     "entry=%s depth=%u alpha=%u bmode=%.0f rgba8=%u pabe=%u "
+                     "create_ms=%.3f pop_ms=%.3f poll_ms=%.3f polls=%u result=%s\n",
+                     phase, static_cast<unsigned long long>(s.frame), s.command, s.primitive, s.setup, s.fbp, key,
+                     dual ? "fs_dual" : "fs", unsigned(depth_only), unsigned(alpha_only), k[2].value,
+                     unsigned(l.scene_rgba8), l.pabe_pass, ms(created - start), ms(popped - created), ms(validated - popped),
+                     polls, p ? "ok" : "failed");
     }
     return p;
 }
 
-WGPURenderPipeline pipeline_for(const Look &l, bool depth_only, bool alpha_only = false) {
+WGPURenderPipeline pipeline_for(const Look &l, bool depth_only, bool alpha_only, const PipelineSite *site = nullptr,
+                                PipelineUse use = PipelineUse::Draw) {
     const auto key = pipe_key(l, depth_only, alpha_only);
     if (const auto it = g_gpu.pipelines.find(key); it != g_gpu.pipelines.end()) return it->second;
-    const auto pipeline = build_pipeline(l, depth_only, alpha_only);
-    g_gpu.pipelines.emplace(key, pipeline);
+    const auto pipeline = build_pipeline(l, depth_only, alpha_only, key, site, use);
+    // An optional startup failure must not foreclose the normal draw attempt.
+    if (pipeline || use == PipelineUse::Draw) g_gpu.pipelines.emplace(key, pipeline);
     return pipeline;
 }
 
@@ -815,11 +881,11 @@ Rect meet(const Rect &a, const Rect &b) {
 
 std::uint64_t area(const Rect &r) { return r.empty() ? 0 : static_cast<std::uint64_t>(r.x1 - r.x0 + 1) * static_cast<std::uint64_t>(r.y1 - r.y0 + 1); }
 
-bool pipelines_ok(const Look &l) {
-    return pipeline_for(l, false, false) &&
-        (l.pabe_pass != 1 || pipeline_for(pabe_unblended(l), false, false)) &&
-        (!l.two_pass || pipeline_for(l, true, false)) &&
-        (!l.alpha_two || g_dual || pipeline_for(l, false, true));
+bool pipelines_ok(const Look &l, const PipelineSite &site) {
+    return pipeline_for(l, false, false, &site) &&
+        (l.pabe_pass != 1 || pipeline_for(pabe_unblended(l), false, false, &site)) &&
+        (!l.two_pass || pipeline_for(l, true, false, &site)) &&
+        (!l.alpha_two || g_dual || pipeline_for(l, false, true, &site));
 }
 
 struct UsedTex {
@@ -985,6 +1051,9 @@ void scene_shape_vertices(const std::uint32_t *r, std::uint32_t si) {
 
 bool scene_replacement_payload(std::span<const std::uint32_t> h, std::uint32_t end) {
     if (h.size() != 8) return false;
+    if (h[7] == 0x204u)
+        return h[1] == 640 && h[2] == 448 && !h[3] && !h[4] && h[5] == 640 && h[6] == 448 &&
+               h[0] <= end && 640u*448 <= end-h[0];
     const auto format = h[7] & ~256u;
     if (format < 1 || format > 4 || !h[1] || !h[2] ||
         h[1]>8192 || h[2]>8192 || !h[5] || !h[6] ||
@@ -1108,17 +1177,11 @@ bool scene_feedback_copy(const std::uint32_t (&sc)[4], const std::int32_t (&offs
     return true;
 }
 
-// A feedback sprite reads only where its geometry can rasterize, even when
-// its GS scissor covers the whole frame. Bound the geometry before adding the
-// translated/bilinear source fringe. Keep one logical-cell envelope and one
-// physical pixel of slack: GS cell coverage and hardware subpixel rounding
-// can extend fractional edges, but neither can reach outside this envelope.
-bool scene_feedback_destination(const std::uint32_t *s, const std::uint32_t *r,
-                                const std::uint32_t (&sc)[4], std::uint32_t (&dst)[4]) {
-    const bool full_surface = !(s[10] & 65535u) && (s[10] >> 16) >= SC.logical_w - 1 &&
-        !(s[11] & 65535u) && (s[11] >> 16) >= SC.logical_h - 1 &&
-        f(r[4]) <= 0 && f(r[5]) <= 0 &&
-        f(r[4]) + f(r[6]) >= SC.logical_w && f(r[5]) + f(r[7]) >= SC.logical_h;
+// Bound a sprite's snapshot to its rasterized geometry and scissor. Keep
+// one logical-cell envelope and one physical pixel of slack for GS cell
+// coverage (feedback only) and hardware subpixel rounding.
+bool scene_sprite_destination(const std::uint32_t *r, bool full_surface,
+                              const std::uint32_t (&sc)[4], std::uint32_t (&dst)[4]) {
     for (unsigned axis = 0; axis < 2; ++axis) {
         double lo = std::floor(double(f(r[4 + axis])));
         double hi = std::ceil(double(f(r[4 + axis])) + double(f(r[6 + axis])));
@@ -1173,6 +1236,7 @@ bool scene_texture_ok(const std::uint32_t *s, const std::uint32_t *r, std::span<
         const double max_u = std::max(std::abs(u.u0), std::abs(u.u1))*sx;
         const double max_v = std::max(std::abs(u.v0), std::abs(u.v1))*sy;
         if (u.bad || !u.any || max_u > (1 << 28) || max_v > (1 << 28)) return false;
+        if (rgba8[7] == 0x204u) return s[14] == 1 && sprite && (s[0] & 16u);
     }
     Rect footprint;
     if (!used_rect(s, u, footprint)) footprint.add(0, 0, (1u << (s[15] & 255u)) - 1, (1u << (s[15] >> 8)) - 1);
@@ -1380,7 +1444,21 @@ bool scene_init(Context &ctx) {
     td.usage = WGPUTextureUsage_TextureBinding;
     LV.dummy_tex = memlog::new_texture(ctx.device, &td);
     LV.dummy_view = wgpuTextureCreateView(LV.dummy_tex, nullptr);
-    return SC.on = LV.dummy_buf && LV.dummy_tex && LV.dummy_view;
+    if (!(LV.dummy_buf && LV.dummy_tex && LV.dummy_view)) return SC.on = false;
+
+    // Only measured cold misses: stock title/overlay, the story's RGBA8
+    // overlay, the title's exact GS blend against its snapshot and additive
+    // transition overlay (0x00107013, first encountered at EE 1342).
+    // Startup still owns the device; do not change scene admission.
+    Look overlay{.src = kSrcA, .dst = kInvSrcA, .blend = true, .mask = 7};
+    pipeline_for(overlay, false, false, nullptr, PipelineUse::Startup);
+    overlay.scene_rgba8 = true;
+    pipeline_for(overlay, false, false, nullptr, PipelineUse::Startup);
+    use_gs_source_over(overlay);
+    pipeline_for(overlay, false, false, nullptr, PipelineUse::Startup);
+    pipeline_for(Look{.src = kOne, .dst = kOne, .blend = true, .premul = 1, .mask = 7},
+                 false, false, nullptr, PipelineUse::Startup);
+    return SC.on = true;
 }
 
 static void scene_reset_work() {
@@ -1556,8 +1634,20 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     }
     if (b.fbw * 64u != SC.logical_w || b.fpsm > 1 || !inter(bounds, view)) return;
     const auto setup = [&](const std::uint32_t *r) { return b.setups + r[0] * kSetupWords; };
+    constexpr std::size_t hd_words = 8;
+    if (hd_table != ~0u &&
+        (hd_table > arena.size() || b.setup_count > (arena.size()-hd_table)/hd_words)) {
+        scene_refuse("replacement table bounds");
+        return;
+    }
+    const auto title_direct = [&](const std::uint32_t *r, const std::uint32_t *s) {
+        if (hd_table == ~0u || s[14] != 1 || (s[0] & (2u|4u|8u|16u|64u|8192u)) != (2u|16u) ||
+            ((s[7] >> 20) & 3u) != 1u) return false; // RGB DECAL, no blend/test/fog
+        const auto h = arena.subspan(hd_table + r[0]*hd_words, hd_words);
+        return h[7] == 0x204u && scene_replacement_payload(h, hd_table);
+    };
     const auto full_clear = [&](const std::uint32_t *r, const std::uint32_t *s, const Look &l) {
-        return (r[1] & 3u) == 1 && !(s[0] & (2u | 4u | 8u | 64u)) && l.ztest == 0 &&
+        return (r[1] & 3u) == 1 && (!(s[0] & (2u | 4u | 8u | 64u)) || title_direct(r,s)) && l.ztest == 0 &&
                !(s[7] & (2u << 28)) && l.mask == (b.fpsm ? 7u : 15u) && !(s[10] & 65535u) && !(s[11] & 65535u) &&
                (s[10] >> 16) >= SC.logical_w - 1 && (s[11] >> 16) >= SC.logical_h - 1 &&
                f(r[4]) <= 0 && f(r[5]) <= 0 && f(r[4]) + f(r[6]) >= SC.logical_w && f(r[5]) + f(r[7]) >= SC.logical_h;
@@ -1583,12 +1673,6 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         SC.valid = opened = true;
     }
     if (mipmapped) { scene_refuse("mipmaps"); return; }
-    constexpr std::size_t hd_words = 8;
-    if (hd_table != ~0u &&
-        (hd_table > arena.size() || b.setup_count > (arena.size()-hd_table)/hd_words)) {
-        scene_refuse("replacement table bounds");
-        return;
-    }
     if ((SC.color_pages & SC.depth_pages).any()) { scene_refuse("color/depth alias"); return; }
     if (!SC.gen) SC.gen = make_gen(SC.width, SC.height, SC.logical_w, SC.logical_h);
     auto material_writes = SC.color_pages | SC.depth_pages | scene_pages(b.fbp,b.fbw,b.fpsm,bounds);
@@ -1600,11 +1684,11 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         scene_refuse(why);
     };
     std::size_t pending = r0;
-    const auto emit = [&](bool feedback) {
+    const auto emit = [&](bool snapshot) {
         if (pending == LV.runs.size()) return;
         LOp &o = push_op(LOp::Draw, SC.gen.get());
         o.clear = opened;
-        o.src = feedback ? SC.gen.get() : nullptr;
+        o.src = snapshot ? SC.gen.get() : nullptr;
         o.run_first = static_cast<std::uint32_t>(pending);
         o.run_count = static_cast<std::uint32_t>(LV.runs.size() - pending);
         pending = LV.runs.size(); opened = false;
@@ -1654,7 +1738,11 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         if ((s[0] & 2u) && !feedback && !ct16_effect &&
             !scene_texture_ok(s,r,rgba8,unit_sprite ? std::span<const std::uint32_t>(sprite_bounds) : std::span<const std::uint32_t>{}))
             return fail(effect_refusal ? effect_refusal : "render-target feedback or unknown texture bounds");
-        if (!pipelines_ok(l)) return fail("pipeline unavailable");
+        const bool title_blend = !rgba8.empty() && rgba8[7] == 0x204u && l.blend && l.mask &&
+                                 s[3] == 1 && !l.pabe_pass && ((s[7] >> 12) & 0x3ffu) == 0x44u;
+        if (title_blend || scene_overbright_source_over(s, r, l)) use_gs_source_over(l);
+        const bool snapshot = feedback || l.gs_source_over;
+        if (!pipelines_ok(l, {b.frame, LV.at, i, r[0], b.fbp})) return fail("pipeline unavailable");
         const auto axis = [&](std::uint32_t a, std::uint32_t n, std::uint32_t target, std::uint32_t *xy, std::uint32_t *wh) {
             *xy = scene_edge(std::min(a & 65535u, n), target, n);
             const auto end = scene_edge(std::min((a >> 16) + 1, n), target, n);
@@ -1679,22 +1767,28 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             }
         }
         if (!sc[2] || !sc[3]) continue;
-        if (feedback) {
+        const bool full_surface = (r[1]&3u)==1 && scene_full_x_scissor(s[10]) &&
+            !(s[11]&65535u) && (s[11]>>16)>=SC.logical_h-1 &&
+            f(r[4])<=0 && f(r[5])<=0 && f(r[4])+f(r[6])>=SC.logical_w && f(r[5])+f(r[7])>=SC.logical_h &&
+            (feedback || !(s[0]&(2u|4u)) || title_direct(r,s));
+        if (snapshot) {
             std::uint32_t destination[4], source_copy[4];
-            if (!scene_feedback_destination(s,r,sc,destination)) continue;
-            if (!scene_feedback_copy(destination,feedback_offset,source_copy,feedback_phase)) return fail("scene feedback source footprint");
+            if (!scene_sprite_destination(r,full_surface,sc,destination)) continue;
+            if (feedback && !scene_feedback_copy(destination,feedback_offset,source_copy,feedback_phase))
+                return fail("scene feedback source footprint");
             if (!SC.gen->shadow) {
                 const auto bytes = std::uint64_t(SC.width) * SC.height * 4;
                 if (g_scene_shadow_bytes > LV.cap_bytes ||
                     bytes > LV.cap_bytes - g_scene_shadow_bytes)
-                    return fail("scene feedback memory budget");
+                    return fail("scene snapshot memory budget");
                 make_shadow(*SC.gen);
             }
-            if (!SC.gen->shadow || !SC.gen->shadow_view) return fail("scene feedback allocation");
+            if (!SC.gen->shadow || !SC.gen->shadow_view) return fail("scene snapshot allocation");
             emit(false); // all earlier draws must execute before the snapshot
             LOp &copy = push_op(LOp::Copy, SC.gen.get());
-            // Snapshot the shifted source footprint, including nonzero bilinear taps.
-            std::memcpy(copy.rect, source_copy, sizeof source_copy);
+            // Feedback reads the shifted source including bilinear taps;
+            // source-over reads the original destination sample itself.
+            std::memcpy(copy.rect, feedback ? source_copy : destination, sizeof destination);
         }
         const bool atlas_bounds = scene_indexed_point_sprite(s, r, l.scene_rgba8);
         std::uint32_t si = base + r[0];
@@ -1738,10 +1832,6 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         }
         else if (ct16_effect) scene_shape_vertices(effect.prim.data(),si);
         else scene_shape_vertices(r, si | (!feedback && scene_material_af(s,r,rgba8,material_writes) ? 0x80000000u : 0u));
-        const bool full_surface = (r[1]&3u)==1 && scene_full_x_scissor(s[10]) &&
-            !(s[11]&65535u) && (s[11]>>16)>=SC.logical_h-1 &&
-            f(r[4])<=0 && f(r[5])<=0 && f(r[4])+f(r[6])>=SC.logical_w && f(r[5])+f(r[7])>=SC.logical_h &&
-            (feedback || !(s[0]&(2u|4u)));
         if (SC.widescreen && !full_surface) {
             for (auto at=vertex_begin; at<LV.vertices.size(); ++at) LV.vertices[at].x=scene_project_x(LV.vertices[at].x);
         }
@@ -1762,13 +1852,14 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         if (full_clear(r, s, l)) {
             SC.triangles = SC.sprites = SC.canvases = SC.rgba8_draws = SC.ct16_effects = 0;
             rgba8_draws = ct16_effects = 0;
+            SC.sprites += title_direct(r,s);
         } else {
             SC.triangles += triangle;
             SC.sprites += !triangle;
         }
         rgba8_draws += l.scene_rgba8;
         ct16_effects += ct16_effect;
-        if (feedback) emit(true); // snapshot cannot be reused by a later self-read
+        if (snapshot) emit(true); // next self-read needs the newly written color
     }
     if (LV.runs.size() != r0) {
         SC.rgba8_draws += rgba8_draws;
@@ -1903,7 +1994,9 @@ WGPUBindGroup src_group_of(Gen &g, Gen &src) {
     WGPUBindGroupEntry re[7] = {};
     for (int i = 0; i < 7; ++i) re[i] = WGPU_BIND_GROUP_ENTRY_INIT, re[i].binding = static_cast<std::uint32_t>(i), re[i].size = WGPU_WHOLE_SIZE;
     re[0].buffer = LV.sbuf;
-    re[1].buffer = LV.dummy_buf;
+    // Exact source-over can read both its destination snapshot and an
+    // immutable source material (the whole retail title layer).
+    re[1].buffer = LV.scene_arena ? LV.scene_arena : LV.dummy_buf;
     re[2].buffer = g.view_buf;
     re[3].buffer = c.vram;
     re[4].buffer = c.tables;

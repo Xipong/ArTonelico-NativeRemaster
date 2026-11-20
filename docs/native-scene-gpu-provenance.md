@@ -115,15 +115,57 @@ not yet been presented. The later source's acknowledgment token stays pending
 and is handled at the next ordinary deadline. If it has already been shown or
 superseded, the midpoint is refused rather than going backward.
 
-Both sources must use the progressive compatibility buffer without window
-sidecars, PC scene, second display circuit, overlay or screenshot request. The
-earlier VBlank must finish with its exact display command and its unmodified
-private replay scanout must equal the retained previous field word for word.
-The sampled scanout must differ and leave all live GPU bindings unchanged.
+Both sources must use zero-origin progressive compatibility buffers without
+window sidecars, PC scene, second display circuit, overlay or screenshot
+request. Each final display command must cover its entire field and match the
+authenticated sprite draw's framebuffer target. The unmodified private replay
+of the earlier VBlank must equal the retained older field word for word.
 
-The existing window blit uses the private replay scratch for that repeat.
+Compare the two original fields and the rerasterized midpoint pairwise. Each
+pair must differ, but only within the union of that pair's two sprite bounds
+on the source sample grid. This rejects unrelated motion or framebuffer
+feedback outside the authenticated draw and an old-pose remnant at a location
+no longer covered by either the midpoint or the later sprite. It does not
+establish ownership of unrelated draws within overlapping bounds. All live
+GPU bindings must remain unchanged.
+
+The blit binds only the verified byte range of the private replay field,
+with zero-based sampling. The replay writer is destroyed before the next
+deadline; neither live field nor any neighboring scratch range is bound.
 There is no extra acquisition, gameplay tick, source acknowledgment or default
 behavior change; a qualified sample delays the newer original by one existing
 presentation deadline. Source replacement, reset, resize or stale receipts
 refuse it. This experimental lane may decline all scenes and is not a claim
 of Windows acceptance or general interpolation.
+
+`tests/test_runtime_scene_motion.py` runs the production field gate, bind-group
+setup and scheduled repeat with controlled CPU readback and surface stand-ins.
+The fixture checks the full field against an independently specified image,
+including vacated background and a stationary foreground occluder, then checks
+the untracked midpoint and the newer original's separate acknowledgment.
+The retail B01/HSE fixtures are a separate source-art and source-timing witness:
+their placed poses do not establish that a real game sequence qualifies for
+this window route. Player-facing interpolation needs consecutive gameplay
+acceptance on the native GPU, including source timing and measured cadence.
+
+### Live Russian-locale refusal on Windows
+
+The RX 6800 XT run reached all 8,490 source refreshes at a requested 120 Hz
+presentation cap (17,187 successful app presents, zero reported failures).
+It did **not** produce an intermediate image or presentation. `--no-hd`
+removed the optional HD pack, not the 42 bundled Russian bitmap overrides.
+Those set the shared replacement consumer `enabled()` and the isolated replay
+refused them before capturing its first boundary. It also recorded no complete
+actor transaction on that controller route. A high present count by itself
+here is repeated output, not proof of novel animation frames. The original
+player, Russian pack and archived card were left unchanged. Exact launcher
+configuration and raw trace:
+`logs/agent-runs/at1-window-motion-ru-57d57ee7ca33431cbd87eec4eda5d6b2/kept/out/motion-probe.zip`.
+
+A matched diagnostic reused the identical executable and Russian text pack,
+with only the localized bitmap directory omitted from a temporary hardlink
+view. This time fixed-command reraster matched all six live bindings without
+mutating any, but source-pair ownership was `UNQUALIFIED` (zero actor
+transactions). No midpoint image or present was emitted. The bitmap layer is
+therefore not the only barrier on this scripted route. Receipt:
+`logs/agent-runs/at1-window-motion-ru-original-bitmaps-8e320cfaa6174660b18faef156c010cd/kept/out/motion-probe.zip`.

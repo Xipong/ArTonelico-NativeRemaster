@@ -34,6 +34,10 @@ namespace ps2::gs::gpu {
 using namespace ps2;
 using WGPUTexture=void*;
 using WGPUTextureView=void*;
+using WGPUBindGroup=void*;
+enum WGPUPresentMode {WGPUPresentMode_Undefined,WGPUPresentMode_Fifo,WGPUPresentMode_Mailbox,
+    WGPUPresentMode_Immediate,WGPUPresentMode_FifoRelaxed};
+struct WGPUSurfaceCapabilities {const WGPUPresentMode* presentModes; std::size_t presentModeCount;};
 enum WGPUStatus {WGPUStatus_Success,WGPUStatus_Error};
 enum WGPUSurfaceGetCurrentTextureStatus {WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal,
     WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal,WGPUSurfaceGetCurrentTextureStatus_Timeout};
@@ -50,6 +54,10 @@ struct CaptureFixture {
     void complete(void*,bool) { std::abort(); }
 } g_present_capture;
 std::atomic<bool> g_device_lost{false};
+namespace at1_scene_provenance { std::atomic<std::uint64_t> minimum_serial{50}; }
+struct { bool on=false; } g_overlay;
+struct { void reset() {} } g_hud_builder;
+struct { void admit() {} } g_live_submissions; // actual fence owner exercised by test_gpu_upload_batch.py
 std::uint32_t g_surface_width=1920,g_surface_height=1080,g_scale=1;
 int g_render_percent=0;
 std::uint32_t g_field=0,g_last_width=0,g_last_height=0;
@@ -57,7 +65,7 @@ bool g_have_previous=false;
 unsigned computes=0,submits=0,acquires=0,native_presents=0,reconfigures=0;
 std::uint32_t field_base(std::uint32_t field){return 1024+(field&1)*512;}
 void require_live_device(){if(device_lost)throw std::runtime_error("device lost");}
-bool pending_guest_batch=false;
+bool pending_guest_batch=false, invalidate_midpoint_at_acquire=false;
 void flush_all(){pending_guest_batch=false;}
 std::uint32_t display_params(const DisplaySource&,std::uint32_t){return 0;}
 void push_display(const DisplaySource&,std::uint32_t){++computes;}
@@ -86,11 +94,13 @@ const char* kEntryPoints[]={"display"};
 struct HitchWork {unsigned submits=0;double arena_bytes=0;unsigned commands[1]={};std::uint64_t groups[1]={};};
 HitchWork g_hitch_now{},g_hitch_before[3]{};
 void wgpuSurfaceGetCurrentTexture(void*,WGPUSurfaceTexture* texture){
+    if(invalidate_midpoint_at_acquire) ++at1_scene_provenance::minimum_serial;
     ++acquires;texture->status=acquire_ok?WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal:WGPUSurfaceGetCurrentTextureStatus_Timeout;
     texture->texture=acquire_ok&&texture_ok?reinterpret_cast<void*>(2):nullptr;
 }
 void wgpuTextureRelease(void*){}
 void wgpuTextureViewRelease(void*){}
+void wgpuBindGroupRelease(WGPUBindGroup){}
 WGPUTextureView wgpuTextureCreateView(void*,void*){return view_ok?reinterpret_cast<void*>(3):nullptr;}
 WGPUStatus wgpuSurfacePresent(void*){++native_presents;return present_ok?WGPUStatus_Success:WGPUStatus_Error;}
 namespace post {
@@ -115,6 +125,7 @@ void drain(){
 void submit(WGPUTextureView view,std::uint64_t frame){
     if(pending_guest_batch)throw std::runtime_error("submit retired arena while GS batch still referenced it");
     ++submits;post::g_presented_async=false;
+    if(view)g_midpoint_encoded_plain=!g_picture.pc_scene&&!g_overlay.on;
     if(view&&async&&post::g_present_texture){
         post::job.busy=true;post::job.frame=frame;
         post::job.source_viewport_matches=g_picture.source_viewport_matches;
@@ -130,6 +141,16 @@ int main(){
     auto check=[&](bool ok,const char* name){if(!ok)throw std::runtime_error(name);++checks;};
     try{
         DisplaySource src;hp::boundary.configure(0);
+        constexpr WGPUPresentMode fallback_modes[]={WGPUPresentMode_FifoRelaxed,WGPUPresentMode_Immediate,WGPUPresentMode_Fifo};
+        constexpr WGPUPresentMode mailbox_modes[]={WGPUPresentMode_Fifo,WGPUPresentMode_Mailbox};
+        const WGPUSurfaceCapabilities fallback{fallback_modes,3},mailbox{mailbox_modes,2},only_tearing{fallback_modes,2};
+        check(choose_surface_mode(fallback,0,true)==WGPUPresentMode_Fifo,"Auto does not select a tearing mode when FIFO is available");
+        check(choose_surface_mode(mailbox,0,false)==WGPUPresentMode_Mailbox,"Auto prefers offered Mailbox on live selection too");
+        check(choose_surface_mode(fallback,3,false)==WGPUPresentMode_Immediate&&
+              choose_surface_mode(fallback,4,false)==WGPUPresentMode_FifoRelaxed,"explicit supported requests are honored");
+        check(choose_surface_mode(fallback,2,true)==WGPUPresentMode_Fifo&&
+              choose_surface_mode(fallback,2,false)==WGPUPresentMode_Undefined,"boot/rollback fallback is distinct from new unsupported preview");
+        check(choose_surface_mode(only_tearing,0,true)==WGPUPresentMode_Undefined,"Auto refuses a surface without a tear-free mode");
         set_scheduled_presentation(true);
         const auto baseline=hp::boundary.snapshot();
         check(present(src,101,0)&&computes==1&&submits==1&&acquires==0&&acks.empty(),"source ingest computes/submits without native attempt or early ACK");
@@ -230,6 +251,29 @@ int main(){
         check(g_picture.capture_frame==ee_frame&&acks.size()==count,"inline capture stamps EE vblank without minting a pointer ACK");
         ++ee_frame;
         check(present_again()&&g_picture.capture_frame==ee_frame-1&&acks.size()==count,"inline redraw keeps its sealed capture provenance");
+        g_present_capture.enabled=false;
+        set_scheduled_presentation(true);g_midpoint_repeat_enabled=true;
+        src.halved=false; // admitted private scanout must have no field blending
+        const auto arm_midpoint=[&](std::uint64_t earlier) {
+            present(src,earlier,0); present_again();
+            present(src,earlier+1,0);
+            g_owned_midpoint={reinterpret_cast<WGPUBindGroup>(4),earlier,at1_scene_provenance::minimum_serial.load(),
+                              g_surface_width,g_surface_height,4096};
+        };
+        arm_midpoint(700);count=acks.size();
+        const auto midpoint_field=g_field;
+        check(present_again()&&post::g_blit[2]==4096&&g_field==midpoint_field&&acks.size()==count&&g_pending_present_frame==701,
+              "an admitted midpoint uses private scratch and leaves the later original pending");
+        check(present_again()&&post::g_blit[2]==g_picture.blit[2]&&!g_owned_midpoint.group&&
+              acks.back()==std::make_pair(std::uint64_t(701),true)&&acks.size()==count+1,"next deadline shows and ACKs the later original only once");
+        arm_midpoint(702);count=acks.size();acquire_ok=false;
+        check(!present_again()&&g_pending_present_frame==703&&acks.size()==count&&!g_owned_midpoint.group,
+              "midpoint acquire failure neither consumes the original nor retries the midpoint");
+        acquire_ok=true;
+        check(present_again()&&acks.back()==std::make_pair(std::uint64_t(703),true),"original is presented after midpoint failure");
+        arm_midpoint(704);invalidate_midpoint_at_acquire=true;
+        check(present_again()&&post::g_blit[2]==g_picture.blit[2]&&acks.back()==std::make_pair(std::uint64_t(705),true),
+              "midpoint whose ownership changes during acquire falls back on the same image");
         std::printf("{\"passed\":%u,\"native_boundary\":\"controlled\"}\n",checks);
         return 0;
     }catch(const std::exception& error){std::fprintf(stderr,"after %u checks: %s\n",checks,error.what());return 1;}

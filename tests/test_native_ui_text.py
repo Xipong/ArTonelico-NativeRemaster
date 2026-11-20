@@ -39,6 +39,9 @@ def choice_targets(payload):
 
 ELF = PRIVATE/'retail-files/SLPS_256.04'
 CATALOG = PRIVATE/'localization/ru-opening/delivery/basic-ui-ru.source-bound.json'
+CANONICAL_UI = PROJECT/'localization/ru-opening/basic-ui.at1ui'
+CANONICAL_UI_SHA256 = '6b4491cea1fd6b7083df4ed4700ddbe748e7cd59dd684ee9d34ccf9768812bfb'
+WORKBOOK_UI_SHA256 = 'ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e'
 GENERATED = PRIVATE/'generated/retail-2f0a3fe2-text-ascii'
 RUNTIME = PRIVATE/'runtime-desktop-v2/runtime/include'
 
@@ -64,7 +67,7 @@ def make_slices(folder, output):
         '006F': [(0x2bf1b4,0x2bf218)],
         '00B5': [(0x3d6f50,0x3d71a0),(0x3d7350,0x3d7508)],
     }
-    parts = ['#include "at1_ui_text.hpp"\n#include "at1_input_prompts.hpp"\n#include "units.hpp"\n#include <stdexcept>\nnamespace gen { using namespace ps2;\n']
+    parts = ['#include "at1_ui_text.hpp"\n#include "at1_input_prompts.hpp"\n#include "at1_text_layout.hpp"\n#include "units.hpp"\n#include <stdexcept>\nnamespace gen { using namespace ps2;\n']
     refs = set()
     receipt = {}
     for unit, ranges in spans.items():
@@ -112,15 +115,49 @@ class UITests(unittest.TestCase):
         (cls.out/'source-receipt.json').write_text('{}\n')
         cls.elf = ELF.read_bytes()
         cls.catalog = comp.load_json(CATALOG)
-        cls.payload, cls.report = comp.compile_package(cls.elf,cls.catalog)
-        cls.package = cls.out/'basic-ui.at1ui'
-        cls.package.write_bytes(cls.payload)
-        (cls.out/'compile-receipt.json').write_text(json.dumps(cls.report,ensure_ascii=False,indent=2))
+        cls.workbook_payload, cls.workbook_report = comp.compile_package(cls.elf,cls.catalog)
+        cls.package = CANONICAL_UI
+        cls.payload = cls.package.read_bytes()
+
+    def test_workbook_plus_viola_reproduces_canonical_package(self):
+        output = self.out/'basic-ui.at1ui'
+        receipt = self.out/'compile-receipt.json'
+        args = [sys.executable, PROJECT/'tools/compile_native_ui_text.py', '--elf', ELF]
+        command([*args, '--catalog', CATALOG, '--add-viola-caption', '--output', output, '--report', receipt])
+        report = json.loads(receipt.read_text())
+        self.assertEqual((report['count'], report['direct_candidates'], report['deferred_templates']), (264, 263, 1))
+        self.assertEqual(report['base_sha256'], WORKBOOK_UI_SHA256)
+        self.assertEqual(report['package_sha256'], CANONICAL_UI_SHA256)
+        self.assertEqual([row['id'] for row in report['added_records']], ['SLPS_256.04:ui/cstr/008b3230'])
+        self.assertEqual(output.read_bytes(), self.payload)
+        self.assertEqual(hashlib.sha256(self.payload).hexdigest(), CANONICAL_UI_SHA256)
+        ja = 'レーヴァテイル'.encode('cp932') + b'\0'
+        ru = 'Рейватель'.encode('cp932') + b'\0'
+        row = struct.pack('<4I', 0x8b3230, len(ja), len(ru), 0) + ja + ru
+        self.assertEqual(self.payload, self.workbook_payload[:40] + struct.pack('<I', 264)
+                         + self.workbook_payload[44:] + row)
+
+        # The verified append can still consume the exact compiled workbook;
+        # applying it again to the current package must refuse without output.
+        workbook = self.out/'workbook-base.at1ui'
+        workbook.write_bytes(self.workbook_payload)
+        via_base = self.out/'ui-from-workbook-base.at1ui'
+        command([*args, '--base-package', workbook, '--add-viola-caption', '--output', via_base])
+        self.assertEqual(via_base.read_bytes(), self.payload)
+        refused = self.out/'duplicate-viola.at1ui'
+        result = subprocess.run(list(map(str, [*args, '--base-package', self.package, '--add-viola-caption',
+                                                '--output', refused])), capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('exact approved 263-row workbook base', result.stderr)
+        self.assertFalse(refused.exists())
+        with self.assertRaisesRegex(ValueError, 'ELF/catalog binding drift'):
+            comp.add_viola_caption(self.elf[:-1]+bytes([self.elf[-1]^1]), self.workbook_payload)
 
     def test_source_package_and_refusals(self):
-        self.assertEqual(self.report['count'],263)
-        self.assertEqual(self.report['direct_candidates'],262)
-        self.assertEqual(self.report['deferred_templates'],1)
+        self.assertEqual(self.workbook_report['count'],263)
+        self.assertEqual(self.workbook_report['direct_candidates'],262)
+        self.assertEqual(self.workbook_report['deferred_templates'],1)
+        self.assertEqual(hashlib.sha256(self.workbook_payload).hexdigest(), WORKBOOK_UI_SHA256)
         for r in self.catalog['records']:
             self.assertEqual(comp.tokens(r['ja']),comp.tokens(r['ru']))
         for mutate in (
@@ -141,6 +178,62 @@ class UITests(unittest.TestCase):
         # retail VA displacement for another segment layout.
         self.assertEqual(comp.guest_address([(0x100,0x700000,0x100,0x200)],0x120,10),0x700020)
         with self.assertRaises(ValueError):comp.guest_address([(0x100,0x700000,10,100)],0x108,8)
+
+    def test_packaged_nemo_labels_edit_without_private_catalog(self):
+        base = self.package
+        elf = PROJECT/'game-data/boot.elf'
+        original = self.payload
+        self.assertEqual(hashlib.sha256(original).hexdigest(), CANONICAL_UI_SHA256)
+        edits = self.out/'nemo-label-edits.json'
+        output = self.out/'edited-ui.at1ui'
+        ids = {'SLPS_256.04:ui/cstr/0091cdb8', 'SLPS_256.04:ui/cstr/0093a5f0'}
+        expected = copy.deepcopy(self.catalog)
+        rows = [row for row in expected['records'] if row['id'] in ids]
+        self.assertEqual({(r['id'], r['ja'], r['ru']) for r in rows},
+                         {(id_, '空港都市ネモ', 'Немо — город-аэропорт') for id_ in ids})
+        for row in rows:
+            row['ru'] = 'Город-аэропорт Немо'
+        self.assertEqual(len(rows), 2)
+        data = {'base_sha256': hashlib.sha256(original).hexdigest(),
+                'targets': {id_: 'Город-аэропорт Немо' for id_ in sorted(ids)}}
+        args = [sys.executable, PROJECT/'tools/compile_native_ui_text.py', '--elf', elf,
+                '--base-package', base, '--edits', edits, '--output', output]
+        def run():
+            edits.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+            return command(args)
+
+        run()
+        edited_workbook, _ = comp.compile_package(self.elf, expected)
+        self.assertEqual(output.read_bytes(), edited_workbook[:40] + original[40:44]
+                         + edited_workbook[44:] + original[len(self.workbook_payload):])
+        exe = self.out/'nemo-ui-probe'
+        command(['clang++', '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections',
+                 '-DUI_TEST_NEMO_LABELS', '-DUI_TEST_CORE_HAS_SHARED_HEAP', '-I', PROJECT/'native',
+                 '-I', PROJECT/'upstream/runtime/runtime/include', PROJECT/'tests/native_ui_text_test.cpp',
+                 PROJECT/'native/at1_font_raster.cpp', PROJECT/'native/at1_story_controls.cpp',
+                 '-Wl,--gc-sections', '-o', exe])
+        pairs = comp.font_pairs(self.elf)
+        for package, words in ((base, 'Немо — город-аэропорт'), (output, 'Город-аэропорт Немо'), ('-', '')):
+            target = comp.lower(words, pairs).hex() if words else ''
+            self.assertIn('PASS Nemo native entry and original fallback', command([exe, elf, package, target]).stdout)
+        output.unlink()
+        data['targets'] = {}
+        run()
+        self.assertEqual(output.read_bytes(), original)
+        output.unlink()
+        for change, why in (
+            ({'base_sha256': WORKBOOK_UI_SHA256}, 'base package SHA-256'),
+            ({'targets': {'SLPS_256.04:ui/cstr/0091cdb9': 'Немо'}}, 'unknown UI label ID'),
+            ({'targets': {min(ids): 'Немо%s'}}, 'protected native controls'),
+            ({'targets': {min(ids): 'Немо\x00'}}, 'unsupported authored scalar'),
+            ({'targets': {min(ids): 'Н'*256}}, 'native glyph counter exceeds 255'),
+        ):
+            edits.write_text(json.dumps(data | change, ensure_ascii=False), encoding='utf-8')
+            refused = subprocess.run(list(map(str, args)), capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn(why, refused.stderr)
+            self.assertFalse(output.exists())
+        self.assertEqual(base.read_bytes(), original)
 
     def test_ellipsis_compiler_and_choice_producer(self):
         pairs = comp.font_pairs(self.elf)
@@ -271,7 +364,9 @@ class UITests(unittest.TestCase):
             changed=src.replace(marker,'',1) if case=='missing' else src.replace(marker+store,store+marker,1)
             self.assertNotEqual(src,changed)
             (bad_input/'unit_000F.cpp').write_text(changed)
-            with self.assertRaisesRegex(ValueError,'source-copy observer'):
+            reason = ('missing/duplicate UI delegated source-copy/metric observer/label' if case == 'missing'
+                      else 'requires existing source-copy/metric observer before original instruction')
+            with self.assertRaisesRegex(ValueError, reason):
                 ins.instrument(bad_input,self.out/f'bad-copy-out-{case}',ELF,ins.snapshot(bad_input,ELF))
         # Check all preserved bytes after exact inverse of ONLY our stage. v9's
         # pointer/widescreen/etc stage must be composed after UI, not overwritten.
@@ -282,16 +377,6 @@ class UITests(unittest.TestCase):
             inverse=inverse.replace(f'    if (ps2::at1_ui_text::observe(c, 0x{pc:08X}u)) return;\n','',1)
         inverse=re.sub(r'^    if \(ps2::at1_input_prompts::observe[^\n]*\n', '', inverse, flags=re.M).replace('#include "at1_input_prompts.hpp"\n','',1)
         self.assertEqual(inverse.encode(),original)
-        v9=PRIVATE/'generated/retail-2f0a3fe2-desktop-v9'
-        staged9=self.out/'staged-v9'
-        receipt9=ins.instrument(v9,staged9,ELF,ins.snapshot(v9,ELF))
-        current=ins.inverse_text_layout((staged9/'unit_000C.cpp').read_text()).replace('#include "at1_ui_text.hpp"\n','',1)
-        for pc in ins.HOOKS:
-            current=current.replace(f'    if (ps2::at1_ui_text::observe(c, 0x{pc:08X}u)) return;\n','',1)
-        current=re.sub(r'^    if \(ps2::at1_input_prompts::observe[^\n]*\n', '', current, flags=re.M).replace('#include "at1_input_prompts.hpp"\n','',1)
-        self.assertEqual(current.encode(),(v9/'unit_000C.cpp').read_bytes())
-        command(['clang++','-std=c++20','-fsyntax-only','-w','-I',PROJECT/'native','-I',RUNTIME,staged9/'unit_000C.cpp'])
-        (self.out/'v9-compatibility.json').write_text(json.dumps({'hooks':receipt9['hooks'],'delegated_copies':receipt9['delegated_copies'],'inverse_equals_v9':True,'syntax':True},indent=2))
         with self.assertRaises(ValueError):ins.instrument(GENERATED,staged,ELF,binding)
         with self.assertRaisesRegex(ValueError,'already'):ins.instrument(staged,self.out/'twice',ELF,ins.snapshot(staged,ELF))
         command(['clang++','-std=c++20','-fsyntax-only','-w','-I',PROJECT/'native','-I',RUNTIME,staged/'unit_000C.cpp'])
@@ -320,6 +405,20 @@ class UITests(unittest.TestCase):
             self.assertNotEqual(refused.returncode,0)
             self.assertIn(reason,refused.stderr)
         (self.out/'native-refusals.json').write_text(json.dumps({'cases':[reason for _,reason in bad_cases],'pass':True},indent=2))
+
+    def test_historical_v9_instrumentation_compatibility(self):
+        v9=PRIVATE/'generated/retail-2f0a3fe2-desktop-v9'
+        if not v9.exists():
+            self.skipTest('historical desktop-v9 AOT fixture not retained locally')
+        staged9=self.out/'staged-v9'
+        receipt9=ins.instrument(v9,staged9,ELF,ins.snapshot(v9,ELF))
+        current=ins.inverse_text_layout((staged9/'unit_000C.cpp').read_text()).replace('#include "at1_ui_text.hpp"\n','',1)
+        for pc in ins.HOOKS:
+            current=current.replace(f'    if (ps2::at1_ui_text::observe(c, 0x{pc:08X}u)) return;\n','',1)
+        current=re.sub(r'^    if \(ps2::at1_input_prompts::observe[^\n]*\n', '', current, flags=re.M).replace('#include "at1_input_prompts.hpp"\n','',1)
+        self.assertEqual(current.encode(),(v9/'unit_000C.cpp').read_bytes())
+        command(['clang++','-std=c++20','-fsyntax-only','-w','-I',PROJECT/'native','-I',RUNTIME,staged9/'unit_000C.cpp'])
+        (self.out/'v9-compatibility.json').write_text(json.dumps({'hooks':receipt9['hooks'],'delegated_copies':receipt9['delegated_copies'],'inverse_equals_v9':True,'syntax':True},indent=2))
 
 
 if __name__=='__main__':unittest.main()

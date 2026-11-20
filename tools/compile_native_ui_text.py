@@ -13,10 +13,13 @@ from pathlib import Path
 import re
 import struct
 from compile_native_text_overlay import (BINDING, ASCII_SPECIAL, VIRTUAL_ASCII, VIRTUAL_PUNCTUATION,
-                                         RUSSIAN, font_pairs, load_json)
+                                         RUSSIAN, exact_keys, font_pairs, load_json)
 
 MAGIC = b'AT1UI01\0'
+ROW = struct.Struct('<4I')
+MAX_PACKAGE = 32 << 20
 PROTECTED = re.compile(r'CR|IM[0-9A-Fa-f]{2}|SP[0-9A-Fa-f]{2}|%s')
+VIOLA_WORKBOOK_BASE_SHA256 = 'ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e'
 
 
 def load_segments(elf: bytes):
@@ -48,6 +51,8 @@ def tokens(text):
 
 
 def lower(text, pairs):
+    if len(PROTECTED.sub('', text)) > 255:
+        raise ValueError('native glyph counter exceeds 255')
     out = bytearray()
     at = 0
     for match in list(PROTECTED.finditer(text)) + [None]:
@@ -108,7 +113,7 @@ def compile_package(elf: bytes, catalog):
                 raise ValueError('protected native controls/format tokens changed')
             target = lower(ru, pairs)
             flags = int('%s' in r['ja'])
-            out += struct.pack('<4I', off, len(source), len(target), flags) + source + target
+            out += ROW.pack(off, len(source), len(target), flags) + source + target
             report['records'].append({'id': r['id'], 'source_va': f'0x{va:08x}',
                                       'source_bytes': len(source), 'target_bytes': len(target),
                                       'status': 'deferred_printf_template' if flags else 'direct_consumer_candidate'})
@@ -121,23 +126,140 @@ def compile_package(elf: bytes, catalog):
     return bytes(out), report
 
 
+def add_viola_caption(elf: bytes, base: bytes):
+    """Extend the exact accepted workbook payload without changing its rows."""
+    base_hash = hashlib.sha256(base).hexdigest()
+    if base_hash != VIOLA_WORKBOOK_BASE_SHA256:
+        raise ValueError('Viola caption requires the exact approved 263-row workbook base')
+    # Event/8.evd:dialogue/13 selects image 49 (AT_NAME05, UV 134,144).
+    # The retail character-label table also points to this exact C-string;
+    # the other same-spelling ELF occurrences are not caption source rows.
+    offset, ja = 0x008b3230, 'レーヴァテイル'
+    added, report = compile_package(elf, {
+        'format': 'artonelico-retail-elf-ui-candidate-v1',
+        'source': {'sha256': BINDING['elf_sha256']},
+        'records': [{'id': f'SLPS_256.04:ui/cstr/{offset:08x}',
+                     'offset_hex': f'0x{offset:08x}',
+                     'source_hex': (ja.encode('cp932') + b'\0').hex(),
+                     'ja': ja, 'ru': 'Рейватель'}],
+    })
+    count, = struct.unpack_from('<I', base, 40)
+    out = base[:40] + struct.pack('<I', count + 1) + base[44:] + added[44:]
+    report['added_records'] = report.pop('records')
+    report.update(format='at1-native-ui-viola-caption-v1', base_sha256=base_hash,
+                  count=count + 1, direct_candidates=count,
+                  deferred_templates=1, package_sha256=hashlib.sha256(out).hexdigest())
+    return out, report
+
+
+def edit_package(elf: bytes, base: bytes, edits):
+    """Lower sparse Unicode targets against the packaged C-string identities."""
+    exact_keys(edits, ('base_sha256', 'targets'), 'UI edits')
+    base_hash = hashlib.sha256(base).hexdigest()
+    if edits['base_sha256'] != base_hash:
+        raise ValueError('base package SHA-256 mismatch')
+    targets = edits['targets']
+    if not isinstance(targets, dict) or len(targets) > 4096:
+        raise ValueError('UI edits targets must be an object with at most 4096 IDs')
+    for key in targets:
+        if not re.fullmatch(r'SLPS_256\.04:ui/cstr/[0-9a-f]{8}', key):
+            raise ValueError(f'invalid UI label ID: {key!r}')
+    elf_hash = hashlib.sha256(elf).hexdigest()
+    if (elf_hash != BINDING['elf_sha256'] or not 44 <= len(base) <= MAX_PACKAGE
+            or base[:40] != MAGIC + bytes.fromhex(elf_hash)):
+        raise ValueError('UI base package format or exact ELF binding')
+    count, = struct.unpack_from('<I', base, 40)
+    if not 0 < count <= 4096:
+        raise ValueError('UI base record count')
+    segments, pairs = load_segments(elf), font_pairs(elf)
+    pos = 44
+    out = bytearray(base[:pos])
+    seen, changed = set(), []
+    for _ in range(count):
+        if pos + ROW.size > len(base):
+            raise ValueError('truncated UI base row')
+        offset, ns, nt, flags = ROW.unpack_from(base, pos)
+        begin, end = pos + ROW.size, pos + ROW.size + ns + nt
+        key = f'SLPS_256.04:ui/cstr/{offset:08x}'
+        if key in seen or not (0 < ns <= 4096 and 0 < nt <= 4096) or end > len(base):
+            raise ValueError(f'{key}: duplicate UI base ID or row bounds')
+        seen.add(key)
+        source, target = base[begin:begin+ns], base[begin+ns:end]
+        guest_address(segments, offset, ns)
+        if source != elf[offset:offset+ns] or any(s[-1] != 0 or 0 in s[:-1] for s in (source, target)):
+            raise ValueError(f'{key}: UI base source bytes or C-string terminator drift')
+        ja = source[:-1].decode('cp932')
+        if flags != int('%s' in ja):
+            raise ValueError(f'{key}: UI base flags drift')
+        if key in targets:
+            text = targets[key]
+            if flags:
+                raise ValueError(f'{key}: deferred printf template is not a direct UI label')
+            if not isinstance(text, str) or not text:
+                raise ValueError(f'{key}: missing Russian translation')
+            if tokens(ja) != tokens(text):
+                raise ValueError(f'{key}: protected native controls/format tokens changed')
+            edited = lower(text, pairs)
+            if edited != target:
+                changed.append(key)
+            out += ROW.pack(offset, ns, len(edited), flags) + source + edited
+        else:
+            out += base[pos:end]
+        pos = end
+    if pos != len(base):
+        raise ValueError('UI base package has trailing bytes')
+    if unknown := targets.keys() - seen:
+        raise ValueError(f'unknown UI label ID: {min(unknown)}')
+    if len(out) > MAX_PACKAGE:
+        raise ValueError('edited UI package exceeds 32 MiB')
+    return bytes(out), {'format': 'at1-native-ui-edit-v1', 'base_sha256': base_hash,
+                        'elf_sha256': elf_hash, 'count': count, 'changed_ids': changed,
+                        'package_sha256': hashlib.sha256(out).hexdigest()}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--elf', type=Path, required=True)
-    parser.add_argument('--catalog', type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('--catalog', type=Path, help='source-bound authoring catalog')
+    source.add_argument('--base-package', type=Path, help='existing AT1UI01, with --edits or --add-viola-caption')
+    change = parser.add_mutually_exclusive_group()
+    change.add_argument('--edits', type=Path, help='UTF-8 JSON with base_sha256 and targets by UI label ID')
+    change.add_argument('--add-viola-caption', action='store_true',
+                        help='append the reviewed caption to the exact workbook baseline (catalog or compiled base)')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--report', type=Path)
     args = parser.parse_args()
+    if args.base_package and not (args.edits or args.add_viola_caption):
+        parser.error('--base-package requires --edits or --add-viola-caption')
+    if args.edits and not args.base_package:
+        parser.error('--edits requires --base-package')
     if args.output.exists() or (args.report and args.report.exists()):
         parser.error('refusing existing output/report')
-    payload, report = compile_package(args.elf.read_bytes(), load_json(args.catalog))
+    try:
+        elf = args.elf.read_bytes()
+        if args.catalog:
+            payload, report = compile_package(elf, load_json(args.catalog))
+            if args.add_viola_caption:
+                payload, report = add_viola_caption(elf, payload)
+        else:
+            with args.base_package.open('rb') as f:
+                base = f.read(MAX_PACKAGE + 1)
+            if len(base) > MAX_PACKAGE:
+                raise ValueError('UI base package exceeds 32 MiB')
+            if args.add_viola_caption:
+                payload, report = add_viola_caption(elf, base)
+            else:
+                payload, report = edit_package(elf, base, load_json(args.edits))
+    except (OSError, ValueError, struct.error) as exc:
+        parser.error(str(exc))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open('xb') as f:
         f.write(payload)
     if args.report:
         with args.report.open('x', encoding='utf-8') as f:
             json.dump(report, f, ensure_ascii=False, indent=2)
-    print(json.dumps({k: v for k, v in report.items() if k != 'records'}))
+    print(json.dumps({k: v for k, v in report.items() if k not in ('records', 'added_records')}))
 
 
 if __name__ == '__main__':

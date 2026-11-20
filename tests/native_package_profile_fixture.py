@@ -33,7 +33,7 @@ def install(test, port, project, put, json_put):
                  build.TEXTURE_LABEL_PROFILE, port.PC_SETTINGS_TEXT_SAMPLE,
                  port.PC_SETTINGS_TEXT_GUIDE, 'localization/README.md'):
         put(test.project, name, (project / name).read_bytes())
-    for name in (*build.ADX_SOURCES, *port.COMPONENT_CONSUMERS,
+    for name in (*build.ADX_SOURCES, *build.FMV_PRODUCER_HEADERS, *port.COMPONENT_CONSUMERS,
                  'runtime/include/ps2/battle_pointer_setter.hpp',
                  'runtime/include/ps2/recipe_pointer_setter.hpp',
                  'runtime/include/ps2/items_target_setter.hpp',

@@ -2,13 +2,16 @@
 
 ## Delivered slice and limits
 
-`native/at1_ui_text.hpp/.cpp` consumes the supplied **263** ELF C-string records through the original main bitmap text renderer. It is not another translation catalogue and does not patch the ELF, pointer tables, menu outcomes, EVD commands or files on disk.
+`native/at1_ui_text.hpp/.cpp` consumes the supplied ELF C-string records through the original main bitmap text renderer. It is not another translation catalogue and does not patch the ELF, pointer tables, menu outcomes, EVD commands or files on disk.
 
-* Compiler/native admission: **263** rows; **262** direct-render candidates. The one printf template `SLPS_256.04:ui/cstr/0092e128` (`使用【%s】`) is retained/bound but deliberately **not substituted**: translating a format template after formatting requires a separate source-provenanced consumer.
+* The [canonical package](../localization/RU_OPENING.md#воспроизведение-канонического-ui-пакета) has **264** rows / **263** direct-render candidates. It adds the reviewed ID 49 caption to the **263** workbook rows covered by the original handoff below. The one printf template `SLPS_256.04:ui/cstr/0092e128` (`使用【%s】`) is retained/bound but deliberately **not substituted**: translating a format template after formatting requires a separate source-provenanced consumer.
+
+Original handoff results (workbook-only payload):
+
 * Actual transformed AOT CPU observer: **262 translated measurements**, **238 ordinary-only translated cache-hit draws**, 128736 bytes of original native draw packets; each asserts the translation/metric callbacks actually ran rather than silently measuring/drawing JP.
 * Actual 14-label main-menu producer, native item→widget string setter, original widget→text constructor and translated draw tested hop-by-hop. Original item type/selector fields and source pointers remain unchanged. Eight original character-name selector results tested; the 238 draws also include all 19 supplied name strings.
 * All 24 control-bearing direct strings are measured by original native CR/IM/SP handlers. Draw-side IM sprite rendering/texture upload is **not** validated by this observer. Six original IM descriptors and SP20 receive explicit native control/count witnesses below.
-* This is **not 263 real-game visual acceptance**. Real menu navigation, name placement, clipping, all UI reachability, source strings copied/formatted through unobserved consumers, cache misses/upload and GS pixels remain parent gates. Generic UI retains native character-count wrap/kinsoku; it does not claim dialogue-style word-wrap.
+* This is **not full real-game visual acceptance**. The original handoff did not cover all menu navigation/name placement/clipping, UI reachability, source strings copied/formatted through unobserved consumers, cache misses/upload or GS pixels. Generic UI retains native character-count wrap/kinsoku; it does not claim dialogue-style word-wrap.
 
 Original JP is unchanged on unknown source pointers, mismatched bytes, deferred format templates, unsupported controls, bad geometry, absent/declined shared heap or disabled/observe-only mode. Identical string bytes at an unrelated address do not authorize substitution.
 
@@ -138,18 +141,19 @@ Actual text-ascii **and desktop-v9** staging passed syntax compilation and exact
 Example commands (`OUT` must be a new owned retained build destination):
 
 ```sh
-P=/home/xipong/agent-work-main/projects/ArTonelicoNative
+P=/home/xipong/agent-work-main/projects/ArTonelico-NativeRemaster
 B=/home/xipong/agent-work-main/builds/ArTonelicoNative/private
 PY=/home/xipong/agent-work-main/scripts/agent-python
 $PY "$P/tools/compile_native_ui_text.py" \
   --elf "$B/retail-files/SLPS_256.04" \
   --catalog "$B/localization/ru-opening/delivery/basic-ui-ru.source-bound.json" \
+  --add-viola-caption \
   --output "$OUT/basic-ui.at1ui" --report "$OUT/basic-ui-report.json"
 $PY "$P/tools/instrument_ui_text_units.py" snapshot \
-  --input "$B/generated/retail-2f0a3fe2-desktop-v9" \
+  --input "$B/generated/retail-2f0a3fe2-text-ascii" \
   --elf "$B/retail-files/SLPS_256.04" --binding "$OUT/ui-input.json"
 $PY "$P/tools/instrument_ui_text_units.py" apply \
-  --input "$B/generated/retail-2f0a3fe2-desktop-v9" \
+  --input "$B/generated/retail-2f0a3fe2-text-ascii" \
   --elf "$B/retail-files/SLPS_256.04" --binding "$OUT/ui-input.json" \
   --output "$OUT/generated-ui"
 ```
@@ -181,7 +185,7 @@ SP handler **`0x1332e4–0x133304`** parses hex2 and adds the integer directly t
 
 ## Verification receipt and remaining parent gate
 
-Final focused run: **2 test methods PASS**, including six native package refusals, source/compiler negatives, 262 native RU measures, 238 full ordinary cache-hit draw loops, fourteen original menu item→widget→text→draw paths, eight name lookups, IM6/SP1, external binding/revocation, original source preservation, text-ascii/v9 exact inverse+syntax. Native font metrics/cache residency/packet context and published heap base are **controlled**. Unknown native callees, MMIO, VU controls, scheduler, allocator and unimplemented shared-heap boundaries throw; there are no successful native-consumer stubs.
+Original focused run: **2 test methods PASS**, including six native package refusals, source/compiler negatives, 262 native RU measures, 238 full ordinary cache-hit draw loops, fourteen original menu item→widget→text→draw paths, eight name lookups, IM6/SP1, external binding/revocation, original source preservation, text-ascii/v9 exact inverse+syntax. Native font metrics/cache residency/packet context and published heap base are **controlled**. Unknown native callees, MMIO, VU controls, scheduler, allocator and unimplemented shared-heap boundaries throw; there are no successful native-consumer stubs.
 
 Receipt directory:
 
@@ -192,17 +196,15 @@ Receipt directory:
     source-receipt.json, v9-compatibility.json, native-refusals.json
 ```
 
-Package: **18372 bytes**, SHA-256 **`ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e`**. Payload has source binding/schema/byte validation, not an author-signature/authentication claim. The test links the parent's new `at1_font_raster.cpp`; actual GDI equivalence is the font owner's separate evidence.
+Historical workbook-only package in that receipt: **18372 bytes**, SHA-256 **`ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e`**. Payload has source binding/schema/byte validation, not an author-signature/authentication claim. The test links `at1_font_raster.cpp`; actual GDI equivalence is separate evidence.
 
-Reproduce from project cwd through `agent-storage`:
+Run the current canonical-package checks from project cwd through `agent-storage`. The separate historical desktop-v9 test requires that generated fixture; if it is absent, the original v9 receipt above remains historical evidence only.
 
 ```sh
 /home/xipong/agent-work-main/scripts/agent-storage run --task at1-ui \
   --keep out/native-ui-text/cpu-result.txt \
   --keep out/native-ui-text/source-receipt.json \
   --keep out/native-ui-text/compile-receipt.json \
-  --keep out/native-ui-text/basic-ui.at1ui \
-  --keep out/native-ui-text/v9-compatibility.json \
   --keep out/native-ui-text/native-refusals.json -- \
 /home/xipong/agent-work-main/scripts/agent-python tests/test_native_ui_text.py
 ```

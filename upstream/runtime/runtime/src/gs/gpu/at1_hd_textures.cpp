@@ -425,6 +425,7 @@ void Consumer::enable_original_tracking(bool enabled) {
 }
 void Consumer::bind_sources(std::shared_ptr<const at1::resources::SourceCatalog> catalog) {
     if (source_catalog_==catalog) return;
+    ++source_binding_;
     source_catalog_=std::move(catalog); matches_.clear();
     if (!source_catalog_ && !enabled_ && !original_tracking_) clear_tracking();
     else ensure_tracking();

@@ -1,10 +1,24 @@
 import importlib.util
 from pathlib import Path
+import sys
 import pytest
-spec=importlib.util.spec_from_file_location('probe_portable',Path(__file__).resolve().parents[1]/'tools/probe_portable.py')
+TOOLS=Path(__file__).resolve().parents[1]/'tools'
+sys.path.insert(0,str(TOOLS))
+spec=importlib.util.spec_from_file_location('probe_portable',TOOLS/'probe_portable.py')
 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 
 BASE='[ee] halted: frame limit reached\n[ee] stopped after 1200 frames\n[pace] 1077 new pictures; held 0 times (pace: off)\n'
+
+
+@pytest.mark.parametrize('log,expected',[
+    ('[at1-story] nemo-arrival source=Event/44.evd:dialogue/0 status=published\r\n',True),
+    ('[at1-story] nemo-arrival source=Event/44.evd:dialogue/0 status=queued\n',False),
+    ('[at1-story] nemo-arrival source=Event/44.evd:dialogue/1 status=published\n',False),
+    ('[at1-text] parsed Event/44.evd\n',False),
+])
+def test_nemo_requires_exact_guest_text_publication(log,expected):
+    assert module.nemo_arrival_seen(BASE+log) is expected
+    assert not module.nemo_arrival_seen(log*2)
 
 @pytest.mark.parametrize('environment,text,expected',[
     ({},'',True),
@@ -103,6 +117,11 @@ def test_native_public_entrypoint_must_execute_native_gpu_owner(backend,expected
     assert module.accepted({'child_exit_code':0,'timed_out':False}, {'ok':True,'launched':True,'child_exit_code':0},
                           BASE+f'[window] presenting through {backend}\n',1200,True,0) is expected
 
+
+def test_current_native_webgpu_log_marker_is_accepted():
+    assert module.accepted({'child_exit_code':0,'timed_out':False}, {'ok':True,'launched':True,'child_exit_code':0},
+                           BASE+'[window] presenting through the native WebGPU renderer\n',1200,True,0)
+
 @pytest.mark.parametrize('extra', ['[pace] PS2_NO_LIMIT is set: the game runs with no speed limit\n',
  '[ee] halted: missing code\n','[sys] unhandled syscall\n','[at1-text] configured V2\n'])
 def test_production_limits_and_failed_native_execution_are_not_hidden(extra):
@@ -127,3 +146,35 @@ def test_ru_public_entrypoint_requires_observed_translated_ui(configured,draw,me
     text+=f'[at1-ui] targets=263 unique_seen=2 draw={draw} metrics={metrics} refusals={refusals}\n'
     assert module.accepted({'child_exit_code':0,'timed_out':False},
         {'ok':True,'launched':True,'child_exit_code':0},text,1200,True,0,'ru-opening') is expected
+
+
+def test_present_capture_requires_matching_source_token_and_drawable(tmp_path):
+    target = tmp_path/'present_00120.ppm'
+    rgb = bytes(range(18))
+    target.write_bytes(b'P6\n# native-wgpu-drawable source_frame=120 gs=640x448 viewport=1,0,2,2 blit_flags=0x0\n3 2\n255\n'+rgb)
+    assert module.present_capture_info(target, 120) == {
+        'source_frame':120, 'gs':[640,448], 'viewport':[1,0,2,2], 'size':[3,2]}
+    with pytest.raises(ValueError):
+        module.present_capture_info(target, 121)
+    target.write_bytes(target.read_bytes().replace(b'viewport=1,0,2,2', b'viewport=2,0,2,2'))
+    with pytest.raises(ValueError):
+        module.present_capture_info(target, 120)
+
+
+def test_owned_log_remains_available_after_fatal_exit_before_public_json(tmp_path):
+    data = tmp_path/'user-data'
+    logs = data/'logs'
+    logs.mkdir(parents=True)
+    (logs/'launcher-410-1.log').write_text('unrelated')
+    assert module.read_native_log(data, {'pid':41}, {}) == ''
+    crash = logs/'launcher-41-2.log'
+    crash.write_text('[crash] fatal')
+    assert module.read_native_log(data, {'pid':41}, {}) == '[crash] fatal'
+    other = logs/'launcher-41-3.log'
+    other.write_text('second file, ambiguous')
+    assert module.read_native_log(data, {'pid':41}, {}) == ''
+    other.unlink()
+    crash.unlink()
+    crash.symlink_to(tmp_path/'outside.log')
+    with pytest.raises(RuntimeError, match='escaped isolated user data'):
+        module.read_native_log(data, {'pid':41}, {})

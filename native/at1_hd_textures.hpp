@@ -139,6 +139,21 @@ public:
     void reset(); // unknown VRAM/CLUT after state load; uploads re-establish validity
     void upload(const std::uint32_t *rec, std::span<const std::uint8_t> bytes);
     void palette_load(const std::uint32_t *rec);
+    struct PaletteObservation {
+        std::uint64_t revision, generation, source_binding;
+        bool tracking, original_tracking;
+        bool operator==(const PaletteObservation &) const = default;
+    };
+    // Read-only certificate taken immediately after the real palette_load.
+    // Same slot/record and unchanged stamp imply identical reloaded raw values
+    // AND known bits: every change to memory, validity or slots bumps revision_.
+    PaletteObservation palette_observation() const {
+        return {revision_, generation_, source_binding_, tracking(), original_tracking_};
+    }
+    bool locale_only_palette_tracking() const {
+        const auto &n = overrides_.counts();
+        return enabled_ && tracking() && n.localization && !n.user_hd && !n.native_fix;
+    }
     // Unknown writes default to every bit; masks are physical word bitplanes.
     void invalidate(std::uint64_t lo_byte, std::uint64_t hi_byte, std::uint32_t mask = ~0u);
     void local_copy(const std::uint32_t *from, const std::uint32_t *to);
@@ -196,6 +211,7 @@ private:
     bool enabled_ = false, original_tracking_ = false;
     std::size_t budget_;
     std::uint64_t revision_ = 1, clock_ = 0, generation_ = 0;
+    std::uint64_t source_binding_ = 0; // bind_sources may change matches without bumping revision_
     std::vector<std::uint32_t> memory_, valid_;
     // Exact count of nonzero word masks in each physical 8 KiB page. Zero
     // skips an already-unknown write; texture/CLUT admission still uses valid_.

@@ -942,10 +942,32 @@ fn native_rt_axis(base: u32, pixel: u32, sub: u32, den: u32, x: i32, k: i32) -> 
     let d=i32(den);
     return n/d-select(0,1,n%d<0);
 }
+fn title_tap(s: Setup, x: i32, y: i32) -> u32 {
+    // The owned material is tightly packed at its decoded size, which need
+    // not be the 640x448 output (e.g. a 320x224 movie). CT24 still uses TEXA.
+    let width = data[s.hd + 1u];
+    let height = data[s.hd + 2u];
+    let at = data[s.hd] + u32(clamp(y, 0, i32(height) - 1)) * width + u32(clamp(x, 0, i32(width) - 1));
+    return convert(s, data[at]);
+}
+fn title_sample(s: Setup, u: f32, v: f32) -> u32 {
+    // The neutral transfer replacement's UVs are integer source coordinates
+    // on this canonical lattice. A divide/multiply in sprite interpolation
+    // can land just below that integer; this path must match the original copy.
+    if (mode(s, 20u, 2u) == 1u && !has(s, F_ABE)) { return title_tap(s, i32(round(u)), i32(round(v))); }
+    if (!has(s, F_BILINEAR)) { return title_tap(s, i32(floor(u)), i32(floor(v))); }
+    let uv = vec2<f32>(u, v) - vec2<f32>(0.5);
+    let p = vec2<i32>(floor(uv));
+    let f = uv - vec2<f32>(p);
+    return blend4(title_tap(s,p.x,p.y), title_tap(s,p.x+1,p.y), title_tap(s,p.x,p.y+1), title_tap(s,p.x+1,p.y+1), f.x, f.y);
+}
 fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
     if(HAS_EXACT_RT && exact_rt_nearest) { return tap_upscaled(s,exact_rt_coord.x,exact_rt_coord.y); }
 
-    if (HAS_HD && s.hd != 0xFFFFFFFFu) { return sample_hd(s, uin, vin); }
+    if (HAS_HD && s.hd != 0xFFFFFFFFu) {
+        if (data[s.hd + 7u] == 0x204u) { return title_sample(s, uin, vin); }
+        return sample_hd(s, uin, vin);
+    }
     if (rt_copy) {
         return sample_scaled(s, uin, vin);
     }
@@ -1572,7 +1594,9 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             var uy = py + centre;
             let direct = s.tpsm == 0x00u || s.tpsm == 0x01u || s.tpsm == 0x02u || s.tpsm == 0x0Au || s.tpsm >= 0x30u;
             // (a bilinear read of an upscaled picture is exact one to one by itself: snapped, all its samples would read the same spot)
-            let point = (!HAS_HD || s.hd == 0xFFFFFFFFu) && has(s, F_TME) && (!has(s, F_BILINEAR) || (direct && !upscaled_source)) && !mip_levels(s);
+            var stock_texels = !HAS_HD || s.hd == 0xFFFFFFFFu;
+            if (!stock_texels) { stock_texels = data[s.hd + 7u] == 0x204u; }
+            let point = stock_texels && has(s, F_TME) && (!has(s, F_BILINEAR) || (direct && !upscaled_source)) && !mip_levels(s);
             let near_x = abs(abs(du) - abs(dx)) <= abs(dx) * 0.05;
             let near_y = abs(abs(dv) - abs(dy)) <= abs(dy) * 0.05;
             let exact = abs(du) >= abs(dx) * 0.999 && abs(dv) >= abs(dy) * 0.999;

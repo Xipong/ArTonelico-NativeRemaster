@@ -729,7 +729,8 @@ def validate_native_sources(args, runtime: dict) -> dict:
             fail('canonical native source missing from runtime binding: ' + staged)
         result[public] = canonical
     cmake = contained(args.runtime_source, 'CMakeLists.txt').read_text()
-    for name in (*package_native_sources().values(), *ADX_SOURCES):
+    builder = build_helper()
+    for name in (*package_native_sources().values(), *ADX_SOURCES, *builder.FMV_PRODUCER_HEADERS):
         source = contained(args.runtime_source, name)
         if digest(source) != bound.get(name):
             fail('native runtime source binding missing: ' + name)
@@ -738,7 +739,6 @@ def validate_native_sources(args, runtime: dict) -> dict:
     for name in COMPONENT_CONSUMERS:
         if digest(contained(args.runtime_source, name)) != bound.get(name):
             fail('native component game-data consumer absent from runtime binding: ' + name)
-    builder = build_helper()
     builder.resource_profile(args.project).validate_manifest(args.project)
     builder.texture_label_source_files(args.project)
     source_tools = SLICE_TOOLS
@@ -1619,6 +1619,15 @@ def verify_native_profile(archive, manifest, names, required):
                 if member in names and manifest['files'][member]['sha256'] != value:
                     fail('archive canonical native source binding mismatch: ' + member)
     builder = build_helper()
+    for name in builder.FMV_PRODUCER_HEADERS:
+        value = bound.get(name)
+        if not isinstance(value, str) or not SHA.fullmatch(value):
+            fail('archive FMV producer runtime source binding missing: ' + name)
+        if manifest['kind'] == 'source':
+            member = 'upstream/runtime/' + name
+            required.add(member)
+            if member in names and manifest['files'][member]['sha256'] != value:
+                fail('archive FMV producer runtime source binding mismatch: ' + member)
     if manifest['kind'] == 'source':
         cmake = 'upstream/runtime/CMakeLists.txt'
         if cmake in names and any(name.encode() not in archive.read(cmake)

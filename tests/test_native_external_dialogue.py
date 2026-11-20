@@ -18,7 +18,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 WORKSPACE = Path('/home/xipong/agent-work-main')
 PRIVATE = WORKSPACE / 'builds/ArTonelicoNative/private'
 ELF = PRIVATE / 'retail-files/SLPS_256.04'
-UI = PRIVATE / 'localization/ru-opening/native-v3/basic-ui.at1ui'
+UI = PROJECT / 'localization/ru-opening/basic-ui.at1ui'
 STORY = PRIVATE / 'localization/ru-opening/native-v3/opening.at1ru'
 FONT = PROJECT / 'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf'
 CXX = WORKSPACE / 'toolchains/clang-18.1.3/bin/clang++'
@@ -64,8 +64,8 @@ class ExternalDialogueTests(unittest.TestCase):
                                         'real allocator internals (existing independent kernel gate)']}
         if cls.inputs[str(ELF)] != '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15':
             raise AssertionError('actual ELF drift')
-        if cls.inputs[str(UI)] != 'ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e':
-            raise AssertionError('actual retained UI payload drift')
+        if cls.inputs[str(UI)] != '6b4491cea1fd6b7083df4ed4700ddbe748e7cd59dd684ee9d34ccf9768812bfb':
+            raise AssertionError('canonical UI payload drift')
         cls.backends = {}
         support = [PROJECT / 'native' / n for n in ('at1_font_raster.cpp', 'at1_ui_text.cpp', 'at1_name_text.cpp', 'at1_story_controls.cpp')]
         sources = [PROJECT / 'tests/native_external_dialogue_test.cpp', *support]

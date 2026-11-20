@@ -92,7 +92,7 @@ int main() {
         // Compare submitted source glyph quads in exact 1/96 logical pixels.
         // Native scene projection occurs after these canonical writes.
         std::array<int,2> result{96*640,0};
-        for(const auto &q:canvas.glyphs)if(q.y==y) {
+        for(const auto &q:canvas.glyphs)if(canvas.y+q.y==52+y) {
             result[0]=std::min(result[0],int(4*(canvas.x*24+ui::origin24(q))));
             result[1]=std::max(result[1],int(4*(canvas.x*24+ui::right24(q))));
         }
@@ -109,7 +109,7 @@ int main() {
     check(page::draw_native_list(c, b) == 1 && submissions == 0); // real flush still required
     c.r[31].d[0] = b.native_list_resume;
     check(page::draw_native_list(c, b) == 2 && submissions == 1);
-    check(ui::valid(captured) && captured.x == 179 && captured.y == 52);
+    check(ui::valid(captured) && captured.x == 179 && captured.y == 56);
     check(captured.width == 432 && captured.height == 268 && captured.raster_scale == 2);
     check(captured.glyph_mode && captured.rgba.empty() && !captured.glyphs.empty());
     check(extremes(captured,4)[0]==96*191 && extremes(captured,35)==std::array{96*245,96*547});
@@ -135,7 +135,7 @@ int main() {
     bool original_bounds = true;
     for (unsigned y = 0; y < captured.height * 2; ++y) {
         bool row = false;
-        for (unsigned i = 0; i < 8; ++i) { unsigned start = i ? 35 + (i-1)*29 : 4; row |= y >= start * 2 && y < (start + 14) * 2; }
+        for (unsigned i = 0; i < 8; ++i) { unsigned start = i ? 31 + (i-1)*29 : 0; row |= y >= start * 2 && y < (start + 14) * 2; }
         for (unsigned x = 0; x < captured.width * 2; ++x)
             if (captured.rgba[y * captured.width * 2 + x] >> 24) original_bounds &= row && x >= 24;
     }
@@ -153,7 +153,7 @@ int main() {
     high_font=true;page::write<std::uint8_t>(b.fade,128);
     check(page::draw_native_list(c,b)==2);
     check(captured.raster_scale==4 && ui::high_glyphs(captured) && ui::valid(captured));
-    check(captured.x==179 && captured.y==52 && captured.width==432 && captured.height==268);
+    check(captured.x==179 && captured.y==56 && captured.width==432 && captured.height==268);
     check(captured.glyphs.size()==original_quads.size());
     for(unsigned i=0;i<captured.glyphs.size();++i)
         check(captured.glyphs[i].x==original_quads[i].x && captured.glyphs[i].y==original_quads[i].y &&

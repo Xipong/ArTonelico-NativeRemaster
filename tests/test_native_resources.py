@@ -16,9 +16,9 @@ import unittest
 P=Path(__file__).resolve().parents[1]
 W=Path('/home/xipong/agent-work-main')
 B=W/'builds/ArTonelicoNative/private'
-G=B/'generated/retail-2f0a3fe2-native-remaster-v16i'
-R=B/'runtime-desktop-v2/runtime'
-ELF=B/'retail-files/SLPS_256.04'
+G=Path(os.environ.get('AT1_GENERATED', B/'generated/retail-2f0a3fe2-text-ascii'))
+R=P/'upstream/runtime/runtime'
+ELF=Path(os.environ.get('AT1_ELF', B/'retail-files/SLPS_256.04'))
 sys.path.insert(0,str(P/'tools'))
 import build_native_resources as producer
 import instrument_resource_units as instrumenter
@@ -65,6 +65,8 @@ def slices(folder,out):
             raw=source[start:end]
             bindings[f'{unit}:{lo:08x}-{hi or 0:08x}']=hashlib.sha256(raw.encode()).hexdigest()
             body+=raw
+            if hi is not None:
+                body+=f'\nthrow std::runtime_error("unexecuted slice fallthrough {hi:08X}");\n'
         for pc in (0x100388,0x1003c0,0x103784):
             body=body.replace(f'L_{pc:08X}:\n',f'L_{pc:08X}:\n    witness(c,0x{pc:x});\n')
         labels=set(re.findall(r'^(L_[0-9A-F]+):',body,re.M))
@@ -118,18 +120,23 @@ class NativeResourcesTests(unittest.TestCase):
             platforms={})
         shutil.copyfile(cls.obj/'native_resources_slices.hpp',cls.out/'native_resources_slices.hpp')
         cls.binaries=[]
-        compiler=W/'toolchains/clang-18.1.3/bin/clang++'
+        sources=[P/'tests/native_resources_fixture.cpp', *(P/'native'/name for name in (
+            'at1_native_resources.cpp','at1_resource_package.cpp','at1_resource_file.cpp',
+            'at1_native_lzr.cpp','at1_native_strings.cpp'))]
+        compiler=os.environ.get('CXX') or shutil.which('clang++')
+        if not compiler:
+            raise RuntimeError('existing Clang C++20 compiler required')
         exe=cls.obj/'native-resources'
         args=[compiler,'-std=c++20','-O1','-g0','-Wno-unused-label','-Wno-unused-variable',
             '-I'+str(P/'native'),'-I'+str(R/'include'),'-I'+str(cls.generated),'-I'+str(cls.obj),
-            P/'tests/native_resources_fixture.cpp',P/'native/at1_native_resources.cpp',P/'native/at1_resource_package.cpp',P/'native/at1_resource_file.cpp',P/'native/at1_native_lzr.cpp','-o',exe]
+            *sources,'-o',exe]
         run(args);cls.binaries.append(('linux',exe,False))
         cls.receipt['platforms']['linux']={'compiler':run([compiler,'--version']).splitlines()[0],'binary_sha256':sha(exe),'cases':{}}
         if os.environ.get('WINDOWS_CXX'):
             exe=cls.obj/'native-resources.exe';compiler=Path(os.environ['WINDOWS_CXX'])
             args=[compiler,'-std=c++20','-O1','-g0','-static','-Wno-unused-label','-Wno-unused-variable',
                 '-I'+winpath(P/'native'),'-I'+winpath(R/'include'),'-I'+winpath(cls.generated),'-I'+winpath(cls.obj),
-                winpath(P/'tests/native_resources_fixture.cpp'),winpath(P/'native/at1_native_resources.cpp'),winpath(P/'native/at1_resource_package.cpp'),winpath(P/'native/at1_resource_file.cpp'),winpath(P/'native/at1_native_lzr.cpp'),'-o',winpath(exe)]
+                *map(winpath,sources),'-o',winpath(exe)]
             run(args);cls.binaries.append(('windows',exe,True))
             cls.receipt['platforms']['windows']={'compiler':run([compiler,'--version']).splitlines()[0],'binary_sha256':sha(exe),'cases':{}}
         for platform,binary,_ in cls.binaries:

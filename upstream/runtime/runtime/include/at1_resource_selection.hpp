@@ -49,8 +49,21 @@ inline Source select_utf8(std::string_view path) {
 }
 inline void no_links(const fs::path &path) {
     auto at=path;
+#ifdef _WIN32
+    // The volume/share is the traversal root, not a descendant reparse point.
+    // Win32 does not admit GetFileAttributesW on a bare UNC server/share.
+    auto volume=at.root_path();
+    require(at.is_absolute() && !volume.empty(), "replacement requires an absolute path");
+    if (at.root_name().native().starts_with(L"\\\\")) {
+        const auto relative=at.relative_path();
+        require(!relative.empty(), "UNC replacement path requires a share");
+        volume /= *relative.begin();
+    }
+    if (!at.has_filename()) at=at.parent_path();
+#endif
     while (!at.empty()) {
 #ifdef _WIN32
+        if (at==volume) break;
         const auto attributes=GetFileAttributesW(at.c_str());
         require(attributes!=INVALID_FILE_ATTRIBUTES, "path is missing or inaccessible");
         require(!(attributes&FILE_ATTRIBUTE_REPARSE_POINT), "path traverses a link/junction");

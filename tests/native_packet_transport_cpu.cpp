@@ -1,6 +1,6 @@
 #include "at1_native_packets.hpp"
 #include "at1_caption_transport.hpp"
-#include "at1_scene_provenance.hpp"
+#include "at1_scene_capture.hpp"
 #include "at1_model_transport.hpp"
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
@@ -14,6 +14,7 @@
 #include <tuple>
 namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
+bool g_watch_on=false;
 namespace ee::live {bool loaded=false;bool has_loaded_libraries(){return loaded;}}
 namespace gif {
 void render(int,const std::uint8_t*,std::uint32_t);void transfer(int,const std::uint8_t*,std::uint32_t);

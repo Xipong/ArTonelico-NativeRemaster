@@ -1,8 +1,8 @@
 """Full retained RU opening V3/UI, actual no-window Windows acceptance.
 
-Run through agent-storage; NATIVE_OPENING_PREPARE=1 may create the NEW private
-native-v3 candidate directory exactly once (never overwrite). Otherwise an
-existing candidate is only verified. No game/GS, source archive or runtime edits.
+Run through agent-storage. The historical private native-v3 candidate is only
+verified if present; the UI under test is the canonical checkout package.
+No game/GS, source archive or runtime edits.
 """
 from __future__ import annotations
 import collections
@@ -19,10 +19,12 @@ PROJECT = Path(__file__).resolve().parents[1]
 WORKSPACE = Path('/home/xipong/agent-work-main')
 PRIVATE = WORKSPACE / 'builds/ArTonelicoNative/private'
 DELIVERY = PRIVATE / 'localization/ru-opening/delivery'
-CANDIDATE = PRIVATE / 'localization/ru-opening/native-v3'
-UI_EVIDENCE = WORKSPACE / 'logs/agent-runs/at1-ui-handoff-2f3b3a3c006e4db79060fa959f1f92f0/kept/out/native-ui-text/basic-ui.at1ui'
+HISTORICAL_CANDIDATE = PRIVATE / 'localization/ru-opening/native-v3'
+WORKBOOK_UI_EVIDENCE = WORKSPACE / 'logs/agent-runs/at1-ui-handoff-2f3b3a3c006e4db79060fa959f1f92f0/kept/out/native-ui-text/basic-ui.at1ui'
+CANONICAL_UI = PROJECT / 'localization/ru-opening/basic-ui.at1ui'
 EXPECTED_STORY = '58650f289f440ef9103234da5b466c10133479fa21326699c72d44999bb6b1ce'
-EXPECTED_UI = 'ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e'
+EXPECTED_WORKBOOK_UI = 'ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e'
+EXPECTED_UI = '6b4491cea1fd6b7083df4ed4700ddbe748e7cd59dd684ee9d34ccf9768812bfb'
 FONT = PROJECT / 'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf'
 COMPILER = os.environ.get('WINDOWS_CXX', str(WORKSPACE / 'toolchains/llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'))
 sys.path.insert(0, str(PROJECT / 'tools'))
@@ -82,7 +84,7 @@ class NativeOpeningPayloadTests(unittest.TestCase):
         receipt = {'format': 'at1-full-opening-native-gate-v1', 'pass': False,
                    'scope': 'actual native Windows no-window package admission/layout/source-bound publication; controlled RAM/parser/heap boundary',
                    'not_verified': ['game boot', 'dynamic actual game geometry', 'GS or visual acceptance',
-                                    'full story chronology', 'all 263 UI runtime consumers', 'native choice outcome execution',
+                                    'full story chronology', 'all 264 UI runtime consumers', 'native choice outcome execution',
                                     'actual guest heap allocator (covered separately)']}
         result_path = out / 'native-result.txt'
         result_path.write_text('NOT EXECUTED\n', encoding='utf-8')
@@ -97,7 +99,7 @@ class NativeOpeningPayloadTests(unittest.TestCase):
             'tests/native_opening_payload_test.cpp', 'tests/test_native_opening_payload.py')]
         before = {str(p.relative_to(PROJECT)): digest(p) for p in sources}
         immutable = [DELIVERY / 'opening-ru.overlay.json', DELIVERY / 'basic-ui-ru.source-bound.json',
-                     PRIVATE / 'localization/retail-catalog.json', UI_EVIDENCE, FONT]
+                     PRIVATE / 'localization/retail-catalog.json', WORKBOOK_UI_EVIDENCE, CANONICAL_UI, FONT]
         immutable_before = {str(p): digest(p) for p in immutable}
         receipt['source_sha256'] = before
         receipt['input_sha256'] = immutable_before
@@ -129,39 +131,32 @@ class NativeOpeningPayloadTests(unittest.TestCase):
                 # Retained authoring is never rewritten, transliterated or made
                 # to fit. Only the canonical V3 lowering is allowed.
                 self.assertEqual(replacement, story.lower(records[key]['segments'], overlay['targets'][key]['segments'], pairs, 3), key)
-            self.assertEqual(UI_EVIDENCE.stat().st_size, 18372)
-            self.assertEqual(digest(UI_EVIDENCE), EXPECTED_UI)
-            ui_bytes, ui_report = ui.compile_package((PRIVATE / 'retail-files/SLPS_256.04').read_bytes(),
-                                                     story.load_json(DELIVERY / 'basic-ui-ru.source-bound.json'))
-            self.assertEqual(ui_bytes, UI_EVIDENCE.read_bytes())
-            self.assertEqual((ui_report['count'], ui_report['direct_candidates'], ui_report['deferred_templates']), (263, 262, 1))
+            self.assertEqual(WORKBOOK_UI_EVIDENCE.stat().st_size, 18372)
+            self.assertEqual(digest(WORKBOOK_UI_EVIDENCE), EXPECTED_WORKBOOK_UI)
+            elf = (PRIVATE / 'retail-files/SLPS_256.04').read_bytes()
+            workbook_bytes, workbook_report = ui.compile_package(elf, story.load_json(DELIVERY / 'basic-ui-ru.source-bound.json'))
+            self.assertEqual(workbook_bytes, WORKBOOK_UI_EVIDENCE.read_bytes())
+            self.assertEqual((workbook_report['count'], workbook_report['direct_candidates'],
+                              workbook_report['deferred_templates']), (263, 262, 1))
+            ui_bytes, ui_report = ui.add_viola_caption(elf, workbook_bytes)
+            self.assertEqual((ui_report['count'], ui_report['direct_candidates'], ui_report['deferred_templates']), (264, 263, 1))
+            self.assertEqual(CANONICAL_UI.stat().st_size, 18422)
+            self.assertEqual(digest(CANONICAL_UI), EXPECTED_UI)
+            self.assertEqual(ui_bytes, CANONICAL_UI.read_bytes())
             receipt['story'] = {'size': len(payload), 'sha256': EXPECTED_STORY, 'version': 3,
                                 'authored_records': 1405, 'targets': 1404, 'dialogues': 1256, 'choices': 148,
                                 'source_validated_noops': noops, 'all_emitted_editorial_bytes_match_canonical_lowering': True,
                                 'compile_stdout': compile_result.stdout.strip()}
-            receipt['ui'] = {'size': len(ui_bytes), 'sha256': EXPECTED_UI, 'count': 263,
-                             'direct_candidates': 262, 'deferred_templates': 1,
-                             'retained_evidence_recompiled_byte_identically': True}
-            # New candidate directory only. A rerun never overwrites either
-            # payload, even with byte-identical data.
-            if os.environ.get('NATIVE_OPENING_PREPARE') == '1':
-                CANDIDATE.mkdir(exist_ok=False)
-                with (CANDIDATE / 'opening.at1ru').open('xb') as f:
-                    f.write(payload)
-                with (CANDIDATE / 'basic-ui.at1ui').open('xb') as f:
-                    f.write(UI_EVIDENCE.read_bytes())
-                receipt['candidate_created'] = True
-            else:
-                receipt['candidate_created'] = False
-            if CANDIDATE.exists():
-                self.assertEqual((CANDIDATE / 'opening.at1ru').stat().st_size, 11961934)
-                self.assertEqual(digest(CANDIDATE / 'opening.at1ru'), EXPECTED_STORY)
-                self.assertEqual((CANDIDATE / 'basic-ui.at1ui').stat().st_size, 18372)
-                self.assertEqual(digest(CANDIDATE / 'basic-ui.at1ui'), EXPECTED_UI)
-                receipt['candidate_directory'] = str(CANDIDATE)
-            ui_path = out / 'basic-ui.at1ui'
-            with ui_path.open('xb') as f:
-                f.write(UI_EVIDENCE.read_bytes())
+            receipt['ui'] = {'size': len(ui_bytes), 'sha256': EXPECTED_UI, 'count': 264,
+                             'direct_candidates': 263, 'deferred_templates': 1,
+                             'workbook_base_sha256': EXPECTED_WORKBOOK_UI,
+                             'canonical_ui_recompiled_byte_identically': True}
+            if HISTORICAL_CANDIDATE.exists():
+                self.assertEqual((HISTORICAL_CANDIDATE / 'opening.at1ru').stat().st_size, 11961934)
+                self.assertEqual(digest(HISTORICAL_CANDIDATE / 'opening.at1ru'), EXPECTED_STORY)
+                self.assertEqual((HISTORICAL_CANDIDATE / 'basic-ui.at1ui').stat().st_size, 18372)
+                self.assertEqual(digest(HISTORICAL_CANDIDATE / 'basic-ui.at1ui'), EXPECTED_WORKBOOK_UI)
+                receipt['historical_candidate_directory'] = str(HISTORICAL_CANDIDATE)
             runtime = PRIVATE / 'runtime-port/runtime/include'
             self.assertTrue((runtime / 'ps2/memory.hpp').is_file())
             receipt['runtime_include'] = str(runtime)
@@ -182,7 +177,7 @@ class NativeOpeningPayloadTests(unittest.TestCase):
             receipt['build_stderr'] = build.stderr[-6000:]
             receipt['exe_sha256'] = digest(exe)
             exe.chmod(0o700)
-            args = [winpath(ui_path), winpath(PRIVATE / 'retail-files/SLPS_256.04'),
+            args = [winpath(CANONICAL_UI), winpath(PRIVATE / 'retail-files/SLPS_256.04'),
                     winpath(PRIVATE / 'retail-files/RPK.BIN'), winpath(FONT)]
             bad = out / 'checksum-corrupted.at1ru'
             with bad.open('xb') as f:

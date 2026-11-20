@@ -17,6 +17,7 @@ bool outstanding_image = false;
 WGPUSurfaceGetCurrentTextureStatus acquire = WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
 WGPUStatus present_status = WGPUStatus_Success;
 bool missing_texture = false, missing_view = false;
+bool lose_on_submit = false, lose_on_present = false;
 std::uint64_t expected_window_frame=0;bool expected_window_receipt=false,window_ack_valid=true;
 std::uint64_t latest_ee_frame = 0;
 WGPUTexture texture = reinterpret_cast<WGPUTexture>(2);
@@ -45,6 +46,8 @@ void native_pointer_presented(std::uint64_t frame, bool success, bool source_vie
     if(frame==fake::expected_window_frame)
         fake::window_ack_valid=at1::window_ui::presented(frame,9,77)==fake::expected_window_receipt;
     fake::acks.push_back({frame, success,source_viewport_matches});
+    if (fake::lose_on_submit || fake::lose_on_present)
+        std::fprintf(stderr, "terminal source ACK %llu %d\n", static_cast<unsigned long long>(frame), int(success));
 }
 }
 
@@ -70,6 +73,8 @@ WGPUStatus wgpuSurfacePresent(WGPUSurface) {
     fake::outstanding_image = false;
     ++fake::presents;
     fake::inside_present = false;
+    if (fake::lose_on_present)
+        ps2::gs::gpu::on_device_lost(nullptr, WGPUDeviceLostReason_Unknown, {}, nullptr, nullptr);
     return fake::present_status;
 }
 void wgpuSurfaceConfigure(WGPUSurface, const WGPUSurfaceConfiguration *) {}
@@ -87,6 +92,12 @@ WGPUCommandBuffer wgpuCommandEncoderFinish(WGPUCommandEncoder, const WGPUCommand
     return reinterpret_cast<WGPUCommandBuffer>(12);
 }
 void wgpuQueueSubmit(WGPUQueue, std::size_t, const WGPUCommandBuffer *) { ++fake::submissions; }
+WGPUSubmissionIndex wgpuQueueSubmitForIndex(WGPUQueue queue, std::size_t count, const WGPUCommandBuffer *commands) {
+    wgpuQueueSubmit(queue, count, commands);
+    if (fake::lose_on_submit)
+        ps2::gs::gpu::on_device_lost(nullptr, WGPUDeviceLostReason_Unknown, {}, nullptr, nullptr);
+    return WGPUSubmissionIndex(fake::submissions);
+}
 void wgpuCommandBufferRelease(WGPUCommandBuffer) {}
 void wgpuCommandEncoderRelease(WGPUCommandEncoder) {}
 WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool, const WGPUSubmissionIndex *) { return true; }
@@ -101,7 +112,7 @@ WGPUComputePipeline wgpuDeviceCreateComputePipeline(WGPUDevice, const WGPUComput
 void wgpuShaderModuleRelease(WGPUShaderModule) { std::abort(); }
 }
 
-int main() {
+int main(int argc, char **argv) {
     using namespace ps2::gs::gpu;
     using fake::check;
     try {
@@ -109,6 +120,15 @@ int main() {
         g_surface_width = 1280; g_surface_height = 720;
         g_video_limits.maxTextureDimension2D = 16384;
         DisplaySource src{0, 640, 0, 0, 0, 640, 448, false, {}};
+        if (argc > 1) {
+            // A returning native submit publishes terminal device loss before
+            // either the sync owner or post worker can present its image.
+            fake::lose_on_submit = std::string_view(argv[1]) == "lose-on-submit";
+            fake::lose_on_present = std::string_view(argv[1]) == "lose-on-present";
+            present(src, 99);
+            post::drain();
+            throw std::runtime_error("native device loss did not terminate");
+        }
         std::size_t expected = 0;
         if (post::enabled()) {
             // Surface present is blocked after handover, while the EE advances.

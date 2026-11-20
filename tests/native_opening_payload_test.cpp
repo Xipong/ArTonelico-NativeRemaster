@@ -87,7 +87,7 @@ bool ui_bound(Cpu &c,const Target &t){
     return at1_ui_text::wants_buffer(c,0x132af0);
 }
 void shared_ui_case(Cpu &c,const Bytes &package,const std::vector<LoadSegment> &segments){
-    check(word(package,40)==263,"UI row count");auto off=word(package,44),ns=word(package,48),nt=word(package,52);
+    check(word(package,40)==264,"UI row count");auto off=word(package,44),ns=word(package,48),nt=word(package,52);
     check(word(package,56)==0,"first direct UI fixture");auto source=va_for(segments,off,ns);
     geometry(ui_object);st32(ui_object,source);baseline(c);c.r[4].w[0]=ui_object;
     auto before=Bytes(g_ram+ui_object,g_ram+ui_object+180);auto regs=c;
@@ -99,7 +99,7 @@ void shared_ui_case(Cpu &c,const Bytes &package,const std::vector<LoadSegment> &
     st32(ui_object,source);check(std::equal(before.begin(),before.end(),g_ram+ui_object),"UI changed native style/count fields");st32(ui_object,translated);
     c.r[29].w[0]-=2176;c.r[16].w[0]=ui_object;check(!observe(c,0x132e34),"UI measure exit fallthrough");
     check(ld32(ui_object)==source&&kernel::allocations==1,"UI scope/second allocation");
-    std::cout<<"{\"case\":\"actual_ui_shared_pool_scope\",\"direct_rows_exercised\":1,\"admitted_rows\":263,\"deferred_templates\":1,\"allocations\":1,\"source_va\":"<<source<<"}\n";
+    std::cout<<"{\"case\":\"actual_ui_shared_pool_scope\",\"direct_rows_exercised\":1,\"admitted_rows\":264,\"deferred_templates\":1,\"allocations\":1,\"source_va\":"<<source<<"}\n";
 }
 void choice_cases(Cpu &c){
     std::map<unsigned,std::vector<std::size_t>> events;
@@ -189,7 +189,7 @@ int main(int argc,char **argv){try{
     // CS30 is not an owned glyph: the original native fallback remains active.
     constexpr unsigned input=0x1702000;st8(input,'C');st8(input+1,'S');st8(input+2,'3');st8(input+3,'0');
     baseline(c);c.r[4].w[0]=input;nochange(c,0x131440);c.r[4].w[0]=input+2;nochange(c,0x131440);
-    std::cout<<"{\"case\":\"full_package_admission\",\"targets\":"<<config.targets.size()<<",\"dialogues\":1256,\"choices\":148,\"ui_rows\":263,\"owned_font_glyphs\":161,\"ELF_PT_LOAD_segments\":"<<segments.size()<<",\"pool_bytes\":"<<config.blob.size()<<",\"heap_allocations\":"<<kernel::allocations<<",\"core_configure_seconds\":"<<configure_seconds<<",\"CS30_not_rasterized\":true,\"layouts_pass\":"<<(layouts.failed==0?"true":"false")<<",\"no_window\":true,\"game_booted\":false,\"dynamic_game_geometry_or_GS_verified\":false}\n";
+    std::cout<<"{\"case\":\"full_package_admission\",\"targets\":"<<config.targets.size()<<",\"dialogues\":1256,\"choices\":148,\"ui_rows\":264,\"owned_font_glyphs\":161,\"ELF_PT_LOAD_segments\":"<<segments.size()<<",\"pool_bytes\":"<<config.blob.size()<<",\"heap_allocations\":"<<kernel::allocations<<",\"core_configure_seconds\":"<<configure_seconds<<",\"CS30_not_rasterized\":true,\"layouts_pass\":"<<(layouts.failed==0?"true":"false")<<",\"no_window\":true,\"game_booted\":false,\"dynamic_game_geometry_or_GS_verified\":false}\n";
     check(layouts.passed==1256&&layouts.failed==0,"full opening standard narrow layout gate failed; see LAYOUT_FAIL IDs above");
     check(!configure(std::filesystem::path{},std::filesystem::path{},std::filesystem::path{},Mode::present,font,why),"hot core reconfigure admitted");
     check(!at1_ui_text::configure({},elf,Mode::present,font,why),"hot UI reconfigure admitted");

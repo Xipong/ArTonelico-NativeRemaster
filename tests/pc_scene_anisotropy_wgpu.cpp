@@ -23,8 +23,9 @@ WGPUBuffer buffer(WGPUDevice d, unsigned size, WGPUBufferUsage usage) {
 }
 
 int main(int argc, char **argv) try {
-    check(argc == 5, "usage: fixture SHADER INPUT READBACK vulkan|dx12");
+    check(argc == 5, "usage: fixture SHADER INPUT READBACK vulkan|dx12|vulkan-cpu");
     const bool dx12 = std::string(argv[4]) == "dx12";
+    const bool software = std::string(argv[4]) == "vulkan-cpu";
     WGPUInstanceExtras extras{};
     extras.chain.sType = static_cast<WGPUSType>(WGPUSType_InstanceExtras);
     extras.backends = dx12 ? WGPUInstanceBackend_DX12 : WGPUInstanceBackend_Vulkan;
@@ -33,6 +34,7 @@ int main(int argc, char **argv) try {
     auto instance = wgpuCreateInstance(&id); check(instance, "instance");
     WGPURequestAdapterOptions options = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
     options.backendType = dx12 ? WGPUBackendType_D3D12 : WGPUBackendType_Vulkan;
+    options.forceFallbackAdapter = software;
     struct Adapter { WGPUAdapter handle{}; std::atomic<bool> done{}; } adapter;
     WGPURequestAdapterCallbackInfo acb = WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
     acb.mode = WGPUCallbackMode_AllowProcessEvents; acb.userdata1 = &adapter;
@@ -47,6 +49,7 @@ int main(int argc, char **argv) try {
     };
     wait(adapter); check(adapter.handle, "adapter");
     WGPUAdapterInfo info = WGPU_ADAPTER_INFO_INIT; wgpuAdapterGetInfo(adapter.handle, &info);
+    check(!software || info.adapterType == WGPUAdapterType_CPU, "expected Vulkan CPU adapter");
     std::cout << "adapter="; std::cout.write(info.device.data, info.device.length);
     std::cout << " backend=" << argv[4] << '\n';
     wgpuAdapterInfoFreeMembers(info);

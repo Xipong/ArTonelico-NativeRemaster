@@ -1,4 +1,4 @@
-> Historical checkpoint: this document records its original revision. The current supported build and removed routes are described in [native-only-pipeline.md](native-only-pipeline.md). Commands for retired backends below are not current instructions.
+> Historical checkpoint: this document records its original revision. The current supported build and removed routes are described in [native-only-pipeline.md](native-only-pipeline.md). The old Win32 frontend and its dedicated GUI probe are gone. For a current private-desktop game run, use [`tools/probe_portable.py`](../tools/probe_portable.py) against the embedded `ArTonelico.exe`.
 
 # Native Windows frontend
 

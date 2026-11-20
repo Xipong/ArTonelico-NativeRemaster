@@ -241,6 +241,13 @@ class NativeOverlayTests(unittest.TestCase):
         overlay['targets'][self.id]['segments'][0]['text'] = text
         return comp.compile_package(self.source, self.catalog, overlay, version)
 
+    def test_nemo_arrival_marker_follows_real_text_publication_once(self):
+        result = subprocess.run([str(self.lexe), 'nemo-arrival', str(PROJECT/'localization/ru-opening/opening.at1ru'),
+                                 str(self.source.executable), str(self.source.rpk)],
+                                capture_output=True, text=True, check=True)
+        self.assertEqual([line for line in result.stderr.splitlines() if line.startswith('[at1-story]')],
+                         ['[at1-story] nemo-arrival source=Event/44.evd:dialogue/0 status=published'])
+
     def test_installed_editable_story_roundtrip_and_runtime_publication(self):
         story = PROJECT / 'localization/ru-opening/opening.at1ru'
         shipped = story.with_suffix('.at1text')

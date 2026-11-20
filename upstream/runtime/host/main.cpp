@@ -19,6 +19,7 @@
 #include "music_capture_file.hpp"
 #include "at1_desktop_pointer.hpp"
 #include "at1_battle_pointer.hpp"
+#include "at1_scene_capture.hpp"
 
 // Private diagnostic close; no AOT/public header dependency.
 namespace ps2::at1_desktop_pointer {void finish_diagnostics();}
@@ -987,7 +988,8 @@ static int run_game(int argc, char **argv) {
         }
         ps2::at1_battle_pointer::set_hooks({
             [](ps2::Cpu &c, ps2::at1_battle_pointer::Seam seam) {
-                ps2::at1_desktop_pointer::session().battle_observe(c, seam, {ps2::g_ram, ps2::kRamSize});
+                if (!ps2::at1_scene_capture::dispatch_battle_hse(c, seam))
+                    ps2::at1_desktop_pointer::session().battle_observe(c, seam, {ps2::g_ram, ps2::kRamSize});
             },
             [](ps2::Cpu &c, std::uint32_t original) {
                 return ps2::at1_desktop_pointer::session().selector_pressed(c, {ps2::g_ram, ps2::kRamSize}, original);

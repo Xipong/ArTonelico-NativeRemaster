@@ -1,4 +1,7 @@
 #include "at1_model_transport.hpp"
+#include "at1_title_backdrop.hpp"
+#include "at1_fmv_hooks.hpp"
+#include "at1_ordered_gif_capture.hpp"
 #include "gs.hpp"
 #include "readback_profile.hpp"
 #include "ps2/native_pointer.hpp"
@@ -13,6 +16,7 @@
 #include "../kernel.hpp"
 #ifdef PS2_GPU
 #include "gpu/gpu.hpp"
+#include "at1_fmv_transaction.hpp"
 #endif
 
 #include "ps2/hitch.hpp"
@@ -72,15 +76,190 @@ constexpr bool gpu_on() { return false; }
 // A synchronous admission only, not a present/ACK. The native canvas is owned
 // by this EE call until render has copied it into its submit arena. Queue order
 // includes the VU outbox, and no pointer/pending native work enters a savestate.
+enum class TitleOp { none, begin, finish, cancel };
+enum class FmvOp { none, begin, finish };
 struct NativeUiRequest : std::enable_shared_from_this<NativeUiRequest> {
     const at1::native_ui::Canvas *canvas = nullptr;
     const at1::window_ui::Canvas *window = nullptr;
+    const at1_title_backdrop::Plan *title = nullptr;
+    std::uint64_t title_id{};
+    TitleOp title_op{};
+    at1_fmv::Frame *movie_frame{};
+    std::uint64_t movie_id{};
+    FmvOp movie_op{};
     std::atomic<std::uint32_t> done{0};
     bool accepted = false;
 };
 std::uint64_t g_native_ui_accepted = 0, g_native_ui_refused = 0;
 std::uint64_t g_native_packets_rendered = 0;
 bool native_sprite_ready();
+#ifdef PS2_GPU
+// Only the synchronous, prevalidated replay sets this. No queued work can
+// run while it is set; retail transfers and draws outside replay are untouched.
+void (*title_replay)(const State &, const Vertex *) = nullptr;
+void (*fmv_kick)(const State &, const Vertex *) = nullptr;
+#endif
+struct TitleCapture : OrderedGifCapture<at1_title_backdrop::max_capture_qwc> {
+    at1_title_backdrop::Plan plan{};
+    void replay() { OrderedGifCapture::replay(gif::render); }
+};
+TitleCapture g_title_capture;
+// Nothing outside this PATH3 run may be reordered: drain the saved prefix
+// before any other operation (including reset, vblank, overflow or PATH1/2).
+bool stage_title_gif(const queue::Header &h, const std::uint8_t *payload) {
+    if (!g_title_capture.id) return false;
+    if (h.type == queue::kNativeUi) {
+        std::uintptr_t pointer;
+        std::memcpy(&pointer, payload, sizeof pointer);
+        const auto *req = reinterpret_cast<NativeUiRequest *>(pointer);
+        if (req->title_op != TitleOp::none && req->title_id == g_title_capture.id) return false;
+    }
+    if (h.type == queue::kGif && h.arg0 == 3 && g_title_capture.append(payload, h.arg1, h.bytes)) return true;
+    static bool reported = false;
+    if (!reported) {
+        reported = true;
+        std::fprintf(stderr,"[native-title-packet] interrupted type=%u arg0=%u arg1=%u bytes=%u captured_qwc=%u messages=%u\n",
+                     unsigned(h.type), unsigned(h.arg0), unsigned(h.arg1), unsigned(h.bytes),
+                     g_title_capture.used, g_title_capture.messages);
+    }
+    g_title_capture.replay();
+    return false;
+}
+bool render_title(const NativeUiRequest &request, bool transfer_blocked) {
+#ifdef PS2_GPU
+    auto &capture = g_title_capture;
+    if (request.title_op == TitleOp::begin) {
+        if (capture.id) capture.replay();
+        if (transfer_blocked || !gpu_on() || !native_sprite_ready() || !gif::native_ui_render_ready() ||
+            at1::model_transport::receiver.active()) return false;
+        capture.plan = *request.title;
+        capture.id = request.title_id;
+        return true;
+    }
+    if (capture.id != request.title_id) return false;
+    const auto sampling = at1_title_backdrop::Sampling{g_state.prmodecont, g_state.ctx[0].clamp, g_state.ctx[0].tex1};
+    at1_title_backdrop::Sampling first{};
+    if (transfer_blocked || request.title_op != TitleOp::finish) {
+        static bool reported = false;
+        if (transfer_blocked && !reported) {
+            reported = true;
+            std::fprintf(stderr,"[native-title-packet] transfer blocked at commit captured_qwc=%u messages=%u\n",
+                         capture.used,capture.messages);
+        }
+        capture.replay();
+        return false;
+    }
+    at1_title_backdrop::PacketMismatch mismatch;
+    if (!at1_title_backdrop::qualify(std::span(capture.bytes).first(capture.used), capture.plan, sampling, first, &mismatch)) {
+        static bool reported[3]{};
+        const unsigned branch = capture.plan.direct ? 2 : capture.plan.count == 2 ? 1 : 0;
+        if (!reported[branch]) {
+            reported[branch]=true;
+            std::fprintf(stderr,"[native-title-packet] validator branch=%u captured_qwc=%u messages=%u stage=%s qwc=%u expected=%016llx/%016llx actual=%016llx/%016llx\n",
+                         branch, capture.used, capture.messages, mismatch.stage, mismatch.qwc,
+                         static_cast<unsigned long long>(mismatch.expected_low), static_cast<unsigned long long>(mismatch.expected_high),
+                         static_cast<unsigned long long>(mismatch.actual_low), static_cast<unsigned long long>(mismatch.actual_high));
+        }
+        capture.replay();
+        return false;
+    }
+    State state = g_state;
+    state.ctx[0].clamp = first.clamp;
+    state.ctx[0].tex1 = first.tex1;
+    if (!gpu::prepare_title(state, capture.plan)) {
+        static bool reported = false;
+        if (!reported) {
+            reported = true;
+            std::fputs("[native-title-packet] exact packet accepted; renderer admission refused\n",stderr);
+        }
+        capture.replay();
+        return false;
+    }
+    // The complete immutable stream was checked before the first suppression.
+    // Preserve its register writes, texture flushes and packet accounting.
+    struct ReplayScope {
+        ReplayScope() { title_replay = gpu::consume_title_sprite; }
+        ~ReplayScope() { title_replay = nullptr; }
+    } replay;
+    capture.replay();
+    return true;
+#else
+    (void)request;
+    (void)transfer_blocked;
+    return false;
+#endif
+}
+#ifdef PS2_GPU
+OrderedGifCapture<at1_fmv::transaction_qwc, 1024> g_fmv_capture;
+at1_fmv::FrameMaterial g_fmv_material;
+at1_fmv::FrameReplay *g_fmv_replay{};
+struct MovieCounters { unsigned accepted{}, refused{}, opening{}, ending{}, roll{}, roll_refused{}; };
+MovieCounters g_fmv_counts;
+
+bool stage_fmv_gif(const queue::Header &h, const std::uint8_t *payload) {
+    if (!g_fmv_capture.id) return false;
+    bool own = false;
+    if (h.type == queue::kNativeUi && h.bytes == sizeof(std::uintptr_t)) {
+        std::uintptr_t pointer;
+        std::memcpy(&pointer, payload, sizeof pointer);
+        const auto &req = *reinterpret_cast<const NativeUiRequest *>(pointer);
+        own = req.movie_op == FmvOp::finish && req.movie_id == g_fmv_capture.id;
+    }
+    return g_fmv_capture.stage(h,payload,own,gif::render);
+}
+
+bool render_fmv(NativeUiRequest &request, bool transfer_blocked) {
+    const bool ready = !transfer_blocked && gpu_on() && gpu::can_draw_fmv() &&
+        native_sprite_ready() && gif::native_ui_render_ready() && !at1::model_transport::receiver.active();
+    if (request.movie_op == FmvOp::begin) {
+        if (!ready || g_title_capture.id || g_fmv_capture.id || !request.movie_id) return false;
+        g_fmv_capture.id = request.movie_id;
+        return true;
+    }
+    const auto staged = g_fmv_capture.used;
+    const auto picture = request.movie_frame ? request.movie_frame->picture : 0;
+    const auto record = request.movie_frame ? request.movie_frame->record : 0;
+    auto &counts = g_fmv_counts;
+    const bool roll = record==85;
+    const bool log_refusal = (roll ? counts.roll_refused : counts.refused) < 4;
+    at1_fmv::Refusal why;
+    const auto before = g_state.ctx[0];
+    const unsigned prmodecont = g_state.prmodecont, scanmsk = g_state.scanmsk;
+    const bool committed = at1_fmv::commit(g_fmv_capture, request.movie_id, request.movie_frame,
+        g_state, g_fmv_material, ready, gif::render, [](at1_fmv::FrameReplay &prepared, auto &&drain) {
+            struct Scope {
+                Scope(at1_fmv::FrameReplay &replay) {
+                    g_fmv_replay = &replay;
+                    fmv_kick = [](const State &s, const Vertex *v) { g_fmv_replay->kick(s,v,gpu::draw_fmv); };
+                }
+                ~Scope() { fmv_kick = nullptr; g_fmv_replay = nullptr; }
+            } scope(prepared);
+            drain();
+        }, log_refusal ? &why : nullptr);
+    if (committed) {
+        ++counts.accepted;
+        if (record == 35) ++counts.opening;
+        else if (record == 94) ++counts.ending;
+        else if (roll) ++counts.roll;
+    } else {
+        ++counts.refused;
+        if (roll) ++counts.roll_refused;
+    }
+    if (committed ? (roll ? counts.roll : counts.accepted) <= 4 : log_refusal)
+        std::fprintf(stderr,"[native-fmv] record=%u picture=%u qwc=%u result=%s\n",record,picture,staged,
+                     committed ? "one-whole-draw" : "original-path");
+    if (!committed && log_refusal) {
+        const auto u64=[](auto n){return static_cast<unsigned long long>(n);};
+        std::fprintf(stderr,"[native-fmv-refusal] stage=%s qword=%zu actual=%016llx/%016llx expected=%016llx/%016llx\n",
+            why.stage,why.qword,u64(why.actual[0]),u64(why.actual[1]),u64(why.expected[0]),u64(why.expected[1]));
+        if (!std::strcmp(why.stage,"draw-state"))
+            std::fprintf(stderr,"[native-fmv-state] prmodecont=%u scanmsk=%u frame=%llx scissor=%llx xyoffset=%llx zbuf=%llx test=%llx clamp=%llx tex1=%llx\n",
+                prmodecont,scanmsk,u64(before.frame),u64(before.scissor),u64(before.xyoffset),u64(before.zbuf),u64(before.test),u64(before.clamp),u64(before.tex1));
+    }
+    return committed;
+}
+#endif
+
 void retire_native_sprite(const at1::native_ui::Canvas &canvas);
 void retire_native_texture(const at1::native_ui::Canvas &canvas);
 bool render_native_ui(const at1::native_ui::Canvas &canvas) {
@@ -435,7 +614,7 @@ std::size_t g_carried = 0;
 
 void feed_image(const std::uint8_t *data, std::size_t bytes) {
 #ifdef PS2_GPU
-    if (gpu_on() && (g_state.trxdir & 3u) == 0) gpu::image_data(data, bytes);
+    if (!title_replay && gpu_on() && (g_state.trxdir & 3u) == 0) gpu::image_data(data, bytes);
 #else
     (void)data, (void)bytes;
 #endif
@@ -613,6 +792,7 @@ void render_reset() {
     at1::native_packets::reset();
 
 #ifdef PS2_GPU
+    if (gpu::title_pending) gpu::reset_title();
     gpu::reset_downloads(true);
     g_seen_ranges.clear();
     g_transfer_stale = false;
@@ -632,6 +812,7 @@ void soft_reset() {
     at1::native_packets::reset();
 
 #ifdef PS2_GPU
+    if (gpu::title_pending) gpu::reset_title();
     gpu::reset_downloads(false);
 #endif
     std::uint32_t clut[512];
@@ -848,6 +1029,139 @@ void transfer(const State &s, std::uint64_t dir) {
 
 }
 
+namespace at1_title_backdrop {
+namespace {
+thread_local const Cpu *lease_cpu;
+thread_local std::uint32_t lease_sp;
+thread_local std::uint64_t lease_id, next_id;
+thread_local unsigned lease_branch;
+bool active(const Cpu &c) { return lease_cpu == &c && lease_sp == c.r[29].w[0]; }
+}
+
+static bool submit(TitleOp op, std::uint64_t id, const Plan *plan = nullptr) {
+    auto request = std::make_shared<NativeUiRequest>();
+    request->title = plan;
+    request->title_id = id;
+    request->title_op = op;
+    const auto pointer = reinterpret_cast<std::uintptr_t>(request.get());
+    queue::post(queue::kNativeUi, 0, 0, &pointer, sizeof pointer);
+    queue::outbox().flush();
+    for (auto done = request->done.load(std::memory_order_acquire); !done; done = request->done.load(std::memory_order_acquire))
+        queue::wait(request->done, done);
+    return request->accepted;
+}
+static bool refuse(unsigned mode, SourceCheck check, const char *render_reason) {
+    // Report each refusal once per exact title branch on the EE owner. The
+    // shared gallery/cutscene callers are excluded by the source stack guard.
+    static thread_local std::array<unsigned, 3> seen{};
+    static constexpr std::array reason = {"unrelated", "packet-bounds", "alpha", "image-range",
+                                           "descriptor-geometry", "material", "nonneutral", "render-admission"};
+    const auto index = static_cast<unsigned>(check);
+    if (const auto bit = 1u << index; !(seen[mode] & bit)) {
+        seen[mode] |= bit;
+        std::fprintf(stderr, "[native-title-source] branch=%s refused=%s; original path retained\n",
+                     mode == 2 ? "direct" : mode == 1 ? "two" : "one", render_reason ? render_reason : reason[index]);
+    }
+    return false;
+}
+bool arm(Cpu &c, std::uint32_t packet, bool transition, bool direct) {
+    static const bool original = [] {
+        const auto *v=std::getenv("PS2_AT1_TITLE_ORIGINAL");
+        if (!v || (std::strcmp(v,"1") && std::strcmp(v,"unclamped"))) return false;
+        std::fputs("[native-title] QA uses the original strip producer\n",stderr);
+        return true;
+    }();
+    if (original) return false;
+    SourceCheck check;
+    const auto plan = from_source({PS2_RAM, kRamSize}, c.r[29].w[0], packet, transition, direct, &check);
+    if (check == SourceCheck::unrelated) return false;
+    const unsigned mode = direct ? 2 : transition ? 1 : 0;
+    if (!plan.count) return refuse(mode, check, nullptr);
+    if (!gpu_on() || !queue::active() || queue::role() != queue::Role::Emulation ||
+        (!queue::vu_active() && !gif::native_ui_transfer_ready())) return refuse(mode, check, "transfer-owner");
+    if (lease_cpu) submit(TitleOp::cancel, lease_id);
+    lease_cpu = nullptr;
+    if (!++next_id) ++next_id;
+    if (!submit(TitleOp::begin, next_id, &plan)) return refuse(mode, check, "render-begin");
+    lease_id = next_id; lease_branch = mode;
+    lease_cpu = &c; lease_sp = c.r[29].w[0];
+    return true;
+}
+bool finish(const Cpu &c) {
+    if (!active(c)) return false;
+    lease_cpu = nullptr;
+    return submit(TitleOp::finish, lease_id) || refuse(lease_branch, SourceCheck::ready, "packet-or-render-commit");
+}
+void end(const Cpu &c) {
+    if (!active(c)) return;
+    lease_cpu = nullptr;
+    submit(TitleOp::cancel, lease_id);
+}
+}
+
+namespace at1_fmv {
+#ifdef PS2_GPU
+namespace {
+thread_local SourceLease movie_lease;
+thread_local std::uint64_t next_movie_token;
+
+bool send_movie(FmvOp op, std::uint64_t token, Frame *frame = nullptr) try {
+    auto request = std::make_shared<NativeUiRequest>();
+    request->movie_op = op;
+    request->movie_id = token;
+    request->movie_frame = frame;
+    const auto pointer = reinterpret_cast<std::uintptr_t>(request.get());
+    queue::post(queue::kNativeUi, 0, 0, &pointer, sizeof pointer);
+    queue::outbox().flush();
+    for (auto done = request->done.load(std::memory_order_acquire); !done; done = request->done.load(std::memory_order_acquire))
+        queue::wait(request->done, done);
+    return request->accepted;
+} catch (const std::bad_alloc &) { return false; }
+}
+#endif
+
+void arm(const Cpu &c) {
+#ifdef PS2_GPU
+    // AT_OP01 and point-sampled OP_ROLL1 passed live A/B. ENDING20 is still
+    // opt-in. All enabled profiles must still pass the whole transaction.
+    static const Playback playback = [] {
+        const char *mode=std::getenv("PS2_AT1_FMV_MODE");
+        if (mode && !std::strcmp(mode,"original")) return Playback::original;
+        if (mode && !std::strcmp(mode,"whole-qa")) return Playback::qa_whole;
+        return Playback::player;
+    }();
+    if (playback == Playback::original || !queue::active() || queue::role() != queue::Role::Emulation || !gpu_on() ||
+        (!queue::vu_active() && !gif::native_ui_transfer_ready())) return;
+    const auto record=first_upload_candidate({PS2_RAM,kRamSize},c,playback);
+    if (!record) return;
+    movie_lease = {};
+    if (!++next_movie_token) ++next_movie_token;
+    if (send_movie(FmvOp::begin,next_movie_token)) movie_lease.begin(c,next_movie_token,record);
+#else
+    (void)c;
+#endif
+}
+
+void ready(const Cpu &c) {
+#ifdef PS2_GPU
+    movie_lease.observe({PS2_RAM,kRamSize},c);
+#else
+    (void)c;
+#endif
+}
+
+void finish(const Cpu &c) {
+#ifdef PS2_GPU
+    if (!movie_lease.matches(c)) return;
+    const auto complete = c.r[17].w[0] == geometry(movie_lease.record).strips();
+    send_movie(FmvOp::finish,movie_lease.id,complete && movie_lease.frame ? &*movie_lease.frame : nullptr);
+    movie_lease = {};
+#else
+    (void)c;
+#endif
+}
+}
+
 // Inlined into the PACKED run (write_packed_run): as a call of its own it cost the ship about 0.15 ms of the drawing thread a frame.
 [[gnu::always_inline]] static inline void kick(bool draw) {
     State &s = g_state;
@@ -859,7 +1173,9 @@ void transfer(const State &s, std::uint64_t dir) {
         if (!trace::g_any || trace::draw(s, needed)) {
             at1_scene_provenance::primitive(prim,s.queue,needed);
 #ifdef PS2_GPU
-            if (gpu_on()) gpu::draw(s, s.queue, needed);
+            if (title_replay) title_replay(s, s.queue);
+            else if (fmv_kick) fmv_kick(s, s.queue);
+            else if (gpu_on()) gpu::draw(s, s.queue, needed);
 #endif
         }
         ++g_primitives;
@@ -983,7 +1299,7 @@ void write(std::uint32_t reg, std::uint64_t value) {
         g_transfer = Transfer{};
         g_carried = 0;
 #ifdef PS2_GPU
-        if (gpu_on()) {
+        if (gpu_on() && !title_replay) {
             if ((value & 3u) == 0) gpu::image_begin(s);
             else if ((value & 3u) == 2) gpu::local_copy(s);
             else if ((value & 3u) == 1) download_source(s);
@@ -1624,10 +1940,25 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             step_cpu = hitch::thread_cpu_ms();
             if (!cpu_at_start) cpu_at_start = step_cpu;
         }
+        if (g_title_capture.id && stage_title_gif(h, payload)) {
+            queue::render().pop(h);
+            continue;
+        }
+#ifdef PS2_GPU
+        if (stage_fmv_gif(h, payload)) {
+            queue::render().pop(h);
+            continue;
+        }
+#endif
+        std::optional<hitch::GifWork> gif_work;
         switch (h.type) {
-        case queue::kGif:
+        case queue::kGif: {
+            if (hitch_on) gif_work.emplace();
+            hitch::GifWork::Message sample(gif_work ? &*gif_work : nullptr,step_start);
             if(at1::model_transport::receiver.active()) at1::model_transport::receiver.packet(h.arg0);
-            gif::render(static_cast<int>(h.arg0), payload, h.arg1); break;
+            gif::render(static_cast<int>(h.arg0), payload, h.arg1);
+            break;
+        }
         case queue::kModelOwnership: {
             if(h.bytes!=sizeof(at1::model_transport::Marker)) at1::model_transport::receiver.reset();
             else { at1::model_transport::Marker m;std::memcpy(&m,payload,sizeof m);
@@ -1662,6 +1993,9 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             std::memcpy(&regs, payload, sizeof regs);
             g_present_frame = h.arg0;
             g_present_aspect = h.arg1 == 1 ? 0 : h.arg1 == 2 ? 1 : -1;
+#ifdef PS2_GPU
+            if (gpu::title_pending) gpu::reset_title();
+#endif
             on_present(regs);
             presented = true;
             break;
@@ -1670,11 +2004,18 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
             serve_state(payload); break;
         case queue::kNativeUi: {
-            if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
             std::uintptr_t pointer;
             std::memcpy(&pointer, payload, sizeof pointer);
             auto request = reinterpret_cast<NativeUiRequest *>(pointer)->shared_from_this();
-            request->accepted = !h.arg0 && (request->window?render_window_ui(*request->window):render_native_ui(*request->canvas));
+            if (request->movie_op != FmvOp::none) {
+#ifdef PS2_GPU
+                request->accepted = render_fmv(*request, h.arg0 != 0);
+#endif
+            } else {
+                if (request->title_op == TitleOp::none && at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
+                request->accepted = request->title_op != TitleOp::none ? render_title(*request, h.arg0 != 0) :
+                    !h.arg0 && (request->window ? render_window_ui(*request->window) : render_native_ui(*request->canvas));
+            }
             request->done.store(1, std::memory_order_release);
             queue::notify(request->done);
             break;
@@ -1714,9 +2055,25 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             busy[kind] += ms;
             ++messages[kind];
             if (h.type == queue::kVblank) last_frame = h.arg0;
-            if (ms > hitch::threshold_ms())
-                std::fprintf(stderr, "[hitch] window thread: one message of kind %u (arg %u, %u bytes) took %.1f ms (its CPU time %.1f ms), around frame %u\n", h.type, h.arg0, h.arg1, ms,
-                             hitch::thread_cpu_ms() - step_cpu, last_frame);
+            if (ms > hitch::threshold_ms()) {
+                std::fprintf(stderr, "[hitch] window thread: one message of kind %u (arg0=%u arg1=%u, %u payload bytes) took %.1f ms (its CPU time %.1f ms), around frame %u\n",
+                             h.type, h.arg0, h.arg1, h.bytes, ms, hitch::thread_cpu_ms() - step_cpu, last_frame);
+                if (gif_work) {
+                    std::fprintf(stderr,"[hitch-gif] frame=%u path=%u qwc=%u",last_frame,h.arg0,h.arg1);
+                    for (unsigned i=0;i<hitch::GifWork::count;++i)
+                        std::fprintf(stderr," %s_ms=%.2f",hitch::GifWork::names[i],
+                            std::chrono::duration<double,std::milli>(gif_work->times[i]).count());
+                    std::fprintf(stderr," tile_shapes=%llu tile_refs=%llu clut_full=%llu submits=%llu commands=%llu clut_dispatches=%llu clut_loads=%llu arena_bytes=%llu\n",
+                        static_cast<unsigned long long>(gif_work->tile_shapes),
+                        static_cast<unsigned long long>(gif_work->tile_refs),
+                        static_cast<unsigned long long>(gif_work->clut_full),
+                        static_cast<unsigned long long>(gif_work->submits),
+                        static_cast<unsigned long long>(gif_work->commands),
+                        static_cast<unsigned long long>(gif_work->clut_dispatches),
+                        static_cast<unsigned long long>(gif_work->clut_loads),
+                        static_cast<unsigned long long>(gif_work->arena_bytes));
+                }
+            }
             if (presented) {
                 double total = 0;
                 for (const double b : busy) total += b;
@@ -1804,6 +2161,12 @@ void stats() {
     if (const std::string spec = os::env("PS2_DUMP_VRAM"); !spec.empty()) dump_region(spec.c_str());
     if (const std::string raw = os::env("PS2_DUMP_VRAM_RAW"); !raw.empty()) dump_raw(raw.c_str());
 #ifdef PS2_GPU
+    if (g_fmv_counts.accepted || g_fmv_counts.refused)
+        std::fprintf(stderr,"[native-fmv-summary] whole=%u fallback=%u opening35=%u ending94=%u\n",
+                     g_fmv_counts.accepted,g_fmv_counts.refused,g_fmv_counts.opening,g_fmv_counts.ending);
+    if (g_fmv_counts.roll || g_fmv_counts.roll_refused)
+        std::fprintf(stderr,"[native-fmv-roll-summary] record=85 whole=%u fallback=%u\n",
+                     g_fmv_counts.roll,g_fmv_counts.roll_refused);
     gpu::stats();
 #endif
     std::fprintf(stderr, "[gs] %llu primitives drawn, register writes:", static_cast<unsigned long long>(g_primitives));

@@ -119,6 +119,44 @@ def transform_unit(name, text):
     return text if text.startswith(INCLUDE) else INCLUDE+text
 
 
+def bind_title_backdrop(source):
+    """Called only after the complete original 000D unit was authenticated.
+
+    Keep the first iteration's original upload/author/submit calls. The
+    render owner decides on their exact ordered GIF bytes before the backedge;
+    refusal replays them untouched and the original loop continues.
+    """
+    ns = 'ps2::gs::at1_title_backdrop'
+    anchors = ('001346DC', '00134840')
+    for label, index, transition in zip(anchors, (19, 16), ('true', 'false')):
+        anchor = f'L_{label}:\n'
+        if source.count(anchor) != 1:
+            raise ValueError('missing native title loop head')
+        # The prologue has latched the packet owner in s2 on both paths.
+        source = source.replace(anchor, anchor +
+            f'    if (!c.r[{index}].w[0]) {ns}::arm(c, c.r[18].w[0], {transition});\n', 1)
+
+    direct = 'L_001345B4:\n'
+    if source.count(direct) != 1:
+        raise ValueError('missing neutral title transfer continuation')
+    source = source.replace(direct, direct +
+        f'    {ns}::arm(c, c.r[16].w[0], false, true);\n', 1)
+    direct_end = 'L_001345D8:\n'
+    if source.count(direct_end) != 1:
+        raise ValueError('missing neutral title transfer end')
+    source = source.replace(direct_end, direct_end + f'    {ns}::finish(c);\n', 1)
+    for label in ('001346D4', '00134838'):
+        pattern = r'(if \(c\.r\[15\]\.d\[0\] != 0ull)(\) \{[^\n]+goto L_' + label + r'; \})'
+        source, n = re.subn(pattern, rf'\1 && !{ns}::finish(c)\2', source)
+        if n != 1:
+            raise ValueError('missing native title backedge')
+    anchor = 'L_001348A4:\n'
+    if source.count(anchor) != 1:
+        raise ValueError('missing native title epilogue')
+    return ('#include "at1_title_backdrop.hpp"\n' +
+            source.replace(anchor, anchor + f'    {ns}::end(c);\n', 1))
+
+
 def instrument(folder, output, elf):
     folder, output = plain_path(folder), plain_path(output)
     if output.exists() or output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
@@ -135,6 +173,7 @@ def instrument(folder, output, elf):
     result = dict(files)
     for name in UNIT_SHA256:
         result[name] = transform_unit(name, files[name].decode()).encode()
+    result['unit_000D.cpp'] = bind_title_backdrop(result['unit_000D.cpp'].decode()).encode()
     project=Path(__file__).resolve().parents[1]
     from instrument_pointer_units import DESKTOP_SOURCES
     receipt = {'adapter_sources': {n: sha((project/n).read_bytes()) for n in DESKTOP_SOURCES}, 'format': 'at1-menu-keyboard-v1', 'elf_sha256': ELF_SHA256,

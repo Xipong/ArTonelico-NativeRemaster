@@ -112,7 +112,8 @@ enum class Seam { command_enter, command_ready, command_return, draw_begin,
                   draw_end, icon_enter, primitive_drawn, label_drawn, before_selector,
                   target_enter, target_return, target_ready, target_draw_begin,
                   target_draw_end, body_enter, body_renderer, body_drawn,
-                  before_target_selector, actor_reset, before_ring_navigation };
+                  before_target_selector, actor_reset, before_ring_navigation,
+                  hse_reserve_a, hse_reserve_b, hse_thunk_return };
 struct Hooks {
     void (*observe)(Cpu &, Seam){};
     std::uint32_t (*pressed)(Cpu &, std::uint32_t){};

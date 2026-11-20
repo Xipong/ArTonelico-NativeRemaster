@@ -2,6 +2,8 @@
 // are controlled boundaries; unknown edges trap. No kernel/game/GPU is launched.
 #include "at1_native_resources.hpp"
 #include "at1_native_lzr.hpp"
+#include "at1_native_strings.hpp"
+#include "at1_model_resource_hooks.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/state.hpp"
 #include "units.hpp"

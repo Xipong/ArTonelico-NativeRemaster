@@ -30,12 +30,17 @@ def producer_hooks():
         'model_resource': SimpleNamespace(SITES=literal(tree('instrument_model_resource_units.py'), 'SITES')),
         'SCENE_QUERIES': literal(tree('instrument_scene_units.py'), 'SCENE_QUERIES'),
         'STRLEN_LOOPS': literal(module, 'STRLEN_LOOPS'),
+        'EVENT_VM_BODIES': literal(module, 'EVENT_VM_BODIES'),
+        'ITEM_EFFECT_HOOKS': literal(module, 'ITEM_EFFECT_HOOKS'),
         'LOADER': json.loads((ROOT / 'config/native-resource-profile.json').read_text())['loader'],
     }
     return eval(compile(ast.Expression(producer.value), '<actual producer hook expression>', 'eval'), context)
 
 
-def rejects(transform, mode='resource'):
+SLICE_HEADERS = ('at1_event_script.hpp', 'at1_event_vm.hpp', 'at1_item_effects.hpp')
+
+
+def rejects(transform, mode='resource', archived_slice_files=SLICE_HEADERS):
     module = tree('package_port.py')
     # Select the innermost condition, not an enclosing ownership branch.
     candidates = [n.test for n in ast.walk(module) if isinstance(n, ast.If)
@@ -47,15 +52,16 @@ def rejects(transform, mode='resource'):
         'mode': mode, 'transform': transform, 'hook': {'script': {'sha256': 'script'}},
         'adapters': {'native/example': 'digest'},
         'provenance': {'accepted_elf_sha256': 'elf'}, 'previous': None,
+        'archived_slice_files': archived_slice_files,
     }
     # Execute the actual local helper and its exact PC constants as well as the
     # verifier condition; a count-only substitute would miss unknown seams.
     roster = [node for node in module.body
               if (isinstance(node, ast.Assign) and any(isinstance(target, ast.Name)
-                  and target.id == 'RESOURCE_CURRENT_HOOK_PCS'
+                  and target.id in {'RESOURCE_CURRENT_HOOK_PCS', 'RESOURCE_OPTIONAL_HOOK_PCS'}
                   for target in node.targets))
               or (isinstance(node, ast.FunctionDef) and node.name == 'resource_hook_roster')]
-    assert len(roster) == 2
+    assert len(roster) == 3
     exec(compile(ast.Module(body=roster, type_ignores=[]), '<actual archive hook roster>', 'exec'), context)
     return eval(compile(ast.Expression(condition), '<actual archive verifier condition>', 'eval'), context)
 
@@ -68,8 +74,18 @@ def receipt():
 
 def test_actual_producer_count_matches_player_verifier():
     current = receipt()
-    assert len(current['hooks']) == 27
+    assert len(current['hooks']) == 34
     assert not rejects(current)
+    assert rejects(current, archived_slice_files=())
+
+
+def test_historical_base_roster_requires_absence_of_campaign_slice_headers():
+    archived = receipt()
+    for key in ('00195D4C', '00195DA0', '00194FD0', '00195040', '00184FF4', '0031ABE0', '00327DA0'):
+        del archived['hooks'][key]
+    assert not rejects(archived, archived_slice_files=())
+    for header in SLICE_HEADERS:
+        assert rejects(archived, archived_slice_files=(header,))
 
 
 def test_arbitrary_thirteen_hook_receipt_is_not_current_policy():
@@ -112,7 +128,7 @@ def test_same_count_with_unknown_hook_is_refused():
         changed = copy.deepcopy(current)
         del changed['hooks'][key]
         changed['hooks']['0010229C'] = 'unknown seam'
-        assert len(changed['hooks']) == 27
+        assert len(changed['hooks']) == len(current['hooks'])
         assert rejects(changed)
     current['hooks'] = list(current['hooks'])
     assert rejects(current)

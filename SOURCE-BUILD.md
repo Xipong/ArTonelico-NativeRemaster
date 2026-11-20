@@ -1,6 +1,6 @@
 # Сборка единственного native PC player
 
-Поддерживается один полный профиль `at1-native-pc-v1`: **SDL2 + WGPU + встроенный `ArTonelico.exe`**. Исходники runtime находятся в `upstream/runtime`; общий список из 13 обязательных преобразований — `NATIVE_TRANSFORMS` в `tools/build_windows.py`.
+Поддерживается один полный профиль `at1-native-pc-v1`: **SDL2 + WGPU + встроенный `ArTonelico.exe`**. Исходники runtime находятся в `upstream/runtime`; общий список обязательных преобразований — `NATIVE_TRANSFORMS` в `tools/build_windows.py`.
 
 ## Windows CI
 
@@ -79,5 +79,7 @@ Builder принимает его через `--source-binding`, exporter — ч
 Git checkout содержит `game-data/boot.elf` и некоторые небольшие ресурсы; SOURCE ZIP исключает retail ELF, сгенерированный игровой C++, оригинальные данные и переводные payloads. Для сборки из SOURCE нужен свой точный ELF и поддержанное окружение. Полный запуск требует matching `game-data`, подготовленного [импортом компонентов](docs/component-data-format.md).
 
 `tools/verify_ru_source_build.py --source-archive FILE --elf FILE` проверяет текущий SOURCE, применяет весь `NATIVE_TRANSFORMS` и собирает новую compile closure без старых game/runtime archives и постоянного Ninja workspace. Она тоже выбирает доступный параллелизм автоматически; `--jobs N` задаёт его явно, прежнее ограничение 2–4 снято. Реконструкция исторической v10 из patch-наборов удалена. Проверка использует то же подготовленное Windows/WSL окружение и `AGENT_*` каталоги; `--help` перечисляет остальные параметры.
+
+Стадия `fmv` идёт сразу после `widescreen` и до `resource`: она принимает точный `unit_0013.cpp` после `fastboot → widescreen` и проверяет retail ELF, отображение `PT_LOAD` и три исходных opcode. Вставки `arm` / `ready` / `finish` сохраняют исходные инструкции, включая прежний `movie_packet()` в `0014D554`. Отдельный `at1-fmv-instrumentation.json` фиксирует входные/выходные хеши и позиции вызовов, не меняя формат или обратные проверки widescreen.
 
 [Упаковка SOURCE/PLAYER](docs/portable-package.md) · [Проверки компонентов](docs/portable-validation.md) · [Границы native pipeline](docs/native-only-pipeline.md)

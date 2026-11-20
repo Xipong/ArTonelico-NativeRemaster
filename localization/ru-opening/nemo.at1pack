@@ -1,0 +1,7 @@
+AT1_RESOURCE_SOURCES_V1
+# One opt-in RU selection for the opening through Nemo (Event/0..60).
+text "opening.at1ru"
+ui_text "basic-ui.at1ui"
+text_edits "opening.at1text"
+texture_locale "textures"
+# No HD or separate caption catalog in this selection. Unlisted slots use original data.

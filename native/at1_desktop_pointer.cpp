@@ -1037,6 +1037,9 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
     const auto reyvateil=reyvateil_binding(ram);
     const auto save=save_binding(ram);
     const auto equipment=keyboard_menu_binding(ram);
+    const auto choice=choice_.binding();
+    const bool choice_active=choice.generation && choice.group>=0 && range(ram,choice.descriptor,1111) &&
+        ram[choice.descriptor+1110]==1;
     if (at1_system_menu::pointer_live()) next=Owner::pc_page;
     else if(items.active) {
         // An allocated Items frame blocks its hidden parent even during a
@@ -1082,6 +1085,7 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
         } else if (in_battle && battle_identity_.active &&
                    (battle_identity_.stage==at1_battle_pointer::Stage::command ||
                     battle_identity_.stage==at1_battle_pointer::Stage::target)) next=Owner::battle;
+        else if (!in_battle && choice_active) next=Owner::choice;
         if (next==Owner::none) { handoff(Owner::none);return; }
     }
     else if (recipe.active) next=Owner::recipe;
@@ -1096,9 +1100,7 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
             battle_identity_.stage==at1_battle_pointer::Stage::target))
             next=Owner::battle;
     } else {
-        const auto choice=choice_.binding();
-        if (choice.generation && choice.group>=0 && range(ram,choice.descriptor,1111) &&
-            ram[choice.descriptor+1110]==1) next=Owner::choice;
+        if (choice_active) next=Owner::choice;
         else {
             constexpr auto b=at1_dialogue_pointer::base;
             const auto index=u16(ram,b+2400);
@@ -1212,7 +1214,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             s.pc_submitted_viewport_matches && !s.viewport_matches;
         // Source keyboard ownership does not depend on a coordinate transform.
         // Source pointer admission does: movie/mixed fallback may use another aspect.
-        if (!s.viewport_matches && owner_!=Owner::pc_page && owner_!=Owner::main_menu &&
+        if (!s.viewport_matches && owner_!=Owner::pc_page && owner_!=Owner::main_menu && owner_!=Owner::choice &&
             owner_!=Owner::items_target && owner_!=Owner::items_confirmation && owner_!=Owner::recipe && owner_!=Owner::items && owner_!=Owner::battle && owner_!=Owner::save_slots && owner_!=Owner::title && owner_!=Owner::title_extra && owner_!=Owner::music_hall && owner_!=Owner::movie_theater && owner_!=Owner::gallery && owner_!=Owner::grathnode && owner_!=Owner::reyvateil && native_menu_spec(owner_)==nullptr) { revoke(); continue; }
         if (!s.viewport_matches && !classic_pc) {
             main_cancel_pending_=false;main_cancel_image_={};
@@ -1361,12 +1363,19 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             if (!(s.choice.binding==choice_.binding()) || consumed_choice_==s.choice.binding.generation) continue;
             // Runtime supplies only native lifetime. Its old same-clock queue is
             // not submitted: all consumers share THIS producer-token mailbox.
-            if (!choice_presented_valid_ || !same_choice(choice_presented_,s.choice)) {
+            const bool pointer=s.viewport_matches && !environment_.wide_layout();
+            if (pointer!=choice_presented_valid_ || (pointer&&!same_choice(choice_presented_,s.choice))) {
                 transport_.clear();
+                choice_bridge_.cancel();
                 if (!serial(menu_surface_)) return;
             }
-            choice_presented_=s.choice; choice_presented_valid_=true;
-            transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
+            choice_presented_valid_=pointer;
+            if (pointer) {
+                choice_presented_=s.choice;
+                transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
+            }
+            // Choice coordinates still have no wide presentation proof.
+            // The original selector can accept keys independently of hit testing.
             choice_navigation_=s.choice.binding;
             desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
         } else if (owner_==Owner::dialogue) {

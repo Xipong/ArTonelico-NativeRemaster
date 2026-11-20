@@ -45,8 +45,8 @@ void load_elf(const Bytes &elf){
 }
 void load_rows(const Bytes &pkg,const Bytes &elf){
     check(pkg.size()>=44&&!std::memcmp(pkg.data(),"AT1UI01\0",8),"actual UI magic");
-    check(word(pkg,40)==263,"actual UI row count");auto pos=44u;
-    for(unsigned i=0;i<263;++i){auto off=word(pkg,pos),ns=word(pkg,pos+4),nt=word(pkg,pos+8);pos+=16;
+    const auto count=word(pkg,40);check(count==264,"actual UI row count");auto pos=44u;
+    for(unsigned i=0;i<count;++i){auto off=word(pkg,pos),ns=word(pkg,pos+4),nt=word(pkg,pos+8);pos+=16;
         check(std::uint64_t(pos)+ns+nt<=pkg.size()&&std::uint64_t(off)+ns<=elf.size(),"actual UI row bounds");
         unsigned source=0,hits=0,ph=word(elf,28),n=elf[44]|(unsigned(elf[45])<<8);
         for(unsigned j=0;j<n;++j){auto at=ph+j*32;if(word(elf,at)!=1)continue;

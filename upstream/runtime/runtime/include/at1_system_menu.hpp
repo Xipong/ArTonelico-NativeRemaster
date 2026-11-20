@@ -104,6 +104,11 @@ struct PageBinding {
     std::uint32_t title_wrapper_caller{}; // exact separately authenticated title Options origin
     std::array<std::uint8_t,240> pc_chrome{}; // retail plate, selection, bezel, left/right arrows
     std::uint32_t pc_origin_x{}; // original System pixel-wrapper anchor
+    // Original Sound well: x, width, and caption insets. The instrumenter
+    // binds these from the retail records; defaults support CPU-only fixtures.
+    std::array<std::uint32_t,4> pc_help{142,262,10,10};
+    // Sound frame's original atlas UVs, split for the type-11 nine-slice.
+    std::array<std::uint8_t,180> pc_help_frame{};
 };
 // EE-owned immutable native PC control geometry. Only the common render
 // ACK coordinator may promote a collected image to an interactive surface.

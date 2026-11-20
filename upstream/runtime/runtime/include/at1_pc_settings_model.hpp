@@ -70,8 +70,9 @@ inline std::string context_note(const View &view,unsigned selected) {
     if(view.advanced&&view.audio) {
         if(selected==0)return view.next_widescreen?"Partial 16:9; restart only":"Original 4:3; restart only";
         if(selected==1) {
-            if(view.render_percent>100)return "Supersample target; preview";
-            return "Fitted output target; preview";
+            if(view.render_percent>100)return "Larger image, scaled down";
+            if(view.render_percent<100)return "Smaller image, scaled up";
+            return "Matches the game view";
         }
         if(selected==2)return "Cursor, present mode and queue";
         if(selected==3)return !view.language_managed?"Language unavailable":
@@ -94,7 +95,7 @@ inline std::string context_note(const View &view,unsigned selected) {
         if(selected==3)return view.frame_latency?"Lower may reduce input delay":"Auto: backend queue depth";
         if(selected==4)return "Return to display settings";
     } else {
-        if(selected==0)return view.fullscreen?"Fullscreen uses desktop size":"Raster follows window size";
+        if(selected==0)return view.fullscreen?"Fullscreen uses desktop size":"Sets the window size";
         if(selected==1)return view.fullscreen?"Borderless desktop fullscreen":"Windowed; size is adjustable";
         if(selected==2)return view.fps?"Output cap; game speed fixed":"No cap; game speed unchanged";
         if(selected==3)return "Display and language";
@@ -229,8 +230,9 @@ inline constexpr Message note_translations[]{
     {"Return to basic settings", "menu.return_to_basic", U"К основным настройкам"},
     {"Partial 16:9; restart only", "display.aspect.hint_wide", U"16:9 не везде; перезапуск"},
     {"Original 4:3; restart only", "display.aspect.hint_classic", U"Исходное 4:3; перезапуск"},
-    {"Supersample target; preview", "display.render.hint_supersample", U"Суперсэмпл. при проверке"},
-    {"Fitted output target; preview", "display.render.hint_target", U"Доля области при проверке"},
+    {"Larger image, scaled down", "display.render.hint_supersample", U"Кадр крупнее, затем уменьшение"},
+    {"Smaller image, scaled up", "display.render.hint_upscale", U"Кадр мельче, затем увеличение"},
+    {"Matches the game view", "display.render.hint_target", U"По размеру области игры"},
     {"Cursor, present mode and queue", "menu.advanced_hint", U"Курсор, режим и очередь"},
     {"Aspect and render target", "display.aspect_and_render", U"Формат и масштаб рендера"},
     {"Display and language", "menu.game_display_hint", U"Настройки экрана и языка"},
@@ -244,7 +246,7 @@ inline constexpr Message note_translations[]{
     {"Wall textures unavailable", "walls.unavailable", U"Текстуры стен недоступны"},
     {"Open Advanced display first.", "walls.open_advanced", U"Откройте расширенные настройки"},
     {"Russian package unavailable", "language.package_unavailable", U"Русский пакет недоступен"},
-    {"Raster follows window size", "display.resolution.window_hint", U"Рендер по размеру окна"},
+    {"Sets the window size", "display.resolution.window_hint", U"Задаёт размер окна"},
     {"Saved. Restart to apply.", "save.restart_done", U"Сохранено. Нужен перезапуск."},
     {"Settings saved.", "save.done", U"Настройки сохранены."},
     {"Not saved; reopen PC settings", "save.conflict", U"Не сохранено. Откройте заново"},

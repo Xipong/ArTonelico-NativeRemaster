@@ -575,7 +575,7 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
                 with (translated / 'unit.cpp').open('a') as stream:
                     stream.write('// changed root unit\n')
         elif len(command) > 2 and Path(command[1]).name in [
-                'instrument_text_units.py', 'instrument_widescreen_units.py',
+                'instrument_text_units.py', 'instrument_widescreen_units.py', 'instrument_fmv_units.py',
                 'instrument_ui_text_units.py', 'instrument_name_text_units.py',
                 'instrument_resource_units.py', 'instrument_audio_units.py', 'instrument_texture_label_units.py']:
             mode = Path(command[1]).stem.removeprefix('instrument_').removesuffix('_units')
@@ -1273,19 +1273,20 @@ def fresh_raw_generated(private):
         assert entries.read_text() == ''.join(f'{value:x}\n' for value in seeds.values())
         assert module.digest(entries) == receipt['bootstrap_entries_file']['sha256']
         return generated
+    from run_portable import generate_aot
     target = Path(os.environ['AGENT_OBJ_DIR']).parent / 'shared-raw-fixture'
-    if not target.exists():
-        prior = json.loads((private/'native-windows/retail-2f0a3fe2-native-remaster-v16i/build-receipt.json').read_text())
-        translator = Path(prior['translator']['path'])
-        assert module.digest(translator)==prior['translator']['sha256']
-        target.mkdir()
-        elf = private/'retail-files/SLPS_256.04'
-        assert module.digest(elf)==prior['elf_sha256']
-        entries = target/'bootstrap-entries.txt'
-        entries.write_text(''.join(f'{v:x}\n' for v in module.bootstrap_entries(elf).values()))
-        subprocess.run([str(translator),str(elf),'--entries',str(entries),'--out',str(target)],
-                       check=True,capture_output=True,timeout=120)
-    return target
+    receipt_path = target/'receipt.json'
+    compiler = shutil.which(os.environ.get('CXX') or 'clang++') or shutil.which('g++')
+    assert compiler, 'host C++20 compiler unavailable for production-seeded AOT fixture'
+    elf = private/'retail-files/SLPS_256.04'
+    receipt = json.loads(receipt_path.read_text()) if receipt_path.is_file() else generate_aot(target, compiler, elf)
+    assert receipt['status'] == 'passed', receipt.get('error')
+    assert module.digest(elf) == receipt['elf_sha256']
+    assert set(receipt['sources']) == portable_aot_source_roster()
+    assert all(module.digest(ROOT/name) == value for name,value in receipt['sources'].items())
+    generated = target/'generated-raw'
+    assert {p.name:module.digest(p) for p in generated.iterdir() if p.is_file()} == receipt['generated_sha256']
+    return generated
 
 
 def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=False, ru=False):

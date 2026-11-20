@@ -236,10 +236,13 @@ struct Diagnostics {
     W frames, snapshot, scene_capture, scene_audit, present_dir, frame_timing;
     W qa_original_music_cue, qa_midpoint_output;
     uint64_t scene_audit_last = 0, qa_scene_replay = 0;
+    int hitch_ms = 0;
+    bool qa_clut_observe = false;
     std::vector<W> presses;
     std::set<uint64_t> present_frames;
     bool silent = false;
-    bool qa_native_encounter_only = false, qa_midpoint_present = false;
+    bool qa_native_encounter_only = false, qa_midpoint_present = false, qa_fmv_whole = false, qa_fmv_original = false;
+    bool qa_title_original = false, qa_title_unclamped = false;
     bool qa_require_native_adx = false;
     bool no_limit = false;
     bool textures_override = false;
@@ -684,10 +687,18 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
         p.frame_timing = join(root, diagnostics.frame_timing);
         frame_timing_target(p);
         p.environment[L"PS2_FRAME_LOG"] = p.frame_timing;
+        if (diagnostics.hitch_ms)
+            p.environment[L"PS2_HITCH_LOG"] = std::to_wstring(diagnostics.hitch_ms);
+        if (diagnostics.qa_clut_observe)
+            p.environment[L"PS2_CLUT_OBSERVE_REUSE"] = L"1";
     }
     if (diagnostics.qa_scene_replay)
         p.environment[L"PS2_GPU_REPLAY_VERIFY"] = std::to_wstring(diagnostics.qa_scene_replay);
     if (diagnostics.qa_midpoint_present) p.environment[L"PS2_GPU_MIDPOINT_PRESENT"] = L"1";
+    if (diagnostics.qa_fmv_whole || diagnostics.qa_fmv_original)
+        p.environment[L"PS2_AT1_FMV_MODE"] = diagnostics.qa_fmv_original ? L"original" : L"whole-qa";
+    if (diagnostics.qa_title_original || diagnostics.qa_title_unclamped)
+        p.environment[L"PS2_AT1_TITLE_ORIGINAL"] = diagnostics.qa_title_unclamped ? L"unclamped" : L"1";
     if (!diagnostics.qa_midpoint_output.empty()) {
         p.qa_midpoint_output = join(root, diagnostics.qa_midpoint_output);
         midpoint_target(p);
@@ -961,6 +972,8 @@ const char *help = "ArTonelico (Windows x64 native player)\n"
     "--qa-original-music-cue MEMBER : attribute original PCM and record controls for one STREAM.AFS cue\n"
     "--qa-require-native-adx MEMBER : reject the scalar ADX decoder for one fresh original music cue\n"
     "--frame-timing PATH : per-refresh timing to a new .txt inside user-data; requires --frames\n"
+    "--hitch-ms 40..1000 : log the source of long stalls in a bounded --frame-timing run\n"
+    "--qa-clut-observe : count palette reuse opportunities without skipping loads; requires --hitch-ms\n"
     "--snapshot PATH : new .ppm inside user-data, existing parent; no overwrite\n"
     "--present-frame FRAME --present-dir DIR : capture actual native presented frames; repeat up to 64 distinct frames within --frames\n"
     "                          Existing user-data directory; output present_00001.ppm etc. when the requested frame is presented\n"
@@ -994,15 +1007,21 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
         else if (arg == L"--no-hd") no_hd = true;
         else if (arg == L"--silent") diagnostics.silent = true;
         else if (arg == L"--qa-midpoint-present") diagnostics.qa_midpoint_present = true;
+        else if (arg == L"--qa-fmv-whole") diagnostics.qa_fmv_whole = true;
+        else if (arg == L"--qa-fmv-original") diagnostics.qa_fmv_original = true;
+        else if (arg == L"--qa-title-original") diagnostics.qa_title_original = true;
+        else if (arg == L"--qa-title-unclamped") diagnostics.qa_title_unclamped = true;
+        else if (arg == L"--qa-clut-observe") diagnostics.qa_clut_observe = true;
         else if (arg == L"--qa-native-encounter-only") diagnostics.qa_native_encounter_only = true;
         else if (arg == L"--no-limit") diagnostics.no_limit = true;
         else if (arg == L"--frames" || arg == L"--press" || arg == L"--snapshot" || arg == L"--scene-capture" || arg == L"--scene-audit" ||
-                 arg == L"--present-frame" || arg == L"--present-dir" || arg == L"--frame-timing" ||
+                 arg == L"--present-frame" || arg == L"--present-dir" || arg == L"--frame-timing" || arg == L"--hitch-ms" ||
                  arg == L"--qa-original-music-cue" || arg == L"--qa-require-native-adx" || arg == L"--qa-scene-replay" || arg == L"--qa-midpoint-output") {
             require(i + 1 < args.size(), "missing value: " + utf8(arg));
             W value = args[++i];
             if (arg == L"--frames") { decimal(value, 1, UINT64_MAX, "--frames"); diagnostics.frames = value; }
             else if (arg == L"--press") { validate_press(value); diagnostics.presses.push_back(value); }
+            else if (arg == L"--hitch-ms") diagnostics.hitch_ms = number(value, 40, 1000, "--hitch-ms");
             else if (arg == L"--qa-scene-replay")
                 diagnostics.qa_scene_replay = decimal(value, 2, 999999999999999999ull, "--qa-scene-replay");
             else if (arg == L"--qa-original-music-cue" || arg == L"--qa-require-native-adx") {
@@ -1053,7 +1072,24 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
                 diagnostics.scene_capture.empty() && diagnostics.scene_audit.empty(),
                 "--frame-timing must run separately from image and scene captures");
     }
+    require(!diagnostics.qa_clut_observe || diagnostics.hitch_ms, "--qa-clut-observe requires --hitch-ms");
+    if (diagnostics.hitch_ms) {
+        require(!diagnostics.frame_timing.empty(), "--hitch-ms requires --frame-timing");
+        decimal(diagnostics.frames, 2, 36000, "--frames for --hitch-ms");
+    }
     require(!diagnostics.silent || !diagnostics.frames.empty(), "--silent requires --frames");
+    if (diagnostics.qa_fmv_whole || diagnostics.qa_fmv_original) {
+        require(!(diagnostics.qa_fmv_whole && diagnostics.qa_fmv_original), "select only one movie QA mode");
+        require(!diagnostics.frames.empty(), "movie QA mode requires --frames");
+        decimal(diagnostics.frames, 1, 36000, "--frames for movie QA mode");
+    }
+    if (diagnostics.qa_title_original || diagnostics.qa_title_unclamped) {
+        require(!(diagnostics.qa_title_original && diagnostics.qa_title_unclamped), "select only one title QA mode");
+        require(!diagnostics.frames.empty(), "title QA mode requires --frames");
+        decimal(diagnostics.frames, 1, 36000, "--frames for title QA mode");
+        require(!diagnostics.qa_title_unclamped || !diagnostics.present_frames.empty(),
+                "--qa-title-unclamped requires --present-frame");
+    }
     require(diagnostics.present_dir.empty() == diagnostics.present_frames.empty(),
             "--present-frame and --present-dir must be used together");
     if (!diagnostics.present_frames.empty()) {

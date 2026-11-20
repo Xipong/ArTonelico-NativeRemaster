@@ -20,12 +20,15 @@ from test_scene_delivery import export_case
 ROOT = Path(__file__).resolve().parents[1]
 build = ep.port.build_helper()
 SCENE_TOOLS = ('tools/instrument_scene_units.py', 'tools/instrument_battle_pointer_units.py',
-               'tools/instrument_fastboot_units.py', 'tools/input_source_profiles.py')
+               'tools/instrument_widescreen_units.py', 'tools/instrument_fastboot_units.py',
+               'tools/input_source_profiles.py')
 
 
 def test_known_lazy_import_closure_follows_bundled_code():
     read = lambda name: (ROOT/name).read_bytes()
     assert build.composition_source_tools(SCENE_TOOLS[:1], read) == SCENE_TOOLS
+    fmv = 'tools/instrument_fmv_units.py'
+    assert build.composition_source_tools((fmv,), read) == (fmv, 'tools/instrument_widescreen_units.py')
     names = ep.port.name_source_tools(read)
     labels = build.texture_label_source_files(ROOT)
     for helper in ('instrument_recipe_pointer_units', 'instrument_pointer_units',
@@ -38,6 +41,17 @@ def test_known_lazy_import_closure_follows_bundled_code():
     assert {'tools/instrument_hse_dma_units.py', 'tools/instrument_hse_owner_units.py'} <= labels.keys()
     profile = build.resource_profile(ROOT)
     assert set(profile.SCENE_OBSERVER_INPUTS) <= profile.adapter_sources(ROOT).keys()
+
+
+def test_source_requires_fmv_producer_tool_and_runtime_headers(source_export):
+    case = source_export
+    ep.port.export(source_args(case))
+    assert ep.port.verify_archive(case.destination)['kind'] == 'source'
+    members = ('tools/instrument_fmv_units.py',
+               *('upstream/runtime/' + name for name in build.FMV_PRODUCER_HEADERS))
+    for member in members:
+        with pytest.raises(ValueError, match='missing|inventory'):
+            ep.port.verify_archive(rewrite_archive(case, {member: None}))
 
 
 def test_current_source_binds_helpers_and_refuses_missing_or_rehashed_helper(source_export):

@@ -47,11 +47,12 @@ void verify_outline(const std::vector<std::uint8_t> &bytes,unsigned prefix,unsig
     check(passes.size()==9,"outline did not complete exactly nine native draws");
     constexpr int xy[][2]={{-1,-1},{0,-1},{1,-1},{-1,0},{1,0},{-1,1},{0,1},{1,1},{0,0}};
     constexpr unsigned fill[]={0x1918,0x5138,0x592e,0x2a26,0x09f8,0x2a26,0x592e,0x5138,0x65a6,0x39ce};
+    const auto rgb555=id==49?0x09f8u:fill[id-1];
     auto get64=[&](unsigned p){check(p+8<=bytes.size(),"packet field bound");std::uint64_t v=0;for(unsigned j=0;j<8;++j)v|=std::uint64_t(bytes[p+j])<<(8*j);return v;};
     std::vector<std::uint8_t> normalized;unsigned start=prefix;
     for(unsigned pass=0;pass<9;++pass){
         auto &p=passes[pass];unsigned rgb=0x808080;
-        if(pass==8){rgb=0;for(unsigned ch=0;ch<3;++ch)rgb|=((((fill[id-1]>>(5*ch))&31)*128+15)/31)<<(8*ch);}
+        if(pass==8){rgb=0;for(unsigned ch=0;ch<3;++ch)rgb|=((((rgb555>>(5*ch))&31)*128+15)/31)<<(8*ch);}
         check(p.x==passes[8].x+unsigned(xy[pass][0]*16) && p.y==passes[8].y+unsigned(xy[pass][1]*16),"native layer position differs from 1px outline");
         check(p.rgba==((passes[0].rgba&0xff000000)|rgb),"native layer did not preserve alpha or expected TIM-derived tint");
         unsigned batch=0,hits=0;
@@ -75,7 +76,7 @@ void verify_outline(const std::vector<std::uint8_t> &bytes,unsigned prefix,unsig
 }
 
 int main(int argc,char **argv){try{
-    check(argc==3||argc==4,"ELF UI-PACKAGE [none|subset|unchanged|fixed]");auto elf=at1_text::read_file(argv[1],16u<<20);
+    check(argc==3||argc==4,"ELF UI-PACKAGE [viola|none|subset|unchanged|fixed|disabled]");auto elf=at1_text::read_file(argv[1],16u<<20);
     auto ph=at1_text::word(elf,28),count=elf[44]|(unsigned(elf[45])<<8);
     for(unsigned i=0;i<count;++i){auto at=ph+32*i;if(at1_text::word(elf,at)!=1)continue;
         auto off=at1_text::word(elf,at+4),va=at1_text::word(elf,at+8),n=at1_text::word(elf,at+16);
@@ -95,16 +96,26 @@ int main(int argc,char **argv){try{
     }
     check(ui::configure(argv[2],elf,config_mode,font,why),why.c_str());
     check(name::configure(argv[2],elf,config_mode,font,why),why.c_str());
-    if(!config_case.empty()){
+    const bool viola=config_case=="viola";
+    if(!config_case.empty()&&!viola){
         const auto translated=std::count_if(name::state.rows.begin(),name::state.rows.end(),[](auto &r){return !r.target.empty();});
         if(config_case=="subset")check(name::state.configured&&translated==1&&name::state.descriptor.size()==48,"provided name subset not admitted independently");
         else check(!name::state.configured&&name::state.descriptor.empty(),"optional missing/unchanged/fixed name addon became active");
         check(ui::state.configured,"optional name addon disabled UI");
         std::cout<<"PASS name optional UI configuration "<<config_case<<"; no game/allocator\n";return 0;
     }
-    check(name::state.rows.size()==10,"name source/approved-package binding count");
+    check(name::state.rows.size()==11,"name source binding count");
     check(name::state.rows[7].source==0x9b1d20 && name::state.rows[8].source==0x9b1d00 && name::state.rows[9].source==0x9b1d28,
           "native image IDs differ from 6f2028 getter order: Claire8 Shurelia9 Leard10");
+    const auto &caption=name::state.rows.back();
+    check(caption.id==49 && caption.source==0x9b2230 && caption.target.empty()!=viola,"exact Viola UI row admission");
+    if(viola){
+        std::vector<std::uint8_t> expected;
+        for(char32_t ch:std::u32string_view(U"Рейватель")){
+            const auto cp=russian_cp932(ch);expected.push_back(cp>>8);expected.push_back(cp&255);
+        }
+        expected.push_back(0);check(caption.target==expected,"authored Viola caption bytes");
+    }
     // Real checked shared-pool registration. Its allocation/publication boundary
     // is controlled (the existing kernel stub would trap if actually called).
     at1_text::attempted=true;at1_text::config.mode=Mode::present;
@@ -120,7 +131,8 @@ int main(int argc,char **argv){try{
     check(ui::publish(at1_text::external_text_address(ui_offset,ui::state.blob.size()),why),why.c_str());
     saved_ram.assign(g_ram,g_ram+kRamSize);
     unsigned cases=0;
-    for(const auto &row:name::state.rows)for(unsigned tail:{0u,2u,3u,5u,7u})for(unsigned anchor:{0u,1u}){
+    unsigned last_id=0,last_source=0;
+    for(const auto &row:name::state.rows)if(!row.target.empty())for(unsigned tail:{0u,2u,3u,5u,7u})for(unsigned anchor:{0u,1u}){
         const auto &t=target(row.source);
         restore();setup_packets(t);name::state.mode=Mode::observe_only;
         named(row.id,tail,anchor);auto japanese=packet();auto prefix=captured_prefix;
@@ -137,6 +149,7 @@ int main(int argc,char **argv){try{
         check(std::equal(original_template.begin(),original_template.end(),g_ram+P),"original body/name/tail template altered");
         check(captured_prefix==prefix && russian.size()>prefix && std::equal(japanese.begin(),japanese.begin()+prefix,russian.begin()),"body/name-frame packets changed");
         if(tail==2||tail==3||tail==5)check(std::equal(japanese.end()-80,japanese.end(),russian.end()-80),"tail packet changed");
+        last_id=row.id;last_source=row.source;
         ++cases;
     }
     // Last real entry has native width, dynamic right name anchor and both real
@@ -184,8 +197,8 @@ int main(int argc,char **argv){try{
     refuse([](Cpu &){st32(0x11763c,1);});
     refuse([](Cpu &){st32(0x117640,0);});
     refuse([](Cpu &){st32(0x117644,0);});
-    refuse([](Cpu &){st8(0x9b1d28,0);});
-    refuse([](Cpu &){st8(0x40ff80+9*20,0);});
+    refuse([&](Cpu &){st8(last_source,0);});
+    refuse([&](Cpu &){st8(0x40ff80+(last_id-1)*20,0);});
     refuse([](Cpu &){st8(at1_text::config.guest_blob+name::state.pool_offset,0);});
     refuse([](Cpu &c){c.r[5].w[0]=P;});
     refuse([](Cpu &c){c.r[29].w[0]=kRamSize-16;});
@@ -194,10 +207,13 @@ int main(int argc,char **argv){try{
     name::state.mode=Mode::observe_only;auto c=valid,before=c;
     check(!name::observe(c,0x116588) && !std::memcmp(&before,&c,sizeof c),"Japanese observe mutation");
     check(!name::next_pass(c) && !std::memcmp(&before,&c,sizeof c),"foreign outline continuation mutation");
-    // Unsupported actual name-image ID11 must execute its original native type0.
-    restore();setup_packets(target(0x9b1ca0));name::state.mode=Mode::present;
-    auto d=ui::stats.draws,r=name::stats.redirected;named(11,2,1);
-    check(ui::stats.draws==d && name::stats.redirected==r,"unsupported name translated by content alias");
+    // Unlisted sprites, and ID49 with the original UI package, must execute
+    // their original native type0. Neighbouring atlas cells are not aliases.
+    for(unsigned id:{11u,48u,49u,50u})if(id!=49||!viola){
+        restore();setup_packets(target(0x9b1ca0));name::state.mode=Mode::present;
+        auto d=ui::stats.draws,r=name::stats.redirected;named(id,2,1);
+        check(ui::stats.draws==d && name::stats.redirected==r && passes.empty(),"unselected name translated by content alias");
+    }
     // Same source string through an ordinary UI object must remain a SINGLE
     // unoutlined white draw. Byte-compare it with the name module disabled.
     auto ordinary=[&](Mode mode){restore();name::state.mode=mode;auto &t=target(0x9b1ca0);Cpu c{};
@@ -230,6 +246,8 @@ int main(int argc,char **argv){try{
         auto dst=0xc2ee20+0x100+(call[0]/21)*24*256+(call[0]%21)*12;
         for(unsigned y=0;y<24;++y)for(unsigned x=0;x<12;++x)check(ld8(dst+y*256+x)==0xa5,"name provider tile/cache layout mismatch");}
     std::cout<<"PASS shared name font leaf: "<<font_calls.size()<<" actual bank0/RA1313c4 calls, exact 24x24 4bpp cache tiles, stopped before GS upload\n";
-    std::cout<<"PASS names: "<<cases<<" actual native producer/list/type15/UI cases, 900 native GS glyph batches: eight 1px white layers then TIM-coloured fill; exact UV/size/Z/alpha/advance, 10 mapped names (Shurelia9, Leard10), left/right anchors, 5 tails, 20 identity refusals, "<<corruptions<<" mid-scope corruptions stop before writes, ordinary UI unchanged, outline ink bounds; no game/GDI/GS execution\n";
+    check(cases==(viola?110u:100u),"wrong native name case coverage");
+    if(viola)std::cout<<"PASS Viola speaker image 49: exact authored caption, 10 native draw cases, original neighbour sprites\n";
+    std::cout<<"PASS names: "<<cases<<" actual native producer/list/type15/UI cases, "<<cases*9<<" native GS glyph batches: eight 1px white layers then TIM-coloured fill; exact UV/size/Z/alpha/advance, left/right anchors, 5 tails, 20 identity refusals, "<<corruptions<<" mid-scope corruptions stop before writes, ordinary UI unchanged, outline ink bounds; no game/GDI/GS execution\n";
     return 0;
 }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

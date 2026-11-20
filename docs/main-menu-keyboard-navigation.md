@@ -29,18 +29,23 @@ guard. Private ELF/AOT data is never included in this change.
 
 ## EVD choice menus
 
-The existing exact-retail EVD choice producer also grants this lease after a
-successful render acknowledgement. Descriptor, generation and group must remain
-identical and the original active byte must still be set. Losing focus, changing
-viewport, entering a higher-priority menu, consuming a pointer confirmation or
-tearing down the native EVD owner revokes it. Expiry of the separate pointer
-image does not interrupt a held keyboard direction. Wide EVD remains unsupported;
-this change deliberately admits only the wide main-menu keyboard path.
+Ordinary exact-retail EVD choices grant the existing keyboard lease after a
+completed source draw and successful presentation, in 4:3 and widescreen.
+This lets a bound movement key (S by default) navigate the choice like the
+Down arrow; Enter still confirms through the game's original selector.
+Descriptor, generation and group must remain identical and the original active
+byte must still be set. Focus loss, viewport changes, higher-priority owners
+and native teardown revoke the lease. Expiry of the separate pointer image
+does not interrupt a held direction. An aspect fallback can grant the keyboard
+lease, but EVD mouse hit testing remains restricted to a matching 4:3 image.
 
-The coordinator fixture exercises 120 advancing frames for each admitted owner,
-original selector operands, fresh-ACK requirements and teardown. The host's
-existing remapped direction policy is reused, not replaced with synthetic D-pad
-press/release sequences or global pad-RAM writes.
+`tests/test_wide_evd_keyboard.py` exercises the shipped coordinator and pinned
+native code: a remapped keyboard key changes the native focus, then Enter
+returns that row through the original EVD result map. It also checks the 4:3
+pointer control, widescreen click refusal, fresh ACK, failed presentation,
+focus and original teardown. The CPU fixture does not run a game, renderer,
+or hardware input. The broader coordinator fixture retains the 120-frame
+lease checks and classic pointer regressions.
 
 ## Recipe list and battle command/target stages
 
