@@ -107,6 +107,21 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     # replacement is an explicit fixture boundary, not the subject of this
     # coordinator test; allow only its one exercised draw-site observer.
     source=source.replace('using namespace ps2;', 'using namespace ps2;\nnamespace ps2::at1_text { bool observe(Cpu&,std::uint32_t pc){if(pc!=0x1401e0)throw std::runtime_error("unexpected text observer");return false;} }', 1)
+    # Shared GS leaves also carry title hooks. Run their real source guard:
+    # a menu is not the title owner. With no title lease, finish/end are idle.
+    source+='''
+#include "at1_title_backdrop.hpp"
+namespace ps2::gs::at1_title_backdrop {
+bool arm(Cpu &c,std::uint32_t packet,bool transition,bool direct){
+    SourceCheck result;
+    from_source({PS2_RAM,kRamSize},c.r[29].w[0],packet,transition,direct,&result);
+    if(result!=SourceCheck::unrelated)throw std::runtime_error("pointer fixture reached the title owner");
+    return false;
+}
+bool finish(const Cpu&){return false;}
+void end(const Cpu&){}
+}
+'''
     # Shared selector must execute the real transformed function, not the old
     # dialogue fixture's renderer stub (entry 135 vs renderer entries 185/188).
     source=source.replace('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){',

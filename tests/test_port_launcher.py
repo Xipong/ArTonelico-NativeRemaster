@@ -81,7 +81,7 @@ int observe_game(int argc, char **argv) {
     bool first = true;
     for (auto &arg : args) { if (!first) out += ','; first = false; out += port::json(arg); }
     out += "],\"environment\":{"; first = true;
-    for (auto key : {L"PS2_GS", L"PS2_NATIVE_SNAPSHOT", L"PS2_NATIVE_TEXTURES", L"PS2_AT1_TEXTURE_LOCALE_ROOT", L"PS2_GS_BACKEND", L"PS2_PCSX2_GS_DLL", L"PS2_PCSX2_GS_RESOURCES", L"PS2_PCSX2_GS_CACHE",
+    for (auto key : {L"PS2_GS", L"PS2_GPU_BACKEND", L"PS2_NATIVE_SNAPSHOT", L"PS2_NATIVE_TEXTURES", L"PS2_AT1_TEXTURE_LOCALE_ROOT", L"PS2_GS_BACKEND", L"PS2_PCSX2_GS_DLL", L"PS2_PCSX2_GS_RESOURCES", L"PS2_PCSX2_GS_CACHE",
                     L"PS2_PCSX2_GS_TEXTURES", L"PS2_EE_LIVE", L"PS2_VU_LIVE", L"PS2_WINDOW_WIDTH", L"PS2_WINDOW_HEIGHT",
                     L"PS2_FULLSCREEN", L"PS2_SCALE", L"PS2_RENDER_PERCENT", L"PS2_WINDOW_TITLE", L"PS2_PCSX2_GS_SNAPSHOT",
                     L"PS2_PLAYER_SETTINGS", L"PS2_PLAYER_MENU", L"PS2_PRESENT_FPS", L"PS2_CURSOR_SCALE", L"PS2_NO_LIMIT", L"PS2_PC_DEFAULT_CARD", L"PS2_VU_CXX", L"PS2_PAD_SCRIPT", L"DOD_TEST", L"SDL_AUDIODRIVER", L"SDL_VIDEODRIVER", L"AT1_LOSSLESS_MUSIC",
@@ -830,6 +830,32 @@ class LauncherTests(unittest.TestCase):
         result, payload = self.call('--dry-run', '--frames', '600', '--qa-fmv-whole', '--qa-fmv-original')
         self.assertEqual(result.returncode, 2, payload)
         self.assertIn('one movie QA mode', payload['error'])
+
+    def test_qa_gpu_backend_is_exact_bounded_and_not_inherited(self):
+        key, opt = 'PS2_GPU_BACKEND', '--qa-gpu-backend'
+        base, plan = self.call('--dry-run', '--frames', '600')
+        self.assertEqual(base.returncode, 0, plan)
+        self.assertNotIn(key, plan['environment'])
+        for backend in ('vulkan', 'dx12'):
+            ret, plan = self.call('--dry-run', '--frames', '36000', opt, backend)
+            self.assertEqual(ret.returncode, 0, plan)
+            self.assertEqual(plan['environment'][key], backend)
+            self.assertFalse(plan['launched'])
+        for args in [(opt, 'dx12'), (opt, 'dx12', '--frames', '36001'),
+                     (opt, 'dx11', '--frames', '600'), (opt, '', '--frames', '600')]:
+            ret, plan = self.call('--dry-run', *args)
+            self.assertEqual(ret.returncode, 2, plan)
+        self.assertFalse((self.fixture / 'user-data').exists())
+        inherited = dict(self.winenv, PS2_GPU_BACKEND='inherited-backend')
+        if os.name != 'nt':
+            inherited['WSLENV'] += ':PS2_GPU_BACKEND'
+        for extra, expected in (((), ''), ((opt, 'dx12'), 'dx12')):
+            data = self.root / ('backend callback ' + (expected or 'default'))
+            data.mkdir()
+            ret, receipt = self.call('--user-data', builder.winpath(data), '--frames', '1', *extra, env=inherited)
+            self.assertEqual(ret.returncode, 37, receipt)
+            log = data / 'logs' / Path(receipt['log'].replace('\\', '/')).name
+            self.assertEqual(json.loads(log.read_text(encoding='utf-8'))['environment'][key], expected)
 
     def test_unclamped_title_control_requires_bounded_capture(self):
         key = 'PS2_AT1_TITLE_ORIGINAL'

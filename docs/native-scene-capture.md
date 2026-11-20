@@ -80,6 +80,46 @@ no evictions). This confirms the live handoff, not consumption by GIF or GPU.
 The private run receipt is `at1-first-battle-dma-live-retry-385bb9caf20c4dd695ba6fb0b543ffd5`
 (`kept/out/hse-witness.zip`). Keep the report private.
 
+A separate sanitizer fixture carried the owner across PATH3 masking, both
+queue drain routes and actual GIF tag parsing to CPU GS primitive assembly.
+It passed 84 paired scenarios. Replaying the three captured HSE packets in
+controlled stream state produced 9 tagged deliveries and 18 attributed
+triangle records matching an independent scalar oracle. `PRE PRIM=0x154`
+is a triangle strip, not a sprite. The third and fourth XYZ2 are separate
+kick endpoints; ADC may suppress either without invalidating GIF delivery.
+
+The opt-in report now adds `gif_cpu` to each HSE packet row. The same verified
+DMA copy and its range token travel as a trailer of the original `kGif` item,
+including masked `Held` data and both queue drains. Title, FMV, caption and
+separate 112-byte scene joins keep precedence. `gif_cpu` is `null` unless an
+actual GIF tag admits the complete PACKED run and its GS CPU kicks agree with
+the descriptor positions. A complete run can have an empty `kicks` array. The
+ordinals are 3 and 4 among the four XYZ2 descriptors, even if ADC suppresses
+the third. Each kick contains the effective context's TEX0 and three vertices
+in queue order (`x,y,z,u,v,rgba,q_bits,s_bits,t_bits,fog`). Reset/load retire
+in-flight tokens; ordinary EE unwind after the DMA seal does not.
+
+`tests/test_battle_hse_gif.py` passed all three tests on ASan/UBSan: the real
+SPSC ring trailer, production DMA/GIF/GS assembly with controlled queue
+pumping, both drains and CSR reset ordering, and the three original packets
+in controlled stream state via `HSE_WITNESS_ZIP`. The kicks are CPU assembly,
+not GPU completion or presented frames.
+Test receipt: `logs/agent-runs/at1-accepted-production-hse-gif-6a000c8222614ad9bc30b903f533aebf/kept/out/pytest.log`.
+
+Each observed kick can now carry `raster`: the actual `kind=0` raster command,
+its batch and relocated shape/setup/parameter indices, and the status of its
+own GPU submit. Direct submit and the post worker use the same queue-completion
+listener, without a diagnostic wait. Cull, HW-only, skipped raster, failed and
+stale submissions are not marked complete. `queue_completion_proven` is not
+`present_proven`: a completed command can contribute no displayed pixels.
+
+The ASan/UBSan raster and present-ACK checks passed 22 tests. Offscreen Vulkan
+completed both kicks for each of the three preserved retail packet samples in
+submit modes 0, 1 and 2. That establishes command attribution and queue
+completion on these inputs, not identity across consecutive live pictures,
+visible contribution, or a displayed interpolated frame.
+Test receipt: `logs/agent-runs/at1-hse-raster-final-6c11999e851a426692a22befd976b12a/kept/out/pytest.log`.
+
 ## Explicit full-scene fallback
 
 The report always states `interpolation_enabled=false`, `replay_enabled=false`,

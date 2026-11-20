@@ -122,7 +122,7 @@ std::map<std::uint32_t, Toggle> read_toggles(const std::string &path) {
 }
 
 int usage() {
-    std::fprintf(stderr, "usage: eerecomp <elf> [--entries file] [--modules dir] [--overlays dir] [--probes file] [--toggles file] [--out dir] [--stats]\n");
+    std::fprintf(stderr, "usage: eerecomp <elf> [--entries file] [--indexed-jump-table <jr-hex>]... [--modules dir] [--overlays dir] [--probes file] [--toggles file] [--out dir] [--stats]\n");
     std::fprintf(stderr, "       eerecomp --live-image <captured.bin> --base <hex> --stamp <hex> --out <dir> [--entry <hex>]... [--expect-name <base_crc>] [--dense-checks]\n");
     return 2;
 }
@@ -201,10 +201,18 @@ int main(int argc, char **argv) {
         }
     }
     std::string elf_path = argv[1], entries_path, out, probes_path, toggles_path, modules_dir, overlays_dir;
+    Search search;
     bool stats = false;
     for (int i = 2; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--entries" && i + 1 < argc) entries_path = argv[++i];
+        else if (arg == "--indexed-jump-table" && i + 1 < argc) {
+            const std::string site = argv[++i];
+            if (site.empty() || site.size() > 8 || site.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) return usage();
+            const auto pc = static_cast<std::uint32_t>(std::stoul(site, nullptr, 16));
+            if (pc & 3u) return usage();
+            search.indexed_jump_tables.insert(pc);
+        }
         else if (arg == "--stats") stats = true;
         else if (arg == "--out" && i + 1 < argc) out = argv[++i];
         else if (arg == "--probes" && i + 1 < argc) probes_path = argv[++i];
@@ -218,7 +226,7 @@ int main(int argc, char **argv) {
         const Image image = Image::load(elf_path);
         const Entries entries = entries_path.empty() ? Entries{} : read_entries(entries_path);
         const Links imports = snr2_imports(image);
-        Program program = analyse(image, entries.main, dynamic_sites(imports));
+        Program program = analyse(image, entries.main, dynamic_sites(imports), search);
         std::map<Op, std::size_t> histogram;
         for (std::uint32_t pc = program.base; pc < program.end; pc += 4)
             if (program.is_code(pc)) ++histogram[decode(*image.word(pc), pc).op];
@@ -321,7 +329,7 @@ int main(int argc, char **argv) {
         if (!called_out.empty()) {
             std::vector<std::uint32_t> seeds = entries.main;
             seeds.insert(seeds.end(), called_out.begin(), called_out.end());
-            program = analyse(image, seeds, dynamic_sites(imports));
+            program = analyse(image, seeds, dynamic_sites(imports), search);
             std::printf("%zu entry points of the program called from modules and code windows\n", called_out.size());
         }
         if (!overlays.empty()) {

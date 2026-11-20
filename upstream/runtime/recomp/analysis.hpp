@@ -41,6 +41,9 @@ struct Search {
     // tail jump (`jal`, `j`) to one of them is not followed, it stays a call through the dispatcher, so that a library holds what is new
     // and not the whole call tree below one new function.
     std::set<std::uint32_t> served;
+    // Explicit JR sites using a guarded table of absolute EE addresses. A requested site that cannot be proved is an error.
+    // Opt in per ELF/build profile: automatic promotion changes existing AOT unit bodies and entry indices.
+    std::set<std::uint32_t> indexed_jump_tables;
 };
 
 Program analyse(const Image &image, const std::vector<std::uint32_t> &extra_entries, const std::set<std::uint32_t> &dynamic = {}, const Search &search = {});

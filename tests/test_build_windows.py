@@ -1252,6 +1252,12 @@ def portable_aot_source_roster():
     return {str(path.relative_to(ROOT)) for path in paths}
 
 
+def test_battle_aot_args_only_enable_the_exact_retail_executable():
+    retail = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
+    assert module.retail_aot_args(retail) == ('--indexed-jump-table', '26c3c8')
+    assert module.retail_aot_args(retail[:-1] + '0') == ()
+
+
 def fresh_raw_generated(private):
     """One owned fresh translator output replaces the deleted historical AOT tree."""
     if os.environ.get('AT1_AOT_RECEIPT'):

@@ -50,6 +50,7 @@ def presentation_scopes(source: str) -> str:
     // Controlled raster boundary; real immutable picture selection and receipt
     // handover/completion remain below. No test treats submit as presentation.
     const std::uint64_t resident_skipped = 0; // no resident texture work encoded
+    const std::uint64_t hse_submission = 0; // no raster owner in this stand-in
     g_encoded_window_receipts={};
     if(present_view && fake::window_layer_encoded) {
         const auto layers=g_window_pictures.shown(at1::window_ui::display());
@@ -66,6 +67,8 @@ def presentation_scopes(source: str) -> str:
     }
 }'''
     source = source.replace(submit, standin, 1)
+    source = source.replace(scope(source, 'void hse_submitted('),
+                            'void hse_submitted(std::uint64_t serial) { if(serial) std::abort(); }', 1)
     for marker, body in [
         ('void flush_all() {', '{}'),
         ('bool seal_pc_scene(const DisplaySource &src, const native_video::Rect &rect, std::uint32_t (&blit)[8], std::uint64_t source_frame = 0, bool non_movie_source = false) {', '''{

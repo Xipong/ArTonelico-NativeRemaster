@@ -290,7 +290,7 @@ def main():
         report['bootstrap_entries'] = {k: hex(v) for k, v in seeds.items()}
         raw = obj / 'raw-generated'
         batch('source-generate', translator, [[win(translator / 'eerecomp.exe'), win(args.elf),
-              '--entries', win(entries), '--out', win(raw)]])
+              '--entries', win(entries), *build.retail_aot_args(sha(args.elf)), '--out', win(raw)]])
         count = len(list(raw.glob('*.cpp')))
         if count != args.expected_units:
             raise ValueError(f'generated unit count {count}, expected {args.expected_units}')

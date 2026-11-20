@@ -47,6 +47,9 @@ bool draw_native_ui(const State &, const at1::native_ui::Canvas &, const char **
 bool draw_window_ui(const at1::window_ui::Canvas &, const char **reason = nullptr);
 void image_begin(const State &s);
 void image_data(const std::uint8_t *data, std::size_t bytes);
+// The complete, source-certified CT24 image may enter the existing upload cache
+// on its first use. Destination writes still happen on every invocation.
+void image_data_resident(const std::uint8_t *data, std::size_t bytes);
 void local_copy(const State &s);
 void load_clut(std::uint64_t tex0, std::uint64_t texclut);
 void flush();

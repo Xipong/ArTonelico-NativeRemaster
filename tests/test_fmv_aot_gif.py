@@ -3,6 +3,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import sys
 
@@ -22,6 +23,7 @@ UNITS = {
     '0001': '06abfed48c662a9581a01357bb1438de9cd09e7cd3c10ece8559f9b9ef123883',
     '0003': '388d3bed0cf590d7bade1a6025fd7628878939064b85e02234017ca4eda6548b',
     '0004': 'a599c27afd01a5eabc99716e2e11cf49e3d927c10f35266489c8acfcec498909',
+    '0026': '53106ecfb500faed7449154091949ea020188ee4150cb0fd4e0172d0f8a44651',
     '0090': 'e8b4bb0aba3a9eb45fb597e37ed6b7d7a4d648de078ca522cb6974a094a3416f',
 }
 
@@ -79,24 +81,37 @@ def test_fmv_aot_to_gif(tmp_path):
             return f'case {switch_case}: goto L_{pc};'
 
         body = unit_slice(units[unit], start, end)
+        if unit == '0013':
+            body = unit_slice(units[unit], '0014CE04', '0014CF30') + '\nstd::abort();\n' + body
+            entries = ('0014CE04', *entries)
         funcs.append(f'void unit_{unit}(Cpu &c, unsigned entry, unsigned depth) {{\n'
                      f'switch(entry) {{ {" ".join(map(dispatch, entries))} '
-                     + ('case 175u: bind_material(c); return; ' if unit == '0003' else
+                     + ('case 175u: bind_material(c); return; case 225u: stub_vm_draw_setup(c,0x19881c); return; ' if unit == '0003' else
+                        'case 264u: stub_vm_draw_setup(c,0x1987f8); return; ' if unit == '0004' else
                         'case 314u: c.pc=c.r[31].w[0]; return; ' if unit == '0090' else '')
                      + 'default: std::abort(); }\n' + body + '\nstd::abort();\n}\n')
+    funcs.append('void vm_poll(Cpu &c, unsigned depth) {\n' +
+                 unit_slice(units['0026'], '001987E0', '00198848') + '\nstd::abort();\n}\n')
     generated = tmp_path / 'fmv_bound_aot.inc'
     generated.write_text('\n'.join(funcs))
 
     blob = tmp_path / 'elf.bin'
-    blob.write_bytes(b''.join(elf.read(a, n) for a, n in (
-        (retail.TABLE + 94*20, 20), (0x990f58, 22), (retail.TABLE + 85*20, 20), (0x990e80, 22),
-        (retail.TABLE + 35*20, 20), (0x990910, 18), (0xa77a74, 12),
-        (0x94b530, 16), (0x94b2e0, 16), (0x9910e0, 16))))
+    # Independent retail table (including two intentionally excluded inputs).
+    # Copy each exact record and its NUL-terminated SFD key into a bounded RAM
+    # fixture; tests do not derive the roster from the production allowlist.
+    chunks = []
+    for record in retail.MOVIES:
+        addr = retail.TABLE + record * 20
+        key_address = elf.u32(addr)
+        chunks.extend(((addr, elf.read(addr, 20)), (key_address, elf.cstring(key_address, 64))))
+    chunks.extend((a, elf.read(a, n)) for a, n in (
+        (0xa77a74, 12), (0x94b530, 16), (0x94b2e0, 16), (0x9910e0, 16)))
+    blob.write_bytes(b''.join(struct.pack('<II', addr, len(data)) + data for addr, data in chunks))
     exe = tmp_path / 'fmv-aot-gif'
     subprocess.run([os.environ.get('AT1_FMV_CXX', 'clang++'), '-std=c++20', '-O1', '-g', '-DPS2_GPU',
                     '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                     *['-I'+str(p) for p in (tmp_path, RT/'include', RT/'src', ROOT/'native')],
                     str(ROOT/'tests/fmv_aot_gif.cpp'),
                     str(RT/'src/gs/gif.cpp'), '-o', str(exe)], check=True, timeout=120)
-    for mode in ('whole-qa', 'player', 'original'):
+    for mode in ('player', 'original'):
         subprocess.run([str(exe), str(blob), mode], check=True, timeout=30)

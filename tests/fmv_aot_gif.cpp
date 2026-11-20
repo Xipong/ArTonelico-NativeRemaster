@@ -13,7 +13,8 @@ using namespace ps2::gs;
 using namespace ps2::gs::at1_fmv;
 namespace {
 constexpr unsigned gp = 0xa77a6c+28676;
-constexpr unsigned object=0x1e100d0, ready_addr=object+56, decoded=0x1400000;
+constexpr unsigned loop_base=0x1e10000, stack_object=loop_base+208, decoded=0x1400000;
+unsigned object=stack_object;
 constexpr unsigned bank0=0x70000000, bank1=0x70002000, tbp=0x3000, upload_chain=0x1600000;
 static_assert(decoded+image_bytes <= upload_chain);
 constexpr unsigned ox=1728*16, oy=1824*16;
@@ -22,7 +23,9 @@ constexpr unsigned builder=0x00ae0000-5696, tex_handle=0x13000000;
 constexpr unsigned returned=0x14cec0, draw_flush=0x1069cc;
 enum Trial { good, repeat, foreign, depth, path1, path2, external_present, alpha, texture, payload,
              late_ad, missing, overflow, backend, new_content, opening, opening_wrong_name,
-             roll, roll_linear, roll_payload };
+             roll, roll_linear, roll_payload, other_record,
+             loop_first, loop_restart, loop_wrong_object, loop_wrong_options,
+             vm_inactive, vm_wrong_record, vm_wrong_object, vm_wrong_poll };
 Trial trial;
 Geometry shape{1};
 std::uint64_t scratch_tex0() { return tbp|(1ull<<14)|(6ull<<26)|(std::uint64_t(shape.scale==2?8:9)<<30)|(1ull<<34); }
@@ -45,6 +48,10 @@ void bind_material(Cpu &c) {
     assert(c.r[31].w[0]==0x1118a0);
     st64(material6+32,scratch_tex0());
     c.pc=c.r[31].w[0];
+}
+void stub_vm_draw_setup(Cpu &c,unsigned expected) {
+    assert(c.r[31].w[0]==expected && c.r[4].w[0]==builder);
+    c.pc=expected; // inherited GS state is controlled by the fixture
 }
 
 void ad(const std::initializer_list<std::pair<std::uint64_t,std::uint64_t>> &regs, unsigned path=3) {
@@ -88,13 +95,25 @@ void unit_0001(Cpu &,unsigned,unsigned);
 void unit_0003(Cpu &,unsigned,unsigned);
 void unit_0004(Cpu &,unsigned,unsigned);
 void unit_0090(Cpu &,unsigned,unsigned);
+void unit_0013(Cpu &,unsigned,unsigned);
+void unit_0099(Cpu &c,unsigned entry,unsigned) {
+    assert(entry==288 && c.r[31].w[0]==0x14ce30 && c.r[4].w[0]==ld32(object+48));
+    set32(c.r[2],2); // ready; the decoded payload was already supplied by the fixture
+    c.pc=c.r[31].w[0];
+}
+void unit_0098(Cpu &,unsigned,unsigned){std::abort();}
+void unit_009A(Cpu &,unsigned,unsigned){std::abort();}
+void unit_00A8(Cpu &c,unsigned entry,unsigned) {
+    assert(entry==34 && c.r[31].w[0]==0x14ce90);
+    c.pc=c.r[31].w[0];
+}
 void unit_000D(Cpu &c,unsigned entry,unsigned) {
     assert(entry==131 && c.r[31].w[0]==0x14d51c);
     upload(c.r[4].w[0]);
     c.pc=c.r[31].w[0];
 }
 void unit_0020(Cpu &c,unsigned entry,unsigned) {
-    assert(c.r[4].w[0]==object-208);
+    assert(c.r[4].w[0]==loop_base);
     if(entry==211) st16(c.r[4].w[0]+20,tbp);
     else if(entry==216) ++cleanup;
     else assert(entry==210);
@@ -136,6 +155,7 @@ bool g_watch_on;
 std::uint32_t g_watch_base,g_watch_end;
 void watch_hit(std::uint32_t,std::uint32_t,const char*) { std::abort(); }
 void breakpoint(Cpu &,std::uint32_t) {std::abort();}
+std::uint8_t slow_ld8(unsigned) {std::abort();}
 std::uint16_t slow_ld16(unsigned) {std::abort();}
 std::uint8_t *aliased_ram(unsigned a) {
     auto *p=fast<std::uint8_t>(source::physical(a));
@@ -158,6 +178,9 @@ namespace ps2::os { FILE *open(const char *path,const char *mode){return std::fo
 namespace ps2::hw { void intc_raise(unsigned){std::abort();} }
 namespace ps2::vu { unsigned g_trace_vu1_pc; void trace_dump(const char*){std::abort();} }
 namespace ps2::gs::queue {
+void Ring::post_with_trailer(Type,std::uint32_t,std::uint32_t,const void*,std::uint32_t,const void*,std::uint32_t) {
+    std::abort(); // HSE observation is not armed in this fixture
+}
 bool active(){return true;}
 bool vu_active(){return false;}
 Role &role(){static Role value=Role::Emulation; return value;}
@@ -173,7 +196,8 @@ void post(Type type,std::uint32_t arg0,std::uint32_t arg1,const void *data,std::
     if (req.movie_op==FmvOp::begin) assert(!sent && !uploads && !kicks);
     else {
         assert(req.movie_op==FmvOp::finish && syncs==1 && sent==shape.strips() && submitted==sent);
-        assert(req.movie_frame && req.movie_frame->object==object && req.movie_frame->picture==31 && req.movie_frame->tbp==tbp);
+        const auto expected_picture=trial==loop_restart ? 0u : 31u;
+        assert(req.movie_frame && req.movie_frame->object==object && req.movie_frame->picture==expected_picture && req.movie_frame->tbp==tbp);
         if (g_fmv_capture.id) assert(!kicks && !uploads && !texflushes);
     }
     req.accepted=render_fmv(req,false);
@@ -206,8 +230,8 @@ void draw_fmv(const State &whole,const Vertex (&v)[2],std::shared_ptr<const at1:
     assert(whole.ctx[0].alpha==0x44 && (whole.ctx[0].tex0>>26&15u)==(shape.scale==2?9:10));
     assert(v[1].x==ox+width*16 && v[1].u==w*16+shape.phase());
     assert(image && image->width==w && image->height==h && image->blocks.size()==w*h);
-    if(trial==good) first_image=image;
-    if(trial==repeat) assert(image==first_image);
+    if(trial==good || trial==loop_first) first_image=image;
+    if(trial==repeat || trial==loop_restart) assert(image==first_image);
     if(trial==new_content) assert(image!=first_image && image->blocks.back()==0x81000027u);
 }
 void image_begin(const State &s) { assert((s.trxdir&3)==0 && s.trxreg==(strip_width|(std::uint64_t(shape.decoded_height())<<32))); }
@@ -229,72 +253,111 @@ void reset_downloads(bool){std::abort();}
 int main(int argc,char **argv) {
     assert(argc==3);
     const std::string_view mode=argv[2];
-    const auto playback=mode=="whole-qa" ? Playback::qa_whole : mode=="original" ? Playback::original : Playback::player;
+    assert(mode=="original" || mode=="player");
+    const auto playback=mode=="original" ? Playback::original : Playback::player;
     if (playback==Playback::player) assert(!unsetenv("PS2_AT1_FMV_MODE"));
     else assert(!setenv("PS2_AT1_FMV_MODE",argv[2],1));
-    static_assert(use_whole_frame(35,Playback::player) && !use_whole_frame(94,Playback::player));
+    static_assert(use_whole_frame(35,Playback::player) && use_whole_frame(94,Playback::player));
     static_assert(!use_whole_frame(35,Playback::original) && !use_whole_frame(94,Playback::original));
-    static_assert(use_whole_frame(94,Playback::qa_whole) && !use_whole_frame(95,Playback::qa_whole));
-    static_assert(use_whole_frame(85,Playback::qa_whole) && use_whole_frame(85,Playback::player) && !use_whole_frame(85,Playback::original));
+    static_assert(!use_whole_frame(93,Playback::player) && !use_whole_frame(100,Playback::player));
+    static_assert(use_whole_frame(85,Playback::player) && !use_whole_frame(85,Playback::original));
     std::ifstream elf(argv[1],std::ios::binary);
-    for(const auto [addr,n]: {std::pair{source::movie_table+94*20,20u}, {0x990f58u,22u},
-        {source::movie_table+85*20,20u}, {0x990e80u,22u},
-        {source::movie_table+35*20,20u}, {0x990910u,18u}, {0xa77a74u,12u},
-        {0x94b530u,16u},{0x94b2e0u,16u},{0x9910e0u,16u}}) elf.read(reinterpret_cast<char*>(PS2_RAM+addr),n);
-    assert(elf && elf.peek()==EOF);
-    for(unsigned y=0;y<height;++y) for(unsigned x=0;x<width;++x)
-        st32(decoded+4*(x/strip_width*height*strip_width+y*strip_width+x%strip_width),x/strip_width|0x80000000u);
-    st32(object+200,31);
-    st32(ready_addr,decoded); st32(ready_addr+12,width); st32(ready_addr+16,height);
-    for(unsigned i=388;i<=400;i+=4) st32(object+i,128);
-    for(unsigned i=0;i<40;++i) st32(object+228+i*4,upload_chain);
-    st16(0x00ae0000-5642,height);
-    st32(object+412,source::one); st32(object+416,source::one);
-    st32(gp-28688,width);
+    assert(elf);
+    while (elf.peek()!=EOF) {
+        std::array<std::uint32_t,2> header{};
+        elf.read(reinterpret_cast<char*>(header.data()),sizeof header);
+        assert(elf && header[0]<kRamSize && header[1] && header[1]<=64 && header[1]<=kRamSize-header[0]);
+        elf.read(reinterpret_cast<char*>(PS2_RAM+header[0]),header[1]);
+        assert(elf);
+    }
     st32(gp-32408,bank0); st32(gp-32404,bank1);
     st32(gp-32400,bank0); st32(gp-32396,bank1);
     st32(material6,tex_handle);
-    for (auto run:{good,repeat,foreign,depth,path1,path2,external_present,alpha,texture,payload,late_ad,missing,overflow,backend,new_content,opening,opening_wrong_name,roll,roll_linear,roll_payload}) {
-        if (playback!=Playback::qa_whole && run!=good && run!=opening && run!=opening_wrong_name &&
-            run!=roll && run!=roll_linear && run!=roll_payload) continue;
+    const auto check = [&](Trial run,unsigned record,bool valid) {
         trial=run;
-        const bool half=trial==roll || trial==roll_linear || trial==roll_payload;
-        shape={half?2u:1u};
-        if (half) {
-            const auto w=shape.decoded_width(), h=shape.decoded_height();
-            for(unsigned y=0;y<h;++y) for(unsigned x=0;x<w;++x)
-                st32(decoded+4*(x/strip_width*h*strip_width+y*strip_width+x%strip_width),x/strip_width|0x80000000u);
-            st32(ready_addr+12,w); st32(ready_addr+16,h); st16(0x00ae0000-5642,h);
-            st32(gp-28688,w); // original descriptor reservation uses validated decoder width
-            st32(object+412,shape.scale_bits()); st32(object+416,shape.scale_bits());
-        }
+        const bool vm=record==92;
+        object=vm && trial!=vm_wrong_object ? source::vm_object : stack_object;
+        const auto ready_addr=object+56;
+        st32(ready_addr,decoded);
+        for(unsigned i=388;i<=400;i+=4) st32(object+i,128);
+        for(unsigned i=0;i<40;++i) st32(object+228+i*4,upload_chain);
+        shape={85<=record && record<=92 ? 2u : 1u};
+        const auto w=shape.decoded_width(), h=shape.decoded_height();
+        for(unsigned y=0;y<h;++y) for(unsigned x=0;x<w;++x)
+            st32(decoded+4*(x/strip_width*h*strip_width+y*strip_width+x%strip_width),x/strip_width|0x80000000u);
+        st32(ready_addr+12,w); st32(ready_addr+16,h); st16(0x00ae0000-5642,h);
+        st32(gp-28688,w); // original descriptor reservation uses validated decoder width
+        st32(object+412,shape.scale_bits()); st32(object+416,shape.scale_bits());
         sent=submitted=uploads=strips=kicks=texflushes=cleanup=whole_draws=overlays=presents=syncs=commits=0;
         if (trial==new_content) st32(decoded+image_bytes-4,0x81000027u);
         st32(builder,bank0); st32(builder+4,bank0); st32(builder+48,0); st32(builder+64,0);
-        st32(source::current_record,half ? 85 : trial==foreign ? 95 : trial==opening || trial==opening_wrong_name ? 35 : 94);
-        if (trial==opening_wrong_name) st32(source::movie_table+35*20,0x990f58u);
-        st32(object-16,source::poll_return);
+        st32(source::current_record,vm ? 35u : record); // decoy blocking player selector
+        st8(source::vm_movie,vm && trial!=vm_inactive ? 1u : 0u);
+        st16(source::vm_movie+4,trial==vm_wrong_record ? 85u : record);
+        if (trial==opening_wrong_name) st32(source::movie_table+record*20,0x990f58u);
+        const auto options_slot=source::movie_table+record*20+4;
+        const auto options=ld32(options_slot);
+        st32(object+200,trial==loop_restart ? 0u : 31u);
+        st32(object+204,trial==loop_wrong_object ? 0u : (options>>16)&255u);
+        if (trial==loop_wrong_options) st32(options_slot,options|0x100u);
+        st32(loop_base+192,vm && trial!=vm_wrong_poll ? source::vm_poll_return : source::poll_return);
         gif::render_reset();
         g_state=State{};
         ad({{1,0x1a},{(std::uint64_t(oy)<<32)|ox,0x18},{(447ull<<48)|(639ull<<16),0x40},
             {(10ull<<16),0x4c},{trial==depth ? 0ull : (1ull<<32),0x4e},
             {0x44,0x42},{0x30000,0x47},{5,8},{1,0x46},{trial==roll_linear?0x60u:0u,0x14}});
-        Cpu c{}; c.budget=300000; set32(c.r[29],object-32); set32(c.r[31],returned);
-        set32(c.r[28],gp); set32(c.r[5],object+56); set32(c.r[6],object);
-        gen::unit_0013(c,166,0);
-        assert(c.pc==returned && c.r[29].w[0]==object-32 && cleanup==1 && syncs==1 && !g_fmv_capture.id);
-        const bool accepted=(playback==Playback::qa_whole && (trial==good || trial==repeat || trial==new_content)) ||
-                            (playback!=Playback::original && (trial==opening || trial==roll));
+        Cpu c{}; c.budget=300000; set32(c.r[28],gp);
+        // Exercise the actual VM caller and poll for the real owner, with
+        // the direct-leaf entry retained for mutated stack/object controls.
+        const bool authentic_poll=vm && trial!=vm_wrong_object && trial!=vm_wrong_poll;
+        const auto original_sp=authentic_poll ? stack_object+16u : stack_object-32u;
+        constexpr auto vm_return=0x1918a0u; // controlled stopping boundary
+        set32(c.r[29],original_sp); set32(c.r[31],authentic_poll ? vm_return : returned);
+        if (authentic_poll) {
+            st32(object+216,2); st32(object+224,0); // decoder retains the ready data
+            gen::vm_poll(c,0);
+            assert(ld32(object+200)==32);
+        } else {
+            set32(c.r[5],object+56); set32(c.r[6],object);
+            gen::unit_0013(c,166,0);
+        }
+        st32(options_slot,options);
+        assert(c.pc==(authentic_poll?vm_return:returned) && c.r[29].w[0]==original_sp && cleanup==1 && syncs==1 && !g_fmv_capture.id);
+        const bool accepted=playback!=Playback::original && valid;
         const unsigned expected=shape.strips()-unsigned(trial==missing);
         assert(uploads==shape.strips() && texflushes==expected-unsigned(trial==late_ad) && kicks==(accepted ? 0 : expected));
         assert(commits==unsigned(accepted) && whole_draws==unsigned(accepted) && strips==(accepted?0:expected));
         assert(overlays==unsigned(trial==path1 || trial==path2) && presents==unsigned(trial==external_present));
-        std::fprintf(stderr,"trial=%u images=%u texflush=%u strips=%u whole=%u\n",unsigned(trial),uploads,texflushes,strips,whole_draws);
+        std::fprintf(stderr,"record=%u trial=%u images=%u texflush=%u strips=%u whole=%u\n",record,unsigned(trial),uploads,texflushes,strips,whole_draws);
+    };
+    for (auto run:{good,repeat,depth,path1,path2,external_present,alpha,texture,payload,late_ad,missing,overflow,backend,new_content})
+        check(run,94,run==good || run==repeat || run==new_content);
+    check(opening,35,true);
+    check(opening_wrong_name,35,false);
+    check(roll,85,true);
+    check(roll_linear,85,false);
+    check(roll_payload,85,false);
+    for (unsigned record:{41u,86u,87u,88u,89u,90u,91u,92u,95u,96u,101u}) check(other_record,record,true);
+    for (unsigned record:{42u,72u}) {
+        check(other_record,record,true);
+        for (auto bad : {depth,payload,path2,loop_wrong_options}) check(bad,record,false);
     }
-    assert(g_fmv_counts.opening==unsigned(playback!=Playback::original));
-    assert(g_fmv_counts.ending==(playback==Playback::qa_whole ? 3u : 0u));
-    assert(g_fmv_counts.roll==unsigned(playback!=Playback::original));
-    assert(g_fmv_counts.roll_refused==(playback!=Playback::original ? 2u : 0u));
+    check(roll_linear,92,false);
+    for (auto bad : {vm_inactive,vm_wrong_record,vm_wrong_object,vm_wrong_poll}) check(bad,92,false);
+    check(roll_payload,91,false);
+    for (unsigned record:{97u,98u}) {
+        check(loop_first,record,true);
+        check(loop_restart,record,true);
+        check(loop_wrong_object,record,false);
+        check(loop_wrong_options,record,false);
+        check(payload,record,false);
+        check(path2,record,false);
+    }
+    for (unsigned record:{93u,100u}) check(foreign,record,false);
+    assert(g_fmv_counts.opening==(playback!=Playback::original ? 9u : 0u));
+    assert(g_fmv_counts.ending==(playback!=Playback::original ? 5u : 0u));
+    assert(g_fmv_counts.roll==(playback!=Playback::original ? 8u : 0u));
+    assert(g_fmv_counts.roll_refused==(playback!=Playback::original ? 4u : 0u));
     assert(g_fmv_counts.accepted==g_fmv_counts.opening+g_fmv_counts.ending+g_fmv_counts.roll);
     std::puts("PASS retail AOT IMAGE + draw -> ordered PATH3 -> production GIF/GS; whole frame, content reuse and late original fallback");
 }

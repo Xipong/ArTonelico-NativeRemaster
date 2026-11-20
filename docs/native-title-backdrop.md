@@ -36,6 +36,20 @@ DMA and staging copy; those costs are not measured by the host-upload counter.
 
 ## Verification
 
+The title replacement has three separate witnesses; no single screenshot proves all of them:
+
+- Current-source retail AOT/GIF tests pass for a shifted/tinted single layer,
+  a two-layer fade, both neutral pages and late refusals. The opaque branch
+  is tested with its authored input, not forced into the live title cycle.
+- The retained original `TITLE_BG1.ipu` comparison reproduces all 13
+  historical joins at 1280×896: 16,258 incorrect RGB pixels in the old
+  sampler, none with the whole layer. The 640×448 original draw and the
+  shifted/tinted native layer also match in point and bilinear modes.
+- In the same-EXE Windows title run below, 33 distinct matched animation
+  pictures are exact against the original 14-strip producer. There were
+  327 two-layer pictures, with the logo/menu rendered afterward. Each of
+  the five changing image contents was uploaded once, not once per picture.
+
 ```
 AT1_ELF=game-data/boot.elf AT1_TITLE_AOT=/path/to/pinned/pre-menu-aot \
   python -m pytest -q tests/test_title_backdrop.py tests/test_title_strip_sources.py
@@ -169,6 +183,19 @@ through `2CDCD4` can reach 128: it uses the composited framebuffer snapshot
 from `134420` and returns from `134C34` to `2CDD34`, not the title's `2D34F0`.
 That is a distinct producer, not a way to exercise the title's one/direct
 branch through normal input. Keep the source guard and the authored timing.
+
+The ordinary title keeps the original neutral RGB `(128,128,128)` and XY
+`(0,0)` through all four foreground phases. Don't inject a tint or shift
+into that title just to obtain a live witness. The same underlying CT24
+renderer has a genuine shifted single-layer caller in the first Aurica
+Cosmosphere visit: after `OSV1`, `Event/700.evd+0x748` selects `CS_STONE`
+and `+0x7F4` enables the shake after dialogue 0–2. `18B940 → 134CD0`
+sets XY before `18B948 → 134C34` (return `18B950`, alpha 128). That is a
+separate story producer, excluded by the title's source guard. See the
+[offscreen CS_STONE witness](#aurica-cosmosphere-offscreen-cs_stone-witness)
+for the authentic packet and resource-lifetime counterexample. No live A/B of
+this Cosmosphere is established.
+
 The extended RX 6800 XT offscreen test renders six alpha samples from 4 to
 128 on separate shifted pictures. At 1280×896 it checks an independent color
 ramp on both sides of all 13 old joins, the open area outside the moved
@@ -222,6 +249,8 @@ of old visible seams followed by their disappearance.
 The comparison report and separate lossless 1:1 snippets (PNG and animated
 PNG) are in `builds/ArTonelicoNative/private/evidence/title-motion-1x-ab-20261120.zip`.
 Probe receipts and logs: `logs/agent-runs/at1-title-motion-sampled-32f155369fda4978ba7a79aa66682247/kept/out/motion-witness.zip`.
+
+The separate title-to-game exit is covered by the [New Game live A/B](native-new-game-transition.md#a-b-в-игре): the default title used 601 two-layer draws with five image uploads, then the neutral exit replay replaced the 1120 transfers with one on each destination page. This does not extend admission to the shifted or tinted exit variants.
 
 ### Negative control for the historical seam
 
@@ -286,3 +315,169 @@ left of Press Start `(330,955)–(900,1055)` across the seam near Y=1028, and
 right/below the foreground `(1800,1165)–(2220,1270)` across Y≈1234. Match
 frame settings and phase, and compare the full-frame foreground positions and
 opacity. Pixel equality near old strip boundaries is not an acceptance goal.
+
+## Aurica Cosmosphere: offscreen CS_STONE witness
+
+- The pinned SLPS-25604 ELF and full RPK bind `Event/700.evd` (RPK row
+  1978) and IPU ID 13, `res/IPU/CS/CS_STONE.ipu` (row 193). The isolated
+  EE interpreter executed the select at `+0x748` (`7FFFF00B,13`) and the
+  shake at `+0x7F4` (`7FFFF00E,10,-1`) through the original opcode bodies.
+  The original loader, IDEC/DMAC and packer produced two byte-identical
+  860,160-byte tile-major RGB24 streams with 1,120 macroblocks. RGB24
+  SHA-256: `a1fe230e22feea768e4b5e1d67f88e9984120318c6fc0035a873653423567d92`.
+  The first shake is disabled at `+0x854` (`7FFFF00E,10,0`); the same EVD
+  has later shake commands. Duration −1 means persistent shake, not a Y
+  offset. The RNG from a controlled seed produced XY `(-8,-7)`.
+- A second fixture ran the exact AOT workspace/bank builder, selector,
+  material/XY builder and `18B828 → 134C34 → 1345E8` draw. The original
+  source bank at `workspace+0x4FC00` dereferenced the packed image at
+  `workspace+0x6B640`. Production GIF/GS observed 14 CT24 DMA chains,
+  1,120 tile uploads and 14 sprites (58,408 PATH3 qwords); every strip's
+  CONTENT, XY, UV and RGBA were checked. Each draw used neutral
+  `0x80808080` with `TEX0=0x200000056812B000` at the fixture's `TBP=0x3000`.
+  The current source guard correctly refused `18B950`; no ACK was forced.
+  This witness controls the allocator, DMA delivery, inherited GS context,
+  RNG seed and non-backdrop VM stops. It is not campaign execution.
+- In production WGPU offscreen (Vulkan/llvmpipe), the exact sprite/state
+  witness and the whole image gave **0** different RGB pixels at 640×448
+  (point and a separate bilinear control). In the historical unmitigated
+  PC point sampler at 1280×896, the 14 sprites had 10,976 incorrect RGB
+  pixels relative to an independent continuous-source oracle: 8,947 in
+  the bands around all 13 joins and 2,029 outside those bands. The one
+  whole-image draw had **0** oracle differences and reused one host upload.
+  Those are observable offscreen backdrop pixels, not dialogue/foreground
+  composition or a current-game seam diagnosis.
+- Two independent visual checks of the 1:1 crops saw straight horizontal
+  artifacts crossing the stones and shadows only in the historical route.
+  Architecture, contours, stone tone and shadow softness remain in the
+  whole image. Motion and foreground layers were not part of these crops.
+- **The title-specific policy does not admit this caller.** That transaction suppresses
+  IMAGE writes: its whole-image raster left all 20,480 seeded scratch
+  pixels untouched, whereas the original wrote the final 640×32 strip.
+  The [draw-only follow-up](#aurica-draw-only-replay) retains those writes
+  and every CLD request, and proves the first-kick alias boundary. It does
+  not enable the story producer in the game.
+
+Private receipts, relative to `agent-work-main`:
+
+| Witness | Receipt |
+| --- | --- |
+| Resource identity and exact decoder | `logs/agent-runs/at1-aurica-source-a609e3d76c8e4144973d08bae001ed99/kept/out/source.json` |
+| Original AOT→GIF→GS and 14 draw states | `logs/agent-runs/at1-aurica-aot-1c35cfe038704236978abef561ce9592/kept/out/aot.json` |
+| WGPU parity, scratch and private 1:1 PNG A/B crops | `logs/agent-runs/at1-aurica-wgpu-5e2e78dadf374ee88fd0d9fddbc8265f/kept/out/comparison.json` and sibling `aurica-*-1to1.png` |
+
+### Aurica draw-only replay
+
+The private test stages all **58,408** source PATH3 qwords, preserving DMA
+fragment boundaries. It validates every strip before installing a scoped
+kick hook in the unmodified GIF/GS consumer. On admission, the first kick
+emits one whole sprite through production WGPU; the other 13 kicks retain GS
+bookkeeping but do not rasterize. At each kick `i` (1–14), exactly `80*i`
+original CT24 tile transfers and `i` original CLD=1 requests have already
+entered the real consumer. The test neither suppresses `IMAGE`/TEXFLUSH nor
+routes the story to the FMV owner. A late tile-pixel change or a different
+CBP in the last TEX0 rejects the entire transaction before the first kick;
+the mutated inputs then match their corresponding all-retail replays.
+
+At the recovered `(-8,-7)` phase with controlled CT24 GS state in
+Vulkan/llvmpipe, FRAME pages 0 and 140 both pass. The backdrop drops from
+14 raster dispatches to 1; the unrelated T8H sprite then adds one in either
+case. It draws into the other page from the retained CLUT without a reload
+and consumes the actual GS palette. Raw 4 MiB VRAM matches, including both
+FRAME pages, the final 640×32 texture scratch, and inherited CT24 high bytes.
+All 512 CLUT entries match after each of the 14 requests; the 496 untouched
+entries retain distinct seeded values. Slot history is read after the
+transaction and the unrelated draw, not by inserting a fence between them.
+The fixture passes both with actual requests allocating distinct slots
+(`PS2_DECODE_CACHE=0` for this child only) and with production cache reuse
+available.
+
+The exact CLD=1 write has `CBP=0, CSM1, CPSM32, CSA=0`. Its 16 entries read
+physical CT32 words for `x=0..7, y=0..1`. The overlap check uses swizzled
+addresses and integer XY after XYOFFSET plus scissor: all 16 overlapping
+words are covered by the first original strip on page 0, and no words
+intersect on page 140. Under a deliberately different inherited XYOFFSET
+at effective `dy=-31`, only 8 of 16 are in the first strip. Forcing first-kick
+replacement leaves the final FRAME unchanged but changes 8 entries in the
+intermediate CLUT history. At `dy=-415`, 0 of 16 are in the first strip. A
+forced replacement again gives identical backdrop FRAME bytes, yet changes
+200 history entries, 8 final CLUT entries and the 64 pixels of the next
+T8H draw (packed `0x00BBGGRR`: `0x00c6ef36` → `0x00020000`). Both negative
+controls refuse normally and keep all 14 retail draws. Do not infer alias
+safety from final pixels, final palette equality alone, or a CT24 format
+match. If the full
+CLUT-read/whole-FRAME-write intersection is not covered by the clipped first
+retail strip, refuse; there is no tested alternative replacement time.
+
+The separate VM witness executes the original EVD parser, binds the
+published primary stream (`descriptor+8`) and event ID (`descriptor+1440`),
+and executes the VM caller at `19532C → 195104 → 1952AC → 18B828`. From
+`SP` in `1345E8` it observes saved returns at `+72/+96/+152/+264`
+(`134CA0/18B950/1952B4/195338`), the primary pointer at `+112`, VM cursor at
+`+120`, and matching descriptor at `+128`. Pin the full 224-word primary
+stream including its length, not the IPU ID and two opcodes alone. For this
+retail EVD the primary begins at `+0x714`, contains no mutable variable words,
+and survives the actual variable substitution call byte-identically
+(`d43a5103017bdfc4efa78134990cf2331b56264db6b705ce12579019ca25c923`). The
+private guard rejects a command-word mutation outside the backdrop opcodes,
+a different active VM pointer, or a different event ID. It also checks the
+selected/loaded ID 13 and authored shake fields. The bounded VM continuation
+prescribes its cursor after the two authored opcode bodies; it does not claim
+to have executed the intervening dialogue or observed that cursor live.
+The resulting PATH3 and draw-state files have the same digests as the WGPU
+inputs. Use the stream published by the descriptor: offsets in a full EVD
+can move when dialogue is rewritten independently of commands.
+
+This historical fixture did not change admission. Its event, script and asset
+pins identify the private witness; they are not the runtime contract. The
+[shared CT24 path below](#shared-ct24-strip-producer) uses the same ordering
+proof without gating on any of those identities.
+
+| Witness | Private receipt, relative to `agent-work-main` |
+| --- | --- |
+| Regenerated PATH3 fragments and input receipt | `logs/agent-runs/at1-aurica-drawonly-source-8e75e9f1e43f48dd8f9b88594d832f3b/kept/out/aot.json` |
+| Actual VM parser/call stack and binding negatives | `logs/agent-runs/at1-aurica-active-vm-a6ff31df613f49329ec8450757c898f1/kept/out/aot.json` |
+| WGPU draw-only, physical CLUT slots | `logs/agent-runs/at1-aurica-drawonly-wgpu-d24871b21f0242df92b26551fc7f4b90/kept/out/proof.json` |
+| WGPU draw-only with decode cache | `logs/agent-runs/at1-aurica-drawonly-wgpu-cache-8eafb52be03c426092265b8f8649aa69/kept/out/proof.json` |
+
+## Shared CT24 strip producer
+
+The authenticated AOT adds a complete draw-only transaction to the shared
+`134C34 → 1345E8` single-layer strip branch. It does not change guest packet
+authors, DMA, loop count or continuation. The existing title and neutral
+New Game policies still own their original branches. Event, movie record,
+asset name and digest are not admission keys for this CT24 branch.
+
+- The source plan checks the actual descriptor/material and all 14 DMA chains,
+  including the contiguous tile-major RGB REF sequence. The render owner
+  copies that source before the first upload and compares every staged GIF
+  descriptor and IMAGE byte before replacing a draw. An original fragment
+  boundary is preserved on replay. PATH1/2, provenance-bearing or unrelated
+  queue items, overflow, unfinished source execution or a late mismatch
+  leave the original prefix and all subsequent work in order.
+- The live GS guard admits the proven integer point-sampled CT24 profile,
+  with its original tint, clip, alpha and no depth writes. It rejects rolling
+  scratch/FRAME overlap or wrapping. For FRAME page 0, any word of the fixed
+  16-word CLUT read that the whole sprite can change must already lie inside
+  the clipped first strip. A nonzero framebuffer base is disjoint from that
+  palette page under the nonwrapping layout. Unsupported state takes the
+  original path; no generic search for neighboring quads is involved.
+- The first kick emits one sprite using the title's content-verified CT24
+  image cache and the owned-image arena/residency and WGPU path shared with FMV.
+  The other 13 kicks retain GS bookkeeping but do not rasterize. All 1,120
+  tile IMAGE tags, 14 TEXFLUSH and 14 original CLD requests still execute.
+
+The authenticated `tests/test_title_backdrop.py` / `tests/title_backdrop_aot.cpp`
+path covers two different RGB sources, both banks, the CLUT overlap controls,
+PATH1, unwind, a late REF mismatch and an incomplete GIF. In Linux production
+WGPU at logical 640×448, the retained retail stream and a distinct RGB payload
+each preserved the full 4 MiB VRAM, all 14×512 palette entries and the next
+independent T8H draw on both banks. The backdrop alone reduced 14 raster
+dispatches to 1. A repeat used resident image data. A late pixel or TEX0 change,
+PATH1 and page-0 `dy=-31/-415` matched their corresponding retail fallbacks.
+The bounded retail `18B828 → 134C34 → 1345E8` AOT replay admitted the original
+`(-8,-7)` source and retained the exact fragmented 58,408-qword PATH3 stream.
+The existing `ENDING20` AOT/GIF test still uses the FMV owner: 40 IMAGE and
+TEXFLUSH operations, one whole draw normally, 40 retail draws on PATH1.
+This is offline acceptance, not evidence of campaign coverage, Windows
+presentation, high-density seam parity for every state, or frame pacing.

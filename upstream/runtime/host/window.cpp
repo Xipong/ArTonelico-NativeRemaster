@@ -3104,6 +3104,10 @@ static void report_presentation_statistics() {
                  static_cast<unsigned long long>(s.failed), static_cast<unsigned long long>(s.capped),
                  static_cast<unsigned long long>(s.intervals), s.interval_ms, s.p95_ms, s.max_ms,
                  s.median_ms, s.p99_ms, s.recent_intervals);
+    if (s.deadline_samples)
+        std::fprintf(stderr, "[present-deadline] recent_slots=%zu late_p95_ms=%.3f late_p99_ms=%.3f resyncs=%llu\n",
+                     s.deadline_samples, s.deadline_p95_ms, s.deadline_p99_ms,
+                     static_cast<unsigned long long>(s.deadline_resyncs));
 }
 
 int run_window(const std::function<int()> &emulate) {

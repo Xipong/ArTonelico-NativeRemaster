@@ -132,7 +132,7 @@ def prepare_notices(root, output, prepare):
 
 def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings, cache):
     helpers=build_helpers()
-    from build_windows import bootstrap_entries,apply_api_transform,NATIVE_TRANSFORMS
+    from build_windows import bootstrap_entries,retail_aot_args,apply_api_transform,NATIVE_TRANSFORMS
     from source_tree_binding import capture
     llvm,cc,cmake,ninja,sdl,wgpu=(sdk[name] for name in ('llvm','cc','cmake','ninja','sdl','wgpu'))
     os.environ['PATH']=str(cc.parent)+os.pathsep+os.environ['PATH']
@@ -163,7 +163,7 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     timings['translator']=round(time.perf_counter()-started,3)
     started=time.perf_counter()
     entries=work/'entries.txt';entries.write_text(''.join(f'{v:x}\n' for v in bootstrap_entries(elf).values()))
-    current=work/'raw';run(translator_build/'eerecomp.exe',elf,'--entries',entries,'--out',current)
+    current=work/'raw';run(translator_build/'eerecomp.exe',elf,'--entries',entries,*retail_aot_args(digest(elf)),'--out',current)
     def bound(stage):
         nonlocal current
         script=src/f'tools/instrument_{stage}_units.py';binding=work/f'{stage}.json';nxt=work/('generated-'+stage)

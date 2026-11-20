@@ -762,6 +762,10 @@ struct LOp {
     WGPUTexture canvas_scratch = nullptr;
 };
 
+// Each speculative CT24 mirror adds a bind group, compute pass and copy.
+// Large transfers stay on the canonical GS path instead of multiplying these
+// operations by the number of tiles in a guest upload chain.
+constexpr unsigned kSceneCt24MirrorLimit = 32;
 struct SceneWork {
     Context ctx{};
     std::vector<std::unique_ptr<Gen>> retired;
@@ -771,6 +775,7 @@ struct SceneWork {
     std::vector<LOp> ops;
     std::size_t cursor = 0;
     std::uint32_t at = 0;
+    unsigned ct24_mirrors = 0;
     std::uint64_t render_gen = 1;
     WGPUBuffer vbuf = nullptr, sbuf = nullptr, dummy_buf = nullptr;
     WGPUBuffer scene_arena = nullptr;
@@ -1539,8 +1544,16 @@ void scene_writer(std::uint64_t lo, std::uint64_t hi, std::uint32_t psm, const s
     const auto colour_conflict = [&](std::uint32_t colour_psm, const Pg &colour) {
         return !(upper && colour_psm == 1) && (writes & colour).any();
     };
+    bool mirror_exhausted = false;
     const auto mirror = [&](Gen *g, std::uint32_t bp, std::uint32_t bw, std::uint32_t fmt) {
-        return !rect.empty() && g && scene_mirror_upload(*g, rect, upload, bp, bw, fmt, params);
+        if (rect.empty() || !g || fmt != 1) return false;
+        if (LV.ct24_mirrors >= kSceneCt24MirrorLimit) {
+            mirror_exhausted = true;
+            return false; // invalidate the shadow, not the original GS upload
+        }
+        if (!scene_mirror_upload(*g, rect, upload, bp, bw, fmt, params)) return false;
+        ++LV.ct24_mirrors;
+        return true;
     };
     if (SD.boundary && colour_conflict(SD.fpsm,SD.color_pages) &&
         !mirror(SD.gen.get(), SD.fbp, SD.fbw, SD.fpsm)) SD.boundary = 0;
@@ -1562,7 +1575,7 @@ void scene_writer(std::uint64_t lo, std::uint64_t hi, std::uint32_t psm, const s
             SC.culprit[4] = upload[7];
             SC.culprit[5] = SC.fbp | (SC.fbw << 16) | (SC.fpsm << 24);
         }
-        scene_refuse(upload ? "local-memory upload" : "local-memory write");
+        scene_refuse(mirror_exhausted ? "CT24 mirror budget" : upload ? "local-memory upload" : "local-memory write");
     }
 }
 
@@ -2248,6 +2261,7 @@ void scene_submitted() {
     }
     LV.ops.clear();
     LV.cursor = 0;
+    LV.ct24_mirrors = 0;
     LV.vertices.clear();
     LV.setups.clear();
     LV.runs.clear();

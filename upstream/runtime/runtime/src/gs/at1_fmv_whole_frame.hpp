@@ -54,20 +54,19 @@ inline std::optional<WholeDraw> expand(const Frame &frame, const State &s,
     if (fb_end > kMemorySize || scratch_end > kMemorySize || (fb < scratch_end && scratch < fb_end)) return {};
     const auto zfb = unsigned(c.zbuf & 511u) * page_size;
     const bool zwrite = !(c.zbuf & (1ull<<32));
-    const bool depth_palette_profile = frame.record==35 || frame.record==85;
     if (zwrite) {
-        if (!depth_palette_profile || ((c.zbuf >> 24) & 15u) != (PSMZ16S & 15u)) return {};
+        if (((c.zbuf >> 24) & 15u) != (PSMZ16S & 15u)) return {};
         const auto zend = zfb + 10 * (height / 64u) * page_size;
         if (zend > kMemorySize || (zfb < fb_end && fb < zend) || (zfb < scratch_end && scratch < zend)) return {};
     }
-    // Retail AT_OP01 emits CLD=1, CBP=0, CSM1, CPSM32, CSA=0. Replay
-    // performs every load. With DRAW and XYOFFSET aligned, that load only
-    // reads page 0 within x<16,y<16: if page 0 is the color target, it is
-    // already updated by the first stock strip before every subsequent load.
+    // Replay retains the CLD=1, CBP=0, CSM1, CPSM32, CSA=0 load observed in
+    // AT_OP01 and OP_ROLL1. At either scale, an aligned first stock strip
+    // covers the entire load (page 0, x<16,y<16) before every later load.
+    // The alias proof is about that footprint, not the movie's record ID.
     // CT24 and CT32 use the same physical XY addressing for that block.
     constexpr std::uint64_t opening_clut = 1ull<<61;
     const auto tex_upper = c.tex0 & (~0ull << 37);
-    if (tex_upper && (!depth_palette_profile || tex_upper != opening_clut || psm != PSMCT24 ||
+    if (tex_upper && (tex_upper != opening_clut || psm != PSMCT24 ||
                      (fb != 0u && fb != 140u*page_size) || scratch < page_size || (zwrite && !zfb))) return {};
     const auto rgba = [](Vertex a) {
         return std::uint32_t(a.r)|(std::uint32_t(a.g)<<8)|(std::uint32_t(a.b)<<16)|(std::uint32_t(a.a)<<24);

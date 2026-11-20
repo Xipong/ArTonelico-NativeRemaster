@@ -7,6 +7,7 @@
 
 #include "ps2/state.hpp"
 #include "at1_native_ui.hpp"
+#include "at1_scene_capture.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -162,6 +163,8 @@ void note(Odd &o, int path, std::uint32_t reg, char how, std::uint32_t address) 
                      path, o.frame, address, static_cast<unsigned long long>(o.tag[1]), static_cast<unsigned long long>(o.tag[0]));
 }
 
+namespace hse = at1_scene_capture::hse_gif;
+
 struct GsSink {
     int path;
     const std::uint8_t *native_batch = nullptr;
@@ -236,6 +239,49 @@ struct GsSink {
     void image(const std::uint8_t *data, std::uint32_t qwords) { gs::write_image(data, qwords); }
 };
 
+// Separate instantiation: normal GIF tags and PACKED runs have no HSE work.
+struct HseSink : GsSink {
+    const std::uint8_t *base;
+    std::span<const hse::Claim> remaining;
+    const hse::Claim *claim=nullptr;
+
+    void scene_tag(const std::uint8_t *data,std::uint32_t qwc) {
+        claim=nullptr;
+        const auto offset=static_cast<std::size_t>(data-base);
+        // A claim swallowed as IMAGE/PACKED data cannot be borrowed by a later
+        // tag, even if the original bytes are byte-identical there.
+        while(!remaining.empty() && remaining.front().at<offset)remaining=remaining.subspan(1);
+        if(remaining.empty() || remaining.front().at!=offset)return;
+        const auto &c=remaining.front();remaining=remaining.subspan(1);
+        if(qwc>=hse::kQwords && hse::current(c) && load<std::uint64_t>(data)==hse::kTag &&
+           load<std::uint64_t>(data+8)==hse::kRegs)claim=&c;
+    }
+    void packed_run(const std::uint8_t *data,std::uint32_t count,std::uint64_t regs,std::uint32_t nreg,std::uint32_t reg) {
+        const auto *owned=claim;claim=nullptr;
+        if(!owned || data!=base+owned->at+16 || count!=10 || regs!=hse::kRegs || nreg!=10 || reg!=0 || !hse::current(*owned)){
+            GsSink::packed_run(data,count,regs,nreg,reg);
+            return;
+        }
+        // No other GIF/GS work can interleave this full run. On the observed
+        // path only, split the synchronous GS call at the two kick descriptors
+        // so kick() sees the REAL endpoint (4 remains 4 if ADC skips 3).
+        hse::Assembly observation(*owned);
+        gs::write_packed_run(data,7,regs,nreg,0);
+        for(unsigned i=7;i<10;++i){
+            const auto *q=data+i*16;
+            if(i&1)observation.xyz2(i/2, (load<std::uint64_t>(q+8)>>47)&1u);
+            else observation.endpoint=0;
+            gs::write_packed_run(q,1,regs,nreg,i);
+        }
+        observation.finish();
+    }
+};
+
+void render_hse(const std::uint8_t *data,std::uint32_t qwc,std::span<const hse::Claim> claims) {
+    HseSink sink{GsSink{3},data,claims};
+    walk(g_paths[3],data,qwc,sink);
+}
+
 void scan(Path &p, const std::uint8_t *data, std::uint32_t qwc) {
     std::uint32_t i = 0;
     while (i < qwc) {
@@ -309,6 +355,17 @@ struct Held {
     std::uint64_t left = 0;
     bool eop = false;
     std::vector<std::uint8_t> data;
+    std::array<hse::Claim,hse::kMaxClaims> claims;
+    unsigned claim_count=0;
+
+    auto ranges() {return std::span(claims).first(claim_count);}
+    void retire_prefix(std::size_t bytes) {
+        const auto prior=ranges();
+        claim_count=static_cast<unsigned>(std::remove_if(prior.begin(),prior.end(),[&](const auto &c){
+            return c.at<bytes || !hse::current(c);
+        })-prior.begin());
+        for(auto &c:ranges())c.at-=static_cast<std::uint32_t>(bytes);
+    }
 } g_held;
 
 bool hold_here() { return !gs::queue::vu_active() || gs::queue::role() == gs::queue::Role::Vu; }
@@ -321,6 +378,23 @@ void out(int path, const std::uint8_t *data, std::uint32_t qwc) {
     }
     if (gs::queue::role() != gs::queue::Role::Vu) scan(g_scan[path], data, qwc);
     gs::queue::post(gs::queue::kGif, static_cast<std::uint32_t>(path), qwc, data, qwc * 16);
+}
+
+[[gnu::noinline]] void out_range(const std::uint8_t *data,std::uint32_t qwc,std::size_t begin,
+                                std::span<const hse::Claim> claims) {
+    std::array<hse::Claim,hse::kMaxClaims> local;
+    unsigned count=0;
+    const auto bytes=std::size_t(qwc)*16;
+    for(auto c:claims)if(hse::contains(c,begin,bytes) && hse::current(c)){
+        c.at-=static_cast<std::uint32_t>(begin);
+        if(count==local.size()){out(3,data,qwc);return;}
+        local[count++]=c;
+    }
+    if(!count || bytes>UINT32_MAX){out(3,data,qwc);return;}
+    if(!gs::queue::active()){render_hse(data,qwc,std::span(local).first(count));return;}
+    if(gs::queue::role()!=gs::queue::Role::Vu)scan(g_scan[3],data,qwc);
+    gs::queue::outbox().post_with_trailer(gs::queue::kGif,3,qwc,data,static_cast<std::uint32_t>(bytes),
+                                         local.data(),count*sizeof(hse::Claim));
 }
 
 // How many of these qwords belong to the packet under way; mid_packet is left set when
@@ -360,11 +434,15 @@ void release(bool only_one) {
     while (done < total && (!h.masked || h.mid_packet)) {
         const std::uint8_t *at = h.data.data() + done * 16;
         const std::uint32_t n = packet_length(at, static_cast<std::uint32_t>(total - done));
-        out(3, at, n);
+        if(!h.claim_count)out(3,at,n);else out_range(at,n,done*16,h.ranges());
         done += n;
         if (only_one && !h.mid_packet) break;
     }
-    h.data.erase(h.data.begin(), h.data.begin() + static_cast<std::ptrdiff_t>(done * 16));
+    const auto consumed=done*16;
+    // Entirely emitted or split claims are terminal; a later equal tag
+    // cannot inherit them. Still-held ranges keep their original DMA key.
+    if(h.claim_count)h.retire_prefix(consumed);
+    h.data.erase(h.data.begin(), h.data.begin() + static_cast<std::ptrdiff_t>(consumed));
 }
 
 }
@@ -386,6 +464,9 @@ void drop_held() {
 void reset_scan() { for (Path &p : g_scan) p = Path{}; }
 
 void reset() {
+    // On the producer side, before the ordered GIF reset is posted. A second
+    // epoch bump in render_reset would wrongly cancel packets posted after it.
+    at1_scene_capture::reset_battle_hse();
     at1::native_ui::packet_consumer::invalidate();
     g_stat = 0;
     if (hold_here()) drop_held();
@@ -497,14 +578,14 @@ void end_runaway_kick(std::uint32_t address) {
     gs::queue::post(gs::queue::kGif, static_cast<std::uint32_t>(1 | kEndPacket), address, nullptr, 0);
 }
 
-void transfer(int path, const std::uint8_t *data, std::uint32_t qwc) {
+static void transfer_impl(int path,const std::uint8_t *data,std::uint32_t qwc,std::span<const hse::Claim> claims) {
     if (path & kEndPacket) [[unlikely]] {  // the message above, should it come through the vector thread's queue
         end_runaway_kick(qwc);
         return;
     }
     Held &h = g_held;
     if (!hold_here()) {
-        out(path, data, qwc);
+        if(claims.empty())out(path,data,qwc);else out_range(data,qwc,0,claims);
         return;
     }
     // Once the mask is down, whatever is still held goes ahead of anything new.
@@ -516,14 +597,61 @@ void transfer(int path, const std::uint8_t *data, std::uint32_t qwc) {
         out(path, data, qwc);
         return;
     }
+    std::uint32_t done=0;
     if (h.data.empty() && (!h.masked || h.mid_packet)) {
-        std::uint32_t done = 0;
         while (done < qwc && (!h.masked || h.mid_packet)) done += packet_length(data + static_cast<std::size_t>(done) * 16, qwc - done);
-        out(3, data, done);
+        if(claims.empty())out(3,data,done);else out_range(data,done,0,claims);
         data += static_cast<std::size_t>(done) * 16;
         qwc -= done;
     }
+    if(!claims.empty() && qwc){
+        if(h.claim_count)h.retire_prefix(0);
+        const auto begin=std::size_t(done)*16, size=std::size_t(qwc)*16;
+        for(auto c:claims)if(hse::contains(c,begin,size) && hse::current(c)){
+            if(h.claim_count==h.claims.size())break;
+            const auto local=std::uint64_t(h.data.size())+(c.at-begin);
+            if(local>UINT32_MAX)break;
+            c.at=static_cast<std::uint32_t>(local);h.claims[h.claim_count++]=c;
+        }
+    }
     h.data.insert(h.data.end(), data, data + static_cast<std::size_t>(qwc) * 16);
+}
+
+void transfer(int path,const std::uint8_t *data,std::uint32_t qwc) {transfer_impl(path,data,qwc,{});}
+void transfer_hse(const std::uint8_t *data,std::uint32_t qwc,std::span<const hse::Claim> claims) {transfer_impl(3,data,qwc,claims);}
+
+static unsigned trailer_count(int path,std::uint32_t qwc,std::uint32_t bytes) {
+    const auto prefix=std::uint64_t(qwc)*16;
+    if(path!=3 || bytes<=prefix)return 0;
+    const auto extra=bytes-prefix;
+    if(extra%sizeof(hse::Claim) || extra/sizeof(hse::Claim)>hse::kMaxClaims)return 0;
+    return static_cast<unsigned>(extra/sizeof(hse::Claim));
+}
+std::uint32_t stream_bytes(int path,std::uint32_t qwc,std::uint32_t bytes) {
+    return trailer_count(path,qwc,bytes)?qwc*16:bytes;
+}
+
+[[gnu::noinline]] static void handle_trailer(bool vu,const std::uint8_t *data,std::uint32_t qwc,unsigned count) {
+    std::array<hse::Claim,hse::kMaxClaims> local;
+    const auto bytes=std::size_t(qwc)*16;
+    std::memcpy(local.data(),data+bytes,count*sizeof(hse::Claim));
+    auto claims=std::span<const hse::Claim>(local).first(count);
+    std::size_t next=0;
+    for(const auto &c:claims){
+        if(!hse::valid(c) || !hse::contains(c,0,bytes) || c.at<next){claims={};break;}
+        next=std::size_t(c.at)+hse::kBytes;
+    }
+    if(vu)transfer_hse(data,qwc,claims);
+    else if(claims.empty())render(3,data,qwc);
+    else render_hse(data,qwc,claims);
+}
+void transfer_queued(int path,const std::uint8_t *data,std::uint32_t qwc,std::uint32_t bytes) {
+    if(const auto count=trailer_count(path,qwc,bytes))handle_trailer(true,data,qwc,count);
+    else transfer(path,data,qwc);
+}
+void render_queued(int path,const std::uint8_t *data,std::uint32_t qwc,std::uint32_t bytes) {
+    if(const auto count=trailer_count(path,qwc,bytes))handle_trailer(false,data,qwc,count);
+    else render(path,data,qwc);
 }
 
 void scan_signals(int path, const std::uint8_t *data, std::uint32_t qwc) { scan(g_scan[path], data, qwc); }

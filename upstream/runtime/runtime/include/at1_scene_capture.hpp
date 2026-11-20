@@ -5,11 +5,15 @@
 #include "ps2/memory.hpp"
 #include "at1_battle_pointer.hpp"
 #include "at1_scene_provenance.hpp"
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <span>
+#include <type_traits>
 
 namespace ps2::at1_scene_capture {
 constexpr unsigned kActors = 30, kActorBytes = 432, kContextBytes = 1184;
@@ -60,6 +64,7 @@ inline SpritePending sprite_pending;
 inline std::mutex report_mutex;
 inline void configure_battle_hse() noexcept;
 inline void retire_battle_hse() noexcept;
+inline void reset_battle_hse();
 inline void configure(bool on, std::uint64_t (*number)() = nullptr) {
     // Host startup/shutdown only: never reconfigure beneath a running EE.
     enabled.store(on);
@@ -75,7 +80,7 @@ inline void configure(bool on, std::uint64_t (*number)() = nullptr) {
 inline void retire_for_guest_reset() {
     at1_scene_provenance::invalidate();
     if(!enabled.load(std::memory_order_relaxed))return;
-    retire_battle_hse();
+    reset_battle_hse();
     scene_registry_revision::configure(true);
     std::lock_guard lock(report_mutex);
     if(active)++stats.interrupted;
@@ -365,7 +370,286 @@ public:
 };
 
 // Independent bounded EE journal. A CPU packet gets DMA provenance only at
-// the ordered channel-2 handoff; it never becomes a scene/GPU claim.
+// the ordered channel-2 handoff. A matching GIF kick can own a separate
+// triangle raster observation; it never becomes a sprite replay claim.
+// A range rides only the byte stream that was sealed by the original DMA.
+// `at` is rebased by PATH3; the source identity never changes. No guest or
+// journal pointer crosses a queue. Both the wire and report have fixed bounds.
+namespace hse_gif {
+constexpr unsigned kQwords=11, kBytes=kQwords*16, kBank=8192;
+constexpr unsigned kMaxClaims=64, kRecent=256;
+static_assert(kBank/kBytes<=kMaxClaims);
+constexpr std::uint64_t kTag=0xa0aa400000008001ull, kRegs=0xffffff5353535316ull;
+struct Claim {
+    std::uint64_t epoch, packet_id, dma_sequence;
+    std::uint32_t address, qwc, offset, at;
+    bool operator==(const Claim &) const=default;
+};
+static_assert(std::is_trivially_copyable_v<Claim> && sizeof(Claim)==40);
+inline std::atomic<std::uint64_t> epoch{1};
+inline bool current(const Claim &c) {return c.epoch==epoch.load(std::memory_order_acquire);}
+inline bool contains(const Claim &c, std::size_t begin, std::size_t size) {
+    return c.at>=begin && c.at-begin<=size && kBytes<=size-(c.at-begin);
+}
+inline bool valid(const Claim &c) {
+    return c.packet_id && c.dma_sequence && (c.address==0x80000000u || c.address==0x80002000u) &&
+        c.qwc>=kQwords && c.qwc<=kBank/16 && ((c.offset|c.at)&15)==0 && c.offset<=c.qwc*16-kBytes;
+}
+struct Kick {
+    unsigned xyz2_ordinal; // 1-based among the four real XYZ2 descriptors, not receipt append order
+    std::uint64_t tex0;
+    // x/y/z, u/v, packed rgba and raw float bits q/s/t, fog; no resource handles.
+    std::array<std::array<std::uint32_t,10>,3> vertices;
+};
+struct Result {
+    std::array<Kick,2> kicks{};
+    unsigned count{};
+    bool complete{};
+};
+constexpr unsigned kShapeWords=28, kSetupWords=40, kParamWords=64;
+enum class RasterStage : std::uint8_t {
+    none, refused, culled, hw_only, appended, prepared, submitted, completed, failed, unobserved, stale
+};
+struct Raster {
+    RasterStage stage{};
+    // Only populated after checking the final relocated compute command.
+    std::uint64_t submission{};
+    unsigned command{}, param{}, word{}, batch_first{}, batch_count{}, x{}, y{};
+    std::array<std::uint32_t,kShapeWords> shape{};
+    std::array<std::uint32_t,kSetupWords> setup{};
+    std::array<std::uint32_t,kParamWords> params{};
+};
+struct Slot { Claim sealed{}; Result result{}; std::array<Raster,2> raster{}; };
+inline std::mutex mutex;
+inline std::array<Slot,kRecent> slots;
+inline Slot &slot(std::uint64_t id) {return slots[(id-1)%kRecent];}
+inline void reset(bool clear) {
+    std::lock_guard lock(mutex);
+    epoch.fetch_add(1,std::memory_order_release);
+    if(clear) slots={};
+    else for(auto &s:slots)for(auto &r:s.raster)
+        if(r.stage==RasterStage::appended || r.stage==RasterStage::prepared || r.stage==RasterStage::submitted)
+            r.stage=RasterStage::stale;
+}
+inline void seal(const Claim &claim) {
+    std::lock_guard lock(mutex);
+    slot(claim.packet_id)={claim,{}};
+}
+struct RasterKey { Claim sealed; unsigned endpoint; };
+inline Raster *raster_slot(const RasterKey &key) { // under mutex
+    if(key.endpoint<3 || key.endpoint>4 || !key.sealed.packet_id || !current(key.sealed))return nullptr;
+    auto &s=slot(key.sealed.packet_id);
+    return s.sealed==key.sealed ? &s.raster[key.endpoint-3] : nullptr;
+}
+// Install only around the actual GS-to-GPU call. Nested or unrelated draws
+// cannot take this key.
+struct RasterScope;
+inline thread_local RasterScope *raster_scope;
+struct RasterScope {
+    RasterKey key;
+    const void *state, *vertices;
+    RasterScope *const previous;
+    bool taken{};
+    RasterScope(Claim claim,unsigned endpoint,const void *s,const void *v)
+        :key{claim,endpoint},state(s),vertices(v),previous(raster_scope) {
+        key.sealed.at=key.sealed.offset;
+        raster_scope=previous?nullptr:this;
+    }
+    ~RasterScope(){raster_scope=previous;}
+    RasterScope(const RasterScope &)=delete;
+};
+inline const RasterKey *take_raster(const void *state,const void *vertices,int count) {
+    auto *s=raster_scope;
+    if(!s || s->taken || count!=3 || s->state!=state || s->vertices!=vertices)return nullptr;
+    s->taken=true;
+    std::lock_guard lock(mutex);
+    if(auto *r=raster_slot(s->key);r && r->stage==RasterStage::none){r->stage=RasterStage::refused;return &s->key;}
+    return nullptr;
+}
+inline void raster_decline(const RasterKey *key,RasterStage stage) {
+    if(!key)return;
+    std::lock_guard lock(mutex);
+    if(auto *r=raster_slot(*key);r && r->stage==RasterStage::refused)r->stage=stage;
+}
+
+// Render-owner worklist. An open batch can survive unrelated submissions.
+struct RasterPending {
+    RasterKey key;
+    std::uint64_t owner;
+    std::size_t word, first;
+    unsigned count, command, param, setup_count;
+    bool bound, rejected;
+};
+inline thread_local std::array<RasterPending,kRecent*2> raster_pending;
+inline thread_local unsigned raster_count;
+inline void raster_append(const RasterKey &key,std::uint64_t owner,std::size_t word,unsigned kind) {
+    if(!owner || kind!=0)return;
+    std::lock_guard lock(mutex);
+    auto *r=raster_slot(key);
+    if(!r || r->stage!=RasterStage::refused)return;
+    unsigned keep=0;
+    bool duplicate=false;
+    for(unsigned i=0;i<raster_count;++i){
+        auto p=raster_pending[i];
+        if(!raster_slot(p.key))continue;
+        if(p.owner==owner && p.word==word)p.rejected=duplicate=true;
+        raster_pending[keep++]=p;
+    }
+    raster_count=keep;
+    if(raster_count==raster_pending.size())return;
+    raster_pending[raster_count++]={key,owner,word,0,0,0,0,0,false,duplicate};
+    r->stage=RasterStage::appended;
+}
+inline void raster_batch(std::uint64_t owner,std::size_t first,unsigned count,unsigned command,unsigned param,
+                         unsigned setups,bool rewritten) {
+    for(unsigned i=0;i<raster_count;++i){
+        auto &p=raster_pending[i];
+        if(p.owner!=owner || p.word<first || (p.word-first)%kShapeWords || (p.word-first)/kShapeWords>=count)continue;
+        if(p.bound || rewritten)p.rejected=true;
+        p.first=first;p.count=count;p.command=command;p.param=param;p.setup_count=setups;p.bound=true;
+    }
+}
+inline void raster_discard_open(std::uint64_t owner,std::size_t first) {
+    if(!raster_count)return;
+    std::lock_guard lock(mutex);
+    unsigned keep=0;
+    for(unsigned i=0;i<raster_count;++i){
+        const auto &p=raster_pending[i];
+        if(p.owner==owner && !p.bound && p.word>=first){
+            if(auto *r=raster_slot(p.key))r->stage=RasterStage::refused;
+        } else raster_pending[keep++]=p;
+    }
+    raster_count=keep;
+}
+template<class Commands,class Params,class IsRaster>
+inline bool raster_prepare(std::uint64_t owner,const Commands &commands,const Params &params,
+                           std::span<const std::uint32_t> arena,std::span<const std::uint32_t> shapes,
+                           std::size_t open_words,IsRaster is_raster,bool skip) {
+    if(!raster_count)return false;
+    std::lock_guard lock(mutex);
+    bool prepared=false;
+    unsigned keep=0;
+    for(unsigned i=0;i<raster_count;++i){
+        auto p=raster_pending[i];
+        auto *r=raster_slot(p.key);
+        if(!r || r->stage!=RasterStage::appended)continue;
+        if(p.owner==owner && !p.bound && !p.rejected && p.word>=shapes.size() && p.word-shapes.size()<open_words){
+            // Exactly the same move as Shapes::restart (also for post writes).
+            p.word-=shapes.size();++p.owner;raster_pending[keep++]=p;continue;
+        }
+        r->stage=RasterStage::refused;
+        if(skip || p.owner!=owner || !p.bound || p.rejected || p.command>=commands.size() || p.param>=params.size() ||
+           p.first>shapes.size() || p.count>(shapes.size()-p.first)/kShapeWords || p.word<p.first ||
+           (p.word-p.first)%kShapeWords || (p.word-p.first)/kShapeWords>=p.count)continue;
+        const auto &cmd=commands[p.command];const auto &w=params[p.param];
+        if(!is_raster(cmd) || cmd.param!=p.param || w.size()!=kParamWords || !w[3] ||
+           cmd.x!=std::min(w[3],1024u) || cmd.y!=(std::uint64_t(w[3])+1023)/1024 ||
+           std::uint64_t(w[1])!=arena.size()+p.first || w[2]>arena.size() ||
+           p.setup_count>(arena.size()-w[2])/kSetupWords || w[10]!=~0u ||
+           arena.size()+p.word>std::numeric_limits<unsigned>::max())continue;
+        const auto shape=shapes.subspan(p.word,kShapeWords);
+        if((shape[1]&0xffu)!=0 || shape[0]>=p.setup_count)continue;
+        const auto setup=arena.subspan(w[2]+std::size_t(shape[0])*kSetupWords,kSetupWords);
+        r->submission=owner;r->word=unsigned(arena.size()+p.word);r->batch_first=w[1];r->batch_count=p.count;
+        r->command=p.command;r->param=p.param;r->x=cmd.x;r->y=cmd.y;
+        std::copy(shape.begin(),shape.end(),r->shape.begin());
+        std::copy(setup.begin(),setup.end(),r->setup.begin());
+        std::copy(w.begin(),w.end(),r->params.begin());
+        r->stage=RasterStage::prepared;prepared=true;
+    }
+    raster_count=keep;
+    return prepared;
+}
+inline bool raster_submit_status(std::uint64_t owner,RasterStage from,RasterStage to) {
+    std::lock_guard lock(mutex);
+    bool matched=false;
+    for(auto &s:slots)if(current(s.sealed))for(auto &r:s.raster)
+        if(r.submission==owner && r.stage==from){r.stage=to;matched=true;}
+    return matched;
+}
+inline void report_raster(std::FILE *file,const Raster &r) {
+    if(r.stage==RasterStage::none){std::fputs("null",file);return;}
+    constexpr const char *names[]={"none","refused","culled","hw_only","appended","prepared","submitted",
+                                   "completed","failed","completion_unobserved","stale"};
+    std::fprintf(file,"{\"status\":\"%s\",\"queue_completion_proven\":%s,\"present_proven\":false,\"command\":",
+                 names[unsigned(r.stage)],r.stage==RasterStage::completed?"true":"false");
+    if(!r.submission){std::fputs("null}",file);return;}
+    std::fprintf(file,"{\"submission\":%llu,\"index\":%u,\"param\":%u,\"shape_word\":%u,\"batch_first_word\":%u,"
+                      "\"batch_count\":%u,\"groups_x\":%u,\"groups_y\":%u,\"kind\":0,\"depth\":\"%s\"",
+                 (unsigned long long)r.submission,r.command,r.param,r.word,r.batch_first,r.batch_count,r.x,r.y,
+                 !(r.setup[0]&512u)?"disabled":((r.setup[7]>>8)&3u)==0?"never":((r.setup[7]>>8)&3u)==1?"always":"tested");
+    const auto words=[&](const char *name,const auto &a){
+        std::fprintf(file,",\"%s\":[",name);
+        for(unsigned i=0;i<a.size();++i)std::fprintf(file,"%s%u",i?",":"",a[i]);
+        std::fputs("]",file);
+    };
+    words("shape_words",r.shape);words("setup_words",r.setup);words("param_words",r.params);
+    std::fputs("}}",file);
+}
+inline void report(std::FILE *file,const Claim &source) {
+    std::lock_guard lock(mutex);
+    const auto &s=slot(source.packet_id);
+    if(s.sealed!=source || !s.result.complete){std::fputs("null",file);return;}
+    std::fprintf(file,"{\"epoch\":%llu,\"packet_id\":%llu,\"prim\":4,\"kicks\":[",
+                 (unsigned long long)source.epoch,(unsigned long long)source.packet_id);
+    for(unsigned i=0;i<s.result.count;++i){
+        const auto &k=s.result.kicks[i];
+        std::fprintf(file,"%s{\"xyz2_ordinal\":%u,\"tex0\":%llu,\"vertices\":[",i?",":"",k.xyz2_ordinal,(unsigned long long)k.tex0);
+        for(unsigned j=0;j<k.vertices.size();++j){
+            std::fputs(j?",[":"[",file);
+            for(unsigned w=0;w<k.vertices[j].size();++w)std::fprintf(file,"%s%u",w?",":"",k.vertices[j][w]);
+            std::fputs("]",file);
+        }
+        std::fputs("],\"raster\":",file);
+        report_raster(file,s.raster[k.xyz2_ordinal-3]);
+        std::fputs("}",file);
+    }
+    std::fputs("]}",file);
+}
+
+// Transient on the real GS owner, installed only for a full owned PACKED run.
+// Publish the run and all actual kicks together, or nothing. In particular a
+// zero-kick ADC run is distinct from a claim consumed in the wrong GIF phase.
+struct Assembly;
+inline thread_local Assembly *active;
+struct Assembly {
+    const Claim claim;
+    Result result;
+    Assembly *const previous;
+    unsigned endpoint{}, expected{}, seen{};
+    bool refused{};
+    explicit Assembly(Claim c):claim(c),previous(active) {active=previous?nullptr:this;}
+    ~Assembly(){active=previous;}
+    void xyz2(unsigned ordinal, bool adc) {
+        endpoint=ordinal;
+        if(ordinal>=3 && !adc)expected|=1u<<ordinal;
+    }
+    template<class Vertex> unsigned kick(unsigned prim,const Vertex *vertices,unsigned n,std::uint64_t tex0) {
+        if(prim!=4 || n!=3 || endpoint<3 || endpoint>4) {refused=true;return 0;}
+        const unsigned bit=1u<<endpoint;
+        if(!(expected&bit) || (seen&bit) || result.count==result.kicks.size()) {refused=true;return 0;}
+        seen|=bit;
+        auto &k=result.kicks[result.count++];k.xyz2_ordinal=endpoint;k.tex0=tex0;
+        for(unsigned i=0;i<n;++i){
+            const auto &v=vertices[i];
+            k.vertices[i]={v.x,v.y,v.z,v.u,v.v,
+                unsigned(v.r)|(unsigned(v.g)<<8)|(unsigned(v.b)<<16)|(unsigned(v.a)<<24),
+                std::bit_cast<std::uint32_t>(v.q),std::bit_cast<std::uint32_t>(v.s),std::bit_cast<std::uint32_t>(v.t),v.f};
+        }
+        return endpoint;
+    }
+    void finish() {
+        if(previous || refused || seen!=expected || !current(claim))return;
+        std::lock_guard lock(mutex);
+        if(!current(claim))return;
+        auto &s=slot(claim.packet_id);
+        Claim sealed=claim;sealed.at=sealed.offset;
+        if(s.sealed!=sealed || s.result.complete)return;
+        result.complete=true;s.result=result;
+    }
+};
+}
+
 class BattleHseCapture {
     enum class State : std::uint8_t { cpu_only, waiting, dma };
     struct Receipt {
@@ -373,8 +657,10 @@ class BattleHseCapture {
         std::uint64_t dma_sequence{};
         unsigned dma_address{}, dma_qwc{};
         State state{};
+        hse_gif::Claim seal{};
+        std::uint64_t packet_id{};
     };
-    static constexpr unsigned kBank=8192, kRecent=256, kPacket=176;
+    static constexpr unsigned kBank=hse_gif::kBank, kRecent=hse_gif::kRecent, kPacket=hse_gif::kBytes;
     std::array<Receipt,kRecent> recent_{};
     unsigned next_{}, size_{}, waiting_{};
     std::uint64_t observed_{}, joined_{}, dma_sequence_{};
@@ -386,6 +672,7 @@ public:
     BattleHsePacketObserver writer;
     void configure() noexcept {
         retire();next_=size_=0;observed_=joined_=dma_sequence_=0;
+        hse_gif::reset(true);
     }
     void retire() noexcept {
         writer.clear();
@@ -402,18 +689,18 @@ public:
         }
         discard(r);
         r={packet};
+        r.packet_id=++observed_;
         if(unambiguous&&packet.scratch_unchanged()){r.state=State::waiting;++waiting_;}
         next_=(next_+1)%kRecent;
         if(size_<kRecent)++size_;
-        ++observed_;
     }
 
     template<class Deliver>
     [[gnu::noinline]] void transfer(unsigned address, std::span<const std::uint8_t> bytes,
                                  bool normal, bool libraries, std::uint64_t frame, Deliver &&deliver) {
         const auto sequence=++dma_sequence_; // EE channel-2 order, not a render-queue serial
-        if(libraries||g_watch_on){retire();deliver(bytes.data());return;}
-        if(!waiting_||!(address&0x80000000u)){deliver(bytes.data());return;}
+        if(libraries||g_watch_on){retire();deliver(bytes.data(),{});return;}
+        if(!waiting_||!(address&0x80000000u)){deliver(bytes.data(),{});return;}
         const auto bank=(address&(kScratchpadSize-1))/kBank*kBank;
         const bool supported=normal&&address==(0x80000000u|bank)&&
             bytes.size()>=kPacket&&bytes.size()<=kBank&&!(bytes.size()&15);
@@ -429,19 +716,30 @@ public:
             if(supported&&in_bank&&p.scratch_offset-bank<=bytes.size()-kPacket&&p.scratch_unchanged())
                 matches[count++]=&r;
         }
-        if(!count){deliver(bytes.data());return;}
+        if(!count){deliver(bytes.data(),{});return;}
         // The copy accepted below is the one passed to the original GIF
         // delivery owner, not a second read of SPR or a second submission.
         alignas(16) std::array<std::uint8_t,kBank> owned;
         std::memcpy(owned.data(),bytes.data(),bytes.size());
-        deliver(owned.data());
+        // Pending ranges cannot overlap; a scratch bank fits at most 46.
+        std::array<hse_gif::Claim,kBank/kPacket> claims;
+        unsigned admitted=0;
+        const auto epoch=hse_gif::epoch.load(std::memory_order_acquire);
         for(unsigned i=0;i<count;++i){
             auto &r=*matches[i];const auto &p=r.source;
-            if(!std::memcmp(owned.data()+p.scratch_offset-bank,p.packet.data(),kPacket)){
+            const auto offset=p.scratch_offset-bank;
+            if(!std::memcmp(owned.data()+offset,p.packet.data(),kPacket)){
                 r.state=State::dma;r.dma_sequence=sequence;r.dma_address=address;
                 r.dma_qwc=unsigned(bytes.size()/16);++joined_;
+                if(admitted<claims.size()){
+                    r.seal={epoch,r.packet_id,sequence,address,r.dma_qwc,offset,offset};
+                    hse_gif::seal(r.seal);
+                    claims[admitted++]=r.seal;
+                }
             }
         }
+        std::sort(claims.begin(),claims.begin()+admitted,[](const auto &a,const auto &b){return a.at<b.at;});
+        deliver(owned.data(),std::span(claims).first(admitted));
     }
     void report(std::FILE *file) const {
         std::fprintf(file,",\"battle_hse\":{\"scope\":\"ee-channel2-path3-handoff\",\"gif_identity_proven\":false,\"gpu_identity_proven\":false,\"observed\":%llu,\"dma_joined\":%llu,\"evicted\":%llu,\"packets\":[",
@@ -456,6 +754,8 @@ public:
                 std::fprintf(file,"{\"sequence\":%llu,\"address\":%u,\"qwc\":%u,\"offset\":%u}",
                          (unsigned long long)r.dma_sequence,r.dma_address,r.dma_qwc,p.scratch_offset-(r.dma_address&0x3fffu));
             else std::fputs("null",file);
+            std::fputs(",\"gif_cpu\":",file);
+            if(r.seal.packet_id)hse_gif::report(file,r.seal);else std::fputs("null",file);
             std::fputs(",\"packet\":\"",file);hex(p.packet);
             std::fputs("\",\"projected\":\"",file);hex(p.projected);std::fputs("\"}",file);
         }
@@ -465,6 +765,11 @@ public:
 inline BattleHseCapture battle_hse;
 inline void configure_battle_hse() noexcept {battle_hse.configure();}
 inline void retire_battle_hse() noexcept {battle_hse.retire();}
+inline void reset_battle_hse() {
+    if(!enabled.load(std::memory_order_relaxed))return;
+    battle_hse.retire();
+    hse_gif::reset(false);
+}
 
 // True only for new observation-only seams. The existing body callbacks
 // still go through the original desktop/pointer observer after this branch.

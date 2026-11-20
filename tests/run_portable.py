@@ -75,7 +75,7 @@ def generate_aot(directory: Path, compiler: str, elf: Path) -> dict:
     """Build the standalone translator; this does not relax runtime Clang requirements."""
     directory.mkdir()
     sys.path.insert(0, str(ROOT / 'tools'))
-    from build_windows import bootstrap_entries
+    from build_windows import bootstrap_entries, retail_aot_args
     from game_source_bindings import UI_PROFILE_PATH, load_profile
     import instrument_resource_units as resource_hooks
     source = elf.read_bytes()
@@ -102,7 +102,8 @@ def generate_aot(directory: Path, compiler: str, elf: Path) -> dict:
                'commands': [], 'status': 'started'}
     commands = [[compiler, '-std=c++20', '-O2', '-I' + str(RUNTIME / 'runtime/include'),
                  *map(str, sources), '-o', str(binary)],
-                [str(binary), str(elf), '--entries', str(entries), '--out', str(generated)]]
+                [str(binary), str(elf), '--entries', str(entries), *retail_aot_args(receipt['elf_sha256']),
+                 '--out', str(generated)]]
     env = environment(directory, compiler)
     try:
         for command, name in zip(commands, ('build.log', 'generate.log')):

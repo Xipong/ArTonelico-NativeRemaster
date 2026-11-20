@@ -21,8 +21,12 @@ def test_retail_movie_strip_descriptors():
     assert report['gif_prim'] == '0x156'
     rows = {row['record']: row for row in report['movies']}
     assert rows[35]['name'] == 'movie/AT_OP01.sfd'
+    assert [(rows[i]['name'], rows[i]['option_word']) for i in (42, 72)] == [
+        ('movie/csl/MLV1.sfd', '0x00000000'), ('movie/cs/OSV1.sfd', '0x00000000')]
     assert [rows[i]['name'] for i in range(85, 92)] == [f'movie/op/OP_roll{i}.sfd' for i in range(1, 8)]
     assert [rows[i]['name'] for i in range(94, 97)] == [f'movie/ed/ending{i}.sfd' for i in (20, 31, 34)]
+    assert [(rows[i]['name'], rows[i]['option_word']) for i in (97, 98)] == [
+        ('movie/event/syu_OP.sfd', '0x00010000'), ('movie/event/syu_OP2.sfd', '0x00010000')]
     for record, row in rows.items():
         small = 85 <= record <= 92
         assert row['decoded_size'] == ([320, 224] if small else [640, 448])
@@ -56,3 +60,33 @@ def test_mpeg_metadata_refuses_missing_or_truncated_header(tmp_path):
     path.write_bytes(b'prefix\x00\x00\x01\xb3\x28')
     with pytest.raises(ValueError, match='no bounded MPEG sequence header'):
         movie.sequence(path)
+
+
+def test_complete_retail_sfd_catalog():
+    path = os.environ.get('AT1_ELF') or os.environ.get('AT1_RETAIL_ELF')
+    if not path:
+        pytest.skip('set AT1_ELF to the pinned retail executable')
+        return
+    assets = os.environ.get('AT1_MOVIE_STRIP_ASSETS')
+    catalog = movie.inspect(Path(path).read_bytes(), Path(assets) if assets else None,
+                            all_records=True)['source_catalog']
+    records = catalog['records']
+    assert catalog['record_count'] == 104 and catalog['unique_keys'] == 102
+    assert [r['record'] for r in records] == list(range(104))
+    assert len({r['name'].upper() for r in records}) == catalog['unique_keys']
+    assert {r['record'] for r in records if r['option_word'] == '0x00000100'} == {93, 100, 102}
+    assert {r['record'] for r in records if int(r['option_word'], 16) & 0x01000000} == {8, 14, 16, 17, 18}
+    assert sum(r['count'] for r in catalog['profiles']) == 104
+    if assets:
+        assert all(r['mpeg_header'] for r in records)
+        assert {(r['option_word'], tuple(r['scale_xy']), tuple(r['mpeg_size'])): r['count']
+                for r in catalog['profiles']} == {
+            ('0x00000000', (1.0, 1.0), (640, 448)): 51,
+            ('0x00000000', (2.0, 2.0), (320, 224)): 32,
+            ('0x00000100', (1.0, 1.0), (640, 448)): 3,
+            ('0x00010000', (1.0, 1.0), (640, 448)): 3,
+            ('0x00010000', (2.0, 2.0), (320, 224)): 10,
+            ('0x01000000', (2.0, 2.0), (320, 448)): 2,
+            ('0x01000000', (4.0, 4.0), (160, 224)): 1,
+            ('0x01010000', (2.0, 2.0), (320, 448)): 2,
+        }

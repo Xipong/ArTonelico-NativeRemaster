@@ -45,6 +45,11 @@ struct Snapshot {
     // intervals/interval_ms above remain lifetime totals for delta reporting.
     double median_ms{}, p99_ms{};
     std::size_t recent_intervals{};
+    // Time the render owner actually reserved the slot minus its deadline.
+    // Separate from native completion, scanout and game input latency.
+    std::size_t deadline_samples{};
+    std::uint64_t deadline_resyncs{};
+    double deadline_p95_ms{}, deadline_p99_ms{};
 };
 class Boundary {
 public:
@@ -56,6 +61,8 @@ public:
         if (period == period_) return;
         period_ = period;
         armed_ = false;
+        deadline_write_ = deadline_used_ = 0;
+        deadline_resyncs_ = 0;
     }
     bool ready(Clock::time_point now = Clock::now()) const {
         std::lock_guard lock(mutex_);
@@ -79,9 +86,17 @@ public:
     // but discard a full missed period instead of accumulating a catch-up debt.
     bool begin(Clock::time_point now = Clock::now()) {
         std::lock_guard lock(mutex_);
-        if (period_.count() && armed_ && now < next_) { ++capped_; return false; }
-        if (period_.count() && armed_ && now-next_ < period_) next_ += period_;
-        else next_ = now + period_;
+        if (period_.count() && armed_) {
+            if (now < next_) { ++capped_; return false; }
+            const auto late = now - next_;
+            deadline_late_[deadline_write_++ % deadline_late_.size()] = std::chrono::duration<double, std::milli>(late).count();
+            deadline_used_ = std::min(deadline_used_ + 1, deadline_late_.size());
+            if (late < period_) next_ += period_;
+            else {
+                ++deadline_resyncs_;
+                next_ = now + period_;
+            }
+        } else next_ = now + period_;
         armed_ = true;
         return true;
     }
@@ -114,6 +129,14 @@ public:
             s.max_ms = sorted[used_ - 1];
             s.recent_intervals = used_;
         }
+        s.deadline_resyncs = deadline_resyncs_;
+        if (deadline_used_) {
+            auto sorted = deadline_late_;
+            std::sort(sorted.begin(), sorted.begin() + deadline_used_);
+            s.deadline_samples = deadline_used_;
+            s.deadline_p95_ms = sorted[(deadline_used_ * 95 + 99) / 100 - 1];
+            s.deadline_p99_ms = sorted[(deadline_used_ * 99 + 99) / 100 - 1];
+        }
         return s;
     }
 private:
@@ -126,6 +149,9 @@ private:
     double interval_ms_{};
     std::array<double, 240> gaps_{}; // bounded recent successful-present intervals
     std::size_t used_{}, write_{};
+    std::array<double, 240> deadline_late_{}; // bounded recent capped slots
+    std::size_t deadline_used_{}, deadline_write_{};
+    std::uint64_t deadline_resyncs_{};
 };
 // Render-owner metadata for ONE retained immutable picture, never a queue or
 // a read of the EE's latest frame. The caller owns the corresponding pixels.

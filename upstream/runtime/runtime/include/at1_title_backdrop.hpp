@@ -25,6 +25,7 @@ struct Plan {
     std::uint64_t tex0{};
     bool direct{};
     unsigned frame_page{};
+    bool draw_only{}; // complete single-layer 1345E8 strip branch; keep all transfers
 };
 enum class SourceCheck { unrelated, bounds, alpha, image, geometry, material, nonneutral, ready };
 struct Sampling {
@@ -40,9 +41,14 @@ struct PacketMismatch {
 // neutral transfer). The stream has no DMA tags; CNT/REF split boundaries
 // are immaterial to validation and retained separately for retail replay.
 inline constexpr unsigned max_capture_qwc = 3 + 40 * 28 * (4 + 48) + 64;
+inline constexpr unsigned strip_height = 32, strips = height / strip_height;
+inline constexpr unsigned strip_qwc = 3 + (width / 16) * (strip_height / 16) * (4 + 48) + 9;
+inline constexpr unsigned strip_stream_qwc = strips * strip_qwc;
+inline constexpr std::uint64_t strip_tex0 = 0x2000000568128000ull; // CT24, CLD=1, CBP=0, CSM1, CPSM32, CSA=0
 inline bool qualify(std::span<const Reg128> gif, const Plan &plan, Sampling sampling, Sampling &first,
-                    PacketMismatch *failure = nullptr) {
-    if (!plan.count || plan.count > 2 || (plan.direct && (plan.count != 1 ||
+                    PacketMismatch *failure = nullptr, unsigned strip = 0) {
+    if (strip >= strips || (strip && (!plan.draw_only || plan.direct)) ||
+        !plan.count || plan.count > 2 || (plan.direct && (plan.count != 1 ||
         (plan.frame_page != 0 && plan.frame_page != 140))) || gif.size() > max_capture_qwc) return false;
     const auto size = gif.size();
     const char *stage = "upload-header";
@@ -75,7 +81,8 @@ inline bool qualify(std::span<const Reg128> gif, const Plan &plan, Sampling samp
             if (!require_word(0x1000000000000002, 0xe) || !require_word((std::uint64_t(dst_y) << 48) | (std::uint64_t(x * 16u) << 32), 0x51) ||
                 !require_word(0, 0x53) || !require_word(0x0800000000000030 | (last ? 0x8000 : 0), 0)) return false;
             stage = "tile-content";
-            if (gif.size() < 48 || std::memcmp(gif.data(), layer.rgb.data() + (y * (width / 16) + x) * 768, 768)) return refused(0,0,false);
+            const auto tile = ((strip * tile_rows + y) * (width / 16) + x);
+            if (gif.size() < 48 || std::memcmp(gif.data(), layer.rgb.data() + tile * 768, 768)) return refused(0,0,false);
             gif = gif.subspan(48);
         }
         if (plan.direct) break; // no authored sprite on the neutral path
@@ -99,7 +106,12 @@ inline bool qualify(std::span<const Reg128> gif, const Plan &plan, Sampling samp
             }
             return true;
         };
-        for (unsigned n = 0; n < 32; ) {
+        if (plan.draw_only) {
+            // No draw-state changes between strips. In particular a late
+            // CLUT change, a FINISH or a different sampler cannot be moved.
+            if (!require_word(0x1000000000008001, 0xe) || !require_word(0, 0x3f)) return false;
+        }
+        for (unsigned n = 0; !plan.draw_only && n < 32; ) {
             const unsigned count = match(0x1000000000008001, 0xe) ? 1 :
                                    match(0x2000000000008001, 0xee) ? 2 : 0;
             if (!count) break;
@@ -130,12 +142,20 @@ inline bool qualify(std::span<const Reg128> gif, const Plan &plan, Sampling samp
     return gif.empty() || refused();
 }
 
+inline bool qualify_strips(std::span<const Reg128> gif, Plan p, Sampling sampling) {
+    if (!p.draw_only || p.direct || p.count != 1 || gif.size() != strip_stream_qwc) return false;
+    Sampling first{};
+    for (unsigned i = 0; i < strips; ++i, p.y += strip_height * 16)
+        if (!qualify(gif.subspan(i * strip_qwc, strip_qwc), p, sampling, first, nullptr, i)) return false;
+    return true;
+}
+
 // Reached only from the audited loop/transfer heads in the retail AOT. The
 // original chain banks select which picture is visible; animation buffers can
 // be reused for a different picture. Never infer the source from a RAM offset.
 inline Plan from_source(std::span<const std::uint8_t> ram, std::uint32_t sp,
                         std::uint32_t packet, bool transition, bool direct = false,
-                        SourceCheck *check = nullptr) {
+                        SourceCheck *check = nullptr, bool draw_only = false) {
     const auto mark = [check](SourceCheck result) { if (check) *check = result; };
     mark(SourceCheck::unrelated);
     const auto bytes = [&](std::uint32_t addr, unsigned n) -> std::span<const std::uint8_t> {
@@ -160,9 +180,12 @@ inline Plan from_source(std::span<const std::uint8_t> ram, std::uint32_t sp,
         if (read(sp + 8) != 0x134804) return {};
         sp += 16;
     }
-    // 1345E8 <- 134C34 <- 2D3464 <- 2D3504. The same renderer also
-    // serves galleries, Reyvateil images and other callers: none may bind.
-    if (read(sp + 72) != 0x134ca0 || read(sp + 96) != 0x2d34f0 || read(sp + 128) != 0x2d3520) return {};
+    // 1345E8 <- 134C34. The title's special skip/direct policy additionally
+    // owns 2D3464 <- 2D3504. It keeps its existing fallback even when its
+    // own admission fails. The complete strip policy is producer-bound,
+    // not caller-event-, image-, or script-bound.
+    const bool title = read(sp + 96) == 0x2d34f0 && read(sp + 128) == 0x2d3520;
+    if (read(sp + 72) != 0x134ca0 || title == draw_only || (draw_only && (direct || transition))) return {};
     constexpr std::uint32_t globals = 0xc3ee20, descriptors = 0xc3ee40, material = 0xadec20;
     mark(SourceCheck::bounds);
     if (bytes(packet, 104).empty()) return {};
@@ -186,10 +209,12 @@ inline Plan from_source(std::span<const std::uint8_t> ram, std::uint32_t sp,
     const std::uint64_t tex0 = read(material + 32) | (std::uint64_t(read(material + 36)) << 32);
     if (((tex0 >> 14) & 63) != 10 || ((tex0 >> 20) & 63) != 1 ||
         ((tex0 >> 26) & 255) != 0x5a || (tex0 & 0x3fff) != read(0x58e05c)) return {};
+    if (draw_only && (tex0 & ~0x3fffull) != strip_tex0) return {};
     Plan p;
     p.tex0 = tex0;
     p.x = x; p.y = y;
     p.count = transition ? 2 : 1;
+    p.draw_only = draw_only;
     const auto color = (read(globals + 16) & 0xffffffu) | (alpha << 24);
     if (direct) {
         mark(SourceCheck::nonneutral);
@@ -255,4 +280,6 @@ inline Plan from_source(std::span<const std::uint8_t> ram, std::uint32_t sp,
 bool arm(Cpu &, std::uint32_t packet, bool transition, bool direct = false);
 bool finish(const Cpu &);
 void end(const Cpu &);
+void arm_strips(Cpu &, std::uint32_t packet);
+void end_strips(const Cpu &, bool complete);
 }

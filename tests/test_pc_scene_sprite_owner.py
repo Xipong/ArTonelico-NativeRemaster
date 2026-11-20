@@ -17,6 +17,7 @@ def source():
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <initializer_list>
 #include <memory>
 #include <string>
@@ -30,7 +31,18 @@ struct Gen {unsigned id;};
     prefix+=h[h.index('using SceneUploadParams'):h.index('void scene_writer(')]
     prefix+=scope(cpp,'std::bitset<512> pages_bytes(')+'\nnamespace live {\nusing Pg=std::bitset<512>;\n'
     prefix+=scope(cpp,'struct Scene {')+' SC;\n'+scope(cpp,'struct DeferredScene {')+' SD;\n'
-    prefix+='struct {std::vector<std::unique_ptr<Gen>> retired;} LV;\n'+scope(cpp,'void scene_refuse(')+'\n'
+    prefix+=cpp[cpp.index('constexpr unsigned kSceneCt24MirrorLimit'):cpp.index('struct SceneWork {')]
+    prefix+='''
+struct LOp {enum {SceneCanvas}; unsigned kind; void *canvas_group, *canvas_scratch;};
+struct {
+    std::vector<std::unique_ptr<Gen>> retired;
+    std::vector<LOp> ops;
+    std::vector<unsigned> vertices, setups, runs;
+    unsigned cursor=0, ct24_mirrors=0;
+} LV;
+namespace memlog { void del_group(void *){std::abort();} }
+void wgpuTextureRelease(void *){std::abort();}
+'''+scope(cpp,'void scene_refuse(')+'\n'
     for sig in ('Pg scene_pages(', 'Rect scene_ct24_upload(', 'Rect scene_upload_rebase('):
         prefix+=scope(cpp,sig)+'\n'
     prefix+='''std::vector<std::pair<unsigned, Rect>> mirrored;
@@ -44,7 +56,7 @@ bool scene_mirror_upload(Gen &g, const Rect &rect, const std::uint32_t *u, unsig
 }\n'''
     for signature in ('ScenePicture scene_picture(', 'void scene_extent(', 'void scene_writer('):
         prefix+=h[h.index(signature):h.index(';',h.index(signature))+1]+'\n'
-    for sig in ['static void scene_reset_work(', 'void scene_reset()', 'void scene_extent(', 'void scene_writer(', 'ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool audit)']:
+    for sig in ['static void scene_reset_work(', 'void scene_reset()', 'void scene_extent(', 'void scene_writer(', 'void scene_submitted()', 'ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool audit)']:
         prefix+=scope(cpp,sig)+'\n'
     # Run the exact production full-clear test and post-admission bookkeeping.
     # GPU pipelines/resources and draw acceptance are NOT modeled here.

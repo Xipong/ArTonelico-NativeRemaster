@@ -27,6 +27,10 @@ public:
     bool active() const { return capacity_ != 0; }
     bool empty() const { return head_.load(std::memory_order_acquire) == tail_.load(std::memory_order_acquire); }  // everything published is done (a message is popped after its work)
     void post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes);
+    // One item, with an optional bounded trailer. If adding it would spill,
+    // post only the original payload; observation must not force allocation.
+    void post_with_trailer(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes,
+                           const void *trailer, std::uint32_t trailer_bytes);
     // A batch on the producer side: posts after hold() are written at once but published together, at flush() (or when kBatchBytes
     // have gathered, or before the producer waits for space). Only the producer calls these; a ring nobody holds publishes every post.
     void hold() { holding_ = true; }
@@ -46,7 +50,10 @@ public:
     static constexpr std::uint32_t kSpilled = 0x80000000u;
 
 private:
-    void put(const Header &header, const void *data, std::uint32_t ring_bytes);
+    template<bool WithTrailer=false>
+    void put(const Header &header, const void *data, std::uint32_t ring_bytes,
+             const void *trailer=nullptr, std::uint32_t trailer_bytes=0);
+    void note_post(Type type, std::uint32_t bytes);
     void post_spilled(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes);
     void publish();
     void wait_for_space(std::uint64_t until_tail);

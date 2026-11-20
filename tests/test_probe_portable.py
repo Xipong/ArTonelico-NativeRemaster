@@ -1,6 +1,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import pytest
@@ -114,6 +115,16 @@ def test_presentation_percentile_key_is_preserved_not_truncated_to_suffix():
         'p95_ms':1009.668,'max_ms':1011.129,'median_ms':1007.25,
         'p99_ms':1010.4,'recent_intervals':240}
 
+
+def test_deadline_stats_do_not_replace_completed_present_statistics():
+    base='[window-stats] ee=600 presents=1370 p99_ms=8.444\n'
+    row='[present-deadline] recent_slots=240 late_p95_ms=0.105 late_p99_ms=0.752 resyncs=2\n'
+    assert module.presentation_deadline(base) is None  # earlier EXEs
+    assert module.presentation_deadline(base+row)==dict(recent_slots=240,late_p95_ms=.105,late_p99_ms=.752,resyncs=2)
+    assert module.presentation_statistics(base+row)==module.presentation_statistics(base)
+    assert module.presentation_deadline(base+row.replace('240','241')) is None
+    assert module.presentation_deadline(base+row.replace('0.105','1.105')) is None
+
 @pytest.mark.parametrize('backend,expected',[('WebGPU',True),('SDL',False),('standalone PCSX2 GS',False)])
 def test_native_public_entrypoint_must_execute_native_gpu_owner(backend,expected):
     assert module.accepted({'child_exit_code':0,'timed_out':False}, {'ok':True,'launched':True,'child_exit_code':0},
@@ -214,7 +225,12 @@ def public_probe(tmp_path, monkeypatch):
                 return subprocess.CompletedProcess(command, 0, json.dumps(plan), '')
             log = data/'logs/launcher-41-1.log'
             log.parent.mkdir()
-            text = (BASE+'[window] presenting through the native WebGPU renderer\n'
+            config = json.loads(Path(command[command.index('-Config') + 1]).read_text(encoding='utf-8'))
+            frame_arg = re.search(r' --frames (\d+)(?: |$)', config['command_line'])
+            assert frame_arg is not None
+            stop = frame_arg[1]
+            text = (BASE.replace('stopped after 1200 frames', f'stopped after {stop} frames')
+                    +'[window] presenting through the native WebGPU renderer\n'
                     '[window-stats] ee=1200 presents=600 failed=600 capped=600\n'
                     '[gpu] presenting with Fifo (the surface offers Fifo, Immediate), frame latency 2\n'
                     f'[disc] {source}/disc.at1layout: 118 installed files, 1847248 compatibility sectors\n')
@@ -238,6 +254,19 @@ def public_probe(tmp_path, monkeypatch):
         return code, report
 
     return execute
+
+
+def test_public_probe_can_follow_campaign_past_first_battle(public_probe):
+    code, report = public_probe('--route', '--frames', '60000', '--timeout', '1050')
+    assert code == 0
+    assert report['observed_frames'] == 60000
+
+
+@pytest.mark.parametrize('args', [('--frames', '40100'), ('--route', '--frames', '60001')])
+def test_campaign_limits_do_not_extend_ordinary_or_unbounded_probes(public_probe, args):
+    with pytest.raises(SystemExit) as error:
+        public_probe(*args)
+    assert error.value.code == 2
 
 
 @pytest.mark.parametrize('newline', ['\n', '\r\n'])

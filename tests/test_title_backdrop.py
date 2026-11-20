@@ -77,6 +77,7 @@ Mode g_mode=Mode::primary;
 void* g_device=reinterpret_cast<void*>(1);
 struct { bool configured; } g_bench{};
 struct { bool active; } g_image{};
+struct { bool enabled() const { return false; } } g_hd;
 void* g_profile_out{};
 unsigned g_setup_generation{};
 unsigned emissions{};
@@ -199,7 +200,7 @@ def test_title_aot_gif_commit_and_fallback(tmp_path, elf):
         pytest.skip('set AT1_TITLE_AOT to the pinned pre-menu AOT')
     assert name
     raw = (Path(name) / 'unit_000D.cpp').read_text()
-    title = menu.bind_title_backdrop(menu.transform_unit('unit_000D.cpp', raw))
+    title = menu.bind_whole_backdrop(menu.bind_title_backdrop(menu.transform_unit('unit_000D.cpp', raw)))
     for pc in (0x1345e8, 0x1348a4):
         hook = f'    ps2::at1_desktop_pointer::session().menu_keyboard_observe(c, 0x{pc:08X}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n'
         assert title.count(hook) == 1

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <deque>
+#include <format>
+#include <stdexcept>
 
 namespace recomp {
 
@@ -204,6 +206,50 @@ std::vector<std::uint32_t> computed_branches(const Image &image, const Program &
     return found;
 }
 
+// Unlike the executable stubs above, this switch dereferences a table of absolute addresses. Admit only the complete
+// bounded form: normalize; unsigned range check; branch to default; shift by two; materialize base; add; load; jump.
+std::vector<std::uint32_t> indexed_jump_targets(const Image &image, const Program &p, std::uint32_t jr_pc) {
+    const auto [text_begin, text_end] = image.text();
+    if (jr_pc < 36u || jr_pc > UINT32_MAX - 4u || jr_pc - 36u < text_begin || jr_pc + 4u >= text_end) return {};
+    const std::uint32_t begin = jr_pc - 36u;
+    Insn insns[11];
+    for (unsigned k = 0; k < 11; ++k) {
+        const auto pc = begin + 4u * k;
+        const auto word = image.word(pc, true);
+        if (!p.is_code(pc) || !word || p.dynamic.count(pc)) return {};
+        insns[k] = decode(*word, pc);
+    }
+    const auto &[normalize, bound, guard, slot, scale, high, low, add, load, jump, delay] = insns;
+    const std::uint32_t index = normalize.rt(), offset = bound.rt(), base = high.rt();
+    if (!index || !offset || !base || index == offset || offset == base || offset == 31) return {};
+    if (normalize.op != Op::Addiu || bound.op != Op::Sltiu || bound.rs() != index || bound.simm() <= 0) return {};
+    if (guard.op != Op::Beq || guard.rs() != offset || guard.rt() != 0) return {};
+    const auto fallback = guard.branch_target();
+    if (!p.is_code(fallback) || (fallback >= begin && fallback <= delay.pc)) return {};
+    // Only accept a nop or the independent LD epilogue restore used by this compiler's guard delay slot.
+    if (slot.word != 0 && !(slot.op == Op::Ld && slot.rt() != index)) return {};
+    if (scale.op != Op::Sll || scale.rt() != index || scale.rd() != offset || scale.sa() != 2) return {};
+    if (high.op != Op::Lui || low.op != Op::Addiu || low.rs() != base || low.rt() != base) return {};
+    if (add.op != Op::Addu || add.rs() != offset || add.rt() != base || add.rd() != offset) return {};
+    if (load.op != Op::Lw || load.rs() != offset || load.rt() != offset || load.simm() != 0) return {};
+    if (jump.op != Op::Jr || jump.rs() != offset || delay.op == Op::Invalid || flow(delay.op) != Flow::None) return {};
+
+    const std::uint32_t table = (high.uimm() << 16) + static_cast<std::uint32_t>(low.simm());
+    const auto count = static_cast<std::uint32_t>(bound.simm());
+    const auto end = std::uint64_t(table) + 4u * count;
+    // ELF load segments may be RWX even when .rodata and .text are distinct. Check both .text and the loaded image.
+    if ((table & 3u) || end > (std::uint64_t{1} << 32) || (table < text_end && end > text_begin)) return {};
+    std::vector<std::uint32_t> targets;
+    for (std::uint32_t k = 0; k < count; ++k) {
+        const auto target = image.word(table + 4u * k, true);
+        if (!target || (*target & 3u) || *target < text_begin || *target >= text_end || !image.executable(*target)) return {};
+        const auto code = image.word(*target, true);
+        if (!code || decode(*code, *target).op == Op::Invalid) return {};
+        targets.push_back(*target);
+    }
+    return targets;
+}
+
 std::vector<std::uint32_t> frame_starts(const Image &image, std::uint32_t begin, std::uint32_t end) {
     std::vector<std::uint32_t> found;
     for (std::uint32_t pc = begin + 8; pc < end; pc += 4) {
@@ -229,9 +275,8 @@ std::vector<std::uint32_t> return_starts(const Image &image, std::uint32_t begin
     return found;
 }
 
-}
-
-Program analyse(const Image &image, const std::vector<std::uint32_t> &extra_entries, const std::set<std::uint32_t> &dynamic, const Search &search) {
+Program analyse_code(const Image &image, const std::vector<std::uint32_t> &extra_entries,
+                     const std::set<std::uint32_t> &dynamic, const Search &search, const std::set<std::uint32_t> &branch_targets) {
     Program p;
     p.dynamic = dynamic;
     p.base = UINT32_MAX;
@@ -246,7 +291,8 @@ Program analyse(const Image &image, const std::vector<std::uint32_t> &extra_entr
     Explorer explorer(image, p, search.served);
     explorer.strong(image.entry(), true);
     for (const auto &[address, name] : image.symbols()) explorer.strong(address, true);
-    for (std::uint32_t address : extra_entries) explorer.strong(address, true);
+    for (const std::uint32_t address : extra_entries) explorer.strong(address, true);
+    for (const std::uint32_t address : branch_targets) explorer.strong(address, false);
     explorer.drain();
 
     std::uint32_t text_begin = p.end, text_end = p.base;
@@ -299,6 +345,22 @@ Program analyse(const Image &image, const std::vector<std::uint32_t> &extra_entr
     }
     for (const std::uint32_t function : p.functions) p.weak.erase(function);
     return p;
+}
+
+}
+
+Program analyse(const Image &image, const std::vector<std::uint32_t> &extra_entries,
+                const std::set<std::uint32_t> &dynamic, const Search &search) {
+    Program baseline = analyse_code(image, extra_entries, dynamic, search, {});
+    if (search.indexed_jump_tables.empty()) return baseline;
+    std::set<std::uint32_t> targets;
+    for (const auto site : search.indexed_jump_tables) {
+        const auto proved = indexed_jump_targets(image, baseline, site);
+        if (proved.empty()) throw std::runtime_error(std::format("unproven indexed jump table at 0x{:08X}", site));
+        targets.insert(proved.begin(), proved.end());
+    }
+    // After proving the site in already-discovered code, walk the cases as actual control-flow entries, not pointer guesses.
+    return analyse_code(image, extra_entries, dynamic, search, targets);
 }
 
 }

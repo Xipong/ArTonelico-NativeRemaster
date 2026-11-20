@@ -98,6 +98,24 @@ int main() {
         const auto draw=expand(opening,opening_state,verts);
         assert(draw && draw->state.ctx[0].zbuf==oc.zbuf && draw->state.ctx[0].test==oc.test);
     }
+    // The same proven color/CLUT/Z footprint also works for an ending and
+    // for a 2x producer whose first strip covers 32 logical columns.
+    opening.record=96;
+    assert(expand(opening,opening_state,verts));
+    opening.record=92;
+    opening.pixels.resize(320*224);
+    auto roll_state=opening_state;
+    roll_state.ctx[0].tex0=(oc.tex0 & ~(15ull<<30)) | (8ull<<30);
+    Vertex half[]{verts[0],verts[1]};
+    half[0].u=half[0].v=4;
+    half[1].u=16*16+4;
+    half[1].v=224*16+4;
+    half[1].x=x+32*16;
+    assert(expand(opening,roll_state,half));
+    roll_state.ctx[0].tex1=0x60;
+    assert(!expand(opening,roll_state,half));
+    opening.pixels.resize(width*height);
+    opening.record=35;
     for (const auto bad : {0x0a000140ull,0x0a00008cull,0x00000118ull,0x0a0001e0ull}) {
         auto changed=opening_state; changed.ctx[0].zbuf=bad;
         assert(!expand(opening,changed,verts));

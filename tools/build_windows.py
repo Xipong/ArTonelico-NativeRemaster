@@ -713,6 +713,14 @@ def bootstrap_entries(path: Path) -> dict[str, int]:
     return result
 
 
+def retail_aot_args(elf_sha256: str) -> tuple[str, ...]:
+    # The battle switch loads 51 absolute addresses from .rodata, rather than
+    # jumping to inline stubs. Scope stronger entry discovery to this exact ELF.
+    if elf_sha256 == '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15':
+        return ('--indexed-jump-table', '26c3c8')
+    return ()
+
+
 def winpath(path: Path) -> str:
     return subprocess.check_output(['wslpath', '-w', str(path.resolve())], text=True).strip().replace('\\', '/')
 
@@ -1291,7 +1299,7 @@ def main() -> int:
         if target != WINDOWS_TARGET:
             raise ValueError('unexpected compiler target: ' + target)
         generation_started = time.monotonic()
-        run([str(translator), str(elf), '--entries', str(entries), '--out', str(raw)])
+        run([str(translator), str(elf), '--entries', str(entries), *retail_aot_args(source_hash), '--out', str(raw)])
         stage = raw
         for index, (mode, script, result_name) in enumerate(transforms):
             # The text instrumenter's flat inventory reads EVERY file. Never

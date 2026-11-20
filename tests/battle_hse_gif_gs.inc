@@ -1,0 +1,36 @@
+// Controlled cuts around real GS register writes and primitive assembly.
+std::uint64_t g_writes[128]{},g_primitives{};
+std::uint32_t g_setup_generation{};
+struct Transfer {bool active{};} g_transfer;
+unsigned g_carried{};
+static bool gpu_on(){return true;}
+using Kick=void(*)(State &,const Vertex *);
+Kick title_replay=nullptr,fmv_kick=nullptr;
+bool g_new_game_replay=false; // native transition route is out of scope for the CPU transport fixture
+static bool trace_display(){return false;}
+void load_clut(std::uint64_t){}
+void feed_image(const std::uint8_t*,unsigned){}
+void download_source(State&){}
+namespace trace {
+bool g_any=false;
+bool draw(State&,int){return true;}
+void transfer(State&,std::uint64_t){}
+}
+namespace gpu {
+// Not a GPU: record arguments at the actual CPU GS draw boundary.
+using Triangle=std::array<std::array<std::uint32_t,10>,3>;
+std::vector<Triangle> triangles;
+void draw(State &s,const Vertex *vertices,int needed) {
+    if((s.prim&7u)!=4 || needed!=3)return;
+    Triangle t;
+    for(int i=0;i<needed;++i){
+        const auto &v=vertices[i];
+        t[i]={v.x,v.y,v.z,v.u,v.v,unsigned(v.r)|(unsigned(v.g)<<8)|(unsigned(v.b)<<16)|(unsigned(v.a)<<24),
+            std::bit_cast<std::uint32_t>(v.q),std::bit_cast<std::uint32_t>(v.s),std::bit_cast<std::uint32_t>(v.t),v.f};
+    }
+    triangles.push_back(t);
+}
+void texflush(){} void image_begin(State&){} void local_copy(State&){}
+}
+namespace queue {bool active();}
+static void write_packed_generic(std::uint32_t,const Reg128&);
