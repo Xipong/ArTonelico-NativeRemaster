@@ -11,10 +11,11 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_runtime_scene_motion(tmp_path):
     gpu = (ROOT/'upstream/runtime/runtime/src/gs/gpu/gpu.cpp').read_text()
     start = gpu.index('bool verify_owned_motion_prefix(')
-    consumer = gpu[gpu.index('struct MidpointPreview {'):gpu.index('\nvoid verify_isolated_replay_impl()', start)]
+    consumer = (gpu[gpu.index('struct MidpointPreview {'):gpu.index('void arm_midpoint_repeat(')] +
+                gpu[start:gpu.index('\nvoid verify_isolated_replay_impl()', start)])
     formats=gpu[gpu.index('void fmt_words(',gpu.index("// The shader's picture")):gpu.index('\nstd::uint32_t make_setup(')]
     unit = (ROOT/'tests/sprite_translation_cpu.cpp').read_text()
-    unit = unit.replace('params,arena;};', 'params,arena;std::vector<ps2::at1_scene_provenance::GpuReceipt> scene;};')
+    unit = unit.replace('params,arena;};', 'params,arena;std::uint64_t scanout_frame{};std::vector<ps2::at1_scene_provenance::GpuReceipt> scene;};')
     support = r'''
 #include <memory>
 #include <filesystem>
@@ -27,7 +28,18 @@ namespace isolated_replay=ps2::gs::isolated_replay;
 using BenchSubmit=Submission;
 struct {std::vector<Submission> subs;} g_bench;
 std::size_t g_replay_first_frame_end=0;
-unsigned g_scale=1,g_tile=16,kRaster=2;
+unsigned g_scale=1,g_tile=16,kRaster=2,kDisplay=3;
+unsigned g_field_words=512;
+unsigned field_base(unsigned field){return 1024+field*g_field_words;}
+bool g_midpoint_repeat_enabled=false,g_scheduled_presentation=true,g_surface=true;
+std::atomic<bool> g_present_inflight{false};
+std::atomic<std::uint64_t> g_midpoint_source_ack{11},g_pending_present_frame{12};
+struct { bool available=true,pc_scene=false,source_viewport_matches=true;unsigned frame=12;
+ std::array<unsigned,8> blit{8,8,1536,1024,0}; } g_picture;
+struct {bool on=false;} g_overlay;
+struct {bool armed(){return false;}} g_present_capture;
+namespace at1::window_ui { int display(){return 1;} }
+struct {bool overlay=false;std::array<bool,2> shown(int){return {overlay,false};}} g_window_pictures;
 unsigned pipeline_of(const Command &c){return c.pipeline;}
 bool fence_ok=true,reset_on_fence=false;
 bool wait_gpu(){
@@ -35,6 +47,7 @@ bool wait_gpu(){
  return fence_ok;
 }
 using WGPUBuffer=unsigned;
+WGPUBuffer g_scratch=1;
 namespace gs {
 unsigned address32(unsigned bp,unsigned bw,unsigned x,unsigned y){
  return bp*256+(y*bw*64+x)*4;
@@ -56,7 +69,7 @@ bool read_back(WGPUBuffer source,std::uint64_t bytes,void *buffer,std::uint64_t 
 struct Probe {
  unsigned calls=0;bool fail=false,throw_now=false;
  unsigned baselines=0;WGPUBuffer working_buffer=0;
- WGPUBuffer working(unsigned binding){assert(binding==0);return working_buffer;}
+ WGPUBuffer working(unsigned binding){assert(binding==0||binding==4);return working_buffer;}
  template<class Subs,class Lookup> bool run(const Subs &subs,Lookup lookup,
                                              std::span<const unsigned> patch={},std::size_t offset=0,
                                              std::size_t target=0){
@@ -136,6 +149,39 @@ auto g_replay=std::make_unique<Probe>();
     fail_copy=true;
     assert(!read_midpoint_preview(preview,receipt,bounds,1,rgb)&&rgb[0]==99);
     fail_copy=false;
+    // Verify the actual complete-field admission/readback seam.
+    auto &display=g_bench.subs[1];
+    display.scanout_frame=11;display.commands={{kDisplay,1,1,0}};
+    display.params[0]=0;display.params[1]=1;display.params[2]=0;
+    display.params[3]=display.params[4]=0;display.params[5]=display.params[6]=8;
+    display.params[7]=0;display.params[8]=1024;display.params[9]=0;
+    auto &pending=g_bench.subs[2];
+    pending.scanout_frame=12;pending.commands=display.commands;pending.params=display.params;
+    pending.params[8]=1536;
+    MidpointScanout scanout;
+    assert(verify_owned_motion_prefix(pair,nullptr,&scanout)&&!scanout.verified); // default off
+    g_midpoint_repeat_enabled=true;
+    assert(verify_owned_motion_prefix(pair,nullptr,&scanout)&&scanout.verified);
+    assert(scanout.bytes==256&&scanout.offset==4096&&scanout.frame==11);
+    const std::span<const BenchSubmit> prefix(g_bench.subs.data(),2);
+    const auto decline=[&]{MidpointScanout unused;assert(!begin_midpoint_scanout(unused,prefix,0,receipt,pair,pending));};
+    g_midpoint_source_ack=0;decline();g_midpoint_source_ack=11;
+    g_pending_present_frame=0;decline();g_pending_present_frame=12;
+    g_present_inflight=true;decline();g_present_inflight=false;
+    g_picture.frame=13;decline();g_picture.frame=12;
+    g_picture.pc_scene=true;decline();g_picture.pc_scene=false;
+    g_overlay.on=true;decline();g_overlay.on=false;
+    g_window_pictures.overlay=true;decline();g_window_pictures.overlay=false;
+    g_scratch=2;decline();g_scratch=1; // failed baseline equality
+    display.scanout_frame=10;decline();display.scanout_frame=11;
+    for(auto index:{3,4,7,9}){display.params[index]=1;decline();display.params[index]=0;}
+    display.params[8]+=4;decline();display.params[8]-=4;
+    pending.params[7]=1;decline();pending.params[7]=0;
+    pending.params[8]=1024;decline();pending.params[8]=1536;
+    pending.scanout_frame=13;decline();pending.scanout_frame=12;
+    ++at1_scene_provenance::minimum_serial;
+    decline();
+    --at1_scene_provenance::minimum_serial;
     std::cout<<"production runtime prefix handoff, fence/refusal/exception ownership PASS\n";
 '''
     unit=unit.replace('auto candidate=sprite_motion_candidate',checks+'\n    auto candidate=sprite_motion_candidate')
@@ -162,3 +208,17 @@ auto g_replay=std::make_unique<Probe>();
     vblank=gpu[gpu.index('void flush()'):gpu.index('void wait_idle()')]
     assert vblank.index('submit();')<vblank.index('g_replay_first_frame_end=g_bench.subs.size();')
     assert 'else if(g_vblanks==g_bench.vblank)' in vblank
+    present=gpu[gpu.index('bool present_again()'):gpu.index('double busy_ms()')]
+    begin_fallback=present.index('else frame=g_pending_present_frame.exchange(0);')
+    assert present.index('if(!midpoint)start_present(frame);')<present.index('wgpuSurfaceGetCurrentTexture(g_surface')
+    assert present.index('wgpuTextureCreateView(st.texture')<begin_fallback<present.rindex('start_present(frame);')
+    assert 'g_midpoint_encoded_plain&&!receipts[0].frame&&!receipts[1].frame' in gpu
+    assert 'midpoint_source_current(g_owned_midpoint.frame,g_owned_midpoint.serial_floor)' in present
+    source_present=gpu[gpu.index('bool present(const DisplaySource &src'):gpu.index('void suspend_presentation()')]
+    assert source_present.index('retire_owned_midpoint();')<source_present.index('g_picture.frame = frame;')
+    assert 'midpoint ? 0 : g_pending_present_frame.exchange(0)' in present
+    assert 'if(midpoint)retire_owned_midpoint();' in present
+    assert verifier.index('read_replay_buffer(live[i]')<verifier.index('arm_midpoint_repeat(scanout)')
+    system=(ROOT/'upstream/runtime/runtime/src/system.cpp').read_text()
+    mark=system.index('g_options.on_vblank()')
+    assert system.rindex('++g_frames',0,mark)<mark<system.index('hw::vblank_start();',mark)

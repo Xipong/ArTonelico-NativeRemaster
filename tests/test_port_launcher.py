@@ -732,6 +732,13 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(plan['environment']['PS2_SCENE_CAPTURE'], scene)
         midpoint_key = 'PS2_GPU_MIDPOINT_OUTPUT'
         self.assertNotIn(midpoint_key, plan['environment'])
+        present_key = 'PS2_GPU_MIDPOINT_PRESENT'
+        self.assertNotIn(present_key, plan['environment'])
+        ret, plan = self.call(*base, *opt, '--qa-midpoint-present')
+        self.assertEqual(ret.returncode, 2, plan)
+        ret, plan = self.call(*base, *opt, '--qa-scene-replay', '1200', '--qa-midpoint-present')
+        self.assertEqual(ret.returncode, 0, plan)
+        self.assertEqual(plan['environment'][present_key], '1')
         file = data / 'owned midpoint.ppm'
         path = builder.winpath(file)
         ret, plan = self.call(*base, *opt, '--qa-scene-replay', '1200', '--qa-midpoint-output', path)

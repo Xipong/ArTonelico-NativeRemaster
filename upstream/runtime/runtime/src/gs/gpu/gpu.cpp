@@ -87,6 +87,8 @@ struct RetainedPicture {
     std::uint32_t blit[8] = {};
 } g_picture;
 bool g_scheduled_presentation = false;
+bool g_midpoint_repeat_enabled=false,g_midpoint_encoded_plain=false;
+std::atomic<std::uint64_t> g_midpoint_source_ack{0};
 // Atomic only for terminal device-loss retirement from the submit worker.
 std::atomic<std::uint64_t> g_pending_present_frame{0}, g_inflight_present_frame{0};
 std::atomic<bool> g_present_inflight{false};
@@ -106,6 +108,8 @@ void acknowledge_present(std::uint64_t frame, bool success, WindowReceipts recei
     g_inflight_present_frame.store(0);
     host_presentation::completed(success);
     for(const auto &ticket:receipts)at1::window_ui::record_presented(ticket,success);
+    if(g_midpoint_repeat_enabled&&frame)
+        g_midpoint_source_ack.store(success&&source_viewport_matches&&g_midpoint_encoded_plain&&!receipts[0].frame&&!receipts[1].frame?frame:0);
     if (frame) native_pointer_presented(frame, success, source_viewport_matches);
 }
 void fail_lost_presentation() {
@@ -182,6 +186,16 @@ constexpr std::uint32_t kBlitScene = 0x40000000u; // previous is the row pitch, 
 bool g_pc_scene = false;
 WGPUBindGroupLayout g_blit_layout = nullptr;
 WGPUBindGroup g_scene_group = nullptr;
+struct OwnedMidpointRepeat {
+    WGPUBindGroup group{};
+    std::uint64_t frame{},serial_floor{};
+    std::uint32_t surface_width{},surface_height{},scratch_base{};
+} g_owned_midpoint;
+bool g_use_owned_midpoint=false; // scoped to each untracked repeat encode
+void retire_owned_midpoint() {
+    if(g_owned_midpoint.group)wgpuBindGroupRelease(g_owned_midpoint.group);
+    g_owned_midpoint={};
+}
 WGPUBuffer g_scene_pixels = nullptr;
 std::uint64_t g_scene_capacity = 0;
 // The overlay (overlay.hpp): the quick menu's panel, drawn over the game's picture in the present pass with alpha blending. Its pixels
@@ -290,6 +304,7 @@ struct BenchSubmit {
     std::vector<BenchInfo> info;
     std::vector<isolated_replay::CacheWrite> cache_writes; // verifier-only owned per-submit versions
     std::uint64_t scene_submission=0;
+    std::uint64_t scanout_frame{};
     std::vector<at1_scene_provenance::GpuReceipt> scene; // owned mapping, never enables interpolation
 };
 struct Bench {
@@ -2566,6 +2581,9 @@ void bench_capture() {
     sub.arena.insert(sub.arena.end(), g_shapes.words.data(), g_shapes.words.data() + g_shapes.begin);  // as the chip gets them (place_shapes)
     sub.info = std::move(g_bench_info);
     if(g_replay_verify)sub.cache_writes=std::move(g_replay_writes);
+    if(g_midpoint_repeat_enabled&&g_picture.available&&!g_picture.pc_scene&&post::g_blit_pending&&
+       !sub.commands.empty()&&sub.commands.back().pipeline==kDisplay)
+        sub.scanout_frame=g_picture.frame;
     if(g_replay_verify&&at1_scene_provenance::enabled.load(std::memory_order_relaxed)){
         sub.scene_submission=g_serial;at1_scene_provenance::gpu_snapshot(g_serial,sub.scene);
         if(!replay_reserve(sub.scene.size()*sizeof(at1_scene_provenance::GpuReceipt))){g_bench_info.clear();return;}
@@ -2737,9 +2755,11 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         wgpuRenderPassEncoderSetViewport(rp, static_cast<float>(rect.x), static_cast<float>(rect.y),
                                         static_cast<float>(rect.width), static_cast<float>(rect.height), 0.0f, 1.0f);
         wgpuRenderPassEncoderSetPipeline(rp, g_blit);
-        wgpuRenderPassEncoderSetBindGroup(rp, 0, g_picture.pc_scene ? g_scene_group : g_blit_group, 0, nullptr);
+        wgpuRenderPassEncoderSetBindGroup(rp, 0, g_use_owned_midpoint ? g_owned_midpoint.group :
+            g_picture.pc_scene ? g_scene_group : g_blit_group, 0, nullptr);
         wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
         g_encoded_window_receipts=encode_window_ui(rp);
+        if(g_midpoint_repeat_enabled)g_midpoint_encoded_plain=!g_picture.pc_scene&&!g_overlay.on;
         if (g_overlay.on && g_overlay.group && g_surface_width && g_surface_height) {
             // the panel's own rectangle, cut to the window (a window made smaller than the panel shows its top left part)
             const std::uint32_t ox = std::min(g_overlay.x, g_surface_width - 1), oy = std::min(g_overlay.y, g_surface_height - 1);
@@ -2751,7 +2771,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         }
         wgpuRenderPassEncoderEnd(rp);
         wgpuRenderPassEncoderRelease(rp);
-        if (g_present_capture.armed())
+        if (!g_use_owned_midpoint && g_present_capture.armed())
             g_present_capture.encode(g_device, enc, post::g_present_texture, g_picture.capture_frame, post::g_blit, g_video_limits.maxBufferSize);
     }
     if (async) {
@@ -3114,12 +3134,91 @@ bool write_midpoint_preview(const std::string &path,const MidpointPreview &previ
     return ok;
 }
 
+struct MidpointScanout {
+    std::uint64_t frame{},serial_floor{};
+    std::uint64_t offset{},bytes{};
+    std::vector<std::uint32_t> baseline;
+    bool verified{};
+};
+
+bool midpoint_source_current(std::uint64_t frame,std::uint64_t serial_floor) {
+    if(!g_midpoint_repeat_enabled||!g_scheduled_presentation||!g_surface||!g_picture.available||
+       g_picture.pc_scene||!g_picture.source_viewport_matches||!frame||frame==~std::uint64_t{}||g_picture.frame!=frame+1||
+       g_midpoint_source_ack.load()!=frame||g_pending_present_frame.load()!=frame+1||
+       g_present_inflight.load()||!serial_floor||
+       serial_floor!=at1_scene_provenance::minimum_serial.load()||g_overlay.on||g_present_capture.armed())return false;
+    const auto layers=g_window_pictures.shown(at1::window_ui::display());
+    return !layers[0]&&!layers[1];
+}
+bool begin_midpoint_scanout(MidpointScanout &out,std::span<const BenchSubmit> prefix,
+                            std::size_t target,const at1_scene_provenance::GpuReceipt &sprite,
+                            const at1_scene_capture::Pair &endpoints,
+                            const BenchSubmit &pending) {
+    // The EE advances its clock, then enqueues kPresent, then kVblank.
+    // A draw observed on source N reaches the display token for N+1.
+    const auto frame=endpoints.before.source_frame+1, floor=endpoints.before.serial_floor;
+    if(!midpoint_source_current(frame,floor)||prefix.empty()||target>=prefix.size())return false;
+    const auto &tail=prefix.back();
+    if(tail.scanout_frame!=frame||tail.commands.empty())return false;
+    const auto &display=tail.commands.back();
+    const auto param=std::uint64_t(display.param)*64;
+    if(display.pipeline!=kDisplay||param>tail.params.size()||tail.params.size()-param<64)return false;
+    if(target+1==prefix.size()&&sprite.source.command>=tail.commands.size()-1)return false;
+    const auto *p=tail.params.data()+param;
+    if(pending.scanout_frame!=frame+1||pending.commands.empty())return false;
+    const auto &next_display=pending.commands.back();
+    const auto next_param=std::uint64_t(next_display.param)*64;
+    if(next_display.pipeline!=kDisplay||next_param>pending.params.size()||
+       pending.params.size()-next_param<64)return false;
+    const auto *next=pending.params.data()+next_param;
+    if(next[7]||next[9]||next[3]||next[4]||next[5]!=p[5]||next[6]!=p[6]||
+       next[8]!=g_picture.blit[2]||next[8]==p[8])return false;
+    const std::uint64_t width=std::uint64_t(p[5])*g_scale,height=std::uint64_t(p[6])*g_scale;
+    if(!width||!height||width!=g_picture.blit[0]||height!=g_picture.blit[1]||
+       p[7]||p[9]||p[3]||p[4]||g_picture.blit[4]||p[8]!=g_picture.blit[3]||
+       (p[8]!=field_base(0)&&p[8]!=field_base(1))||
+       p[0]!=sprite.setup[1]||p[1]!=sprite.setup[2]||p[2]!=sprite.setup[3]||p[2]>1||
+       width*height>g_field_words||width*height>(16u<<20)/4||
+       display.x!=(width+7)/8||display.y!=(height+7)/8)return false;
+    const auto lookup=[](const Command &c){return pipeline_of(c);};
+    if(!g_replay->run(prefix,lookup)||!wait_gpu()||!midpoint_source_current(frame,floor))return false;
+    const auto offset=std::uint64_t(p[8])*4, bytes=width*height*4;
+    std::vector<std::uint32_t> original(bytes/4), live(bytes/4);
+    if(!read_back(g_replay->working(4),bytes,original.data(),offset)||
+       !read_back(g_scratch,bytes,live.data(),offset)||original!=live)return false;
+    out={frame,floor,offset,bytes,std::move(original),false};
+    return true;
+}
+void finish_midpoint_scanout(MidpointScanout &out) {
+    if(!midpoint_source_current(out.frame,out.serial_floor))return;
+    std::vector<std::uint32_t> midpoint(out.bytes/4);
+    out.verified=read_back(g_replay->working(4),out.bytes,midpoint.data(),out.offset)&&
+        midpoint!=out.baseline;
+}
+void arm_midpoint_repeat(const MidpointScanout &field) {
+    if(!field.verified||!midpoint_source_current(field.frame,field.serial_floor)||!g_blit_layout)return;
+    WGPUBindGroupEntry entries[2]={WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT};
+    entries[0].binding=0;
+    entries[0].buffer=g_replay->working(4); // shared by value through bind-group ownership
+    entries[0].size=WGPU_WHOLE_SIZE;
+    entries[1].binding=1;
+    entries[1].buffer=g_blit_params;
+    entries[1].size=32;
+    auto bd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    bd.layout=g_blit_layout;bd.entryCount=2;bd.entries=entries;
+    if(const auto group=wgpuDeviceCreateBindGroup(g_device,&bd)){
+        retire_owned_midpoint();
+        g_owned_midpoint={group,field.frame,field.serial_floor,g_surface_width,g_surface_height,std::uint32_t(field.offset/4)};
+        std::fprintf(stderr,"[gpu-motion] verified private progressive scanout armed before pending source\n");
+    }
+}
+
 // Diagnostic only: source endpoints are copied under the EE observation lock.
 // Never read guest memory or borrow a current actor pointer on this thread.
 // Replay through the earlier completed render VBlank, not merely through the
 // moving actor: later foreground commands must still occlude the sampled sprite.
 // This is an isolated compute replay, not permission to display the result.
-bool verify_owned_motion_prefix(const at1_scene_capture::Pair &endpoints,MidpointPreview *preview=nullptr) {
+bool verify_owned_motion_prefix(const at1_scene_capture::Pair &endpoints,MidpointPreview *preview=nullptr,MidpointScanout *scanout=nullptr) {
     const auto frame_end=g_replay_first_frame_end;
     if(!frame_end||frame_end>=g_bench.subs.size())return false;
     unsigned examined=0;
@@ -3150,11 +3249,13 @@ bool verify_owned_motion_prefix(const at1_scene_capture::Pair &endpoints,Midpoin
     if(target==frame_end||!at1_scene_capture::consecutive(endpoints.before,endpoints.after))return false;
     const std::span<const BenchSubmit> prefix(g_bench.subs.data(),frame_end);
     const auto lookup=[](const Command &c){return pipeline_of(c);};
-    const bool captured=preview&&g_replay->run(prefix,lookup)&&wait_gpu()&&
+    const bool complete_scanout=scanout&&begin_midpoint_scanout(*scanout,prefix,target,*receipt,endpoints,g_bench.subs.back());
+    const bool captured=preview&&(complete_scanout||(g_replay->run(prefix,lookup)&&wait_gpu()))&&
         read_midpoint_preview(*preview,*receipt,patch,g_replay->working(0),preview->original);
     if(!at1_scene_capture::consecutive(endpoints.before,endpoints.after))return false;
     const bool ran=g_replay->run(prefix,lookup,patch.words,patch.offset,target)&&wait_gpu()&&
         at1_scene_capture::consecutive(endpoints.before,endpoints.after);
+    if(complete_scanout&&ran)finish_midpoint_scanout(*scanout);
     if(captured&&ran)
         read_midpoint_preview(*preview,*receipt,patch,g_replay->working(0),preview->midpoint);
     std::fprintf(stderr,"[gpu-motion] owned midpoint VBlank %s; source=%llu->%llu; presentation-disabled\n",
@@ -3214,13 +3315,17 @@ void verify_isolated_replay_impl() {
     if(ok&&!mismatched&&!mutated&&at1_scene_capture::enabled.load(std::memory_order_relaxed)) {
         const auto output=os::env("PS2_GPU_MIDPOINT_OUTPUT");
         MidpointPreview preview;
-        const bool motion=endpoints&&verify_owned_motion_prefix(*endpoints,output.empty()?nullptr:&preview);
+        MidpointScanout scanout;
+        const bool motion=endpoints&&verify_owned_motion_prefix(*endpoints,output.empty()?nullptr:&preview,g_midpoint_repeat_enabled?&scanout:nullptr);
         // Independently re-check every live binding after the private reraster.
         unsigned motion_mutated=0;
         for(unsigned i=0;i<8;++i)if(i!=2&&i!=3) {
             std::vector<std::uint32_t> unchanged(expected[i].size());
             if(!read_replay_buffer(live[i],g_replay->bytes(i),unchanged.data())||unchanged!=expected[i])motion_mutated|=1u<<i;
         }
+        if(motion&&!motion_mutated)arm_midpoint_repeat(scanout);
+        if(g_midpoint_repeat_enabled&&!g_owned_midpoint.group)
+            std::fprintf(stderr,"[gpu-motion] window repeat refused: no verified retained progressive source\n");
         if(!output.empty()){
             const bool saved=motion&&!motion_mutated&&at1_scene_capture::consecutive(endpoints->before,endpoints->after)&&
                 write_midpoint_preview(output,preview,endpoints->before.source_frame,endpoints->after.source_frame);
@@ -4082,6 +4187,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         if(!valid||frame<2)std::fprintf(stderr,"[gpu-replay] invalid/conflicting frame request; verifier disabled\n");
         else {g_replay_verify=true;g_bench.configured=true;g_bench.vblank=frame;}
     }
+    g_midpoint_repeat_enabled=g_replay_verify&&os::env("PS2_GPU_MIDPOINT_PRESENT")=="1";
     const auto replay_copy_source=g_replay_verify?WGPUBufferUsage_CopySrc:WGPUBufferUsage_None;
     int requested_scale = 1;
     const int limit = native_video::supported_scale(g_video_limits.maxStorageBufferBindingSize, g_video_limits.maxBufferSize);
@@ -5793,6 +5899,7 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     if (!g_surface) return false; // unhandled: the fallback caller still owns this source token
     post::drain(); // finish the immutable async tuple BEFORE reusing either field region
     const bool same_picture = g_scheduled_presentation && g_picture.available && frame && g_picture.frame == frame;
+    retire_owned_midpoint(); // every source seal supersedes a synthetic retained repeat
     if (!same_picture) retire_pending_picture(); // supersession is not a failed native attempt
     static PresentLog log;
     const double flush0 = log.flush, acquire0 = log.acquire, submit0 = log.submit, present0 = log.present;
@@ -6044,6 +6151,8 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
 
 void suspend_presentation() {
     post::drain(); // completion must retire its own immutable token first
+    retire_owned_midpoint();
+    g_midpoint_source_ack.store(0);
     retire_pending_picture();
 }
 
@@ -6089,8 +6198,12 @@ bool present_again() {
     post::g_blit[6] = static_cast<std::uint32_t>(rect.height);
     post::g_blit[7] = native_video::presentation_options(ps2::video_options(), g_render_percent != 0) | (g_picture.pc_scene ? kBlitScene : 0u); // live look on enlargement
     post::g_blit_pending = true;
-    const auto frame = g_pending_present_frame.exchange(0); // only this attempt may ACK it
-    start_present(frame);
+    const bool midpoint=g_owned_midpoint.group&&
+        g_owned_midpoint.surface_width==g_surface_width&&g_owned_midpoint.surface_height==g_surface_height&&
+        midpoint_source_current(g_owned_midpoint.frame,g_owned_midpoint.serial_floor);
+    if(!midpoint&&g_owned_midpoint.group)retire_owned_midpoint();
+    auto frame = midpoint ? 0 : g_pending_present_frame.exchange(0);
+    if(!midpoint)start_present(frame); // tentative midpoint defers its choice until acquire
     static FakeStatus fake;
     WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
     const auto acquire_from = PresentLog::Clock::now();
@@ -6107,19 +6220,35 @@ bool present_again() {
     if ((st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal && st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) || !st.texture) {
         if (st.texture) wgpuTextureRelease(st.texture);
         if (reconfigure) configure_surface();
+        if(midpoint)start_present(0); // finish the admitted attempt without losing the newer source
         acknowledge_present(frame, false);
+        if(midpoint)retire_owned_midpoint(); // never displace a later deadline too
         return false;
     }
     WGPUTextureView target = wgpuTextureCreateView(st.texture, nullptr);
     if (!target) {
         wgpuTextureRelease(st.texture);
+        if(midpoint)start_present(0); // finish the admitted attempt without losing the newer source
         acknowledge_present(frame, false);
+        if(midpoint)retire_owned_midpoint(); // never displace a later deadline too
         return false;
     }
     // The existing async job carries the exact token, words and surface handles;
     // enqueue is not completion. drain() precedes replacement/reset/next acquire.
     post::g_present_texture = st.texture;
-    submit(target, frame);
+    {
+        struct ResetOwnedRepeat {
+            ~ResetOwnedRepeat() { g_use_owned_midpoint=false; }
+        } reset_owned_repeat;
+        if(midpoint) {
+            g_use_owned_midpoint=midpoint_source_current(g_owned_midpoint.frame,g_owned_midpoint.serial_floor);
+            if(g_use_owned_midpoint)post::g_blit[2]=g_owned_midpoint.scratch_base;
+            else frame=g_pending_present_frame.exchange(0); // stale sample: present and ACK the newer original now
+            start_present(frame);
+        }
+        submit(target, frame);
+    }
+    if(midpoint)retire_owned_midpoint();
     post::g_present_texture = nullptr;
     if (post::g_presented_async) return false; // not yet a known native success
     bool presented = false;

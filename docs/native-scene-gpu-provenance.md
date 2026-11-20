@@ -104,3 +104,26 @@ sprite, unsupported crop, an unchanged/fully obscured sample, reset, or an
 existing destination leaves no newly published image. Artifacts contain game
 pixels and should stay local. No file or extra baseline replay is requested
 unless this output is explicitly selected.
+
+
+### Opt-in window repeat
+
+The replay harness may explicitly request PS2_GPU_MIDPOINT_PRESENT=1. A single
+scheduled deadline may show one untracked midpoint only if the earlier source
+was acknowledged and the immediately newer original source is retained but has
+not yet been presented. The later source's acknowledgment token stays pending
+and is handled at the next ordinary deadline. If it has already been shown or
+superseded, the midpoint is refused rather than going backward.
+
+Both sources must use the progressive compatibility buffer without window
+sidecars, PC scene, second display circuit, overlay or screenshot request. The
+earlier VBlank must finish with its exact display command and its unmodified
+private replay scanout must equal the retained previous field word for word.
+The sampled scanout must differ and leave all live GPU bindings unchanged.
+
+The existing window blit uses the private replay scratch for that repeat.
+There is no extra acquisition, gameplay tick, source acknowledgment or default
+behavior change; a qualified sample delays the newer original by one existing
+presentation deadline. Source replacement, reset, resize or stale receipts
+refuse it. This experimental lane may decline all scenes and is not a claim
+of Windows acceptance or general interpolation.

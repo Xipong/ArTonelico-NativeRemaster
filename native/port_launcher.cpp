@@ -239,7 +239,7 @@ struct Diagnostics {
     std::vector<W> presses;
     std::set<uint64_t> present_frames;
     bool silent = false;
-    bool qa_native_encounter_only = false;
+    bool qa_native_encounter_only = false, qa_midpoint_present = false;
     bool qa_require_native_adx = false;
     bool no_limit = false;
     bool textures_override = false;
@@ -687,6 +687,7 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     }
     if (diagnostics.qa_scene_replay)
         p.environment[L"PS2_GPU_REPLAY_VERIFY"] = std::to_wstring(diagnostics.qa_scene_replay);
+    if (diagnostics.qa_midpoint_present) p.environment[L"PS2_GPU_MIDPOINT_PRESENT"] = L"1";
     if (!diagnostics.qa_midpoint_output.empty()) {
         p.qa_midpoint_output = join(root, diagnostics.qa_midpoint_output);
         midpoint_target(p);
@@ -955,6 +956,7 @@ const char *help = "ArTonelico (Windows x64 native player)\n"
     "--scene-audit FIRST,LAST : log sealed PC or GS route for up to 4096 source frames\n"
     "--qa-native-encounter-only : hide authenticated encounter sprites when the native HUD rejects them\n"
     "--qa-scene-replay VBLANK : isolated GPU replay; requires --scene-capture, --no-hd and a later --frames stop\n"
+    "--qa-midpoint-present : experimental isolated midpoint on one eligible scheduled repeat\n"
     "--qa-midpoint-output PATH : optional isolated replay comparison .ppm inside user-data\n"
     "--qa-original-music-cue MEMBER : attribute original PCM and record controls for one STREAM.AFS cue\n"
     "--qa-require-native-adx MEMBER : reject the scalar ADX decoder for one fresh original music cue\n"
@@ -991,6 +993,7 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
         else if (arg == L"--frontend") fail("--frontend was removed; open System > PC settings in the game");
         else if (arg == L"--no-hd") no_hd = true;
         else if (arg == L"--silent") diagnostics.silent = true;
+        else if (arg == L"--qa-midpoint-present") diagnostics.qa_midpoint_present = true;
         else if (arg == L"--qa-native-encounter-only") diagnostics.qa_native_encounter_only = true;
         else if (arg == L"--no-limit") diagnostics.no_limit = true;
         else if (arg == L"--frames" || arg == L"--press" || arg == L"--snapshot" || arg == L"--scene-capture" || arg == L"--scene-audit" ||
@@ -1034,6 +1037,8 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
     require(!no_hd || !cli.count(L"textures"), "--no-hd conflicts with --textures");
     require(diagnostics.qa_midpoint_output.empty() || diagnostics.qa_scene_replay,
             "--qa-midpoint-output requires --qa-scene-replay");
+    require(!diagnostics.qa_midpoint_present || diagnostics.qa_scene_replay,
+            "--qa-midpoint-present requires --qa-scene-replay");
     if (diagnostics.qa_scene_replay) {
         require(!diagnostics.scene_capture.empty() && no_hd && !diagnostics.frames.empty(),
                 "--qa-scene-replay requires --scene-capture, --no-hd and --frames");
