@@ -40,6 +40,7 @@ struct {
     std::vector<unsigned> vertices, setups, runs;
     unsigned cursor=0, ct24_mirrors=0;
 } LV;
+struct {bool active=false;void clear(){active=false;}} scene_mirrors;
 namespace memlog { void del_group(void *){std::abort();} }
 void wgpuTextureRelease(void *){std::abort();}
 '''+scope(cpp,'void scene_refuse(')+'\n'

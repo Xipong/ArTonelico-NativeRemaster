@@ -2043,7 +2043,14 @@ fn pc_scene_ct24_upload(p: vec2<u32>, alpha: u32) -> vec4<u32> {
     let y = pix2.y * extent.y / (2u * size.y);
     let origin = vec2<u32>(prm(2u), prm(3u));
     let span = vec2<u32>(prm(4u), prm(5u));
-    let src = clamp(vec2<u32>(x, y), origin, origin + span - 1u) - origin;
+    let logical = clamp(vec2<u32>(x, y), origin, origin + span - 1u);
+    if (prm(24u) == 2u) {
+        // One exact dirty rectangle of a completed CT24 upload dispatch.
+        // Uploads write every GS sample; retain alpha from the native scene.
+        let rgb = read_pixel(PSMCT24, prm(0u), prm(1u), logical.x, logical.y);
+        return vec4<u32>(rgb & 255u, (rgb >> 8u) & 255u, (rgb >> 16u) & 255u, alpha);
+    }
+    let src = logical - origin;
     let bit = prm(7u) + (src.y * span.x + src.x) * 24u;
     var rgb: u32;
     if ((prm(8u) & 0x80000000u) != 0u) {
@@ -2059,7 +2066,7 @@ fn pc_scene_canvas(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (any(gid.xy >= vec2<u32>(prm(21u), prm(22u)))) { return; }
     let p = gid.xy + vec2<u32>(prm(19u), prm(20u));
     let dst = vec4<u32>(round(textureLoad(pc_scene_color, vec2<i32>(p), 0) * 255.0));
-    if (prm(24u) == 1u) {
+    if (prm(24u) == 1u || prm(24u) == 2u) {
         textureStore(pc_scene_ui, vec2<i32>(gid.xy), vec4<f32>(pc_scene_ct24_upload(p, dst.a)) / 255.0);
         return;
     }

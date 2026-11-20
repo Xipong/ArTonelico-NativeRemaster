@@ -2304,9 +2304,11 @@ void emit_pre() {
             // This group has disjoint writes. Mirror admitted color edits at
             // its boundary, before either the next draw or a scene seal.
             hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
+            hw::scene_begin_uploads();
             for (std::size_t k = i; k < j; ++k)
                 hw::scene_writer(g_pre[k].range.lo, g_pre[k].range.hi, g_pre[k].rec[2], g_pre[k].rec,
                     [](const std::initializer_list<std::uint32_t> &p) { return push_params(p) * kParamStride; });
+            hw::scene_end_uploads();
         }
 
         i = j;
