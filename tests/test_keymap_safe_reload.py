@@ -14,7 +14,7 @@ def test_actual_key_load_preserves_session_on_io_failure(tmp_path):
 #include <cassert>
 #include <sys/stat.h>
 namespace keymap {
-struct Config{int look=1,mouse_stick=0,binding=10;};
+struct Config{int look=1,binding=10;};
 enum {Circle,Cross,Triangle};
 void parse(const std::string &text,Config &c,std::vector<std::string>&){c.binding=text=="custom keys"?77:10;}
 std::string keys_text(const Config&,int){return "Key";}
@@ -29,7 +29,7 @@ namespace ps2 {void set_video_options(std::uint32_t){}
 namespace os {std::filesystem::path path(const std::string &p){return p;}}}
 std::filesystem::file_time_type g_keys_time{};
 void remember_keys_time(){++remembered;g_keys_time=std::filesystem::last_write_time(g_keys_path);}
-void apply_mouse_mode(){++applied;}
+void refresh_cursor(){++applied;}
 /*LOAD*/
 /*RELOAD*/
 int main(int argc,char **argv){

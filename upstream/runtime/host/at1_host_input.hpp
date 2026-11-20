@@ -107,12 +107,10 @@ class Activity {
 public:
     // Digital device activity belongs to the ordered ActionQueue consumer.
     // Only continuous motion, which has no digital edge, is observed here.
-    void motion(const SDL_Event &e,const keymap::Config &c,SDL_JoystickID port0,
+    void motion(const SDL_Event &e,SDL_JoystickID port0,
                 prompts::Device kind,bool allowed) {
         if(!allowed)return;
-        if(e.type==SDL_MOUSEMOTION && c.mouse_stick && (e.motion.xrel||e.motion.yrel)) {
-            prompts::accepted_input(prompts::Device::keyboard_mouse);
-        } else if(e.type==SDL_CONTROLLERAXISMOTION && e.caxis.which==port0 && e.caxis.axis<SDL_CONTROLLER_AXIS_MAX) {
+        if(e.type==SDL_CONTROLLERAXISMOTION && e.caxis.which==port0 && e.caxis.axis<SDL_CONTROLLER_AXIS_MAX) {
             const auto a=e.caxis.axis;const int value=e.caxis.value;
             // A held stick cannot steal active-device prompts after a digital
             // action; only crossing the deflection band or reversing can.

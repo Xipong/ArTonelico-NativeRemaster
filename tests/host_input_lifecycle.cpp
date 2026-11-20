@@ -51,6 +51,20 @@ int main() {
     activity.disconnected();
     assert(prompts::active==prompts::Device::keyboard_mouse);
     auto config=keymap::defaults();
+    // Retired stick options must not poison valid mouse bindings or make
+    // other unknown keys silently accepted. Unrelated edits retain old bytes.
+    const std::string legacy="Mouse Stick = right\nmouse_speed=4\nmouse_invert=xy\nmouse_deadzone=20\n"
+        "cross=Mouse X1\nsquare=Wheel Down\nmouse_stick_typo=left\n";
+    auto legacy_config=keymap::defaults();std::vector<std::string> problems;
+    keymap::parse(legacy,legacy_config,problems);
+    assert(problems.size()==1 && problems.front().find("mouse_stick_typo")!=std::string::npos);
+    assert(legacy_config.inputs[keymap::Cross]==std::vector<int>{keymap::kMouseX1});
+    assert(legacy_config.inputs[keymap::Square]==std::vector<int>{keymap::kWheelDown});
+    assert(keymap::with_inputs(legacy,keymap::Cross,{keymap::kMouseX2}).starts_with(
+        "Mouse Stick = right\nmouse_speed=4\nmouse_invert=xy\nmouse_deadzone=20\n"));
+    for(const auto* name:{"mouse_stick","mouse_speed","mouse_invert","mouse_deadzone"})
+        assert(keymap::default_file_text().find(name)==std::string::npos);
+
     assert(key_label(config,keymap::Circle).mark==prompts::Mark::enter);
     assert(key_label(config,keymap::Circle).text=="ENTER");
     assert(key_label(config,keymap::Cross).mark==prompts::Mark::keycap);
@@ -74,13 +88,17 @@ int main() {
     auto unbound=config;unbound.inputs[keymap::Circle].clear();
     assert(key_label(unbound,keymap::Circle).mark==prompts::Mark::none);
     SDL_Event e{}; e.type=SDL_CONTROLLERDEVICEADDED;
-    activity.motion(e,config,7,prompts::Device::xbox,true);
+    activity.motion(e,7,prompts::Device::xbox,true);
     assert(prompts::active==prompts::Device::keyboard_mouse);
     e={}; e.type=SDL_CONTROLLERAXISMOTION; e.caxis.which=7;e.caxis.axis=SDL_CONTROLLER_AXIS_LEFTX;e.caxis.value=20000;
-    activity.motion(e,config,7,prompts::Device::xbox,false);
+    activity.motion(e,7,prompts::Device::xbox,false);
     assert(prompts::active==prompts::Device::keyboard_mouse);
-    activity.motion(e,config,7,prompts::Device::xbox,true);
+    activity.motion(e,7,prompts::Device::xbox,true);
     assert(prompts::active==prompts::Device::xbox);
+    e={};e.type=SDL_MOUSEMOTION;e.motion.xrel=300;e.motion.yrel=300;
+    activity.motion(e,7,prompts::Device::xbox,true);
+    assert(prompts::active==prompts::Device::xbox); // movement alone is pointer intent, not a game action
+
     assert(pad_mask(SDL_CONTROLLER_BUTTON_A)==8192 && pad_mask(SDL_CONTROLLER_BUTTON_B)==16384);
 
     SDL_SetHint(SDL_HINT_VIDEODRIVER,"dummy");

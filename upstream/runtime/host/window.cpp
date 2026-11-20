@@ -159,10 +159,6 @@ keymap_file::Snapshot g_keys_disk;
 bool g_keys_disk_known=false,g_keys_reload_needed=false;
 std::string g_keys_save_error;
 std::filesystem::file_time_type g_keys_time{};
-int g_mouse_sum_x = 0, g_mouse_sum_y = 0;  // mouse counts since the last sample (only while the mouse pushes a stick)
-Uint32 g_mouse_sample = 0;
-double g_mouse_vx = 0.0, g_mouse_vy = 0.0;  // counts per millisecond, smoothed
-
 // The picture look (F2): how the picture is enlarged and smoothed for the window (display only, the game and the saved pictures do not
 // change). The choice sits in keys.ini ('look = ...'); PS2_LOOK=0..5 or a look word overrides it for a run and is not written.
 int g_look = keymap::kDefaultLook;
@@ -571,13 +567,8 @@ void play_pad_script() {
 
 // --- the key file and the key card ---
 
-void apply_mouse_mode() {
-    // a mouse that pushes a stick needs the pointer locked in the window, else it runs into the window's edge
-    const bool want = g_window && g_keys.mouse_stick != 0 && !g_menu.is_open() && (SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS);
-    if ((SDL_GetRelativeMouseMode() == SDL_TRUE) != want) SDL_SetRelativeMouseMode(want ? SDL_TRUE : SDL_FALSE);
+void refresh_cursor() {
     if(g_window)g_cursor.update(g_window);
-    g_mouse_sum_x = g_mouse_sum_y = 0;
-    g_mouse_vx = g_mouse_vy = 0.0;
 }
 
 void remember_keys_time() {
@@ -622,9 +613,9 @@ void load_keys() {
     g_keys.look = g_look;
     ps2::set_video_options(static_cast<std::uint32_t>(g_look));
     remember_keys_time();
-    std::fprintf(stderr, "[keys] %s: %s%zu problem%s; mouse stick %s\n", g_keys_path.c_str(), have ? "read, " : "defaults, ", problems.size(),
-                 problems.size() == 1 ? "" : "s", g_keys.mouse_stick == 0 ? "off" : g_keys.mouse_stick == 1 ? "left" : "right");
-    apply_mouse_mode();
+    std::fprintf(stderr, "[keys] %s: %s%zu problem%s\n", g_keys_path.c_str(), have ? "read, " : "defaults, ", problems.size(),
+                 problems.size() == 1 ? "" : "s");
+    refresh_cursor();
 }
 
 // when the window gets the focus back, and when the key card opens: pick up changes the player made to keys.ini
@@ -674,9 +665,9 @@ Uint32 g_focus_gained_ticks = 0;  // when the window last got the keyboard focus
 void close_menu_if_open(const char *why);
 void request_quick(ps2::QuickKey key);
 
-// what happens after the box: the cursor back, the mouse mode again, the button that was chosen
+// what happens after the box: restore the cursor and handle the button that was chosen
 void key_card_answer(int chosen) {
-    apply_mouse_mode();
+    refresh_cursor();
     if (chosen == kCardSave || chosen == kCardLoad) {
         close_menu_if_open("a button of the key card");  // the card was opened from the menu, which still holds the game
         g_note_wanted = true;
@@ -715,7 +706,6 @@ void show_key_card(const char *why) {
     const Uint32 since_focus = SDL_GetTicks() - g_focus_gained_ticks;
     std::fprintf(stderr, "[keys] the key card opens (%s; the window got the keyboard focus %s)\n", why,
                  g_focus_gained_ticks && since_focus < 3000 ? (std::to_string(since_focus) + " ms before").c_str() : "more than 3 s before or never");
-    SDL_SetRelativeMouseMode(SDL_FALSE);  // the box needs the pointer
     SDL_ShowCursor(SDL_ENABLE);
     g_card.opened = ps2::hitch::Clock::now();
 #ifdef PS2_KEY_CARD_ON_A_THREAD
@@ -777,26 +767,6 @@ void push_stick(int dx, int dy, std::uint8_t &x, std::uint8_t &y) {
     if (dy) y = diagonal ? static_cast<std::uint8_t>(0x80 + dy * 90) : (dy < 0 ? 0x00 : 0xFF);
 }
 
-// the mouse as a stick: how fast it moves, sampled every 16 ms (the window thread runs more often than the game's frames)
-void mouse_stick_value(std::uint8_t &x, std::uint8_t &y) {
-    const Uint32 now = SDL_GetTicks();
-    const Uint32 dt = now - g_mouse_sample;
-    if (dt >= 16) {
-        g_mouse_vx = g_mouse_vx * 0.5 + 0.5 * g_mouse_sum_x / dt;
-        g_mouse_vy = g_mouse_vy * 0.5 + 0.5 * g_mouse_sum_y / dt;
-        g_mouse_sum_x = g_mouse_sum_y = 0;
-        g_mouse_sample = now;
-    }
-    const auto level = [&](double v) {
-        double d = v * 60.0 * g_keys.mouse_speed;
-        // past the game's own dead zone at once, so slow mouse moves still turn the camera
-        if (std::abs(d) > 2.0) d += std::copysign(g_keys.mouse_deadzone * 127.0, d);
-        return static_cast<std::uint8_t>(std::clamp(128.0 + d, 0.0, 255.0));
-    };
-    x = level(g_keys.mouse_invert & 1 ? -g_mouse_vx : g_mouse_vx);
-    y = level(g_keys.mouse_invert & 2 ? -g_mouse_vy : g_mouse_vy);
-}
-
 // the keyboard and the mouse as the first controller
 void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, std::uint8_t &rx, std::uint8_t &ry) {
     if(g_controls_capture>=0)return;
@@ -814,13 +784,6 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
     const int rdy = (any(keymap::RightDown) ? 1 : 0) - (any(keymap::RightUp) ? 1 : 0);
     if(!native_menu)push_stick(ldx, ldy, lx, ly);
     push_stick(rdx, rdy, rx, ry);
-    if (g_keys.mouse_stick && g_desktop.focused()) {
-        std::uint8_t mx = 0x80, my = 0x80;
-        mouse_stick_value(mx, my);
-        std::uint8_t &sx = g_keys.mouse_stick == 1 ? lx : rx, &sy = g_keys.mouse_stick == 1 ? ly : ry;
-        if (sx == 0x80) sx = mx;
-        if (sy == 0x80) sy = my;
-    }
 }
 
 void poll_port(int port) {
@@ -1584,7 +1547,6 @@ void open_menu(const char *why, bool root=false) {
     g_menu.set_key_rows(keymap::kChangeableCount);
     g_menu_hold.store(true, std::memory_order_release);
     g_menu_opened_ticks = SDL_GetTicks();
-    SDL_SetRelativeMouseMode(SDL_FALSE);  // the pointer can click the entries
     g_cursor.update(g_window);
     if (g_notice_text == kStartNotice) {
         g_notice_text.clear();
@@ -1603,7 +1565,7 @@ void close_menu(const char *why) {
     for (auto &buttons : g_pad_buttons) buttons.suppress();
     g_port_gate[0].suspend();g_port_gate[1].suspend();
     menu_paint();  // takes the panel away (shown at once, before the game's next picture)
-    apply_mouse_mode();
+    refresh_cursor();
     std::fprintf(stderr, "[menu] the quick menu closes (%s) after %.1f s; the game goes on\n", why, (SDL_GetTicks() - g_menu_opened_ticks) / 1000.0);
     g_menu_hold.store(false, std::memory_order_release);
 }
@@ -2129,9 +2091,9 @@ void poll() {
         const auto pad_id = g_pads[0] ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0])) : -1;
         const auto pad_family = g_pads[0] ? at1_host_input::family(SDL_GameControllerGetType(g_pads[0]),
             SDL_GetHintBoolean(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, SDL_TRUE)) : ps2::at1_input_prompts::Device::unknown_pad;
-        if(e.type==SDL_CONTROLLERAXISMOTION || e.type==SDL_MOUSEMOTION) {
+        if(e.type==SDL_CONTROLLERAXISMOTION) {
             (void)g_desktop.sample(ps2::frames_run());
-            g_input_activity.motion(e, g_keys, pad_id, pad_family,
+            g_input_activity.motion(e, pad_id, pad_family,
                 !g_menu.is_open() && !g_port_gate[0].blocked() && (g_desktop.focused() || (!g_script.empty() && !desktop_input::desktop_event(e))));
         }
         drain_native_actions();
@@ -2154,11 +2116,7 @@ void poll() {
                 sync_menu_stick(0); sync_menu_stick(1);
                 reload_keys_if_changed();
             }
-            apply_mouse_mode();
-        }
-        if (e.type == SDL_MOUSEMOTION && g_keys.mouse_stick && g_desktop.focused()) {
-            g_mouse_sum_x += e.motion.xrel;
-            g_mouse_sum_y += e.motion.yrel;
+            refresh_cursor();
         }
 
         if (e.type == SDL_AUDIODEVICEADDED || e.type == SDL_AUDIODEVICEREMOVED) audio_device_event(e.adevice);
@@ -2989,7 +2947,7 @@ bool open_window(bool fullscreen) {
                  g_keys.inputs[keymap::Menu].empty() ? "" : (" or " + keymap::input_name(g_keys.inputs[keymap::Menu][0])).c_str());
     g_notice_until = SDL_GetTicks() + 30000;
     refresh_title();
-    apply_mouse_mode();
+    refresh_cursor();
     if(g_player_access)menu_paint(false);
     reset_system_settings();
     ps2::at1_system_menu::host_publish(system_settings_view());
