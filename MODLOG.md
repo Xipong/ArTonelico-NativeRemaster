@@ -1,5 +1,16 @@
 # Ar tonelico native PC port
 
+## PR17 follow-up: CT24 batches, exact captures and settings upgrades — 2026-11-20
+
+Based on PR17 head `e67b24be284c100ebfcd8db65c47d6bdbd10b7d1`; this is a separate source follow-up, not a replacement Windows PLAYER.
+
+- The native scene now combines CT24 tiles within each existing disjoint upload dispatch. A complete 640x448 image of 1120 tiles becomes one mirror operation. Exact rectangle unions preserve holes and existing native pixels; RGB is read after the canonical upload and native alpha is retained. Current/deferred buffers, framebuffer rebasing and command ordering remain independent. The existing 32-operation limit applies to final regions, so fragmented or unsupported updates still refuse conservatively. [Implementation and evidence](docs/native-ct24-mirror-batching.md).
+- Requested final-present captures retain their exact source until its ordinary presentation deadline. The host keeps polling; failed attempts never relabel later pixels or resurrect an input ACK. Unavailable, superseded, rewound and timed-out requests retire explicitly. Shutdown fences unpublished VU output and drains existing captures without needing a separate raw snapshot or waiting for nonexistent future frames. [Capture behavior and limits](docs/native-present-capture.md).
+- Old INI `renderer=native|pcsx2` and `scale=1..6` no longer block startup. They are read-only upgrade metadata: the single native renderer uses the explicit `render_percent` or default 100%. Loading and Cancel do not rewrite the file; explicit PC-settings save removes the retired fields while preserving both external-edit checks. Defaults/player/CLI precedence and strict location-record validation remain intact.
+- Validation: CT24 production admission/batching **294 checks**, existing scene ownership **91 checks**, real offscreen production renderer **30 cases / 23,806,300 pixel comparisons**, upload/provenance integration **10 tests plus 37 assertions**, and all **28 shipping shader/pipeline checks** passed. Offscreen execution used WGPU Native 29.0.1.1 / Vulkan llvmpipe; no GPU validation errors.
+- Presentation: **76 production owner checks**, **7 host tests**, the real capture lifecycle/file fixture, and synchronous/two post-worker ACK modes (**195/222/222 assertions**) passed. Settings: **11 focused portable tests** passed, including explicit save, Cancel, failure recovery and late external edits. The combined checkout passes full GPU translation-unit syntax checks and the shared host/presentation tests.
+- No new Windows build, real swapchain/game run, physical-GPU performance measurement or campaign acceptance was performed for this follow-up. Operation reduction is established; a game FPS improvement or resolution of the live Windows OOM is not asserted from the offscreen test alone.
+
 ## Incoming native integration bug fixes — 2026-11-17
 
 Historical validation of the `native-first-engine` candidate against upstream `b0c19aa`, before the PC-HD integration. The build and counts below describe that candidate only.
