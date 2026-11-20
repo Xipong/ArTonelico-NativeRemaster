@@ -258,13 +258,13 @@ int main(){
             present(src,earlier,0); present_again();
             present(src,earlier+1,0);
             g_owned_midpoint={reinterpret_cast<WGPUBindGroup>(4),earlier,at1_scene_provenance::minimum_serial.load(),
-                              g_surface_width,g_surface_height,4096};
+                              g_surface_width,g_surface_height};
         };
         arm_midpoint(700);count=acks.size();
         const auto midpoint_field=g_field;
-        check(present_again()&&post::g_blit[2]==4096&&g_field==midpoint_field&&acks.size()==count&&g_pending_present_frame==701,
-              "an admitted midpoint uses private scratch and leaves the later original pending");
-        check(present_again()&&post::g_blit[2]==g_picture.blit[2]&&!g_owned_midpoint.group&&
+        check(present_again()&&post::g_blit[2]==0&&post::g_blit[3]==0&&g_field==midpoint_field&&acks.size()==count&&g_pending_present_frame==701,
+              "an admitted midpoint uses its zero-based private binding and leaves the later original pending");
+        check(present_again()&&post::g_blit[2]==g_picture.blit[2]&&post::g_blit[3]==g_picture.blit[3]&&!g_owned_midpoint.group&&
               acks.back()==std::make_pair(std::uint64_t(701),true)&&acks.size()==count+1,"next deadline shows and ACKs the later original only once");
         arm_midpoint(702);count=acks.size();acquire_ok=false;
         check(!present_again()&&g_pending_present_frame==703&&acks.size()==count&&!g_owned_midpoint.group,
