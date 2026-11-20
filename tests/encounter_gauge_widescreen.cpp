@@ -42,6 +42,17 @@ void unit_000F(Cpu&,unsigned,unsigned);
 void unit_0032(Cpu&,unsigned,unsigned);
 void retail_unit_0032(Cpu&,unsigned,unsigned);
 
+namespace {
+using CpuImage=std::array<std::uint8_t,sizeof(Cpu)>;
+std::vector<CpuImage> type0_args;
+bool tracing_type0=false;
+}
+void fixture_type0_args(const Cpu &cpu) {
+    if (!tracing_type0) return;
+    CpuImage bytes{};
+    std::memcpy(bytes.data(),&cpu,bytes.size());
+    type0_args.push_back(bytes);
+}
 void check(bool ok,const char *message) { if (!ok) throw std::runtime_error(message); }
 // Seed the already-uploaded texture/state boundary; do not simulate the GS.
 void unit_0003(Cpu &c,unsigned entry,unsigned) {
@@ -286,27 +297,38 @@ int main(int argc,char **argv) { try {
     hud::frame_provider=+[]()->std::uint64_t{return 77;};
     constexpr unsigned tail_pc=0x114914;
     const auto tail_word=ld32(tail_pc);
-    unsigned tails=0;
+    constexpr unsigned layout_pc=0x118b58;
+    const auto layout_word=ld32(layout_pc);
+    unsigned tails=0,layouts=0;
     for(unsigned percent=0;percent<=100;++percent) {
         for(const auto input:{DrawInput{percent,1},DrawInput{percent,99,true,true}}) {
             check(patch.begin_frame(++frame),"packet tail comparison frame");
             const auto before=patch.native_encounter_packet_tails();
+            const auto layouts_before=patch.native_encounter_type0_layouts();
             GuestDraw original,native;
             std::array<GuestDraw,2> original_resume,native_resume;
-            st32(tail_pc,tail_word^1);
+            type0_args.clear();tracing_type0=true;
+            st32(tail_pc,tail_word^1);st32(layout_pc,layout_word^1);
             const auto old=draw(elf,input,Route::retail,unit_0032,&original,&original_resume);
             check(patch.native_encounter_packet_tails()==before,"live code drift admitted");
-            st32(tail_pc,tail_word);
+            check(patch.native_encounter_type0_layouts()==layouts_before,"layout source drift admitted");
+            const auto original_args=type0_args;type0_args.clear();
+            st32(tail_pc,tail_word);st32(layout_pc,layout_word);
             const auto now=draw(elf,input,Route::retail,unit_0032,&native,&native_resume);
+            tracing_type0=false;
+            check(!type0_args.empty() && type0_args==original_args,"type0 retained call CPU arguments changed");
             check(old==now,"native tail changed retail GIF");
             original.compare_to(native);
             for(unsigned i=0;i<original_resume.size();++i)original_resume[i].compare_to(native_resume[i]);
             check(patch.native_encounter_packet_tails()-before==now.size(),"original encounter tail was not bypassed");
-            tails+=unsigned(now.size());
+            check(patch.native_encounter_type0_layouts()-layouts_before==now.size(),
+                "type0 layout was not natively prepared for each emitted sprite");
+            tails+=unsigned(now.size());layouts+=unsigned(now.size());
             patch.finish_frame(frame);
         }
     }
-    check(tails>0,"no native producer coverage");
+    check(tails>0 && layouts==tails,"no native producer coverage");
+    std::cout<<"PASS native encounter type0 layout: "<<layouts<<" layouts, matching guest output and retained calls\n";
 
     at1::window_ui::publish_display({1280,720,1920,1080,3});
     check(patch.begin_frame(++frame),"scratch tail comparison frame");

@@ -17,6 +17,16 @@ caller stack, frame, reset epoch, and exact live records, then admits its
 computed XY only when it reproduces the same original XYZ endpoint. The
 legacy render-stage option to expose qualified failures remains unchanged.
 
+## Native type-0 descriptor layout
+
+The exact encounter owner also prepares the type-0 sprite ordinal and fixed-point
+placement natively at `118B58..118B88`. The code accepts only immutable
+source-bound records that still match live bytes and the saved list/stack/frame
+owners. The original call instruction and delay slot still execute with the same
+registers and guest budget. Retail AOT tests match immediate pre-call CPU images
+and final output for 604 authenticated layouts. Source drift falls back without
+changing any guest state. No texture residency or scheduler code is skipped.
+
 ## Native type-0 packet emission
 
 For the proved three encounter sprite roles, the native producer replaces the

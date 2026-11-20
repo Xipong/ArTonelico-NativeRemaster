@@ -9,6 +9,7 @@ struct ReplacementBinding {
     std::uint32_t h{},t{},d{},j{},archive{},member{},baseline{},total{},next{};
     bool looping{};
     LoopMapper mapper{};
+    std::uint64_t native_job_frames{};
 };
 std::array<ReplacementBinding,4> replacement_bindings{};
 constexpr std::uint32_t replacement_max_frames=8192;
@@ -48,7 +49,13 @@ void count_rejection() {
     if(original_cue_witness.enabled)++original_cue_witness.rejected;
     else ++replacement_counters.rejected;
 }
-void reject(ReplacementBinding &b) { b={};count_rejection(); }
+[[noreturn]] void unsupported_selected_adx(const char *reason) {
+    throw std::runtime_error(reason);
+}
+void reject(ReplacementBinding &b,const char *reason="selected music cue failed native ADX ownership/geometry") {
+    b={};count_rejection();
+    if(original_cue_witness.require_native_adx)unsupported_selected_adx(reason);
+}
 bool invoke_provider(const ReplacementRequest &r) {
     try{return replacement_provider(replacement_context,r);}catch(...){return false;}
 }
@@ -58,6 +65,28 @@ bool normal_stereo(std::uint32_t d,bool looping=false) {
         get16(d+36)==(looping?1:0) && get16(d+152)==0 && get(d+180)==0 && get(d+192)==0 && get(d+232)==0 &&
         get(d+128)==0x398558 && get(d+132)==d && get(d+120)==0x3a1728;
 }
+// The retail job wrapper places J+52 (its seed pointer) at decoder
+// stack+112. Both native block and pair hooks run on this same frame.
+// Do not infer the owner from a shared output scratch/ring address.
+ReplacementBinding *strict_adx_owner(const Cpu &c) {
+    if(!original_cue_witness.require_native_adx)return nullptr;
+    const auto sp=c.r[29].d[0];
+    if(sp>kRamSize-116 || (sp&3))return nullptr;
+    const auto seed=get(static_cast<std::uint32_t>(sp)+112);
+    for(auto &b:replacement_bindings) {
+        if(b.stage!=BindStage::Bound || seed!=b.j+52)continue;
+        if(g_watch_on || !ownership(b,false) || get(b.j+12)!=2 || get(b.j+20)!=2 ||
+           !normal_stereo(b.d,b.looping))reject(b);
+        return &b;
+    }
+    return nullptr;
+}
+void record_native_adx(ReplacementBinding *b,bool block) {
+    if(!b)return;
+    b->native_job_frames+=block?32:2;
+    if(block)++original_cue_witness.native_adx_blocks;
+    else ++original_cue_witness.native_adx_pairs;
+}
 }
 bool configure_replacement(std::string_view sha,ReplacementProvider provider,void *context) {
     if(original_cue_witness.enabled) return false;
@@ -66,18 +95,19 @@ bool configure_replacement(std::string_view sha,ReplacementProvider provider,voi
     replacement_context=replacement_provider?context:nullptr;
     replacement_counters.enabled=replacement_provider!=nullptr;return replacement_counters.enabled;
 }
-bool configure_original_cue_witness(std::string_view sha,std::uint32_t member) {
+bool configure_original_cue_witness(std::string_view sha,std::uint32_t member,bool strict) {
     if(replacement_provider || original_cue_witness.enabled || sha!=retail_sha256 || member>0x7fffffffu)
         return false;
     replacement_bindings={};
     original_cue_witness={};
     original_cue_witness.enabled=true;original_cue_witness.member=member;
+    original_cue_witness.require_native_adx=strict;
     return true;
 }
 OriginalCueWitnessStats original_cue_witness_stats(){return original_cue_witness;}
 void disable_original_cue_witness(){
     if(!original_cue_witness.enabled)return;
-    replacement_bindings={};original_cue_witness.enabled=false;
+    replacement_bindings={};original_cue_witness.enabled=false;original_cue_witness.require_native_adx=false;
 }
 void invalidate_replacement_bindings(){
     if(original_cue_witness.enabled&&std::any_of(replacement_bindings.begin(),replacement_bindings.end(),
@@ -88,7 +118,13 @@ ReplacementStats replacement_stats(){return replacement_counters;}
 void replacement_observe(const Cpu &c,std::uint32_t pc) {
     if(!replacement_provider&&!original_cue_witness.enabled)return;
     // Preserve original instrumented memory writes while a debugger watch is active.
-    if(g_watch_on){invalidate_replacement_bindings();return;}
+    if(g_watch_on){
+        const bool active=std::any_of(replacement_bindings.begin(),replacement_bindings.end(),
+            [](const auto &b){return b.stage!=BindStage::Empty;});
+        invalidate_replacement_bindings();
+        if(active&&original_cue_witness.require_native_adx)unsupported_selected_adx("selected native ADX cue cannot continue under a memory watch");
+        return;
+    }
     if(pc==0x3aa378) {
         const auto h=c.r[4].w[0];
         ReplacementBinding *slot=nullptr;
@@ -96,18 +132,24 @@ void replacement_observe(const Cpu &c,std::uint32_t pc) {
         if(original_cue_witness.enabled) {
             // Handle reuse must disarm the prior cue even when the next start
             // is for another member; those other cues are never counted.
-            if(slot) { reject(*slot);slot=nullptr; }
+            if(slot) { *slot={};count_rejection();slot=nullptr; }
             if(c.r[5].w[0]!=0 || c.r[6].w[0]!=original_cue_witness.member) {
                 ReplacementBinding other{};other.h=h;
                 if(ownership(other,true))
                     for(auto &b:replacement_bindings)if(b.stage!=BindStage::Empty &&
-                        (b.t==other.t || b.d==other.d || b.j==other.j)) reject(b);
+                        (b.t==other.t || b.d==other.d || b.j==other.j)) {
+                            b={};count_rejection();
+                        }
                 return;
             }
             ++original_cue_witness.starts;
         }
         if(!slot)for(auto &b:replacement_bindings)if(b.stage==BindStage::Empty){slot=&b;break;}
-        if(!slot){count_rejection();return;}
+        if(!slot){
+            count_rejection();
+            if(original_cue_witness.require_native_adx)unsupported_selected_adx("no free ownership slot for the selected native ADX cue");
+            return;
+        }
         *slot={};slot->h=h;slot->archive=c.r[5].w[0];slot->member=c.r[6].w[0];
         if(slot->archive!=0 || slot->member>0x7fffffffu || !ownership(*slot,true)){reject(*slot);return;}
         for(auto &other:replacement_bindings)if(&other!=slot && other.stage!=BindStage::Empty &&
@@ -155,7 +197,7 @@ void replacement_observe(const Cpu &c,std::uint32_t pc) {
             auto be=[&](unsigned off){return std::uint32_t(PS2_RAM[p+off])<<24|std::uint32_t(PS2_RAM[p+off+1])<<16|std::uint32_t(PS2_RAM[p+off+2])<<8|PS2_RAM[p+off+3];};
             if(PS2_RAM[p+4]!=3||PS2_RAM[p+5]!=18||PS2_RAM[p+6]!=4||PS2_RAM[p+7]!=2||be(8)!=48000||be(12)!=total){reject(b);continue;}
             b.looping=loopExtension&&PS2_RAM[p+loopOffset+1]==1;
-            if(!normal_stereo(d,b.looping)){reject(b);continue;}
+            if(!normal_stereo(d,b.looping) || (original_cue_witness.require_native_adx&&get(0x8fb3e4))){reject(b);continue;}
             if(b.looping) {
                 // Exact original loop metadata, not guessed album points.
                 if(n<loopOffset+22||get(d+32)!=static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>((PS2_RAM[p+loopOffset-2]<<8)|PS2_RAM[p+loopOffset-1])))||
@@ -203,6 +245,10 @@ void replacement_observe(const Cpu &c,std::uint32_t pc) {
         for(auto [p,n]:std::array<std::pair<std::uint32_t,std::uint32_t>,6>{{{b.h,200},{b.t,168},{d,260},{j,60},{input,k*18},{c.r[29].w[0],48}}})
             alias|=overlaps(l,capacity,p,n)||overlaps(r,capacity,p,n);
         if(alias){reject(b);continue;}
+        if(original_cue_witness.require_native_adx) {
+            if(b.native_job_frames!=decoded)reject(b,"selected music cue completed without every sample using native ADX");
+            b.native_job_frames=0;
+        }
         if(original_cue_witness.enabled) {
             // Attributed to this completed decoder job, not to the mixed
             // ADMA bus. No writes, callbacks, I/O or exported audio bytes.

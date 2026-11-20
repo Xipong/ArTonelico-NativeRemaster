@@ -69,6 +69,13 @@ def test_retail_encounter_gauge_packets(tmp_path):
                 new += ''.join(f'case 0x{label[2:]}: goto {label};' for label in
                                ('L_001354C0', 'L_001354D4', 'L_001354F0', 'L_00135504', 'L_00135520', 'L_00135534'))
             body = body.replace(old, new + 'default: throw std::runtime_error("unselected table edge");}')
+        if unit == '0006':
+            # Observe the live arguments immediately before the retained
+            # call; later guest epilogues could hide register drift.
+            call = ('    c.budget -= 5;\n'
+                    '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x00118B90u);')
+            assert body.count(call)==1
+            body=body.replace(call,call.replace('    { c.r[31]', '    fixture_type0_args(c);\n    { c.r[31]'),1)
         traps = sorted(set(re.findall(r'goto (L_[0-9A-F]+);', body)) - labels)
         if name == 'retail_unit_0032':
             body = body.replace('unit_0032(c,', 'retail_unit_0032(c,')

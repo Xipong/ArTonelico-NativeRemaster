@@ -880,6 +880,10 @@ static int run_game(int argc, char **argv) {
                 if(!active)return;
                 const auto s=ps2::at1_native_music::original_cue_witness_stats();
                 ps2::at1_native_music::disable_original_cue_witness();
+                if(s.require_native_adx)
+                    std::fprintf(stderr,"[at1-music-cue] native ADX blocks=%llu pairs=%llu; original control/transport retained\n",
+                        static_cast<unsigned long long>(s.native_adx_blocks),
+                        static_cast<unsigned long long>(s.native_adx_pairs));
                 std::fprintf(stderr,
                     "[at1-music-cue] archive=0 member=%u starts=%llu headers=%llu blocks=%llu frames=%llu "
                     "nonzero_frames=%llu stops=%llu rejected=%llu invalidated=%llu; original PCM only\n",
@@ -889,13 +893,19 @@ static int run_game(int argc, char **argv) {
                     static_cast<unsigned long long>(s.rejected),static_cast<unsigned long long>(s.invalidated));
             }
         } original_cue_exit;
-        if (const auto requested=ps2::os::env("PS2_AT1_QA_ORIGINAL_MUSIC_CUE"); !requested.empty()) {
+        const bool strict_native_adx=ps2::os::env("PS2_AT1_QA_REQUIRE_NATIVE_ADX")=="1";
+        const auto requested_cue=ps2::os::env("PS2_AT1_QA_ORIGINAL_MUSIC_CUE");
+        if(strict_native_adx&&requested_cue.empty()) {
+            std::fprintf(stderr,"[at1-music-cue] strict ADX requires an explicitly selected member\n");
+            return 2;
+        }
+        if (const auto &requested=requested_cue; !requested.empty()) {
             std::uint32_t member{};
             const auto last=requested.data()+requested.size();
             const auto result=std::from_chars(requested.data(),last,member);
             if(result.ec!=std::errc{}||result.ptr!=last||member>0x7fffffffu||
                !ps2::os::env("AT1_LOSSLESS_MUSIC").empty()||
-               !ps2::at1_native_music::configure_original_cue_witness(verified_loaded_elf_sha256,member)) {
+               !ps2::at1_native_music::configure_original_cue_witness(verified_loaded_elf_sha256,member,strict_native_adx)) {
                 std::fprintf(stderr,"[at1-music-cue] invalid member, soundtrack override or source mismatch\n");
                 return 2;
             }
@@ -1052,6 +1062,8 @@ static int run_game(int argc, char **argv) {
                     !ps2::at1_widescreen::session().begin_frame(ps2::frame_count() + 1))
                     throw std::runtime_error("native widescreen frame ownership failed");
                 const int status = ps2::run();
+                if(strict_native_adx&&status==0&&!ps2::at1_native_music::original_cue_witness_stats().blocks)
+                    throw std::runtime_error("no completed job from the chosen native ADX cue was observed");
                 if (ps2::at1_text::requested()) ps2::at1_text::report();
                 if (skip_title_opening) {
                     std::fprintf(stderr, "[at1-fastboot] skip_requests=%u cleanups_seen=%u\n",
@@ -1080,12 +1092,14 @@ static int run_game(int argc, char **argv) {
         const int result = run_session();
         if (profile) write_profile(profile);
         ps2::flush_memory_card();
+        if (strict_native_adx&&result!=0) return result;
         if (ps2::replay_active()) return ps2::replay_status();
         return result;
 #else
         // run() ends however the game ends: the window was closed, --frames was reached, the program quit or stopped (halt)
         const int result = run_session();
         ps2::flush_memory_card();  // a save in the last 50 frames is not written by the usual timer yet
+        if (strict_native_adx&&result!=0) return result;
         if (ps2::replay_active()) return ps2::replay_status();  // 0 same to the end, 3 another way, 4 the game ended early, 5 wrong start
         return result;
 #endif

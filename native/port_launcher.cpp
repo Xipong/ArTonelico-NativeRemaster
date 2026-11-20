@@ -240,6 +240,7 @@ struct Diagnostics {
     std::set<uint64_t> present_frames;
     bool silent = false;
     bool qa_native_encounter_only = false;
+    bool qa_require_native_adx = false;
     bool no_limit = false;
     bool textures_override = false;
     bool music_pack_override = false;
@@ -696,6 +697,8 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
         require(pack == p.environment.end() || pack->second.empty(),
                 "--qa-original-music-cue requires the original soundtrack");
         p.environment[L"PS2_AT1_QA_ORIGINAL_MUSIC_CUE"] = diagnostics.qa_original_music_cue;
+        if (diagnostics.qa_require_native_adx)
+            p.environment[L"PS2_AT1_QA_REQUIRE_NATIVE_ADX"] = L"1";
     }
     if (diagnostics.qa_native_encounter_only) p.environment[L"PS2_AT1_QA_NO_ENCOUNTER_GS_FALLBACK"] = L"1";
     if (!diagnostics.scene_audit.empty()) p.environment[L"PS2_GPU_SCENE_AUDIT"] = diagnostics.scene_audit;
@@ -953,7 +956,8 @@ const char *help = "ArTonelico (Windows x64 native player)\n"
     "--qa-native-encounter-only : hide authenticated encounter sprites when the native HUD rejects them\n"
     "--qa-scene-replay VBLANK : isolated GPU replay; requires --scene-capture, --no-hd and a later --frames stop\n"
     "--qa-midpoint-output PATH : optional isolated replay comparison .ppm inside user-data\n"
-    "--qa-original-music-cue MEMBER : attribute original PCM and record controls for one MUSIC.AFS cue\n"
+    "--qa-original-music-cue MEMBER : attribute original PCM and record controls for one STREAM.AFS cue\n"
+    "--qa-require-native-adx MEMBER : reject the scalar ADX decoder for one fresh original music cue\n"
     "--frame-timing PATH : per-refresh timing to a new .txt inside user-data; requires --frames\n"
     "--snapshot PATH : new .ppm inside user-data, existing parent; no overwrite\n"
     "--present-frame FRAME --present-dir DIR : capture actual native presented frames; repeat up to 64 distinct frames within --frames\n"
@@ -991,16 +995,19 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
         else if (arg == L"--no-limit") diagnostics.no_limit = true;
         else if (arg == L"--frames" || arg == L"--press" || arg == L"--snapshot" || arg == L"--scene-capture" || arg == L"--scene-audit" ||
                  arg == L"--present-frame" || arg == L"--present-dir" || arg == L"--frame-timing" ||
-                 arg == L"--qa-original-music-cue" || arg == L"--qa-scene-replay" || arg == L"--qa-midpoint-output") {
+                 arg == L"--qa-original-music-cue" || arg == L"--qa-require-native-adx" || arg == L"--qa-scene-replay" || arg == L"--qa-midpoint-output") {
             require(i + 1 < args.size(), "missing value: " + utf8(arg));
             W value = args[++i];
             if (arg == L"--frames") { decimal(value, 1, UINT64_MAX, "--frames"); diagnostics.frames = value; }
             else if (arg == L"--press") { validate_press(value); diagnostics.presses.push_back(value); }
             else if (arg == L"--qa-scene-replay")
                 diagnostics.qa_scene_replay = decimal(value, 2, 999999999999999999ull, "--qa-scene-replay");
-            else if (arg == L"--qa-original-music-cue")
-                diagnostics.qa_original_music_cue = std::to_wstring(decimal(value, 0, INT32_MAX, "--qa-original-music-cue"));
-            else if (arg == L"--scene-audit") {
+            else if (arg == L"--qa-original-music-cue" || arg == L"--qa-require-native-adx") {
+                require(diagnostics.qa_original_music_cue.empty(), "select only one music cue QA mode");
+                diagnostics.qa_require_native_adx = arg == L"--qa-require-native-adx";
+                diagnostics.qa_original_music_cue = std::to_wstring(decimal(value, 0, INT32_MAX,
+                    diagnostics.qa_require_native_adx ? "--qa-require-native-adx" : "--qa-original-music-cue"));
+            } else if (arg == L"--scene-audit") {
                 diagnostics.scene_audit_last = validate_scene_audit(value);
                 diagnostics.scene_audit = value;
             } else if (arg == L"--present-frame") {

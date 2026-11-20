@@ -50,7 +50,8 @@ def test_actual_decode_job_with_native_blocks(tmp_path):
     assert run.returncode==0,run.stdout+run.stderr
     import json
     result=json.loads(run.stdout)
-    assert result['cases']==230 and result['native_mono_blocks']>0 and result['native_stereo_blocks']>0 and result['preemptions']>0
+    assert result['cases']==232 and result['native_mono_blocks']>0 and result['native_stereo_blocks']>0 and result['preemptions']>0
+    assert result['strict_blocks']>0 and result['strict_pairs']>0
     # A plausible but wrong shared-seed handoff must fail at the real job boundary.
     source=adapter_source(ROOT)
     assert source.count('&rh.next_seed,2')==1

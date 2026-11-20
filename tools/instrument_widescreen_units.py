@@ -141,6 +141,11 @@ for start, skip in (('00150438', '00150488'), ('001504F4', '00150544')):
 GAUGE_UNIT = 'unit_0032.cpp'
 GAUGE_PACKET_LABEL = 'L_00114914:\n'
 GAUGE_PACKET_CALL = f'    if ({SESSION}.emit_encounter_packet_tail(c)) goto L_00114A04;\n'
+GAUGE_TYPE0_LABEL = 'L_00118B58:\n'
+GAUGE_TYPE0_TARGET = 'L_AT1_ENCOUNTER_TYPE0_CALL:\n'
+GAUGE_TYPE0_CALL = f'    if ({SESSION}.prepare_encounter_type0(c)) goto {GAUGE_TYPE0_TARGET.strip().removesuffix(":")};\n'
+GAUGE_TYPE0_CALL_ANCHOR = ('    set32(c.r[8], c.r[30].w[0] + c.r[8].w[0]);\n'
+                          '    c.budget -= 5;\n')
 # Start label, the original call's return PC, and the call's budget (including
 # its delay slot). Keep that jal and its continuation, remove only data prep.
 GAUGE_SPANS = ((0x1cad50, 0x1cadb4, 4, 'prepare_tint'),
@@ -422,6 +427,7 @@ def composition_original(name, source):
         if raw.count(wrapped)!=1: raise ValueError('wide inverse seam drift')
         raw=raw.replace(wrapped,old,1)
     if name=='unit_0006.cpp':
+        raw=encounter_type0_stage(raw,inverse=True)
         old='    st64((c.r[19].w[0] + 88u), c.r[17].d[0]);\n'
         wrapped=hud_value_store(old,'party_number_xyz(c, c.r[17].d[0])',19,88,'c.r[17].d[0]')
         if raw.count(wrapped)!=1: raise ValueError('wide numeric inverse seam drift')
@@ -437,6 +443,26 @@ def encounter_packet_stage(source, inverse=False):
     if source.count(before) != 1 or (not inverse and GAUGE_PACKET_CALL in source):
         raise ValueError('encounter packet tail seam drift')
     return source.replace(before, after, 1)
+
+
+def encounter_type0_stage(source, inverse=False):
+    start, end = GAUGE_TYPE0_LABEL, 'L_00118B90:\n'
+    if source.count(start) != 1 or source.count(end) != 1 or source.index(start) >= source.index(end):
+        raise ValueError('encounter type0 dispatch boundary drift')
+    a,b=source.index(start),source.index(end)
+    body=source[a:b]
+    before=GAUGE_TYPE0_CALL_ANCHOR
+    after=before.replace('    c.budget -= 5;\n', GAUGE_TYPE0_TARGET + '    c.budget -= 5;\n')
+    seam=GAUGE_TYPE0_LABEL+GAUGE_TYPE0_CALL
+    if inverse:
+        if body.count(seam)!=1 or body.count(after)!=1:
+            raise ValueError('encounter type0 inverse seam drift')
+        body=body.replace(seam,GAUGE_TYPE0_LABEL,1).replace(after,before,1)
+    else:
+        if body.count(before)!=1 or GAUGE_TYPE0_CALL in body or GAUGE_TYPE0_TARGET in body:
+            raise ValueError('encounter type0 call seam drift')
+        body=body.replace(GAUGE_TYPE0_LABEL,seam,1).replace(before,after,1)
+    return source[:a]+body+source[b:]
 
 
 def model_visibility_stage(source, inverse=False):
@@ -570,6 +596,9 @@ def composition_transform(files, apply):
     prepared_leaf = encounter_packet_stage(changed_arrow)
     hooks['00114914']={'unit':'unit_0005.cpp','kind':'source-scoped native encounter packet tail'}
     if apply: texts['unit_0005.cpp']=prepared_leaf
+    layout = encounter_type0_stage(texts['unit_0006.cpp'])
+    hooks['00118B58']={'unit':'unit_0006.cpp','kind':'source-scoped native encounter type0 layout'}
+    if apply: texts['unit_0006.cpp']=layout
 
     gauge = texts[GAUGE_UNIT]
     for start, resume, call_budget, method in GAUGE_SPANS:

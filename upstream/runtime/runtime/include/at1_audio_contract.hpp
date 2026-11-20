@@ -36,9 +36,13 @@ bool configure_replacement(std::string_view verified_boot_elf_sha256, Replacemen
 struct OriginalCueWitnessStats {
     std::uint64_t starts{}, headers{}, blocks{}, frames{}, nonzero_frames{}, stops{}, rejected{}, invalidated{};
     std::uint32_t member{};
-    bool enabled{};
+    std::uint64_t native_adx_blocks{}, native_adx_pairs{};
+    bool enabled{}, require_native_adx{};
 };
-bool configure_original_cue_witness(std::string_view verified_boot_elf_sha256, std::uint32_t member);
+// Requiring native ADX keeps the original transport and clock, but a selected
+// fresh cue may not run its original scalar sample recurrence on refusal.
+bool configure_original_cue_witness(std::string_view verified_boot_elf_sha256, std::uint32_t member,
+                                    bool require_native_adx=false);
 OriginalCueWitnessStats original_cue_witness_stats();
 void disable_original_cue_witness();
 // Required on reset/load, owner teardown, or timeline discontinuity. Keeps provider.

@@ -146,6 +146,10 @@ def validate_aot(sources, p, elf):
         begin, end = (f"L_{int(s[k], 16):08X}:\n" for k in ('begin', 'end'))
         if text.count(begin) != 1 or text.count(end) != 1: raise ValueError('missing label AOT span')
         body = text[text.index(begin):text.index(end)]
+        if s['name'] == 'type0':
+            import instrument_widescreen_units as wide
+            if wide.GAUGE_TYPE0_CALL in body:
+                body = wide.encounter_type0_stage(body,inverse=True)
         if s['name'] == 'sprite_packet':
             if (s['unit'], begin, end) != ('0005', 'L_001147E8:\n', 'L_00114A28:\n'):
                 raise ValueError('caption original packet span drift')

@@ -780,6 +780,22 @@ class LauncherTests(unittest.TestCase):
         self.assertIn('requires the original soundtrack', payload['error'])
         self.assertFalse((self.fixture / 'user-data').exists())
 
+    def test_native_adx_qa_is_separate_and_explicit(self):
+        original = 'PS2_AT1_QA_ORIGINAL_MUSIC_CUE'
+        strict = 'PS2_AT1_QA_REQUIRE_NATIVE_ADX'
+        ret, payload = self.call('--dry-run', '--qa-require-native-adx', '0017')
+        self.assertEqual(ret.returncode, 0, payload)
+        self.assertEqual(payload['environment'][original], '17')
+        self.assertEqual(payload['environment'][strict], '1')
+        ret, payload = self.call('--dry-run', '--qa-original-music-cue', '17')
+        self.assertEqual(ret.returncode, 0, payload)
+        self.assertNotIn(strict, payload['environment'])
+        ret, payload = self.call('--dry-run', '--qa-original-music-cue', '17', '--qa-require-native-adx', '17')
+        self.assertEqual(ret.returncode, 2, payload)
+        self.assertIn('select only one music cue QA mode', payload['error'])
+        ret, payload = self.call('--dry-run', '--qa-require-native-adx', '-1')
+        self.assertEqual(ret.returncode, 2, payload)
+
     def test_encounter_qa_override_is_explicit(self):
         key = 'PS2_AT1_QA_NO_ENCOUNTER_GS_FALLBACK'
         normal, payload = self.call('--dry-run')

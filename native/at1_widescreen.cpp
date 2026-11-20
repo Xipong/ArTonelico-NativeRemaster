@@ -992,6 +992,47 @@ bool Patch::prepared_encounter_xyz(std::uint32_t stack,std::uint32_t sprite,
     return true;
 }
 
+bool Patch::prepare_encounter_type0(Cpu &c) noexcept {
+    namespace hud=::at1::hud_packets;
+    using namespace at1_encounter_gauge;
+    const auto &input=encounter_input_;
+    const auto sp=c.r[29].w[0], desc=c.r[21].w[0];
+    if(!enabled_ || frame_movies_ || g_watch_on || !input.frame || input.frame!=hud::source_frame() ||
+       input.epoch!=hud::epoch.load(std::memory_order_acquire) || !stack_fits(sp,2288) ||
+       input.caller_stack!=sp+2288 || ld64(sp+2216)!=0x1163f4 ||
+       ld64(sp+2256)!=0x11907c || ld64(sp+2272)!=kDrawReturn ||
+       (desc!=kList && desc!=kFillDescriptor && desc!=kList+96) ||
+       (desc==kFillDescriptor && input.draw.count!=3) ||
+       !match_model_source(0x118b58,0x30,0xda0ee52du))return false;
+    const unsigned index=desc==kList?0u:desc==kFillDescriptor?1u:input.draw.count-1;
+    const auto &source=input.draw.sprites[index].descriptor;
+    const auto half=[&](unsigned i){return unsigned(source[i])|(unsigned(source[i+1])<<8);};
+    constexpr std::array sprites{0x415c4cu,kFillSprite,0x415c38u};
+    const auto sprite=half(0)|(half(2)<<16);
+    const auto expected=desc==kList?sprites[0]:desc==kFillDescriptor?sprites[1]:sprites[2];
+    if(sprite!=expected || half(8) || half(12) ||
+       std::memcmp(source.data(),g_ram+desc,source.size()) ||
+       std::memcmp(input.draw.sprites[index].sprite.data(),g_ram+sprite,20))return false;
+
+    const auto gx=(std::int64_t(input.draw.x)+kGsOriginX)*16;
+    const auto gy=(std::int64_t(input.draw.y)+kGsOriginY)*16;
+    const auto x=gx+std::int16_t(half(4))*16;
+    const auto y=gy+std::int16_t(half(6))*16;
+    if(gx<0 || gx>65535 || gy<0 || gy>65535 || x<0 || x>65535 || y<0 || y>65535 ||
+       c.r[22].d[0]!=std::uint64_t(gx) || c.r[30].d[0]!=std::uint64_t(gy))return false;
+
+    // This owner always draws sprite ordinal zero. Preserve the exact
+    // registers and mul HI/LO live-outs, including untouched upper halves.
+    c.r[5].sd[0]=sprite;c.r[15].sd[0]=sprite;
+    c.r[6].sd[0]=std::int16_t(half(10));c.r[7].sd[0]=x;c.r[8].sd[0]=y;
+    c.lo.sd[0]=0;c.hi.sd[0]=0;
+    // The retained 5-instruction budget group charges the final 3 layout
+    // instructions and 2 for the original call/delay slot in either path.
+    c.budget-=9;
+    ++native_encounter_type0_layouts_;
+    return true;
+}
+
 bool Patch::emit_encounter_packet_tail(Cpu &c) noexcept {
     constexpr unsigned entry=0x114914, bytes=0xf0, retail_fnv=0x14b12068;
     constexpr unsigned bucket=24, bucket_stride=320, texture_table=0xae0000-5408;

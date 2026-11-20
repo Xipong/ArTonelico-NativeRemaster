@@ -136,3 +136,30 @@ routes plus mutations using deterministic authored ADX blocks with distinct
 stereo signals and nonzero histories. This uses original code and the actual
 native IRX, not the retail soundtrack. The separate retail-disc case still
 requires `AT1_DISC_PAK` and chooses an asymmetric stereo prefix from the disc.
+
+### Require the native ADX producer for one cue
+
+`ArTonelico.exe --qa-require-native-adx MEMBER` (archive 0, original
+soundtrack) binds one fresh cue to its authenticated job. This differs from the
+read-only cue witness: the selected stereo decoder must use either the full
+native block or native sample pairs at real scheduling boundaries. Its original
+scalar sample recurrence is not permitted. The job is identified through the
+original caller's seed-pointer slot (decoder stack +112 → job +52), not from
+an output buffer that another cue could reuse. Before publication, every
+decoded frame in that job must be accounted for through a native kernel.
+
+An unsupported selected job fails with a visible runtime error; a run that
+never observes a completed selected job does not qualify either. The mode does
+not change stereo PCM or manufacture silence, fake acknowledgments, or
+start a second player. Original marker handling, preemption, publication,
+game-facing control and mix timing continue to run. Other cues retain their
+normal behavior. Load/reset clears the binding; already active cues restored
+without a fresh witnessed start are outside this diagnostic's scope.
+
+The exact generated scheduler differential covers native full blocks and
+partial low-budget native-pair execution, identical CPU/RAM against original
+execution, and PCM admission at completion. Asset-free tests verify unrelated
+jobs remain untouched on refusal and an unsupported selected job cannot
+fall back. These are producer tests, not Windows game playback or replacement
+of the game's CRI/ADMA/SPU transport. The separate isolated Session experiment
+above does not run in the installed player yet.

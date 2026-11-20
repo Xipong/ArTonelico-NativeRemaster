@@ -15,10 +15,10 @@ bool provide(void*ctx,const ReplacementRequest&r){auto &x=*static_cast<Context*>
  for(auto &v:r.left)v=100;for(auto &v:r.right)v=-100;
  if(x.throwing)throw 1;return !x.fail;
 }
-Cpu setup(Context&ctx,unsigned headerBytes=64,unsigned version=4,bool witness=false){std::memset(g_ram,0,sizeof(g_ram));
+Cpu setup(Context&ctx,unsigned headerBytes=64,unsigned version=4,bool witness=false,bool strict=false){std::memset(g_ram,0,sizeof(g_ram));
  if(witness) {
   assert(!configure_replacement({},nullptr));
-  assert(configure_original_cue_witness(retail_sha256,17));
+  assert(configure_original_cue_witness(retail_sha256,17,strict));
  } else assert(configure_replacement(retail_sha256,provide,&ctx));
  disable_trace();
  w(H+4,T);w(T+4,D);w(T+8,0x7000);w(D+8,J);w(D+120,0x3a1728);w(D+124,T);w(D+128,0x398558);w(D+132,D);w(D+136,999);
@@ -79,6 +79,46 @@ void check_original_cue_witness() {
   disable_original_cue_witness();
  }
 }
+void check_strict_original_adx() {
+ Context ctx{};
+ auto c=setup(ctx,40,4,true,true);
+ auto stats=original_cue_witness_stats();
+ assert(stats.enabled&&stats.require_native_adx&&stats.headers==1);
+ Cpu decode{};
+ decode.r[29].w[0]=SP;
+ // Unrelated decoder job must see the exact ordinary guard refusal.
+ w(SP+112,J+56);
+ assert(!decode_adx_stereo_block(decode));
+ assert(!decode_adx_stereo_pair(decode));
+ assert(!original_cue_witness_stats().rejected);
+ // A selected block can decline so inclusive native pairs and real scheduler
+ // preemption can resume; a selected pair may not reenter the scalar kernel.
+ w(SP+112,J+52);w(J+12,2);
+ const auto before=decode;
+ assert(!decode_adx_stereo_block(decode));
+ try { decode_adx_stereo_pair(decode);assert(false); }
+ catch(const std::runtime_error&) {}
+ assert(!std::memcmp(&decode,&before,sizeof decode));
+ assert(original_cue_witness_stats().rejected==1);
+ disable_original_cue_witness();
+
+ // Guard for alternate decoded paths: a completed selected job with no native
+ // block/pair accounting cannot publish original PCM in this mode.
+ c=setup(ctx,40,4,true,true);
+ try { replacement_observe(c,0x399688);assert(false); }
+ catch(const std::runtime_error&) {}
+ assert(!original_cue_witness_stats().blocks&&original_cue_witness_stats().rejected==1);
+ disable_original_cue_witness();
+
+ // Starting an unrelated cue on the same game handle retires the old lease.
+ c=setup(ctx,40,4,true,true);
+ c.r[6].w[0]=18;
+ replacement_observe(c,0x3aa378);
+ assert(!decode_adx_stereo_pair(decode));
+ assert(original_cue_witness_stats().rejected==1);
+ disable_original_cue_witness();
+}
+
 int main(){Context ctx;auto c=setup(ctx);const auto before=c;
  replacement_observe(c,0x399688);assert(std::memcmp(&c,&before,sizeof c)==0);assert(replacement_stats().frames==32);
  int16_t sample;std::memcpy(&sample,g_ram+L,2);assert(sample==100);std::memcpy(&sample,g_ram+R,2);assert(sample==-100);
@@ -97,5 +137,6 @@ int main(){Context ctx;auto c=setup(ctx);const auto before=c;
  for(auto config: {std::pair{32u,3u},std::pair{36u,4u}}){ctx={};c=setup(ctx,config.first,config.second);replacement_observe(c,0x399688);assert(replacement_stats().frames==32);}
  assert(!configure_replacement("wrong",provide,&ctx));
  check_original_cue_witness();
+ check_strict_original_adx();
  std::cout<<"replacement staged atomic fallback, witnessed baseline, planar stereo and invalidation PASS\n";
 }
