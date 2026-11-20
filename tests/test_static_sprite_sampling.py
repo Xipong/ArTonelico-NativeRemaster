@@ -13,6 +13,9 @@ def producer_source():
     header = (GPU / 'hwdraw.hpp').read_text()
     code = '''#include "sprite_texture_bounds.hpp"
 #include <cassert>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <iostream>
 constexpr unsigned kMemorySize=4u<<20;
 constexpr unsigned PSMCT32=0,PSMCT24=1;
@@ -28,8 +31,11 @@ Range pages(unsigned bp,unsigned bw,unsigned psm,unsigned x0,unsigned y0,unsigne
 '''
     code += scope(gpu, 'bool rendered(') + '\n'
     code += scope(gpu, 'bool scene_static_sprite_texture(') + '\n'
-    mark = next(line for line in gpu.splitlines() if 'if (g_pc_scene && scene_static_sprite_texture(setup,rec))' in line)
-    code += 'void mark(bool g_pc_scene,const unsigned *setup,unsigned *rec){\n' + mark + '\n}\n'
+    mark = scope(gpu, 'if (g_pc_scene && scene_static_sprite_texture(setup,rec))')
+    code += '''void mark(bool g_pc_scene,const unsigned *setup,unsigned *rec){
+    const struct { float u, v; } v[] = {{std::bit_cast<float>(rec[15]), std::bit_cast<float>(rec[16])},
+                                       {std::bit_cast<float>(rec[18]), std::bit_cast<float>(rec[19])}};
+''' + mark + '\n}\n'
     return code
 
 
