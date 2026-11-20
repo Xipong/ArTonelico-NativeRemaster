@@ -1,0 +1,876 @@
+{
+  "date": "2026-11-20",
+  "base_git_commit": "4093498c4d3162906fbbaee402af8097eaa6c518",
+  "validated_code_and_tests_git_commit": "ca131ffd07ec2a57ead8dbea853ce94905b3c8ad",
+  "scope": "Production C++ and native WGSL with synthetic texture bytes and a retail-ELF descriptor witness; Linux software Vulkan, not a Windows gameplay or FPS acceptance run.",
+  "source_sha256": {
+    "native/at1_hd_textures.cpp": "67eba3d7327544a81242a8b6c8d8e35fd263a464dcfbb47f4281d5046e6f07f3",
+    "upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp": "67eba3d7327544a81242a8b6c8d8e35fd263a464dcfbb47f4281d5046e6f07f3",
+    "upstream/runtime/runtime/src/gs/gpu/gpu.cpp": "fe29bea5b50a42da62bde01305a501d11e3f372f94ce266e989f2491828e5ce0",
+    "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp": "8d585455764a494b01687d5b21932b8be1a1abe0268d8f5dfd38824d611104a2",
+    "upstream/runtime/runtime/src/gs/gpu/hwdraw.hpp": "5756ea1f40c420a92db7ebd9feea46c464ebde29f4a1396f1eaa64234a6d08e3",
+    "upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl": "85d146dc15a539fd70e0be128418a4165165dcd9418ff5d41d20840093c1b827",
+    "upstream/runtime/runtime/src/gs/gpu/sprite_texture_bounds.hpp": "228fe0c0504f3f0c2d0732f34c8b04308f40749cbccafa581fd6223bdd96bb90"
+  },
+  "title_source_witness": {
+    "report": "title-strip-source-witness.json",
+    "elf_sha256": "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15"
+  },
+  "cpu_texture_upload_benchmark": {
+    "scenario": "CPU shadow upload:14 original CT24 title strips,640x32,TBW10,same DBP",
+    "scope": "Production Consumer and native GS locate; synthetic bytes; no GPU/render/FPS measurement",
+    "compiler": "g++ -std=c++20 -O3 -pthread -fno-access-control",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+    "runs": [
+      {
+        "scenario": "14_CT24_640x32_uploads_same_address",
+        "frames_per_sample": 60,
+        "bytes_per_frame": 860160,
+        "median_ms_per_frame": 12.766018,
+        "samples_ms": [
+          12.421903,
+          12.599589,
+          12.766018,
+          13.086953,
+          13.350238
+        ],
+        "revision": "before"
+      },
+      {
+        "scenario": "14_CT24_640x32_uploads_same_address",
+        "frames_per_sample": 60,
+        "bytes_per_frame": 860160,
+        "median_ms_per_frame": 6.79997,
+        "samples_ms": [
+          6.690103,
+          6.715621,
+          6.79997,
+          6.83283,
+          7.38648
+        ],
+        "revision": "after"
+      },
+      {
+        "scenario": "14_CT24_640x32_uploads_same_address",
+        "frames_per_sample": 60,
+        "bytes_per_frame": 860160,
+        "median_ms_per_frame": 6.971532,
+        "samples_ms": [
+          6.780574,
+          6.94586,
+          6.971532,
+          7.041235,
+          7.19507
+        ],
+        "revision": "after"
+      },
+      {
+        "scenario": "14_CT24_640x32_uploads_same_address",
+        "frames_per_sample": 60,
+        "bytes_per_frame": 860160,
+        "median_ms_per_frame": 13.104913,
+        "samples_ms": [
+          12.28272,
+          12.626984,
+          13.104913,
+          13.230694,
+          13.429845
+        ],
+        "revision": "before"
+      }
+    ],
+    "median_before_ms": 12.9264855,
+    "median_after_ms": 6.8893450000000005,
+    "speedup": 1.8763010852265345,
+    "reduction_percent": 46.7036496501698,
+    "sha256": {
+      "before.cpp": "18217a29cb711e988e2c37611805745774caa3a21b6ec22c925fc7c13e5eddfc",
+      "after.cpp": "67eba3d7327544a81242a8b6c8d8e35fd263a464dcfbb47f4281d5046e6f07f3",
+      "fixture.cpp": "3040a3650595569405d281cfe11c4dbd04f87e95c97b60abbf5c47d5fa5b3359"
+    },
+    "transfer_grain": "One whole640x32 upload per strip in this microbenchmark. Retail IMAGE packetization uses80 tiles16x16 per strip, verified separately by ownership integration. This does not time the full retail IMAGE sequence."
+  },
+  "gpu_title_sampling": {
+    "adapter": {
+      "vendor": "SwiftShader driver",
+      "architecture": "",
+      "device": "SwiftShader Device (Subzero)",
+      "description": "",
+      "stackgroup_min_size": 4,
+      "stackgroup_max_size": 128,
+      "vendor_id": 6880,
+      "device_id": 49374,
+      "adapter_type": "CPU",
+      "backend_type": "Vulkan"
+    },
+    "reference": "original sampler, independent edge-padded texture, identical geometry and interpolation",
+    "rasterization": "exact reference comparison shares hardware interpolation; analytic nearest thresholds can differ by one adjacent texel within 1/64 texel",
+    "source_sha256": {
+      "gpu.cpp": "fe29bea5b50a42da62bde01305a501d11e3f372f94ce266e989f2491828e5ce0",
+      "hwdraw.cpp": "8d585455764a494b01687d5b21932b8be1a1abe0268d8f5dfd38824d611104a2",
+      "hwdraw.hpp": "5756ea1f40c420a92db7ebd9feea46c464ebde29f4a1396f1eaa64234a6d08e3",
+      "hwdraw.wgsl": "85d146dc15a539fd70e0be128418a4165165dcd9418ff5d41d20840093c1b827",
+      "sprite_texture_bounds.hpp": "228fe0c0504f3f0c2d0732f34c8b04308f40749cbccafa581fd6223bdd96bb90"
+    },
+    "producer_sha256": "2c92aeae82ba5ca4306ae64b18c809d5217df88f8dcba625e6fb4bd77e5b77d5",
+    "cases": [
+      {
+        "extent": [
+          1924,
+          1436
+        ],
+        "linear": false,
+        "clamp": false,
+        "mirrored_v": false,
+        "scissor": false,
+        "conservative_upscaled_flag": false,
+        "pixels": 2762864,
+        "bad_pixels_before": 45156,
+        "bad_pixels_after": 0,
+        "max_rgba_error_after": 0,
+        "interior_byte_identical": true
+      },
+      {
+        "extent": [
+          1924,
+          1436
+        ],
+        "linear": false,
+        "clamp": true,
+        "mirrored_v": false,
+        "scissor": false,
+        "conservative_upscaled_flag": true,
+        "pixels": 2762864,
+        "bad_pixels_before": 2872,
+        "bad_pixels_after": 0,
+        "max_rgba_error_after": 0,
+        "interior_byte_identical": true
+      },
+      {
+        "extent": [
+          1924,
+          1436
+        ],
+        "linear": true,
+        "clamp": false,
+        "mirrored_v": false,
+        "scissor": false,
+        "conservative_upscaled_flag": false,
+        "pixels": 2762864,
+        "bad_pixels_before": 91904,
+        "bad_pixels_after": 0,
+        "max_rgba_error_after": 0,
+        "interior_byte_identical": true
+      },
+      {
+        "extent": [
+          1924,
+          1436
+        ],
+        "linear": true,
+        "clamp": true,
+        "mirrored_v": false,
+        "scissor": false,
+        "conservative_upscaled_flag": true,
+        "pixels": 2762864,
+        "bad_pixels_before": 4308,
+        "bad_pixels_after": 0,
+        "max_rgba_error_after": 0,
+        "interior_byte_identical": true
+      },
+      {
+        "extent": [
+          2557,
+          1439
+        ],
+        "linear": false,
+        "clamp": false,
+        "mirrored_v": false,
+        "scissor": false,
+        "conservative_upscaled_flag": false,
+        "pixels": 3679523,
+        "bad_pixels_before": 59088,
+        "bad_pixels_after": 0,
+        "max_rgba_error_after": 0,
+        "interior_byte_identical": true
+      },
+      {
+        "extent": [
+          2557,
+          1439
+        ],
+        "linear": false,
+        "clamp": true,
+        "mirrored_v": false,
+        "scissor": false,
+        "conservative_upscaled_flag": true,
+        "pixels": 3679523,
+        "bad_pixels_before": 2878,
+        "bad_pixels_after": 0,
+        "max_rgba_error_after": 0,
+        "interior_byte_identical": true
+      },
+      {
+        "extent": [
+          2557,
+          1439
+        ],
+        "linear": true,
+        "clamp": false,
+        "mirrored_v": false,
+        "scissor": false,
+        "conservative_upscaled_flag": false,
+        "pixels": 3679523,
+        "bad_pixels_before": 120396,
+        "bad_pixels_after": 0,
+        "max_rgba_error_after": 0,
+        "interior_byte_identical": true
+      },
+      {
+        "extent": [
+          2557,
+          1439
+        ],
+        "linear": true,
+        "clamp": true,
+        "mirrored_v": false,
+        "scissor": false,
+        "conservative_upscaled_flag": true,
+        "pixels": 3679523,
+        "bad_pixels_before": 5756,
+        "bad_pixels_after": 0,
+        "max_rgba_error_after": 0,
+        "interior_byte_identical": true
+      },
+      {
+        "extent": [
+          1280,
+          896
+        ],
+        "linear": false,
+        "clamp": false,
+        "mirrored_v": true,
+        "scissor": true,
+        "conservative_upscaled_flag": false,
+        "pixels": 1146880,
+        "bad_pixels_before": 15470,
+        "bad_pixels_after": 0,
+        "max_rgba_error_after": 0,
+        "interior_byte_identical": true
+      },
+      {
+        "extent": [
+          1280,
+          896
+        ],
+        "linear": true,
+        "clamp": false,
+        "mirrored_v": true,
+        "scissor": true,
+        "conservative_upscaled_flag": false,
+        "pixels": 1146880,
+        "bad_pixels_before": 30940,
+        "bad_pixels_after": 0,
+        "max_rgba_error_after": 0,
+        "interior_byte_identical": true
+      }
+    ]
+  },
+  "gpu_feedback_copy_bounds": {
+    "adapter": {
+      "vendor": "SwiftShader driver",
+      "architecture": "",
+      "device": "SwiftShader Device (Subzero)",
+      "description": "",
+      "stackgroup_min_size": 4,
+      "stackgroup_max_size": 128,
+      "vendor_id": 6880,
+      "device_id": 49374,
+      "adapter_type": "CPU",
+      "backend_type": "Vulkan"
+    },
+    "source_sha256": {
+      "hwdraw.cpp": "8d585455764a494b01687d5b21932b8be1a1abe0268d8f5dfd38824d611104a2",
+      "hwdraw.wgsl": "85d146dc15a539fd70e0be128418a4165165dcd9418ff5d41d20840093c1b827"
+    },
+    "cases": [
+      {
+        "extent": [
+          1920,
+          1080
+        ],
+        "widescreen": false,
+        "mode": "identity_strips",
+        "snapshots": 14,
+        "pixels_compared": 2073600,
+        "max_rgba_error": 0,
+        "copied_pixels_before": 29030400,
+        "copied_pixels_after": 2146560,
+        "copied_bytes_before": 116121600,
+        "copied_bytes_after": 8586240
+      },
+      {
+        "extent": [
+          1920,
+          1080
+        ],
+        "widescreen": false,
+        "mode": "translated_fractional",
+        "snapshots": 12,
+        "pixels_compared": 2073600,
+        "max_rgba_error": 0,
+        "copied_pixels_before": 22213800,
+        "copied_pixels_after": 1414400,
+        "copied_bytes_before": 88855200,
+        "copied_bytes_after": 5657600
+      },
+      {
+        "extent": [
+          1920,
+          1080
+        ],
+        "widescreen": false,
+        "mode": "bilinear",
+        "snapshots": 12,
+        "pixels_compared": 2073600,
+        "max_rgba_error": 0,
+        "copied_pixels_before": 22053696,
+        "copied_pixels_after": 1432080,
+        "copied_bytes_before": 88214784,
+        "copied_bytes_after": 5728320
+      },
+      {
+        "extent": [
+          1920,
+          1080
+        ],
+        "widescreen": true,
+        "mode": "identity_strips",
+        "snapshots": 14,
+        "pixels_compared": 2073600,
+        "max_rgba_error": 0,
+        "copied_pixels_before": 29030400,
+        "copied_pixels_after": 1612156,
+        "copied_bytes_before": 116121600,
+        "copied_bytes_after": 6448624
+      },
+      {
+        "extent": [
+          1920,
+          1080
+        ],
+        "widescreen": true,
+        "mode": "translated_fractional",
+        "snapshots": 12,
+        "pixels_compared": 2073600,
+        "max_rgba_error": 0,
+        "copied_pixels_before": 20786200,
+        "copied_pixels_after": 1061120,
+        "copied_bytes_before": 83144800,
+        "copied_bytes_after": 4244480
+      },
+      {
+        "extent": [
+          1920,
+          1080
+        ],
+        "widescreen": true,
+        "mode": "bilinear",
+        "snapshots": 12,
+        "pixels_compared": 2073600,
+        "max_rgba_error": 0,
+        "copied_pixels_before": 20680720,
+        "copied_pixels_after": 1075356,
+        "copied_bytes_before": 82722880,
+        "copied_bytes_after": 4301424
+      },
+      {
+        "extent": [
+          2557,
+          1439
+        ],
+        "widescreen": false,
+        "mode": "identity_strips",
+        "snapshots": 14,
+        "pixels_compared": 3679523,
+        "max_rgba_error": 0,
+        "copied_pixels_before": 51513322,
+        "copied_pixels_after": 3779246,
+        "copied_bytes_before": 206053288,
+        "copied_bytes_after": 15116984
+      },
+      {
+        "extent": [
+          2557,
+          1439
+        ],
+        "widescreen": false,
+        "mode": "translated_fractional",
+        "snapshots": 12,
+        "pixels_compared": 3679523,
+        "max_rgba_error": 0,
+        "copied_pixels_before": 39430428,
+        "copied_pixels_after": 2490201,
+        "copied_bytes_before": 157721712,
+        "copied_bytes_after": 9960804
+      },
+      {
+        "extent": [
+          2557,
+          1439
+        ],
+        "widescreen": false,
+        "mode": "bilinear",
+        "snapshots": 12,
+        "pixels_compared": 3679523,
+        "max_rgba_error": 0,
+        "copied_pixels_before": 39153936,
+        "copied_pixels_after": 2515030,
+        "copied_bytes_before": 156615744,
+        "copied_bytes_after": 10060120
+      },
+      {
+        "extent": [
+          2557,
+          1439
+        ],
+        "widescreen": true,
+        "mode": "identity_strips",
+        "snapshots": 14,
+        "pixels_compared": 3679523,
+        "max_rgba_error": 0,
+        "copied_pixels_before": 51513322,
+        "copied_pixels_after": 2839238,
+        "copied_bytes_before": 206053288,
+        "copied_bytes_after": 11356952
+      },
+      {
+        "extent": [
+          2557,
+          1439
+        ],
+        "widescreen": true,
+        "mode": "translated_fractional",
+        "snapshots": 12,
+        "pixels_compared": 3679523,
+        "max_rgba_error": 0,
+        "copied_pixels_before": 36908348,
+        "copied_pixels_after": 1868391,
+        "copied_bytes_before": 147633392,
+        "copied_bytes_after": 7473564
+      },
+      {
+        "extent": [
+          2557,
+          1439
+        ],
+        "widescreen": true,
+        "mode": "bilinear",
+        "snapshots": 12,
+        "pixels_compared": 3679523,
+        "max_rgba_error": 0,
+        "copied_pixels_before": 36710400,
+        "copied_pixels_after": 1887340,
+        "copied_bytes_before": 146841600,
+        "copied_bytes_after": 7549360
+      },
+      {
+        "extent": [
+          3840,
+          2160
+        ],
+        "widescreen": false,
+        "mode": "identity_strips",
+        "snapshots": 14,
+        "pixels_compared": 8294400,
+        "max_rgba_error": 0,
+        "copied_pixels_before": 116121600,
+        "copied_pixels_after": 8440320,
+        "copied_bytes_before": 464486400,
+        "copied_bytes_after": 33761280
+      },
+      {
+        "extent": [
+          3840,
+          2160
+        ],
+        "widescreen": false,
+        "mode": "translated_fractional",
+        "snapshots": 12,
+        "pixels_compared": 8294400,
+        "max_rgba_error": 0,
+        "copied_pixels_before": 88855200,
+        "copied_pixels_after": 5551696,
+        "copied_bytes_before": 355420800,
+        "copied_bytes_after": 22206784
+      },
+      {
+        "extent": [
+          3840,
+          2160
+        ],
+        "widescreen": false,
+        "mode": "bilinear",
+        "snapshots": 12,
+        "pixels_compared": 8294400,
+        "max_rgba_error": 0,
+        "copied_pixels_before": 88214784,
+        "copied_pixels_after": 5587040,
+        "copied_bytes_before": 352859136,
+        "copied_bytes_after": 22348160
+      },
+      {
+        "extent": [
+          3840,
+          2160
+        ],
+        "widescreen": true,
+        "mode": "identity_strips",
+        "snapshots": 14,
+        "pixels_compared": 8294400,
+        "max_rgba_error": 0,
+        "copied_pixels_before": 116121600,
+        "copied_pixels_after": 6334636,
+        "copied_bytes_before": 464486400,
+        "copied_bytes_after": 25338544
+      },
+      {
+        "extent": [
+          3840,
+          2160
+        ],
+        "widescreen": true,
+        "mode": "translated_fractional",
+        "snapshots": 12,
+        "pixels_compared": 8294400,
+        "max_rgba_error": 0,
+        "copied_pixels_before": 83153400,
+        "copied_pixels_after": 4164400,
+        "copied_bytes_before": 332613600,
+        "copied_bytes_after": 16657600
+      },
+      {
+        "extent": [
+          3840,
+          2160
+        ],
+        "widescreen": true,
+        "mode": "bilinear",
+        "snapshots": 12,
+        "pixels_compared": 8294400,
+        "max_rgba_error": 0,
+        "copied_pixels_before": 82688448,
+        "copied_pixels_after": 4190912,
+        "copied_bytes_before": 330753792,
+        "copied_bytes_after": 16763648
+      }
+    ]
+  },
+  "gpu_feedback_cell_coverage": {
+    "adapter": {
+      "vendor": "SwiftShader driver",
+      "architecture": "",
+      "device": "SwiftShader Device (Subzero)",
+      "description": "",
+      "stackgroup_min_size": 4,
+      "stackgroup_max_size": 128,
+      "vendor_id": 6880,
+      "device_id": 49374,
+      "adapter_type": "CPU",
+      "backend_type": "Vulkan"
+    },
+    "source_sha256": {
+      "hwdraw.cpp": "8d585455764a494b01687d5b21932b8be1a1abe0268d8f5dfd38824d611104a2",
+      "hwdraw.wgsl": "85d146dc15a539fd70e0be128418a4165165dcd9418ff5d41d20840093c1b827"
+    },
+    "cases": [
+      {
+        "extent": [
+          1920,
+          1080
+        ],
+        "widescreen": false,
+        "pixels_compared": 2073600,
+        "before": {
+          "pixels": 3840,
+          "rows": [
+            308,
+            848
+          ]
+        },
+        "after": {
+          "pixels": 0,
+          "rows": []
+        }
+      },
+      {
+        "extent": [
+          1920,
+          1080
+        ],
+        "widescreen": true,
+        "pixels_compared": 2073600,
+        "before": {
+          "pixels": 2880,
+          "rows": [
+            308,
+            848
+          ]
+        },
+        "after": {
+          "pixels": 0,
+          "rows": []
+        }
+      },
+      {
+        "extent": [
+          1914,
+          1436
+        ],
+        "widescreen": false,
+        "pixels_compared": 2748504,
+        "before": {
+          "pixels": 7656,
+          "rows": [
+            102,
+            307,
+            820,
+            1025
+          ]
+        },
+        "after": {
+          "pixels": 0,
+          "rows": []
+        }
+      },
+      {
+        "extent": [
+          1914,
+          1436
+        ],
+        "widescreen": true,
+        "pixels_compared": 2748504,
+        "before": {
+          "pixels": 5744,
+          "rows": [
+            102,
+            307,
+            820,
+            1025
+          ]
+        },
+        "after": {
+          "pixels": 0,
+          "rows": []
+        }
+      },
+      {
+        "extent": [
+          2557,
+          1439
+        ],
+        "widescreen": false,
+        "pixels_compared": 3679523,
+        "before": {
+          "pixels": 7671,
+          "rows": [
+            205,
+            616,
+            1130
+          ]
+        },
+        "after": {
+          "pixels": 0,
+          "rows": []
+        }
+      },
+      {
+        "extent": [
+          2557,
+          1439
+        ],
+        "widescreen": true,
+        "pixels_compared": 3679523,
+        "before": {
+          "pixels": 5751,
+          "rows": [
+            205,
+            616,
+            1130
+          ]
+        },
+        "after": {
+          "pixels": 0,
+          "rows": []
+        }
+      },
+      {
+        "extent": [
+          3840,
+          2160
+        ],
+        "widescreen": false,
+        "pixels_compared": 8294400,
+        "before": {
+          "pixels": 15360,
+          "rows": [
+            308,
+            925,
+            1388,
+            2005
+          ]
+        },
+        "after": {
+          "pixels": 0,
+          "rows": []
+        }
+      },
+      {
+        "extent": [
+          3840,
+          2160
+        ],
+        "widescreen": true,
+        "pixels_compared": 8294400,
+        "before": {
+          "pixels": 11520,
+          "rows": [
+            308,
+            925,
+            1388,
+            2005
+          ]
+        },
+        "after": {
+          "pixels": 0,
+          "rows": []
+        }
+      }
+    ]
+  },
+  "gpu_ordinary_sprites": {
+    "scope": "production hwdraw vs/fs and C++ scene_shape_vertices; synthetic original CT32 texture and sprites, no resampling input, no retail acceptance",
+    "adapter": {
+      "vendor": "SwiftShader driver",
+      "architecture": "",
+      "device": "SwiftShader Device (Subzero)",
+      "description": "",
+      "stackgroup_min_size": 4,
+      "stackgroup_max_size": 128,
+      "vendor_id": 6880,
+      "device_id": 49374,
+      "adapter_type": "CPU",
+      "backend_type": "Vulkan"
+    },
+    "scan_mask": 0,
+    "cases": [
+      {
+        "extent": [
+          2560,
+          1440
+        ],
+        "pixels": 3686400,
+        "max_rgb_error": 0,
+        "adjacent_texel_boundary_pixels": 0,
+        "strict_nonboundary_rgb_error": 0,
+        "within_guest_pixel_edge_changes": 2183,
+        "triangles_submitted_as_guest_geometry": 0
+      },
+      {
+        "extent": [
+          2557,
+          1439
+        ],
+        "pixels": 3679523,
+        "max_rgb_error": 13,
+        "adjacent_texel_boundary_pixels": 31,
+        "strict_nonboundary_rgb_error": 0,
+        "within_guest_pixel_edge_changes": 2396,
+        "triangles_submitted_as_guest_geometry": 0
+      }
+    ]
+  },
+  "native_shader_startup": {
+    "scope": "complete native renderer WGSL module, production layout, original and HD texture constants; no game or physical GPU acceptance",
+    "shader_scope": "native",
+    "adapter": {
+      "vendor": "SwiftShader driver",
+      "architecture": "",
+      "device": "SwiftShader Device (Subzero)",
+      "description": "",
+      "stackgroup_min_size": 4,
+      "stackgroup_max_size": 128,
+      "vendor_id": 6880,
+      "device_id": 49374,
+      "adapter_type": "CPU",
+      "backend_type": "Vulkan"
+    },
+    "wgpu_python": "0.33.0",
+    "wgpu_native": [
+      29,
+      0,
+      1,
+      1
+    ],
+    "dual_source_checked": false,
+    "source_sha256": {
+      "upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl": "85d146dc15a539fd70e0be128418a4165165dcd9418ff5d41d20840093c1b827",
+      "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp": "8d585455764a494b01687d5b21932b8be1a1abe0268d8f5dfd38824d611104a2",
+      "upstream/runtime/runtime/src/gs/gpu/hwdraw.hpp": "5756ea1f40c420a92db7ebd9feea46c464ebde29f4a1396f1eaa64234a6d08e3",
+      "tests/vendor/wgpu-native/manifest.json": "7bcb21f08377edbfe356a4e374023e8b915e2132a17869488ef9b23b76bfee0e",
+      "tests/run_shader_startup_wgpu.py": "4e74606662695728c6119958cd8bcf0c46479d15e679fbcf4d7d79075523dc26"
+    },
+    "cases_passed": 3,
+    "cases": [
+      {
+        "name": "module/hw-single",
+        "seconds": 0.188668
+      },
+      {
+        "name": "hw/single/original",
+        "seconds": 1.995885
+      },
+      {
+        "name": "hw/single/hd",
+        "seconds": 1.311447
+      }
+    ]
+  },
+  "cpu_validation": {
+    "sanitizers": [
+      "address",
+      "undefined"
+    ],
+    "authored_sprite_bounds_and_producer_checks": 4661,
+    "feedback_checks": 52118,
+    "feedback_coverage_checks": 10007,
+    "texture_upload_checks": 82794,
+    "texture_upload_transfers": 1816,
+    "real_gpu_cpp_upload_ownership_assertions": 37,
+    "ownership_test_boundary": "Production gpu.cpp with existing fake WebGPU API; native scene notifications are inert. Separate real WGPU tests validate shader pixels.",
+    "elf_and_bounds_pytest": "5 passed; 1 external anyio pytest deprecation warning",
+    "full_translation_unit_syntax": [
+      "upstream/runtime/runtime/src/gs/gpu/gpu.cpp",
+      "upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp"
+    ],
+    "test_source_sha256": {
+      "tests/test_static_sprite_sampling.py": "627cbef00f330bc7ae4aa6aa05ffb7b766bdb84b55bd103f5555dd1507ee9867",
+      "tests/test_static_sprite_upload_provenance.py": "c91da52a50d2b08ff613c69b83458c85f8f67530faaea2c1ad7edfbe39f17945",
+      "tests/static_sprite_upload_provenance_cpu.inc": "bd8c1a94d73fd4c21e18f49a9bab40269251e44ee340356d970d8fdcfd5b9854",
+      "tests/gpu_upload_batch_cpu.cpp": "dd57743d84ff8d1f1037bce22317049a33f5279a6dcecaa876a5d2f8fc22bd5c",
+      "tests/test_native_hd_upload.py": "66af799254ede088bdbf4918a95d9dc339678fcec7c64b46c6bcd27fd6e588b6",
+      "tests/native_hd_upload_cpu.cpp": "3040a3650595569405d281cfe11c4dbd04f87e95c97b60abbf5c47d5fa5b3359",
+      "tests/test_title_strip_sources.py": "d56758e4cba1a731ebd09a177692142a3f107d45ce009c63aff94055fa32ec37"
+    }
+  },
+  "limits": {
+    "windows_player_built": false,
+    "windows_build_obstacle": "GitHub connector does not expose workflow_dispatch; browser session is not authenticated to private repository.",
+    "full_game_resources_run": false,
+    "physical_gpu_fps_measured": false,
+    "dual_source_blending_checked": false,
+    "dual_source_reason": "SwiftShader does not advertise dual-source-blending; explicit require-dual-source correctly refused.",
+    "unchanged_gs_compute_startup_fully_revalidated": false,
+    "live_inherited_title_sampler_registers_proven": false
+  }
+}
