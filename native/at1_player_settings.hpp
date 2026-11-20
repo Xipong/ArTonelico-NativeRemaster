@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -46,6 +47,31 @@ template<class Char> inline int parse_render_percent(std::basic_string_view<Char
 inline void require(bool ok, const std::string &why) { if (!ok) throw std::runtime_error(why); }
 inline const std::set<std::string> player_keys{"game_data","textures","music_pack","resource_pack","audio_mode","audio_device","background_audio","audio_buffer","profile","width","height","render_percent","widescreen","fullscreen","language","wall_textures","soundtrack","fps_limit","present_mode","frame_latency","cursor_scale","no_limit"};
 inline const std::set<std::string> ini_keys{"textures","music_pack","resource_pack","audio_mode","audio_device","background_audio","audio_buffer","profile","width","height","render_percent","fullscreen","user_data","language","wall_textures","soundtrack","text_package","ui_text_package","text_edits","battle_text","native_labels_package","native_battle_names","native_battle_commands","text_mode","text_font_profile","text_proportional","widescreen","skip_opening","game_data","cursor_scale","fps_limit","present_mode","frame_latency","no_limit"};
+// Read old video choices without making them executable or writable settings.
+// Keep them in the read snapshot so even a concurrent edit to a retired value
+// prevents Keep from overwriting the file. Launch and an explicit successful
+// save discard them; merely opening/cancelling the menu never edits the INI.
+inline bool retired_video_key(std::string_view key) { return key=="renderer"||key=="scale"; }
+inline void valid_retired_video_setting(std::string_view key,std::string_view value) {
+    if(key=="renderer") {
+        require(value=="native"||value=="pcsx2","invalid retired renderer setting; expected native or pcsx2");
+    } else if(key=="scale") {
+        unsigned scale=0;
+        require(!value.empty(),"invalid retired scale setting; expected 1..6");
+        for(const char ch:value) {
+            require(ch>='0'&&ch<='9',"invalid retired scale setting; expected 1..6");
+            scale=scale*10+unsigned(ch-'0');
+            require(scale<=6,"invalid retired scale setting; expected 1..6");
+        }
+        require(scale>=1,"invalid retired scale setting; expected 1..6");
+    }
+}
+inline Settings native_video_settings(Settings values) {
+    // The old multiplier described 640x448 GS rendering. There is no universal
+    // conversion to a percentage of an arbitrary output size. Leave an explicit
+    // render_percent intact; otherwise the native default remains 100 percent.
+    values.erase("renderer");values.erase("scale");return values;
+}
 inline void valid_utf8(const std::string &s);
 // Exact enumerated device names, never driver-specific paths/network endpoints.
 // Empty explicitly requests SDL's default. Bound and validate both frontend
@@ -131,7 +157,8 @@ inline Settings parse(std::string text) {
         if(line[0]=='['&&line.back()==']'){section=lower(line.substr(1,line.size()-2));require(section=="launcher","unknown INI section");continue;}
         auto eq=line.find('=');require(section=="launcher"&&eq!=std::string::npos,"invalid INI line/section");
         auto key=lower(trim(line.substr(0,eq))),value=trim(line.substr(eq+1));
-        require(ini_keys.count(key)&&result.emplace(key,value).second,"unknown/duplicate INI key: "+key);
+        require((ini_keys.count(key)||retired_video_key(key))&&result.emplace(key,value).second,"unknown/duplicate INI key: "+key);
+        if(retired_video_key(key))valid_retired_video_setting(key,value);
     }
     return result;
 }
@@ -161,7 +188,7 @@ inline Settings read(const fs::path &path,bool required=false) {
     std::string text(65537,'\0');in.read(text.data(),std::streamsize(text.size()));text.resize(std::size_t(in.gcount()));require(!in.bad(),"cannot read INI");return parse(text);
 }
 inline Settings read_player(const fs::path &path) {
-    auto s=read(path);for(const auto &[key,value]:s){(void)value;require(player_keys.count(key),"unsupported player setting: "+key);}return s;
+    auto s=read(path);for(const auto &[key,value]:s){(void)value;require(player_keys.count(key)||retired_video_key(key),"unsupported player setting: "+key);}return s;
 }
 inline std::string serialize(const Settings &values) {
     std::string bytes="[launcher]\r\n";
@@ -259,6 +286,7 @@ inline Settings video_patch(const Video &v) {
 // Snapshot comparison prevents a menu opened earlier from replacing new settings.
 inline Settings save_video(const fs::path &path,const Settings &expected,const Video &v,const Video *previous=nullptr) {
     auto next=read_player(path);require(next==expected,"player settings changed externally; reopen the menu");
+    next=native_video_settings(std::move(next));
     auto patch=video_patch(v);
     // Preserve unrelated overrides and the named profile. Explicit client-size
     // edits are the exception: the launcher requires both axes and custom.
