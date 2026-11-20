@@ -78,6 +78,10 @@ bool present(const DisplaySource &src, std::uint64_t frame = 0, int aspect_overr
 // surface; the host deadline pumps the retained picture independently. Default off.
 void set_scheduled_presentation(bool enabled);
 bool scheduled_picture_available();
+// Render owner: an explicitly requested source is held for its next normal
+// capped present (at most two seconds). Pump host events/presentation before
+// consuming more GS messages; normal gameplay never takes this barrier.
+bool capture_source_pending();
 void suspend_presentation(); // drain completion, retire an unseen token; keep pixels for restore
 void reset_presentation();   // drain completion, invalidate source/field history
 bool present_again();

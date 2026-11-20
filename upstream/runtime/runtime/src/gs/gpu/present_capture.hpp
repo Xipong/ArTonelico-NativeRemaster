@@ -44,6 +44,7 @@ public:
     void configure(WGPUTextureUsage usages, WGPUTextureFormat format) {
         copy_src_ = false;
         request_ = {};
+        last_source_ = 0;
         const auto frames = os::env("PS2_PRESENT_CAPTURE_FRAMES");
         request_.directory = os::env("PS2_PRESENT_CAPTURE_DIR");
         if (frames.empty() && request_.directory.empty()) return;
@@ -81,6 +82,12 @@ public:
     }
     void discard_all(const char *reason) {
         while (armed()) discard(request_.frames.front(), reason);
+    }
+    void observe_source(std::uint64_t frame) {
+        if (!armed() || !frame) return;
+        if (last_source_ && frame < last_source_) discard_all("source clock rewound");
+        last_source_ = frame;
+        discard_before(frame);
     }
 
     // Called after the scene and overlay pass. The producer and present owner
@@ -195,6 +202,7 @@ private:
     bool copy_src_ = false;
     WGPUBuffer buffer_ = nullptr;
     std::uint64_t frame_ = 0;
+    std::uint64_t last_source_ = 0;
     std::uint32_t width_ = 0, height_ = 0, stride_ = 0;
     WGPUTextureFormat format_ = WGPUTextureFormat_Undefined;
     std::array<std::uint32_t, 8> blit_{};

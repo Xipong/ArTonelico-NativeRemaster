@@ -94,5 +94,12 @@ int main(int argc,char **argv) {
     assert(!capture.pending()&&!capture.requested(43));
     capture.discard_all("source reset");
     assert(!capture.armed()&&fake::copies==3&&fake::releases==3);
+    capture.configure(WGPUTextureUsage_CopySrc,WGPUTextureFormat_BGRA8Unorm);
+    capture.observe_source(41);
+    capture.discard(41,"GS reset");
+    capture.observe_source(42);
+    assert(capture.requested(42)&&capture.requested(45));
+    capture.observe_source(40);
+    assert(!capture.armed()); // another timeline cannot satisfy the old request
     std::cout<<"PASS requested capture lifecycle, retry, exclusive RGB evidence and cancellation\n";
 }
