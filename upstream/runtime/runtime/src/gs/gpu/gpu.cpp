@@ -229,6 +229,39 @@ WGPUQueue g_queue = nullptr;
 WGPUBuffer g_vram = nullptr, g_tables = nullptr, g_params = nullptr, g_data = nullptr, g_clut = nullptr, g_scratch = nullptr, g_readback = nullptr, g_decoded = nullptr;
 std::uint32_t g_decoded_used = 0;
 bool g_rendered[512] = {};
+
+// CT24 host uploads replace RGB at every raster sample but preserve the high
+// byte. Keep g_rendered for CT32/T8H/T4H consumers; this independent certificate
+// is usable only by the native scene's bounded direct-color sprite admission.
+struct SceneRgbUploads {
+    std::array<std::uint32_t,512> blocks{}; // 32 physical 256-byte blocks per page
+    std::array<std::uint32_t,512> rgba{}; // CT32 additionally requires a uniform high byte
+    void reset() { blocks.fill(0); rgba.fill(0); }
+    void uploaded_block(std::uint32_t block, bool whole_word) {
+        if (block < blocks.size()*32u) {
+            blocks[block>>5] |= 1u<<(block&31u);
+            if (whole_word) rgba[block>>5] |= 1u<<(block&31u);
+        }
+    }
+    void invalidate(std::uint64_t lo, std::uint64_t hi) {
+        if (hi<=lo) return;
+        const auto first=lo>>13, last=(hi-1)>>13;
+        if (last-first>=512) { reset(); return; }
+        for (auto page=first; page<=last; ++page) blocks[page&511u]=rgba[page&511u]=0;
+    }
+    bool covers(std::uint64_t lo, std::uint64_t hi, bool whole_word=false) const {
+        if (hi<=lo || hi>kMemorySize) return false;
+        const auto &proof=whole_word ? rgba : blocks;
+        const auto first=lo>>8, last=(hi-1)>>8;
+        for (auto page=first>>5; page<=last>>5; ++page) {
+            auto mask=~0u;
+            if (page==first>>5) mask&=~0u<<(first&31u);
+            if (page==last>>5) mask&=~0u>>(31u-(last&31u));
+            if ((proof[page]&mask)!=mask) return false;
+        }
+        return true;
+    }
+} g_scene_rgb_uploads;
 bool g_decode = true;
 std::uint64_t g_params_size = 0, g_data_size = 0;
 WGPUBindGroupLayout g_layout = nullptr;
@@ -474,6 +507,7 @@ std::uint32_t g_setup_serials = 0;  // numbers the rebuilds of g_setup_cache
 
 struct Image {
     bool active = false;
+    bool rgb_uninterrupted = true;
     std::uint32_t dbp = 0, dbw = 0, dpsm = 0, dsax = 0, dsay = 0, rrw = 0, total = 0, done = 0, bpp = 32, lead_bits = 0, id = 0;
     std::vector<std::uint8_t> pending;
 } g_image;
@@ -1155,8 +1189,38 @@ Range pages(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, int x0, int y
     return r;
 }
 
+bool scene_rgb_image_range(const Image &im, Range &range) {
+    if ((im.dpsm!=PSMCT24 && im.dpsm!=PSMCT32) || !im.rrw || !im.total || im.total%im.rrw) return false;
+    const auto rows=im.total/im.rrw;
+    // Only ordinary, unaliased rectangles. Unknown wrapping keeps the original
+    // rendered-source policy; the title's 16x16 IMAGE tiles satisfy these gates.
+    if (im.dsax+im.rrw>std::min(2048u,std::max(1u,im.dbw)*64u) || im.dsay+rows>2048u)
+        return false;
+    range=pages(im.dbp,im.dbw,im.dpsm,im.dsax,im.dsay,im.dsax+im.rrw-1,im.dsay+rows-1);
+    return range.lo<range.hi && range.hi<=kMemorySize;
+}
+
+void scene_rgb_reset() {
+    g_scene_rgb_uploads.reset();
+    // A partially received IMAGE must not certify bytes from before a state load.
+    g_image.rgb_uninterrupted=false;
+}
+
 void mark_rendered(const Range &r) {
     for (std::uint64_t at = r.lo; at < r.hi; at += 8192) g_rendered[(at >> 13) & 511u] = true;
+    if (!g_pc_scene || r.hi<=r.lo) return;
+    g_scene_rgb_uploads.invalidate(r.lo,r.hi);
+    // IMAGE data can arrive in chunks. If a writer intervenes after a prefix,
+    // completion cannot certify that prefix again. Earlier queued writers may
+    // flush before the first chunk and are safely replaced by the whole IMAGE.
+    if (g_image.active && g_image.done && g_image.rgb_uninterrupted) {
+        Range image;
+        if (scene_rgb_image_range(g_image,image)) {
+            const auto first=r.lo>>13, span=((r.hi-1)>>13)-first;
+            for (auto page=image.lo>>13; page<=(image.hi-1)>>13; ++page)
+                if (((page-first)&511u)<=span) { g_image.rgb_uninterrupted=false; break; }
+        }
+    }
 }
 
 bool rendered(const Range &r) {
@@ -1240,6 +1304,19 @@ template <typename Fn> void for_cells(const std::uint32_t *f, std::uint32_t x0, 
     const std::uint32_t bw = pws == 7 ? (phs == 7 ? 32u : 16u) : (phs == 6 ? 16u : 8u), bh = pws == 7 ? 16u : 8u;
     for (std::uint32_t cy = y0 / bh; cy <= y1 / bh; ++cy)
         for (std::uint32_t cx = x0 / bw; cx <= x1 / bw; ++cx) fn(word_at(f, cx * bw, cy * bh) >> 6, cx * bw, cy * bh, cx * bw + bw - 1, cy * bh + bh - 1);
+}
+
+void scene_rgb_completed_image(const Image &im) {
+    Range range;
+    if (!g_pc_scene || !im.rgb_uninterrupted || im.done<im.total || !scene_rgb_image_range(im,range)) return;
+    const auto x1=im.dsax+im.rrw-1, y1=im.dsay+im.total/im.rrw-1;
+    std::uint32_t format[5];
+    fmt_words(im.dpsm,im.dbp,im.dbw,format);
+    for_cells(format,im.dsax,im.dsay,x1,y1,
+              [&](std::uint32_t block,std::uint32_t x0,std::uint32_t y0,std::uint32_t xend,std::uint32_t yend) {
+        if (x0>=im.dsax && y0>=im.dsay && xend<=x1 && yend<=y1)
+            g_scene_rgb_uploads.uploaded_block(block,im.dpsm==PSMCT32);
+    });
 }
 
 void everything_fresh() {
@@ -2076,6 +2153,7 @@ void finish_image_if_done() {
     if (im.done < im.total) return;
     im.active = false;
     im.pending.clear();
+    scene_rgb_completed_image(im);
     const std::uint32_t psm = im.dpsm;
     if (psm != PSMCT32 && psm != PSMCT16 && psm != PSMCT16S && psm != PSMT8 && psm != PSMT4 && psm != PSMZ32 && psm != PSMZ16 && psm != PSMZ16S) return;
     std::uint32_t pw, ph;
@@ -3833,6 +3911,7 @@ private:
 
 bool init(Mode m, const SurfaceTarget *target) {
     if (m == Mode::off) return false;
+    scene_rgb_reset();
     struct Startup {
         bool completed = false;
         Startup() { g_initializing = true; }
@@ -4997,6 +5076,7 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
     if(g_replay_verify&&g_bench.capturing)replay_refuse("state-load-during-capture");
     reset_downloads(true); // before direct queue writes; canceled maps cannot deliver/promote
     wait_idle();
+    scene_rgb_reset();
     if (stat::g_on) stat::state_loaded();
     dec_reset();  // memory and palette are new: nothing kept is valid
     g_hd.reset(); // states retain native pixels, but do not certify uploaded-only source materials
