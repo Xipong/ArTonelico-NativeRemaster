@@ -52,16 +52,15 @@ Offscreen-проверка теперь использует те же `FrameMat
 
 `at1_ordered_gif_capture.hpp` сохраняет исходные границы сообщений. Любой другой path или внешний render event сначала воспроизводит накопленный префикс без подмены. При отказе whole-image, включая последний пакет с другим ALPHA/цветом/TEX0/IMAGE или превышение предела, `commit` воспроизводит оригинал — раннего подавления нет. Fixture проверяет PATH1 и PATH2 с независимым спрайтом после 39 полос, границу present, позднее изменение A+D, TEX0, альфы спрайта и альфы последнего пикселя, неполный поток, overflow, другой movie ID, немаскированный Z и отказ backend. Положительные прогоны дают 40 IMAGE, 40 TEXFLUSH и 1 цельный draw; отрицательные оставляют все реально поступившие guest draws.
 
-Запуск из checkout (Linux, Clang 18+):
+Запуск из checkout (Linux, Clang 18+). `AT1_ELF` — путь к проверенному
+retail ELF; `AT1_FMV_AOT` — каталог исходных сгенерированных AOT-блоков.
+Тест сверяет ELF и все пять блоков по SHA-256. Эти входы не входят в Git;
+без них AOT-проверка пропускается, даже в обычном portable-прогоне.
 
 ```sh
-../../scripts/agent-storage run --task at1-fmv-aot-gif -- bash -c '
-  p="$PWD/../../builds/ArTonelicoNative/private"
-  AT1_ELF="$p/game-data/retail-2f0a3fe2-components/boot.elf" \
-  AT1_FMV_AOT="$p/generated/retail-2f0a3fe2-text-ascii" \
-    ../../scripts/agent-python -B -m pytest -p no:cacheprovider -q -s \
-    --basetemp "$AGENT_OBJ_DIR/pytest" tests/test_fmv_aot_gif.py tests/test_fmv_whole_frame.py
-'
+AT1_ELF=/path/to/boot.elf AT1_FMV_AOT=/path/to/generated-raw \
+  python3 -B -m pytest -p no:cacheprovider -q -s \
+  tests/test_fmv_aot_gif.py tests/test_fmv_whole_frame.py
 ```
 
 ### Проводка и приёмка перед включением

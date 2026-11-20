@@ -4,19 +4,23 @@
 
 ## Запуск из сохранения
 
-Текущая локальная Windows-сборка: `builds/ArTonelicoNative/private/native-windows/qa-native-pc-current`.
-`Start-RU-QA.cmd` выбирает только app-local `nemo.at1pack` и отдельный каталог
-`%LOCALAPPDATA%\ArTonelicoNative\qa-current`; он не подставляет QA-карту сам.
+Для этого прогона нужны встроенный Windows-лаунчер, установленные компоненты
+игры и `localization/ru-opening/nemo.at1pack` **из checkout**. Этот манифест
+не входит в штатные архивы SOURCE/PLAYER. `Start-RU-QA.cmd` — локальная
+QA-обёртка, которой нет в репозитории; ниже она не нужна. Архив QA-карты
+и упомянутые ниже исторические логи хранятся отдельно от Git.
 Проверь selector и пакет через `--dry-run`, а для автоматического маршрута
 всегда явно используй изолированный `--user-data`. Публичный EXE с той же
 локализацией отыграл 1460 refreshes и 101 цельную картинку AT_OP01 без fallback
 и без HD: `logs/agent-runs/at1-local-qa-launch-smoke-014aa20d220447aaa7035feeac6aaaa0/kept/out/public-probe.zip`.
 
-1. Владелец окна открывает новый `/home/xipong/agent-work-main/scripts/agent-storage run --task at1-nemo-live -- bash` из корня репозитория. Внутри него:
+1. Владелец окна открывает `agent-storage run --task at1-nemo-live -- bash`
+   из корня репозитория (используй `scripts/agent-storage` из своего workspace,
+   если обёртки нет в PATH). Внутри него задай абсолютный путь к исходному
+   архиву QA-карты в `AT1_QA_CARD_ARCHIVE`:
 
    ```sh
-   H=/home/xipong/agent-work-main/scripts/agent-python
-   QA="$($H -B tools/stage_nemo_qa_checkpoint.py)" || exit 1
+   QA="$(python3 -B tools/stage_nemo_qa_checkpoint.py --archive "$AT1_QA_CARD_ARCHIVE")" || exit 1
    printf 'QA user-data: %s\n' "$(wslpath -w "$QA")"
    ```
 
@@ -24,9 +28,7 @@
 2. В PowerShell использовать **новый совместимый** embedded `ArTonelico.exe` с логом `nemo-arrival`, не исполняемый файл из истории карты. `$qa` — ровно напечатанный UNC-путь; `$player` — текущий подтверждённый EXE. Сначала выполнить `--dry-run` и проверить `ok:true`, `launched:false`, `user_data`, `boot_elf`, `disc_layout` и `environment.PS2_AT1_TEXT_PACKAGE` (должен указывать на `opening.at1ru` рядом с переданным `nemo.at1pack`); затем повторить ту же команду без `--dry-run`:
 
    ```powershell
-   $w = '\\wsl.localhost\Ubuntu-24.04\home\xipong\agent-work-main'
-   $r = "$w\projects\ArTonelico-NativeRemaster"
-   $data = "$w\builds\ArTonelicoNative\private\game-data\retail-2f0a3fe2-components"
+   # $r — Windows-путь к checkout, $data — к установленным компонентам игры.
    & $player --config "$r\config\launcher-defaults.ini" --user-data $qa --game-data $data --resource-pack "$r\localization\ru-opening\nemo.at1pack" --skip-opening 0 --dry-run
    ```
 
@@ -115,7 +117,11 @@ Runtime опубликовал 61 русскую реплику без отка�
 на 32820 Лайнер бежит вниз. На кадрах 33210–34250 путь вниз упирается в
 зелёную границу поляны; герой остаётся в Виоле, перехода карты нет.
 Следующий контроль возвращается в просвет и идёт влево, в сторону,
-противоположную входу. Свидетельство восстановления управления:
+противоположную входу. Он штатно дошёл до лимита в 36 000 обновлений:
+63 русские публикации, 0 отказов. Маркер Немо не появился, поэтому строгий
+probe вернул 2 при штатном выходе игры. Прогон:
+`logs/agent-runs/at1-viola-return-trail-fea8bb7026444b61b1391e98b993de6c/kept/out/public-probe.zip`.
+Предыдущая проверка восстановления управления:
 `logs/agent-runs/at1-viola-continue-final-dialogue-5371657f67894bcbb71ba1e8f0953bf3/kept/out/public-probe.zip`.
 
 ## Если нужен новый старт без сохранения
