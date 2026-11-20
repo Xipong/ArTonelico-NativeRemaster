@@ -40,7 +40,7 @@ struct DenseGlyph {
     std::vector<std::uint8_t> alpha;
 };
 struct Face { unsigned em{}; int ascent{}, descent{}; std::vector<DenseGlyph> glyphs; };
-struct State { bool attempted{}, ready{}; std::vector<Face> faces; std::array<std::uint8_t, 32> profile{}; std::vector<Label> labels; } state;
+struct State { bool attempted{}, ready{}, shared_titles{}; std::vector<Face> faces; std::array<std::uint8_t, 32> profile{}; std::vector<Label> labels; } state;
 Counters stats;
 struct Font { ui::Raster raster{}; unsigned em{}; } caption_font;
 bool span(std::uint32_t a, std::size_t n) { return a >= 0x100000 && n <= kRamSize && a <= kRamSize - n; }
@@ -66,6 +66,7 @@ std::u32string utf8(std::span<const std::uint8_t> b) {
     return result;
 }
 bool same(const Binding &b) { return state.ready && state.profile == b.profile_sha256; }
+bool shared_titles(const Binding &b) { return b.shared_title_layout && state.shared_titles && same(b); }
 bool resident(const Binding &b) {
     for (const auto &g : b.guards)
         if (!span(g.address, g.bytes.size()) || !std::equal(g.bytes.begin(), g.bytes.end(), PS2_RAM + g.address)) return false;
@@ -688,6 +689,7 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
         require(at == bytes.size(), "trailing native label bytes");
         state.faces = std::move(faces); state.labels = std::move(labels); state.profile = b.profile_sha256; state.ready = true;
         prepare_pc_font();
+        state.shared_titles = std::any_of(state.labels.begin(),state.labels.end(),[](const Label &l){return l.layout==1;});
         stats.loaded = state.labels.size();
         stats.font_glyphs = state.faces.size()*161;
         stats.prepared = std::count_if(state.labels.begin(),state.labels.end(),[](const auto &l){return !l.prepared.rgba.empty();});
@@ -728,8 +730,7 @@ static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
     const bool heading=battle_heading_source(widget,sp,seam);
     const int stat=battle_stat_source(widget,sp,seam);
     const bool supplementary=command || name || heading || stat>=0;
-    static const bool menu_titles=os::env("PS2_AT1_NATIVE_MENU_TITLES")=="1";
-    if (prepared && !supplementary && !menu_titles) return 0;
+    if (prepared && !supplementary && !shared_titles(b)) return 0;
     const auto active_table=command ? 0x49de30u : name ? 0x49d970u : heading ? battle_heading_sprite :
                             stat==0 ? 0x49da10u : stat==1 ? 0x49da24u : table;
     // The original 2224-byte 116588 frame is still alive; kind0 has decoded its
@@ -842,14 +843,13 @@ static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
 bool draw_packet(Cpu &c, const Binding &b) {
     if (!scratch_packet_contract_verified || ee::live::has_loaded_libraries()) return false;
     // The explicit authenticated package also owns the PC-page font. Load it
-    // before caption opt-in so System does not depend on entering a battle.
+    // before caption admission so System does not depend on entering a battle.
     prepare_catalog(b);
     static const bool requested = os::env("PS2_AT1_NATIVE_BATTLE_NAMES")=="1" ||
                                   os::env("PS2_AT1_NATIVE_BATTLE_COMMANDS")=="1" ||
                                   os::env("PS2_AT1_NATIVE_BATTLE_HEADINGS")=="1" ||
-                                  os::env("PS2_AT1_NATIVE_BATTLE_STATS")=="1" ||
-                                  os::env("PS2_AT1_NATIVE_MENU_TITLES")=="1";
-    if (!requested) return false;
+                                  os::env("PS2_AT1_NATIVE_BATTLE_STATS")=="1";
+    if (!requested && !shared_titles(b)) return false;
     // Downstream of the actual 1147e8 resource owners, natural capacity flush
     // and complete 80-byte packet construction. No additional call or yield.
     const auto sp=c.r[29].d[0],context=c.r[16].d[0],sprite=c.r[17].d[0];

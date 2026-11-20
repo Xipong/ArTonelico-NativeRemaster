@@ -1,12 +1,11 @@
-# Native field click-to-walk (opt-in validation)
+# Native field click-to-walk
 
-On an exact SLPS-25604 desktop-source build, launch with
-`AT1_FIELD_MOUSE=1`. Left click a nearby supported floor in ordinary field
-exploration. A later click supersedes the previous goal. Right click or
+On the supported SLPS-25604 desktop build, click-to-walk is on at normal
+launch. Left click a nearby supported floor in ordinary field exploration. A later click supersedes the previous goal. Right click or
 manual controls cancel. Movement goes directly toward the goal and stops if
 the original collision step can't make progress. It does not route around
 obstacles, use mouse-to-stick emulation, relocate the actor, or change the
-simulation clock. Without the flag the original path is unchanged.
+simulation clock.
 
 ## Source contract
 
@@ -25,7 +24,7 @@ simulation clock. Without the flag the original path is unchanged.
 - The grid is the original map's packed per-cell collision data. A bounded,
   read-only picker uses the original footprint, slope orientation and height
   rules. It refuses unknown, ambiguous, out-of-range or incompatible
-  candidates. Opt-in scope is nearby category-zero floors inside the
+  candidates. Supported targets are nearby category-zero floors inside the
   original aperture; native wide side bands are deliberately not clickable.
 - At `1C1548` after original stick/D-pad handling, a validated native goal
   may contribute one bounded horizontal candidate to the original shadow

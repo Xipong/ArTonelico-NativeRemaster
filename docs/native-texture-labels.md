@@ -158,6 +158,9 @@ parents/размещения за пределами этой цепи оста�
 Только `PS2_AT1_NATIVE_LABELS=<UTF-8 path>`; отсутствие/empty — original Japanese.
 Env/path читаются через **существующие** `ps2::os::env/os::path`, включая Windows
 wide environment. Нет собственного ACP→UTF8 reinterpret_cast или второго env owner.
+Отдельный флаг заголовков не нужен: после загрузки подходящего каталога
+нативные заголовки применяются автоматически к строкам `shared-title-left`
+с подтверждённым исходным виджетом. Без таких строк заголовки не меняются.
 Каталог process-once/cold-boot; hot reload нет. Parent до первого hook учитывает
 сам непустой opt-in; после успешной загрузки `state_requires_cold_boot()` true,
 включая каталог, у которого конкретная строка не помещается.

@@ -141,8 +141,7 @@ bool Coordinator::bind_cold_boot(std::string_view hash) {
     items_=at1_items_pointer::Bridge(enabled_ ? hash : std::string_view{});
     recipe_=at1_recipe_pointer::Bridge(enabled_ ? hash : std::string_view{});
     battle_=at1_battle_pointer::Bridge(enabled_ ? hash : std::string_view{});
-    const auto *field=std::getenv("AT1_FIELD_MOUSE");
-    field_enabled_=enabled_&&field&&std::string_view(field)=="1";
+    field_enabled_=enabled_;
     return enabled_;
 }
 bool Coordinator::serial(std::uint64_t &v) {
