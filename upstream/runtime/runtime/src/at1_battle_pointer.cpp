@@ -170,9 +170,10 @@ bool Bridge::primitive_draw(Ram r, PrimitiveDraw d) {
         d.primitive!=icon_stack_ || !range(r,d.stack,784) ||
         u32(r,d.stack+64)!=0x12de68 || u32(r,d.stack+104)!=0x12ddec ||
         u32(r,d.stack+128)!=0x2ba488) return false;
-    // Original culling exits with fewer than four projected/emitted vertices.
     const bool colored=u32(r,0xc26aa0)!=0 || u32(r,d.primitive+224)!=0;
-    if ((colored ? d.counter10 : d.counter13)!=4) return false;
+    // The original uncolored packet writer clobbers r13. Its authenticated
+    // completed strip is stronger than the legacy projection counter.
+    if (d.completed_uncolored_strip ? colored : (colored ? d.counter10 : d.counter13)!=4) return false;
     Quad q{};
     for (int i=0;i<4;++i) {
         q.strip[i]={s32(r,d.primitive+144+16*i)/16.0-1728,

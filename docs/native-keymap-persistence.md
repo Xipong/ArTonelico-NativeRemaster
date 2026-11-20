@@ -37,3 +37,8 @@ POSIX writes permit at most 16 retries for consecutive EINTR failures. A
 successful short write resets the counter; a persistent signal storm fails
 safely instead of blocking the UI. The atomic-file regression covers both
 a transient interruption and a persistent storm with a bounded process timeout.
+
+Mouse movement no longer drives either analog stick. Older `keys.ini` files may retain
+`mouse_stick`, `mouse_speed`, `mouse_invert` and `mouse_deadzone`; those settings
+are ignored without rewriting the file. Mouse buttons, wheel bindings and the
+absolute in-game pointer still work.

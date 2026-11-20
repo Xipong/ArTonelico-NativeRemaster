@@ -93,12 +93,40 @@ without external GS, `PS2_ONE_THREAD`, `PS2_TIME`, or `--frames-dir`.
   ownership and EE/SPU/audio pacing unchanged.
 
 A source-bound caller without a GPU surface remains unhandled, leaving the
-fallback consumer's ACK ownership intact. Native capture, external GS and the
+fallback consumer's ACK ownership intact. Raw GS capture, external GS and the
 one-thread routes keep their previous scheduling contract. A higher cap by
 itself generates no new simulation or animation poses. The opt-in
 [owned midpoint](native-scene-gpu-provenance.md#opt-in-window-repeat) alone may
 consume one existing native slot using verified replay scratch; it does not
 acknowledge or replace the pending original source.
+
+### Exact final-drawable diagnostics
+
+Explicit `--present-frame` requests on the threaded native route now hold the
+selected source at the render-queue boundary until its ordinary capped native
+presentation completes. This closes the case where a source was ingested just
+after one deadline and superseded before the next. Host event polling remains
+active; waits use at most 4 ms slices, and a two-second diagnostic deadline
+retires an unavailable capture between native attempts. Existing driver/readback
+calls are not interrupted by this deadline. No synthetic source tick or duplicate pointer
+ACK is generated. A failed native attempt may retry the immutable picture with
+token zero; hide/reset/shutdown cancels the retained request. Ordinary play with
+capture unset uses the same queue and presentation scheduling as before.
+
+The final requested source also drains at shutdown without requiring a separate
+raw snapshot. The VU fence is issued even when its input ring is empty, because
+the final output batch may still be unpublished. Only existing work is drained;
+future frame numbers absent from the run are cancelled rather than awaited.
+Readback and this intentional source backpressure make capture legs unsuitable
+for performance comparison. See [capture semantics](native-present-capture.md).
+
+Portable verification executes the actual `Capture` lifecycle with controlled
+texture/readback boundaries, the production GPU presentation functions (76
+checks), the real final host drain loop and VU fence predicate, and the actual
+sync/post-worker ACK path in all three submit modes. The capture checks cover
+exclusive RGB output, failed-presentation retry, immutable source identity,
+closed caps, cancellation and source-clock rewind. These are CPU checks, not a
+new Windows/GPU/gameplay acceptance run.
 
 ## Metrics
 

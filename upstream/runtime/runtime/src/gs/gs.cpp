@@ -2176,6 +2176,11 @@ void post_present() {
 
 Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_present, double budget_ms) {
     queue::role() = queue::Role::Render;
+#ifdef PS2_GPU
+    // A diagnostic selected the exact retained source. Yield to the host's
+    // ordinary deadline pump before later GIF/UI/display work can replace it.
+    if (gpu_on() && gpu::capture_source_pending()) return Rendered::busy;
+#endif
     queue::Header h;
     const std::uint8_t *payload = nullptr;
     const auto start = std::chrono::steady_clock::now();

@@ -205,19 +205,25 @@ at1_player_settings::Settings narrow_settings(const Settings &values) {
     for (const auto &[key,value] : values) result[utf8(key)] = utf8(value);
     return result;
 }
-Settings launcher_settings(const at1_player_settings::Settings &values) {
+Settings launcher_settings(const at1_player_settings::Settings &values, bool migrate_video = true) {
     Settings result;
+    if (migrate_video) for (const auto &[key,value] : values) {
+        if (at1_player_settings::retired_video_key(key))
+            output("[player] Ignoring retired INI " + key + "=" + value +
+                   "; native video uses render_percent (default 100%). Save PC settings to update player-settings.ini.\n",
+                   GetStdHandle(STD_ERROR_HANDLE));
+    }
     // Old defaults and player overlays could contain empty placeholders.
     // Ignore only those; never let a CLI override hide a retired source choice.
-    for (const auto &[key,value] : values) {
+    for (const auto &[key,value] : migrate_video ? at1_player_settings::native_video_settings(values) : values) {
         if (key == "iso") require(value.empty(), "iso= is retired; remove it and use game-data beside the launcher or --game-data DIR");
         else if (key == "game_data") require(value.empty(), "game_data= in INI is retired; use --game-data DIR");
         else result[wide(key)] = wide(value);
     }
     return result;
 }
-void read_ini(Settings &settings, const W &path, bool required) {
-    for (const auto &[key,value] : launcher_settings(at1_player_settings::read(fs::path(path),required))) settings[key]=value;
+void read_ini(Settings &settings, const W &path, bool required, bool migrate_video = true) {
+    for (const auto &[key,value] : launcher_settings(at1_player_settings::read(fs::path(path),required),migrate_video)) settings[key]=value;
 }
 uint64_t decimal(const W &s, uint64_t lo, uint64_t hi, const char *name) {
     require(!s.empty(), std::string("invalid ") + name);
@@ -920,7 +926,8 @@ struct PlayerStore {
         W initial = cli.count(L"user_data") ? cli.at(L"user_data") : defaults.count(L"user_data") ? defaults.at(L"user_data") : L"user-data";
         anchor = selected = join(root, initial); no_reparse(anchor);
         if (location_enabled) {
-            Settings location; const W path = join(anchor, L"player-location.ini"); no_reparse(path); read_ini(location, path, false);
+            // Location records accept only user_data, never legacy video keys.
+            Settings location; const W path = join(anchor, L"player-location.ini"); no_reparse(path); read_ini(location, path, false, false);
             require(location.empty() || (location.size() == 1 && location.count(L"user_data") && !location.at(L"user_data").empty()), "invalid player location record");
             if (!location.empty()) selected = join(root, location.at(L"user_data"));
         }
@@ -945,6 +952,7 @@ const char *help = "ArTonelico (Windows x64 native player)\n"
     "--audio-device NAME : exact unique name from ArTonelico.exe --list-audio-devices; empty = system default\n"
     "--background-audio play|mute : default play; mute only final output while unfocused\n"
     "--audio-buffer 256|512|1024|2048 : requested output frames on next launch; default 1024\n"
+    "--master-volume 0..100 : final output volume, preserves original BGM/SE balance\n"
     "--audio-mode adaptive|direct : default adaptive; direct disables host time-stretch and notice tones, not game effects\n"
     "--resource-pack FILE : one source manifest for text, DDS and music; omitted sources use original data\n"
     "--music-pack FILE : optional lossless manifest; separate read-only pack directory; unsupported tracks use original audio\n"
@@ -990,7 +998,7 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
     W root = executable_dir(), config;
     std::set<W> seen;
     const Settings keys{{L"--game-data", L"game_data"}, {L"--cursor-scale", L"cursor_scale"}, {L"--fps-limit", L"fps_limit"}, {L"--present-mode", L"present_mode"}, {L"--frame-latency", L"frame_latency"},
-        {L"--textures", L"textures"}, {L"--music-pack", L"music_pack"}, {L"--resource-pack", L"resource_pack"}, {L"--audio-mode", L"audio_mode"}, {L"--audio-device", L"audio_device"}, {L"--background-audio", L"background_audio"}, {L"--audio-buffer", L"audio_buffer"}, {L"--profile", L"profile"},
+        {L"--textures", L"textures"}, {L"--music-pack", L"music_pack"}, {L"--resource-pack", L"resource_pack"}, {L"--master-volume", L"master_volume"}, {L"--audio-mode", L"audio_mode"}, {L"--audio-device", L"audio_device"}, {L"--background-audio", L"background_audio"}, {L"--audio-buffer", L"audio_buffer"}, {L"--profile", L"profile"},
         {L"--user-data", L"user_data"}, {L"--width", L"width"}, {L"--height", L"height"}, {L"--render-percent", L"render_percent"}, {L"--fullscreen", L"fullscreen"},
         {L"--language", L"language"}, {L"--text-package", L"text_package"}, {L"--ui-text-package", L"ui_text_package"}, {L"--text-edits", L"text_edits"}, {L"--text-mode", L"text_mode"},
         {L"--text-font-profile", L"text_font_profile"}, {L"--text-proportional", L"text_proportional"}, {L"--native-labels-package", L"native_labels_package"},

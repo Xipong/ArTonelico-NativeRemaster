@@ -241,30 +241,10 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
         std::string name_with_underscore;
         for (char c : trim(line.substr(0, eq))) name_with_underscore += c == ' ' || c == '-' ? '_' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         const std::string value = trim(line.substr(eq + 1));
-        if (name == "mousestick") {
-            const std::string v = squash(value);
-            if (v == "off" || v == "no" || v == "none" || v == "0") config.mouse_stick = 0;
-            else if (v == "left") config.mouse_stick = 1;
-            else if (v == "right") config.mouse_stick = 2;
-            else bad("mouse_stick is off, left or right, ignored");
-            continue;
-        }
-        if (name == "mouseinvert") {
-            const std::string v = squash(value);
-            if (v == "off" || v == "no" || v == "none" || v == "0") config.mouse_invert = 0;
-            else if (v == "x") config.mouse_invert = 1;
-            else if (v == "y") config.mouse_invert = 2;
-            else if (v == "both" || v == "xy") config.mouse_invert = 3;
-            else bad("mouse_invert is off, x, y or both, ignored");
-            continue;
-        }
-        if (name == "mousedeadzone") {
-            char *tail = nullptr;
-            const double v = std::strtod(value.c_str(), &tail);
-            if (value.empty() || *tail || !(v >= 0 && v <= 90)) bad("mouse_deadzone is a number from 0 to 90 (percent), ignored");
-            else config.mouse_deadzone = v / 100.0;
-            continue;
-        }
+        // Retired mouse-to-stick settings remain readable for existing keys.ini.
+        // Preserve them on unrelated writes; they no longer affect input.
+        if (name == "mousestick" || name == "mousespeed" ||
+            name == "mouseinvert" || name == "mousedeadzone") continue;
         if (name == "look") {
             const std::string v = squash(value);
             int found = -1;
@@ -287,13 +267,6 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
         if (name == "pace") {
             if (ps2::pace::parse(value)) config.pace = value;
             else bad("pace is 30, 20, 15, 60 or off, ignored");
-            continue;
-        }
-        if (name == "mousespeed") {
-            char *tail = nullptr;
-            const double v = std::strtod(value.c_str(), &tail);
-            if (value.empty() || *tail || !(v >= 0.1 && v <= 10.0)) bad("mouse_speed is a number from 0.1 to 10, ignored");
-            else config.mouse_speed = v;
             continue;
         }
         auto it = actions.find(name_with_underscore);
@@ -361,14 +334,6 @@ std::string default_file_text() {
         t += std::string(kInfo[a].name) + std::string(12 - std::min<std::size_t>(11, std::strlen(kInfo[a].name)), ' ') + "= " + list(c, a) + "\n";
     }
     t +=
-        "\n# The mouse can also push a stick (off, left or right). Off: the mouse only clicks. On: the pointer is locked in the window\n"
-        "# and moving the mouse pushes that stick; mouse_speed is how far (1 is a good start). mouse_invert turns a direction\n"
-        "# round: off, x (left and right), y (up and down) or both. mouse_deadzone (0 to 90 percent) pushes the stick that far\n"
-        "# as soon as the mouse moves, for games that ignore a stick pushed only a little.\n"
-        "mouse_stick = off\n"
-        "mouse_speed = 1\n"
-        "mouse_invert = off\n"
-        "mouse_deadzone = 0\n"
         "\n# How the picture is enlarged to the window (F2 in the game goes through these and writes the choice here):\n"
         "#   sharp_edges   sharp, and the jagged stairs along edges are smoothed (the default)\n"
         "#   sharp         a cubic enlargement plus light sharpening: text and the health bar keep their edges\n"

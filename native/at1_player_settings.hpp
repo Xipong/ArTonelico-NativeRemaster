@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -44,8 +45,33 @@ template<class Char> inline int parse_render_percent(std::basic_string_view<Char
     return std::find(render_percentages.begin(),render_percentages.end(),value)!=render_percentages.end()?value:0;
 }
 inline void require(bool ok, const std::string &why) { if (!ok) throw std::runtime_error(why); }
-inline const std::set<std::string> player_keys{"game_data","textures","music_pack","resource_pack","audio_mode","audio_device","background_audio","audio_buffer","profile","width","height","render_percent","widescreen","fullscreen","language","wall_textures","soundtrack","fps_limit","present_mode","frame_latency","cursor_scale","no_limit"};
-inline const std::set<std::string> ini_keys{"textures","music_pack","resource_pack","audio_mode","audio_device","background_audio","audio_buffer","profile","width","height","render_percent","fullscreen","user_data","language","wall_textures","soundtrack","text_package","ui_text_package","text_edits","battle_text","native_labels_package","native_battle_names","native_battle_commands","text_mode","text_font_profile","text_proportional","widescreen","skip_opening","game_data","cursor_scale","fps_limit","present_mode","frame_latency","no_limit"};
+inline const std::set<std::string> player_keys{"game_data","textures","music_pack","resource_pack","audio_mode","master_volume","audio_device","background_audio","audio_buffer","profile","width","height","render_percent","widescreen","fullscreen","language","wall_textures","soundtrack","fps_limit","present_mode","frame_latency","cursor_scale","no_limit"};
+inline const std::set<std::string> ini_keys{"textures","music_pack","resource_pack","audio_mode","master_volume","audio_device","background_audio","audio_buffer","profile","width","height","render_percent","fullscreen","user_data","language","wall_textures","soundtrack","text_package","ui_text_package","text_edits","battle_text","native_labels_package","native_battle_names","native_battle_commands","text_mode","text_font_profile","text_proportional","widescreen","skip_opening","game_data","cursor_scale","fps_limit","present_mode","frame_latency","no_limit"};
+// Read old video choices without making them executable or writable settings.
+// Keep them in the read snapshot so even a concurrent edit to a retired value
+// prevents Keep from overwriting the file. Launch and an explicit successful
+// save discard them; merely opening/cancelling the menu never edits the INI.
+inline bool retired_video_key(std::string_view key) { return key=="renderer"||key=="scale"; }
+inline void valid_retired_video_setting(std::string_view key,std::string_view value) {
+    if(key=="renderer") {
+        require(value=="native"||value=="pcsx2","invalid retired renderer setting; expected native or pcsx2");
+    } else if(key=="scale") {
+        unsigned scale=0;
+        require(!value.empty(),"invalid retired scale setting; expected 1..6");
+        for(const char ch:value) {
+            require(ch>='0'&&ch<='9',"invalid retired scale setting; expected 1..6");
+            scale=scale*10+unsigned(ch-'0');
+            require(scale<=6,"invalid retired scale setting; expected 1..6");
+        }
+        require(scale>=1,"invalid retired scale setting; expected 1..6");
+    }
+}
+inline Settings native_video_settings(Settings values) {
+    // The old multiplier described 640x448 GS rendering. There is no universal
+    // conversion to a percentage of an arbitrary output size. Leave an explicit
+    // render_percent intact; otherwise the native default remains 100 percent.
+    values.erase("renderer");values.erase("scale");return values;
+}
 inline void valid_utf8(const std::string &s);
 // Exact enumerated device names, never driver-specific paths/network endpoints.
 // Empty explicitly requests SDL's default. Bound and validate both frontend
@@ -78,10 +104,15 @@ inline std::map<std::basic_string<Char>,std::basic_string<Char>> audio_environme
     const auto text=[](const char*p){Text out;while(*p)out.push_back(Char(*p++));return out;};
     const auto read=[&](const char*key,const char*fallback){auto i=values.find(text(key));return i==values.end()?text(fallback):i->second;};
     const auto background=read("background_audio","play"),buffer=read("audio_buffer","1024"),device=read("audio_device","");
+    const auto volume=read("master_volume","100");
+    unsigned percent=0;
+    require(!volume.empty()&&volume.size()<=3,"master_volume must be 0..100");
+    for(const auto ch:volume){require(ch>=Char('0')&&ch<=Char('9'),"master_volume must be 0..100");percent=percent*10+unsigned(ch-Char('0'));}
+    require(percent<=100,"master_volume must be 0..100");
     valid_audio_device(device);
     require(background==text("play")||background==text("mute"),"background_audio must be play or mute");
     require(buffer==text("256")||buffer==text("512")||buffer==text("1024")||buffer==text("2048"),"audio_buffer must be 256, 512, 1024 or 2048 frames");
-    return {{text("PS2_AUDIO_BACKGROUND"),background},{text("PS2_AUDIO_BUFFER"),buffer},{text("PS2_AUDIO_DEVICE"),device}};
+    return {{text("PS2_MASTER_VOLUME"),volume},{text("PS2_AUDIO_BACKGROUND"),background},{text("PS2_AUDIO_BUFFER"),buffer},{text("PS2_AUDIO_DEVICE"),device}};
 }
 // Canonical advanced presentation configuration, shared by native launcher/GUI.
 // Auto adds no override: the backend keeps its supported-mode/default policy.
@@ -131,7 +162,8 @@ inline Settings parse(std::string text) {
         if(line[0]=='['&&line.back()==']'){section=lower(line.substr(1,line.size()-2));require(section=="launcher","unknown INI section");continue;}
         auto eq=line.find('=');require(section=="launcher"&&eq!=std::string::npos,"invalid INI line/section");
         auto key=lower(trim(line.substr(0,eq))),value=trim(line.substr(eq+1));
-        require(ini_keys.count(key)&&result.emplace(key,value).second,"unknown/duplicate INI key: "+key);
+        require((ini_keys.count(key)||retired_video_key(key))&&result.emplace(key,value).second,"unknown/duplicate INI key: "+key);
+        if(retired_video_key(key))valid_retired_video_setting(key,value);
     }
     return result;
 }
@@ -161,7 +193,7 @@ inline Settings read(const fs::path &path,bool required=false) {
     std::string text(65537,'\0');in.read(text.data(),std::streamsize(text.size()));text.resize(std::size_t(in.gcount()));require(!in.bad(),"cannot read INI");return parse(text);
 }
 inline Settings read_player(const fs::path &path) {
-    auto s=read(path);for(const auto &[key,value]:s){(void)value;require(player_keys.count(key),"unsupported player setting: "+key);}return s;
+    auto s=read(path);for(const auto &[key,value]:s){(void)value;require(player_keys.count(key)||retired_video_key(key),"unsupported player setting: "+key);}return s;
 }
 inline std::string serialize(const Settings &values) {
     std::string bytes="[launcher]\r\n";
@@ -220,6 +252,7 @@ struct Video {
     int render_percent=default_render_percent;
     bool widescreen=false;
     int present_mode=-1,frame_latency=-1; // -1 preserves unknown keys; host startup supplies requested values
+    int master_volume=-1; // -1 preserves unknown saved setting; 0..100 output-only gain
     int audio_mode=-1; // -1 preserves unknown legacy setting; 0 adaptive, 1 direct
     bool audio_device_known=false; // unknown snapshots preserve the saved exact name
     std::optional<std::string> texture_pack, music_pack; // persisted paths; nullopt leaves the current setting alone
@@ -235,6 +268,7 @@ inline Settings video_patch(const Video &v) {
     require(std::find(render_percentages.begin(),render_percentages.end(),v.render_percent)!=render_percentages.end(),"invalid render percentage");
     require(v.cursor==0||v.cursor==100||v.cursor==150||v.cursor==200,"invalid cursor setting");
     require(v.present_mode>=-1&&v.present_mode<int(presentation_modes.size())&&v.frame_latency>=-1&&v.frame_latency<=8,"invalid presentation setting");
+    require(v.master_volume>=-1&&v.master_volume<=100,"invalid master volume");
     require(v.audio_mode>=-1&&v.audio_mode<=1,"invalid audio mode");
     require(v.audio_background>=-1&&v.audio_background<=1,"invalid background audio");
     require(v.audio_buffer==-1||std::find(audio_buffers.begin(),audio_buffers.end(),v.audio_buffer)!=audio_buffers.end(),"invalid audio buffer");
@@ -245,6 +279,7 @@ inline Settings video_patch(const Video &v) {
     if(v.audio_device_known){valid_audio_device(v.audio_device);patch["audio_device"]=v.audio_device;}
     if(v.audio_background>=0)patch["background_audio"]=v.audio_background?"mute":"play";
     if(v.audio_buffer>=0)patch["audio_buffer"]=std::to_string(v.audio_buffer);
+    if(v.master_volume>=0)patch["master_volume"]=std::to_string(v.master_volume);
     if(v.audio_mode>=0)patch["audio_mode"]=v.audio_mode?"direct":"adaptive";
     if(v.present_mode>=0)patch["present_mode"]=presentation_modes[std::size_t(v.present_mode)];
     if(v.frame_latency>=0)patch["frame_latency"]=std::to_string(v.frame_latency);
@@ -259,6 +294,7 @@ inline Settings video_patch(const Video &v) {
 // Snapshot comparison prevents a menu opened earlier from replacing new settings.
 inline Settings save_video(const fs::path &path,const Settings &expected,const Video &v,const Video *previous=nullptr) {
     auto next=read_player(path);require(next==expected,"player settings changed externally; reopen the menu");
+    next=native_video_settings(std::move(next));
     auto patch=video_patch(v);
     // Preserve unrelated overrides and the named profile. Explicit client-size
     // edits are the exception: the launcher requires both axes and custom.

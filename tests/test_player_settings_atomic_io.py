@@ -67,15 +67,20 @@ def test_late_external_edit_refuses_keep_and_restores_preview(tmp_path):
 #include <cassert>
 std::filesystem::path path;
 bool edit_during_flush=false;
-const std::string external="[launcher]\r\nfps_limit=165\r\nlanguage=japanese\r\n";
+std::string external;
 int fixture_fsync(int fd){
     if(edit_during_flush){std::ofstream out(path,std::ios::binary);out<<external;}
     return ::fsync(fd);
 }
 #include "settings.hpp"
 int main(int argc,char**argv){
-    assert(argc==2);path=argv[1];host_settings::Session session;session.path=path;
+    assert(argc==2);path=argv[1];
+    for(bool retired:{false,true}) {
+    edit_during_flush=false;host_settings::Session session;session.path=path;
     at1_player_settings::atomic_ini(path,at1_player_settings::video_patch(session.current));
+    if(retired){std::ofstream out(path,std::ios::binary|std::ios::app);out<<"renderer=pcsx2\r\nscale=4\r\n";}
+    external=retired?at1_player_settings::serialize(at1_player_settings::video_patch(session.current))+"renderer=pcsx2\r\nscale=5\r\n"
+                    :"[launcher]\r\nfps_limit=165\r\nlanguage=japanese\r\n";
     session.edit();const auto expected=session.expected;session.draft.fps=120;
     int live=60;
     auto setter=[&](const host_settings::Video&v,std::string&){live=v.fps;return true;};
@@ -89,6 +94,7 @@ int main(int argc,char**argv){
     assert(actual==external);
     for(const auto& entry:std::filesystem::directory_iterator(path.parent_path()))
         assert(entry.path().filename().string().find(".new-")==std::string::npos);
+    }
 }
 '''
     cpp=tmp_path/'late.cpp';cpp.write_text(source);exe=tmp_path/'late'

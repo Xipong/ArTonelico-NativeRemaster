@@ -257,7 +257,7 @@ void Tap::take(std::vector<std::int16_t> &out) {
     data_.clear();
 }
 
-SoundPipe::SoundPipe(const PipeConfig &config) : config_(config), adaptive_requested_(config.stretch), adaptive_active_(config.stretch), marks_(512), pace_limit_ms_(config.pace_ms) {}
+SoundPipe::SoundPipe(const PipeConfig &config) : config_(config), adaptive_requested_(config.stretch), adaptive_active_(config.stretch), volume_requested_(std::clamp(config.master_volume,0,100)), volume_gain_(std::clamp(config.master_volume,0,100)*focus_ramp_frames), marks_(512), pace_limit_ms_(config.pace_ms) {}
 
 // ---- emulation thread
 
@@ -341,6 +341,7 @@ void SoundPipe::fade(std::int16_t *lr, std::size_t frames, bool in) {
 
 void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (*overlay)(std::int16_t *, std::size_t)) {
     const bool muted=muted_requested();
+    const int volume_target=volume_requested()*focus_ramp_frames;
     const bool adaptive=adaptive_requested();
     const bool mode_changed=adaptive!=adaptive_active_;
     adaptive_active_=adaptive;
@@ -422,12 +423,15 @@ void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (
     // Gate only the final device samples. Source position, timing, queue drain
     // and diagnostics continue normally while the window is in the background.
     // Integer gain is exact at unity/zero and identical for both channels.
-    if(muted||output_gain_!=focus_ramp_frames)for(std::size_t i=0;i<frames;++i) {
+    if(muted||output_gain_!=focus_ramp_frames||volume_target!=100*focus_ramp_frames||volume_gain_!=volume_target)for(std::size_t i=0;i<frames;++i) {
         if(muted&&output_gain_>0)--output_gain_;
         else if(!muted&&output_gain_<focus_ramp_frames)++output_gain_;
+        if(volume_gain_<volume_target)volume_gain_=std::min(volume_gain_+100,volume_target);
+        else if(volume_gain_>volume_target)volume_gain_=std::max(volume_gain_-100,volume_target);
         for(unsigned ch=0;ch<2;++ch) {
-            const int v=out[i*2+ch]*output_gain_;
-            out[i*2+ch]=static_cast<std::int16_t>((v+(v>=0?focus_ramp_frames/2:-focus_ramp_frames/2))/focus_ramp_frames);
+            constexpr std::int64_t divisor=std::int64_t(focus_ramp_frames)*focus_ramp_frames*100;
+            const std::int64_t v=std::int64_t(out[i*2+ch])*output_gain_*volume_gain_;
+            out[i*2+ch]=static_cast<std::int16_t>((v+(v>=0?divisor/2:-divisor/2))/divisor);
         }
     }
     if (playing_) heard_tap.add(out, frames);

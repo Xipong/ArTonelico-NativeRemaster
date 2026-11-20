@@ -52,7 +52,7 @@ void pc_cases(const std::filesystem::path &out) {
     check(masks[5]==8192&&masks[6]==16384,"SDL_A_Cross_confirm_B_Circle_cancel_not_raw_PS2_position");
     auto file=out/L"consequence-masks.bin";std::ofstream mf(file,std::ios::binary);for(auto mask:masks)mf.write(reinterpret_cast<char*>(&mask),2);mf.close();
     const auto id=SDL_JoystickInstanceID(joy);ai::Activity activity;
-    auto feed=[&](SDL_Event e,bool allowed=true){activity.motion(e,h.config,id,ip::Device::playstation,allowed);};
+    auto feed=[&](SDL_Event e,bool allowed=true){activity.motion(e,id,ip::Device::playstation,allowed);};
     SDL_Event e{};e.type=SDL_CONTROLLERDEVICEADDED;feed(e);
     check(ip::snapshot().device==ip::Device::keyboard_mouse,"connection_alone_never_changes_input_mode");
     e={};e.type=SDL_CONTROLLERAXISMOTION;e.caxis.which=id;e.caxis.axis=SDL_CONTROLLER_AXIS_LEFTX;e.caxis.value=1000;feed(e);
@@ -63,8 +63,7 @@ void pc_cases(const std::filesystem::path &out) {
     check(ip::label(ip::snapshot(),0).mark==ip::Mark::cross && ip::label(ip::snapshot(),1).mark==ip::Mark::circle,"PS_actual_action_symbols");
     e={};e.type=SDL_MOUSEMOTION;e.motion.xrel=1;feed(e);
     check(ip::snapshot().device==ip::Device::playstation,"unmapped_pointer_motion_is_not_meaningful_action");
-    auto mouse=h.config;mouse.mouse_stick=1;activity.motion(e,mouse,id,ip::Device::playstation,true);
-    check(ip::snapshot().device==ip::Device::keyboard_mouse,"mapped_mouse_motion_is_meaningful_action");
+    ip::accepted_input(ip::Device::keyboard_mouse); // an accepted digital action, not mouse motion
     e={};e.type=SDL_CONTROLLERAXISMOTION;e.caxis.which=id;e.caxis.axis=SDL_CONTROLLER_AXIS_LEFTX;e.caxis.value=20500;feed(e);
     check(ip::snapshot().device==ip::Device::keyboard_mouse,"held_stick_does_not_reselect_after_keyboard_mouse");
     check(ai::family(SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO,true)==ip::Device::nintendo_labels && ai::family(SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO,false)==ip::Device::nintendo_position,"Nintendo_labels_vs_position_hint_not_guessed");

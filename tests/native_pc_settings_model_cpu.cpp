@@ -49,14 +49,17 @@ int main() {
     fits(walls);
     model::View sound;
     sound.audio=true;
-    assert(model::build(sound,4).rows[4]=="> Basic settings");
+    assert(model::build(sound,4).rows[4]=="> More audio settings");
+    sound.audio_levels=true;
+    assert(model::build(sound,1).rows[1]=="> Basic settings");
+    assert(model::build(sound,4).rows[4]=="> Audio settings");
     sound.soundtrack_available=true;
-    page=model::build(sound,4);
-    assert(page.rows[4]=="> Soundtrack: Original"&&page.note=="Soundtrack: next launch");
+    page=model::build(sound,1);
+    assert(page.rows[1]=="> Soundtrack: Original"&&page.note=="Soundtrack: next launch");
     sound.next_installed_soundtrack=sound.soundtrack_pending=true;
-    page=model::build(sound,4);
-    assert(page.rows[4]=="> Soundtrack: Installed *");
-    assert(model::russian_line(5,page.rows[4],walls_ru)&&walls_ru==U"> Музыка: установленная *");
+    page=model::build(sound,1);
+    assert(page.rows[1]=="> Soundtrack: Installed *");
+    assert(model::russian_line(2,page.rows[1],walls_ru)&&walls_ru==U"> Музыка: установленная *");
     fits(sound);
     view.frame_latency=8;page=model::build(view,3);
     assert(page.rows[3]=="> Queue: 8 frames" && page.note=="Lower may reduce input delay");
@@ -94,8 +97,10 @@ int main() {
     view.advanced=false;
     std::snprintf(view.audio_output_name.data(),view.audio_output_name.size(),"USB headphones");
     page=model::build(view,0);
-    assert(page.rows[0]=="> Audio: Direct" && page.rows[1]=="  Background: Mute");
-    assert(page.note=="Direct: no stretch, may gap");
+    assert(page.rows[0]=="> Master volume: 100%" && page.rows[1]=="  Audio: Direct" && page.rows[2]=="  Background: Mute");
+    assert(page.note=="Final volume; BGM/SE unchanged");
+    assert(model::build(view,1).note=="Direct: no stretch, may gap");
+    assert(model::russian_line(1,page.rows[0],ru) && ru==U"> Общая громкость: 100%");
     assert(model::build(view,3).note=="USB headphones");
     view.save_for_restart=true;view.preview=true;page=model::build(view,5);
     assert(page.rows[5]=="> Keep / save changes" && page.rows[6]=="  Cancel / restore");
@@ -144,7 +149,9 @@ int main() {
     }
     view.advanced=false;
     for(int audio=0;audio<=1;++audio)for(int background=0;background<=1;++background) {
-        view.audio_mode=audio;view.audio_background=background;fits(view);
+        view.audio_mode=audio;view.audio_background=background;
+        for(int volume:{0,5,50,95,100}){view.master_volume=volume;fits(view);}
+        view.audio_levels=true;fits(view);view.audio_levels=false;
     }
     view.preview=true;fits(view);view.recovery=true;fits(view);
     for(unsigned seconds=0;seconds<=15;++seconds) {
