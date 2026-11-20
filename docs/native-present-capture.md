@@ -77,9 +77,9 @@ the new name. With capture unset, swap-chain usage is unchanged and no
 readback buffer, copy, map, wait or file I/O is added. Selected captures can
 stall the presenting owner and are not timing benchmarks.
 
-## No-game verification
+## Historical no-game verification
 
-From this checkout, using the shared Windows WGPU and compiler:
+Earlier baseline, using the shared Windows WGPU and compiler:
 
 ```sh
 /home/xipong/agent-work-main/scripts/agent-storage run --task at-present-dx12 \
@@ -93,3 +93,8 @@ against the expected 4:3 viewport, black bars and an overlay marker drawn in
 a bar. It checks rejection, deduplication and refusal to overwrite. Vulkan did
 not expose a surface-compatible adapter on the tested Windows non-input
 desktop; the test does not establish Vulkan/Proton or live gameplay acceptance.
+
+This Windows probe predates the PR17 follow-up and was not rerun for its source
+hold, cancellation or shutdown changes. Those changes were checked with the
+portable production-owner, host and capture lifecycle fixtures described in
+[presentation timing](presentation-timing.md).
