@@ -41,7 +41,7 @@ struct BufferCopy { WGPUBuffer from, to; std::uint64_t offset, destination, byte
 std::vector<MapRequest> pending_maps;
 std::vector<BufferCopy> copy_records;
 std::vector<std::unique_ptr<WGPUQuerySetImpl>> owned_queries;
-std::uint64_t cache_bytes = 0;
+std::uint64_t cache_bytes = 0, arena_upload_bytes = 0;
 std::vector<std::vector<std::uint32_t>> observed_cluts, raster_palettes;
 std::vector<Pipeline> executed;
 bool palette_consumer = false;
@@ -619,6 +619,7 @@ WGPUBindGroup wgpuDeviceCreateBindGroup(WGPUDevice, const WGPUBindGroupDescripto
 void wgpuBindGroupRelease(WGPUBindGroup) {}
 void wgpuQueueWriteBuffer(WGPUQueue, WGPUBuffer b, std::uint64_t offset, const void *data, std::size_t size) {
     if (b == ps2::gs::gpu::g_cache) { ++fake::cache_writes; fake::cache_bytes += size; }
+    if (b == ps2::gs::gpu::g_data) fake::arena_upload_bytes += size;
     if (size) std::memcpy(b->data() + offset, data, size);
 }
 WGPUCommandEncoder wgpuDeviceCreateCommandEncoder(WGPUDevice, const WGPUCommandEncoderDescriptor *) { return new WGPUCommandEncoderImpl; }

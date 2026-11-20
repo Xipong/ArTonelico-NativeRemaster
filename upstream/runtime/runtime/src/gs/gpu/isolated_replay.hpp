@@ -4,6 +4,7 @@
 #include <webgpu/webgpu.h>
 #include <array>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace ps2::gs::isolated_replay {
@@ -57,8 +58,17 @@ public:
     // Internal owned captures, never deserialized guest input. Pipeline lookup
     // supplies unchanged production pipelines, including their specialization.
     template<class Submissions,class Pipeline>
-    bool run(const Submissions&subs,Pipeline pipeline) {
+    bool run(const Submissions&subs,Pipeline pipeline,
+             std::span<const std::uint32_t> patch={},std::size_t patch_offset=0,
+             std::size_t patch_submission=~std::size_t{}) {
         if(!ready_||subs.empty()||subs.size()>1024)return false;
+        const typename Submissions::value_type *patched=nullptr;
+        if(!patch.empty()){
+            const auto index=patch_submission==~std::size_t{}?subs.size()-1:patch_submission;
+            if(index>=subs.size())return false;
+            patched=&subs[index];
+            if(patch_offset>patched->arena.size()||patch.size()>patched->arena.size()-patch_offset)return false;
+        }
         std::uint64_t captured=0;
         for(const auto &sub:subs){
             if(sub.params.size()%(kStride/4))return false;
@@ -86,6 +96,10 @@ public:
             if(!owned.params||!owned.data){valid=false;break;}
             if(!sub.params.empty())wgpuQueueWriteBuffer(queue_,owned.params,0,sub.params.data(),sub.params.size()*4);
             if(!sub.arena.empty())wgpuQueueWriteBuffer(queue_,owned.data,0,sub.arena.data(),sub.arena.size()*4);
+            // Only the selected private upload changes. Later occluders
+            // keep their order and the captured endpoints remain immutable.
+            if(&sub==patched)
+                wgpuQueueWriteBuffer(queue_,owned.data,patch_offset*4,patch.data(),patch.size()*4);
             for(const auto &w:sub.cache_writes){if(w.words.empty())continue;
                 auto b=buffer(w.words.size()*4,WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst);
                 if(!b){valid=false;break;}owned.uploads.push_back(b);

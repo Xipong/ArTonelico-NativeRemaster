@@ -118,6 +118,28 @@ int main() {
     assert(!ps2::at1_scene_capture::latest_pair(pair));
     ps2::at1_scene_provenance::minimum_serial.store(floor);
     assert(ps2::at1_scene_capture::latest_pair(pair));
+    // A real lifecycle boundary clears the last result even when no
+    // new DMA serial has been allocated since the previous boundary.
+    auto prior = pair;
+    const auto previous_registry = rr::snapshot(1);
+    ps2::at1_scene_capture::active=true;
+    ps2::at1_scene_capture::sprite_pending.active=true;
+    const auto interruptions=ps2::at1_scene_capture::stats.interrupted;
+    ps2::at1_scene_capture::retire_for_guest_reset();
+    Capture stale;
+    assert(!ps2::at1_scene_capture::latest(stale));
+    assert(!ps2::at1_scene_capture::latest_pair(pair));
+    assert(pair.after.source_frame==prior.after.source_frame);
+    assert(rr::snapshot(1).epoch!=previous_registry.epoch);
+    assert(!ps2::at1_scene_capture::active&&!ps2::at1_scene_capture::sprite_pending.active);
+    assert(ps2::at1_scene_capture::stats.interrupted==interruptions+1);
+    auto fresh=cb;
+    fresh.source_frame++;
+    fresh.transaction++;
+    fresh.serial_floor=ps2::at1_scene_provenance::minimum_serial.load();
+    ps2::at1_scene_capture::retain_completed(fresh);
+    assert(ps2::at1_scene_capture::latest(stale)&&stale.source_frame==fresh.source_frame);
+    assert(!ps2::at1_scene_capture::latest_pair(pair));
     ps2::at1_scene_capture::configure(false);
     assert(!ps2::at1_scene_capture::latest_pair(pair));
     auto candidate=sprite_motion_candidate(ca,first,cb,second,0.5f);
@@ -158,6 +180,10 @@ int main() {
     refuse([](auto&,auto&,auto&,auto&y){y.submission=7;});
     refuse([](auto&,auto&,auto&,auto&y){y.source.serial=1;});
     refuse([&](auto&,auto&,auto&,auto&y){y.shape[4]=f(std::numeric_limits<float>::infinity());});
+    refuse([&](auto&,auto&,auto&,auto&y){y.shape[4]=f(6.0625f);});
+    refuse([&](auto&,auto&,auto&,auto&y){y.shape[5]=f(-2.0625f);});
+    auto teleport=second;teleport.shape[4]=f(10);
+    assert(!sprite_motion_candidate(ca,first,cb,teleport,0.f));
     assert(!sprite_motion_candidate(ca,first,cb,second,-1));
     assert(!sprite_motion_candidate(ca,first,cb,second,std::numeric_limits<float>::quiet_NaN()));
     std::cout<<rejected<<" bound capture candidate refusals + owned midpoint PASS\n";

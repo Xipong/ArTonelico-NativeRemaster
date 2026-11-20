@@ -11,9 +11,9 @@ CONTROL = {'start': 0x3AA378, 'stop': 0x3A7968, 'pause': 0x3A96B0,
 POLL = {'status': 0x3A7A74, 'time': 0x3A7E0C, 'sample_count': 0x3A81C4,
         'completed': 0x3A913C, 'loop_count': 0x3A93DC}
 
-def track_timelines(events, loss):
+def track_timelines(events, loss, include_cue_witnesses=False):
     """Correlate original observations, never authorize a second playback clock."""
-    pending, active, rows = {}, {}, []
+    pending, active, awaiting_stop_return, rows = {}, {}, {}, []
     previous_ordinal = -1
     control_loss = bool(loss.get('control_capacity_dropped', 0))
     def issue(row, text):
@@ -35,6 +35,7 @@ def track_timelines(events, loss):
             raise ValueError('invalid register snapshot')
         if pc == CONTROL['start']:
             handle = r[4]
+            awaiting_stop_return.pop(handle, None)
             old = active.pop(handle, None)
             if old: old['ended_by'] = 'handle_reused'
             pending[handle] = (r[5], r[6], ordinal)
@@ -47,6 +48,7 @@ def track_timelines(events, loss):
             row = {'generation': len(rows)+1, 'archive': start[0], 'member': start[1],
                    'start_ordinal': start[2], 'success_ordinal': ordinal,
                    'time_polls': 0, 'first_time': None, 'last_time': None,
+                   'time_witnesses': [], 'stop_ordinal': None, 'stop_return_ordinal': None,
                    'first_clock': None, 'last_clock': None, 'controls': [],
                    'issues': [], 'ended_by': 'capture_end',
                    'playback_synchronized': False, 'replacement_allowed': False}
@@ -61,7 +63,17 @@ def track_timelines(events, loss):
             if handle in pending and r[31] == 0x3aa408: continue
             pending.pop(handle, None)
             row = active.pop(handle, None)
-            if row: row['ended_by'] = 'stop'
+            awaiting_stop_return.pop(handle, None)
+            if row:
+                row['ended_by'] = 'stop'
+                row['stop_ordinal'] = ordinal
+                awaiting_stop_return[handle] = row
+            continue
+        if pc == 0x3a7984:
+            handle = r[16]
+            row = awaiting_stop_return.pop(handle, None)
+            if row is not None and snapshot(e, handle) is not None:
+                row['stop_return_ordinal'] = ordinal
             continue
         name = next((name for name in ('pause', 'volume', 'loop_flag') if CONTROL[name] == pc), None)
         row = active.get(r[4] if name else r[16])
@@ -112,9 +124,15 @@ def track_timelines(events, loss):
         if row['first_time'] is None:
             row['first_time'] = time; row['first_clock'] = current_clock
         row['last_time'] = time; row['last_clock'] = current_clock; row['time_polls'] += 1
+        if current_clock is not None and 'adma' in current_clock:
+            row['time_witnesses'].append((ordinal, time, current_clock['adma']['sink_frames']))
+    if not include_cue_witnesses:
+        for row in rows:
+            for key in ('time_witnesses', 'stop_ordinal', 'stop_return_ordinal'):
+                del row[key]
     return rows
 
-def summarize(trace):
+def summarize(trace, include_cue_witnesses=False):
     if trace.get('format') != 'at1-adxt-passive-v1':
         raise ValueError('unsupported capture format')
     if trace.get('elf_sha256') != ELF_SHA256:
@@ -132,17 +150,78 @@ def summarize(trace):
             'first_clock': clocks[0] if clocks else None,
             'last_clock': clocks[-1] if clocks else None,
             'source_position_semantics': 'SoundPipe nominal input position, not DAC clock; flush/WSOLA can jump',
-            'track_timelines': track_timelines(events, trace['loss']),
+            'track_timelines': track_timelines(events, trace['loss'], include_cue_witnesses),
             'original_time_semantics': 'Game time includes queue estimates and optional guest-tick smoothing; not a per-track DAC clock',
             'playback_synchronized': False, 'replacement_allowed': False,
             'readiness': 'Evidence only; hook presence alone does not prove native playback ownership or complete coverage'}
 
-def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('trace',type=Path)
-    args=parser.parse_args()
-    with args.trace.open('rb') as f:
-        raw=f.read(LIMIT+1)
-    if len(raw)>LIMIT:raise ValueError('capture exceeds 9 MiB bound')
-    print(json.dumps(summarize(json.loads(raw)),indent=2))
+def qualify_cue(report, archive, member):
+    """Check an isolated observed lifecycle, never authorize a takeover."""
+    issues = []
+    loss = report['loss']
+    # Intentional coalescing/stride sampling is compatible with positive
+    # observations. Capacity loss is not: it can hide a competing lifecycle.
+    for reason in ('control_capacity_dropped', 'poll_capacity_dropped', 'poll_evicted'):
+        count = loss.get(reason)
+        if type(count) is not int or count < 0:
+            issues.append(f'missing_or_invalid_{reason}')
+        elif count:
+            issues.append(reason)
+    rows = report['track_timelines']
+    matches = [r for r in rows if (r['archive'], r['member']) == (archive, member)]
+    if len(matches) != 1:
+        issues.append('expected_exactly_one_observed_requested_cue')
+    else:
+        row = matches[0]
+        issues.extend(i for i in row['issues'] if i not in issues)
+        if row['stop_return_ordinal'] is None:
+            issues.append('missing_stop_return')
+        # Look at starts/stops, not just overlapping GetTime clocks. The
+        # runtime counters are shared by other cues and never attribute PCM.
+        for other in rows:
+            if other is row:
+                continue
+            if ((row['stop_return_ordinal'] is None or other['start_ordinal'] < row['stop_return_ordinal'])
+                    and (other['stop_return_ordinal'] is None or other['stop_return_ordinal'] > row['start_ordinal'])):
+                issues.append('overlapping_observed_cue')
+                break
+        pause = [e for e in row['controls'] if e['kind'] == 'pause']
+        if [e['value_u32'] for e in pause] != [1, 0]:
+            issues.append('expected_one_pause_then_resume')
+        else:
+            pause_at, resume_at = (e['ordinal'] for e in pause)
+            before = [w for w in row['time_witnesses'] if w[0] < pause_at]
+            after = [w for w in row['time_witnesses'] if w[0] > resume_at]
+            if not before:
+                issues.append('missing_pre_pause_time_and_adma')
+            if len(after) < 2:
+                issues.append('missing_post_resume_time_and_adma')
+            else:
+                (_, (a, a_rate), a_sink), (_, (b, b_rate), b_sink) = after[0], after[-1]
+                if b * a_rate <= a * b_rate or b_sink <= a_sink:
+                    issues.append('no_post_resume_clock_progress')
+    return {'archive': archive, 'member': member, 'observed_lifecycle_complete': not issues,
+            'issues': issues, 'playback_synchronized': False, 'replacement_allowed': False}
 
-if __name__=='__main__':main()
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('trace', type=Path)
+    parser.add_argument('--qualify-cue', nargs=2, type=lambda v: int(v, 0),
+                        metavar=('ARCHIVE', 'MEMBER'),
+                        help='require one observed start→pause→resume→stop lifecycle')
+    args = parser.parse_args()
+    if args.qualify_cue is not None and not all(0 <= v <= 0xffffffff for v in args.qualify_cue):
+        parser.error('ARCHIVE and MEMBER must fit unsigned 32-bit integers')
+    with args.trace.open('rb') as f:
+        raw = f.read(LIMIT+1)
+    if len(raw)>LIMIT:raise ValueError('capture exceeds 9 MiB bound')
+    report = summarize(json.loads(raw), include_cue_witnesses=args.qualify_cue is not None)
+    if args.qualify_cue is not None:
+        report['cue_qualification'] = qualify_cue(report, *args.qualify_cue)
+    print(json.dumps(report, indent=2))
+    return int(args.qualify_cue is not None and not report['cue_qualification']['observed_lifecycle_complete'])
+
+
+if __name__=='__main__':
+    raise SystemExit(main())

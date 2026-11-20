@@ -60,10 +60,11 @@ std::optional<SpriteMotionCandidate> sprite_motion_candidate(
         if(ra.shape[i]!=rb.shape[i])return {};
     const float ax=std::bit_cast<float>(ra.shape[4]),ay=std::bit_cast<float>(ra.shape[5]);
     const float bx=std::bit_cast<float>(rb.shape[4]),by=std::bit_cast<float>(rb.shape[5]);
-    const float dx=(bx-ax)*alpha,dy=(by-ay)*alpha;
-    if(!std::isfinite(ax)||!std::isfinite(ay)||!std::isfinite(bx)||!std::isfinite(by)||
-       !std::isfinite(dx)||!std::isfinite(dy))return {};
-    return SpriteMotionCandidate{dx,dy};
+    // This experiment has no cut/teleport owner. Reject large *endpoint*
+    // differences, even for a small interpolation weight in the same tile.
+    const float dx=bx-ax,dy=by-ay;
+    if(!std::isfinite(dx)||!std::isfinite(dy)||std::abs(dx)>4.f||std::abs(dy)>4.f)return {};
+    return SpriteMotionCandidate{dx*alpha,dy*alpha};
 }
 // Diagnostic owned replay only. Caller must never promote success to proof of
 // actor generations, full-camera continuity, background coverage or safe display.

@@ -327,6 +327,77 @@ void planner(const std::filesystem::path &root, bool background = false) {
     std::printf("native HD planner: PASS (background=%u, actual plan_hd, arena payload, dedup, draw count, feedback refusal)\n",
                 unsigned(background));
 }
+void resident(const std::filesystem::path &root) {
+    save(root/"1-2-00000893.dds",dds(16,16));
+    auto s=source(PSMT8,5,4);g_hd.configure(root.string());feed_source(s);
+    std::string key;g_hd.lookup(s.request,&key);
+    const auto path=root/(key+".dds");
+    auto data=dds(128,64);
+    save(path,data);g_hd.configure(root.string());feed_source(s);
+    State st{};st.ctx[0].tex0=s.request.tex0;st.texa=s.request.texa;
+    std::uint32_t w[kSetupWords];make_setup(st,0x110,w);
+    std::uint32_t prim[kPrimWords]={};
+    const auto plan=[&]() {
+        g_batch.setups.assign(w,w+kSetupWords);g_batch.hd={s.request};
+        g_batch.fbp=0;g_batch.fbw=1;g_batch.fpsm=0;g_batch.minx=g_batch.miny=0;g_batch.maxx=g_batch.maxy=7;
+        g_batch.prims.append(prim,kPrimWords);
+        const auto at=plan_hd(1);reset_batch();return at;
+    };
+    g_mode=Mode::primary;
+    const auto gpu_resident=fake::buffer(2*(data.size()-128));
+    g_texture_resident.buffer=gpu_resident;
+    g_texture_resident.capacity=gpu_resident->bytes.size();
+    const auto verify=[&](std::uint32_t expected,bool warm,std::size_t offset) {
+        const auto descriptor=plan();
+        check(descriptor!=~0u,"replacement not admitted");
+        const auto word_offset=g_arena.data()[descriptor];
+        const auto span=data.size()-128;
+        const auto arena_size=g_arena.size()*4;
+        const auto copies=fake::copy_records.size(), bytes0=fake::arena_upload_bytes;
+        check(g_arena.data()[word_offset]==expected,"CPU capture payload changed");
+        fake::put(g_data,word_offset,0xdeadc0de); // stale arena storage is not evidence of a hit
+        g_commands.push_back({kDisplay,1,1,push_params({0})});
+        submit();post::drain();
+        check(fake::arena_upload_bytes-bytes0==arena_size-(warm?span:0),"host upload did not omit only the resident payload");
+        check(fake::copy_records.size()==copies+1,"resident transfer missing or duplicated");
+        const auto &copy=fake::copy_records.back();
+        check(copy.from==(warm?gpu_resident:g_data) && copy.to==(warm?g_data:gpu_resident) &&
+              copy.offset==(warm?offset:word_offset*4) && copy.destination==(warm?word_offset*4:offset) &&
+              copy.bytes==span,"resident transfer direction/range differs");
+        check(fake::word(g_data,word_offset)==expected && fake::word(gpu_resident,offset/4)==expected &&
+              fake::word(g_data,descriptor+1)==128,"warm/cold transfer produced wrong shader arena");
+    };
+    verify(0x68880080,false,0);verify(0x68880080,true,0);verify(0x68880080,true,0);
+
+    // Incoherent original source must fail before selected-resident lookup.
+    g_hd.reset();
+    check(plan()==~0u && g_texture_resident.transfers.empty(),"unproved source hit the resident pool");
+
+    // Same key, different selected bytes/revision, even when the old range is
+    // still allocated. The old contents must not be reused or overwritten.
+    put32(data,128,0x88888888);
+    save(path,data);g_hd.configure(root.string());feed_source(s);
+    verify(0x88888888,false,data.size()-128);
+    verify(0x88888888,true,data.size()-128);
+    check(fake::word(gpu_resident,0)==0x68880080,"new generation overwrote independent resident bytes");
+
+    // Another generation at full capacity uses exact CPU bytes this submit;
+    // the next frame can warm a new pool because preceding copies are ordered.
+    put32(data,128,0xfedcba98);
+    save(path,data);g_hd.configure(root.string());feed_source(s);
+    const auto descriptor=plan();
+    check(descriptor!=~0u && g_texture_resident.transfers.empty() && g_texture_resident.rollover,
+          "full resident pool must keep the ordinary material");
+    const auto byte0=fake::arena_upload_bytes;
+    const auto size=g_arena.size()*4;
+    const auto word_offset=g_arena.data()[descriptor];
+    g_commands.push_back({kDisplay,1,1,push_params({0})});
+    submit();post::drain();
+    check(fake::word(g_data,word_offset)==0xfedcba98 && fake::arena_upload_bytes-byte0==size &&
+          !g_texture_resident.used && g_texture_resident.entries.empty(),"rollover was not bounded by the submit");
+    verify(0xfedcba98,false,0);verify(0xfedcba98,true,0);
+    std::printf("NATIVE_HD_RESIDENT PASS: next-submit hits save %zu host bytes/copy; capture data intact\n",data.size()-128);
+}
 void lru(const std::filesystem::path &root) {
     auto first=source(PSMT8,5,4);g_hd.configure(root.string());feed_source(first);const auto k1=expected(first);
     auto second=first;second.bytes[0]^=7;feed_source(second);const auto k2=expected(second);
@@ -361,6 +432,10 @@ void decode() {
 int main(int argc,char **argv) {
     using namespace ps2::gs::gpu;
     try {
+        if(argc==3 && std::string(argv[1])=="--resident") {
+            fake::init();std::filesystem::path root(argv[2]);std::filesystem::create_directories(root);
+            hdtest::resident(root);return 0;
+        }
         if(argc==3 && std::string(argv[1])=="--invalidation") {
             fake::init();std::filesystem::path root(argv[2]);std::filesystem::create_directories(root);
             hdtest::invalidation(root);return 0;

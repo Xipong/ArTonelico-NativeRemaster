@@ -6,6 +6,7 @@
 #include <charconv>
 #include <cstring>
 #include <ostream>
+#include <stdexcept>
 
 namespace ps2::at1_native_music {
 // Composition order preserves one owner and all original hook call sites.

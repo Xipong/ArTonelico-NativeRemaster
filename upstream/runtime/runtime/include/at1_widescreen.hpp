@@ -2,6 +2,7 @@
 
 #include "ps2/cpu.hpp"
 #include "at1_ui_coordinates.hpp"
+#include "at1_encounter_gauge.hpp"
 #include <cstdint>
 #include <array>
 #include <span>
@@ -37,6 +38,8 @@ public:
     bool enabled() const noexcept { return enabled_; }
     std::uint64_t observation_3d_hits() const noexcept { return hits_3d_; }
     std::uint64_t observation_2d_hits() const noexcept { return hits_2d_; }
+    std::uint64_t prepared_encounter_vertices() const noexcept { return prepared_encounter_vertices_; }
+    std::uint64_t native_encounter_packet_tails() const noexcept {return native_encounter_packet_tails_;}
 
     // Read-only markers at the original projection consumers. All source
     // instructions run unchanged; the marker owns no guest camera or matrix.
@@ -107,6 +110,17 @@ public:
     std::uint64_t party_bar_xyz(const Cpu&, std::uint64_t xyz) noexcept;
     // AFTER the unchanged original XYZ store. The source witness is independent
     // of the widescreen preference; placement belongs to the native renderer.
+    // The pinned encounter caller prepares the whole family before entering
+    // the old list renderer. Bind that immutable input to its own endpoints.
+    void bind_prepared_encounter(const Cpu &,const at1_encounter_gauge::PreparedDraw *) noexcept;
+    // Exact type-0 AT_ENCOUNT leaf. Material setup, queue reservation and any
+    // yield already happened on the retail route; a refusal writes nothing.
+    bool emit_encounter_packet_tail(Cpu &) noexcept;
+    // Native layout for one prepared type-0 record; original call stays put.
+    bool prepare_encounter_tint(Cpu &) noexcept;
+    std::uint64_t native_encounter_tints() const noexcept {return native_encounter_tints_;}
+    bool prepare_encounter_type0(Cpu &) noexcept;
+    std::uint64_t native_encounter_type0_layouts() const noexcept {return native_encounter_type0_layouts_;}
     void hud_panel_store(const Cpu&,std::uint32_t sprite,std::uint32_t address,std::uint64_t original) noexcept;
     void hud_number_store(const Cpu&,std::uint32_t address,std::uint64_t original) noexcept;
     void hud_bar_store(const Cpu&,std::uint32_t address,std::uint64_t original) noexcept;
@@ -123,6 +137,17 @@ public:
     void movie_packet() noexcept;
 
 private:
+    struct EncounterInput {
+        at1_encounter_gauge::PreparedDraw draw{};
+        std::uint32_t caller_stack{};
+        std::uint64_t frame{}, epoch{};
+    };
+    EncounterInput encounter_input_{};
+    std::uint64_t prepared_encounter_vertices_{}, native_encounter_packet_tails_{}, native_encounter_type0_layouts_{};
+    std::uint64_t native_encounter_tints_{};
+    const at1_encounter_gauge::PreparedSprite *encounter_type0_source(const Cpu &) const noexcept;
+    bool prepared_encounter_xyz(std::uint32_t stack,std::uint32_t sprite,
+                                std::uint64_t &xyz) const noexcept;
     struct SortedModel { std::uint32_t object{}, depth{}; };
     struct SortedModels {
         const Cpu *cpu{};

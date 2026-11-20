@@ -139,11 +139,25 @@ for start, skip in (('00150438', '00150488'), ('001504F4', '00150544')):
     SORTED_MODEL_CHANGES[start] = (old, old.replace(
         'c.r[15].d[0] == 0ull', f'c.r[15].d[0] == 0ull || (c.r[15].w[0] & {SORTED_MODEL_TAG})'))
 GAUGE_UNIT = 'unit_0032.cpp'
+GAUGE_TINT_LABEL = 'L_0011660C:\n'
+GAUGE_TINT_CALL = f'    if ({SESSION}.prepare_encounter_tint(c)) goto L_00116668;\n'
+GAUGE_PACKET_LABEL = 'L_00114914:\n'
+GAUGE_PACKET_CALL = f'    if ({SESSION}.emit_encounter_packet_tail(c)) goto L_00114A04;\n'
+GAUGE_TYPE0_LABEL = 'L_00118B58:\n'
+GAUGE_TYPE0_TARGET = 'L_AT1_ENCOUNTER_TYPE0_CALL:\n'
+GAUGE_TYPE0_CALL = f'    if ({SESSION}.prepare_encounter_type0(c)) goto {GAUGE_TYPE0_TARGET.strip().removesuffix(":")};\n'
+GAUGE_TYPE0_CALL_ANCHOR = ('    set32(c.r[8], c.r[30].w[0] + c.r[8].w[0]);\n'
+                          '    c.budget -= 5;\n')
 # Start label, the original call's return PC, and the call's budget (including
 # its delay slot). Keep that jal and its continuation, remove only data prep.
 GAUGE_SPANS = ((0x1cad50, 0x1cadb4, 4, 'prepare_tint'),
                (0x1cadb4, 0x1cae58, 18, 'prepare_fill'))
-GAUGE_INCLUDE = '#include "at1_encounter_gauge.hpp"\n'
+GAUGE_INCLUDE = '#include "at1_encounter_gauge.hpp"\n#include "at1_widescreen.hpp"\n'
+GAUGE_PREPARED_SOURCE = (
+    '    { ps2::at1_encounter_gauge::PreparedDraw draw;\n'
+    '      const bool prepared = ps2::at1_encounter_gauge::capture_prepared_draw_before_call(c, draw);\n'
+    f'      {SESSION}.bind_prepared_encounter(c, prepared ? &draw : nullptr); }}\n'
+)
 ADAPTER_SOURCES = ('native/at1_ui_coordinates.hpp', 'native/at1_widescreen.hpp', 'native/at1_widescreen.cpp',
                    'native/at1_model_visibility.hpp', 'native/at1_model_visibility_sources.hpp',
                    'native/at1_hud_packets.hpp', 'native/at1_window_ui.hpp', 'native/at1_native_ui.hpp',
@@ -405,7 +419,10 @@ def composition_original(name, source):
     raw=source[len(INCLUDE):]
     raw=raw.replace(".category_panel_xyz(", ".party_panel_xyz(").replace(".list_number_xyz(", ".party_number_xyz(")
     if name=='unit_0003.cpp': raw=party_bar_stage(raw,inverse=True)
-    if name=='unit_0005.cpp': raw=category_arrow_stage(raw,inverse=True)
+    if name=='unit_0005.cpp':
+        raw=encounter_tint_stage(raw,inverse=True)
+        raw=encounter_packet_stage(raw,inverse=True)
+        raw=category_arrow_stage(raw,inverse=True)
     for pc, unit, lo, hi, base, offset, expression in VALUE_SITES:
         if name != f'unit_{unit}.cpp': continue
         old=f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
@@ -413,6 +430,7 @@ def composition_original(name, source):
         if raw.count(wrapped)!=1: raise ValueError('wide inverse seam drift')
         raw=raw.replace(wrapped,old,1)
     if name=='unit_0006.cpp':
+        raw=encounter_type0_stage(raw,inverse=True)
         old='    st64((c.r[19].w[0] + 88u), c.r[17].d[0]);\n'
         wrapped=hud_value_store(old,'party_number_xyz(c, c.r[17].d[0])',19,88,'c.r[17].d[0]')
         if raw.count(wrapped)!=1: raise ValueError('wide numeric inverse seam drift')
@@ -420,6 +438,42 @@ def composition_original(name, source):
     if sha(raw.encode()) != COMPOSITION_UNITS[name]:
         raise ValueError('wide inverse complete source drift')
     return raw
+
+
+def encounter_tint_stage(source, inverse=False):
+    hooked = GAUGE_TINT_LABEL + GAUGE_TINT_CALL
+    before, after = (hooked, GAUGE_TINT_LABEL) if inverse else (GAUGE_TINT_LABEL, hooked)
+    if source.count(before) != 1 or (not inverse and GAUGE_TINT_CALL in source):
+        raise ValueError('encounter tint seam drift')
+    return source.replace(before, after, 1)
+
+
+def encounter_packet_stage(source, inverse=False):
+    hooked = GAUGE_PACKET_LABEL + GAUGE_PACKET_CALL
+    before, after = (hooked, GAUGE_PACKET_LABEL) if inverse else (GAUGE_PACKET_LABEL, hooked)
+    if source.count(before) != 1 or (not inverse and GAUGE_PACKET_CALL in source):
+        raise ValueError('encounter packet tail seam drift')
+    return source.replace(before, after, 1)
+
+
+def encounter_type0_stage(source, inverse=False):
+    start, end = GAUGE_TYPE0_LABEL, 'L_00118B90:\n'
+    if source.count(start) != 1 or source.count(end) != 1 or source.index(start) >= source.index(end):
+        raise ValueError('encounter type0 dispatch boundary drift')
+    a,b=source.index(start),source.index(end)
+    body=source[a:b]
+    before=GAUGE_TYPE0_CALL_ANCHOR
+    after=before.replace('    c.budget -= 5;\n', GAUGE_TYPE0_TARGET + '    c.budget -= 5;\n')
+    seam=GAUGE_TYPE0_LABEL+GAUGE_TYPE0_CALL
+    if inverse:
+        if body.count(seam)!=1 or body.count(after)!=1:
+            raise ValueError('encounter type0 inverse seam drift')
+        body=body.replace(seam,GAUGE_TYPE0_LABEL,1).replace(after,before,1)
+    else:
+        if body.count(before)!=1 or GAUGE_TYPE0_CALL in body or GAUGE_TYPE0_TARGET in body:
+            raise ValueError('encounter type0 call seam drift')
+        body=body.replace(GAUGE_TYPE0_LABEL,seam,1).replace(before,after,1)
+    return source[:a]+body+source[b:]
 
 
 def model_visibility_stage(source, inverse=False):
@@ -550,7 +604,14 @@ def composition_transform(files, apply):
     changed_arrow=category_arrow_stage(original_arrow)
     for pc in ('00114490','001146EC','0011471C'):
         hooks[pc]={'unit':'unit_0005.cpp','kind':'source-scoped category arrow XYZ'}
-    if apply: texts['unit_0005.cpp']=changed_arrow
+    prepared_leaf = encounter_packet_stage(changed_arrow)
+    hooks['00114914']={'unit':'unit_0005.cpp','kind':'source-scoped native encounter packet tail'}
+    tinted = encounter_tint_stage(prepared_leaf)
+    hooks['0011660C']={'unit':'unit_0005.cpp','kind':'source-scoped native encounter alpha modulation'}
+    if apply: texts['unit_0005.cpp']=tinted
+    layout = encounter_type0_stage(texts['unit_0006.cpp'])
+    hooks['00118B58']={'unit':'unit_0006.cpp','kind':'source-scoped native encounter type0 layout'}
+    if apply: texts['unit_0006.cpp']=layout
 
     gauge = texts[GAUGE_UNIT]
     for start, resume, call_budget, method in GAUGE_SPANS:
@@ -565,7 +626,10 @@ def composition_transform(files, apply):
                                 'resume_after_call': f'{resume:08X}',
                                 'statement_sha256': sha(gauge[a:b].encode())}
         if apply:
-            gauge = gauge[:a] + f'    ps2::at1_encounter_gauge::{method}(c);\n' + gauge[b:]
+            prep = f'    ps2::at1_encounter_gauge::{method}(c);\n'
+            if method == 'prepare_fill':
+                prep += GAUGE_PREPARED_SOURCE
+            gauge = gauge[:a] + prep + gauge[b:]
     texts[GAUGE_UNIT] = gauge
     return {n: ((GAUGE_INCLUDE if n == GAUGE_UNIT else INCLUDE) + t).encode()
             for n, t in texts.items()}, hooks

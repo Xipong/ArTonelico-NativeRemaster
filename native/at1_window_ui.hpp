@@ -3,6 +3,7 @@
 // separate source adapter; no framebuffer/scissor or game aspect enters here.
 #include "at1_ui_coordinates.hpp"
 #include "at1_native_ui.hpp"
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cmath>
@@ -125,6 +126,10 @@ struct Draw {
     float left{},top{},right{},bottom{};
     std::uint32_t rgba{},side{},offset{},reserved{}; // side=0 fill, else24/96
     float u0{},v0{},u1{},v1{};
+    bool operator==(const Draw &other) const {
+        using Words=std::array<std::uint32_t,12>;
+        return std::bit_cast<Words>(*this)==std::bit_cast<Words>(other);
+    }
 };
 static_assert(sizeof(Draw)==48);
 struct Packet {
@@ -186,6 +191,18 @@ public:
         auto &slot=pending_[layer->packet.layer==Layer::hud?0:1];
         if(slot && layer->packet.frame<slot->packet.frame)return false;
         slot=std::move(layer);return true;
+    }
+    // Only the unsealed HUD candidate may be extended. Shown layers are
+    // deliberately inaccessible here: GPU jobs can still own their buffers.
+    Image *pending_hud(const Packet &next) {
+        const auto &slot=pending_[0];
+        if(next.layer!=Layer::hud || !slot || next.frame<=last_frame_)return nullptr;
+        const auto &old=slot->packet;
+        if(old.frame!=next.frame || old.owner_epoch!=next.owner_epoch || old.space!=next.space)return nullptr;
+        if(old.draws.size()>=next.draws.size() || old.atlas.size()>next.atlas.size() ||
+           !std::equal(old.draws.begin(),old.draws.end(),next.draws.begin()) ||
+           !std::equal(old.atlas.begin(),old.atlas.end(),next.atlas.begin()))return nullptr;
+        return slot.get();
     }
     void seal(std::uint64_t frame) {
         if(frame && frame==last_frame_)return; // same retained source

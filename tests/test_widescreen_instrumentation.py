@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -17,6 +18,20 @@ spec = importlib.util.spec_from_file_location('instrument_widescreen_units', ROO
 wide = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wide)
 PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
+
+
+def retail_inputs():
+    return (Path(os.environ.get('AT1_ELF') or PRIVATE / 'retail-files/SLPS_256.04'),
+            Path(os.environ.get('AT1_WIDE_GENERATED') or PRIVATE / 'generated/retail-2f0a3fe2-text-ascii'))
+
+
+def retail_cxx():
+    override = shlex.split(os.environ.get('CXX', ''))
+    if override:
+        return override
+    compiler = shutil.which('clang++') or shutil.which('g++')
+    assert compiler, 'requires existing C++20 compiler'
+    return [compiler]
 
 
 def put_sources(folder):
@@ -45,7 +60,9 @@ def put_sources(folder):
         if unit == '0005':
             text += ('L_00114490:\nL_0011449C:\n'
                      '    st64((c.r[13].w[0] + 48u), c.r[15].d[0]);\n'
-                     '    st64((c.r[13].w[0] + 64u), c.r[15].d[0]);\nL_00114720:\n')
+                     '    st64((c.r[13].w[0] + 64u), c.r[15].d[0]);\nL_00114720:\nL_00114914:\n' + wide.GAUGE_TINT_LABEL)
+        if unit == '0006':
+            text += wide.GAUGE_TYPE0_LABEL + wide.GAUGE_TYPE0_CALL_ANCHOR + 'L_00118B90:\n'
         if unit == '000C':
             for _, src in wide.FALLBACK_SITES:
                 text += (f'    ld128((c.r[{src}].w[0]) & ~15u, c.r[15]);\n'
@@ -208,14 +225,16 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
     assert changed == {'unit_0090.cpp', 'unit_0028.cpp', *wide.COMPOSITION_UNITS, *wide.VISIBILITY_UNITS}
     assert set(result['hooks']) == {
         '003424C0', '001A2520', '0010F784', '0010F7BC', '00127E40', '00128144', '001284F8',
-        '00114490', '001146EC', '0011471C', '001149AC', '00114A00',
-        '00114E98', '00114F14', '00115C58', '00115C8C', '0011A110', '0011A1B0',
+        '00114490', '001146EC', '0011471C', '00114914', '001149AC', '00114A00',
+        '00114E98', '00114F14', '0011660C', '00118B58', '00115C58', '00115C8C', '0011A110', '0011A1B0',
         '00120C90', '00120C98', '00131E28', '00131ED8', '001329B4', '001329C8', '0014D554',
         '001CAD50', '001CADB4', '00120590', '001205C0', '001209C8', '001209D0', '0014FCEC',
         *wide.SORTED_MODEL_CHANGES,
     }
     gauge = (output / wide.GAUGE_UNIT).read_text()
-    assert gauge.removeprefix(wide.GAUGE_INCLUDE).replace(
+    assert gauge.count(wide.GAUGE_PREPARED_SOURCE) == 1
+    assert gauge.index(wide.GAUGE_PREPARED_SOURCE) < gauge.index('    c.budget -= 18;')
+    assert gauge.removeprefix(wide.GAUGE_INCLUDE).replace(wide.GAUGE_PREPARED_SOURCE,'').replace(
         '    ps2::at1_encounter_gauge::prepare_tint(c);\n', '    // fake prep\n').replace(
         '    ps2::at1_encounter_gauge::prepare_fill(c);\n', '    // fake prep\n') == before[wide.GAUGE_UNIT].decode()
     # The old field-marker patch remains retired. Only three authenticated
@@ -243,6 +262,9 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
         restored = re.sub(r'^    \(void\)ps2::at1_widescreen::session\(\)\.[^\n]+;\n', '', restored, flags=re.M)
         restored = re.sub(r'^    ps2::at1_widescreen::session\(\)\.hud_(?:panel|number|bar)_store\([^\n]+;\n', '', restored, flags=re.M)
         restored = restored.replace(wide.ARROW_QUAD_CALL, '').replace(wide.MOVIE_CALL, '')
+        restored = restored.replace(wide.GAUGE_PACKET_CALL, '').replace(wide.GAUGE_TINT_CALL, '')
+        if owner == 'unit_0006.cpp':
+            restored = wide.encounter_type0_stage(restored,inverse=True)
         assert restored == before[owner].decode()
     text3 = (output / 'unit_0090.cpp').read_text()
     assert wide.DIV_1 + wide.CALL_3D + wide.DIV_2 in text3
@@ -412,8 +434,7 @@ def test_binding_json_rejects_ambiguous_values(tmp_path, value):
 
 def test_actual_private_transformed_slices_use_session_and_preserve_text_guards(tmp_path):
     """Execute production-generated hooks, not a separately hand-inserted callback."""
-    elf = PRIVATE / 'retail-files/SLPS_256.04'
-    source = PRIVATE / 'generated/retail-2f0a3fe2-text-ascii'
+    elf, source = retail_inputs()
     include = ROOT / 'upstream/runtime/runtime/include'
     if not elf.is_file() or not source.is_dir():
         pytest.skip('requires private exact-retail ELF/AOT; never downloads game data')
@@ -482,10 +503,9 @@ def test_actual_private_transformed_slices_use_session_and_preserve_text_guards(
 '''
     main = tmp_path / 'harness.cpp'
     main.write_text(harness)
-    cxx = shutil.which('clang++') or shutil.which('g++')
-    assert cxx, 'requires existing C++20 compiler'
+    cxx = retail_cxx()
     binary = tmp_path / 'actual-hooks'
-    command = [cxx, '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-Wno-unused-parameter',
+    command = [*cxx, '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-Wno-unused-parameter',
                '-I' + str(ROOT / 'native'), '-I' + str(include), str(ROOT / 'native/at1_widescreen.cpp'),
                str(slices), str(main), '-o', str(binary)]
     compile_result = subprocess.run(command, capture_output=True, text=True, timeout=120)
@@ -506,8 +526,7 @@ def test_composition_complete_unit_drift_is_refused_even_after_fresh_snapshot(bo
 
 def test_actual_private_ui_geometry_movie_frames_and_composition(tmp_path):
     """Run transformed consumers to their real packet writes, with no GS/game loop."""
-    elf = PRIVATE / 'retail-files/SLPS_256.04'
-    source = PRIVATE / 'generated/retail-2f0a3fe2-text-ascii'
+    elf, source = retail_inputs()
     include = ROOT / 'upstream/runtime/runtime/include'
     if not elf.is_file() or not source.is_dir():
         pytest.skip('private retail input required')
@@ -533,9 +552,8 @@ def test_actual_private_ui_geometry_movie_frames_and_composition(tmp_path):
     binding = wide.snapshot(source, elf)
     output = tmp_path / 'ui-generated'
     wide.instrument(source, output, elf, binding)
-    cxx = shutil.which('clang++') or shutil.which('g++')
-    assert cxx
-    common = [cxx, '-std=c++20', '-I' + str(ROOT / 'native'), '-I' + str(include)]
+    cxx = retail_cxx()
+    common = [*cxx, '-std=c++20', '-I' + str(ROOT / 'native'), '-I' + str(include)]
     syntax = subprocess.run([*common, '-fsyntax-only', '-I' + str(output),
         *(str(output/n) for n in wide.COMPOSITION_UNITS)], capture_output=True, text=True, timeout=120)
     assert syntax.returncode == 0, syntax.stderr

@@ -1,6 +1,8 @@
 // The Python driver appends the authenticated generated draw/packet slices.
 #include "at1_widescreen.hpp"
 #include "at1_encounter_gauge.hpp"
+#include "at1_hud_packets.hpp"
+#include "at1_window_ui.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/mmi.hpp"
@@ -9,6 +11,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -39,6 +42,24 @@ void unit_000F(Cpu&,unsigned,unsigned);
 void unit_0032(Cpu&,unsigned,unsigned);
 void retail_unit_0032(Cpu&,unsigned,unsigned);
 
+namespace {
+using CpuImage=std::array<std::uint8_t,sizeof(Cpu)>;
+std::vector<CpuImage> type0_args;
+std::vector<std::pair<CpuImage,std::uint64_t>> tint_results;
+bool tracing_type0=false;
+}
+void fixture_type0_args(const Cpu &cpu) {
+    if (!tracing_type0) return;
+    CpuImage bytes{};
+    std::memcpy(bytes.data(),&cpu,bytes.size());
+    type0_args.push_back(bytes);
+}
+void fixture_tint_result(const Cpu &cpu) {
+    if (!tracing_type0) return;
+    CpuImage bytes{};
+    std::memcpy(bytes.data(),&cpu,bytes.size());
+    tint_results.emplace_back(bytes,ld64(0xa7a778));
+}
 void check(bool ok,const char *message) { if (!ok) throw std::runtime_error(message); }
 // Seed the already-uploaded texture/state boundary; do not simulate the GS.
 void unit_0003(Cpu &c,unsigned entry,unsigned) {
@@ -67,6 +88,7 @@ struct GuestDraw {
     std::array<std::uint8_t, 64> context{};
     std::array<std::uint8_t, 4096> stack{};
     std::array<std::uint8_t, 256> gif{};
+    std::optional<at1_encounter_gauge::PreparedDraw> prepared;
 
     void capture(const Cpu &c) {
         cpu=c;
@@ -79,6 +101,11 @@ struct GuestDraw {
         copy(context,kContext);
         copy(stack,kSp-stack.size());
         copy(gif,kBuffer);
+        if (c.pc==0x119060 && c.r[31].w[0]==at1_encounter_gauge::kDrawReturn) {
+            prepared.emplace();
+            check(at1_encounter_gauge::capture_prepared_draw(c,*prepared),"bound producer capture");
+            check(prepared->count==(ld8(kWidget+87)?3u:2u),"prepared family coverage");
+        }
     }
 
     void compare_to(const GuestDraw &other) const {
@@ -91,6 +118,16 @@ struct GuestDraw {
         check(widget==other.widget && list==other.list && sprite==other.sprite,"guest widget/descriptor/sprite bytes");
         check(context==other.context && stack==other.stack,"guest context/stack bytes");
         check(gif==other.gif,"GIF bytes differ from retail AOT");
+        check(bool(prepared)==bool(other.prepared),"producer capture availability");
+        if (prepared) {
+            check(prepared->x==other.prepared->x && prepared->y==other.prepared->y &&
+                  prepared->count==other.prepared->count,"producer capture geometry");
+            for(unsigned i=0;i<prepared->count;++i) {
+                check(prepared->sprites[i].descriptor==other.prepared->sprites[i].descriptor &&
+                      prepared->sprites[i].sprite==other.prepared->sprites[i].sprite,
+                      "producer capture source bytes differ from retail AOT");
+            }
+        }
     }
 };
 
@@ -98,21 +135,25 @@ using Gauge = void (*)(Cpu&,unsigned,unsigned);
 struct DrawInput {
     unsigned percent, hue=1;
     bool visible=true, animate=false;
+    std::int32_t alpha_scale=128;
 };
 
 Packets draw(const std::vector<std::uint8_t> &elf,DrawInput in,Route route=Route::retail,
-             Gauge gauge=unit_0032, GuestDraw *final=nullptr, std::array<GuestDraw, 2> *resume=nullptr) {
+             Gauge gauge=unit_0032, GuestDraw *final=nullptr, std::array<GuestDraw, 2> *resume=nullptr,
+             bool scratch=false) {
     // Restore the mutable retail fill and descriptor, not synthetic packets.
     std::memcpy(g_ram+kList,elf.data()+kList-0xff000,4*48);
     std::memcpy(g_ram+kFill,elf.data()+kFill-0xff000,20);
     std::memset(g_ram+kWidget,0,96);
     std::memset(g_ram+kContext,0,64);
-    std::memset(g_ram+kBuffer,0x5a,256);
+    auto *packet_memory=scratch?g_spr:g_ram+kBuffer;
+    const auto packet_address=scratch?kScratchpadBase:kBuffer;
+    std::memset(packet_memory,0x5a,256);
     std::memset(g_ram+kSp-4096,0xa5,4096);
-    st32(kContext,kBuffer);
+    st32(kContext,packet_address);
     st32(kContext+48,0);
     st64(kTexture+32,kTex0);
-    st32(0xc265dc,128); // Native RGBAQ alpha multiplier (unity).
+    st32(0xc265dc,std::uint32_t(in.alpha_scale));
     st64(0xa7a778,0x80808080);
     st32(0xa7a798,0);
 
@@ -173,12 +214,12 @@ Packets draw(const std::vector<std::uint8_t> &elf,DrawInput in,Route route=Route
     }
     const auto return_pc=route==Route::cloned_list || route==Route::wrong_sprite ? 0x1cae58u : kReturn;
     check(c.pc==return_pc && c.r[29].w[0]==kSp,"native draw return/stack ABI");
-    const auto size=ld32(kContext)-kBuffer;
+    const auto size=ld32(kContext)-packet_address;
     check(size==(route!=Route::retail ? 3u : !in.visible ? 0u : !in.percent ? 2u : 3u)
                  *sizeof(SpritePacket),"native packet count");
     if (final) final->capture(c);
     Packets packets(size/sizeof(SpritePacket));
-    if (size) std::memcpy(packets.data(),g_ram+kBuffer,size);
+    if (size) std::memcpy(packets.data(),packet_memory,size);
     return packets;
 }
 
@@ -221,6 +262,7 @@ int main(int argc,char **argv) { try {
             equivalent({percent,hue,true,true});
         }
     equivalent({70,76,false});
+    equivalent({0,1},true);
     equivalent({61,1},true);
     equivalent({100,99,true,true},true);
     constexpr std::array<unsigned,4> fills{100,61,1,0};
@@ -255,6 +297,95 @@ int main(int argc,char **argv) { try {
     check(draw(elf,{100})==stock[0],"movie must stay classic");
     const auto movie=patch.finish_frame(frame);
     check(movie.aspect==DisplayAspect::native_4_3 && movie.ui_vertices==0,"movie presentation changed");
+    // Exercise the selected replacement on the real source owners. The
+    // exact generated fallback still runs when live guest code drift refuses
+    // the native tail; toggling the checked source word does not alter AOT.
+    namespace hud=at1::hud_packets;
+    hud::enabled=true;
+    hud::frame_provider=+[]()->std::uint64_t{return 77;};
+    constexpr unsigned tail_pc=0x114914;
+    const auto tail_word=ld32(tail_pc);
+    constexpr unsigned layout_pc=0x118b58;
+    const auto layout_word=ld32(layout_pc);
+    constexpr unsigned tint_pc=0x11660c;
+    const auto tint_word=ld32(tint_pc);
+    unsigned tails=0,layouts=0,tints=0;
+    for(unsigned percent=0;percent<=100;++percent) {
+        for(const auto input:{DrawInput{percent,1},DrawInput{percent,99,true,true},DrawInput{percent,55,true,true,-127}}) {
+            check(patch.begin_frame(++frame),"packet tail comparison frame");
+            const auto before=patch.native_encounter_packet_tails();
+            const auto layouts_before=patch.native_encounter_type0_layouts();
+            GuestDraw original,native;
+            std::array<GuestDraw,2> original_resume,native_resume;
+            const auto tints_before=patch.native_encounter_tints();
+            type0_args.clear();tint_results.clear();tracing_type0=true;
+            st32(tail_pc,tail_word^1);st32(layout_pc,layout_word^1);st32(tint_pc,tint_word^1);
+            const auto old=draw(elf,input,Route::retail,unit_0032,&original,&original_resume);
+            check(patch.native_encounter_packet_tails()==before,"live code drift admitted");
+            check(patch.native_encounter_type0_layouts()==layouts_before,"layout source drift admitted");
+            const auto original_args=type0_args;type0_args.clear();
+            check(patch.native_encounter_tints()==tints_before,"tint source drift admitted");
+            const auto original_tints=tint_results;tint_results.clear();
+            st32(tail_pc,tail_word);st32(layout_pc,layout_word);st32(tint_pc,tint_word);
+            const auto now=draw(elf,input,Route::retail,unit_0032,&native,&native_resume);
+            tracing_type0=false;
+            check(!type0_args.empty() && type0_args==original_args,"type0 retained call CPU arguments changed");
+            check(old==now,"native tail changed retail GIF");
+            original.compare_to(native);
+            for(unsigned i=0;i<original_resume.size();++i)original_resume[i].compare_to(native_resume[i]);
+            check(patch.native_encounter_packet_tails()-before==now.size(),"original encounter tail was not bypassed");
+            check(patch.native_encounter_type0_layouts()-layouts_before==now.size(),
+                "type0 layout was not natively prepared for each emitted sprite");
+            // At zero fill the guest still visits its descriptor, but its
+            // unowned empty sprite is intentionally left on the original tint path.
+            check(tint_results.size()==3 && tint_results==original_tints,
+                "type0 tint changed retail CPU or RGBAQ");
+            check(patch.native_encounter_tints()-tints_before==now.size(),
+                "original encounter tint was not bypassed");
+            tails+=unsigned(now.size());layouts+=unsigned(now.size());tints+=unsigned(now.size());
+            patch.finish_frame(frame);
+        }
+    }
+    std::cout<<"PASS native encounter RGBAQ tint: "<<tints<<" matched retail CPU and RGBAQ results\n";
+    check(tails>0 && layouts==tails && tints==tails,"no native producer coverage");
+    std::cout<<"PASS native encounter type0 layout: "<<layouts<<" layouts, matching guest output and retained calls\n";
+
+    at1::window_ui::publish_display({1280,720,1920,1080,3});
+    check(patch.begin_frame(++frame),"scratch tail comparison frame");
+    const auto run_scratch=[&](bool native) {
+        std::array<std::uint64_t,30> lanes{};
+        for(unsigned i=0;i<lanes.size();++i)
+            lanes[i]=scratch_revision::snapshot64(i*8).revision;
+        st32(tail_pc,native?tail_word:tail_word^1);
+        const auto before=patch.native_encounter_packet_tails();
+        const auto packets=draw(elf,{61},Route::retail,unit_0032,nullptr,nullptr,true);
+        check(packets.size()==3 && patch.native_encounter_packet_tails()-before==(native?3u:0u),
+            "scratch native tail coverage");
+        for(unsigned i=0;i<lanes.size();++i)
+            check(scratch_revision::snapshot64(i*8).revision-lanes[i]==unsigned(i%10!=9),
+                "scratch lane revision or padding changed");
+        auto claims=hud::seal(0,{g_spr,3*80});
+        check(hud::accept(claims,3*80) && claims.count==6,"authentic scratch XYZ was not sealed");
+        for(unsigned i=0;i<6;++i) {
+            const auto &v=claims.vertices[i];
+            check(v.offset==80*(i/2)+(i%2?64u:48u) &&
+                v.actual==packets[i/2][i%2?8u:6u] && v.original==v.actual &&
+                v.family==hud::Family::encounter,"scratch HUD endpoint proof changed");
+        }
+        return packets;
+    };
+    const auto scratch_old=run_scratch(false);
+    check(scratch_old==run_scratch(true),"native scratch GIF bytes changed");
+    const auto before_watch=patch.native_encounter_packet_tails();
+    g_watch_on=true; // Empty watch range; still refuse the grouped native tail.
+    const auto watched=draw(elf,{61});
+    g_watch_on=false;
+    check(watched==scratch_old && patch.native_encounter_packet_tails()==before_watch,
+        "memory watch mode bypassed original producer");
+    patch.finish_frame(frame);
+
+    std::cout<<"PASS native scratch packet tail: 3 sprites, same lane revisions and 6 sealed XYZ claims\n";
+    std::cout<<"PASS actual native packet tail: "<<tails<<" tails, matched guest state and GIF bytes\n";
     std::cout<<"PASS native encounter draw vs retail AOT: fill 0..100, hue/animation variants, guest state and GIF bytes, depth resumes, wide geometry and ownership\n";
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; } }

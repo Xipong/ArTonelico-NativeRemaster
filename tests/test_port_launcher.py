@@ -716,6 +716,131 @@ class LauncherTests(unittest.TestCase):
                 self.assertEqual(sorted(p.relative_to(data).as_posix() for p in data.rglob('*')), before)
         self.assertFalse((self.fixture / 'user-data').exists())
 
+    def test_scene_replay_requires_bounded_opt_in_and_no_hd(self):
+        key = 'PS2_GPU_REPLAY_VERIFY'
+        data = self.root / 'scene replay данные'
+        data.mkdir()
+        scene = builder.winpath(data / 'scene.json')
+        base = ('--dry-run', '--user-data', builder.winpath(data))
+        ret, plan = self.call(*base)
+        self.assertEqual(ret.returncode, 0, plan)
+        self.assertNotIn(key, plan['environment'])
+        opt = ('--scene-capture', scene, '--no-hd', '--frames', '1300')
+        ret, plan = self.call(*base, *opt, '--qa-scene-replay', '001200')
+        self.assertEqual(ret.returncode, 0, plan)
+        self.assertEqual(plan['environment'][key], '1200')
+        self.assertEqual(plan['environment']['PS2_SCENE_CAPTURE'], scene)
+        midpoint_key = 'PS2_GPU_MIDPOINT_OUTPUT'
+        self.assertNotIn(midpoint_key, plan['environment'])
+        present_key = 'PS2_GPU_MIDPOINT_PRESENT'
+        self.assertNotIn(present_key, plan['environment'])
+        ret, plan = self.call(*base, *opt, '--qa-midpoint-present')
+        self.assertEqual(ret.returncode, 2, plan)
+        ret, plan = self.call(*base, *opt, '--qa-scene-replay', '1200', '--qa-midpoint-present')
+        self.assertEqual(ret.returncode, 0, plan)
+        self.assertEqual(plan['environment'][present_key], '1')
+        file = data / 'owned midpoint.ppm'
+        path = builder.winpath(file)
+        ret, plan = self.call(*base, *opt, '--qa-scene-replay', '1200', '--qa-midpoint-output', path)
+        self.assertEqual(ret.returncode, 0, plan)
+        self.assertEqual(plan['environment'][midpoint_key], path)
+        for options in [
+            (*opt, '--qa-midpoint-output', path),
+            (*opt, '--qa-scene-replay', '1200', '--qa-midpoint-output', builder.winpath(self.root / 'outside.ppm')),
+            (*opt, '--qa-scene-replay', '1200', '--qa-midpoint-output', builder.winpath(data / 'wrong.txt')),
+        ]:
+            ret, plan = self.call(*base, *options)
+            self.assertEqual(ret.returncode, 2, plan)
+            self.assertFalse(list(data.iterdir()))
+        for options, frame in [(opt, '1'), (opt, '1300'), (opt, '9999999999999999999'),
+                               (opt[:2] + opt[3:], '1200'), (opt[2:], '1200'),
+                               (opt + ('--snapshot', builder.winpath(data / 'raster.ppm')), '1200')]:
+            with self.subTest(options=options, frame=frame):
+                ret, plan = self.call(*base, *options, '--qa-scene-replay', frame)
+                self.assertEqual(ret.returncode, 2, plan)
+                self.assertFalse(list(data.iterdir()))
+        self.assertFalse(list(data.iterdir()))
+        file.write_bytes(b'keep previous comparison')
+        ret, plan = self.call(*base, *opt, '--qa-scene-replay', '1200', '--qa-midpoint-output', path)
+        self.assertEqual(ret.returncode, 2, plan)
+        self.assertIn('overwrite', plan['error'])
+        self.assertEqual(file.read_bytes(), b'keep previous comparison')
+
+    def test_original_music_cue_is_explicit_and_bounded(self):
+        key = 'PS2_AT1_QA_ORIGINAL_MUSIC_CUE'
+        ret, payload = self.call('--dry-run', '--qa-original-music-cue', '00')
+        self.assertEqual(ret.returncode, 0, payload)
+        self.assertEqual(payload['environment'][key], '0')
+        ret, payload = self.call('--dry-run')
+        self.assertEqual(ret.returncode, 0, payload)
+        self.assertNotIn(key, payload['environment'])
+        for val in ('-1', '2147483648', '0x1', ''):
+            ret, payload = self.call('--dry-run', '--qa-original-music-cue', val)
+            self.assertEqual(ret.returncode, 2, payload)
+        pack_dir = self.root / 'cue-other-music'
+        pack_dir.mkdir()
+        manifest = pack_dir / 'tracks.txt'
+        manifest.write_text('synthetic launch-plan input', encoding='utf8')
+        ret, payload = self.call('--dry-run', '--qa-original-music-cue', '0',
+                                 '--music-pack', builder.winpath(manifest))
+        self.assertEqual(ret.returncode, 2, payload)
+        self.assertIn('requires the original soundtrack', payload['error'])
+        self.assertFalse((self.fixture / 'user-data').exists())
+
+    def test_native_adx_qa_is_separate_and_explicit(self):
+        original = 'PS2_AT1_QA_ORIGINAL_MUSIC_CUE'
+        strict = 'PS2_AT1_QA_REQUIRE_NATIVE_ADX'
+        ret, payload = self.call('--dry-run', '--qa-require-native-adx', '0017')
+        self.assertEqual(ret.returncode, 0, payload)
+        self.assertEqual(payload['environment'][original], '17')
+        self.assertEqual(payload['environment'][strict], '1')
+        ret, payload = self.call('--dry-run', '--qa-original-music-cue', '17')
+        self.assertEqual(ret.returncode, 0, payload)
+        self.assertNotIn(strict, payload['environment'])
+        ret, payload = self.call('--dry-run', '--qa-original-music-cue', '17', '--qa-require-native-adx', '17')
+        self.assertEqual(ret.returncode, 2, payload)
+        self.assertIn('select only one music cue QA mode', payload['error'])
+        ret, payload = self.call('--dry-run', '--qa-require-native-adx', '-1')
+        self.assertEqual(ret.returncode, 2, payload)
+
+    def test_encounter_qa_override_is_explicit(self):
+        key = 'PS2_AT1_QA_NO_ENCOUNTER_GS_FALLBACK'
+        normal, payload = self.call('--dry-run')
+        self.assertEqual(normal.returncode, 0, payload)
+        self.assertNotIn(key, payload['environment'])
+        qa, payload = self.call('--dry-run', '--qa-native-encounter-only')
+        self.assertEqual(qa.returncode, 0, payload)
+        self.assertEqual(payload['environment'][key], '1')
+        self.assertFalse(payload['launched'])
+        self.assertFalse((self.fixture / 'user-data').exists())
+
+    def test_frame_timing_is_explicit_and_cannot_overwrite(self):
+        data = self.root / 'timing данные'
+        data.mkdir()
+        target = data / 'frame-timing.txt'
+        path = builder.winpath(target)
+        opts = ('--dry-run', '--user-data', builder.winpath(data))
+        result, payload = self.call(*opts, '--frames', '1200', '--frame-timing', path)
+        self.assertEqual(result.returncode, 0, payload)
+        self.assertEqual(payload['environment']['PS2_FRAME_LOG'], path)
+        self.assertFalse(list(data.iterdir()))
+        result, payload = self.call(*opts, '--frames', '1200')
+        self.assertEqual(result.returncode, 0, payload)
+        self.assertNotIn('PS2_FRAME_LOG', payload['environment'])
+        for diagnostic in [('--frame-timing', path),
+                           ('--frames', '1200', '--frame-timing', path, '--scene-audit', '10,20'),
+                           ('--frames', '1200', '--frame-timing', builder.winpath(self.root / 'outside.txt')),
+                           ('--frames', '1200', '--frame-timing', builder.winpath(data / 'other.json'))]:
+            with self.subTest(diagnostic=diagnostic):
+                result, payload = self.call(*opts, *diagnostic)
+                self.assertEqual(result.returncode, 2, payload)
+                self.assertFalse(list(data.iterdir()))
+        target.write_bytes(b'previous measurement')
+        result, payload = self.call(*opts, '--frames', '1200', '--frame-timing', path)
+        self.assertEqual(result.returncode, 2, payload)
+        self.assertIn('overwrite', payload['error'])
+        self.assertEqual(target.read_bytes(), b'previous measurement')
+
     def test_snapshot_boundaries_reject_before_launch_mutation(self):
         data = self.root / 'capture owned'
         data.mkdir()

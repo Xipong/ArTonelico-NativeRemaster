@@ -1,4 +1,5 @@
 #include "at1_model_transport.hpp"
+#include "at1_scene_capture.hpp"
 #include "dmac.hpp"
 #include "gs/gif.hpp"
 #include "vif.hpp"
@@ -612,7 +613,7 @@ void sync_vu_thread() {
 
 void machine_state(state::Stream &s) {
     scratch_revision::invalidate();
-    at1_scene_provenance::invalidate();
+    at1_scene_capture::retire_for_guest_reset();
     at1::native_packets::reset();
     if (native_labels_cold_boot())
         throw std::runtime_error("native labels require process cold boot; memory cards unchanged");
@@ -743,7 +744,7 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
     }
     reset_native_input(); // retire old actions before any instruction/RAM replacement
     scratch_revision::invalidate();
-    at1_scene_provenance::invalidate();
+    at1_scene_capture::retire_for_guest_reset();
     at1::native_packets::reset();
     at1_desktop_pointer::session().cancel(); // invalidate old native UI before any RAM replacement
     if (at1_fastboot::session().phase() != at1_fastboot::Phase::disabled)

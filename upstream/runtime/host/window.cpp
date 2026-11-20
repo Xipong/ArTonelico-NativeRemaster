@@ -2377,12 +2377,24 @@ struct FrameLog {
     std::FILE *file = nullptr;
     std::uint64_t last_counter = 0, last_prims = 0, last_interpreted = 0;
     double last_cpu = 0;
-    FrameLog() {
+    bool start() {
+        // The embedded player clears inherited PS2_* before invoking the game.
+        // Do not inspect the environment or touch files during static initialization.
         const std::string path = ps2::os::env("PS2_FRAME_LOG");
-        if (!path.empty()) {
-            file = ps2::os::open(path, "w");
-            if (file) std::fprintf(file, "frame wall_ms cpu_ms wait_window_ms wait_sound_ms shapes interpreted audio_ms\n");
+        if (path.empty()) return true;
+        file = ps2::os::open(path, "wx");
+        if (!file) {
+            std::fprintf(stderr, "[frame-timing] cannot create a new timing log\n");
+            return false;
         }
+        last_counter = last_prims = last_interpreted = 0;
+        last_cpu = 0;
+        std::fprintf(file, "frame wall_ms cpu_ms wait_window_ms wait_sound_ms shapes interpreted audio_ms\n");
+        return true;
+    }
+    void finish() {
+        if (file) std::fclose(file);
+        file = nullptr;
     }
     void frame(double wait_window_ms, double wait_sound_ms, double queued_ms) {
         const std::uint64_t now = SDL_GetPerformanceCounter();
@@ -3095,6 +3107,8 @@ static void report_presentation_statistics() {
 }
 
 int run_window(const std::function<int()> &emulate) {
+    if (!g_frame_log.start()) return 1;
+    struct CloseTimingLog { ~CloseTimingLog() { g_frame_log.finish(); } } close_timing_log;
     ps2::at1_scene_capture::configure(!ps2::os::env("PS2_SCENE_CAPTURE").empty(),ps2::frames_run);
     const bool want_native_snapshot = !ps2::os::env("PS2_NATIVE_SNAPSHOT").empty();
     g_gpu_present = attach_gpu();
@@ -3218,6 +3232,7 @@ int run_window(const std::function<int()> &emulate) {
     g_cursor.release();
     if (g_card.state.load() == 0) SDL_Quit();  // a key card still open is on a thread inside SDL: the program ends without taking SDL down under it
     if (ps2::g_options.on_exit) ps2::g_options.on_exit();  // the host's log copy hands over the last lines before the process ends
+    g_frame_log.finish();  // _Exit bypasses the guard in threaded player builds.
     std::fflush(nullptr);
 #if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER)
     port::complete_embedded_window(result);

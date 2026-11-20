@@ -6,6 +6,7 @@
 #include "at1_window_ui.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/fpu.hpp"
+#include "ps2/mmi.hpp"
 #include "at1_model_visibility.hpp"
 #include "at1_model_visibility_sources.hpp"
 #include <algorithm>
@@ -943,6 +944,194 @@ void hud_store(const Cpu &c,std::uint32_t address,std::uint64_t original,
     hud::stage(v);
 }
 }
+void Patch::bind_prepared_encounter(const Cpu &c,
+    const at1_encounter_gauge::PreparedDraw *draw) noexcept {
+    namespace hud=::at1::hud_packets;
+    encounter_input_={};
+    const auto frame=hud::source_frame();
+    const auto sp=c.r[29].w[0];
+    if(!enabled_ || frame_movies_ || !hud::enabled.load(std::memory_order_acquire) ||
+       !draw || (draw->count!=2 && draw->count!=3) || !frame ||
+       !stack_fits(sp,16) || sp<2384 || c.r[5].w[0]!=at1_encounter_gauge::kList)return;
+    encounter_input_={*draw,sp,frame,hud::epoch.load(std::memory_order_acquire)};
+}
+
+bool Patch::prepared_encounter_xyz(std::uint32_t stack,std::uint32_t sprite,
+                                  std::uint64_t &xyz) const noexcept {
+    namespace hud=::at1::hud_packets;
+    using namespace at1_encounter_gauge;
+    const auto &input=encounter_input_;
+    if(!input.frame || input.frame!=hud::source_frame() ||
+       input.epoch!=hud::epoch.load(std::memory_order_acquire) ||
+       input.caller_stack!=stack+2384u)return false;
+    const auto desc=ld32(stack+40);
+    if(desc==kFillDescriptor && input.draw.count!=3)return false;
+    const unsigned index=desc==kList?0u:desc==kFillDescriptor?1u:input.draw.count-1;
+    const auto &record=input.draw.sprites[index];
+    if(std::memcmp(record.descriptor.data(),g_ram+desc,record.descriptor.size()) ||
+       std::memcmp(record.sprite.data(),g_ram+sprite,record.sprite.size()))return false;
+
+    // These authored backing/frame extents are checked by the private field
+    // differential. Width of the live fill comes from the prepared sprite.
+    const unsigned fill_width=unsigned(record.sprite[10])|(unsigned(record.sprite[11])<<8);
+    const int x0=desc==kList?457:desc==kFillDescriptor?587-int(fill_width):436;
+    const int x1=desc==kList+96?640:587;
+    const int y0=desc==kList+96?334:399;
+    const int y1=desc==kList+96?448:413;
+    const auto point=[&](int x,int y)->std::optional<std::uint32_t> {
+        const auto gx=(std::int64_t(input.draw.x)+kGsOriginX+x)*16;
+        const auto gy=(std::int64_t(input.draw.y)+kGsOriginY+y)*16;
+        if(gx<0 || gx>65535 || gy<0 || gy>65535)return {};
+        return std::uint32_t(gx)|(std::uint32_t(gy)<<16);
+    };
+    const auto first=point(x0,y0), second=point(x1,y1);
+    const auto actual=std::uint32_t(xyz);
+    if(!first || !second || (actual!=*first && actual!=*second))return false;
+    // Preserve retail Z. Source-derived XY is used only after exact validation
+    // against today's packet while the original material/list call still runs.
+    xyz=(xyz&0xffffffff00000000ull)|(actual==*first?*first:*second);
+    return true;
+}
+
+const at1_encounter_gauge::PreparedSprite *Patch::encounter_type0_source(const Cpu &c) const noexcept {
+    namespace hud=::at1::hud_packets;
+    using namespace at1_encounter_gauge;
+    const auto &input=encounter_input_;
+    const auto sp=c.r[29].w[0], desc=c.r[21].w[0];
+    if(!enabled_ || frame_movies_ || g_watch_on || !input.frame || input.frame!=hud::source_frame() ||
+       input.epoch!=hud::epoch.load(std::memory_order_acquire) || !stack_fits(sp,2288) ||
+       (input.draw.count!=2 && input.draw.count!=3) ||
+       input.caller_stack!=sp+2288 || ld64(sp+2216)!=0x1163f4 ||
+       ld64(sp+2256)!=0x11907c || ld64(sp+2272)!=kDrawReturn ||
+       (desc!=kList && desc!=kFillDescriptor && desc!=kList+96) ||
+       (desc==kFillDescriptor && input.draw.count!=3))return nullptr;
+    const unsigned index=desc==kList?0u:desc==kFillDescriptor?1u:input.draw.count-1;
+    const auto &source=input.draw.sprites[index].descriptor;
+    const auto half=[&](unsigned i){return unsigned(source[i])|(unsigned(source[i+1])<<8);};
+    constexpr std::array sprites{0x415c4cu,kFillSprite,0x415c38u};
+    const auto sprite=half(0)|(half(2)<<16);
+    const auto expected=desc==kList?sprites[0]:desc==kFillDescriptor?sprites[1]:sprites[2];
+    if(sprite!=expected || half(8) || half(12) ||
+       std::memcmp(source.data(),g_ram+desc,source.size()) ||
+       std::memcmp(input.draw.sprites[index].sprite.data(),g_ram+sprite,20))return nullptr;
+    return &input.draw.sprites[index];
+}
+
+bool Patch::prepare_encounter_tint(Cpu &c) noexcept {
+    const auto *sprite=encounter_type0_source(c);
+    if(!sprite || !match_model_source(0x11660c,0x5c,0x5e744ab7u))return false;
+    const auto &source=sprite->descriptor;
+    const auto rgba=std::uint32_t(source[28]) | (std::uint32_t(source[29])<<8) |
+                    (std::uint32_t(source[30])<<16) | (std::uint32_t(source[31])<<24);
+    if(c.r[15].sd[0]!=std::int32_t(rgba))return false;
+    // An all-zero descriptor tint leaves global RGBAQ and HI/LO unchanged.
+    // Replicate the original low signed word of the signed alpha multiply
+    // before division; upper GPR lanes remain untouched, including HI1/LO1.
+    if(rgba) {
+        mmi::mult(c,0,source[31],ld32(0xc265dc));
+        const auto alpha=c.lo.sw[0];
+        const auto tint=(std::uint64_t(std::int64_t(alpha/128))<<24) | (rgba&0xffffffu);
+        c.r[12].d[0]=tint;
+        c.r[13].d[0]=alpha<0;
+        c.r[15].d[0]=0xa80000;
+        st64(0xa7a778,tint);
+        c.budget-=21;
+    }
+    c.r[14].d[0]=0; // Ordinal-zero AT_ENCOUNT list admits descriptor kind 0 only.
+    c.budget-=2;
+    ++native_encounter_tints_;
+    return true;
+}
+
+bool Patch::prepare_encounter_type0(Cpu &c) noexcept {
+    using namespace at1_encounter_gauge;
+    const auto *prepared=encounter_type0_source(c);
+    if(!prepared || !match_model_source(0x118b58,0x30,0xda0ee52du))return false;
+    const auto &source=prepared->descriptor;
+    const auto half=[&](unsigned i){return unsigned(source[i])|(unsigned(source[i+1])<<8);};
+    const auto sprite=half(0)|(half(2)<<16);
+    const auto &input=encounter_input_;
+    const auto gx=(std::int64_t(input.draw.x)+kGsOriginX)*16;
+    const auto gy=(std::int64_t(input.draw.y)+kGsOriginY)*16;
+    const auto x=gx+std::int16_t(half(4))*16;
+    const auto y=gy+std::int16_t(half(6))*16;
+    if(gx<0 || gx>65535 || gy<0 || gy>65535 || x<0 || x>65535 || y<0 || y>65535 ||
+       c.r[22].d[0]!=std::uint64_t(gx) || c.r[30].d[0]!=std::uint64_t(gy))return false;
+
+    // This owner always draws sprite ordinal zero. Preserve the exact
+    // registers and mul HI/LO live-outs, including untouched upper halves.
+    c.r[5].sd[0]=sprite;c.r[15].sd[0]=sprite;
+    c.r[6].sd[0]=std::int16_t(half(10));c.r[7].sd[0]=x;c.r[8].sd[0]=y;
+    c.lo.sd[0]=0;c.hi.sd[0]=0;
+    // The retained 5-instruction budget group charges the final 3 layout
+    // instructions and 2 for the original call/delay slot in either path.
+    c.budget-=9;
+    ++native_encounter_type0_layouts_;
+    return true;
+}
+
+bool Patch::emit_encounter_packet_tail(Cpu &c) noexcept {
+    constexpr unsigned entry=0x114914, bytes=0xf0, retail_fnv=0x14b12068;
+    constexpr unsigned bucket=24, bucket_stride=320, texture_table=0xae0000-5408;
+    constexpr unsigned rgbaq_addr=0xa7a778, depth_addr=0xa7a798;
+    const auto sp=c.r[29].w[0],sprite=c.r[17].w[0],ctx=c.r[16].w[0],packet=c.r[13].w[0];
+    const bool main_output=packet>=0x100000 && packet<=kRamSize-80;
+    const bool scratch_output=packet>=kScratchpadBase && packet<=kScratchpadBase+kScratchpadSize-80;
+    if(!enabled_ || frame_movies_ || g_watch_on || (!main_output && !scratch_output) || (packet&15u) ||
+       ctx<0x100000 || ctx>kRamSize-64 || (ctx&3u) || ld32(ctx)!=packet ||
+       !stack_fits(sp,96) || ld64(sp+48)!=0x114a70 || ld64(sp+80)!=0x118b90 ||
+       !encounter_gauge_sprite(sp,ld32(sp+40),sprite) ||
+       c.r[18].d[0]!=bucket || ld16(sprite)!=bucket ||
+       !match_model_source(entry,bytes,retail_fnv))return false;
+    // Keep both the retail write order and its observed source lane stamps.
+    // Decline on aliasing outside the audited renderer/packet boundaries.
+    const auto overlap=[&](unsigned start,unsigned size) {
+        return packet<start+size && start<packet+80;
+    };
+    if(overlap(ctx,64) || overlap(sp,2384) || overlap(sprite,20) ||
+       overlap(at1_encounter_gauge::kList,4*48) ||
+       overlap(texture_table+bucket*bucket_stride, bucket_stride) ||
+       overlap(rgbaq_addr,8) || overlap(depth_addr,4))return false;
+    const unsigned x0=c.r[20].w[0], y0=c.r[21].w[0];
+    const auto w=unsigned(ld16(sprite+10)),h=unsigned(ld16(sprite+12));
+    if(c.r[20].d[0]>65535 || c.r[21].d[0]>65535 || !w || !h ||
+       x0+w*16>65535 || y0+h*16>65535)return false;
+    const auto u0=unsigned(ld16(sprite+2)), v0=unsigned(ld16(sprite+4));
+    const auto u1=unsigned(ld16(sprite+6)), v1=unsigned(ld16(sprite+8));
+    if(u0>1023 || v0>1023 || u1>1022 || v1>1022)return false;
+    const auto xy0=std::uint64_t(x0)|(std::uint64_t(y0)<<16);
+    const auto xy1=std::uint64_t(x0+w*16)|(std::uint64_t(y0+h*16)<<16);
+    auto first=xy0, second=xy1;
+    if(!prepared_encounter_xyz(sp,sprite,first) || !prepared_encounter_xyz(sp,sprite,second) ||
+       first!=xy0 || second!=xy1)return false;
+
+    const auto tex0=ld64(texture_table+bucket*bucket_stride+32);
+    const auto color=ld64(rgbaq_addr);
+    const auto z=std::uint64_t(ld32(depth_addr))<<32;
+    constexpr std::uint64_t reglist_tag=0x8400000000008001ull;
+    constexpr std::uint64_t fields=0xf5353160ull;
+    const auto uv0=(u0*16+8)|(std::uint64_t(v0*16+8)<<16);
+    const auto uv1=(u1*16+24)|(std::uint64_t(v1*16+24)<<16);
+
+    st32(ctx,packet+80);
+    st64(packet,reglist_tag);st64(packet+8,fields);
+    st64(packet+16,342);st64(packet+24,tex0);st64(packet+32,color);
+    st64(packet+40,uv0);st64(packet+48,first|z);
+    (void)party_panel_xyz(c,sprite,first|z);
+    hud_panel_store(c,sprite,packet+48,first|z);
+    st64(packet+56,uv1);st64(packet+64,second|z);
+    (void)party_panel_xyz(c,sprite,second|z);
+    hud_panel_store(c,sprite,packet+64,second|z);
+
+    // Live-out and instruction budget match the original non-yielding tail.
+    // Preserve the unchanged upper register halves and untouched GIF padding.
+    c.lo.sd[0]=bucket*bucket_stride;c.hi.sd[0]=0;
+    c.r[12].sd[0]=0xa80000;c.r[14].d[0]=second|z;c.r[15].d[0]=z;
+    c.budget-=60;
+    ++native_encounter_packet_tails_;
+    return true;
+}
+
 void Patch::hud_panel_store(const Cpu &c,std::uint32_t sprite,std::uint32_t address,
                             std::uint64_t original) noexcept {
     const auto sp=c.r[29].w[0];
@@ -953,8 +1142,12 @@ void Patch::hud_panel_store(const Cpu &c,std::uint32_t sprite,std::uint32_t addr
         hud_store(c,address,original,::at1::hud_packets::Family::dialogue_advance);return;
     }
     if(stack_fits(sp,96) && ld64(sp+48)==0x114a70 && ld64(sp+80)==0x118b90 &&
-       encounter_gauge_sprite(sp,ld32(sp+40),sprite))
+       encounter_gauge_sprite(sp,ld32(sp+40),sprite)) {
+        if(prepared_encounter_xyz(sp,sprite,original))++prepared_encounter_vertices_;
+        // Keep the existing endpoint path for unmatched source proofs.
+        // Diagnostic render-time fallback semantics therefore do not change.
         hud_store(c,address,original,::at1::hud_packets::Family::encounter);
+    }
 }
 void Patch::hud_number_store(const Cpu &c,std::uint32_t address,std::uint64_t original) noexcept {
     if(at1_battle_hud::number(c.r[29].w[0]))hud_store(c,address,original,::at1::hud_packets::Family::party);

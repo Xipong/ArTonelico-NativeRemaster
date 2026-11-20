@@ -4,15 +4,21 @@
 // before using the resulting frame for presentation. No guest code is invoked.
 #include "at1_scene_provenance.hpp"
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 
 namespace ps2::gs::isolated_replay {
+struct SpritePatch {
+    std::size_t offset{};
+    std::array<std::uint32_t,28> words{};
+};
 template<class Submission>
-bool translate_sprite(Submission &owned,const at1_scene_provenance::GpuReceipt &source,
-                      float dx,float dy,unsigned scale,unsigned tile,unsigned raster_pipeline) {
+bool make_sprite_patch(const Submission &owned,const at1_scene_provenance::GpuReceipt &source,
+                       float dx,float dy,unsigned scale,unsigned tile,unsigned raster_pipeline,
+                       SpritePatch &patch) {
     const auto &p=source.source;
     if(!source.queue_completed||!source.submission||source.submission!=owned.scene_submission||
        !p.serial||p.serial<at1_scene_provenance::minimum_serial.load()||!p.bound||p.rejected||
@@ -53,6 +59,13 @@ bool translate_sprite(Submission &owned,const at1_scene_provenance::GpuReceipt &
     result[4]=std::bit_cast<std::uint32_t>(nx);result[5]=std::bit_cast<std::uint32_t>(ny);
     // No mutation before all checks pass. Attributes/depth/setup/resources,
     // command ordering and all other shapes remain byte-for-byte unchanged.
-    std::copy(result.begin(),result.end(),owned.arena.begin()+at);return true;
+    patch={static_cast<std::size_t>(at),result};return true;
+}
+template<class Submission>
+bool translate_sprite(Submission &owned,const at1_scene_provenance::GpuReceipt &source,
+                      float dx,float dy,unsigned scale,unsigned tile,unsigned raster_pipeline) {
+    SpritePatch patch;
+    if(!make_sprite_patch(owned,source,dx,dy,scale,tile,raster_pipeline,patch))return false;
+    std::copy(patch.words.begin(),patch.words.end(),owned.arena.begin()+patch.offset);return true;
 }
 }

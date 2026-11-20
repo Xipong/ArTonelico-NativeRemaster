@@ -186,12 +186,23 @@ public:
         const bool continuation=pending_.frame==p.first.frame && pending_.owner_epoch==p.first.epoch && pending_.space==space;
         if(continuation && pending_.images.size()>=256)return false;
         try {
-            window_ui::Canvas candidate;
-            if(continuation)candidate=pending_;
-            else {candidate.space=space;candidate.frame=p.first.frame;candidate.owner_epoch=p.first.epoch;candidate.layer=window_ui::Layer::hud;}
-            candidate.images.push_back(image);
-            if(!window_ui::valid(candidate) || !submit(candidate))return false;
-            pending_=std::move(candidate);return true;
+            if(!continuation) {
+                window_ui::Canvas next;
+                next.space=space;next.frame=p.first.frame;next.owner_epoch=p.first.epoch;next.layer=window_ui::Layer::hud;
+                next.images.push_back(image);
+                if(!window_ui::valid(next) || !submit(next))return false;
+                pending_=std::move(next);return true;
+            }
+            // The render-owner submission is synchronous. Append one owned
+            // image without deep-copying all earlier accepted source images.
+            pending_.images.push_back(image);
+            try {
+                if(window_ui::valid(pending_) && submit(pending_))return true;
+            } catch (...) {
+                pending_.images.pop_back();
+                throw;
+            }
+            pending_.images.pop_back();return false;
         } catch(const std::bad_alloc &) {return false;}
     }
 };

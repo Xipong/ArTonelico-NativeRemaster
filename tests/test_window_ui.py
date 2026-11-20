@@ -16,3 +16,22 @@ def test_window_ui_cpu(tmp_path):
 
 def test_window_ui_mirror():
     assert (ROOT/'native/at1_window_ui.hpp').read_bytes()==(ROOT/'upstream/runtime/runtime/include/at1_window_ui.hpp').read_bytes()
+
+
+def test_window_hud_incremental_uploads(tmp_path):
+    from test_gpu_present_ack import scope
+
+    gpu = ROOT / 'upstream/runtime/runtime/src/gs/gpu/gpu.cpp'
+    source = gpu.read_text()
+    (tmp_path / 'window_hud_upload_types.inc').write_text(scope(source, 'struct WindowLayer {') + ';\n')
+    (tmp_path / 'window_hud_upload_functions.inc').write_text(scope(source, 'bool draw_window_ui(const at1::window_ui::Canvas &canvas,'))
+    binary = tmp_path / 'window-hud-upload'
+    subprocess.run([*shlex.split(os.environ.get('CXX','g++')), '-std=c++20', '-O1', '-g',
+                    '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+                    '-fno-sanitize-recover=all', '-no-pie',
+                    '-I' + str(ROOT / 'native'), '-I' + str(tmp_path),
+                    '-I' + str(ROOT / 'tests/vendor/wgpu-native/include'),
+                    str(ROOT / 'tests/window_hud_upload_cpu.cpp'), '-o', str(binary)],
+                   check=True, timeout=90)
+    subprocess.run([str(binary)], check=True, timeout=30,
+                   env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))

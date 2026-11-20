@@ -66,6 +66,19 @@ inline void configure(bool on, std::uint64_t (*number)() = nullptr) {
     active = have_retained = have_previous = false;
     pending = {}; retained = {}; previous = {}; stats = {};sprite_pending={};
 }
+// Same EE owner as scratch/DMAC invalidation. Keep the diagnostic counts,
+// but never use endpoints (or a half-built sprite) across guest replacement.
+inline void retire_for_guest_reset() {
+    at1_scene_provenance::invalidate();
+    if(!enabled.load(std::memory_order_relaxed))return;
+    scene_registry_revision::configure(true);
+    std::lock_guard lock(report_mutex);
+    if(active)++stats.interrupted;
+    active=have_retained=have_previous=false;
+    sprite_pending={};
+    pending_sp=pending_ra=0;
+    pending_epoch=0;
+}
 inline bool range(unsigned address, unsigned size) {
     return address >= 0x100000 && address <= kRamSize-size && !(address & 15);
 }

@@ -64,3 +64,66 @@ still missing. No intermediate gameplay frame is enabled. The targeted test
 executes the production wait function with controlled callback statuses, checks
 worker-drain/fence order, and verifies exact-submission and epoch refusal. This
 is not a retail GPU or display acceptance test.
+
+
+## Immutable motion diagnostic endpoint
+
+With both existing diagnostic options enabled, the midpoint experiment
+can reraster one qualified packed sprite. The two captured poses must land in
+different render VBlanks: the GPU owner seals the earlier boundary after its
+final flush and submit. Replay includes that boundary's complete compute
+command prefix, so later foreground commands in the earlier frame still run
+in their original order. The later pose proves continuity but its commands
+are not replayed. No absent boundary or ambiguous match can authorize replay.
+
+The original capture is read-only even during encoding and on exceptions:
+the verified 28-word shape patch is uploaded only to its chosen private
+submission. No guest update or drawing function is called. Changed source
+epochs, registry write history, origin, view/model state, sprite material,
+clipping, tile range, or a displacement above four GS pixels per axis refuse
+the sample.
+
+This still is not a frame sent to the window. An observed compute prefix is
+not a proven complete scene/UI/presentation owner. Full camera semantics,
+actor allocation-generation proof, external resource lifetime/visibility and
+real game acceptance remain open; no switch or default changes here.
+
+
+### Private comparison image
+
+The optional PS2_GPU_MIDPOINT_OUTPUT diagnostic writes one exclusive P6 PPM
+only after an unmodified baseline replay, a qualified midpoint replay and a
+successful recheck of all live shader bindings. Left is the earlier original
+pose; right is the sampled pose, both from the same captured compute prefix.
+The image is a bounded CT32/CT24 framebuffer crop around the authenticated
+sprite, decoded with the actual GS swizzle (one center sample per logical
+pixel). It is **not a screenshot, presented game frame or complete scene**.
+
+Use only a new .ppm file under the private user-data directory. No qualified
+sprite, unsupported crop, an unchanged/fully obscured sample, reset, or an
+existing destination leaves no newly published image. Artifacts contain game
+pixels and should stay local. No file or extra baseline replay is requested
+unless this output is explicitly selected.
+
+
+### Opt-in window repeat
+
+The replay harness may explicitly request PS2_GPU_MIDPOINT_PRESENT=1. A single
+scheduled deadline may show one untracked midpoint only if the earlier source
+was acknowledged and the immediately newer original source is retained but has
+not yet been presented. The later source's acknowledgment token stays pending
+and is handled at the next ordinary deadline. If it has already been shown or
+superseded, the midpoint is refused rather than going backward.
+
+Both sources must use the progressive compatibility buffer without window
+sidecars, PC scene, second display circuit, overlay or screenshot request. The
+earlier VBlank must finish with its exact display command and its unmodified
+private replay scanout must equal the retained previous field word for word.
+The sampled scanout must differ and leave all live GPU bindings unchanged.
+
+The existing window blit uses the private replay scratch for that repeat.
+There is no extra acquisition, gameplay tick, source acknowledgment or default
+behavior change; a qualified sample delays the newer original by one existing
+presentation deadline. Source replacement, reset, resize or stale receipts
+refuse it. This experimental lane may decline all scenes and is not a claim
+of Windows acceptance or general interpolation.

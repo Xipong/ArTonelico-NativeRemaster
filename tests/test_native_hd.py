@@ -71,6 +71,12 @@ class NativeHD(unittest.TestCase):
                 self.assertIn('NATIVE_HD_CPU PASS', p.stdout)
                 self.assertIn('native HD planner: PASS (background=1,', p.stdout)
 
+    def test_resident_dds_reuse_across_submits(self):
+        for mode in (0,1,2):
+            with self.subTest(mode=mode):
+                p = self.run_binary(self.binary, ['--resident', self.out/f'resident-{mode}'], mode)
+                self.assertIn('NATIVE_HD_RESIDENT PASS', p.stdout)
+
     def test_source_lifetime_hash_cache(self):
         binary = self.compile(P/'tests/native_hd_source_cache_cpu.cpp', 'hd-source-cache')
         p = self.run_binary(binary, [self.out/'source-cache'])

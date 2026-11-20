@@ -30,6 +30,21 @@ struct ReplacementRequest {
 using ReplacementProvider = bool (*)(void *, const ReplacementRequest &);
 struct ReplacementStats { std::uint64_t headers{}, blocks{}, frames{}, rejected{}; bool enabled{}; };
 bool configure_replacement(std::string_view verified_boot_elf_sha256, ReplacementProvider, void *context=nullptr);
+// Read-only qualification of one explicitly chosen archive-0 cue's original
+// decoded PCM. Available without a pack; mutually exclusive with replacement.
+// Configure/disable with EE stopped. Aggregates only; no PCM or RAM is exported.
+struct OriginalCueWitnessStats {
+    std::uint64_t starts{}, headers{}, blocks{}, frames{}, nonzero_frames{}, stops{}, rejected{}, invalidated{};
+    std::uint32_t member{};
+    std::uint64_t native_adx_blocks{}, native_adx_pairs{};
+    bool enabled{}, require_native_adx{};
+};
+// Requiring native ADX keeps the original transport and clock, but a selected
+// fresh cue may not run its original scalar sample recurrence on refusal.
+bool configure_original_cue_witness(std::string_view verified_boot_elf_sha256, std::uint32_t member,
+                                    bool require_native_adx=false);
+OriginalCueWitnessStats original_cue_witness_stats();
+void disable_original_cue_witness();
 // Required on reset/load, owner teardown, or timeline discontinuity. Keeps provider.
 void invalidate_replacement_bindings();
 ReplacementStats replacement_stats();
