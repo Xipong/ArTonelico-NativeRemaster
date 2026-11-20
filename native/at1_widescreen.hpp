@@ -117,6 +117,8 @@ public:
     // yield already happened on the retail route; a refusal writes nothing.
     bool emit_encounter_packet_tail(Cpu &) noexcept;
     // Native layout for one prepared type-0 record; original call stays put.
+    bool prepare_encounter_tint(Cpu &) noexcept;
+    std::uint64_t native_encounter_tints() const noexcept {return native_encounter_tints_;}
     bool prepare_encounter_type0(Cpu &) noexcept;
     std::uint64_t native_encounter_type0_layouts() const noexcept {return native_encounter_type0_layouts_;}
     void hud_panel_store(const Cpu&,std::uint32_t sprite,std::uint32_t address,std::uint64_t original) noexcept;
@@ -142,6 +144,8 @@ private:
     };
     EncounterInput encounter_input_{};
     std::uint64_t prepared_encounter_vertices_{}, native_encounter_packet_tails_{}, native_encounter_type0_layouts_{};
+    std::uint64_t native_encounter_tints_{};
+    const at1_encounter_gauge::PreparedSprite *encounter_type0_source(const Cpu &) const noexcept;
     bool prepared_encounter_xyz(std::uint32_t stack,std::uint32_t sprite,
                                 std::uint64_t &xyz) const noexcept;
     struct SortedModel { std::uint32_t object{}, depth{}; };

@@ -6,6 +6,7 @@
 #include "at1_window_ui.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/fpu.hpp"
+#include "ps2/mmi.hpp"
 #include "at1_model_visibility.hpp"
 #include "at1_model_visibility_sources.hpp"
 #include <algorithm>
@@ -992,18 +993,18 @@ bool Patch::prepared_encounter_xyz(std::uint32_t stack,std::uint32_t sprite,
     return true;
 }
 
-bool Patch::prepare_encounter_type0(Cpu &c) noexcept {
+const at1_encounter_gauge::PreparedSprite *Patch::encounter_type0_source(const Cpu &c) const noexcept {
     namespace hud=::at1::hud_packets;
     using namespace at1_encounter_gauge;
     const auto &input=encounter_input_;
     const auto sp=c.r[29].w[0], desc=c.r[21].w[0];
     if(!enabled_ || frame_movies_ || g_watch_on || !input.frame || input.frame!=hud::source_frame() ||
        input.epoch!=hud::epoch.load(std::memory_order_acquire) || !stack_fits(sp,2288) ||
+       (input.draw.count!=2 && input.draw.count!=3) ||
        input.caller_stack!=sp+2288 || ld64(sp+2216)!=0x1163f4 ||
        ld64(sp+2256)!=0x11907c || ld64(sp+2272)!=kDrawReturn ||
        (desc!=kList && desc!=kFillDescriptor && desc!=kList+96) ||
-       (desc==kFillDescriptor && input.draw.count!=3) ||
-       !match_model_source(0x118b58,0x30,0xda0ee52du))return false;
+       (desc==kFillDescriptor && input.draw.count!=3))return nullptr;
     const unsigned index=desc==kList?0u:desc==kFillDescriptor?1u:input.draw.count-1;
     const auto &source=input.draw.sprites[index].descriptor;
     const auto half=[&](unsigned i){return unsigned(source[i])|(unsigned(source[i+1])<<8);};
@@ -1012,8 +1013,44 @@ bool Patch::prepare_encounter_type0(Cpu &c) noexcept {
     const auto expected=desc==kList?sprites[0]:desc==kFillDescriptor?sprites[1]:sprites[2];
     if(sprite!=expected || half(8) || half(12) ||
        std::memcmp(source.data(),g_ram+desc,source.size()) ||
-       std::memcmp(input.draw.sprites[index].sprite.data(),g_ram+sprite,20))return false;
+       std::memcmp(input.draw.sprites[index].sprite.data(),g_ram+sprite,20))return nullptr;
+    return &input.draw.sprites[index];
+}
 
+bool Patch::prepare_encounter_tint(Cpu &c) noexcept {
+    const auto *sprite=encounter_type0_source(c);
+    if(!sprite || !match_model_source(0x11660c,0x5c,0x5e744ab7u))return false;
+    const auto &source=sprite->descriptor;
+    const auto rgba=std::uint32_t(source[28]) | (std::uint32_t(source[29])<<8) |
+                    (std::uint32_t(source[30])<<16) | (std::uint32_t(source[31])<<24);
+    if(c.r[15].sd[0]!=std::int32_t(rgba))return false;
+    // An all-zero descriptor tint leaves global RGBAQ and HI/LO unchanged.
+    // Replicate the original low signed word of the signed alpha multiply
+    // before division; upper GPR lanes remain untouched, including HI1/LO1.
+    if(rgba) {
+        mmi::mult(c,0,source[31],ld32(0xc265dc));
+        const auto alpha=c.lo.sw[0];
+        const auto tint=(std::uint64_t(std::int64_t(alpha/128))<<24) | (rgba&0xffffffu);
+        c.r[12].d[0]=tint;
+        c.r[13].d[0]=alpha<0;
+        c.r[15].d[0]=0xa80000;
+        st64(0xa7a778,tint);
+        c.budget-=21;
+    }
+    c.r[14].d[0]=0; // Ordinal-zero AT_ENCOUNT list admits descriptor kind 0 only.
+    c.budget-=2;
+    ++native_encounter_tints_;
+    return true;
+}
+
+bool Patch::prepare_encounter_type0(Cpu &c) noexcept {
+    using namespace at1_encounter_gauge;
+    const auto *prepared=encounter_type0_source(c);
+    if(!prepared || !match_model_source(0x118b58,0x30,0xda0ee52du))return false;
+    const auto &source=prepared->descriptor;
+    const auto half=[&](unsigned i){return unsigned(source[i])|(unsigned(source[i+1])<<8);};
+    const auto sprite=half(0)|(half(2)<<16);
+    const auto &input=encounter_input_;
     const auto gx=(std::int64_t(input.draw.x)+kGsOriginX)*16;
     const auto gy=(std::int64_t(input.draw.y)+kGsOriginY)*16;
     const auto x=gx+std::int16_t(half(4))*16;

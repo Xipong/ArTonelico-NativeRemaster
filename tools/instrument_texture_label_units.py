@@ -150,6 +150,10 @@ def validate_aot(sources, p, elf):
             import instrument_widescreen_units as wide
             if wide.GAUGE_TYPE0_CALL in body:
                 body = wide.encounter_type0_stage(body,inverse=True)
+        if s['name'] == 'widget_decoder':
+            import instrument_widescreen_units as wide
+            if wide.GAUGE_TINT_CALL in body:
+                body = wide.encounter_tint_stage(body,inverse=True)
         if s['name'] == 'sprite_packet':
             if (s['unit'], begin, end) != ('0005', 'L_001147E8:\n', 'L_00114A28:\n'):
                 raise ValueError('caption original packet span drift')

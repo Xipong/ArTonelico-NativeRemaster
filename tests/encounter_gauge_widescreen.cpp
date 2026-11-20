@@ -45,6 +45,7 @@ void retail_unit_0032(Cpu&,unsigned,unsigned);
 namespace {
 using CpuImage=std::array<std::uint8_t,sizeof(Cpu)>;
 std::vector<CpuImage> type0_args;
+std::vector<std::pair<CpuImage,std::uint64_t>> tint_results;
 bool tracing_type0=false;
 }
 void fixture_type0_args(const Cpu &cpu) {
@@ -52,6 +53,12 @@ void fixture_type0_args(const Cpu &cpu) {
     CpuImage bytes{};
     std::memcpy(bytes.data(),&cpu,bytes.size());
     type0_args.push_back(bytes);
+}
+void fixture_tint_result(const Cpu &cpu) {
+    if (!tracing_type0) return;
+    CpuImage bytes{};
+    std::memcpy(bytes.data(),&cpu,bytes.size());
+    tint_results.emplace_back(bytes,ld64(0xa7a778));
 }
 void check(bool ok,const char *message) { if (!ok) throw std::runtime_error(message); }
 // Seed the already-uploaded texture/state boundary; do not simulate the GS.
@@ -128,6 +135,7 @@ using Gauge = void (*)(Cpu&,unsigned,unsigned);
 struct DrawInput {
     unsigned percent, hue=1;
     bool visible=true, animate=false;
+    std::int32_t alpha_scale=128;
 };
 
 Packets draw(const std::vector<std::uint8_t> &elf,DrawInput in,Route route=Route::retail,
@@ -145,7 +153,7 @@ Packets draw(const std::vector<std::uint8_t> &elf,DrawInput in,Route route=Route
     st32(kContext,packet_address);
     st32(kContext+48,0);
     st64(kTexture+32,kTex0);
-    st32(0xc265dc,128); // Native RGBAQ alpha multiplier (unity).
+    st32(0xc265dc,std::uint32_t(in.alpha_scale));
     st64(0xa7a778,0x80808080);
     st32(0xa7a798,0);
 
@@ -299,21 +307,26 @@ int main(int argc,char **argv) { try {
     const auto tail_word=ld32(tail_pc);
     constexpr unsigned layout_pc=0x118b58;
     const auto layout_word=ld32(layout_pc);
-    unsigned tails=0,layouts=0;
+    constexpr unsigned tint_pc=0x11660c;
+    const auto tint_word=ld32(tint_pc);
+    unsigned tails=0,layouts=0,tints=0;
     for(unsigned percent=0;percent<=100;++percent) {
-        for(const auto input:{DrawInput{percent,1},DrawInput{percent,99,true,true}}) {
+        for(const auto input:{DrawInput{percent,1},DrawInput{percent,99,true,true},DrawInput{percent,55,true,true,-127}}) {
             check(patch.begin_frame(++frame),"packet tail comparison frame");
             const auto before=patch.native_encounter_packet_tails();
             const auto layouts_before=patch.native_encounter_type0_layouts();
             GuestDraw original,native;
             std::array<GuestDraw,2> original_resume,native_resume;
-            type0_args.clear();tracing_type0=true;
-            st32(tail_pc,tail_word^1);st32(layout_pc,layout_word^1);
+            const auto tints_before=patch.native_encounter_tints();
+            type0_args.clear();tint_results.clear();tracing_type0=true;
+            st32(tail_pc,tail_word^1);st32(layout_pc,layout_word^1);st32(tint_pc,tint_word^1);
             const auto old=draw(elf,input,Route::retail,unit_0032,&original,&original_resume);
             check(patch.native_encounter_packet_tails()==before,"live code drift admitted");
             check(patch.native_encounter_type0_layouts()==layouts_before,"layout source drift admitted");
             const auto original_args=type0_args;type0_args.clear();
-            st32(tail_pc,tail_word);st32(layout_pc,layout_word);
+            check(patch.native_encounter_tints()==tints_before,"tint source drift admitted");
+            const auto original_tints=tint_results;tint_results.clear();
+            st32(tail_pc,tail_word);st32(layout_pc,layout_word);st32(tint_pc,tint_word);
             const auto now=draw(elf,input,Route::retail,unit_0032,&native,&native_resume);
             tracing_type0=false;
             check(!type0_args.empty() && type0_args==original_args,"type0 retained call CPU arguments changed");
@@ -323,11 +336,18 @@ int main(int argc,char **argv) { try {
             check(patch.native_encounter_packet_tails()-before==now.size(),"original encounter tail was not bypassed");
             check(patch.native_encounter_type0_layouts()-layouts_before==now.size(),
                 "type0 layout was not natively prepared for each emitted sprite");
-            tails+=unsigned(now.size());layouts+=unsigned(now.size());
+            // At zero fill the guest still visits its descriptor, but its
+            // unowned empty sprite is intentionally left on the original tint path.
+            check(tint_results.size()==3 && tint_results==original_tints,
+                "type0 tint changed retail CPU or RGBAQ");
+            check(patch.native_encounter_tints()-tints_before==now.size(),
+                "original encounter tint was not bypassed");
+            tails+=unsigned(now.size());layouts+=unsigned(now.size());tints+=unsigned(now.size());
             patch.finish_frame(frame);
         }
     }
-    check(tails>0 && layouts==tails,"no native producer coverage");
+    std::cout<<"PASS native encounter RGBAQ tint: "<<tints<<" matched retail CPU and RGBAQ results\n";
+    check(tails>0 && layouts==tails && tints==tails,"no native producer coverage");
     std::cout<<"PASS native encounter type0 layout: "<<layouts<<" layouts, matching guest output and retained calls\n";
 
     at1::window_ui::publish_display({1280,720,1920,1080,3});

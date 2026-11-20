@@ -139,6 +139,8 @@ for start, skip in (('00150438', '00150488'), ('001504F4', '00150544')):
     SORTED_MODEL_CHANGES[start] = (old, old.replace(
         'c.r[15].d[0] == 0ull', f'c.r[15].d[0] == 0ull || (c.r[15].w[0] & {SORTED_MODEL_TAG})'))
 GAUGE_UNIT = 'unit_0032.cpp'
+GAUGE_TINT_LABEL = 'L_0011660C:\n'
+GAUGE_TINT_CALL = f'    if ({SESSION}.prepare_encounter_tint(c)) goto L_00116668;\n'
 GAUGE_PACKET_LABEL = 'L_00114914:\n'
 GAUGE_PACKET_CALL = f'    if ({SESSION}.emit_encounter_packet_tail(c)) goto L_00114A04;\n'
 GAUGE_TYPE0_LABEL = 'L_00118B58:\n'
@@ -418,6 +420,7 @@ def composition_original(name, source):
     raw=raw.replace(".category_panel_xyz(", ".party_panel_xyz(").replace(".list_number_xyz(", ".party_number_xyz(")
     if name=='unit_0003.cpp': raw=party_bar_stage(raw,inverse=True)
     if name=='unit_0005.cpp':
+        raw=encounter_tint_stage(raw,inverse=True)
         raw=encounter_packet_stage(raw,inverse=True)
         raw=category_arrow_stage(raw,inverse=True)
     for pc, unit, lo, hi, base, offset, expression in VALUE_SITES:
@@ -435,6 +438,14 @@ def composition_original(name, source):
     if sha(raw.encode()) != COMPOSITION_UNITS[name]:
         raise ValueError('wide inverse complete source drift')
     return raw
+
+
+def encounter_tint_stage(source, inverse=False):
+    hooked = GAUGE_TINT_LABEL + GAUGE_TINT_CALL
+    before, after = (hooked, GAUGE_TINT_LABEL) if inverse else (GAUGE_TINT_LABEL, hooked)
+    if source.count(before) != 1 or (not inverse and GAUGE_TINT_CALL in source):
+        raise ValueError('encounter tint seam drift')
+    return source.replace(before, after, 1)
 
 
 def encounter_packet_stage(source, inverse=False):
@@ -595,7 +606,9 @@ def composition_transform(files, apply):
         hooks[pc]={'unit':'unit_0005.cpp','kind':'source-scoped category arrow XYZ'}
     prepared_leaf = encounter_packet_stage(changed_arrow)
     hooks['00114914']={'unit':'unit_0005.cpp','kind':'source-scoped native encounter packet tail'}
-    if apply: texts['unit_0005.cpp']=prepared_leaf
+    tinted = encounter_tint_stage(prepared_leaf)
+    hooks['0011660C']={'unit':'unit_0005.cpp','kind':'source-scoped native encounter alpha modulation'}
+    if apply: texts['unit_0005.cpp']=tinted
     layout = encounter_type0_stage(texts['unit_0006.cpp'])
     hooks['00118B58']={'unit':'unit_0006.cpp','kind':'source-scoped native encounter type0 layout'}
     if apply: texts['unit_0006.cpp']=layout

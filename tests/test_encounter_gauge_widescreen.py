@@ -69,6 +69,10 @@ def test_retail_encounter_gauge_packets(tmp_path):
                 new += ''.join(f'case 0x{label[2:]}: goto {label};' for label in
                                ('L_001354C0', 'L_001354D4', 'L_001354F0', 'L_00135504', 'L_00135520', 'L_00135534'))
             body = body.replace(old, new + 'default: throw std::runtime_error("unselected table edge");}')
+        if unit == '0005':
+            label = 'L_00116668:\n'
+            assert body.count(label)==1
+            body=body.replace(label,label+'    fixture_tint_result(c);\n',1)
         if unit == '0006':
             # Observe the live arguments immediately before the retained
             # call; later guest epilogues could hide register drift.

@@ -115,6 +115,9 @@ void verify(bozo::native::irx::Image image, std::span<std::uint8_t> ram,
    subprocess.run(cmd,check=True,timeout=180);subprocess.run([str(exe),str(private/'cri_adxi.bin'),os.environ['AT1_ELF'],str(tmp/'prefix.private')],check=True,timeout=30)
    handoff=[str(exe),str(private/'cri_adxi.bin'),os.environ['AT1_ELF'],str(tmp/'prefix.private')]
    subprocess.run(handoff+['--native-session-handoff'],check=True,timeout=30)
+   subprocess.run(handoff+['--shared-host-cues'],check=True,timeout=30)
+   misrouted=subprocess.run(handoff+['--shared-host-wrong-pause'],capture_output=True,text=True,timeout=30)
+   self.assertNotEqual(misrouted.returncode,0);self.assertIn('==paused_bytes',misrouted.stderr)
    swapped=subprocess.run(handoff+['--native-session-swap'],capture_output=True,text=True,timeout=30)
    self.assertNotEqual(swapped.returncode,0);self.assertIn('matched!=captured.end()',swapped.stderr)
    wrong=subprocess.run([str(exe),str(private/'cri_adxi.bin'),os.environ['AT1_ELF'],str(tmp/'prefix.private'),'--drop-dma'],capture_output=True,text=True,timeout=30);self.assertNotEqual(wrong.returncode,0);self.assertIn('ld32(Ack+60)==2',wrong.stderr)

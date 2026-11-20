@@ -83,6 +83,8 @@ def desktop_original(name, current):
         raw = current
         if raw.startswith(wide.INCLUDE):
             raw = wide.category_arrow_stage(raw[len(wide.INCLUDE):], inverse=True)
+            if wide.GAUGE_TINT_CALL in raw:
+                raw = wide.encounter_tint_stage(raw, inverse=True)
             if wide.GAUGE_PACKET_CALL in raw:
                 raw = wide.encounter_packet_stage(raw, inverse=True)
             raw = raw.replace(".category_panel_xyz(", ".party_panel_xyz(")

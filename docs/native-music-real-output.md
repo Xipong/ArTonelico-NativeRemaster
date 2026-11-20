@@ -163,3 +163,28 @@ jobs remain untouched on refusal and an unsupported selected job cannot
 fall back. These are producer tests, not Windows game playback or replacement
 of the game's CRI/ADMA/SPU transport. The separate isolated Session experiment
 above does not run in the installed player yet.
+
+### Two cues, one native CRI host
+
+The private fixture also runs two cue handles in a **single** actual CRI IRX
+host, two queue types, one clock and one mixer. The stock stereo peer's decoded
+PCM goes through original EE queue publication, PCM DMA worker and slot-0
+descriptor bridge. The authored probe cue uses a distinct circular queue,
+configured left-only so the stock right channel can be compared exactly from
+the shared stereo output. Both binds use real IRX handles.
+
+A shared slot-1 packet starts both handles. Subsequent targeted pause, resume
+and stop use the original native opcodes and real ACKs. While the selected
+queue is paused, the stock peer continues to consume its descriptors and every
+right-channel sample remains identical to the stock reference. After drain,
+resume produces the selected cue only on the left. Retiring the selected handle
+does not revoke the original peer handle or its ability to reclaim both exact
+original free spans. A wrong-target pause must fail the selected queue's
+no-advance check.
+
+This test packs known slot-1 control entries directly into the owned test
+transport (rather than running the game's mixed two-handle control producer);
+the IRX supplies the ACKs. It proves isolation within one host, not live mapping
+of game handles, native-to-game status ownership, Windows device latency or
+save-state handoff. Production remains unchanged. The same input requirements
+as the exact-EE/IRX test above apply; the authored case does not require a disc.

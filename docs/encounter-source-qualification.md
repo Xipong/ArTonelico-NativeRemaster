@@ -50,6 +50,14 @@ The remaining P1 work is to resolve atlas/palette and render-owner acceptance
 before taking over the complete list call. Keep material, queue and side
 effects on their original path until an equivalent owner is proved.
 
+The same bound encounter renderer now resolves the original type-0 descriptor
+tint before dispatch. This replaces `11660C..116668` with native RGB packing
+and signed alpha scaling, including the stock zero-tint branch, RGBAQ write,
+HI/LO and budget. The resume label still enters the original descriptor
+dispatch and any texture, CLUT, or DMA work; the per-entry list scheduler
+and its yield points remain untouched. The private differential compares
+the complete CPU image and RGBAQ right at the retained dispatch boundary.
+
 ## Reproduce the local component check
 
 Run `python -m pytest -q tests/test_encounter_source.py`. The instrumented

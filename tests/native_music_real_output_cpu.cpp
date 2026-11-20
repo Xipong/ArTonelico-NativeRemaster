@@ -111,7 +111,9 @@ int main(int argc,char**argv){using namespace ps2;using namespace gen;
  assert(argc==4||argc==5);
  const std::string_view mode=argc==5?argv[4]:"";
  assert(mode.empty()||mode=="--drop-dma"||mode=="--skip-publication"||mode=="--zero-history"||
-        mode=="--native-session-handoff"||mode=="--native-session-swap");
+        mode=="--native-session-handoff"||mode=="--native-session-swap"||
+        mode=="--shared-host-cues"||mode=="--shared-host-wrong-pause");
+ const bool shared_host=mode=="--shared-host-cues"||mode=="--shared-host-wrong-pause";
  drop_dma=mode=="--drop-dma";const bool skip_publication=mode=="--skip-publication";
  std::ifstream ef(argv[2],std::ios::binary);std::vector<std::uint8_t> elf{std::istreambuf_iterator<char>(ef),{}};
  auto word=[&](unsigned p){assert(p+4<=elf.size());unsigned v;std::memcpy(&v,elf.data()+p,4);return v;};for(unsigned i=0;i<(elf[44]|unsigned(elf[45])<<8);++i){auto p=word(28)+i*32;if(word(p)!=1)continue;assert(word(p+8)<=ram.size()&&word(p+16)<=ram.size()-word(p+8)&&word(p+4)<=elf.size()&&word(p+16)<=elf.size()-word(p+4));std::memcpy(ram.data()+word(p+8),elf.data()+word(p+4),word(p+16));}
@@ -157,7 +159,9 @@ int main(int argc,char**argv){using namespace ps2;using namespace gen;
  bozo::libs::Libraries services(ram.data(),ram.size());services.printOutput=false;bozo::native::irx::CompiledLibraries native(services,0x120000);host=&native;std::uint64_t clock=123456;services.setEeCycle(clock);native.advanceTo(clock);native.addImage(descriptor(image));assert(native.startImage("cri_adxi.irx;1")>=0);
  rpc_words=[&](unsigned method,std::initializer_list<unsigned> words,unsigned replies){std::array<unsigned,4> bytes{};unsigned off=0;for(auto w:words)bytes[off++]=w;bozo::libs::Guest guest(reinterpret_cast<std::uint8_t*>(bytes.data()),16);services.sif.servers.at(0x90000200)(services,guest,{method,0,off*4,0,replies*4});return bytes;};
  auto rpc=[&](unsigned m,std::initializer_list<unsigned>w,unsigned n=0){return rpc_words(m,w,n)[0];};
- rpc(0x40c,{48000},1);const auto pool=native.allocateBuffer(2048);assert(pool);rpc(0x40a,{2,pool,2048});unsigned queues[2],locals[2],buffers[2];
+ rpc(0x40c,{48000},1);
+ const unsigned scratch=shared_host?4096:2048;
+ const auto pool=native.allocateBuffer(scratch);assert(pool);rpc(0x40a,{scratch/1024,pool,scratch});unsigned queues[2],locals[2],buffers[2];
  unsigned channel=0;for(auto&i:queues){auto buffer=native.allocateBuffer(4096);assert(buffer);buffers[channel]=buffer;auto descriptors=native.allocateBuffer(256);assert(descriptors);i=rpc(0x422,{1,descriptors,256},1);assert(i);queue_id=i;Src=sources[channel];Data=bases[channel];producer_dma=0;
 
 
@@ -183,6 +187,100 @@ int main(int argc,char**argv){using namespace ps2;using namespace gen;
  assert(rpc(0x429,{queues[0],1},1)==4096&&rpc(0x429,{queues[1],1},1)==4096);
  bridge_phase=false;T=0x10000;Buf=0x20000;Ack=Buf+2112;
  Handle=rpc(0x408,{2,0,queues[0],queues[1]},1);assert(Handle>=0x10e770&&Handle<0x10e770+16*28);
+ if(shared_host) {
+  // The other cue already owns the two descriptor queues above. Add a native
+  // circular queue for exactly one selected cue, to this SAME mixer and host.
+  constexpr unsigned selected_bytes=16384;
+  const auto storage=native.allocateBuffer(selected_bytes);assert(storage);
+  const auto selected_queue=rpc(0x420,{storage,selected_bytes,0},1);
+  assert(selected_queue&&selected_queue!=queues[0]&&selected_queue!=queues[1]);
+  const auto span=rpc_words(0x426,{selected_queue,0,selected_bytes},2);
+  assert(span[0]==storage&&span[1]==selected_bytes);
+  auto bytes=native.allocatedBuffer(span[0],span[1]);
+  for(unsigned f=0;f<selected_bytes/2;++f) {
+   const auto sample=std::uint16_t(f%128<64?12000:-12000);
+   bytes[2*f]=std::uint8_t(sample);bytes[2*f+1]=std::uint8_t(sample>>8);
+  }
+  rpc(0x428,{selected_queue,1,span[0],span[1]});
+  const auto selected=rpc(0x408,{1,0,selected_queue,0},1);
+  assert(selected>=0x10e770&&selected<0x10e770+16*28&&selected!=Handle);
+  const auto wire=native.allocateBuffer(2176);assert(wire);
+  const auto record=rpc(2,{1,Buf,wire,2176},1);assert(record==0x10e2d4);
+  unsigned sequence=0;
+  using Command=std::array<unsigned,4>;
+  auto step=[&]{
+   clock+=6144u*64u;services.setEeCycle(clock);
+   auto*m=native.advanceTo(clock);
+   std::int16_t samples[4096];const auto n=m->take(samples,2048);
+   captured.insert(captured.end(),samples,samples+2*n);
+  };
+  auto command=[&](std::initializer_list<Command> entries) {
+   assert(ld32(Ack+60)==sequence);
+   auto packet=native.allocatedBuffer(wire,2176);
+   auto put=[&](unsigned p,unsigned v){for(unsigned byte=0;byte<4;++byte)packet[p+byte]=std::uint8_t(v>>(byte*8));};
+   std::fill(packet.begin(),packet.begin()+2112,0);
+   put(0,entries.size());unsigned offset=16;
+   for(const auto &entry:entries)for(auto word:entry){put(offset,word);offset+=4;}
+   put(2172,sequence+1);
+   unsigned ticks=0;
+   while(ld32(Ack+60)!=sequence+2&&ticks++<128)step();
+   assert(ld32(Ack+60)==sequence+2);sequence+=2;
+  };
+  command({{9,Handle,0,unsigned(-15)},{9,Handle,1,15},{9,selected,0,unsigned(-15)},
+           {0,Handle,0,0},{0,selected,0,0}});
+  for(unsigned n=0;n<4;++n)step();
+  const auto pause_target=mode=="--shared-host-wrong-pause"?Handle:selected;
+  command({{2,pause_target,0,0}}); // native pause, not the other cue
+  const auto peer_bytes=rpc(0x429,{queues[1],1},1);
+  assert(peer_bytes>0&&peer_bytes<4096); // peer still actively consuming
+  const auto paused_bytes=rpc(0x429,{selected_queue,1},1);
+  assert(paused_bytes>0&&paused_bytes<selected_bytes);
+  for(unsigned n=0;n<96;++n)step();
+  assert(rpc(0x429,{selected_queue,1},1)==paused_bytes);
+  assert(rpc(0x429,{queues[0],1},1)==0&&rpc(0x429,{queues[1],1},1)==0);
+  // Auxiliary cue goes to left only. Every stock right sample must match
+  // reference contiguously while pause/drain/service continues.
+  std::vector<std::int16_t> heard_right,expected_right;
+  for(std::size_t f=0;f<captured.size()/2;++f)heard_right.push_back(captured[2*f+1]);
+  for(std::size_t f=0;f<reference.size()/2;++f)expected_right.push_back(cue_handoff::integer_mix(reference[2*f+1]));
+  const auto right_match=std::search(heard_right.begin(),heard_right.end(),expected_right.begin(),expected_right.end());
+  assert(right_match!=heard_right.end());
+  assert(std::all_of(heard_right.begin(),right_match,[](auto sample){return sample==0;}));
+  assert(std::all_of(right_match+expected_right.size(),heard_right.end(),[](auto sample){return sample==0;}));
+  captured.clear();
+  for(unsigned n=0;n<16;++n)step();
+  assert(!captured.empty()&&std::all_of(captured.begin(),captured.end(),[](auto sample){return sample==0;}));
+  captured.clear();
+  command({{2,selected,1,0}}); // genuine ACK on resuming only the selected handle
+  for(unsigned n=0;n<32;++n)step();
+  assert(rpc(0x429,{selected_queue,1},1)<paused_bytes);
+  bool heard_left=false;
+  for(std::size_t f=0;f<captured.size()/2;++f) {
+   assert(captured[2*f+1]==0);
+   heard_left|=captured[2*f]==cue_handoff::integer_mix(12000);
+  }
+  assert(heard_left);
+  command({{1,selected,0,0}});
+  rpc(0x409,{selected});rpc(0x423,{selected_queue});
+  assert(native.freeBuffer(storage));
+  command({{1,Handle,0,0}}); // old stream handle still usable after retirement
+  rpc(3,{record});assert(native.freeBuffer(wire));
+  // The original local descriptor producer remains able to reclaim its own
+  // consumed queue spans through the original slot-0 serializer and response.
+  bridge_phase=true;T=0x11000;Buf=0x30000;Ack=Buf+2112;Destination=BridgeDestination;
+  st8(T+2,1);invoke();assert(bridge_serialized==2&&ld32(Buf)==0);
+  unsigned ticks=0;
+  while(ld32(Ack+60)!=4&&ticks++<128)step();
+  assert(ld32(Ack+60)==4);st8(T+2,0);invoke();assert(bridge_responses==2);
+  for(unsigned ch=0;ch<2;++ch){
+   auto c=cpu();set32(c.r[4],locals[ch]);set32(c.r[5],0);set32(c.r[6],4096);
+   set32(c.r[7],0x64000);call(c,0x3bb368,0);
+   assert(ld32(0x64000)==buffers[ch]&&ld32(0x64004)==4096);
+   auto r=cpu();set32(r.r[4],locals[ch]);set32(r.r[5],0);set32(r.r[6],0x64000);call(r,0x3bb690,0);
+  }
+  std::cout<<"same actual CRI host: original stereo descriptor cue plus native circular cue; targeted pause/ACK/retirement preserves peer samples and spans\n";
+  return 0;
+ }
  Destination=native.allocateBuffer(2176);assert(Destination);assert(rpc(2,{1,Buf,Destination,2176},1)==0x10e2d4);setup();invoke();assert(serialized==1&&dmas==1&&ld8(T+1)==1&&ld32(T+8)==1&&ld32(Ack+60)==1);
  invoke();assert(serialized==1&&dmas==1);unsigned ticks=0;while(ld32(Ack+60)!=2&&ticks++<128){clock+=6144u*128u;services.setEeCycle(clock);auto*m=native.advanceTo(clock);std::int16_t samples[4096];auto n=m->take(samples,2048);captured.insert(captured.end(),samples,samples+2*n);}assert(ld32(Ack+60)==2);assert(ticks<128);st8(T+2,0);invoke();assert(responses==1&&serialized==1&&ld8(T+1)==0&&ld32(T+8)==2);
  for(unsigned step=0;step<64;++step){clock+=6144u*128u;services.setEeCycle(clock);auto*m=native.advanceTo(clock);std::int16_t samples[4096];auto n=m->take(samples,2048);captured.insert(captured.end(),samples,samples+2*n);}
