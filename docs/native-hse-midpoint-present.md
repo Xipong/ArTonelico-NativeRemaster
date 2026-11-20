@@ -8,7 +8,7 @@ This isolated candidate presents a full reraster of two consecutive original `ki
 
 The same bounded replay compares the original two-frame stream against all six live GPU bindings. The new field is a replay of the entire earlier frame *with its original strip replaced*, not a draw over either original. A second live readback checks all six bindings remained unchanged. Only the verified range of the private scratch field survives the replay writer. The existing scheduled repeat acquires/presents it once with token `0` and leaves the newer original's token pending. Without a qualified field the scheduled path simply presents the retained original. This is a diagnostic path, not a claim about its cost at the physical refresh deadline.
 
-The shared scanout seam had a concrete binding error: it read and bound replay buffer `4` (CLUT); the real field is in binding `5` (scratch). The CPU stub had treated `4` as scratch. The [native runner](../tests/test_hse_midpoint_native_present.py) fixes the three consumers in a scratch overlay and emits an apply-ready, source-bound `gpu-midpoint-scratch-binding.patch` when `AGENT_OUT_DIR` is set. Neither canonical `gpu.cpp` nor `gs.cpp` is edited here. When merging that correction, update the older motion runner's fake binding layout too.
+The shared scanout seam used replay buffer `4` (CLUT) instead of buffer `5` (scratch) for its readback and blit. The CPU stub also treated `4` as scratch. The renderer and CPU fixture now use `5`; the [native runner](../tests/test_hse_midpoint_native_present.py) compiles the unmodified renderer rather than repairing it in a test overlay.
 
 ## Real display test and limit
 

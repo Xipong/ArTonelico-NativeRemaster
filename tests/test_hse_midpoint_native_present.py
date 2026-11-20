@@ -1,6 +1,6 @@
 """Real WebGPU C API + X11 drawable; no player, guest, desktop, or user files."""
 import ctypes.util
-import difflib
+
 import hashlib
 import os
 from pathlib import Path
@@ -15,19 +15,6 @@ from test_battle_hse_gif import HERE, ROOT, RT, source
 from test_battle_hse_midpoint import BACKDROP, HEIGHT, WIDTH, rows_for_pair, source_midpoint, source_raster
 from test_battle_hse_raster import retained_rows
 from test_gpu_present_ack import scope
-
-
-def overlay_gpu(src):
-    # The live shader layout puts CLUT at 4 and scanout scratch at 5. The old
-    # sprite test's mock returned scratch for 4, concealing the real mismatch.
-    assert 'g_vram,g_tables,nullptr,nullptr,g_clut,g_scratch,g_cache,g_decoded' in src
-    start=src.index('struct MidpointScanout {')
-    stop=src.index('// Diagnostic only: source endpoints',start)
-    seam=src[start:stop]
-    assert seam.count('g_replay->working(4)')==3
-    assert 'kReplayScratchBinding' not in src
-    return (src[:start]+'constexpr unsigned kReplayScratchBinding=5;\n\n'+
-            seam.replace('g_replay->working(4)','g_replay->working(kReplayScratchBinding)')+src[stop:])
 
 
 @pytest.fixture(scope='module')
@@ -68,17 +55,10 @@ def present_exe(tmp_path_factory):
     renderer_fixture = extra.split('\n#else\n',1)[1].split('\nstruct Capture {',1)[0]
     renderer_fixture = '\n'.join(line for line in renderer_fixture.splitlines() if not line.startswith('void native_pointer_presented'))
     renderer_fixture += '\n' + scope(fixture, 'void write_pixels(') + '\n}\n}\n'
-    # Snapshot only the concurrently-owned compile unit in an isolated overlay.
-    # Quoted includes continue to resolve via its original include directory.
+    # Compile the unmodified production renderer and the separate candidate.
     inputs = [renderer/f for f in ('gpu.cpp','at1_hse_midpoint.inc','gs.wgsl','blit.wgsl','window_ui.wgsl','hwdraw.wgsl')]
     frozen = {p: p.read_bytes() for p in inputs}
-    original=frozen[inputs[0]].decode()
-    overlaid=overlay_gpu(original)
-    (work/'gpu.cpp').write_text(overlaid)
-    if out := os.environ.get('AGENT_OUT_DIR'):
-        rel=inputs[0].relative_to(ROOT)
-        (Path(out)/'gpu-midpoint-scratch-binding.patch').write_text(''.join(difflib.unified_diff(
-            original.splitlines(keepends=True),overlaid.splitlines(keepends=True),f'a/{rel}',f'b/{rel}')))
+    (work/'gpu.cpp').write_bytes(frozen[inputs[0]])
     (work/'at1_hse_midpoint.inc').write_bytes(frozen[inputs[1]])
     render_src = '#include "gpu.cpp"\n#include "at1_hse_midpoint.inc"\n'+base+renderer_fixture
     render_src += '#include "battle_hse_present_gpu.inc"\n'
@@ -96,8 +76,7 @@ def present_exe(tmp_path_factory):
                     *map(str, [work/'transport.cpp', work/'renderer.cpp', *[renderer/(n+'.cpp') for n in
                               ('tiles','hwdraw','hwstat','at1_hd_textures')], wgpu]), '-l:'+xlib, '-o', str(exe)], check=True, timeout=180)
     assert all(p.read_bytes()==data for p,data in frozen.items()), 'concurrent compile inputs changed'
-    print('bound:', *(f'{p.name}={hashlib.sha256(data).hexdigest()}' for p,data in frozen.items()),
-          f'overlay={hashlib.sha256(overlaid.encode()).hexdigest()}')
+    print('bound:', *(f'{p.name}={hashlib.sha256(data).hexdigest()}' for p,data in frozen.items()))
     return exe
 
 

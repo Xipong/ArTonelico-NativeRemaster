@@ -85,7 +85,7 @@ bool read_back(WGPUBuffer source,std::uint64_t bytes,void *buffer,std::uint64_t 
 struct Probe {
  unsigned calls=0;bool fail=false,throw_now=false;
  unsigned baselines=0;WGPUBuffer working_buffer=0;
- WGPUBuffer working(unsigned binding){assert(binding==0||binding==4);return working_buffer;}
+ WGPUBuffer working(unsigned binding){assert(binding==0||binding==5);return working_buffer;}
  template<class Subs,class Lookup> bool run(const Subs &subs,Lookup lookup,
                                              std::span<const unsigned> patch={},std::size_t offset=0,
                                              std::size_t target=0){

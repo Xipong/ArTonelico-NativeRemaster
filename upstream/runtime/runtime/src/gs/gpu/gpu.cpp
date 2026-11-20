@@ -3474,6 +3474,8 @@ bool write_midpoint_preview(const std::string &path,const MidpointPreview &previ
     return ok;
 }
 
+constexpr unsigned kReplayScratchBinding = 5;
+
 struct MidpointScanout {
     std::uint64_t frame{},serial_floor{};
     std::uint64_t offset{},bytes{};
@@ -3551,7 +3553,7 @@ bool begin_midpoint_scanout(MidpointScanout &out,std::span<const BenchSubmit> pr
     if(!g_replay->run(prefix,lookup)||!wait_gpu()||!midpoint_source_current(frame,floor))return false;
     const auto offset=std::uint64_t(p[8])*4, bytes=width*height*4;
     std::vector<std::uint32_t> original(bytes/4), latest(bytes/4);
-    if(!read_back(g_replay->working(4),bytes,original.data(),offset)||
+    if(!read_back(g_replay->working(kReplayScratchBinding),bytes,original.data(),offset)||
        !read_back(g_scratch,bytes,latest.data(),offset)||original!=latest||
        !read_back(g_scratch,bytes,latest.data(),std::uint64_t(next[8])*4)||
        !scanout_delta_owned(original,latest,unsigned(width),unsigned(height),sprite.shape,right_sprite.shape))return false;
@@ -3561,13 +3563,13 @@ bool begin_midpoint_scanout(MidpointScanout &out,std::span<const BenchSubmit> pr
 void finish_midpoint_scanout(MidpointScanout &out,const auto &before,const auto &after,const auto &sample) {
     if(!midpoint_source_current(out.frame,out.serial_floor))return;
     std::vector<std::uint32_t> midpoint(out.bytes/4);
-    out.verified=read_back(g_replay->working(4),out.bytes,midpoint.data(),out.offset)&&
+    out.verified=read_back(g_replay->working(kReplayScratchBinding),out.bytes,midpoint.data(),out.offset)&&
        scanout_delta_owned(out.baseline,midpoint,out.width,out.height,before,sample)&&
        scanout_delta_owned(out.pending,midpoint,out.width,out.height,after,sample);
 }
 void arm_midpoint_repeat(const MidpointScanout &field) {
     if(!field.verified||!midpoint_source_current(field.frame,field.serial_floor)||!g_blit_layout)return;
-    const auto pixels=g_replay->working(4);
+    const auto pixels=g_replay->working(kReplayScratchBinding);
     const auto alignment=g_video_limits.minStorageBufferOffsetAlignment;
     if(!pixels||!alignment||field.offset%alignment)return;
     const auto size=wgpuBufferGetSize(pixels);

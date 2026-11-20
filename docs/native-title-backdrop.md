@@ -351,7 +351,7 @@ opacity. Pixel equality near old strip boundaries is not an acceptance goal.
   artifacts crossing the stones and shadows only in the historical route.
   Architecture, contours, stone tone and shadow softness remain in the
   whole image. Motion and foreground layers were not part of these crops.
-- **Admission remains closed.** The original title transaction suppresses
+- **The title-specific policy does not admit this caller.** That transaction suppresses
   IMAGE writes: its whole-image raster left all 20,480 seeded scratch
   pixels untouched, whereas the original wrote the final 640×32 strip.
   The [draw-only follow-up](#aurica-draw-only-replay) retains those writes
@@ -428,11 +428,10 @@ The resulting PATH3 and draw-state files have the same digests as the WGPU
 inputs. Use the stream published by the descriptor: offsets in a full EVD
 can move when dialogue is rewritten independently of commands.
 
-Production admission is still unchanged. The fixture proves draw-only
-ordering and state parity for this exact inherited-state profile, not that
-live story state and queue ownership qualify. A future binder must preserve
-all original transfers and CLD calls and require the closed source, packet and
-live GS preconditions before it installs a dedicated draw scope.
+This historical fixture did not change admission. Its event, script and asset
+pins identify the private witness; they are not the runtime contract. The
+[shared CT24 path below](#shared-ct24-strip-producer) uses the same ordering
+proof without gating on any of those identities.
 
 | Witness | Private receipt, relative to `agent-work-main` |
 | --- | --- |
@@ -440,3 +439,45 @@ live GS preconditions before it installs a dedicated draw scope.
 | Actual VM parser/call stack and binding negatives | `logs/agent-runs/at1-aurica-active-vm-a6ff31df613f49329ec8450757c898f1/kept/out/aot.json` |
 | WGPU draw-only, physical CLUT slots | `logs/agent-runs/at1-aurica-drawonly-wgpu-d24871b21f0242df92b26551fc7f4b90/kept/out/proof.json` |
 | WGPU draw-only with decode cache | `logs/agent-runs/at1-aurica-drawonly-wgpu-cache-8eafb52be03c426092265b8f8649aa69/kept/out/proof.json` |
+
+## Shared CT24 strip producer
+
+The authenticated AOT adds a complete draw-only transaction to the shared
+`134C34 → 1345E8` single-layer strip branch. It does not change guest packet
+authors, DMA, loop count or continuation. The existing title and neutral
+New Game policies still own their original branches. Event, movie record,
+asset name and digest are not admission keys for this CT24 branch.
+
+- The source plan checks the actual descriptor/material and all 14 DMA chains,
+  including the contiguous tile-major RGB REF sequence. The render owner
+  copies that source before the first upload and compares every staged GIF
+  descriptor and IMAGE byte before replacing a draw. An original fragment
+  boundary is preserved on replay. PATH1/2, provenance-bearing or unrelated
+  queue items, overflow, unfinished source execution or a late mismatch
+  leave the original prefix and all subsequent work in order.
+- The live GS guard admits the proven integer point-sampled CT24 profile,
+  with its original tint, clip, alpha and no depth writes. It rejects rolling
+  scratch/FRAME overlap or wrapping. For FRAME page 0, any word of the fixed
+  16-word CLUT read that the whole sprite can change must already lie inside
+  the clipped first strip. A nonzero framebuffer base is disjoint from that
+  palette page under the nonwrapping layout. Unsupported state takes the
+  original path; no generic search for neighboring quads is involved.
+- The first kick emits one sprite using the title's content-verified CT24
+  image cache and the owned-image arena/residency and WGPU path shared with FMV.
+  The other 13 kicks retain GS bookkeeping but do not rasterize. All 1,120
+  tile IMAGE tags, 14 TEXFLUSH and 14 original CLD requests still execute.
+
+The authenticated `tests/test_title_backdrop.py` / `tests/title_backdrop_aot.cpp`
+path covers two different RGB sources, both banks, the CLUT overlap controls,
+PATH1, unwind, a late REF mismatch and an incomplete GIF. In Linux production
+WGPU at logical 640×448, the retained retail stream and a distinct RGB payload
+each preserved the full 4 MiB VRAM, all 14×512 palette entries and the next
+independent T8H draw on both banks. The backdrop alone reduced 14 raster
+dispatches to 1. A repeat used resident image data. A late pixel or TEX0 change,
+PATH1 and page-0 `dy=-31/-415` matched their corresponding retail fallbacks.
+The bounded retail `18B828 → 134C34 → 1345E8` AOT replay admitted the original
+`(-8,-7)` source and retained the exact fragmented 58,408-qword PATH3 stream.
+The existing `ENDING20` AOT/GIF test still uses the FMV owner: 40 IMAGE and
+TEXFLUSH operations, one whole draw normally, 40 retail draws on PATH1.
+This is offline acceptance, not evidence of campaign coverage, Windows
+presentation, high-density seam parity for every state, or frame pacing.
