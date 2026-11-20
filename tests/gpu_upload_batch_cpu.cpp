@@ -733,6 +733,8 @@ bool scene_pending() { return false; } bool scene_before(std::uint32_t) { return
 bool scene_init(Context &) { fake::forbidden(); return false; }
 void scene_batch(const SceneBatch &, bool, std::uint32_t, std::span<const std::uint32_t>) { fake::forbidden(); }
 void scene_writer(std::uint64_t, std::uint64_t, std::uint32_t, const std::uint32_t *, SceneUploadParams) { fake::forbidden(); }
+void scene_begin_uploads() { fake::forbidden(); }
+void scene_end_uploads() { fake::forbidden(); }
 SceneCanvas scene_canvas(const native_ui_bridge::Target &, const at1::native_ui::Canvas &,
                          std::uint32_t, std::uint64_t, std::uint64_t) { fake::forbidden(); return {}; }
 void scene_extent(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, bool) { fake::forbidden(); }

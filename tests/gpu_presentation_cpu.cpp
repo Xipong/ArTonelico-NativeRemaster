@@ -49,9 +49,29 @@ void* g_surface=reinterpret_cast<void*>(1);
 void* g_device=nullptr;
 struct CaptureFixture {
     bool enabled=false;
+    std::vector<std::uint64_t> requests;
+    std::vector<std::pair<std::uint64_t,bool>> completed;
+    std::uint64_t pending_frame=0;
+    std::uint64_t last_source=0;
     bool armed() const { return enabled; }
-    bool pending() const { return false; }
-    void complete(void*,bool) { std::abort(); }
+    bool requested(std::uint64_t frame) const {
+        return enabled && std::find(requests.begin(),requests.end(),frame)!=requests.end();
+    }
+    void discard(std::uint64_t frame,const char*) { std::erase(requests,frame); }
+    void discard_before(std::uint64_t frame) { std::erase_if(requests,[&](auto item){return item<frame;}); }
+    void discard_all(const char*) { requests.clear(); }
+    void observe_source(std::uint64_t frame) {
+        if(requests.empty()||!frame)return;
+        if(last_source&&frame<last_source)discard_all("source clock rewound");
+        last_source=frame;discard_before(frame);
+    }
+    bool pending() const { return pending_frame!=0; }
+    void complete(void*,bool success) {
+        if(!pending_frame)std::abort();
+        completed.emplace_back(pending_frame,success);
+        if(success)discard(pending_frame,"saved");
+        pending_frame=0;
+    }
 } g_present_capture;
 std::atomic<bool> g_device_lost{false};
 namespace at1_scene_provenance { std::atomic<std::uint64_t> minimum_serial{50}; }
@@ -119,12 +139,15 @@ void drain(){
     if(!job.busy)return;
     // Deterministic completion of a native async attempt, never enqueue success.
     const bool ok=wgpuSurfacePresent(g_surface)==WGPUStatus_Success;
-    acknowledge_present(job.frame,ok,{},job.source_viewport_matches);job.busy=false;
+    acknowledge_present(job.frame,ok,{},job.source_viewport_matches);
+    if(g_present_capture.pending())g_present_capture.complete(g_device,ok);
+    job.busy=false;
 }
 }
 void submit(WGPUTextureView view,std::uint64_t frame){
     if(pending_guest_batch)throw std::runtime_error("submit retired arena while GS batch still referenced it");
     ++submits;post::g_presented_async=false;
+    if(view&&g_present_capture.requested(g_picture.capture_frame))g_present_capture.pending_frame=g_picture.capture_frame;
     if(view)g_midpoint_encoded_plain=!g_picture.pc_scene&&!g_overlay.on;
     if(view&&async&&post::g_present_texture){
         post::job.busy=true;post::job.frame=frame;
@@ -251,6 +274,55 @@ int main(){
         check(g_picture.capture_frame==ee_frame&&acks.size()==count,"inline capture stamps EE vblank without minting a pointer ACK");
         ++ee_frame;
         check(present_again()&&g_picture.capture_frame==ee_frame-1&&acks.size()==count,"inline redraw keeps its sealed capture provenance");
+
+        set_scheduled_presentation(true);
+        g_present_capture.requests={801,802,804};
+        hp::boundary.configure(1);hp::boundary.begin();
+        present(src,801,0);count=acks.size();
+        const auto capture_acquires=acquires, capture_computes=computes;
+        ee_frame+=17;
+        check(capture_source_pending()&&g_picture.capture_frame==801&&g_pending_present_frame==801,
+              "requested source stays owned independently of the advancing EE clock");
+        check(!present_again()&&capture_source_pending()&&acquires==capture_acquires&&computes==capture_computes,
+              "capture hold respects a closed ordinary cap without acquire, source update or synthetic ACK");
+        hp::boundary.configure(1000);hp::boundary.begin(hp::Clock::now()-std::chrono::milliseconds(2));
+        check(present_again()&&!capture_source_pending()&&acks.size()==count+1&&acks.back()==std::make_pair(std::uint64_t(801),true)&&
+              g_present_capture.completed.back()==std::make_pair(std::uint64_t(801),true),
+              "normal deadline presents and captures the exact held source once");
+        hp::boundary.configure(0);async=true;present(src,802,0);count=acks.size();
+        check(!present_again()&&post::job.busy&&g_present_capture.pending()&&acks.size()==count,
+              "queued async capture is not reported as a completed native presentation");
+        ee_frame+=50;
+        check(!capture_source_pending()&&!post::job.busy&&acks.size()==count+1&&
+              g_present_capture.completed.back()==std::make_pair(std::uint64_t(802),true),
+              "barrier drains async capture before releasing its exact source fields");
+        async=false;present(src,804,0);count=acks.size();acquire_ok=false;
+        check(!present_again()&&capture_source_pending()&&acks.size()==count+1&&acks.back()==std::make_pair(std::uint64_t(804),false),
+              "failed native acquire keeps bounded capture retry but retires original input token");
+        acquire_ok=true;count=acks.size();
+        check(present_again()&&!capture_source_pending()&&acks.size()==count&&
+              g_present_capture.completed.back()==std::make_pair(std::uint64_t(804),true),
+              "capture retry uses retained pixels without resurrecting the already retired ACK");
+        g_present_capture.requests={805,806};present(src,805,0);
+        g_picture.capture_deadline=hp::Clock::now()-std::chrono::milliseconds(1);
+        const auto timeout_acquires=acquires;snap=hp::boundary.snapshot();
+        check(!capture_source_pending()&&!g_present_capture.requested(805)&&acquires==timeout_acquires&&
+              hp::boundary.snapshot().failed==snap.failed,
+              "bounded capture timeout resumes source work without a native attempt or false failure");
+        present(src,806,0);check(capture_source_pending(),"second requested source owns its own hold");
+        suspend_presentation();count=acks.size();
+        check(!capture_source_pending()&&!g_present_capture.requested(806)&&present_again()&&acks.size()==count,
+              "suspension cancels capture and restore cannot resurrect its source token");
+        g_present_capture.requests={807,900};present(src,807,0);reset_presentation();
+        check(!capture_source_pending()&&!g_present_capture.requested(807)&&g_present_capture.requested(900),
+              "GS reset cancels current pixels while future source-frame requests remain valid");
+        present(src,800,0);
+        check(g_present_capture.requests.empty(),"source clock rewind cancels requests from the previous source epoch");
+        g_present_capture.requests={808};present(src,808,0);g_surface_width=0;
+        check(!capture_source_pending()&&!g_present_capture.requested(808),"unavailable drawable cancels capture without blocking");
+        g_surface_width=3440;
+        g_present_capture.requests={9999};set_scheduled_presentation(false);
+        check(g_present_capture.requests.empty(),"shutdown does not wait for requested frames never produced");
         g_present_capture.enabled=false;
         set_scheduled_presentation(true);g_midpoint_repeat_enabled=true;
         src.halved=false; // admitted private scanout must have no field blending

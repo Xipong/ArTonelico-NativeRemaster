@@ -87,6 +87,7 @@ struct RetainedPicture {
     bool pc_scene = false, source_viewport_matches = true;
     std::uint64_t frame = 0;
     std::uint64_t capture_frame = 0; // inline vblank has no queued pointer ACK token
+    host_presentation::Clock::time_point capture_deadline{};
     std::uint32_t blit[8] = {};
 } g_picture;
 bool g_scheduled_presentation = false;
@@ -2304,9 +2305,11 @@ void emit_pre() {
             // This group has disjoint writes. Mirror admitted color edits at
             // its boundary, before either the next draw or a scene seal.
             hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
+            hw::scene_begin_uploads();
             for (std::size_t k = i; k < j; ++k)
                 hw::scene_writer(g_pre[k].range.lo, g_pre[k].range.hi, g_pre[k].rec[2], g_pre[k].rec,
                     [](const std::initializer_list<std::uint32_t> &p) { return push_params(p) * kParamStride; });
+            hw::scene_end_uploads();
         }
 
         i = j;
@@ -6478,7 +6481,12 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     post::drain(); // finish the immutable async tuple BEFORE reusing either field region
     const bool same_picture = g_scheduled_presentation && g_picture.available && frame && g_picture.frame == frame;
     retire_owned_midpoint(); // every source seal supersedes a synthetic retained repeat
-    if (!same_picture) retire_pending_picture(); // supersession is not a failed native attempt
+    if (!same_picture) {
+        // The scheduled queue barrier normally completes a requested capture
+        // first. Direct/non-scheduled callers may still supersede a source.
+        g_present_capture.discard(g_picture.capture_frame, "source replaced before capture");
+        retire_pending_picture(); // supersession is not a failed native attempt
+    }
     static PresentLog log;
     const double flush0 = log.flush, acquire0 = log.acquire, submit0 = log.submit, present0 = log.present;
     if (log.on) log.mark = PresentLog::Clock::now();
@@ -6513,8 +6521,12 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     g_window_pictures.seal(frame);
     // Seal diagnostic provenance at ingest. Never sample the EE clock in a
     // scheduled repeat or from the submit worker. Inline vblank owns the EE.
-    if (g_present_capture.armed())
-        g_picture.capture_frame = frame ? frame : (g_scheduled_presentation ? 0 : frame_count());
+    g_picture.capture_frame = g_present_capture.armed() ? (frame ? frame : (g_scheduled_presentation ? 0 : frame_count())) : 0;
+    if (g_picture.capture_frame) g_present_capture.observe_source(g_picture.capture_frame);
+    if (!same_picture) g_picture.capture_deadline = {};
+    if (g_scheduled_presentation && g_present_capture.requested(g_picture.capture_frame) &&
+        g_picture.capture_deadline == host_presentation::Clock::time_point{})
+        g_picture.capture_deadline = host_presentation::Clock::now() + std::chrono::seconds(2);
     g_picture.widescreen = widescreen;
     std::memcpy(g_picture.blit, blit, sizeof blit);
     ++g_field;
@@ -6731,6 +6743,8 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
 
 void suspend_presentation() {
     post::drain(); // completion must retire its own immutable token first
+    g_present_capture.discard(g_picture.capture_frame, "presentation suspended");
+    g_picture.capture_deadline = {};
     retire_owned_midpoint();
     g_midpoint_source_ack.store(0);
     retire_pending_picture();
@@ -6752,11 +6766,30 @@ void set_scheduled_presentation(bool enabled) {
     if (g_scheduled_presentation == enabled) return;
     reset_presentation();
     g_scheduled_presentation = enabled;
+    if (!enabled) g_present_capture.discard_all("presentation stopped");
 }
 
 bool scheduled_picture_available() {
     return g_scheduled_presentation && g_picture.available && g_surface &&
            g_surface_width && g_surface_height && !g_device_lost.load(std::memory_order_acquire);
+}
+
+bool capture_source_pending() {
+    // No work, waits or clock reads in ordinary play. A selected source owns
+    // its immutable display fields until its normal deadline succeeds, or the
+    // bounded diagnostic hold is cancelled. The host continues polling while
+    // the GS queue pauses; this is never a wait inside source ingest.
+    if (!g_scheduled_presentation || !g_picture.available ||
+        g_picture.capture_deadline == host_presentation::Clock::time_point{} ||
+        g_device_lost.load(std::memory_order_acquire)) return false;
+    post::drain(); // the worker alone may still own the capture request/buffer
+    if (!g_surface || !g_surface_width || !g_surface_height)
+        g_present_capture.discard(g_picture.capture_frame, "drawable unavailable");
+    else if (host_presentation::Clock::now() >= g_picture.capture_deadline)
+        g_present_capture.discard(g_picture.capture_frame, "presentation deadline timed out");
+    if (g_present_capture.requested(g_picture.capture_frame)) return true;
+    g_picture.capture_deadline = {};
+    return false;
 }
 
 bool present_again() {

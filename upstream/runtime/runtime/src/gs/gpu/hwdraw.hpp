@@ -60,6 +60,10 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table = ~
 // in the current upload arena/cache. The writer returns a dynamic byte offset.
 // Invoke after queuing the canonical write.
 using SceneUploadParams = std::uint32_t (*)(const std::initializer_list<std::uint32_t> &);
+// One canonical disjoint-upload dispatch. Mirror its exact dirty rectangles
+// after that dispatch, before the next command; never batch across a draw.
+void scene_begin_uploads();
+void scene_end_uploads();
 void scene_writer(std::uint64_t lo, std::uint64_t hi, std::uint32_t psm = ~0u,
                   const std::uint32_t *upload = nullptr, SceneUploadParams params = nullptr);
 // Output clip in physical samples and the logical viewport that maps to them.

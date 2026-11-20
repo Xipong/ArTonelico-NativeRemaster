@@ -762,9 +762,8 @@ struct LOp {
     WGPUTexture canvas_scratch = nullptr;
 };
 
-// Each speculative CT24 mirror adds a bind group, compute pass and copy.
-// Large transfers stay on the canonical GS path instead of multiplying these
-// operations by the number of tiles in a guest upload chain.
+// Each CT24 mirror adds a bind group, compute pass and copy. Apply this budget
+// to the final exact dirty rectangles, not to the tiles of a single upload.
 constexpr unsigned kSceneCt24MirrorLimit = 32;
 struct SceneWork {
     Context ctx{};
@@ -811,6 +810,60 @@ struct DeferredScene {
     std::uint32_t sprites = 0, canvases = 0, ct16_effects = 0;
     bool non_movie_source = false;
 } SD;
+
+struct SceneMirrorBatch {
+    struct Target {
+        Gen *g = nullptr;
+        std::uint32_t bp = 0, bw = 0;
+        SceneUploadParams params = nullptr;
+        std::vector<Rect> regions;
+    } targets[2]; // current and deferred scene, independently invalidated
+    bool active = false;
+    // Bound CPU intake too; a larger or fragmented group keeps the canonical
+    // image. Ordinary 640x448 / 16x16 uploads require only 1120 entries.
+    static constexpr std::size_t capacity = 8192;
+    bool add(Gen &g, const Rect &r, std::uint32_t bp, std::uint32_t bw, SceneUploadParams params) {
+        for (auto &t : targets) {
+            if (t.g && t.g != &g) continue;
+            if (t.g && (t.bp != bp || t.bw != bw || t.params != params)) return false;
+            if (t.regions.size() == capacity) return false;
+            t.g = &g; t.bp = bp; t.bw = bw; t.params = params;
+            t.regions.push_back(r);
+            return true;
+        }
+        return false;
+    }
+    void clear() {
+        active = false;
+        for (auto &t : targets) { t.g = nullptr; t.regions.clear(); }
+    }
+} scene_mirrors;
+
+// Horizontal runs, then matching vertical runs. Each merge is an exact
+// rectangle union; an L shape or a hole must retain the untouched native RGB.
+// Sorting also makes row-major and column-major tile producers equivalent.
+void scene_merge_upload_regions(std::vector<Rect> &regions) {
+    const auto merge = [&](bool vertical) {
+        const auto start = [=](const Rect &r) { return vertical ? r.y0 : r.x0; };
+        const auto end = [=](const Rect &r) { return vertical ? r.y1 : r.x1; };
+        const auto low = [=](const Rect &r) { return vertical ? r.x0 : r.y0; };
+        const auto high = [=](const Rect &r) { return vertical ? r.x1 : r.y1; };
+        std::sort(regions.begin(), regions.end(), [&](const Rect &a, const Rect &b) {
+            if (low(a) != low(b)) return low(a) < low(b);
+            if (high(a) != high(b)) return high(a) < high(b);
+            return start(a) < start(b);
+        });
+        std::size_t out = 0;
+        for (const auto r : regions) {
+            if (out && low(regions[out-1]) == low(r) && high(regions[out-1]) == high(r) &&
+                start(r) <= end(regions[out-1]) + 1) regions[out-1] = unite(regions[out-1], r);
+            else regions[out++] = r;
+        }
+        regions.resize(out);
+    };
+    merge(false);
+    merge(true);
+}
 
 LOp &push_op(LOp::Kind kind, Gen *g) {
     LV.ops.emplace_back();
@@ -1423,6 +1476,11 @@ static void make_scene_canvas_pipeline(Context &ctx) {
         desc.layout = layout;
         desc.compute.module = module;
         desc.compute.entryPoint = sv("pc_scene_canvas");
+        auto scale = WGPU_CONSTANT_ENTRY_INIT;
+        scale.key = sv("SCALE");
+        scale.value = ctx.scale;
+        desc.compute.constantCount = 1;
+        desc.compute.constants = &scale;
         g_gpu.scene_canvas = wgpuDeviceCreateComputePipeline(ctx.device, &desc);
     }
     if (module) wgpuShaderModuleRelease(module);
@@ -1475,6 +1533,7 @@ static void scene_reset_work() {
 }
 
 void scene_reset() {
+    live::scene_mirrors.clear();
     live::SD.boundary = 0;
     scene_reset_work();
 }
@@ -1547,12 +1606,12 @@ void scene_writer(std::uint64_t lo, std::uint64_t hi, std::uint32_t psm, const s
     bool mirror_exhausted = false;
     const auto mirror = [&](Gen *g, std::uint32_t bp, std::uint32_t bw, std::uint32_t fmt) {
         if (rect.empty() || !g || fmt != 1) return false;
-        if (LV.ct24_mirrors >= kSceneCt24MirrorLimit) {
+        if (!scene_mirrors.active && LV.ct24_mirrors >= kSceneCt24MirrorLimit) {
             mirror_exhausted = true;
             return false; // invalidate the shadow, not the original GS upload
         }
         if (!scene_mirror_upload(*g, rect, upload, bp, bw, fmt, params)) return false;
-        ++LV.ct24_mirrors;
+        if (!scene_mirrors.active) ++LV.ct24_mirrors;
         return true;
     };
     if (SD.boundary && colour_conflict(SD.fpsm,SD.color_pages) &&
@@ -1662,6 +1721,7 @@ bool scene_mirror_upload(Gen &g, const Rect &rect, const std::uint32_t *u,
                          std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, SceneUploadParams params) {
     const Rect r = scene_upload_rebase(rect,u,bp,bw,psm,SC.logical_w,SC.logical_h);
     if (r.empty() || !g_gpu.scene_canvas) return false;
+    if (scene_mirrors.active) return scene_mirrors.add(g, r, bp, bw, params);
     const auto x0 = scene_x_edge(float(r.x0)), x1 = scene_x_edge(float(r.x1 + 1));
     const auto y0 = scene_edge(r.y0, SC.height, SC.logical_h), y1 = scene_edge(r.y1 + 1, SC.height, SC.logical_h);
     if (x1 <= x0 || y1 <= y0) return true; // no native sample is inside the upload
@@ -1673,6 +1733,47 @@ bool scene_mirror_upload(Gen &g, const Rect &rect, const std::uint32_t *u,
     return true;
 }
 } // namespace live
+
+void scene_begin_uploads() {
+    live::scene_mirrors.clear();
+    live::scene_mirrors.active = true;
+}
+
+void scene_end_uploads() {
+    using namespace live;
+    scene_mirrors.active = false;
+    for (auto &t : scene_mirrors.targets) {
+        if (!t.g || !((SC.valid && SC.gen.get() == t.g) || (SD.boundary && SD.gen.get() == t.g))) continue;
+        const auto refuse = [&](const char *reason) {
+            if (SC.gen.get() == t.g) scene_refuse(reason);
+            if (SD.gen.get() == t.g) SD.boundary = 0;
+        };
+        scene_merge_upload_regions(t.regions);
+        // Eliminate subpixel patches before budgeting GPU operations.
+        std::erase_if(t.regions, [](const Rect &r) {
+            return scene_x_edge(float(r.x1 + 1)) <= scene_x_edge(float(r.x0)) ||
+                scene_edge(r.y1 + 1, SC.height, SC.logical_h) <= scene_edge(r.y0, SC.height, SC.logical_h);
+        });
+        if (t.regions.size() > kSceneCt24MirrorLimit - LV.ct24_mirrors) {
+            refuse("CT24 mirror budget");
+            continue;
+        }
+        for (const auto &r : t.regions) {
+            const auto x0 = scene_x_edge(float(r.x0)), x1 = scene_x_edge(float(r.x1 + 1));
+            const auto y0 = scene_edge(r.y0, SC.height, SC.logical_h), y1 = scene_edge(r.y1 + 1, SC.height, SC.logical_h);
+            auto *op = scene_canvas_op(*t.g, x0, y0, x1 - x0, y1 - y0);
+            if (!op) { refuse("CT24 mirror allocation"); break; }
+            // The canonical upload has already written every sample. Read its
+            // RGB at this boundary, keeping the native attachment's alpha.
+            op->param = t.params({t.bp, t.bw, std::uint32_t(r.x0), std::uint32_t(r.y0),
+                std::uint32_t(r.x1-r.x0+1), std::uint32_t(r.y1-r.y0+1),
+                0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0,
+                SC.logical_w, SC.logical_h, x0, y0, x1 - x0, y1 - y0, std::uint32_t(SC.widescreen), 2});
+            ++LV.ct24_mirrors;
+        }
+    }
+    scene_mirrors.clear();
+}
 
 SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
                          std::uint32_t param_offset, std::uint64_t lo, std::uint64_t hi) {
@@ -2254,6 +2355,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
 
 void scene_submitted() {
     using namespace live;
+    scene_mirrors.clear();
     for (const auto &op : LV.ops) {
         if (op.kind != LOp::SceneCanvas) continue;
         memlog::del_group(op.canvas_group);

@@ -49,10 +49,124 @@ class HostPresentation(unittest.TestCase):
         self.assertEqual(loop.count('service_gpu_presentation();'), 1)
         self.assertIn('host_presentation::boundary.work_budget_ms(8.0)', loop)
         self.assertIn('const int timeout = presentation_wait_timeout();', loop)
+        self.assertIn('const bool capture_held = capture_holds_source();', loop)
+        self.assertIn('const bool idle = capture_held || ps2::render_pending', loop)
+        self.assertIn('if (capture_holds_source()) std::this_thread::sleep_for', loop)
         self.assertNotIn('continue;', loop)  # instrumentation must not bypass pump
         callback = source.split('void on_vblank() {', 1)[1].split('void hold_for_menu()', 1)[0]
         self.assertNotIn('service_gpu_presentation();', callback)
         self.assertIn('present();\n    pace();', callback)
+
+    def test_exact_capture_barrier_and_final_queue_drain(self):
+        host=(ROOT/'upstream/runtime/host/window.cpp').read_text()
+        self.assertIn('if (want_native_snapshot || want_present_capture) ps2::drain_vu_thread();',host)
+        ending=host.split('    emulation.join();',1)[1].split('    if (!write_closing_native_snapshot()',1)[0]
+        self.assertIn('if (want_native_snapshot || want_present_capture)',ending)
+        self.assertIn('poll();',ending)
+        self.assertIn('service_gpu_presentation();',ending)
+        self.assertIn('if (state == ps2::Rendered::idle && !capture_held) break;',ending)
+        self.assertNotIn('post_present();',ending)
+        gs=(ROOT/'upstream/runtime/runtime/src/gs/gs.cpp').read_text()
+        owner=gs.split('Rendered render_pending(',1)[1]
+        self.assertLess(owner.index('gpu::capture_source_pending()'),owner.index('queue::render().peek'))
+
+    def test_final_capture_drain_executes_real_host_loop(self):
+        from run_isolated_replay_linux import scope
+        host=(ROOT/'upstream/runtime/host/window.cpp').read_text()
+        final_loop=scope(host,'if (want_native_snapshot || want_present_capture) {')
+        source=r'''
+#include <cassert>
+#include <chrono>
+#include <functional>
+#include <thread>
+#include <vector>
+bool want_native_snapshot=false,want_present_capture=true,held=false,hidden=false;
+int polls=0,serviced=0,consumed=0,captures=0,attempts=0;
+const std::function<void()> no_readback;
+namespace ps2 {
+enum class Rendered { idle,busy,presented };
+Rendered render_pending(bool,const std::function<void()>&,const std::function<void()>&,double) {
+    assert(!held); // no later source can consume the selected picture's fields
+    if(consumed==2)return Rendered::idle;
+    if(++consumed==2&&want_present_capture)held=true;
+    return Rendered::presented;
+}
+}
+void poll(){assert(++polls<20);}
+bool capture_holds_source(){return held;}
+int presentation_wait_timeout(){return 0;}
+void service_gpu_presentation(){
+    ++serviced;
+    if(hidden){held=false;return;}
+    if(held&&++attempts==3){++captures;held=false;}
+}
+void drain(){
+''' + final_loop + r'''
+}
+int main(){
+    // Two already queued pictures; only the last is requested. A separate
+    // future request has no source, so there is no hold for it and no new tick.
+    drain();
+    assert(consumed==2&&captures==1&&attempts==3&&polls>=4&&!held);
+    polls=serviced=consumed=captures=attempts=0;hidden=true;
+    drain();assert(consumed==2&&captures==0&&!held);
+    polls=serviced=consumed=0;hidden=false;want_present_capture=false;
+    drain();assert(!polls&&!serviced&&!consumed);
+}
+'''
+        unit=self.out/'host-capture-drain.cpp';unit.write_text(source)
+        binary=self.out/'host-capture-drain'
+        compiler=shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
+        result=subprocess.run(compiler+['-std=c++20','-Wall','-Wextra','-Werror','-pthread',str(unit),'-o',str(binary)],
+                              capture_output=True,text=True,timeout=90)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        run=subprocess.run([str(binary)],capture_output=True,text=True,timeout=10)
+        self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+
+    def test_exact_capture_fences_an_empty_vu_input(self):
+        from run_isolated_replay_linux import scope
+        system=(ROOT/'upstream/runtime/runtime/src/system.cpp').read_text()
+        drain=scope(system,'void drain_vu_thread() {')
+        source=r'''
+#include "ps2/os.hpp"
+#include <cassert>
+namespace ps2 {
+namespace gs::queue {
+enum class Role { Emulation,Vu,Render };
+Role current=Role::Emulation;
+bool active=true;
+struct Ring { bool input_empty=true; bool empty()const{return input_empty;} } input;
+Role role(){return current;}
+bool vu_active(){return active;}
+Ring& vu(){return input;}
+}
+int fences=0;
+void sync_vu_thread(){++fences;}
+''' + drain + r'''
+}
+int main(int argc,char **argv){
+    assert(argc==2);const int mode=std::atoi(argv[1]);
+    ps2::os::set_env("PS2_NATIVE_SNAPSHOT",mode==2?"raw.ppm":"");
+    ps2::os::set_env("PS2_PRESENT_CAPTURE_FRAMES",mode==1?"42":"");
+    ps2::drain_vu_thread();assert(ps2::fences==(mode?1:0));
+    ps2::gs::queue::input.input_empty=false;
+    ps2::drain_vu_thread();assert(ps2::fences==(mode?2:1));
+    ps2::gs::queue::active=false;
+    ps2::drain_vu_thread();assert(ps2::fences==(mode?2:1));
+    ps2::gs::queue::active=true;ps2::gs::queue::current=ps2::gs::queue::Role::Render;
+    ps2::drain_vu_thread();assert(ps2::fences==(mode?2:1));
+}
+'''
+        unit=self.out/'capture-vu-fence.cpp';unit.write_text(source)
+        binary=self.out/'capture-vu-fence'
+        compiler=shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
+        result=subprocess.run(compiler+['-std=c++20','-Wall','-Wextra','-Werror',
+                              '-I'+str(ROOT/'upstream/runtime/runtime/include'),str(unit),'-o',str(binary)],
+                              capture_output=True,text=True,timeout=90)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        for mode in ('0','1','2'):
+            run=subprocess.run([str(binary),mode],capture_output=True,text=True,timeout=10)
+            self.assertEqual(run.returncode,0,run.stdout+run.stderr)
 
     def test_gpu_reset_and_async_completion_seams(self):
         source = (ROOT / 'upstream/runtime/runtime/src/gs/gpu/gpu.cpp').read_text()

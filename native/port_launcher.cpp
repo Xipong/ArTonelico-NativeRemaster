@@ -205,19 +205,25 @@ at1_player_settings::Settings narrow_settings(const Settings &values) {
     for (const auto &[key,value] : values) result[utf8(key)] = utf8(value);
     return result;
 }
-Settings launcher_settings(const at1_player_settings::Settings &values) {
+Settings launcher_settings(const at1_player_settings::Settings &values, bool migrate_video = true) {
     Settings result;
+    if (migrate_video) for (const auto &[key,value] : values) {
+        if (at1_player_settings::retired_video_key(key))
+            output("[player] Ignoring retired INI " + key + "=" + value +
+                   "; native video uses render_percent (default 100%). Save PC settings to update player-settings.ini.\n",
+                   GetStdHandle(STD_ERROR_HANDLE));
+    }
     // Old defaults and player overlays could contain empty placeholders.
     // Ignore only those; never let a CLI override hide a retired source choice.
-    for (const auto &[key,value] : values) {
+    for (const auto &[key,value] : migrate_video ? at1_player_settings::native_video_settings(values) : values) {
         if (key == "iso") require(value.empty(), "iso= is retired; remove it and use game-data beside the launcher or --game-data DIR");
         else if (key == "game_data") require(value.empty(), "game_data= in INI is retired; use --game-data DIR");
         else result[wide(key)] = wide(value);
     }
     return result;
 }
-void read_ini(Settings &settings, const W &path, bool required) {
-    for (const auto &[key,value] : launcher_settings(at1_player_settings::read(fs::path(path),required))) settings[key]=value;
+void read_ini(Settings &settings, const W &path, bool required, bool migrate_video = true) {
+    for (const auto &[key,value] : launcher_settings(at1_player_settings::read(fs::path(path),required),migrate_video)) settings[key]=value;
 }
 uint64_t decimal(const W &s, uint64_t lo, uint64_t hi, const char *name) {
     require(!s.empty(), std::string("invalid ") + name);
@@ -920,7 +926,8 @@ struct PlayerStore {
         W initial = cli.count(L"user_data") ? cli.at(L"user_data") : defaults.count(L"user_data") ? defaults.at(L"user_data") : L"user-data";
         anchor = selected = join(root, initial); no_reparse(anchor);
         if (location_enabled) {
-            Settings location; const W path = join(anchor, L"player-location.ini"); no_reparse(path); read_ini(location, path, false);
+            // Location records accept only user_data, never legacy video keys.
+            Settings location; const W path = join(anchor, L"player-location.ini"); no_reparse(path); read_ini(location, path, false, false);
             require(location.empty() || (location.size() == 1 && location.count(L"user_data") && !location.at(L"user_data").empty()), "invalid player location record");
             if (!location.empty()) selected = join(root, location.at(L"user_data"));
         }

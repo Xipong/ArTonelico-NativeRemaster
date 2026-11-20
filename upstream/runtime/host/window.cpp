@@ -1551,6 +1551,14 @@ void service_gpu_presentation() {
 #endif
 }
 
+bool capture_holds_source() {
+#ifdef PS2_GPU
+    return g_scheduled_gpu && ps2::gs::gpu::capture_source_pending();
+#else
+    return false;
+#endif
+}
+
 int presentation_wait_timeout() {
     if (!g_window || (SDL_GetWindowFlags(g_window)&(SDL_WINDOW_MINIMIZED|SDL_WINDOW_HIDDEN))) return 4;
     bool available = false;
@@ -3115,6 +3123,7 @@ int run_window(const std::function<int()> &emulate) {
     struct CloseTimingLog { ~CloseTimingLog() { g_frame_log.finish(); } } close_timing_log;
     ps2::at1_scene_capture::configure(!ps2::os::env("PS2_SCENE_CAPTURE").empty(),ps2::frames_run);
     const bool want_native_snapshot = !ps2::os::env("PS2_NATIVE_SNAPSHOT").empty();
+    const bool want_present_capture = !ps2::os::env("PS2_PRESENT_CAPTURE_FRAMES").empty();
     g_gpu_present = attach_gpu();
     if (!g_gpu_present) {
         std::fprintf(stderr, "[video] cannot attach the required native GPU drawable\n");
@@ -3184,7 +3193,7 @@ int run_window(const std::function<int()> &emulate) {
         // The extra diagnostic present passes through the VU outbox and forces
         // its final held render batch to publish before the owner drains it.
         if (want_native_snapshot) ps2::post_present();
-        if (want_native_snapshot) ps2::drain_vu_thread();
+        if (want_native_snapshot || want_present_capture) ps2::drain_vu_thread();
         done.store(true);
         ps2::wake_render_thread();
     });
@@ -3200,17 +3209,25 @@ int run_window(const std::function<int()> &emulate) {
         }
         window_stage("drawing the pictures of the emulation (render_pending)");
         const auto t0 = WaitLog::Clock::now();
-        // The source queue always advances, including while the cap is closed.
+        // The source queue normally advances while the cap is closed. Explicit
+        // exact-frame diagnostics keep their selected source until presentation;
+        // host polling continues and all waits remain bounded by the deadline.
         // A short queue budget near the deadline prevents a continuous producer
         // from starving the native presenter. No EE/audio pacing moves here.
         const double budget = g_scheduled_gpu ? host_presentation::boundary.work_budget_ms(8.0) : 8.0;
-        const bool idle = ps2::render_pending(true, no_readback, show_speed, budget) == ps2::Rendered::idle;
+        const bool capture_held = capture_holds_source();
+        const bool idle = capture_held || ps2::render_pending(true, no_readback, show_speed, budget) == ps2::Rendered::idle;
         service_gpu_presentation(); // also runs with zero new source pictures/menu hold
         const auto t1 = WaitLog::Clock::now();
         if (idle) {
             window_stage("waiting for source work or the native presentation deadline");
             const int timeout = presentation_wait_timeout();
-            if (timeout) ps2::wait_render_work(timeout);
+            if (timeout) {
+                // A populated ring cannot sleep on source work. Sleep only
+                // this short host slice while its capture barrier owns the fields.
+                if (capture_holds_source()) std::this_thread::sleep_for(std::chrono::milliseconds(timeout));
+                else ps2::wait_render_work(timeout);
+            }
             else std::this_thread::yield();
         }
         if (g_waits.on) {
@@ -3219,8 +3236,23 @@ int run_window(const std::function<int()> &emulate) {
         }
     }
     emulation.join();
-    if (want_native_snapshot) {
-        while (ps2::render_pending(true, no_readback, {}, 1000.0) != ps2::Rendered::idle) {}
+    if (want_native_snapshot || want_present_capture) {
+        // The EE may finish with its last source still in the VU/render queues.
+        // Drain existing work and selected captures, never fabricate a new
+        // source or wait for a requested frame that the game did not produce.
+        for (;;) {
+            poll();
+            const auto state = capture_holds_source() ? ps2::Rendered::busy :
+                ps2::render_pending(true, no_readback, {}, 1000.0);
+            service_gpu_presentation();
+            const bool capture_held = capture_holds_source();
+            if (state == ps2::Rendered::idle && !capture_held) break;
+            if (capture_held) {
+                const int timeout = presentation_wait_timeout();
+                if (timeout) std::this_thread::sleep_for(std::chrono::milliseconds(timeout));
+                else std::this_thread::yield();
+            }
+        }
     }
 #ifdef PS2_GPU
     if (g_scheduled_gpu) ps2::gs::gpu::set_scheduled_presentation(false); // drain before stats/SDL teardown

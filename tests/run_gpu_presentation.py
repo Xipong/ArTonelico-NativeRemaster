@@ -42,7 +42,7 @@ def presentation_slice(source):
     modes = source[source.index('constexpr std::array kWindowPresentModes'):source.index('static std::uint64_t scene_copy_pitch')]
     return state + midpoint + modes + functions(source, [
         'midpoint_source_current', 'present', 'suspend_presentation', 'reset_presentation',
-        'set_scheduled_presentation', 'scheduled_picture_available', 'present_again'])
+        'set_scheduled_presentation', 'scheduled_picture_available', 'capture_source_pending', 'present_again'])
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
