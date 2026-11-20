@@ -1,6 +1,7 @@
 // Native PC scene rendering, ordered with canonical GPU graphics commands.
 #include "hwdraw.hpp"
 #include "at1_native_ui_bridge.hpp"
+#include "sprite_texture_bounds.hpp"
 
 #include "ps2/os.hpp"
 #include "../gs.hpp"
@@ -869,6 +870,15 @@ bool scene_indexed_point_sprite(const std::uint32_t *s, const std::uint32_t *r, 
     }
 }
 
+bool scene_static_sprite_bounds(const std::uint32_t *s, const std::uint32_t *r, bool replacement,
+                                const Pg &writes, std::array<std::uint32_t,2> &bounds) {
+    if (replacement || !(r[1]&hw::kSceneStaticSprite) ||
+        !native_sprite_sampling::unit_texel_centers(s,r,bounds)) return false;
+    Rect footprint;
+    footprint.add(bounds[0]&65535u,bounds[1]&65535u,bounds[0]>>16,bounds[1]>>16);
+    return !(scene_pages(s[12],s[13],s[14],footprint)&writes).any();
+}
+
 std::uint32_t scene_point_span(float origin, float size, float uv0, float uv1) {
     const auto texel = [](float uv) { return static_cast<std::uint32_t>(std::floor(uv / 16.0f)); };
     const float begin = std::ceil(std::min(origin, origin + size));
@@ -1098,12 +1108,48 @@ bool scene_feedback_copy(const std::uint32_t (&sc)[4], const std::int32_t (&offs
     return true;
 }
 
+// A feedback sprite reads only where its geometry can rasterize, even when
+// its GS scissor covers the whole frame. Bound the geometry before adding the
+// translated/bilinear source fringe. Keep one logical-cell envelope and one
+// physical pixel of slack: GS cell coverage and hardware subpixel rounding
+// can extend fractional edges, but neither can reach outside this envelope.
+bool scene_feedback_destination(const std::uint32_t *s, const std::uint32_t *r,
+                                const std::uint32_t (&sc)[4], std::uint32_t (&dst)[4]) {
+    const bool full_surface = !(s[10] & 65535u) && (s[10] >> 16) >= SC.logical_w - 1 &&
+        !(s[11] & 65535u) && (s[11] >> 16) >= SC.logical_h - 1 &&
+        f(r[4]) <= 0 && f(r[5]) <= 0 &&
+        f(r[4]) + f(r[6]) >= SC.logical_w && f(r[5]) + f(r[7]) >= SC.logical_h;
+    for (unsigned axis = 0; axis < 2; ++axis) {
+        double lo = std::floor(double(f(r[4 + axis])));
+        double hi = std::ceil(double(f(r[4 + axis])) + double(f(r[6 + axis])));
+        if (!axis && SC.widescreen && !full_surface) {
+            lo = 0.75 * lo + 0.125 * SC.logical_w;
+            hi = 0.75 * hi + 0.125 * SC.logical_w;
+        }
+        const auto logical = axis ? SC.logical_h : SC.logical_w;
+        const auto physical = axis ? SC.height : SC.width;
+        lo = std::max(double(sc[axis]), std::floor(lo * physical / logical) - 1.0);
+        hi = std::min(double(sc[axis]) + sc[axis + 2], std::ceil(hi * physical / logical) + 1.0);
+        if (hi <= lo) return false; // fully clipped: no snapshot or feedback draw
+        dst[axis] = static_cast<std::uint32_t>(lo);
+        dst[axis + 2] = static_cast<std::uint32_t>(hi - lo);
+    }
+    return true;
+}
+
 // Real scene feedback is not sampled from a downconverted PC picture. The
 // canonical CT24 target does not write the high lane read by AT1's T8H/T4H.
-bool scene_texture_ok(const std::uint32_t *s, const std::uint32_t *r, std::span<const std::uint32_t> rgba8) {
+bool scene_texture_ok(const std::uint32_t *s, const std::uint32_t *r, std::span<const std::uint32_t> rgba8,
+                      std::span<const std::uint32_t> sprite_bounds) {
     if (!(s[0] & 2u)) return true;
     const bool upper = s[14] == 0x1Bu || s[14] == 0x24u || s[14] == 0x2Cu;
-    if ((r[1] & 0x200u) || ((r[1] & 0x100u) && !upper)) return false;
+    if (r[1] & 0x200u) return false;
+    if (sprite_bounds.size()==2) {
+        Rect footprint;
+        footprint.add(sprite_bounds[0]&65535u,sprite_bounds[1]&65535u,sprite_bounds[0]>>16,sprite_bounds[1]>>16);
+        return !(scene_pages(s[12],s[13],s[14],footprint)&(SC.color_pages|SC.depth_pages)).any();
+    }
+    if ((r[1] & 0x100u) && !upper) return false;
     UsedTex u;
     const auto vertex = [&](int k, float q) {
         const double x = f(r[15 + 3*k]), y = f(r[16 + 3*k]);
@@ -1233,6 +1279,31 @@ std::uint32_t scene_x_edge(float edge) {
 // scissor remains a source-space UI/scene clip and follows the same projection.
 bool scene_full_x_scissor(std::uint32_t word) {
     return !(word & 65535u) && (word >> 16) >= SC.logical_w - 1;
+}
+
+// Feedback is a copy of the already rendered picture, not new continuous
+// artwork. The source sprite covers ceil(X0)..ceil(X1)-1 GS cells even when
+// its last vertex stops a fraction before the next cell. Keeping that inset
+// as a physical raster edge leaves a line between successive copy strips.
+// Only change destination coverage: the feedback shader still reads the
+// original native sample (and the admitted translation/filter phase).
+void scene_feedback_target_edges(std::size_t begin, const std::uint32_t *r, bool full_surface) {
+    const auto edge = [](float at, unsigned pixels, unsigned logical) {
+        return float(double(scene_projected_edge(at,pixels,logical))*logical/pixels);
+    };
+    const auto x_edge = [&](float at) {
+        const float cell=std::ceil(at);
+        return edge(SC.widescreen && !full_surface ? scene_project_x(cell) : cell,SC.width,SC.logical_w);
+    };
+    const auto y_edge = [&](float at) {
+        return edge(std::ceil(at),SC.height,SC.logical_h);
+    };
+    const float x0=x_edge(f(r[4])), x1=x_edge(f(r[4])+f(r[6]));
+    const float y0=y_edge(f(r[5])), y1=y_edge(f(r[5])+f(r[7]));
+    const float xy[6][2]={{x0,y0},{x1,y0},{x0,y1},{x1,y0},{x1,y1},{x0,y1}};
+    for (unsigned i=0; i<6; ++i) {
+        auto &v=LV.vertices[begin+i];v.x=xy[i][0];v.y=xy[i][1];
+    }
 }
 
 // First PC sample whose center is on or after a logical scissor edge.
@@ -1572,12 +1643,16 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         SceneCt16 effect;
         const char *effect_refusal = nullptr;
         const bool ct16_effect = !feedback && scene_ct16_effect(s,r,!rgba8.empty(),b.frozen_snapshot,material_writes,effect,&effect_refusal);
+        std::array<std::uint32_t,2> sprite_bounds{};
+        const bool unit_sprite = !feedback && !ct16_effect &&
+            scene_static_sprite_bounds(s,r,l.scene_rgba8,material_writes,sprite_bounds);
         // Canonical non-identity reads snapshot at the batch boundary. Small
         // cached self-reads may deliberately share that snapshot, so a fresh
         // per-primitive copy is only equivalent for a single-primitive batch.
         if (feedback && b.prim_count != 1 && (b.frozen_snapshot || !scene_identity_feedback(s,r,!rgba8.empty())))
             return fail("feedback needs single-primitive frozen snapshot");
-        if ((s[0] & 2u) && !feedback && !ct16_effect && !scene_texture_ok(s, r, rgba8))
+        if ((s[0] & 2u) && !feedback && !ct16_effect &&
+            !scene_texture_ok(s,r,rgba8,unit_sprite ? std::span<const std::uint32_t>(sprite_bounds) : std::span<const std::uint32_t>{}))
             return fail(effect_refusal ? effect_refusal : "render-target feedback or unknown texture bounds");
         if (!pipelines_ok(l)) return fail("pipeline unavailable");
         const auto axis = [&](std::uint32_t a, std::uint32_t n, std::uint32_t target, std::uint32_t *xy, std::uint32_t *wh) {
@@ -1605,8 +1680,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         }
         if (!sc[2] || !sc[3]) continue;
         if (feedback) {
-            std::uint32_t source_copy[4];
-            if (!scene_feedback_copy(sc,feedback_offset,source_copy,feedback_phase)) return fail("scene feedback source footprint");
+            std::uint32_t destination[4], source_copy[4];
+            if (!scene_feedback_destination(s,r,sc,destination)) continue;
+            if (!scene_feedback_copy(destination,feedback_offset,source_copy,feedback_phase)) return fail("scene feedback source footprint");
             if (!SC.gen->shadow) {
                 const auto bytes = std::uint64_t(SC.width) * SC.height * 4;
                 if (g_scene_shadow_bytes > LV.cap_bytes ||
@@ -1622,7 +1698,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         }
         const bool atlas_bounds = scene_indexed_point_sprite(s, r, l.scene_rgba8);
         std::uint32_t si = base + r[0];
-        if (atlas_bounds || feedback || ct16_effect) {
+        if (atlas_bounds || feedback || ct16_effect || unit_sprite) {
             // Shape-local texture phase and bounds do not belong to the GS setup.
             si = static_cast<std::uint32_t>(LV.setups.size() / kHwSetup);
             LV.setups.resize(LV.setups.size() + kHwSetup, 0);
@@ -1643,6 +1719,10 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             w[41] = 4u; // original indexed sprite footprint in words 42 and 43
             w[42] = scene_point_span(f(r[4]), f(r[6]), f(r[15]), f(r[18]));
             w[43] = scene_point_span(f(r[5]), f(r[7]), f(r[16]), f(r[19]));
+        } else if (unit_sprite) {
+            w[41] = 32u; // authored direct-color texel centers, before original wrapping/filtering
+            w[42] = sprite_bounds[0];
+            w[43] = sprite_bounds[1];
         } else {
             w[42] = record; // PC_SCENE_RGBA8 reads the descriptor from the submit arena
         }
@@ -1665,6 +1745,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         if (SC.widescreen && !full_surface) {
             for (auto at=vertex_begin; at<LV.vertices.size(); ++at) LV.vertices[at].x=scene_project_x(LV.vertices[at].x);
         }
+        if (feedback) scene_feedback_target_edges(vertex_begin,r,full_surface);
         if ((r[1]&255u)>=2) scene_discrete_target_edges(vertex_begin,SC.width,SC.height,SC.logical_w,SC.logical_h);
         Run &run = LV.runs.back();
         const auto count = triangle ? 3u : 6u;

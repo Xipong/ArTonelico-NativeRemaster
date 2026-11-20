@@ -45,17 +45,19 @@ std::unique_ptr<Gen> make_gen(unsigned,unsigned,unsigned,unsigned){return std::m
 void make_shadow(Gen&g,bool=false){g.shadow=g.shadow_view=&g;}
 bool decodable_of(const unsigned*){return true;}
 bool pipelines_ok(const Look&){return true;}
-bool scene_texture_ok(const unsigned*s,const unsigned*,std::span<const unsigned>){return !(s[0]&2);}
+bool scene_texture_ok(const unsigned*s,const unsigned*,std::span<const unsigned>,std::span<const unsigned>){return !(s[0]&2);}
 bool scene_indexed_point_sprite(const unsigned*,const unsigned*,bool){return false;}
+bool scene_static_sprite_bounds(const unsigned*,const unsigned*,bool,const Pg&,std::array<unsigned,2>&){return false;}
 unsigned scene_point_span(float,float,float,float){return 0;}
 bool scene_discrete_shape_ok(const unsigned*,const unsigned*r){return (r[1]&255)<2;}
 void scene_discrete_shape_vertices(const unsigned*,unsigned){std::abort();}
 void scene_discrete_target_edges(std::size_t,unsigned,unsigned,unsigned,unsigned){std::abort();}
 void scene_shape_vertices(const unsigned*r,unsigned){LV.vertices.resize(LV.vertices.size()+((r[1]&3)?6:3));}
+void scene_feedback_target_edges(std::size_t,const unsigned*,bool){}
 '''+ '\n'.join(scope(s,x)+( ';' if x.endswith('{') else '') for x in (
  'struct UsedTex {','bool used_rect(','bool scene_replacement_payload(','bool scene_identity_feedback(',
  'std::int32_t scene_feedback_shift(','bool scene_translated_feedback(','bool scene_feedback_phase(',
- 'bool scene_bilinear_feedback(','bool scene_feedback_copy(','bool scene_material_af(','struct SceneCt16 {','bool scene_ct16_effect('))+'\n}\n'+scope(s,'void scene_batch(')+'\n'
+ 'bool scene_bilinear_feedback(','bool scene_feedback_copy(','bool scene_feedback_destination(','bool scene_material_af(','struct SceneCt16 {','bool scene_ct16_effect('))+'\n}\n'+scope(s,'void scene_batch(')+'\n'
  return c
 class Test(unittest.TestCase):
  def test_batch(self):

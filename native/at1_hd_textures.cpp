@@ -45,6 +45,18 @@ std::uint32_t u32(std::span<const std::uint8_t> b,std::size_t p) {
     require(p + 4 <= b.size(),"truncated DDS");
     return b[p] | (std::uint32_t(b[p+1])<<8) | (std::uint32_t(b[p+2])<<16) | (std::uint32_t(b[p+3])<<24);
 }
+// upload() validates the complete bit range first. Read only its enclosing
+// bytes (at most five for an unaligned 32-bit pixel), never a padded word past
+// the final payload byte. CT24 strips need three byte loads, not 24 bit loads.
+std::uint32_t upload_value(std::span<const std::uint8_t> bytes, std::uint64_t bit, unsigned bpp) {
+    const auto offset = std::size_t(bit / 8);
+    const auto shift = unsigned(bit % 8);
+    const auto count = (shift + bpp + 7) / 8;
+    std::uint64_t packed = 0;
+    for (unsigned byte = 0; byte < count; ++byte)
+        packed |= std::uint64_t(bytes[offset + byte]) << (byte * 8);
+    return std::uint32_t(packed >> shift) & (~0u >> (32 - bpp));
+}
 bool known_transfer_psm(std::uint32_t psm) {
     switch (psm) {
     case 0: case 1: case 2: case 10: case 0x13: case 0x14: case 0x1b:
@@ -444,8 +456,7 @@ void Consumer::upload(const std::uint32_t *r, std::span<const std::uint8_t> byte
     bool changed=false;
     for (std::uint32_t i=0;i<r[7];++i) {
         const auto bit=std::uint64_t(r[9])+std::uint64_t(i)*bpp;
-        std::uint32_t value=0;
-        for (unsigned k=0;k<bpp;++k) value|=((bytes[std::size_t((bit+k)/8)]>>((bit+k)%8))&1u)<<k;
+        const auto value=upload_value(bytes,bit,bpp);
         const auto p=r[6]+i;
         auto l=locate_(r[2],r[0],r[1],(r[3]+p%r[5])&2047u,(r[4]+p/r[5])&2047u);
         l.word&=memory_words-1; const auto mask=l.mask<<l.shift, v=(value&l.mask)<<l.shift;
