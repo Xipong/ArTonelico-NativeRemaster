@@ -47,9 +47,30 @@ channel order, without crop, resize, or affine changes. It shows the bars,
 postfilter and app overlay (when drawn), not OS decorations, pointer, compositor
 effects or physical scanout.
 
-Capture does not force a present. If the exact source is superseded, capped,
-or never becomes presentable, there may be no file. A repeated present of the
-same successfully captured source does not rewrite it. Requests require a
+In the normal threaded player, a requested source retains its immutable display
+fields until its next ordinary presentation deadline. The render queue yields
+before consuming later GIF/UI/display work; the host keeps polling events and
+waits in slices of at most 4 ms. The capture does not bypass the FPS cap, run an
+extra game tick, or substitute a later picture with the requested filename.
+This explicit diagnostic hold can add backpressure to the source and belongs
+in the capture leg, never a performance benchmark.
+
+Between native attempts, a two-second deadline bounds the source hold; it does
+not interrupt an in-progress driver or readback call.
+A failed acquire/present may retry the same retained pixels before that deadline;
+its original input ACK remains retired and the retry carries no new ACK. Hiding
+the window, resetting the source, an unavailable drawable, or expiration cancels
+the current capture with a logged reason. Ordinary GS reset preserves requests
+for future source frames; an observed source-clock rewind cancels old-timeline
+requests. Shutdown fences the VU outbox and drains already queued sources and
+captures before tearing down the presenter, including the last requested frame
+without `--snapshot`. It never waits for frame numbers the source did not produce.
+
+The non-threaded source-bound routes retain their existing cap behavior and may
+still supersede a requested source. Missing, unsupported or cancelled requests
+are retired, so they cannot leave the one-submission diagnostic budget active
+for the rest of the run. A repeated present of the same successfully captured
+source does not rewrite it. Requests require a
 native surface offering `CopySrc` and a supported 8-bit RGBA/BGRA format. An
 unsupported surface logs a refusal instead of exporting raw GS pixels under
 the new name. With capture unset, swap-chain usage is unchanged and no
