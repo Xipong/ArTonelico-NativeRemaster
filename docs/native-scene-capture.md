@@ -62,6 +62,17 @@ the host callback and the production DMA handoff with a controlled GIF sink.
 It does not prove live GIF primitive consumption, GPU completion or any new
 presented frame.
 
+The repository-local `tests/test_native_packet_transport.py` additionally
+enables this observer through the production DMA delivery, PATH3 masking and
+GIF parser bodies. Eight selected boundary cases compare observation on/off:
+direct, render-queue and EE/VU/render delivery, both scratch banks, identical
+neighboring packets, source overwrite before queued consumption, a masked
+PATH3, an incomplete IMAGE predecessor, ABA writes, reset and unsupported DMA
+mode. A matching DMA receipt may still describe bytes consumed as IMAGE data;
+the test requires `gif_identity_proven=false` and `gpu_identity_proven=false`.
+This uses a controlled producer witness and a recording GS sink. It verifies
+the software handoff and register order, not retail producer or GPU identity.
+
 A Windows run through the public launcher (`cae67f64…`) completed 31,000
 refreshes. In the first battle, all three observed HSE packets matched the
 channel-2 handoff to PATH3 (frames 30189, 30380, 30381; cels 10 and 11;
