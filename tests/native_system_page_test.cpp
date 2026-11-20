@@ -52,20 +52,24 @@ unsigned chrome_lists = 0, chrome_records = 0, chrome_slot = 0;
 std::uint32_t chrome_start = 0;
 std::set<std::uint16_t> seen_pairs;
 std::string diagnostic_note;
+std::string fallback_note;
 bool saw_pc_entry = false, saw_pc_title = false, expected_page = false;
 bool native_mode = false, reject_native = false, suspend_flush = false, widescreen = false;
 unsigned native_canvases = 0, native_attempts = 0, native_flushes = 0, native_flush_yields = 0;
 unsigned wide_child_canvases = 0;
+unsigned help_frames = 0, help_slices = 0;
+std::uint32_t active_help_frame = 0;
 constexpr unsigned draw_context = 0x00ade9c0;
 bool fixture_raster(char32_t scalar, at1::native_ui::Glyph &glyph) {
     if (scalar != U' ') glyph.alpha4.fill(0xff);
-    glyph.advance = 12; return true;
+    glyph.alpha4[0] = std::uint8_t(scalar);
+    glyph.advance = scalar == U'W' ? 24 : 12; return true;
 }
 bool fixture_canvas(const at1::native_ui::Canvas &canvas) {
     ++native_attempts;
-    const auto child=std::any_of(canvas.glyphs.begin(),canvas.glyphs.end(),[](const auto &q){return q.y==4;});
+    const auto child=std::any_of(canvas.glyphs.begin(),canvas.glyphs.end(),[](const auto &q){return q.y==0;});
     const bool wide_child=widescreen && child;
-    check(at1::native_ui::valid(canvas) && !canvas.wide_pc && canvas.y == 52 &&
+    check(at1::native_ui::valid(canvas) && !canvas.wide_pc && canvas.y == (child ? 56 : 52) &&
           canvas.x==179 && canvas.width==432,
           "native canvas lost actual original pixel wrapper geometry");
     check(ps2::ld32(draw_context + 48) == 0 && native_flushes > 0,
@@ -76,6 +80,19 @@ bool fixture_canvas(const at1::native_ui::Canvas &canvas) {
     check(std::any_of(canvas.glyphs.begin(), canvas.glyphs.end(), [](const auto &q) {
         return std::any_of(q.glyph.alpha4.begin(),q.glyph.alpha4.end(),[](auto p){return p!=0;});
     }), "native canvas has no visible glyph geometry");
+    if(child && !diagnostic_note.empty() && !ps2::ld64(0x01800000 - 6144 + 24)) {
+        std::string ink;
+        unsigned next_lines=0;
+        for(const auto &q:canvas.glyphs)if(canvas.y+q.y >= 52+244) {
+            const auto y=canvas.y+q.y;
+            check(y==52+244 || y==52+258,"help escaped its two apertures");
+            check(at1::native_ui::origin24(q)>=152*24 && at1::native_ui::right24(q)<=394*24,
+                  "typed help escaped the retail Sound caption inset");
+            next_lines+=y==52+258;
+            ink.push_back(char(q.glyph.alpha4[0]));
+        }
+        check(ink==diagnostic_note && next_lines>0,"native wrapping lost part of the note or ignored its measured width");
+    }
     ++native_canvases;
     if(wide_child)++wide_child_canvases;
     return true;
@@ -242,6 +259,27 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
             suspend_flush = false; ++native_flush_yields;
             c.pc = c.r[31].w[0] | kUnwind; return;
         }
+    } else if (active_help_frame && unit == 0x0005 && (entry == 30 || entry == 88)) {
+        // Actual type-11 nine-slice submits centre, four edges and corners to
+        // the ordinary GS sprite leaves. Prove dimensions and authored UVs at
+        // that call boundary; no fabricated palette/pixels and no GPU here.
+        const auto desc=c.r[5].w[0];
+        constexpr unsigned order[]{4,1,7,3,5,0,2,6,8};
+        check(help_slices<9 && desc==active_help_frame+20*order[help_slices],"Sound frame slice order/identity drift");
+        const auto i=order[help_slices++];
+        constexpr unsigned start_v[]{0,8,118}, end_v[]{7,117,125};
+        const auto u=104+8*(i%3), v=i/3;
+        check(ld16(desc)==108 && ld16(desc+2)==u && ld16(desc+4)==start_v[v] &&
+              ld16(desc+6)==u+7 && ld16(desc+8)==end_v[v],"Sound frame lost original atlas UVs or used speaker art");
+        const unsigned widths[]{8,246,8}, heights[]{8,28,8};
+        const unsigned xs[]{142,150,396}, ys[]{236,244,272};
+        check(c.r[7].w[0]==(1728+179+xs[i%3])*16 && c.r[8].w[0]==(1824+52+ys[v])*16,
+              "Sound frame slice destination does not meet its neighbours");
+        if(entry==88) check(c.r[9].w[0]==16*widths[i%3] && c.r[10].w[0]==16*heights[v],
+                            "Sound frame changed cap size or did not resize the middle");
+        else check(ld16(desc+10)==8 && ld16(desc+12)==8,"Sound frame corners were scaled");
+    } else if (active_help_frame && unit == 0x0006 && entry == 73) {
+        c.pc=0x1234;return; // common widget epilogue outside the tested draw family
     } else if (unit == 0x0005 && entry == 148) {
         if (native_mode) check(c.r[4].w[0] == draw_context,
                                "post-flush fallback lost the original list context argument");
@@ -257,15 +295,34 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
                 const unsigned slot = chrome_slot++;
                 if (!slot) chrome_start = widget;
                 check(slot < 19 && widget == chrome_start+48*slot, "child chrome traversed out of order");
-                const unsigned art = slot < 8 ? 0 : slot == 8 ? 1 : slot < 17 ? 2 : slot-14;
+                const unsigned art = slot < 8 || slot==16 ? 0 : slot == 8 ? 1 : slot < 17 ? 2 : slot-14;
                 const auto original = base + 48*source_indices[art];
                 const unsigned source=ld32(original), desc=ld32(widget);
                 check(type == ld16(original+12) && ld32(widget+24) == ld32(original+24),
                       "child chrome changed its original draw family");
-                check(desc==source,"chrome did not use its unmodified retail descriptor");
-                if (slot<8) check(ld16(widget+8)==0 && ld32(widget+16)==panel_width &&
+                if(slot!=16)check(desc==source,"chrome did not use its unmodified retail descriptor");
+                if (slot<7) check(ld16(widget+8)==0 && ld32(widget+16)==panel_width &&
                                   (!widescreen || ld16(widget+4)==43+4*slot),
                                   "child retail plate was not visible at the authored width and stagger");
+                if (slot==7) check(ld16(widget+8)==0 && ld16(widget+4)==142 && ld16(widget+6)==236 &&
+                                   ld32(widget+16)==262 && ld32(widget+20)==44 && desc==ld32(base+40*48),
+                                   "help did not adopt the source-bound Sound well plate and anchor");
+                if(slot==16) {
+                    check(ld16(widget+8)==0 && ld16(widget+4)==142 && ld16(widget+6)==236 &&
+                          ld32(widget+16)==262 && ld32(widget+20)==44 && desc>widget &&
+                          desc+180<=0x01800000,"missing private Sound frame on the help well");
+                    const auto last_row_bezel=chrome_start+15*48;
+                    check(ld16(widget+6)==ld16(last_row_bezel+6)+ld16(ld32(last_row_bezel)+12)+5,
+                          "Sound frame must clear the full last option bezel, not just its fill");
+                    help_slices=0;active_help_frame=desc;
+                    Cpu frame_draw{};frame_draw.budget=10000;
+                    frame_draw.r[29].sd[0]=0x017e0000;
+                    frame_draw.r[21].sd[0]=widget;frame_draw.r[22].sd[0]=(1728+179)*16;
+                    frame_draw.r[30].sd[0]=(1824+52)*16;frame_draw.r[23].sd[0]=draw_context;
+                    gen::unit_0005(frame_draw,175,0);
+                    check(frame_draw.pc==0x1234 && help_slices==9,"original Sound frame nine-slice branch was not consumed");
+                    active_help_frame=0;++help_frames;
+                }
                 ++chrome_records;
                 if (chrome_slot == 19) { ++chrome_lists; chrome_slot = 0; }
             }
@@ -280,13 +337,22 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
                 const auto text = consume_text(widget);
                 saw_pc_entry |= text.find("PC settings") != std::string::npos;
                 saw_pc_title |= text == "PC SETTINGS";
-                if (ld16(widget + 6) == 243 && !diagnostic_note.empty() && text != "Waiting for host...") {
+                if (ld16(widget + 6) >= 244) {
+                    check(ld16(widget+4)==152 && text.size()*ld32(widget+20)<=242,
+                          "fallback help escaped the authored caption width");
+                    if (ld16(widget+6)==244) fallback_note = text;
+                    else {
+                        check(ld16(widget+6)==258,"fallback help baseline drift");
+                        fallback_note += text;
+                    }
+                }
+                if (ld16(widget + 6) == 258 && !diagnostic_note.empty() && fallback_note != "Waiting for host...") {
                     std::string expected;
                     for (unsigned i = 0; i < 30 && i < diagnostic_note.size(); ++i) {
                         const auto ch = static_cast<unsigned char>(diagnostic_note[i]);
                         expected.push_back(ch >= 32 && ch < 127 ? char(ch) : '?');
                     }
-                    check(text == expected, "host note escaped encoding/sanitization/line bounds");
+                    check(fallback_note == expected, "host note escaped encoding/sanitization/line bounds");
                 }
                 ++text_widgets;
             }
@@ -479,7 +545,7 @@ int main(int argc, char **argv) {
               "not all 95 printable characters reached the real font consumer");
         // Real list -> real pixel wrapper -> original DMA flush -> typed native
         // canvas. Accepted child text leaves are traps; refusal executes them.
-        diagnostic_note.clear();
+        diagnostic_note.assign(30, 'W');
         native_mode = true; suspend_flush = true;
         at1::native_ui::install(fixture_canvas, fixture_raster);
         frames = {{16,6},{8192,0},{0,0},{16384,0},{0,6},{16384,6}};
@@ -506,12 +572,13 @@ int main(int argc, char **argv) {
         check(std::equal(original_font.begin(), original_font.end(), ps2::g_ram + font),
               "original FontList/bitmap bank was modified");
         check(std::equal(original.begin(), original.end(), ps2::g_ram + b.widgets), "original template was modified");
-        check(chrome_lists > 30 && chrome_records == chrome_lists*19 && chrome_slot == 0,
+        check(chrome_lists > 30 && chrome_records == chrome_lists*19 && chrome_slot == 0 && help_frames==chrome_lists,
               "incomplete retail chrome traversal");
         std::cout << "{\"actual_selector_and_widget_consumers\":true,\"original_stack_restored\":true,"
                      "\"original_template_unchanged\":true,\"game_launched\":false,\"host_requests\":" << requests
                   << ",\"draws\":" << draws << ",\"text_widgets\":" << text_widgets
                   << ",\"retail_chrome_lists\":" << chrome_lists << ",\"retail_chrome_records\":" << chrome_records
+                  << ",\"sound_help_frames\":" << help_frames
                   << ",\"actual_glyph_classifier_lookup\":true,\"original_bitmap_copies\":" << glyph_copies
                   << ",\"glyph_lookups\":" << glyph_lookups << ",\"distinct_supported_pairs\":" << seen_pairs.size()
                   << ",\"original_font_unchanged\":true,\"native_glyph_pixels\":14,\"line_glyph_limit\":30"

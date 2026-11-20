@@ -1,10 +1,12 @@
-"""Fresh exact-retail source composition only; no native compiler, game or GPU."""
+"""Fresh exact-retail composition and a bounded CPU event-readiness witness."""
 from __future__ import annotations
 import hashlib
 import importlib
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -13,8 +15,6 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
-MODES = ('text', 'fastboot', 'widescreen', 'dialogue_pointer', 'pointer',
-         'recipe_pointer', 'menu_keyboard', 'battle_pointer', 'ui_text', 'name_text', 'resource', 'audio', 'texture_label')
 
 
 def sha(path):
@@ -37,7 +37,8 @@ def composed():
                                 'sha256': aot['eerecomp_sha256']},
                  'elf_sha256': aot['elf_sha256'], 'bootstrap_entries': aot['bootstrap_entries']}
     else:
-        frozen = PRIVATE/'native-windows/native-first-base-0f24fe2/build-receipt.json'
+        frozen = Path(os.environ.get('AT1_COMPOSITION_BUILD_RECEIPT',
+                                    PRIVATE/'native-windows/native-first-base-0f24fe2/build-receipt.json'))
         if not frozen.is_file():
             frozen = PRIVATE/'native-windows/retail-2f0a3fe2-native-remaster-v16i/build-receipt.json'
         elf = ROOT/'game-data/boot.elf'
@@ -55,7 +56,8 @@ def composed():
     build = importlib.import_module('build_windows')
     seeds = build.bootstrap_entries(elf)
     assert {name: hex(value) for name, value in seeds.items()} == prior['bootstrap_entries']
-    modules = {mode: importlib.import_module('instrument_'+mode+'_units') for mode in MODES}
+    modules = {mode: importlib.import_module(build.hook_script(mode).stem)
+               for mode, _ in build.NATIVE_TRANSFORMS}
     stems = ('at1_text', 'at1_ui_text', 'at1_system_menu', 'at1_name_text', 'at1_input_prompts', 'at1_story_controls',
              'at1_texture_labels', 'at1_font', 'at1_fastboot', 'at1_widescreen', 'at1_pointer', 'at1_crafting_pointer',
              'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer', 'at1_battle_pointer', 'at1_native_')
@@ -64,8 +66,8 @@ def composed():
     before = {str(p.relative_to(ROOT)): sha(p) for p in bound if p.is_file()}
     obj = Path(tempfile.mkdtemp(prefix='composition-',dir=os.environ['AGENT_OBJ_DIR']))
     out = Path(os.environ['AGENT_OUT_DIR'])
-    report = {'scope': 'fresh raw translation + thirteen production source transforms; no native/game/GPU',
-              'translator': prior['translator'], 'elf_sha256': sha(elf), 'stages': [],
+    report = {'scope': 'fresh raw translation + complete production source transforms; no game/GPU',
+              'translator': prior['translator'], 'elf': str(elf), 'elf_sha256': sha(elf), 'stages': [],
               'bootstrap_entries': {name: hex(value) for name, value in seeds.items()},
               'source_before': before}
     stage = obj/'composition-raw'
@@ -81,7 +83,18 @@ def composed():
     try:
         for mode, module in modules.items():
             destination = obj/('composition-'+mode)
-            if mode in ('text', 'widescreen', 'ui_text', 'name_text', 'audio', 'texture_label'):
+            if mode == 'fmv':
+                # Exercise the real snapshot/apply entrypoint shared by Windows
+                # build and CI; retain the receipt as the successor will see it.
+                binding_path = obj/'fmv-hooks-binding.json'
+                cli = [sys.executable, str(build.hook_script(mode))]
+                args = ['--input', str(stage), '--elf', str(elf), '--binding', str(binding_path)]
+                for verb, extra in (('snapshot', []), ('apply', ['--output', str(destination)])):
+                    invoked = subprocess.run([*cli, verb, *args, *extra], capture_output=True, text=True, timeout=60)
+                    assert invoked.returncode == 0, invoked.stdout + invoked.stderr
+                receipt = json.loads((destination/module.RECEIPT_NAME).read_text())
+                assert receipt['input'] == json.loads(binding_path.read_text())
+            elif mode in ('text', 'widescreen', 'ui_text', 'name_text', 'audio', 'texture_label'):
                 receipt = module.instrument(stage, destination, elf, module.snapshot(stage, elf))
             else:
                 options = {'desktop_modal': True} if mode in ('pointer', 'recipe_pointer') else {}
@@ -109,7 +122,68 @@ def composed():
         (out/'instrumentation-composition.json').write_text(json.dumps(report, indent=2)+'\n')
 
 
-def test_current_thirteen_stage_pipeline_preserves_real_callbacks(composed):
+def event_readiness_slice(final, output):
+    source = (final/'unit_0025.cpp').read_text()
+    # Keep the real dispatch table/cases and contiguous generated bodies. Every
+    # omitted fallthrough traps in place; only the original caller's successful
+    # continuation at 196104 is a deliberately observed stopping point.
+    spans = ((0x194FD0, 0x195104), (0x195D28, 0x196030), (0x1960F8, 0x196104))
+    pieces = []
+    for lo, hi in spans:
+        body = source[source.index(f'\nL_{lo:08X}:\n'):source.index(f'\nL_{hi:08X}:\n')]
+        pieces.extend((body, f'\nL_{hi:08X}:\n',
+                       '    c.pc = 0x196104; return;\n' if hi == 0x196104 else
+                       f'    throw std::runtime_error("omitted fallthrough {hi:08X}");\n'))
+    body = ''.join(pieces)
+    desktop = ('ps2::at1_desktop_pointer::session().before_instruction(c, 0x00195D74u, '
+               'std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));')
+    assert body.count(desktop) == 1
+    body = body.replace(desktop, '++desktop_boundaries;')  # No input/presentation state in this fixture.
+    # Observe entry into the retained original bodies without proxying the hooks.
+    for name, entry in (('substitute_variables', 0x194FD0), ('link_labels', 0x195040)):
+        branch = f'L_{entry:08X}:\n    if (ps2::at1_event_vm::{name}(c)) return;\n'
+        assert body.count(branch) == 1
+        body = body.replace(branch, branch + '    ++guest_vm_paths;\n')
+    labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
+    for label in sorted(set(re.findall(r'goto (L_[0-9A-F]+);', body)) - labels):
+        body += f'\n{label}: throw std::runtime_error("omitted branch {label}");\n'
+    entries = re.search(r'const std::uint16_t entries_0025\[4096\] = \{.*?\n\};', source, re.S)
+    cases = [match[0] for match in re.finditer(r'case \d+u: goto (L_[0-9A-F]+);', source)
+             if match[1] in labels]
+    registry = re.search(r'^\s*\{0x[0-9A-F]+u, \d+u, &unit_0025, entries_0025\},$',
+                         (final/'table.cpp').read_text(), re.M)
+    assert entries and registry, 'generated event dispatch table or registry row missing'
+    output.write_text('\n'.join((entries[0],
+        'void unit_0025(Cpu &c, std::uint32_t entry, std::uint32_t depth) {',
+        'dispatch_entry: switch (entry) {', *cases, 'default: throw std::runtime_error("omitted event entry");',
+        '}', body, '}', f'const ps2::UnitInfo event_unit[] = {{ {registry[0]} }};')))
+
+
+def test_composed_event_readiness_reaches_guest_continuations(composed, tmp_path):
+    _, _, stages, report = composed
+    final = stages['texture_label']
+    include = tmp_path/'at1_event_readiness.inc'
+    event_readiness_slice(final, include)
+    upstream = ROOT/'upstream/runtime'
+    runtime = upstream/'runtime'
+    binary = tmp_path/'event-readiness'
+    sources = [ROOT/'tests/composed_event_readiness.cpp', runtime/'src/dispatch.cpp',
+               runtime/'src/at1_event_script.cpp', upstream/'engine/event.cpp']
+    sanitize = ('-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie') \
+        if os.environ.get('AT1_EVENT_SANITIZE') == '1' else ()
+    subprocess.run([*shlex.split(os.environ.get('CXX', 'clang++')), '-mavx2', '-std=c++20', '-O1',
+                    *sanitize,
+                    *('-I'+str(path) for path in (tmp_path, runtime/'include', upstream/'engine/include')),
+                    *map(str, sources), '-o', str(binary)], check=True, timeout=120)
+    result = subprocess.run([str(binary), report['elf']], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    report['event_readiness'] = {'scope': ('generated slices and real dispatch; synthetic named media/formatter; '
+                                          'text and desktop boundary witnesses only'),
+                                 'result': result.stdout.strip()}
+    print(result.stdout, end='')
+
+
+def test_current_pipeline_preserves_real_callbacks(composed):
     modules, receipts, stages, report = composed
     final = {p.name: p.read_text() for p in stages['texture_label'].glob('unit_*.cpp')}
     text = modules['text']
@@ -199,6 +273,77 @@ def test_current_thirteen_stage_pipeline_preserves_real_callbacks(composed):
     assert final['unit_0005.cpp'].count('L_00116690:\n' + labels.CENTER_INSERTION) == 1
     assert final['unit_0006.cpp'].count(labels.ENTRY + labels.INSERTION) == 1
     report['status'] = 'PASS'
+
+
+def test_fmv_stage_authenticates_and_preserves_the_complete_production_unit(composed):
+    modules, receipts, stages, report = composed
+    fmv, wide, model = (modules['fmv'], modules['widescreen'], modules['resource'].model_resource)
+    unit = 'unit_0013.cpp'
+    prior = (stages['widescreen']/unit).read_text()
+    fmv_source = (stages['fmv']/unit).read_text()
+    final = (stages['texture_label']/unit).read_text()
+    assert receipts['fmv']['input']['files'] == {p.name: sha(p) for p in stages['widescreen'].iterdir()}
+    assert {name for name, value in receipts['fmv']['files'].items()
+            if value != receipts['fmv']['input']['files'][name]} == {unit}
+    assert receipts['fmv']['files'][unit] == sha(stages['fmv']/unit)
+    assert receipts['fmv']['input']['elf']['sha256'] == report['elf_sha256']
+    assert (stages['texture_label']/fmv.RECEIPT_NAME).read_bytes() == (stages['fmv']/fmv.RECEIPT_NAME).read_bytes()
+
+    # Undo only the three authenticated insertions at the actual labels. The
+    # complete predecessor (including fastboot, model visibility and the legacy
+    # movie_packet observer at the original GIF submission) must be unchanged.
+    stripped = fmv_source.removeprefix('#include "at1_fmv_hooks.hpp"\n')
+    for pc, hook, word in (('0014D514', 'arm', '0C04D46B'), ('0014D554', 'ready', '0C041A53'),
+                           ('0014D598', 'finish', '0C060B84')):
+        assert receipts['fmv']['input']['elf']['words'][pc] == word
+        label = f'L_{pc}:\n'
+        call = f'    ps2::gs::at1_fmv::{hook}(c);\n'
+        assert stripped.count(label + call) == final.count(label + call) == final.count(call) == 1
+        stripped = stripped.replace(label + call, label, 1)
+    assert stripped == prior
+    assert final.count('L_0014D554:\n    ps2::gs::at1_fmv::ready(c);\n' + wide.MOVIE_CALL) == 1
+    assert model.inverse(final, unit) == fmv_source
+    for pc, hook in model.SITES[unit].items():
+        assert final.count(f'L_{pc:08X}:\n    ps2::at1_model_resource_hooks::{hook}(c);\n') == 1
+    runtime = ROOT/'upstream/runtime'
+    headers = importlib.import_module('build_windows').game_inputs(stages['texture_label'], runtime)['runtime_headers']
+    for name in ('runtime/include/at1_fmv_hooks.hpp', 'runtime/include/at1_fmv_frame.hpp'):
+        assert headers[name]['sha256'] == sha(runtime/name)
+    report['fmv_exact_composition'] = 'PASS'
+
+
+def test_fmv_stage_refuses_foreign_elf_unit_and_stage_order(composed, tmp_path):
+    modules, _, stages, report = composed
+    fmv = modules['fmv']
+    elf = Path(report['elf'])
+    source = tmp_path/'fmv-input'
+    source.mkdir()
+    (source/'units.hpp').write_bytes((stages['widescreen']/'units.hpp').read_bytes())
+    unit = source/'unit_0013.cpp'
+    prior = (stages['widescreen']/unit.name).read_bytes()
+    unit.write_bytes(prior)
+    binding = fmv.snapshot(source, elf)
+    destination = tmp_path/'not-created'
+    for bad in ((stages['raw']/unit.name).read_bytes(), (stages['fastboot']/unit.name).read_bytes(),
+                (stages['fmv']/unit.name).read_bytes(), (stages['resource']/unit.name).read_bytes(),
+                prior + b'// foreign edit outside hooks\n', prior.replace(b'.movie_packet()', b'.foreign()', 1)):
+        unit.write_bytes(bad)
+        forged = {**binding, 'files': {**binding['files'], unit.name: sha(unit)}}
+        with pytest.raises(ValueError, match='FMV .*composition'):
+            fmv.instrument(source, destination, elf, forged)
+        assert not destination.exists()
+    unit.write_bytes(prior)
+    foreign = tmp_path/'foreign.elf'
+    data = elf.read_bytes()
+    foreign.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+    with pytest.raises(ValueError, match='retail FMV ELF'):
+        fmv.instrument(source, destination, foreign, binding)
+    assert not destination.exists()
+    assert fmv.snapshot(source, elf) == binding
+    foreign_unit = source/'unit_0014.cpp'
+    foreign_unit.write_bytes(b'#include "at1_fmv_hooks.hpp"\n')
+    with pytest.raises(ValueError, match='already contains producer hooks'):
+        fmv.snapshot(source, elf)
 
 
 def test_new_text_dialogue_inverse_keeps_complete_pins(composed):

@@ -1,10 +1,26 @@
 import importlib.util
+import json
 from pathlib import Path
+import subprocess
+import sys
 import pytest
-spec=importlib.util.spec_from_file_location('probe_portable',Path(__file__).resolve().parents[1]/'tools/probe_portable.py')
+TOOLS=Path(__file__).resolve().parents[1]/'tools'
+sys.path.insert(0,str(TOOLS))
+spec=importlib.util.spec_from_file_location('probe_portable',TOOLS/'probe_portable.py')
 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 
 BASE='[ee] halted: frame limit reached\n[ee] stopped after 1200 frames\n[pace] 1077 new pictures; held 0 times (pace: off)\n'
+
+
+@pytest.mark.parametrize('log,expected',[
+    ('[at1-story] nemo-arrival source=Event/44.evd:dialogue/0 status=published\r\n',True),
+    ('[at1-story] nemo-arrival source=Event/44.evd:dialogue/0 status=queued\n',False),
+    ('[at1-story] nemo-arrival source=Event/44.evd:dialogue/1 status=published\n',False),
+    ('[at1-text] parsed Event/44.evd\n',False),
+])
+def test_nemo_requires_exact_guest_text_publication(log,expected):
+    assert module.nemo_arrival_seen(BASE+log) is expected
+    assert not module.nemo_arrival_seen(log*2)
 
 @pytest.mark.parametrize('environment,text,expected',[
     ({},'',True),
@@ -103,6 +119,11 @@ def test_native_public_entrypoint_must_execute_native_gpu_owner(backend,expected
     assert module.accepted({'child_exit_code':0,'timed_out':False}, {'ok':True,'launched':True,'child_exit_code':0},
                           BASE+f'[window] presenting through {backend}\n',1200,True,0) is expected
 
+
+def test_current_native_webgpu_log_marker_is_accepted():
+    assert module.accepted({'child_exit_code':0,'timed_out':False}, {'ok':True,'launched':True,'child_exit_code':0},
+                           BASE+'[window] presenting through the native WebGPU renderer\n',1200,True,0)
+
 @pytest.mark.parametrize('extra', ['[pace] PS2_NO_LIMIT is set: the game runs with no speed limit\n',
  '[ee] halted: missing code\n','[sys] unhandled syscall\n','[at1-text] configured V2\n'])
 def test_production_limits_and_failed_native_execution_are_not_hidden(extra):
@@ -127,3 +148,118 @@ def test_ru_public_entrypoint_requires_observed_translated_ui(configured,draw,me
     text+=f'[at1-ui] targets=263 unique_seen=2 draw={draw} metrics={metrics} refusals={refusals}\n'
     assert module.accepted({'child_exit_code':0,'timed_out':False},
         {'ok':True,'launched':True,'child_exit_code':0},text,1200,True,0,'ru-opening') is expected
+
+
+def test_present_capture_requires_matching_source_token_and_drawable(tmp_path):
+    target = tmp_path/'present_00120.ppm'
+    rgb = bytes(range(18))
+    target.write_bytes(b'P6\n# native-wgpu-drawable source_frame=120 gs=640x448 viewport=1,0,2,2 blit_flags=0x0\n3 2\n255\n'+rgb)
+    assert module.present_capture_info(target, 120) == {
+        'source_frame':120, 'gs':[640,448], 'viewport':[1,0,2,2], 'size':[3,2]}
+    with pytest.raises(ValueError):
+        module.present_capture_info(target, 121)
+    target.write_bytes(target.read_bytes().replace(b'viewport=1,0,2,2', b'viewport=2,0,2,2'))
+    with pytest.raises(ValueError):
+        module.present_capture_info(target, 120)
+
+
+def test_owned_log_remains_available_after_fatal_exit_before_public_json(tmp_path):
+    data = tmp_path/'user-data'
+    logs = data/'logs'
+    logs.mkdir(parents=True)
+    (logs/'launcher-410-1.log').write_text('unrelated')
+    assert module.read_native_log(data, {'pid':41}, {}) == ''
+    crash = logs/'launcher-41-2.log'
+    crash.write_text('[crash] fatal')
+    assert module.read_native_log(data, {'pid':41}, {}) == '[crash] fatal'
+    other = logs/'launcher-41-3.log'
+    other.write_text('second file, ambiguous')
+    assert module.read_native_log(data, {'pid':41}, {}) == ''
+    other.unlink()
+    crash.unlink()
+    crash.symlink_to(tmp_path/'outside.log')
+    with pytest.raises(RuntimeError, match='escaped isolated user data'):
+        module.read_native_log(data, {'pid':41}, {})
+
+
+@pytest.fixture
+def public_probe(tmp_path, monkeypatch):
+    """Run the real probe against an owned launcher/log boundary, without a game."""
+    root = tmp_path/'player'
+    source = root/'game-data'
+    source.mkdir(parents=True)
+    for name in ('boot.elf', 'disc.at1layout', 'manifest.json'):
+        (source/name).write_bytes(b'fixture')
+    (root/'ArTonelico.exe').write_bytes(b'fixture')
+    run = tmp_path/'run'
+    out = run/'out'
+    out.mkdir(parents=True)
+    data = run/'isolated-user-data'
+    monkeypatch.setenv('AGENT_RUN_DIR', str(run))
+    monkeypatch.setenv('AGENT_OUT_DIR', str(out))
+    monkeypatch.setattr(module, 'winpath', lambda path: str(path.resolve()))
+
+    def check_output(command, **kwargs):
+        assert command[:2] == ['wslpath', '-u']
+        return command[2]+'\n'
+    monkeypatch.setattr(module.subprocess, 'check_output', check_output)
+
+    def execute(*arguments, translated=False, newline='\n'):
+        plan = {'ok':True, 'launched':False, 'source_kind':'game-data',
+                'boot_elf':str(source/'boot.elf'), 'disc_layout':str(source/'disc.at1layout'),
+                'environment': {'PS2_AT1_TEXT_PACKAGE':str(root/'opening.at1ru')} if translated else {}}
+
+        def launch(command, **kwargs):
+            if '--dry-run' in command:
+                return subprocess.CompletedProcess(command, 0, json.dumps(plan), '')
+            log = data/'logs/launcher-41-1.log'
+            log.parent.mkdir()
+            text = (BASE+'[window] presenting through the native WebGPU renderer\n'
+                    '[window-stats] ee=1200 presents=600 failed=600 capped=600\n'
+                    '[gpu] presenting with Fifo (the surface offers Fifo, Immediate), frame latency 2\n'
+                    f'[disc] {source}/disc.at1layout: 118 installed files, 1847248 compatibility sectors\n')
+            if translated:
+                text += ('[at1-text] configured source-bound mode=present\n'
+                         '[at1-ui] targets=264 unique_seen=3 draw=3 metrics=12 refusals=0\n')
+            # Keep the real read_native_log byte decoding and report validation.
+            log.write_bytes(text.replace('\n', newline).encode('utf-8'))
+            (data/'closing.ppm').write_bytes(b'P6\n1 1\n255\n\x00\x00\x00')
+            public = dict(plan, launched=True, child_exit_code=0, log=str(log))
+            (out/'launcher.log').write_text(json.dumps(public)+'\n', encoding='utf-8')
+            kwargs['stdout'].write(json.dumps({'pid':41, 'child_exit_code':0, 'timed_out':False}).encode())
+            return subprocess.CompletedProcess(command, 0)
+
+        monkeypatch.setattr(module.subprocess, 'run', launch)
+        monkeypatch.setattr(sys, 'argv', ['probe_portable.py', '--root', str(root), *arguments])
+        code = module.main()
+        report = json.loads((out/'public-probe.json').read_text(encoding='utf-8'))
+        assert report['exit_code'] == code
+        assert (out/'public-probe.zip').is_file()
+        return code, report
+
+    return execute
+
+
+@pytest.mark.parametrize('newline', ['\n', '\r\n'])
+def test_public_probe_reads_requested_surface_from_owned_windows_log(public_probe, newline):
+    code, report = public_probe('--present-mode', 'fifo', '--frame-latency', '2', newline=newline)
+    assert code == 0
+    assert report['surface_presentation'] == {
+        'requested_mode':'fifo', 'actual_mode':'Fifo',
+        'requested_latency_hint':2, 'actual_latency_hint':'2'}
+
+
+@pytest.mark.parametrize('requested,translated,expected_code,expected_language', [
+    (None, True, 0, 'ru-opening'),
+    (None, False, 0, 'japanese'),
+    ('ru-opening', True, 0, 'ru-opening'),
+    ('japanese', False, 0, 'japanese'),
+    ('japanese', True, 2, 'japanese'),
+    ('ru-opening', False, 2, 'ru-opening'),
+])
+def test_public_probe_uses_configured_language_and_checks_explicit_override(
+        public_probe, requested, translated, expected_code, expected_language):
+    args = ('--language', requested) if requested else ()
+    code, report = public_probe(*args, translated=translated)
+    assert code == expected_code
+    assert report['language'] == expected_language

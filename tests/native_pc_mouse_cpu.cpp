@@ -31,6 +31,7 @@ at1::native_ui::Canvas captured;
 void check(bool ok, const std::source_location where=std::source_location::current()) { ++checks; if (!ok) throw std::runtime_error("PC mouse check " + std::to_string(checks)+" line "+std::to_string(where.line())); }
 bool raster(char32_t scalar, at1::native_ui::Glyph &glyph) {
     glyph.advance = 12;
+    glyph.alpha4[0] = std::uint8_t(scalar);
     // Column 2 exists in the actual 24px glyph ABI but is skipped by the
     // old floor(x*24/14) sampling. A 28px target must retain it.
     if (scalar != U' ') for (unsigned y = 0; y < 24; ++y) glyph.alpha4[y * 12 + 1] = 15;
@@ -67,10 +68,8 @@ int main() {
     page::write<std::uint8_t>(b.fade, 128);
     const char *lines[]{"PC SETTINGS", "> Resolution: 1920 x 1080", "  Fullscreen: OFF",
         "  Present FPS: 60", "  Display settings", "  Audio settings", "  Apply / preview", "  Back / cancel", ""};
-    for (unsigned i = 0; i < 9; ++i) {
-        page::text_widget(list + i * 48, h, i, b);
-        page::string(h, i, lines[i]);
-    }
+    page::create_child(h,b);
+    for (unsigned i = 0; i < 9; ++i) page::string(h, i, lines[i]);
     ps2::Cpu c{}; c.budget = 1000;
     c.r[16].d[0] = list; c.r[19].d[0] = context; c.r[29].d[0] = sp; c.r[28].d[0] = b.global_pointer;
     c.r[18].sd[0] = (1728 + 179) * 16; c.r[17].sd[0] = (1824 + 52) * 16;
@@ -89,13 +88,13 @@ int main() {
     page::host_set_pc_settings_text(*edits, +[](char32_t scalar, ui::Glyph &glyph) {
         if(scalar<32 || scalar>=127)return false;
         glyph.advance=12;
-        glyph.alpha4[0]=std::uint8_t(scalar); // distinguish labels at the synthetic sink
+        glyph.alpha4[0]=0xff; // distinguish the optional bitmap at the synthetic sink
         return true;
     });
     const auto title_address=h+page::strings_offset;
     const std::vector title_before(ps2::g_ram+title_address, ps2::g_ram+title_address+61);
     draw();
-    check(captured.glyphs.front().glyph.alpha4[0]=='L');
+    check(captured.glyphs.front().glyph.alpha4[0]=='L'); // localized title from the prepared face
     check(std::equal(title_before.begin(),title_before.end(),ps2::g_ram+title_address));
     page::host_set_pc_settings_text({}, nullptr);
     auto seal=[&](bool success=true){
@@ -276,27 +275,28 @@ int main() {
     page::create_child(h,b);page::write<std::uint16_t>(owner+b.selected_offset,0);
     page::decorate_child_chrome(h,b,host,0,false);
     draw();seal();check(co.owner()==ps2::at1_desktop_pointer::Owner::pc_page);
-    check(page::pointer_shown.bounds[0]==std::array{pu*222,pu*79,pu*574,pu*105});
-    check(page::pointer_shown.arrows[0]==std::array{pu*206,pu*82,pu*218,pu*102});
-    check(page::pointer_shown.arrows[1]==std::array{pu*578,pu*82,pu*590,pu*102});
+    const auto wide_x=[](int source){return 80*pu+72*source;};
+    check(page::pointer_shown.bounds[0]==std::array{wide_x(222),pu*79,wide_x(544),pu*105});
+    check(page::pointer_shown.arrows[0]==std::array{wide_x(202),pu*82,wide_x(218),pu*102});
+    check(page::pointer_shown.arrows[1]==std::array{wide_x(548),pu*82,wide_x(564),pu*102});
     const auto tap=[&](int x,int y) {
         transport.click(ps2::pc_frame,x*65536/640,y*65536/448,false);update();
     };
-    for(const auto &[x,step]:std::array<std::pair<int,int>,3>{{{210,-1},{583,1},{224,1}}}) {
+    for(const auto &[x,step]:std::array<std::pair<int,int>,3>{{{238,-1},{497,1},{248,1}}}) {
         draw();seal();tap(x,90);
         check(page::host_take(request)&&request.command==page::Command::resolution&&request.step==step);
         check(page::host_complete(request,host,true));update();
     }
     draw();seal();page::write(b.input+8,128u); // original pad Left beats mouse increment
-    tap(583,90);check(page::host_take(request)&&request.command==page::Command::resolution&&request.step==-1);
+    tap(497,90);check(page::host_take(request)&&request.command==page::Command::resolution&&request.step==-1);
     page::write(b.input+8,0u);
     check(page::host_complete(request,host,true));update();
     // Arrow gap and row gutter cannot trigger adjacent controls. Drift after
     // ACK also invalidates the target, even with unchanged row text.
-    draw();seal();tap(220,90);check(!page::host_take(request));
+    draw();seal();tap(245,90);check(!page::host_take(request));
     tap(300,107);check(!page::host_take(request));
     draw();seal();const auto first_plate=h+page::child_offset;
-    page::write<std::uint16_t>(first_plate+4,44);tap(224,90);check(!page::host_take(request));
+    page::write<std::uint16_t>(first_plate+4,44);tap(248,90);check(!page::host_take(request));
     page::write<std::uint16_t>(first_plate+4,43);draw();seal();
     const auto bounds=page::pointer_shown.bounds[2];
     const int midy=int(std::int64_t(bounds[1]+bounds[3])*65536/(2*pu*448));

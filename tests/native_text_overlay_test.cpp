@@ -164,6 +164,21 @@ int main(int argc,char **argv){try{
         if(mode=="empty"){check(config.targets.empty(),"empty target");Cpu c{};for(auto pc:{0x195d74u,0x196014u,0x13f444u,0x13f2e8u,0x131440u})nochange(c,pc);check(!state_requires_cold_boot(),"empty cold gate");std::cout<<"empty configured no-op PASS\n";return 0;}
         check(state_requires_cold_boot(),"startup/save/reset cold gate");if(mode=="configured-prop")proportional_contracts(true);else source_contracts(true);check(!configure({},{},{},Mode::observe_only,error),"hot reconfigure admitted");return 0;
     }
+    if(mode=="nemo-arrival"){
+        check(argc==5,"nemo-arrival PACKAGE ELF RPK");std::string error;
+        check(configure(std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[3]),
+                        std::filesystem::u8path(argv[4]),Mode::observe_only,error),error.c_str());
+        auto it=std::find_if(config.targets.begin(),config.targets.end(),[](const auto &t){return t.event==44&&t.ordinal==0;});
+        check(it!=config.targets.end(),"canonical opening pack must contain Nemo arrival");
+        fixture_target=it-config.targets.begin(); bind_guest(); Cpu c{};
+        entry(c,44);copy_parse(c);nochange(c,0x196014);
+        choose(c,0,0);nochange(c,0x13f2e8);
+        config.mode=Mode::present;
+        choose(c,0,0);c.r[30].w[0]+=4;nochange(c,0x13f2e8);
+        check(stats.substitutions==0,"observe/wrong pointer unexpectedly substituted");
+        for(unsigned i=0;i<2;++i){choose(c,i,0);check(!observe(c,0x13f2e8),"retail writer must still run");}
+        check(stats.substitutions==2,"expected two valid publications");return 0;
+    }
     if(mode=="story-edits"){
         check(argc==6,"story-edits PACKAGE ELF RPK EDITS");
         std::string error;

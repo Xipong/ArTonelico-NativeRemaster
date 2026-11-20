@@ -47,6 +47,9 @@ class GPUUploadBatchCPU(unittest.TestCase):
             if key.startswith('PS2_'):
                 del env[key]
         env['PS2_GPU_SUBMIT_THREAD'] = str(mode)
+        if case == 'submission-pressure':
+            env['PS2_PRESENT_CAPTURE_DIR'] = str(self.binary.parent)
+            env['PS2_PRESENT_CAPTURE_FRAMES'] = '9999'  # armed, never writes a capture in this CPU test
         proc = subprocess.run([str(self.binary), case], env=env,
                               capture_output=True, text=True, timeout=40)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -72,6 +75,23 @@ class GPUUploadBatchCPU(unittest.TestCase):
     def test_clut_current_slot_reuse_raw_bytes_order_and_invalidation(self):
         self.run_case('clut-reuse')
 
+    def test_clut_locale_observation_keeps_original_loads_and_reports_full_epoch(self):
+        base = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
+        base['AT1_CLUT_LOCALE'] = str(PROJECT / 'localization/ru-opening/textures')
+        hitch = {'PS2_HITCH_LOG': '20'}
+        opt_in = {'PS2_CLUT_OBSERVE_REUSE': '1'}
+        for enabled, flags in ((False, hitch), (False, opt_in), (True, hitch | opt_in)):
+            proc = subprocess.run([str(self.binary), 'clut-locale-observe'], env=base | flags,
+                                  capture_output=True, text=True, timeout=40)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            reports = [line for line in proc.stderr.splitlines() if line.startswith('[hitch-clut]')]
+            if enabled:
+                self.assertEqual(len(reports), 1, proc.stderr)
+                self.assertRegex(reports[0], r'submit_epoch=\d+ clut_loads=2046 would_reuse=2045 trigger_would_reuse=1 full_ms=')
+                print(reports[0])
+            else:
+                self.assertFalse(reports, proc.stderr)
+
     def test_alias_clut_partial_image_copy_and_readback_order(self):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):
@@ -86,6 +106,11 @@ class GPUUploadBatchCPU(unittest.TestCase):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):
                 self.run_case('readback-profile', mode)
+
+    def test_live_submission_bound_before_acquire_and_across_handoff(self):
+        for mode in (0, 1, 2):
+            with self.subTest(submit_thread=mode):
+                self.run_case('submission-pressure', mode)
 
 
 if __name__ == '__main__':

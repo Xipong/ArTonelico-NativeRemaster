@@ -95,11 +95,9 @@ struct Fixture {
         page::decorate_child_chrome(header,binding,host,0,false);
         const char *lines[]{"PC SETTINGS","> Resolution: 1920 x 1080","  Fullscreen: OFF",
             "  Present FPS: 60","  Display settings","  Audio settings","  Apply / preview","  Back / cancel",
-            "Raster follows window size"};
-        for(unsigned i=0;i<9;++i) {
-            const auto record=page::text_record(header,i,binding,wide);
-            page::copy(list+i*48,record.data(),record.size());page::string(header,i,lines[i]);
-        }
+            "Sets the window size"};
+        for(unsigned i=0;i<8;++i) page::string(header,i,lines[i]);
+        page::write_help(header,binding,lines[8]);
         cpu.budget=1000;cpu.r[16].d[0]=list;cpu.r[19].d[0]=context;cpu.r[29].d[0]=sp;
         cpu.r[28].d[0]=binding.global_pointer;cpu.r[31].d[0]=binding.native_list_resume;
         cpu.r[18].sd[0]=(1728+179)*16;cpu.r[17].sd[0]=(1824+52)*16;

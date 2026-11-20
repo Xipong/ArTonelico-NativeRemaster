@@ -161,15 +161,38 @@ live-game behavior still require separate acceptance.
 
 ## Native PC-page rendering in current source
 
+`system_page_binding` derives the child help well from the original System
+Sound plate (record 40), horizontal caption inset (44), and the three frame
+columns of record 43. The columns point into `AT_CONFIG_PARTS` at U=104–127,
+V=0–125. The child layers the original frame over the original fill using
+the game's type-11 nine-slice: V=0–7 and 118–125 keep their height, V=8–117
+fits the shorter well. The speaker and label textures are not copied. The
+two fallback type-15 records share the existing help string slot. The typed
+text, original root entry, selector and stack lifetimes are unchanged.
+`native/at1_system_menu.{cpp,hpp}` are the build overlay inputs. Keep the
+tracked copies under `upstream/runtime/runtime/{src,include}` byte-identical:
+the runtime CMake target compiles the runtime path, and the source export and
+tests use the canonical/mirror contract.
+
 The next bounded slice replaces the admitted child list, not a host overlay:
 real widget runtime → original DMA flush/resume → native font assets/geometry →
 independent RGBA canvas → direct compute framebuffer bridge. Unsupported targets
 explicitly fall through to the original list/glyph consumer. Original root rows,
-selector and game settings stay on their existing route. Russian native PC labels
-use the bundled private GDI atlas; the independent original-font fallback remains
-Latin/fullwidth. See [source contracts, integration changes and deferred QA](native-ui-render-slice.md).
-This source implementation has focused AOT/CPU/Windows syntax evidence, not a new
-linked-game or native font/GPU visual acceptance claim.
+selector and game settings stay on their existing route. Native PC labels use
+[authenticated Rodin or the bundled Windows fallback](native-pc-rodin-font.md);
+the original-font fallback remains Latin/fullwidth. See
+[source contracts, integration changes and deferred QA](native-ui-render-slice.md).
+Focused AOT/CPU tests and Windows syntax cover admission and the nine original
+frame segments. A linked RX 6800 XT Windows run (QHD, 4:3, RU opening, frames
+2040 and 2460) opened the original System and its PC child via the title menu;
+the real host consumer accepted the open request. Two independent reviewers
+compared 1:1, unresized crops. Both accepted the restored frame and separate
+readable help line. They noted that the bottom/right edge is more pronounced
+than the stock example and that a line to the right could be background art.
+The run does not certify every help string or in-game entry. The frame archive
+is `logs/agent-runs/at1-whole-title-live-a0ca80068a714724a66fd9c7fd3a32f3/kept/out/public-probe.zip`;
+lossless crops and crop coordinates are in
+`builds/ArTonelicoNative/private/evidence/whole-title-pc-settings-1x-review-20261120.zip`.
 
 ## Current consumer
 

@@ -33,6 +33,10 @@ using namespace ps2::gs::gpu;
 int checks = 0, submits = 0, cache_writes = 0, uploads = 0, cluts = 0, copies = 0;
 int resolves = 0, buffer_copies = 0, maps = 0, map_completions = 0, unmaps = 0, blocking_polls = 0;
 bool defer_maps = false, null_range = false;
+bool hold_fences = false, empty_on_wait = false;
+unsigned observed_fence_budget = 2;
+WGPUSubmissionIndex retired = 0;
+std::vector<WGPUSubmissionIndex> oldest_waits;
 std::function<void()> finish_hook;
 std::size_t tile_backlog = 0;
 WGPUMapAsyncStatus next_map_status = WGPUMapAsyncStatus_Success;
@@ -504,6 +508,107 @@ void clut_reuse() {
     check(cluts == ring_before + int(kClutSlots + 3) + 1, "untracked mode incorrectly skipped CLUT work");
     std::printf("clut-reuse: 1902 requests -> 1 dispatch; raw 512-entry palettes, alias/copy/pending-draw order, reset, slot wrap exact\n");
 }
+void clut_locale_observe() {
+    const auto *locale = std::getenv("AT1_CLUT_LOCALE");
+    check(locale != nullptr, "Nemo locale fixture root not supplied");
+    g_hd.configure("", locale);
+    check(g_hd.enabled() && g_hd.indexed() == 42, "not the locale-only Nemo asset set");
+    g_battle_probe.enable_original_tracking(true);
+    const bool observe = std::getenv("PS2_CLUT_OBSERVE_REUSE") && std::getenv("PS2_HITCH_LOG");
+    const auto tex = [](unsigned cbp, unsigned csa, bool csm2 = false) {
+        return 512ull | 1ull << 14 | std::uint64_t(PSMT4) << 20 | std::uint64_t(cbp) << 37 |
+            std::uint64_t(csm2) << 55 | std::uint64_t(csa) << 56;
+    };
+    const auto a = tex(128, 3), b = tex(256, 5, true);
+    const std::uint64_t tc = 1u | 2u << 6 | 4u << 12;
+    feed(state(PSMT4, 512, 1, 0, 0, 1, 1), {0});
+    feed(state(PSMCT32, 128, 1, 0, 0, 8, 2), bytes(64, 31));
+    feed(state(PSMCT32, 256, 1, 32, 4, 16, 1), bytes(64, 45));
+    finish();
+    const auto call = [&](std::uint64_t t, std::uint64_t lut, bool expect) {
+        const auto old_slot = g_clut_slot, old = g_clut_observation.serial == g_serial ? g_clut_observation.would_reuse : 0u;
+        const auto hd = g_hd.palette_observation(), bp = g_battle_probe.palette_observation();
+        load_clut(t, lut);
+        check(g_clut_slot == (old_slot + 1) % kClutSlots && !g_clut_reused, "observe mode skipped a real load");
+        check(g_clut_observation.would_reuse == old + unsigned(observe && expect), "unexpected candidate count");
+        check(hd.revision < g_hd.palette_observation().revision && bp.revision < g_battle_probe.palette_observation().revision,
+              "real load did not advance both mirror revisions");
+    };
+    const auto sample = [](auto &c, std::uint64_t t, bool valid, unsigned value = 0) {
+        at1::hd::SnapshotStatus status{};
+        const auto shot = c.snapshot({t, 0, 0, g_clut_slot, false}, &status);
+        check(valid ? shot && shot->pixels == std::vector<std::uint32_t>{value}
+                    : !shot && status == at1::hd::SnapshotStatus::unknown_palette, "mirror consumer saw wrong entry/validity");
+    };
+    call(a, 0, false); call(a, 0, true);
+    call(b, tc, false); call(b, tc, true);
+    finish();
+    check(observed_cluts.size() == 4 && observed_cluts[0] == observed_cluts[1] && observed_cluts[2] == observed_cluts[3],
+          "partial reload changed its 512 raw entries or never executed");
+    for (auto *c : {&g_hd, &g_battle_probe}) {
+        sample(*c, a, true, read_pixel(PSMCT32, 128, 1, 0, 0)); // inherited CSM1 bank
+        sample(*c, b, true, read_pixel(PSMCT32, 256, 1, 32, 4));
+        sample(*c, tex(256, 6), false); // inherited unknown bank
+    }
+    call(b, tc, true); // first request of new epoch counts once, rather than inheriting the old count
+    const auto word = hd_locate(PSMCT32, 256, 1, 32, 4).word;
+    g_battle_probe.invalidate(word * 4, word * 4 + 4); // same raw value, only one mirror's validity changed
+    sample(g_battle_probe, b, true, read_pixel(PSMCT32, 256, 1, 32, 4)); // old palette is still latched
+    call(b, tc, false);
+    sample(g_battle_probe, b, false);
+    sample(g_hd, b, true, read_pixel(PSMCT32, 256, 1, 32, 4));
+    call(b, tc, true); // unchanged unknown entries also remain unknown
+    sample(g_battle_probe, b, false);
+
+    const auto before_bind = g_battle_probe.palette_observation();
+    std::shared_ptr<const at1::resources::SourceCatalog> catalog = std::make_shared<at1::resources::SourceCatalog>();
+    std::atomic_store(&battle::sources, catalog);
+    battle::active = true;
+    battle::battle_resource_served = true;
+    call(b, tc, false); // real hd_bind_sources detects publication without a memory revision
+    check(g_battle_probe.palette_observation().source_binding != before_bind.source_binding, "late source bind not exercised");
+    battle::active = false;
+
+    const auto alias = state(PSMCT24, 256, 1, 32, 4, 1, 1);
+    const auto image = bytes(3, 87);
+    feed(alias, image, true);
+    call(b, tc, false);
+    sample(g_hd, b, true, (read_pixel(PSMCT32, 256, 1, 32, 4) & 0xff000000u) |
+                          image[0] | unsigned(image[1]) << 8 | unsigned(image[2]) << 16);
+    call(b, tc, true);
+    dec_reset(); call(b, tc, false);
+    g_battle_probe.reset(); call(b, tc, false);
+
+    palette_consumer = true; g_decode = false;
+    for (bool depth : {false, true}) {
+        auto &batch = g_batch;
+        std::uint32_t shape[kPrimWords] = {}; shape[1] = 3;
+        batch.prims.append(shape, kPrimWords); batch.setups.assign(kSetupWords, 0); batch.setups[22] = g_clut_slot;
+        batch.fbp = depth ? 1024 : 256; batch.fbw = 1; batch.fpsm = PSMCT32;
+        batch.zte = batch.zwrite = depth; batch.zbp = 256; batch.zpsm = PSMZ32;
+        batch.minx = batch.maxx = 32; batch.miny = batch.maxy = 4;
+        call(b, tc, false);
+    }
+    finish();
+
+    dec_reset();
+    const auto epoch = g_serial;
+    const auto records = observed_cluts.size();
+    for (std::uint32_t i = 0; i < kClutSlots - 2; ++i) call(b, tc, i != 0);
+    finish_hook = [] { std::this_thread::sleep_for(std::chrono::milliseconds(40)); };
+    ps2::hitch::GifWork work;
+    {
+        const ps2::hitch::GifWork::Message message(&work, ps2::hitch::Clock::now());
+        load_clut(b, tc);
+    }
+    finish_hook = {};
+    check(work.clut_full == 1 && g_serial == epoch + 1 && g_clut_loads == 1,
+          "observe mode suppressed the actual saturated submit or triggering load");
+    call(b, tc, true);
+    finish();
+    check(!g_clut_reused && observed_cluts.size() == records + kClutSlots,
+          "observation changed the number of executed CLUT records across the full epoch");
+}
 void aspect() {
     g_surface = reinterpret_cast<WGPUSurface>(1);
     g_surface_width = 1281; g_surface_height = 721; // also exercises integer centering
@@ -531,6 +636,55 @@ void aspect() {
         }
     }
     std::printf("aspect mode=%d pictures=%zu (-1/0/1, both preferences, canonical 4:3 fallback, immutable queued viewport/blit)\n", post::mode(), pictures.size());
+}
+void submission_pressure() {
+    constexpr int depth = 2; // the production live-work bound, not the swapchain hint
+    const DisplaySource src{0, 10, 0, 0, 0, 640, 448, false, {}};
+    const auto enqueue = [&] { push_display(src, display_params(src, 0)); submit(); };
+    hold_fences = true;
+    for (int i = 0; i < depth; ++i) enqueue();
+    post::drain();
+    check(submits == depth && oldest_waits.empty(), "live queue throttled before reaching its limit");
+    // No surface acquire to throttle the source; partial completion must free
+    // only one slot. Multiple wraps also catch stale or newest-index waits.
+    for (int i = 0; i < 3 * depth; ++i) enqueue();
+    post::drain();
+    check(oldest_waits.size() == 3 * depth, "full queue did not wait once per new submission");
+    for (std::size_t i = 0; i < oldest_waits.size(); ++i)
+        check(oldest_waits[i] == i + 1, "did not block on the oldest fence");
+
+    g_surface = reinterpret_cast<WGPUSurface>(1);
+    g_surface_width = 1280; g_surface_height = 720;
+    set_scheduled_presentation(true);
+    check(present(src, 91, 0), "scheduled source was not handled");
+    post::drain();
+    check(acknowledgements.empty() && pictures.empty(), "source seal tried an early present");
+    present_again(); post::drain();
+    check(acknowledgements == decltype(acknowledgements){{91, true}}, "fenced presentation lost its source ACK");
+    present_again(); post::drain();
+    check(acknowledgements.size() == 1 && pictures.size() == 2, "fenced repeat changed the source token");
+
+    empty_on_wait = true;
+    const auto before = oldest_waits.size();
+    for (int i = 0; i < depth; ++i) enqueue();
+    post::drain();
+    check(oldest_waits.size() == before + 1, "an empty-queue result did not free all slots");
+    hold_fences = false;
+    enqueue(); post::drain(); // nonblocking poll reports queue empty
+    hold_fences = true;
+    const auto recovered = oldest_waits.size();
+    for (int i = 0; i < depth; ++i) enqueue();
+    post::drain();
+    check(oldest_waits.size() == recovered, "idle poll left stale occupancy in the live queue");
+    g_present_capture.configure(WGPUTextureUsage_CopySrc, WGPUTextureFormat_RGBA8Unorm);
+    check(g_present_capture.armed(), "capture fixture did not arm an exact later source");
+    observed_fence_budget = 1;
+    empty_on_wait = false;
+    enqueue(); post::drain();
+    check(oldest_waits.size() == recovered + depth, "arming exact capture must retire the existing backlog before new work");
+    present_again(); post::drain();
+    check(oldest_waits.size() == recovered + depth + 1, "capture must keep one GPU submission in flight before acquire");
+    std::printf("submission-pressure: mode=%d depth=%d indexed waits=%zu\n", post::mode(), depth, oldest_waits.size());
 }
 void hazards() {
     const auto a = bytes(256, 500), b = bytes(256, 501);
@@ -578,7 +732,7 @@ bool g_memlog = false;
 bool scene_pending() { return false; } bool scene_before(std::uint32_t) { return false; }
 bool scene_init(Context &) { fake::forbidden(); return false; }
 void scene_batch(const SceneBatch &, bool, std::uint32_t, std::span<const std::uint32_t>) { fake::forbidden(); }
-void scene_writer(std::uint64_t, std::uint64_t) { fake::forbidden(); }
+void scene_writer(std::uint64_t, std::uint64_t, std::uint32_t, const std::uint32_t *, SceneUploadParams) { fake::forbidden(); }
 SceneCanvas scene_canvas(const native_ui_bridge::Target &, const at1::native_ui::Canvas &,
                          std::uint32_t, std::uint64_t, std::uint64_t) { fake::forbidden(); return {}; }
 void scene_extent(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, bool) { fake::forbidden(); }
@@ -643,8 +797,14 @@ WGPUCommandBuffer wgpuCommandEncoderFinish(WGPUCommandEncoder e, const WGPUComma
     return new WGPUCommandBufferImpl{std::move(e->ops)};
 }
 void wgpuQueueSubmit(WGPUQueue, std::size_t count, const WGPUCommandBuffer *cmd) {
+    if (fake::hold_fences)
+        fake::check(WGPUSubmissionIndex(fake::submits + 1) - fake::retired <= fake::observed_fence_budget, "submitted past the live fence bound");
     ++fake::submits;
     for (std::size_t i = 0; i < count; ++i) for (auto &op : cmd[i]->ops) op();
+}
+WGPUSubmissionIndex wgpuQueueSubmitForIndex(WGPUQueue queue, std::size_t count, const WGPUCommandBuffer *cmd) {
+    wgpuQueueSubmit(queue, count, cmd);
+    return WGPUSubmissionIndex(fake::submits);
 }
 void wgpuCommandBufferRelease(WGPUCommandBuffer b) { delete b; }
 void wgpuCommandEncoderRelease(WGPUCommandEncoder e) { delete e; }
@@ -684,13 +844,21 @@ void wgpuBufferUnmap(WGPUBuffer b) { fake::check(b->map == WGPUBufferImpl::mappe
 WGPUFuture wgpuQueueOnSubmittedWorkDone(WGPUQueue, WGPUQueueWorkDoneCallbackInfo cb) {
     cb.callback(WGPUQueueWorkDoneStatus_Success, {}, cb.userdata1, cb.userdata2); return {};
 }
-WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool wait, const WGPUSubmissionIndex *) {
+WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool wait, const WGPUSubmissionIndex *index) {
+    if (index && fake::hold_fences) {
+        fake::check(wait && *index == fake::retired + 1, "expected a blocking wait on the next outstanding fence");
+        fake::oldest_waits.push_back(*index);
+    }
     if (wait) { ++fake::blocking_polls; fake::complete_maps(); }
-    return true;
+    if (!fake::hold_fences || (wait && (!index || fake::empty_on_wait))) fake::retired = fake::submits;
+    else if (wait && index) fake::retired = *index;
+    return fake::retired == WGPUSubmissionIndex(fake::submits);
 }
 void wgpuInstanceProcessEvents(WGPUInstance) { fake::complete_maps(); }
 WGPUStatus wgpuSurfacePresent(WGPUSurface) { return WGPUStatus_Success; }
 void wgpuSurfaceGetCurrentTexture(WGPUSurface, WGPUSurfaceTexture *s) {
+    if (fake::hold_fences)
+        fake::check(WGPUSubmissionIndex(fake::submits) - fake::retired < fake::observed_fence_budget, "acquired a surface image before freeing a submission slot");
     s->status = WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal; s->texture = reinterpret_cast<WGPUTexture>(2);
 }
 WGPUTextureView wgpuTextureCreateView(WGPUTexture, const WGPUTextureViewDescriptor *) { return reinterpret_cast<WGPUTextureView>(3); }
@@ -739,7 +907,9 @@ int main(int argc, char **argv) {
         else if (test == "readback") fake::readback(false);
         else if (test == "readback-profile") fake::readback(true);
         else if (test == "clut-reuse") fake::clut_reuse();
+        else if (test == "clut-locale-observe") fake::clut_locale_observe();
         else if (test == "aspect") fake::aspect();
+        else if (test == "submission-pressure") fake::submission_pressure();
         else if (test == "hazards") fake::hazards();
         else fake::forbidden();
         std::printf("GPU upload batching CPU: PASS (%s; %d assertions)\n", argv[1], fake::checks);

@@ -18,10 +18,11 @@ import unittest
 ROOT=Path(__file__).resolve().parents[1]
 PRIVATE=Path('/home/xipong/agent-work-main/builds/ArTonelicoNative/private')
 ELF=PRIVATE/'retail-files/SLPS_256.04'
-GENERATED=PRIVATE/'generated/retail-2f0a3fe2-ru-opening-v10'
-RUNTIME=PRIVATE/'runtime-desktop-v2/runtime/include'
+GENERATED=PRIVATE/'generated/retail-2f0a3fe2-text-ascii'
+RUNTIME=ROOT/'upstream/runtime/runtime/include'
 sys.path.insert(0,str(ROOT/'tools'))
 import instrument_name_text_units as ins
+import instrument_ui_text_units as ui_ins
 
 
 def command(args):
@@ -44,7 +45,10 @@ def slices(folder,output):
         '0010':[(0x140004,0x140064),(0x140184,0x14021c)],
     }
     text={u:(folder/f'unit_{u}.cpp').read_text() for u in spans}
-    code=['#include "units.hpp"\n#include "at1_name_text.hpp"\n#include "at1_ui_text.hpp"\n#include "at1_widescreen.hpp"\n#include <stdexcept>\nextern void capture_name_entry(ps2::Cpu&);\nextern void capture_name_pass(ps2::Cpu&);\nextern void capture_name_font(ps2::Cpu&);\nextern bool stop_name_font_upload;\nnamespace gen {using namespace ps2;\n']
+    # The System-only observers do not own any slot/record used by this fixture.
+    # Remove exactly their validated insertions, preserving every name hook.
+    text['0005']=ui_ins.native_list_original(text['0005'])
+    code=['#include "units.hpp"\n#include "at1_name_text.hpp"\n#include "at1_ui_text.hpp"\n#include "at1_input_prompts.hpp"\n#include "at1_text_layout.hpp"\n#include <stdexcept>\nextern void capture_name_entry(ps2::Cpu&);\nextern void capture_name_pass(ps2::Cpu&);\nextern void capture_name_font(ps2::Cpu&);\nextern bool stop_name_font_upload;\nnamespace gen {using namespace ps2;\n']
     refs=set();receipt={}
     for u,ranges in spans.items():
         body=''
@@ -92,6 +96,12 @@ class NameTests(unittest.TestCase):
         cls.out=Path(os.environ['AGENT_OUT_DIR'])/'native-name-text';cls.out.mkdir()
         for n in ('cpu-result.txt','source-receipt.json','instrumentation-receipt.json','atlas-identities.json'):(cls.out/n).write_text('NOT EXECUTED\n')
 
+    def reviewed_ui_stage(self):
+        stage=self.out/'name-predecessor'
+        if not stage.exists():
+            ui_ins.instrument(GENERATED,stage,ELF,ui_ins.snapshot(GENERATED,ELF))
+        return stage
+
     def test_actual_atlas_identities(self):
         import artonelico_resources as resources
         elf=ELF.read_bytes()
@@ -107,13 +117,23 @@ class NameTests(unittest.TestCase):
         # Captions read directly from the retained original atlas crop montage.
         # These hash pins check the SAME pixels, not OCR or a same-index guess.
         bindings=[(1, 'ライナー', 'Лайнер', 10165408, '21f513d394d517e47d46386d619efefb7581b291e0e478a348442ba35738106e'), (2, 'オリカ', 'Орика', 10165424, 'fd8cf0cd0e99b5460d02c122e0eef2c5d3981876d834d7da6013cc29261fb210'), (3, 'ミシャ', 'Миша', 10165432, '286cde8d2d17f38da341f2cf86665044ab0b4f451484f300c67b6415b3238ba3'), (4, 'ジャック', 'Джек', 10165440, '0fb89603de785dda7d42ac47393b83396220bc1723fe48be8f1711e6d2c615cd'), (5, 'クルシェ', 'Круше', 10165456, '304ac14908fd411ba09fc6e0de08d7c54fffa52c9c0f591b2beb28ed2641c49e'), (6, 'ラードルフ', 'Радольф', 10165472, '2282cf107d939bbb9627ba593082f8beb43b81b2d824c53f43dcf98439d05d27'), (7, 'アヤタネ', 'Аятанэ', 10165488, '911ba985d68c49af11fb03b5c88f82a30c07a21f7200bb56e9b4d71b7c43bbcb'), (8, 'クレア', 'Клэр', 10165536, 'a217f76849aac60d619478642842309963b57d03d26479814e75fbe7ee6c3c52'), (9, 'シュレリア', 'Шурелия', 10165504, 'c0c9c54e028419859e937232d93e63a3077ddaa32578c3ba8c321931ac14b0cf'), (10, 'レアード', 'Леард', 10165544, 'f03d9c54e51a3fa17aeea8902bdfd588b308367e883c6f12040b5cf5a5adaf85')]
+        bindings.append((49, 'レーヴァテイル', 'Рейватель', 0x9b2230,
+                         '5b411e88565e880cf070bcbbc0516e75072501ef9eb703d8286beb2693e5fad9'))
+        event=next(x for x in entries if x.name=='Event/8.evd')
+        with rpk.open('rb') as f:f.seek(event.offset);evd=f.read(event.size)
+        self.assertEqual(hashlib.sha256(evd).hexdigest(),
+                         '8dc632de65381446e6e5d14a33e04c7e0572481ee7076231596e1716084c5f2f')
+        scene=resources.parse_evd(evd).records
+        self.assertEqual((scene[13].key,scene[13].metadata[1]),('dialogue/13',49))
+        self.assertEqual((scene[10].key,scene[10].metadata[1]),('dialogue/10',6))
+        self.assertEqual(struct.unpack_from('<I',elf,0x6f219c-0xff000)[0],0x9b2230)
         actual={}
         fill_source=(ROOT/'native/at1_name_text.cpp').read_text()
         fill_values=[int(v,16) for v in re.findall(r'0x[0-9a-f]+',re.search(r'constexpr std::uint16_t fills\[\]=\{(.*?)\};',fill_source,re.S)[1])]
-        self.assertEqual(len(fill_values),10)
-        for ident,ja,ru,source,digest in bindings:
+        self.assertEqual(len(fill_values),len(bindings))
+        for row_index,(ident,ja,ru,source,digest) in enumerate(bindings):
             self.assertEqual(cstr(source).decode('cp932'),ja)
-            self.assertEqual(approved[source-0xff000]['ru'],ru)
+            if ident != 49:self.assertEqual(approved[source-0xff000]['ru'],ru)
             off=0x40ff80-0xff000+(ident-1)*20
             sprite=elf[off:off+20]
             slot,x,y,x1,y1,w,h,kind,dx,dy=struct.unpack('<10H',sprite)
@@ -125,6 +145,9 @@ class NameTests(unittest.TestCase):
             path=cstr(pathptr).decode()
             member=resources.read_fp_index(elf,0x3fe080-0xff000,9,len(fp))[slot-72]
             self.assertEqual(member.name,path+'.lzr')
+            if ident == 49:
+                self.assertEqual((sprite.hex(),member.name),('4c0086009000f900a70074001800000000000000',
+                                                               'res/TIM/chara_name/AT_NAME05.tim.lzr'))
             tim=resources.decompress_lzr(fp[member.offset:member.offset+member.size])
             self.assertEqual(struct.unpack_from('<2I',tim),(16,8))
             palette=struct.unpack_from('<16H',tim,20)
@@ -139,10 +162,10 @@ class NameTests(unittest.TestCase):
                     rgb.extend(((c&31)*255//31,((c>>5)&31)*255//31,((c>>10)&31)*255//31))
             self.assertEqual(hashlib.sha256(rgb).hexdigest(),digest)
             # Exact selected crop's modal nontransparent/nonwhite interior.
-            # STP is not a colour channel. This binds ALL ten fill constants to
+            # STP is not a colour channel. This binds all fill constants to
             # actual resources, including the nonparallel image IDs 8/9/10.
             fill=max((n,palette[i]&0x7fff) for i,n in hist.items() if i and palette[i]&0x7fff!=0x7fff)[1]
-            self.assertEqual(fill_values[ident-1],fill)
+            self.assertEqual(fill_values[row_index],fill)
             actual[ident]={'ja':ja,'ru':ru,'source':f'{source:08X}','sprite_hex':sprite.hex(),
                            'resource':member.name,'tim_sha256':hashlib.sha256(tim).hexdigest(),'crop_rgb_sha256':digest,
                            'outline_rgb':[255,255,255],'fill_rgb555':fill,
@@ -150,43 +173,59 @@ class NameTests(unittest.TestCase):
         (self.out/'atlas-identities.json').write_text(json.dumps(actual,ensure_ascii=False,indent=2))
 
     def test_source_bound_instrumenter(self):
-        binding=ins.snapshot(GENERATED,ELF);staged=self.out/'staged'
-        receipt=ins.instrument(GENERATED,staged,ELF,binding)
+        generated=self.reviewed_ui_stage()
+        binding=ins.snapshot(generated,ELF);staged=self.out/'staged'
+        receipt=ins.instrument(generated,staged,ELF,binding)
         self.assertEqual(receipt['hooks'],{'00116588':'unit_0005.cpp','00117640':'unit_0005.cpp'})
+        self.assertEqual(receipt['native_name_ids'],[*range(1,11),49])
         for n,h in binding['files'].items():
             current=(staged/n).read_bytes()
             if n=='unit_0005.cpp':
                 current=current.replace(b'#include "at1_name_text.hpp"\n',b'',1).replace(b'    if (ps2::at1_name_text::observe(c, 0x00116588u)) return;\n',b'',1)
                 current=current.replace(b'    if (ps2::at1_name_text::next_pass(c)) goto L_00117638;\n',b'',1)
             self.assertEqual(hashlib.sha256(current).hexdigest(),h)
-        with self.assertRaisesRegex(ValueError,'existing'):ins.instrument(GENERATED,staged,ELF,binding)
+        with self.assertRaisesRegex(ValueError,'existing'):ins.instrument(generated,staged,ELF,binding)
         with self.assertRaisesRegex(ValueError,'already'):ins.snapshot(staged,ELF)
         bad=dict(binding);bad['elf_sha256']='0'*64
-        with self.assertRaisesRegex(ValueError,'binding drift'):ins.instrument(GENERATED,self.out/'bad',ELF,bad)
+        with self.assertRaisesRegex(ValueError,'binding drift'):ins.instrument(generated,self.out/'bad',ELF,bad)
         # No new complete-unit allowlist: both edits must still invert to the
         # SAME reviewed original source. A merely rehashed unknown unit refuses.
         unknown=self.out/'unknown';unknown.mkdir()
         for n in binding['files']:
-            (unknown/n).write_bytes((GENERATED/n).read_bytes())
+            (unknown/n).write_bytes((generated/n).read_bytes())
         p=unknown/'unit_0005.cpp';p.write_text(p.read_text().replace('L_00117640:\n','L_00117640:\n    // unknown continuation\n',1))
         with self.assertRaisesRegex(ValueError,'unreviewed'):ins.snapshot(unknown,ELF)
         command(['clang++','-std=c++20','-fsyntax-only','-w','-I',ROOT/'native','-I',RUNTIME,staged/'unit_0005.cpp'])
         (self.out/'instrumentation-receipt.json').write_text(json.dumps(receipt,indent=2))
 
     def test_actual_named_native_consumers(self):
-        staged=self.out/'native-staged';ins.instrument(GENERATED,staged,ELF,ins.snapshot(GENERATED,ELF))
+        generated=self.reviewed_ui_stage()
+        staged=self.out/'native-staged';ins.instrument(generated,staged,ELF,ins.snapshot(generated,ELF))
         source=self.out/'name-slices.cpp';receipt=slices(staged,source)
         exe=self.out/'name-cpu'
         command(['clang++','-std=c++20','-O1','-w','-ffunction-sections','-fdata-sections',
                  '-DUI_TEST_CORE_HAS_SHARED_HEAP','-I',ROOT/'native','-I',RUNTIME,'-I',staged,
                  ROOT/'tests/native_name_text_test.cpp',ROOT/'native/at1_font_raster.cpp',ROOT/'native/at1_story_controls.cpp',
-                 ROOT/'native/at1_widescreen.cpp',source,'-Wl,--gc-sections','-o',exe])
-        result=command([exe,ELF,PRIVATE/'localization/ru-opening/native-v3/basic-ui.at1ui'])
+                 ROOT/'native/at1_input_prompts.cpp',source,'-Wl,--gc-sections','-o',exe])
+        canonical=ROOT/'localization/ru-opening/basic-ui.at1ui'
+        extended=canonical.read_bytes()
+        self.assertEqual(hashlib.sha256(extended).hexdigest(),
+                         '6b4491cea1fd6b7083df4ed4700ddbe748e7cd59dd684ee9d34ccf9768812bfb')
+        self.assertEqual(struct.unpack_from('<I',extended,40)[0],264)
+        ja='レーヴァテイル'.encode('cp932')+b'\0'; ru='Рейватель'.encode('cp932')+b'\0'
+        row=struct.pack('<4I',0x8b3230,len(ja),len(ru),0)+ja+ru
+        self.assertTrue(extended.endswith(row))
+        # Reconstruct the historical absence case only inside the test run.
+        payload=extended[:40]+struct.pack('<I',263)+extended[44:-len(row)]
+        self.assertEqual(hashlib.sha256(payload).hexdigest(),
+                         'ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e')
+        legacy=self.out/'without-id49.at1ui';legacy.write_bytes(payload)
+        baseline=command([exe,ELF,legacy]);print(baseline.stdout)
+        result=command([exe,ELF,canonical,'viola']);self.assertIn('PASS Viola speaker image 49',result.stdout)
         print(result.stdout)
         # A legal custom UI subset and fixed-grid mode predate name rendering.
         # The optional header consumer must neither demand all ten translations
         # nor turn those supported UI modes into startup failures.
-        payload=(PRIVATE/'localization/ru-opening/native-v3/basic-ui.at1ui').read_bytes()
         count,=struct.unpack_from('<I',payload,40);at=44;rows=[]
         for _ in range(count):
             off,ns,nt,flags=struct.unpack_from('<4I',payload,at);at+=16
@@ -202,7 +241,7 @@ class NameTests(unittest.TestCase):
                 data+=struct.pack('<4I',off,len(original),len(target),flags)+original+target
             package=self.out/(mode+'.at1ui');package.write_bytes(data)
             checked=command([exe,ELF,package,mode]);print(checked.stdout)
-        (self.out/'cpu-result.txt').write_text(result.stdout+result.stderr)
+        (self.out/'cpu-result.txt').write_text(baseline.stdout+result.stdout+result.stderr)
         (self.out/'source-receipt.json').write_text(json.dumps(receipt,indent=2))
 
 if __name__=='__main__':unittest.main()

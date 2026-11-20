@@ -1,4 +1,4 @@
-"""Execute the production opt-in consumer with an observed private runner.
+"""Execute production motion scanout, buffer arming and repeat with CPU I/O stand-ins.
 
 This proves ownership, admission and frame ordering, not GPU pixels or presentation safety.
 """
@@ -11,8 +11,9 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_runtime_scene_motion(tmp_path):
     gpu = (ROOT/'upstream/runtime/runtime/src/gs/gpu/gpu.cpp').read_text()
     start = gpu.index('bool verify_owned_motion_prefix(')
-    consumer = (gpu[gpu.index('struct MidpointPreview {'):gpu.index('void arm_midpoint_repeat(')] +
-                gpu[start:gpu.index('\nvoid verify_isolated_replay_impl()', start)])
+    consumer=gpu[gpu.index('struct MidpointPreview {'):gpu.index('\nvoid verify_isolated_replay_impl()',start)]
+    present=gpu[gpu.index('bool present_again()'):gpu.index('double busy_ms()')]
+    owned=gpu[gpu.index('struct OwnedMidpointRepeat {'):gpu.index('WGPUBuffer g_scene_pixels')]
     formats=gpu[gpu.index('void fmt_words(',gpu.index("// The shader's picture")):gpu.index('\nstd::uint32_t make_setup(')]
     unit = (ROOT/'tests/sprite_translation_cpu.cpp').read_text()
     unit = unit.replace('params,arena;};', 'params,arena;std::uint64_t scanout_frame{};std::vector<ps2::at1_scene_provenance::GpuReceipt> scene;};')
@@ -22,6 +23,8 @@ def test_runtime_scene_motion(tmp_path):
 #include <string>
 #include <span>
 #include <stdexcept>
+#include <thread>
+#include <cstring>
 namespace at1_scene_capture=ps2::at1_scene_capture;
 namespace at1_scene_provenance=ps2::at1_scene_provenance;
 namespace isolated_replay=ps2::gs::isolated_replay;
@@ -34,10 +37,10 @@ unsigned field_base(unsigned field){return 1024+field*g_field_words;}
 bool g_midpoint_repeat_enabled=false,g_scheduled_presentation=true,g_surface=true;
 std::atomic<bool> g_present_inflight{false};
 std::atomic<std::uint64_t> g_midpoint_source_ack{11},g_pending_present_frame{12};
-struct { bool available=true,pc_scene=false,source_viewport_matches=true;unsigned frame=12;
- std::array<unsigned,8> blit{8,8,1536,1024,0}; } g_picture;
+struct { bool available=true,pc_scene=false,source_viewport_matches=true,widescreen=false;unsigned frame=12;
+ unsigned blit[8]{8,8,1536,1024,0}; } g_picture;
 struct {bool on=false;} g_overlay;
-struct {bool armed(){return false;}} g_present_capture;
+struct {bool armed(){return false;}bool pending(){return false;}void complete(unsigned,bool){assert(false);}} g_present_capture;
 namespace at1::window_ui { int display(){return 1;} }
 struct {bool overlay=false;std::array<bool,2> shown(int){return {overlay,false};}} g_window_pictures;
 unsigned pipeline_of(const Command &c){return c.pipeline;}
@@ -59,10 +62,23 @@ std::filesystem::path path(const std::string &p){return p;}
 }
 std::uint64_t wgpuBufferGetSize(WGPUBuffer){return 4u<<20;}
 bool fail_copy=false;
+bool leak_midpoint=false,changed_pending_background=false,stale_old_pose=false;
 bool read_back(WGPUBuffer source,std::uint64_t bytes,void *buffer,std::uint64_t offset){
  if(fail_copy)return false;
  auto *words=static_cast<unsigned *>(buffer);
  assert(!(bytes%4)&&!(offset%4));
+ if(bytes==256&&(offset==4096||offset==6144)) {
+  for(unsigned y=0;y<8;++y)for(unsigned x=0;x<8;++x) {
+   const bool newer=offset==6144;
+   const unsigned left=newer?6:source==2?4:2;
+   const bool actor=x>=left&&x<left+4&&y>=2&&y<6;
+   const bool foreground=x==5&&y>=3&&y<5;
+   words[y*8+x]=foreground?0xff505050:actor?0xff00ff10:0xff101020;
+  }
+  if((source==2&&offset==4096&&leak_midpoint)||(offset==6144&&changed_pending_background))words[0]^=1;
+  if(source==2&&offset==4096&&stale_old_pose)words[2+3*8]=0xff00ff10;
+  return true;
+ }
  for(std::uint64_t i=0;i<bytes/4;++i)words[i]=(source==1?0x44030201:0x55060504)+((offset/4+i)%2);
  return true;
 }
@@ -86,8 +102,85 @@ struct Probe {
  }
 };
 auto g_replay=std::make_unique<Probe>();
+
+unsigned g_blit_layout=3,g_device=4,g_blit_params=6,g_surface_width=8,g_surface_height=8,g_render_percent=0;
+struct {unsigned minStorageBufferOffsetAlignment=256;} g_video_limits;
+unsigned group_releases=0;
+std::vector<unsigned> bound_pixels;
+using WGPUBindGroup=unsigned;
+struct WGPUBindGroupEntry {unsigned binding{},buffer{};std::uint64_t offset{},size{};};
+struct WGPUBindGroupDescriptor {unsigned layout{},entryCount{};WGPUBindGroupEntry *entries{};};
+#define WGPU_BIND_GROUP_ENTRY_INIT {}
+#define WGPU_BIND_GROUP_DESCRIPTOR_INIT WGPUBindGroupDescriptor{}
+WGPUBindGroup wgpuDeviceCreateBindGroup(unsigned device,const WGPUBindGroupDescriptor *bd) {
+ assert(device==4&&bd->layout==3&&bd->entryCount==2);
+ const auto &field=bd->entries[0];
+ assert(field.binding==0&&field.buffer==2&&field.offset==4096&&field.size==256);
+ assert(bd->entries[1].binding==1&&bd->entries[1].buffer==6&&bd->entries[1].size==32);
+ bound_pixels.resize(field.size/4);
+ assert(read_back(field.buffer,field.size,bound_pixels.data(),field.offset));
+ return 8;
+}
+void wgpuBindGroupRelease(WGPUBindGroup group){assert(group==8);++group_releases;}
 '''
-    unit=unit.replace('int main() {',support+formats+consumer+'\nint main(int argc,char **argv) {\nassert(argc==2);')
+    present_io=r'''
+void require_live_device() {}
+void flush_all() {}
+struct {void admit(){}} g_live_submissions;
+namespace host_presentation {bool begin(){return true;}}
+namespace ps2 {unsigned video_options(){return 0;}}
+namespace native_video {
+struct Rect{int width,height;};
+Rect fit(int w,int h,bool){return {w,h};}
+unsigned presentation_options(unsigned,bool){return 0;}
+}
+constexpr unsigned kBlitScene=0x40000000;
+namespace post {
+void drain(){}
+unsigned g_blit[8]{};
+bool g_blit_pending=false,g_presented_async=false;
+void *g_present_texture=nullptr;
+}
+struct FakeStatus {unsigned status=0;bool hit(){return false;}};
+struct PresentLog{using Clock=std::chrono::steady_clock;};
+namespace wt {enum{kAcquire};struct Scope{explicit Scope(int){}};}
+enum WGPUSurfaceGetCurrentTextureStatus {WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal,
+ WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal};
+struct WGPUSurfaceTexture {WGPUSurfaceGetCurrentTextureStatus status{};void *texture{};};
+#define WGPU_SURFACE_TEXTURE_INIT {}
+bool note_acquire(unsigned,double){return false;}
+void configure_surface(){assert(false);}
+unsigned acquires=0,presents=0;
+unsigned surface_image=0;
+bool invalidate_during_acquire=false,fail_acquire=false;
+void wgpuSurfaceGetCurrentTexture(bool surface,WGPUSurfaceTexture *s){
+ assert(surface);++acquires;
+ if(invalidate_during_acquire)++at1_scene_provenance::minimum_serial;
+ if(!fail_acquire)s->texture=&surface_image;
+}
+using WGPUTextureView=unsigned;
+WGPUTextureView wgpuTextureCreateView(void *tex,void *){assert(tex==&surface_image);return 6;}
+void wgpuTextureRelease(void *tex){assert(tex==&surface_image);}
+void wgpuTextureViewRelease(unsigned view){assert(view==6);}
+constexpr unsigned WGPUStatus_Success=1;
+unsigned wgpuSurfacePresent(bool surface){assert(surface);++presents;return WGPUStatus_Success;}
+std::vector<std::uint64_t> acks;
+std::uint64_t inflight=0;
+unsigned g_encoded_window_receipts=0;
+void start_present(std::uint64_t frame){assert(!g_present_inflight.exchange(true));inflight=frame;}
+void acknowledge_present(std::uint64_t frame,bool ok,unsigned=0,bool=true){
+ assert(g_present_inflight.exchange(false)&&inflight==frame);
+ if(frame){assert(ok);acks.push_back(frame);}
+}
+bool encoded_owned=false;
+void submit(WGPUTextureView target,std::uint64_t frame){
+ assert(target==6&&g_present_inflight&&frame==inflight&&post::g_blit_pending);
+ encoded_owned=g_use_owned_midpoint;
+ if(encoded_owned)assert(!frame&&g_owned_midpoint.group==8&&!post::g_blit[2]&&!post::g_blit[3]);
+ else assert(post::g_blit[2]==1536&&post::g_blit[3]==1024);
+}
+'''
+    unit=unit.replace('int main() {',support+owned+formats+consumer+present_io+present+'\nint main(int argc,char **argv) {\nassert(argc==2);')
     checks=r'''
     g_bench.subs={original,original,original};
     auto next=second;next.submission=9;
@@ -156,15 +249,32 @@ auto g_replay=std::make_unique<Probe>();
     display.params[3]=display.params[4]=0;display.params[5]=display.params[6]=8;
     display.params[7]=0;display.params[8]=1024;display.params[9]=0;
     auto &pending=g_bench.subs[2];
-    pending.scanout_frame=12;pending.commands=display.commands;pending.params=display.params;
-    pending.params[8]=1536;
+    pending.scanout_frame=12;pending.commands.push_back({kDisplay,1,1,1});
+    pending.params.insert(pending.params.end(),display.params.begin(),display.params.end());
+    pending.params[64+8]=1536;
+    next.shape[2]=(next.shape[2]&0xffff0000u)|6;
+    next.shape[3]=(next.shape[3]&0xffff0000u)|9;
+    std::copy(next.shape.begin(),next.shape.end(),pending.arena.begin()+64);
+    std::copy(next.setup.begin(),next.setup.end(),pending.arena.begin()+96);
+    pending.scene={next};
     MidpointScanout scanout;
     assert(verify_owned_motion_prefix(pair,nullptr,&scanout)&&!scanout.verified); // default off
     g_midpoint_repeat_enabled=true;
     assert(verify_owned_motion_prefix(pair,nullptr,&scanout)&&scanout.verified);
     assert(scanout.bytes==256&&scanout.offset==4096&&scanout.frame==11);
+    // Identical older source, same authenticated sprite, distinct visible midpoint:
+    // neither an unrelated reraster delta nor stale newer background is supported.
+    leak_midpoint=true;
+    assert(verify_owned_motion_prefix(pair,nullptr,&scanout)&&!scanout.verified);
+    leak_midpoint=false;
+    changed_pending_background=true;
+    assert(verify_owned_motion_prefix(pair,nullptr,&scanout)&&!scanout.verified);
+    changed_pending_background=false;
+    stale_old_pose=true;
+    assert(verify_owned_motion_prefix(pair,nullptr,&scanout)&&!scanout.verified);
+    stale_old_pose=false;
     const std::span<const BenchSubmit> prefix(g_bench.subs.data(),2);
-    const auto decline=[&]{MidpointScanout unused;assert(!begin_midpoint_scanout(unused,prefix,0,receipt,pair,pending));};
+    const auto decline=[&]{MidpointScanout unused;assert(!begin_midpoint_scanout(unused,prefix,0,receipt,pair,pending,pending.scene[0],pending));};
     g_midpoint_source_ack=0;decline();g_midpoint_source_ack=11;
     g_pending_present_frame=0;decline();g_pending_present_frame=12;
     g_present_inflight=true;decline();g_present_inflight=false;
@@ -176,12 +286,32 @@ auto g_replay=std::make_unique<Probe>();
     display.scanout_frame=10;decline();display.scanout_frame=11;
     for(auto index:{3,4,7,9}){display.params[index]=1;decline();display.params[index]=0;}
     display.params[8]+=4;decline();display.params[8]-=4;
-    pending.params[7]=1;decline();pending.params[7]=0;
-    pending.params[8]=1024;decline();pending.params[8]=1536;
+    pending.params[64+7]=1;decline();pending.params[64+7]=0;
+    pending.params[64+8]=1024;decline();pending.params[64+8]=1536;
+    pending.params[64]=32;decline();pending.params[64]=0; // pending display is not this draw's destination
+    ++pending.commands.back().x;decline();--pending.commands.back().x;
+    pending.arena[68]^=1;decline();pending.arena[68]^=1; // unverified later draw bounds cannot authorize pixels
     pending.scanout_frame=13;decline();pending.scanout_frame=12;
     ++at1_scene_provenance::minimum_serial;
     decline();
     --at1_scene_provenance::minimum_serial;
+    assert(verify_owned_motion_prefix(pair,nullptr,&scanout)&&scanout.verified);
+    // The arm binds precisely the validated field and the real timer uses it
+    // once, with an untracked token, without touching the retained source.
+    arm_midpoint_repeat(scanout);
+    const std::array<std::string_view,8> middle={"........","........","....aaaa","....afaa","....afaa","....aaaa","........","........"};
+    for(unsigned y=0;y<8;++y)for(unsigned x=0;x<8;++x)
+        assert(bound_pixels[y*8+x]==(middle[y][x]=='a'?0xff00ff10:middle[y][x]=='f'?0xff505050:0xff101020));
+    assert(present_again()&&encoded_owned&&acks.empty()&&g_pending_present_frame==12);
+    assert(acquires==1&&presents==1&&group_releases==1&&!g_owned_midpoint.group&&!g_use_owned_midpoint);
+    assert(present_again()&&!encoded_owned&&acks==std::vector<std::uint64_t>{12}&&g_pending_present_frame==0);
+    assert(acquires==2&&presents==2&&g_picture.blit[2]==1536&&g_picture.blit[3]==1024);
+    // Invalidation after acquire uses the same drawable for the actual source.
+    g_pending_present_frame=12;acks.clear();arm_midpoint_repeat(scanout);invalidate_during_acquire=true;
+    assert(present_again()&&!encoded_owned&&acks==std::vector<std::uint64_t>{12});
+    --at1_scene_provenance::minimum_serial;invalidate_during_acquire=false;
+    g_pending_present_frame=12;acks.clear();arm_midpoint_repeat(scanout);fail_acquire=true;
+    assert(!present_again()&&acks.empty()&&g_pending_present_frame==12&&!g_owned_midpoint.group);
     std::cout<<"production runtime prefix handoff, fence/refusal/exception ownership PASS\n";
 '''
     unit=unit.replace('auto candidate=sprite_motion_candidate',checks+'\n    auto candidate=sprite_motion_candidate')
@@ -208,16 +338,10 @@ auto g_replay=std::make_unique<Probe>();
     vblank=gpu[gpu.index('void flush()'):gpu.index('void wait_idle()')]
     assert vblank.index('submit();')<vblank.index('g_replay_first_frame_end=g_bench.subs.size();')
     assert 'else if(g_vblanks==g_bench.vblank)' in vblank
-    present=gpu[gpu.index('bool present_again()'):gpu.index('double busy_ms()')]
-    begin_fallback=present.index('else frame=g_pending_present_frame.exchange(0);')
-    assert present.index('if(!midpoint)start_present(frame);')<present.index('wgpuSurfaceGetCurrentTexture(g_surface')
-    assert present.index('wgpuTextureCreateView(st.texture')<begin_fallback<present.rindex('start_present(frame);')
     assert 'g_midpoint_encoded_plain&&!receipts[0].frame&&!receipts[1].frame' in gpu
-    assert 'midpoint_source_current(g_owned_midpoint.frame,g_owned_midpoint.serial_floor)' in present
     source_present=gpu[gpu.index('bool present(const DisplaySource &src'):gpu.index('void suspend_presentation()')]
     assert source_present.index('retire_owned_midpoint();')<source_present.index('g_picture.frame = frame;')
-    assert 'midpoint ? 0 : g_pending_present_frame.exchange(0)' in present
-    assert 'if(midpoint)retire_owned_midpoint();' in present
+
     assert verifier.index('read_replay_buffer(live[i]')<verifier.index('arm_midpoint_repeat(scanout)')
     system=(ROOT/'upstream/runtime/runtime/src/system.cpp').read_text()
     mark=system.index('g_options.on_vblank()')

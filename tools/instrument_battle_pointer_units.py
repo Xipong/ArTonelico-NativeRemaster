@@ -45,11 +45,11 @@ UNIT_SHA256 = {
 }
 V14_SELECTOR_SHA256 = '966659ec18261874af3675f493228872bfc87a6d2af9f85d82feb8bf9adb0805'
 SITES = {
-    'unit_000B.cpp': [(0x12d134, 'primitive_drawn')],
+    'unit_000B.cpp': [(0x12d134, 'primitive_drawn'), (0x12fe90, 'hse_thunk_return')],
     'unit_0033.cpp': [(0x1ced54, 'target_draw_begin'), (0x1cf648, 'target_draw_end')],
     'unit_0035.cpp': [(0x1d573c, 'body_enter'), (0x1d5104, 'actor_reset')],
     'unit_0036.cpp': [(0x1db800, 'body_renderer')],
-    'unit_000A.cpp': [(0x128728, 'body_drawn')],
+    'unit_000A.cpp': [(0x12820c, 'hse_reserve_a'), (0x1285c0, 'hse_reserve_b'), (0x128728, 'body_drawn')],
     'unit_0038.cpp': [(0x1e2704, 'before_target_selector')],
 
     'unit_0034.cpp': [(0x1d04c8, 'command_enter'), (0x1d0698, 'command_ready'),
@@ -69,7 +69,10 @@ WORDS.update({0x2b9da8:0xde0f0430,0x2b9dc0:0x8defea28,0x2b9ddc:0x8defea28,0x11ed
     0x1d573c: 0x27bdffa0,
     0x1d5104: 0x27bdfff0,
     0x1db800: 0x27bdffe0,
+    0x12820c: 0x25af00b0,
+    0x1285c0: 0x25af00b0,
     0x128728: 0x25ce0001,
+    0x12fe90: 0xdfbf0000,
     0x1e2704: 0x27bdfff0,
     0x1e2730: 0x8defea30,
     0x1e2754: 0x8dcf0008,

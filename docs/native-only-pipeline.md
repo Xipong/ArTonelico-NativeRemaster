@@ -39,7 +39,7 @@
 | Звук | Late KON/reverb bypass, V1/V2 music manifest, отдельное разрешение loops | Штатный SPU2 mixer и единый V3 provider |
 | VU | WebAssembly compiler, browser JIT cache и browser runtime stubs | Native AOT/live compilation с сохранёнными VU semantics |
 | Файлы и сохранения | Browser no-op locks, browser-исключения backups/durable writes и scheduler/yield API | Native Windows/POSIX IO, locks, backups и guards операций состояния |
-| Сборка | Opt-in наборы hooks, private альтернативные builders, browser/experimental targets | Полные 13 стадий, embedded SDL2/WGPU player |
+| Сборка | Opt-in наборы hooks, private альтернативные builders, browser/experimental targets | Все стадии `NATIVE_TRANSFORMS`, embedded SDL2/WGPU player |
 | Упаковка | Dual-renderer/sidecar/частичные профили и patch-list source bindings | Текущий SOURCE/PLAYER с полным source inventory |
 
 Архивные patch bundles и snapshot-привязки старых выпусков удалены из текущего дерева. Для нового изменённого runtime создаётся новый явный source-tree snapshot; для чистого Git используется его собственный inventory. Все нативные ресурсы и их producer/consumer dependencies входят в обязательный профиль; сокращённые исторические inventories не являются отдельным вариантом PLAYER/SOURCE.

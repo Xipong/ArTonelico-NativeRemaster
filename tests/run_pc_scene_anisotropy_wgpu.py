@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pinned Windows wgpu-native, full production scene WGSL, no game or assets.
+"""Pinned wgpu-native, full production scene WGSL, no game or assets.
 
 Run under agent-storage with agent-python, e.g. --backend vulkan --baseline ded7f4f.
 """
@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 
 import numpy as np
 
@@ -39,6 +40,8 @@ class Case:
 
 SHEAR = ((6.25, 5.375), (0.25, -0.25))
 CASES = (
+    Case('vram_periodic', ((8, 0), (0, 2)), af=True, wrap_v=True),
+    Case('hd_periodic', ((8, 0), (0, 2)), hd=True, af=True, wrap_v=True),
     Case('vram_oblique_8', SHEAR, af=True),
     Case('vram_oblique_4', ((0.375, -0.25), (2, 3)), af=True, wrap_v=True),
     Case('hd_oblique_scaled_8', SHEAR, hd=True, af=True),
@@ -152,7 +155,7 @@ def oracle(case, pixels):
             axes, (major, minor), _ = np.linalg.svd((j - np.outer(p, q_grad)) / q)
             span = min(major, 8)
             ratio = span / max(1, minor)
-            n = int(np.ceil(ratio)) if ratio >= 1.5 else 1
+            n = int(np.ceil(span)) if ratio >= 1.5 else 1
             taps.add(n)
             offsets = (np.arange(n) + 0.5 - n / 2) * span / n
             rgba = np.mean([sample(pixels, p, axes[:, 0] * offset, case.wrap_v) for offset in offsets], axis=0)
@@ -160,13 +163,21 @@ def oracle(case, pixels):
     return result, sorted(taps)
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--backend', choices=('vulkan', 'dx12'), default='vulkan')
-    p.add_argument('--baseline', help='compare unmarked output to the exact shader from this Git revision')
-    args = p.parse_args()
-    obj, out = Path(os.environ['AGENT_OBJ_DIR']), Path(os.environ['AGENT_OUT_DIR'])
-    fixture = Path(__file__).with_name('pc_scene_anisotropy_wgpu.cpp')
+def build(fixture, obj, software):
+    if software:
+        import wgpu
+        from wgpu.backends.wgpu_native._ffi import lib_version_info
+        pin = json.loads((ROOT / 'tests/vendor/wgpu-native/manifest.json').read_text())['wgpu_native']['tag']
+        assert 'v' + '.'.join(map(str, lib_version_info)) == pin, lib_version_info
+        assert wgpu.__file__ is not None
+        dll = Path(wgpu.__file__).parent / 'resources/libwgpu_native-release.so'
+        exe = obj / 'pc-scene-anisotropy'
+        headers = ROOT / 'tests/vendor/wgpu-native/include'
+        subprocess.run([os.getenv('CXX', 'g++'), '-std=c++20', '-O2', '-pthread', '-I' + str(headers),
+                        str(fixture), str(dll), '-Wl,-rpath,' + str(dll.parent), '-o', str(exe)],
+                       check=True, timeout=120)
+        return exe, dll, os.environ.copy()
+
     dll = WGPU / 'lib/wgpu_native.dll'
     exe = obj / 'pc-scene-anisotropy.exe'
     env = os.environ.copy()
@@ -177,27 +188,49 @@ def main():
                     '-I' + winpath(WGPU / 'include'), winpath(fixture),
                     winpath(WGPU / 'lib/libwgpu_native.dll.a'), '-o', winpath(exe)],
                    env=env, check=True, timeout=120)
+    return exe, dll, env
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--backend', choices=('vulkan', 'dx12', 'vulkan-cpu'), default='vulkan')
+    p.add_argument('--baseline', help='compare marked and unmarked output to this Git revision')
+    args = p.parse_args()
+    software = args.backend == 'vulkan-cpu'
+    if software and sys.platform != 'linux':
+        p.error('vulkan-cpu requires Linux and the pinned wgpu-py runtime')
+    obj, out = Path(os.environ['AGENT_OBJ_DIR']), Path(os.environ['AGENT_OUT_DIR'])
+    fixture = Path(__file__).with_name('pc_scene_anisotropy_wgpu.cpp')
+    exe, dll, env = build(fixture, obj, software)
     y, x = np.mgrid[:8, :8]
     pixels = np.stack((16 + (x % 2) * 224, 16 + (y % 2) * 224,
                        ((x * 91) ^ (y * 67)) & 255, 64 + x * 3 + y * 5), axis=-1).astype(float)
+    striped = pixels.copy()
+    striped[..., 1] = 16 + (y // 4) * 224  # authored bands orthogonal to the alias
+    def art(case):
+        return striped if case.name.endswith('_periodic') else pixels
+
     y, x = np.mgrid[:SIDE, :SIDE]
     feedback = np.stack((x * 11, y * 13, (x ^ y) * 17, 64 + x * 2 + y * 4), axis=-1).astype('u1')
     paths = {}
     for marked in (False, True):
         path = obj / f'input-{int(marked)}.bin'
         path.write_bytes(feedback.tobytes() + struct.pack('<I', len(CASES)) +
-                         b''.join(pack(case, pixels, marked) for case in CASES))
+                         b''.join(pack(case, art(case), marked) for case in CASES))
         paths[marked] = path
 
     def run(label, shader, marked):
         rgba = obj / f'{label}.rgba'
         def quote(s):
             return "'" + s.replace("'", "''") + "'"
-        argv = [winpath(path) for path in (exe, shader, paths[marked], rgba)] + [args.backend]
-        script = ("$ErrorActionPreference='Stop'; $env:PATH=" + quote(winpath(dll.parent)) +
-                  "+';'+$env:PATH; & " + ' '.join(map(quote, argv)) + '; exit $LASTEXITCODE')
-        proc = subprocess.run([POWERSHELL, '-NoProfile', '-NonInteractive', '-Command', script],
-                              env=env, capture_output=True, text=True, timeout=90)
+        paths_in = (exe, shader, paths[marked], rgba)
+        argv = [*map(str, paths_in), args.backend]
+        if not software:
+            args_win = [*map(winpath, paths_in), args.backend]
+            script = ("$ErrorActionPreference='Stop'; $env:PATH=" + quote(winpath(dll.parent)) +
+                      "+';'+$env:PATH; & " + ' '.join(map(quote, args_win)) + '; exit $LASTEXITCODE')
+            argv = [POWERSHELL, '-NoProfile', '-NonInteractive', '-Command', script]
+        proc = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=90)
         print(proc.stdout + proc.stderr, flush=True)
         assert proc.returncode == 0 and f'PASS PC scene shader cases={len(CASES)}' in proc.stdout
         return np.fromfile(rgba, 'u1').reshape(len(CASES), SIDE, SIDE, 4)
@@ -206,12 +239,14 @@ def main():
     plain = run('unmarked', shader, False)
     actual = run('marked', shader, True)
     report = {'backend': args.backend, 'shader_sha256': sha(shader), 'wgpu_sha256': sha(dll), 'cases': []}
+    marked_baseline = [None] * len(CASES)
     if args.baseline:
         baseline = obj / 'baseline.wgsl'
         baseline.write_bytes(subprocess.check_output(['git', 'show', f'{args.baseline}:{SHADER.as_posix()}'], cwd=ROOT))
         assert np.array_equal(plain, run('baseline', baseline, False)), 'unmarked path changed from baseline'
+        marked_baseline = run('baseline-marked', baseline, True)
         report['baseline_sha256'] = sha(baseline)
-    for case, result, old in zip(CASES, actual, plain):
+    for case, result, old, before in zip(CASES, actual, plain, marked_baseline):
         assert np.any(old[..., 3]), (case.name, 'must cover actual pixels')
         changed = int(np.count_nonzero(np.any(result != old, axis=-1)))
         row = {'case': case.name, 'changed_pixels': changed}
@@ -220,8 +255,15 @@ def main():
             assert changed >= SIDE * SIDE // 2 and err <= 1, (case.name, changed, err)
             row.update(source_scale=case.effect_scale, max_rgba_error=err)
         elif case.af:
-            expected, taps = oracle(case, pixels)
+            expected, taps = oracle(case, art(case))
             err = np.max(np.abs(result.astype(int) - expected))
+            if case.name.endswith('_periodic'):
+                assert np.all(result[..., 0] == 128), (case.name, 'false striped color', np.unique(result[..., 0]))
+                assert np.ptp(result[..., 1]) == 224 and np.array_equal(result[..., 1], old[..., 1]), case.name
+                if before is not None:
+                    assert np.array_equal(result[..., 1], before[..., 1]), (case.name, 'orthogonal band changed')
+                    row['baseline_periodic_bias'] = int(np.max(np.abs(before[..., 0].astype(int) - 128)))
+                row['retained_band_contrast'] = int(np.ptp(result[..., 1]))
             assert changed >= SIDE * SIDE // 2 and err <= 1, (case.name, changed, err)
             row.update(oracle_taps=taps, max_rgba_error=int(err))
         else:

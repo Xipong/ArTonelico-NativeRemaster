@@ -64,7 +64,12 @@ int main() {
     view.next_widescreen=true;view.aspect_pending=true;view.render_percent=150;
     const auto display=model::build(view,1);
     assert(display.rows[0]=="  Aspect: 16:9 (partial) *");
-    assert(display.rows[1]=="> Render: 150% (SS target)" && display.note=="Supersample target; preview");
+    assert(display.rows[1]=="> Render: 150% (SS target)" && display.note=="Larger image, scaled down");
+    auto low_render = view;
+    low_render.render_percent = 75;
+    assert(model::context_note(low_render,1)=="Smaller image, scaled up");
+    low_render.render_percent = 100;
+    assert(model::context_note(low_render,1)=="Matches the game view");
     std::u32string ru;
     view.language_managed=true;
     assert(model::build(view,3).rows[3]=="> Language: Japanese");

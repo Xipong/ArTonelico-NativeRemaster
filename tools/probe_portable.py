@@ -10,9 +10,17 @@ import ntpath
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import time
 import zipfile
+from compare_frame_timing import load as load_frame_timing
+
+NEMO_ARRIVAL = '[at1-story] nemo-arrival source=Event/44.evd:dialogue/0 status=published'
+
+
+def nemo_arrival_seen(text: str) -> bool:
+    return text.splitlines().count(NEMO_ARRIVAL) == 1
 
 
 def winpath(path: Path) -> str:
@@ -69,6 +77,44 @@ def first_save_ready(card: Path, windows_name: str, text: str) -> bool:
     return True
 
 
+def read_qa_card(archive_path: Path) -> bytes:
+    with zipfile.ZipFile(archive_path) as archive:
+        if sorted(archive.namelist()) != ['card-receipt.json', 'card.ps2']:
+            raise ValueError('expected an isolated QA card evidence ZIP, not a save directory')
+        if archive.getinfo('card.ps2').file_size != 16384 * 528 or archive.getinfo('card-receipt.json').file_size > 4096:
+            raise ValueError('unexpected QA card or receipt size')
+        card = archive.read('card.ps2')
+        receipt = json.loads(archive.read('card-receipt.json'))
+    if (not isinstance(receipt, dict) or receipt.get('card_persisted') is not True or
+        receipt.get('bytes') != len(card) or receipt.get('sha256') != hashlib.sha256(card).hexdigest() or
+        not card.startswith(b'Sony PS2 Memory Card Format 1.2.0.0')):
+        raise ValueError('QA card evidence does not match its original run receipt')
+    return card
+
+
+def read_native_log(data: Path, private: dict, public: dict) -> str:
+    log_name = public.get('log')
+    if log_name:
+        actual = Path(subprocess.check_output(['wslpath', '-u', log_name], text=True).strip())
+    elif type(private.get('pid')) is int and private['pid'] > 0:
+        # Fatal exits may never return the public JSON. The private launcher has
+        # the exact owned PID, and this user-data directory started empty.
+        owned_logs = list((data/'logs').glob(f'launcher-{private["pid"]}-*.log'))
+        if len(owned_logs) != 1:
+            return ''
+        actual = owned_logs[0]
+    else:
+        return ''
+    if not actual.resolve().is_relative_to(data.resolve()):
+        raise RuntimeError('public launcher log escaped isolated user data')
+    with actual.open('rb') as native_log:
+        limit = 4 * 1024 * 1024
+        if not log_name and os.fstat(native_log.fileno()).st_size > limit:
+            native_log.seek(-limit, os.SEEK_END)
+            native_log.readline(limit)  # discard partial line at the tail boundary
+        return native_log.read().decode('utf-8', errors='replace')
+
+
 def external_hd_disabled(plan: dict, text: str) -> bool:
     """A locale-only replacement index is not an external HD pack."""
     env = plan.get('environment', {})
@@ -93,6 +139,21 @@ def presentation_statistics(text: str) -> dict:
             for key, value in re.findall(r'\b([a-z][a-z0-9_]*)=([0-9]+(?:\.[0-9]+)?)(?= |$)', lines[-1])}
 
 
+def present_capture_info(path: Path, frame: int) -> dict:
+    with path.open('rb') as source:
+        magic, metadata, dimensions, depth = (source.readline(256).rstrip(b'\n') for _ in range(4))
+        fields = re.fullmatch(rb'# native-wgpu-drawable source_frame=(\d+) gs=(\d+)x(\d+) viewport=(\d+),(\d+),(\d+),(\d+) blit_flags=0x[0-9a-fA-F]+', metadata)
+        extent = re.fullmatch(rb'(\d+) (\d+)', dimensions)
+        if magic != b'P6' or not fields or not extent or depth != b'255':
+            raise ValueError(f'invalid native drawable header: {path.name}')
+        token, gs_w, gs_h, x, y, w, h = map(int, fields.groups())
+        width, height = map(int, extent.groups())
+        if (token != frame or min(w, h, width, height, gs_w, gs_h) < 1 or
+            x+w > width or y+h > height or path.stat().st_size-source.tell() != width*height*3):
+            raise ValueError(f'mismatched source token, viewport or pixel extent: {path.name}')
+    return {'source_frame': token, 'gs': [gs_w, gs_h], 'viewport': [x, y, w, h], 'size': [width, height]}
+
+
 def accepted(private: dict, public: dict, text: str, frames: int, snapshot_present: bool, transport_code: int, language: str = 'japanese', presentation_required: bool = False) -> bool:
     stopped = re.findall(r'\[ee\] stopped after ([0-9]+) frames', text)
     bad_halts = [line for line in text.splitlines() if '[ee] halted:' in line and 'frame limit reached' not in line]
@@ -106,11 +167,13 @@ def accepted(private: dict, public: dict, text: str, frames: int, snapshot_prese
     presentation_ok=(not presentation_required or
         bool(stats and stats.get('presents',0)>=min(10,max(1,frames//120)) and
              stats.get('failed',0)-stats.get('capped',0)<=stats.get('presents',0)))
+    native_gpu = ('[window] presenting through the native WebGPU renderer' in text or
+                  '[window] presenting through WebGPU' in text)
     return bool(language_ok and presentation_ok and transport_code == 0 and private.get('child_exit_code') == 0 and not private.get('timed_out')
                 and public.get('launched') is True and public.get('ok') is True
                 and public.get('child_exit_code') == 0 and stopped and int(stopped[-1]) == frames
                 and not bad_halts and '[sys] unhandled' not in text and snapshot_present
-                and '[window] presenting through WebGPU' in text
+                and native_gpu
                 and '[pace] PS2_NO_LIMIT is set:' not in text)
 
 
@@ -120,25 +183,59 @@ def main() -> int:
     p.add_argument('--game-data', type=Path, help='native component tree; defaults to root/game-data')
     p.add_argument('--frames', type=int, default=1200)
     p.add_argument('--timeout', type=int, default=150)
-    p.add_argument('--route', action='store_true', help='explicit bounded controller route through the first battle, up to 30000 frames')
+    p.add_argument('--route', action='store_true', help='explicit bounded controller route through the first battle, up to 36000 frames')
     p.add_argument('--check-first-save', action='store_true', help='require native initialization and mounting of a fresh default save file (use a route that reaches the card)')
-    p.add_argument('--language', choices=['japanese', 'ru-opening'], default='japanese')
+    resources = p.add_mutually_exclusive_group()
+    resources.add_argument('--language', choices=['japanese', 'ru-opening'])
+    resources.add_argument('--resource-pack', type=Path, help='use the public launcher manifest, e.g. localization/ru-opening/nemo.at1pack')
     p.add_argument('--no-hd', action='store_true', help='exercise launcher HD disable override against configured INI')
+    p.add_argument('--require-nemo-arrival', action='store_true', help='require publication of the first translated arrival line; no map/menu approximation')
     p.add_argument('--fps-limit', type=int, help='explicit native presentation-cap consumer smoke')
+    p.add_argument('--present-mode', choices=('auto','fifo','mailbox','immediate','relaxed'), help='request an exact mode from the public player')
+    p.add_argument('--frame-latency', type=int, choices=range(9), help='driver frame-latency hint; 0 is automatic')
     p.add_argument('--cursor-scale', choices=['auto','100','150','200'], help='explicit cursor policy in public plan')
     p.add_argument('--width', type=int, default=1280, help='actual QA client width, not a performance fallback')
     p.add_argument('--height', type=int, default=800, help='actual QA client height')
     p.add_argument('--render-percent', type=int, choices=(50,75,100,125,150,200), default=100, help='public output-relative raster setting')
     p.add_argument('--widescreen', choices=('0','1'), help='public projection override')
+    p.add_argument('--skip-opening', choices=('0','1'), help='use the original title-opening skip')
+    p.add_argument('--qa-card-evidence', type=Path, help='copy a verified archived QA card to the isolated run; never a live save')
     p.add_argument('--press', action='append', default=[], help='bounded original native input timeline')
+    title = p.add_mutually_exclusive_group()
+    title.add_argument('--qa-title-original', action='store_true', help='use original title strips for a same-player A/B')
+    title.add_argument('--qa-title-unclamped', action='store_true', help='reproduce old high-resolution title-strip sampling without the mitigation')
+    movies = p.add_mutually_exclusive_group()
+    movies.add_argument('--qa-fmv-whole', action='store_true', help='also test authenticated whole-frame ENDING20')
+    movies.add_argument('--qa-fmv-original', action='store_true', help='use original strips for a same-player movie A/B')
+    diagnostics = p.add_mutually_exclusive_group()
+    diagnostics.add_argument('--present-frame', action='append', type=int, default=[], help='capture the final drawable at this exact source frame (repeatable)')
+    diagnostics.add_argument('--frame-timing', action='store_true', help='save per-refresh timing instead of GPU readbacks')
+    p.add_argument('--hitch-ms', type=int, help='diagnose stalls above this threshold (40..1000, with --frame-timing)')
+    p.add_argument('--qa-clut-observe', action='store_true', help='count locale CLUT reuse opportunities; requires --hitch-ms')
     a = p.parse_args()
-    max_frames, max_timeout = (30000,900) if a.route else (14400,600)
+    max_frames, max_timeout = (36000,1050) if a.route else (14400,600)
     if not os.environ.get('AGENT_RUN_DIR') or not 1 <= a.frames <= max_frames or not 1 <= a.timeout <= max_timeout:
         p.error(f'use agent-storage; bounded frames 1..{max_frames} and timeout 1..{max_timeout}')
+    if a.resource_pack and (a.no_hd or not a.resource_pack.is_file()):
+        p.error('--resource-pack requires an existing manifest and owns the HD choice')
+    if a.require_nemo_arrival and not a.resource_pack:
+        p.error('--require-nemo-arrival requires the actual translation manifest via --resource-pack')
     if a.fps_limit is not None and not 0 <= a.fps_limit <= 2147483647:
         p.error('fps-limit must be 0..2147483647')
     if not 1 <= a.width <= 2147483647 or not 1 <= a.height <= 2147483647:
         p.error('width/height must be positive int32')
+    if len(a.present_frame) > 64 or len(set(a.present_frame)) != len(a.present_frame) or any(not 1 <= f <= a.frames for f in a.present_frame):
+        p.error('supply up to 64 distinct present-frame values within the run')
+    if a.qa_title_unclamped and not a.present_frame:
+        p.error('--qa-title-unclamped requires --present-frame')
+    if a.qa_card_evidence and a.check_first_save:
+        p.error('a QA card fixture is incompatible with first-save creation')
+    if a.frame_timing and a.frames < 2:
+        p.error('frame timing requires at least two refreshes')
+    if a.hitch_ms is not None and (not a.frame_timing or not 40 <= a.hitch_ms <= 1000):
+        p.error('--hitch-ms requires --frame-timing and a threshold of 40..1000 ms')
+    if a.qa_clut_observe and a.hitch_ms is None:
+        p.error('--qa-clut-observe requires --hitch-ms')
     root = a.root.resolve(strict=True)
     try:
         source = boot_source(root, a.game_data)
@@ -161,14 +258,27 @@ def main() -> int:
     native += ['--render-percent', str(a.render_percent)]
     if a.widescreen is not None:
         native += ['--widescreen', a.widescreen]
-    if a.language!='japanese':
+    if a.skip_opening is not None:
+        native += ['--skip-opening', a.skip_opening]
+    if a.resource_pack:
+        native += ['--resource-pack', winpath(a.resource_pack)]
+    elif a.language:
         native += ['--language', a.language]
     if a.no_hd:
         native += ['--no-hd']
     if a.fps_limit is not None:
         native += ['--fps-limit', str(a.fps_limit)]
+    if a.present_mode is not None:
+        native += ['--present-mode', a.present_mode]
+    if a.frame_latency is not None:
+        native += ['--frame-latency', str(a.frame_latency)]
     if a.cursor_scale is not None:
         native += ['--cursor-scale', a.cursor_scale]
+    # Validate the real launcher grammar before starting a private game or
+    # copying a QA save. In particular chords use '+', not a CSV separator.
+    native += ['--frames', str(a.frames)]
+    for press in a.press:
+        native += ['--press', press]
     planned = subprocess.run([str(launcher), *native[1:], '--dry-run'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30)
     try:
         plan = json.loads(planned.stdout)
@@ -180,12 +290,46 @@ def main() -> int:
         raise RuntimeError('public dry-run failed: ' + planned.stdout[-2000:])
     if not planned_files_match(plan, winpath(source)):
         raise RuntimeError('public dry-run chose a different boot source: ' + planned.stdout[-2000:])
+    plan_text = plan.get('environment', {}).get('PS2_AT1_TEXT_PACKAGE')
+    # The installed INI can select a translation without a CLI override or a
+    # manifest. Infer that default from the actual plan; explicit requests still
+    # have to match the executed language in accepted().
+    expected_language = a.language or ('ru-opening' if plan_text else 'japanese')
+    if a.require_nemo_arrival and not plan_text:
+        raise RuntimeError('the selected resource manifest did not configure a translation')
     if a.check_first_save and any(data.iterdir()):
         raise RuntimeError('first-save check requires a native plan and an empty isolated player directory after dry-run')
+    card_seed = None
+    if a.qa_card_evidence:
+        card = read_qa_card(a.qa_card_evidence)
+        card_seed = hashlib.sha256(card).hexdigest()
+        with (data/'card.ps2').open('xb') as destination:
+            destination.write(card)
     snapshot = data / 'closing.ppm'
-    native += ['--frames', str(a.frames), '--snapshot', winpath(snapshot), '--silent']
-    for press in a.press:
-        native += ['--press', press]
+    present_dir = data / 'presented'
+    timing_path = data / 'frame-timing.txt'
+    native += ['--silent']
+    if a.qa_title_original:
+        native += ['--qa-title-original']
+    elif a.qa_title_unclamped:
+        native += ['--qa-title-unclamped']
+    if a.qa_fmv_whole:
+        native += ['--qa-fmv-whole']
+    elif a.qa_fmv_original:
+        native += ['--qa-fmv-original']
+    if a.frame_timing:
+        native += ['--frame-timing', winpath(timing_path)]
+        if a.hitch_ms is not None:
+            native += ['--hitch-ms', str(a.hitch_ms)]
+        if a.qa_clut_observe:
+            native += ['--qa-clut-observe']
+    elif a.present_frame:
+        present_dir.mkdir()
+        native += ['--present-dir', winpath(present_dir)]
+        for frame in a.present_frame:
+            native += ['--present-frame', str(frame)]
+    else:
+        native += ['--snapshot', winpath(snapshot)]
     config = {'executable': native[0], 'command_line': subprocess.list2cmdline(native),
               # Deliberately not the payload cwd: the launcher must resolve itself.
               'cwd': winpath(data), 'log': winpath(out / 'launcher.log'), 'timeout_seconds': a.timeout,
@@ -212,21 +356,54 @@ def main() -> int:
                 pass
         return {}
     private, public = last_json(private_lines), last_json(public_lines)
-    text = ''
-    log_name = public.get('log')
-    if log_name:
-        actual = Path(subprocess.check_output(['wslpath', '-u', log_name], text=True).strip())
-        # Never collect an unrelated log returned by a broken or stale fixture.
-        if not actual.resolve().is_relative_to(data.resolve()):
-            raise RuntimeError('public launcher log escaped isolated user data')
-        text = actual.read_text(encoding='utf-8', errors='replace')
+    text = read_native_log(data, private, public)
+    if text:
         (out / 'native.log').write_text(text, encoding='utf-8')
     frames = re.findall(r'\[ee\] stopped after ([0-9]+) frames', text)
     halts = [line for line in text.splitlines() if '[ee] halted:' in line]
 
     pace = [line for line in text.splitlines() if '[pace]' in line]
-    ok = accepted(private, public, text, a.frames, snapshot.is_file(), result.returncode, a.language,
+    timing = None
+    presents = []
+    evidence_error = None
+    generated = []
+    evidence_ok = snapshot.is_file()
+    try:
+        if a.frame_timing:
+            rows = load_frame_timing(timing_path)
+            timing = {'first_frame': next(iter(rows)), 'last_frame': next(reversed(rows)), 'samples': len(rows)}
+            shutil.copyfile(timing_path, out / timing_path.name)
+            generated.append(timing_path.name)
+            # FrameLog primes its elapsed-time clock at refresh one and logs
+            # deltas only from refresh two onwards.
+            if timing != {'first_frame': 2, 'last_frame': a.frames, 'samples': a.frames-1}:
+                raise ValueError(f'incomplete frame log: {timing}')
+            evidence_ok = True
+        elif a.present_frame:
+            from PIL import Image
+            problems = []
+            for frame in a.present_frame:
+                ppm = present_dir / f'present_{frame:05d}.ppm'
+                png = ppm.with_suffix('.png').name
+                try:
+                    info = present_capture_info(ppm, frame)
+                    with Image.open(ppm) as image:
+                        image.save(out / png)
+                except (ValueError, OSError) as error:
+                    problems.append(f'{frame}: {error}')
+                    continue
+                presents.append(dict(info, file=png))
+                generated.append(png)
+            evidence_ok = not problems
+            if problems:
+                evidence_error = '; '.join(problems)
+    except (ValueError, OSError) as error:
+        evidence_error = str(error)
+    ok = accepted(private, public, text, a.frames, evidence_ok, result.returncode, expected_language,
                   presentation_required=True)
+    nemo_arrival = nemo_arrival_seen(text) if a.require_nemo_arrival else None
+    if a.require_nemo_arrival and not nemo_arrival:
+        ok = False
     if not source_plan_matches(public) or not mounted_from(text, winpath(source)):
         ok = False
     fresh_save = None
@@ -235,6 +412,14 @@ def main() -> int:
         fresh_save = first_save_ready(card, winpath(card), text)
         ok = ok and fresh_save
     if a.no_hd and not external_hd_disabled(plan, text):
+        ok = False
+    surface = re.findall(r'^\[gpu\] presenting with (\w+) \(the surface offers [^\r\n]+\), frame latency ([^\r\n]+)\r?$', text, re.M)
+    surface_mode, surface_latency = surface[-1] if surface else (None, None)
+    expected_mode = {'fifo':'Fifo','mailbox':'Mailbox','immediate':'Immediate','relaxed':'FifoRelaxed'}.get(a.present_mode or '')
+    expected_latency = (None if a.frame_latency is None else
+                        'default' if a.frame_latency == 0 else str(a.frame_latency))
+    if ((expected_mode and surface_mode != expected_mode) or
+            (expected_latency and surface_latency != expected_latency)):
         ok = False
     capture = None
     if snapshot.is_file():
@@ -246,21 +431,29 @@ def main() -> int:
               'public_entrypoint': launcher.name, 'single_process_entry': True,
               'boot_source': {'kind': 'game-data', 'path': str(source),
                               'inside_player': source.is_relative_to(root), 'explicit_override': a.game_data is not None},
-              'renderer': 'native', 'language': a.language,
+              'renderer': 'native', 'language': expected_language,
+              'resource_pack': {'path': str(a.resource_pack.resolve()),
+                                'sha256': hashlib.sha256(a.resource_pack.read_bytes()).hexdigest(),
+                                'planned_text_package': plan_text} if a.resource_pack else None,
+              'nemo_arrival_published': nemo_arrival,
               'first_save_ready': fresh_save,
+              'qa_card_seed_sha256': card_seed,
               'hd_disabled': a.no_hd,
               'presentation_statistics': presentation_statistics(text),
+              'surface_presentation': {'requested_mode': a.present_mode, 'actual_mode': surface_mode,
+                                       'requested_latency_hint': a.frame_latency, 'actual_latency_hint': surface_latency},
               'root': str(root), 'launcher_sha256': hashlib.sha256(launcher.read_bytes()).hexdigest(),
               'runner_sha256': hashlib.sha256(runner.read_bytes()).hexdigest(),
               'requested_frames': a.frames, 'observed_frames': int(frames[-1]) if frames else None,
               'elapsed_seconds': round(time.monotonic() - start, 3), 'private_launch': private,
-              'public_result': public, 'capture': capture, 'picture_cadence': pace,
+              'public_result': public, 'capture': capture, 'presented_frames': presents,
+              'frame_timing': timing, 'evidence_error': evidence_error, 'picture_cadence': pace,
               'speed_limiter': 'enabled' if '[pace] PS2_NO_LIMIT is set:' not in text else 'disabled', 'halt_lines': halts,
               'summary_lines': [s for s in text.splitlines() if any(x in s for x in ['[video]', '[native-snapshot]', '[window]', '[gpu]', '[mc]', '[ee]', '[at1-text]'])][-30:],
               'exit_code': 0 if ok else 2}
     (out / 'public-probe.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     with zipfile.ZipFile(out / 'public-probe.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
-        for name in ['public-probe.json', 'private-launch.json', 'private-launch.log', 'launcher.log', 'native.log', 'last-frame.png']:
+        for name in ['public-probe.json', 'private-launch.json', 'private-launch.log', 'launcher.log', 'native.log', 'last-frame.png', *generated]:
             if (out / name).is_file(): archive.write(out / name, name)
     print(json.dumps(report, ensure_ascii=False, indent=2), flush=True)
     return report['exit_code']

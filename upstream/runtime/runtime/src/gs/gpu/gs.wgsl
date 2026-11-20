@@ -942,10 +942,32 @@ fn native_rt_axis(base: u32, pixel: u32, sub: u32, den: u32, x: i32, k: i32) -> 
     let d=i32(den);
     return n/d-select(0,1,n%d<0);
 }
+fn title_tap(s: Setup, x: i32, y: i32) -> u32 {
+    // The owned material is tightly packed at its decoded size, which need
+    // not be the 640x448 output (e.g. a 320x224 movie). CT24 still uses TEXA.
+    let width = data[s.hd + 1u];
+    let height = data[s.hd + 2u];
+    let at = data[s.hd] + u32(clamp(y, 0, i32(height) - 1)) * width + u32(clamp(x, 0, i32(width) - 1));
+    return convert(s, data[at]);
+}
+fn title_sample(s: Setup, u: f32, v: f32) -> u32 {
+    // The neutral transfer replacement's UVs are integer source coordinates
+    // on this canonical lattice. A divide/multiply in sprite interpolation
+    // can land just below that integer; this path must match the original copy.
+    if (mode(s, 20u, 2u) == 1u && !has(s, F_ABE)) { return title_tap(s, i32(round(u)), i32(round(v))); }
+    if (!has(s, F_BILINEAR)) { return title_tap(s, i32(floor(u)), i32(floor(v))); }
+    let uv = vec2<f32>(u, v) - vec2<f32>(0.5);
+    let p = vec2<i32>(floor(uv));
+    let f = uv - vec2<f32>(p);
+    return blend4(title_tap(s,p.x,p.y), title_tap(s,p.x+1,p.y), title_tap(s,p.x,p.y+1), title_tap(s,p.x+1,p.y+1), f.x, f.y);
+}
 fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
     if(HAS_EXACT_RT && exact_rt_nearest) { return tap_upscaled(s,exact_rt_coord.x,exact_rt_coord.y); }
 
-    if (HAS_HD && s.hd != 0xFFFFFFFFu) { return sample_hd(s, uin, vin); }
+    if (HAS_HD && s.hd != 0xFFFFFFFFu) {
+        if (data[s.hd + 7u] == 0x204u) { return title_sample(s, uin, vin); }
+        return sample_hd(s, uin, vin);
+    }
     if (rt_copy) {
         return sample_scaled(s, uin, vin);
     }
@@ -1572,7 +1594,9 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             var uy = py + centre;
             let direct = s.tpsm == 0x00u || s.tpsm == 0x01u || s.tpsm == 0x02u || s.tpsm == 0x0Au || s.tpsm >= 0x30u;
             // (a bilinear read of an upscaled picture is exact one to one by itself: snapped, all its samples would read the same spot)
-            let point = (!HAS_HD || s.hd == 0xFFFFFFFFu) && has(s, F_TME) && (!has(s, F_BILINEAR) || (direct && !upscaled_source)) && !mip_levels(s);
+            var stock_texels = !HAS_HD || s.hd == 0xFFFFFFFFu;
+            if (!stock_texels) { stock_texels = data[s.hd + 7u] == 0x204u; }
+            let point = stock_texels && has(s, F_TME) && (!has(s, F_BILINEAR) || (direct && !upscaled_source)) && !mip_levels(s);
             let near_x = abs(abs(du) - abs(dx)) <= abs(dx) * 0.05;
             let near_y = abs(abs(dv) - abs(dy)) <= abs(dy) * 0.05;
             let exact = abs(du) >= abs(dx) * 0.999 && abs(dv) >= abs(dy) * 0.999;
@@ -2005,12 +2029,41 @@ fn pc_scene_canvas_source(sample: vec2<u32>) -> vec4<u32> {
     return vec4<u32>(vec3<u32>(clamp(floor(rgb / alpha + 0.5), vec3<f32>(0.0), vec3<f32>(255.0))), a);
 }
 
+// Direct CT24 uploads are discrete source texels. The destination clip was
+// computed from sample centers, using the same source projection as sprites.
+fn pc_scene_ct24_upload(p: vec2<u32>, alpha: u32) -> vec4<u32> {
+    let size = vec2<u32>(textureDimensions(pc_scene_color));
+    let extent = vec2<u32>(prm(17u), prm(18u));
+    let pix2 = p * 2u + 1u;
+    var x = pix2.x * extent.x / (2u * size.x);
+    if (prm(23u) != 0u) {
+        // Invert x' = 3*x/4 + width/8 at the native sample center.
+        x = (4u * pix2.x - size.x) * extent.x / (6u * size.x);
+    }
+    let y = pix2.y * extent.y / (2u * size.y);
+    let origin = vec2<u32>(prm(2u), prm(3u));
+    let span = vec2<u32>(prm(4u), prm(5u));
+    let src = clamp(vec2<u32>(x, y), origin, origin + span - 1u) - origin;
+    let bit = prm(7u) + (src.y * span.x + src.x) * 24u;
+    var rgb: u32;
+    if ((prm(8u) & 0x80000000u) != 0u) {
+        rgb = cache_bits_at(prm(6u), bit, 24u);
+    } else {
+        rgb = bits_at(prm(6u), bit, 24u);
+    }
+    return vec4<u32>(rgb & 255u, (rgb >> 8u) & 255u, (rgb >> 16u) & 255u, alpha);
+}
+
 @compute @workgroup_size(8, 8)
 fn pc_scene_canvas(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (any(gid.xy >= vec2<u32>(prm(21u), prm(22u)))) { return; }
     let p = gid.xy + vec2<u32>(prm(19u), prm(20u));
-    let src = pc_scene_canvas_source(p);
     let dst = vec4<u32>(round(textureLoad(pc_scene_color, vec2<i32>(p), 0) * 255.0));
+    if (prm(24u) == 1u) {
+        textureStore(pc_scene_ui, vec2<i32>(gid.xy), vec4<f32>(pc_scene_ct24_upload(p, dst.a)) / 255.0);
+        return;
+    }
+    let src = pc_scene_canvas_source(p);
     var out = dst;
     if (src.a != 0u) {
         let rgb = vec3<i32>(dst.rgb) + (((vec3<i32>(src.rgb) - vec3<i32>(dst.rgb)) * i32(src.a)) >> vec3<u32>(7u));

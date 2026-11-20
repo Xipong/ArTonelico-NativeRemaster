@@ -814,6 +814,44 @@ class LauncherTests(unittest.TestCase):
         self.assertFalse(payload['launched'])
         self.assertFalse((self.fixture / 'user-data').exists())
 
+    def test_movie_overrides_are_bounded_and_do_not_change_the_default_plan(self):
+        result, payload = self.call('--dry-run', '--frames', '600')
+        self.assertEqual(result.returncode, 0, payload)
+        key = 'PS2_AT1_FMV_MODE'
+        self.assertNotIn(key, payload['environment'])
+        for option, mode in [('--qa-fmv-whole', 'whole-qa'), ('--qa-fmv-original', 'original')]:
+            result, payload = self.call('--dry-run', '--frames', '600', option)
+            self.assertEqual(result.returncode, 0, payload)
+            self.assertEqual(payload['environment'][key], mode)
+            for frames in [(), ('--frames', '36001')]:
+                result, payload = self.call('--dry-run', option, *frames)
+                self.assertEqual(result.returncode, 2, payload)
+                self.assertIn('--frames', payload['error'])
+        result, payload = self.call('--dry-run', '--frames', '600', '--qa-fmv-whole', '--qa-fmv-original')
+        self.assertEqual(result.returncode, 2, payload)
+        self.assertIn('one movie QA mode', payload['error'])
+
+    def test_unclamped_title_control_requires_bounded_capture(self):
+        key = 'PS2_AT1_TITLE_ORIGINAL'
+        opt = '--qa-title-unclamped'
+        data = self.root / 'title samples'
+        data.mkdir()
+        args = ('--dry-run', '--user-data', builder.winpath(data), '--frames', '1700')
+        result, payload = self.call(*args, '--qa-title-original')
+        self.assertEqual(result.returncode, 0, payload)
+        self.assertEqual(payload['environment'][key], '1')
+        result, payload = self.call(*args, opt)
+        self.assertEqual(result.returncode, 2, payload)
+        self.assertIn('requires --present-frame', payload['error'])
+        capture = ('--present-dir', builder.winpath(data), '--present-frame', '1530')
+        result, payload = self.call(*args, *capture, opt)
+        self.assertEqual(result.returncode, 0, payload)
+        self.assertEqual(payload['environment'][key], 'unclamped')
+        result, payload = self.call(*args, *capture, opt, '--qa-title-original')
+        self.assertEqual(result.returncode, 2, payload)
+        self.assertIn('one title QA mode', payload['error'])
+        self.assertFalse(list(data.iterdir()))
+
     def test_frame_timing_is_explicit_and_cannot_overwrite(self):
         data = self.root / 'timing данные'
         data.mkdir()
@@ -827,8 +865,21 @@ class LauncherTests(unittest.TestCase):
         result, payload = self.call(*opts, '--frames', '1200')
         self.assertEqual(result.returncode, 0, payload)
         self.assertNotIn('PS2_FRAME_LOG', payload['environment'])
+        self.assertNotIn('PS2_HITCH_LOG', payload['environment'])
+        result, payload = self.call(*opts, '--frames', '1200', '--frame-timing', path, '--hitch-ms', '50')
+        self.assertEqual(result.returncode, 0, payload)
+        self.assertEqual(payload['environment']['PS2_HITCH_LOG'], '50')
+        self.assertNotIn('PS2_CLUT_OBSERVE_REUSE', payload['environment'])
+        result, payload = self.call(*opts, '--frames', '1200', '--frame-timing', path, '--hitch-ms', '50', '--qa-clut-observe')
+        self.assertEqual(result.returncode, 0, payload)
+        self.assertEqual(payload['environment']['PS2_CLUT_OBSERVE_REUSE'], '1')
         for diagnostic in [('--frame-timing', path),
+                           ('--frames', '1200', '--frame-timing', path, '--qa-clut-observe'),
+                           ('--frames', '36001', '--frame-timing', path, '--hitch-ms', '50', '--qa-clut-observe'),
                            ('--frames', '1200', '--frame-timing', path, '--scene-audit', '10,20'),
+                           ('--frames', '1200', '--hitch-ms', '50'),
+                           ('--frames', '1200', '--frame-timing', path, '--hitch-ms', '39'),
+                           ('--frames', '36001', '--frame-timing', path, '--hitch-ms', '50'),
                            ('--frames', '1200', '--frame-timing', builder.winpath(self.root / 'outside.txt')),
                            ('--frames', '1200', '--frame-timing', builder.winpath(data / 'other.json'))]:
             with self.subTest(diagnostic=diagnostic):

@@ -62,6 +62,8 @@ python3 tools/package_port.py --help
 
 Exporter проверяет обязательные native sources и receipts, inventory и hashes, PE import closure, имена/размеры архивных файлов и соответствие выбранного профиля. Reader повторно проверяет закрытый состав архива; внешние GS payload/provenance и отдельный launcher запрещены. Source drift, изменённые receipts, незаявленные зависимости и неполные профили приводят к отказу.
 
+ZIP записывается один раз на томе назначения и проверяется до публикации. Готовый файл получает итоговое имя через эксклюзивную ссылку (`publication: same-inode`) или переименование без замены (`publication: exclusive-rename`). Если обе операции несовместимы с томом, экспорт отказывается, а не записывает весь архив повторно.
+
 Windows системные DLL и API sets являются требованиями ОС. Поставляемые `SDL2.dll`, `libc++.dll`, `libunwind.dll`, `libwinpthread-1.dll` берутся из проверенного комплекта; wgpu связан статически. Проверка PE imports не является GPU/audio/gameplay-тестом.
 
 ## Лицензии
@@ -70,6 +72,6 @@ PLAYER включает runtime LICENSE и IPU notice, лицензию SDL2 и�
 
 ## Сборка из архива
 
-Следуйте [SOURCE-BUILD.md](../SOURCE-BUILD.md). Текущий verifier принимает `--source-archive` и заново выполняет все 13 стадий; старые private patch recipes не используются. Windows CI применяет тот же список `NATIVE_TRANSFORMS`.
+Следуйте [SOURCE-BUILD.md](../SOURCE-BUILD.md). Verifier принимает `--source-archive` и заново выполняет все стадии `NATIVE_TRANSFORMS`, включая `fmv`; старые private patch recipes не используются. Windows CI применяет тот же список. SOURCE включает FMV-инструментатор, а PLAYER требует его `diagnostics/build/at1-fmv-instrumentation.json` в составе полного профиля.
 
 Проверенный архив означает согласованную структуру и происхождение файлов. Приёмка запуска, JP/RU, настроек, изображения, звука и сохранений выполняется отдельно на этой же собранной ревизии.

@@ -118,6 +118,7 @@ TEXTURE_LABEL_TOOLS = ('tools/instrument_texture_label_units.py', 'tools/build_n
 # Known composition helpers only. Read the bundled consumer bytes: historical
 # self-contained producers must not acquire today's lazy-import dependencies.
 COMPOSITION_IMPORTS = {
+    'instrument_fmv_units': ('instrument_widescreen_units',),
     'instrument_scene_units': ('instrument_battle_pointer_units', 'instrument_widescreen_units'),
     'instrument_texture_label_units': ('instrument_ui_text_units', 'instrument_name_text_units', 'instrument_widescreen_units', 'instrument_hse_dma_units'),
     'instrument_hse_dma_units': ('instrument_hse_owner_units',),
@@ -1132,10 +1133,12 @@ def patch_game_archive(admitted: dict, objects: dict, delta: Path, staged: Path,
 
 # Stable composition order for the supported native PC executable. The last
 # stage owns generated/, so no partially instrumented executable is produced.
+FMV_PRODUCER_HEADERS = ('runtime/include/at1_fmv_hooks.hpp', 'runtime/include/at1_fmv_frame.hpp')
 NATIVE_TRANSFORMS = (
     ('text', 'at1-text-instrumentation.json'),
     ('fastboot', 'fastboot-hooks-receipt.json'),
     ('widescreen', 'at1-widescreen-instrumentation.json'),
+    ('fmv', 'at1-fmv-instrumentation.json'),
     ('dialogue_pointer', 'dialogue-pointer-hooks-receipt.json'),
     ('pointer', 'pointer-hooks-receipt.json'),
     ('recipe_pointer', 'recipe-pointer-hooks-receipt.json'),

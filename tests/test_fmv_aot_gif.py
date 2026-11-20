@@ -1,0 +1,102 @@
+"""Opt-in retail AOT -> original GIF -> production GS bounded integration (no game launch)."""
+import hashlib
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+import pytest
+
+from test_movie_strip_sources import movie as retail
+
+
+ROOT = Path(__file__).resolve().parents[1]
+RT = ROOT / 'upstream/runtime/runtime'
+sys.path.insert(0, str(ROOT/'tools'))
+import instrument_fmv_units as fmv
+import instrument_widescreen_units as wide
+
+UNITS = {
+    '0013': '793cd929ef03f316d8622248045afe0a0c3c2207938d8ccceaf859ec432820e2',
+    '0001': '06abfed48c662a9581a01357bb1438de9cd09e7cd3c10ece8559f9b9ef123883',
+    '0003': '388d3bed0cf590d7bade1a6025fd7628878939064b85e02234017ca4eda6548b',
+    '0004': 'a599c27afd01a5eabc99716e2e11cf49e3d927c10f35266489c8acfcec498909',
+    '0090': 'e8b4bb0aba3a9eb45fb597e37ed6b7d7a4d648de078ca522cb6974a094a3416f',
+}
+
+
+def unit_slice(text, begin, end):
+    def site(pc):
+        marker = f'\nL_{pc}:\n'
+        assert text.count(marker) == 1
+        return text.index(marker) + 1
+
+    start, finish = site(begin), site(end)
+    assert start < finish
+    return text[start:finish]
+
+
+def test_fmv_aot_to_gif(tmp_path):
+    elf_path, aot_dir = os.environ.get('AT1_ELF'), os.environ.get('AT1_FMV_AOT')
+    if not elf_path or not aot_dir:
+        pytest.skip('set AT1_ELF and AT1_FMV_AOT to the pinned private retail inputs')
+        return
+    raw = Path(elf_path).read_bytes()
+    assert len(raw) == retail.ELF_SIZE and retail.sha(raw) == retail.ELF_SHA
+    elf = retail.ElfImage(raw, 0x2000000)
+    units = {}
+    for unit, sha in UNITS.items():
+        code = (Path(aot_dir) / f'unit_{unit}.cpp').read_bytes()
+        assert hashlib.sha256(code).hexdigest() == sha, f'unknown generated unit_{unit}.cpp'
+        units[unit] = code.decode()
+
+    # Execute the instrumentation's exact authentic source slots (not a
+    # hand-written lookalike) and pin compatibility with the widescreen hook.
+    original = units['0013']
+    wide_unit = wide.INCLUDE + wide.model_visibility_stage(original.replace(
+        wide.MOVIE_ANCHOR, wide.MOVIE_ANCHOR.replace('\n', '\n'+wide.MOVIE_CALL, 1), 1))
+    combined = fmv.transform_unit(wide_unit.encode(), raw).decode()
+    assert combined.count(wide.MOVIE_CALL) == 1 and fmv._slots(wide_unit) == combined.removeprefix(fmv.INCLUDE)
+    with pytest.raises(ValueError):
+        fmv.transform_unit((wide_unit+'// unrelated edit\n').encode(), raw)
+    units['0013'] = fmv.transform_unit(original.encode(), raw).decode()
+
+    # Exact original IMAGE chain writer, sprite writer, TEXFLUSH append and
+    # packet-bank flush. No generated retail code or data is checked in.
+    ranges = [
+        ('0013', '0014D078', '0014D604', ('0014D078', '0014D230', '0014D3D0', '0014D5D8')),
+        ('0001', '0010694C', '00106A0C', ('0010694C',)),
+        ('0003', '0010DE48', '0010DED4', ('0010DE48',)),
+        ('0004', '00111844', '001119F0', ('00111844',)),
+        ('0090', '00342988', '00342CE0', ('00342988', '00342998', '003429A8', '00342A00',
+                                          '00342A90', '00342B80', '00342B98', '00342BB0', '00342C80')),
+    ]
+    funcs = []
+    for unit, start, end, entries in ranges:
+        def dispatch(pc):
+            switch_case, = re.findall(rf'^    case (\d+u): goto L_{pc};$', units[unit], re.M)
+            return f'case {switch_case}: goto L_{pc};'
+
+        body = unit_slice(units[unit], start, end)
+        funcs.append(f'void unit_{unit}(Cpu &c, unsigned entry, unsigned depth) {{\n'
+                     f'switch(entry) {{ {" ".join(map(dispatch, entries))} '
+                     + ('case 175u: bind_material(c); return; ' if unit == '0003' else
+                        'case 314u: c.pc=c.r[31].w[0]; return; ' if unit == '0090' else '')
+                     + 'default: std::abort(); }\n' + body + '\nstd::abort();\n}\n')
+    generated = tmp_path / 'fmv_bound_aot.inc'
+    generated.write_text('\n'.join(funcs))
+
+    blob = tmp_path / 'elf.bin'
+    blob.write_bytes(b''.join(elf.read(a, n) for a, n in (
+        (retail.TABLE + 94*20, 20), (0x990f58, 22), (retail.TABLE + 85*20, 20), (0x990e80, 22),
+        (retail.TABLE + 35*20, 20), (0x990910, 18), (0xa77a74, 12),
+        (0x94b530, 16), (0x94b2e0, 16), (0x9910e0, 16))))
+    exe = tmp_path / 'fmv-aot-gif'
+    subprocess.run([os.environ.get('AT1_FMV_CXX', 'clang++'), '-std=c++20', '-O1', '-g', '-DPS2_GPU',
+                    '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                    *['-I'+str(p) for p in (tmp_path, RT/'include', RT/'src', ROOT/'native')],
+                    str(ROOT/'tests/fmv_aot_gif.cpp'),
+                    str(RT/'src/gs/gif.cpp'), '-o', str(exe)], check=True, timeout=120)
+    for mode in ('whole-qa', 'player', 'original'):
+        subprocess.run([str(exe), str(blob), mode], check=True, timeout=30)

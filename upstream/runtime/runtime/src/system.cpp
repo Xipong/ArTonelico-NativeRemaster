@@ -565,7 +565,10 @@ bool preempt(Cpu &c) {
     const bool unwind = g_halted || g_state_request || g_state_operation.load(std::memory_order_relaxed) || kernel::must_unwind();
     // A budget refill alone leaves the same retail packet producer live.
     // Scratch writes remain generation-checked even during due events.
-    if (unwind) at1::native_packets::discard_pending();
+    if (unwind) {
+        at1::native_packets::discard_pending();
+        if (at1_scene_capture::enabled.load(std::memory_order_relaxed)) at1_scene_capture::retire_battle_hse();
+    }
     return unwind;
 }
 
@@ -1027,6 +1030,9 @@ int run() {
             }
             quick::service();
         }
+        // Some syscall/interrupt returns mark an unwind without preempt().
+        if ((c.pc & kUnwind) && at1_scene_capture::enabled.load(std::memory_order_relaxed))
+            at1_scene_capture::retire_battle_hse();
         c.pc &= ~kUnwind;
         run_due_events();
         kernel::service(c);

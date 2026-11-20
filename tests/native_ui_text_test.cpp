@@ -71,7 +71,11 @@ void prepare_cache(const ui::Target &t) {
 }
 #include "native_input_prompt_checks.hpp"
 int main(int argc,char **argv) {try {
+#ifdef UI_TEST_NEMO_LABELS
+    check(argc==4,"ELF PACKAGE_OR_DASH TARGET_HEX");
+#else
     check(argc==3,"ELF PACKAGE");
+#endif
     auto elf=at1_text::read_file(argv[1],16u<<20);
     // Load all authentic PT_LOAD bytes into normal guest RAM, no code patches.
     auto ph=at1_text::word(elf,28);auto count=elf[44]|(unsigned(elf[45])<<8);
@@ -81,8 +85,43 @@ int main(int argc,char **argv) {try {
         check(va+n<=kRamSize&&file+n<=elf.size(),"ELF fixture span");std::copy(elf.begin()+file,elf.begin()+file+n,g_ram+va);
     }
     at1_text::NativeFontConfig font;std::string why;
+#ifdef UI_TEST_NEMO_LABELS
+    const bool enabled=std::string_view(argv[2])!="-";
+    const auto path=enabled?std::filesystem::path(argv[2]):std::filesystem::path{};
+    check(ui::configure(path,elf,at1_text::Mode::observe_only,font,why),why.c_str());
+    const Bytes original{0x8b,0xf3,0x8d,0x60,0x93,0x73,0x8e,0x73,0x83,0x6c,0x83,0x82,0};
+    const std::string_view hex=argv[3];Bytes target;
+    check(hex.size()%2==0,"invalid expected hex");
+    for(std::size_t i=0;i<hex.size();i+=2)
+        target.push_back(static_cast<std::uint8_t>(std::stoul(std::string(hex.substr(i,2)),nullptr,16)));
+    if(enabled){
+        check(ui::state.targets.size()==264 && ui::stats.deferred_templates==1,"UI package admission");
+        // Controlled shared heap, as in the AOT fixture below. This probe
+        // executes the real entry/exit adapter, not the renderer or allocator.
+        ui::state.mode=at1_text::Mode::present;
+        const auto blob=ui::guest_blob();std::copy(blob.begin(),blob.end(),g_ram+0xe00000);
+        check(ui::publish(0xe00000,why),why.c_str());
+    }
+    for(unsigned address:{0x00a1bdb8u,0x00a395f0u}) {
+        Cpu c{};baseline(c);c.r[4].w[0]=object_address;
+        st32(object_address,address);st16(object_address+22,352);st8(object_address+30,100);
+        const auto before=c;
+        check(equal_guest(address,original),"Nemo original retail name drift");
+        check(!ui::observe(c,0x132af0),"must continue to original measure");
+        check(!std::memcmp(&before,&c,sizeof c),"measure entry altered CPU");
+        const auto selected=ld32(object_address);
+        check(enabled ? selected!=address && equal_guest(selected,target) : selected==address,
+              "incorrect Nemo UI source selection");
+        if(enabled){
+            c.r[16].w[0]=object_address;c.r[29].w[0]-=2176;
+            check(!ui::observe(c,0x132e34) && ui::state.scopes.empty(),"Nemo UI scope did not close");
+        }
+        check(ld32(object_address)==address && equal_guest(address,original),"Nemo source not preserved");
+    }
+    std::cout<<"PASS Nemo native entry and original fallback\n";
+#else
     check(ui::configure(argv[2],elf,at1_text::Mode::observe_only,font,why),why.c_str());
-    check(ui::state.targets.size()==263 && ui::stats.deferred_templates==1,"native 263 row admission");
+    check(ui::state.targets.size()==264 && ui::stats.deferred_templates==1,"native 264 row admission");
     check(std::find(ui::state.glyphs.begin(),ui::state.glyphs.end(),U'…')!=ui::state.glyphs.end(),"choice punctuation absent from no-ellipsis UI prewarm domain");
     Cpu c{};fresh(c,ui::state.targets[0].source);auto before=c;
     auto pointer=ld32(object_address);check(!ui::observe(c,0x132af0),"UI observe must fall through");
@@ -290,6 +329,7 @@ int main(int argc,char **argv) {try {
     fresh(c,0x1750000);check(!ui::wants_buffer(c,0x132af0),"expired external generation reused");
     std::size_t at=0;for(auto &t:ui::state.targets)if(!t.external){check(equal_guest(t.source,t.original),"source ELF C-string was written");at+=t.original.size();}
     check(at==originals.size(),"source totals");
-    ui::report();std::cout<<"PASS admitted=263 measured="<<measured<<" drawn_cache_hit="<<drawn<<" packet_bytes="<<draw_packets<<" menu_labels=14 name_selector=8 IM_measure=6; controlled font/cache/heap, NOT game/GDI/GS\n";
+    ui::report();std::cout<<"PASS admitted=264 measured="<<measured<<" drawn_cache_hit="<<drawn<<" packet_bytes="<<draw_packets<<" menu_labels=14 name_selector=8 IM_measure=6; controlled font/cache/heap, NOT game/GDI/GS\n";
+#endif
     return 0;
 } catch(const std::exception &e){std::cerr<<"UI FAIL: "<<e.what()<<"\n";return 1;}}

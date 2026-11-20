@@ -1,5 +1,6 @@
 """Archived dependency selection only; synthetic bytes, no game/build acceptance."""
 import json
+import re
 import pytest
 from test_package_port import port
 
@@ -89,7 +90,7 @@ def test_current_hse_archive_omission_and_drift(export_fixture, player):
                 provenance['native_slices']['resource']['adapter_sources'].pop(PUBLIC)
                 assert PUBLIC in json.loads(files[RECEIPT])['adapter_sources']
         elif not player:
-            # Rehash outer content too: fail on canonical byte binding, not ZIP CRC.
+            # Rehash outer content too: fail on source byte binding, not ZIP CRC.
             name = 'upstream/runtime/'+STAGED
             files[name] += b'\n// drift\n'
             m['files'][name] = {'size': len(files[name]), 'sha256': port.hashlib.sha256(files[name]).hexdigest()}
@@ -104,5 +105,10 @@ def test_current_hse_archive_omission_and_drift(export_fixture, player):
         bad = test.root/'hse-bad.zip'
         with zipfile.ZipFile(bad, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
             for name, content in files.items(): archive.writestr(name, content)
-        with pytest.raises(ValueError, match='native (?:slice|source|profile|producer)'):
+        reason = 'native (?:slice|source|profile|producer)'
+        if not player and mutation == 'runtime':
+            reason = '^' + re.escape('archive complete runtime source inventory mismatch: upstream/runtime/' + STAGED) + '$'
+        elif not player and mutation == 'content':
+            reason = '^archive complete runtime source binding mismatch$'
+        with pytest.raises(ValueError, match=reason):
             port.verify_archive(bad)

@@ -130,7 +130,7 @@ struct Config {
     std::uint32_t guest_blob{}; bool heap_declined{},proportional{},virtual_ascii{};
     std::vector<std::pair<std::uint32_t,std::uint32_t>> external_ranges;
 };
-Config config; Counters stats; bool attempted{}, cold_only{};
+Config config; Counters stats; bool attempted{}, cold_only{}, nemo_arrival_reported{};
 struct Pending {bool used{};std::uint32_t event{},desc{},raw{},sp{};std::uint64_t generation{};};
 struct Active {bool used{};std::uint32_t event{},desc{},raw{},records{};std::uint64_t generation{};bool translated_choices{};};
 void retire(Active &value){if(value.used)at1_ui_text::unbind_external(value.generation);value={};}
@@ -823,7 +823,14 @@ bool observe(Cpu &c,std::uint32_t pc) {
         // Fixed mode changes only s0; proportional also publishes this T+30=255.
         // Native next instruction stores the owned pointer, then
         // the original measure/preload/typewriter/draw/count consume this pointer.
-        c.r[16].sd[0]=pointer;++stats.substitutions;return false;
+        c.r[16].sd[0]=pointer;++stats.substitutions;
+        // Event/44 selector 25 is the retail Nemo arrival, not an earlier
+        // mention of the town. Report the validated publication, not a scanout.
+        if(t.event==44&&t.ordinal==0&&!nemo_arrival_reported){
+            nemo_arrival_reported=true;
+            std::fputs("[at1-story] nemo-arrival source=Event/44.evd:dialogue/0 status=published\n",stderr);
+        }
+        return false;
     }
     if(pc!=0x131440||config.mode!=Mode::present||!config.guest_blob)return false;
     if(!span(c.r[4].w[0],2)||c.r[6].w[0]!=0)return false;

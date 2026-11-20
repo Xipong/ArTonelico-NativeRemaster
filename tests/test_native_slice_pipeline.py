@@ -21,11 +21,10 @@ build = bw.module
 
 def export_args(test,player):
     a=ep.port.parser().parse_args(['--player' if player else '--source-only'])
-    for key,value in dict(project=test.project,runtime_source=test.runtime,gs_source=test.gs,
-        runtime_build=test.nb,gs_build=test.gb,launcher_build=test.lb,mingw_root=test.mingw,
+    for key,value in dict(project=test.project,runtime_source=test.runtime,
+        runtime_build=test.nb,mingw_root=test.mingw,
         sdl_root=test.sdl,wgpu_notices=test.notices,destination=test.destination,
-        runtime_binding=test.project/'config/runtime-text-binding.json',
-        gs_binding=test.project/'config/gs-portable-source-binding.json').items():setattr(a,key,value)
+        runtime_binding=test.project/'config/runtime-text-binding.json').items():setattr(a,key,value)
     return a
 
 
@@ -145,24 +144,16 @@ def test_real_historical_retained_cache(composed, tmp_path):
                                     'scope':'real historical archive with owned one-unit delta; not current-header ABI reuse'}
 
 
-@pytest.mark.parametrize('labels', [False, True])
-def test_actual_builder_executes_last_stages_without_global_include(game_cache,tmp_path,monkeypatch,composed,labels):
+@pytest.mark.parametrize('patch_cache', [False, True], ids=['fresh', 'patch'])
+def test_actual_builder_executes_complete_native_profile(game_cache,tmp_path,monkeypatch,composed,patch_cache):
     _,_,stages,_=composed
     cache=game_cache; runtime=cache['runtime']
     shutil.copytree(R/'runtime/include',runtime/'runtime/include',dirs_exist_ok=True)
-    sources={**build.TEXT_NATIVE_SOURCES,**build.RU_NATIVE_SOURCES,**build.SYSTEM_NATIVE_SOURCES,**build.NAME_NATIVE_SOURCES,
-             **build.BATTLE_NATIVE_SOURCES,**build.DESKTOP_NATIVE_SOURCES,**build.RECIPE_DESKTOP_NATIVE_SOURCES,
-             **build.SLICE_NATIVE_SOURCES,
-             **build.TEXTURE_LABEL_NATIVE_SOURCES,
-             **build.GAME_DATA_NATIVE_SOURCES}
-    for public,staged in sources.items():
-        target=runtime/staged; target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(ROOT/public,target)
-    for name in (*build.ADX_SOURCES,'CMakeLists.txt','runtime/src/kernel.cpp',
-                 'runtime/src/disc.cpp','host/game_data_boot.hpp'):
-        target=runtime/name;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(R/name,target)
+    bw.stage_complete_native_runtime(runtime)
     # The checkout's real CMake file above must already own the System source.
     assert build.SYSTEM_NATIVE_SOURCES['native/at1_system_menu.cpp'] in (runtime/'CMakeLists.txt').read_text()
-    bw.bind_fixture_runtime(cache)
+    source=build.source_identity(runtime,None)
+    cache['receipt'].update(runtime_revision=source['revision'],runtime_source=source)
     # The fixture archive models only Windows compilation/linking. Its inputs
     # are the freshly translated retail tree, not a substitute historical build.
     cache['old']=stages['raw']
@@ -173,24 +164,22 @@ def test_actual_builder_executes_last_stages_without_global_include(game_cache,t
         game_compile=cache['compile'],game_inputs=build.game_inputs(cache['old'],runtime))
     bw.prepare_patch_archive(cache,[(p.name+'.obj',('old:'+p.name).encode()) for p in cache['old'].glob('*.cpp')])
     argv,events,dest,_=bw.install_fake_windows_boundary(cache,tmp_path,monkeypatch,real_transforms=True,translation_source=stages['raw'])
-    argv += ['--'+mode.replace('_','-')+'-hooks' for mode in
-             ('text','fastboot','widescreen','dialogue_pointer','pointer','recipe_pointer','battle_pointer','ui_text','name_text','resource','audio')]
-    if labels: argv += ['--texture-label-hooks']
-    argv += ['--game-cache-patch',str(cache['prior'])]
+    if patch_cache: argv += ['--game-cache-patch',str(cache['prior'])]
     assert build.main()==0
     receipt=json.loads((dest/'build-receipt.json').read_text())
-    expected = ['resource_hooks', 'audio_hooks', *(['texture_label_hooks'] if labels else [])]
-    assert list(k for k in receipt if k.endswith('_hooks'))[-len(expected):] == expected
-    assert ('texture_label_hooks' in receipt) is labels
+    assert receipt['build_profile']=='at1-native-pc-v1'
+    assert [k for k in receipt if k.endswith('_hooks')] == [mode+'_hooks' for mode,_ in build.NATIVE_TRANSFORMS]
     assert 'native/at1_texture_labels.cpp' in receipt['canonical_native_sources']
-    if labels:
-        assert 'runtime/include/at1_texture_labels.hpp' in receipt['game_inputs']['runtime_headers']
-        assert build.validate_texture_label_receipt(Path(receipt['generated']), runtime, receipt)
+    assert 'runtime/include/at1_texture_labels.hpp' in receipt['game_inputs']['runtime_headers']
+    assert build.validate_texture_label_receipt(Path(receipt['generated']), runtime, receipt)
     assert receipt['native_slices']==build.validate_slice_receipts(Path(receipt['generated']),runtime,receipt)
     assert receipt['game_compile']==cache['compile']
     assert 'native/at1_native_resources.hpp' in receipt['canonical_native_sources']
     assert 'runtime/include/at1_native_music.hpp' in receipt['game_inputs']['runtime_headers']
-    assert 'delta-build' in events
+    assert ('delta-build' in events) is patch_cache
+    if patch_cache:
+        assert receipt['game_cache']['mode']=='patched'
+        assert receipt['game_cache']['rebuilt_units'] and receipt['game_cache']['reused_units']
 
 
 @pytest.fixture
@@ -199,6 +188,8 @@ def export_fixture(composed):
     test=ep.ExportTests();test.setUp()
     try:
         port=ep.port
+        # Real AOT inputs bind their transitive runtime header closure too.
+        shutil.copytree(R/'runtime/include',test.runtime/'runtime/include',dirs_exist_ok=True)
         # Stage the actual System and component dependencies declared by CMake.
         native_files=(*port.SLICE_NATIVE_FILES,*port.SYSTEM_NATIVE_FILES,*port.TEXTURE_LABEL_NATIVE_FILES,
                       *port.COMPONENT_NATIVE_FILES,port.STREAM_NATIVE)
@@ -211,8 +202,20 @@ def export_fixture(composed):
         for n in (*port.ADX_SOURCES,*port.COMPONENT_CONSUMERS,'host/main.cpp','host/music_capture_file.hpp','runtime/src/system.cpp'):
             ep.put(test.runtime,n,(R/n).read_bytes())
         test.runtime_identity=test.bind_source(test.runtime,'runtime-text-binding')
-        native=native_record(stages)
-        test.native_receipt.update({k:native[k] for k in ('resource_hooks','audio_hooks','native_slices','generated','elf_sha256','resource_manifest')})
+        # Keep the complete mandatory profile. Every producer must bind the
+        # same real final tree, not synthetic predecessors beside real slices.
+        native=test.native_receipt
+        final=stages['texture_label']
+        native.update(generated=str(final),elf_sha256=port.RESOURCE_ELF_SHA,
+                      resource_manifest=build.resource_manifest_binding(test.project))
+        prior=stages['raw']
+        for mode,filename in build.NATIVE_TRANSFORMS:
+            script=test.project/('tools/instrument_'+mode+'_units.py')
+            native[mode+'_hooks'].update(
+                script={'path':str(script),**build.file_binding(script)},
+                raw_inputs=build.game_inputs(prior,test.runtime),
+                receipt={'path':str(final/filename),**build.file_binding(final/filename)})
+            prior=stages[mode]
         test.native_receipt.setdefault('canonical_native_sources',{}).update({
             'native/'+n:port.digest(test.project/('native/'+n)) for n in native_files})
         test.native_receipt.update(runtime_source=test.runtime_identity,runtime_revision=test.runtime_identity['revision'])
@@ -220,13 +223,9 @@ def export_fixture(composed):
         # because all adapter/decoder bytes are exact, not path assertions.
         test.native_receipt['build_driver']={'path':str(test.project/'tools/build_windows.py'),**port.binding(test.project/'tools/build_windows.py')}
         test.native_receipt['text_hooks']['script']={'path':str(test.project/'tools/instrument_text_units.py'),**port.binding(test.project/'tools/instrument_text_units.py')}
+        native['ui_source_profile']=build.validate_ui_profile_receipt(final,native,test.project)
+        native['native_slices']=build.validate_slice_receipts(final,test.runtime,native,test.project)
         ep.json_put(test.nb,'build-receipt.json',test.native_receipt)
-        launcher=json.loads((test.lb/'launcher-build.json').read_text());launcher['accepted_elf_sha256']=port.RESOURCE_ELF_SHA
-        launcher_name = 'native/port_launcher.cpp'
-        ep.put(test.project, launcher_name, 'const char* layout = "disc.at1layout";\n')
-        launcher['source_files'][launcher_name] = port.digest(test.project/launcher_name)
-        launcher['game_data'] = {'magic': 'AT1LAY01', 'requires': ['boot.elf', 'disc.at1layout']}
-        ep.json_put(test.lb,'launcher-build.json',launcher)
         yield test
     finally:test.doCleanups()
 
@@ -246,7 +245,11 @@ def test_source_payload_and_archive_mutants(export_fixture):
         contents['package-manifest.json']=json.dumps(m).encode()
         with zipfile.ZipFile(bad,'w') as z:
             for n,b in contents.items():z.writestr(n,b)
-        with pytest.raises(ValueError,match='missing'):port.verify_archive(bad)
+        with pytest.raises(ValueError) as error:port.verify_archive(bad)
+        if name.startswith('upstream/runtime/'):
+            assert str(error.value)=='archive complete runtime source inventory mismatch: '+name
+        else:
+            assert 'missing' in str(error.value)
 
 
 def test_player_optional_native_resource_and_receipt_mutants(export_fixture):
@@ -261,7 +264,7 @@ def test_player_optional_native_resource_and_receipt_mutants(export_fixture):
     for mode,filename in port.SLICE_RECEIPTS.items():
         saved=test.native_receipt.pop(mode+'_hooks')
         ep.json_put(test.nb,'build-receipt.json',test.native_receipt)
-        with pytest.raises(ValueError,match='missing producer'):port.prepare(args)
+        with pytest.raises(ValueError,match='native PC profile requires producer: '+mode):port.prepare(args)
         test.native_receipt[mode+'_hooks']=saved
     ep.json_put(test.nb,'build-receipt.json',test.native_receipt)
     for change in ('missing','tampered','provenance','resource-hooks'):
@@ -277,12 +280,13 @@ def test_player_optional_native_resource_and_receipt_mutants(export_fixture):
             # the actual resource transform contract, not ZIP content hashing.
             member='diagnostics/build/'+port.SLICE_RECEIPTS['resource']
             receipt=json.loads(contents[member])
-            assert len(receipt['hooks'])==27
-            del receipt['hooks'][next(iter(receipt['hooks']))]
+            assert port.resource_hook_roster(receipt['hooks'],port.SLICE_NATIVE_FILES)
+            del receipt['hooks']['00102298']
             contents[member]=json.dumps(receipt).encode()
             binding={'size':len(contents[member]),'sha256':port.hashlib.sha256(contents[member]).hexdigest()}
             m['files'][member]=binding
             m['provenance']['native_slices']['resource']['receipt']=binding
+            m['provenance']['native_pipeline']['resource']['receipt']=binding
         contents['package-manifest.json']=json.dumps(m).encode()
         bad=test.root/'player-bad.zip'
         with zipfile.ZipFile(bad,'w') as z:

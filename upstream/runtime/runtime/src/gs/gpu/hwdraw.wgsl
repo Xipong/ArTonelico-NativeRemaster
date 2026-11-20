@@ -26,12 +26,12 @@ struct VOut {
 @group(0) @binding(3) var<storage, read> vram: array<u32>;  // read-only GS texture inputs
 @group(0) @binding(4) var<storage, read> tables: array<u32>;  // the swizzle tables of gs.wgsl
 @group(0) @binding(5) var<storage, read> clut: array<u32>;  // the palettes, 512 entries per slot
-@group(0) @binding(6) var src_tex: texture_2d<f32>;  // owned snapshot of the current scene (setup word 41 bit 3)
+@group(0) @binding(6) var src_tex: texture_2d<f32>;  // owned scene snapshot for feedback or exact blending
 
 override ALPHA_ONLY: bool = false;  // the draw that writes only the alpha channel (raw alpha), for shapes that blend with their alpha as the factor
 override PABE_PASS: u32 = 0u; // 0 unchanged, 1 alpha bit7 set, 2 clear
 override PC_SCENE_RGBA8: bool = false; // on this pipeline binding 1 is the current submit arena
-override BMODE: u32 = 0u;  // 0 the card blends the colour as it is, 1 the colour is moved down by whole levels (rounding), 2 / 3 the colour is the product floor / ceil(Cs * C)
+override BMODE: u32 = 0u;  // 0 fixed function, 1 rounding offset, 2/3 floor/ceil(Cs * C), 4 exact GS source-over
 override BFAC: u32 = 0u;  // the chip's factor C: 0 the shape's alpha, 1 FIX (setup word 9); both count 0x80 as 1.0 and may be larger
 override BINV: bool = false;  // BMODE 1: the card's factor for the colour is one minus the blend factor
 override RND: f32 = 0.0;  // BMODE 1: the exact blend rounding offset, in channel levels
@@ -396,7 +396,10 @@ fn pc_material_footprint(dx: vec2<f32>, dy: vec2<f32>) -> Footprint {
     let ratio = span / max(1.0, minor);
     if (!(ratio >= 1.5)) { return single; }
     let axis = normalize(select(vec2<f32>(xy2, gap-d), vec2<f32>(gap+d, xy2), d >= 0.0));
-    let count = min(AF_MAX_TAPS, u32(ceil(ratio)));
+    // The ratio decides whether to filter, not how often to sample this
+    // base level. With no coarser mip, e.g. an 8x2 footprint at 4 taps
+    // steps by two texels and can read only one phase of a repeating pattern.
+    let count = u32(ceil(span));
     return Footprint(count, axis * (span / f32(count)));
 }
 
@@ -460,6 +463,23 @@ fn pc_effect_sample(t: Tex, uv: vec2<f32>, size: vec2<i32>, mode: vec2<u32>, mn:
     let top = c00+(c10-c00)*f.x;
     let bottom = c01+(c11-c01)*f.x;
     return pc_round_sample(top+(bottom-top)*f.y);
+}
+
+fn pc_title_tap(tex: Tex, at: u32, xy: vec2<i32>) -> vec4<f32> {
+    let p = vec2<u32>(clamp(xy, vec2<i32>(0), vec2<i32>(639,447)));
+    return unpack(convert(tex, scene_arena[at + p.y*640u + p.x]));
+}
+
+fn pc_title_sample(tex: Tex, at: u32, uv: vec2<f32>, linear: bool) -> vec4<f32> {
+    if (!linear) { return pc_title_tap(tex, at, vec2<i32>(floor(uv))); }
+    let center = uv - vec2<f32>(0.5);
+    let p = vec2<i32>(floor(center));
+    let f = center - vec2<f32>(p);
+    let a = pc_title_tap(tex, at, p);
+    let c = pc_title_tap(tex, at, p + vec2<i32>(0,1));
+    let top = a + (pc_title_tap(tex, at, p + vec2<i32>(1,0)) - a)*f.x;
+    let bottom = c + (pc_title_tap(tex, at, p + vec2<i32>(1,1)) - c)*f.x;
+    return pc_round_sample(top + (bottom-top)*f.y);
 }
 
 fn shade(in: VOut) -> Shaded {
@@ -566,7 +586,10 @@ fn shade(in: VOut) -> Shaded {
             t = pc_effect_sample(tex,vec2<f32>(u,vv)-phase,vec2<i32>(sw,sh),vec2<u32>(mu,mv),
                                  vec2<u32>(minu,minv),vec2<u32>(maxu,maxv));
         } else if (PC_SCENE_RGBA8) {
-            if (material && (scene_arena[setups[b + 42u] + 7u] & 256u) == 0u) {
+            let image = setups[b + 42u];
+            if (scene_arena[image + 7u] == 0x204u) {
+                t = pc_title_sample(tex, scene_arena[image], vec2<f32>(u,vv), linear);
+            } else if (material && (scene_arena[image + 7u] & 256u) == 0u) {
                 t = pc_hd_material(b, vec2<f32>(u,vv), dx, dy);
             } else {
                 t = pc_hd_sample(b, vec2<f32>(u,vv), linear);
@@ -704,7 +727,13 @@ fn shade(in: VOut) -> Shaded {
     var s: Shaded;
     var levels = vec3<f32>(f32(r & 255), f32(g & 255), f32(bl & 255));
     s.factor = f32(min(a, 128)) / 128.0;
-    if (BMODE != 0u) {
+    if (BMODE == 4u) {
+        let dst = vec3<i32>(round(textureLoad(src_tex, vec2<i32>(in.pos.xy), 0).rgb * 255.0));
+        let src = vec3<i32>(r, g, bl);
+        // As is the shaded GS value, not the clamped WebGPU blend factor.
+        // Shift the signed difference before clamping the final RGB.
+        levels = vec3<f32>(clamp(dst + (((src - dst) * a) >> vec3<u32>(7u)), vec3<i32>(0), vec3<i32>(255)));
+    } else if (BMODE != 0u) {
         let cf = select(a, i32(setups[b + 9u]), BFAC == 1u);  // the chip's factor, 0x80 = 1.0
         if (BMODE >= 2u) {
             // The forms Cs * C added to or taken from the target: the product is computed here as the chip does ((Cs * C) >> 7, taken from below or above) and the card only

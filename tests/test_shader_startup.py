@@ -42,6 +42,7 @@ def integration_source() -> str:
 #include "ps2/os.hpp"
 #include "at1_native_ui.hpp"
 #include "at1_window_ui.hpp"
+#include "at1_hud_packets.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -58,6 +59,7 @@ void reset() { throw std::runtime_error("startup must register, not execute, the
 }
 namespace ps2 {
 Options g_options;
+std::uint64_t frame_count() { return 77; }
 }
 namespace ps2::at1_scene_capture {
 void configure(bool, decltype(&ps2::frames_run)) {}
@@ -119,6 +121,7 @@ void SDL_GetWindowSizeInPixels(void *, int *w, int *h) { *w = 1920; *h = 1080; }
 const char *SDL_GetError() { return "fake WMInfo unavailable"; }
 void *g_window = reinterpret_cast<void *>(1);
 bool g_gpu_present = false;
+struct { bool start() { return true; } void finish() {} } g_frame_log;
 ''' + host_attach + '\nint host_startup() {\n' + prefix + r'''
     (void)want_native_snapshot;
     return 0;
@@ -169,6 +172,8 @@ int main(int argc, char **argv) {
               "native packet callback registration does not follow successful startup");
         check(::at1::native_ui::packet_consumer::invalidate_claims.load() == (native_ink ? ::at1::native_packets::reset : nullptr),
               "native packet reset registration does not follow successful startup");
+        check(::at1::hud_packets::source_frame() == (native_ink ? 78 : 0),
+              "HUD packet provider must expose the next source frame after successful startup");
         std::printf("graphics startup integration CPU: PASS (%s; %d assertions)\n", mode.c_str(), fake::checks);
         return 0;
     } catch (const std::exception &e) {

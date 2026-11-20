@@ -17,6 +17,7 @@ def source():
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <vector>
@@ -25,10 +26,23 @@ namespace os {std::string env(const char*){return {};}}
 struct Gen {unsigned id;};
 '''
     prefix+=scope(h,'struct SceneDisplay {')+';\n'+scope(h,'struct ScenePicture {')+';\n'
+    prefix+=scope(cpp,'struct Rect {')+';\n'+scope(cpp,'void pages_of(')+'\n'
+    prefix+=h[h.index('using SceneUploadParams'):h.index('void scene_writer(')]
     prefix+=scope(cpp,'std::bitset<512> pages_bytes(')+'\nnamespace live {\nusing Pg=std::bitset<512>;\n'
     prefix+=scope(cpp,'struct Scene {')+' SC;\n'+scope(cpp,'struct DeferredScene {')+' SD;\n'
-    prefix+='struct {std::vector<std::unique_ptr<Gen>> retired;} LV;\n'+scope(cpp,'void scene_refuse(')+'\n}\n'
-    for signature in ('ScenePicture scene_picture(', 'void scene_extent('):
+    prefix+='struct {std::vector<std::unique_ptr<Gen>> retired;} LV;\n'+scope(cpp,'void scene_refuse(')+'\n'
+    for sig in ('Pg scene_pages(', 'Rect scene_ct24_upload(', 'Rect scene_upload_rebase('):
+        prefix+=scope(cpp,sig)+'\n'
+    prefix+='''std::vector<std::pair<unsigned, Rect>> mirrored;
+bool can_mirror = true;
+bool scene_mirror_upload(Gen &g, const Rect &rect, const std::uint32_t *u, unsigned bp,
+                        unsigned bw, unsigned fmt, SceneUploadParams) {
+    const auto r = scene_upload_rebase(rect,u,bp,bw,fmt,SC.logical_w,SC.logical_h);
+    if (r.empty() || !can_mirror) return false;
+    mirrored.emplace_back(g.id, r); return true;
+}
+}\n'''
+    for signature in ('ScenePicture scene_picture(', 'void scene_extent(', 'void scene_writer('):
         prefix+=h[h.index(signature):h.index(';',h.index(signature))+1]+'\n'
     for sig in ['static void scene_reset_work(', 'void scene_reset()', 'void scene_extent(', 'void scene_writer(', 'ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool audit)']:
         prefix+=scope(cpp,sig)+'\n'
@@ -43,6 +57,8 @@ void account(const std::uint32_t *r,const std::uint32_t *s,Look l={}) {
  struct {unsigned fpsm=1;} b;
  const bool triangle=(r[1]&3u)==0;
  unsigned rgba8_draws=0, ct16_effects=0;
+ // This fixture does not supply an authenticated whole-image descriptor.
+ const auto title_direct=[](const std::uint32_t *,const std::uint32_t *){return false;};
 '''+cpp[a:b]+cpp[q:end]+'(void)rgba8_draws; (void)ct16_effects;\n}\n'
     return prefix
 class Owner(unittest.TestCase):

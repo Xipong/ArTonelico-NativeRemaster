@@ -41,12 +41,15 @@ def presentation_scopes(source: str) -> str:
     (void)present_frame;
     const rb::Token profile{};
     if (readback.source) throw std::runtime_error("unexpected readback in presentation-only fixture");
+    post::drain();
+    g_live_submissions.admit();
     const bool async = post::enabled() && (!present_view || post::g_present_texture);
     post::g_presented_async = false;
     const bool measure = false, post_writes = post::mode() == 1;
     const bool post_blit = post::g_blit_pending && post_writes && present_view;
     // Controlled raster boundary; real immutable picture selection and receipt
     // handover/completion remain below. No test treats submit as presentation.
+    const std::uint64_t resident_skipped = 0; // no resident texture work encoded
     g_encoded_window_receipts={};
     if(present_view && fake::window_layer_encoded) {
         const auto layers=g_window_pictures.shown(at1::window_ui::display());
@@ -56,9 +59,10 @@ def presentation_scopes(source: str) -> str:
     WGPUCommandEncoder enc = reinterpret_cast<WGPUCommandEncoder>(11);
     ''' + handover + ''' else {
         WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
-        wgpuQueueSubmit(g_queue, 1, &cmd);
+        g_live_submissions.submit(cmd);
         wgpuCommandBufferRelease(cmd);
         wgpuCommandEncoderRelease(enc);
+        g_live_submissions.poll();
     }
 }'''
     source = source.replace(submit, standin, 1)
@@ -104,18 +108,19 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                '-I' + str(cls.out), '-I' + str(RUNTIME / 'runtime/src/gs/gpu'),
                '-I' + str(RUNTIME / 'runtime/src'), '-I' + str(RUNTIME / 'runtime/include'),
                '-I' + str(WGPU / 'include'), str(PROJECT / 'tests/gpu_present_ack_cpu.cpp'),
+               str(RUNTIME / 'runtime/src/gs/gpu/at1_hd_textures.cpp'),
                '-o', str(binary)]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
         if proc.returncode:
             raise RuntimeError('CPU scope harness compilation failed:\n' + proc.stdout + proc.stderr)
         return binary
 
-    def run_case(self, binary, mode):
+    def run_case(self, binary, mode, *args):
         env = os.environ.copy()
         for key in ('PS2_PRESENT_FAKE', 'PS2_PRESENT_LOG', 'PS2_HITCH_LOG'):
             env.pop(key, None)
         env['PS2_GPU_SUBMIT_THREAD'] = str(mode)
-        return subprocess.run([str(binary)], env=env, capture_output=True, text=True, timeout=20)
+        return subprocess.run([str(binary), *args], env=env, capture_output=True, text=True, timeout=20)
 
     def test_sync_and_both_async_write_modes(self):
         for mode in (0, 1, 2):
@@ -124,6 +129,16 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn('GPU presentation acknowledgement CPU: PASS', proc.stdout)
                 print(proc.stdout.strip())
+
+    def test_submit_and_present_device_loss_retire_exact_source_negatively(self):
+        for mode in (0, 1, 2):
+            for where in ('lose-on-submit', 'lose-on-present'):
+                with self.subTest(submit_thread=mode, error=where):
+                    proc = self.run_case(self.binary, mode, where)
+                    self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                    self.assertEqual([line for line in proc.stderr.splitlines() if line.startswith('terminal source ACK')],
+                                     ['terminal source ACK 99 0'])
+                    self.assertIn('terminal device loss', proc.stderr)
 
     def test_lost_queued_frame_token_is_detected(self):
         capture = 'j.present_frame = present_view ? present_frame : 0;'

@@ -10,14 +10,19 @@ optional 96px tiles now preserve detail before target-resolution sampling
 (see [high-density atlas](native-pc-high-atlas.md)). Logical PC text remains 14px. Vertical bearings and baseline are preserved.
 The catalog's Japanese fullwidth Cyrillic advances are intentionally replaced
 with proportional ink widths plus a fixed gap, without squeezing contours.
-Page coordinates, original artwork, selectors and host settings transactions
-remain unchanged. The GPU atlas uses a separately admitted high-density mode. Preparation requires no Windows GDI.
+The help well and its insets are described in [Advanced settings](native-system-advanced-settings.md).
+Option rows, original artwork, selectors and host settings transactions remain
+unchanged. The GPU atlas uses a separately admitted high-density mode.
+Preparation requires no Windows GDI.
 
 Catalog loading is independent of the battle name/command opt-in switches, so
 visiting a battle first is unnecessary. Provenance, source binding, format and
 CRC checks remain mandatory. No package, a V1 package, a missing em24 face or an
 unusable glyph leaves the existing complete M PLUS provider in place on Windows;
 if that provider is unavailable, the original game widgets remain the fallback.
+An optional `pc-settings.lang` text catalog changes strings, not the
+active face. It no longer bypasses prepared Rodin for a smaller GDI atlas; the
+legacy ASCII bitmap is eligible only if the primary face is unavailable.
 The explicit catalog and prepared font are process-once: restart to change them.
 
 This is the child PC page's font, not proof that the seventh System entry is

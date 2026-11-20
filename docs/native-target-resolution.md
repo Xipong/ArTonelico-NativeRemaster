@@ -58,6 +58,29 @@ next shape preserves depth ordering; other PABE blend or alpha-failure
 configurations still fall back. PABE without ABE does not blend and does not
 disqualify an otherwise supported draw or clear.
 
+The field interaction marker's two retail sprites (source frame 8000, draws
+617 and 618) use `ALPHA=0x8000000044`, modulated vertex alpha `143`, and a
+bilinear T8 atlas with a CT16 palette and `TEXA` alpha `128`. Opaque texels
+therefore retain a blend factor of `143/128`, not opaque overwrite. The
+fixed-function UNORM blend previously clipped that factor to one.
+
+For this stock sprite material on CT24, the native PC scene now evaluates
+`clamp(Cd + (((Cs − Cd) × As) >> 7), 0, 255)` from the shaded sprite and an
+ordered snapshot of the destination. It uses the existing shadow budget and
+copies only the clipped sprite footprint. UVs, subpixel geometry and depth
+are unaffected. The extra copy/pass is not used if the modulated alpha cannot
+exceed 128; HD art, other blend equations and existing canonical fallbacks are
+unchanged.
+
+On Linux, the [offscreen regression](../tests/run_pc_scene_source_over_wgpu.py)
+replays the recorded geometry and registers with a deterministic atlas using
+the full production scene encoder and shader. It compares the sealed target
+with signed integer GS blending of the separately shaded layers. With
+`--baseline b9ac22f`, the 2560×1440 case has 26,334 incorrect pixels (maximum
+channel error 27) before and none after. The two copies total 175,656 bytes
+in that case. This is a renderer readback, not a full retail frame or a timing
+measurement.
+
 Untextured lines and points are rasterized as their discrete GS cells.
 The exact scene snaps each cell's boundaries to the corresponding PC pixel
 edges, so a fractional viewport does not invent or drop neighboring pixels.
@@ -100,6 +123,24 @@ whole texture; immutable HD replacements also qualify unless marked as
 point-sampled art. Sprite and glyph sampling, indexed stock textures,
 feedback, alpha-gated effects and the GS compatibility sampler are unchanged.
 This does not add PC mip-level selection.
+
+The anisotropy ratio decides whether to filter; the major-axis span sets the
+tap count so adjacent taps on the base level are at most one texel apart.
+An 8×2-texel footprint previously took four taps two texels apart and could
+read only one phase of a repeating pattern. The denser sampling uses the same
+span and eight-tap ceiling without altering geometry, UV centers, or assets.
+It can cost additional taps on an already-filtered material. This is texture
+sampling during native rasterization, not post-process sharpening.
+
+The [offscreen anisotropy regression](../tests/run_pc_scene_anisotropy_wgpu.py)
+(`--backend vulkan-cpu --baseline b9ac22f`, Linux with `wgpu-py` 0.33.0)
+compares the same triangles and texture bytes before and after. In both the
+original-format VRAM and replacement paths, the alternating one-texel channel
+should integrate to 128: the old shader read 156; the repaired one reads 128.
+The perpendicular authored bands retain 224 levels of contrast and identical
+pixels. Unmarked, sprite, indexed, point and feedback controls are unchanged.
+These are synthetic shader readbacks, not evidence that a particular retail
+frame selects the filtered material path.
 
 ### Audit source routing over a Windows gameplay window
 

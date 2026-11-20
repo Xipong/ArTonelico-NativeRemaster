@@ -1,6 +1,6 @@
 #include "at1_native_packets.hpp"
 #include "at1_caption_transport.hpp"
-#include "at1_scene_provenance.hpp"
+#include "at1_scene_capture.hpp"
 #include "at1_model_transport.hpp"
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
@@ -14,6 +14,7 @@
 #include <tuple>
 namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
+bool g_watch_on=false;
 namespace ee::live {bool loaded=false;bool has_loaded_libraries(){return loaded;}}
 namespace gif {
 void render(int,const std::uint8_t*,std::uint32_t);void transfer(int,const std::uint8_t*,std::uint32_t);
@@ -296,6 +297,101 @@ int main(){try{
  if(why==1)at1::native_packets::discard_pending();
  if(why==2)ps2::ee::live::loaded=true;
   ps2::dma_fixture::deliver(2,0x80000000,5);check(ps2::gs::native_draws==0);check(ps2::gs::writes==expected(p));}
- std::cout<<"PASS "<<checks<<" checks / "<<cases<<" cases; actual DMA/GIF/callback bodies, owned EE-VU-render transport, no gameplay/GPU claim\n";
+ // Exercise the new battle observer through the real delivery, masking and
+ // GIF parser owners above. The staged witness is controlled input: this does
+ // not authenticate a retail producer or make the GS recording sink a GPU.
+ namespace capture=ps2::at1_scene_capture;
+ enum class HseCase {ordinary,masked,predecessor,aba,reset,interleaved};
+ struct HseRun {unsigned mode,bank;HseCase kind;};
+ const HseRun hse_runs[]={{0,0,HseCase::ordinary},{1,8192,HseCase::ordinary},
+     {2,0,HseCase::ordinary},{2,8192,HseCase::masked},{1,0,HseCase::predecessor},
+     {1,8192,HseCase::aba},{2,0,HseCase::reset},{0,8192,HseCase::interleaved}};
+ for(const auto &test:hse_runs){
+  std::array<std::uint8_t,176> hse{};
+  ps2::store<std::uint64_t>(hse.data(),0xa0aa400000008001ull);
+  ps2::store<std::uint64_t>(hse.data()+8,0xffffff5353535316ull);
+  for(unsigned i=1;i<11;++i){
+   ps2::store<std::uint64_t>(hse.data()+16*i,0x1000ull+i);
+   ps2::store<std::uint64_t>(hse.data()+16*i+8,0x2000ull+i);
+  }
+  // Equal neighbors cannot identify which source packet acquired the receipt.
+  std::vector<std::uint8_t> bytes(hse.begin(),hse.end());
+  bytes.insert(bytes.end(),hse.begin(),hse.end());
+  const unsigned relative=test.kind==HseCase::predecessor?0:176;
+  const auto run=[&](bool observed){
+   fresh(test.mode);
+   capture::configure(observed,+[]{return std::uint64_t(77);});
+   ps2::scratch_revision::written(test.bank,unsigned(bytes.size()));
+   std::memcpy(ps2::g_spr+test.bank,bytes.data(),bytes.size());
+   if(test.kind==HseCase::predecessor){
+    const std::array<std::uint64_t,2> image{11ull|0x8000ull|(2ull<<58),0};
+    ps2::gif::transfer(3,reinterpret_cast<const std::uint8_t*>(image.data()),1);flush();
+    check(ps2::gif::g_held.mid_packet&&ps2::gif::g_paths[3].active);
+   }
+   capture::BattleHsePacket witness{};
+   witness.source_frame=77;witness.scratch_offset=test.bank+relative;witness.packet=hse;
+   witness.completed_writes={ps2::scratch_revision::snapshot80(witness.scratch_offset),
+       ps2::scratch_revision::snapshot80(witness.scratch_offset+80),
+       ps2::scratch_revision::snapshot80(witness.scratch_offset+96)};
+   if(observed)capture::battle_hse.remember(witness);
+   if(test.kind==HseCase::aba){
+    ps2::scratch_revision::written(witness.scratch_offset+56,1);
+    ps2::g_spr[witness.scratch_offset+56]^=1;
+    ps2::scratch_revision::written(witness.scratch_offset+56,1);
+    ps2::g_spr[witness.scratch_offset+56]^=1;
+   }
+   if(test.kind==HseCase::reset)capture::retire_battle_hse();
+   if(test.kind==HseCase::masked)ps2::gif::g_held.masked=true;
+   ps2::dma_fixture::g_ch[2].chcr=test.kind==HseCase::interleaved?9:1;
+   ps2::dma_fixture::deliver(2,0x80000000u|test.bank,22);
+   const auto scan_before=scan_state(ps2::gif::g_scan[3]);
+   const auto held_before=held_state();
+   if(test.mode){
+    const auto &queue=test.mode==2?ps2::gs::queue::vu_messages:ps2::gs::queue::render_messages;
+    check(queue.size()==1);
+    check(queue.front().type==ps2::gs::queue::kGif&&queue.front().arg0==3&&queue.front().arg1==22);
+    check(queue.front().bytes==bytes);
+   }
+   // The EE may reuse the whole bank before either consumer runs. The actual
+   // queued or held payload must remain the one witnessed at DMA submission.
+   ps2::scratch_revision::written(test.bank,unsigned(bytes.size()));
+   std::memset(ps2::g_spr+test.bank,0xff,bytes.size());
+   flush();
+   if(test.kind==HseCase::masked){
+    check(ps2::gs::writes.empty()&&ps2::gif::g_held.data==bytes);
+    ps2::gs::queue::who=ps2::gs::queue::Role::Vu;
+    ps2::gif::g_held.masked=false;ps2::gif::release(false);flush();
+   }
+   const unsigned regs[]={6,1,3,5,3,5,3,5,3,5};
+   std::vector<std::pair<unsigned,std::uint64_t>> expected_writes;
+   for(unsigned part=0;part<(test.kind==HseCase::predecessor?1u:2u);++part){
+    expected_writes.emplace_back(0,0x154);
+    for(unsigned i=0;i<10;++i)expected_writes.emplace_back(regs[i],0x1001ull+i);
+   }
+   check(ps2::gs::writes==expected_writes);
+   check(ps2::gs::image_qwords==(test.kind==HseCase::predecessor?11u:0u));
+   check(ps2::gs::native_draws==0&&!ps2::gif::g_paths[3].active);
+   // Even a byte-identical DMA match can be swallowed by an IMAGE predecessor.
+   // The report must keep the DMA/GIF/GPU boundaries separate in that case.
+   auto *report=std::tmpfile();check(report!=nullptr);
+   capture::battle_hse.report(report);check(!std::ferror(report));std::rewind(report);
+   std::string text;std::array<char,2048> buffer{};
+   while(const auto n=std::fread(buffer.data(),1,buffer.size(),report))text.append(buffer.data(),n);
+   check(!std::ferror(report));check(std::fclose(report)==0);
+   const bool joined=observed&&test.kind!=HseCase::aba&&test.kind!=HseCase::reset&&test.kind!=HseCase::interleaved;
+   check(text.find(joined?"\"dma_joined\":1":"\"dma_joined\":0")!=std::string::npos);
+   check(text.find("\"gif_identity_proven\":false,\"gpu_identity_proven\":false")!=std::string::npos);
+   if(joined){
+    const auto identity="\"dma\":{\"sequence\":1,\"address\":"+std::to_string(0x80000000u|test.bank)+
+        ",\"qwc\":22,\"offset\":"+std::to_string(relative)+"}";
+    check(text.find(identity)!=std::string::npos);
+   }
+   capture::configure(false);ps2::dma_fixture::g_ch[2].chcr=1;
+   return std::tuple(ps2::gs::writes,ps2::gs::image_qwords,scan_before,held_before,
+       scan_state(ps2::gif::g_scan[3]),scan_state(ps2::gif::g_paths[3]),held_state());
+  };
+  const auto original=run(false);check(run(true)==original);
+ }
+ std::cout<<"PASS "<<checks<<" checks / "<<cases<<" cases; actual DMA/GIF/callback bodies, owned EE-VU-render transport including battle HSE, no gameplay/GPU claim\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
 #endif

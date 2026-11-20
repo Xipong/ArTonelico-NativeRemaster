@@ -19,3 +19,28 @@ Acceptance compares the isolated result byte-for-byte with the independently sou
 Initial resources, camera setup, actor lifetime and source timing are controlled fixture inputs. The source poses are deliberately placed test endpoints, not observed movement between live game frames. The isolated fixture has no game background or other actors. There is no demonstrated live occlusion/background ownership, suppression of the original actor, source-frame completion handoff, or presentation receipt for a new frame. Overlaying this image on an ordinary game frame would leave the original actor behind and cause ghosting; this checkpoint does not do that.
 
 Defaults, source simulation, live presentation and saves are unchanged. The useful result is an executable, separately owned GPU midpoint with rebuilt coverage and proven source-image parity in a narrow scope, not a claim of finished high-refresh gameplay. Captures, GIF streams, textures and rendered images remain private; only authored helper/tests/docs are published.
+
+This 13-sprite HSE fixture is separate from the later [source-bound single-sprite window repeat](native-scene-gpu-provenance.md#opt-in-window-repeat). Its placed poses do not qualify the window route or demonstrate a moving retail scene.
+
+Two retail candidates have different missing proof. Viola EE 11060 has
+visible walking and camera pan; the earlier 8490 probe had `begun=0`, so it
+did not reach the `0x1B248C` producer. In the first battle, an action at
+EE 28200 changes HSE actor state, but the visible body trace uses the
+176-byte `0x1D573C → 0x1DB800 → 0x128728` route. The current single-sprite
+GPU join accepts a 112-byte packet from return `0x1B5294`; it does not join
+those HSE PATH3 packets. Do not loosen that size/caller guard to make a
+midpoint appear. Bind two actually rendered poses to a qualified GPU
+source and establish unchanged surroundings before permitting presentation.
+
+The separate `BattleHsePacketObserver` now validates the CPU producer. On
+pinned retail AOT with captured battle inputs, it witnessed 19 packets at
+EE 28000 (cel 15) and 16 at EE 28204 (cel 17) after the accepted attack at
+28200. All 19 pre-attack descriptors match an independent trace. A foreign
+caller, altered GIF tag or projection, and intervening scratch writes are
+refused even if the original bytes are restored. CPU, RAM and SPR are
+byte-identical with the observer off. This is original CPU-slice execution,
+not a live presentation test. The packet count changes across these cels,
+so the witness does not authorize treating the two lists as a translation
+pair. The next handoff is from the authenticated writers to the exact
+ordered DMA copy with the appropriate reset and lifetime boundaries.
+Receipt: `logs/agent-runs/at1-battle-hse-provenance-8e92fc815e3b4258b4bf38bc372d3ae0/kept/out/`.

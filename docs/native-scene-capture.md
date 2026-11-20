@@ -39,6 +39,47 @@ pending transaction. The newest completed record is written once after EE exit.
 Failed observations retain the last completed record, explicitly identified by
 source frame and transaction, plus rejection/interruption counts.
 
+## Battle HSE: separate ordered DMA observation
+
+The same `--scene-capture` report includes `battle_hse`, independently of the
+world-sprite result. The battle AOT producer adds PRE callbacks at `0x12820c`
+and `0x1285c0` and clears the active writer at `0x12fe90`. It verifies the
+original ELF words and complete generated units, and reuses the existing body
+callbacks without requiring desktop-pointer admission. The 112-byte sprite
+join is unchanged.
+
+The report keeps the latest 256 qualified CPU packets and records evictions.
+`dma` stays `null` unless the same 176 bytes, source frame and scratch write
+revisions match a normal channel-2 transfer from the original bank start.
+The DMA row identifies that transfer's EE sequence, address, QWC and relative
+byte offset. The verified copy is handed to the existing PATH3 delivery owner
+in place of the scratch pointer; it does not create a new queue message or
+bypass masking. Reset, state load and unwind retire unmatched claims. Writing
+and restoring the same bytes does not restore their ownership.
+
+`tests/test_battle_hse_packets.py` exercises the retained retail AOT inputs,
+the host callback and the production DMA handoff with a controlled GIF sink.
+It does not prove live GIF primitive consumption, GPU completion or any new
+presented frame.
+
+The repository-local `tests/test_native_packet_transport.py` additionally
+enables this observer through the production DMA delivery, PATH3 masking and
+GIF parser bodies. Eight selected boundary cases compare observation on/off:
+direct, render-queue and EE/VU/render delivery, both scratch banks, identical
+neighboring packets, source overwrite before queued consumption, a masked
+PATH3, an incomplete IMAGE predecessor, ABA writes, reset and unsupported DMA
+mode. A matching DMA receipt may still describe bytes consumed as IMAGE data;
+the test requires `gif_identity_proven=false` and `gpu_identity_proven=false`.
+This uses a controlled producer witness and a recording GS sink. It verifies
+the software handoff and register order, not retail producer or GPU identity.
+
+A Windows run through the public launcher (`cae67f64…`) completed 31,000
+refreshes. In the first battle, all three observed HSE packets matched the
+channel-2 handoff to PATH3 (frames 30189, 30380, 30381; cels 10 and 11;
+no evictions). This confirms the live handoff, not consumption by GIF or GPU.
+The private run receipt is `at1-first-battle-dma-live-retry-385bb9caf20c4dd695ba6fb0b543ffd5`
+(`kept/out/hse-witness.zip`). Keep the report private.
+
 ## Explicit full-scene fallback
 
 The report always states `interpolation_enabled=false`, `replay_enabled=false`,

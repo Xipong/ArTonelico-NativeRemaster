@@ -19,11 +19,12 @@ constexpr std::uint32_t slot_base=0xc3fb98;
 // the test receipt binds their bytes, texture registry and original name records.
 constexpr std::uint32_t names[][2]={{1,0x9b1ca0},{2,0x9b1cb0},{3,0x9b1cb8},
     {4,0x9b1cc0},{5,0x9b1cd0},{6,0x9b1ce0},{7,0x9b1cf0},{8,0x9b1d20},
-    {9,0x9b1d00},{10,0x9b1d28}};
+    {9,0x9b1d00},{10,0x9b1d28},
+    {49,0x9b2230}}; // AT_NAME05, Event/8.evd:dialogue/13
 // Dominant interior RGB555 entries in the independently pinned actual TIM
 // crops, not C-string-table order or a global font CLUT. Bit15 is TIM STP.
 constexpr std::uint16_t fills[]={0x1918,0x5138,0x592e,0x2a26,0x09f8,
-    0x2a26,0x592e,0x5138,0x65a6,0x39ce};
+    0x2a26,0x592e,0x5138,0x65a6,0x39ce,0x09f8};
 constexpr int offsets[][2]={{-1,-1},{0,-1},{1,-1},{-1,0},{1,0},
     {-1,1},{0,1},{1,1},{0,0}};
 std::uint8_t tint(unsigned row,unsigned channel) {
@@ -191,10 +192,13 @@ bool observe(Cpu &c,std::uint32_t pc) {
     if(!span(sp,64) || (sp&15) || c.r[31].w[0]!=0x1163f4 || ld32(sp+32)!=0x11907c || ld32(sp+48)!=0x1401ec || !resident()) {++stats.refusals;return false;}
     const auto s=ld32(sp+8)-16;
     if(s<slot_base || s>=slot_base+5*480 || (s-slot_base)%480 || !span(s,480) ||
-       ld16(s)==0xffff || ld8(s+18)!=0 || ld16(s+28)!=100 || ld16(s+42)==0 || ld16(s+42)>10 ||
-       ld32(record)!=sprite || ld16(record+6)!=7 || ld32(record+8)!=ld16(s+42)-1u || ld32(record+12)!=0 ||
+       ld16(s)==0xffff || ld8(s+18)!=0 || ld16(s+28)!=100 ||
+       ld32(record)!=sprite || ld16(record+6)!=7 || ld32(record+12)!=0 ||
        ld32(0x56e288)!=0x3f800000 || ld32(0x56e28c)!=0x3f800000) {++stats.refusals;return false;}
-    const auto &row=state.rows[ld16(s+42)-1];
+    const auto id=ld16(s+42);
+    const auto selected=std::find_if(state.rows.begin(),state.rows.end(),[=](const auto &r){return r.id==id;});
+    if(selected==state.rows.end() || ld32(record+8)!=id-1u) {++stats.refusals;return false;}
+    const auto &row=*selected;
     if(row.target.empty())return false; // no name translation in this UI subset
     const auto x=static_cast<std::int16_t>(ld16(record+4));const auto width=ld32(panel+16);
     if(!equal(row.source,row.original) || !equal(sprite+(row.id-1)*20,row.image) ||
@@ -205,7 +209,7 @@ bool observe(Cpu &c,std::uint32_t pc) {
        state.draws.size()>=16 || std::any_of(state.draws.begin(),state.draws.end(),
            [=](const auto &d){return d.entry_sp==sp;})) {++stats.refusals;return false;}
     state.draws.push_back({sp,s,pointer+row.blob_offset,c.r[4].w[0],
-        c.r[6].w[0]+std::uint32_t(x*16),c.r[7].w[0]+6*16,row.id-1,0,ld8(0xc265dc)});
+        c.r[6].w[0]+std::uint32_t(x*16),c.r[7].w[0]+6*16,unsigned(selected-state.rows.begin()),0,ld8(0xc265dc)});
     c.r[5].sd[0]=pointer+row.blob_offset;
     // Preserve the native left/right header box position. The list retains its
     // own saved origin; only this record's volatile argument is adjusted.
@@ -259,7 +263,7 @@ bool next_pass(Cpu &c) {
     c.r[4].d[0]=c.r[23].d[0];c.r[5].sd[0]=o;return true;
 }
 Counters counters(){return stats;}
-void report(){std::fprintf(stderr,"[at1-name] matched=%llu redirected=%llu refused=%llu outlined=%llu layers=%llu scope=name-ids-1-10-style-0\n",
+void report(){std::fprintf(stderr,"[at1-name] matched=%llu redirected=%llu refused=%llu outlined=%llu layers=%llu scope=name-ids-1-10,49-style-0\n",
     static_cast<unsigned long long>(stats.matched),static_cast<unsigned long long>(stats.redirected),static_cast<unsigned long long>(stats.refusals),
     static_cast<unsigned long long>(stats.outlined),static_cast<unsigned long long>(stats.layers));}
 }

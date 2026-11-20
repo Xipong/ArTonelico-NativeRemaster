@@ -8,15 +8,24 @@ viewport or settings overlay.
 
 ## Capture a scene
 
-In an owned run, pass `--native-window --resolution 2560x1440 --present-at 1200
---present-at 2400` to `tools/probe_native.py`, together with the runner, game
-data, stop frame and any scripted input for the scenario. Pick frame numbers
-where the desired scene or game menu is already displayed. The probe uses its
-existing private Win32 desktop without switching the input desktop. Its
-`probe-evidence.zip` carries the exact `frames/present_*.ppm` under the
-`present_capture` receipt field, separate from the raw closing capture. A
-missing or malformed requested drawable fails the probe, even if the raw
-capture succeeds.
+In an owned run, pass `--width 2560 --height 1440 --present-frame 1200
+--present-frame 2400 --frames 2500` to `tools/probe_portable.py` against the
+embedded native player. Use `--press` for scripted input, and pick frame
+numbers where the desired menu or scene is already displayed. The probe runs
+on its private Win32 desktop without switching the input desktop.
+`public-probe.zip` contains the lossless `present_*.png` images and a
+`presented_frames` receipt with the source token, GS extent, viewport and
+drawable size. A missing or malformed requested drawable fails this capture
+leg; other valid requested frames remain in the archive.
+
+For timing, run the same scenario separately with `--frame-timing` instead of
+`--present-frame`. It records logged source refresh intervals from refresh 2
+onward and the completed-present summary, with no screenshot readback. Neither
+metric measures physical scanout. A recorded QA card can be copied into the
+isolated run with `--qa-card-evidence`; never point a test at active saves.
+Use `--hitch-ms 50` with `--frame-timing` only in a separate diagnostic leg to
+log long steps such as a swapchain acquire, event pump, or slow refresh. This
+adds observers to the run, so keep the clean timing log as the benchmark.
 
 For a direct `ps2run --window` launch (including a Windows runner under
 Proton), give its process an existing QA directory in `PS2_PRESENT_CAPTURE_DIR`

@@ -7,6 +7,8 @@ Use current project documentation and the accepted translation baseline. Within 
 - **EVD scenario workbook:** `tools/translation_workbook.py`. Only B (Russian) and C (notes) on «Перевод» are editable. IDs include a record plus `#text/<segment-index>`; indices include opaque segments. Import requires the exact `retail-catalog.json`, checks fixed cells/sheets and invokes `compile_overlay`. Do not add UI/graph sheets or edit the fixed instruction sheet. Continue the populated workbook rather than exporting blank over accepted translations.
 - **ELF UI:** separate from the scenario catalog. Its workbook/catalog binds exact ELF SHA-256, file offset, original NUL-inclusive CP932 C-string bytes/text and Russian target. File offsets are not EE virtual addresses. Preserve duplicate strings at distinct identities and real `%s`/CR/IMxx/SPxx controls. A dialogue substring is not automatically an addressable menu label.
 
+To edit existing packaged ELF labels without the private UI workbook, use the [Nemo edit and pack recipe](../../localization/RU_OPENING.md#правка-двух-elf-подписей-немо-без-книги-и-перерисовки). It emits one replacement `AT1UI01` against the exact base package and retail ELF; it does not replace the bitmap map labels.
+
 Use the documented compiler/render route: Unicode `compiled.json` is not runtime `.at1ru`, and menu/name/choice/dialogue consumers differ. Preserve EVD protected ASCII runs—commands, Hymmnos and ordinary ASCII—from the typed source catalog, not reconstructed translator text. Japanese byte length is not a target length limit. For a new or failing native consumer, use the specialist branch below rather than retracing all native paths for each workbook edit.
 
 ## Source and narrative identity

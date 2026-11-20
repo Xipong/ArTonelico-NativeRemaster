@@ -62,9 +62,10 @@ class NativeSystemPageTests(unittest.TestCase):
         # consumers. Their complete source digest is checked separately below.
         spans = {'0001': [(0x10694c, 0x106a0c)],
                  '0006': [(0x119060, 0x119088)],
-                 '0007': [(0x11e2dc, 0x11f540)],
+                 '0007': [(0x11e2dc, 0x11f540), (0x11fbf0, 0x11fc64), (0x11fdd0, 0x11ff10)],
                  '0005': [(0x1163b0, 0x116420), (0x116510, 0x116588),
-                          (0x117164, 0x11724c)],
+                          (0x116d20, 0x116dec), (0x117154, 0x117164), (0x117164, 0x11724c)],
+                 '0008': [(0x120cec, 0x120f24)],
                  '000C': [(0x131440, 0x131598), (0x131a8c, 0x131b38),
                           (0x132fec, 0x133128)],
                  '00B5': [(0x3d7064, 0x3d71a0), (0x3d7350, 0x3d7508)],
@@ -148,6 +149,7 @@ class NativeSystemPageTests(unittest.TestCase):
             self.assertFalse(result['game_launched'])
             if destination := os.environ.get('AGENT_OUT_DIR'):
                 paths = ('native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp',
+                         'native/at1_pc_settings_model.hpp', 'native/at1_pc_settings_text.hpp',
                          'tests/native_system_page_test.cpp', 'tests/test_native_system_page.py',
                          'tools/instrument_ui_text_units.py', 'tools/game_source_bindings.py')
                 report = {'status': 'passed', 'results': result, 'compile_command': command,

@@ -16,7 +16,7 @@ def test_real_static_sprite_upload_provenance(tmp_path):
     # notifications but does not create/encode an additional native framebuffer.
     notifications = [
         'void scene_batch(const SceneBatch &, bool, std::uint32_t, std::span<const std::uint32_t>)',
-        'void scene_writer(std::uint64_t, std::uint64_t)',
+        'void scene_writer(std::uint64_t, std::uint64_t, std::uint32_t, const std::uint32_t *, SceneUploadParams)',
         'void scene_seal(WGPUBuffer, std::uint32_t)', 'void scene_reset()',
         'void scene_position(std::uint32_t)', 'void scene_prepare(WGPUBuffer)',
         'void scene_submitted()',

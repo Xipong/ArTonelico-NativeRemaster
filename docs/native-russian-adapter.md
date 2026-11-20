@@ -14,7 +14,7 @@ Native-адаптер подставляет source-bound перевод в ис
 |---|---|---|
 | Сценарный authoring | 1405 targets / 2060 text-сегментов Event/0..60 | Сохранён предоставленный перевод, не вся игра |
 | Story V3 | 1256 переведённых реплик + 148 подписей выбора; неизменённые титры `Event/1.evd:dialogue/0` проверены и оставлены оригинальными | Все 1404 native targets прошли Windows-проверку без игрового окна; не полное прохождение блока |
-| Базовый UI | 263 source-bound строки; 262 direct candidates, один `%s`-шаблон оставлен JP | Контролируемые AOT-проверки consumers не равны достижимости/визуальной приёмке всех строк |
+| Базовый UI | 264 source-bound записи; 263 direct candidates, один `%s`-шаблон оставлен JP | «Рейватель» проверен в одной сцене; контролируемые AOT-проверки не равны визуальной приёмке всех строк |
 | Реальный V12c | 30 000 кадров, 41 story substitution; UI unique_seen=6, draw=18 714; UI/story refusals=0, AOT misses=0 | Кадры Лайнера/Шурелии и карта памяти; не все строки/меню и не победа в бою |
 
 Для игрока маршрут — [инструкция лаунчера](../README-launcher.md#русский-пролог-обычное-включение). В PLAYER с обоими комплектными пакетами и совместимым runtime `--language ru-opening` выбирает `localization/ru-opening/opening.at1ru` и `basic-ui.at1ui`, `present`, пропорциональные метрики и M PLUS Rounded 1c Medium. **Японский остаётся default** (`--language japanese` / `language=japanese`); наличие пакетов само по себе русский не включает. Игроку достаточно своего ISO: bootstrap использует настоящий boot ELF и уже открытый RPK образа, ручное извлечение не требуется. Это не обещание, что текущая рабочая сборка уже прошла финальную приёмку.
@@ -53,13 +53,19 @@ python -B tools/compile_native_text_overlay.py --version 3 `
   --output (Join-Path $out 'opening.at1ru')
 if ($LASTEXITCODE) { throw 'story package failed' }
 
-# UI compiler читает отдельный source-bound JSON, не сценарный каталог/XLSX.
+# UI compiler читает отдельный source-bound JSON из принятой книги UI.
+# Флаг сверяет точную базу из 263 записей и добавляет принятую подпись ID 49.
 python -B tools/compile_native_ui_text.py `
   --elf (Join-Path $retail 'SLPS_256.04') `
   --catalog (Join-Path $kit 'basic-ui-ru.source-bound.json') `
+  --add-viola-caption `
   --output (Join-Path $out 'basic-ui.at1ui') `
   --report (Join-Path $out 'basic-ui.compile-report.json')
 if ($LASTEXITCODE) { throw 'UI package failed' }
+if ((Get-FileHash -Algorithm SHA256 (Join-Path $out 'basic-ui.at1ui')).Hash.ToLowerInvariant() -ne `
+    '6b4491cea1fd6b7083df4ed4700ddbe748e7cd59dd684ee9d34ccf9768812bfb') {
+  throw 'Canonical UI SHA-256 mismatch'
+}
 ```
 
 Выходные файлы должны быть новыми: компиляторы отказываются от overwrite. `opening-ru.compiled.json` из translation kit — валидированное Unicode-представление, **не** вход `--overlay` и не runtime `.at1ru`. Каталог, заново построенный из своего источника, подходит для компиляции готового overlay; сам compiler заново сверяет выбранные записи с реальными EVD/ELF/RPK. Отсутствующие/несовместимые исходники нельзя заменить каталогом из другого ISO.
@@ -181,7 +187,7 @@ C++20; runtime собирает `at1_text_bootstrap.cpp`, `at1_text_overlay.cpp`
 
 До нового RU-выпуска владелец интеграции должен:
 
-- Подтвердить финальный кандидат с уже подключёнными source-proven copied-UI/name paths; не ослаблять gate до «263 загружено». Сохранить границы реальных кадров и проверок controls/icons, wrap, cache miss/upload; не выдавать их за все строки и игровые исходы.
+- Подтвердить финальный кандидат с уже подключёнными source-proven copied-UI/name paths; загрузка всех 264 записей сама по себе недостаточна. Сохранить границы реальных кадров и проверок controls/icons, wrap, cache miss/upload; не выдавать их за все строки и игровые исходы.
 - Зафиксировать согласованные canonical/runtime sources, новый binding/patch и producer receipts **после** ремонта. Не переписывать v9/v10 evidence или старые ZIP, чтобы выдать successor за прежнюю сборку.
 - Проверить public ISO-only RU и японский default, фактические переходы диалогов клавиатурой/мышью и отсутствие новых отказов/AOT misses; ограниченный сценарий не выдавать за всю игру/все меню.
 - Экспортировать новую согласованную пару PLAYER/SOURCE, проверить membership/CRC/SHA, relocated public entrypoint и свежую сборку из извлечённого SOURCE с собственными source inputs и отдельным translation kit. Только после этого обновлять итоговый release status.

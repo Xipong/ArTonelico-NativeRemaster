@@ -74,6 +74,7 @@ void swizzle_tables(std::vector<std::uint32_t> &out);
 }
 
 namespace ps2::gs::gpu {
+using GifWork = ps2::hitch::GifWork;
 namespace rb = ::ps2::gs::readback_profile;
 
 namespace {
@@ -190,7 +191,7 @@ WGPUBindGroup g_scene_group = nullptr;
 struct OwnedMidpointRepeat {
     WGPUBindGroup group{};
     std::uint64_t frame{},serial_floor{};
-    std::uint32_t surface_width{},surface_height{},scratch_base{};
+    std::uint32_t surface_width{},surface_height{};
 } g_owned_midpoint;
 bool g_use_owned_midpoint=false; // scoped to each untracked repeat encode
 void retire_owned_midpoint() {
@@ -500,6 +501,8 @@ WGPUBuffer g_profile_resolve = nullptr, g_profile_read = nullptr;
 std::vector<Command> g_commands;
 std::vector<std::array<std::uint32_t, kParamStride / 4>> g_param_records;
 struct Arena {
+    struct TitlePayload { std::uint64_t offset, bytes; unsigned id; };
+    std::vector<TitlePayload> title_payloads;
     std::unique_ptr<std::uint32_t[]> words;
     std::size_t used = 0, capacity = 0;
 
@@ -518,7 +521,7 @@ struct Arena {
     }
     std::size_t size() const { return used; }
     bool empty() const { return !used; }
-    void clear() { used = 0; }
+    void clear() { used = 0; title_payloads.clear(); }
     std::uint32_t *data() { return words.get(); }
     std::uint32_t &operator[](std::size_t i) { return words[i]; }
 } g_arena;
@@ -530,6 +533,7 @@ struct Arena {
 struct ResidentTransfer {
     std::uint64_t arena{}, resident{}, bytes{};
     bool warming{};  // arena -> resident on the first submission
+    unsigned title_id{};
 };
 struct ResidentTextures {
     struct Entry {
@@ -552,7 +556,7 @@ struct ResidentTextures {
         if(rollover)clear_entries();
     }
     void admit(std::uint32_t arena_word,const std::shared_ptr<const at1::hd::Image> &image,
-               std::uint64_t generation,std::uint64_t serial) try {
+               std::uint64_t generation,std::uint64_t serial,unsigned title_id=0) try {
         if(!buffer || !image || image->blocks.empty())return;
         const auto bytes=std::uint64_t(image->blocks.size())*4;
         if(bytes<4096 || bytes>capacity)return; // tiny copies cost more in queue bookkeeping
@@ -567,7 +571,7 @@ struct ResidentTextures {
             if(exact) {
                 // Only an earlier encoder can have initialized this range.
                 // Same-submit dedup normally never calls this a second time.
-                if(e.serial!=serial)transfers.push_back({at,e.offset,bytes,false});
+                if(e.serial!=serial)transfers.push_back({at,e.offset,bytes,false,title_id});
                 return;
             }
         }
@@ -576,7 +580,7 @@ struct ResidentTextures {
         if(transfers.size()==transfers.capacity())
             transfers.reserve(std::max<std::size_t>(16,transfers.capacity()*2));
         entries.insert_or_assign(image->key,Entry{image,generation,serial,used});
-        transfers.push_back({at,used,bytes,true});
+        transfers.push_back({at,used,bytes,true,title_id});
         used+=bytes;
     } catch(const std::bad_alloc &) {
         // The arena still contains this exact payload. Optional residency
@@ -584,17 +588,96 @@ struct ResidentTextures {
     }
 } g_texture_resident;
 
+// Private whole-image material: content ownership is unrelated to guest
+// pointers, VRAM page stamps, DDS lookup, and playhead/tint/opacity changes.
+constexpr std::uint32_t kOwnedRgba = 0x204u;
+struct TitleIoCounters {
+    std::atomic<std::uint64_t> host{}, fills{}, reads{};
+};
+// Five retail images fit comfortably; bound diagnostic cardinality even
+// if a debugger or savestate keeps modifying the authenticated buffers.
+std::array<TitleIoCounters, 18> g_title_io;
+struct TitleBackdrop {
+    struct Entry {
+        std::vector<std::uint8_t> rgb;
+        std::shared_ptr<const at1::hd::Image> image;
+    };
+    std::array<Entry, 8> cache;
+    unsigned next{}, cursor{}, count{};
+    std::uint64_t version{};
+    std::uint64_t tex0{};
+    std::uint32_t x{}, y{};
+    std::array<std::uint32_t, 2> rgba{};
+    std::array<std::shared_ptr<const at1::hd::Image>, 2> images;
+    std::shared_ptr<const at1::hd::Image> batch;
+    std::uint64_t payload_serial{};
+    std::vector<std::pair<std::shared_ptr<const at1::hd::Image>, std::uint32_t>> payloads;
+    std::atomic<std::uint64_t> one{}, two{}, direct{}, layers{}, hit{}, miss{};
+
+    std::shared_ptr<const at1::hd::Image> image(std::span<const std::uint8_t> rgb) {
+        using namespace at1_title_backdrop;
+        if (rgb.size() != rgb_bytes) return {};
+        for (const auto &e : cache)
+            if (e.rgb.size() == rgb.size() && std::memcmp(e.rgb.data(), rgb.data(), rgb.size()) == 0) {
+                hit.fetch_add(1, std::memory_order_relaxed);
+                return e.image;
+            }
+        auto im = std::make_shared<at1::hd::Image>();
+        im->key = "at1-title/" + std::to_string(++version);
+        im->width = width; im->height = height; im->format = 4;
+        im->blocks.resize(width * height);
+        for (unsigned y = 0; y < height; ++y) for (unsigned x = 0; x < width; ++x) {
+            const auto i = rgb_offset(x,y);
+            im->blocks[y*width+x] = rgb[i] | (std::uint32_t(rgb[i+1]) << 8) | (std::uint32_t(rgb[i+2]) << 16);
+        }
+        cache[next] = {std::vector<std::uint8_t>(rgb.begin(), rgb.end()), im};
+        next = (next + 1) % cache.size();
+        miss.fetch_add(1, std::memory_order_relaxed);
+        return im;
+    }
+} g_title_backdrop;
+
+std::uint32_t title_material(std::uint64_t serial) {
+    auto &title = g_title_backdrop;
+    const auto &image = title.batch;
+    const bool is_title = image->key.starts_with("at1-title/");
+    if (title.payload_serial != serial) { title.payloads.clear(); title.payload_serial = serial; }
+    const auto found = std::find_if(title.payloads.begin(), title.payloads.end(), [&](const auto &p) { return p.first == image; });
+    std::uint32_t at;
+    if (found != title.payloads.end()) at = found->second;
+    else {
+        at = static_cast<std::uint32_t>(g_arena.size());
+        const auto bytes = image->blocks.size() * 4;
+        const auto id = is_title ? static_cast<unsigned>(std::min<unsigned long>(17, std::strtoul(image->key.c_str() + 10, nullptr, 10))) : 0u;
+        std::memcpy(g_arena.grow(image->blocks.size()), image->blocks.data(), bytes);
+        title.payloads.emplace_back(image, at);
+        if (id) g_arena.title_payloads.push_back({std::uint64_t(at)*4, bytes, id});
+        g_texture_resident.admit(at, image, 0, serial, id);
+    }
+    if (is_title) title.layers.fetch_add(1, std::memory_order_relaxed);
+    const std::uint32_t table[] = {at, image->width, image->height, 0, 0, image->width, image->height, kOwnedRgba};
+    const auto offset = static_cast<std::uint32_t>(g_arena.size());
+    std::memcpy(g_arena.grow(std::size(table)), table, sizeof table);
+    return offset;
+}
+
 template<class Write>
 void upload_arena(Arena &arena,std::span<const ResidentTransfer> transfers,Write write) {
+    const auto write_part = [&](std::uint64_t offset,std::uint64_t bytes) {
+        write(offset,arena.data()+offset/4,bytes);
+        for(const auto &p:arena.title_payloads)
+            if(p.offset>=offset && p.offset+p.bytes<=offset+bytes)
+                g_title_io[p.id].host.fetch_add(1,std::memory_order_relaxed);
+    };
     std::uint64_t begin=0;
     for(const auto &copy:transfers)if(!copy.warming) {
         // Material payloads are scheduled in arena append order and cannot
         // overlap. Leave only those exact ranges for resident->arena copies.
-        if(copy.arena>begin)write(begin,arena.data()+begin/4,copy.arena-begin);
+        if(copy.arena>begin)write_part(begin,copy.arena-begin);
         begin=copy.arena+copy.bytes;
     }
     const auto bytes=std::uint64_t(arena.size())*4;
-    if(bytes>begin)write(begin,arena.data()+begin/4,bytes-begin);
+    if(bytes>begin)write_part(begin,bytes-begin);
 }
 // stats() can read totals off the render thread; encoded copies are not
 // GPU completion or visible-pixel counters.
@@ -604,9 +687,11 @@ std::uint64_t encode_resident_textures(WGPUCommandEncoder enc) {
     for(const auto &copy:g_texture_resident.transfers) {
         if(copy.warming) {
             wgpuCommandEncoderCopyBufferToBuffer(enc,g_data,copy.arena,g_texture_resident.buffer,copy.resident,copy.bytes);
+            if(copy.title_id)g_title_io[copy.title_id].fills.fetch_add(1,std::memory_order_relaxed);
             ++cold;
         } else {
             wgpuCommandEncoderCopyBufferToBuffer(enc,g_texture_resident.buffer,copy.resident,g_data,copy.arena,copy.bytes);
+            if(copy.title_id)g_title_io[copy.title_id].reads.fetch_add(1,std::memory_order_relaxed);
             ++hits;skipped+=copy.bytes;
         }
     }
@@ -1023,6 +1108,7 @@ void exact_follow(const std::uint32_t *rec, const std::uint32_t *setup) {
 // the batch copy is also what the shapes in drawing order would have read; `reads` is the range of bytes its reads span. False means a word is shared, or "cannot say": the old
 // tests decide. (The depth buffer is judged by pages by the caller.)
 bool exact_clear(const std::uint32_t *rec, const std::uint32_t *setup, int minx, int miny, int maxx, int maxy, Range &reads) {
+    const GifWork::Scope sample(GifWork::hazards);
     Exact &e = g_exact;
     const ExactTimer timer(0);
     ++e.tests;
@@ -1511,20 +1597,29 @@ struct CurrentClut {
     std::array<std::uint16_t, 32> pages{};
     std::uint32_t count = 0, slot = ~0u;
     std::uint64_t seq = 0;
-    bool valid = false;
+    bool valid = false, legacy = false;
+    at1::hd::Consumer::PaletteObservation hd{}, battle{};
 } g_current_clut;
 std::uint64_t g_clut_requests = 0, g_clut_reused = 0;
 
-bool clut_trackable(const std::uint32_t *rec) {
-    // These owners maintain different palette mirrors / memory validity.
-    // Leave them on the original path rather than infer their coherence.
-    return g_dec_on && !g_hd.enabled() && !g_swizzle.empty() &&
+struct ClutObservationEpoch {
+    std::uint64_t serial = 0;
+    std::uint32_t would_reuse = 0;
+} g_clut_observation;
+
+bool observe_locale_clut() {
+    static const bool enabled = os::env("PS2_CLUT_OBSERVE_REUSE") == "1" && ps2::hitch::on();
+    return enabled && g_hd.locale_only_palette_tracking();
+}
+
+bool clut_source_trackable(const std::uint32_t *rec) {
+    return g_dec_on && !g_swizzle.empty() &&
            (rec[3] == PSMCT32 || rec[3] == PSMCT16 || rec[3] == PSMCT16S);
 }
 
-bool current_clut_reusable(const std::uint32_t *rec) {
+bool current_clut_source_unchanged(const std::uint32_t *rec) {
     const auto &m = g_current_clut;
-    if (!m.valid || !clut_trackable(rec) || m.slot != g_clut_slot ||
+    if (!m.valid || !clut_source_trackable(rec) || m.slot != g_clut_slot ||
         !std::equal(rec + 2, rec + 10, m.source.begin())) return false;
     Range fb, z;
     if (!g_batch.prims.empty()) {
@@ -1545,10 +1640,20 @@ bool current_clut_reusable(const std::uint32_t *rec) {
     return true;
 }
 
-void remember_current_clut(const std::uint32_t *rec) {
+bool current_clut_reusable(const std::uint32_t *rec) {
+    // Production still accepts only certificates taken with replacements off.
+    return g_current_clut.legacy && !g_hd.enabled() && current_clut_source_unchanged(rec);
+}
+
+void remember_current_clut(const std::uint32_t *rec, bool observe) {
     auto &m = g_current_clut;
-    m.valid = clut_trackable(rec);
+    m.legacy = !g_hd.enabled();
+    m.valid = (m.legacy || observe) && clut_source_trackable(rec);
     if (!m.valid) return;
+    if (observe) {
+        m.hd = g_hd.palette_observation();
+        m.battle = g_battle_probe.palette_observation();
+    }
     std::copy(rec + 2, rec + 10, m.source.begin());
     m.slot = rec[1]; m.seq = g_id.seq; m.count = 0;
     std::uint32_t f[5];
@@ -1902,7 +2007,7 @@ bool scene_static_sprite_texture(const std::uint32_t *setup, const std::uint32_t
 std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32_t &hi) {
     Batch &b = g_batch;
     lo = hi = 0;
-    if (g_batch_reads.empty()) return 0;
+    if (g_title_backdrop.batch || g_batch_reads.empty()) return 0;
     const Range fb = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
     const Range z = pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
     const auto written = [&](const Range &t) { return t.overlaps(fb.lo, fb.hi) || (b.zwrite && t.overlaps(z.lo, z.hi)); };
@@ -2038,7 +2143,10 @@ void flush_batch() {
         return;
     }
     std::uint32_t prims = static_cast<std::uint32_t>(b.prims.size() / kPrimWords);
-    const std::uint32_t hd_offset = plan_hd(prims,&prims);
+    const std::uint32_t hd_offset = [&]{
+        const GifWork::Scope sample(GifWork::hd);
+        return g_title_backdrop.batch ? title_material(g_serial) : plan_hd(prims,&prims);
+    }();
 
     // The tile lists (tiles.cpp): which tiles every shape touches, and the table and lists the raster program reads. On a threaded run the helper builds them
     // while this thread goes on with the batch, and finish_tiles fills in what they are for (the numbers in the parameter record and the command) when they are
@@ -2054,7 +2162,8 @@ void flush_batch() {
     // over (and waking the helper) costs more than building it (the God of War ship fight ends about 100 batches a frame after one shape).
     tiles::Job *const job = streamed ? streamed
                             : tiles_to_helper() && prims >= tiles::kMinJob && tiles::backlog() < tiles::kMaxBacklog ? tiles::start(b.prims.data(), prims) : nullptr;
-    plan_decodes(prims);
+    if (g_title_backdrop.batch) g_decodes.clear();
+    else plan_decodes(prims);
     const std::uint32_t prim_offset = static_cast<std::uint32_t>(b.prims.begin);  // the records stay where draw() wrote them (g_shapes, kept by commit() below); place_shapes adds the arena's size at submit
     const std::uint32_t setup_offset = arena_append(b.setups.data(), b.setups.size() * 4);
     // The mipmap table only when a setup of the batch has one (the draw program then reads it for every setup; prm 9 is ~0 otherwise)
@@ -2063,14 +2172,17 @@ void flush_batch() {
     std::uint32_t tile_offset = 0;
     tiles::Lists lists;
     if (!job) {
+        const GifWork::Scope sample(GifWork::tiles);
         tile_offset = static_cast<std::uint32_t>(g_arena.size());
         lists = tiles::build_now(b.prims.data(), prims, [](void *, std::size_t words) { return g_arena.grow(words); }, nullptr);
+        if (auto *work=GifWork::active) { work->tile_shapes+=prims; work->tile_refs+=lists.total; }
         if (tiles::logging()) tiles::note_lists(g_arena.data() + tile_offset, lists);
     }
     const std::uint32_t list_offset = tile_offset + lists.tiles * 2 + 2;
     std::uint32_t snapshot_lo, snapshot_hi;
     const std::uint32_t snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi);
     if (g_pc_scene) {
+        const GifWork::Scope sample(GifWork::scene);
         hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
         const hw::SceneBatch lb{b.prims.data(), prims, b.setups.data(), static_cast<std::uint32_t>(b.setups.size() / kSetupWords), b.fbp, b.fbw, b.fpsm, b.zbp, b.zpsm, b.zte, b.zwrite,
                                b.minx, b.miny, b.maxx, b.maxy, nullptr, 0, frame_count(), snapshot_hi > snapshot_lo};
@@ -2140,6 +2252,7 @@ bool batch_conflict(const Range &r, bool clut) {
 }
 
 void emit_pre() {
+    const GifWork::Scope sample(GifWork::upload);
     UploadCoverage coverage;
     constexpr std::size_t kCoverageFrom = 32; // small groups keep the cheap original loop
     std::size_t i = 0;
@@ -2177,10 +2290,16 @@ void emit_pre() {
             }
         }
 
-        if (g_pc_scene && !clut)
-            for (std::size_t k = i; k < j; ++k) hw::scene_writer(g_pre[k].range.lo, g_pre[k].range.hi);
         if (clut) g_commands.push_back({kLoadClut, (count + 15) / 16, 1, push_params({offset, count})});  // one workgroup per 16 palette loads (CLUT_CHUNK in gs.wgsl)
         else dispatch_linear(kUpload, total, push_params({offset, count, total}));
+        if (g_pc_scene && !clut) {
+            // This group has disjoint writes. Mirror admitted color edits at
+            // its boundary, before either the next draw or a scene seal.
+            hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
+            for (std::size_t k = i; k < j; ++k)
+                hw::scene_writer(g_pre[k].range.lo, g_pre[k].range.hi, g_pre[k].rec[2], g_pre[k].rec,
+                    [](const std::initializer_list<std::uint32_t> &p) { return push_params(p) * kParamStride; });
+        }
 
         i = j;
     }
@@ -2392,6 +2511,47 @@ void query_mapped(WGPUMapAsyncStatus status, WGPUStringView, void *, void *) {
     else g_query_pending = false;
 }
 
+// A drained CPU handoff is not a completed GPU submission. The render owner
+// admits live work after post::drain(), then either submits itself or hands
+// that slot to the single post worker. The next owner drains before reuse.
+struct LiveSubmissions {
+    static constexpr unsigned limit = 2, capture_limit = 1;
+    std::array<WGPUSubmissionIndex, limit> fences{};
+    unsigned size = 0, next = 0;
+    std::atomic<std::uint64_t> waits{0};
+
+    void admit() {
+        require_live_device();
+        // A source-bound capture can allocate a full drawable readback.
+        // Keep less overlapping work from attach until its exact capture(s)
+        // retire. This is independent of the driver's swapchain image hint.
+        const unsigned budget = g_present_capture.armed() ? capture_limit : limit;
+        while (size >= budget) {
+            const unsigned oldest = (next + limit - size) % limit;
+            // 'false' means other work is still queued, not that this
+            // particular blocking wait failed.
+            const bool empty = wgpuDevicePoll(g_device, true, &fences[oldest]);
+            require_live_device();
+            size = empty ? 0 : size - 1;
+            waits.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    void submit(WGPUCommandBuffer cmd) {
+        // Pinned wgpu-native aborts inside either submit API on queue-submit
+        // errors. Do not try to catch/retry after commands may have run.
+        const auto fence = wgpuQueueSubmitForIndex(g_queue, 1, &cmd);
+        require_live_device(); // a returned submit may have reported terminal loss via its callback
+        fences[next] = fence;
+        next = (next + 1) % limit;
+        ++size;
+    }
+    void poll() {
+        const bool empty = wgpuDevicePoll(g_device, false, nullptr);
+        require_live_device();
+        if (empty) size = 0;
+    }
+} g_live_submissions;
+
 namespace post {
 // The calls submit() makes after recording, in the same order (upload_data, the parameter records, finish, submit, the timestamps' map,
 // the poll; then present()'s present and releases).
@@ -2414,7 +2574,7 @@ void run(Job &j) {
     const auto finish_from = rb::clock_ns(profile);
     WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(j.enc, nullptr);
     require_live_device();
-    wgpuQueueSubmit(g_queue, 1, &cmd);
+    g_live_submissions.submit(cmd);
     rb::add(profile, rb::queue_submit);
     wgpuCommandBufferRelease(cmd);
     wgpuCommandEncoderRelease(j.enc);
@@ -2427,12 +2587,13 @@ void run(Job &j) {
     }
     {
         rb::Scope polling(profile, rb::post_poll_ns);
-        wgpuDevicePoll(g_device, false, nullptr);
+        g_live_submissions.poll();
     }
     if (j.view) {
         bool presented = false;
         require_live_device();
         presented = wgpuSurfacePresent(g_surface) == WGPUStatus_Success;
+        require_live_device();
         acknowledge_present(j.present_frame, presented, j.window_receipts, j.source_viewport_matches);
         if (g_present_capture.pending()) g_present_capture.complete(g_device, presented);
         wgpuTextureViewRelease(j.view);
@@ -2627,7 +2788,7 @@ void profile_submit(ReadbackCopy readback) {
     }
     WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
     require_live_device();
-    wgpuQueueSubmit(g_queue, 1, &cmd);
+    g_live_submissions.submit(cmd);
     wgpuCommandBufferRelease(cmd);
     wgpuCommandEncoderRelease(enc);
     if (n) {
@@ -2691,11 +2852,12 @@ void bench_capture() {
 
 // Browsers copy writes above about 1 MiB through a slower path, so large uploads go in pieces.
 void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackCopy readback) {
+    const GifWork::Scope sample(GifWork::submit);
     const auto profile = readback.source ? rb::render_token() : rb::Token{};
     require_live_device();
     const auto write_blit = [] {  // present()'s parameters, when this submit does not hand them to the job
         if (!post::g_blit_pending) return;
-        post::drain();
+        { const GifWork::Scope sample(GifWork::drain); post::drain(); }
         wt::write(g_queue, g_blit_params, 0, post::g_blit, sizeof post::g_blit);
         post::g_blit_pending = false;
     };
@@ -2705,13 +2867,26 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         write_blit();
         return;
     }
+    auto *const gif_work = GifWork::active;
+    if (gif_work) {
+        ++gif_work->submits;
+        gif_work->clut_loads += g_clut_loads;
+    }
     {
+        const GifWork::Scope sample(GifWork::drain);
         rb::Scope draining(profile, rb::submit_drain_ns);
         post::drain();  // the last hand-over is submitted (and its picture presented) before anything of this one reaches the queue
     }
+    { // before cache/arena writes, encoder creation, or post handoff
+        const GifWork::Scope sample(GifWork::fence);
+        g_live_submissions.admit();
+    }
     page_cache_admit(); // owner admission, before profile diversion or post handoff
     cache_flush_writes();
-    finish_tiles(true);  // the helper's lists go into the arena before it is measured, copied or uploaded
+    { // the helper's lists go into the arena before it is measured, copied or uploaded
+        const GifWork::Scope sample(GifWork::tiles);
+        finish_tiles(true);
+    }
     place_shapes();
     if(at1_scene_provenance::enabled.load(std::memory_order_relaxed))
         at1_scene_provenance::gpu_capture(g_serial,g_commands,g_param_records,
@@ -2725,16 +2900,25 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         profile_submit(readback);
         return;
     }
-    ensure_capacity();
-    const bool card_work = g_pc_scene && hw::scene_pending();
-    if (card_work) hw::scene_prepare(g_data);
+    bool card_work;
+    {
+        const GifWork::Scope detail(GifWork::buffer);
+        ensure_capacity();
+        card_work = g_pc_scene && hw::scene_pending();
+        if (card_work) hw::scene_prepare(g_data);
+    }
     if (ps2::hitch::on()) {
         for (const Command &c : g_commands) {
             ++g_hitch_now.commands[c.pipeline];
             g_hitch_now.groups[c.pipeline] += static_cast<std::uint64_t>(c.x) * c.y;
+            if (gif_work) gif_work->clut_dispatches += c.pipeline == kLoadClut;
         }
         g_hitch_now.arena_bytes += (g_arena.size() + g_shapes.begin) * 4;
         ++g_hitch_now.submits;
+        if (gif_work) {
+            gif_work->arena_bytes += (g_arena.size()+g_shapes.begin)*4;
+            gif_work->commands += g_commands.size();
+        }
     }
     // the submit thread takes the writes, finish, submit and present (post above); a present only with its surface texture (present())
     const bool async = post::enabled() && !card_work && !ps2::hitch::on() && !g_bench.configured && !hw::g_memlog
@@ -2745,6 +2929,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     const bool post_blit = post::g_blit_pending && post_writes && present_view;
     if (!post_blit) write_blit();  // first, as present() did before
     if (!post_writes) {
+        const GifWork::Scope detail(GifWork::buffer);
         upload_data();
         wt::write(g_queue, g_params, 0, g_param_records.data(), g_param_records.size() * kParamStride);
     }
@@ -2767,6 +2952,8 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         ;
     if (wt::g_on) ++wt::g_submits;
     WGPUCommandEncoder enc;
+    std::optional<GifWork::Scope> encoding;
+    if (gif_work) encoding.emplace(GifWork::encode);
     {
         wt::Scope s(wt::kEncoder);
         enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
@@ -2868,6 +3055,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         if (!g_use_owned_midpoint && g_present_capture.armed())
             g_present_capture.encode(g_device, enc, post::g_present_texture, g_picture.capture_frame, post::g_blit, g_video_limits.maxBufferSize);
     }
+    encoding.reset();
     if (async) {
         post::Job &j = post::slot();
         j.enc = enc;
@@ -2905,16 +3093,19 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     const auto finish_from = rb::clock_ns(profile);
     WGPUCommandBuffer cmd;
     {
+        const GifWork::Scope detail(GifWork::finish);
         wt::Scope s(wt::kFinish);
         cmd = wgpuCommandEncoderFinish(enc, nullptr);
     }
     {
+        const GifWork::Scope detail(GifWork::queue);
         wt::Scope s(wt::kSubmit);
         require_live_device();
-        wgpuQueueSubmit(g_queue, 1, &cmd);
+        g_live_submissions.submit(cmd);
         rb::add(profile, rb::queue_submit);
     }
     {
+        const GifWork::Scope detail(GifWork::release);
         wt::Scope s(wt::kSubmit);  // the releases belong to the submit's cost (wgpu frees the recorded commands here)
         wgpuCommandBufferRelease(cmd);
         wgpuCommandEncoderRelease(enc);
@@ -2932,8 +3123,9 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         wgpuBufferMapAsync(g_query_read, WGPUMapMode_Read, 0, 16, cb);
     }
     {
+        const GifWork::Scope detail(GifWork::poll);
         wt::Scope s(wt::kPoll);
-        wgpuDevicePoll(g_device, false, nullptr);
+        g_live_submissions.poll();
     }
     }
     g_commands.clear();
@@ -2967,12 +3159,13 @@ bool read_back(WGPUBuffer source, std::uint64_t bytes, void *out, std::uint64_t 
         { rb::Scope submitting(profile, rb::gpu_submit_ns); submit(nullptr, 0, {source, g_readback, offset, bytes}); }
         { rb::Scope draining(profile, rb::gpu_drain_after_ns); post::drain(); } // still precedes MapAsync
     } else {
+        g_live_submissions.admit();
         WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
         wgpuCommandEncoderCopyBufferToBuffer(enc, source, offset, g_readback, 0, bytes);
         WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
         require_live_device();
         page_cache_admit();
-        wgpuQueueSubmit(g_queue, 1, &cmd);
+        g_live_submissions.submit(cmd);
         wgpuCommandBufferRelease(cmd);
         wgpuCommandEncoderRelease(enc);
     }
@@ -3050,6 +3243,8 @@ void bench_start() {
         g_bench.capturing=true;
         std::fprintf(stderr,"[gpu-replay] capturing owned compute commands; no animation interpolation\n");return;
     }
+    post::drain();
+    g_live_submissions.admit();
     const std::uint64_t bytes = static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale;
     g_bench.vram_copy = make_buffer(bytes, WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc);
     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
@@ -3057,7 +3252,7 @@ void bench_start() {
     WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
     require_live_device();
     page_cache_admit();
-    wgpuQueueSubmit(g_queue, 1, &cmd);
+    g_live_submissions.submit(cmd);
     wgpuCommandBufferRelease(cmd);
     wgpuCommandEncoderRelease(enc);
     g_bench.capturing = true;
@@ -3231,9 +3426,29 @@ bool write_midpoint_preview(const std::string &path,const MidpointPreview &previ
 struct MidpointScanout {
     std::uint64_t frame{},serial_floor{};
     std::uint64_t offset{},bytes{};
-    std::vector<std::uint32_t> baseline;
+    unsigned width{},height{};
+    std::vector<std::uint32_t> baseline,pending;
     bool verified{};
 };
+
+// Display's admitted zero-origin progressive path maps sample (x,y) to GS
+// (x/scale,y/scale), exactly the inclusive packed bounds tested by raster().
+// Check the union of the two rectangles, not their enclosing rectangle.
+bool scanout_delta_owned(std::span<const std::uint32_t> a,std::span<const std::uint32_t> b,
+                         unsigned width,unsigned height,
+                         const auto &shape_a,const auto &shape_b) {
+    const auto covers=[](const auto &shape,unsigned x,unsigned y) {
+        return x>=(shape[2]&65535u)&&x<=(shape[3]&65535u)&&y>=(shape[2]>>16)&&y<=(shape[3]>>16);
+    };
+    bool changed=false;
+    for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
+        const auto at=std::size_t(y)*width+x;
+        if(a[at]==b[at])continue;
+        if(!covers(shape_a,x/g_scale,y/g_scale)&&!covers(shape_b,x/g_scale,y/g_scale))return false;
+        changed=true;
+    }
+    return changed;
+}
 
 bool midpoint_source_current(std::uint64_t frame,std::uint64_t serial_floor) {
     if(!g_midpoint_repeat_enabled||!g_scheduled_presentation||!g_surface||!g_picture.available||
@@ -3247,6 +3462,7 @@ bool midpoint_source_current(std::uint64_t frame,std::uint64_t serial_floor) {
 bool begin_midpoint_scanout(MidpointScanout &out,std::span<const BenchSubmit> prefix,
                             std::size_t target,const at1_scene_provenance::GpuReceipt &sprite,
                             const at1_scene_capture::Pair &endpoints,
+                            const BenchSubmit &right,const at1_scene_provenance::GpuReceipt &right_sprite,
                             const BenchSubmit &pending) {
     // The EE advances its clock, then enqueues kPresent, then kVblank.
     // A draw observed on source N reaches the display token for N+1.
@@ -3264,37 +3480,54 @@ bool begin_midpoint_scanout(MidpointScanout &out,std::span<const BenchSubmit> pr
     const auto next_param=std::uint64_t(next_display.param)*64;
     if(next_display.pipeline!=kDisplay||next_param>pending.params.size()||
        pending.params.size()-next_param<64)return false;
+    isolated_replay::SpritePatch unchanged;
+    if((&right==&pending&&right_sprite.source.command>=pending.commands.size()-1)||
+       !isolated_replay::make_sprite_patch(right,right_sprite,0,0,g_scale,g_tile,kRaster,unchanged))return false;
     const auto *next=pending.params.data()+next_param;
     if(next[7]||next[9]||next[3]||next[4]||next[5]!=p[5]||next[6]!=p[6]||
-       next[8]!=g_picture.blit[2]||next[8]==p[8])return false;
+       next[0]!=right_sprite.setup[1]||next[1]!=right_sprite.setup[2]||next[2]!=right_sprite.setup[3]||
+       next[8]!=g_picture.blit[2]||next[8]==p[8]||
+       (next[8]!=field_base(0)&&next[8]!=field_base(1)))return false;
     const std::uint64_t width=std::uint64_t(p[5])*g_scale,height=std::uint64_t(p[6])*g_scale;
     if(!width||!height||width!=g_picture.blit[0]||height!=g_picture.blit[1]||
        p[7]||p[9]||p[3]||p[4]||g_picture.blit[4]||p[8]!=g_picture.blit[3]||
        (p[8]!=field_base(0)&&p[8]!=field_base(1))||
        p[0]!=sprite.setup[1]||p[1]!=sprite.setup[2]||p[2]!=sprite.setup[3]||p[2]>1||
        width*height>g_field_words||width*height>(16u<<20)/4||
-       display.x!=(width+7)/8||display.y!=(height+7)/8)return false;
+       display.x!=(width+7)/8||display.y!=(height+7)/8||
+       next_display.x!=display.x||next_display.y!=display.y)return false;
     const auto lookup=[](const Command &c){return pipeline_of(c);};
     if(!g_replay->run(prefix,lookup)||!wait_gpu()||!midpoint_source_current(frame,floor))return false;
     const auto offset=std::uint64_t(p[8])*4, bytes=width*height*4;
-    std::vector<std::uint32_t> original(bytes/4), live(bytes/4);
+    std::vector<std::uint32_t> original(bytes/4), latest(bytes/4);
     if(!read_back(g_replay->working(4),bytes,original.data(),offset)||
-       !read_back(g_scratch,bytes,live.data(),offset)||original!=live)return false;
-    out={frame,floor,offset,bytes,std::move(original),false};
+       !read_back(g_scratch,bytes,latest.data(),offset)||original!=latest||
+       !read_back(g_scratch,bytes,latest.data(),std::uint64_t(next[8])*4)||
+       !scanout_delta_owned(original,latest,unsigned(width),unsigned(height),sprite.shape,right_sprite.shape))return false;
+    out={frame,floor,offset,bytes,unsigned(width),unsigned(height),std::move(original),std::move(latest),{}};
     return true;
 }
-void finish_midpoint_scanout(MidpointScanout &out) {
+void finish_midpoint_scanout(MidpointScanout &out,const auto &before,const auto &after,const auto &sample) {
     if(!midpoint_source_current(out.frame,out.serial_floor))return;
     std::vector<std::uint32_t> midpoint(out.bytes/4);
     out.verified=read_back(g_replay->working(4),out.bytes,midpoint.data(),out.offset)&&
-        midpoint!=out.baseline;
+       scanout_delta_owned(out.baseline,midpoint,out.width,out.height,before,sample)&&
+       scanout_delta_owned(out.pending,midpoint,out.width,out.height,after,sample);
 }
 void arm_midpoint_repeat(const MidpointScanout &field) {
     if(!field.verified||!midpoint_source_current(field.frame,field.serial_floor)||!g_blit_layout)return;
+    const auto pixels=g_replay->working(4);
+    const auto alignment=g_video_limits.minStorageBufferOffsetAlignment;
+    if(!pixels||!alignment||field.offset%alignment)return;
+    const auto size=wgpuBufferGetSize(pixels);
+    if(field.offset>size||field.bytes>size-field.offset)return;
+    // Bind only the validated field, rebased to zero in the shader. The
+    // verifier drops the replay writer before the render owner can repeat.
     WGPUBindGroupEntry entries[2]={WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT};
     entries[0].binding=0;
-    entries[0].buffer=g_replay->working(4); // shared by value through bind-group ownership
-    entries[0].size=WGPU_WHOLE_SIZE;
+    entries[0].buffer=pixels;
+    entries[0].offset=field.offset;
+    entries[0].size=field.bytes;
     entries[1].binding=1;
     entries[1].buffer=g_blit_params;
     entries[1].size=32;
@@ -3302,7 +3535,7 @@ void arm_midpoint_repeat(const MidpointScanout &field) {
     bd.layout=g_blit_layout;bd.entryCount=2;bd.entries=entries;
     if(const auto group=wgpuDeviceCreateBindGroup(g_device,&bd)){
         retire_owned_midpoint();
-        g_owned_midpoint={group,field.frame,field.serial_floor,g_surface_width,g_surface_height,std::uint32_t(field.offset/4)};
+        g_owned_midpoint={group,field.frame,field.serial_floor,g_surface_width,g_surface_height};
         std::fprintf(stderr,"[gpu-motion] verified private progressive scanout armed before pending source\n");
     }
 }
@@ -3313,12 +3546,13 @@ void arm_midpoint_repeat(const MidpointScanout &field) {
 // moving actor: later foreground commands must still occlude the sampled sprite.
 // This is an isolated compute replay, not permission to display the result.
 bool verify_owned_motion_prefix(const at1_scene_capture::Pair &endpoints,MidpointPreview *preview=nullptr,MidpointScanout *scanout=nullptr) {
+    if(scanout)*scanout={};
     const auto frame_end=g_replay_first_frame_end;
     if(!frame_end||frame_end>=g_bench.subs.size())return false;
     unsigned examined=0;
-    std::size_t target=frame_end;
+    std::size_t target=frame_end,right_index=0;
     isolated_replay::SpritePatch patch;
-    const at1_scene_provenance::GpuReceipt *receipt=nullptr;
+    const at1_scene_provenance::GpuReceipt *receipt=nullptr,*right_receipt=nullptr;
     for(std::size_t i=0;i<frame_end;++i) {
         const auto &sub=g_bench.subs[i];
         for(const auto &a:sub.scene) {
@@ -3335,7 +3569,7 @@ bool verify_owned_motion_prefix(const at1_scene_capture::Pair &endpoints,Midpoin
                     if(!isolated_replay::make_sprite_patch(sub,a,candidate->dx,candidate->dy,
                             g_scale,g_tile,kRaster,next))continue;
                     if(target!=frame_end)return false; // this experiment only owns one sprite
-                    target=i;patch=next;receipt=&a;
+                    target=i;patch=next;receipt=&a;right_index=j;right_receipt=&b;
                 }
             }
         }
@@ -3343,13 +3577,14 @@ bool verify_owned_motion_prefix(const at1_scene_capture::Pair &endpoints,Midpoin
     if(target==frame_end||!at1_scene_capture::consecutive(endpoints.before,endpoints.after))return false;
     const std::span<const BenchSubmit> prefix(g_bench.subs.data(),frame_end);
     const auto lookup=[](const Command &c){return pipeline_of(c);};
-    const bool complete_scanout=scanout&&begin_midpoint_scanout(*scanout,prefix,target,*receipt,endpoints,g_bench.subs.back());
+    const bool complete_scanout=scanout&&begin_midpoint_scanout(*scanout,prefix,target,*receipt,endpoints,
+        g_bench.subs[right_index],*right_receipt,g_bench.subs.back());
     const bool captured=preview&&(complete_scanout||(g_replay->run(prefix,lookup)&&wait_gpu()))&&
         read_midpoint_preview(*preview,*receipt,patch,g_replay->working(0),preview->original);
     if(!at1_scene_capture::consecutive(endpoints.before,endpoints.after))return false;
     const bool ran=g_replay->run(prefix,lookup,patch.words,patch.offset,target)&&wait_gpu()&&
         at1_scene_capture::consecutive(endpoints.before,endpoints.after);
-    if(complete_scanout&&ran)finish_midpoint_scanout(*scanout);
+    if(complete_scanout&&ran)finish_midpoint_scanout(*scanout,receipt->shape,right_receipt->shape,patch.words);
     if(captured&&ran)
         read_midpoint_preview(*preview,*receipt,patch,g_replay->working(0),preview->midpoint);
     std::fprintf(stderr,"[gpu-motion] owned midpoint VBlank %s; source=%llu->%llu; presentation-disabled\n",
@@ -4408,7 +4643,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     std::fprintf(stderr, "[shader-startup] backend=%s compiler=%s stage=module ms=%.0f\n", g_shader_backend, g_dx12_compiler ? g_dx12_compiler : "native",
                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_start).count());
     const bool hd_enabled = g_hd.enabled();
-    if(target && hd_enabled && !g_bench.configured) {
+    if(target && !g_bench.configured) {
         WGPUBufferDescriptor resident=WGPU_BUFFER_DESCRIPTOR_INIT;
         resident.size=std::min<std::uint64_t>(16u<<20,g_video_limits.maxBufferSize/16)&~std::uint64_t(3);
         resident.usage=WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst;
@@ -5015,7 +5250,7 @@ void draw(const State &st, const Vertex *v, int count) {
         cache.mip[0]==0 && (setup[15]&255u)<=11 && (setup[15]>>8)<=11 && setup[14]==PSMCT32 && setup[3]==PSMCT32 && !(setup[12]&31u);
     const bool nearest_probe = g_scale > 1 && (flags & 2u) && !(flags & 16384u) &&
         rt_window.scan(frame_count());
-    if (g_scale > 1 && (flags & 2u) && ((flags & 16384u) || nearest_probe || exact_candidate)) {
+    if (!g_title_backdrop.batch && g_scale > 1 && (flags & 2u) && ((flags & 16384u) || nearest_probe || exact_candidate)) {
         int rect[4];
         if (texel_rect(setup, v, count, prim, fst, rect)) {
             const Range used = region(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3]);
@@ -5061,7 +5296,22 @@ void draw(const State &st, const Vertex *v, int count) {
                                 (1u<<(setup[15]&255u))-1,(1u<<(setup[15]>>8))-1);
         if (source.lo<source.hi && source.hi<=kMemorySize && !rendered(source)) rec[1]|=hw::kSceneStaticTexture;
     }
-    if (g_pc_scene && scene_static_sprite_texture(setup,rec)) rec[1]|=hw::kSceneStaticSprite;
+    if (g_pc_scene && scene_static_sprite_texture(setup,rec)) {
+        // Bounded QA negative control: discard only the old title-strip
+        // mitigation. Leave certified sampling for all other sprite shapes.
+        bool unclamped_strip = false;
+        if (setup[14] == PSMCT24 && setup[15] == (10u | 5u<<8) &&
+            v[0].u == 8 && v[0].v == 8 && v[1].u == 640*16+8 && v[1].v == 32*16+8) {
+            static const bool unclamped = [] {
+                const auto *mode = std::getenv("PS2_AT1_TITLE_ORIGINAL");
+                if (!mode || std::strcmp(mode,"unclamped")) return false;
+                std::fputs("[native-title] QA restored unmitigated 640x32 CT24 sampling\n",stderr);
+                return true;
+            }();
+            unclamped_strip = unclamped;
+        }
+        if (!unclamped_strip) rec[1]|=hw::kSceneStaticSprite;
+    }
     rec[0] = setup_index;
     rec[2] = static_cast<std::uint32_t>(minx) | (static_cast<std::uint32_t>(miny) << 16);
     rec[3] = static_cast<std::uint32_t>(maxx) | (static_cast<std::uint32_t>(maxy) << 16);
@@ -5084,6 +5334,97 @@ void draw(const State &st, const Vertex *v, int count) {
         g_why = kWhySize;
         emit_all();
     }
+}
+
+namespace {
+void emit_title(const State &s, const Vertex (&v)[2], std::shared_ptr<const at1::hd::Image> image) {
+    emit_all();
+    g_title_backdrop.batch = std::move(image);
+    ++g_setup_generation;
+    draw(s, v, 2);
+    emit_all();
+    ++g_setup_generation;
+    g_title_backdrop.batch.reset();
+}
+}
+
+bool can_draw_fmv() {
+    return g_mode == Mode::primary && g_device && !g_bench.configured && !g_profile_out &&
+        !g_title_backdrop.count && !g_title_backdrop.batch && !g_image.active;
+}
+
+void draw_fmv(const State &s, const Vertex (&v)[2], std::shared_ptr<const ::at1::hd::Image> image) {
+    emit_title(s,v,std::move(image));
+}
+
+bool prepare_title(const State &s, const at1_title_backdrop::Plan &plan) {
+    auto &title = g_title_backdrop;
+    if (g_mode != Mode::primary || !g_device || g_bench.configured || g_profile_out || title.count || g_image.active ||
+        !plan.count || plan.count > 2 || plan.x > 65535u - 640u*16 || plan.y > 65535u - 448u*16 ||
+        (!plan.direct && ((s.ctx[0].clamp & 0xau) || ((s.ctx[0].tex1 >> 2) & 7u)))) return false;
+    std::array<std::shared_ptr<const at1::hd::Image>, 2> images;
+    try {
+        for (unsigned i = 0; i < plan.count; ++i) {
+            images[i] = title.image(plan.layers[i].rgb);
+            if (!images[i]) return false;
+        }
+    } catch (const std::bad_alloc &) { return false; }
+    if (plan.direct) {
+        if (plan.count != 1 || (plan.frame_page != 0 && plan.frame_page != 140)) return false;
+        State copy{};
+        copy.prmodecont = copy.colclamp = 1;
+        copy.prim = 0x116; // sprite, TME, FST, no ABE or fog
+        auto &c = copy.ctx[0];
+        c.frame = plan.frame_page | (10ull << 16) | (1ull << 24);
+        c.scissor = (639ull << 16) | (447ull << 48);
+        c.tex0 = (10ull << 14) | (1ull << 20) | (10ull << 26) | (9ull << 30) | (1ull << 35); // CT24 DECAL/RGB
+        Vertex vertices[2]{};
+        vertices[0].a = vertices[1].a = 128;
+        vertices[1].u = vertices[1].x = 640u*16;
+        vertices[1].v = vertices[1].y = 448u*16;
+        emit_title(copy, vertices, std::move(images[0]));
+        title.direct.fetch_add(1,std::memory_order_relaxed);
+        return true;
+    }
+    title.images = std::move(images);
+    title.x = plan.x; title.y = plan.y; title.tex0 = plan.tex0;
+    for (unsigned i = 0; i < plan.count; ++i) title.rgba[i] = plan.layers[i].rgba;
+    title.cursor = 0;
+    title.count = plan.count;
+    title_pending = true;
+    (plan.count == 1 ? title.one : title.two).fetch_add(1,std::memory_order_relaxed);
+    return true;
+}
+
+void reset_title() {
+    auto &title = g_title_backdrop;
+    title.cursor = title.count = 0;
+    title.images = {};
+    title_pending = false;
+}
+
+void consume_title_sprite(const State &s, const Vertex *v) {
+    auto &title = g_title_backdrop;
+    // Use the actual packet state for TEST, ALPHA, TEXA, FRAME, XYOFFSET,
+    // SCISSOR and TEX1; only the image extent/UV endpoints change.
+    State whole = s;
+    whole.ctx[0].tex0 = (s.ctx[0].tex0 & ~(15ull << 30)) | (9ull << 30);
+    Vertex expanded[] = {v[0], v[1]};
+    expanded[1].y += (at1_title_backdrop::height - 32) * 16;
+    expanded[1].v += (at1_title_backdrop::height - 32) * 16;
+    emit_title(whole, expanded, title.images[title.cursor++]);
+    if (title.cursor == title.count) reset_title();
+}
+
+bool draw_title_sprite(const State &s, const Vertex *v, int count) {
+    auto &title = g_title_backdrop;
+    if (!title.count || count != 2 || (s.prim & 0x7ffu) != 0x156u || !(s.prmodecont & 1u) || s.ctx[0].tex0 != title.tex0) return false;
+    const auto color = [](const Vertex &a) { return a.r | (std::uint32_t(a.g) << 8) | (std::uint32_t(a.b) << 16) | (std::uint32_t(a.a) << 24); };
+    if (v[0].x != title.x || v[1].x != title.x + 640u*16 || v[0].y != title.y || v[1].y != title.y + 32u*16 ||
+        v[0].u != 8 || v[1].u != 640u*16 + 8 || v[0].v != 8 || v[1].v != 32u*16 + 8 ||
+        color(v[0]) != title.rgba[title.cursor] || color(v[1]) != title.rgba[title.cursor]) return false;
+    consume_title_sprite(s, v);
+    return true;
 }
 
 void image_begin(const State &s) {
@@ -5129,7 +5470,7 @@ void local_copy(const State &s) {
         const int dx = static_cast<int>(pos >> 32) & 0x7FF, dy = static_cast<int>(pos >> 48) & 0x7FF;
         const Range to = pages(std::uint32_t(buf >> 32) & 0x3FFFu, std::uint32_t(buf >> 48) & 0x3Fu, std::uint32_t(buf >> 56) & 0x3Fu,
                                dx, dy, dx + static_cast<int>(w) - 1, dy + static_cast<int>(h) - 1);
-        hw::scene_writer(to.lo, to.hi);
+        hw::scene_writer(to.lo, to.hi, std::uint32_t(buf >> 56) & 0x3Fu);
     }
 
     if (stat::g_on) stat::local_copy(static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu,
@@ -5160,6 +5501,9 @@ void local_copy(const State &s) {
 }
 
 void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
+    const GifWork::Scope sample(GifWork::clut);
+    const bool observe = observe_locale_clut();
+    const bool pending_image = observe && g_image.active;
     flush_image();
     const std::uint32_t psm = static_cast<std::uint32_t>(tex0 >> 20) & 0x3Fu;
     const std::uint32_t cpsm = (static_cast<std::uint32_t>(tex0 >> 51) & 0xFu) == 0 ? PSMCT32 : static_cast<std::uint32_t>(tex0 >> 51) & 0xFu;
@@ -5173,9 +5517,32 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
     const std::uint32_t rec[10] = {g_clut_slot, next, cbp, cpsm, csm, static_cast<std::uint32_t>(tex0 >> 56) & 0x1Fu, (psm == PSMT8 || psm == PSMT8H) ? 1u : 0u, cbw, cou, cov};
     ++g_clut_requests;
     if (current_clut_reusable(rec)) { ++g_clut_reused; return; }
+    if (observe && g_clut_observation.serial != g_serial) g_clut_observation = {g_serial, 0};
+    op.range = csm ? region(cbp, cbw, cpsm, static_cast<int>(cou * 16), static_cast<int>(cov), static_cast<int>(cou * 16 + 255), static_cast<int>(cov))
+                   : region(cbp, 1, cpsm, 0, 0, 15, 15);
+    bool candidate = observe && !pending_image && !g_image.active && !g_current_clut.legacy &&
+                     current_clut_source_unchanged(rec) && op.range.hi <= kMemorySize;
+    // Even a broader queue_pre range must not require a pending draw to flush.
+    // Do not use the mutating batch_conflict() for this diagnostic check.
+    if (candidate && !g_batch.prims.empty()) {
+        const auto &b = g_batch;
+        const auto overlaps = [&](auto bp, auto psm) {
+            return region(bp, b.fbw, psm, b.minx, b.miny, b.maxx, b.maxy).overlaps(op.range.lo, op.range.hi);
+        };
+        candidate = !overlaps(b.fbp, b.fpsm) && !(b.zte && overlaps(b.zbp, b.zpsm));
+    }
+    bool full = false;
+    std::uint32_t full_loads = 0;
+    double full_ms = 0;
     if (g_clut_loads + 2 >= kClutSlots) {
+        full = true;
+        if (auto *work=GifWork::active) ++work->clut_full;
+        const bool time_full = observe && GifWork::active;
+        full_loads = g_clut_loads;
+        const auto start = time_full ? ps2::hitch::Clock::now() : ps2::hitch::Clock::time_point{};
         emit_all();
         submit();
+        if (time_full) full_ms = ps2::hitch::ms_since(start);
     }
     std::memcpy(op.rec, rec, sizeof rec);
     {  // word 10: the slot entries the load writes, for load_clut in gs.wgsl (clut_entry): the first, and how many from there (wrapping at 512)
@@ -5183,14 +5550,27 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
         const std::uint32_t csa = rec[5], start = csm ? (csa * 16u) & 511u : eight ? 0u : (csa & 15u) * 16u;
         op.rec[10] = start | (eight ? 256u : 16u) << 16;
     }
-    op.range = csm ? region(cbp, cbw, cpsm, static_cast<int>(cou * 16), static_cast<int>(cov), static_cast<int>(cou * 16 + 255), static_cast<int>(cov))
-                   : region(cbp, 1, cpsm, 0, 0, 15, 15);
     queue_pre(op);
     hd_bind_sources();
+    // Check after the real bind to catch a newly published source catalog or
+    // tracking allocation. A partial load inherits every non-written entry;
+    // the two unchanged stamps prove the written values and validity as well.
+    const bool would_reuse = candidate && g_current_clut.hd == g_hd.palette_observation() &&
+                            g_current_clut.battle == g_battle_probe.palette_observation();
+    if (observe) {
+        if (!full) g_clut_observation.would_reuse += would_reuse;
+        else if (full_ms > ps2::hitch::threshold_ms()) {
+            // This request actually allocates in the next epoch. Report its
+            // counterfactual separately from the loads that filled this one.
+            std::fprintf(stderr, "[hitch-clut] frame=%llu submit_epoch=%llu clut_loads=%u would_reuse=%u trigger_would_reuse=%u full_ms=%.2f\n",
+                static_cast<unsigned long long>(frame_count()), static_cast<unsigned long long>(g_clut_observation.serial),
+                full_loads, g_clut_observation.would_reuse, unsigned(would_reuse), full_ms);
+        }
+    }
     g_hd.palette_load(op.rec);
     if (g_battle_probe.tracking()) g_battle_probe.palette_load(op.rec);
     if (g_dec_on) id_clut(op.rec);
-    remember_current_clut(op.rec);  // after queue_pre flushed any pending source writer
+    remember_current_clut(op.rec, observe);  // after queue_pre flushed any pending source writer
     g_clut_slot = next;
     ++g_clut_loads;
 }
@@ -5457,6 +5837,18 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
 }
 
 void stats() {
+    const auto load = [](const auto &n) { return static_cast<unsigned long long>(n.load(std::memory_order_relaxed)); };
+    const auto &title=g_title_backdrop;
+    if(load(title.one)||load(title.two)||load(title.direct)) {
+        std::fprintf(stderr,"[native-title] admitted_one=%llu admitted_two=%llu admitted_direct=%llu layers=%llu content_hits=%llu content_misses=%llu\n",
+                     load(title.one),load(title.two),load(title.direct),load(title.layers),load(title.hit),load(title.miss));
+        for(unsigned i=1;i<g_title_io.size();++i) {
+            const auto &io=g_title_io[i];
+            if(load(io.host)||load(io.fills)||load(io.reads))
+                std::fprintf(stderr,"[native-title-io] material=%u%s host_uploads=%llu resident_fills=%llu resident_reads=%llu\n",
+                             i,i==17?"+":"",load(io.host),load(io.fills),load(io.reads));
+        }
+    }
     const auto hud_accepted = g_hud_accepted.load(std::memory_order_relaxed);
     const auto hud_refused = g_hud_refused.load(std::memory_order_relaxed);
     const auto encounter_hidden = g_hud_encounter_qa_hidden.load(std::memory_order_relaxed);
@@ -5480,6 +5872,9 @@ void stats() {
     std::fprintf(stderr, "[gpu] %llu submits, dispatches:", static_cast<unsigned long long>(g_submits));
     for (int i = 0; i < kPipelines; ++i) std::fprintf(stderr, " %s %llu", kEntryPoints[i], static_cast<unsigned long long>(g_dispatches[i]));
     std::fprintf(stderr, "\n");
+    std::fprintf(stderr, "[gpu] live submission limit=%u capture limit=%u oldest-fence waits=%llu\n",
+                 LiveSubmissions::limit, LiveSubmissions::capture_limit,
+                 static_cast<unsigned long long>(g_live_submissions.waits.load(std::memory_order_relaxed)));
     std::fprintf(stderr, "[gpu] CLUT: %llu requests, %llu current-slot reuses (generation-valid, native no-HD only)\n",
                  static_cast<unsigned long long>(g_clut_requests), static_cast<unsigned long long>(g_clut_reused));
     std::fprintf(stderr, "[gpu] mipmaps: %llu setups (%llu shapes) read levels above 0, %llu setups (%llu shapes) only pick the filter per pixel\n",
@@ -5539,7 +5934,9 @@ static WGPUPresentMode choose_surface_mode(const WGPUSurfaceCapabilities &caps, 
     if (request<0 || request>=int(kWindowPresentModes.size())) return WGPUPresentMode_Undefined;
     if (request && offered(kWindowPresentModes[request])) return kWindowPresentModes[request];
     if (request && !allow_auto) return WGPUPresentMode_Undefined;
-    for (const auto mode:{WGPUPresentMode_Mailbox,WGPUPresentMode_Immediate,WGPUPresentMode_Fifo})
+    // Default never opts into tearing. Immediate and relaxed FIFO remain
+    // explicit requests, not a fallback or evidence of physical VRR.
+    for (const auto mode:{WGPUPresentMode_Mailbox,WGPUPresentMode_Fifo})
         if (offered(mode)) return mode;
     return WGPUPresentMode_Undefined;
 }
@@ -5635,22 +6032,26 @@ bool attach_surface(const SurfaceTarget &target) {
             break;
         }
     g_present_capture.configure(caps.usages, g_surface_format);
-    g_present_mode = WGPUPresentMode_Fifo;
-    for (const WGPUPresentMode wanted : {WGPUPresentMode_Immediate, WGPUPresentMode_Mailbox})
-        for (std::size_t i = 0; i < caps.presentModeCount; ++i)
-            if (caps.presentModes[i] == wanted) g_present_mode = wanted;
-    // PS2_PRESENT_MODE=fifo, relaxed, mailbox or immediate asks for one mode (when the surface offers it); PS2_FRAME_LATENCY=1..8 sets how many
-    // pictures the swap chain keeps in flight. Both are for experiments (docs/speed.md); the log line below says what is used.
+    g_boot_present_request = 0;
     if (std::string want = os::env("PS2_PRESENT_MODE"); !want.empty()) {
         for (char &c : want) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         const WGPUPresentMode asked = want == "fifo" ? WGPUPresentMode_Fifo : want == "relaxed" ? WGPUPresentMode_FifoRelaxed : want == "mailbox" ? WGPUPresentMode_Mailbox : want == "immediate" ? WGPUPresentMode_Immediate : WGPUPresentMode_Undefined;
         g_boot_present_request=int(std::find(kWindowPresentModes.begin(),kWindowPresentModes.end(),asked)-kWindowPresentModes.begin());
-        bool offered = false;
-        for (std::size_t i = 0; i < caps.presentModeCount; ++i) offered |= caps.presentModes[i] == asked;
-        if (offered) g_present_mode = asked;
-        else std::fprintf(stderr, "[gpu] PS2_PRESENT_MODE=%s is not fifo, relaxed, mailbox or immediate, or this surface does not offer it: ignored\n", want.c_str());
+        if ((want != "auto" && !g_boot_present_request) ||
+            (g_boot_present_request && choose_surface_mode(caps,g_boot_present_request,false)==WGPUPresentMode_Undefined))
+            std::fprintf(stderr, "[gpu] PS2_PRESENT_MODE=%s unavailable; using Auto policy\n", want.c_str());
     }
-    if (const int latency = std::atoi(os::env("PS2_FRAME_LATENCY").c_str()); latency >= 1 && latency <= 8) g_frame_latency = static_cast<std::uint32_t>(latency);
+    g_present_mode = choose_surface_mode(caps,g_boot_present_request,true);
+    if (g_present_mode == WGPUPresentMode_Undefined) {
+        std::fprintf(stderr, "[gpu] surface attach refused: no supported presentation mode for the request\n");
+        wgpuSurfaceCapabilitiesFreeMembers(caps);
+        wgpuSurfaceRelease(g_surface);
+        g_surface = nullptr;
+        return surface_attach_failed();
+    }
+    const auto latency_request = os::env("PS2_FRAME_LATENCY");
+    g_frame_latency = latency_request.size() == 1 && latency_request[0] >= '0' && latency_request[0] <= '8'
+                      ? static_cast<std::uint32_t>(latency_request[0] - '0') : 0;
     {
         std::string offers;
         for (std::size_t i = 0; i < caps.presentModeCount; ++i) offers += std::string(i ? ", " : "") + present_mode_name(caps.presentModes[i]);
@@ -6056,6 +6457,7 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
         if (frame) native_pointer_presented(frame, false); // cap retirement is not a native error
         return true;
     }
+    g_live_submissions.admit(); // don't hold a swapchain image across a backlog wait
     start_present(frame);
     static FakeStatus fake;
     WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
@@ -6101,6 +6503,7 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
             require_live_device();
             presented = wgpuSurfacePresent(g_surface) == WGPUStatus_Success;
         }
+        require_live_device();
         // Browser implicit presentation is not an established native ack point.
         acknowledge_present(frame, presented, g_encoded_window_receipts, g_picture.source_viewport_matches);
         if (g_present_capture.pending()) g_present_capture.complete(g_device, presented);
@@ -6287,6 +6690,7 @@ bool present_again() {
     // upload and batch referencing it. Retained display fields stay disjoint;
     // this does not run display_params or advance source/deinterlace history.
     flush_all();
+    g_live_submissions.admit(); // after flush, before taking a source token or surface image
     // Fields, deinterlace selection and resolved DAR belong to the source.
     // Destination dimensions and host-only postfilter follow live settings.
     const auto rect = native_video::fit(static_cast<int>(g_surface_width), static_cast<int>(g_surface_height), g_picture.widescreen);
@@ -6339,7 +6743,7 @@ bool present_again() {
         } reset_owned_repeat;
         if(midpoint) {
             g_use_owned_midpoint=midpoint_source_current(g_owned_midpoint.frame,g_owned_midpoint.serial_floor);
-            if(g_use_owned_midpoint)post::g_blit[2]=g_owned_midpoint.scratch_base;
+            if(g_use_owned_midpoint)post::g_blit[2]=post::g_blit[3]=0; // packed field is bound at its own offset
             else frame=g_pending_present_frame.exchange(0); // stale sample: present and ACK the newer original now
             start_present(frame);
         }
@@ -6351,6 +6755,7 @@ bool present_again() {
     bool presented = false;
     require_live_device();
     presented = wgpuSurfacePresent(g_surface) == WGPUStatus_Success;
+    require_live_device();
     acknowledge_present(frame, presented, g_encoded_window_receipts, g_picture.source_viewport_matches);
     if (g_present_capture.pending()) g_present_capture.complete(g_device, presented);
     wgpuTextureViewRelease(target);
@@ -6408,12 +6813,14 @@ bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, s
         const std::uint32_t param = display_params(src, 0);
         push_display(src, param);
         submit();
+        post::drain(); // order display compute and its CPU handoff before the copy
+        g_live_submissions.admit();
         WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
         wgpuCommandEncoderCopyBufferToBuffer(enc, g_scratch, 0, slot->buffer, 0, bytes);
         WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
         require_live_device();
         page_cache_admit();
-        wgpuQueueSubmit(g_queue, 1, &cmd);
+        g_live_submissions.submit(cmd);
         wgpuCommandBufferRelease(cmd);
         wgpuCommandEncoderRelease(enc);
         slot->busy = true;

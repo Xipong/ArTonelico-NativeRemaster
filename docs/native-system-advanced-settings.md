@@ -4,8 +4,18 @@ Open **Options → PC Settings** from the title screen or **System → PC Settin
 while playing. Choose **Resolution** for the window size. The basic page also
 holds Fullscreen, Present cap, Game & display settings, and Audio settings.
 The PC submenu retains the original System artwork, selection plates and arrows.
-Only the labels are replaced by the native glyph path; there is no separate
-full-window settings panel. The font and settings transaction are unchanged.
+Help and transaction status share a separate, non-interactive well below the
+seven choices. It uses the original Sound panel's fill, frame atlas,
+horizontal position, width and left caption inset. The frame keeps its
+original eight-pixel top and bottom bands and resizes the middle, without
+speaker art or the option bezel. Five source pixels separate the well from
+the last option's full bezel. The two-line well uses the same source anchor
+in both aspects and follows the existing scene projection. There is no host
+overlay.
+The typed glyph renderer measures and wraps the selected caption using the
+same face, logical size and fade as the other PC text. The original type-15
+fallback uses two bounded CP932 lines. Help does not add a selector row or
+mouse target, and it does not change the settings transaction.
 Rows keep the original shallow staircase in both 4:3 and 16:9. Each row's text,
 selection highlight, arrow positions and pointer bounds follow that row.
 On the native wide route, the original plates and the glyph canvas are

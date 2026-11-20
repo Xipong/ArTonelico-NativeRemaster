@@ -18,7 +18,7 @@ def test_scene_gpu_provenance(tmp_path):
 
 def test_scene_gpu_source_boundaries():
     source=(ROOT/'upstream/runtime/runtime/src/gs/gpu/gpu.cpp').read_text()
-    draw=source[source.index('    const bool fresh_batch = b.prims.empty();'):]
+    draw=source[source.index('void draw(const State &st, const Vertex *v, int count) {'):]
     assert draw.index('b.prims.append(rec, kPrimWords);')<draw.index('at1_scene_provenance::gpu_shape(')<draw.index('kStreamStep')
     batch=source[source.index('void flush_batch()'):source.index('[[gnu::noinline]] void batch_ranges_now')]
     assert batch.index('g_commands.push_back({kRaster,')<batch.index('at1_scene_provenance::gpu_batch(')<batch.index('b.prims.commit();')

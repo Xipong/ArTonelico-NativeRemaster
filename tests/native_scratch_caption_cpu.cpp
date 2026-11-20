@@ -3,7 +3,7 @@
 #include "at1_system_menu.hpp"
 #include "ps2/mmi.hpp"
 #include "at1_model_transport.hpp"
-#include "at1_scene_provenance.hpp"
+#include "at1_scene_capture.hpp"
 // Localize existing formatting warnings in the real dormant HSE observer;
 // keep the fixture and extracted DMA body under the unchanged -Werror gate.
 #pragma GCC diagnostic push

@@ -3,9 +3,13 @@
 #include "../gs.hpp"
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 #include "at1_native_ui.hpp"
 #include "at1_window_ui.hpp"
+#include "at1_title_backdrop.hpp"
+
+namespace at1::hd { struct Image; }
 
 namespace ps2::gs::gpu {
 
@@ -29,6 +33,14 @@ extern Mode g_current_mode;  // set by init(); read through mode() on every shap
 inline Mode mode() { return g_current_mode; }
 bool init(Mode m, const SurfaceTarget *target = nullptr);
 void draw(const State &s, const Vertex *v, int count);
+bool prepare_title(const State &, const at1_title_backdrop::Plan &);
+inline bool title_pending = false; // owned by the GS render thread
+bool draw_title_sprite(const State &, const Vertex *, int);
+// Only the fully validated, immutable title GIF replay may consume this.
+void consume_title_sprite(const State &, const Vertex *);
+bool can_draw_fmv();
+void draw_fmv(const State &, const Vertex (&)[2], std::shared_ptr<const ::at1::hd::Image>);
+void reset_title();
 // Render owner: atomic admission, owned canvas copy, ordered framebuffer write.
 bool draw_native_ui(const State &, const at1::native_ui::Canvas &, const char **reason = nullptr);
 // Render owner: owned full-window layer, sealed only with its exact source frame.

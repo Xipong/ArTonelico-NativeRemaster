@@ -140,8 +140,8 @@ def instrument(folder, output, elf, binding):
     receipt={'format':'at1-name-unit-output-v1','input':binding,
              'instrumenter_sha256':sha(Path(__file__).read_bytes()),
              'module_sources':{n:sha((project/n).read_bytes()) for n in ('native/at1_name_text.cpp','native/at1_name_text.hpp')},
-             'hooks':{'00116588':'unit_0005.cpp','00117640':'unit_0005.cpp'},'native_name_ids':list(range(1,11)),
-             'outline':{'radius_pixels':1,'white_passes':8,'fill_passes':1,'fill_rgb555':list((0x1918,0x5138,0x592e,0x2a26,0x09f8,0x2a26,0x592e,0x5138,0x65a6,0x39ce))},
+             'hooks':{'00116588':'unit_0005.cpp','00117640':'unit_0005.cpp'},'native_name_ids':[*range(1,11),49],
+             'outline':{'radius_pixels':1,'white_passes':8,'fill_passes':1,'fill_rgb555':[0x1918,0x5138,0x592e,0x2a26,0x09f8,0x2a26,0x592e,0x5138,0x65a6,0x39ce,0x09f8]},
              'files':{n:sha(b) for n,b in transformed.items()}}
     output.parent.mkdir(parents=True,exist_ok=True);output.mkdir()
     try:

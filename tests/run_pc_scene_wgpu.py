@@ -115,17 +115,23 @@ def check_point_atlas(actual, width, height):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('trace', type=Path, help='private native.log with the complete retail battle draw trace for frame 27998')
+    parser.add_argument('trace', type=Path, nargs='?', help='private native.log with the complete retail battle draw trace for frame 27998')
+    parser.add_argument('--title-strips', action='store_true', help='asset-free CT24 title seam and intentional repeat regression')
     args = parser.parse_args()
+    if args.title_strips == (args.trace is not None):
+        parser.error('provide either the retail trace or --title-strips')
     obj = Path(os.environ['AGENT_OBJ_DIR'])
-    trace = args.trace.read_bytes()
-    records = [json.loads(line.partition(b' ')[2]) for line in trace.splitlines() if line.startswith(b'[gs-raw] ')]
-    assert len(records) == 635 and all(r['render_frame'] == 27998 and r['primitive'] == i and r['admitted_by_draw_filter'] for i, r in enumerate(records))
-    def words(r):
-        vs = r['vertices']
-        return [*(r[k] for k in REGS), len(vs), *(x for v in vs for k in ('xyz','uv','rgba','stq_bits','fog') for x in (v[k] if k != 'fog' else [v[k]]))]
     draws = obj/'draws.txt'
-    draws.write_text(f'{len(records)}\n' + '\n'.join(' '.join(map(str, words(r))) for r in records) + '\n')
+    report = {'textures': 'deterministic test data, not retail artwork', 'cases': []}
+    if args.trace is not None:
+        trace = args.trace.read_bytes()
+        records = [json.loads(line.partition(b' ')[2]) for line in trace.splitlines() if line.startswith(b'[gs-raw] ')]
+        assert len(records) == 635 and all(r['render_frame'] == 27998 and r['primitive'] == i and r['admitted_by_draw_filter'] for i, r in enumerate(records))
+        def words(r):
+            vs = r['vertices']
+            return [*(r[k] for k in REGS), len(vs), *(x for v in vs for k in ('xyz','uv','rgba','stq_bits','fog') for x in (v[k] if k != 'fog' else [v[k]]))]
+        draws.write_text(f'{len(records)}\n' + '\n'.join(' '.join(map(str, words(r))) for r in records) + '\n')
+        report.update(trace_sha256=hashlib.sha256(trace).hexdigest(), draw_records=len(records))
     bounds = obj/'boundaries.cpp'
     existing = (ROOT/'tests/tim1_gs_gpu_boundaries.cpp').read_text().split('// Experimental hardware raster route')[0]
     bounds.write_text(existing + 'namespace ps2 { unsigned video_options(){return 0;} namespace hitch { double thread_cpu_ms(){return 0;} } }\n')
@@ -139,7 +145,7 @@ def main():
                       + function(gs,'std::uint32_t bits_per_pixel(') + function(gs,'void swizzle_tables(')
                       + function(gs,'std::uint32_t address32(') + function(gs,'void mip_levels(') + '}\n')
     shaders = obj/'shaders.cpp'
-    symbols = [('kHwShader','hwdraw.wgsl'), ('kGsShader','gs.wgsl'), ('kBlitShader','blit.wgsl')]
+    symbols = [('kHwShader','hwdraw.wgsl'), ('kGsShader','gs.wgsl'), ('kBlitShader','blit.wgsl'), ('kWindowUiShader','window_ui.wgsl')]
     shaders.write_text('\n'.join(f'extern const char {sym}[]=R"PCSCENE({(G/name).read_text()})PCSCENE";' for sym,name in symbols))
     exe = obj/'pc-scene.exe'
     env = {k:v for k,v in os.environ.items() if not k.startswith('PS2_')}
@@ -158,16 +164,20 @@ def main():
     subprocess.run([str(COMPILER),'-static-libgcc','-static-libstdc++',*objects,winpath(WGPU/'lib/libwgpu_native.dll.a'),
                     '-luser32','-lsynchronization','-Wl,--gc-sections','-o',winpath(exe)],check=True,env=env,timeout=120)
     quote = lambda s: "'" + str(s).replace("'", "''") + "'"
-    report = {'trace_sha256': hashlib.sha256(trace).hexdigest(), 'draw_records': len(records), 'textures': 'deterministic test data, not retail artwork', 'cases': []}
+
     for pct,w,h in ((100,2560,1440),(125,3200,1800)):
         dst = obj/str(pct)
         script = ("$ErrorActionPreference='Stop'; $env:PS2_GPU_SCENE_LOG='1'; $env:PS2_GPU_BACKEND='vulkan'; "
-                  "$env:PS2_GPU_SUBMIT_THREAD='0'; $env:PS2_TILE_THREAD='0'; " + f"$env:PS2_SCALE='{4 if pct == 100 else 5}'; "
+                  "$env:PS2_GPU_SUBMIT_THREAD='0'; $env:PS2_TILE_THREAD='0'; " + f"$env:PS2_SCALE='{1 if args.title_strips else 4 if pct == 100 else 5}'; "
                   + '$env:PATH=' + quote(winpath(WGPU/'lib')) + "+';'+$env:PATH; & ")
-        script += ' '.join(map(quote,[winpath(exe), winpath(draws), pct, winpath(dst)]))
+        script += ' '.join(map(quote,[winpath(exe), '--title-strips' if args.title_strips else winpath(draws), pct, winpath(dst)]))
         proc = subprocess.run([POWERSHELL,'-NoProfile','-NonInteractive','-Command', script+'; exit $LASTEXITCODE'], env=env, capture_output=True, text=True, timeout=120)
         print(proc.stdout+proc.stderr, flush=True)
-        assert proc.returncode == 0 and f'PASS retail draw replay {w}x{h}' in proc.stdout and 'Validation Error' not in proc.stderr
+        marker = 'title strips' if args.title_strips else 'retail draw replay'
+        assert proc.returncode == 0 and f'PASS {marker} {w}x{h}' in proc.stdout and 'Validation Error' not in proc.stderr
+        if args.title_strips:
+            report['cases'].append({'percent':pct, 'extent':[w,h], 'native':proc.stdout.splitlines()})
+            continue
         shape = (h, (w + 63) // 64 * 64, 4)
         raster = np.fromfile(f'{dst}-raw.rgba', np.uint8).reshape(shape)[:, :w]
         point_atlas = np.fromfile(f'{dst}-point-atlas.rgba', np.uint8).reshape(shape)[:, :w]
