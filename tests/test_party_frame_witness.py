@@ -54,12 +54,24 @@ def main():
     producers['frame_init']=part(s7,0x11fbf0,0x11fc64)
     prologue=part(s5,0x116588,0x116608).split('    c.r[15].sd[0] = static_cast<std::int32_t>(0x00A80000u);')[0]
     producers['geometry']=prologue+'goto L_0011700C;\n'+part(s5,0x11700c,0x11715c)+'c.pc=0x11715c; return;\n'
-    bodies=''.join(f'void {n}(Cpu &c,unsigned depth){{\n'+body+'}\n' for n,body in producers.items())
+    # Slices have two arguments; their dispatcher has three. Keep the actual
+    # call and return, but not the translator's same-signature tail-call ABI.
+    for name in producers:
+        producers[name] = producers[name].replace('[[clang::musttail]] return unit_0006(', 'return unit_0006(')
+    bounds_guard = 'namespace ps2 { void slow_ld128(std::uint32_t, Reg128&) { throw std::runtime_error("unexpected IO128 read"); } }\n'
+    bodies=bounds_guard+''.join(f'void {n}(Cpu &c,unsigned depth){{\n'+body+'}\n' for n,body in producers.items())
     fixture=(ROOT/'tests/party_frame_witness.cpp').read_text().replace('// PRODUCERS',bodies)
     with tempfile.TemporaryDirectory() as d:
         p=Path(d);cpp=p/'category.cpp';exe=p/'category';cpp.write_text(fixture)
         flags=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie'] if os.environ.get('AT1_SYSTEM_MENU_SANITIZE')=='1' else []
         subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes',*flags,'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(cpp),str(ROOT/'native/at1_widescreen.cpp'),'-o',str(exe)],check=True)
         subprocess.run([str(exe),str(elf)],check=True)
-if __name__=='__main__':main()
+
+
+def test_party_frame_witness(wide_stage):
+    main()
+
+
+if __name__ == '__main__':
+    main()
 

@@ -69,7 +69,7 @@ int main(int argc,char **argv){
         const std::u32string rows[]={U"Настройки ПК",U"Разрешение: 3840 x 2160",U"Полный экран: Вкл.",
             U"Частота кадров: 240",U"Курсор: Авто",U"Масштаб: 6",U"Применить",U"Назад"};
         for(unsigned i=0;i<8;++i)assert(ui::line(rows[i],12,6+i*28,catalog_raster,c.glyphs));
-        assert(ui::direct_high_coverage(c));c.wide_pc=true;assert(ui::direct_high_coverage(c));
+        assert(ui::direct_high_coverage(c));
         c.glyphs[1].x=c.glyphs[0].x;assert(!ui::direct_high_coverage(c));
     }
     std::cout<<tested<<" exact isotropic Rodin tile cases; empty space/11 atomic rejection cases PASS\n";

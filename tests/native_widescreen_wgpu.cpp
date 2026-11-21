@@ -55,7 +55,7 @@ void source_draws() {
     sprite(s,120,120,16,16,0x80808080,0,0,16,16); // Authored 1:1 texels.
     flush_all();
 }
-void canvas(bool wide_metadata) {
+void canvas() {
     at1::native_ui::Canvas dense{400,350,8,8,{},1};
     dense.rgba.assign(64,0x80e6dc14);
     require(draw_native_ui(source_state(),dense),"native dense canvas refused");
@@ -63,7 +63,7 @@ void canvas(bool wide_metadata) {
     auto ink=std::make_shared<at1::native_ui::HighGlyph>();
     ink->fill(0xff);
     glyph.glyphs.push_back({0,0,14,{{},24,ink}});
-    glyph.glyph_mode=true; glyph.wide_pc=wide_metadata;
+    glyph.glyph_mode=true;
     require(draw_native_ui(source_state(),glyph),"native glyph canvas refused");
     flush_all();
 }
@@ -153,11 +153,11 @@ int run(const std::string &dir) {
     source_draws();
     snapshot(dir+"/source",896,672,1);
     vram_snapshot(dir+"/source");
-    canvas(false);
+    canvas();
     snapshot(dir+"/canvas-source",896,672,1);
     vram_snapshot(dir+"/canvas-source");
     reset(896,672,false);
-    source_draws();canvas(true);
+    source_draws();canvas();
     snapshot(dir+"/canvas-source-metadata",896,672,1);
     vram_snapshot(dir+"/canvas-source-metadata");
     reset(1280,720,true);
@@ -170,12 +170,12 @@ int run(const std::string &dir) {
     snapshot(dir+"/identity",1280,720,2);
     reset(1280,720,true);
     source_draws();
-    canvas(false);
+    canvas();
     snapshot(dir+"/canvas",1280,720,2);
     vram_snapshot(dir+"/canvas");
     reset(1280,720,true);
     source_draws();
-    canvas(true);
+    canvas();
     snapshot(dir+"/canvas-metadata",1280,720,2);
     vram_snapshot(dir+"/canvas-metadata");
     fade();

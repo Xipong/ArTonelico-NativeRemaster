@@ -74,6 +74,8 @@ static void unchanged_source_provenance() {
     };
     const auto raw_pair=[&] {
         auto p=pair(s);
+        // Single-sprite HUD stores let stage() stamp the current producer epoch.
+        p.first.epoch=p.second.epoch=0;
         p.first.actual=p.first.original;p.second.actual=p.second.original;
         return p;
     };
@@ -126,12 +128,14 @@ static void unchanged_source_provenance() {
     };
     for(unsigned bank:{0u,packets::bank_bytes})for(bool textured:{false,true}) {
         auto source=raw_pair();
-        if(!textured)source.first.family=source.second.family=packets::Family::encounter;
+        source.first.family=source.second.family=textured?packets::Family::dialogue_advance:packets::Family::encounter;
         stage(bank,source);auto wire=seal(bank);
         check(wire.claims.count==2 && wire.claims.vertices[0].offset==48 && wire.claims.vertices[1].offset==64,
               "both scratch banks seal exact relative endpoint offsets");
         for(unsigned i=0;i<2;++i)check(wire.claims.vertices[i].original==wire.claims.vertices[i].actual,
               "transport preserves original equals actual, without guest compensation");
+        for(const auto i:{0u,1u})check(wire.claims.vertices[i].epoch==packets::epoch.load(),
+              "both endpoints carry the epoch of the authenticated stores");
         const auto retained_bytes=wire.bytes;
         ps2::scratch_revision::written(bank,80);std::fill_n(scratch.begin()+bank,80,0xff);
         const auto owned=take(wire);

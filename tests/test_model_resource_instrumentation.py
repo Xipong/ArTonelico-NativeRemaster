@@ -27,9 +27,9 @@ class ModelInstrumentation(unittest.TestCase):
      with self.assertRaises(ValueError):model.instrument(current.replace(hook,hook+hook),owner)
      with self.assertRaises(ValueError):model.instrument(current.replace(hook,'').replace('L_002DD4F8:\n','L_002DD4F8:\n'+hook),owner)
  def test_delivery_inventory(self):
-  build=(ROOT/'tools/build_windows.py').read_text();package=(ROOT/'tools/package_port.py').read_text();profile=(ROOT/'tools/resource_profile.py').read_text()
+  from native_header_delivery import check_resource_header
+  package=(ROOT/'tools/package_port.py').read_text();profile=(ROOT/'tools/resource_profile.py').read_text()
   for name in ('at1_model_resource.hpp','at1_model_sha256.hpp','at1_model_resource_hooks.hpp'):
-   self.assertIn("SLICE_NATIVE_SOURCES['native/"+name+"'] = 'runtime/include/"+name+"'",build)
-   self.assertIn(name,package);self.assertIn('native/'+name,profile)
+   check_resource_header(name)
   self.assertIn('tools/instrument_model_resource_units.py',package);self.assertIn('tools/instrument_model_resource_units.py',profile)
 if __name__=='__main__':unittest.main()

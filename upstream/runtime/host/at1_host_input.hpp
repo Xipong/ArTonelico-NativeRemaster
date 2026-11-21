@@ -32,6 +32,18 @@ inline prompts::Label key_label(const keymap::Config &c,int action) {
     case SDL_SCANCODE_RSHIFT:s="RSHIFT";mark=prompts::Mark::shift;break;
     case SDL_SCANCODE_LCTRL:s="LCTRL";break;
     case SDL_SCANCODE_RCTRL:s="RCTRL";break;
+    // Use recognizable labels that fit the original icon. SDL's full names
+    // can be wider than the rasterizer accepts, despite being valid bindings.
+    case SDL_SCANCODE_LALT:s="LALT";break;
+    case SDL_SCANCODE_RALT:s="RALT";break;
+    case SDL_SCANCODE_PAGEUP:s="PGUP";break;
+    case SDL_SCANCODE_PAGEDOWN:s="PGDN";break;
+    case SDL_SCANCODE_DELETE:s="DEL";break;
+    case SDL_SCANCODE_INSERT:s="INS";break;
+    case SDL_SCANCODE_CAPSLOCK:s="CAPS";break;
+    case SDL_SCANCODE_NUMLOCKCLEAR:s="NUMLK";break;
+    case SDL_SCANCODE_SCROLLLOCK:s="SCRLK";break;
+    case SDL_SCANCODE_PRINTSCREEN:s="PRTSC";break;
     case keymap::kMouseLeft:s="M1";mark=prompts::Mark::mouse_left;break;
     case keymap::kMouseMiddle:s="M3";mark=prompts::Mark::mouse_middle;break;
     case keymap::kMouseRight:s="M2";mark=prompts::Mark::mouse_right;break;

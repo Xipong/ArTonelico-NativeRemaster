@@ -1,13 +1,18 @@
 """Production Items kernel/coordinator + pinned actual AOT; no full game build."""
 from pathlib import Path
-import os,shlex,tempfile,subprocess,unittest
+import os,shlex,sys,tempfile,subprocess,unittest
+import pytest
+from items_kernel_sources import ITEMS_KERNEL_SOURCES
 import test_native_recipe_pointer as original
 ROOT=Path(__file__).resolve().parents[1]
+pytestmark = pytest.mark.usefixtures("raw_aot", "wide_stage")
+
 class WideRecipeDesktop(unittest.TestCase):
  def test_native_kernel_and_coordinator(self):
+    sys.path.insert(0,str(ROOT/'tools'))
     import instrument_recipe_pointer_units as recipe
-    original.GENERATED=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
     case=original.RecipeTests('test_exact_native_chain');case.source_only=True
+    case.generated=Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
     case.elf=Path(os.environ['AT1_ELF']);case.instrumenter=recipe
     prefix,bodies=case.test_exact_native_chain()
     prefix=prefix[prefix.index('using namespace ps2;'):prefix.index('int main(')]
@@ -17,14 +22,14 @@ class WideRecipeDesktop(unittest.TestCase):
     bodies=bodies.replace('L_00142338:\n','L_00142338:\n'+common+'list_begin,ram());\n',1)
     bodies=bodies.replace('L_003132E8:\n','L_003132E8:\n'+common+'before_mapping,ram());\n',1)
     a,b=bodies.index('void input_native(Cpu &c,'),bodies.index('void accept_native(Cpu &c,')
-    selector=original.part((original.GENERATED/'unit_0007.cpp').read_text(),0x11e830,0x11efbc)
+    selector=original.part((case.generated/'unit_0007.cpp').read_text(),0x11e830,0x11efbc)
     old='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));'
     anchor=recipe.PREFIX+recipe.READ+recipe.SUFFIX
     assert selector.count(anchor)==1
     selector=selector.replace(anchor,recipe.PREFIX+'    set32(c.r[15],ps2::at1_desktop_pointer::session().selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30)));\n'+recipe.SUFFIX)
     bodies=bodies[:a]+original.wrap('input_native',selector)+bodies[b:]
     import instrument_widescreen_units as wide
-    src=Path(os.environ.get('AT1_WIDE_GENERATED',os.environ['AT1_SYSTEM_MENU_GENERATED']))
+    src=Path(os.environ['AT1_WIDE_GENERATED'])
     files={n:(src/n).read_bytes() for n in wide.COMPOSITION_UNITS}
     rendered,_=wide.composition_transform(files,True)
     def part(s,a,b):return s[s.index(f'L_{a:08X}:'):s.index(f'L_{b:08X}:')]
@@ -40,8 +45,7 @@ class WideRecipeDesktop(unittest.TestCase):
       source.write_text('#include "at1_widescreen.hpp"\n#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f[0]+prefix+bodies+f[1])
       inc=['-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host')]
       flags=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie'] if os.environ.get('AT1_SYSTEM_MENU_SANITIZE')=='1' else []
-      modules=('at1_pointer','at1_pointer_runtime','at1_crafting_pointer','at1_dialogue_pointer','at1_recipe_pointer','at1_items_pointer','at1_items_categories','at1_items_confirmation','at1_items_target','at1_shop_pointer','at1_battle_pointer','at1_input_prompts','at1_desktop_pointer','at1_system_menu','at1_widescreen')
-      command=[*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-pthread',*flags,*inc,'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(source),*[str(ROOT/'native'/(n+'.cpp')) for n in modules],'-Wl,--gc-sections','-o',str(binary)]
+      command=[*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-pthread',*flags,*inc,'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(source),*ITEMS_KERNEL_SOURCES,'-Wl,--gc-sections','-o',str(binary)]
       result=subprocess.run(command,capture_output=True,text=True,timeout=240);self.assertEqual(result.returncode,0,result.stdout+result.stderr)
       result=subprocess.run([str(binary),os.environ['AT1_ELF']],capture_output=True,text=True,timeout=60);self.assertEqual(result.returncode,0,result.stdout+result.stderr);print(result.stdout)
 if __name__=='__main__':unittest.main()

@@ -2,7 +2,7 @@
 """Read-only, SHA-256-bound PCSX2 DDS intake. This is not renderer integration.
 
 DDS blocks and existing mipmaps are never decoded, rewritten or copied. See
-../docs/hd-textures.md for the upstream contracts and native integration seam.
+../docs/content/textures/hd-textures.md for the upstream contracts and native integration seam.
 """
 from __future__ import annotations
 

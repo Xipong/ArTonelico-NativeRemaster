@@ -1,5 +1,7 @@
 // Actual retail sprite/resource bodies; native sink is a controlled boundary.
 #include "caption_impl.inc"
+#include "at1_q38_source.hpp"
+#include "at1_atlas_dma.hpp"
 #include "at1_system_menu.hpp"
 #include "ps2/mmi.hpp"
 #include "at1_model_transport.hpp"
@@ -55,6 +57,8 @@ void transfer_hse(const std::uint8_t *data,unsigned qwc,std::span<const at1_scen
 }
 void transfer_native(const at1::native_packets::Message&m){++native_deliveries;last_message=m;transfer(3,m.packet.data(),m.qwc);}
 void transfer_scene(const at1_scene_provenance::Message&){throw std::runtime_error("unexpected scene transfer");}
+void transfer_atlas(const atlas_dma::Message&){throw std::runtime_error("unexpected atlas transfer");}
+void transfer_q38(const std::uint8_t *,unsigned,const q38_source::Receipt &){throw std::runtime_error("unexpected Q38 transfer");}
 }
 namespace ps2::vif { void transfer(int,const std::uint8_t*,unsigned){throw std::runtime_error("unexpected VIF");} }
 namespace ps2::dma_test {

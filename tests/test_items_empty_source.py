@@ -1,5 +1,6 @@
 """Source draw/ACK -> original list selector, active-state update and Items exit branch."""
 from pathlib import Path
+from items_kernel_sources import ITEMS_KERNEL_SOURCES
 import os, shlex, subprocess, tempfile, hashlib
 import test_native_items_pointer as src
 ROOT=Path(__file__).resolve().parents[1]
@@ -46,7 +47,12 @@ int main(int argc,char**argv){try{
 '''
  with tempfile.TemporaryDirectory() as d:
   p=Path(d);cpp=p/'test.cpp';exe=p/'test';cpp.write_text('#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f[0]+prefix+endpoints+bodies+support)
-  modules=('at1_pointer','at1_pointer_runtime','at1_crafting_pointer','at1_dialogue_pointer','at1_recipe_pointer','at1_items_pointer','at1_items_categories','at1_items_confirmation','at1_items_target','at1_shop_pointer','at1_battle_pointer','at1_input_prompts','at1_desktop_pointer','at1_system_menu','at1_widescreen')
-  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O0','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-pthread','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(cpp),*[str(ROOT/'native'/(n+'.cpp')) for n in modules],'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=240)
+
+  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O0','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-pthread','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(cpp),*ITEMS_KERNEL_SOURCES,'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=240)
   subprocess.run([str(exe),os.environ['AT1_ELF']],check=True,timeout=30)
+
+def test_items_empty_source(raw_aot):
+    main()
+
+
 if __name__=='__main__':main()

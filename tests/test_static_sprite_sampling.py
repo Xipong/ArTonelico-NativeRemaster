@@ -108,3 +108,53 @@ int main(){
                     '-I' + str(GPU), str(cpp), '-o', str(exe)], check=True, timeout=90)
     subprocess.run([str(exe)], check=True, timeout=30,
                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+
+
+def test_indexed_composite_cells_admission(tmp_path):
+    cpp = tmp_path / 'indexed-cells.cpp'
+    exe = tmp_path / 'indexed-cells'
+    cpp.write_text(r'''
+#include "sprite_texture_bounds.hpp"
+#include <cassert>
+#include <limits>
+int main() {
+    std::array<unsigned,40> s{};
+    std::array<unsigned,28> r{};
+    std::array<unsigned,2> bounds{};
+    std::array<std::int32_t,2> offset{};
+    s[0]=2|8|16|32|512|2048|8192; s[3]=1; s[7]=(0x44u<<12)|(1u<<8); s[15]=8|(8u<<8);
+    const auto position=[&](float x,float y,float w,float h,float u,float v) {
+        r={};r[1]=1;
+        const auto put=[&](unsigned i,float f){r[i]=std::bit_cast<unsigned>(f);};
+        put(4,x);put(5,y);put(6,w);put(7,h);
+        put(15,u*16);put(16,v*16);put(18,(u+w)*16);put(19,(v+h)*16);
+    };
+    const auto admit=[&]{return native_sprite_sampling::indexed_composite_cells(s.data(),r.data(),bounds,offset);};
+    const auto refuse=[&]{
+        bounds.fill(~0u);offset.fill(1024);
+        assert(!admit()&&bounds[0]==~0u&&bounds[1]==~0u&&offset[0]==1024&&offset[1]==1024);
+    };
+    s[14]=0x13;position(41,113,192,256,.5f,.5f);
+    assert(admit()&&bounds[0]==(191u<<16)&&bounds[1]==(255u<<16)&&offset[0]==-41&&offset[1]==-113);
+    s[14]=0x1b;s[15]=8|(7u<<8);position(120,152,53,44,53.5f,.5f);
+    assert(admit()&&bounds[0]==(53u|(105u<<16))&&bounds[1]==(43u<<16)&&offset[0]==-67&&offset[1]==-152);
+    position(-12,239,46,27,108.5f,101.5f);
+    assert(admit()&&offset[0]==120&&offset[1]==-138&&bounds[1]==(101u|(127u<<16)));
+    const auto saved_r=r;const auto saved_s=s;
+    for(unsigned bit:{2,4,8,16,32,64,128,1024,8192,16384}) {s[0]^=bit;refuse();s=saved_s;}
+    for(unsigned fmt:{0u,0x14u,0x24u,0x2cu}) {s[14]=fmt;refuse();s=saved_s;}
+    s[3]=0;refuse();s=saved_s;s[16]=2;refuse();s=saved_s;
+    s[7]^=1u<<8;refuse();s=saved_s;s[7]^=1u<<12;refuse();s=saved_s;
+    for(unsigned bit:{0x200u,0x400u}) {r[1]|=bit;refuse();r=saved_r;}
+    position(-12.5f,239,46,27,108.5f,101.5f);refuse();
+    position(-12,239,46,27,108.f,101.5f);refuse();
+    position(-12,239,46,27,108.5f,102.5f);refuse();  // would wrap
+    r=saved_r;std::swap(r[15],r[18]);refuse();
+    r=saved_r;r[7]=std::bit_cast<unsigned>(std::numeric_limits<float>::infinity());refuse();
+    r=saved_r;r[18]=std::bit_cast<unsigned>(45.f*16);refuse();  // non-unit and reversed
+    r=saved_r;r[18]=std::bit_cast<unsigned>(146.5f*16);refuse(); // non-unit, forward
+}
+''')
+    subprocess.run(['g++', '-std=c++20', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(GPU), str(cpp), '-o', str(exe)], check=True, timeout=30)
+    subprocess.run([str(exe)], check=True, timeout=5)

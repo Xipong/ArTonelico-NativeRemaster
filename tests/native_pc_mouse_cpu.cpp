@@ -4,6 +4,7 @@
 #include <iostream>
 #include "../native/at1_desktop_pointer.cpp"
 #include <thread>
+#include <tuple>
 #include <source_location>
 #ifdef AT1_PC_WHEEL_SDL
 #include "desktop_input.hpp"
@@ -292,7 +293,22 @@ int main() {
     // The wide page uses the actual visible plates for hit areas, including
     // padding outside the glyph quads; classic remains glyph-only.
     draw();seal();const auto classic=page::pointer_shown.bounds[0];
-    check(classic[0]==pu*245 && classic[1]==pu*87 && classic[2]==pu*547 && classic[3]==pu*101);
+    // Classic centers the 14px glyphs inside the 26px plate starting at y=79.
+    constexpr std::array first_row{245,85,547,99};
+    check(classic==std::array{pu*first_row[0],pu*first_row[1],pu*first_row[2],pu*first_row[3]});
+    // In normalized coordinates test the first/last accepted sample and the
+    // adjacent rejected sample on each edge, not just the published rectangle.
+    const auto edge=[](int p,int extent){return (p*65536+extent-1)/extent;};
+    const auto [left,top,right,bottom]=std::array{edge(first_row[0],640),edge(first_row[1],448),
+                                                 edge(first_row[2],640),edge(first_row[3],448)};
+    for(const auto &[x,y,hit]:std::array<std::tuple<int,int,bool>,6>{{
+        {left,top,true},{right-1,bottom-1,true},{left-1,top,false},{left,top-1,false},
+        {right,bottom-1,false},{right-1,bottom,false}}}) {
+        draw();seal();const auto result=transport.click(ps2::pc_frame,x,y,false);
+        check(result.owned&&!result.buttons);update();check(page::host_take(request)==hit);
+        if(hit){check(request.command==page::Command::resolution&&request.step==1);
+            check(page::host_complete(request,host,true));update();}
+    }
     host.widescreen=true;page::host_publish(host);transport.publish_environment({true,true,true,3});
     co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
     page::create_child(h,b);page::write<std::uint16_t>(owner+b.selected_offset,0);

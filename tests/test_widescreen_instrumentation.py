@@ -97,6 +97,8 @@ def put_sources(folder):
             if unit == owner:
                 source += (f'L_{pc:08X}:\n    {{ const bool t = c.r[2].d[0] != 0ull; '
                            'if (t) { return; } }\n' + f'L_{pc+8:08X}:\n')
+        if owner==wide.PORTRAIT_INVOKE_UNIT:
+            source += ''.join(f'L_{pc:08X}:\n' for pc,_ in wide.PORTRAIT_INVOKE_SITES)
         path.write_text(source)
     (folder / 'unit_0013.cpp').write_text('#include "units.hpp"\n' + wide.MOVIE_ANCHOR +
         'L_0014FCCC:\nL_0014FCEC:\n' + wide.MODEL_VISIBILITY_OLD + 'L_0014FD2C:\n')
@@ -108,6 +110,12 @@ def put_sources(folder):
         for start, resume, budget, _ in wide.GAUGE_SPANS) + 'L_001CAE58:\n')
     (folder / 'bootstrap-entries.txt').write_bytes(b'100000\n')
     (folder / 'producer.json').write_bytes(b'{"unchanged":"metadata"}\n')
+    for owner in wide.PORTRAIT_UNIT_PINS:
+        (folder / owner).write_text('#include "units.hpp"\n')
+    for owner,steps in wide.Q38_STEPS.items():
+        (folder / owner).write_text('#include "units.hpp"\n' + ''.join(f'L_{pc:08X}:\n' +
+            ('    vu::div(c.vu0, c.vu0.vf[0].w[3], c.vu0.vf[5].w[3]);\n    c.budget -= 1;\nL_0015BE58:\n' if step=='W' else '')
+            for pc,step in steps))
     return folder
 
 
@@ -132,6 +140,12 @@ def bound(tmp_path, synthetic_elf, monkeypatch):
     source = put_sources(tmp_path / 'raw')
     monkeypatch.setattr(wide, 'COMPOSITION_UNITS', {n: wide.sha((source/n).read_bytes()) for n in wide.COMPOSITION_UNITS})
     monkeypatch.setattr(wide, 'VISIBILITY_UNITS', {n: wide.sha((source/n).read_bytes()) for n in wide.VISIBILITY_UNITS})
+    monkeypatch.setattr(wide, 'PORTRAIT_UNIT_PINS', {n: wide.sha((source/n).read_bytes()) for n in wide.PORTRAIT_UNIT_PINS})
+    monkeypatch.setattr(wide, 'Q38_UNIT_PINS', {n: wide.sha((source/n).read_bytes()) for n in wide.Q38_UNIT_PINS})
+    # Scene replay depends on complete retail units and is exercised
+    # with the real production transform in test_native_scene_side_clip.py.
+    monkeypatch.setattr(wide, 'scene_clip_transform', lambda files: (files[wide.SCENE_CLIP_OWNER], {}))
+    (source / wide.SCENE_CLIP_OWNER).write_text('#include "units.hpp"\n')
     return source, elf, wide.snapshot(source, elf)
 
 
@@ -222,7 +236,7 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
     assert json.loads((output / wide.RECEIPT_NAME).read_text()) == result
     assert {n: wide.sha((output / n).read_bytes()) for n in before} == result['files']
     changed = {n for n in before if (output / n).read_bytes() != before[n]}
-    assert changed == {'unit_0090.cpp', 'unit_0028.cpp', *wide.COMPOSITION_UNITS, *wide.VISIBILITY_UNITS}
+    assert changed == {'unit_0090.cpp', 'unit_0028.cpp', *wide.COMPOSITION_UNITS, *wide.VISIBILITY_UNITS, *wide.Q38_STEPS}
     assert set(result['hooks']) == {
         '003424C0', '001A2520', '0010F784', '0010F7BC', '00127E40', '00128144', '001284F8',
         '00114490', '001146EC', '0011471C', '00114914', '001149AC', '00114A00',
@@ -230,6 +244,8 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
         '00120C90', '00120C98', '00131E28', '00131ED8', '001329B4', '001329C8', '0014D554',
         '001CAD50', '001CADB4', '00120590', '001205C0', '001209C8', '001209D0', '0014FCEC',
         *wide.SORTED_MODEL_CHANGES,
+        *(f'{pc:08X}' for pc,_ in wide.PORTRAIT_INVOKE_SITES),
+        *(f'{pc:08X}' for steps in wide.Q38_STEPS.values() for pc,_ in steps),
     }
     gauge = (output / wide.GAUGE_UNIT).read_text()
     assert gauge.count(wide.GAUGE_PREPARED_SOURCE) == 1
@@ -252,6 +268,8 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
             assert wide.composition_original(owner, (output / owner).read_text()) == before[owner].decode()
             continue
         restored = (output / owner).read_text().removeprefix(wide.INCLUDE)
+        if owner == 'unit_0005.cpp':
+            restored = wide.portrait_stage(restored, inverse=True)
         if owner == 'unit_0013.cpp':
             restored = wide.model_visibility_stage(restored, inverse=True)
         if owner == 'unit_0008.cpp':
@@ -452,6 +470,11 @@ def test_actual_private_transformed_slices_use_session_and_preserve_text_guards(
         guards.extend(before_guards)
         if name in wide.VISIBILITY_UNITS:
             assert wide.visibility_original(after.decode(), name).encode() == before
+        elif name == wide.SCENE_CLIP_OWNER:
+            assert after == wide.scene_clip_transform({n: (source/n).read_bytes() for n in wide.SCENE_CLIP_UNITS})[0]
+        elif name in wide.Q38_STEPS:
+            without_hooks = re.sub(rb'^    ps2::at1_widescreen::session\(\)\.observe_q38\(c, ps2::at1_widescreen::Patch::Q38Step::\w+\);\n',b'',after,flags=re.M)
+            assert without_hooks.removeprefix(wide.INCLUDE.encode()) == before
         elif name not in ('unit_0090.cpp', 'unit_0028.cpp', *wide.COMPOSITION_UNITS):
             assert before == after
     assert len(guards) == 9

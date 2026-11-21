@@ -272,11 +272,21 @@ def test_actual_text_fastboot_widescreen_composition_preserves_all_prior_bytes(t
     receipt = fast.instrument(source, fast_output, elf)
     output = tmp_path / 'text-fast-wide'
     wide.instrument(fast_output, output, elf, wide.snapshot(fast_output, elf))
-    wide_units = {*wide.COMPOSITION_UNITS, *wide.VISIBILITY_UNITS, 'unit_0028.cpp', 'unit_0090.cpp'}
+    wide_units = {*wide.COMPOSITION_UNITS, *wide.VISIBILITY_UNITS, wide.SCENE_CLIP_OWNER, 'unit_0028.cpp', 'unit_0090.cpp'}
     for name in receipt['files']:
         before = (fast_output / name).read_bytes()
         after = (output / name).read_bytes()
-        if name not in wide_units:
+        if name in wide.Q38_STEPS:
+            # The Q38 observer adds a header and individual read-only calls.
+            # Strip only those insertions and compare every original byte.
+            restored = after.removeprefix(wide.INCLUDE.encode())
+            assert restored != after, name
+            for _, step in wide.Q38_STEPS[name]:
+                call = f'    {wide.SESSION}.observe_q38(c, ps2::at1_widescreen::Patch::Q38Step::{step});\n'.encode()
+                assert restored.count(call) == 1, (name, step)
+                restored = restored.replace(call, b'', 1)
+            assert restored == before, name
+        elif name not in wide_units:
             assert before == after, name
         assert TEXT_OBSERVER.findall(before) == TEXT_OBSERVER.findall(after), name
     assert (output / 'unit_0090.cpp').read_bytes().count(wide.CALL_3D.encode()) == 1
@@ -289,7 +299,7 @@ def test_actual_text_fastboot_widescreen_composition_preserves_all_prior_bytes(t
     assert receipt['input'] == fast.snapshot(source, elf)
 
 
-def test_actual_retail_cli_and_production_hooks_with_real_module(tmp_path):
+def test_actual_retail_cli_and_production_hooks_with_real_module(tmp_path, monkeypatch):
     """Execute transformed source slices + production adapter, not hand-added hooks.
 
     Original cleanup body executes with bounded codec/free leaves; no playback/gameplay.
@@ -324,9 +334,22 @@ def test_actual_retail_cli_and_production_hooks_with_real_module(tmp_path):
               'native_cleanup_return': part(0x14d054, 0x14d070),
               'native_poll_result': part(0x14d034, 0x14d070),
               'native_decoder_cleanup': part(0x14cf30, 0x14cfe4)}
+    # Follow the production title transform after the fastboot stage. Fastboot
+    # itself pins but does not edit this title unit.
+    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
+    menu_spec = importlib.util.spec_from_file_location('at1_menu_keyboard', ROOT / 'tools/instrument_menu_keyboard_units.py')
+    assert menu_spec is not None and menu_spec.loader is not None
+    menu = importlib.util.module_from_spec(menu_spec)
+    menu_spec.loader.exec_module(menu)
+    title = menu.transform_unit('unit_0074.cpp', (output / 'unit_0074.cpp').read_text())
+    def title_part(lo, hi):
+        return title[title.index(f'L_{lo:08X}:'):title.index(f'L_{hi:08X}:')]
+    bodies['native_title_wait'] = title_part(0x2d3868, 0x2d3940)
+    # Stop at the original caller's return boundary; never fall into another slice.
+    bodies['native_title_movie_call'] = title_part(0x2d37d4, 0x2d37dc) + 'return;\n'
     slices = '#include "at1_fastboot.hpp"\n#include "ps2/generated.hpp"\n#include <stdexcept>\nusing namespace ps2;\n'
     slices += ''.join(f'void unit_{name}(Cpu&,std::uint32_t,std::uint32_t);\n'
-                      for name in ('0000', '0001', '0010', '0013', '0098', '00A8'))
+                      for name in ('0000', '0001', '0010', '0011', '0013', '0073', '0083', '0098', '00A8'))
     for name, body in bodies.items():
         missing = set(re.findall(r'goto (L_[0-9A-F]+);', body)) - set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
         traps = ''.join(label + ': throw std::runtime_error("unselected decoder edge");\n' for label in sorted(missing))
@@ -342,9 +365,13 @@ def test_actual_retail_cli_and_production_hooks_with_real_module(tmp_path):
     assert cxx, 'requires existing C++20 compiler'
     flags = [cxx, '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-Wno-unused-parameter',
              '-ffunction-sections', '-fdata-sections', '-I' + str(ROOT / 'native'), '-I' + str(include)]
-    # The complete transformed AOT unit must also compile against real headers.
+    # The complete transformed AOT units must also compile against real headers.
     checked([*flags, '-fsyntax-only', output / fast.OWNER])
     checked([*flags, '-DPS2_LIVE_EE', '-fsyntax-only', output / fast.OWNER])
+    title_unit = tmp_path / 'unit_0074.cpp'
+    title_unit.write_text(title)
+    for live in ([], ['-DPS2_LIVE_EE']):
+        checked([*flags, *live, '-I' + str(output), '-fsyntax-only', title_unit])
     binary = tmp_path / 'native-fastboot'
     checked([*flags, ROOT / 'native/at1_fastboot.cpp', ROOT / 'native/at1_text_overlay.cpp', ROOT / 'native/at1_font_raster.cpp', ROOT / 'native/at1_ui_text.cpp', ROOT / 'native/at1_story_controls.cpp',
              ROOT / 'tests/native_fastboot_test.cpp', private_slices, '-Wl,--gc-sections', '-o', binary])

@@ -615,11 +615,12 @@ void sync_vu_thread() {
 }
 
 void machine_state(state::Stream &s) {
-    scratch_revision::invalidate();
-    at1_scene_capture::retire_for_guest_reset();
-    at1::native_packets::reset();
     if (native_labels_cold_boot())
         throw std::runtime_error("native labels require process cold boot; memory cards unchanged");
+    scratch_revision::invalidate();
+    atlas_dma::reset_epoch();
+    at1_scene_capture::retire_for_guest_reset();
+    at1::native_packets::reset();
     if (s.loading()) {
         at1_desktop_pointer::session().cancel();
         at1_fastboot::session().cancel(); // passive alias never survives a state load
@@ -747,6 +748,7 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
     }
     reset_native_input(); // retire old actions before any instruction/RAM replacement
     scratch_revision::invalidate();
+    atlas_dma::reset_epoch();
     at1_scene_capture::retire_for_guest_reset();
     at1::native_packets::reset();
     at1_desktop_pointer::session().cancel(); // invalidate old native UI before any RAM replacement
@@ -1156,6 +1158,10 @@ void run_vu_thread() {
             case gs::queue::kGif: gif::transfer_queued(static_cast<int>(h.arg0), payload, h.arg1, h.bytes); break;
             case gs::queue::kGifScene: {
                 if(h.bytes==sizeof(at1_scene_provenance::Message)){at1_scene_provenance::Message m;std::memcpy(&m,payload,sizeof m);gif::transfer_scene(m);}
+                break;
+            }
+            case gs::queue::kGifAtlas: {
+                if(h.bytes==sizeof(atlas_dma::Message)){atlas_dma::Message m;std::memcpy(&m,payload,sizeof m);gif::transfer_atlas(m);}
                 break;
             }
             case gs::queue::kGifNative: {

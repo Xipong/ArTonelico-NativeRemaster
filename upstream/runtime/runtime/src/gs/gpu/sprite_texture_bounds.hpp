@@ -8,7 +8,8 @@
 
 namespace native_sprite_sampling {
 
-// Authored one-texel-per-cell direct-color sprites use half-texel UV centers.
+namespace detail {
+// Authored one-texel-per-cell sprites use half-texel UV centers.
 // Their continuous PC edge may reach the next atlas row/column even though no
 // original GS sample does. Return only the centers actually sampled by those
 // cells. Scaling, fractional geometry and STQ retain their existing contract.
@@ -18,7 +19,7 @@ namespace native_sprite_sampling {
 inline bool unit_texel_centers(const std::uint32_t *s, const std::uint32_t *r,
                                std::array<std::uint32_t,2> &bounds) noexcept {
     const auto geometry=r[1]&~0x100u;
-    if ((geometry&0x7ffu)!=1 || (s[0]&(2u|16u))!=(2u|16u) || s[14]>1) return false;
+    if ((geometry&0x7ffu)!=1 || (s[0]&(2u|16u))!=(2u|16u)) return false;
     const unsigned exponent[2]={s[15]&255u,s[15]>>8};
     if (exponent[0]>11 || exponent[1]>11) return false;
     const auto value=[](std::uint32_t u){return double(std::bit_cast<float>(u));};
@@ -42,6 +43,56 @@ inline bool unit_texel_centers(const std::uint32_t *s, const std::uint32_t *r,
         result[axis]=static_cast<std::uint32_t>(lo) | (static_cast<std::uint32_t>(hi)<<16);
     }
     bounds=result;
+    return true;
+}
+} // namespace detail
+
+inline bool unit_texel_centers(const std::uint32_t *s, const std::uint32_t *r,
+                               std::array<std::uint32_t,2> &bounds) noexcept {
+    return s[14]<=1 && detail::unit_texel_centers(s,r,bounds);
+}
+
+// In a source-over pair such as Lyner's cutout and expression, the opaque
+// GS cell ends where the next starts. Continuous u+0.5 reads the transparent
+// texel early, before the adjacent expression quad begins. Only forward,
+// unit-scale, point-sampled CT32-CLUT layers use the original cell lattice.
+inline bool indexed_composite_cells(const std::uint32_t *s, const std::uint32_t *r,
+                                    std::array<std::uint32_t,2> &bounds,
+                                    std::array<std::int32_t,2> &offset) noexcept {
+    constexpr unsigned required=2u|8u|16u|8192u, unsupported=4u|64u|128u|1024u|16384u;
+    if ((s[0]&(required|unsupported))!=required || s[3]!=1 || s[16]!=0 ||
+        (s[14]!=0x13 && s[14]!=0x1b) || ((s[7]>>12)&0xffu)!=0x44u ||
+        ((s[7]>>20)&3u)>1 || ((s[0]&512u) && (((s[7]>>8)&3u)!=1 || !(s[0]&32u)))) return false;
+    const auto f=[](std::uint32_t u){return std::bit_cast<float>(u);};
+    if (!(f(r[6])>0 && f(r[7])>0 && f(r[18])>f(r[15]) && f(r[19])>f(r[16])) ||
+        !detail::unit_texel_centers(s,r,bounds)) return false;
+    for (unsigned axis=0; axis<2; ++axis)
+        offset[axis]=static_cast<std::int32_t>(bounds[axis]&65535u)-static_cast<std::int32_t>(f(r[4+axis]));
+    return true;
+}
+
+// The rectangle is supplied by the producer, not inferred from naked UV+
+// texture identity. Match all three vertices before restricting U taps.
+template<class Cell,class Vertex>
+inline bool atlas_cell_u(const std::uint32_t *s, const Cell &cell, const Vertex *v,
+                         std::array<std::uint32_t,2> &result) noexcept {
+    const unsigned left=cell.left, top=cell.top, right=cell.right, bottom=cell.bottom;
+    constexpr unsigned required=2u|16u|16384u;
+    if ((s[0]&required)!=required || s[14]!=0x13u) return false;
+    const unsigned tw=s[15]&255u, th=s[15]>>8;
+    if (tw>10 || th>10 || left>right || top>bottom || right>1022 || bottom>1022 ||
+        right>=(1u<<tw) || bottom>=(1u<<th)) return false;
+    const auto mode=(s[7]>>24)&3u;
+    if (mode==3 || (mode==2 && ((s[18]&65535u)>left || (s[18]>>16)<right))) return false;
+    unsigned seen=0;
+    for (unsigned i=0;i<3;++i) {
+        if ((v[i].u != left*16 && v[i].u != (right+1)*16) ||
+            (v[i].v != top*16 && v[i].v != (bottom+1)*16)) return false;
+        const unsigned bit=1u<<((v[i].u != left*16) | ((v[i].v != top*16)<<1));
+        if (seen&bit) return false;
+        seen|=bit;
+    }
+    result={(s[7]&~(3u<<24))|(2u<<24),left|(right<<16)};
     return true;
 }
 

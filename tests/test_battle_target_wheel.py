@@ -8,6 +8,7 @@ from test_battle_target_cancel import OBSERVE
 
 MAIN=r'''
 int main(int argc,char **argv){try{
+ after_observe=fault_after_observe;
  check(argc==2,"ELF");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
  bp::set_hooks({observe,pressed,kernel::set_battle_target_pointer_focus,
@@ -49,7 +50,7 @@ int main(int argc,char **argv){try{
  check(ld16(TARGET)==0&&g_cpu.r[2].sw[0]==-1,"single target wheel changed state");
  target_birth();target_present();transport.wheel(tick,-1,100,1);target_accept();
  check(ld16(TARGET)==0&&g_cpu.r[2].sw[0]==-1,"outside wheel accepted");
- target_birth();target_ack_success=false;target_present();target_ack_success=true;
+ target_birth();target_present(0,false,true,true,false);
  check(!transport.wheel(tick,100,100,1).owned,"failed ACK wheel enabled");
  target_birth();target_present();transport.wheel(tick,320*65536/640,140*65536/448,1);
  setup_cpu();auto &c=g_cpu;c.r[4].w[0]=TARGET;c.r[29].w[0]=SP-48;c.r[31].w[0]=0x1d14f8;
@@ -57,7 +58,7 @@ int main(int argc,char **argv){try{
  check(co.selector_pressed(c,{g_ram,kRamSize},0x2000)==0x2000,"native confirmation changed");
  check(co.battle_navigation_pressed(c,{g_ram,kRamSize},0,false)==0&&co.battle_navigation_pressed(c,{g_ram,kRamSize},0,true)==0,"native confirmation left pending wheel");
  target_accept();check(ld16(TARGET)==0&&g_cpu.r[2].sw[0]==-1,"wheel replay after native confirmation");
- transport.publish_environment({true,true,true,7});target_birth();target_present();
+ transport.publish_environment({true,true,true,7});target_birth();target_present(0,false,true,false);
  check(!transport.wheel(tick,100,100,1).owned,"wide wheel enabled without geometry");
  transport.publish_environment({true,true,false,7});birth();present();
  check(transport.wheel(tick,100,100,1).owned,"command wheel surface missing");accept();check(ld16(W+1068)==1,"outside proven ring geometry moved command");
@@ -70,13 +71,7 @@ int main(int argc,char **argv){try{
 def test_original_target_wheel(tmp_path):
     old_harness,old_runtime,old_checked=base.HARNESS,base.RUNTIME,base.checked
     prefix=old_harness[:old_harness.index('int main(int argc,char **argv)')]
-    for a,b in [
-        ('void observe(Cpu &c,bp::Seam seam){co.battle_observe(c,seam,ram());}',OBSERVE),
-        ('void target_present(int offset=0,bool scratch=false){','bool target_ack_success=true;\nvoid target_present(int offset=0,bool scratch=false){'),
-        ('bp::notify(c,bp::Seam::target_draw_end);submit();','bp::notify(c,bp::Seam::target_draw_end);submit(target_ack_success);')]:
-        assert prefix.count(a)==1
-        prefix=prefix.replace(a,b)
-    base.HARNESS=prefix+MAIN
+    base.HARNESS=prefix+OBSERVE+MAIN
     base.RUNTIME=base.ROOT/'upstream/runtime'
     def checked(args):
         args=list(map(str,args))

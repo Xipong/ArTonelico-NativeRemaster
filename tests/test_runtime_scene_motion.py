@@ -126,7 +126,8 @@ void wgpuBindGroupRelease(WGPUBindGroup group){assert(group==8);++group_releases
     present_io=r'''
 void require_live_device() {}
 void flush_all() {}
-struct {void admit(){}} g_live_submissions;
+struct { unsigned size=0; void admit(const char*,unsigned){} } g_live_submissions;
+struct LiveStep { enum Point { acquire, present }; LiveStep(Point,const char*,unsigned,unsigned,unsigned){} };
 namespace host_presentation {bool begin(){return true;}}
 namespace ps2 {unsigned video_options(){return 0;}}
 namespace native_video {
@@ -143,7 +144,7 @@ void *g_present_texture=nullptr;
 }
 struct FakeStatus {unsigned status=0;bool hit(){return false;}};
 struct PresentLog{using Clock=std::chrono::steady_clock;};
-namespace wt {enum{kAcquire};struct Scope{explicit Scope(int){}};}
+namespace wt {enum{kAcquire,kPresent};struct Scope{explicit Scope(int){}};}
 enum WGPUSurfaceGetCurrentTextureStatus {WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal,
  WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal};
 struct WGPUSurfaceTexture {WGPUSurfaceGetCurrentTextureStatus status{};void *texture{};};
@@ -163,6 +164,8 @@ WGPUTextureView wgpuTextureCreateView(void *tex,void *){assert(tex==&surface_ima
 void wgpuTextureRelease(void *tex){assert(tex==&surface_image);}
 void wgpuTextureViewRelease(unsigned view){assert(view==6);}
 constexpr unsigned WGPUStatus_Success=1;
+using WGPUStatus=unsigned;
+void require_presented(WGPUStatus status,const char*,unsigned){assert(status==WGPUStatus_Success);}
 unsigned wgpuSurfacePresent(bool surface){assert(surface);++presents;return WGPUStatus_Success;}
 std::vector<std::uint64_t> acks;
 std::uint64_t inflight=0;
@@ -173,7 +176,7 @@ void acknowledge_present(std::uint64_t frame,bool ok,unsigned=0,bool=true){
  if(frame){assert(ok);acks.push_back(frame);}
 }
 bool encoded_owned=false;
-void submit(WGPUTextureView target,std::uint64_t frame){
+void submit_retained_picture(WGPUTextureView target,std::uint64_t frame){
  assert(target==6&&g_present_inflight&&frame==inflight&&post::g_blit_pending);
  encoded_owned=g_use_owned_midpoint;
  if(encoded_owned)assert(!frame&&g_owned_midpoint.group==8&&!post::g_blit[2]&&!post::g_blit[3]);

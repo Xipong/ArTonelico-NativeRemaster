@@ -104,6 +104,26 @@ def image(imports=(), delayed=()):
 
 
 class ExportTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Bind the same Git selected by the caller, without searching a long
+        # PATH (including Windows mounts on WSL) for every source inspection.
+        git = shutil.which('git')
+        if git is None:
+            raise FileNotFoundError('package fixtures require Git')
+        cls.enterClassContext(mock.patch.dict(os.environ, PATH=str(Path(git).parent) + os.pathsep + os.environ['PATH']))
+        # Build and bind the two Git repositories and the native profile once.
+        # Move them offline: a case must not be able to use a stale receipt path
+        # to read or mutate the original generated tree.
+        seed = cls()
+        cls.addClassCleanup(seed.doCleanups)
+        seed.setUp()
+        template = seed.root.with_name(seed.root.name + ' template')
+        seed.root.rename(template)
+        cls.addClassCleanup(shutil.rmtree, template)
+        cls._template = template
+        cls.addClassCleanup(delattr, cls, '_template')
+
     def setUp(self):
         if not os.environ.get('AGENT_RUN_DIR'):
             self.fail('run this suite through agent-storage')
@@ -120,6 +140,25 @@ class ExportTests(unittest.TestCase):
         self.sdl = self.root / 'sdl'
         self.notices = self.root / 'wgpu notices'
         self.destination = self.root / 'new player.zip'
+        self.ru_inputs = [self.root / 'private RU inputs' / Path(name).name
+                          for _, name, _, _ in port.RU_PACKAGES]
+        template = getattr(type(self), '_template', None)
+        if template is not None:
+            # Independent files (including .git), not hardlinks. Tests modify
+            # sources, commit, unlink DLLs, and corrupt receipts in place.
+            shutil.copytree(template, self.root, dirs_exist_ok=True)
+            self.native_receipt = json.loads((self.nb / 'build-receipt.json').read_bytes())
+            self.gs_receipt = json.loads((self.gb / 'build-receipt.json').read_bytes())
+            self.launcher_receipt = json.loads((self.lb / 'launcher-build.json').read_bytes())
+            self.runtime_identity = self.native_receipt['runtime_source']
+            self.gs_identity = self.gs_receipt['source_binding']
+            generated = self.root / Path(self.native_receipt['generated']).name
+            self.native_receipt['generated'] = str(generated)
+            for mode, filename in port.build_helper().NATIVE_TRANSFORMS:
+                self.native_receipt[mode + '_hooks']['receipt']['path'] = str(generated / filename)
+            json_put(self.nb, 'build-receipt.json', self.native_receipt)
+            self.complete_native_profile = True
+            return
         self.project.mkdir()
         for name in port.READER_FILES:
             put(self.project, name, 'reader\n')
@@ -200,10 +239,9 @@ class ExportTests(unittest.TestCase):
         put(self.sdl, 'include/SDL2/SDL.h', 'invented SDL license')
         for name in ('LICENSE.MIT', 'LICENSE.APACHE', 'NOTICE'):
             put(self.notices, name, 'invented reviewed wgpu license/notice fixture')
-        self.ru_inputs = []
-        for key, name, magic, _ in port.RU_PACKAGES:
+        for path, (_, _, magic, _) in zip(self.ru_inputs, port.RU_PACKAGES):
             # These fixtures prove ZIP mechanics only, not package semantics.
-            self.ru_inputs.append(put(self.root, 'private RU inputs/' + Path(name).name, magic + b'invented source/translation'))
+            put(path.parent, path.name, magic + b'invented source/translation')
         from native_package_profile_fixture import install
         install(self, port, PROJECT, put, json_put)
 
@@ -465,6 +503,35 @@ class ExportTests(unittest.TestCase):
             archive.writestr('A.txt', b'x')
         with self.assertRaisesRegex(ValueError, 'duplicate'):
             port.verify_archive(self.destination)
+
+    def test_runtime_only_qmap_owner_in_source_and_player(self):
+        staged = 'runtime/include/at1_qmap_atlas.hpp'
+        for source in (True, False):
+            with self.subTest(source=source):
+                self.call(source=source)
+                with zipfile.ZipFile(self.destination) as archive:
+                    manifest = json.loads(archive.read('package-manifest.json'))
+                    self.assertEqual(manifest['provenance']['runtime_source']['source_files'][staged],
+                                     port.digest(self.runtime / staged))
+                    self.assertNotIn('native/at1_qmap_atlas.hpp', manifest['provenance']['canonical_native_sources'])
+                    self.assertEqual('upstream/runtime/' + staged in archive.namelist(), source)
+                    if not source:
+                        receipt = json.loads(archive.read('diagnostics/build/at1-resource-instrumentation.json'))
+                        self.assertIn('0015CAB8', receipt['hooks'])
+                if source:
+                    bad = self.rewrite_archive({'upstream/runtime/' + staged: b'changed owner'})
+                    error = 'complete runtime source binding mismatch'
+                else:
+                    # A self-consistent runtime identity without this owner may
+                    # not attest a receipt containing the current Qmap hook.
+                    def remove_owner(manifest):
+                        del manifest['provenance']['runtime_source']['source_files'][staged]
+                        rebind_archive_runtime(manifest)
+                    bad = self.rewrite_archive({}, remove_owner)
+                    error = 'native slice archive transform receipt mismatch: resource'
+                with self.assertRaisesRegex(ValueError, error):
+                    port.verify_archive(bad)
+                self.destination.unlink()
 
     def test_archive_symlink_refused(self):
         with zipfile.ZipFile(self.destination, 'w') as archive:

@@ -292,8 +292,11 @@ def test_current_pipeline_preserves_real_callbacks(composed):
         '002DBB7C', '002DD488', '002DD6C0', '003D5BB8', '003D70DC',
         '003D7158', '003D7178'}
     expected_resource_hooks.update(f'{pc:08X}' for pc, _, _ in modules['resource'].ITEM_EFFECT_HOOKS.values())
-    expected_resource_hooks.update(('00195D4C', '00195DA0', '00194FD0', '00195040'))
+    expected_resource_hooks.update(('0015CAB8', '00195D4C', '00195DA0', '00194FD0', '00195040'))
     assert set(receipts['resource']['hooks']) == expected_resource_hooks
+    assert final['unit_0017.cpp'].count(
+        '    ps2::at1_qmap_atlas::written_quad(c);\n'
+        '    c.budget -= 68;\nL_0015CAB8:\n') == 1
     audio_hooks = receipts['audio']['hooks']
     assert len(audio_hooks) == 37
     for pc in modules['audio'].HOOKS:
@@ -308,6 +311,8 @@ def test_current_pipeline_preserves_real_callbacks(composed):
         p.name: sha(p) for p in stages['audio'].iterdir()}
     assert final['unit_0005.cpp'].count('L_00116690:\n' + labels.CENTER_INSERTION) == 1
     assert final['unit_0006.cpp'].count(labels.ENTRY + labels.INSERTION) == 1
+    text = modules['text']
+    assert final['unit_0006.cpp'].count(text.HYMMNOS_BATCH + text.HYMMNOS_SPLIT) == 1
     report['status'] = 'PASS'
 
 
@@ -589,3 +594,22 @@ def test_name_stage_authenticates_ui_list_and_complete_predecessor(composed, tmp
         names.snapshot(destination, elf)
     assert names.snapshot(source, elf) == binding
     report['name_ui_list_predecessor_and_tamper_refusals'] = 'PASS'
+
+
+def test_portrait_hooks_survive_the_pinned_complete_consumer_chain(composed):
+    modules, _, stages, _ = composed
+    wide, recipe = modules['widescreen'], modules['recipe_pointer']
+    name = 'unit_0005.cpp'
+    original = (stages['raw']/name).read_text()
+    predecessor = (stages['widescreen']/name).read_text()
+    assert recipe.desktop_original(name, predecessor) == original
+    hooks = tuple(f'    {wide.SESSION}.portrait_packet_store(c, {kind}u);\n' for kind in (0, 3))
+    for stage in ('widescreen', 'recipe_pointer', 'ui_text', 'name_text', 'texture_label'):
+        text = (stages[stage]/name).read_text()
+        assert all(text.count(hook) == 1 for hook in hooks), stage
+    for bad in (predecessor.replace(hooks[0], ''),
+                predecessor.replace(hooks[1], 2*hooks[1]),
+                predecessor.replace(hooks[0], hooks[0].replace('0u','1u')),
+                predecessor + '// foreign edit outside both portrait writers\n'):
+        with pytest.raises(ValueError, match='drift'):
+            recipe.desktop_original(name, bad)

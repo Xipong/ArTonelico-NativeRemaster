@@ -8,7 +8,9 @@ void native_input_prompt_context_checks(Cpu &c) {
     struct Row { unsigned source,size,producer; const char *name; };
     const Row rows[]={{0xa36928,71,0x2cd138,"help-pages"},{0xa36970,71,0x2cd3f0,"settings-exit"},
         {0xa3c810,71,0x2dc15c,"shop-buy"},{0xa3c868,71,0x2dcb0c,"shop-sell"},
-        {0xa41608,29,0x30ead4,"equipment-select"}};
+        {0xa41608,29,0x30ead4,"equipment-select"},{0xa2d550,71,0x2c8680,"formation-swap"},
+        {0xa3b620,71,0x2d6b38,"album-music"},{0xa3b8d0,71,0x2d6ef4,"album-movie"},
+        {0xa5f980,37,0x312ef0,"craft-recipe"},{0xa5fa18,33,0x31438c,"craft-quantity"}};
     constexpr unsigned context=0x1740000,consumed=0x1760000,copy=0x1770000;
     std::array<ip::Label,2> keys{{{ip::Mark::keycap,"ENTER"},{ip::Mark::keycap,"ESC"}}};
     for(auto row:rows) {
@@ -73,7 +75,7 @@ void native_input_prompt_context_checks(Cpu &c) {
             begin();auto keyboard=draw(id);ip::accepted_input(ip::Device::playstation);check(draw(id)==keyboard,"new context snapshot was not frozen");end();
             begin();auto ps=draw(id);end();check(ps!=keyboard,"new context PS glyph missing");
             ip::accepted_input(ip::Device::xbox);begin();auto xbox=draw(id);end();check(xbox!=keyboard && xbox!=ps,"new context Xbox glyph missing");
-            keys={{{ip::Mark::keycap,"Q"},{ip::Mark::keycap,"R"}}};ip::publish_bindings(keys);ip::accepted_input(ip::Device::keyboard_mouse);
+            keys={{{ip::Mark::keycap,"PGDN"},{ip::Mark::keycap,"CAPS"}}};ip::publish_bindings(keys);ip::accepted_input(ip::Device::keyboard_mouse);
             begin();auto remap=draw(id);end();check(remap!=keyboard,"new context key remap stayed stale");
             ip::accepted_input(ip::Device::unknown_pad);begin();leaf(id);refuse();end();
             keys[id]={};ip::publish_bindings(keys);ip::accepted_input(ip::Device::keyboard_mouse);begin();leaf(id);refuse();end();
@@ -83,7 +85,7 @@ void native_input_prompt_context_checks(Cpu &c) {
             begin();end();leaf(id);refuse();
         }
         // Native selection/page sprites are never keyboard legends.
-        for(unsigned id:{4u,5u}) {
+        for(unsigned id:{4u,5u,6u}) {
             const std::string tag="IM0"+std::to_string(id);
             if(std::search(original.begin(),original.end(),tag.begin(),tag.end())==original.end())continue;
             begin();leaf(id);refuse();end();
@@ -123,6 +125,6 @@ void native_input_prompt_context_checks(Cpu &c) {
             draw_pointer=target->pointer;draw_bytes=target->target;draw(1);end();ui::observe(c,0x1324fc);
             check(ld32(object_address)==row.source,"additional translated source not restored");ui::state.mode=Mode::observe_only;
         }
-        std::cout<<"PROMPT_CONTEXT "<<row.name<<" native_measure_draw=PASS supported_actions="<<ids.size()<<" keyboard_remap_PS_Xbox=PASS unknown_refusals=PASS native_IM04_IM05=PASS controlled_flush=PASS translated_scope="<<(target!=ui::state.targets.end()?"PASS":"not_in_catalog")<<"\n";
+        std::cout<<"PROMPT_CONTEXT "<<row.name<<" native_measure_draw=PASS supported_actions="<<ids.size()<<" keyboard_remap_PS_Xbox=PASS unknown_refusals=PASS native_selection_fallback=PASS controlled_flush=PASS translated_scope="<<(target!=ui::state.targets.end()?"PASS":"not_in_catalog")<<"\n";
     }
 }

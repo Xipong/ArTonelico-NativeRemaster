@@ -42,8 +42,10 @@ int main(){using ps2::gs::bounded_readback::copy;
     cpp=tmp_path/'test.cpp';cpp.write_text(source);exe=tmp_path/'test'
     subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'upstream/runtime/runtime/src/gs/gpu'),str(cpp),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})
-    gpu=(ROOT/'upstream/runtime/runtime/src/gs/gpu/gpu.cpp').read_text()
-    verifier=gpu.split('void verify_isolated_replay_impl()',1)[1].split('void verify_isolated_replay()',1)[0]
-    assert verifier.count('read_replay_buffer(')==3 and 'read_back(' not in verifier
+    # The motion reraster deliberately checks the live buffers a second time.
+    fixed, motion=verifier.split('unsigned motion_mutated=0;',1)
+    assert fixed.count('read_replay_buffer(')==3 and motion.count('read_replay_buffer(')==1
+    assert 'read_replay_buffer(live[i],g_replay->bytes(i),unchanged.data())' in motion
+    assert 'read_back(' not in verifier
     helper=gpu.split('bool read_replay_buffer(',1)[1].split('bool wait_gpu()',1)[0]
     assert 'wgpuBufferGetSize(source)' in helper and 'wgpuBufferGetSize(g_readback)' in helper and 'read_back(source,count,destination,offset)' in helper

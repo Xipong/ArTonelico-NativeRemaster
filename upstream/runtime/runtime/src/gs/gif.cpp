@@ -1,4 +1,5 @@
 #include "gif.hpp"
+#include "at1_q38_source.hpp"
 
 #include "gs.hpp"
 #include "queue.hpp"
@@ -282,6 +283,63 @@ void render_hse(const std::uint8_t *data,std::uint32_t qwc,std::span<const hse::
     walk(g_paths[3],data,qwc,sink);
 }
 
+namespace q38 = q38_source;
+struct Q38Sink : GsSink {
+    const std::uint8_t *base;
+    const q38::Receipt &receipt;
+    bool tagged=false;
+
+    void scene_tag(const std::uint8_t *at,std::uint32_t qwc) {
+        tagged=at==base+receipt.offset && qwc>=q38::qwords && gs::g_state.count==0 && (gs::g_state.prmodecont&1u);
+    }
+    void packed_run(const std::uint8_t *at,std::uint32_t count,std::uint64_t regs,std::uint32_t nreg,std::uint32_t reg) {
+        if (std::exchange(tagged,false) && count==6 && nreg==6 && !reg && regs==q38::regs && at==base+receipt.offset+16 && q38::current(receipt)) {
+            q38::KickScope scope(receipt);
+            GsSink::packed_run(at,count,regs,nreg,reg); // original unsplit call, including CLD and both XYZF2
+        } else GsSink::packed_run(at,count,regs,nreg,reg);
+    }
+};
+
+void render_q38(const std::uint8_t *data,std::uint32_t qwc,const q38::Receipt &r) {
+    static std::uint64_t epoch=0, last=0; // render owner, no guest or scratch reads
+    if (q38::current(r) && (epoch!=r.epoch || last<r.invocation)) {
+        epoch=r.epoch; last=r.invocation;
+        if (!g_paths[3].active && q38::exact(r,{data,std::size_t(qwc)*16})) {
+            Q38Sink sink{GsSink{3},data,r};
+            walk(g_paths[3],data,qwc,sink);
+            return;
+        }
+    }
+    render(3,data,qwc);
+}
+
+struct AtlasSink : GsSink {
+    const std::uint8_t *base;
+    std::span<const atlas_dma::Claim> remaining;
+    const atlas_dma::Claim *quad=nullptr;
+
+    void scene_tag(const std::uint8_t *at,std::uint32_t qwc) {
+        quad=nullptr;
+        const auto offset=static_cast<std::size_t>(at-base);
+        while(!remaining.empty() && remaining.front().offset<offset)remaining=remaining.subspan(1);
+        if(remaining.empty() || remaining.front().offset!=offset)return;
+        if(qwc>=atlas_dma::quad_words)quad=&remaining.front();
+        remaining=remaining.subspan(1);
+    }
+    void packed_run(const std::uint8_t *data,std::uint32_t count,std::uint64_t regs,std::uint32_t nreg,std::uint32_t reg) {
+        const auto *owned=quad;quad=nullptr;
+        if(!owned || count!=10 || nreg!=10 || reg!=0 || data!=base+owned->offset+16) {
+            GsSink::packed_run(data,count,regs,nreg,reg);return;
+        }
+        const auto ctx=atlas_dma::context(data-16);
+        const atlas_dma::Kick kick{owned->cell,atlas_dma::word<std::uint64_t>(data+16),0x174u|(ctx<<9)};
+        gs::write_packed_run(data,7,regs,nreg,0);
+        { const atlas_dma::Scope scope(kick);gs::write_packed_run(data+7*16,1,regs,nreg,7); }
+        gs::write_packed_run(data+8*16,1,regs,nreg,8);
+        { const atlas_dma::Scope scope(kick);gs::write_packed_run(data+9*16,1,regs,nreg,9); }
+    }
+};
+
 void scan(Path &p, const std::uint8_t *data, std::uint32_t qwc) {
     std::uint32_t i = 0;
     while (i < qwc) {
@@ -397,6 +455,15 @@ void out(int path, const std::uint8_t *data, std::uint32_t qwc) {
                                          local.data(),count*sizeof(hse::Claim));
 }
 
+// Same bounded trailer primitive as out_range, with a different tag contract.
+// A delayed/held PATH3 segment never carries a Q38 receipt.
+void out_q38(const std::uint8_t *data,std::uint32_t qwc,const q38::Receipt &r) {
+    if (!q38::exact(r,{data,std::size_t(qwc)*16})) {out(3,data,qwc);return;}
+    if (!gs::queue::active()) {render_q38(data,qwc,r);return;}
+    if (gs::queue::role()!=gs::queue::Role::Vu) scan(g_scan[3],data,qwc);
+    gs::queue::outbox().post_with_trailer(gs::queue::kGif,3,qwc,data,qwc*16,&r,sizeof r);
+}
+
 // How many of these qwords belong to the packet under way; mid_packet is left set when
 // the packet goes on past them.
 std::uint32_t packet_length(const std::uint8_t *data, std::uint32_t qwc) {
@@ -467,6 +534,8 @@ void reset() {
     // On the producer side, before the ordered GIF reset is posted. A second
     // epoch bump in render_reset would wrongly cancel packets posted after it.
     at1_scene_capture::reset_battle_hse();
+    q38::invalidate();
+    atlas_dma::reset_epoch();
     at1::native_ui::packet_consumer::invalidate();
     g_stat = 0;
     if (hold_here()) drop_held();
@@ -544,6 +613,27 @@ void render_scene(const at1_scene_provenance::Message &m) {
     }
     GsSink sink{3};sink.scene=&m;walk(g_paths[3],m.stream.data(),m.qwc,sink);
 }
+void transfer_atlas(const atlas_dma::Message &m) {
+    if(m.qwc>atlas_dma::bank_bytes/16)return;
+    if(!atlas_dma::current(m.epoch) || !atlas_dma::valid(m) || (hold_here()&&!native_ui_transfer_ready())) {
+        transfer(3,m.stream.data(),m.qwc);return;
+    }
+    if(hold_here()) {
+        std::uint32_t done=0;
+        while(done<m.qwc)done+=packet_length(m.stream.data()+std::size_t(done)*16,m.qwc-done);
+        if(!gs::queue::active()){render_atlas(m);return;}
+    }
+    if(gs::queue::role()!=gs::queue::Role::Vu)scan(g_scan[3],m.stream.data(),m.qwc);
+    gs::queue::post(gs::queue::kGifAtlas,3,m.qwc,&m,sizeof m);
+}
+void render_atlas(const atlas_dma::Message &m) {
+    if(m.qwc>atlas_dma::bank_bytes/16)return;
+    if(!atlas_dma::current(m.epoch) || !atlas_dma::valid(m) || !native_ui_render_ready()) {
+        render(3,m.stream.data(),m.qwc);return;
+    }
+    AtlasSink sink{GsSink{3},m.stream.data(),std::span(m.claims).first(m.count)};
+    walk(g_paths[3],m.stream.data(),m.qwc,sink);
+}
 bool native_packet_render_ready() {
     const auto &p=g_paths[3];
     return !g_paths[1].active && !g_paths[2].active && p.active &&
@@ -578,16 +668,18 @@ void end_runaway_kick(std::uint32_t address) {
     gs::queue::post(gs::queue::kGif, static_cast<std::uint32_t>(1 | kEndPacket), address, nullptr, 0);
 }
 
-static void transfer_impl(int path,const std::uint8_t *data,std::uint32_t qwc,std::span<const hse::Claim> claims) {
+static void transfer_impl(int path,const std::uint8_t *data,std::uint32_t qwc,std::span<const hse::Claim> claims,
+                          const q38::Receipt *fringe=nullptr) {
     if (path & kEndPacket) [[unlikely]] {  // the message above, should it come through the vector thread's queue
         end_runaway_kick(qwc);
         return;
     }
     Held &h = g_held;
     if (!hold_here()) {
-        if(claims.empty())out(path,data,qwc);else out_range(data,qwc,0,claims);
+        if(fringe)out_q38(data,qwc,*fringe);else if(claims.empty())out(path,data,qwc);else out_range(data,qwc,0,claims);
         return;
     }
+    if (h.masked || h.mid_packet || h.left || h.flowing || !h.data.empty()) fringe=nullptr;
     // Once the mask is down, whatever is still held goes ahead of anything new.
     if (h.flowing && !h.masked) {
         h.flowing = false;
@@ -600,7 +692,8 @@ static void transfer_impl(int path,const std::uint8_t *data,std::uint32_t qwc,st
     std::uint32_t done=0;
     if (h.data.empty() && (!h.masked || h.mid_packet)) {
         while (done < qwc && (!h.masked || h.mid_packet)) done += packet_length(data + static_cast<std::size_t>(done) * 16, qwc - done);
-        if(claims.empty())out(3,data,done);else out_range(data,done,0,claims);
+        if(fringe && done==qwc && !h.mid_packet)out_q38(data,done,*fringe);
+        else if(claims.empty())out(3,data,done);else out_range(data,done,0,claims);
         data += static_cast<std::size_t>(done) * 16;
         qwc -= done;
     }
@@ -619,6 +712,12 @@ static void transfer_impl(int path,const std::uint8_t *data,std::uint32_t qwc,st
 
 void transfer(int path,const std::uint8_t *data,std::uint32_t qwc) {transfer_impl(path,data,qwc,{});}
 void transfer_hse(const std::uint8_t *data,std::uint32_t qwc,std::span<const hse::Claim> claims) {transfer_impl(3,data,qwc,claims);}
+void transfer_q38(const std::uint8_t *data,std::uint32_t qwc,const q38::Receipt &r) {transfer_impl(3,data,qwc,{},&r);}
+
+static bool q38_trailer(int path,std::uint32_t qwc,std::uint32_t bytes) {
+    static_assert(sizeof(q38::Receipt)%sizeof(hse::Claim)!=0 && std::is_trivially_copyable_v<q38::Receipt>);
+    return path==3 && qwc>=q38::qwords && qwc<=q38::bank_size/16 && bytes==qwc*16+sizeof(q38::Receipt);
+}
 
 static unsigned trailer_count(int path,std::uint32_t qwc,std::uint32_t bytes) {
     const auto prefix=std::uint64_t(qwc)*16;
@@ -628,7 +727,7 @@ static unsigned trailer_count(int path,std::uint32_t qwc,std::uint32_t bytes) {
     return static_cast<unsigned>(extra/sizeof(hse::Claim));
 }
 std::uint32_t stream_bytes(int path,std::uint32_t qwc,std::uint32_t bytes) {
-    return trailer_count(path,qwc,bytes)?qwc*16:bytes;
+    return (q38_trailer(path,qwc,bytes)||trailer_count(path,qwc,bytes))?qwc*16:bytes;
 }
 
 [[gnu::noinline]] static void handle_trailer(bool vu,const std::uint8_t *data,std::uint32_t qwc,unsigned count) {
@@ -646,11 +745,13 @@ std::uint32_t stream_bytes(int path,std::uint32_t qwc,std::uint32_t bytes) {
     else render_hse(data,qwc,claims);
 }
 void transfer_queued(int path,const std::uint8_t *data,std::uint32_t qwc,std::uint32_t bytes) {
-    if(const auto count=trailer_count(path,qwc,bytes))handle_trailer(true,data,qwc,count);
+    if(q38_trailer(path,qwc,bytes))transfer_q38(data,qwc,q38::word<q38::Receipt>(data+qwc*16));
+    else if(const auto count=trailer_count(path,qwc,bytes))handle_trailer(true,data,qwc,count);
     else transfer(path,data,qwc);
 }
 void render_queued(int path,const std::uint8_t *data,std::uint32_t qwc,std::uint32_t bytes) {
-    if(const auto count=trailer_count(path,qwc,bytes))handle_trailer(false,data,qwc,count);
+    if(q38_trailer(path,qwc,bytes))render_q38(data,qwc,q38::word<q38::Receipt>(data+qwc*16));
+    else if(const auto count=trailer_count(path,qwc,bytes))handle_trailer(false,data,qwc,count);
     else render(path,data,qwc);
 }
 
@@ -719,6 +820,7 @@ void set_path3_masked(bool masked) {
 namespace ps2::gif {
 
 void state(ps2::state::Stream &s) {
+    q38::invalidate();
     // Host-side claims must never survive either side of a save/load boundary.
     // This does not change the existing serialized state format.
     at1::native_ui::packet_consumer::invalidate();

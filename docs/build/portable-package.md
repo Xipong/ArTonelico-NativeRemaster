@@ -1,0 +1,77 @@
+# Упаковка native SOURCE и PLAYER
+
+`tools/package_port.py` экспортирует один поддержанный профиль: **встроенный `ArTonelico.exe`, SDL2 и WGPU**. Форматы с внешним GS, отдельным frontend/launcher и частично подключёнными native stages больше не поддерживаются.
+
+## Входы
+
+SOURCE содержит port/runtime/tooling sources, текущую документацию и лицензии. Он исключает retail ELF, generated game C++, игровые архивы и компилированные переводные пакеты. PLAYER содержит проверенный Windows runtime, его DLL, fonts/cursors, настройки и явно выбранные игровые/локализационные данные. Состав текущего Git checkout шире состава SOURCE.
+
+У каждого нового архива свой `package-manifest.json`: inventory размеров и SHA-256, source identity, producer receipts и provenance. Старый manifest исходного исторического SOURCE не является inventory текущего checkout и удалён из корня проекта.
+
+## SOURCE
+
+```sh
+python3 tools/package_port.py --source-only \
+  --runtime-source /absolute/project/upstream/runtime \
+  --destination /absolute/new-release/ArTonelico-SOURCE.zip
+```
+
+Чистое Git-дерево runtime определяется по полному scoped inventory. Изменённое дерево требует нового явного `at1-source-tree-v1` snapshot через `--runtime-binding FILE`; создание описано в [SOURCE-BUILD.md](../../SOURCE-BUILD.md). Historical patch-list binding и извлечение старых выпусков не являются вариантом сборки. Извлечённый SOURCE проверяется по собственному архивному source manifest.
+
+## PLAYER
+
+```sh
+python3 tools/package_port.py --player \
+  --runtime-source /absolute/project/upstream/runtime \
+  --runtime-build /absolute/completed-windows-build \
+  --mingw-root /absolute/llvm-mingw \
+  --sdl-root /absolute/SDL2-devel \
+  --wgpu-notices /absolute/reviewed-wgpu-notices \
+  --game-data /absolute/imported-game-data \
+  --destination /absolute/new-release/ArTonelico-PLAYER.zip
+```
+
+Все input paths явные; SDK-каталоги служат источниками соответствующих лицензий. Полный `game-data` сначала создаётся [одноразовым импортом](../content/resources/component-data-format.md). Экспорт сверяет компоненты, logical disc identity и ELF со сборкой. Без полного каталога данных runtime-комплект нельзя запустить как самодостаточную игру.
+
+`--runtime-build` должен быть завершённой сборкой полного профиля с embedded entrypoint, полным набором native producer receipts и совпадающими исходниками. Отдельного `--launcher-build` нет. Пакет не может silently выбрать старый renderer или принять старый урезанный producer.
+
+При необходимости добавьте:
+
+| Параметр | Результат |
+|---|---|
+| `--bundled-art DIR` | Копирование указанного manifest и его DDS в `HD-Art/` |
+| `--textures PATH` | Только запись внешнего пути в INI; сам пак не копируется |
+| `--ru-opening-package FILE --ru-ui-package FILE` | Явное включение обоих source-bound RU пакетов |
+| `--ru-opening-edits FILE` | Редактируемый UTF-8 текст, привязанный к RU пакету |
+| `--native-labels-package FILE` | Каталог native-заголовков |
+| `--ru-battle-text FILE` | Боевые подписи; нужны каталог заголовков и оба RU пакета |
+| `--texture-localization DIR` | Перечисленные в manifest локализованные DDS |
+| `--native-resources DIR` | Подготовленный пакет `fonts.at1res` |
+| `--native-resources-layout blob\|directory` | Физическое хранение одного resource contract |
+
+Языковой контент и художественные паки остаются явными пользовательскими входами. Их отсутствие не выбирает альтернативную сборку renderer/runtime. Полнота и пригодность перевода не подтверждаются одной проверкой ZIP.
+
+## Проверка и безопасность записи
+
+```sh
+python3 tools/package_port.py --verify /absolute/new-release/ArTonelico-PLAYER.zip
+python3 tools/package_port.py --help
+```
+
+`--check` с `--player`/`--source-only` выполняет preflight без создания архива. Destination должен быть новым, находиться вне входных деревьев и иметь существующий родительский каталог. Existing ZIP, symlink, источники и пользовательские сохранения не перезаписываются.
+
+Exporter проверяет обязательные native sources и receipts, inventory и hashes, PE import closure, имена/размеры архивных файлов и соответствие выбранного профиля. Reader повторно проверяет закрытый состав архива; внешние GS payload/provenance и отдельный launcher запрещены. Source drift, изменённые receipts, незаявленные зависимости и неполные профили приводят к отказу.
+
+ZIP записывается один раз на томе назначения и проверяется до публикации. Готовый файл получает итоговое имя через эксклюзивную ссылку (`publication: same-inode`) или переименование без замены (`publication: exclusive-rename`). Если обе операции несовместимы с томом, экспорт отказывается, а не записывает весь архив повторно.
+
+Windows системные DLL и API sets являются требованиями ОС. Поставляемые `SDL2.dll`, `libc++.dll`, `libunwind.dll`, `libwinpthread-1.dll` берутся из проверенного комплекта; wgpu связан статически. Проверка PE imports не является GPU/audio/gameplay-тестом.
+
+## Лицензии
+
+PLAYER включает runtime LICENSE и IPU notice, лицензию SDL2 из SDK, notices LLVM/MinGW и комплектные font notices. `--wgpu-notices` обязателен: каталог должен содержать проверенные MIT/Apache/NOTICE и notices зависимостей, соответствующие используемому wgpu-native. Полный состав проверяет exporter. Лицензии удалённого внешнего GS не входят в native поставку.
+
+## Сборка из архива
+
+В Git-дереве полный порядок сборки описан в [SOURCE-BUILD.md](../../SOURCE-BUILD.md). Для проверки самого SOURCE ZIP запустите `python3 tools/verify_ru_source_build.py --help` в подготовленном Windows/WSL окружении. Нужны исходный ZIP (`--source-archive FILE`) и собственный matching ELF (`--elf FILE`). Verifier принимает `--source-archive` и заново выполняет все стадии `NATIVE_TRANSFORMS`, включая `fmv`; старые private patch recipes не используются. Windows CI применяет тот же список. SOURCE включает FMV-инструментатор, а PLAYER требует его `diagnostics/build/at1-fmv-instrumentation.json` в составе полного профиля.
+
+Проверенный архив означает согласованную структуру и происхождение файлов. Приёмка запуска, JP/RU, настроек, изображения, звука и сохранений выполняется отдельно на этой же собранной ревизии.

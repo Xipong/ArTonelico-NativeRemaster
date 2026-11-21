@@ -131,7 +131,7 @@ int main(int argc,char **argv){try{
   if(failure==13)transport.publish_environment({true,true,true,1});
   if(failure==14)st16(F+28810,104);
   const auto result=run_input(failure==15?1:failure==16?2:failure==17?3:failure==18?4:failure==19?5:0);
-  check(result!=1,"failed/foreign/stale recipe input confirmed");
+  if(result==1)throw std::runtime_error("failed/foreign/stale recipe input confirmed (case "+std::to_string(failure)+")");
   check(ld32(0xadea30)==unsigned(failure==8?0x20:0),"global pad changed");st32(0xadea30,0);
   transport.publish_environment({true,true,false,1});co.frame_boundary(ram());
  }

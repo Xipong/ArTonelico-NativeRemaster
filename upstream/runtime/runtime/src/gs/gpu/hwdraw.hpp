@@ -1,9 +1,12 @@
 #pragma once
 // Native PC scene resources and ordered submission into the GPU command stream.
 #include <webgpu/webgpu.h>
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <initializer_list>
 #include <span>
+#include "at1_hud_packets.hpp"
 
 namespace at1::native_ui { struct Canvas; }
 namespace ps2::gs::gpu::native_ui_bridge { struct Target; }
@@ -18,6 +21,48 @@ struct Context {
     const char *gs_shader;
 };
 
+inline constexpr unsigned kScenePortraitLimit = at1::hud_packets::capacity / 2;
+struct ScenePortrait {
+    std::uint32_t primitive; // original shape ordinal, never a compacted index
+    at1::hud_packets::Vertex source; // copied from the exact admitted XYZ pair
+};
+
+// The command owner binds the exact consumed GIF tag to its original
+// neighbour and certifies the ordered VRAM writes and actual alpha bound.
+// A native target ticket alone proves neither.
+struct FringeMaterial {
+    std::uint64_t owner{}, revision{}, tex0{}, tex1{};
+    std::uint32_t alpha_max{};
+    bool ready{};
+    bool operator==(const FringeMaterial &) const = default;
+};
+struct FringePosition {
+    FringeMaterial material{};
+    std::uint64_t lifetime{}, generation{}, render_generation{};
+    std::array<std::uint32_t, 5> target{}; // FBP, FBW, FPSM, ZBP, ZPSM; from the open prefix if not bound
+    std::array<std::uint32_t, 4> extent{};
+    WGPUTexture color{}, depth{};
+    WGPUTextureView color_view{}, depth_view{};
+    std::size_t prior_ops{}; // only for the exact same-batch opening path
+    bool awaiting_clear{};
+    bool operator==(const FringePosition &) const = default;
+};
+// The live upper sprite carries the canonical upscaled-source hint (0x100).
+// Native 4HL reads a separate bitplane even when canonical RGB was rendered.
+inline bool fringe_neighbour_sprite(std::uint32_t shape, std::uint32_t psm) {
+    return shape == 1 || (shape == 0x101u && psm == 0x24u);
+}
+struct FringeCandidate {
+    FringePosition position;
+    FringeMaterial current;
+    std::array<std::uint32_t, 40> setup;
+    std::array<std::uint32_t, 28> primitive;
+};
+struct SceneFringe {
+    std::uint32_t neighbour; // index in the unmodified original shape list
+    FringeCandidate candidate;
+};
+
 struct SceneBatch {
     const std::uint32_t *prims;    // 28 words per shape (gpu.cpp's record)
     std::uint32_t prim_count;
@@ -30,7 +75,9 @@ struct SceneBatch {
     std::uint32_t read_count;
     std::uint64_t frame;
     bool frozen_snapshot = false; // canonical batch shares one pre-draw snapshot
-
+    std::span<const ScenePortrait> portraits{};
+    bool portrait_ordinals_valid = true; // false after shape rewrite or sideband overflow
+    const SceneFringe *fringe = nullptr; // only after proving the original index survived planning
 };
 inline constexpr std::uint32_t kSceneStaticTexture = 0x800u; // whole stock texture has no rendered subpixels
 inline constexpr std::uint32_t kSceneStaticSprite = 0x1000u; // authored unit sprite samples are certified host uploads
@@ -48,7 +95,9 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
                   bool widescreen = false);
 // Raw projected geometry may be visible in the native view even when the
 // canonical GS scissor rejects it. No GS command or guest state is modified.
-bool scene_unclipped_visible(const std::uint32_t *setup, const std::uint32_t *primitive);
+bool scene_unclipped_visible(const std::uint32_t *setup, const std::uint32_t *primitive, int portrait_dx = 0);
+
+FringePosition scene_fringe_position(const FringeMaterial &material, const std::uint32_t *prefix_setup = nullptr);
 // hd_table is a word offset into this submit's immutable arena. The normal
 // planner has already authenticated the uploaded source and chosen the DDS.
 void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table = ~0u,

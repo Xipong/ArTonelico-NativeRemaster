@@ -37,4 +37,9 @@ int main(int argc,char**argv){try{
   d=Path(d);p=d/'kernel.cpp';p.write_text(prefix+body+end);exe=d/'kernel'
   subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-pthread','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(p),'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=240)
   subprocess.run([str(exe),os.environ['AT1_ELF']],check=True,timeout=30)
+
+def test_items_target_kernel(raw_aot):
+    main()
+
+
 if __name__=='__main__':main()

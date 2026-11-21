@@ -73,7 +73,7 @@ void render_target(unsigned actor=E2,bool capture=true,unsigned output=0x620000)
 }
 bp::Action target_handle(bp::EventKind kind,double x=320,double y=140){
  st32(SP-8,0x1cf874);
- return bridge.handle({kind,x,y,snapshot.frame,7},snapshot,live,ram(),{0x1e2704,T,SP-48},env);
+ return bridge.activate({kind,x,y,snapshot.frame,7},snapshot,live,ram(),{0x1e2704,T,SP-48},env);
 }
 void focus_target(Cpu &c,bp::Action action){
  check(action.setter_pc==0x1e268c&&action.ring==T&&action.target_id==202&&action.ordinal==1,"target action identity");
@@ -88,9 +88,8 @@ void target_observe(Cpu &c,bp::Seam seam){
  if(seam==bp::Seam::before_target_selector&&target_click){
   target_click=false;
   const bp::Update u{0x1e2704,c.r[4].w[0],c.r[29].w[0]};
-  auto e=bp::Event{bp::EventKind::primary_down,320,140,snapshot.frame,7};
-  check(bridge.handle(e,snapshot,live,ram(),u,env).kind==bp::ActionKind::focus,"target click down");
-  e.kind=bp::EventKind::primary_up;const auto action=bridge.handle(e,snapshot,live,ram(),u,env);
+  const auto e=bp::Event{bp::EventKind::primary_down,320,140,snapshot.frame,7};
+  const auto action=bridge.activate(e,snapshot,live,ram(),u,env);
   check(action.kind==bp::ActionKind::confirm,"target activate");focus_target(c,action);return;
  }
  observe(c,seam);
@@ -138,16 +137,17 @@ int main(int argc,char**argv){try{
   st32(SP-8,0x1cf874);before.assign(g_ram,g_ram+kRamSize);check(target_handle(bp::EventKind::primary_down).kind==bp::ActionKind::none,"unsafe target context refused");
   check(std::equal(before.begin(),before.end(),g_ram),"target refusal wrote RAM");
  }
- target_fixture();render_target();target_handle(bp::EventKind::primary_down);target_handle(bp::EventKind::cancel);
- check(target_handle(bp::EventKind::primary_up).kind==bp::ActionKind::none,"cancel drops arm");
- target_fixture();render_target();env.now=12;check(target_handle(bp::EventKind::primary_down).kind==bp::ActionKind::focus,"target age2 admitted");
- auto action=target_handle(bp::EventKind::primary_up);c={};c.budget=1000;focus_target(c,action);
+ target_fixture();render_target();target_handle(bp::EventKind::primary_down);bridge.cancel();
+ check(target_handle(bp::EventKind::primary_up).kind==bp::ActionKind::none,"button release is not another activation");
+ target_fixture();render_target();env.now=12;
+ auto action=target_handle(bp::EventKind::primary_down);check(action.kind==bp::ActionKind::confirm,"target age2 admitted");
+ c={};c.budget=1000;focus_target(c,action);
  st32(SP-8,0x1cf874);check(bridge.pressed_read(ram(),live,{0x1e2710,T,SP-64,0x1d14f8},env,0)==0x2000,"target exact single operand");
  check(bridge.pressed_read(ram(),live,{0x1e2710,T,SP-64,0x1d14f8},env,0)==0,"target no double confirm");
- target_fixture();render_target();target_handle(bp::EventKind::primary_down);action=target_handle(bp::EventKind::primary_up);
+ target_fixture();render_target();action=target_handle(bp::EventKind::primary_down);
  c={};c.budget=1000;focus_target(c,action);st32(E2+36,203);
  check(bridge.pressed_read(ram(),live,{0x1e2710,T,SP-64,0x1d14f8},env,0)==0,"post-setter native target drift refuses operand");
- target_fixture();render_target();target_handle(bp::EventKind::primary_down);action=target_handle(bp::EventKind::primary_up);
+ target_fixture();render_target();action=target_handle(bp::EventKind::primary_down);
  c={};c.budget=1000;focus_target(c,action);
  check(bridge.pressed_read(ram(),live,{0x1e2710,T,SP-64,0x1d14fc},env,0)==0,"foreign target selector caller refused");
  target_fixture();render_target();render_target(E2,false);

@@ -24,7 +24,7 @@ class GameLoopAot(unittest.TestCase):
    text=text.replace('L_003A1D44:\n','L_003A1D44:\n proof::observe_loop(c,0x3a1d44);\n')
    inc=tmp/'native_music_game_loop_aot.inc';inc.write_text(text+(tmp/'loops.inc').read_text().replace('using namespace proof;', 'using namespace proof;using proof::ld8;using proof::ld16;using proof::ld32;using proof::ld64;using proof::st8;using proof::st16;using proof::st32;using proof::st64;'))
    runtime=ROOT/'upstream/runtime/runtime/src/iop';exe=tmp/'loop'
-   cmd=['g++','-std=c++20','-O1','-Wall','-Wextra','-Wno-unused-label','-Wno-misleading-indentation','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime),str(ROOT/'tests/native_music_game_loop_aot_cpu.cpp'),str(ROOT/'native/at1_native_music.cpp'),str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),'-o',str(exe)]
+   cmd=[os.environ.get('CXX','g++'),'-std=c++20','-O1','-Wall','-Wextra','-Wno-unused-label','-Wno-misleading-indentation','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime),str(ROOT/'tests/native_music_game_loop_aot_cpu.cpp'),str(ROOT/'native/at1_native_music.cpp'),str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),'-o',str(exe)]
    subprocess.run(cmd,check=True,timeout=90)
    manifest=tmp/'manifest.txt'
    for start,length in [(32,32),(64,128),(1024,2048)]:

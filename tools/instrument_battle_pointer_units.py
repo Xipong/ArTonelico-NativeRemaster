@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pinned retail battle Attack seams. Writes fresh private AOT output only.
+"""Pinned retail battle command and Attack target seams. Outputs private AOT only.
 
 Default-inert callbacks; parent owns modal/presentation/EE setter integration.
 Supports raw text-ascii, pinned V14 and authenticated desktop/recipe composition.
@@ -45,7 +45,7 @@ UNIT_SHA256 = {
 }
 V14_SELECTOR_SHA256 = '966659ec18261874af3675f493228872bfc87a6d2af9f85d82feb8bf9adb0805'
 SITES = {
-    'unit_000B.cpp': [(0x12d134, 'primitive_drawn'), (0x12fe90, 'hse_thunk_return')],
+    'unit_000B.cpp': [(0x12d134, 'primitive_drawn'), (0x12d08c, 'colored_primitive'), (0x12fe90, 'hse_thunk_return')],
     'unit_0033.cpp': [(0x1ced54, 'target_draw_begin'), (0x1cf648, 'target_draw_end')],
     'unit_0035.cpp': [(0x1d573c, 'body_enter'), (0x1d5104, 'actor_reset')],
     'unit_0036.cpp': [(0x1db800, 'body_renderer')],
@@ -59,7 +59,7 @@ SITES = {
                       (0x2ba288, 'icon_enter'), (0x2ba510, 'label_drawn'),
                       (0x2b9df4, 'before_selector'), (0x2b9da8, 'before_ring_navigation')],
 }
-WORDS = {0x12d134: 0xdfb00010, 0x1d04c8: 0x27bdffa0, 0x1d0698: 0xdfb00010,
+WORDS = {0x12d134: 0xdfb00010, 0x12d08c: 0x000e7900, 0x1d04c8: 0x27bdffa0, 0x1d0698: 0xdfb00010,
          0x1d07f0: 0x0260102d, 0x2ba288: 0x27bdfd80, 0x2ba510: 0xdfb00000,
          0x2b9df4: 0x0c047a0c, 0x11e870: 0x8defea30, 0x2baa74: 0x27bdfff0}
 WORDS.update({0x2b9da8:0xde0f0430,0x2b9dc0:0x8defea28,0x2b9ddc:0x8defea28,0x11edf4:0x8deeea30,0x11ee34:0x8deeea30,
@@ -234,7 +234,8 @@ def instrument(folder, output, elf):
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
                'default_inert': True, 'native_setter_required': '002BAA74(W, ordinal)',
                'native_target_setter_required': '001E268C(T, targetID)',
-               'supported': ['command Attack -> original target stage6', 'drawn single-enemy target -> original confirm/commit'],
+               'supported': ['drawn enabled ring command -> original selector',
+                             'drawn single-enemy Attack target -> original confirm/commit'],
                'unsupported': ['group/self/dead/special target kinds', 'alternate 3D model renderers'],
                'hooks': [f'PRE {pc:08X} {s}' for rows in SITES.values() for pc,s in rows] + ['READ 0011E870', 'READ 001E2710']}
     if files != read_inputs(folder):

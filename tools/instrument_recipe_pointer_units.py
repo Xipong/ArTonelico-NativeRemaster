@@ -80,26 +80,10 @@ def desktop_original(name, current):
     import instrument_dialogue_pointer_units as dialogue
     if name == 'unit_0005.cpp':
         import instrument_widescreen_units as wide
-        raw = current
-        if raw.startswith(wide.INCLUDE):
-            raw = wide.category_arrow_stage(raw[len(wide.INCLUDE):], inverse=True)
-            if wide.GAUGE_TINT_CALL in raw:
-                raw = wide.encounter_tint_stage(raw, inverse=True)
-            if wide.GAUGE_PACKET_CALL in raw:
-                raw = wide.encounter_packet_stage(raw, inverse=True)
-            raw = raw.replace(".category_panel_xyz(", ".party_panel_xyz(")
-            for pc, unit, lo, hi, base, offset, expression in wide.VALUE_SITES:
-                if unit != '0005':
-                    continue
-                a, b = raw.index(f'L_{lo:08X}:\n'), raw.index(f'L_{hi:08X}:\n')
-                old = f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
-                new = wide.hud_value_store(old, expression, base, offset)
-                body = raw[a:b]
-                if body.count(new) != 1:
-                    raise ValueError(f'exact wide/recipe XYZ seam drift {pc:08X}')
-                raw = raw[:a] + body.replace(new, old, 1) + raw[b:]
-        # Only exact inverse transformations followed by the original complete
-        # unit pin admit the known wide variant. No arbitrary fresh hash trust.
+        # The complete widescreen inverse owns its own exact seams. Recipe
+        # retains the transformed predecessor, but verifies the original unit
+        # against its independent pin below before publishing any new hooks.
+        raw = wide.composition_original(name, current)
         expected = current
     elif name == 'unit_0007.cpp':
         raw = current.removeprefix(pointer.DESKTOP_INCLUDE)

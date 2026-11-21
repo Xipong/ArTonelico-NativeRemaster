@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import unittest
 
-from test_pc_scene_sprite_owner import scope
+from test_pc_scene_sprite_owner import RUNTIME_INCLUDE, portrait_state, portrait_types, scope
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -29,20 +29,24 @@ def source():
 #include <random>
 #include <string>
 #include <vector>
+#include "at1_hud_packets.hpp"
 using WGPUTexture=void*;using WGPUTextureView=void*;
 struct Gen {unsigned id;};
 '''
     code += scope(cpp, 'struct Rect {') + ';\n'
     code += h[h.index('using SceneUploadParams'):h.index('// One canonical disjoint-upload')]
+    code += portrait_types(h)
     for sig in ('void pages_of(', 'std::bitset<512> pages_bytes('):
         code += scope(cpp, sig) + '\n'
     code += 'namespace live {\nusing Pg=std::bitset<512>;\n'
-    for sig, tail in (('struct Scene {', ' SC;'), ('struct DeferredScene {', ' SD;'),
+    for sig, tail in (('struct Scene {', ' SC;'), ('struct DeferredScene {', ' SD, SD2;'),
+                      ('auto retained_scenes()', ''),
                       ('struct SceneMirrorBatch {', ' scene_mirrors;')):
         code += scope(cpp, sig) + tail + '\n'
+    code += portrait_state(cpp)
     code += cpp[cpp.index('constexpr unsigned kSceneCt24MirrorLimit'):cpp.index('struct SceneWork {')]
     code += '''struct LOp {unsigned param=0,after=0;Gen *g=nullptr;unsigned rect[4]{};};
-struct {unsigned ct24_mirrors=0,at=0;std::vector<LOp> ops;} LV;
+struct {unsigned ct24_mirrors=0,at=0;std::vector<LOp> ops;std::uint64_t fringe_lifetime=1;} LV;
 struct {bool scene_canvas=true;} g_gpu;
 bool allocate_ok=true;
 std::vector<std::vector<unsigned>> parameters;
@@ -72,7 +76,8 @@ class SceneCt24Batch(unittest.TestCase):
             (root / 'batch.cpp').write_text(source())
             subprocess.run([os.environ.get('CXX', 'g++'), '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror',
                             '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-                            str(root / 'batch.cpp'), '-o', str(root / 'batch')], check=True, timeout=90)
+                            '-I' + str(RUNTIME_INCLUDE), str(root / 'batch.cpp'), '-o', str(root / 'batch')],
+                           check=True, timeout=90)
             subprocess.run([str(root / 'batch')], check=True, timeout=30,
                            env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))
 

@@ -34,6 +34,5 @@ int main(){std::array<std::uint8_t,4096> bytes{};std::uint64_t saved=0x12345678a
 
 def test_inventory():
     name='at1_hse_source_calls.hpp'
-    assert (ROOT/'tools/build_windows.py').read_text().count("SLICE_NATIVE_SOURCES['native/"+name+"'] = 'runtime/include/"+name+"'")==1
-    assert (ROOT/'tools/resource_profile.py').read_text().count("'native/"+name+"'")==1
-    assert (ROOT/'tools/package_port.py').read_text().count("'"+name+"'")==2
+    from native_header_delivery import check_resource_header
+    check_resource_header(name)

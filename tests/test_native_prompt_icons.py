@@ -12,9 +12,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class NativePromptIcons(unittest.TestCase):
     def test_original_packet_icons(self):
-        if not os.environ.get("AT1_PROMPT_ELF"):
-            self.skipTest("AT1_PROMPT_ELF must identify the user's original retail ELF")
-        elf = Path(os.environ["AT1_PROMPT_ELF"])
+        source = os.environ.get("AT1_PROMPT_ELF") or os.environ.get("AT1_ELF")
+        if not source:
+            self.skipTest("requires the original retail ELF (portable --aot or AT1_PROMPT_ELF)")
+        elf = Path(source)
         self.assertEqual(hashlib.sha256(elf.read_bytes()).hexdigest(),
                          "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15")
         with tempfile.TemporaryDirectory() as directory:

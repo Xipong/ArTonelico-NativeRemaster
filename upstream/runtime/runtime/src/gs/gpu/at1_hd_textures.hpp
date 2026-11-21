@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -107,6 +108,7 @@ Image parse_dds(std::span<const std::uint8_t> bytes); // throws on corrupt/unsup
 std::uint32_t decode_texel(const Image &, std::uint32_t x, std::uint32_t y); // CPU oracle
 
 class Consumer {
+    static constexpr std::uint32_t page_words = 2048;
 public:
     static constexpr std::uint32_t memory_words = 1u << 20, slots = 2048;
     static constexpr std::size_t default_budget = 64u << 20;
@@ -150,6 +152,35 @@ public:
     PaletteObservation palette_observation() const {
         return {revision_, generation_, source_binding_, tracking(), original_tracking_};
     }
+    // CPU shadow only, not GPU readiness, upload ownership or command order.
+    // A value means every requested 4HL nibble and all 16 raw CT32 entries
+    // at TEX0's own CSM1/CSA0 CBP were known. No latched CLUT or HD lookup.
+    // Caller supplies all normalized taps (including the bilinear/CLAMP halo)
+    // and owns mip/format use, pending or unsupported writers (including
+    // aliasing/copy limits), exact prefix overlap and renderer/resource epochs.
+    // Owner thread, same live Consumer and bounded draw-recording scope only;
+    // do not retain across renderer reset/replacement or reuse of the owner.
+    static constexpr std::uint32_t fringe_shadow_texel_limit = 64u << 10;
+    class FringeShadowObservation {
+        friend class Consumer;
+        using Pages = std::array<std::uint64_t, memory_words / page_words / 64>;
+        const Consumer *owner_;
+        std::uint64_t tex0_, stamp_ = 0;
+        TextureRect rect_;
+        Pages index_pages_{}, clut_pages_{};
+        std::array<std::uint32_t, 16> palette_{};
+        std::uint8_t alpha_max_ = 0;
+        FringeShadowObservation(const Consumer *owner, std::uint64_t tex0, TextureRect rect)
+            : owner_(owner), tex0_(tex0), rect_(rect) {}
+    public:
+        std::uint64_t stamp() const { return stamp_; } // only comparable within this owner and scope
+        const std::array<std::uint32_t, 16> &palette() const { return palette_; }
+        std::uint8_t alpha_max() const { return alpha_max_; }
+    };
+    std::optional<FringeShadowObservation> observe_fringe_shadow(std::uint64_t tex0, TextureRect required) const;
+    // Checks the same TEX0/region and observed physical page bitplanes, without
+    // re-reading texels. Changes to other words in those planes may also refuse.
+    bool fringe_shadow_unchanged(const FringeShadowObservation &, std::uint64_t tex0, TextureRect required) const;
     bool locale_only_palette_tracking() const {
         const auto &n = overrides_.counts();
         return enabled_ && tracking() && n.localization && !n.user_hd && !n.native_fix;
@@ -212,10 +243,10 @@ private:
     std::size_t budget_;
     std::uint64_t revision_ = 1, clock_ = 0, generation_ = 0;
     std::uint64_t source_binding_ = 0; // bind_sources may change matches without bumping revision_
+    bool shadow_revision_exhausted_ = false;
     std::vector<std::uint32_t> memory_, valid_;
     // Exact count of nonzero word masks in each physical 8 KiB page. Zero
     // skips an already-unknown write; texture/CLUT admission still uses valid_.
-    static constexpr std::uint32_t page_words = 2048;
     std::array<std::uint16_t, memory_words/page_words> known_words_{};
     // Conservative OR of valid masks: repeated disjoint-plane writes skip pages
     // without walking their words. Full-page clears refresh the exact OR.
@@ -235,8 +266,10 @@ private:
     // Palette/TEXA/TCC/slot/file availability do not own source byte lifetime.
     std::unordered_map<SourceKey,SourceMemo,SourceHash> sources_;
     Stats stats_;
+    void advance_revision();
     void touch_page(std::uint32_t page, std::uint32_t changed_bits);
     std::uint64_t source_revision(std::uint32_t page, std::uint32_t mask) const;
+    std::uint64_t fringe_shadow_stamp(const FringeShadowObservation &) const;
     std::uint32_t read(Location l, bool &ok) const;
     std::string hash(const Request &);
     bool ensure_tracking();

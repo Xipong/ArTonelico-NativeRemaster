@@ -20,6 +20,7 @@ WGPUSurfaceGetCurrentTextureStatus acquire = WGPUSurfaceGetCurrentTextureStatus_
 WGPUStatus present_status = WGPUStatus_Success;
 bool missing_texture = false, missing_view = false;
 bool lose_on_submit = false, lose_on_present = false;
+bool lose_on_acquire = false, lose_on_view = false;
 std::uint64_t expected_window_frame=0;bool expected_window_receipt=false,window_ack_valid=true;
 std::uint64_t latest_ee_frame = 0;
 WGPUTexture texture = reinterpret_cast<WGPUTexture>(2);
@@ -38,6 +39,12 @@ Options g_options;
 std::uint32_t video_options() { return 0; }
 std::uint64_t frame_count() { return fake::latest_ee_frame; }
 }
+namespace ps2::gs::gpu::hw {
+bool g_memlog = false;
+bool scene_pending() { std::abort(); }
+void scene_submitted() { std::abort(); }
+void memlog_report(void *, void *, std::uint64_t) { std::abort(); }
+}
 namespace ps2 {
 void native_pointer_presented(std::uint64_t frame, bool success) {
     native_pointer_presented(frame,success,true);
@@ -48,7 +55,7 @@ void native_pointer_presented(std::uint64_t frame, bool success, bool source_vie
     if(frame==fake::expected_window_frame)
         fake::window_ack_valid=at1::window_ui::presented(frame,9,77)==fake::expected_window_receipt;
     fake::acks.push_back({frame, success,source_viewport_matches});
-    if (fake::lose_on_submit || fake::lose_on_present)
+    if (fake::lose_on_submit || fake::lose_on_present || fake::lose_on_acquire || fake::lose_on_view || fake::present_status==WGPUStatus_Error)
         std::fprintf(stderr, "terminal source ACK %llu %d\n", static_cast<unsigned long long>(frame), int(success));
 }
 }
@@ -61,9 +68,16 @@ void wgpuSurfaceGetCurrentTexture(WGPUSurface, WGPUSurfaceTexture *out) {
     out->texture = fake::missing_texture ? nullptr : fake::texture;
     fake::outstanding_image = out->texture && (out->status == WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal ||
                                                out->status == WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal);
+    if (fake::lose_on_acquire)
+        ps2::gs::gpu::on_device_lost(nullptr, WGPUDeviceLostReason_Unknown, {}, nullptr, nullptr);
 }
 WGPUTextureView wgpuTextureCreateView(WGPUTexture texture, const WGPUTextureViewDescriptor *) {
+    fake::check(!fake::lose_on_acquire, "texture-view creation after terminal acquire callback");
     fake::check(texture != nullptr, "creating a view without an acquired texture");
+    if (fake::lose_on_view) {
+        ps2::gs::gpu::on_device_lost(nullptr, WGPUDeviceLostReason_Unknown, {}, nullptr, nullptr);
+        return nullptr;
+    }
     return fake::missing_view ? nullptr : fake::target;
 }
 WGPUStatus wgpuSurfacePresent(WGPUSurface) {
@@ -83,6 +97,7 @@ void wgpuSurfaceConfigure(WGPUSurface, const WGPUSurfaceConfiguration *) {}
 void wgpuTextureViewRelease(WGPUTextureView) { ++fake::view_releases; }
 void wgpuBindGroupRelease(WGPUBindGroup) {}
 void wgpuTextureRelease(WGPUTexture) {
+    fake::check(!fake::lose_on_view && fake::present_status!=WGPUStatus_Error, "invalid post-error discard crossed the C ABI");
     // A failed view is an explicit discard in this fixture; a successful view
     // must reach native present, not be abandoned by a late cap veto.
     fake::check(!fake::outstanding_image || fake::missing_view, "acquired image released without present/discard");
@@ -90,6 +105,9 @@ void wgpuTextureRelease(WGPUTexture) {
     ++fake::texture_releases;
 }
 void wgpuQueueWriteBuffer(WGPUQueue, WGPUBuffer, std::uint64_t, const void *, std::size_t) {}
+WGPUCommandEncoder wgpuDeviceCreateCommandEncoder(WGPUDevice, const WGPUCommandEncoderDescriptor *) {
+    return reinterpret_cast<WGPUCommandEncoder>(11);
+}
 WGPUCommandBuffer wgpuCommandEncoderFinish(WGPUCommandEncoder, const WGPUCommandBufferDescriptor *) {
     return reinterpret_cast<WGPUCommandBuffer>(12);
 }
@@ -140,12 +158,24 @@ int main(int argc, char **argv) {
         g_video_limits.maxTextureDimension2D = 16384;
         DisplaySource src{0, 640, 0, 0, 0, 640, 448, false, {}};
         if (argc > 1) {
+            if (std::string_view(argv[1]) == "fatal-callback") {
+                std::atexit([] { std::fputs("ran live-thread shutdown handlers\n",stderr); std::_Exit(37); });
+                on_error(nullptr, WGPUErrorType_Validation, {}, nullptr, nullptr);
+                std::_Exit(38);
+            }
             // A returning native submit publishes terminal device loss before
             // either the sync owner or post worker can present its image.
             fake::lose_on_submit = std::string_view(argv[1]) == "lose-on-submit";
             fake::lose_on_present = std::string_view(argv[1]) == "lose-on-present";
+            const std::string_view where=argv[1];
+            fake::lose_on_acquire = where=="lose-on-retained-acquire" || where=="lose-on-acquire";
+            fake::lose_on_view = where=="lose-on-retained-view" || where=="lose-on-view";
+            if(where=="surface-error" || where=="retained-surface-error") fake::present_status=WGPUStatus_Error;
+            const bool retained=where=="lose-on-retained-acquire" || where=="lose-on-retained-view" || where=="retained-surface-error";
+            if (retained) set_scheduled_presentation(true);
             present(src, 99);
             post::drain();
+            if (retained) present_again();
             throw std::runtime_error("native device loss did not terminate");
         }
         std::size_t expected = 0;
@@ -210,10 +240,7 @@ int main(int argc, char **argv) {
             check(fake::presents == before, "missing texture/view was acknowledged as shown");
         }
         fake::missing_texture = fake::missing_view = false;
-        fake::present_status = WGPUStatus_Error;
-        check(present(src, 500), "surface present error changed handled bool"); post::drain();
-        fake::expect_ack(++expected, 500, false);
-        fake::present_status = WGPUStatus_Success;
+
         check(present(src), "legacy present(src) signature stopped working"); post::drain();
         check(fake::events().size() == expected, "zero/untracked frame produced an acknowledgement");
         const auto redraw_count = fake::presents;
@@ -278,12 +305,13 @@ int main(int argc, char **argv) {
             check(!ui::presented(frame,9,77),"submission invented a native receipt");
             fake::window_layer_encoded=kind!=1;
             fake::expected_window_frame=frame;fake::expected_window_receipt=kind==0;
-            fake::present_status=kind==2?WGPUStatus_Error:WGPUStatus_Success;
+            fake::acquire=kind==2?WGPUSurfaceGetCurrentTextureStatus_Outdated:WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
             check(present(src,frame),"window layer source not handled");post::drain();
             check(fake::window_ack_valid,"window layer native acknowledgement must precede pointer ACK");
             fake::expect_ack(++expected,frame,kind!=2);
             check(ui::presented(frame,9,77)==(kind==0),"window receipt ignored render/present outcome");
         }
+        fake::acquire=WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
         // Native scene refusal changes only the source image to centered 4:3.
         // Surface completion and a separately encoded modal stay successful;
         // source pointer geometry must carry the exact rendered viewport.
@@ -296,10 +324,13 @@ int main(int argc, char **argv) {
             check(g_window_pictures.stage(layer),"wide-source modal staging");
             fake::scene_promoted=promoted;fake::window_layer_encoded=true;
             fake::expected_window_frame=frame;fake::expected_window_receipt=true;
+            const auto display_count = fake::display_calls;
             if(post::enabled()) {
                 std::lock_guard lock(fake::mutex);fake::block=true;fake::release=false;
             }
             check(present(src,frame,1),"wide-source native presentation not handled");
+            check(fake::display_calls == display_count + int(!promoted) && g_have_previous == !promoted,
+                  "native progressive picture issued a redundant GS display or fallback lost its field");
             check(g_picture.widescreen==promoted && g_picture.source_viewport_matches==promoted,
                   "native scene refusal retained wide source geometry");
             check(g_picture.blit[5]==(promoted?1280u:960u) && g_picture.blit[6]==720,
@@ -321,6 +352,25 @@ int main(int argc, char **argv) {
         }
         ps2::g_options.widescreen=false;fake::scene_promoted=false;
         fake::window_layer_encoded=false;fake::expected_window_frame=0;fake::present_status=WGPUStatus_Success;
+        auto interlaced = src;
+        interlaced.halved = true;
+        for (unsigned i=0; i<2; ++i) {
+            const auto count = fake::display_calls;
+            const auto frame = 1040 + i;
+            check(present(interlaced, frame, 0), "field after native progressive source not handled");
+            post::drain();fake::expect_ack(++expected,frame,true);
+            check(g_picture.blit[4] == i && fake::display_calls == count + 1 && g_have_previous,
+                  "field scanout blended a skipped scratch field or failed to weave a valid next field");
+        }
+        // Diagnostic capture/replay retains the original dispatch even if the
+        // same source is also presented through the native progressive image.
+        g_bench.configured = fake::scene_promoted = true;
+        const auto diagnostic_count = fake::display_calls;
+        check(present(src,1050,0), "diagnostic native scene not handled");
+        post::drain();fake::expect_ack(++expected,1050,true);
+        check(fake::display_calls == diagnostic_count + 1 && g_have_previous,
+              "diagnostic scene lost its original GS display record");
+        g_bench.configured = fake::scene_promoted = false;
         ui::publish_display({1280,720,1280,720,10});
         check(!ui::presented(900,9,77),"viewport change retained native proof");
         g_surface = nullptr;

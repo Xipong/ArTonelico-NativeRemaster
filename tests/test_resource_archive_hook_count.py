@@ -8,6 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from test_package_port import port
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -37,7 +38,7 @@ def producer_hooks():
     return eval(compile(ast.Expression(producer.value), '<actual producer hook expression>', 'eval'), context)
 
 
-SLICE_HEADERS = ('at1_event_script.hpp', 'at1_event_vm.hpp', 'at1_item_effects.hpp')
+SLICE_HEADERS = ('at1_event_script.hpp', 'at1_event_vm.hpp', 'at1_item_effects.hpp', 'at1_qmap_atlas.hpp')
 
 
 def rejects(transform, mode='resource', archived_slice_files=SLICE_HEADERS):
@@ -52,7 +53,7 @@ def rejects(transform, mode='resource', archived_slice_files=SLICE_HEADERS):
         'mode': mode, 'transform': transform, 'hook': {'script': {'sha256': 'script'}},
         'adapters': {'native/example': 'digest'},
         'provenance': {'accepted_elf_sha256': 'elf'}, 'previous': None,
-        'archived_slice_files': archived_slice_files,
+        'archived_slice_files': archived_slice_files, 'audio_hook_pcs': port.audio_hook_pcs,
     }
     # Execute the actual local helper and its exact PC constants as well as the
     # verifier condition; a count-only substitute would miss unknown seams.
@@ -74,14 +75,14 @@ def receipt():
 
 def test_actual_producer_count_matches_player_verifier():
     current = receipt()
-    assert len(current['hooks']) == 34
+    assert len(current['hooks']) == 35
     assert not rejects(current)
     assert rejects(current, archived_slice_files=())
 
 
 def test_historical_base_roster_requires_absence_of_campaign_slice_headers():
     archived = receipt()
-    for key in ('00195D4C', '00195DA0', '00194FD0', '00195040', '00184FF4', '0031ABE0', '00327DA0'):
+    for key in ('00195D4C', '00195DA0', '00194FD0', '00195040', '00184FF4', '0031ABE0', '00327DA0', '0015CAB8'):
         del archived['hooks'][key]
     assert not rejects(archived, archived_slice_files=())
     for header in SLICE_HEADERS:
@@ -134,14 +135,14 @@ def test_same_count_with_unknown_hook_is_refused():
     assert rejects(current)
 
 
-def test_audio_count_and_other_receipt_guards_unchanged():
+def test_audio_address_roster_and_other_receipt_guards():
     current = receipt()
     for field in ('format', 'instrumenter_sha256', 'adapter_sources', 'input'):
         changed = copy.deepcopy(current)
         changed[field] = {} if field in ('adapter_sources', 'input') else 'wrong'
         assert rejects(changed)
     current['format'] = 'at1-audio-native-block-v8'
-    current['hooks'] = {str(n): 'audio' for n in range(37)}
+    current['hooks'] = dict.fromkeys(port.audio_hook_pcs(), 'audio')
     assert not rejects(current, 'audio')
-    current['hooks'].pop('0')
+    del current['hooks']['003BFEB8']
     assert rejects(current, 'audio')

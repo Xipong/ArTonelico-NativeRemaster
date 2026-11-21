@@ -37,8 +37,13 @@ void bind_guest(){st32(0x195d74,0x27bdfed0);st32(0x196014,0x24020001);st32(0x13f
     std::copy(config.font.begin(),config.font.end(),g_ram+0x644ef0);}
 std::size_t fixture_target{};
 Target &target(){return config.targets[fixture_target];}
+const EventSource &fixture_source(){return config.events.at(target().event);}
+void load_fixture_source(Target &t,const char *path){
+    auto &source=config.events[t.event];source.evd=read_file(std::filesystem::u8path(path),1<<20);
+    parse_source(source);bind_source_span(t,source)=static_cast<std::uint16_t>(config.targets.size());
+}
 void entry(Cpu &c,std::uint32_t event=1){baseline(c);c.r[4].w[0]=event;c.r[5].w[0]=desc;c.r[6].w[0]=raw;check(!observe(c,0x195d74),"parser fallthrough");}
-void copy_parse(Cpu &c){auto &t=target();
+void copy_parse(Cpu &c){const auto &t=fixture_source();
     std::copy(t.evd.begin(),t.evd.end(),g_ram+raw);st32(desc,std::uint32_t(t.records.size()));st32(desc+4,array);
     for(std::size_t i=0;i<t.records.size();++i){auto a=array+std::uint32_t(i)*24;auto &r=t.records[i];
         st16(a,std::uint16_t(r.h[0]));st32(a+4,r.h[1]);st32(a+8,r.h[2]);st32(a+12,r.h[3]);st16(a+16,std::uint16_t(r.h[4]));st8(a+18,std::uint8_t(r.h[4]>>16));st32(a+20,raw+r.offset);}
@@ -49,7 +54,7 @@ void copy_parse(Cpu &c){auto &t=target();
 }
 void nochange(Cpu &c,std::uint32_t pc){auto before=c;Bytes memory(g_ram,g_ram+kRamSize);check(!observe(c,pc),"unhandled false");check(std::memcmp(&c,&before,sizeof c)==0,"unexpected Cpu mutation");check(std::equal(memory.begin(),memory.end(),g_ram),"unexpected guest write");}
 void choose(Cpu &c,unsigned slot,unsigned ordinal=28){baseline(c);c.r[4].w[0]=array+ordinal*24;nochange(c,0x13f444);c.r[29].w[0]-=144;c.r[17].w[0]=0xc3fb98+slot*480;c.r[16].w[0]=c.r[17].w[0]+244;c.r[30].w[0]=raw+target().offset;
-    std::copy(target().evd.begin()+target().offset,target().evd.begin()+target().offset+target().source_length,g_ram+c.r[16].w[0]);st8(c.r[17].w[0]+0x5e,13);}
+    std::copy(target().original.begin(),target().original.end(),g_ram+c.r[16].w[0]);st8(c.r[17].w[0]+0x5e,13);}
 void layout_contracts(){
     auto pairs=[](unsigned n){Bytes b;for(unsigned i=0;i<n;++i){b.push_back(0x84);b.push_back(0x50);}b.push_back(0);return b;};
     check(preflight(pairs(254),13)==19&&preflight(pairs(255),13)==19,"254/255 admitted");
@@ -69,7 +74,7 @@ void source_contracts(bool actual_gdi){
     entry(c);copy_parse(c);nochange(c,0x196014);auto gen=active[0].generation;entry(c,999);check(!active[0].used,"stack descriptor reuse invalidation");
     entry(c);copy_parse(c);nochange(c,0x196014);check(active[0].generation>gen,"identical source reused old generation");
     config.mode=Mode::present;if(!actual_gdi)for(int i=0;i<66;++i)for(unsigned j=0;j<288;++j)config.tiles[i][j]=std::uint8_t((i+j)%255+1);
-    Bytes evd_before(g_ram+raw,g_ram+raw+target().evd.size()),desc_before(g_ram+desc,g_ram+desc+0x332),records_before(g_ram+array,g_ram+array+target().records.size()*24);
+    Bytes evd_before(g_ram+raw,g_ram+raw+fixture_source().evd.size()),desc_before(g_ram+desc,g_ram+desc+0x332),records_before(g_ram+array,g_ram+array+fixture_source().records.size()*24);
     // Wrong original fp/slot/SP and geometry refuse before allocation/publication.
     choose(c,0);c.r[30].w[0]+=4;nochange(c,0x13f2e8);choose(c,0);c.r[17].w[0]+=1;nochange(c,0x13f2e8);
     choose(c,0);c.r[29].w[0]+=16;nochange(c,0x13f2e8);choose(c,0);st8(c.r[17].w[0]+0x5e,0);nochange(c,0x13f2e8);check(kernel::allocations==0,"invalid target reached allocator");
@@ -81,7 +86,7 @@ void source_contracts(bool actual_gdi){
     }
     check(kernel::allocations==1&&stats.substitutions==5,"per-frame malloc or missing slot");
     check(std::equal(evd_before.begin(),evd_before.end(),g_ram+raw)&&std::equal(desc_before.begin(),desc_before.end(),g_ram+desc)&&std::equal(records_before.begin(),records_before.end(),g_ram+array),"EVD/VM/choices/records mutated");
-    entry(c,999);std::fill(g_ram+raw,g_ram+raw+target().evd.size(),0x55);check(equal_guest(config.guest_blob,config.blob),"source expiration freed translation");
+    entry(c,999);std::fill(g_ram+raw,g_ram+raw+fixture_source().evd.size(),0x55);check(equal_guest(config.guest_blob,config.blob),"source expiration freed translation");
     for(unsigned i=0;i<5;++i)check(slots[i].pointer==config.guest_blob+target().blob_offset&&ld32(0xc3fb98+i*480+64)==slots[i].pointer,"five simultaneous slot lifetime");
     for(unsigned letter=0;letter<66;++letter)for(unsigned slot:{0u,20u,21u,209u}){
         baseline(c);c.r[4].w[0]=0x170000;auto pair=russian_cp932(scalar(letter));st8(0x170000,pair>>8);st8(0x170001,pair);c.r[5].w[0]=slot;
@@ -138,8 +143,8 @@ int main(int argc,char **argv){try{
     }
     if(mode=="contracts"||mode=="contracts-prop"){
         check(argc==4,"contracts ELF EVD");auto elf=read_file(std::filesystem::u8path(argv[2]),16<<20);config.font=Bytes(elf.begin()+0x545ef0,elf.begin()+0x545ef0+4558);
-        Target t;t.evd=read_file(std::filesystem::u8path(argv[3]),1<<20);t.event=1;t.ordinal=28;t.offset=2100;t.source_length=11;
-        for(int i=0;i<30;++i){t.replacement.push_back(0x84);t.replacement.push_back(0x50);}t.replacement.push_back(0);parse_source(t);validate_target(t,config.font);
+        Target t;t.event=1;t.ordinal=28;t.offset=2100;t.source_length=11;
+        for(int i=0;i<30;++i){t.replacement.push_back(0x84);t.replacement.push_back(0x50);}t.replacement.push_back(0);load_fixture_source(t,argv[3]);validate_target(t,config.font);
         config.blob=t.replacement;config.blob.resize((config.blob.size()+31)&~15u);config.targets.push_back(std::move(t));layout_contracts();if(mode=="contracts-prop")proportional_contracts(false);else source_contracts(false);return 0;
     }
     if(mode=="multi"){
@@ -147,7 +152,7 @@ int main(int argc,char **argv){try{
         check(configure(std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[3]),std::filesystem::u8path(argv[4]),Mode::observe_only,error),error.c_str());
         check(config.targets.size()==3,"multi target count");config.mode=Mode::present;bind_guest();Cpu c{};
         for(unsigned i=0;i<5;++i){fixture_target=i%3;entry(c,target().event);copy_parse(c);nochange(c,0x196014);choose(c,i,target().ordinal);
-            auto raw_before=Bytes(g_ram+raw,g_ram+raw+target().evd.size());check(!observe(c,0x13f2e8),"multi hook must fall through");
+            auto raw_before=Bytes(g_ram+raw,g_ram+raw+fixture_source().evd.size());check(!observe(c,0x13f2e8),"multi hook must fall through");
             check(c.r[16].w[0]==config.guest_blob+target().blob_offset,"multi target pointer offset association");st32(c.r[17].w[0]+64,c.r[16].w[0]);
             check(std::equal(raw_before.begin(),raw_before.end(),g_ram+raw),"multi source mutated");}
         check(kernel::allocations==1,"multi more than one allocation");entry(c,999);

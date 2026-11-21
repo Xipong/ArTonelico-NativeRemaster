@@ -41,7 +41,7 @@ class RealScheduler(unittest.TestCase):
      inc+='void '+unit+'(Cpu&c,unsigned entry,unsigned depth){'+entry+body+'}\n'
     inc+='}\n'
    (folder/'native_adx_scheduler_aot.inc').write_text(inc)
-   exe=folder/'scheduler';cmd=['g++','-std=c++20','-O2','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(folder),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests/native_adx_real_scheduler_cpu.cpp'),str(ROOT/'native/at1_native_music.cpp'),'-o',str(exe)]
+   exe=folder/'scheduler';cmd=[os.environ.get('CXX','g++'),'-std=c++20','-O2','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(folder),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests/native_adx_real_scheduler_cpu.cpp'),str(ROOT/'native/at1_native_music.cpp'),'-o',str(exe)]
    subprocess.run(cmd,check=True,timeout=90)
    r=subprocess.run([str(exe),str(elf)],input='\n'.join(records)+'\n',text=True,capture_output=True,check=True,timeout=90);report=json.loads(r.stdout)
    self.assertEqual(report['tracks'],121);self.assertEqual(report['cases'],24);self.assertGreaterEqual(report['completed_jobs'],121);self.assertGreater(report['native_blocks'],0);print(r.stdout)

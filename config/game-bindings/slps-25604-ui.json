@@ -4,7 +4,7 @@
   "serial": "SLPS_256.04",
   "elf_sha256": "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15",
   "address_limit": "0x02000000",
-  "evidence": "docs/native-ui-text-consumer.md; docs/native-system-menu.md; exact retail ELF instructions and tables",
+  "evidence": "docs/ui/typography/native-ui-text-consumer.md; docs/ui/settings/native-system-menu.md; exact retail ELF instructions and tables",
   "hooks": [
     {
       "name": "ui.draw.begin",

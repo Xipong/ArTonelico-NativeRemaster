@@ -15,11 +15,12 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'upstream/runtime/runtime'
+GPU = RUNTIME / 'src/gs/gpu'
 
 
 def source_slice():
     from test_gpu_present_ack import scope
-    gpu = (RUNTIME / 'src/gs/gpu/gpu.cpp').read_text()
+    gpu = (GPU / 'gpu.cpp').read_text()
     gs = (RUNTIME / 'src/gs/gs.cpp').read_text()
     h = (RUNTIME / 'src/gs/gs.hpp').read_text()
     chunks = [scope(h, 'enum Psm :') + ';']
@@ -34,37 +35,47 @@ def source_slice():
     chunks += ['template<typename Fn>\n' + scope(gpu, 'void for_cells(')]
     chunks += [scope(gpu, sig) for sig in ('void everything_fresh()', 'void id_upload(', 'void id_clut(')]
     chunks += [scope(gpu, 'struct CurrentClut {') + ' g_current_clut;']
-    chunks += [scope(gpu, sig) for sig in ('bool clut_trackable(', 'bool current_clut_reusable(', 'void remember_current_clut(', 'std::uint64_t palette_id(')]
+    chunks += [scope(gpu, sig) for sig in (
+        'bool clut_source_trackable(', 'bool current_clut_source_unchanged(',
+        'bool current_clut_reusable(', 'void remember_current_clut(', 'std::uint64_t palette_id(',
+    )]
     return '\n\n'.join(chunks)
 
 
 MUTATIONS = {
-    'upload_stamp': ('g_id.touched[b >> 5] = g_id.block_write[b >> 5] = g_id.seq;', 'g_id.block_write[b >> 5] = g_id.seq;'),
-    'draw_stamp': ('g_id.page_seq[p] = g_id.touched[p] = ++g_id.seq;', 'g_id.page_seq[p] = ++g_id.seq;'),
-    'pending_batch': (' || contains_page(fb, p) || contains_page(z, p)', ' || (false && contains_page(fb, p)) || (false && contains_page(z, p))'),
-    'palette_history': ('std::array<std::uint64_t, 32> next = g_id.slot[rec[0] % kClutSlots];', 'std::array<std::uint64_t, 32> next = {};'),
+    'upload_stamp': ('g_id.touched[b >> 5] = g_id.block_write[b >> 5] = g_id.seq;',
+                     'g_id.block_write[b >> 5] = g_id.seq;', 'stale palette accepted after source upload'),
+    'draw_stamp': ('g_id.page_seq[p] = g_id.touched[p] = ++g_id.seq;',
+                   'g_id.page_seq[p] = ++g_id.seq;', 'changed page not stamped'),
+    'pending_batch': (' || contains_page(fb, p) || contains_page(z, p)',
+                      ' || (false && contains_page(fb, p)) || (false && contains_page(z, p))',
+                      'open framebuffer batch ignored'),
+    'palette_history': ('std::array<std::uint64_t, 32> next = g_id.slot[rec[0] % kClutSlots];',
+                        'std::array<std::uint64_t, 32> next = {};', 'CLUT inheritance or wrap mismatch'),
 }
 
 
 @pytest.mark.parametrize('mutation', ['baseline', *MUTATIONS])
 def test_production_vram_coherence(tmp_path, mutation):
     source = source_slice()
+    expected_error = None
     if mutation != 'baseline':
-        old, new = MUTATIONS[mutation]
+        old, new, expected_error = MUTATIONS[mutation]
         assert source.count(old) == 1
         source = source.replace(old, new)
     (tmp_path / 'vram_coherence.inc').write_text(source)
     binary = tmp_path / 'vram-coherence'
     command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-               '-I' + str(tmp_path), str(ROOT / 'tests/vram_coherence_cpu.cpp'), '-o', str(binary)]
+               '-I' + str(tmp_path), '-I' + str(GPU), '-I' + str(RUNTIME / 'include'),
+               str(ROOT / 'tests/vram_coherence_cpu.cpp'), '-o', str(binary)]
     if os.environ.get('AT1_UI_SANITIZE') == '1':
         command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie']
     build = subprocess.run(command, capture_output=True, text=True, timeout=90)
     assert build.returncode == 0, build.stdout + build.stderr
     run = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
-    if mutation != 'baseline':
+    if expected_error is not None:
         assert run.returncode == 1, 'Negative control escaped the oracle: ' + run.stdout + run.stderr
-        assert any(x in run.stderr for x in ('stale palette', 'invalidation ignored', 'batch ignored', 'inheritance or wrap', 'changed page not stamped'))
+        assert run.stderr.strip() == expected_error, run.stdout + run.stderr
         return
     assert run.returncode == 0, run.stdout + run.stderr
     result = json.loads(run.stdout)

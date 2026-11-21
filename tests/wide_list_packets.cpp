@@ -54,7 +54,10 @@ int main(int argc,char**argv){try{
   auto now=render(atlas,x,y),old=normal[n++];
   check(p.consume_list_row(atlas,(1728+x)*16,(1824+y)*16,273*16,20*16),"actual row witness");
   check(!p.consume_list_row(atlas,(1728+x)*16,(1824+y)*16,273*16,20*16),"duplicate witness");
-  for(unsigned i=0;i<now.size();++i){auto expected=old[i];if(i%10==6||i%10==8)expected=(expected&~65535ull)|((3*(expected&65535)+32768)/4);check(now[i]==expected,"only actual XYZ-X changes");}
+  // The AOT writer preserves the original GIF bytes. Only its native
+  // observation is projected; consume_list_row above checks all six exact
+  // projected endpoints before a corresponding pointer image can be used.
+  check(now==old,"native witness changed the original cap/fill GIF stream");
   check((old[6]&65535)==unsigned((1728+x)*16),"actual left");check((old[28]&65535)==unsigned((1728+x+273)*16),"actual right");
  }
  render(0x411480,17,42);
@@ -71,5 +74,5 @@ int main(int argc,char**argv){try{
  check(!p.consume_list_row(0x411480,(1728+17)*16,(1824+42)*16,273*16,320),"old frame witness leaked");
  render(0x411480,17,42);p.movie_packet();
  check(!p.consume_list_row(0x411480,(1728+17)*16,(1824+42)*16,273*16,320),"mixed movie witness accepted");
- std::cout<<"PASS: 48 actual cap/fill/cap rows, all packet words, frame bounds, no local scissor on admitted flags5\n";
+ std::cout<<"PASS: 48 actual cap/fill/cap rows, original GIF bytes, six projected endpoints, frame bounds, no local scissor on admitted flags5\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

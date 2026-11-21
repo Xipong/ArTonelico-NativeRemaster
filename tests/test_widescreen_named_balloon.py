@@ -23,7 +23,7 @@ PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/
 def test_actual_common_named_balloon_resource_closure(tmp_path):
     elf = PRIVATE/'retail-files/SLPS_256.04'
     baseline = PRIVATE/'generated/retail-2f0a3fe2-text-ascii'
-    include = PRIVATE/'runtime-desktop-v2/runtime/include'
+    include = ROOT/'upstream/runtime/runtime/include'
     if not elf.is_file() or not baseline.is_dir():
         pytest.skip('private exact retail ELF/AOT required; no game data downloaded')
     spec = importlib.util.spec_from_file_location('wide_named_hooks', ROOT/'tools/instrument_widescreen_units.py')

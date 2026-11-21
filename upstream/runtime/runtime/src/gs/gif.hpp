@@ -4,12 +4,14 @@
 #include <span>
 #include "at1_native_packets.hpp"
 #include "at1_scene_provenance.hpp"
+#include "at1_atlas_dma.hpp"
 
 namespace ps2::state {
 class Stream;
 }
 
 namespace ps2::at1_scene_capture::hse_gif { struct Claim; }
+namespace ps2::q38_source { struct Receipt; }
 
 namespace ps2::gif {
 
@@ -19,6 +21,9 @@ void reset();
 void stats();
 void transfer(int path, const std::uint8_t *data, std::uint32_t qwc);
 void transfer_hse(const std::uint8_t *data, std::uint32_t qwc, std::span<const at1_scene_capture::hse_gif::Claim>);
+void transfer_q38(const std::uint8_t *data, std::uint32_t qwc, const q38_source::Receipt &);
+void transfer_atlas(const atlas_dma::Message &message);
+void render_atlas(const atlas_dma::Message &message);
 void transfer_queued(int path, const std::uint8_t *data, std::uint32_t qwc, std::uint32_t bytes);
 void render_queued(int path, const std::uint8_t *data, std::uint32_t qwc, std::uint32_t bytes);
 // Title/FMV see only the original bytes. If either stages this item, HSE metadata is retired.

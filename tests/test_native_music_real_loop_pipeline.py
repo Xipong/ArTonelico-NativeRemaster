@@ -62,7 +62,7 @@ class RealPipeline(unittest.TestCase):
   finally:reader.close()
   with tempfile.TemporaryDirectory() as tmp:
    tmp=Path(tmp);(tmp/'native_adx_real_aot.inc').write_text('namespace original_block {using namespace ps2;void run(Cpu&c){'+body+'L_003C06AC: return;}}\n')
-   exe=tmp/'real';subprocess.run(['g++','-std=c++20','-O2','-Wall','-Wextra','-Werror','-Wno-unused-label','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests/native_adx_real_loop_cpu.cpp'),str(ROOT/'native/at1_native_music.cpp'),'-I'+str(ROOT/'upstream/runtime/runtime/src/iop'),str(ROOT/'upstream/runtime/runtime/src/iop/native_lossless_music.cpp'),'-o',str(exe)],check=True,timeout=90)
+   exe=tmp/'real';subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O2','-Wall','-Wextra','-Werror','-Wno-unused-label','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests/native_adx_real_loop_cpu.cpp'),str(ROOT/'native/at1_native_music.cpp'),'-I'+str(ROOT/'upstream/runtime/runtime/src/iop'),str(ROOT/'upstream/runtime/runtime/src/iop/native_lossless_music.cpp'),'-o',str(exe)],check=True,timeout=90)
    result=subprocess.run([str(exe),str(elf),str(tmp/'wm_orika02.wav')],input='\n'.join(records)+'\n',text=True,capture_output=True,check=True,timeout=180)
    report=json.loads(result.stdout);self.assertEqual(report['blocks'],75797);self.assertTrue(report['full_cpu_and_ram_equal']);self.assertTrue(report['saved_history_seam_equal']);self.assertEqual(report['catalog_seam_wraps'],3);print(json.dumps(report))
    # Continue in the same private temporary directory; never retain reference PCM.
@@ -98,7 +98,7 @@ class RealPipeline(unittest.TestCase):
    fixture=fixture.replace(marker,'   const unsigned tail=segment?total:start;st16(J+40,sample(tail-1,false));st16(J+44,sample(tail-2,false));st16(J+42,sample(tail-1,true));st16(J+46,sample(tail-2,true));\n'+marker+'\n   assert(proof::ld16(J+40)==std::uint16_t(sample(start-1,false))&&proof::ld16(J+44)==std::uint16_t(sample(start-2,false))&&proof::ld16(J+42)==std::uint16_t(sample(start-1,true))&&proof::ld16(J+46)==std::uint16_t(sample(start-2,true)));')
    fixture=fixture.replace('assert(!std::memcmp(g_ram,reference.data(),L));assert(!std::memcmp(g_ram+R+8192,reference.data()+R+8192,kRamSize-R-8192));','assert(!std::memcmp(g_ram,reference.data(),kRamSize));')
    cpp=tmp/'pipeline.cpp';cpp.write_text(fixture);exe=tmp/'pipeline';runtime=ROOT/'upstream/runtime/runtime/src/iop'
-   cmd=['g++','-std=c++20','-O1','-Wno-unused-label','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(ROOT/'tests'),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime),str(cpp),str(ROOT/'native/at1_native_music.cpp'),str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),'-o',str(exe)]
+   cmd=[os.environ.get('CXX','g++'),'-std=c++20','-O1','-Wno-unused-label','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(ROOT/'tests'),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime),str(cpp),str(ROOT/'native/at1_native_music.cpp'),str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),'-o',str(exe)]
    subprocess.run(cmd,check=True,timeout=90)
    (tmp/'private-header.bin').write_bytes(raw_header)
    manifest=tmp/'manifest.txt'

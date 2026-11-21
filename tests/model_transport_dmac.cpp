@@ -1,9 +1,8 @@
 #include "at1_model_transport.hpp"
 #include "ps2/memory.hpp"
 #include "dmac.hpp"
+#include "gs/gif.hpp"
 #include "gs/queue.hpp"
-#include "at1_native_packets.hpp"
-#include "at1_scene_provenance.hpp"
 #include <cassert>
 #include <cstring>
 #include <vector>
@@ -27,6 +26,9 @@ void vif1_idle(){gs::queue::post(gs::queue::kPath3Idle,0,0,nullptr,0);}
 void transfer(int,const std::uint8_t*,unsigned){throw std::runtime_error("unexpected PATH3");}
 void transfer_native(const at1::native_packets::Message&){throw std::runtime_error("unexpected native");}
 void transfer_scene(const at1_scene_provenance::Message&){throw std::runtime_error("unexpected scene");}
+void transfer_hse(const std::uint8_t*,unsigned,std::span<const at1_scene_capture::hse_gif::Claim>){throw std::runtime_error("unexpected HSE");}
+void transfer_atlas(const atlas_dma::Message&){throw std::runtime_error("unexpected atlas");}
+void transfer_q38(const std::uint8_t*,unsigned,const q38_source::Receipt&){throw std::runtime_error("unexpected Q38");}
 }
 namespace vif {
 bool pause_next=true,paused=false;

@@ -1,12 +1,12 @@
 """Pinned equipment keyboard transform and desktop build binding, no game build."""
 import importlib.util
-import os
+
 from pathlib import Path
 import sys
 import pytest
 
 ROOT=Path(__file__).resolve().parents[1]
-PRIVATE=Path(os.environ.get('AT1_PRIVATE_ROOT','/unavailable-private'))
+
 sys.path.insert(0,str(ROOT/'tools'))
 import instrument_dialogue_pointer_units as dialogue
 import instrument_pointer_units as pointer
@@ -16,11 +16,9 @@ import instrument_ui_text_units as ui
 import instrument_battle_pointer_units as battle
 
 @pytest.mark.parametrize('with_recipe',[False,True])
-def test_exact_desktop_chain(tmp_path,with_recipe):
-    elf=PRIVATE/'retail-files/SLPS_256.04'
-    source=PRIVATE/'generated/retail-2f0a3fe2-text-ascii'
-    if not elf.is_file() or not source.is_dir():pytest.skip('private source unavailable')
-    dialogue.instrument(source,tmp_path/'dialogue',elf)
+def test_exact_desktop_chain(tmp_path,with_recipe,desktop_text_inputs):
+    elf, text_stage = desktop_text_inputs
+    dialogue.instrument(text_stage,tmp_path/'dialogue',elf)
     pointer.instrument(tmp_path/'dialogue',tmp_path/'pointer',elf,desktop_modal=True)
     source=tmp_path/'pointer'
     if with_recipe:
@@ -30,7 +28,7 @@ def test_exact_desktop_chain(tmp_path,with_recipe):
     selector=(source/'unit_0007.cpp').read_text()
     ring=battle.transform_unit('unit_0007.cpp',selector)
     assert battle.selector_predecessor(ring)==selector
-    assert ui.page_selector_original(ring)==(PRIVATE/'generated/retail-2f0a3fe2-text-ascii/unit_0007.cpp').read_text()
+    assert ui.page_selector_original(ring)==(text_stage/'unit_0007.cpp').read_text()
     for old,new in (('0x11edf4u','0x11edf0u'),('0x11ee34u','0x11ee30u')):
         bad=ring.replace(old,new,1)
         assert bad!=ring
@@ -60,8 +58,7 @@ def test_exact_desktop_chain(tmp_path,with_recipe):
     # Production applies menu keyboard before UI/System instrumentation. Help
     # shares unit0073, but its complete pinned consumers end before System.
     profile=ui.load_profile()
-    raw=PRIVATE/'generated/retail-2f0a3fe2-text-ascii'
-    system_sources={f'unit_{unit}.cpp':(raw/f'unit_{unit}.cpp').read_text()
+    system_sources={f'unit_{unit}.cpp':(text_stage/f'unit_{unit}.cpp').read_text()
                     for unit in ('0001','0005','0006','0007','0008','000C','0073','00B5')}
     system_sources['unit_0073.cpp']=(tmp_path/'menu/unit_0073.cpp').read_text()
     ui.validate_page_aot(profile,system_sources)
@@ -73,14 +70,14 @@ def test_exact_desktop_chain(tmp_path,with_recipe):
         span=spans[name]
         if span['unit']!='0073':continue
         begin,end=(f'L_{int(span[key],16):08X}:\n' for key in ('begin','end'))
-        before=(raw/'unit_0073.cpp').read_text();after=system_sources['unit_0073.cpp']
+        before=(text_stage/'unit_0073.cpp').read_text();after=system_sources['unit_0073.cpp']
         assert before[before.index(begin):before.index(end)]==after[after.index(begin):after.index(end)]
     spec=importlib.util.spec_from_file_location('menu_build_binding',ROOT/'tools/build_windows.py')
     build=importlib.util.module_from_spec(spec);spec.loader.exec_module(build)
     runtime=tmp_path/'runtime'
     for public,staged in build.DESKTOP_NATIVE_SOURCES.items():
         path=runtime/staged;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes((ROOT/public).read_bytes())
-    assert build.validate_pointer_sources(runtime,result)
+    assert build.validate_pointer_sources(runtime,result,mode='menu_keyboard')
     stages = [name for name, _ in build.NATIVE_TRANSFORMS]
     assert stages.index('recipe_pointer') < stages.index('menu_keyboard')
     assert stages.index('menu_keyboard') < min(stages.index('battle_pointer'), stages.index('ui_text'))

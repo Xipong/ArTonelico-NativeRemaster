@@ -1,14 +1,14 @@
 from pathlib import Path
 import subprocess
+from test_pc_scene_sprite_owner import scope
 
 ROOT=Path(__file__).resolve().parents[1]
 
 
 def test_stale_baseline_and_explicit_retry(tmp_path):
     host=(ROOT/'upstream/runtime/host/window.cpp').read_text()
-    rewrite=host[host.index('bool rewrite_keys_file('):host.index('// F2:')]
-    start=host.index('bool write_key_lines(')
-    lines=host[start:host.index('// the key card',start)]
+    rewrite=scope(host,'bool rewrite_keys_file(const std::function<std::string(const std::string &)> &change, const char *what) {')
+    lines=scope(host,'bool write_key_lines(const std::vector<int> &actions) {')
     start=host.index('    case Command::key_save: {')
     save=host[start:host.index('    case Command::key_defaults:',start)]
     save=save.replace('    case Command::key_save: {','void save_displayed(){').replace('        break;','        return;')

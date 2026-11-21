@@ -1,9 +1,0 @@
-# Original object wrapper feeding HSE
-
-`tests/test_native_hse_wrapper.py` exercises the pinned JP source wrapper at `0x1DB6E8..0x1DB800`, not a guessed world-scene capture hook. It reuses the private real B01 parser/resource fixture, runs the actual wrapper and compares its complete emitted GIF bytes with the independently drawn HSE oracle at all three positions. The HSE XY/Z fields are poisoned first, so a bypass that leaves manually assigned coordinates cannot pass.
-
-The exercised branch reads owner-relative position floats at +1904/+1908/+1912. With a nonzero pointer at +256 it adds the vector at pointer+32/+36/+40 before the original EE conversion and stores the HSE coordinates. With no pointer the vector is zero. Both paths are covered. This pointer is an optional transform input: its producer and lifetime have not established that it identifies a camera.
-
-Admission is conditional. Bit48 of owner+184 and the byte at owner+135 must be nonzero. The latter aliases HSE+119 and changing it changes the emitted alpha; it is not an independent visibility Boolean. The ordinary fixture preserves alpha128 and verifies alpha0 skips. The nonzero +180 and +176 branches select other render services; low32 at +184 can also request a state service. These services deliberately throw in this bounded fixture instead of pretending to prove them. Skip branches leave captured output unchanged.
-
-This removes manual final XY placement from the demonstrated wrapper-to-original-HSE path. It does not replace the live object renderer, prove source object lifecycle generations, identify all transforms, or own a complete scene. Input object allocation, texture residency, event timing and the surrounding scene remain fixture-controlled. No scene interpolation is enabled, no saves are modified, and no generated AOT, original assets or rendered frames are included in the repository.

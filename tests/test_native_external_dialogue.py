@@ -64,7 +64,7 @@ class ExternalDialogueTests(unittest.TestCase):
                                         'real allocator internals (existing independent kernel gate)']}
         if cls.inputs[str(ELF)] != '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15':
             raise AssertionError('actual ELF drift')
-        if cls.inputs[str(UI)] != '6b4491cea1fd6b7083df4ed4700ddbe748e7cd59dd684ee9d34ccf9768812bfb':
+        if cls.inputs[str(UI)] != '0c63d4fcd3976a06fdccbe827e4576c78cf15e863c00c03312b3d9c03b26ab8c':
             raise AssertionError('canonical UI payload drift')
         cls.backends = {}
         support = [PROJECT / 'native' / n for n in ('at1_font_raster.cpp', 'at1_ui_text.cpp', 'at1_name_text.cpp', 'at1_story_controls.cpp')]

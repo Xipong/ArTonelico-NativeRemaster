@@ -1,4 +1,5 @@
 """Portable opt-in replacement witness/atomicity contract; no retail bytes."""
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -10,7 +11,7 @@ class Replacement(unittest.TestCase):
     def test_contract_ubsan(self):
         with tempfile.TemporaryDirectory() as temp:
             exe=Path(temp)/'replacement'
-            subprocess.run(['g++','-std=c++20','-O0','-fsanitize=undefined','-fno-sanitize-recover=all',
+            subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O0','-fsanitize=undefined','-fno-sanitize-recover=all',
                 '-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),
                 str(ROOT/'tests/native_music_replacement_cpu.cpp'),str(ROOT/'native/at1_native_music.cpp'),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True,timeout=20)
@@ -18,7 +19,7 @@ class Replacement(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             temp=Path(temp);exe=temp/'game-source'
             runtime=ROOT/'upstream/runtime/runtime/src/iop'
-            subprocess.run(['g++','-std=c++20','-O0','-fsanitize=undefined','-fno-sanitize-recover=all',
+            subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O0','-fsanitize=undefined','-fno-sanitize-recover=all',
                 '-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime),
                 str(ROOT/'tests/native_music_game_source_cpu.cpp'),str(ROOT/'native/at1_native_music.cpp'),
                 str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),'-o',str(exe)],check=True)

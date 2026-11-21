@@ -23,6 +23,7 @@ RUNTIME=ROOT/'upstream/runtime/runtime/include'
 sys.path.insert(0,str(ROOT/'tools'))
 import instrument_name_text_units as ins
 import instrument_ui_text_units as ui_ins
+import compile_native_ui_text as ui_compile
 
 
 def command(args):
@@ -210,13 +211,14 @@ class NameTests(unittest.TestCase):
         canonical=ROOT/'localization/ru-opening/basic-ui.at1ui'
         extended=canonical.read_bytes()
         self.assertEqual(hashlib.sha256(extended).hexdigest(),
-                         '6b4491cea1fd6b7083df4ed4700ddbe748e7cd59dd684ee9d34ccf9768812bfb')
+                         '0c63d4fcd3976a06fdccbe827e4576c78cf15e863c00c03312b3d9c03b26ab8c')
         self.assertEqual(struct.unpack_from('<I',extended,40)[0],264)
         ja='レーヴァテイル'.encode('cp932')+b'\0'; ru='Рейватель'.encode('cp932')+b'\0'
         row=struct.pack('<4I',0x8b3230,len(ja),len(ru),0)+ja+ru
         self.assertTrue(extended.endswith(row))
-        # Reconstruct the historical absence case only inside the test run.
-        payload=extended[:40]+struct.pack('<I',263)+extended[44:-len(row)]
+        # The original workbook has neither the Viola caption nor later UI polish.
+        catalog=ui_compile.load_json(PRIVATE/'localization/ru-opening/delivery/basic-ui-ru.source-bound.json')
+        payload,_=ui_compile.compile_package(ELF.read_bytes(),catalog)
         self.assertEqual(hashlib.sha256(payload).hexdigest(),
                          'ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e')
         legacy=self.out/'without-id49.at1ui';legacy.write_bytes(payload)

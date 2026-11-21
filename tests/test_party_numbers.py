@@ -15,13 +15,30 @@ def main():
  bodies=''
  for name,n,a,b in specs:
   body=part(n,a,b)
+  if name=='glyphs':
+   for offset,reg in ((72,14),(88,17)):
+    value=f'c.r[{reg}].d[0]'
+    observer=f'ps2::at1_widescreen::session().party_number_xyz(c, {value})'
+    assert body.count('(void)'+observer+';')==1
+    body=body.replace('(void)'+observer+';',f'party_layout::observe(c.r[19].w[0]+{offset}, {value}, {observer});')
   if name=='descriptor':body='if(ld16(c.r[21].w[0]+12)==21)goto L_00117864;\n'+body
   labels=re.findall(r'^(L_[A-F0-9]+):',body,re.M)
   body=re.sub(r'if \(t - 0x[0-9A-F]+u < 16384u\).*?\[\[clang::musttail\]\] return dispatch\(c, 0u, depth\);','switch(t){'+''.join(f'case 0x{x[2:]}:goto {x};' for x in labels)+'default:throw std::runtime_error("local dispatch");}',body)
+  body=body.replace('[[clang::musttail]] return unit_0006(', 'return unit_0006(')
   bodies+=f'void {name}(Cpu&c,unsigned depth){{\n'+body+'}\n'
- text=(ROOT/'tests/party_numbers.cpp').read_text().replace('// PRODUCERS',bodies)
+ text=(ROOT/'tests/party_numbers.cpp').read_text().replace('// PRODUCERS','#include "party_layout_capture.hpp"\n'+bodies)
+ copy='std::memcpy(out.data(),g_ram+buffer,bytes)'
+ assert text.count(copy)==1
+ text=text.replace(copy,'party_layout::read(out,buffer,bytes,record,value)')
  with tempfile.TemporaryDirectory() as d:
   q=Path(d);(q/'test.cpp').write_text(text);flags=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie'] if os.environ.get('AT1_SYSTEM_MENU_SANITIZE')=='1' else []
-  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes',*flags,'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(q/'test.cpp'),str(ROOT/'native/at1_widescreen.cpp'),'-o',str(q/'test')],check=True)
+  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes',*flags,'-I'+str(ROOT/'tests'),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(q/'test.cpp'),str(ROOT/'native/at1_widescreen.cpp'),'-o',str(q/'test')],check=True)
   subprocess.run([str(q/'test'),str(elf)],check=True)
-if __name__=='__main__':main()
+
+
+def test_party_numbers(wide_stage):
+    main()
+
+
+if __name__ == '__main__':
+    main()

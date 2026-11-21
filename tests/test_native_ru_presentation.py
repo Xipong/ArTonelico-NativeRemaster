@@ -64,24 +64,20 @@ void capture_frame(Cpu &c,unsigned e,unsigned){check(e==77,"frame-list consumer"
 
 
 class RuPresentationTests(unittest.TestCase):
+    output_name = 'ru-presentation'
+
     @classmethod
     def setUpClass(cls):
         if not os.environ.get('AGENT_OUT_DIR'):
             raise RuntimeError('run through agent-storage')
-        cls.out=Path(os.environ['AGENT_OUT_DIR'])/'ru-presentation'
+        cls.out=Path(os.environ['AGENT_OUT_DIR'])/cls.output_name
         cls.out.mkdir()
-        cls.elf=PRIVATE/'retail-files/SLPS_256.04'
-        cls.baseline=PRIVATE/'generated/retail-2f0a3fe2-port-ipu1'
+        cls.elf=Path(os.environ.get('AT1_ELF', PRIVATE/'retail-files/SLPS_256.04'))
+        cls.baseline=Path(os.environ.get('AT1_GENERATED', PRIVATE/'generated/retail-2f0a3fe2-port-ipu1'))
         cls.transformed=cls.out/'transformed'
         cls.binding=instrument.snapshot(cls.baseline,cls.elf)
         cls.receipt=instrument.instrument(cls.baseline,cls.transformed,cls.elf,cls.binding)
-        cls.slices=native_slices(cls.transformed,cls.elf,cls.out/'generated_text_slices.hpp')
-        # The original helper used manual metric insertion; the candidate already
-        # contains the real producer's hooks. Remove only that helper's duplicate.
-        p=cls.out/'generated_text_slices.hpp'
-        body=p.read_text()
-        body=re.sub(r'    if\(ps2::at1_text::observe\(c,0x(?:1321d4|132cd8)\)\) return;\n','',body)
-        p.write_text(body)
+        cls.slices=native_slices(cls.transformed,cls.elf,cls.out/'generated_text_slices.hpp',instrumented=True)
         balloon_slices(cls.transformed,cls.out/'generated_balloon_slices.hpp')
 
     def test_compiler_domain_source_and_legacy_preservation(self):
@@ -108,7 +104,7 @@ class RuPresentationTests(unittest.TestCase):
         cxx=os.environ.get('WINDOWS_CXX') if windows else str(WORK/'toolchains/clang-18.1.3/bin/clang++')
         exe=self.out/('presentation.exe' if windows else 'presentation')
         path=winpath if windows else str
-        include=PRIVATE/'runtime-port/runtime/include'
+        include=ROOT/'upstream/runtime/runtime/include'
         args=[cxx,'-std=c++20','-O1','-g0','-ffunction-sections','-fdata-sections','-Wno-unused-label','-Wno-unused-variable','-Wno-deprecated-declarations',
               '-I'+path(ROOT/'native'),'-I'+path(include),'-I'+path(self.baseline),'-I'+path(self.out),'-I'+path(ROOT/'tests'),
               path(ROOT/'tests'/fixture),path(ROOT/'native/at1_font_raster.cpp'),

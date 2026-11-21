@@ -40,4 +40,9 @@ def main():
   d=Path(d);p=d/'effects.cpp';p.write_text(cpp);exe=d/'effects'
   subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(p),'-o',str(exe)],check=True,timeout=180)
   subprocess.run([str(exe),str(elf)],check=True,timeout=30)
+
+def test_items_original_effects(raw_aot):
+    main()
+
+
 if __name__=='__main__':main()

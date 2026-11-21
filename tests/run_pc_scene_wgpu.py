@@ -113,6 +113,27 @@ def check_point_atlas(actual, width, height):
     return int(changed), int(unaltered)
 
 
+def painter_sources(obj):
+    bounds = obj/'boundaries.cpp'
+    existing = (ROOT/'tests/tim1_gs_gpu_boundaries.cpp').read_text().split('// Experimental hardware raster route')[0]
+    bounds.write_text(existing + 'namespace ps2 { unsigned video_options(){return 0;} namespace hitch { double thread_cpu_ms(){return 0;} } }\n')
+    # Link real address tables without pulling the EE scheduler/window glue
+    # into a renderer-only executable (MinGW keeps exported GS entrypoints).
+    gs = (R/'src/gs/gs.cpp').read_text()
+    memory = obj/'memory.cpp'
+    memory.write_text('#include "gs/gs.hpp"\n#include <algorithm>\n#include <cstring>\nnamespace ps2::gs {\n'
+                      'alignas(64) std::uint8_t g_memory[kMemorySize];\nstd::uint32_t g_setup_generation = 0;\n'
+                      + gs[gs.index('std::uint32_t g_off32['):gs.index('void raise(std::uint32_t bit)')]
+                      + function(gs,'std::uint32_t bits_per_pixel(') + function(gs,'void swizzle_tables(')
+                      + function(gs,'std::uint32_t address32(') + function(gs,'void mip_levels(') + '}\n')
+    shaders = obj/'shaders.cpp'
+    symbols = [('kHwShader','hwdraw.wgsl'), ('kGsShader','gs.wgsl'), ('kBlitShader','blit.wgsl'), ('kWindowUiShader','window_ui.wgsl')]
+    shaders.write_text('\n'.join(f'extern const char {sym}[]=R"PCSCENE({(G/name).read_text()})PCSCENE";' for sym,name in symbols))
+    sources = [ROOT/'tests/pc_scene_wgpu.cpp', bounds, shaders, memory]
+    sources += [G/(name+'.cpp') for name in ('hwdraw','hwstat','tiles','at1_hd_textures')]
+    return sources
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('trace', type=Path, nargs='?', help='private native.log with the complete retail battle draw trace for frame 27998')
@@ -132,27 +153,11 @@ def main():
             return [*(r[k] for k in REGS), len(vs), *(x for v in vs for k in ('xyz','uv','rgba','stq_bits','fog') for x in (v[k] if k != 'fog' else [v[k]]))]
         draws.write_text(f'{len(records)}\n' + '\n'.join(' '.join(map(str, words(r))) for r in records) + '\n')
         report.update(trace_sha256=hashlib.sha256(trace).hexdigest(), draw_records=len(records))
-    bounds = obj/'boundaries.cpp'
-    existing = (ROOT/'tests/tim1_gs_gpu_boundaries.cpp').read_text().split('// Experimental hardware raster route')[0]
-    bounds.write_text(existing + 'namespace ps2 { unsigned video_options(){return 0;} namespace hitch { double thread_cpu_ms(){return 0;} } }\n')
-    # Link real address tables without pulling the EE scheduler/window glue
-    # into a renderer-only executable (MinGW keeps exported GS entrypoints).
-    gs = (R/'src/gs/gs.cpp').read_text()
-    memory = obj/'memory.cpp'
-    memory.write_text('#include "gs/gs.hpp"\n#include <algorithm>\n#include <cstring>\nnamespace ps2::gs {\n'
-                      'alignas(64) std::uint8_t g_memory[kMemorySize];\nstd::uint32_t g_setup_generation = 0;\n'
-                      + gs[gs.index('std::uint32_t g_off32['):gs.index('void raise(std::uint32_t bit)')]
-                      + function(gs,'std::uint32_t bits_per_pixel(') + function(gs,'void swizzle_tables(')
-                      + function(gs,'std::uint32_t address32(') + function(gs,'void mip_levels(') + '}\n')
-    shaders = obj/'shaders.cpp'
-    symbols = [('kHwShader','hwdraw.wgsl'), ('kGsShader','gs.wgsl'), ('kBlitShader','blit.wgsl'), ('kWindowUiShader','window_ui.wgsl')]
-    shaders.write_text('\n'.join(f'extern const char {sym}[]=R"PCSCENE({(G/name).read_text()})PCSCENE";' for sym,name in symbols))
+    sources = painter_sources(obj)
     exe = obj/'pc-scene.exe'
     env = {k:v for k,v in os.environ.items() if not k.startswith('PS2_')}
     env['TMP'] = env['TEMP'] = winpath(obj)
     env['WSLENV'] = ':'.join([k for k in env.get('WSLENV','').split(':') if k and k.split('/')[0] not in {'TMP','TEMP'}] + ['TMP','TEMP'])
-    sources = [ROOT/'tests/pc_scene_wgpu.cpp', bounds, shaders, memory]
-    sources += [G/(name+'.cpp') for name in ('hwdraw','hwstat','tiles','at1_hd_textures')]
     flags = [str(COMPILER), '-DPS2_GPU', '-std=c++20', '-O0', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections',
              *['-I'+winpath(p) for p in (R/'src',R/'include',ROOT/'native',obj,WGPU/'include')]]
     def compile_one(src):

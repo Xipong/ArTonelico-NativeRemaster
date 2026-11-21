@@ -76,9 +76,10 @@ int main(int argc,char **argv) {try {
     fresh(c,ui::state.targets[0].source);ui::state.mode=Mode::observe_only;immutable_call(c,0x132af0);ui::state.mode=Mode::present;
 
     constexpr unsigned desc=0x1400000,raw=0x1000000,records=0x1500000;
-    const auto &source=config.targets[0];
+    const auto event=config.targets[0].event;
+    const auto &source=config.events.at(event);
     std::copy(source.evd.begin(),source.evd.end(),g_ram+raw);
-    baseline(c);c.r[4].w[0]=source.event;c.r[5].w[0]=desc;c.r[6].w[0]=raw;
+    baseline(c);c.r[4].w[0]=event;c.r[5].w[0]=desc;c.r[6].w[0]=raw;
     immutable_call(c,0x195d74);
     st32(desc,std::uint32_t(source.records.size()));st32(desc+4,records);
     for(unsigned i=0;i<source.records.size();++i) {

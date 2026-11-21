@@ -4,10 +4,9 @@ import test_battle_ring_navigation_source as source
 def test_actual_ack_ring_wheel(tmp_path):
  old=source.MAIN
  old_harness=source.base.HARNESS
- observer='void observe(Cpu &c,bp::Seam seam){co.battle_observe(c,seam,ram());}'
- assert old_harness.count(observer)==1
- source.base.HARNESS=old_harness.replace(observer,r'''unsigned ring_fault=0;
-void observe(Cpu &c,bp::Seam seam){co.battle_observe(c,seam,ram());
+ prefix=old_harness.split('int main(int argc,char **argv)')[0]
+ source.base.HARNESS=prefix+r'''unsigned ring_fault=0;
+void fault_after_observe(Cpu &c,bp::Seam seam){
  if(seam!=bp::Seam::before_ring_navigation||!ring_fault)return;
  switch(ring_fault){
  case 1:transport.publish_environment({true,false,false,7});break;
@@ -24,17 +23,20 @@ void observe(Cpu &c,bp::Seam seam){co.battle_observe(c,seam,ram());
  case 12:st8(W+1076,1);break;
  case 13:st32(0xadea30,0x2000);break;
  case 14:st32(W+1480,0x3f800000);st32(0xa79390,0x3f800000);break;
- }ring_fault=0;}''')
+ }ring_fault=0;}
+'''+old_harness[len(prefix):]
  main=old
  replacements=[
- ('bp::set_hooks({observe,pressed,kernel::set_battle_target_pointer_focus});', '''bp::set_hooks({observe,pressed,kernel::set_battle_target_pointer_focus,
+ ('bp::set_hooks({observe,pressed,kernel::set_battle_target_pointer_focus});', '''after_observe=fault_after_observe;
+ bp::set_hooks({observe,pressed,kernel::set_battle_target_pointer_focus,
  [](Cpu&c,unsigned p){return co.selector_cancel_pressed(c,{g_ram,kRamSize},p);},
  [](Cpu&c,unsigned p,bool d){return co.battle_navigation_pressed(c,{g_ram,kRamSize},p,d);},
  [](Cpu&c,unsigned p,unsigned pc){return co.battle_ring_read(c,{g_ram,kRamSize},p,pc);}});'''),
  ('for(bool pressed_edge:{false,true})for(unsigned pad:', 'for(bool pressed_edge:{true})for(unsigned pad:'),
  ('st32(0xadea28,pad);const auto before=dispatch_count;accept(pressed_edge?pad:0);', '''present();const auto before=dispatch_count;
+ st32(0xadea28,0xffff0000u);
  check(transport.wheel(tick,300*65536/640,190*65536/448,pad==0x80?1:-1).owned,"wheel queue");accept();'''),
- ('check(dispatch_count==before,"ring dispatched checked setter");','check(dispatch_count==before,"ring dispatched checked setter");check(ld32(0xadea28)==0&&ld32(0xadea30)==0,"wheel mutated global pad");check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"wheel lost keyboard lease");'),
+ ('check(dispatch_count==before,"ring dispatched checked setter");','check(dispatch_count==before,"ring dispatched checked setter");check(ld32(0xadea28)==0xffff0000u&&ld32(0xadea30)==0,"wheel mutated global pad");check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"wheel lost keyboard lease");'),
  ('++cases;', '''for(int i=0;i<64;++i)accept();check(ld32(W+1464)==ld32(W+1468),"original ring animation did not settle");
   present();check(transport.wheel(tick,300*65536/640,190*65536/448,pad==0x80?-1:1).owned,"reverse wheel queue");accept();check(ld16(W+1068)==unsigned(initial),"reverse native wheel");++cases;''')]
  for a,b in replacements:

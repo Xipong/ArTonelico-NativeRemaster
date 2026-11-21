@@ -6,14 +6,14 @@ and an independently patterned native attachment. No retail assets or window.
 Missing Vulkan/WGPU or mismatched SDK versions are failures, never skipped.
 """
 import argparse
+import ctypes
 import hashlib
+from importlib import import_module
 import json
 import os
 from pathlib import Path
 import subprocess
 
-import wgpu
-from wgpu.backends.wgpu_native._ffi import lib_version_info
 
 from test_pc_scene_sprite_owner import scope
 
@@ -26,6 +26,7 @@ def main():
     parser.add_argument('--work-dir', type=Path, required=True)
     parser.add_argument('--source-root', type=Path, default=ROOT,
                         help='Production checkout to test; fixtures remain from this checkout.')
+    parser.add_argument('--wgpu-library', type=Path, help='Pinned standalone Linux wgpu-native shared library.')
     args = parser.parse_args()
     source = args.source_root.resolve()
     runtime = source / 'upstream/runtime/runtime'
@@ -33,8 +34,22 @@ def main():
     work = args.work_dir.resolve()
     work.mkdir(parents=True, exist_ok=True)
     pin = json.loads((source / 'tests/vendor/wgpu-native/manifest.json').read_text())['wgpu_native']['tag'].removeprefix('v')
-    if '.'.join(map(str, lib_version_info)) != pin:
-        raise RuntimeError(f'WGPU SDK mismatch: {lib_version_info} != {pin}')
+    if args.wgpu_library:
+        library = args.wgpu_library.resolve(strict=True)
+    else:
+        module_file = import_module('wgpu').__file__
+        if not module_file:
+            raise RuntimeError('Cannot locate the wgpu Python package library.')
+        library = Path(module_file).parent / 'resources/libwgpu_native-release.so'
+    if not library.is_file():
+        raise RuntimeError(f'Missing Linux WGPU library: {library}')
+    version = ctypes.CDLL(str(library)).wgpuGetVersion
+    version.argtypes = []
+    version.restype = ctypes.c_uint32
+    encoded = version()
+    actual = '.'.join(str((encoded >> shift) & 255) for shift in (24, 16, 8, 0))
+    if actual != pin:
+        raise RuntimeError(f'WGPU SDK mismatch: {actual} != {pin}')
     inputs = [gpu / name for name in ('hwdraw.cpp', 'hwdraw.hpp', 'hwdraw.wgsl', 'gs.wgsl')]
     inputs += [runtime / 'src/gs/gs.cpp', ROOT / 'tests/pc_scene_ct24_batch_wgpu.cpp', Path(__file__)]
     hashes = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in inputs}
@@ -45,9 +60,6 @@ def main():
         f'const char kFixtureGsShader[] = R"GS({(gpu / "gs.wgsl").read_text()})GS";\n'
         'namespace ps2::gs {\nstd::uint8_t g_memory[kMemorySize]{};\n'
         + tables + scope(gs, 'void swizzle_tables(') + '\n}\n')
-    library = Path(wgpu.__file__).parent / 'resources/libwgpu_native-release.so'
-    if not library.is_file():
-        raise RuntimeError(f'Missing Linux WGPU library: {library}')
     binary = work / 'ct24-batch'
     command = [os.environ.get('CXX', 'g++'), '-std=c++20', '-DPS2_GPU', '-O1', '-ffp-contract=off',
                '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-pthread',

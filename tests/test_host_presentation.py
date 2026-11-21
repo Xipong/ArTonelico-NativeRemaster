@@ -36,7 +36,8 @@ class HostPresentation(unittest.TestCase):
 
     def test_threaded_owner_wiring_and_capture_exclusion(self):
         # Structural integration guard; the Win32 runner separately EXECUTES
-        # these exact owner functions with a real private-desktop SDL renderer.
+        # these exact owner functions with real SDL visibility and controlled
+        # WGPU outcomes; GPU tests cover submission and ACK separately.
         source = (ROOT / 'upstream/runtime/host/window.cpp').read_text()
         self.assertIn('g_scheduled_gpu = threads;', source)
         self.assertIn('ps2::gs::gpu::set_scheduled_presentation(g_scheduled_gpu);', source)
@@ -59,9 +60,10 @@ class HostPresentation(unittest.TestCase):
 
     def test_exact_capture_barrier_and_final_queue_drain(self):
         host=(ROOT/'upstream/runtime/host/window.cpp').read_text()
-        self.assertIn('if (want_native_snapshot || want_present_capture) ps2::drain_vu_thread();',host)
+        self.assertIn('!ps2::os::env("PS2_GPU_SCENE_AUDIT").empty()',host)
+        self.assertIn('if (drain_diagnostic_sources) ps2::drain_vu_thread();',host)
         ending=host.split('    emulation.join();',1)[1].split('    if (!write_closing_native_snapshot()',1)[0]
-        self.assertIn('if (want_native_snapshot || want_present_capture)',ending)
+        self.assertIn('if (drain_diagnostic_sources)',ending)
         self.assertIn('poll();',ending)
         self.assertIn('service_gpu_presentation();',ending)
         self.assertIn('if (state == ps2::Rendered::idle && !capture_held) break;',ending)
@@ -73,14 +75,14 @@ class HostPresentation(unittest.TestCase):
     def test_final_capture_drain_executes_real_host_loop(self):
         from run_isolated_replay_linux import scope
         host=(ROOT/'upstream/runtime/host/window.cpp').read_text()
-        final_loop=scope(host,'if (want_native_snapshot || want_present_capture) {')
+        final_loop=scope(host,'if (drain_diagnostic_sources) {')
         source=r'''
 #include <cassert>
 #include <chrono>
 #include <functional>
 #include <thread>
 #include <vector>
-bool want_native_snapshot=false,want_present_capture=true,held=false,hidden=false;
+bool want_present_capture=true,drain_diagnostic_sources=true,held=false,hidden=false;
 int polls=0,serviced=0,consumed=0,captures=0,attempts=0;
 const std::function<void()> no_readback;
 namespace ps2 {
@@ -111,6 +113,8 @@ int main(){
     polls=serviced=consumed=captures=attempts=0;hidden=true;
     drain();assert(consumed==2&&captures==0&&!held);
     polls=serviced=consumed=0;hidden=false;want_present_capture=false;
+    drain();assert(consumed==2&&captures==0&&!held); // audit only, no image readback
+    polls=serviced=consumed=0;drain_diagnostic_sources=false;
     drain();assert(!polls&&!serviced&&!consumed);
 }
 '''
@@ -173,8 +177,9 @@ int main(int argc,char **argv){
         reset = source.split('void reset_downloads(bool cancel_pending) {', 1)[1].split('\n}', 1)[0]
         self.assertIn('reset_presentation();', reset)  # hard/soft reset and load's existing seam
         self.assertIn('reset_downloads(true); // before direct queue writes', source)
-        self.assertIn('j.present_frame = present_view ? present_frame : 0;', source)
-        self.assertIn('acknowledge_present(j.present_frame, presented, j.window_receipts, j.source_viewport_matches);', source)
+        self.assertIn('j.present_frame = view ? frame : 0;', source)
+        self.assertIn('require_presented(status, j.trace_route, j.present_frame);', source)
+        self.assertIn('acknowledge_present(j.present_frame, true, j.window_receipts, j.source_viewport_matches);', source)
         self.assertIn('fail_lost_presentation();', source)
         self.assertIn('static_cast<int>(post::g_blit[5])', source)  # viewport and shader agree
         self.assertIn('g_picture.widescreen', source)

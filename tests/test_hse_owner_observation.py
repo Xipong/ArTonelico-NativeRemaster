@@ -29,9 +29,8 @@ int main(){
 
 def test_inventory_and_encapsulation():
     name='at1_hse_owner_observation.hpp'
-    assert (ROOT/'tools/build_windows.py').read_text().count("SLICE_NATIVE_SOURCES['native/"+name+"'] = 'runtime/include/"+name+"'")==1
-    assert (ROOT/'tools/resource_profile.py').read_text().count("'native/"+name+"'")==1
-    assert (ROOT/'tools/package_port.py').read_text().count("'"+name+"'")==2
+    from native_header_delivery import check_resource_header
+    check_resource_header(name)
     dma=(ROOT/'native/at1_hse_dma_hooks.hpp').read_text()
     for direct in ('owner::draw.', 'owner::draw_sequence', 'owner::retained', 'owner::have_receipt', 'owner::ledger.', 'owner::enabled'):
         assert direct not in dma

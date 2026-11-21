@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 import unittest, subprocess, tempfile, json, wave, struct, shutil
 ROOT=Path(__file__).resolve().parents[1]
@@ -5,7 +6,7 @@ class DeepPackCheck(unittest.TestCase):
  def test_full_selected_pcm_without_game_state(self):
   with tempfile.TemporaryDirectory() as tmp:
    folder=Path(tmp);runtime=ROOT/'upstream/runtime/runtime/src/iop';exe=folder/'check'
-   subprocess.run(['g++','-std=c++20','-O1','-Wall','-Wextra','-Werror','-fsanitize=undefined','-fno-sanitize-recover=all',
+   subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O1','-Wall','-Wextra','-Werror','-fsanitize=undefined','-fno-sanitize-recover=all',
     '-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime),str(ROOT/'tests/native_music_pack_check_cpu.cpp'),
     str(ROOT/'native/at1_native_music.cpp'),str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),'-o',str(exe)],check=True,timeout=90)
    pcm=b''.join(struct.pack('<hh',i*7919%65536-32768,i*10427%65536-32768) for i in range(20033))

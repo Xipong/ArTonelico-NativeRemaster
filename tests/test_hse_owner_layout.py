@@ -40,17 +40,9 @@ int main(){std::vector<std::uint8_t> bytes(16384);ram=bytes.data();ram_bytes=byt
     subprocess.run([str(exe)],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})
 
 def test_header_delivery():
-    for tool in ('resource_profile.py','build_windows.py','package_port.py'):
-        assert 'at1_hse_owner_layout.hpp' in (ROOT/'tools'/tool).read_text()
-    def module(name):
-        spec=importlib.util.spec_from_file_location('layout_'+name,ROOT/'tools'/(name+'.py'))
-        value=importlib.util.module_from_spec(spec);sys.modules[spec.name]=value;spec.loader.exec_module(value);return value
-    build=module('build_windows');package=module('package_port')
-    assert build.SLICE_NATIVE_SOURCES['native/at1_hse_owner_layout.hpp']=='runtime/include/at1_hse_owner_layout.hpp'
-    assert 'at1_hse_owner_layout.hpp' in package.SLICE_NATIVE_FILES
-    tree=ast.parse((ROOT/'tools/resource_profile.py').read_text())
-    adapter=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='adapter_sources')
-    assert any(isinstance(n,ast.Constant) and n.value=='native/at1_hse_owner_layout.hpp' for n in ast.walk(adapter))
-    header=(ROOT/'native/at1_hse_owner_hooks.hpp').read_text()
-    assert '#include "at1_hse_owner_layout.hpp"' in header
-    assert 'read_inputs(memory(),owner,out)' in header
+    from native_header_delivery import check_resource_header
+    check_resource_header('at1_hse_owner_layout.hpp')
+    adapter = (ROOT/'native/at1_hse_source_adapter.hpp').read_text()
+    assert '#include "at1_hse_owner_layout.hpp"' in adapter
+    assert 'read_inputs(memory(),owner,out)' in adapter
+    assert '#include "at1_hse_source_adapter.hpp"' in (ROOT/'native/at1_hse_owner_hooks.hpp').read_text()

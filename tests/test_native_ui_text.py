@@ -40,7 +40,8 @@ def choice_targets(payload):
 ELF = PRIVATE/'retail-files/SLPS_256.04'
 CATALOG = PRIVATE/'localization/ru-opening/delivery/basic-ui-ru.source-bound.json'
 CANONICAL_UI = PROJECT/'localization/ru-opening/basic-ui.at1ui'
-CANONICAL_UI_SHA256 = '6b4491cea1fd6b7083df4ed4700ddbe748e7cd59dd684ee9d34ccf9768812bfb'
+CANONICAL_UI_SHA256 = '0c63d4fcd3976a06fdccbe827e4576c78cf15e863c00c03312b3d9c03b26ab8c'
+SYSTEM_UI_EDITS = PROJECT/'config/ru-system-ui-edits.json'
 WORKBOOK_UI_SHA256 = 'ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e'
 GENERATED = PRIVATE/'generated/retail-2f0a3fe2-text-ascii'
 RUNTIME = PRIVATE/'runtime-desktop-v2/runtime/include'
@@ -119,7 +120,7 @@ class UITests(unittest.TestCase):
         cls.package = CANONICAL_UI
         cls.payload = cls.package.read_bytes()
 
-    def test_workbook_plus_viola_reproduces_canonical_package(self):
+    def test_workbook_plus_viola_and_system_spacing_reproduces_canonical_package(self):
         output = self.out/'basic-ui.at1ui'
         receipt = self.out/'compile-receipt.json'
         args = [sys.executable, PROJECT/'tools/compile_native_ui_text.py', '--elf', ELF]
@@ -127,15 +128,21 @@ class UITests(unittest.TestCase):
         report = json.loads(receipt.read_text())
         self.assertEqual((report['count'], report['direct_candidates'], report['deferred_templates']), (264, 263, 1))
         self.assertEqual(report['base_sha256'], WORKBOOK_UI_SHA256)
-        self.assertEqual(report['package_sha256'], CANONICAL_UI_SHA256)
+        base = output.read_bytes()
+        edits = json.loads(SYSTEM_UI_EDITS.read_text())
+        self.assertEqual(report['package_sha256'], edits['base_sha256'])
         self.assertEqual([row['id'] for row in report['added_records']], ['SLPS_256.04:ui/cstr/008b3230'])
-        self.assertEqual(output.read_bytes(), self.payload)
         self.assertEqual(hashlib.sha256(self.payload).hexdigest(), CANONICAL_UI_SHA256)
         ja = 'レーヴァテイル'.encode('cp932') + b'\0'
         ru = 'Рейватель'.encode('cp932') + b'\0'
         row = struct.pack('<4I', 0x8b3230, len(ja), len(ru), 0) + ja + ru
-        self.assertEqual(self.payload, self.workbook_payload[:40] + struct.pack('<I', 264)
+        self.assertEqual(base, self.workbook_payload[:40] + struct.pack('<I', 264)
                          + self.workbook_payload[44:] + row)
+        final = self.out/'ui-with-system-spacing.at1ui'
+        final_report = self.out/'spacing-report.json'
+        command([*args, '--base-package', output, '--edits', SYSTEM_UI_EDITS, '--output', final, '--report', final_report])
+        self.assertEqual(json.loads(final_report.read_text())['changed_ids'], ['SLPS_256.04:ui/cstr/00937970'])
+        self.assertEqual(final.read_bytes(), self.payload)
 
         # The verified append can still consume the exact compiled workbook;
         # applying it again to the current package must refuse without output.
@@ -143,7 +150,7 @@ class UITests(unittest.TestCase):
         workbook.write_bytes(self.workbook_payload)
         via_base = self.out/'ui-from-workbook-base.at1ui'
         command([*args, '--base-package', workbook, '--add-viola-caption', '--output', via_base])
-        self.assertEqual(via_base.read_bytes(), self.payload)
+        self.assertEqual(via_base.read_bytes(), base)
         refused = self.out/'duplicate-viola.at1ui'
         result = subprocess.run(list(map(str, [*args, '--base-package', self.package, '--add-viola-caption',
                                                 '--output', refused])), capture_output=True, text=True, timeout=30)
@@ -188,6 +195,9 @@ class UITests(unittest.TestCase):
         output = self.out/'edited-ui.at1ui'
         ids = {'SLPS_256.04:ui/cstr/0091cdb8', 'SLPS_256.04:ui/cstr/0093a5f0'}
         expected = copy.deepcopy(self.catalog)
+        for row in expected['records']:
+            if row['id'] == 'SLPS_256.04:ui/cstr/00937970':
+                row['ru'] = json.loads(SYSTEM_UI_EDITS.read_text())['targets'][row['id']]
         rows = [row for row in expected['records'] if row['id'] in ids]
         self.assertEqual({(r['id'], r['ja'], r['ru']) for r in rows},
                          {(id_, '空港都市ネモ', 'Немо — город-аэропорт') for id_ in ids})
@@ -204,8 +214,9 @@ class UITests(unittest.TestCase):
 
         run()
         edited_workbook, _ = comp.compile_package(self.elf, expected)
+        appended = comp.add_viola_caption(self.elf, self.workbook_payload)[0][len(self.workbook_payload):]
         self.assertEqual(output.read_bytes(), edited_workbook[:40] + original[40:44]
-                         + edited_workbook[44:] + original[len(self.workbook_payload):])
+                         + edited_workbook[44:] + appended)
         exe = self.out/'nemo-ui-probe'
         command(['clang++', '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections',
                  '-DUI_TEST_NEMO_LABELS', '-DUI_TEST_CORE_HAS_SHARED_HEAP', '-I', PROJECT/'native',

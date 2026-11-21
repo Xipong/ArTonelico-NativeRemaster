@@ -17,6 +17,8 @@ struct HostView {
     int render_percent = 100;
     bool next_widescreen = false, aspect_pending = false;
     bool language_managed = false, next_russian = false, language_pending = false, russian_available = false;
+    // Display locale is a cold-start property, not the pending Language choice.
+    bool japanese = false;
     bool walls_available = false, next_installed_walls = false, walls_pending = false;
     bool packs=false, packs_available=false, texture_pack_set=false, music_pack_set=false, texture_pack_pending=false, music_pack_pending=false;
     bool soundtrack_available = false, next_installed_soundtrack = false, soundtrack_pending = false;
@@ -200,145 +202,146 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
 
 struct Message {
     std::string_view source, key;
-    std::u32string_view default_text;
+    std::u32string_view default_text, japanese_text;
 };
 inline constexpr Message note_translations[]{
-    {"Open More audio settings.","audio.levels.open",U"Откройте другие настройки"},
-    {"Buffer and soundtrack","audio.levels.hint",U"Буфер и музыка"},
-    {"Final volume; BGM/SE unchanged","audio.volume.hint",U"Баланс музыки и звуков прежний"},
-    {"Return to Audio settings","audio.levels.back",U"Назад к настройкам звука"},
-    {"Texture change: next launch","packs.texture_pending",U"Текстуры: после перезапуска"},
-    {"Music change: next launch","packs.music_pending",U"Музыка: после перезапуска"},
-    {"Custom texture folder saved","packs.texture_saved",U"Папка текстур сохранена"},
-    {"Custom music manifest saved","packs.music_saved",U"Манифест музыки сохранён"},
-    {"Choose a texture pack folder","packs.texture_hint",U"Выберите папку текстур"},
-    {"Choose a V3 music manifest","packs.music_hint",U"Выберите манифест музыки V3"},
-    {"Use original textures","packs.texture_original",U"Исходные текстуры"},
-    {"Use original soundtrack","packs.music_original",U"Исходная музыка"},
-    {"Choose external graphics/music","packs.entry_hint",U"Сторонние текстуры и музыка"},
-    {"Invalid or unsupported pack","packs.invalid",U"Пакет недействителен"},
-    {"Cannot open the file picker","packs.picker_error",U"Не удалось открыть диалог"},
-    {"Press a key; Esc cancels","controls.capture",U"Нажмите кнопку. Esc: отмена"},
-    {"Left/right: next key page","controls.page_hint",U"Влево/вправо: страница"},
-    {"Retry saving bindings","controls.save_hint",U"Повторить сохранение кнопок"},
-    {"Select a binding to change","controls.edit_hint",U"Выберите кнопку для замены"},
-    {"Binding cancelled","controls.cancelled",U"Назначение отменено"},
-    {"Binding saved","controls.saved",U"Кнопка сохранена"},
-    {"Reserved key; try another","controls.reserved",U"Занято: нажмите другую кнопку"},
-    {"Not saved: session only","controls.unsaved",U"Не сохранено: только до выхода"},
+    {"Open More audio settings.","audio.levels.open",U"Откройте другие настройки", U"詳細な音声設定を開きます"},
+    {"Buffer and soundtrack","audio.levels.hint",U"Буфер и музыка", U"バッファと曲の設定"},
+    {"Final volume; BGM/SE unchanged","audio.volume.hint",U"Баланс музыки и звуков прежний", U"音楽と効果音の比率は変わりません"},
+    {"Return to Audio settings","audio.levels.back",U"Назад к настройкам звука", U"音声設定へ戻ります"},
+    {"Texture change: next launch","packs.texture_pending",U"Текстуры: после перезапуска", U"次回起動時に絵柄を変更"},
+    {"Music change: next launch","packs.music_pending",U"Музыка: после перезапуска", U"次回起動時に曲を変更"},
+    {"Custom texture folder saved","packs.texture_saved",U"Папка текстур сохранена", U"画像フォルダを保存しました"},
+    {"Custom music manifest saved","packs.music_saved",U"Манифест музыки сохранён", U"曲の追加設定を保存しました"},
+    {"Choose a texture pack folder","packs.texture_hint",U"Выберите папку текстур", U"追加画像のフォルダを選択"},
+    {"Choose a V3 music manifest","packs.music_hint",U"Выберите манифест музыки V3", U"追加曲のV3設定を選択"},
+    {"Use original textures","packs.texture_original",U"Исходные текстуры", U"元の絵柄を使用"},
+    {"Use original soundtrack","packs.music_original",U"Исходная музыка", U"元の曲を使用"},
+    {"Choose external graphics/music","packs.entry_hint",U"Сторонние текстуры и музыка", U"画像や曲を追加できます"},
+    {"Invalid or unsupported pack","packs.invalid",U"Пакет недействителен", U"未対応または無効なデータ"},
+    {"Cannot open the file picker","packs.picker_error",U"Не удалось открыть диалог", U"選択画面を開けません"},
+    {"Press a key; Esc cancels","controls.capture",U"Нажмите кнопку. Esc: отмена", U"キーを押す。Escで取消"},
+    {"Left/right: next key page","controls.page_hint",U"Влево/вправо: страница", U"左右でページ切替"},
+    {"Retry saving bindings","controls.save_hint",U"Повторить сохранение кнопок", U"キー設定を再保存"},
+    {"Select a binding to change","controls.edit_hint",U"Выберите кнопку для замены", U"変更するキーを選択"},
+    {"Binding cancelled","controls.cancelled",U"Назначение отменено", U"キーの変更を取消"},
+    {"Binding saved","controls.saved",U"Кнопка сохранена", U"キー設定を保存しました"},
+    {"Reserved key; try another","controls.reserved",U"Занято: нажмите другую кнопку", U"使用済みです。別のキーを選択"},
+    {"Not saved: session only","controls.unsaved",U"Не сохранено: только до выхода", U"未保存。終了まで有効"},
 
-    {"Retry restore; back on success", "recovery.retry_then_back", U"Восстановить, затем назад"},
-    {"Restore failed: retry restore", "recovery.failed", U"Сбой отмены: повторите возврат"},
-    {"Restore previous settings", "restore.previous", U"Вернуть прежние настройки"},
-    {"Keep saves; cancel restores", "preview.keep_or_cancel", U"Сохранить или вернуть прежнее"},
-    {"15 s to keep; else restore", "preview.timeout", U"Сохраните за 15 с, иначе откат"},
-    {"Applies on next launch", "save.next_launch", U"Применится при новом запуске"},
-    {"Edit a setting first", "save.edit_first", U"Сначала измените настройку"},
-    {"Back; discard unapplied edits", "cancel.discard", U"Назад без применения правок"},
-    {"Mute: source keeps running", "audio.background.hint_mute", U"Без звука, игра не на паузе"},
-    {"Play: sound while unfocused", "audio.background.hint_play", U"Звук и в фоновом режиме"},
-    {"Buffer: smaller may underrun", "audio.buffer.hint", U"Меньше буфер: риск прерываний"},
-    {"Direct: no stretch, may gap", "audio.mode.hint_direct", U"Без растяжения, возможны паузы"},
-    {"Adaptive: smooth slowdowns", "audio.mode.hint_adaptive", U"Сглаживание замедлений"},
-    {"System default on next launch", "audio.output.hint_default", U"Системный выход при запуске"},
-    {"Device name is shortened", "audio.output.hint_name", U"Имя устройства сокращено"},
-    {"Return to display settings", "menu.return_to_display", U"К параметрам изображения"},
-    {"Return to basic settings", "menu.return_to_basic", U"К основным настройкам"},
-    {"Partial 16:9; restart only", "display.aspect.hint_wide", U"16:9 не везде; перезапуск"},
-    {"Original 4:3; restart only", "display.aspect.hint_classic", U"Исходное 4:3; перезапуск"},
-    {"Larger image, scaled down", "display.render.hint_supersample", U"Кадр крупнее, затем уменьшение"},
-    {"Smaller image, scaled up", "display.render.hint_upscale", U"Кадр мельче, затем увеличение"},
-    {"Matches the game view", "display.render.hint_target", U"По размеру области игры"},
-    {"Cursor, present mode and queue", "menu.advanced_hint", U"Курсор, режим и очередь"},
-    {"Aspect and render target", "display.aspect_and_render", U"Формат и масштаб рендера"},
-    {"Display and language", "menu.game_display_hint", U"Настройки экрана и языка"},
-    {"Language unavailable", "language.unavailable_hint", U"Выбор языка недоступен"},
-    {"Open game and display first.", "language.open_display", U"Откройте настройки игры"},
-    {"Language: next launch", "language.next_launch", U"Язык меняется при запуске"},
-    {"Wall textures: next launch", "walls.next_launch", U"Стены меняются при запуске"},
-    {"Soundtrack: next launch", "soundtrack.next_launch", U"Музыка меняется при запуске"},
-    {"Soundtrack pack unavailable", "soundtrack.unavailable", U"Музыкальный пакет недоступен"},
-    {"Open Audio settings first.", "soundtrack.open_audio", U"Откройте настройки звука"},
-    {"Wall textures unavailable", "walls.unavailable", U"Текстуры стен недоступны"},
-    {"Open Advanced display first.", "walls.open_advanced", U"Откройте расширенные настройки"},
-    {"Russian package unavailable", "language.package_unavailable", U"Русский пакет недоступен"},
-    {"Sets the window size", "display.resolution.window_hint", U"Задаёт размер окна"},
-    {"Saved. Restart to apply.", "save.restart_done", U"Сохранено. Нужен перезапуск."},
-    {"Settings saved.", "save.done", U"Настройки сохранены."},
-    {"Not saved; reopen PC settings", "save.conflict", U"Не сохранено. Откройте заново"},
-    {"Focus lost: changes reverted", "preview.focus_reverted", U"Потеря фокуса: отменено"},
-    {"Time expired: changes reverted", "preview.time_reverted", U"Время вышло: отменено"},
-    {"Previous settings restored", "restore.done", U"Прежние настройки возвращены"},
-    {"Size also follows display DPI", "cursor.dpi", U"Размер с поправкой на DPI"},
-    {"Auto: window size and DPI", "cursor.auto_hint", U"Авто: размер окна и DPI"},
-    {"Picture detail; needs restart", "display.detail_hint", U"Четкость; после перезапуска"},
-    {"Auto: choose a supported mode", "display.mode.hint_auto", U"Авто: доступный режим вывода"},
-    {"FIFO: wait for display sync", "display.mode.hint_fifo", U"FIFO: синхронизация с экраном"},
-    {"Mailbox: keep the latest frame", "display.mode.hint_mailbox", U"Mailbox: самый свежий кадр"},
-    {"Immediate: tearing possible", "display.mode.hint_immediate", U"Immediate: возможны разрывы"},
-    {"Relaxed: late frames may tear", "display.mode.hint_relaxed", U"Relaxed: риск разрывов"},
-    {"Unknown mode; review settings", "display.mode.hint_unknown", U"Неизвестный режим вывода"},
-    {"Lower may reduce input delay", "display.queue.hint_lower", U"Меньше: короче задержка ввода"},
-    {"Auto: backend queue depth", "display.queue.hint_auto", U"Авто: глубина очереди вывода"},
-    {"Fullscreen uses desktop size", "display.resolution.fullscreen_hint", U"Полный экран: размер монитора"},
-    {"Client size; aspect preserved", "display.resolution.client_hint", U"Размер окна; без искажений"},
-    {"Borderless desktop fullscreen", "display.fullscreen.hint_borderless", U"Полный экран без рамки окна"},
-    {"Windowed; size is adjustable", "display.fullscreen.hint_windowed", U"Размер окна можно менять"},
-    {"Output cap; game speed fixed", "display.fps.hint_capped", U"Скорость игры не меняется"},
-    {"No cap; game speed unchanged", "display.fps.hint_unlimited", U"Вывод без лимита; темп прежний"},
-    {"Cursor, detail, mode and queue", "menu.cursor_detail_hint", U"Курсор, четкость, вывод кадров"},
-    {"Playback and output settings", "menu.audio_hint", U"Воспроизведение и вывод звука"},
-    {"Waiting for host...", "host.waiting", U"Ожидание ответа..."},
+    {"Retry restore; back on success", "recovery.retry_then_back", U"Восстановить, затем назад", U"元に戻してから前へ"},
+    {"Restore failed: retry restore", "recovery.failed", U"Сбой отмены: повторите возврат", U"復元できません。再試行"},
+    {"Restore previous settings", "restore.previous", U"Вернуть прежние настройки", U"以前の設定に戻します"},
+    {"Keep saves; cancel restores", "preview.keep_or_cancel", U"Сохранить или вернуть прежнее", U"保存するか、元に戻します"},
+    {"15 s to keep; else restore", "preview.timeout", U"Сохраните за 15 с, иначе откат", U"15秒以内に保存しないと元に戻ります"},
+    {"Applies on next launch", "save.next_launch", U"Применится при новом запуске", U"次回起動時に適用"},
+    {"Edit a setting first", "save.edit_first", U"Сначала измените настройку", U"先に設定を変更してください"},
+    {"Back; discard unapplied edits", "cancel.discard", U"Назад без применения правок", U"変更を適用せずに戻ります"},
+    {"Mute: source keeps running", "audio.background.hint_mute", U"Без звука, игра не на паузе", U"無音でもゲームは進みます"},
+    {"Play: sound while unfocused", "audio.background.hint_play", U"Звук и в фоновом режиме", U"他の画面を操作中も再生"},
+    {"Buffer: smaller may underrun", "audio.buffer.hint", U"Меньше буфер: риск прерываний", U"小さくすると音が途切れやすくなります"},
+    {"Direct: no stretch, may gap", "audio.mode.hint_direct", U"Без растяжения, возможны паузы", U"時間補正なし。音が途切れることがあります"},
+    {"Adaptive: smooth slowdowns", "audio.mode.hint_adaptive", U"Сглаживание замедлений", U"処理が遅い時の音を補正"},
+    {"System default on next launch", "audio.output.hint_default", U"Системный выход при запуске", U"次回起動時に標準出力を使用"},
+    {"Device name is shortened", "audio.output.hint_name", U"Имя устройства сокращено", U"機器名を一部省略"},
+    {"Return to display settings", "menu.return_to_display", U"К параметрам изображения", U"画面設定へ戻ります"},
+    {"Return to basic settings", "menu.return_to_basic", U"К основным настройкам", U"基本設定へ戻ります"},
+    {"Partial 16:9; restart only", "display.aspect.hint_wide", U"16:9 не везде; перезапуск", U"一部のみ16:9。再起動が必要"},
+    {"Original 4:3; restart only", "display.aspect.hint_classic", U"Исходное 4:3; перезапуск", U"元の4:3。再起動が必要"},
+    {"Larger image, scaled down", "display.render.hint_supersample", U"Кадр крупнее, затем уменьшение", U"大きく描画してから縮小"},
+    {"Smaller image, scaled up", "display.render.hint_upscale", U"Кадр мельче, затем увеличение", U"小さく描画してから拡大"},
+    {"Matches the game view", "display.render.hint_target", U"По размеру области игры", U"ゲーム画面と同じ大きさ"},
+    {"Cursor, present mode and queue", "menu.advanced_hint", U"Курсор, режим и очередь", U"カーソルと画面出力の設定"},
+    {"Aspect and render target", "display.aspect_and_render", U"Формат и масштаб рендера", U"画面比率と描画サイズ"},
+    {"Display and language", "menu.game_display_hint", U"Настройки экрана и языка", U"画面と言語の設定"},
+    {"Language unavailable", "language.unavailable_hint", U"Выбор языка недоступен", U"言語を変更できません"},
+    {"Open game and display first.", "language.open_display", U"Откройте настройки игры", U"ゲームと画面の設定を先に開きます"},
+    {"Language: next launch", "language.next_launch", U"Язык меняется при запуске", U"次回起動時に言語を変更"},
+    {"Wall textures: next launch", "walls.next_launch", U"Стены меняются при запуске", U"次回起動時に壁の絵柄を変更"},
+    {"Soundtrack: next launch", "soundtrack.next_launch", U"Музыка меняется при запуске", U"次回起動時に曲を変更"},
+    {"Soundtrack pack unavailable", "soundtrack.unavailable", U"Музыкальный пакет недоступен", U"追加曲を使用できません"},
+    {"Open Audio settings first.", "soundtrack.open_audio", U"Откройте настройки звука", U"先に音声設定を開きます"},
+    {"Wall textures unavailable", "walls.unavailable", U"Текстуры стен недоступны", U"追加画像を使用できません"},
+    {"Open Advanced display first.", "walls.open_advanced", U"Откройте расширенные настройки", U"先に画面の詳細設定を開きます"},
+    {"Russian package unavailable", "language.package_unavailable", U"Русский пакет недоступен", U"ロシア語データを使用できません"},
+    {"Sets the window size", "display.resolution.window_hint", U"Задаёт размер окна", U"ウィンドウの大きさを変更"},
+    {"Saved. Restart to apply.", "save.restart_done", U"Сохранено. Нужен перезапуск.", U"保存しました。再起動で適用"},
+    {"Settings saved.", "save.done", U"Настройки сохранены.", U"設定を保存しました"},
+    {"Not saved; reopen PC settings", "save.conflict", U"Не сохранено. Откройте заново", U"未保存。設定画面を開き直してください"},
+    {"Focus lost: changes reverted", "preview.focus_reverted", U"Потеря фокуса: отменено", U"他の画面に移動したため取消"},
+    {"Time expired: changes reverted", "preview.time_reverted", U"Время вышло: отменено", U"時間切れのため取消"},
+    {"Previous settings restored", "restore.done", U"Прежние настройки возвращены", U"以前の設定に戻しました"},
+    {"Size also follows display DPI", "cursor.dpi", U"Размер с поправкой на DPI", U"画面のDPIにも合わせます"},
+    {"Auto: window size and DPI", "cursor.auto_hint", U"Авто: размер окна и DPI", U"ウィンドウの大きさとDPIに合わせます"},
+    {"Picture detail; needs restart", "display.detail_hint", U"Четкость; после перезапуска", U"描画の細かさ。再起動が必要"},
+    {"Auto: choose a supported mode", "display.mode.hint_auto", U"Авто: доступный режим вывода", U"使用できる出力方式を自動選択"},
+    {"FIFO: wait for display sync", "display.mode.hint_fifo", U"FIFO: синхронизация с экраном", U"画面と同期します"},
+    {"Mailbox: keep the latest frame", "display.mode.hint_mailbox", U"Mailbox: самый свежий кадр", U"最新の画像を表示"},
+    {"Immediate: tearing possible", "display.mode.hint_immediate", U"Immediate: возможны разрывы", U"同期なし。画像がずれる場合あり"},
+    {"Relaxed: late frames may tear", "display.mode.hint_relaxed", U"Relaxed: риск разрывов", U"遅い時は画像がずれる場合あり"},
+    {"Unknown mode; review settings", "display.mode.hint_unknown", U"Неизвестный режим вывода", U"出力方式を確認してください"},
+    {"Lower may reduce input delay", "display.queue.hint_lower", U"Меньше: короче задержка ввода", U"少ないほど操作の遅れを軽減"},
+    {"Auto: backend queue depth", "display.queue.hint_auto", U"Авто: глубина очереди вывода", U"出力側の標準値を使用"},
+    {"Fullscreen uses desktop size", "display.resolution.fullscreen_hint", U"Полный экран: размер монитора", U"全画面では画面全体の大きさ"},
+    {"Client size; aspect preserved", "display.resolution.client_hint", U"Размер окна; без искажений", U"ウィンドウの大きさ。比率は維持"},
+    {"Borderless desktop fullscreen", "display.fullscreen.hint_borderless", U"Полный экран без рамки окна", U"枠なしの全画面表示"},
+    {"Windowed; size is adjustable", "display.fullscreen.hint_windowed", U"Размер окна можно менять", U"大きさを変えられるウィンドウ"},
+    {"Output cap; game speed fixed", "display.fps.hint_capped", U"Скорость игры не меняется", U"ゲームの速さは変わりません"},
+    {"No cap; game speed unchanged", "display.fps.hint_unlimited", U"Вывод без лимита; темп прежний", U"表示上限なし。ゲームの速さは同じ"},
+    {"Cursor, detail, mode and queue", "menu.cursor_detail_hint", U"Курсор, четкость, вывод кадров", U"カーソル、描画、画面出力の設定"},
+    {"Playback and output settings", "menu.audio_hint", U"Воспроизведение и вывод звука", U"音声の再生と出力"},
+    {"Waiting for host...", "host.waiting", U"Ожидание ответа...", U"処理中…"},
 };
 static_assert([] {
     for (const auto &note : note_translations)
-        if (note.source.size() > source_line_glyphs || note.default_text.size() > source_line_glyphs)
+        if (note.source.size() > source_line_glyphs || note.default_text.size() > source_line_glyphs ||
+            note.japanese_text.size() > source_line_glyphs)
             return false;
     return true;
 }(), "Settings help must fit the source line and text canvas");
 
 inline constexpr Message settings_labels[]{
-    {"Output (restart): Default", "audio.output.default", U"Выход (рестарт): системный"},
-    {"Output (restart): Named", "audio.output.named", U"Выход (рестарт): выбранный"},
-    {"More audio settings","audio.levels",U"Другие настройки звука"},
-    {"Audio settings", "menu.audio", U"Настройки звука"},
-    {"Background: Mute", "audio.background.mute", U"В фоне: без звука"},
-    {"Background: Play", "audio.background.play", U"В фоне: со звуком"},
-    {"Audio: Adaptive", "audio.mode.adaptive", U"Звук: адаптивный"},
-    {"Audio: Direct", "audio.mode.direct", U"Звук: прямой"},
-    {"Audio: Unknown", "audio.mode.unknown", U"Звук: неизвестно"},
-    {"More settings", "menu.more", U"Дополнительные настройки"},
-    {"Display settings", "menu.display", U"Настройки изображения"},
-    {"Content packs","packs.entry",U"Пакеты ресурсов"},
-    {"Use original textures","packs.texture_reset",U"Исходные текстуры"},
-    {"Use original soundtrack","packs.music_reset",U"Исходная музыка"},
-    {"Game & display settings", "menu.game_display", U"Настройки игры и экрана"},
-    {"Advanced display", "menu.advanced_display", U"Расширенные параметры"},
-    {"Basic settings", "menu.basic", U"Основные настройки"},
-    {"Cursor size: Auto", "cursor.size.auto", U"Размер курсора: авто"},
-    {"Mode: Auto", "display.mode.auto", U"Вывод: авто"},
-    {"Mode: FIFO", "display.mode.fifo", U"Вывод: FIFO"},
-    {"Mode: Mailbox", "display.mode.mailbox", U"Вывод: Mailbox"},
-    {"Mode: Immediate", "display.mode.immediate", U"Вывод: Immediate"},
-    {"Mode: Relaxed", "display.mode.relaxed", U"Вывод: Relaxed"},
-    {"Mode: INVALID", "display.mode.invalid", U"Вывод: INVALID"},
-    {"Queue: Auto", "display.queue.auto", U"Очередь: авто"},
-    {"Cursor: Auto", "cursor.legacy.auto", U"Курсор: авто"},
-    {"Fullscreen: ON", "display.fullscreen.on", U"Полный экран: вкл."},
-    {"Fullscreen: OFF", "display.fullscreen.off", U"Полный экран: выкл."},
-    {"Present cap: Unlimited", "display.fps.unlimited", U"Лимит вывода: без лимита"},
-    {"Retry restore", "action.retry_restore", U"Повторить восстановление"},
-    {"Keep / save changes", "action.keep", U"Сохранить изменения"},
-    {"Keep changes", "action.keep", U"Сохранить изменения"},
-    {"Preview for 15 s", "action.preview", U"Проверить на 15 секунд"},
-    {"Save for restart", "action.save_restart", U"Сохранить для перезапуска"},
-    {"No changes to save", "action.unchanged", U"Нет изменений"},
-    {"Apply / preview", "action.apply_preview", U"Применить / проверить"},
-    {"Back / retry restore", "action.back_retry", U"Назад / повторить отмену"},
-    {"Cancel / restore", "action.cancel_restore", U"Отменить / восстановить"},
-    {"Back / cancel", "action.back_cancel", U"Назад / отмена"},
-    {"PC settings", "settings.entry", U"Настройки ПК"},
-    {"PC SETTINGS", "settings.title", U"Настройки ПК"},
+    {"Output (restart): Default", "audio.output.default", U"Выход (рестарт): системный", U"出力（要再起動）: 標準"},
+    {"Output (restart): Named", "audio.output.named", U"Выход (рестарт): выбранный", U"出力（要再起動）: 指定機器"},
+    {"More audio settings","audio.levels",U"Другие настройки звука", U"音声の詳細設定"},
+    {"Audio settings", "menu.audio", U"Настройки звука", U"音声設定"},
+    {"Background: Mute", "audio.background.mute", U"В фоне: без звука", U"非操作時: 無音"},
+    {"Background: Play", "audio.background.play", U"В фоне: со звуком", U"非操作時: 再生"},
+    {"Audio: Adaptive", "audio.mode.adaptive", U"Звук: адаптивный", U"音声方式: 自動補正"},
+    {"Audio: Direct", "audio.mode.direct", U"Звук: прямой", U"音声方式: 補正なし"},
+    {"Audio: Unknown", "audio.mode.unknown", U"Звук: неизвестно", U"音声方式: 不明"},
+    {"More settings", "menu.more", U"Дополнительные настройки", U"追加設定"},
+    {"Display settings", "menu.display", U"Настройки изображения", U"画面設定"},
+    {"Content packs","packs.entry",U"Пакеты ресурсов", U"追加データ"},
+    {"Use original textures","packs.texture_reset",U"Исходные текстуры", U"元の絵柄に戻す"},
+    {"Use original soundtrack","packs.music_reset",U"Исходная музыка", U"元の曲に戻す"},
+    {"Game & display settings", "menu.game_display", U"Настройки игры и экрана", U"ゲームと画面の設定"},
+    {"Advanced display", "menu.advanced_display", U"Расширенные параметры", U"画面の詳細設定"},
+    {"Basic settings", "menu.basic", U"Основные настройки", U"基本設定"},
+    {"Cursor size: Auto", "cursor.size.auto", U"Размер курсора: авто", U"カーソルの大きさ: 自動"},
+    {"Mode: Auto", "display.mode.auto", U"Вывод: авто", U"画面出力: 自動"},
+    {"Mode: FIFO", "display.mode.fifo", U"Вывод: FIFO", U"画面出力: FIFO"},
+    {"Mode: Mailbox", "display.mode.mailbox", U"Вывод: Mailbox", U"画面出力: Mailbox"},
+    {"Mode: Immediate", "display.mode.immediate", U"Вывод: Immediate", U"画面出力: Immediate"},
+    {"Mode: Relaxed", "display.mode.relaxed", U"Вывод: Relaxed", U"画面出力: Relaxed"},
+    {"Mode: INVALID", "display.mode.invalid", U"Вывод: INVALID", U"画面出力: 無効"},
+    {"Queue: Auto", "display.queue.auto", U"Очередь: авто", U"待ち画像数: 自動"},
+    {"Cursor: Auto", "cursor.legacy.auto", U"Курсор: авто", U"カーソル: 自動"},
+    {"Fullscreen: ON", "display.fullscreen.on", U"Полный экран: вкл.", U"全画面: ON"},
+    {"Fullscreen: OFF", "display.fullscreen.off", U"Полный экран: выкл.", U"全画面: OFF"},
+    {"Present cap: Unlimited", "display.fps.unlimited", U"Лимит вывода: без лимита", U"表示上限: なし"},
+    {"Retry restore", "action.retry_restore", U"Повторить восстановление", U"復元を再試行"},
+    {"Keep / save changes", "action.keep", U"Сохранить изменения", U"変更を保存"},
+    {"Keep changes", "action.keep", U"Сохранить изменения", U"変更を保存"},
+    {"Preview for 15 s", "action.preview", U"Проверить на 15 секунд", U"15秒間試す"},
+    {"Save for restart", "action.save_restart", U"Сохранить для перезапуска", U"保存して次回適用"},
+    {"No changes to save", "action.unchanged", U"Нет изменений", U"変更なし"},
+    {"Apply / preview", "action.apply_preview", U"Применить / проверить", U"設定を試す"},
+    {"Back / retry restore", "action.back_retry", U"Назад / повторить отмену", U"元に戻して終了"},
+    {"Cancel / restore", "action.cancel_restore", U"Отменить / восстановить", U"取消して元に戻す"},
+    {"Back / cancel", "action.back_cancel", U"Назад / отмена", U"戻る／取消"},
+    {"PC settings", "settings.entry", U"Настройки ПК", U"PC設定"},
+    {"PC SETTINGS", "settings.title", U"Настройки ПК", U"PC設定"},
 };
 
 using namespace std::string_view_literals;
@@ -373,12 +376,12 @@ inline std::optional<at1::pc_settings_text::Fields> text_fields(std::string_view
     return std::nullopt;
 }
 
-inline bool russian_line(unsigned index, std::string_view source, std::u32string &out,
-                         const at1::pc_settings_text::Catalog *catalog = nullptr) {
+inline bool localized_line(unsigned index, std::string_view source, std::u32string &out,
+                           const at1::pc_settings_text::Catalog *catalog, bool japanese) {
     const auto ascii = [](std::string_view s) { return std::u32string(s.begin(), s.end()); };
     out.clear();
     const auto append = [&](std::string_view key, std::u32string_view fallback,
-                            std::initializer_list<std::u32string_view> values = {}) {
+                            std::u32string_view jp, std::initializer_list<std::u32string_view> values = {}) {
         // Title and status are plain lines. An editable value row must keep
         // the delimiter that gives the renderer its two-column alignment.
         if (catalog) {
@@ -388,14 +391,14 @@ inline bool russian_line(unsigned index, std::string_view source, std::u32string
                 return true;
             }
         }
-        out += fallback;
+        out += japanese ? jp : fallback;
         return true;
     };
     if (index == 0)
-        return source == "PC SETTINGS" && append("settings.title", U"Настройки ПК");
+        return source == "PC SETTINGS" && append("settings.title", U"Настройки ПК", U"PC設定");
     if (index == 8) {
         for (const auto &note : note_translations)
-            if (source == note.source) return append(note.key, note.default_text);
+            if (source == note.source) return append(note.key, note.default_text, note.japanese_text);
         constexpr auto prefix = "Revert in "sv, suffix = " s: keep / cancel"sv;
         if (source.size() >= prefix.size() + suffix.size() && source.starts_with(prefix) && source.ends_with(suffix)) {
             const auto seconds = source.substr(prefix.size(), source.size() - prefix.size() - suffix.size());
@@ -408,7 +411,8 @@ inline bool russian_line(unsigned index, std::string_view source, std::u32string
             }
             if (value > 15) return false;
             const auto number = ascii(seconds);
-            return append("preview.countdown", U"До отмены: " + number + U" с. Сохранить?", {number});
+            return append("preview.countdown", U"До отмены: " + number + U" с. Сохранить?",
+                          U"あと" + number + U"秒で元に戻ります", {number});
         }
         out = ascii(source);
         return true;
@@ -416,44 +420,45 @@ inline bool russian_line(unsigned index, std::string_view source, std::u32string
     if (source.size() < 2 || (source[0] != ' ' && source[0] != '>') || source[1] != ' ') return false;
     const auto body = source.substr(2);
     out = ascii(source.substr(0, 2));
-    if (index == 9) return body == "PC settings" && append("settings.entry", U"Настройки ПК");
+    if (index == 9) return body == "PC settings" && append("settings.entry", U"Настройки ПК", U"PC設定");
     for (const auto &label : settings_labels)
         if (body == label.source && body != "PC SETTINGS" && body != "PC settings")
-            return append(label.key, label.default_text);
+            return append(label.key, label.default_text, label.japanese_text);
 
-    if(body=="Back to basic")return append("controls.basic",U"Назад к основным");
-    if(body=="Controls")return append("controls.title",U"Управление");
-    if(body=="Save bindings")return append("controls.save",U"Сохранить кнопки");
-    if(body=="Back to display")return append("controls.back",U"Назад к экрану");
-    if(body.starts_with("Keys page: "))return append("controls.page",U"Кнопки: "+ascii(body.substr(11)),{ascii(body.substr(11))});
+    if(body=="Back to basic")return append("controls.basic",U"Назад к основным",U"基本設定へ戻る");
+    if(body=="Controls")return append("controls.title",U"Управление",U"操作設定");
+    if(body=="Save bindings")return append("controls.save",U"Сохранить кнопки",U"キー設定を保存");
+    if(body=="Back to display")return append("controls.back",U"Назад к экрану",U"画面設定へ戻る");
+    if(body.starts_with("Keys page: "))return append("controls.page",U"Кнопки: "+ascii(body.substr(11)),U"キーページ: "+ascii(body.substr(11)),{ascii(body.substr(11))});
     // Action labels are bounded host identifiers; SDL key names remain physical
     // keyboard labels, not strings interpreted as resource/control syntax.
     constexpr std::array<std::string_view,24> names{"Up","Down","Left","Right","LS Up","LS Down","LS Left","LS Right","RS Up","RS Down","RS Left","RS Right","Cross","Circle","Square","Triangle","L1","R1","L2","R2","L3","R3","Start","Select"};
     constexpr std::array<std::u32string_view,24> ru{U"Вверх",U"Вниз",U"Влево",U"Вправо",U"ЛС вверх",U"ЛС вниз",U"ЛС влево",U"ЛС вправо",U"ПС вверх",U"ПС вниз",U"ПС влево",U"ПС вправо",U"Крест",U"Круг",U"Квадрат",U"Треугольник",U"L1",U"R1",U"L2",U"R2",U"L3",U"R3",U"Start",U"Select"};
+    constexpr std::array<std::u32string_view,24> jp{U"上",U"下",U"左",U"右",U"左スティック上",U"左スティック下",U"左スティック左",U"左スティック右",U"右スティック上",U"右スティック下",U"右スティック左",U"右スティック右",U"×",U"○",U"□",U"△",U"L1",U"R1",U"L2",U"R2",U"L3",U"R3",U"Start",U"Select"};
     for(unsigned i=0;i<names.size();++i)if(body.starts_with(std::string(names[i])+": ")) {
-        out+=ru[i];out+=U": ";out+=ascii(body.substr(names[i].size()+2));return true;
+        out+=japanese?jp[i]:ru[i];out+=U": ";out+=ascii(body.substr(names[i].size()+2));return true;
     }
-    const auto value = [&](std::string_view prefix, std::string_view key, std::u32string_view label) {
+    const auto value = [&](std::string_view prefix, std::string_view key, std::u32string_view label, std::u32string_view jp_label) {
         if (!body.starts_with(prefix)) return false;
         const auto translated = ascii(body.substr(prefix.size()));
-        return append(key, std::u32string(label) + translated, {translated});
+        return append(key, std::u32string(label) + translated, std::u32string(jp_label) + translated, {translated});
     };
     const auto pending = body.ends_with(" *") ? U" *"sv : U""sv;
     const auto displayed = pending.empty() ? body : body.substr(0, body.size() - 2);
-    const auto pending_label = [&](std::string_view key, std::u32string_view label) {
-        return append(key, std::u32string(label) + std::u32string(pending), {pending});
+    const auto pending_label = [&](std::string_view key, std::u32string_view label, std::u32string_view jp_label) {
+        return append(key, std::u32string(label) + std::u32string(pending), std::u32string(jp_label) + std::u32string(pending), {pending});
     };
-    if (displayed == "Choose textures...") return pending_label("packs.texture_choose",U"Выбрать текстуры...");
-    if (displayed == "Choose soundtrack...") return pending_label("packs.music_choose",U"Выбрать музыку...");
-    if (displayed == "Soundtrack: Installed") return pending_label("soundtrack.installed", U"Музыка: установленная");
-    if (displayed == "Soundtrack: Original") return pending_label("soundtrack.original", U"Музыка: оригинальная");
-    if (displayed == "Wall textures: Installed") return pending_label("walls.installed", U"Стены: установленные");
-    if (displayed == "Wall textures: Original") return pending_label("walls.original", U"Стены: оригинальные");
-    if (displayed == "Language: Japanese") return pending_label("language.japanese", U"Язык: японский");
-    if (displayed == "Language: Russian opening") return pending_label("language.russian", U"Язык: русский пролог");
-    if (displayed == "Language: unavailable") return pending_label("language.no_package", U"Язык: недоступен");
-    if (displayed == "Aspect: 16:9 (partial)") return pending_label("display.aspect.wide", U"Формат: 16:9 (частично)");
-    if (displayed == "Aspect: 4:3 (classic)") return pending_label("display.aspect.classic", U"Формат: 4:3 (классика)");
+    if (displayed == "Choose textures...") return pending_label("packs.texture_choose",U"Выбрать текстуры...",U"画像を選択…");
+    if (displayed == "Choose soundtrack...") return pending_label("packs.music_choose",U"Выбрать музыку...",U"曲を選択…");
+    if (displayed == "Soundtrack: Installed") return pending_label("soundtrack.installed", U"Музыка: установленная",U"曲: 追加データ");
+    if (displayed == "Soundtrack: Original") return pending_label("soundtrack.original", U"Музыка: оригинальная",U"曲: オリジナル");
+    if (displayed == "Wall textures: Installed") return pending_label("walls.installed", U"Стены: установленные",U"壁の絵柄: 追加データ");
+    if (displayed == "Wall textures: Original") return pending_label("walls.original", U"Стены: оригинальные",U"壁の絵柄: オリジナル");
+    if (displayed == "Language: Japanese") return pending_label("language.japanese", U"Язык: японский",U"言語: 日本語");
+    if (displayed == "Language: Russian opening") return pending_label("language.russian", U"Язык: русский пролог",U"言語: ロシア語（序章）");
+    if (displayed == "Language: unavailable") return pending_label("language.no_package", U"Язык: недоступен",U"言語: 変更不可");
+    if (displayed == "Aspect: 16:9 (partial)") return pending_label("display.aspect.wide", U"Формат: 16:9 (частично)",U"画面比率: 16:9（部分対応）");
+    if (displayed == "Aspect: 4:3 (classic)") return pending_label("display.aspect.classic", U"Формат: 4:3 (классика)",U"画面比率: 4:3（原寸比）");
     if (displayed.starts_with("Render: ")) {
         const auto render = displayed.substr(8);
         const auto space = render.find(' ');
@@ -461,14 +466,15 @@ inline bool russian_line(unsigned index, std::string_view source, std::u32string
         const auto kind = render.substr(space + 1);
         const auto number = render.substr(0, space);
         std::string_view key;
-        std::u32string_view label;
-        if (kind == "(SS target)") { key = "display.render.supersample"; label = U" (суперсэмпл.)"; }
-        else if (kind == "(upscale)") { key = "display.render.upscale"; label = U" (апскейл)"; }
-        else if (kind == "(output)") { key = "display.render.output"; label = U" (вывод)"; }
+        std::u32string_view label, jp_label;
+        if (kind == "(SS target)") { key = "display.render.supersample"; label = U" (суперсэмпл.)"; jp_label = U"（縮小表示）"; }
+        else if (kind == "(upscale)") { key = "display.render.upscale"; label = U" (апскейл)"; jp_label = U"（拡大表示）"; }
+        else if (kind == "(output)") { key = "display.render.output"; label = U" (вывод)"; jp_label = U"（等倍）"; }
         else return false;
         const auto original = ascii(number);
         const auto magnitude = ascii(number.substr(0, number.size() - 1));
         return append(key, U"Рендер: " + original + std::u32string(label) + std::u32string(pending),
+                      U"描画サイズ: " + original + std::u32string(jp_label) + std::u32string(pending),
                       {magnitude, pending});
     }
     constexpr auto resolution_prefix = "Resolution: "sv;
@@ -476,33 +482,38 @@ inline bool russian_line(unsigned index, std::string_view source, std::u32string
         const auto resolution = body.substr(resolution_prefix.size());
         const auto split = resolution.find(" x ");
         const auto fallback = U"Разрешение: " + ascii(resolution);
-        if (split == resolution.npos) { out += fallback; return true; }
-        return append("display.resolution", fallback,
+        const auto jp_label = U"解像度: " + ascii(resolution);
+        if (split == resolution.npos) { out += japanese ? jp_label : fallback; return true; }
+        return append("display.resolution", fallback, jp_label,
                       {ascii(resolution.substr(0, split)), ascii(resolution.substr(split + 3))});
     }
     if (index == 3 && body.size() > 17 && body.starts_with("Present cap: ") && body.ends_with(" FPS")) {
         const auto fps = ascii(body.substr(13, body.size() - 17));
-        return append("display.fps.cap", U"Лимит вывода: " + fps + U" FPS", {fps});
+        return append("display.fps.cap", U"Лимит вывода: " + fps + U" FPS", U"表示上限: " + fps + U" FPS", {fps});
     }
-    if (index == 3 && value("Present FPS: ", "display.fps.old", U"Частота показа: ")) return true;
+    if (index == 3 && value("Present FPS: ", "display.fps.old", U"Частота показа: ", U"表示頻度: ")) return true;
     constexpr auto queue_prefix = "Queue: "sv, queue_units = " frames"sv;
     if (body.starts_with(queue_prefix) && body.ends_with(queue_units) && body.size() > queue_prefix.size() + queue_units.size()) {
         const auto frames = ascii(body.substr(queue_prefix.size(), body.size() - queue_prefix.size() - queue_units.size()));
-        return append("display.queue.frames", U"Очередь: " + frames + U" кадр.", {frames});
+        return append("display.queue.frames", U"Очередь: " + frames + U" кадр.", U"待ち画像数: " + frames + U"枚", {frames});
     }
     constexpr auto cursor_prefix = "Cursor size: "sv, old_cursor_prefix = "Cursor: "sv;
-    const auto cursor_value = [&](std::string_view prefix, std::string_view key, std::u32string_view label) {
+    const auto cursor_value = [&](std::string_view prefix, std::string_view key, std::u32string_view label, std::u32string_view jp_label) {
         if (!body.starts_with(prefix)) return false;
         const auto suffix = body.substr(prefix.size());
         const auto original = ascii(suffix);
         const auto percent = ascii(suffix.ends_with('%') ? suffix.substr(0, suffix.size() - 1) : suffix);
-        return append(key, std::u32string(label) + original, {percent});
+        return append(key, std::u32string(label) + original, std::u32string(jp_label) + original, {percent});
     };
-    return cursor_value("Master volume: ", "audio.master.percent", U"Общая громкость: ") ||
-           cursor_value(cursor_prefix, "cursor.size.percent", U"Размер курсора: ") ||
-           cursor_value(old_cursor_prefix, "cursor.legacy.percent", U"Курсор: ") ||
-           value("Buffer (restart): ", "audio.buffer.frames", U"Буфер (перезапуск): ") ||
-           value("Mode: ", "display.mode.value", U"Вывод: ") ||
-           value("Queue: ", "display.queue.value", U"Очередь: ");
+    return cursor_value("Master volume: ", "audio.master.percent", U"Общая громкость: ", U"全体音量: ") ||
+           cursor_value(cursor_prefix, "cursor.size.percent", U"Размер курсора: ", U"カーソルの大きさ: ") ||
+           cursor_value(old_cursor_prefix, "cursor.legacy.percent", U"Курсор: ", U"カーソル: ") ||
+           value("Buffer (restart): ", "audio.buffer.frames", U"Буфер (перезапуск): ", U"バッファ（要再起動）: ") ||
+           value("Mode: ", "display.mode.value", U"Вывод: ", U"画面出力: ") ||
+           value("Queue: ", "display.queue.value", U"Очередь: ", U"待ち画像数: ");
+}
+inline bool russian_line(unsigned index, std::string_view source, std::u32string &out,
+                         const at1::pc_settings_text::Catalog *catalog = nullptr) {
+    return localized_line(index, source, out, catalog, false);
 }
 }

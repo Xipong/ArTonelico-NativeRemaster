@@ -125,6 +125,7 @@ struct { bool start() { return true; } void finish() {} } g_frame_log;
 ''' + host_attach + '\nint host_startup() {\n' + prefix + r'''
     (void)want_native_snapshot;
     (void)want_present_capture;
+    (void)drain_diagnostic_sources;
     return 0;
 }
 int main(int argc, char **argv) {
@@ -197,8 +198,19 @@ class ShaderStartupCPU(unittest.TestCase):
                  '-Wno-missing-field-initializers', '-pthread']
         if os.environ.get('AT1_SHADER_STARTUP_SANITIZE') == '1':
             flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
+        from run_isolated_replay_linux import scope
+        gpu = RUNTIME / 'runtime/src/gs/gpu/gpu.cpp'
+        production = gpu.read_text()
+        # Startup registers this draw consumer. Its address keeps the whole
+        # frame renderer linked even in a test that never submits a primitive.
+        # Leave registration intact and fail if startup ever calls it.
+        atlas_signature = 'static void draw_atlas_cell_u(const State &, const Vertex *, int, atlas_dma::Cell)'
+        atlas = scope(production, 'static void draw_atlas_cell_u(const State &st,')
+        (Path(out) / 'shader_startup_gpu.inc').write_text(
+            production.replace(atlas, atlas_signature + ' { std::abort(); }', 1))
         cmd = [*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
                '-I' + str(RUNTIME / 'runtime/src'), '-I' + str(RUNTIME / 'runtime/include'),
+               '-I' + str(Path(out)), '-I' + str(gpu.parent),
                '-I' + str(WGPU / 'include'), str(PROJECT / 'tests/shader_startup_cpu.cpp'),
                '-o', str(cls.binary)]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
@@ -226,11 +238,14 @@ class ShaderStartupCPU(unittest.TestCase):
 
     def test_synchronous_production_init_returns_to_launcher_and_joins_failed_shader_work(self):
         for failure in ('render', 'unavailable', 'capacity', 'drawable', 'buffer', 'hd', 'module', 'pipeline',
-                        'mip-null', 'mip-validation', 'mip-oom', 'success', 'success-no-mip'):
+                        'mip-null', 'mip-validation', 'mip-oom', 'success', 'success-no-mip',
+                        'blocked-scene-boundary', 'allowed-scene-boundary'):
             with self.subTest(failure=failure):
                 proc = self.run_case('init-' + failure)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn('production initialization returned to launcher: PASS', proc.stdout)
+                if failure == 'blocked-scene-boundary':
+                    self.assertIn('initial drawable 4096x2304 at 200% exceeds native scene GPU limits', proc.stderr)
 
     def test_production_selection_cleanup_features_and_mip_routes(self):
         proc = self.run_case()

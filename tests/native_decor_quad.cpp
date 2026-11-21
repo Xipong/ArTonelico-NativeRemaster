@@ -1,0 +1,240 @@
+#include "ps2/generated.hpp"
+#include "at1_widescreen.hpp"
+#include "gs/gif.hpp"
+#include "gs/gs.hpp"
+#include "gs/gpu/gpu.hpp"
+#include "gs/gpu/setup.hpp"
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstring>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <source_location>
+#include <stdexcept>
+#include <vector>
+#include "decor_scene_visibility.inc"
+
+namespace ps2 {
+alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
+bool g_watch_on = false;
+std::uint32_t g_watch_base{}, g_watch_end{};
+[[noreturn]] void unexpected(const std::source_location where=std::source_location::current()) {
+    throw std::runtime_error(std::string(where.file_name())+':'+std::to_string(where.line())+": unexpected retail fixture boundary");
+}
+void watch_hit(unsigned, unsigned, const char*) { unexpected(); }
+std::uint8_t slow_ld8(unsigned) { unexpected(); }
+std::uint16_t slow_ld16(unsigned) { unexpected(); }
+std::uint32_t slow_ld32(unsigned) { unexpected(); }
+std::uint64_t slow_ld64(unsigned) { unexpected(); }
+void slow_ld128(unsigned, Reg128&) { unexpected(); }
+void slow_st8(unsigned, std::uint8_t) { unexpected(); }
+void slow_st16(unsigned, std::uint16_t) { unexpected(); }
+void slow_st32(unsigned, std::uint32_t) { unexpected(); }
+void slow_st64(unsigned, std::uint64_t) { unexpected(); }
+void slow_st128(unsigned, const Reg128&) { unexpected(); }
+bool preempt(Cpu&) { unexpected(); }
+std::uint64_t now() { return 0; }
+std::uint64_t frame_count() { return 0; }
+std::uint64_t scheduled_at(int) { unexpected(); }
+void schedule(int,std::uint64_t,std::function<void()>) { unexpected(); }
+void breakpoint(Cpu&,std::uint32_t) { unexpected(); }
+void dispatch(Cpu &c,std::uint32_t,std::uint32_t) {
+    std::cerr<<"unexpected generated dispatch "<<std::hex<<c.pc<<'\n';unexpected();
+}
+}
+namespace ps2::hw { void intc_raise(unsigned) { unexpected(); } }
+namespace ps2::vu { unsigned g_trace_vu1_pc; void trace_dump(const char *) { unexpected(); } }
+namespace ps2::gs::queue { bool active() { return false; } }
+
+namespace {
+using namespace ps2;
+constexpr unsigned camera=0x1900000, stage=0x1920000, list=stage+5*47216+160,
+                   display=0xade9c0, texture_table=0xadeae0, sp=0x1e00000, gp=0xa7ea70;
+constexpr unsigned clip_x=639u<<16, clip_y=447u<<16;
+constexpr std::uint64_t tex0=0x7755;
+struct Triangle { std::array<gs::Vertex,3> v; bool classic, scene; };
+std::vector<Triangle> triangles;
+void check(bool result, const char *msg) { if (!result) throw std::runtime_error(msg); }
+unsigned bits(float v) { return std::bit_cast<unsigned>(v); }
+Reg128 vec(float x,float y,float z,float w) { Reg128 r{};r.w[0]=bits(x);r.w[1]=bits(y);r.w[2]=bits(z);r.w[3]=bits(w);return r; }
+void identity(unsigned at) {
+    for(unsigned i=0;i<4;++i) {Reg128 row{};row.w[i]=bits(1);st128(at+i*16,row);}
+}
+}
+
+namespace ps2::gs::gpu {
+Mode g_current_mode=Mode::primary;
+void draw(const State &s,const Vertex *v,int count) {
+    check((s.prim&7u)==5 && count==3,"original GIF triangle fan");
+    const auto &ctx=s.ctx[(s.prim>>9)&1u];
+    check(ctx.tex0==tex0 && ctx.scissor==(std::uint64_t(clip_y)<<32|clip_x), "original TEX0 and untouched SCISSOR");
+    std::uint32_t rec[28]{};int box[4]{};
+    check(prim_setup::triangle(rec,box,v,1728*16,1824*16,1,clip_x,clip_y,false,false), "nondegenerate projected triangle");
+    std::uint32_t setup[12]{};setup[2]=10;setup[3]=1;setup[10]=clip_x;setup[11]=clip_y;
+    auto &view=scene_witness::live::SC;
+    view={true,true,1920,1080,640,448};
+    const bool wide=scene_witness::scene_unclipped_visible(setup,rec,0);
+    view.widescreen=false;
+    check(!scene_witness::scene_unclipped_visible(setup,rec,0),"native SC off in 4:3 fallback");
+    view.widescreen=true;
+    setup[10]|=1;
+    check(!scene_witness::scene_unclipped_visible(setup,rec,0),"explicit scissor ownership retained");
+    triangles.push_back({{v[0],v[1],v[2]},box[0]<=box[2] && box[1]<=box[3],wide});
+}
+bool draw_title_sprite(const State &, const Vertex *, int) { unexpected(); }
+void consume_title_sprite(const State &, const Vertex *) { unexpected(); }
+void load_clut(std::uint64_t,std::uint64_t) {}
+void image_begin(const State &) { unexpected(); }
+void image_data(const std::uint8_t *,std::size_t) { unexpected(); }
+void local_copy(const State &) { unexpected(); }
+void texflush() { unexpected(); }
+void flush() { unexpected(); }
+void wait_idle() { unexpected(); }
+void download(std::uint8_t *,unsigned,unsigned) { unexpected(); }
+bool download_async(std::uint8_t *,unsigned,unsigned,unsigned) { unexpected(); }
+}
+
+namespace gen {
+using namespace ps2;
+bool use_original;
+void unit_0015(Cpu&,unsigned,unsigned);
+void original_unit_0015(Cpu&,unsigned,unsigned);
+void unit_0016(Cpu&,unsigned,unsigned);
+void unit_0037(Cpu&,unsigned,unsigned);
+void unit_0003(Cpu&,unsigned,unsigned);
+void unit_0001(Cpu&,unsigned,unsigned) { unexpected(); } // any extra bank rotation is forbidden
+void unit_0004(Cpu& c,unsigned e,unsigned) {check(e==254 && c.pc==0,"stage common colour boundary");c.pc=c.r[31].w[0];}
+void unit_0005(Cpu&,unsigned,unsigned) { unexpected(); }
+void unit_000B(Cpu& c,unsigned e,unsigned) {
+    check(e==373 && c.r[31].w[0]==0x1ddb54u && c.r[4].w[0]<list, "unselected groups' parallax bookkeeping");
+    c.pc=c.r[31].w[0];
+}
+void unit_0090(Cpu&,unsigned,unsigned) { unexpected(); }
+void stage_state_setup(Cpu &c) {
+    check(c.r[4].w[0]==display || c.r[4].w[0]==display+0x400, "controlled stage GS state setup");
+    c.pc=c.r[31].w[0];
+}
+#include "native_decor_aot.inc"
+}
+
+namespace {
+struct Result {
+    std::vector<std::uint8_t> packet;
+    std::vector<Triangle> draws;
+    unsigned qwc;
+};
+struct Options {
+    bool stock=false, foreign=false, wrong_bank=false;
+    unsigned prior=0, used=0, bank=0, kind=1;
+    float shift=0, y=172, w=1, sx=.877f;
+    int budget=100000;
+};
+void set_record(unsigned at,unsigned record) {
+    const unsigned material=ld32(record), slot=ld16(material);
+    const auto x=static_cast<std::int16_t>(ld16(record+4)),y=static_cast<std::int16_t>(ld16(record+6));
+    const unsigned width=ld16(material+10),height=ld16(material+12),poly=at+16;
+    st32(at,record);st16(at+4,1);st32(poly,96);st32(poly+4,112);st32(poly+8,128);st32(poly+12,96);
+    const float u0=ld16(material+2)/255.f, v0=ld16(material+4)/255.f;
+    const float u1=ld16(material+6)/255.f, v1=ld16(material+8)/255.f;
+    for(unsigned k=0;k<4;++k) {
+        const bool right=k==1||k==2,bottom=k>=2;
+        st128(poly+16+16*k,vec(right?u1:u0,bottom?v1:v0,1,0));
+        st128(poly+176+16*k,vec(float(x)+float(right?width:0),float(y)+float(bottom?height:0),512,1));
+    }
+    st8(poly+336,4);st8(poly+338,0);st16(poly+340,slot);
+}
+Result run(std::vector<unsigned> records,Options o={}) {
+    Cpu c{};gen::use_original=o.stock;
+    c.r[4].w[0]=camera;c.r[5].w[0]=stage;c.r[29].w[0]=sp;c.r[28].w[0]=gp;c.r[31].w[0]=0x100000;
+    c.budget=o.budget;c.vu0.vf[0]=vec(0,0,0,1);
+    std::memset(g_spr,0x5a,kScratchpadSize);std::memset(g_ram+sp-1200,0x5a,1200);
+    std::memset(g_ram+camera,0,1200);std::memset(g_ram+stage,0,0x95000);
+    const unsigned bank=kScratchpadBase+8192u*o.bank,start=bank+16*o.used;
+    const unsigned d=display+(o.foreign?0x400u:0u);
+    st32(camera,d);st32(d,start);st32(d+4,o.wrong_bank?bank^8192:bank);
+    st32(d+48,o.prior);st32(d+64,o.bank);st32(d+100,0);
+    st32(camera+656,1);st32(camera+660,1); // same active GS blending/test target
+    st16(stage+0x88000+25764,61);st32(stage+0x88000+25760,6);
+    identity(camera+16);identity(camera+80);identity(camera+144);
+    identity(stage+5*47216+47280);
+    st32(stage+5*47216+47336,bits(800)); // also the Z translation in this group's matrix
+    // The actual stage caller forms the projection at +208 from +336..384.
+    // It replaces the last column (+384) from the group's offset via +80.
+    st128(camera+336,vec(o.sx,0,0,0));st128(camera+352,vec(0,.60f,0,0));
+    st128(camera+368,vec(0,0,1,0));st128(camera+112,vec(0,0,0,0));
+    st128(camera+128,vec(1728-351+o.shift,1824+o.y,0,o.w));
+    unsigned at=list;
+    for (const auto record:records) {
+        set_record(at,record);at+=368;
+        const unsigned texture=texture_table+320u*ld16(ld32(record));
+        st32(texture,32);st32(texture+4,16);st16(texture+16,o.kind);st16(texture+26,64);
+        st64(texture+32,tex0);st16(texture+304,0);st16(texture+306,0);
+    }
+    gen::unit_0037(c,51,0);
+    check(c.pc==0x100000 && c.r[29].w[0]==sp,"real stage and item call chain unwinds");
+    const unsigned end=ld32(d),size=end-start;
+    check(end>=start && end<=bank+8192 && size%16==0,"packet writes stay in active bank");
+    for(unsigned i=0;i<kScratchpadSize;++i)
+        if (i<start-kScratchpadBase || i>=end-kScratchpadBase) check(g_spr[i]==0x5a,"untouched bank/prefix/tail");
+    triangles.clear();gif::render_reset();gs::g_state={};gs::g_state.prmodecont=1;
+    gs::write(0x40,std::uint64_t(clip_y)<<32|clip_x);gs::write(0x18,1728ull*16|(1824ull*16<<32));
+    const auto *packet=g_spr+(start-kScratchpadBase);
+    if(size)gif::render(3,packet,size/16);
+    return {{packet,packet+size},triangles,ld32(d+48)};
+}
+}
+
+int main(int argc,char **argv) {
+    check(argc==2,"ELF argument");std::ifstream elf(argv[1],std::ios::binary);
+    const std::vector<std::uint8_t> boot{std::istreambuf_iterator<char>(elf),std::istreambuf_iterator<char>()};
+    check(boot.size()==9974324,"exact ELF");std::memcpy(g_ram+0x100000,boot.data()+0x1000,9938616);
+    const auto first=ld32(0x887bf0+61*352+0xd0),left=first+2*48,center=first+3*48,right=first+9*48;
+    check(first==0x4d87f0 && left==0x4d8850 && right==0x4d89a0 &&
+          ld16(ld32(left))==0x4b7 && ld16(ld32(right))==0x4b7 && ld32(first+12*48)==0,"retail finite panel list");
+    check(run({left,right}).packet.empty(),"original 4:3 cold path");
+    auto &player=at1_widescreen::session();std::string error;
+    check(player.bind_cold_boot(boot,error) && run({left,right}).packet.empty(),"no active frame");
+    check(player.begin_frame(1),"frame ownership");
+    const auto stock=run({left,center,right},{.stock=true}),wide=run({left,center,right});
+    std::cout<<"packets="<<stock.packet.size()<<'/'<<wide.packet.size()<<", fans triangles="
+             <<stock.draws.size()<<'/'<<wide.draws.size()<<std::endl;
+    check(stock.draws.size()==2 && stock.packet.size()==15*16 && wide.draws.size()==6 && wide.packet.size()==45*16,
+          "retail 4:3 rejects two, PLAYER emits both as original ordered 15-QW fans");
+    check(std::equal(stock.packet.begin(),stock.packet.end(),wide.packet.begin()+15*16),"original center packet byte-identical and not duplicated");
+    for(unsigned i=0;i<wide.draws.size();++i) {
+        const auto &t=wide.draws[i];
+        check(t.classic==(i>=2 && i<4),"actual triangle setup preserves canonical SCISSOR rejection");
+        check(t.scene,"actual scene visibility accepts both outside-SCISSOR fans only in wide view");
+        const auto m=ld32(i<2?left:i<4?center:right);
+        for(const auto &v:t.v) {
+            check(v.z==512 && std::abs(v.q-1)<.00001f,"unchanged depth and Q");
+            check((std::abs(v.s-ld16(m+2)/255.f)<.00001f||std::abs(v.s-ld16(m+6)/255.f)<.00001f) &&
+                  (std::abs(v.t-ld16(m+4)/255.f)<.00001f||std::abs(v.t-ld16(m+8)/255.f)<.00001f),"unchanged authored ST");
+        }
+    }
+    check(run({left},{.prior=496,.used=496,.bank=1}).qwc==511,"near-capacity exact accounting");
+    check(run({left},{.prior=497,.used=497}).packet.empty(),"charge overflow rejected before rollover");
+    const auto prefixed=run({right},{.prior=493,.used=493,.bank=1,.kind=2});
+    check(prefixed.qwc==511 && prefixed.packet.size()==17*16 && prefixed.draws.size()==2,
+          "original resident prefix charges 18 QW together with fan and stores 17");
+    check(run({right},{.prior=494,.used=494,.bank=1,.kind=2}).qwc==494,"material prefix accounting also rejects rollover");
+    check(run({left},{.prior=0,.used=499}).packet.empty(),"physical cursor overflow with accounting headroom");
+    check(run({left},{.wrong_bank=true}).packet.empty() && run({right},{.foreign=true}).packet.empty(),"unknown physical bank/packet owner");
+    check(run({left},{.kind=0}).packet.empty(),"unresolved material kept on original refusal");
+    check(run({left},{.shift=-230}).packet.empty() && run({right},{.shift=250}).packet.empty(),"wholly beyond wide horizontal viewport");
+    check(run({left},{.y=500}).packet.empty() && run({left},{.w=-1}).packet.empty(),"original vertical/W reject remains");
+    check(run({right},{.sx=90}).packet.empty(),"unsigned packed-coordinate overflow remains rejected");
+    std::vector<unsigned> all;
+    for(unsigned i=0;i<12;++i) all.push_back(first+48*i);
+    const auto stock_list=run(all,{.stock=true}),wide_list=run(all);
+    check(stock_list.packet.size()==6*15*16 && wide_list.packet.size()==8*15*16,
+          "exact finite retail list recovers two of six rejected records, no fabricated tiles");
+    check(std::equal(stock_list.packet.begin(),stock_list.packet.end(),wide_list.packet.begin()+15*16),
+          "every original visible packet retains its bytes and relative order");
+    player.finish_frame(1);check(player.begin_frame(2),"movie frame");player.movie_packet();
+    check(run({left,right}).packet.empty(),"movie fallback untouched");
+    std::cout<<"retail decorative quad: original/PLAYER 15/45 QW; ordered center and both authored fringes, classic SCISSOR, UV, refusal controls PASS\n";
+}

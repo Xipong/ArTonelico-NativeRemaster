@@ -11,6 +11,11 @@ using at1_pointer::ActionKind;
 inline constexpr auto retail_sha256 = at1_pointer::retail_sha256;
 inline constexpr std::uint32_t ring_offset = 0xc4e80;
 inline constexpr std::uint32_t target_offset = 0xcce70;
+// Live retail publishes 0xffff0000 with every pad button released. Zero
+// also occurs before input initialization. Other values retain priority.
+constexpr bool pad_activity(std::uint32_t pressed, std::uint32_t held) {
+    return pressed || (held && held != 0xffff0000u);
+}
 enum class Stage { unsupported, command, target };
 struct Binding {
     std::uint32_t owner{}, actor{}; // original battle allocation B and current actor A
@@ -31,12 +36,12 @@ struct Snapshot {
     Binding binding{};
     Viewport viewport{};
     std::uint64_t frame{};
-    int count{}, selected{}, attack_ordinal{-1}, turn_id{-1}, origin_x{}, origin_y{};
+    int count{}, selected{}, turn_id{-1}, origin_x{}, origin_y{};
     std::uint32_t phase{};
     std::array<int,10> ids{};
     std::array<std::uint32_t,10> sources{};
     std::array<std::uint8_t,10> flags{};
-    Quad sword{}; // actual original projected XYZ, triangle-strip, not an AABB guess
+    std::array<Quad,10> icons{}; // authored projected XYZ per native ring ordinal
     Rect label{};
     bool label_valid{};
     // Native single-enemy Attack list, in T+4 order (NOT visible actor-slot order).
@@ -46,16 +51,13 @@ struct Snapshot {
     std::array<Body,128> bodies{}; // actual emitted multipart sprite quads
 
 };
-// Full geometry equality for down/up arming; identity equality for a publisher
-// retaining a bounded mailbox of immutable ACKed snapshots during icon pulses.
-bool same_surface(const Snapshot &, const Snapshot &);
+// The publisher keeps immutable ACKed geometry during ordinary icon pulses.
 bool same_identity_surface(const Snapshot &, const Snapshot &);
-struct IconCall { std::uint32_t pc{}, ring{}, item{}, stack{}; }; // PRE 2ba288
+struct IconCall { std::uint32_t pc{}, ring{}, item{}, stack{}, return_pc{}; }; // PRE 2ba288
 struct PrimitiveDraw {
-    std::uint32_t pc{}, stack{}, primitive{}, counter10{}, counter13{};
-    bool completed_uncolored_strip{}; // authenticated original 1120b8 return
-}; // PRE 12d134, AFTER original projection and draw, BEFORE saved regs restore
-struct LabelDraw { std::uint32_t pc{}, ring{}, stack{}; }; // PRE 2ba510, r17=W
+    std::uint32_t pc{}, stack{}, primitive{}, return_pc{}, vertex{}, packet_xyz{};
+}; // completed 1120b8 return at 12d134, or final colored packet vertex at 12d08c
+struct LabelDraw { std::uint32_t pc{}, ring{}, stack{}, return_pc{}, list{}; }; // PRE 2ba510
 struct BodyEnter { std::uint32_t pc{}, actor{}, stack{}; }; // 1d573c / 1db800
 struct BodyDraw { std::uint32_t pc{}, stack{}, sprite{}, packet{}, writer{}; }; // 128728
 // Read-only emitted sprite storage: exact112/176 bytes in EE RAM or16KiB SPR.
@@ -77,18 +79,20 @@ struct Action {
 class Bridge {
 public:
     explicit Bridge(std::string_view computed_boot_elf_sha256 = {});
-    void cancel(); // arm + pending only; no native cancellation override
+    void cancel(); // pending intent only; no native cancellation override
     void reset();
     bool begin_draw(std::span<const std::uint8_t>, Binding, std::uint64_t frame, Viewport);
     bool icon_enter(std::span<const std::uint8_t>, IconCall);
-    bool primitive_draw(std::span<const std::uint8_t>, PrimitiveDraw);
+    bool primitive_draw(std::span<const std::uint8_t>, PrimitiveDraw,
+                        std::span<const std::uint8_t> scratch = {});
     bool label_draw(std::span<const std::uint8_t>, LabelDraw);
     bool body_enter(std::span<const std::uint8_t>, BodyEnter);
     bool body_draw(std::span<const std::uint8_t>, BodyDraw,
                    std::span<const std::uint8_t> scratch = {});
     bool finish_draw(std::span<const std::uint8_t>, Binding, Snapshot &out);
-    Action handle(Event, const Snapshot &presented, Binding live,
-                  std::span<const std::uint8_t>, Update, Environment);
+    // One host activation on button-down, bound to the image it actually hit.
+    Action activate(Event, const Snapshot &presented, Binding live,
+                    std::span<const std::uint8_t>, Update, Environment);
     bool cancel_input(const Snapshot &, Binding, std::span<const std::uint8_t>, Update, Environment);
     bool cancel_pending() const { return pending_valid_ && pending_target_==-2; }
     bool wheel_input(const Snapshot &, Binding, std::span<const std::uint8_t>, Update, Environment, int direction);
@@ -102,10 +106,10 @@ public:
                                Read, Environment, std::uint32_t original);
 private:
     bool supported_{}, drawing_{};
-    Snapshot staged_{}, armed_{}, pending_{};
+    Snapshot staged_{}, pending_{};
     std::uint32_t icon_stack_{}, update_stack_{}, body_actor_{}, body_stack_{}, sprite_stack_{};
-    int armed_target_{-1}, pending_target_{-1};
-    bool armed_valid_{}, pending_valid_{};
+    int icon_ordinal_{-1}, pending_target_{-1};
+    bool pending_valid_{};
 };
 // Optional direct AOT seams; callbacks installed by parent EE coordinator.
 // Null hooks preserve original CPU/register/budget behavior byte for byte.
@@ -114,7 +118,7 @@ enum class Seam { command_enter, command_ready, command_return, draw_begin,
                   target_enter, target_return, target_ready, target_draw_begin,
                   target_draw_end, body_enter, body_renderer, body_drawn,
                   before_target_selector, actor_reset, before_ring_navigation,
-                  hse_reserve_a, hse_reserve_b, hse_thunk_return };
+                  hse_reserve_a, hse_reserve_b, hse_thunk_return, colored_primitive };
 struct Hooks {
     void (*observe)(Cpu &, Seam){};
     std::uint32_t (*pressed)(Cpu &, std::uint32_t){};

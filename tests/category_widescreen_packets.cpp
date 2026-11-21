@@ -25,11 +25,18 @@ void check(bool v,const char*s){if(!v)throw std::runtime_error(s);}
 void arrow(Cpu&,unsigned);void frame(Cpu&,unsigned);void caps(Cpu&,unsigned);
 void sprite_wrapper(Cpu&,unsigned);void fill(Cpu&,unsigned);void fill_wrapper(Cpu&,unsigned);
 void strip(Cpu&,unsigned);void rotate_x(Cpu&,unsigned);void rotate_y(Cpu&,unsigned);
-namespace ps2 {void slow_st128(std::uint32_t,const Reg128&){throw std::runtime_error("IO128");}}
+namespace ps2 {
+void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error("unexpected IO128 read");}
+void slow_st128(std::uint32_t,const Reg128&){throw std::runtime_error("IO128");}
+}
 void unit_0003(Cpu &c,unsigned e,unsigned){check(e==175||e==92||e==108||e==247||e==251,"state endpoint");c.pc=c.r[31].w[0];}
 void unit_0004(Cpu &c,unsigned e,unsigned d){if(e==248)rotate_x(c,d);else if(e==249)rotate_y(c,d);else{check(e==290,"residency endpoint");c.pc=c.r[31].w[0];}}
 void unit_0001(Cpu&,unsigned,unsigned){throw std::runtime_error("unexpected DMA flush");}
 void unit_0005(Cpu&c,unsigned e,unsigned d){if(e==24)caps(c,d);else if(e==30)sprite_wrapper(c,d);else if(e==39)fill(c,d);else if(e==88)fill_wrapper(c,d);else throw std::runtime_error("unknown leaf");}
+#include "party_layout_capture.hpp"
+void category_observe(unsigned address,std::uint64_t original,std::uint64_t projected){
+ party_layout::observe(address, original, projected);
+}
 // PRODUCERS
 std::vector<std::uint64_t> render(unsigned record,unsigned mode,bool scoped=true){
  at1_widescreen::session().begin_category_capture();
@@ -58,7 +65,7 @@ std::vector<std::uint64_t> render(unsigned record,unsigned mode,bool scoped=true
  }
  check(c.pc==ret&&c.r[29].w[0]==sp,"original producer ABI");
  auto size=ld32(ctx)-buffer;check(size&&size<16384,"packet bounds");
- std::vector<std::uint64_t> result(size/8);std::memcpy(result.data(),g_ram+buffer,size);return result;
+ std::vector<std::uint64_t> result(size/8);party_layout::read(result,buffer,size,record,mode);return result;
 }
 int main(int argc,char**argv){try{
  check(argc==2,"ELF");std::ifstream f(argv[1],std::ios::binary);std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(f)),{});

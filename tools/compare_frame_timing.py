@@ -67,6 +67,7 @@ def summarize(rows: dict[int, dict], start: int, end: int) -> dict:
         'wait_window_total_ms': sum(row['wait_window_ms'] for row in selected),
         'wait_sound_total_ms': sum(row['wait_sound_ms'] for row in selected),
         'over_33_33_ms': sum(ms > 1000/30 for ms in wall),
+        'over_50_ms': sum(ms > 50 for ms in wall),
         'over_100_ms': sum(ms > 100 for ms in wall),
         'shapes': sum(row['shapes'] for row in selected),
         'interpreted': sum(row['interpreted'] for row in selected),
@@ -94,8 +95,12 @@ def main() -> None:
         if not 1 <= first <= last or first not in before or last not in before:
             raise ValueError('range endpoints not in capture: '+name)
         b, c = summarize(before, first, last), summarize(after, first, last)
+        # Equal totals can conceal a missed draw followed by a double draw.
+        shape_mismatches = sum(before[i]['shapes'] != after[i]['shapes']
+                               for i in range(first, last + 1))
         result['ranges'][name] = {'before': b, 'after': c,
-                                 'same_shapes': b['shapes'] == c['shapes']}
+                                 'same_shapes': shape_mismatches == 0,
+                                 'frames_with_different_shape_counts': shape_mismatches}
     a.output.parent.mkdir(parents=True, exist_ok=True)
     a.output.write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
     print(json.dumps(result, ensure_ascii=False, indent=2))

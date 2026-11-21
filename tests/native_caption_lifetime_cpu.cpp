@@ -1,5 +1,7 @@
 #include "at1_caption_transport.hpp"
+#include "at1_q38_source.hpp"
 #include "at1_scene_capture.hpp"
+#include "gs/gif.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/memory.hpp"
 
@@ -78,6 +80,12 @@ void transfer_native(const at1::native_packets::Message &message) {
 }
 void transfer_scene(const at1_scene_provenance::Message &) {
     throw std::runtime_error("unexpected scene transfer");
+}
+void transfer_atlas(const atlas_dma::Message &) {
+    throw std::runtime_error("unexpected atlas transfer");
+}
+void transfer_q38(const std::uint8_t *, unsigned, const q38_source::Receipt &) {
+    throw std::runtime_error("unexpected Q38 transfer");
 }
 }
 

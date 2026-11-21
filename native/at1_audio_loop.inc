@@ -158,9 +158,14 @@ void loop_capture_observe(const Cpu&c,std::uint32_t pc){
  if(pc==0x3aa378){
   const auto h=c.r[4].w[0];
   // Music archive only: voice/SSE activity must not exhaust loop witnesses.
-  if(c.r[5].w[0]!=0){for(auto &o:loop_owners)if(o.h&&o.h==h){
-   LoopCapture e{};e.pc=pc;e.reason=2;e.h=o.h;e.generation=o.generation;e.archive=o.archive;e.member=o.member;loop_push(e);o={};
-  }return;}
+  if(c.r[5].w[0]!=0){
+   for(auto &o:loop_owners){
+    if(o.h&&o.h==h){
+     LoopCapture e{};e.pc=pc;e.reason=2;e.h=o.h;e.generation=o.generation;e.archive=o.archive;e.member=o.member;loop_push(e);o={};
+    }
+   }
+   return;
+  }
   LoopOwner *o=nullptr;
   for(auto &x:loop_owners)if(x.h==h&&h)o=&x;
   if(!o)for(auto &x:loop_owners)if(!x.h){o=&x;break;}
@@ -168,12 +173,33 @@ void loop_capture_observe(const Cpu&c,std::uint32_t pc){
   *o={h,0,0,0,c.r[5].w[0],c.r[6].w[0],++loop_generation,true};
   if(!loop_chain(*o,true)){LoopCapture e{};e.pc=pc;e.h=h;e.reason=1;loop_push(e);*o={};}return;
  }
- if(pc==0x3a7968){for(auto &o:loop_owners)if(o.h&&o.h==c.r[4].w[0]){
-  if(o.pending&&c.r[31].w[0]==0x3aa408)return;
-  LoopCapture e{};e.pc=pc;e.h=o.h;e.generation=o.generation;e.reason=2;loop_push(e);o={};}return;}
- if(pc==0x3aa4a8){for(auto &o:loop_owners)if(o.h==c.r[16].w[0]){
-  if(!loop_chain(o)||PS2_RAM[o.h+1]!=1||c.r[17].w[0]!=o.archive||c.r[18].w[0]!=o.member)o={};else o.pending=false;}return;}
- if(pc==0x3aa3ac){for(auto &o:loop_owners)if(o.pending)o={};return;}
+ if(pc==0x3a7968){
+  for(auto &o:loop_owners){
+   if(o.h&&o.h==c.r[4].w[0]){
+    if(o.pending&&c.r[31].w[0]==0x3aa408)return;
+    LoopCapture e{};e.pc=pc;e.h=o.h;e.generation=o.generation;e.reason=2;loop_push(e);o={};
+   }
+  }
+  return;
+ }
+ if(pc==0x3aa4a8){
+  for(auto &o:loop_owners){
+   if(o.h==c.r[16].w[0]){
+    if(!loop_chain(o)||PS2_RAM[o.h+1]!=1||c.r[17].w[0]!=o.archive||c.r[18].w[0]!=o.member){
+     o={};
+    }else{
+     o.pending=false;
+    }
+   }
+  }
+  return;
+ }
+ if(pc==0x3aa3ac){
+  for(auto &o:loop_owners){
+   if(o.pending)o={};
+  }
+  return;
+ }
  std::uint32_t h=0,t=0,d=0;
  switch(pc){case 0x3a1608:t=c.r[19].w[0];break;case 0x399688:d=c.r[16].w[0];break;
  case 0x3a1d44:t=c.r[18].w[0];break;case 0x3aa980:case 0x3aaa38:h=c.r[4].w[0];break;

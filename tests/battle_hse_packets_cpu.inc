@@ -1,4 +1,6 @@
 #include "at1_scene_capture.hpp"
+#include "at1_atlas_dma.hpp"
+#include "at1_q38_source.hpp"
 #include "at1_caption_transport.hpp"
 
 namespace bp=ps2::at1_battle_pointer;
@@ -105,6 +107,8 @@ void transfer_hse(const std::uint8_t *data,unsigned qwc,std::span<const at1_scen
 }
 void transfer_native(const at1::native_packets::Message &){throw std::runtime_error("HSE became a native caption claim");}
 void transfer_scene(const at1_scene_provenance::Message &){throw std::runtime_error("HSE became a world sprite claim");}
+void transfer_atlas(const atlas_dma::Message &){throw std::runtime_error("HSE became a RAM atlas claim");}
+void transfer_q38(const std::uint8_t *,unsigned,const q38_source::Receipt &){throw std::runtime_error("HSE became a Q38 claim");}
 }
 namespace dmac_fixture {
 struct Channel {unsigned chcr=1,sadr=0;}g_ch[10];

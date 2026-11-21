@@ -77,7 +77,8 @@ std::atomic<bool> g_device_lost{false};
 namespace at1_scene_provenance { std::atomic<std::uint64_t> minimum_serial{50}; }
 struct { bool on=false; } g_overlay;
 struct { void reset() {} } g_hud_builder;
-struct { void admit() {} } g_live_submissions; // actual fence owner exercised by test_gpu_upload_batch.py
+struct { unsigned size=0; void admit(const char *, std::uint64_t) {} } g_live_submissions; // actual fence owner exercised by test_gpu_upload_batch.py
+struct LiveStep { enum Phase { acquire, present }; Phase phase; const char *route; std::uint64_t frame, commands; unsigned queued; ~LiveStep() {} };
 std::uint32_t g_surface_width=1920,g_surface_height=1080,g_scale=1;
 int g_render_percent=0;
 std::uint32_t g_field=0,g_last_width=0,g_last_height=0;
@@ -130,6 +131,7 @@ struct {bool busy=false;std::uint64_t frame=0;std::array<std::uint32_t,8> blit{}
 void drain();
 }
 void submit(WGPUTextureView view=nullptr,std::uint64_t frame=0);
+void submit_retained_picture(WGPUTextureView view,std::uint64_t frame);
 struct WindowLayer {at1::window_ui::Packet packet;};
 at1::window_ui::Pictures<WindowLayer> g_window_pictures;
 std::array<at1::window_ui::PresentTicket,2> g_encoded_window_receipts{};
@@ -146,6 +148,9 @@ void drain(){
 }
 void submit(WGPUTextureView view,std::uint64_t frame){
     if(pending_guest_batch)throw std::runtime_error("submit retired arena while GS batch still referenced it");
+    submit_retained_picture(view,frame);
+}
+void submit_retained_picture(WGPUTextureView view,std::uint64_t frame){
     ++submits;post::g_presented_async=false;
     if(view&&g_present_capture.requested(g_picture.capture_frame))g_present_capture.pending_frame=g_picture.capture_frame;
     if(view)g_midpoint_encoded_plain=!g_picture.pc_scene&&!g_overlay.on;
@@ -184,6 +189,7 @@ int main(){
         g_options.widescreen=true;look_options=33;
         pending_guest_batch=true; // timer can interrupt recording the next source picture
         check(present_again()&&acks.back()==std::make_pair(std::uint64_t(102),true),"native success consumes exact retained source token");
+        check(pending_guest_batch,"retained presentation flushed the next source's guest batch");
         check(post::g_blit[5]==1440&&post::g_blit[6]==1080&&post::g_blit[7]==33 && g_picture.blit[7]==17,"repeat keeps source DAR but applies live host look without altering source tuple");
         const auto old_fields=g_field;const auto old_computes=computes;
         present_again();present_again();

@@ -6,7 +6,7 @@ The retail witness establishes fourteen 640x32 CT24 uploads with (.5,.5) to
 and repeat/clamp. Zeroing only the new source flag is the old-sampler control.
 An independently edge-padded texture, sampled with the old shader path, is the
 reference: identical geometry/interpolation, no precision tolerance at seams.
-See docs/title-strip-source-witness.json for the original instruction trace.
+See https://github.com/Xipong/ArTonelico-NativeRemaster/blob/981e2b3b28deb74fbc76b3248c32665a2d144fdf/docs/title-strip-source-witness.json for the original instruction trace.
 This is an offscreen renderer regression, not a live-game performance result.
 """
 from pathlib import Path

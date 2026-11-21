@@ -19,6 +19,7 @@ fs::path root;
 unsigned core_calls=0,ui_calls=0,name_calls=0;
 std::string edit_text;
 namespace ps2::disc {
+std::uint32_t named_resource(std::string_view, std::size_t, std::vector<std::uint8_t> *){return 0;}
 bool is_open(){return true;}
 std::uint64_t sector_count(){return 1;}
 std::optional<Entry> find(const std::string &name){assert(name=="RPK.BIN");return Entry{0,16,false,1};}

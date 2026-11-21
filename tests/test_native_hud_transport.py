@@ -16,6 +16,7 @@ def test_native_hud_transport(tmp_path):
         '-Wno-unused-function', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
         '-I' + str(tmp_path), '-I' + str(ROOT / 'native'),
         '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
+        '-I' + str(ROOT / 'upstream/runtime/runtime/src'),
         str(ROOT / 'tests/native_hud_transport_cpu.cpp'), '-o', str(binary),
     ], capture_output=True, text=True, timeout=90)
     assert built.returncode == 0, built.stdout + built.stderr

@@ -7,10 +7,11 @@ void prompt_witness_dispatch(Cpu &,unsigned);
 void prompt_witness_publish(Cpu &);
 void prompt_source_witness(Cpu &c,unsigned source) {
     constexpr unsigned root=0x1600000;
-    const unsigned holder=source==0xa36928?root+1524:source==0xa36970?root:
-        source==0xa41608?root+97916:root+73448;
+    const unsigned holder=source==0xa36928||source==0xa2d550?root+1524:source==0xa36970?root:
+        source==0xa41608?root+97916:source==0xa3b620?root+4428:source==0xa3b8d0?root+3820:
+        source==0xa5f980||source==0xa5fa18?root+59808:root+73448;
     std::fill(g_ram+root,g_ram+root+0x20000,0);
-    baseline(c);c.r[16].w[0]=root;c.r[17].w[0]=root;
+    baseline(c);c.r[4].w[0]=root;c.r[16].w[0]=root;c.r[17].w[0]=root;c.r[18].w[0]=root;
     bool boundary=false;
     try{prompt_witness_dispatch(c,source);}catch(const std::runtime_error &e){boundary=std::string(e.what()).starts_with("EXPECTED prompt boundary ");if(!boundary)throw;}
     check(boundary && ld32(holder+104)==source && ld16(holder+4)==12 && ld8(holder+17)==1,"actual retail prompt producer/setter did not select/activate exact source");
@@ -35,6 +36,6 @@ int main(int argc,char **argv) {try {
     for(auto ch:ui::state.glyphs){auto pair=translated_glyph_cp932(ch);ui::state.metrics.emplace_back(pair,NativeGlyphMetrics{ch==' '?5:10,ch==' '?0:10});}
     std::copy(ui::state.blob.begin(),ui::state.blob.end(),g_ram+0xe00000);check(ui::publish(0xe00000,why),why.c_str());
     Cpu c{};native_input_prompt_checks(c);
-    std::cout<<"PASS focused prompt contexts=6; original native measure/control draw, source-bound producer witnesses; NOT game/GPU/visible-input acceptance\n";
+    std::cout<<"PASS focused prompt contexts; original native measure/control draw, source-bound producer witnesses; NOT game/GPU/visible-input acceptance\n";
     return 0;
 }catch(const std::exception &e){std::cerr<<"PROMPT FAIL: "<<e.what()<<"\n";return 1;}}

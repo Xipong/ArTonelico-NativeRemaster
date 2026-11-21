@@ -44,7 +44,8 @@ def _git(root, *arguments, input_bytes=None, accepted=(0,)):
     environment['GIT_OPTIONAL_LOCKS'] = '0'
     result = subprocess.run(
         ['git', '-c', 'core.filemode=true', '-c', 'core.quotePath=true',
-         '-c', 'diff.ignoreSubmodules=none', '-C', str(root), *arguments],
+         '-c', 'diff.ignoreSubmodules=none', '-c', 'diff.autoRefreshIndex=false',
+         '-C', str(root), *arguments],
         input=input_bytes, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         timeout=60, env=environment)
     if result.returncode not in accepted:
@@ -164,8 +165,10 @@ def _state(root):
                  '--dst-prefix=b/', '--diff-algorithm=myers', '--no-indent-heuristic',
                  '--unified=3', '--inter-hunk-context=0', 'HEAD', '--', '.')
     diff = _git(root, *diff_args)
-    changed = {_name(name) for name in _records(_git(
-        root, 'diff', '--relative', '--name-only', '-z', '--no-ext-diff',
+    # --name-only trusts stale index stat data. With refresh disabled, ask Git
+    # to compare contents; --numstat also retains executable-mode-only changes.
+    changed = {_name(record.split('\t', 2)[2]) for record in _records(_git(
+        root, 'diff', '--relative', '--numstat', '-z', '--no-ext-diff',
         '--no-textconv', '--no-renames', 'HEAD', '--', '.'))} | set(untracked)
     if not changed.issubset(names):
         raise ValueError('changed source is absent from the scoped inventory')

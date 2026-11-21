@@ -116,3 +116,25 @@ def block(text, lo, hi):
     if text.count(a)!=1 or text.count(b)!=1:
         raise ValueError('missing/duplicate resource seam')
     return text[text.index(a):text.index(b)]
+
+
+QMAP_OWNER = 'unit_0017.cpp'
+QMAP_SPANS = (
+    (0x15c33c, 0x15cad0, 15, '733d8145fe9f51f201159f4f8b696367d8a60c5824761b8756f15ff17b43c633',
+     '5600c4a4a4c9d9728bd3edb650d80204e3c7dd1fd917e717e61fba66f1e7bfa5'),
+    (0x15f730, 0x15f840, 132, '664288cb1b57fcfc274a48c4f86ac051078c928fd4f45c7e6adcecb037aa8837',
+     'c905d67b4196273169b3568fe1aa4d6c6fbd3148b673afb368ff7ce5f4680e26'),
+)
+
+
+def instrument_qmap_atlas(source, image=None):
+    if 'at1_qmap_atlas' in source:
+        raise ValueError('already Qmap atlas instrumented')
+    for lo, hi, entry, aot, elf in QMAP_SPANS:
+        if (sha(block(source, lo, hi).encode()) != aot or
+                (image is not None and sha(image.read(lo, hi-lo)) != elf) or
+                source.count(f'case {entry}u: goto L_{lo:08X};') != 1):
+            raise ValueError(f'Qmap atlas AOT/ELF drift at {lo:08X}')
+    return '#include "at1_qmap_atlas.hpp"\n' + source.replace(
+        '    c.budget -= 68;\nL_0015CAB8:\n',
+        '    ps2::at1_qmap_atlas::written_quad(c);\n    c.budget -= 68;\nL_0015CAB8:\n', 1)

@@ -15,10 +15,10 @@ import unittest
 
 PROJECT = Path(__file__).resolve().parents[1]
 WS = Path('/home/xipong/agent-work-main')
-PRIVATE = WS/'builds/ArTonelicoNative/private'
-ELF = PRIVATE/'retail-files/SLPS_256.04'
-GENERATED = PRIVATE/'generated/retail-2f0a3fe2-desktop-v9'
-RUNTIME = PRIVATE/'runtime-desktop-v2/runtime/include'
+PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', WS/'builds/ArTonelicoNative/private'))
+ELF = Path(os.environ.get('AT1_ELF', PRIVATE/'retail-files/SLPS_256.04'))
+GENERATED = Path(os.environ.get('AT1_GENERATED', PRIVATE/'generated/retail-2f0a3fe2-text-ascii'))
+RUNTIME = PROJECT/'upstream/runtime/runtime/include'
 sys.path.insert(0, str(PROJECT/'tools'))
 import compile_native_text_overlay as comp
 

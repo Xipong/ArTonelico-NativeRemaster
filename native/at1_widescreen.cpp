@@ -9,9 +9,11 @@
 #include "ps2/mmi.hpp"
 #include "at1_model_visibility.hpp"
 #include "at1_model_visibility_sources.hpp"
+#include "at1_q38_source.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstring>
 
 namespace ps2::at1_widescreen {
@@ -119,6 +121,356 @@ void Patch::observe_projection_2d(const Cpu &) noexcept {
     if (!enabled_) return;
     ++hits_2d_;
     if (active_frame_) ++frame_scene_;
+}
+
+template<class T> void SceneClipStage::read(std::uint32_t at, T &out) noexcept {
+    if (at - base_ <= workspace_.size() - sizeof(T)) {
+        std::memcpy(&out, workspace_.data() + (at - base_), sizeof(T));
+    } else if (at - origin_ <= sizeof(planes_) - sizeof(T)) {
+        std::memcpy(&out, reinterpret_cast<const std::uint8_t *>(planes_.data()) + (at - origin_), sizeof(T));
+    } else {
+        if constexpr (sizeof(T) == 4) {
+            // Parallel-edge tolerance and endpoint clamp from the source clip.
+            if (at == 0xa77bc4 || at == 0xa77bc8 || at == 0xa77bcc) {
+                out = ps2::ld32(at);
+                return;
+            }
+        }
+        valid_ = false;
+        out = {};
+    }
+}
+
+template<class T> void SceneClipStage::write(std::uint32_t at, const T &value) noexcept {
+    if (at - base_ <= workspace_.size() - sizeof(T))
+        std::memcpy(workspace_.data() + (at - base_), &value, sizeof(T));
+    else valid_ = false;
+}
+
+std::uint32_t SceneClipStage::ld32(std::uint32_t at) noexcept { std::uint32_t v; read(at, v); return v; }
+std::uint64_t SceneClipStage::ld64(std::uint32_t at) noexcept { std::uint64_t v; read(at, v); return v; }
+void SceneClipStage::ld128(std::uint32_t at, Reg128 &out) noexcept { read(at, out); }
+void SceneClipStage::st32(std::uint32_t at, std::uint32_t v) noexcept { write(at, v); }
+void SceneClipStage::st64(std::uint32_t at, std::uint64_t v) noexcept { write(at, v); }
+void SceneClipStage::st128(std::uint32_t at, const Reg128 &v) noexcept { write(at, v); }
+
+namespace {
+float clip_float(const Reg128 &r, unsigned k) noexcept { return std::bit_cast<float>(r.w[k]); }
+
+// The original projection at 157AB8, before its reciprocal/quantization.
+// Do not admit input or output across W=0 (or its immediate vicinity). The
+// accepted output must also be representable by the GS packed XY lanes.
+bool scene_projection_ok(const Vu0Regs &vu0, const Reg128 &p, bool output) noexcept {
+    for (unsigned k = 0; k < 4; ++k)
+        if (!std::isfinite(clip_float(p, k))) return false;
+    const auto projected = [&](unsigned lane) {
+        auto v = fp::mul(vu0.vf[20].w[lane], p.w[0]);
+        for (unsigned i = 1; i < 4; ++i)
+            v = fp::add(v, fp::mul(vu0.vf[20+i].w[lane], p.w[i]));
+        return std::bit_cast<float>(v);
+    };
+    const float w = projected(3);
+    if (!std::isfinite(w) || w <= 1.f/64.f) return false;
+    if (!output) return true;
+    for (unsigned k = 0; k < 2; ++k) {
+        const float xy = projected(k) / w;
+        if (!std::isfinite(xy) || xy < 1.f || xy > 4094.f) return false;
+    }
+    return true;
+}
+
+bool scene_packet_room(const Cpu &c, std::uint64_t owner, unsigned slot,
+                       unsigned context, unsigned vertices) noexcept {
+    // 1068C0/1069D0 select the active 512-qword scratchpad bank. Both original
+    // STQ writers charge 3 + 3*N before writing, separately from any prefix.
+    constexpr unsigned display = 0xade9c0, bank_table = 0xa76bd8;
+    if (owner != display || c.r[28].d[0] != bank_table + 32408u ||
+        ld32(bank_table) != kScratchpadBase || ld32(bank_table+4) != kScratchpadBase+8192u ||
+        (ld32(display+100) & 0x80000000u) || context > 1) return false;
+    const unsigned index = ld32(display+64);
+    if (index > 1) return false;
+    const unsigned bank = kScratchpadBase + 8192u*index, cursor = ld32(display);
+    if (ld32(display+4) != bank || cursor < bank || (cursor & 15u)) return false;
+
+    constexpr unsigned textures = 0xadeae0;
+    if (slot >= 0x8000 || slot > (kRamSize-textures-320u)/320u) return false;
+    const unsigned texture = textures + 320u*slot;
+    const unsigned kind = ld16(texture+16);
+    // Admit the resolved material path only: 10D954 marks usage, while
+    // kind>=2 adds the original 10E194 prefix (3 charged, 2 stored). Do not speculate
+    // across 10CBD4/10CD80 (upload, allocator and unknown packet traffic).
+    const unsigned page = ld32(texture);
+    const unsigned slots = (ld16(texture+26) + 31u) >> 5;
+    if (!kind || (page & 0x80000000u) || (ld32(texture+4) & 0x80000000u) ||
+        ld16(texture+304) != ld16(texture+306) ||
+        ((page & 0xffffu) >> 5) + slots > 512u) return false;
+    // Keep the room proof live until all writes finish. The retained path
+    // charges 17+28 per projected/emitted vertex and 7 per marked slot;
+    // 256 bounds the fixed blocks, including the optional material prefix.
+    if (c.budget < int(256u + 45u*vertices + 7u*slots)) return false;
+    const unsigned fan_qwc = 3u + 3u*vertices;
+    const unsigned stored = fan_qwc + (kind >= 2 ? 2u : 0u);
+    const unsigned charged = fan_qwc + (kind >= 2 ? 3u : 0u);
+    const unsigned used = (cursor - bank) >> 4, prior = ld32(display+48);
+    return used <= 512u - stored && used <= prior && prior < 512u - charged;
+}
+
+bool scene_packet_room(const Cpu &c, unsigned vertices) noexcept {
+    const auto poly = c.r[22].w[0];
+    return scene_packet_room(c, c.r[21].d[0], ld16(poly+340), ld8(poly+338), vertices);
+}
+} // namespace
+
+bool Patch::try_scene_side_clip(Cpu &c, bool (*replay)(Cpu &, SceneClipStage &) noexcept) noexcept {
+    if (!compose_ui() || g_watch_on || c.budget < 0 || c.r[31].d[0] != 0x15b7d4u) return false;
+    const unsigned sp = c.r[29].w[0], camera = c.r[4].w[0], poly = c.r[22].w[0];
+    if (sp < 0x100000u+176u || sp > kRamSize-928u || (sp & 15u) ||
+        camera < 0x100000u || camera > kRamSize-1156u || (camera & 15u) ||
+        poly < 0x100000u || poly > kRamSize-352u || (poly & 15u) ||
+        ld32(sp+832) != camera+1024 || c.r[30].d[0] != camera+1088 ||
+        ld32(sp+836) != 4 || ld8(poly+336) != 4 || !scene_packet_room(c, 3)) return false;
+
+    SceneClipStage stage;
+    stage.base_ = sp - 176;
+    stage.origin_ = camera + 1024;
+    if ((stage.origin_ < sp+848 && stage.origin_+128 > stage.base_) ||
+        std::memcmp(PS2_RAM+stage.origin_, PS2_RAM+stage.origin_+16, 16)) return false;
+    std::memcpy(stage.planes_.data(), PS2_RAM+stage.origin_, sizeof(stage.planes_));
+    const auto left = stage.planes_[4], right = stage.planes_[5];
+    double ll = 0, rr = 0, lr = 0;
+    for (unsigned k = 0; k < 3; ++k) {
+        const double l = clip_float(left, k), r = clip_float(right, k);
+        ll += l*l; rr += r*r; lr += l*r;
+    }
+    // Opposed normalized side planes from the original (±1024,0,-320)
+    // pair. No change to their shared origin or to either non-side plane.
+    if (!(ll > .99 && ll < 1.01 && rr > .99 && rr < 1.01 && lr > -.84 && lr < -.80)) return false;
+    bool reaches_side = false;
+    for (unsigned i = 0; i < 4; ++i) {
+        Reg128 p;
+        ld128(sp+32+16*i, p);
+        if (!scene_projection_ok(c.vu0, p, false)) return false;
+        for (const auto &n : {left, right}) {
+            double distance = 0;
+            for (unsigned k = 0; k < 3; ++k)
+                distance += double(clip_float(n,k)) * (double(clip_float(stage.planes_[0],k))-clip_float(p,k));
+            reaches_side |= distance < -.01;
+        }
+    }
+    if (!reaches_side) return false;
+    // 16:9 Hor+: scale only the horizontal component of each source normal
+    // by 3/4 in the camera basis, then restore a unit normal for source epsilons.
+    for (unsigned i = 0; i < 2; ++i) {
+        const auto &n = i ? right : left, &opposite = i ? left : right;
+        double v[3];
+        for (unsigned k = 0; k < 3; ++k) v[k] = .875*clip_float(n,k) + .125*clip_float(opposite,k);
+        const double len = std::hypot(v[0],v[1],v[2]);
+        for (unsigned k = 0; k < 3; ++k) stage.planes_[4+i].w[k] = std::bit_cast<std::uint32_t>(float(v[k]/len));
+    }
+    std::memcpy(stage.workspace_.data(), PS2_RAM+stage.base_, stage.workspace_.size());
+    Cpu candidate = c;
+    if (!replay(candidate, stage) || !stage.valid_ || candidate.budget < 0) return false;
+    const unsigned count = candidate.r[20].w[0];
+    if (count < 3 || count > SceneClipStage::capacity || candidate.r[19].w[0] != sp+32 ||
+        candidate.r[23].w[0] != sp+352 || !scene_packet_room(candidate, count)) return false;
+    for (unsigned i = 0; i < count; ++i) {
+        Reg128 p;
+        stage.ld128(sp+32+16*i, p);
+        if (!scene_projection_ok(c.vu0, p, true)) return false;
+    }
+
+    // The next original block reads only the final position/ST pair. Publish
+    // those operands and the matching EE state, never speculative spills.
+    std::memcpy(PS2_RAM+sp+32, stage.workspace_.data()+176+32, 16u*count);
+    std::memcpy(PS2_RAM+sp+352, stage.workspace_.data()+176+352, 16u*count);
+    c = candidate;
+    ++frame_scene_;
+    return true;
+}
+
+bool Patch::native_decor_quad_visible(const Cpu &c) noexcept {
+    // Register flags are from 158820: completed original count and valid
+    // native GS XY, classic Y intersects, exactly one classic X test failed.
+    // Do not change r2 or rerun projection (especially not for an ordinary
+    // accepted/translucent quad, whose packet must still be emitted once).
+    if (!compose_ui() || g_watch_on || c.pc != 0x1573e8u || c.r[31].d[0] != 0x1573e8u ||
+        c.r[2].sd[0] != -1 || c.r[6].d[0] != 4 || c.r[12].d[0] != 4 ||
+        c.r[7].d[0] != 1 || c.r[9].d[0] != 1 || c.r[8].d[0] > 1 || c.r[10].d[0] > 1 ||
+        c.r[8].d[0] == c.r[10].d[0]) return false;
+
+    // Stack ownership (writer 224, list item 400, iterator 32); authenticate
+    // the specific stage-caller path, never a texture, stage ID or list address.
+    const auto sp = c.r[29].w[0], poly = c.r[18].w[0], camera = c.r[17].w[0];
+    if (sp < 0x100000u || sp > kRamSize-656u || (sp & 15u) ||
+        poly < 0x100000u || poly > kRamSize-352u || (poly & 15u) ||
+        camera < 0x100000u || camera > kRamSize-4u || (camera & 15u) ||
+        c.r[4].d[0] != sp+32u || c.r[5].d[0] != poly+176u ||
+        ld64(sp+216) != 0x15ab60u || ld64(sp+224+384) != 0x15aad4u ||
+        ld64(sp+224+400+16) != 0x1ddaacu || ld32(camera) != c.r[16].d[0] ||
+        ld8(poly+336) != 4u) return false;
+
+    constexpr int x_origin = 1728*16, y_origin = 1824*16;
+    int xmin = 65535, xmax = 0, ymin = 65535, ymax = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        Reg128 p;
+        ld128(poly+176+16*i, p);
+        if (!scene_projection_ok(c.vu0, p, false)) return false;
+        const unsigned out = sp+32+16*i;
+        const auto x = ld32(out), y = ld32(out+4);
+        if (x > 65535u || y > 65535u || (ld32(out+12) & 0x80000000u)) return false;
+        xmin = std::min(xmin, int(x)); xmax = std::max(xmax, int(x));
+        ymin = std::min(ymin, int(y)); ymax = std::max(ymax, int(y));
+    }
+    // Original aperture stays empty at both ends (including its edge
+    // samples), and the untouched quad has an actual native-wide interval.
+    if (xmin >= xmax || ymin >= ymax || ymax <= y_origin || ymin >= y_origin+448*16 ||
+        (c.r[8].d[0] ? xmax >= x_origin : xmin < x_origin+640*16) ||
+        3*(xmax-x_origin)+80*64 <= 0 || 3*(xmin-x_origin)+80*64 >= 640*64 ||
+        !scene_packet_room(c, c.r[16].d[0], ld16(poly+340), ld8(poly+338), 4)) return false;
+    ++frame_scene_;
+    return true;
+}
+
+namespace {
+namespace q38 = ps2::q38_source;
+constexpr bool q38_ram(unsigned p,unsigned size) noexcept { return p>=0x100000u && p<=kRamSize-size; }
+struct Q38Attempt {
+    unsigned sp{}, display{}, bank{}, at{}, charge{};
+    bool cut{};
+    std::uint64_t tex0{};
+    std::array<q38::Vertex,2> xyuv{};
+    std::array<std::uint32_t,4> pack_rgba{};
+    q38::Revisions before{};
+};
+thread_local struct {
+    const Cpu *cpu{};
+    std::uint64_t invocation{}, epoch{};
+    unsigned sp{}, slot{}, ordinal{}, w_count{}, lower_ordinal{};
+    bool sealed{}, gate_seen{};
+    Q38Attempt attempt{}, lower{};
+} q38_loop;
+thread_local std::uint64_t q38_sequence{};
+
+std::uint64_t q38_tex0(unsigned flat) noexcept {
+    if (!q38_ram(flat,48) || ld8(flat+35) || ld32(flat+36) || ld8(flat+40)!=255 ||
+        ld32(0x58eba8u) || ld8(0xd10de0u+19) || ld8(0xd10de0u+32+19)) return 0;
+    const auto handle=ld16(flat+32);
+    if (handle>=0x8000) return 0;
+    const unsigned mat=0xadeae0u+320u*handle;
+    const auto page=ld32(mat), clut=ld32(mat+4);
+    const auto tex0=ld64(mat+32);
+    if (ld16(mat+16)!=1 || ((page|clut)&0x80000000u) || ld16(mat+304)!=ld16(mat+306) ||
+        ((page&0xffffu)>>5)+(ld16(mat+26)+31u)/32u>512u || ((tex0>>20)&63u)!=0x24 ||
+        ((tex0>>34)&7u)!=1u || (tex0>>51)!=(1u<<10)) return 0;
+    return tex0;
+}
+
+bool q38_vertex(const q38::Vertex &v,const std::uint8_t *uv) noexcept {
+    const auto *xyz=uv+16;
+    return q38::word<std::uint32_t>(uv)==v.u && q38::word<std::uint32_t>(uv+4)==v.v &&
+        q38::word<std::uint32_t>(xyz)==v.x && q38::word<std::uint32_t>(xyz+4)==v.y &&
+        q38::word<std::uint32_t>(xyz+8)==(v.z<<4) && !(q38::word<std::uint64_t>(xyz+8)&(1ull<<47));
+}
+}
+
+void Patch::observe_q38(const Cpu &c,Q38Step step) noexcept {
+    auto &loop=q38_loop;
+    const auto sp=c.r[29].w[0];
+    if (step==Q38Step::Begin) {
+        loop={};
+        if (compose_ui() && !g_watch_on && c.r[31].d[0]==0x1b8940u && sp>=96 && q38_ram(sp-96,96) &&
+            !(sp&15u) && q38_sequence!=UINT64_MAX)
+            loop={&c,++q38_sequence,q38::epoch.load(std::memory_order_acquire),sp-96};
+        return;
+    }
+    if (loop.cpu!=&c || !loop.invocation || loop.sealed || loop.epoch!=q38::epoch.load(std::memory_order_acquire) ||
+        !compose_ui()) return;
+    if (step==Q38Step::End) { if(sp==loop.sp)loop={}; return; }
+    if (step==Q38Step::Item) {
+        const auto slot=c.r[16].w[0];
+        if (sp!=loop.sp || ld64(sp+88)!=0x1b8940u || !q38_ram(slot,48) || (slot&15u) ||
+            loop.ordinal==UINT32_MAX || (loop.ordinal && slot!=loop.slot+48)) {loop={};return;}
+        loop.slot=slot;
+        ++loop.ordinal;
+        loop.w_count=0;
+        loop.gate_seen=false;
+        loop.attempt={};
+        if (loop.ordinal!=loop.lower_ordinal+1) loop.lower_ordinal=0;
+        return;
+    }
+    if (!loop.ordinal || !q38_ram(sp,224) || sp+224!=loop.sp || ld64(sp+160)!=loop.slot ||
+        ld64(sp+184)!=0x15f79cu || ld64(sp+208)!=0x161080u || ld8(loop.slot+32)!=0) return;
+    if (step==Q38Step::W) {
+        const auto w=std::bit_cast<float>(c.vu0.vf[5].w[3]); // actual pre-divide result, not recomputed
+        if (c.r[12].d[0]!=loop.w_count || loop.w_count>=2 || !std::isfinite(w) || w<=0) loop.w_count=3;
+        else ++loop.w_count;
+        return;
+    }
+    if (step==Q38Step::Gate) {
+        loop.attempt={};
+        if (std::exchange(loop.gate_seen,true)) { loop={}; return; }
+        if (loop.w_count!=2 || c.r[10].d[0]!=1 || c.r[9].d[0]!=1 || c.r[8].d[0]!=1 || c.r[11].d[0]>1 ||
+            c.r[31].d[0]!=0x15f79cu || c.r[16].w[0]!=ld32(loop.slot+36)) return;
+        const bool cut=c.r[11].d[0]==0;
+        if (!cut && (!loop.lower_ordinal || loop.lower_ordinal+1!=loop.ordinal)) return;
+        Q38Attempt a{};
+        a.sp=sp; a.display=c.r[18].w[0]; a.cut=cut;
+        if (!q38_ram(a.display,52)) return;
+        const auto base=ld32(a.display+4), cursor=ld32(a.display);
+        a.charge=ld32(a.display+48);
+        if ((base!=kScratchpadBase && base!=kScratchpadBase+q38::bank_size) || cursor<base || (cursor&15u) ||
+            cursor-base>q38::bank_size-q38::size || (cursor-base)/16>a.charge || a.charge>=512-q38::qwords) return;
+        a.bank=base-kScratchpadBase; a.at=cursor-kScratchpadBase;
+        a.tex0=q38_tex0(c.r[16].w[0]);
+        if (!a.tex0) return;
+        for (unsigned i=0;i<4;++i) {
+            a.pack_rgba[i]=ld32(sp+128+4*i);
+            if (a.pack_rgba[i]>255u) return;
+        }
+        // The pinned kind0 original projector's current classic layout.
+        if (c.f[4]!=std::bit_cast<std::uint32_t>(640.f) || c.f[2]!=std::bit_cast<std::uint32_t>(448.f)) return;
+        for (unsigned i=0;i<2;++i) {
+            auto &v=a.xyuv[i];
+            v={ld32(sp+96+i*16),ld32(sp+100+i*16),ld32(sp+104+i*16),ld32(sp+64+i*16),ld32(sp+68+i*16)};
+            if (v.x>65535 || v.y>65535 || v.z>0xffffff || v.u>0x3fff || v.v>0x3fff) return;
+        }
+        const auto &l=a.xyuv[0],&r=a.xyuv[1];
+        if (l.x>=r.x || l.y>=r.y) return;
+        if (cut ? (r.x>27648 || 6*(27648-r.x)>=640*16 || l.y<29184 || r.y>36352)
+                : (r.x<=27648 || l.x>=37888 || r.y<=29184 || l.y>=36352)) return;
+        if (!a.before.capture(a.at)) return;
+        loop.attempt=a;
+        return;
+    }
+    if (step!=Q38Step::Exit) return;
+    const auto a=std::exchange(loop.attempt,{});
+    if (a.sp!=sp || ld32(a.display+4)!=kScratchpadBase+a.bank) return;
+    const auto cursor=ld32(a.display), charge=ld32(a.display+48);
+    if (a.cut) {
+        if (cursor==kScratchpadBase+a.at && charge==a.charge && a.before.current()) {
+            loop.lower=a; loop.lower_ordinal=loop.ordinal;
+        }
+        return;
+    }
+    const auto &lower=loop.lower;
+    if (!loop.lower_ordinal || loop.lower_ordinal+1!=loop.ordinal || lower.at!=a.at || lower.bank!=a.bank ||
+        lower.display!=a.display || lower.charge!=a.charge || cursor!=kScratchpadBase+a.at+q38::size ||
+        charge!=a.charge+q38::qwords) return;
+    q38::Pending completed{};
+    if (!completed.revisions.capture(a.at) || !completed.revisions.written_since(a.before)) return;
+    // Reject any write in the lower-to-upper gap, including one later
+    // overwritten by the upper writer with byte-identical data.
+    for (unsigned i=0;i<a.before.lanes.size();++i)
+        if (a.before.lanes[i].epoch!=lower.before.lanes[i].epoch || a.before.lanes[i].revision!=lower.before.lanes[i].revision) return;
+    auto &r=completed.receipt;
+    std::memcpy(r.packet.data(),PS2_SPR+a.at,q38::size);
+    if (!q38::packed(r.packet) || q38::word<std::uint64_t>(r.packet.data()+32)!=a.tex0 ||
+        !q38_vertex(a.xyuv[0],r.packet.data()+48) || !q38_vertex(a.xyuv[1],r.packet.data()+80)) return;
+    r.invocation=loop.invocation; r.epoch=loop.epoch; r.ordinal=loop.ordinal;
+    r.bank=a.bank; r.at=a.at; r.tex0=lower.tex0; r.lower=lower.xyuv;
+    r.pack_rgba=lower.pack_rgba;
+    loop.sealed=true;
+    q38::pending=q38::current(q38::pending.receipt)?q38::Pending{}:completed;
 }
 
 bool Patch::native_sprite_visible(const Cpu &c, std::uint32_t continuation) noexcept {
@@ -943,6 +1295,149 @@ void hud_store(const Cpu &c,std::uint32_t address,std::uint64_t original,
     v.display=::at1::window_ui::display();
     hud::stage(v);
 }
+}
+namespace {
+bool portrait_source_data(std::uint32_t at,unsigned size) noexcept {
+    return !(at&3) && at>=0x410000 && at<=0x56e2a0-size;
+}
+
+unsigned portrait_list_count(std::uint32_t at) noexcept {
+    // The original 1163B0 consumer advances by 48 bytes to a null sprite.
+    for (unsigned i=0;i<64 && portrait_source_data(at,48);++i,at+=48) {
+        const auto sprite=ld32(at);
+        if (!sprite) return i;
+        const auto kind=ld16(at+12);
+        if (!portrait_source_data(sprite,20) || ld32(at+8) || (kind!=0 && kind!=3)) return 0;
+    }
+    return 0;
+}
+
+std::uint32_t portrait_slot_list(std::uint32_t slot,unsigned side) noexcept {
+    const auto id=ld32(slot);
+    if (id>=491 || !ld8(slot+4) || ld8(slot+5) || !ld32(slot+16) || ld16(slot+170)!=0xffff) return 0;
+    return ld32(0x56e2a0u+16u*(3u*id+side));
+}
+}
+
+void Patch::begin_portrait(const Cpu &c) noexcept {
+    namespace hud=::at1::hud_packets;
+    portrait_input_={};
+    if (!compose_ui() || g_watch_on || !hud::enabled.load(std::memory_order_acquire)) return;
+    const auto sp=c.r[29].w[0]; // before 1251C0's 96-byte frame allocation
+    const auto side=c.r[5].d[0];
+    if (c.r[31].d[0]!=0x125604 || c.r[6].d[0] || (side!=1 && side!=2) ||
+        sp<96 || !stack_fits(sp-96,136)) return;
+    const auto caller=ld64(sp);
+    if (caller==0x125568) { // 1CF5F0 -> 125544 -> 1255F4; loop index r16
+        if (ld64(sp+32)!=0x1cf5f8 || side!=c.r[16].d[0] ||
+            ld32(0x1cf5f0)!=0x0c049551 || ld32(0x1cf5f4)!=0x02c0202d ||
+            ld32(0x125560)!=0x0c04957d || ld32(0x125564)!=0x0200282d) return;
+    } else if (caller==0x18bb64) { // 18BB5C -> 1255F4; loop index r17
+        if (side!=c.r[17].d[0] || !match_model_source(0x18bb2c,0x54,0xf4108ad7u)) return;
+    } else return;
+    if (ld32(0x1251c0)!=0x27bdffa0 || ld32(0x1251c8)!=0xffb10018 ||
+        ld32(0x1255fc)!=0x0c049470 || ld32(0x125600)!=0x0000302d ||
+        ld32(0x125458)!=0x0c049595 || ld32(0x12550c)!=0x0c049595 ||
+        ld32(0x125974)!=0x0c046418 || ld32(0x119074)!=0x0c0458ec ||
+        ld32(0x1163ec)!=0x0c045962 || ld32(0x968110)!=0x118b58 || ld32(0x96811c)!=0x116710) return;
+    const auto slot=0x573ee0u+unsigned(side)*256u;
+    const auto portrait=portrait_slot_list(slot,unsigned(side));
+    const auto stone=side==1?0x417420u:0x417510u;
+    const auto portraits=portrait_list_count(portrait), stones=portrait_list_count(stone);
+    if (!portraits || !stones || 2*(portraits+stones)>hud::capacity) return;
+    const auto frame=hud::source_frame();
+    const auto display=::at1::window_ui::display();
+    if (!frame || !::at1::ui_coordinates::valid(display)) return;
+    // Process lifetime; neither a recycled guest frame nor a transport reset
+    // resets the EE-owned counter. Never mint an ID from a writer continuation.
+    static std::uint64_t sequence=0;
+    if (sequence==UINT64_MAX) return;
+    portrait_input_={&c,++sequence,frame,hud::epoch.load(std::memory_order_acquire),display,
+                    sp-96,std::uint32_t(caller),slot,portrait,stone,unsigned(side),portraits,stones};
+}
+
+void Patch::portrait_packet_store(const Cpu &c,unsigned kind) noexcept {
+    const auto sp=c.r[29].w[0];
+    const unsigned delta=kind==3?80:0;
+    if (!portrait_input_.invocation || portrait_input_.cpu!=&c || (kind!=0 && kind!=3) ||
+        !stack_fits(sp,2664+delta) || sp+delta+2528!=portrait_input_.owner) return;
+    // Once a continuation of this invocation fails, no later writer can
+    // restart or backfill it. In particular, ordinal zero is not a begin.
+    if (!observe_portrait_part(c,kind,sp+delta)) portrait_input_={};
+}
+
+bool Patch::observe_portrait_part(const Cpu &c,unsigned kind,unsigned base) noexcept {
+    namespace hud=::at1::hud_packets;
+    auto &p=portrait_input_;
+    const auto sp=c.r[29].w[0];
+    const auto total=p.portraits+p.stones;
+    if (g_watch_on || !hud::enabled.load(std::memory_order_acquire) ||
+        p.epoch!=hud::epoch.load(std::memory_order_acquire) || p.next>=total) return false;
+    if (kind==0 ? ld64(sp+48)!=0x114a70 || ld64(sp+80)!=0x118b90 ||
+                   ld32(0x1149ac)!=0xfdae0030 || ld32(0x114a00)!=0xfdae0040 :
+                  ld64(sp+88)!=0x11477c || ld64(sp+128)!=0x1147c8 || ld64(sp+160)!=0x1167ec ||
+                   ld32(0x1146ec)!=0xfdaf0030 || ld32(0x11471c)!=0xfdaf0040) return false;
+    const auto portrait_arm=p.next<p.portraits;
+    if (ld64(base+2504)!=(portrait_arm?0x125460:0x125514) || ld64(base+2312)!=0x1163f4 ||
+        ld64(base+2352)!=0x11907c || ld64(base+2368)!=0x12597c || ld64(base+2480)!=0 ||
+        ld64(base+2616)!=0x125604 || ld64(base+2624)!=p.caller || ld64(base+2440)!=p.side ||
+        (p.caller==0x125568 ? ld64(base+2656)!=0x1cf5f8 || ld64(base+2544)!=p.side :
+                             ld64(base+2552)!=p.side) || portrait_slot_list(p.slot,p.side)!=p.portrait) return false;
+    const auto list=portrait_arm?p.portrait:p.stone;
+    const auto ordinal=portrait_arm?p.next:p.next-p.portraits;
+    const auto desc=ld32(base+2240);
+    if (ld64(base+2336)!=list || desc!=list+48*ordinal || ld32(desc+8) || ld16(desc+12)!=kind) return false;
+    const auto sprite=kind==0?c.r[17].w[0]:ld32(sp+16);
+    if (!portrait_source_data(sprite,20) || sprite!=ld32(desc) || ld32(sp+(kind==0?40:56))!=desc) return false;
+    const auto packet=c.r[13].w[0];
+    if (packet<kScratchpadBase || packet>kScratchpadBase+kScratchpadSize-80 ||
+        (packet&15) || (packet&8191)>8192-80 ||
+        ld64(packet)!=0x8400000000008001ull || ld64(packet+8)!=0xf5353160ull || ld64(packet+16)!=0x156) return false;
+    const auto xy=[](std::uint32_t x,std::uint32_t y) {return (x&0xffffu)|(y<<16);};
+    const auto first=ld64(packet+48), second=ld64(packet+64);
+    const auto x=c.r[20].w[0],y=c.r[21].w[0];
+    const auto add=[](std::uint16_t size) {return std::uint32_t(int(std::int16_t(size))*16);};
+    if (kind==0 ? std::uint32_t(first)!=xy(x,y) || std::uint32_t(second)!=xy(x+add(ld16(sprite+10)),y+add(ld16(sprite+12))) || second!=c.r[14].d[0] :
+                  std::uint32_t(first)!=xy(y<<4,c.r[22].w[0]<<4) || std::uint32_t(second)!=xy(ld32(sp)<<4,ld32(sp+4)<<4) || second!=c.r[15].d[0]) return false;
+    // The two stores are in one authenticated basic block with no yield or
+    // calls. Claim the whole packet's write revision only after the second.
+    const auto stamp=scratch_revision::snapshot80(packet-kScratchpadBase);
+    const auto position=p.next++;
+    if (p.next!=total) return stage_portrait(p,position,stamp,first,second);
+    // Withhold the last ticket until the original wrapper returns. Earlier
+    // members may already have gone through DMA; no complete roster escapes
+    // if an extra/malformed continuation is observed before return.
+    p.last_packet=stamp;p.last_first=first;p.last_second=second;
+    return true;
+}
+
+void Patch::finish_portrait(const Cpu &c) noexcept {
+    namespace hud=::at1::hud_packets;
+    const auto &p=portrait_input_;
+    if (!p.invocation || p.cpu!=&c || c.r[29].w[0]!=p.owner+96) return;
+    if (!g_watch_on && p.next==p.portraits+p.stones && c.r[31].d[0]==0x125604 &&
+        ld32(0x125604)==0xdfbf0000 && ld64(p.owner+96)==p.caller &&
+        p.epoch==hud::epoch.load(std::memory_order_acquire) &&
+        !ld32(p.portrait+48*p.portraits) && !ld32(p.stone+48*p.stones))
+        stage_portrait(p,p.next-1,p.last_packet,p.last_first,p.last_second);
+    portrait_input_={};
+}
+
+bool Patch::stage_portrait(const PortraitInput &p,unsigned ordinal,scratch_revision::Snapshot stamp,
+                           std::uint64_t first,std::uint64_t second) noexcept {
+    namespace hud=::at1::hud_packets;
+    hud::Vertex v{};
+    v.offset=stamp.offset+48;
+    v.owner=p.owner;
+    v.family=p.side==1?hud::Family::portrait_left:hud::Family::portrait_right;
+    v.reserved=2*(p.portraits+p.stones);
+    v.frame=p.frame;v.epoch=p.epoch;v.display=p.display;
+    v.portrait={p.invocation,std::uint16_t(ordinal),std::uint16_t(p.portraits)};
+    v.original=v.actual=first;
+    if (!hud::stage(v,stamp)) return false;
+    v.offset+=16;
+    v.original=v.actual=second;
+    return hud::stage(v,stamp);
 }
 void Patch::bind_prepared_encounter(const Cpu &c,
     const at1_encounter_gauge::PreparedDraw *draw) noexcept {

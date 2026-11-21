@@ -171,20 +171,18 @@ int main() {
         check(std::equal(packed.begin(),packed.end(),g_arena.data()+glyph_old));
         c.glyphs.clear(); check(std::equal(packed.begin(),packed.end(),g_arena.data()+glyph_old));
         c.glyph_opacity=0; events.clear(); check(draw_native_ui(state,c)); check(events.empty());
-        c = native_ui_samples::glyph_grid(2,3); c.x=3; c.wide_pc=true;
+        c = native_ui_samples::glyph_grid(2,3); c.x=3;
         events.clear(); check(draw_native_ui(state,c));
-        // A stale compatibility flag must not squash the canonical write or
-        // select a retired widescreen shader mode.
+        // The GS write uses the authored span, not its later presentation affine.
         const auto &canonical=g_param_records.back();
         check(canonical[2]==3 && canonical[4]==29 && canonical[13]==2 && canonical[15]==29 && canonical[16]==3);
         c=native_ui_samples::glyph_grid(4,3);
         for(auto &q:c.glyphs){auto tile=std::make_shared<at1::native_ui::HighGlyph>();tile->fill(0xff);q.glyph.high=tile;}
         events.clear(); check(draw_native_ui(state,c));check(g_param_records.back()[13]==4);
-        c.x=3;c.wide_pc=true;check(draw_native_ui(state,c));check(g_param_records.back()[13]==4);
+        c.x=3;check(draw_native_ui(state,c));check(g_param_records.back()[13]==4);
         for(unsigned i=0;i<c.glyphs.size();++i){c.glyphs[i].x=int(i%2)*14;c.glyphs[i].y=int(i/2)*14;c.glyphs[i].fraction24=12;}
         check(at1::native_ui::direct_high_coverage(c));
         check(draw_native_ui(state,c));check(g_param_records.back()[13]==6);
-        c.wide_pc=false;check(draw_native_ui(state,c));check(g_param_records.back()[13]==6);
         c.glyphs.back().glyph.high.reset();events.clear();check(!draw_native_ui(state,c));check(events.empty());
         c = native_ui_samples::glyph_grid(2,3); c.glyphs[0].x=-1;
         events.clear(); check(!draw_native_ui(state,c)); check(events.empty());

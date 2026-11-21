@@ -18,7 +18,7 @@
 | `user-data/` | Создаваемые игрой настройки, сохранения и журналы |
 | `HD-Art/`, `music-pack/` | Необязательные паки, если включены в вашу установку |
 
-Исходный Git-репозиторий содержит лишь часть игровых данных. Полный `game-data` можно подготовить [одноразовым импортом](docs/component-data-format.md). ISO/PAK не являются вариантом запуска. Относительные пути в CLI и INI считаются от папки EXE.
+Исходный Git-репозиторий содержит лишь часть игровых данных. Полный `game-data` можно подготовить [одноразовым импортом](docs/content/resources/component-data-format.md). ISO/PAK не являются вариантом запуска. Относительные пути в CLI и INI считаются от папки EXE.
 
 ## Настройки изображения
 
@@ -54,7 +54,7 @@
 
 Это частичная локализация. В русском режиме доступны `opening.at1text` для редактируемых реплик, `menu.at1labels` для native-заголовков и `battle.at1text` для боевых подписей, если соответствующие файлы присутствуют в комплекте. Текстовый каталог не является полным переводом всех сцен.
 
-Свои файлы можно выбрать через `--text-edits FILE`, `--native-labels-package FILE` и `--battle-text FILE`. `--text-edits off` использует базовый текстовый пакет; `--battle-text off` оставляет исходные боевые подписи. Флаги `--native-battle-names 0|1` и `--native-battle-commands 0|1` переопределяют настройки таблицы подписей. Подробнее: [диалоги](localization/EDITABLE_DIALOGUE.md), [боевые подписи](docs/native-battle-captions.md).
+Свои файлы можно выбрать через `--text-edits FILE`, `--native-labels-package FILE` и `--battle-text FILE`. `--text-edits off` использует базовый текстовый пакет; `--battle-text off` оставляет исходные боевые подписи. Флаги `--native-battle-names 0|1` и `--native-battle-commands 0|1` переопределяют настройки таблицы подписей. Подробнее: [диалоги](localization/EDITABLE_DIALOGUE.md), [боевые подписи](docs/localization/native-battle-captions.md).
 
 ## HD-арты
 
@@ -76,7 +76,7 @@ PC Settings содержит выбор выходного устройства,
 
 Если аудиоустройство или его backend временно недоступны, игра может работать без звука с обычной скоростью симуляции. Выход звука повторно подключается при восстановлении устройства; перезапуск игры для этого не требуется.
 
-Для замены музыки установите `music-pack/manifest.txt` вместе с его WAV/FLAC-файлами. Поддерживается только **`AT1_LOSSLESS_MUSIC_V3`**: конечные и зацикленные cue проверяются одним provider. V1/V2 manifest нужно пересоздать [текущим инструментом](docs/music-pack-source-authoring.md).
+Для замены музыки установите `music-pack/manifest.txt` вместе с его WAV/FLAC-файлами. Поддерживается только **`AT1_LOSSLESS_MUSIC_V3`**: конечные и зацикленные cue проверяются одним provider. V1/V2 manifest нужно пересоздать [текущим инструментом](docs/audio/authoring/music-pack-source-authoring.md).
 
 ```powershell
 .\ArTonelico.exe --check-music-pack-deep "music-pack\manifest.txt"
@@ -101,7 +101,7 @@ PC Settings содержит выбор выходного устройства,
 
 Отдельный `--scene-audit FIRST,LAST` пишет выбор PC-сцены или GS compute для
 не более 4096 последовательных кадров в журнал этого запуска
-(`user-data/logs/launcher-*.log`). [Пример и анализ журнала](docs/native-target-resolution.md#audit-source-routing-over-a-windows-gameplay-window).
+(`user-data/logs/launcher-*.log`). [Пример и анализ журнала](docs/rendering/presentation/native-target-resolution.md).
 
 ## Переход со старой версии
 

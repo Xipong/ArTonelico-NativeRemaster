@@ -54,7 +54,7 @@ class RealADX(unittest.TestCase):
   self.assertEqual(nonzero,13)
   with tempfile.TemporaryDirectory() as tmp:
    tmp=Path(tmp);(tmp/'native_adx_real_aot.inc').write_text('namespace original_block {using namespace ps2;void run(Cpu&c){'+body+'L_003C06AC: return;}}\n')
-   exe=tmp/'real';subprocess.run(['g++','-std=c++20','-O2','-Wall','-Wextra','-Werror','-Wno-unused-label','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests/native_adx_real_disc_cpu.cpp'),str(ROOT/'native/at1_native_music.cpp'),'-o',str(exe)],check=True,timeout=90)
+   exe=tmp/'real';subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O2','-Wall','-Wextra','-Werror','-Wno-unused-label','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests/native_adx_real_disc_cpu.cpp'),str(ROOT/'native/at1_native_music.cpp'),'-o',str(exe)],check=True,timeout=90)
    result=subprocess.run([str(exe),str(elf)],input='\n'.join(records)+'\n',text=True,capture_output=True,check=True,timeout=180)
    report=json.loads(result.stdout);self.assertEqual(report['tracks'],121);self.assertEqual(report['blocks'],121*256);self.assertEqual(report['nonzero_history_tracks'],13);self.assertGreater(report['zero_seed_changed_first_block'],0);print(json.dumps(report))
 if __name__=='__main__':unittest.main()

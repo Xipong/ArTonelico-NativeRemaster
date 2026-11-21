@@ -31,6 +31,8 @@ namespace fake {
 using namespace ps2::gs;
 using namespace ps2::gs::gpu;
 int checks = 0, submits = 0, cache_writes = 0, uploads = 0, cluts = 0, copies = 0;
+int blit_writes = 0;
+std::uint32_t look = 0;
 int resolves = 0, buffer_copies = 0, maps = 0, map_completions = 0, unmaps = 0, blocking_polls = 0;
 bool defer_maps = false, null_range = false;
 bool hold_fences = false, empty_on_wait = false;
@@ -49,6 +51,8 @@ std::uint64_t cache_bytes = 0, arena_upload_bytes = 0;
 std::vector<std::vector<std::uint32_t>> observed_cluts, raster_palettes;
 std::vector<Pipeline> executed;
 bool palette_consumer = false;
+bool mixed_scene = false, scene_prepared = false, scene_closed = false;
+int scene_draws = 0;
 struct Picture { ps2::native_video::Rect rect; std::uint32_t width, height; };
 std::vector<Picture> pictures;
 std::vector<std::pair<std::uint64_t, bool>> acknowledgements;
@@ -594,7 +598,7 @@ void clut_locale_observe() {
     dec_reset();
     const auto epoch = g_serial;
     const auto records = observed_cluts.size();
-    for (std::uint32_t i = 0; i < kClutSlots - 2; ++i) call(b, tc, i != 0);
+    for (std::uint32_t i = 0; i < 512; ++i) call(b, tc, i != 0);
     finish_hook = [] { std::this_thread::sleep_for(std::chrono::milliseconds(40)); };
     ps2::hitch::GifWork work;
     {
@@ -606,8 +610,73 @@ void clut_locale_observe() {
           "observe mode suppressed the actual saturated submit or triggering load");
     call(b, tc, true);
     finish();
-    check(!g_clut_reused && observed_cluts.size() == records + kClutSlots,
+    check(!g_clut_reused && observed_cluts.size() == records + 514,
           "observation changed the number of executed CLUT records across the full epoch");
+}
+void clut_budget() {
+    g_surface = reinterpret_cast<WGPUSurface>(1);
+    g_surface_width = 1280; g_surface_height = 720;
+    set_scheduled_presentation(true);
+    const DisplaySource src{0, 10, 0, 0, 0, 640, 448, false, {}};
+    check(present(src, 90, 0), "initial source was not handled");
+    post::drain();
+    const auto before = submits;
+    const auto field = g_field;
+
+    g_decode = false;
+    palette_consumer = true;
+    const auto tex = [](unsigned csa) {
+        return std::uint64_t(PSMT4) << 20 | 128ull << 37 | std::uint64_t(csa) << 56;
+    };
+    const auto image = state(PSMCT24, 128, 1, 0, 0, 8, 2);
+    constexpr unsigned seed = 0x81553322;
+    std::vector<std::uint32_t> raw(512);
+    for (unsigned i = 0; i < 512; ++i) put(g_clut, i, raw[i] = seed + i);
+    for (unsigned i = 0; i < 16; ++i) write_pixel(PSMCT32, 128, 1, i & 7, i >> 3, 0x81A00000u + i);
+    std::vector<std::vector<std::uint32_t>> expected;
+    for (unsigned i = 0; i < 512; ++i) {
+        const unsigned csa = i & 1;
+        load_clut(tex(csa), 0);
+        for (unsigned k = 0; k < 16; ++k) raw[csa * 16 + k] = 0x81A00000u + k;
+        expected.push_back(raw);
+    }
+    const auto epoch = g_serial;
+    const unsigned slot = g_clut_slot;
+    load_clut(tex(1), 0); // same generation/slot: a request, but not an actual load
+    post::drain();
+    check(submits == before && g_clut_slot == slot && g_clut_reused == 1,
+          "reusable request cut a full budget or advanced the slot");
+
+    // Open raster must borrow the 512th palette, not the triggering one.
+    std::uint32_t shape[kPrimWords] = {}; shape[1] = 3;
+    g_batch.prims.append(shape, kPrimWords);
+    g_batch.setups.assign(kSetupWords, 0); g_batch.setups[22] = slot;
+    g_batch.fbp = 1024; g_batch.fbw = 1; g_batch.fpsm = PSMCT32;
+    g_batch.minx = g_batch.miny = g_batch.maxx = g_batch.maxy = 0;
+    const auto rgb = bytes(48, 91);
+    feed(image, rgb, true);
+    load_clut(tex(0), 0);
+    post::drain();
+    check(submits == before + 1 && g_serial == epoch + 1 && g_clut_loads == 1,
+          "513th actual load did not start a new submission epoch");
+    check(observed_cluts == expected && raster_palettes == decltype(raster_palettes){raw},
+          "early submit changed CLUT/IMAGE/raster order or inherited entries");
+    check(g_field == field && g_picture.frame == 90 && g_pending_present_frame.load() == 90 &&
+          acknowledgements.empty() && pictures.empty(), "compute-only cut changed retained source ownership");
+
+    for (unsigned k = 0; k < 16; ++k)
+        raw[k] = 0x81000000u | std::uint32_t(rgb[k * 3]) | std::uint32_t(rgb[k * 3 + 1]) << 8 |
+                 std::uint32_t(rgb[k * 3 + 2]) << 16;
+    expected.push_back(raw);
+    check(present(src, 91, 0), "next source was not handled");
+    post::drain();
+    check(submits == before + 2 && observed_cluts == expected && g_clut_loads == 0 &&
+          g_clut_slot == slot + 1 && executed.back() == kDisplay && g_field == field + 1,
+          "next source did not execute the triggering load after aliased IMAGE and before display");
+    present_again(); post::drain();
+    check(acknowledgements == decltype(acknowledgements){{90, false}, {91, true}} && pictures.size() == 1,
+          "source supersession or successful presentation did not acknowledge exactly once");
+    std::printf("clut-budget: mode=%d actual loads 512+1, raw 512-entry slots and source ACK exact\n", post::mode());
 }
 void aspect() {
     g_surface = reinterpret_cast<WGPUSurface>(1);
@@ -686,6 +755,82 @@ void submission_pressure() {
     check(oldest_waits.size() == recovered + depth + 1, "capture must keep one GPU submission in flight before acquire");
     std::printf("submission-pressure: mode=%d depth=%d indexed waits=%zu\n", post::mode(), depth, oldest_waits.size());
 }
+void repeat_pending_work() {
+    namespace hp = host_presentation;
+    g_surface = reinterpret_cast<WGPUSurface>(1);
+    g_surface_width = 2560; g_surface_height = 1440;
+    g_scale = 4;
+    hp::boundary.configure(240);
+    set_scheduled_presentation(true);
+    const DisplaySource src{0, 10, 0, 0, 0, 640, 448, false, {}};
+    check(present(src, 91, 0), "scheduled source was not handled");
+    post::drain();
+    const auto update = state(PSMCT32, 128, 1, 0, 0, 1, 1);
+    check(blit_writes == 0, "compute-only source submit staged a swapchain uniform");
+    // The same destination forces separate ordered upload dispatches. These
+    // are the next source's work, not a dependency of the retained scanout.
+    constexpr int edits = 768;
+    for (std::uint32_t i = 1; i <= edits; ++i) {
+        std::vector<std::uint8_t> value(sizeof i);
+        std::memcpy(value.data(), &i, sizeof i);
+        feed(update, value);
+    }
+    const auto before_submits = submits;
+    const auto before_arena_bytes = arena_upload_bytes;
+    const auto before_field = g_field;
+    const auto before_stats = hp::boundary.snapshot();
+    constexpr int repeats = 3;
+    for (int i = 0; i < repeats; ++i) {
+        const auto deadline = hp::Clock::now() + std::chrono::seconds(1);
+        while (!hp::boundary.ready() && hp::Clock::now() < deadline) std::this_thread::yield();
+        present_again(); post::drain();
+        check(submits == before_submits + i + 1, "each admitted repeat must queue exactly one presentation submit");
+        check(uploads == 0 && arena_upload_bytes == before_arena_bytes,
+              "repeat submitted pending guest transfers or their arena staging with the retained scanout");
+    }
+    check(g_field == before_field && hp::boundary.snapshot().presents == before_stats.presents + repeats &&
+          acknowledgements == decltype(acknowledgements){{91, true}}, "repeat changed source cadence or pointer ownership");
+    check(blit_writes == 1, "identical retained blits still staged redundant uniform writes");
+    check(maps == 0 && buffer_copies == 0, "ordinary repeated presentation triggered a readback");
+    check(present(src, 92, 0), "next scheduled source was not handled"); post::drain();
+    check(submits == before_submits + repeats + 1 && uploads == edits &&
+          read_pixel(PSMCT32, 128, 1, 0, 0) == edits && executed.back() == kDisplay,
+          "source submit lost, reordered or duplicated pending guest transfers");
+    check(blit_writes == 1, "next source staged a uniform before its first presentation");
+    const auto repeat = [&] {
+        hp::boundary.configure(0);
+        present_again(); post::drain();
+    };
+    repeat();
+    check(blit_writes == 2 && word(g_blit_params, 2) == g_picture.blit[2] &&
+          acknowledgements == decltype(acknowledgements){{91, true}, {92, true}},
+          "new field tuple did not reach the swapchain submit and retire its own ACK");
+    g_surface_width = 1600; g_surface_height = 900;
+    look = 1u;
+    repeat();
+    check(blit_writes == 3 && word(g_blit_params, 5) == std::uint32_t(pictures.back().rect.width) &&
+          word(g_blit_params, 6) == std::uint32_t(pictures.back().rect.height) &&
+          word(g_blit_params, 7) == ps2::native_video::presentation_options(look, g_render_percent != 0),
+          "live target/host look did not invalidate the identical-blit certificate");
+}
+void scene_post() {
+    feed(state(PSMCT32, 128, 1, 0, 0, 1, 1), {0x98, 0x76, 0x54, 0x32});
+    flush_all();
+    check(g_commands.size()==1 && g_commands.front().pipeline==kUpload,"missing canonical scene upload");
+    g_pc_scene=mixed_scene=true;
+    const auto owner=std::this_thread::get_id();
+    const bool posting=post::enabled();
+    finish_hook=[=] {
+        check((std::this_thread::get_id()!=owner)==posting,"mixed scene used the wrong submit owner");
+        check(scene_prepared && scene_closed==posting,"scene recording lifetime crossed handoff");
+    };
+    submit();
+    post::drain();
+    check(scene_closed && scene_draws==1 && uploads==1 && submits==1,"mixed scene operation was lost or replayed");
+    check(!mixed_scene,"mixed scene leaked its recording into the next submit");
+    g_pc_scene=false;
+    finish_hook={};
+}
 void hazards() {
     const auto a = bytes(256, 500), b = bytes(256, 501);
     const auto pair = [&](const State &first, const State &second) {
@@ -710,7 +855,7 @@ void hazards() {
 
 // Disabled optional consumers: the production upload/planner/submit code remains
 // unmodified. Fail loudly if the fixture accidentally enters another renderer.
-namespace ps2 { Options g_options; std::uint64_t frame_count() { return 1; } std::uint32_t video_options() { return 0; } }
+namespace ps2 { Options g_options; std::uint64_t frame_count() { return 1; } std::uint32_t video_options() { return fake::look; } }
 #ifndef AT1_FIXTURE_REAL_QUEUE
 namespace ps2::hitch { double thread_cpu_ms() { return 0; } }
 #endif
@@ -729,22 +874,36 @@ void clut_load() { fake::forbidden(); }
 
 namespace ps2::gs::gpu::hw {
 bool g_memlog = false;
-bool scene_pending() { return false; } bool scene_before(std::uint32_t) { return false; }
+bool scene_pending() { return fake::mixed_scene; }
+bool scene_before(std::uint32_t) { return false; } // this fixture's native op follows the uploads
 bool scene_init(Context &) { fake::forbidden(); return false; }
 void scene_batch(const SceneBatch &, bool, std::uint32_t, std::span<const std::uint32_t>) { fake::forbidden(); }
+FringePosition scene_fringe_position(const FringeMaterial &, const std::uint32_t *) { fake::forbidden(); return {}; }
 void scene_writer(std::uint64_t, std::uint64_t, std::uint32_t, const std::uint32_t *, SceneUploadParams) { fake::forbidden(); }
 void scene_begin_uploads() { fake::forbidden(); }
 void scene_end_uploads() { fake::forbidden(); }
 SceneCanvas scene_canvas(const native_ui_bridge::Target &, const at1::native_ui::Canvas &,
                          std::uint32_t, std::uint64_t, std::uint64_t) { fake::forbidden(); return {}; }
 void scene_extent(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, bool) { fake::forbidden(); }
-bool scene_unclipped_visible(const std::uint32_t *, const std::uint32_t *) { return false; }
+bool scene_unclipped_visible(const std::uint32_t *, const std::uint32_t *, int) { return false; }
 ScenePicture scene_picture(const SceneDisplay &, bool, bool) { fake::forbidden(); return {}; }
 void scene_seal(WGPUBuffer, std::uint32_t) { fake::forbidden(); }
 void scene_reset() { fake::forbidden(); }
 void scene_position(std::uint32_t) { fake::forbidden(); }
-void scene_prepare(WGPUBuffer) { fake::forbidden(); } void scene_submitted() { fake::forbidden(); }
-WGPUComputePassEncoder scene_encode(WGPUCommandEncoder, std::uint32_t, WGPUComputePassEncoder, WGPUBindGroup) { fake::forbidden(); return nullptr; }
+void scene_prepare(WGPUBuffer) { fake::check(fake::mixed_scene && !fake::scene_prepared,"unexpected scene prepare"); fake::scene_prepared=true; }
+void scene_submitted() {
+    fake::check(fake::mixed_scene && fake::scene_prepared && !fake::scene_closed,"unexpected scene recording cleanup");
+    fake::scene_closed=true;
+    fake::mixed_scene=false;
+}
+WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t after, WGPUComputePassEncoder pass, WGPUBindGroup) {
+    fake::check(fake::scene_prepared && after==~0u && pass && enc->compute_open,"native op must follow canonical recording");
+    enc->ops.push_back([] {
+        fake::check(read_pixel(PSMCT32,128,1,0,0)==0x32547698,"native op ran before canonical upload");
+        ++fake::scene_draws;
+    });
+    return pass;
+}
 void memlog_report(void *, void *, std::uint64_t) { fake::forbidden(); }
 }
 namespace ps2::gs::gpu::tiles {
@@ -774,6 +933,7 @@ WGPUBindGroup wgpuDeviceCreateBindGroup(WGPUDevice, const WGPUBindGroupDescripto
 }
 void wgpuBindGroupRelease(WGPUBindGroup) {}
 void wgpuQueueWriteBuffer(WGPUQueue, WGPUBuffer b, std::uint64_t offset, const void *data, std::size_t size) {
+    if (b == ps2::gs::gpu::g_blit_params) ++fake::blit_writes;
     if (b == ps2::gs::gpu::g_cache) { ++fake::cache_writes; fake::cache_bytes += size; }
     if (b == ps2::gs::gpu::g_data) fake::arena_upload_bytes += size;
     if (size) std::memcpy(b->data() + offset, data, size);
@@ -910,8 +1070,17 @@ int main(int argc, char **argv) {
         else if (test == "readback-profile") fake::readback(true);
         else if (test == "clut-reuse") fake::clut_reuse();
         else if (test == "clut-locale-observe") fake::clut_locale_observe();
+        else if (test == "clut-budget") fake::clut_budget();
         else if (test == "aspect") fake::aspect();
         else if (test == "submission-pressure") fake::submission_pressure();
+        else if (test == "repeat-pending-work") fake::repeat_pending_work();
+        else if (test == "scene-post") fake::scene_post();
+        else if (test == "live-trace") {
+            fake::finish_hook = [] { std::this_thread::sleep_for(std::chrono::milliseconds(4)); };
+            fake::feed(fake::state(ps2::gs::PSMCT32, 128, 1, 0, 0, 1, 1), fake::bytes(4, 1));
+            fake::finish();
+            fake::check(fake::uploads == 1, "observer changed source dispatch");
+        }
         else if (test == "hazards") fake::hazards();
         else fake::forbidden();
         std::printf("GPU upload batching CPU: PASS (%s; %d assertions)\n", argv[1], fake::checks);

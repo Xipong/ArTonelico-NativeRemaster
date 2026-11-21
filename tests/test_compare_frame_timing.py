@@ -26,6 +26,7 @@ class CompareFrameTiming(unittest.TestCase):
         self.assertEqual(summary['wall_p99_ms'], 99.)
         self.assertEqual(summary['wall_max_ms'], 100.)
         self.assertEqual(summary['samples'], 100)
+        self.assertEqual(summary['over_50_ms'], 50)
 
     def test_default_uses_complete_capture_without_game_specific_offsets(self):
         with tempfile.TemporaryDirectory(prefix='frame-comparison-') as folder:
@@ -44,6 +45,15 @@ class CompareFrameTiming(unittest.TestCase):
             summary = data['ranges']['400:404']['after']
             self.assertEqual(summary['samples'], 5)
             self.assertEqual(summary['wall_p99_ms'], 16.7)
+            self.assertTrue(data['ranges']['400:404']['same_shapes'])
+
+            sources[1].write_text(sources[1].read_text().replace('400 16.7 3.0 1.0 1.0 100', '400 16.7 3.0 1.0 1.0 99')
+                                  .replace('401 16.7 3.0 1.0 1.0 100', '401 16.7 3.0 1.0 1.0 101'))
+            subprocess.run(result.args, check=True, capture_output=True, timeout=30)
+            changed = json.loads(output.read_text())['ranges']['400:404']
+            self.assertEqual(changed['before']['shapes'], changed['after']['shapes'])
+            self.assertEqual(changed['frames_with_different_shape_counts'], 2)
+            self.assertFalse(changed['same_shapes'])
 
     def test_mismatched_frame_identities_are_refused_before_output(self):
         with tempfile.TemporaryDirectory(prefix='frame-comparison-') as folder:

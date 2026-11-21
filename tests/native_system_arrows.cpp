@@ -204,7 +204,12 @@ int main(int argc,char **argv){try{
         check(p.pc==0x180000 && page::read<std::uint32_t>(context)==ps2::kScratchpadBase+80);
         const auto uv=std::array{ps2::load<std::uint64_t>(ps2::g_spr+40),ps2::load<std::uint64_t>(ps2::g_spr+56)};
         const auto xy0=ps2::load<std::uint64_t>(ps2::g_spr+48),xy1=ps2::load<std::uint64_t>(ps2::g_spr+64);
-        check((xy0&65535)==unsigned(1728+x)*16 && (xy1&65535)==unsigned(1728+x+(wide?12:16))*16);
+        // Retail still emits the full 16-pixel glyph. The native scene, not
+        // the source packet, projects its span to 12 in widescreen.
+        check((xy0&65535)==unsigned(1728+x)*16 && (xy1&65535)==unsigned(1728+x+16)*16);
+        const auto edge0=page::presented_x24(24*(int(xy0&65535)/16-1728),wide);
+        const auto edge1=page::presented_x24(24*(int(xy1&65535)/16-1728),wide);
+        check(edge1-edge0==(wide?12:16)*page::pointer_units);
         check(((xy0>>16)&65535)==unsigned(1824+y)*16 && ((xy1>>16)&65535)==unsigned(1824+y+20)*16);
         if(wide)check(uv==classic_uv[right]);else classic_uv[right]=uv;
     }

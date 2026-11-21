@@ -23,6 +23,21 @@ SOURCES = (
     (0xa3c810,71,'f26184bf81a210861206d5c8b43b275fe46f12cc0bad05dd3385941d1b977871',0x2dc15c),
     (0xa3c868,71,'7bae3beed7d3d79fa89d339c3d0100401dd829bf852f7bd43a258d997092230d',0x2dcb0c),
     (0xa41608,29,'16e12314110a8bfc8a880da2dc751c2833ae743897389595cd799559e0c076cd',0x30ead4),
+    (0xa2d550,71,'473ba0c40a714ecef407d0f5af8594b9c5a2429c8bc364504cf2c1efad26a4b9',0x2c8680),
+    (0xa3b620,71,'bf162795885f89c1ba78e94dca0b51f5113edf94f83cf7f99fdfe31151eb92c6',0x2d6b38),
+    (0xa3b8d0,71,'a2ef9cbc9175d6cb41093e916a57ca8212d13bab49630e4704349a827cd6120a',0x2d6ef4),
+    (0xa5f980,37,'2f644e42d4a5adab3e6d04ac040bc6e9d81f0bd0050b846edc61b1732c3bbbca',0x312ef0),
+    (0xa5fa18,33,'8cf16d422d19b8ad9f99bf0f944b73975b08138f9d88bb4e9334b14cc39e7138',0x31438c),
+)
+
+# Exact producer blocks, through the original setter only. Each successor traps
+# before the caller can enter another state or begin an effect.
+PRODUCERS = (
+    (0xa36928,'0073',0x2cd118,0x2cd144), (0xa36970,'0073',0x2cd3ec,0x2cd3fc),
+    (0xa3c810,'0077',0x2dc150,0x2dc168), (0xa3c868,'0077',0x2dcb00,0x2dcb18),
+    (0xa41608,'0083',0x30eab0,0x30eae0), (0xa2d550,'0072',0x2c866c,0x2c868c),
+    (0xa3b620,'0075',0x2d6b30,0x2d6b44), (0xa3b8d0,'0075',0x2d6eec,0x2d6f00),
+    (0xa5f980,'0084',0x312ee8,0x312efc), (0xa5fa18,'0085',0x314384,0x314398),
 )
 
 
@@ -32,10 +47,9 @@ def add_producer_witnesses(staged, output):
     spans = {
         '0007': [(0x11e504,0x11e530)],
         '0071': [(0x2c5554,0x2c5570),(0x2c55a8,0x2c55c8),(0x2c568c,0x2c56a8)],
-        '0073': [(0x2cd118,0x2cd144),(0x2cd3ec,0x2cd3fc)],
-        '0077': [(0x2dc150,0x2dc168),(0x2dcb00,0x2dcb18)],
-        '0083': [(0x30eab0,0x30eae0)],
     }
+    for _,unit,lo,hi in PRODUCERS:
+        spans.setdefault(unit,[]).append((lo,hi))
     parts = ['\nnamespace prompt_native { using namespace ps2;\n']
     parts += [f'void unit_{u}(Cpu&,std::uint32_t,std::uint32_t);\n' for u in spans]
     entries = {}
@@ -60,8 +74,7 @@ def add_producer_witnesses(staged, output):
                   ''.join(f'case {n}u:goto {l};\n' for n,l in cases),
                   'default:throw std::runtime_error("unexecuted prompt producer edge");}\n',body,'}\n']
     parts += ['}\nvoid prompt_witness_dispatch(ps2::Cpu &c,unsigned source){switch(source){\n']
-    for source,unit,lo in ((0xa36928,'0073',0x2cd118),(0xa36970,'0073',0x2cd3ec),
-                           (0xa3c810,'0077',0x2dc150),(0xa3c868,'0077',0x2dcb00),(0xa41608,'0083',0x30eab0)):
+    for source,unit,lo,_ in PRODUCERS:
         parts += [f'case 0x{source:x}:prompt_native::unit_{unit}(c,{entries[unit][lo]},0);return;\n']
     parts += ['default:throw std::runtime_error("unknown prompt source witness");}}\n',
               f'void prompt_witness_publish(ps2::Cpu &c){{prompt_native::unit_0071(c,{entries["0071"][0x2c55a8]},0);}}\n']
@@ -106,24 +119,26 @@ class PromptTests(unittest.TestCase):
         result=shared.subprocess.run([str(exe),str(shared.ELF),str(package)],capture_output=True,text=True,timeout=30)
         (out/'cpu-result.txt').write_text(result.stdout+result.stderr)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-        self.assertEqual(result.stdout.count('PROMPT_CONTEXT '),5)
-        self.assertEqual(result.stdout.count('PROMPT_PRODUCER '),5)
-        self.assertIn('PASS focused prompt contexts=6',result.stdout)
+        self.assertEqual(result.stdout.count('PROMPT_CONTEXT '),len(SOURCES)-1)
+        self.assertEqual(result.stdout.count('PROMPT_PRODUCER '),len(PRODUCERS))
+        self.assertIn('PASS focused prompt contexts',result.stdout)
         self.assertEqual(hashes,{p:hashlib.sha256((project/p).read_bytes()).hexdigest() for p in modules})
-        # A bounded old-behavior control removes ONLY the added source rows from
-        # a disposable implementation copy. The unchanged consumer tests must RED.
-        control=out/'old-single-context.cpp'
+        # A bounded old-behavior control removes only the five later gameplay
+        # rows. Existing help/shop/equipment must work before the new case fails.
+        control=out/'old-six-contexts.cpp'
         code=(project/'native/at1_input_prompts.cpp').read_text()
-        code=re.sub(r'^    \{0x(?:a36928|a36970|a3c810|a3c868|a41608),[^\n]+\n','',code,flags=re.M)
+        removed='|'.join(f'{source:x}' for source,*_ in SOURCES[-5:])
+        code=re.sub(r'^    \{0x(?:'+removed+r'),[^\n]+\n','',code,flags=re.M)
         control.write_text(code)
         self.assertNotEqual(code,(project/'native/at1_input_prompts.cpp').read_text())
         control_args=list(args);control_args[control_args.index(project/'native/at1_input_prompts.cpp')]=control
         control_args[-1]=out/'old-prompt-cpu';shared.command(control_args)
         p=shared.subprocess.run([str(out/'old-prompt-cpu'),str(shared.ELF),str(package)],capture_output=True,text=True,timeout=30)
         self.assertNotEqual(p.returncode,0);self.assertIn('new source missing native measure scope',p.stderr)
+        self.assertEqual(p.stdout.count('PROMPT_CONTEXT '),5)
         receipt=dict(format='at1-prompt-context-evidence-v1',sources=source_rows,module_sha256=hashes,
-                     native_slices=slice_hashes,producer_witnesses=5,contexts=6,passed=True,
-                     old_single_context_control=dict(returncode=p.returncode,expected_error=p.stderr.strip()),
+                     native_slices=slice_hashes,producer_witnesses=len(PRODUCERS),contexts=len(SOURCES),passed=True,
+                     old_six_context_control=dict(returncode=p.returncode,expected_error=p.stderr.strip()),
                      limits='CPU-only controlled RAM/font/cache/flush completion; no game/GPU/visible input')
         (out/'source-receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
         print(result.stdout)

@@ -1,7 +1,5 @@
 """Native-label build/export provenance; actual AOT, invented Windows PE boundary."""
-import importlib.util
 import json
-from pathlib import Path
 import shutil
 import sys
 import zipfile
@@ -12,7 +10,7 @@ import test_build_windows as bw
 import test_package_port as ep
 from test_native_build_inputs import source_export, args as source_args, rewrite_archive
 from test_native_only_package import arguments, edit_archive
-from test_native_slice_pipeline import composed, export_fixture, native_record, write_zip, ROOT, R
+from test_native_slice_pipeline import composed, export_fixture, native_record, ROOT, R
 
 build, port = bw.module, ep.port
 
@@ -99,48 +97,11 @@ def test_source_roster_and_rehashed_missing_member_refused(source_export, member
         port.verify_archive(rewrite_archive(test, {member: None}))
 
 
-def enable_label_export(test, stages):
-    """Use real producers and bytes, not metadata alone, in the existing PE fixture."""
-    mappings = {**build.TEXT_NATIVE_SOURCES, **build.RU_NATIVE_SOURCES, **build.SYSTEM_NATIVE_SOURCES,
-                **build.NAME_NATIVE_SOURCES, **build.TEXTURE_LABEL_NATIVE_SOURCES}
-    for public, mirror in mappings.items():
-        ep.put(test.project, public, (ROOT/public).read_bytes())
-        ep.put(test.runtime, mirror, (ROOT/public).read_bytes())
-    for name in build.texture_label_source_files(ROOT):
-        ep.put(test.project, name, (ROOT/name).read_bytes())
-    native = native_record(stages, labels=True, runtime=test.runtime)
-    test.native_receipt.update(native)
-    test.native_receipt['canonical_native_sources'].update({n: build.digest(ROOT/n) for n in mappings})
-    final = stages['texture_label']
-    for mode, filename, owners in (
-            ('ui_text', 'at1-ui-instrumentation.json',
-             ('at1_ui_text', 'at1_input_prompts', 'at1_system_menu')),
-            ('name_text', 'at1-name-instrumentation.json', ('at1_name_text',))):
-        actual = json.loads((final/filename).read_text())
-        modules = actual['module_sources']
-        assert all(value == build.digest(ROOT/name) for name, value in modules.items())
-        script = 'tools/instrument_'+mode+'_units.py'
-        test.native_receipt[mode+'_hooks'] = {
-            'script': {'path': str(test.project/script), **port.binding(test.project/script)},
-            'receipt': build.file_binding(final/filename),
-            'staged_module_sources': {mappings[n]: value for n, value in modules.items()}}
-    test.native_receipt['ui_text_hooks']['source_profile'] = build.ui_source_profile(test.project)
-    test.native_receipt['ui_source_profile'] = build.validate_ui_profile_receipt(final, test.native_receipt, test.project)
-    script = 'tools/instrument_text_units.py'
-    test.native_receipt['text_hooks'] = {'script': {'path': str(test.project/script), **port.binding(test.project/script)}}
-    test.rebind_runtime_receipt()
-
-
-@pytest.mark.parametrize('native_only', [False, True])
 @pytest.mark.parametrize('catalog', [False, True])
-def test_player_labels_are_optional_with_both_renderer_exports(export_fixture, composed, native_only, catalog):
+def test_player_labels_are_optional_in_native_export(export_fixture, catalog):
+    # The shared fixture already binds every real producer, including labels.
     test = export_fixture
-    enable_label_export(test, composed[2])
     a = arguments(test)
-    if not native_only:
-        a.native_only = False
-        a.gs_source, a.gs_build = test.gs, test.gb
-        a.gs_binding = test.project/'config/gs-portable-source-binding.json'
     for (key, *_), path in zip(port.RU_PACKAGES, test.ru_inputs): setattr(a, key, path)
     # Packaging treats this opaque fixture as bytes; compiler/runtime semantic
     # admission is tested by the caption owner, not certified by this exporter.
@@ -157,7 +118,7 @@ def test_player_labels_are_optional_with_both_renderer_exports(export_fixture, c
                  ('sources', lambda m: m['provenance'].pop('texture_label_source_files')),
                  ('module', lambda m: m['provenance']['texture_label_hooks']['staged_module_sources'].clear())]
     for _, mutate in mutations:
-        with pytest.raises(ValueError, match='texture-label|native labels'):
+        with pytest.raises(ValueError, match='texture-label|native labels|native producer provenance mismatch: (name_text|texture_label)'):
             port.verify_archive(edit_archive(test, edit_manifest=mutate))
     receipt = 'diagnostics/build/'+build.TEXTURE_LABEL_RECEIPT
     with pytest.raises(ValueError): port.verify_archive(edit_archive(test, {receipt: None}))
@@ -170,6 +131,18 @@ def test_player_labels_are_optional_with_both_renderer_exports(export_fixture, c
             else: mutate = lambda m: m['provenance']['native_labels_package']['producer'].update(sha256='0'*64)
             with pytest.raises(ValueError, match='native labels|inventory'):
                 port.verify_archive(edit_archive(test, changes, mutate))
+
+
+@pytest.mark.parametrize('catalog', [False, True])
+def test_labels_do_not_restore_retired_external_renderer(export_fixture, catalog):
+    test = export_fixture
+    a = arguments(test)
+    a.gs_source, a.gs_build = test.gs, test.gb
+    if catalog:
+        a.native_labels_package = ep.put(test.root, 'menu.at1labels', b'AT1LBL2\0'+bytes(72))
+    with pytest.raises(ValueError, match='retired external GS'):
+        port.export(a)
+    assert not test.destination.exists()
 
 
 @pytest.mark.parametrize('failure', ['missing', 'directory', 'symlink', 'magic', 'short', 'oversize'])
@@ -205,6 +178,12 @@ def test_optional_catalog_requires_ru_and_enabled_producer(export_fixture, playe
     a.native_labels_package = ep.put(test.root, 'menu.at1labels', b'AT1LBL1\0'+bytes(68))
     if ru:
         for (key, *_), path in zip(port.RU_PACKAGES, test.ru_inputs): setattr(a, key, path)
-    with pytest.raises(ValueError, match='native-labels-package|texture_label_hooks'):
+    if player and ru:
+        del test.native_receipt['texture_label_hooks']
+        ep.json_put(test.nb, 'build-receipt.json', test.native_receipt)
+    expected = ('native PC profile requires producer: texture_label' if player and ru else
+                '--native-labels-package is PLAYER-only and requires both RU packages')
+    with pytest.raises(ValueError) as error:
         port.prepare(a)
+    assert str(error.value) == expected
     assert not test.destination.exists()

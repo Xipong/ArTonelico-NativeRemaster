@@ -544,7 +544,8 @@ def instrument_native_list(source):
     begin,end='L_001147E8:\n','L_00114A28:\n'
     if source.count(begin)!=1 or source.count(end)!=1:
         raise ValueError('System original sprite packet boundary drift')
-    body=source[source.index(begin):source.index(end)]
+    validation=wide.portrait_validation_source(source)
+    body=validation[validation.index(begin):validation.index(end)]
     if wide.GAUGE_PACKET_CALL in body:
         body=wide.encounter_packet_stage(body,inverse=True)
     # Authenticate the known wide producer but leave its packet stores intact.

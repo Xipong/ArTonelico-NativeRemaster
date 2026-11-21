@@ -57,19 +57,34 @@ bool saw_pc_entry = false, saw_pc_title = false, expected_page = false;
 bool native_mode = false, reject_native = false, suspend_flush = false, widescreen = false;
 unsigned native_canvases = 0, native_attempts = 0, native_flushes = 0, native_flush_yields = 0;
 unsigned wide_child_canvases = 0;
+unsigned japanese_pages = 0, japanese_canvases = 0, japanese_ink = 0;
+bool japanese = false, japanese_subpage = false;
+const char *visual_output = nullptr;
 unsigned help_frames = 0, help_slices = 0;
 std::uint32_t active_help_frame = 0;
 constexpr unsigned draw_context = 0x00ade9c0;
 bool fixture_raster(char32_t scalar, at1::native_ui::Glyph &glyph) {
+    check(!japanese,"Japanese settings borrowed the host font");
     if (scalar != U' ') glyph.alpha4.fill(0xff);
     glyph.alpha4[0] = std::uint8_t(scalar);
     glyph.advance = scalar == U'W' ? 24 : 12; return true;
+}
+void export_ink(const at1::native_ui::Canvas &canvas, const char *name) {
+    if (!visual_output) return;
+    namespace ui=at1::native_ui;
+    ui::Canvas pixels{canvas.x,canvas.y,canvas.width,canvas.height,{},2};
+    pixels.rgba.resize(pixels.width*pixels.height*4);
+    check(ui::paint(canvas.glyphs,canvas.glyph_opacity,pixels),"could not raster the actual native glyph canvas");
+    std::ofstream out(std::string(visual_output)+"/"+name,std::ios::binary);
+    out << "P5\n" << pixels.width*2 << ' ' << pixels.height*2 << "\n255\n";
+    for (auto pixel:pixels.rgba) out.put(char((pixel>>24)*255/128));
+    check(bool(out),"could not save native settings ink");
 }
 bool fixture_canvas(const at1::native_ui::Canvas &canvas) {
     ++native_attempts;
     const auto child=std::any_of(canvas.glyphs.begin(),canvas.glyphs.end(),[](const auto &q){return q.y==0;});
     const bool wide_child=widescreen && child;
-    check(at1::native_ui::valid(canvas) && !canvas.wide_pc && canvas.y == (child ? 56 : 52) &&
+    check(at1::native_ui::valid(canvas) && canvas.y == (child ? 56 : 52) &&
           canvas.x==179 && canvas.width==432,
           "native canvas lost actual original pixel wrapper geometry");
     check(ps2::ld32(draw_context + 48) == 0 && native_flushes > 0,
@@ -80,6 +95,37 @@ bool fixture_canvas(const at1::native_ui::Canvas &canvas) {
     check(std::any_of(canvas.glyphs.begin(), canvas.glyphs.end(), [](const auto &q) {
         return std::any_of(q.glyph.alpha4.begin(),q.glyph.alpha4.end(),[](auto p){return p!=0;});
     }), "native canvas has no visible glyph geometry");
+    if(japanese) {
+        const auto matches_bank=[&](const auto &q,unsigned pair) {
+            const auto bank=ps2::ld32(0x58dea8),list=ps2::ld32(0x58de80);
+            const auto *font=ps2::g_ram+list;
+            for(unsigned i=0;i<2279;++i) if(unsigned(font[2*i])*256+font[2*i+1]==pair)
+                return std::equal(q.glyph.alpha4.begin(),q.glyph.alpha4.end(),ps2::g_ram+bank+288*i);
+            return false;
+        };
+        bool title=false;
+        for(unsigned i=1;i<canvas.glyphs.size();++i) {
+            const auto &a=canvas.glyphs[i-1], &b=canvas.glyphs[i];
+            if(a.y==b.y && matches_bank(a,0x90dd) && matches_bank(b,0x92e8)) { title=true; break; } // 設定
+        }
+        check(title,"expected unmodified Japanese bitmap tiles in the native PC caption");
+        if(child) {
+            const int first_left = wide_child ? 53 : 66;
+            check(canvas.glyphs.front().x==first_left && canvas.glyphs.front().y==0,
+                  "PC caption no longer follows the first plate");
+            constexpr int first_row_y=27+(26-14)/2-4;
+            check(std::any_of(canvas.glyphs.begin(),canvas.glyphs.end(),[&](const auto &q){
+                return (japanese_pages==5 || q.x==first_left) && q.y==first_row_y;
+            }),"first value row isn't vertically centered on its plate");
+            const auto bit=1u<<japanese_pages;
+            if (!(japanese_ink&bit) && !ps2::ld64(0x01800000 - 6144 + 24)) {
+                if (japanese_pages==0) export_ink(canvas,"settings-jp-basic.pgm");
+                if (japanese_pages==1) export_ink(canvas,"settings-jp-display.pgm");
+                japanese_ink|=bit;
+            }
+            ++japanese_canvases;
+        }
+    }
     if(child && !diagnostic_note.empty() && !ps2::ld64(0x01800000 - 6144 + 24)) {
         std::string ink;
         unsigned next_lines=0;
@@ -102,6 +148,16 @@ host_settings::Session settings;
 menu::HostView host_view() {
     menu::HostView v;
     v.available = true; v.preview = settings.preview; v.widescreen = widescreen;
+    v.japanese = japanese;
+    if(japanese && japanese_subpage) {
+        v.advanced = japanese_pages==1 || japanese_pages==2;
+        v.audio = japanese_pages==1 || japanese_pages==3 || japanese_pages==4;
+        v.audio_levels = japanese_pages==4;
+        v.packs = japanese_pages==5;
+        v.controls = japanese_pages==6;
+        v.packs_available=v.walls_available=v.soundtrack_available=v.language_managed=true;
+        for (auto &row:v.key_rows) std::snprintf(row.data(),row.size(),"Up: Page Down");
+    }
     v.width = settings.draft.width; v.height = settings.draft.height;
     v.fullscreen = settings.draft.fullscreen; v.fps = settings.draft.fps;
     v.cursor = settings.draft.cursor; v.render_percent = settings.draft.render_percent;
@@ -202,6 +258,9 @@ void service() {
             if (settings.preview) ++keeps; else ++applied;
             accepted = settings.apply(frame * 100, setter); break;
         case menu::Command::cancel: accepted = settings.cancel(setter); ++cancels; break;
+        case menu::Command::basic: case menu::Command::packs_back: case menu::Command::controls_back:
+            check(japanese && japanese_subpage,"unexpected page-navigation request");
+            japanese_subpage=false; break;
         default: throw std::runtime_error("unexpected host command in scripted witness");
         }
         auto bad = request; ++bad.id;
@@ -437,6 +496,7 @@ void wrapper(bool enabled, bool bounded_budget = false, bool title = false) {
 int main(int argc, char **argv) {
     try {
         check(argc == 3, "ELF and owned settings path required");
+        visual_output=std::getenv("AT1_SYSTEM_PAGE_VISUAL_OUT");
         std::ifstream input(argv[1], std::ios::binary);
         const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)), {});
         const auto phoff = ps2::load<std::uint32_t>(elf.data() + 28);
@@ -566,6 +626,17 @@ int main(int argc, char **argv) {
         const auto wide_before=wide_child_canvases, fallback_before=glyph_copies;
         wrapper(true);
         check(wide_child_canvases==wide_before && glyph_copies>fallback_before,"wide refusal lost the retail fallback");
+        diagnostic_note.clear(); reject_native=false; japanese=true;
+        for(japanese_pages=0;japanese_pages<7;++japanese_pages) {
+            widescreen = japanese_pages!=0;
+            japanese_subpage=true;
+            frames = {{16,6},{8192,0},{0,0},{16384,0},{0,6},{16384,6}};
+            if(japanese_pages==1 || japanese_pages==2 || japanese_pages==6)
+                frames.insert(frames.begin()+4,{{0,0},{16384,0}});
+            wrapper(true,false,japanese_pages==1);
+        }
+        check(japanese_ink==127 && japanese_canvases>=7,"JP rendering did not reach all seven settings views");
+        japanese=false;
         widescreen=false;
         native_mode = false;
         at1::native_ui::install(nullptr, nullptr);
@@ -583,6 +654,7 @@ int main(int argc, char **argv) {
                   << ",\"glyph_lookups\":" << glyph_lookups << ",\"distinct_supported_pairs\":" << seen_pairs.size()
                   << ",\"original_font_unchanged\":true,\"native_glyph_pixels\":14,\"line_glyph_limit\":30"
                   << ",\"native_canvases\":" << native_canvases << ",\"wide_child_canvases\":" << wide_child_canvases << ",\"native_attempts\":" << native_attempts
+                  << ",\"japanese_views\":7,\"japanese_native_canvases\":" << japanese_canvases
                   << ",\"native_flushes\":" << native_flushes << ",\"native_flush_yields\":" << native_flush_yields
                   << ",\"reserve_refusals\":21,\"title_options_lifecycle\":true,\"reset_cases\":1,\"actual_preemptions\":" << ps2::preemptions << "}\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }

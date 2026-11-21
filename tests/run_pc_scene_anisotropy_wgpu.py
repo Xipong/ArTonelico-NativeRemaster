@@ -36,6 +36,7 @@ class Case:
     af: bool = False
     wrap_v: bool = False
     effect_scale: int = 0
+    effect_psm: int = 2
 
 
 SHEAR = ((6.25, 5.375), (0.25, -0.25))
@@ -57,12 +58,15 @@ CASES = (
     Case('snapshot_bilinear', SHEAR, feedback=True),
     Case('ct16_effect_scale2', ((1, 0), (0, 0.5)), wrap_v=True, effect_scale=2),
     Case('ct16_effect_scale3_mirrored', ((-0.5, 0), (0, 1)), effect_scale=3),
+    Case('ct16s_effect_scale3', ((0.5, 0), (0, -1)), effect_scale=3, effect_psm=10),
+    Case('ct24_effect_scale2', ((1, 0), (0, -0.5)), effect_scale=2, effect_psm=1),
+    Case('ct32_effect_scale2', ((-0.5, 0), (0, 1)), wrap_v=True, effect_scale=2, effect_psm=0),
 )
 
 
-def effect_data(x, y, sx, sy):
-    return ((x*5 + sx*11 + sy*6) % 32 | ((y*3 + sy*7 + sx*2) % 32) << 5 |
-            ((x*3+y*5+sx*7+sy*11) % 32) << 10 | ((x^y^sx^sy)&1) << 15)
+def effect_color(x, y, sx, sy):
+    return ((x*5 + sx*11 + sy*6) % 32, (y*3 + sy*7 + sx*2) % 32,
+            (x*3+y*5+sx*7+sy*11) % 32, (x^y^sx^sy)&1)
 
 
 def pack(case, pixels, marked):
@@ -95,20 +99,25 @@ def pack(case, pixels, marked):
     tables = (np.arange(64, dtype='<u4') * 4).tobytes()
     n = case.effect_scale or 1
     if case.effect_scale:
-        s[14], s[20] = 2, 0xc040
-        s[25:30] = [0, 1, 0, 0x233, 0xffff]  # 16-bit low/high lanes, padded test table
+        s[14], s[20] = case.effect_psm, 0xc040
+        halfword = case.effect_psm in (2, 10)
+        s[25:30] = [0, 1, 0, 0x233, 0xffff] if halfword else [0, 1, 0, 0x33, 0xffffffff]
         if marked:
             s[41] = 16
             s[44:46] = np.asarray(np.diag(case.jacobian) * 0.5, '<f4').view('<u4')
-        packed = np.zeros(32*n*n, '<u4')
+        packed = np.zeros((32 if halfword else 64)*n*n, '<u4')
         for y in range(8):
             for x in range(8):
                 for sy in range(n):
                     for sx in range(n):
-                        at = ((y*8+x)//2)*n*n + sy*n+sx
-                        packed[at] |= effect_data(x,y,sx,sy) << ((x&1)*16)
+                        r,g,b,a = effect_color(x,y,sx,sy)
+                        if halfword:
+                            at = ((y*8+x)//2)*n*n + sy*n+sx
+                            packed[at] |= (r | (g<<5) | (b<<10) | (a<<15)) << ((x&1)*16)
+                        else:
+                            packed[(y*8+x)*n*n+sy*n+sx] = r*8 | (g*8<<8) | (b*8<<16) | ((64+a*128)<<24)
         vram = packed.tobytes()
-        tables = (np.arange(64, dtype='<u4') * 2).tobytes()
+        tables = (np.arange(64, dtype='<u4') * (2 if halfword else 4)).tobytes()
     view = struct.pack('<4f', SIDE, SIDE, SIDE, n*n)
     return struct.pack('<I', case.hd) + verts + setup.tobytes() + arena + view + vram.ljust(320*4,b'\0') + tables + clut
 
@@ -119,8 +128,8 @@ def effect_oracle(case):
     def tap(ix, iy):
         x, sx = divmod(ix,n)
         y, sy = divmod(iy,n)
-        v = effect_data(x%8,y%8 if case.wrap_v else min(7,max(0,y)),sx,sy)
-        return np.array([(v&31)*8, ((v>>5)&31)*8, ((v>>10)&31)*8, 192 if v&0x8000 else 64])
+        r,g,b,a = effect_color(x%8,y%8 if case.wrap_v else min(7,max(0,y)),sx,sy)
+        return np.array([r*8, g*8, b*8, 64 if case.effect_psm==1 else 64+a*128])
     output = np.empty((SIDE,SIDE,4),'u1')
     for y in range(SIDE):
         for x in range(SIDE):
@@ -163,14 +172,17 @@ def oracle(case, pixels):
     return result, sorted(taps)
 
 
-def build(fixture, obj, software):
+def build(fixture, obj, software, wgpu_library=None):
     if software:
-        import wgpu
-        from wgpu.backends.wgpu_native._ffi import lib_version_info
-        pin = json.loads((ROOT / 'tests/vendor/wgpu-native/manifest.json').read_text())['wgpu_native']['tag']
-        assert 'v' + '.'.join(map(str, lib_version_info)) == pin, lib_version_info
-        assert wgpu.__file__ is not None
-        dll = Path(wgpu.__file__).parent / 'resources/libwgpu_native-release.so'
+        if wgpu_library is None:
+            import wgpu
+            from wgpu.backends.wgpu_native._ffi import lib_version_info
+            pin = json.loads((ROOT / 'tests/vendor/wgpu-native/manifest.json').read_text())['wgpu_native']['tag']
+            assert 'v' + '.'.join(map(str, lib_version_info)) == pin, lib_version_info
+            assert wgpu.__file__ is not None
+            dll = Path(wgpu.__file__).parent / 'resources/libwgpu_native-release.so'
+        else:
+            dll = wgpu_library.resolve(strict=True)
         exe = obj / 'pc-scene-anisotropy'
         headers = ROOT / 'tests/vendor/wgpu-native/include'
         subprocess.run([os.getenv('CXX', 'g++'), '-std=c++20', '-O2', '-pthread', '-I' + str(headers),
@@ -194,14 +206,15 @@ def build(fixture, obj, software):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--backend', choices=('vulkan', 'dx12', 'vulkan-cpu'), default='vulkan')
+    p.add_argument('--wgpu-library', type=Path, help='pinned Linux wgpu-native shared library (vulkan-cpu only)')
     p.add_argument('--baseline', help='compare marked and unmarked output to this Git revision')
     args = p.parse_args()
     software = args.backend == 'vulkan-cpu'
-    if software and sys.platform != 'linux':
-        p.error('vulkan-cpu requires Linux and the pinned wgpu-py runtime')
+    if (software and sys.platform != 'linux') or (args.wgpu_library and not software):
+        p.error('vulkan-cpu and --wgpu-library require Linux')
     obj, out = Path(os.environ['AGENT_OBJ_DIR']), Path(os.environ['AGENT_OUT_DIR'])
     fixture = Path(__file__).with_name('pc_scene_anisotropy_wgpu.cpp')
-    exe, dll, env = build(fixture, obj, software)
+    exe, dll, env = build(fixture, obj, software, args.wgpu_library)
     y, x = np.mgrid[:8, :8]
     pixels = np.stack((16 + (x % 2) * 224, 16 + (y % 2) * 224,
                        ((x * 91) ^ (y * 67)) & 255, 64 + x * 3 + y * 5), axis=-1).astype(float)

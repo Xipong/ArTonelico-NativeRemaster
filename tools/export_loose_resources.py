@@ -27,7 +27,7 @@ MAX_PACKED = 1 << 20
 MAX_DECODED = 2 << 20  # total, including indexes
 MAX_MEMBERS = 32
 BATTLE_ATLAS = 'res/TIM/battle/AT_BATTLE.tm2'
-# Independent original-AOT leaf 0x1037bc reference, see native-disc-resources.md.
+# Independent original-AOT leaf 0x1037bc reference, see docs/content/resources/native-resource-manifests.md.
 BATTLE_ATLAS_SHA256 = '26ad39b9aec4b37b82a0bcdc2634e6e3a7bc44e8105af8e689f7af94b135469a'
 
 

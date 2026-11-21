@@ -51,7 +51,7 @@ ps2::Cpu prepare(const page::PageBinding &b, std::uint32_t address) {
     return c;
 }
 void emit(std::uint32_t address, const std::array<int,4> &r, unsigned alpha=128) {
-    auto *p=address>=ps2::kScratchpadBase ? ps2::g_spr+address-ps2::kScratchpadBase : ps2::g_ram+address;
+    auto *p=address>=ps2::kScratchpadBase ? ps2::g_spr+(address-ps2::kScratchpadBase) : ps2::g_ram+address;
     std::fill_n(p,80,0);
     const auto put=[&](unsigned off,std::uint64_t value){ps2::store(p+off,value);};
     put(0,0x8400000000008001ull); put(8,0xf5353160ull); put(16,342); put(24,0x12345678);

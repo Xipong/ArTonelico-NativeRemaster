@@ -1,5 +1,5 @@
 // CPU-only exact machine_state/caption policy + production Stream/Session.
-// Later subsystems and other cold-boot policies are controlled no-op boundaries.
+// Later subsystems and unrelated cold-boot policies are controlled boundaries.
 // No game boot, AOT, graphics, device, input, original saves, or package writes.
 #include "at1_native_resources.hpp"
 #include "ps2/memory.hpp"
@@ -24,6 +24,12 @@ namespace at1_desktop_pointer { Policy &session() { static Policy s; return s; }
 namespace at1_fastboot { Policy &session() { static Policy s; return s; } }
 namespace at1_widescreen { Policy &session() { static Policy s; return s; } }
 namespace at1_text { bool state_requires_cold_boot() { return false; } }
+// Capture and packet lifetimes need no renderer here. The dispatch invalidation
+// is observable: a load must discard any matched code window before replacing RAM.
+namespace at1_scene_capture { void retire_for_guest_reset() {} }
+namespace at1::native_packets { void reset() {} }
+unsigned window_invalidations = 0;
+void invalidate_window_instances() { ++window_invalidations; }
 // Controlled dependencies of the verbatim native_labels_cold_boot helper.
 // Exercise both an already active catalog and an environment-selected catalog
 // that has not yet loaded, rather than stubbing out the production guard.
@@ -137,7 +143,10 @@ int main(int argc,char **argv) { try {
         const auto actor=0x900000+0xdfee0;
         g_ram[actor+35817]=1; st32(actor+36,77); st32(actor+44,1234);
         const std::uint64_t decoy=7; std::memcpy(g_spr+kScratchpadSize-1596,&decoy,8);
-        Capture w; machine_state(w);
+        Capture w;
+        const auto invalidations = window_invalidations;
+        machine_state(w);
+        check(window_invalidations == invalidations, "writer invalidated compiled window matches");
         const auto name="v12-"+std::to_string(count==65?0:count)+(count==65?"-inactive":"")+".state";
         write(out/name,w.out);
         std::cout<<(count?",":"")<<"{\"file\":\""<<name<<"\",\"cpu_offset\":"<<w.cpu<<",\"ram_offset\":"<<w.ram<<",\"frame_offset\":"<<w.frame<<",\"frame\":"<<g_frames<<",\"pc\":"<<g_cpu.pc<<",\"pending\":"<<(count==65?0:count)<<",\"active\":"<<(count!=65)<<"}";
@@ -147,7 +156,17 @@ int main(int argc,char **argv) { try {
             const auto prefix=w.cpu-20;
             auto legacy=w.out; legacy.erase(legacy.begin()+12,legacy.begin()+12+prefix);
             const std::uint32_t version=11; std::memcpy(legacy.data()+8,&version,4);
+            // Even a partial load that reaches the CPU but cannot restore RAM
+            // must invalidate old window matches. A subsequent valid load does
+            // so independently, and restores the production writer's state.
+            state::Reader partial(legacy.data(), w.ram-prefix);
+            bool truncated = false;
+            try { machine_state(partial); }
+            catch (const std::runtime_error &e) { truncated = std::string_view(e.what()) == "state file is truncated"; }
+            check(truncated && window_invalidations == invalidations+1, "partial load kept old code window matches");
+            g_frames=0; g_cpu.pc=0;
             state::Reader r(legacy.data(),legacy.size()); machine_state(r);
+            check(window_invalidations == invalidations+2, "legacy load kept old code window matches");
             check(g_frames==0x100000002ull && g_cpu.pc==0x10243c,"legacy actual reader");
             write(out/"v11.state",legacy);
             std::cout<<",{\"file\":\"v11.state\",\"cpu_offset\":"<<w.cpu-prefix<<",\"ram_offset\":"<<w.ram-prefix<<",\"frame_offset\":"<<w.frame-prefix<<",\"frame\":"<<g_frames<<",\"pc\":"<<g_cpu.pc<<",\"pending\":0,\"active\":0}";

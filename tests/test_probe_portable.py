@@ -13,6 +13,37 @@ module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 BASE='[ee] halted: frame limit reached\n[ee] stopped after 1200 frames\n[pace] 1077 new pictures; held 0 times (pace: off)\n'
 
 
+def test_receipt_keeps_device_loss_separate_from_capture_failure():
+    startup = '[gpu] adapter request failed (3): Validation Error\n'
+    fault = ('Error in wgpuTextureRelease: Validation Error\n\n'
+             'Caused by:\n  Parent device is lost\n\n'
+             'stack backtrace:\n  13: 0x1 - wgpuTextureRelease\n')
+    assert module.native_failure_lines(startup + BASE) == []
+    assert module.native_failure_lines(startup + fault) == [
+        'Error in wgpuTextureRelease: Validation Error', 'Parent device is lost']
+    assert module.native_failure_lines('Error in wgpuQueueSubmitForIndex: Validation Error\r\n'
+                                       '  Not enough memory left.\r\n')[-1] == 'Not enough memory left.'
+    terminal = '[gpu] terminal surface present failure: route=retained frame=39645 status=2; refusing further native GPU work'
+    assert module.native_failure_lines(terminal + '\n') == [terminal]
+
+
+def test_failed_native_timing_keeps_bounded_raw_evidence(tmp_path):
+    source, saved = tmp_path / 'game.txt', tmp_path / 'frame-timing.txt'
+    prefix = b'frame wall_ms cpu_ms wait_window_ms wait_sound_ms shapes interpreted audio_ms\n2 16.7 3.0 1.0 1.0 100 0 20\n'
+    truncated = prefix + b'3 15.0 3.0 '
+    source.write_bytes(truncated)
+    generated = []
+    with pytest.raises(ValueError, match='incomplete frame row'):
+        module.retain_frame_timing(source, saved, 3, generated)
+    assert generated == [saved.name] and saved.read_bytes() == truncated
+    source.write_bytes(prefix)
+    assert module.retain_frame_timing(source, saved, 3, []) == dict(first_frame=2, last_frame=2, samples=1)
+    source.write_bytes(prefix + b'x' * 1024)
+    with pytest.raises(ValueError, match='oversized frame log'):
+        module.retain_frame_timing(source, saved, 3, [])
+    assert saved.read_bytes() == prefix
+
+
 @pytest.mark.parametrize('log,expected',[
     ('[at1-story] nemo-arrival source=Event/44.evd:dialogue/0 status=published\r\n',True),
     ('[at1-story] nemo-arrival source=Event/44.evd:dialogue/0 status=queued\n',False),
@@ -164,13 +195,17 @@ def test_ru_public_entrypoint_requires_observed_translated_ui(configured,draw,me
 def test_present_capture_requires_matching_source_token_and_drawable(tmp_path):
     target = tmp_path/'present_00120.ppm'
     rgb = bytes(range(18))
-    target.write_bytes(b'P6\n# native-wgpu-drawable source_frame=120 gs=640x448 viewport=1,0,2,2 blit_flags=0x0\n3 2\n255\n'+rgb)
+    data = b'P6\n# native-wgpu-drawable source_frame=120 gs=640x448 viewport=1,0,2,2 blit_flags=0xC0000004\n3 2\n255\n'+rgb
+    target.write_bytes(data)
     assert module.present_capture_info(target, 120) == {
-        'source_frame':120, 'gs':[640,448], 'viewport':[1,0,2,2], 'size':[3,2]}
+        'source_frame':120, 'gs':[640,448], 'viewport':[1,0,2,2], 'size':[3,2], 'blit_flags':'0xc0000004'}
     with pytest.raises(ValueError):
         module.present_capture_info(target, 121)
     target.write_bytes(target.read_bytes().replace(b'viewport=1,0,2,2', b'viewport=2,0,2,2'))
     with pytest.raises(ValueError):
+        module.present_capture_info(target, 120)
+    target.write_bytes(data.replace(b'0xC0000004', b'0x1C0000004'))
+    with pytest.raises(ValueError, match='invalid native drawable header'):
         module.present_capture_info(target, 120)
 
 
@@ -215,7 +250,7 @@ def public_probe(tmp_path, monkeypatch):
         return command[2]+'\n'
     monkeypatch.setattr(module.subprocess, 'check_output', check_output)
 
-    def execute(*arguments, translated=False, newline='\n'):
+    def execute(*arguments, translated=False, newline='\n', extra_log='', snapshot=b'P6\n1 1\n255\n\x00\x00\x00'):
         plan = {'ok':True, 'launched':False, 'source_kind':'game-data',
                 'boot_elf':str(source/'boot.elf'), 'disc_layout':str(source/'disc.at1layout'),
                 'environment': {'PS2_AT1_TEXT_PACKAGE':str(root/'opening.at1ru')} if translated else {}}
@@ -238,8 +273,8 @@ def public_probe(tmp_path, monkeypatch):
                 text += ('[at1-text] configured source-bound mode=present\n'
                          '[at1-ui] targets=264 unique_seen=3 draw=3 metrics=12 refusals=0\n')
             # Keep the real read_native_log byte decoding and report validation.
-            log.write_bytes(text.replace('\n', newline).encode('utf-8'))
-            (data/'closing.ppm').write_bytes(b'P6\n1 1\n255\n\x00\x00\x00')
+            log.write_bytes((text + extra_log).replace('\n', newline).encode('utf-8'))
+            (data/'closing.ppm').write_bytes(snapshot)
             public = dict(plan, launched=True, child_exit_code=0, log=str(log))
             (out/'launcher.log').write_text(json.dumps(public)+'\n', encoding='utf-8')
             kwargs['stdout'].write(json.dumps({'pid':41, 'child_exit_code':0, 'timed_out':False}).encode())
@@ -254,6 +289,24 @@ def public_probe(tmp_path, monkeypatch):
         return code, report
 
     return execute
+
+
+def test_terminal_gpu_loss_invalidates_otherwise_successful_run(public_probe):
+    fault = '[gpu] terminal surface present failure: refusing further native GPU work'
+    code, report = public_probe(extra_log=fault + '\n')
+    assert code == 2 and report['native_failure_lines'] == [fault]
+    assert report['capture'] and report['evidence_error'] is None
+
+
+def test_teardown_notification_alone_is_not_a_terminal_failure(public_probe):
+    notice = '[gpu] device lost reason=2: Device was destroyed.'
+    code, report = public_probe(extra_log=notice + '\n')
+    assert code == 0 and report['native_failure_lines'] == [notice]
+
+
+def test_corrupt_snapshot_returns_failed_receipt_instead_of_aborting(public_probe):
+    code, report = public_probe(snapshot=b'P6\n4 4\n255\nshort')
+    assert code == 2 and report['capture'] is None and report['evidence_error']
 
 
 def test_public_probe_can_follow_campaign_past_first_battle(public_probe):

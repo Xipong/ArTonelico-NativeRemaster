@@ -14,8 +14,6 @@ import sys
 import unittest
 
 PROJECT = Path(__file__).resolve().parents[1]
-PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
-GENERATED = PRIVATE/'generated/retail-2f0a3fe2-text-ascii'
 SHA = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 
 HARNESS = r'''
@@ -134,6 +132,17 @@ int main(int argc,char **argv) {try {
  fixture();draw();handle(event(rp::EventKind::primary_down));a=handle(event(rp::EventKind::primary_up));setter(a);mapping();
  st16(F+28810,104);check(read()==0,"wrong selected-ID consumer refuses");
  fixture();draw();st16(0x41f070+(56+1)*48+6,143);refusal(event(rp::EventKind::move));st16(0x41f070+(56+1)*48+6,42);
+ // Retail hides the other highlight records with -1 and renders subframe 0.
+ // A changed subframe after presentation cannot authorize a focus or a pulse.
+ for(int mode:{3,4}) {
+  fixture(mode);draw();const auto row=ld32(G)+(ld32(G+44)+1)*48;
+  check(static_cast<std::int16_t>(ld16(row+8))==-1,"retail hid the unselected highlight");
+  st16(row+8,3);
+  check(handle(event(rp::EventKind::move)).kind==rp::ActionKind::none,"changed recipe subframe allowed stale focus");
+  fixture(mode);draw();handle(event(rp::EventKind::primary_down));auto click=handle(event(rp::EventKind::primary_up));
+  setter(click);mapping();st16(row+8,3);
+  check(read()==0,"changed recipe subframe allowed stale confirm");
+ }
  fixture();draw();st32(G+2228,0xffffffff);refusal(event(rp::EventKind::move));
  fixture();draw();st32(G+2144,1);refusal(event(rp::EventKind::move));
  fixture();draw();st32(L+2304,0x1234);refusal(event(rp::EventKind::move));
@@ -213,15 +222,20 @@ class RecipeTests(unittest.TestCase):
         sys.path.insert(0,str(PROJECT/'tools'))
         import instrument_recipe_pointer_units as instrumenter
         cls.instrumenter=instrumenter
-        cls.elf=PRIVATE/'retail-files/SLPS_256.04'
+        private = Path(os.environ.get('AT1_PRIVATE_ROOT', '/unavailable-private'))
+        cls.elf = Path(os.environ.get('AT1_ELF', private/'retail-files/SLPS_256.04'))
+        cls.generated = Path(os.environ.get('AT1_GENERATED', private/'generated/retail-2f0a3fe2-text-ascii'))
+        for key, path in (('AT1_GENERATED', cls.generated), ('AT1_ELF', cls.elf)):
+            if key in os.environ and not path.exists():
+                raise FileNotFoundError(f'{key} does not exist: {path}')
 
     def test_exact_native_chain(self):
-        if not self.elf.exists() or not GENERATED.exists():
+        if not self.elf.exists() or not self.generated.exists():
             self.skipTest('private exact-retail ELF/AOT unavailable: no native/game PASS')
         data=self.elf.read_bytes();self.assertEqual(hashlib.sha256(data).hexdigest(),SHA)
         self.instrumenter.elf_binding(self.elf)
         names=['unit_0005.cpp','unit_0006.cpp','unit_0007.cpp','unit_0008.cpp','unit_0010.cpp','unit_0084.cpp','unit_0086.cpp','unit_0022.cpp','unit_0075.cpp']
-        src={n:(GENERATED/n).read_text() for n in names}
+        src={n:(self.generated/n).read_text() for n in names}
         # The current text transform adds a reviewed safe-area observer to this
         # otherwise unchanged unit. Reuse its exact inverse and whole-unit pin,
         # rather than accepting a raw-directory label or weakening the hash.
@@ -301,28 +315,35 @@ void unit_000F(Cpu &c,unsigned e,unsigned) {if(e!=124) throw std::runtime_error(
         harness=self.out/'recipe-pointer-private.cpp';harness.write_text(HARNESS+'\n'+header+bodies)
         binary=self.out/'recipe-pointer-private'
         self.run_checked([self.cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter',
-                          '-I'+str(PROJECT/'native'),'-I'+str(PRIVATE/'runtime-desktop-v2/runtime/include'),
+                          '-I'+str(PROJECT/'native'),'-I'+str(PROJECT/'upstream/runtime/runtime/include'),
                           PROJECT/'native/at1_recipe_pointer.cpp',harness,'-o',binary])
         print(self.run_checked([binary,self.elf]),end='')
 
     def test_instrumentation_binding_and_refusal(self):
-        if not self.elf.exists() or not GENERATED.exists():
+        if not self.elf.exists() or not self.generated.exists():
             self.skipTest('private exact-retail ELF/AOT unavailable')
         helper=self.instrumenter
+        # Standalone hooks require the original units, not the current desktop
+        # text predecessor. Reuse its exact inverse; keep every whole-unit pin.
+        dialogue=importlib.import_module('instrument_dialogue_pointer_units')
+        standalone=self.out/'recipe-standalone-input'
+        unit='unit_0010.cpp'
+        shutil.copytree(self.generated,standalone,ignore=shutil.ignore_patterns(unit))
+        (standalone/unit).write_text(dialogue.original_unit(unit,(self.generated/unit).read_text()))
         for name in helper.UNIT_SHA256:
-            text=(GENERATED/name).read_text();out=helper.transform_unit(name,text)
+            text=(standalone/name).read_text();out=helper.transform_unit(name,text)
             self.assertIn('#include "at1_recipe_pointer.hpp"',out)
             with self.assertRaises(ValueError):helper.transform_unit(name,out)
             with self.assertRaises(ValueError):helper.transform_unit(name,text+'\n')
         output=self.out/'recipe-instrumented'
-        receipt=helper.instrument(GENERATED,output,self.elf)
+        receipt=helper.instrument(standalone,output,self.elf)
         self.assertTrue(receipt['default_inert']);self.assertTrue(receipt['original_setter_adapter_required'])
         for name, sha in receipt['output'].items():
             self.assertEqual(hashlib.sha256((output/name).read_bytes()).hexdigest(),sha)
         for name in helper.UNIT_SHA256:
             self.run_checked([self.cxx,'-std=c++20','-fsyntax-only','-I'+str(PROJECT/'native'),
-                              '-I'+str(PRIVATE/'runtime-desktop-v2/runtime/include'),output/name])
-        with self.assertRaises(ValueError):helper.instrument(GENERATED,output,self.elf)
+                              '-I'+str(PROJECT/'upstream/runtime/runtime/include'),output/name])
+        with self.assertRaises(ValueError):helper.instrument(standalone,output,self.elf)
         self.assertEqual(hashlib.sha256(self.elf.read_bytes()).hexdigest(),SHA)
         print('exact ELF/full-unit bindings; fresh output readback; drift/reinstrumentation refused PASS')
 

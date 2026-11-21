@@ -397,14 +397,14 @@ void Consumer::reset() {
     std::fill(valid_.begin(),valid_.end(),0u);
     std::fill(palettes_.begin(),palettes_.end(),Palette{});
     known_words_.fill(0); known_bits_.fill(0); matches_.clear();
-    ++revision_; memo_.clear(); sources_.clear(); page_revisions_={};
+    advance_revision(); memo_.clear(); sources_.clear(); page_revisions_={};
 }
 void Consumer::clear_tracking() {
     std::vector<std::uint32_t>().swap(memory_);
     std::vector<std::uint32_t>().swap(valid_);
     std::vector<Palette>().swap(palettes_);
     known_words_.fill(0); known_bits_.fill(0); page_revisions_={};
-    ++revision_; memo_.clear(); sources_.clear(); matches_.clear();
+    advance_revision(); memo_.clear(); sources_.clear(); matches_.clear();
 }
 bool Consumer::ensure_tracking() {
     if (tracking()) return true;
@@ -414,7 +414,7 @@ bool Consumer::ensure_tracking() {
         std::vector<Palette> palettes(slots);
         memory_.swap(memory); valid_.swap(valid); palettes_.swap(palettes);
         known_words_.fill(0); known_bits_.fill(0); page_revisions_={};
-        ++revision_; memo_.clear(); sources_.clear(); matches_.clear();
+        advance_revision(); memo_.clear(); sources_.clear(); matches_.clear();
         return true;
     } catch (const std::bad_alloc &) { return false; }
 }
@@ -430,6 +430,11 @@ void Consumer::bind_sources(std::shared_ptr<const at1::resources::SourceCatalog>
     if (!source_catalog_ && !enabled_ && !original_tracking_) clear_tracking();
     else ensure_tracking();
 }
+void Consumer::advance_revision() {
+    // Preserve the other consumers' revision behavior. A fringe observation
+    // may never compare stamps after numeric revision reuse.
+    if (++revision_ == 0) shadow_revision_exhausted_ = true;
+}
 void Consumer::touch_page(std::uint32_t page, std::uint32_t changed_bits) {
     auto &p=page_revisions_[page];
     if (changed_bits&0x00ffffffu) p[0]=revision_+1;
@@ -444,6 +449,64 @@ std::uint32_t Consumer::read(Location l, bool &ok) const {
     l.word&=memory_words-1;
     ok=ok && ((valid_[l.word]>>l.shift)&l.mask)==l.mask;
     return (memory_[l.word]>>l.shift)&l.mask;
+}
+namespace {
+constexpr std::uint32_t fringe_index_mask = 0x0f000000u;
+}
+std::uint64_t Consumer::fringe_shadow_stamp(const FringeShadowObservation &o) const {
+    std::uint64_t stamp=0;
+    for (std::uint32_t i=0;i<o.index_pages_.size();++i) {
+        auto pages=o.index_pages_[i]|o.clut_pages_[i];
+        while (pages) {
+            const auto bit=std::countr_zero(pages);
+            const auto mask=((o.clut_pages_[i]>>bit)&1u)?~0u:fringe_index_mask;
+            stamp=std::max(stamp,source_revision(i*64+bit,mask));
+            pages&=pages-1;
+        }
+    }
+    return stamp;
+}
+std::optional<Consumer::FringeShadowObservation> Consumer::observe_fringe_shadow(std::uint64_t tex0, TextureRect r) const {
+    const auto bp=std::uint32_t(tex0)&0x3fffu, bw=std::uint32_t(tex0>>14)&63u;
+    const auto tw=std::uint32_t(tex0>>26)&15u, th=std::uint32_t(tex0>>30)&15u;
+    // CLD neither supplies bytes nor changes the source layout. Ignore it
+    // for this format check, but bind the exact raw TEX0 to the observation.
+    if (!tracking() || shadow_revision_exhausted_ || ((tex0>>20)&63u)!=0x24u ||
+        ((tex0>>51)&0x3ffu) || !bw || tw>10 || th>10) return std::nullopt;
+    const auto width=1u<<tw, height=1u<<th;
+    if (width>bw*64u || r.x>=width || r.y>=height || !r.width || !r.height ||
+        r.width>width-r.x || r.height>height-r.y || r.width*r.height>fringe_shadow_texel_limit) return std::nullopt;
+
+    FringeShadowObservation o(this,tex0,r);
+    const auto remember_page=[](FringeShadowObservation::Pages &pages, std::uint32_t word) {
+        const auto p=word/page_words;
+        pages[p/64]|=std::uint64_t{1}<<(p%64);
+    };
+    const auto cbp=std::uint32_t(tex0>>37)&0x3fffu;
+    for (std::uint32_t i=0;i<o.palette_.size();++i) {
+        const auto l=locate_(0,cbp,1,i&7u,i>>3);
+        if (l.shift!=0 || l.mask!=~0u || l.word>=memory_words) return std::nullopt;
+        bool known=true;
+        const auto rgba=read(l,known);
+        if (!known) return std::nullopt;
+        o.palette_[i]=rgba;
+        o.alpha_max_=std::max(o.alpha_max_,std::uint8_t(rgba>>24));
+        remember_page(o.clut_pages_,l.word);
+    }
+    for (auto y=r.y;y<r.y+r.height;++y) for (auto x=r.x;x<r.x+r.width;++x) {
+        const auto l=locate_(0x24,bp,bw,x,y);
+        if (l.shift!=24 || l.mask!=15u || l.word>=memory_words ||
+            (valid_[l.word]&fringe_index_mask)!=fringe_index_mask) return std::nullopt;
+        remember_page(o.index_pages_,l.word);
+    }
+    o.stamp_=fringe_shadow_stamp(o);
+    return o;
+}
+bool Consumer::fringe_shadow_unchanged(const FringeShadowObservation &o, std::uint64_t tex0, TextureRect r) const {
+    // Reset clears every page stamp. Re-establishing known bits receives
+    // newer globally increasing stamps, even if the bytes match again.
+    return tracking() && !shadow_revision_exhausted_ && o.owner_==this &&
+           o.tex0_==tex0 && o.rect_==r && o.stamp_!=0 && fringe_shadow_stamp(o)==o.stamp_;
 }
 void Consumer::upload(const std::uint32_t *r, std::span<const std::uint8_t> bytes) {
     if (!tracking() || !r[5]) return;
@@ -467,7 +530,7 @@ void Consumer::upload(const std::uint32_t *r, std::span<const std::uint8_t> byte
         known_bits_[l.word/page_words]|=mask;
         memory_[l.word]=(memory_[l.word]&~mask)|v; valid_[l.word]|=mask;
     }
-    if (changed) ++revision_;
+    if (changed) advance_revision();
 }
 void Consumer::invalidate(std::uint64_t lo, std::uint64_t hi, std::uint32_t mask) {
     if (!tracking() || hi<=lo || !mask) return;
@@ -505,7 +568,7 @@ void Consumer::invalidate(std::uint64_t lo, std::uint64_t hi, std::uint32_t mask
         }
         left-=count; at=(at+count)&(memory_words-1);
     }
-    if (changed) ++revision_;
+    if (changed) advance_revision();
 }
 void Consumer::local_copy(const std::uint32_t *from, const std::uint32_t *to) {
     if (!tracking() || !from[5] || !from[6]) return;
@@ -541,12 +604,12 @@ void Consumer::local_copy(const std::uint32_t *from, const std::uint32_t *to) {
         else bits|=next_valid;
         memory_[l.word]=(memory_[l.word]&~mask)|v; valid_[l.word]=next_valid;
     }
-    if (changed) ++revision_;
+    if (changed) advance_revision();
 }
 void Consumer::palette_load(const std::uint32_t *r) {
     if (!tracking()) return;
     if (r[3]!=0 && r[3]!=1 && r[3]!=2 && r[3]!=10) {
-        palettes_[r[1]%slots]={}; ++revision_; return;
+        palettes_[r[1]%slots]={}; advance_revision(); return;
     }
     auto next=palettes_[r[0]%slots];
     const auto count=r[6]?256u:16u, start=r[4]?(r[5]*16u)&511u:r[6]?0u:(r[5]&15u)*16u;
@@ -557,7 +620,7 @@ void Consumer::palette_load(const std::uint32_t *r) {
         const auto l=locate_(r[3],r[2],r[4]?r[7]:1u,x,y); bool ok=true;
         const auto j=(start+k)&511u; next.value[j]=read(l,ok); next.valid[j]=ok?1u:0u;
     }
-    palettes_[r[1]%slots]=next; ++revision_;
+    palettes_[r[1]%slots]=next; advance_revision();
 }
 std::size_t Consumer::RequestHash::operator()(const Request &r) const noexcept {
     // Hash named fields only: Request has padding, which is not part of its

@@ -38,6 +38,7 @@ LZR_WRAPPER_SHA256 = 'e602bbd1f1cda6c876d43c5353eb82c106ce127cf76623ad4ee7dc49fc
 
 
 from instrument_scene_units import (
+    QMAP_OWNER, QMAP_SPANS, instrument_qmap_atlas,
     SCENE_OWNER, SCENE_QUERIES, CAPTURE_OWNER, CAPTURE_SPANS, SPRITE_SPANS,
     block, sprite_block, instrument_sprite_capture, inverse_sprite_capture,
     instrument_scene_capture, inverse_scene_capture,
@@ -173,6 +174,7 @@ def validate(files, elf):
             sha(block(text,0x1039c4,0x103ac4).encode()) != LZR_WRAPPER_SHA256):
         raise ValueError('pinned original LZR decoder/wrapper body drift')
     instrument_scene_capture(files[CAPTURE_OWNER].decode('utf-8'))
+    instrument_qmap_atlas(files[QMAP_OWNER].decode(), image)
     for owner, lo, hi, aot_hash, elf_hash in CAPTURE_SPANS:
         if sha(block(files[owner].decode(),lo,hi).encode())!=aot_hash or sha(image.read(lo,hi-lo))!=elf_hash:
             raise ValueError('scene capture complete source/ELF drift')
@@ -252,6 +254,7 @@ def validate(files, elf):
         strlen_aot_sha256=STRLEN_AOT_SHA256,strlen_elf_sha256=STRLEN_ELF_SHA256,
         memset_aot_sha256=MEMSET_AOT_SHA256,memset_elf_sha256=MEMSET_ELF_SHA256,
         scene_capture={f'{v[1]:08X}': {'aot_sha256':v[3], 'elf_sha256':v[4]} for v in CAPTURE_SPANS+SPRITE_SPANS},
+        qmap_atlas={f'{lo:08X}': {'aot_sha256':aot, 'elf_sha256':code} for lo, _, _, aot, code in QMAP_SPANS},
         hse_owner={f'{v[0]:08X}': {'aot_sha256':v[2], 'elf_sha256':v[3]} for v in hse_owner.SPANS.values()},
         hse_dma={f'{v[0]:08X}': {'aot_sha256':v[2], 'elf_sha256':v[3]} for v in hse_dma.SPANS.values()},
         scene_registry={f'{pc:08X}': {'aot_sha256': v[3], 'elf_sha256': v[4]} for pc, v in SCENE_QUERIES.items()},
@@ -311,6 +314,7 @@ def instrument(folder, output, elf, binding=None):
     transformed[STRINGS_OWNER]=('#include "at1_native_strings.hpp"\n#include "at1_native_memory.hpp"\n'+strings).encode()
     transformed[SCENE_OWNER]=instrument_scene_registry(files[SCENE_OWNER].decode()).encode()
     transformed[CAPTURE_OWNER]=instrument_scene_capture(files[CAPTURE_OWNER].decode()).encode()
+    transformed[QMAP_OWNER]=instrument_qmap_atlas(files[QMAP_OWNER].decode()).encode()
     for owner,*_ in SPRITE_SPANS:
         transformed[owner]=instrument_sprite_capture(files[owner].decode(),owner).encode()
     for owner in hse_owner.SPANS:
@@ -345,6 +349,7 @@ def instrument(folder, output, elf, binding=None):
                **{f'{pc:08X}':'native live scene actor registry query; original lifecycle and resumed loops retained' for pc in SCENE_QUERIES},
                '00127F08':'opt-in actor packed sprite producer ownership begin; no guest mutation',
                '00128728':'opt-in owned sprite packet/transform evidence; not GPU identity',
+               '0015CAB8':'after last Qmap PACKED write on emitting fallthrough only; no guest mutation',
                '001B248C':'opt-in immutable scene evidence begin; unchanged guest draw',
                '001B24B0':'opt-in immutable scene evidence end; no replay/interpolation',
                **{f'{pc:08X}': 'native Event VM '+name for pc, _, _, name, _, _ in EVENT_VM_BODIES},

@@ -64,6 +64,7 @@ void check_ui_profile(const std::filesystem::path &package, Mode mode, const Nat
 }
 
 namespace ps2::disc {
+std::uint32_t named_resource(std::string_view, std::size_t, std::vector<std::uint8_t> *) { return 0; }
 bool is_open() { return opened; }
 bool is_native_data() { return native_data; }
 std::uint64_t sector_count() { return disc_sectors; }
@@ -111,6 +112,7 @@ bool configure(const std::filesystem::path &package, std::span<const std::uint8_
     check(elf.data() == actual_elf && std::equal(elf.begin(), elf.end(), supported_elf.begin(), supported_elf.end()),
           "not the actual supplied boot ELF span");
     check(rpk.size == entry.size && bool(rpk.read), "wrong RPK source length/reader");
+    check(rpk.named == (native_data ? ps2::disc::named_resource : nullptr), "wrong named member source");
     if (fail_core) { error = "fixture core: binding mismatch"; return false; }
     if (fail_read) {
         std::array<std::uint8_t, 1> byte{};

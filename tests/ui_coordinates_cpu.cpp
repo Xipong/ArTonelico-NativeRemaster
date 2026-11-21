@@ -70,9 +70,9 @@ int main() {
     check(ui::normalized_hit(65535,65535,{0,0,640,448}));
     check(!ui::normalized_hit(-1,0,{0,0,640,448}));
     check(ui::normalized_bounds({0,0,1,1})==std::array<int,4>{0,0,103,147});
-    // Legacy metadata cannot alter the canonical source write rectangle.
-    for (int x=0;x<640;++x) for (const bool legacy_flag : {false,true}) {
-        at1::native_ui::Canvas canvas{x,0,17,14,{}};canvas.wide_pc=legacy_flag;
+    // Native presentation must not alter the canonical source write rectangle.
+    for (int x=0;x<640;++x) {
+        at1::native_ui::Canvas canvas{x,0,17,14,{}};
         const int first=at1::native_ui::target_x(canvas);
         const int last=first+int(at1::native_ui::target_width(canvas));
         check(first==x && last==x+17);

@@ -17,8 +17,10 @@ bool g_watch_on = false;
 std::uint32_t g_watch_base = 0, g_watch_end = 0;
 void watch_hit(std::uint32_t, std::uint32_t, const char *) { throw std::runtime_error("unexpected watched write"); }
 std::uint8_t slow_ld8(std::uint32_t) { throw std::runtime_error("slow ld8"); }
+std::uint16_t slow_ld16(std::uint32_t) { throw std::runtime_error("slow ld16"); }
 std::uint32_t slow_ld32(std::uint32_t) { throw std::runtime_error("slow ld32"); }
 std::uint64_t slow_ld64(std::uint32_t) { throw std::runtime_error("slow ld64"); }
+void slow_st16(std::uint32_t, std::uint16_t) { throw std::runtime_error("slow st16"); }
 void slow_st32(std::uint32_t, std::uint32_t) { throw std::runtime_error("slow st32"); }
 void slow_st64(std::uint32_t, std::uint64_t) { throw std::runtime_error("slow st64"); }
 bool preempt(Cpu &) { throw std::runtime_error("unexpected preemption"); }
@@ -26,6 +28,8 @@ bool preempt(Cpu &) { throw std::runtime_error("unexpected preemption"); }
 using namespace ps2;
 using namespace ps2::at1_fastboot;
 void native_title(Cpu &, std::uint32_t);
+void native_title_wait(Cpu &, std::uint32_t);
+void native_title_movie_call(Cpu &, std::uint32_t);
 void native_loop_entry(Cpu &, std::uint32_t);
 void native_poll(Cpu &, std::uint32_t);
 void plain_poll(Cpu &, std::uint32_t);
@@ -36,10 +40,12 @@ void native_decoder_cleanup(Cpu &, std::uint32_t);
 
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 unsigned init_calls = 0, cleanup_calls = 0;
+unsigned title_sound_calls = 0, title_idle_fade_calls = 0;
 // Original decoder cleanup executes; only codec/deallocator leaf calls are
 // bounded stubs. This proves native control flow, not actual decoder playback.
 void unit_0010(Cpu &c, std::uint32_t, std::uint32_t) { c.pc = 0xdead0000; }
 void unit_0013(Cpu &c, std::uint32_t entry, std::uint32_t depth) {
+    if (entry == 58) { native_title(c, depth); return; }
     if (entry == 86) { ++init_calls; c.pc = 0xdead0000; return; }
     if (entry == 111) { ++cleanup_calls; native_decoder_cleanup(c, depth); return; }
     throw std::runtime_error("unselected external call");
@@ -48,6 +54,15 @@ void unit_0000(Cpu &c, std::uint32_t entry, std::uint32_t) {
     check(entry == 73, "unexpected deallocator"); c.pc = c.r[31].w[0];
 }
 void unit_0001(Cpu &, std::uint32_t, std::uint32_t) { throw std::runtime_error("unexpected movie-wait edge"); }
+void unit_0011(Cpu &c, std::uint32_t entry, std::uint32_t) {
+    check(entry == 309 && c.r[4].w[0] == 16, "unexpected title sound"); ++title_sound_calls; c.pc = c.r[31].w[0];
+}
+void unit_0073(Cpu &c, std::uint32_t entry, std::uint32_t) {
+    check(entry == 230 && c.r[4].w[0] == 30, "unexpected title fade"); ++title_idle_fade_calls; c.pc = c.r[31].w[0];
+}
+void unit_0083(Cpu &c, std::uint32_t entry, std::uint32_t) {
+    check(entry == 139, "unexpected title card check"); c.pc = c.r[31].w[0];
+}
 void unit_0098(Cpu &c, std::uint32_t entry, std::uint32_t) {
     check(entry == 47 || entry == 377 || entry == 251, "unexpected codec cleanup"); c.pc = c.r[31].w[0];
 }
@@ -56,6 +71,25 @@ void unit_00A8(Cpu &c, std::uint32_t entry, std::uint32_t) {
 }
 std::span<const std::uint8_t> ram() { return {g_ram, kRamSize}; }
 constexpr unsigned SP = 0x1e00000, CTX = SP - 464, GP = 0xa7ea70;
+void check_title_wait(std::uint32_t edge, unsigned idle, unsigned expected_stage) {
+    constexpr unsigned object = 0x1d00000;
+    std::fill_n(g_ram + object, 2464, 0);
+    st16(object, 1);
+    st32(object + 2416, idle);
+    st32(object + 1040, 120);
+    st32(object + 1044, 8);
+    st32(0xadea30, edge);
+    Cpu c{}; c.r[4].w[0] = object; c.r[29].w[0] = SP; c.r[31].w[0] = 0x13cd18; c.budget = 9000;
+    title_sound_calls = title_idle_fade_calls = 0;
+    native_title_wait(c, 0);
+    check(title_sound_calls == unsigned(expected_stage == 2) && title_idle_fade_calls == unsigned(expected_stage == 0),
+          "Press Start confirmation and idle fade must not run on the same tick");
+    check(ld16(object) == expected_stage && bool(ld32(object+4) & 1) == (expected_stage != 1),
+          "Press Start/idle route chose wrong title stage");
+    check(ld32(object + 1040) == 124 && ld32(object + 1044) == 4, "title motion did not advance on the transition tick");
+    check(c.pc == 0x13cd18 && c.r[29].w[0] == SP && c.r[2].sd[0] == -1 && ld32(0xadea30) == edge &&
+          ld32(object + 2416) == idle, "title wait return/pad/timer drift");
+}
 Cpu title(unsigned ra = 0x2d37dc) {
     Cpu c{}; c.r[29].w[0] = SP; c.r[31].w[0] = ra; c.r[4].d[0] = 35; c.budget = 9000;
     return c;
@@ -219,6 +253,33 @@ int main(int argc, char **argv) { try {
     check(cleanup.pc == 0x14ca60 && cleanup.r[29].w[0] == SP && ld32(GP - 28692) == 0,
           "cleanup hook changed epilogue/stack/budget/continuation");
     check(s.state_requires_cold_boot() && session().phase() == Phase::finished, "finish must retain bound history");
+    // The original title idle timeout loops back to the same opening. After
+    // the one-shot automatic skip, only an accepted Circle edge may alias Start.
+    st32(0xadea30, 0x2000);
+    event = title(0x1929c0); native_title(event, 0);
+    auto story = loop(); native_loop_entry(story, 0); compare_original();
+    check(s.phase() == Phase::finished, "event rearmed after automatic skip");
+    for (auto edge : {0x2000u, 8u}) { // Enter/Space's Circle, P's Start
+        check_title_wait(edge, 1799, 2);
+        check_title_wait(edge, 1800, 2); // accepted confirm wins over same-tick idle fade
+    }
+    for (auto edge : {0u, 0x4000u}) { // neutral, Cross/Esc
+        check_title_wait(edge, 1799, 1);
+        check_title_wait(edge, 1800, 0); // original idle fade and stage-0 replay
+    }
+    t = title(0); t.r[4].d[0] = 0;
+    native_title_movie_call(t, 0); // original 2D37D4 sets a0=35 and RA=2D37DC itself
+    check(s.phase() == Phase::armed, "certified title caller did not rearm after one-shot");
+    l = loop(); native_loop_entry(l, 0);
+    st32(0xadea30, 0); compare_original();
+    st32(0xadea30, 0x4000); compare_original();
+    st32(0xadea30, 8); compare_original();
+    check(s.skip_requests() == 1, "second opening forced or replaced Start");
+    st32(0xadea30, 0x2000);
+    auto repeat = poll(); native_poll(repeat, 0);
+    check(repeat.r[2].d[0] == 2 && s.skip_requests() == 2 && ld32(0xadea30) == 0x2000,
+          "second title opening after the one-shot lost its local confirm alias");
+    same_cpu(natural, repeat);
     s.cancel();
     check(s.state_requires_cold_boot() && session().phase() == Phase::cancelled, "cancel must retain bound history");
     check(!s.bind_cold_boot(elf, ram(), error), "global rearm after cancel");
@@ -233,6 +294,6 @@ int main(int argc, char **argv) { try {
     auto changed = poll();
     check(!drift.before_instruction(changed, kStartBranch, ram()) && drift.phase() == Phase::cancelled,
           "live RAM code drift did not cancel");
-    std::cout << "PASS singleton/ever-bound, real ELF gates, four transformed direct seams, original Start branch/slot/budget, one-shot and cleanup continuation; external decoder stubbed\n";
+    std::cout << "PASS singleton/ever-bound, real ELF gates, four transformed direct seams, original Start branch/slot/budget, one-shot then passive on repeat, cleanup continuation; external decoder stubbed\n";
     return 0;
 } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }

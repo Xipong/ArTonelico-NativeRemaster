@@ -85,7 +85,7 @@ int main() {
     check(page::draw_native_list(c,b)==0 && submissions==1 && c.r[4].d[0]==context);
     accept=true;
     check(page::draw_native_list(c,b)==2 && submissions==2);
-    check(!captured.wide_pc && ui::target_x(captured)==179 && ui::target_width(captured)==432);
+    check(ui::target_x(captured)==179 && ui::target_width(captured)==432);
     check(captured.x==179 && captured.width==432);
     const auto wide=captured;
     const auto extremes=[](const ui::Canvas &canvas,int y) {
@@ -101,8 +101,9 @@ int main() {
     // Relayout the rows by four source units, without an inverse display
     // transform or source-glyph compression. The sprite owners use these
     // same source anchors and are projected together with the text.
-    check(extremes(wide,4)[0]==232*96 && extremes(wide,35)==std::array{232*96,534*96});
-    check(extremes(wide,64)==std::array{236*96,538*96});
+    // The 14px tile is centered in the original 26px plate: 27 + 6.
+    check(extremes(wide,4)[0]==232*96 && extremes(wide,33)==std::array{232*96,534*96});
+    check(extremes(wide,62)==std::array{236*96,538*96});
     submissions=0;
     c=before_wide;host.widescreen=false;page::host_publish(host);
     page::decorate_child_chrome(h,b,host,0,false);
@@ -112,8 +113,8 @@ int main() {
     check(ui::valid(captured) && captured.x == 179 && captured.y == 56);
     check(captured.width == 432 && captured.height == 268 && captured.raster_scale == 2);
     check(captured.glyph_mode && captured.rgba.empty() && !captured.glyphs.empty());
-    check(extremes(captured,4)[0]==96*191 && extremes(captured,35)==std::array{96*245,96*547});
-    check(extremes(captured,64)==std::array{96*251,96*553});
+    check(extremes(captured,4)[0]==96*245 && extremes(captured,33)==std::array{96*245,96*547});
+    check(extremes(captured,62)==std::array{96*251,96*553});
     check(wide.glyphs.size()==captured.glyphs.size());
     for (unsigned i=0;i<wide.glyphs.size();++i) {
         check(wide.glyphs[i].size==captured.glyphs[i].size && wide.glyphs[i].y==captured.glyphs[i].y);
@@ -135,7 +136,7 @@ int main() {
     bool original_bounds = true;
     for (unsigned y = 0; y < captured.height * 2; ++y) {
         bool row = false;
-        for (unsigned i = 0; i < 8; ++i) { unsigned start = i ? 31 + (i-1)*29 : 0; row |= y >= start * 2 && y < (start + 14) * 2; }
+        for (unsigned i = 0; i < 8; ++i) { unsigned start = i ? 29 + (i-1)*29 : 0; row |= y >= start * 2 && y < (start + 14) * 2; }
         for (unsigned x = 0; x < captured.width * 2; ++x)
             if (captured.rgba[y * captured.width * 2 + x] >> 24) original_bounds &= row && x >= 24;
     }
@@ -165,7 +166,7 @@ int main() {
     check(page::draw_native_list(c,b)==2 && ui::valid(captured));
     check(std::any_of(captured.glyphs.begin(),captured.glyphs.end(),[](const auto &q){return q.fraction24!=0;}));
     for(unsigned row=0;row<7;++row) {
-        const int y=35+int(row)*29;
+        const int y=33+int(row)*29;
         const auto x=extremes(captured,y);
         check(page::pointer_draw.bounds[row]==std::array{x[0],96*(52+y),x[1],96*(52+y+14)});
     }

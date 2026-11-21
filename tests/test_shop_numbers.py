@@ -1,5 +1,6 @@
 """Original type20/type21 numeric producer packets and scoped transformation."""
 from pathlib import Path
+from shop_wide_slices import numeric_fixture
 import hashlib,os,re,sys,subprocess,shlex,tempfile
 ROOT=Path(__file__).resolve().parents[1]
 def main():
@@ -19,9 +20,15 @@ def main():
   labels=re.findall(r'^(L_[A-F0-9]+):',body,re.M)
   body=re.sub(r'if \(t - 0x[0-9A-F]+u < 16384u\).*?\[\[clang::musttail\]\] return dispatch\(c, 0u, depth\);','switch(t){'+''.join(f'case 0x{x[2:]}:goto {x};' for x in labels)+'default:throw std::runtime_error("local dispatch");}',body)
   bodies+=f'void {name}(Cpu&c,unsigned depth){{\n'+body+'}\n'
- text=(ROOT/'tests/shop_numbers.cpp').read_text().replace('// PRODUCERS',bodies)
+ text=numeric_fixture(ROOT/'tests/shop_numbers.cpp', bodies)
  with tempfile.TemporaryDirectory() as d:
   q=Path(d);(q/'test.cpp').write_text(text);flags=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie'] if os.environ.get('AT1_SYSTEM_MENU_SANITIZE')=='1' else []
   subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes',*flags,'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(q/'test.cpp'),str(ROOT/'native/at1_widescreen.cpp'),'-o',str(q/'test')],check=True)
   subprocess.run([str(q/'test'),str(elf)],check=True)
+
+
+def test_shop_numbers(wide_stage):
+    main()
+
+
 if __name__=='__main__':main()

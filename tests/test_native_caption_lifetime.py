@@ -23,8 +23,9 @@ def caption_lifetime_cpu(tmp_path_factory):
     executable = out / 'caption-lifetime'
     subprocess.run([
         'g++', '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror',
-        '-fsanitize=undefined', '-fno-sanitize-recover=all',
+        '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
         '-I' + str(out), '-I' + str(ROOT / 'native'), '-I' + str(runtime / 'include'),
+        '-I' + str(runtime / 'src'),
         str(ROOT / 'tests/native_caption_lifetime_cpu.cpp'), '-o', str(executable),
     ], check=True, timeout=45)
     return executable

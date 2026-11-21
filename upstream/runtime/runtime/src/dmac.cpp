@@ -14,6 +14,7 @@
 #include "at1_scene_capture.hpp"
 #include "at1_model_transport.hpp"
 #include "at1_hse_dma_hooks.hpp"
+#include "at1_q38_source.hpp"
 #include "gs/queue.hpp"
 #include <optional>
 #include "vif.hpp"
@@ -115,6 +116,7 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
         vif::transfer(1, data, qwc); break;
     case 2: {
         const auto deliver_gif = [&](const std::uint8_t *data, std::span<const at1_scene_capture::hse_gif::Claim> hse = {}) {
+            const auto fringe=q38_source::take(address,{data,bytes},(g_ch[2].chcr&0xdu)==1u && !ee::live::has_loaded_libraries());
             // Observe only value-owned ranges in the pinned HSE flush scope. This
             // does not change the ordinary GIF route or confer scene permission.
             if(at1_hse_dma_hooks::active) at1_hse_dma_hooks::observe_dma(address,{data,bytes},(g_ch[2].chcr&0xdu)==1u,ee::live::has_loaded_libraries());
@@ -139,8 +141,17 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
             // Ordinary RAM GIF transfers do not consume an original scratch bank.
             // Caption and the separate 112-byte scene owner keep precedence.
             // Their earlier branches retire this diagnostic join, never post twice.
+            if (address<kRamSize && address<atlas_dma::high && std::uint64_t(address)+bytes>atlas_dma::low) {
+                atlas_dma::Message atlas{};
+                const bool normal=(g_ch[2].chcr&0xdu)==1u && !ee::live::has_loaded_libraries();
+                if (atlas_dma::seal(address,{data,bytes},normal,atlas)) {
+                    gif::transfer_atlas(atlas);
+                    return;
+                }
+            }
             if (scene) gif::transfer_scene(*scene);
             else if (!hse.empty()) gif::transfer_hse(data,qwc,hse);
+            else if (fringe.invocation) gif::transfer_q38(data,qwc,fringe);
             else gif::transfer(3, data, qwc);
         };
         if (at1_scene_capture::enabled.load(std::memory_order_relaxed) && at1_scene_capture::frame_number)
@@ -539,6 +550,7 @@ std::size_t ipu_push_many(const std::uint8_t *qwords, std::size_t count) {
 void reset() {
     model_marker(at1::model_transport::sender.cancel());
     scratch_revision::invalidate();
+    atlas_dma::reset_epoch();
     at1_scene_capture::retire_for_guest_reset();
     at1::native_packets::discard_pending();
     for (Channel &c : g_ch) c = Channel{};

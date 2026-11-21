@@ -22,9 +22,9 @@ Bytes reglist(std::uint64_t regs,std::initializer_list<std::uint64_t> values) {
     put(p,0,0x8001ull|(1ull<<58)|(std::uint64_t(values.size()&15)<<60));put(p,8,regs);
     unsigned at=16;for(auto value:values){put(p,at,value);at+=8;}return p;
 }
-Bytes bar() {return reglist(0x5510,{0x146,0x3f800000807f3f1full,xyz(20,30),xyz(100,38)});}
-Vertex witness(unsigned offset,std::uint64_t actual,unsigned index=0) {
-    Vertex v{};v.offset=offset;v.owner=0x2e75c0;v.family=hud::Family::party;
+Bytes bar() {return reglist(0x5510,{0x46,0x3f800000807f3f1full,xyz(20,30),xyz(100,38)});}
+Vertex witness(unsigned offset,std::uint64_t actual,unsigned index=0,hud::Family family=hud::Family::encounter) {
+    Vertex v{};v.offset=offset;v.owner=0x2e75c0;v.family=family;
     v.original=xyz(index?90:10,index?38:30);v.actual=actual;v.frame=77;
     v.display={1920,1080,3840,2160,9};return v;
 }
@@ -36,8 +36,10 @@ void copy_source(unsigned bank,std::span<const std::uint8_t> p) {
     ps2::scratch_revision::written(bank,unsigned(p.size()));std::memcpy(ps2::g_spr+bank,p.data(),p.size());
 }
 void stage_vertex(const Vertex &v) {expect(hud::stage(v),"authentic endpoint refused at producer");}
-void stage_pair(unsigned bank,std::span<const std::uint8_t> p,unsigned first,unsigned second) {
-    stage_vertex(witness(bank+first,get(p,first)));stage_vertex(witness(bank+second,get(p,second),1));
+void stage_pair(unsigned bank,std::span<const std::uint8_t> p,unsigned first,unsigned second,
+                hud::Family family=hud::Family::encounter) {
+    stage_vertex(witness(bank+first,get(p,first),0,family));
+    stage_vertex(witness(bank+second,get(p,second),1,family));
 }
 std::vector<ps2::gs::HudWrite> ordinary_pairs() {
     std::vector<ps2::gs::HudWrite> result;
@@ -91,7 +93,7 @@ void coherence_and_lane_revisions() {
         if(mismatch==1)++second.frame;
         if(mismatch==2)++second.display.revision;
         if(mismatch==3)++second.display.client_width;
-        if(mismatch==4)second.family=hud::Family::encounter;
+        if(mismatch==4)second.family=hud::Family::dialogue_advance;
         if(mismatch==5)second.actual^=1;
         if(mismatch!=6)stage_vertex(first);
         if(mismatch!=7)stage_vertex(second);
@@ -191,8 +193,9 @@ void reset_replay_and_rejected_envelopes() {
     ps2::gif::render_native(extra);expect(ordinary_pairs().size()==1,"free registry slot could not admit a fresh source");
 }
 void caption_coexistence() {
-    for(unsigned mode=0;mode<3;++mode)for(unsigned variant=0;variant<3;++variant) {
-        fresh_hud(mode);const auto p=packet(8);copy_source(0,p);stage_pair(0,p,48,64);
+    for(unsigned mode=0;mode<3;++mode)for(unsigned variant=0;variant<3;++variant)
+      for(auto family:{hud::Family::dialogue_advance,hud::Family::party}) {
+        fresh_hud(mode);const auto p=packet(8);copy_source(0,p);stage_pair(0,p,48,64,family);
         expect(native::stage(0,p,canvas(p)),"caption+HUD source stage failed");
         Message m;expect(native::seal(0,p,m) && m.claim_count==1 && m.hud.count==2,"envelope dropped one metadata family");
         if(variant==1)ps2::gs::reject_gpu=true;
@@ -200,8 +203,9 @@ void caption_coexistence() {
         ps2::gif::transfer_native(m);flush();
         expect(ps2::gs::writes==expected(p),"HUD changed caption replacement/fallback retirement");
         expect(ps2::gs::native_draws==(variant==1?0u:1u),"HUD changed legacy caption admission");
-        expect(ps2::gs::caption_hud.size()==(variant==0?1u:0u),"caption scope accepted corrupted HUD endpoint bytes");
-        expect(ordinary_pairs().size()==(variant==1?1u:0u),"caption fallback did not preserve the ordinary HUD endpoint route");
+        const bool window_owned=family!=hud::Family::party;
+        expect(ps2::gs::caption_hud.size()==(window_owned && variant==0?1u:0u),"caption used the wrong HUD target");
+        expect(ordinary_pairs().size()==(window_owned && variant==1?1u:0u),"caption fallback used the wrong HUD target");
         expect(hud::active==nullptr,"caption scope escaped its callback");
     }
 }
@@ -218,13 +222,70 @@ void packed_primitive_barrier() {
     // unauthenticated C. A and B must not form a pair across that transition.
     assert_no_scope();expect(ps2::gs::g_state.count==0,"mixed PACKED/REGLIST primitive was not retired");
 }
+void portrait_rollover() {
+    constexpr std::array<unsigned,2> qwc{505,352};
+    std::array<Bytes,2> banks{Bytes(qwc[0]*16),Bytes(qwc[1]*16)};
+    // Captured split size and order, with distinguishable original 80-byte
+    // REGLIST packets in otherwise legal zero-length EOP tags.
+    for(unsigned part=0;part<11;++part) {
+        const auto p=packet(part+1);
+        const unsigned b=part==10, off=b?0:(qwc[0]-50)*16+part*80;
+        std::memcpy(banks[b].data()+off,p.data(),p.size());
+    }
+    for(unsigned mode=0;mode<3;++mode)for(unsigned variant=0;variant<6;++variant) {
+        fresh_hud(mode);
+        const auto deliver=[&](unsigned bank) {
+            ps2::dma_fixture::deliver(2,0x80000000u|((1-bank)*8192u),qwc[bank]);
+        };
+        copy_source(8192,banks[0]);copy_source(0,banks[1]);
+        deliver(0);deliver(1);flush();
+        const auto baseline=ps2::gs::writes;
+        expect(baseline.size()==88,"unannotated rollover did not execute all original writes");
+
+        fresh_hud(mode);copy_source(8192,banks[0]);copy_source(0,banks[1]);
+        const auto born=hud::epoch.load();
+        // Replay a delayed producer holding a pre-reset invocation. The
+        // byte and write-revision checks still match; its lifetime must not.
+        if(variant==5)native::reset();
+        for(unsigned part=0;part<11;++part) {
+            const unsigned b=part==10, off=b?0:(qwc[0]-50)*16+part*80;
+            const unsigned base=(1-b)*8192+off;
+            const auto stamp=ps2::scratch_revision::snapshot80(base);
+            for(unsigned xyz_at:{48u,64u}) {
+                auto v=witness(base+xyz_at,get(banks[b],off+xyz_at),0,hud::Family::portrait_left);
+                v.original=v.actual;v.reserved=22;v.epoch=born;v.portrait={1001,static_cast<std::uint16_t>(part),7};
+                if(variant==2 && b && xyz_at==64) ++v.portrait.invocation;
+                if(variant==3 && b && xyz_at==64) --v.portrait.ordinal;
+                expect(hud::stage(v,stamp)==(variant!=5),"portrait endpoint accepted in the wrong producer epoch");
+            }
+        }
+        if(variant==1)ps2::scratch_revision::written(56,1); // equal UV bytes before seal
+        deliver(0);
+        // After seal the scratch bank can be reused with no effect on the copy.
+        ps2::scratch_revision::written(8192,qwc[0]*16);
+        if(variant==4)native::reset();
+        deliver(1);flush();
+        std::vector<unsigned> ordinals;
+        for(const auto &w:ps2::gs::hud_writes) if(w.portrait) {
+            expect(w.reg==5 && w.before==1 && !w.pair,"portrait intent escaped its second XYZ2");
+            expect(w.portrait->first.portrait==w.portrait->second.portrait,
+                   "two different intents were joined as one sprite");
+            ordinals.push_back(w.portrait->first.portrait.ordinal);
+        }
+        const unsigned expected_count=variant==5 ? 0 : variant==4 ? (mode?0:10) : variant ? 10 : 11;
+        expect(ordinals.size()==expected_count,"validated fragments did not survive the original DMA split");
+        for(unsigned i=0;i<ordinals.size();++i)expect(ordinals[i]==i,"source ordering changed");
+        expect(ps2::gs::writes==baseline,"portrait intents changed original GS register writes");
+        expect(!hud::active && !hud::active_portrait,"source scope escaped its draw");
+    }
+}
 }
 int main(){try{
     at1::native_ui::packet_consumer::consume.store(ps2::gs::consume_native_packet);
     at1::native_ui::packet_consumer::invalidate_claims.store(at1::native_packets::reset);
     hud_test::immutable_and_short_packets();hud_test::coherence_and_lane_revisions();
     hud_test::terminal_fallback();hud_test::reset_replay_and_rejected_envelopes();
-    hud_test::caption_coexistence();hud_test::packed_primitive_barrier();
+    hud_test::caption_coexistence();hud_test::packed_primitive_barrier();hud_test::portrait_rollover();
     std::cout<<"NATIVE_HUD_TRANSPORT PASS "<<hud_test::assertions<<" checks / "<<hud_test::scenarios
              <<" scenarios; actual DMA/GIF/GsSink; immutable EE-VU-render; GS PRIM/count/XYZ2 boundary; no GPU/game claim\n";
 }catch(const std::exception &e){std::cerr<<"NATIVE_HUD_TRANSPORT FAIL "<<e.what()<<'\n';return 1;}}

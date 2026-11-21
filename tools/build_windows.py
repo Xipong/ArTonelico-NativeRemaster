@@ -86,30 +86,39 @@ DESKTOP_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('desktop')
 RECIPE_DESKTOP_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('recipe_desktop')
 
 
-TEXT_NATIVE_SOURCES = {
-    'native/' + name + ext: 'runtime/' + ('include/' if ext == '.hpp' else 'src/') + name + ext
-    for name in ('at1_text_bootstrap', 'at1_text_overlay') for ext in ('.hpp', '.cpp')}
-TEXT_NATIVE_SOURCES['native/at1_text_flow.hpp'] = 'runtime/include/at1_text_flow.hpp'
-RU_NATIVE_SOURCES = {
-    'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
-    for name in ('at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp',
-                 'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
-                 'at1_input_prompts.hpp', 'at1_input_prompts.cpp', 'at1_text_layout.hpp')}
+def native_mirrors(*filenames: str) -> dict[str, str]:
+    """Default layout of named adapter files; GPU/host exceptions stay explicit."""
+    return {'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
+            for name in filenames}
 
-SYSTEM_NATIVE_SOURCES = {
-    'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
-    for name in ('at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_ui_coordinates.hpp', 'at1_window_ui.hpp', 'at1_pc_settings_model.hpp')}
+
+TEXT_NATIVE_SOURCES = native_mirrors(
+    'at1_text_bootstrap.hpp', 'at1_text_bootstrap.cpp', 'at1_text_overlay.hpp',
+    'at1_text_overlay.cpp', 'at1_text_flow.hpp',
+)
+
+RU_NATIVE_SOURCES = native_mirrors(
+    'at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp',
+    'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
+    'at1_input_prompts.hpp', 'at1_input_prompts.cpp', 'at1_text_layout.hpp',
+)
+
+SYSTEM_NATIVE_SOURCES = native_mirrors(
+    'at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_ui_coordinates.hpp',
+    'at1_window_ui.hpp', 'at1_pc_settings_model.hpp',
+)
 SYSTEM_NATIVE_SOURCES['native/at1_native_ui_bridge.hpp'] = 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp'
 
+NAME_NATIVE_SOURCES = native_mirrors(
+    'at1_name_text.hpp', 'at1_name_text.cpp',
+)
 
-NAME_NATIVE_SOURCES = {
-    'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
-    for name in ('at1_name_text.hpp', 'at1_name_text.cpp')}
+TEXTURE_LABEL_NATIVE_SOURCES = native_mirrors(
+    'at1_texture_labels.hpp', 'at1_texture_labels.cpp', 'at1_ui_coordinates.hpp',
+    'at1_battle_names.hpp', 'at1_rodin_pc_font.hpp', 'at1_battle_commands.hpp',
+    'at1_native_packets.hpp', 'at1_hud_packets.hpp', 'at1_caption_transport.hpp', 'at1_utf8.hpp',
+)
 
-TEXTURE_LABEL_NATIVE_SOURCES = {
-    'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
-    for name in ('at1_texture_labels.hpp', 'at1_texture_labels.cpp', 'at1_ui_coordinates.hpp',
-                 'at1_battle_names.hpp', 'at1_rodin_pc_font.hpp', 'at1_battle_commands.hpp', 'at1_native_packets.hpp', 'at1_hud_packets.hpp', 'at1_caption_transport.hpp', 'at1_utf8.hpp')}
 TEXTURE_LABEL_RECEIPT = 'at1-texture-label-instrumentation.json'
 TEXTURE_LABEL_PROFILE = 'config/game-bindings/slps-25604-texture-labels.json'
 TEXTURE_LABEL_TOOLS = ('tools/instrument_texture_label_units.py', 'tools/build_native_labels.py',
@@ -198,50 +207,25 @@ HD_NATIVE_SOURCES = {
     'native/at1_hd_replacement_stream.hpp': 'runtime/src/gs/gpu/replacement_stream.hpp',
 }
 HD_SAMPLING_SOURCE = 'native/at1_hd_sampling.wgsl'
-SLICE_NATIVE_SOURCES = {
-    'native/' + stem + ext: 'runtime/' + ('src/' if ext == '.cpp' else 'include/') + stem + ext
-    for stem in ('at1_native_resources', 'at1_native_lzr', 'at1_native_strings', 'at1_native_memory', 'at1_native_music') for ext in ('.hpp', '.cpp')}
-SLICE_NATIVE_SOURCES['native/at1_audio_codec.hpp'] = 'runtime/include/at1_audio_codec.hpp'
-SLICE_NATIVE_SOURCES['native/at1_audio_contract.hpp'] = 'runtime/include/at1_audio_contract.hpp'
-SLICE_NATIVE_SOURCES['native/at1_audio_trace.hpp'] = 'runtime/include/at1_audio_trace.hpp'
-SLICE_NATIVE_SOURCES['native/at1_audio_loop_contract.hpp'] = 'runtime/include/at1_audio_loop_contract.hpp'
-SLICE_NATIVE_SOURCES['native/at1_audio_guest_read.inc'] = 'runtime/include/at1_audio_guest_read.inc'
-SLICE_NATIVE_SOURCES['native/at1_audio_trace.inc'] = 'runtime/include/at1_audio_trace.inc'
-SLICE_NATIVE_SOURCES['native/at1_audio_replacement.inc'] = 'runtime/include/at1_audio_replacement.inc'
-SLICE_NATIVE_SOURCES['native/at1_audio_loop.inc'] = 'runtime/include/at1_audio_loop.inc'
-SLICE_NATIVE_SOURCES['native/at1_audio_adx.inc'] = 'runtime/include/at1_audio_adx.inc'
-SLICE_NATIVE_SOURCES['native/at1_resource_manifest.hpp'] = 'runtime/include/at1_resource_manifest.hpp'
-for ext, folder in (('hpp', 'include'), ('cpp', 'src')):
-    SLICE_NATIVE_SOURCES[f'native/at1_event_script.{ext}'] = f'runtime/{folder}/at1_event_script.{ext}'
-SLICE_NATIVE_SOURCES['native/at1_resource_identity.hpp'] = 'runtime/include/at1_resource_identity.hpp'
-SLICE_NATIVE_SOURCES['native/at1_resource_provider.hpp'] = 'runtime/include/at1_resource_provider.hpp'
-SLICE_NATIVE_SOURCES['native/at1_resource_package.hpp'] = 'runtime/include/at1_resource_package.hpp'
-SLICE_NATIVE_SOURCES['native/at1_resource_package.cpp'] = 'runtime/src/at1_resource_package.cpp'
-SLICE_NATIVE_SOURCES['native/at1_resource_file.hpp'] = 'runtime/include/at1_resource_file.hpp'
-SLICE_NATIVE_SOURCES['native/at1_resource_file.cpp'] = 'runtime/src/at1_resource_file.cpp'
-SLICE_NATIVE_SOURCES['native/at1_event_vm.hpp'] = 'runtime/include/at1_event_vm.hpp'
-SLICE_NATIVE_SOURCES['native/at1_item_effects.hpp'] = 'runtime/include/at1_item_effects.hpp'
-SLICE_NATIVE_SOURCES['native/at1_scene_registry.hpp'] = 'runtime/include/at1_scene_registry.hpp'
-SLICE_NATIVE_SOURCES['native/at1_scene_capture.hpp'] = 'runtime/include/at1_scene_capture.hpp'
-SLICE_NATIVE_SOURCES['native/at1_hse_owner_epoch.hpp'] = 'runtime/include/at1_hse_owner_epoch.hpp'
-SLICE_NATIVE_SOURCES['native/at1_hse_actor_session.hpp'] = 'runtime/include/at1_hse_actor_session.hpp'
-SLICE_NATIVE_SOURCES['native/at1_hse_owner_layout.hpp'] = 'runtime/include/at1_hse_owner_layout.hpp'
-SLICE_NATIVE_SOURCES['native/at1_hse_source_signatures.hpp'] = 'runtime/include/at1_hse_source_signatures.hpp'
-SLICE_NATIVE_SOURCES['native/at1_hse_hook_contexts.hpp'] = 'runtime/include/at1_hse_hook_contexts.hpp'
-SLICE_NATIVE_SOURCES['native/at1_hse_register_bridge.hpp'] = 'runtime/include/at1_hse_register_bridge.hpp'
-SLICE_NATIVE_SOURCES['native/at1_hse_source_calls.hpp'] = 'runtime/include/at1_hse_source_calls.hpp'
-SLICE_NATIVE_SOURCES['native/at1_hse_owner_hooks.hpp'] = 'runtime/include/at1_hse_owner_hooks.hpp'
-SLICE_NATIVE_SOURCES['native/at1_hse_source_adapter.hpp'] = 'runtime/include/at1_hse_source_adapter.hpp'
-SLICE_NATIVE_SOURCES['native/at1_hse_owner_observation.hpp'] = 'runtime/include/at1_hse_owner_observation.hpp'
-SLICE_NATIVE_SOURCES['native/at1_hse_provisional_ranges.hpp'] = 'runtime/include/at1_hse_provisional_ranges.hpp'
-SLICE_NATIVE_SOURCES['native/at1_hse_dma_hooks.hpp'] = 'runtime/include/at1_hse_dma_hooks.hpp'
-SLICE_NATIVE_SOURCES['native/at1_model_resource.hpp'] = 'runtime/include/at1_model_resource.hpp'
-SLICE_NATIVE_SOURCES['native/at1_model_sha256.hpp'] = 'runtime/include/at1_model_sha256.hpp'
-SLICE_NATIVE_SOURCES['native/at1_model_resource_hooks.hpp'] = 'runtime/include/at1_model_resource_hooks.hpp'
-SLICE_NATIVE_SOURCES['native/at1_model_visibility.hpp'] = 'runtime/include/at1_model_visibility.hpp'
-SLICE_NATIVE_SOURCES['native/at1_model_visibility_sources.hpp'] = 'runtime/include/at1_model_visibility_sources.hpp'
+SLICE_NATIVE_SOURCES = native_mirrors(
+    'at1_native_resources.hpp', 'at1_native_resources.cpp', 'at1_native_lzr.hpp',
+    'at1_native_lzr.cpp', 'at1_native_strings.hpp', 'at1_native_strings.cpp',
+    'at1_native_memory.hpp', 'at1_native_memory.cpp', 'at1_native_music.hpp', 'at1_native_music.cpp',
+    'at1_audio_codec.hpp', 'at1_audio_contract.hpp', 'at1_audio_trace.hpp',
+    'at1_audio_loop_contract.hpp', 'at1_audio_guest_read.inc', 'at1_audio_trace.inc',
+    'at1_audio_replacement.inc', 'at1_audio_loop.inc', 'at1_audio_adx.inc',
+    'at1_resource_manifest.hpp', 'at1_event_script.hpp', 'at1_event_script.cpp',
+    'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_resource_package.hpp',
+    'at1_resource_package.cpp', 'at1_resource_file.hpp', 'at1_resource_file.cpp', 'at1_event_vm.hpp',
+    'at1_item_effects.hpp', 'at1_scene_registry.hpp', 'at1_scene_capture.hpp',
+    'at1_hse_owner_epoch.hpp', 'at1_hse_actor_session.hpp', 'at1_hse_owner_layout.hpp',
+    'at1_hse_source_signatures.hpp', 'at1_hse_hook_contexts.hpp', 'at1_hse_register_bridge.hpp',
+    'at1_hse_source_calls.hpp', 'at1_hse_owner_hooks.hpp', 'at1_hse_source_adapter.hpp',
+    'at1_hse_owner_observation.hpp', 'at1_hse_provisional_ranges.hpp', 'at1_hse_dma_hooks.hpp',
+    'at1_model_resource.hpp', 'at1_model_sha256.hpp', 'at1_model_resource_hooks.hpp',
+    'at1_model_visibility.hpp', 'at1_model_visibility_sources.hpp', 'at1_scene_provenance.hpp',
+)
 
-SLICE_NATIVE_SOURCES['native/at1_scene_provenance.hpp'] = 'runtime/include/at1_scene_provenance.hpp'
 SLICE_RECEIPTS = {'resource': 'at1-resource-instrumentation.json', 'audio': 'at1-audio-instrumentation.json'}
 SLICE_FORMATS = {'resource': 'at1-resource-aot-output-v1', 'audio': 'at1-audio-native-block-v8'}
 SLICE_STEMS = {'resource': 'at1_native_resources', 'audio': 'at1_native_music'}
@@ -253,12 +237,11 @@ ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp', 'runtime/include/ps2/nativ
                'runtime/src/iop/native_music_source_block.hpp',
                'runtime/src/iop/native_music_replacement.hpp',
                'runtime/src/iop/native_lossless_game.cpp', 'runtime/src/iop/vendor/dr_flac.h')
-GAME_DATA_NATIVE_SOURCES = {
-    'native/at1_installed_rpk.hpp': 'runtime/include/at1_installed_rpk.hpp',
-    'native/at1_installed_stream.hpp': 'runtime/include/at1_installed_stream.hpp',
-    'native/at1_game_data_layout.hpp': 'runtime/include/at1_game_data_layout.hpp',
-    'native/at1_game_data_layout.cpp': 'runtime/src/at1_game_data_layout.cpp',
-}
+GAME_DATA_NATIVE_SOURCES = native_mirrors(
+    'at1_installed_rpk.hpp', 'at1_installed_stream.hpp', 'at1_game_data_layout.hpp',
+    'at1_game_data_layout.cpp',
+)
+
 CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for size in (32, 48, 64))
 
 
@@ -336,7 +319,7 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
     labels = labels or 'runtime/src/at1_texture_labels.cpp' in cmake_source
     system_source = runtime / 'runtime/src/system.cpp'
     labels = labels or (system_source.is_file() and 'at1_texture_labels' in system_source.read_text())
-    system = (ui_text_hooks or labels or (cmake.is_file() and 'runtime/src/at1_system_menu.cpp' in cmake.read_text())
+    system = (ui_text_hooks or labels or 'runtime/src/at1_system_menu.cpp' in cmake_source
               or any((runtime / name).exists() or (runtime / name).is_symlink()
                      for name in SYSTEM_NATIVE_SOURCES.values() if Path(name).name not in HOST_SUPPORT_HEADERS))
     hd = complete or any((runtime / name).exists() or (runtime / name).is_symlink()
@@ -373,20 +356,17 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
         result[public] = digest(canonical)
         if digest(path) != result[public]:
             raise ValueError('canonical native/runtime source mismatch: ' + staged)
-    if system:
-        cmake = runtime / 'CMakeLists.txt'
-        if not cmake.is_file() or 'runtime/src/at1_system_menu.cpp' not in cmake.read_text():
-            raise ValueError('native System source absent from runtime CMake consumer')
-    if labels and 'runtime/src/at1_texture_labels.cpp' not in cmake.read_text():
+    if system and 'runtime/src/at1_system_menu.cpp' not in cmake_source:
+        raise ValueError('native System source absent from runtime CMake consumer')
+    if labels and 'runtime/src/at1_texture_labels.cpp' not in cmake_source:
         raise ValueError('native texture-label source absent from runtime CMake consumer')
     if slices:
         resource_profile(project).validate_manifest(project)
-        cmake = (runtime / 'CMakeLists.txt').read_text()
         for name in (*SLICE_NATIVE_SOURCES.values(), *ADX_SOURCES):
             path = runtime / name
             if not path.is_file() or path.is_symlink():
                 raise ValueError('native slice runtime source missing: ' + name)
-            if name.endswith('.cpp') and name not in cmake:
+            if name.endswith('.cpp') and name not in cmake_source:
                 raise ValueError('native slice source absent from runtime CMake: ' + name)
     if game_data:
         if not component_cmake:
@@ -403,7 +383,7 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
         shader = runtime / 'runtime/src/gs/gpu/gs.wgsl'
         if not code or not shader.is_file() or shader.is_symlink() or shader.read_bytes().count(code) != 1:
             raise ValueError('canonical native HD sampling/runtime shader mismatch')
-        if 'runtime/src/gs/gpu/at1_hd_textures.cpp' not in (runtime / 'CMakeLists.txt').read_text():
+        if 'runtime/src/gs/gpu/at1_hd_textures.cpp' not in cmake_source:
             raise ValueError('native HD source absent from runtime CMake consumer')
         result[HD_SAMPLING_SOURCE] = digest(fragment)
     return result

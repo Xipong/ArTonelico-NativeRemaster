@@ -43,9 +43,13 @@ def run(args):
 def production(tmp_path_factory):
     assert os.environ.get('AGENT_OBJ_DIR'), 'run through agent-storage'
     root = tmp_path_factory.mktemp('production-state-layout')
+    sources = [P / 'tests/native_state_layout_fixture.cpp', *(P / 'native' / name for name in (
+        'at1_native_resources.cpp', 'at1_resource_package.cpp', 'at1_resource_file.cpp',
+        'at1_native_lzr.cpp', 'at1_native_strings.cpp'))]
     inputs = [R / 'src/system.cpp', R / 'include/ps2/state.hpp', R / 'include/ps2/cpu.hpp',
-              R / 'include/ps2/memory.hpp', P / 'native/at1_native_resources.hpp',
-              P / 'native/at1_native_resources.cpp', P / 'tests/native_state_layout_fixture.cpp']
+              R / 'include/ps2/memory.hpp', *(P / 'native' / name for name in (
+                  'at1_native_resources.hpp', 'at1_resource_file.hpp', 'at1_native_lzr.hpp',
+                  'at1_native_strings.hpp')), *sources]
     hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
     source = inputs[0].read_text()
     body = re.search(r'^void machine_state\(state::Stream &s\) \{.*?^\}', source, re.M | re.S)[0]
@@ -58,8 +62,7 @@ def production(tmp_path_factory):
     compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
     assert compiler, 'a host C++20 compiler is required'
     run([*compiler, '-std=c++20', '-O1', '-g0', '-I'+str(root), '-I'+str(P/'native'),
-         '-I'+str(R/'include'), P/'tests/native_state_layout_fixture.cpp',
-         P/'native/at1_native_resources.cpp', '-o', exe])
+         '-I'+str(R/'include'), *sources, '-o', exe])
     info = json.loads(run([exe, 'write', BLOB, root]))
     assert info['cpu_size'] == layout.CPU_SIZE and info['pc_offset'] == layout.CPU_PC_OFFSET
     assert tuple(info['name_sizes']) == layout.RESOURCE_NAME_SIZES

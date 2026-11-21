@@ -65,8 +65,8 @@ def main():
         present=out/'host-presentation.exe'
         source=(R/'host/window.cpp').read_text()
         slices=[]
-        for name in ['refresh_title','draw_menu_sdl','menu_show_again','service_sdl_presentation','presentation_wait_timeout','show_pixels','queued_ms','process_cpu_seconds','resident_mb','show_speed']:
-            match=re.search(r'^(?:void|double|int) '+name+r'\([^\n]*\) \{',source,re.M)
+        for name in ['refresh_title','menu_show_again','service_gpu_presentation','capture_holds_source','presentation_wait_timeout','queued_ms','process_cpu_seconds','resident_mb','show_speed']:
+            match=re.search(r'^(?:void|bool|double|int) '+name+r'\([^\n]*\) \{',source,re.M)
             if not match:raise RuntimeError('missing exact window boundary function: '+name)
             start=match.start();opening=match.end()-1;depth=0
             # Ignore braces in comments/literals; preserve every source byte.
@@ -80,11 +80,10 @@ def main():
         generated='\n\n'.join(slices)+'\n'
         (out/'window_boundary_slice.hpp').write_text(generated)
         receipt['window_boundary_slice_sha256']=hashlib.sha256(generated.encode()).hexdigest()
-        run([compiler,*flags,'-I'+win(out),win(P/'tests/host_presentation_win32.cpp'),win(R/'host/keymap.cpp'),'-L'+win(sdk/'lib'),'-lSDL2.dll','-luser32','-lpsapi','-Wl,--gc-sections','-o',win(present)],env=env)
+        run([compiler,*flags,'-DPS2_GPU','-I'+win(out),win(P/'tests/host_presentation_win32.cpp'),win(R/'host/keymap.cpp'),'-L'+win(sdk/'lib'),'-lSDL2.dll','-luser32','-lpsapi','-Wl,--gc-sections','-o',win(present)],env=env)
         present.chmod(0o755);run([present,win(out/'host-presentation.json')],env=env)
         receipt['presentation']=json.loads((out/'host-presentation.json').read_text())
-        run([compiler,*flags,'-fsyntax-only',win(R/'host/window.cpp')],env=env)
-        receipt['window_syntax']='passed'
+        # The shipping window has a single WGPU presentation owner.
         run([compiler,*flags,'-DPS2_GPU','-fsyntax-only',win(R/'host/window.cpp')],env=env)
         receipt['window_gpu_syntax']='passed'
         if not options.presentation_only:
@@ -102,6 +101,6 @@ def main():
     (out/'pc-input-receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
     print(json.dumps({'status':receipt['status'],'native_checks':receipt.get('native',{}).get('checks'),
         'presentation_checks':receipt.get('presentation',{}).get('checks'),'measurements':receipt.get('presentation',{}).get('measurements'),
-        'window_syntax':receipt.get('window_syntax'),'window_gpu_syntax':receipt.get('window_gpu_syntax'),'aot':receipt.get('aot'),'error':receipt.get('error')}))
+        'window_gpu_syntax':receipt.get('window_gpu_syntax'),'aot':receipt.get('aot'),'error':receipt.get('error')}))
     return receipt['status']!='passed'
 if __name__=='__main__':raise SystemExit(main())

@@ -33,7 +33,7 @@ def test_native_caption_gs_state_retirement():
     gif_body = scope(gif, 'struct Path {') + ';\n'
     gif_body += 'std::uint64_t g_tags[4][4]{},g_last_tag[4][2]{}; int g_missing[4]{};\n'
     gif_body += 'void note(int,int,unsigned,char,unsigned){throw std::runtime_error("unexpected GIF register");}\n'
-    gif_body += 'struct Sink { int path=1;\n' + scope(gif, 'void tag(const Path &p, const Reg128 &q) {') + '\n'
+    gif_body += 'struct Sink { int path=1; at1::hud_packets::Walker hud{};\n' + scope(gif, 'void tag(const Path &p, const Reg128 &q) {') + '\n'
     gif_body += scope(gif, 'void reglist(std::uint32_t reg, std::uint64_t value) {') + '\n'
     gif_body += '''static bool runs(std::uint64_t,unsigned){return false;}
 void packed(unsigned,const Reg128&){throw std::runtime_error("unexpected PACKED");}

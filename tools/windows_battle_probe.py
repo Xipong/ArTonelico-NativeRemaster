@@ -88,8 +88,10 @@ def window_step(a):
     require(a.pid > 0 and (a.hwnd > 0 or a.action == 'discover'), 'explicit positive PID/HWND required')
     require(a.desktop.startswith(('ArTonelico_', 'AT1')), 'expected an explicitly owned QA desktop name')
     if a.action == 'click':
-        require(a.xy is not None and all(math.isfinite(v) for v in a.xy), 'click needs finite --xy game coordinates')
-        require(0 <= a.xy[0] < 640 and 0 <= a.xy[1] < 448, 'game --xy must be inside 640x448')
+        require((a.xy is None) != (a.client_xy is None), 'click needs exactly one coordinate domain')
+        if a.xy is not None:
+            require(all(math.isfinite(v) for v in a.xy), 'click needs finite --xy game coordinates')
+            require(0 <= a.xy[0] < 640 and 0 <= a.xy[1] < 448, 'game --xy must be inside 640x448')
     import ctypes as C
     from ctypes import wintypes as T
     u, k = C.WinDLL('user32', use_last_error=True), C.WinDLL('kernel32', use_last_error=True)
@@ -170,7 +172,7 @@ def window_step(a):
     require(u.GetGUIThreadInfo(tid,C.byref(g)), 'actual GUI focus unavailable')
     rect=T.RECT(); require(u.GetClientRect(a.hwnd,C.byref(rect)), 'client geometry unavailable')
     width,height=rect.right,rect.bottom
-    result=dict(scope='exact owned HWND Win32 message queue only; not battle acceptance',pid=a.pid,
+    result: dict[str, object] = dict(scope='exact owned HWND Win32 message queue only; not battle acceptance',pid=a.pid,
                 hwnd=hex(a.hwnd),desktop=a.desktop,input_desktop=human,client=[width,height],
                 focused=g.hwndFocus == a.hwnd,action=a.action,exe=str(actual),sha256=a.sha256.lower())
     result.update(active_hwnd=hex(g.hwndActive or 0),foreground_hwnd=hex(u.GetForegroundWindow() or 0))
@@ -184,27 +186,32 @@ def window_step(a):
             require(u.GetWindowThreadProcessId(a.hwnd,C.byref(current)) == tid and current.value == a.pid, 'window identity changed')
             require(u.PostMessageW(a.hwnd,message,wparam,lparam), 'message rejected')
         if a.action == 'click':
-            # Exact non-wide native_video::fit contract, never internal-4x pixels.
-            fw,fh=width,height
-            if width*3 > height*4: fw=height*4//3
-            else: fh=width*3//4
-            require(fw > 0 and fh > 0, 'invalid fitted viewport')
-            x=(width-fw)//2 + int(a.xy[0]*fw/640)
-            y=(height-fh)//2 + int(a.xy[1]*fh/448)
-            require(0 <= x < 32768 and 0 <= y < 32768, 'message coordinate range')
+            if a.client_xy is not None:
+                x,y = a.client_xy  # exact drawable pixels, not GS coordinates
+            else:
+                # Exact non-wide native_video::fit contract, never internal-4x pixels.
+                assert a.xy is not None
+                fw,fh=width,height
+                if width*3 > height*4: fw=height*4//3
+                else: fh=width*3//4
+                require(fw > 0 and fh > 0, 'invalid fitted viewport')
+                x=(width-fw)//2 + int(a.xy[0]*fw/640)
+                y=(height-fh)//2 + int(a.xy[1]*fh/448)
+            require(0 <= x < min(width,32768) and 0 <= y < min(height,32768), 'click outside the verified client')
             xy=(y<<16)|x
             post(0x0201,1,xy); post(0x0202,0,xy)
             result.update(game_xy=a.xy,client_xy=[x,y],queued=['WM_LBUTTONDOWN','WM_LBUTTONUP'])
         elif a.action == 'close':
             post(0x0010,0,0);result['queued']=['WM_CLOSE']
         else:
-            vk,scan=(0x78,0x43) if a.action == 'report' else (0x1b,0x01)
+            vk,scan,label = {'report':(0x78,0x43,'F9'), 'escape':(0x1b,0x01,'Escape'),
+                             'enter':(0x0d,0x1c,'Enter'), 'space':(0x20,0x39,'Space'),
+                             'p':(0x50,0x19,'P'), 'f1':(0x70,0x3b,'F1')}[a.action]
             post(0x0100,vk,1|(scan<<16))
-            # Esc is sampled as a held pad state; do not collapse down/up into
-            # one SDL poll. F9 uses the real keydown event and also tolerates hold.
+            # Preserve a real held interval across SDL polls.
             time.sleep(0.12)
             post(0x0101,vk,1|(scan<<16)|(1<<30)|(1<<31))
-            result['queued']=['F9' if a.action == 'report' else 'Escape']
+            result.update(queued=[label])
     # The OS closes this helper's thread/desktop handle at process exit.
     return result
 
@@ -217,8 +224,10 @@ def main():
     step.add_argument('--pid',type=int,required=True);step.add_argument('--hwnd',type=lambda s:int(s,0),default=0)
     step.add_argument('--desktop',required=True);step.add_argument('--exe',type=Path,required=True)
     step.add_argument('--sha256',required=True)
-    step.add_argument('action',choices=['discover','inspect','click','report','escape','close'])
-    step.add_argument('--xy',nargs=2,type=float,metavar=('GAME_X','GAME_Y'))
+    step.add_argument('action',choices=['discover','inspect','click','report','escape','enter','space','p','f1','close'])
+    points = step.add_mutually_exclusive_group()
+    points.add_argument('--xy',nargs=2,type=float,metavar=('GAME_X','GAME_Y'),help='canonical 4:3 coordinate')
+    points.add_argument('--client-xy',nargs=2,type=int,metavar=('CLIENT_X','CLIENT_Y'),help='exact client pixels from a matching-size render capture')
     a=p.parse_args()
     result=inspect_state(a.path) if a.mode == 'state' else window_step(a)
     print(json.dumps(result,ensure_ascii=False,indent=2))

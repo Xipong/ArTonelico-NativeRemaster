@@ -1,5 +1,6 @@
 """Portable passive clock/command contract tests; no retail assets or device."""
 import importlib.util
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -16,7 +17,7 @@ class MusicClock(unittest.TestCase):
             for sanitizer in (False,True):
                 exe=Path(d)/('trace-'+str(sanitizer))
                 flags=['-fsanitize=undefined','-fno-sanitize-recover=all'] if sanitizer else []
-                subprocess.run(['g++','-std=c++20','-O2','-Wall','-Wextra','-Werror',*flags,
+                subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O2','-Wall','-Wextra','-Werror',*flags,
                     '-I'+str(P/'native'),'-I'+str(P/'upstream/runtime/runtime/include'),
                     str(P/'tests/native_music_trace.cpp'),str(P/'native/at1_native_music.cpp'),'-o',str(exe)],check=True)
                 for mode in capture.MODES:
@@ -31,7 +32,7 @@ class MusicClock(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             d=Path(d);(d/'music_clock_window.inc').write_text(body)
             exe=d/'pipe'
-            subprocess.run(['g++','-std=c++20','-O2','-pthread','-Wall','-Wextra','-Werror',
+            subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O2','-pthread','-Wall','-Wextra','-Werror',
                 '-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(d),
                 '-I'+str(P/'native'),'-I'+str(P/'upstream/runtime/runtime/include'),
                 '-I'+str(P/'upstream/runtime/host'),str(P/'tests/native_music_clock_pipe.cpp'),
@@ -50,11 +51,21 @@ class MusicClock(unittest.TestCase):
 
     def test_production_binding_and_mirrors(self):
         main=(P/'upstream/runtime/host/main.cpp').read_text()
-        segment=main[main.index('if (ps2::os::env("AT1_NATIVE_MUSIC_TRACE") == "1")'):]
-        self.assertIn('configure_trace(verified_loaded_elf_sha256, +[]() noexcept',segment)
-        self.assertIn('clock = music_trace_pipe_clock();',segment)
-        self.assertIn('clock.ee_ticks = ps2::now();',segment)
-        self.assertIn('clock.video_frame = ps2::frame_count();',segment)
+        # Compile the unchanged opt-in block; either the explicit trace request or
+        # original-cue capture must register the host's actual clock callback.
+        start = main.index('} music_trace;') + len('} music_trace;')
+        stop = main.index('\n        }\n', start) + len('\n        }\n')
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            (folder / 'music_clock_host.inc').write_text(main[start:stop])
+            exe = folder / 'host-clock'
+            subprocess.run([os.environ.get('CXX', 'g++'), '-std=c++20', '-DPS2_WINDOW',
+                            '-Wall', '-Wextra', '-Werror', '-I' + str(folder), '-I' + str(P/'native'),
+                            '-I' + str(P/'upstream/runtime/runtime/include'),
+                            str(P/'tests/test_native_music_clock_host.cpp'), '-o', str(exe)], check=True)
+            for cue, flag, enabled in [('0','0','0'), ('1','0','1'), ('0','1','1'), ('1','1','1')]:
+                subprocess.run([str(exe), str(folder), cue, enabled], check=True,
+                               env={**os.environ, 'AT1_NATIVE_MUSIC_TRACE': flag})
         stretch=(P/'upstream/runtime/host/stretch.cpp').read_text()
         attempt=stretch[stretch.index('bool SoundPipe::try_stats'):stretch.index('PipeStats SoundPipe::stats')]
         self.assertIn('std::try_to_lock',attempt)

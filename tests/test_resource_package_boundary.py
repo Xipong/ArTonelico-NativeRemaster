@@ -1,5 +1,5 @@
 """CPU-free owning package declaration, exact class layout and source delivery."""
-import ast
+import runpy
 import hashlib
 import os
 from pathlib import Path
@@ -52,16 +52,9 @@ int main(){ps2::at1_native_resources::Package a; auto b=std::move(a); return b.r
             self.assertEqual(subprocess.run([str(root/'probe')]).returncode,0)
 
     def test_delivery_inventories(self):
-        trees={n:ast.parse((ROOT/'tools'/n).read_text()) for n in ('resource_profile.py','build_windows.py','package_port.py')}
-        def assignment(tree,name):
-            node=next(n for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id==name for t in n.targets))
-            return ast.literal_eval(node.value)
-        self.assertIn('native/at1_resource_package.hpp',assignment(trees['resource_profile.py'],'BUILD_INPUTS'))
-        self.assertIn('at1_resource_package.hpp',assignment(trees['package_port.py'],'SLICE_NATIVE_FILES'))
-        found=False
-        for n in trees['build_windows.py'].body:
-            if isinstance(n,ast.Assign) and len(n.targets)==1 and isinstance(n.targets[0],ast.Subscript):
-                target=n.targets[0]
-                if isinstance(target.value,ast.Name) and target.value.id=='SLICE_NATIVE_SOURCES' and ast.literal_eval(target.slice)=='native/at1_resource_package.hpp':
-                    self.assertEqual(ast.literal_eval(n.value),'runtime/include/at1_resource_package.hpp');found=True
-        self.assertTrue(found)
+        build = runpy.run_path(str(ROOT/'tools/build_windows.py'))
+        package = runpy.run_path(str(ROOT/'tools/package_port.py'))
+        name = 'at1_resource_package.hpp'
+        self.assertIn('native/'+name, build['resource_profile'](ROOT).BUILD_INPUTS)
+        self.assertEqual(build['SLICE_NATIVE_SOURCES']['native/'+name], 'runtime/include/'+name)
+        self.assertIn(name, package['SLICE_NATIVE_FILES'])

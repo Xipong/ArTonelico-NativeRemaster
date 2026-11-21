@@ -22,9 +22,12 @@ DELIVERY = PRIVATE / 'localization/ru-opening/delivery'
 HISTORICAL_CANDIDATE = PRIVATE / 'localization/ru-opening/native-v3'
 WORKBOOK_UI_EVIDENCE = WORKSPACE / 'logs/agent-runs/at1-ui-handoff-2f3b3a3c006e4db79060fa959f1f92f0/kept/out/native-ui-text/basic-ui.at1ui'
 CANONICAL_UI = PROJECT / 'localization/ru-opening/basic-ui.at1ui'
-EXPECTED_STORY = '58650f289f440ef9103234da5b466c10133479fa21326699c72d44999bb6b1ce'
+CANONICAL_STORY = PROJECT / 'localization/ru-opening/opening.at1ru'
+EXPECTED_STORY = '9228a1c25d1b9adcf929d88595ecbedb386e7f5ffb2a7a5f4d1c0985e6d166b7'
+HISTORICAL_STORY = '58650f289f440ef9103234da5b466c10133479fa21326699c72d44999bb6b1ce'
 EXPECTED_WORKBOOK_UI = 'ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e'
-EXPECTED_UI = '6b4491cea1fd6b7083df4ed4700ddbe748e7cd59dd684ee9d34ccf9768812bfb'
+EXPECTED_UI = '0c63d4fcd3976a06fdccbe827e4576c78cf15e863c00c03312b3d9c03b26ab8c'
+SYSTEM_UI_EDITS = PROJECT/'config/ru-system-ui-edits.json'
 FONT = PROJECT / 'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf'
 COMPILER = os.environ.get('WINDOWS_CXX', str(WORKSPACE / 'toolchains/llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'))
 sys.path.insert(0, str(PROJECT / 'tools'))
@@ -99,7 +102,8 @@ class NativeOpeningPayloadTests(unittest.TestCase):
             'tests/native_opening_payload_test.cpp', 'tests/test_native_opening_payload.py')]
         before = {str(p.relative_to(PROJECT)): digest(p) for p in sources}
         immutable = [DELIVERY / 'opening-ru.overlay.json', DELIVERY / 'basic-ui-ru.source-bound.json',
-                     PRIVATE / 'localization/retail-catalog.json', WORKBOOK_UI_EVIDENCE, CANONICAL_UI, FONT]
+                     PRIVATE / 'localization/retail-catalog.json', WORKBOOK_UI_EVIDENCE,
+                     CANONICAL_STORY, CANONICAL_UI, SYSTEM_UI_EDITS, FONT]
         immutable_before = {str(p): digest(p) for p in immutable}
         receipt['source_sha256'] = before
         receipt['input_sha256'] = immutable_before
@@ -120,6 +124,7 @@ class NativeOpeningPayloadTests(unittest.TestCase):
             payload = compiled.read_bytes()
             self.assertEqual(len(payload), 11961934)
             self.assertEqual(digest(compiled), EXPECTED_STORY)
+            self.assertEqual(digest(CANONICAL_STORY), EXPECTED_STORY)
             wire_rows = package_rows(payload)
             self.assertEqual(len(wire_rows), 1404)
             self.assertEqual(len({k for k, _ in wire_rows}), 1404)
@@ -140,7 +145,9 @@ class NativeOpeningPayloadTests(unittest.TestCase):
                               workbook_report['deferred_templates']), (263, 262, 1))
             ui_bytes, ui_report = ui.add_viola_caption(elf, workbook_bytes)
             self.assertEqual((ui_report['count'], ui_report['direct_candidates'], ui_report['deferred_templates']), (264, 263, 1))
-            self.assertEqual(CANONICAL_UI.stat().st_size, 18422)
+            ui_bytes, edits_report = ui.edit_package(elf, ui_bytes, story.load_json(SYSTEM_UI_EDITS))
+            self.assertEqual(edits_report['changed_ids'], ['SLPS_256.04:ui/cstr/00937970'])
+            self.assertEqual(CANONICAL_UI.stat().st_size, 18428)
             self.assertEqual(digest(CANONICAL_UI), EXPECTED_UI)
             self.assertEqual(ui_bytes, CANONICAL_UI.read_bytes())
             receipt['story'] = {'size': len(payload), 'sha256': EXPECTED_STORY, 'version': 3,
@@ -153,7 +160,7 @@ class NativeOpeningPayloadTests(unittest.TestCase):
                              'canonical_ui_recompiled_byte_identically': True}
             if HISTORICAL_CANDIDATE.exists():
                 self.assertEqual((HISTORICAL_CANDIDATE / 'opening.at1ru').stat().st_size, 11961934)
-                self.assertEqual(digest(HISTORICAL_CANDIDATE / 'opening.at1ru'), EXPECTED_STORY)
+                self.assertEqual(digest(HISTORICAL_CANDIDATE / 'opening.at1ru'), HISTORICAL_STORY)
                 self.assertEqual((HISTORICAL_CANDIDATE / 'basic-ui.at1ui').stat().st_size, 18372)
                 self.assertEqual(digest(HISTORICAL_CANDIDATE / 'basic-ui.at1ui'), EXPECTED_WORKBOOK_UI)
                 receipt['historical_candidate_directory'] = str(HISTORICAL_CANDIDATE)

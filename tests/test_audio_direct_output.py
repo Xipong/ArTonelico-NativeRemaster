@@ -9,7 +9,9 @@ class DirectOutput(unittest.TestCase):
    subprocess.run([str(exe)],check=True)
  def test_actual_launcher_plan(self):
   source=(ROOT/'native/port_launcher.cpp').read_text()
-  fragment=source[source.index('    // Audio output policy:'):source.index('    // Explicit pack overrides inherited environment.')]
+  start=source.index('const W audio_mode=')
+  end=source.index(';',source.index('at1_player_settings::audio_environment(settings)',start))+1
+  fragment=source[start:end]
   self.assertIn('{L"--audio-mode", L"audio_mode"}',source);self.assertIn('--audio-mode adaptive|direct',source)
   harness=r'''
 #include "at1_player_settings.hpp"
@@ -17,7 +19,7 @@ class DirectOutput(unittest.TestCase):
 #include <iostream>
 using W=std::wstring;using Settings=std::map<W,W>;
 void require(bool yes,const std::string& why){if(!yes)throw std::runtime_error(why);}
-struct Plan{Settings environment;W renderer=L"native";};
+struct Plan{Settings environment;};
 Plan run(Settings settings){Plan p;
 '''+fragment+r'''
 return p;}

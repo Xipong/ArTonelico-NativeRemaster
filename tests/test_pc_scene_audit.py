@@ -30,6 +30,19 @@ class SceneAuditTest(unittest.TestCase):
         self.assertEqual(partial["fallbacks"][0]["reason"], "mipmaps")
         self.assertFalse(partial["fallbacks"][1]["wide_source"])
         self.assertEqual(partial["pc_rasters"], {"2560x1440->2560x1440": 1})
+        self.assertEqual(partial["fitted_rects"], {"pc": {}, "gs": {}})
+
+    def test_fitted_rect_is_not_the_candidate_viewport(self):
+        frames = [line(1).replace('wide_source=', 'fitted=2558x1439+0,0 wide_source='),
+                  line(2, 'gs', 'no full clear').replace('wide_source=', 'fitted=1918x1439+320,0 wide_source='),
+                  line(3, 'gs', 'no full clear')]
+        audit = AUDIT.summarize(frames, (1, 3))
+        self.assertEqual(audit["fitted_rects"], {"pc": {"2558x1439+0,0": 1}, "gs": {"1918x1439+320,0": 1}})
+        self.assertEqual(audit["fallbacks"][0]["examples"], [
+            {"frame": 2, "detail": "0,1,0,0,0,0", "fitted": "1918x1439+320,0"},
+            {"frame": 3, "detail": "0,1,0,0,0,0"}])
+        with self.assertRaises(ValueError):
+            AUDIT.summarize([frames[1].replace('+320,0', '+320')], (2, 2))
 
     def test_invalid_duplicate_utf16(self):
         with self.assertRaises(ValueError):
@@ -45,6 +58,43 @@ class SceneAuditTest(unittest.TestCase):
         for value in ("0,1", "2,1", "1,4097", "1,2junk", "1,18446744073709551616"):
             with self.assertRaises(ValueError):
                 AUDIT.interval(value)
+
+    def test_only_bracketed_wide_fallbacks_count_as_interruptions(self):
+        frames = [line(1), line(2, 'gs', 'alias'), line(3),
+                  line(4, 'gs', 'missing owner'), line(5, 'gs', 'alias'), line(6),
+                  line(7, 'gs', 'movie', wide=0), line(8),
+                  line(9, 'gs', 'missing owner'), line(11), line(12, 'gs', 'alias')]
+        audit = AUDIT.summarize(frames, (1, 12))
+        self.assertEqual(audit['missing'], [[10, 10]])
+        self.assertEqual(audit['wide_route_interruptions'], {
+            'count': 2, 'single_frame': 1,
+            'examples': [{'first': 2, 'last': 2, 'reasons': ['alias']},
+                         {'first': 4, 'last': 5, 'reasons': ['alias', 'missing owner']}]})
+
+    def test_production_log_reports_fitted_output_on_both_routes(self):
+        runtime = ROOT / 'upstream/runtime/runtime'
+        source = (runtime / 'src/gs/gpu/gpu.cpp').read_text()
+        code = '#include <cstdint>\n#include <cstdio>\n#include "ps2/native_video.hpp"\n'
+        code += 'namespace native_video=ps2::native_video;\nunsigned g_surface_width=2559, g_surface_height=1439;\n'
+        for signature in ('static native_video::Rect original_output_rect()', 'static void audit_scene('):
+            code += scope(source, signature) + '\n'
+        code += '''
+int main() {
+    const auto candidate = native_video::fit(g_surface_width, g_surface_height, true);
+    const std::uint32_t blit[8]{2560,1792,0,0,0,unsigned(candidate.width),unsigned(candidate.height),0};
+    const std::uint32_t detail[6]{};
+    audit_scene(1,true,true,blit,"deferred",detail,candidate);
+    audit_scene(2,false,true,blit,"no full clear",detail,candidate);
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            src, exe = Path(tmp) / 'fit.cpp', Path(tmp) / 'fit'
+            src.write_text(code)
+            subprocess.run([os.getenv('CXX', 'g++'), '-std=c++20', '-Wall', '-Wextra', '-Werror',
+                            '-I', str(runtime / 'include'), '-o', str(exe), str(src)], check=True)
+            proc = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
+        summary = AUDIT.summarize(proc.stderr.splitlines(), (1, 2))
+        self.assertEqual(summary['fitted_rects'], {'pc': {'2558x1439+0,0': 1}, 'gs': {'1918x1439+320,0': 1}})
 
     def test_production_window_guard(self):
         path = ROOT / "upstream/runtime/runtime/src/gs/gpu/gpu.cpp"

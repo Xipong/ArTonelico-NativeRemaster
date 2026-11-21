@@ -1,14 +1,14 @@
 from pathlib import Path
 import subprocess
+from test_pc_scene_sprite_owner import scope
 
 ROOT=Path(__file__).resolve().parents[1]
 
 
 def test_actual_host_key_save_and_session_only_feedback(tmp_path):
     host=(ROOT/'upstream/runtime/host/window.cpp').read_text()
-    rewrite=host[host.index('bool rewrite_keys_file('):host.index('// F2:')]
-    start=host.index('bool write_key_lines(')
-    lines=host[start:host.index('// the key card',start)]
+    rewrite=scope(host,'bool rewrite_keys_file(const std::function<std::string(const std::string &)> &change, const char *what) {')
+    lines=scope(host,'bool write_key_lines(const std::vector<int> &actions) {')
     start=host.index('        g_menu.stop_capture();\n        g_key_note = message;')
     feedback=host[start:host.index('\n    }\n    menu_paint();',start)]
     code=r'''

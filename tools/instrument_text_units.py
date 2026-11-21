@@ -24,6 +24,51 @@ HOOKS = {
     0x1401E0: ('c.r[4].d[0] = c.r[22].d[0] + 0ull;', 0x02c0202d),
 }
 
+# The #0 dialogue path uses HYM_U/14 and HYM_L/15 descriptor records in one
+# run. The old loop puts only the first record's TEX0 in the GIF header. Keep
+# the original loop and cap its next chunk just before it consumes the count.
+HYMMNOS_BATCH = '''L_00119F44:
+    c.r[14].d[0] = c.r[13].sd[0] < 255ll ? 1ull : 0ull;
+    set32(c.r[15], 0u + 254u);
+    c.r[21].d[0] = c.r[13].d[0] + 0ull;
+    if (c.r[14].d[0] == 0) c.r[21].d[0] = c.r[15].d[0];
+'''
+HYMMNOS_SPLIT = '''    { // TIM #0 dialogue only; preserve the original packet writer and cursor.
+        const auto sp = c.r[29].w[0], index = c.r[23].w[0], count = c.r[21].w[0];
+        constexpr std::uint32_t table = 0x0040E678u;
+        if (count > 1 && index < 256 && count <= 256 - index &&
+            !(sp & 15u) && sp <= kRamSize - 4228u &&
+            ld32(sp + 4216u) == 0x00119A88u && ld32(sp + 4224u) == 0x00133A2Cu) {
+            const auto slot = [&](unsigned i) -> unsigned {
+                const auto record = ld32(sp + 16u * (index + i));
+                if (record < table || record >= table + 63u * 20u || (record - table) % 20u)
+                    return 0;
+                return ld16(record);
+            };
+            const auto first = slot(0);
+            if (first == 14 || first == 15) {
+                for (unsigned i = 1; i < count; ++i) {
+                    const auto next = slot(i);
+                    if (next == first) continue;
+                    if (next == 14 || next == 15) c.r[21].d[0] = i;
+                    break;
+                }
+            }
+        }
+    }
+'''
+
+
+def instrument_hymmnos_packets(source, elf):
+    """Compose after consumers that pin the complete original unit_0006."""
+    if sha(elf) != BINDING['elf_sha256']:
+        raise ValueError('unsupported Hymmnos packet ELF')
+    subtract = '    set32(c.r[13], c.r[13].w[0] - c.r[21].w[0]);\n'
+    anchor = HYMMNOS_BATCH + subtract
+    if source.count(anchor) != 1 or HYMMNOS_SPLIT in source:
+        raise ValueError('Hymmnos packet batch-count seam drift')
+    return source.replace(anchor, HYMMNOS_BATCH + HYMMNOS_SPLIT + subtract, 1)
+
 
 def sha(b):
     return hashlib.sha256(b).hexdigest()

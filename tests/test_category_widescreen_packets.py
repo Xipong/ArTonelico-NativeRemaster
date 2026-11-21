@@ -34,10 +34,28 @@ def main():
     for name,s,a,b in [('caps',s5,0x1147e8,0x114a28),('sprite_wrapper',s5,0x114a28,0x114a90),('fill',s5,0x114ccc,0x114f44),('fill_wrapper',s5,0x1158f0,0x115948),('strip',s8,0x123bd8,0x123f40),('rotate_x',s4,0x113784,0x1137bc),('rotate_y',s4,0x1137bc,0x1137f4)]:
         producers[name]=part(s,a,b)
     bodies=''.join(f'void {n}(Cpu &c,unsigned depth){{\n'+body+'}\n' for n,body in producers.items())
+    # The native renderer owns projection now. Capture the actual result of
+    # each adjacent observer without replacing the producer's store in RAM.
+    ordinary=re.compile(r'(st64\((\(c\.r\[\d+\]\.w\[0\] \+ \d+u\)), (c\.r\[\d+\]\.d\[0\])\);\n    )'
+                        r'\(void\)(ps2::at1_widescreen::session\(\)\.(?:party_panel_xyz|category_arrow_xyz)\([^;]+\));')
+    bodies=ordinary.sub(r'\1category_observe(\2, \3, \4);', bodies)
+    # The four completed-quad observations are inside a void production
+    # method. Expose those exact results to the fixture in a private copy.
+    native=(ROOT/'native/at1_widescreen.cpp').read_text()
+    quad='(void)text_xyz(ld32(packet+offset));'
+    assert native.count(quad)==1
+    native='#include <cstdint>\nvoid category_observe(unsigned,std::uint64_t,std::uint64_t);\n'+native.replace(
+        quad,'{ auto original=ld64(packet+offset); category_observe(packet+offset,original,'
+             '(original & ~0xffffffffull) | text_xyz(ld32(packet+offset))); }')
     fixture=(ROOT/'tests/category_widescreen_packets.cpp').read_text().replace('// PRODUCERS',bodies)
     with tempfile.TemporaryDirectory() as d:
         p=Path(d);cpp=p/'category.cpp';exe=p/'category';cpp.write_text(fixture)
         flags=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie'] if os.environ.get('AT1_SYSTEM_MENU_SANITIZE')=='1' else []
-        subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes',*flags,'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(cpp),str(ROOT/'native/at1_widescreen.cpp'),'-o',str(exe)],check=True)
+        traced=p/'at1_widescreen.cpp';traced.write_text(native)
+        subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes',*flags,'-I'+str(ROOT/'native'),'-I'+str(ROOT/'tests'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(cpp),str(traced),'-o',str(exe)],check=True)
         subprocess.run([str(exe),str(elf)],check=True)
+
+def test_category_packets(wide_stage):
+    main()
+
 if __name__=='__main__':main()

@@ -72,4 +72,9 @@ def main():
   subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(p),str(ROOT/'native/at1_items_target.cpp'),'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=120)
   subprocess.run([str(exe),os.environ['AT1_ELF']],check=True,timeout=30)
 TARGET_PIN='63b457cd709320491467f222e4b1a3130e812852436750a6e15ec3606f480b0d'
+
+def test_items_target(raw_aot):
+    main()
+
+
 if __name__=='__main__':main()

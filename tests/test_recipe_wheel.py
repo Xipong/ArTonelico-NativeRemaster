@@ -1,7 +1,9 @@
 """Recipe wheel runs the original bounded setter/clamp and mapping without confirmation."""
 import unittest
+import pytest
 import test_recipe_cancel as source
 
+@pytest.mark.usefixtures("raw_aot", "wide_stage")
 class RecipeWheelDesktop(source.RecipeCancelDesktop):
     fixture_name='recipe_wheel_fixture.cpp'
 

@@ -17,9 +17,9 @@ enum class Phase { disabled, waiting_title, armed, playing, requested, finished,
 class SkipOpening {
 public:
     // EE owner, after actual ELF load and before boot, without replay/state.
-    // Exact full-ELF SHA-256 binding; absent call = inert. automatic=true keeps
-    // the historical opt-in one-shot skip. false aliases the already-accepted
-    // Circle edge to Start only in a certified title opening, never without input.
+    // Exact full-ELF SHA-256 binding; absent call = inert. Both modes alias the
+    // accepted Circle edge only in a certified title opening. automatic=true
+    // additionally allows the first opening to skip without input.
     // Cancel BEFORE any later state load, reset, ELF reload or replay start.
     bool bind_cold_boot(std::span<const std::uint8_t> actual_boot_elf,
                         std::span<const std::uint8_t> ram, std::string &error,
@@ -46,6 +46,7 @@ private:
     bool bound_once_{};
     bool ever_bound_{};
     bool automatic_{true};
+    bool automatic_pending_{};
     Phase phase_{Phase::disabled};
     std::uint32_t context_{};
     std::uint32_t skip_requests_{}, cleanups_seen_{};

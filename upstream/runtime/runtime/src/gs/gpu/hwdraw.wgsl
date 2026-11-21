@@ -81,6 +81,22 @@ fn wrap_coord(v: i32, size: i32, m: u32, mn: u32, mx: u32) -> i32 {
     }
 }
 
+fn indexed_composite_cell(pos: vec2<f32>, setup: u32) -> vec2<i32> {
+    // Recover the integer GS cell at the host sample centre, including the
+    // inverse of scene_project_x. Integer arithmetic keeps exact boundaries
+    // independent of interpolator rounding, including odd target extents.
+    let p = 2 * vec2<i32>(pos) + vec2<i32>(1);
+    let width = i32(setups[setup + 46u]);
+    let xform = setups[setup + 47u];
+    let wide = (xform & 1u) != 0u;
+    let shift = bitcast<i32>(xform) >> 1u;
+    let n = select(p.x, 4 * p.x - width, wide) * i32(view.x) - 8 * shift * width;
+    let d = select(2, 6, wide) * width;
+    let x = select(n, n - d + 1, n < 0) / d;
+    let y = p.y * i32(view.y) / (2 * i32(view.z));
+    return vec2<i32>(x, y) + vec2<i32>(bitcast<i32>(setups[setup + 44u]), bitcast<i32>(setups[setup + 45u]));
+}
+
 fn unpack(c: u32) -> vec4<f32> {
     return vec4<f32>(vec4<u32>(c & 0xFFu, (c >> 8u) & 0xFFu, (c >> 16u) & 0xFFu, c >> 24u));
 }
@@ -109,6 +125,7 @@ struct Tex {
     cpsm: u32,
     csa: u32,
     cbase: u32,  // first palette entry of this texture: 512 per slot, plus 16 per palette offset for 4-bit textures
+    fringe_cbp: u32,
     ta0: u32,
     ta1: u32,
     aem: bool,
@@ -121,6 +138,7 @@ fn load_tex(b: u32) -> Tex {
     t.cpsm = setups[b + 16u];
     t.csa = setups[b + 17u];
     t.cbase = setups[b + 22u] * CLUT_ENTRIES;
+    t.fringe_cbp = select(0xffffffffu, setups[b + 44u], (setups[b + 41u] & 128u) != 0u);
     if (t.tpsm == 0x14u || t.tpsm == 0x24u || t.tpsm == 0x2Cu) {
         t.cbase += (t.csa & 15u) * 16u;
     }
@@ -173,7 +191,18 @@ fn texel_axes(t: Tex, ax: Axis, ay: Axis) -> vec4<f32> {
 }
 
 // convert() for four raw texels at once: the palette reads of the four taps are issued together
+// The fringe setup alone carries this source. Same CSM1 CT32 address and
+// canonical sample zero as gs.wgsl::clut_read (4-bit, CSA0).
+fn fringe_palette(cbp: u32, i: u32) -> u32 {
+    let a = (cbp * 256u + tables[(i >> 3u) * 64u + (i & 7u)]) & 0x3fffffu;
+    return vram[(a >> 2u) * max(1u, u32(view.w))];
+}
+
 fn convert4(t: Tex, r: vec4<u32>) -> vec4<u32> {
+    if (t.fringe_cbp != 0xffffffffu) {
+        return vec4<u32>(fringe_palette(t.fringe_cbp, r.x & 15u), fringe_palette(t.fringe_cbp, r.y & 15u),
+            fringe_palette(t.fringe_cbp, r.z & 15u), fringe_palette(t.fringe_cbp, r.w & 15u));
+    }
     switch t.tpsm {
         case 0x13u, 0x1Bu, 0x14u, 0x24u, 0x2Cu {
             var m = 255u;
@@ -229,6 +258,7 @@ fn convert(t: Tex, raw: u32) -> u32 {
             return expand16(e, t);
         }
         case 0x14u, 0x24u, 0x2Cu {
+            if (t.fringe_cbp != 0xffffffffu) { return fringe_palette(t.fringe_cbp, raw & 15u); }
             let e = clut[t.cbase + (raw & 15u)];
             if (t.cpsm == 0u || t.cpsm == 1u) {
                 return e;
@@ -596,6 +626,9 @@ fn shade(in: VOut) -> Shaded {
             }
         } else if ((flags & F_BILINEAR) == 0u) {
             var xy = vec2<i32>(floor(vec2<f32>(u, vv)));
+            if ((source & 64u) != 0u) {
+                xy = indexed_composite_cell(in.pos.xy, b);
+            }
             if ((source & 4u) != 0u) {
                 let bounds = vec2<u32>(setups[b + 42u], setups[b + 43u]);
                 xy = clamp(xy, vec2<i32>(bounds & vec2<u32>(65535u)), vec2<i32>(bounds >> vec2<u32>(16u)));

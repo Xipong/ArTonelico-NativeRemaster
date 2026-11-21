@@ -2,8 +2,9 @@
 """Source-bound equipment/status/Save-slot keyboard ownership, after desktop/optional recipe hooks.
 
 No pad writes, substituted results, native calls or pointer geometry. The exact
-framework enter/return seams identify nested modal ownership; original input and
-draw callbacks continue unmodified. Writes only a fresh private AOT directory.
+framework enter/return seams identify nested modal ownership. The Press Start
+callback gives an accepted input priority over its idle loop. Writes only a
+fresh private AOT directory.
 """
 from __future__ import annotations
 import argparse
@@ -50,7 +51,9 @@ WORDS = {0x2d5984:0x27bde400,0x2d5a60:0x3a0202d,0x2d5a74:0xdfbf1bf0,0x2d4928:0x2
          0x2c2784: 0x27bdffc0, 0x2c2a5c: 0xdfb00000,0x310588: 0x3c0c0001, 0x3105ec: 0x3c0f0001,
          0x310604: 0x3c0c0001, 0x13cc38: 0x27bdffd0,
          0x13cd68: 0x25efffff, 0x30dafc: 0x27bdffe0,
-         0x30dc90: 0xdfb00000}
+         0x30dc90: 0xdfb00000,
+         0x2d3884: 0x31ef2008, 0x2d389c: 0xa60f0000,  # Circle/Start mask and accepted stage store
+         0x2d3908: 0x29ef0708, 0x2d390c: 0x15e00008, 0x2d3910: 0x2402ffff, 0x2d391c: 0xa6000000}
 INCLUDE = '#include "at1_desktop_pointer.hpp"\n'
 RECEIPT = 'at1-menu-keyboard-instrumentation.json'
 
@@ -110,6 +113,15 @@ def original_unit(name, current):
 
 def transform_unit(name, text):
     original_unit(name, text)
+    if name == 'unit_0074.cpp':
+        # 2D389C has already selected stage 2 on Circle/Start. Do not let
+        # the same callback start the idle fade and overwrite it with stage 0.
+        # Keep both motion updates and the branch's original return delay slot.
+        branch = ('    { const bool t = c.r[15].d[0] != 0ull; set32(c.r[2], 0u - 1u);'
+                  '  if (t) { goto L_002D3930; } }\n')
+        if text.count(branch) != 1:
+            raise ValueError('missing/duplicate Press Start idle branch')
+        text = text.replace(branch, branch.replace('!= 0ull;', '!= 0ull || ld16(c.r[16].w[0]) == 2u;'), 1)
     for pc in SITES[name]:
         anchor = f'L_{pc:08X}:\n'
         if text.count(anchor) != 1:

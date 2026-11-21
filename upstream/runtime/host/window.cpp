@@ -1217,6 +1217,11 @@ ps2::at1_system_menu::HostView system_settings_view() {
     result.aspect_pending=video.widescreen!=g_settings.boot.widescreen;
     result.language_managed=video.language!=at1_player_settings::Language::unspecified && !g_settings.path.empty();
     result.next_russian=video.language==at1_player_settings::Language::russian_opening;
+    // A resource manifest can select Russian independently of the stored
+    // language preference. Read the launcher-owned runtime choice, not the
+    // draft (which may change while this page is open).
+    static const bool japanese = ps2::os::env("PS2_AT1_TEXT_PACKAGE").empty();
+    result.japanese=japanese;
     result.language_pending=video.language!=g_settings.boot.language;
     result.russian_available=g_settings.russian_available;
     using WallTextures = at1_player_settings::WallTextures;
@@ -2064,7 +2069,10 @@ void poll() {
         const EventTimer event_timer{e.type};
         if ((desktop_input::desktop_event(e)||e.type==SDL_WINDOWEVENT) && !g_desktop.owns(e)) continue;
         if (e.type == SDL_WINDOWEVENT) {
-            g_desktop.handle(e, false, ps2::g_options.widescreen, ps2::frames_run());
+            // A window notice is not a gameplay suspension. Publishing a
+            // transient false here retires the ACK and any queued click even
+            // for ENTER/EXPOSED. State handles actual focus/geometry changes.
+            g_desktop.handle(e, !g_menu.is_open() && !g_port_gate[0].blocked(), ps2::g_options.widescreen, ps2::frames_run());
             if(e.window.event==SDL_WINDOWEVENT_FOCUS_LOST||e.window.event==SDL_WINDOWEVENT_MINIMIZED) {
                 if(g_settings.tick(SDL_GetTicks(),false,set_player_video))menu_paint();
                 g_desktop.suppress();g_port_gate[0].suspend();g_port_gate[1].suspend();
@@ -3094,6 +3102,8 @@ int run_window(const std::function<int()> &emulate) {
     ps2::at1_scene_capture::configure(!ps2::os::env("PS2_SCENE_CAPTURE").empty(),ps2::frames_run);
     const bool want_native_snapshot = !ps2::os::env("PS2_NATIVE_SNAPSHOT").empty();
     const bool want_present_capture = !ps2::os::env("PS2_PRESENT_CAPTURE_FRAMES").empty();
+    const bool drain_diagnostic_sources = want_native_snapshot || want_present_capture ||
+        !ps2::os::env("PS2_GPU_SCENE_AUDIT").empty();
     g_gpu_present = attach_gpu();
     if (!g_gpu_present) {
         std::fprintf(stderr, "[video] cannot attach the required native GPU drawable\n");
@@ -3163,7 +3173,7 @@ int run_window(const std::function<int()> &emulate) {
         // The extra diagnostic present passes through the VU outbox and forces
         // its final held render batch to publish before the owner drains it.
         if (want_native_snapshot) ps2::post_present();
-        if (want_native_snapshot || want_present_capture) ps2::drain_vu_thread();
+        if (drain_diagnostic_sources) ps2::drain_vu_thread();
         done.store(true);
         ps2::wake_render_thread();
     });
@@ -3206,10 +3216,10 @@ int run_window(const std::function<int()> &emulate) {
         }
     }
     emulation.join();
-    if (want_native_snapshot || want_present_capture) {
+    if (drain_diagnostic_sources) {
         // The EE may finish with its last source still in the VU/render queues.
-        // Drain existing work and selected captures, never fabricate a new
-        // source or wait for a requested frame that the game did not produce.
+        // Drain queued sources for the audit/captures without fabricating a
+        // source or waiting for a frame that the game did not produce.
         for (;;) {
             poll();
             const auto state = capture_holds_source() ? ps2::Rendered::busy :

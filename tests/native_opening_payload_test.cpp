@@ -61,7 +61,11 @@ LayoutResult all_layouts(){
                 i+=token.consumed;
             }
             check(s.offsets.size()==operations,"CS30/ordinary metric positions disagree");
-            for(std::size_t i=0;i<s.offsets.size();++i){auto at=s.offsets[i];check(at+1<s.layout.size()&&s.advances[i]>0,"layout metric position");
+            for(std::size_t i=0;i<s.offsets.size();++i){auto at=s.offsets[i];check(at+1<s.layout.size()&&(!i||at>s.offsets[i-1]),"layout metric position");
+                const auto pair=unsigned(s.layout[at])*256+s.layout[at+1];
+                // The flow preserves a trailing blank's source bytes but may
+                // give it zero advance where it would exceed the right edge.
+                check(s.advances[i]>0||pair==ascii_pair(0)||pair==0x8140,"visible layout glyph has zero advance");
                 if(s.layout[at]<128)check((s.layout[at]=='C'&&s.layout[at+1]=='S')||(s.layout[at]=='3'&&s.layout[at+1]=='0'),"unexpected ordinary ASCII position");
                 if(s.layout[at]<128)check(s.advances[i]==352,"CS30 must keep two native fallback advances");
             }
@@ -128,7 +132,7 @@ void choice_cases(Cpu &c){
             check(!std::memcmp(&regs,&c,sizeof c),"choice hook changed native registers/results");
             check(std::equal(expected.begin(),expected.end(),g_ram),"choice publication changed source EVD/VM/counts/NULLs/other RAM beyond proven pointers");
             check(at1_ui_text::counters().external_bindings-bindings==indices.size(),"choice bridge binding count");
-            check(descriptor(*current,config.targets[di]),"source/translated descriptor validation");
+            check(descriptor(*current,config.events.at(event)),"source/translated descriptor validation");
             for(auto index:indices){const auto &t=config.targets[index];auto pointer=config.guest_blob+t.blob_offset;
                 check(ld32(desc+16+t.group()*40+t.option()*4)==pointer&&equal_guest(pointer,t.replacement),"choice label wrong owned pointer/bytes");
                 check(ui_bound(c,t),"source-generation UI choice binding missing");unique.insert(t.id());
@@ -170,7 +174,10 @@ int main(int argc,char **argv){try{
     check(config.targets.size()==1404&&config.proportional&&config.virtual_ascii,"full V3 target/provider admission");
     auto ui=read_file(std::filesystem::u8path(argv[3]),32u<<20);auto story_bytes=config.blob.size();
     check(at1_ui_text::configure(std::filesystem::u8path(argv[3]),elf,Mode::present,font,why),why.c_str());
-    check(config.external_ranges.size()==1&&config.external_ranges[0].first==story_bytes&&at1_ui_text::required_glyphs().size()==161,"UI did not reserve/prewarm shared finite pool");
+    check(config.external_ranges.size()==1&&config.external_ranges[0].first==story_bytes,"UI did not reserve the shared pool");
+    const auto glyphs=at1_ui_text::required_glyphs();
+    // Printable ASCII, 66 Cyrillic letters, plus the owned horizontal ellipsis.
+    check(glyphs.size()==162&&std::find(glyphs.begin(),glyphs.end(),U'…')!=glyphs.end(),"UI prewarm glyph domain drift");
     check(at1_ui_text::counters().deferred_templates==1&&state_requires_cold_boot(),"UI deferred template/cold gate");
     auto layouts=all_layouts();
     // Source-bound image guard is observed on an ACTUAL IM target after the
@@ -179,7 +186,7 @@ int main(int argc,char **argv){try{
     check(im!=config.targets.end(),"actual IM00 target absent");auto saved=ld32(0x58dfc8);st32(0x58dfc8,saved^4);bool refused=false;
     try{plan_layout(*im,layout_text);}catch(...){refused=true;}st32(0x58dfc8,saved);check(refused,"image descriptor drift admitted");
     fixture_target=std::size_t(std::find_if(config.targets.begin(),config.targets.end(),[](const auto &t){return !t.is_choice();})-config.targets.begin());
-    admit(c,fixture_target);choose(c,0,target().ordinal);geometry(c.r[17].w[0]+64);auto source_before=Bytes(g_ram+raw,g_ram+raw+target().evd.size());
+    admit(c,fixture_target);choose(c,0,target().ordinal);geometry(c.r[17].w[0]+64);auto source_before=Bytes(g_ram+raw,g_ram+raw+fixture_source().evd.size());
     check(!observe(c,0x13f2e8)&&config.guest_blob&&slots[0].metric,"actual dialogue allocation/publication refused");
     check(c.r[16].w[0]==slots[0].pointer&&equal_guest(slots[0].pointer,slots[0].layout)&&kernel::allocations==1,"shared heap/dialogue ownership");
     check(std::equal(source_before.begin(),source_before.end(),g_ram+raw),"dialogue publication altered source");
@@ -189,7 +196,7 @@ int main(int argc,char **argv){try{
     // CS30 is not an owned glyph: the original native fallback remains active.
     constexpr unsigned input=0x1702000;st8(input,'C');st8(input+1,'S');st8(input+2,'3');st8(input+3,'0');
     baseline(c);c.r[4].w[0]=input;nochange(c,0x131440);c.r[4].w[0]=input+2;nochange(c,0x131440);
-    std::cout<<"{\"case\":\"full_package_admission\",\"targets\":"<<config.targets.size()<<",\"dialogues\":1256,\"choices\":148,\"ui_rows\":264,\"owned_font_glyphs\":161,\"ELF_PT_LOAD_segments\":"<<segments.size()<<",\"pool_bytes\":"<<config.blob.size()<<",\"heap_allocations\":"<<kernel::allocations<<",\"core_configure_seconds\":"<<configure_seconds<<",\"CS30_not_rasterized\":true,\"layouts_pass\":"<<(layouts.failed==0?"true":"false")<<",\"no_window\":true,\"game_booted\":false,\"dynamic_game_geometry_or_GS_verified\":false}\n";
+    std::cout<<"{\"case\":\"full_package_admission\",\"targets\":"<<config.targets.size()<<",\"dialogues\":1256,\"choices\":148,\"ui_rows\":264,\"owned_font_glyphs\":"<<glyphs.size()<<",\"ELF_PT_LOAD_segments\":"<<segments.size()<<",\"pool_bytes\":"<<config.blob.size()<<",\"heap_allocations\":"<<kernel::allocations<<",\"core_configure_seconds\":"<<configure_seconds<<",\"CS30_not_rasterized\":true,\"layouts_pass\":"<<(layouts.failed==0?"true":"false")<<",\"no_window\":true,\"game_booted\":false,\"dynamic_game_geometry_or_GS_verified\":false}\n";
     check(layouts.passed==1256&&layouts.failed==0,"full opening standard narrow layout gate failed; see LAYOUT_FAIL IDs above");
     check(!configure(std::filesystem::path{},std::filesystem::path{},std::filesystem::path{},Mode::present,font,why),"hot core reconfigure admitted");
     check(!at1_ui_text::configure({},elf,Mode::present,font,why),"hot UI reconfigure admitted");

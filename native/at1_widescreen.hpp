@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ps2/cpu.hpp"
+#include "ps2/scratch_revision.hpp"
 #include "at1_ui_coordinates.hpp"
 #include "at1_encounter_gauge.hpp"
 #include <cstdint>
@@ -29,13 +30,42 @@ struct FramePresentation {
     std::uint64_t ui_vertices{}, movie_draws{}, scene_observations{};
 };
 
+// Private memory for a bounded replay of the authenticated original clip loop.
+// The adopted result goes to the producer's ordinary position/ST workspace;
+// camera planes, constants and the GIF writer are never patched in guest RAM.
+class SceneClipStage {
+public:
+    static constexpr unsigned capacity = 10;
+    std::uint32_t ld32(std::uint32_t address) noexcept;
+    std::uint64_t ld64(std::uint32_t address) noexcept;
+    void ld128(std::uint32_t address, Reg128 &out) noexcept;
+    void st32(std::uint32_t address, std::uint32_t value) noexcept;
+    void st64(std::uint32_t address, std::uint64_t value) noexcept;
+    void st128(std::uint32_t address, const Reg128 &value) noexcept;
+
+private:
+    friend class Patch;
+    template<class T> void read(std::uint32_t address, T &value) noexcept;
+    template<class T> void write(std::uint32_t address, const T &value) noexcept;
+    std::array<std::uint8_t, 1024> workspace_; // [emit SP - 176, emit SP + 848)
+    std::array<Reg128, 8> planes_; // original origins, then normals (only two replaced)
+    std::uint32_t base_, origin_;
+    bool valid_ = true;
+};
+
 class Patch {
 public:
+    enum class Q38Step { Begin, Item, W, Gate, Exit, End };
+    void observe_q38(const Cpu &, Q38Step) noexcept; // original writer remains read-only to this hook
     // EE owner only: AFTER load_elf, BEFORE boot/guest execution. Verifies the
     // complete ELF hash and original RAM witnesses without changing guest data.
     // Default is disabled; no hot toggle, state restore or warm ELF reload.
     bool bind_cold_boot(std::span<const std::uint8_t> elf, std::string &error);
     bool enabled() const noexcept { return enabled_; }
+    bool try_scene_side_clip(Cpu &, bool (*replay)(Cpu &, SceneClipStage &) noexcept) noexcept;
+    // 157394 has already projected the four original vertices. Only its
+    // decorative-list X rejection may proceed to the unchanged GIF writer.
+    bool native_decor_quad_visible(const Cpu &) noexcept;
     std::uint64_t observation_3d_hits() const noexcept { return hits_3d_; }
     std::uint64_t observation_2d_hits() const noexcept { return hits_2d_; }
     std::uint64_t prepared_encounter_vertices() const noexcept { return prepared_encounter_vertices_; }
@@ -122,6 +152,10 @@ public:
     bool prepare_encounter_type0(Cpu &) noexcept;
     std::uint64_t native_encounter_type0_layouts() const noexcept {return native_encounter_type0_layouts_;}
     void hud_panel_store(const Cpu&,std::uint32_t sprite,std::uint32_t address,std::uint64_t original) noexcept;
+    // Original 1251C0 entry / 125604 return, shared by both ordinary roots.
+    void begin_portrait(const Cpu&) noexcept;
+    void portrait_packet_store(const Cpu&, unsigned kind) noexcept;
+    void finish_portrait(const Cpu&) noexcept;
     void hud_number_store(const Cpu&,std::uint32_t address,std::uint64_t original) noexcept;
     void hud_bar_store(const Cpu&,std::uint32_t address,std::uint64_t original) noexcept;
     std::uint64_t list_number_xyz(const Cpu &, std::uint64_t xyz) noexcept;
@@ -137,6 +171,19 @@ public:
     void movie_packet() noexcept;
 
 private:
+    struct PortraitInput {
+        const Cpu *cpu{};
+        std::uint64_t invocation{}, frame{}, epoch{};
+        ::at1::ui_coordinates::DisplayMetrics display{};
+        std::uint32_t owner{}, caller{}, slot{}, portrait{}, stone{};
+        unsigned side{}, portraits{}, stones{}, next{};
+        scratch_revision::Snapshot last_packet{};
+        std::uint64_t last_first{}, last_second{};
+    };
+    PortraitInput portrait_input_{};
+    bool observe_portrait_part(const Cpu &, unsigned kind, unsigned base) noexcept;
+    static bool stage_portrait(const PortraitInput &, unsigned ordinal, scratch_revision::Snapshot,
+                               std::uint64_t first, std::uint64_t second) noexcept;
     struct EncounterInput {
         at1_encounter_gauge::PreparedDraw draw{};
         std::uint32_t caller_stack{};

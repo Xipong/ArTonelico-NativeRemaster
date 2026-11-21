@@ -81,9 +81,6 @@ struct Canvas {
     SpriteTail sprite_tail{};
     bool textured_state = false;
     TextureTail texture_tail{};
-    // Legacy producer metadata only. Rendering and admission ignore this bit:
-    // source canvases retain their coordinates; the native scene owns aspect.
-    bool wide_pc = false;
 };
 using Submit = bool (*)(const Canvas &);
 // Configure only at renderer startup, before EE execution. Tests can install

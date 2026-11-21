@@ -24,7 +24,7 @@ class GameAot(unittest.TestCase):
   with tempfile.TemporaryDirectory() as tmp:
    tmp=Path(tmp);extract(Path(os.environ['AT1_GENERATED']),Path(os.environ['AT1_ELF']),tmp/'native_music_game_aot.inc')
    runtime=ROOT/'upstream/runtime/runtime/src/iop';exe=tmp/'game-aot'
-   cmd=['g++','-std=c++20','-O1','-Wall','-Wextra','-Wno-unused-label','-Wno-misleading-indentation','-fsanitize=undefined','-fno-sanitize-recover=all',
+   cmd=[os.environ.get('CXX','g++'),'-std=c++20','-O1','-Wall','-Wextra','-Wno-unused-label','-Wno-misleading-indentation','-fsanitize=undefined','-fno-sanitize-recover=all',
     '-I'+str(tmp),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime),
     str(ROOT/'tests/native_music_game_aot_cpu.cpp'),str(ROOT/'native/at1_native_music.cpp'),str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),'-o',str(exe)]
    subprocess.run(cmd,check=True,timeout=90)

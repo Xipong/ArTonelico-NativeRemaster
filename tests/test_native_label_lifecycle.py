@@ -39,6 +39,14 @@ class NativeLabelLifecycle(unittest.TestCase):
 #include <vector>
 namespace ps2 {
 int mutations = 0;
+unsigned resets = 0;
+namespace scratch_revision { void invalidate(){++resets;} }
+namespace atlas_dma { void reset_epoch(){++resets;} }
+namespace at1_scene_capture { void retire_for_guest_reset(){++resets;} }
+namespace at1::native_packets { void reset(){++resets;} }
+void reset_native_input(){++resets;}
+struct { std::string disc_path; } g_options;
+namespace disc { bool is_native_data(){return true;} }
 bool loaded = false;
 std::string opt_in;
 namespace os { std::string env(const char *name) {
@@ -61,7 +69,7 @@ namespace at1_text { bool state_requires_cold_boot() { return false; } }
 namespace at1_widescreen {
 struct Session { bool enabled() { return false; } }; Session &session() { static Session s; return s; }
 }
-namespace gs::external { bool selected() { return false; } }
+
 namespace state { struct Stream { bool read; bool loading() const { return read; } }; }
 '''
         fixture += declarations + state + elf + boot + '\n}\n'
@@ -73,11 +81,12 @@ int main() {
     for (bool has_catalog : {false, true}) for (bool opted : {false, true}) for (bool started : {false, true}) {
         loaded = has_catalog; opt_in = opted ? "C:/private/menu.at1labels" : "";
         for (bool reading : {false, true}) {
-            boot_started = started; mutations = 0; bool refused = false;
+            boot_started = started; mutations = 0; resets = 0; bool refused = false;
             state::Stream s{reading};
             try { machine_state(s); } catch (const std::runtime_error &) { refused = true; }
             check(refused == (has_catalog || opted));
             check(mutations == (refused ? 0 : 1));
+            check(resets == (refused ? 0u : 4u));
         }
         boot_started = started; mutations = 0;
         std::uint32_t entry = 0x1234;

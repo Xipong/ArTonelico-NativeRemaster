@@ -7,7 +7,7 @@ int main(){
  sprite[6]=std::bit_cast<unsigned>(7.5f);sprite[7]=std::bit_cast<unsigned>(9.25f);
  texture[10]=639u<<16;texture[11]=447u<<16;
  auto begin=[&](unsigned w=2560,unsigned h=1440){
-  SC=Scene{};SD=DeferredScene{};SC.width=w;SC.height=h;SC.logical_w=640;SC.logical_h=448;
+  SC=Scene{};SD=DeferredScene{};SD2=DeferredScene{};SC.width=w;SC.height=h;SC.logical_w=640;SC.logical_h=448;
   SC.valid=true;SC.gen=std::make_unique<Gen>(Gen{42});SC.fbp=64;SC.fbw=10;SC.fpsm=1;SC.color_pages.set(2);
   account(clear,texture);
  };
@@ -49,6 +49,76 @@ int main(){
  begin();account(sprite,texture);scene_picture(display(96,30),true);scene_extent(2557,1439,640,448);
  check(!SD.boundary && !SC.valid); // resize cannot inherit older extent
  begin();account(sprite,texture);scene_picture(display(96,40),true);scene_extent(2560,1440,640,448);scene_reset();check(!SD.boundary && !SC.valid);
+ // A real pause may seal several new source tokens without any writes. Keep
+ // the two proven framebuffer generations, not the last presented picture.
+ auto paint_banks=[&]{
+  begin();SC.widescreen=true;account(sprite,texture);
+  check(scene_picture(display(64,60),true).width==2560 && SC.selection->id==42);
+  scene_extent(2560,1440,640,448,true);
+  SC.gen=std::make_unique<Gen>(Gen{43});SC.valid=true;SC.fbp=96;SC.fbw=10;SC.fpsm=1;
+  SC.color_pages.reset();SC.color_pages.set(3);account(sprite,texture);
+  check(scene_picture(display(64,61),true).width==2560 && SC.selection->id==42);
+  scene_extent(2560,1440,640,448,true);
+ };
+ paint_banks();
+ for(unsigned n=62;n<72;++n){
+  check(scene_picture(display(64,n),true).width==2560 && SC.selection->id==42);
+  scene_extent(2560,1440,640,448,true);
+ }
+ check(scene_picture(display(96,72),true).width==2560 && SC.selection->id==43);
+ auto other_format=display(96,73);other_format.psm=0;
+ check(scene_picture(other_format,true).width==2560 && SC.selection->id==43); // same CT32/CT24 RGB
+ scene_writer(3*8192,3*8192+1);check(!scene_picture(display(96,74),true).width);
+ check(scene_picture(display(64,74),true).width==2560 && SC.selection->id==42);
+ auto film=display(64,75);check(!scene_picture(film,false).width);
+ scene_extent(2560,1440,640,448,true);check(!scene_picture(display(64,76),true).width);
+ paint_banks();check(scene_picture(display(96,90),true).width==2560);
+ check(!scene_picture(display(64,80),true).width); // rewind revokes both banks
+ paint_banks();scene_extent(2557,1439,640,448,true);check(!scene_picture(display(64,72),true).width);
+ const auto begin_clear_back_bank=[&]{
+  begin();SC.widescreen=true;account(sprite,texture);
+  check(scene_picture(display(64,60),true).width==2560);
+  scene_extent(2560,1440,640,448,true);
+  SC.gen=std::make_unique<Gen>(Gen{43});SC.valid=true;SC.fbp=96;SC.fbw=10;SC.fpsm=1;
+  SC.color_pages.reset();SC.color_pages.set(3);account(clear,texture);
+  check(scene_picture(display(64,61),true).width==2560 && SC.selection->id==42);
+  scene_extent(2560,1440,640,448,true);
+  check(SC.prepared_back_bank && SC.valid && SC.gen->id==43 && !SC.selection);
+ };
+ begin_clear_back_bank();
+ for(unsigned n=62;n<72;++n){
+  // Some scene draws can arrive before the flip; later draws still target
+  // that same initialized bank, so retaining only its color is premature.
+  if(n==65 || n==70) account(sprite,texture);
+  check(scene_picture(display(64,n),true).width==2560 && SC.selection->id==42);
+  scene_extent(2560,1440,640,448,true);
+  check(SC.prepared_back_bank && SC.valid && SC.gen->id==43);
+ }
+ check(scene_picture(display(96,72),true).sprites==2 && SC.selection->id==43);
+ begin_clear_back_bank();check(!scene_picture(display(96,72),true).width); // not a complete scene
+ account(sprite,texture);check(scene_picture(display(96,73),true).width==2560 && SC.selection->id==43);
+ begin_clear_back_bank();scene_writer(3*8192,3*8192+1);check(!SC.valid); // write reaches open back bank
+ begin_clear_back_bank();account(sprite,texture);check(!scene_picture(display(96,59),true).width); // rewind
+ begin_clear_back_bank();account(sprite,texture);check(!scene_picture(display(96,65),false).width); // FMV
+ // Drive the real copy command. (2047,416)+(1,0) wraps to X=0 in
+ // copy_write. That pixel is in the retained B, although page 301 isn't.
+ const auto command=[](unsigned x,unsigned y,unsigned w,unsigned h) {
+  return State{(std::uint64_t(0x1180)<<32)|(10ull<<48)|(1ull<<56),
+               (std::uint64_t(x)<<32)|(std::uint64_t(y)<<48), (std::uint64_t(h)<<32)|w};
+ };
+ paint_banks();SD2.fbp=0x1180;SD2.color_pages.reset();SD2.color_pages.set(270);
+ local_copy(command(2047,416,1,1));
+ check(render_writes.count()==1 && render_writes.test(301) && decode_writes==render_writes);
+ check(scene_picture(display(0x1180,72),true).width==2560 && SC.selection->id==43);
+ render_writes.reset();decode_writes.reset();
+ local_copy(command(2047,416,2,1));
+ check(copy_dispatches==4 && render_writes.count()==2 && render_writes.test(270) && render_writes.test(301) && decode_writes==render_writes);
+ check(!scene_picture(display(0x1180,73),true).width);
+ check(scene_picture(display(64,73),true).width==2560 && SC.selection->id==42);
+ render_writes.reset();decode_writes.reset();
+ local_copy(command(2047,2047,2,2));
+ check(render_writes.count()==4 && render_writes.test(140) && render_writes.test(171) &&
+       render_writes.test(258) && render_writes.test(289) && decode_writes==render_writes);
  // Same physical page: the three explicitly typed upper-lane transfers
  // preserve CT24 RGB; CT32, live depth and any other/unknown writes do not.
  constexpr std::uint64_t color=2*8192;

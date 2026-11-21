@@ -4,6 +4,7 @@
 #include <array>
 #include <bit>
 #include <cassert>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <random>
@@ -13,6 +14,12 @@ namespace baseline {using namespace ps2;
 #include "audio_codec_adapter_reference.inc"
 }
 namespace changed {using namespace ps2;
+// This differential uses stock ADX, with no strict replacement owner. The
+// native music replacement fixture exercises stream selection and ownership.
+struct ReplacementBinding {};
+ReplacementBinding *strict_adx_owner(const Cpu &) { return nullptr; }
+void reject(ReplacementBinding &, const char *) { std::abort(); }
+void record_native_adx(ReplacementBinding *owner, bool) { assert(!owner); }
 #include "at1_audio_adx.inc"
 }
 #include "audio_codec_code_fixture.inc"

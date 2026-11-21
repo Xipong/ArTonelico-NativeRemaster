@@ -92,6 +92,8 @@ def diagnostic(rows, output):
 
 
 class MirroredBalloonTests(unittest.TestCase):
+    output_name = 'mirrored-balloon'
+
     @classmethod
     def setUpClass(cls):
         presentation.RuPresentationTests.setUpClass.__func__(cls)

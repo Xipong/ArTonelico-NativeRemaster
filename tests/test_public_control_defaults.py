@@ -1,11 +1,23 @@
 from pathlib import Path
 import os
+import shlex
+import shutil
 import subprocess
+from unittest import SkipTest
 
 ROOT=Path(__file__).resolve().parents[1]
+HOST=ROOT/'upstream/runtime/host'
 
 
 def test_public_and_debug_controls_share_physical_actions(tmp_path):
+    if include := os.environ.get('SDL2_INCLUDE_DIR'):
+        flags = ['-I' + include]
+        libs = [os.environ.get('SDL2_LIBRARY', '-lSDL2')]
+    elif config := shutil.which('sdl2-config'):
+        flags = shlex.split(subprocess.check_output([config, '--cflags'], text=True))
+        libs = shlex.split(subprocess.check_output([config, '--libs'], text=True))
+    else:
+        raise SkipTest('SDL2 development headers unavailable (set SDL2_INCLUDE_DIR or install sdl2-config)')
     source=tmp_path/'defaults.cpp'
     source.write_text(r'''
 #include "at1_host_input.hpp"
@@ -61,13 +73,13 @@ int main(){
 }
 ''')
     exe=tmp_path/'defaults'
-    include=os.environ.get('SDL2_INCLUDE_DIR','/usr/include/SDL2')
-    library=os.environ.get('SDL2_LIBRARY','-lSDL2')
-    host=ROOT/'upstream/runtime/host'
-    subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined',
-                    '-fno-sanitize-recover=all','-I'+str(host),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+include,
-                    str(source),str(host/'keymap.cpp'),str(host/'quickmenu.cpp'),library,'-o',str(exe)],check=True)
+    subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined',
+                    '-fno-sanitize-recover=all','-I'+str(HOST),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),*flags,
+                    str(source),str(HOST/'keymap.cpp'),str(HOST/'quickmenu.cpp'),*libs,'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)
-    window=(host/'window.cpp').read_text()
+
+
+def test_window_uses_changeable_rows_and_default_inputs():
+    window=(HOST/'window.cpp').read_text()
     assert 'g_menu.set_key_rows(keymap::kChangeableCount);' in window
     assert 'keymap::restore_default_inputs(g_keys, changed);' in window

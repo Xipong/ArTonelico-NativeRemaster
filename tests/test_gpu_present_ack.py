@@ -44,6 +44,7 @@ def presentation_scopes(source: str) -> str:
     post::drain();
     g_live_submissions.admit();
     const bool async = post::enabled() && (!present_view || post::g_present_texture);
+    const bool card_work = false;
     post::g_presented_async = false;
     const bool measure = false, post_writes = post::mode() == 1;
     const bool post_blit = post::g_blit_pending && post_writes && present_view;
@@ -51,13 +52,10 @@ def presentation_scopes(source: str) -> str:
     // handover/completion remain below. No test treats submit as presentation.
     const std::uint64_t resident_skipped = 0; // no resident texture work encoded
     const std::uint64_t hse_submission = 0; // no raster owner in this stand-in
-    g_encoded_window_receipts={};
-    if(present_view && fake::window_layer_encoded) {
-        const auto layers=g_window_pictures.shown(at1::window_ui::display());
-        for(unsigned i=0;i<layers.size();++i)if(layers[i])
-            g_encoded_window_receipts[i]={layers[i]->packet.frame,layers[i]->packet.space.display.revision,layers[i]->packet.owner_epoch,layers[i]->packet.layer};
-    }
+    const std::uint64_t trace_frame = 0;
     WGPUCommandEncoder enc = reinterpret_cast<WGPUCommandEncoder>(11);
+    g_encoded_window_receipts={};
+    if(present_view) encode_picture(enc, present_view);
     ''' + handover + ''' else {
         WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
         g_live_submissions.submit(cmd);
@@ -71,6 +69,15 @@ def presentation_scopes(source: str) -> str:
                             'void hse_submitted(std::uint64_t serial) { if(serial) std::abort(); }', 1)
     for marker, body in [
         ('void flush_all() {', '{}'),
+        ('void encode_picture(WGPUCommandEncoder enc, WGPUTextureView present_view) {', '''{
+            (void)enc; (void)present_view;
+            g_encoded_window_receipts={};
+            if(fake::window_layer_encoded) {
+                const auto layers=g_window_pictures.shown(at1::window_ui::display());
+                for(unsigned i=0;i<layers.size();++i)if(layers[i])
+                    g_encoded_window_receipts[i]={layers[i]->packet.frame,layers[i]->packet.space.display.revision,layers[i]->packet.owner_epoch,layers[i]->packet.layer};
+            }
+        }'''),
         ('bool seal_pc_scene(const DisplaySource &src, const native_video::Rect &rect, std::uint32_t (&blit)[8], std::uint64_t source_frame = 0, bool non_movie_source = false) {', '''{
             (void)src; (void)rect; (void)blit; (void)source_frame; (void)non_movie_source;
             // Scene resources are consumed only by the recording bodies omitted here.
@@ -133,9 +140,10 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                 self.assertIn('GPU presentation acknowledgement CPU: PASS', proc.stdout)
                 print(proc.stdout.strip())
 
-    def test_submit_and_present_device_loss_retire_exact_source_negatively(self):
+    def test_returned_device_loss_retires_exact_source_negatively(self):
         for mode in (0, 1, 2):
-            for where in ('lose-on-submit', 'lose-on-present'):
+            for where in ('lose-on-submit', 'lose-on-present', 'lose-on-acquire', 'lose-on-retained-acquire',
+                          'lose-on-view', 'lose-on-retained-view'):
                 with self.subTest(submit_thread=mode, error=where):
                     proc = self.run_case(self.binary, mode, where)
                     self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
@@ -144,15 +152,33 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                     self.assertIn('terminal device loss', proc.stderr)
 
     def test_lost_queued_frame_token_is_detected(self):
-        capture = 'j.present_frame = present_view ? present_frame : 0;'
+        capture = 'j.present_frame = view ? frame : 0;'
         self.assertEqual(self.scoped.count(capture), 1)
-        mutant = self.compile(self.scoped.replace(capture, 'j.present_frame = 0;', 1), 'gpu-present-lost-token')
+        mutant = self.compile(self.scoped.replace(capture, '(void)frame; j.present_frame = 0;', 1), 'gpu-present-lost-token')
         proc = self.run_case(mutant, 1)
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn('queued frame token', proc.stderr)
 
+    def test_surface_error_without_callback_never_discards_or_acks_success(self):
+        for mode in (0, 1, 2):
+            for where in ('surface-error', 'retained-surface-error'):
+                with self.subTest(submit_thread=mode, error=where):
+                    proc = self.run_case(self.binary, mode, where)
+                    self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                    self.assertEqual([line for line in proc.stderr.splitlines() if line.startswith('terminal source ACK')],
+                                     ['terminal source ACK 99 0'])
+                    self.assertIn('terminal surface present failure', proc.stderr)
+                    self.assertNotIn('invalid post-error discard', proc.stderr)
+                    self.assertNotIn('device lost reason', proc.stderr)
+
+    def test_fatal_callback_cannot_teardown_live_game_threads(self):
+        proc = self.run_case(self.binary, 0, 'fatal-callback')
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn('[gpu] fatal error', proc.stderr)
+        self.assertNotIn('ran live-thread shutdown handlers', proc.stderr)
+
     def test_lost_queued_source_viewport_is_detected(self):
-        capture = 'j.source_viewport_matches = !present_view || g_picture.source_viewport_matches;'
+        capture = 'j.source_viewport_matches = !view || g_picture.source_viewport_matches;'
         self.assertEqual(self.scoped.count(capture), 1)
         mutant = self.compile(self.scoped.replace(capture, 'j.source_viewport_matches = true;', 1),
                               'gpu-present-lost-viewport')
@@ -161,7 +187,7 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         self.assertIn('ack viewport mismatch', proc.stderr)
 
     def test_lost_window_layer_ticket_is_detected(self):
-        capture='j.window_receipts=g_encoded_window_receipts;'
+        capture='j.window_receipts = g_encoded_window_receipts;'
         self.assertEqual(self.scoped.count(capture),1)
         mutant=self.compile(self.scoped.replace(capture,'j.window_receipts={};',1),'gpu-present-lost-window-ticket')
         proc=self.run_case(mutant,1)
@@ -169,10 +195,10 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         self.assertIn('window layer native acknowledgement',proc.stderr)
 
     def test_reintroduced_late_cap_veto_is_detected(self):
-        present = 'presented = wgpuSurfacePresent(g_surface) == WGPUStatus_Success;'
+        present = 'status = wgpuSurfacePresent(g_surface);'
         self.assertEqual(self.scoped.count(present), 3)
         mutant = self.compile(self.scoped.replace(
-            present, 'presented = host_presentation::begin() && wgpuSurfacePresent(g_surface) == WGPUStatus_Success;'),
+            present, 'status = host_presentation::begin() ? wgpuSurfacePresent(g_surface) : WGPUStatus_Success;'),
             'gpu-present-late-cap')
         proc = self.run_case(mutant, 0)
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)

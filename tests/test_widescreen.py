@@ -14,9 +14,9 @@ import unittest
 
 PROJECT = Path(__file__).resolve().parents[1]
 PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
-ELF = PRIVATE / 'retail-files/SLPS_256.04'
-GENERATED = PRIVATE / 'generated/retail-2f0a3fe2-text-ascii'
-RUNTIME = PRIVATE / 'runtime-desktop-v2/runtime/include'
+ELF = Path(os.environ.get('AT1_ELF', PRIVATE / 'retail-files/SLPS_256.04'))
+GENERATED = Path(os.environ.get('AT1_GENERATED', PRIVATE / 'generated/retail-2f0a3fe2-text-ascii'))
+RUNTIME = PROJECT / 'upstream/runtime/runtime/include'
 SHA = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 
 

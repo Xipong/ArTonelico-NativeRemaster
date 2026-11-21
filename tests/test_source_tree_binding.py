@@ -215,6 +215,9 @@ class SourceTreeBindingTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         expected = output.read_bytes()
         index = (self.repo / '.git/index').read_bytes()
+        # A content-identical file with stale stat data must not cause git diff
+        # to rewrite the source checkout's index during a read-only check.
+        (self.root / 'src/main.cpp').touch()
         result = run('check', '--root', self.root, '--binding', output)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)['modified_files'], 0)

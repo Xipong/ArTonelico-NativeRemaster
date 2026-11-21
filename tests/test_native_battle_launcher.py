@@ -37,7 +37,7 @@ std::vector<wchar_t> inherited;bool freed=false;
 wchar_t *GetEnvironmentStringsW(){return inherited.data();}
 void FreeEnvironmentStringsW(wchar_t *p){assert(p==inherited.data());freed=true;}
 ''' + lower + decimal + environment + r'''
-Plan run(Settings settings,bool catalog=true,W language=L"ru-opening",bool battle_text_active=false){
+Plan run(Settings settings,bool catalog=true,W language=L"ru-opening",bool battle_text_active=false,bool sources=false){
  Plan p;p.language=language;if(catalog)p.environment[L"PS2_AT1_NATIVE_LABELS"]=L"catalog";
 ''' + plan + r'''
 return p;}
@@ -63,6 +63,9 @@ int main(){
    const auto c=child(run({{key,L"1"}}));assert(c.count(L"ps2_at1_native_battle_names")+c.count(L"ps2_at1_native_battle_commands")==1);
    for(auto value:{L"",L"-1",L"2",L"yes"}){bool bad=false;try{run({{key,value}});}catch(...){bad=true;}assert(bad);}
    for(int mode=0;mode<2;++mode){bool bad=false;try{run({{key,L"1"}},mode!=0,mode==1?L"japanese":L"ru-opening");}catch(...){bad=true;}assert(bad);}
+   const auto packed=child(run({{key,L"1"}},true,L"japanese",false,true));
+   assert(packed.count(key==W(L"native_battle_names")?L"ps2_at1_native_battle_names":L"ps2_at1_native_battle_commands"));
+   bool missing=false;try{run({{key,L"1"}},false,L"japanese",false,true);}catch(...){missing=true;}assert(missing);
    assert(at1_player_settings::ini_keys.count(utf8(key)));assert(!at1_player_settings::player_keys.count(utf8(key)));
  }
  assert(run({{L"native_battle_names",L"0"}},false,L"japanese").environment.empty());

@@ -42,7 +42,7 @@ class GameLoopHistoryAot(unittest.TestCase):
    assert point in fixture;fixture=fixture.replace(point,injected)
    cpp=tmp/'history_loop.cpp';cpp.write_text(fixture)
    runtime=ROOT/'upstream/runtime/runtime/src/iop';exe=tmp/'loop' 
-   cmd=['g++','-std=c++20','-O1','-Wall','-Wextra','-Wno-unused-label','-Wno-misleading-indentation','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime),'-I'+str(ROOT/'tests'),str(cpp),str(ROOT/'native/at1_native_music.cpp'),str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),'-o',str(exe)]
+   cmd=[os.environ.get('CXX','g++'),'-std=c++20','-O1','-Wall','-Wextra','-Wno-unused-label','-Wno-misleading-indentation','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime),'-I'+str(ROOT/'tests'),str(cpp),str(ROOT/'native/at1_native_music.cpp'),str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),'-o',str(exe)]
    subprocess.run(cmd,check=True,timeout=90)
    manifest=tmp/'manifest.txt'
    for start,length in [(1024,2048)]:

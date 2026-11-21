@@ -108,24 +108,34 @@ std::uint32_t word(const Bytes &b,std::size_t p) {
 }
 struct Reader {
     const Bytes &b;std::size_t p{};
-    Bytes take(std::size_t n){require(p<=b.size() && n<=b.size()-p,"truncated package");Bytes v(b.begin()+p,b.begin()+p+n);p+=n;return v;}
+    std::span<const std::uint8_t> view(std::size_t n){require(p<=b.size() && n<=b.size()-p,"truncated package");auto v=std::span(b).subspan(p,n);p+=n;return v;}
+    Bytes take(std::size_t n){auto v=view(n);return Bytes(v.begin(),v.end());}
     std::uint32_t u32(){auto v=word(b,p);p+=4;return v;}
-    Hash sha(){auto v=take(32);Hash h;std::copy(v.begin(),v.end(),h.begin());return h;}
+    Hash sha(){auto v=view(32);Hash h;std::copy(v.begin(),v.end(),h.begin());return h;}
 };
-struct Record {std::uint32_t offset,length;std::array<std::uint32_t,5> h;};
-struct Choice {std::uint32_t group,option,offset,length;};
+constexpr std::uint16_t kNoTarget=std::numeric_limits<std::uint16_t>::max(); // package admits at most 4096 rows
+struct Record {std::uint32_t offset,length;std::array<std::uint32_t,5> h;std::uint16_t target=kNoTarget;};
+struct Choice {std::uint32_t group,option,offset,length;std::uint16_t target=kNoTarget;};
+struct EventSource {
+    Bytes evd;
+    std::vector<Record> records;
+    std::array<std::uint32_t,2> vm{};
+    std::vector<Choice> choices;
+    std::vector<std::uint32_t> choice_counts;
+    std::vector<std::uint16_t> choice_targets; // translated labels in package publication order
+};
 struct Target {
     std::uint32_t event{},ordinal{},offset{},source_length{},blob_offset{};unsigned version=2;
-    Bytes evd,replacement; std::vector<Record> records; std::array<std::uint32_t,2> vm{};
+    std::span<const std::uint8_t> original; // checked slice of the owning event (caller-owned during synchronous V4 layout)
+    Bytes replacement;
     bool virtual_ascii{}; // additive V2 domain; no reinterpretation of original pairs
-    std::vector<Choice> choices; std::vector<std::uint32_t> choice_counts;
     bool is_choice() const {return (ordinal&0x80000000u)!=0;}
     unsigned group() const {return (ordinal>>16)&0x7fffu;}
     unsigned option() const {return ordinal&0xffffu;}
     std::string id() const { return "Event/"+std::to_string(event)+".evd:"+(is_choice()?"choice/"+std::to_string(group())+"/"+std::to_string(option()):"dialogue/"+std::to_string(ordinal)); }
 };
 struct Config {
-    Mode mode{}; Bytes font,blob; std::vector<Target> targets;
+    Mode mode{}; Bytes font,blob; std::map<std::uint32_t,EventSource> events; std::vector<Target> targets;
     std::array<Tile,kGlyphCount> tiles{}; std::array<NativeGlyphMetrics,kGlyphCount> metrics{}; NativeGlyphMetrics blank{};
     std::uint32_t guest_blob{}; bool heap_declined{},proportional{},virtual_ascii{};
     std::vector<std::pair<std::uint32_t,std::uint32_t>> external_ranges;
@@ -146,9 +156,9 @@ struct Slot {
 std::array<Slot,5> slots{};
 bool span(std::uint32_t a,std::size_t n){return a>=0x100000 && a<kRamSize && n<=kRamSize-a;}
 bool overlap(std::uint32_t a,std::size_t n,std::uint32_t b,std::size_t m){return std::uint64_t(a)<std::uint64_t(b)+m && std::uint64_t(b)<std::uint64_t(a)+n;}
-bool equal_guest(std::uint32_t p,const Bytes &b){if(!span(p,b.size()))return false;for(std::size_t i=0;i<b.size();++i)if(ld8(p+std::uint32_t(i))!=b[i])return false;return true;}
+bool equal_guest(std::uint32_t p,std::span<const std::uint8_t> b){if(!span(p,b.size()))return false;for(std::size_t i=0;i<b.size();++i)if(ld8(p+std::uint32_t(i))!=b[i])return false;return true;}
 constexpr std::uint16_t kKinsoku[] = {0x8141,0x8142,0x8166,0x8168,0x816a,0x816c,0x816e,0x8170,0x8172,0x8174,0x8176,0x8178,0x817a,0x8148,0x8149};
-std::size_t control(const Bytes &b,std::size_t p,unsigned version=2) {
+std::size_t control(std::span<const std::uint8_t> b,std::size_t p,unsigned version=2) {
     auto token=at1_story_controls::parse(b,p,version);
     require(bool(token),"unsupported geometry/control before measurement");return token.consumed;
 }
@@ -178,7 +188,7 @@ unsigned preflight(const Bytes &b,unsigned columns,unsigned version=2,unsigned d
     }
     return line;
 }
-std::vector<Bytes> tokens(const Bytes &b,bool target,unsigned version=2) {
+std::vector<Bytes> tokens(std::span<const std::uint8_t> b,bool target,unsigned version=2) {
     std::vector<Bytes> out;
     for(std::size_t i=0;i+1<b.size();){
         if(b[i]>=128){require(i+2<b.size(),"source pair bound");i+=2;continue;}
@@ -190,8 +200,17 @@ std::vector<Bytes> tokens(const Bytes &b,bool target,unsigned version=2) {
     return out;
 }
 // Index offsets and sizes come from the independently verified retail ELF.
-void validate_rpk_event(const Target &t,const Bytes &elf,const SourceReader &rpk) {
-    const std::string name="Event/"+std::to_string(t.event)+".evd";
+void validate_rpk_event(std::uint32_t event,const EventSource &t,const Bytes &elf,const SourceReader &rpk) {
+    const std::string name="Event/"+std::to_string(event)+".evd";
+    if (rpk.named) {
+        Bytes actual;
+        if (rpk.named(name, 1u << 20, &actual)) {
+            require(actual.size()==t.evd.size(),"RPK event size drift");
+            require(actual==t.evd,"actual RPK EVD source drift");
+            return;
+        }
+    }
+    // Contiguous RPK and sector-only sources have no authenticated named member.
     std::size_t matched=0;
     for(unsigned i=0;i<2805;++i){
         const std::size_t at=0x2e7d88+i*12;
@@ -210,9 +229,8 @@ void validate_target(Target &c,const Bytes &font) {
     for(std::size_t k=0;k+1<font.size();k+=2)
         require(ascii_index(std::uint16_t(font[k]*256+font[k+1]))<0&&std::uint16_t(font[k]*256+font[k+1])!=kEllipsisPair,"virtual ASCII collision with bound main FontList (including punctuation)");
     c.virtual_ascii=false;
-    Bytes original(c.evd.begin()+c.offset,c.evd.begin()+c.offset+c.source_length);
     preflight(c.replacement,13,c.version);
-    auto src=tokens(original,false,c.version),dst=tokens(c.replacement,true,c.version);std::size_t j=0;
+    auto src=tokens(c.original,false,c.version),dst=tokens(c.replacement,true,c.version);std::size_t j=0;
     for(auto &v:dst){if(j<src.size() && v==src[j])++j;else require(v==Bytes{'C','R'},"protected source controls changed");}
     require(j==src.size(),"protected source controls missing");
     for(std::size_t i=0;i+1<c.replacement.size();){
@@ -358,7 +376,7 @@ bool guest_binding(const Cpu &c) {
     for(unsigned i=0;i<15;++i){auto p=ld32(0x58ddb0+4*i);if(!span(p,2)||ld8(p)!=(kKinsoku[i]>>8)||ld8(p+1)!=(kKinsoku[i]&255))return false;}
     return ld32(0x58ddb0+60)==0;
 }
-bool descriptor(const Active &p,const Target &c) {
+bool descriptor(const Active &p,const EventSource &c) {
     if(!span(p.desc,0x332)||!equal_guest(p.raw,c.evd)||!span(p.records,c.records.size()*24)||ld32(p.desc)!=c.records.size()||ld32(p.desc+4)!=p.records)return false;
     if(overlap(p.raw,c.evd.size(),p.desc,0x332)||overlap(p.raw,c.evd.size(),p.records,c.records.size()*24)||overlap(p.desc,0x332,p.records,c.records.size()*24))return false;
     for(std::size_t i=0;i<c.records.size();++i){auto &r=c.records[i];auto a=p.records+std::uint32_t(i)*24;
@@ -368,9 +386,8 @@ bool descriptor(const Active &p,const Target &c) {
     if(ld16(p.desc+0x330)!=c.choice_counts.size())return false;
     for(auto &v:c.choices){
         auto expected=p.raw+v.offset;
-        if(p.translated_choices&&config.guest_blob)for(const auto &target:config.targets)
-            if(target.event==p.event&&target.is_choice()&&target.group()==v.group&&target.option()==v.option)
-                expected=config.guest_blob+target.blob_offset;
+        if(p.translated_choices&&config.guest_blob&&v.target!=kNoTarget)
+            expected=config.guest_blob+config.targets[v.target].blob_offset;
         if(ld32(p.desc+16+v.group*40+v.option*4)!=expected)return false;
     }
     for(std::size_t g=0;g<c.choice_counts.size();++g)if(ld32(p.desc+16+std::uint32_t(g)*40+c.choice_counts[g]*4)!=0)return false;
@@ -508,7 +525,7 @@ bool fit_dialogue_balloon(Cpu &c) {
     st32(origin+4,std::uint32_t(std::int64_t(std::int32_t(ld32(origin+4)))+dy));
     return false;
 }
-void parse_source(Target &c) {
+void parse_source(EventSource &c) {
     auto n=word(c.evd,0);require(n<=c.evd.size()/28,"dialogue count bound");std::size_t p=4;
     auto text=[&](std::size_t length_at,std::size_t at){auto len=word(c.evd,length_at);auto end=at+(std::uint64_t(len)/4+1)*4;
         require(len>0 && end<=c.evd.size(),"text span bound");
@@ -520,13 +537,23 @@ void parse_source(Target &c) {
     for(std::uint32_t g=0;g<groups;++g){auto count=word(c.evd,p);p+=4;require(count<10,"choice pointer/null capacity bound");c.choice_counts.push_back(count);
         for(std::uint32_t i=0;i<count;++i){auto [len,end]=text(p,p+4);c.choices.push_back({g,i,std::uint32_t(p+4),len});p=end;}}
     require(p==c.evd.size(),"EVD trailing bytes");
-    if(c.is_choice()){
-        auto found=std::find_if(c.choices.begin(),c.choices.end(),[&](const auto &v){return v.group==c.group()&&v.option==c.option();});
-        require(found!=c.choices.end()&&found->offset==c.offset&&found->length==c.source_length,"choice target span identity drift");
-    }else{
-        require(c.ordinal<c.records.size(),"target ordinal bound");auto &r=c.records[c.ordinal];
-        require(r.offset==c.offset && r.length==c.source_length,"target span identity drift");
+}
+// Exact identity is a property of each wire row, not of the event as a whole.
+std::uint16_t &bind_source_span(Target &t,EventSource &source) {
+    auto bind=[&](auto &line,const char *error)->std::uint16_t& {
+        require(line.offset==t.offset&&line.length==t.source_length,error);
+        t.original=std::span(source.evd).subspan(line.offset,line.length);
+        return line.target;
+    };
+    if(t.is_choice()) {
+        const auto key=std::pair{t.group(),t.option()};
+        auto it=std::lower_bound(source.choices.begin(),source.choices.end(),key,
+            [](const Choice &v,auto k){return std::pair{v.group,v.option}<k;});
+        require(it!=source.choices.end()&&it->group==key.first&&it->option==key.second,"choice target span identity drift");
+        return bind(*it,"choice target span identity drift");
     }
+    require(t.ordinal<source.records.size(),"target ordinal bound");
+    return bind(source.records[t.ordinal],"target span identity drift");
 }
 } // namespace
 
@@ -581,14 +608,19 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
             try {
                 require(t.event<=0x7fffffff&&evdlen<=(1u<<20)&&len>0&&len<=4096,"package field bound");
                 require(v3||!t.is_choice(),"choice target requires package V3");
-                t.evd=r.take(evdlen);t.replacement=r.take(len);parse_source(t);
-                require(hash(t.evd.data(),t.evd.size())==evdhash&&hash(t.evd.data()+t.offset,t.source_length)==sourcehash,"source identity hash drift");
-                bool previously_checked=false;
-                for(const auto &old:next.targets)if(t.event==old.event){
-                    require(t.ordinal!=old.ordinal,"duplicate target identity");
-                    require(t.evd==old.evd,"same resource source drift");previously_checked=true;
-                }
-                if(!previously_checked)validate_rpk_event(t,elf_bytes,rpk);
+                const auto wire=r.view(evdlen);
+                t.replacement=r.take(len);
+                auto [entry,first]=next.events.try_emplace(t.event);
+                auto &source=entry->second;
+                if(first){source.evd.assign(wire.begin(),wire.end());parse_source(source);}
+                auto &slot=bind_source_span(t,source);
+                require(t.offset<=wire.size()&&t.source_length<=wire.size()-t.offset&&
+                        hash(wire.data(),wire.size())==evdhash&&hash(wire.data()+t.offset,t.source_length)==sourcehash,"source identity hash drift");
+                require(slot==kNoTarget,"duplicate target identity");
+                if(first)validate_rpk_event(t.event,source,elf_bytes,rpk);
+                else require(std::equal(wire.begin(),wire.end(),source.evd.begin(),source.evd.end()),"same resource source drift");
+                slot=static_cast<std::uint16_t>(ti);
+                if(t.is_choice())source.choice_targets.push_back(slot);
                 validate_target(t,next.font);
                 if(auto edit=edits.find(t.id());edit!=edits.end()) {
                     const auto changed=apply_edits(t,edit->second,next.font);
@@ -658,7 +690,7 @@ bool ensure_external_text_blob(Cpu &c,std::uint32_t pc,std::string &error){
     error.clear();if(config.guest_blob)return true;
     if(config.mode!=Mode::present||config.blob.empty()||config.heap_declined){error="immutable text pool unavailable";return false;}
     std::vector<kernel::TextProtectedSpan> protected_spans;
-    for(auto &v:active)if(v.used){auto &bound=*std::find_if(config.targets.begin(),config.targets.end(),[&](auto &x){return x.event==v.event;});
+    for(auto &v:active)if(v.used){const auto &bound=config.events.at(v.event);
         protected_spans.push_back({v.desc,0x332});protected_spans.push_back({v.raw,std::uint32_t(bound.evd.size())});protected_spans.push_back({v.records,std::uint32_t(bound.records.size()*24)});}
     std::uint32_t base=0;
     if(!kernel::allocate_text_blob(c,pc,std::uint32_t(config.blob.size()+(config.proportional?5*kLayoutStride:0)),protected_spans,base,error)){
@@ -689,7 +721,7 @@ bool present_external_dialogue(Cpu &c,std::uint32_t source,std::span<const std::
        !std::equal(original.begin(),original.end(),g_ram+slot+244)){
         error="UI dialogue copy/slot/source/geometry binding refused";return false;
     }
-    Target target;target.version=4;target.evd.assign(original.begin(),original.end());
+    Target target;target.version=4;target.original=original;
     target.source_length=std::uint32_t(original.size());target.replacement.assign(replacement.begin(),replacement.end());
     Slot planned;
     try{validate_target(target,config.font);planned=plan_layout(target,slot+64);}
@@ -727,28 +759,28 @@ bool observe(Cpu &c,std::uint32_t pc) {
     if(pc==0x1321d4||pc==0x132cd8)return metric_advance(c,pc);
     if(pc==0x195d74){
         ++stats.parser_entries;auto desc=c.r[5].w[0],raw=c.r[6].w[0];selected={};
-        auto it=std::find_if(config.targets.begin(),config.targets.end(),[&](auto &t){return t.event==c.r[4].w[0];});
+        auto it=config.events.find(c.r[4].w[0]);
         // A parser entry is a new generation even if ALL bytes/addresses match.
         // Unknown resource size: conservatively expire all source associations
         // (published slot pointers remain owned/immutable). Known resources use
         // FULL spans, including cross-aliases; start-address equality is not enough.
-        const bool unknown=it==config.targets.end();
-        const auto raw_size=unknown?std::size_t(0):it->evd.size();
+        const bool unknown=it==config.events.end();
+        const auto raw_size=unknown?std::size_t(0):it->second.evd.size();
         auto incoming=[&](std::uint32_t p,std::size_t n){return unknown||overlap(desc,0x332,p,n)||overlap(raw,raw_size,p,n);};
-        for(auto &a:active)if(a.used){auto &t=*std::find_if(config.targets.begin(),config.targets.end(),[&](auto &v){return v.event==a.event;});
+        for(auto &a:active)if(a.used){const auto &t=config.events.at(a.event);
             if(incoming(a.desc,0x332)||incoming(a.raw,t.evd.size())||incoming(a.records,t.records.size()*24))retire(a);}
-        for(auto &p:pending)if(p.used){auto &t=*std::find_if(config.targets.begin(),config.targets.end(),[&](auto &v){return v.event==p.event;});
+        for(auto &p:pending)if(p.used){const auto &t=config.events.at(p.event);
             if(incoming(p.desc,0x332)||incoming(p.raw,t.evd.size()))p={};}
         if(unknown)return false;
-        if(!guest_binding(c)||!span(desc,0x332)||!span(raw,it->evd.size())||c.r[29].w[0]<304){++stats.refusals;return false;}
-        for(auto &p:pending)if(!p.used){p={true,it->event,desc,raw,c.r[29].w[0],++generation};return false;}
+        if(!guest_binding(c)||!span(desc,0x332)||!span(raw,it->second.evd.size())||c.r[29].w[0]<304){++stats.refusals;return false;}
+        for(auto &p:pending)if(!p.used){p={true,it->first,desc,raw,c.r[29].w[0],++generation};return false;}
         ++stats.refusals;return false;
     }
     if(pc==0x196014){
         for(auto &p:pending)if(p.used&&p.desc==c.r[18].w[0]&&p.raw==c.r[16].w[0]&&std::uint64_t(c.r[29].w[0])+304==p.sp){
-            auto witness=p;p={};auto &t=*std::find_if(config.targets.begin(),config.targets.end(),[&](auto &v){return v.event==witness.event;});
+            auto witness=p;p={};const auto &t=config.events.at(witness.event);
             Active a{true,witness.event,witness.desc,witness.raw,span(witness.desc,8)?ld32(witness.desc+4):0,witness.generation};
-            for(auto &old:active)if(old.used){auto &bound=*std::find_if(config.targets.begin(),config.targets.end(),[&](auto &v){return v.event==old.event;});
+            for(auto &old:active)if(old.used){const auto &bound=config.events.at(old.event);
                 if(overlap(a.records,t.records.size()*24,old.desc,0x332)||overlap(a.records,t.records.size()*24,old.raw,bound.evd.size())||overlap(a.records,t.records.size()*24,old.records,bound.records.size()*24))retire(old);}
             if(!guest_binding(c)||!equal_guest(0x644ef0,config.font)||!descriptor(a,t)){++stats.refusals;return false;}
             for(auto &v:active)if(!v.used){v=a;++stats.source_matches;return false;}
@@ -761,38 +793,35 @@ bool observe(Cpu &c,std::uint32_t pc) {
         const auto group=c.r[5].w[0];
         if(!guest_binding(c)||group>=20||ld32(pc)!=0x27bdffb0)return false;
         for(auto &a:active)if(a.used&&a.desc==c.r[4].w[0]){
-            auto source=std::find_if(config.targets.begin(),config.targets.end(),[&](const auto &t){return t.event==a.event;});
-            if(source==config.targets.end()||group>=source->choice_counts.size())return false;
-            if(!descriptor(a,*source)){retire(a);++stats.refusals;return false;}
-            if(a.translated_choices||!span(a.desc,1111)||ld8(a.desc+1110)!=0)return false;
-            std::vector<const Target*> labels;
-            for(const auto &t:config.targets)if(t.event==a.event&&t.is_choice()){
-                // The native selector owns ordinal/result and original NULLs;
-                // translate only its validated text pointers, never its options.
-                if(t.group()>=source->choice_counts.size()||t.option()>=source->choice_counts[t.group()])return false;
-                labels.push_back(&t);
-            }
-            if(labels.empty())return false;
+            const auto &source=config.events.at(a.event);
+            if(group>=source.choice_counts.size())return false;
+            if(!descriptor(a,source)){retire(a);++stats.refusals;return false;}
+            if(a.translated_choices||!span(a.desc,1111)||ld8(a.desc+1110)!=0||source.choice_targets.empty())return false;
             std::string error;if(!ensure_external_text_blob(c,pc,error)){++stats.refusals;return false;}
             require(equal_guest(config.guest_blob,config.blob),"immutable choice text blob drift; cold process restart required");
-            if(at1_ui_text::state_requires_cold_boot())for(const auto *t:labels){
-                auto original=std::span<const std::uint8_t>(t->evd).subspan(t->offset,t->source_length);
-                require(at1_ui_text::bind_external(a.generation,a.raw+t->offset,original,config.guest_blob+t->blob_offset,t->replacement,error),error.c_str());
+            if(at1_ui_text::state_requires_cold_boot())for(auto index:source.choice_targets){
+                const auto &t=config.targets[index];
+                require(at1_ui_text::bind_external(a.generation,a.raw+t.offset,t.original,config.guest_blob+t.blob_offset,t.replacement,error),error.c_str());
             }
-            for(const auto *t:labels)st32(a.desc+16+t->group()*40+t->option()*4,config.guest_blob+t->blob_offset);
-            a.translated_choices=true;stats.substitutions+=labels.size();
-            require(descriptor(a,*source),"published source-bound choice pointer drift");
+            for(auto index:source.choice_targets){const auto &t=config.targets[index];
+                st32(a.desc+16+t.group()*40+t.option()*4,config.guest_blob+t.blob_offset);}
+            a.translated_choices=true;stats.substitutions+=source.choice_targets.size();
+            require(descriptor(a,source),"published source-bound choice pointer drift");
             return false;
         }
         return false;
     }
     if(pc==0x13f444){
         selected={};
-        for(auto &a:active)if(a.used)for(std::size_t i=0;i<config.targets.size();++i){auto &t=config.targets[i];
-            if(!t.is_choice()&&a.event==t.event&&c.r[4].w[0]==a.records+t.ordinal*24){
-                if(guest_binding(c)&&descriptor(a,t)){selected={true,i,a,c.r[29].w[0]};++stats.dialogues;}
-                else{retire(a);++stats.refusals;}return false;
-            }
+        const auto record=c.r[4].w[0];
+        for(auto &a:active)if(a.used&&record>=a.records){
+            const auto delta=record-a.records;
+            const auto &source=config.events.at(a.event);
+            if(delta%24||delta/24>=source.records.size())continue;
+            const auto index=source.records[delta/24].target;
+            if(index==kNoTarget)continue;
+            if(guest_binding(c)&&descriptor(a,source)){selected={true,index,a,c.r[29].w[0]};++stats.dialogues;}
+            else{retire(a);++stats.refusals;}return false;
         }
         return false;
     }
@@ -802,10 +831,10 @@ bool observe(Cpu &c,std::uint32_t pc) {
         auto &t=config.targets[selection.target];
         bool live=std::any_of(active.begin(),active.end(),[&](auto &v){return v.used&&v.desc==selection.source.desc&&v.generation==selection.source.generation;});
         // 13f444 frame32 + setup frame112 (verified generated prologues).
-        if(!live||!guest_binding(c)||!descriptor(selection.source,t)||c.r[30].w[0]!=selection.source.raw+t.offset||
+        if(!live||!guest_binding(c)||!descriptor(selection.source,config.events.at(t.event))||c.r[30].w[0]!=selection.source.raw+t.offset||
            slot<0xc3fb98||slot>=0xc404f8||(slot-0xc3fb98)%480||c.r[16].w[0]!=slot+244||
            !span(c.r[29].w[0],112)||std::uint64_t(c.r[29].w[0])+144!=selection.sp||
-           !equal_guest(slot+244,Bytes(t.evd.begin()+t.offset,t.evd.begin()+t.offset+t.source_length))){++stats.refusals;return false;}
+           !equal_guest(slot+244,t.original)){++stats.refusals;return false;}
         Slot planned;
         try{if(config.proportional)planned=plan_layout(t,slot+64);else preflight(t.replacement,ld8(slot+0x5e),t.version,ld16(slot+86));}catch(const std::exception &e){++stats.refusals;std::fprintf(stderr,"[at1-text] %s: %s\n",t.id().c_str(),e.what());return false;}
         if(config.heap_declined)return false;

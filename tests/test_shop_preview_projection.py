@@ -17,4 +17,10 @@ def main():
   q=Path(d);(q/'test.cpp').write_text(text);flags=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie'] if os.environ.get('AT1_SYSTEM_MENU_SANITIZE')=='1' else []
   subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes',*flags,'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(q/'test.cpp'),str(ROOT/'native/at1_widescreen.cpp'),'-o',str(q/'test')],check=True)
   subprocess.run([str(q/'test'),str(elf)],check=True)
+
+
+def test_shop_preview_projection(wide_stage):
+    main()
+
+
 if __name__=='__main__':main()

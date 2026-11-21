@@ -1,0 +1,37 @@
+# Adaptive button legends and window cursor
+
+A prompt answers “which binding performs this action?” The cursor answers “is the player using a pointing device here?” Neither grants permission to activate the game widget. Change [bindings and input ownership](native-input-events.md), [widget hit testing](native-pointer-ui.md), or the legend below according to the symptom.
+
+## Which button is displayed
+
+[at1_host_input.hpp](../../../upstream/runtime/host/at1_host_input.hpp) resolves the active binding. The first configured keyboard/mouse binding determines the pictured key, not a hardcoded Enter/Esc. Mapped key presses, accepted pointer actions and delivered port-0 controller input choose a family in event order. Connection, hover, reserved hotkeys and held stick drift are not a device switch; stick activation is above 16000 and re-arms below 8000. Port-0 disconnect restores keyboard/mouse. SDL A/B map to native Circle (confirm)/Cross (back): Xbox displays A/B; PlayStation displays Cross/Circle. Nintendo Switch Pro and paired Joy-Cons use printed A/B when `SDL_GAMECONTROLLER_USE_BUTTON_LABELS=1`, B/A in positional mode. Unknown pad families retain the original sprite.
+
+[at1_input_prompts.cpp](../../../native/at1_input_prompts.cpp) owns `sources[]`: **eleven** pinned retail string identities with producer instructions, NUL-inclusive bytes and token sequences. These are not global replacements for IM tokens.
+
+| Game screen | Eligible source VA(s) | Meaning |
+| --- | --- | --- |
+| Help and System | `a368e0`, `a36928`, `a36970` | First has confirm/back; the other two have back/exit only. |
+| Shop buy / sell and Equipment | `a3c810`, `a3c868`, `a41608` | Confirm/back in their selection footers. |
+| Formation | `a2d550` | Swap selection, confirm/back; leave IM06 intact. |
+| Album music / movie | `a3b620`, `a3b8d0` | Play/back; leave IM04 intact. |
+| Crafting recipe / quantity | `a5f980`, `a5fa18` | Confirm/back; leave IM06/IM05 intact. |
+
+Only IM00 (confirm/play) and IM01 (back/exit) are eligible. IM02–06 remain native. `a5fa88` means fast-forward/skip despite the same tokens: refuse it. Copied/translated layouts need the explicit source identity from the text owner **and** original token order/multiplicity. Identical bytes at another address, unsupported label/device, unbound action, or changed descriptor falls back to the game. See the [text consumer](../../ui/typography/native-ui-text-consumer.md).
+
+## Draw or extend a legend
+
+Trace the original producer through setter `0x2c5554`, widget publish `0x2c55a8`, constructor `0x116510`, measurement `0x132af0`, and IM sprite dispatcher `0x133128`. Each measured/drawn invocation snapshots the device and bindings once; do not rewrite cached glyphs or change metrics between tokens in one invocation. The draw leaf at `0x133400` replaces ink within the original 20×22 sprite and resumes at `0x13342c`; native advance, alignment, alpha and Z remain. Rasterize strokes into disjoint original-size cells before emitting spans, so narrow lines survive rounding and are not alpha-blended twice. Enter, Space, Backspace, Tab, Shift, mouse buttons/wheel and face buttons have distinct silhouettes; keypad Enter is `KPENT`, long names include `PGDN`, `CAPS`, `PRTSC`.
+
+Production emits GIF REGLIST **PRIM, RGBAQ, XYZ2, XYZ2** (PRE is ignored for REGLIST). The original packet flush at `0x10694c` owns overflow of the 512-qword batch. Direct canvas submission is disabled: an empty batch alone does not prove later DMA/bank equivalence. Preserve the [fallback boundary](../../ui/typography/battle-typography-source-boundaries.md#packet-replacement-and-fallback) and original continuation when changing [instrumentation](../../../tools/instrument_ui_text_units.py).
+
+Use [source-to-draw tests](../../../tests/test_native_input_prompts.py) for the eleven identities, original producer/measurement/draw, refused token sequences and per-invocation snapshot; [icon tests](../../../tests/test_native_prompt_icons.py) decode the emitted packets at their native size. In a disposable PLAYER profile, test unlocked Formation, Shop/Equipment, Crafting recipe/quantity, and Album lists. For example set `circle=PgDn,Space`, `cross=Caps,Backspace`, `start=F4`: expect `PGDN` and `CAPS`, both confirm aliases functional, no original Enter/P action, directional glyphs unchanged. Complete a swap, craft or playback and return to its actual menu; a CPU witness of the prompt producer does not execute those effects.
+
+## Confirm at the title opening
+
+The title already accepts Start **or** Circle (`0x2d387c`, mask `0x2008`). Do not map Circle to Start globally. [SkipOpening](../../../native/at1_fastboot.cpp) recognizes the certified cold-boot title caller `0x2d37dc`, movie 35 `movie/AT_OP01.sfd`, retail ELF, readiness, 31-picture and skip-lock conditions. Only at that movie's original Start-only read (`0x14cf00`) can a fresh Circle edge supply the local Start operand. P/Start retains the original behavior elsewhere; Esc/Cross remains cancel. No input means no passive skip. Cleanup permits a new certified title entry; reset, warm reload, state load or replay cancels the pending context. Explicit `--skip-opening 1` skips only the first certified opening, not the title idle replay. See [opening instrumentation](../../../tests/test_fastboot_instrumentation.py), [original movie decision](../../../tests/test_movie_skip_source.py) and [host mapping](../../../tests/test_movie_skip_host.py).
+
+## Cursor artwork, size and visibility
+
+[at1_cursor.hpp](../../../upstream/runtime/host/at1_cursor.hpp) loads the three window-owned SDL color cursors, not a second overlay or OS-wide cursor. [SVG and RGBA assets](../../../assets/cursors/) are reproducible with [build_input_cursor.py](../../../tools/build_input_cursor.py). `PS2_CURSOR_SCALE` accepts `auto`, `100`, `150`, `200`. Auto uses a 48 px base through 900 logical client pixels high, 32 above; manual percentages use a 32 px base. Multiply by window DPI/96, choose nearest 32/48/64 (ties upward), hotspots 2/3/4 respectively on both axes. Reevaluate on resize/display/DPI changes, without moving the click position.
+
+Owned mouse motion with displacement, button or wheel shows the cursor even if no widget accepts that click. Meaningful pad activity hides it; keyboard after mouse does not. Focus loss/leave clears intent and restores the default cursor outside; relative-stick mode stays hidden. No idle timer or warp. [Native cursor resource probe](../../../tools/probe_native_cursor.py) inspects actual Win32 bitmap size and hotspot; [package check](../../../tests/test_cursor_package.py) checks delivered payloads. Neither establishes every live screen's input behavior.

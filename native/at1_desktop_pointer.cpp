@@ -998,7 +998,10 @@ void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, std::span<cons
 }
 void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collection) {
     const auto env=transport_.environment();
-    if (env.published) set_environment(env.focused,env.widescreen,env.viewport_revision);
+    // Losing the host publication also retires a click already taken from
+    // the queue but not yet read by the original game selector.
+    set_environment(env.published && env.focused,env.published && env.widescreen,
+                    env.published ? env.viewport_revision : 0);
     const auto frame=ps2::frame_count();
 
     if (!enabled_ || !environment_.available() || !clock_ok(frame)) { handoff(Owner::none); return; }
@@ -1209,17 +1212,34 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
     std::sort(ready.begin(),ready.end(),[](const auto &a,const auto &b){return a.frame<b.frame;});
     for (const auto &s:ready) {
         if (!s.frame || s.epoch!=epoch_ || s.owner!=owner_) continue;
-        if (!s.success || !s.valid || frame_<s.frame || frame_-s.frame>2) { revoke(); continue; }
+        if (!s.success || !s.valid || frame_<s.frame || frame_-s.frame>2) {
+            if (owner_==Owner::battle && s.frame<=frame_) {
+                // Latest-picture supersession can reject T while T+1 is
+                // being drawn, sealed, or already submitted. Retire input,
+                // not the next draw or its independent presentation record.
+                transport_.clear();
+                desktop_input::keyboard_navigation().revoke();
+                battle_navigation_={};
+                battle_.cancel(); battle_presented_valid_=battle_pending_=false;
+                battle_acked_.clear();
+            } else revoke();
+            continue;
+        }
         // A proved wide System source can be presented at the classic 4:3
         // fit if the GPU rejects the native scene. Only the GPU's completed
         // picture changes the fit; an unproved submitted viewport cannot.
         const bool classic_pc=owner_==Owner::pc_page && !s.pc.root && s.pc.wide &&
             s.pc_submitted_viewport_matches && !s.viewport_matches;
+        // An exact wide battle source sealed, then the renderer presented
+        // the same packet geometry at the classic fit. Unproved submissions
+        // (movie, mixed, missing) cannot use this completion fallback.
+        const bool classic_battle=owner_==Owner::battle && environment_.wide_layout() &&
+            s.battle_submitted_viewport_matches && !s.viewport_matches;
         // Source keyboard ownership does not depend on a coordinate transform.
         // Source pointer admission does: movie/mixed fallback may use another aspect.
         if (!s.viewport_matches && owner_!=Owner::pc_page && owner_!=Owner::main_menu && owner_!=Owner::choice &&
             owner_!=Owner::items_target && owner_!=Owner::items_confirmation && owner_!=Owner::recipe && owner_!=Owner::items && owner_!=Owner::battle && owner_!=Owner::save_slots && owner_!=Owner::title && owner_!=Owner::title_extra && owner_!=Owner::music_hall && owner_!=Owner::movie_theater && owner_!=Owner::gallery && owner_!=Owner::grathnode && owner_!=Owner::reyvateil && native_menu_spec(owner_)==nullptr) { revoke(); continue; }
-        if (!s.viewport_matches && !classic_pc) {
+        if (!s.viewport_matches && !classic_pc && !classic_battle) {
             main_cancel_pending_=false;main_cancel_image_={};
             transport_.clear();menu_.cancel();recipe_.cancel();items_.cancel();items_pending_=false;battle_.cancel();
             recipe_pending_=battle_pending_=false;
@@ -1304,16 +1324,23 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
         } else if (owner_==Owner::battle) {
             if (!(s.battle.binding==battle_identity_) || consumed_battle_==s.battle.binding.generation) continue;
-            if (!battle_presented_valid_ || !at1_battle_pointer::same_identity_surface(battle_presented_,s.battle)) {
+            const bool pointer=s.viewport_matches || classic_battle;
+            auto image=s.battle;
+            if (classic_battle) image.viewport=::at1::ui_coordinates::source::normalized_viewport(false,image.viewport.revision);
+            if (!pointer || !battle_presented_valid_ || !at1_battle_pointer::same_identity_surface(battle_presented_,image)) {
                 transport_.clear(); battle_.cancel(); battle_pending_=false;
                 battle_acked_.clear();
                 if (!serial(menu_surface_)) return;
             }
-            battle_presented_=s.battle; battle_presented_valid_=s.viewport_matches;
-            battle_acked_.remember(s.battle);
-            const bool target=s.battle.binding.stage==at1_battle_pointer::Stage::target;
-            if (s.viewport_matches)
-                transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,target,target||!environment_.wide_layout()});
+            battle_presented_=image; battle_presented_valid_=pointer;
+            const bool target=image.binding.stage==at1_battle_pointer::Stage::target;
+            if (pointer) {
+                battle_acked_.remember(image);
+                desktop_input::Surface surface{desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,
+                    target&&!classic_battle,!classic_battle&&(target||!environment_.wide_layout())};
+                if (classic_battle) surface.space=desktop_input::PointerSpace::source_classic;
+                transport_.publish(surface);
+            }
             else transport_.clear(); // source ACK admits keys, never guessed wide hits
             battle_navigation_=s.battle.binding;
             desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
@@ -1526,8 +1553,13 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
         {0x1d12e4,0x27bdffd0},{0x1d15c8,0xdfb00000},
         {0x1d149c,0xdfb00000},{0x1ced54,0x27bdff40},{0x1cf648,0xdfb00070},
         {0x1d573c,0x27bdffa0},{0x1db800,0x27bdffe0},{0x128728,0x25ce0001},
-        {0x1e2704,0x27bdfff0},{0x1d5104,0x27bdfff0},{0x2b9da8,0xde0f0430}};
+        {0x1e2704,0x27bdfff0},{0x1d5104,0x27bdfff0},{0x2b9da8,0xde0f0430},
+        // HSE diagnostics are handled separately, not pointer sites.
+        {},{},{},{0x12d08c,0x000e7900}};
     const auto index=static_cast<unsigned>(seam), sp=c.r[29].w[0];
+    if (seam==Seam::hse_reserve_a || seam==Seam::hse_reserve_b || seam==Seam::hse_thunk_return) return;
+    if (seam==Seam::colored_primitive && (c.r[10].w[0]!=3 || owner_!=Owner::battle ||
+                                         battle_identity_.stage!=bp::Stage::command)) return;
     if (index>=std::size(sites) || u32(ram,sites[index][0])!=sites[index][1]) { cancel(); return; }
     if (seam==Seam::body_drawn) {
         static const bool trace_art=std::getenv("PS2_AT1_ART_TRACE")!=nullptr;
@@ -1631,20 +1663,13 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
             ::at1::ui_coordinates::source::normalized_viewport(environment_.wide_layout(),environment_.revision()));
         else battle_.reset();
     } else if (seam==Seam::icon_enter) {
-        battle_.icon_enter(ram,{0x2ba288,c.r[5].w[0],c.r[6].w[0],sp});
-    } else if (seam==Seam::primitive_drawn) {
-        const auto primitive=c.r[16].w[0];
-        // The wide proof is specifically the uncolored strip. Both cull and
-        // draw reach PRE12d134 (even with count 4); only the completed
-        // 1120b8 packet producer returns with RA=12d134.
-        const bool completed_strip=c.r[31].w[0]==0x12d134 && range(ram,primitive,240) &&
-            u32(ram,0xc26aa0)==0 && u32(ram,primitive+224)==0;
-        if (!environment_.wide_layout() || completed_strip)
-            battle_.primitive_draw(ram,{0x12d134,sp,primitive,c.r[10].w[0],c.r[13].w[0],completed_strip});
+        battle_.icon_enter(ram,{0x2ba288,c.r[5].w[0],c.r[6].w[0],sp,c.r[31].w[0]});
+    } else if (seam==Seam::primitive_drawn || seam==Seam::colored_primitive) {
+        battle_.primitive_draw(ram,{sites[index][0],sp,c.r[16].w[0],c.r[31].w[0],c.r[10].w[0],c.r[11].w[0]},
+                               {PS2_SPR,kScratchpadSize});
     } else if (seam==Seam::label_drawn && b.stage==bp::Stage::command && c.r[17].w[0]==w && u32(ram,sp+24)==0x1cf1d0) {
-        if (!environment_.wide_layout()) battle_.label_draw(ram,{0x2ba510,c.r[17].w[0],sp});
-        // The sword precedes the label. draw_end is too early to seal, and a
-        // non-Attack selected label must not erase the independently drawn sword.
+        battle_.label_draw(ram,{0x2ba510,c.r[17].w[0],sp,c.r[31].w[0],c.r[16].w[0]});
+        // Seal after the label. A refused label does not erase drawn icons.
         battle_collected_valid_=battle_.finish_draw(ram,b,battle_collected_);
     } else if(seam==Seam::before_ring_navigation && b.stage==bp::Stage::command) {
         battle_.cancel();battle_pending_=false;
@@ -1688,13 +1713,13 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
                 }
                 continue;
             }
-            bp::Event event{bp::EventKind::primary_down,double(command.x),double(command.y),image.frame,environment_.revision()};
-            if (battle_.handle(event,image,b,ram,update,environment).kind!=bp::ActionKind::focus) continue;
-            event.kind=bp::EventKind::primary_up;
-            const auto action=battle_.handle(event,image,b,ram,update,environment);
-            if (action.kind!=bp::ActionKind::confirm || action.command_id!=0) continue;
-            if (target ? (action.setter_pc!=0x1e268c || action.ring!=b.owner+bp::target_offset || action.target_id<0) :
-                         (action.setter_pc!=0x2baa74 || action.ring!=w)) continue;
+            const bp::Event event{bp::EventKind::primary_down,double(command.x),double(command.y),image.frame,environment_.revision()};
+            const auto action=battle_.activate(event,image,b,ram,update,environment);
+            if (action.kind!=bp::ActionKind::confirm || action.ordinal<0 || action.ordinal>=image.count) continue;
+            if (target ? (action.command_id!=0 || action.setter_pc!=0x1e268c || action.ring!=b.owner+bp::target_offset ||
+                          action.target_id<0 || action.target_id!=image.targets[action.ordinal].id) :
+                         (action.setter_pc!=0x2baa74 || action.ring!=w || action.command_id!=image.ids[action.ordinal] ||
+                          image.flags[action.ordinal]!=3)) continue;
             try {
                 const bool done=target ? bp::focus_target(c,0x1e2704,action.ring,action.target_id) :
                                          kernel::set_battle_pointer_focus(c,0x2b9df4,w,action.ordinal);
@@ -1850,7 +1875,8 @@ void Coordinator::items_target_observe(Cpu &c,std::uint32_t pc,std::span<const s
         if(u32(ram,pc)!=0x27bdffe0){cancel();return;}
         item_target_collected_valid_=false;target_packet_proven_=false;
         const bool began=item_target_.begin(ram,collection_token_,::at1::ui_coordinates::source::normalized_viewport(environment_.wide_layout(),environment_.revision()),c.r[5].w[0],c.r[31].w[0]);
-        if(environment_.wide_layout())at1_widescreen::session().begin_party_capture(began?c.r[5].w[0]:0);return;
+        if(environment_.wide_layout())at1_widescreen::session().begin_party_capture(began?c.r[5].w[0]:0);
+        return;
     }
     if(pc==0x11715c){
         if(u32(ram,pc)!=0x100007a1){cancel();return;}
@@ -1866,7 +1892,8 @@ void Coordinator::items_target_observe(Cpu &c,std::uint32_t pc,std::span<const s
     }
     if(pc==0x2c1014){
         if(u32(ram,pc)!=0x0c044e2d){cancel();return;}
-        if(environment_.wide_layout())at1_widescreen::session().seal_party_card(c);return;
+        if(environment_.wide_layout())at1_widescreen::session().seal_party_card(c);
+        return;
     }
     if(pc==0x2c22d4){
         if(u32(ram,pc)!=0xdfb00000){cancel();return;}
@@ -2220,7 +2247,7 @@ std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram,
     }
     if (owner_==Owner::battle) {
         if (!battle_pending_) return original;
-        if(original || u32(ram,0xadea30) || u32(ram,0xadea28)){revoke();return original;}
+        if(original || at1_battle_pointer::pad_activity(u32(ram,0xadea30),u32(ram,0xadea28))){revoke();return original;}
         if(bool(navigation_pc)!=battle_.wheel_pending() || cancelling!=battle_.cancel_pending())return original;
         const auto operand=battle_.pressed_read(ram,battle_identity_,
             {navigation_pc?navigation_pc:(battle_identity_.stage==at1_battle_pointer::Stage::target ? (cancelling?0x1e2730u:0x1e2710u) : 0x11e870u),
@@ -2417,6 +2444,7 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
         s.valid=collected_valid_ && collected_.frame==frame && consumed_menu_!=collected_.binding.generation;
         if (s.valid) s.menu=collected_;
     } else if (owner_==Owner::battle) {
+        s.battle_submitted_viewport_matches=viewport_matches;
         s.valid=battle_collected_valid_ && battle_collected_.frame==frame && consumed_battle_!=battle_collected_.binding.generation;
         if (s.valid) s.battle=battle_collected_;
     } else if(owner_==Owner::items_target) {

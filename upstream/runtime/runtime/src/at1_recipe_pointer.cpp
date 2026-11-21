@@ -42,7 +42,10 @@ bool state(Ram ram, Binding b, Snapshot &s) {
     s.layout={t,x,y,unsigned(u16(ram,l)),unsigned(u16(ram,l+2)),unsigned(u16(ram,l+6)),hi};
     for (int i=0;i<s.visible;++i) {
         const auto a=t+(hi+i)*48, atlas=u32(ram,a);
-        if (s16(ram,a+12)!=25 || s16(ram,a+4)!=-7 || s16(ram,a+6)!=18+24*i ||
+        // 0x142338 marks each native highlight either hidden (-1) or subframe 0.
+        // Any other index changes the atlas record used by the type25 renderer.
+        const int subframe=s16(ram,a+8);
+        if ((subframe!=-1 && subframe!=0) || s16(ram,a+12)!=25 || s16(ram,a+4)!=-7 || s16(ram,a+6)!=18+24*i ||
             u32(ram,a+16)!=273 || u32(ram,a+20)!=20 ||
             (atlas!=0x411480 && atlas!=0x4114d0 && atlas!=0x411520) || !fits(ram,atlas,60) ||
             s16(ram,atlas+12)!=20 || s16(ram,atlas+16)!=0 || s16(ram,atlas+18)!=0) return false;
@@ -105,14 +108,9 @@ bool Bridge::row_draw(Ram ram,RowDraw d) {
     const unsigned t=s.layout[0], hi=s.layout[6];
     if (d.sprite<t+hi*48 || (d.sprite-t-hi*48)%48) return fail();
     const unsigned i=(d.sprite-t-hi*48)/48;
-    if (i>=unsigned(s.visible) || seen_[i] || !fits(ram,d.sprite,48)) return fail();
+    if (i>=unsigned(s.visible) || seen_[i] || s16(ram,d.sprite+8)!=0) return fail();
     const auto primitive=d.stack+1696;
-    const unsigned atlas=u32(ram,d.sprite);
-    if ((atlas!=0x411480 && atlas!=0x4114d0 && atlas!=0x411520) || !fits(ram,atlas,60) ||
-        s16(ram,d.sprite+12)!=25 || s16(ram,d.sprite+8)!=0 || s16(ram,d.sprite+4)!=-7 ||
-        s16(ram,d.sprite+6)!=18+24*int(i) || u32(ram,d.sprite+16)!=273 ||
-        u32(ram,d.sprite+20)!=20 || s16(ram,atlas+16)!=0 || s16(ram,atlas+18)!=0 ||
-        s16(ram,atlas+12)!=20 || u32(ram,primitive+24)!=atlas ||
+    if (u32(ram,primitive+24)!=u32(ram,d.sprite) ||
         u32(ram,primitive+8)!=273*16 || (u32(ram,primitive+28)&7)!=5 ||
         s16(ram,primitive+20)!=0) return fail();
     const int x=static_cast<std::int32_t>(u32(ram,primitive));
@@ -140,8 +138,6 @@ bool Bridge::finish_draw(Ram ram,FinishDraw d,Snapshot &out) {
     if (!seen_[s.selected-s.scroll]) return false;
     for (int i=0;i<s.visible;++i) {
         const unsigned a=s.layout[0]+(s.layout[6]+i)*48;
-        if (s16(ram,a+12)!=25 || s16(ram,a+4)!=-7 || s16(ram,a+6)!=18+24*i ||
-            u32(ram,a+16)!=273 || u32(ram,a+20)!=20) return false;
         const int x=int(s.layout[1]/16)-1728+s16(ram,a+4);
         const int y=int(s.layout[2]/16)-1824+s16(ram,a+6);
         if (x<0 || y<0 || x+273>640 || y+20>448) return false;

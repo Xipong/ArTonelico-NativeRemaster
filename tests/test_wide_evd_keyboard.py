@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from test_desktop_pointer_coordinator import ROOT, ELF, checked, transformed
+from test_desktop_pointer_coordinator import ROOT, checked, transformed
 from test_native_pointer import HARNESS as POINTER_FIXTURE
 
 
@@ -24,7 +24,8 @@ def wrap(name, body):
     return f'void {name}(Cpu &c, unsigned, unsigned depth) {{\n{body}{traps}}}\n'
 
 
-def test_acknowledged_wide_evd_routes_real_keyboard_to_native_result(transformed, tmp_path):
+def test_acknowledged_wide_evd_routes_real_keyboard_to_native_result(transformed, desktop_text_inputs, tmp_path):
+    elf, _ = desktop_text_inputs
     cxx = os.environ.get('CXX') or shutil.which('clang++')
     if not cxx:
         pytest.skip('existing C++20 compiler unavailable')
@@ -74,4 +75,4 @@ def test_acknowledged_wide_evd_routes_real_keyboard_to_native_result(transformed
              '-Wno-unused-parameter', '-pthread', *sdl, '-I' + str(tmp_path), '-I' + str(runtime/'host'),
              '-I' + str(runtime/'runtime/include'), *[source / (module + '.cpp') for module in modules],
              ROOT / 'tests/wide_evd_keyboard.cpp', '-o', binary])
-    assert 'wide EVD original keyboard focus and result PASS' in checked([binary, ELF])
+    assert 'wide EVD original keyboard focus and result PASS' in checked([binary, elf])

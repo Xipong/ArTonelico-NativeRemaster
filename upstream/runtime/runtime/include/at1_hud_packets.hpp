@@ -14,13 +14,25 @@
 
 namespace at1::hud_packets {
 inline constexpr unsigned bank_bytes=8192, capacity=256;
-enum class Family : std::uint32_t { party=1, encounter=2, burst=3, dialogue_advance=4 };
+enum class Family : std::uint32_t { party=1, encounter=2, burst=3, dialogue_advance=4, portrait_left=5, portrait_right=6 };
+constexpr int portrait_dx(Family f) noexcept {
+    return f==Family::portrait_left ? -80 : f==Family::portrait_right ? 80 : 0;
+}
+// Both endpoints of the same sprite carry the exact ordered source intent.
+// Presence is not permission to shift a primitive: only the scene recorder
+// can commit the complete invocation before it exports any member.
+struct PortraitTicket {
+    std::uint64_t invocation{};
+    std::uint16_t ordinal{}, portrait_count{}; // sprite units, not XYZ endpoints
+    bool operator==(const PortraitTicket &) const = default;
+};
 struct Vertex {
     std::uint32_t offset{}, owner{};
     Family family=Family::party;
-    std::uint32_t reserved{};
+    std::uint32_t reserved{}; // portrait only: expected endpoint count across both lists
     std::uint64_t original{}, actual{}, frame{}, epoch{};
     ui_coordinates::DisplayMetrics display{};
+    PortraitTicket portrait{};
 };
 struct Claims {
     std::uint32_t count{}, reserved{};
@@ -34,16 +46,28 @@ inline std::atomic<FrameProvider> frame_provider{nullptr};
 inline std::uint64_t source_frame(){const auto fn=frame_provider.load(std::memory_order_acquire);return fn?fn():0;}
 inline std::atomic<std::uint64_t> epoch{1};
 inline std::uint64_t next_serial=1;
-struct Pending {Vertex vertex;ps2::scratch_revision::LaneSnapshot revision;};
+struct Pending {Vertex vertex;ps2::scratch_revision::LaneSnapshot revision;ps2::scratch_revision::Snapshot packet;};
 inline std::mutex mutex;
 inline std::array<std::uint64_t,128> issued{};
 inline std::array<std::array<std::optional<Pending>,bank_bytes/8>,2> pending{};
 inline bool family_valid(Family f) {
-    return f==Family::party || f==Family::encounter || f==Family::burst || f==Family::dialogue_advance;
+    return f==Family::party || f==Family::encounter || f==Family::burst || f==Family::dialogue_advance || portrait_dx(f);
 }
 inline bool valid(const Vertex &v,unsigned bytes) {
-    return !(v.offset&7u) && bytes>=8 && v.offset<=bytes-8 && v.owner && !v.reserved &&
+    const bool portrait=portrait_dx(v.family)!=0;
+    const unsigned count=v.reserved/2;
+    return !(v.offset&7u) && bytes>=8 && v.offset<=bytes-8 && v.owner &&
+        (portrait ? v.reserved<=capacity && !(v.reserved&1) && v.portrait.invocation &&
+                    v.portrait.portrait_count && v.portrait.portrait_count<count && v.portrait.ordinal<count &&
+                    v.original==v.actual : !v.reserved && v.portrait==PortraitTicket{}) &&
         family_valid(v.family) && v.frame && v.epoch && ui_coordinates::valid(v.display);
+}
+inline bool same_owner(const Vertex &a,const Vertex &b) {
+    return a.owner==b.owner && a.family==b.family && a.frame==b.frame && a.epoch==b.epoch && a.display==b.display;
+}
+inline bool same_sprite(const Vertex &a,const Vertex &b) {
+    return same_owner(a,b) && (!portrait_dx(a.family) ||
+           (a.portrait.invocation && a.reserved==b.reserved && a.portrait==b.portrait && b.offset==a.offset+16));
 }
 inline bool valid(const Claims &c,unsigned bytes) {
     if(c.reserved || c.count>capacity || (c.count&&!c.serial))return false;
@@ -62,8 +86,8 @@ inline void discard_range(unsigned offset,std::size_t bytes) {
 }
 inline void discard_pending() {discard_range(0,2*bank_bytes);}
 inline void reset() {
-    discard_pending();
     std::lock_guard lock(mutex);
+    for(auto &bank:pending)for(auto &item:bank)item.reset();
     issued={};
     auto value=epoch.load(std::memory_order_relaxed);
     if(value==UINT64_MAX){enabled.store(false);return;}
@@ -71,13 +95,17 @@ inline void reset() {
 }
 // Called AFTER an authenticated original store. A byte-identical rewrite
 // changes its lane revision and cannot resurrect this witness at DMA time.
-inline bool stage(Vertex value) {
-    value.epoch=epoch.load(std::memory_order_acquire);
+inline bool stage(Vertex value, ps2::scratch_revision::Snapshot packet={}) {
+    // A producer that owns a multi-sprite invocation supplies its birth
+    // epoch. Never relabel its delayed stores after reset.
+    if(!value.epoch)value.epoch=epoch.load(std::memory_order_acquire);
     if(!enabled.load(std::memory_order_acquire) || !valid(value,2*bank_bytes))return false;
     const auto revision=ps2::scratch_revision::snapshot64(value.offset);
-    if(!ps2::scratch_revision::matches64(revision))return false;
+    if(!ps2::scratch_revision::matches64(revision) || (portrait_dx(value.family) &&
+       (!ps2::scratch_revision::matches(packet) || (value.offset!=packet.offset+48 && value.offset!=packet.offset+64))))return false;
     std::lock_guard lock(mutex);
-    pending[value.offset/bank_bytes][value.offset%bank_bytes/8]=Pending{value,revision};
+    if(value.epoch!=epoch.load(std::memory_order_relaxed) || !enabled.load(std::memory_order_relaxed))return false;
+    pending[value.offset/bank_bytes][value.offset%bank_bytes/8]=Pending{value,revision,packet};
     return true;
 }
 // A DMA attempt consumes the bank's metadata, including every rejected entry.
@@ -92,12 +120,18 @@ inline Claims seal(unsigned offset,std::span<const std::uint8_t> bytes) {
         auto &v=item.vertex;
         if(!enabled.load(std::memory_order_acquire) || v.epoch!=epoch.load(std::memory_order_acquire) ||
            !ps2::scratch_revision::matches64(item.revision) || v.offset<offset || v.offset-offset+8>bytes.size())continue;
+        if(portrait_dx(v.family) && (!ps2::scratch_revision::matches(item.packet) ||
+           item.packet.offset<offset || item.packet.offset-offset+80>bytes.size()))continue;
         std::uint64_t actual{};std::memcpy(&actual,bytes.data()+v.offset-offset,8);
         if(actual!=v.actual)continue;
         if(out.count==capacity){overflow=true;continue;}
         v.offset-=offset;out.vertices[out.count++]=v;
     }
     if(overflow || next_serial==UINT64_MAX){out={};return out;}
+    // A group may span DMA banks; a sprite may not. Each 80-byte packet
+    // and its endpoint revisions are checked above, and Walker only lends
+    // matching endpoints to its second XYZ. The render owner, not DMA,
+    // decides whether the full ordered invocation is still reversible.
     if(out.count){
         const auto free=std::find(issued.begin(),issued.end(),0);
         if(free==issued.end())return {};
@@ -122,21 +156,30 @@ inline const Vertex *find(const Claims &c,unsigned offset) {
     return nullptr;
 }
 struct Pair {Vertex first,second;};
-inline bool same_owner(const Vertex &a,const Vertex &b) {
-    return a.owner==b.owner && a.family==b.family && a.frame==b.frame && a.epoch==b.epoch && a.display==b.display;
-}
 inline bool current(const Pair &p) {
-    return enabled.load(std::memory_order_acquire) && same_owner(p.first,p.second) &&
+    return enabled.load(std::memory_order_acquire) && same_sprite(p.first,p.second) &&
         p.first.epoch==epoch.load(std::memory_order_acquire);
 }
-// This scope exists only while the original second XYZ is consumed, or while
-// an already authenticated native caption replaces that same sprite packet.
+// Window ownership is separate from proof of source identity. A party card
+// combines source-over artwork with destination-dependent additive HP/MP
+// strips. The window layer cannot composite those strips; lending it only
+// the eligible artwork (or a prepared caption) splits one card over two
+// targets. Keep the entire owner on the ordered original-target route.
+// This scope exists only around the second XYZ or its native caption.
 inline thread_local const Pair *active=nullptr;
+// Separate scope because the portrait is an ordered scene primitive, never
+// window HUD, even when this same packet walker authenticates its endpoints.
+inline thread_local const Pair *active_portrait=nullptr;
 class Scope {
     const Pair *previous_;
+    const Pair *previous_portrait_;
 public:
-    explicit Scope(const Pair *p):previous_(active){active=p&&current(*p)?p:nullptr;}
-    ~Scope(){active=previous_;}
+    explicit Scope(const Pair *p):previous_(active),previous_portrait_(active_portrait){
+        if(p&&!current(*p))p=nullptr;
+        active_portrait=p&&portrait_dx(p->first.family)?p:nullptr;
+        active=p&&!active_portrait&&p->first.family!=Family::party?p:nullptr;
+    }
+    ~Scope(){active=previous_;active_portrait=previous_portrait_;}
 };
 // Per GIF walk, never retained across a fragmented/masked transfer. Both
 // endpoints must be authentic members of the same source owner and frame.
@@ -152,14 +195,14 @@ public:
         if(!v || v->actual!=value || v->epoch!=epoch.load(std::memory_order_acquire)){first_.reset();return {};}
         if(first){first_=*v;return {};}
         auto a=std::move(first_);first_.reset();
-        if(!a || !same_owner(*a,*v))return {};
+        if(!a || !same_sprite(*a,*v))return {};
         return Pair{*a,*v};
     }
     std::optional<Pair> caption(const std::uint8_t *packet) const {
         if(!bytes_ || !claims_ || packet<bytes_)return {};
         const auto offset=unsigned(packet-bytes_);
         const auto *a=find(*claims_,offset+48),*b=find(*claims_,offset+64);
-        if(!a || !b || !same_owner(*a,*b))return {};
+        if(!a || !b || !same_owner(*a,*b) || portrait_dx(a->family))return {};
         std::uint64_t actual0{},actual1{};
         std::memcpy(&actual0,packet+48,8);std::memcpy(&actual1,packet+64,8);
         if(a->actual!=actual0 || b->actual!=actual1)return {};

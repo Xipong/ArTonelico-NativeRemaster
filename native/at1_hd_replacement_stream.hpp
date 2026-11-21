@@ -2,7 +2,7 @@
 
 // CPU-only input to the existing XXH3 implementation, not a GS renderer or a
 // replacement cache. Contract: GSTextureCache.cpp HashTextureLevel/Create and
-// SourceRegion::Create in the pinned GS source (docs/native-renderer-route.md).
+// SourceRegion::Create in the pinned GS source (docs/rendering/scene/native-renderer-route.md).
 // The caller binds read_index/read_block to one coherent logical VRAM snapshot,
 // with this texture's TBP0/TBW/PSM. Never use upload packets, decoded RGBA, or the
 // stale software memory() when the GPU is primary. No GPU readback is done here.

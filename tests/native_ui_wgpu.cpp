@@ -214,7 +214,6 @@ int main(int argc, char **argv) {
     const bool direct = std::getenv("AT1_DIRECT_UI") != nullptr;
     const bool high = direct || std::getenv("AT1_HIGH_UI") != nullptr;
     // Keep the existing opt-in switch to exercise ignored legacy metadata.
-    const bool legacy_flag = std::getenv("AT1_AFFINE_UI") != nullptr;
     unsigned bad = 0, n = 0;
     std::vector<unsigned> initial(words * samples), expected(words * samples);
     for (unsigned i = 0; i < initial.size(); ++i) initial[i] = 0xa537c819u ^ (i * 0x07132103u);
@@ -222,7 +221,7 @@ int main(int argc, char **argv) {
     for (unsigned pattern = 0; pattern < (prompt_canvases.empty()?5u:unsigned(prompt_canvases.size())); ++pattern) for (unsigned clipped : {0u, 1u})
     for (unsigned stream : {0u, 1u, 2u}) {
         if(!prompt_canvases.empty() && (density!=prompt_canvases[pattern].raster_scale || stream==2))continue;
-        if ((legacy_flag || high) && stream != 2) continue;
+        if (high && stream != 2) continue;
         auto c = !prompt_canvases.empty() ? prompt_canvases[pattern] : stream == 2 ? native_ui_samples::glyph_grid(density, pattern) : native_ui_samples::grid(density, pattern);
         if(high) {
             for(unsigned i=0;i<c.glyphs.size();++i) {
@@ -237,7 +236,7 @@ int main(int argc, char **argv) {
                 c.glyphs[i].fraction24=pattern==4?0:(pattern*5)%24;
             }
         }
-        if (legacy_flag) { c.x=2+pattern%4; c.wide_pc=true; }
+        if (prompt_canvases.empty()) c.x=2+pattern%4;
         const auto target_x=at1::native_ui::target_x(c);
         const auto target_width=at1::native_ui::target_width(c);
         require(target_x==c.x && target_width==c.width,"canonical source rectangle changed");

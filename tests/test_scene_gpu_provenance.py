@@ -18,8 +18,14 @@ def test_scene_gpu_provenance(tmp_path):
 
 def test_scene_gpu_source_boundaries():
     source=(ROOT/'upstream/runtime/runtime/src/gs/gpu/gpu.cpp').read_text()
-    draw=source[source.index('void draw(const State &st, const Vertex *v, int count) {'):]
-    assert draw.index('b.prims.append(rec, kPrimWords);')<draw.index('at1_scene_provenance::gpu_shape(')<draw.index('kStreamStep')
+    entry=source.split('void draw(const State &st, const Vertex *v, int count) {', 1)[1].split('}', 1)[0]
+    assert 'draw_impl(st,v,count,nullptr);' in entry
+    draw=source.split('static void draw_impl(', 1)[1].split('\nvoid draw(', 1)[0]
+    append=source.split('static void append_batch_shape(', 1)[1].split('\n}', 1)[0]
+    fringe=source.split('static void append_fringe_neighbour(', 1)[1].split('\n}', 1)[0]
+    assert append.index('b.prims.append(shape,kPrimWords);') < append.index('return;')
+    assert 'append_batch_shape(b,shape,nullptr,source);' in fringe and 'append_batch_shape(b,shape,&lower,source);' in fringe
+    assert draw.index('append_fringe_neighbour(b,rec,') < draw.index('else append_batch_shape(b,rec);') < draw.index('at1_scene_provenance::gpu_shape(') < draw.index('tiles::kStreamStep')
     batch=source[source.index('void flush_batch()'):source.index('[[gnu::noinline]] void batch_ranges_now')]
     assert batch.index('g_commands.push_back({kRaster,')<batch.index('at1_scene_provenance::gpu_batch(')<batch.index('b.prims.commit();')
     submit=source[source.index('void submit(WGPUTextureView'):source.index('bool readback_log_enabled()')]

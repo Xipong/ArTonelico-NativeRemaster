@@ -82,13 +82,7 @@ int main() {
     check(ps2::gs::gpu::native_ui_bridge::admit(state, canvas, target));
     check(target.bp == 0 && target.bw == 10 && target.right == 639 && target.bottom == 319);
     check(target.psm == ps2::gs::PSMCT32);
-    // Legacy widescreen metadata is inert for dense canvases too. It must
-    // neither reject the canvas nor change its canonical storage footprint.
-    auto flagged = canvas; flagged.wide_pc = true;
-    check(valid(flagged) && target_x(flagged) == 179 && target_width(flagged) == 432);
-    ps2::gs::gpu::native_ui_bridge::Target flagged_target;
-    check(ps2::gs::gpu::native_ui_bridge::admit(state, flagged, flagged_target));
-    check(!std::memcmp(&target, &flagged_target, sizeof target));
+    check(target_x(canvas) == 179 && target_width(canvas) == 432);
     state.ctx[0].frame |= 1ull << 24;
     check(ps2::gs::gpu::native_ui_bridge::admit(state, canvas, target));
     check(target.psm == ps2::gs::PSMCT24 && target.bp == 0 && target.bw == 10);

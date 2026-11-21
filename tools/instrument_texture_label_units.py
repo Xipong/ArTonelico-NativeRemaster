@@ -13,7 +13,7 @@ import re
 import shutil
 import struct
 from build_native_labels import PROFILE, profile, elf_reader, load
-from instrument_text_units import inventory
+from instrument_text_units import instrument_hymmnos_packets, inventory
 
 PACKET_INSERTION = '    ps2::at1_texture_labels::draw_packet(c, at1_texture_label_binding);\n'
 UNIT = 'unit_0006.cpp' 
@@ -110,6 +110,7 @@ def packet_validation_body(source):
     import instrument_ui_text_units as ui
     import instrument_widescreen_units as wide
     predecessor = ui.native_list_original(source)  # Exact four-hook inverse/replay.
+    predecessor = wide.portrait_validation_source(predecessor)
     body = predecessor[predecessor.index(begin):predecessor.index(end)]
     if wide.GAUGE_PACKET_CALL in body:
         body = wide.encounter_packet_stage(body,inverse=True)
@@ -267,6 +268,9 @@ def instrument(folder, output, elf, binding, binding_path=PROFILE):
     text = files[UNIT].decode()
     if text.count(ENTRY) != 1 or text.count(CONTINUATION) != 1: raise ValueError('native label insertion seam drift')
     text = prefix(Path(elf).read_bytes(), p, digest) + text.replace(ENTRY, ENTRY + INSERTION, 1)
+    # Last owner of this unit: all complete-unit validations have run on the
+    # predecessor. TIM text dispatch remains in the original shared writer.
+    text = instrument_hymmnos_packets(text, Path(elf).read_bytes())
     # units.hpp already declares gen::unit_0001 with the public AOT ABI.
     files[UNIT] = text.encode()
     centered = files['unit_0005.cpp'].decode()

@@ -5,7 +5,34 @@ receipts describe synthetic exporter data only; they do not certify retail AOT,
 Windows linking, playback or gameplay. Production validators run unchanged.
 """
 from pathlib import Path
+import hashlib
 import json
+
+
+def runtime_identity(modified_sources=None):
+    """Bind every file of the synthetic runtime, including unchanged sources."""
+    modified = {name: hashlib.sha256(data).hexdigest()
+                for name, data in (modified_sources or {}).items()}
+    snapshot = {
+        'format': 'at1-source-tree-v1',
+        'base_revision': '1' * 40,
+        'root_prefix': 'upstream/runtime',
+        'files': {
+            'CMakeLists.txt': hashlib.sha256(b'project(test-runtime)\n').hexdigest(),
+            **modified,
+        },
+        'diff_sha256': hashlib.sha256(b'synthetic reviewed diff' if modified else b'').hexdigest(),
+    }
+    encoded = json.dumps(snapshot, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    return {
+        'revision': snapshot['base_revision'],
+        'root_prefix': snapshot['root_prefix'],
+        'modified_files': modified,
+        'source_files': snapshot['files'],
+        'diff_sha256': snapshot['diff_sha256'],
+        'binding_format': snapshot['format'],
+        'manifest_sha256': hashlib.sha256(encoded).hexdigest(),
+    }
 
 
 def install(test, port, project, put, json_put):
@@ -37,6 +64,7 @@ def install(test, port, project, put, json_put):
                  'runtime/include/ps2/battle_pointer_setter.hpp',
                  'runtime/include/ps2/recipe_pointer_setter.hpp',
                  'runtime/include/ps2/items_target_setter.hpp',
+                 'runtime/include/at1_qmap_atlas.hpp', 'runtime/include/at1_atlas_dma.hpp',
                  'host/main.cpp', 'host/music_capture_file.hpp'):
         if name != 'CMakeLists.txt':
             put(test.runtime, name, (runtime / name).read_bytes())
@@ -98,7 +126,7 @@ def install(test, port, project, put, json_put):
                           'at1_audio_guest_read.inc', 'at1_audio_trace.inc', 'at1_audio_replacement.inc',
                           'at1_audio_loop.inc', 'at1_audio_adx.inc')})
             pcs = (set(port.RESOURCE_CURRENT_HOOK_PCS).union(*port.RESOURCE_OPTIONAL_HOOK_PCS.values())
-                   if mode == 'resource' else {f'{i:08X}' for i in range(37)})
+                   if mode == 'resource' else port.audio_hook_pcs())
             record.update(format=build.SLICE_FORMATS[mode], adapter_sources=adapters,
                           hooks={pc: 'unit_0000.cpp' for pc in pcs})
         elif mode == 'texture_label':

@@ -591,12 +591,21 @@ int simulation_main() {
         std::printf("a state loaded (the queue is cleared) at 33 frames a second:\n");
         Sim sim(on);
         sim.run({{8, 30}});
+        // These samples have already reached the device. flush() revokes the
+        // old timeline at the next callback; it cannot fade them retroactively.
+        sim.pipe.heard_tap.take(sim.result.heard);
+        const auto cut = sim.result.heard.size() / 2;
         sim.pipe.flush();
         sim.run({{8, 30}});
         SimResult r = sim.finish();
         report("flush", r);
         check(silence_between(r.heard, 12, 16).gaps == 0, "smooth again 4 seconds after the load");
-        check(steepest(r) < 1300, "no click at the load", fmt("steepest step %.0f", steepest(r)).c_str());
+        check(cut > 0 && r.heard.size() / 2 >= cut + sim.block_ &&
+              std::all_of(r.heard.begin() + 2 * cut, r.heard.begin() + 2 * (cut + sim.block_), [](auto v) { return v == 0; }),
+              "the first callback after the load has no old PCM or fade tail");
+        const int before = max_step(r.heard, 0, cut), after = max_step(r.heard, cut, r.heard.size() / 2);
+        check(std::max(before, after) < 1300, "no click within either timeline, including restart from silence",
+              fmt("steepest step %.0f before, %.0f after", before, after).c_str());
     }
     {
         std::printf("blocks of 480 frames instead of 1024, 33 frames a second:\n");

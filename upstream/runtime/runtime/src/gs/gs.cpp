@@ -5,6 +5,7 @@
 #include "at1_fmv_hooks.hpp"
 #include "at1_ordered_gif_capture.hpp"
 #include "gs.hpp"
+#include "at1_q38_source.hpp"
 #include "readback_profile.hpp"
 #include "ps2/native_pointer.hpp"
 #include "at1_widescreen.hpp"
@@ -1426,6 +1427,10 @@ void finish(const Cpu &c) {
                 if(endpoint) [[unlikely]] {
                     const hse::RasterScope scope(observation->claim,endpoint,&s,s.queue);
                     gpu::draw(s, s.queue, needed);
+                } else if (const auto *cell=atlas_dma::active; cell && prim==4 && needed==3 &&
+                           ((s.prmodecont&1u)?s.prim:((s.prim&7u)|(s.prmode&~7ull)))==cell->attr &&
+                           s.ctx[(cell->attr>>9)&1u].tex0==cell->tex0 && atlas_dma::consumer) [[unlikely]] {
+                    atlas_dma::consumer(s,s.queue,needed,cell->cell);
                 } else gpu::draw(s, s.queue, needed);
             }
 #endif
@@ -1933,6 +1938,7 @@ void write_privileged(std::uint32_t address, std::uint64_t value) {
             // Invalidate before enqueue: held/queued claims must not cross
             // CSR reset, and valid post-reset traffic keeps its new epoch.
             at1_scene_capture::reset_battle_hse();
+            q38_source::invalidate();
             if (queue::active()) queue::post(queue::kSoftReset, 0, 0, nullptr, 0);
             else soft_reset();
         }
@@ -2216,9 +2222,14 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             auto original=h;
             if (h.type == queue::kGif && !(g_title_capture.id && g_title_capture.plan.draw_only))
                 original.bytes = gif::stream_bytes(h.arg0,h.arg1,h.bytes);
-            if (stage_title_gif(original,payload)
+            const auto *original_payload=payload;
+            if (h.type==queue::kGifAtlas && h.bytes==sizeof(atlas_dma::Message) && h.arg1<=atlas_dma::bank_bytes/16) {
+                original.type=queue::kGif; original.bytes=h.arg1*16;
+                original_payload+=offsetof(atlas_dma::Message,stream);
+            }
+            if (stage_title_gif(original,original_payload)
 #ifdef PS2_GPU
-                || stage_fmv_gif(original,payload)
+                || stage_fmv_gif(original,original_payload)
 #endif
             ) {
                 queue::render().pop(h);
@@ -2244,6 +2255,11 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         case queue::kGifScene: {
             if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
             if(h.bytes==sizeof(at1_scene_provenance::Message)){at1_scene_provenance::Message m;std::memcpy(&m,payload,sizeof m);gif::render_scene(m);}
+            break;
+        }
+        case queue::kGifAtlas: {
+            if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
+            if(h.bytes==sizeof(atlas_dma::Message)){atlas_dma::Message m;std::memcpy(&m,payload,sizeof m);gif::render_atlas(m);}
             break;
         }
         case queue::kGifNative: {

@@ -2,6 +2,7 @@
 #include "at1_caption_transport.hpp"
 #include "at1_scene_capture.hpp"
 #include "at1_model_transport.hpp"
+#include "at1_q38_source.hpp"
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #pragma GCC diagnostic ignored "-Wmisleading-indentation"
@@ -25,18 +26,20 @@ void render_reset();bool native_packet_render_ready();bool native_ui_render_read
 void end_runaway_kick(unsigned){throw std::runtime_error("unexpected runaway");}
 }
 namespace gs {
-struct State {float q=0;std::uint64_t prim=0;int count=0; struct Context {std::uint64_t frame{},test{},alpha{},zbuf{};} ctx[2];}g_state;
+struct State {float q=0;std::uint64_t prim=0,prmodecont=0;int count=0; struct Context {std::uint64_t frame{},test{},alpha{},zbuf{};} ctx[2];}g_state;
 unsigned native_draws=0,image_qwords=0;bool reject_gpu=false,trace=false;
 std::vector<std::pair<unsigned,std::uint64_t>> writes;
 std::vector<std::size_t> native_positions;
-struct HudWrite {unsigned reg;std::uint64_t value;int before;std::optional<at1::hud_packets::Pair> pair;};
+struct HudWrite {unsigned reg;std::uint64_t value;int before;std::optional<at1::hud_packets::Pair> pair,portrait;};
 std::vector<HudWrite> hud_writes;
 std::vector<at1::hud_packets::Pair> caption_hud;
 void write(unsigned reg,std::uint64_t value){
  // Match production PRIM reset, vertex insertion and kick() count retirement.
  // The boundary observes the scope before consuming the second sprite vertex.
- hud_writes.push_back({reg,value,g_state.count,at1::hud_packets::active?
-     std::optional<at1::hud_packets::Pair>{*at1::hud_packets::active}:std::nullopt});
+ const auto witness=[](const at1::hud_packets::Pair *p) {
+   return p?std::optional<at1::hud_packets::Pair>{*p}:std::nullopt;
+ };
+ hud_writes.push_back({reg,value,g_state.count,witness(at1::hud_packets::active),witness(at1::hud_packets::active_portrait)});
  writes.emplace_back(reg,reg==15?0:value);
  if(reg==0){g_state.prim=value;g_state.count=0;}
  else if(reg==4 || reg==5 || reg==12 || reg==13){
@@ -54,7 +57,7 @@ void write_packed_run(const std::uint8_t *p,unsigned n,std::uint64_t regs,unsign
 void write_image(const std::uint8_t*,unsigned n){image_qwords+=n;}
 void signal(unsigned,std::uint64_t){}void note_transfer(unsigned,std::uint64_t){}
 namespace queue {
-enum Type {kGif,kGifNative,kGifReset,kGifScene};enum class Role {Emulation,Vu,Render};
+enum Type {kGif,kGifNative,kGifReset,kGifScene,kGifAtlas};enum class Role {Emulation,Vu,Render};
 struct Item {Type type;unsigned arg0,arg1;std::vector<std::uint8_t> bytes;};
 std::deque<Item> vu_messages,render_messages;bool on=false,vu_on=false;Role who=Role::Emulation;
 bool active(){return on;}bool vu_active(){return vu_on;}Role &role(){return who;}

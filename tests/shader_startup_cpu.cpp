@@ -1,6 +1,6 @@
 // CPU-only: actual production GPU initialization with a fake WebGPU C API.
 // Linker GC discards the game and draw paths. No GPU/SDK library.
-#include "gs/gpu/gpu.cpp"
+#include "shader_startup_gpu.inc"
 #include <stdexcept>
 
 namespace fake {
@@ -76,7 +76,7 @@ void init() {}
 namespace ps2::gs::gpu::hw {
 bool scene_init(Context &) { return true; }
 void scene_extent(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, bool) {}
-bool scene_unclipped_visible(const std::uint32_t *, const std::uint32_t *) { return false; }
+bool scene_unclipped_visible(const std::uint32_t *, const std::uint32_t *, int) { return false; }
 void scene_reset() {}
 }
 namespace at1::hd {
@@ -176,6 +176,11 @@ WGPUFuture wgpuAdapterRequestDevice(WGPUAdapter, const WGPUDeviceDescriptor *d, 
 WGPUStatus wgpuDeviceGetLimits(WGPUDevice, WGPULimits *l) {
     fake::limits(l);
     if (fake::init_failure == "capacity") l->maxStorageBufferBindingSize = 1;
+    if (fake::init_failure.ends_with("-scene-boundary")) {
+        l->maxStorageBufferBindingSize = 128ull << 20;
+        l->maxBufferSize = 256ull << 20;
+        l->maxTextureDimension2D = 8192;
+    }
     return fake::fail_stage == 6 ? WGPUStatus_Error : WGPUStatus_Success;
 }
 void wgpuInstanceRelease(WGPUInstance) {
@@ -287,6 +292,13 @@ int main(int argc, char **argv) {
                 if (fake::init_failure == "unavailable") fake::fail_mask = ~0u;
                 if (fake::init_failure == "render") setenv("PS2_RENDER_PERCENT", "51", 1);
                 if (fake::init_failure == "drawable") fake::target.width = 20000;
+                if (fake::init_failure.ends_with("-scene-boundary")) {
+                    ps2::g_options.widescreen = true;
+                    const bool oversized = fake::init_failure == "blocked-scene-boundary";
+                    fake::target.width = oversized ? 4096 : 3840;
+                    fake::target.height = oversized ? 2304 : 2160;
+                    setenv("PS2_RENDER_PERCENT", "200", 1);
+                }
                 const bool no_mip = fake::init_failure == "success-no-mip";
                 if (no_mip) setenv("PS2_MIPMAP", "0", 1);
                 bool ready = false;
@@ -294,7 +306,8 @@ int main(int argc, char **argv) {
                 try { ready = init(Mode::primary, &fake::target); }
                 catch (const std::runtime_error &e) { failure = e.what(); }
                 const bool caught = !failure.empty();
-                const bool expected_ready = fake::init_failure == "success" || no_mip;
+                const bool expected_ready = fake::init_failure == "success" || no_mip ||
+                                            fake::init_failure == "allowed-scene-boundary";
                 check(ready == expected_ready, "production initialization failure did not reach its caller");
                 check(!g_initializing, "startup owner flag survived return/unwind");
                 check((g_mode == Mode::primary) == ready && (g_current_mode == Mode::primary) == ready,

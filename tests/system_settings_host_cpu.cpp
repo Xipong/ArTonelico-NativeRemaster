@@ -6,6 +6,7 @@
 #include "quickmenu.hpp"
 #include "at1_system_menu.hpp"
 #include "ps2/native_video.hpp"
+#include "ps2/os.hpp"
 #include "ps2/system.hpp"
 #include <cassert>
 #include <chrono>
@@ -69,17 +70,23 @@ bool send(page::Command c,int step=1){
     return page::accepted;
 }
 int main(int argc,char **argv){
-    assert(argc==2);
+    assert(argc==3);
+    const bool expect_japanese=std::string_view(argv[2])=="jp";
     g_settings.path=std::filesystem::path(argv[1])/"player.ini";
     {std::ofstream f(g_settings.path);f<<"[launcher]\nlanguage=japanese\nwidth=1920\nheight=1080\nfullscreen=0\nfps_limit=60\ncursor_scale=100\nrender_percent=100\n";}
     g_settings.current.width=1920;g_settings.current.height=1080;
     g_settings.current.fps=60;g_settings.current.render_percent=100;g_settings.current.cursor=100;
+    // The saved preference can be the opposite of the manifest or CLI choice.
+    using Language=at1_player_settings::Language;
+    g_settings.current.language=expect_japanese?Language::russian_opening:Language::japanese;
     g_settings.boot=g_settings.current;
     g_live_video=g_settings.current;
     service_system_settings();assert(page::snapshot.available && !g_system_settings);
+    assert(page::snapshot.japanese==expect_japanese);
     assert(AudioOutputOps::calls==0); // basic page does not enumerate outputs
     assert(!send(page::Command::fps)); // cannot edit outside transaction
     assert(send(page::Command::begin) && g_system_settings);
+    assert(page::snapshot.japanese==expect_japanese);
     assert(send(page::Command::audio));
     assert(std::string(page::snapshot.audio_output_name.data())=="System default");
     assert(send(page::Command::audio_output) && g_settings.draft.audio_device=="USB headphones");

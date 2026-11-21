@@ -57,7 +57,7 @@ void native_canvases() {
     ink->fill(0xff);
     caption.glyphs.push_back({5, 4, 14, {{}, 24, ink}});
     caption.glyphs.push_back({7, 18, 14, {{}, 24, ink}});
-    caption.glyph_mode = caption.wide_pc = true;
+    caption.glyph_mode = true;
     caption.glyph_opacity = 97;
     clip(0, 0, width - 1, height - 1);
     require(draw_native_ui(state, caption), "high scene canvas refused");
@@ -248,6 +248,8 @@ void title_strips(const native_video::SceneExtent &size) {
               << " protected fringe rows, " << repeat_rows << " authored repeat rows\n";
 }
 
+#include "pc_scene_direct_clut.inc"
+
 int replay(char **argv) {
     g_options.widescreen = true;
     build_tables();
@@ -258,12 +260,14 @@ int replay(char **argv) {
     const bool strips = std::string_view(argv[1]) == "--title-strips";
     // The seam is in the PC scene's independent output lattice, so the
     // headless one-sample backing grid is enough for this regression.
-    require(g_scale == (strips ? 1u : g_render_percent == 100 ? 4u : 5u), "canonical scale");
+    const bool palettes = std::string_view(argv[1]) == "--direct-clut";
+    require(g_scale == (strips || palettes ? 1u : g_render_percent == 100 ? 4u : 5u), "canonical scale");
     // Supply the presentation attachment offscreen; this is the same scene
     // setup the windowed production owner requests, with no HWND or swapchain.
     hw::Context ctx{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kGsShader};
     require(g_pc_scene = hw::scene_init(ctx), "hwdraw init");
     hw::scene_extent(size.width,size.height,width,height);
+    if (palettes) { direct_clut(); return 0; }
     if (strips) { title_strips(size); return 0; }
     std::vector<U> pal(512);
     for (U i=0;i<pal.size();++i) pal[i]=(0x40+i%65)<<24|((i*71)&255)<<16|((i*137)&255)<<8|((i*47)&255);

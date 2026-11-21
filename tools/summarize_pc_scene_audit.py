@@ -11,6 +11,7 @@ PREFIX = "[at1-scene-audit] "
 RECORD = re.compile(
     r"frame=(?P<frame>[1-9][0-9]*) route=(?P<route>pc|gs) "
     r"raster=(?P<raster>[0-9]+x[0-9]+) viewport=(?P<viewport>[0-9]+x[0-9]+) "
+    r"(?:fitted=(?P<fitted>[0-9]+x[0-9]+\+[0-9]+,[0-9]+) )?"
     r"wide_source=(?P<wide>[01]) detail=(?P<detail>[0-9a-f]+(?:,[0-9a-f]+){5}) "
     r"reason=(?P<reason>[^\r\n]+)"
 )
@@ -64,13 +65,39 @@ def summarize(lines, expected):
         group = reason_groups.setdefault((data["wide"], data["reason"]), {"count": 0, "examples": []})
         group["count"] += 1
         if len(group["examples"]) < 3:
-            group["examples"].append({"frame": frame, "detail": data["detail"]})
+            example = {"frame": frame, "detail": data["detail"]}
+            if data["fitted"]:
+                example["fitted"] = data["fitted"]
+            group["examples"].append(example)
+    # A single refused wide source can be visible even when 99% of the scene
+    # uses PC rendering. Only bracket a run with consecutive, known wide PC
+    # sources. Missing refreshes, intentional 4:3 and movies are not evidence.
+    wide_refusals = []
+    head = None
+    for frame in range(first, last + 1):
+        cur = frames.get(frame)
+        if cur and cur["wide"] == "1" and cur["route"] == "gs":
+            if head is None:
+                head = frame
+            continue
+        if head is not None:
+            prev = frames.get(head - 1)
+            if prev and cur and prev["wide"] == cur["wide"] == "1" and prev["route"] == cur["route"] == "pc":
+                wide_refusals.append({"first": head, "last": frame - 1,
+                                      "reasons": sorted({frames[n]["reason"] for n in range(head, frame)})})
+            head = None
     return {
         "expected": [first, last], "recorded": len(frames),
         "pc": routes["pc"], "gs": routes["gs"],
         "pc_rasters": dict(sorted(Counter(f'{d["raster"]}->{d["viewport"]}'
                                          for d in frames.values() if d["route"] == "pc").items())),
+        "fitted_rects": {route: dict(sorted(Counter(d["fitted"] for d in frames.values()
+                                                   if d["route"] == route and d["fitted"]).items()))
+                         for route in ("pc", "gs")},
         "missing": missing_intervals(first, last, frames),
+        "wide_route_interruptions": {"count": len(wide_refusals),
+                                     "single_frame": sum(x["first"] == x["last"] for x in wide_refusals),
+                                     "examples": wide_refusals[:24]},
         "fallbacks": [
             {"wide_source": wide == "1", "reason": reason, **group}
             for (wide, reason), group in sorted(reason_groups.items(), key=lambda item: (-item[1]["count"], item[0]))

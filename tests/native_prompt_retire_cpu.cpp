@@ -1,6 +1,7 @@
 // Verbatim production write cases, vertex/kick and native retirement below.
-// Raster callback records legacy draws; no actual framebuffer/GPU in this gate.
-#include "gs/gs.hpp"
+// Record submissions at the WGPU boundary; no actual framebuffer/GPU in this gate.
+#include "gs_retire_draw_fixture.hpp"
+#include "at1_caption_transport.hpp"
 #include "at1_native_ui.hpp"
 #include <array>
 #include <cstring>
@@ -13,13 +14,11 @@ namespace ps2::gs {
 State g_state{}; std::uint64_t g_writes[128]{},g_primitives{};
 std::uint32_t g_setup_generation{};
 const char *g_gsseq=nullptr;
-unsigned legacy_draws=0;
-bool cpu_raster(){return true;}
 namespace trace { bool g_any=false;bool draw(const State &,int){return true;} }
-namespace raster { void draw(const State &,const Vertex*,int){++legacy_draws;} }
+#define PS2_GPU
 #include "native_prompt_retire.inc"
 std::uint64_t g_native_ui_accepted=0,g_native_ui_refused=0;
-namespace external { bool selected(){return false;} }
+
 namespace gif { bool native_ui_render_ready(){return true;} }
 namespace gpu {
 bool accepted=true;unsigned calls=0;State before{};
@@ -27,7 +26,6 @@ bool draw_native_ui(const State &s,const at1::native_ui::Canvas&,const char ** =
     ++calls;if(std::memcmp(&s,&before,sizeof s))throw std::runtime_error("retirement before GPU acceptance");return accepted;
 }
 }
-#define PS2_GPU
 #include "native_prompt_render.inc"
 #undef PS2_GPU
 }

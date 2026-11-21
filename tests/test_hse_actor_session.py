@@ -43,9 +43,8 @@ o::invalidate();assert(&o::session==singleton&&!o::session.owns(ticket));}
 
 def test_inventory():
     name='at1_hse_actor_session.hpp'
-    assert (ROOT/'tools/build_windows.py').read_text().count("SLICE_NATIVE_SOURCES['native/"+name+"'] = 'runtime/include/"+name+"'")==1
-    assert (ROOT/'tools/resource_profile.py').read_text().count("'native/"+name+"'")==1
-    assert (ROOT/'tools/package_port.py').read_text().count("'"+name+"'")==2
+    from native_header_delivery import check_resource_header
+    check_resource_header(name)
     source=(ROOT/'native/at1_hse_owner_hooks.hpp').read_text()
     for field in ('ledger','retained','have_receipt','draw_sequence'):
         assert 'inline auto& '+field+'=' not in source

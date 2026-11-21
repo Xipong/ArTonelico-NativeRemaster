@@ -196,7 +196,7 @@ bool reyv_lease_active(){return desktop_input::keyboard_navigation().active(ps2:
 int main(int argc,char **argv){try{
  check(argc==2,"image argument");std::ifstream input(argv[1],std::ios::binary);
  image.resize(ps2::kRamSize);input.read(reinterpret_cast<char*>(image.data()),image.size());check(bool(input),"RAM image");
- fixture();check(co.bind_cold_boot(retail_sha256),"binding");transport.publish_environment({true,true,false,1});co.set_environment(true,false,1);birth();
+ fixture();check(co.bind_cold_boot(retail_sha256),"binding");transport.publish_environment({true,true,false,1});birth();
  // Native draw happens in interval 10; vblank increments BEFORE post header 11.
  // A real ACK queues only: even the host publication waits for the EE flush.
  draw_dialogue();submit(11);check(ack(11),"matching render ACK");
@@ -219,10 +219,10 @@ int main(int argc,char **argv){try{
  fixture();birth();named();submit(16);ack(16);flush();check(session().presented()&&session().presented()->rect.top==179,"named final body");
  dclick(10,10);consumer();check(ram[SLOT+95]==2,"outside named body confirmed");
  // Resize/focus/wide cancel publication/queue without inventing births.
- dclick();transport.publish_environment({true,true,false,2});co.set_environment(true,false,2);consumer();check(ram[SLOT+95]==2,"resize kept queued click");
- named();submit(17);ack(17);flush();transport.publish_environment({true,false,false,2});co.set_environment(false,false,2);consumer();check(co.owner()==Owner::none,"focus ownership");
- transport.publish_environment({true,true,true,2});co.set_environment(true,true,2);draw_dialogue();submit(18);ack(18);flush();check(!session().presented(),"wide guard bypass");
- transport.publish_environment({true,true,false,3});co.set_environment(true,false,3);
+ dclick();transport.publish_environment({true,true,false,2});consumer();check(ram[SLOT+95]==2,"resize kept queued click");
+ named();submit(17);ack(17);flush();transport.publish_environment({true,false,false,2});consumer();check(co.owner()==Owner::none,"focus ownership");
+ transport.publish_environment({true,true,true,2});draw_dialogue();submit(18);ack(18);flush();check(!session().presented(),"wide guard bypass");
+ transport.publish_environment({true,true,false,3});
  // Higher active EVD wins over enabled current dialogue; shared native selector
  // changes only native focus, executes original confirm, never copies result=1.
  fixture();birth();ef::fixture();ram[ef::D+1110]=0;ps2::Cpu c{};c.budget=1000000;

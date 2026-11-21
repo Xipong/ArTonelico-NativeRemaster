@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import package_port as package
 import resource_profile as profile
+from native_package_profile_fixture import runtime_identity
 
 class Archive:
     def __init__(self, files=None): self.files = files or {}
@@ -18,7 +19,7 @@ class Archive:
 class PackageDeliveryTests(unittest.TestCase):
     def manifest(self, kind='player'):
         return {'kind': kind, 'provenance': {
-            'runtime_source': {'modified_files': {}},
+            'runtime_source': runtime_identity(),
             'canonical_native_sources': {}, 'native_slices': {}}}
 
     def roster(self, manifest, files=None):
@@ -38,7 +39,7 @@ class PackageDeliveryTests(unittest.TestCase):
             with self.subTest(evidence=evidence):
                 m = self.manifest(); p = m['provenance']; files = {}
                 if evidence == 'canonical': p['canonical_native_sources'][public] = 'a' * 64
-                if evidence == 'runtime': p['runtime_source']['modified_files'][staged] = 'a' * 64
+                if evidence == 'runtime': p['runtime_source'] = runtime_identity({staged: b'synthetic source'})
                 if evidence == 'hook': p['native_slices']['resource'] = {'adapter_sources': {public: 'a' * 64}}
                 if evidence == 'receipt': files['diagnostics/build/' + package.SLICE_RECEIPTS['resource']] = json.dumps({'adapter_sources': {public: 'a' * 64}}).encode()
                 self.assertIn('at1_resource_package.cpp', self.roster(m, files))

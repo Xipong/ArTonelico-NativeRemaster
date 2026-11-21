@@ -61,4 +61,9 @@ int main(int argc,char**argv){try{
   d=Path(d);p=d/'tabs.cpp';p.write_text(prefix+endpoints+bodies+end);exe=d/'tabs'
   subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),'-I'+str(BASE/'native'),'-I'+str(BASE/'upstream/runtime/runtime/include'),str(p),str(ROOT/'native/at1_items_categories.cpp'),str(BASE/'native/at1_items_pointer.cpp'),'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=120)
   subprocess.run([str(exe),str(elf)],check=True,timeout=30)
+
+def test_items_categories(raw_aot):
+    main()
+
+
 if __name__=='__main__':main()

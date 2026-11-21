@@ -9,24 +9,55 @@ bool rasterize(char32_t,const NativeFontConfig &,Tile &,std::string &,NativeGlyp
 }
 }
 
+namespace {
+std::vector<std::string> named_reads;
+std::vector<std::uint8_t> member;
+std::string mode;
+std::uint32_t named(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *out) {
+    named_reads.emplace_back(name);
+    if (mode=="unsplit") return 0;
+    if (mode=="named-unreadable") throw std::runtime_error("member changed since admission");
+    if (!out || member.size()>limit) throw std::runtime_error("invalid member request");
+    *out=member;
+    return member.size();
+}
+}
 int main(int argc, char **argv) try {
     using namespace ps2::at1_text;
     require(argc==5,"MODE PACKAGE ELF EVENT required");
-    const std::string mode=argv[1];
+    mode=argv[1];
     const auto elf=read_file(argv[3],16u<<20);
     auto evd=read_file(argv[4],1u<<20);
     if(mode=="drift") evd[4]^=1;  // Outside either translated span.
     std::vector<std::uint64_t> reads;
     constexpr std::uint64_t first=0x123ull*2048,second=0x876ull*2048;
-    const SourceReader source{1'366'632'448,[&](std::uint64_t offset,std::span<std::uint8_t> dst) {
+    SourceReader source{1'366'632'448,[&](std::uint64_t offset,std::span<std::uint8_t> dst) {
         require((offset==first||offset==second)&&dst.size()==evd.size(),"read outside the exact EVD");
         reads.push_back(offset);
         std::copy(evd.begin(),evd.end(),dst.begin());
         return mode!="unreadable";
     }};
+    if(mode.starts_with("named") || mode=="unsplit") {
+        source.named=named;
+        member=evd;
+        if(mode=="named-drift") member[4]^=1;
+        if(mode=="named-size") member.pop_back();
+    }
     std::string why;
     const bool accepted=configure(argv[2],elf,source,Mode::observe_only,{},why);
-    if(mode=="valid"){
+    if(mode.starts_with("named")) {
+        require(reads.empty(), "named event was looked up again through RPK sectors");
+        if(mode=="named") {
+            require(accepted && config.targets.size()==3,why.c_str());
+            require(named_reads==std::vector<std::string>{"Event/1.evd","Event/2.evd"},"wrong named EVD reads");
+        } else {
+            const auto error=mode=="named-size"?"RPK event size drift":
+                             mode=="named-drift"?"actual RPK EVD source drift":"member changed since admission";
+            require(!accepted && config.targets.empty() && why.find(error)!=why.npos &&
+                    named_reads==std::vector<std::string>{"Event/1.evd"},"named refusal masked or retried");
+        }
+    } else if(mode=="valid" || mode=="unsplit"){
+        if(mode=="unsplit") require(named_reads==std::vector<std::string>{"Event/1.evd","Event/2.evd"},"missing unsplit probe");
         require(accepted,why.c_str());
         require(config.targets.size()==3&&reads==std::vector<std::uint64_t>{first,second},
                 "must check once per distinct translated event; no other RPK reads");

@@ -1,6 +1,6 @@
 # Start the native runner with PC component data
 
-Import your own supported retail disc with the repository’s [component-data tool](../../../docs/component-data-format.md). Start the native runner with the extracted ELF and its component index:
+Import your own supported retail disc with the repository’s [component-data tool](../../../docs/content/resources/component-data-format.md). Start the native runner with the extracted ELF and its component index:
 
 ```sh
 ArTonelico.exe '/path/to/game-data/boot.elf' --disc '/path/to/game-data/disc.at1layout' --window

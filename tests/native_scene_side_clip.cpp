@@ -1,0 +1,248 @@
+#include "ps2/generated.hpp"
+#include "at1_widescreen.hpp"
+#include "gs/gif.hpp"
+#include "gs/gs.hpp"
+#include "gs/gpu/gpu.hpp"
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstring>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <stdexcept>
+#include <vector>
+
+namespace ps2 {
+alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
+bool g_watch_on = false;
+std::uint32_t g_watch_base{}, g_watch_end{};
+[[noreturn]] void unexpected() { throw std::runtime_error("unexpected slice boundary"); }
+void watch_hit(unsigned, unsigned, const char*) { unexpected(); }
+std::uint8_t slow_ld8(unsigned) { unexpected(); }
+std::uint16_t slow_ld16(unsigned) { unexpected(); }
+std::uint32_t slow_ld32(unsigned) { unexpected(); }
+std::uint64_t slow_ld64(unsigned) { unexpected(); }
+void slow_ld128(unsigned, Reg128&) { unexpected(); }
+void slow_st8(unsigned, std::uint8_t) { unexpected(); }
+void slow_st16(unsigned, std::uint16_t) { unexpected(); }
+void slow_st32(unsigned, std::uint32_t) { unexpected(); }
+void slow_st64(unsigned, std::uint64_t) { unexpected(); }
+void slow_st128(unsigned, const Reg128&) { unexpected(); }
+bool allow_yield = false;
+bool preempt(Cpu&) { if (allow_yield) return true; unexpected(); }
+std::uint64_t now() { return 0; }
+std::uint64_t frame_count() { return 0; }
+std::uint64_t scheduled_at(int) { unexpected(); }
+void schedule(int,std::uint64_t,std::function<void()>) { unexpected(); }
+}
+namespace ps2::hw { void intc_raise(unsigned) { unexpected(); } }
+namespace ps2::vu { unsigned g_trace_vu1_pc; void trace_dump(const char *) { unexpected(); } }
+namespace ps2::gs::queue {
+bool active() { return false; }
+}
+
+namespace {
+using namespace ps2;
+constexpr unsigned camera=0x1900000, display=0xade9c0, list=0x1920000, poly=list+16,
+                   sp=0x1e00000, gp=0xa7ea70, floor_slot=0x4b6, textures=0xadeae0;
+constexpr std::uint64_t tex0=0x7755;
+using Triangle = std::array<gs::Vertex,3>;
+std::vector<Triangle> triangles;
+void check(bool result, const char *msg) { if (!result) throw std::runtime_error(msg); }
+unsigned bits(float v) { return std::bit_cast<unsigned>(v); }
+Reg128 vec(float x,float y,float z,float w) { Reg128 r{}; r.w[0]=bits(x);r.w[1]=bits(y);r.w[2]=bits(z);r.w[3]=bits(w);return r; }
+Cpu cpu() { Cpu c{}; c.r[28].w[0]=gp; c.r[29].w[0]=sp; c.r[31].w[0]=0x100000;
+            c.budget=100000; c.vu0.vf[0]=vec(0,0,0,1); return c; }
+}
+
+namespace ps2::gs::gpu {
+Mode g_current_mode=Mode::primary;
+void draw(const State &s, const Vertex *vertices, int count) {
+    check((s.prim&7u)==5 && count==3 && s.ctx[(s.prim>>9)&1u].tex0==tex0,
+          "native GS material and original triangle fan");
+    triangles.push_back({vertices[0],vertices[1],vertices[2]});
+}
+bool draw_title_sprite(const State &, const Vertex *, int) { unexpected(); }
+void consume_title_sprite(const State &, const Vertex *) { unexpected(); }
+void load_clut(std::uint64_t,std::uint64_t) {}
+void image_begin(const State &) { unexpected(); }
+void image_data(const std::uint8_t *,std::size_t) { unexpected(); }
+void local_copy(const State &) { unexpected(); }
+void texflush() { unexpected(); }
+void flush() { unexpected(); }
+void wait_idle() { unexpected(); }
+void download(std::uint8_t *,unsigned,unsigned) { unexpected(); }
+bool download_async(std::uint8_t *,unsigned,unsigned,unsigned) { unexpected(); }
+}
+
+namespace gen {
+using namespace ps2;
+bool use_original;
+void unit_0015(Cpu&,unsigned,unsigned);
+void original_unit_0015(Cpu&,unsigned,unsigned);
+void unit_0016(Cpu&,unsigned,unsigned);
+void unit_0090(Cpu&,unsigned,unsigned);
+void unit_0001(Cpu&,unsigned,unsigned) { unexpected(); } // no producer-triggered rollover allowed in these trials
+void unit_0003(Cpu&,unsigned,unsigned);
+void finish_list_setup(Cpu &c, unsigned entry) {
+    check((entry==67 && c.r[31].w[0]==0x15b7ac) || (entry==115 && c.r[31].w[0]==0x15b7bc) ||
+          (entry==151 && c.r[31].w[0]==0x15b7e4), "retained list prep/teardown call order");
+    // Asset loading, authored list preparation and restore are external;
+    // retain the actual wrapper that sets every clip argument/return address.
+    c.pc=c.r[31].w[0];
+}
+#include "scene_side_clip.inc"
+}
+
+namespace {
+struct Result {
+    std::array<std::uint8_t,kScratchpadSize> scratch;
+    std::array<std::uint8_t,1600> stack;
+    unsigned qwc, size, count;
+    std::vector<Triangle> draws;
+    Cpu end;
+};
+using Quad = std::array<Reg128,4>;
+Quad quad(float left,float right,float y=0,float z=1024) {
+    return {vec(left,y-40,z,1),vec(right,y-40,z,1),vec(right,y+40,z,1),vec(left,y+40,z,1)};
+}
+Result draw(const Quad &pos, bool use_original=false, unsigned bank_index=0, unsigned cursor_qwc=0,
+            unsigned written_qwc=0, unsigned kind=1, unsigned slot=floor_slot, bool yield=false,
+            bool wrong_owner=false) {
+    auto c=cpu(); gen::use_original=use_original;
+    allow_yield=yield;
+    if (yield) c.budget=190;
+    const unsigned bank=kScratchpadBase+8192*bank_index, start=bank+16*cursor_qwc;
+    std::memset(g_spr,0x5a,kScratchpadSize);
+    std::memset(g_ram+sp-1600,0x5a,1600);
+    st32(camera,display);st32(display,start);st32(display+4,bank);st32(display+48,written_qwc);
+    st32(display+64,bank_index);st32(display+100,0);
+    st32(gp-17172,1);
+    st32(list,0x1940000);st32(list+368,0);
+    st8(poly+336,4);st8(poly+338,0);st16(poly+340,slot);
+    for (unsigned i=0;i<4;++i) {
+        st128(poly+176+i*16,pos[i]);
+        const float x=std::bit_cast<float>(pos[i].w[0]), y=std::bit_cast<float>(pos[i].w[1]);
+        st128(poly+16+i*16,vec((x+700)/1400.f,(y+40)/80.f,1,0));
+    }
+    const unsigned texture=textures+320*slot;
+    st32(texture,32);st32(texture+4,16);st16(texture+16,kind);st16(texture+26,64);st64(texture+32,tex0);
+    c.r[4].w[0]=camera;c.r[5].w[0]=list;
+    c.vu0.vf[16]=vec(1,0,0,0);c.vu0.vf[17]=vec(0,1,0,0);
+    c.vu0.vf[18]=vec(0,0,1,0);c.vu0.vf[19]=vec(0,0,0,1);
+    // GS projection: W=Z/1024, original XY offset (1728,1824).
+    c.vu0.vf[20]=vec(1,0,0,0);c.vu0.vf[21]=vec(0,1,0,0);
+    c.vu0.vf[22]=vec(2,2,0,1.0f/1024);c.vu0.vf[23]=vec(0,0,512,0);
+    if (wrong_owner) {
+        c.r[5].w[0]=poly;c.r[6].w[0]=camera+1024;c.r[7].w[0]=camera+1088;c.r[8].w[0]=4;
+        gen::unit_0015(c,use_original?0x10000u:230u,0);
+    } else gen::unit_0016(c,163u,0);
+    if (yield) check((c.pc & kUnwind) && c.r[29].w[0]!=sp,"original AOT can suspend after staged refusal");
+    else check(c.pc==0x100000 && c.r[29].w[0]==sp,"original list emitter did not return");
+    const unsigned end=ld32(display), size=end-start;
+    check(end>=start && end<=bank+8192 && size%16==0,"original cursor stays inside actual bank");
+    const auto *packet=g_spr+(start-kScratchpadBase);
+    const unsigned prefix=size && kind>=2?2:0;
+    const unsigned count=size ? (ld32(start+16*prefix+32)&0x7fffu) : 0;
+    if (size) check(count>=3 && size==16*prefix+48+48*count && ld64(start+16*prefix+16)==tex0,
+                    "original GIF envelope, prefix and packed loop count");
+    check(ld32(display+48)==written_qwc+size/16+(prefix ? 1 : 0),"exact accounting versus packet cursor advance");
+    for (unsigned i=0;i<kScratchpadSize;++i)
+        if (i < start-kScratchpadBase || i >= end-kScratchpadBase)
+            check(g_spr[i]==0x5a,"packet touched other bank/prefix/suffix");
+    triangles.clear();
+    gif::render_reset();
+    gs::g_state={};gs::g_state.prmodecont=1;
+    if (size) gif::render(3,packet,size/16);
+    check(triangles.size()==(size?count-2:0),"actual GIF/GS consumes exactly the reserved triangle fan");
+    Result result{};
+    std::memcpy(result.scratch.data(),g_spr,result.scratch.size());
+    std::memcpy(result.stack.data(),g_ram+sp-1600,result.stack.size());
+    result.qwc=ld32(display+48);result.size=size;result.count=count;result.draws=triangles;result.end=c;
+    return result;
+}
+std::pair<int,int> extents(const Result &r) {
+    int lo=65535, hi=0;
+    for(const auto &t:r.draws) for(const auto &v:t) {
+        lo=std::min(lo,int(v.x));hi=std::max(hi,int(v.x));
+    }
+    return {lo-1728*16,hi-1728*16};
+}
+void same(const Result &stock, const Result &current) {
+    check(stock.scratch==current.scratch && stock.stack==current.stack && stock.qwc==current.qwc &&
+          stock.size==current.size && !std::memcmp(&stock.end,&current.end,sizeof(Cpu)),
+          "non-admitted branch must be the identical original packet, scratch, CPU and guest stack");
+}
+}
+
+int main(int argc,char **argv) {
+    check(argc==2,"ELF argument");
+    std::ifstream elf(argv[1],std::ios::binary);
+    const std::vector<std::uint8_t> boot{std::istreambuf_iterator<char>(elf),std::istreambuf_iterator<char>()};
+    check(boot.size()==9974324,"read authenticated ELF");
+    std::memcpy(g_ram+0x100000,boot.data()+0x1000,9938616);
+    const auto stage_material=ld32(0x887bf0+61*352+12);
+    check(stage_material==0x4d7ef0 && ld32(stage_material)==0x4af320 &&
+          ld16(ld32(stage_material))==floor_slot && ld32(0x4a93e4)==floor_slot &&
+          !std::strcmp(reinterpret_cast<const char*>(g_ram+ld32(0x4a93ec)),"res/BG/BM47/BM47_01.tim"),
+          "first-battle stage -> original floor slot");
+    const auto crossing=quad(-700,700);
+    auto c=cpu();c.r[4].w[0]=camera;
+    for (unsigned i=0;i<4;++i) { Reg128 row{}; row.w[i]=bits(1);st128(camera+80+16*i,row); }
+    gen::unit_0015(c,76u,0);
+    check(c.pc==0x100000 && ld32(camera+1152)==4,"original four-plane builder");
+    std::array<std::uint8_t,132> planes{};
+    std::memcpy(planes.data(),g_ram+camera+1024,planes.size());
+    const auto classic=draw(crossing,true);
+    same(classic,draw(crossing)); // 4:3/no cold bind
+    auto &player=ps2::at1_widescreen::session();
+    std::string error;
+    check(player.bind_cold_boot(boot,error),"real cold bind");
+    same(classic,draw(crossing)); // bound but no game-owned frame
+    check(player.begin_frame(1),"active widescreen frame");
+    const auto wide=draw(crossing);
+    const auto [cl,cr]=extents(classic);const auto [wl,wr]=extents(wide);
+    check(cl>=-1 && cl<=1 && cr>=10239 && cr<=10241,"retail producer clips at source x=0/640");
+    check(std::abs(wl+1707)<=1 && std::abs(wr-11947)<=1,"PLAYER exposes both 16:9 fringes at native GS");
+    for (const auto &r : {&classic,&wide}) for(const auto &t:r->draws) for(const auto &v:t) {
+        const float authored_u=(float(int(v.x)-1728*16)/16.f-320.f+700.f)/1400.f;
+        check(std::abs(v.s/v.q-authored_u)<.001f && v.z==512 && v.y>= (1824+184)*16 && v.y<= (1824+264)*16,
+              "actual GS perspective UV slope, Y and Z unchanged");
+    }
+    for (const auto &fringe : {quad(-410,-350),quad(350,410)}) {
+        check(!draw(fringe,true).size && draw(fringe).size,"fully clipped fringe becomes a real GS fan");
+    }
+    check(draw(crossing,false,1,0,0,1,floor_slot+1).size==wide.size,"same path on second bank and foreign texture ID");
+    for (const auto &p : {quad(-150,150),quad(-700,700,350),quad(-700,700,0,1)}) same(draw(p,true),draw(p));
+    same(draw(crossing,true,0,0,0,1,floor_slot,true),draw(crossing,false,0,0,0,1,floor_slot,true));
+    same(draw(crossing,true,0,0,0,1,floor_slot,false,true),draw(crossing,false,0,0,0,1,floor_slot,false,true));
+
+    Quad grows{vec(-400,-40,1024,1),vec(100,-40,1024,1),vec(100,40,1024,1),vec(-500,40,1024,1)};
+    const auto original_grows=draw(grows,true);
+    check(original_grows.count==4 && draw(grows).count==5,"growth of original fan under side clipping");
+    // 10E194 charges 3 but stores 2; the original 5-vertex fan adds 18
+    // QW to both. The accounting must cover the physical cursor, and the
+    // original four-vertex fallback still fits in each negative control.
+    auto edge=draw(grows,false,0,490,490,2);
+    check(edge.count==5 && edge.size==20*16 && edge.qwc==511,"exact reservation includes material prefix");
+    same(draw(grows,true,0,493,490,2),draw(grows,false,0,493,490,2));
+    same(draw(grows,true,1,490,491,2),draw(grows,false,1,490,491,2));
+    same(draw(grows,true,0,0,0,0),draw(grows,false,0,0,0,0));
+    // Twisted/nonconvex inputs can exceed the convex growth bound. The first
+    // fills ten slots on the wide path; the second would need an eleventh and
+    // must use the original ten-vertex path without a speculative write.
+    const Quad ten{vec(-305,196,219,1),vec(313,18,372,1),vec(-490,147,122,1),vec(149,-60,252,1)};
+    const Quad eleven{vec(-365,127,106,1),vec(233,-79,346,1),vec(-416,102,219,1),vec(162,18,245,1)};
+    check(draw(ten,true).count==8 && draw(ten).count==10,"all ten fixed work/packet entries are usable");
+    const auto cap=draw(eleven,true);
+    check(cap.count==10,"stock stays at ten for overflow refusal witness");
+    same(cap,draw(eleven));
+    player.movie_packet();
+    same(classic,draw(crossing));
+    check(!std::memcmp(planes.data(),g_ram+camera+1024,planes.size()),"camera clip planes unchanged");
+    check(ld32(0xa77b74)==0x44800000 && ld32(0xa77b7c)==0xc4800000,"retail constants unchanged");
+    std::cout << "native GS X16 retail ["<<cl<<','<<cr<<"], PLAYER ["<<wl<<','<<wr
+              << "]; 5-vertex reservation, 10/11-slot limit, two banks and exact refusals passed\n";
+}

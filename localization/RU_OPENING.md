@@ -54,7 +54,7 @@
 
 Неизменяемый desktop-v9 — предыдущий отдельный выпуск. Подготовленные пакеты, реализация лаунчера и рабочая интеграция сами по себе не означают, что новый RU PLAYER/SOURCE уже выпущен и принят.
 
-Для PLAYER, **в который сопровождающий включил оба пакета и совместимый runtime**, выбор языка описан в [инструкции лаунчера](../README-launcher.md#русский-пролог-обычное-включение): `--language ru-opening` либо замена `language=japanese` на `language=ru-opening` в INI. Японский остаётся default; простое наличие пакетов его не меняет. Комплектный основной шрифт — M PLUS Rounded 1c Medium, пропорциональные метрики включаются лаунчером. Извлекать ELF/RPK игроку не нужно; собственный ISO читается без изменения. HD-пак и пользовательские сохранения интеграция не переписывает.
+Для PLAYER, **в который сопровождающий включил оба пакета и совместимый runtime**, выбор языка описан в [инструкции лаунчера](../README-launcher.md#язык-и-подписи): `--language ru-opening` либо замена `language=japanese` на `language=ru-opening` в INI. Японский остаётся default; простое наличие пакетов его не меняет. Комплектный основной шрифт — M PLUS Rounded 1c Medium, пропорциональные метрики включаются лаунчером. Извлекать ELF/RPK игроку не нужно; собственный ISO читается без изменения. HD-пак и пользовательские сохранения интеграция не переписывает.
 
 ### Точный комплект для проверки до Немо
 
@@ -64,7 +64,7 @@
 |---|---|
 | `opening.at1ru` | Event/0..60; SHA-256 `9228a1c25d1b9adcf929d88595ecbedb386e7f5ffb2a7a5f4d1c0985e6d166b7`. Компиляция принятого overlay на точном retail даёт те же байты (`native-v15`/`native-v16e`). |
 | `opening.at1text` | Побайтно совпадает с заново экспортированной редактируемой копией этого `opening.at1ru`; до правок это не альтернативный перевод. |
-| `basic-ui.at1ui` | SHA-256 `6b4491cea1fd6b7083df4ed4700ddbe748e7cd59dd684ee9d34ccf9768812bfb`; 264 source-bound ELF-записи: 263 строки из отдельной книги UI и подпись «Рейватель». |
+| `basic-ui.at1ui` | SHA-256 `0c63d4fcd3976a06fdccbe827e4576c78cf15e863c00c03312b3d9c03b26ab8c`; 264 source-bound ELF-записи: 263 строки из книги UI, подпись «Рейватель», пробелы в подсказке настроек. |
 | `textures/` | Отдельные bitmap-надписи пакета `work-live/delivery`, не перекрывающий EVD-перевод. Native-каталог заголовков `menu.at1labels` и зависимый от него `battle.at1text` не входят в эту узкую проверку; они остаются отдельными дополнениями. |
 
 Из папки совместимого PLAYER со свежим `ArTonelico.exe` (`--resource-pack` должен присутствовать в `--help`), PowerShell:
@@ -85,7 +85,7 @@ $qa = Join-Path $env:TEMP ('at1-nemo-' + [Guid]::NewGuid())
 
 ### Воспроизведение канонического UI-пакета
 
-Из принятого `basic-ui-ru.source-bound.json` без дополнительного флага получается исходная база из 263 записей, SHA-256 `ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e`. [Команда сборки из SOURCE](../docs/native-russian-adapter.md#готовый-overlay--native-пакеты) с `--add-viola-caption` проверяет этот точный хеш и добавляет одну запись `SLPS_256.04:ui/cstr/008b3230` (`レーヴァテイル` → «Рейватель», image ID 49). Старые записи и книга не меняются; для игры используется только итоговый `basic-ui.at1ui`.
+Из принятого `basic-ui-ru.source-bound.json` без дополнительного флага получается исходная база из 263 записей, SHA-256 `ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e`. [Команда сборки из SOURCE](../docs/localization/native-russian-adapter.md#готовый-overlay--native-пакеты) с `--add-viola-caption` проверяет этот точный хеш и добавляет `SLPS_256.04:ui/cstr/008b3230` (`レーヴァテイル` → «Рейватель», image ID 49). Затем [`ru-system-ui-edits.json`](../config/ru-system-ui-edits.json) добавляет пробелы в одной русской строке возле исходных значков, не меняя `IM04 → IM05 → IM01`. Книга и японские исходники не меняются; игра использует только итоговый `basic-ui.at1ui`.
 
 Ранее в Windows проверен кадр EE17540 для `Event/8.evd:dialogue/13` (`at1-viola-caption-live-retry-05175f8a3ec74e1c8db514dd8cd62d86`): 19 подстановок реплик, без отказов. Две визуальные проверки приняли подпись без обрезки и остатка японских букв; кириллица выглядит легче и мягче оригинала. Это проверка конкретной сцены, не всего русского блока.
 
@@ -95,7 +95,7 @@ $qa = Join-Path $env:TEMP ('at1-nemo-' + [Guid]::NewGuid())
 
 ```json
 {
-  "base_sha256": "6b4491cea1fd6b7083df4ed4700ddbe748e7cd59dd684ee9d34ccf9768812bfb",
+  "base_sha256": "0c63d4fcd3976a06fdccbe827e4576c78cf15e863c00c03312b3d9c03b26ab8c",
   "targets": {
     "SLPS_256.04:ui/cstr/0091cdb8": "Город-аэропорт Немо",
     "SLPS_256.04:ui/cstr/0093a5f0": "Город-аэропорт Немо"
@@ -119,6 +119,6 @@ python3 tools/compile_native_ui_text.py --elf game-data/boot.elf \
 
 Для authoring нужны свой совместимый диск и приватно извлечённые `SLPS_256.04` / `RPK.BIN`, а также отдельно предоставленный **`ArTonelico-I-RU-opening-01.zip`**. В распакованном комплекте книги, `opening-ru.overlay.json` и `basic-ui-ru.source-bound.json` находятся непосредственно в `ArTonelico-I-RU-opening/`, без промежуточной `delivery/`. Для повторного импорта изменённой сценарной XLSX нужен также точный исходный `retail-catalog.json` с указанным выше SHA-256; скрытый лист книги его не заменяет. Компиляция уже готового overlay может использовать каталог, заново построенный из собственного источника.
 
-[Native adapter: сборка пакетов из SOURCE](../docs/native-russian-adapter.md#сборка-пакетов-из-source) содержит переносимые команды с явными местными путями; [portable-package.md](../docs/portable-package.md#сборка-из-source) — сборку runtime/GS. Полученные пакеты, каталог и generated game code оставляйте в приватной рабочей папке вне SOURCE. `builds/ArTonelicoNative/private/localization/ru-opening/native-v3/` хранит исторический комплект, а не текущий вход сборки.
+[Native adapter: сборка пакетов из SOURCE](../docs/localization/native-russian-adapter.md#сборка-пакетов-из-source) содержит переносимые команды с явными местными путями; [portable-package.md](../docs/build/portable-package.md#сборка-из-архива) — сборку runtime/GS. Полученные пакеты, каталог и generated game code оставляйте в приватной рабочей папке вне SOURCE. `builds/ArTonelicoNative/private/localization/ru-opening/native-v3/` хранит исторический комплект, а не текущий вход сборки.
 
 Глоссарий и художественные варианты — рабочие редакторские решения, не пользовательское утверждение. Обязательное пользовательское написание: **Лайнер**. Имена сверяются с японским источником: **Орика**, не английское Aurica.

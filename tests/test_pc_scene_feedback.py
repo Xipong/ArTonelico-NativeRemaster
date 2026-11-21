@@ -1,7 +1,7 @@
 """Real scene_batch ordering/rollback and identity admission with inert GPU stubs."""
 from pathlib import Path
 import subprocess,tempfile,os,unittest
-from test_pc_scene_sprite_owner import scope
+from test_pc_scene_sprite_owner import RUNTIME_INCLUDE, portrait_state, portrait_types, scope
 ROOT=Path(__file__).resolve().parents[1]
 def source():
  s=(ROOT/'upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp').read_text();h=(ROOT/'upstream/runtime/runtime/src/gs/gpu/hwdraw.hpp').read_text()
@@ -18,6 +18,8 @@ def source():
 #include <memory>
 #include <span>
 #include <vector>
+#include "at1_hud_packets.hpp"
+#include "sprite_texture_bounds.hpp"
 constexpr unsigned kPrimWords=28,kSetupWords=40,kHwSetup=48;
 using WGPUTexture=void*;using WGPUTextureView=void*;
 float f(unsigned v){return std::bit_cast<float>(v);}float g_round=.496f;
@@ -27,21 +29,27 @@ float f(unsigned v){return std::bit_cast<float>(v);}float g_round=.496f;
  c+=scope(s,'struct PipelineSite {')+';\n'
  for sig in ['bool scene_ct24_dest_alpha(','bool blend_of(','Look classify(','bool scene_overbright_source_over(','void use_gs_source_over(']:
   if sig in s:c+=scope(s,sig)+'\n'
- c+=scope(h,'struct SceneBatch {')+';\n'
+ c+=portrait_types(h)+scope(h,'struct SceneBatch {')+';\n'
  c+='namespace hw {\n'+next(x.split(' //')[0] for x in h.splitlines() if 'kSceneStaticTexture =' in x)+'\n}\n'
  c+='''namespace live {
 using Pg=std::bitset<512>;
 std::uint64_t g_scene_shadow_bytes=0;
-struct Gen{void *shadow=nullptr,*shadow_view=nullptr;};
-'''+scope(s,'struct Scene {')+' SC;\n'+scope(s,'struct DeferredScene {')+' SD;\n'
+struct Gen{std::uint64_t id=0;void *shadow=nullptr,*shadow_view=nullptr;};
+'''+scope(s,'struct Scene {')+' SC;\n'+scope(s,'struct DeferredScene {')+' SD, SD2;\n'+scope(s,'auto retained_scenes()')+'\n'
+ c+=portrait_state(s)+'''// The feedback cases have no portrait tickets. Do not silently drop one.
+[[noreturn]] void scene_portrait_record(const ScenePortrait&, const PortraitPiece*) {
+    std::fputs("unexpected portrait ticket in feedback fixture\\n", stderr);
+    std::abort();
+}
+'''+scope(s,'struct PortraitIntake {')+';\n'
  c+='''struct Run{unsigned first_vertex=0,vertices=0,shapes=0;Look look;unsigned scissor[4]{};std::vector<std::uint8_t>counts;};
 struct LOp {enum Kind{Draw,Copy}kind;unsigned after=0,rect[4]{},run_first=0,run_count=0;Gen *g=nullptr,*src=nullptr;bool scene=false,clear=false;};
-struct Vtx{float x=0;};
-struct {std::vector<Vtx>vertices;std::vector<unsigned>setups;std::vector<Run>runs;std::vector<LOp>ops;unsigned at=0;std::uint64_t bytes=0,cap_bytes=1ull<<30;} LV;
+struct Vtx{float x=0,y=0;};
+struct {std::vector<Vtx>vertices;std::vector<unsigned>setups;std::vector<Run>runs;std::vector<LOp>ops;unsigned at=0;std::uint64_t bytes=0,cap_bytes=1ull<<30,fringe_lifetime=1;} LV;
 '''+ '\n'.join(scope(s,x) for x in ('LOp &push_op(','void scene_refuse(','std::uint32_t scene_edge(',
  'float scene_project_x(','std::uint32_t scene_projected_edge(','std::uint32_t scene_x_edge(','bool scene_full_x_scissor('))+'\n'
  c+='''bool inter(const Rect&a,const Rect&b){return a.x0<=b.x1&&a.x1>=b.x0&&a.y0<=b.y1&&a.y1>=b.y0;}
-Pg scene_pages(unsigned,unsigned,unsigned,const Rect&){Pg p;p.set(1);return p;}
+Pg scene_pages(unsigned bp,unsigned,unsigned,const Rect&){Pg p;p.set((bp/32u)%512u);return p;}
 std::unique_ptr<Gen> make_gen(unsigned,unsigned,unsigned,unsigned){return std::make_unique<Gen>();}
 void make_shadow(Gen&g,bool=false){g.shadow=g.shadow_view=&g;}
 bool decodable_of(const unsigned*){return true;}
@@ -58,41 +66,116 @@ void scene_feedback_target_edges(std::size_t,const unsigned*,bool){}
 '''+ '\n'.join(scope(s,x)+( ';' if x.endswith('{') else '') for x in (
  'struct UsedTex {','bool used_rect(','bool scene_replacement_payload(','bool scene_identity_feedback(',
  'std::int32_t scene_feedback_shift(','bool scene_translated_feedback(','bool scene_feedback_phase(',
- 'bool scene_bilinear_feedback(','bool scene_feedback_copy(','bool scene_sprite_destination(','bool scene_material_af(','struct SceneCt16 {','bool scene_ct16_effect('))+'\n}\n'+scope(s,'void scene_batch(')+'\n'
+ 'bool scene_bilinear_feedback(','bool scene_feedback_copy(','bool scene_sprite_destination(','bool scene_material_af(','struct SceneEffect {','bool scene_disjoint_effect('))+'\n}\n'
+ c+=scope(s,'static std::array<std::uint32_t,5> fringe_target_of(')+'\n'
+ c+='''FringePosition scene_fringe_position(const FringeMaterial&,const std::uint32_t* = nullptr){std::abort();}
+bool preflight_fringe(const SceneBatch&,const Rect&,Look&){std::abort();}
+bool append_fringe(const FringeCandidate&,const Look&){std::abort();} // covered by the real fringe WGPU fixture
+'''
+ c+='\n'.join(scope(s,sig) for sig in ('static bool scene_has_content()', 'static void scene_retain_work(', 'void scene_batch('))+'\n'
  return c
 class Test(unittest.TestCase):
  def test_batch(self):
   code=source()+(ROOT/'tests/pc_scene_feedback.inc').read_text()
   with tempfile.TemporaryDirectory() as d:
    p=Path(d);(p/'t.cpp').write_text(code)
-   subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-no-pie',str(p/'t.cpp'),'-o',str(p/'t')],check=True)
+   gpu = ROOT/'upstream/runtime/runtime/src/gs/gpu'
+   subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-no-pie','-I'+str(gpu),'-I'+str(RUNTIME_INCLUDE),str(p/'t.cpp'),'-o',str(p/'t')],check=True)
    subprocess.run([str(p/'t')],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
  def test_snapshot_handoff(self):
   s=(ROOT/'upstream/runtime/runtime/src/gs/gpu/gpu.cpp').read_text()
   h=(ROOT/'upstream/runtime/runtime/src/gs/gpu/hwdraw.hpp').read_text()
-  begin=s.index('    const std::uint32_t snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi);')
-  end=s.index('    const std::uint32_t param = push_params(',begin)
-  code="""#include <cstdint>
+  flush=scope(s,'void flush_batch() {')
+  # Keep the real pre-HD snapshot of the counts. Stub only the HD planner
+  # (to simulate rewrites) and the unrelated command/texture snapshot work.
+  prepare=flush[flush.index('    std::uint32_t prims ='):flush.index('    // The tile lists')]
+  begin=flush.index('    const std::uint32_t snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi);')
+  end=flush.index('    const std::uint32_t param = push_params(',begin)
+  code="""#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstdlib>
 #include <vector>
 #include <span>
 #include <cassert>
+#include "at1_hud_packets.hpp"
+#include "at1_q38_source.hpp"
+using WGPUTexture=void*;using WGPUTextureView=void*;
+namespace q38_source=ps2::q38_source;
 namespace hw {
-"""+scope(h,'struct SceneBatch {')+""";
-bool seen=false,frozen=false,requires_mip=false;void scene_position(unsigned p){assert(p==0);}
-void scene_batch(const SceneBatch&b,bool mip,unsigned hd,std::span<const unsigned>){seen=true;frozen=b.frozen_snapshot;requires_mip=mip;assert(hd==~0u&&b.frame==42);}
+"""+portrait_types(h)+scope(h,'struct SceneBatch {')+""";
+bool seen=false,frozen=false,requires_mip=false,ordinals_valid=false;
+unsigned fringe=~0u;
+std::vector<ScenePortrait> tickets;
+void scene_position(unsigned p){assert(p==0);}
+void scene_batch(const SceneBatch&b,bool mip,unsigned hd,std::span<const unsigned>){
+ seen=true;frozen=b.frozen_snapshot;requires_mip=mip;ordinals_valid=b.portrait_ordinals_valid;
+ fringe=b.fringe?b.fringe->neighbour:~0u;
+ tickets.assign(b.portraits.begin(),b.portraits.end());assert(hd==~0u&&b.frame==42);
 }
-struct {std::vector<unsigned>prims{0},setups=std::vector<unsigned>(40),mips=std::vector<unsigned>(8);unsigned fbp=0,fbw=0,fpsm=0,zbp=0,zpsm=0;bool zte=false,zwrite=false,any_mip=false;int minx=0,miny=0,maxx=0,maxy=0;}b;
-std::vector<unsigned>g_commands,g_arena;bool g_pc_scene=true;constexpr unsigned kSetupWords=40,kMipWords=8;
+}
+constexpr unsigned kPrimWords=28,kSetupWords=40,kMipWords=8;
+"""+scope(s,'struct BatchFringe {')+""";
+struct Batch {
+ std::array<unsigned,4*kPrimWords> prims{};
+ std::vector<unsigned> setups=std::vector<unsigned>(kSetupWords),mips=std::vector<unsigned>(kMipWords);
+ std::array<hw::ScenePortrait,hw::kScenePortraitLimit> portraits{};
+ unsigned portrait_count=0;bool portrait_overflow=false;
+ BatchFringe fringe;
+ unsigned fbp=0,fbw=0,fpsm=0,zbp=0,zpsm=0;bool zte=false,zwrite=false,any_mip=false;
+ int minx=0,miny=0,maxx=0,maxy=0;
+} b;
+std::vector<unsigned>g_commands,g_arena;bool g_pc_scene=true;
 unsigned lo=0,hi=0;unsigned snapshot_batch(unsigned,unsigned&a,unsigned&z){a=lo;z=hi;return hi-lo;}
 std::uint64_t frame_count(){return 42;}
-struct GifWork { enum { scene }; struct Scope { explicit Scope(int) {} }; };
-"""+scope(s,'bool scene_requires_mip_selection(')+"""
-void handoff(){unsigned prims=1,hd_offset=~0u, snapshot_lo=0,snapshot_hi=0;
-"""+s[begin:end]+"""}
+struct GifWork { enum { hd, scene }; struct Scope { explicit Scope(int) {} }; };
+struct {bool batch=false;} g_title_backdrop;
+unsigned g_serial=0;
+unsigned title_material(unsigned){std::abort();}
+bool rewrite_prims=false,rewrite_setups=false;
+unsigned plan_hd(unsigned count,unsigned *prims){
+ if(rewrite_prims)*prims=count-1;
+ if(rewrite_setups)b.setups.resize(b.setups.size()+kSetupWords);
+ return ~0u;
+}
+"""+scope(s,'bool scene_requires_mip_selection(')+'\n'+scope(s,'static const BatchFringe *planned_batch_marker(')+'\n'+scope(s,'static const hw::SceneFringe *planned_batch_fringe(')+"""
+void handoff(){unsigned snapshot_lo=0,snapshot_hi=0;
+"""+prepare+flush[begin:end]+""" (void)snapshot;
+}
 int main(){
  for(auto pair:{std::pair{0u,0u},std::pair{7u,8u},std::pair{42u,42u}}){
-  lo=pair.first;hi=pair.second;hw::seen=false;handoff();assert(hw::seen&&hw::frozen==(hi>lo)&&!hw::requires_mip);
+  lo=pair.first;hi=pair.second;hw::seen=false;handoff();
+  assert(hw::seen&&hw::frozen==(hi>lo)&&!hw::requires_mip&&hw::tickets.empty()&&hw::ordinals_valid);
  }
+ using at1::hud_packets::Family;
+ const std::array<hw::ScenePortrait,2> expected{{
+  {0,{48,9,Family::portrait_left,4,0x123456789ull,0x123456789ull,21,8,{640,448,1280,896,13},{91,0,1}}},
+  {2,{128,9,Family::portrait_left,4,0x234567890ull,0x234567890ull,21,8,{640,448,1280,896,13},{91,1,1}}}
+ }};
+ std::copy(expected.begin(),expected.end(),b.portraits.begin());b.portrait_count=expected.size();
+ const auto expect_tickets=[&](bool valid){
+  hw::seen=false;handoff();
+  assert(hw::seen&&hw::frozen==(hi>lo)&&!hw::requires_mip);
+  assert(hw::ordinals_valid==valid&&hw::tickets.size()==expected.size());
+  for(unsigned i=0;i<expected.size();++i){
+   assert(hw::tickets[i].primitive==expected[i].primitive);
+   const auto &got=hw::tickets[i].source,&want=expected[i].source;
+   assert(got.offset==want.offset&&got.owner==want.owner&&got.family==want.family&&got.reserved==want.reserved);
+   assert(got.original==want.original&&got.actual==want.actual&&got.frame==want.frame&&got.epoch==want.epoch);
+   assert(got.display==want.display&&got.portrait==want.portrait);
+  }
+ };
+ expect_tickets(true);
+ lo=7;hi=8;expect_tickets(true);
+ b.portrait_overflow=true;expect_tickets(false);b.portrait_overflow=false;
+ rewrite_prims=true;expect_tickets(false);rewrite_prims=false;
+ rewrite_setups=true;expect_tickets(false);rewrite_setups=false;b.setups.resize(kSetupWords);
+ expect_tickets(true);b.portrait_count=0;
+ b.fringe.present=true;b.fringe.scene.neighbour=2;handoff();assert(hw::fringe==2);
+ rewrite_prims=true;handoff();assert(hw::fringe==~0u);rewrite_prims=false;
+ rewrite_setups=true;handoff();assert(hw::fringe==~0u);rewrite_setups=false;b.setups.resize(kSetupWords);
+ b.prims[2*kPrimWords+2]=1;handoff();assert(hw::fringe==~0u);b.prims[2*kPrimWords+2]=0;
+ b.fringe.present=false;
  b.any_mip=true;b.setups[0]=2u|16384u;
  const auto tex1=[](bool fixed,unsigned max_level,unsigned mag,unsigned min,unsigned k){
   return 0x80000000u|unsigned(fixed)|(max_level<<1)|(mag<<4)|(min<<5)|(k<<16);
@@ -111,6 +194,6 @@ int main(){
 """
   with tempfile.TemporaryDirectory() as d:
    p=Path(d);(p/'t.cpp').write_text(code)
-   subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-no-pie',str(p/'t.cpp'),'-o',str(p/'t')],check=True)
+   subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-no-pie','-I'+str(RUNTIME_INCLUDE),str(p/'t.cpp'),'-o',str(p/'t')],check=True)
    subprocess.run([str(p/'t')],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
 if __name__=='__main__':unittest.main()

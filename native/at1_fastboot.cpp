@@ -55,6 +55,7 @@ bool SkipOpening::bind_cold_boot(std::span<const std::uint8_t> elf,
     bound_once_ = true;
     ever_bound_ = true;
     automatic_ = automatic;
+    automatic_pending_ = automatic;
     phase_ = Phase::waiting_title;
     return true;
 }
@@ -67,12 +68,11 @@ void SkipOpening::cancel() noexcept {
 
 bool SkipOpening::before_instruction(Cpu &c, std::uint32_t pc,
                                      std::span<const std::uint8_t> ram) noexcept {
-    if (phase_ == Phase::disabled || phase_ == Phase::cancelled ||
-        (automatic_ && phase_ == Phase::finished)) return false;
+    if (phase_ == Phase::disabled || phase_ == Phase::cancelled) return false;
     if (pc != kTitleMovieEntry && pc != kMovieLoopEntry && pc != kStartBranch && pc != kAfterMovieCleanup) return false;
     if (!source_in_place(ram)) { cancel(); return false; }
     if (pc == kTitleMovieEntry) {
-        const bool waiting = phase_ == Phase::waiting_title || (!automatic_ && phase_ == Phase::finished);
+        const bool waiting = phase_ == Phase::waiting_title || phase_ == Phase::finished;
         if (waiting && c.r[31].w[0] == 0x002d37dc && c.r[4].d[0] == 35) {
             phase_ = Phase::armed;
         } else if (!waiting) cancel();
@@ -103,7 +103,7 @@ bool SkipOpening::before_instruction(Cpu &c, std::uint32_t pc,
         // gates in 0014ce04; no assumed wall-time delay is introduced.
         if (!word(ram, context_ + 56) || word(ram, context_ + 200) < 31 ||
             ram[kSkipLock] != 0 || c.r[15].d[0] != 0) return false;
-        if (!automatic_ && !(word(ram, kPadEdges) & kCircle)) return false;
+        if (!automatic_pending_ && !(word(ram, kPadEdges) & kCircle)) return false;
         c.r[15].d[0] = 8;
         ++skip_requests_;
         phase_ = Phase::requested;
@@ -112,6 +112,7 @@ bool SkipOpening::before_instruction(Cpu &c, std::uint32_t pc,
     if ((phase_ == Phase::playing || phase_ == Phase::requested) &&
         c.r[17].w[0] == context_ && c.r[29].w[0] == context_) {
         ++cleanups_seen_;
+        automatic_pending_ = false; // opt-in auto-skip applies only to the first opening
         phase_ = Phase::finished;
         context_ = 0;
     }

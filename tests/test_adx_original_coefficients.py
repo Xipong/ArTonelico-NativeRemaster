@@ -51,7 +51,7 @@ int main(int argc,char**argv){using namespace ps2;assert(argc==2);std::ifstream 
 '''
  with tempfile.TemporaryDirectory() as folder:
   folder=Path(folder);src=folder/'test.cpp';src.write_text(code);data=folder/'private-table.bin';data.write_bytes(table);exe=folder/'test'
-  subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'upstream/runtime/runtime/include'),str(src),'-o',str(exe)],check=True,timeout=60)
+  subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'upstream/runtime/runtime/include'),str(src),'-o',str(exe)],check=True,timeout=60)
   result=subprocess.run([str(exe),str(data)],check=True,capture_output=True,text=True,timeout=15)
   return tuple(map(int,result.stdout.split()))
 class OriginalCoefficients(unittest.TestCase):

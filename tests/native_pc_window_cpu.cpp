@@ -22,7 +22,7 @@ int main() {
         const std::vector before(ps2::g_ram+f.widget(0),ps2::g_ram+f.header+page::extra_bytes);
         f.draw();
         assert(std::equal(before.begin(),before.end(),ps2::g_ram+f.widget(0)));
-        assert(!captured.wide_pc&&captured.glyph_opacity==128);
+        assert(captured.glyph_opacity==128);
         for(unsigned i=0;i<page::plates;++i) {
             check_chrome(f,i,0);
             if(i<page::rows)check_chrome(f,page::bezel_slot+i,2);

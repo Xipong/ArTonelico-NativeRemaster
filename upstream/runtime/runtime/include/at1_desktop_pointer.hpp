@@ -29,12 +29,7 @@ public:
                 at1_dialogue_pointer::Bridge &);
     bool bind_cold_boot(std::string_view actual_loaded_elf_sha256);
     void cancel(); // BEFORE state-load/reset/replay/ELF replacement; no rebind
-    // EE only. Parent must supply focus/wide policy and a nonzero
-    // fitted-viewport revision, changed on resize/DPI/crop/transform. Wide is
-    // accepted for authenticated PC glyph rows and main-menu cap/fill/text
-    // geometry only; other game pointer surfaces retain their refusal.
-    void set_environment(bool focused, bool widescreen,
-                         std::uint64_t viewport_revision);
+
     // Clock contract: system::vblank does ++g_frames BEFORE on_vblank. During
     // interval N the AOT wrappers capture with immutable present token N+1.
     // post_present must seal N+1 before any frame_boundary call in that callback;
@@ -73,6 +68,7 @@ public:
     Owner owner() const noexcept { return owner_; } // EE diagnostics only
     at1_crafting_pointer::Binding main_menu_binding() const noexcept;
 private:
+    void set_environment(bool focused, bool widescreen, std::uint64_t viewport_revision);
     std::uint32_t selector_operand(Cpu &,std::span<std::uint8_t>,std::uint32_t,bool,std::uint32_t navigation_pc=0);
     struct MenuFrame { std::uint32_t stack{}; at1_crafting_pointer::Binding binding{}; };
     struct KeyboardMenuBinding {
@@ -102,7 +98,7 @@ private:
         std::uint64_t frame{}, epoch{};
         Owner owner{};
         bool valid{}, acknowledged{}, success{}, viewport_matches{true}, list_packet_proven{};
-        bool pc_submitted_viewport_matches{};
+        bool pc_submitted_viewport_matches{}, battle_submitted_viewport_matches{};
         at1_field_pointer::Image field{};
         at1_pointer::Snapshot choice{};
         at1_crafting_pointer::Snapshot menu{};

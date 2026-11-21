@@ -51,7 +51,7 @@ def source():
     assert n == 1
     csr = gs[gs.index('void write_privileged('):].split('case 0x1000:',1)[1].split('case 0x1010:',1)[0]
     cpu = cpu.replace('struct Item {', 'struct Header {unsigned type, bytes, arg0, arg1;};\nstruct Item {')
-    cpu = cpu.replace('kGifReset,kGifScene}', 'kGifReset,kGifScene,kSoftReset}')
+    cpu = cpu.replace('kGifReset,kGifScene,kGifAtlas}', 'kGifReset,kGifScene,kGifAtlas,kSoftReset}')
     cpu = cpu.replace('bool native_sprite_ready(){', '''
 std::uint64_t g_csr{};
 unsigned g_finish_pending{},g_finish_queued{};

@@ -68,12 +68,12 @@ void fixture(int selected=1) {
 }
 bp::Event event(bp::EventKind kind,double x=300,double y=190){return {kind,x,y,snapshot.frame,7};}
 bp::Update update(){st32(SP-32+16,0x1d0704);return {0x2b9df4,W,SP-32};}
-bp::Action handle(bp::Event e){return bridge.handle(e,snapshot,live,ram(),update(),env);}
+bp::Action activate(bp::Event e){return bridge.activate(e,snapshot,live,ram(),update(),env);}
 void draw() {
  check(bridge.begin_draw(ram(),live,10,{0,0,640,448,7}),"native command draw begin");
  // Same native draw call stack as 2ba288->12ddbc->12de10->12cd90.
  constexpr unsigned ICON=SP-640,T=ICON-144;
- check(bridge.icon_enter(ram(),{0x2ba288,W,W+1120,SP}),"actual Attack item draw identity");
+ check(bridge.icon_enter(ram(),{0x2ba288,W,W+1120,SP,ld16(W+1068)==0?0x2ba88cu:0x2ba814u}),"actual Attack item draw identity");
  st32(T+64,0x12de68);st32(T+104,0x12ddec);st32(T+128,0x2ba488);
  float coords[4][2]={{280,160},{340,160},{280,220},{340,220}};
  for(int i=0;i<4;++i){float v[4]={coords[i][0],coords[i][1],1024,1};std::memcpy(g_ram+ICON+i*16,v,16);}
@@ -86,7 +86,7 @@ void draw() {
  project_native(c,0,0);check(c.pc==0x12de68,"projection restores original continuation");
  if(ld16(W+1068)==0){c={};c.budget=100000;c.r[4].w[0]=0x200;c.r[5].w[0]=W;c.r[29].w[0]=SP;c.r[31].w[0]=0x1cf1d0;label_native(c,0,0);check(c.pc==0x1cf1d0,"original label caller");}
  check(bridge.finish_draw(ram(),live,snapshot),"completed draw");
- check(snapshot.sword.valid&&snapshot.sword.strip[0].x==280&&snapshot.sword.strip[3].y==220,"actual original VU projection -> captured native sword quad");
+ check(snapshot.icons[0].valid&&snapshot.icons[0].strip[0].x==280&&snapshot.icons[0].strip[3].y==220,"actual original VU projection -> captured native sword quad");
  if(snapshot.label_valid) check(draw_x==snapshot.label.left&&draw_y==snapshot.label.top&&snapshot.label.right-draw_x==135,"actual label draw origin/extent");
 }
 void setter(bp::Action action,Cpu *original=nullptr){
@@ -98,12 +98,11 @@ void setter(bp::Action action,Cpu *original=nullptr){
  check(ld16(W+1068)==unsigned(action.ordinal)&&ld32(W+1464)==ld32(W+1468),"original focus + native rebuild settled");
 }
 void observe(Cpu &c,bp::Seam seam){
- if(seam==bp::Seam::primitive_drawn){const auto ok=bridge.primitive_draw(ram(),{0x12d134,c.r[29].w[0],c.r[16].w[0],c.r[10].w[0],c.r[13].w[0]});if(!ok){std::cerr<<std::hex<<c.r[29].w[0]<<' '<<c.r[16].w[0]<<' '<<c.r[10].w[0]<<' '<<c.r[13].w[0]<<' '<<ld32(c.r[16].w[0]+144)<<' '<<ld32(c.r[16].w[0]+148)<<'\n';}check(ok,"actual transformed primitive capture");return;}
- if(seam==bp::Seam::label_drawn){check(bridge.label_draw(ram(),{0x2ba510,c.r[17].w[0],c.r[29].w[0]}),"actual completed label capture");return;}
+ if(seam==bp::Seam::primitive_drawn){check(bridge.primitive_draw(ram(),{0x12d134,c.r[29].w[0],c.r[16].w[0],c.r[31].w[0]}),"actual transformed primitive capture");return;}
+ if(seam==bp::Seam::label_drawn){check(bridge.label_draw(ram(),{0x2ba510,c.r[17].w[0],c.r[29].w[0],c.r[31].w[0],c.r[16].w[0]}),"actual completed label capture");return;}
  if(seam==bp::Seam::before_selector&&click_pending){
   click_pending=false;bp::Update u{0x2b9df4,c.r[16].w[0],c.r[29].w[0]};
-  check(bridge.handle(event(bp::EventKind::primary_down),snapshot,live,ram(),u,env).kind==bp::ActionKind::focus,"click down");
-  clicked=bridge.handle(event(bp::EventKind::primary_up),snapshot,live,ram(),u,env);setter(clicked,&c);
+  clicked=bridge.activate(event(bp::EventKind::primary_down),snapshot,live,ram(),u,env);setter(clicked,&c);
  }
 }
 unsigned pressed(Cpu &c,unsigned original){return bridge.pressed_read(ram(),live,{0x11e870,c.r[4].w[0],c.r[29].w[0],c.r[31].w[0]},env,original);}
@@ -113,9 +112,9 @@ int main(int argc,char **argv){try{
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
  bp::set_hooks({observe,pressed});
  fixture();draw();update();auto bytes=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);
- auto pulsed=snapshot;pulsed.frame=11;pulsed.sword.strip[0].x+=1;
- check(bp::same_identity_surface(snapshot,pulsed)&&!bp::same_surface(snapshot,pulsed),"icon pulse needs immutable presented-frame lookup, not epoch churn");
- handle(event(bp::EventKind::primary_down));clicked=handle(event(bp::EventKind::primary_up));
+ auto pulsed=snapshot;pulsed.frame=11;pulsed.icons[0].strip[0].x+=1;
+ check(bp::same_identity_surface(snapshot,pulsed)&&snapshot.icons!=pulsed.icons,"icon pulse needs immutable presented-frame lookup, not epoch churn");
+ clicked=activate(event(bp::EventKind::primary_down));
  check(clicked.kind==bp::ActionKind::confirm&&ld16(W+1068)==1,"bridge has no hidden focus/RAM writer");
  check(std::equal(bytes.begin(),bytes.end(),g_ram),"host action changes no guest bytes");
  check(bridge.pressed_read(ram(),live,{0x11e870,W+40,SP-48,0x2b9dfc},env,0)==0,"missing original setter refuses previous item");
@@ -134,24 +133,25 @@ int main(int argc,char **argv){try{
  check(!bridge.begin_draw(ram(),live,10,{0,0,640,448,7}),"opening animation refused");
  for(int i=0;i<13;++i){c={};c.budget=100000;c.r[4].w[0]=W;c.r[29].w[0]=SP;c.r[31].w[0]=0x77777770;animation_native(c,0,0);check(c.pc==0x77777770,"native animation continuation");}
  check(ld16(W)==0&&ld16(W+2)==0&&ld8(W+12)==128,"original opening lifecycle settled");draw();
- auto refusal=[&](bp::Event e){update();auto before=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);check(handle(e).kind==bp::ActionKind::none,"pointer refusal");check(std::equal(before.begin(),before.end(),g_ram),"refusal mutated guest");};
+ auto refusal=[&](bp::Event e){update();auto before=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);check(activate(e).kind==bp::ActionKind::none,"pointer refusal");check(std::equal(before.begin(),before.end(),g_ram),"refusal mutated guest");};
  fixture();draw();refusal(event(bp::EventKind::primary_down,50,50));
  auto e=event(bp::EventKind::primary_down);e.frame=9;refusal(e);e=event(bp::EventKind::primary_down);e.viewport_revision=8;refusal(e);
- env.now=12;check(handle(event(bp::EventKind::primary_down)).kind==bp::ActionKind::focus,"EE age2 accepted (not EE+1 collection clock)");env.now=13;refusal(event(bp::EventKind::primary_up));env.now=11;
+ env.now=12;check(activate(event(bp::EventKind::primary_down)).kind==bp::ActionKind::confirm,"EE age2 accepted (not EE+1 collection clock)");env.now=13;refusal(event(bp::EventKind::primary_down));env.now=11;
  env.focused=false;refusal(event(bp::EventKind::primary_down));env.focused=true;env.exclusive=false;refusal(event(bp::EventKind::primary_down));env.exclusive=true;
  live.stage=bp::Stage::target;refusal(event(bp::EventKind::primary_down));live.stage=bp::Stage::command;live.generation=2;refusal(event(bp::EventKind::primary_down));live.generation=1;
- handle(event(bp::EventKind::primary_down));refusal(event(bp::EventKind::primary_up,350,190));
- handle(event(bp::EventKind::primary_down));st32(B+0xcd224,78);refusal(event(bp::EventKind::primary_up));
+ refusal(event(bp::EventKind::primary_down,350,190));
+ st32(B+0xcd224,78);refusal(event(bp::EventKind::primary_down));
  fixture();draw();st16(W+1444,1);refusal(event(bp::EventKind::primary_down));
  fixture();draw();st8(A+578,0);refusal(event(bp::EventKind::primary_down));
  fixture();draw();st32(0xadea28,0x20);refusal(event(bp::EventKind::primary_down));check(ld16(W+1068)==1,"held gamepad wins before focus setter");
  fixture();draw();st32(0xadea30,0x2000);refusal(event(bp::EventKind::primary_down));accept();check(ld16(A+598)==3,"original keyboard/gamepad confirms its OWN selected command3 unchanged");
  fixture();draw();st8(W+13,0);refusal(event(bp::EventKind::primary_down));
  fixture();draw();st32(W+1464,1);refusal(event(bp::EventKind::primary_down));
- fixture();draw();handle(event(bp::EventKind::primary_down));handle(event(bp::EventKind::cancel));refusal(event(bp::EventKind::primary_up));
- fixture();draw();handle(event(bp::EventKind::primary_down));clicked=handle(event(bp::EventKind::primary_up));setter(clicked);
+ fixture();draw();clicked=activate(event(bp::EventKind::primary_down));setter(clicked);bridge.cancel();
+ check(bridge.pressed_read(ram(),live,{0x11e870,W+40,SP-48,0x2b9dfc},env,0)==0,"cancel retires pending selector intent");refusal(event(bp::EventKind::primary_up));
+ fixture();draw();clicked=activate(event(bp::EventKind::primary_down));setter(clicked);
  check(bridge.pressed_read(ram(),live,{0x11e870,W+40,SP-48,0x2bec6c},env,0)==0,"wrong shared selector caller refused");
- fixture();draw();handle(event(bp::EventKind::primary_down));clicked=handle(event(bp::EventKind::primary_up));setter(clicked);st32(0xadea30,0x4000);
+ fixture();draw();clicked=activate(event(bp::EventKind::primary_down));setter(clicked);st32(0xadea30,0x4000);
  check(bridge.pressed_read(ram(),live,{0x11e870,W+40,SP-48,0x2b9dfc},env,0x4000)==0x4000,"native cancel wins");
  // Original native cancel goes through its unmodified consumer and does NOT
  // select Attack; return -1 continues original battle loop.
@@ -159,13 +159,13 @@ int main(int argc,char **argv){try{
  fixture(0);st8(A+578,0);st8(W+40,1);st8(W+1144,1);st32(0xadea30,0x2000);accept();check(ld16(A+598)==8,"original disabled-confirm3 does not commit Attack");
  fixture();draw();
  constexpr unsigned ICON=SP-640,T=ICON-144;
- check(bridge.begin_draw(ram(),live,11,{0,0,640,448,7})&&bridge.icon_enter(ram(),{0x2ba288,W,W+1120,SP}),"cull witness setup");
- check(!bridge.primitive_draw(ram(),{0x12d134,T,ICON,0,3}),"native cull/partial XYZ rejected");bp::Snapshot missing{};
+ check(bridge.begin_draw(ram(),live,11,{0,0,640,448,7})&&bridge.icon_enter(ram(),{0x2ba288,W,W+1120,SP,0x2ba814}),"cull witness setup");
+ check(!bridge.primitive_draw(ram(),{0x12d134,T,ICON,0x12de68,4}),"native cull/partial XYZ rejected");bp::Snapshot missing{};
  check(!bridge.finish_draw(ram(),live,missing)&&!missing.frame,"no previous draw fallback");
- check(bridge.begin_draw(ram(),live,11,{0,0,640,448,7})&&bridge.icon_enter(ram(),{0x2ba288,W,W+1120,SP}),"colored adapter gate setup");
- st32(0xc26aa0,W+1488);check(bridge.primitive_draw(ram(),{0x12d134,T,ICON,4,0}),"colored emission counter10 (not counter13) admission");st32(0xc26aa0,0);
+ check(bridge.begin_draw(ram(),live,11,{0,0,640,448,7})&&bridge.icon_enter(ram(),{0x2ba288,W,W+1120,SP,0x2ba814}),"colored adapter gate setup");
+ st32(0xc26aa0,W+1488);check(!bridge.primitive_draw(ram(),{0x12d134,T,ICON,0x12de68,4}),"colored cull counter cannot certify a draw");st32(0xc26aa0,0);
  fixture(0);draw();check(snapshot.label_valid,"visible Attack label captured separately from sword");
- check(handle(event(bp::EventKind::primary_down,snapshot.label.left+1,snapshot.label.top+1)).kind==bp::ActionKind::focus,"actual label click bound");
+ check(activate(event(bp::EventKind::primary_down,snapshot.label.left+1,snapshot.label.top+1)).kind==bp::ActionKind::confirm,"actual label click bound");
  bp::set_hooks({});c={};c.pc=123;c.budget=42;bp::notify(c,bp::Seam::before_selector);check(bp::scoped_read(c,17)==17&&c.pc==123&&c.budget==42,"default-inert hooks");
  std::cout<<"actual transformed VU quad/label -> original setter/rebuild -> original selector -> native Attack0 consumer -> target stage6; stale/focus/modal/owner/mapping/cancel PASS\n";
  return 0;}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

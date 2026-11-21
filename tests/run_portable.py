@@ -13,7 +13,10 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
+import selectors
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -25,7 +28,7 @@ RUNTIME = ROOT / 'upstream/runtime'
 # These are source/tool prerequisites, not an allowlist of passing assertions.
 # New test modules are included automatically and failures remain failures.
 EXCLUDED = {
-    **dict.fromkeys(('test_port_launcher.py', 'test_texture_localization.py'),
+    **dict.fromkeys(('test_port_launcher.py', 'test_texture_localization.py', 'test_embedded_player_startup.py'),
                    'Requires Windows compiler/process/desktop interop.'),
     **dict.fromkeys(('test_native_external_dialogue.py', 'test_native_mirrored_balloon.py',
                     'test_native_resources.py', 'test_native_ru_presentation.py',
@@ -41,6 +44,85 @@ EXCLUDED = {
     'test_native_font_raster.py': 'Historical runner hardcodes private runtime headers and Windows GDI toolchain.',
 }
 DESELECTED = {}
+# Only reviewed, assertion-bearing CPU/source scripts belong here. Normal
+# discovery still uses pytest; a __main__ block alone is not driver metadata.
+STANDALONE = {'test_pointer_aspect_gate.py': 'main'}
+SUITE_TIMEOUT = 600
+LOG_LIMIT = 16_384
+EXCERPT_LIMIT = 4_096
+TRUNCATED = '\n... output truncated ...\n'
+# Cover the path spellings used by Python exceptions, pytest and host compiler
+# diagnostics. Keep locations under the checkout/output as portable aliases.
+ABSOLUTE_PATH = re.compile(
+    r'''(?P<quote>['"])(?:[A-Za-z]:[\\/]|\\\\|/|~[/\\])(?:(?!(?P=quote))[^\r\n])*(?P=quote)'''
+    r'''|(?:(?<![\w/>])|(?<=-I)|(?<=-L))(?:[A-Za-z]:[\\/]|\\\\|~[/\\]|/)[^\s'"<>:;,)}\]]+'''
+)
+ABSOLUTE_LOCATION = re.compile(r'(?m)^(?P<indent>[ \t]*)(?:[A-Za-z]:[\\/]|\\\\|/)[^\r\n]*?(?=:\d+[:\s])')
+
+
+def redact(text: str, output: Path, elf: Path) -> str:
+    if elf.is_absolute():
+        text = text.replace(str(elf), '<elf>')
+    text = text.replace(str(output) + '/', '<output>/').replace(str(output), '<output>')
+    text = text.replace(str(ROOT) + '/', '<repo>/').replace(str(ROOT), '<repo>')
+    text = ABSOLUTE_LOCATION.sub(r'\g<indent><path>', text)
+    return ABSOLUTE_PATH.sub(lambda m: (m['quote'] or '') + '<path>' + (m['quote'] or ''), text)
+
+
+def bounded(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    head = limit // 2
+    return text[:head] + TRUNCATED + text[-(limit - head - len(TRUNCATED)):]
+
+
+def run_command(command: list[str], env: dict, timeout: int, log: Path,
+                output: Path, elf: Path, *, cwd: Path | None = None) -> tuple[int | None, str]:
+    """Drain merged output with fixed memory; timeout stops the Linux process group."""
+    head = bytearray()
+    tail = bytearray()
+    seen = 0
+    half = LOG_LIMIT // 2
+    code = None
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(command, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, start_new_session=True) as process:
+        assert process.stdout is not None
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not selector.select(remaining):
+                        raise subprocess.TimeoutExpired(command, timeout)
+                    chunk = os.read(process.stdout.fileno(), 8192)
+                    if not chunk:
+                        break
+                    seen += len(chunk)
+                    take = min(len(chunk), half - len(head))
+                    head.extend(chunk[:take])
+                    tail.extend(chunk[take:])
+                    if len(tail) > half:
+                        del tail[:-half]
+            code = process.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            pass
+        finally:
+            if code is None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+    # Drop partial lines at truncation edges: a private path can straddle a cut.
+    if seen > LOG_LIMIT:
+        left = bytes(head).rpartition(b'\n')[0]
+        right = bytes(tail).partition(b'\n')[2]
+        data = left + TRUNCATED.encode() + right
+    else:
+        data = head + tail
+    text = bounded(redact(data.decode('utf-8', errors='replace'), output, elf), LOG_LIMIT)
+    log.write_text(text, encoding='utf-8')
+    return code, bounded(text.strip(), EXCERPT_LIMIT)
 
 
 def digest(path: Path) -> str:
@@ -48,23 +130,47 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def summary(xml: Path) -> dict:
+def summary(xml: Path, output: Path, elf: Path) -> dict:
     root = ET.parse(xml).getroot()
+    if root.tag not in ('testsuites', 'testsuite'):
+        raise ValueError('unexpected JUnit root element')
     cases = root.findall('.//testcase')
+    clean = lambda text, limit: bounded(redact(text, output, elf), limit)
+    diagnostics = []
+    for case in cases:
+        for detail in case:
+            if detail.tag not in ('failure', 'error'):
+                continue
+            diagnostic = {
+                'class': clean(case.get('classname', ''), 256), 'name': clean(case.get('name', ''), 512),
+                'kind': detail.tag,
+                'snippet': clean('\n'.join(filter(None, (detail.get('message'), detail.text))), 1024),
+            }
+            for stream, tag in (('stdout', 'system-out'), ('stderr', 'system-err')):
+                lines = (case.findtext(tag) or '').splitlines()
+                captured = '\n'.join(lines[1:]).strip()  # pytest prepends a capture heading
+                if captured:
+                    diagnostic[stream + '_excerpt'] = clean(captured, 1024)
+            diagnostics.append(diagnostic)
     return {'tests': len(cases), 'failures': len(root.findall('.//failure')),
             'errors': len(root.findall('.//error')), 'skipped': len(root.findall('.//skipped')),
-            'skip_reasons': sorted({node.get('message', '') for node in root.findall('.//skipped')})}
+            'skip_reasons': sorted({clean(node.get('message', ''), 512) for node in root.findall('.//skipped')}),
+            'case_diagnostics': diagnostics}
 
 
 def environment(directory: Path, compiler: str) -> dict:
+    # Disabling entry-point autoload alone does not disable PYTEST_PLUGINS.
+    # The runner, not the invoking shell, owns collection and fixture scratch.
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith(('AGENT_', 'AT1_', 'PS2_')) and k != 'WINDOWS_CXX'}
+           if not k.startswith(('AGENT_', 'AT1_', 'PS2_', 'PYTEST_'))
+           and k not in ('WINDOWS_CXX', 'PYTHONOPTIMIZE')}
     for name, variable in (('run', 'AGENT_RUN_DIR'), ('out', 'AGENT_OUT_DIR'),
                            ('obj', 'AGENT_OBJ_DIR'), ('tmp', 'TMPDIR')):
         target = directory / name
         target.mkdir(parents=True)
         env[variable] = str(target)
-    env.update(CXX=compiler, PYTHONDONTWRITEBYTECODE='1', PYTEST_DISABLE_PLUGIN_AUTOLOAD='1',
+    env.update(TMP=env['TMPDIR'], TEMP=env['TMPDIR'], CXX=compiler,
+               PYTHONDONTWRITEBYTECODE='1', PYTEST_DISABLE_PLUGIN_AUTOLOAD='1',
                AT1_RUNTIME=str(RUNTIME), AT1_RUNTIME_ROOT=str(RUNTIME),
                AT1_RUNTIME_INCLUDE=str(RUNTIME / 'runtime/include'),
                PS2_RUNTIME_PORT=str(RUNTIME), PS2_RUNTIME_SOURCE=str(RUNTIME))
@@ -99,7 +205,7 @@ def generate_aot(directory: Path, compiler: str, elf: Path) -> dict:
                'sources': {str(p.relative_to(ROOT)): digest(p) for p in sorted(bound)},
                'bootstrap_entries': {name: hex(value) for name, value in seeds.items()},
                'bootstrap_entries_file': {'path': str(entries), 'sha256': digest(entries)},
-               'commands': [], 'status': 'started'}
+               'commands': [], 'steps': [], 'status': 'started'}
     commands = [[compiler, '-std=c++20', '-O2', '-I' + str(RUNTIME / 'runtime/include'),
                  *map(str, sources), '-o', str(binary)],
                 [str(binary), str(elf), '--entries', str(entries), *retail_aot_args(receipt['elf_sha256']),
@@ -108,8 +214,17 @@ def generate_aot(directory: Path, compiler: str, elf: Path) -> dict:
     try:
         for command, name in zip(commands, ('build.log', 'generate.log')):
             receipt['commands'].append(command)
-            with (directory / name).open('wb') as stream:
-                subprocess.run(command, env=env, stdout=stream, stderr=subprocess.STDOUT, check=True, timeout=300)
+            log = directory / name
+            step = {'phase': log.stem, 'returncode': None}
+            receipt['steps'].append(step)
+            code, excerpt = run_command(command, env, 300, log, directory.parent, elf)
+            step.update(returncode=code, log=log.relative_to(directory.parent).as_posix())
+            if code is None:
+                step.update(timeout_seconds=300, output_excerpt=excerpt)
+                raise subprocess.TimeoutExpired(command, 300)
+            if code:
+                step['output_excerpt'] = excerpt
+                raise subprocess.CalledProcessError(code, command)
         if digest(elf) != receipt['elf_sha256'] or any(digest(ROOT / p) != value for p, value in receipt['sources'].items()):
             raise RuntimeError('translator sources or ELF changed during generation')
         if digest(entries) != receipt['bootstrap_entries_file']['sha256']:
@@ -130,6 +245,96 @@ def generate_aot(directory: Path, compiler: str, elf: Path) -> dict:
     return receipt
 
 
+def run_suite(path: Path, output: Path, compiler: str, aot: dict, elf: Path) -> dict:
+    name = path.name
+    directory = output / path.stem
+    driver = 'standalone' if name in STANDALONE else 'pytest'
+    log = directory / (driver + '.log')
+    xml = directory / 'results.xml'
+    relative = path.relative_to(ROOT).as_posix()
+    command = [sys.executable, '-B', '-u']
+    if driver == 'standalone':
+        # Invoke the registered callable: a missing/renamed main is a failure,
+        # rather than a zero-work process quietly exiting successfully.
+        command += ['-c', 'import runpy, sys; from pathlib import Path; '
+                    'sys.path.insert(0, str(Path(sys.argv[1]).parent)); '
+                    'raise SystemExit(runpy.run_path(sys.argv[1])[sys.argv[2]]())',
+                    relative, STANDALONE[name]]
+    else:
+        # This driver sets its own pytest options. Keep the checkout's node
+        # IDs and conftests, not configuration from a containing workspace.
+        command += ['-m', 'pytest', '-q', '-rs', '-p', 'no:cacheprovider',
+                    '-c', os.devnull, '--rootdir=.', '--confcutdir=.',
+                    '-o', 'junit_logging=out-err', '-o', 'junit_log_passing_tests=false',
+                    relative, '--junitxml=' + str(xml)]
+        command.extend('--deselect=tests/' + node for node in DESELECTED if node.startswith(name + '::'))
+    entry = {'suite': name, 'driver': driver, 'command': [Path(sys.executable).name,
+             *(redact(arg, output, elf) for arg in command[1:])],
+             'status': 'failed', 'returncode': None}
+    try:
+        env = environment(directory, compiler)
+        if aot.get('status') == 'passed':
+            env.update(AT1_ELF=str(elf), AT1_GENERATED=str(output / 'aot/generated-raw'),
+                       AT1_PORTABLE_TEXT_STAGE=str(output / 'aot/text-stage'),
+                       AT1_AOT_RECEIPT=str(output / 'aot/receipt.json'),
+                       AT1_SYSTEM_MENU_GENERATED=str(output / 'aot/generated-raw'))
+        code, excerpt = run_command(command, env, SUITE_TIMEOUT, log, output, elf, cwd=ROOT)
+        entry.update(returncode=code, log=log.relative_to(output).as_posix())
+    except OSError as error:
+        entry.update(failure_reason='runner_io', error=bounded(redact(str(error), output, elf), EXCERPT_LIMIT))
+        return entry
+    if code is None:
+        entry.update(failure_reason='timeout', timeout_seconds=SUITE_TIMEOUT)
+    elif driver == 'standalone':
+        if code == 0:
+            entry['status'] = 'passed'
+        else:
+            entry['failure_reason'] = 'standalone_exit'
+    else:
+        try:
+            entry.update(summary(xml, output, elf), junit_status='parsed')
+        except FileNotFoundError:
+            entry['junit_status'] = 'missing'
+        except (OSError, ET.ParseError, ValueError) as error:
+            entry.update(junit_status='invalid', error=bounded(redact(str(error), output, elf), EXCERPT_LIMIT))
+        if xml.is_file():
+            entry['junit'] = xml.relative_to(output).as_posix()
+        if code == 5:
+            entry['failure_reason'] = 'no_tests_collected'
+        elif code:
+            entry['failure_reason'] = 'pytest_exit'
+        elif entry['junit_status'] != 'parsed':
+            entry['failure_reason'] = entry['junit_status'] + '_junit'
+        elif not entry['tests']:
+            entry['failure_reason'] = 'no_tests_collected'
+        elif entry['failures'] or entry['errors']:
+            entry['failure_reason'] = 'failed_test_cases'
+        else:
+            entry['status'] = 'skipped' if entry['skipped'] == entry['tests'] else 'passed'
+    if entry['status'] == 'failed':
+        entry['output_excerpt'] = excerpt
+    return entry
+
+
+def save_summary(output: Path, report: dict) -> None:
+    # Keep a valid last checkpoint if an interruption occurs during a write.
+    pending = output / 'summary.json.tmp'
+    pending.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+    pending.replace(output / 'summary.json')
+
+
+def redact_aot(value, output: Path, elf: Path):
+    # The local receipt still binds exact paths for AOT consumers. Retained
+    # summary data must not depend on those paths or disclose them.
+    if isinstance(value, str):
+        return redact(value, output, elf)
+    if isinstance(value, dict):
+        return {redact(key, output, elf): redact_aot(child, output, elf) for key, child in value.items()}
+    if isinstance(value, list):
+        return [redact_aot(child, output, elf) for child in value]
+    return value
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, help='new directory for logs/receipts; default is a fresh temporary directory')
@@ -148,60 +353,56 @@ def main() -> int:
         selected = {name: path for name, path in selected.items() if name in requested}
     report = {'scope': 'Portable CPU, source bindings and build/export fixtures; no full game/GPU/Windows acceptance.',
               'selected': list(selected), 'excluded_suites': {n: EXCLUDED[n] for n in discovered if n in EXCLUDED},
+              'drivers': {name: 'standalone' if name in STANDALONE else 'pytest' for name in selected},
               'deselected_tests': DESELECTED, 'suites': [], 'status': 'started'}
     if args.list:
         print(json.dumps(report, indent=2))
         return 0
+    if not selected:
+        parser.error('no portable suites selected')
     compiler = shutil.which(args.compiler) if args.compiler else shutil.which('clang++') or shutil.which('g++')
     if not compiler or importlib.util.find_spec('pytest') is None:
-        parser.error('a host C++20 compiler and pytest are required; see docs/portable-validation.md')
+        parser.error('a host C++20 compiler and pytest are required; see docs/testing/portable-validation.md')
     output = args.output.resolve() if args.output else Path(tempfile.mkdtemp(prefix='at1-portable-'))
     if args.output:
         output.mkdir(parents=True, exist_ok=False)
-    report['output'], report['compiler'] = str(output), compiler
+    report['output'], report['compiler'] = '.', Path(compiler).name
+    save_summary(output, report)
     started = time.monotonic()
     # Generate once before tests which compare native consumers and composed
     # hooks with production-seeded AOT. Failed generation remains a failure;
     # independent CPU suites can still provide their own results.
+    elf = args.elf.absolute()
     if args.aot:
+        aot_report: dict = {}
         try:
-            report['aot'] = generate_aot(output / 'aot', compiler, args.elf.resolve(strict=True))
+            elf = elf.resolve(strict=True)
+            aot_report.update(redact_aot(generate_aot(output / 'aot', compiler, elf), output, elf))
         except Exception as error:
-            report['aot'] = {'status': 'failed', 'error': str(error)}
-        print('aot: ' + report['aot']['status'], flush=True)
+            aot_report.update(status='failed', error=bounded(
+                redact(f'{type(error).__name__}: {error}', output, elf), EXCERPT_LIMIT))
+        report['aot'] = aot_report
+        print('aot: ' + aot_report['status'], flush=True)
+        save_summary(output, report)
     for name, path in selected.items():
-        directory = output / path.stem
-        env = environment(directory, compiler)
-        if report.get('aot', {}).get('status') == 'passed':
-            env.update(AT1_ELF=str(args.elf.resolve()),
-                       AT1_GENERATED=str(output / 'aot/generated-raw'),
-                       AT1_AOT_RECEIPT=str(output / 'aot/receipt.json'),
-                       AT1_SYSTEM_MENU_GENERATED=str(output / 'aot/generated-raw'))
-        command = [sys.executable, '-B', '-m', 'pytest', '-q', '-rs', str(path),
-                   '--junitxml=' + str(directory / 'results.xml')]
-        command.extend('--deselect=tests/' + node for node in DESELECTED if node.startswith(name + '::'))
-        entry = {'suite': name, 'command': command, 'status': 'failed'}
         began = time.monotonic()
-        try:
-            with (directory / 'pytest.log').open('wb') as stream:
-                result = subprocess.run(command, cwd=ROOT, env=env, stdout=stream, stderr=subprocess.STDOUT, timeout=600)
-            entry.update(returncode=result.returncode, **summary(directory / 'results.xml'))
-            if result.returncode == 0 and not entry['failures'] and not entry['errors']:
-                entry['status'] = 'skipped' if entry['skipped'] == entry['tests'] else 'passed'
-        except Exception as error:
-            entry['error'] = str(error)
+        entry = run_suite(path, output, compiler, report.get('aot', {}), elf)
         entry['elapsed_seconds'] = round(time.monotonic() - began, 3)
         report['suites'].append(entry)
-        print(f"{name}: {entry['status']} ({entry.get('tests', 0)} tests, {entry.get('skipped', 0)} skipped)", flush=True)
-        (output / 'summary.json').write_text(json.dumps(report, indent=2) + '\n')
+        save_summary(output, report)
+        detail = entry.get('failure_reason') or (f"{entry['tests']} tests, {entry['skipped']} skipped"
+                                               if entry['driver'] == 'pytest' else 'standalone')
+        print(f"{name}: {entry['status']} ({detail})", flush=True)
     report['totals'] = {key: sum(s.get(key, 0) for s in report['suites'])
                         for key in ('tests', 'failures', 'errors', 'skipped')}
     report['totals']['passed'] = report['totals']['tests'] - sum(
         report['totals'][key] for key in ('failures', 'errors', 'skipped'))
+    report['standalone_totals'] = {status: sum(s['driver'] == 'standalone' and s['status'] == status
+                                             for s in report['suites']) for status in ('passed', 'failed')}
     report['status'] = 'passed' if all(s['status'] in ('passed', 'skipped') for s in report['suites']) and report.get('aot', {}).get('status', 'passed') == 'passed' else 'failed'
     report['elapsed_seconds'] = round(time.monotonic() - started, 3)
-    (output / 'summary.json').write_text(json.dumps(report, indent=2) + '\n')
-    print(f"{report['status']}: {output / 'summary.json'}")
+    save_summary(output, report)
+    print(f"{report['status']}: {'summary.json in --output' if args.output else str(output / 'summary.json')}")
     return 0 if report['status'] == 'passed' else 1
 
 

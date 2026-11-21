@@ -2,7 +2,7 @@
 from pathlib import Path
 import hashlib,os,struct,subprocess,tempfile
 ROOT=Path(__file__).resolve().parents[1]
-def main():
+def test_battle_command_anchor():
     if os.environ.get('AT1_ELF'):
         b=Path(os.environ['AT1_ELF']).read_bytes()
         assert hashlib.sha256(b).hexdigest()=='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
@@ -18,5 +18,5 @@ def main():
         exe=p/'test'
         subprocess.run(['g++','-std=c++20','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),'-I'+str(p),str(ROOT/'tests/battle_command_anchor_cpu.cpp'),'-o',str(exe)],check=True)
         subprocess.run([str(exe)],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
-if __name__=='__main__':main()
+if __name__=='__main__':test_battle_command_anchor()
 

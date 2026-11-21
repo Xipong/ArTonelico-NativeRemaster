@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import configparser
 import errno
+from functools import cache
 import hashlib
 import importlib.util
 import json
@@ -60,8 +61,8 @@ RETIRED_PAK_SOURCES = {'at1_game_data_pak.hpp', 'at1_game_data_pak.cpp'}
 FONT_FILES = ('assets/fonts/profiles.json', 'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf',
               'assets/fonts/mplusrounded1c/OFL.txt', 'assets/fonts/mplusrounded1c/NOTICE.txt',
               'assets/fonts/ptserifcaption/PT_Serif-Caption-Web-Regular.ttf', 'assets/fonts/ptserifcaption/OFL.txt')
-READER_FILES = ('README-launcher.md', 'docs/steam-deck.md', 'docs/portable-package.md', 'config/launcher-defaults.ini',
-                'docs/native-resource-selection.md', 'config/resource-pack.example.at1pack')
+READER_FILES = ('README-launcher.md', 'docs/player/steam-deck.md', 'docs/build/portable-package.md', 'config/launcher-defaults.ini',
+                'docs/player/native-resource-selection.md', 'config/resource-pack.example.at1pack')
 TEXT_NATIVE_FILES = ('at1_text_bootstrap.cpp', 'at1_text_overlay.cpp', 'at1_text_bootstrap.hpp', 'at1_text_overlay.hpp', 'at1_text_flow.hpp')
 RU_NATIVE_FILES = ('at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp',
                    'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
@@ -128,10 +129,30 @@ RESOURCE_CURRENT_HOOK_PCS = frozenset({
 
 
 RESOURCE_OPTIONAL_HOOK_PCS = {
+    'at1_qmap_atlas.hpp': {'0015CAB8'},
     'at1_item_effects.hpp': {'00184FF4', '0031ABE0', '00327DA0'},
     'at1_event_script.hpp': {'00195D4C', '00195DA0'},
     'at1_event_vm.hpp': {'00194FD0', '00195040'},
 }
+
+
+@cache
+def audio_hook_pcs() -> frozenset[str]:
+    """The local v8 producer owns the probe maps; its four ADX leaves are direct hooks."""
+    # Use the verifier's trusted tools, never code from an archive or --project.
+    script = Path(__file__).resolve().with_name('instrument_audio_units.py')
+    spec = importlib.util.spec_from_file_location('_at1_export_audio_profile', script)
+    if spec is None or spec.loader is None:
+        fail('local audio hook profile unavailable')
+    producer = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(script.parent))  # the producer imports its sibling inventory helper
+    try:
+        spec.loader.exec_module(producer)
+    finally:
+        sys.path.pop(0)
+    pcs = {*producer.HOOKS, *producer.REPLACEMENT_HOOKS, *producer.LOOP_HOOKS,
+           0x003BFEB8, 0x003BFE58, 0x003C04E8, 0x003C0418}
+    return frozenset(f'{pc:08X}' for pc in pcs)
 
 
 def resource_hook_roster(hooks, archived_slice_files=()):
@@ -179,10 +200,10 @@ RU_OPENING_EDITS_LIMIT = 4 << 20
 RU_OPENING_EDITS_DOC = 'localization/EDITABLE_DIALOGUE.md'
 PC_SETTINGS_TEXT_HEADER = 'native/at1_pc_settings_text.hpp'
 PC_SETTINGS_TEXT_SAMPLE = 'localization/pc-settings.lang'
-PC_SETTINGS_TEXT_GUIDE = 'docs/native-pc-settings-model.md'
+PC_SETTINGS_TEXT_GUIDE = 'docs/ui/settings/native-pc-settings-model.md'
 RU_BATTLE_TEXT = 'localization/ru-opening/battle.at1text'
 RU_BATTLE_TEXT_HEADER = 'native/at1_battle_text.hpp'
-RU_BATTLE_TEXT_DOC = 'docs/native-battle-captions.md'
+RU_BATTLE_TEXT_DOC = 'docs/localization/native-battle-captions.md'
 RU_BATTLE_TEXT_LIMIT = 16 << 10
 RU_BATTLE_TEXT_IDS = {
     *('battle.command.' + name for name in ('attack', 'skill', 'defend', 'item', 'sing', 'change_song',
@@ -848,7 +869,14 @@ def add_source_tree(payload: Payload, root: Path, identity: dict, prefix: str):
 
 def add_project_sources(payload: Payload, project: Path, *, exclude=()):
     roots = {'tools', 'tests', 'native', 'src', 'config', 'docs', 'localization', 'third_party'}
-    paths = sorted(project.rglob('*'))
+    # Top-level Markdown and notices are eligible, but only these directories
+    # contribute project sources. In particular, never walk Git objects, local
+    # compiler workspaces, retail data, or the separately bound upstream tree.
+    paths = list(project.iterdir())
+    for directory in tuple(paths):
+        if directory.name in roots and not directory.is_symlink() and directory.is_dir():
+            paths.extend(directory.rglob('*'))
+    paths.sort()
     import_dirs = {path.parent for path in paths if path.name.casefold() in (COMPONENT_LAYOUT, 'disc.at1pak')}
     import_dirs.discard(project)
     for path in paths:
@@ -1558,7 +1586,7 @@ def prepare(args):
         add_source_tree(payload, args.runtime_source, runtime, 'upstream/runtime')
         # The docs provide a direct CMake recipe for these patched trees: no .git,
         # absolute build workspace or network source checkout is needed to compile.
-        payload.add('SOURCE-BUILD.md', ('# Standalone source build\n\nSee docs/portable-package.md, section "Сборка из SOURCE".\n'
+        payload.add('SOURCE-BUILD.md', ('# Standalone source build\n\nSee [Сборка из архива](docs/build/portable-package.md#сборка-из-архива).\n'
                                        + 'Patched sources: upstream/runtime.\n' +
                                        'No game C++, ELF, ISO, libps2game.a, .at1ru/.at1ui/.at1labels, source catalog or workbook is included.\n'
                                        'Import your own matching retail ISO or legacy AT1PAK01 offline with tools/build_component_data.py.\n'
@@ -1596,9 +1624,41 @@ def prepare(args):
                      'game_launched': False, 'deck_proton_tested': False}
 
 
+def slice_hook_owners(bound):
+    """Optional hook PCs follow the headers in the verified runtime, not public mirrors."""
+    return tuple(name for name in RESOURCE_OPTIONAL_HOOK_PCS if runtime_native_path(name) in bound)
+
+
 def archive_slice_native_files(archive, manifest, names):
-    """The current native profile always ships the complete resource/audio roster."""
-    return SLICE_NATIVE_FILES
+    bound = verified_source_files(manifest['provenance']['runtime_source'])
+    return (*SLICE_NATIVE_FILES, *(n for n in slice_hook_owners(bound) if n not in SLICE_NATIVE_FILES))
+
+
+def archive_slice_adapters(mode, canonical, tools, resource_inputs):
+    """Resolve producer paths against independent source/tool pins, never its own receipt."""
+    if mode == 'audio':
+        modules = ('at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp',
+                   'at1_audio_codec.hpp', 'at1_audio_trace.hpp', 'at1_audio_loop_contract.hpp',
+                   'at1_audio_guest_read.inc', 'at1_audio_trace.inc', 'at1_audio_replacement.inc',
+                   'at1_audio_loop.inc', 'at1_audio_adx.inc')
+        inputs = ()
+    elif mode == 'resource':
+        modules = (*SLICE_OPTIONAL_FILES, 'at1_scene_registry.hpp', 'at1_scene_capture.hpp',
+                   'at1_scene_provenance.hpp', 'at1_hse_owner_epoch.hpp', 'at1_hse_actor_session.hpp',
+                   'at1_hse_owner_layout.hpp', 'at1_hse_source_signatures.hpp', 'at1_hse_hook_contexts.hpp',
+                   'at1_hse_register_bridge.hpp', 'at1_hse_source_calls.hpp', 'at1_hse_owner_hooks.hpp',
+                   'at1_hse_source_adapter.hpp', 'at1_hse_owner_observation.hpp',
+                   'at1_hse_provisional_ranges.hpp', 'at1_hse_dma_hooks.hpp', 'at1_model_resource.hpp',
+                   'at1_model_sha256.hpp', 'at1_model_resource_hooks.hpp', 'at1_model_visibility.hpp',
+                   'at1_model_visibility_sources.hpp',
+                   *(stem + ext for stem in ('at1_native_resources', 'at1_native_lzr',
+                                             'at1_native_strings', 'at1_native_memory')
+                     for ext in ('.hpp', '.cpp')))
+        inputs = resource_inputs
+    else:
+        fail('unknown native slice: ' + mode)
+    paths = (*('native/' + name for name in modules), *inputs)
+    return {name: canonical[name] if name.startswith('native/') else tools[name]['sha256'] for name in paths}
 
 
 def verify_native_profile(archive, manifest, names, required):
@@ -1945,20 +2005,17 @@ def verify_archive(path: Path) -> dict:
         # Complete vendored identities bind ordinary sources too, not only
         # the native modules with feature-specific gates below. Rewriting a
         # ZIP's member hashes must not detach it from the reviewed inventory.
-        for scope in ('runtime',):
-            identity = manifest['provenance'][scope + '_source']
-            sources = verified_source_files(identity)
-            if manifest['kind'] != 'source' or identity.get('binding_format') != 'at1-source-tree-v1':
-                continue
-            prefix = 'upstream/' + scope + '/'
-            expected = {prefix + name: value for name, value in sources.items()
+        bound = verified_source_files(provenance['runtime_source'])
+        if kind == 'source':
+            prefix = 'upstream/runtime/'
+            expected = {prefix + name: value for name, value in bound.items()
                         if included_upstream_source(name)}
             actual = {name for name in names if name.startswith(prefix)}
             if actual != set(expected):
                 different = sorted(actual.symmetric_difference(expected))
-                fail('archive complete ' + scope + ' source inventory mismatch: ' + ', '.join(different[:8]))
+                fail('archive complete runtime source inventory mismatch: ' + ', '.join(different[:8]))
             if any(manifest['files'][name].get('sha256') != value for name, value in expected.items()):
-                fail('archive complete ' + scope + ' source binding mismatch')
+                fail('archive complete runtime source binding mismatch')
         if kind == 'player':
             startup_sources = provenance.get('project_build_inputs', {}).get('launcher_sources', {})
             if (provenance.get('entrypoint') != EMBEDDED_PLAYER_ENTRY
@@ -2047,15 +2104,14 @@ def verify_archive(path: Path) -> dict:
                 ('native/at1_launcher_frontend.hpp', 'native/at1_launcher_frontend.cpp', 'ArTonelicoLauncher.exe')):
             fail('retired sidecar frontend in native PC package')
         verify_host_support(archive, manifest, names, required)
-        bound_runtime = verified_source_files(manifest['provenance']['runtime_source'])
         canonical_settings = manifest['provenance'].get('canonical_native_sources', {}).get('native/at1_player_settings.hpp')
         settings_ref = (manifest['kind'] == 'source' and 'native/port_launcher.cpp' in names
                         and b'at1_player_settings.hpp' in archive.read('native/port_launcher.cpp'))
-        if (canonical_settings is not None or settings_ref or 'host/at1_player_settings.hpp' in bound_runtime
-                or 'host/settings.hpp' in bound_runtime or 'native/at1_player_settings.hpp' in names):
+        if (canonical_settings is not None or settings_ref or 'host/at1_player_settings.hpp' in bound
+                or 'host/settings.hpp' in bound or 'native/at1_player_settings.hpp' in names):
             if (not isinstance(canonical_settings, str) or not SHA.fullmatch(canonical_settings)
-                    or bound_runtime.get('host/at1_player_settings.hpp') != canonical_settings
-                    or not {'host/settings.hpp', 'host/quickmenu.hpp'} <= set(bound_runtime)):
+                    or bound.get('host/at1_player_settings.hpp') != canonical_settings
+                    or not {'host/settings.hpp', 'host/quickmenu.hpp'} <= set(bound)):
                 fail('in-game settings canonical/runtime inventory mismatch')
             if manifest['kind'] == 'source':
                 required.update(('native/at1_player_settings.hpp', 'upstream/runtime/host/at1_player_settings.hpp',
@@ -2066,7 +2122,7 @@ def verify_archive(path: Path) -> dict:
             elif manifest['provenance'].get('project_build_inputs', {}).get('launcher_sources', {}).get('native/at1_player_settings.hpp') != canonical_settings:
                 fail('in-game settings launcher producer inventory mismatch')
         cursors = manifest['provenance'].get('cursor_assets')
-        if 'host/at1_cursor.hpp' in bound_runtime or cursors is not None:
+        if 'host/at1_cursor.hpp' in bound or cursors is not None:
             if not isinstance(cursors, dict) or set(cursors) != set(CURSOR_FILES):
                 fail('cursor archive inventory mismatch')
             required.update(CURSOR_FILES)
@@ -2105,17 +2161,15 @@ def verify_archive(path: Path) -> dict:
             if battle is not None or RU_BATTLE_TEXT in names:
                 parser_sha = provenance.get('canonical_native_sources', {}).get(RU_BATTLE_TEXT_HEADER)
                 launcher_sources = provenance.get('project_build_inputs', {}).get('launcher_sources', {})
-                runtime_sources = verified_source_files(provenance['runtime_source'])
                 if (not {RU_BATTLE_TEXT, TEXTURE_LABEL_PACKAGE, *ru_names} <= names
                         or battle is None or battle != manifest['files'].get(RU_BATTLE_TEXT)
                         or not isinstance(parser_sha, str) or not SHA.fullmatch(parser_sha)
                         or launcher_sources.get(RU_BATTLE_TEXT_HEADER) != parser_sha
-                        or runtime_sources.get('runtime/include/at1_battle_text.hpp') != parser_sha):
+                        or bound.get('runtime/include/at1_battle_text.hpp') != parser_sha):
                     fail('RU battle text is missing its runtime/launcher parser or caption package binding')
                 required.add(RU_BATTLE_TEXT_DOC)
                 with archive.open(RU_BATTLE_TEXT) as stream:
                     validate_ru_battle_text(stream.read(RU_BATTLE_TEXT_LIMIT + 1))
-            bound = verified_source_files(manifest['provenance']['runtime_source'])
             canonical = manifest['provenance'].get('canonical_native_sources', {})
             refuse_retired_pak_sources((*bound, *canonical))
             component_modules = (*COMPONENT_NATIVE_FILES, *(n for n in SPLIT_NATIVE_FILES
@@ -2143,7 +2197,6 @@ def verify_archive(path: Path) -> dict:
                     required.update(RESOURCE_DIRECTORY_TOOLS)
                 if b'BUNDLED_ART_FORMAT =' in exporter:
                     required.add(BUNDLED_ART_TOOL)
-            bound = verified_source_files(manifest['provenance']['runtime_source'])
             canonical = manifest['provenance'].get('canonical_native_sources', {})
             authored_catalogs = {PC_SETTINGS_TEXT_SAMPLE} if PC_SETTINGS_TEXT_HEADER in canonical else set()
             if any(non_source_member(n) or (n.startswith('localization/') and Path(n).suffix != '.md'
@@ -2215,11 +2268,10 @@ def verify_archive(path: Path) -> dict:
                             record.get('input',{}).get('profile_id')!=profile['id']):
                         fail('UI source profile archive transform mismatch')
                     system = system_hook_sources(provenance.get('system_menu_hooks', {}), record,
-                                                 canonical, bound_runtime)
+                                                 canonical, bound)
                     expected_system = {'staged_module_sources': system} if system else None
                     if provenance.get('system_menu_hooks') != expected_system:
                         fail('System UI archive producer inventory mismatch')
-        bound = verified_source_files(provenance['runtime_source'])
         previous = None
         slices = ('native_slices' in provenance or 'native_slice_tools' in provenance or resource is not None or any(
             'native/'+n in canonical or 'native/'+n in names or runtime_native_path(n) in bound
@@ -2258,8 +2310,9 @@ def verify_archive(path: Path) -> dict:
             for name in ('tools/resource_profile.py','config/native-resource-profile.json',*selected):
                 if tools[name]['sha256']!=pins[name]:
                     fail('native resource profile/tool inventory mismatch: '+name)
-            archived_slice_files = archive_slice_native_files(archive, manifest, names)
-            for name in archived_slice_files:
+            # Runtime-only hook owners are bound by the complete runtime identity;
+            # only actual project mirrors have a second hash under native/.
+            for name in SLICE_NATIVE_FILES:
                 public, staged = 'native/'+name, runtime_native_path(name)
                 value = canonical.get(public)
                 if not isinstance(value,str) or not SHA.fullmatch(value) or bound.get(staged)!=value:
@@ -2288,8 +2341,7 @@ def verify_archive(path: Path) -> dict:
                 cmake = 'upstream/runtime/CMakeLists.txt'
                 if cmake in names and any(n.encode() not in archive.read(cmake) for n in
                     ('runtime/src/at1_native_resources.cpp',
-                     *(('runtime/src/at1_resource_package.cpp',) if 'at1_resource_package.cpp' in archived_slice_files else ()),
-                     *(('runtime/src/at1_resource_file.cpp',) if 'at1_resource_file.cpp' in archived_slice_files else ()),
+                     'runtime/src/at1_resource_package.cpp', 'runtime/src/at1_resource_file.cpp',
                      'runtime/src/at1_native_lzr.cpp','runtime/src/at1_native_strings.cpp','runtime/src/at1_native_memory.cpp',
                      'runtime/src/at1_native_music.cpp','runtime/src/iop/native_adx.cpp',
                      'runtime/src/iop/native_lossless_music.cpp','runtime/src/iop/native_lossless_game.cpp')):
@@ -2301,35 +2353,15 @@ def verify_archive(path: Path) -> dict:
                 if set(record.get('decoder_sources',{}))!=set(ADX_SOURCES) or any(
                     record['decoder_sources'][n].get('sha256')!=bound[n] for n in ADX_SOURCES):
                     fail('native ADX producer binding mismatch')
+                archived_slice_files = slice_hook_owners(bound)
+                resource_inputs = (*resource_helper.BUILD_INPUTS, *resource_helper.DISC_INPUTS,
+                                   *edited_resource_tools(resource_manifest['package']), *selected)
                 previous = None
                 for mode,filename in SLICE_RECEIPTS.items():
                     member = 'diagnostics/build/'+filename
                     required.add(member)
                     hook = record.get(mode)
-                    stem = 'at1_native_resources' if mode=='resource' else 'at1_native_music'
-                    adapters = {'native/'+stem+ext: canonical['native/'+stem+ext] for ext in ('.hpp','.cpp')}
-                    if mode=='audio':
-                        for name in ('at1_audio_contract.hpp','at1_audio_trace.hpp','at1_audio_loop_contract.hpp','at1_audio_guest_read.inc','at1_audio_trace.inc',
-                                     'at1_audio_replacement.inc','at1_audio_loop.inc','at1_audio_adx.inc'):
-                            adapters['native/'+name] = canonical['native/'+name]
-                        if 'at1_audio_codec.hpp' in archived_slice_files:
-                            adapters['native/at1_audio_codec.hpp'] = canonical['native/at1_audio_codec.hpp']
-                    if mode=='resource':
-                        for name in SLICE_OPTIONAL_FILES.intersection(archived_slice_files):
-                            adapters['native/' + name] = canonical['native/' + name]
-                        adapters['native/at1_scene_registry.hpp'] = canonical['native/at1_scene_registry.hpp']
-                        adapters['native/at1_scene_capture.hpp'] = canonical['native/at1_scene_capture.hpp']
-                        adapters['native/at1_scene_provenance.hpp'] = canonical['native/at1_scene_provenance.hpp']
-                        for name in ('at1_hse_owner_epoch.hpp','at1_hse_actor_session.hpp','at1_hse_owner_layout.hpp','at1_hse_source_signatures.hpp','at1_hse_hook_contexts.hpp','at1_hse_register_bridge.hpp','at1_hse_source_calls.hpp','at1_hse_owner_hooks.hpp','at1_hse_owner_observation.hpp','at1_hse_provisional_ranges.hpp','at1_hse_dma_hooks.hpp','at1_model_resource.hpp','at1_model_sha256.hpp','at1_model_resource_hooks.hpp','at1_model_visibility.hpp','at1_model_visibility_sources.hpp'):
-                            adapters['native/'+name]=canonical['native/'+name]
-                        if 'at1_hse_source_adapter.hpp' in archived_slice_files:
-                            adapters['native/at1_hse_source_adapter.hpp'] = canonical['native/at1_hse_source_adapter.hpp']
-                        adapters.update({'native/'+stem+ext: canonical['native/'+stem+ext]
-                                         for stem in ('at1_native_lzr', 'at1_native_strings', 'at1_native_memory')
-                                         for ext in ('.hpp', '.cpp')})
-                        adapters.update({name: canonical[name] if name.startswith('native/') else tools[name]['sha256']
-                                         for name in (*resource_helper.BUILD_INPUTS, *resource_helper.DISC_INPUTS,
-                                                      *edited_resource_tools(resource_manifest['package']),*selected)})
+                    adapters = archive_slice_adapters(mode, canonical, tools, resource_inputs)
                     if (not isinstance(hook,dict) or set(hook)!={'script','receipt','adapter_sources'}
                             or hook.get('script')!=tools['tools/instrument_'+mode+'_units.py']
                             or hook.get('adapter_sources')!=adapters or manifest['files'].get(member)!=hook.get('receipt')):
@@ -2341,7 +2373,7 @@ def verify_archive(path: Path) -> dict:
                             or transform.get('adapter_sources')!=adapters
                             or transform.get('input',{}).get('elf_sha256')!=provenance.get('accepted_elf_sha256')
                             or (not resource_hook_roster(transform.get('hooks'), archived_slice_files) if mode=='resource'
-                                else len(transform.get('hooks',{}))!=37)
+                                else not isinstance(transform.get('hooks'), dict) or transform['hooks'].keys() != audio_hook_pcs())
                             or (previous is not None and transform.get('input',{}).get('files')!=previous)):
                         fail('native slice archive transform receipt mismatch: '+mode)
                     previous = {**transform['files'],filename:manifest['files'][member]['sha256']}
@@ -2403,7 +2435,7 @@ def verify_archive(path: Path) -> dict:
                 staged_path = runtime_native_path(name)
                 expected = staged[staged_path]
                 if (not isinstance(expected, str) or not SHA.fullmatch(expected)
-                        or expected != verified_source_files(manifest['provenance']['runtime_source']).get(staged_path)
+                        or expected != bound.get(staged_path)
                         or expected != manifest['provenance'].get('canonical_native_sources', {}).get('native/' + name)):
                     fail('archive name_text_hooks canonical/runtime source binding mismatch: ' + staged_path)
         if not required <= names:

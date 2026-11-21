@@ -258,6 +258,107 @@ void original_regions() {
     upload(c,PSMT4,256,2,3,3,1,{2});
     refuses(c,r,required,SnapshotStatus::unknown_palette);
 }
+void fringe_shadow() {
+    using at1::hd::TextureRect;
+    const auto start_checks=checks;
+    unsigned locates=0;
+    Consumer c([&](auto p,auto bp,auto bw,auto x,auto y){++locates;return hd_locate(p,bp,bw,x,y);});
+    // Same tap count and nonzero UV origin as the witnessed retail footprint,
+    // but distinct synthetic source addresses and raw palette bytes.
+    constexpr unsigned bp=0x500, bw=4, cbp=0x2ba5, upper=0x2ba4;
+    constexpr TextureRect rect{159,0,66,132};
+    const auto tex=(source(PSMT4HL,8,8,0,0,0,0,bp,bw).request.tex0&~(0x3fffull<<37))|
+                   (std::uint64_t(cbp)<<37)|(1ull<<61);
+    const auto observe=[&]{return c.observe_fringe_shadow(tex,rect);};
+    const auto unchanged=[&](const auto &o){return c.fringe_shadow_unchanged(o,tex,rect);};
+    const auto index_upload=[&](unsigned psm, const Pixels &px){upload(c,psm,bp,bw,rect.x,rect.y,rect.width,px);};
+    auto indices=Pixels(rect.width*rect.height,3);
+    auto colors=Pixels(16,0x42445566u);
+    colors[15]=0x80112233u; // include an unused entry in the bound
+    check(!observe(),"disabled shadow was known");
+    c.enable_original_tracking(true);
+    const std::uint32_t upper_latch[10]={0,1,upper,PSMCT32,0,0,0,1,0,0};
+    upload(c,PSMCT32,upper,1,0,0,8,Pixels(16,0xffabcdefu));
+    c.palette_load(upper_latch);
+    index_upload(PSMCT24,indices);index_upload(PSMT4HH,indices);
+    check(!observe(),"used the upper latch for unknown lower CBP");
+    upload(c,PSMCT32,cbp,1,0,0,8,colors);
+    check(!observe(),"CT24 and 4HH made lower nibbles known");
+    indices.pop_back();index_upload(PSMT4HL,indices);
+    check(!observe(),"one missing nibble in the caller footprint passed");
+    indices.push_back(3);index_upload(PSMT4HL,indices);
+    const auto before=c.palette_observation();
+    const auto saw=observe();
+    check(saw && saw->stamp() && saw->alpha_max()==128 && std::equal(colors.begin(),colors.end(),saw->palette().begin()),
+          "observation lost direct CT32 values or ignored unused high alpha");
+    check(c.palette_observation()==before && !c.stats().lookup,"observation mutated the shadow or ran HD lookup");
+    const auto calls=locates;
+    check(unchanged(*saw) && locates==calls,"revalidation rescanned texels");
+    check(!c.fringe_shadow_unchanged(*saw,tex^(1ull<<61),rect) &&
+          !c.fringe_shadow_unchanged(*saw,tex,{rect.x+1,rect.y,rect.width,rect.height}),"revalidation was not scope bound");
+    Consumer foreign(hd_locate); foreign.enable_original_tracking(true);
+    check(!foreign.fringe_shadow_unchanged(*saw,tex,rect),"foreign Consumer reused an observation");
+    for (auto bit:{20u,51u,55u,56u})
+        check(!c.observe_fringe_shadow(tex^(1ull<<bit),rect),"wrong PSM/CPSM/CSM/CSA admitted");
+    check(!c.observe_fringe_shadow(tex&~(63ull<<14),rect) &&
+          !c.observe_fringe_shadow((tex&~(63ull<<14))|(3ull<<14),rect),"unsupported pitch admitted");
+    for (auto bad:{TextureRect{rect.x,rect.y,0,rect.height},TextureRect{~0u,0,1,1},TextureRect{255,255,2,2}})
+        check(!c.observe_fringe_shadow(tex,bad),"empty, overflowed or out-of-level region admitted");
+    const auto large=source(PSMT4HL,9,9,0,0,0,0,bp,8).request.tex0;
+    const auto bounded_calls=locates;
+    check(!c.observe_fringe_shadow(large,{0,0,512,512}) && locates==bounded_calls,"oversized view did not refuse before locating");
+
+    index_upload(PSMCT24,Pixels(indices.size(),0xabcdef));index_upload(PSMT4HH,Pixels(indices.size(),15));
+    c.palette_load(upper_latch);
+    check(unchanged(*saw),"disjoint CT24/4HH index writes or just the upper latch invalidated lower bits");
+    upload(c,PSMT4HL,bp,bw,rect.x,rect.y,1,{4});
+    check(!unchanged(*saw) && bool(observe()),"new known 4HL value did not stale its stamp");
+    const auto after4hl=observe();
+    upload(c,PSMCT32,bp,bw,rect.x,rect.y,1,{0x87112233});
+    check(!unchanged(*after4hl) && bool(observe()),"CT32 overwrite did not track the index lane");
+    const auto before_pal=observe();
+    upload(c,PSMCT24,cbp,1,7,1,1,{0xabcdef});
+    auto after24=observe();
+    check(!unchanged(*before_pal) && after24 && after24->palette()[15]==0x80abcdef && after24->alpha_max()==128,
+          "CT24 altered palette alpha or left a stale palette RGB stamp");
+    upload(c,PSMT4HL,cbp,1,7,1,1,{1});
+    auto over=observe();
+    check(!unchanged(*after24) && over && over->alpha_max()==129,"4HL of a CT32 palette failed to report >128");
+    upload(c,PSMT4HH,cbp,1,7,1,1,{15});
+    auto higher=observe();
+    check(!unchanged(*over) && higher && higher->alpha_max()==241,"4HH of a CT32 palette failed to report high alpha");
+    const auto l=hd_locate(PSMCT32,cbp,1,7,1);
+    c.invalidate(std::uint64_t(l.word)*4,std::uint64_t(l.word+1)*4,0xff000000u);
+    check(!unchanged(*higher) && !observe(),"one unknown alpha byte did not invalidate full CT32 evidence");
+
+    upload(c,PSMCT32,upper,1,0,0,1,{0x90102030u});
+    const std::uint32_t from[7]={upper,1,PSMCT32,0,0,1,1};
+    const std::uint32_t to[8]={cbp,1,PSMCT32,7,1,1,1,0};
+    c.local_copy(from,to);
+    const auto copied=observe();
+    check(copied && copied->alpha_max()==144 && copied->palette()[15]==0x90102030u,"known copied alpha was not observed");
+    const auto src=hd_locate(PSMCT32,upper,1,0,0);
+    c.invalidate(std::uint64_t(src.word)*4,std::uint64_t(src.word+1)*4,0xff000000u);
+    c.local_copy(from,to);
+    check(!unchanged(*copied) && !observe(),"copy from unknown source revived destination alpha");
+
+    const auto wrap=(tex&~((0x3fffull<<37)|0x3fffull))|0x3fe0ull;
+    constexpr TextureRect wrapped{64,0,1,1};
+    check(hd_locate(PSMT4HL,0x3fe0,bw,64,0).word==hd_locate(PSMCT32,0,1,0,0).word,"wrap fixture did not alias");
+    upload(c,PSMCT32,0,1,0,0,8,colors);
+    const auto wrap_saw=c.observe_fringe_shadow(wrap,wrapped);
+    check(wrap_saw && wrap_saw->palette()[0]==colors[0],"wrapped index and own CBP not sampled through physical alias");
+    upload(c,PSMCT24,0,1,0,0,1,{0xfedcba});
+    check(!c.fringe_shadow_unchanged(*wrap_saw,wrap,wrapped),"alias changed palette RGB without staling observation");
+    const auto pre_reset=c.observe_fringe_shadow(wrap,wrapped);
+    c.reset();
+    check(pre_reset && !c.fringe_shadow_unchanged(*pre_reset,wrap,wrapped) && !c.observe_fringe_shadow(wrap,wrapped),"reset reused an observation");
+    upload(c,PSMCT32,0,1,0,0,8,colors);upload(c,PSMCT24,0,1,0,0,1,{0xfedcba});
+    check(c.observe_fringe_shadow(wrap,wrapped) && !c.fringe_shadow_unchanged(*pre_reset,wrap,wrapped),"reupload of identical bytes revived pre-reset stamp");
+    c.enable_original_tracking(false);c.enable_original_tracking(true);
+    check(!c.observe_fringe_shadow(wrap,wrapped),"new shadow reused retired validity");
+    std::printf("NATIVE_HD_FRINGE_SHADOW PASS checks=%d texels=%u\n",checks-start_checks,rect.width*rect.height);
+}
 void selected_regions(const std::filesystem::path &root) {
     using at1::hd::TextureRect;
     std::filesystem::create_directories(root);
@@ -347,6 +448,7 @@ int main(int argc,char **argv) {
         snapshot_test::direct(); snapshot_test::indexed(); snapshot_test::planes();
         snapshot_test::lifecycle_and_replacements(argv[1]);
         snapshot_test::original_regions();snapshot_test::selected_regions(std::filesystem::path(argv[1])/"regions");
+        snapshot_test::fringe_shadow();
         snapshot_test::original_tracking_does_not_plan_hd(std::filesystem::path(argv[1])/"planner");
         std::printf("NATIVE_HD_SNAPSHOT PASS checks=%d indexed_cases=40 real_gpu=NOT_RUN readback=NONE\n",fake::checks);
         return 0;

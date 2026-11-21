@@ -26,7 +26,7 @@ State g_state{}; // Deliberately different from the State passed to each draw.
 }
 namespace boundary {
 bool accepting=true, invalidate_on_flush=false;
-unsigned submits=0, flushes=0, fallbacks=0;
+unsigned submits=0, flushes=0, fallbacks=0, source_captions=0;
 at1::window_ui::Canvas accepted;
 // Optional connected readback fixture installs the real window renderer here.
 // The CPU replay leaves it null and controls only admission/failure results.
@@ -98,7 +98,7 @@ std::uint64_t xyz(double x,double y,unsigned z=17) {
 Pair pair(double x0=500,double y0=100,double x1=508,double y1=104,
           double ax0=455,double ax1=461) {
     provenance::Vertex a,b;
-    a.owner=b.owner=0x1db6c0;a.family=b.family=provenance::Family::party;
+    a.owner=b.owner=0x1db6c0;a.family=b.family=provenance::Family::encounter;
     a.frame=b.frame=11;a.epoch=b.epoch=7;a.display=b.display=display;
     a.original=xyz(x0,y0);b.original=xyz(x1,y1);
     a.actual=xyz(ax0,y0);b.actual=xyz(ax1,y1);
@@ -133,7 +133,7 @@ void reset() {
     g_hud_builder.reset();g_hud_accepted=g_hud_refused=g_hud_encounter_qa_hidden=0;
     g_hud_qa_no_encounter_fallback=false;
     boundary::accepted={};boundary::accepting=true;boundary::invalidate_on_flush=false;
-    boundary::submits=boundary::flushes=boundary::fallbacks=0;
+    boundary::submits=boundary::flushes=boundary::fallbacks=boundary::source_captions=0;
     g_mode=Mode::primary;g_device=reinterpret_cast<void *>(1);g_surface=reinterpret_cast<void *>(2);g_pipelines[0]=true;
     g_clut_slot=1;
     battle::active=false;battle::battle_resource_served=false;at1::battle_numbers::active=false;
@@ -353,7 +353,7 @@ void clipping() {
     check(last().source_uv==coordinates::RectD{8,0,0,4},"mirrored endpoints lost orientation");
 }
 void modern_anchors() {
-    for(auto family:{provenance::Family::party,provenance::Family::encounter,provenance::Family::dialogue_advance})
+    for(auto family:{provenance::Family::encounter,provenance::Family::dialogue_advance})
         for(int width:{1440,1920,2580}) for(bool source_affine:{false,true}) {
             begin("production HUD families retain right anchor across window aspects");reset();
             const coordinates::DisplayMetrics metric{width,1080,width,1080,42};ui::publish_display(metric);
@@ -505,11 +505,36 @@ void dense_caption() {
     ui::publish_display({1280,720,1920,1080,display.revision+1});boundary::accepting=true;
     check(!caption(s,c,p),"stale dense caption display admitted");
 }
+void party_status_shared_owner() {
+    begin("party chrome, captions and additive HP/MP strips share the original target");
+    reset();upload_original();
+    // The retained retail GS trace has source-over sprites (0x156/0x44)
+    // and additive type-42 HP/MP fills (0x46/0x8000000048) in the same card.
+    auto p=pair(500,100,508,104,500,508);
+    p.first.family=p.second.family=provenance::Family::party;
+    const auto opaque=state();
+    auto additive=state(false);additive.ctx[0].alpha=0x8000000048ull;
+    const auto v=vertices(p);
+    const bool chrome_suppressed=draw(opaque,v,p);
+    const bool fill_suppressed=draw(additive,vertices(p,.5,.5,8.5,4.5,0x80ff9932),p);
+    check(!chrome_suppressed && !fill_suppressed,"party chrome and additive fill chose different render targets");
+    auto label=pair(500,125,564,143,500,564);
+    label.first.family=label.second.family=provenance::Family::party;
+    auto canvas=dense(label);canvas.x=500;canvas.y=125;canvas.width=64;
+    canvas.rgba.resize(256*72,0x40553311);
+    check(caption(opaque,canvas,label) && boundary::source_captions==1,
+          "translated party caption bypassed its original-target consumer");
+    check(boundary::submits==0 && boundary::accepted.images.empty() && g_hud_accepted==0,
+          "original party composition also emitted a full-window duplicate");
+    p.first.family=p.second.family=provenance::Family::dialogue_advance;
+    check(draw(opaque,v,p) && boundary::accepted.images.size()==1,
+          "party ownership change disabled a different HUD family");
+}
 }
 int main() {
     try {
         ps2::gs::build_tables();ps2::gs::swizzle_tables(ps2::gs::gpu::g_swizzle);
-        fixture::original_material();fixture::atomicity();fixture::encounter_fail_visible();fixture::gate_refusals();fixture::clipping();fixture::modern_anchors();fixture::atlas_region();
+        fixture::party_status_shared_owner();fixture::original_material();fixture::atomicity();fixture::encounter_fail_visible();fixture::gate_refusals();fixture::clipping();fixture::modern_anchors();fixture::atlas_region();
         fixture::localized_material();fixture::dense_caption();
         std::cout<<"NATIVE_HUD_GPU PASS checks="<<fixture::checks<<" scenarios="<<fixture::scenarios
             <<" actual_adapter=1 real_consumer=1 gs_tables=1 controlled_flush=1 controlled_canvas_submit=1"

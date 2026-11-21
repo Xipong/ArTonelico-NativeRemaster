@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Run the complete production native-UI WGSL offscreen on Linux.
 
-Optional test dependencies: a C++20 compiler, the Python ``wgpu`` package and a
-working Vulkan or OpenGL adapter (including Mesa llvmpipe). These are not runtime
-game dependencies. No window, game data, input injection or SDK installation.
+Test dependencies: C++20, wgpu-native (standalone SDK or Python package), and a
+Vulkan or OpenGL adapter, including Mesa llvmpipe. No game data or input injection.
 """
 from pathlib import Path
 import argparse
 import hashlib
+from importlib import import_module
 import json
 import os
 import shlex
@@ -24,12 +24,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work-dir', type=Path, required=True)
     parser.add_argument('--backend', choices=('auto', 'vulkan', 'opengl'), default='auto')
+    parser.add_argument('--wgpu-library', type=Path, help='standalone SDK lib/libwgpu_native.so with matching include/webgpu headers')
     parser.add_argument('--red-control', action='store_true')
     parser.add_argument('--direct-high', action='store_true', help='direct high glyph coverage, no intermediate density grid')
-    parser.add_argument('--high-density', action='store_true', help='96px glyph atlas source detail; optionally combine with --legacy-wide-metadata')
+    parser.add_argument('--high-density', action='store_true', help='96px glyph atlas source detail')
     fixtures = parser.add_mutually_exclusive_group()
-    fixtures.add_argument('--legacy-wide-metadata', '--affine', dest='affine', action='store_true',
-                          help='verify canonical source coverage with ignored legacy wide_pc metadata')
     fixtures.add_argument('--prompt-canvases', type=Path, help='30 production-hook canvas fixtures from native_prompt_canvas_cpu')
     fixtures.add_argument('--caption-canvases', type=Path, help='52 density-4 retail producer/DMA captions, pixel oracle relocated to (10,20)')
     args = parser.parse_args()
@@ -43,8 +42,6 @@ def main():
               'status': 'building', 'checks': []}
     if args.high_density and (args.prompt_canvases or args.caption_canvases): parser.error('high-density needs synthetic glyph fixtures')
     if args.high_density: report['glyph_tile_side']=96
-    if args.affine:
-        report.update(scope='canonical source atlas production WGSL with ignored legacy wide_pc metadata; independent lattice oracle; no live game acceptance')
     if args.caption_canvases:
         report.update(scope='complete production WGSL readback of 52 retail producer/DMA caption canvases; no gameplay or Windows acceptance',
                       fixture_rows=26, scratchpad_banks=2, fixture_density=4,
@@ -52,26 +49,33 @@ def main():
     save = lambda: report_path.write_text(json.dumps(report, indent=2) + '\n')
     save()
     try:
-        import wgpu
-        resources = Path(wgpu.__file__).resolve().parent / 'resources'
-        library = resources / 'libwgpu_native-release.so'
-        if not library.is_file():
-            raise RuntimeError('the Linux wgpu Python package must provide libwgpu_native-release.so')
         backend = args.backend
-        if backend == 'auto':
-            adapter = wgpu.gpu.request_adapter_sync(power_preference='low-power')
-            backend = {'Vulkan': 'vulkan', 'OpenGL': 'opengl'}.get(adapter.info['backend_type'])
-            if backend is None:
-                raise RuntimeError('this gate requires a Vulkan or OpenGL adapter')
-            report['adapter'] = dict(adapter.info)
-        report.update(backend=backend, wgpu_version=wgpu.__version__)
+        if args.wgpu_library:
+            library = args.wgpu_library.resolve(strict=True)
+            headers = library.parent.parent / 'include/webgpu'
+            backend = 'vulkan' if backend == 'auto' else backend
+        else:
+            wgpu = import_module('wgpu')
+            module_file = wgpu.__file__
+            if module_file is None:
+                raise RuntimeError('cannot locate wgpu package resources')
+            headers = Path(module_file).resolve().parent / 'resources'
+            library = headers / 'libwgpu_native-release.so'
+            report['wgpu_version'] = wgpu.__version__
+            if backend == 'auto':
+                adapter = wgpu.gpu.request_adapter_sync(power_preference='low-power')
+                backend = {'Vulkan': 'vulkan', 'OpenGL': 'opengl'}.get(adapter.info['backend_type'])
+                if backend is None:
+                    raise RuntimeError('this gate requires a Vulkan or OpenGL adapter')
+                report['adapter'] = dict(adapter.info)
+        report.update(backend=backend, wgpu_library=str(library))
         shader = RUNTIME / 'src/gs/gpu/gs.wgsl'
         gs = RUNTIME / 'src/gs/gs.cpp'
         sources = [shader, gs, RUNTIME / 'src/gs/gs.hpp',
                    RUNTIME / 'include/ps2/cpu.hpp', RUNTIME / 'include/ps2/system.hpp',
                    ROOT / 'native/at1_native_ui.hpp', ROOT / 'tests/native_ui_samples.hpp',
                    ROOT / 'tests/native_ui_wgpu.cpp', ROOT / 'tests/test_gpu_present_ack.py', Path(__file__),
-                   resources / 'webgpu.h', resources / 'wgpu.h', library]
+                   headers / 'webgpu.h', headers / 'wgpu.h', library]
         sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
         if args.prompt_canvases or args.caption_canvases:
             sources.append((args.prompt_canvases or args.caption_canvases).resolve())
@@ -89,14 +93,14 @@ def main():
         include = obj / 'include/webgpu'
         include.mkdir(parents=True, exist_ok=True)
         for name in ('webgpu.h', 'wgpu.h'):
-            shutil.copyfile(resources / name, include / name)
+            shutil.copyfile(headers / name, include / name)
         binary = obj / 'native-ui-wgpu'
         command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1',
                    '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'tests'),
                    '-I' + str(RUNTIME / 'include'), '-I' + str(RUNTIME / 'src'),
                    '-I' + str(obj), '-I' + str(include.parent),
                    str(ROOT / 'tests/native_ui_wgpu.cpp'), str(library),
-                   '-Wl,-rpath,' + str(resources), '-o', str(binary)]
+                   '-Wl,-rpath,' + str(library.parent), '-o', str(binary)]
         build = subprocess.run(command, text=True, capture_output=True, timeout=120)
         report['compile'] = {'command': command, 'exit': build.returncode,
                              'output': (build.stdout + build.stderr)[-8000:]}
@@ -115,10 +119,9 @@ def main():
                 ('nearest_fractional_scaling', 'if (SCALE % density == 0u) {', 'if (true) {', [1, 3, 5, 6]),
                 ('wrong_stream_index', '    let logical = native_ui_stream_pixel(pixel);',
                  '    let logical = pixel;', [4]),
+                ('shifted_canonical_origin', '    let x = prm(2u) + logical % width;',
+                 '    let x = (320u + 3u * prm(2u)) / 4u + logical % width;', [2]),
             )
-            if args.affine:
-                mutations = (('shifted_canonical_origin', '    let x = prm(2u) + logical % width;',
-                              '    let x = (320u + 3u * prm(2u)) / 4u + logical % width;', [2]),)
             if args.high_density:
                 mutations=(('wrong_high_tile_size','let side = select(24u, 96u, high);','let side = 24u;',[4]),)
             if args.direct_high:
@@ -136,8 +139,6 @@ def main():
                 else: environment.pop('AT1_DIRECT_UI',None)
                 if args.high_density: environment['AT1_HIGH_UI']='1'
                 else: environment.pop('AT1_HIGH_UI',None)
-                if args.affine: environment['AT1_AFFINE_UI']='1'
-                else: environment.pop('AT1_AFFINE_UI',None)
                 if args.prompt_canvases:
                     environment['AT1_PROMPT_CANVASES'] = str(args.prompt_canvases.resolve())
                 else:
@@ -154,7 +155,7 @@ def main():
                 report['inputs_unchanged'] = all(sha(Path(p)) == h for p, h in binding.items())
                 save()
                 print(label, scale, proc.returncode, output, flush=True)
-                cases = 60 if (args.affine or args.high_density) else 416 if args.caption_canvases else 240 if args.prompt_canvases else 180
+                cases = 60 if args.high_density else 416 if args.caption_canvases else 240 if args.prompt_canvases else 180
                 marker = f'PRODUCTION_WGSL_NATIVE_UI scale={scale} cases={cases} '
                 if proc.returncode != expected or marker not in output or 'api_errors=0' not in output:
                     raise RuntimeError('offscreen production shader gate failed')

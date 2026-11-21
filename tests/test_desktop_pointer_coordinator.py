@@ -15,9 +15,7 @@ import sys
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
-ELF = PRIVATE/'retail-files/SLPS_256.04'
-GENERATED = PRIVATE/'generated/retail-2f0a3fe2-text-ascii'
+
 sys.path.insert(0,str(ROOT/'tools'))
 import instrument_pointer_units as pointer
 import instrument_dialogue_pointer_units as dialogue
@@ -39,20 +37,21 @@ def checked(command):
 
 
 @pytest.fixture
-def transformed(tmp_path):
-    if not ELF.is_file() or not GENERATED.is_dir():
-        pytest.skip('private exact-retail ELF/AOT unavailable')
+def transformed(tmp_path, desktop_text_inputs):
+    elf, generated = desktop_text_inputs
     first,last=tmp_path/'dialogue',tmp_path/'desktop'
-    dialogue.instrument(GENERATED,first,ELF)
-    receipt=pointer.instrument(first,last,ELF,desktop_modal=True)
+    dialogue.instrument(generated,first,elf)
+    receipt=pointer.instrument(first,last,elf,desktop_modal=True)
     return first,last,receipt
 
 
-def test_exact_composition_reversible_and_drift_refused(transformed,tmp_path):
+def test_exact_composition_reversible_and_drift_refused(transformed,tmp_path,desktop_text_inputs):
+    ELF, _ = desktop_text_inputs
     first,last,receipt=transformed
     assert receipt['desktop_modal'] is True
     assert set(receipt['adapter_sources'])==set(pointer.DESKTOP_SOURCES)
-    assert len(receipt['hooks'])==14
+    field = {pc: unit for unit, (_, sites) in pointer.FIELD_UNITS.items() for pc in sites}
+    assert set(receipt['hooks']) == {f'{pc:08X}' for pc in {*pointer.LABELS, *pointer.MENU_LABELS, *field, 0x11E870}}
     for path in first.iterdir():
         if path.name in dialogue.UNIT_SHA256:
             actual=(last/path.name).read_text().replace(pointer.DESKTOP_INCLUDE,dialogue.INCLUDE,1).replace(pointer.DESKTOP_SESSION,dialogue.NAMESPACE)
@@ -63,6 +62,14 @@ def test_exact_composition_reversible_and_drift_refused(transformed,tmp_path):
                 if unit==path.name:
                     text=text.replace(pointer.call(pc).replace(pointer.SESSION,pointer.DESKTOP_SESSION),'')
             text=text.replace(f'    set32(c.r[15], {pointer.DESKTOP_SESSION}.selector_pressed(c, {pointer.MUTABLE_RAM}, ld32((c.r[15].w[0] - 5584u))));\n',pointer.READ)
+            assert text.encode()==path.read_bytes()
+        elif path.name in pointer.FIELD_UNITS:
+            text=(last/path.name).read_text().removeprefix(pointer.DESKTOP_INCLUDE)
+            for pc,unit in field.items():
+                if unit!=path.name: continue
+                hook=f'    {pointer.DESKTOP_SESSION}.field_observe(c, 0x{pc:08X}u, {pointer.MUTABLE_RAM});\n'
+                assert text.count(hook)==1
+                text=text.replace(hook,'',1)
             assert text.encode()==path.read_bytes()
         else:
             assert (last/path.name).read_bytes()==path.read_bytes()
@@ -77,7 +84,8 @@ def test_exact_composition_reversible_and_drift_refused(transformed,tmp_path):
         pointer.instrument(last,tmp_path/'twice',ELF,desktop_modal=True)
 
 
-def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
+def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path,desktop_text_inputs):
+    ELF, GENERATED = desktop_text_inputs
     cxx=os.environ.get('CXX') or shutil.which('clang++')
     if not cxx:pytest.skip('existing C++20 compiler unavailable')
     _,original_out,_=transformed
@@ -86,7 +94,7 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     for name in menu_keyboard.UNIT_SHA256:
         with pytest.raises(ValueError): menu_keyboard.transform_unit(name,(original_out/name).read_text()+'\n')
         with pytest.raises(ValueError): menu_keyboard.transform_unit(name,(out/name).read_text())
-    runtime=PRIVATE/'runtime-desktop-v2'
+    runtime=ROOT/'upstream/runtime'
     system=(runtime/'runtime/src/system.cpp').read_text()
     vblank=system[system.index('void vblank() {'):system.index('void idle(Cpu &c)')]
     assert vblank.index('++g_frames;') < vblank.index('g_options.on_vblank()')
@@ -120,7 +128,12 @@ bool arm(Cpu &c,std::uint32_t packet,bool transition,bool direct){
 }
 bool finish(const Cpu&){return false;}
 void end(const Cpu&){}
+// No GPU queue is attached to this input fixture. Strip arming is inert at
+// the real renderer's admission boundary; the gallery packets still execute.
+void arm_strips(Cpu&,std::uint32_t){}
+void end_strips(const Cpu&,bool){}
 }
+namespace ps2 { void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error("unexpected vector MMIO");} }
 '''
     # Shared selector must execute the real transformed function, not the old
     # dialogue fixture's renderer stub (entry 135 vs renderer entries 185/188).

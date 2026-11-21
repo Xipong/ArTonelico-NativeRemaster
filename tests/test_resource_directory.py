@@ -80,8 +80,8 @@ def test_existing_host_path_and_runtime_delivery_remain_reachable():
     root=Path(__file__).resolve().parents[1]
     host=(root/'upstream/runtime/host/main.cpp').read_text()
     assert 'ps2::disc::is_native_data()' in host
-    assert 'parent_path() / "fonts.at1res"' in host
-    assert 'program_file.parent_path() / "game-data" / "fonts.at1res"' in host
+    assert 'ps2::os::path(ps2::g_options.disc_path).parent_path() / "fonts.at1res"' in host
+    assert 'program_file.parent_path() / "game-data" / "fonts.at1res"' not in host
     assert 'session().configure(resource_path, verified_loaded_elf_sha256, text_error)' in host
     assert '[at1-resource] original fallback:' in host
     assert (root/'native/at1_native_resources.cpp').read_bytes()==(

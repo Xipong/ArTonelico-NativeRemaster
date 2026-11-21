@@ -52,7 +52,7 @@ SourceReader disc_rpk_source() {
             if (offset > entry.size || out.size() > entry.size - offset) return false;
             if (!out.empty()) disc::read_native_file(entry, offset, out.data(), out.size());
             return true;
-        }};
+        }, disc::named_resource};
     }
     // The developer callback still exposes sectors, not named files.
     const auto sectors = (std::uint64_t{entry->size} + disc::kSector - 1) / disc::kSector;

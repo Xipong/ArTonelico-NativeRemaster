@@ -36,7 +36,14 @@ def main():
     tail=init.split('set32(c.r[14], 0u + 1u);',1)[1]
     assert 'set32(c.r[14],' not in tail and 'c.r[14].d[0] =' not in tail
     out,hooks=wide.composition_transform(files,True)
-    assert len(hooks)==20
+    # The original 20 PCs plus the newer battle HUD, visibility, encounter
+    # and portrait seams. An added hook cannot mask a missing original hook.
+    assert hooks.keys() == set(
+        '0010F784 0010F7BC 001149AC 00114A00 00114E98 00114F14 00115C58 00115C8C '
+        '0011A110 00131E28 00131ED8 0011A1B0 00120C90 00120C98 001329B4 001329C8 '
+        '0014D554 00114490 001146EC 0011471C '
+        '00120590 001205C0 001209C8 001209D0 0014FCEC 00150118 00150194 001502B0 '
+        '00150304 001503B8 00150438 001504F4 00114914 0011660C 00118B58 001CAD50 001CADB4'.split())
     # Observer hashes authenticate only known wrappers; never strip actual stores.
     observed=ui.instrument_native_list(out['unit_0005.cpp'].decode())
     assert observed.count('.party_panel_xyz(')==out['unit_0005.cpp'].decode().count('.party_panel_xyz(')
@@ -59,9 +66,20 @@ def main():
         named='#include "at1_name_text.hpp"\n'+ui_source.replace('L_00116588:\n','L_00116588:\n    if (ps2::at1_name_text::observe(c, 0x00116588u)) return;\n',1).replace('L_00117640:\n','L_00117640:\n    if (ps2::at1_name_text::next_pass(c)) goto L_00117638;\n',1)
         labels.validate_complete_consumers({'unit_0005.cpp':named,'unit_0006.cpp':produced['unit_0006.cpp'].decode()},raw)
     print('PASS: complete wide/nonwide -> UI observer -> name snapshot -> texture label predecessor guards')
-    old_wrappers=out['unit_0005.cpp'].decode().replace('.party_panel_xyz(c, c.r[17]', '.panel_xyz(c.r[17]')
+    # The older producer did not yet stamp HUD or portrait evidence. Start
+    # from the pinned original and apply its complete two packet-store pairs.
+    old_wrappers=files['unit_0005.cpp'].decode()
+    for lo,hi,base in ((0x1147e8,0x114a28,13),(0x114ccc,0x114f44,12)):
+        a,b=(old_wrappers.index(f'L_{pc:08X}:\n') for pc in (lo,hi))
+        body=old_wrappers[a:b]
+        for offset in (48,64):
+            store=f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
+            assert body.count(store)==1
+            body=body.replace(store,wide.observed_store(store,wide.SESSION+'.panel_xyz(c.r[17].w[0], c.r[14].d[0])'))
+        old_wrappers=old_wrappers[:a]+body+old_wrappers[b:]
     ui.instrument_native_list(old_wrappers) # compatibility with prior producer
     bad=out['unit_0005.cpp'].decode().replace('.party_panel_xyz(c, c.r[17]', '.party_panel_xyz(c, c.r[18]',1)
+    assert bad != out['unit_0005.cpp'].decode()
     try: ui.instrument_native_list(bad)
     except ValueError: pass
     else: raise AssertionError('altered producer authenticated')
@@ -70,7 +88,7 @@ def main():
         try: wide.composition_transform(altered,True)
         except ValueError: pass
         else: raise AssertionError('unit drift accepted')
-    print('PASS: exact retail templates, instruction words, 20 source seams, UI composition, all unit drift refusals')
+    print(f'PASS: exact retail templates, instruction words, {len(hooks)} source seams, UI composition, all unit drift refusals')
     include = Path(os.environ.get('AT1_RUNTIME_INCLUDE', ROOT/'upstream/runtime/runtime/include'))
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp)/'menu'
@@ -98,5 +116,22 @@ def main():
         subprocess.run([str(exe),str(elf)],check=True,
                        env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
 
-if __name__ == '__main__': main()
+
+
+def test_generic_widescreen(request, monkeypatch):
+    import pytest
+    elf = os.environ.get('AT1_RETAIL_ELF') or os.environ.get('AT1_ELF')
+    if not elf:
+        pytest.skip('requires AT1_RETAIL_ELF or AT1_ELF')
+    monkeypatch.setenv('AT1_ELF', elf)
+    monkeypatch.setenv('AT1_RETAIL_ELF', elf)
+    if 'AT1_GENERATED_DIR' in os.environ:
+        monkeypatch.setenv('AT1_WIDE_GENERATED', os.environ['AT1_GENERATED_DIR'])
+    generated = request.getfixturevalue('wide_stage')
+    monkeypatch.setenv('AT1_GENERATED_DIR', str(generated))
+    main()
+
+
+if __name__ == '__main__':
+    main()
 

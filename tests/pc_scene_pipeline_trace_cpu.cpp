@@ -7,7 +7,7 @@ extern const char kHwShader[] = "inert module source for the CPU fixture";
 
 namespace {
 unsigned creates = 0, pushes = 0, pops = 0, polls = 0, releases = 0;
-unsigned material_creates[4]{};
+unsigned material_creates[6]{};
 bool deferred_failure = false;
 std::string_view startup_case;
 const auto owner = std::this_thread::get_id();
@@ -80,8 +80,11 @@ extern "C" WGPURenderPipeline wgpuDeviceCreateRenderPipeline(WGPUDevice d, const
         assert(desc->layout == token<WGPUPipelineLayout>() && desc->vertex.module == token<WGPUShaderModule>());
         assert(desc->fragment->module == desc->vertex.module && text(desc->fragment->entryPoint) == "fs");
         assert(text(desc->vertex.entryPoint) == "vs" && desc->primitive.topology == WGPUPrimitiveTopology_TriangleList);
+        const bool fix = desc->fragment->constants[3].value == 1;
+        const bool subtract = desc->fragment->constants[2].value == 3;
+        assert(desc->multisample.count == 1 && desc->multisample.mask == 0xffffffffu);
         assert(desc->depthStencil->format == WGPUTextureFormat_Depth32Float &&
-               desc->depthStencil->depthCompare == WGPUCompareFunction_Always &&
+               desc->depthStencil->depthCompare == (fix || subtract ? WGPUCompareFunction_GreaterEqual : WGPUCompareFunction_Always) &&
                desc->depthStencil->depthWriteEnabled == WGPUOptionalBool_False);
         const auto &target = *desc->fragment->targets;
         assert(desc->fragment->targetCount == 1 && target.format == WGPUTextureFormat_RGBA8Unorm && target.writeMask == 7);
@@ -91,13 +94,17 @@ extern "C" WGPURenderPipeline wgpuDeviceCreateRenderPipeline(WGPUDevice d, const
         const bool snapshot = desc->fragment->constants[2].value == 4;
         const bool additive = desc->fragment->constants[2].value == 2;
         if (snapshot) assert(rgba8 == 1 && !target.blend);
-        else if (additive) assert(rgba8 == 0 && target.blend && target.blend->color.operation == WGPUBlendOperation_Add &&
+        else if (additive || subtract) assert(rgba8 == 0 && target.blend &&
+                                  target.blend->color.operation == (subtract ? WGPUBlendOperation_ReverseSubtract : WGPUBlendOperation_Add) &&
                                   target.blend->color.srcFactor == WGPUBlendFactor_One && target.blend->color.dstFactor == WGPUBlendFactor_One);
         else assert(target.blend && target.blend->color.operation == WGPUBlendOperation_Add &&
                     target.blend->color.srcFactor == WGPUBlendFactor_SrcAlpha &&
                     target.blend->color.dstFactor == WGPUBlendFactor_OneMinusSrcAlpha);
-        ++material_creates[snapshot ? 2 : additive ? 3 : unsigned(rgba8)];
-        const double values[] = {0, 0, snapshot ? 4.0 : additive ? 2.0 : 1.0, 0, 0, 0.496f, rgba8, 0};
+        assert(!fix || additive);
+        if (target.blend) assert(target.blend->alpha.operation == WGPUBlendOperation_Add &&
+                                 target.blend->alpha.srcFactor == WGPUBlendFactor_One && target.blend->alpha.dstFactor == WGPUBlendFactor_Zero);
+        ++material_creates[subtract ? 5 : fix ? 4 : snapshot ? 2 : additive ? 3 : unsigned(rgba8)];
+        const double values[] = {0, 0, snapshot ? 4.0 : subtract ? 3.0 : additive ? 2.0 : 1.0, double(fix), 0, 0.496f, rgba8, 0};
         for (unsigned i = 0; i < std::size(keys); ++i) {
             assert(text(desc->fragment->constants[i].key) == keys[i]);
             assert(desc->fragment->constants[i].value == values[i]);
@@ -142,7 +149,8 @@ int main(int argc, char **argv) {
     if (argc > 1) {
         startup_case = argv[1];
         ctx.gs_shader = kHwShader;
-        const bool rejected = startup_case == "startup-retry";
+        const bool recovered = startup_case == "startup-recovered";
+        const bool rejected = startup_case == "startup-retry" || recovered;
         const bool disabled = startup_case == "startup-disabled";
         deferred_failure = rejected;
         assert(scene_init(ctx) != disabled);
@@ -162,29 +170,50 @@ int main(int argc, char **argv) {
         setup[7] = 0x44u << 12; // (Cs - Cd) * As + Cd
         auto overlay = classify(setup, true);
         assert(overlay.ok);
-        const PipelineSite observed[] = {{1310, 7, 0, 0, 4480}, {30226, 6, 180, 93, 4480}, {1309, 2, 0, 0, 4480}, {1342, 7, 10, 10, 4480}};
-        const unsigned keys[] = {0x00007035u, 0x00807035u, 0x04807034u, 0x00107013u};
+        const PipelineSite observed[] = {{1310, 7, 0, 0, 4480}, {30226, 6, 180, 93, 4480}, {1309, 2, 0, 0, 4480}, {1342, 7, 10, 10, 4480}, {30529, 24, 203, 101, 4480}, {24502, 2, 13, 13, 0}};
+        const unsigned keys[] = {0x00007035u, 0x00807035u, 0x04807034u, 0x00107013u, 0x00507213u, 0x00207313u};
+        static_assert(std::size(observed) == nvariants && std::size(keys) == nvariants);
         const auto variant = [&](unsigned i) {
-            if (i == 3) return Look{.src = kOne, .dst = kOne, .blend = true, .premul = 1, .mask = 7};
+            if (i == 3) {
+                unsigned state[40]{};
+                state[0] = 8u | 2048u; state[3] = 1;
+                state[7] = 0x48u << 12; // Cs * As + Cd, no depth test or write
+                return classify(state, true);
+            }
+            if (i == 4 || i == 5) {
+                unsigned state[40]{};
+                state[0] = 8u | 32u | 512u | 2048u; // ABE, masked Z write, ZTE, COLCLAMP
+                state[3] = 1;                         // CT24
+                state[6] = 0x31;                      // Z24
+                state[7] = (0x68u << 12) | (2u << 8); // (Cs - 0) * FIX + Cd; GEQUAL
+                if (i == 5) state[7] = (0x42u << 12) | (2u << 8); // Cd - Cs * As; GEQUAL
+                state[9] = 64;
+                const auto half = classify(state, true);
+                state[9] = 128; // the FIX value is per draw, not a pipeline variant
+                const auto full = classify(state, true);
+                assert(half.ok && full.ok && pipe_key(half,false,false) == pipe_key(full,false,false));
+                return half;
+            }
             auto state=overlay;
             state.scene_rgba8 = i != 0;
             if (i == 2) use_gs_source_over(state);
             return state;
         };
+        if (recovered) deferred_failure = false;
         for (unsigned i = 0; i < std::size(keys); ++i) {
             assert(pipe_key(variant(i), false, false) == keys[i]);
             if (!rejected) assert(g_gpu.pipelines.at(keys[i]) == handle);
-            assert(live::pipelines_ok(variant(i), observed[i]) != rejected);
+            assert(live::pipelines_ok(variant(i), observed[i]) == (!rejected || recovered));
         }
-        // A failed optional warmup leaves admission to try normally. A
-        // subsequent real rejection still triggers (and caches) the fallback.
+        // After an optional failure, admission can still succeed. Its result
+        // (including an actual rejection) is cached on the next draw.
         deferred_failure = false;
         for (unsigned i = 0; i < std::size(keys); ++i) {
-            assert(live::pipelines_ok(variant(i), observed[i]) != rejected);
+            assert(live::pipelines_ok(variant(i), observed[i]) == (!rejected || recovered));
             assert(material_creates[i] == 1 + unsigned(rejected));
         }
         assert(creates == nvariants * (1 + unsigned(rejected)));
-        assert(pushes == creates && pops == creates && polls == 2 * nvariants * unsigned(rejected) && releases == polls);
+        assert(pushes == creates && pops == creates && polls == nvariants * unsigned(rejected) * (recovered ? 1u : 2u) && releases == polls);
         return 0;
     }
     g_gpu.ctx = &ctx;

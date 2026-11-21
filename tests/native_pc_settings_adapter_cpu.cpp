@@ -94,7 +94,7 @@ int main() {
         // These exact encoded source strings also feed the native Cyrillic
         // renderer; every authored row/help must survive both consumers.
         for(unsigned i=1;i<=8;++i) {
-            std::u32string ru;assert(menu::pc_line(i,i==8?note:line(i),ru));
+            std::u32string ru;assert(at1::pc_settings::russian_line(i,i==8?note:line(i),ru));
             assert(ru.size()<=menu::line_glyphs);
         }
         for(unsigned i=0;i<before.size();++i) {
@@ -107,7 +107,7 @@ int main() {
     }
     g_ram[owner+20]=2;menu::host_publish(host);menu::decorate_page(c,binding);
     assert(line(3)=="> Present cap: Unlimited");
-    std::u32string translated;assert(menu::pc_line(3,line(3),translated) && translated==U"> Лимит вывода: без лимита");
+    std::u32string translated;assert(at1::pc_settings::russian_line(3,line(3),translated) && translated==U"> Лимит вывода: без лимита");
     put64(h+24,4);menu::decorate_page(c,binding);assert(line(8)=="Waiting for host...");
     assert(ld16(h+menu::child_offset+17*48+8)==0xffff);
     put64(h+24,0);std::snprintf(host.note.data(),host.note.size(),"REVERT FAILED: error");
@@ -133,7 +133,7 @@ int main() {
     assert(std::equal(originals.begin(),originals.end(),g_ram+arts[0]));
     host.widescreen=false;menu::host_publish(host);menu::decorate_page(c,binding);
     assert(ld16(chrome+4)==56 && ld32(chrome+16)==322);
-    assert(ld32(chrome)==arts[0] && ld32(chrome+17*48)==arts[3] && ld16(title+4)==12);
+    assert(ld32(chrome)==arts[0] && ld32(chrome+17*48)==arts[3] && ld16(title+4)==ld16(title+48+4));
     g_ram[owner+20]=6;put32(h+12,1);menu::decorate_page(c,binding);assert(line(9)=="> PC settings");
     const auto before=std::vector<std::uint8_t>(g_ram+h,g_ram+h+menu::extra_bytes);
     c.r[31].d[0]^=4;menu::decorate_page(c,binding);assert(std::equal(before.begin(),before.end(),g_ram+h));

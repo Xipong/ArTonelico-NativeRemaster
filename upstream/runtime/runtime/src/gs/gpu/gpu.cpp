@@ -3,6 +3,8 @@
 #include "bounded_readback.hpp"
 #include "at1_scene_provenance.hpp"
 #include "at1_scene_capture.hpp"
+#include "at1_atlas_dma.hpp"
+#include "at1_q38_source.hpp"
 #include "sprite_motion_candidate.hpp"
 #include "sprite_texture_bounds.hpp"
 #include "gpu.hpp"
@@ -130,6 +132,9 @@ const char *const kEntryPoints[kPipelines] = {"upload", "copy_read", "copy_write
 
 constexpr std::uint32_t kParamStride = 256;
 constexpr std::uint32_t kClutSlots = 2048;
+// Bound palette-heavy source submissions without shrinking the GPU slot ring.
+constexpr std::uint32_t kClutSubmitLoads = 512;
+static_assert(kClutSubmitLoads + 2 < kClutSlots);
 constexpr std::uint32_t kClutEntries = 512;
 constexpr std::uint32_t kPrimWords = 28;
 static_assert(kPrimWords == tiles::kPrimWords, "the tile lists (tiles.cpp) read the shape records");
@@ -165,13 +170,29 @@ void on_device_lost(WGPUDevice const *, WGPUDeviceLostReason reason, WGPUStringV
     const auto length = message.data ? (message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length) : 0;
     std::fprintf(stderr, "[gpu] device lost reason=%d: %.*s\n", int(reason), int(std::min<std::size_t>(length, 2048)), message.data ? message.data : "");
 }
+[[noreturn]] void exit_failed_presentation() {
+    fail_lost_presentation(); // no retained source or queued native attempt survives
+    // The submit worker may be the owner here. Normal exit runs its own
+    // atexit drain(), which would wait forever for this same busy worker.
+    std::fflush(stderr);
+    std::_Exit(EXIT_FAILURE);
+}
 void require_live_device() {
     if (!g_device_lost.load(std::memory_order_acquire)) return;
     std::fprintf(stderr, "[gpu] terminal device loss: refusing further native GPU work (no renderer fallback)\n");
-    fail_lost_presentation(); // no retained source or queued native attempt survives terminal loss
-    // The submit worker may be the owner here. Normal exit runs its own
-    // atexit drain(), which would wait forever for this same busy worker.
-    std::_Exit(EXIT_FAILURE);
+    exit_failed_presentation();
+}
+
+void require_presented(WGPUStatus status, const char *route, std::uint64_t frame) {
+    require_live_device();
+    if (status == WGPUStatus_Success) return;
+    // wgpu-native 29.0.1.1 returns Error without calling the device-loss
+    // callback. It then treats a released image as unpresented and its discard
+    // can abort across the C ABI on a lost device. This is not an acquisition
+    // Timeout/Outdated: there is no usable image-lifetime result on this API.
+    std::fprintf(stderr, "[gpu] terminal surface present failure: route=%s frame=%llu status=%u; refusing further native GPU work\n",
+        route, static_cast<unsigned long long>(frame), static_cast<unsigned>(status));
+    exit_failed_presentation();
 }
 
 WGPUInstance g_instance = nullptr;
@@ -298,6 +319,7 @@ struct Command {
     std::uint32_t x, y;
     std::uint32_t param;
     bool mip = false;  // kRaster only: the batch carries a mipmap table, so it needs the draw program built with HAS_MIP (g_raster_mip)
+    bool covered_clut = false; // keep the command index for native interleaving
 };
 
 // A batch carrying a mipmap table requires the HAS_MIP program.
@@ -783,8 +805,8 @@ std::vector<std::uint32_t> g_shape_params;  // the parameter records of this sub
 // with the frame's arena, shape records and parameter records (swapped, not copied), and the surface texture to present.
 // Exactness: the queue sees the same operations in the same order. Only one hand-over is in flight, and every other queue or surface
 // operation (a buffer write, a read-back, the next acquire, a resize) waits for it first (drain()), so nothing can slip in between.
-// PS2_GPU_SUBMIT_THREAD=1 turns it on (off by default, see mode()). Disabled with the card path and with the
-// diagnostics that time the present (PS2_PRESENT_LOG, PS2_HITCH_LOG).
+// PS2_GPU_SUBMIT_THREAD=1 turns it on (see platform defaults in mode()).
+// Diagnostics that time the owning thread still use synchronous submission.
 namespace post {
 struct Job {
     WGPUCommandEncoder enc = nullptr;
@@ -792,6 +814,8 @@ struct Job {
     WGPUTextureView view = nullptr;
     std::uint64_t present_frame = 0;  // travels with this encoder/texture, never a later global frame
     std::uint64_t hse_submission = 0; // only qualified raster commands, never a present acknowledgement
+    std::uint64_t trace_frame = 0, trace_commands = 0;
+    const char *trace_route = "source-post";
     WindowReceipts window_receipts{};
     bool source_viewport_matches = true; // exact retained source geometry for this encoder
     rb::Token readback_profile;  // diagnostic identity only; no guest/scheduling state
@@ -818,6 +842,8 @@ WGPUTexture g_present_texture = nullptr;  // present() sets it around submit(vie
 bool g_presented_async = false;           // the last submit() handed its picture over: the job presents it
 std::uint32_t g_blit[8] = {};             // present()'s picture parameters for the present pass, written by the next submit
 bool g_blit_pending = false;
+std::uint32_t g_blit_written[8] = {};
+bool g_blit_valid = false;
 // 0 off, 1 everything on the submit thread, 2 the writes stay on the drawing thread. Off by default on Windows and macOS: on a laptop with Intel graphics it frees
 // the drawing thread but costs the emulation thread 1 to 2 ms a frame (two fast cores, now four busy threads), and Silent Hill 2, held by that
 // thread, lost 1.5 % with it on (the God of War fights, held by the chip, gained 0.5 to 1 %). On by default on Linux (measured on a 16-thread
@@ -840,10 +866,31 @@ int mode() {
 bool enabled() { return mode() != 0; }
 }  // namespace post
 
+struct BatchFringe {
+    hw::SceneFringe scene;
+    q38_source::Receipt source{}; // source alone does not authorize a draw
+    std::array<std::uint32_t,kPrimWords> shape;
+    std::array<std::uint32_t,kSetupWords> setup;
+    bool present = false, refused = false;
+};
+struct FringeProof {
+    std::uint64_t epoch, invocation, serial;
+    std::size_t commands, prefix;
+    at1::hd::TextureRect rect;
+    Range indices, palette;
+    at1::hd::Consumer::FringeShadowObservation shadow;
+    hw::FringePosition position;
+};
+std::optional<FringeProof> g_fringe_at_tag;
 struct Batch {
     Shapes &prims = g_shapes;
     std::vector<std::uint32_t> setups;
     std::vector<at1::hd::Request> hd; // raw source registers, not clamped setup fields
+    std::array<hw::ScenePortrait, hw::kScenePortraitLimit> portraits;
+    unsigned portrait_count = 0;
+    bool portrait_overflow = false;
+    BatchFringe fringe;
+    std::optional<FringeProof> fringe_proof;
     std::vector<unsigned> battle_caption; // same setup index, exact sprite UV selector
     std::vector<std::uint32_t> mips;  // kMipWords per setup, the same index as `setups` (make_mip)
     bool any_mip = false;             // a setup of the batch has mipmap words that are not zero: the table goes to the chip
@@ -1394,6 +1441,24 @@ Range pages(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, int x0, int y
     Range r;
     r.add(page(x0, y0), page(x1, y1) + 8192);
     return r;
+}
+
+// gs.wgsl::copy_write wraps destination coordinates independently at 2048.
+// Keep the same conservative page ranges, but for the rectangles it can
+// actually address. One unwrapped range can miss an already displayed bank.
+template<class Visitor>
+void for_each_copy_write_range(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm,
+                               int x, int y, int width, int height, Visitor visit) {
+    constexpr int span = 2048;
+    const auto axis = [](int first, int count) {
+        if (count >= span) return std::array{0, span - 1, 0, -1};
+        const int end = first + count;
+        return std::array{first, end < span ? end - 1 : span - 1, 0, end - span - 1};
+    };
+    const auto xs = axis(x, width), ys = axis(y, height);
+    for (int j : {0, 2}) for (int i : {0, 2})
+        if (xs[i] <= xs[i+1] && ys[j] <= ys[j+1])
+            visit(pages(bp, bw, psm, xs[i], ys[j], xs[i+1], ys[j+1]));
 }
 
 bool scene_rgb_image_range(const Image &im, Range &range) {
@@ -2100,6 +2165,10 @@ void reset_batch() {
     Batch &b = g_batch;
     exact_reset();
     b.prims.clear();
+    b.portrait_count = 0;
+    b.portrait_overflow = false;
+    b.fringe.present = b.fringe.refused = false;
+    b.fringe_proof.reset();
     b.setups.clear();
     b.hd.clear();
     b.battle_caption.clear();
@@ -2142,6 +2211,147 @@ void finish_tiles(bool all) {
 // The tile helper may build the lists (tiles.hpp); see flush_batch.
 bool tiles_to_helper() { return tiles::threaded() && !g_bench.capturing && !g_profile_out; }
 
+// Capture the canonical neighbour at its actual append, never by searching
+// for a matching later sprite.
+static void append_batch_shape(Batch &b, const std::uint32_t (&shape)[kPrimWords],
+                               const hw::FringeCandidate *candidate = nullptr,
+                               const q38_source::Receipt *source = nullptr) {
+    const auto neighbour = static_cast<std::uint32_t>(b.prims.size()/kPrimWords);
+    b.prims.append(shape,kPrimWords);
+    if (source && !q38_source::current(*source)) return;
+    if (!candidate && !source) return;
+    auto &mark = b.fringe;
+    if (mark.present || shape[0] >= b.setups.size()/kSetupWords ||
+        !hw::fringe_neighbour_sprite(shape[1],b.setups[shape[0]*kSetupWords+14])) {
+        mark.refused = true;
+        return;
+    }
+    mark.scene = {neighbour,candidate?*candidate:hw::FringeCandidate{}};
+    mark.source = source?*source:q38_source::Receipt{};
+    std::copy_n(shape,kPrimWords,mark.shape.begin());
+    std::copy_n(b.setups.data()+shape[0]*kSetupWords,kSetupWords,mark.setup.begin());
+    mark.present = true;
+}
+
+static const BatchFringe *planned_batch_marker(const Batch &b, std::uint32_t original_prims,
+                                              std::size_t original_setup_words, std::uint32_t prims,
+                                              std::uint32_t hd_offset) {
+    const auto &mark = b.fringe;
+    // The stock result of plan_hd has no shape edits. A replacement table
+    // supplies no identity mapping: refuse even equal-size transformations.
+    if (!mark.present || mark.refused || hd_offset != ~0u || prims != original_prims ||
+        b.prims.size() != std::size_t(prims)*kPrimWords || b.setups.size() != original_setup_words ||
+        mark.scene.neighbour >= prims) return nullptr;
+    const auto *r = b.prims.data()+mark.scene.neighbour*kPrimWords;
+    // Compare the final records, including setup drift since append.
+    if (!std::equal(mark.shape.begin(),mark.shape.end(),r) || r[0] >= b.setups.size()/kSetupWords ||
+        !std::equal(mark.setup.begin(),mark.setup.end(),b.setups.data()+r[0]*kSetupWords)) return nullptr;
+    if (mark.source.invocation && !q38_source::current(mark.source)) return nullptr;
+    return &mark;
+}
+
+static const hw::SceneFringe *planned_batch_fringe(const Batch &b, std::uint32_t original_prims,
+                                                  std::size_t original_setup_words, std::uint32_t prims,
+                                                  std::uint32_t hd_offset) {
+    const auto *mark=planned_batch_marker(b,original_prims,original_setup_words,prims,hd_offset);
+    return mark && (!mark->source.invocation || mark->scene.candidate.current.ready) ? &mark->scene : nullptr;
+}
+
+// These intervals enclose real swizzled words. Compare after the 4 MiB
+// physical wrap, and in the lanes actually read (4HL indices, full CT32 CBP).
+static bool fringe_write_overlap(const FringeProof &proof, const Range &write, std::uint32_t mask) {
+    if (!mask || write.hi <= write.lo) return false;
+    const auto overlaps = [&](const Range &read) {
+        const auto length = write.hi - write.lo;
+        const auto lo = write.lo % kMemorySize, hi = lo + length;
+        return length >= kMemorySize || read.overlaps(lo,hi) ||
+            (hi > kMemorySize && read.overlaps(0,hi-kMemorySize));
+    };
+    return overlaps(proof.palette) || ((mask & 0x0f000000u) && overlaps(proof.indices));
+}
+
+static std::uint32_t fringe_transfer_mask(std::uint32_t psm) {
+    if (psm == PSMT4HL) return 0x0f000000u;
+    if (psm == PSMT4HH) return 0xf0000000u;
+    if (psm == PSMT8H) return 0xff000000u;
+    return hd_write_mask(psm);
+}
+
+static bool fringe_pre_overlap(const FringeProof &proof, const PreOp &op) {
+    if (op.clut) return false; // slot write only; fringe reads its own CBP
+    const auto mask = fringe_transfer_mask(op.rec[2]);
+    if (op.rect_unaliased) return fringe_write_overlap(proof,op.range,mask);
+    bool hit = false;
+    for_each_copy_write_range(op.rec[0],op.rec[1],op.rec[2],int(op.x0),int(op.y0&2047u),
+        int(op.x1-op.x0+1),int(op.y1-op.y0+1),[&](const Range &r) { hit |= fringe_write_overlap(proof,r,mask); });
+    return hit;
+}
+
+static bool fringe_pending_clear(const FringeProof &proof) {
+    const auto &im = g_image;
+    bool hit = false;
+    // Active IMAGE may hold a suffix not represented by PreOp. Enclose the
+    // full destination, including coordinate and physical wraps.
+    if (im.active && im.rrw)
+        for_each_copy_write_range(im.dbp,im.dbw,im.dpsm,im.dsax,im.dsay,im.rrw,im.total/im.rrw,
+            [&](const Range &r) { hit |= fringe_write_overlap(proof,r,fringe_transfer_mask(im.dpsm)); });
+    return !hit && std::none_of(g_pre.begin(),g_pre.end(),[&](const PreOp &op) { return fringe_pre_overlap(proof,op); });
+}
+
+static bool fringe_prefix_clear(const FringeProof &proof, const Batch &b, std::size_t count) {
+    if (count > b.prims.size()/kPrimWords) return false;
+    for (std::size_t i=0; i<count; ++i) {
+        const auto *r = b.prims.data()+i*kPrimWords;
+        if (r[0] >= b.setups.size()/kSetupWords) return false;
+        const auto *s = b.setups.data()+r[0]*kSetupWords;
+        const auto written = [&](unsigned bp,unsigned psm) {
+            return pages(bp,s[2],psm,r[2]&65535u,r[2]>>16,r[3]&65535u,r[3]>>16);
+        };
+        auto color = hd_write_mask(s[3]);
+        if (s[3] == PSMCT32 || s[3] == PSMCT24) color &= ~s[4];
+        if (fringe_write_overlap(proof,written(s[1],s[3]),color) ||
+            ((s[0] & (512u|32u)) == 512u && fringe_write_overlap(proof,written(s[5],s[6]),hd_write_mask(s[6]))))
+            return false;
+    }
+    return true;
+}
+
+static const std::uint32_t *fringe_prefix_setup(const Batch &b) {
+    if (b.prims.empty()) return nullptr;
+    const auto si = b.prims.data()[0];
+    return si < b.setups.size()/kSetupWords ? b.setups.data()+si*kSetupWords : nullptr;
+}
+
+static bool fringe_proof_current(const FringeProof &proof, const Batch &b, std::size_t prefix) {
+    const auto &position = proof.position;
+    return proof.serial == g_serial && position.lifetime &&
+        (!position.awaiting_clear || prefix == proof.prefix) &&
+        position == hw::scene_fringe_position(position.material,fringe_prefix_setup(b)) &&
+        g_hd.fringe_shadow_unchanged(proof.shadow,position.material.tex0,proof.rect) &&
+        fringe_pending_clear(proof) && fringe_prefix_clear(proof,b,prefix);
+}
+
+static void revalidate_batch_fringe(Batch &b, std::uint32_t original_prims, std::size_t original_setup_words,
+                                    std::uint32_t prims, std::uint32_t hd_offset) {
+    if (!b.fringe.present || !b.fringe.source.invocation) return;
+    const auto *mark = planned_batch_marker(b,original_prims,original_setup_words,prims,hd_offset);
+    const auto &proof = b.fringe_proof;
+    if (!mark || !proof || proof->epoch != mark->source.epoch || proof->invocation != mark->source.invocation ||
+        !fringe_proof_current(*proof,b,mark->scene.neighbour)) b.fringe.refused = true;
+}
+
+// The packed setups are shared by canonical raster/decode and native draws.
+// Only prove non-use for the observed direct CT16 material. Any other setup
+// referring to the same slot vetoes it, even if its draw is later culled.
+// Slots cannot wrap back to a live destination within a 512-load submit.
+enum ClutUse : std::uint8_t { clut_unseen, clut_direct, clut_keep };
+std::array<ClutUse,kClutSlots> g_clut_use{};
+void note_clut_setup(const std::uint32_t *s) {
+    auto &use = g_clut_use[s[22] % kClutSlots];
+    if (!(s[0] & 2u) || s[14] != PSMCT16) use = clut_keep;
+    else if (use == clut_unseen) use = clut_direct;
+}
+
 void flush_batch() {
     Batch &b = g_batch;
     if (b.prims.empty()) {
@@ -2150,11 +2360,11 @@ void flush_batch() {
     }
     std::uint32_t prims = static_cast<std::uint32_t>(b.prims.size() / kPrimWords);
     const auto original_prims=prims;
+    const auto original_setup_words=b.setups.size();
     const std::uint32_t hd_offset = [&]{
         const GifWork::Scope sample(GifWork::hd);
         return g_title_backdrop.batch ? title_material(g_serial) : plan_hd(prims,&prims);
     }();
-
     // The tile lists (tiles.cpp): which tiles every shape touches, and the table and lists the raster program reads. On a threaded run the helper builds them
     // while this thread goes on with the batch, and finish_tiles fills in what they are for (the numbers in the parameter record and the command) when they are
     // done; else they are built here, as they always were. The card path and the replay capture (PS2_GPU_BENCH) want the numbers at once, so they build here.
@@ -2172,6 +2382,7 @@ void flush_batch() {
     if (g_title_backdrop.batch) g_decodes.clear();
     else plan_decodes(prims);
     const std::uint32_t prim_offset = static_cast<std::uint32_t>(b.prims.begin);  // the records stay where draw() wrote them (g_shapes, kept by commit() below); place_shapes adds the arena's size at submit
+    for (std::size_t i = 0; i < b.setups.size(); i += kSetupWords) note_clut_setup(b.setups.data()+i);
     const std::uint32_t setup_offset = arena_append(b.setups.data(), b.setups.size() * 4);
     // The mipmap table only when a setup of the batch has one (the draw program then reads it for every setup; prm 9 is ~0 otherwise)
     const std::uint32_t mip_offset = b.any_mip && b.mips.size() / kMipWords == b.setups.size() / kSetupWords ? arena_append(b.mips.data(), b.mips.size() * 4) : 0xFFFFFFFFu;
@@ -2187,12 +2398,15 @@ void flush_batch() {
     }
     const std::uint32_t list_offset = tile_offset + lists.tiles * 2 + 2;
     std::uint32_t snapshot_lo, snapshot_hi;
+    revalidate_batch_fringe(b,original_prims,original_setup_words,prims,hd_offset);
     const std::uint32_t snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi);
     if (g_pc_scene) {
         const GifWork::Scope sample(GifWork::scene);
         hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
         const hw::SceneBatch lb{b.prims.data(), prims, b.setups.data(), static_cast<std::uint32_t>(b.setups.size() / kSetupWords), b.fbp, b.fbw, b.fpsm, b.zbp, b.zpsm, b.zte, b.zwrite,
-                               b.minx, b.miny, b.maxx, b.maxy, nullptr, 0, frame_count(), snapshot_hi > snapshot_lo};
+                               b.minx, b.miny, b.maxx, b.maxy, nullptr, 0, frame_count(), snapshot_hi > snapshot_lo,
+                               {b.portraits.data(), b.portrait_count}, !b.portrait_overflow && prims==original_prims && b.setups.size()==original_setup_words,
+                               planned_batch_fringe(b,original_prims,original_setup_words,prims,hd_offset)};
         const bool mip_selection = b.any_mip && scene_requires_mip_selection(
             {b.setups.data(), b.setups.size()}, {b.mips.data(), b.mips.size()});
         hw::scene_batch(lb, mip_selection, hd_offset, {g_arena.data(), g_arena.size()});
@@ -2326,6 +2540,9 @@ void queue_pre(const PreOp &op) {
     g_why = op.clut ? kWhyClut : kWhyUpload;
     if ((!op.clut && !op.rect_unaliased) || op.range.hi > kMemorySize || batch_conflict(op.range, op.clut)) emit_all();
     g_why = kWhyFlush;
+    // An upload can move before the still-open native Draw. Remember that
+    // conflict even after emit_pre drains the queue or for identical bytes.
+    if (g_batch.fringe_proof && fringe_pre_overlap(*g_batch.fringe_proof,op)) g_batch.fringe.refused = true;
     g_pre.push_back(op);
 }
 
@@ -2396,7 +2613,12 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
     queue_pre(op);
     hd_bind_sources();
     const auto uploaded = std::span<const std::uint8_t>(bytes, n);
-    g_hd.upload(op.rec, uploaded);
+    if (g_pc_scene && !op.rect_unaliased) {
+        // A single GPU dispatch can alias itself; the CPU loop's last value
+        // is not authoritative. Invalidate only its possible physical writes.
+        for_each_copy_write_range(im.dbp,im.dbw,im.dpsm,int(op.x0),int(op.y0&2047u),
+            int(op.x1-op.x0+1),int(op.y1-op.y0+1),[&](const Range &r) { g_hd.invalidate(r.lo,r.hi,fringe_transfer_mask(im.dpsm)); });
+    } else g_hd.upload(op.rec, uploaded);
     if (g_battle_probe.tracking()) g_battle_probe.upload(op.rec, uploaded);
     if (g_dec_on) id_upload(op.rec, source ? mix64(g_cache_uid, 0xCAC4Eull) : n < kCacheMinBytes ? bytes_id(bytes, n) : fresh_id());  // after queue_pre flushed readers of the old bytes
     im.done += pixels;
@@ -2511,9 +2733,13 @@ void page_cache_promote(const PageKey &key, const void *bytes, rb::Token profile
 }
 
 void on_error(WGPUDevice const *, WGPUErrorType type, WGPUStringView message, void *, void *) {
-    std::fprintf(stderr, "[gpu] fatal error %d: %.*s\n", static_cast<int>(type), static_cast<int>(message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length), message.data);
-    // A limits check is not a VRAM-availability guarantee. Never keep presenting after allocation/validation failure.
-    std::exit(EXIT_FAILURE);
+    const auto bytes = message.data ? (message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length) : 0;
+    std::fprintf(stderr, "[gpu] fatal error %d: %.*s\n", static_cast<int>(type), static_cast<int>(std::min<std::size_t>(bytes, 2048)), message.data ? message.data : "");
+    // The native callback can run during a queue call while the game/submit
+    // threads still own their data. Neither re-enter the renderer nor run
+    // process-wide atexit/destructors on those live owners.
+    std::fflush(stderr);
+    std::_Exit(EXIT_FAILURE);
 }
 
 void pump() {
@@ -2530,6 +2756,40 @@ void query_mapped(WGPUMapAsyncStatus status, WGPUStringView, void *, void *) {
     else g_query_pending = false;
 }
 
+// Independent of PS2_HITCH_LOG/PS2_PRESENT_LOG: observe the shipping sync or
+// worker route without opting into their synchronous diagnostic submission mode.
+struct LiveStep {
+    using Clock = std::chrono::steady_clock;
+    enum Phase { drain, fence, finish, queue, acquire, present, count };
+    static unsigned threshold_ms() {
+        static const unsigned value = [] {
+            const char *s = std::getenv("AT1_GPU_LIVE_TRACE_MS");
+            if (!s || !*s) return 0u;
+            char *end = nullptr;
+            const auto ms = std::strtoul(s, &end, 10);
+            return end == s || *end || ms > 60000 ? 0u : static_cast<unsigned>(ms);
+        }();
+        return value;
+    }
+    Phase phase;
+    const char *route;
+    std::uint64_t frame, commands;
+    unsigned queued;
+    Clock::time_point start = threshold_ms() ? Clock::now() : Clock::time_point{};
+    ~LiveStep() {
+        if (!threshold_ms()) return;
+        const double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+        if (ms < threshold_ms()) return;
+        static constexpr const char *names[]{"drain", "oldest-fence", "finish", "queue", "acquire", "present"};
+        static std::array<std::atomic<unsigned>, count> slow{};
+        const auto n = slow[phase].fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n > 20 && n % 100) return;
+        std::fprintf(stderr, "[gpu-live] phase=%s route=%s context_frame=%llu commands=%llu indexed_before=%u ms=%.3f slow=%u\n",
+                     names[phase], route, static_cast<unsigned long long>(frame),
+                     static_cast<unsigned long long>(commands), queued, ms, n);
+    }
+};
+
 // A drained CPU handoff is not a completed GPU submission. The render owner
 // admits live work after post::drain(), then either submits itself or hands
 // that slot to the single post worker. The next owner drains before reuse.
@@ -2539,13 +2799,14 @@ struct LiveSubmissions {
     unsigned size = 0, next = 0;
     std::atomic<std::uint64_t> waits{0};
 
-    void admit() {
+    void admit(const char *route = "gpu", std::uint64_t frame = 0) {
         require_live_device();
         // A source-bound capture can allocate a full drawable readback.
         // Keep less overlapping work from attach until its exact capture(s)
         // retire. This is independent of the driver's swapchain image hint.
         const unsigned budget = g_present_capture.armed() ? capture_limit : limit;
         while (size >= budget) {
+            const LiveStep step{LiveStep::fence, route, frame, 0, size};
             const unsigned oldest = (next + limit - size) % limit;
             // 'false' means other work is still queued, not that this
             // particular blocking wait failed.
@@ -2555,9 +2816,10 @@ struct LiveSubmissions {
             waits.fetch_add(1, std::memory_order_relaxed);
         }
     }
-    void submit(WGPUCommandBuffer cmd) {
+    void submit(WGPUCommandBuffer cmd, const char *route = "gpu", std::uint64_t frame = 0, std::uint64_t commands = 0) {
         // Pinned wgpu-native aborts inside either submit API on queue-submit
         // errors. Do not try to catch/retry after commands may have run.
+        const LiveStep step{LiveStep::queue, route, frame, commands, size};
         const auto fence = wgpuQueueSubmitForIndex(g_queue, 1, &cmd);
         require_live_device(); // a returned submit may have reported terminal loss via its callback
         fences[next] = fence;
@@ -2596,6 +2858,16 @@ void hse_submitted(std::uint64_t serial) {
 }
 
 namespace post {
+// Both submit owners serialize through drain(). Reuse only the exact uniform
+// already queued for this buffer; compute-only submissions never consume it.
+void write_picture_uniform(const std::uint32_t (&words)[8], bool worker) {
+    if (g_blit_valid && std::memcmp(g_blit_written, words, sizeof words) == 0) return;
+    if (worker) wgpuQueueWriteBuffer(g_queue, g_blit_params, 0, words, sizeof words);
+    else wt::write(g_queue, g_blit_params, 0, words, sizeof words);
+    std::memcpy(g_blit_written, words, sizeof words);
+    g_blit_valid = true;
+}
+
 // The calls submit() makes after recording, in the same order (upload_data, the parameter records, finish, submit, the timestamps' map,
 // the poll; then present()'s present and releases).
 void run(Job &j) {
@@ -2604,7 +2876,7 @@ void run(Job &j) {
     require_live_device();
     const auto from = std::chrono::steady_clock::now();
     const auto writes_from = rb::clock_ns(profile);
-    if (j.blit) wgpuQueueWriteBuffer(g_queue, g_blit_params, 0, j.blit_words, sizeof j.blit_words);
+    if (j.blit) write_picture_uniform(j.blit_words, true);
     j.blit = false;
     if (j.writes) {
         upload_arena(j.arena,j.resident_transfers,[&](auto offset,auto *bytes,auto size){
@@ -2615,9 +2887,13 @@ void run(Job &j) {
     }
     rb::elapsed(profile, rb::post_writes_ns, writes_from);
     const auto finish_from = rb::clock_ns(profile);
-    WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(j.enc, nullptr);
+    WGPUCommandBuffer cmd;
+    {
+        const LiveStep step{LiveStep::finish, j.trace_route, j.trace_frame, j.trace_commands, g_live_submissions.size};
+        cmd = wgpuCommandEncoderFinish(j.enc, nullptr);
+    }
     require_live_device();
-    g_live_submissions.submit(cmd);
+    g_live_submissions.submit(cmd, j.trace_route, j.trace_frame, j.trace_commands);
     hse_submitted(j.hse_submission);
     j.hse_submission=0;
     rb::add(profile, rb::queue_submit);
@@ -2635,12 +2911,15 @@ void run(Job &j) {
         g_live_submissions.poll();
     }
     if (j.view) {
-        bool presented = false;
+        WGPUStatus status;
         require_live_device();
-        presented = wgpuSurfacePresent(g_surface) == WGPUStatus_Success;
-        require_live_device();
-        acknowledge_present(j.present_frame, presented, j.window_receipts, j.source_viewport_matches);
-        if (g_present_capture.pending()) g_present_capture.complete(g_device, presented);
+        {
+            const LiveStep step{LiveStep::present, j.trace_route, j.trace_frame, 0, g_live_submissions.size};
+            status = wgpuSurfacePresent(g_surface);
+        }
+        require_presented(status, j.trace_route, j.present_frame);
+        acknowledge_present(j.present_frame, true, j.window_receipts, j.source_viewport_matches);
+        if (g_present_capture.pending()) g_present_capture.complete(g_device, true);
         wgpuTextureViewRelease(j.view);
         wgpuTextureRelease(j.texture);
     } else if (j.present_frame) {
@@ -2691,6 +2970,7 @@ void drain() {
     std::unique_lock<std::mutex> lock(g_state->mutex);
     if (!g_state->busy) return;
     wt::Scope s(wt::kDrain);
+    const LiveStep step{LiveStep::drain, "posted", 0, 0, 0}; // job exclusively owned by worker until CV returns
     g_state->cv.wait(lock, [] { return !g_state->busy; });
 }
 
@@ -2895,24 +3175,159 @@ void bench_capture() {
     }
 }
 
-// Browsers copy writes above about 1 MiB through a slower path, so large uploads go in pieces.
+void encode_picture(WGPUCommandEncoder enc, WGPUTextureView present_view) {
+    wt::Scope s(wt::kRenderPass);
+    WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    color.view = present_view;
+    color.loadOp = WGPULoadOp_Clear;
+    color.storeOp = WGPUStoreOp_Store;
+    color.clearValue = WGPUColor{0.0, 0.0, 0.0, 1.0};
+    WGPURenderPassDescriptor rd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+    rd.colorAttachmentCount = 1;
+    rd.colorAttachments = &color;
+    WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rd);
+    // present() sealed these dimensions with this picture's blit parameters.
+    // Never re-read a mutable display preference when encoding its viewport.
+    const native_video::Rect rect{static_cast<int>((g_surface_width - post::g_blit[5]) / 2),
+                                  static_cast<int>((g_surface_height - post::g_blit[6]) / 2),
+                                  static_cast<int>(post::g_blit[5]), static_cast<int>(post::g_blit[6])};
+    wgpuRenderPassEncoderSetViewport(rp, static_cast<float>(rect.x), static_cast<float>(rect.y),
+                                    static_cast<float>(rect.width), static_cast<float>(rect.height), 0.0f, 1.0f);
+    wgpuRenderPassEncoderSetPipeline(rp, g_blit);
+    wgpuRenderPassEncoderSetBindGroup(rp, 0, g_use_owned_midpoint ? g_owned_midpoint.group :
+        g_picture.pc_scene ? g_scene_group : g_blit_group, 0, nullptr);
+    wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
+    g_encoded_window_receipts = encode_window_ui(rp);
+    if(g_midpoint_repeat_enabled)g_midpoint_encoded_plain=!g_picture.pc_scene&&!g_overlay.on;
+    if (g_overlay.on && g_overlay.group && g_surface_width && g_surface_height) {
+        // the panel's own rectangle, cut to the window (a window made smaller than the panel shows its top left part)
+        const std::uint32_t ox = std::min(g_overlay.x, g_surface_width - 1), oy = std::min(g_overlay.y, g_surface_height - 1);
+        const std::uint32_t ow = std::min(g_overlay.width, g_surface_width - ox), oh = std::min(g_overlay.height, g_surface_height - oy);
+        wgpuRenderPassEncoderSetViewport(rp, static_cast<float>(ox), static_cast<float>(oy), static_cast<float>(ow), static_cast<float>(oh), 0.0f, 1.0f);
+        wgpuRenderPassEncoderSetPipeline(rp, g_overlay.pipeline);
+        wgpuRenderPassEncoderSetBindGroup(rp, 0, g_overlay.group, 0, nullptr);
+        wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
+    }
+    wgpuRenderPassEncoderEnd(rp);
+    wgpuRenderPassEncoderRelease(rp);
+    if (!g_use_owned_midpoint && g_present_capture.armed())
+        g_present_capture.encode(g_device, enc, post::g_present_texture, g_picture.capture_frame, post::g_blit, g_video_limits.maxBufferSize);
+}
+
+bool can_post() {
+    return post::enabled() && !ps2::hitch::on() && !g_bench.configured && !hw::g_memlog;
+}
+
+void fill_post_picture(post::Job &j, WGPUTextureView view, std::uint64_t frame) {
+    if (view) j.view = view, j.texture = post::g_present_texture;
+    j.present_frame = view ? frame : 0;
+    j.window_receipts = g_encoded_window_receipts;
+    j.source_viewport_matches = !view || g_picture.source_viewport_matches;
+}
+
+void write_blit() {
+    if (!post::g_blit_pending) return;
+    post::write_picture_uniform(post::g_blit, false);
+    post::g_blit_pending = false;
+}
+
+// Present an already sealed source. Its field data (or the native scene copy)
+// precedes this submit on the same queue; pending GS/native recording belongs
+// to the next source. Do not stage it or make it share the swapchain command
+// buffer, or retire its arena, CLUT or decode epoch here.
+void submit_retained_picture(WGPUTextureView view, std::uint64_t frame) {
+    // present_again() drained the last handoff and admitted this slot before
+    // acquire. Never wait on a GPU submission while holding its surface image.
+    require_live_device();
+    page_cache_admit();
+    const bool async = can_post() && !(g_pc_scene && hw::scene_pending());
+    const bool post_blit = async && post::mode() == 1;
+    if (!post_blit) write_blit();
+    WGPUCommandEncoder enc;
+    {
+        wt::Scope s(wt::kEncoder);
+        enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
+    }
+    encode_picture(enc, view);
+    if (wt::g_on) ++wt::g_submits;
+    ++g_submits;
+    post::g_presented_async = async;
+    if (async) {
+        auto &j = post::slot();
+        j.enc = enc;
+        j.readback_profile = {};
+        j.hse_submission = 0;
+        j.trace_route = "retained-post";
+        j.trace_frame = g_picture.frame;
+        j.trace_commands = 0;
+        j.measure = j.writes = false;
+        j.blit = post_blit && post::g_blit_pending;
+        if (j.blit) std::memcpy(j.blit_words, post::g_blit, sizeof post::g_blit), post::g_blit_pending = false;
+        fill_post_picture(j, view, frame);
+        post::go();
+        return;
+    }
+    WGPUCommandBuffer cmd;
+    {
+        const LiveStep step{LiveStep::finish, "retained", g_picture.frame, 0, g_live_submissions.size};
+        wt::Scope s(wt::kFinish);
+        cmd = wgpuCommandEncoderFinish(enc, nullptr);
+    }
+    {
+        wt::Scope s(wt::kSubmit);
+        g_live_submissions.submit(cmd, "retained", g_picture.frame);
+        wgpuCommandBufferRelease(cmd);
+        wgpuCommandEncoderRelease(enc);
+    }
+    hw::memlog_tick(g_instance, g_queue, frame_count());
+    {
+        wt::Scope s(wt::kPoll);
+        g_live_submissions.poll();
+    }
+}
+
+// A direct-color draw does not read a palette. If the next load writes the
+// same entries, it entirely supersedes that singleton's contribution, even
+// if VRAM (or the requested source) changed in between. Inherit the older
+// base, and leave the surviving read exactly where it was. The last slot is
+// always produced; CPU palette/identity observers follow every guest load.
+std::uint64_t g_clut_dispatches_covered = 0;
+unsigned cover_direct_clut_loads() {
+    if (g_clut_loads < 2 || !g_pre.empty() || !g_batch.prims.empty() ||
+        g_bench.configured || g_profile_out || hse::raster_count ||
+        at1_scene_provenance::enabled.load(std::memory_order_relaxed)) return 0;
+    Command *previous = nullptr;
+    unsigned covered = 0;
+    for (auto &c : g_commands) {
+        if (c.pipeline != kLoadClut) continue;
+        const auto &p = g_param_records[c.param];
+        auto *next = g_arena.data() + p[0];
+        if (previous) {
+            const auto *old = g_arena.data() + g_param_records[previous->param][0];
+            if (old[1] == next[0] && old[10] == next[10] && g_clut_use[old[1]] == clut_direct) {
+                previous->covered_clut = true;
+                next[0] = old[0]; // WGSL's base for untouched entries in every chunk
+                ++covered;
+            }
+        }
+        previous = p[1] == 1 ? &c : nullptr;
+    }
+    g_clut_dispatches_covered += covered;
+    return covered;
+}
+
 void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackCopy readback) {
     const GifWork::Scope sample(GifWork::submit);
     const auto profile = readback.source ? rb::render_token() : rb::Token{};
     require_live_device();
-    const auto write_blit = [] {  // present()'s parameters, when this submit does not hand them to the job
-        if (!post::g_blit_pending) return;
-        { const GifWork::Scope sample(GifWork::drain); post::drain(); }
-        wt::write(g_queue, g_blit_params, 0, post::g_blit, sizeof post::g_blit);
-        post::g_blit_pending = false;
-    };
     if (g_commands.empty() && !present_view && !readback.source
         && !(g_pc_scene && hw::scene_pending())
         ) {
-        write_blit();
+        post::g_blit_pending = false;
         return;
     }
     auto *const gif_work = GifWork::active;
+    const auto trace_frame = LiveStep::threshold_ms() ? frame_count() : 0;
     if (gif_work) {
         ++gif_work->submits;
         gif_work->clut_loads += g_clut_loads;
@@ -2924,7 +3339,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     }
     { // before cache/arena writes, encoder creation, or post handoff
         const GifWork::Scope sample(GifWork::fence);
-        g_live_submissions.admit();
+        g_live_submissions.admit("source", trace_frame);
     }
     page_cache_admit(); // owner admission, before profile diversion or post handoff
     cache_flush_writes();
@@ -2944,13 +3359,14 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
             std::span<const std::uint32_t>(g_shapes.words.data(),g_shapes.begin),
             [](const Command &c){return c.pipeline==kRaster;});
     if (g_bench.capturing) bench_capture();
+    if (!present_view) post::g_blit_pending = false; // the sealed tuple lives in g_picture, not in the GPU uniform
     if (g_profile_out && !present_view && g_timestamps && frame_count() >= g_profile_from && frame_count() < g_profile_to) {
         prepare_hse(true);
-        write_blit();
         rb::add(profile, rb::profile_route);
         profile_submit(readback);
         return;
     }
+    const auto covered_cluts = cover_direct_clut_loads();
     bool card_work;
     {
         const GifWork::Scope detail(GifWork::buffer);
@@ -2960,6 +3376,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     }
     if (ps2::hitch::on()) {
         for (const Command &c : g_commands) {
+            if (c.covered_clut) continue;
             ++g_hitch_now.commands[c.pipeline];
             g_hitch_now.groups[c.pipeline] += static_cast<std::uint64_t>(c.x) * c.y;
             if (gif_work) gif_work->clut_dispatches += c.pipeline == kLoadClut;
@@ -2968,12 +3385,11 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         ++g_hitch_now.submits;
         if (gif_work) {
             gif_work->arena_bytes += (g_arena.size()+g_shapes.begin)*4;
-            gif_work->commands += g_commands.size();
+            gif_work->commands += g_commands.size() - covered_cluts;
         }
     }
     // the submit thread takes the writes, finish, submit and present (post above); a present only with its surface texture (present())
-    const bool async = post::enabled() && !card_work && !ps2::hitch::on() && !g_bench.configured && !hw::g_memlog
-        && (!present_view || post::g_present_texture);
+    const bool async = can_post() && (!present_view || post::g_present_texture);
     rb::add(profile, rb::submit_posted, async ? 1 : 0);
     post::g_presented_async = false;
     const bool post_writes = async && post::mode() == 1;
@@ -3041,6 +3457,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
             current = kPipelines;
         }
         ++command_index;
+        if (c.covered_clut) continue; // still serviced native operations at this index
         ++g_dispatches[c.pipeline];
         if (skip & (1u << c.pipeline)) continue;
         if (c.pipeline != current || c.mip != current_mip) {
@@ -3068,58 +3485,25 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         wgpuCommandEncoderResolveQuerySet(enc, g_queries, 0, 2, g_query_resolve, 0);
         wgpuCommandEncoderCopyBufferToBuffer(enc, g_query_resolve, 0, g_query_read, 0, 16);
     }
-    g_encoded_window_receipts={};
-    if (present_view) {
-        wt::Scope s(wt::kRenderPass);
-        WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-        color.view = present_view;
-        color.loadOp = WGPULoadOp_Clear;
-        color.storeOp = WGPUStoreOp_Store;
-        color.clearValue = WGPUColor{0.0, 0.0, 0.0, 1.0};
-        WGPURenderPassDescriptor rd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
-        rd.colorAttachmentCount = 1;
-        rd.colorAttachments = &color;
-        WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rd);
-        // present() sealed these dimensions with this picture's blit parameters.
-        // Never re-read a mutable display preference when encoding its viewport.
-        const native_video::Rect rect{static_cast<int>((g_surface_width - post::g_blit[5]) / 2),
-                                      static_cast<int>((g_surface_height - post::g_blit[6]) / 2),
-                                      static_cast<int>(post::g_blit[5]), static_cast<int>(post::g_blit[6])};
-        wgpuRenderPassEncoderSetViewport(rp, static_cast<float>(rect.x), static_cast<float>(rect.y),
-                                        static_cast<float>(rect.width), static_cast<float>(rect.height), 0.0f, 1.0f);
-        wgpuRenderPassEncoderSetPipeline(rp, g_blit);
-        wgpuRenderPassEncoderSetBindGroup(rp, 0, g_use_owned_midpoint ? g_owned_midpoint.group :
-            g_picture.pc_scene ? g_scene_group : g_blit_group, 0, nullptr);
-        wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
-        g_encoded_window_receipts=encode_window_ui(rp);
-        if(g_midpoint_repeat_enabled)g_midpoint_encoded_plain=!g_picture.pc_scene&&!g_overlay.on;
-        if (g_overlay.on && g_overlay.group && g_surface_width && g_surface_height) {
-            // the panel's own rectangle, cut to the window (a window made smaller than the panel shows its top left part)
-            const std::uint32_t ox = std::min(g_overlay.x, g_surface_width - 1), oy = std::min(g_overlay.y, g_surface_height - 1);
-            const std::uint32_t ow = std::min(g_overlay.width, g_surface_width - ox), oh = std::min(g_overlay.height, g_surface_height - oy);
-            wgpuRenderPassEncoderSetViewport(rp, static_cast<float>(ox), static_cast<float>(oy), static_cast<float>(ow), static_cast<float>(oh), 0.0f, 1.0f);
-            wgpuRenderPassEncoderSetPipeline(rp, g_overlay.pipeline);
-            wgpuRenderPassEncoderSetBindGroup(rp, 0, g_overlay.group, 0, nullptr);
-            wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
-        }
-        wgpuRenderPassEncoderEnd(rp);
-        wgpuRenderPassEncoderRelease(rp);
-        if (!g_use_owned_midpoint && g_present_capture.armed())
-            g_present_capture.encode(g_device, enc, post::g_present_texture, g_picture.capture_frame, post::g_blit, g_video_limits.maxBufferSize);
-    }
+    g_encoded_window_receipts = {};
+    if (present_view) encode_picture(enc, present_view);
     encoding.reset();
     if (async) {
+        // All native passes have ended. Their encoder owns the WGPU refs;
+        // clear only the recording owner's book-keeping and user refs here.
+        // The next submit drains this job before writing shared GPU buffers.
+        if (card_work) hw::scene_submitted();
         post::Job &j = post::slot();
         j.enc = enc;
+        j.trace_route = card_work ? "source-scene-post" : "source-post";
+        j.trace_frame = trace_frame;
+        j.trace_commands = g_commands.size();
         j.hse_submission=hse_submission;
         j.readback_profile = rb::post_token(profile);
         j.measure = measure;
         j.data = g_data;
         j.params = g_params;
-        if (present_view) j.view = present_view, j.texture = post::g_present_texture;
-        j.present_frame = present_view ? present_frame : 0;
-        j.window_receipts=g_encoded_window_receipts;
-        j.source_viewport_matches = !present_view || g_picture.source_viewport_matches;
+        fill_post_picture(j, present_view, present_frame);
         j.writes = post_writes;
         j.blit = post_blit;
         if (post_blit) std::memcpy(j.blit_words, post::g_blit, sizeof post::g_blit), post::g_blit_pending = false;
@@ -3146,6 +3530,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     const auto finish_from = rb::clock_ns(profile);
     WGPUCommandBuffer cmd;
     {
+        const LiveStep step{LiveStep::finish, "source", trace_frame, g_commands.size(), g_live_submissions.size};
         const GifWork::Scope detail(GifWork::finish);
         wt::Scope s(wt::kFinish);
         cmd = wgpuCommandEncoderFinish(enc, nullptr);
@@ -3154,7 +3539,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         const GifWork::Scope detail(GifWork::queue);
         wt::Scope s(wt::kSubmit);
         require_live_device();
-        g_live_submissions.submit(cmd);
+        g_live_submissions.submit(cmd, "source", trace_frame, g_commands.size());
         hse_submitted(hse_submission);
         rb::add(profile, rb::queue_submit);
     }
@@ -4269,6 +4654,7 @@ static bool backend_order(std::string requested, bool windows, std::vector<Backe
 }
 
 static bool prepare_surface(const SurfaceTarget &target);
+static bool window_scene_extents_fit(std::uint32_t width, std::uint32_t height, int percent);
 
 static bool surface_capabilities(WGPUAdapter adapter, WGPUSurfaceCapabilities &caps) {
     const auto status = wgpuSurfaceGetCapabilities(g_surface, adapter, &caps);
@@ -4509,7 +4895,10 @@ private:
     bool failed = false;
 };
 
+static void draw_atlas_cell_u(const State &, const Vertex *, int, atlas_dma::Cell);
+
 bool init(Mode m, const SurfaceTarget *target) {
+    atlas_dma::consumer = nullptr;
     if (m == Mode::off) return false;
     scene_rgb_reset();
     struct Startup {
@@ -4574,6 +4963,15 @@ bool init(Mode m, const SurfaceTarget *target) {
         else {g_replay_verify=true;g_bench.configured=true;g_bench.vblank=frame;}
     }
     g_midpoint_repeat_enabled=g_replay_verify&&os::env("PS2_GPU_MIDPOINT_PRESENT")=="1";
+    const bool window_scene = g_render_percent && !g_bench.configured && !g_profile_out && target;
+    if (window_scene && !window_scene_extents_fit(target->width, target->height, g_render_percent)) {
+        std::fprintf(stderr, "[video] initial drawable %ux%u at %d%% exceeds native scene GPU limits "
+                             "(storage %llu, buffer %llu, texture2D %u); choose a smaller render percentage or drawable\n",
+                     target->width, target->height, g_render_percent,
+                     static_cast<unsigned long long>(g_video_limits.maxStorageBufferBindingSize),
+                     static_cast<unsigned long long>(g_video_limits.maxBufferSize), g_video_limits.maxTextureDimension2D);
+        return false;
+    }
     const auto replay_copy_source=g_replay_verify?WGPUBufferUsage_CopySrc:WGPUBufferUsage_None;
     int requested_scale = 1;
     const int limit = native_video::supported_scale(g_video_limits.maxStorageBufferBindingSize, g_video_limits.maxBufferSize);
@@ -4715,7 +5113,10 @@ bool init(Mode m, const SurfaceTarget *target) {
     if (g_hud_qa_no_encounter_fallback)
         std::fprintf(stderr,"[native-hud] QA: verified encounter draws show native failures without GS fallback\n");
     g_hd.enable_original_tracking(true);
-    at1::hud_packets::enabled.store(g_hd.tracking(),std::memory_order_release);
+    {
+        std::lock_guard lock(at1::hud_packets::mutex);
+        at1::hud_packets::enabled.store(g_hd.tracking(),std::memory_order_release);
+    }
     if(!g_hd.tracking()) {
         std::fprintf(stderr,"[native-hud] source shadow unavailable; original HUD retained\n");
     }
@@ -4802,20 +5203,19 @@ bool init(Mode m, const SurfaceTarget *target) {
     std::fprintf(stderr, "[gpu] %d shaders compiled in %.0f ms\n", compiled_pipelines, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_start).count());
     ensure_capacity();
 
-    if (g_render_percent && !g_bench.configured && !g_profile_out &&
-        target) {
+    if (window_scene) {
         hw::Context hc{g_device, g_queue, g_vram, g_tables, g_clut, g_layout, g_scale, kGsShader};
         g_pc_scene = hw::scene_init(hc);
         if (!g_pc_scene) throw std::runtime_error("native PC scene initialization failed");
         if (g_pc_scene) {
             const auto rect = native_video::fit(static_cast<int>(target->width), static_cast<int>(target->height), g_options.widescreen);
             const auto size = native_video::scene_extent(rect.width, rect.height, g_render_percent);
-            if (size.width <= g_video_limits.maxTextureDimension2D && size.height <= g_video_limits.maxTextureDimension2D)
-                hw::scene_extent(size.width, size.height, native_video::kAt1RasterWidth, native_video::kAt1RasterHeight, g_options.widescreen);
+            hw::scene_extent(size.width, size.height, native_video::kAt1RasterWidth, native_video::kAt1RasterHeight, g_options.widescreen);
         }
     }
     g_mode = m;
     g_current_mode = m;
+    if (m == Mode::primary) atlas_dma::consumer = draw_atlas_cell_u;
     startup.completed = true;
     return true;
 }
@@ -5029,12 +5429,13 @@ struct Window {
 // It shares the existing material resolver and immutable command ordering,
 // but never dispatches a GS raster or marks canonical VRAM as written.
 void draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache &cache,
-                           std::uint32_t (&record)[kPrimWords],const hse::RasterKey *hse_key) {
+                           std::uint32_t (&record)[kPrimWords],const hse::RasterKey *hse_key,
+                           const std::uint32_t *s) {
     if (!g_pc_scene || !hw::scene_unclipped_visible(cache.setup,record)) return;
     hse::raster_decline(hse_key,hse::RasterStage::hw_only);
     emit_all();
     auto &b=g_batch;
-    const auto *s=cache.setup;
+
     b.fbp=s[1]; b.fbw=s[2]; b.fpsm=s[3]; b.zbp=s[5]; b.zpsm=s[6];
     b.zte=(s[0]&512u)!=0; b.zwrite=b.zte && !(s[0]&32u);
     // Material hazards conservatively cover the source target. These bounds
@@ -5045,7 +5446,9 @@ void draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache
     if (hd_material_tracking()) b.hd.push_back(hd_request(st,attr));
     record[0]=0; record[2]=0; record[3]=std::uint32_t(b.maxx)|(std::uint32_t(b.maxy)<<16);
     b.prims.append(record,kPrimWords);
+
     const auto material=plan_hd(1);
+    note_clut_setup(b.setups.data()); // native-only off-scissor draw has no canonical raster
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
     const hw::SceneBatch batch{b.prims.data(),1,b.setups.data(),1,b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,b.zte,b.zwrite,
                                b.minx,b.miny,b.maxx,b.maxy,nullptr,0,frame_count()};
@@ -5054,7 +5457,40 @@ void draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache
     reset_batch(); // discard the temporary shape; canonical queue is unchanged
 }
 
-void draw(const State &st, const Vertex *v, int count) {
+static void append_fringe_neighbour(Batch &b, const std::uint32_t (&shape)[kPrimWords],
+                                    const q38_source::Receipt *source, std::optional<FringeProof> proof,
+                                    const State &st) {
+    const auto &c = st.ctx[0]; // q38_source::neighbour proved PRMODECONT/context 0
+    if (!source || !proof || proof->epoch != source->epoch || proof->invocation != source->invocation ||
+        proof->commands != g_commands.size() || !fringe_proof_current(*proof,b,b.prims.size()/kPrimWords) ||
+        (c.clamp & 15u) != 5u || ((c.tex1 >> 2) & 7u) || ((c.tex1 >> 5) & 15u) != 3u) {
+        append_batch_shape(b,shape,nullptr,source);
+        return;
+    }
+    auto &position = proof->position;
+    position.material.tex1 = c.tex1;
+    hw::FringeCandidate lower{position,position.material,{},{}};
+    State state = st; // no TEX0/CLD write; these are native-only records
+    state.ctx[0].tex0 = source->tex0;
+    make_setup(state,st.prim,lower.setup.data());
+    auto &r = lower.primitive;
+    const auto &a = source->lower[0], &z = source->lower[1];
+    const auto &rgba = source->pack_rgba;
+    const int ofx = c.xyoffset & 65535u, ofy = (c.xyoffset >> 32) & 65535u;
+    r[1] = 1;
+    r[4] = f2u((int(a.x)-ofx)/16.0f); r[5] = f2u((int(a.y)-ofy)/16.0f);
+    r[6] = f2u((int(z.x)-int(a.x))/16.0f); r[7] = f2u((int(z.y)-int(a.y))/16.0f);
+    r[11] = 255u<<8; // original flat writer's fog byte, proved by Q38 source admission
+    r[13] = rgba[0] | rgba[1]<<8 | rgba[2]<<16 | rgba[3]<<24;
+    r[15] = f2u(float(a.u)); r[16] = f2u(float(a.v));
+    r[18] = f2u(float(z.u)); r[19] = f2u(float(z.v)); r[20] = f2u(1.f); r[24] = z.z;
+    append_batch_shape(b,shape,&lower,source);
+    b.fringe_proof = std::move(proof);
+}
+
+static void draw_impl(const State &st, const Vertex *v, int count, const atlas_dma::Cell *cell) {
+    const auto *q38_neighbour=q38_source::neighbour(st,v,count);
+    auto fringe_proof = q38_neighbour ? std::exchange(g_fringe_at_tag,{}) : std::nullopt;
     const auto *const hse_key=hse::raster_scope?hse::take_raster(&st,v,count):nullptr;
     if (g_image.active && !g_image.pending.empty()) flush_image();
     if (draw_original_hud(st,v,count))return;
@@ -5085,6 +5521,19 @@ void draw(const State &st, const Vertex *v, int count) {
         }
     }
     const std::uint32_t *setup = cache.setup;
+    std::array<std::uint32_t,kSetupWords> cell_setup;
+    const bool clamp_cell = [&] {
+        if (!cell || prim!=4 || count!=3 || cache.mip[0] || g_hd.source_keys() ||
+            (g_hd.enabled() && !g_hd.locale_only_palette_tracking())) return false;
+        std::array<std::uint32_t,2> bounds;
+        if (!native_sprite_sampling::atlas_cell_u(setup,*cell,v,bounds)) return false;
+        // Immutable per-material setup for both rasterizers. Hazard tracking
+        // and the source-key request retain the real registers and footprint.
+        std::copy_n(setup,kSetupWords,cell_setup.begin());
+        cell_setup[7]=bounds[0]; cell_setup[18]=bounds[1];
+        setup=cell_setup.data();
+        return true;
+    }();
     const std::uint32_t flags = cache.flags;
     const bool fst = flags & 16u, iip = flags & 1u;
     const int ofx = static_cast<int>(c.xyoffset & 0xFFFFu), ofy = static_cast<int>((c.xyoffset >> 32) & 0xFFFFu);
@@ -5161,12 +5610,13 @@ void draw(const State &st, const Vertex *v, int count) {
     default:
         return;
     }
+
     minx = std::max(minx, 0);
     miny = std::max(miny, 0);
     maxx = std::min(maxx, 2047);
     maxy = std::min(maxy, 2047);
     if (minx > maxx || miny > maxy) {
-        draw_native_unclipped(st,attr,cache,rec,hse_key);
+        draw_native_unclipped(st,attr,cache,rec,hse_key,setup);
         hse::raster_decline(hse_key,hse::RasterStage::culled);
         return;
     }
@@ -5271,7 +5721,7 @@ void draw(const State &st, const Vertex *v, int count) {
         : battle::no_caption;
     const bool same_caption = !track_battle || (!b.battle_caption.empty() && b.battle_caption.back()==caption);
     std::uint32_t setup_index;
-    if (setups && b.setup_serial == cache.serial && same_caption) {
+    if (setups && !clamp_cell && b.setup_serial == cache.serial && same_caption) {
         // the setup words did not change since the shape that wrote the last entry (the cache is only rebuilt in the block at the top)
         setup_index = static_cast<std::uint32_t>(setups - 1);
     } else {
@@ -5290,7 +5740,8 @@ void draw(const State &st, const Vertex *v, int count) {
                 ++(cache.mip_top ? g_mip_setups : g_filter_setups);
             }
         }
-        b.setup_serial = cache.serial;
+        // An unmarked primitive sharing TEX0 may belong to the next cell.
+        b.setup_serial = clamp_cell ? 0 : cache.serial;
     }
     if (cache.mip[0]) ++(cache.mip_top ? g_mip_shapes : g_filter_shapes);
     if (flags & 2u) {
@@ -5377,7 +5828,18 @@ void draw(const State &st, const Vertex *v, int count) {
     rec[0] = setup_index;
     rec[2] = static_cast<std::uint32_t>(minx) | (static_cast<std::uint32_t>(miny) << 16);
     rec[3] = static_cast<std::uint32_t>(maxx) | (static_cast<std::uint32_t>(maxy) << 16);
-    b.prims.append(rec, kPrimWords);
+    if (g_pc_scene && prim==6 && count==2) {
+        if (const auto *p=at1::hud_packets::active_portrait; p && p->first.portrait.invocation &&
+            at1::hud_packets::current(*p)) {
+            const auto xyz=[](const Vertex &a) {return std::uint64_t(a.x)|(std::uint64_t(a.y)<<16)|(std::uint64_t(a.z)<<32);};
+            if (xyz(v[0])==p->first.actual && xyz(v[1])==p->second.actual) {
+                if (b.portrait_count==b.portraits.size()) b.portrait_overflow = true;
+                else b.portraits[b.portrait_count++] = {std::uint32_t(b.prims.size()/kPrimWords),p->first};
+            }
+        }
+    }
+    if (g_pc_scene && !cell && q38_neighbour) append_fringe_neighbour(b,rec,q38_neighbour,std::move(fringe_proof),st);
+    else append_batch_shape(b,rec);
     static_assert(kPrimWords==28&&kSetupWords==40);
     if(at1_scene_provenance::active.claim&&!g_hd.enabled()&&!g_profile_out)
         at1_scene_provenance::gpu_shape(g_serial,b.prims.begin+b.prims.size()-kPrimWords,rec[1]&kKindMask);
@@ -5398,6 +5860,14 @@ void draw(const State &st, const Vertex *v, int count) {
         g_why = kWhySize;
         emit_all();
     }
+}
+
+void draw(const State &st, const Vertex *v, int count) {
+    draw_impl(st,v,count,nullptr);
+}
+
+static void draw_atlas_cell_u(const State &st, const Vertex *v, int count, atlas_dma::Cell cell) {
+    draw_impl(st,v,count,&cell);
 }
 
 namespace {
@@ -5545,31 +6015,36 @@ void local_copy(const State &s) {
     const std::uint64_t buf = s.bitbltbuf, pos = s.trxpos, reg = s.trxreg;
     const std::uint32_t w = static_cast<std::uint32_t>(reg) & 0xFFFu, h = static_cast<std::uint32_t>(reg >> 32) & 0xFFFu;
     if (!w || !h) return;
-    if (g_pc_scene) {
-        const int dx = static_cast<int>(pos >> 32) & 0x7FF, dy = static_cast<int>(pos >> 48) & 0x7FF;
-        const Range to = pages(std::uint32_t(buf >> 32) & 0x3FFFu, std::uint32_t(buf >> 48) & 0x3Fu, std::uint32_t(buf >> 56) & 0x3Fu,
-                               dx, dy, dx + static_cast<int>(w) - 1, dy + static_cast<int>(h) - 1);
-        hw::scene_writer(to.lo, to.hi, std::uint32_t(buf >> 56) & 0x3Fu);
-    }
-
-    if (stat::g_on) stat::local_copy(static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu,
-                                     static_cast<int>(pos >> 32) & 0x7FF, static_cast<int>(pos >> 48) & 0x7FF, w, h);
-    mark_rendered(pages(static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu,
-                        static_cast<int>(pos >> 32) & 0x7FF, static_cast<int>(pos >> 48) & 0x7FF, (static_cast<int>(pos >> 32) & 0x7FF) + static_cast<int>(w) - 1,
-                        (static_cast<int>(pos >> 48) & 0x7FF) + static_cast<int>(h) - 1));
+    const auto dbp = std::uint32_t(buf >> 32) & 0x3FFFu, dbw = std::uint32_t(buf >> 48) & 0x3Fu,
+               dpsm = std::uint32_t(buf >> 56) & 0x3Fu;
+    const auto dx = std::uint32_t(pos >> 32) & 0x7FFu, dy = std::uint32_t(pos >> 48) & 0x7FFu;
+    if (stat::g_on) stat::local_copy(dbp, dbw, dpsm, dx, dy, w, h);
+    const auto destination = [&](auto visit) { for_each_copy_write_range(dbp, dbw, dpsm, dx, dy, w, h, visit); };
+    destination([&](const Range &to) {
+        if (g_pc_scene) hw::scene_writer(to.lo, to.hi, dpsm);
+        mark_rendered(to);
+    });
     if (hd_tracking()) {
         const std::uint32_t from[7] = {std::uint32_t(buf)&16383u,std::uint32_t(buf>>16)&63u,std::uint32_t(buf>>24)&63u,
                                       std::uint32_t(pos)&2047u,std::uint32_t(pos>>16)&2047u,w,h};
         const std::uint32_t to[8] = {std::uint32_t(buf>>32)&16383u,std::uint32_t(buf>>48)&63u,std::uint32_t(buf>>56)&63u,
                                     std::uint32_t(pos>>32)&2047u,std::uint32_t(pos>>48)&2047u,w,h,std::uint32_t(pos>>59)&3u};
-        if (g_hd.tracking()) g_hd.local_copy(from,to);
+        if (g_hd.tracking()) {
+            std::uint32_t pw, ph;
+            page_size(dpsm,pw,ph);
+            const auto pitch = std::max(1u,dbw*64/pw)*pw;
+            const auto bytes = pages(dbp,dbw,dpsm,dx,dy,dx+w-1,dy+h-1);
+            // Copy dispatches are ordered, but duplicate destinations are
+            // not, and a copy clipped by scratch has no full CPU witness.
+            const auto pixels = std::uint64_t(w)*h;
+            if (g_pc_scene && (dx+w > std::min(2048u,pitch) || dy+h > 2048u || bytes.hi > kMemorySize ||
+                pixels > (2u<<20) || pixels*g_scale*g_scale > std::uint64_t(g_copy_words)+2ull*g_field_words)) {
+                destination([&](const Range &r) { g_hd.invalidate(r.lo,r.hi,fringe_transfer_mask(dpsm)); });
+            } else g_hd.local_copy(from,to);
+        }
         if (g_battle_probe.tracking()) g_battle_probe.local_copy(from,to);
     }
-    if (g_dec_on)
-        stamp_pages(pages(static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu,
-                          static_cast<int>(pos >> 32) & 0x7FF, static_cast<int>(pos >> 48) & 0x7FF, (static_cast<int>(pos >> 32) & 0x7FF) + static_cast<int>(w) - 1,
-                          (static_cast<int>(pos >> 48) & 0x7FF) + static_cast<int>(h) - 1),
-                    true);
+    if (g_dec_on) destination([](const Range &to) { stamp_pages(to, true); });
     const std::uint32_t read = push_params({static_cast<std::uint32_t>(buf) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 16) & 0x3Fu, static_cast<std::uint32_t>(buf >> 24) & 0x3Fu,
                                             static_cast<std::uint32_t>(pos) & 0x7FFu, static_cast<std::uint32_t>(pos >> 16) & 0x7FFu, w, h});
     const std::uint32_t write = push_params({static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu,
@@ -5579,7 +6054,47 @@ void local_copy(const State &s) {
     dispatch_linear(kCopyWrite, w * h * g_scale * g_scale, write);
 }
 
+static void fringe_before_neighbour_clut(const q38_source::Receipt &source, std::uint64_t upper) {
+    g_fringe_at_tag.reset();
+    static const bool skipped_writer = [] { const auto *p = std::getenv("PS2_GPU_SKIP"); return p && *p; }();
+    const auto tex0 = source.tex0;
+    if (!g_pc_scene || g_mode != Mode::primary || skipped_writer || g_bench.configured || g_profile_out ||
+        !q38_source::current(source) || upper != q38_source::word<std::uint64_t>(source.packet.data()+32) ||
+        (upper >> 61) != 1 || (tex0 >> 51) != (1u << 10)) return;
+    const auto tw = unsigned(tex0 >> 26)&15u, th = unsigned(tex0 >> 30)&15u;
+    if (tw > 10 || th > 10) return;
+    const auto taps = [](unsigned a, unsigned b, unsigned size) {
+        // Convex interpolation of FST endpoints. Include both bilinear
+        // taps plus rounding at integer endpoints, then ordinary CLAMP.
+        const auto lo = std::clamp(int(std::min(a,b)/16)-1,0,int(size)-1);
+        const auto hi = std::clamp(int(std::max(a,b)/16)+1,0,int(size)-1);
+        return std::pair{unsigned(lo),unsigned(hi)};
+    };
+    const auto &a = source.lower[0], &b = source.lower[1];
+    if (a.x >= b.x || a.y >= b.y || b.x > 65535 || b.y > 65535 || a.z > 0xffffff || b.z > 0xffffff ||
+        std::max({a.u,a.v,b.u,b.v}) > 0x3fff ||
+        std::ranges::any_of(source.pack_rgba,[](unsigned c) { return c>255; })) return;
+    const auto [x0,x1] = taps(a.u,b.u,1u<<tw);
+    const auto [y0,y1] = taps(a.v,b.v,1u<<th);
+    const at1::hd::TextureRect rect{x0,y0,x1-x0+1,y1-y0+1};
+    const auto indices = pages(unsigned(tex0)&0x3fff, unsigned(tex0>>14)&63u, PSMT4HL, x0,y0,x1,y1);
+    const auto palette = pages(unsigned(tex0>>37)&0x3fff, 1, PSMCT32, 0,0,7,1);
+    if (indices.hi > kMemorySize || palette.hi > kMemorySize) return; // no source wrap/alias
+    auto shadow = g_hd.observe_fringe_shadow(tex0,rect);
+    if (!shadow || shadow->alpha_max() > 128) return;
+    const auto position = hw::scene_fringe_position({source.epoch,shadow->stamp(),tex0,0,shadow->alpha_max(),true},
+                                                   fringe_prefix_setup(g_batch));
+    const auto prefix = g_batch.prims.size()/kPrimWords;
+    FringeProof proof{source.epoch,source.invocation,g_serial,g_commands.size(),prefix,rect,indices,palette,*shadow,position};
+    if (position.lifetime && fringe_pending_clear(proof) && fringe_prefix_clear(proof,g_batch,prefix))
+        g_fringe_at_tag = std::move(proof);
+}
+
 void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
+    // Exact scope: PRE only sets PRIM/Q, then PACKED RGBAQ, TEX0_1,
+    // UV/XYZF2, UV/XYZF2 (one kick). This is the first GPU side effect,
+    // before the original CLD can flush pending IMAGE or cut the batch.
+    if (const auto *source = q38_source::next_kick) fringe_before_neighbour_clut(*source,tex0);
     const GifWork::Scope sample(GifWork::clut);
     const bool observe = observe_locale_clut();
     const bool pending_image = observe && g_image.active;
@@ -5613,7 +6128,10 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
     bool full = false;
     std::uint32_t full_loads = 0;
     double full_ms = 0;
-    if (g_clut_loads + 2 >= kClutSlots) {
+    // Reused requests returned above. Before the next real load, submit the
+    // older slot's dependent draws and any staged native scene work in order.
+    // The slot itself survives; the triggering load inherits it on the queue.
+    if (g_clut_loads >= kClutSubmitLoads) {
         full = true;
         if (auto *work=GifWork::active) ++work->clut_full;
         const bool time_full = observe && GifWork::active;
@@ -5650,6 +6168,7 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
     if (g_battle_probe.tracking()) g_battle_probe.palette_load(op.rec);
     if (g_dec_on) id_clut(op.rec);
     remember_current_clut(op.rec, observe);  // after queue_pre flushed any pending source writer
+    g_clut_use[next] = clut_unseen;
     g_clut_slot = next;
     ++g_clut_loads;
 }
@@ -5921,6 +6440,8 @@ void stats() {
     if (whole_hits || whole_fills || whole_fallbacks)
         std::fprintf(stderr,"[native-new-game-io] resident_reads=%llu host_uploads=%llu arena_fallback=%llu\n",
                      whole_hits, whole_fills, whole_fallbacks);
+    std::fprintf(stderr,"[gpu] CLUT: %llu superseded direct-color dispatches omitted\n",
+                 static_cast<unsigned long long>(g_clut_dispatches_covered));
     const auto &title=g_title_backdrop;
     if(load(title.one)||load(title.two)||load(title.direct)) {
         std::fprintf(stderr,"[native-title] admitted_one=%llu admitted_two=%llu admitted_direct=%llu layers=%llu content_hits=%llu content_misses=%llu\n",
@@ -6032,6 +6553,15 @@ static bool scene_extent_fits(native_video::SceneExtent extent) {
     const auto limit=std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize);
     return extent.width && extent.height && extent.width<=g_video_limits.maxTextureDimension2D &&
         extent.height<=g_video_limits.maxTextureDimension2D && scene_copy_pitch(extent)<=limit/extent.height;
+}
+
+static bool window_scene_extents_fit(std::uint32_t width, std::uint32_t height, int percent) {
+    // Admit both the original 4:3 movie source and the configured scene aspect.
+    for (const bool wide : {false, g_options.widescreen}) {
+        const auto view = native_video::fit(int(width), int(height), wide);
+        if (!scene_extent_fits(native_video::scene_extent(view.width, view.height, percent))) return false;
+    }
+    return true;
 }
 
 static bool prepare_surface(const SurfaceTarget &target) {
@@ -6182,6 +6712,7 @@ bool attach_surface(const SurfaceTarget &target) {
     wgpuShaderModuleRelease(module);
     wgpuPipelineLayoutRelease(pipeline_layout);
     g_blit_params = make_buffer(32, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+    post::g_blit_valid = false;
     WGPUBindGroupEntry be[2] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
     be[0].binding = 0;
     be[0].buffer = g_scratch;
@@ -6220,12 +6751,7 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
     int checked=0;
     if (!native_video::render_percent(std::to_string(render_percent).c_str(),checked) || frame_latency<0 || frame_latency>8)
         return "Invalid live presentation setting";
-    // The current source can be 4:3 (FMV) or 16:9. Keep both within limits.
-    for (const bool wide:{false,g_options.widescreen}) {
-        const auto view=native_video::fit(int(width),int(height),wide);
-        if (!scene_extent_fits(native_video::scene_extent(view.width,view.height,checked)))
-            return "Render scale exceeds GPU limits";
-    }
+    if (!window_scene_extents_fit(width, height, checked)) return "Render scale exceeds GPU limits";
     WGPUSurfaceCapabilities caps=WGPU_SURFACE_CAPABILITIES_INIT;
     const auto mode=surface_capabilities(g_adapter,caps) ? choose_surface_mode(caps,present_mode,present_mode==g_boot_present_request)
                                                         : WGPUPresentMode_Undefined;
@@ -6399,11 +6925,17 @@ static bool capture_scene_audit(std::uint64_t frame) {
     return audit.take(frame);
 }
 
+static native_video::Rect original_output_rect() {
+    return native_video::fit(static_cast<int>(g_surface_width), static_cast<int>(g_surface_height), false);
+}
+
 static void audit_scene(std::uint64_t frame, bool sealed, bool non_movie_source,
                         const std::uint32_t (&blit)[8], const char *reason,
-                        const std::uint32_t (&detail)[6]) {
-    std::fprintf(stderr, "[at1-scene-audit] frame=%llu route=%s raster=%ux%u viewport=%ux%u wide_source=%u detail=%x,%x,%x,%x,%x,%x reason=%s\n",
+                        const std::uint32_t (&detail)[6], const native_video::Rect &candidate) {
+    const auto fitted = sealed ? candidate : original_output_rect();
+    std::fprintf(stderr, "[at1-scene-audit] frame=%llu route=%s raster=%ux%u viewport=%ux%u fitted=%dx%d+%d,%d wide_source=%u detail=%x,%x,%x,%x,%x,%x reason=%s\n",
                  static_cast<unsigned long long>(frame), sealed ? "pc" : "gs", blit[0], blit[1], blit[5], blit[6],
+                 fitted.width, fitted.height, fitted.x, fitted.y,
                  unsigned(non_movie_source), detail[0], detail[1], detail[2], detail[3], detail[4], detail[5], reason);
 }
 
@@ -6413,7 +6945,7 @@ bool seal_pc_scene(const DisplaySource &src, const native_video::Rect &rect, std
     if (!g_pc_scene) {
         if (audit) {
             const std::uint32_t detail[6]{};
-            audit_scene(source_frame, false, non_movie_source, blit, "PC scene disabled", detail);
+            audit_scene(source_frame, false, non_movie_source, blit, "PC scene disabled", detail, rect);
         }
         return false;
     }
@@ -6462,7 +6994,7 @@ bool seal_pc_scene(const DisplaySource &src, const native_video::Rect &rect, std
     if (audit) {
         const char *reason = sealed ? scene.reason : !fits ? "PC target exceeds limits" :
                              !scene.width ? scene.reason : "PC seal resources unavailable";
-        audit_scene(source_frame, sealed, non_movie_source, blit, reason, scene.detail);
+        audit_scene(source_frame, sealed, non_movie_source, blit, reason, scene.detail, rect);
         if (sealed && scene.ct16_effects)
             std::fprintf(stderr, "[at1-scene-ct16] frame=%llu draws=%u\n",
                          static_cast<unsigned long long>(source_frame), scene.ct16_effects);
@@ -6495,20 +7027,26 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     const std::uint32_t current = field_base(g_field), previous = field_base(g_field + 1);
     static const bool weave_off = std::getenv("PS2_NO_DEINTERLACE") != nullptr;
     const bool blend = src.halved && g_have_previous && g_last_width == src.width && g_last_height == src.height && !weave_off;
-    const std::uint32_t param = display_params(src, current);
-    push_display(src, param);
+    // An admitted native progressive picture resolves into g_scene_pixels,
+    // not the GS field buffer. Keep the original dispatch for field scanout
+    // and explicit replay/benchmark observers; otherwise queue it only if
+    // scene admission fails. The fallback still sees the current GS image.
+    const bool keep_gs_display = src.halved || g_bench.configured;
+    if (keep_gs_display) push_display(src, display_params(src, current));
     const bool requested_wide = aspect_override < 0 ? g_options.widescreen : aspect_override != 0;
     auto rect = native_video::fit(static_cast<int>(g_surface_width), static_cast<int>(g_surface_height), requested_wide);
     std::uint32_t blit[8] = {src.width * g_scale, src.height * g_scale, current, previous, blend ? 1u : 0u,
                                   static_cast<std::uint32_t>(rect.width), static_cast<std::uint32_t>(rect.height),
                                   native_video::presentation_options(ps2::video_options(), g_render_percent != 0)};
     g_picture.pc_scene = seal_pc_scene(src, rect, blit, frame, aspect_override == 1);
+    const bool gs_display = keep_gs_display || !g_picture.pc_scene;
+    if (!keep_gs_display && gs_display) push_display(src, display_params(src, current));
     // The canonical source is still original 4:3. Only a complete native
     // scene may fill the wide view; a refused/unsupported frame is pillarboxed.
     const bool widescreen = requested_wide && g_picture.pc_scene;
     g_picture.source_viewport_matches = requested_wide == widescreen;
     if (!g_picture.pc_scene) {
-        rect = native_video::fit(static_cast<int>(g_surface_width),static_cast<int>(g_surface_height),false);
+        rect = original_output_rect();
         blit[5] = static_cast<std::uint32_t>(rect.width);
         blit[6] = static_cast<std::uint32_t>(rect.height);
         report_raster(src,rect);
@@ -6530,7 +7068,9 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     g_picture.widescreen = widescreen;
     std::memcpy(g_picture.blit, blit, sizeof blit);
     ++g_field;
-    g_have_previous = true;
+    // A transition to field scanout cannot blend unwritten scratch data.
+    // The first field after a native-only progressive source is current-only.
+    g_have_previous = gs_display;
     g_last_width = src.width;
     g_last_height = src.height;
     if (log.on) log.lap(log.flush);
@@ -6549,7 +7089,7 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
         if (frame) native_pointer_presented(frame, false); // cap retirement is not a native error
         return true;
     }
-    g_live_submissions.admit(); // don't hold a swapchain image across a backlog wait
+    g_live_submissions.admit("source-surface", frame); // don't hold a swapchain image across a backlog wait
     start_present(frame);
     static FakeStatus fake;
     WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
@@ -6561,9 +7101,11 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     else {
         wt::Scope s(wt::kAcquire);
         require_live_device();
+        const LiveStep step{LiveStep::acquire, "source-surface", frame, 0, g_live_submissions.size};
         wgpuSurfaceGetCurrentTexture(g_surface, &st);
     }
     ps2::hitch::enter_present_stage(nullptr);
+    require_live_device(); // device loss is not a recoverable stale swapchain image
     const double acquire_ms = std::chrono::duration<double, std::milli>(PresentLog::Clock::now() - acquire_from).count();
     if (log.on) log.lap(log.acquire);
     const bool reconfigure = note_acquire(st.status, acquire_ms);
@@ -6575,6 +7117,7 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
         return true;
     }
     WGPUTextureView target = wgpuTextureCreateView(st.texture, nullptr);
+    require_live_device(); // losing the device during view creation makes discard unsafe
     if (!target) {
         wgpuTextureRelease(st.texture);
         submit();
@@ -6588,17 +7131,18 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     post::g_present_texture = nullptr;
     if (log.on) log.lap(log.submit);
     if (!post::g_presented_async) {  // else the submit thread presents it and releases the texture (post)
-        bool presented = false;
+        WGPUStatus status;
         ps2::hitch::enter_present_stage("presenting the picture (wgpuSurfacePresent)");
         {
             wt::Scope s(wt::kPresent);
             require_live_device();
-            presented = wgpuSurfacePresent(g_surface) == WGPUStatus_Success;
+            const LiveStep step{LiveStep::present, "source-surface", frame, 0, g_live_submissions.size};
+            status = wgpuSurfacePresent(g_surface);
         }
-        require_live_device();
+        require_presented(status, "source-surface", frame);
         // Browser implicit presentation is not an established native ack point.
-        acknowledge_present(frame, presented, g_encoded_window_receipts, g_picture.source_viewport_matches);
-        if (g_present_capture.pending()) g_present_capture.complete(g_device, presented);
+        acknowledge_present(frame, true, g_encoded_window_receipts, g_picture.source_viewport_matches);
+        if (g_present_capture.pending()) g_present_capture.complete(g_device, true);
         ps2::hitch::enter_present_stage(nullptr);
         if (log.on) log.lap(log.present);
         if (const double ms = std::chrono::duration<double, std::milli>(PresentLog::Clock::now() - submit_from).count(); ms > kSlowMs) {
@@ -6798,12 +7342,9 @@ bool present_again() {
     post::drain();
     // Admission is before acquire (a capped acquired DX12 image would be stranded).
     if (!host_presentation::begin()) return false;
-    // A timer may arrive between GS packets, unlike the old paused-menu redraw.
-    // submit() retires arena/CLUT/decode storage: first emit every outstanding
-    // upload and batch referencing it. Retained display fields stay disjoint;
-    // this does not run display_params or advance source/deinterlace history.
-    flush_all();
-    g_live_submissions.admit(); // after flush, before taking a source token or surface image
+    // A timer may arrive between GS packets. Pending guest recording is not
+    // part of the already submitted source, even on its first scheduled present.
+    g_live_submissions.admit("retained", g_picture.frame); // before taking a source token or surface image
     // Fields, deinterlace selection and resolved DAR belong to the source.
     // Destination dimensions and host-only postfilter follow live settings.
     const auto rect = native_video::fit(static_cast<int>(g_surface_width), static_cast<int>(g_surface_height), g_picture.widescreen);
@@ -6811,7 +7352,6 @@ bool present_again() {
     post::g_blit[5] = static_cast<std::uint32_t>(rect.width);
     post::g_blit[6] = static_cast<std::uint32_t>(rect.height);
     post::g_blit[7] = native_video::presentation_options(ps2::video_options(), g_render_percent != 0) | (g_picture.pc_scene ? kBlitScene : 0u); // live look on enlargement
-    post::g_blit_pending = true;
     const bool midpoint=g_owned_midpoint.group&&
         g_owned_midpoint.surface_width==g_surface_width&&g_owned_midpoint.surface_height==g_surface_height&&
         midpoint_source_current(g_owned_midpoint.frame,g_owned_midpoint.serial_floor);
@@ -6827,8 +7367,10 @@ bool present_again() {
     else {
         wt::Scope s(wt::kAcquire);
         require_live_device();
+        const LiveStep step{LiveStep::acquire, "retained", g_picture.frame, 0, g_live_submissions.size};
         wgpuSurfaceGetCurrentTexture(g_surface, &st);
     }
+    require_live_device();
     const double acquire_ms = std::chrono::duration<double, std::milli>(PresentLog::Clock::now() - acquire_from).count();
     const bool reconfigure = note_acquire(st.status, acquire_ms);
     if ((st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal && st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) || !st.texture) {
@@ -6840,6 +7382,7 @@ bool present_again() {
         return false;
     }
     WGPUTextureView target = wgpuTextureCreateView(st.texture, nullptr);
+    require_live_device();
     if (!target) {
         wgpuTextureRelease(st.texture);
         if(midpoint)start_present(0); // finish the admitted attempt without losing the newer source
@@ -6849,6 +7392,7 @@ bool present_again() {
     }
     // The existing async job carries the exact token, words and surface handles;
     // enqueue is not completion. drain() precedes replacement/reset/next acquire.
+    post::g_blit_pending = true;
     post::g_present_texture = st.texture;
     {
         struct ResetOwnedRepeat {
@@ -6860,20 +7404,24 @@ bool present_again() {
             else frame=g_pending_present_frame.exchange(0); // stale sample: present and ACK the newer original now
             start_present(frame);
         }
-        submit(target, frame);
+        submit_retained_picture(target, frame);
     }
     if(midpoint)retire_owned_midpoint();
     post::g_present_texture = nullptr;
     if (post::g_presented_async) return false; // not yet a known native success
-    bool presented = false;
+    WGPUStatus status;
     require_live_device();
-    presented = wgpuSurfacePresent(g_surface) == WGPUStatus_Success;
-    require_live_device();
-    acknowledge_present(frame, presented, g_encoded_window_receipts, g_picture.source_viewport_matches);
-    if (g_present_capture.pending()) g_present_capture.complete(g_device, presented);
+    {
+        const LiveStep step{LiveStep::present, "retained", g_picture.frame, 0, g_live_submissions.size};
+        wt::Scope s(wt::kPresent);
+        status = wgpuSurfacePresent(g_surface);
+    }
+    require_presented(status, "retained", g_picture.frame);
+    acknowledge_present(frame, true, g_encoded_window_receipts, g_picture.source_viewport_matches);
+    if (g_present_capture.pending()) g_present_capture.complete(g_device, true);
     wgpuTextureViewRelease(target);
     wgpuTextureRelease(st.texture);
-    return presented;
+    return true;
 }
 
 double busy_ms() {

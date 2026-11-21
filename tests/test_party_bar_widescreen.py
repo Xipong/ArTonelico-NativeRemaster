@@ -26,13 +26,26 @@ def main():
   labels=re.findall(r'^(L_[A-F0-9]+):',body,re.M)
   body=re.sub(r'if \(t - 0x[0-9A-F]+u < 16384u\).*?\[\[clang::musttail\]\] return dispatch\(c, 0u, depth\);', 'switch(t){'+''.join(f'case 0x{x[2:]}:goto {x};' for x in labels)+'default:throw std::runtime_error("unexpected local dispatch");}',body)
   if name=='solid':
+   observer='ps2::at1_widescreen::session().party_bar_xyz(c, c.r[14].d[0])'
+   assert body.count('(void)'+observer+';')==2
+   body=body.replace('(void)'+observer+';',f'party_layout::observe(c.r[13].w[0]+8, c.r[14].d[0], {observer});')
    body=body.replace('L_0010F6F8:\n','L_0010F6F8:\n observe_solid(c);\n')
   bodies+=f'void {name}(Cpu&c,unsigned depth){{\n'+body+'}\n'
- fixture=(ROOT/'tests/party_bar_widescreen.cpp').read_text().replace('// PRODUCERS',bodies)
+ fixture=(ROOT/'tests/party_bar_widescreen.cpp').read_text().replace('// PRODUCERS','#include "party_layout_capture.hpp"\n'+bodies)
+ copy='std::memcpy(packet.data(),g_ram+buffer,bytes)'
+ assert fixture.count(copy)==1
+ fixture=fixture.replace(copy,'party_layout::read(packet,buffer,bytes,7,current)')
  with tempfile.TemporaryDirectory() as d:
   q=Path(d);(q/'test.cpp').write_text(fixture)
   flags=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie'] if os.environ.get('AT1_SYSTEM_MENU_SANITIZE')=='1' else []
-  inc=Path(os.environ.get('AT1_RUNTIME_INCLUDE','at1-items-target/upstream/runtime/runtime/include')).resolve()
-  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes',*flags,'-I'+str(ROOT/'native'),'-I'+str(inc),str(q/'test.cpp'),str(ROOT/'native/at1_widescreen.cpp'),'-o',str(q/'test')],check=True)
+  inc=Path(os.environ.get('AT1_RUNTIME_INCLUDE',ROOT/'upstream/runtime/runtime/include')).resolve()
+  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes',*flags,'-I'+str(ROOT/'tests'),'-I'+str(ROOT/'native'),'-I'+str(inc),str(q/'test.cpp'),str(ROOT/'native/at1_widescreen.cpp'),'-o',str(q/'test')],check=True)
   subprocess.run([str(q/'test'),str(elf)],check=True)
-if __name__=='__main__':main()
+
+
+def test_party_bar_widescreen(wide_stage):
+    main()
+
+
+if __name__ == '__main__':
+    main()

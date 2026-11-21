@@ -7,8 +7,7 @@ import test_battle_desktop_pointer as base
 
 OBSERVE=r'''
 unsigned post_fault=0;
-void observe(Cpu &c,bp::Seam seam){
- co.battle_observe(c,seam,ram());
+void fault_after_observe(Cpu &,bp::Seam seam){
  if(seam!=bp::Seam::before_target_selector||!post_fault)return;
  const auto fault=post_fault;post_fault=0;
  switch(fault){
@@ -27,6 +26,7 @@ void observe(Cpu &c,bp::Seam seam){
 '''
 MAIN=r''' 
 int main(int argc,char **argv){try{
+ after_observe=fault_after_observe;
  check(argc==2,"ELF");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
  bp::set_hooks({observe,pressed,kernel::set_battle_target_pointer_focus,
@@ -64,8 +64,8 @@ int main(int argc,char **argv){try{
  for(bool wide:{false,true}){
   transport.publish_environment({true,true,wide,7});target_birth();
   check(!transport.click(tick,100,100,true).owned,"target birth invented cancel surface");
-  target_present();
-  if(wide)check(!transport.click(tick,100,100,true).owned,"wide target cancel enabled");
+  target_present(0,false,true,!wide);
+  if(wide)check(!transport.click(tick,100,100,true).owned,"unproved wide target cancel enabled");
  }
  transport.publish_environment({true,true,false,7});birth();present();
  const auto blocked=transport.click(tick,100,100,true);desktop_input::PointerCommand command{};
@@ -80,9 +80,7 @@ def test_battle_target_original_cancel(tmp_path):
     old=base.HARNESS
     old_runtime=base.RUNTIME
     old_checked=base.checked
-    anchor='void observe(Cpu &c,bp::Seam seam){co.battle_observe(c,seam,ram());}'
-    assert old.count(anchor)==1
-    base.HARNESS=old[:old.index('int main(int argc,char **argv)')].replace(anchor,OBSERVE)+MAIN
+    base.HARNESS=old[:old.index('int main(int argc,char **argv)')]+OBSERVE+MAIN
     base.RUNTIME=base.ROOT/'upstream/runtime'
     def checked(args):
         args=list(map(str,args))

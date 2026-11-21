@@ -52,7 +52,8 @@ def prepare_dependencies(source_root, tmp_path):
     admission = admission[:admission.index('    at1::native_ui::PixelStream stream;')]
     assert 'draw_hud_caption(state,canvas,reason)' in admission
     admission = admission.replace('bool draw_native_ui(', 'bool fixture_native_ui(', 1)
-    (tmp_path / 'hud_caption_admission.inc').write_text(admission + '    return false;\n}\n')
+    (tmp_path / 'hud_caption_admission.inc').write_text(
+        admission + '    ++boundary::source_captions;\n    return true;\n}\n')
     return runtime, gpu
 
 

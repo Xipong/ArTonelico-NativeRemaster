@@ -15,6 +15,7 @@ import subprocess
 import time
 import zipfile
 from compare_frame_timing import load as load_frame_timing
+from summarize_pc_scene_audit import interval as scene_interval, summarize as summarize_scene_audit
 
 NEMO_ARRIVAL = '[at1-story] nemo-arrival source=Event/44.evd:dialogue/0 status=published'
 
@@ -152,19 +153,39 @@ def presentation_deadline(text: str) -> dict | None:
     return dict(recent_slots=count, late_p95_ms=p95, late_p99_ms=p99, resyncs=resyncs)
 
 
+def retain_frame_timing(source: Path, saved: Path, frames: int, generated: list[str]) -> dict:
+    # Preserve a bounded raw trace even if a crash left an incomplete row;
+    # the parser and acceptance gate below still require complete evidence.
+    if source.stat().st_size > 256 * (frames + 1):
+        raise ValueError('oversized frame log')
+    shutil.copyfile(source, saved)
+    generated.append(saved.name)
+    rows = load_frame_timing(saved)
+    return {'first_frame': next(iter(rows)), 'last_frame': next(reversed(rows)), 'samples': len(rows)}
+
+
 def present_capture_info(path: Path, frame: int) -> dict:
     with path.open('rb') as source:
         magic, metadata, dimensions, depth = (source.readline(256).rstrip(b'\n') for _ in range(4))
-        fields = re.fullmatch(rb'# native-wgpu-drawable source_frame=(\d+) gs=(\d+)x(\d+) viewport=(\d+),(\d+),(\d+),(\d+) blit_flags=0x[0-9a-fA-F]+', metadata)
+        fields = re.fullmatch(rb'# native-wgpu-drawable source_frame=(\d+) gs=(\d+)x(\d+) viewport=(\d+),(\d+),(\d+),(\d+) blit_flags=0x([0-9a-fA-F]{1,8})', metadata)
         extent = re.fullmatch(rb'(\d+) (\d+)', dimensions)
         if magic != b'P6' or not fields or not extent or depth != b'255':
             raise ValueError(f'invalid native drawable header: {path.name}')
-        token, gs_w, gs_h, x, y, w, h = map(int, fields.groups())
+        token, gs_w, gs_h, x, y, w, h = map(int, fields.groups()[:-1])
+        flags = int(fields.group(8), 16)
         width, height = map(int, extent.groups())
         if (token != frame or min(w, h, width, height, gs_w, gs_h) < 1 or
             x+w > width or y+h > height or path.stat().st_size-source.tell() != width*height*3):
             raise ValueError(f'mismatched source token, viewport or pixel extent: {path.name}')
-    return {'source_frame': token, 'gs': [gs_w, gs_h], 'viewport': [x, y, w, h], 'size': [width, height]}
+    return {'source_frame': token, 'gs': [gs_w, gs_h], 'viewport': [x, y, w, h],
+            'size': [width, height], 'blit_flags': f'0x{flags:08x}'}
+
+
+def native_failure_lines(text: str) -> list[str]:
+    """Keep the C API fatal boundary in the receipt even if captures are missing."""
+    messages = re.compile(r'^(?:\[crash\] |\[gpu\] (?:terminal device loss:|terminal surface present failure:|device lost reason=|fatal error \d+:)|'
+                          r'Error in wgpu\w+:|[ \t]+(?:Parent device is lost|Not enough memory left\.)\s*$)')
+    return [line.strip()[:512] for line in text.splitlines() if messages.match(line)][-12:]
 
 
 def accepted(private: dict, public: dict, text: str, frames: int, snapshot_present: bool, transport_code: int, language: str = 'japanese', presentation_required: bool = False) -> bool:
@@ -186,11 +207,46 @@ def accepted(private: dict, public: dict, text: str, frames: int, snapshot_prese
                 and public.get('launched') is True and public.get('ok') is True
                 and public.get('child_exit_code') == 0 and stopped and int(stopped[-1]) == frames
                 and not bad_halts and '[sys] unhandled' not in text and snapshot_present
-                and native_gpu
+                and native_gpu and not re.search(r'^(?:\[gpu\] (?:terminal (?:device loss|surface present failure):|fatal error \d+:)|\[crash\] |Error in wgpu\w+:)', text, re.M)
                 and '[pace] PS2_NO_LIMIT is set:' not in text)
 
 
-def main() -> int:
+def collect_frame_evidence(a, out, timing_path, present_dir, snapshot):
+    """Keep usable frames on partial failure; only the requested mode can pass."""
+    timing, capture = None, None
+    generated, presents, problems = [], [], []
+    try:
+        if a.frame_timing:
+            timing = retain_frame_timing(timing_path, out / timing_path.name, a.frames, generated)
+            # The first refresh primes the clock and has no delta.
+            if timing != {'first_frame': 2, 'last_frame': a.frames, 'samples': a.frames-1}:
+                raise ValueError(f'incomplete frame log: {timing}')
+        elif a.present_frame:
+            from PIL import Image
+            for frame in a.present_frame:
+                ppm = present_dir / f'present_{frame:05d}.ppm'
+                png = ppm.with_suffix('.png').name
+                try:
+                    info = present_capture_info(ppm, frame)
+                    with Image.open(ppm) as image:
+                        image.save(out / png)
+                except (ValueError, OSError) as error:
+                    problems.append(f'{frame}: {error}')
+                    continue
+                presents.append(dict(info, file=png))
+                generated.append(png)
+        else:
+            from PIL import Image
+            with Image.open(snapshot) as image:
+                image.save(out / 'last-frame.png')
+                capture = {'file': 'last-frame.png', 'size': list(image.size), 'domain': 'native GPU display_frame'}
+            generated.append(capture['file'])
+    except (ValueError, OSError) as error:
+        problems.append(str(error))
+    return timing, presents, capture, generated, '; '.join(problems) or None
+
+
+def parse_args():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--root', required=True, type=Path)
     p.add_argument('--game-data', type=Path, help='native component tree; defaults to root/game-data')
@@ -224,6 +280,8 @@ def main() -> int:
     diagnostics = p.add_mutually_exclusive_group()
     diagnostics.add_argument('--present-frame', action='append', type=int, default=[], help='capture the final drawable at this exact source frame (repeatable)')
     diagnostics.add_argument('--frame-timing', action='store_true', help='save per-refresh timing instead of GPU readbacks')
+    p.add_argument('--scene-audit', type=scene_interval, metavar='FIRST,LAST',
+                   help='audit the sealed PC/GS route, optionally with exact presented images')
     p.add_argument('--hitch-ms', type=int, help='diagnose stalls above this threshold (40..1000, with --frame-timing)')
     p.add_argument('--qa-clut-observe', action='store_true', help='count locale CLUT reuse opportunities; requires --hitch-ms')
     a = p.parse_args()
@@ -246,10 +304,17 @@ def main() -> int:
         p.error('a QA card fixture is incompatible with first-save creation')
     if a.frame_timing and a.frames < 2:
         p.error('frame timing requires at least two refreshes')
+    if a.scene_audit and (a.frame_timing or a.scene_audit[1] > a.frames):
+        p.error('--scene-audit requires a range within --frames and no --frame-timing')
     if a.hitch_ms is not None and (not a.frame_timing or not 40 <= a.hitch_ms <= 1000):
         p.error('--hitch-ms requires --frame-timing and a threshold of 40..1000 ms')
     if a.qa_clut_observe and a.hitch_ms is None:
         p.error('--qa-clut-observe requires --hitch-ms')
+    return p, a
+
+
+def main() -> int:
+    p, a = parse_args()
     root = a.root.resolve(strict=True)
     try:
         source = boot_source(root, a.game_data)
@@ -290,6 +355,8 @@ def main() -> int:
         native += ['--frame-latency', str(a.frame_latency)]
     if a.cursor_scale is not None:
         native += ['--cursor-scale', a.cursor_scale]
+    if a.scene_audit:
+        native += ['--scene-audit', ','.join(map(str, a.scene_audit))]
     # Validate the real launcher grammar before starting a private game or
     # copying a QA save. In particular chords use '+', not a CSV separator.
     native += ['--frames', str(a.frames)]
@@ -379,42 +446,19 @@ def main() -> int:
     halts = [line for line in text.splitlines() if '[ee] halted:' in line]
 
     pace = [line for line in text.splitlines() if '[pace]' in line]
-    timing = None
-    presents = []
-    evidence_error = None
-    generated = []
-    evidence_ok = snapshot.is_file()
-    try:
-        if a.frame_timing:
-            rows = load_frame_timing(timing_path)
-            timing = {'first_frame': next(iter(rows)), 'last_frame': next(reversed(rows)), 'samples': len(rows)}
-            shutil.copyfile(timing_path, out / timing_path.name)
-            generated.append(timing_path.name)
-            # FrameLog primes its elapsed-time clock at refresh one and logs
-            # deltas only from refresh two onwards.
-            if timing != {'first_frame': 2, 'last_frame': a.frames, 'samples': a.frames-1}:
-                raise ValueError(f'incomplete frame log: {timing}')
-            evidence_ok = True
-        elif a.present_frame:
-            from PIL import Image
-            problems = []
-            for frame in a.present_frame:
-                ppm = present_dir / f'present_{frame:05d}.ppm'
-                png = ppm.with_suffix('.png').name
-                try:
-                    info = present_capture_info(ppm, frame)
-                    with Image.open(ppm) as image:
-                        image.save(out / png)
-                except (ValueError, OSError) as error:
-                    problems.append(f'{frame}: {error}')
-                    continue
-                presents.append(dict(info, file=png))
-                generated.append(png)
-            evidence_ok = not problems
-            if problems:
-                evidence_error = '; '.join(problems)
-    except (ValueError, OSError) as error:
-        evidence_error = str(error)
+    timing, presents, capture, generated, evidence_error = collect_frame_evidence(
+        a, out, timing_path, present_dir, snapshot)
+    evidence_ok = evidence_error is None
+    scene_audit = None
+    if a.scene_audit:
+        try:
+            scene_audit = summarize_scene_audit(text.splitlines(), a.scene_audit)
+            if scene_audit['missing']:
+                raise ValueError(f"incomplete scene audit: {scene_audit['recorded']} records, "
+                                 f"first missing interval {scene_audit['missing'][0]}")
+        except ValueError as error:
+            evidence_ok = False
+            evidence_error = '; '.join(filter(None, (evidence_error, str(error))))
     ok = accepted(private, public, text, a.frames, evidence_ok, result.returncode, expected_language,
                   presentation_required=True)
     nemo_arrival = nemo_arrival_seen(text) if a.require_nemo_arrival else None
@@ -441,12 +485,8 @@ def main() -> int:
     actual_backend = {'Vulkan':'vulkan','Direct3D 12':'dx12'}.get(backend[-1]) if backend else None
     if a.qa_gpu_backend is not None and actual_backend != a.qa_gpu_backend:
         ok = False
-    capture = None
-    if snapshot.is_file():
-        from PIL import Image
-        with Image.open(snapshot) as im:
-            im.save(out / 'last-frame.png')
-            capture = {'file': 'last-frame.png', 'size': list(im.size), 'domain': 'native GPU display_frame'}
+    with launcher.open('rb') as binary:
+        executable_sha = hashlib.file_digest(binary, 'sha256').hexdigest()
     report = {'scope': 'public entry -> cold boot -> private HWND -> paced frame; dummy audio',
               'public_entrypoint': launcher.name, 'single_process_entry': True,
               'boot_source': {'kind': 'game-data', 'path': str(source),
@@ -464,18 +504,20 @@ def main() -> int:
               'presentation_deadline': presentation_deadline(text),
               'surface_presentation': {'requested_mode': a.present_mode, 'actual_mode': surface_mode,
                                        'requested_latency_hint': a.frame_latency, 'actual_latency_hint': surface_latency},
-              'root': str(root), 'launcher_sha256': hashlib.sha256(launcher.read_bytes()).hexdigest(),
-              'runner_sha256': hashlib.sha256(runner.read_bytes()).hexdigest(),
+              'root': str(root), 'launcher_sha256': executable_sha,
+              'runner_sha256': executable_sha,
               'requested_frames': a.frames, 'observed_frames': int(frames[-1]) if frames else None,
               'elapsed_seconds': round(time.monotonic() - start, 3), 'private_launch': private,
               'public_result': public, 'capture': capture, 'presented_frames': presents,
               'frame_timing': timing, 'evidence_error': evidence_error, 'picture_cadence': pace,
+              'scene_audit': scene_audit,
+              'native_failure_lines': native_failure_lines(text),
               'speed_limiter': 'enabled' if '[pace] PS2_NO_LIMIT is set:' not in text else 'disabled', 'halt_lines': halts,
               'summary_lines': [s for s in text.splitlines() if any(x in s for x in ['[video]', '[native-snapshot]', '[window]', '[gpu]', '[mc]', '[ee]', '[at1-text]'])][-30:],
               'exit_code': 0 if ok else 2}
     (out / 'public-probe.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     with zipfile.ZipFile(out / 'public-probe.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
-        for name in ['public-probe.json', 'private-launch.json', 'private-launch.log', 'launcher.log', 'native.log', 'last-frame.png', *generated]:
+        for name in ['public-probe.json', 'private-launch.json', 'private-launch.log', 'launcher.log', 'native.log', *generated]:
             if (out / name).is_file(): archive.write(out / name, name)
     print(json.dumps(report, ensure_ascii=False, indent=2), flush=True)
     return report['exit_code']

@@ -16,7 +16,7 @@
     "specimen_advance_px": 24,
     "specimen_horizontal_alignment": "center_ink_black_box",
     "native_advance_source": "D = text_object.T+22 in 1/16 pixels; dialogue default is 22 pixels, independent of the 24px atlas",
-    "native_metrics_contract": "docs/native-text-metrics.md",
+    "native_metrics_contract": "docs/localization/native-text-metrics.md",
     "proportional_ink_alignment": "GDI bearing plus shared 1-texel inset for virtual ASCII domain; legacy Russian-only path uses inset0; advances remain GDI",
     "baseline_rule": "tile_y = baseline_from_tile_top_px - gmptGlyphOrigin.y",
     "bitmap_format": "4bpp_16_gray_levels_low_nibble_left_pixel",

@@ -2,7 +2,7 @@
 """Read-only AT1 resource discovery, lossless EVD IO and source-bound overlays.
 
 No game binaries are bundled. Index/EVD contracts and their evidence are in
-../docs/localization-research.md. Script opcodes and ASCII text runs remain opaque.
+../docs/localization-workflow/ar-tonelico.md. Script opcodes and ASCII text runs remain opaque.
 This is NOT an ISO/RPK repacker or a Cyrillic font patch.
 """
 from __future__ import annotations

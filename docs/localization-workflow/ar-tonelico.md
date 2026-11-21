@@ -1,8 +1,13 @@
-# Ar tonelico I: Japanese → Russian authoring
+# Русификация Ar tonelico: владельцы и границы
 
-Use current project documentation and the accepted translation baseline. Within the checkout, `localization/RU_OPENING.md`, `localization/WORKBOOK.md`, `docs/localization-research.md` and `docs/native-russian-adapter.md` own evolving paths, commands and consumers.
+| Что меняется | Где работать |
+|---|---|
+| Готовый диалог, подпись боя, правка конкретной ELF-строки | [Материалы русского пролога](../../localization/RU_OPENING.md) и [редактируемые реплики](../../localization/EDITABLE_DIALOGUE.md) |
+| Книга сценария, привязка к retail, повторная компиляция пакетов | [Книга переводчика](../../localization/WORKBOOK.md) → [компиляторы AT1RU03 и AT1UI01](../localization/native-russian-adapter.md#сборка-пакетов-из-source) |
+| Шрифт, имя, выход рамки за экран | `native/at1_font_raster.cpp`, `at1_name_text.cpp`, `at1_text_overlay.cpp`; [привязка и геометрия](../localization/native-russian-adapter.md) |
+| Текст в картинке или меню | [Локализация текстур](../../localization/texture-localization.md), [редактор надписей](../localization/editing-texture-labels.md); для боевых строк — [формат AT1BATTLE1](../localization/native-battle-captions.md) |
 
-## Translation surfaces
+## Идентичность перевода
 
 - **EVD scenario workbook:** `tools/translation_workbook.py`. Only B (Russian) and C (notes) on «Перевод» are editable. IDs include a record plus `#text/<segment-index>`; indices include opaque segments. Import requires the exact `retail-catalog.json`, checks fixed cells/sheets and invokes `compile_overlay`. Do not add UI/graph sheets or edit the fixed instruction sheet. Continue the populated workbook rather than exporting blank over accepted translations.
 - **ELF UI:** separate from the scenario catalog. Its workbook/catalog binds exact ELF SHA-256, file offset, original NUL-inclusive CP932 C-string bytes/text and Russian target. File offsets are not EE virtual addresses. Preserve duplicate strings at distinct identities and real `%s`/CR/IMxx/SPxx controls. A dialogue substring is not automatically an addressable menu label.
@@ -21,12 +26,10 @@ When story graphs are requested, distinguish calendar events from later dreams/m
 
 Maintain the project glossary/voices. Preserve source recipe/material/code disagreements unless the real recipe/VM consumer resolves them; consistency is not permission to repair the script silently. Durable wiki-derived graphs need full revisions with URL, revision and body hash, not truncated extraction.
 
-## Specialist branches
+## Геометрия, цвета и текстуры
 
-| Change or symptom | Read |
-|---|---|
-| ELF text aliases, native controls, System widgets, boot wiring or large-source hashing | [Native text consumers](ar-tonelico-native-text.md) |
-| Baked labels, GS/CLUT keys, DDS alpha or texture capture | [Texture localization](ar-tonelico-textures.md) |
-| Japanese font identification or Cyrillic spacing/artwork | [Fonts](ar-tonelico-fonts.md) |
+Если UI-пак загружен, а подписи не заменяются, проследи копию строки от ELF до слота и реального вызова measure/draw. Совпадение текста не разрешает подмену: одинаковая строка может относиться к разным объектам. `CS30` и `SC30` не взаимозаменяемы, `1X` сбрасывает масштаб, а ширина IM-иконки не тождественна обычному глифу. Классификатор и обработчик исходной игры остаются владельцами команд.
 
-Input, AOT and renderer changes follow the corresponding native implementation documents and `PROJECT_DIRECTION.md`; they are separate from translation authoring.
+Для текстуры ключ определяет реальная загрузка GS: формат хранения, индексы, CLUT и состояние материала, не имя файла. Для T4/CSM1 контрольная RGBA32-палитра — 8×2, не 16×1. Не переименовывай DDS для подстановки T4HL/T4HH или T8H: пропусти те же индексы и палитру через штатный writer/hash. CT24 пишет младшие 24 бита; совпадение страницы с верхней плоскостью T8H само по себе не означает изменение пикселей. В DDS сохраняй исходную непрозрачность 128; удвоение для просмотра не меняет файл. Каталог доставки содержит только manifest и указанные `textures/<key>.dds`.
+
+[Заметки китайской команды по форматам](https://wiki.singinghill.top/逆向:工具) полезны при ручной проверке TIM2: редактор OPTPiX может показать только первую из нескольких палитр. Сверяй число записей CLUT и альфу исходника до и после экспорта. Параметры распаковки `AT1_en` оттуда не относятся автоматически к японскому retail.

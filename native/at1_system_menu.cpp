@@ -208,14 +208,15 @@ constexpr Plate child_arrow(Plate p, bool right, bool wide) {
     return {std::uint16_t(x), std::uint16_t(p.y+3), arrow_width, arrow_height};
 }
 struct TextStyle { std::uint16_t x, y; unsigned size; };
-constexpr TextStyle text_style(unsigned i, const PageBinding &b, bool wide = false) {
+constexpr TextStyle text_style(unsigned i, const PageBinding &b, bool wide = false, bool guest_fallback = false) {
     if (i == entry_index) return {20,232,glyph_pixels}; // unchanged parent entry
-    if (i == 0) return {std::uint16_t(wide ? wide_left + 10 : 12),child_canvas_y,glyph_pixels};
+    if (i == 0) return {std::uint16_t(child_plate(0,wide).x + 10),child_canvas_y,glyph_pixels};
+    const unsigned size = guest_fallback ? compact_glyph_pixels : glyph_pixels;
     if (i == help_index || i == help_continuation)
         return {std::uint16_t(b.pc_help[0] + b.pc_help[2]),
-                std::uint16_t(help_y + help_caption_inset_y + (i == help_continuation ? help_pitch : 0)), compact_glyph_pixels};
+                std::uint16_t(help_y + help_caption_inset_y + (i == help_continuation ? help_pitch : 0)), size};
     const auto plate = child_plate(i-1,wide);
-    return {std::uint16_t(plate.x + 10),std::uint16_t(plate.y + 8),compact_glyph_pixels};
+    return {std::uint16_t(plate.x + 10),std::uint16_t(plate.y + (plate.height-size)/2),size};
 }
 constexpr unsigned child_text_index(unsigned slot) { return slot == text_lines ? help_continuation : slot; }
 static_assert(line_glyphs==::at1::pc_settings::source_line_glyphs);
@@ -245,6 +246,110 @@ constexpr std::array<std::uint16_t, 95> page_glyphs{{
     0x8290, 0x8291, 0x8292, 0x8293, 0x8294, 0x8295, 0x8296, 0x8297,
     0x8298, 0x8299, 0x829a, 0x816f, 0x8162, 0x8170, 0x8160,
 }};
+// Executable-bound 24x24 bank 0 (see the original 13153c/131440 lookup/copy).
+// This covers only authored PC-menu Japanese; it is not a replacement locale
+// or bank for gameplay. Indices are checked against the original byte pairs.
+struct RetailGlyph { char32_t scalar; std::uint16_t pair, index; };
+constexpr RetailGlyph pc_japanese_glyphs[]{
+    {U'×',0x817e,293}, {U'…',0x8163,266}, {U'□',0x81a0,325}, {U'△',0x81a2,327},
+    {U'○',0x819b,320}, {U'、',0x8141,233}, {U'。',0x8142,234}, {U'あ',0x82a0,11},
+    {U'い',0x82a2,13}, {U'え',0x82a6,17}, {U'か',0x82a9,20}, {U'が',0x82aa,21},
+    {U'き',0x82ab,22}, {U'く',0x82ad,24}, {U'け',0x82af,26}, {U'こ',0x82b1,28},
+    {U'さ',0x82b3,30}, {U'し',0x82b5,32}, {U'じ',0x82b6,33}, {U'す',0x82b7,34},
+    {U'ず',0x82b8,35}, {U'せ',0x82b9,36}, {U'た',0x82bd,40}, {U'だ',0x82be,41},
+    {U'ち',0x82bf,42}, {U'て',0x82c4,47}, {U'で',0x82c5,48}, {U'と',0x82c6,49},
+    {U'ど',0x82c7,50}, {U'な',0x82c8,51}, {U'に',0x82c9,52}, {U'の',0x82cc,55},
+    {U'は',0x82cd,56}, {U'へ',0x82d6,65}, {U'ほ',0x82d9,68}, {U'ま',0x82dc,71},
+    {U'み',0x82dd,72}, {U'め',0x82df,74}, {U'も',0x82e0,75}, {U'や',0x82e2,77},
+    {U'ら',0x82e7,82}, {U'り',0x82e8,83}, {U'る',0x82e9,84}, {U'れ',0x82ea,85},
+    {U'わ',0x82ed,88}, {U'を',0x82f0,91}, {U'ん',0x82f1,92}, {U'ァ',0x8340,93},
+    {U'ア',0x8341,94}, {U'ィ',0x8342,95}, {U'イ',0x8343,96}, {U'ウ',0x8345,98},
+    {U'ォ',0x8348,101}, {U'オ',0x8349,102}, {U'カ',0x834a,103}, {U'キ',0x834c,105},
+    {U'ク',0x834e,107}, {U'ゲ',0x8351,110}, {U'サ',0x8354,113}, {U'シ',0x8356,115},
+    {U'ジ',0x8357,116}, {U'ス',0x8358,117}, {U'ズ',0x8359,118}, {U'ソ',0x835c,121},
+    {U'タ',0x835e,123}, {U'ダ',0x835f,124}, {U'ッ',0x8362,127}, {U'テ',0x8365,130},
+    {U'デ',0x8366,131}, {U'ド',0x8368,133}, {U'ナ',0x8369,134}, {U'バ',0x836f,140},
+    {U'フ',0x8374,145}, {U'ペ',0x8379,150}, {U'ム',0x8380,156}, {U'リ',0x838a,166},
+    {U'ル',0x838b,167}, {U'ロ',0x838d,169}, {U'ン',0x8393,175}, {U'ー',0x815b,176},
+    {U'一',0x88ea,488}, {U'上',0x8fe3,726}, {U'下',0x89ba,597}, {U'不',0x9573,894},
+    {U'中',0x9286,383}, {U'了',0x97b9,1031}, {U'他',0x91bc,810}, {U'以',0x88c8,901},
+    {U'体',0x91cc,380}, {U'作',0x8dec,471}, {U'使',0x8e67,446}, {U'保',0x95db,1545},
+    {U'倍',0x947b,493}, {U'値',0x926c,978}, {U'側',0x91a4,1297}, {U'像',0x919c,1348},
+    {U'元',0x8cb3,669}, {U'先',0x90e6,550}, {U'全',0x9153,433}, {U'内',0x93e0,632},
+    {U'再',0x8dc4,450}, {U'処',0x8f88,1394}, {U'出',0x8f6f,461}, {U'分',0x95aa,799},
+    {U'切',0x90d8,503}, {U'別',0x95ca,425}, {U'前',0x914f,710}, {U'力',0x97cd,412},
+    {U'加',0x89c1,746}, {U'効',0x8cf8,448}, {U'動',0x93ae,612}, {U'原',0x8cb4,859},
+    {U'取',0x8ee6,653}, {U'可',0x89c2,456}, {U'右',0x8945,400}, {U'合',0x8d87,436},
+    {U'同',0x93af,706}, {U'名',0x96bc,445}, {U'器',0x8aed,407}, {U'回',0x89f1,621},
+    {U'基',0x8aee,913}, {U'場',0x8fea,462}, {U'壁',0x95c7,609}, {U'声',0x90ba,864},
+    {U'変',0x95cf,458}, {U'大',0x91e5,600}, {U'存',0x91b6,798}, {U'定',0x92e8,397},
+    {U'寸',0x90a1,1928}, {U'対',0x91ce,755}, {U'小',0x8fac,633}, {U'少',0x8fad,583},
+    {U'左',0x8db6,926}, {U'序',0x8f98,1502}, {U'度',0x9378,704}, {U'式',0x8eae,1368},
+    {U'待',0x91d2,918}, {U'復',0x959c,737}, {U'必',0x954b,943}, {U'応',0x899e,1045},
+    {U'戻',0x96df,485}, {U'択',0x91f0,1264}, {U'押',0x899f,979}, {U'拡',0x8a67,2103},
+    {U'持',0x8e9d,480}, {U'指',0x8e77,396}, {U'描',0x9560,1604}, {U'操',0x9180,1005},
+    {U'数',0x9094,473}, {U'新',0x9056,658}, {U'方',0x95fb,809}, {U'日',0x93fa,750},
+    {U'明',0x96be,386}, {U'時',0x8e9e,404}, {U'曲',0x8bc8,1492}, {U'更',0x8d58,862},
+    {U'替',0x91d6,1357}, {U'最',0x8dc5,495}, {U'有',0x974c,1023}, {U'期',0x8afa,501},
+    {U'未',0x96a2,803}, {U'本',0x967b,594}, {U'枚',0x9687,1396}, {U'果',0x89ca,449},
+    {U'枠',0x9867,2076}, {U'柄',0x95bf,1508}, {U'楽',0x8a79,838}, {U'標',0x9557,1181},
+    {U'機',0x8b40,883}, {U'次',0x8e9f,699}, {U'正',0x90b3,721}, {U'比',0x94e4,1363},
+    {U'消',0x8fc1,482}, {U'済',0x8dcf,915}, {U'減',0x8cb8,937}, {U'準',0x8f80,763},
+    {U'無',0x96b3,642}, {U'率',0x97a6,494}, {U'理',0x979d,643}, {U'生',0x90b6,464},
+    {U'用',0x9770,447}, {U'画',0x89e6,837}, {U'略',0x97aa,1648}, {U'直',0x92bc,722},
+    {U'省',0x8fc8,1944}, {U'確',0x8a6d,1116}, {U'示',0x8ea6,1148}, {U'秒',0x9562,1199},
+    {U'移',0x88da,1034}, {U'章',0x8fcd,402}, {U'等',0x9399,1150}, {U'細',0x8dd7,1272},
+    {U'終',0x8f49,785}, {U'絵',0x8a47,964}, {U'維',0x88db,1570}, {U'縮',0x8f6b,1425},
+    {U'自',0x8ea9,733}, {U'行',0x8d73,678}, {U'表',0x955c,781}, {U'補',0x95e2,1459},
+    {U'要',0x9776,944}, {U'解',0x89f0,738}, {U'言',0x8cbe,664}, {U'設',0x90dd,1010},
+    {U'試',0x8e8e,717}, {U'詳',0x8fda,1271}, {U'認',0x9446,1195}, {U'語',0x8cea,1857},
+    {U'起',0x8b4e,782}, {U'軽',0x8c79,1672}, {U'追',0x92c7,603}, {U'途',0x9372,772},
+    {U'速',0x91ac,1248}, {U'進',0x9069,1017}, {U'遅',0x9278,1302}, {U'適',0x934b,1318},
+    {U'選',0x9149,1263}, {U'部',0x9594,613}, {U'量',0x97ca,1241}, {U'開',0x8a4a,707},
+    {U'間',0x8ad4,405}, {U'限',0x8cc0,502}, {U'非',0x94f1,1175}, {U'面',0x96ca,774},
+    {U'音',0x89b9,620}, {U'頻',0x9570,1557}, {U'（',0x8169,272}, {U'）',0x816a,273},
+    {U'／',0x815e,261},
+};
+bool rasterize_japanese_pc_glyph(char32_t scalar, at1::native_ui::Glyph &out) {
+    constexpr unsigned list_pointer=0x58de80, bank_pointer=0x58dea8;
+    constexpr unsigned retail_list=0x644ef0, retail_bank=0x6460c0, count=2279;
+    if (!span(list_pointer,4) || !span(bank_pointer,4) ||
+        read<std::uint32_t>(list_pointer)!=retail_list || read<std::uint32_t>(bank_pointer)!=retail_bank ||
+        !span(retail_list,count*2) || !span(retail_bank,count*288)) return false;
+    unsigned index, pair;
+    const auto at = [](unsigned i) { return unsigned(PS2_RAM[retail_list+2*i])*256 + PS2_RAM[retail_list+2*i+1]; };
+    const bool ascii = scalar >= 32 && scalar < 127;
+    if (ascii) {
+        pair = page_glyphs[scalar-32];
+        for (index=0; index<count && at(index)!=pair; ++index) {}
+        if (index==count) return false;
+    } else {
+        const auto glyph=std::lower_bound(std::begin(pc_japanese_glyphs),std::end(pc_japanese_glyphs),scalar,
+            [](RetailGlyph g,char32_t value){return g.scalar<value;});
+        if (glyph==std::end(pc_japanese_glyphs) || glyph->scalar!=scalar || glyph->index>=count || at(glyph->index)!=glyph->pair)
+            return false;
+        index=glyph->index;
+    }
+    out={};
+    auto *tile=PS2_RAM+retail_bank+288*index;
+    if (!ascii) {
+        std::copy_n(tile,288,out.alpha4.begin());
+        out.advance=24;
+        return true;
+    }
+    // Retail fullwidth digits/Latin still have excess side bearings in the
+    // new value columns. Trim only their horizontal whitespace; never resize
+    // ink or alter the common source baseline. Japanese retains cell advances.
+    const auto px = [tile](int x,int y) { return (tile[12*y+x/2]>>(4*(x%2)))&15u; };
+    int left=24,right=0;
+    for (int y=0;y<24;++y) for (int x=0;x<24;++x) if(px(x,y)) { left=std::min(x,left);right=std::max(x+1,right); }
+    if (left==24) { out.advance=8; return true; }
+    const int ink=right-left;
+    for (int y=0;y<24;++y) for (int x=0;x<ink;++x)
+        out.alpha4[12*y+x/2]|=std::uint8_t(px(x+left,y)<<(4*(x%2)));
+    out.advance=std::min(24,ink+3);
+    return true;
+}
 // Header: magic, owner, incoming SP, phase, epoch(u64), pending(u64), command.
 std::mutex host_mutex;
 HostView host_view;
@@ -345,7 +450,7 @@ void write_help(std::uint32_t h, const PageBinding &b, std::string_view note) {
 }
 std::array<std::uint8_t,widget_bytes> text_record(std::uint32_t h, unsigned index, const PageBinding &b, bool wide = false) {
     auto record = b.text_widget;
-    const auto style = text_style(index,b,wide);
+    const auto style = text_style(index,b,wide,true);
     ps2::store(record.data() + 4, style.x); ps2::store(record.data() + 6, style.y);
     ps2::store(record.data() + 8, std::uint16_t(0));
     // Type-15 +20 is native glyph size (default18); +16 low byte is N.
@@ -730,10 +835,6 @@ void decorate_page(Cpu &c, const PageBinding &b) {
 }
 
 namespace {
-bool pc_line(unsigned index, const std::string &source, std::u32string &out,
-             const ::at1::pc_settings_text::Catalog *catalog = nullptr) {
-    return ::at1::pc_settings::russian_line(index, source, out, catalog);
-}
 bool read_pc_source(std::uint32_t source, std::string &ascii, unsigned columns = line_glyphs) {
     unsigned j = 0;
     for (; j < columns && read<std::uint8_t>(source + j * 2); ++j) {
@@ -912,7 +1013,7 @@ void capture_root_packet(const PageBinding &,unsigned slot,std::uint32_t packet,
     const std::uint8_t *bytes=nullptr;
     if(read<std::uint32_t>(root_draw.context)!=packet+80)return;
     if(span(packet,80))bytes=PS2_RAM+packet;
-    else if(packet>=kScratchpadBase && packet-kScratchpadBase<=kScratchpadSize-80)bytes=g_spr+packet-kScratchpadBase;
+    else if(packet>=kScratchpadBase && packet-kScratchpadBase<=kScratchpadSize-80)bytes=g_spr+(packet-kScratchpadBase);
     if(!bytes)return;
     const auto word=[&](unsigned off){return ps2::load<std::uint64_t>(bytes+off);};
     // Exact original sprite packet, not cached widget dimensions or a guessed
@@ -1055,7 +1156,8 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         std::lock_guard lock(pc_settings_text_mutex);
         return pc_settings_text;
     }();
-    const auto original_raster = ui::rasterizer.load();
+    const bool japanese = capture_view.view.japanese && !language;
+    const auto original_raster = japanese ? rasterize_japanese_pc_glyph : ui::rasterizer.load();
     ui::Glyph probe;
     // Localization replaces strings, not the typeface. Use the same prepared
     // Rodin (or complete Windows PC face) for the whole page. Only if that
@@ -1106,7 +1208,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
             const auto plate = child_plate(i - 1, wide_child);
             return draw_pc_row(text, plate.x + 10, plate.x + plate.width - 10, y, raster, quads);
         };
-        if (!pc_line(i, ascii, text, language ? &language->catalog : nullptr)) return refuse(8);
+        if (!::at1::pc_settings::localized_line(i, ascii, text, language ? &language->catalog : nullptr, japanese)) return refuse(8);
         if (!draw_line()) {
             if (!language) return refuse(8);
             // An edited line can exceed its pixel budget even with 30 glyphs.
@@ -1114,7 +1216,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
             if (bitmap) {
                 // The host bitmap covers our built-in ASCII add-on text.
                 text.assign(ascii.begin(), ascii.end());
-            } else if (!pc_line(i, ascii, text)) return refuse(8);
+            } else if (!::at1::pc_settings::russian_line(i, ascii, text)) return refuse(8);
             if (!draw_line()) return refuse(8);
         }
         if (is_root || row) {
@@ -1124,7 +1226,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
             else {
                 const auto left=canvas.x*24+ui::origin24(quads[first]),right=canvas.x*24+ui::right24(quads.back());
                 box={presented_x24(left,pointer.wide),pointer_units*(canvas.y+y),
-                     presented_x24(right,pointer.wide),pointer_units*(canvas.y+y+14)};
+                     presented_x24(right,pointer.wide),pointer_units*(canvas.y+y+int(style.size))};
             }
             std::copy_n(PS2_RAM+source,61,pointer.text[is_root?0:i-1].begin());
         }

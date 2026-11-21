@@ -1,5 +1,5 @@
 // Project-owned format adapter, not a renderer or a VRAM->PCSX2 hash function.
-// Contract evidence: docs/hd-textures.md, PCSX2 TextureName/HashCacheKey::Create.
+// Contract evidence: docs/content/textures/hd-textures.md, PCSX2 TextureName/HashCacheKey::Create.
 #pragma once
 #include <cstdint>
 #include <iomanip>

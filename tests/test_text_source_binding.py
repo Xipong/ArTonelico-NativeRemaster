@@ -62,7 +62,8 @@ def build(tmp_path_factory):
     return tmp
 
 
-@pytest.mark.parametrize('mode', ['valid', 'drift', 'unreadable', 'size', 'elf', 'checksum'])
+@pytest.mark.parametrize('mode', ['valid', 'drift', 'unreadable', 'size', 'elf', 'checksum',
+                                  'named', 'named-drift', 'named-size', 'named-unreadable', 'unsplit'])
 def test_scoped_rpk_binding(build, mode):
     kind = 'size' if mode == 'size' else 'normal'
     result = subprocess.run([build / kind, mode,

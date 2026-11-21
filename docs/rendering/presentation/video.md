@@ -1,0 +1,17 @@
+# Окно, разрешение и частота вывода
+
+Окно задаёт доступное место, `render_percent` — плотность образцов, `fps_limit` — частоту показа. Ни одна из этих настроек не ускоряет симуляцию. Пример для пользовательского окна:
+
+```powershell
+.\ArTonelico.exe --profile desktop-qhd --render-percent 100
+.\ArTonelico.exe --profile custom --width 1600 --height 900 --fullscreen 0 --render-percent 125 --present-mode fifo --frame-latency 2
+```
+
+- **Размер.** Профили: `auto`, `desktop-fhd`, `desktop-qhd`, `desktop-4k`, `steam-deck`, `custom` (требует `--width` и `--height`). В PC Settings `window.cpp` опрашивает SDL при каждом редактировании: `host_settings::sizes_for_display` объединяет пресеты, допустимые режимы текущего монитора и выбранный размер, убирает дубли и сортирует по площади. Перенос окна ничего не сохраняет. Borderless использует drawable рабочего стола; координаты окна и физические пиксели при высоком DPI могут различаться.
+- **Пропорции.** `--widescreen 1` (по умолчанию) выбирает исходно привязанные широкие проекции; `0` оставляет оригинальную. Центрированный viewport сохраняет пропорции, поля очищаются. Окно 3440×1440 не превращает сцену в 21:9. Плотность 50/75/100/125/150/200%, по умолчанию 100%; это не масштаб координат ввода. [Как отличить PC scene от исходного GS](native-target-resolution.md).
+- **Лимит вывода.** `at1_player_settings::presentation_rates`: 30, 60 (по умолчанию), 90, 120, 144, 165, 200, 240; `0` — без лимита. `host_presentation::rates_for_display` добавляет текущие целые герцы от `SDL_GetCurrentDisplayMode` и ранее выбранный пользовательский cap; без ответа SDL остаются штатные варианты и текущий cap, `0` всегда последний. Это не измерение 59,94/119,88 Гц. Диагностический `--no-limit`, напротив, может ускорить игру и звук.
+- **Swapchain.** `present_mode=auto|fifo|mailbox|immediate|relaxed`, `frame_latency=0` (выбор backend) либо `1`–`8` (запрошенная максимальная очередь); defaults — `auto`, `0`. Auto предпочитает Mailbox, иначе FIFO. Неподдержанный режим на старте заменяется Auto; новый неподдержанный Preview отклоняется до перенастройки. Latency — подсказка swapchain, не лимит GPU submissions и не измерение задержки ввода. Immediate может разрешить tearing, но не доказывает VRR.
+
+**Применение.** `native/at1_player_settings.hpp` → вызов `at1_player_settings::presentation_environment` в `native/port_launcher.cpp` → SDL2 и единственный WGPU renderer. Лаунчер очищает унаследованные `PS2_*`; публичных `--scale`/`keys.ini: scale` больше нет. В игре `upstream/runtime/host/window.cpp::set_player_video` передаёт drawable, процент, режим и latency в `configure_window_video`. Preview меняет активный вывод; Keep записывает `player-settings.ini`; Cancel, потеря фокуса или timeout возвращают прежнее. Нельзя сохранять отклонённый размер или объявлять неудачный откат успешным. F11 (`toggle_fullscreen`) сначала отменяет preview; при отказе отката не переключает. При возврате из borderless восстанавливает последний фактический оконный размер, не размеры рабочего стола. Сам resize INI не пишет.
+
+**Проверки:** `tests/test_presentation_config.py` (валидатор и установка среды), `tests/test_window_settings_transaction.py` (отказ и откат setter), `tests/test_system_settings_host.py` (Preview → Keep), `tests/test_host_display_metrics.py` (drawable и DPI), `tests/test_simulation_clock.py` (cap и игровое время). См. [планировщик и измерение](presentation-timing.md), [снимок финального вывода](native-present-capture.md), [запуск PLAYER](../../../README-launcher.md).

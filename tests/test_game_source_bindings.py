@@ -1,7 +1,8 @@
-"""Portable source-profile/ELF/instrumentation tests using explicitly synthetic data.
+"""Synthetic ELF/parser checks and exact-retail UI instrumenter integration.
 
-These exercise the actual parser and instrumenter. An optional exact-retail test
-also inspects the checked-in ELF; neither test claims a running menu/GPU result.
+Full-body guards require real translated inputs. Exercise those with the retail
+ELF and the text-stage predecessor, never a substitute digest or a mocked guard.
+No running game or GPU is implied.
 """
 from __future__ import annotations
 
@@ -9,8 +10,10 @@ import copy
 from dataclasses import replace
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import sys
 import tempfile
@@ -22,70 +25,7 @@ import game_source_bindings as bindings
 import inspect_game_menu as menu
 import instrument_ui_text_units as ui
 
-SYNTHETIC_SYSTEM_BODY = 'L_002CD860:\n    /* explicitly synthetic transform fixture, never an AOT oracle */\n'
-
-
-
-def synthetic_page_sources(evidence):
-    """Non-executable shape only. Retail consumer execution lives in another test."""
-    units = {}
-    for span in evidence['source_spans']:
-        if span['name'] not in ui.PAGE_BODY_NAMES and not span['name'].startswith('system_'):
-            continue
-        labels = units.setdefault(span['unit'], set())
-        labels.update(int(span[key], 16) for key in ('begin', 'end'))
-    units['0073'].update((0x2cd35c, 0x2cd458, 0x2cda5c))
-    units['0005'].add(0x1163e4)
-    result = {}
-    for unit, labels in units.items():
-        text = ''
-        for pc in sorted(labels):
-            if pc == 0x2cd860:
-                text += SYNTHETIC_SYSTEM_BODY
-            else:
-                text += f'L_{pc:08X}:\n    /* synthetic {pc:08X} */\n'
-            if pc == 0x2cdaa4:
-                text += '    { const std::uint32_t t = 0; set32(c.r[29], c.r[29].w[0] + 1600u);  c.pc = t; return; }\n'
-        if unit in ('0001', '0005'):
-            pc, entry = (0x10694c, 259) if unit == '0001' else (0x1163e4, 137)
-            values = [0] * 4096
-            values[(pc - (0x100000 + int(unit, 16) * 0x4000)) // 4] = entry
-            text = (f'const std::uint16_t entries_{unit}[4096] = {{' + ','.join(map(str, values)) +
-                    '\n};\n' + f'case {entry}u: goto L_{pc:08X};\n' + text)
-        result[f'unit_{unit}.cpp'] = text
-    return result
-
-
-def widget_operand_fixture(write):
-    # Sparse opcode-form fixture for the production operand decoder. Unlisted
-    # instructions are zero; this is never executed or called retail evidence.
-    operands = [
-        (1, 15, 0, 15, 0xa8), (2, 9, 15, 8, -22616),
-        (4, 15, 0, 15, 0x89), (5, 9, 15, 3, 12096),
-        (6, 9, 0, 9, 48), (7, 15, 0, 15, 0x89), (8, 9, 15, 5, 12120),
-        (10, 9, 0, 10, 48), (13, 33, 4, 15, 1130), (20, 41, 15, 0, 8),
-        (49, 36, 8, 15, 0), (51, 9, 28, 14, -21760), (54, 43, 11, 15, 168),
-        (55, 36, 8, 15, 1), (57, 9, 28, 14, -21736), (60, 43, 11, 15, 504),
-        (61, 36, 8, 15, 2), (63, 9, 28, 14, -21728), (66, 43, 11, 15, 840),
-        (67, 9, 0, 15, 150), (68, 43, 11, 15, 1120), (69, 32, 8, 15, 4),
-        (70, 9, 0, 12, 250), (72, 9, 0, 13, 100), (77, 43, 11, 15, 1168),
-        (85, 37, 11, 15, 1156), (87, 9, 15, 15, -5), (88, 41, 11, 15, 1252),
-        (90, 43, 11, 15, 1312), (91, 9, 0, 15, 125), (92, 43, 11, 15, 1552),
-        (93, 32, 8, 15, 3), (100, 43, 11, 15, 1600), (108, 37, 11, 15, 1588),
-        (110, 9, 15, 15, -5), (111, 41, 11, 15, 1684), (113, 43, 11, 15, 1744),
-        (114, 32, 8, 15, 5), (115, 41, 11, 15, 2024),
-        (116, 32, 8, 15, 5), (118, 41, 11, 15, 2120),
-    ]
-    for index, opcode, rs, rt, value in operands:
-        write(0x2cd860 + index * 4, struct.pack('<I', opcode << 26 | rs << 21 | rt << 16 | value & 0xffff))
-    write(0x2cda3c, struct.pack('<I', 0x27bdffe0))
-    write(0x2cda54, struct.pack('<I', 3 << 26 | 0x2cd860 >> 2))
-    write(0x11f410, struct.pack('<I', 41 << 26 | 15 << 21 | 6 << 16 | 1024))
-    write(0x11e6d4, struct.pack('<I', 37 << 26 | 4 << 21 | 15 << 16 | 1036))
-    write(0x2cd490, struct.pack('<2I', 0x3c0f00ae, 0x25eefa28))
-    write(0x2cdab4, struct.pack('<I', 0xffbf0638))
-    write(0x116510 + 21 * 4, struct.pack('<2I', 0x3c0f00c2, 0x91ef65dc))
-    write(0x131c2c + 36 * 4, struct.pack('<I', 0x240f0156))
+RETAIL_ELF = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
 
 
 def fixture():
@@ -105,7 +45,6 @@ def fixture():
         write(hook.address, struct.pack('<I', hook.word))
     for site in source.menu_evidence['system_menu']['instruction_sites']:
         write(int(site['address'], 16), struct.pack('<I', int(site['word'], 16)))
-    widget_operand_fixture(write)
     write(0x100200, struct.pack('<4I', 0x100800, 4, 0x100810, 5))
     write(0x100800, b'Items\0')
     write(0x100810, b'System\0')
@@ -116,7 +55,7 @@ def fixture():
     evidence['widget_template']['address'] = '0x00100400'
     evidence['source_spans'] = [{'name': 'synthetic_label_producer', 'unit': '0000',
                                  'begin': '0x00100600', 'end': '0x00100608'}] + [
-        span for span in evidence['source_spans'] if span['name'].startswith('system_') or span['name'] in ui.PAGE_BODY_NAMES]
+        span for span in evidence['source_spans'] if span['name'].startswith('system_')]
     evidence['system_menu']['action_id'] = 5
     write(0xa294cc + 4, struct.pack('<I', 0x2bf3ec))
     write(0xa369b8, struct.pack('<6I', 0x2cd490, 0x2cd510, 0x2cd590, 0x2cd610, 0x2cd6c8, 0x2cd780))
@@ -124,18 +63,6 @@ def fixture():
     write(0x892f58, struct.pack('<6I', 5, 12, 19, 28, 37, 45))
     for i in range(47):
         write(0x42cb70 + i * 48, struct.pack('<I', 0x104000))
-    evidence['system_menu']['native_widget_prepare'].update(
-        source_sha256=hashlib.sha256(data[0x2cd860-0xff000:0x2cda3c-0xff000]).hexdigest(),
-        aot_sha256=hashlib.sha256(SYNTHETIC_SYSTEM_BODY.encode()).hexdigest())
-    page_sources = synthetic_page_sources(evidence)
-    for name, proof in evidence['system_menu']['pc_page']['bodies'].items():
-        span = next(s for s in evidence['source_spans'] if s['name'] == name)
-        begin, end = (int(span[key], 16) for key in ('begin', 'end'))
-        text = page_sources[f"unit_{span['unit']}.cpp"]
-        body = text[text.index(f'L_{begin:08X}:\n'):text.index(f'L_{end:08X}:\n')]
-        proof.update(source_sha256=hashlib.sha256(data[begin-0xff000:end-0xff000]).hexdigest(),
-                     aot_sha256=hashlib.sha256(body.encode()).hexdigest())
-    evidence['system_menu']['pc_page']['text_widget_sha256'] = hashlib.sha256(data[0x1490:0x14c0]).hexdigest()
     profile = replace(source, name='synthetic-ui-fixture', elf_sha256=hashlib.sha256(data).hexdigest(),
                       profile_sha256='f' * 64, menu_evidence=evidence)
     return data, profile
@@ -272,7 +199,7 @@ class SourceBindingTests(unittest.TestCase):
                     menu.inspect(data, profile)
 
     def test_actual_retail_menu_binding(self):
-        elf = ROOT / 'game-data/boot.elf'
+        elf = RETAIL_ELF
         if not elf.is_file():
             self.skipTest('exact retail ELF unavailable; synthetic tests are not retail acceptance')
         report = menu.inspect(elf.read_bytes())
@@ -288,129 +215,169 @@ class SourceBindingTests(unittest.TestCase):
         self.assertEqual(system['widget_template']['origin'], [179, 52])
         self.assertFalse(report['settings_entry_installed'])
 
-    def make_units(self):
-        folder = self.path / 'units'
-        folder.mkdir()
-        (folder / 'units.hpp').write_text('// explicitly synthetic AOT-shaped fixture\n')
-        source = ''
-        for hook in self.profile.hooks:
-            source += f'L_{hook.address:08X}:\n'
-            if hook.group in ('metric', 'copy'):
-                source += f'    if (ps2::at1_text::observe(c, 0x{hook.address:08X}u)) return;\n'
-            source += '    ' + hook.aot_first + '\n'
-        (folder / 'unit_000C.cpp').write_text(source)
-        for name, text in synthetic_page_sources(self.profile.menu_evidence).items():
-            path = folder / name
-            path.write_text((path.read_text() if path.exists() else '') + text)
-        elf = self.path / 'synthetic.elf'
-        elf.write_bytes(self.data)
-        return folder, elf
+    def test_missing_observer_symbol_is_not_an_optional_hook(self):
+        profile = replace(self.profile, hooks=self.profile.hooks[:-1])
+        with self.assertRaisesRegex(ValueError, 'observer contract'):
+            ui.snapshot(self.path, self.path / 'unused.elf', profile=profile)
+
+
+class RetailInstrumentationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not RETAIL_ELF.is_file():
+            raise unittest.SkipTest('exact retail ELF unavailable for source-pinned instrumentation')
+        import instrument_text_units as text
+
+        cls.profile = bindings.load_profile()
+        cls.image = cls.profile.validate(RETAIL_ELF.read_bytes())
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        if generated := os.environ.get('AT1_GENERATED'):
+            raw = Path(generated)
+        else:
+            # Standalone invocation uses the same seed discovery and translator as --aot.
+            from run_portable import generate_aot
+            compiler = shutil.which(os.environ.get('CXX', 'c++'))
+            if not compiler:
+                raise RuntimeError('C++ compiler or AT1_GENERATED required for the exact AOT fixture')
+            receipt = generate_aot(root / 'aot', compiler, RETAIL_ELF)
+            if receipt['status'] != 'passed':
+                raise RuntimeError(receipt['error'])
+            raw = root / 'aot/generated-raw'
+
+        # Stage only the units read by these two production transforms; keep
+        # their actual instruction bodies, dispatch tables and delegated hooks.
+        subset = root / 'raw'
+        subset.mkdir()
+        units = {span['unit'] for span in cls.profile.menu_evidence['source_spans']}
+        units.add('0008')  # nine-slice meter consumer
+        units.update(f'{(pc - 0x100000) // 0x4000:04X}' for pc in text.HOOKS)
+        for name in ['units.hpp', *(f'unit_{unit}.cpp' for unit in sorted(units))]:
+            shutil.copyfile(raw / name, subset / name)
+        cls.predecessor = root / 'text'
+        text.instrument(subset, cls.predecessor, RETAIL_ELF, text.snapshot(subset, RETAIL_ELF))
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name)
+        self.folder = self.path / 'units'
+        shutil.copytree(self.predecessor, self.folder)
+
+    def change_unit(self, name, old, new):
+        path = self.folder / name
+        before = path.read_text()
+        self.assertEqual(before.count(old), 1, old)
+        path.write_text(before.replace(old, new))
+
+    def changed_elf(self, address):
+        data = bytearray(self.image.data)
+        data[self.image.offset(address, 1)] ^= 1
+        elf = self.path / 'mutated.elf'
+        elf.write_bytes(data)
+        # Admit the changed file identity only; all inner source pins stay retail.
+        return elf, replace(self.profile, elf_sha256=hashlib.sha256(data).hexdigest())
 
     def test_instrumentation_binds_profile_and_preserves_delegated_hooks(self):
-        folder, elf = self.make_units()
-        snapshot = ui.snapshot(folder, elf, profile=self.profile)
+        snapshot = ui.snapshot(self.folder, RETAIL_ELF)
         self.assertEqual(snapshot['profile_sha256'], self.profile.profile_sha256)
         output = self.path / 'instrumented'
-        receipt = ui.instrument(folder, output, elf, snapshot, profile=self.profile)
-        source = (output / 'unit_000C.cpp').read_text()
-        for hook in self.profile.hooks:
-            if hook.group in ('metric', 'copy'):
-                self.assertEqual(source.count(f'ps2::at1_text::observe(c, 0x{hook.address:08X}u)'), 1)
-                self.assertNotIn(f'ps2::at1_ui_text::observe(c, 0x{hook.address:08X}u)', source)
-            elif hook.group == 'ui':
-                self.assertEqual(source.count(f'ps2::at1_ui_text::observe(c, 0x{hook.address:08X}u)'), 1)
+        receipt = ui.instrument(self.folder, output, RETAIL_ELF, snapshot)
         self.assertEqual(receipt['source_profile']['sha256'], self.profile.profile_sha256)
-        inverse = source.replace('#include "at1_input_prompts.hpp"\n', '', 1)
+        owners = {p.name: p.read_text() for p in output.glob('unit_*.cpp')}
+        for hook in self.profile.hooks:
+            with self.subTest(hook=hook.name):
+                pc = f'0x{hook.address:08X}u'
+                prefix = 'ps2::at1_ui_text::observe(c, ' + pc + ')'
+                count = sum(source.count(prefix) for source in owners.values())
+                if hook.group in ('metric', 'copy'):
+                    self.assertEqual(count, 0)
+                    delegated = f'ps2::at1_text::observe(c, {pc})'
+                    self.assertEqual(sum(source.count(delegated) for source in owners.values()), 1)
+                elif hook.group == 'ui':
+                    self.assertEqual(count, 1)
+        inverse = ui.inverse_text_layout(owners['unit_000C.cpp'])
+        inverse = inverse.replace('#include "at1_input_prompts.hpp"\n', '', 1)
         inverse = inverse.replace('#include "at1_ui_text.hpp"\n', '', 1)
         inverse = re.sub(r'^    if \(ps2::at1_(?:ui_text|input_prompts)::observe[^\n]*\n',
                          '', inverse, flags=re.M)
-        self.assertEqual(inverse, (folder / 'unit_000C.cpp').read_text())
-        self.assertEqual((output / 'units.hpp').read_bytes(), (folder / 'units.hpp').read_bytes())
+        self.assertEqual(inverse, (self.folder / 'unit_000C.cpp').read_text())
+        self.assertEqual((output / 'units.hpp').read_bytes(), (self.folder / 'units.hpp').read_bytes())
         system = receipt['system_widgets']
-        original = (output / system['unit']).read_text().removeprefix(ui.system_widget_prefix(system['binding']))
-        original = original.removeprefix(ui.system_page_prefix(receipt['system_page']['binding']))
+        original = owners[system['unit']].removeprefix(ui.system_widget_prefix(system['binding']))
+        page_prefix = ui.system_page_prefix(receipt['system_page']['binding'])
+        original = ui.page_mouse_reads(original.removeprefix(page_prefix), inverse=True)
         for call in ui.page_insertions(self.profile).values():
             original = original.replace(call, '', 1)
         original = original.replace('ps2::at1_system_menu::release_page(c, at1_system_page_binding); ', '', 1)
         original = original.replace('    if (ps2::at1_system_menu::prepare(c, at1_system_menu_binding)) return;\n', '', 1)
-        self.assertEqual(original, (folder / system['unit']).read_text())
+        self.assertEqual(original, (self.folder / system['unit']).read_text())
         self.assertEqual(system['entry'], '002CD860')
+        native_list = owners['unit_0005.cpp'].removeprefix('#include "at1_system_menu.hpp"\n' + page_prefix)
+        self.assertEqual(ui.native_list_original(native_list), (self.folder / 'unit_0005.cpp').read_text())
         bad = dict(snapshot, profile_sha256='0' * 64)
         with self.assertRaisesRegex(ValueError, 'binding drift'):
-            ui.instrument(folder, self.path / 'bad-output', elf, bad, profile=self.profile)
+            ui.instrument(self.folder, self.path / 'bad-output', RETAIL_ELF, bad)
         self.assertFalse((self.path / 'bad-output').exists())
 
     def test_native_list_flush_and_resume_dispatch_drift_is_refused(self):
-        sources = synthetic_page_sources(self.profile.menu_evidence)
+        sources = {p.name: p.read_text() for p in self.folder.glob('unit_*.cpp')}
         for unit, entry, pc in (('0001', 259, 0x10694c), ('0005', 137, 0x1163e4)):
             with self.subTest(unit=unit):
-                before = sources[f'unit_{unit}.cpp']
-                tampered = dict(sources)
-                tampered[f'unit_{unit}.cpp'] = before.replace(
-                    f'case {entry}u: goto L_{pc:08X};', f'case {entry + 1}u: goto L_{pc:08X};', 1)
+                name = f'unit_{unit}.cpp'
+                case = f'case {entry}u: goto L_{pc:08X};'
+                self.assertEqual(sources[name].count(case), 1)
+                tampered = sources[name].replace(case, f'case {entry + 1}u: goto L_{pc:08X};')
                 with self.assertRaisesRegex(ValueError, 'flush/resume AOT dispatch drift'):
-                    ui.validate_page_aot(self.profile, tampered)
+                    ui.validate_page_aot(self.profile, {**sources, name: tampered})
+
+    def assert_instrument_refused(self, reason):
+        snapshot = ui.snapshot(self.folder, RETAIL_ELF)
+        output = self.path / 'refused'
+        with self.assertRaisesRegex(ValueError, reason):
+            ui.instrument(self.folder, output, RETAIL_ELF, snapshot)
+        self.assertFalse(output.exists())
 
     def test_aot_statement_drift_rejected_before_output_creation(self):
-        folder, elf = self.make_units()
-        unit = folder / 'unit_000C.cpp'
-        unit.write_text(unit.read_text().replace(self.profile.hooks[0].aot_first, 'set32(c.r[29], 0u);'))
-        with self.assertRaisesRegex(ValueError, 'instruction/form'):
-            ui.instrument(folder, self.path / 'out', elf, ui.snapshot(folder, elf, profile=self.profile),
-                          profile=self.profile)
-        self.assertFalse((self.path / 'out').exists())
+        hook = next(h for h in self.profile.hooks if h.name == 'ui.draw.begin')
+        label = f'L_{hook.address:08X}:\n'
+        self.change_unit('unit_000C.cpp', label + '    ' + hook.aot_first, label + '    set32(c.r[29], 0u);')
+        self.assert_instrument_refused('instruction/form')
 
     def test_delegated_metric_must_precede_its_bound_instruction(self):
-        folder, elf = self.make_units()
         hook = next(h for h in self.profile.hooks if h.name == 'ui.draw.advance')
-        unit = folder / 'unit_000C.cpp'
         marker = f'    if (ps2::at1_text::observe(c, 0x{hook.address:08X}u)) return;\n'
         first = '    ' + hook.aot_first + '\n'
-        unit.write_text(unit.read_text().replace(marker + first, first + marker))
-        with self.assertRaisesRegex(ValueError, 'observer before original instruction'):
-            ui.instrument(folder, self.path / 'out', elf, ui.snapshot(folder, elf, profile=self.profile),
-                          profile=self.profile)
-        self.assertFalse((self.path / 'out').exists())
-
-    def test_missing_observer_symbol_is_not_an_optional_hook(self):
-        folder, elf = self.make_units()
-        profile = replace(self.profile, hooks=self.profile.hooks[:-1])
-        with self.assertRaisesRegex(ValueError, 'observer contract'):
-            ui.snapshot(folder, elf, profile=profile)
+        self.change_unit('unit_000C.cpp', marker + first, first + marker)
+        self.assert_instrument_refused('observer before original instruction')
 
     def test_system_complete_aot_and_source_body_drift_refused(self):
-        folder, elf = self.make_units()
-        system_unit = folder / 'unit_0073.cpp'
-        system_unit.write_text(system_unit.read_text().replace('never an AOT oracle', 'tampered'))
-        with self.assertRaisesRegex(ValueError, 'complete AOT body drift'):
-            ui.instrument(folder, self.path / 'out', elf, ui.snapshot(folder, elf, profile=self.profile),
-                          profile=self.profile)
-        self.assertFalse((self.path / 'out').exists())
-        data = bytearray(self.data)
-        data[0x2cd960 - 0xff000] ^= 1
-        profile = replace(self.profile, elf_sha256=hashlib.sha256(data).hexdigest())
-        elf.write_bytes(data)
+        label = 'L_002CD860:\n'
+        self.change_unit('unit_0073.cpp', label, label + '    /* changed body */\n')
+        self.assert_instrument_refused('complete AOT body drift')
+        elf, profile = self.changed_elf(0x2cd960)
         with self.assertRaisesRegex(ValueError, 'source body drift'):
-            ui.snapshot(folder, elf, profile=profile)
-
+            ui.snapshot(self.folder, elf, profile=profile)
 
     def test_page_complete_consumers_and_text_template_fail_closed(self):
-        folder, elf = self.make_units()
-        source = folder / 'unit_0007.cpp'
-        source.write_text(source.read_text().replace('synthetic 0011E7AC', 'tampered 0011E7AC'))
-        with self.assertRaisesRegex(ValueError, 'PC page complete AOT body drift'):
-            ui.instrument(folder, self.path / 'bad-page', elf, ui.snapshot(folder, elf, profile=self.profile),
-                          profile=self.profile)
-        self.assertFalse((self.path / 'bad-page').exists())
+        label = 'L_0011E7AC:\n'
+        self.change_unit('unit_0007.cpp', label, label + '    /* changed consumer */\n')
+        self.assert_instrument_refused('PC page complete AOT body drift')
+        widget = self.profile.menu_evidence['widget_template']
+        text_address = int(widget['address'], 16) + widget['index'] * widget['stride']
         for address, reason in ((0x11e6d8, 'complete source body drift'),
-                                 (0x100490, 'original text widget drift')):
+                                (text_address, 'original text widget drift'),
+                                (0x2d3d44, 'Title Options source caller/frame drift')):
             with self.subTest(address=address):
-                data = bytearray(self.data)
-                data[address - 0xff000] ^= 1
-                profile = replace(self.profile, elf_sha256=hashlib.sha256(data).hexdigest())
-                elf.write_bytes(data)
+                elf, profile = self.changed_elf(address)
                 with self.assertRaisesRegex(ValueError, reason):
-                    ui.snapshot(folder, elf, profile=profile)
+                    ui.snapshot(self.folder, elf, profile=profile)
+
+    def test_meter_complete_aot_body_drift_refused(self):
+        label = 'L_00116D20:\n'
+        self.change_unit('unit_0005.cpp', label, label + '    /* changed meter */\n')
+        self.assert_instrument_refused('System meter source boundary drift 0005:116d20')
 
 
 if __name__ == '__main__':

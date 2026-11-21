@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_atlas_dma.hpp"
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -21,6 +22,7 @@ inline void configure(bool on) {
     enabled.store(on&&!exhausted,std::memory_order_relaxed);
 }
 inline void written(std::uint32_t address,unsigned bytes) {
+    atlas_dma::written(address,bytes);
     if(!enabled.load(std::memory_order_relaxed)||!bytes)return;
     // EE cached/uncached kernel aliases address the same physical RAM.
     const std::uint64_t a=address&0x1fffffffu,end=a+bytes;

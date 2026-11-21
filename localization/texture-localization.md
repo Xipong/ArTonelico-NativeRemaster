@@ -111,7 +111,7 @@ builds/ArTonelicoNative/private/localization/ru-opening/texture-localization/
 
 **Покрытие точных первых 90 минут не подтверждено.** EVD ordinal не использовался как chronology. Справка/обучение остаются отдельным remaining set: 107 source-bound screenshots/illustrations доступны для дальнейшего определения исполняемых страниц и перевода встроенных аннотаций. Также остаются result/status/name atlases, перечисленные в `coverage-inventory.json`. Не все такие файлы содержат японские слова или исполняются в начальном маршруте.
 
-Title New Game/Load Game/Extra/System в проверенных bitmap assets уже английские. Шесть logo/company-credit текстур и Hymmnos не объявлены японским UI. Общие numeric/Latin atlases не перерисованы. Для общего японского ELF glyph cache сохраняется существующий seam [native-text-hooks.md](../docs/native-text-hooks.md), §6: `0x00c2ee20`, 24×24/4bpp, 21 slots/row, stride256; новый caller/UV для assembled label здесь не установлен. `AT_FONT3` (32 CLUT entries) и `CARD_MAGIC` (768 entries) не получили выдуманной single-bank замены.
+Title New Game/Load Game/Extra/System в проверенных bitmap assets уже английские. Шесть logo/company-credit текстур и Hymmnos не объявлены японским UI. Общие numeric/Latin atlases не перерисованы. Для общего японского ELF glyph cache сохраняется существующий seam [native-text-hooks.md](../docs/localization/native-russian-adapter.md), §6: `0x00c2ee20`, 24×24/4bpp, 21 slots/row, stride256; новый caller/UV для assembled label здесь не установлен. `AT_FONT3` (32 CLUT entries) и `CARD_MAGIC` (768 entries) не получили выдуманной single-bank замены.
 
 ## Воспроизведение без игры
 

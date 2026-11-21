@@ -17,6 +17,7 @@
 #include "ps2/items_category_setter.hpp"
 #include "ps2/items_confirmation_setter.hpp"
 #include "ps2/battle_pointer_setter.hpp"
+#include "at1_battle_pointer.hpp"
 #include <chrono>
 #include <thread>
 
@@ -962,8 +963,27 @@ bool set_battle_pointer_focus(Cpu &c, std::uint32_t continuation,
         (ld16(ring+1076)&0x300)!=0x300 || ld16(ring)!=0 || ld16(ring+2)!=0 ||
         ld16(ring+8)!=100 || ld16(ring+10)!=100 || ld8(ring+12)!=128 || ld8(ring+13)!=1 ||
         ld32(ring+1464)!=ld32(ring+1468) || ld32(ring+1516)!=128 ||
-        ld16(ring+1444+2*ordinal)!=0 || ld32(ring+1136+32*ordinal)!=0x4a3468 ||
-        ld8(ring+40+ordinal)!=3 || ld8(ring+1144+32*ordinal)!=3 || ld32(0xadea30) || ld32(0xadea28)) return false;
+        ld8(ring+40+ordinal)!=3 || ld8(ring+1144+32*ordinal)!=3 || at1_battle_pointer::pad_activity(ld32(0xadea30),ld32(0xadea28))) return false;
+    const auto turn=ld32(owner+0xcd224);
+    std::uint32_t actor=0;
+    for (unsigned slot=0;slot<23;++slot) {
+        const auto a=owner+0xdfee0+35904*slot;
+        if (ld8(a+35817) && ld32(a+36)==turn) {
+            if (actor || ld32(a+32)!=0) return false;
+            actor=a;
+        }
+    }
+    const auto id=ld16(ring+1444+2*ordinal);
+    if (!actor || id>9) return false;
+    const auto source=0x4a3468u+96u*id;
+    auto same_command=[&] {
+        return ld32(owner+0xcd224)==turn && ld8(actor+35817) && ld32(actor+36)==turn &&
+            ld32(actor+32)==0 && ld8(actor+588+id) && ld8(actor+578+id) &&
+            ld16(ring+1444+2*ordinal)==id && ld32(ring+1136+32*ordinal)==source &&
+            ld32(0x8909b0+4*id)==source && ld32(0x88e590+4*id)==id &&
+            ld8(ring+40+ordinal)==3 && ld8(ring+1144+32*ordinal)==3;
+    };
+    if (!same_command()) return false;
     auto fingerprint=[](unsigned a,unsigned n) {
         std::uint64_t h=14695981039346656037ull;
         for (unsigned i=0;i<n;++i) h=(h^ld8(a+i))*1099511628211ull;
@@ -998,7 +1018,7 @@ bool set_battle_pointer_focus(Cpu &c, std::uint32_t continuation,
             g_current!=identity || current()!=t || t->status!=kRun || t->wait!=kWaitNone ||
             t->wait_id!=wait_id || must_unwind() || c.r[29].w[0]!=sp || c.cop0[12]!=saved.cop0[12] ||
             ld32(0x863dd0)!=owner || ld32(ring+1440)!=unsigned(count) ||
-            ld16(ring+1068)!=ordinal || ld32(ring+1464)!=ld32(ring+1468)) fatal();
+            ld16(ring+1068)!=ordinal || ld32(ring+1464)!=ld32(ring+1468) || !same_command()) fatal();
         for (int i=0;i<count;++i) if (ld8(ring+40+i)!=ld8(ring+1144+32*i)) fatal();
         const auto budget=c.budget;
         c=saved; c.budget=budget; g_battle_call=false;
@@ -1033,7 +1053,7 @@ bool set_battle_target_pointer_focus(Cpu &c, std::uint32_t continuation,
         std::uint64_t(sp)+96>std::uint64_t(t->stack)+t->stack_size ||
         ld32(sp+40)!=0x1cf874 || ld32(sp+88)!=0x1d12d8 ||
         ld32(continuation)!=0x27bdfff0 || !has_code(continuation) || !has_code(0x1e268c) ||
-        ld32(0xadea30) || ld32(0xadea28)) return false;
+        at1_battle_pointer::pad_activity(ld32(0xadea30),ld32(0xadea28))) return false;
     auto s16=[](unsigned a) { return static_cast<std::int16_t>(ld16(a)); };
     const int count=s16(target+84), selected=s16(target), horizontal=s16(target+2);
     if (count<1 || count>8 || s16(target+86)!=count || selected<0 || selected>=count ||
@@ -1114,7 +1134,7 @@ bool set_battle_target_pointer_focus(Cpu &c, std::uint32_t continuation,
             ld16(owner+0x1a8000+6340) || ld16(owner+0x1a8000+6342) ||
             s16(target)!=ordinal || s16(target+2)!=horizontal_ordinal ||
             s16(target+4+2*ordinal)!=target_id || s16(target+44+2*horizontal_ordinal)!=target_id ||
-            ld32(0xadea30) || ld32(0xadea28)) fatal();
+            at1_battle_pointer::pad_activity(ld32(0xadea30),ld32(0xadea28))) fatal();
         for (unsigned i=0;i<list_bytes.size();++i) if (ld8(target+4+i)!=list_bytes[i]) fatal();
         const auto budget=c.budget;
         c=saved; c.budget=budget; g_battle_call=false;

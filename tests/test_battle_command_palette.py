@@ -2,7 +2,7 @@
 from pathlib import Path
 import hashlib,os,struct,subprocess,tempfile,zlib
 ROOT=Path(__file__).resolve().parents[1]
-def main():
+def test_battle_command_palette():
     with tempfile.TemporaryDirectory() as d:
         exe=Path(d)/'baseline'
         subprocess.run(['g++','-std=c++20','-mavx2','-O1','-g','-fsanitize=address,undefined','-fno-sanitize-recover=all','-ffunction-sections','-fdata-sections','-no-pie','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests/battle_command_palette_cpu.cpp'),'-Wl,--gc-sections','-o',str(exe)],check=True)
@@ -16,4 +16,4 @@ def main():
             assert 116<len(b)<=16<<20 and b[:8]==b'AT1LBL2\0'
             assert zlib.crc32(b[:-4])==struct.unpack_from('<I',b,len(b)-4)[0]
             subprocess.run([str(exe),str(elf),str(catalog)],check=True,env=env)
-if __name__=='__main__':main()
+if __name__=='__main__':test_battle_command_palette()

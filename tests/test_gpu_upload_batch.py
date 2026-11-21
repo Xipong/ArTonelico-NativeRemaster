@@ -44,7 +44,7 @@ class GPUUploadBatchCPU(unittest.TestCase):
     def run_case(self, case, mode=0):
         env = os.environ.copy()
         for key in list(env):
-            if key.startswith('PS2_'):
+            if key.startswith('PS2_') or key == 'AT1_GPU_LIVE_TRACE_MS':
                 del env[key]
         env['PS2_GPU_SUBMIT_THREAD'] = str(mode)
         if case == 'submission-pressure':
@@ -87,10 +87,20 @@ class GPUUploadBatchCPU(unittest.TestCase):
             reports = [line for line in proc.stderr.splitlines() if line.startswith('[hitch-clut]')]
             if enabled:
                 self.assertEqual(len(reports), 1, proc.stderr)
-                self.assertRegex(reports[0], r'submit_epoch=\d+ clut_loads=2046 would_reuse=2045 trigger_would_reuse=1 full_ms=')
+                self.assertRegex(reports[0], r'submit_epoch=\d+ clut_loads=512 would_reuse=511 trigger_would_reuse=1 full_ms=')
                 print(reports[0])
             else:
                 self.assertFalse(reports, proc.stderr)
+
+    def test_513th_actual_clut_cuts_before_load_without_replacing_source(self):
+        for mode in (0, 1, 2):
+            with self.subTest(submit_thread=mode):
+                self.run_case('clut-budget', mode)
+
+    def test_mixed_native_scene_uses_same_ordered_submit_owner(self):
+        for mode in (0, 1, 2):
+            with self.subTest(submit_thread=mode):
+                self.run_case('scene-post', mode)
 
     def test_alias_clut_partial_image_copy_and_readback_order(self):
         for mode in (0, 1, 2):
@@ -111,6 +121,20 @@ class GPUUploadBatchCPU(unittest.TestCase):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):
                 self.run_case('submission-pressure', mode)
+
+    def test_repeat_does_not_submit_pending_guest_work(self):
+        for mode in (0, 1, 2):
+            with self.subTest(submit_thread=mode):
+                self.run_case('repeat-pending-work', mode)
+
+    def test_live_trace_observes_real_source_finish_in_both_owners(self):
+        base = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
+        for mode, route in ((0, 'source'), (1, 'source-post'), (2, 'source-post')):
+            with self.subTest(submit_thread=mode):
+                proc = subprocess.run([str(self.binary), 'live-trace'], text=True, capture_output=True,
+                                      env=base | {'AT1_GPU_LIVE_TRACE_MS': '1', 'PS2_GPU_SUBMIT_THREAD': str(mode)}, timeout=40)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertRegex(proc.stderr, rf'\[gpu-live\] phase=finish route={route} context_frame=1 commands=1 indexed_before=0 ms=')
 
 
 if __name__ == '__main__':

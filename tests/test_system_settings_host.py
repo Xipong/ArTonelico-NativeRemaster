@@ -42,9 +42,17 @@ bool write_key_lines(const std::vector<int>&){std::abort();}
         str(ROOT / 'tests/system_settings_host_cpu.cpp'), '-o', str(binary)],
         capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
-    result = subprocess.run([str(binary), str(tmp_path)], capture_output=True, text=True, timeout=30)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert 'PASS actual host bridge' in result.stdout
+    for locale in ('jp', 'ru'):
+        data = tmp_path / locale
+        data.mkdir()
+        env = dict(os.environ)
+        env.pop('PS2_AT1_TEXT_PACKAGE', None)
+        if locale == 'ru':
+            env['PS2_AT1_TEXT_PACKAGE'] = 'selected-by-resource-manifest.at1ru'
+        result = subprocess.run([str(binary), str(data), locale], env=env,
+                                capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert 'PASS actual host bridge' in result.stdout
 
 
 def test_system_bridge_runs_on_host_and_all_load_inputs_invalidate_transaction():
@@ -61,35 +69,33 @@ def test_system_bridge_runs_on_host_and_all_load_inputs_invalidate_transaction()
 
 def test_native_preview_countdown_caption(tmp_path):
     """Compile the production caption consumer without requiring the retail ELF."""
-    source = (ROOT / 'native/at1_system_menu.cpp').read_text()
-    begin = source.index('bool pc_line(')
-    end = source.index('\n}', begin)+2
-    body = source[begin:end]
     harness = r'''
 #include <string>
 #include <string_view>
 #include <cassert>
 #include <iostream>
 #include "at1_pc_settings_model.hpp"
-'''+body+r'''
+using at1::pc_settings::russian_line;
 int main() {
     for (int seconds=0;seconds<=15;++seconds) {
         const auto digits=std::to_string(seconds);
         const auto note="Revert in "+digits+" s: keep / cancel";
         assert(note.size()<=30); // original guest line never cuts the deadline
         std::u32string text;
-        assert(pc_line(8,note,text));
+        assert(russian_line(8,note,text));
         assert(text==U"До отмены: "+std::u32string(digits.begin(),digits.end())+U" с. Сохранить?");
         assert(text.size()<=30);
+        assert(at1::pc_settings::localized_line(8,note,text,nullptr,true));
+        assert(text==U"あと"+std::u32string(digits.begin(),digits.end())+U"秒で元に戻ります");
     }
     std::u32string text;
-    assert(pc_line(8,"REVERT FAILED: error",text));
+    assert(russian_line(8,"REVERT FAILED: error",text));
     assert(text==U"REVERT FAILED: error");
-    assert(pc_line(8,"Waiting for host...",text));
+    assert(russian_line(8,"Waiting for host...",text));
     assert(text==U"Ожидание ответа...");
-    assert(!pc_line(8,"Revert in 16 s: keep / cancel",text));
-    assert(!pc_line(8,"Revert in -1 s: keep / cancel",text));
-    assert(!pc_line(8,"Revert in  s: keep / cancel",text));
+    assert(!russian_line(8,"Revert in 16 s: keep / cancel",text));
+    assert(!russian_line(8,"Revert in -1 s: keep / cancel",text));
+    assert(!russian_line(8,"Revert in  s: keep / cancel",text));
     std::cout<<"PASS native preview countdown captions\n";
 }
 '''
@@ -103,4 +109,4 @@ int main() {
     result=subprocess.run([str(binary)],capture_output=True,text=True,timeout=30)
     assert result.returncode==0,result.stdout+result.stderr
     assert 'PASS native preview countdown captions' in result.stdout
-    assert source==(ROOT/'upstream/runtime/runtime/src/at1_system_menu.cpp').read_text()
+    assert (ROOT/'native/at1_system_menu.cpp').read_bytes()==(ROOT/'upstream/runtime/runtime/src/at1_system_menu.cpp').read_bytes()

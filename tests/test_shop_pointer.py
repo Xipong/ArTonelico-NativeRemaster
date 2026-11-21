@@ -27,4 +27,10 @@ def main():
   td=Path(td);p=td/'shop.cpp';p.write_text(cpp);exe=td/'shop'
   subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'native/at1_shop_pointer.cpp'),str(p),'-o',str(exe)],check=True,timeout=180)
   subprocess.run([str(exe),str(elf)],check=True,timeout=30)
+
+
+def test_shop_pointer(raw_aot):
+    main()
+
+
 if __name__=='__main__':main()

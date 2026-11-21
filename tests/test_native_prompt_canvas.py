@@ -11,10 +11,11 @@ RUNTIME = ROOT / 'upstream/runtime/runtime'
 
 
 def test_native_prompt_canvas_producer():
-    if not os.environ.get('AT1_PROMPT_ELF'):
+    source = os.environ.get('AT1_PROMPT_ELF') or os.environ.get('AT1_ELF')
+    if not source:
         import pytest
-        pytest.skip('AT1_PROMPT_ELF must identify the original retail ELF')
-    elf = Path(os.environ['AT1_PROMPT_ELF'])
+        return pytest.skip('requires the original retail ELF (portable --aot or AT1_PROMPT_ELF)')
+    elf = Path(source)
     assert hashlib.sha256(elf.read_bytes()).hexdigest() == '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
     binary = Path(os.environ['AGENT_OBJ_DIR']) / 'native-prompt-canvas'
     output = Path(os.environ['AGENT_OUT_DIR'])
@@ -31,7 +32,9 @@ def test_native_prompt_canvas_producer():
                          text=True, capture_output=True, timeout=30)
     assert run.returncode == 0, run.stdout + run.stderr
     result = json.loads(run.stdout)
-    assert result['checks'] >= 343 and result['source_device_cases'] == 30
+    # Eleven retail sources: nine contain confirm and cancel, two only cancel.
+    # Each mapped token is exercised on keyboard/mouse, PlayStation and Xbox.
+    assert result['checks'] >= 343 and result['source_device_cases'] == (9 * 2 + 2) * 3
     (output / 'native-prompt-canvas.json').write_text(json.dumps(result) + '\n')
     for canonical, mirror in [('native/at1_input_prompts.cpp', 'src/at1_input_prompts.cpp'),
                               ('native/at1_input_prompts.hpp', 'include/at1_input_prompts.hpp')]:
@@ -57,7 +60,7 @@ def test_native_prompt_gs_state_retirement():
     gif_body = scope(gif, 'struct Path {') + ';\n'
     gif_body += 'std::uint64_t g_tags[4][4]{},g_last_tag[4][2]{}; int g_missing[4]{};\n'
     gif_body += 'void note(int,int,unsigned,char,unsigned){throw std::runtime_error("unexpected GIF register");}\n'
-    gif_body += 'struct Sink { int path=1;\n' + scope(gif, 'void tag(const Path &p, const Reg128 &q) {') + '\n'
+    gif_body += 'struct Sink { int path=1; at1::hud_packets::Walker hud{};\n' + scope(gif, 'void tag(const Path &p, const Reg128 &q) {') + '\n'
     gif_body += scope(gif, 'void reglist(std::uint32_t reg, std::uint64_t value) {') + '\n'
     gif_body += '''static bool runs(std::uint64_t,unsigned){return false;}
 void packed(unsigned,const Reg128&){throw std::runtime_error("unexpected PACKED");}

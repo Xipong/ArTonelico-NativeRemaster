@@ -16,6 +16,7 @@ import unittest
 import zlib
 
 PROJECT = Path(__file__).resolve().parents[1]
+RUNTIME = PROJECT / 'upstream/runtime/runtime'
 WORKSPACE = Path('/home/xipong/agent-work-main')
 sys.path.insert(0, str(PROJECT / 'tools'))
 import artonelico_resources as ar
@@ -37,8 +38,8 @@ def winpath(p):
     return command(['wslpath', '-w', str(Path(p).resolve())]).stdout.strip()
 
 
-def native_slices(folder, elf, output):
-    """Unmodified AOT label bodies; unknown edges trap, never emulate heap/layout."""
+def native_slices(folder, elf, output, *, instrumented=False):
+    """AOT label bodies; unknown edges trap, never emulate heap/layout."""
     ranges = {
         '0000': [(0x100388, 0x1003a4)],
         '00B5': [(0x3d4ec8, 0x3d50b8), (0x3d5350, 0x3d5a38),
@@ -54,6 +55,8 @@ def native_slices(folder, elf, output):
     for unit, spans in ranges.items():
         name = 'unit_'+unit
         text = (folder/(name+'.cpp')).read_text()
+        if not instrumented and 'at1_text::observe' in text:
+            raise ValueError('text slice fixture needs raw AOT, not an already hooked player unit')
         body = ''
         for lo, hi in spans:
             start, end = text.index(f'L_{lo:08X}:'), text.index(f'L_{hi:08X}:')
@@ -61,7 +64,11 @@ def native_slices(folder, elf, output):
             receipt[f'{unit}:{lo:08x}-{hi:08x}'] = hashlib.sha256(part.encode()).hexdigest()
             for pc in (0x1321d4,0x132cd8):
                 label = f'L_{pc:08X}:\n'
-                part = part.replace(label,label+f'    if(ps2::at1_text::observe(c,0x{pc:x})) return;\n')
+                if label in part:
+                    if instrumented:
+                        assert part.count(label+f'    if (ps2::at1_text::observe(c, 0x{pc:08X}u)) return;\n') == 1
+                    else:
+                        part = part.replace(label,label+f'    if(ps2::at1_text::observe(c,0x{pc:x})) return;\n')
             body += part
         labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
         table = re.search(r'const std::uint16_t entries_'+unit+r'\[4096\] = \{.*?\n\};', text, re.S)[0]
@@ -124,9 +131,9 @@ int main(int argc,char **argv){try{
         std::cout<<"],\"all95\":true}\n";
     }else{
         auto elf=read_file(std::filesystem::u8path(argv[2]),16<<20);config.font=Bytes(elf.begin()+0x545ef0,elf.begin()+0x545ef0+4558);
-        Target t;t.evd=read_file(std::filesystem::u8path(argv[3]),1<<20);t.event=1;t.ordinal=28;t.offset=2100;t.source_length=11;
+        Target t;t.event=1;t.ordinal=28;t.offset=2100;t.source_length=11;
         for(unsigned i=0;i<95;++i){auto pair=translated_ascii_cp932(char32_t(32+i));t.replacement.push_back(pair>>8);t.replacement.push_back(pair);}
-        t.replacement.push_back(0);parse_source(t);validate_target(t,config.font);check(t.virtual_ascii,"new target not recognized");
+        t.replacement.push_back(0);load_fixture_source(t,argv[3]);validate_target(t,config.font);check(t.virtual_ascii,"new target not recognized");
         config.targets.push_back(t);config.blob=t.replacement;config.blob.resize((config.blob.size()+31)&~15u);config.mode=Mode::present;config.proportional=true;config.virtual_ascii=true;
         for(int i=0;i<kGlyphCount;++i){config.metrics[i]={10,10};config.tiles[i].fill(std::uint8_t(i+1));}
         config.tiles[66].fill(0);config.metrics[66]={5,0};config.blank={5,0};
@@ -231,10 +238,14 @@ class NativeOverlayTests(unittest.TestCase):
         cls.probe.write_text(VIRTUAL_PROBE.replace('@FIXTURE@', (PROJECT/'tests/native_text_overlay_test.cpp').as_posix()))
         cls.lexe = cls.out / 'contracts'
         cls.cxx = str(WORKSPACE / 'toolchains/clang-18.1.3/bin/clang++')
-        cls.includes = ['-I'+str(PROJECT/'native'), '-I'+str(PRIVATE / 'runtime-port/runtime/include')]
+        cls.includes = ['-I'+str(PROJECT/'native'), '-I'+str(RUNTIME/'include')]
         command([cls.cxx, '-std=c++20', '-O1', '-g0', '-Wall', '-Wextra', *cls.includes,
                  PROJECT / 'tests/native_text_overlay_test.cpp', PROJECT / 'native/at1_font_raster.cpp', PROJECT / 'native/at1_ui_text.cpp', PROJECT / 'native/at1_name_text.cpp', PROJECT / 'native/at1_story_controls.cpp', '-o', cls.lexe])
-        cls.generated = PRIVATE / 'generated/retail-2f0a3fe2-port-ipu1'
+    def raw_generated(self):
+        path = os.environ.get('AT1_GENERATED')
+        if not path:
+            self.skipTest('requires fresh raw AT1_GENERATED (tests/run_portable.py --aot)')
+        return Path(path)
 
     def lowered(self, text, version=2):
         overlay = copy.deepcopy(self.overlay)
@@ -425,7 +436,7 @@ class NativeOverlayTests(unittest.TestCase):
         path = self.out/'multi.at1ru'
         path.write_bytes(data)
         self.assertIn('five slot immutable generation lifetime PASS',command([self.lexe,'multi',path,self.source.executable,self.source.rpk]).stdout)
-        with self.assertRaisesRegex(ValueError,'ONE'):
+        with self.assertRaisesRegex(ValueError,'V1 admits one dialogue'):
             comp.compile_package(self.source,self.catalog,overlay,version=1)
 
     def test_virtual_ascii_compiler_collision_and_original_preservation(self):
@@ -456,14 +467,15 @@ class NativeOverlayTests(unittest.TestCase):
         r = command([exe,'mapping',self.source.executable,self.evdpath])
         self.assertIn('original2279 unchanged + five slots PASS; real_gdi=0',r.stdout)
         (self.out/'virtual-cpu.txt').write_text(r.stdout)
-        receipt = native_slices(self.generated,self.source.executable,self.out/'generated_text_slices.hpp')
+        generated = self.raw_generated()
+        receipt = native_slices(generated,self.source.executable,self.out/'generated_text_slices.hpp')
         probe = self.out/'virtual-native.cpp'
         probe.write_text(VIRTUAL_NATIVE_PROBE.replace('@FIXTURE@',(PROJECT/'tests/native_text_guest_heap_test.cpp').as_posix()))
         native = self.out/'virtual-native'
         command([self.cxx,'-std=c++20','-O1','-g0','-ffunction-sections','-fdata-sections',
                  '-Wno-unused-label','-Wno-unused-variable',*self.includes,
-                 '-I'+str(self.generated),'-I'+str(self.out),
-                 '-DAT1_KERNEL_CPP="'+str(PRIVATE/'runtime-port/runtime/src/kernel.cpp')+'"',
+                 '-I'+str(generated),'-I'+str(self.out),
+                 '-DAT1_KERNEL_CPP="'+str(RUNTIME/'src/kernel.cpp')+'"',
                  probe,PROJECT/'native/at1_font_raster.cpp',PROJECT/'native/at1_ui_text.cpp',PROJECT/'native/at1_name_text.cpp',PROJECT/'native/at1_story_controls.cpp','-Wl,--gc-sections','-o',native])
         result = command([native])
         self.assertIn('actual original AOT virtual95 classifier/measure/fast-forward/completion PASS',result.stdout)
@@ -477,18 +489,19 @@ class NativeOverlayTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from('<I', data, 104)[0], 0)
 
     def test_production_kernel_and_original_native_slices(self):
-        receipt = native_slices(self.generated, self.source.executable, self.out/'generated_text_slices.hpp')
+        generated = self.raw_generated()
+        receipt = native_slices(generated, self.source.executable, self.out/'generated_text_slices.hpp')
         exe = self.out/'kernel-native-slices'
         command([self.cxx,'-std=c++20','-O1','-g0','-ffunction-sections','-fdata-sections',
                  '-Wno-unused-label','-Wno-unused-variable',*self.includes,
-                 '-I'+str(self.generated),'-I'+str(self.out),
-                 '-DAT1_KERNEL_CPP="'+str(PRIVATE/'runtime-port/runtime/src/kernel.cpp')+'"',
+                 '-I'+str(generated),'-I'+str(self.out),
+                 '-DAT1_KERNEL_CPP="'+str(RUNTIME/'src/kernel.cpp')+'"',
                  PROJECT/'tests/native_text_guest_heap_test.cpp',PROJECT/'native/at1_font_raster.cpp',PROJECT/'native/at1_ui_text.cpp',PROJECT/'native/at1_name_text.cpp',PROJECT/'native/at1_story_controls.cpp','-Wl,--gc-sections','-o',exe])
         result = command([exe])
         self.assertIn('original generated allocator exact-bin + lock/interrupt success PASS',result.stdout)
         (self.out/'kernel-receipt.json').write_text(json.dumps({'scope':'production kernel + actual AOT bodies with controlled dispatch/clock, not booted game heap',
             'result':result.stdout,'slices_sha256':receipt,
-            'kernel_sha256':hashlib.sha256((PRIVATE/'runtime-port/runtime/src/kernel.cpp').read_bytes()).hexdigest()},indent=2)+'\n')
+            'kernel_sha256':hashlib.sha256((RUNTIME/'src/kernel.cpp').read_bytes()).hexdigest()},indent=2)+'\n')
 
     def test_proportional_publication_and_slot_reuse(self):
         self.assertIn('five derived buffers/reuse PASS',command([self.lexe,'contracts-prop',self.source.executable,self.evdpath]).stdout)
@@ -498,19 +511,20 @@ class NativeOverlayTests(unittest.TestCase):
         self.assertIn('contracts PASS; real_gdi=0', r.stdout)
 
     def test_real_generated_direct_label_instrumentation(self):
-        binding = ins.snapshot(self.generated, self.source.executable)
+        generated = self.raw_generated()
+        binding = ins.snapshot(generated, self.source.executable)
         output = self.out/'instrumented'
-        result = ins.instrument(self.generated, output, self.source.executable, binding)
+        result = ins.instrument(generated, output, self.source.executable, binding)
         self.assertEqual(len(result['hooks']), 9)
         changed = [n for n, h in result['files'].items() if h != binding['files'][n]]
         self.assertEqual(len(changed), 5)
         for pc, name in result['hooks'].items():
             text = (output/name).read_text()
             self.assertIn(f'L_{pc}:\n    if (ps2::at1_text::observe(c, 0x{pc}u)) return;\n', text)
-        self.assertEqual(ins.inventory(self.generated), binding['files'])
+        self.assertEqual(ins.inventory(generated), binding['files'])
         with self.assertRaisesRegex(ValueError, 'existing output'):
-            ins.instrument(self.generated, output, self.source.executable, binding)
-        # Compile the three actual guarded units, not only string match a fake fixture.
+            ins.instrument(generated, output, self.source.executable, binding)
+        # Compile the changed units, not only string match a fake fixture.
         for name in changed:
             command([self.cxx, '-std=c++20', '-fsyntax-only', '-Wno-unused-label', '-Wno-unused-variable',
                      *self.includes, '-I'+str(output), '-I'+str(PROJECT/'native'), output/name])

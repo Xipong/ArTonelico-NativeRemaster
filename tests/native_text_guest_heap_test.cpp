@@ -23,6 +23,7 @@ bool preempt(Cpu &c){set_budget(c,20000);return stopped||kernel::must_unwind();}
 void breakpoint(Cpu &,std::uint32_t){throw std::runtime_error("unexpected breakpoint");}
 void bad_entry(Cpu &,std::uint32_t){throw std::runtime_error("bad sliced entry");}
 namespace hw {std::uint32_t intc_pending(){return 0;}std::uint32_t dmac_pending(){return 0;}}
+namespace ipu {std::uint64_t decode_commands(){std::abort();}}
 static int dispatch_mode{};
 }
 #include "generated_text_slices.hpp"
@@ -93,12 +94,13 @@ int main(){try{
     // Production proportional planner + BOTH actual native advance seams.
     {
         using namespace ps2::at1_text;
-        config.targets.emplace_back();config.proportional=true;for(auto &m:config.metrics)m={10,10};config.blank={5,0};
+        // Even with a trimmed terminal blank the third word cannot fit here.
+        config.targets.emplace_back();config.proportional=true;for(auto &m:config.metrics)m={11,11};config.blank={5,0};
         Target target;target.replacement={0x84,0x50,0x84,0x50,0x81,0x40,0x84,0x50,0x84,0x50,0x81,0x40,0x84,0x50,0x84,0x50,0x81,0x40,0};
         std::memset(g_ram+text,0,180);st8(text+30,3);st16(text+22,352);st16(text+24,352);st16(text+28,16);st16(text+174,100);st16(text+176,100);
         auto planned=plan_layout(target,text);check(std::count(planned.layout.begin(),planned.layout.end(),'C')==1,"pixel wordwrap did not insert CR");
         planned.pointer=str;planned.generation=1;std::copy(planned.layout.begin(),planned.layout.end(),g_ram+str);slots[0]=planned;st32(text,str);st8(text+30,255);
-        c.r[4].sd[0]=text;invoke(c,0x132af0);check(ld16(text+170)==730&&ld16(text+48)==2,"native measure differs from proportional plan / D352 normalization");
+        c.r[4].sd[0]=text;invoke(c,0x132af0);check(ld16(text+170)==790&&ld16(text+48)==2,"native measure differs from proportional plan / D352 normalization");
         st8(text+31,255);std::memset(g_ram+context,0,80);st32(context+36,str+4);st16(context+60,100);st16(context+62,100);c.r[5].sd[0]=text;c.r[6].sd[0]=context;
         invoke(c,0x1320dc);check(ld32(context+16)==73,"actual native draw did not use same blank metric as measure");
         slots[0].metric=false;st32(context+16,0);c.r[5].sd[0]=text;c.r[6].sd[0]=context;invoke(c,0x1320dc);check(ld32(context+16)==352,"unowned/original blank lost native advance");
@@ -107,7 +109,11 @@ int main(){try{
         st16(text+174,100);st8(text+30,186);
         auto ordinary=[](unsigned n){Bytes b;for(unsigned i=0;i<n;++i)b.insert(b.end(),{0x84,0x50});return b;};
         Target boundary;boundary.replacement=ordinary(254);boundary.replacement.push_back(0);check(plan_layout(boundary,text).offsets.size()==254,"proportional 254-line boundary");
-        boundary.replacement=ordinary(255);boundary.replacement.push_back(0);bool rejected=false;try{plan_layout(boundary,text);}catch(...){rejected=true;}check(rejected,"proportional 255 unbroken was admitted");
+        boundary.replacement=ordinary(255);boundary.replacement.push_back(0);
+        auto split_at_pair_limit=plan_layout(boundary,text);
+        check(split_at_pair_limit.offsets.size()==255 && std::count(split_at_pair_limit.layout.begin(),split_at_pair_limit.layout.end(),'C')==1,
+              "proportional 255 pairs must split before overflowing the 254-pair line");
+        bool rejected=false;
         boundary.replacement=ordinary(127);boundary.replacement.insert(boundary.replacement.end(),{'C','R'});auto rest=ordinary(128);boundary.replacement.insert(boundary.replacement.end(),rest.begin(),rest.end());boundary.replacement.push_back(0);check(plan_layout(boundary,text).offsets.size()==255,"proportional 255 split CR");
         boundary.replacement.insert(boundary.replacement.end()-1,{0x84,0x50});rejected=false;try{plan_layout(boundary,text);}catch(...){rejected=true;}check(rejected,"proportional 256 total admitted");
         boundary.replacement.clear();for(int i=0;i<19;++i)boundary.replacement.insert(boundary.replacement.end(),{'C','R'});boundary.replacement.push_back(0);check(plan_layout(boundary,text).layout==boundary.replacement,"proportional trailing CR 19");boundary.replacement.insert(boundary.replacement.end()-1,{'C','R'});rejected=false;try{plan_layout(boundary,text);}catch(...){rejected=true;}check(rejected,"proportional line index20 admitted");

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Snapshot/apply exact JP-retail inline AOT seams into a FRESH owned directory.
 
-Source observations stay disabled until cold-boot bind. Projection instructions
-run unchanged; the native renderer owns aspect correction. The pinned encounter
+Source observations and scene side clipping stay disabled until cold-boot bind.
+Projection instructions run unchanged; the native renderer owns aspect correction. The pinned encounter
 draw preparation is native in both aspects, independent of the frame session.
 Compose AFTER instrument_text_units.py; every unrelated byte/guard is preserved.
 No ELF, runtime, SDK or input source is ever written. Review the snapshot first.
@@ -20,6 +20,12 @@ ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 ELF_SIZE = 9974324
 # Exact file-backed PT_LOAD witnesses, shared with the proven projection core.
 WORDS = {
+    0x1cf5f0: 0x0c049551, 0x125560: 0x0c04957d, 0x1255fc: 0x0c049470,
+    0x1cf5f4: 0x02c0202d, 0x125564: 0x0200282d, 0x125600: 0x0000302d,
+    0x18bb5c: 0x0c04957d, 0x18bb60: 0x0220282d,
+    0x1251c0: 0x27bdffa0, 0x1251c8: 0xffb10018, 0x125604: 0xdfbf0000,
+    0x125458: 0x0c049595, 0x12550c: 0x0c049595, 0x125974: 0x0c046418,
+    0x119074: 0x0c0458ec, 0x1163ec: 0x0c045962,
     0x120590: 0xfdaf0048, 0x1205c0: 0xfdae0058,
     0x1209c8: 0xfdf10048, 0x1209d0: 0xfdf00058,
     0x3424b0: 0x46007e86, 0x3424b4: 0, 0x3424b8: 0, 0x3424bc: 0x4613ad43,
@@ -65,11 +71,44 @@ VISIBILITY_UNITS = {
 }
 VISIBILITY_SITES = ((0x127e40, 'unit_0009.cpp'), (0x128144, 'unit_000A.cpp'),
                     (0x1284f8, 'unit_000A.cpp'))
+# Complete predecessor units, including call/entry ownership and packet-bank
+# allocation. The dot unit is pinned before adding its separate observation.
+SCENE_CLIP_UNITS = {
+    'unit_0015.cpp': 'dae468eb77a96afc69a7fd1f94ef6b7c83f111a2dc71bf317f309e62f72ad304',
+    'unit_0016.cpp': '6eee63d10c1166845049a93a5105f2ebc3b9572163a8fded4add17bebfe8e9af',
+    'unit_0090.cpp': 'e8b4bb0aba3a9eb45fb597e37ed6b7d7a4d648de078ca522cb6974a094a3416f',
+    'unit_0001.cpp': '06abfed48c662a9581a01357bb1438de9cd09e7cd3c10ece8559f9b9ef123883',
+    'unit_0003.cpp': COMPOSITION_UNITS['unit_0003.cpp'],
+    'unit_0037.cpp': 'c38d595c157d2da945a30fccd6aa1144b95d3313b3d2f19e318032c1be9e837d',
+}
+SCENE_CLIP_OWNER = 'unit_0015.cpp'
+Q38_UNIT_PINS = {
+    'unit_0016.cpp': SCENE_CLIP_UNITS['unit_0016.cpp'],
+    'unit_0017.cpp': 'a45c3b39d4a3aef0d102bc0c763441f6d98a65f914a0147b7521bb05b469c599',
+    'unit_0018.cpp': 'f2ccf6590ec6eee1fbdaeafbf409add7e93518990d2cc64007bc2558c4bc5def',
+}
+Q38_STEPS = {
+    'unit_0018.cpp': ((0x160f0c,'Begin'),(0x160fb8,'Item'),(0x161094,'End')),
+    'unit_0016.cpp': ((0x15bdc8,'W'),),
+    'unit_0017.cpp': ((0x15c000,'Gate'),(0x15c328,'Exit')),
+}
+DECOR_QUAD_UNITS = {n: digest for n, digest in SCENE_CLIP_UNITS.items() if n != 'unit_0090.cpp'}
+DECOR_QUAD_BRANCH = ('L_001573E8:\n    c.budget -= 2;\n'
+                     '    { const bool t = c.r[2].d[0] != 0ull; set32(c.r[15], 0u + 320u);'
+                     '  if (t) { goto L_001575FC; } }\n')
 # Exact result of the UNMODIFIED fastboot helper on the pinned unit above.
 # Do not strip arbitrary prior hooks or let a caller snapshot bless new bytes.
 # Since fastboot refuses widescreen's new 0013, order text -> fastboot -> wide.
 FASTBOOT_0013_SHA256 = '959f371e560fb8feb4b1bbd700c65dcc567cef3686c0b1ce259551d5ac5467bb'
 SESSION = 'ps2::at1_widescreen::session()'
+DECOR_QUAD_ADMISSION = f' && (depth > kMaxDepth - 2u || !{SESSION}.native_decor_quad_visible(c))'
+PORTRAIT_UNIT_PINS = {
+    'unit_0004.cpp': 'a599c27afd01a5eabc99716e2e11cf49e3d927c10f35266489c8acfcec498909',
+    'unit_0022.cpp': 'a764467ae2c984cc1df9c307f988659a8adb01e2fabd93575d1dd4673d8b0b88',
+    'unit_0033.cpp': 'd36526c68f08a6fa264dcddd356117d9a25625274070050664c96ffd548d078b',
+}
+PORTRAIT_INVOKE_UNIT = 'unit_0009.cpp' # shared with actor visibility, one complete raw pin
+PORTRAIT_INVOKE_SITES = ((0x1251c0, 'begin_portrait'), (0x125604, 'finish_portrait'))
 # Store PC, unit, enclosing function interval, packet base/offset, value wrapper.
 VALUE_SITES = (
     (0x1149ac, '0005', 0x1147e8, 0x114a28, 13, 48, 'party_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])'),
@@ -162,7 +201,8 @@ ADAPTER_SOURCES = ('native/at1_ui_coordinates.hpp', 'native/at1_widescreen.hpp',
                    'native/at1_model_visibility.hpp', 'native/at1_model_visibility_sources.hpp',
                    'native/at1_hud_packets.hpp', 'native/at1_window_ui.hpp', 'native/at1_native_ui.hpp',
                    'native/at1_battle_hud.hpp',
-                   'native/at1_encounter_gauge.hpp', 'native/at1_encounter_gauge.cpp')
+                   'native/at1_encounter_gauge.hpp', 'native/at1_encounter_gauge.cpp',
+                   'upstream/runtime/runtime/include/at1_q38_source.hpp')
 
 INCLUDE = '#include "at1_widescreen.hpp"\n'
 CALL_3D = '    ps2::at1_widescreen::session().observe_projection_3d(c);\n'
@@ -280,17 +320,134 @@ def sites(files):
     }
 
     _, composition = composition_transform(files, apply=False)
+    for owner, digest in PORTRAIT_UNIT_PINS.items():
+        if owner not in files or sha(files[owner]) != digest:
+            raise ValueError('pinned portrait producer drift: ' + owner)
     for owner, digest in VISIBILITY_UNITS.items():
         if owner not in files or sha(files[owner]) != digest:
             raise ValueError('pinned native visibility unit drift: ' + owner)
         visibility_transform(files[owner].decode(), owner)
     visibility = {f'{pc:08X}': {'unit': owner, 'kind': 'native actor horizontal visibility',
                   'source_projector_unchanged': True} for pc, owner in VISIBILITY_SITES}
-    return dict(hooks, **composition, **visibility)
+    portrait = {f'{pc:08X}': {'unit': PORTRAIT_INVOKE_UNIT, 'kind': method,
+                'original_instructions_preserved': True} for pc, method in PORTRAIT_INVOKE_SITES}
+    _, scene_clip = scene_clip_transform(files)
+    _, q38 = q38_transform(files)
+    return dict(hooks, **composition, **visibility, **portrait, **scene_clip, **q38)
+
+
+def q38_transform(files):
+    """Observe original kind0 inputs and exit; no control-flow or guest-write replacement."""
+    transformed, hooks = {}, {}
+    for owner, steps in Q38_STEPS.items():
+        if owner not in files or sha(files[owner]) != Q38_UNIT_PINS[owner]:
+            raise ValueError('pinned Q38 AOT unit drift: ' + owner)
+        source = files[owner].decode()
+        for pc, step in steps:
+            label = f'L_{pc:08X}:\n'
+            if source.count(label) != 1:
+                raise ValueError('Q38 AOT boundary drift: ' + label)
+            at = source.index(label) + len(label)
+            if step == 'W':
+                end = source.index('\nL_', at)
+                body = source[at:end]
+                divide = '    vu::div(c.vu0, c.vu0.vf[0].w[3], c.vu0.vf[5].w[3]);\n'
+                if body.count(divide) != 1:
+                    raise ValueError('Q38 original W divide drift')
+                at += body.index(divide)
+            emit = f'    {SESSION}.observe_q38(c, ps2::at1_widescreen::Patch::Q38Step::{step});\n'
+            source = source[:at] + emit + source[at:]
+            hooks[f'{pc:08X}'] = {'unit': owner, 'kind': 'read-only Q38 source ' + step,
+                                  'original_instructions_preserved': True}
+        transformed[owner] = (INCLUDE + source).encode()
+    return transformed, hooks
+
+
+def decor_quad_transform(files, emit=None):
+    """Widen just the original writer branch after successful projection."""
+    for unit, digest in DECOR_QUAD_UNITS.items():
+        if unit not in files or sha(files[unit]) != digest:
+            raise ValueError('pinned scene decor quad unit drift: ' + unit)
+    emit = files[SCENE_CLIP_OWNER] if emit is None else emit
+    source = emit.decode()
+    if source.count(DECOR_QUAD_BRANCH) != 1:
+        raise ValueError('scene decor quad branch drift')
+    replacement = DECOR_QUAD_BRANCH.replace('!= 0ull;', '!= 0ull' + DECOR_QUAD_ADMISSION + ';')
+    return source.replace(DECOR_QUAD_BRANCH, replacement, 1).encode(), {
+        '001573E8': {'unit': SCENE_CLIP_OWNER, 'kind': 'native decorative quad horizontal visibility',
+                     'units': DECOR_QUAD_UNITS, 'source_projector_unchanged': True,
+                     'original_packet_writer': '001573F0'}}
+
+
+def scene_clip_transform(files):
+    """Compose the two authenticated visibility seams in the same AOT owner."""
+    for unit, digest in SCENE_CLIP_UNITS.items():
+        if unit not in files or sha(files[unit]) != digest:
+            raise ValueError('pinned scene side clip unit drift: ' + unit)
+    emit, clip, dot = (files[n].decode() for n in (SCENE_CLIP_OWNER, 'unit_0016.cpp', 'unit_0090.cpp'))
+
+    def label(pc):
+        return f'L_{pc:08X}:\n'
+
+    def body(unit, lo, hi):
+        a, b = unit.index(label(lo)), unit.index(label(hi))
+        return unit[a:b]
+
+    def replay(source, name, callee=None, calls=0):
+        source = re.sub(r'\b([ls][dt](?:32|64|128))\(', r'stage.\1(', source)
+        source = re.sub(r'if \(c\.budget < 0 && preempt\(c\)\) \{ c\.pc = [^;]+; return; \}',
+                        'if (c.budget < 0) return false;', source)
+        if callee:
+            source, found = re.subn(
+                r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = \w+; return; \}',
+                f'if (!{callee}(c, stage)) return false;', source)
+            if found != calls:
+                raise ValueError('scene clip replay call roster drift')
+        source = source.replace('[[unlikely]] return;', '[[unlikely]] return false;')
+        source = source.replace('c.pc = t; return;', 'c.pc = t; return true;')
+        if any(item in source for item in ('depth', 'preempt', 'return;', 'unit_')):
+            raise ValueError('scene clip replay escapes bounded original statements')
+        # Only internal gotos survive. Reject the original early-out instead
+        # of taking it in the replay; the untouched original decides it.
+        labels = set(re.findall(r'^(L_[0-9A-F]+):', source, re.M))
+        if set(re.findall(r'goto (L_[0-9A-F]+);', source)) - labels:
+            raise ValueError('scene clip replay escaped original body')
+        return ('[[maybe_unused]] static bool ' + name +
+                '(Cpu &c, ps2::at1_widescreen::SceneClipStage &stage) noexcept {\n' + source + '}\n')
+
+    lo, hi = 0x157a30, 0x157aa8
+    loop = (body(emit, lo, hi).replace('goto L_00157CF8;', 'return false;')
+            .replace('goto L_00157AA8;', 'return true;'))
+    clip_body = body(clip, 0x15884c, 0x158b58)
+    # One gate before each physical append path, including the second store
+    # in the inside+intersection case. Index 10 would hit the next array.
+    for at in (0x1589f8, 0x158a6c, 0x158ad4):
+        anchor = label(at)
+        if clip_body.count(anchor) != 1:
+            raise ValueError('scene clip append site drift')
+        clip_body = clip_body.replace(anchor, anchor +
+            '    if (c.r[22].w[0] >= ps2::at1_widescreen::SceneClipStage::capacity) return false;\n', 1)
+    helpers = ('// Bounded scene replay, derived from the original 157A30/15884C/341CD8.\n'
+               + replay(body(dot, 0x341cd8, 0x341d00), 'at1_scene_dot')
+               + replay(clip_body, 'at1_scene_clip_plane', 'at1_scene_dot', 3)
+               + replay(loop + '    return true;\n', 'at1_scene_clip_loop', 'at1_scene_clip_plane', 1))
+    # Keep the loop's normal direct-entry/resume and the entire original
+    # fallback byte-for-byte. Only the accepted branch goes to projection.
+    anchor = label(lo)
+    hook = ('    if (depth <= kMaxDepth - 2u && ' + SESSION +
+            '.try_scene_side_clip(c, at1_scene_clip_loop)) goto L_00157AA8;\n')
+    at = 'void unit_0015(Cpu &c, std::uint32_t entry, std::uint32_t depth) {\n'
+    if emit.count(at) != 1 or emit.count(anchor) != 1:
+        raise ValueError('scene clip producer seam drift')
+    result = INCLUDE + emit.replace(anchor, anchor + hook, 1).replace(at, helpers + '\n' + at, 1)
+    decor_emitted, decor_hooks = decor_quad_transform(files, result.encode())
+    return decor_emitted, {'00157A30': {'unit': SCENE_CLIP_OWNER, 'kind': 'bounded original scene side clip',
+                                        'units': SCENE_CLIP_UNITS, 'resume_on_accept': '00157AA8'},
+                           **decor_hooks}
 
 
 def visibility_transform(source, owner, inverse=False):
-    """Exact caller-side renderer predicate; the complete raw unit stays pinned."""
+    """Visibility predicates plus the two invocation boundaries in shared 0009."""
     if owner not in VISIBILITY_UNITS:
         raise ValueError('unknown visibility owner')
     original = source
@@ -318,6 +475,14 @@ def visibility_transform(source, owner, inverse=False):
         if block.count(before) != 1:
             raise ValueError('native visibility rejection branch drift')
         source = source[:start] + block.replace(before, after, 1) + source[end:]
+    if owner == PORTRAIT_INVOKE_UNIT:
+        for pc, method in PORTRAIT_INVOKE_SITES:
+            label = f'L_{pc:08X}:\n'
+            hook = f'    {SESSION}.{method}(c);\n'
+            before, after = (label + hook, label) if inverse else (label, label + hook)
+            if source.count(before) != 1:
+                raise ValueError('portrait invocation boundary drift: ' + method)
+            source = source.replace(before, after, 1)
     if inverse:
         if sha(source.encode()) != VISIBILITY_UNITS[owner] or visibility_transform(source, owner) != original:
             raise ValueError('native visibility inverse complete AOT drift')
@@ -360,6 +525,30 @@ def category_arrow_stage(source, inverse=False):
     if inverse: before,after=after,before
     if source.count(before)!=1: raise ValueError('category arrow quad seam drift')
     return source.replace(before,after,1)
+
+
+def portrait_stage(source, inverse=False):
+    # Add only a read-only observer after each writer's second original XYZ.
+    # Apply last, reverse first; the exact pre-existing arrows and HUD
+    # observers keep their own source-preserving contracts.
+    for kind, lo, hi, after in (
+        (0, '001147E8', '00114A28', f'    {SESSION}.hud_panel_store(c, c.r[17].w[0], (c.r[13].w[0] + 64u), c.r[14].d[0]);\n'),
+        (3, '0011449C', '00114720', observed_store('    st64((c.r[13].w[0] + 64u), c.r[15].d[0]);\n',
+                                                 f'{SESSION}.category_arrow_xyz(c, c.r[15].d[0])')),
+    ):
+        a, b = source.index(f'L_{lo}:\n'), source.index(f'L_{hi}:\n')
+        new = after + f'    {SESSION}.portrait_packet_store(c, {kind}u);\n'
+        needle, replacement = (new, after) if inverse else (after, new)
+        body = source[a:b]
+        if body.count(needle) != 1:
+            raise ValueError(f'portrait writer seam drift: kind {kind}')
+        source = source[:a] + body.replace(needle, replacement, 1) + source[b:]
+    return source
+
+
+def portrait_validation_source(source):
+    """Validation-only projection for consumers with pre-portrait body pins."""
+    return portrait_stage(source, inverse=True) if '.portrait_packet_store(' in source else source
 
 
 def hud_value_store(old, expression, base, offset, value='c.r[14].d[0]'):
@@ -420,6 +609,7 @@ def composition_original(name, source):
     raw=raw.replace(".category_panel_xyz(", ".party_panel_xyz(").replace(".list_number_xyz(", ".party_number_xyz(")
     if name=='unit_0003.cpp': raw=party_bar_stage(raw,inverse=True)
     if name=='unit_0005.cpp':
+        raw=portrait_stage(raw,inverse=True)
         raw=encounter_tint_stage(raw,inverse=True)
         raw=encounter_packet_stage(raw,inverse=True)
         raw=category_arrow_stage(raw,inverse=True)
@@ -608,7 +798,9 @@ def composition_transform(files, apply):
     hooks['00114914']={'unit':'unit_0005.cpp','kind':'source-scoped native encounter packet tail'}
     tinted = encounter_tint_stage(prepared_leaf)
     hooks['0011660C']={'unit':'unit_0005.cpp','kind':'source-scoped native encounter alpha modulation'}
-    if apply: texts['unit_0005.cpp']=tinted
+    for pc in ('00114A00', '0011471C'):
+        hooks[pc]['portrait'] = 'source-bound ordered native-scene packet observation'
+    if apply: texts['unit_0005.cpp']=portrait_stage(tinted)
     layout = encounter_type0_stage(texts['unit_0006.cpp'])
     hooks['00118B58']={'unit':'unit_0006.cpp','kind':'source-scoped native encounter type0 layout'}
     if apply: texts['unit_0006.cpp']=layout
@@ -666,6 +858,9 @@ def instrument(folder, output, elf, binding):
     transformed.update(composed)
     for owner in VISIBILITY_UNITS:
         transformed[owner] = visibility_transform(files[owner].decode(), owner).encode()
+    transformed[SCENE_CLIP_OWNER], _ = scene_clip_transform(files)
+    q38, _ = q38_transform(files)
+    transformed.update(q38)
     project = Path(__file__).resolve().parents[1]
     receipt = {'format': 'at1-widescreen-unit-output-v1', 'input': binding,
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),

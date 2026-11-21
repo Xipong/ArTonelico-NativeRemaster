@@ -1,7 +1,7 @@
 """Offscreen kind=0 midpoint of two original packets; controlled GS/VRAM, not live.
 
 Run with AT1_HSE_OFFSCREEN=1 and HSE_WITNESS_ZIP (the pinned private receipt
-used by test_battle_hse_raster and listed in docs/native-scene-capture.md):
+used by test_battle_hse_raster and listed in docs/rendering/scene/native-scene-capture.md):
     python -m pytest -q -s tests/test_battle_hse_midpoint.py
 No guest execution, window, or user assets.
 """

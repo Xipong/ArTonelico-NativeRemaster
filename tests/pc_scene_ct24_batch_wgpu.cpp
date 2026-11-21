@@ -90,6 +90,33 @@ unsigned color_at(unsigned x, unsigned y, unsigned bp) {
         | (((37*x + 11*y + seed) & 255u) << 16);
 }
 
+// Captured admission states, not the startup profile. Observe the real Vulkan
+// cache/driver boundary independently of the CPU fixture's descriptor checks.
+void check_opening_pipelines() {
+    std::uint32_t s[40]{};
+    s[0] = 8u | 32u | 512u | 2048u;
+    s[3] = 1; s[6] = 0x31; s[7] = (0x42u << 12) | (2u << 8);
+    const auto probe = [&](const PipelineSite &site, std::uint32_t key, bool prepared) {
+        const auto l = classify(s, true);
+        check(l.ok && !l.skip && pipe_key(l, false, false) == key, "captured CT24 pipeline state");
+        const auto count = g_gpu.pipelines.size();
+        check(g_gpu.pipelines.contains(key) == prepared, "wrong startup pipeline set");
+        const auto start = std::chrono::steady_clock::now();
+        check(live::pipelines_ok(l, site), "native admission failed");
+        const auto end = std::chrono::steady_clock::now();
+        check(live::pipelines_ok(l, site), "repeat admission failed");
+        check(g_gpu.pipelines.at(key) && g_gpu.pipelines.size() == count + !prepared, "wrong admission cache delta");
+        std::cout << "PSO key=0x" << std::hex << key << std::dec << " prepared=" << prepared
+                  << " admit_new=" << g_gpu.pipelines.size()-count << " first_admit_ms="
+                  << std::chrono::duration<double, std::milli>(end-start).count() << '\n';
+    };
+    probe({24502, 2, 13, 13, 0}, 0x00207313u, true);
+    // Another capture key is intentionally NOT prepared: source additive,
+    // ALWAYS with Z writes. It must still compile and cache on normal admission.
+    s[0] &= ~32u; s[7] = (0x48u << 12) | (1u << 8);
+    probe({30582, 6, 61, 33, 4480}, 0x00107813u, false);
+}
+
 struct Fixture {
     Device gpu;
     unsigned scale, width, height, pitch;
@@ -121,6 +148,7 @@ struct Fixture {
         layout = wgpuDeviceCreateBindGroupLayout(gpu.device, &desc);
         Context ctx{gpu.device, gpu.queue, vram, tables, clut, layout, scale, kFixtureGsShader};
         check(scene_init(ctx), "production scene init");
+        check_opening_pipelines();
         scene_extent(width, height, 640, 448, wide);
 
         auto source = WGPU_SHADER_SOURCE_WGSL_INIT; source.code = sv(kFixtureGsShader);
@@ -213,6 +241,9 @@ struct Fixture {
         auto destination = WGPU_TEXEL_COPY_BUFFER_INFO_INIT; destination.buffer = readback;
         destination.layout.bytesPerRow = pitch * 4; destination.layout.rowsPerImage = height;
         wgpuCommandEncoderCopyTextureToBuffer(encoder, &target, &destination, &size);
+        // Exercise real encoder ownership of transient canvas bind groups
+        // and textures after the recording owner drops its references.
+        if (batched) scene_submitted();
         const auto commands = wgpuCommandEncoderFinish(encoder, nullptr);
         wgpuQueueSubmit(gpu.queue, 1, &commands);
         const auto padded = gpu.read(readback, std::size_t(pitch) * height * 4);
@@ -239,7 +270,7 @@ struct Fixture {
         std::cout << "PASS CT24 batch " << label << " bank=" << bp << " scale=" << scale
                   << " uploads=" << tiles.size() << " mirrors=" << expected_mirrors
                   << " checked=" << actual.size() << " changed=" << changed << " untouched=" << untouched << '\n';
-        scene_submitted();
+        if (!batched) scene_submitted();
         wgpuCommandBufferRelease(commands); wgpuCommandEncoderRelease(encoder); wgpuBufferRelease(readback);
         wgpuBindGroupRelease(group); wgpuBufferRelease(param_buf); wgpuBufferRelease(data_buf);
         for (const auto buffer : dummy) wgpuBufferRelease(buffer);

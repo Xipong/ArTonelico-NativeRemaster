@@ -35,4 +35,15 @@ def main():
         subprocess.run([str(exe),str(elf)],check=True,
                        env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
 
-if __name__ == '__main__': main()
+
+def test_widescreen_menu(monkeypatch):
+    import pytest
+    elf = os.environ.get('AT1_RETAIL_ELF') or os.environ.get('AT1_ELF')
+    if not elf:
+        pytest.skip('requires AT1_RETAIL_ELF or AT1_ELF')
+    monkeypatch.setenv('AT1_RETAIL_ELF', elf)
+    main()
+
+
+if __name__ == '__main__':
+    main()

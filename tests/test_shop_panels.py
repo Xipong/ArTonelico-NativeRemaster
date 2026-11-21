@@ -2,6 +2,7 @@
 CPU source fixture only; no game build, GPU output or performance claim.
 """
 from pathlib import Path
+from shop_wide_slices import fixture_slices
 import hashlib,os,re,shlex,subprocess,sys,tempfile
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
@@ -58,10 +59,16 @@ def main():
     producers['geometry']=prologue+'if(ld16(c.r[21].w[0]+12)==11)goto L_00116D20;goto L_0011700C;\n'+part(s5,0x116d20,0x11715c)+'c.pc=0x11715c; return;\n'
     producers['geometry_strip']=prologue+'goto L_00117DEC;\n'+part(s5,0x117dec,0x117e68)+'c.pc=0x117e68;return;\n'
     bodies=''.join(f'void {n}(Cpu &c,unsigned depth){{\n'+body+'}\n' for n,body in producers.items())
-    fixture=(ROOT/'tests/shop_panels.cpp').read_text().replace('// PRODUCERS',bodies)
+    fixture=(ROOT/'tests/shop_panels.cpp').read_text().replace('// PRODUCERS',fixture_slices(bodies))
     with tempfile.TemporaryDirectory() as d:
         p=Path(d);cpp=p/'category.cpp';exe=p/'category';cpp.write_text(fixture)
         flags=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie'] if os.environ.get('AT1_SYSTEM_MENU_SANITIZE')=='1' else []
-        subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes',*flags,'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(cpp),str(ROOT/'native/at1_widescreen.cpp'),'-o',str(exe)],check=True)
+        subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',*flags,'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(cpp),str(ROOT/'native/at1_widescreen.cpp'),'-o',str(exe)],check=True)
         subprocess.run([str(exe),str(elf)],check=True)
+
+
+def test_shop_panels(wide_stage):
+    main()
+
+
 if __name__=='__main__':main()
