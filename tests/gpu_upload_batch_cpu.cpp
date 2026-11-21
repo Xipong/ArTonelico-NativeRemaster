@@ -512,107 +512,279 @@ void clut_reuse() {
     check(cluts == ring_before + int(kClutSlots + 3) + 1, "untracked mode incorrectly skipped CLUT work");
     std::printf("clut-reuse: 1902 requests -> 1 dispatch; raw 512-entry palettes, alias/copy/pending-draw order, reset, slot wrap exact\n");
 }
-void clut_locale_observe() {
+void clut_locale_reuse() {
     const auto *locale = std::getenv("AT1_CLUT_LOCALE");
-    check(locale != nullptr, "Nemo locale fixture root not supplied");
+    check(locale != nullptr, "self-contained locale fixture root not supplied");
+    g_hd.enable_original_tracking(true);
     g_hd.configure("", locale);
-    check(g_hd.enabled() && g_hd.indexed() == 42, "not the locale-only Nemo asset set");
     g_battle_probe.enable_original_tracking(true);
-    const bool observe = std::getenv("PS2_CLUT_OBSERVE_REUSE") && std::getenv("PS2_HITCH_LOG");
-    const auto tex = [](unsigned cbp, unsigned csa, bool csm2 = false) {
-        return 512ull | 1ull << 14 | std::uint64_t(PSMT4) << 20 | std::uint64_t(cbp) << 37 |
+    check(g_hd.locale_only_palette_tracking() && g_hd.indexed() == 2 && g_hd.source_keys(),
+          "synthetic locale did not exercise both replacement lookup styles");
+    const bool reference_loads = observe_locale_clut();
+    palette_consumer = true;
+    g_decode = false;
+    constexpr unsigned A = 128, B = 256, T = 512;
+    const auto tex = [](unsigned cbp, unsigned csa, bool csm2 = false,
+                        unsigned psm = PSMT4, unsigned cpsm = PSMCT32) {
+        return std::uint64_t(T) | 1ull << 14 | std::uint64_t(psm) << 20 |
+            std::uint64_t(cbp) << 37 | std::uint64_t(cpsm) << 51 |
             std::uint64_t(csm2) << 55 | std::uint64_t(csa) << 56;
     };
-    const auto a = tex(128, 3), b = tex(256, 5, true);
+    const auto a = tex(A, 3), b = tex(B, 5, true), unknown = tex(B, 6);
     const std::uint64_t tc = 1u | 2u << 6 | 4u << 12;
-    feed(state(PSMT4, 512, 1, 0, 0, 1, 1), {0});
-    feed(state(PSMCT32, 128, 1, 0, 0, 8, 2), bytes(64, 31));
-    feed(state(PSMCT32, 256, 1, 32, 4, 16, 1), bytes(64, 45));
-    finish();
-    const auto call = [&](std::uint64_t t, std::uint64_t lut, bool expect) {
-        const auto old_slot = g_clut_slot, old = g_clut_observation.serial == g_serial ? g_clut_observation.would_reuse : 0u;
-        const auto hd = g_hd.palette_observation(), bp = g_battle_probe.palette_observation();
-        load_clut(t, lut);
-        check(g_clut_slot == (old_slot + 1) % kClutSlots && !g_clut_reused, "observe mode skipped a real load");
-        check(g_clut_observation.would_reuse == old + unsigned(observe && expect), "unexpected candidate count");
-        check(hd.revision < g_hd.palette_observation().revision && bp.revision < g_battle_probe.palette_observation().revision,
-              "real load did not advance both mirror revisions");
+    constexpr unsigned a_color = 0x80765432, b_color = 0x80112233, changed_color = 0x80e04020;
+    const auto color_bytes = [](unsigned color) {
+        return std::vector<std::uint8_t>{std::uint8_t(color), std::uint8_t(color >> 8),
+                                       std::uint8_t(color >> 16), std::uint8_t(color >> 24)};
     };
-    const auto sample = [](auto &c, std::uint64_t t, bool valid, unsigned value = 0) {
+    std::vector<std::uint32_t> expected(512);
+    for (unsigned k = 0; k < 512; ++k) put(g_clut, k, expected[k] = 0x81a00000u + k);
+    std::uint64_t fingerprint = 14695981039346656037ull;
+    const auto digest = [&](std::uint64_t value) { fingerprint = (fingerprint ^ value) * 1099511628211ull; };
+    const auto oracle = [&](std::uint64_t t, std::uint64_t lut) {
+        const unsigned bp = (t >> 37) & 16383u, cpsm = (t >> 51) & 15u, psm = (t >> 20) & 63u;
+        const bool eight = psm == PSMT8 || psm == PSMT8H, csm2 = (t >> 55) & 1u;
+        const unsigned csa = (t >> 56) & 31u;
+        for (unsigned k = 0; k < (eight ? 256u : 16u); ++k) {
+            const unsigned j = eight ? (k & ~24u) | ((k & 8u) << 1) | ((k & 16u) >> 1) : k;
+            const unsigned x = csm2 ? ((lut >> 6) & 63u) * 16 + k : eight ? j & 15u : k & 7u;
+            const unsigned y = csm2 ? (lut >> 12) & 1023u : eight ? j >> 4 : k >> 3;
+            const unsigned entry = csm2 ? (csa * 16 + k) & 511u : eight ? k : (csa & 15u) * 16 + k;
+            expected[entry] = read_pixel(cpsm, bp, csm2 ? lut & 63u : 1u, x, y);
+        }
+    };
+    const auto exact = [&](std::uint64_t t, std::uint64_t lut) {
+        finish();
+        oracle(t, lut);
+        for (unsigned k = 0; k < 512; ++k) {
+            const auto value = word(g_clut, g_clut_slot * 512 + k);
+            check(value == expected[k], "locale reload changed raw palette/inherited entries");
+            digest(value);
+        }
+        // Compare both public CPU consumers with the original-load run,
+        // including entries that remain unknown. No private state is patched.
+        for (auto *consumer : {&g_hd, &g_battle_probe}) for (unsigned csa = 0; csa < 16; ++csa) {
+            at1::hd::SnapshotStatus status{};
+            const auto shot = consumer->snapshot({tex(A, csa), 0, 0, g_clut_slot, false}, &status);
+            digest(unsigned(status));
+            if (shot) for (auto pixel : shot->pixels) digest(pixel);
+        }
+    };
+    const auto sample = [&](at1::hd::Consumer &consumer, std::uint64_t t, bool valid, unsigned color = 0) {
         at1::hd::SnapshotStatus status{};
-        const auto shot = c.snapshot({t, 0, 0, g_clut_slot, false}, &status);
-        check(valid ? shot && shot->pixels == std::vector<std::uint32_t>{value}
-                    : !shot && status == at1::hd::SnapshotStatus::unknown_palette, "mirror consumer saw wrong entry/validity");
+        const auto shot = consumer.snapshot({t, 0, 0, g_clut_slot, false}, &status);
+        check(valid ? shot && shot->pixels == std::vector<std::uint32_t>{color}
+                    : !shot && status == at1::hd::SnapshotStatus::unknown_palette,
+              "CPU palette consumer changed raw value or knownness");
     };
-    call(a, 0, false); call(a, 0, true);
-    call(b, tc, false); call(b, tc, true);
-    finish();
-    check(observed_cluts.size() == 4 && observed_cluts[0] == observed_cluts[1] && observed_cluts[2] == observed_cluts[3],
-          "partial reload changed its 512 raw entries or never executed");
-    for (auto *c : {&g_hd, &g_battle_probe}) {
-        sample(*c, a, true, read_pixel(PSMCT32, 128, 1, 0, 0)); // inherited CSM1 bank
-        sample(*c, b, true, read_pixel(PSMCT32, 256, 1, 32, 4));
-        sample(*c, tex(256, 6), false); // inherited unknown bank
-    }
-    call(b, tc, true); // first request of new epoch counts once, rather than inheriting the old count
-    const auto word = hd_locate(PSMCT32, 256, 1, 32, 4).word;
-    g_battle_probe.invalidate(word * 4, word * 4 + 4); // same raw value, only one mirror's validity changed
-    sample(g_battle_probe, b, true, read_pixel(PSMCT32, 256, 1, 32, 4)); // old palette is still latched
-    call(b, tc, false);
-    sample(g_battle_probe, b, false);
-    sample(g_hd, b, true, read_pixel(PSMCT32, 256, 1, 32, 4));
-    call(b, tc, true); // unchanged unknown entries also remain unknown
-    sample(g_battle_probe, b, false);
-
-    const auto before_bind = g_battle_probe.palette_observation();
-    std::shared_ptr<const at1::resources::SourceCatalog> catalog = std::make_shared<at1::resources::SourceCatalog>();
-    std::atomic_store(&battle::sources, catalog);
-    battle::active = true;
-    battle::battle_resource_served = true;
-    call(b, tc, false); // real hd_bind_sources detects publication without a memory revision
-    check(g_battle_probe.palette_observation().source_binding != before_bind.source_binding, "late source bind not exercised");
-    battle::active = false;
-
-    const auto alias = state(PSMCT24, 256, 1, 32, 4, 1, 1);
-    const auto image = bytes(3, 87);
-    feed(alias, image, true);
-    call(b, tc, false);
-    sample(g_hd, b, true, (read_pixel(PSMCT32, 256, 1, 32, 4) & 0xff000000u) |
-                          image[0] | unsigned(image[1]) << 8 | unsigned(image[2]) << 16);
-    call(b, tc, true);
-    dec_reset(); call(b, tc, false);
-    g_battle_probe.reset(); call(b, tc, false);
-
-    palette_consumer = true; g_decode = false;
-    for (bool depth : {false, true}) {
+    const auto request = [&](std::uint64_t t, std::uint64_t lut, bool eligible, const char *why) {
+        const auto slot = g_clut_slot;
+        const auto hits = g_clut_reused, calls = g_clut_requests;
+        const auto hd = g_hd.palette_observation(), battle_stamp = g_battle_probe.palette_observation();
+        load_clut(t, lut);
+        const bool reused = eligible && !reference_loads;
+        check(g_clut_requests == calls + 1 && g_clut_reused == hits + unsigned(reused), why);
+        check(g_clut_slot == (slot + unsigned(!reused)) % kClutSlots,
+              "locale slot transition differs from the physical command stream");
+        if (reused) check(hd == g_hd.palette_observation() && battle_stamp == g_battle_probe.palette_observation(),
+                          "reusing a palette changed a CPU consumer certificate");
+    };
+    const auto queue_raster = [&](unsigned fb, bool depth) {
         auto &batch = g_batch;
         std::uint32_t shape[kPrimWords] = {}; shape[1] = 3;
         batch.prims.append(shape, kPrimWords); batch.setups.assign(kSetupWords, 0); batch.setups[22] = g_clut_slot;
-        batch.fbp = depth ? 1024 : 256; batch.fbw = 1; batch.fpsm = PSMCT32;
-        batch.zte = batch.zwrite = depth; batch.zbp = 256; batch.zpsm = PSMZ32;
+        batch.fbp = fb; batch.fbw = 1; batch.fpsm = PSMCT32;
+        batch.zte = batch.zwrite = depth; batch.zbp = B; batch.zpsm = PSMZ32;
+        batch.rx1 = -2;
         batch.minx = batch.maxx = 32; batch.miny = batch.maxy = 4;
-        call(b, tc, false);
-    }
-    finish();
+    };
 
-    dec_reset();
-    const auto epoch = g_serial;
-    const auto records = observed_cluts.size();
-    for (std::uint32_t i = 0; i < 512; ++i) call(b, tc, i != 0);
-    finish_hook = [] { std::this_thread::sleep_for(std::chrono::milliseconds(40)); };
-    ps2::hitch::GifWork work;
-    {
-        const ps2::hitch::GifWork::Message message(&work, ps2::hitch::Clock::now());
-        load_clut(b, tc);
-    }
-    finish_hook = {};
-    check(work.clut_full == 1 && g_serial == epoch + 1 && g_clut_loads == 1,
-          "observe mode suppressed the actual saturated submit or triggering load");
-    call(b, tc, true);
+    feed(state(PSMT4, T, 1, 0, 0, 1, 1), {0});
+    feed(state(PSMCT32, A, 1, 0, 0, 1, 1), color_bytes(a_color));
+    feed(state(PSMCT32, B, 1, 32, 4, 1, 1), color_bytes(b_color));
     finish();
-    check(!g_clut_reused && observed_cluts.size() == records + 514,
-          "observation changed the number of executed CLUT records across the full epoch");
+    request(a, 0, false, "first locale load must allocate");
+    request(a, 0, true, "CSM1 partial palette should reuse"); exact(a, 0);
+    request(b, tc, false, "CSM2 different bank must inherit the current palette");
+    request(b, tc, true, "CSM2 partial palette should reuse"); exact(b, tc);
+    for (auto *consumer : {&g_hd, &g_battle_probe}) {
+        sample(*consumer, a, true, a_color);
+        sample(*consumer, b, true, b_color);
+        sample(*consumer, unknown, false);
+    }
+    texflush();
+    request(b, tc, true, "TEXFLUSH changed no raw palette bytes or source generation"); exact(b, tc);
+
+    // Keep a prior draw alive while an aliased CT24 upload changes the next
+    // palette. The old draw keeps its complete historical slot and alpha.
+    queue_raster(1024, false);
+    const auto old = expected;
+    feed(state(PSMCT24, B, 1, 32, 4, 1, 1), {0x20, 0x40, 0xe0}, true);
+    request(b, tc, false, "pending aliased IMAGE cannot reuse"); exact(b, tc);
+    check(raster_palettes.size() == 1 && raster_palettes.front() == old && expected[5 * 16] == changed_color,
+          "aliased upload changed a historical draw or lost the new palette");
+    sample(g_hd, b, true, changed_color); sample(g_battle_probe, b, true, changed_color);
+    request(b, tc, true, "completed source upload should recertify"); exact(b, tc);
+
+    const auto at = hd_locate(PSMCT32, B, 1, 32, 4).word * 4;
+    for (auto *consumer : {&g_hd, &g_battle_probe}) {
+        consumer->invalidate(at, at + 4);
+        sample(*consumer, b, true, changed_color); // existing palette is still latched
+        request(b, tc, false, "one CPU mirror changed knownness without changing GPU bytes"); exact(b, tc);
+        sample(*consumer, b, false);
+        request(b, tc, true, "unchanged unknown entries must remain unknown on reuse"); exact(b, tc);
+    }
+
+    // Neither catalog publication changes the owner's stamp until the real
+    // bind runs. Exercise each consumer independently, then reuse its new state.
+    battle::active = battle::battle_resource_served = true;
+    for (auto *owner : {&g_hd, &g_battle_probe}) {
+        const auto stamp = owner->palette_observation();
+        std::shared_ptr<const at1::resources::SourceCatalog> catalog = std::make_shared<at1::resources::SourceCatalog>();
+        if (owner == &g_hd) std::atomic_store(&at1::resources::source_catalog, catalog);
+        else std::atomic_store(&battle::sources, catalog);
+        check(owner->palette_observation() == stamp, "source publication bypassed the render-owner bind");
+        request(b, tc, false, "new source binding must revoke a CPU palette certificate"); exact(b, tc);
+        check(owner->palette_observation().source_binding != stamp.source_binding, "catalog was not bound before reuse admission");
+        request(b, tc, true, "unchanged newly bound catalog should reuse"); exact(b, tc);
+    }
+    battle::active = false;
+
+    // A rejected request at a saturated epoch must finish the old recording
+    // before binding a newly published catalog. In the synchronous owner the
+    // finish callback observes that boundary directly; posted jobs already
+    // own fully encoded commands before the next binding is published.
+    const auto epoch = g_serial;
+    const auto prior_binding = g_hd.palette_observation().source_binding;
+    for (unsigned i = 0; i < 512; ++i) {
+        const auto t = tex(A, i & 1u);
+        request(t, 0, false, "alternating banks must fill the real allocation budget");
+        oracle(t, 0);
+    }
+    std::shared_ptr<const at1::resources::SourceCatalog> later_catalog = std::make_shared<at1::resources::SourceCatalog>();
+    std::atomic_store(&at1::resources::source_catalog, later_catalog);
+    const bool synchronous = !can_post();
+    finish_hook = [=] {
+        if (synchronous) check(g_hd.palette_observation().source_binding == prior_binding,
+                               "new catalog was bound before the previous epoch finished");
+    };
+    request(tex(A, 1), 0, false, "full epoch must retain original submit-then-bind ordering");
+    post::drain();
+    finish_hook = {};
+    check(g_serial == epoch + 1 && g_clut_loads == 1 &&
+          g_hd.palette_observation().source_binding != prior_binding,
+          "full epoch did not submit and bind exactly at the new load");
+    exact(tex(A, 1), 0);
+    request(b, tc, false, "restore the partial palette for source-writer cases"); exact(b, tc);
+
+    for (bool depth : {false, true}) {
+        queue_raster(depth ? 1024 : B, depth);
+        const auto before = executed.size();
+        request(b, tc, false, "open framebuffer or depth writer can change palette source"); exact(b, tc);
+        check(executed.size() == before + 2 && executed[before] == kRaster && executed[before + 1] == kLoadClut,
+              "pending source writer was not ordered before real CLUT fallback");
+    }
+    // Same-address copy and non-overlapping upload both refresh the mirror
+    // stamp conservatively. The following identical request can reuse again.
+    feed(state(PSMCT32, 2048, 1, 0, 0, 1, 1), color_bytes(a_color)); finish();
+    request(b, tc, false, "unrelated mirror upload must use the conservative fallback"); exact(b, tc);
+    request(b, tc, true, "unrelated upload fallback should recertify"); exact(b, tc);
+    State copy{};
+    copy.bitbltbuf = 2048u | 1ull << 16 | std::uint64_t(B) << 32 | 1ull << 48;
+    copy.trxpos = 32ull << 32 | 4ull << 48; copy.trxreg = 1ull | 1ull << 32;
+    local_copy(copy);
+    request(b, tc, false, "local copy writes the CLUT source"); exact(b, tc);
+    sample(g_hd, b, true, a_color); sample(g_battle_probe, b, true, a_color);
+
+    for (auto *consumer : {&g_hd, &g_battle_probe}) {
+        consumer->reset();
+        request(b, tc, false, "consumer reset cannot retain an old palette certificate"); exact(b, tc);
+        request(b, tc, true, "unknown reset shadow should recertify"); exact(b, tc);
+    }
+    const auto before_config = g_hd.palette_observation();
+    g_hd.configure("", locale);
+    check(g_hd.palette_observation().revision == before_config.revision &&
+          g_hd.palette_observation().generation != before_config.generation,
+          "pack generation-only transition was not exercised");
+    request(b, tc, false, "pack generation change cannot reuse a stale certificate"); exact(b, tc);
+    dec_reset(); request(b, tc, false, "decode state reset cannot reuse"); exact(b, tc);
+    reset_downloads(false); request(b, tc, false, "soft GPU reset cannot reuse"); exact(b, tc);
+    std::vector<std::uint32_t> saved(kMemorySize / 4), saved_clut(512);
+    std::memcpy(saved.data(), ps2::gs::memory(), kMemorySize);
+    for (unsigned k = 0; k < 512; ++k) saved_clut[k] = 0x82b00000u + k;
+    write_state(saved, 1, saved_clut);
+    expected = saved_clut;
+    request(b, tc, false, "in-place state restore cannot reuse"); exact(b, tc);
+
+    // Actual game TEX0 requests include direct textures and high-byte/nibble
+    // indices. Their palette load is defined by CPSM/CSM/CSA, not a T4/T8 allowlist.
+    for (const unsigned psm : {PSMCT16, PSMT8, PSMT8H, PSMT4, PSMT4HL, PSMT4HH})
+        for (const unsigned cpsm : {PSMCT32, PSMCT16, PSMCT16S})
+            for (bool csm2 : {false, true}) {
+                const auto t = tex(A, csm2 ? 31 : 11, csm2, psm, cpsm);
+                const std::uint64_t lut = 1u | 3u << 6 | 9u << 12;
+                const bool eight = psm == PSMT8 || psm == PSMT8H;
+                const auto index_psm = psm == PSMCT16 ? PSMT4 : psm;
+                feed(state(index_psm, T, 1, 0, 0, 1, 1), {0});
+                const unsigned width = csm2 ? (eight ? 256 : 16) : eight ? 16 : 8;
+                const unsigned height = csm2 ? 1 : eight ? 16 : 2;
+                feed(state(cpsm, A, 1, csm2 ? 48 : 0, csm2 ? 9 : 0, width, height),
+                     bytes(width * height * (cpsm == PSMCT32 ? 4u : 2u), psm * 31u + cpsm * 7u + unsigned(csm2)));
+                finish();
+                request(t, lut, false, "different full CLUT source identity must load");
+                texflush();
+                request(t, lut, true, "trackable palette format must survive TEXFLUSH and reuse");
+                exact(t, lut);
+                const auto probe = (t & ~(63ull << 20)) | std::uint64_t(index_psm) << 20;
+                constexpr std::uint64_t texa = 0x40ull | 0x80ull << 32;
+                for (auto *consumer : {&g_hd, &g_battle_probe}) {
+                    at1::hd::SnapshotStatus status{};
+                    const auto shot = consumer->snapshot({probe, texa, 0, g_clut_slot, false}, &status);
+                    digest(unsigned(status));
+                    if (shot) for (const auto pixel : shot->pixels) digest(pixel);
+                    // CSM2/CSA31 four-bit loads write the inaccessible upper
+                    // bank; its untouched visible bank is still compared in
+                    // the A/B fingerprint. All other probes read known data.
+                    if (!csm2 || eight) {
+                        const auto raw = expected[eight ? 0 : 11 * 16];
+                        const auto color = cpsm == PSMCT32 ? raw : (raw & 31u) << 3 |
+                            ((raw >> 5) & 31u) << 11 | ((raw >> 10) & 31u) << 19 |
+                            ((raw & 0x8000u) ? 0x80000000u : 0x40000000u);
+                        check(shot && shot->pixels == std::vector<std::uint32_t>{color},
+                              "tracked palette format changed CPU color or knownness");
+                    }
+                }
+            }
+
+    // A source range spanning multiple physical pages near the 4MiB wrap
+    // must reject a write to its last page, not just the page containing CBP.
+    const auto wrapped = tex(16380, 31, true, PSMT8H, PSMCT16);
+    const std::uint64_t wrapped_lut = 1u | 3u << 6 | 9u << 12;
+    request(wrapped, wrapped_lut, false, "wrapped source first load"); exact(wrapped, wrapped_lut);
+    feed(state(PSMCT16, 16380, 1, 303, 9, 1, 1), {0x34, 0x92});
+    request(wrapped, wrapped_lut, false, "last physical source page changed"); exact(wrapped, wrapped_lut);
+
+    // Reproduce command pressure rather than synthesizing elapsed time. The
+    // reference needs four queue submissions for 2047 real records; reuse
+    // retains one physical slot and never reaches the 512-load cut.
+    finish(); dec_reset();
+    const auto burst = tex(A, 0, false, PSMT8H, PSMCT16S);
+    const auto serial = g_serial, hits = g_clut_reused;
+    const auto records = observed_cluts.size();
+    for (unsigned i = 0; i < 2047; ++i) {
+        texflush();
+        request(burst, 0, i != 0, "2047-request palette burst still emits avoidable work");
+        emit_pre();
+    }
+    const auto burst_submits = g_serial - serial;
+    exact(burst, 0);
+    check(observed_cluts.size() - records == (reference_loads ? 2047u : 1u), "burst physical palette record count changed");
+    check(burst_submits == (reference_loads ? 3u : 0u), "reused loads still force intermediate queue submissions");
+    std::printf("clut-locale: fingerprint=%llu burst_loads=%zu burst_submits=%llu burst_reuses=%llu\n",
+                static_cast<unsigned long long>(fingerprint), observed_cluts.size() - records,
+                static_cast<unsigned long long>(burst_submits), static_cast<unsigned long long>(g_clut_reused - hits));
 }
+
 void clut_budget() {
     g_surface = reinterpret_cast<WGPUSurface>(1);
     g_surface_width = 1280; g_surface_height = 720;
@@ -1069,7 +1241,7 @@ int main(int argc, char **argv) {
         else if (test == "readback") fake::readback(false);
         else if (test == "readback-profile") fake::readback(true);
         else if (test == "clut-reuse") fake::clut_reuse();
-        else if (test == "clut-locale-observe") fake::clut_locale_observe();
+        else if (test == "clut-locale-reuse") fake::clut_locale_reuse();
         else if (test == "clut-budget") fake::clut_budget();
         else if (test == "aspect") fake::aspect();
         else if (test == "submission-pressure") fake::submission_pressure();

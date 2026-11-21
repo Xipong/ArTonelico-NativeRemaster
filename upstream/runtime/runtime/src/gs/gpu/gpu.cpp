@@ -1678,6 +1678,9 @@ struct ClutObservationEpoch {
 } g_clut_observation;
 
 bool observe_locale_clut() {
+    // Keep the original load stream available for the existing counterfactual
+    // observer. With the same hitch settings this is also a same-binary control
+    // for the locale fast path; ordinary gameplay does not need diagnostics.
     static const bool enabled = os::env("PS2_CLUT_OBSERVE_REUSE") == "1" && ps2::hitch::on();
     return enabled && g_hd.locale_only_palette_tracking();
 }
@@ -1711,16 +1714,20 @@ bool current_clut_source_unchanged(const std::uint32_t *rec) {
 }
 
 bool current_clut_reusable(const std::uint32_t *rec) {
-    // Production still accepts only certificates taken with replacements off.
     return g_current_clut.legacy && !g_hd.enabled() && current_clut_source_unchanged(rec);
 }
 
-void remember_current_clut(const std::uint32_t *rec, bool observe) {
+bool current_clut_mirrors_unchanged() {
+    return g_current_clut.hd == g_hd.palette_observation() &&
+           g_current_clut.battle == g_battle_probe.palette_observation();
+}
+
+void remember_current_clut(const std::uint32_t *rec, bool locale) {
     auto &m = g_current_clut;
     m.legacy = !g_hd.enabled();
-    m.valid = (m.legacy || observe) && clut_source_trackable(rec);
+    m.valid = (m.legacy || locale) && clut_source_trackable(rec);
     if (!m.valid) return;
-    if (observe) {
+    if (locale) {
         m.hd = g_hd.palette_observation();
         m.battle = g_battle_probe.palette_observation();
     }
@@ -6097,7 +6104,8 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
     if (const auto *source = q38_source::next_kick) fringe_before_neighbour_clut(*source,tex0);
     const GifWork::Scope sample(GifWork::clut);
     const bool observe = observe_locale_clut();
-    const bool pending_image = observe && g_image.active;
+    const bool locale = g_hd.locale_only_palette_tracking();
+    const bool pending_image = g_image.active;
     flush_image();
     const std::uint32_t psm = static_cast<std::uint32_t>(tex0 >> 20) & 0x3Fu;
     const std::uint32_t cpsm = (static_cast<std::uint32_t>(tex0 >> 51) & 0xFu) == 0 ? PSMCT32 : static_cast<std::uint32_t>(tex0 >> 51) & 0xFu;
@@ -6114,8 +6122,9 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
     if (observe && g_clut_observation.serial != g_serial) g_clut_observation = {g_serial, 0};
     op.range = csm ? region(cbp, cbw, cpsm, static_cast<int>(cou * 16), static_cast<int>(cov), static_cast<int>(cou * 16 + 255), static_cast<int>(cov))
                    : region(cbp, 1, cpsm, 0, 0, 15, 15);
-    bool candidate = observe && !pending_image && !g_image.active && !g_current_clut.legacy &&
-                     current_clut_source_unchanged(rec) && op.range.hi <= kMemorySize;
+    bool candidate = locale && !pending_image && !g_image.active && !g_current_clut.legacy &&
+                     current_clut_source_unchanged(rec) && current_clut_mirrors_unchanged() &&
+                     op.range.hi <= kMemorySize;
     // Even a broader queue_pre range must not require a pending draw to flush.
     // Do not use the mutating batch_conflict() for this diagnostic check.
     if (candidate && !g_batch.prims.empty()) {
@@ -6124,6 +6133,24 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
             return region(bp, b.fbw, psm, b.minx, b.miny, b.maxx, b.maxy).overlaps(op.range.lo, op.range.hi);
         };
         candidate = !overlaps(b.fbp, b.fpsm) && !(b.zte && overlaps(b.zbp, b.zpsm));
+    }
+    if (candidate && !observe && g_clut_loads < kClutSubmitLoads) {
+        // Binding can publish a catalogue or enable a second CPU shadow even
+        // when GPU VRAM is unchanged. Both mirrors must still certify their
+        // raw palette values AND validity after that real owner operation.
+        // At a full budget, keep the original submit-before-bind order: a
+        // newly published catalogue must not re-plan older queued draws.
+        hd_bind_sources();
+        if (g_hd.locale_only_palette_tracking() && current_clut_mirrors_unchanged()) {
+            // The current slot already contains this exact effective load,
+            // including all inherited entries. Keep it for queued and future
+            // draws instead of allocating/copying a slot and cutting a batch.
+            // Texture format only selects rec[6]; CT16/16S palette sources and
+            // high-bit indexed textures use the same proof. TEXFLUSH changes
+            // texture-cache visibility, not these latched palette contents.
+            ++g_clut_reused;
+            return;
+        }
     }
     bool full = false;
     std::uint32_t full_loads = 0;
@@ -6152,8 +6179,7 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
     // Check after the real bind to catch a newly published source catalog or
     // tracking allocation. A partial load inherits every non-written entry;
     // the two unchanged stamps prove the written values and validity as well.
-    const bool would_reuse = candidate && g_current_clut.hd == g_hd.palette_observation() &&
-                            g_current_clut.battle == g_battle_probe.palette_observation();
+    const bool would_reuse = candidate && current_clut_mirrors_unchanged();
     if (observe) {
         if (!full) g_clut_observation.would_reuse += would_reuse;
         else if (full_ms > ps2::hitch::threshold_ms()) {
@@ -6167,7 +6193,7 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
     g_hd.palette_load(op.rec);
     if (g_battle_probe.tracking()) g_battle_probe.palette_load(op.rec);
     if (g_dec_on) id_clut(op.rec);
-    remember_current_clut(op.rec, observe);  // after queue_pre flushed any pending source writer
+    remember_current_clut(op.rec, g_hd.locale_only_palette_tracking()); // after queue_pre flushed any pending source writer
     g_clut_use[next] = clut_unseen;
     g_clut_slot = next;
     ++g_clut_loads;
@@ -6266,6 +6292,7 @@ bool collect_download() {
 }
 
 void reset_downloads(bool cancel_pending) {
+    g_current_clut.valid = false;
     reset_presentation(); // hard/soft GS reset and load invalidate fields as well as the source token
     page_cache_advance(g_download_page.lifecycle);
     if (!cancel_pending) return;
@@ -6479,7 +6506,7 @@ void stats() {
     std::fprintf(stderr, "[gpu] live submission limit=%u capture limit=%u oldest-fence waits=%llu\n",
                  LiveSubmissions::limit, LiveSubmissions::capture_limit,
                  static_cast<unsigned long long>(g_live_submissions.waits.load(std::memory_order_relaxed)));
-    std::fprintf(stderr, "[gpu] CLUT: %llu requests, %llu current-slot reuses (generation-valid, native no-HD only)\n",
+    std::fprintf(stderr, "[gpu] CLUT: %llu requests, %llu current-slot reuses (generation-valid, original or locale-only)\n",
                  static_cast<unsigned long long>(g_clut_requests), static_cast<unsigned long long>(g_clut_reused));
     std::fprintf(stderr, "[gpu] mipmaps: %llu setups (%llu shapes) read levels above 0, %llu setups (%llu shapes) only pick the filter per pixel\n",
                  static_cast<unsigned long long>(g_mip_setups), static_cast<unsigned long long>(g_mip_shapes), static_cast<unsigned long long>(g_filter_setups),

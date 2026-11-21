@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import shlex
+import struct
 import subprocess
+import tempfile
 import unittest
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -26,6 +29,19 @@ class GPUUploadBatchCPU(unittest.TestCase):
         if not out:
             raise RuntimeError('Run through scripts/agent-storage: AGENT_OUT_DIR required')
         cls.binary = Path(out) / 'gpu-upload-batch-cpu'
+        cls.fixture_root = tempfile.TemporaryDirectory(prefix='clut-locale-')
+        cls.addClassCleanup(cls.fixture_root.cleanup)
+        cls.locale = Path(cls.fixture_root.name)
+        # Real names and a valid one-pixel DDS exercise both lookup styles.
+        # No retail texture, replacement hit or game installation is needed.
+        dds = bytearray(132)
+        dds[:4] = b'DDS '
+        struct.pack_into('<7I', dds, 4, 124, 0x100F, 1, 1, 4, 0, 0)
+        struct.pack_into('<8I', dds, 76, 32, 0x41, 0, 32, 0xFF, 0xFF00, 0xFF0000, 0xFF000000)
+        struct.pack_into('<I', dds, 108, 0x1000)
+        dds[128:] = b'\x11\x22\x33\x80'
+        for name in ('1-2-00002214.dds', 'asset-' + 'a' * 64 + '.dds'):
+            (cls.locale / name).write_bytes(dds)
         flags = ['-std=c++20', '-O1', '-g', '-ffp-contract=off', '-DPS2_GPU',
                  '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                  '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
@@ -75,22 +91,30 @@ class GPUUploadBatchCPU(unittest.TestCase):
     def test_clut_current_slot_reuse_raw_bytes_order_and_invalidation(self):
         self.run_case('clut-reuse')
 
-    def test_clut_locale_observation_keeps_original_loads_and_reports_full_epoch(self):
-        base = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
-        base['AT1_CLUT_LOCALE'] = str(PROJECT / 'localization/ru-opening/textures')
-        hitch = {'PS2_HITCH_LOG': '20'}
-        opt_in = {'PS2_CLUT_OBSERVE_REUSE': '1'}
-        for enabled, flags in ((False, hitch), (False, opt_in), (True, hitch | opt_in)):
-            proc = subprocess.run([str(self.binary), 'clut-locale-observe'], env=base | flags,
-                                  capture_output=True, text=True, timeout=40)
-            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            reports = [line for line in proc.stderr.splitlines() if line.startswith('[hitch-clut]')]
-            if enabled:
-                self.assertEqual(len(reports), 1, proc.stderr)
-                self.assertRegex(reports[0], r'submit_epoch=\d+ clut_loads=512 would_reuse=511 trigger_would_reuse=1 full_ms=')
-                print(reports[0])
-            else:
-                self.assertFalse(reports, proc.stderr)
+    def test_locale_clut_reuse_matches_original_across_formats_writes_and_resets(self):
+        base = {k: v for k, v in os.environ.items()
+                if not k.startswith('PS2_') and k != 'AT1_GPU_LIVE_TRACE_MS'}
+        base['AT1_CLUT_LOCALE'] = str(self.locale)
+        fingerprints = []
+        for mode in (0, 1, 2):
+            # The existing paired observation flags retain real loads as the
+            # same-executable reference. Neither flag alone disables reuse.
+            for reference, flags in ((False, {}), (False, {'PS2_HITCH_LOG': '20'}),
+                                     (False, {'PS2_CLUT_OBSERVE_REUSE': '1'}),
+                                     (True, {'PS2_HITCH_LOG': '20', 'PS2_CLUT_OBSERVE_REUSE': '1'})):
+                with self.subTest(submit_thread=mode, reference=reference, flags=flags):
+                    proc = subprocess.run([str(self.binary), 'clut-locale-reuse'],
+                                          env=base | flags | {'PS2_GPU_SUBMIT_THREAD': str(mode)},
+                                          capture_output=True, text=True, timeout=40)
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    result = re.search(r'clut-locale: fingerprint=(\d+) burst_loads=(\d+) '
+                                       r'burst_submits=(\d+) burst_reuses=(\d+)', proc.stdout)
+                    self.assertIsNotNone(result, proc.stdout)
+                    fingerprints.append(result[1])
+                    self.assertEqual(tuple(map(int, result.groups()[1:])),
+                                     (2047, 3, 0) if reference else (1, 0, 2046), proc.stdout)
+                    print(result[0], 'mode=', mode, 'reference=', reference)
+        self.assertEqual(len(set(fingerprints)), 1, 'original and reused palettes/consumer output differ')
 
     def test_513th_actual_clut_cuts_before_load_without_replacing_source(self):
         for mode in (0, 1, 2):
