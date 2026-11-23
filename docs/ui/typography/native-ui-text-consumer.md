@@ -65,7 +65,7 @@ The remaining 185→186 spike was the first window HUD: queue item `kGifNative` 
 - `IMxx` is a sprite, not a glyph. The descriptor table at `0x58dfc8` supplies fixed-16 dimensions scaled by the local X/Y factors. `0x133488` measures; `0x13336c` draws via `0x114ccc`. Both add `floor(localWidth / D)` to the column at context+52 without touching the ordinary count at +48. At D352/100%, IM00/03/04 are 320×352 and add zero columns; IM07 is 1936×352 and adds five; IM08/09 are 176×352 and add zero. `SP20` adds **32 fixed units** to the pen, with neither count changed. Preserve the control bytes and order; prompt substitution is limited to [authenticated input prompts](../../../native/at1_input_prompts.cpp), not text rasterization.
 - At Unicode boundaries the strict decoder rejects surrogates, overlong/truncated sequences and values above U+10FFFF. Invalid diagnostic bytes consume one byte so adjacent valid characters survive. Caption intake has its own 120-scalar, font and newline checks; valid Unicode is not proof of a glyph. [Decoder and consumer tests](../../../tests/test_native_utf8.py).
 
-## Editing field menu labels and party-card names
+## Editing field labels, party-card names and stock System values
 
 For the Windows PLAYER, create `native-labels.at1text` in the active
 `user-data` folder next to `player-settings.ini`, save in UTF-8, then restart.
@@ -79,12 +79,21 @@ AT1-NATIVE-LABELS-1
 field.4=Новое меню
 # The first actor table slot (slot 0, not the current party position)
 actor.0=Имя
+# System message reveal speed and shared Off/On values
+system.instant=Сразу
+system.character-by-character=По буквам
+system.off=Выкл.
+system.on=Вкл.
 ```
 
 The allowed keys are `field.4` through `field.17` in the retail field-menu
 label table order, and `actor.0` through `actor.7` from the original actor
 name table. Actor names here affect the authenticated type-15 field/Items cards,
 not battle, dialogue, status panels with a different owner, or saved identities.
+The four `system.*` keys replace only the source-bound type-16 values in the
+original System page. `system.off` and `system.on` affect every admitted use
+of those shared values there. The message speed, toggle state, highlighting,
+and the separate PC Settings page are unchanged.
 The values are literal, single-line text (up to 21 characters; the actual
 widget may be narrower). Keep the original visual fit; an edit that won't fit
 or can't render in the bundled font uses the unedited native label instead.
@@ -94,5 +103,5 @@ file and logs the reason. A link or non-regular file is not loaded. Delete the f
 The same admitted draw owner, native font, positioning, and colour rules
 apply. The file does not change selectors, guest strings, packets, scene
 geometry, or titles from other sources. `python3 tests/test_native_label_edits.py`
-exercises startup lookup, strict parsing, the actual admitted native field/Items
-draw owner and one-canvas submission via controlled font/memory boundaries.
+exercises startup lookup, strict parsing, the actual admitted native field/Items/System
+draw owners and one-canvas submission via controlled font/memory boundaries.

@@ -97,11 +97,57 @@ int main() {try {
     run();check(drawn==U"試","out-of-cell edit did not leave original native label");
     st8(o+30,8);
 
+    {
+        // Original JP bytes recovered from the authenticated AT1UI01 sources
+        // and the retail System widget addresses in the AOT fixture.
+        constexpr unsigned value=sp+656;
+        constexpr labels::MenuLabel system[]{
+            {0xa369d0,{0x82a2,0x82c1,0x82d8,0x82f1,0x82c9}},
+            {0xa369e0,{0x88ea,0x95b6,0x8e9a,0x82b8,0x82c2}},
+            {0xa79578,{0x826e,0x8265,0x8265}},
+            {0xa79580,{0x826e,0x826d}},
+        };
+        constexpr labels::MenuCodepoint off_codec[]{{0x8265,U'Ｆ'},{0x826e,U'Ｏ'}};
+        write("AT1-NATIVE-LABELS-1\nsystem.instant=Сразу\nsystem.character-by-character=По буквам\n"
+              "system.off=Нет\nsystem.on=Да\n");
+        labels::prepare_label_font();
+        st16(w+12,16);
+        st64(sp+2272,0x11e4e8);st64(sp+2304,0x11e430);st64(sp+2336,0x2cda90);
+        st32(value+8,(1728+180)*16);st32(value+12,(1824+52)*16);
+        st8(value+4,17);st8(value+16,128);st8(value+17,128);st8(value+18,128);
+        st8(value+19,96);st8(value+30,21);st8(value+31,255);
+        const auto system_draw=[&](unsigned slot,std::u32string_view expected,bool foreign=false) {
+            const auto &row=system[slot];unsigned n=0;
+            for(auto p:row.pairs)if(p){st8(row.source+n++,p>>8);st8(row.source+n++,p&255);}
+            st8(row.source+n,0);st32(w+24,row.source);st32(value,row.source);
+            Cpu c{};c.r[4].d[0]=ctx;c.r[5].d[0]=value;c.r[21].d[0]=w;c.r[23].d[0]=ctx;
+            c.r[28].d[0]=0xa7ea70;c.r[29].d[0]=sp;c.r[31].d[0]=0x117640;
+            const auto before=submitted;drawn.clear();
+            st64(sp+2336,foreign?0x2cda94:0x2cda90);
+            check(labels::draw_menu_label(c,{},system,{},off_codec)==(foreign?0:2) &&
+                  submitted==before+!foreign && drawn==expected,
+                  "wrong System label, duplicate canvas or foreign owner accepted");
+            check(ld32(ctx)==0x1740000 && !ld32(ctx+48) && ld32(value)==row.source && ld32(w+24)==row.source,
+                  "System edit mutated retail choice or emitted a guest glyph");
+            if(!foreign)check(std::abs(2*captured.x+int(captured.width)-360)<=1 &&
+                captured.raster_scale==4 && std::any_of(captured.rgba.begin(),captured.rgba.end(),
+                    [](auto p){return p==(96u<<24 | 0xffffffu);}), "System centering, font density or tint changed");
+        };
+        system_draw(0,U"Сразу");system_draw(1,U"По буквам");
+        system_draw(2,U"Нет");system_draw(3,U"Да");
+        system_draw(2,U"",true);
+        labels::parse_label_edits("AT1-NATIVE-LABELS-1\nsystem.off=猫\n");
+        system_draw(2,U"ＯＦＦ");
+        st16(w+12,15);st32(w+24,source);st64(sp+2272,0x2bedf4);
+    }
+
     for(const auto bad:{
         "AT1-NATIVE-LABELS-0\nfield.4=A\n",
         "AT1-NATIVE-LABELS-1\nfield.4=A\nfield.4=B\n",
         "AT1-NATIVE-LABELS-1\nfield.4=A\nfield.18=B\n",
         "AT1-NATIVE-LABELS-1\nfield.4=A\nactor.8=B\n",
+        "AT1-NATIVE-LABELS-1\nsystem.instant=A\nsystem.instant=B\n",
+        "AT1-NATIVE-LABELS-1\nfield.4=A\nsystem.unknown=B\n",
         "AT1-NATIVE-LABELS-1\nfield.4=\xff\n",
         "AT1-NATIVE-LABELS-1\nfield.4=\t\n",
         "AT1-NATIVE-LABELS-1\nfield.4= \n",

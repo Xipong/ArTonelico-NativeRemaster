@@ -270,11 +270,46 @@ ui::LabelRaster label_font=bundled_label_glyph;
 
 // Edited labels are owned UTF-8 data, not alternate guest source pointers.
 // The EE owner loads once at startup; all successful native draws stay on it.
+// Exact stock type-16 value identities; the generated catalog and caller
+// chain still have to authenticate the source before these edits apply.
+struct SystemLabelKey { std::string_view key; std::uint32_t source; };
+constexpr SystemLabelKey system_label_keys[]{
+    {"system.instant",0xa369d0},
+    {"system.character-by-character",0xa369e0},
+    {"system.off",0xa79578},
+    {"system.on",0xa79580},
+};
 struct LabelEdits {
     std::array<std::u32string,14> field;
     std::array<std::u32string,8> actor;
+    std::array<std::u32string,std::size(system_label_keys)> system;
 };
 thread_local LabelEdits label_edits;
+
+std::u32string &label_edit_row(LabelEdits &edits,std::string_view key) {
+    if (key.starts_with("system.")) {
+        for (std::size_t i=0;i<std::size(system_label_keys);++i)
+            if (system_label_keys[i].key==key) return edits.system[i];
+        require(false,"unknown native System label edit key");
+    }
+    const bool field=key.starts_with("field.");
+    require(field || key.starts_with("actor."),"unknown native label edit group");
+    key.remove_prefix(6);
+    unsigned id=0;
+    const auto parsed=std::from_chars(key.data(),key.data()+key.size(),id);
+    require(parsed.ec==std::errc{} && parsed.ptr==key.data()+key.size() &&
+            (key.size()==1 || key.front()!='0'),"invalid native label edit ID");
+    auto rows=field ? std::span<std::u32string>(edits.field) : std::span<std::u32string>(edits.actor);
+    const unsigned base=field?4:0;
+    require(id>=base && id-base<rows.size(),"unknown native label edit ID");
+    return rows[id-base];
+}
+
+std::u32string_view system_label_edit(std::uint32_t source) {
+    for (std::size_t i=0;i<std::size(system_label_keys);++i)
+        if (system_label_keys[i].source==source) return label_edits.system[i];
+    return {};
+}
 
 void parse_label_edits(std::string_view input) {
     if(input.starts_with("\xef\xbb\xbf")) input.remove_prefix(3);
@@ -293,18 +328,7 @@ void parse_label_edits(std::string_view input) {
         if(row.empty() || row.starts_with('#')) continue;
         const auto eq=row.find('=');
         require(eq!=std::string_view::npos,"native label edit requires key=value");
-        auto key=row.substr(0,eq);
-        const bool field=key.starts_with("field.");
-        require(field || key.starts_with("actor."),"unknown native label edit group");
-        key.remove_prefix(6);
-        unsigned id=0;
-        const auto parsed=std::from_chars(key.data(),key.data()+key.size(),id);
-        require(parsed.ec==std::errc{} && parsed.ptr==key.data()+key.size() &&
-                (key.size()==1 || key.front()!='0'),"invalid native label edit ID");
-        auto rows=field ? std::span<std::u32string>(next.field) : std::span<std::u32string>(next.actor);
-        const unsigned base=field?4:0;
-        require(id>=base && id-base<rows.size(),"unknown native label edit ID");
-        auto &value=rows[id-base];
+        auto &value=label_edit_row(next,row.substr(0,eq));
         require(value.empty(),"duplicate native label edit ID");
         require(::at1::utf8::decode(row.substr(eq+1),21,value)==::at1::utf8::Error::none &&
                 std::any_of(value.begin(),value.end(),[](char32_t ch){return ch!=U' ' && ch!=0x3000;}),
@@ -631,9 +655,10 @@ int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuL
     if(context_ok && static_cast<std::int32_t>(ld32(ctx+100))>=0 && !g_watch_on) {
         if(!resumed && ld32(ctx+48)) return 1;
         const auto row=std::size_t(label-labels.begin());
+        const auto edit=field ? (row<label_edits.field.size() ? std::u32string_view(label_edits.field[row])
+                                                             : std::u32string_view{}) : system_label_edit(source);
         if(ld32(ctx+48) || !menu_canvas(*label,pairs,object,field?ui::LabelRole::menu_item:ui::LabelRole::setting_value,
-                                       {0,0,coordinates::width,coordinates::height}, field && row<label_edits.field.size()
-                                           ? std::u32string_view(label_edits.field[row]) : std::u32string_view{}))
+                                       {0,0,coordinates::width,coordinates::height},edit))
             report_label_refusal(source);
     }
     c.r[31].d[0]=caller;c.pc=caller;return 2;
