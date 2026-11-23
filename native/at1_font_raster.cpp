@@ -86,6 +86,16 @@ std::wstring wide(const std::string &s) {
     if (n) MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), int(s.size()), result.data(), n);
     return result;
 }
+bool font_face(const NativeFontConfig &font, std::wstring &face, std::string &error) {
+    if (font.weight < 100 || font.weight > 900 || font.em < 1 || font.em > 24 || font.baseline < 0 || font.baseline > 24 ||
+        font.face.empty() || font.face.find('\0') != std::string::npos ||
+        (font.registration != FontRegistration::memory_private && font.registration != FontRegistration::file_private)) {
+        error = "invalid exact font metrics"; return false;
+    }
+    face = wide(font.face);
+    if (face.empty() || face.size() >= LF_FACESIZE) { error = "font UTF8/face bound"; return false; }
+    return true;
+}
 struct Session {
     NativeFontConfig config;
     std::unique_ptr<SourceFile> source;
@@ -165,7 +175,9 @@ struct Session {
         }
         return true;
     }
-    bool glyph(char32_t c, Tile &out, std::string &error, NativeGlyphMetrics *metrics, int pen_inset) {
+    template<unsigned Scale, class TileType>
+    bool glyph(char32_t c, TileType &out, std::string &error, NativeGlyphMetrics *metrics, int pen_inset) {
+        constexpr int side = 24 * Scale;
         const wchar_t ch = wchar_t(c);
         WORD index = 0xffff;
         if (GetGlyphIndicesW(dc, &ch, 1, &index, GGI_MARK_NONEXISTING_GLYPHS) == GDI_ERROR || index == 0xffff || !index) {
@@ -173,8 +185,8 @@ struct Session {
         }
         MAT2 matrix{{0,1},{0,0},{0,0},{0,1}};
         GLYPHMETRICS gm{};
-        if (c == U' ') {
-            if (GetGlyphOutlineW(dc, index, GGO_METRICS | GGO_GLYPH_INDEX, &gm, 0, nullptr, &matrix) == GDI_ERROR || gm.gmCellIncX <= 0 || gm.gmCellIncX > 24) {
+        if (c == U' ' || (Scale == 4 && c == U'　')) {
+            if (GetGlyphOutlineW(dc, index, GGO_METRICS | GGO_GLYPH_INDEX, &gm, 0, nullptr, &matrix) == GDI_ERROR || gm.gmCellIncX <= 0 || gm.gmCellIncX > side) {
                 error = "blank advance bound"; return false;
             }
             if (metrics) *metrics = {int(gm.gmCellIncX), 0};
@@ -183,7 +195,7 @@ struct Session {
         constexpr UINT flags = GGO_GRAY8_BITMAP | GGO_GLYPH_INDEX;
         const auto bytes = GetGlyphOutlineW(dc, index, flags, &gm, 0, nullptr, &matrix);
         if (bytes == GDI_ERROR || !bytes || bytes > 65536) { error = "unavailable glyph outline"; return false; }
-        const int x = config.proportional ? int(gm.gmptGlyphOrigin.x) + pen_inset : (24 - int(gm.gmBlackBoxX)) / 2;
+        const int x = config.proportional ? int(gm.gmptGlyphOrigin.x) + pen_inset : (side - int(gm.gmBlackBoxX)) / 2;
         int y = config.baseline - gm.gmptGlyphOrigin.y;
         if (c == U'…') {
             // Japanese faces (including the bundled Mplus) place U+2026 at
@@ -198,10 +210,10 @@ struct Session {
             }
             y = config.baseline - int(dm.gmptGlyphOrigin.y) + int(dm.gmBlackBoxY) - int(gm.gmBlackBoxY);
         }
-        if (gm.gmCellIncX <= 0 || gm.gmCellIncX > 24) { error = "glyph advance bound"; return false; }
+        if (gm.gmCellIncX <= 0 || gm.gmCellIncX > side) { error = "glyph advance bound"; return false; }
         if (metrics) *metrics = {int(gm.gmCellIncX), int(gm.gmptGlyphOrigin.x) + int(gm.gmBlackBoxX) + (config.proportional ? pen_inset : 0)};
-        if (x < 0 || y < 0 || x + gm.gmBlackBoxX > 24 || y + gm.gmBlackBoxY > 24) {
-            error = "glyph would crop outside 24x24: " + std::to_string(x) + "," + std::to_string(y) + " + " +
+        if (x < 0 || y < 0 || x + gm.gmBlackBoxX > side || y + gm.gmBlackBoxY > side) {
+            error = "glyph would crop outside " + std::to_string(side) + "x" + std::to_string(side) + ": " + std::to_string(x) + "," + std::to_string(y) + " + " +
                 std::to_string(gm.gmBlackBoxX) + "," + std::to_string(gm.gmBlackBoxY); return false;
         }
         bitmap.resize(bytes);
@@ -214,12 +226,13 @@ struct Session {
             const auto v = bitmap[row * stride + col];
             if (v > 64) { error = "GDI gray level bound"; out.fill(0); return false; }
             const unsigned px = unsigned(x) + col, py = unsigned(y) + row, n = (unsigned(v) * 15 + 32) / 64;
-            out[py * 12 + px / 2] |= std::uint8_t(n << ((px % 2) * 4));
+            out[py * (side/2) + px / 2] |= std::uint8_t(n << ((px % 2) * 4));
         }
         if (std::all_of(out.begin(), out.end(), [](auto b) { return b == 0; })) { error = "empty actual glyph"; return false; }
         return true;
     }
 };
+thread_local std::unique_ptr<Session> label_session;
 #endif
 } // namespace
 
@@ -233,13 +246,8 @@ bool rasterize(char32_t c, const NativeFontConfig &font, Tile &out, std::string 
     // installed-font mutation, unbounded glyph map or default-Japanese work.
     static thread_local std::unique_ptr<Session> cached;
     try {
-        if (font.weight < 100 || font.weight > 900 || font.em < 1 || font.em > 24 || font.baseline < 0 || font.baseline > 24 ||
-            font.face.empty() || font.face.find('\0') != std::string::npos ||
-            (font.registration != FontRegistration::memory_private && font.registration != FontRegistration::file_private)) {
-            error = "invalid exact font metrics"; return false;
-        }
-        const auto face = wide(font.face);
-        if (face.empty() || face.size() >= LF_FACESIZE) { error = "font UTF8/face bound"; return false; }
+        std::wstring face;
+        if (!font_face(font, face, error)) return false;
         if (pen_inset < 0 || pen_inset > 1) { error = "invalid glyph pen inset"; return false; }
         NativeFontConfig key = font;
         std::unique_ptr<SourceFile> source;
@@ -256,15 +264,60 @@ bool rasterize(char32_t c, const NativeFontConfig &font, Tile &out, std::string 
             next->config = std::move(key);
             next->source = std::move(source);
             if (!next->initialize(face, error)) return false;
-            if (!next->source) return next->glyph(c, out, error, metrics, pen_inset);
+            if (!next->source) return next->glyph<1>(c, out, error, metrics, pen_inset);
             cached = std::move(next);
         }
-        return cached->glyph(c, out, error, metrics, pen_inset);
+        return cached->glyph<1>(c, out, error, metrics, pen_inset);
     } catch (const std::exception &e) {
         cached.reset(); error = e.what(); return false;
     }
 #else
     (void)font; (void)metrics; (void)pen_inset;
+    error = "actual Windows GDI required"; return false;
+#endif
+}
+
+bool prepare_label(const NativeFontConfig &font, std::string &error) {
+    error.clear();
+#ifdef _WIN32
+    label_session.reset();
+    try {
+        if (font.file.empty()) { error = "private label face required"; return false; }
+        std::wstring face;
+        if (!font_face(font, face, error)) return false;
+        auto next = std::make_unique<Session>();
+        next->config = font;
+        next->config.file = std::filesystem::absolute(font.file);
+        next->config.em *= 4;
+        next->config.baseline *= 4;
+        next->source = std::make_unique<SourceFile>();
+        if (!next->source->open(next->config.file, error) || !next->initialize(face, error)) return false;
+        label_session = std::move(next);
+        return true;
+    } catch (const std::exception &e) {
+        error = e.what(); return false;
+    }
+#else
+    (void)font;
+    error = "actual Windows GDI required"; return false;
+#endif
+}
+
+bool rasterize_label(char32_t c, LabelTile &out,
+                     std::string &error, NativeGlyphMetrics &metrics) {
+    out.fill(0);
+    error.clear();
+#ifdef _WIN32
+    if (!label_session || c < 0x20 || c > 0xffff || (c >= 0xd800 && c <= 0xdfff)) {
+        error = "prepared private label face and BMP scalar required"; return false;
+    }
+    try {
+        return label_session->glyph<4>(c, out, error, &metrics, 4);
+    } catch (const std::exception &e) {
+        error = e.what(); return false;
+    }
+#else
+    (void)c; (void)metrics;
     error = "actual Windows GDI required"; return false;
 #endif
 }

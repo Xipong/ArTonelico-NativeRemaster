@@ -22,6 +22,7 @@ def production_transport_source():
         scope(gif,'bool hold_here() {'),scope(gif,'void out(int path,'),scope(gif,'[[gnu::noinline]] void out_range('),
         scope(gif,'void out_q38('),scope(gif,'std::uint32_t packet_length('),scope(gif,'void release(bool only_one)'),
         scope(gif,'bool native_ui_transfer_ready() {'),scope(gif,'bool native_ui_render_ready() {'),
+        scope(gif,'bool authored_path3_boundary() {'),
         scope(gif,'void drop_held() {'),scope(gif,'void reset_scan() {'),
         scope(gif,'void reset() {'),scope(gif,'void render_reset() {'),scope(gif,'void render(int path,'),
         scope(gif,'void transfer_native('),scope(gif,'bool native_packet_render_ready() {'),
@@ -33,7 +34,17 @@ def production_transport_source():
         scope(gif,'void set_path3_masked(')]
     gs=(RT/'src/gs/gs.cpp').read_text()
     source=(ROOT/'tests/native_packet_transport_cpu.cpp').read_text()
-    source=source.replace('/* ACTUAL_GIF */','\n'.join(pieces))
+    # No pending battle-author records in this generic transport fixture.
+    source=('#include "at1_encounter_hud_qa.hpp"\n#include "at1_battle_particle_ingress.hpp"\n'
+            '#include "gs/battle_particle_ordered.hpp"\n#include "at1_new_game_transition.hpp"\n'
+            'namespace ps2::gs::at1_new_game_transition {\n'
+            'void render_capture_setup(const std::uint8_t*,std::uint32_t,const ReadbackSlice&){std::abort();}\n}\n'
+            'namespace ps2::vif {\n'
+            'void transfer_capture_setup(const std::uint8_t*,const gs::at1_new_game_transition::ReadbackSlice&){std::abort();}\n}\n'
+            'namespace ps2::at1_battle_particle_ingress {\n'
+            'bool deliver_ordered(std::uint32_t,std::span<const std::uint8_t>,DeliverLegacy){return false;}\n'
+            'void retire_transfer(std::uint32_t,std::size_t) noexcept {}\n}\n'
+            +source.replace('/* ACTUAL_GIF */','\n'.join(pieces)))
     source=source.replace('/* ACTUAL_CONSUME */',scope(gs,'bool consume_native_packet('))
     source=source.replace('/* ACTUAL_DMA */',scope((RT/'src/dmac.cpp').read_text(),'void deliver(int ch,'))
     return source

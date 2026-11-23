@@ -1,0 +1,64 @@
+"""Bind intact authored TIM acquisition/teardown boundaries to native HSE assets."""
+from hashlib import sha256
+from struct import unpack_from
+
+from resource_profile import load_profile, validate_elf
+
+# Half-open original AOT bodies. Hash the owned slices, not unrelated functions
+# in the same unit, so transforms on independent owners can compose.
+SITES = {
+    'unit_0002.cpp': (
+        (0x10A3A8, 0x10A534, 'f3457df705a1523d485b845075840bdcbed36680d48805bd5b1c4e26b2d6446b', 'pre_tim(c)'),
+    ),
+    'unit_0003.cpp': (
+        (0x10C5D8, 0x10C638, '545a9dc05ff8ae104d1734b69151db5069d1f7d09c84843cad3081402b0f66db', 'session().reset()'),
+        (0x10D0B0, 0x10D148, '2230b100ca9045fc03b47b05bb7f93e74c41f8bcbee2a2b9c098120d44087252', 'retire(c)'),
+        (0x10D520, 0x10D840, '91b359e28937ea53b6f57e9489a2a9c08674b5fbbeae75643321a0e78a6e4151', 'foreign_tim(c)'),
+    ),
+}
+# The declarations at the seam bind its ABI only in the retail ELF. In
+# particular, the named and pack loaders preserve source + descriptor and
+# use their current caller SP as the output length address; 103aa4 writes it.
+ELF_WORDS = {
+    0x10A3A8: 0x27bdffa0, 0x10C5D8: 0x27bdfff0, 0x10D0B0: 0x27bdfff0,
+    0x10D520: 0x27bdffb0, 0x103AA4: 0xae2f0000,
+    0x10D7D0: 0x24020001, 0x10D7D4: 0xdfb00000,
+    0x10CAC8: 0x0c0408a6, 0x10CAF4: 0x0c043548, 0x10CB08: 0x0c0428ea,
+    0x19EDA4: 0x0c040e71, 0x19EDEC: 0x0c043548, 0x19EE00: 0x0c0428ea,
+}
+
+
+def authenticate_elf(elf):
+    image = validate_elf(elf, load_profile())
+    for pc, expected in ELF_WORDS.items():
+        if unpack_from('<I', image.read(pc, 4))[0] != expected:
+            raise ValueError(f'effect asset ELF instruction drift: 0x{pc:x}')
+    return image
+
+
+def body(text, lo, hi):
+    first, last = f'\nL_{lo:08X}:\n', f'\nL_{hi:08X}:\n'
+    if text.count(first) != 1 or text.count(last) != 1:
+        raise ValueError(f'effect asset AOT label drift: 0x{lo:x}..0x{hi:x}')
+    start = text.index(first)
+    end = text.index(last)
+    if end <= start:
+        raise ValueError(f'effect asset AOT label order drift: 0x{lo:x}..0x{hi:x}')
+    return text[start:end]
+
+
+def instrument_unit(name, text):
+    """Call only after authenticate_elf; text in/out for NATIVE_TRANSFORMS."""
+    if name not in SITES:
+        return text
+    for lo, hi, pin, hook in SITES[name]:
+        old = body(text, lo, hi)
+        if sha256(old.encode('ascii')).hexdigest() != pin:
+            raise ValueError(f'effect asset AOT body drift: {name}:0x{lo:x}')
+        label = f'\nL_{lo:08X}:\n'
+        text = text.replace(label, f'{label}    ps2::at1_native_effect_assets::{hook};\n', 1)
+        if lo == 0x10D520:
+            finish = '\nL_0010D7D4:\n'
+            assert old.count(finish) == 1 # already covered by the authenticated body
+            text = text.replace(finish, finish+'    ps2::at1_native_effect_assets::finish_tim2(c);\n', 1)
+    return '#include "at1_native_effect_assets.hpp"\n' + text

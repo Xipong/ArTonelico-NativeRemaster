@@ -44,6 +44,7 @@ public:
     bool source_keys() const { return source_keys_; }
     std::size_t indexed() const { return paths_.size(); }
     const Counts &counts() const { return counts_; }
+    std::vector<const OverrideSource *> localization_sources() const;
 private:
     std::unordered_map<std::string,OverrideSource> paths_;
     Counts counts_;
@@ -123,6 +124,9 @@ public:
     void configure(const std::string &absolute_utf8_root, const std::string &locale_utf8_root = {},
                    const std::string &native_fixes_utf8_root = {},
                    UserHdLoading = UserHdLoading::immediate);
+    // Startup only. Reserve a bounded immutable working set for localized UI
+    // without deferring translation to a later frame or displacing live art.
+    void prepare_localization();
     // Render owner calls once after the source frame, so a file that finishes
     // mid-frame cannot change later draws of the same image in that frame.
     void publish_ready();
@@ -220,6 +224,7 @@ private:
         std::shared_ptr<Image> image;
         std::uint64_t used = 0;
         bool pending = false;
+        bool startup_resident = false;
         // Zero + no image is a persistent intake refusal; nonzero is transient
         // pin pressure, retried when ownership permits admission, without I/O
         // while pressure persists. Neither state certifies GPU residency.

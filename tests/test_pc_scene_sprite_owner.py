@@ -35,6 +35,7 @@ def source():
 #include "at1_hud_packets.hpp"
 using WGPUTexture=void*;using WGPUTextureView=void*;
 namespace os {std::string env(const char*){return {};}}
+namespace authored_scene {void invalidate_layout(){}}
 struct Gen {unsigned id;};
 '''
     prefix+=scope(h,'struct SceneDisplay {')+';\n'+scope(h,'struct ScenePicture {')+';\n'
@@ -51,9 +52,10 @@ struct LOp {enum {SceneCanvas}; unsigned kind; void *canvas_group, *canvas_scrat
 struct {
     std::vector<std::unique_ptr<Gen>> retired;
     std::vector<LOp> ops;
+    std::vector<std::shared_ptr<const void>> authored;
     std::vector<unsigned> vertices, setups, runs;
-    unsigned cursor=0, ct24_mirrors=0;
-    std::uint64_t fringe_lifetime=1;
+    unsigned cursor=0, ct24_mirrors=0, owned_lists=0;
+    std::uint64_t fringe_lifetime=1, strip_samples=0;
     bool fringe_prepared=false;
 } LV;
 struct {bool active=false;void clear(){active=false;}} scene_mirrors;

@@ -7,6 +7,7 @@ namespace ps2::gs { void build_tables(); }
 namespace ps2::gs::gpu {
 namespace {
 constexpr unsigned w=640,h=448;
+constexpr unsigned foreground=0xef1307;
 void require(bool ok,const char *reason) { if (!ok) throw std::runtime_error(reason); }
 void fill(std::vector<std::uint8_t> &rgb, bool foreground, bool tiles = false) {
     rgb.resize(w*h*3);
@@ -25,6 +26,155 @@ void write_ppm(const std::string &name,const std::vector<std::uint32_t> &pixels,
         rgb[3*i+c]=static_cast<char>(pixels[i]>>(8*c));
     out.write(rgb.data(),rgb.size());
     require(bool(out),"write requested private comparison image");
+}
+void classic_title_banks(const std::vector<std::uint8_t> &a, const std::vector<std::uint8_t> &b) {
+    constexpr unsigned bank_a=0, bank_b=0x1180;
+    g_options.widescreen=false;
+    g_surface_width=853; g_surface_height=479;
+    g_render_percent=125;
+    const auto fit=native_video::fit(g_surface_width,g_surface_height,false);
+    const auto size=native_video::scene_extent(fit.width,fit.height,g_render_percent);
+    require(fit.x>0 && size.width!=w*g_scale && size.height!=h*g_scale,"independent 4:3 fixture lattice");
+    g_blit_params=make_buffer(32,WGPUBufferUsage_Uniform|WGPUBufferUsage_CopyDst);
+    WGPUBindGroupLayoutEntry entries[]{WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    entries[0].visibility=WGPUShaderStage_Fragment;
+    entries[0].buffer.type=WGPUBufferBindingType_ReadOnlyStorage;
+    entries[1].binding=1; entries[1].visibility=WGPUShaderStage_Fragment;
+    entries[1].buffer.type=WGPUBufferBindingType_Uniform;
+    auto layout=WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    layout.entryCount=std::size(entries); layout.entries=entries;
+    g_blit_layout=wgpuDeviceCreateBindGroupLayout(g_device,&layout);
+    require(g_blit_layout && g_blit_params,"offscreen scanout resources");
+    const auto begin=[&] {
+        hw::scene_reset();
+        native_scene_extent(size.width,size.height,w,h,false);
+    };
+    const auto background=[&](unsigned bank, const auto &image) {
+        at1_title_backdrop::Plan plan;
+        plan.count=1; plan.direct=true; plan.frame_page=bank/32;
+        plan.layers[0]={image,0x80808080};
+        require(prepare_title(State{},plan),"authenticated neutral title replay");
+    };
+    const auto fade=[&](unsigned bank) {
+        State s{}; s.prim=0x156; s.prmodecont=s.colclamp=1; s.texa=128;
+        auto &c=s.ctx[0];
+        c.frame=0x10a0000u | bank/32;
+        c.scissor=639ull<<16 | 447ull<<48;
+        c.tex0=0x3000ull | (10ull<<14) | (1ull<<20) | (10ull<<26) | (5ull<<30);
+        c.alpha=0x44;
+        at1_title_backdrop::Plan plan;
+        plan.count=2; plan.tex0=c.tex0;
+        plan.layers[0]={b,0x80808080}; plan.layers[1]={a,0x40808080};
+        require(prepare_title(s,plan),"authenticated title fade preparation");
+        Vertex v[2]{};
+        v[0].u=v[0].v=8; v[1].x=w*16; v[1].y=32*16; v[1].u=w*16+8; v[1].v=520;
+        for (const auto &layer:plan.layers) {
+            for (auto &p:v) {p.r=128;p.g=128;p.b=128;p.a=layer.rgba>>24;}
+            require(draw_title_sprite(s,v,2),"authenticated title fade layer in order");
+        }
+    };
+    const auto sprite=[&](unsigned bank, unsigned x, unsigned y, unsigned x1, unsigned y1, unsigned color=foreground) {
+        State s{}; s.prim=6; s.prmodecont=s.colclamp=1;
+        s.ctx[0].frame=0x10a0000u | bank/32;
+        s.ctx[0].scissor=639ull<<16 | 447ull<<48;
+        Vertex v[2]{};
+        v[0].x=x; v[0].y=y; v[1].x=x1; v[1].y=y1;
+        for (auto &p:v) {p.r=color&255;p.g=(color>>8)&255;p.b=(color>>16)&255;p.a=128;}
+        ++g_setup_generation; draw(s,v,2);
+        flush_all();
+    };
+    const auto seal=[&](unsigned bank, unsigned frame, bool expect, bool movie=false, bool gs=false) {
+        const DisplaySource source{bank,10,1,0,0,w,h,false,{},movie,gs};
+        std::uint32_t blit[8]{w*g_scale,h*g_scale,0,0,0,unsigned(fit.width),unsigned(fit.height),0};
+        bool wide=false;
+        flush_all();
+        require(seal_pc_scene(source,fit,blit,frame,false,wide)==expect,"classic title selected wrong source/bank");
+        submit();
+        std::vector<std::uint32_t> samples;
+        if (!expect) return samples;
+        require(blit[0]==size.width && blit[1]==size.height && blit[5]==unsigned(fit.width) &&
+                blit[6]==unsigned(fit.height) && !wide && (blit[7]&kBlitScene),"actual 4:3 target and viewport");
+        samples.resize(std::size_t(blit[3])*blit[1]);
+        require(read_back(g_scene_pixels,samples.size()*4,samples.data()),"read sealed native color before resize");
+        return samples;
+    };
+    const auto stride=static_cast<unsigned>(scene_copy_pitch(size)/4);
+    const auto rgb=[&](const auto &p,unsigned x,unsigned y) { return pixel(p,x,y,stride); };
+    begin();
+    background(bank_a,a);
+    sprite(bank_a,16*16,16*16,24*16,24*16);
+    background(bank_b,b);
+    fade(bank_b);
+    sprite(bank_b,100*16,100*16,110*16,110*16);
+    const auto shown_a=seal(bank_a,10,true);
+    sprite(bank_b,200*16+8,30*16,214*16,44*16);
+    const auto shown_b=seal(bank_b,11,true);
+    require((rgb(shown_a,2,2)&0xffff)==0x6432 && (rgb(shown_b,2,2)&0xffff)==0x5a7d &&
+            rgb(shown_b,104*size.width/w,104*size.height/h)==foreground,"exact A/B colors and earlier B foreground");
+    const auto edge=static_cast<unsigned>((200.5*size.width/w)+0.5);
+    const auto y=38*size.height/h;
+    require((rgb(shown_b,edge-1,y)&0xffff)==0x5a7d && rgb(shown_b,edge,y)==foreground,
+            "fractional foreground edge is rasterized at native sample centers");
+    seal(bank_a,12,false); // the previous seal was B; it cannot answer A
+
+    begin(); background(bank_a,a); background(bank_b,b);
+    State upload{}; upload.bitbltbuf=10ull<<48; upload.trxreg=1ull|(1ull<<32); // CT32 aliases bank A
+    const std::uint32_t replacement=0x31415926;
+    image_begin(upload); image_data(reinterpret_cast<const std::uint8_t *>(&replacement),sizeof replacement);
+    seal(bank_a,20,false);
+    require(rgb(seal(bank_b,21,true),2,2)==0x1450c8,"an alias to A did not revoke intact B");
+
+    begin(); background(bank_a,a); background(bank_b,b);
+    seal(bank_a,30,false,true); // original FMV producer veto, including mixed source
+    seal(bank_b,31,false); // after the transition neither classic bank may resurrect
+    begin(); sprite(bank_a,0,0,w*16,h*16); sprite(bank_a,16,16,48,48);
+    seal(bank_a,40,false); // unrelated accepted sprites cannot supply the title proof
+    begin(); background(bank_a,a);
+    hw::scene_extent(size.width-1,size.height,w,h,false);
+    seal(bank_a,50,false);
+    std::cout << "PASS classic title scanout: two native 4:3 banks, ordered fractional edge, alias/film/previous-picture/resize refusals\n";
+
+    // Exercise the actual GS draws and the hardware scene seal independently
+    // of the simple dense compute owner or authenticated title substitutions.
+    const auto native_compute = std::exchange(g_raster_native, nullptr);
+    g_dense_classic = {};
+    const auto startup=[&](unsigned frame) {
+        begin();
+        g_raster_seal = {};
+        seal(bank_a,frame,false,false,true); // a layout alone has no pixels
+    };
+    const auto draw_banks=[&] {
+        sprite(bank_a,0,0,w*16,h*16,0x765432);
+        sprite(bank_a,16*16+8,16*16,24*16,24*16);
+        sprite(bank_b,0,0,w*16,h*16,0x123456);
+        sprite(bank_b,96*16,96*16,112*16,112*16);
+    };
+    startup(60);
+    draw_banks();
+    const auto startup_a=seal(bank_a,61,true,false,true);
+    sprite(bank_b,200*16+8,30*16,214*16,44*16);
+    const auto startup_b=seal(bank_b,62,true,false,true);
+    const auto startup_edge=static_cast<unsigned>(16.5*size.width/w+0.5);
+    const auto startup_y=20*size.height/h;
+    require(rgb(startup_a,2,2)==0x765432 && rgb(startup_b,2,2)==0x123456 &&
+            rgb(startup_a,startup_edge-1,startup_y)==0x765432 && rgb(startup_a,startup_edge,startup_y)==foreground &&
+            rgb(startup_b,104*size.width/w,104*size.height/h)==foreground && rgb(startup_b,edge,y)==foreground,
+            "clear-owned sprites on both exact banks, including the late fractional B draw");
+    seal(bank_b,63,false); // an unclassified seal must not borrow the classified retained pixels
+
+    startup(70); draw_banks();
+    image_begin(upload); image_data(reinterpret_cast<const std::uint8_t *>(&replacement),sizeof replacement);
+    seal(bank_a,71,false,false,true); // an unmirrored RGB write revokes only A
+    require(rgb(seal(bank_b,72,true,false,true),2,2)==0x123456,"classic raster keeps the disjoint B");
+
+    startup(80); draw_banks();
+    seal(bank_a,81,false,true,true);
+    seal(bank_b,82,false,false,true); // a movie stamp drops the prepared generation
+
+    startup(90); sprite(bank_a,16*16,16*16,24*16,24*16);
+    seal(bank_a,91,false,false,true); // no full overwrite; cannot claim unknown background
+    g_raster_native = native_compute;
+    std::cout << "PASS classic raster scanout: exact sprite banks, late draw, unknown source, alias, movie and no-clear refusals\n";
 }
 int replay(const char *source_path,const char *output_dir,bool historical_pc=false) {
     build_tables(); require(init(Mode::primary),"headless GPU");
@@ -312,6 +462,7 @@ int replay(const char *source_path,const char *output_dir,bool historical_pc=fal
         require(near_joins>0 && elsewhere==0 && whole_errors==0,"historical PC seams before, exact continuous point image after");
     }
     require(g_title_io[parity_material].host==1,"overriding tint/offset/filter does not re-upload the retained source");
+    classic_title_banks(a,b);
     std::cout << "PASS one-layer RGB parity against the original 14-strip GS draws at all covered pixels\n";
     std::cout << "PASS neutral parity, ordered native title layers and foreground, single tinted offset and six fade samples at all seams; GS scale " << g_scale << '\n';
     return 0;

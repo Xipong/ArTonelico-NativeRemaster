@@ -43,18 +43,14 @@ int main() {
     auto line=[](unsigned index){
         std::string result;
         const auto address=menu::string_address(h,index);
-        for(unsigned i=0;i<menu::line_glyphs && g_ram[address+2*i];++i) {
-            const auto pair=std::uint16_t(g_ram[address+2*i]*256u+g_ram[address+2*i+1]);
-            const auto it=std::find(menu::page_glyphs.begin(),menu::page_glyphs.end(),pair);
-            assert(it!=menu::page_glyphs.end());result+=char(32+it-menu::page_glyphs.begin());
-        }
+        assert(menu::read_pc_source(address,result));
         return result;
     };
     std::vector<menu::HostView> views{host};
     host.fps=0;views.push_back(host);
     auto more=host;more.advanced=true;more.cursor=0;views.push_back(more);
-    more.cursor=200;more.present_mode=3;more.frame_latency=8;views.push_back(more);
-    auto walls=more;walls.walls_available=true;views.push_back(walls);
+    more.cursor=200;more.present_mode=3;more.frame_latency=8;more.interpolation_hz=240;views.push_back(more);
+    auto walls=more;walls.audio=walls.packs=walls.packs_available=walls.walls_available=true;views.push_back(walls);
     walls.next_installed_walls=walls.walls_pending=true;views.push_back(walls);
     auto audio=host;audio.audio=true;audio.audio_mode=1;audio.audio_background=1;views.push_back(audio);
     audio.master_volume=65;views.push_back(audio);
@@ -78,21 +74,21 @@ int main() {
         menu::decorate_page(c,binding);assert(!std::memcmp(&c,&cpu,sizeof c));
         const auto expected=at1::pc_settings::build(candidate,selected);
         for(unsigned i=0;i<7;++i)assert(line(i+1)==expected.rows[i].substr(0,30));
-        const auto note=line(8)+line(menu::help_continuation);
+        const auto note=line(8);
         assert(note==expected.note.substr(0,30));
         const auto chrome=h+menu::child_offset;
         const auto accent=chrome+8*48, left=chrome+17*48, right=chrome+18*48;
         const auto half=[](unsigned p){return ps2::ld16(p);};
         assert(half(accent+4)==56+selected*6 && half(accent+6)==27+selected*29 && half(accent+8)==0);
         const bool adjust=!candidate.preview && !candidate.recovery &&
-            (candidate.advanced&&candidate.audio?(selected<2||selected==3):
-             candidate.advanced?(selected<4&&(selected!=1||candidate.walls_available)):
+            (candidate.packs?selected==4 && candidate.walls_available:
+             candidate.advanced&&candidate.audio?(selected<2||selected==3):
+             candidate.advanced?selected<4:
              candidate.audio_levels?(selected<4&&(selected!=1||candidate.soundtrack_available)):
              candidate.audio?selected<4:selected<3);
         assert(half(left+8)==(adjust?0:0xffff) && half(right+8)==half(left+8));
         assert(half(left+4)+21==half(accent+4) && half(right+4)==half(accent+4)+326);
-        // These exact encoded source strings also feed the native Cyrillic
-        // renderer; every authored row/help must survive both consumers.
+        // The private source and the native Cyrillic compositor must agree.
         for(unsigned i=1;i<=8;++i) {
             std::u32string ru;assert(at1::pc_settings::russian_line(i,i==8?note:line(i),ru));
             assert(ru.size()<=menu::line_glyphs);
@@ -126,7 +122,7 @@ int main() {
     assert(ld16(chrome+17*48+4)==31 && ld16(chrome+18*48+4)==377);
     const auto title=h+menu::child_text_offset;
     assert(ld16(title+4)==53 && ld16(title+6)==4 && ld32(title+20)==14);
-    assert(ld16(title+48+4)==53 && ld16(title+48+6)==35 && ld32(title+48+20)==10);
+    assert(ld16(title+48+4)==53 && ld16(title+48+6)==33 && ld32(title+48+20)==14);
     assert(ld16(title+2*48+4)==57 && ld16(title+3*48+4)==61);
     for(const auto &[slot,art]:std::array<std::pair<unsigned,unsigned>,5>{{{0,0},{8,1},{9,2},{17,3},{18,4}}})
         assert(ld32(chrome+slot*48)==arts[art]);

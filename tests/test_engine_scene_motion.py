@@ -1,0 +1,62 @@
+"""The standalone player's native scene interpolation clock and geometry."""
+import os
+from pathlib import Path
+import subprocess
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+ENGINE = ROOT / 'upstream' / 'runtime' / 'engine'
+
+
+def test_engine_scene_motion(tmp_path):
+    out = tmp_path / 'motion'
+    subprocess.run([
+        os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
+        '-fsanitize=undefined', '-fno-sanitize-recover=all', '-I', ENGINE / 'include',
+        ROOT / 'tests' / 'engine_scene_motion.cpp', ENGINE / 'scene_motion.cpp', '-o', out,
+    ], check=True, timeout=45)
+    subprocess.run([out], check=True, timeout=10)
+
+
+def _run_scene_wgpu(tmp_path, assets=()):
+    sdk_root = os.environ.get('AT1_LINUX_WGPU_ROOT')
+    if not sdk_root:
+        return pytest.skip('set AT1_LINUX_WGPU_ROOT to the pinned WGPU SDK for native Vulkan readback')
+    sdk = Path(sdk_root).resolve()
+    library = (sdk / 'lib' / 'libwgpu_native.so').resolve(strict=True)
+    runtime = tmp_path / 'runtime'
+    runtime.mkdir(mode=0o700)
+    cache = tmp_path / 'cache'
+    cache.mkdir()
+    binary = tmp_path / 'motion-wgpu'
+    subprocess.run([
+        os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
+        '-I', ENGINE / 'include', '-I', sdk / 'include',
+        ROOT / 'tests' / 'engine_scene_motion_wgpu.cpp', ENGINE / 'scene_motion.cpp',
+        ENGINE / 'wgpu_scene.cpp', ENGINE / 'wgpu_scene_playback.cpp', ENGINE / 'wgpu_effect.cpp',
+        ENGINE / 'effect_wave.cpp', ENGINE / 'hse_geometry.cpp', library,
+        f'-Wl,-rpath,{library.parent}', '-pthread', '-o', binary,
+    ], check=True, timeout=90)
+    subprocess.run([binary, *assets], check=True, timeout=60,
+                   env={**os.environ, 'XDG_RUNTIME_DIR': str(runtime), 'XDG_CACHE_HOME': str(cache)})
+
+
+def test_engine_scene_motion_wgpu(tmp_path):
+    _run_scene_wgpu(tmp_path)
+
+
+def test_engine_scene_retail_hse_wgpu(tmp_path):
+    from test_effect_hse_source import extract_hse_effect_sources
+    _run_scene_wgpu(tmp_path, extract_hse_effect_sources(tmp_path))
+
+
+def test_engine_authored_model_motion_wgpu(tmp_path):
+    installed = os.environ.get('AT1_MODEL_GAME_DATA')
+    if not installed:
+        return pytest.skip('set AT1_MODEL_GAME_DATA to installed retail components for authored motion')
+    from test_native_model_tex2d_wgpu import retail_model
+    resource = tmp_path / 'model.bin'
+    resource.write_bytes(retail_model(Path(installed)))
+    _run_scene_wgpu(tmp_path, (resource,))

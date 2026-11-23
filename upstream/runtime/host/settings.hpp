@@ -24,6 +24,7 @@ public:
     bool restart_only() const {
         if(preview || recovery || draft.width!=current.width || draft.height!=current.height ||
            draft.fullscreen!=current.fullscreen || draft.fps!=current.fps || draft.cursor!=current.cursor ||
+           draft.interpolation_hz!=current.interpolation_hz ||
            draft.render_percent!=current.render_percent || draft.present_mode!=current.present_mode ||
            draft.frame_latency!=current.frame_latency ||
            draft.master_volume!=current.master_volume || draft.audio_mode!=current.audio_mode || draft.audio_background!=current.audio_background) return false;

@@ -41,7 +41,10 @@ std::uint64_t frame_count() { return fake::latest_ee_frame; }
 }
 namespace ps2::gs::gpu::hw {
 bool g_memlog = false;
-bool scene_pending() { std::abort(); }
+// Retained redraws query the hardware owner even with the PC scene off.
+// The fixture only supplies sealed pictures; it queues no native scene work.
+bool scene_pending() { return false; }
+void scene_reset() {} // no native scene state in this presentation-only fixture
 void scene_submitted() { std::abort(); }
 void memlog_report(void *, void *, std::uint64_t) { std::abort(); }
 }
@@ -96,6 +99,9 @@ WGPUStatus wgpuSurfacePresent(WGPUSurface) {
 void wgpuSurfaceConfigure(WGPUSurface, const WGPUSurfaceConfiguration *) {}
 void wgpuTextureViewRelease(WGPUTextureView) { ++fake::view_releases; }
 void wgpuBindGroupRelease(WGPUBindGroup) {}
+void wgpuBindGroupLayoutRelease(WGPUBindGroupLayout) { std::abort(); }
+void wgpuComputePipelineRelease(WGPUComputePipeline) { std::abort(); }
+void wgpuRenderPipelineRelease(WGPURenderPipeline) { std::abort(); }
 void wgpuTextureRelease(WGPUTexture) {
     fake::check(!fake::lose_on_view && fake::present_status!=WGPUStatus_Error, "invalid post-error discard crossed the C ABI");
     // A failed view is an explicit discard in this fixture; a successful view
@@ -245,7 +251,7 @@ int main(int argc, char **argv) {
         check(fake::events().size() == expected, "zero/untracked frame produced an acknowledgement");
         const auto redraw_count = fake::presents;
         const bool redraw_completed = present_again();
-        check(redraw_completed == !post::g_presented_async, "enqueue is not native completion");
+        check(redraw_completed == !post::enabled(), "an idle retained redraw must enqueue in async modes, not report completion");
         post::drain();
         check(fake::presents == redraw_count + 1, "untracked overlay redraw stopped working");
         check(fake::events().size() == expected, "overlay redraw acknowledged a fresh snapshot");
@@ -264,7 +270,7 @@ int main(int argc, char **argv) {
         check(fake::acquisitions == acquire_before_cap && !fake::outstanding_image, "capped source acquired a swapchain image");
         check(fake::submissions == submit_before_cap + 1 && fake::display_calls == display_before_cap + 1,
               "capped source lost GPU compute submission");
-        check(g_field == field_before_cap + 1 && g_have_previous && g_last_width == src.width && g_last_height == src.height,
+        check(g_field == field_before_cap + 1 && g_have_previous == src.halved && g_last_width == src.width && g_last_height == src.height,
               "capped source lost field bookkeeping");
         check(fake::presents == presents_before + 1, "capped source reached native surfacePresent");
         const auto stats_after = host_presentation::boundary.snapshot();
@@ -329,7 +335,7 @@ int main(int argc, char **argv) {
                 std::lock_guard lock(fake::mutex);fake::block=true;fake::release=false;
             }
             check(present(src,frame,1),"wide-source native presentation not handled");
-            check(fake::display_calls == display_count + int(!promoted) && g_have_previous == !promoted,
+            check(fake::display_calls == display_count + int(!promoted) && !g_have_previous,
                   "native progressive picture issued a redundant GS display or fallback lost its field");
             check(g_picture.widescreen==promoted && g_picture.source_viewport_matches==promoted,
                   "native scene refusal retained wide source geometry");
@@ -368,7 +374,7 @@ int main(int argc, char **argv) {
         const auto diagnostic_count = fake::display_calls;
         check(present(src,1050,0), "diagnostic native scene not handled");
         post::drain();fake::expect_ack(++expected,1050,true);
-        check(fake::display_calls == diagnostic_count + 1 && g_have_previous,
+        check(fake::display_calls == diagnostic_count + 1 && !g_have_previous,
               "diagnostic scene lost its original GS display record");
         g_bench.configured = fake::scene_promoted = false;
         ui::publish_display({1280,720,1280,720,10});

@@ -7,6 +7,15 @@
 namespace page_test {
 using namespace fake;
 constexpr std::uint32_t at = 8192, size = 8192;
+std::mutex present_mutex;
+std::condition_variable present_changed;
+bool present_released, present_timed_out;
+
+void hold_host_blit() {
+    std::unique_lock lock(present_mutex);
+    present_timed_out = !present_changed.wait_for(lock, std::chrono::seconds(2), [] { return present_released; });
+}
+
 void setup(unsigned scale = 1) {
     g_mode = Mode::primary;
     g_current_mode = Mode::primary;
@@ -251,8 +260,17 @@ void gs_lifecycle() {
     }
 }
 #endif
-void sequence(unsigned scale) {
+void sequence(unsigned scale, bool native_bank = false) {
     setup(scale);
+    if (native_bank) {
+        g_surface = reinterpret_cast<WGPUSurface>(1);
+        g_surface_width = 1280;
+        g_surface_height = 720;
+        set_scheduled_presentation(true);
+        const DisplaySource source{0,10,0,0,0,640,448,false,{}};
+        check(present(source, 91, 0), "initial source was not sealed");
+        post::drain();
+    }
     ps2::gs::queue::render().start(1u << 20); // actual queue selects repeated-range async path
     ps2::gs::g_seen_ranges.clear();
     const auto start = maps;
@@ -260,20 +278,53 @@ void sequence(unsigned scale) {
     // Original row-major source/packing functions, distinct TRXPOS every tile:
     // historical packed-rectangle cache is not involved in this source proof.
     for (unsigned y = 0; y < 448; y += 16) for (unsigned x = 0; x < 640; x += 16) {
+        // Force a real bank switch within the transaction and resume that
+        // bank after an ordered GPU write. The output must not be a frozen
+        // frame taken at the start of the loop.
+        const unsigned sbp = native_bank && y >= 224 ? 140 * 32 : 0;
+        if (native_bank && y == 16 && x == 0) {
+            const auto revision = g_download_page.revision;
+            check(g_native_capture_bank.valid, "capture not available before presentation");
+            if (post::enabled()) before_surface_present = hold_host_blit;
+            present_again();
+            // A pending host blit does not own or write any captured byte.
+            // The read must complete before the test releases Present.
+            std::array<std::uint8_t, size> raw{};
+            const bool copied = pull_native_capture_page(raw.data(), 0, at);
+            {
+                std::lock_guard lock(present_mutex);
+                present_released = true;
+            }
+            present_changed.notify_one();
+            post::drain();
+            before_surface_present = nullptr;
+            check(copied && !present_timed_out, "cached bank waited for the host presentation worker");
+            check(pictures.size() == 1, "controlled native blit never reached the device boundary");
+            check(g_download_page.revision == revision && g_native_capture_bank.valid &&
+                  std::equal(raw.begin(),raw.end(),g_vram->data()+at),
+                  "a presentation-only blit invalidated captured VRAM");
+        }
+        if (native_bank && y == 336 && x == 0) {
+            auto change = state(PSMCT32, sbp, 10, 0, y, 1, 1);
+            feed(change, bytes(4, 7));
+        }
         auto &s = ps2::gs::g_state;
-        s.bitbltbuf = std::uint64_t(10) << 16 | std::uint64_t(PSMCT24) << 24;
+        s.bitbltbuf = sbp | std::uint64_t(10) << 16 | std::uint64_t(PSMCT24) << 24;
         s.trxpos = x | std::uint64_t(y) << 16;
         s.trxreg = 16u | std::uint64_t(16) << 32;
         s.trxdir = 1;
         ps2::gs::g_transfer = {}; ps2::gs::g_transfer.active = true; ps2::gs::g_carried = 0;
-        const auto first = ps2::gs::page_address(0, 10, x, y, 64, 32);
+        const auto first = ps2::gs::page_address(sbp, 10, x, y, 64, 32);
+        const ps2::gs::at1_new_game_transition::ReadbackSlice marker{sbp,x,y};
+        if (native_bank) ps2::gs::g_native_capture_source = &marker;
         ps2::gs::download_source(s);
+        ps2::gs::g_native_capture_source = nullptr;
         ps2::gs::exact_download();
         const auto oracle = expected(first, size);
         check(std::equal(oracle.begin() + first, oracle.begin() + first + size, ps2::gs::memory() + first), "GS source lost full raw page bytes");
         std::vector<std::uint8_t> packed(768), wanted;
         for (unsigned py = y; py < y + 16; ++py) for (unsigned px = x; px < x + 16; ++px) {
-            const auto raw = ps2::gs::page_address(0, 10, px, py, 64, 32) + ps2::gs::g_off32[py & 31][px & 63];
+            const auto raw = ps2::gs::page_address(sbp, 10, px, py, 64, 32) + ps2::gs::g_off32[py & 31][px & 63];
             const auto value = word(g_vram, std::size_t(raw / 4) * scale * scale);
             for (unsigned b = 0; b < 3; ++b) wanted.push_back(std::uint8_t(value >> (b * 8)));
         }
@@ -284,8 +335,17 @@ void sequence(unsigned scale) {
               "GS FIFO tile/carry final state differs from uncached oracle");
         ++transactions;
     }
-    const auto physical = page_cache_enabled() ? 280 : 1120;
-    check(transactions == 1120 && maps - start == physical, "row-major sequence did not retain 1120 transactions / 280 one-entry maps");
+    const auto physical = native_bank ? 3 : page_cache_enabled() ? 280 : 1120;
+    check(transactions == 1120 && maps - start == physical, "the 1120 original requests used the wrong number of physical maps");
+    if (native_bank) {
+        check(g_native_capture_bank.maps == 3 && g_native_capture_bank.pages == 1121,
+              "native capture did not own all 1120 original consumers");
+        std::vector<std::uint8_t> mirror(kMemorySize, 0xCC);
+        check(!pull_native_capture_page(mirror.data(), 0, kNativeCaptureBankBytes), "native capture accepted a foreign bank");
+        const auto offset = kNativeCaptureBankBytes + 8192;
+        check(pull_native_capture_page(mirror.data() + offset, kNativeCaptureBankBytes, offset), "second bank no longer reusable");
+        check(mirror == expected(offset, size), "native capture mutated an unrequested page");
+    }
     std::printf("sequence scale=%u transactions=%u maps=%d bytes=%d\n", scale, transactions, maps - start, physical * int(size));
 }
 void rollover() {
@@ -327,6 +387,7 @@ int main(int argc, char **argv) {
 #endif
         else if (test == "sequence1") page_test::sequence(1);
         else if (test == "sequence4") page_test::sequence(4);
+        else if (test == "capture-bank") page_test::sequence(1, true);
         else if (test == "rollover") page_test::rollover();
         else fake::forbidden();
         fake::post::drain();

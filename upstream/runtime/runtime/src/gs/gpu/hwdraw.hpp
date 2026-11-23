@@ -5,10 +5,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
+#include <memory>
 #include <span>
 #include "at1_hud_packets.hpp"
 
 namespace at1::native_ui { struct Canvas; }
+namespace at1::effect_author { struct Group; }
 namespace ps2::gs::gpu::native_ui_bridge { struct Target; }
 
 namespace ps2::gs::gpu::hw {
@@ -19,6 +21,7 @@ struct Context {
     WGPUBindGroupLayout layout;
     std::uint32_t scale;
     const char *gs_shader;
+    bool parallel_material_startup = false; // opt in only on the known Vulkan C-ABI path
 };
 
 inline constexpr unsigned kScenePortraitLimit = at1::hud_packets::capacity / 2;
@@ -63,6 +66,20 @@ struct SceneFringe {
     FringeCandidate candidate;
 };
 
+// The GS submit owner certifies the exact CT16 contents visible to this batch.
+// View covers the full logical rectangle at (0,0), at an independent physical
+// width/height. R/G hold the low/high bytes of packed CT16 in RGBA8Unorm.
+// The submit owner keeps the view alive through encoding and must order every
+// write of a reused view after all consumers of its previous generation.
+struct NativeEffect {
+    WGPUTextureView view = nullptr;
+    std::uint64_t generation = 0; // zero is absent; never an address-based key
+    std::uint32_t tbp = 0, tbw = 0, width = 0, height = 0; // guest TEX0 layout
+    std::uint32_t psm = 2; // PSMCT16; producer must explicitly opt into the CT16S layout
+    bool operator==(const NativeEffect &) const = default;
+};
+
+enum class TitleLayer { none, begin, end, whole };
 struct SceneBatch {
     const std::uint32_t *prims;    // 28 words per shape (gpu.cpp's record)
     std::uint32_t prim_count;
@@ -78,13 +95,20 @@ struct SceneBatch {
     std::span<const ScenePortrait> portraits{};
     bool portrait_ordinals_valid = true; // false after shape rewrite or sideband overflow
     const SceneFringe *fringe = nullptr; // only after proving the original index survived planning
+    bool surface_strips = false;
+    NativeEffect native_effect{};
+    TitleLayer title_layer{}; // the authenticated title transaction, not an arbitrary replacement material
 };
 inline constexpr std::uint32_t kSceneStaticTexture = 0x800u; // whole stock texture has no rendered subpixels
 inline constexpr std::uint32_t kSceneStaticSprite = 0x1000u; // authored unit sprite samples are certified host uploads
+inline constexpr std::uint32_t kSceneRenderedTexture = 0x2000u; // native sampler provenance at compatibility 1x, not a GS sampling flag
 struct SceneDisplay {
     std::uint32_t fbp, fbw, psm, dbx, dby, width, height, scratch_at;
     bool halved, overlay;
     std::uint64_t source_frame = 0;
+    bool movie_observed = false;
+    bool classic_gameplay = false; // ordinary 4:3 source, not an aspect override or a certified FMV
+    bool classic_raster = false; // eligible actual scanout; the exact bank must still prove its raster
 };
 // Presentation-only raster: the canonical painter still executes every GS
 // command. Only a complete, clear-owned sequence may replace scanout.
@@ -102,6 +126,26 @@ FringePosition scene_fringe_position(const FringeMaterial &material, const std::
 // planner has already authenticated the uploaded source and chosen the DDS.
 void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table = ~0u,
                  std::span<const std::uint32_t> arena = {});
+
+// Authoritative ordered draw into a bounded scratch target. Unlike the
+// speculative scene mirror, publishes the covered RGB(A) to the original
+// target before any following command can read it. One material per list.
+inline constexpr unsigned kOwnedSpriteLimit = 64;
+inline constexpr unsigned kOwnedSpriteWidth = 640, kOwnedSpriteHeight = 448;
+bool owned_sprites_init(Context &ctx);
+bool owned_sprites_ready();
+bool owned_sprites(const SceneBatch &batch, std::uint32_t image,
+                   std::uint32_t transfer_params, std::array<std::uint32_t,4> rect,
+                   bool load_color);
+
+// A list of fractional strips reading an already produced, disjoint GPU
+// surface. Like owned_sprites, this uses the existing scene painter and
+// publishes only color; unlike FMV it tests the ordered read-only Z surface.
+struct SurfaceStrip { const std::uint32_t *prim, *setup; };
+inline constexpr unsigned kSurfaceStripLimit = 1024;
+bool owned_surface_strips(std::span<const SurfaceStrip> strips, std::uint32_t first, std::uint32_t after,
+                          std::uint32_t transfer_params, std::array<std::uint32_t,4> rect);
+bool surface_strip_barrier(std::uint32_t command);
 // Only canonical pixel uploads/copies may supply their exact destination PSM.
 // Untyped writes retain whole-word invalidation.
 // An upload record's first eight words describe its exact destination. With
@@ -128,16 +172,70 @@ struct ScenePicture {
     std::uint32_t detail[6]{};
     std::uint32_t ct16_effects = 0;
 };
-// Sprite-only promotion requires the queued source's non-movie decision.
-// Unknown ownership and headless probes cannot promote a sprite-only frame.
+// Sprite-only promotion requires a wide-source decision, an authenticated
+// classic title, or a complete clear-owned raster for actual 4:3 scanout.
 ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source = false, bool audit = false);
 void scene_seal(WGPUBuffer pixels, std::uint32_t pitch_bytes);
 void scene_reset();
 
 void scene_position(std::uint32_t commands);
+// Hardware scene attachments at the current source position, not scanout.
+// Only the render owner can observe and append to this generation.
+struct SceneAttachment {
+    WGPUTextureView color{}, depth{};
+    std::uint64_t generation{};
+    std::uint32_t width{}, height{}, logical_w{}, logical_h{};
+    float x_scale{1};
+};
+SceneAttachment scene_attachment();
+struct SceneColorTarget {
+    std::uint32_t bp{}, bw{}, psm{}; // GS blocks (256 B), width in 64-texel units, PSM
+    bool operator==(const SceneColorTarget &) const = default;
+};
+// A live attachment with the exact canonical color owner, not merely an
+// attachment of the expected size. This does not authorize any write.
+SceneAttachment scene_attachment_for_color(SceneColorTarget);
+SceneAttachment scene_attachment_for_buffers(SceneColorTarget, std::uint32_t zbp, std::uint32_t zpsm);
+bool scene_color_write_isolated(SceneColorTarget, std::uint64_t lo, std::uint64_t hi);
+bool authored_scene_init(WGPUDevice device,WGPUQueue queue);
+void authored_scene_device_reset();
+bool append_authored_scene(const SceneAttachment &target,const ::at1::effect_author::Group &group);
+#ifdef AT1_HSE_SHADOW
+bool draw_authored_shadow(const ::at1::effect_author::Group &, std::uint64_t source, std::uint64_t layout);
+#endif
+// This is the encoder callback width, not the per-submit admission limit.
+// The consumer hands over only a contiguous run with the same callback,
+// target generation and canonical command position. The callback owns pass
+// compatibility; it must close any render pass before returning.
+inline constexpr std::size_t kSceneAuthoredLimit = 32;
+using RecordSceneWork = void (*)(WGPUCommandEncoder, std::span<const void *const>) noexcept;
+// Optional authored work must not force a flush just to find a free slot.
+// This is a render-owner preflight only; scene_append still authorizes the target.
+bool scene_authored_room();
+bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record);
 bool scene_pending();
 bool scene_before(std::uint32_t command);
+// Post-planning canonical command classification. An uncovered ordinary
+// raster can only be crossed at the exact position of its certified mirror.
+// A palette command writes CLUT storage only; only mirrors with no CLUT
+// reads can cross it. Everything else (including a renderer-owned source
+// producer, replaced raster, transfer, snapshot, or unknown) is a barrier.
+enum class SceneCommand { barrier, raster, palette };
+using SceneCommandAt = SceneCommand (*)(std::uint32_t);
 void scene_prepare(WGPUBuffer scene_arena);
+namespace detail {
+// Borrow the submit owner's classifier only during synchronous preparation.
+// Keeping the ordinary one-argument boundary also serves standalone painters.
+inline thread_local SceneCommandAt scene_command_at = nullptr;
+}
+inline void scene_prepare(WGPUBuffer scene_arena, SceneCommandAt command_at) {
+    struct Restore {
+        SceneCommandAt previous = detail::scene_command_at;
+        ~Restore() { detail::scene_command_at = previous; }
+    } restore;
+    detail::scene_command_at = command_at;
+    scene_prepare(scene_arena);
+}
 // Encode scene work before the specified canonical command; return the open
 // compute pass, if any, so submission keeps both operations in source order.
 WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto,

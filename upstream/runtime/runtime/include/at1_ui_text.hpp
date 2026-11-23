@@ -1,8 +1,21 @@
 #pragma once
 #include "at1_text_overlay.hpp"
 #include <vector>
+#include <array>
 
 namespace ps2::at1_ui_text {
+
+// Initialize the label face on the EE owner before entering the game loop.
+// A missing bundled face leaves the existing native label refusal in place.
+void prepare_label_font();
+
+// Exact plain C-strings and CP932 character identities recovered from the ELF.
+struct MenuLabel { std::uint32_t source; std::array<std::uint16_t, 8> pairs; };
+struct MenuCodepoint { std::uint16_t pair; char32_t scalar; };
+// 0: foreign draw; 1: flush with this PC as RA; 2: resume the original
+// type-15/16 caller without drawing a guest glyph.
+int draw_menu_label(Cpu &, std::span<const MenuLabel> main, std::span<const MenuLabel> system,
+                    std::span<const MenuLabel> items_names, std::span<const MenuCodepoint> pairs);
 // Configure once AFTER story/core configure and BEFORE cold boot. Present mode
 // registers the immutable UI blob with at1_text_heap.hpp's shared pool. Empty
 // path disables this module; it never allocates a second guest heap block.

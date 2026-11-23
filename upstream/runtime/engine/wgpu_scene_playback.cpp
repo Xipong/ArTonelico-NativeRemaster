@@ -1,0 +1,233 @@
+#include "at1/wgpu_scene_playback.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <new>
+#include <utility>
+
+namespace at1::wgpu_scene {
+namespace {
+
+bool accepts(PoseTarget expected, PoseTarget actual, const Pass &pass) noexcept {
+    if (actual != expected || !pass.color || !pass.depth ||
+        (pass.load != WGPULoadOp_Clear && pass.load != WGPULoadOp_Load)) return false;
+    const auto [x, y, w, h] = pass.scissor;
+    return !w || !h || (x < actual.width && w <= actual.width - x &&
+                        y < actual.height && h <= actual.height - y);
+}
+
+WGPUBuffer upload_vertices(WGPUDevice device, std::span<const Vertex> vertices) {
+    auto desc = WGPU_BUFFER_DESCRIPTOR_INIT;
+    desc.size = vertices.size_bytes();
+    desc.usage = WGPUBufferUsage_Vertex;
+    desc.mappedAtCreation = true;
+    const auto buffer = wgpuDeviceCreateBuffer(device, &desc);
+    if (!buffer) return nullptr;
+    auto *dst = static_cast<std::byte *>(wgpuBufferGetMappedRange(buffer, 0, vertices.size_bytes()));
+    if (!dst) { wgpuBufferRelease(buffer); return nullptr; }
+    std::memcpy(dst, vertices.data(), vertices.size_bytes());
+    wgpuBufferUnmap(buffer);
+    return buffer;
+}
+
+bool finite_shading(const Vertex &v) noexcept {
+    return std::isfinite(v.u) && std::isfinite(v.v) && std::isfinite(v.r) &&
+           std::isfinite(v.g) && std::isfinite(v.b) && std::isfinite(v.a);
+}
+
+} // namespace
+
+bool ScenePlayback::AuthoredState::matches(const AuthoredState &other) const noexcept {
+    return !renderer.owner_before(other.renderer) && !other.renderer.owner_before(renderer) &&
+        depth_max==other.depth_max && x_scale==other.x_scale &&
+        clip.x16==other.clip.x16 && clip.y16==other.clip.y16 &&
+        clip.width==other.clip.width && clip.height==other.clip.height &&
+        clear.r==other.clear.r && clear.g==other.clear.g && clear.b==other.clear.b && clear.a==other.clear.a &&
+        scissor==other.scissor && topology==other.topology;
+}
+
+std::optional<Pass> ScenePlayback::AuthoredState::pass_for(const EffectRenderer &effect,
+                                                          EffectTarget scene, PoseTarget target) const {
+    const auto owner=renderer.lock();
+    if (!owner || owner.get()!=effect.storage_.get() || scene.width!=target.width || scene.height!=target.height ||
+        scene.depth_max!=depth_max || scene.x_scale!=x_scale) return {};
+    return Pass{scene.color,scene.depth,WGPULoadOp_Clear,clear,scissor};
+}
+
+ScenePlayback::Source::Source(const NativePose &input)
+    : tick_(input.tick), continuity_(input.continuity), time_ns_(input.time_ns), target_(input.target) {
+    if (!input.vertices.empty()) vertices_.assign(input.vertices.begin(), input.vertices.end());
+    points_.reserve(vertices_.size());
+    for (const auto &v : vertices_) points_.push_back({v.x, v.y, v.z, v.w});
+    identities_.reserve(input.parts.size());
+    draws_.reserve(input.parts.size());
+    materials_.reserve(input.parts.size());
+    for (const auto &part : input.parts) {
+        identities_.push_back(part.identity);
+        draws_.push_back({part.material ? part.material->group() : nullptr,
+                          part.identity.first, part.identity.count, part.paint,part.policy});
+        materials_.push_back(part.material);
+    }
+}
+
+ScenePlayback::Source::~Source() {
+    if (buffer_) wgpuBufferRelease(buffer_);
+}
+
+scene_motion::ScenePose ScenePlayback::Source::pose() const noexcept {
+    return {tick_, continuity_, time_ns_, target_.width, target_.height, identities_, points_};
+}
+
+bool ScenePlayback::Source::same_shading(const Source &other) const noexcept {
+    // Pair::bind already checked counts and ordered ranges. Only clip XYZW
+    // are interpolated; cut rather than borrowing a changed UV/tint/material.
+    return bool(authored_)==bool(other.authored_) && (!authored_ || authored_->matches(*other.authored_)) &&
+        std::ranges::equal(draws_, other.draws_, [](const Draw &a, const Draw &b) {
+        return a.material == b.material && a.paint == b.paint && a.policy == b.policy;
+    }) && std::ranges::equal(vertices_, other.vertices_, [](const Vertex &a, const Vertex &b) {
+        return a.u == b.u && a.v == b.v && a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
+    });
+}
+
+bool ScenePlayback::Source::record(const Painter &painter, WGPUCommandEncoder encoder,
+                                   PoseTarget target, const Pass &pass) const {
+    return !authored_ && accepts(target_, target, pass) &&
+           painter.encode(encoder, pass, buffer_, static_cast<std::uint32_t>(vertices_.size()), draws_);
+}
+
+bool ScenePlayback::Source::record(const EffectRenderer &renderer, WGPUCommandEncoder encoder,
+                                   PoseTarget target, EffectTarget scene) const {
+    if (!authored_ || !encoder || target!=target_) return false;
+    const auto pass=authored_->pass_for(renderer,scene,target);
+    const auto *painter=renderer.painter_on(authored_->device);
+    return pass && painter && accepts(target_,target,*pass) &&
+           painter->encode(encoder,*pass,buffer_,static_cast<std::uint32_t>(vertices_.size()),draws_);
+}
+
+ScenePlayback::ScenePlayback(WGPUDevice device, std::int64_t playout_delay_ns)
+    : device_(device), delay_ns_(playout_delay_ns) {
+    if (!device_) return;
+    wgpuDeviceAddRef(device_);
+    auto limits = WGPU_LIMITS_INIT;
+    if (wgpuDeviceGetLimits(device_, &limits) == WGPUStatus_Success) {
+        max_buffer_size_ = limits.maxBufferSize;
+        max_extent_ = limits.maxTextureDimension2D;
+    }
+}
+
+ScenePlayback::~ScenePlayback() {
+    reset();
+    if (device_) wgpuDeviceRelease(device_);
+}
+
+ScenePlayback::SourceTicket ScenePlayback::publish(const NativePose &input) {
+    return publish(input,{});
+}
+
+ScenePlayback::SourceTicket ScenePlayback::publish(const NativePose &input, std::optional<AuthoredState> authored) {
+    if (!device_ || !input.target.generation || !input.target.width || !input.target.height ||
+        input.target.width > max_extent_ || input.target.height > max_extent_ ||
+        !input.continuity || input.time_ns < 0 ||
+        input.vertices.size() > std::numeric_limits<std::uint32_t>::max() ||
+        input.vertices.size() > max_buffer_size_ / sizeof(Vertex) ||
+        input.parts.size() > input.vertices.size() / 3 ||
+        (current_ && (input.tick <= current_->tick_ || input.time_ns <= current_->time_ns_))) return {};
+
+    if (!std::ranges::all_of(input.parts, [](const PosePart &part) {
+        return part.material && part.material->supports(part.paint) && part.policy.valid();
+    })) return {};
+    auto source = std::shared_ptr<Source>(new Source(input));
+    source->authored_=std::move(authored);
+    if (!scene_motion::valid_pose(source->pose()) ||
+        !std::ranges::all_of(source->vertices_, finite_shading)) return {};
+    if (!source->vertices_.empty()) {
+        source->buffer_ = upload_vertices(device_, source->vertices_);
+        if (!source->buffer_) return {};
+    }
+
+    std::optional<scene_motion::Pair> candidate;
+    if (current_ && current_->target_ == source->target_) {
+        candidate = scene_motion::Pair::bind(current_->pose(), source->pose());
+        if (candidate && !current_->same_shading(*source)) candidate.reset();
+    }
+
+    if (!current_ || current_->target_ != source->target_ || current_->continuity_ != source->continuity_)
+        cadence_.reset(source->time_ns_);
+    pair_.reset(); // retire borrowed spans before releasing their owners
+    previous_ = std::move(current_);
+    current_ = source;
+    pair_ = candidate;
+    return source;
+}
+
+ScenePlayback::SourceTicket ScenePlayback::publish_authored(const EffectRenderer &renderer,
+        const AuthoredPose &input, const effect_author::Group &group, EffectTarget scene,
+        hse_source::Opacity opacity) try {
+    const auto cut=[this]() -> SourceTicket { reset(); return {}; };
+    if (input.coverage!=TargetCoverage::complete || !renderer.painter_on(device_) ||
+        input.target.width!=scene.width || input.target.height!=scene.height || input.parts.empty() ||
+        input.parts.size()>127 || group.passes.size()!=input.parts.size()+1) return cut();
+    for (std::size_t i=0;i<input.parts.size();++i) {
+        const auto &p=input.parts[i];
+        if (!p.part || !p.lifetime || std::ranges::find(input.parts.first(i),p.part,&AuthoredPart::part)
+                !=input.parts.first(i).end()) return cut();
+    }
+    auto plan=renderer.prepare_direct(group,scene,opacity);
+    if (!plan) return cut();
+
+    AuthoredState state{renderer.storage_,device_,scene.depth_max,scene.x_scale,group.surfaces[0].clip,
+                        plan->pass.clear,plan->pass.scissor,{}};
+    state.topology.reserve(plan->vertices.size()+plan->parts.size());
+    std::vector<PosePart> parts;
+    parts.reserve(plan->parts.size());
+    for (std::size_t i=0;i<plan->parts.size();++i) {
+        const auto &id=input.parts[i];
+        auto &part=plan->parts[i];
+        parts.push_back({{id.part,id.lifetime,part.version,part.draw.first,part.draw.count},
+                         std::move(part.material),part.draw.paint,part.draw.policy});
+        const auto *mesh=std::get_if<effect_author::MeshDraw>(&group.passes[i+1]);
+        state.topology.push_back(mesh!=nullptr);
+        if (mesh) {
+            const auto indices=std::span(mesh->geometry->indices).subspan(mesh->first,mesh->count);
+            state.topology.insert(state.topology.end(),indices.begin(),indices.end());
+        }
+    }
+    auto ticket=publish({input.tick,input.continuity,input.time_ns,input.target,parts,plan->vertices},std::move(state));
+    return ticket ? ticket : cut();
+} catch (const std::bad_alloc &) {
+    reset(); // An unretained source is a discontinuity, including exhaustion.
+    return {};
+}
+
+void ScenePlayback::reset() noexcept {
+    pair_.reset();
+    previous_.reset();
+    current_.reset();
+    cadence_.reset(0);
+}
+
+bool ScenePlayback::record_intermediate(std::int64_t now_ns, const Painter &painter,
+                                        WGPUCommandEncoder encoder, PoseTarget target, const Pass &pass) {
+    return pair_ && !current_->authored_ && record_pair(now_ns,painter,encoder,target,pass);
+}
+
+bool ScenePlayback::record_intermediate(std::int64_t now_ns, const EffectRenderer &renderer,
+                                        WGPUCommandEncoder encoder, PoseTarget target, EffectTarget scene) {
+    if (!pair_ || !current_->authored_ || target!=current_->target_) return false;
+    const auto pass=current_->authored_->pass_for(renderer,scene,target);
+    const auto *painter=renderer.painter_on(device_);
+    return pass && painter && record_pair(now_ns,*painter,encoder,target,*pass);
+}
+
+bool ScenePlayback::record_pair(std::int64_t now_ns, const Painter &painter,
+                                WGPUCommandEncoder encoder, PoseTarget target, const Pass &pass) {
+    if (!pair_ || !encoder || !painter.supports_interpolation() || !accepts(current_->target_, target, pass))
+        return false;
+    const auto sample = cadence_.next(*pair_, now_ns, delay_ns_);
+    return sample && painter.encode_interpolated(encoder, pass, previous_->buffer_, current_->buffer_,
+        static_cast<std::uint32_t>(current_->vertices_.size()), sample->alpha(), current_->draws_);
+}
+
+} // namespace at1::wgpu_scene

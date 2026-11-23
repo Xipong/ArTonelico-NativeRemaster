@@ -78,6 +78,12 @@ def install(test, port, project, put, json_put):
     test.native_receipt['canonical_native_sources'] = {name: port.digest(test.project / name) for name in mappings}
     test.native_receipt['canonical_native_sources'][port.HD_SAMPLING_SOURCE] = port.digest(test.project / port.HD_SAMPLING_SOURCE)
     test.native_receipt['entrypoint_source_files'] = {name: port.digest(test.project / name) for name in port.EMBEDDED_ENTRY_SOURCES}
+    fonts = build.font_profile_tools()
+    test.native_receipt['font_assets'] = fonts.admit(test.project)
+    fonts.install(test.project, test.nb, test.native_receipt['font_assets'])
+    test.native_receipt['payload'].update(test.native_receipt['font_assets'])
+    test.native_receipt['entrypoint_source_files'].update({name: port.digest(test.project / name)
+                                                         for name in (fonts.READER, fonts.TOOL)})
     test.native_receipt['build_driver'] = {'path': '/synthetic/build_windows.py', **port.binding(test.project / 'tools/build_windows.py')}
     test.native_receipt['native_hd'] = test.hd_stamp()
     generated = test.root / 'synthetic native generated'

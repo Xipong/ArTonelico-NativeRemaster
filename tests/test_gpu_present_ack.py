@@ -78,8 +78,8 @@ def presentation_scopes(source: str) -> str:
                     g_encoded_window_receipts[i]={layers[i]->packet.frame,layers[i]->packet.space.display.revision,layers[i]->packet.owner_epoch,layers[i]->packet.layer};
             }
         }'''),
-        ('bool seal_pc_scene(const DisplaySource &src, const native_video::Rect &rect, std::uint32_t (&blit)[8], std::uint64_t source_frame = 0, bool non_movie_source = false) {', '''{
-            (void)src; (void)rect; (void)blit; (void)source_frame; (void)non_movie_source;
+        ('bool seal_pc_scene(', '''{
+            (void)src; (void)rect; (void)blit; (void)source_frame; (void)non_movie_source; (void)target_wide; (void)classic_stamp;
             // Scene resources are consumed only by the recording bodies omitted here.
             (void)g_scene_group; (void)g_scene_pixels; (void)g_scene_capacity;
             return fake::scene_promoted;
@@ -127,7 +127,7 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
 
     def run_case(self, binary, mode, *args):
         env = os.environ.copy()
-        for key in ('PS2_PRESENT_FAKE', 'PS2_PRESENT_LOG', 'PS2_HITCH_LOG'):
+        for key in ('PS2_PRESENT_FAKE', 'PS2_PRESENT_LOG', 'PS2_HITCH_LOG', 'AT1_FUSE_DX12_SOURCE'):
             env.pop(key, None)
         env['PS2_GPU_SUBMIT_THREAD'] = str(mode)
         return subprocess.run([str(binary), *args], env=env, capture_output=True, text=True, timeout=20)

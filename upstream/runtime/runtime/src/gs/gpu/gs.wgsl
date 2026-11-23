@@ -1103,11 +1103,20 @@ fn blend4(c00: u32, c10: u32, c01: u32, c11: u32, fx: f32, fy: f32) -> u32 {
     return o.x | (o.y << 8u) | (o.z << 16u) | (o.w << 24u);
 }
 
-fn read_frame(s: Setup, l: Loc, k: u32) -> u32 {
-    let raw = load_at(l, k);
+// A native invocation owns one dense sample through its entire ordered tile
+// list. Each primitive sees the preceding primitive's packed color and depth.
+var<private> native_frame: u32;
+var<private> native_depth: u32;
+var<private> native_has_depth: bool;
+
+fn read_frame(s: Setup, l: Loc, k: u32, native: bool) -> u32 {
+    var raw = native_frame;
+    if (!native) {
+        raw = load_at(l, k);
+    }
     switch s.fpsm {
         case 0x01u {
-            return raw | 0x80000000u;
+            return (raw & 0xFFFFFFu) | 0x80000000u;
         }
         case 0x02u, 0x0Au {
             var a = 0u;
@@ -1130,15 +1139,25 @@ fn pack16(v: u32) -> u32 {
     return ((v >> 3u) & 0x1Fu) | (((v >> 11u) & 0x1Fu) << 5u) | (((v >> 19u) & 0x1Fu) << 10u) | a;
 }
 
-fn write_frame(s: Setup, l: Loc, k: u32, c: u32, mask: u32) {
+fn merge_frame16(old: u32, c: u32, mask: u32) -> u32 {
+    let m16 = pack16(mask);
+    return (pack16(c) & ~m16) | (old & m16);
+}
+
+fn write_frame(s: Setup, l: Loc, k: u32, c: u32, mask: u32, native: bool) {
+    if (native) {
+        if (s.fpsm == PSMCT16 || s.fpsm == PSMCT16S) {
+            native_frame = merge_frame16(native_frame, c, mask);
+        } else {
+            let m = mask | select(0u, 0xFF000000u, s.fpsm == PSMCT24);
+            native_frame = (c & ~m) | (native_frame & m);
+        }
+        return;
+    }
     switch s.fpsm {
         case 0x02u, 0x0Au {
             let old = load_at(l, k);
-            var m16 = pack16(mask);
-            if ((mask & 0x80000000u) != 0u) {
-                m16 = m16 | 0x8000u;
-            }
-            store_diff(l, k, old, (pack16(c) & ~m16) | (old & m16));
+            store_diff(l, k, old, merge_frame16(old, c, mask));
         }
         case 0x01u {
             let l32 = Loc(l.word, 0u, 0xFFFFFFFFu);
@@ -1179,7 +1198,7 @@ struct Attr {
 var<private> pix_fl: Loc;
 var<private> pix_zl: Loc;
 
-fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
+fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr, native: bool) {
     if (x < s.scax0 || x > s.scax1 || y < s.scay0 || y > s.scay1) {
         return;
     }
@@ -1202,7 +1221,7 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
         // PS2-tested rule (PCSX2 GSRendererHW/SW): DATE on a 24-bit color
         // or depth frame format rejects all writes, regardless of DATM.
         if ((s.fpsm & 0xFu) == PSMCT24) { return; }
-        dst = read_frame(s, fl, k);
+        dst = read_frame(s, fl, k, native);
         have_dst = true;
         if (((dst & 0x80000000u) != 0u) != has(s, F_DATM)) {
             return;
@@ -1217,8 +1236,14 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
         }
         zl = pix_zl;
         if (ztst != 1u) {
-            let old = load_at(zl, k) & s.zmax;
-            if ((ztst == 2u && z < old) || (ztst == 3u && z <= old)) {
+            var old: u32;
+            if (native) {
+                old = native_depth;
+            } else {
+                old = load_at(zl, k);
+            }
+            let dst_z = old & s.zmax;
+            if ((ztst == 2u && z < dst_z) || (ztst == 3u && z <= dst_z)) {
                 return;
             }
         }
@@ -1387,7 +1412,7 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
         let colclamp = has(s, F_COLCLAMP);
         if (has(s, F_ABE) && (!has(s, F_PABE) || (a & 0x80) != 0)) {
             if (!have_dst) {
-                dst = read_frame(s, fl, k);
+                dst = read_frame(s, fl, k, native);
             }
             let cd = vec3<i32>(i32(dst & 0xFFu), i32((dst >> 8u) & 0xFFu), i32((dst >> 16u) & 0xFFu));
             let cs = vec3<i32>(r, g, b);
@@ -1442,10 +1467,14 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
         if (!write_alpha) {
             mask = mask | 0xFF000000u;
         }
-        write_frame(s, fl, k, u32(r) | (u32(g) << 8u) | (u32(b) << 16u) | (out_a << 24u), mask);
+        write_frame(s, fl, k, u32(r) | (u32(g) << 8u) | (u32(b) << 16u) | (out_a << 24u), mask, native);
     }
     if (write_z && zte) {
-        store(zl, k, z);
+        if (native) {
+            native_depth = (native_depth & ~s.zmax) | z;
+        } else {
+            store(zl, k, z);
+        }
     }
 }
 
@@ -1479,7 +1508,7 @@ fn edge_in(w: f32, inclusive: u32) -> bool {
     return w > 0.0 || (w == 0.0 && inclusive != 0u);
 }
 
-fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
+fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32, native: bool) {
     rt_copy = false;
     exact_rt_nearest = HAS_EXACT_RT && SCALE>1u && (data[p+1u]&0x200u)!=0u &&
         (data[p+1u]&255u)==1u && has(s,F_FST) && !has(s,F_BILINEAR) &&
@@ -1617,7 +1646,7 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             // line along that edge (button icons cut from a sheet get a dark line under them). Keep the sample within the native
             // pixels the sprite covers: inside it still blends smoothly, at its edges it ends on its own texels as at native size.
             // (An upscaled picture read by its own samples needs no such clamp: they lie inside the native pixels the sprite covers.)
-            if (SCALE > 1u && !upscaled_source && (!HAS_HD || s.hd == 0xFFFFFFFFu)) {
+            if ((SCALE > 1u || native) && !upscaled_source && (!HAS_HD || s.hd == 0xFFFFFFFFu)) {
                 let ax = ceil(min(x0, x0 + dx));
                 let ay = ceil(min(y0, y0 + dy));
                 ux = clamp(ux, ax, max(ax, ceil(max(x0, x0 + dx)) - 1.0));
@@ -1641,13 +1670,17 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             let y1 = fat(p + 7u);
             let steps = i32(data[p + 8u]);
             let count = max(steps, 1);
+            // Lines are a discrete GS walk, not area primitives. All dense
+            // samples of a logical pixel use the same step.
+            let lx = select(px, f32(x), native);
+            let ly = select(py, f32(y), native);
             var guess = 0;
             if (abs(x1 - x0) >= abs(y1 - y0)) {
                 if (x1 != x0) {
-                    guess = i32(round((px - x0) / (x1 - x0) * f32(steps)));
+                    guess = i32(round((lx - x0) / (x1 - x0) * f32(steps)));
                 }
             } else {
-                guess = i32(round((py - y0) / (y1 - y0) * f32(steps)));
+                guess = i32(round((ly - y0) / (y1 - y0) * f32(steps)));
             }
             var hit = -1;
             for (var k = guess - 1; k <= guess + 1; k = k + 1) {
@@ -1686,19 +1719,40 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, data[p + 24u]);
         }
     }
-    plot(s, x, y, k, at);
+    plot(s, x, y, k, at, native);
 }
 
 @compute @workgroup_size(64)
 fn decode(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x + gid.y * 64u * 1024u;
-    if (i >= prm(2u)) {
+    var i = gid.x + gid.y * 64u * 1024u;
+    var at = prm(0u);
+    var out = prm(1u);
+    var words = prm(2u);
+    let count = prm(3u);
+    if (count != 0u) {
+        // One exact 1D grid. A workgroup never straddles two textures.
+        // params.v[1..count] = (first workgroup, setup, decoded offset, words).
+        let group = gid.x / 64u;
+        var lo = 1u;
+        var hi = count + 1u;
+        while (lo + 1u < hi) {
+            let mid = (lo + hi) / 2u;
+            if (params.v[mid].x <= group) { lo = mid; }
+            else { hi = mid; }
+        }
+        let desc = params.v[lo];
+        i = gid.x - desc.x * 64u;
+        at = desc.y;
+        out = desc.z;
+        words = desc.w;
+    }
+    if (i >= words) {
         return;
     }
-    let s = load_setup(prm(0u));
+    let s = load_setup(at);
     let x = i & ((1u << s.tw) - 1u);
     let y = i >> s.tw;
-    decoded[prm(1u) + i] = convert(s, load_at(addr(s.tf, x, y), 0u));
+    decoded[out + i] = convert(s, load_at(addr(s.tf, x, y), 0u));
 }
 
 @compute @workgroup_size(64)
@@ -1719,6 +1773,68 @@ fn resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     scratch[i] = atomicLoad(&vram[i * SCALE * SCALE]);
 }
 
+fn native_setup_supported(s: Setup) -> bool {
+    if (s.fpsm != PSMCT16 && s.fpsm != PSMCT16S && s.fpsm != PSMCT24 && s.fpsm != PSMCT32) {
+        return false;
+    }
+    if (!has(s, F_ZTE)) { return true; }
+    let ztst = mode(s, 8u, 2u);
+    if (ztst == 0u || (ztst == 1u && has(s, F_ZMSK))) { return true; }
+    return native_has_depth && (s.zpsm == PSMZ32 || s.zpsm == PSMZ24 || s.zpsm == PSMZ16 || s.zpsm == PSMZ16S);
+}
+
+fn tile_primitive(lists: u32, h: u32) -> u32 {
+    return (data[lists + (h >> 1u)] >> ((h & 1u) * 16u)) & 0xFFFFu;
+}
+
+fn raster_pixel_span(first: u32, end: u32, x: i32, y: i32, k: u32, px: f32, py: f32, native: bool) {
+    let count = end - first;
+    let lists = prm(4u);
+    let prims = prm(1u);
+    let setups = prm(2u);
+
+    let mips = prm(9u);  // words 7 and 8 are not used here
+    var last_setup = 0xFFFFFFFFu;
+    var admitted = true;
+    var s: Setup;
+    for (var i = 0u; i < count; i = i + 1u) {
+        let h = first + i;
+        let p = prims + tile_primitive(lists, h) * PRIM_WORDS;
+        let si = data[p];
+        if (si != last_setup) {
+            s = load_setup(setups + si * SETUP_WORDS);
+            if (HAS_HD && prm(10u) != 0xFFFFFFFFu) {
+                let hp = prm(10u) + si * 8u;
+                if (hp + 8u <= arrayLength(&data) && data[hp] != 0xFFFFFFFFu) { s.hd = hp; }
+            }
+            if (HAS_MIP && mips != 0xFFFFFFFFu) {
+                s.mip_at = mips + si * MIP_WORDS;
+                s.mip = data[s.mip_at];
+            }
+            if (!native) {
+                pix_fl = addr(s.ff, u32(x), u32(y));
+                pix_zl = addr(s.zf, u32(x), u32(y));
+            } else {
+                // The host admits entire batches. A native sample cannot
+                // read or write the GS depth buffer as its own depth.
+                admitted = native_setup_supported(s);
+            }
+            last_setup = si;
+        }
+        if (!admitted) { continue; }
+        let lo = data[p + 2u];
+        let hi = data[p + 3u];
+        if (x < i32(lo & 0xFFFFu) || y < i32(lo >> 16u) || x > i32(hi & 0xFFFFu) || y > i32(hi >> 16u)) {
+            continue;
+        }
+        shade_at(p, s, x, y, k, px, py, native);
+    }
+}
+
+fn raster_pixel(tile: u32, x: i32, y: i32, k: u32, px: f32, py: f32, native: bool) {
+    raster_pixel_span(data[tile + 1u], data[tile + 3u], x, y, k, px, py, native);
+}
+
 @compute @workgroup_size(TILE, TILE)
 fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
     let index = wid.x + wid.y * 1024u;
@@ -1734,40 +1850,73 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     let k = (sy % SCALE) * SCALE + sx % SCALE;
     let px = f32(x) + f32(sx % SCALE) / f32(SCALE);
     let py = f32(y) + f32(sy % SCALE) / f32(SCALE);
-    let first = data[tile + 1u];
-    let count = data[tile + 3u] - first;
-    let lists = prm(4u);
-    let prims = prm(1u);
-    let setups = prm(2u);
     snapshot_lo = prm(5u);
     snapshot_hi = prm(6u);
-    let mips = prm(9u);  // words 7 and 8 are not used here
-    var last_setup = 0xFFFFFFFFu;
-    var s: Setup;
-    for (var i = 0u; i < count; i = i + 1u) {
-        let h = first + i;
-        let p = prims + ((data[lists + (h >> 1u)] >> ((h & 1u) * 16u)) & 0xFFFFu) * PRIM_WORDS;
-        let si = data[p];
-        if (si != last_setup) {
-            s = load_setup(setups + si * SETUP_WORDS);
-            if (HAS_HD && prm(10u) != 0xFFFFFFFFu) {
-                let hp = prm(10u) + si * 8u;
-                if (hp + 8u <= arrayLength(&data) && data[hp] != 0xFFFFFFFFu) { s.hd = hp; }
-            }
-            if (HAS_MIP && mips != 0xFFFFFFFFu) {
-                s.mip_at = mips + si * MIP_WORDS;
-                s.mip = data[s.mip_at];
-            }
-            pix_fl = addr(s.ff, u32(x), u32(y));
-            pix_zl = addr(s.zf, u32(x), u32(y));
-            last_setup = si;
+    raster_pixel(tile, x, y, k, px, py, false);
+}
+
+// Same canonical (SCALE=1) roster and dispatch as raster. Params 11..16:
+// logical W/H, native W/H, native row stride and depth base in u32 words.
+// Binding 5 holds independent initialized dense planes, not the GS snapshot.
+// CT16/CT16S samples are raw RGB5/A1 in the low halfword (upper half zero);
+// CT32/CT24 samples have the original packed R,G,B,A byte order (bits 0..31).
+// Depth base 0 means no depth plane. Otherwise the nonoverlapping Z plane
+// uses the same stride; Z16/Z16S/Z24 use the low 16/24 bits, Z32 the full word.
+// Param 17 == 1 certifies that an ordered host clear has already written
+// primitive 0's all-zero CT16/CT16S result to the whole dense color plane.
+@compute @workgroup_size(TILE, TILE)
+fn raster_native(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+    let index = wid.x + wid.y * 1024u;
+    if (SCALE != 1u || index >= prm(3u) || prm(5u) != prm(6u)) { return; }
+    let tile = prm(0u) + index * 2u;
+    var first = data[tile + 1u];
+    let last = data[tile + 3u];
+    // The slot is not the original ordinal: some tiles contain only later draws.
+    if (prm(17u) == 1u && first < last && tile_primitive(prm(4u), first) == 0u) { first += 1u; }
+    if (first >= last) { return; }
+
+    let logical = vec2<u32>(prm(11u), prm(12u));
+    let dense = vec2<u32>(prm(13u), prm(14u));
+    let stride = prm(15u);
+    let depth_base = prm(16u);
+    let capacity = arrayLength(&scratch);
+    if (any(logical == vec2<u32>(0u)) || any(logical > vec2<u32>(2048u)) ||
+        any(dense == vec2<u32>(0u)) || stride < dense.x || dense.y > capacity / stride) { return; }
+    let plane_words = dense.y * stride;
+    native_has_depth = depth_base != 0u;
+    if (native_has_depth && (depth_base < plane_words || depth_base > capacity - plane_words)) { return; }
+    let den = 2u * logical;
+    if (any(dense > (vec2<u32>(0xFFFFFFFFu) - logical) / den)) { return; }
+
+    let origin = data[tile];
+    let lo = vec2<u32>(origin & 0xFFFFu, origin >> 16u) * TILE;
+    if (any(lo >= logical)) { return; }
+    let hi = min(lo + TILE, logical);
+    // The host pixel centre owns floor((2*i+1)*logical/(2*dense)).
+    // Invert that inequality at each tile edge; shared edges produce the
+    // same integer boundary even when a centre lands exactly on an edge.
+    let span = 2u * dense;
+    let begin = (lo * span + logical - 1u) / den;
+    let end = (hi * span + logical - 1u) / den;
+    for (var ny = begin.y + lid.y; ny < end.y; ny += TILE) {
+        for (var nx = begin.x + lid.x; nx < end.x; nx += TILE) {
+            let at = ny * stride + nx;
+            let old = scratch[at];
+            native_frame = old;
+            var old_z = 0u;
+            if (native_has_depth) { old_z = scratch[depth_base + at]; }
+            native_depth = old_z;
+            let centre = (2u * vec2<u32>(nx, ny) + 1u) * logical;
+            let owner = centre / span;
+            // Compatibility centres are at integer GS coordinates. Shift the
+            // inverse host centre by half a logical pixel: at unity this is
+            // exactly raster's phase; enlarged sprites already use this
+            // phase, while triangles now centre the finer coverage samples.
+            let pos = vec2<f32>(owner) + (vec2<f32>(centre % span) / vec2<f32>(span) - 0.5);
+            raster_pixel_span(first, last, i32(owner.x), i32(owner.y), 0u, pos.x, pos.y, true);
+            if (native_frame != old) { scratch[at] = native_frame; }
+            if (native_has_depth && native_depth != old_z) { scratch[depth_base + at] = native_depth; }
         }
-        let lo = data[p + 2u];
-        let hi = data[p + 3u];
-        if (x < i32(lo & 0xFFFFu) || y < i32(lo >> 16u) || x > i32(hi & 0xFFFFu) || y > i32(hi >> 16u)) {
-            continue;
-        }
-        shade_at(p, s, x, y, k, px, py);
     }
 }
 
@@ -1939,6 +2088,35 @@ fn native_ui(@builtin(global_invocation_id) gid: vec3<u32>) {
 // Use a separate output texture so destination reads and writes stay disjoint.
 @group(1) @binding(0) var pc_scene_color: texture_2d<f32>;
 @group(1) @binding(1) var pc_scene_ui: texture_storage_2d<rgba8unorm, write>;
+
+// Bridge only the dirty rectangle on the canonical sample grid. The shared
+// hardware sprite painter owns all coverage, texture and blend work.
+fn owned_sprite_position(gid: vec2<u32>) -> vec2<u32> {
+    return gid + vec2<u32>(prm(3u),prm(4u)) * SCALE;
+}
+
+@compute @workgroup_size(8, 8)
+fn pc_owned_sprite_import(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (any(gid.xy >= vec2<u32>(prm(5u),prm(6u)) * SCALE)) { return; }
+    let p = owned_sprite_position(gid.xy);
+    let k = (p.y % SCALE) * SCALE + p.x % SCALE;
+    let v = read_sample(prm(2u),prm(0u),prm(1u),p.x/SCALE,p.y/SCALE,k);
+    let rgba = (vec4<u32>(v) >> vec4<u32>(0u,8u,16u,24u)) & vec4<u32>(255u);
+    textureStore(pc_scene_ui,vec2<i32>(p),vec4<f32>(rgba)/255.0);
+}
+
+@compute @workgroup_size(8, 8)
+fn pc_owned_sprite_export(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (any(gid.xy >= vec2<u32>(prm(5u),prm(6u)) * SCALE)) { return; }
+    let p = owned_sprite_position(gid.xy);
+    let k = (p.y % SCALE) * SCALE + p.x % SCALE;
+    let rgba = vec4<u32>(round(textureLoad(pc_scene_color,vec2<i32>(p),0)*255.0));
+    let v = rgba.x | (rgba.y<<8u) | (rgba.z<<16u) | (rgba.w<<24u);
+    write_sample(prm(2u),prm(0u),prm(1u),p.x/SCALE,p.y/SCALE,k,v);
+    if (prm(7u) != 0u) {
+        write_sample(prm(9u),prm(8u),prm(1u),p.x/SCALE,p.y/SCALE,k,prm(10u));
+    }
+}
 
 // Integrate each glyph directly on the 96-sample source grid when the producer
 // proved its ink bounds disjoint. Clip to each spatial tile so a glyph listed

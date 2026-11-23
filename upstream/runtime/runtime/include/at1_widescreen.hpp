@@ -4,6 +4,7 @@
 #include "ps2/scratch_revision.hpp"
 #include "at1_ui_coordinates.hpp"
 #include "at1_encounter_gauge.hpp"
+#include "at1_window_ui.hpp"
 #include <cstdint>
 #include <array>
 #include <span>
@@ -61,6 +62,8 @@ public:
     // complete ELF hash and original RAM witnesses without changing guest data.
     // Default is disabled; no hot toggle, state restore or warm ELF reload.
     bool bind_cold_boot(std::span<const std::uint8_t> elf, std::string &error);
+    // The installed field HUD needs its original source, not Hor+ projection.
+    bool bind_encounter_cold_boot(std::span<const std::uint8_t> elf, std::string &error);
     bool enabled() const noexcept { return enabled_; }
     bool try_scene_side_clip(Cpu &, bool (*replay)(Cpu &, SceneClipStage &) noexcept) noexcept;
     // 157394 has already projected the four original vertices. Only its
@@ -142,7 +145,10 @@ public:
     // of the widescreen preference; placement belongs to the native renderer.
     // The pinned encounter caller prepares the whole family before entering
     // the old list renderer. Bind that immutable input to its own endpoints.
-    void bind_prepared_encounter(const Cpu &,const at1_encounter_gauge::PreparedDraw *) noexcept;
+    void bind_prepared_encounter(const Cpu &,const at1_encounter_gauge::PreparedDraw *,bool synchronous) noexcept;
+    // End of the synchronous list call, while all of its tail stores are
+    // still unsubmitted; a yielded or incomplete invocation cannot commit.
+    void finish_prepared_encounter(const Cpu &) noexcept;
     // Exact type-0 AT_ENCOUNT leaf. Material setup, queue reservation and any
     // yield already happened on the retail route; a refusal writes nothing.
     bool emit_encounter_packet_tail(Cpu &) noexcept;
@@ -169,6 +175,11 @@ public:
     // queue submission (10694c). Survives native yields between strips without
     // guessed player cleanup, IPU heuristics or a cross-thread global toggle.
     void movie_packet() noexcept;
+    bool take_movie_packet() noexcept {
+        const bool observed = movie_observed_;
+        movie_observed_ = false;
+        return observed;
+    }
 
 private:
     struct PortraitInput {
@@ -190,6 +201,16 @@ private:
         std::uint64_t frame{}, epoch{};
     };
     EncounterInput encounter_input_{};
+    struct EncounterWindow {
+        ::at1::window_ui::Canvas canvas;
+        std::array<scratch_revision::Snapshot,3> packets{};
+        const Cpu *cpu{};
+        std::uint32_t context{}, first{}, used{};
+        unsigned count{};
+    };
+    EncounterWindow encounter_window_{};
+    bool encounter_native_bound_{};
+    bool encounter_movie() const noexcept { return enabled_ ? frame_movies_ != 0 : movie_observed_; }
     std::uint64_t prepared_encounter_vertices_{}, native_encounter_packet_tails_{}, native_encounter_type0_layouts_{};
     std::uint64_t native_encounter_tints_{};
     const at1_encounter_gauge::PreparedSprite *encounter_type0_source(const Cpu &) const noexcept;
@@ -215,6 +236,7 @@ private:
     std::array<EndpointPair,9> list_endpoints_{};
     std::array<EndpointPair,3> category_endpoints_{};
     bool enabled_{};
+    bool movie_observed_{};
     std::uint64_t hits_3d_{}, hits_2d_{};
     std::uint64_t last_frame_{}, active_frame_{}, frame_ui_{}, frame_movies_{}, frame_scene_{};
     bool compose_ui() const noexcept { return enabled_ && active_frame_ && !frame_movies_; }

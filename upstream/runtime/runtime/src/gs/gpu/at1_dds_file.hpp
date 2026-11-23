@@ -14,7 +14,14 @@ public:
     // delivered_bytes counts bytes returned to the consumer, including failed
     // partial reads, not physical disk traffic. It must outlive this reader.
     File(const std::filesystem::path &path,std::uint64_t &delivered_bytes)
-        : stream_(path,std::ios::binary|std::ios::ate),delivered_bytes_(delivered_bytes) {
+        : delivered_bytes_(delivered_bytes) {
+#ifdef _WIN32
+        // The Windows SDK's libc++ refills its file buffer during a large
+        // read(). Use bounded larger refills to avoid thousands of small UNC
+        // reads. This does not change header admission or delivered bytes.
+        stream_.rdbuf()->pubsetbuf(nullptr, 64 * 1024);
+#endif
+        stream_.open(path,std::ios::binary|std::ios::ate);
         detail::require(bool(stream_),"cannot open DDS");
         extent_=stream_.tellg();
         detail::require(extent_>=0 && extent_<=std::streamoff(maximum_bytes),"DDS file exceeds bounded intake");
@@ -31,7 +38,7 @@ public:
     File &operator=(const File &)=delete;
     const Layout &layout() const noexcept {return layout_;}
     // Single publication attempt into caller-owned final storage; no payload
-    // staging/copy and no reading discarded mip levels. A failed read may leave
+    // staging/copy and no delivery of discarded mip levels. A failed read may leave
     // partial destination bytes: never publish it before this method succeeds.
     void read_base(std::span<std::uint32_t> destination) {
         static_assert(std::endian::native==std::endian::little,"native DDS words require little endian");

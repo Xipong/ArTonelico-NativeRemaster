@@ -23,6 +23,8 @@ class NativeSourcePresentation(unittest.TestCase):
             "void post_present() {",
         ))
         fixture = (ROOT / "tests/native_source_presentation.cpp").read_text()
+        wide = (ROOT / "native/at1_widescreen.cpp").read_text()
+        fixture = fixture.replace("/*PRODUCTION_MOVIE_OBSERVATION*/", production_function(wide, "void Patch::movie_packet()"))
         with tempfile.TemporaryDirectory() as directory:
             temporary = Path(directory)
             source = temporary / "source-presentation.cpp"

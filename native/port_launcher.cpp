@@ -13,12 +13,15 @@
 #include <io.h>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
 #include "at1_player_settings.hpp"
+#include "../upstream/runtime/host/presentation.hpp"
 #include "at1_battle_text.hpp"
+#include "at1_font_profiles.hpp"
 #include "at1_dds_file.hpp"
 #include "at1_resource_selection.hpp"
 
@@ -142,23 +145,34 @@ struct Handle {
 struct Reader {
     Handle handle;
     uint64_t size = 0, bytes_read = 0;
-    explicit Reader(const W &path) : handle(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)) {
-        require(handle.h != INVALID_HANDLE_VALUE, "cannot open input read-only, Win32 " + std::to_string(GetLastError()) + ": " + utf8(path));
-        LARGE_INTEGER s{};
-        require(GetFileSizeEx(handle.h, &s) && s.QuadPart >= 0, "cannot size input");
-        size = uint64_t(s.QuadPart);
+    explicit Reader(const W &path) : handle(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+        OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr)) {
+        if (handle.h == INVALID_HANDLE_VALUE)
+            fail("cannot open input read-only, Win32 " + std::to_string(GetLastError()) + ": " + utf8(path));
+        BY_HANDLE_FILE_INFORMATION info{};
+        require(GetFileType(handle.h) == FILE_TYPE_DISK && GetFileInformationByHandle(handle.h, &info) &&
+                !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)),
+                "cannot size input: expected a regular file without symlinks/junctions");
+        size = (uint64_t(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
     }
-    Bytes read(uint64_t offset, uint32_t count) {
-        require(offset <= size && count <= size - offset, "read extends past input bounds");
-        LARGE_INTEGER at{}; at.QuadPart = LONGLONG(offset);
-        require(SetFilePointerEx(handle.h, at, nullptr, FILE_BEGIN), "input seek failed");
-        Bytes data(count); DWORD done = 0;
-        require(ReadFile(handle.h, data.data(), count, &done, nullptr) && done == count, "short input read");
+    void read_next(void *out, uint32_t count) {
+        require(count <= size - bytes_read, "read extends past input bounds");
+        DWORD done = 0;
+        require(ReadFile(handle.h, out, count, &done, nullptr) && done == count, "short input read");
         bytes_read += done;
-        return data;
     }
 };
-std::string hash_input_sha256(Reader &reader) {
+std::string hash_boot_elf(Reader &reader) {
+    require(reader.size >= 52 && reader.size <= 64u * 1024 * 1024, "boot.elf size outside supported bounds (52 bytes..64 MiB)");
+    // The first chunk proves the ELF format and also feeds the digest. All
+    // reads use this one locked handle in order, with no rewind or size-only
+    // shortcut. A larger reusable buffer bounds round trips on UNC sources.
+    constexpr uint32_t chunk_bytes = 1u << 20;
+    uint32_t count = uint32_t(std::min<uint64_t>(chunk_bytes, reader.size));
+    Bytes data(count);
+    reader.read_next(data.data(), count);
+    require(std::memcmp(data.data(), "\x7f" "ELF\x01\x01\x01", 7) == 0 && data[18] == 8 && data[19] == 0,
+            "boot.elf is not a little-endian MIPS ELF32");
     struct CngHash {
         BCRYPT_ALG_HANDLE alg = nullptr;
         BCRYPT_HASH_HANDLE hash = nullptr;
@@ -170,11 +184,11 @@ std::string hash_input_sha256(Reader &reader) {
     require(BCryptOpenAlgorithmProvider(&digest.alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0, "CNG SHA256 unavailable");
     NTSTATUS status = BCryptCreateHash(digest.alg, &digest.hash, nullptr, 0, nullptr, 0, 0);
     require(status == 0, "CNG hash creation failed");
-    for (uint64_t at = 0; at < reader.size;) {
-        auto data = reader.read(at, uint32_t(std::min<uint64_t>(65536, reader.size - at)));
-        status = BCryptHashData(digest.hash, data.data(), ULONG(data.size()), 0);
-        if (status != 0) break;
-        at += uint32_t(data.size());
+    for (;;) {
+        status = BCryptHashData(digest.hash, data.data(), count, 0);
+        if (status != 0 || reader.bytes_read == reader.size) break;
+        count = uint32_t(std::min<uint64_t>(chunk_bytes, reader.size - reader.bytes_read));
+        reader.read_next(data.data(), count);
     }
     unsigned char value[32]{};
     if (status == 0) status = BCryptFinishHash(digest.hash, value, 32, 0);
@@ -182,12 +196,6 @@ std::string hash_input_sha256(Reader &reader) {
     std::string out; const char *hex = "0123456789abcdef";
     for (auto c : value) { out += hex[c >> 4]; out += hex[c & 15]; }
     return out;
-}
-std::string hash_boot_elf(Reader &reader) {
-    require(reader.size >= 52 && reader.size <= 64u * 1024 * 1024, "boot.elf size outside supported bounds (52 bytes..64 MiB)");
-    auto header = reader.read(0, 52);
-    require(std::memcmp(header.data(), "\x7f" "ELF\x01\x01\x01", 7) == 0 && header[18] == 8 && header[19] == 0, "boot.elf is not a little-endian MIPS ELF32");
-    return hash_input_sha256(reader);
 }
 // Microsoft C/C++ argv quoting, including embedded quotes and terminal backslashes.
 W quote(const W &s) {
@@ -216,8 +224,7 @@ Settings launcher_settings(const at1_player_settings::Settings &values, bool mig
     // Old defaults and player overlays could contain empty placeholders.
     // Ignore only those; never let a CLI override hide a retired source choice.
     for (const auto &[key,value] : migrate_video ? at1_player_settings::native_video_settings(values) : values) {
-        if (key == "iso") require(value.empty(), "iso= is retired; remove it and use game-data beside the launcher or --game-data DIR");
-        else if (key == "game_data") require(value.empty(), "game_data= in INI is retired; use --game-data DIR");
+        if (key == "game_data") require(value.empty(), "game_data= in INI is retired; use --game-data DIR");
         else result[wide(key)] = wide(value);
     }
     return result;
@@ -291,7 +298,7 @@ struct Plan {
     bool widescreen = true, skip_opening = false;
     bool show_failure = false;
     int width = 1920, height = 1080, render_percent = 100, fullscreen = 0;
-    int fps_limit = 60; W cursor_scale = L"auto"; bool no_limit = false;
+    int fps_limit = 60, interpolation_hz = 0; W cursor_scale = L"auto"; bool no_limit = false;
 };
 void snapshot_target(const Plan &p) {
     if (p.snapshot.empty()) return;
@@ -472,6 +479,8 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     no_reparse(p.boot_elf); no_reparse(p.disc_layout);
     require(file(p.boot_elf) && file(p.disc_layout), "incomplete game-data: boot.elf and disc.at1layout required");
     if (settings.count(L"fps_limit")) p.fps_limit = number(settings[L"fps_limit"], 0, INT32_MAX, "fps_limit");
+    if (const auto setting = settings.find(L"interpolation_hz"); setting != settings.end())
+        p.interpolation_hz = at1_player_settings::parse_interpolation_hz(utf8(setting->second));
     if (settings.count(L"cursor_scale")) p.cursor_scale = settings[L"cursor_scale"];
     require(p.cursor_scale == L"auto" || p.cursor_scale == L"100" || p.cursor_scale == L"150" || p.cursor_scale == L"200", "cursor_scale must be auto, 100, 150 or 200");
     p.no_limit = settings.count(L"no_limit") && number(settings[L"no_limit"], 0, 1, "no_limit") != 0;
@@ -514,13 +523,27 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
             return false;
         }
     };
-    const auto ru_font = settings.count(L"text_font_profile") &&
-                         settings[L"text_font_profile"] == L"pt-serif-caption"
-        ? L"assets/fonts/ptserifcaption/PT_Serif-Caption-Web-Regular.ttf"
-        : L"assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf";
+    std::optional<at1::font_profiles::Catalog> font_catalog;
+    const auto selected_font = [&]() -> const at1::font_profiles::Profile & {
+        if (!font_catalog) {
+            no_reparse(join(root, wide(at1::font_profiles::relative_path)));
+            font_catalog = at1::font_profiles::load(fs::path(root));
+        }
+        const auto it = settings.find(L"text_font_profile");
+        const auto *font = it == settings.end() ? font_catalog->find({}) :
+            it->second.empty() ? nullptr : font_catalog->find(utf8(it->second));
+        require(font != nullptr, "unknown text_font_profile (see assets/fonts/profiles.json)");
+        return *font;
+    };
     if (bundled_ru_file(L"localization/ru-opening/opening.at1ru") &&
-        bundled_ru_file(L"localization/ru-opening/basic-ui.at1ui") && bundled_ru_file(ru_font))
-        p.environment[L"PS2_PLAYER_RU_AVAILABLE"] = L"1";
+        bundled_ru_file(L"localization/ru-opening/basic-ui.at1ui")) {
+        // Availability is advisory; only an explicit native text request fails
+        // on a bad/missing font catalog. Japanese uses the original glyphs.
+        try {
+            if (bundled_ru_file(wide(selected_font().file)))
+                p.environment[L"PS2_PLAYER_RU_AVAILABLE"] = L"1";
+        } catch (const std::exception &) {}
+    }
     p.environment[L"PS2_RENDER_PERCENT"] = std::to_wstring(p.render_percent);
     // Audio output policy: fixed PCM16/stereo48k pipeline, no codec/engine swap.
     // Direct preserves accepted host sample pairs and disables only host notices.
@@ -651,15 +674,15 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
             require(!within(ui, p.data), "ui_text_package must be outside user-data");
             p.environment[L"PS2_AT1_UI_PACKAGE"] = ui;
         }
-        W profile = settings.count(L"text_font_profile") ? settings[L"text_font_profile"] : L"mplus-rounded-medium";
-        require(profile == L"mplus-rounded-medium" || profile == L"pt-serif-caption", "unknown text_font_profile (mplus-rounded-medium, pt-serif-caption)");
-        W font = join(root, profile == L"mplus-rounded-medium" ? L"assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf" : L"assets/fonts/ptserifcaption/PT_Serif-Caption-Web-Regular.ttf");
+        const auto &profile = selected_font();
+        W font = join(root, wide(profile.file));
         no_reparse(font);
         require(file(font), "bundled text font missing: " + utf8(font));
+        require(!within(font, p.data), "bundled text font must be outside user-data");
         W proportional = settings.count(L"text_proportional") ? settings[L"text_proportional"] : L"1";
         require(proportional == L"0" || proportional == L"1", "text_proportional must be exactly 0 or 1");
         p.environment.insert({{L"PS2_AT1_TEXT_PACKAGE", package},
-            {L"PS2_AT1_TEXT_MODE", settings[L"text_mode"]}, {L"PS2_AT1_TEXT_FONT_PROFILE", profile},
+            {L"PS2_AT1_TEXT_MODE", settings[L"text_mode"]}, {L"PS2_AT1_TEXT_FONT_PROFILE", wide(profile.id)},
             {L"PS2_AT1_TEXT_FONT", font}, {L"PS2_AT1_TEXT_PROPORTIONAL", proportional}});
     }
     if (sources) {
@@ -703,6 +726,12 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     if (diagnostics.qa_midpoint_present) p.environment[L"PS2_GPU_MIDPOINT_PRESENT"] = L"1";
     if (diagnostics.qa_fmv_whole || diagnostics.qa_fmv_original)
         p.environment[L"PS2_AT1_FMV_MODE"] = diagnostics.qa_fmv_original ? L"original" : L"whole-qa";
+    const auto gpu_backend = settings.find(L"gpu_backend");
+    if (gpu_backend != settings.end()) {
+        const auto &value = gpu_backend->second;
+        require(value == L"auto" || value == L"dx12" || value == L"vulkan", "--gpu-backend must be auto, dx12 or vulkan");
+        if (value != L"auto") p.environment[L"PS2_GPU_BACKEND"] = value;
+    }
     if (!diagnostics.qa_gpu_backend.empty()) p.environment[L"PS2_GPU_BACKEND"] = diagnostics.qa_gpu_backend;
     if (diagnostics.qa_title_original || diagnostics.qa_title_unclamped)
         p.environment[L"PS2_AT1_TITLE_ORIGINAL"] = diagnostics.qa_title_unclamped ? L"unclamped" : L"1";
@@ -746,9 +775,12 @@ struct CheckedSource {
     std::string hash;
     explicit CheckedSource(const Plan &p) : boot(p.boot_elf), layout(p.disc_layout), hash(hash_boot_elf(boot)) {
         require(hash == source_hash, "source-mismatch: boot.elf ELF_SHA256=" + hash + "; required " + source_hash);
-        const Bytes expected{'A','T','1','L','A','Y','0','1','\n'};
-        require(layout.size >= expected.size() && layout.read(0, expected.size()) == expected,
-                "disc.at1layout must begin with an AT1LAY01 line");
+        constexpr char expected[] = "AT1LAY01\n";
+        char prefix[sizeof(expected) - 1];
+        constexpr char invalid_magic[] = "disc.at1layout must begin with an AT1LAY01 line";
+        require(layout.size >= sizeof(prefix), invalid_magic);
+        layout.read_next(prefix, sizeof(prefix));
+        require(std::memcmp(prefix, expected, sizeof(prefix)) == 0, invalid_magic);
         // The runtime owns full layout and component admission.
     }
 };
@@ -761,7 +793,7 @@ std::string plan_json(const Plan &p, const CheckedSource &s) {
         ",\"renderer\":" + json(std::string("native")) + ",\"language\":" + json(p.language) + ",\"aspect\":" + json(std::string(p.widescreen ? "16:9 source-bound projection core (experimental)" : "4:3 (bars; original geometry)")) + ",\"cwd\":" + json(p.data) + ",\"user_data\":" + json(p.data) + ",\"command_line\":" + json(p.command) + ",\"argv\":[";
     bool first = true;
     for (auto &a : p.args) { if (!first) out += ','; first = false; out += json(a); }
-    out += "],\"environment\":{"; first = true;
+    out += "],\"interpolation_hz\":" + std::to_string(p.interpolation_hz) + ",\"environment\":{"; first = true;
     for (auto &[key, value] : p.environment) { if (!first) out += ','; first = false; out += json(key) + ':' + json(value); }
     return out + "},\"sanitized_environment\":\"inherited PS2_*, DOD_*, SDL_AUDIODRIVER, SDL_VIDEODRIVER, AT1_LOSSLESS_MUSIC, WSLENV, WSL_INTEROP removed; other environment (including Steam Input) preserved\",\"writes\":\"launch only: user-data/card.ps2, logs, tmp and runtime game-dir files; validation/dry-run create nothing\"}\n";
 }
@@ -903,6 +935,7 @@ DWORD launch_embedded(const Plan &p, GameMain run_game) {
     } registration(completion);
     int result = 0;
     try {
+        host_presentation::set_interpolation_hz(p.interpolation_hz);
         result = invoke_game(p.args, run_game);
     } catch (const std::exception &error) {
         // A synchronous SDL/GPU/data failure must keep the already-created log
@@ -957,6 +990,7 @@ const char *help = "ArTonelico (Windows x64 native player)\n"
     "--resource-pack FILE : one source manifest for text, DDS and music; omitted sources use original data\n"
     "--music-pack FILE : optional lossless manifest; separate read-only pack directory; unsupported tracks use original audio\n"
     "--cursor-scale auto|100|150|200 --fps-limit 0..2147483647 (maximum output FPS, default 60; 0 unlimited)\n"
+    "In PC Settings (interpolation_hz): 0 (off), 120, 144, 165, 200, 240 Hz where motion data is available.\n"
     "--profile auto|desktop-fhd|desktop-qhd|desktop-4k|steam-deck|custom\n"
     "--no-hd : use original artwork for this run, overriding optional walls and INI textures; Russian bitmap UI stays enabled\n"
     "--no-limit : remove the overall speed limiter for this run; may accelerate gameplay/audio, NOT visual-only FPS interpolation\n"
@@ -964,10 +998,11 @@ const char *help = "ArTonelico (Windows x64 native player)\n"
     "--width 1..2147483647 --height 1..2147483647 (custom only) --fullscreen 0|1\n"
     "--render-percent 50|75|100|125|150|200 (default 100; exact output raster)\n"
     "--present-mode auto|fifo|mailbox|immediate|relaxed --frame-latency 0..8 (0=auto); native only\n"
+    "--gpu-backend auto|dx12|vulkan : select the native graphics API for this run\n"
     "--language japanese|ru-opening (default japanese; ru-opening uses bundled opening + basic UI)\n"
     "--text-edits FILE|off : ru-opening reads localization/ru-opening/opening.at1text by default\n"
     "Advanced native text: --text-package FILE --text-mode present|observe [--ui-text-package FILE]\n"
-    "--text-font-profile mplus-rounded-medium|pt-serif-caption --text-proportional 0|1 (default 1)\n"
+    "--text-font-profile ID (see assets/fonts/profiles.json) --text-proportional 0|1 (default 1)\n"
     "--native-labels-package FILE : optional editable heading catalog; ru-opening only; bundled menu.at1labels used when present\n"
     "--battle-text FILE|off : native ru-opening reads localization/ru-opening/battle.at1text by default\n"
     "--native-battle-names 0|1 --native-battle-commands 0|1 : override battle text table defaults\n"
@@ -998,6 +1033,7 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
     W root = executable_dir(), config;
     std::set<W> seen;
     const Settings keys{{L"--game-data", L"game_data"}, {L"--cursor-scale", L"cursor_scale"}, {L"--fps-limit", L"fps_limit"}, {L"--present-mode", L"present_mode"}, {L"--frame-latency", L"frame_latency"},
+        {L"--gpu-backend", L"gpu_backend"},
         {L"--textures", L"textures"}, {L"--music-pack", L"music_pack"}, {L"--resource-pack", L"resource_pack"}, {L"--master-volume", L"master_volume"}, {L"--audio-mode", L"audio_mode"}, {L"--audio-device", L"audio_device"}, {L"--background-audio", L"background_audio"}, {L"--audio-buffer", L"audio_buffer"}, {L"--profile", L"profile"},
         {L"--user-data", L"user_data"}, {L"--width", L"width"}, {L"--height", L"height"}, {L"--render-percent", L"render_percent"}, {L"--fullscreen", L"fullscreen"},
         {L"--language", L"language"}, {L"--text-package", L"text_package"}, {L"--ui-text-package", L"ui_text_package"}, {L"--text-edits", L"text_edits"}, {L"--text-mode", L"text_mode"},
@@ -1094,6 +1130,7 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
     }
     require(!diagnostics.silent || !diagnostics.frames.empty(), "--silent requires --frames");
     if (!diagnostics.qa_gpu_backend.empty()) {
+        require(!cli.count(L"gpu_backend"), "--qa-gpu-backend conflicts with --gpu-backend");
         require(!diagnostics.frames.empty(), "--qa-gpu-backend requires --frames");
         decimal(diagnostics.frames, 1, 36000, "--frames for --qa-gpu-backend");
     }

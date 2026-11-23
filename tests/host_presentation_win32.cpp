@@ -13,7 +13,7 @@
 namespace {
 SDL_Window *g_window=nullptr;
 bool g_menu_redraw=false,g_scheduled_gpu=false,g_gpu_present=true;
-bool available=false, pending_capture=false, surface_ok=true;
+bool available=false, pending_capture=false, surface_ok=true, needs_present=false, repeat_due=true;
 unsigned attempts=0, suspended=0;
 std::string g_speed_title,g_notice_text,g_game_title;
 ps2sound::SoundPipe *g_pipe=nullptr;
@@ -23,6 +23,8 @@ Options g_options;
 double gpu_busy_ms(){return 0;}
 namespace gs::gpu {
 bool scheduled_picture_available(){return available;}
+bool scheduled_picture_needs_present(){return needs_present;}
+bool scheduled_repeat_due(){return repeat_due;}
 bool capture_source_pending(){return pending_capture;}
 void suspend_presentation(){++suspended;pending_capture=false;}
 bool present_again(){
@@ -30,6 +32,9 @@ bool present_again(){
     if (!available || !host_presentation::boundary.begin()) return false;
     host_presentation::boundary.completed(surface_ok);
     return surface_ok;
+}
+bool present_scheduled_picture(bool allow_idle_repeat,bool redraw){
+    return (redraw || needs_present || (allow_idle_repeat && repeat_due)) && present_again();
 }
 }
 }
@@ -103,6 +108,23 @@ void presentation_cases() {
     check(attempts==3,"unscheduled_surface_does_not_run_timer_present");
     g_menu_redraw=true;menu_show_again();
     check(attempts==4 && !g_menu_redraw,"unscheduled_menu_uses_the_same_gpu_presenter");
+    g_scheduled_gpu=true;
+    service_gpu_presentation(false);
+    check(attempts==4,"source_backlog_defers_an_unchanged_picture");
+    needs_present=true;
+    service_gpu_presentation(false);
+    check(attempts==5,"source_backlog_does_not_defer_a_first_present");
+    needs_present=false;g_menu_redraw=true;
+    service_gpu_presentation(false);
+    check(attempts==6 && !g_menu_redraw,"source_backlog_does_not_defer_a_menu_redraw");
+    service_gpu_presentation();
+    check(attempts==7,"idle_scheduler_still_repeats_an_unchanged_picture");
+    repeat_due=false;
+    service_gpu_presentation();
+    check(attempts==7 && presentation_wait_timeout()==4,"deferred duplicate waits for source work instead of polling the cap");
+    needs_present=true;
+    service_gpu_presentation();
+    check(attempts==8,"fresh source and urgent redraw ignore the identical-picture grace period");
     show_speed();
     for(int i=0;i<60;++i)hp::boundary.ee_vblank();
     SDL_Delay(1010);show_speed();

@@ -12,6 +12,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[1]
 R = ROOT / 'upstream/runtime/runtime'
 G = R / 'src/gs/gpu'
+ENGINE = R.parent / 'engine'
 
 
 def main():
@@ -36,9 +37,11 @@ def main():
     library = args.linux_library.resolve(strict=True)
     compiler = os.environ.get('CXX', 'c++')
     sources = [ROOT / 'tests/new_game_transition_wgpu.cpp', bounds, shaders, R / 'src/gs/gif.cpp', R / 'src/os.cpp']
-    sources += [G / (name+'.cpp') for name in ('hwdraw', 'hwstat', 'tiles', 'at1_hd_textures')]
+    sources += [G / (name+'.cpp') for name in ('hwdraw', 'hwstat', 'tiles', 'at1_hd_textures', 'authored_painter')]
+    sources += [ENGINE / (name+'.cpp') for name in ('wgpu_scene', 'wgpu_effect', 'effect_wave', 'hse_geometry')]
     flags = [compiler, '-DPS2_GPU', '-std=c++20', '-O0', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections',
-             *['-I'+str(p) for p in (R/'src', R/'include', ROOT/'native', ROOT/'tests/vendor/wgpu-native/include')]]
+             *['-I'+str(p) for p in (R/'src', R/'include', ENGINE/'include', ROOT/'native',
+                                    ROOT/'tests/vendor/wgpu-native/include')]]
 
     def compile_one(src):
         target = obj / (src.stem+'.o')

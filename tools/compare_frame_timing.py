@@ -9,14 +9,18 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+from itertools import islice, pairwise
 import math
 from pathlib import Path
+import re
 import statistics
 import zipfile
 
 COLUMNS = ('frame', 'wall_ms', 'cpu_ms', 'wait_window_ms', 'wait_sound_ms',
            'shapes', 'interpreted', 'audio_ms')
 INTEGER_COLUMNS = {'frame', 'shapes', 'interpreted'}
+STRICT_ROUTE_LIMIT_NS = 18_000_000
+NS_PER_MS = 1_000_000
 
 
 def load(path: Path) -> dict[int, dict]:
@@ -66,6 +70,7 @@ def summarize(rows: dict[int, dict], start: int, end: int) -> dict:
         'process_cpu_total_ms': sum(row['cpu_ms'] for row in selected),
         'wait_window_total_ms': sum(row['wait_window_ms'] for row in selected),
         'wait_sound_total_ms': sum(row['wait_sound_ms'] for row in selected),
+        'over_20_ms': sum(ms > 20 for ms in wall),
         'over_33_33_ms': sum(ms > 1000/30 for ms in wall),
         'over_50_ms': sum(ms > 50 for ms in wall),
         'over_100_ms': sum(ms > 100 for ms in wall),
@@ -74,21 +79,184 @@ def summarize(rows: dict[int, dict], start: int, end: int) -> dict:
     }
 
 
-def main() -> None:
+def load_source_ack_trace(path: Path) -> tuple[list[tuple[int, int]], bool, str]:
+    """Successful application presents of a tracked source, not ETW or scanout."""
+    overflow = False
+    journal = 'absent'
+    with zipfile.ZipFile(path) as archive:
+        names = [name for name in archive.namelist() if Path(name).name == 'native.log']
+        if len(names) != 1:
+            raise ValueError('exactly one native.log required: '+str(path))
+        with archive.open(names[0]) as log:
+            events = []
+            for line in log:
+                if line.startswith(b'[native-source-ack-route]'):
+                    marker = line.rstrip(b'\r\n')
+                    end = re.fullmatch(rb'\[native-source-ack-route\] end records=(\d+)', marker)
+                    if marker == b'[native-source-ack-route] begin' and journal == 'absent' and not events:
+                        journal = 'open'
+                    elif end and journal == 'open' and int(end[1]) == len(events):
+                        journal = 'complete'
+                    else:
+                        journal = 'invalid'
+                if line.startswith(b'[native-source-ack-overflow]'):
+                    overflow = True
+                if not line.startswith(b'[native-source-ack]'):
+                    continue
+                entry = re.fullmatch(rb'\[native-source-ack\] frame=(\d+) nanoseconds=(\d+)', line.rstrip(b'\r\n'))
+                if not entry:
+                    raise ValueError('malformed native source acknowledgement')
+                if journal == 'complete':
+                    journal = 'invalid'
+                events.append((int(entry[1]), int(entry[2])))
+    return events, overflow, journal
+
+
+def load_source_acks(path: Path) -> list[tuple[int, int]]:
+    events, _, _ = load_source_ack_trace(path)
+    if not events:
+        raise ValueError('no native source acknowledgements: '+str(path))
+    return events
+
+
+def source_ack_intervals(
+    events: list[tuple[int, int]], first: int, last: int,
+) -> tuple[set[int], int, list[tuple[int, int, int]]]:
+    # The renderer and submit worker can complete logging in a different
+    # order. Clock values refer to the same monotonic clock in one process.
+    ordered = sorted((time, frame) for frame, time in events if first <= frame <= last)
+    seen = set()
+    unique = []
+    repeats = 0
+    for time, frame in ordered:
+        if frame in seen:
+            repeats += 1
+            continue
+        if not time or (unique and (time <= unique[-1][0] or frame <= unique[-1][1])):
+            raise ValueError('nonmonotonic novel source acknowledgement')
+        unique.append((time, frame))
+        seen.add(frame)
+    # Do not drop a long gap just because the source ID jumped: the viewer
+    # was still seeing stale content between these two presentations.
+    longest = sorted((b-a, fa, fb) for (a, fa), (b, fb) in pairwise(unique))
+    return seen, repeats, longest
+
+
+def summarize_source_acks(events: list[tuple[int, int]], first: int, last: int) -> dict:
+    seen, repeats, longest = source_ack_intervals(events, first, last)
+    gaps = [ns / NS_PER_MS for ns, _, _ in longest]
+    n = len(longest)
+    return {
+        'scope': 'application source acknowledgements; not physical scanout',
+        'observed_sources': len(seen), 'repeated_ack_events': repeats,
+        'first_observed': min(seen, default=None), 'last_observed': max(seen, default=None),
+        'missing_sources': sorted(set(range(first, last + 1)) - seen),
+        'both_endpoints_covered': first in seen and last in seen,
+        'intervals': n, 'median_ms': statistics.median(gaps) if n else None,
+        'p95_ms': gaps[math.ceil(n*.95)-1] if n else None, 'p99_ms': gaps[math.ceil(n*.99)-1] if n else None,
+        'max_ms': gaps[-1] if n else None, 'over_20_ms': sum(ms > 20 for ms in gaps),
+        'over_50_ms': sum(ms > 50 for ms in gaps),
+        'worst_intervals': [
+            {'previous': fa, 'next': fb, 'gap_ms': ns / NS_PER_MS, 'unseen_sources': fb-fa-1}
+            for ns, fa, fb in reversed(longest[-5:])
+        ],
+    }
+
+
+def strict_route_budget(events: list[tuple[int, int]], first: int, last: int, *, overflow: bool, journal: str) -> dict:
+    seen, repeats, longest = source_ack_intervals(events, first, last)
+    missing = last - first + 1 - len(seen)
+    violations = sum(ns >= STRICT_ROUTE_LIMIT_NS for ns, _, _ in longest)
+    incomplete = journal != 'complete' or missing or repeats or overflow or not longest
+    return {
+        'status': 'incomplete' if incomplete else ('over_budget' if violations else 'passed'),
+        'observed_sources': len(seen),
+        'first_observed': min(seen, default=None), 'last_observed': max(seen, default=None),
+        'missing_source_count': missing,
+        'missing_sources_sample': list(islice((frame for frame in range(first, last + 1) if frame not in seen), 10)),
+        'repeated_ack_events': repeats,
+        'trace_journal': journal,
+        'trace_overflow': overflow,
+        'intervals': len(longest),
+        'max_ns': longest[-1][0] if longest else None,
+        'max_ms': longest[-1][0] / NS_PER_MS if longest else None,
+        'at_or_over_limit_intervals': violations,
+        'worst_intervals': [
+            {'previous': fa, 'next': fb, 'gap_ns': ns, 'gap_ms': ns / NS_PER_MS, 'unseen_sources': fb-fa-1}
+            for ns, fa, fb in reversed(longest[-5:])
+        ],
+    }
+
+
+def app_budget(report: dict, *, max_gap_ms: float | None = None) -> dict:
+    """Judge one preselected active window, not scanout or release readiness."""
+    median_limit, p99_limit = 25, 20
+    if report['missing_sources'] or not report['both_endpoints_covered'] or not report['intervals']:
+        status = 'incomplete'
+    elif (report['median_ms'] > median_limit or report['p99_ms'] > p99_limit or
+          (max_gap_ms is not None and report['max_ms'] > max_gap_ms)):
+        status = 'over_budget'
+    else:
+        status = 'passed'
+    return {'scope': 'one active window at the application boundary only',
+            'status': status, 'median_limit_ms': median_limit, 'p99_limit_ms': p99_limit,
+            'max_gap_limit_ms': max_gap_ms}
+
+
+def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--before', type=Path, required=True)
     p.add_argument('--after', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--range', action='append', dest='ranges', default=[])
+    p.add_argument('--source-acks', action='store_true',
+                   help='compare novel application source gaps from instrumented before/after probe archives')
+    p.add_argument('--require-source-budget', action='store_true',
+                   help='exit 1 if the candidate misses the application budget in any explicit range')
+    p.add_argument('--strict-20ms', action='store_true',
+                   help='reject any source ACK interval above 20 ms, even if p99 passes')
+    p.add_argument('--strict-18ms', action='store_true',
+                   help='require a complete AT1_SOURCE_ACK_ROUTE journal, with all new-source intervals below 18 ms')
+    p.add_argument('--route-range', action='append', metavar='FIRST:LAST',
+                   help='inclusive expected source tokens for --strict-18ms (not inferred from observed ACKs)')
     a = p.parse_args()
+    route_bounds = None
+    if a.strict_18ms:
+        if not a.source_acks or len(a.route_range or ()) != 1:
+            p.error('--strict-18ms needs --source-acks and exactly one --route-range FIRST:LAST')
+        if a.ranges or a.require_source_budget or a.strict_20ms:
+            p.error('--strict-18ms does not combine with --range, --require-source-budget or --strict-20ms')
+        if not re.fullmatch(r'[0-9]+:[0-9]+', a.route_range[0]):
+            p.error('--route-range must be FIRST:LAST with positive frame IDs')
+        route_first, route_last = map(int, a.route_range[0].split(':'))
+        if not 1 <= route_first < route_last:
+            p.error('--route-range must be FIRST:LAST with 1 <= FIRST < LAST')
+        route_bounds = route_first, route_last
+    elif a.route_range:
+        p.error('--route-range requires --strict-18ms')
+    if (a.require_source_budget or a.strict_20ms) and not (a.source_acks and a.ranges):
+        p.error('source budget checks need --source-acks and at least one explicit --range')
     before, after = load(a.before), load(a.after)
-    if before.keys() != after.keys():
-        raise ValueError('before/after frame identities differ')
-    ranges = a.ranges or [f'{next(iter(before))}:{next(reversed(before))}']
+    paths = {'before': a.before, 'after': a.after}
+    acks = {}
+    if route_bounds is not None:
+        first, last = route_bounds
+        # A candidate may run extra EE ticks after LAST so its final queued
+        # source can present before shutdown. Both captures must span the route.
+        for label, rows in [('before', before), ('after', after)]:
+            if first not in rows or last not in rows:
+                p.error(f'--route-range endpoints not in {label} capture: {first}:{last}')
+        ranges = [f'{first}:{last}']
+    else:
+        if before.keys() != after.keys():
+            raise ValueError('before/after frame identities differ')
+        if a.source_acks:
+            acks = {label: load_source_acks(path) for label, path in paths.items()}
+        ranges = a.ranges or [f'{next(iter(before))}:{next(reversed(before))}']
     result = {'percentiles': 'nearest rank',
               'scope': 'logged refresh intervals only; process CPU is not GPU time; workload counts retained',
               'sources': {label: {'path': str(path), 'sha256': hashlib.file_digest(path.open('rb'), 'sha256').hexdigest()}
-                          for label, path in [('before', a.before), ('after', a.after)]},
+                          for label, path in paths.items()},
               'ranges': {}}
     for name in ranges:
         first, last = map(int, name.split(':'))
@@ -101,10 +269,34 @@ def main() -> None:
         result['ranges'][name] = {'before': b, 'after': c,
                                  'same_shapes': shape_mismatches == 0,
                                  'frames_with_different_shape_counts': shape_mismatches}
+        if acks:
+            reports = {label: summarize_source_acks(events, first, last) for label, events in acks.items()}
+            result['ranges'][name]['source_acks'] = reports
+            limit = 20 if a.strict_20ms else None
+            result['ranges'][name]['app_budget'] = {label: app_budget(report, max_gap_ms=limit)
+                                                   for label, report in reports.items()}
+    if route_bounds is not None:
+        route_first, route_last = route_bounds
+        route = {
+            'scope': 'application source acknowledgements across the declared route; not physical scanout',
+            'first_expected': route_first, 'last_expected': route_last,
+            'expected_sources': route_last - route_first + 1,
+            'exclusive_limit_ns': STRICT_ROUTE_LIMIT_NS,
+        }
+        for label, path in paths.items():
+            events, overflow, journal = load_source_ack_trace(path)
+            route[label] = strict_route_budget(events, route_first, route_last, overflow=overflow, journal=journal)
+        result['source_ack_route'] = route
     a.output.parent.mkdir(parents=True, exist_ok=True)
     a.output.write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    if route_bounds is not None:
+        return int(result['source_ack_route']['after']['status'] != 'passed')
+    if (a.require_source_budget or a.strict_20ms) and any(window['app_budget']['after']['status'] != 'passed'
+                                                           for window in result['ranges'].values()):
+        return 1
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

@@ -120,9 +120,10 @@ for(bool aliases_color:{false,true}) {
  check(SC.valid && SC.sprites==1 && LV.ops.back().g==bank_b && !LV.ops.back().clear);
  auto next=resumed;next.prims=r.data();next.fbp=96;next.zwrite=true;next.zbp=aliases_color?64:192;
  scene_batch(next,false,~0u,{});
- check(SC.fbp==96 && !SC.prepared_back_bank && LV.ops.back().clear);
- if(aliases_color) check(!SD.boundary && !SD2.boundary);
- else check(SD.gen.get()==bank_b && SD.fbp==64 && SD.boundary==69 && SD.sprites==1 && LV.ops.back().g!=bank_b);
+ check(SC.fbp==96 && SC.prepared_back_bank==!aliases_color && LV.ops.back().clear);
+ if(aliases_color) check(!SD.owned() && !SD2.owned());
+ else check(SD.gen.get()==bank_b && SD.fbp==64 && SD.boundary==69 && SD.awaiting_source &&
+            SD.sprites==1 && LV.ops.back().g!=bank_b);
 }
 // AF is gated per shape and the expanded stock footprint may not touch a
 // written page.  The immutable replacement follows its own point policy.

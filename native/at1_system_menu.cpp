@@ -15,6 +15,7 @@
 #include <utility>
 #ifdef _WIN32
 #include "at1_font_raster.hpp"
+#include "at1_font_profiles.hpp"
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -169,12 +170,14 @@ constexpr unsigned arrow_slot = bezel_slot + plates, text_slot = arrow_slot + 2;
 constexpr std::uint32_t child_text_offset = child_offset + text_slot * widget_bytes;
 constexpr unsigned text_lines = rows + 2;
 constexpr unsigned help_index = rows + 1, entry_index = text_lines;
-constexpr unsigned help_continuation = entry_index + 1, child_text_records = text_lines + 1;
-constexpr unsigned line_glyphs = 30, glyph_pixels = 14;
-constexpr unsigned compact_glyph_pixels = 10;
+constexpr unsigned line_glyphs = 30;
+// One logical face size throughout the native menu. The quad ABI maps both
+// 24px and 96px atlases onto this cell; neither the raster grid nor the width
+// of a localized label is allowed to change it.
+constexpr unsigned glyph_pixels = 14;
 // The last option's retail type-25 bezel is 30px high (not the 26px
 // plate under it). Leave five logical pixels after its bottom at y=231.
-constexpr unsigned help_y = 236, help_pitch = 14, child_canvas_y = 4, canvas_height = 268;
+constexpr unsigned help_y = 236, help_pitch = glyph_pixels, child_canvas_y = 4, canvas_height = 268;
 constexpr unsigned help_caption_inset_y = 8; // inside the unscaled Sound-frame caps
 struct Plate { std::uint16_t x, y, width, height; };
 constexpr Plate row_plate(unsigned row) {
@@ -184,9 +187,7 @@ constexpr Plate help_plate(const PageBinding &b) {
     return {std::uint16_t(b.pc_help[0]), help_y, std::uint16_t(b.pc_help[1]),
             std::uint16_t(2*help_caption_inset_y + help_pitch + glyph_pixels)};
 }
-constexpr unsigned help_columns(const PageBinding &b) {
-    return (b.pc_help[1] - 2*b.pc_help[2]) / compact_glyph_pixels;
-}
+
 constexpr bool help_layout_valid(const PageBinding &b) {
     const auto [x,width,inset_x,inset_y] = b.pc_help;
     return x < 432 && width <= 432-x && inset_x <= width/2 &&
@@ -207,31 +208,28 @@ constexpr Plate child_arrow(Plate p, bool right, bool wide) {
         (wide ? p.x-wide_arrow_gap-arrow_width : p.x-21);
     return {std::uint16_t(x), std::uint16_t(p.y+3), arrow_width, arrow_height};
 }
-struct TextStyle { std::uint16_t x, y; unsigned size; };
-constexpr TextStyle text_style(unsigned i, const PageBinding &b, bool wide = false, bool guest_fallback = false) {
-    if (i == entry_index) return {20,232,glyph_pixels}; // unchanged parent entry
-    if (i == 0) return {std::uint16_t(child_plate(0,wide).x + 10),child_canvas_y,glyph_pixels};
-    const unsigned size = guest_fallback ? compact_glyph_pixels : glyph_pixels;
-    if (i == help_index || i == help_continuation)
+enum class TextRole { entry, heading, row, help };
+struct TextStyle { std::uint16_t x, y; unsigned size; TextRole role; };
+constexpr TextStyle text_style(unsigned i, const PageBinding &b, bool wide = false) {
+    if (i == entry_index) return {20,232,glyph_pixels,TextRole::entry}; // unchanged parent entry
+    if (i == 0) return {std::uint16_t(child_plate(0,wide).x + 10),child_canvas_y,glyph_pixels,TextRole::heading};
+    constexpr unsigned size = glyph_pixels;
+    if (i == help_index)
         return {std::uint16_t(b.pc_help[0] + b.pc_help[2]),
-                std::uint16_t(help_y + help_caption_inset_y + (i == help_continuation ? help_pitch : 0)), size};
+                std::uint16_t(help_y + help_caption_inset_y), size, TextRole::help};
     const auto plate = child_plate(i-1,wide);
-    return {std::uint16_t(plate.x + 10),std::uint16_t(plate.y + (plate.height-size)/2),size};
+    return {std::uint16_t(plate.x + 10),std::uint16_t(plate.y + (plate.height-size)/2),size,TextRole::row};
 }
-constexpr unsigned child_text_index(unsigned slot) { return slot == text_lines ? help_continuation : slot; }
+
 static_assert(line_glyphs==::at1::pc_settings::source_line_glyphs);
 enum Chrome : unsigned { plate, selection, bezel, arrow_left, arrow_right };
 constexpr unsigned sprite_bytes = 20, slice_bytes = 9 * sprite_bytes;
-constexpr auto help_frame_offset = child_text_offset + child_text_records * widget_bytes + 4;
+constexpr auto help_frame_offset = child_text_offset + text_lines * widget_bytes + 4;
 static_assert(help_frame_offset + slice_bytes <= extra_bytes);
 static_assert(help_y + help_caption_inset_y + help_pitch + glyph_pixels <= child_canvas_y + canvas_height);
 static_assert(help_layout_valid(PageBinding{}));
-static_assert(2 * line_glyphs + 1 <= string_bytes/2);
-// Printable host ASCII is an input protocol, NOT native display encoding.
-// All 95 mapped pairs are in the exact retail bank-0 FontList. Space/quotes/
-// hyphen use its original Japanese typography; other characters are fullwidth.
-// The actual 132fec classifier, 13153c lookup and 131440 bitmap-copy consumer
-// are exercised for every pair, with the optional translated provider disabled.
+static_assert(line_glyphs + 1 <= string_bytes);
+// Japanese PC punctuation and ASCII value glyphs use the retail bank-0 ink.
 constexpr std::array<std::uint16_t, 95> page_glyphs{{
     0x8140, 0x8149, 0x8168, 0x8194, 0x8190, 0x8193, 0x8195, 0x8166,
     0x8169, 0x816a, 0x8196, 0x817b, 0x8143, 0x815c, 0x8144, 0x815e,
@@ -420,47 +418,28 @@ std::uint32_t header(std::uint32_t owner, const PageBinding &b) {
     return h;
 }
 constexpr std::uint32_t string_address(std::uint32_t h, unsigned index) {
-    return h + strings_offset + (index == help_continuation ? help_index * string_bytes + string_bytes/2 : index * string_bytes);
+    return h + strings_offset + index * string_bytes;
 }
 void string(std::uint32_t h, unsigned index, std::string_view value) {
     const auto address = string_address(h,index);
-    // Never let host bytes enter the native command grammar (CR/IM/CL/etc.).
-    // Emit complete supported ordinary pairs, including spaces/punctuation;
-    // bound by visible glyphs as well as byte capacity, never split a pair.
-    unsigned i = 0;
-    for (; i < line_glyphs && i < value.size(); ++i) {
-        const auto ch = static_cast<unsigned char>(value[i]);
-        const auto pair = page_glyphs[ch >= 32 && ch < 127 ? ch - 32 : '?' - 32];
-        put(address + 2 * i, std::uint8_t(pair >> 8));
-        put(address + 2 * i + 1, std::uint8_t(pair));
+    for (unsigned i=0; i<=line_glyphs; ++i) {
+        const auto ch = i==line_glyphs || i>=value.size() ? 0 : static_cast<unsigned char>(value[i]);
+        put(address+i,std::uint8_t(ch==0 ? 0 : ch>=32 && ch<127 ? ch : '?'));
     }
-    put(address + 2 * i, std::uint8_t(0));
 }
-void write_help(std::uint32_t h, const PageBinding &b, std::string_view note) {
-    note = note.substr(0,line_glyphs);
-    auto split = std::min<std::size_t>(note.size(),help_columns(b));
-    if (split < note.size()) {
-        const auto space = note.rfind(' ',split-1);
-        // Keep both halves concatenable, including the exact original space.
-        // Never make the continuation overflow solely to retain a word break.
-        if (space != note.npos && note.size()-(space+1) <= help_columns(b)) split = space+1;
-    }
-    string(h,help_index,note.substr(0,split));
-    string(h,help_continuation,note.substr(split));
-}
+constexpr std::uint16_t native_text_marker = 0xffff;
 std::array<std::uint8_t,widget_bytes> text_record(std::uint32_t h, unsigned index, const PageBinding &b, bool wide = false) {
     auto record = b.text_widget;
-    const auto style = text_style(index,b,wide,true);
+    const auto style = text_style(index,b,wide);
     ps2::store(record.data() + 4, style.x); ps2::store(record.data() + 6, style.y);
-    ps2::store(record.data() + 8, std::uint16_t(0));
-    // Type-15 +20 is native glyph size (default18); +16 low byte is N.
-    // One spare column avoids the original final-NUL wrap at an exact N.
-    ps2::store(record.data() + 16, std::uint32_t(line_glyphs + 1));
+    // Original list still owns order and its terminating zero pointer. These
+    // private records are invisible to that dispatcher even when the native
+    // compositor refuses; neither their type nor their bytes are guest text.
+    ps2::store(record.data() + 8, native_text_marker);
+    ps2::store(record.data() + 12, native_text_marker);
     ps2::store(record.data() + 20, std::uint32_t(style.size));
     ps2::store(record.data() + 24, string_address(h,index));
-    // PS2 textured color is modulation, with 128 neutral (255 overbright).
-    // The real type-15 consumer takes alpha from the original global fade.
-    ps2::store(record.data() + 28, std::uint32_t(0x80808080));
+    ps2::store(record.data() + 28, std::uint32_t(0));
     return record;
 }
 void text_widget(std::uint32_t address, std::uint32_t h, unsigned index, const PageBinding &b) {
@@ -506,14 +485,14 @@ void create_child(std::uint32_t h, const PageBinding &b) {
     skin_widget(highlight_slot, selection, row_plate(0), false);
     skin_widget(arrow_slot, arrow_left, {}, false);
     skin_widget(arrow_slot + 1, arrow_right, {}, false);
-    for (unsigned i = 0; i < child_text_records; ++i)
-        text_widget(h + child_text_offset + i * widget_bytes, h, child_text_index(i), b);
-    put(h + child_text_offset + child_text_records * widget_bytes, std::uint32_t(0));
-    write_help(h,b,{});
+    for (unsigned i = 0; i < text_lines; ++i)
+        text_widget(h + child_text_offset + i * widget_bytes, h, i, b);
+    put(h + child_text_offset + text_lines * widget_bytes, std::uint32_t(0));
+    string(h,help_index,{});
 }
 bool child_adjustable(const HostView &v, unsigned selected, bool waiting) {
     const auto commands = row_commands(v.advanced,v.audio,v.walls_available,v.soundtrack_available,v.controls,v.packs,v.packs_available,v.audio_levels);
-    return !v.controls && !v.packs && !waiting && !v.preview && !v.recovery && selected < commands.size() && !navigation_command(commands[selected]);
+    return !v.controls && !waiting && !v.preview && !v.recovery && selected < commands.size() && adjustment_command(commands[selected]);
 }
 bool child_chrome_at(std::uint32_t h,unsigned slot,Plate p,bool arrow) {
     const auto addr=h+child_offset+slot*widget_bytes;
@@ -552,8 +531,8 @@ void decorate_child_chrome(std::uint32_t h, const PageBinding &b, const HostView
     const bool adjust = child_adjustable(v,selected,waiting);
     place(arrow_slot,arrow_left,child_arrow(p,false,v.widescreen),adjust);
     place(arrow_slot+1,arrow_right,child_arrow(p,true,v.widescreen),adjust);
-    for (unsigned i=0;i<child_text_records;++i)
-        put(h+child_text_offset+i*widget_bytes+4,text_style(child_text_index(i),b,v.widescreen).x);
+    for (unsigned i=0;i<text_lines;++i)
+        put(h+child_text_offset+i*widget_bytes+4,text_style(i,b,v.widescreen).x);
 }
 void root(std::uint32_t owner, std::uint32_t h, const PageBinding &b) {
     pointer_reset();
@@ -792,7 +771,7 @@ bool update_page(Cpu &c, const PageBinding &b) {
         const int step = mouse ? mouse_step : (buttons & 128) ? -1 : (buttons & 32) || result == 1 ? 1 : 0;
         const auto commands=row_commands(state.view.advanced,state.view.audio,state.view.walls_available,state.view.soundtrack_available,false,state.view.packs,state.view.packs_available,state.view.audio_levels);
         const auto command=commands[selected];
-        if (step && ((!state.view.packs&&!navigation_command(command))||result==1)) send(h, command, step);
+        if (step && (adjustment_command(command) || result==1)) send(h, command, step);
     }
     if (mouse && read<std::uint64_t>(h+24))
         at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
@@ -831,19 +810,44 @@ void decorate_page(Cpu &c, const PageBinding &b) {
     decorate_child_chrome(h,b,state.view,selected,waiting);
     const auto page=::at1::pc_settings::build(state.view,selected,waiting);
     for(unsigned i=0;i<page.rows.size();++i)string(h,i+1,page.rows[i].c_str());
-    write_help(h,b,page.note);
+    string(h,help_index,page.note);
 }
 
 namespace {
-bool read_pc_source(std::uint32_t source, std::string &ascii, unsigned columns = line_glyphs) {
+bool read_pc_source(std::uint32_t source, std::string &ascii) {
     unsigned j = 0;
-    for (; j < columns && read<std::uint8_t>(source + j * 2); ++j) {
-        const auto pair = std::uint16_t(read<std::uint8_t>(source + j * 2) * 256 + read<std::uint8_t>(source + j * 2 + 1));
-        const auto match = std::find(page_glyphs.begin(), page_glyphs.end(), pair);
-        if (match == page_glyphs.end()) return false;
-        ascii += char(32 + match - page_glyphs.begin());
+    for (; j < line_glyphs; ++j) {
+        const auto ch=read<std::uint8_t>(source+j);
+        if (!ch) return true;
+        if (ch<32 || ch>=127) return false;
+        ascii += char(ch);
     }
-    return !read<std::uint8_t>(source + j * 2);
+    return !read<std::uint8_t>(source+j);
+}
+// Measure rendered ink in the quad stream's fixed24 units, not the trailing
+// transparent part of a storage tile. Preserve the pen's source advance and
+// round the 96px atlas coverage outward, never dropping an edge sample.
+std::int64_t ink_right24(const at1::native_ui::Quad &q) {
+    int right=0;
+    if (q.glyph.high) {
+        right=at1::native_ui::high_ink_bounds(*q.glyph.high).x1;
+        return right ? at1::native_ui::origin24(q)+(right*q.size+3)/4 : 0;
+    }
+    for (int y=0; y<24; ++y) for (int b=11; b>=right/2; --b) {
+        const auto coverage=q.glyph.alpha4[y*12+b];
+        if (coverage) {
+            right=std::max(right,2*b+(coverage&0xf0?2:1));
+            break;
+        }
+    }
+    return right ? at1::native_ui::origin24(q)+right*q.size : 0;
+}
+std::int64_t run_right24(std::span<const at1::native_ui::Quad> line) {
+    std::int64_t right=0;
+    // The pen is monotonic; a previous glyph can overhang the last glyph.
+    for (auto q=line.rbegin(); q!=line.rend() && at1::native_ui::right24(*q)>right; ++q)
+        right=std::max(right,ink_right24(*q));
+    return right;
 }
 bool draw_pc_help(std::u32string_view text, int x, int y, int width, at1::native_ui::Raster raster,
                   std::vector<at1::native_ui::Quad> &out) {
@@ -851,7 +855,7 @@ bool draw_pc_help(std::u32string_view text, int x, int y, int width, at1::native
     std::vector<ui::Quad> line;
     if (!ui::line(text,0,y,raster,line)) return false;
     if (line.empty()) return true;
-    const auto right = ui::right24(line.back()), fit = std::int64_t(width) * 24;
+    const auto right = run_right24(line), fit = std::int64_t(width) * 24;
     std::size_t end = line.size(), next = end;
     if (right > fit) {
         // Choose the last word break which fits both lines. A long device
@@ -861,12 +865,12 @@ bool draw_pc_help(std::u32string_view text, int x, int y, int width, at1::native
             if (text[i] != U' ' || text[i-1] == U' ') continue;
             auto after = i+1;
             while (after < text.size() && text[after] == U' ') ++after;
-            if (after < text.size() && ui::right24(line[i-1]) <= fit && right-ui::origin24(line[after]) <= fit) {
+            if (after < text.size() && run_right24(std::span(line).first(i)) <= fit && right-ui::origin24(line[after]) <= fit) {
                 end = i; next = after;
             }
         }
         for (std::size_t i = line.size()-1; i && !end; --i)
-            if (ui::right24(line[i-1]) <= fit && right-ui::origin24(line[i]) <= fit) end = next = i;
+            if (run_right24(std::span(line).first(i)) <= fit && right-ui::origin24(line[i]) <= fit) end = next = i;
         if (!end) return false;
     }
     const auto continuation_x = next < line.size() ? ui::origin24(line[next]) : 0;
@@ -887,13 +891,14 @@ bool draw_pc_row(std::u32string_view text,int left,int right,int y,at1::native_u
     text.remove_prefix(2); // validated by pc_line
     const auto split = text.find(U": ");
     std::vector<ui::Quad> name, value;
-    if (!ui::line(text.substr(0,split),0,y,raster,name) || name.empty()) return false;
-    const auto name_width = ui::right24(name.back());
+    if (!ui::line(text.substr(0,split),0,y,raster,name)) return false;
+    const auto name_width = run_right24(name);
+    if (!name_width) return false;
     if (split != text.npos && !ui::line(text.substr(split+2),0,y,raster,value)) return false;
-    const auto value_width = value.empty()?0:ui::right24(value.back());
+    const auto value_width = run_right24(value);
+    if (split != text.npos && !value_width) return false;
     if (name_width + (value_width ? 10*24 + value_width : 0) > (right-left)*24) return false;
-    // A 14px tile advances by even fixed24 units, so centered labels also
-    // retain an exact position. Right-aligned values keep their fractional pen.
+    // Right-align visible ink, keeping the same scale/pen for every value.
     const auto name_x = value_width ? left*24 : ((left+right)*24-name_width)/2;
     for (auto &q : name) { ui::position24(q,ui::origin24(q)+name_x); out.push_back(std::move(q)); }
     for (auto &q : value) { ui::position24(q,ui::origin24(q)+right*24-value_width); out.push_back(std::move(q)); }
@@ -914,10 +919,16 @@ bool rasterize_independent_pc_glyph(char32_t scalar, at1::native_ui::Glyph &out)
             const auto n = GetModuleFileNameW(nullptr, exe.data(), DWORD(exe.size()));
             if (!n || n >= exe.size()) return;
             exe.resize(n);
+            const auto root = std::filesystem::path(exe).parent_path();
             at1_text::NativeFontConfig font;
-            font.file = std::filesystem::path(exe).parent_path() / "assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf";
-            font.face = "Rounded Mplus 1c Medium"; font.weight = 500;
-            font.em = 20; font.baseline = 19; font.proportional = true;
+            try {
+                const auto catalog = at1::font_profiles::load(root);
+                font = catalog.find({})->config<at1_text::NativeFontConfig>(root);
+            } catch (const std::exception &e) {
+                std::fprintf(stderr, "[at1-native-ui] bundled PC font refused: %s\n", e.what());
+                return;
+            }
+            font.proportional = true;
             for (unsigned i = 0; i < glyphs.size(); ++i) {
                 const char32_t c = i < 95 ? 32 + i : i < 159 ? 0x410 + i - 95 : i == 159 ? U'Ё' : U'ё';
                 at1_text::NativeGlyphMetrics metrics;
@@ -1188,25 +1199,24 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         const auto source = string_address(h,i);
         if (!std::equal(expected.begin(), expected.end(), PS2_RAM + list + slot * widget_bytes)) return refuse(5);
         std::string ascii;
-        if (!is_root && i == help_index) {
-            if (!help_layout_valid(b)) return refuse(5);
-            const auto continuation = text_record(h,help_continuation,b,wide_child);
-            if (!std::equal(continuation.begin(),continuation.end(),PS2_RAM+list+text_lines*widget_bytes)) return refuse(5);
-            if (!read_pc_source(source,ascii,help_columns(b)) ||
-                !read_pc_source(string_address(h,help_continuation),ascii,help_columns(b)) || ascii.size() > line_glyphs)
-                return refuse(6);
-        } else if (!read_pc_source(source,ascii)) {
-            return refuse(6);
-        }
+        if (!is_root && i == help_index && !help_layout_valid(b)) return refuse(5);
+        if (!read_pc_source(source,ascii)) return refuse(6);
         std::u32string text;
         const auto first=quads.size();
-        const bool row = !is_root && i>=1 && i<=rows;
+        const bool row = style.role==TextRole::row;
         const auto draw_line = [&] {
-            if (!is_root && i == help_index)
+            switch (style.role) {
+            case TextRole::help:
                 return draw_pc_help(text,x,y,int(b.pc_help[1]-2*b.pc_help[2]),raster,quads);
-            if (!row) return ui::line(text,x,y,raster,quads);
-            const auto plate = child_plate(i - 1, wide_child);
-            return draw_pc_row(text, plate.x + 10, plate.x + plate.width - 10, y, raster, quads);
+            case TextRole::entry:
+            case TextRole::heading:
+                return ui::line(text,x,y,raster,quads);
+            case TextRole::row: {
+                const auto plate = child_plate(i - 1, wide_child);
+                return draw_pc_row(text, x, plate.x + plate.width - 10, y, raster, quads);
+            }
+            }
+            return false;
         };
         if (!::at1::pc_settings::localized_line(i, ascii, text, language ? &language->catalog : nullptr, japanese)) return refuse(8);
         if (!draw_line()) {
@@ -1224,7 +1234,8 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
             auto &box=pointer.bounds[is_root?0:i-1];
             if (wide_child) box=plate_box(child_plate(i-1,true),origin_x,origin_y,true);
             else {
-                const auto left=canvas.x*24+ui::origin24(quads[first]),right=canvas.x*24+ui::right24(quads.back());
+                const auto left=canvas.x*24+ui::origin24(quads[first]);
+                const auto right=canvas.x*24+run_right24(std::span(quads).subspan(first));
                 box={presented_x24(left,pointer.wide),pointer_units*(canvas.y+y),
                      presented_x24(right,pointer.wide),pointer_units*(canvas.y+y+int(style.size))};
             }
@@ -1241,7 +1252,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
             }
         }
     }
-    if (read<std::uint32_t>(list + (is_root?1u:child_text_records) * widget_bytes) || read<std::uint8_t>(b.fade) > 128) return refuse(9);
+    if (read<std::uint32_t>(list + (is_root?1u:text_lines) * widget_bytes) || read<std::uint8_t>(b.fade) > 128) return refuse(9);
 
     canvas.glyphs = std::move(quads);
     canvas.glyph_opacity = read<std::uint8_t>(b.fade);
@@ -1338,7 +1349,7 @@ bool pointer_take(unsigned &row,bool &cancel,int *step,int *level) {
             }
         for(unsigned i=0;i<(p.root?1u:7u);++i){const auto &r=p.bounds[i];
             const bool adjustment=cmd.action==desktop_input::PointerAction::increment || cmd.action==desktop_input::PointerAction::decrement;
-            if(adjustment && (p.packs || (p.controls && i<4) || p.root || i>=5 || navigation_command(row_commands(p.advanced,p.audio,p.walls_available,p.soundtrack_available,p.controls,p.packs,p.packs_available,p.audio_levels)[i])))continue; // never scroll Apply/Back/page navigation
+            if(adjustment && (p.root || i>=5 || !adjustment_command(row_commands(p.advanced,p.audio,p.walls_available,p.soundtrack_available,p.controls,p.packs,p.packs_available,p.audio_levels)[i])))continue; // never scroll Apply/Back/page navigation
             if(within(r)){
                 row=i;cancel=false;if(step)*step=cmd.action==desktop_input::PointerAction::decrement?-1:1;pointer_revoke();bridge.clear();return true;
             }

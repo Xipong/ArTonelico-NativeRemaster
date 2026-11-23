@@ -519,6 +519,7 @@ void clut_locale_observe() {
     check(g_hd.enabled() && g_hd.indexed() == 42, "not the locale-only Nemo asset set");
     g_battle_probe.enable_original_tracking(true);
     const bool observe = std::getenv("PS2_CLUT_OBSERVE_REUSE") && std::getenv("PS2_HITCH_LOG");
+    const bool reuse = !observe && !clut_batch_reference();
     const auto tex = [](unsigned cbp, unsigned csa, bool csm2 = false) {
         return 512ull | 1ull << 14 | std::uint64_t(PSMT4) << 20 | std::uint64_t(cbp) << 37 |
             std::uint64_t(csm2) << 55 | std::uint64_t(csa) << 56;
@@ -532,11 +533,16 @@ void clut_locale_observe() {
     const auto call = [&](std::uint64_t t, std::uint64_t lut, bool expect) {
         const auto old_slot = g_clut_slot, old = g_clut_observation.serial == g_serial ? g_clut_observation.would_reuse : 0u;
         const auto hd = g_hd.palette_observation(), bp = g_battle_probe.palette_observation();
+        const auto hits = g_clut_reused;
         load_clut(t, lut);
-        check(g_clut_slot == (old_slot + 1) % kClutSlots && !g_clut_reused, "observe mode skipped a real load");
+        const auto hit = reuse && expect;
+        check(g_clut_slot == (old_slot + unsigned(!hit)) % kClutSlots && g_clut_reused == hits + unsigned(hit),
+              "physical palette slot did not match its generation proof");
         check(g_clut_observation.would_reuse == old + unsigned(observe && expect), "unexpected candidate count");
-        check(hd.revision < g_hd.palette_observation().revision && bp.revision < g_battle_probe.palette_observation().revision,
-              "real load did not advance both mirror revisions");
+        if (hit) check(hd == g_hd.palette_observation() && bp == g_battle_probe.palette_observation(),
+                       "reuse hit changed a CPU mirror");
+        else check(hd.revision < g_hd.palette_observation().revision && bp.revision < g_battle_probe.palette_observation().revision,
+                   "real load did not advance both mirror revisions");
     };
     const auto sample = [](auto &c, std::uint64_t t, bool valid, unsigned value = 0) {
         at1::hd::SnapshotStatus status{};
@@ -547,8 +553,10 @@ void clut_locale_observe() {
     call(a, 0, false); call(a, 0, true);
     call(b, tc, false); call(b, tc, true);
     finish();
-    check(observed_cluts.size() == 4 && observed_cluts[0] == observed_cluts[1] && observed_cluts[2] == observed_cluts[3],
-          "partial reload changed its 512 raw entries or never executed");
+    if (reuse) check(observed_cluts.size() == 2 && observed_cluts[0] != observed_cluts[1],
+                     "reuse lost a different partial load or recorded the duplicate");
+    else check(observed_cluts.size() == 4 && observed_cluts[0] == observed_cluts[1] && observed_cluts[2] == observed_cluts[3],
+               "partial reload changed its 512 raw entries or never executed");
     for (auto *c : {&g_hd, &g_battle_probe}) {
         sample(*c, a, true, read_pixel(PSMCT32, 128, 1, 0, 0)); // inherited CSM1 bank
         sample(*c, b, true, read_pixel(PSMCT32, 256, 1, 32, 4));
@@ -599,6 +607,14 @@ void clut_locale_observe() {
     const auto epoch = g_serial;
     const auto records = observed_cluts.size();
     for (std::uint32_t i = 0; i < 512; ++i) call(b, tc, i != 0);
+    if (reuse) {
+        call(b, tc, true);
+        check(g_serial == epoch && g_clut_loads == 1, "duplicate requests consumed the physical submit budget");
+        finish();
+        check(observed_cluts.size() == records + 1, "duplicate palette requests executed extra GPU writes");
+        std::printf("locale-reuse: tested both shadow consumers and retained palette across 513 requests\n");
+        return;
+    }
     finish_hook = [] { std::this_thread::sleep_for(std::chrono::milliseconds(40)); };
     ps2::hitch::GifWork work;
     {
@@ -613,7 +629,7 @@ void clut_locale_observe() {
     check(!g_clut_reused && observed_cluts.size() == records + 514,
           "observation changed the number of executed CLUT records across the full epoch");
 }
-void clut_budget() {
+void clut_budget(unsigned limit) {
     g_surface = reinterpret_cast<WGPUSurface>(1);
     g_surface_width = 1280; g_surface_height = 720;
     set_scheduled_presentation(true);
@@ -634,7 +650,7 @@ void clut_budget() {
     for (unsigned i = 0; i < 512; ++i) put(g_clut, i, raw[i] = seed + i);
     for (unsigned i = 0; i < 16; ++i) write_pixel(PSMCT32, 128, 1, i & 7, i >> 3, 0x81A00000u + i);
     std::vector<std::vector<std::uint32_t>> expected;
-    for (unsigned i = 0; i < 512; ++i) {
+    for (unsigned i = 0; i < limit; ++i) {
         const unsigned csa = i & 1;
         load_clut(tex(csa), 0);
         for (unsigned k = 0; k < 16; ++k) raw[csa * 16 + k] = 0x81A00000u + k;
@@ -647,7 +663,7 @@ void clut_budget() {
     check(submits == before && g_clut_slot == slot && g_clut_reused == 1,
           "reusable request cut a full budget or advanced the slot");
 
-    // Open raster must borrow the 512th palette, not the triggering one.
+    // Open raster must borrow the final palette of this batch, not the triggering one.
     std::uint32_t shape[kPrimWords] = {}; shape[1] = 3;
     g_batch.prims.append(shape, kPrimWords);
     g_batch.setups.assign(kSetupWords, 0); g_batch.setups[22] = slot;
@@ -658,7 +674,7 @@ void clut_budget() {
     load_clut(tex(0), 0);
     post::drain();
     check(submits == before + 1 && g_serial == epoch + 1 && g_clut_loads == 1,
-          "513th actual load did not start a new submission epoch");
+          "actual load beyond the budget did not start a new submission epoch");
     check(observed_cluts == expected && raster_palettes == decltype(raster_palettes){raw},
           "early submit changed CLUT/IMAGE/raster order or inherited entries");
     check(g_field == field && g_picture.frame == 90 && g_pending_present_frame.load() == 90 &&
@@ -676,7 +692,7 @@ void clut_budget() {
     present_again(); post::drain();
     check(acknowledgements == decltype(acknowledgements){{90, false}, {91, true}} && pictures.size() == 1,
           "source supersession or successful presentation did not acknowledge exactly once");
-    std::printf("clut-budget: mode=%d actual loads 512+1, raw 512-entry slots and source ACK exact\n", post::mode());
+    std::printf("clut-budget: mode=%d actual loads %u+1, raw 512-entry slots and source ACK exact\n", post::mode(), limit);
 }
 void aspect() {
     g_surface = reinterpret_cast<WGPUSurface>(1);
@@ -873,6 +889,9 @@ void clut_load() { fake::forbidden(); }
 }
 
 namespace ps2::gs::gpu::hw {
+bool surface_strip_barrier(std::uint32_t) { fake::forbidden(); return false; }
+bool owned_surface_strips(std::span<const SurfaceStrip>, std::uint32_t, std::uint32_t, std::uint32_t,
+                          std::array<std::uint32_t,4>) { fake::forbidden(); return false; }
 bool g_memlog = false;
 bool scene_pending() { return fake::mixed_scene; }
 bool scene_before(std::uint32_t) { return false; } // this fixture's native op follows the uploads
@@ -932,6 +951,9 @@ WGPUBindGroup wgpuDeviceCreateBindGroup(WGPUDevice, const WGPUBindGroupDescripto
     return g;
 }
 void wgpuBindGroupRelease(WGPUBindGroup) {}
+void wgpuBindGroupLayoutRelease(WGPUBindGroupLayout) { fake::forbidden(); }
+void wgpuComputePipelineRelease(WGPUComputePipeline) { fake::forbidden(); }
+void wgpuRenderPipelineRelease(WGPURenderPipeline) { fake::forbidden(); }
 void wgpuQueueWriteBuffer(WGPUQueue, WGPUBuffer b, std::uint64_t offset, const void *data, std::size_t size) {
     if (b == ps2::gs::gpu::g_blit_params) ++fake::blit_writes;
     if (b == ps2::gs::gpu::g_cache) { ++fake::cache_writes; fake::cache_bytes += size; }
@@ -970,6 +992,13 @@ WGPUSubmissionIndex wgpuQueueSubmitForIndex(WGPUQueue queue, std::size_t count, 
 }
 void wgpuCommandBufferRelease(WGPUCommandBuffer b) { delete b; }
 void wgpuCommandEncoderRelease(WGPUCommandEncoder e) { delete e; }
+void wgpuCommandEncoderClearBuffer(WGPUCommandEncoder e, WGPUBuffer b, std::uint64_t offset, std::uint64_t size) {
+    fake::check(!e->compute_open && offset+size<=b->bytes.size(),"ordered dense clear bounds or pass");
+    e->ops.push_back([=]{ std::memset(b->data()+offset,0,size); });
+}
+void wgpuCommandEncoderCopyBufferToTexture(WGPUCommandEncoder e, const WGPUTexelCopyBufferInfo *, const WGPUTexelCopyTextureInfo *, const WGPUExtent3D *) {
+    fake::check(!e->compute_open, "native effect publication encoded inside an open compute pass");
+}
 void wgpuCommandEncoderCopyBufferToBuffer(WGPUCommandEncoder e, WGPUBuffer from, std::uint64_t off, WGPUBuffer to, std::uint64_t dst, std::uint64_t size) {
     fake::check(!e->compute_open, "readback copy encoded inside an open compute pass");
     e->ops.push_back([=] {
@@ -1017,7 +1046,11 @@ WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool wait, const WGPUSubmissionIndex *in
     return fake::retired == WGPUSubmissionIndex(fake::submits);
 }
 void wgpuInstanceProcessEvents(WGPUInstance) { fake::complete_maps(); }
-WGPUStatus wgpuSurfacePresent(WGPUSurface) { return WGPUStatus_Success; }
+namespace fake { void (*before_surface_present)() = nullptr; }
+WGPUStatus wgpuSurfacePresent(WGPUSurface) {
+    if (fake::before_surface_present) fake::before_surface_present();
+    return WGPUStatus_Success;
+}
 void wgpuSurfaceGetCurrentTexture(WGPUSurface, WGPUSurfaceTexture *s) {
     if (fake::hold_fences)
         fake::check(WGPUSubmissionIndex(fake::submits) - fake::retired < fake::observed_fence_budget, "acquired a surface image before freeing a submission slot");
@@ -1070,7 +1103,8 @@ int main(int argc, char **argv) {
         else if (test == "readback-profile") fake::readback(true);
         else if (test == "clut-reuse") fake::clut_reuse();
         else if (test == "clut-locale-observe") fake::clut_locale_observe();
-        else if (test == "clut-budget") fake::clut_budget();
+        else if (test == "clut-budget") fake::clut_budget(512);
+        else if (test == "clut-budget-96") fake::clut_budget(96);
         else if (test == "aspect") fake::aspect();
         else if (test == "submission-pressure") fake::submission_pressure();
         else if (test == "repeat-pending-work") fake::repeat_pending_work();

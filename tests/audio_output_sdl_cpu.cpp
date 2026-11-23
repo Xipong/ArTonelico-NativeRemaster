@@ -8,7 +8,13 @@
 #include <cmath>
 #include <cstdio>
 #include <iterator>
+#include <string>
 #include <vector>
+namespace ps2 {
+std::uint64_t frame=0;
+std::uint64_t frames_run(){return frame;}
+namespace os {std::string env(const char* name){const auto* value=SDL_getenv(name);return value?value:"";}}
+}
 ps2sound::OutputDeviceRecovery g_audio;
 ps2sound::SoundPipe *g_pipe=nullptr;
 std::atomic<int> g_beep_request{0};
@@ -26,13 +32,48 @@ void audio_callback(void*,Uint8*stream,int bytes){
  ++callbacks;assert(in_callback.fetch_sub(1)==1);
 }
 // INSERT_PRODUCTION_BEEP
+bool delay_sdl_calls=false;
+SDL_AudioDeviceID probe_open(const char* name,int capture,const SDL_AudioSpec* want,SDL_AudioSpec* have,int changes){
+ if(delay_sdl_calls)SDL_Delay(12);
+ return SDL_OpenAudioDevice(name,capture,want,have,changes);
+}
+void probe_close(SDL_AudioDeviceID id){
+ if(delay_sdl_calls)SDL_Delay(12);
+ SDL_CloseAudioDevice(id);
+}
+#define SDL_OpenAudioDevice probe_open
+#define SDL_CloseAudioDevice probe_close
 // INSERT_PRODUCTION_ADAPTER
+#undef SDL_OpenAudioDevice
+#undef SDL_CloseAudioDevice
 template<class Condition> void until(Condition ready){
  const auto deadline=SDL_GetTicks64()+3000;
  while(!ready()&&SDL_GetTicks64()<deadline)SDL_Delay(1);
  assert(ready());
 }
-int main(){
+void trace_owner(bool overflow){
+ SDL_setenv("SDL_AUDIODRIVER","dummy",1);
+ ps2sound::SoundPipe pipe;g_pipe=&pipe;
+ delay_sdl_calls=true;
+ assert(start_audio_output());const auto id=g_audio.id();
+ ps2::frame=42;
+ for(int i=0;i<10'000;++i)recover_audio_device(); // ordinary polls must not use the trace budget
+ SDL_AudioDeviceEvent event{};event.type=SDL_AUDIODEVICEREMOVED;event.timestamp=100;
+ audio_device_event(event);assert(g_audio.id()==id); // inventory notification, not opened-ID removal
+ event.timestamp=101;event.which=id;event.iscapture=1;
+ audio_device_event(event);assert(g_audio.id()==id);
+ event.timestamp=102;event.iscapture=0;
+ audio_device_event(event);assert(!g_audio.id()&&in_callback==0);
+ ps2::frame=43;
+ event.type=SDL_AUDIODEVICEADDED;event.which=0;event.timestamp=103;
+ audio_device_event(event);
+ until([]{recover_audio_device();return g_audio.id()!=0;});
+ if(overflow)for(int i=0;i<600;++i)audio_device_event(event);
+ stop_audio_output();assert(!g_audio.id()&&in_callback==0);
+ SDL_Quit();
+}
+int main(int argc,char** argv){
+ if(argc>1){trace_owner(std::string(argv[1])=="trace-overflow");return 0;}
  SDL_setenv("SDL_VIDEODRIVER","dummy",1);
  SDL_setenv("SDL_AUDIODRIVER","at1-unavailable-audio-backend",1);
  // Exercise the same SDL subsystem request as open_window. A backend failure

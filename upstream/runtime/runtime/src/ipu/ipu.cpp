@@ -2,6 +2,7 @@
 #include "idct.hpp"
 
 #include "tables.hpp"
+#include "../at1_io_tail.hpp"
 #include "../dmac.hpp"
 #include "../hw.hpp"
 
@@ -754,7 +755,9 @@ void step() {
     if (g_last == kIdec && scheduled_at(hw::kEventIpuDecode) != UINT64_MAX) return;
     if (g_busy && g_decoding) {
         try {
+            at1_io_tail::DecodeScope trace;
             g_starved = !run_command();
+            if (g_starved) trace.record_starvation();
             if (!g_starved) g_decoding = false;
         } catch (const BadCode &) {
             static int shown = 0;
@@ -778,6 +781,7 @@ void step() {
 }
 
 void reset() {
+    at1_io_tail::start(ps2::frames_run);
     g_in.clear();
     g_out.clear();
     g_bit = g_out_pos = 0;
@@ -905,6 +909,7 @@ std::uint64_t decode_commands() {
 }
 
 void stats() {
+    at1_io_tail::finish(stderr);
     std::fprintf(stderr, "[ipu] commands:");
     for (int i = 0; i < 16; ++i)
         if (g_commands[i]) std::fprintf(stderr, " %X:%llu", i, static_cast<unsigned long long>(g_commands[i]));

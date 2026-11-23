@@ -28,7 +28,8 @@ RUNTIME = ROOT / 'upstream/runtime'
 # These are source/tool prerequisites, not an allowlist of passing assertions.
 # New test modules are included automatically and failures remain failures.
 EXCLUDED = {
-    **dict.fromkeys(('test_port_launcher.py', 'test_texture_localization.py', 'test_embedded_player_startup.py'),
+    **dict.fromkeys(('test_port_launcher.py', 'test_texture_localization.py', 'test_embedded_player_startup.py',
+                    'test_native_pc_font_catalog_gdi.py'),
                    'Requires Windows compiler/process/desktop interop.'),
     **dict.fromkeys(('test_native_external_dialogue.py', 'test_native_mirrored_balloon.py',
                     'test_native_resources.py', 'test_native_ru_presentation.py',

@@ -43,7 +43,7 @@ def main():
     types += '\n' + scope(cpp, 'struct WindowLayer {') + ';\n'
     functions = [scope(cpp, 'WGPUStringView view(const char *s)'),
                  scope(cpp, 'bool make_window_ui_pipeline() {'),
-                 scope(cpp, 'WindowReceipts encode_window_ui(WGPURenderPassEncoder pass) {'),
+                 scope(cpp, 'WindowReceipts encode_window_ui(WGPURenderPassEncoder pass,at1::window_ui::FittedViewport fitted) {'),
                  scope(cpp, 'bool draw_window_ui(const at1::window_ui::Canvas &canvas,')]
     (work / 'hud_window_types.inc').write_text(types)
     (work / 'hud_window_functions.inc').write_text('\n'.join(functions))
@@ -69,7 +69,7 @@ def main():
     native = ctypes.CDLL(str(library))
     native.hud_window_begin.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_char_p, ctypes.c_char_p]
     native.hud_window_begin.restype = ctypes.c_int
-    native.hud_window_encode.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+    native.hud_window_encode.argtypes = [ctypes.c_void_p, ctypes.c_uint64, *([ctypes.c_int] * 4)]
     native.hud_window_encode.restype = ctypes.c_uint64
     native.hud_window_error.restype = ctypes.c_char_p
     native.hud_window_end.argtypes = []
@@ -82,7 +82,7 @@ def main():
     if adapter.info['backend_type'] != 'Vulkan':
         raise RuntimeError('requested Vulkan backend unavailable')
     device = adapter.request_device_sync()
-    width, height = 1920, 1080
+    width, height = 2560, 1440
     if native.hud_window_begin(handle(device), handle(device.queue), width, height,
                                os.fsencode(shader), os.fsencode(work)) != 1:
         raise RuntimeError(native.hud_window_error().decode())
@@ -92,13 +92,18 @@ def main():
     assert np.count_nonzero(wanted[..., 3]) > 1000, 'source oracle produced no visible native HUD'
     results = []
     try:
-        for frame, expected_ticket in [(11, 11), (12, 0)]:
+        fits = [('wide', (0, 0, width, height), 11, 11),
+                ('classic', (320, 0, 1920, 1440), 12, 12),
+                ('odd-classic', (320, 0, 1919, 1440), 12, 12),
+                ('odd-letterbox', (0, 47, 2560, 1345), 12, 12),
+                ('unowned', (0, 0, width, height), 13, 0)]
+        for name, fit, frame, expected_ticket in fits:
             target = device.create_texture(size=(width, height, 1), format='rgba8unorm',
                 usage=wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_SRC)
             encoder = device.create_command_encoder()
             render = encoder.begin_render_pass(color_attachments=[{'view': target.create_view(),
                 'load_op': 'clear', 'store_op': 'store', 'clear_value': (0, 0, 0, 0)}])
-            ticket = native.hud_window_encode(handle(render), frame)
+            ticket = native.hud_window_encode(handle(render), frame, *fit)
             if ticket != expected_ticket:
                 raise AssertionError((frame, ticket, native.hud_window_error().decode()))
             render.end()
@@ -106,15 +111,41 @@ def main():
             raw = device.queue.read_texture({'texture': target},
                 {'bytes_per_row': width * 4, 'rows_per_image': height}, (width, height, 1))
             actual = np.frombuffer(raw, np.uint8).reshape(height, width, 4)
-            expected_pixels = wanted if frame == 11 else np.zeros_like(wanted)
+            x, y, fw, fh = fit
+            if not expected_ticket:
+                expected_pixels = np.zeros_like(wanted)
+            elif (fw, fh) == (width, height):
+                expected_pixels = wanted
+            elif fh == height:
+                # Independent pixel-space oracle for integer pillarbox shifts.
+                shift = width - (x + fw)
+                expected_pixels = np.zeros_like(wanted)
+                expected_pixels[:, :width-shift] = wanted[:, shift:]
+                expected_pixels[:, :x] = 0
+                expected_pixels[:, x+fw:] = 0
+                assert np.count_nonzero(expected_pixels[..., 3]) == np.count_nonzero(wanted[..., 3])
+                # Old full-window anchor lands the indicator in the black bar.
+                assert np.count_nonzero(wanted[int(385*height/448):, x+fw:, 3]) > 0
+            else:
+                # Project the source bounds with an independent affine before
+                # the regular CPU footprint/texel sampler sees them.
+                sx, sy = width/canvas['logical'][0], height/canvas['logical'][1]
+                factor = fh/height
+                shifted = dict(canvas)
+                shifted['draws'] = [dict(d, bounds=[
+                    ((x+fw)+(d['bounds'][i]*sx-width)*factor)/sx if i%2==0 else
+                    (y+d['bounds'][i]*sy*factor)/sy for i in range(4)]) for d in canvas['draws']]
+                expected_pixels = reference(shifted, width, height)
+                expected_pixels[:y] = 0
+                expected_pixels[y+fh:] = 0
             error = np.abs(actual.astype(np.int16) - expected_pixels.astype(np.int16))
             mismatch = np.max(error, axis=2) > 2
             if np.any(mismatch):
                 y, x = np.nonzero(mismatch)
                 details = [{'xy': [int(px), int(py)], 'actual': actual[py, px].tolist(),
                             'expected': expected_pixels[py, px].tolist()} for px, py in zip(x[:8], y[:8])]
-                raise AssertionError((frame, int(error.max()), int(mismatch.sum()), details))
-            results.append({'source_frame': frame, 'encoded_layer_frame': ticket, 'pixels': width * height,
+                raise AssertionError((name, frame, int(error.max()), int(mismatch.sum()), details))
+            results.append({'fit':name,'scene_viewport':fit,'source_frame': frame, 'encoded_layer_frame': ticket, 'pixels': width * height,
                             'max_rgba_error': int(error.max()), 'mismatch_pixels': int(mismatch.sum())})
             target.destroy()
     finally:

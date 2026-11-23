@@ -58,20 +58,20 @@ def main():
     sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
     binding = {str(p.relative_to(ROOT) if p.is_relative_to(ROOT) else p): sha(p) for p in inputs}
     photos = {}
-    report = {'scope': 'synthetic progressive CT32 triangle, complete production raster/display/blit WGSL; not live-game FPS or VFX acceptance',
+    report = {'scope': 'diagnostic legacy GS grids: progressive CT32, complete production raster/display/blit WGSL; not PLAYER percentage, FPS or VFX acceptance',
               'input_sha256': binding, 'cases': []}
     quote = lambda s: "'" + str(s).replace("'", "''") + "'"
     foreground = np.array([240, 196, 73])
-    for percent, scale, label, w, h in [(0, 1, 'legacy-1x', 2560, 1440), (100, 4, 'qhd-100', 2560, 1440),
-                                          (125, 5, 'qhd-125', 2560, 1440), (100, 4, 'mixed', 2688, 1760),
-                                          (100, 4, 'unity', 2560, 1792)]:
+    for scale, label, w, h in [(1, 'legacy-1x', 2560, 1440), (4, 'legacy-4x', 2560, 1440),
+                               (5, 'legacy-5x', 2560, 1440), (4, 'mixed', 2688, 1760),
+                               (4, 'unity', 2560, 1792)]:
         prefix = obj / label
         script = "$ErrorActionPreference='Stop'; $env:PATH=" + quote(winpath(WGPU / 'lib')) + "+';'+$env:PATH; & "
-        script += ' '.join(map(quote, [winpath(bin_path), winpath(shader), winpath(blit), winpath(prefix), percent, w, h]))
+        script += ' '.join(map(quote, [winpath(bin_path), winpath(shader), winpath(blit), winpath(prefix), scale, w, h]))
         proc = subprocess.run([POWERSHELL, '-NoProfile', '-NonInteractive', '-Command', script + '; exit $LASTEXITCODE'],
                               env=env, capture_output=True, text=True, timeout=120)
         print(proc.stdout + proc.stderr, flush=True)
-        marker = f'PASS complete raster/display/blit percent={percent} scale={scale} GS={640 * scale}x{448 * scale} output={w}x{h} api_errors=0'
+        marker = f'PASS complete raster/display/blit diagnostic scale={scale} GS={640 * scale}x{448 * scale} output={w}x{h} api_errors=0'
         assert proc.returncode == 0 and marker in proc.stdout
         raster = np.fromfile(f'{prefix}-raster.rgba', np.uint8).reshape(448 * scale, 640 * scale, 4)
         screen = np.fromfile(f'{prefix}-screen.rgba', np.uint8).reshape(h, w, 4)
@@ -80,14 +80,14 @@ def main():
         assert 60_000 * scale ** 2 < np.count_nonzero(raster[..., 0]) < 90_000 * scale ** 2
         footprint = (raster[..., 0] != 0).reshape(448, scale, 640, scale).sum(axis=(1, 3))
         split = int(np.count_nonzero((footprint > 0) & (footprint < scale ** 2)))
-        case = {'percent': percent or None, 'grid': scale, 'raster': [640 * scale, 448 * scale],
+        case = {'grid': scale, 'raster': [640 * scale, 448 * scale],
                 'out': [w, h], 'logical_pixels_with_mixed_subsample_coverage': split,
                 'partial_out_pixels': int(np.count_nonzero((screen[..., 0] > 0) & (screen[..., 0] < foreground[0]))),
                 'native': proc.stdout.splitlines()}
         if label == 'unity':
             assert np.array_equal(screen, raster)
             case['unity_exact'] = True
-        elif percent:
+        elif scale > 1:
             # One channel is enough to recover the resolved mixture of this
             # palette's two colors; verify every RGB value against the mixture.
             area_red = reduce_axis(reduce_axis(raster[..., 0], w, 1), h, 0)
@@ -98,13 +98,13 @@ def main():
             photos[label] = screen
             Image.fromarray(screen).save(out / f'{label}.png')
         report['cases'].append(case)
-    low, qhd, ssaa = (photos[k] for k in ('legacy-1x', 'qhd-100', 'qhd-125'))
+    low, qhd, ssaa = (photos[k] for k in ('legacy-1x', 'legacy-4x', 'legacy-5x'))
     diff = np.max(np.abs(qhd[..., :3].astype(np.int16) - low[..., :3]), axis=2)
     aa_diff = np.max(np.abs(qhd[..., :3].astype(np.int16) - ssaa[..., :3]), axis=2)
     assert np.count_nonzero(diff > 2) > 2500 and np.count_nonzero(aa_diff > 2) > 500
-    report['qhd_vs_1x_pixels_changed_by_gt_2lsb'] = int(np.count_nonzero(diff > 2))
-    report['qhd_vs_125_pixels_changed_by_gt_2lsb'] = int(np.count_nonzero(aa_diff > 2))
-    Image.fromarray(np.clip(diff * 3, 0, 255).astype(np.uint8)).save(out / 'qhd-vs-legacy-diff.png')
+    report['4x_vs_1x_pixels_changed_by_gt_2lsb'] = int(np.count_nonzero(diff > 2))
+    report['4x_vs_5x_pixels_changed_by_gt_2lsb'] = int(np.count_nonzero(aa_diff > 2))
+    Image.fromarray(np.clip(diff * 3, 0, 255).astype(np.uint8)).save(out / 'legacy-4x-vs-1x-diff.png')
     assert all(binding[str(p.relative_to(ROOT) if p.is_relative_to(ROOT) else p)] == sha(p) for p in inputs)
     (out / 'render-percent.json').write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report['cases'], indent=2))

@@ -2,9 +2,11 @@
 #include "at1_model_transport.hpp"
 #include "at1_native_ui.hpp"
 #include "at1_hud_packets.hpp"
+#include "at1_new_game_transition.hpp"
 #include "gs/gs.hpp"
 #include "gs/queue.hpp"
 #include <cassert>
+#include <cstdlib>
 #include <iostream>
 #include <vector>
 namespace p=ps2::at1_scene_provenance;
@@ -16,7 +18,13 @@ bool gpu_on(){return true;}
 void (*title_replay)(const State &,const Vertex *)=nullptr;
 void (*fmv_kick)(const State &,const Vertex *)=nullptr;
 namespace trace {bool g_any=false;bool draw(State&,int){return true;}}
-namespace gpu {void draw(const State&,const Vertex*v,int n){assert(n==2);draws.push_back({v[0],v[1]});}}
+// This transport fixture never installs the separate authored backdrop owner.
+const at1_new_game_transition::OldBand *g_new_game_band_kick{};
+void report_new_game_band(const char *, unsigned) { std::abort(); }
+namespace gpu {
+void draw(const State&,const Vertex*v,int n){assert(n==2);draws.push_back({v[0],v[1]});}
+bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t>) { std::abort(); }
+}
 void write(std::uint32_t reg,std::uint64_t value){if(reg==0){g_state.prim=value;g_state.count=0;}else if(reg==6)g_state.ctx[0].tex0=value;}
 void write_packed_generic(std::uint32_t reg,const Reg128&q){write(reg,q.d[0]);}
 /* ACTUAL_GS */

@@ -322,8 +322,18 @@ double SoundPipe::choose_tempo(double now, double waiting_ms) {
     if (last >= 0.0 && now - last > kHeld) return 1.0;  // the game is held (a window dragged, a message box): what is left plays out at the plain speed
     double s = 1.0;
     if (rate < kHealthy) s = rate + (level_ms_ - config_.target_ms) / 1000.0 / kTrimSeconds;
-    // do not plan to use more than what is waiting lasts for until the longest recent frame is done
-    if (gap > 0.0) s = std::min(s, std::max(0.0, waiting_ms - kFloorMs) / 1000.0 / gap);
+    // A finished frame can report its duration only after PCM has resumed.
+    // On a missed producer deadline, spend the current reserve more slowly
+    // now. Cover one short scheduling stall plus the callback that can straddle
+    // its end; don't permanently increase the queue or change the game clock.
+    constexpr double kMissedPush = 0.025, kGapSlack = 0.008, kCoverUntil = 0.150;
+    const double since_push = now - last;
+    const double device_block = device_block_ms_.load(std::memory_order_relaxed) / 1000.0;
+    double horizon = gap;
+    if (last >= 0.0 && since_push > std::max({kMissedPush, gap + kGapSlack, device_block}) && since_push < kCoverUntil) {
+        horizon = std::max(gap, kCoverUntil - since_push + device_block);
+    }
+    if (horizon > 0.0) s = std::min(s, std::max(0.0, waiting_ms - kFloorMs) / 1000.0 / horizon);
     s = std::max(s_min, std::min(1.0, s));
     if (!stretcher_.stretching() && s > kEnter) s = 1.0;
     return s;

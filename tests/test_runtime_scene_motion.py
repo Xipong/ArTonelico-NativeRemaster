@@ -35,6 +35,7 @@ unsigned g_scale=1,g_tile=16,kRaster=2,kDisplay=3;
 unsigned g_field_words=512;
 unsigned field_base(unsigned field){return 1024+field*g_field_words;}
 bool g_midpoint_repeat_enabled=false,g_scheduled_presentation=true,g_surface=true;
+bool g_scheduled_surface_visible=false;
 std::atomic<bool> g_present_inflight{false};
 std::atomic<std::uint64_t> g_midpoint_source_ack{11},g_pending_present_frame{12};
 struct { bool available=true,pc_scene=false,source_viewport_matches=true,widescreen=false;unsigned frame=12;
@@ -124,11 +125,11 @@ WGPUBindGroup wgpuDeviceCreateBindGroup(unsigned device,const WGPUBindGroupDescr
 void wgpuBindGroupRelease(WGPUBindGroup group){assert(group==8);++group_releases;}
 '''
     present_io=r'''
+#include "presentation.hpp"
 void require_live_device() {}
 void flush_all() {}
 struct { unsigned size=0; void admit(const char*,unsigned){} } g_live_submissions;
 struct LiveStep { enum Point { acquire, present }; LiveStep(Point,const char*,unsigned,unsigned,unsigned){} };
-namespace host_presentation {bool begin(){return true;}}
 namespace ps2 {unsigned video_options(){return 0;}}
 namespace native_video {
 struct Rect{int width,height;};
@@ -170,7 +171,10 @@ unsigned wgpuSurfacePresent(bool surface){assert(surface);++presents;return WGPU
 std::vector<std::uint64_t> acks;
 std::uint64_t inflight=0;
 unsigned g_encoded_window_receipts=0;
-void start_present(std::uint64_t frame){assert(!g_present_inflight.exchange(true));inflight=frame;}
+bool owns_retained_source=false;
+void start_present(std::uint64_t frame,bool retained_source=false){
+ assert(!g_present_inflight.exchange(true));inflight=frame;owns_retained_source=retained_source;
+}
 void acknowledge_present(std::uint64_t frame,bool ok,unsigned=0,bool=true){
  assert(g_present_inflight.exchange(false)&&inflight==frame);
  if(frame){assert(ok);acks.push_back(frame);}
@@ -179,6 +183,7 @@ bool encoded_owned=false;
 void submit_retained_picture(WGPUTextureView target,std::uint64_t frame){
  assert(target==6&&g_present_inflight&&frame==inflight&&post::g_blit_pending);
  encoded_owned=g_use_owned_midpoint;
+ assert(owns_retained_source!=encoded_owned); // showing a midpoint does not show the later original
  if(encoded_owned)assert(!frame&&g_owned_midpoint.group==8&&!post::g_blit[2]&&!post::g_blit[3]);
  else assert(post::g_blit[2]==1536&&post::g_blit[3]==1024);
 }
@@ -322,7 +327,7 @@ void submit_retained_picture(WGPUTextureView target,std::uint64_t frame){
     binary=tmp_path/'runtime-motion';runtime=ROOT/'upstream/runtime/runtime'
     subprocess.run(['g++','-std=c++20','-O1','-g','-Wall','-Wextra','-Werror',
         '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
-        '-I'+str(ROOT/'native'),'-I'+str(runtime/'include'),'-I'+str(runtime/'src/gs/gpu'),
+        '-I'+str(ROOT/'native'),'-I'+str(runtime/'include'),'-I'+str(runtime/'src/gs/gpu'),'-I'+str(runtime.parent/'host'),
         str(path),'-o',str(binary)],check=True)
     output=tmp_path/"preview.ppm"
     subprocess.run([str(binary),str(output)],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))

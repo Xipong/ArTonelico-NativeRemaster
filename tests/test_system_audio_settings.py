@@ -7,7 +7,10 @@ class SystemAudio(unittest.TestCase):
   start=source.index('            quickmenu::Command action = quickmenu::Command::none;',source.index('void service_system_settings()'))
   end=source.index('\n        }\n        page::host_complete',start)
   route=source[start:end]
-  selector=source[source.index('bool select_audio_output(host_settings::Video& video'):source.index('// once per video frame (from pace)')]
+  enumerate_begin=source.index('bool enumerate_audio_choices(')
+  select_begin=source.index('bool select_audio_output(host_settings::Video& video',enumerate_begin)
+  label_begin=source.index('std::string audio_output_label(',enumerate_begin)
+  selector=source[enumerate_begin:label_begin]+source[select_begin:source.index('// once per video frame (from pace)',select_begin)]
   apply='if(g_pipe&&target.master_volume>=0)g_pipe->request_volume(target.master_volume);'
   apply+='if(g_pipe&&target.audio_mode>=0)g_pipe->request_adaptive(target.audio_mode==0);'
   apply += 'if(g_pipe&&target.audio_background>=0)g_pipe->request_muted(target.audio_background==1&&!g_desktop.focused());'
@@ -25,7 +28,10 @@ host_settings::Session g_settings;bool g_system_settings=false,g_system_advanced
 struct Desktop {bool focus=true;bool focused()const{return focus;}} g_desktop;
 host_settings::Video g_live_video;
 ps2sound::SoundPipe audio_pipe;ps2sound::SoundPipe* g_pipe=&audio_pipe;
-struct AudioOutputOps {static inline bool available=true;static inline std::vector<std::string> names{"USB headphones","Speakers","Duplicate","Duplicate","音楽","0123456789012345678901234567890-too-long"};static bool enumerate(std::vector<std::string>&out){out=names;return available;}};
+struct AudioOutputOps {static inline bool available=true;static inline std::vector<std::string> names{"USB headphones","Speakers","Duplicate","Duplicate","音楽","0123456789012345678901234567890-too-long"};static bool enumerate(std::vector<std::string>&out){out=names;return available;}
+ // Owner tracing is exercised by test_audio_output_recovery.py.
+ template<class Call> auto trace_call(const char*,Call call){return call();}
+} g_audio_ops;
 ps2sound::OutputChoiceCache g_audio_choices;
 std::uint64_t now=100;
 std::uint64_t SDL_GetTicks64(){return now;}

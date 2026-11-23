@@ -463,6 +463,28 @@ def test_unresolved_include_dependencies_fail_closed(game_cache, directive, mess
         module.game_inputs(game_cache['generated'], game_cache['runtime'])
 
 
+def test_aot_engine_source_headers_are_bound_transitively(game_cache):
+    generated, runtime = game_cache['generated'], game_cache['runtime']
+    (generated / 'native_effect.hpp').write_text('#include "effect_author.hpp"\n')
+    adapter = runtime / 'runtime/include/effect_author.hpp'
+    adapter.write_text('#include "../../engine/include/at1/effect.hpp"\n')
+    engine = runtime / 'engine/include/at1'
+    engine.mkdir(parents=True)
+    (engine / 'effect.hpp').write_text('#include "material.hpp"\n')
+    material = engine / 'material.hpp'
+    material.write_text('constexpr int blend = 1;\n')
+    headers = module.game_inputs(generated, runtime)['runtime_headers']
+    names = {'runtime/include/effect_author.hpp', 'engine/include/at1/effect.hpp', 'engine/include/at1/material.hpp'}
+    assert names <= headers.keys()
+    material.write_text('constexpr int blend = 3;\n')
+    changed = module.game_inputs(generated, runtime)['runtime_headers']
+    assert {name for name in headers if changed[name] != headers[name]} == {'engine/include/at1/material.hpp'}
+    (runtime / 'engine/private.hpp').write_text('constexpr int outside = 0;\n')
+    material.write_text('#include "../../private.hpp"\n')
+    with pytest.raises(ValueError, match='missing quoted header'):
+        module.game_inputs(generated, runtime)
+
+
 def write_compile_database(build, generated, include, compiler, flags=None, imported=False, archive=''):
     entries = []
     if not imported:

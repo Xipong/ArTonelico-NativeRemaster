@@ -14,7 +14,7 @@
 
 namespace at1::hud_packets {
 inline constexpr unsigned bank_bytes=8192, capacity=256;
-enum class Family : std::uint32_t { party=1, encounter=2, burst=3, dialogue_advance=4, portrait_left=5, portrait_right=6 };
+enum class Family : std::uint32_t { party=1, encounter=2, burst=3, dialogue_advance=4, portrait_left=5, portrait_right=6, encounter_retired=7 };
 constexpr int portrait_dx(Family f) noexcept {
     return f==Family::portrait_left ? -80 : f==Family::portrait_right ? 80 : 0;
 }
@@ -29,7 +29,7 @@ struct PortraitTicket {
 struct Vertex {
     std::uint32_t offset{}, owner{};
     Family family=Family::party;
-    std::uint32_t reserved{}; // portrait only: expected endpoint count across both lists
+    std::uint32_t reserved{}; // portrait endpoint count; opt-in encounter retirement ordinal
     std::uint64_t original{}, actual{}, frame{}, epoch{};
     ui_coordinates::DisplayMetrics display{};
     PortraitTicket portrait{};
@@ -51,22 +51,26 @@ inline std::mutex mutex;
 inline std::array<std::uint64_t,128> issued{};
 inline std::array<std::array<std::optional<Pending>,bank_bytes/8>,2> pending{};
 inline bool family_valid(Family f) {
-    return f==Family::party || f==Family::encounter || f==Family::burst || f==Family::dialogue_advance || portrait_dx(f);
+    return f==Family::party || f==Family::encounter || f==Family::burst || f==Family::dialogue_advance ||
+        f==Family::encounter_retired || portrait_dx(f);
 }
+constexpr bool whole_packet(Family f) {return portrait_dx(f) || f==Family::encounter_retired;}
 inline bool valid(const Vertex &v,unsigned bytes) {
     const bool portrait=portrait_dx(v.family)!=0;
     const unsigned count=v.reserved/2;
     return !(v.offset&7u) && bytes>=8 && v.offset<=bytes-8 && v.owner &&
         (portrait ? v.reserved<=capacity && !(v.reserved&1) && v.portrait.invocation &&
                     v.portrait.portrait_count && v.portrait.portrait_count<count && v.portrait.ordinal<count &&
-                    v.original==v.actual : !v.reserved && v.portrait==PortraitTicket{}) &&
+                    v.original==v.actual : v.portrait==PortraitTicket{} &&
+                    (v.family==Family::encounter_retired ? (v.reserved>=1 && v.reserved<=3 && v.original==v.actual) : !v.reserved)) &&
         family_valid(v.family) && v.frame && v.epoch && ui_coordinates::valid(v.display);
 }
 inline bool same_owner(const Vertex &a,const Vertex &b) {
     return a.owner==b.owner && a.family==b.family && a.frame==b.frame && a.epoch==b.epoch && a.display==b.display;
 }
 inline bool same_sprite(const Vertex &a,const Vertex &b) {
-    return same_owner(a,b) && (!portrait_dx(a.family) ||
+    return same_owner(a,b) && (a.family!=Family::encounter_retired || (a.reserved==b.reserved && b.offset==a.offset+16)) &&
+           (!portrait_dx(a.family) ||
            (a.portrait.invocation && a.reserved==b.reserved && a.portrait==b.portrait && b.offset==a.offset+16));
 }
 inline bool valid(const Claims &c,unsigned bytes) {
@@ -101,7 +105,7 @@ inline bool stage(Vertex value, ps2::scratch_revision::Snapshot packet={}) {
     if(!value.epoch)value.epoch=epoch.load(std::memory_order_acquire);
     if(!enabled.load(std::memory_order_acquire) || !valid(value,2*bank_bytes))return false;
     const auto revision=ps2::scratch_revision::snapshot64(value.offset);
-    if(!ps2::scratch_revision::matches64(revision) || (portrait_dx(value.family) &&
+    if(!ps2::scratch_revision::matches64(revision) || (whole_packet(value.family) &&
        (!ps2::scratch_revision::matches(packet) || (value.offset!=packet.offset+48 && value.offset!=packet.offset+64))))return false;
     std::lock_guard lock(mutex);
     if(value.epoch!=epoch.load(std::memory_order_relaxed) || !enabled.load(std::memory_order_relaxed))return false;
@@ -120,7 +124,7 @@ inline Claims seal(unsigned offset,std::span<const std::uint8_t> bytes) {
         auto &v=item.vertex;
         if(!enabled.load(std::memory_order_acquire) || v.epoch!=epoch.load(std::memory_order_acquire) ||
            !ps2::scratch_revision::matches64(item.revision) || v.offset<offset || v.offset-offset+8>bytes.size())continue;
-        if(portrait_dx(v.family) && (!ps2::scratch_revision::matches(item.packet) ||
+        if(whole_packet(v.family) && (!ps2::scratch_revision::matches(item.packet) ||
            item.packet.offset<offset || item.packet.offset-offset+80>bytes.size()))continue;
         std::uint64_t actual{};std::memcpy(&actual,bytes.data()+v.offset-offset,8);
         if(actual!=v.actual)continue;
@@ -177,7 +181,7 @@ public:
     explicit Scope(const Pair *p):previous_(active),previous_portrait_(active_portrait){
         if(p&&!current(*p))p=nullptr;
         active_portrait=p&&portrait_dx(p->first.family)?p:nullptr;
-        active=p&&!active_portrait&&p->first.family!=Family::party?p:nullptr;
+        active=p&&!active_portrait&&p->first.family!=Family::party&&p->first.family!=Family::encounter_retired?p:nullptr;
     }
     ~Scope(){active=previous_;active_portrait=previous_portrait_;}
 };
@@ -202,12 +206,13 @@ public:
         if(!bytes_ || !claims_ || packet<bytes_)return {};
         const auto offset=unsigned(packet-bytes_);
         const auto *a=find(*claims_,offset+48),*b=find(*claims_,offset+64);
-        if(!a || !b || !same_owner(*a,*b) || portrait_dx(a->family))return {};
+        if(!a || !b || !same_owner(*a,*b) || whole_packet(a->family))return {};
         std::uint64_t actual0{},actual1{};
         std::memcpy(&actual0,packet+48,8);std::memcpy(&actual1,packet+64,8);
         if(a->actual!=actual0 || b->actual!=actual1)return {};
         Pair p{*a,*b};return current(p)?std::optional<Pair>{p}:std::nullopt;
     }
+    bool awaiting_retired() const noexcept {return first_ && first_->family==Family::encounter_retired;}
     void clear(){first_.reset();}
 };
 } // namespace at1::hud_packets

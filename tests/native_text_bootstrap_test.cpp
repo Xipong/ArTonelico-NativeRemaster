@@ -29,6 +29,7 @@ const std::uint8_t *actual_elf = nullptr;
 std::filesystem::path expected_font;
 Mode expected_mode = Mode::present;
 bool expected_proportional = true, serif = false;
+bool changed_profile = false;
 
 void check(bool ok, const std::string &why) {
     if (!ok) throw std::runtime_error(why);
@@ -46,7 +47,7 @@ void check_common(const std::filesystem::path &package, Mode mode, const NativeF
     check(font.registration == FontRegistration::memory_private, "font registration changed");
     check(font.face == (serif ? "PT Serif Caption" : "Rounded Mplus 1c Medium"), "font face changed");
     check(font.weight == (serif ? 400 : 500) && font.em == (serif ? 22 : 20) &&
-          font.baseline == (serif ? 20 : 19), "font metrics changed");
+          font.baseline == (serif ? 20 : changed_profile ? 18 : 19), "font metrics changed");
     if (!expected_font.empty()) check(font.file == expected_font, "font override changed");
     else {
         // Compare against the harness executable, not cwd or the game/ISO directory.
@@ -258,6 +259,8 @@ int main(int argc, char **argv) {
         } else if (name == "font-override") {
             expected_font = ps2::os::path("/fixture/шрифт.ttf"); setting("PS2_AT1_TEXT_FONT", ps2::os::utf8(expected_font));
         } else if (name == "font-profile") setting("PS2_AT1_TEXT_FONT_PROFILE", "mplus-rounded-medium");
+        else if (name == "changed-profile") changed_profile = true;
+        else if (name == "bad-catalog") { expected = false; reason = "assets/fonts/profiles.json"; }
         else if (name == "wrong-elf" || name == "empty-elf") {
             if (name == "empty-elf") boot.clear(); else boot.back() ^= 1;
             expected = false; reason = "actual ISO boot ELF";

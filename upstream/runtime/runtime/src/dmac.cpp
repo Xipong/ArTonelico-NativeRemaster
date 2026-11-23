@@ -13,8 +13,11 @@
 #include "at1_scene_provenance.hpp"
 #include "at1_scene_capture.hpp"
 #include "at1_model_transport.hpp"
+#include "at1_new_game_transition.hpp"
 #include "at1_hse_dma_hooks.hpp"
+#include "gs/hse_pose_shadow.hpp"
 #include "at1_q38_source.hpp"
+#include "at1_battle_particle_ingress.hpp"
 #include "gs/queue.hpp"
 #include <optional>
 #include "vif.hpp"
@@ -113,8 +116,19 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     case 0: vif::transfer(0, data, qwc); break;
     case 1:
         if(at1::model_transport::sender.running()) model_marker(at1::model_transport::sender.payload(address,{data,bytes}));
-        vif::transfer(1, data, qwc); break;
+        if (qwc == 7 && (g_ch[1].chcr & 0xdu) == 1u && !ee::live::has_loaded_libraries()) {
+            const auto slice = gs::at1_new_game_transition::SetupDma::current({data,bytes});
+            if (slice) {
+                vif::transfer_capture_setup(data, *slice);
+                break;
+            }
+        }
+        vif::transfer(1, data, qwc);
+        break;
     case 2: {
+#ifdef AT1_HSE_SHADOW
+        bool ordinary=false;
+#endif
         const auto deliver_gif = [&](const std::uint8_t *data, std::span<const at1_scene_capture::hse_gif::Claim> hse = {}) {
             const auto fringe=q38_source::take(address,{data,bytes},(g_ch[2].chcr&0xdu)==1u && !ee::live::has_loaded_libraries());
             // Observe only value-owned ranges in the pinned HSE flush scope. This
@@ -152,13 +166,24 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
             if (scene) gif::transfer_scene(*scene);
             else if (!hse.empty()) gif::transfer_hse(data,qwc,hse);
             else if (fringe.invocation) gif::transfer_q38(data,qwc,fringe);
-            else gif::transfer(3, data, qwc);
+            else if ((g_ch[2].chcr&0xdu)!=1u || ee::live::has_loaded_libraries() || !gif::authored_path3_boundary() ||
+                !at1_battle_particle_ingress::deliver_ordered(address,{data,bytes},
+                    [](const std::uint8_t *chunk,std::uint32_t count) { gif::transfer(3,chunk,count); })) {
+                gif::transfer(3, data, qwc);
+#ifdef AT1_HSE_SHADOW
+                ordinary=(g_ch[2].chcr&0xdu)==1u && !ee::live::has_loaded_libraries();
+#endif
+            }
         };
         if (at1_scene_capture::enabled.load(std::memory_order_relaxed) && at1_scene_capture::frame_number)
             at1_scene_capture::battle_hse.transfer(address, {data,bytes}, (g_ch[2].chcr&0xdu)==1u,
                 ee::live::has_loaded_libraries(), at1_scene_capture::frame_number(), deliver_gif);
         else
             deliver_gif(data);
+#ifdef AT1_HSE_SHADOW
+        at1_hse_shadow::after_path3(address,{data,bytes},ordinary);
+#endif
+        at1_battle_particle_ingress::retire_transfer(address,bytes);
         break;
     }
     case 9:

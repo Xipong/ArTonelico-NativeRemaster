@@ -239,6 +239,123 @@ std::vector<unsigned> portrait_run(Device &gpu, Case mode, bool wide, Family fam
     return pixels;
 }
 
+void bank_handoff(Device &gpu, bool wide) {
+    constexpr unsigned width=853, height=480, pitch=(width*4+255)&~255u;
+    constexpr unsigned bank_a=0, bank_b=0x1180, shared_z=0x2300;
+    constexpr unsigned bg_a=0x284510, detail_a=0x1cf2bf, bg_b=0x415ca0, detail_b=0xf3842d, later_b=0x5967f7;
+    const auto begin = [&] {
+        scene_reset();
+        scene_extent(width,height,640,448,wide);
+        scene_position(0);
+    };
+    const auto draw = [&](unsigned bank, unsigned zbp, int x, int y, int w, int h,
+                          unsigned color, unsigned z=0, bool tested=false, bool triangle=false) {
+        State st{}; st.colclamp=1;
+        auto &c=st.ctx[0];
+        c.frame=0x10a0000u | bank/32;
+        c.zbuf=(zbp/32) | 0x0a000000ull; // Z16S
+        c.scissor=639ull<<16 | 447ull<<48;
+        c.test=tested ? 0x50000 : 0x30000; // GEQUAL / unconditional Z write
+        std::array<unsigned,40> setup{};
+        make_setup(st,6,setup.data());
+        std::array<unsigned,28> prim{};
+        prim[1]=1; prim[13]=color; prim[24]=z;
+        const int xywh[]{x,y,w,h};
+        for (unsigned i=0;i<4;++i) prim[4+i]=std::bit_cast<unsigned>(float(xywh[i]));
+        if (triangle) {
+            prim[1]=0;
+            prim[12]=prim[14]=color;
+            prim[6]=std::bit_cast<unsigned>(float(x+w));
+            prim[7]=std::bit_cast<unsigned>(float(y));
+            prim[8]=std::bit_cast<unsigned>(float(x));
+            prim[9]=std::bit_cast<unsigned>(float(y+h));
+        }
+        const SceneBatch batch{prim.data(),1,setup.data(),1,bank,10,1,zbp,setup[6],
+                               true,true,x,y,x+w-1,y+h-1,nullptr,0,0};
+        scene_batch(batch,false);
+    };
+    const auto display = [wide](unsigned bank, std::uint64_t frame) {
+        return SceneDisplay{bank,10,1,0,0,640,448,0,false,false,frame,false,!wide};
+    };
+    const auto picture = [&](unsigned bank, unsigned frame) {return scene_picture(display(bank,frame),wide,true);};
+    const auto submit = [&] {
+        scene_prepare(nullptr);
+        auto enc=wgpuDeviceCreateCommandEncoder(gpu.device,nullptr);
+        check(!scene_encode(enc,~0u,nullptr,nullptr),"handoff encode");
+        auto commands=wgpuCommandEncoderFinish(enc,nullptr);
+        wgpuQueueSubmit(gpu.queue,1,&commands);
+        scene_submitted();
+        wgpuCommandBufferRelease(commands);
+        wgpuCommandEncoderRelease(enc);
+    };
+    begin();
+    draw(bank_a,shared_z,0,0,640,448,bg_a);
+    draw(bank_a,shared_z,100,100,80,80,detail_a,0x6000,false,!wide);
+    if (!wide) {
+        check(picture(bank_a,6).width==width,"missing initial classic triangle scene");
+        scene_extent(width,height,640,448,wide);
+    }
+    draw(bank_b,shared_z,0,0,640,448,bg_b);
+    draw(bank_b,shared_z,100,100,80,80,detail_b,0x6000,false,!wide);
+    auto a=gpu.buffer(pitch*height,WGPUBufferUsage_CopyDst|WGPUBufferUsage_MapRead);
+    auto b=gpu.buffer(pitch*height,WGPUBufferUsage_CopyDst|WGPUBufferUsage_MapRead);
+    const auto out_a=picture(bank_a,7);
+    check(out_a.width==width && out_a.height==height && std::string_view(out_a.reason)==(wide ? "bank handoff" : "deferred"),
+          "bank A disappeared when a different target cleared before scanout");
+    scene_seal(a,pitch);
+    scene_extent(width,height,640,448,wide);
+    submit();
+    // A remains independently available; B continues from partial color
+    // and depth. Its two late GEQUAL shapes differ only in location.
+    draw(bank_b,shared_z,110,110,50,50,0x118822,0x5000,true); // blocked by earlier B draw
+    draw(bank_b,shared_z,220,110,50,50,later_b,0x5000,true); // passes B's clear
+    check(picture(bank_a,8).width==width,"displayed A lost while B was still drawing");
+    scene_extent(width,height,640,448,wide);
+    if (!wide) draw(bank_a,shared_z,0,0,640,448,0xd9210f); // uses B's shared Z before its flip
+    check(picture(bank_b,9).width==width,"B failed to reach its own scanout");
+    scene_seal(b,pitch);
+    scene_extent(width,height,640,448,wide);
+    if (wide) draw(bank_a,shared_z,0,0,640,448,0xd9210f); // cannot mutate either sealed copy
+    submit();
+    const auto expect = [&](WGPUBuffer pixels, std::initializer_list<std::array<unsigned,3>> samples) {
+        WGPUMapAsyncStatus status=WGPUMapAsyncStatus_Aborted;
+        auto cb=WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+        cb.mode=WGPUCallbackMode_AllowProcessEvents; cb.userdata1=&status;
+        cb.callback=[](WGPUMapAsyncStatus result,WGPUStringView,void *p,void *) {*static_cast<WGPUMapAsyncStatus *>(p)=result;};
+        wgpuBufferMapAsync(pixels,WGPUMapMode_Read,0,pitch*height,cb);
+        wgpuDevicePoll(gpu.device,true,nullptr); wgpuInstanceProcessEvents(gpu.instance);
+        check(status==WGPUMapAsyncStatus_Success,"handoff readback");
+        auto words=static_cast<const unsigned *>(wgpuBufferGetConstMappedRange(pixels,0,pitch*height));
+        for (auto [x,y,color] : samples) {
+            x=wide ? unsigned(width*(0.125+0.75*x/640)) : x*width/640; y=y*height/448;
+            check(words[y*pitch/4+x]==color,"sealed color/depth belongs to the wrong generation");
+        }
+        wgpuBufferUnmap(pixels); wgpuBufferRelease(pixels);
+    };
+    expect(a,{{30,30,bg_a},{130,130,detail_a},{240,130,bg_a}});
+    expect(b,{{30,30,bg_b},{130,130,detail_b},{240,130,later_b}});
+    for (unsigned control=0;control<(wide ? 5u : 7u);++control) {
+        begin();
+        draw(bank_a,shared_z,0,0,640,448,bg_a);
+        if (control!=2) draw(bank_a,shared_z,100,100,80,80,detail_a,0x6000,false,!wide);
+        if (!wide) {
+            picture(control==2 ? bank_b : bank_a,9);
+            if (control!=1) scene_extent(width,height,640,448,wide);
+        }
+        draw(bank_b,control==1 ? bank_a : shared_z,0,0,640,448,bg_b);
+        if (control==0) scene_writer(0,8192); // color write to staged A before scanout
+        if (control==3) scene_reset();
+        auto source=display(bank_a,control==5 ? 11 : 10);
+        source.movie_observed=control==4;
+        source.overlay=control==6;
+        check(!scene_picture(source,wide && control!=4,true).width,
+              "invalidating writer, reset or unsupported source resurrected staged bank A");
+        submit();
+    }
+    check(!gpu.errors,"handoff GPU validation error");
+    std::cout << "ordered " << (wide ? "wide" : "classic triangle") << " bank handoff: sealed A/B RGBA, held B depth and refusal controls\n";
+}
+
 int portrait_main() {
     Device gpu;
     ps2::gs::build_tables();
@@ -259,6 +376,8 @@ int portrait_main() {
     Context ctx{gpu.device,gpu.queue,gpu.upload(ps2::gs::g_memory,sizeof ps2::gs::g_memory),gpu.upload(tables.data(),tables.size()*4),
         gpu.upload(clut.data(),sizeof clut),wgpuDeviceCreateBindGroupLayout(gpu.device,&desc),1,kFixtureGsShader};
     check(scene_init(ctx),"scene init");
+    bank_handoff(gpu,true);
+    bank_handoff(gpu,false);
     enabled.store(true);
     constexpr auto left=Family::portrait_left,right=Family::portrait_right;
     const auto wide=portrait_run(gpu,Plain,true,left,1365,0);

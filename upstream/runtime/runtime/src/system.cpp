@@ -1,5 +1,7 @@
 #include "at1_model_transport.hpp"
 #include "at1_scene_capture.hpp"
+#include "at1_effect_graph_cut.hpp"
+#include "gs/hse_pose_shadow.hpp"
 #include "dmac.hpp"
 #include "gs/gif.hpp"
 #include "vif.hpp"
@@ -14,6 +16,7 @@
 #include "iop/spu2.hpp"
 #include "ipu/ipu.hpp"
 #include "ps2/crash.hpp"
+#include "ps2/at1_tail_trace.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/ee_live.hpp"
 #include "kernel.hpp"
@@ -32,6 +35,10 @@
 #include "at1_widescreen.hpp"
 #include "at1_fastboot.hpp"
 #include "at1_native_resources.hpp"
+#include "at1_native_effect_assets.hpp"
+#ifdef AT1_NATIVE_MODEL_SHADOW
+#include "at1_native_model_ingress.hpp"
+#endif
 #include "at1_native_music.hpp"
 #include "at1_desktop_pointer.hpp"
 #include "ps2/native_pointer.hpp"
@@ -703,6 +710,10 @@ bool save_state(const std::string &path) {
 
 bool load_state(const std::uint8_t *data, std::size_t size) {
     reset_native_input(); // pending edges and the published frame belong to the old timeline
+    at1_native_effect_assets::session().reset(); // an old authored image cannot survive a timeline change
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    at1_native_model_ingress::reset();
+#endif
     iop::spu2::output_discontinuity(); // revoke prior host PCM even when parsing fails before the SPU section
     at1_native_music::invalidate_replacement_bindings(); // even a partial failed load invalidates source position
     at1_native_music::invalidate_loop_capture_owners();
@@ -876,6 +887,10 @@ void boot(std::uint32_t entry, const std::vector<std::string> &args) {
     reset_native_input();
     boot_started = true;
     at1_native_resources::session().reset();
+    at1_native_effect_assets::session().reset();
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    at1_native_model_ingress::reset();
+#endif
     at1_native_music::invalidate_replacement_bindings();
     at1_native_music::invalidate_loop_capture_owners();
     init_watch();
@@ -1007,6 +1022,7 @@ void core_sample(Who who) {
 int run() {
     crash::enter_thread(crash::Thread::Game);
     thread_tune(Who::Emulation);
+    at1_effect_graph_cut::cancel();
     Cpu &c = g_cpu;
     const std::uint64_t started_at = now();  // for the share of waiting loops skipped (hw.cpp)
     if (!g_resumed) set_budget(c, kMaxSlice);
@@ -1016,6 +1032,7 @@ int run() {
             // Request fields stay immutable until completion; never serialize
             // from a host thread while the emulated CPUs are running.
             const bool loading = operation == 2;
+            if (loading) at1_effect_graph_cut::cancel();
             const bool success = loading ? load_state(g_state_path) : save_state(g_state_path);
             const auto complete = g_state_complete;
             g_state_operation.store(0, std::memory_order_release);
@@ -1046,9 +1063,18 @@ int run() {
         if (c.budget <= 0) refill(c);
         {
             const cost::EeScope dispatch_time(cost::kEeDispatch);
+            if (at1_effect_graph_cut::pending())
+                at1_effect_graph_cut::before_dispatch(c,kernel::current_thread(),kernel::in_handler());
+#ifdef AT1_HSE_SHADOW
+            { at1_hse_shadow::Dispatch shadow(c); dispatch(c, 0, 0); }
+#else
             dispatch(c, 0, 0);
+#endif
+            if (at1_effect_graph_cut::pending())
+                at1_effect_graph_cut::after_dispatch(c,kernel::current_thread(),kernel::in_handler());
         }
     }
+    at1_effect_graph_cut::cancel();
     gs::readback_profile::session_stop();
     if (native_labels_cold_boot()) {
         const auto captions = at1_texture_labels::counters();
@@ -1142,6 +1168,10 @@ void run_vu_thread() {
         crash::test_poll(crash::Thread::VectorUnit);
         if (batch) out.hold();
         while (in.peek(h, payload)) {
+            // Keep the scope through the flush, not merely the copy into the
+            // VU's unpublished output batch. The render ring becomes visible
+            // only once this present and its preceding GIF data are published.
+            const tail_trace::Scope handoff("vu-present-publish", h.type == gs::queue::kPresent ? h.arg0 : 0);
             switch (h.type) {
             case gs::queue::kModelOwnership: {
                 at1::model_transport::Marker m{};
@@ -1153,7 +1183,7 @@ void run_vu_thread() {
                 out.post(gs::queue::kModelOwnership,0,0,&m,sizeof m);
                 break;
             }
-            case gs::queue::kVif1: vif::transfer_words(1, reinterpret_cast<const std::uint32_t *>(payload), h.arg0); break;
+            case gs::queue::kVif1: vif::transfer_queued(h.arg0, payload, h.bytes); break;
             case gs::queue::kVif1Write: vif::write(1, h.arg0, h.arg1); break;
             case gs::queue::kGif: gif::transfer_queued(static_cast<int>(h.arg0), payload, h.arg1, h.bytes); break;
             case gs::queue::kGifScene: {
@@ -1169,10 +1199,21 @@ void run_vu_thread() {
                 gif::transfer_native(message); break;
             }
             case gs::queue::kPath3Idle: gif::vif1_idle(); break;
+            case gs::queue::kAuthoredScene:
+                // Forward even when blocked, so the render owner can retire
+                // its lease. A held PATH3 stream must never be overtaken.
+                out.post(gs::queue::kAuthoredScene, h.arg0 || !gif::native_ui_transfer_ready(), h.arg1, payload, h.bytes);
+                break;
             case gs::queue::kNativeUi:
                 // PATH3 can still be held behind VIF's mask although its EE
                 // DMA completed. Never let native UI overtake that pending GIF.
                 out.post(gs::queue::kNativeUi, h.arg0 || !gif::native_ui_transfer_ready(), h.arg1, payload, h.bytes);
+                break;
+            case gs::queue::kNativeText:
+            case gs::queue::kAuthoredBand:
+                // Preserve blocked markers too: the render owner must retire
+                // their owned work even when PATH3 is not ready.
+                out.post(static_cast<gs::queue::Type>(h.type), h.arg0 || !gif::native_ui_transfer_ready(), h.arg1, payload, h.bytes);
                 break;
             case gs::queue::kGifReset:
                 model_ownership_active=false;
@@ -1246,6 +1287,8 @@ Rendered render_pending(bool surface, const std::function<void(const std::uint32
 }
 
 void wait_render_work(int timeout_ms) { gs::queue::render().wait_for_work(timeout_ms); }
+std::uint32_t render_wake_ticket() { return gs::queue::render().wake_ticket(); }
+void wait_render_work(int timeout_ms, std::uint32_t observed_wake) { gs::queue::render().wait_for_work(timeout_ms, observed_wake); }
 void wake_render_thread() { gs::queue::render().wake(); }
 bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return gs::copy_frame(rgba, width, height); }
 

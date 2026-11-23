@@ -2,6 +2,7 @@
 // Source stamps and the queue endpoint are controlled; no patched camera or
 // retail executable is needed to exercise the actual presentation lifecycle.
 #include "at1_widescreen.hpp"
+#include "ps2/at1_tail_trace.hpp"
 #include "ps2/native_pointer.hpp"
 #include <atomic>
 #include <cassert>
@@ -36,6 +37,7 @@ FramePresentation Patch::finish_frame(std::uint64_t frame) noexcept {
 bool Patch::begin_frame(std::uint64_t frame) noexcept {
     opened_frame=frame;++begins;return accept_begin;
 }
+/*PRODUCTION_MOVIE_OBSERVATION*/
 Patch &session() noexcept {static Patch value;return value;}
 }
 namespace gs {
@@ -43,9 +45,11 @@ struct DisplayRegs {std::uint64_t marker;};
 DisplayRegs display_regs(){return {0x123456789abcdef0ull};}
 std::uint32_t g_present_frame=0,g_posted_presents=0;
 int g_present_aspect=-1;
+bool g_present_movie=false;
 std::atomic<std::uint32_t> g_presented{0};
 namespace queue {
 constexpr unsigned kPresent=7;
+bool vu_active() { return false; }  // controlled immediate publish; tracing must not change ownership
 struct Message {unsigned kind,frame,aspect;DisplayRegs regs;};
 std::vector<Message> messages;
 void post(unsigned kind,unsigned frame,unsigned aspect,const void *bytes,std::size_t size) {
@@ -115,6 +119,12 @@ int main(int argc,char **argv) {
         assert(ps2::gs::submit_source_aspect(2)==0);
         assert(!ps2::pointer_submissions.back().matches);
         assert(!source::seals && !source::begins);
+        // The real producer hook is independent of widescreen geometry.
+        source::session().movie_packet();
+        ps2::current_frame=3;ps2::gs::post_present();
+        assert(ps2::gs::queue::messages.back().aspect==4);
+        ps2::current_frame=4;ps2::gs::post_present();
+        assert(ps2::gs::queue::messages.back().aspect==0);
     } else if(scenario=="source-queue") {
         bind();
         stamp(50,DisplayAspect::native_4_3,0,4);
@@ -131,11 +141,12 @@ int main(int argc,char **argv) {
     } else if(scenario=="direct-present") {
         bind();
         stamp(30,DisplayAspect::native_4_3,0,4);
+        source::session().movie_packet();
         ps2::current_frame=30;ps2::gs::stamp_direct_present();
-        assert(ps2::gs::g_present_frame==30 && ps2::gs::g_present_aspect==0);
+        assert(ps2::gs::g_present_frame==30 && ps2::gs::g_present_aspect==0 && ps2::gs::g_present_movie);
         stamp(31,DisplayAspect::hor_plus_16_9,0,0,1);
         ps2::current_frame=31;ps2::gs::stamp_direct_present();
-        assert(ps2::gs::g_present_frame==31 && ps2::gs::g_present_aspect==1);
+        assert(ps2::gs::g_present_frame==31 && ps2::gs::g_present_aspect==1 && !ps2::gs::g_present_movie);
         assert(ps2::gs::queue::messages.empty());
         assert(source::seals==2 && source::begins==2);
     } else if(scenario=="missing-frame") {

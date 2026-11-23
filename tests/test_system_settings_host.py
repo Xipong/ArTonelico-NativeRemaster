@@ -16,7 +16,7 @@ def test_original_system_page_host_transaction(tmp_path):
     # scoped to the transaction and the page bridge.
     catalog = source.index('void load_pc_settings_text(', begin)
     bridge = source.index('bool g_system_settings = ', catalog)
-    audio = source.index('std::string audio_output_label(const std::string& exact) {')
+    audio = source.index('bool enumerate_audio_choices(')
     audio_end = source.index('// once per video frame (from pace)', audio)
     # Native binding capture/file writes are outside this settings transaction
     # fixture. Keep those boundaries unreachable; use real audio owners below.

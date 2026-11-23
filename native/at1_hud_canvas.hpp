@@ -179,10 +179,28 @@ class Builder {
 public:
     const window_ui::Canvas &pending() const noexcept {return pending_;}
     void reset() noexcept {pending_={};} // renderer reset owns the displayed slot
+    bool prepend_authored(const window_ui::Canvas &base,Submit submit) {
+        if(!submit || !base.authored_hud_base || !window_ui::valid(base) ||
+           base.owner_epoch!=hud_packets::epoch.load(std::memory_order_acquire) ||
+           base.space.display!=window_ui::display())return false;
+        const bool same=pending_.frame==base.frame && pending_.owner_epoch==base.owner_epoch;
+        if((same && (pending_.space!=base.space || pending_.authored_hud_base)) ||
+           (pending_.owner_epoch==base.owner_epoch && pending_.frame>base.frame))return false;
+        try {
+            // Fixed composition: field base beneath every overlay, including
+            // overlays already admitted for this frame.
+            auto next=base;
+            if(same)next.images.insert(next.images.end(),pending_.images.begin(),pending_.images.end());
+            if(!window_ui::valid(next) || !submit(next))return false;
+            pending_=std::move(next);return true;
+        } catch(const std::bad_alloc &) {return false;}
+    }
     bool append(const Pair &p,const CanvasSpace &space,const ImageQuad &image,Submit submit) {
         if(!submit || !metadata(p,space) || !hud_packets::current(p) ||
            space.display!=window_ui::display())return false;
         if(pending_.frame && p.first.epoch==pending_.owner_epoch && p.first.frame<pending_.frame)return false;
+        if(pending_.authored_hud_base && pending_.frame==p.first.frame &&
+           pending_.owner_epoch==p.first.epoch && pending_.space!=space)return false;
         const bool continuation=pending_.frame==p.first.frame && pending_.owner_epoch==p.first.epoch && pending_.space==space;
         if(continuation && pending_.images.size()>=256)return false;
         try {

@@ -77,6 +77,12 @@ class Pabe(unittest.TestCase):
    self.assertIn('polls=1 result=failed',failed)
    self.assertGreater(float(color.split('create_ms=')[1].split()[0]),5.0)
    self.assertGreater(float(failed.split('poll_ms=')[1].split()[0]),5.0)
+   for mode, outcome in [('batch-ready','ready'), ('batch-retry','retry_serial')]:
+    with self.subTest(mode=mode):
+     run=subprocess.run([str(binary),mode],env=dict(env,PS2_HW_PIPELINE_LOG='1'),capture_output=True,text=True)
+     self.assertEqual(run.returncode,0,run.stderr)
+     self.assertIn('result='+outcome,next(row for row in run.stderr.splitlines() if row.startswith('[hw-pipeline-startup]')))
+     self.assertEqual(run.stderr.count('result=pending_batch_validation'),11)
    for mode in ('startup', 'startup-dual', 'startup-retry', 'startup-recovered', 'startup-disabled'):
     with self.subTest(mode=mode):
      run=subprocess.run([str(binary),mode],env=dict(env,PS2_HW_PIPELINE_LOG='1'),capture_output=True,text=True)
@@ -86,17 +92,22 @@ class Pabe(unittest.TestCase):
       self.assertEqual(rows,[])
       continue
      retry=mode in ('startup-retry','startup-recovered')
-     cases=[(0,1,'0x00007035','frame=1310 command=7 primitive=0 setup=0 fbp=4480'),
-            (1,1,'0x00807035','frame=30226 command=6 primitive=180 setup=93 fbp=4480'),
-            (1,4,'0x04807034','frame=1309 command=2 primitive=0 setup=0 fbp=4480'),
-            (0,2,'0x00107013','frame=1342 command=7 primitive=10 setup=10 fbp=4480'),
-            (0,2,'0x00507213','frame=30529 command=24 primitive=203 setup=101 fbp=4480'),
-            (0,3,'0x00207313','frame=24502 command=2 primitive=13 setup=13 fbp=0')]
+     cases=[(0,0,1,'0x00007035','frame=1310 command=7 primitive=0 setup=0 fbp=4480'),
+            (0,1,1,'0x00807035','frame=30226 command=6 primitive=180 setup=93 fbp=4480'),
+            (0,1,4,'0x04807034','frame=1309 command=2 primitive=0 setup=0 fbp=4480'),
+            (0,0,2,'0x00107013','frame=1342 command=7 primitive=10 setup=10 fbp=4480'),
+            (0,0,2,'0x08107013','frame=1342 command=7 primitive=10 setup=10 fbp=4480'),
+            (0,0,2,'0x00507213','frame=30529 command=24 primitive=203 setup=101 fbp=4480'),
+            (0,0,3,'0x00207313','frame=24502 command=2 primitive=13 setup=13 fbp=0'),
+            (0,0,0,'0x00007802','frame=7 command=0 primitive=0 setup=0 fbp=4480'),
+            (0,0,1,'0x00017a35','frame=8182 command=2 primitive=2 setup=2 fbp=0'),
+            (1,0,0,'0x00037a35','frame=8182 command=2 primitive=2 setup=2 fbp=0'),
+            (0,0,3,'0x00607313','frame=33985 command=16 primitive=0 setup=0 fbp=0')]
      self.assertEqual(len(rows),len(cases)*(2 if retry else 1))
-     for i,(rgba8,bmode,key,site) in enumerate(cases):
+     for i,(depth,rgba8,bmode,key,site) in enumerate(cases):
       startup=rows[i]
       self.assertIn('site=startup ',startup)
-      self.assertIn(f'key={key} entry=fs depth=0 alpha=0 bmode={bmode} rgba8={rgba8} pabe=0',startup)
+      self.assertIn(f'key={key} entry=fs depth={depth} alpha=0 bmode={bmode} rgba8={rgba8} pabe=0',startup)
       self.assertIn('polls=1 result=failed' if retry else 'polls=0 result=ok',startup)
       if retry:
        self.assertIn(f'site=admit {site} key={key}',rows[i+len(cases)])

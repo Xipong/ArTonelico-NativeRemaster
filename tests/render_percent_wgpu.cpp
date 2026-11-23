@@ -13,7 +13,7 @@
 namespace {
 using U = std::uint32_t;
 constexpr U width = 640, height = 448, tile = 16;
-constexpr U ow = 2560, oh = 1440;
+
 std::atomic<unsigned> errors{0};
 WGPUStringView text(const char *p) { return {p, std::strlen(p)}; }
 void require(bool condition, const char *why) { if (!condition) throw std::runtime_error(why); }
@@ -102,13 +102,11 @@ struct GPU {
 
 int main(int argc, char **argv) {
     try {
-        require(argc == 7, "usage: render-percent-wgpu gs.wgsl blit.wgsl output-prefix percent-or-0 output-width output-height");
+        require(argc == 7, "usage: render-percent-wgpu gs.wgsl blit.wgsl output-prefix diagnostic-gs-grid output-width output-height");
         using namespace ps2::gs;
         namespace v = ps2::native_video;
-        const int percent = std::stoi(argv[4]);
-        const auto rect = v::fit(ow, oh, true);
-        const U scale = percent ? v::raster_plan(rect, width, height, percent, 6).scale : 1;
-        require(scale > 0, "invalid plan");
+        const U scale = std::stoul(argv[4]); // Explicit legacy shader control, not a PLAYER render preset.
+        require(scale > 0 && scale <= v::kMaxScale, "invalid diagnostic grid");
         const U out_w = std::stoul(argv[5]), out_h = std::stoul(argv[6]);
         require(out_w > 0 && out_h > 0 && out_w <= 4096 && out_h <= 4096 && out_w % 64 == 0, "invalid readback extent");
         const U sx = width * scale, sy = height * scale;
@@ -193,7 +191,7 @@ int main(int argc, char **argv) {
         auto rp = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT; rp.vertex.module = blit; rp.vertex.entryPoint = text("vs"); rp.fragment = &frag;
         auto pipe = wgpuDeviceCreateRenderPipeline(gpu.device, &rp);
         auto uniform = gpu.buffer(32, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
-        U words[] = {sx, sy, at, 0, 0, out_w, out_h, v::presentation_options(0, percent != 0)};
+        U words[] = {sx, sy, at, 0, 0, out_w, out_h, v::presentation_options(0, scale != 1)};
         wgpuQueueWriteBuffer(gpu.queue, uniform, 0, words, sizeof words);
         auto bl = wgpuRenderPipelineGetBindGroupLayout(pipe, 0);
         bindings[0].buffer = buffers[5]; bindings[0].size = sizes[5];
@@ -219,7 +217,7 @@ int main(int argc, char **argv) {
         auto cmd = wgpuCommandEncoderFinish(enc, nullptr); wgpuQueueSubmit(gpu.queue, 1, &cmd);
         gpu.dump(raw, raw_size, std::string(argv[3]) + "-raster.rgba");
         gpu.dump(screen, out_w * out_h * 4, std::string(argv[3]) + "-screen.rgba");
-        std::cout << "PASS complete raster/display/blit percent=" << percent << " scale=" << scale
+        std::cout << "PASS complete raster/display/blit diagnostic scale=" << scale
                   << " GS=" << sx << 'x' << sy << " output=" << out_w << 'x' << out_h << " api_errors=" << errors << '\n';
         return 0;
     } catch (const std::exception &e) { std::cerr << "FAIL: " << e.what() << '\n'; return 1; }

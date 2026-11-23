@@ -13,6 +13,27 @@ module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 BASE='[ee] halted: frame limit reached\n[ee] stopped after 1200 frames\n[pace] 1077 new pictures; held 0 times (pace: off)\n'
 
 
+@pytest.mark.parametrize('stdout,stderr,retried', [
+    ('', '<3>WSL ERROR: UtilAcceptVsock:273: accept4 failed 110\n', True),
+    ('{"ok":false}', '<3>WSL ERROR: UtilAcceptVsock:273: accept4 failed 110\n', False),
+    ('', 'native argument error', False),
+])
+def test_wsl_retry_is_confined_to_interop_failure_at_dry_run(monkeypatch,stdout,stderr,retried):
+    monkeypatch.setenv('WSL_INTEROP','/run/WSL/1_interop')
+    monkeypatch.setattr(Path,'is_file',lambda p: p==Path('/init'))
+    calls=[]
+    def run(argv, **options):
+        calls.append(argv)
+        return (subprocess.CompletedProcess(argv,1,stdout,stderr) if len(calls)==1
+                else subprocess.CompletedProcess(argv,0,'{"ok":true}',''))
+    monkeypatch.setattr(module.subprocess,'run',run)
+    launcher=Path('/qa/PC player/ArTonelico.exe')
+    result=module.launcher_dry_run(launcher,['--game-data',r'C:\可移植版\game-data'])
+    assert calls[0]==[str(launcher),'--game-data',r'C:\可移植版\game-data','--dry-run']
+    assert calls[1:]==([['/init',*calls[0]]] if retried else [])
+    assert result.returncode==(0 if retried else 1)
+
+
 def test_receipt_keeps_device_loss_separate_from_capture_failure():
     startup = '[gpu] adapter request failed (3): Validation Error\n'
     fault = ('Error in wgpuTextureRelease: Validation Error\n\n'
@@ -289,6 +310,25 @@ def public_probe(tmp_path, monkeypatch):
         return code, report
 
     return execute
+
+
+@pytest.mark.parametrize('bound,ok', [('7980:8020', True), ('7980:8100', False), ('8000:9999', False), (None, True)])
+def test_encounter_diagnostic_in_owned_windows_environment(public_probe, monkeypatch, bound, ok):
+    name = 'AT1_QA_ENCOUNTER_KICKS'
+    if bound is None:
+        monkeypatch.delenv(name, raising=False)
+    else:
+        monkeypatch.setenv(name, bound)
+    monkeypatch.delenv('WSLENV', raising=False)
+    cfg = Path(module.os.environ['AGENT_OUT_DIR'])/'private-launch.json'
+    if not ok:
+        with pytest.raises(SystemExit):
+            public_probe('--frames', '8120')
+        assert not cfg.exists()
+    else:
+        code, _ = public_probe('--frames', '8120')
+        assert code == 0
+        assert json.loads(cfg.read_text())['environment'].get(name) == bound
 
 
 def test_terminal_gpu_loss_invalidates_otherwise_successful_run(public_probe):

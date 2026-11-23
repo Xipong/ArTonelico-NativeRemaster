@@ -9,6 +9,7 @@
 #include "ps2/vu_live.hpp"
 #include "at1_text_overlay.hpp"
 #include "at1_text_bootstrap.hpp"
+#include "at1_ui_text.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_fastboot.hpp"
 #include "at1_native_resources.hpp"
@@ -42,6 +43,8 @@ namespace ps2::at1_desktop_pointer {void finish_diagnostics();}
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <future>
+#include <optional>
 #include <string>
 #include <stdexcept>
 #include <string_view>
@@ -595,6 +598,14 @@ static int run_threads_headless(const std::function<int()> &emulate) {
 }
 
 static int run_game(int argc, char **argv) {
+    using BootClock = std::chrono::steady_clock;
+    const bool boot_profile = ps2::os::env("AT1_BOOT_PROFILE") == "1";
+    const auto boot_mark = [boot_profile](const char *stage) {
+        if (boot_profile) std::fprintf(stderr, "[boot-profile] stage=%s ns=%lld\n", stage,
+            static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                BootClock::now().time_since_epoch()).count()));
+    };
+    boot_mark("host-enter");
     // first: what can go wrong from here on is reported (crash::install), and this thread keeps stack for the report
 #ifdef _WIN32
     ps2::host::reserve_crash_stack();
@@ -739,6 +750,7 @@ static int run_game(int argc, char **argv) {
         std::unique(ps2::g_options.frame_capture_frames.begin(), ps2::g_options.frame_capture_frames.end()),
         ps2::g_options.frame_capture_frames.end());
 
+    boot_mark("mount-begin");
     std::string why;
     if (!ps2::host::prepare_direct_disc(program, ps2::g_options.disc_path, args[0], why)) {
         std::fprintf(stderr, "[game-data] %s\n", why.c_str());
@@ -746,6 +758,7 @@ static int run_game(int argc, char **argv) {
     }
     ps2::g_options.program_path = program;
 
+    boot_mark("mount-ready");
     // The image can be on another drive, and a portable runner need not be in the build tree. --game-dir names the folder
     // port.sh made independently of both paths. Otherwise keep looking around the ELF, then beside the image, as before.
     std::error_code error;
@@ -763,6 +776,41 @@ static int run_game(int argc, char **argv) {
     game_dir = game_dir.lexically_normal();
     ps2::g_options.game_dir = ps2::os::utf8(game_dir);
     const std::filesystem::path data_dir = game_dir.empty() ? program_file.parent_path() : game_dir;
+
+    struct BootRead {
+        std::vector<std::uint8_t> bytes;
+        const char *error = nullptr;
+    };
+    const auto read_boot = [path = ps2::os::path(program), boot_mark]() -> BootRead {
+        boot_mark("elf-read-begin");
+        std::ifstream file;
+#ifdef _WIN32
+        // Limit small UNC refills for the ~10 MB installed ELF on Windows.
+        file.rdbuf()->pubsetbuf(nullptr, 256 * 1024);
+#endif
+        file.open(path, std::ios::binary | std::ios::ate);
+        const auto size = file ? file.tellg() : std::streampos(-1);
+        if (size <= 0 || std::uint64_t(size) > (64u << 20))
+            return {{}, "cannot read bounded actual ELF"};
+        BootRead result;
+        result.bytes.resize(std::size_t(size));
+        file.seekg(0);
+        if (!file.read(reinterpret_cast<char *>(result.bytes.data()), size))
+            return {{}, "actual ELF read failed"};
+        boot_mark("elf-read-ready");
+        return result;
+    };
+    std::future<BootRead> boot_read;
+    std::optional<BootRead> early_elf;
+    std::optional<std::uint32_t> early_entry;
+    // Joining on early exit happens before early_elf (the worker's input) dies.
+    std::future<std::pair<bool, std::string>> text_prepare;
+#if defined(_WIN32) && defined(PS2_WINDOW)
+    if (window) {
+        try { boot_read = std::async(std::launch::async, read_boot); }
+        catch (const std::system_error &) {} // use the normal synchronous read
+    }
+#endif
 
 #ifdef PS2_WINDOW
     // Playing records the vector programs that are not compiled into this build into the vu1 and vu0 folders of the game that
@@ -783,6 +831,7 @@ static int run_game(int argc, char **argv) {
     if (window && ps2::os::env("PS2_WINDOW_TITLE").empty())
         if (const std::string serial = disc_serial(program); !serial.empty()) ps2::os::set_env("PS2_WINDOW_TITLE", serial);
     if (window && !open_window(fullscreen)) return 1;
+    if (window) boot_mark("window-ready");
     if (window) ps2::crash::enter_thread(ps2::crash::Thread::Gpu);  // this thread shows the pictures from now on
 #endif
     // Vector programs the build does not know are compiled in the background while the game runs (docs/vu-live.md). On in a window,
@@ -810,26 +859,22 @@ static int run_game(int argc, char **argv) {
         }
     }
     const auto emulate = [&]() -> int {
+        boot_mark("graphics-ready");
         ps2::crash::enter_thread(ps2::crash::Thread::Game);  // the emulation thread (named again in ps2::run, the same name)
         ps2::crash::test_here("emu");
         std::uint32_t entry = 0;
-        std::vector<std::uint8_t> direct_elf;
         // Load and bind the SAME byte buffer, not a second path read after
         // the image was loaded. Keep this bounded and Unicode-native.
-        std::ifstream file(ps2::os::path(program), std::ios::binary | std::ios::ate);
-        const auto size = file ? file.tellg() : std::streampos(-1);
-        if (size <= 0 || std::uint64_t(size) > (64u << 20)) {
-            std::fprintf(stderr, "[at1-wide] cannot read bounded actual ELF\n");
+        if (!early_elf) early_elf = boot_read.valid() ? boot_read.get() : read_boot();
+        auto &elf_input = *early_elf;
+        if (elf_input.error) {
+            std::fprintf(stderr, "[at1-wide] %s\n", elf_input.error);
             return 2;
         }
-        direct_elf.resize(std::size_t(size));
-        file.seekg(0);
-        if (!file.read(reinterpret_cast<char *>(direct_elf.data()), size)) {
-            std::fprintf(stderr, "[at1-wide] actual ELF read failed\n");
-            return 2;
-        }
+        auto &direct_elf = elf_input.bytes;
         const std::span<const std::uint8_t> loaded_bytes = direct_elf;
-        const bool loaded = ps2::load_elf(loaded_bytes, entry);
+        if (early_entry) entry = *early_entry;
+        const bool loaded = early_entry || ps2::load_elf(loaded_bytes, entry);
         if (!loaded) {
             std::fprintf(stderr, "cannot load %s\n", program.c_str());
             return 1;
@@ -847,6 +892,7 @@ static int run_game(int argc, char **argv) {
         // The successful supports_elf check above computed the hash from the
         // SAME bytes just loaded into EE, not from a filename/launcher assertion.
         const auto verified_loaded_elf_sha256 = ps2::at1_pointer::retail_sha256;
+        boot_mark("ee-elf-bound");
         // game_dir is USER DATA, not the imported assets directory. Native data
         // owns boot.elf/fonts siblings even when userdata is redirected.
         const auto resource_path = ps2::os::path(ps2::g_options.disc_path).parent_path() / "fonts.at1res";
@@ -1028,11 +1074,26 @@ static int run_game(int argc, char **argv) {
                 return 2;
             }
             std::fprintf(stderr, "[at1-wide] native Hor+ view enabled; original camera matrices and source data remain unchanged\n");
+        } else if (window && opening_cold && ps2::disc::is_native_data()) {
+            // The authored field HUD is a window layer even in classic 4:3.
+            // Binding does not activate Hor+, its frame owner, or GS edits.
+            if (!ps2::at1_widescreen::session().bind_encounter_cold_boot(loaded_bytes, text_error))
+                std::fprintf(stderr, "[at1-encounter-source] classic startup fallback: %s\n", text_error.c_str());
         }
         // Bundled direct-ELF boot still owns a real logical disc. Bind text/UI/
         // names to the SAME loaded ELF bytes and its open RPK, not an extracted
         // directory or a second ELF read.
-        if (!ps2::at1_text::configure_from_environment(program, ps2::disc::is_native_data(), loaded_bytes, text_error)) {
+        bool text_ok;
+        if (text_prepare.valid()) {
+            auto [ok, reason] = text_prepare.get();
+            text_ok = ok;
+            if (!ok) text_error = std::move(reason);
+        } else {
+            boot_mark("text-bind-begin");
+            text_ok = ps2::at1_text::configure_from_environment(program, ps2::disc::is_native_data(), loaded_bytes, text_error);
+            boot_mark("text-bind-end");
+        }
+        if (!text_ok) {
             std::fprintf(stderr, "[at1-text] startup refused: %s\n", text_error.c_str());
             return 2;
         }
@@ -1041,6 +1102,7 @@ static int run_game(int argc, char **argv) {
             return 2;
         }
         std::vector<std::uint8_t>().swap(direct_elf);
+        boot_mark("ee-boot");
         ps2::boot(entry, args);
         if (load_path == "newest") {  // the newest quick save (F5) of this game
             load_path = ps2::quick_newest_state();
@@ -1057,6 +1119,9 @@ static int run_game(int argc, char **argv) {
         } else {
             ps2::record_begin_run();
         }
+#ifdef _WIN32
+        if (window && ps2::disc::is_native_data()) ps2::at1_ui_text::prepare_label_font();
+#endif
         const auto run_session = [&]() -> int {
             struct DiagnosticExit {~DiagnosticExit(){ps2::at1_desktop_pointer::finish_diagnostics();}} diagnostic_exit;
             try {
@@ -1090,8 +1155,15 @@ static int run_game(int argc, char **argv) {
 #ifdef PS2_PROFILE
         const char *profile = std::getenv("PS2_PROFILE");
         const char *profile_from = std::getenv("PS2_PROFILE_FROM");
+#ifdef _WIN32
+        const bool ee_cpu_trace = start_at1_ee_cpu_trace();
+        if (ee_cpu_trace) profile = nullptr;  // Never suspend the EE from two independent profilers.
+#endif
         if (profile) start_profile(profile_from ? std::strtoull(profile_from, nullptr, 10) : 0);
         const int result = run_session();
+#ifdef _WIN32
+        if (ee_cpu_trace) write_at1_ee_cpu_trace();
+#endif
         if (profile) write_profile(profile);
         ps2::flush_memory_card();
         if (strict_native_adx&&result!=0) return result;
@@ -1108,6 +1180,33 @@ static int run_game(int argc, char **argv) {
     };
 #ifdef PS2_WINDOW
     if (window) {
+#ifdef _WIN32
+        if (ps2::disc::is_native_data() && load_path.empty() && ps2::g_options.replay_path.empty() && ps2::at1_text::requested()) {
+            early_elf = boot_read.valid() ? boot_read.get() : read_boot();
+            if (early_elf->error) {
+                std::fprintf(stderr, "[at1-wide] %s\n", early_elf->error);
+                return 2;
+            }
+            // Complete the ordinary checked cold ELF load before preparing
+            // text, not after it has armed the warm-reload refusal. There are
+            // no guest/VU/render threads yet. No bypass of load_elf's guard.
+            std::uint32_t entry;
+            if (!ps2::load_elf(early_elf->bytes, entry)) {
+                std::fprintf(stderr, "cannot load %s\n", program.c_str());
+                return 1;
+            }
+            early_entry = entry;
+            try {
+                text_prepare = std::async(std::launch::async, [&early_elf, &program, boot_mark] {
+                    boot_mark("text-bind-begin");
+                    std::string why;
+                    const bool ok = ps2::at1_text::configure_from_environment(program, true, early_elf->bytes, why);
+                    boot_mark("text-bind-end");
+                    return std::pair(ok, std::move(why));
+                });
+            } catch (const std::system_error &) {} // the game-thread bind remains required
+        }
+#endif
         log_machine();
         return run_window(emulate);
     }

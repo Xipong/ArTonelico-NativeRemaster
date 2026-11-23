@@ -206,8 +206,12 @@ class ShaderStartupCPU(unittest.TestCase):
         # Leave registration intact and fail if startup ever calls it.
         atlas_signature = 'static void draw_atlas_cell_u(const State &, const Vertex *, int, atlas_dma::Cell)'
         atlas = scope(production, 'static void draw_atlas_cell_u(const State &st,')
+        # Model only discovery of a side-by-side Windows compiler DLL. Backend
+        # selection, descriptor configuration, and scheduling still use gpu.cpp.
+        dxc = scope(production, 'static std::string find_dxc()')
         (Path(out) / 'shader_startup_gpu.inc').write_text(
-            production.replace(atlas, atlas_signature + ' { std::abort(); }', 1))
+            production.replace(atlas, atlas_signature + ' { std::abort(); }', 1).replace(dxc,
+                'static std::string find_dxc() { return std::getenv("AT1_FAKE_DXC") ? "fake-dxcompiler.dll" : ""; }', 1))
         cmd = [*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
                '-I' + str(RUNTIME / 'runtime/src'), '-I' + str(RUNTIME / 'runtime/include'),
                '-I' + str(Path(out)), '-I' + str(gpu.parent),
@@ -238,14 +242,34 @@ class ShaderStartupCPU(unittest.TestCase):
 
     def test_synchronous_production_init_returns_to_launcher_and_joins_failed_shader_work(self):
         for failure in ('render', 'unavailable', 'capacity', 'drawable', 'buffer', 'hd', 'module', 'pipeline',
-                        'mip-null', 'mip-validation', 'mip-oom', 'success', 'success-no-mip',
-                        'blocked-scene-boundary', 'allowed-scene-boundary'):
+                        'mip-null', 'mip-validation', 'mip-oom', 'native-null', 'native-validation', 'two-scoped-errors',
+                        'success', 'success-no-mip', 'dxc-default', 'dxc-no-fma',
+                        'authored-material', 'blocked-scene-boundary', 'allowed-scene-boundary'):
             with self.subTest(failure=failure):
                 proc = self.run_case('init-' + failure)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn('production initialization returned to launcher: PASS', proc.stdout)
+                if failure == 'two-scoped-errors':
+                    self.assertEqual(proc.stderr.count('scoped compilation failure with non-null handle'), 2)
                 if failure == 'blocked-scene-boundary':
                     self.assertIn('initial drawable 4096x2304 at 200% exceeds native scene GPU limits', proc.stderr)
+
+    def test_native_density_and_gs_compatibility_grid_are_independent(self):
+        for mode in ('100', '125', '125-classic', 'headless-default', 'headless-4', 'headless-invalid'):
+            with self.subTest(mode=mode):
+                proc = self.run_case('density-' + mode)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                if not mode.startswith('headless-'):
+                    self.assertIn('[video] GS compatibility grid 1x (canonical)', proc.stderr)
+                    self.assertIn('[video] native PC scene: render ', proc.stderr)
+                    self.assertIn('GS fallback raster: 640x448 distinct samples -> 1918x1439 fitted output', proc.stderr)
+                    self.assertIn('GS fallback raster: 640x224 distinct samples/field -> 1918x1439 fitted output', proc.stderr)
+                else:
+                    self.assertNotIn('[video] native PC scene: render ', proc.stderr)
+                    if mode == 'headless-4':
+                        self.assertIn('GS compatibility grid 4x (headless PS2_SCALE)', proc.stderr)
+                    if mode == 'headless-invalid':
+                        self.assertIn('headless PS2_SCALE must be an integer in 1..6', proc.stderr)
 
     def test_production_selection_cleanup_features_and_mip_routes(self):
         proc = self.run_case()

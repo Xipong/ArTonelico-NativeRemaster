@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RT = ROOT / 'upstream/runtime/runtime'
 sys.path.insert(0, str(ROOT / 'tools'))
 import instrument_fastboot_units as fastboot  # pyright: ignore[reportMissingImports]
+import instrument_text_units as text  # pyright: ignore[reportMissingImports]
 import instrument_widescreen_units as wide  # pyright: ignore[reportMissingImports]
 
 
@@ -38,11 +39,15 @@ def generate_slice(number, text, ranges, stubs=(), name=None):
 
 def test_retail_scene_polygon_side_clip(tmp_path):
     seed = os.environ.get('AT1_WIDE_GENERATED')
+    raw = os.environ.get('AT1_GENERATED')
     elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
-    if not seed or not elf.is_file():
-        pytest.skip('set AT1_WIDE_GENERATED to exact retail text-stage AOT and supply AT1_ELF')
-    assert seed
-    seed = Path(seed)
+    if not (seed or raw) or not elf.is_file():
+        pytest.skip('exact retail AT1_ELF and raw AT1_GENERATED (or bound AT1_WIDE_GENERATED) required')
+    if seed:
+        seed = Path(seed)
+    else:
+        seed = tmp_path / 'text'
+        text.instrument(raw, seed, elf, text.snapshot(raw, elf))
     initial = wide.read_inputs(seed)
     # Reuse the private source receipt, not an ad-hoc snapshot blessing bytes.
     predecessor = json.loads(initial['at1-text-instrumentation.json'])

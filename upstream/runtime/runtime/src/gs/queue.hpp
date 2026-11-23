@@ -7,7 +7,7 @@
 
 namespace ps2::gs::queue {
 
-enum Type : std::uint32_t { kWrap, kGif, kGifReset, kReset, kSoftReset, kVblank, kPresent, kDownload, kVif1, kVif1Write, kVuReset, kState, kVuFence, kDownloadAsync, kPath3Idle, kNativeUi, kGifNative, kGifScene, kModelOwnership, kGifAtlas };
+enum Type : std::uint32_t { kWrap, kGif, kGifReset, kReset, kSoftReset, kVblank, kPresent, kDownload, kVif1, kVif1Write, kVuReset, kState, kVuFence, kDownloadAsync, kPath3Idle, kNativeUi, kGifNative, kGifScene, kModelOwnership, kGifAtlas, kAuthoredScene, kNativeText, kAuthoredBand };
 
 enum class Role { Emulation, Vu, Render };
 
@@ -27,6 +27,10 @@ public:
     bool active() const { return capacity_ != 0; }
     bool empty() const { return head_.load(std::memory_order_acquire) == tail_.load(std::memory_order_acquire); }  // everything published is done (a message is popped after its work)
     void post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes);
+    // Optional inline work: never spill or wait for space. Refusal leaves the
+    // current batch unpublished and does not reserve a message.
+    [[nodiscard]] bool try_post(Type type, std::uint32_t arg0, std::uint32_t arg1,
+                                const void *data, std::uint32_t bytes) noexcept;
     // One item, with an optional bounded trailer. If adding it would spill,
     // post only the original payload; observation must not force allocation.
     void post_with_trailer(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes,
@@ -40,7 +44,11 @@ public:
     }
     bool peek(Header &header, const std::uint8_t *&payload);
     void pop(const Header &header);
+    // Take before checking external work. Unlike ring publication, wake()
+    // does not change head_; the ticket carries it through to the wait.
+    std::uint32_t wake_ticket() const { return posted_.load(std::memory_order_acquire); }
     void wait_for_work(int timeout_ms);
+    void wait_for_work(int timeout_ms, std::uint32_t observed_wake);
     void wake();
 
     static constexpr std::uint64_t kBatchBytes = 16u << 10;
@@ -50,8 +58,8 @@ public:
     static constexpr std::uint32_t kSpilled = 0x80000000u;
 
 private:
-    template<bool WithTrailer=false>
-    void put(const Header &header, const void *data, std::uint32_t ring_bytes,
+    template<bool WithTrailer=false, bool WaitForSpace=true>
+    bool put(const Header &header, const void *data, std::uint32_t ring_bytes,
              const void *trailer=nullptr, std::uint32_t trailer_bytes=0);
     void note_post(Type type, std::uint32_t bytes);
     void post_spilled(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes);

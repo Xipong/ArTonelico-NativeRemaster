@@ -112,6 +112,15 @@ void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *d
     note_post(type,bytes);
 }
 
+bool Ring::try_post(Type type, std::uint32_t arg0, std::uint32_t arg1,
+                    const void *data, std::uint32_t bytes) noexcept {
+    if (type == kWrap || (type & kSpilled) || (bytes && !data) ||
+        sizeof(Header) + align16(bytes) > spill_above_) return false;
+    if (!put<false, false>(Header{type, bytes, arg0, arg1}, data, bytes)) return false;
+    note_post(type, bytes);
+    return true;
+}
+
 void Ring::post_with_trailer(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes,
                              const void *trailer, std::uint32_t trailer_bytes) {
     const auto total=std::uint64_t(bytes)+trailer_bytes;
@@ -130,8 +139,8 @@ void Ring::note_post(Type type, std::uint32_t bytes) {
 
 // Writes and publishes one message. The payload and optional trailer are
 // copied before advancing the head; the existing one-quarter limit still holds.
-template<bool WithTrailer>
-void Ring::put(const Header &header, const void *data, std::uint32_t ring_bytes,
+template<bool WithTrailer, bool WaitForSpace>
+bool Ring::put(const Header &header, const void *data, std::uint32_t ring_bytes,
                const void *trailer, std::uint32_t trailer_bytes) {
     const std::uint64_t need = sizeof(Header) + align16(WithTrailer?header.bytes:ring_bytes);
     std::uint64_t head = write_;
@@ -141,7 +150,10 @@ void Ring::put(const Header &header, const void *data, std::uint32_t ring_bytes,
     // need <= capacity / 4, so the tail waited for is never past the head: with a wrap pos > capacity - need >= need.
     if (head + pad + need - tail_seen_ > capacity_) [[unlikely]] {
         tail_seen_ = tail_.load(std::memory_order_acquire);
-        if (head + pad + need - tail_seen_ > capacity_) wait_for_space(head + pad + need - capacity_);
+        if (head + pad + need - tail_seen_ > capacity_) {
+            if constexpr (!WaitForSpace) return false;
+            else wait_for_space(head + pad + need - capacity_);
+        }
     }
     if (pad) {
         const Header wrap{kWrap, 0, 0, 0};
@@ -154,6 +166,7 @@ void Ring::put(const Header &header, const void *data, std::uint32_t ring_bytes,
     if constexpr (WithTrailer) std::memcpy(at + sizeof header + ring_bytes, trailer, trailer_bytes);
     write_ = head + need;
     if (!holding_ || write_ - published_ >= kBatchBytes) publish();
+    return true;
 }
 
 // A message too big for the ring: its data goes to a heap copy, the ring carries the header (type marked kSpilled, the real size) and the
@@ -273,6 +286,11 @@ static int spin_us() {
 }
 
 void Ring::wait_for_work(int timeout_ms) {
+    wait_for_work(timeout_ms,wake_ticket());
+}
+
+void Ring::wait_for_work(int timeout_ms, std::uint32_t seen) {
+    if (wake_ticket() != seen) return;
 #if (defined(__linux__) || defined(_WIN32))
     if (const int us = spin_us(); us > 0) {
         const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(us);
@@ -288,11 +306,10 @@ void Ring::wait_for_work(int timeout_ms) {
 #endif
     // The other half of the pair in publish(): the flag store and the head load are seq_cst, so either the producer sees the flag
     // and wakes this thread, or this sees its new head and does not sleep.
-    const std::uint32_t seen = posted_.load(std::memory_order_acquire);
     consumer_waiting_.store(1, std::memory_order_seq_cst);
     if (producer_waiting_.load(std::memory_order_seq_cst)) wake_producer();
     head_seen_ = head_.load(std::memory_order_seq_cst);
-    if (head_seen_ != read_) {
+    if (head_seen_ != read_ || wake_ticket() != seen) {
         consumer_waiting_.store(0, std::memory_order_relaxed);
         return;
     }

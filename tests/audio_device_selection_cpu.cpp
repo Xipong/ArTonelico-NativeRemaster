@@ -10,6 +10,10 @@
 #include <sstream>
 #include <string>
 #include <vector>
+namespace ps2 {
+std::uint64_t frames_run(){return 0;}
+namespace os {std::string env(const char* name){const auto* value=SDL_getenv(name);return value?value:"";}}
+}
 ps2sound::OutputDeviceRecovery g_audio;
 ps2sound::SoundPipe *g_pipe=nullptr;
 std::atomic<int> g_beep_request{0};

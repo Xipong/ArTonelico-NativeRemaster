@@ -85,11 +85,10 @@ int main(int argc,char**argv){
  assert(run(page::Command::apply)&&!g_settings.preview&&calls==4);
  assert(at1_player_settings::read_player(g_settings.path).at("language")=="japanese");
 
- // The installed walls row only belongs to Advanced display and uses the
+ // The installed walls row belongs to Content packs and uses the
  // restart transaction. Original, cancellation, and old INI keys survive.
  using walls=at1_player_settings::WallTextures;
  assert(run(page::Command::cancel)&&run(page::Command::begin)&&run(page::Command::advanced));
- assert(page::row_commands(true)[1]==page::Command::display);
  assert(!run(page::Command::wall_textures));
  assert(run(page::Command::cancel));
  saved=at1_player_settings::read_player(g_settings.path);
@@ -97,18 +96,54 @@ int main(int argc,char**argv){
  at1_player_settings::atomic_ini(g_settings.path,saved);
  g_settings.boot.wall_textures=g_settings.current.wall_textures=walls::original;
  assert(run(page::Command::begin)&&!run(page::Command::wall_textures));
- assert(run(page::Command::advanced)&&page::row_commands(true,false,true)[1]==page::Command::wall_textures);
+ assert(run(page::Command::advanced)&&!run(page::Command::wall_textures));
+ assert(run(page::Command::display)); g_system_packs=true;
+ assert(page::row_commands(true,true,true,false,false,true,true)[4]==page::Command::wall_textures);
  assert(run(page::Command::wall_textures)&&g_settings.draft.wall_textures==walls::installed&&g_settings.restart_only());
  assert(run(page::Command::cancel)&&at1_player_settings::read_player(g_settings.path)==saved);
- assert(run(page::Command::begin)&&run(page::Command::advanced)&&run(page::Command::wall_textures));
+ assert(run(page::Command::begin)&&run(page::Command::display)); g_system_packs=true;
+ assert(run(page::Command::wall_textures));
  assert(run(page::Command::apply)&&!g_settings.preview&&calls==4);
  saved=at1_player_settings::read_player(g_settings.path);
  assert(saved.at("wall_textures")=="installed"&&saved.at("textures")=="legacy custom textures");
  assert(g_settings.boot.wall_textures==walls::original&&g_settings.note=="Saved. Restart to apply.");
  g_settings.boot.wall_textures=g_settings.current.wall_textures=at1_player_settings::wall_textures(saved.at("wall_textures"));
- assert(run(page::Command::cancel)&&run(page::Command::begin)&&run(page::Command::advanced));
+ assert(run(page::Command::cancel)&&run(page::Command::begin)&&run(page::Command::display)); g_system_packs=true;
  assert(run(page::Command::wall_textures)&&run(page::Command::apply));
  assert(at1_player_settings::read_player(g_settings.path).at("wall_textures")=="original"&&calls==4);
+ // Real host route: moving in the menu edits only the draft and never the FPS cap.
+ using namespace at1_player_settings;
+ assert(run(page::Command::cancel)&&run(page::Command::begin));
+ assert(!run(page::Command::interpolation_hz));
+ assert(run(page::Command::display)&&run(page::Command::advanced));
+ assert(page::row_commands(true)[1]==page::Command::interpolation_hz);
+ const auto persisted = read_player(g_settings.path);
+ const int cap = g_settings.current.fps;
+ for (int rate : {120,144,165,200,240,0}) {
+     assert(run(page::Command::interpolation_hz));
+     assert(g_settings.draft.interpolation_hz==rate && g_settings.draft.fps==cap && calls==4);
+ }
+ assert(run(page::Command::interpolation_hz,-1) && g_settings.draft.interpolation_hz==240);
+ assert(run(page::Command::cancel) && calls==4 && read_player(g_settings.path)==persisted);
+ assert(run(page::Command::begin)&&run(page::Command::display)&&run(page::Command::advanced));
+ assert(run(page::Command::interpolation_hz,-1));
+ assert(run(page::Command::apply)&&g_settings.preview&&live.interpolation_hz==240&&live.fps==cap);
+ assert(read_player(g_settings.path)==persisted&&!run(page::Command::interpolation_hz));
+ assert(g_settings.tick(101,false,setter) && live.interpolation_hz==0 && live.fps==cap);
+ assert(read_player(g_settings.path)==persisted);
+ assert(run(page::Command::interpolation_hz,-1));
+ assert(run(page::Command::apply)&&run(page::Command::apply)&&g_settings.current.interpolation_hz==240);
+ auto expected = persisted; expected["interpolation_hz"]="240";
+ assert(read_player(g_settings.path)==expected);
+ assert(run(page::Command::interpolation_hz) && run(page::Command::apply));
+ assert(live.interpolation_hz==0 && live.fps==cap);
+ assert(run(page::Command::cancel) && live.interpolation_hz==240 && read_player(g_settings.path)==expected);
+ for(auto invalid : {"", "060", "0240", "60", "241", "-120", "+120", "120 Hz", "120.0"}) {
+     bool refused = false;
+     try { (void)parse(std::string("[launcher]\ninterpolation_hz=")+invalid+"\n"); }
+     catch(const std::runtime_error&) { refused = true; }
+     assert(refused);
+ }
 }
 '''
     src=tmp_path/'advanced.cpp';src.write_text(code.replace('/*ROUTE*/',route));exe=tmp_path/'advanced'

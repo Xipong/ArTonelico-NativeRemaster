@@ -1,0 +1,3 @@
+LIBRARY at1-vk-cache
+EXPORTS
+    vkNegotiateLoaderLayerInterfaceVersion

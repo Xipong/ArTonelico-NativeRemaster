@@ -47,17 +47,16 @@ void check(bool ok, const char *why) { if (!ok) throw std::runtime_error(why); }
 struct Frame { unsigned buttons, selected; bool focus_lost = false, reset_host = false; };
 std::vector<Frame> frames;
 unsigned frame = 0, draws = 0, requests = 0, begins = 0, cancels = 0, applied = 0, keeps = 0;
-unsigned text_widgets = 0, focus_rollbacks = 0, glyph_lookups = 0, glyph_copies = 0;
+unsigned text_markers = 0, focus_rollbacks = 0;
 unsigned chrome_lists = 0, chrome_records = 0, chrome_slot = 0;
 std::uint32_t chrome_start = 0;
-std::set<std::uint16_t> seen_pairs;
 std::string diagnostic_note;
-std::string fallback_note;
 bool saw_pc_entry = false, saw_pc_title = false, expected_page = false;
 bool native_mode = false, reject_native = false, suspend_flush = false, widescreen = false;
 unsigned native_canvases = 0, native_attempts = 0, native_flushes = 0, native_flush_yields = 0;
 unsigned wide_child_canvases = 0;
 unsigned japanese_pages = 0, japanese_canvases = 0, japanese_ink = 0;
+unsigned interpolation_commands = 0;
 bool japanese = false, japanese_subpage = false;
 const char *visual_output = nullptr;
 unsigned help_frames = 0, help_slices = 0;
@@ -161,6 +160,7 @@ menu::HostView host_view() {
     v.width = settings.draft.width; v.height = settings.draft.height;
     v.fullscreen = settings.draft.fullscreen; v.fps = settings.draft.fps;
     v.cursor = settings.draft.cursor; v.render_percent = settings.draft.render_percent;
+    v.interpolation_hz = settings.draft.interpolation_hz;
     std::snprintf(v.note.data(), v.note.size(), "%s",
                   diagnostic_note.empty() ? settings.note.c_str() : diagnostic_note.c_str());
     return v;
@@ -172,68 +172,7 @@ void font_call(Cpu &c, unsigned pc) {
     gen::unit_000C(c, gen::entries_000C[(pc - 0x130000) / 4], 0);
     check(c.pc == 0x1234, "font consumer did not return");
 }
-std::string consume_text(std::uint32_t widget) {
-    // Execute the actual type-15 style/geometry path, not just its pointer copy.
-    Cpu c{}; c.r[29].sd[0] = 0x017e0000;
-    c.r[28].sd[0] = at1_system_page_binding.global_pointer;
-    c.r[21].sd[0] = widget; c.budget = 1000000;
-    bool boundary = false;
-    try { gen::unit_0005(c, gen::entries_0005[(0x117164 - 0x114000) / 4], 0); }
-    catch (const std::runtime_error &e) {
-        boundary = std::string(e.what()) == "removed source branch 00117638";
-        if (!boundary) throw;
-    }
-    check(boundary, "text-widget case escaped the checked common draw boundary");
-    const auto object = 0x017e0000 + 464;
-    const auto source = ld32(object);
-    check(source == ld32(widget + 24), "text consumer lost source identity");
-    check(ld16(object + 20) == 0, "widget selected an unbound font bank");
-    const auto cache = 0xc2ee20 + 256;
-    std::string decoded;
-    for (unsigned offset = 0; ld8(source + offset); offset += 2) {
-        check(offset < 60, "native page exceeded its 30-glyph line width");
-        c.r[4].sd[0] = 0x017f0000; c.r[5].sd[0] = source + offset;
-        font_call(c, 0x132fec);
-        check(c.r[2].sd[0] == -1 && ld32(0x017f0000) == 2,
-              "native page text entered a control handler instead of an ordinary glyph");
-        c.r[4].sd[0] = source + offset; c.r[5].sd[0] = 0;
-        font_call(c, 0x13153c);
-        const auto index = c.r[2].sw[0];
-        check(index >= 0 && index < 2279,
-              "native page glyph is missing from the actual original FontList");
-        ++glyph_lookups;
-        const auto pair = std::uint16_t(ld8(source + offset) * 256 + ld8(source + offset + 1));
-        const auto match = std::find(std::begin(fullwidth_oracle), std::end(fullwidth_oracle), pair);
-        check(match != std::end(fullwidth_oracle), "page glyph differs from independent CP932 oracle");
-        decoded.push_back(char(32 + match - std::begin(fullwidth_oracle)));
-        seen_pairs.insert(pair);
-        // Real original cache miss: glyph-index *288 -> source tile -> 24 rows
-        // of 12 bytes at the native 256-byte pitch. No mocked/rasterized tiles.
-        constexpr unsigned positions[]{0, 20, 21, 209};
-        const auto position = positions[glyph_copies % 4];
-        const auto destination = cache + position / 21 * 24 * 256 + position % 21 * 12;
-        std::memset(g_ram + 0xc2ee20, 0xcc, 256 + 240 * 256);
-        c.r[4].sd[0] = source + offset; c.r[5].sd[0] = position; c.r[6].sd[0] = 0;
-        font_call(c, 0x131440);
-        const auto tile = ld32(0x58dea8) + index * 288;
-        for (unsigned y = 0; y < 24; ++y)
-            check(!std::memcmp(g_ram + destination + y * 256, g_ram + tile + y * 12, 12),
-                  "original font cache copy did not match its actual source bitmap");
-        check(ld8(destination - 1) == 0xcc && ld8(destination + 12) == 0xcc,
-              "font tile copy corrupted adjacent cache bytes");
-        ++glyph_copies;
-    }
-    const auto glyph_pixels = ld32(widget + 20);
-    check((glyph_pixels == 10 || glyph_pixels == 14) &&
-          ld16(object + 22) == glyph_pixels * 16 && ld16(object + 24) == glyph_pixels * 16 &&
-          ld8(object + 30) == 31 && ld16(object + 26) == 0,
-          "native type-15 style lost bounded fixed glyph geometry");
-    check(ld8(object + 16) == 0x80 && ld8(object + 17) == 0x80 && ld8(object + 18) == 0x80,
-          "native text RGB must use the original neutral PS2 modulation (128)");
-    check(ld16(widget + 4) + decoded.size() * ld32(widget + 20) <= 432,
-          "page line overflows available native System content width");
-    return decoded;
-}
+
 void service() {
     if (frames.at(frame).reset_host) {
         menu::HostRequest stale;
@@ -254,6 +193,13 @@ void service() {
             settings.draft.fps = host_settings::cycle(settings.draft.fps, request.step,
                                                       at1_player_settings::presentation_rates);
             rates.insert(settings.draft.fps); break;
+        case menu::Command::interpolation_hz:
+            check(japanese && japanese_pages==2 && request.step==-1,"unexpected interpolation-ui command");
+            settings.draft.interpolation_hz = host_settings::cycle(settings.draft.interpolation_hz, request.step,
+                                                                   at1_player_settings::interpolation_rates);
+            check(settings.draft.interpolation_hz==240,"interpolation setting did not wrap from Off to 240 Hz");
+            ++interpolation_commands;
+            break;
         case menu::Command::apply:
             if (settings.preview) ++keeps; else ++applied;
             accepted = settings.apply(frame * 100, setter); break;
@@ -386,35 +332,18 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
                 if (chrome_slot == 19) { ++chrome_lists; chrome_slot = 0; }
             }
         }
-        if (ld16(widget + 12) == 15) {
-            const auto source = ld32(widget + 24);
-            // Only stack-owned authored page rows; original menu strings remain
-            // untouched and continue through their own original consumers.
-            if (source >= 0x01800000 - 6144 && source < 0x01800000) {
-                if (native_mode && !reject_native && ld16(widget + 6) != 232)
-                    throw std::runtime_error("accepted native page still executed a guest text/glyph leaf");
-                const auto text = consume_text(widget);
-                saw_pc_entry |= text.find("PC settings") != std::string::npos;
-                saw_pc_title |= text == "PC SETTINGS";
-                if (ld16(widget + 6) >= 244) {
-                    check(ld16(widget+4)==152 && text.size()*ld32(widget+20)<=242,
-                          "fallback help escaped the authored caption width");
-                    if (ld16(widget+6)==244) fallback_note = text;
-                    else {
-                        check(ld16(widget+6)==258,"fallback help baseline drift");
-                        fallback_note += text;
-                    }
-                }
-                if (ld16(widget + 6) == 258 && !diagnostic_note.empty() && fallback_note != "Waiting for host...") {
-                    std::string expected;
-                    for (unsigned i = 0; i < 30 && i < diagnostic_note.size(); ++i) {
-                        const auto ch = static_cast<unsigned char>(diagnostic_note[i]);
-                        expected.push_back(ch >= 32 && ch < 127 ? char(ch) : '?');
-                    }
-                    check(fallback_note == expected, "host note escaped encoding/sanitization/line bounds");
-                }
-                ++text_widgets;
-            }
+        const auto source = ld32(widget + 24);
+        if (source >= 0x01800000 - 6144 && source < 0x01800000) {
+            check(ld16(widget+8)==0xffff && ld16(widget+12)==0xffff,
+                  "private page text remained visible to the guest dispatcher");
+            const auto *str=reinterpret_cast<const char *>(g_ram+source);
+            const auto *end=std::find(str,str+31,'\0');
+            check(end!=str+31 && std::all_of(str,end,[](char ch){return ch>=32 && ch<=126;}),
+                  "private page text is not bounded printable host input");
+            const std::string_view text(str,end);
+            saw_pc_entry |= text.find("PC settings") != std::string::npos;
+            saw_pc_title |= text == "PC SETTINGS";
+            ++text_markers;
         }
     } else if ((unit == 0x0004 && (entry == 282 || entry == 264 || entry == 255)) ||
                (unit == 0x0002 && entry == 49) || (unit == 0x000C && entry == 327) ||
@@ -571,7 +500,7 @@ int main(int argc, char **argv) {
             {8192,0},{0,0},{16384,0},{0,6}, // reopen and cancel child
             {16384,6}}); // original parent cancel => original cleanup and return
         wrapper(true);
-        check(saw_pc_entry && saw_pc_title && text_widgets > 30, "original text widgets not consumed");
+        check(saw_pc_entry && saw_pc_title && text_markers > 30, "private text markers were not reached");
         check(begins == 2 && cancels == 2 && applied == 2 && keeps == 1 && focus_rollbacks == 1,
               "transaction lifecycle incomplete");
         check(rates == std::set<int>({90,120,144,165,200,240}), "presentation command domain lost");
@@ -587,35 +516,24 @@ int main(int argc, char **argv) {
         frames = {{16,6},{8192,0},{0,6,false,true},{16384,6}};
         wrapper(true, true);
         check(ps2::preemptions > 0, "bounded-budget lifecycle never yielded");
-        // Feed all printable host characters through page publication, then the
-        // actual classifier/lookup/bitmap-copy consumer (no map-only coverage).
-        for (unsigned start = 32; start < 127; start += 30) {
-            diagnostic_note.clear();
-            for (unsigned ch = start; ch < 127 && ch < start + 30; ++ch)
-                diagnostic_note.push_back(char(ch));
-            frames = {{16,6},{8192,0},{0,0},{16384,0},{0,6},{16384,6}};
-            wrapper(true);
-        }
         diagnostic_note = "CRCLREIM00SP20\n\x1f\x7f\xff";
         frames = {{16,6},{8192,0},{0,0},{16384,0},{0,6},{16384,6}};
         wrapper(true);
         diagnostic_note.assign(95, 'W'); // full host buffer, visible cap30
         wrapper(true);
-        check(seen_pairs.size() == 95 && glyph_copies == glyph_lookups,
-              "not all 95 printable characters reached the real font consumer");
         // Real list -> real pixel wrapper -> original DMA flush -> typed native
-        // canvas. Accepted child text leaves are traps; refusal executes them.
+        // canvas. Refusal may traverse private markers but cannot draw guest text.
         diagnostic_note.assign(30, 'W');
         native_mode = true; suspend_flush = true;
         at1::native_ui::install(fixture_canvas, fixture_raster);
         frames = {{16,6},{8192,0},{0,0},{16384,0},{0,6},{16384,6}};
         wrapper(true);
         check(native_canvases > 0 && native_flush_yields == 1, "native list / real flush-resume never executed");
-        const auto accepted_before = native_canvases, glyphs_before = glyph_copies;
+        const auto accepted_before = native_canvases, markers_before = text_markers;
         reject_native = true;
         wrapper(true);
-        check(native_canvases == accepted_before && glyph_copies > glyphs_before,
-              "render refusal did not fall through to original glyph/cache consumer");
+        check(native_canvases == accepted_before && text_markers > markers_before,
+              "render refusal did not traverse the hidden list suffix");
         widescreen=true;reject_native=false;
         for(bool title : {false,true}) {
             const auto before=wide_child_canvases;
@@ -623,9 +541,9 @@ int main(int argc, char **argv) {
             check(wide_child_canvases>before,"actual System/Title selector did not reach the native wide child");
         }
         reject_native=true;
-        const auto wide_before=wide_child_canvases, fallback_before=glyph_copies;
+        const auto wide_before=wide_child_canvases, markers_wide=text_markers;
         wrapper(true);
-        check(wide_child_canvases==wide_before && glyph_copies>fallback_before,"wide refusal lost the retail fallback");
+        check(wide_child_canvases==wide_before && text_markers>markers_wide,"wide refusal drew text");
         diagnostic_note.clear(); reject_native=false; japanese=true;
         for(japanese_pages=0;japanese_pages<7;++japanese_pages) {
             widescreen = japanese_pages!=0;
@@ -633,9 +551,15 @@ int main(int argc, char **argv) {
             frames = {{16,6},{8192,0},{0,0},{16384,0},{0,6},{16384,6}};
             if(japanese_pages==1 || japanese_pages==2 || japanese_pages==6)
                 frames.insert(frames.begin()+4,{{0,0},{16384,0}});
+            if (japanese_pages==2) {
+                // Actual selector movement/down then left on the new adjustable row.
+                frames.insert(frames.begin()+3,{{64,1},{128,1},{0,1}});
+                frames[6].selected=1;
+            }
             wrapper(true,false,japanese_pages==1);
         }
         check(japanese_ink==127 && japanese_canvases>=7,"JP rendering did not reach all seven settings views");
+        check(interpolation_commands==1,"real selector did not emit interpolation command");
         japanese=false;
         widescreen=false;
         native_mode = false;
@@ -647,11 +571,10 @@ int main(int argc, char **argv) {
               "incomplete retail chrome traversal");
         std::cout << "{\"actual_selector_and_widget_consumers\":true,\"original_stack_restored\":true,"
                      "\"original_template_unchanged\":true,\"game_launched\":false,\"host_requests\":" << requests
-                  << ",\"draws\":" << draws << ",\"text_widgets\":" << text_widgets
+                  << ",\"draws\":" << draws << ",\"hidden_text_markers\":" << text_markers
                   << ",\"retail_chrome_lists\":" << chrome_lists << ",\"retail_chrome_records\":" << chrome_records
                   << ",\"sound_help_frames\":" << help_frames
-                  << ",\"actual_glyph_classifier_lookup\":true,\"original_bitmap_copies\":" << glyph_copies
-                  << ",\"glyph_lookups\":" << glyph_lookups << ",\"distinct_supported_pairs\":" << seen_pairs.size()
+
                   << ",\"original_font_unchanged\":true,\"native_glyph_pixels\":14,\"line_glyph_limit\":30"
                   << ",\"native_canvases\":" << native_canvases << ",\"wide_child_canvases\":" << wide_child_canvases << ",\"native_attempts\":" << native_attempts
                   << ",\"japanese_views\":7,\"japanese_native_canvases\":" << japanese_canvases

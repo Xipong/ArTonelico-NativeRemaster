@@ -14,7 +14,7 @@ struct HostView {
     // These compare the draft to the last kept selection, not to the boot raster.
     bool save_for_restart = false, unchanged = false;
     int width = 0, height = 0, fps = 60, cursor = 100;
-    int render_percent = 100;
+    int render_percent = 100, interpolation_hz = 0;
     bool next_widescreen = false, aspect_pending = false;
     bool language_managed = false, next_russian = false, language_pending = false, russian_available = false;
     // Display locale is a cold-start property, not the pending Language choice.
@@ -35,9 +35,8 @@ struct HostView {
     // Active game aspect, independent of the next-boot request above. The
     // PC child composes wide columns and keeps the affine for glyph shape.
     bool widescreen = false;
-    // Host status protocol is printable ASCII. The page lowers it to verified
-    // original fullwidth bank-0 glyph pairs; raw ASCII is native control syntax.
-    // UTF-8/Russian needs an authenticated translated-font lifetime, not a cast.
+    // Host status protocol is printable ASCII; only the native page text
+    // compositor translates and shapes it for the active language.
     // Native display is bounded to 30 glyphs; longer diagnostics are truncated.
     std::array<char, 96> note{};
 };
@@ -65,7 +64,7 @@ inline std::string context_note(const View &view,unsigned selected) {
         if(selected==1)return "Use original textures";
         if(selected==2)return view.music_pack_pending?"Music change: next launch":view.music_pack_set?"Custom music manifest saved":"Choose a V3 music manifest";
         if(selected==3)return "Use original soundtrack";
-        return "Return to display settings";
+        return view.walls_available?"Wall textures: next launch":"Return to display settings";
     }
     if(selected==5)return view.save_for_restart?"Applies on next launch":
                           view.unchanged?"Edit a setting first":"15 s to keep; else restore";
@@ -96,7 +95,7 @@ inline std::string context_note(const View &view,unsigned selected) {
         if(selected==4)return "Buffer and soundtrack";
     } else if(view.advanced) {
         if(selected==0)return view.cursor?"Size also follows display DPI":"Auto: window size and DPI";
-        if(selected==1)return view.walls_available?"Wall textures: next launch":"Display and language";
+        if(selected==1)return "Where motion data is available";
         if(selected==2) {
             constexpr const char *modes[]{"Auto: choose a supported mode","FIFO: wait for display sync",
                 "Mailbox: keep the latest frame","Immediate: tearing possible","Relaxed: late frames may tear"};
@@ -125,10 +124,8 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
     if(view.advanced) {
         if(view.cursor)std::snprintf(rows[0].data(),128,"Cursor size: %d%%",view.cursor);
         else std::snprintf(rows[0].data(),128,"Cursor size: Auto");
-        if (view.walls_available)
-            std::snprintf(rows[1].data(),128,"Wall textures: %s%s",view.next_installed_walls?"Installed":"Original",
-                          view.walls_pending?" *":"");
-        else std::snprintf(rows[1].data(),128,"Game & display settings");
+        if(view.interpolation_hz)std::snprintf(rows[1].data(),128,"Interpolation: %d Hz",view.interpolation_hz);
+        else std::snprintf(rows[1].data(),128,"Interpolation: OFF");
         constexpr const char* modes[]{"Auto","FIFO","Mailbox","Immediate","Relaxed"};
         const auto mode=view.present_mode;
         std::snprintf(rows[2].data(),128,"Mode: %s",mode>=0&&mode<5?modes[mode]:"INVALID");
@@ -165,7 +162,10 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
         std::snprintf(rows[1].data(),128,"Use original textures");
         std::snprintf(rows[2].data(),128,"Choose soundtrack...%s",view.music_pack_pending?" *":"");
         std::snprintf(rows[3].data(),128,"Use original soundtrack");
-        std::snprintf(rows[4].data(),128,"Game & display settings");
+        if(view.walls_available)
+            std::snprintf(rows[4].data(),128,"Wall textures: %s%s",view.next_installed_walls?"Installed":"Original",
+                          view.walls_pending?" *":"");
+        else std::snprintf(rows[4].data(),128,"Game & display settings");
     }
     std::snprintf(rows[5].data(),128,"%s",view.recovery?"Retry restore":view.preview?"Keep / save changes":
         view.save_for_restart?"Save for restart":view.unchanged?"No changes to save":"Preview for 15 s");
@@ -257,6 +257,8 @@ inline constexpr Message note_translations[]{
     {"Language unavailable", "language.unavailable_hint", U"Выбор языка недоступен", U"言語を変更できません"},
     {"Open game and display first.", "language.open_display", U"Откройте настройки игры", U"ゲームと画面の設定を先に開きます"},
     {"Language: next launch", "language.next_launch", U"Язык меняется при запуске", U"次回起動時に言語を変更"},
+    {"Where motion data is available", "display.interpolation.hint", U"Где есть данные о движении", U"動きデータがある場面のみ"},
+    {"Open Content packs first.", "walls.open_packs", U"Откройте пакеты ресурсов", U"追加データ設定を開く"},
     {"Wall textures: next launch", "walls.next_launch", U"Стены меняются при запуске", U"次回起動時に壁の絵柄を変更"},
     {"Soundtrack: next launch", "soundtrack.next_launch", U"Музыка меняется при запуске", U"次回起動時に曲を変更"},
     {"Soundtrack pack unavailable", "soundtrack.unavailable", U"Музыкальный пакет недоступен", U"追加曲を使用できません"},
@@ -325,6 +327,7 @@ inline constexpr Message settings_labels[]{
     {"Mode: Immediate", "display.mode.immediate", U"Вывод: Immediate", U"画面出力: Immediate"},
     {"Mode: Relaxed", "display.mode.relaxed", U"Вывод: Relaxed", U"画面出力: Relaxed"},
     {"Mode: INVALID", "display.mode.invalid", U"Вывод: INVALID", U"画面出力: 無効"},
+    {"Interpolation: OFF", "display.interpolation.off", U"Интерполяция: выкл.", U"動き補間: オフ"},
     {"Queue: Auto", "display.queue.auto", U"Очередь: авто", U"待ち画像数: 自動"},
     {"Cursor: Auto", "cursor.legacy.auto", U"Курсор: авто", U"カーソル: 自動"},
     {"Fullscreen: ON", "display.fullscreen.on", U"Полный экран: вкл.", U"全画面: ON"},
@@ -350,6 +353,7 @@ inline constexpr std::array percent_fields{"percent"sv};
 inline constexpr std::array render_fields{"percent"sv, "pending"sv};
 inline constexpr std::array pending_fields{"pending"sv};
 inline constexpr std::array fps_fields{"fps"sv};
+inline constexpr std::array hz_fields{"hz"sv};
 inline constexpr std::array frames_fields{"frames"sv};
 inline constexpr std::array seconds_fields{"seconds"sv};
 inline constexpr std::array value_fields{"value"sv};
@@ -366,6 +370,7 @@ inline std::optional<at1::pc_settings_text::Fields> text_fields(std::string_view
         key == "walls.original" || key == "walls.installed" ||
         key == "soundtrack.original" || key == "soundtrack.installed" || key == "packs.texture_choose" || key == "packs.music_choose") return Fields(pending_fields);
     if (key == "display.fps.cap" || key == "display.fps.old") return Fields(fps_fields);
+    if (key == "display.interpolation.hz") return Fields(hz_fields);
     if (key == "audio.buffer.frames" || key == "display.queue.frames") return Fields(frames_fields);
     if (key == "audio.master.percent" || key == "cursor.size.percent" || key == "cursor.legacy.percent") return Fields(percent_fields);
     if (key == "preview.countdown") return Fields(seconds_fields);
@@ -492,6 +497,12 @@ inline bool localized_line(unsigned index, std::string_view source, std::u32stri
         return append("display.fps.cap", U"Лимит вывода: " + fps + U" FPS", U"表示上限: " + fps + U" FPS", {fps});
     }
     if (index == 3 && value("Present FPS: ", "display.fps.old", U"Частота показа: ", U"表示頻度: ")) return true;
+    constexpr auto interpolation_prefix = "Interpolation: "sv, interpolation_units = " Hz"sv;
+    if (body.starts_with(interpolation_prefix) && body.ends_with(interpolation_units) &&
+        body.size() > interpolation_prefix.size() + interpolation_units.size()) {
+        const auto hz = ascii(body.substr(interpolation_prefix.size(), body.size()-interpolation_prefix.size()-interpolation_units.size()));
+        return append("display.interpolation.hz", U"Интерполяция: " + hz + U" Гц", U"動き補間: " + hz + U" Hz", {hz});
+    }
     constexpr auto queue_prefix = "Queue: "sv, queue_units = " frames"sv;
     if (body.starts_with(queue_prefix) && body.ends_with(queue_units) && body.size() > queue_prefix.size() + queue_units.size()) {
         const auto frames = ascii(body.substr(queue_prefix.size(), body.size() - queue_prefix.size() - queue_units.size()));

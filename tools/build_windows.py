@@ -24,6 +24,16 @@ import sys
 import time
 
 
+def font_profile_tools():
+    path = Path(__file__).with_name('font_profiles.py')
+    spec = importlib.util.spec_from_file_location('_at1_font_profiles', path)
+    if not spec or not spec.loader:
+        raise ValueError('missing font profile tool')
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper
+
+
 def build_workspace_tools():
     """Also support exporters importing this driver without tools on sys.path."""
     script = Path(__file__).resolve().with_name('build_workspace.py')
@@ -255,6 +265,7 @@ HOST_SUPPORT_HEADERS = {
     'at1_hud_canvas.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
     'at1_hud_bridge.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
     'at1_resource_selection.hpp': ('runtime/src/at1_text_bootstrap.cpp', 'runtime/src/gs/gpu/at1_hd_textures.cpp', 'runtime/src/iop/native_lossless_game.cpp'),
+    'at1_font_profiles.hpp': ('runtime/src/at1_text_bootstrap.cpp', 'runtime/src/at1_system_menu.cpp', 'host/window.cpp'),
     'at1_input_events.hpp': ('host/native_action_queue.hpp', 'runtime/include/ps2/system.hpp'),
     'at1_input_lifecycle.hpp': ('host/at1_host_input.hpp',),
     'at1_utf8.hpp': ('host/quickmenu.cpp', 'runtime/src/at1_texture_labels.cpp', 'runtime/src/at1_text_overlay.cpp', 'runtime/include/at1_resource_selection.hpp'),
@@ -486,10 +497,50 @@ def validate_ui_profile_receipt(generated: Path, native: dict, project: Path | N
         name: file_binding(project / name) for name in (UI_PROFILE_SOURCE, UI_PROFILE_VALIDATOR)}}
 
 
+def qualify_authored_transition(generated: Path, native: dict, previous: dict, project: Path, *,
+                                 mode='authored_effect') -> tuple[dict, dict]:
+    """Authenticate the private adapter as an actual link in the AOT chain."""
+    if mode == 'native_model_author':
+        from instrument_native_model_author_units import RESULT as result, FORMAT as format_id
+    elif mode == 'scene_geometry':
+        from instrument_scene_geometry_units import RESULT as result, FORMAT as format_id
+    else:
+        result, format_id = 'at1-authored-effect-instrumentation.json', 'at1-authored-effect-source-v1'
+    hooks = native.get(mode+'_hooks')
+    path = generated / result
+    if native.get('build_profile') != 'at1-private-authored-effects-v1' or not isinstance(hooks, dict):
+        raise ValueError('authored effects require their explicit private build profile')
+    script = project / ('tools/instrument_'+mode+'_units.py')
+    for p, key in ((script, 'script'), (path, 'receipt')):
+        if p.is_symlink() or not p.is_file() or {k:v for k,v in hooks.get(key, {}).items() if k!='path'} != file_binding(p):
+            raise ValueError('authored effect selected '+key+' binding drift')
+    binding = generated / (mode+'-hooks-binding.json')
+    if binding.is_symlink() or not binding.is_file() or {k:v for k,v in hooks.get('binding', {}).items() if k!='path'} != file_binding(binding):
+        raise ValueError('authored effect selected input binding drift')
+    record = json.loads(path.read_text())
+    units = record.get('units')
+    if (record != json.loads(binding.read_text()) or record.get('format') != format_id
+            or record.get('elf_sha256') != native.get('elf_sha256') or not isinstance(units, dict) or not units):
+        raise ValueError('authored effect format/ELF/unit binding drift')
+    raw = hooks.get('raw_inputs', {}).get('generated_files', {})
+    if {n:b.get('sha256') for n,b in raw.items()} != {n:h for n,h in previous.items() if Path(n).suffix in CPP_SUFFIXES}:
+        raise ValueError('authored effect predecessor inventory drift')
+    updated = previous.copy()
+    for name, change in units.items():
+        if (not re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', name) or name not in previous
+                or change.get('before') != previous[name] or not re.fullmatch(r'[0-9a-f]{64}', change.get('after', ''))
+                or change['after'] == previous[name]):
+            raise ValueError('authored effect predecessor unit drift: '+name)
+        updated[name] = change['after']
+    updated[path.name] = digest(path)
+    return updated, {'script':file_binding(script),'receipt':file_binding(path),'units':units}
+
+
 def validate_slice_receipts(generated: Path, runtime: Path, native: dict, project: Path | None = None) -> dict:
     """Authenticate the selected tree, not a sidecar from an earlier stage.
 
-    Resource then native-pair audio precede the optional LAST texture-label stage.
+    Resource then native-pair audio precede optional private authored effects
+    and the LAST texture-label stage.
     Each input authenticates the preceding output including its receipt.
     This is also the exporter gate; no compiler/game execution is involved.
     """
@@ -544,6 +595,24 @@ def validate_slice_receipts(generated: Path, runtime: Path, native: dict, projec
             raise ValueError('native slice transform chain drift: '+mode)
         previous = {**outputs, filename: digest(path)}
         result[mode] = {'script': file_binding(script), 'receipt': file_binding(path), 'adapter_sources': adapters}
+    if ('authored_effect_hooks' in native or (generated/'at1-authored-effect-instrumentation.json').exists()
+            or native.get('build_profile')=='at1-private-authored-effects-v1'):
+        if previous is None:
+            raise ValueError('authored effect has no authenticated predecessor')
+        previous, result['authored_effect'] = qualify_authored_transition(generated,native,previous,project)
+    model_present = ('native_model_author_hooks' in native or
+                     (generated/'at1-native_model_author-instrumentation.json').exists())
+    if model_present or native.get('qualify_native_models'):
+        if previous is None or 'authored_effect' not in result or native.get('qualify_native_models') is not True:
+            raise ValueError('HiP author requires the explicit private Shadow profile and predecessor')
+        previous, result['native_model_author'] = qualify_authored_transition(
+            generated,native,previous,project,mode='native_model_author')
+    if ('scene_geometry_hooks' in native or (generated/'at1-scene_geometry-instrumentation.json').exists()
+            or native.get('qualify_scene_geometry')):
+        if previous is None or 'authored_effect' not in result or native.get('qualify_scene_geometry') is not True:
+            raise ValueError('scene geometry requires the exact private authored-effects predecessor')
+        previous, result['scene_geometry'] = qualify_authored_transition(
+            generated,native,previous,project,mode='scene_geometry')
     if 'texture_label_hooks' in native:
         validate_texture_label_receipt(generated, runtime, native, project)
         path = generated / TEXTURE_LABEL_RECEIPT
@@ -857,7 +926,7 @@ def game_inputs(generated: Path, runtime: Path, original_source: dict | None = N
                 if location == 'generated':
                     exists = candidate in files
                 else:
-                    exists = candidate.startswith('runtime/include/') and read_runtime(candidate) is not None
+                    exists = candidate.startswith(('runtime/include/', 'engine/include/')) and read_runtime(candidate) is not None
                 if exists:
                     pending.append((location, candidate))
                     break
@@ -1153,6 +1222,12 @@ def main() -> int:
                         help='persistent build cache (default: SDK_ROOT/at1-build-cache)')
     parser.add_argument('--no-build-cache', action='store_true',
                         help='disable the persistent Ninja workspace; build in fresh agent-storage')
+    parser.add_argument('--qualify-authored-effects', action='store_true',
+                        help='build the private source-bound native effect candidate (not exportable as PLAYER)')
+    parser.add_argument('--qualify-native-models', action='store_true',
+                        help='include HiP pre-VIF producer-only Shadow qualification')
+    parser.add_argument('--qualify-scene-geometry', action='store_true',
+                        help='include the private pre-GIF scene geometry path and ordered runtime diagnostics')
     parser.add_argument('--source-binding', type=Path, help='exact reviewed private-runtime patch manifest')
     caches = parser.add_mutually_exclusive_group()
     caches.add_argument('--game-cache', type=Path, metavar='PRIOR_BUILD_DIR',
@@ -1160,6 +1235,10 @@ def main() -> int:
     caches.add_argument('--game-cache-patch', type=Path, metavar='PRIOR_BUILD_DIR',
                         help='require compatible archive and compile changed units; refuse invalid or missing patch inputs')
     args = parser.parse_args()
+    if args.qualify_native_models and not args.qualify_authored_effects:
+        parser.error('--qualify-native-models requires --qualify-authored-effects')
+    if args.qualify_scene_geometry and not args.qualify_authored_effects:
+        parser.error('--qualify-scene-geometry requires --qualify-authored-effects')
     try:
         workspace_tools = build_workspace_tools()
         args.jobs = workspace_tools.default_jobs(args.jobs)
@@ -1215,6 +1294,11 @@ def main() -> int:
     )
     receipt['entrypoint'] = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonelico.exe'}
     receipt['entrypoint_source_files'] = {name: digest(project / name) for name in entrypoint_files}
+    if 'native/at1_font_profiles.hpp' in canonical_sources:
+        font_tools = font_profile_tools()
+        entrypoint_files += (font_tools.READER, font_tools.TOOL)
+        receipt['entrypoint_source_files'].update({name: digest(project / name) for name in entrypoint_files[-2:]})
+        receipt['font_assets'] = font_tools.admit(project)
     receipt['entrypoint_game_data'] = {'magic': 'AT1LAY01', 'requires': ['boot.elf', 'disc.at1layout']}
     if 'host/at1_cursor.hpp' in source.get('source_files', source.get('modified_files', {})):
         receipt['cursor_assets'] = {name: file_binding(Path(__file__).resolve().parents[1] / name)
@@ -1231,13 +1315,28 @@ def main() -> int:
     # One production profile: the ordered native producer chain is part of
     # every executable. Source instrumentation is separate from user choices
     # such as language, opening skip and display aspect ratio.
-    transforms = [(mode, hook_script(mode), result_name) for mode, result_name in NATIVE_TRANSFORMS]
-    receipt['build_profile'] = 'at1-native-pc-v1'
+    transform_order = list(NATIVE_TRANSFORMS)
+    if args.qualify_authored_effects:
+        # The final texture label stage authenticates the final generated tree.
+        from instrument_authored_effect_units import RESULT
+        transform_order.insert(-1, ('authored_effect', RESULT))
+    if args.qualify_native_models:
+        from instrument_native_model_author_units import RESULT
+        transform_order.insert(-1, ('native_model_author', RESULT))
+        receipt['qualify_native_models'] = True
+    if args.qualify_scene_geometry:
+        from instrument_scene_geometry_units import RESULT
+        transform_order.insert(-1, ('scene_geometry', RESULT))
+        receipt['qualify_scene_geometry'] = True
+    transforms = [(mode, hook_script(mode), result_name) for mode, result_name in transform_order]
+    receipt['build_profile'] = ('at1-private-authored-effects-v1' if args.qualify_authored_effects else 'at1-native-pc-v1')
     for mode, script, _ in transforms:
         receipt[mode + '_hooks'] = {'script': {'path': str(script), **file_binding(script)},
                                    'interpreter': {'path': sys.executable, **file_binding(Path(sys.executable))}}
         if mode == 'texture_label':
             receipt[mode + '_hooks']['source_files'] = texture_label_source_files(driver.parents[1])
+        if mode == 'authored_effect':
+            receipt[mode + '_hooks']['asset_instrumenter'] = file_binding(hook_script('effect_asset'))
     if any(n in canonical_sources for n in SLICE_NATIVE_SOURCES):
         receipt['resource_manifest'] = resource_manifest_binding()
     if args.game_cache_patch is not None:
@@ -1267,7 +1366,12 @@ def main() -> int:
             raise subprocess.CalledProcessError(result.returncode, command)
 
     def windows_run(*commands: list[str], workdir: Path | None = None) -> None:
-        run(mapped_windows_command(workdir if workdir is not None else build, list(commands)))
+        command = mapped_windows_command(workdir if workdir is not None else build, list(commands))
+        # Process-local recovery for WSL's binfmt launch handoff. Keep the
+        # same mapped CMD sequence and do not touch the host's registrations.
+        if os.environ.get('AT1_WSL_BUILD_EXPLICIT_INIT') == '1':
+            command.insert(0, '/init')
+        run(command)
 
     try:
         import fcntl  # WSL execution only; keep bootstrap/source imports portable.
@@ -1547,6 +1651,8 @@ def main() -> int:
         for name in receipt.get('cursor_assets', {}):
             (destination / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(Path(__file__).resolve().parents[1] / name, destination / name)
+        if 'font_assets' in receipt:
+            font_profile_tools().install(project, destination, receipt['font_assets'])
         cache = destination / 'build-cache'
         cache.mkdir()
         shutil.copy2(game_archive, cache / 'libps2game.a')
@@ -1555,7 +1661,8 @@ def main() -> int:
         if prior is not None and receipt['build_cache']['libps2game.a'] != staged_binding:
             raise RuntimeError('validated game archive changed during publication')
         receipt['status'] = 'built'
-        payload_names = [p.name for p in destination.iterdir() if p.is_file()] + list(receipt.get('cursor_assets', {}))
+        payload_names = ([p.name for p in destination.iterdir() if p.is_file()]
+                         + list(receipt.get('cursor_assets', {})) + list(receipt.get('font_assets', {})))
         receipt['payload'] = {name: file_binding(destination / name) for name in payload_names}
         receipt['timings']['validation_publish_seconds'] = round(time.monotonic() - validation_started, 3)
         print('Native Windows runtime:', destination, flush=True)

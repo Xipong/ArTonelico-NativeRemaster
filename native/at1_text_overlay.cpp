@@ -98,11 +98,16 @@ Bytes read_source(const SourceReader &source,std::uint64_t offset,std::size_t si
     Bytes bytes(size);require(source.read(offset,bytes),"source input read failed");return bytes;
 }
 Bytes read_file(const std::filesystem::path &p,std::size_t bound) {
-    std::ifstream f(p,std::ios::binary|std::ios::ate);require(bool(f),"cannot open package/ELF");auto n=f.tellg();
+    std::ifstream f;
+#ifdef _WIN32
+    // Large sequential package reads should not refill 4 KiB at a time on UNC.
+    f.rdbuf()->pubsetbuf(nullptr, 256 * 1024);
+#endif
+    f.open(p,std::ios::binary|std::ios::ate);require(bool(f),"cannot open package/ELF");auto n=f.tellg();
     require(n>=0 && std::uint64_t(n)<=bound,"package/ELF size bound");Bytes b{ };b.resize(std::size_t(n));f.seekg(0);
     f.read(reinterpret_cast<char*>(b.data()),n);require(bool(f),"truncated package/ELF");return b;
 }
-std::uint32_t word(const Bytes &b,std::size_t p) {
+std::uint32_t word(std::span<const std::uint8_t> b,std::size_t p) {
     require(p<=b.size() && b.size()-p>=4,"truncated source word");
     return b[p]|(std::uint32_t(b[p+1])<<8)|(std::uint32_t(b[p+2])<<16)|(std::uint32_t(b[p+3])<<24);
 }
@@ -118,6 +123,7 @@ struct Record {std::uint32_t offset,length;std::array<std::uint32_t,5> h;std::ui
 struct Choice {std::uint32_t group,option,offset,length;std::uint16_t target=kNoTarget;};
 struct EventSource {
     Bytes evd;
+    Hash digest{};
     std::vector<Record> records;
     std::array<std::uint32_t,2> vm{};
     std::vector<Choice> choices;
@@ -200,7 +206,7 @@ std::vector<Bytes> tokens(std::span<const std::uint8_t> b,bool target,unsigned v
     return out;
 }
 // Index offsets and sizes come from the independently verified retail ELF.
-void validate_rpk_event(std::uint32_t event,const EventSource &t,const Bytes &elf,const SourceReader &rpk) {
+void validate_rpk_event(std::uint32_t event,const EventSource &t,std::span<const std::uint8_t> elf,const SourceReader &rpk) {
     const std::string name="Event/"+std::to_string(event)+".evd";
     if (rpk.named) {
         Bytes actual;
@@ -596,13 +602,15 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
         require(v3||std::memcmp(magic.data(),"AT1RU02\0",8)==0,"package format");
         require(r.sha()==unhex(kElf)&&r.sha()==unhex(kRpk)&&r.sha()==unhex(kIndex),"package retail binding drift");
         require(!elf.empty() && elf.size()<=(16u<<20),"ELF size bound");
-        Bytes elf_bytes(elf.begin(),elf.end());require(hash(elf_bytes.data(),elf_bytes.size())==unhex(kElf),"actual ELF hash drift");
+        require(hash(elf.data(),elf.size())==unhex(kElf),"actual ELF hash drift");
         // Full archive provenance is checked at import/offline. Startup only
         // needs the source EVDs this package will actually translate.
         require(rpk.read && rpk.size>0 && rpk.size<=(8ull<<30),"source size/reader bound");
         Config next;next.mode=mode;next.proportional=font.proportional;auto count=r.u32();require(count<=4096,"target count bound");
         unsigned edited_parts=0,edited_records=0;
-        next.font=Bytes(elf_bytes.begin()+0x545ef0,elf_bytes.begin()+0x545ef0+4558);
+        constexpr std::size_t font_start = 0x545ef0, font_size = 4558;
+        require(elf.size() >= font_start + font_size, "retail font source bound");
+        next.font=Bytes(elf.begin()+font_start,elf.begin()+font_start+font_size);
         for(unsigned ti=0;ti<count;++ti){
             Target t;t.version=v3?3:2;t.event=r.u32();t.ordinal=r.u32();t.offset=r.u32();t.source_length=r.u32();auto len=r.u32(),evdlen=r.u32();auto evdhash=r.sha(),sourcehash=r.sha();
             try {
@@ -612,13 +620,20 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
                 t.replacement=r.take(len);
                 auto [entry,first]=next.events.try_emplace(t.event);
                 auto &source=entry->second;
-                if(first){source.evd.assign(wire.begin(),wire.end());parse_source(source);}
+                if(first){
+                    source.evd.assign(wire.begin(),wire.end());
+                    source.digest=hash(wire.data(),wire.size());
+                    parse_source(source);
+                }else{
+                    // Each row still supplies the complete original event. Only
+                    // exact equality to this package's retained bytes reuses its SHA.
+                    require(std::equal(wire.begin(),wire.end(),source.evd.begin(),source.evd.end()),"same resource source drift");
+                }
                 auto &slot=bind_source_span(t,source);
                 require(t.offset<=wire.size()&&t.source_length<=wire.size()-t.offset&&
-                        hash(wire.data(),wire.size())==evdhash&&hash(wire.data()+t.offset,t.source_length)==sourcehash,"source identity hash drift");
+                        source.digest==evdhash&&hash(wire.data()+t.offset,t.source_length)==sourcehash,"source identity hash drift");
                 require(slot==kNoTarget,"duplicate target identity");
-                if(first)validate_rpk_event(t.event,source,elf_bytes,rpk);
-                else require(std::equal(wire.begin(),wire.end(),source.evd.begin(),source.evd.end()),"same resource source drift");
+                if(first)validate_rpk_event(t.event,source,elf,rpk);
                 slot=static_cast<std::uint16_t>(ti);
                 if(t.is_choice())source.choice_targets.push_back(slot);
                 validate_target(t,next.font);
@@ -678,6 +693,15 @@ bool configure(const std::filesystem::path &p, const std::filesystem::path &e,
 bool configure(const std::filesystem::path &p,const std::filesystem::path &e,const std::filesystem::path &r,Mode m,std::string &why){return configure(p,e,r,m,NativeFontConfig{},why);}
 bool state_requires_cold_boot(){return cold_only||at1_ui_text::state_requires_cold_boot()||at1_name_text::state_requires_cold_boot();}
 bool supports_elf(std::span<const std::uint8_t> elf){return !elf.empty()&&hash(elf.data(),elf.size())==unhex(kElf);}
+// The draw adapter consumes the already-published original layout, not a
+// second translation lookup. Slot reuse invalidates this proof before copy.
+bool owns_dialogue_layout(std::uint32_t slot,std::uint32_t pointer) {
+    if(slot<0xc3fb98 || (slot-0xc3fb98)%480) return false;
+    const auto index=(slot-0xc3fb98)/480;
+    if(index>=slots.size() || config.mode!=Mode::present || !pointer) return false;
+    const auto &s=slots[index];
+    return s.pointer==pointer && s.metric && equal_guest(pointer,s.layout);
+}
 bool reserve_external_text_blob(std::span<const std::uint8_t> bytes,std::uint32_t &offset,std::string &error){
     offset=0;error.clear();
     if(!attempted||config.mode!=Mode::present||config.targets.empty()||config.guest_blob||config.heap_declined||bytes.empty()||bytes.back()!=0){error="external text requires configured cold immutable presentation pool";return false;}

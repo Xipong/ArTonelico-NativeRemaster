@@ -13,6 +13,9 @@
 #include <vector>
 
 #ifdef _WIN32
+#include <atomic>
+#include <future>
+#include <optional>
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -63,6 +66,15 @@ private:
 };
 
 #ifdef _WIN32
+BY_HANDLE_FILE_INFORMATION checked_file_info(const Handle &handle, bool directory, bool either_kind = false) {
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(handle.get(), &info) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+        (!either_kind && bool(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != directory))
+        fail(directory ? "missing, unsafe or unreadable directory" : "missing, unsafe or unreadable regular file");
+    return info;
+}
+
 Handle checked_handle(const fs::path &path, bool directory, bool *either_kind = nullptr) {
     // Open the final object itself, not the target of a junction/symlink.
     // No delete sharing: a validated directory cannot be swapped out while
@@ -73,17 +85,22 @@ Handle checked_handle(const fs::path &path, bool directory, bool *either_kind = 
     const DWORD sharing = directory ? FILE_SHARE_READ : FILE_SHARE_READ | FILE_SHARE_WRITE;
     Handle handle(CreateFileW(path.c_str(), access, sharing, nullptr, OPEN_EXISTING,
                               FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
-    BY_HANDLE_FILE_INFORMATION info{};
-    if (!handle || GetFileType(handle.get()) != FILE_TYPE_DISK ||
-        !GetFileInformationByHandle(handle.get(), &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
-        (!either_kind && bool(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != directory))
+    if (!handle || GetFileType(handle.get()) != FILE_TYPE_DISK)
         fail(directory ? "missing, unsafe or unreadable directory" : "missing, unsafe or unreadable regular file");
+    const auto info = checked_file_info(handle, directory, either_kind != nullptr);
     if (either_kind) *either_kind = bool(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
     return handle;
 }
 
 class SafeRoot {
 public:
+    class Admission {
+        friend class SafeRoot;
+        static constexpr std::size_t capacity = 32;
+        std::mutex mutex;
+        std::map<fs::path, Handle> directories;
+    };
+
     explicit SafeRoot(const fs::path &root) {
         const auto name = fs::absolute(root).lexically_normal().make_preferred().native();
         std::size_t end;
@@ -111,11 +128,31 @@ public:
         }
     }
 
-    Handle file(const fs::path &name, bool *either_kind = nullptr) const {
+    bool is_unc() const { return path_.native().starts_with(L"\\\\?\\UNC\\"); }
+
+    Handle file(const fs::path &name, bool *either_kind = nullptr, Admission *admission = nullptr) const {
         std::vector<Handle> directories;
         auto path = path_;
         for (const auto &part : name.parent_path()) {
             path /= part;
+            if (admission) {
+                const Handle *pinned = nullptr;
+                {
+                    const std::lock_guard lock(admission->mutex);
+                    const auto found = admission->directories.find(path);
+                    if (found != admission->directories.end()) pinned = &found->second;
+                    else if (admission->directories.size() < Admission::capacity) {
+                        admission->directories.emplace(path, checked_handle(path, true));
+                        continue;
+                    }
+                }
+                if (pinned) {
+                    // Never erased during admission. The handle pins the name,
+                    // but its attributes must still be rechecked for each walk.
+                    checked_file_info(*pinned, true);
+                    continue;
+                }
+            }
             directories.push_back(checked_handle(path, true));
         }
         return checked_handle(path / name.filename(), false, either_kind);
@@ -152,6 +189,8 @@ Handle directory_at(NativeHandle parent, const fs::path &name) {
 
 class SafeRoot {
 public:
+    struct Admission {}; // POSIX keeps its existing openat walk.
+
     explicit SafeRoot(const fs::path &root) : root_(directory_at(AT_FDCWD, "/")) {
         for (const auto &part : fs::absolute(root).relative_path()) {
             if (part.empty() || part == ".") continue;
@@ -159,7 +198,7 @@ public:
         }
     }
 
-    Handle file(const fs::path &name, bool *either_kind = nullptr) const {
+    Handle file(const fs::path &name, bool *either_kind = nullptr, Admission * = nullptr) const {
         auto directory = root_.get();
         Handle child(invalid_handle);
         for (const auto &part : name.parent_path()) {
@@ -361,10 +400,24 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
         }
 
         candidate->extents.reserve(rows.size());
-        end = 0;
-        for (const auto &row : rows) {
+        // One mount attempt only. Never capture this in the installed RPK's
+        // persistent opener.
+        SafeRoot::Admission admission;
+        const auto start_at = [&](std::size_t i) { return i ? rows[i - 1].end : 0; };
+        const auto is_rpk = [&](std::size_t i) {
+            const auto &row = rows[i];
+            const auto start = start_at(i);
+            return candidate->retail_index && installed_rpk::matches_component(row.name, start, row.end - start, row.sha);
+        };
+        const auto is_stream = [&](std::size_t i) {
+            const auto &row = rows[i];
+            const auto start = start_at(i);
+            return installed_stream::matches_component(row.name, start, row.end - start, row.sha);
+        };
+        const auto open_row = [&](std::size_t i) -> State::Extent {
+            const auto &row = rows[i];
             try {
-                if (candidate->retail_index && installed_rpk::matches_component(row.name, end, row.end - end, row.sha)) {
+                if (is_rpk(i)) {
                     // Only the retail index can bind the alternate physical root. Detection
                     // is not authorization: every file open below revalidates its ancestors.
                     const auto split_path = path.parent_path() / fs::path(installed_rpk::physical_path);
@@ -373,22 +426,18 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
                             fail("ambiguous RPK: both original file and split tree are present");
                         auto pinned = std::make_shared<SafeRoot>(split_path);
                         auto open = [pinned](std::string_view n) { return pinned->file(fs::path(n)); };
-                        auto bank = std::make_unique<installed_rpk::Bank<Handle>>(open, rpk_file_info, read_file);
-                        candidate->named_bank = bank.get();
-                        candidate->extents.push_back({row.end, std::string(row.name), Handle(invalid_handle), {}, std::move(bank)});
-                        end = row.end;
-                        continue;
+                        return {row.end, std::string(row.name), Handle(invalid_handle), {},
+                                std::make_unique<installed_rpk::Bank<Handle>>(open, rpk_file_info, read_file)};
                     }
                 }
                 bool directory = false;
-                const bool stream = installed_stream::matches_component(row.name, end, row.end - end, row.sha);
-                auto part = root.file(fs::path(row.name), stream ? &directory : nullptr);
+                auto part = root.file(fs::path(row.name), is_stream(i) ? &directory : nullptr, &admission);
                 std::unique_ptr<installed_stream::Bank<Handle>> bank;
                 if (directory) {
                     auto child = [&](std::string_view name) {
 #ifdef _WIN32
                         // The directory handle prevents rename/deletion during admission.
-                        return root.file(fs::path(row.name) / fs::path(name));
+                        return root.file(fs::path(row.name) / fs::path(name), nullptr, &admission);
 #else
                         Handle h(openat(part.get(), std::string(name).c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
                         if (!h) fail("missing or unsafe installed track");
@@ -396,12 +445,62 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
 #endif
                     };
                     bank = std::make_unique<installed_stream::Bank<Handle>>(child, file_size, read_file);
-                } else if (file_size(part) != row.end - end) fail("component file size mismatch");
-                candidate->extents.push_back({row.end, std::string(row.name), std::move(part), std::move(bank), {}});
+                } else if (file_size(part) != row.end - start_at(i)) fail("component file size mismatch");
+                return {row.end, std::string(row.name), std::move(part), std::move(bank), {}};
             } catch (const std::exception &error) {
                 fail(std::string(row.name) + ": " + error.what());
             }
-            end = row.end;
+        };
+        const auto append = [&](State::Extent extent) {
+            if (extent.rpk) candidate->named_bank = extent.rpk.get();
+            candidate->extents.push_back(std::move(extent));
+        };
+
+        for (std::size_t i = 0; i < rows.size();) {
+#ifdef _WIN32
+            // Only the byte-authenticated index benefits from speculative opens.
+            // Special stream/RPK rows are barriers, even with unsplit backing.
+            if (candidate->retail_index && root.is_unc() && !is_rpk(i) && !is_stream(i)) {
+                auto last = i + 1;
+                while (last < rows.size() && !is_rpk(last) && !is_stream(last)) ++last;
+                const auto count = last - i;
+                struct Result { std::optional<State::Extent> extent; std::exception_ptr error; };
+                std::vector<Result> results(count);
+                std::atomic<std::size_t> next{0};
+                const auto validate = [&] {
+                    for (;;) {
+                        const auto n = next.fetch_add(1, std::memory_order_relaxed);
+                        if (n >= count) return;
+                        try {
+                            results[n].extent.emplace(open_row(i + n));
+                        } catch (...) {
+                            results[n].error = std::current_exception();
+                            // Every earlier row already owns a worker or has finished.
+                            next.store(count, std::memory_order_relaxed);
+                            return;
+                        }
+                    }
+                };
+                constexpr std::size_t max_workers = 8; // includes the caller
+                std::array<std::future<void>, max_workers - 1> workers;
+                for (std::size_t w = 0; w + 1 < std::min(count, max_workers); ++w) {
+                    try {
+                        workers[w] = std::async(std::launch::async, validate);
+                    } catch (const std::system_error &) {
+                        break; // the caller and any started workers can drain the queue
+                    }
+                }
+                validate();
+                for (auto &worker : workers) if (worker.valid()) worker.get();
+                for (auto &result : results) {
+                    if (result.error) std::rethrow_exception(result.error);
+                    append(std::move(*result.extent));
+                }
+                i = last;
+                continue;
+            }
+#endif
+            append(open_row(i++));
         }
         state_ = std::move(candidate);
         return true;

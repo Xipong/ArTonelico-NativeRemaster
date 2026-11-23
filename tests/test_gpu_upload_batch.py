@@ -41,12 +41,14 @@ class GPUUploadBatchCPU(unittest.TestCase):
         if proc.returncode:
             raise RuntimeError('CPU harness compilation failed:\n' + proc.stdout + proc.stderr)
 
-    def run_case(self, case, mode=0):
+    def run_case(self, case, mode=0, *, clut_budget=None):
         env = os.environ.copy()
         for key in list(env):
-            if key.startswith('PS2_') or key == 'AT1_GPU_LIVE_TRACE_MS':
+            if key.startswith('PS2_') or key in ('AT1_GPU_LIVE_TRACE_MS', 'AT1_CLUT_SUBMIT_LOADS_QA'):
                 del env[key]
         env['PS2_GPU_SUBMIT_THREAD'] = str(mode)
+        if clut_budget is not None:
+            env['AT1_CLUT_SUBMIT_LOADS_QA'] = clut_budget
         if case == 'submission-pressure':
             env['PS2_PRESENT_CAPTURE_DIR'] = str(self.binary.parent)
             env['PS2_PRESENT_CAPTURE_FRAMES'] = '9999'  # armed, never writes a capture in this CPU test
@@ -77,6 +79,7 @@ class GPUUploadBatchCPU(unittest.TestCase):
 
     def test_clut_locale_observation_keeps_original_loads_and_reports_full_epoch(self):
         base = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
+        base['AT1_CLUT_BATCH_REFERENCE'] = '1'
         base['AT1_CLUT_LOCALE'] = str(PROJECT / 'localization/ru-opening/textures')
         hitch = {'PS2_HITCH_LOG': '20'}
         opt_in = {'PS2_CLUT_OBSERVE_REUSE': '1'}
@@ -92,10 +95,24 @@ class GPUUploadBatchCPU(unittest.TestCase):
             else:
                 self.assertFalse(reports, proc.stderr)
 
+    def test_clut_locale_reuse_keeps_both_mirror_consumers_and_all_physical_dependencies(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_') and k != 'AT1_CLUT_BATCH_REFERENCE'}
+        env['AT1_CLUT_LOCALE'] = str(PROJECT / 'localization/ru-opening/textures')
+        proc = subprocess.run([str(self.binary), 'clut-locale-observe'], env=env,
+                              capture_output=True, text=True, timeout=40)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('retained palette across 513 requests', proc.stdout)
+
     def test_513th_actual_clut_cuts_before_load_without_replacing_source(self):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):
                 self.run_case('clut-budget', mode)
+
+    def test_diagnostic_early_palette_cut_preserves_alias_reads_and_source_ack(self):
+        for mode in (0, 1, 2):
+            with self.subTest(submit_thread=mode):
+                self.run_case('clut-budget-96', mode, clut_budget='96')
+        self.run_case('clut-budget', clut_budget='96x')
 
     def test_mixed_native_scene_uses_same_ordered_submit_owner(self):
         for mode in (0, 1, 2):

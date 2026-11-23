@@ -26,7 +26,7 @@ struct VOut {
 @group(0) @binding(3) var<storage, read> vram: array<u32>;  // read-only GS texture inputs
 @group(0) @binding(4) var<storage, read> tables: array<u32>;  // the swizzle tables of gs.wgsl
 @group(0) @binding(5) var<storage, read> clut: array<u32>;  // the palettes, 512 entries per slot
-@group(0) @binding(6) var src_tex: texture_2d<f32>;  // owned scene snapshot for feedback or exact blending
+@group(0) @binding(6) var src_tex: texture_2d<f32>;  // owned snapshot for feedback/exact blending, or packed native CT16
 
 override ALPHA_ONLY: bool = false;  // the draw that writes only the alpha channel (raw alpha), for shapes that blend with their alpha as the factor
 override PABE_PASS: u32 = 0u; // 0 unchanged, 1 alpha bit7 set, 2 clear
@@ -36,6 +36,7 @@ override BFAC: u32 = 0u;  // the chip's factor C: 0 the shape's alpha, 1 FIX (se
 override BINV: bool = false;  // BMODE 1: the card's factor for the colour is one minus the blend factor
 override RND: f32 = 0.0;  // BMODE 1: the exact blend rounding offset, in channel levels
 override DEPTH_ONLY: bool = false;  // the second draw of a shape whose depth write depends on its alpha test: depth only, discards what failed
+override STORAGE_DEPTH: bool = false; // ordered read-only depth for authoritative sprite lists
 
 const STRIDE: u32 = 48u;
 const F_TME: u32 = 2u;
@@ -166,14 +167,22 @@ fn axis_y(t: Tex, y: u32) -> Axis {
     return Axis((y & ((1u << phs) - 1u)) << pws, t.tf.base + (y >> phs) * t.tf.per_row * 8192u);
 }
 
-// the raw texel (palette index, 16-bit colour or 32-bit colour) at one position, no branches, so the four taps of a bilinear sample can be in flight together
-fn raw_sub_axes(t: Tex, ax: Axis, ay: Axis, sub: u32) -> u32 {
+// Word base and packed-lane shift are shared by all subsamples of a guest texel.
+fn raw_sub_location(t: Tex, ax: Axis, ay: Axis) -> vec2<u32> {
     let f = t.tf;
     let n = tables[f.table + ay.lo + ax.lo];
     let nbit = (f.bits >> 10u) & 1u;
     let a = ax.page + ay.page + (n >> nbit);
     let shift = (f.bits >> 11u) + (a & ((f.bits >> 8u) & 3u)) * 8u + (n & nbit) * 4u;
-    return (vram[((a & 0x3FFFFFu) >> 2u) * max(1u, u32(view.w)) + sub] >> shift) & f.mask;
+    return vec2<u32>(((a & 0x3FFFFFu) >> 2u) * max(1u, u32(view.w)), shift);
+}
+
+fn raw_sub_load(t: Tex, addr: vec2<u32>, sub: u32) -> u32 {
+    return (vram[addr.x + sub] >> addr.y) & t.tf.mask;
+}
+
+fn raw_sub_axes(t: Tex, ax: Axis, ay: Axis, sub: u32) -> u32 {
+    return raw_sub_load(t,raw_sub_location(t,ax,ay),sub);
 }
 
 fn raw_axes(t: Tex, ax: Axis, ay: Axis) -> u32 {
@@ -442,7 +451,19 @@ fn pc_material_offset(f: Footprint, i: u32) -> vec2<f32> {
 fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool) -> vec4<f32> {
     let t = pc_hd_texture(b);
     let p = (uv - vec2<f32>(t.origin)) * vec2<f32>(t.scale);
-    if (!linear || (scene_arena[setups[b + 42u] + 7u] & 256u) != 0u) { return pc_hd_tap(t, vec2<i32>(floor(p))); }
+    if (!linear || (scene_arena[setups[b + 42u] + 7u] & 256u) != 0u) {
+        var tap = vec2<i32>(floor(p));
+        if ((setups[b + 41u] & 4u) != 0u) {
+            // Keep subtexel detail inside the guest footprint, then apply
+            // addressing. A guest span intentionally crossing the page edge
+            // must still repeat; only extra native coverage is excluded.
+            let bounds = vec2<u32>(setups[b + 43u], setups[b + 44u]);
+            let lo = vec2<i32>(bounds & vec2<u32>(65535u)) * t.scale;
+            let hi = (vec2<i32>(bounds >> vec2<u32>(16u)) + 1) * t.scale - 1;
+            tap = clamp(tap, lo, hi);
+        }
+        return pc_hd_tap(t, tap);
+    }
     return pc_round_sample(pc_hd_linear(t, p));
 }
 
@@ -473,42 +494,102 @@ fn pc_vram_linear(t: Tex, uv: vec2<f32>, size: vec2<i32>, mode: vec2<u32>, mn: v
     return mix(top, bottom, f.y);
 }
 
-fn pc_effect_tap(t: Tex, p: vec2<i32>, n: i32, size: vec2<i32>, mode: vec2<u32>, mn: vec2<u32>, mx: vec2<u32>) -> vec4<f32> {
-    let q = select(p / n, (p - vec2<i32>(n - 1)) / n, p < vec2<i32>(0));
-    let sub = p - q*n;
-    let x = u32(wrap_coord(q.x, size.x, mode.x, mn.x, mx.x));
-    let y = u32(wrap_coord(q.y, size.y, mode.y, mn.y, mx.y));
-    return unpack(convert(t,raw_sub_axes(t,axis_x(t,x),axis_y(t,y),u32(sub.y*n+sub.x))));
-}
-
 fn pc_effect_sample(t: Tex, uv: vec2<f32>, size: vec2<i32>, mode: vec2<u32>, mn: vec2<u32>, mx: vec2<u32>) -> vec4<f32> {
     let n = max(1,i32(sqrt(view.w)));
     let p = uv*f32(n)-vec2<f32>(0.5);
     let a = vec2<i32>(floor(p));
     let f = p-vec2<f32>(a);
-    let c00 = pc_effect_tap(t,a,n,size,mode,mn,mx);
-    let c10 = pc_effect_tap(t,a+vec2<i32>(1,0),n,size,mode,mn,mx);
-    let c01 = pc_effect_tap(t,a+vec2<i32>(0,1),n,size,mode,mn,mx);
-    let c11 = pc_effect_tap(t,a+vec2<i32>(1,1),n,size,mode,mn,mx);
+    // Floor-divide once per axis, then carry only at the last subsample.
+    // Wrap/clamp applies to the guest texel, not the physical subsample.
+    let q = (a - select(vec2<i32>(0),vec2<i32>(n-1),a < vec2<i32>(0))) / n;
+    let sub = a-q*n;
+    let carry = select(vec2<i32>(0),vec2<i32>(1),sub+1 == vec2<i32>(n));
+    let sub1 = sub+1-carry*n;
+    let x0 = u32(wrap_coord(q.x,size.x,mode.x,mn.x,mx.x));
+    let y0 = u32(wrap_coord(q.y,size.y,mode.y,mn.y,mx.y));
+    let x1 = u32(wrap_coord(q.x+carry.x,size.x,mode.x,mn.x,mx.x));
+    let y1 = u32(wrap_coord(q.y+carry.y,size.y,mode.y,mn.y,mx.y));
+    let ax = axis_x(t,x0);
+    let ay = axis_y(t,y0);
+    let loc = raw_sub_location(t,ax,ay);
+    var lx = loc;
+    var ly = loc;
+    var ay1 = ay;
+    if (y1 != y0) {
+        ay1 = axis_y(t,y1);
+        ly = raw_sub_location(t,ax,ay1);
+    }
+    var lxy = ly;
+    if (x1 != x0) {
+        let ax1 = axis_x(t,x1);
+        lx = raw_sub_location(t,ax1,ay);
+        lxy = lx;
+        if (y0 != y1) { lxy = raw_sub_location(t,ax1,ay1); }
+    }
+    let c00 = unpack(convert(t,raw_sub_load(t,loc,u32(sub.y*n+sub.x))));
+    let c10 = unpack(convert(t,raw_sub_load(t,lx,u32(sub.y*n+sub1.x))));
+    let c01 = unpack(convert(t,raw_sub_load(t,ly,u32(sub1.y*n+sub.x))));
+    let c11 = unpack(convert(t,raw_sub_load(t,lxy,u32(sub1.y*n+sub1.x))));
     let top = c00+(c10-c00)*f.x;
     let bottom = c01+(c11-c01)*f.x;
     return pc_round_sample(top+(bottom-top)*f.y);
 }
 
-fn pc_title_tap(tex: Tex, at: u32, xy: vec2<i32>) -> vec4<f32> {
-    let p = vec2<u32>(clamp(xy, vec2<i32>(0), vec2<i32>(639,447)));
-    return unpack(convert(tex, scene_arena[at + p.y*640u + p.x]));
+fn effect_floor_div(n: i32, d: i32) -> i32 {
+    return select(n, n-d+1, n<0) / d;
 }
 
-fn pc_title_sample(tex: Tex, at: u32, uv: vec2<f32>, linear: bool) -> vec4<f32> {
-    if (!linear) { return pc_title_tap(tex, at, vec2<i32>(floor(uv))); }
+fn pc_native_effect_axis(p: i32, physical: i32, logical: i32, mode: u32, mn: u32, mx: u32) -> i32 {
+    if (mode < 2u && p>=0 && p<physical) { return p; }
+    if (mode == 0u) { return p-effect_floor_div(p,physical)*physical; }
+    // Determine the guest cell containing the actual physical sample centre.
+    // Clamp the guest address while preserving the tap's within-cell phase.
+    // At a noninteger density the translated centre can fall between physical
+    // samples, so round to the nearest centre inside the addressed cell.
+    let q = effect_floor_div((2*p+1)*logical,2*physical);
+    let cell = wrap_coord(q,logical,mode,mn,mx);
+    if (cell == q) { return p; }
+    let at = cell*2*physical+logical-1;
+    let first = at/(2*logical);
+    let last = (at+2*physical)/(2*logical)-1;
+    let shift = effect_floor_div((cell-q)*2*physical+logical,2*logical);
+    // A reduced viewport can have no physical centre in this guest cell.
+    if (first>last) { return clamp(p+shift,0,physical-1); }
+    return clamp(p+shift,first,last);
+}
+
+fn pc_native_effect_sample(t: Tex, uv: vec2<f32>, logical: vec2<i32>, mode: vec2<u32>, mn: vec2<u32>, mx: vec2<u32>) -> vec4<f32> {
+    let physical = vec2<i32>(textureDimensions(src_tex));
+    let p = uv * (vec2<f32>(physical)/vec2<f32>(logical)) - vec2<f32>(0.5);
+    let a = vec2<i32>(floor(p));
+    let f = p-vec2<f32>(a);
+    let x0 = pc_native_effect_axis(a.x,physical.x,logical.x,mode.x,mn.x,mx.x);
+    let x1 = pc_native_effect_axis(a.x+1,physical.x,logical.x,mode.x,mn.x,mx.x);
+    let y0 = pc_native_effect_axis(a.y,physical.y,logical.y,mode.y,mn.y,mx.y);
+    let y1 = pc_native_effect_axis(a.y+1,physical.y,logical.y,mode.y,mn.y,mx.y);
+    let c00 = unpack(convert(t,target_raw(x0,y0)&0xffffu));
+    let c10 = unpack(convert(t,target_raw(x1,y0)&0xffffu));
+    let c01 = unpack(convert(t,target_raw(x0,y1)&0xffffu));
+    let c11 = unpack(convert(t,target_raw(x1,y1)&0xffffu));
+    let top = c00+(c10-c00)*f.x;
+    let bottom = c01+(c11-c01)*f.x;
+    return pc_round_sample(top+(bottom-top)*f.y);
+}
+
+fn pc_owned_tap(tex: Tex, at: u32, size: vec2<u32>, xy: vec2<i32>) -> vec4<f32> {
+    let p = vec2<u32>(clamp(xy, vec2<i32>(0), vec2<i32>(size)-1));
+    return unpack(convert(tex, scene_arena[at + p.y*size.x + p.x]));
+}
+
+fn pc_owned_sample(tex: Tex, at: u32, size: vec2<u32>, uv: vec2<f32>, linear: bool) -> vec4<f32> {
+    if (!linear) { return pc_owned_tap(tex, at, size, vec2<i32>(floor(uv))); }
     let center = uv - vec2<f32>(0.5);
     let p = vec2<i32>(floor(center));
     let f = center - vec2<f32>(p);
-    let a = pc_title_tap(tex, at, p);
-    let c = pc_title_tap(tex, at, p + vec2<i32>(0,1));
-    let top = a + (pc_title_tap(tex, at, p + vec2<i32>(1,0)) - a)*f.x;
-    let bottom = c + (pc_title_tap(tex, at, p + vec2<i32>(1,1)) - c)*f.x;
+    let a = pc_owned_tap(tex, at, size, p);
+    let c = pc_owned_tap(tex, at, size, p + vec2<i32>(0,1));
+    let top = a + (pc_owned_tap(tex, at, size, p + vec2<i32>(1,0)) - a)*f.x;
+    let bottom = c + (pc_owned_tap(tex, at, size, p + vec2<i32>(1,1)) - c)*f.x;
     return pc_round_sample(top + (bottom-top)*f.y);
 }
 
@@ -520,6 +601,16 @@ fn shade(in: VOut) -> Shaded {
     let b = (in.si & ~MATERIAL_AF) * STRIDE;
     let flags = setups[b];
     let modes = setups[b + 7u];
+    if (STORAGE_DEPTH) {
+        // The target has no native depth ownership. These strips only
+        // test it; source and destination survive the shared raster pass.
+        let p = vec2<u32>(in.pos.xy);
+        let n = max(1u,u32(sqrt(view.w)));
+        var z = load_tex(b);
+        z.tf = Fmt(setups[b+35u],setups[b+36u],setups[b+37u],setups[b+38u],setups[b+39u]);
+        let old = raw_sub_axes(z,axis_x(z,p.x/n),axis_y(z,p.y/n),(p.y%n)*n+p.x%n);
+        if (setups[b+42u] < old) { discard; }
+    }
     let scan_mask = (modes >> 28u) & 3u;
     if (scan_mask >= 2u) {
         // Use the logical GS row containing the physical pixel centre. An
@@ -613,12 +704,29 @@ fn shade(in: VOut) -> Shaded {
             }
         } else if ((source & 16u) != 0u) {
             let phase = vec2<f32>(bitcast<f32>(setups[b+44u]),bitcast<f32>(setups[b+45u]));
-            t = pc_effect_sample(tex,vec2<f32>(u,vv)-phase,vec2<i32>(sw,sh),vec2<u32>(mu,mv),
-                                 vec2<u32>(minu,minv),vec2<u32>(maxu,maxv));
+            let uv = vec2<f32>(u,vv)-phase;
+            let size = vec2<i32>(sw,sh);
+            let mode = vec2<u32>(mu,mv);
+            let mn = vec2<u32>(minu,minv);
+            let mx = vec2<u32>(maxu,maxv);
+            if ((source & 256u) != 0u) {
+                t = pc_native_effect_sample(tex,uv,size,mode,mn,mx);
+            } else {
+                t = pc_effect_sample(tex,uv,size,mode,mn,mx);
+            }
         } else if (PC_SCENE_RGBA8) {
             let image = setups[b + 42u];
-            if (scene_arena[image + 7u] == 0x204u) {
-                t = pc_title_sample(tex, scene_arena[image], vec2<f32>(u,vv), linear);
+            if ((source & 128u) != 0u) {
+                // Positions are integer-aligned. Convert hardware pixel
+                // centres to the source sprite's compatibility phase. For
+                // 1:1 direct color the original sampler snaps whole cells.
+                let n = sqrt(view.w);
+                let slope = vec2<f32>(dsx.x,dsy.y) * (n/16.0);
+                let phase = select(vec2<f32>(0.5),fract(in.pos.xy/n),abs(slope)>=vec2<f32>(0.999));
+                let uv = vec2<f32>(u,vv)-slope*phase;
+                t = pc_owned_sample(tex,scene_arena[image],vec2<u32>(scene_arena[image+1u],scene_arena[image+2u]),uv,linear);
+            } else if (scene_arena[image + 7u] == 0x204u) {
+                t = pc_owned_sample(tex,scene_arena[image],vec2<u32>(640,448),vec2<f32>(u,vv),linear);
             } else if (material && (scene_arena[image + 7u] & 256u) == 0u) {
                 t = pc_hd_material(b, vec2<f32>(u,vv), dx, dy);
             } else {

@@ -1,5 +1,6 @@
 // Production SPU/reset/state owner -> actual host queue. No device or game data.
 #include "iop/spu2.cpp"
+#include "at1_native_effect_assets.hpp"
 #include "stretch.hpp"
 #include <cassert>
 #include <iostream>
@@ -35,6 +36,11 @@ void schedule(std::uint64_t at, const Job &job) {
 namespace ps2::at1_native_music {
 void invalidate_replacement_bindings() { ++fixture::bindings_invalidated; }
 void invalidate_loop_capture_owners() { ++fixture::loops_invalidated; }
+}
+namespace ps2::at1_native_effect_assets {
+// The extracted load_state() also revokes renderer-only asset leases.
+Session &session() noexcept { static Session instance; return instance; }
+void Session::reset() noexcept {}
 }
 namespace ps2 {
 void reset_native_input() {} // input lifecycle is exercised by its own public-runtime fixtures

@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 namespace ps2::gs::gpu {
+struct DenseEffectTarget; // outside the extracted slice; Command only carries an empty shared_ptr here
 #include "native_ui_submit_types.inc"
 Mode g_mode = Mode::primary;
 bool g_device = true, g_pc_scene = false, g_dec_on = true;

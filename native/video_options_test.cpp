@@ -55,20 +55,19 @@ int main(int argc, char **argv) {
     static_assert(v::scene_extent(2560, 1440, 125).width == 3200 && v::scene_extent(2560, 1440, 125).height == 1800);
     static_assert(v::scene_extent(641, 361, 50).height == 181);
     static_assert(v::scene_extent(0, 720, 100).width == 0);
-    const auto qhd = v::fit(2560, 1440, true);
-    const auto plan = [&](int percent, int cap = 6) { return v::raster_plan(qhd, 640, 448, percent, cap); };
-    assert(plan(50).scale == 2 && plan(75).scale == 3 && plan(100).scale == 4);
-    assert(plan(125).scale == 5 && plan(150).scale == 6);
-    assert(plan(200).requested_scale == 8 && plan(200).scale == 6);
-    assert(plan(100, 3).requested_scale == 4 && plan(100, 3).scale == 3);
-    assert(plan(125).width == 3200 && plan(125).height == 1800);
-    assert(plan(100, 0).scale == 0);
-    assert(v::raster_plan(v::fit(3440, 1440, true), 640, 448, 100, 6).scale == 4); // bars don't buy samples
-    assert(v::raster_plan(qhd, 640, 224, 100, 6).requested_scale == 7); // repeated field rows aren't samples
-    const auto largest = v::raster_plan(v::fit(INT_MAX, INT_MAX, true), 1, 1, 200, 6);
-    assert(largest.width == 4294967294u && largest.requested_scale == largest.width && largest.scale == 6);
-    assert(v::raster_plan(v::fit(1, 1, false), 640, 448, 50, 6).width == 1);
-    assert(v::raster_plan(qhd, 0, 448, 100, 6).scale == 0);
+    struct Extents { int percent; unsigned wide_width, classic_width, height; };
+    constexpr Extents extents[] = {{50,1280,960,720}, {75,1920,1440,1080}, {100,2560,1920,1440},
+                                  {125,3200,2400,1800}, {150,3840,2880,2160}, {200,5120,3840,2880}};
+    for (const auto &e : extents) {
+        const auto wide = v::fit(3440,1440,true); // additional black bars do not buy raster samples
+        const auto classic = v::fit(2560,1440,false);
+        const auto w = v::scene_extent(wide.width,wide.height,e.percent);
+        const auto c = v::scene_extent(classic.width,classic.height,e.percent);
+        assert(w.width == e.wide_width && w.height == e.height);
+        assert(c.width == e.classic_width && c.height == e.height);
+    }
+    static_assert(v::scene_extent(INT_MAX, INT_MAX, 200).width == 4294967294u);
+    static_assert(v::scene_extent(1, 1, 50).width == 1);
     assert(v::presentation_options(7, false) == 7 && v::presentation_options(7, true) == 0x80000007u);
     std::cout << "native video contracts PASS\n";
 }

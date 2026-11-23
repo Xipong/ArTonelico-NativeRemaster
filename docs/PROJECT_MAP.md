@@ -1,6 +1,6 @@
 # Карта Ar tonelico Native Remaster
 
-[Направление проекта](../PROJECT_DIRECTION.md) · [Сборка](../SOURCE-BUILD.md) · [Запуск](../README-launcher.md) · [Проверки](testing/portable-validation.md)
+[Направление проекта](../PROJECT_DIRECTION.md) · [Scope публичного релиза](RELEASE_SCOPE.md) · [Сборка](../SOURCE-BUILD.md) · [Запуск](../README-launcher.md) · [Проверки](testing/portable-validation.md)
 
 ## Что исполняется
 

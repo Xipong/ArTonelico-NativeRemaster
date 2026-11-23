@@ -21,7 +21,7 @@ def source():
 #include "at1_hud_packets.hpp"
 #include "sprite_texture_bounds.hpp"
 constexpr unsigned kPrimWords=28,kSetupWords=40,kHwSetup=48;
-using WGPUTexture=void*;using WGPUTextureView=void*;
+using WGPUTexture=void*;using WGPUTextureView=void*;using WGPUBuffer=void*;using WGPUBindGroup=void*;
 float f(unsigned v){return std::bit_cast<float>(v);}float g_round=.496f;
 '''
  for sig in ['enum Factor {','struct Look {','struct Rect {']:
@@ -30,7 +30,8 @@ float f(unsigned v){return std::bit_cast<float>(v);}float g_round=.496f;
  for sig in ['bool scene_ct24_dest_alpha(','bool blend_of(','Look classify(','bool scene_overbright_source_over(','void use_gs_source_over(']:
   if sig in s:c+=scope(s,sig)+'\n'
  c+=portrait_types(h)+scope(h,'struct SceneBatch {')+';\n'
- c+='namespace hw {\n'+next(x.split(' //')[0] for x in h.splitlines() if 'kSceneStaticTexture =' in x)+'\n}\n'
+ c+='namespace hw {\n'+'\n'.join(x.split(' //')[0] for x in h.splitlines() if any(
+     flag+' =' in x for flag in ('kSceneStaticTexture', 'kSceneRenderedTexture')))+'\n}\n'
  c+='''namespace live {
 using Pg=std::bitset<512>;
 std::uint64_t g_scene_shadow_bytes=0;
@@ -42,9 +43,7 @@ struct Gen{std::uint64_t id=0;void *shadow=nullptr,*shadow_view=nullptr;};
     std::abort();
 }
 '''+scope(s,'struct PortraitIntake {')+';\n'
- c+='''struct Run{unsigned first_vertex=0,vertices=0,shapes=0;Look look;unsigned scissor[4]{};std::vector<std::uint8_t>counts;};
-struct LOp {enum Kind{Draw,Copy}kind;unsigned after=0,rect[4]{},run_first=0,run_count=0;Gen *g=nullptr,*src=nullptr;bool scene=false,clear=false;};
-struct Vtx{float x=0,y=0;};
+ c+=scope(s,'struct LOp {')+';\n'+scope(s,'struct Run {')+';\n'+'''struct Vtx{float x=0,y=0;};
 struct {std::vector<Vtx>vertices;std::vector<unsigned>setups;std::vector<Run>runs;std::vector<LOp>ops;unsigned at=0;std::uint64_t bytes=0,cap_bytes=1ull<<30,fringe_lifetime=1;} LV;
 '''+ '\n'.join(scope(s,x) for x in ('LOp &push_op(','void scene_refuse(','std::uint32_t scene_edge(',
  'float scene_project_x(','std::uint32_t scene_projected_edge(','std::uint32_t scene_x_edge(','bool scene_full_x_scissor('))+'\n'
@@ -66,7 +65,9 @@ void scene_feedback_target_edges(std::size_t,const unsigned*,bool){}
 '''+ '\n'.join(scope(s,x)+( ';' if x.endswith('{') else '') for x in (
  'struct UsedTex {','bool used_rect(','bool scene_replacement_payload(','bool scene_identity_feedback(',
  'std::int32_t scene_feedback_shift(','bool scene_translated_feedback(','bool scene_feedback_phase(',
- 'bool scene_bilinear_feedback(','bool scene_feedback_copy(','bool scene_sprite_destination(','bool scene_material_af(','struct SceneEffect {','bool scene_disjoint_effect('))+'\n}\n'
+ 'bool scene_bilinear_feedback(','bool scene_feedback_copy(','bool scene_sprite_destination(','bool scene_material_af(','struct SceneEffect {'))+'\n'
+ start=s.index('constexpr auto kNativeCt16Sample =')
+ c+=s[start:s.index('\n',start)]+'\n'+scope(s,'bool scene_native_effect_matches(')+'\n'+scope(s,'bool scene_disjoint_effect(')+'\n}\n'
  c+=scope(s,'static std::array<std::uint32_t,5> fringe_target_of(')+'\n'
  c+='''FringePosition scene_fringe_position(const FringeMaterial&,const std::uint32_t* = nullptr){std::abort();}
 bool preflight_fringe(const SceneBatch&,const Rect&,Look&){std::abort();}
@@ -90,7 +91,8 @@ class Test(unittest.TestCase):
   # (to simulate rewrites) and the unrelated command/texture snapshot work.
   prepare=flush[flush.index('    std::uint32_t prims ='):flush.index('    // The tile lists')]
   begin=flush.index('    const std::uint32_t snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi);')
-  end=flush.index('    const std::uint32_t param = push_params(',begin)
+  scene_block=scope(flush,'if (g_pc_scene && !no_wave) {')
+  end=flush.index(scene_block,begin)+len(scene_block)
   code="""#include <algorithm>
 #include <array>
 #include <cstdint>
@@ -107,17 +109,22 @@ namespace hw {
 bool seen=false,frozen=false,requires_mip=false,ordinals_valid=false;
 unsigned fringe=~0u;
 std::vector<ScenePortrait> tickets;
+std::vector<unsigned> sprite_ids;
 void scene_position(unsigned p){assert(p==0);}
 void scene_batch(const SceneBatch&b,bool mip,unsigned hd,std::span<const unsigned>){
  seen=true;frozen=b.frozen_snapshot;requires_mip=mip;ordinals_valid=b.portrait_ordinals_valid;
  fringe=b.fringe?b.fringe->neighbour:~0u;
  tickets.assign(b.portraits.begin(),b.portraits.end());assert(hd==~0u&&b.frame==42);
+ sprite_ids.clear();
+ for(unsigned i=0;i<b.prim_count;++i) sprite_ids.push_back(b.prims[i*28+24]);
 }
 }
 constexpr unsigned kPrimWords=28,kSetupWords=40,kMipWords=8;
 """+scope(s,'struct BatchFringe {')+""";
 struct Batch {
  std::array<unsigned,4*kPrimWords> prims{};
+ """+scope(s,'struct SceneOnlySprite {')+""";
+ std::vector<SceneOnlySprite> scene_only;
  std::vector<unsigned> setups=std::vector<unsigned>(kSetupWords),mips=std::vector<unsigned>(kMipWords);
  std::array<hw::ScenePortrait,hw::kScenePortraitLimit> portraits{};
  unsigned portrait_count=0;bool portrait_overflow=false;
@@ -126,10 +133,20 @@ struct Batch {
  int minx=0,miny=0,maxx=0,maxy=0;
 } b;
 std::vector<unsigned>g_commands,g_arena;bool g_pc_scene=true;
+enum class WaveProbe { none, off };
+WaveProbe wave_probe(){return WaveProbe::none;}
+bool wave_batch(const Batch&,unsigned,unsigned){return false;} // real GPU and interleaved readers covered by wave_surface_wgpu.cpp
+struct DenseEffectOwner {bool target=false;} g_dense_effect;
+hw::NativeEffect dense_effect_input(const Batch&,const DenseEffectOwner&){return {};}
+void trace_effect_shape(const Batch&,unsigned,const hw::NativeEffect&,bool,bool){}
+DenseEffectOwner plan_dense_effect(const Batch&,unsigned,bool){return {};}
+DenseEffectOwner plan_dense_classic(const Batch&,bool){return {};}
+unsigned mip_offset=~0u;
+void revalidate_batch_fringe(Batch&,unsigned,std::size_t,unsigned,unsigned){} // actual proof covered by the fringe fixture
 unsigned lo=0,hi=0;unsigned snapshot_batch(unsigned,unsigned&a,unsigned&z){a=lo;z=hi;return hi-lo;}
 std::uint64_t frame_count(){return 42;}
 struct GifWork { enum { hd, scene }; struct Scope { explicit Scope(int) {} }; };
-struct {bool batch=false;} g_title_backdrop;
+struct {bool batch=false; hw::TitleLayer batch_layer{};} g_title_backdrop;
 unsigned g_serial=0;
 unsigned title_material(unsigned){std::abort();}
 bool rewrite_prims=false,rewrite_setups=false;
@@ -176,6 +193,13 @@ int main(){
  rewrite_setups=true;handoff();assert(hw::fringe==~0u);rewrite_setups=false;b.setups.resize(kSetupWords);
  b.prims[2*kPrimWords+2]=1;handoff();assert(hw::fringe==~0u);b.prims[2*kPrimWords+2]=0;
  b.fringe.present=false;
+ for(unsigned i=0;i<4;++i) b.prims[i*kPrimWords+24]=i+1;
+ for(auto [before,id]:{std::pair{1u,81u},std::pair{1u,82u},std::pair{4u,99u}}){
+  auto& v=b.scene_only.emplace_back();v.before=before;v.shape[24]=id;
+ }
+ const auto canonical=b.prims;
+ handoff();assert((hw::sprite_ids==std::vector<unsigned>{1,81,82,2,3,4,99})&&b.prims==canonical);
+ b.scene_only.clear();
  b.any_mip=true;b.setups[0]=2u|16384u;
  const auto tex1=[](bool fixed,unsigned max_level,unsigned mag,unsigned min,unsigned k){
   return 0x80000000u|unsigned(fixed)|(max_level<<1)|(mag<<4)|(min<<5)|(k<<16);

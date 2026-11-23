@@ -472,6 +472,67 @@ int simulation_main() {
         check(longest_wait < 40.0, "no large pacing drain after one long frame", fmt("longest wait %.1f ms", longest_wait).c_str());
         check(sim.pipe.stats().dry == 0, "single-frame recovery keeps audio supplied");
     }
+    // Unlike recovery checks, this must not lose audio during the first
+    // unannounced producer gap: device callbacks continue before frame() sees it.
+    for (const std::size_t block : {512u, 1024u}) {
+        for (const double pause : {0.11037, 0.12963}) {
+            Sim sim(on, block);
+            for (int i = 0; i < 180; ++i) sim.run_frame(0.008);
+            const double begin = sim.t;
+            const double reserve = sim.pipe.queued_ms();
+            const auto before = sim.pipe.stats();
+            sim.t += pause;
+            sim.device_until(sim.t);
+            for (int i = 0; i < 120; ++i) sim.run_frame(0.008);
+            const auto result = sim.finish();
+            check(reserve >= 38.0 && reserve <= 100.0 && before.dry == 0 && before.stretched == 0,
+                  "normal playback before the first long gap", fmt("block %.0f", static_cast<double>(block)));
+            check(result.stats.dry == before.dry && result.stats.silence == before.silence && result.stats.dropped == 0,
+                  "first long producer gap does not starve the callback",
+                  fmt("block %.0f, pause %.2f ms, initial queue %.1f ms, injected silence %.1f ms",
+                      static_cast<double>(block), pause * 1000, reserve, (result.stats.silence - before.silence) * 1000.0 / kRate));
+            check(steepest(result) < 1300, "gap protection does not create a click");
+            const double recovered=mean_tempo(result, begin + 0.75, result.duration);
+            check(recovered >= 0.995, "normal tempo after the gap", fmt("%.4f", recovered));
+        }
+    }
+    {
+        // Windows WASAPI callback phase from a controlled red run: the
+        // 29.5 ms callback is the last chance to reserve enough PCM before
+        // the next request would leave only a WSOLA lookahead in the queue.
+        SoundPipe pipe(on);
+        const Frames tone = sine(440, 45000);
+        Frames out(1024 * 2);
+        constexpr double start = 50.0 / 60.0;
+        std::size_t pos = 0;
+        const auto push = [&](std::size_t frames, double at) {
+            pipe.push(&tone[pos * 2], frames, at);
+            pos += frames;
+        };
+        push(3648, 0);
+        unsigned callback = 0;
+        for (int i = 1; i <= 50; ++i) {
+            const double at = i / 60.0;
+            while (callback < 39) {
+                const double when = start - 0.0105 - (38 - callback) * (1024.0 / kRate);
+                if (when >= at) break;
+                pipe.render(out.data(), 1024, when);
+                ++callback;
+            }
+            push(800, at);
+            pipe.frame(at);
+        }
+        const auto before = pipe.stats();
+        check(callback == 39 && before.dry == 0 && before.stretched == 0 &&
+              std::fabs(pipe.queued_ms() - 77.333) < 0.01, "WASAPI phase starts at the measured steady-state headroom");
+        for (double offset : {0.0095, 0.0295, 0.0495, 0.0695, 0.0895, 0.1195})
+            pipe.render(out.data(), 1024, start + offset);
+        const auto after = pipe.stats();
+        check(after.dry == before.dry && after.silence == before.silence &&
+              after.played == before.played + 6 * 1024,
+              "all WASAPI blocks before the 130 ms producer resumes contain PCM",
+              fmt("%.0f padded frames", static_cast<double>(after.silence - before.silence)));
+    }
     // A single pause can empty part of the queue without making the producer
     // persistently slow. Once it has refilled, a slow tempo ramp must not make
     // the emulation wait through several extra device blocks per frame.

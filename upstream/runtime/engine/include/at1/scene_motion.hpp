@@ -1,0 +1,75 @@
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <span>
+
+namespace at1::scene_motion {
+
+// All positions are render-only homogeneous clip coordinates. Only positive W
+// and visible depth form a stable motion pair. The scene producer supplies
+// stable part, resource and camera-cut identities. There are no GS addresses.
+struct Point {
+    float x{}, y{}, depth{}, w{1.f};
+    bool operator==(const Point &) const = default;
+};
+
+struct Draw {
+    std::uint64_t part{}, lifetime{}, material_version{};
+    std::uint32_t first{}, count{};
+    bool operator==(const Draw &) const = default;
+};
+
+// Stamps describe an adjacent pair on one playback timeline. A producer must
+// bump continuity for a cut/teleport or any change in object correspondence.
+struct ScenePose {
+    std::uint64_t tick{}, continuity{};
+    std::int64_t time_ns{};
+    unsigned width{}, height{};
+    std::span<const Draw> draws;
+    std::span<const Point> points;
+};
+
+struct Sample {
+    std::int64_t offset_ns{}, span_ns{};
+    double alpha() const noexcept { return static_cast<double>(offset_ns) / static_cast<double>(span_ns); }
+};
+
+bool supported_rate(int hz) noexcept;
+// A clear-only pose is a valid source, but it cannot form a moving pair.
+bool valid_pose(const ScenePose &pose) noexcept;
+
+// Validate poses at their publication boundary once, not at every output Hz.
+// The borrowed immutable data must stay alive through every evaluation and
+// output is owned by the renderer. Scope: ordered triangle-list draws.
+class Pair {
+public:
+    static std::optional<Pair> bind(const ScenePose &left, const ScenePose &right) noexcept;
+    bool evaluate(Sample sample, std::span<Point> out) const noexcept;
+    std::int64_t left_ns() const noexcept { return left_.time_ns; }
+    std::int64_t right_ns() const noexcept { return right_.time_ns; }
+
+private:
+    Pair(const ScenePose &left, const ScenePose &right) noexcept : left_(left), right_(right) {}
+    ScenePose left_, right_;
+};
+
+// Query with an existing presentation owner's monotonic clock. The phase grid
+// is anchored across pairs and rounded per slot (not period-by-period). Late
+// calls return only the current slot, never a burst of old synthetic poses.
+// Playback is delayed by the caller's one-source-pair playout buffer; no future
+// pose extrapolation, simulation advance, ACK, sleep or present occurs here.
+class Cadence {
+public:
+    bool configure(int hz) noexcept;
+    void reset(std::int64_t anchor_ns) noexcept;
+    std::optional<Sample> next(const Pair &pair, std::int64_t now_ns,
+                               std::int64_t delay_ns) noexcept;
+
+private:
+    int hz_{};
+    std::int64_t anchor_ns_{};
+    std::int64_t latest_query_ns_{-1}, emitted_at_ns_{-1};
+};
+
+} // namespace at1::scene_motion

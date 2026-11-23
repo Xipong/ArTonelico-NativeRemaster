@@ -39,11 +39,11 @@ def source():
     cpu = re.sub(r'^struct State .*?\}g_state;$', 'State g_state{};', cpu, flags=re.M)
     cpu = re.sub(r'\btrace\b', 'fixture_trace', cpu)
     cpu = cpu[:cpu.index('void write(unsigned reg,')] + (HERE/'battle_hse_gif_gs.inc').read_text() + extracted + '\n' + cpu[cpu.index('void write_image('):]
-    # Use the actual dispatch statements from the two kGif arms, not a parallel
-    # model of suffix admission. Pumping the owner queues is controlled here.
+    # Use the actual kGif dispatch statements for an ordinary HSE trailer.
+    # This fixture doesn't install a backdrop or an ordered particle lease.
     vu = re.search(r'case gs::queue::kGif: (gif::[^;]+;)', system)
     render = scope(gs, 'case queue::kGif: {')
-    draw = re.search(r'^\s*(gif::[^;]+;)', render, re.M)
+    draw = re.search(r'^\s*(?:else )?(gif::render_queued\([^;]+;)', render, re.M)
     assert vu and draw
     cpu, n = re.subn(r'if\(vu\)ps2::gif::transfer_queued[^\n]+',
                      f'auto h=ps2::gs::queue::Header{{item.type, unsigned(item.bytes.size()),item.arg0,item.arg1}};'

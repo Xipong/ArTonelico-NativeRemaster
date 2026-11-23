@@ -1,5 +1,8 @@
+#include "at1_new_game_transition.hpp"
 #include "gif.hpp"
 #include "at1_q38_source.hpp"
+#include "at1_encounter_hud_qa.hpp"
+#include "battle_particle_ordered.hpp"
 
 #include "gs.hpp"
 #include "queue.hpp"
@@ -9,6 +12,9 @@
 #include "ps2/state.hpp"
 #include "at1_native_ui.hpp"
 #include "at1_scene_capture.hpp"
+#ifdef AT1_SCENE_GEOMETRY_DIAG
+#include "scene_geometry_diag.hpp"
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -233,6 +239,15 @@ struct GsSink {
             const auto pair=hud.endpoint(word,value,gs::g_state.count==0);
             at1::hud_packets::Scope scope(pair?&*pair:nullptr);
             reglist(reg,value);return;
+        }
+        if(reg==13 && hud.awaiting_retired() && gs::g_state.prim==0x156u && gs::g_state.count==1) {
+            const auto pair=hud.endpoint(word,value,false);
+            reglist(reg,value); // ordinary XYZ3; diagnostics don't change it
+            if(pair && !gs::g_state.count && at1::hud_packets::current(*pair)) {
+                const auto &v=pair->second;
+                ::at1::encounter_hud_qa::retired(v.frame,v.epoch,v.owner,v.reserved);
+            }
+            return;
         }
         if(reg==0 || reg==4 || reg==5 || reg==12 || reg==13)hud.clear();
         reglist(reg,value);
@@ -517,6 +532,10 @@ void release(bool only_one) {
 bool native_ui_transfer_ready() {
     return !g_held.masked && !g_held.mid_packet && !g_held.left && !g_held.flowing && g_held.data.empty();
 }
+bool authored_path3_boundary() {
+    return gs::queue::role()==gs::queue::Role::Emulation &&
+           (hold_here() ? native_ui_transfer_ready() : !g_scan[3].active);
+}
 bool native_ui_render_ready() {
     for (int path = 1; path < 4; ++path) if (g_paths[path].active) return false;
     return true;
@@ -710,7 +729,99 @@ static void transfer_impl(int path,const std::uint8_t *data,std::uint32_t qwc,st
     h.data.insert(h.data.end(), data, data + static_cast<std::size_t>(qwc) * 16);
 }
 
-void transfer(int path,const std::uint8_t *data,std::uint32_t qwc) {transfer_impl(path,data,qwc,{});}
+#ifdef AT1_SCENE_GEOMETRY_DIAG
+namespace geo=at1_scene_geometry::diagnostic;
+namespace geo_scene=gs::authored_scene;
+
+// Certify whole tags and the exact marker frontier. No command semantics
+// are used to build the native geometry; this is only ordered delivery.
+bool geometry_whole(const std::uint8_t *data,unsigned qwc,const geo::Trailer &m) noexcept {
+    if (!qwc || qwc>512 || m.magic!=geo::Trailer{}.magic || m.reserved ||
+        !m.ticket.serial || !m.scene || !m.layout ||
+        (m.offset&15u) || (m.bytes&15u) || std::uint64_t(m.offset)+m.bytes>16*qwc) return false;
+    bool matched=false,eop=false;
+    for (unsigned at=0;at<qwc;) {
+        std::uint64_t tag{};
+        std::memcpy(&tag,data+16*at,8);
+        const unsigned loops=tag&0x7fff, fmt=(tag>>58)&3, nr=tag>>60;
+        const unsigned packed=loops*(nr?nr:16);
+        const unsigned count=1+(fmt==0?packed:fmt==1?(packed+1)/2:loops);
+        if (count>qwc-at) return false;
+        if (16*at==m.offset) {
+            const auto fan=std::span(data+16*at,16*count);
+            matched=fan.size()==m.bytes && m.expected_exec==loops-2 && at1_scene_geometry::no_kick_registers(fan).has_value();
+        }
+        eop=tag&0x8000;
+        at+=count;
+    }
+    return matched && eop;
+}
+void geometry_out(const std::uint8_t *data,std::uint32_t qwc,const geo::Trailer &m) {
+    if (gs::queue::role()==gs::queue::Role::Emulation) scan(g_scan[3],data,qwc);
+    gs::queue::outbox().post_with_trailer(gs::queue::kGif,3,qwc,data,16*qwc,&m,sizeof m);
+}
+std::optional<geo::Trailer> geometry_trailer(int path,const std::uint8_t *data,
+                                             unsigned qwc,unsigned bytes) noexcept {
+    if (path!=3 || !qwc || qwc>512 || bytes!=16*qwc+sizeof(geo::Trailer)) return {};
+    geo::Trailer m;
+    std::memcpy(&m,data+16*qwc,sizeof m);
+    return m.magic==geo::Trailer{}.magic ? std::optional(m) : std::nullopt;
+}
+void geometry_render(const std::uint8_t *data,std::uint32_t qwc,const geo::Trailer &m) {
+    const auto stamp=geo_scene::source_stamp(gs::geometry_source());
+    const bool exact=geometry_whole(data,qwc,m) && native_ui_render_ready() &&
+        stamp==geo_scene::transport::Stamp{m.scene,m.layout};
+    const char *reason=exact?"ticket-refused":"order-or-source";
+    std::uint64_t target=0, exec=0;
+    if (exact) {
+        render(3,data,m.offset/16);
+        const bool frontier=!g_paths[3].active && (gs::g_state.prim&7)==5 && gs::g_state.count==0;
+        (void)geo_scene::commands.consume(m.ticket,frontier?stamp:geo_scene::transport::Stamp{},[&](const auto &work) {
+            reason=gs::gpu::hw::draw_geometry_diagnostic(work.group,m.scene,m.layout,target);
+        });
+        if (!frontier) reason="not-fan-frontier";
+        const auto before=gs::primitives_drawn();
+        render(3,data+m.offset,m.bytes/16);
+        exec=gs::primitives_drawn()-before;
+        const auto end=m.offset+m.bytes;
+        render(3,data+end,qwc-end/16);
+    } else {
+        (void)geo_scene::commands.consume(m.ticket,{},[](const auto &) noexcept {});
+        render(3,data,qwc);
+    }
+    std::fprintf(stderr,"[scene-geometry] source=%llu render_source=%llu layout=%llu ticket=%llu bank=%x offset=%u bytes=%u image=%016llx generation=%llu expected_exec=%u legacy_exec=%llu counted=%u removed_exec=0 reason=%s\n",
+        (unsigned long long)m.scene,(unsigned long long)stamp.scene,(unsigned long long)m.layout,
+        (unsigned long long)m.ticket.serial,m.bank,m.offset,m.bytes,(unsigned long long)m.image_version,
+        (unsigned long long)target,m.expected_exec,(unsigned long long)exec,unsigned(exact),reason);
+}
+#endif
+
+void transfer(int path,const std::uint8_t *data,std::uint32_t qwc) {
+#ifdef AT1_SCENE_GEOMETRY_DIAG
+    if (path==3 && gs::queue::active() && gs::queue::role()==gs::queue::Role::Emulation &&
+        geo::scratch(data,qwc) && authored_path3_boundary()) {
+        if (const auto m=geo::collect(data,qwc)) {
+            if (geometry_whole(data,qwc,*m)) return geometry_out(data,qwc,*m);
+            geo::discard(*m);
+        }
+    }
+#endif
+    transfer_impl(path,data,qwc,{});
+}
+void transfer_native_capture(const std::uint8_t *data, std::uint32_t qwc,
+                             const gs::at1_new_game_transition::ReadbackSlice &slice) {
+    // Match the ordinary Path2 handoff; an in-progress Path3 stream must go
+    // through the normal release path before any new native capture can own it.
+    // MSKPATH3 is set by this very VIF1 transfer; an empty masked path
+    // does not block its DIRECT. Refuse deferred work, not the mask itself.
+    if (qwc!=6 || !gs::queue::active() || !hold_here() || g_held.mid_packet ||
+        g_held.left || g_held.flowing || !g_held.data.empty()) {
+        transfer_impl(2,data,qwc,{});
+        return;
+    }
+    if (gs::queue::role()!=gs::queue::Role::Vu) scan(g_scan[2],data,qwc);
+    gs::queue::outbox().post_with_trailer(gs::queue::kGif,2,qwc,data,qwc*16,&slice,sizeof slice);
+}
 void transfer_hse(const std::uint8_t *data,std::uint32_t qwc,std::span<const hse::Claim> claims) {transfer_impl(3,data,qwc,claims);}
 void transfer_q38(const std::uint8_t *data,std::uint32_t qwc,const q38::Receipt &r) {transfer_impl(3,data,qwc,{},&r);}
 
@@ -727,6 +838,11 @@ static unsigned trailer_count(int path,std::uint32_t qwc,std::uint32_t bytes) {
     return static_cast<unsigned>(extra/sizeof(hse::Claim));
 }
 std::uint32_t stream_bytes(int path,std::uint32_t qwc,std::uint32_t bytes) {
+    if (gs::battle_particle_ordered::extent(path,qwc,bytes)) return qwc*16;
+    if (path==2 && qwc==6 && bytes==qwc*16+sizeof(gs::at1_new_game_transition::ReadbackSlice)) return qwc*16;
+#ifdef AT1_SCENE_GEOMETRY_DIAG
+    if (path==3 && qwc<=512 && bytes==qwc*16+sizeof(geo::Trailer)) return qwc*16;
+#endif
     return (q38_trailer(path,qwc,bytes)||trailer_count(path,qwc,bytes))?qwc*16:bytes;
 }
 
@@ -745,11 +861,42 @@ std::uint32_t stream_bytes(int path,std::uint32_t qwc,std::uint32_t bytes) {
     else render_hse(data,qwc,claims);
 }
 void transfer_queued(int path,const std::uint8_t *data,std::uint32_t qwc,std::uint32_t bytes) {
+    namespace particle=gs::battle_particle_ordered;
+    static_assert(sizeof(particle::Trailer)!=sizeof(q38::Receipt) && sizeof(particle::Trailer)%sizeof(hse::Claim)!=0);
+    if (const auto m=particle::trailer(path,data,qwc,bytes)) {
+        if (native_ui_transfer_ready() && gs::queue::outbox().try_post(gs::queue::kGif,3,qwc,data,bytes)) {
+            // The EE carrier ends at EOP; this is the completed PATH3 hold
+            // state transition that ordinary transfer_impl would make.
+            g_held.eop=true;
+            return;
+        }
+        transfer_impl(3,data,qwc,{});
+        // The original may still be held. Only the terminal discard, with
+        // no GIF bytes and no right to draw, goes straight to render.
+        gs::queue::outbox().post(gs::queue::kGif,3,0,&*m,sizeof *m);
+        return;
+    }
+#ifdef AT1_SCENE_GEOMETRY_DIAG
+    if (const auto m=geometry_trailer(path,data,qwc,bytes)) {
+        if (native_ui_transfer_ready() && geometry_whole(data,qwc,*m)) return geometry_out(data,qwc,*m);
+        geo::discard(*m);
+        return transfer_impl(path,data,qwc,{});
+    }
+#endif
     if(q38_trailer(path,qwc,bytes))transfer_q38(data,qwc,q38::word<q38::Receipt>(data+qwc*16));
     else if(const auto count=trailer_count(path,qwc,bytes))handle_trailer(true,data,qwc,count);
     else transfer(path,data,qwc);
 }
 void render_queued(int path,const std::uint8_t *data,std::uint32_t qwc,std::uint32_t bytes) {
+    if (path==2 && qwc==6 && bytes==qwc*16+sizeof(gs::at1_new_game_transition::ReadbackSlice) &&
+        native_ui_render_ready()) {
+        gs::at1_new_game_transition::ReadbackSlice slice;
+        std::memcpy(&slice,data+qwc*16,sizeof slice);
+        return gs::at1_new_game_transition::render_capture_setup(data,qwc,slice);
+    }
+#ifdef AT1_SCENE_GEOMETRY_DIAG
+    if (const auto m=geometry_trailer(path,data,qwc,bytes)) return geometry_render(data,qwc,*m);
+#endif
     if(q38_trailer(path,qwc,bytes))render_q38(data,qwc,q38::word<q38::Receipt>(data+qwc*16));
     else if(const auto count=trailer_count(path,qwc,bytes))handle_trailer(false,data,qwc,count);
     else render(path,data,qwc);
@@ -831,5 +978,33 @@ void state(ps2::state::Stream &s) {
     s.pod(g_scan);
 }
 
+}
+
+namespace ps2::gs::battle_particle_ordered {
+bool offer(transport::Stamp stamp,::at1::effect_author::Group &&group,
+           std::span<const std::uint8_t> original) {
+    if (!queue::active() || !gif::authored_path3_boundary() || original.empty() ||
+        original.size()>bank_qwc*16 || original.size()%(16*primitive_qwc)) return false;
+    const auto qwc=static_cast<unsigned>(original.size()/16);
+    // Authenticate the exact EOP shape at the transport boundary. These
+    // tags contain no A+D, so scanning after a successful try_post merely
+    // updates the EE's private parser state (no MMIO signal side effects).
+    for (unsigned i=0;i<qwc;i+=primitive_qwc) {
+        Reg128 q;
+        std::memcpy(&q,original.data()+16*i,16);
+        if (q.d[0]!=header || q.d[1]!=registers) return false;
+    }
+    std::array<std::uint8_t,bank_qwc*16+sizeof(Trailer)> packet;
+    std::memcpy(packet.data(),original.data(),original.size());
+    if (pending.try_publish(stamp,std::move(group),[&](auto ticket) noexcept {
+        const Trailer m{ticket};
+        std::memcpy(packet.data()+original.size(),&m,sizeof m);
+        return queue::outbox().try_post(queue::kGif,3,qwc,packet.data(),qwc*16+sizeof m);
+    })!=transport::Publish::queued) return false;
+    // Exactly one EE signal scan, on the original. The queue owns its copy.
+    gif::scan_signals(3,packet.data(),qwc);
+    if (!queue::vu_active()) gif::g_held.eop=true;
+    return true;
+}
 }
 

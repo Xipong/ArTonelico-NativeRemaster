@@ -75,6 +75,11 @@ class GPUPageCacheCPU(unittest.TestCase):
             with self.subTest(mode=mode):
                 self.run_case('gs-lifecycle', mode, binary=binary)
 
+    def test_native_capture_preserves_original_tiles_and_replaces_physical_maps(self):
+        for mode in (0, 1, 2):
+            with self.subTest(mode=mode):
+                self.run_case('capture-bank', mode)
+
     def test_physical_metrics_reconcile_with_logical_requests(self):
         for enabled in (True, False):
             p = self.run_case('sequence4', profile=True, flag=None if enabled else '0')

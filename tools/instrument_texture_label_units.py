@@ -130,6 +130,9 @@ def packet_validation_body(source):
 
 def flush_validation_source(source):
     """Validation view only; the resource-owned HSE callbacks stay in output."""
+    if 'at1_hse_pose_transfer::FlushSite' in source:
+        import instrument_hse_dma_units as dma
+        source=dma.shadow_flush_original(source)
     if 'at1_hse_dma_hooks' not in source:
         return source
     import instrument_hse_dma_units as dma

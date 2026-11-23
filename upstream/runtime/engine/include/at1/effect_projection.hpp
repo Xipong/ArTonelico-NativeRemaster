@@ -1,0 +1,66 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+namespace at1::effect_projection {
+
+// The active source transform for one wave call of retail 2f0a3fe2.
+// Columns x, y, z, w are the binary32 values consumed by 0x15873c
+// (vf20..vf23), including the source viewport bias. These are live input
+// state, not the actor's scale/pose and not a matrix fitted to output pixels.
+using Matrix = std::array<std::array<float, 4>, 4>;
+struct Source {
+    std::uint32_t actor_flags{}; // effective wave actor +148, bit 5 selects projection
+    std::optional<Matrix> matrix; // absent = no source-camera state for this call
+};
+
+struct Corner {
+    std::int32_t x{}, y{}, z{}; // author's signed local XYZ before 0x157fc8, implicit W=1
+};
+struct Point {
+    std::uint16_t x16{}, y16{}, z{}; // GS coordinate chart, Z16S, not clip space
+};
+struct Strip {
+    std::array<Point, 2> diagonal; // 00, 11, with UV from the wave composer
+    bool culled{};
+};
+
+// A value-owned result of the same calculation as the native strip. The
+// private retail ingress can restore VU-visible state when its exact input
+// and matrix match; no guest register or memory address is retained here.
+using Words = std::array<std::uint32_t, 4>;
+struct LaneState {
+    Words local, acc, divided, fixed;
+    std::uint32_t q{}, mac{}, status{};
+};
+using StripState = std::array<LaneState,2>;
+struct ProjectionBatch {
+    Matrix matrix{};
+    std::vector<std::vector<StripState>> waves;
+    std::size_t retained_strips{};
+};
+
+// Project two authored corners, not a four-corner world quad. Preserve the
+// original 1/16 XY truncation and 640x448 coarse rejection. No partial
+// result on unsupported 2D placement, missing matrix, or unproved Z range.
+std::optional<Strip> project(const Source &source, const std::array<Corner, 2> &diagonal,
+                             StripState *state=nullptr) noexcept;
+
+enum class Blend { source_over, additive };
+struct Paint {
+    std::array<std::uint8_t, 4> rgba; // source RGBAQ bytes; 0x80 = unity, not 0xff
+    Blend blend;
+    // Source TEST: GEQUAL, no alpha test/DATE. Source ZBUF: masked writes.
+    // The native target and texture still have their own lifetime and state.
+    static constexpr bool greater_equal_depth = true, write_depth = false, alpha_test = false;
+    std::array<float, 4> factors() const noexcept;
+};
+
+// Takes the effective wave actor's +116 little-endian RGBA and +131 blend
+// selector. Owns no destination state and never substitutes a default mode.
+std::optional<Paint> paint(std::uint32_t rgba, std::uint8_t blend) noexcept;
+
+} // namespace at1::effect_projection
