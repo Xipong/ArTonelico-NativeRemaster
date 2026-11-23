@@ -107,3 +107,25 @@ apply. The file does not change selectors, guest strings, packets, scene
 geometry, or titles from other sources. `python3 tests/test_native_label_edits.py`
 exercises startup lookup, strict parsing, the actual admitted native field/Items/System
 draw owners and one-canvas submission via controlled font/memory boundaries.
+
+## Field Items names (QA only)
+
+The field Items screen at `0x2c4974` draws its inventory through `0x31adf4 →
+0x142730 → 0x142338 → 0x116420 → 0x116588 → 0x13233c`. The names are type-15
+widgets at row record 6 of the mode-3 list, not the numeric
+type-20 quantity or the party-card actor label. The item producer
+`0x31b044` publishes command 3 with the pointer returned by the original
+item-name resolver. The native owner checks the saved callers, visible row,
+live command, text-object pointer and bounded plain glyphs from the
+pinned retail FontList. It leaves the command, selection and other rows'
+draws unchanged. Text controls and a dirty retail font keep the original
+path. Mode 4 has another numeric field and is not admitted. Native ink must
+fit the original row without entering its adjacent quantity area (the original
+right anchor minus 12 logical pixels per decimal digit).
+
+The lane is disabled by default. For controlled live testing only, set
+`AT1_NATIVE_INVENTORY_NAMES_QA=1`. It uses a synchronous renderer receipt
+to keep the stock draw on refusal and flushes queued chrome first. This may
+synchronize repeatedly in one frame; compare frametimes, scrolling, text
+and draw order with the flag off before replacing it with a production
+path. The CPU fixture does not establish Windows visual parity or speed.

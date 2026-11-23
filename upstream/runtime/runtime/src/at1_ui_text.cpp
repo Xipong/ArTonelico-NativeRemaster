@@ -19,6 +19,7 @@
 #include <array>
 #include <charconv>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <set>
@@ -588,6 +589,87 @@ int finish_dialogue(Cpu &c,bool after_flush,std::span<const MenuCodepoint> pairs
     return 2;
 }
 
+// Plain field Items row names. The same type-15 leaf is used by other lists;
+// only accept the ranged draw from this item menu and its live row command.
+int draw_inventory_name(Cpu &c,std::span<const MenuCodepoint> pairs,
+                        unsigned sp,unsigned w,unsigned ctx,bool resumed) {
+    constexpr unsigned caller=0x117640, object_offset=464;
+    const auto object=sp+object_offset;
+    const auto fallback=[&]() {
+        if(resumed) {
+            c.r[4].d[0]=ctx;c.r[5].d[0]=object;c.r[31].d[0]=caller;
+        }
+        return 0;
+    };
+    if(!span(sp,2408) || ld16(w+12)!=15 || ld32(w)!=0xc265b0 ||
+       ld32(w+16) || ld32(w+20) || (!resumed && (c.r[4].d[0]!=ctx || c.r[5].d[0]!=object)) ||
+       (ld64(sp+2280)!=0x142658 && ld64(sp+2280)!=0x1426b8) ||
+       ld64(sp+2352)!=0x14278c || ld64(sp+2384)!=0x31ae04 || ld64(sp+2400)!=0x2c497c)
+        return fallback();
+    const auto list=ld64(sp+2232),owner=ld64(sp+2368);
+    if(owner>=kRamSize || list>=kRamSize || !span(std::uint32_t(list),2288) || list!=owner+2704 ||
+       ld8(0xa76fb2) || ld8(0xa76fb3))
+        return fallback(); // A dirty retail font still needs the original reload.
+    if(ld16(list-12)!=3) return fallback(); // mode 4 has another numeric field
+    constexpr unsigned base=0x4207b0, stride=4;
+    const auto first=base+6*48;
+    if(ld32(list)!=base || ld32(list+12)!=10 || ld32(list+16)!=6 ||
+       ld32(list+20)!=stride || ld32(list+28)!=3 || w<first ||
+       (w-first)%(stride*48) || (w-first)/(stride*48)>=10)
+        return fallback();
+    const auto row=(w-first)/(stride*48), count=ld32(list+24), start=ld32(list+2144);
+    if(count>566 || start>=count || row>=count-start || ld32(list+36)!=list+2288)
+        return fallback();
+    const auto command=std::uint32_t(list+2288+(start+row)*ld32(list+28)*8);
+    const auto source=ld32(w+24),max_glyphs=std::min(21u,unsigned(ld8(object+30)));
+    if(!span(command,8) || ld16(command) || ld16(command+2)!=3 || ld32(command+4)!=source ||
+       ld32(object)!=source || !span(source,max_glyphs*2+1) ||
+       (ctx&15u) || !span(ctx,104) || ld32(ctx+48)>=512 ||
+       static_cast<std::int32_t>(ld32(ctx+100))<0 || g_watch_on ||
+       ld8(object+4)!=16 || ld16(object+20) || ld16(object+22)!=288 || ld16(object+24)!=288 ||
+       ld16(object+26) || ld16(object+28) || ld8(object+31)!=255 || !ld8(object+19))
+        return fallback();
+    std::array<char32_t,21> text{};
+    unsigned n=0;
+    for(;n<max_glyphs && ld8(source+n*2);++n) {
+        const auto pair=std::uint16_t(ld8(source+n*2)*256u+ld8(source+n*2+1));
+        const auto found=std::lower_bound(pairs.begin(),pairs.end(),pair,
+            [](const auto &entry,std::uint16_t code){return entry.pair<code;});
+        if(pair<0x8000 || !ld8(source+n*2+1) || found==pairs.end() || found->pair!=pair)
+            return fallback(); // controls or a non-retail glyph code
+        text[n]=found->scalar;
+    }
+    if(!n || ld8(source+n*2)) return fallback();
+    const auto x=ld32(object+8),y=ld32(object+12);
+    constexpr unsigned ox=coordinates::gs_origin_x*16,oy=coordinates::gs_origin_y*16;
+    if(x<ox || x>=ox+coordinates::width*16 || y<oy || y>=oy+coordinates::height*16)
+        return fallback();
+    const auto submit=ui::submitter.load();
+    if(!submit) return fallback();
+    // Leave enough room for the adjacent right-aligned stock quantity. Use
+    // original logical coordinates; no label scaling or partial clipping.
+    const int left=int(x-ox)/16, top=int(y-oy)/16;
+    const auto quantity=w+48;
+    if(ld32(quantity)!=0x40ce90 || ld16(quantity+12)!=20 || ld32(quantity+16)>999999 || ld32(quantity+20)>999999999)
+        return fallback();
+    // 119a94 font 2 measures U1-U0+1 for the live nonnegative decimal;
+    // each of the ten bound 40ce90 digit descriptors is exactly 12 px.
+    unsigned digits=1;
+    for(auto value=ld32(quantity+16);value>=10;value/=10) ++digits;
+    const int right=left+int(std::int16_t(ld16(quantity+4)))-int(std::int16_t(ld16(w+4)))-int(12*digits);
+    const int bottom=top+24;
+    ui::Canvas canvas;
+    const auto rgb=[](unsigned v){return std::min(255u,(v*255u+64u)/128u);};
+    const auto color=rgb(ld8(object+16))|(rgb(ld8(object+17))<<8)|(rgb(ld8(object+18))<<16);
+    if(!ui::paint_label({text.data(),n},ui::LabelRole::menu_item,int(x-ox),int(y-oy),
+                       {left,top,right,bottom},color,ld8(object+19),label_font,canvas) ||
+       std::none_of(canvas.rgba.begin(),canvas.rgba.end(),[](auto rgba){return rgba>>24;}))
+        return fallback();
+    if(!resumed && ld32(ctx+48)) return 1; // original queued chrome must precede the name
+    if(ld32(ctx+48) || !submit(canvas)) return fallback();
+    c.r[31].d[0]=caller;c.pc=caller;return 2;
+}
+
 int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuLabel> system,
                     std::span<const MenuLabel> items_names,std::span<const MenuCodepoint> pairs) {
     constexpr unsigned draw=0x13233c, caller=0x117640, widget_frame=2224, list_frame=48, pixel_frame=16;
@@ -596,8 +678,18 @@ int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuL
     const auto sp=c.r[29].w[0], w=c.r[21].w[0], ctx=c.r[23].w[0];
     const auto foreign=[&]() {require(!resumed,"native menu flush lost source frame");return 0;};
     if(c.r[28].d[0]!=0xa7ea70 || c.r[29].d[0]!=sp || c.r[21].d[0]!=w || c.r[23].d[0]!=ctx ||
-       !span(sp,widget_frame+list_frame+pixel_frame+72) || !span(w,48) ||
-       ld64(sp+2216)!=0x1163f4) return foreign();
+       !span(sp,widget_frame+list_frame+pixel_frame+72) || !span(w,48)) return foreign();
+    const auto widget_return=ld64(sp+2216);
+    if(widget_return==0x116480) {
+        // Synchronous render receipts make rejection reversible but may stall
+        // multiple times per inventory frame. Do not enable before live QA.
+        static const bool qa=[]() {
+            const auto *value=std::getenv("AT1_NATIVE_INVENTORY_NAMES_QA");
+            return value && std::string_view(value)=="1";
+        }();
+        if(qa) return draw_inventory_name(c,pairs,sp,w,ctx,resumed);
+    }
+    if(widget_return!=0x1163f4) return foreign();
     const bool context_ok=!(ctx&15u) && span(ctx,104) && ld32(ctx+48)<512;
     if(ld64(sp+2256)==0x2c09b8) {
         // The field menu's party grid and the Items target grid share the same

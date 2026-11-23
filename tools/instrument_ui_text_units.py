@@ -290,6 +290,25 @@ def menu_draw_prefix(profile, image, system):
             [image.u32(card + o) for o in (0,12,16,20)] != [0x411020,14,192,94] or
             [image.u32(name + o) for o in (4,12,16,20,24)] != [0x90011,15,0,0,0x94d2b8]):
         raise ValueError('native Items target card/name template drift')
+    # Inventory's mode-3 type-15 name is built from the item resolver
+    # and rendered through the *ranged* list, not the vtable-adjacent list.
+    for address, target in ((0x2c4974, 0x31adf4), (0x31adfc, 0x142730),
+                            (0x142784, 0x142338), (0x142650, 0x116420),
+                            (0x1426b0, 0x116420), (0x116478, 0x116588),
+                            (0x142400, 0x11e274), (0x31b0c8, 0x2d81e4)):
+        if image.u32(address) != (0x0c000000 | (target >> 2)):
+            raise ValueError('native inventory name caller/producer drift')
+    if image.u32(0x11e184) != 0xadee0018 or image.u32(0x31b0d0) != 0xae220004:
+        raise ValueError('native inventory name pointer store drift')
+    for index in range(10):
+        name = 0x4208d0 + index * 4 * 48
+        quantity = name + 48
+        digit = 0x40ce90 + index * 20
+        uv0, uv1 = struct.unpack('<h2xh', image.read(digit + 2, 6))
+        if (image.u32(name) != 0xc265b0 or image.u32(name + 12) != 15 or
+                image.u32(quantity) != 0x40ce90 or image.u32(quantity + 12) != 20 or
+                uv1 - uv0 + 1 != 12):
+            raise ValueError('native inventory name/quantity geometry drift')
     table = profile.menu_evidence['label_table']
     rows = [struct.unpack('<II', image.read(int(table['address'], 16) + i * 8, 8))
             for i in range(table['rows'])]

@@ -164,6 +164,54 @@ int main() {try {
         st16(w+12,15);st32(w+24,source);st64(sp+2272,0x2bedf4);
     }
 
+    {
+        // Exact retail saved-return chain and ordinary type-15 row/command.
+        constexpr unsigned owner=0x1780000,list=owner+2704,command=list+2288+3*8*2;
+        constexpr unsigned name=0x4208d0,quantity=name+48;
+        st64(sp+2216,0x116480);st64(sp+2232,list);st64(sp+2280,0x142658);
+        st64(sp+2352,0x14278c);st64(sp+2368,owner);st64(sp+2384,0x31ae04);st64(sp+2400,0x2c497c);
+        st16(list-12,3);st32(list,0x4207b0);st32(list+12,10);st32(list+16,6);
+        st32(list+20,4);st32(list+24,3);st32(list+28,3);st32(list+36,list+2288);st32(list+2144,2);
+        st16(command+2,3);st32(command+4,source);
+        st32(name,0xc265b0);st16(name+4,63);st16(name+12,15);st32(name+24,source);
+        st32(quantity,0x40ce90);st16(quantity+4,250);st16(quantity+12,20);st32(quantity+16,99);
+        st32(o,source);st8(o+4,16);st16(o+22,288);st16(o+24,288);
+        st32(o+8,(1728+63)*16);st32(o+12,(1824+19)*16);
+        const auto inventory=[&](int expected,bool resumed=false) {
+            Cpu c{};c.r[4].d[0]=resumed?0:ctx;c.r[5].d[0]=resumed?0:o;c.r[21].d[0]=name;c.r[23].d[0]=ctx;
+            c.r[28].d[0]=0xa7ea70;c.r[29].d[0]=sp;c.r[31].d[0]=resumed?0x13233c:0x117640;
+            drawn.clear();
+            check(labels::draw_menu_label(c,{},{},{},codec)==expected,"inventory lane returned wrong outcome");
+            if(expected==0)check(c.r[31].d[0]==0x117640 && c.r[4].d[0]==ctx && c.r[5].d[0]==o,
+                                 "inventory lane lost guest fallback entry registers");
+            check(ld32(ctx)==0x1740000 && ld32(o)==source && ld32(command+4)==source,
+                  "inventory name altered guest packet position or command");
+        };
+        const auto *qa=std::getenv("AT1_NATIVE_INVENTORY_NAMES_QA");
+        const auto before=submitted;
+        if(qa && std::string_view(qa)=="1") {
+            st32(ctx+48,12);
+            inventory(1);check(submitted==before,"inventory ran ahead of queued chrome");
+            st32(ctx+48,0); // original flush completion is controlled by this fixture
+            inventory(2,true);check(submitted==before+1 && drawn==U"試","inventory did not submit exactly one original name");
+            reject_submit=true;
+            inventory(0,true);check(submitted==before+2,"inventory redrew after renderer refused");
+            reject_submit=false;
+            st64(sp+2400,0x2c4978);
+            inventory(0);check(submitted==before+2,"foreign owner accepted");
+            st64(sp+2400,0x2c497c);
+            st16(command+2,2);
+            inventory(0);check(submitted==before+2,"unbound row command accepted");
+            st16(command+2,3);st8(source+2,'C');st8(source+3,'R');
+            inventory(0);check(submitted==before+2,"formatted name accepted as a literal");
+            st16(source+2,0);
+        } else {
+            inventory(0);check(submitted==before,"inventory lane accidentally enabled without QA flag");
+        }
+        st64(sp+2216,0x1163f4);
+        st32(o+8,(1728+180)*16);st32(o+12,(1824+52)*16);st16(o+22,0);st16(o+24,0);
+    }
+
     for(const auto bad:{
         "AT1-NATIVE-LABELS-0\nfield.4=A\n",
         "AT1-NATIVE-LABELS-1\nfield.4=A\nfield.4=B\n",
