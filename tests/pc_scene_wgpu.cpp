@@ -249,11 +249,13 @@ void title_strips(const native_video::SceneExtent &size) {
 }
 
 #include "pc_scene_direct_clut.inc"
+#include "pc_scene_locale_clut.inc"
 
 int replay(char **argv) {
     g_options.widescreen = true;
     build_tables();
     require(init(Mode::primary), "headless device/painter init");
+    if (std::string_view(argv[1]) == "--locale-clut-reuse") { locale_clut::run(); return 0; }
     g_render_percent = std::stoi(argv[2]);
     const auto rect = native_video::fit(ow,oh,true);
     const auto size = native_video::scene_extent(rect.width,rect.height,g_render_percent);

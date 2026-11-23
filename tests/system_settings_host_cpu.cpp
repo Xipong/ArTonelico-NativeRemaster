@@ -28,7 +28,9 @@ struct AudioOutputOps {
     static bool enumerate(std::vector<std::string> &names) {
         ++calls;names={"USB headphones","Наушники 音楽"};return true;
     }
-};
+    // Keep production enumeration/label/selection code, but don't trace SDL here.
+    template<class Call> auto trace_call(const char*, Call call) { return call(); }
+} g_audio_ops;
 ps2sound::OutputChoiceCache g_audio_choices;
 int client_w=1920,client_h=1080;
 void SDL_GetWindowSize(int *,int *w,int *h) { *w=client_w;*h=client_h; }
