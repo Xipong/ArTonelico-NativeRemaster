@@ -1,6 +1,7 @@
 """Portable tests of the actual host boundary; no game, SDL, GPU or Wine."""
 from pathlib import Path
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -30,9 +31,29 @@ class HostPresentation(unittest.TestCase):
         cls.temp.cleanup()
 
     def test_real_boundary_and_persistent_settings(self):
-        result = subprocess.run([str(self.binary), str(self.out)], text=True, capture_output=True, timeout=30)
+        result = subprocess.run([str(self.binary), str(self.out)], text=True, capture_output=True, timeout=30,
+                                env={**os.environ,'AT1_SOURCE_ACK_WINDOW':'200:201,202:202'})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS', result.stdout)
+        ack = re.findall(r'^\[native-source-ack\] frame=(\d+) nanoseconds=(\d+)$',result.stderr,re.M)
+        self.assertEqual([int(frame) for frame,_ in ack],[200,202])
+        self.assertLessEqual(int(ack[0][1]),int(ack[1][1]))
+
+    def test_full_route_buffers_unique_presents_until_exit_and_marks_overflow(self):
+        result = subprocess.run([str(self.binary), 'route'], text=True, capture_output=True,
+                                timeout=30, env={**os.environ,'AT1_SOURCE_ACK_ROUTE':'1',
+                                                 'AT1_SOURCE_ACK_WINDOW':'200:201'})
+        self.assertEqual(result.returncode, 0, result.stderr[-1000:])
+        lines = result.stderr.splitlines()
+        self.assertEqual(lines[0],'[native-source-ack-route] begin')
+        self.assertEqual(lines[-2:],['[native-source-ack-overflow]',
+                                      '[native-source-ack-route] end records=36000'])
+        acks = re.findall(r'^\[native-source-ack\] frame=(\d+) nanoseconds=(\d+)$',
+                          '\n'.join(lines[1:-2]), re.M)
+        self.assertEqual(len(acks),len(lines) - 3)
+        self.assertEqual([int(frame) for frame, _ in acks],list(range(8,36008)))
+        stamps = [int(stamp) for _, stamp in acks]
+        self.assertEqual(stamps,sorted(stamps))
 
     def test_threaded_owner_wiring_and_capture_exclusion(self):
         # Structural integration guard; the Win32 runner separately EXECUTES
@@ -46,9 +67,13 @@ class HostPresentation(unittest.TestCase):
         self.assertIn('ps2::gs::gpu::suspend_presentation();', source)
         self.assertIn('ps2::gs::gpu::set_scheduled_presentation(false);', source)
         self.assertIn('&& ps2::g_options.frames_dir.empty()', source)
-        loop = source.split('    while (!done.load()) {', 1)[1].split('    emulation.join();', 1)[0]
-        self.assertEqual(loop.count('service_gpu_presentation();'), 1)
+        loop = source.split('> no_readback;\n    for (;;) {', 1)[1].split('    emulation.join();', 1)[0]
+        self.assertLess(loop.index('const auto observed_wake=ps2::render_wake_ticket();'),
+                        loop.index('if (done.load()) break;'))
+        self.assertIn('ps2::wait_render_work(timeout,observed_wake);', loop)
+        self.assertEqual(loop.count('service_gpu_presentation(idle);'), 1)
         self.assertIn('host_presentation::boundary.work_budget_ms(8.0)', loop)
+        self.assertLess(loop.index('service_gpu_presentation(false);'), loop.index('ps2::render_pending(true,'))
         self.assertIn('const int timeout = presentation_wait_timeout();', loop)
         self.assertIn('const bool capture_held = capture_holds_source();', loop)
         self.assertIn('const bool idle = capture_held || ps2::render_pending', loop)
@@ -57,6 +82,130 @@ class HostPresentation(unittest.TestCase):
         callback = source.split('void on_vblank() {', 1)[1].split('void hold_for_menu()', 1)[0]
         self.assertNotIn('service_gpu_presentation();', callback)
         self.assertIn('present();\n    pace();', callback)
+
+    def test_ready_game_picture_gets_a_turn_before_the_next_render_item(self):
+        source = (ROOT / 'upstream/runtime/host/window.cpp').read_text()
+        pre = source.split('        // Once this source\'s simulation edge', 1)[1]
+        call = pre[pre.index('        if (g_scheduled_gpu'):pre.index('            service_gpu_presentation(false);')]
+        call += '            service_gpu_presentation(false);\n'
+        cpp = r'''
+#include <cassert>
+bool g_scheduled_gpu=true, drain_diagnostic_sources=false, g_menu_redraw=false;
+bool available=true, novel=true;
+int interpolation=0, printed=0, unit=0, ack=0;
+namespace ps2::gs::gpu {
+bool scheduled_picture_available(){return available;}
+bool scheduled_picture_needs_present(){return novel;}
+}
+namespace host_presentation { int interpolation_hz(){return interpolation;} }
+void service_gpu_presentation(bool repeat){assert(!repeat);++printed;ack=++unit;}
+void pass(){
+''' + call + r'''
+    ++unit; // effect of starting the next queue item
+}
+int main(){
+    pass(); assert(printed==1 && ack==1 && unit==2);
+    available=false;pass();available=true;
+    novel=false;pass();novel=true;
+    g_menu_redraw=true;pass();g_menu_redraw=false;
+    drain_diagnostic_sources=true;pass();drain_diagnostic_sources=false;
+    interpolation=240;pass();interpolation=0;
+    g_scheduled_gpu=false;pass();
+    assert(printed==1 && unit==8);
+}
+'''
+        src = self.out / 'source_before_work.cpp'
+        binary = self.out / 'source_before_work'
+        src.write_text(cpp)
+        subprocess.run(['g++', '-std=c++20', '-Wall', '-Wextra', '-Werror', str(src), '-o', str(binary)], check=True)
+        subprocess.run([str(binary)], check=True, timeout=10)
+
+    def test_clock_edge_publishes_the_source_without_changing_diagnostic_order(self):
+        host = (ROOT/'upstream/runtime/host/window.cpp').read_text()
+        clock, callback = host.split('    const bool align_source_clock = ',1)[1].split(
+            '    ps2::g_options.on_vblank = [align_source_clock, stage_on_edge=prepare_source_early] {\n',1)
+        clock = clock.replace('#ifdef _WIN32', '#if AT1_TEST_WINDOWS')
+        sample = callback.split('        hold_for_menu();',1)[0]
+        source = r'''
+#include <cassert>
+#include <chrono>
+#include <cstdio>
+#include <string>
+std::string steps;
+int elapsed=0;
+bool unlimited,device_clock;
+bool no_limit(){return unlimited;}
+bool audio_paced(){return device_clock;}
+void pace(){steps+='c';elapsed+=5;}
+namespace ps2 {
+    void post_present(){steps+='p';elapsed+=2;}
+    unsigned frames_run(){return 40;}
+    void wake_render_thread(){steps+='w';elapsed+=3;}
+    namespace tail_trace {
+        bool enabled=false;
+        struct Range { unsigned first; };
+        Range range(){return {enabled ? 40u : 0u};}
+        bool includes(unsigned source){return enabled && source==40;}
+        void event(const char *kind,unsigned source,unsigned,unsigned,
+                   std::chrono::milliseconds begin,std::chrono::milliseconds end){
+            assert(enabled && source==40);
+            if (std::string(kind)=="ee-vblank") { assert(end-begin==std::chrono::milliseconds(2)); steps+='v'; }
+            else {
+                assert(std::string(kind)=="ee-source-edge");
+                assert(begin==std::chrono::milliseconds(2) && end==std::chrono::milliseconds(7));
+                steps+='e';
+            }
+        }
+    }
+}
+namespace host_presentation {
+    struct { void ee_vblank(){steps+='v';} } boundary;
+    struct {
+        unsigned held=0;
+        void defer(unsigned source){assert(held==0 && source==40); held=source;steps+='h';}
+        bool release(unsigned source){
+            if (!source) {assert(held==0);return false;}
+            assert(source==held);held=0;steps+='r';return true;
+        }
+    } source_edge;
+}
+struct WaitLog {
+    struct Clock {
+        using time_point=std::chrono::milliseconds;
+        static auto now(){return time_point(elapsed);}
+    };
+    static double ms(std::chrono::milliseconds t){return (Clock::now()-t).count();}
+};
+void frame(bool g_scheduled_gpu,bool drain_diagnostic_sources){
+    const bool align_source_clock = ''' + clock + '    const bool stage_on_edge=prepare_source_early;\n' + sample + r'''
+    assert(sound_ms==5 && WaitLog::ms(t1)==(stage_on_edge ? 8 : align_source_clock ? 0 : 5));
+    assert(t1-t0==std::chrono::milliseconds(2));
+}
+int main(){
+    for (int mode=0;mode<16;++mode){
+        const bool scheduled=mode&1, diagnostic=mode&2;
+        unlimited=mode&4;device_clock=mode&8;
+        for (bool trace:{false,true}){
+            ps2::tail_trace::enabled=trace;
+            steps.clear();elapsed=0;
+            frame(scheduled,diagnostic);
+            const bool staged=mode==1 && AT1_TEST_WINDOWS;
+            const std::string base=staged ? "vhpcrw" : mode==1 ? "vcp" : "vpc";
+            assert(steps==base+(trace ? staged ? "ve" : "v" : ""));
+        }
+    }
+}
+'''
+        unit = self.out/'host-source-clock.cpp'
+        unit.write_text(source)
+        binary = self.out/'host-source-clock'
+        compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
+        for policy in (0, 1):
+            with self.subTest(windows=bool(policy)):
+                subprocess.run(compiler+['-std=c++20','-Wall','-Wextra','-Werror',f'-DAT1_TEST_WINDOWS={policy}',
+                                         str(unit),'-o',str(binary)],check=True,timeout=90)
+                result = subprocess.run([str(binary)],capture_output=True,text=True,timeout=10)
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
     def test_exact_capture_barrier_and_final_queue_drain(self):
         host=(ROOT/'upstream/runtime/host/window.cpp').read_text()
@@ -178,8 +327,9 @@ int main(int argc,char **argv){
         self.assertIn('reset_presentation();', reset)  # hard/soft reset and load's existing seam
         self.assertIn('reset_downloads(true); // before direct queue writes', source)
         self.assertIn('j.present_frame = view ? frame : 0;', source)
-        self.assertIn('require_presented(status, j.trace_route, j.present_frame);', source)
-        self.assertIn('acknowledge_present(j.present_frame, true, j.window_receipts, j.source_viewport_matches);', source)
+        worker = source.split('void run(Job &j) {', 1)[1].split('\n}', 1)[0]
+        self.assertLess(worker.index('require_presented(status, j.trace_route, j.present_frame);'),
+                        worker.index('acknowledge_present(j.present_frame, true, j.window_receipts, j.source_viewport_matches);'))
         self.assertIn('fail_lost_presentation();', source)
         self.assertIn('static_cast<int>(post::g_blit[5])', source)  # viewport and shader agree
         self.assertIn('g_picture.widescreen', source)

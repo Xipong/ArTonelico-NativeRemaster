@@ -216,6 +216,48 @@ void precedence(const Path &root) {
     const auto pack=root/"pack";save(pack/"replacements"/(f.ka+".dds"),dds(0x41));
     c.configure(pack.string());verify(c,f.a,0x41,OverrideLayer::user_hd);
 }
+void localization_startup(const Path &root) {
+    Fixture f(root);
+    constexpr auto locale=OverrideLayer::localization, hd=OverrideLayer::user_hd;
+    Consumer c(locate,32); // One pinned BC3 block; enough room to churn one HD block.
+    c.configure(f.hd.string(),f.ru.string());
+    check(!c.stats().dds_read_bytes,"configure must remain index-only");
+    c.prepare_localization();
+    check(c.stats().load==1 && c.stats().cachebytes==16 && c.stats().dds_read_bytes==144,
+          "startup did not load exactly the active locale");
+    const auto ru_a=f.ru/(f.ka+".dds");
+    save(ru_a,dds(0x61));
+    verify(c,f.a,0x31,locale);
+    check(c.stats().dds_read_bytes==144,"first localized draw performed disk intake");
+    verify(c,f.b,0x12,hd);
+    verify(c,f.c,0x13,hd);
+    c.reset();
+    verify(c,f.a,0x31,locale);
+    check(c.stats().dds_read_bytes==3*144,"cache pressure or reset re-read pinned locale");
+
+    const auto ru_b=f.ru/(f.kb+".dds");
+    save(ru_b,dds(0x62));
+    c.configure(f.hd.string(),f.ru.string());
+    c.prepare_localization();
+    check(!c.stats().load && !c.stats().cachebytes,"over-budget pack published a partial set");
+    verify(c,f.a,0x61,locale);
+    verify(c,f.b,0x62,locale);
+
+    Consumer larger(locate,64);
+    save(ru_b,Bytes(3));
+    larger.configure(f.hd.string(),f.ru.string());
+    larger.prepare_localization();
+    check(!larger.stats().load && !larger.stats().cachebytes,"corrupt pack published a partial set");
+    f.b.feed(larger);
+    check(!larger.lookup(f.b.request) && larger.stats().bad_dds==1,
+          "corrupt locale must not select the lower HD layer");
+    verify(larger,f.a,0x61,locale);
+
+    c.configure(f.hd.string());
+    c.prepare_localization();
+    check(!c.stats().dds_read_bytes,"startup read optional HD content");
+    verify(c,f.a,0x11,hd);
+}
 void background(const Path &root) {
     using namespace std::chrono_literals;
     const auto loading=Consumer::UserHdLoading::background;
@@ -696,6 +738,7 @@ int main(int argc,char **argv) {
         check(argc==3,"test case and isolated fixture root required");
         const std::string mode=argv[1];const Path root=argv[2];
         if (mode=="precedence") precedence(root);
+        else if (mode=="localization-startup") localization_startup(root);
         else if (mode=="background") background(root);
         else if (mode=="corrupt") corrupt(root);
         else if (mode=="pressure") pressure(root);

@@ -60,15 +60,20 @@ def make_slices(folder, output):
     spans = {
         '000C': [(0x130adc,0x131a8c),(0x131a8c,0x132e54),(0x132fec,0x133ad0)],
         '0003': [(0x10e5ec,0x10e79c),(0x10ecbc,0x10ed04)],
-        '0005': [(0x116510,0x116588)],
+        '0005': [(0x116510,0x116588),(0x117164,0x117358),(0x117638,0x117648)],
+        '0006': [(0x118fe4,0x119060)],
         '0007': [(0x11e0ec,0x11e2dc),(0x11e830,0x11efbc)],
-        '0004': [(0x1138f4,0x113900)],
-        '000F': [(0x13f2ac,0x13f2f4)],
+        '0004': [(0x1138b4,0x113900)],
+        '000F': [(0x13e864,0x13e918),(0x13f2ac,0x13f2f4)],
         '0021': [(0x185120,0x185170)],
-        '006F': [(0x2bf1b4,0x2bf218)],
+        '006F': [(0x2bf1b4,0x2bf218),(0x2bf688,0x2bf694)],
+        '0070': [(0x2c06fc,0x2c0764),(0x2c189c,0x2c1928)],
         '00B5': [(0x3d6f50,0x3d71a0),(0x3d7350,0x3d7508)],
     }
-    parts = ['#include "at1_ui_text.hpp"\n#include "at1_input_prompts.hpp"\n#include "at1_text_layout.hpp"\n#include "units.hpp"\n#include <stdexcept>\nnamespace gen { using namespace ps2;\n']
+    parts = ['#include "at1_ui_text.hpp"\n#include "at1_input_prompts.hpp"\n#include "at1_text_layout.hpp"\n#include "units.hpp"\n#include <stdexcept>\n']
+    elf = ins.PROFILE.validate(ELF.read_bytes())
+    parts.append(ins.menu_draw_prefix(ins.PROFILE, elf, ins.system_widget_binding(ins.PROFILE, elf)))
+    parts.append('namespace gen { using namespace ps2; void fixture_dialogue_packet(Cpu &);\n')
     refs = set()
     receipt = {}
     for unit, ranges in spans.items():
@@ -77,6 +82,7 @@ def make_slices(folder, output):
         for lo, hi in ranges:
             raw = src[src.index(f'L_{lo:08X}:'):src.index(f'L_{hi:08X}:')]
             receipt[f'{unit}:{lo:08x}-{hi:08x}'] = hashlib.sha256(raw.encode()).hexdigest()
+            raw = raw.replace('L_00131C90:\n', 'L_00131C90:\n    fixture_dialogue_packet(c);\n', 1)
             # Equivalent to the parent's required observe-first composition;
             # do NOT edit the existing core from this worker lane.
             if 'at1_ui_text::observe(' not in (PROJECT/'native/at1_text_overlay.cpp').read_text():
@@ -84,19 +90,31 @@ def make_slices(folder, output):
                     old = f'if (ps2::at1_text::observe(c, 0x{pc:08X}u)) return;'
                     raw = raw.replace(old, f'if (ps2::at1_ui_text::observe(c, 0x{pc:08X}u)) return;\n    '+old)
             body += raw
+            if unit in ('0004', '0005', '0006', '0070') or lo == 0x13e864:
+                body += f'L_{hi:08X}: throw std::runtime_error("omitted UI text fallthrough {hi:08X}");\n'
         if unit == '006F':
             body += 'L_002BF218: throw std::runtime_error("EXPECTED menu producer boundary 2bf218");\n'
+            body += 'L_002BF694: throw std::runtime_error("EXPECTED field card return 2bf694");\n'
         if unit == '000F':
             body += 'L_0013F2F4: throw std::runtime_error("EXPECTED copied UI measure boundary 13f2f4");\n'
         labels = set(re.findall(r'^(L_[0-9A-F]+):',body,re.M))
         cases = [(n,l) for n,l in re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);',src) if l in labels]
+        if unit == '0070':
+            # Stock calls into the continuation beyond the bounded producer
+            # after publishing the name and color. Stop at that real call.
+            cases.extend(re.findall(r'case (\d+)u: goto (L_002C039C);',src))
+            body += 'L_002C039C: c.pc = 0x2c039c; return;\n'
         table = re.search(r'const std::uint16_t entries_'+unit+r'\[4096\] = \{.*?\n\};',src,re.S)[0]
         parts += [table, f'\nvoid unit_{unit}(Cpu &c,std::uint32_t entry,std::uint32_t depth){{\ndispatch_entry:\nswitch(entry){{\n',
                   ''.join(f'case {n}u: goto {l};\n' for n,l in cases),
                   'default: throw std::runtime_error("unexecuted native UI slice edge");}\n',body,'}\n']
         refs.update(re.findall(r'\bunit_([0-9A-F]{4})\(c,',body))
     for unit in refs-spans.keys():
-        parts += [f'void unit_{unit}(Cpu&,std::uint32_t,std::uint32_t){{throw std::runtime_error("unexecuted native UI callee {unit}");}}\n']
+        if unit == '0001':
+            parts.append('void fixture_menu_flush(Cpu &, unsigned);\n'
+                         'void unit_0001(Cpu &c,std::uint32_t e,std::uint32_t){fixture_menu_flush(c,e);}\n')
+        else:
+            parts += [f'void unit_{unit}(Cpu&,std::uint32_t,std::uint32_t){{throw std::runtime_error("unexecuted native UI callee {unit}");}}\n']
     parts += ['}\nnamespace ps2 { void dispatch(Cpu &c,std::uint32_t,std::uint32_t depth){switch(c.pc&~0x3fffu){\n']
     for unit in spans:
         source = (folder/f'unit_{unit}.cpp').read_text()
@@ -356,6 +374,39 @@ class UITests(unittest.TestCase):
         (out/'refusal-result.txt').write_text(refused.stdout+refused.stderr+refused_ui.stdout+refused_ui.stderr)
         print(result.stdout)
 
+    def test_bundled_label_face_has_stock_and_translated_glyphs(self):
+        from fontTools.ttLib import TTFont
+
+        image = ins.PROFILE.validate(self.elf)
+        system = ins.system_widget_binding(ins.PROFILE, image)
+        labels = {image.u32(0x890b40 + i * 8) for i in range(14)}
+        labels.update(image.u32(0x6f2028 + i * 4) for i in range(8))
+        labels.update(source for row in system['choice_sources'] for source in row)
+        self.assertEqual(len(labels), 26)
+        text = [image.read(source, 17).split(b'\0', 1)[0].decode('cp932') for source in labels]
+        reverse = {pair: ch for ch, pair in (comp.VIRTUAL_ASCII | comp.VIRTUAL_PUNCTUATION).items()}
+        segments = comp.load_segments(self.elf)
+        seen = set()
+        pos = 44
+        while pos < len(self.payload):
+            off, size, translated_size, flags = comp.ROW.unpack_from(self.payload, pos)
+            start = pos + comp.ROW.size + size
+            pos = start + translated_size
+            source = comp.guest_address(segments, off, size)
+            if source not in labels:
+                continue
+            seen.add(source)
+            target = self.payload[start:pos-1]
+            self.assertTrue(not flags and 0 < len(target) <= 42 and len(target) % 2 == 0)
+            pairs = [target[i:i+2] for i in range(0, len(target), 2)]
+            text.append(''.join(reverse[pair] if pair in reverse else pair.decode('cp932') for pair in pairs))
+        self.assertEqual(seen, labels)
+        profiles = json.loads((PROJECT/'assets/fonts/profiles.json').read_text())
+        profile = next(row for row in profiles['profiles'] if row['id'] == profiles['default_profile'])
+        with TTFont(PROJECT/profile['file']) as font:
+            cmap = font.getBestCmap()
+            self.assertEqual({ch for ch in ''.join(text) + 'アЖ A' if not cmap.get(ord(ch))}, set())
+
     def test_instrumentation_and_actual_native_consumers(self):
         binding=ins.snapshot(GENERATED,ELF)
         staged=self.out/'staged'
@@ -363,6 +414,20 @@ class UITests(unittest.TestCase):
         self.assertEqual(set(receipt['hooks']),{f'{pc:08X}' for pc in ins.HOOKS})
         self.assertEqual(set(receipt['hooks'].values()),{'unit_000C.cpp'})
         self.assertEqual(receipt['delegated_copies'],['0013F2E8'])
+        card_units = {f'unit_{unit}.cpp': (GENERATED/f'unit_{unit}.cpp').read_text()
+                      for unit, *_ in ins.ITEM_NAMES_AOT}
+        for unit, lo, hi, old, new in (
+            ('0070', '002C0624', '002C07C8', '+ 332u), c.r[2].w[0]);', '+ 328u), c.r[2].w[0]);'),
+            ('006F', '002BF688', '002BF694', 'c.r[18].w[0] + 1584u', 'c.r[18].w[0] + 1600u'),
+        ):
+            with self.subTest(actor_card_aot=lo):
+                name = f'unit_{unit}.cpp'
+                original = card_units[name]
+                begin, end = original.index(f'L_{lo}:'), original.index(f'L_{hi}:')
+                changed = original[:begin] + original[begin:end].replace(old, new, 1) + original[end:]
+                self.assertNotEqual(original, changed)
+                with self.assertRaisesRegex(ValueError, 'native actor card AOT drift at ' + lo):
+                    ins.validate_item_names(card_units | {name: changed})
         # Missing/reordered source-copy observer cannot silently produce an AOT
         # stage that only passes synthetic direct-C-string tests.
         marker='    if (ps2::at1_text::observe(c, 0x0013F2E8u)) return;\n'
@@ -384,6 +449,8 @@ class UITests(unittest.TestCase):
         original=(GENERATED/'unit_000C.cpp').read_bytes()
         transformed=(staged/'unit_000C.cpp').read_text()
         inverse=ins.inverse_text_layout(transformed).replace('#include "at1_ui_text.hpp"\n','',1)
+        image=ins.PROFILE.validate(self.elf)
+        inverse=ins.inverse_menu_draw(inverse,ins.menu_draw_prefix(ins.PROFILE,image,receipt['system_widgets']['binding']))
         for pc in ins.HOOKS:
             inverse=inverse.replace(f'    if (ps2::at1_ui_text::observe(c, 0x{pc:08X}u)) return;\n','',1)
         inverse=re.sub(r'^    if \(ps2::at1_input_prompts::observe[^\n]*\n', '', inverse, flags=re.M).replace('#include "at1_input_prompts.hpp"\n','',1)
@@ -424,6 +491,8 @@ class UITests(unittest.TestCase):
         staged9=self.out/'staged-v9'
         receipt9=ins.instrument(v9,staged9,ELF,ins.snapshot(v9,ELF))
         current=ins.inverse_text_layout((staged9/'unit_000C.cpp').read_text()).replace('#include "at1_ui_text.hpp"\n','',1)
+        image=ins.PROFILE.validate(self.elf)
+        current=ins.inverse_menu_draw(current,ins.menu_draw_prefix(ins.PROFILE,image,receipt9['system_widgets']['binding']))
         for pc in ins.HOOKS:
             current=current.replace(f'    if (ps2::at1_ui_text::observe(c, 0x{pc:08X}u)) return;\n','',1)
         current=re.sub(r'^    if \(ps2::at1_input_prompts::observe[^\n]*\n', '', current, flags=re.M).replace('#include "at1_input_prompts.hpp"\n','',1)

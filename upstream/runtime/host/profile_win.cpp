@@ -15,6 +15,8 @@
 #include <windows.h>
 #include <timeapi.h>
 
+#include "at1_ee_cpu_trace.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -25,12 +27,15 @@
 #include <functional>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <string>
 #include <thread>
 #include <unordered_map>
 #include <vector>
 
 namespace {
+std::unique_ptr<at1::ee_cpu_trace::Trace> g_ee_cpu_trace;
+std::function<void()> g_ee_previous_vblank;
 
 struct Sample {
     std::uintptr_t pc, caller, caller2, caller3;
@@ -232,6 +237,44 @@ std::string describe(std::uintptr_t address, std::uintptr_t image_begin, std::ui
     return text;
 }
 
+}
+
+bool start_at1_ee_cpu_trace() {
+    const char *config = std::getenv("AT1_EE_CPU_TRACE");
+    if (!config || !*config) return false;
+    const auto range = at1::ee_cpu_trace::parse(config);
+    if (!range) {
+        std::fputs("[at1-ee-cpu] invalid range; expected first:last (2 or later, at most 8 sources)\n", stderr);
+        return false;
+    }
+    auto trace = std::make_unique<at1::ee_cpu_trace::Trace>(range);
+    if (!trace->start(ps2::g_cpu.pc, ps2::g_cpu.r[31].w[0])) {
+        std::fputs("[at1-ee-cpu] could not start the EE-only sampler\n", stderr);
+        return false;
+    }
+    g_ee_cpu_trace = std::move(trace);
+    g_ee_previous_vblank = std::move(ps2::g_options.on_vblank);
+    ps2::g_options.on_vblank = []() {
+        const auto frame = ps2::frame_count();
+        g_ee_cpu_trace->before_callback(frame);
+        if (g_ee_previous_vblank) g_ee_previous_vblank();
+        g_ee_cpu_trace->after_callback(frame);
+    };
+    return true;
+}
+
+void write_at1_ee_cpu_trace() {
+    ps2::g_options.on_vblank = std::move(g_ee_previous_vblank);
+    g_ee_cpu_trace->stop();
+    const auto *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(GetModuleHandleA(nullptr));
+    const auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS *>(reinterpret_cast<const char *>(dos) + dos->e_lfanew);
+    const std::uintptr_t begin = reinterpret_cast<std::uintptr_t>(dos), end = begin + nt->OptionalHeader.SizeOfImage;
+    const auto symbols = load_symbols();
+    std::unordered_map<std::uintptr_t, std::string> names;
+    g_ee_cpu_trace->finish(stderr, begin, end, [&](std::uintptr_t pc) {
+        return describe(pc, begin, end, symbols, names);
+    });
+    g_ee_cpu_trace.reset();
 }
 
 void start_profile(std::uint64_t from_frame) {

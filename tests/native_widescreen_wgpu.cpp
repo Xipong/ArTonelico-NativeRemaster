@@ -123,7 +123,8 @@ void refused_snapshot(const std::string &name,std::uint64_t frame) {
     // Without an authenticated non-movie source decision, the wide scene
     // must be refused. Read the shipping GPU scanout used by that fallback;
     // this fixture has no OS swapchain or private source assets.
-    require(!seal_pc_scene(source,{0,0,1280,720},blit,frame,false),"unowned wide scene was promoted");
+    bool target_wide=true;
+    require(!seal_pc_scene(source,{0,0,1280,720},blit,frame,false,target_wide),"unowned wide scene was promoted");
     require(!(blit[7]&kBlitScene),"refused scene retained native blit source");
     std::vector<U> rgba;
     U width=0,height=0;

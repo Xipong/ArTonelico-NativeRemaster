@@ -67,6 +67,8 @@ void post(Type type,unsigned a,unsigned b,const void*data,unsigned bytes){
  (who==Role::Emulation&&vu_on?vu_messages:render_messages).push_back(std::move(item));
  }
  struct Outbox {
+ void post(Type type,unsigned a,unsigned b,const void *data,unsigned bytes) { queue::post(type,a,b,data,bytes); }
+ bool try_post(Type type,unsigned a,unsigned b,const void *data,unsigned bytes) { post(type,a,b,data,bytes); return true; }
  void post_with_trailer(Type type,unsigned a,unsigned b,const void *data,unsigned bytes,const void *trailer,unsigned n) {
   const auto *suffix=static_cast<const std::uint8_t*>(trailer);
   post(type,a,b,data,bytes);

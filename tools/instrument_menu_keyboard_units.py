@@ -191,9 +191,79 @@ def bind_whole_backdrop(source):
     return source[:i] + body + epilogue + f'    {ns}::end_strips(c, true);\n' + source[j+len(epilogue):]
 
 
+def bind_new_game_pair(source):
+    """After complete unit auth; observe only the two-layer producer's lifetime."""
+    ns = 'ps2::gs::at1_new_game_transition'
+    loop, head, tail = 'L_001346D4:\n', 'L_001346DC:\n', 'L_001347B4:\n'
+    if any(source.count(seam) != 1 for seam in (loop, head, tail)):
+        raise ValueError('missing/duplicate two-layer New Game seam')
+    i, j = source.index(loop), source.index(tail)
+    if not i < source.index(head) < j:
+        raise ValueError('two-layer New Game seam order drift')
+    body = source[i:j]
+    cancel = f'{ns}::observe_pair(c, {ns}::PairSeam::cancel);'
+    # A wrong continuation includes AOT depth exits and nested callee
+    # unwinds. A successful ordinary budget refill is not a cancellation.
+    body, depth = re.subn(r'(else \{ c\.pc = 0x[0-9A-F]{8}u; )return;', r'\1'+cancel+' return;', body)
+    body, returns = re.subn(r'(if \(c\.pc != 0x[0-9A-F]{8}u\) \[\[unlikely\]\] )return;', r'\1{ '+cancel+' return; }', body)
+    old_unwind = 'if (c.pc != 0x00134724u) [[unlikely]] { ' + cancel
+    if body.count(old_unwind) != 1:
+        raise ValueError('missing first old-band author unwind')
+    body = body.replace(old_unwind, old_unwind.replace('PairSeam::cancel', 'PairSeam::first_author_unwind'), 1)
+    safe_point = 'if (c.budget < 0 && preempt(c)) { c.pc = 0x001346D4u | kUnwind;'
+    if depth != 11 or returns != 11 or body.count(safe_point) != 1:
+        raise ValueError('two-layer New Game unwind drift')
+    body = body.replace(safe_point, safe_point + ' ' + cancel, 1)
+    body = body.replace(head, head + f'    if (!c.r[19].w[0]) {ns}::observe_pair(c, {ns}::PairSeam::begin);\n', 1)
+    # The ordinary returns from 111844 are also real dispatch entries:
+    # 10D928 can yield before the first draw packet exists. Observe only
+    # after packet authoring, before the unmodified 10694C scratch send.
+    for pc, layer in ((0x134724, 'old'), (0x134788, 'current')):
+        seam = f'L_{pc:08X}:\n'
+        if body.count(seam) != 1 or not re.search(rf'^    case \d+u: goto L_{pc:08X};$', source, re.M):
+            raise ValueError('missing two-layer New Game packet continuation')
+        body = body.replace(seam, seam + f'    {ns}::observe_pair_packet(c, {ns}::PairLayer::{layer});\n', 1)
+    return (source[:i] + body +
+            tail + f'    {ns}::observe_pair(c, {ns}::PairSeam::returned);\n' + source[j+len(tail):])
+
+
+def bind_old_band_dma(source):
+    # Authenticated SDK normal-mode GIF send. Notify immediately before STR;
+    # no guest code or scheduler checkpoint can insert a second sender here.
+    tail = ('    c.r[2].d[0] = c.r[2].d[0] | 257ull;\n'
+            '    c.r[18].d[0] = ld64((c.r[29].w[0] + 32u));\n'
+            '    st32((c.r[16].w[0]), c.r[2].w[0]);\n')
+    a, b = source.index('L_0033F884:\n'), source.index('L_0033F8B8:\n')
+    body = source[a:b]
+    if body.count(tail) != 1:
+        raise ValueError('missing/duplicate first-band GIF STR seam')
+    body = body.replace(tail, tail.replace('    st32', '    ps2::gs::at1_new_game_transition::old_band_dma_start(c);\n    st32'), 1)
+    return source[:a] + body + source[b:]
+
+
 def bind_new_game_transition(name, source):
-    # After the full-unit pin. These are observers: original calls and the
-    # separate fade at 2CDD38 keep their authored order and continuation.
+    # Bind only the forward VIF1 setup STR. Reverse DMA, polling, and all
+    # guest instructions stay under the original owner.
+    if name == 'unit_008F.cpp':
+        if sha(source.encode()) != '52d759c7dbeb77d99a95ad003109abb681addca819c889e8a5f6b2cea12a9c53':
+            raise ValueError('New Game capture setup source drift')
+        store = '    st32((c.r[2].w[0]), c.r[4].w[0]);\n'
+        anchor = ('L_0033E774:\n'
+                  '    st32((c.r[3].w[0]), c.r[2].w[0]);\n'
+                  '    c.r[2].sd[0] = static_cast<std::int32_t>(0x10000000u);\n'
+                  '    set32(c.r[4], 0u + 257u);\n'
+                  '    c.r[2].d[0] = c.r[2].d[0] | 36864ull;\n')
+        if source.count(anchor + store) != 1:
+            raise ValueError('missing/duplicate New Game capture setup')
+        scope = ('    { const auto source = ps2::gs::at1_new_game_transition::capture_setup(c, {ps2::PS2_RAM, ps2::kRamSize});\n'
+                 '      ' + store.strip() + ' }\n')
+        source = source.replace(anchor + store, anchor + scope, 1)
+        return '#include "at1_new_game_transition.hpp"\n' + source
+
+    # After the full-unit pins. The original calls and separate fade at
+    # 2CDD38 keep their authored order and continuation.
+    if name == 'unit_000D.cpp':
+        source = bind_new_game_pair(source)
     sites = {'unit_0073.cpp': ((0x2cdcf8, 'freeze'), (0x2cdd60, 'end')),
              'unit_000D.cpp': ((0x1345b4, 'arm'), (0x1345d8, 'finish'))}
     for pc, action in sites[name]:
@@ -221,8 +291,10 @@ def instrument(folder, output, elf):
     for name in UNIT_SHA256:
         result[name] = transform_unit(name, files[name].decode()).encode()
     result['unit_000D.cpp'] = bind_whole_backdrop(bind_title_backdrop(result['unit_000D.cpp'].decode())).encode()
-    for name in ('unit_0073.cpp', 'unit_000D.cpp'):
+    for name in ('unit_0073.cpp', 'unit_000D.cpp', 'unit_008F.cpp'):
         result[name] = bind_new_game_transition(name, result[name].decode()).encode()
+    # The SDK source pin above covers the separate, disjoint normal-mode GIF STR.
+    result['unit_008F.cpp'] = bind_old_band_dma(result['unit_008F.cpp'].decode()).encode()
     project=Path(__file__).resolve().parents[1]
     from instrument_pointer_units import DESKTOP_SOURCES
     receipt = {'adapter_sources': {n: sha((project/n).read_bytes()) for n in DESKTOP_SOURCES}, 'format': 'at1-menu-keyboard-v1', 'elf_sha256': ELF_SHA256,

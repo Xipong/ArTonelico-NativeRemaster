@@ -44,6 +44,28 @@ class SceneAuditTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             AUDIT.summarize([frames[1].replace('+320,0', '+320')], (2, 2))
 
+    def test_strict_native_window_detects_actual_drawable_route_and_extent(self):
+        def actual(n):
+            return line(n).replace('raster=2560x1440', 'raster=3198x1799').replace(
+                'viewport=2560x1440 ', 'viewport=2558x1439 fitted=2558x1439+0,0 ')
+
+        corrections = {
+            'good': (actual(1) + actual(2), 0),
+            'missing': (actual(1), 1),
+            'gs even if the reported size matches': (actual(1) + actual(2).replace('route=pc', 'route=gs'), 1),
+            'stretched original': (actual(1) + actual(2).replace('fitted=2558x1439+0,0', 'fitted=1918x1439+320,0'), 1),
+            'wrong native raster': (actual(1) + actual(2).replace('raster=3198x1799', 'raster=2558x1439'), 1),
+            'no actual fitted evidence': (actual(1) + actual(2).replace('fitted=2558x1439+0,0 ', ''), 1),
+            'intentional classic outside the selected window': (actual(1) + actual(2) + line(3, 'gs', 'movie', 0), 0),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / 'scene.log'
+            for case, (lines, status) in corrections.items():
+                with self.subTest(case=case):
+                    log.write_text(lines)
+                    self.assertEqual(AUDIT.main([str(log), '--frames', '1,2',
+                                                '--require-native-wide', '3198x1799->2558x1439+0,0']), status)
+
     def test_invalid_duplicate_utf16(self):
         with self.assertRaises(ValueError):
             AUDIT.summarize([line(3), line(3)], (1, 8))

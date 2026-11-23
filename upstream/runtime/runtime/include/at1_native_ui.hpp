@@ -83,6 +83,10 @@ struct Canvas {
     TextureTail texture_tail{};
 };
 using Submit = bool (*)(const Canvas &);
+// Authored ink whose guest path is already retired does not need a render
+// receipt. Refusal to enqueue must leave the canvas available for sync submit.
+using QueueInk = bool (*)(Canvas &&);
+inline std::atomic<QueueInk> queue_ink{nullptr};
 // Configure only at renderer startup, before EE execution. Tests can install
 // controlled font/render boundaries without substituting the layout consumer.
 inline std::atomic<Submit> submitter{nullptr};
@@ -91,8 +95,14 @@ inline std::atomic<Raster> rasterizer{nullptr};
 // catalog loader. One complete ASCII/Russian family, never per-glyph fallback.
 inline std::atomic<Raster> pc_caption_rasterizer{nullptr};
 inline void install(Submit submit, Raster raster) {
+    queue_ink.store(nullptr, std::memory_order_release);
     rasterizer.store(raster, std::memory_order_release);
     submitter.store(submit, std::memory_order_release);
+}
+inline bool submit_authored_ink(Canvas &&canvas) {
+    if (const auto offer = queue_ink.load(); offer && offer(std::move(canvas))) return true;
+    if (const auto submit = submitter.load()) return submit(canvas);
+    return false;
 }
 inline bool available() { return submitter.load() && rasterizer.load(); }
 inline bool high_glyphs(const Canvas &c) { return !c.glyphs.empty() && bool(c.glyphs.front().glyph.high); }
@@ -287,6 +297,82 @@ inline HighInkBounds high_ink_bounds(const HighGlyph &glyph) {
     }
     return ink;
 }
+
+// Shared source-bound PC label painter. Geometry is in logical source units;
+// four samples per logical pixel is ink density, not a render-percent override.
+enum class LabelRole { menu_item, setting_value, actor_name };
+struct LabelStyle { int cell, baseline; bool centered; };
+inline constexpr LabelStyle label_style(LabelRole role) {
+    switch (role) {
+    case LabelRole::menu_item: return {18,14,false};
+    case LabelRole::setting_value: return {16,13,true};
+    case LabelRole::actor_name: return {18,14,false};
+    }
+    return {};
+}
+struct LabelGlyph {
+    std::shared_ptr<const HighGlyph> tile;
+    HighInkBounds ink;
+    int advance{}, baseline{}; // in 96px font units
+};
+using LabelRaster = bool (*)(char32_t, LabelGlyph &);
+inline bool paint_label(std::u32string_view text, LabelRole role, int x16, int y16, ui_coordinates::source::Rect clip,
+                        std::uint32_t rgb, unsigned opacity, LabelRaster raster, Canvas &out) {
+    namespace source = ui_coordinates::source;
+    constexpr int max_glyphs=21, unit=96, scale=4, sample=unit/scale;
+    const auto style=label_style(role);
+    if (!raster || !style.cell || text.empty() || text.size()>max_glyphs || rgb>0xffffff || opacity>128 ||
+        clip.left<0 || clip.top<0 || clip.right>source::width || clip.bottom>source::height ||
+        clip.left>=clip.right || clip.top>=clip.bottom || x16<0 || x16>=source::width*16 ||
+        y16<0 || y16>=source::height*16) return false;
+    if (!opacity) { out={};return true; }
+    struct Placed { LabelGlyph glyph; int x,y; };
+    std::array<Placed,max_glyphs> placed;
+    unsigned count=0;
+    int pen=0,min_x=unit*source::width,min_y=unit*source::height,max_x=0,max_y=0;
+    for (const auto ch : text) {
+        LabelGlyph glyph;
+        if (!raster(ch,glyph) || !glyph.tile || glyph.advance<1 || glyph.advance>unit ||
+            glyph.baseline<0 || glyph.baseline>unit) return false;
+        const auto &b=glyph.ink;
+        if (b.x0<b.x1 && b.y0<b.y1) {
+            if (b.x0<0 || b.x1>unit || b.y0<0 || b.y1>unit) return false;
+            const int y=y16*(unit/16)+style.baseline*unit-glyph.baseline*style.cell;
+            min_x=std::min(min_x,pen+b.x0*style.cell); max_x=std::max(max_x,pen+b.x1*style.cell);
+            min_y=std::min(min_y,y+b.y0*style.cell); max_y=std::max(max_y,y+b.y1*style.cell);
+            placed[count++]={glyph,pen,y};
+        }
+        pen+=std::max(unit,glyph.advance*style.cell);
+    }
+    if (!count) { out={};return true; }
+    const int anchor=x16*(unit/16)-(style.centered?(min_x+max_x)/2:0);
+    min_x+=anchor;max_x+=anchor;
+    if (min_x<clip.left*unit || max_x>clip.right*unit || min_y<clip.top*unit || max_y>clip.bottom*unit)
+        return false; // No per-label scaling or partially drawn text.
+    const int x=min_x/unit,y=min_y/unit;
+    Canvas next{x,y,unsigned(source::ceil_div(max_x,unit)-x),unsigned(source::ceil_div(max_y,unit)-y),{},scale};
+    const auto stride=next.width*scale;
+    next.rgba.resize(std::size_t(stride)*next.height*scale);
+    if (!valid(next)) return false;
+    for (unsigned i=0;i<count;++i) {
+        const auto &p=placed[i];
+        const auto &b=p.glyph.ink;
+        const int gx=p.x+anchor-x*unit,gy=p.y-y*unit;
+        const auto first=[&](int start,int edge) {return int(source::ceil_div(start+edge*style.cell-sample/2,sample));};
+        for (int row=first(gy,b.y0);row<first(gy,b.y1);++row) {
+            const int sy=(row*sample+sample/2-gy)/style.cell;
+            for (int col=first(gx,b.x0);col<first(gx,b.x1);++col) {
+                const int sx=(col*sample+sample/2-gx)/style.cell;
+                const auto a=((*p.glyph.tile)[sy*48+sx/2]>>(4*(sx&1)))&15u;
+                auto &pixel=next.rgba[row*stride+col];
+                pixel=std::max(pixel,a?rgb|(((a*opacity+7)/15)<<24):0u);
+            }
+        }
+    }
+    out=std::move(next);
+    return true;
+}
+
 inline bool direct_high_coverage(const Canvas &c) {
     if(!c.glyph_mode || !high_glyphs(c) || !valid(c)) return false;
     using Bounds = HighInkBounds;

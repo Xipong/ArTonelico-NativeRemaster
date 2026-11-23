@@ -22,6 +22,9 @@ bool must_unwind();
 bool in_handler();
 bool interruptible();
 int current_thread();
+// Host-only incarnation; does not serialize or reuse guest thread slots.
+struct Incarnation { std::uint64_t machine{}, thread{}; };
+Incarnation current_incarnation() noexcept;
 void on_vblank_start();
 void on_hblank();
 void wake_idle();

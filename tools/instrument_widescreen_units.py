@@ -195,13 +195,16 @@ GAUGE_INCLUDE = '#include "at1_encounter_gauge.hpp"\n#include "at1_widescreen.hp
 GAUGE_PREPARED_SOURCE = (
     '    { ps2::at1_encounter_gauge::PreparedDraw draw;\n'
     '      const bool prepared = ps2::at1_encounter_gauge::capture_prepared_draw_before_call(c, draw);\n'
-    f'      {SESSION}.bind_prepared_encounter(c, prepared ? &draw : nullptr); }}\n'
+    f'      {SESSION}.bind_prepared_encounter(c, prepared ? &draw : nullptr, depth < kMaxDepth - 8u); }}\n'
 )
+GAUGE_FINISH_SOURCE = f'    {SESSION}.finish_prepared_encounter(c);\n'
 ADAPTER_SOURCES = ('native/at1_ui_coordinates.hpp', 'native/at1_widescreen.hpp', 'native/at1_widescreen.cpp',
                    'native/at1_model_visibility.hpp', 'native/at1_model_visibility_sources.hpp',
                    'native/at1_hud_packets.hpp', 'native/at1_window_ui.hpp', 'native/at1_native_ui.hpp',
                    'native/at1_battle_hud.hpp',
                    'native/at1_encounter_gauge.hpp', 'native/at1_encounter_gauge.cpp',
+                   'native/at1_authored_hud.hpp', 'native/at1_encounter_hud.hpp', 'native/at1_encounter_hud_assets.hpp',
+                   'native/at1_encounter_hud_qa.hpp',
                    'upstream/runtime/runtime/include/at1_q38_source.hpp')
 
 INCLUDE = '#include "at1_widescreen.hpp"\n'
@@ -822,6 +825,12 @@ def composition_transform(files, apply):
             if method == 'prepare_fill':
                 prep += GAUGE_PREPARED_SOURCE
             gauge = gauge[:a] + prep + gauge[b:]
+    resume = 'L_001CAE58:\n'
+    if gauge.count(resume) != 1:
+        raise ValueError('encounter list completion seam drift')
+    hooks['001CAE58']={'unit':GAUGE_UNIT,'kind':'commit complete authored HUD; retain non-raster GS writes'}
+    if apply:
+        gauge = gauge.replace(resume, resume + GAUGE_FINISH_SOURCE, 1)
     texts[GAUGE_UNIT] = gauge
     return {n: ((GAUGE_INCLUDE if n == GAUGE_UNIT else INCLUDE) + t).encode()
             for n, t in texts.items()}, hooks

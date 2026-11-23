@@ -62,6 +62,7 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include "native_action_queue.hpp"
 #include "at1_cursor.hpp"
 #include "presentation.hpp"
+#include "ps2/at1_tail_trace.hpp"
 #include "simulation_clock.hpp"
 #include "at1_scene_capture.hpp"
 #include "ps2/native_pointer.hpp"
@@ -72,6 +73,7 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include "settings.hpp"
 #include "at1_system_menu.hpp"
 #include "at1_font_raster.hpp"
+#include "at1_font_profiles.hpp"
 #include "ps2/crash.hpp"
 #include "ps2/hitch.hpp"
 #include "ps2/os.hpp"
@@ -972,6 +974,7 @@ bool set_player_video(const host_settings::Video &target,std::string &error) {
     }
     window_state_uncertain=false;
     host_presentation::boundary.configure(target.fps);
+    host_presentation::set_interpolation_hz(target.interpolation_hz);
     g_cursor.set_scale(target.cursor);g_cursor.update(g_window);
     // Only request callback-owned changes after fallible window/GPU operations.
     // Preview cancellation/timeout uses this same setter and restores audio too.
@@ -981,6 +984,7 @@ bool set_player_video(const host_settings::Video &target,std::string &error) {
     // Store only the values consumed by this live transaction.
     g_live_video.width=target.width;g_live_video.height=target.height;g_live_video.fullscreen=target.fullscreen;
     g_live_video.fps=target.fps;g_live_video.cursor=target.cursor;
+    g_live_video.interpolation_hz=target.interpolation_hz;
     g_live_video.render_percent=target.render_percent;g_live_video.present_mode=target.present_mode;
     g_live_video.frame_latency=target.frame_latency;
     if(target.master_volume>=0)g_live_video.master_volume=target.master_volume;
@@ -1233,6 +1237,7 @@ ps2::at1_system_menu::HostView system_settings_view() {
     result.next_installed_soundtrack = video.soundtrack == Soundtrack::installed;
     result.soundtrack_pending = video.soundtrack != g_settings.boot.soundtrack;
     result.render_percent=video.render_percent;
+    result.interpolation_hz=video.interpolation_hz;
     result.width=video.width; result.height=video.height; result.fullscreen=video.fullscreen;
     result.fps=video.fps; result.cursor=video.cursor;result.master_volume=video.master_volume;result.audio_mode=video.audio_mode;result.audio_background=video.audio_background;result.audio_buffer=video.audio_buffer;
     result.audio_output_default=video.audio_device.empty();
@@ -1330,7 +1335,8 @@ void service_system_settings() {
                 page::host_complete(request,system_settings_view(),accepted);
                 return;
             }
-            if(g_system_packs&&request.command!=page::Command::apply&&request.command!=page::Command::cancel) {
+            if(g_system_packs&&request.command!=page::Command::apply&&request.command!=page::Command::cancel&&
+               request.command!=page::Command::wall_textures) {
                 page::host_complete(request,system_settings_view(),false);return;
             }
             quickmenu::Command action = quickmenu::Command::none;
@@ -1347,13 +1353,15 @@ void service_system_settings() {
             case page::Command::advanced:case page::Command::basic:case page::Command::display:
             case page::Command::present_mode:case page::Command::frame_latency:case page::Command::audio_mode:
             case page::Command::master_volume:case page::Command::audio_levels:case page::Command::audio:case page::Command::background_audio:case page::Command::audio_buffer:case page::Command::audio_output:break;
-            case page::Command::language:case page::Command::wall_textures:case page::Command::soundtrack:break;
+            case page::Command::language:case page::Command::wall_textures:case page::Command::soundtrack:
+            case page::Command::interpolation_hz:break;
             case page::Command::controls:case page::Command::controls_back:case page::Command::packs:case page::Command::packs_back:
             case page::Command::choose_textures:case page::Command::clear_textures:case page::Command::choose_music:case page::Command::clear_music:
             case page::Command::key_edit:case page::Command::key_page:case page::Command::key_save:break;
             }
             const bool page_request=page::navigation_command(request.command);
-            const bool advanced_field=request.command==page::Command::present_mode||request.command==page::Command::frame_latency;
+            const bool advanced_field=request.command==page::Command::present_mode||request.command==page::Command::frame_latency||
+                request.command==page::Command::interpolation_hz;
             const bool audio_field=request.command==page::Command::master_volume||request.command==page::Command::audio_mode||request.command==page::Command::background_audio||request.command==page::Command::audio_buffer||request.command==page::Command::audio_output;
             const bool language_field=request.command==page::Command::language;
             const bool walls_field = request.command == page::Command::wall_textures;
@@ -1379,8 +1387,9 @@ void service_system_settings() {
                 } else if (walls_field) {
                     using WallTextures = at1_player_settings::WallTextures;
                     auto &walls = g_settings.draft.wall_textures;
-                    if (!g_system_advanced || g_system_audio) g_settings.note = "Open Advanced display first.";
-                    else if (g_settings.path.empty() || walls == WallTextures::unavailable)
+                    if (!g_system_packs) g_settings.note = "Open Content packs first.";
+                    else if (g_settings.path.empty() || walls == WallTextures::unavailable ||
+                             (g_settings.draft.texture_pack && !g_settings.draft.texture_pack->empty()))
                         g_settings.note = "Wall textures unavailable";
                     else {
                         walls = walls == WallTextures::original ? WallTextures::installed : WallTextures::original;
@@ -1401,6 +1410,8 @@ void service_system_settings() {
                         g_settings.draft.present_mode=host_settings::cycle(std::max(0,g_settings.draft.present_mode),request.step,{0,1,2,3,4});
                     else if(request.command==page::Command::frame_latency)
                         g_settings.draft.frame_latency=host_settings::cycle(std::max(0,g_settings.draft.frame_latency),request.step,{0,1,2,3,4,5,6,7,8});
+                    else if(request.command==page::Command::interpolation_hz)
+                        g_settings.draft.interpolation_hz=host_settings::cycle(g_settings.draft.interpolation_hz,request.step,at1_player_settings::interpolation_rates);
                     else if(request.command==page::Command::master_volume)
                         g_settings.draft.master_volume=std::clamp(g_settings.draft.master_volume+(request.step<0?-5:5),0,100);
                     else if(request.command==page::Command::audio_mode)
@@ -1449,7 +1460,7 @@ void window_pixels(int &w, int &h) {
 
 // Makes the panel (the menu, or the note after it) for the window's size and hands it to the one who draws (or takes it away).
 void menu_paint(bool show_again = true) {
-    if (show_again) g_menu_redraw = true;
+    if (show_again && !g_scheduled_gpu) g_menu_redraw = true; // scheduled overlay dirtiness retires with native completion
     g_overlay_on = g_menu.is_open() || !g_note_text.empty() || g_player_access;
     if (!g_overlay_on) {
 #ifdef PS2_GPU
@@ -1509,15 +1520,18 @@ void menu_show_again() {
     g_menu_redraw = false;
 }
 
-void service_gpu_presentation() {
+void service_gpu_presentation([[maybe_unused]] bool allow_repeat = true) {
 #ifdef PS2_GPU
     if (g_scheduled_gpu) {
         if (!g_window || (SDL_GetWindowFlags(g_window)&(SDL_WINDOW_MINIMIZED|SDL_WINDOW_HIDDEN))) {
             ps2::gs::gpu::suspend_presentation(); // no ACK resurrection when restored
             return;
         }
-        if (ps2::gs::gpu::scheduled_picture_available() && host_presentation::boundary.ready()) {
-            if (ps2::gs::gpu::present_again()) g_menu_redraw = false;
+        if (ps2::gs::gpu::scheduled_picture_available() &&
+            (g_menu_redraw || ps2::gs::gpu::scheduled_picture_needs_present() ||
+             (allow_repeat && ps2::gs::gpu::scheduled_repeat_due())) &&
+            host_presentation::boundary.ready()) {
+            if (ps2::gs::gpu::present_scheduled_picture(allow_repeat,g_menu_redraw)) g_menu_redraw = false;
         }
         return;
     }
@@ -1536,7 +1550,8 @@ int presentation_wait_timeout() {
     if (!g_window || (SDL_GetWindowFlags(g_window)&(SDL_WINDOW_MINIMIZED|SDL_WINDOW_HIDDEN))) return 4;
     bool available = false;
 #ifdef PS2_GPU
-    if (g_scheduled_gpu) available = ps2::gs::gpu::scheduled_picture_available();
+    if (g_scheduled_gpu) available = ps2::gs::gpu::scheduled_picture_available() &&
+        (g_menu_redraw || ps2::gs::gpu::scheduled_picture_needs_present() || ps2::gs::gpu::scheduled_repeat_due());
 #endif
     return available ? host_presentation::boundary.wait_timeout_ms(4) : 4;
 }
@@ -2556,11 +2571,27 @@ void audio_callback(void *, Uint8 *stream, int length) {
     g_pipe->render(reinterpret_cast<std::int16_t *>(stream), static_cast<std::size_t>(length) / 4, audio_seconds(), mix_beep);
 }
 
-// All operations below run on the window/emulation owner. SDL_CloseAudioDevice
-// joins an in-flight callback; no SDL audio lock is held while closing it.
+// Keep open/close and audio subsystem init/quit on their owner (SDL2 WASAPI
+// balances COM initialization on the calling thread). Close joins the callback.
+// The owner trace is not a probe of SDL's automatic WASAPI default rebind.
 struct AudioOutputOps {
     bool missing_reported=false;
     std::string requested_name; // owned UTF-8; window owner only, never callback
+    ps2sound::OutputOwnerTrace trace;
+    auto trace_scope(ps2sound::OutputOwnerTrace::Entry entry) {
+        if(trace.enabled()) {
+            entry.frame=ps2::frames_run();
+            return ps2sound::OutputOwnerTrace::Scope(&trace,entry);
+        }
+        return ps2sound::OutputOwnerTrace::Scope(nullptr,entry);
+    }
+    template<class Call> auto trace_call(const char* kind,Call call) {
+        auto scope=trace_scope({kind});
+        const auto r=call();
+        // Return values are phase-specific (SDL device ID or success flag).
+        scope.result(static_cast<std::uint32_t>(r));
+        return r;
+    }
     static bool enumerate(std::vector<std::string>& names) {
         names.clear();const int count=SDL_GetNumAudioDevices(0);
         if(count<0||count>4096)return false;
@@ -2574,9 +2605,11 @@ struct AudioOutputOps {
     }
     std::uint16_t buffer_frames=1024; // frozen startup request; hotplug keeps it
     std::uint32_t open() {
+        auto attempt=trace_scope({"open_attempt"});
         // Audio is optional for starting the player. A missing backend can
         // recover on a later poll without recreating the window or game state.
-        if(!(SDL_WasInit(SDL_INIT_AUDIO)&SDL_INIT_AUDIO)&&SDL_InitSubSystem(SDL_INIT_AUDIO)!=0) {
+        if(!(SDL_WasInit(SDL_INIT_AUDIO)&SDL_INIT_AUDIO)&&
+            !trace_call("sdl_init_audio",[]{return SDL_InitSubSystem(SDL_INIT_AUDIO)==0;})) {
             if(!missing_reported)std::fprintf(stderr,"[audio] backend unavailable, game stays clock-paced; retrying: %s\n",SDL_GetError());
             missing_reported=true;return 0;
         }
@@ -2585,28 +2618,30 @@ struct AudioOutputOps {
         if(!requested_name.empty()) {
             std::vector<std::string> names;
             bool valid=true;try{at1_player_settings::valid_audio_device(requested_name);}catch(...){valid=false;}
-            const bool listed=valid&&enumerate(names);
+            const bool listed=valid&&trace_call("enumerate_before_open",[&]{return enumerate(names);});
             const auto matches=std::count(names.begin(),names.end(),requested_name);
             if(!listed||matches!=1) {
                 if(!missing_reported)std::fprintf(stderr,"[audio] selected output is invalid, unavailable or ambiguous; staying silent, not switching to default\n");
                 missing_reported=true;return 0;
             }
         }
-        const auto id=SDL_OpenAudioDevice(requested_name.empty()?nullptr:requested_name.c_str(),0,&want,&have,0);
+        const auto id=trace_call("sdl_open",[&]{
+            return SDL_OpenAudioDevice(requested_name.empty()?nullptr:requested_name.c_str(),0,&want,&have,0);
+        });
         if(!id) {
             if(!missing_reported)std::fprintf(stderr,"[audio] output unavailable, game stays clock-paced; retrying configured output: %s\n",SDL_GetError());
             missing_reported=true;return 0;
         }
         if(!requested_name.empty()) {
             std::vector<std::string> names;
-            if(!enumerate(names)||std::count(names.begin(),names.end(),requested_name)!=1) {
-                SDL_CloseAudioDevice(id); // still paused: no callback/source consumed
+            if(!trace_call("enumerate_after_open",[&]{return enumerate(names);})||std::count(names.begin(),names.end(),requested_name)!=1) {
+                close(id); // still paused: no callback/source consumed
                 if(!missing_reported)std::fprintf(stderr,"[audio] selected output changed during open; staying silent and retrying\n");
                 missing_reported=true;return 0;
             }
         }
         if(have.freq!=want.freq||have.format!=want.format||have.channels!=want.channels) {
-            SDL_CloseAudioDevice(id);
+            close(id);
             if(!missing_reported)std::fprintf(stderr,"[audio] refused incompatible callback format; original game continues silently\n");
             missing_reported=true;return 0;
         }
@@ -2614,23 +2649,62 @@ struct AudioOutputOps {
         SDL_AudioSpec device{};char *name=nullptr;
         if(!requested_name.empty())
             std::fprintf(stderr,"[audio] selected output %s (%s); callback PCM16 stereo 48000 Hz, %u requested frames\n",requested_name.c_str(),or_unknown(SDL_GetCurrentAudioDriver()),unsigned(buffer_frames));
-        else if(SDL_GetDefaultAudioInfo(&name,&device,0)==0)
+        else if(trace_call("sdl_default_info",[&]{return SDL_GetDefaultAudioInfo(&name,&device,0)==0;}))
             std::fprintf(stderr,"[audio] default output %s (%s): %d Hz, %d channels; callback PCM16 stereo 48000 Hz\n",or_unknown(name),or_unknown(SDL_GetCurrentAudioDriver()),device.freq,device.channels);
         else std::fprintf(stderr,"[audio] default output connected (%s); callback PCM16 stereo 48000 Hz\n",or_unknown(SDL_GetCurrentAudioDriver()));
         SDL_free(name);
+        attempt.result(id);
         return id; // SDL opens paused, so g_pipe is not being consumed yet
     }
-    void close(std::uint32_t id) {SDL_CloseAudioDevice(id);}
-    void flush() {if(g_pipe)g_pipe->device_discontinuity();g_beep_request.store(-1);}
-    void resume(std::uint32_t id) {SDL_PauseAudioDevice(id,0);}
+    void close(std::uint32_t id) {
+        auto scope=trace_scope({.kind="sdl_close",.which=id});
+        SDL_CloseAudioDevice(id);
+    }
+    void flush() {
+        auto scope=trace_scope({"fifo_discontinuity"});
+        if(g_pipe)g_pipe->device_discontinuity();
+        g_beep_request.store(-1);
+    }
+    void resume(std::uint32_t id) {
+        auto scope=trace_scope({.kind="sdl_resume",.which=id});
+        SDL_PauseAudioDevice(id,0);
+    }
 };
 AudioOutputOps g_audio_ops;
 ps2sound::OutputChoiceCache g_audio_choices;
-void recover_audio_device() {if(g_pipe)g_audio.poll(SDL_GetTicks64(),g_audio_ops);}
+bool start_audio_output() {
+    g_audio_ops.trace.reset(ps2::os::env("AT1_AUDIO_OWNER_TRACE")=="1");
+    auto scope=g_audio_ops.trace_scope({"startup"});
+    const bool started=g_audio.start(SDL_GetTicks64(),g_audio_ops);
+    scope.result(g_audio.id());
+    return started;
+}
+void stop_audio_output() {
+    {
+        auto scope=g_audio_ops.trace_scope({"shutdown"});
+        g_audio.stop(g_audio_ops); // callback finishes before dumps/statistics close
+    }
+    g_audio_ops.trace.dump(stderr,!g_audio_ops.requested_name.empty());
+}
+void recover_audio_device() {
+    if(!g_pipe)return;
+    const auto now=SDL_GetTicks64();
+    if(!g_audio_ops.trace.enabled()) {g_audio.poll(now,g_audio_ops);return;}
+    if(!g_audio.retry_due(now))return; // no trace rows for ordinary polls
+    auto scope=g_audio_ops.trace_scope({"recovery_poll"});
+    g_audio.poll(now,g_audio_ops);
+    scope.result(g_audio.id());
+}
 void audio_device_event(const SDL_AudioDeviceEvent&e) {
+    // ADDED.which is an enumeration index; REMOVED.which is an opened ID or 0.
+    const bool removed=e.type==SDL_AUDIODEVICEREMOVED;
+    const auto before=g_audio_ops.trace.enabled()?g_audio.id():0;
+    auto scope=g_audio_ops.trace_scope({.kind=removed?"sdl_removed":"sdl_added",.which=e.which,.before=before,
+                                     .event_ms=e.timestamp,.capture=e.iscapture!=0});
     if(!e.iscapture)g_audio_choices.invalidate();
-    if(e.type==SDL_AUDIODEVICEREMOVED)g_audio.removed(e.which,e.iscapture!=0,SDL_GetTicks64(),g_audio_ops);
+    if(removed)g_audio.removed(e.which,e.iscapture!=0,SDL_GetTicks64(),g_audio_ops);
     else if(e.type==SDL_AUDIODEVICEADDED)g_audio.added(e.iscapture!=0,SDL_GetTicks64());
+    if(g_audio_ops.trace.enabled())scope.result(g_audio.id());
 }
 
 void write_audio_dumps() {
@@ -2648,14 +2722,17 @@ void write_audio_dumps() {
 }
 
 // SDL owner only, UI editing never opens/closes output or changes startup routing.
+bool enumerate_audio_choices(std::vector<std::string>& names) {
+    return g_audio_ops.trace_call("enumerate_audio_choices",[&]{return AudioOutputOps::enumerate(names);});
+}
 std::string audio_output_label(const std::string& exact) {
-    g_audio_choices.refresh(SDL_GetTicks64(),AudioOutputOps::enumerate);
+    g_audio_choices.refresh(SDL_GetTicks64(),enumerate_audio_choices);
     return ps2sound::output_choice_label(g_audio_choices.choices(),exact);
 }
 
 // Keep missing selected names until the user explicitly moves to another choice.
 bool select_audio_output(host_settings::Video& video,int step,std::string& note) {
-    g_audio_choices.refresh(SDL_GetTicks64(),AudioOutputOps::enumerate,true);
+    g_audio_choices.refresh(SDL_GetTicks64(),enumerate_audio_choices,true);
     const bool listed=g_audio_choices.listed();
     const auto& choices=g_audio_choices.choices();
     auto found=std::find(choices.begin(),choices.end(),video.audio_device);
@@ -2687,7 +2764,7 @@ void note_audio() {
 
 // at the end of a window run: how much sound the game made, how it was played, and how much silence there was
 void finish_audio() {
-    g_audio.stop(g_audio_ops); // callback finishes before dumps/statistics close
+    stop_audio_output();
     if (g_pipe) {
         write_audio_dumps();
         const ps2sound::PipeStats s = g_pipe->stats();
@@ -2799,6 +2876,7 @@ bool open_window(bool fullscreen) {
     g_settings.current.wall_textures = at1_player_settings::wall_textures(ps2::os::env("PS2_PLAYER_WALL_TEXTURES"));
     g_settings.current.soundtrack = at1_player_settings::soundtrack(ps2::os::env("PS2_PLAYER_SOUNDTRACK"));
     g_settings.current.fps=present_fps;g_settings.current.cursor=cursor_scale;
+    g_settings.current.interpolation_hz=host_presentation::interpolation_hz();
     g_settings.current.master_volume=100;
     try {
         const auto env=at1_player_settings::audio_environment(at1_player_settings::Settings{{"master_volume",ps2::os::env("PS2_MASTER_VOLUME").empty()?"100":ps2::os::env("PS2_MASTER_VOLUME")}});
@@ -2906,15 +2984,21 @@ bool open_window(bool fullscreen) {
         if (!g_cursor.load(std::string(base) + "assets/cursors"))
             std::fprintf(stderr, "[cursor] incomplete native cursor assets; SDL arrow fallback\n");
         #ifdef _WIN32
-        ps2::at1_text::NativeFontConfig font;
-        font.file=ps2::os::path(std::string(base)+"assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf");
-        font.face="Rounded Mplus 1c Medium";font.weight=500;font.em=20;font.baseline=19;
         std::string error;
-        const bool ready=quickmenu::configure_font([&](char32_t ch,quickmenu::Glyph &glyph) {
-            ps2::at1_text::NativeGlyphMetrics metrics;
-            const bool ok=ps2::at1_text::font_backend::rasterize(ch,font,glyph.tile,error,&metrics,1);
-            glyph.advance=metrics.advance;return ok;
-        });
+        bool ready = false;
+        try {
+            const auto root = ps2::os::path(base);
+            const auto catalog = ::at1::font_profiles::load(root);
+            const auto font = catalog.find({})->config<ps2::at1_text::NativeFontConfig>(root);
+            ready = quickmenu::configure_font([&](char32_t ch,quickmenu::Glyph &glyph) {
+                ps2::at1_text::NativeGlyphMetrics metrics;
+                const bool ok = ps2::at1_text::font_backend::rasterize(ch,font,glyph.tile,error,&metrics,1);
+                glyph.advance = metrics.advance; return ok;
+            });
+        } catch (const std::exception &e) {
+            error = e.what();
+            quickmenu::configure_font([](char32_t, quickmenu::Glyph &) { return false; });
+        }
         if(!ready)std::fprintf(stderr,"[settings] private RU font unavailable; English bitmap fallback: %s\n",error.c_str());
 #endif
         SDL_free(base);
@@ -2958,7 +3042,7 @@ bool open_window(bool fullscreen) {
     g_audio_ops.buffer_frames=static_cast<std::uint16_t>(g_settings.current.audio_buffer);
     g_audio_ops.requested_name=ps2::os::env("PS2_AUDIO_DEVICE");
     g_pipe->request_muted(g_live_video.audio_background==1&&!g_desktop.focused());
-    g_audio.start(SDL_GetTicks64(),g_audio_ops);
+    start_audio_output();
     for (int i = 0; i < SDL_NumJoysticks(); ++i)
         if (SDL_IsGameController(i)) open_pad(i);
     g_cursor.update(g_window); // keyboard-only startup creates no mouse intent
@@ -3127,17 +3211,44 @@ int run_window(const std::function<int()> &emulate) {
         if (!write_closing_native_snapshot() && result == 0) result = 1;
         finish_audio();
         report_presentation_statistics();
+        host_presentation::finish_source_ack_route();
 #ifdef __APPLE__
         destroy_metal_view();
 #endif
         return result;
     }
-    ps2::g_options.on_vblank = [] {
+    // Keep presentation on the simulation edge. On Windows, the renderer
+    // can prepare that source while the simulation waits for the same edge.
+    // Unpaced, device-clock and exact diagnostic paths never defer a source.
+    const bool align_source_clock = g_scheduled_gpu && !drain_diagnostic_sources && !no_limit() && !audio_paced();
+#ifdef _WIN32
+    const bool prepare_source_early = align_source_clock;
+#else
+    constexpr bool prepare_source_early = false;
+#endif
+    if (prepare_source_early) std::fputs("[pace] preparing source images before their display edge\n",stderr);
+    ps2::g_options.on_vblank = [align_source_clock, stage_on_edge=prepare_source_early] {
         host_presentation::boundary.ee_vblank();
+        const auto pace_begin = WaitLog::Clock::now();
+        if (align_source_clock && !stage_on_edge) pace();
+        const auto source = stage_on_edge ? ps2::frames_run() : 0;
+        if (source) host_presentation::source_edge.defer(source);
         const auto t0 = WaitLog::Clock::now();
         ps2::post_present();
         const auto t1 = WaitLog::Clock::now();
-        pace();
+        if (!align_source_clock || stage_on_edge) pace();
+        const double sound_ms = align_source_clock && !stage_on_edge
+            ? std::chrono::duration<double, std::milli>(t0 - pace_begin).count() : WaitLog::ms(t1);
+        const bool released = host_presentation::source_edge.release(source);
+        const bool trace_edge = released && ps2::tail_trace::includes(source);
+        const auto released_at = trace_edge ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};
+        if (released) ps2::wake_render_thread();
+        if (ps2::tail_trace::range().first) {
+            const auto frame=ps2::frames_run();
+            if (ps2::tail_trace::includes(frame)) ps2::tail_trace::event("ee-vblank",frame,0,0,t0,t1);
+            // End at gate release, not the window's later wake or native ACK.
+            if (trace_edge) ps2::tail_trace::event("ee-source-edge",source,0,0,t1,released_at);
+        }
         hold_for_menu();
         if (ps2::hitch::on()) {  // PS2_HITCH_LOG=<ms>: a frame of the emulation thread that took long, and what it waited for (docs/hitches.md)
             static auto last = WaitLog::Clock::now();
@@ -3146,15 +3257,15 @@ int run_window(const std::function<int()> &emulate) {
             const double frame_ms = std::chrono::duration<double, std::milli>(now - last).count(), cpu = ps2::hitch::thread_cpu_ms();
             if (frame_ms > ps2::hitch::threshold_ms())
                 std::fprintf(stderr, "[hitch] frame %llu took %.1f ms: waited for the window thread %.1f ms, for the sound %.1f ms; the emulation thread itself used %.1f ms of CPU; sound queued %.0f ms\n",
-                             static_cast<unsigned long long>(ps2::frames_run()), frame_ms, std::chrono::duration<double, std::milli>(t1 - t0).count(), WaitLog::ms(t1), cpu - last_cpu, queued_ms());
+                             static_cast<unsigned long long>(ps2::frames_run()), frame_ms, std::chrono::duration<double, std::milli>(t1 - t0).count(), sound_ms, cpu - last_cpu, queued_ms());
             last = now;
             last_cpu = cpu;
         }
         if (g_frame_log.file)
-            g_frame_log.frame(std::chrono::duration<double, std::milli>(t1 - t0).count(), WaitLog::ms(t1), queued_ms());
+            g_frame_log.frame(std::chrono::duration<double, std::milli>(t1 - t0).count(), sound_ms, queued_ms());
         if (g_waits.on) {
             g_waits.post += std::chrono::duration<double, std::milli>(t1 - t0).count();
-            g_waits.sound += WaitLog::ms(t1);
+            g_waits.sound += sound_ms;
             g_waits.emulation_frame();
         }
     };
@@ -3178,7 +3289,9 @@ int run_window(const std::function<int()> &emulate) {
         ps2::wake_render_thread();
     });
     const std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> no_readback;
-    while (!done.load()) {
+    for (;;) {
+        const auto observed_wake=ps2::render_wake_ticket();
+        if (done.load()) break;
         if (ps2::hitch::on()) {  // PS2_HITCH_LOG=<ms>: the window's own event handling
             const auto p0 = WaitLog::Clock::now();
             poll();
@@ -3194,10 +3307,24 @@ int run_window(const std::function<int()> &emulate) {
         // host polling continues and all waits remain bounded by the deadline.
         // A short queue budget near the deadline prevents a continuous producer
         // from starving the native presenter. No EE/audio pacing moves here.
-        const double budget = g_scheduled_gpu ? host_presentation::boundary.work_budget_ms(8.0) : 8.0;
+        double budget = 8.0;
+#ifdef PS2_GPU
+        if (g_scheduled_gpu) ps2::gs::gpu::set_scheduled_surface_visible(g_window &&
+            !(SDL_GetWindowFlags(g_window)&(SDL_WINDOW_MINIMIZED|SDL_WINDOW_HIDDEN)));
+        // Once this source's simulation edge is open, try the already
+        // prepared picture before starting a potentially long next GS item.
+        // Never spend the slot on a repeat, UI redraw, or midpoint here.
+        if (g_scheduled_gpu && !drain_diagnostic_sources && !g_menu_redraw &&
+            !host_presentation::interpolation_hz() && ps2::gs::gpu::scheduled_picture_available() &&
+            ps2::gs::gpu::scheduled_picture_needs_present())
+            service_gpu_presentation(false);
+        if (g_scheduled_gpu && (g_menu_redraw || (ps2::gs::gpu::scheduled_picture_available() &&
+                                                  ps2::gs::gpu::scheduled_picture_needs_present())))
+            budget = host_presentation::boundary.work_budget_ms(8.0);
+#endif
         const bool capture_held = capture_holds_source();
         const bool idle = capture_held || ps2::render_pending(true, no_readback, show_speed, budget) == ps2::Rendered::idle;
-        service_gpu_presentation(); // also runs with zero new source pictures/menu hold
+        service_gpu_presentation(idle); // first present even on a busy queue; repeat when idle
         const auto t1 = WaitLog::Clock::now();
         if (idle) {
             window_stage("waiting for source work or the native presentation deadline");
@@ -3206,7 +3333,7 @@ int run_window(const std::function<int()> &emulate) {
                 // A populated ring cannot sleep on source work. Sleep only
                 // this short host slice while its capture barrier owns the fields.
                 if (capture_holds_source()) std::this_thread::sleep_for(std::chrono::milliseconds(timeout));
-                else ps2::wait_render_work(timeout);
+                else ps2::wait_render_work(timeout,observed_wake);
             }
             else std::this_thread::yield();
         }
@@ -3247,6 +3374,7 @@ int run_window(const std::function<int()> &emulate) {
 #endif
     g_cursor.release();
     if (g_card.state.load() == 0) SDL_Quit();  // a key card still open is on a thread inside SDL: the program ends without taking SDL down under it
+    host_presentation::finish_source_ack_route();
     if (ps2::g_options.on_exit) ps2::g_options.on_exit();  // the host's log copy hands over the last lines before the process ends
     g_frame_log.finish();  // _Exit bypasses the guard in threaded player builds.
     std::fflush(nullptr);

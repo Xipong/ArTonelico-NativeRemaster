@@ -1,0 +1,615 @@
+#include "at1/wgpu_effect.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+
+namespace at1::wgpu_scene {
+namespace {
+using namespace effect_author;
+constexpr std::uint32_t max_vertices=256*1024;
+constexpr auto surface_budget=96ull<<20;
+constexpr auto image_budget=32ull<<20;
+// Bound the extra retention of a small recording. Storage keeps only the
+// active page; retired pages survive only through their actual consumers.
+constexpr std::uint64_t vertex_page_bytes=64*1024, small_recording_bytes=8*1024;
+static_assert(sizeof(Vertex)%4==0); // required for queue writes and vertex binding offsets
+constexpr unsigned triangles[]{0,1,2,1,3,2};
+using Rect = std::array<std::uint32_t,4>;
+struct Extent { std::uint32_t width{}, height{}; };
+
+std::optional<Extent> image_extent(const Image &image) noexcept {
+    if (const auto *indexed=std::get_if<Image::Indexed>(&image.pixels)) {
+        if (image.sampling!=Image::Sampling::premultiplied) return {};
+        constexpr auto w=hse_source::IndexedImage::width,h=hse_source::IndexedImage::height;
+        return *indexed && (*indexed)->indices.size()==w*h ? std::optional{Extent{w,h}} : std::nullopt;
+    }
+    if (image.sampling!=Image::Sampling::premultiplied && image.sampling!=Image::Sampling::straight_alpha128) return {};
+    const auto &p=std::get<Image::Rgba>(image.pixels);
+    if (!p || !p->width || !p->height || std::uint64_t(p->width)*p->height!=p->pixels.size())
+        return std::nullopt;
+    return Extent{p->width,p->height};
+}
+
+std::optional<Rect> scissor(const std::optional<Scissor> &s, const ClipTransform &clip,
+                            const EffectTarget &dest) {
+    if (!s) return Rect{};
+    const auto edge=[](int x, unsigned grid, unsigned pixels) {
+        const auto n=std::uint64_t(std::clamp(x,0,int(grid)))*2*pixels;
+        return std::uint32_t((n+grid-1)/(2*grid));
+    };
+    const auto xedge=[&](int x) {
+        if (dest.x_scale==1.f) return edge(x,clip.width,dest.width);
+        const double physical=(0.5+(double(x)/clip.width-0.5)*dest.x_scale)*dest.width;
+        return std::uint32_t(std::clamp(std::ceil(physical-0.5),0.0,double(dest.width)));
+    };
+    const auto l=xedge(s->left), r=xedge(s->right+1);
+    const auto t=edge(s->top,clip.height,dest.height), b=edge(s->bottom+1,clip.height,dest.height);
+    if (l>=r || t>=b) return std::nullopt;
+    return Rect{l,t,r-l,b-t};
+}
+
+struct Shading {
+    Paint paint;
+    MaterialPolicy policy;
+};
+
+std::optional<Shading> resolve(const Material &m) noexcept {
+    if (!m.valid()) return {};
+    // The author contract has no dependency on WGPU or shader encodings.
+    constexpr std::array comparisons{AlphaCompare::always,AlphaCompare::never,AlphaCompare::less,
+        AlphaCompare::less_equal,AlphaCompare::equal,AlphaCompare::greater_equal,
+        AlphaCompare::greater,AlphaCompare::not_equal};
+    constexpr std::array paints{Paint::source_over,Paint::additive,Paint::modulated_add_rgb,Paint::subtractive_rgb};
+    return Shading{paints[static_cast<unsigned>(m.blend)],
+        {{comparisons[static_cast<unsigned>(m.alpha.compare)],m.alpha.reference},
+         m.depth_write ? DepthWrite::enabled : DepthWrite::disabled,m.rgb_weight}};
+}
+
+std::optional<float> depth(std::int32_t z, const EffectTarget &target) noexcept {
+    if (z<0 || std::uint32_t(z)>target.depth_max) return std::nullopt;
+    return float(double(z)/(1.0+target.depth_max));
+}
+
+bool append_quad(EffectPlan &plan, const std::array<SpriteVertex,4> &quad,
+                 const ClipTransform &dest, Extent tex, const EffectTarget &target,
+                 const std::array<float,4> &tint, bool surface) {
+    std::array<Vertex,4> projected;
+    for (unsigned i=0;i<4;++i) {
+        const auto &p=quad[i];
+        const auto z=depth(p.z,target);
+        // The author rounds UV in sixteenths, including a half-texel bias at
+        // the long-axis far edge. Clamp the sample, not the interpolation.
+        const auto bias=surface?16:0;
+        if (!z || p.u16<-bias || p.u16>16*std::int64_t(tex.width)+bias ||
+                 p.v16<-bias || p.v16>16*std::int64_t(tex.height)+bias) return false;
+        projected[i]={float(((double(p.x16)-dest.x16)/(8*dest.width)-1)*target.x_scale),
+                      float(1-(double(p.y16)-dest.y16)/(8*dest.height)),*z,
+                      p.u16/(16.f*tex.width),p.v16/(16.f*tex.height),
+                      tint[0],tint[1],tint[2],tint[3]};
+    }
+    if (!surface) {
+        const auto area=[](const Vertex &a,const Vertex &b,const Vertex &c) {
+            return (double(b.x)-a.x)*(double(c.y)-a.y)-(double(b.y)-a.y)*(double(c.x)-a.x);
+        };
+        const auto a=area(projected[0],projected[1],projected[2]);
+        const auto b=area(projected[1],projected[3],projected[2]);
+        if (a==0 || b==0 || (a>0)!=(b>0)) return false; // no degenerate or folded strips
+    }
+    if (plan.vertices.size()+6>max_vertices) return false;
+    for (unsigned i:triangles) plan.vertices.push_back(projected[i]);
+    return true;
+}
+
+bool append_mesh(EffectPlan &plan,const MeshDraw &draw,const EffectTarget &target) {
+    if (!draw.geometry || !draw.count || draw.first%3 || draw.count%3 ||
+        draw.first>draw.geometry->indices.size() ||
+        draw.count>draw.geometry->indices.size()-draw.first ||
+        draw.count>max_vertices-plan.vertices.size()) return false;
+    const auto unit=[](float v) { return v>=0.f && v<=1.f; };
+    const auto &vertices=draw.geometry->vertices;
+    for (const auto i:std::span(draw.geometry->indices).subspan(draw.first,draw.count)) {
+        if (i>=vertices.size()) return false;
+        const auto &v=vertices[i];
+        if (!std::ranges::all_of(v.clip,[](float c) { return std::isfinite(c); }) ||
+            !std::ranges::all_of(v.uv,unit) || !std::ranges::all_of(v.color,unit) ||
+            std::ranges::all_of(v.clip,[](float c) { return c==0.f; })) return false;
+        plan.vertices.push_back({v.clip[0]*target.x_scale,v.clip[1],v.clip[2],v.uv[0],v.uv[1],
+            v.color[0]*draw.material.tint[0],v.color[1]*draw.material.tint[1],
+            v.color[2]*draw.material.tint[2],v.color[3]*draw.material.tint[3],v.clip[3]});
+    }
+    return true;
+}
+} // namespace
+
+bool EffectPlan::record(const Painter &painter, WGPUCommandEncoder encoder, WGPUBuffer buffer) const {
+    if (batches.empty() || vertices.size()>max_vertices) return false;
+    std::vector<ScenePass> passes;
+    passes.reserve(batches.size());
+    for (const auto &b:batches) passes.push_back({b.target,b.draws});
+    return painter.encode_ordered(encoder,buffer,static_cast<std::uint32_t>(vertices.size()),passes);
+}
+
+static std::optional<EffectPlan> compile_effect_impl(const effect_author::Group &source,
+        std::span<const EffectTarget> targets, std::span<const EffectImage> images,
+        hse_geometry::Trig trig, bool complete_direct) {
+    if (source.passes.empty() || source.passes.size()>128 ||
+        targets.empty() || targets.size()>32 || source.surfaces.size()!=targets.size() ||
+        source.images.size()!=images.size() || images.size()>256) return std::nullopt;
+    for (unsigned i=0;i<targets.size();++i) {
+        const auto &clip=source.surfaces[i].clip;
+        const auto &t=targets[i];
+        if (!clip.width || !clip.height || !t.color || !t.depth || !t.width || !t.height ||
+            !t.depth_max || !(t.x_scale>0.f && t.x_scale<=1.f) || (i && (!t.sampled || t.x_scale!=1.f))) return std::nullopt;
+        for (unsigned j=0;j<i;++j)
+            if (t.color==targets[j].color || t.depth==targets[j].depth) return std::nullopt;
+    }
+    for (unsigned i=0;i<images.size();++i) {
+        if (!images[i].sampled || images[i].ordinal!=source.images[i].ordinal || !image_extent(source.images[i]))
+            return std::nullopt;
+        for (unsigned j=0;j<i;++j) if (images[i].ordinal==images[j].ordinal) return std::nullopt;
+    }
+    std::size_t vertices=0;
+    for (const auto &entry:source.passes) {
+        std::size_t count=0;
+        if (const auto *draw=std::get_if<HseDraw>(&entry)) {
+            if (draw->pose.parts.size()>127) return std::nullopt;
+            count=6*draw->pose.parts.size();
+        } else if (const auto *draw=std::get_if<SurfaceDraw>(&entry)) {
+            if (draw->sprites.size()>max_vertices/6 || draw->quads.size()>max_vertices/6) return std::nullopt;
+            count=6*(draw->sprites.size()+draw->quads.size());
+        } else if (std::holds_alternative<ImageQuad>(entry)) count=6;
+        else if (const auto *draw=std::get_if<MeshDraw>(&entry)) count=draw->count;
+        if (count>max_vertices-vertices) return std::nullopt;
+        vertices+=count;
+    }
+    EffectPlan plan;
+    plan.vertices.reserve(vertices);
+    plan.batches.reserve(source.passes.size());
+    std::array<bool,32> ready{}, read{};
+    ready[0]=!complete_direct;
+    unsigned previous=targets.size();
+    const auto push=[&](unsigned index, Rect rect, WGPULoadOp load, WGPUColor clear) -> EffectPlan::Batch & {
+        previous=index;
+        const auto &dest=targets[index];
+        return plan.batches.emplace_back(EffectPlan::Batch{{dest.color,dest.depth,load,clear,rect},{}});
+    };
+    const auto emit=[&](unsigned index,Rect rect,WGPUBindGroup material,Paint paint,unsigned first,MaterialPolicy policy,
+                        bool samples_surface=false) {
+        const unsigned count=plan.vertices.size()-first;
+        if (!count) return;
+        if (previous!=index || (plan.batches.back().target.scissor!=rect && !plan.batches.back().draws.empty()))
+            push(index,rect,WGPULoadOp_Load,{});
+        auto &b=plan.batches.back();
+        if (b.draws.empty()) b.target.scissor=rect;
+        b.samples_surface |= samples_surface;
+        if (!complete_direct && !b.draws.empty() && b.draws.back().paint==paint && b.draws.back().material==material && b.draws.back().policy==policy &&
+            b.draws.back().first+b.draws.back().count==first) b.draws.back().count+=count;
+        else b.draws.push_back({material,first,count,paint,policy});
+    };
+    for (const auto &entry:source.passes) {
+        const auto index=std::visit([](const auto &p){return p.target;},entry);
+        if (index>=targets.size() || read[index]) return std::nullopt;
+        const auto &clip=source.surfaces[index].clip;
+        const auto &dest=targets[index];
+        if (const auto *clear=std::get_if<Clear>(&entry)) {
+            if (ready[index]) return std::nullopt;
+            const auto &c=clear->rgba;
+            const double alpha=std::min(c[3]/128.0,1.0);
+            push(index,{},WGPULoadOp_Clear,{std::min(c[0]/128.0,1.0)*alpha,
+                std::min(c[1]/128.0,1.0)*alpha,std::min(c[2]/128.0,1.0)*alpha,alpha});
+            ready[index]=true;
+            continue;
+        }
+        if (!ready[index]) return std::nullopt;
+        if (const auto *draw=std::get_if<HseDraw>(&entry)) {
+            const auto shading=resolve(draw->material);
+            const auto z=depth(draw->depth,dest);
+            if (draw->projection || !shading || samples_straight(shading->paint) || !z) return std::nullopt;
+            const PlaneTransform plane{(-1.f-float(double(clip.x16)/(8*clip.width)))*dest.x_scale,
+                1.f+float(double(clip.y16)/(8*clip.height)),2.f*dest.x_scale/clip.width,0,0,-2.f/clip.height,*z};
+            std::array<hse_geometry::Quad,127> quads;
+            const auto selected=std::span(quads).first(draw->pose.parts.size());
+            if (!hse_geometry::build(draw->pose,draw->transform,selected,trig)) return std::nullopt;
+            for (const auto &q:selected) {
+                const auto image=std::ranges::find(images,q.image,&EffectImage::ordinal);
+                if (image==images.end() || plan.vertices.size()+6>max_vertices ||
+                    !std::holds_alternative<Image::Indexed>(source.images[image-images.begin()].pixels) ||
+                    source.images[image-images.begin()].sampling!=Image::Sampling::premultiplied)
+                    return std::nullopt;
+                const unsigned first=plan.vertices.size();
+                plan.vertices.resize(first+6);
+                if (!project_hse_quad(q,plane,draw->material.tint,std::span<Vertex,6>(plan.vertices.data()+first,6)))
+                    return std::nullopt;
+                emit(index,{},image->sampled,shading->paint,first,shading->policy);
+            }
+            continue;
+        }
+        if (const auto *draw=std::get_if<ImageQuad>(&entry)) {
+            const auto image=std::ranges::find(images,draw->image,&EffectImage::ordinal);
+            const auto shading=resolve(draw->material);
+            if (image==images.end() || !shading) return std::nullopt;
+            const auto &source_image=source.images[image-images.begin()];
+            if (samples_straight(shading->paint)!=(source_image.sampling==Image::Sampling::straight_alpha128))
+                return std::nullopt;
+            if (const auto &s=draw->scissor; s && (s->left>s->right || s->top>s->bottom)) return std::nullopt;
+            const auto tex=image_extent(source_image);
+            const auto first=plan.vertices.size();
+            if (!append_quad(plan,draw->vertices,clip,*tex,dest,draw->material.tint,false)) return std::nullopt;
+            const auto clipped=scissor(draw->scissor,clip,dest);
+            if (clipped) emit(index,*clipped,image->sampled,shading->paint,first,shading->policy);
+            else plan.vertices.resize(first);
+            continue;
+        }
+        if (const auto *draw=std::get_if<MeshDraw>(&entry)) {
+            const auto image=std::ranges::find(images,draw->image,&EffectImage::ordinal);
+            const auto shading=resolve(draw->material);
+            if (image==images.end() || !shading) return std::nullopt;
+            const auto &source_image=source.images[image-images.begin()];
+            if (samples_straight(shading->paint)!=(source_image.sampling==Image::Sampling::straight_alpha128))
+                return std::nullopt;
+            if (const auto &s=draw->scissor; s && (s->left>s->right || s->top>s->bottom)) return std::nullopt;
+            const auto first=plan.vertices.size();
+            if (!append_mesh(plan,*draw,dest)) return std::nullopt;
+            if (const auto clipped=scissor(draw->scissor,clip,dest))
+                emit(index,*clipped,image->sampled,shading->paint,first,shading->policy);
+            else plan.vertices.resize(first);
+            continue;
+        }
+        const auto &draw=std::get<SurfaceDraw>(entry);
+        if (!draw.source || draw.source==index || draw.source>=targets.size() || !ready[draw.source])
+            return std::nullopt;
+        const auto shading=resolve(draw.material);
+        if (!shading || samples_straight(shading->paint) || (!draw.sprites.empty() && !draw.quads.empty())) return std::nullopt;
+        const auto clipped=scissor(draw.scissor,clip,dest);
+        read[draw.source]=true;
+        if (!clipped) continue;
+        const auto &tex=source.surfaces[draw.source].clip;
+        const Extent size{tex.width,tex.height};
+        const unsigned first=plan.vertices.size();
+        for (const auto &sprite:draw.sprites) {
+            if (sprite.culled) continue;
+            const auto &[a,b]=sprite.vertices;
+            if (a.z!=b.z) return std::nullopt; // a billboard has constant depth
+            if (!append_quad(plan,{a,{b.x16,a.y16,a.z,b.u16,a.v16},
+                {a.x16,b.y16,a.z,a.u16,b.v16},b},clip,size,dest,draw.material.tint,true)) return std::nullopt;
+        }
+        for (const auto &quad:draw.quads)
+            if (!quad.culled && !append_quad(plan,quad.vertices,clip,size,dest,draw.material.tint,true)) return std::nullopt;
+        emit(index,*clipped,targets[draw.source].sampled,shading->paint,first,shading->policy,true);
+    }
+    if (plan.batches.empty() || plan.vertices.empty()) return std::nullopt;
+    return plan;
+}
+
+std::optional<EffectPlan> compile_effect(const effect_author::Group &source,
+        std::span<const EffectTarget> targets, std::span<const EffectImage> images,
+        hse_geometry::Trig trig) {
+    return compile_effect_impl(source,targets,images,trig,false);
+}
+
+struct EffectRenderer::Storage {
+    struct Surface {
+        WGPUTexture image{}, z{};
+        EffectTarget target{};
+        ~Surface() {
+            if (target.sampled) wgpuBindGroupRelease(target.sampled);
+            if (target.color) wgpuTextureViewRelease(target.color);
+            if (target.depth) wgpuTextureViewRelease(target.depth);
+            if (image) wgpuTextureRelease(image);
+            if (z) wgpuTextureRelease(z);
+        }
+    };
+    struct CachedImage {
+        Image source;
+        std::shared_ptr<ImageMaterial> gpu;
+        hse_source::Opacity opacity{};
+        std::uint64_t bytes{}, last{};
+    };
+    Painter painter;
+    WGPUDevice device{};
+    WGPUQueue queue{};
+    NearDepth depth{};
+    Interpolation interpolation{};
+    bool stream_vertices{};
+    WGPUBuffer vertex_page{};
+    std::uint64_t vertex_tail{};
+    std::array<std::unique_ptr<Surface>,8> surfaces;
+    std::array<CachedImage,64> cache;
+    std::uint64_t cached_bytes{}, age{};
+
+    ~Storage() { if (vertex_page) wgpuBufferRelease(vertex_page); }
+
+    WGPUBuffer stream(std::span<const Vertex> vertices, std::uint64_t max_buffer_size,
+                      std::uint64_t &offset) {
+        const auto size=vertices.size_bytes();
+        if (!stream_vertices || size>small_recording_bytes || max_buffer_size<vertex_page_bytes) return {};
+        if (!vertex_page || size>vertex_page_bytes-vertex_tail) {
+            auto desc=WGPU_BUFFER_DESCRIPTOR_INIT;
+            desc.size=vertex_page_bytes;
+            desc.usage=WGPUBufferUsage_Vertex|WGPUBufferUsage_CopyDst;
+            const auto next=wgpuDeviceCreateBuffer(device,&desc);
+            if (!next) return {};
+            if (vertex_page) wgpuBufferRelease(vertex_page);
+            vertex_page=next;
+            vertex_tail=0;
+        }
+        // Only the prepare owner appends. Earlier ranges are immutable even
+        // after their Recordings die: an encoder/submission may still read
+        // them. Never rewind or destroy a page; release our reference when
+        // full, and let Recordings and WGPU retain the exact buffer they use.
+        // A write is enqueued before its Recording is published. A racing
+        // submit may pick it up early, but cannot overlap any earlier range.
+        offset=vertex_tail;
+        vertex_tail+=size;
+        wgpuQueueWriteBuffer(queue,vertex_page,offset,vertices.data(),size);
+        wgpuBufferAddRef(vertex_page);
+        return vertex_page;
+    }
+
+    std::unique_ptr<Surface> make_surface(unsigned width, unsigned height) const {
+        auto s=std::make_unique<Surface>();
+        auto desc=WGPU_TEXTURE_DESCRIPTOR_INIT;
+        desc.size={width,height,1};
+        desc.format=Painter::color_format;
+        desc.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding;
+        s->image=wgpuDeviceCreateTexture(device,&desc);
+        if (!s->image) return {};
+        s->target.color=wgpuTextureCreateView(s->image,nullptr);
+        if (!s->target.color) return {};
+        s->target.sampled=painter.create_material(device,s->target.color,false);
+        if (!s->target.sampled) return {};
+        desc.format=Painter::depth_format;
+        desc.usage=WGPUTextureUsage_RenderAttachment;
+        s->z=wgpuDeviceCreateTexture(device,&desc);
+        if (!s->z) return {};
+        s->target.depth=wgpuTextureCreateView(s->z,nullptr);
+        if (!s->target.depth) return {};
+        s->target.width=width;
+        s->target.height=height;
+        return s;
+    }
+
+    std::shared_ptr<ImageMaterial> material(const Image &image, Extent size, hse_source::Opacity alpha) {
+        const auto indexed=std::get_if<Image::Indexed>(&image.pixels);
+        // An RGBA image already owns its alpha; the TIM8 policy is irrelevant.
+        if (!indexed) alpha={};
+        for (auto &c:cache) {
+            if (c.gpu && c.source.pixels==image.pixels && c.source.generation==image.generation &&
+                c.source.linear==image.linear && c.source.sampling==image.sampling && c.opacity.zero==alpha.zero &&
+                c.opacity.unflagged==alpha.unflagged && c.opacity.flagged==alpha.flagged) {
+                c.last=++age;
+                return c.gpu;
+            }
+        }
+        auto replacement=std::make_shared<ImageMaterial>();
+        std::vector<hse_source::Pixel> expanded;
+        std::span<const hse_source::Pixel> rgba;
+        if (indexed) {
+            expanded.resize(std::size_t(size.width)*size.height);
+            if (!hse_source::expand(**indexed,alpha,expanded)) return {};
+            rgba=expanded;
+        } else rgba=std::get<Image::Rgba>(image.pixels)->pixels;
+        const auto encoding=image.sampling==Image::Sampling::straight_alpha128 ?
+            ImageMaterial::Encoding::preserve_straight : ImageMaterial::Encoding::premultiply;
+        if (!replacement->upload(painter,device,queue,size.width,size.height,std::as_bytes(rgba),image.linear,encoding)) return {};
+        const auto bytes=rgba.size_bytes();
+        const auto oldest=[&]() -> CachedImage & { return *std::ranges::min_element(cache,{},&CachedImage::last); };
+        while (cached_bytes+bytes>image_budget) {
+            auto entry=std::ranges::min_element(cache,{},[](const CachedImage &c) {
+                return c.gpu?c.last:UINT64_MAX;
+            });
+            cached_bytes-=entry->bytes;
+            *entry={};
+        }
+        auto &slot=oldest();
+        cached_bytes=cached_bytes-slot.bytes+bytes;
+        slot={image,replacement,alpha,bytes,++age};
+        return replacement;
+    }
+
+    bool own_images(std::span<const Image> images, hse_source::Opacity opacity,
+                    std::uint32_t max_extent, std::span<EffectImage> materials,
+                    std::span<std::shared_ptr<ImageMaterial>> owned) {
+        std::uint64_t bytes=0;
+        std::array<Extent,64> sizes{};
+        if (images.size()>sizes.size()) return false;
+        for (unsigned i=0;i<images.size();++i) {
+            const auto size=image_extent(images[i]);
+            if (!size || size->width>max_extent || size->height>max_extent ||
+                std::uint64_t(size->width)*size->height>(image_budget-bytes)/4) return false;
+            for (unsigned j=0;j<i;++j) if (images[i].ordinal==images[j].ordinal) return false;
+            bytes+=4ull*size->width*size->height;
+            sizes[i]=*size;
+        }
+        for (unsigned i=0;i<images.size();++i) {
+            owned[i]=material(images[i],sizes[i],opacity);
+            if (!owned[i]) return false;
+            materials[i]={images[i].ordinal,owned[i]->group()};
+        }
+        return true;
+    }
+};
+
+EffectRenderer::EffectRenderer()=default;
+EffectRenderer::~EffectRenderer()=default;
+
+EffectRenderer::Recording::~Recording() {
+    for (const auto &p:passes_) {
+        for (const auto &d:p.draws) wgpuBindGroupRelease(d.material);
+        wgpuTextureViewRelease(p.target.depth);
+        wgpuTextureViewRelease(p.target.color);
+    }
+    if (vertices_) wgpuBufferRelease(vertices_);
+}
+
+bool EffectRenderer::init(WGPUDevice device,WGPUQueue queue,NearDepth depth,Interpolation interpolation) {
+    if (!device || !queue) return false;
+    if (storage_ && storage_->device==device && storage_->queue==queue && storage_->depth==depth &&
+        storage_->interpolation==interpolation) return true;
+    auto next=std::make_shared<Storage>();
+    if (!next->painter.init(device,depth,interpolation)) return false;
+    next->device=device;
+    next->queue=queue;
+    next->depth=depth;
+    next->interpolation=interpolation;
+    // Private A/B control used by the live authored-scene initializer as well
+    // as the GPU fixtures. Leave the mapped-buffer route as the default.
+    const char *stream=std::getenv("AT1_EFFECT_VERTEX_STREAM");
+    next->stream_vertices=stream && std::strcmp(stream,"1")==0;
+    storage_=std::move(next);
+    return true;
+}
+
+void EffectRenderer::reset() { storage_.reset(); }
+
+const Painter *EffectRenderer::painter_on(WGPUDevice device) const noexcept {
+    return storage_ && storage_->device==device ? &storage_->painter : nullptr;
+}
+
+std::optional<EffectRenderer::DirectPlan> EffectRenderer::prepare_direct(const Group &source,
+        EffectTarget scene, hse_source::Opacity opacity) const {
+    if (!storage_ || source.surfaces.size()!=1 || source.passes.size()<2 || source.passes.size()>128 ||
+        !std::holds_alternative<Clear>(source.passes.front())) return {};
+    // A canonical Group that starts by reconstructing the only attachment.
+    // No external contents, graph reads, or opaque expansions of draw parts.
+    if (!std::ranges::all_of(std::span(source.passes).subspan(1),[](const auto &pass) {
+        return std::holds_alternative<MeshDraw>(pass) || std::holds_alternative<ImageQuad>(pass);
+    })) return {};
+    auto &s=*storage_;
+    auto limits=WGPU_LIMITS_INIT;
+    if (wgpuDeviceGetLimits(s.device,&limits)!=WGPUStatus_Success ||
+        scene.width>limits.maxTextureDimension2D || scene.height>limits.maxTextureDimension2D) return {};
+    std::array<EffectImage,64> bindings;
+    std::array<std::shared_ptr<ImageMaterial>,64> owned;
+    if (!s.own_images(source.images,opacity,limits.maxTextureDimension2D,bindings,owned)) return {};
+    const auto images=std::span(bindings).first(source.images.size());
+    auto plan=compile_effect_impl(source,std::span(&scene,1),images,{},true);
+    if (!plan || plan->batches.size()!=1) return {}; // distinct effective scissors
+    const auto &batch=plan->batches.front();
+    if (batch.draws.size()!=source.passes.size()-1 || batch.samples_surface ||
+        batch.target.load!=WGPULoadOp_Clear) return {};
+    DirectPlan direct{std::move(plan->vertices),{},batch.target};
+    direct.parts.reserve(batch.draws.size());
+    for (unsigned i=0;i<batch.draws.size();++i) {
+        const auto &pass=source.passes[i+1];
+        const auto ordinal=std::holds_alternative<MeshDraw>(pass) ? std::get<MeshDraw>(pass).image :
+                                                                  std::get<ImageQuad>(pass).image;
+        const auto m=std::ranges::find(images,ordinal,&EffectImage::ordinal)-images.begin();
+        direct.parts.push_back({owned[m],source.images[m].generation,batch.draws[i]});
+    }
+    return direct;
+}
+
+std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &source, EffectTarget scene,
+        hse_source::Opacity opacity, hse_geometry::Trig trig) {
+    if (!storage_ || source.surfaces.empty() || !scene.color || !scene.depth ||
+        !scene.width || !scene.height || !scene.depth_max) return {};
+    auto &s=*storage_;
+    if (source.surfaces.size()>s.surfaces.size()+1 || source.images.size()>s.cache.size() ||
+        source.passes.empty() || source.passes.size()>128) return {};
+
+    const auto &base=source.surfaces.front().clip;
+    if (!base.width || !base.height) return {};
+    const auto extent=[](unsigned size,unsigned phys,unsigned logical) {
+        return (std::uint64_t(size)*phys+logical-1)/logical;
+    };
+    // Bound the attachment working set (color and depth) independently of
+    // image uploads; valid existing surface-only extents are unchanged.
+    std::uint64_t bytes=0;
+    std::array<std::array<unsigned,2>,8> sizes{};
+    auto limits=WGPU_LIMITS_INIT;
+    if (wgpuDeviceGetLimits(s.device,&limits)!=WGPUStatus_Success ||
+        scene.width>limits.maxTextureDimension2D || scene.height>limits.maxTextureDimension2D ||
+        !(scene.x_scale>0.f && scene.x_scale<=1.f)) return {};
+    for (unsigned i=1;i<source.surfaces.size();++i) {
+        const auto &clip=source.surfaces[i].clip;
+        const auto w=extent(clip.width,scene.width,base.width),h=extent(clip.height,scene.height,base.height);
+        if (!w || !h || w>limits.maxTextureDimension2D || h>limits.maxTextureDimension2D ||
+            w*h>(surface_budget-bytes)/8) return {};
+        bytes+=8*w*h;
+        sizes[i-1]={unsigned(w),unsigned(h)};
+    }
+    const auto active_surface_bytes=bytes;
+    std::array<EffectImage,64> materials;
+    std::array<std::shared_ptr<ImageMaterial>,64> owned;
+    if (!s.own_images(source.images,opacity,limits.maxTextureDimension2D,materials,owned)) return {};
+    // Keep unneeded color/depth pairs warm across a direct-only transaction.
+    // Reserve the active set first; inactive cache entries consume only the
+    // remainder. Recordings already own any views evicted from this cache.
+    auto spare_surface_bytes=surface_budget-active_surface_bytes;
+    for (unsigned i=0;i<s.surfaces.size();++i) {
+        auto &t=s.surfaces[i];
+        if (!sizes[i][0] && t) {
+            const auto footprint=8ull*t->target.width*t->target.height;
+            if (footprint>spare_surface_bytes) t.reset();
+            else spare_surface_bytes-=footprint;
+        }
+    }
+    std::array<EffectTarget,9> targets;
+    targets[0]=scene;
+    for (unsigned i=1;i<source.surfaces.size();++i) {
+        const auto [w,h]=sizes[i-1];
+        auto &t=s.surfaces[i-1];
+        if (!t || t->target.width!=w || t->target.height!=h) t=s.make_surface(w,h);
+        if (!t) return {};
+        targets[i]=t->target;
+        targets[i].depth_max=scene.depth_max;
+    }
+
+    auto plan=compile_effect(source,std::span(targets).first(source.surfaces.size()),
+        std::span(materials).first(source.images.size()),trig);
+    if (!plan) return {};
+
+    auto out=std::unique_ptr<Recording>(new Recording);
+    out->owner_=storage_;
+    out->vertex_count_=static_cast<std::uint32_t>(plan->vertices.size());
+    out->batches_=std::move(plan->batches);
+    out->passes_.reserve(out->batches_.size());
+    out->vertices_=s.stream(plan->vertices,limits.maxBufferSize,out->vertex_offset_);
+    if (!out->vertices_) {
+        auto desc=WGPU_BUFFER_DESCRIPTOR_INIT;
+        desc.size=plan->vertices.size()*sizeof(Vertex);
+        desc.usage=WGPUBufferUsage_Vertex;
+        desc.mappedAtCreation=true;
+        const auto buffer=out->vertices_=wgpuDeviceCreateBuffer(s.device,&desc);
+        if (!buffer) return {};
+        const auto dst=wgpuBufferGetMappedRange(buffer,0,desc.size);
+        if (dst) std::memcpy(dst,plan->vertices.data(),desc.size);
+        wgpuBufferUnmap(buffer);
+        if (!dst) return {};
+    }
+    for (const auto &batch:out->batches_) {
+        wgpuTextureViewAddRef(batch.target.color);
+        wgpuTextureViewAddRef(batch.target.depth);
+        for (const auto &d:batch.draws) wgpuBindGroupAddRef(d.material);
+        out->passes_.push_back({batch.target,batch.draws,batch.samples_surface});
+    }
+    return out;
+}
+
+bool EffectRenderer::record(WGPUCommandEncoder encoder,const Recording &recording) const {
+    if (!storage_ || !encoder || recording.owner_.lock().get()!=storage_.get()) return false;
+    return storage_->painter.encode_passes(encoder,
+        {.vertices=recording.vertices_,.vertex_offset=recording.vertex_offset_},recording.vertex_count_,recording.passes_);
+}
+
+bool EffectRenderer::record_batch(WGPUCommandEncoder encoder,std::span<const Recording *const> ordered) const {
+    if (!storage_ || !encoder || ordered.empty() || ordered.size()>max_recordings) return false;
+    std::array<Painter::RecordingView,max_recordings> views;
+    for (std::size_t i=0;i<ordered.size();++i) {
+        const auto *r=ordered[i];
+        if (!r || r->owner_.lock().get()!=storage_.get()) return false;
+        views[i]={{.vertices=r->vertices_,.vertex_offset=r->vertex_offset_},r->vertex_count_,r->passes_};
+    }
+    return storage_->painter.encode_recordings(encoder,std::span(views).first(ordered.size()));
+}
+
+bool EffectRenderer::record(WGPUCommandEncoder encoder,const Group &source,EffectTarget scene,
+        hse_source::Opacity opacity,hse_geometry::Trig trig) {
+    if (!encoder) return false;
+    const auto recording=prepare(source,scene,opacity,trig);
+    return recording && record(encoder,*recording);
+}
+} // namespace at1::wgpu_scene

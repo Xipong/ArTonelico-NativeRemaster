@@ -1,7 +1,10 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <string>
 #include <vector>
@@ -65,17 +68,72 @@ private:
     std::uint64_t updated_{};
     bool valid_{},listed_{};
 };
+
+// AT1_AUDIO_OWNER_TRACE=1: log completed window-owner spans at shutdown only,
+// so the trace's file I/O cannot become part of the hotplug stall we measure.
+class OutputOwnerTrace {
+    using Clock = std::chrono::steady_clock;
+public:
+    struct Entry {
+        const char* kind{};
+        std::uint64_t frame{};
+        std::uint32_t which{},before{},after{},event_ms{};
+        bool capture{};
+        Clock::time_point begin{},end{};
+    };
+    class Scope {
+    public:
+        Scope(OutputOwnerTrace* trace,Entry entry):trace_(trace),entry_(entry) {
+            if(trace_)entry_.begin=Clock::now();
+        }
+        Scope(const Scope&)=delete;
+        Scope& operator=(const Scope&)=delete;
+        ~Scope() {
+            if(!trace_)return;
+            entry_.end=Clock::now();
+            if(trace_->count_<trace_->entries_.size())trace_->entries_[trace_->count_++]=entry_;
+            else ++trace_->dropped_;
+        }
+        void result(std::uint32_t value){entry_.after=value;}
+    private:
+        OutputOwnerTrace* trace_;
+        Entry entry_;
+    };
+    void reset(bool enabled){enabled_=enabled;count_=0;dropped_=0;}
+    bool enabled()const{return enabled_;}
+    void dump(std::FILE* stream,bool named) const {
+        if(!enabled_)return;
+        const auto ns=[](Clock::time_point time){
+            return static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(time.time_since_epoch()).count());
+        };
+        std::fprintf(stream,"[audio-owner] route=%s wasapi_internal_rebind=unobserved recorded=%zu dropped=%llu\n",
+            named?"named":"default",count_,static_cast<unsigned long long>(dropped_));
+        for(std::size_t i=0;i<count_;++i){
+            const auto& e=entries_[i];
+            std::fprintf(stream,"[audio-owner] kind=%s frame=%llu begin_ns=%lld end_ns=%lld which=%u capture=%u sdl_event_ms=%u before=%u after=%u\n",
+                e.kind,static_cast<unsigned long long>(e.frame),ns(e.begin),ns(e.end),
+                unsigned(e.which),unsigned(e.capture),unsigned(e.event_ms),unsigned(e.before),unsigned(e.after));
+        }
+    }
+private:
+    std::array<Entry,512> entries_{};
+    std::size_t count_{};
+    std::uint64_t dropped_{};
+    bool enabled_{};
+};
+
 // Lifecycle is window-owner only; id() is also read by emulation pacing.
 // Ops::open returns a PAUSED output; close must wait for its
 // callback to finish. Never invoke this lifecycle from the audio callback.
 class OutputDeviceRecovery {
 public:
     std::uint32_t id() const { return id_.load(std::memory_order_acquire); }
+    bool retry_due(std::uint64_t now)const{return enabled_&&!id()&&now>=retry_at_;}
     template<class Ops> bool start(std::uint64_t now,Ops& ops) {
         stop(ops);enabled_=true;retry_at_=now;last_attempt_=0;return poll(now,ops);
     }
     template<class Ops> bool poll(std::uint64_t now,Ops& ops) {
-        if(!enabled_||id_||now<retry_at_)return false;
+        if(!retry_due(now))return false;
         last_attempt_=now;retry_at_=later(now,2000);
         const auto opened=ops.open();if(!opened)return false;
         id_=opened;

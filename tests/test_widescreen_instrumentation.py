@@ -242,7 +242,7 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
         '00114490', '001146EC', '0011471C', '00114914', '001149AC', '00114A00',
         '00114E98', '00114F14', '0011660C', '00118B58', '00115C58', '00115C8C', '0011A110', '0011A1B0',
         '00120C90', '00120C98', '00131E28', '00131ED8', '001329B4', '001329C8', '0014D554',
-        '001CAD50', '001CADB4', '00120590', '001205C0', '001209C8', '001209D0', '0014FCEC',
+        '001CAD50', '001CADB4', '001CAE58', '00120590', '001205C0', '001209C8', '001209D0', '0014FCEC',
         *wide.SORTED_MODEL_CHANGES,
         *(f'{pc:08X}' for pc,_ in wide.PORTRAIT_INVOKE_SITES),
         *(f'{pc:08X}' for steps in wide.Q38_STEPS.values() for pc,_ in steps),
@@ -250,7 +250,8 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
     gauge = (output / wide.GAUGE_UNIT).read_text()
     assert gauge.count(wide.GAUGE_PREPARED_SOURCE) == 1
     assert gauge.index(wide.GAUGE_PREPARED_SOURCE) < gauge.index('    c.budget -= 18;')
-    assert gauge.removeprefix(wide.GAUGE_INCLUDE).replace(wide.GAUGE_PREPARED_SOURCE,'').replace(
+    assert gauge.count(wide.GAUGE_FINISH_SOURCE) == 1
+    assert gauge.removeprefix(wide.GAUGE_INCLUDE).replace(wide.GAUGE_PREPARED_SOURCE,'').replace(wide.GAUGE_FINISH_SOURCE,'').replace(
         '    ps2::at1_encounter_gauge::prepare_tint(c);\n', '    // fake prep\n').replace(
         '    ps2::at1_encounter_gauge::prepare_fill(c);\n', '    // fake prep\n') == before[wide.GAUGE_UNIT].decode()
     # The old field-marker patch remains retired. Only three authenticated

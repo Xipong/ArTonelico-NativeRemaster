@@ -43,6 +43,7 @@ struct Canvas {
     std::vector<GlyphQuad> glyphs;
     std::vector<ImageQuad> images;
     Layer layer=Layer::modal; // HUD precedes the modal page regardless of submit order
+    bool authored_hud_base=false; // one field HUD base, below ordinary HUD overlays
 };
 struct PresentTicket {
     std::uint64_t frame{},revision{},owner_epoch{};
@@ -88,6 +89,7 @@ inline bool valid_bounds(const ui_coordinates::CanvasSpace &s,ui_coordinates::Re
 inline bool valid(const Canvas &c) {
     if(!ui_coordinates::valid(c.space) || !c.frame || !c.owner_epoch ||
        (c.layer!=Layer::hud && c.layer!=Layer::modal) ||
+       (c.authored_hud_base && (c.layer!=Layer::hud || !c.fills.empty() || !c.glyphs.empty())) ||
        c.fills.size()>1024 || c.glyphs.size()>2048 || c.images.size()>256 ||
        (c.fills.empty() && c.glyphs.empty() && c.images.empty()))return false;
     for(const auto &f:c.fills)if(!valid_bounds(c.space,f.bounds))return false;
@@ -132,6 +134,25 @@ struct Draw {
     }
 };
 static_assert(sizeof(Draw)==48);
+// The retained picture supplies its *resolved* integer scene rectangle at
+// render encoding. HUD bounds were authored on the full-window 1080-high
+// canvas: preserve distance from the right and bottom of the fitted picture,
+// with uniform scale from fitted height. Modal/window UI keeps the drawable.
+// Native scene fitting is centered and trims at most one axis. Pass that
+// exact trim in firstInstance; this avoids mutating in-flight layer buffers.
+struct FittedViewport { int x{},y{},width{},height{}; };
+inline constexpr unsigned draw_index_bits=12;
+inline constexpr unsigned trim_bits=15;
+inline constexpr unsigned letterbox_bit=1u<<(draw_index_bits+trim_bits);
+static_assert(1024+2048+256 < (1u<<draw_index_bits));
+inline std::optional<std::uint32_t> hud_fitted_instances(ui_coordinates::DisplayMetrics window,
+                                                        FittedViewport fit) noexcept {
+    if(!ui_coordinates::valid(window) || fit.width<=0 || fit.height<=0 ||
+       fit.width>window.drawable_width || fit.height>window.drawable_height)return {};
+    const unsigned dx=window.drawable_width-fit.width, dy=window.drawable_height-fit.height;
+    if((dx && dy) || fit.x!=int(dx/2) || fit.y!=int(dy/2) || (dx|dy)>=(1u<<trim_bits))return {};
+    return ((dx|dy)<<draw_index_bits) | (dy ? letterbox_bit : 0u);
+}
 struct Packet {
     ui_coordinates::CanvasSpace space;
     std::uint64_t frame{},owner_epoch{};
@@ -186,11 +207,14 @@ inline bool encode(const Canvas &c,Packet &out) {
 // a source without a draw clears the prior page. Repeats never sample pending.
 template<class Image> class Pictures {
 public:
+    bool can_stage(Layer layer,std::uint64_t frame) const {
+        if(!frame || frame<=last_frame_ || (layer!=Layer::hud && layer!=Layer::modal))return false;
+        const auto &slot=pending_[layer==Layer::hud?0:1];
+        return !slot || slot->packet.frame<=frame;
+    }
     bool stage(std::shared_ptr<Image> layer) {
-        if(!layer || !layer->packet.frame || layer->packet.frame<=last_frame_)return false;
-        auto &slot=pending_[layer->packet.layer==Layer::hud?0:1];
-        if(slot && layer->packet.frame<slot->packet.frame)return false;
-        slot=std::move(layer);return true;
+        if(!layer || !can_stage(layer->packet.layer,layer->packet.frame))return false;
+        pending_[layer->packet.layer==Layer::hud?0:1]=std::move(layer);return true;
     }
     // Only the unsealed HUD candidate may be extended. Shown layers are
     // deliberately inaccessible here: GPU jobs can still own their buffers.

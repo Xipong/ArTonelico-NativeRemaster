@@ -168,6 +168,7 @@ void local_copy(const State &){std::abort();}
 void load_clut(std::uint64_t tex0,std::uint64_t){assert(strips_run && tex0==(title::strip_tex0|bp)); ++palette;}
 void download(std::uint8_t*,unsigned,unsigned){std::abort();}
 bool download_async(std::uint8_t*,unsigned,unsigned,unsigned){std::abort();}
+bool pull_native_capture_page(std::uint8_t*,unsigned,unsigned){std::abort();}
 void reset_title(){std::abort();}
 void reset_downloads(bool){std::abort();}
 void draw_fmv(const State &,const Vertex (&)[2],std::shared_ptr<const at1::hd::Image>){std::abort();}

@@ -266,7 +266,7 @@ int replay(char **argv) {
     // setup the windowed production owner requests, with no HWND or swapchain.
     hw::Context ctx{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kGsShader};
     require(g_pc_scene = hw::scene_init(ctx), "hwdraw init");
-    hw::scene_extent(size.width,size.height,width,height);
+    native_scene_extent(size.width,size.height,width,height,true);
     if (palettes) { direct_clut(); return 0; }
     if (strips) { title_strips(size); return 0; }
     std::vector<U> pal(512);
@@ -313,7 +313,8 @@ int replay(char **argv) {
     g_blit_params=make_buffer(32,WGPUBufferUsage_Uniform|WGPUBufferUsage_CopyDst);
     g_surface_width=ow; g_surface_height=oh;
     U words[8]={width*g_scale,height*g_scale,at,0,0,ow,oh,native_video::presentation_options(0,true)};
-    require(g_picture.pc_scene = seal_pc_scene(src,rect,words),"production scanout did not seal PC scene");
+    bool target_wide=true;
+    require(g_picture.pc_scene = seal_pc_scene(src,rect,words,1,true,target_wide),"production scanout did not seal PC scene");
     require(words[0]==size.width && words[1]==size.height && words[3]==pitch/4 && !words[4] && (words[7]&kBlitScene),"blit ABI");
     std::memcpy(post::g_blit,words,sizeof words); post::g_blit_pending=true;
     auto td = WGPU_TEXTURE_DESCRIPTOR_INIT; td.size={ow,oh,1}; td.dimension=WGPUTextureDimension_2D; td.format=color.format;

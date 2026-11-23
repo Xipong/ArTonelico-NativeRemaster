@@ -26,7 +26,11 @@ bool high_font=false;
 int advance=12;
 bool raster(char32_t scalar, at1::native_ui::Glyph &glyph) {
     glyph.advance = advance;
-    if(high_font){auto tile=std::make_shared<at1::native_ui::HighGlyph>();tile->fill(scalar==U' '?0:0xff);glyph.high=tile;}
+    if(high_font) {
+        auto tile=std::make_shared<at1::native_ui::HighGlyph>();
+        if(scalar!=U' ') for(unsigned y=0;y<96;++y) (*tile)[y*48+4]=(*tile)[y*48+5]=0xff;
+        glyph.high=tile;
+    }
     // Column 2 exists in the actual 24px glyph ABI but is skipped by the
     // old floor(x*24/14) sampling. A 28px target must retain it.
     if (scalar != U' ') for (unsigned y = 0; y < 24; ++y) glyph.alpha4[y * 12 + 1] = 15;
@@ -94,7 +98,9 @@ int main() {
         std::array<int,2> result{96*640,0};
         for(const auto &q:canvas.glyphs)if(canvas.y+q.y==52+y) {
             result[0]=std::min(result[0],int(4*(canvas.x*24+ui::origin24(q))));
-            result[1]=std::max(result[1],int(4*(canvas.x*24+ui::right24(q))));
+            const auto ink_right=ui::origin24(q)+3*14;
+            if (std::any_of(q.glyph.alpha4.begin(),q.glyph.alpha4.end(),[](auto a){return a!=0;}))
+                result[1]=std::max(result[1],int(4*(canvas.x*24+ink_right)));
         }
         return result;
     };
@@ -173,10 +179,28 @@ int main() {
     std::vector<ui::Quad> aligned;
     check(page::draw_pc_row(U"  AA: BBB",60,370,35,raster,aligned) && aligned.size()==5);
     check(ui::origin24(aligned[0])==60*24 && ui::origin24(aligned[1])==60*24+182);
-    check(ui::origin24(aligned[2])==370*24-700 && ui::right24(aligned.back())==370*24);
+    check(ui::origin24(aligned[2])==370*24-406 && ui::origin24(aligned.back())+42==370*24);
     aligned.clear();
     check(page::draw_pc_row(U"  ABC",60,370,35,raster,aligned) && aligned.size()==3);
-    check(ui::origin24(aligned.front())==4810 && ui::right24(aligned.back())==5510);
+    check(ui::origin24(aligned.front())==4957 && ui::origin24(aligned.back())+42==5363);
+    // A full tile is not the width of its ink. These equal-size JP-style cell
+    // advances leave room for two columns up to the measured final stroke.
+    // The previous full-tile fit rejects the row and drops the entire page to
+    // the legacy smaller widgets even though all strokes fit at 14px.
+    advance=24;
+    aligned.clear();
+    check(page::draw_pc_row(U"  AAAAAAAAAA: BBBBBBBBBB",60,334,35,raster,aligned));
+    check(aligned.size()==20 && ui::origin24(aligned.front())==60*24);
+    check(ui::origin24(aligned.back())+3*14==334*24);
+    check(std::all_of(aligned.begin(),aligned.end(),[](const auto &q){return q.size==14 && q.y==35;}));
+    check(!page::draw_pc_row(U"  AAAAAAAAAA: BBBBBBBBBB",60,325,35,raster,aligned) && aligned.size()==20);
+    aligned.clear();
+    check(page::draw_pc_help(U"AAAA BBBB",16,60,114,raster,aligned));
+    check(aligned.size()==9 && aligned.back().y==60); // visible end = 113.75px, not 126px
+    aligned.clear();
+    check(page::draw_pc_help(U"AAAA BBBB",16,60,113,raster,aligned));
+    check(aligned.size()==8 && aligned.front().y==60 && aligned.back().y==74);
+    check(ui::origin24(aligned.front())==ui::origin24(aligned[4]));
     std::cout << "{\"checks\":" << checks << ",\"atlas_bytes\":" << atlas_words.size()*4 << ",\"glyph_count\":" << glyph_count << ",\"logical_width\":432,\"logical_height\":268,\"density\":2,\"game_launched\":false}\n";
   } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

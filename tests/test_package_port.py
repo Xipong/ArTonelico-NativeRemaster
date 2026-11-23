@@ -166,13 +166,13 @@ class ExportTests(unittest.TestCase):
         for name in ['tools/package_port.py', 'tools/build_windows.py', 'tools/instrument_text_units.py',
                      'native/port_launcher.cpp']:
             put(self.project, name, 'original owned source\n')
-        profiles = []
-        for font, license_name in [(port.FONT_FILES[1], port.FONT_FILES[2]), (port.FONT_FILES[4], port.FONT_FILES[5])]:
-            fp = put(self.project, font, 'invented font fixture ' + font)
-            lp = put(self.project, license_name, 'invented OFL fixture')
-            profiles.append({'file': font, 'sha256': port.digest(fp), 'license_file': license_name, 'license_sha256': port.digest(lp)})
-        put(self.project, port.FONT_FILES[3], 'invented font notice')
-        json_put(self.project, 'assets/fonts/profiles.json', {'path_base': 'project_root', 'profiles': profiles})
+        catalog = json.loads((PROJECT / 'assets/fonts/profiles.json').read_bytes())
+        for row in catalog['profiles']:
+            for key, pin in [('file', 'sha256'), ('license_file', 'license_sha256')]:
+                row[pin] = port.digest(put(self.project, row[key], 'invented fixture ' + row[key]))
+            if 'copyright_file' in row:
+                put(self.project, row['copyright_file'], 'invented font notice')
+        json_put(self.project, 'assets/fonts/profiles.json', catalog)
         for root in [self.runtime, self.gs]:
             root.mkdir()
             self.git(root, 'init', '-q')
@@ -324,7 +324,7 @@ class ExportTests(unittest.TestCase):
         self.assertEqual({p.relative_to(self.root).as_posix() for p in self.root.rglob('*')} - before, {self.destination.name})
         with zipfile.ZipFile(self.destination) as archive:
             names = set(archive.namelist())
-            self.assertTrue({*port.RUNTIME_FILES, *port.FONT_FILES, 'NOTICES.md'} <= names)
+            self.assertTrue({*port.RUNTIME_FILES, *self.native_receipt['font_assets'], 'NOTICES.md'} <= names)
             self.assertNotIn('gs/pcsx2gs.pdb', names)
             self.assertFalse(any(Path(n).suffix.lower() in {'.at1ru', '.at1ui'} for n in names))
             manifest = json.loads(archive.read('package-manifest.json'))
@@ -362,12 +362,19 @@ class ExportTests(unittest.TestCase):
         self.refused('ArTonelico.exe')
 
     def test_tampered_font_refused(self):
-        put(self.project, port.FONT_FILES[1], b'tampered')
+        put(self.project, 'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf', b'tampered')
         self.refused('font/license profile content drift')
 
     def test_missing_font_notice_refused(self):
-        (self.project / port.FONT_FILES[3]).unlink()
+        (self.project / 'assets/fonts/mplusrounded1c/NOTICE.txt').unlink()
         self.refused('NOTICE.txt')
+
+    def test_changed_font_catalog_refuses_stale_player_producer(self):
+        name = 'assets/fonts/profiles.json'
+        doc = json.loads((self.project / name).read_bytes())
+        doc['profiles'][0]['baseline_from_tile_top_px'] = 18
+        json_put(self.project, name, doc)
+        self.refused('font profile producer/canonical asset binding mismatch')
 
     def test_runtime_source_mismatch_refused(self):
         put(self.runtime, 'CMakeLists.txt', '# source changed after build')
@@ -546,7 +553,7 @@ class ExportTests(unittest.TestCase):
         replacement = self.root / 'tampered.zip'
         with zipfile.ZipFile(self.destination) as original, zipfile.ZipFile(replacement, 'w') as changed:
             for info in original.infolist():
-                changed.writestr(info, b'tampered' if info.filename == port.FONT_FILES[1] else original.read(info))
+                changed.writestr(info, b'tampered' if info.filename == 'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf' else original.read(info))
         with self.assertRaisesRegex(ValueError, 'archive content hash mismatch'):
             port.verify_archive(replacement)
 

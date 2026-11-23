@@ -5,6 +5,10 @@
 #include <cstdint>
 #include <limits>
 
+#ifdef AT1_HSE_SHADOW
+namespace ps2::at1_hse_shadow { void bank_written(std::uint32_t, std::uint32_t) noexcept; }
+#endif
+
 namespace ps2::scene_registry_revision {
 // EE-thread-owned registry-write history, not a guest allocation-generation ID.
 // Tracks even same-value writes: remove/reinsert must never become continuity.
@@ -22,6 +26,9 @@ inline void configure(bool on) {
     enabled.store(on&&!exhausted,std::memory_order_relaxed);
 }
 inline void written(std::uint32_t address,unsigned bytes) {
+#ifdef AT1_HSE_SHADOW
+    at1_hse_shadow::bank_written(address,bytes);
+#endif
     atlas_dma::written(address,bytes);
     if(!enabled.load(std::memory_order_relaxed)||!bytes)return;
     // EE cached/uncached kernel aliases address the same physical RAM.

@@ -1,4 +1,17 @@
 #include "at1_ui_text.hpp"
+#include "at1_native_ui.hpp"
+#ifdef _WIN32
+#include "at1_font_profiles.hpp"
+#include "at1_font_raster.hpp"
+#include <map>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include "at1_text_heap.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
@@ -9,6 +22,9 @@
 #include <set>
 #include <stdexcept>
 
+namespace ps2::at1_text {
+bool owns_dialogue_layout(std::uint32_t slot,std::uint32_t pointer);
+}
 namespace ps2::at1_ui_text {
 namespace {
 using Bytes = std::vector<std::uint8_t>;
@@ -215,6 +231,330 @@ void end(Cpu &c,std::uint32_t pc) {
         state.scopes.erase(state.scopes.begin()+i);return;
     }
 }
+
+namespace ui = ::at1::native_ui;
+namespace coordinates = ::at1::ui_coordinates::source;
+
+#ifdef _WIN32
+thread_local int label_baseline = -1;
+// Negative entries prevent repeated GDI calls for missing outlines.
+thread_local std::map<char32_t,ui::LabelGlyph> label_cache;
+#endif
+
+bool bundled_label_glyph(char32_t ch,ui::LabelGlyph &out) {
+#ifdef _WIN32
+    if (label_baseline < 0) return false;
+    auto it=label_cache.find(ch);
+    if (it==label_cache.end()) {
+        // Complete retail FontList plus owned ASCII/Russian scalar domain.
+        if (label_cache.size()>=2440) return false;
+        it=label_cache.emplace(ch,ui::LabelGlyph{}).first;
+        auto tile=std::make_shared<ui::HighGlyph>();
+        at1_text::NativeGlyphMetrics metrics;
+        std::string why;
+        if (at1_text::font_backend::rasterize_label(ch,*tile,why,metrics))
+            it->second={tile,ui::high_ink_bounds(*tile),metrics.advance,label_baseline};
+        else std::fprintf(stderr,"[at1-ui] bundled label glyph U+%04X refused: %s\n",unsigned(ch),why.c_str());
+    }
+    out=it->second;
+    return bool(out.tile);
+#else
+    (void)ch; (void)out; return false;
+#endif
+}
+// Controlled font seam for the AOT producer/consumer fixture. It never sees
+// the source pointers or decides how to lay out, paint or retire the label.
+ui::LabelRaster label_font=bundled_label_glyph;
+
+constexpr unsigned dialogue_caller=0x13e8c0, dialogue_loop=0x13e9c0;
+constexpr unsigned dialogue_frame=2160, dialogue_mark=2100, dialogue_count=2104;
+constexpr unsigned dialogue_signature=0xd1a1090e, max_dialogue_glyphs=(2096-64)/10;
+
+bool dialogue_owner(std::uint32_t frame,std::uint32_t text) {
+    return text>=copy_base+64 && text<copy_base+copy_stride*copy_count &&
+        (text-copy_base-64)%copy_stride==0 && span(frame,dialogue_frame+80) &&
+        ld64(frame+2144)==dialogue_caller && ld64(frame+dialogue_frame+64)==dialogue_loop &&
+        ld16(text-64)!=0xffff && !ld8(text-64+19);
+}
+char32_t dialogue_scalar(std::uint16_t pair,std::span<const MenuCodepoint> pairs) {
+    if(auto ch=scalar(pair)) return ch;
+    const auto row=std::lower_bound(pairs.begin(),pairs.end(),pair,
+        [](const auto &v,std::uint16_t code){return v.pair<code;});
+    return row!=pairs.end()&&row->pair==pair ? row->scalar : 0;
+}
+bool dialogue_tokens(std::span<const std::uint8_t> bytes,std::span<const MenuCodepoint> pairs,bool translated) {
+    unsigned glyphs=0;
+    for(std::size_t i=0;i<bytes.size();) {
+        if(!bytes[i]) return true;
+        if(bytes.size()-i<2) return false;
+        if(bytes[i]>=0x80) {
+            const auto pair=std::uint16_t(bytes[i]*256u+bytes[i+1]);
+            if(!bytes[i+1] || (!translated&&scalar(pair)) || !dialogue_scalar(pair,pairs) ||
+               ++glyphs>max_dialogue_glyphs) return false;
+            i+=2;continue;
+        }
+        const std::string_view tail(reinterpret_cast<const char *>(bytes.data()+i),bytes.size()-i);
+        if(tail.starts_with("CR") || tail.starts_with("1X")) { i+=2;continue; }
+        // Keep the actual colour handler and its flush of the (now empty) old batch.
+        constexpr std::string_view colors[]={"CLBK","CLRE","CLGR","CLBL","CLNR","CLR1","CLG1","CLP1"};
+        if(std::any_of(std::begin(colors),std::end(colors),[&](auto color){return tail.starts_with(color);})) {
+            i+=4;continue;
+        }
+        return false; // sprites, shake, legacy ASCII and other controls are not this lane
+    }
+    return false;
+}
+
+struct DialogueInk { ui::LabelGlyph glyph; int x,y; std::uint32_t rgba; };
+bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> pairs) {
+    const auto submit=ui::submitter.load();
+    if(!submit) return false;
+    constexpr int density=4, unit=96, sample=unit/density;
+    constexpr int width=coordinates::width*unit,height=coordinates::height*unit;
+    int left=width,top=height,right=0,bottom=0;
+    const auto w=int(ld16(text+22))*6,h=int(ld16(text+24))*6;
+    std::vector<DialogueInk> ink;
+    for(unsigned i=0;i<ld32(frame+dialogue_count);++i) {
+        const auto entry=frame+64+i*10;
+        const auto rgba=std::uint32_t(ld16(entry))|(std::uint32_t(ld16(entry+2))<<16);
+        if(!(rgba>>24)) continue;
+        ui::LabelGlyph glyph;
+        if(!label_font(dialogue_scalar(ld16(entry+8),pairs),glyph) || !glyph.tile) return false;
+        const auto &b=glyph.ink;
+        if(b.x0>=b.x1 || b.y0>=b.y1) continue;
+        if(b.x0<0 || b.x1>unit || b.y0<0 || b.y1>unit) return false;
+        const int x=(int(ld16(entry+4))-coordinates::gs_origin_x*16)*6;
+        const int y=(int(ld16(entry+6))-coordinates::gs_origin_y*16)*6;
+        left=std::max(0,std::min(left,x+b.x0*w/unit)); top=std::max(0,std::min(top,y+b.y0*h/unit));
+        right=std::min(width,std::max(right,x+int(coordinates::ceil_div(b.x1*w,unit))));
+        bottom=std::min(height,std::max(bottom,y+int(coordinates::ceil_div(b.y1*h,unit))));
+        ink.push_back({std::move(glyph),x,y,rgba});
+    }
+    if(ink.empty() || left>=right || top>=bottom) return true;
+    ui::Canvas next{left/unit,top/unit,unsigned(coordinates::ceil_div(right,unit)-left/unit),
+        unsigned(coordinates::ceil_div(bottom,unit)-top/unit),{},density};
+    const int stride=int(next.width)*density, rows=int(next.height)*density;
+    next.rgba.resize(std::size_t(stride)*rows);
+    if(!ui::valid(next)) return false;
+    for(const auto &placed:ink) {
+        const auto &b=placed.glyph.ink;
+        const int x=placed.x-next.x*unit,y=placed.y-next.y*unit;
+        const auto first=[](int start,int edge,int size) {
+            return int(coordinates::ceil_div((start-sample/2)*unit+edge*size,sample*unit));
+        };
+        for(int r=std::max(0,first(y,b.y0,h));r<std::min(rows,first(y,b.y1,h));++r) {
+            const int sy=(r*sample+sample/2-y)*unit/h;
+            for(int c=std::max(0,first(x,b.x0,w));c<std::min(stride,first(x,b.x1,w));++c) {
+                const int sx=(c*sample+sample/2-x)*unit/w;
+                const auto a=((*placed.glyph.tile)[sy*48+sx/2]>>(4*(sx&1)))&15u;
+                if(a) {
+                    auto &pixel=next.rgba[r*stride+c];
+                    const auto opacity=(a*(placed.rgba>>24)+7)/15;
+                    if(opacity>=pixel>>24) pixel=(placed.rgba&0xffffffu)|(opacity<<24);
+                }
+            }
+        }
+    }
+    return ui::submit_authored_ink(std::move(next));
+}
+
+bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std::uint32_t o,
+                 ui::LabelRole role,coordinates::Rect clip) {
+    const auto submit=ui::submitter.load();
+    if (!submit || ld16(o+20) || ld16(o+26) || ld16(o+28) || ld8(o+31)!=255 ||
+        ld8(o+4)!=(ui::label_style(role).centered?17:16)) return false;
+    std::array<std::uint8_t,17> original{};
+    std::size_t size=0;
+    for (auto p:label.pairs) if (p) { original[size++]=p>>8;original[size++]=p&255; }
+    const auto source_bytes=std::span(original).first(size+1);
+    if (!equal(label.source,source_bytes)) return false;
+    const auto i=find_source(label.source);
+    const auto text=state.configured && state.mode==at1_text::Mode::present && i<state.targets.size()
+        ? std::span<const std::uint8_t>(state.targets[i].target) : std::span<const std::uint8_t>(source_bytes);
+    if (text.size()<3 || text.size()>43 || !(text.size()&1) || text.back() || text.size()/2>ld8(o+30)) return false;
+    std::array<char32_t,21> decoded{};
+    for (std::size_t at=0;at+1<text.size();at+=2) {
+        const auto pair=std::uint16_t(text[at]*256+text[at+1]);
+        auto ch=scalar(pair);
+        if (!ch) {
+            const auto row=std::lower_bound(pairs.begin(),pairs.end(),pair,
+                [](const auto &v,std::uint16_t p){ return v.pair<p; });
+            if (row==pairs.end() || row->pair!=pair) return false;
+            ch=row->scalar;
+        }
+        decoded[at/2]=ch;
+    }
+    const auto x=ld32(o+8),y=ld32(o+12);
+    constexpr auto ox=coordinates::gs_origin_x*16,oy=coordinates::gs_origin_y*16;
+    if (x<ox || x>=ox+coordinates::width*16 || y<oy || y>=oy+coordinates::height*16) return false;
+    const auto rgb=[](unsigned v){return std::min(255u,(v*255u+64u)/128u);};
+    const auto color=rgb(ld8(o+16))|(rgb(ld8(o+17))<<8)|(rgb(ld8(o+18))<<16);
+    ui::Canvas canvas;
+    return ui::paint_label({decoded.data(),text.size()/2},role,int(x-ox),int(y-oy),clip,
+                           color,ld8(o+19),label_font,canvas) && (!canvas.width || ui::submit_authored_ink(std::move(canvas)));
+}
+void report_label_refusal(std::uint32_t source) {
+    static bool reported=false;
+    if (!reported) {
+        reported=true;
+        std::fprintf(stderr,"[at1-ui] native menu label %08x unavailable; guest text draw suppressed\n",source);
+    }
+}
+}
+
+void prepare_label_font() {
+#ifdef _WIN32
+    label_cache.clear();
+    label_baseline = -1;
+    try {
+        std::wstring exe(32768, L'\0');
+        const auto n = GetModuleFileNameW(nullptr, exe.data(), DWORD(exe.size()));
+        if (!n || n >= exe.size()) throw std::runtime_error("cannot resolve native executable folder");
+        exe.resize(n);
+        const auto root = std::filesystem::path(exe).parent_path();
+        const auto catalog = ::at1::font_profiles::load(root);
+        auto font = catalog.find({})->config<at1_text::NativeFontConfig>(root);
+        font.proportional = true;
+        std::string error;
+        if (!at1_text::font_backend::prepare_label(font, error)) throw std::runtime_error(error);
+        label_baseline = font.baseline * 4;
+        ui::LabelGlyph period;
+        (void)bundled_label_glyph(U'.', period); // Realize the outline path before frame 1.
+    } catch (const std::exception &e) {
+        std::fprintf(stderr,"[at1-ui] bundled label font refused: %s\n",e.what());
+    }
+#endif
+}
+
+// Journal lives in the original 2048-byte text scratch span. It has the same
+// lifetime as the AOT frame, including budget resumption, not the prior line.
+bool begin_dialogue(Cpu &c,std::span<const MenuCodepoint> pairs) {
+    const auto frame=c.r[29].w[0],text=c.r[16].w[0],ctx=c.r[17].w[0];
+    if(!span(frame,dialogue_frame)) return false;
+    st32(frame+dialogue_mark,0);
+    if(!dialogue_owner(frame,text) || c.r[28].w[0]!=0xa7ea70 || !ui::submitter.load() ||
+       !span(ctx,104) || (ctx&15) || ld32(ctx+48)>=512 || g_watch_on ||
+       static_cast<std::int32_t>(ld32(ctx+100))<0 || ld8(text+4)!=16 ||
+       !ld16(text+22) || ld16(text+22)>512 || !ld16(text+24) || ld16(text+24)>512 ||
+       ld16(text+174)!=100 || ld16(text+176)!=100) return false;
+    const auto slot=text-64,ptr=ld32(text);
+    const bool original=ptr==slot+244;
+    if(!original && !at1_text::owns_dialogue_layout(slot,ptr)) return false;
+    const auto bound=original?234u:4096u;
+    if(!span(ptr,bound) || !dialogue_tokens({g_ram+ptr,bound},pairs,!original)) return false;
+    st32(frame+2096,0); // Original glyph batch stays empty, including colour flushes.
+    st32(frame+dialogue_count,0);
+    st32(frame+dialogue_mark,dialogue_signature);
+    return true;
+}
+bool dialogue_glyph(Cpu &c) {
+    const auto frame=c.r[6].w[0],text=c.r[5].w[0];
+    if(c.r[31].w[0]!=0x13214c || c.r[29].w[0]+32!=frame || !dialogue_owner(frame,text) ||
+       ld32(frame+dialogue_mark)!=dialogue_signature) return false;
+    const auto p=ld32(frame+36),count=ld32(frame+dialogue_count);
+    const auto line=ld8(frame+28);
+    require(span(p,2) && ld8(p)>=0x80 && count<max_dialogue_glyphs && line<20,
+            "admitted dialogue token stream drift");
+    auto y=ld32(frame+20);
+    if(ld16(text+48)) y+=ld16(text+130+line*2)-ld16(text+24);
+    const auto next=frame+64+count*10;
+    const auto rgb=[](unsigned v){return std::min(255u,(v*255u+64u)/128u);};
+    st16(next,rgb(ld32(frame))|(rgb(ld32(frame+4))<<8));
+    st16(next+2,rgb(ld32(frame+8))|(std::min(128u,ld32(frame+12))<<8));
+    st16(next+4,ld32(frame+16));st16(next+6,y);
+    st16(next+8,std::uint16_t(ld8(p)*256u+ld8(p+1)));
+    st32(frame+dialogue_count,count+1);
+    c.pc=c.r[31].w[0];return true;
+}
+int finish_dialogue(Cpu &c,bool after_flush,std::span<const MenuCodepoint> pairs) {
+    const auto frame=c.r[29].w[0],text=c.r[16].w[0],ctx=c.r[17].w[0];
+    if(!dialogue_owner(frame,text) || ld32(frame+dialogue_mark)!=dialogue_signature) return 0;
+    const auto count=ld32(frame+dialogue_count);
+    require(count<=max_dialogue_glyphs && ld32(frame+2096)==0,"admitted dialogue journal drift");
+    if(count && !after_flush && ld32(ctx+48)) return 1;
+    st32(frame+dialogue_mark,0);
+    if(count && (ld32(ctx+48) || !paint_dialogue(frame,text,pairs))) {
+        static bool reported=false;
+        if(!reported) { reported=true;std::fputs("[at1-ui] native dialogue canvas refused; guest glyphs suppressed\n",stderr); }
+    }
+    return 2;
+}
+
+int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuLabel> system,
+                    std::span<const MenuLabel> items_names,std::span<const MenuCodepoint> pairs) {
+    constexpr unsigned draw=0x13233c, caller=0x117640, widget_frame=2224, list_frame=48, pixel_frame=16;
+    const bool resumed=c.r[31].d[0]==draw;
+    if(!resumed && c.r[31].d[0]!=caller) return 0;
+    const auto sp=c.r[29].w[0], w=c.r[21].w[0], ctx=c.r[23].w[0];
+    const auto foreign=[&]() {require(!resumed,"native menu flush lost source frame");return 0;};
+    if(c.r[28].d[0]!=0xa7ea70 || c.r[29].d[0]!=sp || c.r[21].d[0]!=w || c.r[23].d[0]!=ctx ||
+       !span(sp,widget_frame+list_frame+pixel_frame+72) || !span(w,48) ||
+       ld64(sp+2216)!=0x1163f4) return foreign();
+    const bool context_ok=!(ctx&15u) && span(ctx,104) && ld32(ctx+48)<512;
+    if(ld64(sp+2256)==0x2c09b8) {
+        // The field menu's party grid and the Items target grid share the same
+        // mode-0 card producer. Keep the distinct owners above the grid frame.
+        // Each frame saves its caller's r17: list -> card -> grid -> context.
+        const auto card=ld64(sp+2232), grid=ld64(sp+2408);
+        const auto object=sp+464;
+        const auto fallback=[&]() {
+            if(resumed) {
+                c.r[4].d[0]=ctx;c.r[5].d[0]=object;c.r[31].d[0]=caller;
+            }
+            return 0;
+        };
+        if(!span(sp,2528) || ld64(sp+2464)!=0x2c18f4 ||
+           grid>=kRamSize || !span(std::uint32_t(grid),42900) || (grid&15) ||
+           card<grid+16 || card>=grid+16+8*5360 || (card-grid-16)%5360 ||
+           w!=card+308 || !ld8(card+13) || ld16(card+104)!=0 || ld16(w+12)!=15 ||
+           ld32(card+212)!=0x411020 || ld32(card+228)!=192 || ld32(card+232)!=94 ||
+           ld32(w+4)!=0x00090011 || ld32(w+16) || ld32(w+20) ||
+           (!resumed && (c.r[5].d[0]!=object || c.r[4].d[0]!=ctx))) return fallback();
+        const auto grid_return=ld64(sp+2520);
+        if(grid_return==0x2bf694) {
+            // 0x2bf4ec stores its 44848-byte field owner at its own SP, using
+            // the embedded grid at +1584 and the original field draw context.
+            const auto field=sp+2528;
+            const auto count=ld16(grid+42896);
+            if(!span(field,44848) || grid!=field+1584 || ld64(sp+2496)!=field ||
+               ctx!=0xade9c0 || ld64(sp+2488)!=ctx || count>8 || card>=grid+16+count*5360)
+                return fallback();
+        } else if(grid_return!=0x2c22d4 || !span(sp,2552) || ld64(sp+2544)!=0x327d34) {
+            return fallback();
+        }
+        const unsigned actor=ld16(card+112),source=ld32(w+24);
+        if(actor>=items_names.size() || ld32(0x6f2028+actor*4)!=source || items_names[actor].source!=source ||
+           ld32(object)!=source || !context_ok || g_watch_on ||
+           static_cast<std::int32_t>(ld32(ctx+100))<0) return fallback();
+        const auto x=ld32(card+52), y=ld32(card+56);
+        if(x<1728*16 || x>(1728+640-192)*16 || y<1824*16 || y>(1824+448-94)*16 ||
+           ld32(object+8)!=x+17*16 || ld32(object+12)!=y+9*16 ||
+           ld8(object+4)!=16 || ld16(object+22)!=18*16 || ld16(object+24)!=18*16 ||
+           !ld8(object+19)) return fallback();
+        if(!resumed && ld32(ctx+48)) return 1;
+        const int left=int(x/16)-1728,top=int(y/16)-1824;
+        if(ld32(ctx+48) || !menu_canvas(items_names[actor],pairs,object,ui::LabelRole::actor_name,
+                                       {left,top,left+192,top+94})) report_label_refusal(source);
+        c.r[31].d[0]=caller;c.pc=caller;return 2;
+    }
+    if(ld64(sp+widget_frame+32)!=0x11907c) return foreign();
+    const auto outer=ld64(sp+widget_frame+list_frame);
+    const bool field=outer==0x2bedf4 && ld16(w+12)==15;
+    const bool base_system=outer==0x11e4e8 && ld16(w+12)==16 &&
+        ld64(sp+widget_frame+list_frame+pixel_frame+16)==0x11e430 &&
+        ld64(sp+widget_frame+list_frame+pixel_frame+32+16)==0x2cda90;
+    if(!field && !base_system) return foreign();
+    const auto labels=field?main:system;
+    const auto object=sp+(field?464:656), source=ld32(w+24);
+    const auto label=std::find_if(labels.begin(),labels.end(),[=](const auto &v){return v.source==source;});
+    if(label==labels.end() || ld32(object)!=source ||
+       (!resumed && (c.r[5].d[0]!=object || c.r[4].d[0]!=ctx))) return foreign();
+    if(context_ok && static_cast<std::int32_t>(ld32(ctx+100))>=0 && !g_watch_on) {
+        if(!resumed && ld32(ctx+48)) return 1;
+        if(ld32(ctx+48) || !menu_canvas(*label,pairs,object,field?ui::LabelRole::menu_item:ui::LabelRole::setting_value,
+                                       {0,0,coordinates::width,coordinates::height})) report_label_refusal(source);
+    }
+    c.r[31].d[0]=caller;c.pc=caller;return 2;
 }
 
 bool configure(const std::filesystem::path &package,std::span<const std::uint8_t> elf,

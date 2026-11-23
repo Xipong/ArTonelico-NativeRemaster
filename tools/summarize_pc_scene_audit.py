@@ -40,7 +40,7 @@ def missing_intervals(first, last, frames):
     return missing
 
 
-def summarize(lines, expected):
+def summarize(lines, expected, native_wide=None):
     first, last = expected
     frames = {}
     for number, line in enumerate(lines, 1):
@@ -86,7 +86,7 @@ def summarize(lines, expected):
                 wide_refusals.append({"first": head, "last": frame - 1,
                                       "reasons": sorted({frames[n]["reason"] for n in range(head, frame)})})
             head = None
-    return {
+    report = {
         "expected": [first, last], "recorded": len(frames),
         "pc": routes["pc"], "gs": routes["gs"],
         "pc_rasters": dict(sorted(Counter(f'{d["raster"]}->{d["viewport"]}'
@@ -103,6 +103,17 @@ def summarize(lines, expected):
             for (wide, reason), group in sorted(reason_groups.items(), key=lambda item: (-item[1]["count"], item[0]))
         ],
     }
+    if native_wide is not None:
+        raster, fitted = native_wide
+        refused = [frame for frame, data in frames.items()
+                   if data['route'] != 'pc' or data['wide'] != '1'
+                   or data['raster'] != raster or data['fitted'] != fitted]
+        report['native_wide_check'] = {
+            'raster': raster, 'fitted': fitted, 'mismatching': len(refused),
+            'examples': [{"frame": f, **frames[f]} for f in sorted(refused)[:8]],
+            'passed': not refused and not report['missing'],
+        }
+    return report
 
 
 def open_log(path):
@@ -117,15 +128,25 @@ def main(argv=None):
     p.add_argument("log", type=Path)
     p.add_argument("--frames", required=True, help="same inclusive FIRST,LAST as the runtime")
     p.add_argument("--require-complete", action="store_true")
+    p.add_argument("--require-native-wide", metavar='WxH->WxH+X,Y',
+                   help="require a complete wide PC scene with exact raster and actual fitted rect for every selected source")
     args = p.parse_args(argv)
     try:
         expected = interval(args.frames)
+        native_wide = None
+        if args.require_native_wide is not None:
+            if not re.fullmatch(r'[1-9][0-9]*x[1-9][0-9]*->[1-9][0-9]*x[1-9][0-9]*\+[0-9]+,[0-9]+',
+                                args.require_native_wide):
+                raise ValueError('native wide target must be WxH->WxH+X,Y')
+            native_wide = args.require_native_wide.split('->')
         with open_log(args.log) as log:
-            report = summarize(log, expected)
+            report = summarize(log, expected, native_wide)
     except (OSError, ValueError) as exc:
         p.error(str(exc))
     print(json.dumps(report, indent=2))
     if not report["recorded"] or (args.require_complete and report["missing"]):
+        return 1
+    if native_wide and not report['native_wide_check']['passed']:
         return 1
     return 0
 

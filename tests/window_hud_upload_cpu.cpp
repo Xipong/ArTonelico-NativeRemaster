@@ -37,7 +37,7 @@ WGPUBindGroupLayout g_window_layout=nullptr;
 std::atomic<bool> g_device_lost=false;
 unsigned g_surface_width=1920,g_surface_height=1080;
 struct {std::uint64_t maxBufferSize=1<<20,maxStorageBufferBindingSize=1<<20;} g_video_limits;
-bool make_window_ui_pipeline(){return true;}
+WGPURenderPipeline g_window_pipeline=nullptr;
 }
 #include "window_hud_upload_functions.inc"
 
@@ -57,12 +57,18 @@ int main() {
         const auto draw_bytes=expected.draws.size()*sizeof(ui::Draw);
         const auto atlas_bytes=expected.atlas.size()*sizeof(std::uint32_t);
         assert(layer.packet.draws==expected.draws && layer.packet.atlas==expected.atlas);
-        assert(layer.draws->bytes.size()>=draw_bytes && layer.atlas->bytes.size()>=atlas_bytes);
-        assert(!std::memcmp(layer.draws->bytes.data(),expected.draws.data(),draw_bytes));
-        assert(!std::memcmp(layer.atlas->bytes.data(),expected.atlas.data(),atlas_bytes));
+        assert(layer.gpu->draws->bytes.size()>=draw_bytes && layer.gpu->atlas->bytes.size()>=atlas_bytes);
+        assert(!std::memcmp(layer.gpu->draws->bytes.data(),expected.draws.data(),draw_bytes));
+        assert(!std::memcmp(layer.gpu->atlas->bytes.data(),expected.atlas.data(),atlas_bytes));
     };
 
     auto hud=canvas(20);
+    append(hud);
+    const char *failure=nullptr;
+    assert(!draw_window_ui(hud,&failure) && !std::strcmp(failure,"window-pipeline-unavailable"));
+    assert(!creates && !writes);
+    g_window_pipeline=reinterpret_cast<WGPURenderPipeline>(1);
+    hud.images.clear();
     std::uint64_t naive=0,naive_creates=0;
     for(unsigned i=0;i<48;++i) {
         append(hud);
@@ -89,7 +95,9 @@ int main() {
     append(replacement);
     replacement.images[0].pixels[0]=0; // forged prefix must not mutate old pending
     fail_group=true;
+    const auto before_refusal=bytes_written;
     assert(!draw_window_ui(replacement,nullptr));fail_group=false;
+    assert(bytes_written==before_refusal); // never upload a payload without a usable binding
     auto limited=hud;append(limited);
     auto previous_limit=g_video_limits.maxStorageBufferBindingSize;
     g_video_limits.maxStorageBufferBindingSize=4;
@@ -100,7 +108,9 @@ int main() {
     g_window_pictures.seal(20);auto shown=g_window_pictures.shown(ui::display())[0];assert(shown);
     ui::Packet expected;assert(ui::encode(hud,expected));check_payload(*shown,expected);
     expected.draws.push_back({});assert(!g_window_pictures.pending_hud(expected));
+    const auto retired_creates=creates, retired_writes=writes;
     append(hud);assert(!draw_window_ui(hud,nullptr));
+    assert(creates==retired_creates && writes==retired_writes);
     expected.draws.pop_back();check_payload(*shown,expected);
     g_window_pictures.seal(20);assert(g_window_pictures.shown(ui::display())[0]==shown);
 
@@ -108,7 +118,32 @@ int main() {
     auto modal=canvas(21,ui::Layer::modal);append(modal);assert(draw_window_ui(modal,nullptr));
     g_window_pictures.seal(21);
     const auto layers=g_window_pictures.shown(ui::display());
-    assert(layers[0]&&layers[1]&&layers[0]->atlas!=shown->atlas);check_payload(*shown,expected);
+    assert(layers[0]&&layers[1]&&layers[0]->gpu->atlas!=shown->gpu->atlas);check_payload(*shown,expected);
+    // Same image on a new source: fresh ownership/ticket, no new buffers or writes.
+    next.frame=modal.frame=22; ++next.owner_epoch; ++modal.owner_epoch;
+    const auto allocations=creates, written=bytes_written;
+    fail_group=true;
+    assert(draw_window_ui(next,nullptr) && draw_window_ui(modal,nullptr));
+    assert(creates==allocations && bytes_written==written);
+    auto altered=modal;altered.images[0].pixels[2]^=0xff;
+    assert(!draw_window_ui(altered,nullptr)); // same shape/size, different art
+    auto extended=next;append(extended);
+    assert(!draw_window_ui(extended,nullptr)); // shared with frame 21, cannot mutate the suffix
+    assert(bytes_written==written); // both bind failures were refused before upload
+    g_window_pictures.seal(22);auto repeated=g_window_pictures.shown(ui::display());
+    for(unsigned i=0;i<2;++i) {
+        assert(repeated[i] && repeated[i]!=layers[i] && repeated[i]->gpu==layers[i]->gpu);
+        assert(repeated[i]->packet.frame==22 && layers[i]->packet.frame==21);
+        assert(repeated[i]->packet.owner_epoch==20 && layers[i]->packet.owner_epoch==19);
+    }
+    assert(creates==allocations+6);
+    fail_group=false;
+    auto future=next;future.frame=25;assert(draw_window_ui(future,nullptr));
+    auto earlier=altered;earlier.frame=24;earlier.layer=ui::Layer::hud;
+    const auto future_creates=creates,future_writes=writes;
+    assert(!draw_window_ui(earlier,nullptr)); // cannot replace a newer pending HUD
+    assert(creates==future_creates && writes==future_writes);
+    earlier.layer=ui::Layer::modal;assert(draw_window_ui(earlier,nullptr)); // independent slot
     auto resized=ui::display();++resized.revision;ui::publish_display(resized);
     assert(!g_window_pictures.shown(resized)[0]);
     g_window_pictures.reset();assert(!g_window_pictures.shown(resized)[1]);

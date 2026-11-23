@@ -6,13 +6,15 @@ headers. AT1_BOOTSTRAP_SANITIZE=1 enables ASan/UBSan for the same contracts.
 from __future__ import annotations
 
 import os
+import json
 from pathlib import Path
+import shutil
 import subprocess
 import unittest
 
 PROJECT = Path(__file__).resolve().parents[1]
 WORKSPACE = Path('/home/xipong/agent-work-main')
-RUNTIME = Path(os.environ.get('PS2_RUNTIME_PORT', WORKSPACE / 'builds/ArTonelicoNative/private/runtime-desktop-v2'))
+RUNTIME = Path(os.environ.get('PS2_RUNTIME_PORT', PROJECT / 'upstream/runtime'))
 CXX = os.environ.get('CXX', str(WORKSPACE / 'toolchains/clang-18.1.3/bin/clang++'))
 
 CORE_LIFECYCLE_PROBE = r'''
@@ -70,6 +72,9 @@ class NativeTextBootstrapTests(unittest.TestCase):
         out.mkdir()
         cls.exe = out / 'bootstrap-test'
         cls.out = out
+        cls.fonts = out / 'assets/fonts/profiles.json'
+        cls.fonts.parent.mkdir(parents=True)
+        shutil.copy2(PROJECT / 'assets/fonts/profiles.json', cls.fonts)
         # Execute the actual public-host call for installed data. Callback
         # cases call the adapter directly: the native host no longer boots ISO.
         host = (RUNTIME / 'host/main.cpp').read_text()
@@ -135,6 +140,30 @@ class NativeTextBootstrapTests(unittest.TestCase):
 
     def test_modes_and_bundled_font_profiles(self):
         self.cases('observe-serif', 'font-profile')
+
+    def test_catalog_edit_and_bad_catalog_reach_bootstrap(self):
+        original = self.fonts.read_bytes()
+        try:
+            edited = json.loads(original)
+            edited['profiles'][0]['baseline_from_tile_top_px'] = 18
+            self.fonts.write_text(json.dumps(edited), encoding='utf-8')
+            self.cases('changed-profile')
+            for field, value in (('id', edited['profiles'][1]['id']), ('weight', True),
+                                 ('file', 'assets/fonts/../outside.ttf'), ('italic', True)):
+                invalid = json.loads(original)
+                invalid['profiles'][0][field] = value
+                self.fonts.write_text(json.dumps(invalid), encoding='utf-8')
+                self.cases('bad-catalog')
+            invalid = json.loads(original)
+            invalid['default_profile'] = 'not-present'
+            self.fonts.write_text(json.dumps(invalid), encoding='utf-8')
+            self.cases('bad-catalog')
+            self.fonts.write_bytes(b'{')
+            self.cases('bad-catalog', 'inert')
+            self.fonts.unlink()
+            self.cases('bad-catalog', 'inert')
+        finally:
+            self.fonts.write_bytes(original)
 
     def test_absolute_utf8_font_override(self):
         self.cases('font-override')

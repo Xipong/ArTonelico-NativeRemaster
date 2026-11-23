@@ -58,9 +58,7 @@ COMPONENT_LAUNCHER_MAGIC = 'AT1LAY01'
 COMPONENT_BOOT_FILES = ['boot.elf', COMPONENT_LAYOUT]
 RETIRED_DISC_SUFFIXES = {'.iso', '.at1pak', '.pak'}
 RETIRED_PAK_SOURCES = {'at1_game_data_pak.hpp', 'at1_game_data_pak.cpp'}
-FONT_FILES = ('assets/fonts/profiles.json', 'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf',
-              'assets/fonts/mplusrounded1c/OFL.txt', 'assets/fonts/mplusrounded1c/NOTICE.txt',
-              'assets/fonts/ptserifcaption/PT_Serif-Caption-Web-Regular.ttf', 'assets/fonts/ptserifcaption/OFL.txt')
+
 READER_FILES = ('README-launcher.md', 'docs/player/steam-deck.md', 'docs/build/portable-package.md', 'config/launcher-defaults.ini',
                 'docs/player/native-resource-selection.md', 'config/resource-pack.example.at1pack')
 TEXT_NATIVE_FILES = ('at1_text_bootstrap.cpp', 'at1_text_overlay.cpp', 'at1_text_bootstrap.hpp', 'at1_text_overlay.hpp', 'at1_text_flow.hpp')
@@ -516,19 +514,12 @@ class Payload:
 
 
 def validate_fonts(project: Path, payload: Payload):
-    cfg = load_json(contained(project, 'assets/fonts/profiles.json'))
-    if cfg.get('path_base') != 'project_root' or not cfg.get('profiles'):
-        fail('font profile path_base/profiles drift')
-    for profile in cfg['profiles']:
-        for field, hash_field in [('file', 'sha256'), ('license_file', 'license_sha256')]:
-            path = contained(project, profile[field])
-            if not profile[field].startswith('assets/fonts/') or digest(path) != profile[hash_field]:
-                fail('font/license profile content drift: ' + profile[field])
-        if profile.get('copyright_file'):
-            contained(project, profile['copyright_file'])
-    for name in FONT_FILES:
-        contained(project, name)
-    payload.tree(project / 'assets/fonts', 'assets/fonts')
+    selected = build_helper().font_profile_tools().admit(project)
+    for name, expected in selected.items():
+        payload.file(project, name)
+        if payload.inventory[name] != expected:
+            fail('font payload changed while planning export: ' + name)
+    return selected
 
 
 def validate_defaults(project: Path):
@@ -1386,7 +1377,13 @@ def prepare(args):
             contained(args.project, 'tools/build_input_cursor.py')
     if args.runtime_binding is not None:
         provenance['runtime_binding'] = binding(args.runtime_binding)
-    validate_fonts(args.project, payload)
+    font_assets = validate_fonts(args.project, payload)
+    font_tools = build_helper().font_profile_tools()
+    font_reader_sha = canonical_sources.get(font_tools.READER)
+    if font_reader_sha:
+        provenance['font_assets'] = font_assets
+        if not args.player:
+            payload.file(args.project, font_tools.TOOL)
     validate_defaults(args.project)
     provenance['canonical_launcher_defaults'] = binding(contained(args.project, 'config/launcher-defaults.ini'))
     for name in READER_FILES:
@@ -1408,6 +1405,10 @@ def prepare(args):
         if args.player and elf_hash != RESOURCE_ELF_SHA:
             fail('embedded Windows startup requires the exact retail ELF')
         runtime_payload = {*RUNTIME_FILES, *cursor_files}
+        if font_reader_sha:
+            if native.get('font_assets') != font_assets:
+                fail('font profile producer/canonical asset binding mismatch')
+            runtime_payload.update(font_assets)
         receipt_payload(args.runtime_build, native, runtime_payload, runtime_payload)
         if cursor_files and native.get('cursor_assets') != provenance['cursor_assets']:
             fail('cursor producer/canonical asset binding mismatch')
@@ -1477,6 +1478,8 @@ def prepare(args):
         required_sources = EMBEDDED_ENTRY_SOURCES
         if not isinstance(sources, dict) or not required_sources <= set(sources):
             fail('public startup source inventory incomplete')
+        if font_reader_sha and (sources.get(font_tools.READER) != font_reader_sha or font_tools.TOOL not in sources):
+            fail('font profile launcher producer/source inventory mismatch')
         settings_sha = canonical_sources.get('native/at1_player_settings.hpp')
         if settings_sha is not None and (sources.get('native/at1_player_settings.hpp') != settings_sha
                 or native.get('canonical_native_sources', {}).get('native/at1_player_settings.hpp') != settings_sha):
@@ -2016,8 +2019,8 @@ def verify_archive(path: Path) -> dict:
                 fail('archive complete runtime source inventory mismatch: ' + ', '.join(different[:8]))
             if any(manifest['files'][name].get('sha256') != value for name, value in expected.items()):
                 fail('archive complete runtime source binding mismatch')
+        startup_sources = provenance.get('project_build_inputs', {}).get('launcher_sources', {})
         if kind == 'player':
-            startup_sources = provenance.get('project_build_inputs', {}).get('launcher_sources', {})
             if (provenance.get('entrypoint') != EMBEDDED_PLAYER_ENTRY
                     or set(provenance.get('producer_receipts', {})) != {'runtime'}
                     or not valid_positive_binding(provenance['producer_receipts']['runtime'])
@@ -2075,7 +2078,23 @@ def verify_archive(path: Path) -> dict:
                 fail('game-data archive boot ELF/runtime mismatch')
             component_extents, source_sha, split_components = verify_component_game_data(archive, manifest, game_record, data_names, launcher)
         verify_bundled_art(archive, manifest, names, launcher)
-        required = {*FONT_FILES, *READER_FILES, 'NOTICES.md', 'licenses/runtime/LICENSE'}
+        font_tools = build_helper().font_profile_tools()
+        if (font_tools.CATALOG not in names or archive.getinfo(font_tools.CATALOG).file_size > font_tools.MAX_BYTES):
+            fail('missing or oversized font profile catalog')
+        font_members = font_tools.members(archive.read(font_tools.CATALOG))
+        required = {*font_members, *READER_FILES, 'NOTICES.md', 'licenses/runtime/LICENSE'}
+        present_fonts = {n: manifest['files'][n] for n in names if n.startswith('assets/fonts/')}
+        if set(font_members) != set(present_fonts) or any(
+                pin is not None and present_fonts[name].get('sha256') != pin for name, pin in font_members.items()):
+            fail('font payload archive inventory/content mismatch')
+        font_reader_sha = provenance.get('canonical_native_sources', {}).get(font_tools.READER)
+        if font_reader_sha is not None or 'font_assets' in provenance:
+            if not font_reader_sha or provenance.get('font_assets') != present_fonts:
+                fail('font profile archive binding mismatch')
+            if kind == 'source':
+                required.add(font_tools.TOOL)
+            elif startup_sources.get(font_tools.READER) != font_reader_sha or font_tools.TOOL not in startup_sources:
+                fail('font profile archive launcher source binding mismatch')
         verify_native_profile(archive, manifest, names, required)
         localized=manifest['provenance'].get('texture_localization')
         locale_names={n for n in names if n==TEXTURE_LOCALE_MANIFEST or n.startswith('localization/ru-opening/textures/')}

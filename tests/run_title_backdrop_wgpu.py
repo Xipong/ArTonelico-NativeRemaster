@@ -99,7 +99,9 @@ def main():
     proc = subprocess.run(launch, env=env, capture_output=True, text=True, timeout=120)
     print(proc.stdout + proc.stderr, flush=True)
     assert (proc.returncode == 0 and 'PASS neutral parity' in proc.stdout and
-            'PASS one-layer RGB parity' in proc.stdout and 'Validation Error' not in proc.stderr)
+            'PASS one-layer RGB parity' in proc.stdout and 'PASS classic title scanout' in proc.stdout and
+            'PASS classic raster scanout' in proc.stdout and
+            'Validation Error' not in proc.stderr)
     if args.historical_pc:
         assert 'QA restored unmitigated 640x32 CT24 sampling' in proc.stderr
 

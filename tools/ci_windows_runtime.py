@@ -132,7 +132,7 @@ def prepare_notices(root, output, prepare):
 
 def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings, cache):
     helpers=build_helpers()
-    from build_windows import bootstrap_entries,retail_aot_args,apply_api_transform,NATIVE_TRANSFORMS
+    from build_windows import bootstrap_entries,retail_aot_args,apply_api_transform,NATIVE_TRANSFORMS,font_profile_tools
     from source_tree_binding import capture
     llvm,cc,cmake,ninja,sdl,wgpu=(sdk[name] for name in ('llvm','cc','cmake','ninja','sdl','wgpu'))
     os.environ['PATH']=str(cc.parent)+os.pathsep+os.environ['PATH']
@@ -140,6 +140,12 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     runtime_source=src/'upstream/runtime'
     runtime_binding=capture(runtime_source)
     native_binding=capture(src/'native')
+    font_tools=font_profile_tools()
+    font_reader=Path(font_tools.READER).name
+    reader_sha=native_binding['files'].get(font_reader)
+    if reader_sha and runtime_binding['files'].get('runtime/include/'+font_reader)!=reader_sha:
+        raise ValueError('font profile canonical/runtime source binding mismatch')
+    font_assets=font_tools.admit(src) if reader_sha else None
     runtime=workspace.source/'upstream/runtime';build=workspace.build
     cache['runtime_sources']=helpers.sync_tree(runtime_source,runtime,names=runtime_binding['files'])
     cache['native_sources']=helpers.sync_tree(src/'native',workspace.source/'native',names=native_binding['files'])
@@ -204,6 +210,8 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     timings['compile']=round(time.perf_counter()-started,3)
     if capture(runtime_source)!=runtime_binding or capture(src/'native')!=native_binding:
         raise RuntimeError('source changed while building the staged native player')
+    if font_assets is not None and font_tools.admit(src)!=font_assets:
+        raise RuntimeError('font profiles changed while building the staged native player')
     started=time.perf_counter()
     shutil.copy2(build/'ps2run.exe',out/'ArTonelico.exe');shutil.copy2(sdl/'bin/SDL2.dll',out/'SDL2.dll')
     for name in ['libc++.dll','libunwind.dll','libwinpthread-1.dll']:
@@ -238,6 +246,8 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
     (out/'BUILD-README.txt').write_text('Private CI runtime binary bundle, NOT a full PLAYER or validated release.\nAdd to a separate matching PLAYER copy, preserving its assets/config/localization. Supply your own game-data and optional exact caption catalog.\nStart ArTonelico.exe; all native producers are linked. Display options are in the in-game PC menu.\nNo game data, generated game sources, localization or private fonts/catalogs are included. No game/GPU/audio acceptance performed.\n',encoding='utf-8')
     timings['package']=round(time.perf_counter()-started,3)
     receipt={'source_sha':head,'wgpu_notice_packages':cache['notice_packages'],'build_profile':'at1-native-pc-v1','native_instrumentation':instrumentation,'entrypoint':{'format':'at1-embedded-windows-v1','public':'ArTonelico.exe'},'pe_closure':pe_closure,'dependencies':DEPS,'elf_sha256':ELF_SHA,'files':inventory(out),'tests':'Windows --help and portable caption/source-function fixtures; retail consumer skipped without private catalog','game_gpu_tested':False,'release':False,'jobs':jobs,'build_cache':cache,'timings_seconds':timings}
+    if font_assets is not None:
+        receipt['required_external_font_assets']=font_assets
     (out/'build-receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
     inventory(out)
     return receipt

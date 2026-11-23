@@ -72,6 +72,7 @@ int hud_window_begin(void *device,void *queue,unsigned width,unsigned height,con
         connected_window::shader={std::istreambuf_iterator<char>(source),{}};
         fixture::check(bool(source) && !connected_window::shader.empty(),"cannot read shipping window WGSL");
         connected_window::kWindowUiShader=connected_window::shader.c_str();
+        fixture::check(connected_window::make_window_ui_pipeline(),"prepare window compositor before first HUD");
         const at1::ui_coordinates::DisplayMetrics display{int(width),int(height),int(width),int(height),41};
         at1::window_ui::publish_display(display);
         boundary::native_submit=connected_submit;
@@ -79,9 +80,15 @@ int hud_window_begin(void *device,void *queue,unsigned width,unsigned height,con
             auto p=fixture::pair(x0,y0,x1,y1,x0,x1);
             p.first.display=p.second.display=display;return p;
         };
-        fixture::upload_original();
-        const auto image=owner(500.25,100.125,508.25,104.125);
-        fixture::check(fixture::draw(fixture::state(),fixture::vertices(image),image),"real window stage rejected original uploaded image");
+        auto image=owner(582,385,614,424); // exact retail dialogue indicator bounds
+        image.first.family=image.second.family=at1::hud_packets::Family::dialogue_advance;
+        fixture::Pixels texels(32*39);
+        for(unsigned y=0;y<39;++y)for(unsigned x=0;x<32;++x)
+            texels[y*32+x]=((x==0?0u:x==31?64u:128u)<<24)|(y<<16)|(x<<8)|(70+x+y);
+        fixture::upload(ps2::gs::gpu::g_hd,ps2::gs::PSMCT32,256,1,32,texels);
+        auto state=fixture::state();state.ctx[0].tex0=fixture::tex0(ps2::gs::PSMCT32,5,6);
+        fixture::check(fixture::draw(state,fixture::vertices(image,.5,.5,32.5,39.5),image),
+                       "real window stage rejected original uploaded image");
         const auto bar=owner(500.25,110.25,564.25,116.25);
         fixture::check(fixture::draw(fixture::state(false),fixture::vertices(bar,.5,.5,8.5,4.5,0x401234e7),bar),
                        "real window stage rejected source bar");
@@ -95,7 +102,7 @@ int hud_window_begin(void *device,void *queue,unsigned width,unsigned height,con
         fixture::check(fixture::caption(fixture::state(),canvas,label),"real window stage rejected dense translated caption");
         const auto &accepted=boundary::accepted;
         fixture::check(accepted.images.size()==3,"connected layer lost source order");
-        fixture::near(accepted.images[0].bounds.left,accepted.space.width-1440+500.25*2.25,"original image stayed in GS buffer coordinates");
+        fixture::near(accepted.images[0].bounds.left,accepted.space.width-1440+582*2.25,"original image stayed in GS buffer coordinates");
         fixture::near(accepted.images[2].bounds.right,accepted.space.width-1440+564*2.25,"caption used old source affine");
         // Exercise the actual renderer's refusal, not a Submit=false stand-in.
         connected_window::g_device_lost=true;
@@ -107,13 +114,22 @@ int hud_window_begin(void *device,void *queue,unsigned width,unsigned height,con
         reference(directory);return 1;
     }catch(const std::exception &error){failure=error.what();return 0;}
 }
-std::uint64_t hud_window_encode(void *pass,std::uint64_t frame) {
+std::uint64_t hud_window_encode(void *pass,std::uint64_t frame,int x,int y,int w,int h) {
     try {
-        connected_window::g_window_pictures.seal(frame);
-        const auto receipts=connected_window::encode_window_ui(static_cast<WGPURenderPassEncoder>(pass));
+        auto &pictures=connected_window::g_window_pictures;
+        const auto previous=pictures.shown(at1::window_ui::display())[0];
+        if(frame==12 && (!previous || previous->packet.frame!=frame)) {
+            auto next=boundary::accepted;next.frame=12;next.owner_epoch=8;
+            fixture::check(connected_submit(next),"identical next HUD rejected");
+            pictures.seal(frame);
+            const auto current=pictures.shown(at1::window_ui::display())[0];
+            fixture::check(previous && current && previous!=current && previous->gpu==current->gpu,
+                           "identical HUD data reuploaded or stale frame reused");
+        } else pictures.seal(frame);
+        const auto receipts=connected_window::encode_window_ui(static_cast<WGPURenderPassEncoder>(pass),{x,y,w,h});
         const auto &hud=receipts[unsigned(at1::window_ui::Layer::hud)];
         fixture::check(!at1::window_ui::presented(11,41,7,at1::window_ui::Layer::hud),"encode forged a surface receipt");
-        if(hud.frame)fixture::check(hud.frame==11 && hud.revision==41 && hud.owner_epoch==7 &&
+        if(hud.frame)fixture::check(hud.frame==frame && hud.revision==41 && hud.owner_epoch==(frame==12?8u:7u) &&
                                   hud.layer==at1::window_ui::Layer::hud,"encoded layer ticket lost source owner");
         return hud.frame;
     }catch(const std::exception &error){failure=error.what();return UINT64_MAX;}

@@ -110,7 +110,7 @@ Quad quad(float left,float right,float y=0,float z=1024) {
 }
 Result draw(const Quad &pos, bool use_original=false, unsigned bank_index=0, unsigned cursor_qwc=0,
             unsigned written_qwc=0, unsigned kind=1, unsigned slot=floor_slot, bool yield=false,
-            bool wrong_owner=false) {
+            bool wrong_owner=false, float projection_scale=1.f) {
     auto c=cpu(); gen::use_original=use_original;
     allow_yield=yield;
     if (yield) c.budget=190;
@@ -132,9 +132,11 @@ Result draw(const Quad &pos, bool use_original=false, unsigned bank_index=0, uns
     c.r[4].w[0]=camera;c.r[5].w[0]=list;
     c.vu0.vf[16]=vec(1,0,0,0);c.vu0.vf[17]=vec(0,1,0,0);
     c.vu0.vf[18]=vec(0,0,1,0);c.vu0.vf[19]=vec(0,0,0,1);
-    // GS projection: W=Z/1024, original XY offset (1728,1824).
-    c.vu0.vf[20]=vec(1,0,0,0);c.vu0.vf[21]=vec(0,1,0,0);
-    c.vu0.vf[22]=vec(2,2,0,1.0f/1024);c.vu0.vf[23]=vec(0,0,512,0);
+    // Preserve XY and projected Z while choosing the precision of the source
+    // writer's integer W (157AB8/157C88), which is independent of those lanes.
+    const float k=projection_scale;
+    c.vu0.vf[20]=vec(k,0,0,0);c.vu0.vf[21]=vec(0,k,0,0);
+    c.vu0.vf[22]=vec(2*k,2*k,0,k/1024);c.vu0.vf[23]=vec(0,0,512*k,0);
     if (wrong_owner) {
         c.r[5].w[0]=poly;c.r[6].w[0]=camera+1024;c.r[7].w[0]=camera+1088;c.r[8].w[0]=4;
         gen::unit_0015(c,use_original?0x10000u:230u,0);
@@ -214,8 +216,31 @@ int main(int argc,char **argv) {
     for (const auto &fringe : {quad(-410,-350),quad(350,410)}) {
         check(!draw(fringe,true).size && draw(fringe).size,"fully clipped fringe becomes a real GS fan");
     }
+    // The camera can cross the input quad (e.g. a close battle shot). The
+    // retail near plane cuts off the two behind-camera corners before Q=1/W.
+    const Quad near_crossing{vec(-700,-40,1024,1),vec(700,-40,1024,1),
+                             vec(700,20,-1024,1),vec(-700,20,-1024,1)};
+    const auto near_draw=[&](bool stock){return draw(near_crossing,stock,0,0,0,1,floor_slot,false,false,64.f);};
+    const auto near_classic=near_draw(true), near_wide=near_draw(false);
+    const auto [ncl,ncr]=extents(near_classic);
+    const auto [nl,nr]=extents(near_wide);
+    std::cout << "near crossing: stock ["<<ncl<<','<<ncr<<"], PLAYER ["<<nl<<','<<nr<<"]"<<std::endl;
+    check(std::abs(ncl-cl)<=1 && std::abs(ncr-cr)<=1,"stock projects the near-clipped quad with a 4:3 aperture");
+    check(std::abs(nl-wl)<=1 && std::abs(nr-wr)<=1,"near-crossing retained quad reaches both 16:9 sides");
+    bool near_edge=false;
+    for (const auto &triangle:near_wide.draws) for (const auto &v:triangle) {
+        const float w=512.f/float(v.z);
+        const float x=(float(int(v.x)-1728*16)/16.f-320.f)*w;
+        const float q=w<.201f ? 1.f/12.f : 1.f/64.f;
+        check(w>=.199f && w<=1.001f && std::abs(v.q-q)<.00001f &&
+              std::abs(v.s/v.q-(x+700.f)/1400.f)<.001f &&
+              std::abs(v.t/v.q-(1.f-w)*.375f)<.001f, "near plane and authored perspective STQ are retained");
+        near_edge |= w<.201f;
+    }
+    check(near_edge,"near crossing really results in retail near-plane vertices");
     check(draw(crossing,false,1,0,0,1,floor_slot+1).size==wide.size,"same path on second bank and foreign texture ID");
-    for (const auto &p : {quad(-150,150),quad(-700,700,350),quad(-700,700,0,1)}) same(draw(p,true),draw(p));
+    for (const auto &p : {quad(-150,150),quad(-700,700,350),quad(-700,700,0,1),quad(-700,700,0,-1024)})
+        same(draw(p,true),draw(p));
     same(draw(crossing,true,0,0,0,1,floor_slot,true),draw(crossing,false,0,0,0,1,floor_slot,true));
     same(draw(crossing,true,0,0,0,1,floor_slot,false,true),draw(crossing,false,0,0,0,1,floor_slot,false,true));
 

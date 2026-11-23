@@ -3,6 +3,7 @@
   "path_base": "project_root",
   "default_profile": "mplus-rounded-medium",
   "status": "native_windows_first_dialogue_short_and_five_line_proportional_verified",
+  "runtime_fields": "The launcher, native text and default PC fonts read default_profile plus id/file/family/weight/italic/em_height_px/baseline_from_tile_top_px from these rows. Build/export also bind the declared font and license bytes. Other fields describe specimens and evidence.",
   "preserve_original": {
     "japanese": true,
     "hymmnos": true,

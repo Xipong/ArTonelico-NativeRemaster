@@ -3,15 +3,24 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <string_view>
 #include <vector>
 
 namespace host_presentation {
 using Clock = std::chrono::steady_clock;
+// The launcher/settings transaction publishes a validated request, not an
+// achieved frame rate. Native motion decides whether each draw can use it.
+inline std::atomic<int> requested_interpolation_hz{0};
+inline void set_interpolation_hz(int hz) { requested_interpolation_hz.store(hz, std::memory_order_relaxed); }
+inline int interpolation_hz() { return requested_interpolation_hz.load(std::memory_order_relaxed); }
+
 inline bool parse_limit(const char *text, int &fps) {
     fps = 60;
     if (!text) return true;
@@ -184,7 +193,133 @@ private:
 // asynchronous submit thread. Do NOT replace with one TU-local instance.
 inline Boundary boundary;
 inline bool begin() { return boundary.begin(); }
-inline void completed(bool success) { boundary.completed(success); }
+
+// One simulation producer may give the renderer an exact future source to
+// prepare. This gate controls acquisition only: preparation and retirement
+// remain owned by the render thread, and this never counts an ACK.
+class SourceEdge {
+public:
+    void defer(std::uint64_t source) noexcept { held_.store(source,std::memory_order_release); }
+    bool eligible(std::uint64_t source) const noexcept {
+        return !source || held_.load(std::memory_order_acquire)!=source;
+    }
+    bool release(std::uint64_t source) noexcept {
+        return source && held_.compare_exchange_strong(source,0,std::memory_order_acq_rel);
+    }
+private:
+    std::atomic<std::uint64_t> held_{0};
+};
+inline SourceEdge source_edge;
+
+struct SourceAckWindow {
+    std::uint64_t first{}, last{};
+    bool includes(std::uint64_t source) const noexcept { return first && first<=source && source<=last; }
+    static SourceAckWindow parse(std::string_view s) noexcept {
+        SourceAckWindow result;
+        const auto sep=s.find(':');
+        if (!sep || sep==s.npos || sep+1==s.size()) return {};
+        const auto parse_id=[](std::string_view text,std::uint64_t &id) {
+            const auto end=text.data()+text.size();
+            const auto [ptr,ec]=std::from_chars(text.data(),end,id);
+            return ptr==end && ec==std::errc{};
+        };
+        if (!parse_id(s.substr(0,sep),result.first) || !parse_id(s.substr(sep+1),result.last) ||
+            !result.first || result.last<result.first || result.last-result.first>=4096) return {};
+        return result;
+    }
+};
+
+struct SourceAckSelection {
+    std::array<SourceAckWindow,8> windows{};
+    std::size_t count{};
+    bool includes(std::uint64_t source) const noexcept {
+        for (std::size_t i=0;i<count;++i) if (windows[i].includes(source)) return true;
+        return false;
+    }
+    static SourceAckSelection parse(std::string_view s) noexcept {
+        SourceAckSelection result;
+        std::uint64_t remaining=4096, last=0;
+        for (;;) {
+            const auto comma=s.find(',');
+            const auto next=SourceAckWindow::parse(s.substr(0,comma));
+            if (result.count==result.windows.size() || !next.first || next.first<=last) return {};
+            const auto length=next.last-next.first+1;
+            if (length>remaining) return {};
+            remaining-=length;
+            last=next.last;
+            result.windows[result.count++]=next;
+            if (comma==s.npos) return result;
+            s.remove_prefix(comma+1);
+        }
+    }
+};
+
+inline void write_source_ack(std::FILE *stream, std::uint64_t source, long long ns) {
+    std::fprintf(stream,"[native-source-ack] frame=%llu nanoseconds=%lld\n",
+        static_cast<unsigned long long>(source),ns);
+}
+
+// Whole-route QA must not write to the Windows log on every Present. Retain
+// the original callback order (including duplicates) and fail closed on
+// overflow instead of dropping old entries to manufacture a short window.
+template<std::size_t Capacity>
+class SourceAckJournal {
+    struct Sample { std::uint64_t source; long long ns; };
+    std::mutex mutex_;
+    std::array<Sample, Capacity> samples_{};
+    std::size_t size_{};
+    bool overflow_{}, closed_{};
+public:
+    void push(std::uint64_t source, long long ns) {
+        std::lock_guard lock(mutex_);
+        if (closed_) return;
+        if (size_ < Capacity) samples_[size_++] = {source,ns};
+        else overflow_ = true;
+    }
+    void finish(std::FILE *stream) {
+        std::lock_guard lock(mutex_);
+        if (closed_) return;
+        closed_ = true;
+        std::fputs("[native-source-ack-route] begin\n",stream);
+        for (std::size_t i=0;i<size_;++i) write_source_ack(stream,samples_[i].source,samples_[i].ns);
+        if (overflow_) std::fputs("[native-source-ack-overflow]\n",stream);
+        std::fprintf(stream,"[native-source-ack-route] end records=%zu\n",size_);
+    }
+};
+
+inline auto *source_ack_route() {
+    static const bool enabled = [] {
+        const char *value = std::getenv("AT1_SOURCE_ACK_ROUTE");
+        return value && std::string_view(value)=="1";
+    }();
+    if (!enabled) return static_cast<SourceAckJournal<36000> *>(nullptr);
+    static SourceAckJournal<36000> journal;
+    return &journal;
+}
+inline void finish_source_ack_route() {
+    if (auto *journal=source_ack_route()) journal->finish(stderr);
+}
+
+inline void completed(bool success, std::uint64_t source=0) {
+    const auto now=Clock::now();
+    boundary.completed(success,now);
+    if (!success || !source) return;
+    // The application boundary, not display telemetry. No output for an
+    // untracked redraw or generated pose; the native owner passes its token.
+    if (auto *journal=source_ack_route()) {
+        const auto t=std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
+        journal->push(source,static_cast<long long>(t));
+        return; // never double-log when both QA selectors are set
+    }
+    static const auto selection=[] {
+        const char *value=std::getenv("AT1_SOURCE_ACK_WINDOW");
+        return value ? SourceAckSelection::parse(value) : SourceAckSelection{};
+    }();
+    if (selection.includes(source)) {
+        const auto t=std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
+        write_source_ack(stderr,source,static_cast<long long>(t));
+    }
+}
 }
 
 

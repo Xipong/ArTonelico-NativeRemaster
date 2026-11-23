@@ -170,6 +170,58 @@ def ipu_rgb(planes, iw, ih):
     return np.clip((rgb+64)>>7,0,255).astype(np.uint8)
 
 
+def verify_native(work, decoded):
+    """Check the selected physical lattice before the final 4:3 blit."""
+    vw, vh = 1022, OH
+
+    def resolve_axis(a, extent, axis):
+        a = np.moveaxis(a, axis, 0)
+        n = a.shape[0]
+        lo = np.arange(extent)*n
+        hi = lo+n
+        # Integer area overlaps, independent of the shader's per-pixel loop.
+        cell = lo//extent
+        total = np.zeros((extent, *a.shape[1:]), dtype=np.float64)
+        for shift in range((n+extent-1)//extent+1):
+            start = cell+shift
+            weight = np.maximum(0, np.minimum(hi, (start+1)*extent)-np.maximum(lo,start*extent))
+            total += a[np.minimum(start,n-1)] * (weight/n).reshape(extent,1,1)
+        return np.moveaxis(total, 0, axis)
+
+    cases = [('native-100', 100, False, False), ('native-125', 125, False, False)]
+    if decoded.shape[1] == W:
+        cases.append(('native-linear-125', 125, True, False))
+    cases += [(f'movie-bank-{name}', 125, False, modified) for name, modified in (
+        ('a', False), ('hold-a', False), ('b', True), ('hold-b', True), ('after-b-write', False))]
+    other_bank = decoded.copy()
+    other_bank[0,0] = [0x73,0x0f,0xdb]
+    ih, iw, _ = decoded.shape
+    results = {}
+    for name, percent, linear, modified in cases:
+        tw, th = ((n*percent+99)//100 for n in (vw,vh))
+        target = np.fromfile(work/(name+'.rgba'),np.uint8).reshape(th,(tw+63)&~63,4)[:,:tw]
+        if linear:
+            x = np.clip((np.arange(tw)+0.5)*iw/tw-0.5,0,iw-1)
+            y = np.clip((np.arange(th)+0.5)*ih/th-0.5,0,ih-1)
+            x0, y0 = x.astype(int), y.astype(int)
+            a = decoded[:,x0]*(1-(x-x0))[None,:,None]+decoded[:,np.minimum(x0+1,iw-1)]*(x-x0)[None,:,None]
+            expected = np.rint(a[y0]*(1-(y-y0))[:,None,None]+a[np.minimum(y0+1,ih-1)]*(y-y0)[:,None,None])
+        else:
+            x = (2*np.arange(tw)+1)*iw//(2*tw)
+            y = (2*np.arange(th)+1)*ih//(2*th)
+            expected = (other_bank if modified else decoded)[y[:,None],x]
+        delta = int(np.abs(target[:,:,:3].astype(np.int16)-expected.astype(np.int16)).max())
+        assert delta <= int(linear) and np.all(target[:,:,3]==255), (name,delta)
+        canvas = np.fromfile(work/(name+'-blit.rgba'),np.uint8).reshape(OH,(OW+63)&~63,4)[:,:OW]
+        assert np.all(canvas[:,:,3]==255) and not np.any(canvas[:,:171,:3]) and not np.any(canvas[:,1193:,:3])
+        visible = canvas[:,171:1193,:3]
+        resolved = target[:,:,:3] if percent==100 else np.rint(resolve_axis(resolve_axis(target[:,:,:3],vw,1),vh,0))
+        blit_delta = int(np.abs(visible.astype(np.int16)-resolved.astype(np.int16)).max())
+        assert blit_delta <= (percent!=100), (name,blit_delta)
+        results[name] = {'target':[tw,th], 'target_max_rgb_error':delta, '4x3_resolve_max_rgb_error':blit_delta}
+    return results
+
+
 def verify(work, out, proof, planes, scale=1):
     scan_w, scan_h = W*scale, H*scale
     def read(name, blit=False):
@@ -224,7 +276,8 @@ def verify(work, out, proof, planes, scale=1):
     sheet.save(out/f'{title.lower()}-compare.png')
     if not roll:
         Image.fromarray(after[:,:,:3]).save(out/f'{title.lower()}-4x3.png')
-    return {'scanout': [W*scale,H*scale], 'offscreen_surface': [OW,OH], 'viewport': [171,0,1022,767],
+    native = verify_native(work, ipu_rgb(planes,*proof['decoded_size']))
+    return {'scanout': [W*scale,H*scale], 'offscreen_surface': [OW,OH], 'viewport': [171,0,1022,767], 'native_scanout':native,
             'crop_space': 'scanout' if roll else 'offscreen_surface', 'crop_ltrb': coords, 'cases': results}
 
 
@@ -253,7 +306,7 @@ def main():
         command.append(str(args.internal_scale))
     run=subprocess.run(command,env=env,capture_output=True,text=True,timeout=180)
     print(run.stdout+run.stderr,flush=True)
-    assert run.returncode == 0 and 'PASS FMV' in run.stdout and 'Validation Error' not in run.stderr
+    assert run.returncode == 0 and 'PASS certified native FMV' in run.stdout and 'PASS FMV' in run.stdout and 'Validation Error' not in run.stderr
     device=next(line for line in run.stderr.splitlines() if line.startswith('[gpu]') and ' on Vulkan' in line)
     comparison=verify(args.work_dir,args.out_dir,proof,planes,args.internal_scale)
     point=comparison['cases']['point']

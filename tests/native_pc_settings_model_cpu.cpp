@@ -34,18 +34,28 @@ int main() {
     assert(page.rows[2]=="> Present cap: Unlimited" && page.note=="No cap; game speed unchanged");
     view.advanced=true;view.cursor=0;view.present_mode=4;
     page=model::build(view,3);
-    const std::array<std::string,7> advanced{{"  Cursor size: Auto","  Game & display settings","  Mode: Relaxed",
+    const std::array<std::string,7> advanced{{"  Cursor size: Auto","  Interpolation: OFF","  Mode: Relaxed",
         "> Queue: Auto","  Controls","  Preview for 15 s","  Back to basic"}};
     assert(page.rows==advanced && page.note=="Auto: backend queue depth");
+    std::u32string text_interpolation;
+    assert(model::russian_line(2,advanced[1],text_interpolation) && text_interpolation==U"  Интерполяция: выкл.");
+    auto motion=view;
+    motion.interpolation_hz=240;
+    page=model::build(motion,1);
+    assert(page.rows[1]=="> Interpolation: 240 Hz" && page.note=="Where motion data is available");
+    assert(model::russian_line(2,page.rows[1],text_interpolation) && text_interpolation==U"> Интерполяция: 240 Гц");
+    assert(model::localized_line(2,page.rows[1],text_interpolation,nullptr,true) && text_interpolation==U"> 動き補間: 240 Hz");
+    assert(model::localized_line(8,page.note,text_interpolation,nullptr,true) && text_interpolation==U"動きデータがある場面のみ");
+    fits(motion);
     auto walls=view;
-    walls.walls_available=true;
-    page=model::build(walls,1);
-    assert(page.rows[1]=="> Wall textures: Original" && page.note=="Wall textures: next launch");
+    walls.audio=true;walls.packs=true;walls.packs_available=true;walls.walls_available=true;
+    page=model::build(walls,4);
+    assert(page.rows[4]=="> Wall textures: Original" && page.note=="Wall textures: next launch");
     walls.next_installed_walls=true;walls.walls_pending=true;
-    page=model::build(walls,1);
-    assert(page.rows[1]=="> Wall textures: Installed *");
+    page=model::build(walls,4);
+    assert(page.rows[4]=="> Wall textures: Installed *");
     std::u32string walls_ru;
-    assert(model::russian_line(2,page.rows[1],walls_ru) && walls_ru==U"> Стены: установленные *");
+    assert(model::russian_line(5,page.rows[4],walls_ru) && walls_ru==U"> Стены: установленные *");
     fits(walls);
     model::View sound;
     sound.audio=true;

@@ -93,11 +93,17 @@ void push_display(const DisplaySource&,std::uint32_t){++computes;}
 void report_raster(const DisplaySource&,native_video::Rect){}
 constexpr std::uint32_t kBlitScene=0x40000000u;
 bool g_pc_scene=false;
+int g_dense_effect=0, g_dense_classic=0;
+struct { void reset() {} } g_dense_effect_pool, g_dense_classic_pool, g_dense_classic_to_seal;
+struct { void clear() {} } g_native_effect_paints;
+std::array<int,2> g_fmv_banks{};
+struct { WGPUBindGroup group=nullptr; } g_fmv_seal;
+int g_raster_seal=0; // production color proof is exercised by the FMV GPU fixture
 namespace hw { void scene_reset(){} }
 bool scene_ready=false, scene_requires_non_movie=false;
-bool seal_pc_scene(const DisplaySource&,native_video::Rect,std::uint32_t (&blit)[8],std::uint64_t,bool non_movie_source){
+bool seal_pc_scene(const DisplaySource&,native_video::Rect,std::uint32_t (&blit)[8],std::uint64_t,bool non_movie_source,bool &target_wide,bool){
     if (!scene_ready || (scene_requires_non_movie && !non_movie_source)) return false;
-    blit[0]=3200;blit[1]=1800;blit[2]=0;blit[3]=3200;blit[4]=0;blit[7]|=kBlitScene;
+    blit[0]=target_wide?3200:2400;blit[1]=1800;blit[2]=0;blit[3]=blit[0];blit[4]=0;blit[7]|=kBlitScene;
     return true;
 }
 void configure_surface(){++reconfigures;}
@@ -135,15 +141,19 @@ void submit_retained_picture(WGPUTextureView view,std::uint64_t frame);
 struct WindowLayer {at1::window_ui::Packet packet;};
 at1::window_ui::Pictures<WindowLayer> g_window_pictures;
 std::array<at1::window_ui::PresentTicket,2> g_encoded_window_receipts{};
+struct { bool configured=false; } g_bench;
+struct TerminalPresentFailure {};
+bool can_post(){return async;}
 #include "gpu_presentation_slice.hpp"
 namespace post {
 void drain(){
     if(!job.busy)return;
     // Deterministic completion of a native async attempt, never enqueue success.
-    const bool ok=wgpuSurfacePresent(g_surface)==WGPUStatus_Success;
-    acknowledge_present(job.frame,ok,{},job.source_viewport_matches);
-    if(g_present_capture.pending())g_present_capture.complete(g_device,ok);
+    const auto status=wgpuSurfacePresent(g_surface);
     job.busy=false;
+    require_presented(status,"controlled-worker",job.frame);
+    acknowledge_present(job.frame,true,{},job.source_viewport_matches);
+    if(g_present_capture.pending())g_present_capture.complete(g_device,true);
 }
 }
 void submit(WGPUTextureView view,std::uint64_t frame){
@@ -183,12 +193,14 @@ int main(){
         const auto baseline=hp::boundary.snapshot();
         check(present(src,101,0)&&computes==1&&submits==1&&acquires==0&&acks.empty(),"source ingest computes/submits without native attempt or early ACK");
         check(scheduled_picture_available()&&g_field==1&&!g_picture.blit[4],"retained fields and first deinterlace state");
+        check(scheduled_picture_needs_present(),"new retained source has priority while the queue is busy");
         present(src,102,0);
         check(acks==decltype(acks){{101,false}}&&g_picture.blit[4]==1,"unseen supersession retires only old token and advances source history");
         check(hp::boundary.snapshot().failed==baseline.failed,"supersession is not native presentation failure");
         g_options.widescreen=true;look_options=33;
         pending_guest_batch=true; // timer can interrupt recording the next source picture
         check(present_again()&&acks.back()==std::make_pair(std::uint64_t(102),true),"native success consumes exact retained source token");
+        check(!scheduled_picture_needs_present(),"only a known successful source is a deferrable repeat");
         check(pending_guest_batch,"retained presentation flushed the next source's guest batch");
         check(post::g_blit[5]==1440&&post::g_blit[6]==1080&&post::g_blit[7]==33 && g_picture.blit[7]==17,"repeat keeps source DAR but applies live host look without altering source tuple");
         const auto old_fields=g_field;const auto old_computes=computes;
@@ -201,24 +213,29 @@ int main(){
         hp::boundary.configure(0);present_again();
         check(acks.back()==std::make_pair(std::uint64_t(103),true)&&post::g_blit[5]==1440&&!g_picture.source_viewport_matches,
               "live cap rearm preserves canonical 4:3 fallback and its source geometry verdict");
-        for(int error=0;error<4;++error){
+        for(int error=0;error<3;++error){
             present(src,200+error,0);auto count=acks.size();auto snap=hp::boundary.snapshot();
-            acquire_ok=error!=0;texture_ok=error!=1;view_ok=error!=2;present_ok=error!=3;
-            check(!present_again(),"acquire/null texture/view/present failures report false");
+            acquire_ok=error!=0;texture_ok=error!=1;view_ok=error!=2;
+            check(!present_again(),"acquire/null texture/view failures report false");
+            check(scheduled_picture_needs_present(),"failed first attempt remains urgent without a live ACK token");
             check(acks.size()==count+1&&acks.back()==std::make_pair(std::uint64_t(200+error),false),"failed native attempt retires exact source once");
             check(hp::boundary.snapshot().failed==snap.failed+1&&hp::boundary.snapshot().presents==snap.presents,"each native failure counted once without fabricated FPS");
             acquire_ok=texture_ok=view_ok=present_ok=true;
             present_again();check(acks.size()==count+1,"successful repeat cannot resurrect failed source token");
+            check(!scheduled_picture_needs_present(),"successful retry makes the retained picture deferrable");
         }
         async=true;present(src,301,0);auto snap=hp::boundary.snapshot();auto count=acks.size();
         check(!present_again()&&post::job.busy&&acks.size()==count&&hp::boundary.snapshot().presents==snap.presents,"async enqueue is not native completion");
+        check(scheduled_picture_needs_present(),"async enqueue alone does not make a repeat deferrable");
         const auto sealed=post::job.blit;
         present(src,302,1);
         check(!post::job.busy&&acks.back()==std::make_pair(std::uint64_t(301),true)&&post::job.blit==sealed,"next source drains immutable async frame/blit before field reuse");
-        present_ok=false;present_again();present_ok=true;
+        present_again();
         // The completion sees the actual outcome at drain, not enqueue time.
-        present_ok=false;suspend_presentation();present_ok=true;
-        check(acks.back()==std::make_pair(std::uint64_t(302),false)&&hp::boundary.snapshot().failed==snap.failed+1,"async native failure accurately retires its own token");
+        bool terminal=false;present_ok=false;
+        try { suspend_presentation(); } catch (const TerminalPresentFailure&) { terminal=true; }
+        present_ok=true;
+        check(terminal&&acks.back()==std::make_pair(std::uint64_t(302),false)&&hp::boundary.snapshot().failed==snap.failed+1,"terminal async native failure accurately retires its own token");
         async=false;present(src,303,0);snap=hp::boundary.snapshot();suspend_presentation();
         check(acks.back()==std::make_pair(std::uint64_t(303),false)&&scheduled_picture_available()&&hp::boundary.snapshot().failed==snap.failed,"hidden suspension retires token but preserves repeat pixels without fake native failure");
         count=acks.size();present_again();check(acks.size()==count,"restore repeats never resurrect hidden token");
@@ -352,6 +369,81 @@ int main(){
         arm_midpoint(704);invalidate_midpoint_at_acquire=true;
         check(present_again()&&post::g_blit[2]==g_picture.blit[2]&&acks.back()==std::make_pair(std::uint64_t(705),true),
               "midpoint whose ownership changes during acquire falls back on the same image");
+        reset_presentation();g_midpoint_repeat_enabled=false;invalidate_midpoint_at_acquire=false;
+        g_scheduled_surface_visible=true;async=true;
+        const auto before_fused=acquires;
+        count=acks.size();
+        check(present(src,901,0)&&post::job.busy&&post::job.frame==901&&acquires==before_fused+1&&acks.size()==count,
+              "visible DX12 source hands off one scene-and-blit job with its own token");
+        check(!present_again()&&post::job.busy&&acquires==before_fused+1&&acks.size()==count,
+              "timer never drains or reacquires an in-flight fused source");
+        post::drain();
+        check(acks.size()==count+1&&acks.back()==std::make_pair(std::uint64_t(901),true)&&!scheduled_picture_needs_present(),
+              "fused job retires its source only after actual completion");
+        g_picture.repeat_after=hp::Clock::now()+std::chrono::seconds(1);
+        check(!scheduled_repeat_due(),"an unchanged fresh source does not need an idle duplicate yet");
+        check(!present_scheduled_picture(true,false)&&acquires==before_fused+1,
+              "a timer decision made before worker ACK must not reacquire the now-shown source");
+        g_picture.repeat_after=hp::Clock::now()-std::chrono::microseconds(1);
+        check(scheduled_repeat_due(),"long-idle duplicates are still available");
+        hp::boundary.configure(1);hp::boundary.begin();count=acks.size();
+        check(present(src,902,0)&&g_pending_present_frame==902&&acquires==before_fused+1&&acks.size()==count,
+              "closed fused deadline submits the source without acquiring or consuming its token");
+        hp::boundary.configure(0);g_present_capture.enabled=true;g_present_capture.requests={903};
+        check(present(src,903,0)&&post::job.busy&&post::job.frame==903&&acquires==before_fused+2&&g_present_capture.pending(),
+              "an open fused slot records an exact capture with its source, not a repeat");
+        check(!capture_source_pending()&&g_present_capture.completed.back()==std::make_pair(std::uint64_t(903),true),
+              "capture barrier releases the fused source only after successful presentation and capture");
+        suspend_presentation();g_present_capture.enabled=false;g_scheduled_surface_visible=false;
+        check(present(src,904,0)&&acquires==before_fused+2&&g_pending_present_frame==904,
+              "hidden surface ingests without native acquire");
+        const DisplaySource progressive=src;
+        src.halved=true;
+        present(src,905,0);
+        check(!g_picture.blit[4],"first field must not blend an equal-size progressive fallback");
+        present(src,906,0);
+        check(g_picture.blit[4]==1,"adjacent fields of the same dimensions still blend");
+        present(src,906,0);
+        check(!g_picture.blit[4],"resubmitting the same source is not a new adjacent field");
+        present(src,908,0);
+        check(!g_picture.blit[4],"field history must not span an unproduced source");
+        present(progressive,909,0);
+        present(src,910,0);
+        check(!g_picture.blit[4],"intervening progressive source ends field history");
+        g_scheduled_surface_visible=true; hp::boundary.configure(0);
+        check(present(progressive,911,0)&&post::job.busy&&scheduled_picture_needs_present(),
+              "timer sees a queued source as urgent before its native completion");
+        g_scheduled_surface_visible=false; // render policy can stop fusing before the job completes
+        g_picture.repeat_after=hp::Clock::now()+std::chrono::seconds(1);
+        const auto handed_off=acquires;
+        check(!present_scheduled_picture(false,false)&&!post::job.busy&&acquires==handed_off&&
+              acks.back()==std::make_pair(std::uint64_t(911),true),
+              "the handoff can satisfy a timer request without consuming a second drawable");
+
+        reset_presentation(); async=false; g_scheduled_surface_visible=true;
+        count=acks.size();
+        const auto before_early_acquires=acquires, before_early_submits=submits;
+        hp::source_edge.defer(912);
+        check(present(progressive,912,0)&&submits==before_early_submits+1&&g_pending_present_frame==912,
+              "an early source submits its scene without taking the admission token");
+        check(!scheduled_picture_available()&&!present_scheduled_picture(true,true)&&!present_again()&&
+              acquires==before_early_acquires&&acks.size()==count,
+              "even explicit redraw cannot acquire a future source early");
+        check(!hp::source_edge.release(911)&&!scheduled_picture_available()&&hp::source_edge.eligible(0),
+              "wrong source and synthetic redraw cannot release the source edge");
+        check(hp::source_edge.release(912)&&scheduled_picture_available()&&scheduled_picture_needs_present(),
+              "the clock edge grants only the exact retained source");
+        check(present_scheduled_picture(false,false)&&acquires==before_early_acquires+1&&acks.size()==count+1&&
+              acks.back()==std::make_pair(std::uint64_t(912),true),
+              "the retained picture is acknowledged exactly once after native success");
+        check(!hp::source_edge.release(912)&&!present_scheduled_picture(false,false)&&acks.size()==count+1,
+              "a repeated edge is not another presentation or successful ACK");
+        hp::source_edge.defer(913);
+        present(progressive,913,0);suspend_presentation();
+        check(acks.back()==std::make_pair(std::uint64_t(913),false)&&hp::source_edge.release(913),
+              "hiding an early source retires its own token without confusing the release edge");
+        const auto before_redraw=acks.size();
+        check(present_again()&&acks.size()==before_redraw,"restoring can redraw but cannot resurrect a superseded token");
         std::printf("{\"passed\":%u,\"native_boundary\":\"controlled\"}\n",checks);
         return 0;
     }catch(const std::exception& error){std::fprintf(stderr,"after %u checks: %s\n",checks,error.what());return 1;}

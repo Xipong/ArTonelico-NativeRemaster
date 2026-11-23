@@ -252,6 +252,7 @@ class RetailInstrumentationTests(unittest.TestCase):
         subset.mkdir()
         units = {span['unit'] for span in cls.profile.menu_evidence['source_spans']}
         units.add('0008')  # nine-slice meter consumer
+        units.update(unit for unit, *_ in ui.ITEM_NAMES_AOT)
         units.update(f'{(pc - 0x100000) // 0x4000:04X}' for pc in text.HOOKS)
         for name in ['units.hpp', *(f'unit_{unit}.cpp' for unit in sorted(units))]:
             shutil.copyfile(raw / name, subset / name)
@@ -298,6 +299,7 @@ class RetailInstrumentationTests(unittest.TestCase):
                 elif hook.group == 'ui':
                     self.assertEqual(count, 1)
         inverse = ui.inverse_text_layout(owners['unit_000C.cpp'])
+        inverse = ui.inverse_menu_draw(inverse, ui.menu_draw_prefix(self.profile, self.image, receipt['system_widgets']['binding']))
         inverse = inverse.replace('#include "at1_input_prompts.hpp"\n', '', 1)
         inverse = inverse.replace('#include "at1_ui_text.hpp"\n', '', 1)
         inverse = re.sub(r'^    if \(ps2::at1_(?:ui_text|input_prompts)::observe[^\n]*\n',

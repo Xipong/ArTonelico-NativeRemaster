@@ -59,6 +59,8 @@ CASES = (
     Case('ct16_effect_scale2', ((1, 0), (0, 0.5)), wrap_v=True, effect_scale=2),
     Case('ct16_effect_scale3_mirrored', ((-0.5, 0), (0, 1)), effect_scale=3),
     Case('ct16s_effect_scale3', ((0.5, 0), (0, -1)), effect_scale=3, effect_psm=10),
+    Case('ct16_effect_scale5_repeat_mirrored', ((-0.5, 0), (0, -1)), wrap_v=True, effect_scale=5),
+    Case('ct16s_effect_scale5_clamp', ((0.5, 0), (0, 1)), effect_scale=5, effect_psm=10),
     Case('ct24_effect_scale2', ((1, 0), (0, -0.5)), effect_scale=2, effect_psm=1),
     Case('ct32_effect_scale2', ((-0.5, 0), (0, 1)), wrap_v=True, effect_scale=2, effect_psm=0),
 )
@@ -119,7 +121,7 @@ def pack(case, pixels, marked):
         vram = packed.tobytes()
         tables = (np.arange(64, dtype='<u4') * (2 if halfword else 4)).tobytes()
     view = struct.pack('<4f', SIDE, SIDE, SIDE, n*n)
-    return struct.pack('<I', case.hd) + verts + setup.tobytes() + arena + view + vram.ljust(320*4,b'\0') + tables + clut
+    return struct.pack('<I', case.hd) + verts + setup.tobytes() + arena + view + vram.ljust(64*25*4,b'\0') + tables + clut
 
 
 def effect_oracle(case):
@@ -207,7 +209,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--backend', choices=('vulkan', 'dx12', 'vulkan-cpu'), default='vulkan')
     p.add_argument('--wgpu-library', type=Path, help='pinned Linux wgpu-native shared library (vulkan-cpu only)')
-    p.add_argument('--baseline', help='compare marked and unmarked output to this Git revision')
+    reference = p.add_mutually_exclusive_group()
+    reference.add_argument('--baseline', help='compare marked and unmarked output to this Git revision')
+    reference.add_argument('--reference-shader', type=Path, help='require exact output with this compatible WGSL source')
     args = p.parse_args()
     software = args.backend == 'vulkan-cpu'
     if (software and sys.platform != 'linux') or (args.wgpu_library and not software):
@@ -259,6 +263,10 @@ def main():
         assert np.array_equal(plain, run('baseline', baseline, False)), 'unmarked path changed from baseline'
         marked_baseline = run('baseline-marked', baseline, True)
         report['baseline_sha256'] = sha(baseline)
+    if args.reference_shader:
+        assert np.array_equal(plain, run('reference', args.reference_shader, False)), 'unmarked output changed'
+        assert np.array_equal(actual, run('reference-marked', args.reference_shader, True)), 'marked output changed'
+        report['reference_shader_sha256'] = sha(args.reference_shader)
     for case, result, old, before in zip(CASES, actual, plain, marked_baseline):
         assert np.any(old[..., 3]), (case.name, 'must cover actual pixels')
         changed = int(np.count_nonzero(np.any(result != old, axis=-1)))

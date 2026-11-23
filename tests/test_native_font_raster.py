@@ -130,9 +130,10 @@ WINDOWS_PROBE = r"""
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 using namespace ps2::at1_text;
-struct Counts{unsigned registrations{},removals{},dcs{},font_data{},file_reads{};} counts;
+struct Counts{unsigned registrations{},removals{},dcs{},font_data{},file_reads{},file_opens{};} counts;
 bool missing_glyph=false,wrong_font_data=false;
 HANDLE WINAPI traced_add_memory(PVOID p,DWORD n,PVOID r,DWORD *c){++counts.registrations;return AddFontMemResourceEx(p,n,r,c);}
 int WINAPI traced_add_file(LPCWSTR p,DWORD f,PVOID r){++counts.registrations;return AddFontResourceExW(p,f,r);}
@@ -142,6 +143,7 @@ HDC WINAPI traced_dc(HDC h){++counts.dcs;return CreateCompatibleDC(h);}
 DWORD WINAPI traced_data(HDC h,DWORD t,DWORD o,PVOID p,DWORD n){++counts.font_data;auto result=GetFontData(h,t,o,p,n);if(wrong_font_data&&p&&n)static_cast<unsigned char*>(p)[0]^=1;return result;}
 DWORD WINAPI traced_indices(HDC h,LPCWSTR p,int n,LPWORD g,DWORD f){auto result=GetGlyphIndicesW(h,p,n,g,f);if(missing_glyph&&n)g[0]=0xffff;return result;}
 BOOL WINAPI traced_read(HANDLE h,LPVOID p,DWORD n,LPDWORD done,LPOVERLAPPED o){++counts.file_reads;return ReadFile(h,p,n,done,o);}
+HANDLE WINAPI traced_open(LPCWSTR p,DWORD a,DWORD s,LPSECURITY_ATTRIBUTES sa,DWORD c,DWORD f,HANDLE t){++counts.file_opens;return CreateFileW(p,a,s,sa,c,f,t);}
 #define AddFontMemResourceEx traced_add_memory
 #define AddFontResourceExW traced_add_file
 #define RemoveFontMemResourceEx traced_remove_memory
@@ -150,7 +152,9 @@ BOOL WINAPI traced_read(HANDLE h,LPVOID p,DWORD n,LPDWORD done,LPOVERLAPPED o){+
 #define GetFontData traced_data
 #define GetGlyphIndicesW traced_indices
 #define ReadFile traced_read
+#define CreateFileW traced_open
 #include "@BACKEND@"
+#undef CreateFileW
 namespace baseline {
 using Bytes=std::vector<std::uint8_t>;
 void require(bool yes,const char *error){if(!yes)throw std::runtime_error(error);}
@@ -221,6 +225,41 @@ int main(int argc,char **argv){try{
         // UNC file-private may be unsupported by GDI; preserve the exact refusal.
         compare(U'А',bad,1);compare(U'А',font,1);
         std::cout<<"pixel/metrics/66 identity/fixed/proportional/pen0+1/space/crop/missing/face/weight/em/baseline/file-private PASS\n";
+    }else if(mode=="labels"){
+        const std::array chars{U' ',U'　',U'A',U'j',U'Ё',U'ё',U'…',U'新',U'名',U'？'};
+        std::array<font_backend::LabelTile,chars.size()> pixels;
+        std::array<NativeGlyphMetrics,chars.size()> metrics;
+        std::string why;
+        // Reference: create and verify the exact private face at its original
+        // density, then issue the same GDI outline requests for each scalar.
+        {
+            font_backend::Session direct;
+            direct.config=font;direct.config.em*=4;direct.config.baseline*=4;
+            direct.source=std::make_unique<font_backend::SourceFile>();
+            check(direct.source->open(font.file,why)&&direct.initialize(font_backend::wide(font.face),why),why.c_str());
+            for(std::size_t i=0;i<chars.size();++i){
+                pixels[i].fill(0);
+                check(direct.glyph<4>(chars[i],pixels[i],why,&metrics[i],4),why.c_str());
+            }
+        }
+        counts={};
+        font_backend::LabelTile tile;NativeGlyphMetrics metric;
+        check(!font_backend::rasterize_label(U'A',tile,why,metric)&&!counts.file_opens,"unprepared request opened a font");
+        check(font_backend::prepare_label(font,why),why.c_str());
+        check(counts.file_opens==1&&counts.file_reads==1&&counts.registrations==1&&counts.dcs==1&&counts.font_data==2,"prepare did not admit exactly one face");
+        counts={};
+        for(std::size_t i=0;i<chars.size();++i){
+            check(font_backend::rasterize_label(chars[i],tile,why,metric),why.c_str());
+            check(tile==pixels[i]&&metric.advance==metrics[i].advance&&metric.ink_right==metrics[i].ink_right,"prepared label changed pixels/metrics");
+        }
+        bool foreign=false;
+        std::thread other([&]{std::string e;font_backend::LabelTile t;NativeGlyphMetrics m;foreign=font_backend::rasterize_label(U'A',t,e,m);});
+        other.join();
+        check(!foreign&&!counts.file_opens&&!counts.file_reads&&!counts.registrations&&!counts.dcs&&!counts.font_data,"live lookup reopened a font or used another owner's GDI session");
+        auto missing=font;missing.file+=L".missing.ttf";
+        check(!font_backend::prepare_label(missing,why),"missing rebind was accepted");
+        check(!font_backend::rasterize_label(U'A',tile,why,metric)&&counts.removals==1,"failed rebind retained stale face");
+        std::cout<<"dense labels: exact pixels/metrics and no live TTF opens PASS\n";
     }else if(mode=="lifecycle"){
         Tile tile;NativeGlyphMetrics metric;std::string why;counts={};
         check(font_backend::rasterize(U'А',font,tile,why,&metric,1),why.c_str());
@@ -305,6 +344,7 @@ class FontRasterTests(unittest.TestCase):
         self.assertEqual((new['file_reads'],old['file_reads']), (1,322))
         result=command([exe, 'contracts', winpath(self.font)], env=env)
         self.assertIn('file-private PASS',result.stdout)
+        self.assertIn('no live TTF opens PASS', command([exe, 'labels', winpath(self.font)], env=env).stdout)
         # Invalidation uses only a disposable copied font, never the bundled TTF.
         copied=self.out/'mutable.ttf'
         shutil.copyfile(self.font,copied)

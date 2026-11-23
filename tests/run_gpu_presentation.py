@@ -16,7 +16,7 @@ WS = Path('/home/xipong/agent-work-main')
 def functions(source, names):
     result = []
     for name in names:
-        match = re.search(r'^(?:void|bool|static WGPUPresentMode) ' + name + r'\([^\n]*\) \{', source, re.M)
+        match = re.search(r'^(?:void|bool|static WGPUPresentMode|static native_video::Rect) ' + name + r'\([^\n]*\) \{', source, re.M)
         if not match:
             raise RuntimeError('missing production function: ' + name)
         opening = match.end() - 1
@@ -40,9 +40,15 @@ def presentation_slice(source):
     state = source[source.index('// Pixels live in the two display-field regions'):source.index('\nenum Pipeline')]
     midpoint = source[source.index('struct OwnedMidpointRepeat {'):source.index('WGPUBuffer g_scene_pixels')]
     modes = source[source.index('constexpr std::array kWindowPresentModes'):source.index('static std::uint64_t scene_copy_pitch')]
-    return state + midpoint + modes + functions(source, [
-        'midpoint_source_current', 'present', 'suspend_presentation', 'reset_presentation',
-        'set_scheduled_presentation', 'scheduled_picture_available', 'capture_source_pending', 'present_again'])
+    terminal_boundary = '''[[noreturn]] void exit_failed_presentation() {
+    fail_lost_presentation();
+    throw TerminalPresentFailure{}; // observe retirement instead of exiting the fixture process
+}
+'''
+    return state + midpoint + modes + terminal_boundary + functions(source, [
+        'require_presented', 'original_output_rect', 'midpoint_source_current', 'present', 'suspend_presentation', 'reset_presentation',
+        'set_scheduled_presentation', 'scheduled_picture_available', 'scheduled_picture_needs_present',
+        'scheduled_repeat_due', 'capture_source_pending', 'present_again', 'present_scheduled_picture'])
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

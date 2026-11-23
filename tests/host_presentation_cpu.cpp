@@ -231,10 +231,34 @@ void persisted_live_rate_changes(const std::filesystem::path &directory) {
 
 int main(int argc, char **argv) {
     assert(argc == 2);
+    if (std::string_view(argv[1]) == "route") {
+        hp::completed(false,1);
+        hp::completed(true,0);
+        for (std::uint64_t source=8;source<36008;++source) hp::completed(true,source);
+        hp::completed(true,36008);
+        hp::finish_source_ack_route();
+        hp::finish_source_ack_route();
+        return 0;
+    }
     rates_and_clock_independence();
     phase_stall_and_live_change();
     bounded_distribution_and_failure();
     scheduled_ownership_and_deadlines();
     persisted_live_rate_changes(std::filesystem::absolute(argv[1]));
+    for (const char *bad:{"",":3","0:3","2:1","3:","2:3:4","+2:3","2:4098","1:18446744073709551616"})
+        assert(!hp::SourceAckWindow::parse(bad).first);
+    assert(hp::SourceAckWindow::parse("2:4097").includes(4097));
+    assert(hp::SourceAckWindow::parse("200:200").includes(200));
+    const auto disjoint=hp::SourceAckSelection::parse("30320:30570,34820:34920");
+    assert(disjoint.count==2 && disjoint.includes(30570) && disjoint.includes(34820) && !disjoint.includes(32000));
+    for (const char *bad:{"1:2,",",1:2","1:2,,4:4","1:3,3:5","3:5,1:2","1:4096,9001:9001",
+                          "1:1,2:2,3:3,4:4,5:5,6:6,7:7,8:8,9:9"})
+        assert(!hp::SourceAckSelection::parse(bad).count);
+    hp::completed(true,199);
+    hp::completed(true,200);
+    hp::completed(false,201);
+    hp::completed(true,0);
+    hp::completed(true,202);
+    hp::completed(true,203);
     std::cout << "presentation presets, independent clocks, live settings, bounded median/p95/p99 and concurrency PASS\n";
 }

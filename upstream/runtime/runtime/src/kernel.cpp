@@ -31,6 +31,10 @@
 #include <map>
 #include <vector>
 
+#ifdef AT1_HSE_SHADOW
+namespace ps2::at1_hse_shadow { void interrupt() noexcept; }
+#endif
+
 namespace ps2::kernel {
 
 namespace {
@@ -89,6 +93,17 @@ struct Alarm {
 };
 
 std::map<int, Thread> g_threads;
+std::array<std::uint64_t,256> g_thread_incarnations{};
+std::uint64_t g_machine_incarnation=1, g_thread_serial=0;
+void renew_machine_incarnation() noexcept {
+    if (g_machine_incarnation==UINT64_MAX) g_machine_incarnation=0;
+    else if (g_machine_incarnation) ++g_machine_incarnation;
+    g_thread_incarnations.fill(0);
+}
+void renew_thread_incarnation(int id) noexcept {
+    if (id>0 && id<static_cast<int>(g_thread_incarnations.size()))
+        g_thread_incarnations[id]=g_thread_serial==UINT64_MAX ? 0 : ++g_thread_serial;
+}
 std::map<int, Semaphore> g_semas;
 // The semaphores with an id below 256 (all that a game can create) by id, so signal and wait need no map lookup. The map's nodes
 // do not move, so the pointers hold until the map changes; every change calls index_semas() (follows upstream e2fdb49). Not part of
@@ -227,6 +242,9 @@ std::uint32_t run_guest(Cpu &c, std::uint32_t address, std::uint32_t a0, std::ui
     ThreadContext saved;
     save_context(c, saved);
     const bool nested = g_in_handler;
+#ifdef AT1_HSE_SHADOW
+    at1_hse_shadow::interrupt();
+#endif
     g_in_handler = true;
     const std::uint32_t status = c.cop0[12];
     c.cop0[12] = (status & ~0x10001u) | 0x2u;
@@ -346,6 +364,7 @@ int create_thread(Cpu &c) {
 }
 
 void reset_thread(Thread &t, std::uint32_t argument) {
+    renew_thread_incarnation(t.id);
     std::memset(&t.context, 0, sizeof t.context);
     t.context.pc = t.entry;
     t.context.r[4].sd[0] = static_cast<std::int32_t>(argument);
@@ -359,6 +378,7 @@ void reset_thread(Thread &t, std::uint32_t argument) {
 
 // A thread that ends, by exit or by termination, goes back to its initial priority.
 void make_dormant(Thread &t) {
+    if (t.id>0 && t.id<static_cast<int>(g_thread_incarnations.size())) g_thread_incarnations[t.id]=0;
     t.status = kDormant;
     t.wait = kWaitNone;
     t.priority = t.init_priority;
@@ -1151,6 +1171,7 @@ void reset() {
     if (g_battle_call) throw std::runtime_error("AT1 battle setter incomplete; cold restart required");
     if (g_recipe_call) throw std::runtime_error("AT1 recipe setter incomplete; cold restart required");
     if (g_text_call || g_text_owned) throw std::runtime_error("AT1 text heap requires process cold boot before kernel reset");
+    renew_machine_incarnation();
     g_threads.clear();
     g_semas.clear();
     index_semas();
@@ -1188,6 +1209,7 @@ void start_main_thread(std::uint32_t entry, std::uint32_t gp, std::uint32_t argc
     Thread t;
     t.id = 1;
     t.status = kRun;
+    renew_thread_incarnation(t.id);
     t.entry = entry;
     t.gp = gp;
     g_threads[t.id] = t;
@@ -1214,6 +1236,10 @@ bool must_unwind() {
 bool in_handler() { return g_in_handler; }
 bool interruptible() { return interrupts_enabled() && !g_in_handler; }
 int current_thread() { return g_current; }
+Incarnation current_incarnation() noexcept {
+    if (g_in_handler || g_current<=0 || g_current>=static_cast<int>(g_thread_incarnations.size())) return {};
+    return {g_machine_incarnation,g_thread_incarnations[g_current]};
+}
 
 // A hold of the picture pace is due: hold the thread it is for, at this safe point, until the refresh in g_pace_until.
 static void pace_serve(Cpu &c) {
@@ -1874,6 +1900,7 @@ std::function<void()> alarm_action(int id) {
 void state(ps2::state::Stream &s) {
     s.tag("eekern");
     if (s.saving() && (g_in_handler || !g_guest_calls.empty())) throw std::runtime_error("the EE is inside an interrupt handler");
+    if (s.loading()) renew_machine_incarnation();
     s.map(g_threads);
     s.map(g_semas, [&s](Semaphore &v) {
         s.pod(v.count);
@@ -1913,7 +1940,10 @@ void state(ps2::state::Stream &s) {
         g_pace.film_until = 0;
         g_pace_decoded = ipu::decode_commands();
         g_pace_held = 0;
-        for (const auto &[id, t] : g_threads) g_pace_held += t.wait == kWaitPace;
+        for (const auto &[id, t] : g_threads) {
+            g_pace_held += t.wait == kWaitPace;
+            if (t.status!=kDormant) renew_thread_incarnation(id);
+        }
     }
 }
 

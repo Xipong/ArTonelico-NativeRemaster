@@ -1,4 +1,5 @@
 #include "at1_text_bootstrap.hpp"
+#include "at1_font_profiles.hpp"
 #include "at1_text_source.hpp"
 #include "at1_ui_text.hpp"
 #include "at1_name_text.hpp"
@@ -101,15 +102,11 @@ bool configure_from_environment(const std::string &program, bool from_disc,
             throw std::runtime_error("PS2_AT1_TEXT_MODE must explicitly be present or observe");
         if (from_disc && !supports_elf(boot_elf))
             throw std::runtime_error("actual ISO boot ELF does not match the supported retail text hooks");
-        NativeFontConfig font;
-        auto profile = os::env("PS2_AT1_TEXT_FONT_PROFILE");
-        if (profile.empty() || profile == "mplus-rounded-medium") {
-            font.face = "Rounded Mplus 1c Medium"; font.weight = 500; font.em = 20; font.baseline = 19;
-            font.file = distribution() / "assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf";
-        } else if (profile == "pt-serif-caption") {
-            font.face = "PT Serif Caption"; font.weight = 400; font.em = 22; font.baseline = 20;
-            font.file = distribution() / "assets/fonts/ptserifcaption/PT_Serif-Caption-Web-Regular.ttf";
-        } else throw std::runtime_error("unknown bundled AT1 font profile");
+        const auto root = distribution();
+        const auto catalog = at1::font_profiles::load(root);
+        const auto *profile = catalog.find(os::env("PS2_AT1_TEXT_FONT_PROFILE"));
+        if (!profile) throw std::runtime_error("unknown bundled AT1 font profile");
+        auto font = profile->config<NativeFontConfig>(root);
         if (!os::env("PS2_AT1_TEXT_FONT").empty()) font.file = absolute_setting("PS2_AT1_TEXT_FONT");
         const auto proportional = os::env("PS2_AT1_TEXT_PROPORTIONAL");
         if (proportional != "0" && proportional != "1")

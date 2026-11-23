@@ -59,6 +59,8 @@ int main(int argc,char **argv){
     const auto now=host_presentation::Clock::now();assert(host_presentation::boundary.begin(now));
     auto target=g_live_video;target.width=1920;target.height=1080;target.fps=144;target.cursor=150;target.audio_mode=1;target.audio_background=1;target.master_volume=40;
     target.widescreen=true;target.render_percent=150;target.present_mode=2;target.frame_latency=3;
+    assert(host_presentation::interpolation_hz()==0);
+    target.interpolation_hz=240;
     std::string error;
     reject_size=1;
     assert(!set_player_video(target,error));
@@ -75,7 +77,9 @@ int main(int argc,char **argv){
     assert(!set_player_video(target,error)&&error=="GPU rejected video settings");
     assert(window.width==1280&&window.height==720&&!window.fullscreen);
     assert((ps2::gpu==ps2::NativePlan{})&&g_live_video.render_percent==100&&cursor_updates==0&&pipe_state.requests==0);
+    assert(host_presentation::interpolation_hz()==0); // neither SDL nor GPU failure published the rate
     error.clear();assert(set_player_video(target,error));
+    assert(host_presentation::interpolation_hz()==240 && g_live_video.interpolation_hz==240);
     assert(window.fullscreen&&g_live_video.fps==144&&g_cursor.scale==150);
     assert(!g_live_video.widescreen&&g_live_video.render_percent==150);
     assert((ps2::gpu==ps2::NativePlan{3840,2160,150,2,3}));
@@ -130,6 +134,13 @@ int main(int argc,char **argv){
     assert((ps2::gpu==ps2::NativePlan{2560,1440,200,1,8}));
     assert(session.cancel(set_player_video));
     assert((ps2::gpu==ps2::NativePlan{2560,1440,150,2,3}));
+    session.edit();session.draft.interpolation_hz=0;
+    const auto time=host_presentation::Clock::now();assert(host_presentation::boundary.begin(time));
+    assert(session.apply(400,set_player_video));
+    assert(host_presentation::interpolation_hz()==0 && g_live_video.fps==144);
+    assert(!host_presentation::boundary.ready(time)); // interpolation does not reset the armed cap
+    assert(session.cancel(set_player_video));
+    assert(host_presentation::interpolation_hz()==240 && g_live_video.fps==144);
     g_window=nullptr;error.clear();assert(!set_player_video(target,error)&&error=="no game window");
 }
 '''
@@ -159,6 +170,7 @@ namespace native_video=ps2::native_video;
 WGPULimits g_video_limits=WGPU_LIMITS_INIT;
 int drains=0, configs=0, g_boot_present_request=0, g_render_percent=100;
 unsigned g_surface_width=2560,g_surface_height=1440,g_frame_latency=0;
+unsigned g_raster_seal=43; // only lifetime invalidation is in scope in this fixture
 auto g_present_mode=WGPUPresentMode_Mailbox;
 bool g_surface=true,g_blit=true,g_pc_scene=true,g_adapter=true,lose_on_drain=false;
 std::atomic<bool> g_device_lost{false};
@@ -194,8 +206,9 @@ int main(){
     tiles::is_owner=false;
     assert(configure_window_video(2560,1440,125,0,0));
     tiles::is_owner=true;
-    assert(!configs&&!drains&&g_render_percent==100&&g_present_mode==WGPUPresentMode_Mailbox);
+    assert(!configs&&!drains&&g_render_percent==100&&g_present_mode==WGPUPresentMode_Mailbox&&g_raster_seal==43);
     assert(!configure_window_video(2560,1440,125,0,0));
+    assert(g_raster_seal==0);
     assert(g_render_percent==125&&!configs&&!drains); // scale does not reopen swapchain
     assert(!configure_window_video(2560,1440,125,1,1));
     assert(configs==1&&drains==1&&g_present_mode==WGPUPresentMode_Fifo&&g_frame_latency==1);

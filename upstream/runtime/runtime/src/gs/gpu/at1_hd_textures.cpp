@@ -10,6 +10,7 @@
 #include "at1_hd_xxhash.h"
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <bit>
 static_assert(std::endian::native == std::endian::little, "native GS/BC payload stream requires little endian");
 #include <cstdio>
@@ -220,6 +221,17 @@ void OverrideResolver::configure(const std::string &root, const std::string &loc
     for (const auto &[key,path]:paths_) { (void)path; source_keys_|=key.starts_with("asset-"); }
 }
 
+std::vector<const OverrideSource *> OverrideResolver::localization_sources() const {
+    std::vector<const OverrideSource *> result;
+    result.reserve(counts_.localization);
+    for (const auto &[key, source] : paths_) {
+        (void)key;
+        if (source.layer == OverrideLayer::localization) result.push_back(&source);
+    }
+    std::sort(result.begin(), result.end(), [](auto a, auto b) { return a->key < b->key; });
+    return result;
+}
+
 struct Consumer::Intake {
     std::shared_ptr<Image> image;
     std::exception_ptr error;
@@ -368,8 +380,53 @@ void Consumer::configure(const std::string &root, const std::string &locale_root
             std::fprintf(stderr, "[native-hd] could not start texture reader: %s\n", e.what());
         }
     }
-    std::fprintf(stderr,"[native-hd] indexed=%zu hd=%zu locale=%zu fixes=%zu budget=%zu bytes (no preload)\n",
+    std::fprintf(stderr,"[native-hd] indexed=%zu hd=%zu locale=%zu fixes=%zu budget=%zu bytes (index only)\n",
                  overrides_.indexed(),n.user_hd,n.localization,n.native_fix,budget_);
+}
+
+void Consumer::prepare_localization() {
+    // Locale textures participate in the authored menu on their first draw.
+    // The optional HD queue may arrive later; translated UI must not do so.
+    const auto count = overrides_.counts().localization;
+    if (!count || !cache_.empty()) return;
+    const auto cap = std::min<std::size_t>(budget_/2, 32u << 20);
+    constexpr std::size_t file_limit = 512;
+    if (count > file_limit || !cap) {
+        std::fprintf(stderr,"[native-hd-locale] startup set exceeds file/byte budget; using demand intake\n");
+        return;
+    }
+    const auto start = std::chrono::steady_clock::now();
+    decltype(cache_) staged;
+    std::size_t bytes = 0;
+    std::uint64_t reads = 0;
+    try {
+        for (const auto *source : overrides_.localization_sources()) {
+            auto intake = Intake::read(*source, [&](std::size_t n) { return n <= cap - bytes; });
+            reads += intake.read_bytes;
+            if (intake.error || !intake.image) {
+                // Do not let a partly warmed pack (or a failed speculative
+                // read) change precedence/corruption semantics in gameplay.
+                stats_.dds_read_bytes += reads;
+                std::fprintf(stderr,"[native-hd-locale] startup set refused at %s; using demand intake\n",source->key.c_str());
+                return;
+            }
+            bytes += intake.bytes;
+            auto &cached = staged.try_emplace(source->key).first->second;
+            cached.image = std::move(intake.image);
+            cached.startup_resident = true;
+        }
+    } catch (const std::bad_alloc &) {
+        stats_.dds_read_bytes += reads;
+        std::fprintf(stderr,"[native-hd-locale] startup allocation refused; using demand intake\n");
+        return;
+    }
+    cache_.swap(staged);
+    stats_.load += cache_.size();
+    stats_.cachebytes = bytes;
+    stats_.dds_read_bytes += reads;
+    const auto ms = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+    std::fprintf(stderr,"[native-hd-locale] prepared=%zu bytes=%zu read=%llu startup_ms=%.2f\n",
+                 cache_.size(),bytes,static_cast<unsigned long long>(reads),ms);
 }
 
 void Consumer::publish_ready() {
@@ -835,7 +892,7 @@ bool Consumer::finish_intake(Cached &entry, const OverrideSource &source, Intake
     while (stats_.cachebytes > budget_-n) {
         auto victim=cache_.end();
         for (auto v=cache_.begin();v!=cache_.end();++v)
-            if (v->second.image && v->second.image.use_count()==1 &&
+            if (v->second.image && !v->second.startup_resident && v->second.image.use_count()==1 &&
                 (victim==cache_.end() || v->second.used<victim->second.used)) victim=v;
         require(victim!=cache_.end(),"HD cache ownership changed during admission");
         stats_.cachebytes-=victim->second.image->blocks.size()*4;
@@ -1035,7 +1092,7 @@ bool Consumer::can_fit(std::size_t bytes) const {
     auto pinned=stats_.cachebytes;
     for (const auto &[key,c]:cache_) {
         (void)key;
-        if (c.image && c.image.use_count()==1) pinned-=c.image->blocks.size()*4;
+        if (c.image && !c.startup_resident && c.image.use_count()==1) pinned-=c.image->blocks.size()*4;
     }
     return pinned<=budget_-bytes;
 }

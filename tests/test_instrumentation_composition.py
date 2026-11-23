@@ -244,7 +244,10 @@ def test_current_pipeline_preserves_real_callbacks(composed):
         if int(pc, 16) in (0x13233c, 0x132af0):
             prompt_call = (f'    if (ps2::at1_input_prompts::observe(c, 0x{pc}u, '
                            f'ps2::at1_ui_text::prompt_source_identity(c, 0x{pc}u))) return;\n')
-            assert tail.startswith(ui_call+prompt_call)
+            # An admitted native menu label owns the draw and bypasses both
+            # guest hooks. Unclaimed labels keep the original UI/prompt order.
+            native_menu = ui.MENU_DRAW if int(pc,16)==0x13233c else ''
+            assert tail.startswith(native_menu+ui_call+prompt_call)
         elif int(pc, 16) in (0x1324fc, 0x132e34):
             assert tail.startswith(prompt_call+ui_call)
         else:

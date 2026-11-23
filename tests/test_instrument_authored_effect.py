@@ -1,0 +1,77 @@
+"""Exercise the exact pre-GIF instrumentation against the pinned retail AOT."""
+from copy import deepcopy
+import os
+from pathlib import Path
+import shutil
+import sys
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/'tools'))
+from instrument_authored_effect_units import RESULT, SCOPES, SITES, apply, plan
+
+
+def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_path):
+    elf,generated=(os.getenv(name) for name in ('AT1_ELF','AT1_SYSTEM_MENU_GENERATED'))
+    if not elf or not generated:
+        pytest.skip('requires pinned retail ELF and a verified AOT predecessor')
+    elf,generated=Path(elf),Path(generated)
+    source=tmp_path/'predecessor'
+    source.mkdir()
+    for name in sorted(set(SITES)|set(SCOPES)):
+        shutil.copyfile(generated/name,source/name)
+    unrelated=source/'unit_00A0.cpp'
+    unrelated.write_text('// unrelated producer must stay intact\n',encoding='ascii')
+    # Compose an earlier transform outside the owned code region.
+    dispatch=source/'unit_001F.cpp'
+    dispatch.write_bytes(b'// independent predecessor observer\n'+dispatch.read_bytes())
+    binding,files=plan(source,elf)
+    assert set(binding['units'])==set(SITES)|set(SCOPES)
+    assert all(before!=after for before,after in files.values())
+    output=tmp_path/'authored'
+    apply(source,elf,output,binding)
+    actual={name:(output/name).read_bytes() for name in files}
+    assert (output/RESULT).is_file()
+    assert actual['unit_001F.cpp'].count(b'::stage_mode17(c)')==1
+    assert b'// independent predecessor observer' in actual['unit_001F.cpp']
+    assert actual['unit_0016.cpp'].count(b'::projected_wave_tag(')==1
+    assert actual['unit_0016.cpp'].count(b'::reuse_projected_vertex(')==1
+    assert actual['unit_0018.cpp'].count(b'::record_rotated(c)')==1
+    assert actual['unit_0009.cpp'].count(b'::hse_regs(')==2
+    assert actual['unit_008F.cpp'].count(b'::clear_address(')==2
+    assert b'::suppress_projected_wave(' not in actual['unit_0016.cpp']
+    assert (output/unrelated.name).read_bytes()==unrelated.read_bytes()
+    for name,(before,after) in files.items():
+        assert actual[name]==after and (source/name).read_bytes()==before
+
+    # Changed identity, changed call body, and running again on a previously
+    # generated tree must all stop before publishing a fresh output.
+    refused=tmp_path/'refused'
+    wrong=deepcopy(binding)
+    wrong['units']['unit_0009.cpp']['before']='0'*64
+    with pytest.raises(ValueError,match='input binding drift'):
+        apply(source,elf,refused,wrong)
+    original=dispatch.read_bytes()
+    dispatch.write_bytes(original.replace(b'L_0017F244:\n',b'L_0017F244:\n    /* drift */\n',1))
+    with pytest.raises(ValueError,match='AOT body drift'):
+        apply(source,elf,refused,binding)
+    assert not refused.exists()
+    with pytest.raises(ValueError,match='AOT body drift'):
+        plan(output,elf)
+
+    # Match the HSE lifetime hooks enabled in the real Windows translator.
+    dispatch.write_bytes(original)
+    hse=source/'unit_0009.cpp'
+    body=hse.read_bytes()
+    for label,hook in ((b'00126790',b'append_begin'),(b'00126ABC',b'reject_rotated'),
+                       (b'00126EA0',b'append_complete')):
+        marker=b'\nL_'+label+b':\n'
+        assert body.count(marker)==1
+        body=body.replace(marker,marker+b'    ps2::at1_hse_dma_hooks::'+hook+b'(c);\n',1)
+    hse.write_bytes(body)
+    composed, files=plan(source,elf)
+    assert composed!=binding and files[hse.name][1].count(b'ps2::at1_hse_dma_hooks::')==3
+    hse.write_bytes(body.replace(b'::reject_rotated(c)',b'::append_begin(c)',1))
+    with pytest.raises(ValueError,match='AOT body drift'):
+        plan(source,elf)

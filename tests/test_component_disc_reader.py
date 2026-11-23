@@ -43,6 +43,7 @@ def invoke(args, **kw):
     command = [str(a) for a in args]
     result = subprocess.run(command, capture_output=True, timeout=120, **kw)
     assert result.returncode == 0, (result.stdout + result.stderr).decode(errors='replace')
+    return result
 
 
 @pytest.fixture(scope='module')
@@ -125,14 +126,34 @@ def package(tmp_path):
 
 
 def witness(binary, mode, layout, raw, part=None):
-    invoke([binary, mode, native(layout), native(raw), native(part or layout.parent / 'boot.elf')],
-           env=run_win_env(layout.parent.parent) if WIN_CXX else None)
+    return invoke([binary, mode, native(layout), native(raw), native(part or layout.parent / 'boot.elf')],
+                  env=run_win_env(layout.parent.parent) if WIN_CXX else None)
 
 
 @pytest.mark.parametrize('mode', ['bytes', 'held', 'truncate'])
 def test_full_disc_reads(executable, package, mode):
     layout, raw, _ = package
     witness(executable, mode, layout, raw)
+
+
+@pytest.mark.parametrize('truncate_tail', [False, True])
+def test_layout_admits_more_directories_than_the_admission_cache(executable, package, truncate_tail):
+    layout, raw, rows = package
+    root = layout.parent
+    first = (root / rows[0][3]).read_bytes()
+    sliced = []
+    # Fill the Windows admission cache. Revisit both an early and a late
+    # directory; a late directory must use the ordinary uncached path.
+    for i, folder in enumerate([*range(40), 0, 39]):
+        start = len(first) * i // 42
+        end = len(first) * (i + 1) // 42
+        part = root / 'many' / f'dir{folder}' / f'{i}.bin'
+        part.parent.mkdir(parents=True, exist_ok=True)
+        payload = first[start:end]
+        part.write_bytes(payload[:-1] if truncate_tail and i == 41 else payload)
+        sliced.append((start, len(payload), hashlib.sha256(payload).hexdigest(), part.relative_to(root).as_posix()))
+    layout.write_bytes(layout_bytes(raw.stat().st_size, sliced + rows[1:]))
+    witness(executable, 'reject' if truncate_tail else 'bytes', layout, raw)
 
 
 def test_retail_installed_directory_vs_original_geometry(executable, tmp_path):
@@ -142,6 +163,36 @@ def test_retail_installed_directory_vs_original_geometry(executable, tmp_path):
     layout = Path(root) / 'disc.at1layout'
     invoke([executable, 'retail-directory', native(layout), '-', '-'],
            env=run_win_env(tmp_path) if WIN_CXX else None)
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='requires sparse fixture on the WSL or Linux filesystem')
+@pytest.mark.parametrize('group', ['before-special', 'special', 'after-special'])
+def test_retail_admission_keeps_first_row_error(executable, package, group):
+    retail = os.environ.get('AT1_INSTALLED_TEST_DATA', '')
+    if not retail:
+        pytest.skip('AT1_INSTALLED_TEST_DATA supplies the byte-authenticated layout index')
+    _, raw, _ = package
+    root = raw.parent / 'retail-layout-fixture'
+    root.mkdir()
+    layout = root / 'disc.at1layout'
+    index = (Path(retail) / layout.name).read_bytes()
+    assert hashlib.sha256(index).hexdigest() == '392eca23b035d0d59a230e77fe0a9cbfba685313293e8ba7ca0edc80f522bcba'
+    layout.write_bytes(index)
+    rows = [line.split('\t') for line in index.decode('ascii').splitlines()[2:]]
+    special = next(i for i, row in enumerate(rows) if row[3] == 'assets/RPK.BIN')
+    short, missing = {'before-special': (3, 7), 'special': (special, special + 2),
+                      'after-special': (special + 3, special + 5)}[group]
+    for i, (_, size, _, name) in enumerate(rows):
+        if i != missing:
+            part = root / name
+            part.parent.mkdir(parents=True, exist_ok=True)
+            # Match the index without copying any retail component content.
+            with part.open('xb') as f:
+                f.truncate(int(size) - (i == short))
+    # The C++ witness also starts with a valid disc and checks that no old or
+    # partial disc is visible after the refusal.
+    result = witness(executable, 'reject-installed', layout, raw)
+    assert f'AT1LAY01: {rows[short][3]}: AT1LAY01: component file size mismatch'.encode() in result.stderr
 
 
 def named_package(root):

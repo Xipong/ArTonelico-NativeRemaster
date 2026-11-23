@@ -133,3 +133,7 @@ bool draw_hud_caption(const State &state,const at1::native_ui::Canvas &canvas,co
     } catch(const std::bad_alloc &){return fail("window-hud-caption-allocation");}
 }
 }
+
+bool prepend_authored_hud(const at1::window_ui::Canvas &canvas) {
+    return g_hud_builder.prepend_authored(canvas,stage_hud_canvas);
+}

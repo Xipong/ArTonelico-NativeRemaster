@@ -25,8 +25,9 @@ struct Batch {
     std::vector<int> prims;
     std::uint32_t fbp = 0, fbw = 1, fpsm = 0, zbp = 0, zpsm = 0;
     int minx = 0, miny = 0, maxx = 0, maxy = 0;
-    bool zte = false;
+    bool zte = false, zwrite = false;
 } g_batch;
+bool clut_batch_reference() { return false; }
 #include "vram_coherence.inc"
 std::uint64_t checks = 0, changed_blocks = 0, uploads = 0, clut_cases = 0;
 void require(bool value, const char* what) {
@@ -115,6 +116,8 @@ void clut_oracle() {
             g_batch = {}; g_batch.prims.push_back(1); g_batch.fbp = page * 32;
             require(!current_clut_reusable(r.data()), "open framebuffer batch ignored");
             g_batch.fbp = ((page + 256) & 511) * 32; g_batch.zbp = page * 32; g_batch.zte = true;
+            require(current_clut_reusable(r.data()), "read-only depth rejected a valid palette");
+            g_batch.zwrite = true;
             require(!current_clut_reusable(r.data()), "open depth batch ignored");
             g_batch = {};
         }

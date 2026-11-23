@@ -26,6 +26,8 @@ class ResourceSelection(unittest.TestCase):
         import wave
         with tempfile.TemporaryDirectory(prefix='at1-source-consumers-') as temporary:
             work=Path(temporary);pack=work/'pack';pack.mkdir()
+            (work/'assets/fonts').mkdir(parents=True)
+            shutil.copy2(ROOT/'assets/fonts/profiles.json', work/'assets/fonts/profiles.json')
             for folder in ('text','art','music'):(pack/folder).mkdir()
             (pack/'text/story.at1ru').write_text('controlled text admission')
             (pack/'text/basic.at1ui').write_text('controlled UI admission')

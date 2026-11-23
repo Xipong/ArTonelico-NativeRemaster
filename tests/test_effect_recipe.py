@@ -1,0 +1,107 @@
+"""Packet-free mode 17 recipe and private retail AOT comparison."""
+from hashlib import sha256
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+ENGINE = ROOT / 'upstream/runtime/engine'
+RUNTIME = ENGINE.parent / 'runtime/include'
+
+
+def run(tmp_path, *flags, args=()):
+    binary = tmp_path / 'effect_recipe'
+    subprocess.run([os.environ.get('AT1_EFFECT_TRACE_CXX', 'clang++'), '-std=c++20', '-O1',
+                    '-ffp-contract=off', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                    '-I', ENGINE/'include', '-I', RUNTIME, '-I', ROOT/'tests', '-I', tmp_path, *flags,
+                    ROOT/'tests/effect_recipe_cpu.cpp', ENGINE/'effect_projection.cpp',
+                    ENGINE/'effect_wave.cpp', '-o', binary], check=True, timeout=90)
+    subprocess.run([binary, *args], check=True, timeout=20)
+
+
+def test_mode17_recipe(tmp_path):
+    run(tmp_path, '-Wall', '-Wextra', '-Werror')
+
+
+def test_mode17_recipe_retail(tmp_path):
+    elf = prepare_mode17_retail(tmp_path)
+    run(tmp_path, '-DAT1_RECIPE_RETAIL', args=(elf,))
+
+
+def test_mode17_continuation_retail(tmp_path):
+    from effect_continuation_slices import add_state_slices, replay_gs
+    elf = prepare_mode17_retail(tmp_path, add_state_slices)
+    run(tmp_path, '-O0', '-DAT1_RECIPE_RETAIL', '-DAT1_RECIPE_CONTINUATION', args=(elf,tmp_path))
+    replay_gs(tmp_path)
+
+
+def prepare_mode17_retail(tmp_path, state_slices=None):
+    elf, units = os.environ.get('AT1_ELF'), os.environ.get('AT1_SYSTEM_MENU_GENERATED')
+    if not elf or not units:
+        pytest.skip('requires private pinned JP ELF and original generated units')
+        return
+    sys.path.insert(0, str(ROOT/'tools'))
+    from instrument_effect_source_units import authenticate_elf, transform_unit
+
+    authenticate_elf(Path(elf).read_bytes())
+    units = Path(units)
+
+    def unit(n):
+        path = units/f'unit_{n:04X}.cpp'
+        return transform_unit(path.name, path.read_bytes()).decode('ascii')
+
+    def body(source, lo, hi=None):
+        first = source.index(f'\nL_{lo:08X}:\n')+1
+        last = source.index(f'\nL_{hi:08X}:\n')+1 if hi else source.rindex('\n}\n\n}')+1
+        return source[first:last]
+
+    def emit(n, source, entries, blocks):
+        cases = ''
+        for slot, pc in entries:
+            assert f'case {slot}u: goto L_{pc:08X};' in source
+            cases += f'case {slot}: goto L_{pc:08X};'
+        dispatch = 'dispatch_entry:' if any('goto dispatch_entry;' in b for b in blocks) else ''
+        # No removed fallthrough may reach the next disjoint block.
+        text = 'std::abort();\n'.join(blocks)
+        return (f'void unit_{n:04X}(Cpu& c,unsigned entry,unsigned depth){{{dispatch}'
+                f'switch(entry){{{cases}default: std::fprintf(stderr,"unexpected unit_{n:04X} slot %u, ra=%08x\\n",entry,c.r[31].w[0]); std::abort();}}\n{text}std::abort();}}\n')
+
+    e, f, writer, hse_writer, projected = map(unit, (0x1E, 0x1F, 4, 9, 0x16))
+    producer = (units/'unit_0015.cpp').read_text('ascii')
+    projection_entry = body(producer, 0x157FC8)
+    assert sha256(projection_entry.encode('ascii')).hexdigest() == 'da2b1bfae547588c782f653a1e13f7c8497f755176679f36407ba57da21b5b57'
+    trace = (ROOT/'tests/effect_source_trace_cpu.cpp').read_text('ascii')
+    harness = trace[:trace.index('\nstatic void typed_test()')]
+    hse_tail = ('L_00126410:\nL_00126EDC:\nL_00126EE0:\nL_00126EE4:\n'
+                'for (unsigned i=16;i<=23;++i) c.r[i].d[0]=ld64(c.r[29].w[0]+48+8*(i-16));\n'
+                'c.r[30].d[0]=ld64(c.r[29].w[0]+112); c.r[31].d[0]=ld64(c.r[29].w[0]+120);\n'
+                'set32(c.r[29],c.r[29].w[0]+144); c.pc=c.r[31].w[0]; return;\n')
+    extra, dispatcher, dispatch_entries = '', body(f,0x17f23c,0x17f254)+'L_0017F270:\nc.pc=0x17f270; return;\n', []
+    e_dispatch, e_dispatch_entries = '', []
+    wave = body(f,0x17c000,0x17c35c)
+    if state_slices:
+        from effect_continuation_slices import cut_projected_writer, force_projected_yield
+        (extra, harness, dispatcher, dispatch_entries, e_dispatch, e_dispatch_entries,
+         hse_tail) = state_slices(units, body, emit, harness, f, e, hse_writer)
+        projected = cut_projected_writer(projected)
+        wave = force_projected_yield(wave)
+        dispatch_entries += [(3,0x17c128),(163,0x17e7ac)]
+        e_dispatch_entries += [(332,0x17b0c0)]
+    (tmp_path/'effect_recipe_retail_harness.inc').write_text(harness, encoding='ascii')
+    (tmp_path/'effect_source_slices.inc').write_text(extra+''.join([
+        emit(4, writer, [(127,0x1119f0)], [body(writer,0x1119f0,0x111b00)]),
+        emit(0x1f, f, [(1,0x17c000),(2,0x17c044),(160,0x17e5f0),(196,0x17f23c)]+dispatch_entries,
+             [wave, body(f,0x17e5f0,0x17ea7c),
+              dispatcher]),
+        emit(0x1e, e, [(210,0x1799b0),(229,0x179d5c),(315,0x17abd8),(342,0x17b1dc),(347,0x17b348),
+                       (351,0x17b454),(354,0x17b6cc),(365,0x17bb2c),(374,0x17bf44)]+e_dispatch_entries,
+             [e_dispatch+body(e,0x1799b0,0x179ea0),body(e,0x17abd8)]),
+        emit(0x15, producer, [(258,0x157fc8)], [projection_entry]),
+        emit(0x16, projected, [(1,0x158000),(25,0x15873c)],
+             [body(projected,0x158000,0x15811c),body(projected,0x15873c,0x15884c)]),
+        emit(9, hse_writer, [(146,0x126328)], [body(hse_writer,0x126328,0x126410)+hse_tail]),
+    ]), encoding='ascii')
+    return elf

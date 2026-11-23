@@ -28,6 +28,22 @@ def winpath(path: Path) -> str:
     return subprocess.check_output(['wslpath', '-w', str(path.resolve())], text=True).strip()
 
 
+def launcher_dry_run(launcher: Path, argv: list[str]) -> subprocess.CompletedProcess[str]:
+    cmd = [str(launcher), *argv, '--dry-run']
+
+    def request(command: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(command, capture_output=True, text=True,
+                              encoding='utf-8', errors='replace', timeout=30)
+
+    result = request(cmd)
+    # WSL did not deliver the native launch on this connection. Repeating a
+    # dry-run is safe; never retry the actual GUI, which might already exist.
+    if (result.returncode and not result.stdout and 'UtilAcceptVsock:' in result.stderr and
+            os.environ.get('WSL_INTEROP') and Path('/init').is_file()):
+        result = request(['/init', *cmd])
+    return result
+
+
 def boot_source(root: Path, game_data: Path | None = None) -> Path:
     source = game_data if game_data is not None else root / 'game-data'
     if source.is_symlink() or not source.is_dir():
@@ -261,7 +277,9 @@ def parse_args():
     p.add_argument('--require-nemo-arrival', action='store_true', help='require publication of the first translated arrival line; no map/menu approximation')
     p.add_argument('--fps-limit', type=int, help='explicit native presentation-cap consumer smoke')
     p.add_argument('--present-mode', choices=('auto','fifo','mailbox','immediate','relaxed'), help='request an exact mode from the public player')
-    p.add_argument('--qa-gpu-backend', choices=('vulkan','dx12'), help='request an exact backend from the public player')
+    backend = p.add_mutually_exclusive_group()
+    backend.add_argument('--qa-gpu-backend', choices=('vulkan','dx12'), help='exercise the bounded diagnostic backend option')
+    backend.add_argument('--gpu-backend', choices=('vulkan','dx12'), help='exercise the normal-game backend option')
     p.add_argument('--frame-latency', type=int, choices=range(9), help='driver frame-latency hint; 0 is automatic')
     p.add_argument('--cursor-scale', choices=['auto','100','150','200'], help='explicit cursor policy in public plan')
     p.add_argument('--width', type=int, default=1280, help='actual QA client width, not a performance fallback')
@@ -282,12 +300,22 @@ def parse_args():
     diagnostics.add_argument('--frame-timing', action='store_true', help='save per-refresh timing instead of GPU readbacks')
     p.add_argument('--scene-audit', type=scene_interval, metavar='FIRST,LAST',
                    help='audit the sealed PC/GS route, optionally with exact presented images')
+    p.add_argument('--real-audio', action='store_true',
+                   help='time with a verified normal audio backend; mute only the player output')
     p.add_argument('--hitch-ms', type=int, help='diagnose stalls above this threshold (40..1000, with --frame-timing)')
     p.add_argument('--qa-clut-observe', action='store_true', help='count locale CLUT reuse opportunities; requires --hitch-ms')
     a = p.parse_args()
     max_frames, max_timeout = (60000,1050) if a.route else (14400,600)
     if not os.environ.get('AGENT_RUN_DIR') or not 1 <= a.frames <= max_frames or not 1 <= a.timeout <= max_timeout:
         p.error(f'use agent-storage; bounded frames 1..{max_frames} and timeout 1..{max_timeout}')
+    a.encounter_kicks = os.environ.get('AT1_QA_ENCOUNTER_KICKS')
+    if a.encounter_kicks is not None:
+        bounds = re.fullmatch(r'([0-9]{1,20}):([0-9]{1,20})', a.encounter_kicks)
+        if not bounds:
+            p.error('AT1_QA_ENCOUNTER_KICKS expects FIRST:LAST')
+        first, last = map(int, bounds.groups())
+        if not 1 <= first <= last <= a.frames or last-first >= 120:
+            p.error('AT1_QA_ENCOUNTER_KICKS must cover 1..120 source frames within --frames')
     if a.resource_pack and (a.no_hd or not a.resource_pack.is_file()):
         p.error('--resource-pack requires an existing manifest and owns the HD choice')
     if a.require_nemo_arrival and not a.resource_pack:
@@ -306,6 +334,8 @@ def parse_args():
         p.error('frame timing requires at least two refreshes')
     if a.scene_audit and (a.frame_timing or a.scene_audit[1] > a.frames):
         p.error('--scene-audit requires a range within --frames and no --frame-timing')
+    if a.real_audio and not a.frame_timing:
+        p.error('--real-audio requires --frame-timing')
     if a.hitch_ms is not None and (not a.frame_timing or not 40 <= a.hitch_ms <= 1000):
         p.error('--hitch-ms requires --frame-timing and a threshold of 40..1000 ms')
     if a.qa_clut_observe and a.hitch_ms is None:
@@ -351,6 +381,8 @@ def main() -> int:
         native += ['--present-mode', a.present_mode]
     if a.qa_gpu_backend is not None:
         native += ['--qa-gpu-backend', a.qa_gpu_backend]
+    if a.gpu_backend is not None:
+        native += ['--gpu-backend', a.gpu_backend]
     if a.frame_latency is not None:
         native += ['--frame-latency', str(a.frame_latency)]
     if a.cursor_scale is not None:
@@ -360,9 +392,11 @@ def main() -> int:
     # Validate the real launcher grammar before starting a private game or
     # copying a QA save. In particular chords use '+', not a CSV separator.
     native += ['--frames', str(a.frames)]
+    if a.real_audio:
+        native += ['--master-volume', '0']
     for press in a.press:
         native += ['--press', press]
-    planned = subprocess.run([str(launcher), *native[1:], '--dry-run'], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30)
+    planned = launcher_dry_run(launcher, native[1:])
     try:
         plan = json.loads(planned.stdout)
     except ValueError as error:
@@ -391,7 +425,8 @@ def main() -> int:
     snapshot = data / 'closing.ppm'
     present_dir = data / 'presented'
     timing_path = data / 'frame-timing.txt'
-    native += ['--silent']
+    if not a.real_audio:
+        native += ['--silent']
     if a.qa_title_original:
         native += ['--qa-title-original']
     elif a.qa_title_unclamped:
@@ -420,6 +455,10 @@ def main() -> int:
                               'PS2_AT1_TEXT_PACKAGE': 'intentional-inherited-bad-package',
                               'PS2_AT1_UI_PACKAGE': 'intentional-inherited-bad-ui-package',
                               'SDL_VIDEODRIVER': 'intentional-inherited-bad-driver'}}
+    # The Windows worker sets this explicitly, and the embedded launcher
+    # preserves it. Keep the actual payload in the receipt; no WSLENV needed.
+    if a.encounter_kicks is not None:
+        config['environment']['AT1_QA_ENCOUNTER_KICKS'] = a.encounter_kicks
     cfg = out / 'private-launch.json'
     cfg.write_text(json.dumps(config, ensure_ascii=False), encoding='utf-8')
     command = ['/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe', '-NoProfile', '-NoLogo',
@@ -483,16 +522,25 @@ def main() -> int:
         ok = False
     backend = re.findall(r'^\[gpu\] graphics API: (Vulkan|Direct3D 12)(?: |\r?$)', text, re.M)
     actual_backend = {'Vulkan':'vulkan','Direct3D 12':'dx12'}.get(backend[-1]) if backend else None
-    if a.qa_gpu_backend is not None and actual_backend != a.qa_gpu_backend:
+    requested_backend = a.gpu_backend or a.qa_gpu_backend
+    if requested_backend is not None and actual_backend != requested_backend:
         ok = False
+    audio_lines = re.findall(r'^\[audio\] (?:default output |selected output )[^\r\n]*'
+                             r'\(([^()\r\n]+)\)(?::|;)[^\r\n]*callback PCM16 stereo 48000 Hz', text, re.M)
+    audio_driver = audio_lines[-1] if audio_lines else None
+    if a.real_audio and (not audio_driver or audio_driver.casefold() in {'dummy', 'disk'}):
+        ok = False
+        evidence_error = '; '.join(filter(None, (evidence_error, 'normal audio device not observed')))
     with launcher.open('rb') as binary:
         executable_sha = hashlib.file_digest(binary, 'sha256').hexdigest()
-    report = {'scope': 'public entry -> cold boot -> private HWND -> paced frame; dummy audio',
+    report = {'scope': 'public entry -> cold boot -> private HWND -> paced frame; '
+                       + ('normal audio (output muted)' if a.real_audio else 'dummy audio'),
+              'audio_output': {'requested': 'normal' if a.real_audio else 'dummy', 'driver': audio_driver},
               'public_entrypoint': launcher.name, 'single_process_entry': True,
               'boot_source': {'kind': 'game-data', 'path': str(source),
                               'inside_player': source.is_relative_to(root), 'explicit_override': a.game_data is not None},
               'renderer': 'native', 'language': expected_language,
-              'gpu_backend': {'requested': a.qa_gpu_backend, 'actual': actual_backend},
+              'gpu_backend': {'requested': requested_backend, 'actual': actual_backend},
               'resource_pack': {'path': str(a.resource_pack.resolve()),
                                 'sha256': hashlib.sha256(a.resource_pack.read_bytes()).hexdigest(),
                                 'planned_text_package': plan_text} if a.resource_pack else None,

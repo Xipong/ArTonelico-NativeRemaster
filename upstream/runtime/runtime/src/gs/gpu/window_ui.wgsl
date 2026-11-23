@@ -1,29 +1,42 @@
-// Native window coordinates -> physical samples. The game framebuffer, GS
-// scale, original XYOFFSET and game aspect are deliberately absent from this ABI.
+// Native window coordinates -> physical samples. HUD uses the retained scene
+// aperture supplied by the encoder, independently of GS and render percent.
 struct Surface { physical: vec2<f32>, logical: vec2<f32> };
 struct Draw { bounds: vec4<f32>, rgba: u32, side: u32, offset: u32, height: u32, uv: vec4<f32> };
 @group(0) @binding(0) var<uniform> surface: Surface;
 @group(0) @binding(1) var<storage,read> draws: array<Draw>;
 @group(0) @binding(2) var<storage,read> atlas: array<u32>;
 struct Vertex { @builtin(position) position: vec4<f32>, @location(0) @interpolate(flat) index: u32 };
+// firstInstance ABI: 12-bit draw index, 15-bit centered trim, Y-axis flag.
+// Offset/scale are in physical units. Keep the half-open scene's integer
+// asymmetry: any odd pixel removed horizontally comes from the right.
+fn aperture(instance: u32) -> vec3<f32> {
+    let trim=(instance>>12u)&32767u;
+    if((instance&(1u<<27u))!=0u) {
+        let scale=(surface.physical.y-f32(trim))/surface.physical.y;
+        return vec3<f32>(surface.physical.x*(1.0-scale),f32(trim/2u),scale);
+    }
+    return vec3<f32>(-f32(trim-trim/2u),0.0,1.0);
+}
 @vertex fn vs(@builtin(vertex_index) vertex: u32,@builtin(instance_index) instance: u32) -> Vertex {
     let corners=array<vec2<f32>,6>(vec2<f32>(0,0),vec2<f32>(1,0),vec2<f32>(0,1),
                                  vec2<f32>(0,1),vec2<f32>(1,0),vec2<f32>(1,1));
-    let d=draws[instance];
-    let scale=surface.physical/surface.logical;
+    let d=draws[instance&4095u];
+    let fit=aperture(instance);
+    let scale=surface.physical/surface.logical*fit.z;
     // Expand only the raster quad. Fragment coverage keeps its original edge;
     // otherwise a partly covered pixel whose centre lies outside is discarded.
-    let lo=floor(d.bounds.xy*scale);
-    let hi=ceil(d.bounds.zw*scale);
+    let lo=floor(d.bounds.xy*scale+fit.xy);
+    let hi=ceil(d.bounds.zw*scale+fit.xy);
     let p=mix(lo,hi,corners[vertex])/surface.physical;
     var out: Vertex;
     out.position=vec4<f32>(p.x*2.0-1.0,1.0-p.y*2.0,0.0,1.0);out.index=instance;
     return out;
 }
 @fragment fn fs(@builtin(position) at: vec4<f32>,@location(0) @interpolate(flat) index: u32) -> @location(0) vec4<f32> {
-    let d=draws[index];
-    let step=surface.logical/surface.physical;
-    let pixel_lo=floor(at.xy)*step;
+    let d=draws[index&4095u];
+    let fit=aperture(index);
+    let step=surface.logical/(surface.physical*fit.z);
+    let pixel_lo=(floor(at.xy)-fit.xy)*step;
     let pixel_hi=pixel_lo+step;
     let lo=max(pixel_lo,d.bounds.xy);let hi=min(pixel_hi,d.bounds.zw);
     if(any(hi<=lo)) { return vec4<f32>(0.0); }

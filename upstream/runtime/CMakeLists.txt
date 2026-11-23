@@ -70,6 +70,7 @@ else()
         runtime/src/at1_encounter_gauge.cpp
         runtime/src/at1_fastboot.cpp
         runtime/src/at1_native_resources.cpp
+        runtime/src/at1_native_effect_assets.cpp
         runtime/src/at1_event_script.cpp
         runtime/src/at1_resource_package.cpp
         runtime/src/at1_resource_file.cpp
@@ -104,6 +105,8 @@ else()
         runtime/src/ipu/idct.cpp
         runtime/src/ipu/ipu.cpp
         runtime/src/gs/gs.cpp
+        runtime/src/gs/authored_effect_ingress.cpp
+        runtime/src/gs/battle_particle_ingress.cpp
         runtime/src/gs/gif.cpp
         runtime/src/gs/queue.cpp
         runtime/src/iop/cpu.cpp
@@ -143,6 +146,31 @@ if(NOT WIN32)
     target_link_libraries(ps2runtime ${PS2_API} ${CMAKE_DL_LIBS})  # vu_live.cpp loads libraries with dlopen
 endif()
 target_include_directories(ps2runtime ${PS2_API} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include")
+if(PS2_GENERATED AND EXISTS "${PS2_GENERATED}/at1-authored-effect-instrumentation.json")
+    if(PS2_PREBUILT)
+        message(FATAL_ERROR "Authored effect qualification requires the source-bound runtime")
+    endif()
+    target_compile_definitions(ps2runtime ${PS2_API} AT1_HSE_SHADOW=1)
+    target_sources(ps2runtime PRIVATE runtime/src/gs/hse_pose_shadow.cpp)
+endif()
+if(PS2_GENERATED AND EXISTS "${PS2_GENERATED}/at1-native_model_author-instrumentation.json")
+    if(PS2_PREBUILT OR NOT EXISTS "${PS2_GENERATED}/at1-authored-effect-instrumentation.json")
+        message(FATAL_ERROR "Native HiP qualification requires the source-bound private shadow runtime")
+    endif()
+    # Only the runtime owners branch on this marker. Generated units call the
+    # bound ingress ABI directly; enabling it must not rebuild every AOT unit.
+    set_property(SOURCE runtime/src/system.cpp runtime/src/gs/gs.cpp runtime/src/gs/native_model_shadow.cpp
+                 APPEND PROPERTY COMPILE_DEFINITIONS AT1_NATIVE_MODEL_SHADOW=1)
+    target_sources(ps2runtime PRIVATE runtime/src/at1_native_model_ingress.cpp runtime/src/gs/native_model_shadow.cpp)
+endif()
+if(PS2_GENERATED AND EXISTS "${PS2_GENERATED}/at1-scene_geometry-instrumentation.json")
+    if(PS2_PREBUILT OR NOT EXISTS "${PS2_GENERATED}/at1-authored-effect-instrumentation.json")
+        message(FATAL_ERROR "Scene geometry qualification requires the source-bound private effect runtime")
+    endif()
+    set_property(SOURCE runtime/src/at1_scene_geometry.cpp runtime/src/gs/gif.cpp runtime/src/gs/gs.cpp
+                 runtime/src/gs/gpu/hwdraw.cpp APPEND PROPERTY COMPILE_DEFINITIONS AT1_SCENE_GEOMETRY_DIAG=1)
+    target_sources(ps2runtime PRIVATE runtime/src/at1_scene_geometry.cpp runtime/src/gs/scene_geometry_diag.cpp)
+endif()
 if(NOT PS2_RUNTIME_LIB)
     target_include_directories(ps2runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/host" "${CMAKE_CURRENT_SOURCE_DIR}/engine/include")
 endif()
@@ -204,9 +232,9 @@ if(EXISTS "${PS2_WGPU_DIR}/lib/libwgpu_native.a")
     add_custom_command(OUTPUT "${PS2_HW_WGSL}"
         COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/hwdraw.wgsl -DOUT=${PS2_HW_WGSL} -DNAME=kHwShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
         DEPENDS runtime/src/gs/gpu/hwdraw.wgsl cmake/embed.cmake)
-    list(APPEND PS2_HW_SOURCES "${PS2_HW_WGSL}")
+    list(APPEND PS2_HW_SOURCES "${PS2_HW_WGSL}" engine/wgpu_scene_playback.cpp)
     if(NOT PS2_PREBUILT)
-        target_sources(ps2runtime PRIVATE runtime/src/gs/gpu/at1_hd_textures.cpp runtime/src/gs/gpu/gpu.cpp runtime/src/gs/gpu/tiles.cpp "${PS2_GS_WGSL}" "${PS2_BLIT_WGSL}" "${PS2_WINDOW_UI_WGSL}" ${PS2_HW_SOURCES})
+        target_sources(ps2runtime PRIVATE engine/wgpu_scene.cpp engine/wgpu_effect.cpp runtime/src/gs/gpu/authored_painter.cpp runtime/src/gs/gpu/at1_hd_textures.cpp runtime/src/gs/gpu/gpu.cpp runtime/src/gs/gpu/tiles.cpp "${PS2_GS_WGSL}" "${PS2_BLIT_WGSL}" "${PS2_WINDOW_UI_WGSL}" ${PS2_HW_SOURCES})
     endif()
     target_compile_definitions(ps2runtime ${PS2_API} PS2_GPU)
     if(NOT PS2_PREBUILT)

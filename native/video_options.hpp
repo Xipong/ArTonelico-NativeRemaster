@@ -68,10 +68,6 @@ inline Rect fit(int width, int height, bool widescreen) {
 // Before the first GS packet, only the title's ordinary raster domain is known.
 // Presentation uses the real DISPLAY rectangle once the guest supplies it.
 constexpr std::uint32_t kAt1RasterWidth = 640, kAt1RasterHeight = 448;
-struct RasterPlan {
-    std::uint32_t width, height, requested_scale; // target coverage, before grid rounding/capping
-    int scale;
-};
 // Actual PC scene texture dimensions; independent of guest buffers and sample grids.
 struct SceneExtent { std::uint32_t width, height; };
 constexpr SceneExtent scene_extent(int fitted_width, int fitted_height, int percent) {
@@ -81,15 +77,7 @@ constexpr SceneExtent scene_extent(int fitted_width, int fitted_height, int perc
     };
     return {target(fitted_width), target(fitted_height)};
 }
-inline RasterPlan raster_plan(Rect view, std::uint32_t source_width, std::uint32_t source_height, int percent, int limit) {
-    const auto [width, height] = scene_extent(view.width, view.height, percent);
-    if (!width || !height || !source_width || !source_height) return {};
-    const auto ceil_div = [](std::uint32_t n, std::uint32_t d) { return 1 + (n - 1) / d; };
-    const auto sx = ceil_div(width, source_width), sy = ceil_div(height, source_height);
-    const auto requested = sx > sy ? sx : sy;
-    if (limit > kMaxScale) limit = kMaxScale;
-    return {width, height, requested, limit <= 0 ? 0 : requested > static_cast<unsigned>(limit) ? limit : static_cast<int>(requested)};
-}
+
 // Internal flag in the existing blit uniform, not a host look setting.
 inline std::uint32_t presentation_options(std::uint32_t look, bool output_driven) {
     return (look & 0x7fffffffu) | (output_driven ? 0x80000000u : 0u);

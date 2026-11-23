@@ -1,6 +1,87 @@
 // Paired execution of the normal painter, including native operation positions.
 // Control requests the original capture stream (no captured replay is run).
+void ct24_backdrop_clut() {
+    constexpr U scratch = 0x3000, sprite = 0x3200, strips = 14;
+    constexpr std::uint64_t backdrop_tex0 = 0x2000000568128000ull | scratch;
+    std::vector<U> input(kMemorySize/4, 0x80604020u), seed(512);
+    input[0]=0x90773512u;
+    for (U i=0; i<512; ++i) seed[i]=0x90300000u+i;
+    // Keep physical loads on both legs; the independent generation-based
+    // current-slot reuse would make most requests disappear before this test.
+    const bool decode = std::exchange(g_dec_on,false);
+    for (U bank : {0u, 140u}) for (bool reader : {false, true}) {
+        std::vector<U> reference, palette;
+        for (bool original : {true, false}) {
+            write_state(input,1,seed);
+            State s{}; s.prmodecont=s.colclamp=1; s.texa=128;
+            auto &c=s.ctx[0]; c.frame=bank|(10ull<<16)|(1ull<<24);
+            c.scissor=(639ull<<16)|(447ull<<48); c.zbuf=1ull<<32; c.alpha=0x44;
+            s.prim=0x156;
+            c.tex0=backdrop_tex0;
+            const auto before_upload=g_dispatches[kUpload], before_raster=g_dispatches[kRaster], before_clut=g_dispatches[kLoadClut];
+            for (U row=0; row<strips; ++row) for (U layer=0; layer<2; ++layer) {
+                std::vector<std::uint8_t> rgb(640*32*3);
+                for (U y=0; y<32; ++y) for (U x=0; x<640; ++x) {
+                    const U o=(y*640+x)*3;
+                    rgb[o]=std::uint8_t(32+x%127+layer*53);
+                    rgb[o+1]=std::uint8_t(64+y+layer*37);
+                    rgb[o+2]=std::uint8_t(96+row*3+layer*19);
+                }
+                s.bitbltbuf=(1ull<<56)|(10ull<<48)|(std::uint64_t(scratch)<<32);
+                s.trxreg=640ull|(32ull<<32);
+                image_begin(s); image_data(rgb.data(),rgb.size());
+                load_clut(c.tex0,0);
+                if (reader && !row && layer==1) {
+                    // An indexed kick sees the old first strip's RGB via
+                    // CBP=0 before the new strip overwrites that same color.
+                    // Write to an independent CT32 location outside both banks.
+                    State t=s; auto &tc=t.ctx[0]; t.prim=0x116;
+                    tc.frame=0x190|(1ull<<16);
+                    tc.scissor=(63ull<<16)|(31ull<<48);
+                    tc.tex0=sprite|(1ull<<14)|(std::uint64_t(PSMT4HL)<<20)|(1ull<<34)|(1ull<<35);
+                    Vertex w[2]{}; w[1].x=w[1].y=16;
+                    for (auto &v:w) v.r=v.g=v.b=v.a=128;
+                    ++g_setup_generation; draw(t,w,2);
+                }
+                Vertex v[2]{};
+                v[0].u=v[0].v=8;
+                v[0].y=row*32*16;
+                v[1].x=640*16; v[1].y=v[0].y+32*16;
+                v[1].u=640*16+8; v[1].v=32*16+8;
+                for (auto &p:v) { p.r=p.g=p.b=128; p.a=layer?64:128; }
+                ++g_setup_generation; draw(s,v,2);
+                flush_all();
+            }
+            g_bench.configured=original;
+            submit(); post::drain();
+            g_bench.configured=false;
+            require(g_dispatches[kUpload]-before_upload==28 && g_dispatches[kRaster]-before_raster==28+unsigned(reader),
+                    "backdrop upload/raster work was not preserved");
+            const auto calls=g_dispatches[kLoadClut]-before_clut;
+            std::printf("CT24 bank=%u indexed=%u original=%u CLUT=%llu\n",bank,unsigned(reader),unsigned(original),
+                        static_cast<unsigned long long>(calls));
+            require(calls==(original?28u:1u+unsigned(reader)),"backdrop CLUT physical dispatch count");
+            std::vector<U> mem,pal; U scale{}; read_state(mem,scale,pal);
+            require(scale==1 && pal.size()==512,"backdrop raw readback");
+            if (original) { reference=mem; palette=pal; }
+            require(mem==reference && pal==palette,"backdrop raw VRAM or retained CLUT changed");
+            require((mem[address32(bank*32u,10,0,0)/4]&0xffffffu)==0x69523au,"old/current pair did not reach framebuffer");
+            const U latched=bank ? input[0] : mem[0];
+            require(pal[0]==latched && pal[16]==seed[16],"last ordered CLUT read or untouched entries changed");
+            if (reader) {
+                // The seeded sprite word is 0x80604020, so PSMT4HL samples 0.
+                const U mid=bank ? input[0] : 0x80604020u;
+                require((mem[address32(0x190*32u,1,0,0)/4]&0xffffffu)==(mid&0xffffffu),"indexed reader lost intermediate slot");
+            }
+        }
+        std::cout<<"PASS CT24 ordered backdrop bank="<<bank<<" readers="<<reader
+                 <<" upload=28 raster="<<28+reader<<" CLUT 28->"<<1+reader<<'\n';
+    }
+    g_dec_on=decode;
+}
+
 void direct_clut() {
+    ct24_backdrop_clut();
     constexpr U count=192, cbp0=0x3000, cbp1=0x3100, tbp=0x3400, fbp=0x1180;
     std::vector<U> input(kMemorySize/4,0x80202020u), seed(512);
     for (U i=0; i<512; ++i) seed[i]=0x90550000u+i;
@@ -54,4 +135,70 @@ void direct_clut() {
                  <<" raster="<<g_dispatches[kRaster]-rasters<<" paint_and_wait_ms="<<ms<<'\n';
     }
     std::cout<<"PASS direct CLUT, mixed sampler and partial overwrite, full VRAM and palette\n";
+
+    auto initial = input;
+    for (U i=0; i<16; ++i) initial[address32(0,1,i&7,i>>3)/4]=0x80412305u+i;
+    State s{}; s.prmodecont=s.colclamp=1; s.texa=128ull<<32|128;
+    s.prim=0x116;
+    auto &c=s.ctx[0];
+    c.frame=(10ull<<16)|(std::uint64_t(PSMCT24)<<24); // FBP=0 keeps region() covering CBP=0
+    c.test=(1ull<<16)|(2ull<<17); // ZTE, GEQUAL
+    c.scissor=(639ull<<16)|(447ull<<48);
+    c.tex0=tbp|(1ull<<14)|(std::uint64_t(PSMCT16)<<20)|(1ull<<34)|(1ull<<35);
+    const auto strip = [&](U x, U y, U z) {
+        Vertex v[2]{}; v[0].x=x*16; v[0].y=y*16; v[1].x=(x+1)*16; v[1].y=(y+1)*16;
+        for(auto &p:v) { p.r=p.g=p.b=p.a=128; p.z=z; }
+        ++g_setup_generation; draw(s,v,2);
+    };
+
+    c.zbuf=(1ull<<32)|1u; // ZMSK=1, Z32 one page past FRAME at the same coordinates
+    for (const bool alias : {false, true}) {
+        write_state(initial,1,seed);
+        const auto before_raster=g_dispatches[kRaster], before_clut=g_dispatches[kLoadClut];
+        const U y=alias?0u:96u;
+        constexpr U strips=64;
+        for (U x=0; x<strips;++x) {
+            strip(x,y,0xffffffffu);
+            load_clut(std::uint64_t(x&1u)<<56,0);
+        }
+        flush_all(); submit(); post::drain();
+        const bool scalar=alias || clut_batch_reference();
+        require(g_dispatches[kRaster]-before_raster==(scalar?strips:1u),"palette reads split disjoint strips or crossed a color writer");
+        if (!scalar) require(g_dispatches[kLoadClut]-before_clut==1,"disjoint partial palette loads were not grouped");
+        std::vector<U> mem,pal; U scale{}; read_state(mem,scale,pal);
+        const auto pixel=mem[address32(0,10,0,y)/4];
+        require(pixel!=initial[address32(0,10,0,y)/4],"test color write not visible");
+        require(pal[0]==(alias?pixel:initial[0]) && pal[16]==pal[0] && pal[32]==seed[32],
+                "palette lost the real color dependency or inherited slots");
+    }
+    std::cout<<"PASS disjoint depth-tested strips group across CLUT; palette source alias stays ordered\n";
+
+    // With FBP=ZBP=0 the Z32 swizzle moves (32,112) to the CT24 word
+    // at (0,96), in a different raster tile and far from CLUT page zero.
+    c.zbuf=1ull<<32;
+    const U writer=address32(0,10,0,96), reader=address32(0,10,32,112);
+    require(writer==0x3c000u && writer==(reader^(24u*256u)),"FRAME/Z32 alias fixture addresses");
+    constexpr U written=0x80000000u, reader_z=0x80101010u;
+    auto expected_palette=seed;
+    for (U i=0; i<16; ++i) expected_palette[i]=initial[address32(0,1,i&7,i>>3)/4];
+    for (const bool writer_first : {true, false}) {
+        write_state(initial,1,seed);
+        const auto before_raster=g_dispatches[kRaster], before_clut=g_dispatches[kLoadClut];
+        if (writer_first) strip(0,96,0xffffffffu); else strip(32,112,reader_z);
+        load_clut(0,0);
+        if (writer_first) strip(32,112,reader_z); else strip(0,96,0xffffffffu);
+        flush_all(); submit(); post::drain();
+        require(g_dispatches[kRaster]-before_raster==2,"disjoint CLUT merged aliased FRAME/Z32 raster work");
+        require(g_dispatches[kLoadClut]-before_clut==1,"FRAME/Z32 witness did not execute its CLUT load");
+
+        // CT24 clears RGB but preserves the high byte; only the reader that
+        // runs after that write can pass Z32 GEQUAL. ZMSK forbids depth writes.
+        auto expected=initial;
+        expected[writer/4]=written;
+        if (writer_first) expected[reader/4]=written;
+        std::vector<U> mem,pal; U scale{}; read_state(mem,scale,pal);
+        require(scale==1 && mem==expected,"FRAME/Z32 alias changed ordered VRAM result");
+        require(pal==expected_palette,"FRAME/Z32 alias changed disjoint CLUT or inherited entries");
+    }
+    std::cout<<"PASS FRAME/Z32 alias across disjoint CLUT: two rasters, ordered VRAM and intact palette\n";
 }

@@ -7,6 +7,8 @@ static bool gpu_on(){return true;}
 using Kick=void(*)(State &,const Vertex *);
 Kick title_replay=nullptr,fmv_kick=nullptr;
 bool g_new_game_replay=false; // native transition route is out of scope for the CPU transport fixture
+const at1_new_game_transition::OldBand *g_new_game_band_kick{};
+void report_new_game_band(const char *, unsigned) { std::abort(); }
 static bool trace_display(){return false;}
 void load_clut(std::uint64_t){}
 void feed_image(const std::uint8_t*,unsigned){}
@@ -17,6 +19,7 @@ bool draw(State&,int){return true;}
 void transfer(State&,std::uint64_t){}
 }
 namespace gpu {
+bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t>) { std::abort(); }
 // Not a GPU: record arguments at the actual CPU GS draw boundary.
 using Triangle=std::array<std::array<std::uint32_t,10>,3>;
 std::vector<Triangle> triangles;

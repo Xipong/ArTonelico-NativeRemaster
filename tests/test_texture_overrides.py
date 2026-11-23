@@ -51,6 +51,9 @@ class TextureOverrides(unittest.TestCase):
     def test_user_hd_streaming_preserves_draws_priorities_and_frame_budget(self):
         self.run_case('background')
 
+    def test_localization_startup_set_stays_resident_without_changing_precedence(self):
+        self.run_case('localization-startup')
+
     def test_corrupt_high_priority_replacement_never_falls_through(self):
         self.run_case('corrupt')
 
@@ -99,7 +102,7 @@ class TextureOverrides(unittest.TestCase):
 
     def test_runtime_mirrors_and_fixes_root_consumer(self):
         gpu = ROOT/'upstream/runtime/runtime/src/gs/gpu'
-        for name in ('at1_hd_textures.hpp', 'at1_hd_textures.cpp'):
+        for name in ('at1_dds_file.hpp', 'at1_hd_textures.hpp', 'at1_hd_textures.cpp'):
             self.assertEqual((ROOT/'native'/name).read_bytes(), (gpu/name).read_bytes(), name)
         self.assertIn('os::env("PS2_AT1_TEXTURE_FIXES_ROOT")', (gpu/'gpu.cpp').read_text())
 

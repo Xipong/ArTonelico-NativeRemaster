@@ -7,10 +7,13 @@ extern const char kHwShader[] = "inert module source for the CPU fixture";
 
 namespace {
 unsigned creates = 0, pushes = 0, pops = 0, polls = 0, releases = 0;
-unsigned material_creates[6]{};
+unsigned material_creates[11]{};
 bool deferred_failure = false;
 std::string_view startup_case;
 const auto owner = std::this_thread::get_id();
+std::mutex fake_create;
+unsigned batch_level = 0, batch_creates = 0;
+bool worker_seen = false;
 WGPUPopErrorScopeCallbackInfo pending = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
 int fake_device, fake_pipeline;
 auto device = reinterpret_cast<WGPUDevice>(&fake_device);
@@ -46,7 +49,8 @@ extern "C" WGPUShaderModule wgpuDeviceCreateShaderModule(WGPUDevice d, const WGP
     return modules++ == 0 ? token<WGPUShaderModule>() : token<WGPUShaderModule, 1>();
 }
 extern "C" WGPUComputePipeline wgpuDeviceCreateComputePipeline(WGPUDevice d, const WGPUComputePipelineDescriptor *desc) {
-    assert(d == device && text(desc->compute.entryPoint) == "pc_scene_canvas");
+    const auto name=text(desc->compute.entryPoint);
+    assert(d == device && (name == "pc_scene_canvas" || name == "pc_owned_sprite_import" || name == "pc_owned_sprite_export"));
     return token<WGPUComputePipeline>();
 }
 extern "C" void wgpuShaderModuleRelease(WGPUShaderModule module) {
@@ -69,42 +73,63 @@ extern "C" WGPUTextureView wgpuTextureCreateView(WGPUTexture texture, const WGPU
 }
 
 extern "C" void wgpuDevicePushErrorScope(WGPUDevice d, WGPUErrorFilter filter) {
-    assert(d == device && filter == WGPUErrorFilter_Validation);
-    assert(pushes == pops);
+    assert(d == device && std::this_thread::get_id() == owner);
+    if (startup_case.starts_with("batch-") && !creates) {
+        assert(batch_level < 2 && filter == (batch_level == 0 ? WGPUErrorFilter_OutOfMemory : WGPUErrorFilter_Validation));
+        ++batch_level;
+    } else {
+        assert(filter == WGPUErrorFilter_Validation && pushes == pops);
+    }
     ++pushes;
 }
 extern "C" WGPURenderPipeline wgpuDeviceCreateRenderPipeline(WGPUDevice d, const WGPURenderPipelineDescriptor *desc) {
-    assert(d == device && pushes == creates + 1 && std::this_thread::get_id() == owner);
-    assert(desc->fragment && desc->fragment->constantCount == 8);
+    assert(d == device);
+    if (batch_level) std::this_thread::sleep_for(delay);
+    std::lock_guard lock(fake_create);
+    if (batch_level) {
+        assert(batch_level == 2 && pushes == 2 && pops == 0);
+        ++batch_creates;
+        worker_seen |= std::this_thread::get_id() != owner;
+    } else {
+        assert((batch_creates ? pushes == pops + 1 : pushes == creates + 1) && std::this_thread::get_id() == owner);
+    }
+    assert(desc->fragment && desc->fragment->constantCount == 9);
     if (!startup_case.empty()) {
         assert(desc->layout == token<WGPUPipelineLayout>() && desc->vertex.module == token<WGPUShaderModule>());
         assert(desc->fragment->module == desc->vertex.module && text(desc->fragment->entryPoint) == "fs");
         assert(text(desc->vertex.entryPoint) == "vs" && desc->primitive.topology == WGPUPrimitiveTopology_TriangleList);
-        const bool fix = desc->fragment->constants[3].value == 1;
-        const bool subtract = desc->fragment->constants[2].value == 3;
+        const auto &constants=desc->fragment->constants;
+        const bool depth_only=constants[0].value==1, fix=constants[3].value==1, storage=constants[8].value==1;
+        const unsigned bmode=static_cast<unsigned>(constants[2].value);
+        const bool subtract=bmode==3, additive=bmode==2, snapshot=bmode==4, opaque=bmode==0 && !depth_only;
+        const bool gequal=desc->depthStencil && desc->depthStencil->depthCompare==WGPUCompareFunction_GreaterEqual;
         assert(desc->multisample.count == 1 && desc->multisample.mask == 0xffffffffu);
-        assert(desc->depthStencil->format == WGPUTextureFormat_Depth32Float &&
-               desc->depthStencil->depthCompare == (fix || subtract ? WGPUCompareFunction_GreaterEqual : WGPUCompareFunction_Always) &&
-               desc->depthStencil->depthWriteEnabled == WGPUOptionalBool_False);
+        assert(storage == !desc->depthStencil);
+        if (!storage) {
+            assert(desc->depthStencil->format == WGPUTextureFormat_Depth32Float &&
+                   desc->depthStencil->depthCompare == (gequal ? WGPUCompareFunction_GreaterEqual : WGPUCompareFunction_Always) &&
+                   desc->depthStencil->depthWriteEnabled == ((depth_only || opaque) ? WGPUOptionalBool_True : WGPUOptionalBool_False));
+        }
+        assert((!fix && !subtract && !depth_only) || gequal);
         const auto &target = *desc->fragment->targets;
-        assert(desc->fragment->targetCount == 1 && target.format == WGPUTextureFormat_RGBA8Unorm && target.writeMask == 7);
-        const std::string_view keys[] = {"DEPTH_ONLY", "ALPHA_ONLY", "BMODE", "BFAC", "BINV", "RND", "PC_SCENE_RGBA8", "PABE_PASS"};
-        const double rgba8 = desc->fragment->constants[6].value;
+        assert(desc->fragment->targetCount == 1 && target.format == WGPUTextureFormat_RGBA8Unorm && target.writeMask == (depth_only ? 0u : 7u));
+        const std::string_view keys[] = {"DEPTH_ONLY", "ALPHA_ONLY", "BMODE", "BFAC", "BINV", "RND", "PC_SCENE_RGBA8", "PABE_PASS", "STORAGE_DEPTH"};
+        const double rgba8 = constants[6].value;
         assert(rgba8 == 0 || rgba8 == 1);
-        const bool snapshot = desc->fragment->constants[2].value == 4;
-        const bool additive = desc->fragment->constants[2].value == 2;
-        if (snapshot) assert(rgba8 == 1 && !target.blend);
+        if (depth_only || opaque) assert(rgba8 == 0 && !target.blend);
+        else if (snapshot) assert(rgba8 == 1 && !target.blend);
         else if (additive || subtract) assert(rgba8 == 0 && target.blend &&
                                   target.blend->color.operation == (subtract ? WGPUBlendOperation_ReverseSubtract : WGPUBlendOperation_Add) &&
                                   target.blend->color.srcFactor == WGPUBlendFactor_One && target.blend->color.dstFactor == WGPUBlendFactor_One);
         else assert(target.blend && target.blend->color.operation == WGPUBlendOperation_Add &&
                     target.blend->color.srcFactor == WGPUBlendFactor_SrcAlpha &&
                     target.blend->color.dstFactor == WGPUBlendFactor_OneMinusSrcAlpha);
-        assert(!fix || additive);
+        assert(!fix || additive || subtract);
         if (target.blend) assert(target.blend->alpha.operation == WGPUBlendOperation_Add &&
                                  target.blend->alpha.srcFactor == WGPUBlendFactor_One && target.blend->alpha.dstFactor == WGPUBlendFactor_Zero);
-        ++material_creates[subtract ? 5 : fix ? 4 : snapshot ? 2 : additive ? 3 : unsigned(rgba8)];
-        const double values[] = {0, 0, snapshot ? 4.0 : subtract ? 3.0 : additive ? 2.0 : 1.0, double(fix), 0, 0.496f, rgba8, 0};
+        ++material_creates[storage ? 4 : subtract ? (fix ? 10 : 6) : fix ? 5 : snapshot ? 2 : additive ? 3 :
+                           depth_only ? 9 : opaque ? 7 : gequal ? 8 : unsigned(rgba8)];
+        const double values[] = {double(depth_only), 0, double(bmode), double(fix), 0, 0.496f, rgba8, 0, double(storage)};
         for (unsigned i = 0; i < std::size(keys); ++i) {
             assert(text(desc->fragment->constants[i].key) == keys[i]);
             assert(desc->fragment->constants[i].value == values[i]);
@@ -115,7 +140,17 @@ extern "C" WGPURenderPipeline wgpuDeviceCreateRenderPipeline(WGPUDevice d, const
     return handle;
 }
 extern "C" WGPUFuture wgpuDevicePopErrorScope(WGPUDevice d, WGPUPopErrorScopeCallbackInfo cb) {
-    assert(d == device && creates == pops + 1 && cb.mode == WGPUCallbackMode_AllowProcessEvents);
+    assert(d == device && cb.mode == WGPUCallbackMode_AllowProcessEvents && std::this_thread::get_id() == owner);
+    if (batch_level) {
+        assert(batch_creates == 11 && creates == 11 && worker_seen);
+        const bool reject = batch_level == 2 && startup_case == "batch-retry";
+        --batch_level;
+        ++pops;
+        cb.callback(WGPUPopErrorScopeStatus_Success, reject ? WGPUErrorType_Validation : WGPUErrorType_NoError,
+            {}, cb.userdata1, cb.userdata2);
+        return {};
+    }
+    assert(batch_creates ? pushes == pops + 1 : creates == pops + 1);
     ++pops;
     if (deferred_failure) pending = cb;
     else cb.callback(WGPUPopErrorScopeStatus_Success, WGPUErrorType_NoError, {}, cb.userdata1, cb.userdata2);
@@ -149,6 +184,16 @@ int main(int argc, char **argv) {
     if (argc > 1) {
         startup_case = argv[1];
         ctx.gs_shader = kHwShader;
+        if (startup_case.starts_with("batch-")) {
+            assert(init_scene(ctx));
+            prepare_scene_pipelines(true);
+            const bool retry = startup_case == "batch-retry";
+            assert(creates == (retry ? 22u : 11u) && pushes == (retry ? 13u : 2u) && pops == pushes);
+            assert(batch_level == 0 && polls == 0 && releases == (retry ? 11u : 0u));
+            assert(g_gpu.pipelines.size() == 11);
+            for (unsigned n : material_creates) assert(n == 1 + unsigned(retry));
+            return 0;
+        }
         const bool recovered = startup_case == "startup-recovered";
         const bool rejected = startup_case == "startup-retry" || recovered;
         const bool disabled = startup_case == "startup-disabled";
@@ -170,29 +215,44 @@ int main(int argc, char **argv) {
         setup[7] = 0x44u << 12; // (Cs - Cd) * As + Cd
         auto overlay = classify(setup, true);
         assert(overlay.ok);
-        const PipelineSite observed[] = {{1310, 7, 0, 0, 4480}, {30226, 6, 180, 93, 4480}, {1309, 2, 0, 0, 4480}, {1342, 7, 10, 10, 4480}, {30529, 24, 203, 101, 4480}, {24502, 2, 13, 13, 0}};
-        const unsigned keys[] = {0x00007035u, 0x00807035u, 0x04807034u, 0x00107013u, 0x00507213u, 0x00207313u};
+        const PipelineSite observed[] = {{1310, 7, 0, 0, 4480}, {30226, 6, 180, 93, 4480}, {1309, 2, 0, 0, 4480},
+            {1342, 7, 10, 10, 4480}, {1342, 7, 10, 10, 4480}, {30529, 24, 203, 101, 4480}, {24502, 2, 13, 13, 0},
+            {7, 0, 0, 0, 4480}, {8182, 2, 2, 2, 0}, {8182, 2, 2, 2, 0}, {33985, 16, 0, 0, 0}};
+        const unsigned keys[] = {0x00007035u, 0x00807035u, 0x04807034u, 0x00107013u, 0x08107013u,
+            0x00507213u, 0x00207313u, 0x00007802u, 0x00017a35u, 0x00037a35u, 0x00607313u};
         static_assert(std::size(observed) == nvariants && std::size(keys) == nvariants);
         const auto variant = [&](unsigned i) {
-            if (i == 3) {
+            if (i == 3 || i == 4) {
                 unsigned state[40]{};
                 state[0] = 8u | 2048u; state[3] = 1;
                 state[7] = 0x48u << 12; // Cs * As + Cd, no depth test or write
-                return classify(state, true);
+                auto look=classify(state, true);
+                look.storage_depth=i==4;
+                return look;
             }
-            if (i == 4 || i == 5) {
+            if (i == 5 || i == 6 || i == 10) {
                 unsigned state[40]{};
                 state[0] = 8u | 32u | 512u | 2048u; // ABE, masked Z write, ZTE, COLCLAMP
                 state[3] = 1;                         // CT24
                 state[6] = 0x31;                      // Z24
                 state[7] = (0x68u << 12) | (2u << 8); // (Cs - 0) * FIX + Cd; GEQUAL
-                if (i == 5) state[7] = (0x42u << 12) | (2u << 8); // Cd - Cs * As; GEQUAL
+                if (i == 6) state[7] = (0x42u << 12) | (2u << 8); // Cd - Cs * As; GEQUAL
+                if (i == 10) state[7] = (0x62u << 12) | (2u << 8); // Cd - Cs * FIX; GEQUAL
                 state[9] = 64;
                 const auto half = classify(state, true);
                 state[9] = 128; // the FIX value is per draw, not a pipeline variant
                 const auto full = classify(state, true);
                 assert(half.ok && full.ok && pipe_key(half,false,false) == pipe_key(full,false,false));
                 return half;
+            }
+            if (i >= 7) {
+                unsigned state[40]{};
+                state[0]=512u|2048u; state[3]=1; state[6]=0x31; state[7]=1u<<8;
+                if (i!=7) {
+                    state[0]|=8u|64u; // ABE, ATE, unmasked Z write
+                    state[7]=(0x44u<<12)|(2u<<8)|(2u<<4)|5u;
+                }
+                return classify(state,true);
             }
             auto state=overlay;
             state.scene_rgba8 = i != 0;
@@ -201,15 +261,15 @@ int main(int argc, char **argv) {
         };
         if (recovered) deferred_failure = false;
         for (unsigned i = 0; i < std::size(keys); ++i) {
-            assert(pipe_key(variant(i), false, false) == keys[i]);
+            assert(pipe_key(variant(i), i==9, false) == keys[i]);
             if (!rejected) assert(g_gpu.pipelines.at(keys[i]) == handle);
-            assert(live::pipelines_ok(variant(i), observed[i]) == (!rejected || recovered));
+            assert(bool(pipeline_for(variant(i),i==9,false,&observed[i])) == (!rejected || recovered));
         }
         // After an optional failure, admission can still succeed. Its result
         // (including an actual rejection) is cached on the next draw.
         deferred_failure = false;
         for (unsigned i = 0; i < std::size(keys); ++i) {
-            assert(live::pipelines_ok(variant(i), observed[i]) == (!rejected || recovered));
+            assert(bool(pipeline_for(variant(i),i==9,false,&observed[i])) == (!rejected || recovered));
             assert(material_creates[i] == 1 + unsigned(rejected));
         }
         assert(creates == nvariants * (1 + unsigned(rejected)));

@@ -4,6 +4,8 @@ agent-storage run --task at-launcher-tests --keep out/launcher-tests.json -- \
   agent-python -B tests/test_port_launcher.py [--player <private EXE>] [--real-game-data <own component directory>]
 The test-only build pins a generated ELF hash at compile time. Production has no
 runtime source-check override and must reject the same synthetic boot.elf.
+Run the full suite from WSL Python (Windows child processes, POSIX fixture links).
+Use --case for an exact case without disabling any assertions in it.
 """
 from __future__ import annotations
 import argparse
@@ -60,14 +62,24 @@ def native_json(exe, *args, env=None, cwd=None):
 
 
 SOURCE_BINDINGS = ('native/port_launcher.cpp', 'native/at1_player_settings.hpp',
+                   'upstream/runtime/host/presentation.hpp',
+                   'native/at1_font_profiles.hpp', 'assets/fonts/profiles.json',
                    'native/at1_battle_text.hpp', 'native/at1_named_text.hpp',
                    'native/at1_utf8.hpp', 'config/launcher-defaults.ini')
 LIBRARIES = ('-lbcrypt', '-lshell32', '-luser32')
 EXPECTED_ELF = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 CALLBACK_SOURCE = r"""
 #define AT1_EMBEDDED_PLAYER
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
 #include <memory>
+// Retain the real error and exit code, but never open a startup dialog in
+// this callback-only fixture, even when testing the argv[0]-only path.
+static int WINAPI fixture_message_box(HWND, LPCWSTR, LPCWSTR, UINT) { return IDCANCEL; }
+#define MessageBoxW fixture_message_box
 #include "@LAUNCHER_SOURCE@"
+#undef MessageBoxW
 port::W env_value(const wchar_t *name) {
     DWORD n = GetEnvironmentVariableW(name, nullptr, 0);
     if (!n) return L"";
@@ -77,14 +89,15 @@ int observe_game(int argc, char **argv) {
     std::vector<port::W> args;
     for (int i = 0; i < argc; ++i) args.push_back(port::wide(argv[i]));
     port::W cwd(32768, L'\0'); DWORD n = GetCurrentDirectoryW(DWORD(cwd.size()), cwd.data()); cwd.resize(n);
-    std::string out = "{\"cwd\":" + port::json(cwd) + ",\"argv\":[";
+    std::string out = "{\"cwd\":" + port::json(cwd) +
+        ",\"interpolation_hz\":" + std::to_string(host_presentation::interpolation_hz()) + ",\"argv\":[";
     bool first = true;
     for (auto &arg : args) { if (!first) out += ','; first = false; out += port::json(arg); }
     out += "],\"environment\":{"; first = true;
     for (auto key : {L"PS2_GS", L"PS2_GPU_BACKEND", L"PS2_NATIVE_SNAPSHOT", L"PS2_NATIVE_TEXTURES", L"PS2_AT1_TEXTURE_LOCALE_ROOT", L"PS2_GS_BACKEND", L"PS2_PCSX2_GS_DLL", L"PS2_PCSX2_GS_RESOURCES", L"PS2_PCSX2_GS_CACHE",
                     L"PS2_PCSX2_GS_TEXTURES", L"PS2_EE_LIVE", L"PS2_VU_LIVE", L"PS2_WINDOW_WIDTH", L"PS2_WINDOW_HEIGHT",
                     L"PS2_FULLSCREEN", L"PS2_SCALE", L"PS2_RENDER_PERCENT", L"PS2_WINDOW_TITLE", L"PS2_PCSX2_GS_SNAPSHOT",
-                    L"PS2_PLAYER_SETTINGS", L"PS2_PLAYER_MENU", L"PS2_PRESENT_FPS", L"PS2_CURSOR_SCALE", L"PS2_NO_LIMIT", L"PS2_PC_DEFAULT_CARD", L"PS2_VU_CXX", L"PS2_PAD_SCRIPT", L"DOD_TEST", L"SDL_AUDIODRIVER", L"SDL_VIDEODRIVER", L"AT1_LOSSLESS_MUSIC",
+                    L"PS2_PLAYER_SETTINGS", L"PS2_PLAYER_MENU", L"PS2_PRESENT_FPS", L"PS2_GPU_MIDPOINT_PRESENT", L"PS2_CURSOR_SCALE", L"PS2_NO_LIMIT", L"PS2_PC_DEFAULT_CARD", L"PS2_VU_CXX", L"PS2_PAD_SCRIPT", L"DOD_TEST", L"SDL_AUDIODRIVER", L"SDL_VIDEODRIVER", L"AT1_LOSSLESS_MUSIC",
                     L"PS2_AT1_TEXT_PACKAGE", L"PS2_AT1_TEXT_SOURCE", L"PS2_AT1_TEXT_MODE", L"PS2_AT1_TEXT_FONT_PROFILE",
                     L"PS2_AT1_TEXT_FONT", L"PS2_AT1_TEXT_PROPORTIONAL", L"PS2_AT1_UI_PACKAGE", L"PS2_AT1_NATIVE_LABELS",
                     L"PS2_AT1_NATIVE_BATTLE_NAMES", L"PS2_AT1_NATIVE_BATTLE_COMMANDS",
@@ -148,6 +161,7 @@ class LauncherTests(unittest.TestCase):
             target = cls.fixture / 'assets/fonts' / font
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(b'synthetic font; callback does not rasterize glyphs')
+        shutil.copy2(PROJECT / 'assets/fonts/profiles.json', cls.fixture / 'assets/fonts/profiles.json')
         cls.text_package = cls.fixture / 'optional пакет.at1ru'
         cls.text_package.write_bytes(b'synthetic package; embedded callback observes environment only')
         cls.ru_story = cls.fixture / 'localization/ru-opening/opening.at1ru'
@@ -231,6 +245,40 @@ class LauncherTests(unittest.TestCase):
         diagnostic, plan = native_json(exe, '--dry-run', '--frames', '1', env=env)
         self.assertEqual(diagnostic.returncode, 0, plan)
         self.assertEqual(plan['environment']['PS2_PLAYER_MENU'], '0')
+
+    def test_saved_interpolation_is_a_host_request_not_an_environment_mode(self):
+        data = self.root / 'motion-settings'
+        data.mkdir()
+        data_arg = ('--user-data', builder.winpath(data))
+        ini = data / 'player-settings.ini'
+        env = self.winenv.copy()
+        env['PS2_GPU_MIDPOINT_PRESENT'] = '1'  # inherited QA flag is stripped
+        env['WSLENV'] += ':PS2_GPU_MIDPOINT_PRESENT'
+        r, plan = self.call('--dry-run', *data_arg, env=env)
+        self.assertEqual(r.returncode, 0, plan)
+        self.assertEqual(plan['interpolation_hz'], 0)
+        bad = '[launcher]\ninterpolation_hz=60\n'
+        ini.write_text(bad, encoding='utf-8')
+        r, plan = self.call('--dry-run', *data_arg, env=env)
+        self.assertEqual(r.returncode, 2, plan)
+        self.assertIn('interpolation_hz', plan['error'])
+        self.assertEqual(ini.read_text(encoding='utf-8'), bad)
+        good = '[launcher]\ninterpolation_hz=240\nfps_limit=60\n'
+        ini.write_text(good, encoding='utf-8')
+        r, plan = self.call('--dry-run', *data_arg, env=env)
+        self.assertEqual(r.returncode, 0, plan)
+        self.assertEqual(plan['interpolation_hz'], 240)
+        self.assertEqual(plan['environment']['PS2_PRESENT_FPS'], '60')
+        self.assertNotIn('PS2_GPU_MIDPOINT_PRESENT', plan['environment'])
+        self.assertEqual(list(data.iterdir()), [ini])
+        r, payload = self.call(*data_arg, env=env)
+        self.assertEqual(r.returncode, 37, payload)
+        log = data / 'logs' / Path(payload['log'].replace('\\', '/')).name
+        observation = json.loads(log.read_text(encoding='utf-8'))
+        self.assertEqual(observation['interpolation_hz'], 240)
+        self.assertEqual(observation['environment']['PS2_PRESENT_FPS'], '60')
+        self.assertEqual(observation['environment']['PS2_GPU_MIDPOINT_PRESENT'], '')
+        self.assertEqual(ini.read_text(encoding='utf-8'), good)
 
     def test_ordinary_and_diagnostic_plans_disable_legacy_overlay_explicitly(self):
         data = self.root / 'overlay-free plans'; data.mkdir()
@@ -455,11 +503,31 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(payload['boot_elf'], builder.winpath(elf))
         self.assertEqual(payload['disc_layout'], builder.winpath(layout))
         self.assertEqual(payload['elf_bytes'], len(ELF))
+        self.assertEqual(payload['bytes_read'], len(ELF))
         self.assertNotIn('iso', payload)
         self.assertNotIn('iso_bytes', payload)
         self.assertFalse(payload['launched'])
         self.assertFalse((self.fixture / 'user-data').exists())
         self.assertEqual({p: (p.stat().st_mtime_ns, p.read_bytes()) for p in before}, before)
+
+    def test_component_source_refuses_reparse_paths(self):
+        for name in ('boot.elf', 'disc.at1layout', 'directory'):
+            with self.subTest(name=name):
+                outside = make_bundle(self.root / ('real-' + name))
+                if name == 'directory':
+                    data = self.root / 'linked-source'
+                    os.symlink(outside, data, target_is_directory=True)
+                else:
+                    data = make_bundle(self.root / ('linked-' + name))
+                    (data / name).unlink()
+                    os.symlink(outside / name, data / name)
+                path = builder.winpath(data.parent) + '\\' + data.name
+                for mode in ('--validate', '--dry-run'):
+                    result, payload = self.call(mode, '--game-data', path)
+                    self.assertEqual(result.returncode, 2, payload)
+                    self.assertIn('symlinks/junctions', payload['error'])
+                    self.assertFalse(payload['launched'])
+                self.assertFalse((self.fixture / 'user-data').exists())
 
     def test_native_default_routes_source_bound_options_without_gs(self):
         config = self.root / 'native-default.ini'
@@ -901,6 +969,26 @@ class LauncherTests(unittest.TestCase):
             log = data / 'logs' / Path(receipt['log'].replace('\\', '/')).name
             self.assertEqual(json.loads(log.read_text(encoding='utf-8'))['environment'][key], expected)
 
+    def test_game_backend_selection_without_a_frame_limit(self):
+        key, opt = 'PS2_GPU_BACKEND', '--gpu-backend'
+        inherited = dict(self.winenv, PS2_GPU_BACKEND='inherited-backend')
+        if os.name != 'nt':
+            inherited['WSLENV'] += ':PS2_GPU_BACKEND'
+        for backend, expected in (('dx12', 'dx12'), ('vulkan', 'vulkan'), ('auto', '')):
+            dry, plan = self.call('--dry-run', opt, backend, env=inherited)
+            self.assertEqual(dry.returncode, 0, plan)
+            self.assertEqual(plan['environment'].get(key, ''), expected)
+            data = self.root / ('unbounded backend ' + backend)
+            data.mkdir()
+            ret, receipt = self.call('--user-data', builder.winpath(data), opt, backend, env=inherited)
+            self.assertEqual(ret.returncode, 37, receipt)
+            log = data / 'logs' / Path(receipt['log'].replace('\\', '/')).name
+            self.assertEqual(json.loads(log.read_text(encoding='utf-8'))['environment'][key], expected)
+        for args in [(opt, ''), (opt, 'dx11'), (opt, 'dx12', '--frames', '600', '--qa-gpu-backend', 'vulkan')]:
+            ret, receipt = self.call('--dry-run', *args)
+            self.assertEqual(ret.returncode, 2, receipt)
+            self.assertIn('gpu-backend', receipt['error'])
+
     def test_unclamped_title_control_requires_bounded_capture(self):
         key = 'PS2_AT1_TITLE_ORIGINAL'
         opt = '--qa-title-unclamped'
@@ -1073,6 +1161,34 @@ class LauncherTests(unittest.TestCase):
         finally:
             missing.rename(font)
         self.assertFalse((self.fixture / 'user-data').exists())
+
+    def test_font_catalog_changes_selection_and_bad_catalog_keeps_japanese(self):
+        path = self.fixture / 'assets/fonts/profiles.json'
+        original = path.read_bytes()
+        try:
+            catalog = json.loads(original)
+            catalog['default_profile'] = 'pt-serif-caption'
+            path.write_text(json.dumps(catalog), encoding='utf-8')
+            result, payload = self.call('--dry-run', *self.text_args())
+            self.assertEqual(result.returncode, 0, payload)
+            self.assertEqual(payload['environment']['PS2_AT1_TEXT_FONT_PROFILE'], 'pt-serif-caption')
+            self.assertEqual(payload['environment']['PS2_AT1_TEXT_FONT'],
+                             builder.winpath(self.fixture / catalog['profiles'][1]['file']))
+            self.assertEqual(payload['environment']['PS2_PLAYER_RU_AVAILABLE'], '1')
+            for data in [b'{', None]:
+                if data is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(data)
+                result, payload = self.call('--dry-run')
+                self.assertEqual(result.returncode, 0, payload)
+                self.assertNotIn('PS2_PLAYER_RU_AVAILABLE', payload['environment'])
+                self.assertNotIn('PS2_AT1_TEXT_FONT_PROFILE', payload['environment'])
+                result, payload = self.call('--dry-run', '--language', 'ru-opening')
+                self.assertEqual(result.returncode, 2, payload)
+                self.assertIn('assets/fonts/profiles.json', payload['error'])
+        finally:
+            path.write_bytes(original)
 
     def test_optional_text_native_child_explicit_and_default_inert(self):
         text_keys = ['PS2_AT1_TEXT_' + name for name in ['PACKAGE', 'SOURCE', 'MODE', 'FONT_PROFILE', 'FONT', 'PROPORTIONAL']] + ['PS2_AT1_UI_PACKAGE']
@@ -1428,6 +1544,7 @@ class LauncherTests(unittest.TestCase):
         for target, args in [(self.ru_story, ['--language', 'ru-opening']),
                              (self.ru_ui, ['--language', 'ru-opening']),
                              (self.ru_story.parent, ['--language', 'ru-opening']),
+                             (self.fixture / 'assets/fonts/profiles.json', ['--language', 'ru-opening']),
                              (self.fixture / 'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf', ['--language', 'ru-opening'])]:
             with self.subTest(target=target):
                 saved = target.with_name(target.name + '.saved')
@@ -1642,8 +1759,27 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, payload)
         self.assertEqual(stat(), before)
         self.assertEqual(payload['elf_sha256'], EXPECTED_ELF)
+        self.assertEqual(payload['bytes_read'], paths[0].stat().st_size)
         self.assertFalse(payload['launched'])
         RESULTS.append({'real_component_data_readonly': {'result': payload, 'size_mtime_mode_unchanged': True}})
+
+        # Same accepted header and size, changed final byte (>9 MiB from the
+        # prefix). The production launcher must hash through the last chunk.
+        tampered = self.root / 'boot-tail-changed'
+        tampered.mkdir()
+        shutil.copyfile(paths[0], tampered / 'boot.elf')
+        shutil.copyfile(paths[1], tampered / 'disc.at1layout')
+        with (tampered / 'boot.elf').open('r+b') as boot:
+            boot.seek(-1, os.SEEK_END)
+            last = boot.read(1)
+            boot.seek(-1, os.SEEK_END)
+            boot.write(bytes([last[0] ^ 1]))
+        out = self.root / 'boot-tail-no-writes'
+        result, payload = self.call('--dry-run', '--game-data', builder.winpath(tampered),
+                                    '--user-data', builder.winpath(out), production=True)
+        self.assertEqual(result.returncode, 2, payload)
+        self.assertIn('source-mismatch', payload['error'])
+        self.assertFalse(out.exists())
 
 
 if __name__ == '__main__':

@@ -194,6 +194,196 @@ def system_widget_prefix(binding):
 
 
 
+MENU_DRAW = '''    { const int native = ps2::at1_ui_text::draw_menu_label(c, at1_main_labels, at1_system_labels, at1_item_names, at1_label_pairs);
+      if (native == 2) return;
+      if (native == 1) {
+        c.r[4].d[0] = c.r[23].d[0];
+        c.r[31].d[0] = 0x0013233Cu;
+        if (depth < kMaxDepth) unit_0001(c, 259u, depth + 1u);
+        else { c.pc = 0x0010694Cu; return; }
+        if (c.pc != 0x0013233Cu) [[unlikely]] return;
+        goto L_0013233C;
+      }
+    }
+'''
+
+DIALOGUE_DECLARATIONS = '''namespace ps2::at1_ui_text {
+bool begin_dialogue(Cpu &, std::span<const MenuCodepoint>);
+bool dialogue_glyph(Cpu &);
+int finish_dialogue(Cpu &, bool, std::span<const MenuCodepoint>);
+}
+'''
+DIALOGUE_EDITS = {
+    '    st8((c.r[29].w[0] + 28u), static_cast<std::uint8_t>(0u));\n'
+    '    c.budget -= 7;\n'
+    '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x00132378u);':
+        ('    c.budget -= 7;\n',
+         '    if (ps2::at1_ui_text::begin_dialogue(c, at1_label_pairs)) goto L_001323A8;\n'),
+    'L_00131F64:\n': ('L_00131F64:\n', '    if (ps2::at1_ui_text::dialogue_glyph(c)) return;\n'),
+    'L_001324D4:\n': ('L_001324D4:\n', '''    { const int native = ps2::at1_ui_text::finish_dialogue(c, false, at1_label_pairs);
+      if (native == 2) goto L_001324FC;
+      if (native == 1) {
+        c.r[4].d[0] = c.r[17].d[0];
+        c.r[31].d[0] = 0x001324E0u;
+        if (depth < kMaxDepth) unit_0001(c, 259u, depth + 1u);
+        else { c.pc = 0x0010694Cu; return; }
+        if (c.pc != 0x001324E0u) [[unlikely]] return;
+        goto L_001324E0;
+      }
+    }
+'''),
+    'L_001324E0:\n': ('L_001324E0:\n',
+        '    if (ps2::at1_ui_text::finish_dialogue(c, true, at1_label_pairs)) goto L_001324FC;\n'),
+}
+DIALOGUE_AOT = (
+    ('000C', 0x131f64, 0x13233c, '6d875af2df94b0fc2a88905e245a3196ad7c8dd8a068719b0baa8d007be8484f'),
+    ('000C', 0x133128, 0x13336c, '18fbd06d06012ad99b4737b52ec585668627e4e2e7c6f1450a4575a8147734ae'),
+    ('000F', 0x13e7bc, 0x13e918, '270fdb428a43f672bfc8cc8e3c720db01ed94cebd8966404b9bce781734e6208'),
+)
+
+
+def validate_dialogue_draw(sources, image):
+    for unit, lo, hi, digest in DIALOGUE_AOT:
+        source = sources[f'unit_{unit}.cpp']
+        begin, end = f'L_{lo:08X}:\n', f'L_{hi:08X}:\n'
+        if (source.count(begin) != 1 or source.count(end) != 1 or
+                sha(source[source.index(begin):source.index(end)].encode()) != digest):
+            raise ValueError(f'native dialogue owner AOT drift at {lo:08X}')
+    source = sources['unit_000C.cpp']
+    table = re.search(r'const std::uint16_t entries_000C\[4096\] = \{(.*?)\n\};', source, re.S)
+    values = [int(value) for value in re.findall(r'\d+', table.group(1))] if table else []
+    if (len(values) != 4096 or values[(0x1324e0-0x130000)//4] != 193 or
+            source.count('case 193u: goto L_001324E0;') != 1 or
+            any(image.u32(site) != (0x0c000000 | target >> 2)
+                for site, target in ((0x13e8b8, 0x13233c), (0x13e9b8, 0x13e7bc)))):
+        raise ValueError('native dialogue caller/flush continuation drift')
+
+
+def instrument_dialogue_draw(source):
+    for seam, (after, insert) in DIALOGUE_EDITS.items():
+        if source.count(seam) != 1 or insert in source:
+            raise ValueError('native dialogue insertion seam drift')
+        source = source.replace(seam, seam.replace(after, after + insert, 1), 1)
+    return source
+
+
+def inverse_dialogue_draw(source):
+    for _, insert in DIALOGUE_EDITS.values():
+        if source.count(insert) != 1:
+            raise ValueError('native dialogue inverse seam drift')
+        source = source.replace(insert, '', 1)
+    return source
+
+
+def menu_draw_prefix(profile, image, system):
+    # JALs authenticating the live saved-return chain in the native owner.
+    for address, target in ((0x117638, 0x13233c), (0x1163ec, 0x116588), (0x119074, 0x1163b0),
+                            (0x2bedec, 0x119060), (0x11e4e0, 0x119060), (0x11e428, 0x11e444),
+                            (0x2cda88, 0x11e3d4), (0x2c0700, 0x185120), (0x2c09b0, 0x1163b0),
+                            (0x2c18ec, 0x2c0624), (0x2c22cc, 0x2c189c), (0x327d2c, 0x2c22a4),
+                            (0x2bf68c, 0x2c189c)):
+        if image.u32(address) != (0x0c000000 | (target >> 2)):
+            raise ValueError('native menu label caller drift')
+    card = 0x418230
+    name = card + 2 * 48
+    if (image.u32(0xa2cdc8) != 0x2c06f4 or image.u32(0x96814c) != 0x117164 or
+            [image.u32(card + o) for o in (0,12,16,20)] != [0x411020,14,192,94] or
+            [image.u32(name + o) for o in (4,12,16,20,24)] != [0x90011,15,0,0,0x94d2b8]):
+        raise ValueError('native Items target card/name template drift')
+    table = profile.menu_evidence['label_table']
+    rows = [struct.unpack('<II', image.read(int(table['address'], 16) + i * 8, 8))
+            for i in range(table['rows'])]
+    if [i for _, i in rows] != list(range(4,18)):
+        raise ValueError('native field menu ID order drift')
+    stock = system['widgets']
+    for offset in system['layout']['choices']:
+        if int.from_bytes(image.read(stock + offset - 12, 2), 'little') != 16:
+            raise ValueError('native System value widget is not type 16')
+    # The retail list authenticates character identities, not pixels/metrics.
+    # Keep CP932 decoding exact and deterministic even on non-Windows builders.
+    codepoints = {}
+    for pair in sorted(set(struct.unpack('>2279H', image.read(0x644ef0, 4558)))):
+        try:
+            text = pair.to_bytes(2, 'big').decode('cp932')
+        except UnicodeDecodeError:
+            continue
+        if len(text) == 1 and pair >= 0x8000:
+            scalar = ord(text)
+            if 0x20 <= scalar < 0xd800 or 0xf900 <= scalar <= 0xffff:
+                codepoints[pair] = scalar
+
+    def row(source):
+        raw = image.read(source,17).split(b'\0',1)
+        if len(raw)!=2 or not raw[0] or len(raw[0])%2:
+            raise ValueError('native menu original is not a bounded plain C-string')
+        pairs = struct.unpack(f'>{len(raw[0])//2}H',raw[0])
+        if not all(p in codepoints for p in pairs):
+            raise ValueError('native menu source pair missing from bound CP932 character map')
+        return f'    {{{source}u, {{{", ".join(f"{p}u" for p in pairs)}}}}},\n'
+
+    main = ''.join(row(source) for source, _ in rows)
+    values = ''.join(row(source) for source in sorted({s for choice in system['choice_sources'] for s in choice}))
+    names = ''.join(row(image.u32(0x6f2028 + slot * 4)) for slot in range(8))
+    encoded = [f'{{0x{pair:04x}u,0x{scalar:04x}u}},' for pair, scalar in codepoints.items()]
+    codec = '\n'.join('    ' + ' '.join(encoded[i:i+8]) for i in range(0, len(encoded), 8))
+    return (DIALOGUE_DECLARATIONS + 'namespace {\nconstexpr ps2::at1_ui_text::MenuLabel at1_main_labels[]{\n' + main +
+            '};\nconstexpr ps2::at1_ui_text::MenuLabel at1_system_labels[]{\n' + values +
+            '};\nconstexpr ps2::at1_ui_text::MenuLabel at1_item_names[]{\n' + names +
+            '};\nconstexpr ps2::at1_ui_text::MenuCodepoint at1_label_pairs[]{\n' + codec + '\n};\n}\n')
+
+
+# Bounded original bodies: actor lookup and publication, both card owners,
+# grid/list stack provenance, type-15 geometry and the draw continuation.
+ITEM_NAMES_AOT = (
+    ('006F', 0x2bf688, 0x2bf694, '0812aaaaf6db6e7e571e6e307144ed54ef4b33f1cd69bb43d4ff162f36226e6d'),
+    ('0021', 0x185120, 0x185170, 'd0ef4216127030ccf5db6e71a76cacb13056dc8629b29c1066468b76bc03d9f7'),
+    ('0070', 0x2c0624, 0x2c07c8, '451e9bb9b580dec262f5248322d847915810f78d3b0bf978ef4829c5db271273'),
+    ('0070', 0x2c09a4, 0x2c09b8, '60d46ff7c5b2693653dcd95e077131d98c2e9dd030165a881f8cbe43afbe254f'),
+    ('0070', 0x2c189c, 0x2c1928, 'e2ac3cb5a9247b4902c894b3c6b19a7983e34c0c059f58c2642dc40a4434dbf3'),
+    ('0070', 0x2c22c8, 0x2c22e8, 'ca1045dd21988abfbf8a6ef03fb09b9d1ad6261adcf3267b0aa56db9a7fde0b0'),
+    ('0005', 0x1163b0, 0x116420, '1ac40f29ea7014bccf61bab16cff81da9f7d0407ff0a64e00a8daeca34227b4e'),
+    ('0005', 0x117164, 0x11724c, 'ff18e720ff92dce74c1e643dab0fed11584bfda75ca1980981b117164f7dca83'),
+    ('0005', 0x117638, 0x117648, 'a09846d8eb0da547c4c758feb1794d28527db0b33ace224fde34c59727475ae4'),
+)
+
+
+def validate_item_names(sources):
+    for unit, lo, hi, digest in ITEM_NAMES_AOT:
+        source = sources.get(f'unit_{unit}.cpp', '')
+        begin, end = f'L_{lo:08X}:\n', f'L_{hi:08X}:\n'
+        if source.count(begin) != 1 or source.count(end) != 1:
+            raise ValueError(f'native actor card AOT drift at {lo:08X}')
+        body = source[source.index(begin):source.index(end)]
+        if lo == 0x2c22c8:
+            # recipe_pointer observes the Items-grid return in production.
+            # Invert only that exact predecessor at its original label, in
+            # this validation copy. Keep the emitted unit byte-for-byte.
+            label = 'L_002C22D4:\n'
+            observe = ('    ps2::at1_desktop_pointer::session().items_target_observe(c, 0x2c22d4u, '
+                       'std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n')
+            body = body.replace(label + observe, label, 1)
+        if sha(body.encode()) != digest:
+            raise ValueError(f'native actor card AOT drift at {lo:08X}')
+
+
+def validate_menu_draw(source):
+    begin, end = 'L_0013233C:\n', 'L_00132510:\n'
+    if (source.count(begin) != 1 or source.count(end) != 1 or
+            sha(source[source.index(begin):source.index(end)].encode()) !=
+            'b2a2fc59df28f1889cc153374fbbb0c2ddc58da248d622219bb1fe4b9057bae7'):
+        raise ValueError('native menu original draw body drift')
+    table = re.search(r'const std::uint16_t entries_000C\[4096\] = \{(.*?)\n\};', source, re.S)
+    values = [int(value) for value in re.findall(r'\d+', table.group(1))] if table else []
+    if len(values)!=4096 or values[(0x13233c-0x130000)//4]!=182 or source.count('case 182u: goto L_0013233C;')!=1:
+        raise ValueError('native menu flush/resume dispatch drift')
+
+
+def inverse_menu_draw(source, prefix):
+    if source.count(prefix) != 1 or source.count(MENU_DRAW) != 1:
+        raise ValueError('native menu draw inverse seam drift')
+    return inverse_dialogue_draw(source.replace(prefix, '', 1).replace(MENU_DRAW, '', 1))
+
+
 PAGE_BODY_NAMES = frozenset((
     'system_initializer', 'system_update', 'system_draw', 'system_wrapper',
     'selector_initializer', 'selector_reset', 'selector_dimensions', 'selector_cells',
@@ -600,7 +790,8 @@ def snapshot(folder, elf, *, profile=None):
     profile = active_profile(profile)
     data = Path(elf).read_bytes()
     image = profile.validate(data)
-    system_widget_binding(profile, image)
+    system = system_widget_binding(profile, image)
+    menu_draw_prefix(profile, image, system)
     system_page_binding(profile, image)
     return {'format': 'at1-ui-unit-input-v2', 'elf_sha256': sha(data),
             'profile_id': profile.name, 'profile_sha256': profile.profile_sha256,
@@ -663,6 +854,12 @@ def instrument(folder, output, elf, binding, *, profile=None):
             raise ValueError(f'unknown UI hook instruction/form {pc:08X}')
         targets[pc] = name
     transformed = dict(files)
+    image = profile.validate(Path(elf).read_bytes())
+    system_binding = system_widget_binding(profile, image)
+    menu_prefix = menu_draw_prefix(profile, image, system_binding)
+    validate_menu_draw(sources['unit_000C.cpp'])
+    validate_dialogue_draw(sources, image)
+    validate_item_names(sources)
     for pc, name in targets.items():
         text = transformed[name].decode('utf-8')
         label = f'L_{pc:08X}:\n'
@@ -670,7 +867,7 @@ def instrument(folder, output, elf, binding, *, profile=None):
         prompt_call = f'    if (ps2::at1_input_prompts::observe(c, 0x{pc:08X}u)) return;\n'
         if pc in (profile.address('ui.measure.begin'), profile.address('ui.draw.begin')):
             prompt_call = f'    if (ps2::at1_input_prompts::observe(c, 0x{pc:08X}u, ps2::at1_ui_text::prompt_source_identity(c, 0x{pc:08X}u))) return;\n'
-            injection = ui_call + prompt_call
+            injection = (MENU_DRAW if pc == profile.address('ui.draw.begin') else '') + ui_call + prompt_call
         elif pc in (profile.address('ui.measure.end'), profile.address('ui.draw.end')):
             injection = prompt_call + ui_call
         elif pc in prompt_hooks:
@@ -683,9 +880,10 @@ def instrument(folder, output, elf, binding, *, profile=None):
         if '#include "at1_ui_text.hpp"\n' not in text:
             text = '#include "at1_ui_text.hpp"\n'+text
         transformed[name] = text.encode('utf-8')
-    transformed['unit_000C.cpp'] = instrument_text_layout(transformed['unit_000C.cpp'].decode()).encode()
+    include = '#include "at1_ui_text.hpp"\n'
+    transformed['unit_000C.cpp'] = instrument_dialogue_draw(instrument_text_layout(transformed['unit_000C.cpp'].decode())).replace(
+        include, include + menu_prefix, 1).encode()
     # Actual original System draw consumer, independent of RU being enabled.
-    system_binding = system_widget_binding(profile, profile.validate(Path(elf).read_bytes()))
     system_span = next(s for s in profile.menu_evidence['source_spans'] if s['name'] == 'system_widget_values')
     system_unit = f"unit_{system_span['unit']}.cpp"
     begin, end = int(system_span['begin'], 16), int(system_span['end'], 16)
@@ -700,7 +898,7 @@ def instrument(folder, output, elf, binding, *, profile=None):
     if any('at1_system_menu::' in source or 'at1_system_menu.hpp' in source for source in sources.values()):
         raise ValueError('System widget input already instrumented')
     system_call = '    if (ps2::at1_system_menu::prepare(c, at1_system_menu_binding)) return;\n'
-    page_binding = system_page_binding(profile, profile.validate(Path(elf).read_bytes()))
+    page_binding = system_page_binding(profile, image)
     validate_page_aot(profile, sources)
     transformed[system_unit] = (system_widget_prefix(system_binding) +
         system_page_prefix(page_binding) + instrument_page(
@@ -721,6 +919,12 @@ def instrument(folder, output, elf, binding, *, profile=None):
                                    'native/at1_text_layout.hpp')},
                'text_layout': {'unit': 'unit_000C.cpp', 'entry': '00132D70',
                                'continuation': '00132E24', 'aot_sha256': LAYOUT_AOT_SHA},
+               'menu_text': {'binding_sha256': sha(menu_prefix.encode()), 'unit': 'unit_000C.cpp',
+                             'entry': '0013233C', 'return': '00117640'},
+               'dialogue_text': {'unit': 'unit_000C.cpp', 'entry': '0013233C',
+                                 'return': '0013E8C0', 'flush_resume': '001324E0',
+                                 'bodies': {f'{u}:{lo:08X}-{hi:08X}': digest
+                                            for u, lo, hi, digest in DIALOGUE_AOT}},
                'system_widgets': {'unit': system_unit, 'entry': f'{begin:08X}',
                                   'source_sha256': system_proof['source_sha256'],
                                   'aot_sha256': system_proof['aot_sha256'],

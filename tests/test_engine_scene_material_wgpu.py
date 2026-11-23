@@ -1,0 +1,30 @@
+"""Offscreen Vulkan readback of the production Painter's material policy."""
+import os
+from pathlib import Path
+import subprocess
+
+import pytest  # pyright: ignore[reportMissingImports]
+
+ROOT = Path(__file__).resolve().parents[1]
+ENGINE = ROOT / 'upstream' / 'runtime' / 'engine'
+
+
+def test_engine_scene_material_wgpu(tmp_path):
+    sdk_root = os.environ.get('AT1_LINUX_WGPU_ROOT')
+    if not sdk_root:
+        return pytest.skip('set AT1_LINUX_WGPU_ROOT to the pinned WGPU SDK for native Vulkan readback')
+    sdk = Path(sdk_root).resolve()
+    library = (sdk / 'lib' / 'libwgpu_native.so').resolve(strict=True)
+    runtime = tmp_path / 'runtime'
+    runtime.mkdir(mode=0o700)
+    cache = tmp_path / 'cache'
+    cache.mkdir()
+    binary = tmp_path / 'scene-material-wgpu'
+    subprocess.run([
+        os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
+        '-I', ENGINE / 'include', '-I', sdk / 'include',
+        ROOT / 'tests' / 'engine_scene_material_wgpu.cpp', ENGINE / 'wgpu_scene.cpp',
+        library, f'-Wl,-rpath,{library.parent}', '-pthread', '-o', binary,
+    ], check=True, timeout=90)
+    subprocess.run([binary], check=True, timeout=60,
+                   env={**os.environ, 'XDG_RUNTIME_DIR': str(runtime), 'XDG_CACHE_HOME': str(cache)})

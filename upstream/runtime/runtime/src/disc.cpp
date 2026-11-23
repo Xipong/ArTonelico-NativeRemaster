@@ -2,7 +2,9 @@
 #include "ps2/hitch.hpp"
 #include "ps2/os.hpp"
 #include "load_stats.hpp"
+#include "at1_io_tail.hpp"
 #include "at1_game_data_layout.hpp"
+#include "at1_encounter_hud.hpp"
 #include <memory>
 #include <stdexcept>
 
@@ -183,6 +185,7 @@ void close() {
     g_reader = {};
     g_probe = {};
     g_native_layout.reset();
+    at1_encounter_hud::bind_installed();
     g_index.clear();
     g_index1.clear();
     g_files.clear();
@@ -221,6 +224,7 @@ bool open_components(const std::string &path, bool fixture) {
                          g_files.size(), static_cast<unsigned long long>(g_size / kSector));
         }
         g_native_layout = std::move(source);
+        if(!fixture)at1_encounter_hud::bind_installed(at1_encounter_hud::Atlas::load(*g_native_layout));
         if (!fixture && !os::env("PS2_DISC_CHECK").empty()) self_check();
         return true;
     } catch (const std::exception &error) {
@@ -274,7 +278,10 @@ void read_exact_bytes(std::uint64_t offset, void *out, std::size_t size) {
     const cost::Timer time_it(cost::kDisc);
     if (cost::g_on) cost::g_disc_bytes += size;
     const auto started = hitch::on() ? hitch::Clock::now() : hitch::Clock::time_point{};
-    const auto got = g_reader(offset, out, size);
+    const auto got = [&] {
+        const at1_io_tail::ReadScope trace("disc-exact", offset, size);
+        return g_reader(offset, out, size);
+    }();
     if (hitch::on()) {
         const double ms = hitch::ms_since(started);
         if (ms > hitch::threshold_ms() / 3)
@@ -285,7 +292,12 @@ void read_exact_bytes(std::uint64_t offset, void *out, std::size_t size) {
 }
 
 std::uint32_t named_resource(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output) {
-    return g_native_layout ? g_native_layout->named_resource(name, limit, output) : 0;
+    if (!g_native_layout) return 0;
+    if (!output) return g_native_layout->named_resource(name, limit, nullptr);
+    at1_io_tail::ReadScope trace("rpk-named", 0, 0, name);
+    const auto bytes = g_native_layout->named_resource(name, limit, output);
+    trace.bytes_read(bytes);
+    return bytes;
 }
 
 bool read_native_bytes(std::uint64_t offset, std::size_t size, const ByteSink &sink) {
@@ -299,7 +311,10 @@ bool read_native_bytes(std::uint64_t offset, std::size_t size, const ByteSink &s
         throw std::runtime_error("[disc] span read outside logical disc or missing sink");
     if (size) {
         auto bytes = std::make_unique_for_overwrite<std::uint8_t[]>(size);
-        g_native_layout->read(offset, bytes.get(), size);
+        {
+            const at1_io_tail::ReadScope trace("disc-layout", offset, size);
+            g_native_layout->read(offset, bytes.get(), size);
+        }
         sink(0, bytes.get(), size);
     }
     if (hitch::on()) {
@@ -359,7 +374,10 @@ void read_native_file(const Entry &file, std::uint64_t offset, void *out, std::s
     const cost::Timer time_it(cost::kDisc);
     if (cost::g_on) cost::g_disc_bytes += size;
     const auto started = hitch::on() ? hitch::Clock::now() : hitch::Clock::time_point{};
-    g_native_layout->read_component(file.component - 1, offset, out, size);
+    {
+        const at1_io_tail::ReadScope trace("disc-component", std::uint64_t{file.sector} * kSector + offset, size);
+        g_native_layout->read_component(file.component - 1, offset, out, size);
+    }
     if (hitch::on()) {
         const double ms = hitch::ms_since(started);
         if (ms > hitch::threshold_ms() / 3)
@@ -390,6 +408,7 @@ bool read_native_movie(std::uint32_t sector, std::uint32_t count, const ByteSink
     if (end > g_size || size > std::numeric_limits<std::size_t>::max() || !sink)
         throw std::runtime_error("[disc] movie packet outside mounted disc or missing sink");
     const auto bytes = static_cast<std::size_t>(size);
+    const at1_io_tail::ReadScope trace("movie-packet", begin, bytes);
     const auto first = start(*movie);
     if (begin >= first && end <= first + movie->size)
         return read_native_file(*movie, begin - first, bytes, sink);
@@ -427,7 +446,11 @@ bool read(std::uint32_t sector, std::uint32_t count, void *out) {
     const std::size_t want = static_cast<std::size_t>(count) * kSector;
     if (cost::g_on) cost::g_disc_bytes += want;
     const auto started = hitch::on() ? hitch::Clock::now() : hitch::Clock::time_point{};
-    const std::size_t got = g_reader(static_cast<std::uint64_t>(sector) * kSector, out, want);
+    const std::size_t got = [&] {
+        const auto offset = std::uint64_t{sector} * kSector;
+        const at1_io_tail::ReadScope trace("disc-sector", offset, want);
+        return g_reader(offset, out, want);
+    }();
     if (hitch::on()) {  // PS2_HITCH_LOG=<ms>: a disc read that held the game up (one third of the limit, since a frame has other work too)
         const double ms = hitch::ms_since(started);
         if (ms > hitch::threshold_ms() / 3) std::fprintf(stderr, "[hitch] disc read of %u sectors at sector %u (%.1f MB) took %.1f ms\n", count, sector, want / 1048576.0, ms);

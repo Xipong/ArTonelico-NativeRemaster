@@ -43,6 +43,45 @@ std::uint32_t external_text_address(std::uint32_t,std::size_t){throw std::runtim
 }
 #endif
 constexpr unsigned object_address=0x1700000,packet_context=0x1710000,packets=0x1720000;
+constexpr unsigned field_context=0xade9c0;
+namespace menu_draw_fixture {
+namespace native = at1::native_ui;
+unsigned flushes=0, draws=0;
+bool accept=true, yield_flush=false;
+native::Canvas presented;
+std::u32string rasterized;
+bool submit(const native::Canvas &canvas) {
+    check(native::valid(canvas),"invalid native menu canvas");
+    ++draws;presented=canvas;return accept;
+}
+bool raster(char32_t scalar, native::LabelGlyph &glyph) {
+    rasterized.push_back(scalar);
+    auto tile=std::make_shared<native::HighGlyph>();
+    if (scalar!=U' ') for (int y=12;y<76;++y)
+        std::fill_n(tile->begin()+y*48+2,21,0xff);
+    glyph={tile,native::high_ink_bounds(*tile),scalar>=0x3000?80:scalar==U' '?24:53,76};
+    return true;
+}
+}
+void gen_menu_flush(Cpu &c,unsigned entry) {
+    using namespace menu_draw_fixture;
+    const auto ctx=c.r[4].w[0];
+    check(entry==259 && (c.r[31].d[0]==0x13233c || c.r[31].d[0]==0x1324e0) &&
+          (ctx==packet_context || ctx==field_context),
+          "unexpected unit_0001 flush boundary");
+    check(ld32(ctx+48)==4,"flush did not follow the queued chrome");
+    ++flushes;
+    st32(ctx+48,0); c.r[4].d[0]=0;c.r[5].d[0]=0;
+    c.pc=yield_flush?0x106980u:c.r[31].w[0];
+}
+namespace gen { void fixture_menu_flush(Cpu &c,unsigned entry){gen_menu_flush(c,entry);} }
+std::vector<unsigned> dialogue_packets;
+bool record_dialogue_packets=false;
+namespace gen {
+void fixture_dialogue_packet(Cpu &c) {
+    if(record_dialogue_packets) dialogue_packets.push_back(c.r[8].w[0]);
+}
+}
 void call_native(Cpu &c,unsigned pc) {
     c.pc=pc;c.r[31].w[0]=0x1fff000;c.budget=5000000;
     for(unsigned turns=0;c.pc!=0x1fff000 && turns<10000;++turns)ps2::dispatch(c,0,0);
@@ -70,6 +109,95 @@ void prepare_cache(const ui::Target &t) {
     st32(packet_context,packets);
 }
 #include "native_input_prompt_checks.hpp"
+
+void draw_dialogue_tail(unsigned cap,bool hidden,bool queued,bool yields) {
+    using namespace menu_draw_fixture;
+    constexpr unsigned slot=0xc3fb98,text=slot+64,stack=0x1800000;
+    Cpu c;
+    st8(slot+19,hidden);st8(text+31,cap);
+    st32(packet_context,packets);st32(packet_context+48,queued?4:0);
+    baseline(c);c.r[16].d[0]=slot;c.r[17].d[0]=packet_context;
+    st32(stack+32,111);st32(stack+36,188);st64(stack+48,0);st64(stack+56,0);
+    st64(stack+64,0x13e9c0); // Actual five-slot draw loop return.
+    yield_flush=yields;
+    c.pc=0x13e864;
+    ps2::dispatch(c,0,0);
+    if(yields) {
+        check(c.pc==0x106980,"native dialogue failed to yield its queued chrome flush");
+        check(ld32(packet_context)==packets,"guest glyphs ran before flush resumed");
+        c.pc=0x1324e0;ps2::dispatch(c,0,0); // DMA resumes at its original caller return.
+        check(c.pc==0x13e8c0,"native dialogue flush did not reach original outer continuation");
+        ps2::dispatch(c,0,0);
+    }
+    yield_flush=false;
+    check(c.pc==0x13e9c0 && c.r[29].w[0]==stack+80,"dialogue outer ABI drift");
+}
+
+void native_dialogue_transitions() {
+    using namespace menu_draw_fixture;
+    constexpr unsigned slot=0xc3fb98, text=slot+64, source=slot+244, stack=0x1800000;
+    const std::uint8_t first[]{0x83,0x41,'C','R','C','L','R','E',0x83,0x43,0x83,0x45,0}; // ア / イウ
+    const std::uint8_t next[]{0x83,0x47,0}; // エ
+    const auto draw=draw_dialogue_tail;
+    std::fill_n(g_ram+slot,480,0);
+    st16(slot,1);st16(slot+28,80);st32(text,source);
+    st8(text+4,16);st8(text+16,128);st8(text+17,128);st8(text+18,128);st8(text+19,64);
+    st16(text+22,352);st16(text+24,352);st16(text+28,16);st8(text+30,24);
+    st16(text+174,100);st16(text+176,100);
+    std::copy(std::begin(first),std::end(first),g_ram+source);
+
+    // Paired control executes the original glyph packet writer with a populated
+    // bank. The candidate then runs with both that bank and texture disabled.
+    ui::Target control;
+    control.target.assign(std::begin(first),std::end(first));control.ordinary={0,8,10};
+    prepare_cache(control);native::install(nullptr,nullptr);
+    record_dialogue_packets=true;draw(3,false,false,false);
+    check(dialogue_packets.size()==2 && ld32(packet_context)>packets,"original dialogue did not emit both glyph batches");
+    const auto old_color=ld32(dialogue_packets[1]+32);
+    const auto rgb=[](unsigned v){return std::min(255u,(v*255u+64u)/128u);};
+    const auto color=rgb(old_color&255)|(rgb(old_color>>8&255)<<8)|
+        (rgb(old_color>>16&255)<<16)|(old_color&0xff000000);
+    const auto first_xy=ld32(dialogue_packets[0]+72),second_xy=ld32(dialogue_packets[1]+72);
+    dialogue_packets.clear();
+    const auto original_font=ld32(0x58de80);
+    const auto texture=ld64(0xadeb00);
+    st32(0x58de80,0);st64(0xadeb00,0);
+    std::fill_n(g_ram+0xc2ead0,210*4,0);
+    native::install(submit,nullptr);ui::label_font=raster;
+    const auto prior=draws;
+    rasterized.clear();draw(0,false,false,false);
+    check(draws==prior && rasterized.empty(),"zero-reveal tick emitted ink");
+    draw(1,false,false,false);
+    check(draws==prior+1 && rasterized==U"ア" && ld32(packet_context)==packets,
+          "first reveal did not exclusively submit the native glyph");
+    const auto partial=presented;
+    rasterized.clear();draw(3,false,true,true);
+    check(draws==prior+2 && rasterized==U"アイウ" && ld32(packet_context)==packets &&
+          presented.y==partial.y && presented.height>partial.height+20,
+          "full reveal did not preserve line breaks or bypass guest packet writer");
+    check(std::find(presented.rgba.begin(),presented.rgba.end(),color)!=presented.rgba.end(),
+          "original colour/opacity did not reach native ink");
+    const auto journal=stack-2160+64;
+    const auto journal_xy=[](unsigned record){return std::uint32_t(ld16(record+4))|(std::uint32_t(ld16(record+6))<<16);};
+    check(journal_xy(journal)==first_xy && journal_xy(journal+10)==second_xy,
+          "native glyph journal did not preserve original fixed16 positions");
+    const auto old=presented;
+    rasterized.clear();draw(3,true,false,false);
+    check(draws==prior+2 && rasterized.empty(),"native layer leaked on original hide edge");
+    std::copy(std::begin(next),std::end(next),g_ram+source); // Same slot/address, next line.
+    draw(1,false,false,false);
+    check(draws==prior+3 && rasterized==U"エ" && presented.height==partial.height &&
+          old.height!=presented.height && ld32(packet_context)==packets,
+          "next line reused retained glyphs from the retired slot");
+    accept=false;draw(1,false,false,false);accept=true;
+    check(draws==prior+4 && ld32(packet_context)==packets && dialogue_packets.empty(),
+          "native refusal re-enabled the old glyph writer");
+    record_dialogue_packets=false;
+    st64(0xadeb00,texture);st32(0x58de80,original_font);
+    native::install(nullptr,nullptr);ui::label_font=ui::bundled_label_glyph;
+    std::cout<<"DIALOGUE reveal_and_color=PASS hide_and_next=PASS flush_resume=PASS no_guest_packets=PASS\n";
+}
+
 int main(int argc,char **argv) {try {
 #ifdef UI_TEST_NEMO_LABELS
     check(argc==4,"ELF PACKAGE_OR_DASH TARGET_HEX");
@@ -202,6 +330,190 @@ int main(int argc,char **argv) {try {
         check(ld32(object_address)==source && ld32(packet_context)>packets,"native menu widget produced no original draw packets");
         check(ld32(item+4)==source && ld16(item)==3 && ld16(item+2)==3,"UI changed source menu item/selection semantics");
     }
+    {
+        using namespace menu_draw_fixture;
+        native::install(submit,nullptr);
+        ui::label_font=raster;
+        const auto run = [&](unsigned source,int field_row,bool russian,bool queued,unsigned legacy_cell=0) {
+            const bool field=field_row>=0;
+            ui::state.mode=russian?at1_text::Mode::present:at1_text::Mode::observe_only;
+            const auto w=widgets+3*48;
+            if (field) {
+                // The real main producer sets the widget source; not a test
+                // entry with an arbitrary string or fabricated TextObject.
+                std::copy_n(g_ram+0x417cc0,48,g_ram+w);
+                baseline(c);c.r[4].w[0]=widgets;c.r[5].w[0]=menu+1120+field_row*8;
+                call_native(c,0x11e0ec);
+            } else {
+                constexpr unsigned stock=0x42cb70;
+                const auto offset=(source==0xa369d0 || source==0xa369e0)?168:504;
+                std::copy_n(g_ram+stock+offset-24,48,g_ram+w);
+                st32(w+24,source); // controlled live System choice; actual type-16 consumer below
+            }
+            check(ld32(w+24)==source,"native label widget source");
+            const auto saved_cell=ld32(w+20);
+            if (legacy_cell) st32(w+20,legacy_cell);
+            baseline(c);
+            const auto sp=c.r[29].w[0], o=sp+(field?464:656);
+            const auto ret=sp+2224+48+16;
+            auto before_draw=draws;auto before_flush=flushes;rasterized.clear();
+            st64(sp+2216,0x1163f4);st64(sp+2224+32,0x11907c);
+            st64(ret-16,field?0x2bedf4:0x11e4e8);st64(ret+16,0x11e430);st64(ret+48,0x2cda90);
+            st32(0xc265dc,96);
+            st32(packet_context,packets);st32(packet_context+48,queued?4:0);
+            c.r[21].w[0]=w;c.r[23].w[0]=packet_context;
+            c.r[22].w[0]=(1728+180)*16-std::int16_t(ld16(w+4))*16;
+            c.r[30].w[0]=(1824+52)*16-std::int16_t(ld16(w+6))*16;
+            c.pc=field?0x117164:0x11724c;
+            // The original type-15/16 call and host painter must work with no
+            // guest FontList, bank pointer or cache provider available.
+            const auto list=ld32(0x58de80),bank=ld32(0x58dea8);
+            st32(0x58de80,0);st32(0x58dea8,0);
+            ps2::dispatch(c,0,0);
+            if (queued && yield_flush) {
+                check(c.pc==0x106980 && draws==before_draw,"native draw ran before DMA resume");
+                c.pc=c.r[31].w[0]; // controlled DMA continuation, caller-saved args remain clobbered
+                ps2::dispatch(c,0,0);
+                check(c.pc==0x117640,"menu label did not return to original type-15/16 continuation");
+                ps2::dispatch(c,0,0);
+            }
+            st32(0x58de80,list);st32(0x58dea8,bank);
+            st32(w+20,saved_cell);
+            check(c.pc==0x1163f4 && c.r[29].w[0]==sp+2224,"native type-15/16 did not unwind");
+            check(draws==before_draw+1 && flushes==before_flush+unsigned(queued),"draw/flush count");
+            check(ld32(packet_context)==packets && !ld32(packet_context+48) && ld32(o)==source && ld32(w+24)==source,
+                  "native label produced guest glyph packets or rewrote the selector's source");
+            check(presented.y==54 && presented.height==(field?12u:11u) && presented.raster_scale==4,
+                  "role baseline, cell, or painter detail changed");
+            check(field?presented.x==180:std::abs((2*presented.x+int(presented.width))-360)<=1,
+                  "native left/centre alignment lost");
+            check(std::any_of(presented.rgba.begin(),presented.rgba.end(),[&](auto p){return (p>>24)==96 &&
+                  (p&0xffffff)==(field?0u:0xffffffu);}),"retail ink or fade lost");
+            check(!rasterized.empty() && (russian || rasterized.front()>=0x3000),"JP/RU label did not reach the native font");
+        };
+        for (unsigned i=0;i<14;++i) {
+            const auto source=ld32(0x890b40+i*8);
+            run(source,i,false,false);
+            auto japanese=rasterized;
+            run(source,i,true,false);
+            check(japanese!=rasterized,"approved Russian label not selected");
+        }
+        for (unsigned source : {0xa369d0u,0xa369e0u,0xa79578u,0xa79580u}) {
+            yield_flush=true;run(source,-1,false,true);
+            auto japanese=rasterized;
+            yield_flush=false;run(source,-1,true,true);
+            check(japanese!=rasterized,"approved Russian System value not selected");
+        }
+        // Install a grammar-checked mixed target at the same authenticated
+        // source. The decoder and painter see JP, native Cyrillic and Latin.
+        const auto source=ld32(0x890b40);
+        auto &entry=ui::state.targets[ui::find_source(source)];
+        auto saved=entry;
+        entry.target={0x83,0x41}; // ア
+        for (char32_t ch : std::u32string_view(U"Ж A")) {
+            const auto pair=translated_glyph_cp932(ch);
+            entry.target.push_back(pair>>8);entry.target.push_back(pair&255);
+        }
+        entry.target.push_back(0);ui::parse(entry,true);
+        run(source,0,true,false);
+        check(rasterized==U"アЖ A","mixed authenticated source was not decoded in order");
+        auto mixed=presented;
+        run(source,0,true,false,32);
+        check(mixed.x==presented.x && mixed.y==presented.y && mixed.width==presented.width &&
+              mixed.height==presented.height && mixed.rgba==presented.rgba,"legacy cell size leaked into native layout");
+        entry=std::move(saved);
+        accept=false;
+        run(0xa79578,-1,true,true); // no guest fallback on renderer refusal
+        std::cout<<"ROLE_LABELS main=14 system=4 JP_RU_mixed=PASS stock_bank_disabled=PASS role_layout=PASS no_guest_packets=PASS\n";
+        enum class CardOwner { items, field, foreign };
+        const auto actor_card = [&](CardOwner owner,unsigned actor,bool russian,bool dim,bool queued,bool admitted,
+                                   bool wrong_field_grid=false) {
+            const bool field=owner==CardOwner::field, foreign=owner==CardOwner::foreign || wrong_field_grid;
+            ui::state.mode=russian?at1_text::Mode::present:at1_text::Mode::observe_only;
+            accept=admitted;yield_flush=queued;
+            baseline(c);const auto sp=c.r[29].w[0];
+            const auto ctx=field?field_context:packet_context;
+            const auto field_object=sp+2528;
+            const auto grid=field?field_object+1584u+16u*unsigned(wrong_field_grid):0x1900000u;
+            const auto card=grid+16+(field?0:5360),w=card+308;
+            const auto source=ld32(0x6f2028+actor*4);
+            std::copy_n(g_ram+0x418230,14*48,g_ram+card+212);
+            st8(card+13,1);st16(card+104,0);st16(card+112,actor);st64(card+200,dim?1:0);
+            const auto x=field?240u:200u,y=field?20u:80u;
+            st32(card+52,(1728+x)*16);st32(card+56,(1824+y)*16);
+            baseline(c);c.r[17].w[0]=card;c.r[2].w[0]=actor;c.pc=0x2c06fc;
+            ps2::dispatch(c,0,0);
+            check(c.pc==0x2c039c && ld32(w+24)==source,"card producer did not publish the selected actor name");
+            check(ld8(w+28)==(dim?64:128),"card producer lost original name tint");
+
+            if(russian && (field || foreign)) prepare_cache(ui::state.targets[ui::find_source(source)]);
+            baseline(c);
+            if(field) {
+                // Run the original field call and grid prologue up to the
+                // card call. The test controls the non-text/lower stack frames.
+                st16(grid+42896,1);
+                c.r[29].d[0]=field_object;c.r[17].d[0]=ctx;
+                c.r[18].d[0]=grid-1584;c.pc=0x2bf688;
+                ps2::dispatch(c,0,kMaxDepth);
+                check(c.pc==0x2c189c && c.r[5].w[0]==grid,"field producer did not pass the card grid");
+                ps2::dispatch(c,0,kMaxDepth);
+                check(c.pc==0x2c0624 && c.r[5].w[0]==card && c.r[29].w[0]==sp+2480,
+                      "original grid did not select the field card");
+                c.r[29].d[0]=sp;
+            } else {
+                st64(sp+2520,0x2c22d4);st64(sp+2544,foreign?0x2c29f8:0x327d34);
+            }
+            st64(sp+2216,0x1163f4);st64(sp+2232,card);st64(sp+2256,0x2c09b8);st64(sp+2408,grid);
+            st64(sp+2464,0x2c18f4);
+            std::fill_n(g_ram+ctx,104,0);
+            st32(0xc265dc,96);st32(ctx,packets);st32(ctx+48,queued?4:0);
+            c.r[21].w[0]=w;c.r[22].w[0]=ld32(card+52);c.r[30].w[0]=ld32(card+56);c.r[23].w[0]=ctx;
+            rasterized.clear();const auto before_draw=draws,before_flush=flushes;
+            const auto list=ld32(0x58de80),bank=ld32(0x58dea8);
+            if (!foreign && (!field || !russian)) { st32(0x58de80,0);st32(0x58dea8,0); }
+            c.pc=0x117164;ps2::dispatch(c,0,0); // real type-15 object and draw call
+            if(queued) {
+                check(c.pc==0x106980 && draws==before_draw,"Items name preceded native packet flush");
+                c.pc=0x13233c;ps2::dispatch(c,0,0);
+            }
+            if(queued) { // after a yielded callee, dispatch the real widget continuation
+                check(c.pc==0x117640,"Items name did not return to type-15 continuation");
+                ps2::dispatch(c,0,0);
+            }
+            st32(0x58de80,list);st32(0x58dea8,bank);
+            check(c.pc==0x1163f4 && c.r[29].w[0]==sp+2224 && ld32(w+24)==source,"Items widget unwind/source");
+            check(draws==before_draw+unsigned(!foreign) && flushes==before_flush+unsigned(queued),
+                  field?"field actor name did not reach the native painter":"Items native draw/flush count");
+            if(!foreign) {
+                check(ld32(ctx)==packets && !ld32(ctx+48),"actor name duplicated original glyph packets");
+                check(presented.x==int(x+17) && presented.y==int(y+11) && presented.height==12 && presented.raster_scale==4,
+                      "actor name role geometry differs across card owners");
+                check(std::any_of(presented.rgba.begin(),presented.rgba.end(),[&](auto p){return (p>>24)>0 && (p>>24)<=96 &&
+                      (p&0xffffff)==(dim?0x808080:0xffffff);}),"Items name lost stock tint or opacity");
+                check(!rasterized.empty() && (russian?rasterized.front()<0x3000:rasterized.front()>=0x3000),
+                      "Items name used wrong locale glyphs");
+            } else {
+                check(ld32(ctx)>packets,"foreign card path did not retain original glyph draw");
+            }
+        };
+        for(unsigned i=0;i<8;++i) for(bool russian:{false,true}) actor_card(CardOwner::items,i,russian,i%2,i%2,true);
+        actor_card(CardOwner::items,0,true,false,true,false); // consumer refusal after the original flush
+        actor_card(CardOwner::foreign,0,true,false,false,false); // another menu with identical text/geometry
+        std::cout<<"ITEM_NAMES actors=8 JP_RU=PASS dim_and_fade=PASS no_guest_packets=PASS no_guest_fallback_after_flush=PASS other_owner=PASS\n";
+        for(unsigned i=0;i<8;++i) for(bool russian:{true,false}) actor_card(CardOwner::field,i,russian,i%2,i%2,true);
+        actor_card(CardOwner::field,0,true,false,true,false);
+        actor_card(CardOwner::field,0,true,false,false,false,true);
+        std::cout<<"FIELD_CARD_NAMES actors=8 JP_RU=PASS actor_role=PASS dim_and_fade=PASS no_guest_packets=PASS wrong_grid=PASS\n";
+        auto label=mixed;
+        check(!native::paint_label(U"アЖ A",native::LabelRole::menu_item,180*16,52*16,
+                                   {0,0,181,448},0,96,raster,label) && label.rgba==mixed.rgba,
+              "native scissor clipped a run or published partial ink");
+        check(!native::paint_label(U"",native::LabelRole::menu_item,180*16,52*16,
+                                   {0,0,640,448},0,96,raster,label),"empty source admitted");
+        check(native::paint_label(U" ",native::LabelRole::menu_item,180*16,52*16,
+                                  {0,0,640,448},0,96,raster,label) && label.rgba.empty(),"blank produced ink");
+        native::install(nullptr,nullptr);ui::label_font=ui::bundled_label_glyph;ui::state.mode=at1_text::Mode::present;
+    }
     // IMxx executes the actual control dispatcher in measure mode. It bypasses
     // ordinary metrics/count48; count52 adds floor(iconWidth/D).
     constexpr unsigned context=0x1740000,token=0x1750000,consumed=0x1760000;
@@ -222,6 +534,7 @@ int main(int argc,char **argv) {try {
     baseline(c);c.r[4].w[0]=packet_context;c.r[5].w[0]=context;c.r[6].w[0]=object_address;c.r[7].w[0]=consumed;c.r[8].w[0]=1;call_native(c,0x133128);
     check(ld32(context+16)==42 && ld32(context+48)==7 && ld32(context+52)==2 && ld32(consumed)==4,"native SP20 fixed-unit/count semantics");
     native_input_prompt_checks(c);
+    native_dialogue_transitions();
     // Actual live boot's card popup is copied by 13ed88's original strcpy into
     // its five fixed native slots. This reproduces that owner, not a C-string
     // byte alias. Core font metrics/shared allocation are controlled as above.
@@ -255,6 +568,19 @@ int main(int argc,char **argv) {try {
     const auto popup_draws=ui::stats.draws;call_native(c,0x13233c);
     check(ui::stats.draws==popup_draws+1 && ld32(copy_object)==popup_pointer && ui::state.scopes.empty(),"copied UI draw rewrote/lost derived pointer");
     check(ld32(packet_context)>packets,"copied UI produced no original native draw packets");
+    {
+        // Same copy and real source-bound Russian derived layout, now entering
+        // the actual dialogue owner rather than a foreign generic draw caller.
+        using namespace menu_draw_fixture;
+        const auto prior=draws;
+        native::install(submit,nullptr);ui::label_font=raster;
+        std::fill_n(g_ram+0xc2ead0,210*4,0);rasterized.clear();
+        draw_dialogue_tail(255,false,false,false);
+        check(draws==prior+1 && ld32(packet_context)==packets && ld32(copy_object)==popup_pointer &&
+              ui::state.scopes.empty() && rasterized.find_first_of(U"абвгдежзийклмнопрстуфхцчшщъыьэюя")!=std::u32string::npos,
+              "owned Russian dialogue failed to use the native decoded layout/close its scope");
+        native::install(nullptr,nullptr);ui::label_font=ui::bundled_label_glyph;
+    }
     // Reusing the same slot/source/bytes must be a NEW generation, including
     // when its per-slot derived pointer is intentionally recycled by core.
     const auto first_generation=ui::state.copies[0].generation;

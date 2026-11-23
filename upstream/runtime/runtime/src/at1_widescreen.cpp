@@ -1,4 +1,6 @@
 #include "at1_widescreen.hpp"
+#include "at1_encounter_hud.hpp"
+#include "at1_encounter_hud_qa.hpp"
 #include "at1_battle_numbers.hpp"
 #include "at1_battle_hud.hpp"
 #include "at1_encounter_gauge.hpp"
@@ -89,25 +91,52 @@ constexpr Witness witnesses[] = {
     {0x14d548,0x0280202d},{0x14d54c,0x0c044611},{0x14d550,0x0200282d},
     {0x14d554,0x0c041a53},{0x14d558,0x0280202d}
 };
+constexpr Witness encounter_witnesses[] = {
+    {0x199a74,0x0c072b49},{0x199a78,0x24a5dd10}, // field caller and delay slot
+    {0x1cae50,0x0c046418},{0x1cae54,0x0240202d}, // authenticated list invocation
+    {0x1149ac,0xfdae0030},{0x114a00,0xfdae0040}, // original type-0 XYZ stores
+};
+bool retail_elf(std::span<const std::uint8_t> elf) {
+    return elf.size() == 9974324 && sha256(elf) == expected_hash();
+}
+bool original_witnesses(std::span<const std::uint8_t> elf, std::span<const Witness> sites) {
+    // These sites are in the exact retail's file-backed PT_LOAD, not BSS.
+    for (const auto &w : sites) {
+        const std::size_t offset = w.pc - 0xff000;
+        const auto source = std::uint32_t(elf[offset]) | (std::uint32_t(elf[offset+1])<<8) |
+                            (std::uint32_t(elf[offset+2])<<16) | (std::uint32_t(elf[offset+3])<<24);
+        if (source != w.word || ld32(w.pc) != w.word) return false;
+    }
+    return true;
+}
 } // namespace
 
 bool Patch::bind_cold_boot(std::span<const std::uint8_t> elf, std::string &error) {
     error.clear();
     if (enabled_) { error = "widescreen already bound; cold process required"; return false; }
-    if (elf.size() != 9974324 || sha256(elf) != expected_hash()) {
+    if (!retail_elf(elf)) {
         error = "widescreen requires exact SLPS-25604 retail ELF SHA-256"; return false;
     }
-    // All witnesses lie inside its file-backed PT_LOAD. Do not generalize this
-    // offset to another ELF or BSS. Binding is read-only, including success.
-    for (const auto &w : witnesses) {
-        const std::size_t offset = w.pc - 0xff000;
-        const std::uint32_t source = std::uint32_t(elf[offset]) | (std::uint32_t(elf[offset+1])<<8) |
-                                     (std::uint32_t(elf[offset+2])<<16) | (std::uint32_t(elf[offset+3])<<24);
-        if (source != w.word || ld32(w.pc) != w.word) {
-            error = "widescreen original ELF/RAM witness mismatch; bind before guest execution"; return false;
-        }
+    if (!original_witnesses(elf,witnesses)) {
+        error = "widescreen original ELF/RAM witness mismatch; bind before guest execution"; return false;
     }
+    encounter_native_bound_=original_witnesses(elf,encounter_witnesses);
     enabled_ = true;
+    return true;
+}
+
+bool Patch::bind_encounter_cold_boot(std::span<const std::uint8_t> elf, std::string &error) {
+    error.clear();
+    if (encounter_native_bound_ || enabled_) {
+        error = "encounter source already bound; cold process required"; return false;
+    }
+    if (!at1_encounter_hud::mounted_atlas()) {
+        error = "installed AT_ENCOUNT atlas unavailable"; return false;
+    }
+    if (!retail_elf(elf) || !original_witnesses(elf,encounter_witnesses)) {
+        error = "encounter requires exact SLPS-25604 retail ELF and original RAM witnesses"; return false;
+    }
+    encounter_native_bound_=true;
     return true;
 }
 
@@ -157,12 +186,16 @@ void SceneClipStage::st128(std::uint32_t at, const Reg128 &v) noexcept { write(a
 namespace {
 float clip_float(const Reg128 &r, unsigned k) noexcept { return std::bit_cast<float>(r.w[k]); }
 
-// The original projection at 157AB8, before its reciprocal/quantization.
-// Do not admit input or output across W=0 (or its immediate vicinity). The
-// accepted output must also be representable by the GS packed XY lanes.
-bool scene_projection_ok(const Vu0Regs &vu0, const Reg128 &p, bool output) noexcept {
+bool scene_position_finite(const Reg128 &p) noexcept {
     for (unsigned k = 0; k < 4; ++k)
         if (!std::isfinite(clip_float(p, k))) return false;
+    return true;
+}
+
+// Check a vertex that will actually be projected, using the original
+// transform at 157AB8 before its reciprocal/quantization.
+bool scene_projection_ok(const Vu0Regs &vu0, const Reg128 &p, bool output) noexcept {
+    if (!scene_position_finite(p)) return false;
     const auto projected = [&](unsigned lane) {
         auto v = fp::mul(vu0.vf[20].w[lane], p.w[0]);
         for (unsigned i = 1; i < 4; ++i)
@@ -249,7 +282,9 @@ bool Patch::try_scene_side_clip(Cpu &c, bool (*replay)(Cpu &, SceneClipStage &) 
     for (unsigned i = 0; i < 4; ++i) {
         Reg128 p;
         ld128(sp+32+16*i, p);
-        if (!scene_projection_ok(c.vu0, p, false)) return false;
+        // 157A30 clips in world space, including the unchanged near plane.
+        // A corner behind the camera is not projected if that plane removes it.
+        if (!scene_position_finite(p)) return false;
         for (const auto &n : {left, right}) {
             double distance = 0;
             for (unsigned k = 0; k < 3; ++k)
@@ -1439,16 +1474,104 @@ bool Patch::stage_portrait(const PortraitInput &p,unsigned ordinal,scratch_revis
     v.original=v.actual=second;
     return hud::stage(v,stamp);
 }
+namespace {
+constexpr unsigned encounter_texture=0xae08e0u;
+constexpr std::uint64_t encounter_regs=0xf5353160ull;
+constexpr std::uint64_t encounter_no_raster_regs=0xfd353160ull;
+}
+
 void Patch::bind_prepared_encounter(const Cpu &c,
-    const at1_encounter_gauge::PreparedDraw *draw) noexcept {
+    const at1_encounter_gauge::PreparedDraw *draw,bool synchronous) noexcept {
     namespace hud=::at1::hud_packets;
     encounter_input_={};
+    encounter_window_={};
     const auto frame=hud::source_frame();
     const auto sp=c.r[29].w[0];
-    if(!enabled_ || frame_movies_ || !hud::enabled.load(std::memory_order_acquire) ||
-       !draw || (draw->count!=2 && draw->count!=3) || !frame ||
-       !stack_fits(sp,16) || sp<2384 || c.r[5].w[0]!=at1_encounter_gauge::kList)return;
+    namespace qa=::at1::encounter_hud_qa;
+    const auto refuse=[&](const char *reason) {qa::refused(frame,sp,"bind",reason);};
+    if(!encounter_native_bound_)return refuse("encounter_source_unbound");
+    if(encounter_movie())return refuse("movie");
+    if(!hud::enabled.load(std::memory_order_acquire))return refuse("hud_transport_disabled");
+    if(!draw || (draw->count!=2 && draw->count!=3))return refuse("prepared_draw");
+    if(!frame || !stack_fits(sp,16) || sp<2384 || c.r[5].w[0]!=at1_encounter_gauge::kList)
+        return refuse("source_ticket_or_stack");
     encounter_input_={*draw,sp,frame,hud::epoch.load(std::memory_order_acquire)};
+
+    // In the sole retail field wrapper, keep 119060 and all its material
+    // bookkeeping. Admit only its resident non-allocating texture branch:
+    // 1147e8 may otherwise upload/flush between individual tail stores.
+    namespace win=::at1::window_ui;
+    if(!synchronous)return refuse("call_depth");
+    if(!win::available())return refuse("window_unavailable");
+    if(c.budget<4096)return refuse("call_budget");
+    if(!stack_fits(sp,48) || ld64(sp+40)!=0x199a7c ||
+       ld32(0x199a74)!=0x0c072b49u || ld32(0x199a78)!=0x24a5dd10u ||
+       ld32(at1_encounter_gauge::kList+3*48))return refuse("retail_wrapper_or_list_end");
+    if(std::bit_cast<std::int32_t>(ld32(encounter_texture))<0 || ld16(encounter_texture+16)>1 ||
+       ld16(encounter_texture+26)>512 || (ld16(encounter_texture+16) &&
+       ld16(encounter_texture+304)!=ld16(encounter_texture+306)))return refuse("texture_not_resident");
+    const auto ctx=c.r[18].w[0]; // original a0 after the retained JAL delay slot
+    if(c.r[18].d[0]!=ctx || ctx<0x100000 || (ctx&15u) || ctx>kRamSize-104 ||
+       ld32(ctx+80)!=1)return refuse("field_ui_context"); // ordinary field UI setup (11399C)
+    const auto first=ld32(ctx), bank=ld32(ctx+4), used=ld32(ctx+48);
+    const unsigned size=draw->count*80;
+    if((bank!=kScratchpadBase && bank!=kScratchpadBase+8192) || first<bank || (first&15u) ||
+       first>bank+8192-size || used>=512-size/16 || first-bank!=used*16)return refuse("scratch_reservation");
+    const auto atlas=at1_encounter_hud::mounted_atlas();
+    if(!atlas)return refuse("installed_atlas_missing");
+    if(!at1_encounter_hud::prepare(*draw,*atlas,win::space(),frame,encounter_input_.epoch,
+                                  encounter_window_.canvas))return refuse("authored_canvas");
+    encounter_window_.canvas.authored_hud_base=true;
+    encounter_window_.cpu=&c;encounter_window_.context=ctx;encounter_window_.first=first;
+    encounter_window_.used=used;encounter_window_.count=0;
+}
+
+void Patch::finish_prepared_encounter(const Cpu &c) noexcept {
+    namespace hud=::at1::hud_packets;
+    namespace win=::at1::window_ui;
+    auto pending=std::exchange(encounter_window_,{});
+    const auto &input=encounter_input_;
+    namespace qa=::at1::encounter_hud_qa;
+    const auto refuse=[&](const char *reason,unsigned observed=0,unsigned expected=0) {
+        qa::refused(input.frame,input.caller_stack,"finish",reason,observed,expected);
+    };
+    if(!pending.cpu)return; // bind/packet refusal was already recorded
+    if(pending.cpu!=&c || c.pc!=at1_encounter_gauge::kDrawReturn ||
+       c.r[29].w[0]!=input.caller_stack || c.r[31].d[0]!=at1_encounter_gauge::kDrawReturn)
+        return refuse("return_owner");
+    if(pending.count!=input.draw.count)return refuse("packet_count",pending.count,input.draw.count);
+    if(input.frame!=hud::source_frame() || input.epoch!=hud::epoch.load(std::memory_order_acquire) ||
+       !hud::enabled.load(std::memory_order_acquire) || g_watch_on || encounter_movie())return refuse("source_changed");
+    if(ld32(pending.context)!=pending.first+80*pending.count ||
+       ld32(pending.context+48)!=pending.used+5*pending.count)return refuse("scratch_cursor");
+    if(pending.canvas.space.display!=win::display())return refuse("display_changed");
+    for(unsigned i=0;i<pending.count;++i) {
+        const auto &packet=pending.packets[i];
+        if(!scratch_revision::matches(packet) ||
+           ld64(kScratchpadBase+packet.offset+8)!=encounter_regs)return refuse("packet_changed",i+1);
+    }
+    try { if(!win::submit(pending.canvas))return refuse("window_submit"); }
+    catch(const std::bad_alloc &) {return refuse("window_allocation");}
+
+    // All state writes, TEX0/CLUT load, cursor and reservation remain at
+    // their original positions. Change only the terminal XYZ2 to normal
+    // GS XYZ3 (queue the same second vertex without rasterizing it).
+    for(unsigned i=0;i<pending.count;++i)
+        st64(kScratchpadBase+pending.packets[i].offset+8,encounter_no_raster_regs);
+    if(qa::armed(input.frame)) {
+        unsigned marked=0;
+        for(unsigned i=0;i<pending.count;++i) {
+            const auto stamp=scratch_revision::snapshot80(pending.packets[i].offset);
+            hud::Vertex v{};
+            v.owner=input.caller_stack;v.family=hud::Family::encounter_retired;v.reserved=i+1;
+            v.frame=input.frame;v.epoch=input.epoch;v.display=pending.canvas.space.display;
+            v.offset=stamp.offset+48;v.original=v.actual=ld64(kScratchpadBase+v.offset);
+            const bool first=hud::stage(v,stamp);
+            v.offset+=16;v.original=v.actual=ld64(kScratchpadBase+v.offset);
+            if(hud::stage(v,stamp) && first)++marked;
+        }
+        qa::admitted(input.frame,input.epoch,input.caller_stack,pending.count,marked);
+    }
 }
 
 bool Patch::prepared_encounter_xyz(std::uint32_t stack,std::uint32_t sprite,
@@ -1493,7 +1616,7 @@ const at1_encounter_gauge::PreparedSprite *Patch::encounter_type0_source(const C
     using namespace at1_encounter_gauge;
     const auto &input=encounter_input_;
     const auto sp=c.r[29].w[0], desc=c.r[21].w[0];
-    if(!enabled_ || frame_movies_ || g_watch_on || !input.frame || input.frame!=hud::source_frame() ||
+    if(!encounter_native_bound_ || encounter_movie() || g_watch_on || !input.frame || input.frame!=hud::source_frame() ||
        input.epoch!=hud::epoch.load(std::memory_order_acquire) || !stack_fits(sp,2288) ||
        (input.draw.count!=2 && input.draw.count!=3) ||
        input.caller_stack!=sp+2288 || ld64(sp+2216)!=0x1163f4 ||
@@ -1572,7 +1695,7 @@ bool Patch::emit_encounter_packet_tail(Cpu &c) noexcept {
     const auto sp=c.r[29].w[0],sprite=c.r[17].w[0],ctx=c.r[16].w[0],packet=c.r[13].w[0];
     const bool main_output=packet>=0x100000 && packet<=kRamSize-80;
     const bool scratch_output=packet>=kScratchpadBase && packet<=kScratchpadBase+kScratchpadSize-80;
-    if(!enabled_ || frame_movies_ || g_watch_on || (!main_output && !scratch_output) || (packet&15u) ||
+    if(!encounter_native_bound_ || encounter_movie() || g_watch_on || (!main_output && !scratch_output) || (packet&15u) ||
        ctx<0x100000 || ctx>kRamSize-64 || (ctx&3u) || ld32(ctx)!=packet ||
        !stack_fits(sp,96) || ld64(sp+48)!=0x114a70 || ld64(sp+80)!=0x118b90 ||
        !encounter_gauge_sprite(sp,ld32(sp+40),sprite) ||
@@ -1604,7 +1727,7 @@ bool Patch::emit_encounter_packet_tail(Cpu &c) noexcept {
     const auto color=ld64(rgbaq_addr);
     const auto z=std::uint64_t(ld32(depth_addr))<<32;
     constexpr std::uint64_t reglist_tag=0x8400000000008001ull;
-    constexpr std::uint64_t fields=0xf5353160ull;
+    constexpr std::uint64_t fields=encounter_regs;
     const auto uv0=(u0*16+8)|(std::uint64_t(v0*16+8)<<16);
     const auto uv1=(u1*16+24)|(std::uint64_t(v1*16+24)<<16);
 
@@ -1617,6 +1740,23 @@ bool Patch::emit_encounter_packet_tail(Cpu &c) noexcept {
     st64(packet+56,uv1);st64(packet+64,second|z);
     (void)party_panel_xyz(c,sprite,second|z);
     hud_panel_store(c,sprite,packet+64,second|z);
+    auto &retire=encounter_window_;
+    if(retire.cpu==&c) {
+        constexpr std::array descriptors{at1_encounter_gauge::kList,at1_encounter_gauge::kFillDescriptor,
+                                         at1_encounter_gauge::kList+96};
+        const auto index=retire.count;
+        const auto count=encounter_input_.draw.count;
+        if(ctx!=retire.context || index>=count || !scratch_output || z ||
+           ((tex0>>20)&0x1ffffu)!=0x5e13u || packet!=retire.first+80*index ||
+           ld32(sp+40)!=descriptors[index+unsigned(count==2 && index==1)]) {
+            ::at1::encounter_hud_qa::refused(encounter_input_.frame,encounter_input_.caller_stack,
+                "packet","unexpected_tail",index+1,count);
+            retire.cpu=nullptr;
+        } else {
+            retire.packets[index]=scratch_revision::snapshot80(packet-kScratchpadBase);
+            ++retire.count;
+        }
+    }
 
     // Live-out and instruction budget match the original non-yielding tail.
     // Preserve the unchanged upper register halves and untouched GIF padding.
@@ -1792,6 +1932,7 @@ void Patch::observe_text_cache_miss(const Cpu &c) noexcept {
 }
 
 void Patch::movie_packet() noexcept {
+    movie_observed_ = true; // source observation is independent of the geometry patch
     if (enabled_ && active_frame_) ++frame_movies_;
 }
 
