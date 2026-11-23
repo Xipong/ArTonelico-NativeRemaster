@@ -1,4 +1,5 @@
 #include "at1_widescreen.hpp"
+#include "at1_inventory_quantity.hpp"
 #include "at1_encounter_hud.hpp"
 #include "at1_encounter_hud_qa.hpp"
 #include "at1_battle_numbers.hpp"
@@ -804,12 +805,16 @@ std::uint64_t Patch::panel_xyz(std::uint32_t sprite, std::uint64_t xyz) noexcept
 namespace {
 // Descriptor records, not texture IDs: shared atlases also serve other UI.
 bool list_descriptor(std::uint32_t record, unsigned type) noexcept {
+    if (type==20)
+        return (::at1::inventory_quantity::primary_descriptor(record) ||
+                (record>=0x41f220u && (record-0x41f220u)%(5*48)==0 &&
+                 (record-0x41f220u)/(5*48)<10)) && ld16(record+12)==type;
     for (unsigned mode : {3u,4u}) {
         const auto base=mode==3?0x4207b0u:0x41f070u;
         const auto stride=mode==3?4u:5u;
         for (unsigned row=0;row<10;++row) {
             const auto first=base+(type==0?8u:7u)*48+row*stride*48;
-            if (record!=first && !(type==20 && mode==4 && record==first+96)) continue;
+            if (record!=first) continue;
             return ld16(record+12)==type;
         }
     }
