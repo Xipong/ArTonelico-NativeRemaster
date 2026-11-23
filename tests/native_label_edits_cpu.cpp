@@ -1,0 +1,127 @@
+// Source-owning label entry, byte-preserving guest memory, controlled host font.
+#include "../upstream/runtime/runtime/src/at1_ui_text.cpp"
+#include <iostream>
+
+namespace ps2 {
+std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
+bool g_watch_on=false;
+std::uint32_t g_watch_base{},g_watch_end{};
+void watch_hit(std::uint32_t,std::uint32_t,const char*){throw std::runtime_error("memory watch");}
+void watch_span(std::uint32_t,std::uint32_t,const char*){throw std::runtime_error("memory watch");}
+std::uint8_t slow_ld8(std::uint32_t){throw std::runtime_error("MMIO ld8");}
+std::uint16_t slow_ld16(std::uint32_t){throw std::runtime_error("MMIO ld16");}
+std::uint32_t slow_ld32(std::uint32_t){throw std::runtime_error("MMIO ld32");}
+std::uint64_t slow_ld64(std::uint32_t){throw std::runtime_error("MMIO ld64");}
+void slow_st8(std::uint32_t,std::uint8_t){throw std::runtime_error("MMIO st8");}
+void slow_st16(std::uint32_t,std::uint16_t){throw std::runtime_error("MMIO st16");}
+void slow_st32(std::uint32_t,std::uint32_t){throw std::runtime_error("MMIO st32");}
+void slow_st64(std::uint32_t,std::uint64_t){throw std::runtime_error("MMIO st64");}
+namespace at1_text { char32_t translated_glyph_scalar(std::uint16_t) {return 0;} }
+}
+using namespace ps2;
+namespace labels=ps2::at1_ui_text;
+namespace ui=at1::native_ui;
+void check(bool ok,const char *message){if(!ok)throw std::runtime_error(message);}
+unsigned submitted{};
+ui::Canvas captured;
+std::u32string drawn;
+bool submit(const ui::Canvas &canvas){++submitted;captured=canvas;return ui::valid(canvas);}
+bool glyph(char32_t cp,ui::LabelGlyph &out) {
+    if(cp==U'猫') return false; // missing in controlled face, not a parser error
+    drawn.push_back(cp);
+    auto tile=std::make_shared<ui::HighGlyph>();
+    for(unsigned y=12;y<76;++y)std::fill_n(tile->begin()+y*48+2,18,0xff);
+    out={tile,ui::high_ink_bounds(*tile),53,76};return true;
+}
+int main() {try {
+    // The same selected-user-data lookup and startup function as PLAYER.
+    check(!std::filesystem::exists("native-labels.at1text"),"requires empty test CWD");
+    const auto write=[](std::string_view data) {
+        std::ofstream out("native-labels.at1text",std::ios::binary|std::ios::trunc); out<<data;
+        check(bool(out),"write fixture");
+    };
+    labels::prepare_label_font();
+    check(labels::label_edits.field[0].empty(),"missing edit file should be inert");
+    write("\xef\xbb\xbf" "AT1-NATIVE-LABELS-1\r\n# sample\r\nfield.4=А試A\r\nactor.0=ライ\r\n");
+    labels::prepare_label_font();
+    check(labels::label_edits.field[0]==U"А試A" && labels::label_edits.actor[0]==U"ライ","mixed native UTF-8 lost");
+    ui::install(submit,nullptr);labels::label_font=glyph;
+    constexpr unsigned sp=0x1800000,w=0x1720000,ctx=0x1710000,o=sp+464,source=0x1750000;
+    constexpr labels::MenuLabel menu[]{{source,{0x8140}}};
+    constexpr labels::MenuCodepoint codec[]{{0x8140,U'試'}};
+    st8(source,0x81);st8(source+1,0x40);
+    st16(w+12,15);st32(w+24,source);st32(o,source);
+    st64(sp+2216,0x1163f4);st64(sp+2256,0x11907c);st64(sp+2272,0x2bedf4);
+    st32(o+8,(1728+180)*16);st32(o+12,(1824+52)*16);
+    st8(o+4,16);st8(o+16,64);st8(o+17,32);st8(o+18,16);st8(o+19,96);
+    st8(o+30,8);st8(o+31,255);
+    st32(ctx,0x1740000);
+    const auto run=[&](bool foreign=false) {
+        const auto before=submitted;drawn.clear();
+        Cpu c{};c.r[4].d[0]=ctx;c.r[5].d[0]=o;c.r[21].d[0]=w;c.r[23].d[0]=ctx;
+        c.r[28].d[0]=0xa7ea70;c.r[29].d[0]=sp;c.r[31].d[0]=foreign?0x117644:0x117640;
+        const auto status=labels::draw_menu_label(c,menu,{},{},codec);
+        check(status==(foreign?0:2) && submitted==before+!foreign,"exactly one host label / no foreign claim");
+        check(ld32(ctx)==0x1740000 && !ld32(ctx+48) && ld32(o)==source &&
+              ld32(w+24)==source && ld16(source)==0x4081,"guest glyph packets or source rewritten");
+        if(!foreign)check(captured.raster_scale==4 && captured.y==54 &&
+             std::any_of(captured.rgba.begin(),captured.rgba.end(),[](auto p){return (p>>24)==96;}),
+             "native style / opacity changed");
+    };
+    run();
+    check(drawn==U"А試A","edit did not reach actual native label renderer");
+    run(true);
+    {
+        constexpr unsigned grid=0x1760000,card=grid+16,widget=card+308;
+        st64(sp+2256,0x2c09b8);st64(sp+2232,card);st64(sp+2408,grid);
+        st64(sp+2464,0x2c18f4);st64(sp+2520,0x2c22d4);st64(sp+2544,0x327d34);
+        st8(card+13,1);st32(card+212,0x411020);st32(card+228,192);st32(card+232,94);
+        st32(widget+4,0x00090011);st16(widget+12,15);st32(widget+24,source);st32(0x6f2028,source);
+        st32(card+52,(1728+180)*16);st32(card+56,(1824+52)*16);
+        st32(o+8,(1728+180+17)*16);st32(o+12,(1824+52+9)*16);
+        st16(o+22,18*16);st16(o+24,18*16);
+        Cpu c{};c.r[4].d[0]=ctx;c.r[5].d[0]=o;c.r[21].d[0]=widget;c.r[23].d[0]=ctx;
+        c.r[28].d[0]=0xa7ea70;c.r[29].d[0]=sp;c.r[31].d[0]=0x117640;
+        const auto before=submitted;drawn.clear();
+        check(labels::draw_menu_label(c,{},{},menu,codec)==2 && drawn==U"ライ" && submitted==before+1,
+              "editable actor name did not reach the actual Items native owner");
+        check(ld32(ctx)==0x1740000 && ld32(o)==source && ld32(0x6f2028)==source && ld16(source)==0x4081,
+              "native actor edit mutated guest name or packet");
+        st64(sp+2256,0x11907c);
+        st32(o+8,(1728+180)*16);st32(o+12,(1824+52)*16);
+    }
+    labels::parse_label_edits("AT1-NATIVE-LABELS-1\nfield.4=猫\n");
+    run();check(drawn==U"試","missing glyph did not leave original native label");
+    labels::parse_label_edits("AT1-NATIVE-LABELS-1\nfield.4=AAAAA\n");
+    st8(o+30,4);
+    run();check(drawn==U"試","out-of-cell edit did not leave original native label");
+    st8(o+30,8);
+
+    for(const auto bad:{
+        "AT1-NATIVE-LABELS-0\nfield.4=A\n",
+        "AT1-NATIVE-LABELS-1\nfield.4=A\nfield.4=B\n",
+        "AT1-NATIVE-LABELS-1\nfield.4=A\nfield.18=B\n",
+        "AT1-NATIVE-LABELS-1\nfield.4=A\nactor.8=B\n",
+        "AT1-NATIVE-LABELS-1\nfield.4=\xff\n",
+        "AT1-NATIVE-LABELS-1\nfield.4=\t\n",
+        "AT1-NATIVE-LABELS-1\nfield.4= \n",
+        "AT1-NATIVE-LABELS-1\nfield.4=XXXXXXXXXXXXXXXXXXXXXX\n",
+    }) {
+        write(bad);labels::prepare_label_font();run();
+        check(drawn==U"試","malformed file leaked any partial edit");
+    }
+    std::filesystem::remove("native-labels.at1text");
+    labels::prepare_label_font();run();
+    check(drawn==U"試","missing file did not restore stock native label");
+    std::filesystem::create_directory("native-labels.at1text");
+    labels::prepare_label_font();run();
+    check(drawn==U"試","directory at profile filename did not retain stock label");
+    std::filesystem::remove("native-labels.at1text");
+    write("AT1-NATIVE-LABELS-1\nfield.4=A\n");
+    std::filesystem::rename("native-labels.at1text","source.at1text");
+    std::filesystem::create_symlink("source.at1text","native-labels.at1text");
+    labels::prepare_label_font();run();
+    check(drawn==U"試","profile label loader followed symlink");
+    std::cout<<"Native label startup, ownership and UTF-8 paint OK\n";
+    return 0;
+} catch(const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}}

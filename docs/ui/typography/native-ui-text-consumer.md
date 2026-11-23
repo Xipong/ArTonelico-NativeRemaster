@@ -64,3 +64,35 @@ The remaining 185→186 spike was the first window HUD: queue item `kGifNative` 
 - For story and admitted copied UI, [text_flow::plan](../../../native/at1_text_flow.hpp) takes immutable measured tokens, preserves all source bytes and inserts only whole `CR` tokens. Limits are independently 20 lines, 255 ordinary operations, 254 columns/line and 4096 bytes including terminator. Break long runs only between complete tokens; glue closing punctuation to its predecessor and opening brackets to their successor, including across blanks/zero-width controls. Keep compound `CS30` intact where admitted. A final ink-free blank can lose advance but not bytes or typewriter position. Reject an indivisible group that cannot fit; the caller also checks height and reparses before publication. [Flow tests](../../../tests/test_native_text_flow.py).
 - `IMxx` is a sprite, not a glyph. The descriptor table at `0x58dfc8` supplies fixed-16 dimensions scaled by the local X/Y factors. `0x133488` measures; `0x13336c` draws via `0x114ccc`. Both add `floor(localWidth / D)` to the column at context+52 without touching the ordinary count at +48. At D352/100%, IM00/03/04 are 320×352 and add zero columns; IM07 is 1936×352 and adds five; IM08/09 are 176×352 and add zero. `SP20` adds **32 fixed units** to the pen, with neither count changed. Preserve the control bytes and order; prompt substitution is limited to [authenticated input prompts](../../../native/at1_input_prompts.cpp), not text rasterization.
 - At Unicode boundaries the strict decoder rejects surrogates, overlong/truncated sequences and values above U+10FFFF. Invalid diagnostic bytes consume one byte so adjacent valid characters survive. Caption intake has its own 120-scalar, font and newline checks; valid Unicode is not proof of a glyph. [Decoder and consumer tests](../../../tests/test_native_utf8.py).
+
+## Editing field menu labels and party-card names
+
+For the Windows PLAYER, create `native-labels.at1text` in the active
+`user-data` folder next to `player-settings.ini`, save in UTF-8, then restart.
+The file is optional; it applies with either locale and needs no text-package
+rebuild. The first line is a version marker. Empty lines and lines starting with
+`#` are ignored. Supply only rows you want to change:
+
+```text
+AT1-NATIVE-LABELS-1
+# The first field-menu label (retail selection ID 4)
+field.4=Новое меню
+# The first actor table slot (slot 0, not the current party position)
+actor.0=Имя
+```
+
+The allowed keys are `field.4` through `field.17` in the retail field-menu
+label table order, and `actor.0` through `actor.7` from the original actor
+name table. Actor names here affect the authenticated type-15 field/Items cards,
+not battle, dialogue, status panels with a different owner, or saved identities.
+The values are literal, single-line text (up to 21 characters; the actual
+widget may be narrower). Keep the original visual fit; an edit that won't fit
+or can't render in the bundled font uses the unedited native label instead.
+An invalid header, unknown or repeated key, or invalid value rejects the entire
+file and logs the reason. A link or non-regular file is not loaded. Delete the file to restore the previous behavior.
+
+The same admitted draw owner, native font, positioning, and colour rules
+apply. The file does not change selectors, guest strings, packets, scene
+geometry, or titles from other sources. `python3 tests/test_native_label_edits.py`
+exercises startup lookup, strict parsing, the actual admitted native field/Items
+draw owner and one-canvas submission via controlled font/memory boundaries.

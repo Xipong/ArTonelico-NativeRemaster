@@ -1,5 +1,6 @@
 #include "at1_ui_text.hpp"
 #include "at1_native_ui.hpp"
+#include "at1_utf8.hpp"
 #ifdef _WIN32
 #include "at1_font_profiles.hpp"
 #include "at1_font_raster.hpp"
@@ -16,6 +17,7 @@
 #include "ps2/memory.hpp"
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -266,6 +268,74 @@ bool bundled_label_glyph(char32_t ch,ui::LabelGlyph &out) {
 // the source pointers or decides how to lay out, paint or retire the label.
 ui::LabelRaster label_font=bundled_label_glyph;
 
+// Edited labels are owned UTF-8 data, not alternate guest source pointers.
+// The EE owner loads once at startup; all successful native draws stay on it.
+struct LabelEdits {
+    std::array<std::u32string,14> field;
+    std::array<std::u32string,8> actor;
+};
+thread_local LabelEdits label_edits;
+
+void parse_label_edits(std::string_view input) {
+    if(input.starts_with("\xef\xbb\xbf")) input.remove_prefix(3);
+    require(::at1::utf8::valid(input) && input.find('\0')==std::string_view::npos,"invalid native label edit UTF-8");
+    const auto line=[&]() {
+        const auto end=input.find('\n');
+        auto part=input.substr(0,end);
+        input.remove_prefix(end==std::string_view::npos?input.size():end+1);
+        if(part.ends_with('\r'))part.remove_suffix(1);
+        return part;
+    };
+    require(line()=="AT1-NATIVE-LABELS-1","native label edit header");
+    LabelEdits next;
+    while(!input.empty()) {
+        auto row=line();
+        if(row.empty() || row.starts_with('#')) continue;
+        const auto eq=row.find('=');
+        require(eq!=std::string_view::npos,"native label edit requires key=value");
+        auto key=row.substr(0,eq);
+        const bool field=key.starts_with("field.");
+        require(field || key.starts_with("actor."),"unknown native label edit group");
+        key.remove_prefix(6);
+        unsigned id=0;
+        const auto parsed=std::from_chars(key.data(),key.data()+key.size(),id);
+        require(parsed.ec==std::errc{} && parsed.ptr==key.data()+key.size() &&
+                (key.size()==1 || key.front()!='0'),"invalid native label edit ID");
+        auto rows=field ? std::span<std::u32string>(next.field) : std::span<std::u32string>(next.actor);
+        const unsigned base=field?4:0;
+        require(id>=base && id-base<rows.size(),"unknown native label edit ID");
+        auto &value=rows[id-base];
+        require(value.empty(),"duplicate native label edit ID");
+        require(::at1::utf8::decode(row.substr(eq+1),21,value)==::at1::utf8::Error::none &&
+                std::any_of(value.begin(),value.end(),[](char32_t ch){return ch!=U' ' && ch!=0x3000;}),
+                "invalid UTF-8, empty or overlong native label edit");
+        require(std::all_of(value.begin(),value.end(),[](char32_t ch) {
+            return (ch>=0x20 && ch<0x7f) || ch==U'…' || ch==U'—' || ch==U'«' || ch==U'»' ||
+                   (ch>=0x0400 && ch<=0x045f) || (ch>=0x3000 && ch<=0x30ff) ||
+                   (ch>=0x3400 && ch<=0x9fff) || (ch>=0xff01 && ch<=0xffef);
+        }),"unsupported native label edit character");
+    }
+    label_edits=std::move(next);
+}
+
+void load_label_edits() {
+    label_edits={};
+    // PLAYER enters the selected user-data folder before starting the EE.
+    const std::filesystem::path file="native-labels.at1text";
+    std::error_code ec;
+    const auto status=std::filesystem::symlink_status(file,ec);
+    if(status.type()==std::filesystem::file_type::not_found && (!ec || ec==std::errc::no_such_file_or_directory))
+        return;
+    try {
+        require(!ec && std::filesystem::is_regular_file(status),"native label edits must be a regular file");
+        const auto bytes=read(file,8192);
+        require(!bytes.empty(),"empty native label edit file");
+        parse_label_edits({reinterpret_cast<const char*>(bytes.data()),bytes.size()});
+    } catch(const std::exception &e) {
+        std::fprintf(stderr,"[at1-ui] native-labels.at1text rejected: %s\n",e.what());
+    }
+}
+
 constexpr unsigned dialogue_caller=0x13e8c0, dialogue_loop=0x13e9c0;
 constexpr unsigned dialogue_frame=2160, dialogue_mark=2100, dialogue_count=2104;
 constexpr unsigned dialogue_signature=0xd1a1090e, max_dialogue_glyphs=(2096-64)/10;
@@ -359,7 +429,7 @@ bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> 
 }
 
 bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std::uint32_t o,
-                 ui::LabelRole role,coordinates::Rect clip) {
+                 ui::LabelRole role,coordinates::Rect clip,std::u32string_view edit={}) {
     const auto submit=ui::submitter.load();
     if (!submit || ld16(o+20) || ld16(o+26) || ld16(o+28) || ld8(o+31)!=255 ||
         ld8(o+4)!=(ui::label_style(role).centered?17:16)) return false;
@@ -368,6 +438,19 @@ bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std
     for (auto p:label.pairs) if (p) { original[size++]=p>>8;original[size++]=p&255; }
     const auto source_bytes=std::span(original).first(size+1);
     if (!equal(label.source,source_bytes)) return false;
+    const auto x=ld32(o+8),y=ld32(o+12);
+    constexpr auto ox=coordinates::gs_origin_x*16,oy=coordinates::gs_origin_y*16;
+    if (x<ox || x>=ox+coordinates::width*16 || y<oy || y>=oy+coordinates::height*16) return false;
+    const auto rgb=[](unsigned v){return std::min(255u,(v*255u+64u)/128u);};
+    const auto color=rgb(ld8(o+16))|(rgb(ld8(o+17))<<8)|(rgb(ld8(o+18))<<16);
+    ui::Canvas canvas;
+    const auto paint=[&](std::u32string_view value) {
+        return ui::paint_label(value,role,int(x-ox),int(y-oy),clip,color,ld8(o+19),label_font,canvas);
+    };
+    const auto post=[&](){return !canvas.width || ui::submit_authored_ink(std::move(canvas));};
+    if (!edit.empty() && edit.size()<=ld8(o+30) && paint(edit)) return post();
+    // A missing font glyph or a role that cannot fit the edited text leaves
+    // the original native label eligible, never a second guest text draw.
     const auto i=find_source(label.source);
     const auto text=state.configured && state.mode==at1_text::Mode::present && i<state.targets.size()
         ? std::span<const std::uint8_t>(state.targets[i].target) : std::span<const std::uint8_t>(source_bytes);
@@ -384,14 +467,7 @@ bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std
         }
         decoded[at/2]=ch;
     }
-    const auto x=ld32(o+8),y=ld32(o+12);
-    constexpr auto ox=coordinates::gs_origin_x*16,oy=coordinates::gs_origin_y*16;
-    if (x<ox || x>=ox+coordinates::width*16 || y<oy || y>=oy+coordinates::height*16) return false;
-    const auto rgb=[](unsigned v){return std::min(255u,(v*255u+64u)/128u);};
-    const auto color=rgb(ld8(o+16))|(rgb(ld8(o+17))<<8)|(rgb(ld8(o+18))<<16);
-    ui::Canvas canvas;
-    return ui::paint_label({decoded.data(),text.size()/2},role,int(x-ox),int(y-oy),clip,
-                           color,ld8(o+19),label_font,canvas) && (!canvas.width || ui::submit_authored_ink(std::move(canvas)));
+    return paint({decoded.data(),text.size()/2}) && post();
 }
 void report_label_refusal(std::uint32_t source) {
     static bool reported=false;
@@ -403,6 +479,7 @@ void report_label_refusal(std::uint32_t source) {
 }
 
 void prepare_label_font() {
+    load_label_edits();
 #ifdef _WIN32
     label_cache.clear();
     label_baseline = -1;
@@ -534,7 +611,9 @@ int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuL
         if(!resumed && ld32(ctx+48)) return 1;
         const int left=int(x/16)-1728,top=int(y/16)-1824;
         if(ld32(ctx+48) || !menu_canvas(items_names[actor],pairs,object,ui::LabelRole::actor_name,
-                                       {left,top,left+192,top+94})) report_label_refusal(source);
+                                       {left,top,left+192,top+94}, actor<label_edits.actor.size()
+                                           ? std::u32string_view(label_edits.actor[actor]) : std::u32string_view{}))
+            report_label_refusal(source);
         c.r[31].d[0]=caller;c.pc=caller;return 2;
     }
     if(ld64(sp+widget_frame+32)!=0x11907c) return foreign();
@@ -551,8 +630,11 @@ int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuL
        (!resumed && (c.r[5].d[0]!=object || c.r[4].d[0]!=ctx))) return foreign();
     if(context_ok && static_cast<std::int32_t>(ld32(ctx+100))>=0 && !g_watch_on) {
         if(!resumed && ld32(ctx+48)) return 1;
+        const auto row=std::size_t(label-labels.begin());
         if(ld32(ctx+48) || !menu_canvas(*label,pairs,object,field?ui::LabelRole::menu_item:ui::LabelRole::setting_value,
-                                       {0,0,coordinates::width,coordinates::height})) report_label_refusal(source);
+                                       {0,0,coordinates::width,coordinates::height}, field && row<label_edits.field.size()
+                                           ? std::u32string_view(label_edits.field[row]) : std::u32string_view{}))
+            report_label_refusal(source);
     }
     c.r[31].d[0]=caller;c.pc=caller;return 2;
 }
