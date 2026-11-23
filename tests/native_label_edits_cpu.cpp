@@ -25,12 +25,19 @@ void check(bool ok,const char *message){if(!ok)throw std::runtime_error(message)
 unsigned submitted{};
 ui::Canvas captured;
 std::u32string drawn;
-bool submit(const ui::Canvas &canvas){++submitted;captured=canvas;return ui::valid(canvas);}
+bool reject_submit=false;
+bool submit(const ui::Canvas &canvas){++submitted;captured=canvas;return !reject_submit && ui::valid(canvas);}
 bool glyph(char32_t cp,ui::LabelGlyph &out) {
     if(cp==U'猫') return false; // missing in controlled face, not a parser error
     drawn.push_back(cp);
     auto tile=std::make_shared<ui::HighGlyph>();
-    for(unsigned y=12;y<76;++y)std::fill_n(tile->begin()+y*48+2,18,0xff);
+    if(cp!=U'゙' && cp!=U'゚') { // valid outline metrics but no ink in this controlled face
+        for(unsigned y=12;y<76;++y)std::fill_n(tile->begin()+y*48+2,18,0xff);
+    }
+    if(cp==U'゚') { // ink at one source sample that misses the destination grid
+        (*tile)[13*48+2]=1;
+        out={tile,{4,13,5,14},53,76};return true;
+    }
     out={tile,ui::high_ink_bounds(*tile),53,76};return true;
 }
 int main() {try {
@@ -71,6 +78,9 @@ int main() {try {
     run();
     check(drawn==U"А試A","edit did not reach actual native label renderer");
     run(true);
+    reject_submit=true;
+    run();check(drawn==U"А試A","renderer refusal retried the edit or submitted an original glyph");
+    reject_submit=false;
     {
         constexpr unsigned grid=0x1760000,card=grid+16,widget=card+308;
         st64(sp+2256,0x2c09b8);st64(sp+2232,card);st64(sp+2408,grid);
@@ -96,6 +106,19 @@ int main() {try {
     st8(o+30,4);
     run();check(drawn==U"試","out-of-cell edit did not leave original native label");
     st8(o+30,8);
+    labels::parse_label_edits("AT1-NATIVE-LABELS-1\nfield.4=゙\n");
+    run();check(drawn==U"゙試","coverage-empty edit did not leave original native label");
+    labels::parse_label_edits("AT1-NATIVE-LABELS-1\nfield.4=゚\n");
+    run();check(drawn==U"゚試","zero sampled alpha did not leave original native label");
+    st8(o+19,0);
+    {
+        Cpu c{};c.r[4].d[0]=ctx;c.r[5].d[0]=o;c.r[21].d[0]=w;c.r[23].d[0]=ctx;
+        c.r[28].d[0]=0xa7ea70;c.r[29].d[0]=sp;c.r[31].d[0]=0x117640;
+        const auto before=submitted;drawn.clear();
+        check(labels::draw_menu_label(c,menu,{},{},codec)==2 && submitted==before && drawn.empty(),
+              "hidden label submitted ink or touched font");
+    }
+    st8(o+19,96);
 
     {
         // Original JP bytes recovered from the authenticated AT1UI01 sources

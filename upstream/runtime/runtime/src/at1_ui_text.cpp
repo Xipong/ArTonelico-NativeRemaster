@@ -472,7 +472,14 @@ bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std
         return ui::paint_label(value,role,int(x-ox),int(y-oy),clip,color,ld8(o+19),label_font,canvas);
     };
     const auto post=[&](){return !canvas.width || ui::submit_authored_ink(std::move(canvas));};
-    if (!edit.empty() && edit.size()<=ld8(o+30) && paint(edit)) return post();
+    // A glyph can resolve successfully yet have no ink. A visible label
+    // must not disappear because the edit produced an empty run. Zero
+    // opacity is intentional and still retires without submitting a canvas.
+    if (!edit.empty() && edit.size()<=ld8(o+30) && paint(edit)) {
+        if (!ld8(o+19)) return true;
+        if (std::any_of(canvas.rgba.begin(),canvas.rgba.end(),
+                        [](std::uint32_t pixel){return pixel>>24;})) return post();
+    }
     // A missing font glyph or a role that cannot fit the edited text leaves
     // the original native label eligible, never a second guest text draw.
     const auto i=find_source(label.source);

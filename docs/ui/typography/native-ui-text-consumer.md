@@ -96,7 +96,9 @@ of those shared values there. The message speed, toggle state, highlighting,
 and the separate PC Settings page are unchanged.
 The values are literal, single-line text (up to 21 characters; the actual
 widget may be narrower). Keep the original visual fit; an edit that won't fit
-or can't render in the bundled font uses the unedited native label instead.
+or cannot produce visible ink in the bundled font uses the unedited native
+label instead. Intentionally hidden values remain hidden; a renderer refusal
+still does not retry or submit a second draw.
 An invalid header, unknown or repeated key, or invalid value rejects the entire
 file and logs the reason. A link or non-regular file is not loaded. Delete the file to restore the previous behavior.
 
