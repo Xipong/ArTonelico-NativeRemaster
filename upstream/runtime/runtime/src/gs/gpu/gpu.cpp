@@ -3085,14 +3085,25 @@ void emit_pre() {
         const PreOp &first = g_pre[i];
         const bool clut = first.clut;
         bool covered = !clut && first.rect_unaliased;
+        bool coverage_initialized = false;
+        // Unaliased chunks of one IMAGE advance through disjoint pixels even
+        // when their enclosing rectangles (and coverage cells) overlap.
+        // Defer building coverage until a different transfer joins this run.
+        bool same_image = covered && first.image;
         std::size_t j = i + 1;
         while (j < g_pre.size() && g_pre[j].clut == clut) {
             bool overlap = false;
             if (!clut) {
                 const PreOp &op = g_pre[j];
+                same_image = same_image && op.rect_unaliased && op.image == first.image;
+                if (same_image) {
+                    ++j;
+                    continue;
+                }
                 covered = covered && op.rect_unaliased && first.rec[0] == op.rec[0] &&
                     first.rec[1] == op.rec[1] && first.rec[2] == op.rec[2];
-                if (covered && j - i == kCoverageFrom) {
+                if (covered && j - i >= kCoverageFrom && !coverage_initialized) {
+                    coverage_initialized = true;
                     coverage.clear();
                     for (std::size_t k = i; k < j; ++k) coverage.add(g_pre[k]);
                 }

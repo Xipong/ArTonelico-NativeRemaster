@@ -120,7 +120,53 @@ void authored_preop_frontier() {
     std::cout << "PASS authored frontier: palette-only preserved, mixed queue drained in order\n";
 }
 
+// Real IMAGE payloads: thousands of small chunks in one transfer share
+// bounding cells, but write disjoint pixels. Distinct overlapping transfers
+// must still cut the run; a disjoint transfer can join it in the same dispatch.
+void image_upload_run() {
+    constexpr U bp=0x3000, pitch=4, cols=256, rows=128, chunk=8;
+    std::vector<U> expected(kMemorySize/4,0x87654321u), seed(512,0x80331111u);
+    write_state(expected,1,seed);
+    State st{};
+    st.bitbltbuf=(std::uint64_t(pitch)<<48)|(std::uint64_t(bp)<<32);
+    st.trxreg=cols|(std::uint64_t(rows)<<32);
+    image_begin(st);
+    for (U i=0; i<cols*rows; i+=chunk) {
+        std::array<std::uint8_t,chunk*4> bytes{};
+        for (U j=0; j<chunk; ++j) {
+            const U p=i+j, value=0x89000000u|(p*641u&0xffffffu);
+            for (U k=0; k<4; ++k) bytes[j*4+k]=std::uint8_t(value>>(k*8));
+            expected[address32(bp,pitch,p%cols,p/cols)/4]=value;
+        }
+        image_data(bytes.data(),bytes.size());
+    }
+    const auto single = [&](U x,U y,U value) {
+        st.trxpos=(std::uint64_t(y)<<48)|(std::uint64_t(x)<<32);
+        st.trxreg=1ull|(1ull<<32);
+        const std::uint8_t bytes[]{std::uint8_t(value),std::uint8_t(value>>8),
+                                   std::uint8_t(value>>16),std::uint8_t(value>>24)};
+        image_begin(st);
+        image_data(bytes,sizeof bytes);
+        expected[address32(bp,pitch,x,y)/4]=value;
+    };
+    single(0,144,0x81234567u); // distinct transfer, separate coverage
+    single(121,64,0x83456789u); // distinct transfer, overwrite first run
+    require(!g_image.active && g_pre.size()==cols*rows/chunk+2,"IMAGE run was not queued");
+    const auto before=g_dispatches[kUpload];
+    const auto begin=std::chrono::steady_clock::now();
+    flush_all();
+    const auto ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count();
+    submit();
+    std::vector<U> mem,pal;
+    U scale{};
+    read_state(mem,scale,pal);
+    require(scale==1 && mem==expected && pal==seed,"IMAGE run changed VRAM ordering or CLUT");
+    require(g_dispatches[kUpload]-before==2,"separate IMAGE should join, overlapping IMAGE must split");
+    std::cout << "PASS ordered IMAGE run: " << cols*rows/chunk << " chunks, two dispatches, planner ms=" << ms << '\n';
+}
+
 void direct_clut() {
+    image_upload_run();
     authored_preop_frontier();
     ct24_backdrop_clut();
     constexpr U count=192, cbp0=0x3000, cbp1=0x3100, tbp=0x3400, fbp=0x1180;
