@@ -80,7 +80,48 @@ void ct24_backdrop_clut() {
     g_dec_on=decode;
 }
 
+// A PC-authored insertion can leave palette loads pending, but it must
+// materialize an IMAGE write before reserving its command position.
+void authored_preop_frontier() {
+    constexpr U cbp = 0x3000, texture = 0x3100;
+    constexpr auto tex0 = texture | (1ull<<14) | (std::uint64_t(PSMT4HL)<<20) |
+                          (std::uint64_t(cbp)<<37) | (1ull<<61);
+    std::vector<U> seed(kMemorySize/4, 0x80604020u);
+    write_state(seed,1,std::vector<U>(512,0x80331111u));
+    const auto before = g_commands.size();
+    load_clut(tex0,0);
+    require(g_pre.size()==1 && authored_scene_frontier() && g_pre.size()==1 &&
+            g_commands.size()==before, "palette-only authored frontier split the queue");
+
+    State st{};
+    st.bitbltbuf=(1ull<<48)|(std::uint64_t(cbp)<<32);
+    st.trxreg=1ull|(1ull<<32);
+    const std::uint8_t rgba[]{0x12,0x34,0x56,0x78};
+    image_begin(st);
+    image_data(rgba,sizeof rgba);
+    require(!g_image.active && g_pre.size()==2, "mixed frontier fixture must retain IMAGE plus CLUT");
+    require(authored_scene_frontier() && g_pre.empty() && g_commands.size()==before+2,
+            "authored frontier did not materialize CLUT then IMAGE");
+    submit();
+    std::vector<U> mem, pal;
+    U scale{};
+    read_state(mem,scale,pal);
+    require(scale==1 && mem[address32(cbp,1,0,0)/4]==0x78563412u && pal[0]==0x80604020u,
+            "authored frontier reordered IMAGE ahead of preceding CLUT");
+
+    const auto second = g_commands.size();
+    load_clut(tex0,0);
+    require(g_pre.size()==1 && authored_scene_frontier() && g_pre.size()==1 &&
+            g_commands.size()==second, "draining IMAGE left a stale upload flag");
+    flush_all();
+    submit();
+    read_state(mem,scale,pal);
+    require(pal[0]==0x78563412u,"CLUT after authored frontier did not see IMAGE");
+    std::cout << "PASS authored frontier: palette-only preserved, mixed queue drained in order\n";
+}
+
 void direct_clut() {
+    authored_preop_frontier();
     ct24_backdrop_clut();
     constexpr U count=192, cbp0=0x3000, cbp1=0x3100, tbp=0x3400, fbp=0x1180;
     std::vector<U> input(kMemorySize/4,0x80202020u), seed(512);

@@ -1131,6 +1131,9 @@ struct UploadCoverage {
 
 // Uploads and CLUT loads run before the pending primitive batch unless they touch memory it reads or writes.
 std::vector<PreOp> g_pre;
+// Every PreOp is queued by queue_pre() and the queue is drained by emit_pre().
+// A slot-only CLUT queue has no canonical memory writes.
+bool g_pre_has_upload = false;
 std::vector<Range> g_batch_reads;
 
 // The words of graphics memory that the sprites of the open batch write, one bit per 32-bit word. The page and box tests that cut a batch
@@ -2533,7 +2536,8 @@ static bool fringe_pending_clear(const FringeProof &proof) {
     if (im.active && im.rrw)
         for_each_copy_write_range(im.dbp,im.dbw,im.dpsm,im.dsax,im.dsay,im.rrw,im.total/im.rrw,
             [&](const Range &r) { hit |= fringe_write_overlap(proof,r,fringe_transfer_mask(im.dpsm)); });
-    return !hit && std::none_of(g_pre.begin(),g_pre.end(),[&](const PreOp &op) { return fringe_pre_overlap(proof,op); });
+    return !hit && (!g_pre_has_upload ||
+        std::none_of(g_pre.begin(), g_pre.end(), [&](const PreOp &op) { return fringe_pre_overlap(proof,op); }));
 }
 
 static bool fringe_prefix_clear(const FringeProof &proof, const Batch &b, std::size_t count) {
@@ -3136,6 +3140,7 @@ void emit_pre() {
         i = j;
     }
     g_pre.clear();
+    g_pre_has_upload = false;
 }
 
 void emit_all() {
@@ -3153,6 +3158,7 @@ void queue_pre(const PreOp &op) {
     // conflict even after emit_pre drains the queue or for identical bytes.
     if (g_batch.fringe_proof && fringe_pre_overlap(*g_batch.fringe_proof,op)) g_batch.fringe.refused = true;
     g_pre.push_back(op);
+    g_pre_has_upload |= !op.clut;
 }
 
 // Encoded after the compute passes, before this encoder is finished/submitted.
@@ -6549,7 +6555,7 @@ void draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache
     const auto count=static_cast<unsigned>(b.prims.size()/kPrimWords);
     if (!clut_batch_reference() && wave_probe()!=WaveProbe::reference && wave_strip_shape(record) &&
         count && b.scene_only.size()+count<kWaveBatchLimit && !cache.mip[0] &&
-        std::none_of(g_pre.begin(),g_pre.end(),[](const PreOp &p){return !p.clut;}) &&
+        !g_pre_has_upload &&
         (!b.scene_only.empty() || wave_batch(b,count,~0u))) {
         const auto si=b.prims[0];
         const auto *base=b.setups.data()+si*kSetupWords;
@@ -7623,7 +7629,7 @@ static bool authored_scene_frontier() {
     // slot order. Packed draws and uploads can feed the PC target (or its
     // admission), so they still have to be materialized before appending.
     if (g_image.active || !g_batch.prims.empty() || !g_batch.scene_only.empty() ||
-        std::ranges::any_of(g_pre, [](const PreOp &pending) { return !pending.clut; }))
+        g_pre_has_upload)
         flush_all();
     if (g_image.active) return false;
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
