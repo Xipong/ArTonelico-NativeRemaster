@@ -72,6 +72,14 @@ jobs:
             --suite test_native_clock_compat.py --suite test_simulation_clock.py \
             --suite test_system_settings_host.py \
             --output "$RUNNER_TEMP/at1-native-boundaries"
+      - name: Exercise native save publication and offline disc import
+        run: |
+          cmake -S upstream/runtime -B "$RUNNER_TEMP/at1-save-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++-18
+          cmake --build "$RUNNER_TEMP/at1-save-build" --target ps2savetest --parallel 2
+          "$RUNNER_TEMP/at1-save-build/ps2savetest" "$RUNNER_TEMP/at1-save-cases"
+          python -B upstream/runtime/tests/pc_card_oracle.py "$RUNNER_TEMP/at1-save-build/ps2savetest"
+          python -B upstream/runtime/tests/disc_layer1_cases.py
       - name: Preserve component results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

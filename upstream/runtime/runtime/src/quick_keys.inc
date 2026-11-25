@@ -17,7 +17,7 @@ using Clock = std::chrono::steady_clock;
 
 constexpr std::size_t kKeepQuick = 20;           // quick saves kept in the states folder
 constexpr std::size_t kReportLines = 300;        // lines of the log in a report
-constexpr unsigned kSave = 1, kLoad = 2, kReport = 4, kHang = 8;  // kHang: only for tests, see test_keys()
+constexpr unsigned kSave = 1, kLoad = 2, kReport = 4;
 constexpr std::int64_t kGiveUpMs = 4000;         // a request the emulation has not answered in this time is dropped (the game hangs)
 
 std::atomic<unsigned> g_requests{0};
@@ -915,56 +915,9 @@ void report(bool emergency) {
 
 // ---- called by the rest of system.cpp ----
 
-struct TestKey {
-    std::uint64_t frame;
-    unsigned bits;
-    bool done = false;  // pressed once only: a load goes back in time and would press it again
-};
-
-// PS2_TEST_KEYS=<frame>:<save|load|report|hang>[,<frame>:<key>...] presses the keys at those frames, for tests without a window. "hang"
-// makes the emulation thread stand still for 12 seconds, to see what the window does when the game hangs. Not for players.
-std::vector<TestKey> &test_keys() {
-    static std::vector<TestKey> keys = [] {
-        std::vector<TestKey> list;
-        const std::string spec = os::env("PS2_TEST_KEYS");
-        std::size_t at = 0;
-        while (at < spec.size()) {
-            std::size_t end = spec.find(',', at);
-            if (end == std::string::npos) end = spec.size();
-            const std::string item = spec.substr(at, end - at);
-            const std::size_t colon = item.find(':');
-            if (colon != std::string::npos) {
-                const std::string what = item.substr(colon + 1);
-                const unsigned bits = what == "save" ? kSave : what == "load" ? kLoad : what == "report" ? kReport : what == "hang" ? kHang : 0u;
-                if (bits) list.push_back({std::strtoull(item.c_str(), nullptr, 10), bits});
-            }
-            at = end + 1;
-        }
-        return list;
-    }();
-    return keys;
-}
-
 // every frame, on the emulation thread: true when a key is waiting to be served
 bool vblank_tick() {
     note_frame();
-    for (TestKey &k : test_keys())
-        if (!k.done && k.frame == g_frames) {
-            k.done = true;
-            if (k.bits == kHang) {
-                std::fprintf(stderr, "[keys] test: the emulation stands still for 12 seconds\n");
-                std::this_thread::sleep_for(std::chrono::seconds(12));
-                continue;
-            }
-            if (k.bits == kReport) {
-                {
-                    std::lock_guard<std::mutex> hold(g_shot_lock);
-                    g_shot_done = false;
-                }
-                g_shot_wanted = true;
-            }
-            if (g_requests.fetch_or(k.bits) == 0) g_asked_at.store(now_ms());
-        }
     return g_requests.load(std::memory_order_relaxed) != 0;
 }
 

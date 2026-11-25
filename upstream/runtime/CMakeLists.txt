@@ -171,7 +171,9 @@ endif()
 add_executable(ps2bigstacktest EXCLUDE_FROM_ALL tests/big_stack.cpp)
 target_link_libraries(ps2bigstacktest PRIVATE pthread)
 # the memory card file and save state writes, no game needed: ninja ps2savetest
-add_executable(ps2savetest EXCLUDE_FROM_ALL tests/save_files.cpp)
+# Test-local os.cpp satisfies these symbols before the production static library is searched.
+add_executable(ps2savetest EXCLUDE_FROM_ALL tests/save_files.cpp runtime/src/os.cpp)
+target_compile_definitions(ps2savetest PRIVATE PS2_SAVE_FILES_TEST=1)
 target_include_directories(ps2savetest PRIVATE runtime/src)
 target_link_libraries(ps2savetest PRIVATE ps2runtime)
 if(WIN32)

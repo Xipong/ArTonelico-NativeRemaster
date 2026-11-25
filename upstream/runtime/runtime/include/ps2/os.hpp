@@ -99,40 +99,6 @@ private:
 // one's place in one step (move_replacing above). A crash, a kill, a power cut or a full disk in the middle leaves the old file
 // as it was, plus a stray .tmp file that the next write overwrites.
 // Returns false (and why, if asked) when the file was not replaced; the old file is then untouched.
-// PS2_TEST_CUT_BEFORE_RENAME=1 ends the program right before the rename, as a crash there would (tests/save_files.cpp).
-inline bool replace_file(const std::string &target, const void *data, std::size_t size, std::string *why = nullptr) {
-    const std::string temp = target + ".tmp";
-    std::FILE *f = open(temp, "wb");
-    if (!f) {
-        if (why) *why = "cannot create " + temp;
-        return false;
-    }
-    bool ok = size == 0 || std::fwrite(data, 1, size, f) == size;
-    ok = std::fflush(f) == 0 && ok;
-#ifdef _WIN32
-    ok = _commit(_fileno(f)) == 0 && ok;
-#else
-    ok = fsync(fileno(f)) == 0 && ok;
-#endif
-    ok = std::fclose(f) == 0 && ok;
-    std::error_code error;
-    if (!ok) {
-        if (why) *why = "cannot write " + temp + " (is the disk full?)";
-        std::filesystem::remove(path(temp), error);
-        return false;
-    }
-    static const bool cut = !env("PS2_TEST_CUT_BEFORE_RENAME").empty();
-    if (cut) std::_Exit(3);
-    // On Windows a virus scanner often opens a file that was just written for a moment, and the rename then fails with "the file
-    // is used by another process" (seen with a 45 MB save state); it is tried again for up to a second.
-    std::string failed;
-    for (int attempt = 0; attempt < 20; ++attempt) {
-        if (attempt) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        if (move_replacing(temp, target, &failed)) return true;
-    }
-    if (why) *why = "cannot replace " + target + ": " + failed;
-    std::filesystem::remove(path(temp), error);
-    return false;
-}
+bool replace_file(const std::string &target, const void *data, std::size_t size, std::string *why = nullptr);
 
 }

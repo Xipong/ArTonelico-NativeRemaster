@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -32,6 +33,13 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
+
+namespace ps2::os {
+static bool cut_before_publish = false;
+void cut_before_publish_for_test() {
+    if (cut_before_publish) std::_Exit(3);
+}
+}
 
 namespace {
 namespace fs = std::filesystem;
@@ -232,10 +240,10 @@ bool card_fs(bool save) {
 // handler as the game. No test switch is needed in the player.
 int run_child(const std::string &mode, const std::string &card) {
     ps2::g_options.memcard_path = card;
+    ps2::os::cut_before_publish = mode == "pc-card-cut" || mode == "cut-card" || mode == "cut-file";
     if (mode.starts_with("pc-card-")) {
         ps2::g_options.game_dir = ps2::os::utf8(ps2::os::path(card).parent_path());
         ps2::os::set_env("PS2_PC_DEFAULT_CARD", mode == "pc-card-legacy" ? "0" : "1");
-        if (mode == "pc-card-cut") ps2::os::set_env("PS2_TEST_CUT_BEFORE_RENAME", "1");
         ps2::iop::sio2::reset();
         Bytes image;
         const bool present = ps2::iop::sio2::card_image(image, true);
@@ -248,7 +256,6 @@ int run_child(const std::string &mode, const std::string &card) {
         }
         return whole(image) && image[0] == 'S' ? 0 : 1;
     }
-    if (mode == "cut-card" || mode == "cut-file") ps2::os::set_env("PS2_TEST_CUT_BEFORE_RENAME", "1");
     if (mode == "cut-file") {
         const char text[] = "the new file";
         return ps2::os::replace_file(card, text, sizeof text - 1) ? 0 : 1;  // never returns: cut before the rename
