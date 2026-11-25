@@ -69,6 +69,16 @@ class GPUUploadBatchCPU(unittest.TestCase):
     def test_physical_aliases_are_not_one_unordered_dispatch(self):
         self.run_case('hazards')
 
+    def test_ambiguous_image_invalidates_both_texture_shadows(self):
+        for mode in (0, 1, 2):
+            with self.subTest(submit_thread=mode):
+                self.run_case('image-shadow', mode)
+
+    def test_ambiguous_local_copy_invalidates_both_texture_shadows(self):
+        for mode in (0, 1, 2):
+            with self.subTest(submit_thread=mode):
+                self.run_case('copy-shadow', mode)
+
     def test_per_frame_aspect_sentinel_4_3_and_16_9(self):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):

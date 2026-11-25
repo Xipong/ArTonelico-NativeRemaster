@@ -52,6 +52,7 @@ std::vector<std::vector<std::uint32_t>> observed_cluts, raster_palettes;
 std::vector<Pipeline> executed;
 bool palette_consumer = false;
 bool mixed_scene = false, scene_prepared = false, scene_closed = false;
+bool shadow_transfer_scene = false;
 int scene_draws = 0;
 struct Picture { ps2::native_video::Rect rect; std::uint32_t width, height; };
 std::vector<Picture> pictures;
@@ -170,6 +171,109 @@ void feed(const State &s, const std::vector<std::uint8_t> &b, bool split = false
     image_begin(s);
     if (split) { image_data(b.data(), 1); image_data(b.data() + 1, b.size() - 1); }
     else image_data(b.data(), b.size());
+}
+void transfer_shadow(bool copy) {
+    // Exercise the production transfer boundary and both independent CPU
+    // witnesses. The fake GPU deliberately chooses one serial write order;
+    // that choice cannot certify a real unordered, self-aliasing dispatch.
+    g_hd.enable_original_tracking(true);
+    g_battle_probe.enable_original_tracking(true);
+    constexpr unsigned destination = 256, source = 2048, unrelated = 3072, palette = 1024;
+    at1::hd::Request color;
+    color.tex0 = destination | (1ull<<14) | (6ull<<26) | (6ull<<30);
+    auto high = color;
+    high.tex0 |= (std::uint64_t(PSMT8H)<<20) | (std::uint64_t(palette)<<37);
+    auto separate = color;
+    separate.tex0 = (separate.tex0&~16383ull) | unrelated;
+    const auto original = bytes(64*64*4,71);
+    feed(state(PSMCT32,unrelated,1,0,0,64,64),original);
+    feed(state(PSMCT32,palette,1,0,0,16,16),bytes(16*16*4,93));
+    load_clut(high.tex0,0);
+    high.slot = g_clut_slot;
+    finish();
+    auto low = color;
+    low.tex0 |= std::uint64_t(PSMCT24)<<20;
+    low.texa = 0x80;
+    auto lower = high, upper = high;
+    lower.tex0 = (lower.tex0&~(63ull<<20)) | (std::uint64_t(PSMT4HL)<<20);
+    upper.tex0 = (upper.tex0&~(63ull<<20)) | (std::uint64_t(PSMT4HH)<<20);
+    const std::array views{color,low,high,lower,upper};
+    struct TransferFormat { unsigned psm; std::array<bool,5> preserved; };
+    // Columns: full word, low24, high8, high-low nibble, high-high nibble.
+    // Each row states which independent texture views the writer cannot alter.
+    constexpr std::array formats{
+        TransferFormat{PSMCT24,{false,false,true,true,true}},
+        TransferFormat{PSMCT32,{false,false,false,false,false}},
+        TransferFormat{PSMT8H,{false,true,false,false,false}},
+        TransferFormat{PSMT4HL,{false,true,false,false,true}},
+        TransferFormat{PSMT4HH,{false,true,false,true,false}},
+    };
+    const std::array consumers{&g_hd,&g_battle_probe};
+    const auto ready = [&](auto *consumer,const auto &request) {
+        auto snapshot = consumer->snapshot(request);
+        check(bool(snapshot),"unambiguous upload did not establish texture evidence");
+        return snapshot->pixels;
+    };
+    const auto untouched = ready(&g_hd,separate);
+    // Narrow writes must preserve every untouched byte/nibble, while a
+    // whole-word write must invalidate all views. Check with and without the
+    // native scene route: the GS dispatch's authority is identical in both.
+    for (const bool scene : {false,true}) for (const auto &[psm,preserved] : formats) {
+        for (const bool wraps : {false,true}) {
+            feed(state(PSMCT32,destination,1,0,0,64,64),original);
+            if (copy) feed(state(PSMCT32,source,2,0,0,128,64),bytes(128*64*4,121));
+            finish();
+            std::array<std::vector<std::uint32_t>,views.size()> before;
+            for (unsigned i=0;i<views.size();++i) {
+                before[i]=ready(&g_hd,views[i]);
+                check(ready(&g_battle_probe,views[i])==before[i],"texture witnesses disagree before transfer");
+            }
+            // X beyond the declared pitch aliases rows; crossing Y=2048
+            // wraps into the first row. Neither permits a serial CPU witness.
+            const unsigned width=wraps?8:128, height=wraps?16:64, y=wraps?2040:0;
+            auto transfer=state(psm,destination,1,0,y,width,height);
+            g_pc_scene=shadow_transfer_scene=scene;
+            if (copy) {
+                transfer.bitbltbuf |= source | (2ull<<16) | (std::uint64_t(psm)<<24);
+                ps2::gs::gpu::local_copy(transfer);
+            } else feed(transfer,bytes(std::size_t(width)*height*ps2::gs::gpu::bits_per_pixel(psm)/8,155));
+            g_pc_scene=shadow_transfer_scene=false;
+            for (auto *consumer : consumers) {
+                for (unsigned i=0;i<views.size();++i) {
+                    at1::hd::SnapshotStatus status{};
+                    if (preserved[i]) check(ready(consumer,views[i])==before[i],"transfer discarded untouched bitplanes");
+                    else check(!consumer->snapshot(views[i],&status) && status==at1::hd::SnapshotStatus::unknown_texel,
+                               copy?"ambiguous local copy certified a texture":"ambiguous IMAGE certified a texture");
+                }
+                check(ready(consumer,separate)==untouched,"transfer invalidated unrelated texture pages");
+            }
+            finish();
+            feed(state(PSMCT32,destination,1,0,0,64,64),original);
+            finish();
+            for (auto *consumer : consumers) {
+                const auto restored=ready(consumer,color);
+                check(restored.size()*4==original.size() &&
+                      std::memcmp(restored.data(),original.data(),original.size())==0,
+                      "unambiguous re-upload failed to restore exact texture evidence");
+            }
+        }
+    }
+    if (copy) {
+        // Ordinary overlapping source/destination rectangles are safe: the
+        // real copy takes a complete source snapshot before writing it back.
+        auto transfer=state(PSMCT32,destination,1,16,16,32,32);
+        transfer.bitbltbuf |= destination | (1ull<<16);
+        ps2::gs::gpu::local_copy(transfer);
+        finish();
+        auto expected=original;
+        for (unsigned y=0;y<32;++y)
+            std::memcpy(expected.data()+((y+16)*64+16)*4,original.data()+y*64*4,32*4);
+        for (auto *consumer : consumers) {
+            const auto actual=ready(consumer,color);
+            check(std::memcmp(actual.data(),expected.data(),expected.size())==0,
+                  "safe overlapping local copy lost its complete source witness");
+        }
+    }
 }
 void reference(const State &s, const std::vector<std::uint8_t> &b) {
     const auto psm = std::uint32_t(s.bitbltbuf >> 56), w = std::uint32_t(s.trxreg), h = std::uint32_t(s.trxreg >> 32);
@@ -898,7 +1002,11 @@ bool scene_before(std::uint32_t) { return false; } // this fixture's native op f
 bool scene_init(Context &) { fake::forbidden(); return false; }
 void scene_batch(const SceneBatch &, bool, std::uint32_t, std::span<const std::uint32_t>) { fake::forbidden(); }
 FringePosition scene_fringe_position(const FringeMaterial &, const std::uint32_t *) { fake::forbidden(); return {}; }
-void scene_writer(std::uint64_t, std::uint64_t, std::uint32_t, const std::uint32_t *, SceneUploadParams) { fake::forbidden(); }
+void scene_writer(std::uint64_t, std::uint64_t, std::uint32_t, const std::uint32_t *, SceneUploadParams) {
+    // The transfer-shadow case observes CPU evidence only; scene ownership is
+    // notified by production local_copy before its original GPU dispatch.
+    if (!fake::shadow_transfer_scene) fake::forbidden();
+}
 void scene_begin_uploads() { fake::forbidden(); }
 void scene_end_uploads() { fake::forbidden(); }
 SceneCanvas scene_canvas(const native_ui_bridge::Target &, const at1::native_ui::Canvas &,
@@ -1125,6 +1233,8 @@ int main(int argc, char **argv) {
             if (ps2::tail_trace::defer_slow_steps()) ps2::tail_trace::slow_journal().finish(stderr);
         }
         else if (test == "hazards") fake::hazards();
+        else if (test == "image-shadow") fake::transfer_shadow(false);
+        else if (test == "copy-shadow") fake::transfer_shadow(true);
         else fake::forbidden();
         std::printf("GPU upload batching CPU: PASS (%s; %d assertions)\n", argv[1], fake::checks);
         return 0;

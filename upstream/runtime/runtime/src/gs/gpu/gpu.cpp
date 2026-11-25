@@ -3338,14 +3338,23 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
     op.rect_unaliased = op.range.hi <= kMemorySize && op.x1 < std::min(pitch, 2048u) && op.y1 < 2048u;
     queue_pre(op);
     hd_bind_sources();
-    const auto uploaded = std::span<const std::uint8_t>(bytes, n);
-    if (g_pc_scene && !op.rect_unaliased) {
-        // A single GPU dispatch can alias itself; the CPU loop's last value
-        // is not authoritative. Invalidate only its possible physical writes.
-        for_each_copy_write_range(im.dbp,im.dbw,im.dpsm,int(op.x0),int(op.y0&2047u),
-            int(op.x1-op.x0+1),int(op.y1-op.y0+1),[&](const Range &r) { g_hd.invalidate(r.lo,r.hi,fringe_transfer_mask(im.dpsm)); });
-    } else g_hd.upload(op.rec, uploaded);
-    if (g_battle_probe.tracking()) g_battle_probe.upload(op.rec, uploaded);
+    if (hd_tracking()) {
+        const auto uploaded = std::span<const std::uint8_t>(bytes, n);
+        if (!op.rect_unaliased) {
+            // A single GPU dispatch can alias itself; the CPU loop's last value
+            // is not authoritative for either texture witness, with or without a
+            // native scene. Invalidate only its possible physical write bitplanes.
+            for_each_copy_write_range(im.dbp,im.dbw,im.dpsm,int(op.x0),int(op.y0&2047u),
+                int(op.x1-op.x0+1),int(op.y1-op.y0+1),[&](const Range &r) {
+                    const auto mask=fringe_transfer_mask(im.dpsm);
+                    g_hd.invalidate(r.lo,r.hi,mask);
+                    g_battle_probe.invalidate(r.lo,r.hi,mask);
+                });
+        } else {
+            g_hd.upload(op.rec, uploaded);
+            if (g_battle_probe.tracking()) g_battle_probe.upload(op.rec, uploaded);
+        }
+    }
     if (g_dec_on) id_upload(op.rec, source ? mix64(g_cache_uid, 0xCAC4Eull) : n < kCacheMinBytes ? bytes_id(bytes, n) : fresh_id());  // after queue_pre flushed readers of the old bytes
     im.done += pixels;
     return used;
@@ -7792,20 +7801,25 @@ void local_copy(const State &s) {
                                       std::uint32_t(pos)&2047u,std::uint32_t(pos>>16)&2047u,w,h};
         const std::uint32_t to[8] = {std::uint32_t(buf>>32)&16383u,std::uint32_t(buf>>48)&63u,std::uint32_t(buf>>56)&63u,
                                     std::uint32_t(pos>>32)&2047u,std::uint32_t(pos>>48)&2047u,w,h,std::uint32_t(pos>>59)&3u};
-        if (g_hd.tracking()) {
-            std::uint32_t pw, ph;
-            page_size(dpsm,pw,ph);
-            const auto pitch = std::max(1u,dbw*64/pw)*pw;
-            const auto bytes = pages(dbp,dbw,dpsm,dx,dy,dx+w-1,dy+h-1);
-            // Copy dispatches are ordered, but duplicate destinations are
-            // not, and a copy clipped by scratch has no full CPU witness.
-            const auto pixels = std::uint64_t(w)*h;
-            if (g_pc_scene && (dx+w > std::min(2048u,pitch) || dy+h > 2048u || bytes.hi > kMemorySize ||
-                pixels > (2u<<20) || pixels*g_scale*g_scale > std::uint64_t(g_copy_words)+2ull*g_field_words)) {
-                destination([&](const Range &r) { g_hd.invalidate(r.lo,r.hi,fringe_transfer_mask(dpsm)); });
-            } else g_hd.local_copy(from,to);
+        std::uint32_t pw, ph;
+        page_size(dpsm,pw,ph);
+        const auto pitch = std::max(1u,dbw*64/pw)*pw;
+        const auto bytes = pages(dbp,dbw,dpsm,dx,dy,dx+w-1,dy+h-1);
+        // Copy dispatches are ordered, but duplicate destinations are not,
+        // and a copy clipped by scratch has no full CPU witness. Both shadow
+        // owners must refuse it independently of the chosen scene route.
+        const auto pixels = std::uint64_t(w)*h;
+        if (dx+w > std::min(2048u,pitch) || dy+h > 2048u || bytes.hi > kMemorySize ||
+            pixels > (2u<<20) || pixels*g_scale*g_scale > std::uint64_t(g_copy_words)+2ull*g_field_words) {
+            destination([&](const Range &r) {
+                const auto mask=fringe_transfer_mask(dpsm);
+                g_hd.invalidate(r.lo,r.hi,mask);
+                g_battle_probe.invalidate(r.lo,r.hi,mask);
+            });
+        } else {
+            g_hd.local_copy(from,to);
+            g_battle_probe.local_copy(from,to);
         }
-        if (g_battle_probe.tracking()) g_battle_probe.local_copy(from,to);
     }
     if (g_dec_on) destination([](const Range &to) { stamp_pages(to, true); });
     const std::uint32_t read = push_params({static_cast<std::uint32_t>(buf) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 16) & 0x3Fu, static_cast<std::uint32_t>(buf >> 24) & 0x3Fu,
