@@ -500,10 +500,7 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
         {L"PS2_WINDOW_WIDTH", std::to_wstring(p.width)}, {L"PS2_WINDOW_HEIGHT", std::to_wstring(p.height)},
         {L"PS2_FULLSCREEN", std::to_wstring(p.fullscreen)},
         {L"TEMP", p.temp}, {L"TMP", p.temp},
-        {L"PS2_PLAYER_SETTINGS", join(p.data,L"player-settings.ini")},
-        // Original System owns the public PC settings entry. Disable only the
-        // legacy startup overlay/banner; the runtime's F1 debug menu stays available.
-        {L"PS2_PLAYER_MENU", L"0"}};
+        {L"PS2_PLAYER_SETTINGS", join(p.data,L"player-settings.ini")}};
     p.environment[L"PS2_PLAYER_LANGUAGE"] = p.language;
 
     const W walls = settings.count(L"wall_textures") ? settings[L"wall_textures"] : L"original";

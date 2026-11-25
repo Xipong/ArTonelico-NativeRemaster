@@ -4,7 +4,7 @@ ROOT=Path(__file__).resolve().parents[1]
 class SystemAudio(unittest.TestCase):
  def test_real_host_route_transaction(self):
   source=(ROOT/'upstream/runtime/host/window.cpp').read_text()
-  start=source.index('            quickmenu::Command action = quickmenu::Command::none;',source.index('void service_system_settings()'))
+  start=source.index('            const bool page_request=',source.index('void service_system_settings()'))
   end=source.index('\n        }\n        page::host_complete',start)
   route=source[start:end]
   enumerate_begin=source.index('bool enumerate_audio_choices(')
@@ -18,7 +18,6 @@ class SystemAudio(unittest.TestCase):
   code=r'''
 #include "settings.hpp"
 #include "audio_output_device.hpp"
-#include "quickmenu.hpp"
 #include "at1_system_menu.hpp"
 #include "stretch.hpp"
 #include <cassert>
@@ -38,10 +37,10 @@ std::uint64_t SDL_GetTicks64(){return now;}
 /*SELECTOR*/
 unsigned setter_calls=0;
 bool setter(const host_settings::Video& target,std::string&){++setter_calls;/*APPLY*/g_live_video=target;return true;}
-bool edit_player_setting(quickmenu::Command action,int){
- if(action==quickmenu::Command::settings){g_settings.edit();return true;}
- if(action==quickmenu::Command::apply)return g_settings.apply(100,setter);
- if(action==quickmenu::Command::cancel)return g_settings.cancel(setter);
+bool edit_player_setting(page::Command action,int){
+ if(action==page::Command::begin){g_settings.edit();return true;}
+ if(action==page::Command::apply)return g_settings.apply(100,setter);
+ if(action==page::Command::cancel)return g_settings.cancel(setter);
  return false;
 }
 bool run(page::Command command,int step=1){page::HostRequest request{1,command,step};bool accepted=false;

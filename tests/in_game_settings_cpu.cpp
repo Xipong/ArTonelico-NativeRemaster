@@ -59,21 +59,13 @@ int main(int argc,char **argv){
     }
     quickmenu::Menu menu;quickmenu::Values values;quickmenu::Picture picture;
 
-    menu.open(true);assert(menu.on_root_page());menu.draw(1920,1080,values,picture);
-    assert(picture.width>0&&picture.width<=1920&&picture.height<=1080);
-    menu.move(1);assert(menu.choose()==quickmenu::Command::settings&&menu.on_settings_page());
-    assert(menu.side()==quickmenu::Command::resolution);
-    menu.move(1);assert(menu.side()==quickmenu::Command::fullscreen);
-    menu.move(1);assert(menu.choose()==quickmenu::Command::fps);
-    menu.move(1);assert(menu.choose()==quickmenu::Command::cursor);
-    menu.move(1);assert(menu.choose()==quickmenu::Command::aspect);
-    menu.move(1);assert(menu.choose()==quickmenu::Command::render_percent);
-    menu.move(1);assert(menu.choose()==quickmenu::Command::apply&&menu.side()==quickmenu::Command::none);
-    values.video=session.current;values.persistent=true;values.preview=true;values.preview_seconds=13;
-    values.video.widescreen=true;values.video.render_percent=150;
-    values.aspect_pending=true;
+    // Settings are exercised above and through the native System host bridge.
+    // The remaining developer menu reuses the bounded native controls painter.
+    values.key_rows={{"Confirm","Enter"},{"Cancel","Esc"},{"Move","WASD"}};
+    menu.open();menu.set_key_rows(int(values.key_rows.size()));
+    menu.move(6);assert(menu.choose()==quickmenu::Command::change_keys&&menu.on_keys_page());
     menu.draw(1280,800,values,picture);
-    assert(picture.width<=1280&&picture.height<=800);
+    assert(picture.width>0&&picture.width<=1280&&picture.height<=800);
 #ifdef SETTINGS_NATIVE_FONT
     const auto write_image=[&](const char *name){
         std::ofstream image(std::filesystem::path(argv[1])/name,std::ios::binary);
@@ -81,7 +73,7 @@ int main(int argc,char **argv){
         for(auto pixel:picture.rgba){const char rgb[]{char(pixel&255),char((pixel>>8)&255),char((pixel>>16)&255)};image.write(rgb,3);}
         assert(image.good());
     };
-    write_image("settings-panel-jp.ppm"); // JP release uses the original-fallback English PC labels
+    write_image("controls-panel-en.ppm"); // Developer controls use the English bitmap fallback
     assert(argc==3);
     ps2::at1_text::NativeFontConfig font;font.file=argv[2];font.face="Rounded Mplus 1c Medium";font.weight=500;font.em=20;font.baseline=19;
     assert(quickmenu::configure_font([&](char32_t ch,quickmenu::Glyph &glyph){
@@ -91,13 +83,10 @@ int main(int argc,char **argv){
         glyph.advance=metrics.advance;return ok;
     }));
     menu.draw(1280,800,values,picture);
-    write_image("settings-panel.ppm"); // RU, real project font, no HWND
+    write_image("controls-panel-ru.ppm"); // RU, real project font, no HWND
 #endif
-    menu.move(1);assert(menu.choose()==quickmenu::Command::cancel);
-    assert(menu.back()&&menu.on_root_page());menu.move(2);assert(menu.choose()==quickmenu::Command::none&&menu.quit_armed());
-    menu.move(-1);assert(!menu.quit_armed());menu.close();
-    menu.open();menu.move(1);assert(menu.choose()==quickmenu::Command::settings);
-    assert(menu.back()&&!menu.on_root_page());
-    menu.close();quickmenu::Menu::draw_access(1920,1080,picture);assert(picture.height>0&&picture.width<1920);
-    std::cout<<"canonical store + preview/cancel/focus/timeout/next boot + real presentation consumer + public menu transitions PASS\n";
+    assert(menu.back()&&!menu.on_keys_page());
+    menu.move(1);assert(menu.choose()==quickmenu::Command::none&&menu.quit_armed());
+    menu.close();menu.open();assert(menu.choose()==quickmenu::Command::resume);
+    std::cout<<"canonical store + preview/cancel/focus/timeout/next boot + real presentation consumer + native controls transitions PASS\n";
 }

@@ -238,13 +238,13 @@ class LauncherTests(unittest.TestCase):
         data = root / 'user-data'
         observed = json.loads((data / 'logs' / Path(payload['log'].replace('\\', '/')).name).read_text(encoding='utf-8'))['environment']
         self.assertEqual(observed['PS2_PLAYER_SETTINGS'], builder.winpath(data / 'player-settings.ini'))
-        self.assertEqual(observed['PS2_PLAYER_MENU'], '0')
+        self.assertEqual(observed['PS2_PLAYER_MENU'], '')
         self.assertEqual(observed['PS2_RENDER_PERCENT'], '100')
         self.assertEqual(observed['PS2_SCALE'], '')
         self.assertFalse((data / 'player-settings.ini').exists())  # launch itself does not rewrite preferences
         diagnostic, plan = native_json(exe, '--dry-run', '--frames', '1', env=env)
         self.assertEqual(diagnostic.returncode, 0, plan)
-        self.assertEqual(plan['environment']['PS2_PLAYER_MENU'], '0')
+        self.assertNotIn('PS2_PLAYER_MENU', plan['environment'])
 
     def test_saved_interpolation_is_a_host_request_not_an_environment_mode(self):
         data = self.root / 'motion-settings'
@@ -280,7 +280,7 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(observation['environment']['PS2_GPU_MIDPOINT_PRESENT'], '')
         self.assertEqual(ini.read_text(encoding='utf-8'), good)
 
-    def test_ordinary_and_diagnostic_plans_disable_legacy_overlay_explicitly(self):
+    def test_ordinary_and_diagnostic_plans_strip_retired_overlay_flag(self):
         data = self.root / 'overlay-free plans'; data.mkdir()
         env = self.winenv.copy()
         env['PS2_PLAYER_MENU'] = '1'
@@ -293,7 +293,7 @@ class LauncherTests(unittest.TestCase):
                                                 '--user-data', builder.winpath(data), *diagnostics, env=env)
                     self.assertEqual(result.returncode, 0, payload)
                     self.assertFalse(payload['launched'])
-                    self.assertEqual(payload['environment']['PS2_PLAYER_MENU'], '0')
+                    self.assertNotIn('PS2_PLAYER_MENU', payload['environment'])
                     self.assertEqual(payload['environment']['PS2_PLAYER_SETTINGS'], builder.winpath(data / 'player-settings.ini'))
                     self.assertEqual(list(data.iterdir()), [])
         self.assertFalse((self.fixture / 'user-data').exists())

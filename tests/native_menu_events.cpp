@@ -5,13 +5,12 @@
 
 namespace quickmenu { enum class Command { choose,side,keys }; }
 struct Menu {
-    bool opened=true,child=false,settings=false;
+    bool opened=true,child=false;
     int movement=0;
     bool is_open()const{return opened;}
     void move(int n){movement+=n;}
     quickmenu::Command side(){return quickmenu::Command::side;}
     quickmenu::Command choose(){return quickmenu::Command::choose;}
-    bool on_settings_page()const{return settings;}
     bool back(){if(child){child=false;return true;}return false;}
 } g_menu;
 bool set_player_video(){return true;}
@@ -24,7 +23,7 @@ void menu_command(quickmenu::Command c,int step){
 }
 void menu_paint(){}
 void open_menu(const char*){g_menu.opened=true;}
-void close_menu(const char*){g_menu.opened=false;}
+void close_menu(const char*){if(g_settings.allow)g_menu.opened=false;}
 /*NATIVE_MENU_CONSUMER*/
 int main(){
     using namespace at1_host_input;
@@ -43,7 +42,7 @@ int main(){
     assert(choices==3 && helps==3 && sides==0 && g_menu.movement==0);
     g_menu.child=true;deliver(Action::cancel,Source::desktop);
     assert(!g_menu.child&&g_menu.opened);
-    g_menu.settings=true;g_settings.allow=false;
+    g_settings.allow=false;
     deliver(Action::cancel,Source::controller);assert(g_menu.opened);
     g_settings.allow=true;deliver(Action::cancel,Source::controller);assert(!g_menu.opened);
     deliver(Action::confirm,Source::desktop);assert(choices==3);

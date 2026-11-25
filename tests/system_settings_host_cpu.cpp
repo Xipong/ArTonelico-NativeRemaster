@@ -3,7 +3,6 @@
 #include "settings.hpp"
 #include "audio_output_device.hpp"
 #include "presentation.hpp"
-#include "quickmenu.hpp"
 #include "at1_system_menu.hpp"
 #include "ps2/native_video.hpp"
 #include "ps2/os.hpp"

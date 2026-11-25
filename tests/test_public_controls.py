@@ -4,7 +4,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_public_controls_parent_and_capture_lifecycle(tmp_path):
+def test_debug_controls_parent_and_capture_lifecycle(tmp_path):
     source=tmp_path/'controls.cpp'
     source.write_text(r'''
 #include "quickmenu.hpp"
@@ -14,7 +14,7 @@ int main(){
     quickmenu::Values values;
     values.key_rows={{"Confirm","Enter"},{"Cancel","Backspace"},{"Move","WASD"}};
     quickmenu::Menu menu;quickmenu::Picture picture;
-    menu.open(true);menu.set_key_rows(3);menu.draw(1920,1080,values,picture);
+    menu.open();menu.set_key_rows(3);menu.draw(1920,1080,values,picture);
     // Discover the actual rendered mouse hit region instead of assuming scale.
     int control_y=-1;
     for(int y=picture.y;y<picture.y+picture.height;++y){
@@ -30,19 +30,17 @@ int main(){
     assert(menu.choose()==Command::none); // Defaults still asks twice.
     assert(menu.choose()==Command::key_defaults);
     menu.move(1);assert(menu.choose()==Command::key_save&&menu.on_keys_page());
-    menu.move(1);assert(menu.choose()==Command::none&&menu.on_root_page());
+    menu.move(1);assert(menu.choose()==Command::none&&!menu.on_keys_page());
     assert(!menu.capturing());
     assert(menu.choose()==Command::change_keys); // highlight returns to Controls
-    assert(menu.back()&&menu.on_root_page());
-    menu.move(-1);assert(menu.choose()==Command::settings);
-    menu.leave_settings();assert(menu.on_root_page());
-    menu.move(2);assert(menu.choose()==Command::none&&menu.quit_armed());
+    assert(menu.back()&&!menu.on_keys_page());
+    menu.move(1);assert(menu.choose()==Command::none&&menu.quit_armed());
     menu.move(-1);assert(!menu.quit_armed()&&menu.choose()==Command::change_keys);
-    menu.choose();assert(menu.capturing());menu.close();menu.open(true);
+    menu.choose();assert(menu.capturing());menu.close();menu.open();
     assert(!menu.capturing()&&menu.choose()==Command::resume);
-    // Existing debug path returns to debug, never accidentally to public root.
-    menu.open(false);menu.move(7);assert(menu.choose()==Command::change_keys);
-    assert(menu.back()&&!menu.on_root_page()&&!menu.on_keys_page());
+    // Reopening returns to the one debug root, with no stale capture.
+    menu.open();menu.move(6);assert(menu.choose()==Command::change_keys);
+    assert(menu.back()&&!menu.on_keys_page());
     assert(menu.choose()==Command::change_keys);
 }
 ''')
