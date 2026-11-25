@@ -276,6 +276,13 @@ int main(int argc, char **argv) { try {
     for (unsigned i = 0; i < 17; ++i) distance.run(255, i);
     for (unsigned i = 0; i < 4; ++i) distance.reference(4095, 15);
     context = "maximum distance"; compare_wrapper(distance, 20000, 0);
+    // Exhaust the format's short references against both the original AOT
+    // and Stream's byte-forward oracle: zero, disjoint and repeating spans.
+    Stream references;
+    for (unsigned i = 0; i < 17; ++i) references.run(255, i * 83);
+    for (unsigned back = 1; back <= 4095; ++back)
+        for (unsigned count = 0; count <= 15; ++count) references.reference(back, count);
+    context = "all short backreferences"; compare_leaf(references, 10000000);
     Stream empty; context = "empty"; compare_leaf(empty, 0);
     // Valid streams may consist entirely of zero-count runs. The real guest
     // allocator still owns the zero-size allocation and its eventual free.
@@ -292,6 +299,7 @@ int main(int argc, char **argv) { try {
     require(native_tokens == tokens_before_watch, "watched native access"); g_watch_on = false;
     context = "transactional guards"; guards();
     std::cout << "{\"cases\":" << cases << ",\"guard_cases\":" << guard_cases
+              << ",\"backreference_combinations\":" << 4095 * 16
               << ",\"native_tokens\":" << native_tokens << ",\"native_bytes\":" << native_bytes
               << ",\"preemption_checkpoints\":" << checkpoints
               << ",\"full_cpu_and_ram_equal\":true,\"original_allocator_and_free\":true,\"game_launched\":false}\n";
