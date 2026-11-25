@@ -66,6 +66,9 @@ class GPUUploadBatchCPU(unittest.TestCase):
     def test_ring_wrap_variable_sizes_pins_and_byte_exact_cache_hits(self):
         self.run_case('ring')
 
+    def test_decode_assignments_preserve_exact_keys_order_and_per_setup_admission(self):
+        self.run_case('decode-planner')
+
     def test_physical_aliases_are_not_one_unordered_dispatch(self):
         self.run_case('hazards')
 

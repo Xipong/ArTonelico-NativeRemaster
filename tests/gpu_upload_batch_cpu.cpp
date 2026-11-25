@@ -180,6 +180,7 @@ void reference(const State &s, const std::vector<std::uint8_t> &b) {
                     bits(b.data(), std::size_t(k) * bpp, bpp));
 }
 std::vector<std::uint8_t> snapshot() { return {ps2::gs::memory(), ps2::gs::memory() + kMemorySize}; }
+#include "decode_planner_cpu.inc"
 void bulk() {
     constexpr int count = 1120;
     std::vector<State> states;
@@ -1105,6 +1106,7 @@ int main(int argc, char **argv) {
         fake::init();
         const std::string test(argv[1]);
         if (test == "bulk") fake::bulk();
+        else if (test == "decode-planner") fake::decode_planner();
         else if (test == "ring") fake::ring();
         else if (test == "ordering") fake::ordering();
         else if (test == "readback") fake::readback(false);

@@ -2162,13 +2162,38 @@ struct Decode {
 constexpr std::size_t kDecodeBatchLimit = kParamStride / 16 - 1;
 std::vector<Decode> g_decodes;   // the decodes this batch dispatches
 std::vector<Decode> g_assigned;  // every decoded texture a setup of this batch reads, dispatched or kept, for setups that share it
+std::vector<std::uint32_t> g_assigned_slots; // open-addressed indices into g_assigned; storage reused between batches
 std::vector<double> g_setup_taps;  // per setup of the batch: pixels in the boxes of its shapes (plan_decodes, filled when first asked)
 std::vector<bool> g_native_surface_setups;
+
+constexpr int kDecodeKey[] = {12, 13, 14, 15, 16, 17, 20, 22};
+constexpr std::size_t kDecodeIndexThreshold = 128;
+
+std::uint32_t decode_assignment_hash(const std::uint32_t *w) {
+    std::uint64_t hash = w[0] & 32768u;
+    for (int k : kDecodeKey) hash = mix64(hash, w[k]);
+    return static_cast<std::uint32_t>(hash);
+}
+
+// Keep the cold construction outside the per-setup admission loop so small
+// and highly shared batches retain its compact scalar path.
+[[gnu::noinline]] void index_assigned_decodes(const Batch &b, std::uint32_t setups) {
+    std::size_t slots = 128;
+    while (slots < std::size_t(setups) * 2) slots *= 2;
+    g_assigned_slots.assign(slots, ~0u);
+    const auto mask = static_cast<std::uint32_t>(slots - 1);
+    for (std::uint32_t j = 0; j < g_assigned.size(); ++j) {
+        auto slot = decode_assignment_hash(b.setups.data() + g_assigned[j].setup * kSetupWords) & mask;
+        while (g_assigned_slots[slot] != ~0u) slot = (slot + 1) & mask;
+        g_assigned_slots[slot] = j;
+    }
+}
 
 void plan_decodes(std::uint32_t prims) {
     Batch &b = g_batch;
     g_decodes.clear();
     g_assigned.clear();
+    g_assigned_slots.clear();
     g_setup_taps.clear();
     if (!g_decode) return;
     const bool big = prims > kDecodePrims, cache = g_dec_on;
@@ -2185,7 +2210,8 @@ void plan_decodes(std::uint32_t prims) {
                 g_native_surface_setups[shape[0]] = true;
         }
     } else g_native_surface_setups.clear();
-    static const int kKey[] = {12, 13, 14, 15, 16, 17, 20, 22};
+    std::uint32_t *assignment_slots = nullptr;
+    std::uint32_t assignment_mask = 0;
     for (std::uint32_t i = 0; i < setups; ++i) {
         std::uint32_t *w = b.setups.data() + i * kSetupWords;
         if (!(w[0] & 2u) || (!g_native_surface_setups.empty() && g_native_surface_setups[i])) continue;
@@ -2194,19 +2220,40 @@ void plan_decodes(std::uint32_t prims) {
         const auto inside = [](std::uint32_t mode, std::uint32_t region, std::uint32_t size) { return mode < 2 || ((region & 0x3FFu) < (1u << size) && (region >> 16) < (1u << size)); };
         // every set-up checks its own clamp or repeat region against the texture, also one that would share a decode (it reads past it otherwise)
         if (!inside(mu, w[18], tw) || !inside(mv, w[19], th)) continue;
-        bool shared = false;
-        for (const Decode &d : g_assigned) {
+        const auto same_texture = [&](const Decode &d) {
             const std::uint32_t *o = b.setups.data() + d.setup * kSetupWords;
             bool same = (o[0] & 32768u) == (w[0] & 32768u);
-            for (int k : kKey) same = same && o[k] == w[k];
-            if (same) {
-                w[24] = d.offset;
-                shared = true;
-                break;
+            for (int k : kDecodeKey) same = same && o[k] == w[k];
+            return same;
+        };
+        bool shared = false;
+        std::uint32_t assignment_slot = ~0u;
+        if (!assignment_slots) {
+            for (const Decode &d : g_assigned) if (same_texture(d)) {
+                w[24] = d.offset; shared = true; break;
+            }
+        } else {
+            assignment_slot = decode_assignment_hash(w) & assignment_mask;
+            while (assignment_slots[assignment_slot] != ~0u) {
+                const auto &d = g_assigned[assignment_slots[assignment_slot]];
+                if (same_texture(d)) { w[24] = d.offset; shared = true; break; }
+                assignment_slot = (assignment_slot + 1) & assignment_mask;
             }
         }
         if (shared) continue;
         const std::uint32_t words = 1u << (tw + th);
+        const auto remember = [&](std::uint32_t offset) {
+            const auto assigned = static_cast<std::uint32_t>(g_assigned.size());
+            g_assigned.push_back({i, offset, words});
+            if (assignment_slots) assignment_slots[assignment_slot] = assigned;
+            else if (g_assigned.size() == kDecodeIndexThreshold && setups > kDecodeIndexThreshold) {
+                // Shared batches keep the cheap scan; only successful,
+                // distinct admissions build a half-full exact-key index.
+                index_assigned_decodes(b, setups);
+                assignment_slots = g_assigned_slots.data();
+                assignment_mask = static_cast<std::uint32_t>(g_assigned_slots.size() - 1);
+            }
+        };
         // Decoding costs the chip about one read per texel of the whole texture, reading in place about one per tap of the pixels that use it.
         // A texture whose shapes cover few pixels is read in place, as a small batch's are (the same texels either way): Silent Hill 2 draws
         // its 512 x 512 palette pages with a few pixels per set-up and many palettes, and decoded 6 to 8 million texels a frame for that.
@@ -2241,7 +2288,7 @@ void plan_decodes(std::uint32_t prims) {
                     found->used = g_serial;
                     found->batch = g_dec_batch;
                     w[24] = found->offset;
-                    g_assigned.push_back({i, found->offset, words});
+                    remember(found->offset);
                     continue;
                 }
                 if (!big) continue;
@@ -2267,7 +2314,7 @@ void plan_decodes(std::uint32_t prims) {
                     g_dec_count.decoded_words += words;
                     w[24] = offset;
                     g_decodes.push_back({i, offset, words});
-                    g_assigned.push_back({i, offset, words});
+                    remember(offset);
                     continue;
                 }
                 ++g_dec_count.refused;
@@ -2285,7 +2332,7 @@ void plan_decodes(std::uint32_t prims) {
         g_dec_count.picture_words += words;
         w[24] = kCachedWords + g_decoded_used;
         g_decodes.push_back({i, w[24], words});
-        g_assigned.push_back({i, w[24], words});
+        remember(w[24]);
         g_decoded_used += words;
     }
 }
