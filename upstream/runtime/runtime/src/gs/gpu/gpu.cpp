@@ -819,6 +819,16 @@ struct Range {
     }
 };
 
+// Transfer and texture addresses wrap in the same 4 MiB VRAM. Range also
+// describes non-VRAM arenas, so keep its ordinary interval predicate intact.
+bool vram_overlaps(const Range &a, const Range &b) {
+    if (a.hi<=a.lo || b.hi<=b.lo) return false;
+    const auto na=a.hi-a.lo, nb=b.hi-b.lo;
+    if (na>=kMemorySize || nb>=kMemorySize) return true;
+    constexpr auto mask=std::uint64_t(kMemorySize-1);
+    return ((b.lo-a.lo)&mask)<na || ((a.lo-b.lo)&mask)<nb;
+}
+
 // One authenticated movie generation per physical bank. The guest can scan
 // the previous bank while the next complete kick writes the other bank.
 struct FmvPicture {
@@ -3162,11 +3172,11 @@ bool batch_conflict(const Range &r, bool clut) {
         return writes_source(b.fbp, b.fpsm) || (b.zwrite && writes_source(b.zbp, b.zpsm));
     }
     batch_ranges();
-    if (b.fb_range.overlaps(r.lo, r.hi)) return true;
-    if (b.zte && b.z_range.overlaps(r.lo, r.hi)) return true;
+    if (vram_overlaps(b.fb_range, r)) return true;
+    if (b.zte && vram_overlaps(b.z_range, r)) return true;
     if (!clut)
         for (const Range &t : g_batch_reads)
-            if (t.overlaps(r.lo, r.hi)) return true;
+            if (vram_overlaps(t, r)) return true;
     return false;
 }
 

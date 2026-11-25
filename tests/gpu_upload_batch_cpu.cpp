@@ -51,6 +51,7 @@ std::uint64_t cache_bytes = 0, arena_upload_bytes = 0;
 std::vector<std::vector<std::uint32_t>> observed_cluts, raster_palettes;
 std::vector<Pipeline> executed;
 bool palette_consumer = false;
+std::function<void()> raster_observer;
 bool mixed_scene = false, scene_prepared = false, scene_closed = false;
 int scene_draws = 0;
 struct Picture { ps2::native_video::Rect rect; std::uint32_t width, height; };
@@ -93,6 +94,7 @@ void compute(WGPUBindGroup group, WGPUComputePipeline pipeline, std::uint32_t of
     } else if (kind == kRaster) {
         // Recording palette consumer only, NOT a CPU implementation of WGSL.
         check(palette_consumer, "unexpected raster consumer");
+        if (raster_observer) raster_observer();
         const auto slot = word(data, prm(2) + 22);
         std::vector<std::uint32_t> raw(512);
         for (std::uint32_t k = 0; k < 512; ++k) raw[k] = word(group->buffers[4], slot * 512 + k);
@@ -309,6 +311,38 @@ void ordering() {
     check(cache_writes > 0, "ordering fixture never exercised deferred cache writes");
     check(uploads >= 6 && copies == 4 && cluts == 2, "alias/CLUT/copy command boundaries were merged away");
     std::printf("ordering mode=%d submits=%d upload-dispatches=%d cluts=%d copies=%d cache-writes=%d (full VRAM exact)\n", post::mode(), submits, uploads, cluts, copies, cache_writes);
+}
+void wrapped_reader_order() {
+    // This pending point samples physical word zero through a wrapped TBP.
+    // The fake boundary observes its input; it does not emulate raster shading.
+    check(address32(16383, 1, 8, 0) == 0, "wrapped source fixture address changed");
+    constexpr std::uint32_t earlier = 0x80112233, later = 0x80776655;
+    write_pixel(PSMCT32, 0, 1, 0, 0, earlier);
+    State s{};
+    s.prim = 0x110; s.prmodecont = 1;
+    s.ctx[0].frame = 4u | 1ull << 16;
+    s.ctx[0].tex0 = 16383u | 1ull << 14 | 6ull << 26 | 5ull << 30;
+    s.ctx[0].zbuf = 1ull << 32;
+    auto &b = g_batch;
+    std::uint32_t point[kPrimWords]{}; point[1] = 3;
+    b.prims.append(point, kPrimWords);
+    b.setups.resize(kSetupWords); make_setup(s, s.prim, b.setups.data());
+    b.fbp = 128; b.fbw = 1; b.fpsm = PSMCT32;
+    b.minx = b.maxx = b.miny = b.maxy = 0;
+    g_batch_reads.push_back(region(16383, 1, PSMCT32, 0, 0, 63, 31));
+    g_decode = false; palette_consumer = true;
+    std::uint32_t observed = 0;
+    raster_observer = [&] { observed = read_pixel(PSMCT32, 16383, 1, 8, 0); };
+    const auto payload = [](std::uint32_t value) {
+        std::vector<std::uint8_t> out(4); std::memcpy(out.data(), &value, 4); return out;
+    };
+    feed(state(PSMCT32, 256, 1, 0, 0, 1, 1), payload(0x80445566));
+    check(!b.prims.empty(), "unrelated upload unnecessarily split a wrapped reader");
+    feed(state(PSMCT32, 0, 1, 0, 0, 1, 1), payload(later));
+    finish();
+    check(observed == earlier, "wrapped texture reader saw a later upload");
+    check(read_pixel(PSMCT32, 0, 1, 0, 0) == later, "later upload lost its final contents");
+    raster_observer = {};
 }
 void readback(bool profile) {
     defer_maps = true;
@@ -1126,6 +1160,7 @@ int main(int argc, char **argv) {
         else if (test == "ring") fake::ring();
         else if (test == "rendered-pages") fake::rendered_pages();
         else if (test == "ordering") fake::ordering();
+        else if (test == "wrapped-reader-order") fake::wrapped_reader_order();
         else if (test == "readback") fake::readback(false);
         else if (test == "readback-profile") fake::readback(true);
         else if (test == "clut-reuse") fake::clut_reuse();
