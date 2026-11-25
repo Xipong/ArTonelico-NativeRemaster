@@ -52,7 +52,7 @@ def install(test, port, project, put, json_put):
         put(test.project, 'tools/' + source.name, source.read_bytes())
     for name in ('config/native-resource-profile.json', build.UI_PROFILE_SOURCE,
                  build.TEXTURE_LABEL_PROFILE, port.PC_SETTINGS_TEXT_SAMPLE,
-                 port.PC_SETTINGS_TEXT_GUIDE, 'localization/README.md'):
+                 port.PC_SETTINGS_TEXT_GUIDE, 'localization/README.md', *port.CAMPAIGN_SOURCE_FILES):
         put(test.project, name, (project / name).read_bytes())
     for name in (*build.ADX_SOURCES, *build.FMV_PRODUCER_HEADERS, *port.COMPONENT_CONSUMERS,
                  'runtime/include/ps2/battle_pointer_setter.hpp',
