@@ -95,7 +95,7 @@ void report_raster(const DisplaySource&,native_video::Rect){}
 constexpr std::uint32_t kBlitScene=0x40000000u;
 bool g_pc_scene=false;
 int g_dense_effect=0, g_dense_classic=0;
-struct { void reset() {} } g_dense_effect_pool, g_dense_classic_pool, g_dense_classic_to_seal;
+struct { void reset() {} } g_dense_effect_pool, g_dense_classic_to_seal;
 struct { void clear() {} } g_native_effect_paints;
 std::array<int,2> g_fmv_banks{};
 struct { WGPUBindGroup group=nullptr; } g_fmv_seal;
