@@ -114,12 +114,24 @@ def make_source(revision: str, destination: Path) -> dict:
         # The temporary ZIP and final path share a volume; publish without replacement.
         with tempfile.TemporaryDirectory(prefix='.at1-cloud-source-', dir=parent) as export_dir:
             candidate = Path(export_dir) / 'SOURCE.zip'
-            result = subprocess.check_output([
+            result = subprocess.run([
                 sys.executable, '-B', checkout / 'tools/package_port.py', '--source-only',
                 '--runtime-source', checkout / 'upstream/runtime', '--destination', candidate,
-            ], cwd=checkout)
-            receipt = json.loads(result)
-            if (receipt.get('kind') != 'source' or receipt.get('membership_crc_sha256_verified') is not True
+            ], cwd=checkout, stdout=subprocess.PIPE, check=False)
+            try:
+                receipt = json.loads(result.stdout)
+            except (UnicodeError, ValueError) as error:
+                raise ValueError(f'canonical SOURCE exporter returned invalid JSON (exit {result.returncode})') from error
+            if result.returncode:
+                detail = receipt.get('error') if isinstance(receipt, dict) else None
+                if isinstance(detail, str):
+                    message = PRIVATE.sub(b'<redacted>', detail.encode('utf-8', errors='replace'))[:1200]
+                    detail = json.dumps(message.decode('utf-8', errors='replace'), ensure_ascii=False)
+                else:
+                    detail = 'no structured error'
+                raise ValueError(f'canonical SOURCE exporter refused (exit {result.returncode}): {detail}')
+            if (not isinstance(receipt, dict) or receipt.get('kind') != 'source'
+                    or receipt.get('membership_crc_sha256_verified') is not True
                     or receipt['provenance']['runtime_source']['revision'] != revision):
                 raise ValueError('canonical exporter did not verify SOURCE for the requested revision')
             check_members(candidate)
