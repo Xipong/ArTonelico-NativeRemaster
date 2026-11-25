@@ -19,15 +19,14 @@ namespace fs = std::filesystem;
 int witness(const std::string &test, const fs::path &input, const fs::path &raw, const fs::path &part) {
     if (test == "retail-directory") {
         assert(disc::open(ps2::os::utf8(input)));
-        const auto d = disc::find("cdrom0:\\SOUND/STREAM;1", 1);
+        const auto d = disc::find("cdrom0:\\SOUND/STREAM;1");
         assert(d && d->directory && d->sector == 267 && d->size == 156);
         return 0;
     }
     if (test == "large") {
-        assert(disc::open(ps2::os::utf8(input)) && disc::is_native_data());
+        assert(disc::open(ps2::os::utf8(input)));
         constexpr auto at = 1ull << 32;
         std::array<char, 8> result{};
-        assert(disc::sector_count() == at / disc::kSector + 2);
         disc::read_exact_bytes(at - 3, result.data(), result.size());
         assert(std::string(result.data(), result.size()) == "large-LB");
         return 0;
@@ -45,10 +44,10 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
         const bool ok = ps2::host::prepare_direct_disc(external, path, guest, why);
         if (test.starts_with("boot-reject-")) {
             assert(!ok && !why.empty() && guest == external);
-            assert(!disc::is_open() && !disc::is_native_data() && disc::sector_count() == 0);
-            assert(!disc::find("RPK.BIN") && disc::layer1_start() == 0);
+            assert(!disc::is_open());
+            assert(!disc::find("RPK.BIN"));
         } else {
-            assert(ok && why.empty() && disc::is_native_data());
+            assert(ok && why.empty());
             assert(path == ps2::os::utf8(input) && guest == "cdrom0:\\SLPS_256.04;1");
             std::vector<std::uint8_t> elf;
             assert(disc::read_file(guest, 128u << 20, elf));
@@ -61,17 +60,15 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
         assert(mount_fixture());
         assert(disc::find("RPK.BIN"));
         assert(!disc::open(ps2::os::utf8(input)));
-        assert(!disc::is_open() && !disc::is_native_data() && disc::sector_count() == 0);
-        assert(!disc::find("RPK.BIN") && disc::layer1_start() == 0);
+        assert(!disc::is_open());
+        assert(!disc::find("RPK.BIN"));
         return 0;
     }
 
-    assert(disc::open(ps2::os::utf8(input)) && disc::is_native_data());
+    assert(disc::open(ps2::os::utf8(input)));
 
-    assert(disc::sector_count() == expected.size() / disc::kSector && disc::layer1_start() == 0);
     assert(disc::find("cdrom0:\\rpk.bin;1")->sector == 22);
-    assert(disc::find("RPK.BIN", 1)->sector == 22);
-    const auto logical = disc::sector_count() * disc::kSector;
+    const auto logical = expected.size();
 
     if (test == "truncate") {
         // The request crosses from an intact component into the now-short one.
@@ -104,7 +101,6 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
 #endif
     }
 
-    assert(expected.size() == logical);
     std::vector<char> actual(expected.size());
     disc::read_exact_bytes(0, actual.data(), actual.size());
     assert(actual == expected);
@@ -113,7 +109,7 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
         disc::read_exact_bytes(logical, actual.data(), 1);
         assert(false);
     } catch (const std::runtime_error &) {}
-    assert(disc::read(22, 3, actual.data()));
+    disc::read_exact_bytes(22 * disc::kSector, actual.data(), 3 * disc::kSector);
     assert(std::equal(actual.begin(), actual.begin() + 3 * disc::kSector, expected.begin() + 22 * disc::kSector));
     std::vector<std::uint8_t> elf;
     std::string program, why;
@@ -125,15 +121,17 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
     constexpr auto from = 22 * disc::kSector + 9;
     constexpr auto span = 3 * disc::kSector + 19;
     std::size_t delivered = 0;
-    assert(disc::read_native_bytes(from, span, [&](std::size_t at, const std::uint8_t *data, std::size_t size) {
+    disc::read_native_bytes(from, span, [&](std::size_t at, const std::uint8_t *data, std::size_t size) {
         assert(at == delivered && size <= span - delivered);
         if (!at) disc::close();  // retirement must not invalidate the staged span
         assert(std::equal(data, data + size, reinterpret_cast<const std::uint8_t *>(expected.data() + from + at)));
         delivered += size;
-    }));
-    assert(delivered == span && !disc::is_native_data());
-    assert(!disc::read_native_bytes(0, 1, [](auto, auto, auto) { assert(false); }));
-    assert(!disc::read(22, 3, actual.data()));
+    });
+    assert(delivered == span && !disc::is_open());
+    try {
+        disc::read_native_bytes(0, 1, [](auto, auto, auto) { assert(false); });
+        assert(false);
+    } catch (const std::runtime_error &) {}
 #ifdef _WIN32
     if (test == "held") fs::rename(part, part.parent_path() / "displaced.bin");
 #endif

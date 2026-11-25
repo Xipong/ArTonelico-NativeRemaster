@@ -1055,15 +1055,14 @@ static int run_game(int argc, char **argv) {
                 return 2;
             }
             std::fprintf(stderr, "[at1-wide] native Hor+ view enabled; original camera matrices and source data remain unchanged\n");
-        } else if (window && opening_cold && ps2::disc::is_native_data()) {
+        } else if (window && opening_cold) {
             // The authored field HUD is a window layer even in classic 4:3.
             // Binding does not activate Hor+, its frame owner, or GS edits.
             if (!ps2::at1_widescreen::session().bind_encounter_cold_boot(loaded_bytes, text_error))
                 std::fprintf(stderr, "[at1-encounter-source] classic startup fallback: %s\n", text_error.c_str());
         }
-        // Bundled direct-ELF boot still owns a real logical disc. Bind text/UI/
-        // names to the SAME loaded ELF bytes and its open RPK, not an extracted
-        // directory or a second ELF read.
+        // Bind text, UI and names to the already loaded ELF and the installed
+        // RPK, never to a separately extracted directory or a second ELF read.
         bool text_ok;
         if (text_prepare.valid()) {
             auto [ok, reason] = text_prepare.get();
@@ -1071,7 +1070,7 @@ static int run_game(int argc, char **argv) {
             if (!ok) text_error = std::move(reason);
         } else {
             boot_mark("text-bind-begin");
-            text_ok = ps2::at1_text::configure_from_environment(program, ps2::disc::is_native_data(), loaded_bytes, text_error);
+            text_ok = ps2::at1_text::configure_from_environment(loaded_bytes, text_error);
             boot_mark("text-bind-end");
         }
         if (!text_ok) {
@@ -1101,7 +1100,7 @@ static int run_game(int argc, char **argv) {
             ps2::record_begin_run();
         }
 #ifdef _WIN32
-        if (window && ps2::disc::is_native_data()) {
+        if (window) {
             ps2::at1_ui_text::prepare_label_font();
             ps2::at1_texture_labels::prepare_selected_catalog();
         }
@@ -1165,7 +1164,7 @@ static int run_game(int argc, char **argv) {
 #ifdef PS2_WINDOW
     if (window) {
 #ifdef _WIN32
-        if (ps2::disc::is_native_data() && load_path.empty() && ps2::g_options.replay_path.empty() && ps2::at1_text::requested()) {
+        if (load_path.empty() && ps2::g_options.replay_path.empty() && ps2::at1_text::requested()) {
             early_elf = boot_read.valid() ? boot_read.get() : read_boot();
             if (early_elf->error) {
                 std::fprintf(stderr, "[at1-wide] %s\n", early_elf->error);
@@ -1181,10 +1180,10 @@ static int run_game(int argc, char **argv) {
             }
             early_entry = entry;
             try {
-                text_prepare = std::async(std::launch::async, [&early_elf, &program, boot_mark] {
+                text_prepare = std::async(std::launch::async, [&early_elf, boot_mark] {
                     boot_mark("text-bind-begin");
                     std::string why;
-                    const bool ok = ps2::at1_text::configure_from_environment(program, true, early_elf->bytes, why);
+                    const bool ok = ps2::at1_text::configure_from_environment(early_elf->bytes, why);
                     boot_mark("text-bind-end");
                     return std::pair(ok, std::move(why));
                 });

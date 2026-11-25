@@ -11,7 +11,6 @@
 
 #include <cstdio>
 #include <ctime>
-#include <vector>
 
 namespace ps2::iop {
 // libs.cpp: a guest size that reaches past the end of memory is said there (rate-limited).
@@ -82,12 +81,8 @@ void read_to_ee(std::uint32_t sector, std::uint32_t count, std::uint32_t dst) {
     };
     // The retail SFD reader still supplies LSN packets. Resolve their movie
     // payload to held, named files without changing the RPC/job/decoder ABI.
-    if (!disc::read_native_movie(sector, count, publish) &&
-        !disc::read_native_bytes(std::uint64_t{sector} * disc::kSector, bytes, publish)) {
-        std::vector<std::uint8_t> data(bytes);
-        disc::read(sector, count, data.data());
-        if (admitted) std::memcpy(ps2::g_ram + at, data.data(), admitted);
-    }
+    if (bytes && !disc::read_native_movie(sector, count, publish))
+        disc::read_native_bytes(std::uint64_t{sector} * disc::kSector, bytes, publish);
     ps2::watch_span(at, static_cast<std::uint32_t>(admitted), "cdvd:read");
 }
 
@@ -100,19 +95,11 @@ void install_cdvdfsv() {
     g_stream_banks = 0;
     register_job(kJobFsvRead, [](const Job &j) {
         if (g_trace_hle) std::fprintf(stderr, "[cdvdfsv] stream write lsn %u count %u to 0x%08X\n", j.a, j.b, j.c);
-        if (!disc::ready(j.a, j.b)) {
-            schedule(now() + usec_to_cycles(1000), j);
-            return;
-        }
         read_to_ee(j.a, j.b, j.c);
         sif::complete_call(0x80000595u);
     });
     register_job(kJobFsvComplete, [](const Job &) { sif::complete_call(0x80000595u); });
     register_job(kJobFsvIopRead, [](const Job &j) {
-        if (!disc::ready(j.a, j.b)) {
-            schedule(now() + usec_to_cycles(1000), j);
-            return;
-        }
         read_disc_to_iop(j.a, j.b, j.c);
         sif::complete_call(0x80000595u);
     });
@@ -144,10 +131,10 @@ void install_cdvdfsv() {
         case 0x0C: set_ee32(ret, g_streaming ? 0x12u : 0x0Au); break;
         case 0x16: set_ee32(ret, 1); break;
         case 0x22: set_ee32(ret, 1); break;
-        case 0x27:
+        case 0x27:  // One installed logical layer.
             set_ee32(ret, 1);
-            set_ee32(ret + 4, disc::layer1_start() ? 1u : 0u);
-            if (ret_size >= 12) set_ee32(ret + 8, disc::layer1_start());
+            set_ee32(ret + 4, 0);
+            if (ret_size >= 12) set_ee32(ret + 8, 0);
             break;
         default:
             std::fprintf(stderr, "[cdvdfsv] S command 0x%X\n", method);
@@ -165,7 +152,6 @@ void install_cdvdfsv() {
         case 0x01:
             if (ret_size >= 4) set_ee32(ret, 0);
             count = ee_sectors(dst, count);
-            disc::ready(sector, count);
             schedule(now() + delay(count), Job{kJobFsvRead, sector, count, dst});
             return false;
         case 0x04: set_ee32(ret, 1); return true;
@@ -183,7 +169,6 @@ void install_cdvdfsv() {
                 const std::uint32_t pos = g_stream_pos;
                 g_stream_pos += count;
                 set_ee32(ret, count);
-                disc::ready(pos, count);
                 schedule(now() + delay(count), Job{kJobFsvRead, pos, count, dst});
                 return false;
             }
@@ -200,7 +185,6 @@ void install_cdvdfsv() {
         case 0x0D:
             if (ret_size >= 4) set_ee32(ret, 0);
             count = iop_sectors(dst, count);
-            disc::ready(sector, count);
             schedule(now() + delay(count), Job{kJobFsvIopRead, sector, count, dst});
             return false;
         case 0x0E: set_ee32(ret, 2); return true;
@@ -219,12 +203,12 @@ void install_cdvdfsv() {
         // The 0x12C packet (ps2sdk libcdvd-rpc.h cdvdfsv_rpc4_sz12c_inpacket_t: file, attributes, path, EE address, layer) is
         // sceCdLayerSearchFile; the newer EE library's sceCdSearchFile sends it too, with layer 0. The smaller packets have no layer.
         const int layer = size == 0x12C ? static_cast<int>(ee32(args + 0x128)) : 0;
-        const auto entry = disc::find(path, layer);
+        const auto entry = disc::find(path);
         if (entry) {
             set_ee32(args, entry->sector);
             set_ee32(args + 4, entry->size);
         }
-        std::fprintf(stderr, "[cdvdfsv] search %s%s -> %s\n", path.c_str(), layer ? " (layer 1)" : "", entry ? "found" : "missing");
+        std::fprintf(stderr, "[cdvdfsv] search %s (layer %d) -> %s\n", path.c_str(), layer, entry ? "found" : "missing");
         set_ee32(ret, entry ? 1u : 0u);
         return true;
     });

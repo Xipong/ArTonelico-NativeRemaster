@@ -6,11 +6,8 @@
 #include "at1_resource_selection.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/os.hpp"
-#include <algorithm>
-#include <array>
 #include <cstdio>
 #include <filesystem>
-#include <limits>
 #include <stdexcept>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -41,54 +38,20 @@ std::filesystem::path distribution() {
     return std::filesystem::read_symlink("/proc/self/exe").parent_path();
 #endif
 }
-SourceReader disc_rpk_source() {
-    if (!disc::is_open()) throw std::runtime_error("AT1 text requires the open ISO disc");
+SourceReader installed_rpk_source() {
+    if (!disc::is_open()) throw std::runtime_error("AT1 text requires mounted installed game data");
     const auto entry = disc::find("RPK.BIN");
-    if (!entry || entry->directory || !entry->size)
-        throw std::runtime_error("open ISO has no nonempty regular RPK.BIN");
-    if (entry->component) {
-        // The installed RPK is already admitted and held by the mount. Use
-        // file-relative reads for exact EVD slices, not ISO sectors.
-        return {entry->size, [entry = *entry](std::uint64_t offset, std::span<std::uint8_t> out) {
-            if (offset > entry.size || out.size() > entry.size - offset) return false;
-            if (!out.empty()) disc::read_native_file(entry, offset, out.data(), out.size());
-            return true;
-        }, disc::named_resource};
-    }
-    // The developer callback still exposes sectors, not named files.
-    const auto sectors = (std::uint64_t{entry->size} + disc::kSector - 1) / disc::kSector;
-    const auto end = std::uint64_t{entry->sector} + sectors;
-    if (end > disc::sector_count() || end > std::uint64_t{std::numeric_limits<std::uint32_t>::max()} + 1)
-        throw std::runtime_error("open ISO RPK.BIN extent exceeds the readable disc");
-    // Keep only the extent; the runtime already owns the open disc. configure()
-    // consumes this synchronously on the EE owner before cold boot/disc swaps.
+    if (!entry || entry->directory || !entry->component || !entry->size)
+        throw std::runtime_error("installed data has no nonempty RPK.BIN component");
     return {entry->size, [entry = *entry](std::uint64_t offset, std::span<std::uint8_t> out) {
-        if (offset > entry.size || out.size() > std::uint64_t{entry.size} - offset) return false;
-        std::array<std::uint8_t, disc::kSector> edge;
-        while (!out.empty()) {
-            const auto sector = static_cast<std::uint32_t>(std::uint64_t{entry.sector} + offset / disc::kSector);
-            const auto skip = static_cast<std::size_t>(offset % disc::kSector);
-            std::size_t bytes;
-            if (skip || out.size() < disc::kSector) {
-                if (!disc::read(sector, 1, edge.data())) return false;
-                bytes = std::min(out.size(), edge.size() - skip);
-                std::copy_n(edge.data() + skip, bytes, out.data());
-            } else {
-                // At most 128 KiB per disc call, including for large EVDs.
-                const auto count = static_cast<std::uint32_t>(std::min<std::size_t>(out.size() / disc::kSector, 64));
-                if (!disc::read(sector, count, out.data())) return false;
-                bytes = std::size_t{count} * disc::kSector;
-            }
-            offset += bytes;
-            out = out.subspan(bytes);
-        }
+        if (offset > entry.size || out.size() > entry.size - offset) return false;
+        if (!out.empty()) disc::read_native_file(entry, offset, out.data(), out.size());
         return true;
-    }};
+    }, disc::named_resource};
 }
 }
 bool requested() { return !os::env("PS2_AT1_TEXT_PACKAGE").empty(); }
-bool configure_from_environment(const std::string &program, bool from_disc,
-                                std::span<const std::uint8_t> boot_elf, std::string &error) {
+bool configure_from_environment(std::span<const std::uint8_t> boot_elf, std::string &error) {
     error.clear();
     if (!requested()) return true;
     try {
@@ -100,8 +63,8 @@ bool configure_from_environment(const std::string &program, bool from_disc,
         const auto mode_name = os::env("PS2_AT1_TEXT_MODE");
         if (mode_name != "present" && mode_name != "observe")
             throw std::runtime_error("PS2_AT1_TEXT_MODE must explicitly be present or observe");
-        if (from_disc && !supports_elf(boot_elf))
-            throw std::runtime_error("actual ISO boot ELF does not match the supported retail text hooks");
+        if (!supports_elf(boot_elf))
+            throw std::runtime_error("loaded retail ELF does not match the supported retail text hooks");
         const auto root = distribution();
         const auto catalog = at1::font_profiles::load(root);
         const auto *profile = catalog.find(os::env("PS2_AT1_TEXT_FONT_PROFILE"));
@@ -113,23 +76,12 @@ bool configure_from_environment(const std::string &program, bool from_disc,
             throw std::runtime_error("PS2_AT1_TEXT_PROPORTIONAL must explicitly be 0 or 1");
         font.proportional = proportional == "1";
         const auto mode = mode_name == "present" ? Mode::present : Mode::observe_only;
-        if (from_disc) {
-            // Never trust a pre-extracted copy in place of the actual boot ELF
-            // or the loaded ISO's RPK; the core validates all hashes/bytes.
-            const auto rpk = disc_rpk_source();
-            if (!configure(package, boot_elf, rpk, mode, font, error, edits)) return false;
-        } else {
-            const auto source = absolute_setting("PS2_AT1_TEXT_SOURCE");
-            if (!configure(package, os::path(program), source / "RPK.BIN", mode, font, error, edits)) return false;
-        }
+        const auto rpk = installed_rpk_source();
+        if (!configure(package, boot_elf, rpk, mode, font, error, edits)) return false;
         if (!ui_package.empty()) {
-            const bool ready = from_disc ? at1_ui_text::configure(ui_package, boot_elf, mode, font, error)
-                                         : at1_ui_text::configure(ui_package, os::path(program), mode, font, error);
-            if (!ready) return false;
+            if (!at1_ui_text::configure(ui_package, boot_elf, mode, font, error)) return false;
             // Names extend the same immutable UI pool before any guest allocation.
-            const bool names_ready = from_disc ? at1_name_text::configure(ui_package, boot_elf, mode, font, error)
-                                               : at1_name_text::configure(ui_package, os::path(program), mode, font, error);
-            if (!names_ready) return false;
+            if (!at1_name_text::configure(ui_package, boot_elf, mode, font, error)) return false;
         }
         std::fprintf(stderr, "[at1-text] configured source-bound mode=%s proportional=%d font=%s; original EVD/VM remain unchanged\n",
                      mode_name.c_str(), font.proportional, font.face.c_str());

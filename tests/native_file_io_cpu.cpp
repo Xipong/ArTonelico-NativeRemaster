@@ -49,7 +49,7 @@ constexpr char member[] = "cdrom0:\\RPK.BIN;1";
 void open(const char *image) {
     io::reset();
     check(disc::open(image), "open installed components");
-    check(disc::is_native_data(), "installed source selected");
+    check(disc::is_open(), "installed source selected");
 }
 
 void roundtrip(const char *image, const std::vector<std::uint8_t> &expected) {

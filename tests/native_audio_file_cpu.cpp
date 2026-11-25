@@ -104,7 +104,7 @@ void transfer(int fd, std::uint32_t dst, std::uint32_t size,
     iop::g_watch_hi = 0;
 }
 void ordinary(const char *image, const std::vector<std::uint8_t> &data) {
-    check(disc::open(image) && disc::is_native_data(), "open installed component reader");
+    check(disc::open(image), "open installed component reader");
     iop::kernel::install_io();
     const int fd = io::open(member, 1);
     check(fd == 3 && data.size() > iop::kRamSize, "file crosses the existing 2 MiB admission cap");
@@ -140,7 +140,7 @@ void ordinary(const char *image, const std::vector<std::uint8_t> &data) {
               << ",\"state_bytes\":" << saved.out.size() << "}\n";
 }
 void failure(const char *image, const std::vector<std::uint8_t> &data) {
-    check(disc::open(image) && disc::is_native_data(), "open installed component fixture");
+    check(disc::open(image), "open installed component fixture");
     iop::kernel::install_io(); const int fd = io::open(member, 1);
     check(fd == 3, "open failing file");
     const auto ent = *disc::find(member);

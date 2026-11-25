@@ -46,3 +46,8 @@ def test_watched_iop_spans_keep_byte_dispatch(executable, payload, consumer):
 
 def test_ee_last_partial_sector_still_validates_full_source(executable, payload):
     run(executable, payload, 'ee', 'clipped')
+
+
+@pytest.mark.parametrize('consumer', ['cdvd', 'stream', 'fsv', 'ee'])
+def test_sector_transfer_needs_a_live_mount(executable, payload, consumer):
+    run(executable, payload, consumer, 'unmounted')

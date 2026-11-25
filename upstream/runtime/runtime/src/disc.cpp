@@ -132,11 +132,10 @@ bool open(const std::string &path) {
 }
 
 bool is_open() { return static_cast<bool>(g_native_layout); }
-bool is_native_data() { return is_open(); }
 
 void read_exact_bytes(std::uint64_t offset, void *out, std::size_t size) {
     if (!g_native_layout || offset > g_size || size > g_size - offset || (size && !out))
-        throw std::runtime_error("[disc] exact byte read outside image or closed reader");
+        throw std::runtime_error("[disc] exact byte read outside installed data or closed mount");
     if (!size) return;
     const cost::Timer time_it(cost::kDisc);
     if (cost::g_on) cost::g_disc_bytes += size;
@@ -163,8 +162,8 @@ std::uint32_t named_resource(std::string_view name, std::size_t limit, std::vect
     return bytes;
 }
 
-bool read_native_bytes(std::uint64_t offset, std::size_t size, const ByteSink &sink) {
-    if (!g_native_layout) return false;
+void read_native_bytes(std::uint64_t offset, std::size_t size, const ByteSink &sink) {
+    if (!g_native_layout) throw std::runtime_error("[disc] no installed data for sector transfer");
     const cost::Timer time_it(cost::kDisc);
     if (cost::g_on) cost::g_disc_bytes += size;
     const auto started = hitch::on() ? hitch::Clock::now() : hitch::Clock::time_point{};
@@ -186,7 +185,6 @@ bool read_native_bytes(std::uint64_t offset, std::size_t size, const ByteSink &s
             std::fprintf(stderr, "[hitch] native transfer of %zu bytes at offset %llu took %.1f ms\n", size,
                          static_cast<unsigned long long>(offset), ms);
     }
-    return true;
 }
 
 bool read_file(const std::string &path, std::size_t limit, std::vector<std::uint8_t> &out) {
@@ -194,9 +192,9 @@ bool read_file(const std::string &path, std::size_t limit, std::vector<std::uint
     const auto entry = find(path);
     if (!g_native_layout || !entry || entry->directory) return false;
     // Limits belong to the consumer (a small configuration, module or EE ELF),
-    // not to the image's unchecked file length. Check before allocating.
+    // not to an unchecked component length. Check before allocating.
     if (entry->size > limit) {
-        std::fprintf(stderr, "[disc] %s: %u bytes is too large to load whole (damaged image?)\n", path.c_str(), entry->size);
+        std::fprintf(stderr, "[disc] %s: %u bytes is too large to load whole (damaged installed data?)\n", path.c_str(), entry->size);
         return false;
     }
     if (!entry->size) return true;
@@ -227,14 +225,12 @@ void read_native_file(const Entry &file, std::uint64_t offset, void *out, std::s
     }
 }
 
-bool read_native_file(const Entry &file, std::uint64_t offset, std::size_t size, const ByteSink &sink) {
-    if (!g_native_layout && !file.component) return false;
+void read_native_file(const Entry &file, std::uint64_t offset, std::size_t size, const ByteSink &sink) {
     if (offset > file.size || size > file.size - offset || (size && !sink))
         throw std::runtime_error("[disc] span read outside named file or missing sink");
     auto bytes = size ? std::make_unique_for_overwrite<std::uint8_t[]>(size) : nullptr;
     read_native_file(file, offset, bytes.get(), size);
     if (size) sink(0, bytes.get(), size);
-    return true;
 }
 
 bool read_native_movie(std::uint32_t sector, std::uint32_t count, const ByteSink &sink) {
@@ -251,11 +247,13 @@ bool read_native_movie(std::uint32_t sector, std::uint32_t count, const ByteSink
     const auto bytes = static_cast<std::size_t>(size);
     const at1_io_tail::ReadScope trace("movie-packet", begin, bytes);
     const auto first = start(*movie);
-    if (begin >= first && end <= first + movie->size)
-        return read_native_file(*movie, begin - first, bytes, sink);
+    if (begin >= first && end <= first + movie->size) {
+        read_native_file(*movie, begin - first, bytes, sink);
+        return true;
+    }
 
     // Even a packet straddling an EOF, gap or another title publishes exactly
-    // once. Only non-movie bytes use the old logical view; never zero-pad EOF.
+    // once. Only non-movie bytes use the logical layout; never zero-pad EOF.
     auto staged = std::make_unique_for_overwrite<std::uint8_t[]>(bytes);
     auto at = begin;
     for (; movie != g_movies.end() && start(*movie) < end; ++movie) {
@@ -280,19 +278,6 @@ Entry restore_file(Entry saved) {
     return it->second;
 }
 
-bool read(std::uint32_t sector, std::uint32_t count, void *out) {
-    if (!g_native_layout) return false;
-    // The remaining sector ABI selects installed bytes; it no longer pads a
-    // damaged optical image or routes through a callback-backed disc reader.
-    const auto bytes = std::uint64_t{count} * kSector;
-    if (bytes > std::numeric_limits<std::size_t>::max())
-        throw std::runtime_error("[disc] sector request exceeds host address space");
-    read_exact_bytes(std::uint64_t{sector} * kSector, out, static_cast<std::size_t>(bytes));
-    return true;
-}
-
-bool ready(std::uint32_t, std::uint32_t) { return true; }
-
 namespace {
 
 std::string installed_key(std::string raw) {
@@ -315,23 +300,17 @@ std::optional<Entry> find(const std::string &raw) {
     return it->second;
 }
 
-std::optional<Entry> find(const std::string &raw, int) {
-    // The pinned Ar tonelico layout has one layer. Keep the pending CDVD ABI's
-    // layer argument without another filesystem or optical-disc search path.
-    return find(raw);
-}
-
 namespace {
 
 bool read_boot_file(const std::string &path, std::size_t limit, std::vector<std::uint8_t> &out, std::string &why) {
     const auto entry = find(path);
     if (!entry || entry->directory) {
-        why = path + ": file not found in the disc image";
+        why = path + ": file not found in installed data";
         return false;
     }
     const std::uint64_t offset = std::uint64_t{entry->sector} * kSector;
     if (!entry->size || entry->size > limit || offset > g_size || entry->size > g_size - offset) {
-        why = path + ": empty, too large or outside the disc image";
+        why = path + ": empty, too large or outside installed data";
         return false;
     }
     out.resize(entry->size);
@@ -393,8 +372,5 @@ bool read_boot_program(std::string &program, std::string &why) {
     why = "SYSTEM.CNF does not name a BOOT2 program";
     return false;
 }
-
-std::uint32_t layer1_start() { return 0; }
-std::uint64_t sector_count() { return g_size / kSector; }
 
 }

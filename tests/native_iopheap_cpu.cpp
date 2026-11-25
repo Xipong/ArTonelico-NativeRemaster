@@ -59,7 +59,7 @@ void descriptor_closed() {
 void begin(const char *image) {
     io::reset();
     check(disc::open(image), "open installed components");
-    check(disc::is_native_data(), "installed data mounted");
+    check(disc::is_open(), "installed data mounted");
 }
 
 void transfer(const char *image, const std::vector<std::uint8_t> &expected) {

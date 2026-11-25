@@ -49,7 +49,7 @@ int main(int argc, char **argv) try {
     const std::string mode = argv[1];
     const auto expected = bytes(argv[3]);
     check(expected.size() >= 805, "fixture includes segment and named section");
-    check(ps2::disc::open(argv[2]) && ps2::disc::is_native_data(), "open installed components");
+    check(ps2::disc::open(argv[2]) && ps2::disc::is_open(), "open installed components");
     if (mode == "load-truncated")
         disc_fixture::truncate_payload(ps2::os::path(argv[2]), 0);
     prepare("cdrom0:\\RPK.BIN;1", "all");

@@ -141,9 +141,10 @@ void run(const std::string &consumer, const std::string &mode, const std::filesy
     std::vector<std::uint8_t> source(static_cast<std::size_t>(f.tellg())); f.seekg(0);
     f.read(reinterpret_cast<char *>(source.data()), source.size()); check(bool(f), "read logical byte oracle");
     check(ps2::disc::open(image.string()), "mount installed components");
-    const bool failing = mode == "truncated";
+    const bool failing = mode == "truncated" || mode == "unmounted";
     prepare(consumer, source, mode == "clipped", mode == "watched");
     if (mode == "truncated") disc_fixture::truncate_payload(image, 0);
+    if (mode == "unmounted") ps2::disc::close();
     bool threw = false; measuring = true;
     try { execute(consumer); } catch (const std::runtime_error &) { threw = true; }
     measuring = false;
@@ -152,9 +153,10 @@ void run(const std::string &consumer, const std::string &mode, const std::filesy
         check(!completions && !watches && !stores, "failure does not complete or publish watches/stores");
         check(std::equal(before.begin(), before.end(), memory()), "late source failure leaves all guest RAM untouched");
         if (consumer == "ioman") check(iop::io::seek(descriptor, 0, 1) == 0, "failed native transfer retains fd position");
-        // Repair the same held component, then retry without remounting or
-        // replacing the descriptor. Failed reads must not advance progress.
-        disc_fixture::repair_payload(image, source);
+        // Restore the data, then retry the same operation. A failed named
+        // file read keeps its position and remains on the held component.
+        if (mode == "unmounted") check(ps2::disc::open(image.string()), "remount the installed data");
+        else disc_fixture::repair_payload(image, source);
         execute(consumer);
     } else check(!threw, "successful transfer");
     check(std::equal(expected.begin(), expected.end(), memory()), "all bytes and untouched RAM match original route");

@@ -146,8 +146,7 @@ std::optional<int> read_native(int fd, std::uint32_t size, const disc::ByteSink 
     if (!size || f.position >= f.entry.size) return 0;
     if (f.in_memory) return std::nullopt;
     const auto bytes = static_cast<std::uint32_t>(std::min<std::uint64_t>(size, f.entry.size - f.position));
-    if (!disc::read_native_file(f.entry, f.position, bytes, sink))
-        return std::nullopt;
+    disc::read_native_file(f.entry, f.position, bytes, sink);
     f.position += bytes;
     return static_cast<int>(bytes);
 }

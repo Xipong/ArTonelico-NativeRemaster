@@ -90,8 +90,6 @@ std::uint64_t read_cycles(std::uint32_t sectors) {
     return usec_to_cycles(400) + static_cast<std::uint64_t>(sectors) * usec_to_cycles(250);
 }
 
-bool start_read(std::uint32_t lsn, std::uint32_t sectors, std::uint32_t buffer, std::uint32_t mode, bool ee_memory);
-
 // The drive's clock as the S command 0x08 answers it (ps2sdk sceCdCLOCK): status 0 (read fine), second, minute, hour, 0, day, month,
 // year, each a BCD byte, in Japan time (UTC+9) as the console's clock chip keeps it. Month is written without its top bit. The whole date
 // is shifted to Japan time, not only the hour: from 15:00 to 24:00 UTC the day there is already the next one (GTA III's save of
@@ -122,14 +120,13 @@ std::vector<std::uint8_t> read_disc_file(const std::string &path) {
 
 namespace {
 
-bool start_read(std::uint32_t lsn, std::uint32_t sectors, std::uint32_t buffer, std::uint32_t, bool) {
+bool start_read(std::uint32_t lsn, std::uint32_t sectors, std::uint32_t buffer) {
     if (g_cd.busy) return false;
     sectors = iop_sectors("sceCdRead", buffer, sectors);
     g_cd.busy = true;
     g_cd.error = 0;
     g_cd.read_start = now();
     g_cd.read_sectors = sectors;
-    disc::ready(lsn, sectors);
     schedule(now() + read_cycles(sectors), Job{kJobCdRead, lsn, sectors, buffer});
     return true;
 }
@@ -140,10 +137,6 @@ void install_cdvd() {
     g_cd = CdState{};
     g_st = StreamState{};
     register_job(kJobCdRead, [](const Job &j) {
-        if (!disc::ready(j.a, j.b)) {
-            schedule(now() + usec_to_cycles(1000), j);
-            return;
-        }
         read_disc_to_iop(j.a, j.b, j.c);
         finish_read();
     });
@@ -152,7 +145,7 @@ void install_cdvd() {
     def("cdvdman", 5, "sceCdStandby", [](Cpu &c) { c.r[2] = 1; });
     def("cdvdman", 6, "sceCdRead", [](Cpu &c) {
         if (g_trace_hle) std::fprintf(stderr, "[cdvd] read lsn %u count %u to 0x%08X\n", arg(c, 0), arg(c, 1), arg(c, 2));
-        c.r[2] = start_read(arg(c, 0), arg(c, 1), arg(c, 2), arg(c, 3), false) ? 1u : 0u;
+        c.r[2] = start_read(arg(c, 0), arg(c, 1), arg(c, 2)) ? 1u : 0u;
     });
     def("cdvdman", 7, "sceCdSeek", [](Cpu &c) { c.r[2] = 1; });
     def("cdvdman", 8, "sceCdGetError", [](Cpu &c) { c.r[2] = g_cd.error; });
@@ -281,14 +274,12 @@ void install_cdvd() {
     def("cdvdman", 58, "sceCdStSeek", [](Cpu &c) {
         if (trace_cd()) std::fprintf(stderr, "[cd] StSeek %u (was at %u)\n", arg(c, 0), g_st.position);
         g_st.position = arg(c, 0);
-        disc::ready(g_st.position, g_st.buffer_sectors ? g_st.buffer_sectors : 16u);
         c.r[2] = 1;
     });
     def("cdvdman", 59, "sceCdStStart", [](Cpu &c) {
         if (trace_cd()) std::fprintf(stderr, "[cd] StStart %u (was at %u)\n", arg(c, 0), g_st.position);
         g_st.position = arg(c, 0);
         g_st.active = true;
-        disc::ready(g_st.position, g_st.buffer_sectors ? g_st.buffer_sectors : 16u);
         c.r[2] = 1;
     });
     def("cdvdman", 60, "sceCdStStat", [](Cpu &c) {
@@ -303,14 +294,15 @@ void install_cdvd() {
     def("cdvdman", 74, "sceCdPowerOff", [](Cpu &c) { c.r[2] = 1; });
     def("cdvdman", 75, "sceCdMmode", [](Cpu &c) { c.r[2] = 1; });
     def("cdvdman", 78, "sceCdPOffCallback", [](Cpu &c) { c.r[2] = 0; });
+    // The installed game reports a single logical layer.
     def("cdvdman", 83, "sceCdReadDvdDualInfo", [](Cpu &c) {
-        write32(arg(c, 0), disc::layer1_start() ? 1u : 0u);
-        write32(arg(c, 1), disc::layer1_start());
+        write32(arg(c, 0), 0);
+        write32(arg(c, 1), 0);
         c.r[2] = 1;
     });
     def("cdvdman", 84, "sceCdLayerSearchFile", [](Cpu &c) {  // (file, path, layer)
         const std::string name = ram_string(arg(c, 1), 256);
-        const auto entry = disc::find(name, static_cast<int>(arg(c, 2)));
+        const auto entry = disc::find(name);
         if (!entry) { c.r[2] = 0; return; }
         write32(arg(c, 0), entry->sector);
         write32(arg(c, 0) + 4, entry->size);

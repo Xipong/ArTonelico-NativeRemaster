@@ -71,7 +71,6 @@ int main(int argc, char **argv) {
     const auto layout_read = reads.front(); reads.erase(reads.begin());
     assert(layout_read.file == identity(layout) && layout_read.at == 0 && layout_read.size == index_bytes);
     exact(cnf, cnf_bytes);
-    assert(!disc::layer1_start() && disc::sector_count());
     for (const auto invalid : {"host0:RPK.BIN", "cdrom0:/../RPK.BIN", "cdrom0:RPK.BIN;2",
                                "RPK.BIN;1/junk", "assets/RPK.BIN", "_disc/gap-0.bin", "boot.elf"})
         assert(!disc::find(invalid));
@@ -131,7 +130,7 @@ int main(int argc, char **argv) {
     if (retail) {
         // Raw sector requests still expose retail bytes. Directory queries do not need them.
         std::array<std::uint8_t, disc::kSector> bytes{};
-        assert(disc::read(rpk.sector, 1, bytes.data()));
+        disc::read_exact_bytes(std::uint64_t{rpk.sector} * disc::kSector, bytes.data(), bytes.size());
         exact(root / "assets/RPK.BIN", bytes.size());
         assert(std::ranges::equal(bytes, reference(root / "assets/RPK.BIN", bytes.size())));
         const auto directory = disc::find("SOUND/STREAM");
@@ -141,7 +140,7 @@ int main(int argc, char **argv) {
         std::map<std::string, disc::Entry> projected;
         for (const std::string name : {"MODULES", "VPACK", "SOUND", "MOVIE", "SOUND/SSE", "SOUND/STREAM",
                  "MOVIE/EFF", "MOVIE/MBG", "MOVIE/CS", "MOVIE/CSL", "MOVIE/BLST", "MOVIE/ED", "MOVIE/EVENT", "MOVIE/OP"}) {
-            const auto entry = disc::find(name, 1);
+            const auto entry = disc::find(name);
             assert(entry && entry->directory && !entry->component);
             std::uint32_t mode = 0, size = 0;
             assert(io::stat("cdrom0:/" + name, mode, size) && mode == 0x27 && size == entry->size);

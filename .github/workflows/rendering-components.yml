@@ -67,7 +67,8 @@ jobs:
           python -B tests/run_portable.py --compiler clang++ \
             --suite test_static_dispatch.py --suite test_native_packet_transport.py \
             --suite test_component_disc_reader.py --suite test_native_file_io.py \
-            --suite test_native_disc_transfer.py --suite test_state_stream.py \
+            --suite test_native_disc_transfer.py --suite test_native_text_bootstrap.py \
+            --suite test_state_stream.py \
             --suite test_native_clock_compat.py --suite test_simulation_clock.py \
             --suite test_system_settings_host.py \
             --output "$RUNNER_TEMP/at1-native-boundaries"

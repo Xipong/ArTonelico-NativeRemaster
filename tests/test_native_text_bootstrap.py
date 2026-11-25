@@ -1,4 +1,4 @@
-"""Installed and callback RPK bootstrap with controlled source/core endpoints.
+"""Installed RPK localization bootstrap with controlled source/core endpoints.
 
 Run under agent-storage. CXX and PS2_RUNTIME_PORT can select existing toolchains/
 headers. AT1_BOOTSTRAP_SANITIZE=1 enables ASan/UBSan for the same contracts.
@@ -75,26 +75,9 @@ class NativeTextBootstrapTests(unittest.TestCase):
         cls.fonts = out / 'assets/fonts/profiles.json'
         cls.fonts.parent.mkdir(parents=True)
         shutil.copy2(PROJECT / 'assets/fonts/profiles.json', cls.fonts)
-        # Execute the actual public-host call for installed data. Callback
-        # cases call the adapter directly: the native host no longer boots ISO.
-        host = (RUNTIME / 'host/main.cpp').read_text()
-        marker = 'ps2::at1_text::configure_from_environment('
-        start = host.index(marker); cursor = start + len(marker); depth = 1
-        while depth:
-            depth += (host[cursor] == '(') - (host[cursor] == ')')
-            cursor += 1
-        call = host[start:cursor]
-        wrapper = out / 'actual-host-text-call.hpp'
-        wrapper.write_text('#include "at1_text_bootstrap.hpp"\n#include "ps2/disc.hpp"\n'
-            'inline bool actual_host_text_bootstrap(const std::string &program, bool from_disc, '
-            'std::span<const std::uint8_t> boot, std::string &text_error) {\n'
-            ' [[maybe_unused]] const auto loaded_bytes = boot;\n'
-            ' [[maybe_unused]] const auto disc_elf = from_disc ? boot : std::span<const std::uint8_t>{};\n'
-            ' if (from_disc) return ps2::at1_text::configure_from_environment(program, true, boot, text_error);\n'
-            ' return ' + call + ';\n}\n')
         flags = ['-fsanitize=address,undefined', '-fno-omit-frame-pointer'] if os.environ.get('AT1_BOOTSTRAP_SANITIZE') == '1' else []
         command([CXX, '-std=c++20', '-O1', '-g0', '-Wall', '-Wextra', '-Werror', *flags,
-                 '-I' + str(PROJECT / 'native'), '-I' + str(RUNTIME / 'runtime/include'), '-include', wrapper,
+                 '-I' + str(PROJECT / 'native'), '-I' + str(RUNTIME / 'runtime/include'),
                  PROJECT / 'tests/native_text_bootstrap_test.cpp', PROJECT / 'native/at1_text_bootstrap.cpp',
                  '-o', cls.exe])
         cls.cwd = out / 'unrelated cwd'
@@ -108,26 +91,14 @@ class NativeTextBootstrapTests(unittest.TestCase):
     def test_disabled_stays_inert(self):
         self.cases('inert')
 
-    def test_bundled_data_host_uses_actual_loaded_elf_and_open_rpk_for_core_ui_names(self):
-        self.cases('native-data', 'native-data-source-ignored')
-
-    def test_bundled_data_host_preserves_elf_rpk_and_reader_refusals(self):
-        self.cases('native-data-wrong-elf', 'native-data-missing-rpk', 'native-data-read-failure')
-
-    def test_iso_only_actual_elf_and_bounded_unaligned_rpk_ranges(self):
-        self.cases('iso')
-
-    def test_iso_does_not_consult_extracted_source(self):
-        self.cases('source-ignored')
-
-    def test_ui_and_names_use_same_actual_source_after_core(self):
-        self.cases('ui-iso', 'ui-legacy')
+    def test_ui_and_names_use_installed_rpk_and_loaded_elf(self):
+        self.cases('ui', 'ui-source-ignored')
 
     def test_ui_and_names_share_observe_mode_and_font(self):
-        self.cases('ui-observe-iso', 'ui-observe-legacy', 'ui-font-override')
+        self.cases('ui-observe', 'ui-font-override')
 
     def test_ui_or_name_refusal_stops_bootstrap_without_retry(self):
-        self.cases('ui-refusal-iso', 'ui-refusal-legacy', 'name-refusal-iso', 'name-refusal-legacy', 'ui-core-refusal')
+        self.cases('ui-refusal', 'name-refusal', 'ui-core-refusal')
 
     def test_core_report_and_cold_gate_include_names(self):
         source = self.out / 'core-lifecycle.cpp'
@@ -175,19 +146,13 @@ class NativeTextBootstrapTests(unittest.TestCase):
         self.cases('closed-disc')
 
     def test_rpk_must_be_nonempty_regular_file(self):
-        self.cases('missing-rpk', 'directory-rpk', 'empty-rpk')
-
-    def test_rpk_extent_bounds(self):
-        self.cases('outside-disc', 'overflow-extent', 'last-sector')
+        self.cases('missing-rpk', 'directory-rpk', 'empty-rpk', 'unnamed-rpk')
 
     def test_disc_read_failure_propagates_without_fallback(self):
         self.cases('read-failure')
 
     def test_core_binding_refusal_propagates_without_fallback(self):
         self.cases('core-refusal')
-
-    def test_explicit_legacy_direct_elf_source(self):
-        self.cases('legacy', 'legacy-no-source')
 
     def test_explicit_settings_guards(self):
         self.cases('relative-package', 'bad-mode', 'bad-proportional', 'bad-profile', 'relative-font')
