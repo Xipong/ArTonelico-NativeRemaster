@@ -87,6 +87,9 @@ class GPUUploadBatchCPU(unittest.TestCase):
     def test_decode_assignments_preserve_exact_keys_order_and_per_setup_admission(self):
         self.run_case('decode-planner')
 
+    def test_texture_identity_tracks_physical_writes_collisions_and_palettes(self):
+        self.run_case('texture-identity')
+
     def test_rendered_texture_pages_follow_unaligned_bases_and_vram_wrap(self):
         self.run_case('rendered-image-pages')
 

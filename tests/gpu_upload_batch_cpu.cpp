@@ -350,6 +350,7 @@ void physical_wrap_shadow() {
     }
 }
 #include "decode_planner_cpu.inc"
+#include "texture_identity_cpu.inc"
 void rendered_page_provenance() {
     // A GS texture base is aligned to 256 bytes, not necessarily to an 8-KiB
     // physical page. Derive the touched pages from actual swizzled texels.
@@ -1474,6 +1475,7 @@ int main(int argc, char **argv) {
         const std::string test(argv[1]);
         if (test == "bulk") fake::bulk();
         else if (test == "decode-planner") fake::decode_planner();
+        else if (test == "texture-identity") fake::texture_identity();
         else if (test == "rendered-image-pages") fake::rendered_page_provenance();
         else if (test == "ring") fake::ring();
         else if (test == "rendered-pages") fake::rendered_pages();
