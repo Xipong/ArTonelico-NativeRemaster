@@ -1,5 +1,5 @@
 #include "at1_input_prompts.hpp"
-#include "at1_native_ui.hpp"
+#include "at1_native_packets.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
 #include <mutex>
@@ -282,16 +282,13 @@ bool observe(Cpu &c,std::uint32_t pc,std::uint32_t identity) {
     if(!span(queue,64)||!qwords||qwords>=512)return false;
     auto packet=ld32(queue),used=ld32(queue+48);
     const int x=ld32(context+16),y=c.r[19].w[0],w=c.r[21].w[0],h=c.r[18].w[0];
-    if(w<=0||h<=0||w>4096||h>4096||!span(packet,qwords*16))return false;
-    const auto submit=at1::native_ui::submitter.load();
-    at1::native_ui::Canvas canvas;
-    bool direct=false;
-    // Do not add a new guest flush/yield boundary: the existing prompt scopes
-    // and overflow continuation are host-owned, not a new savestate protocol.
-    // An empty batch alone does NOT prove later DMA/bank equivalence.
-    // Fail closed until the downstream transport contract is verified.
-    if(direct_contract_verified && submit && !used) try { direct=native_canvas(rects,x,y,w,h,unsigned(c.r[2].d[0]>>24)&255,ld32(0xa7a798),canvas); }
-    catch(const std::bad_alloc &) {} // no state changed; original packet remains available
+    if(w<=0||h<=0||w>4096||h>4096||used>=512)return false;
+    const auto bytes=qwords*16, offset=packet-kScratchpadBase;
+    const auto bank_start=ld32(queue+4);
+    const bool scratch=offset<kScratchpadSize && !(offset&15) &&
+        bank_start==kScratchpadBase+(offset/at1::native_packets::kBankBytes)*at1::native_packets::kBankBytes &&
+        packet-bank_start==used*16;
+    if(!scratch && !span(packet,bytes))return false;
     if(used+qwords>=512){
         // Use the game's REAL packet-flush owner, not an unbounded host buffer.
         // Preserve caller-saved registers across this extra native call. The
@@ -299,18 +296,29 @@ bool observe(Cpu &c,std::uint32_t pc,std::uint32_t identity) {
         require(pending.size()<32,"native prompt pending flush capacity");
         pending.push_back({c,queue});c.r[4].w[0]=queue;c.r[31].w[0]=pc;c.pc=0x10694c;++stats.flushes;return true;
     }
-    if(direct && submit(canvas)) {
-        ++stats.native_draws; ++stats.replacements;
-        c.pc=0x13342c;return true;
-    }
-    auto xy=[&](int xx,int yy){return std::uint64_t(std::uint16_t(xx))|(std::uint64_t(std::uint16_t(yy))<<16)|(std::uint64_t(ld32(0xa7a798))<<32);};
-    std::vector<std::uint64_t> words;
-    words.push_back(rects.size()|(1ull<<15)|(1ull<<58)|(4ull<<60));
-    words.push_back(0x5510); // REGLIST PRIM, RGBAQ, XYZ2, XYZ2
+    if(scratch && bytes>at1::native_packets::kBankBytes-offset%at1::native_packets::kBankBytes)return false;
+    const auto depth=ld32(0xa7a798);
+    const auto xy=[&](int xx,int yy){return std::uint64_t(std::uint16_t(xx))|
+        (std::uint64_t(std::uint16_t(yy))<<16)|(std::uint64_t(depth)<<32);};
     const auto alpha=c.r[2].d[0]&0xff000000ull;
-    for(auto r:rects){words.push_back(0x146);words.push_back(alpha|0x00ffffffu);words.push_back(xy(x+r.x0*w/raster_width,y+r.y0*h/22));words.push_back(xy(x+r.x1*w/raster_width,y+r.y1*h/22));}
-    if(words.size()%2)words.push_back(0);
-    for(unsigned i=0;i<words.size();++i)st64(packet+8*i,words[i]);
+    st64(packet,rects.size()|(1ull<<15)|(1ull<<58)|(4ull<<60));
+    st64(packet+8,0x5510); // REGLIST PRIM, RGBAQ, XYZ2, XYZ2
+    auto at=packet+16;
+    for(const auto &r:rects){
+        st64(at,0x146);
+        st64(at+8,alpha|0x00ffffffu);
+        st64(at+16,xy(x+r.x0*w/raster_width,y+r.y0*h/22));
+        st64(at+24,xy(x+r.x1*w/raster_width,y+r.y1*h/22));
+        at+=32;
+    }
+    // Keep the exact packet and guest continuation. Only a sealed scratch DMA
+    // can replace its rasterization, at the original PATH3 tag in draw order.
+    if(scratch && at1::native_ui::packet_consumer::consume.load()) try {
+        at1::native_ui::Canvas canvas;
+        if(native_canvas(rects,x,y,w,h,unsigned(alpha>>24),depth,canvas) &&
+           at1::native_packets::stage(offset,{g_spr+offset,bytes},std::move(canvas)))
+            ++stats.staged_draws;
+    } catch(const std::bad_alloc &) {} // GS still receives the exact emitted packet
     st32(queue,packet+qwords*16);st32(queue+48,used+qwords);++stats.replacements;
     // Continue ORIGINAL gap, count52, consumed-length, color restore and state
     // restoration. Width/height and count48 are never replaced with text metrics.

@@ -46,7 +46,7 @@ int main(int argc,char **argv) { try {
         st32(queue,packet);st32(queue+4,packet);st32(queue+48,0);
         const auto replacements=ip::counters().replacements;
         check(ip::observe(c,0x133400)&&c.pc==0x13342c&&ip::counters().replacements==replacements+1);
-        check(!ip::direct_contract_verified&&ip::counters().native_draws==0);
+        check(ip::counters().staged_draws==0);
         const auto count=ld64(packet)&0x7fff;check(count>0&&count<200&&ld64(packet+8)==0x5510);
         std::vector<unsigned char> pixels(20*22);
         for(unsigned r=0;r<count;++r){auto base=packet+16+r*32;check(ld64(base)==0x146);

@@ -26,7 +26,7 @@ def production_transport_source():
         scope(gif,'void drop_held() {'),scope(gif,'void reset_scan() {'),
         scope(gif,'void reset() {'),scope(gif,'void render_reset() {'),scope(gif,'void render(int path,'),
         scope(gif,'static void post_native('),scope(gif,'static void transfer_native_impl('),
-        scope(gif,'void transfer_native('),scope(gif,'void transfer_native_queued('),scope(gif,'bool native_packet_render_ready() {'),
+        scope(gif,'void transfer_native('),scope(gif,'void transfer_native_queued('),scope(gif,'bool native_packet_render_ready(bool sprite) {'),
         scope(gif,'void render_native('),scope(gif,'void render_native_queued('),scope(gif,'void transfer_scene('),scope(gif,'void render_scene('),
         scope(gif,'void transfer_atlas('),scope(gif,'void render_atlas('),
         scope(gif,'static void transfer_impl('),scope(gif,'void transfer(int path,'),scope(gif,'void transfer_hse('),
@@ -47,6 +47,7 @@ def production_transport_source():
             'bool deliver_ordered(std::uint32_t,std::span<const std::uint8_t>,DeliverLegacy){return false;}\n'
             'void retire_transfer(std::uint32_t,std::size_t) noexcept {}\n}\n'
             +source.replace('/* ACTUAL_GIF */','\n'.join(pieces)))
+    source=source.replace('/* ACTUAL_SPRITE_RETIRE */',scope(gs,'void retire_native_sprite(const at1::native_ui::Canvas &canvas) {'))
     source=source.replace('/* ACTUAL_CONSUME */',scope(gs,'bool consume_native_packet('))
     for owner, code, arm in (('VU',system,'case gs::queue::kGifNative: {'),
                              ('GS',gs,'case queue::kGifNative: {')):

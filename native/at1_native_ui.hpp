@@ -23,7 +23,7 @@ namespace at1::native_ui {
 // Install only before EE/render startup; implementations must synchronize claims
 // and invalidation, which may arrive from either execution owner.
 namespace packet_consumer {
-using Consume = bool (*)(std::uint64_t, std::span<const std::uint8_t, 80>);
+using Consume = bool (*)(std::uint64_t, std::span<const std::uint8_t>);
 using Invalidate = void (*)();
 inline std::atomic<Consume> consume{nullptr};
 inline std::atomic<Invalidate> invalidate_claims{nullptr};

@@ -109,7 +109,7 @@ struct NativeUiRequest : std::enable_shared_from_this<NativeUiRequest> {
     bool accepted = false;
 };
 std::uint64_t g_native_ui_accepted = 0, g_native_ui_refused = 0;
-std::uint64_t g_native_packets_rendered = 0;
+std::uint64_t g_native_packets_rendered = 0, g_native_prompts_rendered = 0;
 bool native_sprite_ready();
 #ifdef PS2_GPU
 // Only the synchronous, prevalidated replay sets this. No queued work can
@@ -697,11 +697,19 @@ bool render_native_ui(const at1::native_ui::Canvas &canvas) {
     }
     return accepted;
 }
-bool consume_native_packet(std::uint64_t token,std::span<const std::uint8_t,80> packet) {
+bool consume_native_packet(std::uint64_t token,std::span<const std::uint8_t> packet) {
     at1::native_ui::Canvas canvas;
     if (!at1::native_packets::take(token,packet,canvas)) return false;
-    at1::native_packets::taken_count.fetch_add(1,std::memory_order_relaxed);
+    if(!canvas.sprite_state)at1::native_packets::taken_count.fetch_add(1,std::memory_order_relaxed);
 #ifdef PS2_GPU
+    if (canvas.sprite_state) {
+        if (!native_sprite_ready() || !gif::native_packet_render_ready(true) ||
+            !gpu::draw_native_ui(g_state,canvas))return false;
+        retire_native_sprite(canvas);
+        ++g_native_ui_accepted;
+        if (!g_native_prompts_rendered++) std::fprintf(stderr,"[at1-native-ui] scratch DMA prompt consumed on GPU\n");
+        return true;
+    }
     // Diagnose the actual immutable-DMA consumer, not only the standalone UI
     // lane. One line per fixed reason per process, with no heap or log flood.
     const auto refused = [&](const char *reason) {
@@ -722,7 +730,7 @@ bool consume_native_packet(std::uint64_t token,std::span<const std::uint8_t,80> 
     };
     if (!canvas.textured_state) return refused("missing-source-texture-state");
     if (!native_sprite_ready()) return refused("gs-sequence-or-tracing");
-    if (!gif::native_packet_render_ready()) return refused("gif-path-not-ready");
+    if (!gif::native_packet_render_ready(false)) return refused("gif-path-not-ready");
     const char *reason=nullptr;
     if (!gpu::draw_native_ui(g_state,canvas,&reason)) return refused(reason ? reason : "gpu-refused");
     retire_native_texture(canvas);

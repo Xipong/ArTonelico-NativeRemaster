@@ -14,7 +14,7 @@ namespace at1::native_packets {
 // are copied through the EE->VU->render queues, never pointers or pending work.
 inline constexpr unsigned kBankBytes=8192;
 inline constexpr unsigned kMaxClaims=64;
-struct Claim { std::uint64_t token{}; std::uint32_t offset{}, reserved{}; };
+struct Claim { std::uint64_t token{}; std::uint32_t offset{}, qwc{}; };
 struct Message {
     std::uint32_t qwc=5, claim_count=0;
     std::array<Claim,kMaxClaims> claims{};
@@ -23,7 +23,7 @@ struct Message {
 };
 static_assert(sizeof(Claim)==16 && std::is_trivially_copyable_v<Message>);
 struct WireClaims {
-    std::uint32_t captions, vertices;
+    std::uint32_t packets, vertices;
     std::uint64_t serial;
 };
 static_assert(sizeof(WireClaims)==16);
@@ -43,7 +43,7 @@ inline std::span<const std::uint8_t> encode(const Message &m,WireBuffer &storage
     const auto append=[&](const void *src,std::size_t bytes){std::memcpy(dst,src,bytes);dst+=bytes;};
     append(m.packet.data(),m.qwc*16);
     append(&claims,sizeof claims);
-    append(m.claims.data(),claims.captions*sizeof(Claim));
+    append(m.claims.data(),claims.packets*sizeof(Claim));
     append(m.hud.vertices.data(),claims.vertices*sizeof(hud_packets::Vertex));
     return {storage.data(),dst};
 }
@@ -54,31 +54,40 @@ inline bool decode(unsigned qwc,std::span<const std::uint8_t> wire,Message &m) {
     WireClaims claims;
     if(trailer.size()<sizeof claims)return false;
     std::memcpy(&claims,trailer.data(),sizeof claims);
-    if(claims.captions>kMaxClaims || claims.vertices>hud_packets::capacity)return false;
-    const auto caption_bytes=claims.captions*sizeof(Claim), vertex_bytes=claims.vertices*sizeof(hud_packets::Vertex);
+    if(claims.packets>kMaxClaims || claims.vertices>hud_packets::capacity)return false;
+    const auto claim_bytes=claims.packets*sizeof(Claim), vertex_bytes=claims.vertices*sizeof(hud_packets::Vertex);
     trailer=trailer.subspan(sizeof claims);
-    if(trailer.size()!=caption_bytes+vertex_bytes)return false;
-    m.qwc=qwc;m.claim_count=claims.captions;
+    if(trailer.size()!=claim_bytes+vertex_bytes)return false;
+    m.qwc=qwc;m.claim_count=claims.packets;
     m.hud.count=claims.vertices;m.hud.reserved=0;m.hud.serial=claims.serial;
     std::memcpy(m.packet.data(),packet.data(),packet.size());
-    std::memcpy(m.claims.data(),trailer.data(),caption_bytes);
-    std::memcpy(m.hud.vertices.data(),trailer.data()+caption_bytes,vertex_bytes);
+    std::memcpy(m.claims.data(),trailer.data(),claim_bytes);
+    std::memcpy(m.hud.vertices.data(),trailer.data()+claim_bytes,vertex_bytes);
     return true;
 }
 inline bool valid_message(const Message &m) {
     if(!m.qwc || m.qwc>kBankBytes/16 || (!m.claim_count&&!m.hud.count) || m.claim_count>kMaxClaims ||
-       !hud_packets::valid(m.hud,m.qwc*16) || (m.claim_count&&m.qwc<5))return false;
+       !hud_packets::valid(m.hud,m.qwc*16))return false;
     unsigned end=0;
     for(unsigned i=0;i<m.claim_count;++i){
         const auto &c=m.claims[i];
-        if(!c.token || c.reserved || (c.offset&15) || c.offset<end || c.offset>m.qwc*16-80)return false;
+        if(!c.token || c.qwc<3 || c.qwc>m.qwc || (c.offset&15) || c.offset<end ||
+           c.offset>(m.qwc-c.qwc)*16)return false;
         for(unsigned j=0;j<i;++j)if(m.claims[j].token==c.token)return false;
-        end=c.offset+80;
+        end=c.offset+c.qwc*16;
     }
     return true;
 }
-struct Pending { std::array<std::uint8_t,80> packet; ps2::scratch_revision::Snapshot revision; native_ui::Canvas canvas; };
-struct Queued { std::uint64_t token; std::array<std::uint8_t,80> packet; native_ui::Canvas canvas; };
+struct Pending {
+    unsigned offset;
+    std::vector<std::uint8_t> packet;
+    std::vector<ps2::scratch_revision::LaneSnapshot> revisions;
+    native_ui::Canvas canvas;
+    bool current() const {
+        return std::all_of(revisions.begin(),revisions.end(),ps2::scratch_revision::matches64);
+    }
+};
+struct Queued { std::uint64_t token; std::vector<std::uint8_t> packet; native_ui::Canvas canvas; };
 inline std::mutex mutex;
 inline std::array<std::vector<Pending>,2> pending;
 inline std::array<std::optional<Queued>,64> queued;
@@ -86,25 +95,52 @@ inline std::uint64_t next_token=1;
 inline bool exhausted=false;
 inline void discard_pending() { std::lock_guard lock(mutex);for(auto &bank:pending)bank.clear();hud_packets::discard_pending(); }
 inline void reset() { std::lock_guard lock(mutex);for(auto &bank:pending)bank.clear();for(auto &q:queued)q.reset();hud_packets::reset(); }
-inline bool shape(std::span<const std::uint8_t,80> p) {
-    std::array<std::uint64_t,3> h{};std::memcpy(h.data(),p.data(),24);
-    return h[0]==0x8400000000008001ull && h[1]==0xf5353160ull && h[2]==0x156;
+inline constexpr std::uint64_t caption_regs=0xf5353160ull;
+inline unsigned packet_qwc(std::uint64_t tag,std::uint64_t regs) {
+    if(tag==0x8400000000008001ull && regs==caption_regs)return 5;
+    constexpr auto sprite_tag=(1ull<<15)|(1ull<<58)|(4ull<<60);
+    const auto spans=unsigned(tag&0x7fffu);
+    if(regs==0x5510 && (tag&~0x7fffull)==sprite_tag && spans && spans<=255)
+        return 1+2*spans;
+    return 0;
 }
-inline bool stage(unsigned offset,std::span<const std::uint8_t,80> packet,native_ui::Canvas canvas) {
-    if((offset>=2*kBankBytes || (offset&15) || offset%kBankBytes>kBankBytes-80) || !shape(packet) || !canvas.textured_state || !native_ui::valid(canvas))return false;
-    const auto revision=ps2::scratch_revision::snapshot80(offset);
-    if(!ps2::scratch_revision::matches(revision))return false;
-    Pending item{{},revision,std::move(canvas)};std::memcpy(item.packet.data(),packet.data(),80);
-    std::lock_guard lock(mutex);
-    auto &bank=pending[offset/kBankBytes];
-    std::erase_if(bank,[](const Pending &p){return !ps2::scratch_revision::matches(p.revision);});
-    const auto slot=std::lower_bound(bank.begin(),bank.end(),offset,
-        [](const Pending &p,unsigned at){return p.revision.offset<at;});
-    if(slot!=bank.end() && slot->revision.offset==offset){*slot=std::move(item);return true;}
-    if(bank.size()==kMaxClaims)return false;
-    try {bank.insert(slot,std::move(item));}
-    catch(const std::bad_alloc &) {return false;}
-    return true;
+inline bool stage(unsigned offset,std::span<const std::uint8_t> packet,native_ui::Canvas canvas) {
+    if(offset>=2*kBankBytes || (offset&15) || packet.size()<48 ||
+       packet.size()>kBankBytes-offset%kBankBytes || (packet.size()&15) ||
+       !native_ui::valid(canvas))return false;
+    std::array<std::uint64_t,3> h{};std::memcpy(h.data(),packet.data(),24);
+    if(packet_qwc(h[0],h[1])*16!=packet.size())return false;
+    if(canvas.sprite_state) {
+        const auto &t=canvas.sprite_tail;
+        if(h[1]!=0x5510 || t.spans!=(h[0]&0x7fffu))return false;
+        const auto xyz=[&](unsigned x,unsigned y){
+            return std::uint64_t(x+1728*16)|(std::uint64_t(y+1824*16)<<16)|(std::uint64_t(t.depth)<<32);
+        };
+        const auto color=0xffffffull|(std::uint64_t(t.opacity)<<24);
+        for(unsigned i=0;i<t.spans;++i){
+            std::array<std::uint64_t,4> run;
+            std::memcpy(run.data(),packet.data()+16+32*i,32);
+            if(run[0]!=0x146 || run[1]!=color)return false;
+            if(i+1==t.spans && (run[2]!=xyz(t.x0,t.y0) || run[3]!=xyz(t.x1,t.y1)))return false;
+        }
+    } else if(!canvas.textured_state || h[1]!=caption_regs || h[2]!=0x156) return false;
+
+    try {
+        Pending item{offset,{packet.begin(),packet.end()},{},std::move(canvas)};
+        item.revisions.reserve(packet.size()/8);
+        for(unsigned bytes=0;bytes<packet.size();bytes+=8)
+            item.revisions.push_back(ps2::scratch_revision::snapshot64(offset+bytes));
+        if(!item.current())return false;
+        std::lock_guard lock(mutex);
+        auto &bank=pending[offset/kBankBytes];
+        std::erase_if(bank,[](const Pending &p){return !p.current();});
+        const auto slot=std::lower_bound(bank.begin(),bank.end(),offset,
+            [](const Pending &p,unsigned at){return p.offset<at;});
+        if(slot!=bank.end() && slot->offset==offset){*slot=std::move(item);return true;}
+        if(bank.size()==kMaxClaims)return false;
+        bank.insert(slot,std::move(item));
+        return true;
+    } catch(const std::bad_alloc &) {return false;}
 }
 
 // Staging and sealing share the EE owner. Other threads may invalidate but
@@ -132,15 +168,15 @@ inline bool seal(unsigned offset,std::span<const std::uint8_t> packet,Message &m
     unsigned end=0;
     for(auto &item:bank){
         if(exhausted)break;
-        const unsigned caption=item.revision.offset-offset;
-        if(caption<end || packet.size()<80 || caption>packet.size()-80 || !ps2::scratch_revision::matches(item.revision) ||
-           !std::equal(item.packet.begin(),item.packet.end(),packet.begin()+caption))continue;
+        const unsigned at=item.offset-offset, bytes=unsigned(item.packet.size());
+        if(at<end || bytes>packet.size() || at>packet.size()-bytes || !item.current() ||
+           !std::equal(item.packet.begin(),item.packet.end(),packet.begin()+at))continue;
         auto free=std::find_if(queued.begin(),queued.end(),[](const auto&q){return !q;});
         if(free==queued.end())break;
         const auto token=next_token;
         if(next_token==std::numeric_limits<std::uint64_t>::max())exhausted=true;else ++next_token;
-        *free=Queued{token,item.packet,std::move(item.canvas)};
-        message.claims[message.claim_count++]={token,caption,0};end=caption+80;
+        *free=Queued{token,std::move(item.packet),std::move(item.canvas)};
+        message.claims[message.claim_count++]={token,at,bytes/16};end=at+bytes;
     }
     bank.clear();
     if(!message.claim_count&&!message.hud.count)return false;
@@ -148,12 +184,12 @@ inline bool seal(unsigned offset,std::span<const std::uint8_t> packet,Message &m
     std::copy(packet.begin(),packet.end(),message.packet.begin());return true;
 }
 
-inline bool take(std::uint64_t token,std::span<const std::uint8_t,80> packet,native_ui::Canvas &canvas) {
+inline bool take(std::uint64_t token,std::span<const std::uint8_t> packet,native_ui::Canvas &canvas) {
     if(!token)return false;
     std::lock_guard lock(mutex);
     for(auto&q:queued)if(q && q->token==token){
         auto item=std::move(*q);q.reset();
-        if(!std::equal(packet.begin(),packet.end(),item.packet.begin()))return false;
+        if(!std::equal(packet.begin(),packet.end(),item.packet.begin(),item.packet.end()))return false;
         canvas=std::move(item.canvas);return true;
     }
     return false;

@@ -1,5 +1,4 @@
-// Real source-bound fallback hook plus pure canvas/bridge transport tests.
-// Direct draw admission is disabled until the actual DMA/GIF lifecycle is owned.
+// Source-bound producer, scratch DMA claims and canvas/bridge oracles.
 #include "../native/at1_input_prompts.cpp"
 #include "gs/gpu/at1_native_ui_bridge.hpp"
 #include <fstream>
@@ -24,12 +23,28 @@ bool sink(const at1::native_ui::Canvas &c){++submissions;captured=c;return accep
 int main(int argc,char**argv){try{
     using namespace ps2;namespace ip=ps2::at1_input_prompts;namespace ui=at1::native_ui;
     std::vector<ui::Canvas> captures;
-    check(argc==2||argc==3);std::ifstream f(argv[1],std::ios::binary);
-    std::vector<std::uint8_t>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324);
-    auto u32=[&](unsigned p){return std::uint32_t(b.at(p))|std::uint32_t(b.at(p+1))<<8|std::uint32_t(b.at(p+2))<<16|std::uint32_t(b.at(p+3))<<24;};
-    for(unsigned i=0;i<(b[44]|unsigned(b[45])<<8);++i){auto p=u32(28)+32*i;if(u32(p)!=1)continue;auto off=u32(p+4),va=u32(p+8),n=u32(p+16);check(va+n<=kRamSize&&off+n<=b.size());std::copy_n(b.begin()+off,n,g_ram+va);}
+    check(argc==2||argc==3);
+    if(std::string_view(argv[1])=="--pinned-witnesses") {
+        // Exercise the source-to-claim contract off-platform with explicit
+        // pinned retail witnesses, not an ELF or a substitute for gameplay.
+        for(const auto &s:ip::sources) {
+            std::copy(s.original.begin(),s.original.end(),g_ram+s.pointer);
+            st32(s.producer,s.high);st32(s.producer+4,0x0c0b1555);st32(s.producer+8,s.low);
+        }
+        st32(0x132af0,0x27bdf780);st32(0x13233c,0x27bdf790);st32(0x133400,0x3c0f0080);
+        st32(0x58dfc8,0x413430);st32(0x58dfcc,0x413458);
+        for(unsigned at:{0x413430u,0x413458u}){st16(at+10,20);st16(at+12,22);}
+    } else {
+        std::ifstream f(argv[1],std::ios::binary);
+        std::vector<std::uint8_t>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324);
+        auto u32=[&](unsigned p){return std::uint32_t(b.at(p))|std::uint32_t(b.at(p+1))<<8|std::uint32_t(b.at(p+2))<<16|std::uint32_t(b.at(p+3))<<24;};
+        for(unsigned i=0;i<(b[44]|unsigned(b[45])<<8);++i){auto p=u32(28)+32*i;if(u32(p)!=1)continue;auto off=u32(p+4),va=u32(p+8),n=u32(p+16);check(va+n<=kRamSize&&off+n<=b.size());std::copy_n(b.begin()+off,n,g_ram+va);}
+    }
     constexpr unsigned object=0x1600000,context=0x1610000,queue=0x1620000,packet=0x1630000,stack=0x1e00000;
     ui::install(sink,nullptr);
+    ui::packet_consumer::consume.store(+[](std::uint64_t,std::span<const std::uint8_t>) -> bool {
+        throw std::runtime_error("producer called the renderer before DMA");
+    });
     ip::publish_bindings({ip::Label{ip::Mark::keycap,"ENTER"},ip::Label{ip::Mark::keycap,"ESC"}});
     unsigned cases=0;
     for(auto device:{ip::Device::keyboard_mouse,ip::Device::playstation,ip::Device::xbox})
@@ -45,9 +60,8 @@ int main(int argc,char**argv){try{
         st32(context+36,src.pointer+unsigned(at-src.original.begin()));st32(context+16,1728*16+62*16+3);
         st32(queue,packet);st32(queue+4,packet);st32(queue+48,0);
         const auto original=c;const auto calls=submissions;
-        check(!ip::direct_contract_verified);
-        // Retain pure canvas transport/oracle coverage without enabling the
-        // production bypass. This call cannot submit or modify guest state.
+        auto staged=ip::counters().staged_draws;
+        // Independently derive the canvas to compare to the sealed claim.
         auto rects=ip::rectangles(ip::label(ip::snapshot(),id));
         ui::Canvas direct;
         check(ip::native_canvas(rects,int(ld32(context+16)),int(c.r[19].w[0]),
@@ -86,9 +100,32 @@ int main(int argc,char**argv){try{
         check(std::equal(fallback.begin(),fallback.end(),g_ram+packet));
         c=original;c.r[2].d[0]=0;st32(queue+48,0);st32(queue,packet);before=submissions;
         check(ip::observe(c,0x133400)&&submissions==before&&ld32(queue)>packet); // alpha0 packet fallback
+        // After a full real-bank packet and the original overflow continuation,
+        // a fresh bank must stage at its actual cursor, not draw immediately.
+        const unsigned bank=cases%2?8192:0, base=kScratchpadBase+bank;
+        c=original;st32(queue,base+511*16);st32(queue+4,base);st32(queue+48,511);
+        check(ip::observe(c,0x133400)&&c.pc==0x10694c&&ip::counters().staged_draws==staged);
+        const unsigned next_bank=bank^8192, next_base=kScratchpadBase+next_bank;
+        st32(queue,next_base);st32(queue+4,next_base);st32(queue+48,0);c.r[2].d[0]=0;
+        check(ip::observe(c,0x133400)&&!std::memcmp(&c,&expected_cpu,sizeof c));
+        check(ld32(queue)==next_base+bytes&&ld32(queue+48)==bytes/16&&submissions==0);
+        check(ip::counters().staged_draws==staged+1&&std::equal(fallback.begin(),fallback.end(),g_spr+next_bank));
+        at1::native_packets::Message message;
+        check(at1::native_packets::seal(next_bank,{g_spr+next_bank,bytes},message));
+        check(message.claim_count==1&&message.claims[0].offset==0&&message.claims[0].qwc==bytes/16);
+        ui::Canvas sealed;
+        check(at1::native_packets::take(message.claims[0].token,{message.packet.data(),bytes},sealed));
+        check(sealed.rgba==direct.rgba&&sealed.x==direct.x&&sealed.y==direct.y&&sealed.sprite_state);
+        c=original;st32(queue,next_base+16);st32(queue+48,1);
+        check(ip::observe(c,0x133400)&&ld32(queue+48)==bytes/16+1&&ip::counters().staged_draws==staged+2);
+        check(at1::native_packets::seal(next_bank,{g_spr+next_bank,bytes+16},message));
+        check(message.claim_count==1&&message.claims[0].offset==16&&message.claims[0].qwc==bytes/16);
+        at1::native_packets::drop_message(message);
+        c=original;c.r[2].d[0]=0;st32(queue,next_base);st32(queue+48,0);
+        check(ip::observe(c,0x133400)&&!at1::native_packets::has_staged(next_bank)&&ld32(queue)==next_base+bytes);
         c.r[29].w[0]=stack-2160;c.r[16].w[0]=object;check(!ip::observe(c,0x1324fc));
     }
-    check(submissions==0&&ip::counters().native_draws==0);
+    check(submissions==0&&ip::counters().staged_draws==2*cases);
     using namespace ps2::gs;namespace bridge=ps2::gs::gpu::native_ui_bridge;
     State state{};state.prmodecont=1;state.ctx[0].frame=2ull<<16;state.ctx[0].xyoffset=1728*16ull|(1824*16ull<<32);state.ctx[0].scissor=127ull<<16|63ull<<48;
     state.ctx[0].alpha=0x44;state.ctx[0].zbuf=1ull<<32;bridge::Target target;

@@ -27,7 +27,7 @@ Native* current=nullptr;
 unsigned accepted=0, attempts=0, invalidations=0;
 bool reject=false;
 void invalidate_pending(){++invalidations;}
-bool accept_packet(std::uint64_t,std::span<const std::uint8_t,80> bytes){
+bool accept_packet(std::uint64_t,std::span<const std::uint8_t> bytes){
     ++attempts;
     if(reject)return false;
     // Controlled raster/retirement boundary: replay exact descriptors into the
@@ -53,7 +53,7 @@ int main(){try{
         for(unsigned split=0;split<=15;++split)for(unsigned mode=0;mode<5;++mode){
             ++cases;const auto*data=reinterpret_cast<const std::uint8_t*>(stream.data());
             Original old;Native next;Path a{},b{};current=&next;
-            const at1::native_packets::Claim claim{1,80,0};next.native_batch=data;next.native_claims={&claim,1};
+            const at1::native_packets::Claim claim{1,80,5};next.native_batch=data;next.native_claims={&claim,1};
             next.path=mode==2?1:mode==3?2:3;reject=mode==1;
             consume.store(mode==4?nullptr : ::accept_packet);
             const auto previous=accepted;
@@ -69,7 +69,7 @@ int main(){try{
         ++cases;auto words=stream;words[bit/64]^=1ull<<(bit%64);
         Original old;Native next;Path a{},b{};current=&next;
         const auto previous=attempts;auto*data=reinterpret_cast<const std::uint8_t*>(words.data());
-        const at1::native_packets::Claim claim{1,0,0};next.native_batch=data;next.native_claims={&claim,1};walk(a,data,5,old);walk(b,data,5,next);
+        const at1::native_packets::Claim claim{1,0,5};next.native_batch=data;next.native_claims={&claim,1};walk(a,data,5,old);walk(b,data,5,next);
         check(old.result==next.result);check(path_state(a)==path_state(b));check(attempts==previous);
     }
     check(invalidations>0);consume.store(nullptr);invalidate_claims.store(nullptr);

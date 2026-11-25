@@ -21,7 +21,7 @@ namespace gif {
 void render(int,const std::uint8_t*,std::uint32_t);void transfer(int,const std::uint8_t*,std::uint32_t);
 void render_native(const at1::native_packets::Message&);void transfer_native(const at1::native_packets::Message&);
 void render_scene(const at1_scene_provenance::Message&);void transfer_scene(const at1_scene_provenance::Message&);
-void render_reset();bool native_packet_render_ready();bool native_ui_render_ready();
+void render_reset();bool native_packet_render_ready(bool);bool native_ui_render_ready();
 void end_runaway_kick(unsigned){throw std::runtime_error("unexpected runaway");}
 }
 namespace gs {
@@ -85,7 +85,12 @@ void retire_native_texture(const at1::native_ui::Canvas&c){
  const auto&t=c.texture_tail;write(0,0x156);write(6,t.tex0);write(1,t.rgbaq);write(3,t.uv0);
  write(13,t.xyz0);writes.back().first=5;write(3,t.uv1);write(13,t.xyz1);writes.back().first=5;write(15,0);
 }
-std::uint64_t g_native_ui_accepted=0,g_native_packets_rendered=0;
+// Register/vertex writes are captured at the mock GS boundary; the full
+// production sprite retirement is extracted by the Python fixture.
+std::uint64_t g_writes[128]{},g_primitives=0;
+std::uint32_t g_setup_generation=0;
+/* ACTUAL_SPRITE_RETIRE */
+std::uint64_t g_native_ui_accepted=0,g_native_packets_rendered=0,g_native_prompts_rendered=0;
 /* ACTUAL_CONSUME */
 }
 namespace gif {
@@ -326,6 +331,55 @@ int main(){try{
  }
  // Reset before consumption, token replay, corrupted identity and bounded slots.
  for(unsigned mode:{1u,2u}){fresh(mode);auto p=packet();stage(0,p);ps2::dma_fixture::deliver(2,0x80000000,5);ps2::gif::reset();flush();check(ps2::gs::native_draws==0);}
+ // Different prompt lengths, every queue mode and both original banks.
+ // Queue one earlier draw, then caption -> prompt -> caption in one DMA.
+ for(unsigned mode=0;mode<3;++mode)for(unsigned bank:{0u,8192u})for(unsigned spans:{1u,2u,36u,255u})
+ for(unsigned refusal=0;refusal<5;++refusal){
+  fresh(mode);
+  const auto p=packet(41), next=packet(42);
+  const auto xy=[](unsigned x,unsigned y){return std::uint64_t(1728*16+x*16)|
+      (std::uint64_t(1824*16+y*16)<<16)|(37ull<<32);};
+  std::vector<std::uint64_t> run{spans|(1ull<<15)|(1ull<<58)|(4ull<<60),0x5510};
+  for(unsigned i=0;i<spans;++i)run.insert(run.end(),{0x146,0x40ffffff,xy(i,0),xy(i+1,1)});
+  const auto size=unsigned(run.size()*8);
+  const auto prompt=std::span(reinterpret_cast<const std::uint8_t*>(run.data()),size);
+  auto c=at1::native_ui::Canvas{0,0,spans,1,std::vector<std::uint32_t>(spans,0x40ffffff)};
+  c.sprite_state=true;
+  c.sprite_tail={(spans-1)*16,0,spans*16,16,37,spans,64};
+  const bool fitting=2*p.size()+size<=8192;
+  // The largest case crosses the scratch-bank boundary only when both
+  // neighbours are present. Send it on its own to exercise the long claim.
+  const unsigned start=fitting?unsigned(p.size()):0;
+  if(fitting){
+   std::memcpy(ps2::g_spr+bank,p.data(),p.size());
+   std::memcpy(ps2::g_spr+bank+p.size()+size,next.data(),next.size());
+  }
+  std::memcpy(ps2::g_spr+bank+start,prompt.data(),size);
+  ps2::scratch_revision::written(bank+start,size);
+  check(at1::native_packets::stage(bank+start,prompt,c));
+  if(refusal==1)ps2::scratch_revision::written(bank+start+size-1,1); // identical rewrite, last lane
+  if(refusal==2)ps2::gs::reject_gpu=true;
+  if(refusal==3)ps2::gs::trace=true;
+  // An already open other path forbids native admission even at a valid tag.
+  if(refusal==4)ps2::gif::g_paths[1].active=true;
+  ps2::gif::transfer(3,p.data(),5);
+  ps2::dma_fixture::deliver(2,0x80000000u|bank,(size+(fitting?160:0))/16);
+  flush();
+  check(ps2::gs::native_draws==(refusal==0?1u:0u));
+  if(refusal==0)check(ps2::gs::native_positions==std::vector<std::size_t>{fitting?16u:8u});
+  check(!ps2::gif::g_paths[3].active && ps2::gif::g_paths[3].loop==(fitting?1u:spans));
+  check(ps2::gif::g_tags[3][1]==(fitting?4u:2u));
+  const auto &writes=ps2::gs::writes;
+  check(writes.size()==8+(fitting?16:0)+4*(refusal==0?1:spans));
+  const auto at=fitting?16:8;
+  check(writes[at]==std::make_pair(0u,std::uint64_t(0x146)) && writes[at+1]==std::make_pair(1u,std::uint64_t(0x40ffffff)));
+  check(writes[at+3].first==(refusal==0?13u:5u));
+  if(fitting) {
+   const auto want=expected(next);
+   check(std::equal(want.begin(),want.end(),writes.end()-8));
+  }
+ }
+
  fresh(0);auto p=packet();std::vector<Message> messages;
  for(unsigned i=0;i<64;++i){stage(0,p);Message m;check(at1::native_packets::seal(0,p,m));messages.push_back(m);}
  stage(0,p);Message extra;check(!at1::native_packets::seal(0,p,extra));

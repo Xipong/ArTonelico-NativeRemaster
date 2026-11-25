@@ -144,7 +144,10 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
                 if (at1::native_packets::has_staged(offset)) {
                     at1::native_packets::Message message;
                     if (at1::native_packets::seal(offset, {data,bytes}, message)) {
-                        if (message.claim_count) at1::native_packets::sealed_count.fetch_add(message.claim_count,std::memory_order_relaxed);
+                        unsigned captions=0;
+                        for(unsigned i=0;i<message.claim_count;++i)
+                            captions+=load<std::uint64_t>(message.packet.data()+message.claims[i].offset+8)==at1::native_packets::caption_regs;
+                        if(captions)at1::native_packets::sealed_count.fetch_add(captions,std::memory_order_relaxed);
                         gif::transfer_native(message);
                         return;
                     }
