@@ -43,24 +43,28 @@ int main() {
     // Keep semantic dialogue validation outside the value component. Compare
     // the original and refactored host on the same source-owned surface.
     for (bool cancel : {false,true}) for (int fault=0;fault<5;++fault) {
-        desktop_input::State a; original_desktop_input::State b;
-        a.bind(w);b.bind(w);a.set_focus(true);b.set_focus(true);
-        a.publish_environment(false,true);b.publish_environment(false, true);
-        auto &bridge=desktop_input::pointer_bridge();
-        bridge.publish({desktop_input::SurfaceKind::dialogue,7,10,true,true});
-        SDL_Event e{};e.type=SDL_MOUSEBUTTONDOWN;e.button.windowID=SDL_GetWindowID(w);
-        e.button.button=cancel?SDL_BUTTON_RIGHT:SDL_BUTTON_LEFT;e.button.x=320;e.button.y=224;
-        a.handle(e,true,false,10);b.handle(e,true,false,10);
-        e.type=SDL_MOUSEBUTTONUP;a.handle(e,true,false,10);b.handle(e,true,false,10);
-        if(fault==1)bridge.publish({desktop_input::SurfaceKind::dialogue,8,10,true,true});
-        if(fault==2)bridge.publish({desktop_input::SurfaceKind::dialogue,7,10,false,false});
-        if(fault==3)bridge.publish({desktop_input::SurfaceKind::menu,7,10,true,true});
-        const auto f=fault==4?13:10;
-        auto x=a.sample(f),y=b.sample(f);assert(x==y);
-        assert(x.test(cancel?desktop_input::kPointerCancel:desktop_input::kPointerConfirm)==(fault==0));
-        assert(a.sample(f)==b.sample(f));
-        assert(a.sample(f+1)==b.sample(f+1));
-        assert(a.sample(f+1).none());
+        // Each host owns the process-global bridge in turn. Interleaving the
+        // legacy and current viewport publications revokes the other's lease.
+        const auto observe=[&]<class State>() {
+            State state;
+            state.bind(w);state.set_focus(true);state.publish_environment(false,true);
+            auto &bridge=desktop_input::pointer_bridge();
+            bridge.publish({desktop_input::SurfaceKind::dialogue,7,10,true,true});
+            SDL_Event e{};e.type=SDL_MOUSEBUTTONDOWN;e.button.windowID=SDL_GetWindowID(w);
+            e.button.button=cancel?SDL_BUTTON_RIGHT:SDL_BUTTON_LEFT;e.button.x=320;e.button.y=224;
+            state.handle(e,true,false,10);
+            e.type=SDL_MOUSEBUTTONUP;state.handle(e,true,false,10);
+            if(fault==1)bridge.publish({desktop_input::SurfaceKind::dialogue,8,10,true,true});
+            if(fault==2)bridge.publish({desktop_input::SurfaceKind::dialogue,7,10,false,false});
+            if(fault==3)bridge.publish({desktop_input::SurfaceKind::menu,7,10,true,true});
+            const auto f=fault==4?13:10;
+            return std::array{state.sample(f),state.sample(f),state.sample(f+1),state.sample(f+1)};
+        };
+        const auto current_samples=observe.operator()<desktop_input::State>();
+        const auto original_samples=observe.operator()<original_desktop_input::State>();
+        assert(current_samples==original_samples);
+        assert(current_samples[0].test(cancel?desktop_input::kPointerCancel:desktop_input::kPointerConfirm)==(fault==0));
+        assert(current_samples[2].none() && current_samples[3].none());
     }
     SDL_DestroyWindow(w);SDL_Quit();
     std::cout<<"actual SDL lifecycle parity "<<samples<<" samples\n";
