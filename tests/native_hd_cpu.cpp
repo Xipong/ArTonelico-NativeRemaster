@@ -413,6 +413,59 @@ void lru(const std::filesystem::path &root) {
     im.reset();publish(first);im=c.lookup(first.request);check(bool(im) && c.stats().load==3 && c.stats().evict==2,"LRU evicted image was not reloaded");
     std::printf("native HD LRU: PASS (8192 byte budget, eviction and on-demand reload)\n");
 }
+void resident_pressure(const std::filesystem::path &root) {
+    save(root/"1-2-00000893.dds",dds(16,16));
+    auto first=source(PSMT8,5,4);g_hd.configure(root.string());feed_source(first);
+    const auto k1=expected(first);
+    auto second=first;second.bytes[0]^=7;feed_source(second);
+    const auto k2=expected(second);
+    auto small=dds(128,64,1);
+    save(root/(k1+".dds"),small);save(root/(k2+".dds"),dds(128,64));
+    at1::hd::Consumer c(hd_locate,8192);c.configure(root.string());
+    const auto publish=[&](Source &s) {
+        const std::uint32_t rec[11]={256,2,PSMT8,0,0,32,0,512,0,0,8};c.upload(rec,s.bytes);
+        const auto bytes=fake::bytes(256*4,17);
+        const std::uint32_t pal[11]={1024,1,PSMCT32,0,0,16,0,256,0,0,32};c.upload(pal,bytes);
+        const std::uint32_t clut[10]={0,1,1024,PSMCT32,0,0,1,0,0,0};c.palette_load(clut);s.request.slot=1;
+    };
+    publish(first);auto image=c.lookup(first.request);
+    check(image && image->blocks.size()*4==4096,"resident pressure first DDS missing");
+    std::weak_ptr<const at1::hd::Image> old=image;
+    g_mode=Mode::primary;
+    g_texture_resident.buffer=fake::buffer(8192);
+    g_texture_resident.capacity=8192;
+    const auto warm=[&](const std::shared_ptr<const at1::hd::Image> &value) {
+        const auto at=arena_append(value->blocks.data(),value->blocks.size()*4);
+        g_texture_resident.admit(at,value,c.generation(),g_serial);
+        g_commands.push_back({kDisplay,1,1,push_params({0})});
+        submit();post::drain();
+    };
+    warm(image);
+    check(fake::word(g_texture_resident.buffer,0)==0x07e0f800,"resident pressure cold copy missing");
+    image.reset();
+    // The GPU already owns its payload. Its optional index must not pin an
+    // otherwise idle CPU image and prevent another valid DDS from fitting.
+    publish(second);image=c.lookup(second.request);
+    check(image && image->blocks.size()*4==8192 && c.stats().evict==1,
+          "GPU residency pinned idle CPU DDS and permanently blocked cache admission");
+    check(old.expired(),"resident index retained an evicted CPU image");
+    image.reset();
+    // An evicted image can be read again with different selected bytes. The
+    // expired identity cannot certify the old GPU range as an exact hit.
+    put32(small,128,0x12345678);save(root/(k1+".dds"),small);
+    publish(first);image=c.lookup(first.request);
+    check(image && image->blocks[0]==0x12345678 && c.stats().evict==2,
+          "evicted DDS did not load its current payload");
+    const auto copies=fake::copy_records.size();
+    warm(image);
+    check(fake::copy_records.size()==copies+1 && fake::copy_records.back().to==g_texture_resident.buffer &&
+          fake::copy_records.back().destination==4096,
+          "expired resident identity reused old GPU bytes instead of a cold copy");
+    check(fake::word(g_texture_resident.buffer,0)==0x07e0f800 &&
+          fake::word(g_texture_resident.buffer,1024)==0x12345678,
+          "new DDS payload overwrote or aliased the previous resident range");
+    std::printf("NATIVE_HD_RESIDENT_PRESSURE PASS: CPU eviction, budget recovery and expired GPU identity\n");
+}
 void decode() {
     for(unsigned fmt:{1u,2u,3u}) {
         auto bytes=dds(4,4,fmt);auto im=at1::hd::parse_dds(bytes);
@@ -435,6 +488,10 @@ int main(int argc,char **argv) {
         if(argc==3 && std::string(argv[1])=="--resident") {
             fake::init();std::filesystem::path root(argv[2]);std::filesystem::create_directories(root);
             hdtest::resident(root);return 0;
+        }
+        if(argc==3 && std::string(argv[1])=="--resident-pressure") {
+            fake::init();std::filesystem::path root(argv[2]);std::filesystem::create_directories(root);
+            hdtest::resident_pressure(root);return 0;
         }
         if(argc==3 && std::string(argv[1])=="--invalidation") {
             fake::init();std::filesystem::path root(argv[2]);std::filesystem::create_directories(root);

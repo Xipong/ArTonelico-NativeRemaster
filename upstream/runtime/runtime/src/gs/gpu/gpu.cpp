@@ -626,7 +626,10 @@ struct ResidentTransfer {
 };
 struct ResidentTextures {
     struct Entry {
-        std::shared_ptr<const at1::hd::Image> image;
+        // The GPU buffer owns the resident bytes. Keeping a strong CPU image
+        // here would prevent the bounded DDS cache from evicting it, and a
+        // larger replacement could never reach this owner's rollover path.
+        std::weak_ptr<const at1::hd::Image> image;
         std::uint64_t generation{}, serial{}, offset{};
     };
     WGPUBuffer buffer=nullptr;
@@ -653,10 +656,10 @@ struct ResidentTextures {
         const auto found=entries.find(image->key);
         if(found!=entries.end()) {
             const auto &e=found->second;
-            const auto &old=*e.image;
-            const bool exact=e.generation==generation && (e.image==image ||
-                (old.width==image->width && old.height==image->height && old.format==image->format &&
-                 old.art_profile==image->art_profile && old.blocks==image->blocks));
+            const auto old=e.image.lock();
+            const bool exact=old && e.generation==generation && (old==image ||
+                (old->width==image->width && old->height==image->height && old->format==image->format &&
+                 old->art_profile==image->art_profile && old->blocks==image->blocks));
             if(exact) {
                 // Only an earlier encoder can have initialized this range.
                 // Same-submit dedup normally never calls this a second time.
