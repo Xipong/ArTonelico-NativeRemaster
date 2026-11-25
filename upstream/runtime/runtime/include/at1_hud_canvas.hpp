@@ -98,6 +98,28 @@ inline std::uint32_t conventional_alpha(std::uint32_t rgba) {
     // straight; source-over happens once, in the window compositor.
     return (rgba&0x00ffffffu)|((((rgba>>24)*255u+64u)/128u)<<24);
 }
+// Map a replacement caption from the actual source draw back to the
+// authored HUD board. Scissor clips positions, not the original ink grid.
+inline bool caption_geometry(const Pair &p,const CanvasSpace &space,RectD ink,RectD scissor,Mapping &out) {
+    if(!metadata(p,space) || !rectangle(ink) || !rectangle(scissor))return false;
+    using ui_coordinates::source::gs_point;
+    const auto a=gs_point(p.first.actual),b=gs_point(p.second.actual);
+    const auto oa=gs_point(p.first.original),ob=gs_point(p.second.original);
+    if(a.x>=b.x || a.y>=b.y || oa.x>=ob.x || oa.y>=ob.y)return false;
+    const ui_coordinates::source::HudBoard board{space};
+    const auto x=[&](double v){return board.x(oa.x+(v-a.x)*(ob.x-oa.x)/(b.x-a.x));};
+    const auto y=[&](double v){return board.y(oa.y+(v-a.y)*(ob.y-oa.y)/(b.y-a.y));};
+    const auto project=[&](RectD r){return RectD{x(r.left),y(r.top),x(r.right),y(r.bottom)};};
+    const auto full=project(ink);
+    const auto visible=ui_coordinates::intersect(ui_coordinates::intersect(full,project(scissor)),
+                                                ui_coordinates::canvas_bounds(space));
+    if(!rectangle(full) || !window_ui::valid_bounds(space,visible))return false;
+    const auto fx=[&](double v){return (v-full.left)/(full.right-full.left);};
+    const auto fy=[&](double v){return (v-full.top)/(full.bottom-full.top);};
+    out={visible,{fx(visible.left),fy(visible.top),fx(visible.right),fy(visible.bottom)}};
+    return true;
+}
+
 inline bool material_pixel(std::uint32_t texel,Material m,std::uint32_t &out) {
     const unsigned vertex_alpha=m.rgba>>24,texture_alpha=texel>>24;
     if(m.tfx>1 || vertex_alpha>128 || (m.tcc && texture_alpha>128))return false;

@@ -101,33 +101,24 @@ bool draw_hud_caption(const State &state,const at1::native_ui::Canvas &canvas,co
        g_mode!=Mode::primary || !g_device || !g_surface)return fail("window-hud-caption-owner");
     const auto space=at1::ui_coordinates::make_canvas(proof->first.display);
     if(!at1::hud_canvas::metadata(*proof,space))return fail("window-hud-caption-space");
-    namespace coords=at1::ui_coordinates;
-    const auto a=coords::source::gs_point(proof->first.actual);
-    const auto b=coords::source::gs_point(proof->second.actual);
-    const auto oa=coords::source::gs_point(proof->first.original);
-    const auto ob=coords::source::gs_point(proof->second.original);
-    if(a.x>=b.x || a.y>=b.y || oa.x>=ob.x || oa.y>=ob.y)return fail("window-hud-caption-geometry");
-    const coords::source::HudBoard board{space};
-    const auto mapx=[&](double x){return board.x(oa.x+(x-a.x)*(ob.x-oa.x)/(b.x-a.x));};
-    const auto mapy=[&](double y){return board.y(oa.y+(y-a.y)*(ob.y-oa.y)/(b.y-a.y));};
-    const coords::RectD bounds{mapx(canvas.x),mapy(canvas.y),
-        mapx(canvas.x+canvas.width),mapy(canvas.y+canvas.height)};
+    if(!at1::native_ui::valid(canvas))return fail("window-hud-caption-payload");
     const auto &c=state.ctx[0];
-    const coords::RectD scissor{mapx(unsigned(c.scissor)&2047u),mapy(unsigned(c.scissor>>32)&2047u),
-        mapx((unsigned(c.scissor>>16)&2047u)+1.0),mapy((unsigned(c.scissor>>48)&2047u)+1.0)};
-    const auto clipped=coords::intersect(coords::intersect(bounds,scissor),coords::canvas_bounds(space));
-    if(!at1::window_ui::valid_bounds(space,clipped))return fail("window-hud-caption-clip");
+    const at1::ui_coordinates::RectD ink{double(canvas.x),double(canvas.y),
+        double(canvas.x)+canvas.width,double(canvas.y)+canvas.height};
+    const at1::ui_coordinates::RectD scissor{double(unsigned(c.scissor)&2047u),double(unsigned(c.scissor>>32)&2047u),
+        double((unsigned(c.scissor>>16)&2047u)+1),double((unsigned(c.scissor>>48)&2047u)+1)};
+    at1::hud_canvas::Mapping geometry;
+    if(!at1::hud_canvas::caption_geometry(*proof,space,ink,scissor,geometry))
+        return fail("window-hud-caption-geometry");
     try {
-        at1::window_ui::ImageQuad image;image.bounds=clipped;
+        at1::window_ui::ImageQuad image;image.bounds=geometry.bounds;
         image.width=canvas.width*canvas.raster_scale;image.height=canvas.height*canvas.raster_scale;
         image.pixels.reserve(canvas.rgba.size());
         for(auto pixel:canvas.rgba){if(pixel>>24>128)return fail("window-hud-caption-alpha");
             image.pixels.push_back(at1::hud_canvas::conventional_alpha(pixel));}
-        image.source_uv=at1::ui_coordinates::RectD{
-            (clipped.left-bounds.left)/(bounds.right-bounds.left)*image.width,
-            (clipped.top-bounds.top)/(bounds.bottom-bounds.top)*image.height,
-            (clipped.right-bounds.left)/(bounds.right-bounds.left)*image.width,
-            (clipped.bottom-bounds.top)/(bounds.bottom-bounds.top)*image.height};
+        const auto uv=geometry.fraction;
+        image.source_uv=at1::ui_coordinates::RectD{uv.left*image.width,uv.top*image.height,
+            uv.right*image.width,uv.bottom*image.height};
         image.sampling=at1::window_ui::ImageSampling::area;
         if(!g_hud_builder.append(*proof,space,image,stage_hud_canvas))return fail("window-hud-caption-admission");
         g_hud_accepted.fetch_add(1,std::memory_order_relaxed);return true;
