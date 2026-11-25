@@ -132,16 +132,13 @@ inline bool canvas(std::span<const Type0> rows, int x, int y, State state, const
         window_ui::Canvas next;
         next.space=space;next.frame=frame;next.owner_epoch=epoch;next.layer=window_ui::Layer::hud;
         next.images.reserve(rows.size());
-        constexpr double sx=1440.0/coords::source::width, sy=1080.0/coords::source::height;
-        const double anchor=space.width-1440.0;
+        const coords::source::HudBoard board{space};
         std::uint64_t pixels=0;
         for (const auto &row:rows) {
             const auto draw=geometry(row,x,y,state);
             if (!draw) return false;
-            const auto rect=draw->bounds;
-            const RectD full{anchor+rect.left*sx,rect.top*sy,anchor+rect.right*sx,rect.bottom*sy};
-            const RectD visible{std::max(0.0,full.left),std::max(0.0,full.top),
-                                std::min(space.width,full.right),std::min(space.height,full.bottom)};
+            const auto full=board.project(draw->bounds);
+            const auto visible=coords::intersect(full,coords::canvas_bounds(space));
             if (!coords::valid(visible)) continue;
             const auto uv=draw->samples;
             window_ui::ImageQuad q;
@@ -154,8 +151,8 @@ inline bool canvas(std::span<const Type0> rows, int x, int y, State state, const
                 if (!pixel) return false;
                 q.pixels.push_back(*pixel);
             }
-            const auto u=[&](double p){return std::clamp((p-full.left)/sx,0.0,double(q.width));};
-            const auto v=[&](double p){return std::clamp((p-full.top)/sy,0.0,double(q.height));};
+            const auto u=[&](double p){return std::clamp((p-full.left)/board.scale_x,0.0,double(q.width));};
+            const auto v=[&](double p){return std::clamp((p-full.top)/board.scale_y,0.0,double(q.height));};
             q.source_uv=RectD{u(visible.left),v(visible.top),u(visible.right),v(visible.bottom)};
             q.sampling=window_ui::ImageSampling::nearest;
             next.images.push_back(std::move(q));

@@ -77,25 +77,16 @@ struct Mapping {
 };
 inline bool geometry(const Pair &p,const CanvasSpace &space,Mapping &out,std::optional<RectD> source_clip={}) {
     if(!metadata(p,space) || (source_clip && !rectangle(*source_clip)))return false;
-    const auto source_point=[](std::uint64_t xyz) {
-        return ui_coordinates::Point{(int(xyz&65535u)-1728*16)/16.0,
-            (int((xyz>>16)&65535u)-1824*16)/16.0};
-    };
-    const auto a=source_point(p.first.original),b=source_point(p.second.original);
+    const auto a=ui_coordinates::source::gs_point(p.first.original);
+    const auto b=ui_coordinates::source::gs_point(p.second.original);
     if(a.x==b.x || a.y==b.y)return false;
-    const double anchor=space.width-1440.0;
-    constexpr double sx=2.25,sy=1080.0/448.0;
+    const ui_coordinates::source::HudBoard board{space};
     RectD clipped{std::min(a.x,b.x),std::min(a.y,b.y),std::max(a.x,b.x),std::max(a.y,b.y)};
-    const auto intersect=[&](RectD r) {
-        clipped={std::max(clipped.left,r.left),std::max(clipped.top,r.top),
-                 std::min(clipped.right,r.right),std::min(clipped.bottom,r.bottom)};
-    };
-    if(source_clip)intersect(*source_clip);
-    intersect({-anchor/sx,0,(space.width-anchor)/sx,448});
+    if(source_clip)clipped=ui_coordinates::intersect(clipped,*source_clip);
+    clipped=ui_coordinates::intersect(clipped,board.visible_source());
     if(!rectangle(clipped))return false;
     Mapping next;
-    next.bounds={std::clamp(anchor+clipped.left*sx,0.0,space.width),std::clamp(clipped.top*sy,0.0,space.height),
-                 std::clamp(anchor+clipped.right*sx,0.0,space.width),std::clamp(clipped.bottom*sy,0.0,space.height)};
+    next.bounds=ui_coordinates::intersect(board.project(clipped),ui_coordinates::canvas_bounds(space));
     next.fraction={std::clamp((clipped.left-a.x)/(b.x-a.x),0.0,1.0),std::clamp((clipped.top-a.y)/(b.y-a.y),0.0,1.0),
                    std::clamp((clipped.right-a.x)/(b.x-a.x),0.0,1.0),std::clamp((clipped.bottom-a.y)/(b.y-a.y),0.0,1.0)};
     if(!window_ui::valid_bounds(space,next.bounds))return false;

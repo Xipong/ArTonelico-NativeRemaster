@@ -32,8 +32,7 @@ bool admit(const State &state,const Vertex *vertices,int count,const hud_packets
     if(vertices[0].x>65535 || vertices[0].y>65535 || vertices[1].x>65535 || vertices[1].y>65535 ||
        xyz(vertices[0])!=pair.first.actual || xyz(vertices[1])!=pair.second.actual ||
        vertices[0].z!=vertices[1].z)return false;
-    const auto point=[](std::uint64_t p){return ui_coordinates::Point{
-        (int(p&65535u)-1728*16)/16.0,(int((p>>16)&65535u)-1824*16)/16.0};};
+    const auto point=ui_coordinates::source::gs_point;
     const auto a=point(pair.first.actual),b=point(pair.second.actual);
     const auto original_a=point(pair.first.original),original_b=point(pair.second.original);
     if(a.x==b.x || a.y==b.y || original_a.x==original_b.x || original_a.y==original_b.y ||

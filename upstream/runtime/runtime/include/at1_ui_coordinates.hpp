@@ -1,6 +1,7 @@
 #pragma once
 // Window-native layout uses a 1080-high, aspect-responsive logical canvas.
 // Original GS geometry is confined to the explicit source adapter below.
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -44,6 +45,13 @@ inline bool valid(RectD r) noexcept {
     return std::isfinite(r.left) && std::isfinite(r.top) &&
         std::isfinite(r.right) && std::isfinite(r.bottom) &&
         r.left<r.right && r.top<r.bottom;
+}
+constexpr RectD intersect(RectD a, RectD b) noexcept {
+    return {std::max(a.left,b.left),std::max(a.top,b.top),
+            std::min(a.right,b.right),std::min(a.bottom,b.bottom)};
+}
+constexpr RectD canvas_bounds(CanvasSpace s) noexcept {
+    return {0,0,s.width,s.height};
 }
 inline bool inside(CanvasSpace s,Point p) noexcept {
     return p.x>=0 && p.x<s.width && p.y>=0 && p.y<s.height;
@@ -90,6 +98,29 @@ inline constexpr int width = 640, height = 448;
 inline constexpr int normalized_extent = 65536;
 inline constexpr int gs_units = 16, gs_origin_x = 1728, gs_origin_y = 1824;
 using Point = ::at1::ui_coordinates::Point;
+constexpr Point gs_point(std::uint64_t xyz) noexcept {
+    return {(double(xyz&0xffffu)/gs_units)-gs_origin_x,
+            (double((xyz>>16)&0xffffu)/gs_units)-gs_origin_y};
+}
+
+// Retail HUD artwork lives on a 4:3 board inside the modern canvas.
+// The final compositor anchors this window-space output to the retained
+// scene aperture. No internal-resolution or window-client pixels enter here.
+struct HudBoard {
+    static constexpr double artwork_width = reference_height*4/3;
+    static constexpr double scale_x = artwork_width/width;
+    static constexpr double scale_y = reference_height/height;
+    CanvasSpace space;
+    constexpr double left() const noexcept { return space.width-artwork_width; }
+    constexpr double x(double value) const noexcept { return left()+value*scale_x; }
+    constexpr double y(double value) const noexcept { return value*scale_y; }
+    constexpr RectD project(RectD r) const noexcept {
+        return {x(r.left),y(r.top),x(r.right),y(r.bottom)};
+    }
+    constexpr RectD visible_source() const noexcept {
+        return {-left()/scale_x,0,width,height};
+    }
+};
 struct Rect { int left{}, top{}, right{}, bottom{}; }; // half-open logical pixels
 struct Viewport {
     double left{}, top{}, width{}, height{}; // same host units as the event
