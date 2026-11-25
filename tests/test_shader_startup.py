@@ -201,6 +201,11 @@ class ShaderStartupCPU(unittest.TestCase):
         from run_isolated_replay_linux import scope
         gpu = RUNTIME / 'runtime/src/gs/gpu/gpu.cpp'
         production = gpu.read_text()
+        # Startup queries the title material through the real resolver. Keep
+        # its empty-index behavior without linking the decoder or worker.
+        resolver = (gpu.parent / 'at1_hd_textures.cpp').read_text()
+        (Path(out) / 'shader_startup_resolver.inc').write_text(
+            scope(resolver, 'const OverrideSource *OverrideResolver::resolve(') + '\n')
         # Startup registers this draw consumer. Its address keeps the whole
         # frame renderer linked even in a test that never submits a primitive.
         # Leave registration intact and fail if startup ever calls it.

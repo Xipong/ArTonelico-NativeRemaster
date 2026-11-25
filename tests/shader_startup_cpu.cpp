@@ -111,7 +111,10 @@ namespace ps2::gs::gpu::stat {
 void init() {}
 }
 namespace ps2::gs::gpu::hw {
-bool scene_init(Context &ctx) { fake::scene_grid = ctx.scale; return true; }
+bool scene_init(Context &ctx) {
+    fake::check(!ctx.localized_title_rgba8, "empty override index selected a localized title pipeline");
+    fake::scene_grid = ctx.scale; return true;
+}
 bool authored_scene_init(WGPUDevice device,WGPUQueue queue) {
     fake::check(device==fake::device && queue && g_initializing && !post::g_state &&
                 fake::shader_scopes.size()==2 && fake::scene_grid,
@@ -125,6 +128,7 @@ bool scene_unclipped_visible(const std::uint32_t *, const std::uint32_t *, int) 
 void scene_reset() {}
 }
 namespace at1::hd {
+#include "shader_startup_resolver.inc"
 // No decoder or worker is started by this startup fixture.
 class Consumer::Worker {};
 Consumer::Consumer(Locate locate) : Consumer(std::move(locate), default_budget, 0) {}
@@ -134,6 +138,7 @@ Consumer::~Consumer() = default;
 void Consumer::enable_original_tracking(bool) {}
 void Consumer::configure(const std::string &, const std::string &, const std::string &, UserHdLoading) {
     if (fake::init_failure == "hd") throw std::runtime_error("injected texture configuration error");
+    fake::check(indexed() == 0, "startup fixture unexpectedly indexed a texture override");
     ++fake::texture_configs;
 }
 void Consumer::prepare_localization() {
