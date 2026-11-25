@@ -849,6 +849,10 @@ struct RasterSeal {
     native_video::SceneExtent raster{};
     bool wide = false;
     bool classic_raster = false;
+    // A content generation can survive several scanout tokens before a bank
+    // flip. Keep its original frame for the certified movie's ownership link,
+    // and track token continuity separately while its exact RGB stays intact.
+    std::uint64_t last_source_frame = 0;
 } g_raster_seal;
 
 void fmv_written(const Range &r) {
@@ -8929,7 +8933,7 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
     // Reuse only the immutable seal, not working color/depth or the new film.
     const auto *other_bank=movie_layout ? fmv_bank(src.fbp==0 ? kFmvBankB : 0) : nullptr;
     const bool same_seal = bank_layout && !g_bench.configured &&
-        prior.frame && source_frame > prior.frame && source_frame - prior.frame == 1 &&
+        prior.frame && source_frame > prior.last_source_frame && source_frame - prior.last_source_frame == 1 &&
         src.fbp==prior.bp && src.psm==prior.psm && prior.pixels==g_scene_pixels && g_scene_group && g_blit_layout &&
         !g_fmv_seal.group && !g_dense_classic_to_seal &&
         g_surface_width==prior.surface_w && g_surface_height==prior.surface_h &&
@@ -8997,10 +9001,17 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
                 hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
                 hw::scene_seal(g_scene_pixels, static_cast<std::uint32_t>(pitch));
             }
-            if (bank_layout && !movie && !movie_hold && source_frame && !src.movie_observed && !g_bench.configured &&
+            if (movie_hold) {
+                // The movie writer owns the other bank. Until scanout really
+                // flips, retain this exact immutable generation across every
+                // adjacent source. fmv_written still revokes it on any physical
+                // overlap; no render failure can turn an old frame into a hold.
+                g_raster_seal = prior;
+                g_raster_seal.last_source_frame = source_frame;
+            } else if (bank_layout && !movie && source_frame && !src.movie_observed && !g_bench.configured &&
                 ((target_wide && non_movie_source) || (!target_wide && !g_options.widescreen && !classic_stamp)))
                 g_raster_seal = {source_frame,g_scene_pixels,pages(src.fbp,src.fbw,src.psm,0,0,src.width-1,src.height-1),
-                    src.fbp,src.psm,g_surface_width,g_surface_height,g_render_percent,rect,produced,target_wide,classic_raster};
+                    src.fbp,src.psm,g_surface_width,g_surface_height,g_render_percent,rect,produced,target_wide,classic_raster,source_frame};
             blit[0] = produced.width; blit[1] = produced.height; blit[2] = 0;
             blit[3] = static_cast<std::uint32_t>(pitch / 4); blit[4] = 0; blit[7] |= kBlitScene;
             sealed = true;
