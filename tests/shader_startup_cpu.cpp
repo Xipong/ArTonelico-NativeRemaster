@@ -360,9 +360,9 @@ WGPUComputePipeline wgpuDeviceCreateComputePipeline(WGPUDevice device, const WGP
         if (key == "HAS_EXACT_RT") exact = d->compute.constants[i].value != 0;
         if (key == "HAS_HD") { ++hd_entries; hd = d->compute.constants[i].value; }
     }
-    // The fixture installs no DDS; the built-in battle number material still
-    // needs HAS_HD on every startup GS compute descriptor (plain/native/mip).
-    check(hd_entries == 1 && hd == 1.0, "startup descriptor lost HAS_HD for built-in materials");
+    // The fixture has no replacement catalog or legacy battle texture.
+    // Native battle ink is submitted as canvas, not a GS HD shader variant.
+    check(hd_entries == 1 && hd == 0.0, "startup should not enable HD sampling without a source");
     const bool dxc = std::getenv("AT1_FAKE_DXC") != nullptr;
     check(!dxc || std::this_thread::get_id() == startup_thread, "shared DXC object used outside its owner thread");
     const int index = mip ? kPipelines + 1 : entry == "raster_native" ? kPipelines :

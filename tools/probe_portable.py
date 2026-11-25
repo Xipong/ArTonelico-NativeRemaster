@@ -277,9 +277,7 @@ def parse_args():
     p.add_argument('--require-nemo-arrival', action='store_true', help='require publication of the first translated arrival line; no map/menu approximation')
     p.add_argument('--fps-limit', type=int, help='explicit native presentation-cap consumer smoke')
     p.add_argument('--present-mode', choices=('auto','fifo','mailbox','immediate','relaxed'), help='request an exact mode from the public player')
-    backend = p.add_mutually_exclusive_group()
-    backend.add_argument('--qa-gpu-backend', choices=('vulkan','dx12'), help='exercise the bounded diagnostic backend option')
-    backend.add_argument('--gpu-backend', choices=('vulkan','dx12'), help='exercise the normal-game backend option')
+    p.add_argument('--gpu-backend', choices=('vulkan','dx12'), help='request an exact native backend for this run')
     p.add_argument('--frame-latency', type=int, choices=range(9), help='driver frame-latency hint; 0 is automatic')
     p.add_argument('--cursor-scale', choices=['auto','100','150','200'], help='explicit cursor policy in public plan')
     p.add_argument('--width', type=int, default=1280, help='actual QA client width, not a performance fallback')
@@ -292,9 +290,7 @@ def parse_args():
     title = p.add_mutually_exclusive_group()
     title.add_argument('--qa-title-original', action='store_true', help='use original title strips for a same-player A/B')
     title.add_argument('--qa-title-unclamped', action='store_true', help='reproduce old high-resolution title-strip sampling without the mitigation')
-    movies = p.add_mutually_exclusive_group()
-    movies.add_argument('--qa-fmv-whole', action='store_true', help='legacy QA alias for the normal whole-frame policy')
-    movies.add_argument('--qa-fmv-original', action='store_true', help='use original strips for a same-player movie A/B')
+    p.add_argument('--qa-fmv-original', action='store_true', help='use original strips for a same-player movie A/B (up to 36000 frames)')
     diagnostics = p.add_mutually_exclusive_group()
     diagnostics.add_argument('--present-frame', action='append', type=int, default=[], help='capture the final drawable at this exact source frame (repeatable)')
     diagnostics.add_argument('--frame-timing', action='store_true', help='save per-refresh timing instead of GPU readbacks')
@@ -362,7 +358,7 @@ def main() -> int:
     out = Path(os.environ['AGENT_OUT_DIR'])
     data = Path(os.environ['AGENT_RUN_DIR']) / 'isolated-user-data'
     data.mkdir()
-    native = [winpath(launcher), '--non-interactive', *installed_source_args(source if a.game_data is not None else None),
+    native = [winpath(launcher), *installed_source_args(source if a.game_data is not None else None),
               '--profile', 'custom', '--width', str(a.width), '--height', str(a.height),
               '--user-data', winpath(data)]
     native += ['--render-percent', str(a.render_percent)]
@@ -380,8 +376,6 @@ def main() -> int:
         native += ['--fps-limit', str(a.fps_limit)]
     if a.present_mode is not None:
         native += ['--present-mode', a.present_mode]
-    if a.qa_gpu_backend is not None:
-        native += ['--qa-gpu-backend', a.qa_gpu_backend]
     if a.gpu_backend is not None:
         native += ['--gpu-backend', a.gpu_backend]
     if a.frame_latency is not None:
@@ -393,6 +387,8 @@ def main() -> int:
     # Validate the real launcher grammar before starting a private game or
     # copying a QA save. In particular chords use '+', not a CSV separator.
     native += ['--frames', str(a.frames)]
+    if a.qa_fmv_original:
+        native += ['--qa-fmv-original']
     if a.real_audio:
         native += ['--master-volume', '0']
     for press in a.press:
@@ -432,10 +428,6 @@ def main() -> int:
         native += ['--qa-title-original']
     elif a.qa_title_unclamped:
         native += ['--qa-title-unclamped']
-    if a.qa_fmv_whole:
-        native += ['--qa-fmv-whole']
-    elif a.qa_fmv_original:
-        native += ['--qa-fmv-original']
     if a.frame_timing:
         native += ['--frame-timing', winpath(timing_path)]
         if a.hitch_ms is not None:
@@ -526,7 +518,7 @@ def main() -> int:
         ok = False
     backend = re.findall(r'^\[gpu\] graphics API: (Vulkan|Direct3D 12)(?: |\r?$)', text, re.M)
     actual_backend = {'Vulkan':'vulkan','Direct3D 12':'dx12'}.get(backend[-1]) if backend else None
-    requested_backend = a.gpu_backend or a.qa_gpu_backend
+    requested_backend = a.gpu_backend
     if requested_backend is not None and actual_backend != requested_backend:
         ok = False
     audio_lines = re.findall(r'^\[audio\] (?:default output |selected output )[^\r\n]*'

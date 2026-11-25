@@ -53,9 +53,16 @@ void set_reg(std::uint32_t, std::uint32_t) { std::abort(); }
 #include "gs/gs.hpp"
 #include "ipu/ipu.hpp"
 #include "iop/sio2.hpp"
+namespace fixture {
+bool fail_snapshot{};
+unsigned input_timeline_audio_resets{}, music_bindings_resets{}, music_loop_resets{};
+}
 namespace ps2::at1_native_resources {
 Session& session(){static Session s;return s;}
-void Session::state(ps2::state::Stream& s){s.tag("fixture-resource");}
+void Session::state(ps2::state::Stream& s){
+    if (s.saving() && fixture::fail_snapshot) throw std::runtime_error("fixture: cannot snapshot");
+    s.tag("fixture-resource");
+}
 }
 namespace ps2::at1_native_effect_assets {
 // Public load_state retires renderer-only leases; this fixture admits none.
@@ -124,7 +131,10 @@ namespace ps2::at1_shop_pointer {Bridge::Bridge(std::string_view){}}
 namespace ps2::at1_items_pointer {Bridge::Bridge(std::string_view){}}
 namespace ps2::ipu {std::uint64_t decode_commands(){return 0;}}
 namespace ps2::at1_native_music {
-void invalidate_replacement_bindings(){}
-void invalidate_loop_capture_owners(){}
+void invalidate_replacement_bindings(){++fixture::music_bindings_resets;}
+void invalidate_loop_capture_owners(){++fixture::music_loop_resets;}
 }
-namespace ps2::iop::spu2 {void output_discontinuity(){}}
+namespace ps2::iop::spu2 {void output_discontinuity(){++fixture::input_timeline_audio_resets;}}
+namespace ps2 {
+bool memory_card_image(std::vector<std::uint8_t>&, bool) { return false; }
+}

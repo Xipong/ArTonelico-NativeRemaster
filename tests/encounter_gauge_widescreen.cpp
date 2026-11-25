@@ -1,4 +1,5 @@
 // The Python driver appends the authenticated generated draw/packet slices.
+#include "at1_battle_hud.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_encounter_gauge.hpp"
 #include "at1_hud_packets.hpp"

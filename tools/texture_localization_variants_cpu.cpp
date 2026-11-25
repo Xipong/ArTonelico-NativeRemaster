@@ -34,9 +34,14 @@ int main(int argc, char **argv) {
               (psm == PSMT4 || psm == PSMT4HL || psm == PSMT4HH)), "target must preserve source indexed family");
         // Only AFTER validating the original header, change the storage format.
         // Feed identical packed source indices to the native writer, not a hash
-        // alias or a renamed key suffix. Physical relocation is content-neutral.
-        const unsigned bp=256, bw=(tex0 >> 14) & 63, cbp=4096;
-        tex0=(tex0 & ~(16383ull | (63ull << 20) | (16383ull << 37))) | bp | (std::uint64_t(psm) << 20) | (std::uint64_t(cbp) << 37);
+        // alias or a renamed key suffix. A zero header TBW leaves placement
+        // to the loader, just like TBP/CBP. Give our private full-level upload
+        // a pitch that covers all columns; use it on both write and read.
+        const unsigned bp=256, cbp=4096;
+        const unsigned header_bw=(tex0 >> 14) & 63;
+        const unsigned bw=header_bw ? header_bw : (w+63)/64;
+        tex0=(tex0 & ~((1ull << 26)-1) & ~(16383ull << 37)) | bp |
+             (std::uint64_t(bw) << 14) | (std::uint64_t(psm) << 20) | (std::uint64_t(cbp) << 37);
         fake::init();
         g_hd.configure("", argv[3]);
         std::vector<std::uint8_t> raw(b.begin()+16+hs, b.begin()+16+hs+ims);

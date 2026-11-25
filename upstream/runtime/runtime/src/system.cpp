@@ -552,11 +552,15 @@ std::uint64_t scheduled_at(int event) {
 bool preempt(Cpu &c) {
     run_due_events();
     refill(c);
-    const bool unwind = g_halted || g_state_request || g_state_operation.load(std::memory_order_relaxed) || kernel::must_unwind();
-    // A budget refill alone leaves the same retail packet producer live.
-    // Scratch writes remain generation-checked even during due events.
+    const bool machine_boundary = g_halted || g_state_request || g_state_operation.load(std::memory_order_relaxed);
+    const bool unwind = machine_boundary || kernel::must_unwind();
     if (unwind) {
-        at1::native_packets::discard_pending();
+        // Interrupts and rescheduling do not retire a completed scratch packet.
+        // DMA still verifies every byte and lane revision before claiming it.
+        // Only complete, authenticated captions and portrait parts outlive
+        // an ordinary kernel yield; keep other HUD and HSE lifetimes intact.
+        if (machine_boundary) at1::native_packets::discard_pending();
+        else at1::hud_packets::on_kernel_yield();
         if (at1_scene_capture::enabled.load(std::memory_order_relaxed)) at1_scene_capture::retire_battle_hse();
     }
     return unwind;

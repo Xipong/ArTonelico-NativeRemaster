@@ -38,8 +38,8 @@ public:
     // Writes up to `frames` frames; fewer only when the input ran short. tempo is the input consumed per output frame: 1 (or more)
     // copies, below 1 stretches by 1 / tempo. Smallest tempo: 0.05.
     std::size_t pull(std::int16_t *out, std::size_t frames, double tempo);
-    // Drops everything waiting and starts again at the newest frame.
-    void flush();
+    // Drops queued and pending output before a published input frame.
+    void discard_before(std::uint64_t frame);
     // Where the output stands in the input: the input frames from here to head() are what is waiting.
     double position() const { return stretching_ ? nom_ : static_cast<double>(read_); }
     double waiting() const { return static_cast<double>(head()) - position(); }
@@ -123,14 +123,14 @@ public:
     // Seconds the emulation spent waiting for the sound (that is not slowness of the game).
     void note_wait(double seconds) { wait_since_ += seconds; }
     // Sound waiting, in milliseconds of game time (what the title bar shows).
-    double queued_ms() const { return (static_cast<double>(stretcher_.head()) - position_.load(std::memory_order_relaxed)) / (kRate / 1000.0); }
+    double queued_ms() const { return waiting_frames() / (kRate / 1000.0); }
     // The emulation waits while this is true.
     bool full() const { return queued_ms() > pace_limit_ms_; }
     // The tempo now: 1 plays as made, 0.5 twice as slow.
     double tempo() const { return tempo_.load(std::memory_order_relaxed); }
-    // Drop queued PCM and fade/tempo history (a state was loaded); the device
-    // thread applies the new timeline before its next block.
-    void flush() { flush_.store(true, std::memory_order_relaxed); }
+    // Publish the end of the previous timeline before pushing its replacement.
+    // The next callback can drop the old PCM and fade without losing new PCM.
+    void flush() { timeline_start_.store(stretcher_.head(), std::memory_order_release); }
     // Output unplug/reopen: the next callback drops stale queued sound AND its
     // old fade/tempo history. Producer/game counters and source clocks continue.
     void device_discontinuity() { device_reset_.store(true, std::memory_order_relaxed); }
@@ -147,6 +147,7 @@ public:
     Tap device_tap, heard_tap;
 
 private:
+    double waiting_frames() const;
     double choose_tempo(double now, double waiting_ms);
     void fade(std::int16_t *lr, std::size_t frames, bool in);
 
@@ -164,7 +165,8 @@ private:
     static constexpr int focus_ramp_frames=240; // 5 ms at the source/device callback rate
     int output_gain_=focus_ramp_frames; // callback only, shared gain for the stereo pair
     Stretcher stretcher_;
-    std::atomic<bool> flush_{false}, device_reset_{false};
+    std::atomic<std::uint64_t> timeline_start_{0};
+    std::atomic<bool> device_reset_{false};
     std::atomic<double> position_{0.0}, tempo_{1.0}, last_push_{-1.0};
     std::atomic<double> device_block_ms_{0.0};  // callback granularity, for recovery headroom
     std::atomic<double> rate_{1.0}, frame_gap_{0.0};  // from the emulation thread: speed of the game, longest recent frame (seconds)
@@ -181,6 +183,7 @@ private:
     std::uint64_t pushed_ = 0, dropped_ = 0;
 
     // device thread only
+    std::uint64_t applied_timeline_start_ = 0;
     double level_ms_ = -1.0, last_render_ = -1.0;
     bool starved_ = true, playing_ = false, fade_in_ = false, prev_complete_ = false, last_live_ = false;
     std::int16_t last_[2] = {0, 0};

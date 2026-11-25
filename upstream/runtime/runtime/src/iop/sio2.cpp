@@ -423,20 +423,21 @@ std::vector<std::filesystem::path> list_backups(const std::string &card) {
 
 // Copies the card file as it is now into its backups folder (see above). `must`: whatever the time since the last copy (the card
 // about to be written fails the check, so the file there may be the last whole card). Called with the card lock held, before the
-// file is replaced; a copy that cannot be made is said once and does not stop the card write.
-void back_up(Card &c, bool must) {
+// file is replaced. A false result means the existing card could not be inspected or preserved.
+bool back_up(Card &c, bool must) {
     namespace fs = std::filesystem;
     const auto now = std::chrono::steady_clock::now();
-    if (!must && c.backed_up && now - c.backup_time < kBackupEvery) return;
+    if (!must && c.backed_up && now - c.backup_time < kBackupEvery) return true;
     c.backed_up = true;
     c.backup_time = now;
     std::vector<std::uint8_t> current;
     std::string why;
-    if (read_card_file(c.file, current, why) != CardFile::good) return;  // nothing there yet, or nothing worth keeping
+    const CardFile file = read_card_file(c.file, current, why);
+    if (file != CardFile::good) return file != CardFile::unusable;
     const std::vector<fs::path> earlier = list_backups(c.file);
     if (!earlier.empty()) {
         std::vector<std::uint8_t> newest;
-        if (read_card_file(os::utf8(earlier.front()), newest, why) == CardFile::good && newest == current) return;
+        if (read_card_file(os::utf8(earlier.front()), newest, why) == CardFile::good && newest == current) return true;
     }
     const fs::path dir = backups_dir(c.file);
     std::error_code error;
@@ -448,11 +449,12 @@ void back_up(Card &c, bool must) {
         static bool complained = false;
         if (!complained) std::fprintf(stderr, "[mc] warning: no backup of the card was made: %s\n", why.c_str());
         complained = true;
-        return;
+        return false;
     }
     std::fprintf(stderr, "[mc] backup of the card file before it is replaced: %s\n", os::utf8(target).c_str());
     const std::vector<fs::path> all = list_backups(c.file);
     for (std::size_t i = kKeepBackups; i < all.size(); ++i) fs::remove(all[i], error);
+    return true;
 }
 
 // The card file `named` is damaged (or empty) and must not be used: the newest backup that passes the check takes its place. A
@@ -819,7 +821,11 @@ bool write_card_file(Card &c, bool hurry) {
     static bool said = false;
     if (!problem.empty() && !said) std::fprintf(stderr, "[mc] warning: the card the game has now fails the check (%s); the card file is copied before it is replaced\n", problem.c_str());
     said = said || !problem.empty();
-    if (!hurry || !problem.empty()) back_up(c, !problem.empty());
+    const bool must_preserve = !problem.empty();
+    if (!hurry || must_preserve) {
+        const bool preserved = back_up(c, must_preserve);
+        if (must_preserve && !preserved) return false;
+    }
     return os::replace_file(c.file, c.data.data(), c.data.size());
 }
 

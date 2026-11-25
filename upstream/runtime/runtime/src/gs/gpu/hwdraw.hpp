@@ -31,6 +31,24 @@ struct ScenePortrait {
     at1::hud_packets::Vertex source; // copied from the exact admitted XYZ pair
 };
 
+// Scene-only sideband. The producer owns the ordered roster, not the atlas,
+// and must close it at the end of the same authenticated draw invocation.
+struct ScenePartyTicket {
+    std::uint64_t invocation{}, frame{}, epoch{};
+    at1::ui_coordinates::DisplayMetrics display{};
+    bool operator==(const ScenePartyTicket &) const = default;
+};
+struct ScenePartyPart {
+    ScenePartyTicket ticket;
+    std::uint32_t ordinal{};
+    bool card{}; // distinguish party chrome/ink from the Burst gauge in the union
+};
+struct ScenePartySprite {
+    std::uint32_t primitive;
+    ScenePartyPart part;
+};
+using ScenePartyParam = std::array<std::uint32_t, 64>; // matches the existing 256-byte uniform stride
+
 // The command owner binds the exact consumed GIF tag to its original
 // neighbour and certifies the ordered VRAM writes and actual alpha bound.
 // A native target ticket alone proves neither.
@@ -100,6 +118,8 @@ struct SceneBatch {
     NativeEffect native_effect{};
     TitleLayer title_layer{}; // the authenticated title transaction, not an arbitrary replacement material
     bool wide_only = false; // GS clipped the entire draw; its PC-only work never writes canonical VRAM
+    std::span<const ScenePartySprite> party{};
+    bool party_ordinals_valid = true;
 };
 inline constexpr std::uint32_t kSceneStaticTexture = 0x800u; // whole stock texture has no rendered subpixels
 inline constexpr std::uint32_t kSceneStaticSprite = 0x1000u; // authored unit sprite samples are certified host uploads
@@ -124,6 +144,20 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
 bool scene_unclipped_visible(const std::uint32_t *setup, const std::uint32_t *primitive, int portrait_dx = 0);
 
 FringePosition scene_fringe_position(const FringeMaterial &material, const std::uint32_t *prefix_setup = nullptr);
+
+// Read-only VRAM material and two triangles of an authenticated GS strip,
+// expressed in source pixels with original fixed-point UV and raw depth.
+struct SceneSideQuad {
+    struct Vertex { float x, y; std::uint32_t z, u16, v16; };
+    std::array<Vertex, 4> strip;
+    std::array<std::uint32_t, 40> setup;
+    std::uint32_t cbp;
+    std::uint8_t fog{255};
+};
+inline constexpr unsigned kSceneSideQuadLimit = 16;
+// Append only to the currently open wide color/depth pair at this command
+// boundary. No canonical raster, palette load, or native target admission.
+unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t command, std::uint64_t frame);
 // hd_table is a word offset into this submit's immutable arena. The normal
 // planner has already authenticated the uploaded source and chosen the DDS.
 void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table = ~0u,
@@ -169,6 +203,10 @@ struct SceneCanvas {
 };
 SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
                          std::uint32_t param_offset);
+SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
+                         std::uint32_t param_offset, const ScenePartyPart *party);
+void scene_party_finish(const ScenePartyTicket &ticket, unsigned count);
+void scene_party_finish_source(std::uint64_t frame, bool wide);
 struct ScenePicture {
     std::uint32_t width = 0, height = 0, triangles = 0, rgba8_draws = 0, sprites = 0, canvases = 0;
     const char *reason = "no eligible scene content";
@@ -239,13 +277,17 @@ namespace detail {
 // Borrow the submit owner's classifier only during synchronous preparation.
 // Keeping the ordinary one-argument boundary also serves standalone painters.
 inline thread_local SceneCommandAt scene_command_at = nullptr;
+inline thread_local std::span<ScenePartyParam> scene_params;
 }
-inline void scene_prepare(WGPUBuffer scene_arena, SceneCommandAt command_at) {
+inline void scene_prepare(WGPUBuffer scene_arena, SceneCommandAt command_at,
+                          std::span<ScenePartyParam> params = {}) {
     struct Restore {
         SceneCommandAt previous = detail::scene_command_at;
-        ~Restore() { detail::scene_command_at = previous; }
+        std::span<ScenePartyParam> previous_params = detail::scene_params;
+        ~Restore() { detail::scene_command_at = previous; detail::scene_params = previous_params; }
     } restore;
     detail::scene_command_at = command_at;
+    detail::scene_params = params;
     scene_prepare(scene_arena);
 }
 // Encode scene work before the specified canonical command; return the open

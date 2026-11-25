@@ -247,14 +247,14 @@ int number(const W &s, int lo, int hi, const char *name) { return int(decimal(s,
 using MusicPackCheck = bool (*)(const fs::path &);
 struct Diagnostics {
     W frames, snapshot, scene_capture, scene_audit, present_dir, frame_timing;
-    W qa_original_music_cue, qa_midpoint_output, qa_gpu_backend;
+    W qa_original_music_cue, qa_midpoint_output;
     uint64_t scene_audit_last = 0, qa_scene_replay = 0;
     int hitch_ms = 0;
     bool qa_clut_observe = false;
     std::vector<W> presses;
     std::set<uint64_t> present_frames;
     bool silent = false;
-    bool qa_native_encounter_only = false, qa_midpoint_present = false, qa_fmv_whole = false, qa_fmv_original = false;
+    bool qa_midpoint_present = false, qa_fmv_original = false;
     bool qa_title_original = false, qa_title_unclamped = false;
     bool qa_require_native_adx = false;
     bool no_limit = false;
@@ -700,7 +700,6 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     p.environment[L"PS2_PLAYER_MANIFEST_OWNS_PACKS"] = sources ? L"1" : L"0";
     p.args = {p.runner, p.boot_elf, L"--disc", p.disc_layout, L"--window", L"--memcard", p.card, L"--game-dir", p.data, L"--no-record"};
     p.environment[L"PS2_PC_DEFAULT_CARD"] = L"1";
-    p.environment[L"PS2_AT1_NATIVE_BATTLE_NUMBERS"] = L"1";
     if (p.widescreen) p.args.push_back(L"--widescreen");
     if (p.skip_opening) p.args.push_back(L"--skip-title-opening");
     if (!diagnostics.frames.empty()) { p.args.push_back(L"--frames"); p.args.push_back(diagnostics.frames); }
@@ -725,15 +724,13 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     if (diagnostics.qa_scene_replay)
         p.environment[L"PS2_GPU_REPLAY_VERIFY"] = std::to_wstring(diagnostics.qa_scene_replay);
     if (diagnostics.qa_midpoint_present) p.environment[L"PS2_GPU_MIDPOINT_PRESENT"] = L"1";
-    if (diagnostics.qa_fmv_whole || diagnostics.qa_fmv_original)
-        p.environment[L"PS2_AT1_FMV_MODE"] = diagnostics.qa_fmv_original ? L"original" : L"whole-qa";
+    if (diagnostics.qa_fmv_original) p.environment[L"PS2_AT1_FMV_MODE"] = L"original";
     const auto gpu_backend = settings.find(L"gpu_backend");
     if (gpu_backend != settings.end()) {
         const auto &value = gpu_backend->second;
         require(value == L"auto" || value == L"dx12" || value == L"vulkan", "--gpu-backend must be auto, dx12 or vulkan");
         if (value != L"auto") p.environment[L"PS2_GPU_BACKEND"] = value;
     }
-    if (!diagnostics.qa_gpu_backend.empty()) p.environment[L"PS2_GPU_BACKEND"] = diagnostics.qa_gpu_backend;
     if (diagnostics.qa_title_original || diagnostics.qa_title_unclamped)
         p.environment[L"PS2_AT1_TITLE_ORIGINAL"] = diagnostics.qa_title_unclamped ? L"unclamped" : L"1";
     if (!diagnostics.qa_midpoint_output.empty()) {
@@ -749,7 +746,6 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
         if (diagnostics.qa_require_native_adx)
             p.environment[L"PS2_AT1_QA_REQUIRE_NATIVE_ADX"] = L"1";
     }
-    if (diagnostics.qa_native_encounter_only) p.environment[L"PS2_AT1_QA_NO_ENCOUNTER_GS_FALLBACK"] = L"1";
     if (!diagnostics.scene_audit.empty()) p.environment[L"PS2_GPU_SCENE_AUDIT"] = diagnostics.scene_audit;
     if (!diagnostics.present_frames.empty()) {
         p.present_dir = join(root, diagnostics.present_dir);
@@ -980,7 +976,6 @@ struct PlayerStore {
 };
 const char *help = "ArTonelico (Windows x64 native player)\n"
     "No arguments: normal game; PC settings via original System menu. F1: runtime debug menu.\n"
-    "--non-interactive: direct nonmodal launch.\n"
     "--game-data DIR : boot.elf + disc.at1layout (default: game-data beside the launcher)\n"
     "--textures PATH --user-data PATH --config PATH\n"
     "--audio-device NAME : exact unique name from ArTonelico.exe --list-audio-devices; empty = system default\n"
@@ -1010,7 +1005,6 @@ const char *help = "ArTonelico (Windows x64 native player)\n"
     "Optional diagnostics: --frames 1..18446744073709551615 --press frame:button[+button][:frames] (repeatable)\n"
     "--scene-capture PATH : opt-in scene evidence .json inside user-data; NO interpolation; no overwrite\n"
     "--scene-audit FIRST,LAST : log sealed PC or GS route for up to 4096 source frames\n"
-    "--qa-native-encounter-only : hide authenticated encounter sprites when the native HUD rejects them\n"
     "--qa-scene-replay VBLANK : isolated GPU replay; requires --scene-capture, --no-hd and a later --frames stop\n"
     "--qa-midpoint-present : experimental isolated midpoint on one eligible scheduled repeat\n"
     "--qa-midpoint-output PATH : optional isolated replay comparison .ppm inside user-data\n"
@@ -1019,7 +1013,7 @@ const char *help = "ArTonelico (Windows x64 native player)\n"
     "--frame-timing PATH : per-refresh timing to a new .txt inside user-data; requires --frames\n"
     "--hitch-ms 40..1000 : log the source of long stalls in a bounded --frame-timing run\n"
     "--qa-clut-observe : count palette reuse opportunities without skipping loads; requires --hitch-ms\n"
-    "--qa-gpu-backend vulkan|dx12 : request an exact native backend; requires bounded --frames\n"
+    "--qa-fmv-original : use original FMV strips for comparison; requires --frames 1..36000\n"
     "--snapshot PATH : new .ppm inside user-data, existing parent; no overwrite\n"
     "--present-frame FRAME --present-dir DIR : capture actual native presented frames; repeat up to 64 distinct frames within --frames\n"
     "                          Existing user-data directory; output present_00001.ppm etc. when the requested frame is presented\n"
@@ -1049,31 +1043,24 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
         else if (arg == L"--iso") fail("--iso is retired; use game-data beside the launcher or --game-data DIR");
         else if (arg == L"--dry-run") dry = true;
         else if (arg == L"--help") show_help = true;
-        else if (arg == L"--non-interactive") {}
         else if (arg == L"--frontend") fail("--frontend was removed; open System > PC settings in the game");
         else if (arg == L"--no-hd") no_hd = true;
         else if (arg == L"--silent") diagnostics.silent = true;
         else if (arg == L"--qa-midpoint-present") diagnostics.qa_midpoint_present = true;
-        else if (arg == L"--qa-fmv-whole") diagnostics.qa_fmv_whole = true;
         else if (arg == L"--qa-fmv-original") diagnostics.qa_fmv_original = true;
         else if (arg == L"--qa-title-original") diagnostics.qa_title_original = true;
         else if (arg == L"--qa-title-unclamped") diagnostics.qa_title_unclamped = true;
         else if (arg == L"--qa-clut-observe") diagnostics.qa_clut_observe = true;
-        else if (arg == L"--qa-native-encounter-only") diagnostics.qa_native_encounter_only = true;
         else if (arg == L"--no-limit") diagnostics.no_limit = true;
         else if (arg == L"--frames" || arg == L"--press" || arg == L"--snapshot" || arg == L"--scene-capture" || arg == L"--scene-audit" ||
                  arg == L"--present-frame" || arg == L"--present-dir" || arg == L"--frame-timing" || arg == L"--hitch-ms" ||
                  arg == L"--qa-original-music-cue" || arg == L"--qa-require-native-adx" || arg == L"--qa-scene-replay" ||
-                 arg == L"--qa-midpoint-output" || arg == L"--qa-gpu-backend") {
+                 arg == L"--qa-midpoint-output") {
             require(i + 1 < args.size(), "missing value: " + utf8(arg));
             W value = args[++i];
             if (arg == L"--frames") { decimal(value, 1, UINT64_MAX, "--frames"); diagnostics.frames = value; }
             else if (arg == L"--press") { validate_press(value); diagnostics.presses.push_back(value); }
             else if (arg == L"--hitch-ms") diagnostics.hitch_ms = number(value, 40, 1000, "--hitch-ms");
-            else if (arg == L"--qa-gpu-backend") {
-                require(value == L"vulkan" || value == L"dx12", "--qa-gpu-backend must be vulkan or dx12");
-                diagnostics.qa_gpu_backend = value;
-            }
             else if (arg == L"--qa-scene-replay")
                 diagnostics.qa_scene_replay = decimal(value, 2, 999999999999999999ull, "--qa-scene-replay");
             else if (arg == L"--qa-original-music-cue" || arg == L"--qa-require-native-adx") {
@@ -1130,13 +1117,7 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
         decimal(diagnostics.frames, 2, 36000, "--frames for --hitch-ms");
     }
     require(!diagnostics.silent || !diagnostics.frames.empty(), "--silent requires --frames");
-    if (!diagnostics.qa_gpu_backend.empty()) {
-        require(!cli.count(L"gpu_backend"), "--qa-gpu-backend conflicts with --gpu-backend");
-        require(!diagnostics.frames.empty(), "--qa-gpu-backend requires --frames");
-        decimal(diagnostics.frames, 1, 36000, "--frames for --qa-gpu-backend");
-    }
-    if (diagnostics.qa_fmv_whole || diagnostics.qa_fmv_original) {
-        require(!(diagnostics.qa_fmv_whole && diagnostics.qa_fmv_original), "select only one movie QA mode");
+    if (diagnostics.qa_fmv_original) {
         require(!diagnostics.frames.empty(), "movie QA mode requires --frames");
         decimal(diagnostics.frames, 1, 36000, "--frames for movie QA mode");
     }

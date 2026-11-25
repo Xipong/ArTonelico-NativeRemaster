@@ -46,7 +46,10 @@ namespace at1_scene_capture { void retire_for_guest_reset(){++resets;} }
 namespace at1::native_packets { void reset(){++resets;} }
 void reset_native_input(){++resets;}
 struct { std::string disc_path; } g_options;
-namespace disc { bool is_native_data(){return true;} }
+namespace disc {
+bool mounted = false;
+bool is_open() { return mounted; }
+}
 bool loaded = false;
 std::string opt_in;
 namespace os { std::string env(const char *name) {
@@ -94,11 +97,16 @@ int main() {
         check(allowed == !(has_catalog || (started && opted)));
         check(mutations == (allowed ? 1 : 0));
         check(entry == 0x1234);
-        boot_started = started; mutations = 0; bool refused = false;
-        try { boot(entry, {}); } catch (const std::runtime_error &) { refused = true; }
-        check(refused == (started && (has_catalog || opted)));
-        check(mutations == (refused ? 0 : 1));
-        check(boot_started == (refused ? started : true));
+        for (bool configured : {false, true}) for (bool mounted : {false, true}) {
+            g_options.disc_path = configured ? "disc.at1layout" : "";
+            disc::mounted = mounted;
+            boot_started = started; mutations = 0; resets = 0; bool refused = false;
+            try { boot(entry, {}); } catch (const std::runtime_error &) { refused = true; }
+            check(refused == ((configured && !mounted) || (started && (has_catalog || opted))));
+            check(mutations == (refused ? 0 : 1));
+            check(resets == (refused ? 0u : 1u));
+            check(boot_started == (refused ? started : true));
+        }
     }
     std::printf("%u pre-mutation lifecycle checks passed\n", checks);
 }

@@ -193,12 +193,12 @@ void selector(ps2::Cpu &c,unsigned n=mf::N){
  native_confirm(c,0,0);check(ps2::ld32(0xadea30)==0,"global pressed RAM mutated");
 }
 bool reyv_lease_active(){return desktop_input::keyboard_navigation().active(ps2::frame_count(),desktop_input::pointer_bridge().environment());}
-void field_ack_replacement(){
+void field_stock_pad(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void field_stock_move(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void field_source_input(){
  using namespace ps2::at1_field_pointer;
- desktop_input::PointerBridge bridge;
- ps2::at1_pointer::Runtime choices(bridge);
- ps2::at1_dialogue_pointer::Bridge text;
- ps2::at1_desktop_pointer::Coordinator field(bridge,choices,text);
+ auto &bridge=transport;
+ auto &field=co; // the same global coordinator called by the instrumented movement label
  std::memcpy(ram.data(),image.data(),image.size());
  std::fill_n(ram.data()+base,2420,0); // ordinary field, not the dialogue fixture's modal
  check(field.bind_cold_boot(retail_sha256),"field binding");
@@ -210,7 +210,9 @@ void field_ack_replacement(){
  ram[cells]=1;ps2::st32(cells+4,records);ps2::st32(camera_slot,camera);
  for(unsigned i=0;i<matrix.size();++i)ps2::st32(camera+960+i*4,std::bit_cast<std::uint32_t>(matrix[i]));
  const auto put=[&](unsigned p,Position value){for(unsigned i=0;i<3;++i)ps2::st32(p+4*i,std::bit_cast<std::uint32_t>(value[i]));};
- put(actor+96,{26,0,24});bridge.publish_environment({true,true,false,54});
+ constexpr Position start{26,0,24};
+ constexpr desktop_input::ClientViewport fit{0,0,640,448};
+ put(actor+96,start);bridge.publish_environment({true,true,false,54});
  const auto begin=[&](unsigned frame){
    clock_at(frame);ps2::Cpu c{};c.r[29].w[0]=sp;c.r[31].w[0]=0x199130;
    c.r[4].w[0]=actor;c.r[5].w[0]=grid;ps2::st32(sp+8,0x198f60);
@@ -229,19 +231,70 @@ void field_ack_replacement(){
  check(!bridge.click(1002,43000,43500,false).owned,"unshown field frame published");
  check(field.on_frame_presented(1002,true),"superseded frame erased replacement ACK");
  begin(1002);
- const auto click=bridge.click(1002,421*65536/640,300*65536/448,false);
- check(click.owned&&!click.buttons,"replacement not clickable or leaked pad input");
- ps2::Cpu c{};c.r[29].w[0]=sp-112;c.r[31].w[0]=drive_pc;c.r[17].w[0]=actor;c.r[19].w[0]=grid;
- ps2::st32(sp-8,0x199130);put(sp-112,{26,0,24});
- field.field_observe(c,drive_pc,ram);
- check(c.r[2].d[0]==1 && position(ram,sp-112)[2]>24 && position(ram,actor+96)[2]==24,
-       "real click did not reach bounded native movement candidate");
- check(ps2::ld32(0xadea28)==0xffff0000u && !ps2::ld32(0xadea30),"field edited original pad");
+ const auto click=[&](unsigned f){
+   const auto result=bridge.click_window(f,421,300,fit,54,false);
+   check(result.generation&&!result.buttons,"replacement not clickable or leaked pad input");
+ };
+ const auto selector=[&]{
+   ps2::Cpu c{};c.r[29].w[0]=sp-112;c.r[31].w[0]=drive_pc;
+   c.r[17].w[0]=actor;c.r[19].w[0]=grid;c.r[4].w[0]=actor;c.r[5].w[0]=sp-112;c.budget=10000;
+   ps2::st32(sp-8,0x199130);put(sp-112,start);
+   field_stock_pad(c,0,0);
+   check(c.pc==drive_pc,"stock pad did not return to the ordinary field consumer");
+   return c;
+ };
+ const auto next_picture=[&](unsigned f){
+   draw();seal(f);check(field.on_frame_presented(f,true),"next field ACK");begin(f);
+ };
+ const auto move=[&](ps2::Cpu &c){field_stock_move(c,0,ps2::kMaxDepth);};
+ const auto check_pad=[&](unsigned held,unsigned pressed,unsigned lx){
+   check(ps2::ld32(0xadea28)==held && ps2::ld32(0xadea30)==pressed && ram[0xadea6a]==lx && ram[0xadea6b]==128,
+         "field edited original pad");
+ };
+ // SDL axis -1 reaches port 0 as byte 127. The retail classifier at
+ // 1C1988 leaves the candidate intact; it is neither a held button nor a move.
+ ram[0xadea6a]=127;click(1002);
+ auto c=selector();
+ check(!c.r[2].d[0]&&position(ram,sp-112)==start,"stock field rejected the drift witness as non-neutral");
+ move(c);
+ check(c.pc==0x1a3b4c&&c.r[31].w[0]==sweep_pc && position(ram,sp-112)[2]>24 && position(ram,actor+96)==start,
+       "neutral controller drift swallowed the click before the original field sweep");
+ check_pad(0xffff0000u,0,127);
+ // Genuine stick motion and keyboard D-pad retain the exact candidate that
+ // original code produced. A press edge without motion also wins the tick.
+ for(const auto &[lx,held,pressed,manual_move]: {
+     std::tuple{220,0xffff0000u,0u,true},std::tuple{128,0xffff0020u,0u,true},std::tuple{128,0xffff0000u,0x2000u,false}}) {
+   const auto frame=static_cast<unsigned>(ps2::test_frame+1);
+   next_picture(frame);click(frame);
+   ram[0xadea6a]=lx;ps2::st32(0xadea28,held);ps2::st32(0xadea30,pressed);
+   c=selector();const auto candidate=position(ram,sp-112);
+   check(bool(c.r[2].d[0])==manual_move,"stock input control did not exercise its expected branch");
+   move(c);
+   check(c.pc==(manual_move?0x1a3b4cu:0x1c16b0u) && position(ram,sp-112)==candidate,"mouse overrode original manual input");
+   check_pad(held,pressed,lx);
+   ram[0xadea6a]=127;ps2::st32(0xadea28,0xffff0000u);ps2::st32(0xadea30,0);
+   next_picture(frame+1);c=selector();move(c);
+   check(c.pc==0x1c16b0&&position(ram,sp-112)==start,"releasing manual input replayed a queued click");
+ }
+ click(static_cast<unsigned>(ps2::test_frame));
+ ram[base+2410]=1; // source dialogue takes ownership before movement consumption
+ c=selector();move(c);
+ check(c.pc==0x1c16b0&&position(ram,sp-112)==start,"click leaked into a field lockout");
+ ram[base+2410]=0;
+ begin(static_cast<unsigned>(ps2::test_frame));
+ next_picture(static_cast<unsigned>(ps2::test_frame+1));
+ c=selector();move(c);
+ check(c.pc==0x1c16b0,"click survived the source event lockout");
+ next_picture(static_cast<unsigned>(ps2::test_frame+1));
+ click(static_cast<unsigned>(ps2::test_frame));
+ c=selector();move(c);
+ check(c.pc==0x1a3b4c,"fresh click refused after source event lockout ended");
  field.cancel();
 }
 int main(int argc,char **argv){try{
- check(argc==2,"image argument");std::ifstream input(argv[1],std::ios::binary);
+ check(argc==2 || argc==3,"image argument");std::ifstream input(argv[1],std::ios::binary);
  image.resize(ps2::kRamSize);input.read(reinterpret_cast<char*>(image.data()),image.size());check(bool(input),"RAM image");
+ if(argc==3){check(std::string_view(argv[2])=="field","unknown fixture mode");field_source_input();std::cout<<"source field input PASS\n";return 0;}
  fixture();check(co.bind_cold_boot(retail_sha256),"binding");transport.publish_environment({true,true,false,1});birth();
  // Native draw happens in interval 10; vblank increments BEFORE post header 11.
  // A real ACK queues only: even the host publication waits for the EE flush.
@@ -1399,7 +1452,7 @@ int main(int argc,char **argv){try{
  co.cancel();transport.publish({desktop_input::SurfaceKind::menu,999,38,false,false});ack(38,false);
  check(transport.click(38,100,100,false).generation==999,"retired ACK cleared another publisher");
  check(!co.bind_cold_boot(retail_sha256),"cancelled process rebound");
- field_ack_replacement();
+
  std::cout<<"unified desktop coordinator PASS\n";return 0;
  }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
 

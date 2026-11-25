@@ -36,7 +36,7 @@ int main(int argc,char**argv){
  const std::string mode=argv[3];
  if (mode.starts_with("material-")) {
   namespace bm = at1::battle_materials;
-  bm::active = mode=="material-ru";
+  bm::active = mode=="material-ru" || mode=="material-original-edit";
   auto catalog_source=std::make_shared<at1::resources::SourceCatalog>();
   if (const char *atlas_path=std::getenv("AT1_TEST_STOCK_BATTLE_TIM2")) {
    auto bytes=file(atlas_path);
@@ -69,6 +69,14 @@ int main(int argc,char**argv){
    assert(!materials);std::cout << "0\n";return 0;
   }
   assert(materials);
+  if (mode=="material-original-edit") {
+   assert(atlas);
+   at1::native_ui::Canvas expected;
+   assert(at1::battle_glyphs::render_stat(*atlas,U"PH",bm::stats,expected));
+   const auto *edited=materials->find(bm::stats);
+   assert(edited && edited->raster_scale==expected.raster_scale && edited->rgba==expected.rgba);
+   assert(!materials->find(bm::stats+1));
+  }
   for (unsigned i=0;i<bm::slots.size();++i) {
    const auto *canvas=materials->find(i);
    if (!canvas) {

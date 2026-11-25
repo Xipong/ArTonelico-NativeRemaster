@@ -1,6 +1,6 @@
 // Controlled cuts around real GS register writes and primitive assembly.
-std::uint64_t g_writes[128]{},g_primitives{};
-std::uint32_t g_setup_generation{};
+extern std::uint64_t g_writes[128],g_primitives;
+extern std::uint32_t g_setup_generation;
 struct Transfer {bool active{};} g_transfer;
 unsigned g_carried{};
 static bool gpu_on(){return true;}
@@ -13,11 +13,8 @@ static bool trace_display(){return false;}
 void load_clut(std::uint64_t){}
 void feed_image(const std::uint8_t*,unsigned){}
 void download_source(State&){}
-namespace trace {
-bool g_any=false;
-bool draw(State&,int){return true;}
-void transfer(State&,std::uint64_t){}
-}
+std::uint32_t read_pixel(std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t){std::abort();}
+/* ACTUAL_DRAW_TRACE */
 namespace gpu {
 bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t>) { std::abort(); }
 // Not a GPU: record arguments at the actual CPU GS draw boundary.

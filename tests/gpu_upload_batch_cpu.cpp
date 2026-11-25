@@ -1265,6 +1265,7 @@ bool scene_pending() { return fake::mixed_scene; }
 bool scene_before(std::uint32_t) { return false; } // this fixture's native op follows the uploads
 bool scene_init(Context &) { fake::forbidden(); return false; }
 void scene_batch(const SceneBatch &, bool, std::uint32_t, std::span<const std::uint32_t>) { fake::forbidden(); }
+unsigned scene_qmap_apron(std::span<const SceneSideQuad>,std::uint32_t,std::uint64_t) { fake::forbidden(); return 0; }
 FringePosition scene_fringe_position(const FringeMaterial &, const std::uint32_t *) { fake::forbidden(); return {}; }
 void scene_writer(std::uint64_t, std::uint64_t, std::uint32_t, const std::uint32_t *, SceneUploadParams) {
     // The transfer-shadow case observes CPU evidence only; scene ownership is
@@ -1278,6 +1279,7 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &, const at1::native_ui:
 void scene_extent(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, bool) { fake::forbidden(); }
 bool scene_unclipped_visible(const std::uint32_t *, const std::uint32_t *, int) { return false; }
 ScenePicture scene_picture(const SceneDisplay &, bool, bool) { fake::forbidden(); return {}; }
+void scene_party_finish_source(std::uint64_t,bool) {}
 void scene_seal(WGPUBuffer, std::uint32_t) { fake::forbidden(); }
 void scene_reset() { fake::forbidden(); }
 void scene_position(std::uint32_t) { fake::forbidden(); }

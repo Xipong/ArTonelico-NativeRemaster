@@ -142,6 +142,7 @@ if(PS2_GENERATED AND EXISTS "${PS2_GENERATED}/at1-native_model_author-instrument
     # Only the runtime owners branch on this marker. Generated units call the
     # bound ingress ABI directly; enabling it must not rebuild every AOT unit.
     set_property(SOURCE runtime/src/system.cpp runtime/src/gs/gs.cpp runtime/src/gs/native_model_shadow.cpp
+                 runtime/src/gs/gpu/authored_painter.cpp
                  APPEND PROPERTY COMPILE_DEFINITIONS AT1_NATIVE_MODEL_SHADOW=1)
     target_sources(ps2runtime PRIVATE runtime/src/at1_native_model_ingress.cpp runtime/src/gs/native_model_shadow.cpp)
 endif()

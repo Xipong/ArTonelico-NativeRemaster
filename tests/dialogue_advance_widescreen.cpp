@@ -1,4 +1,5 @@
 // Authenticated generated producer and packet slices are appended by the Python driver.
+#include "at1_battle_hud.hpp"
 #include "at1_widescreen.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/mmi.hpp"

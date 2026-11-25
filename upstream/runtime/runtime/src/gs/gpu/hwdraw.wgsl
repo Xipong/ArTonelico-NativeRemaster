@@ -129,7 +129,7 @@ struct Tex {
     cpsm: u32,
     csa: u32,
     cbase: u32,  // first palette entry of this texture: 512 per slot, plus 16 per palette offset for 4-bit textures
-    fringe_cbp: u32,
+    direct_cbp: u32,
     ta0: u32,
     ta1: u32,
     aem: bool,
@@ -142,7 +142,7 @@ fn load_tex(b: u32) -> Tex {
     t.cpsm = setups[b + 16u];
     t.csa = setups[b + 17u];
     t.cbase = setups[b + 22u] * CLUT_ENTRIES;
-    t.fringe_cbp = select(0xffffffffu, setups[b + 44u], (setups[b + 41u] & 128u) != 0u);
+    t.direct_cbp = select(0xffffffffu, setups[b + 44u], (setups[b + 41u] & 128u) != 0u);
     if (t.tpsm == 0x14u || t.tpsm == 0x24u || t.tpsm == 0x2Cu) {
         t.cbase += (t.csa & 15u) * 16u;
     }
@@ -227,18 +227,25 @@ fn texel_axes(t: Tex, ax: Axis, ay: Axis) -> vec4<f32> {
     return unpack(convert(t, raw_axes(t, ax, ay)));
 }
 
-// convert() for four raw texels at once: the palette reads of the four taps are issued together
-// The fringe setup alone carries this source. Same CSM1 CT32 address and
-// canonical sample zero as gs.wgsl::clut_read (4-bit, CSA0).
-fn fringe_palette(cbp: u32, i: u32) -> u32 {
-    let a = (cbp * 256u + tables[(i >> 3u) * 64u + (i & 7u)]) & 0x3fffffu;
+// Native-only indexed draws have no GS palette load. Read their own live
+// CSM1 CT32 palette with the permutation of gs.wgsl::clut_read, sample zero.
+fn direct_palette(t: Tex, raw: u32) -> u32 {
+    var x = raw & 7u;
+    var y = (raw & 15u) >> 3u;
+    if (t.tpsm == 0x13u || t.tpsm == 0x1bu) {
+        let k = raw & 255u;
+        let j = (k & ~0x18u) | ((k & 8u) << 1u) | ((k & 16u) >> 1u);
+        x = j & 15u;
+        y = j >> 4u;
+    }
+    let a = (t.direct_cbp * 256u + tables[y * 64u + x]) & 0x3fffffu;
     return vram[(a >> 2u) * max(1u, u32(view.w))];
 }
 
+// convert() for four raw texels at once: issue the four palette reads together.
 fn convert4(t: Tex, r: vec4<u32>) -> vec4<u32> {
-    if (t.fringe_cbp != 0xffffffffu) {
-        return vec4<u32>(fringe_palette(t.fringe_cbp, r.x & 15u), fringe_palette(t.fringe_cbp, r.y & 15u),
-            fringe_palette(t.fringe_cbp, r.z & 15u), fringe_palette(t.fringe_cbp, r.w & 15u));
+    if (t.direct_cbp != 0xffffffffu) {
+        return vec4<u32>(direct_palette(t, r.x), direct_palette(t, r.y), direct_palette(t, r.z), direct_palette(t, r.w));
     }
     switch t.tpsm {
         case 0x13u, 0x1Bu, 0x14u, 0x24u, 0x2Cu {
@@ -273,6 +280,7 @@ fn expand16(c: u32, t: Tex) -> u32 {
 }
 
 fn convert(t: Tex, raw: u32) -> u32 {
+    if (t.direct_cbp != 0xffffffffu) { return direct_palette(t, raw); }
     switch t.tpsm {
         case 0x00u, 0x30u {
             return raw;
@@ -295,7 +303,6 @@ fn convert(t: Tex, raw: u32) -> u32 {
             return expand16(e, t);
         }
         case 0x14u, 0x24u, 0x2Cu {
-            if (t.fringe_cbp != 0xffffffffu) { return fringe_palette(t.fringe_cbp, raw & 15u); }
             let e = clut[t.cbase + (raw & 15u)];
             if (t.cpsm == 0u || t.cpsm == 1u) {
                 return e;

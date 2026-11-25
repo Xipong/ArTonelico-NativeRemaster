@@ -5,7 +5,7 @@ import shlex
 import subprocess
 
 
-def test_horizontal_cull_has_a_bounded_apron_without_changing_visible_projection(tmp_path):
+def test_scene_cull_has_a_bounded_apron_without_changing_visible_projection(tmp_path):
     project = Path(__file__).resolve().parents[1]
     runtime = project / 'upstream/runtime/runtime/include'
     source = tmp_path / 'scene-cull.cpp'
@@ -16,9 +16,7 @@ def test_horizontal_cull_has_a_bounded_apron_without_changing_visible_projection
 
 int main() {
     namespace cull = ps2::at1_widescreen::scene_cull;
-    const auto project = [](double source_x) {
-        return static_cast<int>(std::lround((1728 + source_x) * 16));
-    };
+    const auto project = [](int source_x) { return (1728 + source_x) * 16; };
     // Left/right objects wholly outside the visible aperture but inside the
     // early guard. The renderer still clips them at the same visible edge.
     assert(cull::overlaps(project(-191), project(-180)));
@@ -29,6 +27,17 @@ int main() {
     assert(!cull::overlaps(project(300), project(200)));
     assert(cull::x64(project(0)) == 80 * 64);
     assert(cull::x64(project(640)) == 560 * 64);
+
+    constexpr auto y = cull::source_origin_y16;
+    constexpr auto height = cull::logical_height * 16;
+    // 448 * 16 * 8/45 = 1274.31 GS subpixels. Test both adjacent
+    // representable endpoints, including simultaneous X and Y fringe.
+    static_assert(cull::overlaps(project(-191), project(-180), y-1290, y-1274));
+    static_assert(!cull::overlaps(project(-191), project(-180), y-1290, y-1275));
+    static_assert(cull::overlaps(project(820), project(831), y+height+1274, y+height+1290));
+    static_assert(!cull::overlaps(project(820), project(831), y+height+1275, y+height+1290));
+    static_assert(!cull::overlaps(project(832), project(850), y-1290, y-1274));
+    static_assert(!cull::overlaps(project(20), project(60), y+1, y));
 
     // Build the source side planes of a rotated camera. Widening must not
     // invent tilt or change forward orientation: the dot with the boundary
@@ -46,6 +55,17 @@ int main() {
         assert(dot(side, camera(sign * 511, 1024)) < 0);
         assert(dot(side, camera(sign * 513, 1024)) > 0);
     }
+    const auto tilted = [](double y, double z) {
+        return std::array{0.0, .8*y + .6*z, .8*z - .6*y};
+    };
+    const auto bottom_length = std::hypot(1024., 224.);
+    const auto bottom = cull::widened_bottom_normal(tilted(1024./bottom_length, -224./bottom_length),
+                                                   tilted(0., -1.));
+    const auto edge = 224. + 448. * 8. / 45.;
+    assert(std::abs(dot(bottom,bottom) - 1) < 1e-12);
+    assert(std::abs(dot(bottom,tilted(edge,1024.))) < 1e-12);
+    assert(dot(bottom,tilted(edge-.0625,1024.)) < 0);
+    assert(dot(bottom,tilted(edge+.0625,1024.)) > 0);
 }
 ''')
     binary = tmp_path / 'scene-cull'

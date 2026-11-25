@@ -354,21 +354,26 @@ bool Painter::encode_passes(WGPUCommandEncoder encoder, Streams streams,
 bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::span<const ScenePass> passes) const {
     if (passes.empty()) return false;
     const auto size = std::uint64_t{vertex_count} * sizeof(Vertex);
-    const auto available = streams.vertices ? wgpuBufferGetSize(streams.vertices) : 0;
-    const auto offset = streams.vertex_offset;
-    if (streams.previous && size > wgpuBufferGetSize(streams.previous)) return false;
+    const auto has_vertex_range = [size](WGPUBuffer buffer, std::uint64_t offset) {
+        if (!buffer || offset%4) return false;
+        const auto available = wgpuBufferGetSize(buffer);
+        return offset<=available && size<=available-offset &&
+            (wgpuBufferGetUsage(buffer)&WGPUBufferUsage_Vertex);
+    };
+    if (streams.previous && !has_vertex_range(streams.previous,0)) return false;
+    bool has_draws=false;
     for (const auto &entry:passes) {
         const auto &target=entry.target;
         if (!target.color || !target.depth ||
-            (target.load!=WGPULoadOp_Clear && target.load!=WGPULoadOp_Load) ||
-            (!entry.draws.empty() && (offset%4 || offset>available || size>available-offset))) return false;
+            (target.load!=WGPULoadOp_Clear && target.load!=WGPULoadOp_Load)) return false;
+        has_draws |= !entry.draws.empty();
         for (const auto &draw:entry.draws) {
             if (!draw.material || !draw.count || draw.count%3 || draw.first>vertex_count ||
                 draw.count>vertex_count-draw.first || static_cast<unsigned>(draw.paint)>=pipelines_.size() ||
                 !draw.policy.valid()) return false;
         }
     }
-    return true;
+    return !has_draws || has_vertex_range(streams.vertices,streams.vertex_offset);
 }
 
 bool Painter::encode_recordings(WGPUCommandEncoder encoder, std::span<const RecordingView> ordered) const {

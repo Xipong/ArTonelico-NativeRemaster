@@ -141,10 +141,11 @@ def inputs(root: Path, *, late_reader=False):
     # candidates. The private pipe census still owns only 263/265.
     changed = insert(changed, '\n}\nvoid finish_tim2(const Cpu &c)',
                      '\n    if (id) at1_pipe_material_census::source_begin(c,id->value);', before=True)
+    receipt = "    return {'format':FORMAT,'slice':profile,'elf_sha256':digest(raw),\n"
     hook = insert(composer, 'from instrument_hse_dma_units import shadow_flush\n', 'import instrument_pipe_material_census\n')
-    hook = insert(hook, "    return {'format':FORMAT,'elf_sha256':digest(raw),\n",
+    hook = insert(hook, receipt,
                   '    instrument_pipe_material_census.augment(source, raw, files)\n', before=True)
-    hook = insert(hook, "    return {'format':FORMAT,'elf_sha256':digest(raw),\n",
+    hook = insert(hook, receipt,
                   "            'pipe_instrumenter_sha256':digest(Path(instrument_pipe_material_census.__file__).read_bytes()),\n")
     extra = {}
     if late_reader:
@@ -152,7 +153,7 @@ def inputs(root: Path, *, late_reader=False):
         hook = insert(hook, 'import instrument_pipe_material_census\n', 'import instrument_late_material_owner\n')
         hook = insert(hook, '    instrument_pipe_material_census.augment(source, raw, files)\n',
                       '    instrument_late_material_owner.augment(source, raw, files)\n')
-        hook = insert(hook, "    return {'format':FORMAT,'elf_sha256':digest(raw),\n",
+        hook = insert(hook, receipt,
                       "            'late_material_instrumenter_sha256':digest(Path(instrument_late_material_owner.__file__).read_bytes()),\n")
         extra = late.inputs(root)
     return {ASSETS: (asset, changed), COMPOSER: (composer, hook), **extra}

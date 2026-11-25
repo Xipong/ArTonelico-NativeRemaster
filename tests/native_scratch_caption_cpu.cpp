@@ -236,6 +236,53 @@ int main(int argc,char**argv){try{
   }
  }
  at1_widescreen::wide_party=false;
+ // The System heading is the shared title wrapper's centred atlas sprite.
+ // Its writer can cross the budget deadline while emitting the final
+ // straight-line 60 instructions, before this packet's original DMA runs.
+ // A completed packet must not depend on the budget left at its metadata hook.
+ for (unsigned bank : {0u,1u}) for (bool tight : {false,true}) {
+  ++cases;
+  constexpr unsigned widget=0x419760, sprite=0x411ce0, owner=0x1600100;
+  const unsigned base=kScratchpadBase+bank*8192;
+  put(widget+8,std::uint16_t(10));
+  put(owner-100,0x418170u);put(owner,widget);put(owner+8,0u);
+  put(owner+96,1u);put(owner+100,0x426c90u);put(owner+108,20u<<16|209u);
+  put(outer-16,std::uint64_t(0x118b90));
+  put(outer+2216,std::uint64_t(0x1163f4));put(outer+2224,std::uint64_t(owner));
+  put(outer+2256,std::uint64_t(0x11907c));put(outer+2272,std::uint64_t(0x11e4e8));
+  put(outer+2288,std::uint64_t(owner));put(outer+2304,std::uint64_t(0x11e430));
+  put(outer+2320,std::uint64_t(owner));put(outer+2336,std::uint64_t(0x2bfb88));
+  const unsigned slot=0xadeae0+unsigned(ld16(sprite))*320;
+  put(slot,std::int32_t(64));put(slot+16,std::uint16_t(0));
+  put(slot+26,std::uint16_t(64));put(slot+32,0x20058dc5e2410200ull);
+  put(ctx,base);put(ctx+4,base);put(ctx+48,0u);put(ctx+64,bank);put(ctx+100,0);
+  Cpu c{};c.budget=tight?64:100000;c.r[28].d[0]=at1_texture_label_binding.global_pointer;
+  c.r[29].d[0]=outer-32;c.r[31].d[0]=0x114a70;c.r[21].d[0]=widget;c.r[23].d[0]=ctx;
+  c.r[22].d[0]=1728*16;c.r[30].d[0]=1824*16;c.r[4].d[0]=ctx;c.r[5].d[0]=sprite;
+  c.r[6].d[0]=(1728+130-84/2)*16;c.r[7].d[0]=(1824+19)*16;
+  std::memcpy(before.data(),g_ram,kRamSize);std::memcpy(before_spr.data(),g_spr,kScratchpadSize);
+  auto original=c;caption_aot::run_original(original);
+  check((original.budget < -8)==tight && ld32(ctx+48)==5 && ld32(ctx)==base+80);
+  std::memcpy(expected.data(),g_ram,kRamSize);std::memcpy(expected_spr.data(),g_spr,kScratchpadSize);
+  std::memcpy(g_ram,before.data(),kRamSize);std::memcpy(g_spr,before_spr.data(),kScratchpadSize);
+  scratch_revision::invalidate();at1::native_packets::reset();
+  auto native=c;caption_aot::run_native(native);
+  check(!std::memcmp(&original,&native,sizeof c));check(!std::memcmp(expected.data(),g_ram,kRamSize));
+  check(!std::memcmp(expected_spr.data(),g_spr,kScratchpadSize) && submits==0);
+  const auto prev=gif::native_deliveries;
+  native.r[4].d[0]=ctx;native.r[31].d[0]=0x123456;
+  caption_aot::unit_0001(native,259,0);
+  check(gif::last_bytes.size()==80 && !std::memcmp(gif::last_bytes.data(),expected_spr.data()+bank*8192,80));
+  if (gif::native_deliveries!=prev+1)
+   throw std::runtime_error(tight?"complete System heading lost at budget deadline":"System heading fixture not admitted");
+  check(gif::last_message.claim_count==1 && gif::last_message.claims[0].offset==0);
+  check(ld32(ctx)==kScratchpadBase+(bank^1)*8192 && ld32(ctx+48)==0);
+  at1::native_ui::Canvas canvas;
+  check(at1::native_packets::take(gif::last_message.claims[0].token,gif::last_bytes,canvas));
+  check(canvas.width==154 && canvas.height==32 && canvas.x==53 && canvas.y==19);
+  check(std::any_of(canvas.rgba.begin(),canvas.rgba.end(),[](auto p){return p>>24;}));
+  ++accepted;++claims;
+ }
  if(argc==4){std::ofstream out(argv[3],std::ios::binary);auto word=[&](unsigned v){out.write(reinterpret_cast<const char*>(&v),4);};word(unsigned(captures.size()));for(const auto&v:captures){word(v.x);word(v.y);word(v.width);word(v.height);word(v.raster_scale);for(auto p:v.rgba)word(p);}check(bool(out));}
  std::cout<<"PASS "<<checks<<" checks "<<cases<<" cases "<<accepted<<" native DMA sidecars / "<<claims<<" claims; actual retail producer/flush and actual deliver; guest bytes unchanged\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

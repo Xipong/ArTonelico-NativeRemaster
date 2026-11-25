@@ -31,8 +31,8 @@ std::vector<Store> routed;
 std::vector<std::uint8_t> before_read, expected;
 std::uint64_t clock = 10000, stores = 0, last_offset = 0;
 std::size_t last_size = 0;
-unsigned checks = 0, reads = 0, probes = 0, callbacks = 0, completions = 0, wakes = 0, switches = 0, blocks = 0;
-bool ready = true, fail = false, short_read = false, have_thread = false;
+unsigned checks = 0, reads = 0, callbacks = 0, completions = 0, wakes = 0, switches = 0, blocks = 0;
+bool fail = false, short_read = false, have_thread = false;
 k::Thread waiter{};
 void check(bool value, const char *why) { ++checks; if (!value) throw std::runtime_error(why); }
 std::uint8_t pattern(std::uint64_t at) { return static_cast<std::uint8_t>(at * 13 + at / 257); }
@@ -40,21 +40,23 @@ void stage(std::uint64_t at, void *out, std::size_t n) {
     ++reads; last_offset = at; last_size = n;
     check(std::equal(before_read.begin(), before_read.end(), iop::g_ram), "no guest publication before backing read");
     auto *p = static_cast<std::uint8_t *>(out);
-    for (std::size_t i = 0; i < n; ++i) p[i] = short_read && i >= 17 ? 0 : pattern(at + i);
+    const auto available = short_read ? std::min<std::size_t>(17, n) : n;
+    for (std::size_t i = 0; i < available; ++i) p[i] = pattern(at + i);
+    if (short_read) throw std::runtime_error("short installed read");
     if (fail) throw std::runtime_error("backing read failed after staging bytes");
 }
 void clear() {
     std::fill_n(iop::g_ram, iop::kRamSize, 0xa5);
     before_read.assign(iop::g_ram, iop::g_ram + iop::kRamSize);
-    expected = before_read; routed.clear(); stores = 0; reads = 0; probes = 0;
+    expected = before_read; routed.clear(); stores = 0; reads = 0;
     callbacks = completions = wakes = switches = blocks = 0;
-    scheduled.clear(); iop::g_watch_hi = 0; fail = short_read = have_thread = false; ready = true;
+    scheduled.clear(); iop::g_watch_hi = 0; fail = short_read = have_thread = false;
 }
 void want(std::uint32_t dst, std::uint64_t offset, std::size_t n) {
     expected = before_read;
     for (std::size_t i = 0; i < n; ++i) {
         const auto a = dst + static_cast<std::uint32_t>(i);
-        const auto v = short_read && i >= 17 ? 0 : pattern(offset + i);
+        const auto v = pattern(offset + i);
         if (iop::phys(a) < 0x00800000u) expected[iop::phys(a) & (iop::kRamSize - 1)] = v;
     }
 }
@@ -63,7 +65,7 @@ void published(std::uint32_t dst, std::uint64_t offset, std::size_t n) {
     std::vector<Store> want_routed;
     for (std::size_t i = 0; i < n; ++i) {
         const auto a = dst + static_cast<std::uint32_t>(i);
-        if (iop::phys(a) >= 0x00800000u) want_routed.push_back({a, short_read && i >= 17 ? std::uint8_t{0} : pattern(offset + i)});
+        if (iop::phys(a) >= 0x00800000u) want_routed.push_back({a, pattern(offset + i)});
     }
     check(routed == want_routed, "fallback preserves all non-RAM addresses and byte order");
     const auto p = iop::phys(dst);
@@ -74,9 +76,6 @@ void completed() { check(std::equal(expected.begin(), expected.end(), iop::g_ram
 iop::Cpu call(const char *lib, std::uint32_t index, std::array<std::uint32_t, 4> args = {}) {
     iop::Cpu c{}; std::copy(args.begin(), args.end(), c.r + 4); c.r[2] = 0x5c5c5c5c;
     hles.at({lib, index})(c); return c;
-}
-bool same_job(const k::Job &a, const k::Job &b) {
-    return a.kind == b.kind && a.a == b.a && a.b == b.b && a.c == b.c && a.d == b.d;
 }
 std::vector<std::uint8_t> saved(bool fsv) {
     ps2::state::Writer s; s.set_version(12);
@@ -90,25 +89,24 @@ std::uint64_t rtc_seconds() { return 0; }
 void watch_span(std::uint32_t, std::uint32_t, const char *) {}
 }
 namespace ps2::disc {
-bool is_native_data() { return true; }
-// This fixture exercises the retained staging and routing contract. The real
-// native transfer fixture links disc.cpp/Layout instead of this controlled source.
-bool read_native_bytes(std::uint64_t, std::size_t, const ByteSink &) { return false; }
+// The controlled installed reader publishes only after the entire read.
+void read_native_bytes(std::uint64_t offset, std::size_t n, const ByteSink &sink) {
+    std::vector<std::uint8_t> bytes(n);
+    fixture::stage(offset, bytes.data(), n);
+    sink(0, bytes.data(), n);
+}
 bool read_native_movie(std::uint32_t, std::uint32_t, const ByteSink &) { return false; }
 std::optional<Entry> find(const std::string &path) {
     return path == "cdrom0:DATA.BIN" ? std::optional<Entry>{{31, ps2::iop::kRamSize + 37, false}} : std::nullopt;
 }
-std::optional<Entry> find(const std::string &path, int) { return find(path); }
-std::uint32_t layer1_start() { return 0; }
-bool ready(std::uint32_t, std::uint32_t) { ++fixture::probes; return fixture::ready; }
-bool read(std::uint32_t sector, std::uint32_t count, void *out) {
-    fixture::stage(std::uint64_t{sector} * kSector, out, std::size_t{count} * kSector);
-    return !fixture::short_read;
-}
 void read_native_file(const Entry &entry, std::uint64_t offset, void *out, std::size_t n) {
     fixture::stage(std::uint64_t(entry.sector) * kSector + offset, out, n);
 }
-bool read_native_file(const Entry &, std::uint64_t, std::size_t, const ByteSink &) { return false; }
+void read_native_file(const Entry &entry, std::uint64_t offset, std::size_t n, const ByteSink &sink) {
+    std::vector<std::uint8_t> bytes(n);
+    read_native_file(entry, offset, bytes.data(), n);
+    sink(0, bytes.data(), n);
+}
 bool read_file(const std::string &, std::size_t, std::vector<std::uint8_t> &) { return false; }
 }
 namespace ps2::iop {
@@ -196,18 +194,19 @@ void asynchronous(bool fsv) {
     want(dst, offset, sectors * ps2::disc::kSector);
     if (!fsv) { call("cdvdman", 37, {0x12340, 0, 0, 0}); have_thread = true; waiter.id = 7; }
     start(fsv, dst, sectors);
-    check(scheduled.size() == 1 && reads == 0 && stores == 0 && probes == 1, "submission probes but does not read or publish");
+    check(scheduled.size() == 1 && reads == 0 && stores == 0, "submission schedules one job without reading or publishing");
     const auto first = scheduled.front();
     check(first.at == clock + 400 + sectors * (fsv ? 200 : 250), "original read delay");
     check(first.job.kind == (fsv ? k::kJobFsvIopRead : k::kJobCdRead) && first.job.a == 31 && first.job.b == sectors && first.job.c == dst, "original serialized job payload");
     if (!fsv) { call("cdvdman", 11); check(blocks == 1 && k::cd_busy(), "sync waiter blocks while busy"); }
     const auto state = saved(fsv);
-    clock = first.at; scheduled.clear(); ready = false; jobs.at(first.job.kind)(first.job);
-    check(scheduled.size() == 1 && same_job(first.job, scheduled[0].job) && scheduled[0].at == clock + 1000, "not-ready retries same job after 1000 us");
-    check(reads == 0 && !stores && !callbacks && !completions && !wakes && saved(fsv) == state, "retry does not publish or finish");
-    clock = scheduled[0].at; scheduled.clear(); ready = true; fail = true; bool threw = false;
+    clock = first.at;
+    scheduled.clear();
+    fail = true;
+    bool threw = false;
     try { jobs.at(first.job.kind)(first.job); } catch (const std::runtime_error &) { threw = true; }
-    check(threw && reads == 1 && !stores && !callbacks && !completions && !wakes, "failed staged job does not finish or dispatch");
+    check(threw && reads == 1 && !stores && !callbacks && !completions && !wakes && scheduled.empty(),
+          "failed staged job does not finish, dispatch or reschedule");
     check(std::equal(before_read.begin(), before_read.end(), iop::g_ram) && saved(fsv) == state, "failed staged job keeps RAM and saved state");
     // Explicit fixture re-invocation, not a newly invented production retry.
     fail = false; jobs.at(first.job.kind)(first.job); published(dst, offset, sectors * ps2::disc::kSector);
@@ -216,10 +215,23 @@ void asynchronous(bool fsv) {
     for (const auto address : {0x801ffff1u, 0x007ffff1u, 0x1f800000u, 0x1f801c00u, 0xfffffff0u}) {
         clear(); k::install_cdvd(); k::install_cdvdfsv();
         iop::g_watch_hi = address == 0x801ffff1u ? 1 : 0;
-        short_read = address == 0x1f801c00u; want(address, offset, ps2::disc::kSector);
-        start(fsv, address, 1); const auto j = scheduled.back().job; scheduled.clear(); jobs.at(j.kind)(j);
+        want(address, offset, ps2::disc::kSector);
+        start(fsv, address, 1);
+        const auto job = scheduled.back().job;
+        scheduled.clear();
+        if (address == 0x1f801c00u) {
+            short_read = true;
+            bool rejected = false;
+            try { jobs.at(job.kind)(job); } catch (const std::runtime_error &) { rejected = true; }
+            check(rejected && reads == 1 && !stores && routed.empty() && !completions && scheduled.empty(),
+                  "short installed read never publishes, completes or retries a routed write");
+            check(std::equal(before_read.begin(), before_read.end(), iop::g_ram), "short read leaves RAM intact");
+            short_read = false;
+        }
+        const auto prior_reads = reads;
+        jobs.at(job.kind)(job);
         published(address, offset, ps2::disc::kSector);
-        check(reads == 1, "fallback keeps single source read, including legacy false/zero-padded result");
+        check(reads == prior_reads + 1, "routed destination reads installed bytes exactly once per attempt");
     }
 }
 void stream() {

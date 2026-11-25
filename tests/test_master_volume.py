@@ -7,6 +7,7 @@ class MasterVolume(unittest.TestCase):
   code=r'''
 #include "stretch.hpp"
 #include "at1_system_menu.hpp"
+#include <algorithm>
 #include <cassert>
 #include <array>
 #include <cmath>
@@ -34,9 +35,11 @@ int main(){
  assert(out[1022]==32767&&out[1023]==-32768);
  pipe.request_volume(-1);assert(pipe.volume_requested()==0);
  pipe.request_volume(101);assert(pipe.volume_requested()==100);
- // Final gain never changes producer consumption or source timing.
+ // Launch trim affects callback PCM from the first block, not the producer,
+ // its timing or the pre-gain diagnostic dump.
  PipeConfig config;config.stretch=false;
- SoundPipe a(config),b(config);b.request_volume(25);
+ SoundPipe a(config);config.master_volume=25;SoundPipe b(config);
+ b.device_tap.on=true;b.heard_tap.on=true;
  std::array<std::int16_t,960> pcm{},left{},right{};
  for(unsigned i=0;i<480;++i){pcm[2*i]=16000;pcm[2*i+1]=-8000;}
  for(int block=0;block<30;++block){
@@ -44,6 +47,11 @@ int main(){
    a.push(pcm.data(),480,t);b.push(pcm.data(),480,t);
    a.frame(t);b.frame(t);
    a.render(left.data(),480,t);b.render(right.data(),480,t);
+   assert(left==pcm);
+   for(unsigned i=0;i<480;++i){assert(right[2*i]==4000);assert(right[2*i+1]==-2000);}
+   std::vector<std::int16_t> pre_gain,callback;
+   b.device_tap.take(pre_gain);b.heard_tap.take(callback);
+   assert(std::ranges::equal(pre_gain,pcm)&&std::ranges::equal(callback,right));
    assert(a.queued_ms()==b.queued_ms()&&a.tempo()==b.tempo());
    assert(a.stats().played==b.stats().played&&a.stats().silence==b.stats().silence);
  }

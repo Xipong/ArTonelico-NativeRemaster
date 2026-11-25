@@ -21,7 +21,7 @@ int main(){try{
   Message m;check(seal(bank,bytes,m));check(m.claim_count==64 && valid_message(m));
   check(!pending_count(bank/8192) && queued_count()==64);check(m.packet==bytes);
   std::uint64_t previous=0;at1::native_ui::Canvas c;
-  for(unsigned i=0;i<64;++i){check(m.claims[i].offset==i*80 && m.claims[i].token>previous);previous=m.claims[i].token;
+  for(unsigned i=0;i<64;++i){check(m.claims[i].offset==i*80 && m.claims[i].qwc==5 && m.claims[i].token>previous);previous=m.claims[i].token;
    check(take(m.claims[i].token,packet(i*80),c));check(!take(m.claims[i].token,packet(i*80),c));}
   check(!queued_count());check(!seal(bank,bytes,m));
  }
@@ -47,10 +47,14 @@ int main(){try{
  clean();stamp(0);stamp(80);check(stage(0,packet(0),canvas()));check(stage(80,packet(80),canvas()));check(seal(0,bytes,m));
  for(unsigned why=0;why<8;++why){auto bad=m;
   if(why==0)bad.claim_count=65;if(why==1)bad.claim_count=0;
-  if(why==2)bad.claims[0].reserved=1;if(why==3)bad.claims[0].offset=1;
+  if(why==2)bad.claims[0].qwc=2;if(why==3)bad.claims[0].offset=1;
   if(why==4)bad.claims[1].offset=64;if(why==5)bad.claims[1].token=bad.claims[0].token;
   if(why==6)bad.qwc=513;if(why==7)bad.claims[0].token=0;
   check(!valid_message(bad));}
+ // A claim cannot reach past the end from its offset or exceed the whole DMA.
+ for(const auto qwc:{m.qwc,m.qwc+1}){
+  auto bad=m;bad.claims[1].qwc=qwc;check(!valid_message(bad));
+ }
  auto malformed=m;malformed.claim_count=0xffffffff;drop_message(malformed);check(!queued_count());
  // Saturation issues UINT64_MAX once and never recycles, including reset.
  clean();stamp(0);stamp(80);next_token=std::numeric_limits<std::uint64_t>::max();

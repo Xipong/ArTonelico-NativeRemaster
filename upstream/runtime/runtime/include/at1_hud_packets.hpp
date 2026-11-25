@@ -12,11 +12,17 @@
 #include <optional>
 #include <span>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace at1::hud_packets {
 inline constexpr unsigned bank_bytes=8192, capacity=256;
-enum class Family : std::uint32_t { party=1, encounter=2, burst=3, dialogue_advance=4, portrait_left=5, portrait_right=6, encounter_retired=7 };
+enum class Family : std::uint32_t { party=1, encounter=2, burst=3, dialogue_advance=4, portrait_left=5, portrait_right=6, encounter_retired=7, party_burst_fill=8, party_card=9, party_bar=10, party_burst_frame=11 };
+constexpr bool scene_party(Family f) {
+    return f==Family::party_burst_fill || f==Family::party_burst_frame || f==Family::party_card || f==Family::party_bar;
+}
+constexpr bool scene_party_card(Family f) {return f==Family::party_card || f==Family::party_bar;}
+inline constexpr unsigned party_capacity=160;
 constexpr int portrait_dx(Family f) noexcept {
     return f==Family::portrait_left ? -80 : f==Family::portrait_right ? 80 : 0;
 }
@@ -31,10 +37,11 @@ struct PortraitTicket {
 struct Vertex {
     std::uint32_t offset{}, owner{};
     Family family=Family::party;
-    std::uint32_t reserved{}; // portrait endpoint count; opt-in encounter retirement ordinal
+    std::uint32_t reserved{}; // portrait endpoint count or encounter/Burst part ordinal
     std::uint64_t original{}, actual{}, frame{}, epoch{};
     ui_coordinates::DisplayMetrics display{};
     PortraitTicket portrait{};
+    std::uint64_t scene_invocation{};
 };
 struct Claims {
     std::uint32_t count{}, reserved{};
@@ -48,32 +55,94 @@ inline std::atomic<FrameProvider> frame_provider{nullptr};
 inline std::uint64_t source_frame(){const auto fn=frame_provider.load(std::memory_order_acquire);return fn?fn():0;}
 inline std::atomic<std::uint64_t> epoch{1};
 inline std::uint64_t next_serial=1;
-struct Pending {Vertex vertex;ps2::scratch_revision::LaneSnapshot revision;ps2::scratch_revision::Snapshot packet;};
+using SpritePacket = std::array<std::uint8_t,80>;
+inline constexpr std::uint64_t burst_fill_tag=0x8400000000008001ull, burst_fill_regs=0xf5353160ull;
+inline constexpr std::uint64_t party_bar_tag=0x4400000000008001ull, party_bar_regs=0x5510;
+constexpr unsigned packet_size(Family f) {return f==Family::party_bar?48:80;}
+constexpr unsigned first_xyz(Family f) {return f==Family::party_bar?32:48;}
+constexpr unsigned last_xyz(Family f) {return f==Family::party_bar?40:64;}
+struct Pending {
+    Vertex vertex;
+    ps2::scratch_revision::LaneSnapshot revision;
+    ps2::scratch_revision::Snapshot packet;
+    SpritePacket bytes;
+    std::array<ps2::scratch_revision::LaneSnapshot,6> bar{};
+};
 inline std::mutex mutex;
+struct ScenePartyTicket {
+    std::uint64_t invocation{}, frame{}, epoch{};
+    ui_coordinates::DisplayMetrics display{};
+    bool operator==(const ScenePartyTicket &) const = default;
+};
+struct PartyCanvas {ScenePartyTicket ticket; unsigned ordinal; bool card;};
+inline thread_local const PartyCanvas *active_party_canvas=nullptr;
+class PartyCanvasScope {
+    const PartyCanvas *previous_;
+public:
+    explicit PartyCanvasScope(const PartyCanvas *part):previous_(std::exchange(active_party_canvas,part)) {}
+    ~PartyCanvasScope() {active_party_canvas=previous_;}
+};
+struct PartyRoster {ScenePartyTicket ticket{}; unsigned count{};};
+// One source invocation per picture. This is a receipt for issued commands,
+// not renderer admission. No render callback or extra flush on EE Return.
+inline std::array<PartyRoster,4> party_rosters{};
+inline std::uint64_t party_consumed{};
+inline bool begin_party(const ScenePartyTicket &t) {
+    std::lock_guard lock(mutex);
+    if (!t.frame || t.frame<=party_consumed || t.epoch!=epoch.load(std::memory_order_relaxed)) return false;
+    auto &slot=party_rosters[t.frame%party_rosters.size()];
+    if (slot.ticket.frame>=t.frame) {
+        if (slot.ticket.frame==t.frame) slot.count=0,slot.ticket.invocation=0;
+        return false;
+    }
+    slot={t,0};
+    return true;
+}
+inline void publish_party(const ScenePartyTicket &t,unsigned count) {
+    std::lock_guard lock(mutex);
+    auto &slot=party_rosters[t.frame%party_rosters.size()];
+    if (t.frame>party_consumed && slot.ticket==t && count<=party_capacity) slot.count=count;
+}
+inline PartyRoster take_party(std::uint64_t frame) {
+    std::lock_guard lock(mutex);
+    if (!frame || frame<=party_consumed) return {};
+    party_consumed=frame;
+    auto &slot=party_rosters[frame%party_rosters.size()];
+    if (slot.ticket.frame!=frame || slot.ticket.epoch!=epoch.load(std::memory_order_relaxed)) return {};
+    return std::exchange(slot,{});
+}
 inline std::array<std::uint64_t,128> issued{};
 // Keep only written lanes, in source offset order. Restaging a lane replaces
 // its witness; the physical lane count still bounds each bank.
 inline std::array<std::vector<Pending>,2> pending;
 inline bool family_valid(Family f) {
     return f==Family::party || f==Family::encounter || f==Family::burst || f==Family::dialogue_advance ||
-        f==Family::encounter_retired || portrait_dx(f);
+        f==Family::encounter_retired || scene_party(f) || portrait_dx(f);
 }
-constexpr bool whole_packet(Family f) {return portrait_dx(f) || f==Family::encounter_retired;}
+constexpr bool whole_packet(Family f) {return portrait_dx(f) || f==Family::encounter_retired || scene_party(f);}
 inline bool valid(const Vertex &v,unsigned bytes) {
-    const bool portrait=portrait_dx(v.family)!=0;
-    const unsigned count=v.reserved/2;
-    return !(v.offset&7u) && bytes>=8 && v.offset<=bytes-8 && v.owner &&
-        (portrait ? v.reserved<=capacity && !(v.reserved&1) && v.portrait.invocation &&
-                    v.portrait.portrait_count && v.portrait.portrait_count<count && v.portrait.ordinal<count &&
-                    v.original==v.actual : v.portrait==PortraitTicket{} &&
-                    (v.family==Family::encounter_retired ? (v.reserved>=1 && v.reserved<=3 && v.original==v.actual) : !v.reserved)) &&
-        family_valid(v.family) && v.frame && v.epoch && ui_coordinates::valid(v.display);
+    if ((v.offset&7u) || bytes<8 || v.offset>bytes-8 || !v.owner || !family_valid(v.family) ||
+        !v.frame || !v.epoch || !ui_coordinates::valid(v.display)) return false;
+    if (scene_party(v.family))
+        return v.scene_invocation && v.reserved<party_capacity && v.portrait==PortraitTicket{} && v.original==v.actual;
+    if (v.scene_invocation) return false;
+    if (portrait_dx(v.family)) {
+        const unsigned count=v.reserved/2;
+        return v.reserved<=capacity && !(v.reserved&1) && v.portrait.invocation &&
+               v.portrait.portrait_count && v.portrait.portrait_count<count && v.portrait.ordinal<count &&
+               v.original==v.actual;
+    }
+    return v.portrait==PortraitTicket{} && (v.family==Family::encounter_retired ?
+        v.reserved>=1 && v.reserved<=3 && v.original==v.actual : !v.reserved);
 }
 inline bool same_owner(const Vertex &a,const Vertex &b) {
     return a.owner==b.owner && a.family==b.family && a.frame==b.frame && a.epoch==b.epoch && a.display==b.display;
 }
 inline bool same_sprite(const Vertex &a,const Vertex &b) {
-    return same_owner(a,b) && (a.family!=Family::encounter_retired || (a.reserved==b.reserved && b.offset==a.offset+16)) &&
+    return same_owner(a,b) && (!scene_party(a.family) ||
+           (a.scene_invocation && a.scene_invocation==b.scene_invocation && a.reserved==b.reserved &&
+            b.offset==a.offset+last_xyz(a.family)-first_xyz(a.family))) &&
+           (a.family!=Family::encounter_retired || (a.reserved==b.reserved && b.offset==a.offset+16)) &&
            (!portrait_dx(a.family) ||
            (a.portrait.invocation && a.reserved==b.reserved && a.portrait==b.portrait && b.offset==a.offset+16));
 }
@@ -93,32 +162,54 @@ inline void discard_range(unsigned offset,std::size_t bytes) {
     for(unsigned b=offset/bank_bytes;b<=(offset+bytes-1)/bank_bytes;++b)pending[b].clear();
 }
 inline void discard_pending() {discard_range(0,2*bank_bytes);}
+inline void on_kernel_yield() {
+    std::lock_guard lock(mutex);
+    // Completed scene parts are bound to all 80 original packet bytes, not
+    // a suspended writer stack. The DMA seal still verifies every lane.
+    for (auto &bank : pending)
+        std::erase_if(bank, [](const Pending &item) {
+            return !portrait_dx(item.vertex.family) && !scene_party(item.vertex.family);
+        });
+}
 inline bool has_staged(unsigned bank) {std::lock_guard lock(mutex);return !pending[bank].empty();}
 inline void reset() {
     std::lock_guard lock(mutex);
     for(auto &bank:pending)bank.clear();
     issued={};
+    party_rosters={};
+    party_consumed=0;
     auto value=epoch.load(std::memory_order_relaxed);
     if(value==UINT64_MAX){enabled.store(false);return;}
     epoch.store(value+1,std::memory_order_release);
 }
 // Called AFTER an authenticated original store. A byte-identical rewrite
 // changes its lane revision and cannot resurrect this witness at DMA time.
-inline bool stage(Vertex value, ps2::scratch_revision::Snapshot packet={}) {
+inline bool stage(Vertex value, ps2::scratch_revision::Snapshot packet={}, const SpritePacket *bytes=nullptr) {
     // A producer that owns a multi-sprite invocation supplies its birth
     // epoch. Never relabel its delayed stores after reset.
     if(!value.epoch)value.epoch=epoch.load(std::memory_order_acquire);
     if(!enabled.load(std::memory_order_acquire) || !valid(value,2*bank_bytes))return false;
+    if (scene_party(value.family)!=bool(bytes)) return false;
+    const auto bar=value.family==Family::party_bar;
     const auto revision=ps2::scratch_revision::snapshot64(value.offset);
     if(!ps2::scratch_revision::matches64(revision) || (whole_packet(value.family) &&
-       (!ps2::scratch_revision::matches(packet) || (value.offset!=packet.offset+48 && value.offset!=packet.offset+64))))return false;
+       ((!bar && !ps2::scratch_revision::matches(packet)) ||
+        (value.offset!=packet.offset+first_xyz(value.family) && value.offset!=packet.offset+last_xyz(value.family)))))return false;
     std::lock_guard lock(mutex);
     if(value.epoch!=epoch.load(std::memory_order_relaxed) || !enabled.load(std::memory_order_relaxed))return false;
     auto &bank=pending[value.offset/bank_bytes];
     const auto slot=std::lower_bound(bank.begin(),bank.end(),value.offset,
         [](const Pending &item,unsigned offset){return item.vertex.offset<offset;});
-    if(slot!=bank.end() && slot->vertex.offset==value.offset)*slot=Pending{value,revision,packet};
-    else try {bank.insert(slot,Pending{value,revision,packet});}
+    Pending item{value,revision,packet,bytes?*bytes:SpritePacket{}};
+    if (bar) {
+        if ((packet.offset&15) || packet.offset%bank_bytes>bank_bytes-48) return false;
+        for (unsigned i=0;i<item.bar.size();++i) {
+            item.bar[i]=ps2::scratch_revision::snapshot64(packet.offset+8*i);
+            if (!ps2::scratch_revision::matches64(item.bar[i])) return false;
+        }
+    }
+    if(slot!=bank.end() && slot->vertex.offset==value.offset)*slot=item;
+    else try {bank.insert(slot,item);}
          catch(const std::bad_alloc &) {bank.clear();return false;}
     return true;
 }
@@ -133,8 +224,12 @@ inline void seal(unsigned offset,std::span<const std::uint8_t> bytes,Claims &out
         const auto &v=item.vertex;
         if(!enabled.load(std::memory_order_acquire) || v.epoch!=epoch.load(std::memory_order_acquire) ||
            !ps2::scratch_revision::matches64(item.revision) || v.offset<offset || v.offset-offset+8>bytes.size())continue;
-        if(whole_packet(v.family) && (!ps2::scratch_revision::matches(item.packet) ||
-           item.packet.offset<offset || item.packet.offset-offset+80>bytes.size()))continue;
+        const auto size=packet_size(v.family);
+        if(whole_packet(v.family) && (item.packet.offset<offset || item.packet.offset-offset+size>bytes.size() ||
+            (v.family==Family::party_bar ? !std::ranges::all_of(item.bar, ps2::scratch_revision::matches64) :
+             !ps2::scratch_revision::matches(item.packet))))continue;
+        if(scene_party(v.family) && !std::equal(item.bytes.begin(),item.bytes.begin()+size,
+            bytes.data()+item.packet.offset-offset)) continue;
         std::uint64_t actual{};std::memcpy(&actual,bytes.data()+v.offset-offset,8);
         if(actual!=v.actual)continue;
         if(out.count==capacity){out.count=0;break;}
@@ -187,29 +282,42 @@ inline thread_local const Pair *active=nullptr;
 // Separate scope because the portrait is an ordered scene primitive, never
 // window HUD, even when this same packet walker authenticates its endpoints.
 inline thread_local const Pair *active_portrait=nullptr;
+inline thread_local const Pair *active_scene_party=nullptr;
 class Scope {
     const Pair *previous_;
     const Pair *previous_portrait_;
+    const Pair *previous_scene_party_;
 public:
-    explicit Scope(const Pair *p):previous_(active),previous_portrait_(active_portrait){
+    explicit Scope(const Pair *p):previous_(active),previous_portrait_(active_portrait),previous_scene_party_(active_scene_party){
         if(p&&!current(*p))p=nullptr;
         active_portrait=p&&portrait_dx(p->first.family)?p:nullptr;
-        active=p&&!active_portrait&&p->first.family!=Family::party&&p->first.family!=Family::encounter_retired?p:nullptr;
+        active_scene_party=p&&scene_party(p->first.family)?p:nullptr;
+        active=p&&!active_portrait&&!active_scene_party&&p->first.family!=Family::party&&p->first.family!=Family::encounter_retired?p:nullptr;
     }
-    ~Scope(){active=previous_;active_portrait=previous_portrait_;}
+    ~Scope(){active=previous_;active_portrait=previous_portrait_;active_scene_party=previous_scene_party_;}
 };
 // Per GIF walk, never retained across a fragmented/masked transfer. Both
 // endpoints must be authentic members of the same source owner and frame.
 class Walker {
     const std::uint8_t *bytes_=nullptr;
     const Claims *claims_=nullptr;
+    const std::uint8_t *party_tag_=nullptr;
+    bool party_bar_{};
     std::optional<Vertex> first_;
 public:
     Walker()=default;
     Walker(const std::uint8_t *bytes,const Claims &claims):bytes_(bytes),claims_(&claims){}
+    void begin_tag(const std::uint8_t *tag,unsigned remaining,std::uint64_t lo,std::uint64_t hi) {
+        party_bar_=remaining>=3 && lo==party_bar_tag && hi==party_bar_regs;
+        party_tag_=bytes_ && (party_bar_ || (remaining>=5 && lo==burst_fill_tag && hi==burst_fill_regs)) ? tag : nullptr;
+    }
     std::optional<Pair> endpoint(const std::uint8_t *word,std::uint64_t value,bool first) {
         const auto *v=bytes_&&claims_&&word>=bytes_?find(*claims_,unsigned(word-bytes_)):nullptr;
         if(!v || v->actual!=value || v->epoch!=epoch.load(std::memory_order_acquire)){first_.reset();return {};}
+        if(scene_party(v->family) && (!party_tag_ || party_bar_!=(v->family==Family::party_bar) ||
+           word!=party_tag_+(first?first_xyz(v->family):last_xyz(v->family)))) {
+            first_.reset();return {};
+        }
         if(first){first_=*v;return {};}
         auto a=std::move(first_);first_.reset();
         if(!a || !same_sprite(*a,*v))return {};

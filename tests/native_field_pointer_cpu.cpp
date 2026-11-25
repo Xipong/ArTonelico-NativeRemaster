@@ -83,8 +83,8 @@ int main(){
     c.r[31].w[0]=sweep_pc;f.walk.after_sweep(c,f.ram,30);
     f.ready(31);c=f.move();check(!f.walk.drive(c,f.ram,31),"blocked step stops");
     check(f.capture(31,true)&&f.click(31,true),"wide camera inverse");
-    f.ready(32);f.ram[0xadea6a]=129;c=f.move();check(!f.walk.drive(c,f.ram,32),"gamepad wins");
-    f.ram[0xadea6a]=128;
+    f.ready(32);c=f.move();c.r[2].d[0]=1; // stock 1C1988 detected stick/D-pad movement
+    check(!f.walk.drive(c,f.ram,32),"original manual movement wins");
     f.ready(33);c=f.move();check(!f.walk.drive(c,f.ram,33),"manual take-over retires goal");
     check(f.capture(33)&&f.click(33),"second goal");
     f.put(grid,2|(10u<<16)|(10u<<24));f.ready(34);

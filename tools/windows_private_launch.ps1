@@ -46,11 +46,28 @@ public static class ArTonelicoPrivateLaunch {
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetExitCodeProcess(IntPtr process,out uint code);
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool TerminateProcess(IntPtr process,uint code);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("shell32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern IntPtr CommandLineToArgvW(string command,out int count);
+    [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr memory);
     static void Require(bool ok,string operation) {
         if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error(),operation);
     }
-    public static Result Run(string exe,string command,string cwd,string log,int seconds,string liveStatus) {
+    static void RequirePacedOrAuthorized(string command,bool allowUnpaced) {
+        if (allowUnpaced) return;
+        int count;
+        IntPtr args=CommandLineToArgvW(command,out count);
+        Require(args!=IntPtr.Zero,"CommandLineToArgvW");
+        try {
+            for (int i=1;i<count;i++) {
+                string arg=Marshal.PtrToStringUni(Marshal.ReadIntPtr(args,i*IntPtr.Size));
+                if (arg=="--no-limit")
+                    throw new ArgumentException("Private launch with --no-limit requires JSON allow_unpaced: true. Use normal pacing for gameplay and timing checks.");
+            }
+        } finally { LocalFree(args); }
+    }
+    public static Result Run(string exe,string command,string cwd,string log,int seconds,string liveStatus,bool allowUnpaced) {
         if (seconds < 1 || seconds > 3600) throw new ArgumentOutOfRangeException("seconds");
+        RequirePacedOrAuthorized(command,allowUnpaced);
         string name="ArTonelico_"+Guid.NewGuid().ToString("N");
         IntPtr desktop=IntPtr.Zero,output=IntPtr.Zero,input=IntPtr.Zero;
         PI process=new PI();
@@ -116,7 +133,8 @@ public static class ArTonelicoPrivateLaunch {
     }
 }
 '@
+$allowUnpaced = ($cfg.allow_unpaced -is [bool]) -and $cfg.allow_unpaced
 $result = [ArTonelicoPrivateLaunch]::Run([string]$cfg.executable, [string]$cfg.command_line,
-    [string]$cfg.cwd, [string]$cfg.log, [int]$cfg.timeout_seconds, [string]$cfg.live_status)
+    [string]$cfg.cwd, [string]$cfg.log, [int]$cfg.timeout_seconds, [string]$cfg.live_status, $allowUnpaced)
 $result | ConvertTo-Json -Compress
 if ($result.timed_out -or $result.child_exit_code -ne 0) { exit 1 }

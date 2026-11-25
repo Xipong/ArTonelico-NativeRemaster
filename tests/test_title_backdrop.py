@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 
@@ -245,7 +246,8 @@ def test_title_aot_gif_commit_and_fallback(tmp_path, elf):
     tpl.write_bytes(b''.join(elf.read(addr, 16) for addr in (0x94b2e0, 0x94b300, 0x94b530)))
     rt = ROOT / 'upstream/runtime/runtime'
     exe = tmp_path / 'title-aot-gif'
-    subprocess.run([os.environ.get('AT1_TITLE_CXX', 'clang++'), '-std=c++20', '-O1', '-DPS2_GPU',
+    compiler = shlex.split(os.environ.get('AT1_TITLE_CXX') or os.environ.get('CXX') or 'clang++')
+    subprocess.run([*compiler, '-std=c++20', '-O1', '-DPS2_GPU',
                     '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                     *['-I'+str(p) for p in (tmp_path, rt/'src', rt/'include', ROOT/'native')],
                     str(ROOT / 'tests/title_backdrop_aot.cpp'), str(rt/'src/gs/gif.cpp'), '-o', str(exe)],

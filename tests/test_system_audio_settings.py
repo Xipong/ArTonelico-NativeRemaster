@@ -93,6 +93,7 @@ int main(int argc,char**argv){assert(argc==2);g_settings.path=argv[1];g_settings
  assert(!at1_player_settings::video_patch(at1_player_settings::Video{}).contains("audio_buffer"));
  auto env=at1_player_settings::audio_environment(at1_player_settings::Settings{});
  assert(env.at("PS2_AUDIO_BACKGROUND")=="play"&&env.at("PS2_AUDIO_BUFFER")=="1024");
+ assert(env.at("PS2_MASTER_VOLUME")=="100"); // no trim on a new profile
  env=at1_player_settings::audio_environment(at1_player_settings::Settings{{"background_audio","mute"},{"audio_buffer","256"}});
  assert(env.at("PS2_AUDIO_BACKGROUND")=="mute"&&env.at("PS2_AUDIO_BUFFER")=="256");
  for(auto bad:{"0","255","4096","1024x"}){bool fail=false;try{(void)at1_player_settings::audio_environment(at1_player_settings::Settings{{"audio_buffer",bad}});}catch(...){fail=true;}assert(fail);}

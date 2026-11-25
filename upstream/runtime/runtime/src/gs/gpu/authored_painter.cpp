@@ -1,5 +1,10 @@
 #include "hwdraw.hpp"
 #include "at1/wgpu_effect.hpp"
+#ifdef AT1_NATIVE_MODEL_SHADOW
+#include "model_shadow_motion.hpp"
+#include <cstdlib>
+#include <cstring>
+#endif
 
 #include <cmath>
 #include <exception>
@@ -39,6 +44,9 @@ struct ShadowTarget {
     }
 } shadow;
 #endif
+#ifdef AT1_NATIVE_MODEL_SHADOW
+ModelShadowMotion model_shadow;
+#endif
 }
 bool authored_scene_init(WGPUDevice device,WGPUQueue queue) {
 #ifdef AT1_HSE_SHADOW
@@ -48,6 +56,9 @@ bool authored_scene_init(WGPUDevice device,WGPUQueue queue) {
     return authored_renderer.init(device,queue,::at1::wgpu_scene::NearDepth::large);
 }
 void authored_scene_device_reset() {
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    model_shadow.reset();
+#endif
 #ifdef AT1_HSE_SHADOW
     shadow.release();
     shadow.device=nullptr;
@@ -93,6 +104,37 @@ bool draw_authored_shadow(const ::at1::effect_author::Group &group,std::uint64_t
         shadow.source=source; shadow.layout=layout;
         return true;
     } catch (const std::bad_alloc &) { return false; }
+}
+#endif
+
+#ifdef AT1_NATIVE_MODEL_SHADOW
+bool model_motion_enabled() {
+    static const bool enabled=[] {
+        const auto *value=std::getenv("AT1_MODEL_MOTION_SHADOW");
+        return value && std::strcmp(value,"1")==0;
+    }();
+    return enabled;
+}
+
+bool stage_model_motion(::at1::scene_transport::Stamp stamp,const at1_native_model_ingress::PoseWitness &pose,
+                        std::int64_t time_ns,const ::at1::effect_author::Group &group) {
+    return model_shadow.stage(stamp,pose,time_ns,group);
+}
+
+void reject_model_motion() noexcept {
+    model_shadow.reject();
+}
+
+void reset_model_motion() noexcept {
+    model_shadow.reset();
+}
+
+void seal_model_motion(::at1::scene_transport::Stamp stamp) noexcept {
+    model_shadow.seal(stamp);
+}
+
+std::optional<SealedModelPose> take_model_motion(::at1::scene_transport::Stamp stamp) noexcept {
+    return model_shadow.take(stamp);
 }
 #endif
 

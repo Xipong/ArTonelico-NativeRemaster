@@ -128,7 +128,7 @@ RESOURCE_CURRENT_HOOK_PCS = frozenset({
 
 
 RESOURCE_OPTIONAL_HOOK_PCS = {
-    'at1_qmap_atlas.hpp': {'0015CAB8'},
+    'at1_qmap_atlas.hpp': {'0015C724', '0015C72C', '0015CAB8'},
     'at1_item_effects.hpp': {'00184FF4', '0031ABE0', '00327DA0'},
     'at1_event_script.hpp': {'00195D4C', '00195DA0'},
     'at1_event_vm.hpp': {'00194FD0', '00195040'},

@@ -265,16 +265,26 @@ int run_child(const std::string &mode, const std::string &card) {
         Bytes image;
         return ps2::iop::sio2::card_image(image, true) ? 1 : 0;
     }
+    const bool retry_damaged_write = mode == "retry-raw-card";
+    const auto path = ps2::os::path(card);
+    const Bytes before = retry_damaged_write ? read_file(path) : Bytes{};
     try {
         auto page = card_page(4000);
         std::memcpy(page.data(), kMarker, sizeof kMarker);
-        card_page(4000, std::move(page), mode == "raw-card");
+        card_page(4000, std::move(page), mode == "raw-card" || retry_damaged_write);
     } catch (const std::exception &e) {
         std::fprintf(stderr, "%s\n", e.what());
         return 1;
     }
+    if (retry_damaged_write) {
+        ps2::flush_memory_card(false);
+        if (read_file(path) != before || !fs::remove(path.parent_path() / "card.backups")) return 1;
+        // The in-memory card must remain dirty after the refused publication.
+        ps2::flush_memory_card(false);
+        const Bytes after = read_file(path);
+        return has_marker(after) && !whole(after) ? 0 : 1;
+    }
     if (mode == "quiet-card") {
-        const auto path = ps2::os::path(card);
         for (int frame = 0; frame < 49; ++frame) ps2::iop::sio2::flush_cards();
         if (has_marker(read_file(path))) return 1;
         ps2::iop::sio2::flush_cards();
@@ -521,6 +531,24 @@ void guard_cases() {
         check(made.size() == 1 && read_file(made[0]) == before, "broken write: the whole card was copied before it was replaced");
         check(!whole(read_file(card)), "broken write: the card file holds what the game had");
         check(child("card", card) == 0 && same_but_marker(read_file(card), before), "broken write: the next run went back to the whole card");
+    }
+    {
+        const fs::path dir = fresh_folder(), card = dir / "card.ps2", backups = dir / "card.backups";
+        const Bytes before = valid_card(98);
+        write_file(card, before);
+        write_file(backups, {1});  // A regular file prevents creation of the backup directory.
+        check(child("retry-raw-card", card) == 0,
+              "blocked backup: preserve the whole card until the next flush can back it up");
+        const std::vector<fs::path> made = files_starting(backups, "card_");
+        check(made.size() == 1 && read_file(made[0]) == before,
+              "backup retry: the original bytes are kept before a damaged update");
+    }
+    {
+        const fs::path dir = fresh_folder(), card = dir / "card.ps2";
+        write_file(card, valid_card(99));
+        write_file(dir / "card.backups", {1});
+        check(child("card", card) == 0 && has_marker(read_file(card)) && whole(read_file(card)),
+              "blocked backup: a valid card update can still be published");
     }
     {
         // a run holds the card (its lock file): a second run gets no card and writes nothing

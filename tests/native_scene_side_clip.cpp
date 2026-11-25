@@ -11,6 +11,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <source_location>
 #include <stdexcept>
 #include <vector>
 
@@ -257,12 +258,13 @@ std::pair<int,int> extents(const Result &r) {
     }
     return {lo-1728*16,hi-1728*16};
 }
-void same(const Result &stock, const Result &current) {
-    check(stock.scratch==current.scratch && stock.stack==current.stack && stock.qwc==current.qwc &&
+void same(const Result &stock, const Result &current,
+          std::source_location at = std::source_location::current()) {
+    if (!(stock.scratch==current.scratch && stock.stack==current.stack && stock.qwc==current.qwc &&
           stock.size==current.size && stock.flush_steps==current.flush_steps &&
           stock.flushed_qwc==current.flushed_qwc && stock.final_bank==current.final_bank &&
-          !std::memcmp(&stock.end,&current.end,sizeof(Cpu)),
-          "non-admitted branch must be the identical original packet, scratch, CPU and guest stack");
+          !std::memcmp(&stock.end,&current.end,sizeof(Cpu))))
+        throw std::runtime_error("stock fallback changed at line " + std::to_string(at.line()));
 }
 }
 
@@ -317,6 +319,25 @@ int main(int argc,char **argv) {
     for (const auto &fringe : {quad(-410,-350),quad(350,410)}) {
         check(!draw(fringe,true).size && draw(fringe).size,"fully clipped fringe becomes a real GS fan");
     }
+    const auto lower = quad(-150,150,270);
+    const auto corner = quad(340,490,270);
+    for (const auto &edge : {lower,corner}) {
+        const auto stock = draw(edge,true), padded = draw(edge);
+        check(!stock.size && padded.count==4,"bottom apron reaches an original floor fan");
+        unsigned ymax = 0;
+        for (const auto &triangle : padded.draws) for (const auto &v : triangle) {
+            ymax = std::max(ymax,unsigned(v.y));
+            check(v.y>=(1824+454)*16 && v.z==512 &&
+                  std::abs(v.t/v.q-(float(v.y)/16.f-1824.f-184.f)/80.f)<.001f,
+                  "bottom clip retains untouched XY projection, depth and authored perspective");
+        }
+        check(std::abs(int(ymax)-(1824+448)*16-1274)<=1,"floor ends at the projected bottom apron");
+    }
+    for (const auto &p : {quad(-150,150,350),quad(520,545,270),quad(340,490,350)})
+        same(draw(p,true),draw(p));
+    const auto upper = quad(-150,150,-280);
+    same(draw(upper,true),draw(upper)); // original floor clipper has no top half-space
+
     // The camera can cross the input quad (e.g. a close battle shot). The
     // retail near plane cuts off the two behind-camera corners before Q=1/W.
     const Quad near_crossing{vec(-700,-40,1024,1),vec(700,-40,1024,1),
@@ -422,7 +443,7 @@ int main(int argc,char **argv) {
     // fills ten slots on the wide path; the second would need an eleventh and
     // must use the original ten-vertex path without a speculative write.
     const Quad ten{vec(-305,196,219,1),vec(313,18,372,1),vec(-490,147,122,1),vec(149,-60,252,1)};
-    const Quad eleven{vec(-365,127,106,1),vec(233,-79,346,1),vec(-416,102,219,1),vec(162,18,245,1)};
+    const Quad eleven{vec(-343,160,125,1),vec(258,-119,328,1),vec(-409,142,245,1),vec(169,16,276,1)};
     check(draw(ten,true).count==8 && draw(ten).count==10,"all ten fixed work/packet entries are usable");
     const auto cap=draw(eleven,true);
     check(cap.count==10,"stock stays at ten for overflow refusal witness");

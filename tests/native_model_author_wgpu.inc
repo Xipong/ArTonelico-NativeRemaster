@@ -2,6 +2,7 @@
 // in the owned test run from authenticated, unmodified AOT units.
 #include "at1_native_model_author.hpp"
 #include "at1_native_model_ingress.hpp"
+#include "authored_scene.hpp"
 #include <cstring>
 #include <cstdlib>
 #include <fstream>
@@ -37,8 +38,12 @@ constexpr unsigned record=chunk+16, ret=0x14f410;
 constexpr unsigned object=0x1a09000, asset=0x1a10000, common=0x1a20000;
 std::vector<unsigned> legacy;
 std::span<const std::uint8_t> loading;
-std::optional<model::TexturedShapeDraw> delivered;
-std::uint64_t delivered_generation{}, epoch=1;
+namespace bus = ps2::gs::authored_scene;
+struct Sample { bus::transport::Stamp stamp; ps2::at1_native_model_ingress::PoseWitness witness;
+    std::int64_t time_ns; author::Group group; };
+std::optional<Sample> delivered;
+std::optional<bus::ModelCommand> queued;
+std::uint64_t source_frame=51;
 void put(unsigned a,unsigned value) { std::memcpy(ps2::g_ram+a,&value,sizeof(value)); }
 void storef(unsigned a,float value) { put(a,std::bit_cast<unsigned>(value)); }
 void columns(unsigned a,const std::array<float,16> &value) { std::memcpy(ps2::g_ram+a,value.data(),64); }
@@ -49,12 +54,23 @@ ps2::Cpu source_cpu() {
 }
 }
 namespace ps2 {
+namespace gs::queue {
+Role &role() { static Role current=Role::Emulation; return current; }
+bool active() { return true; }
+Ring &outbox() { static Ring outgoing; return outgoing; }
+void notify(std::atomic<std::uint32_t> &) { assert(false && "diagnostic command cannot notify an ACK waiter"); }
+bool Ring::try_post(Type type,std::uint32_t arg0,std::uint32_t arg1,const void *data,std::uint32_t bytes) noexcept {
+    assert(type==kAuthoredScene && !arg0 && !arg1 && bytes==sizeof(bus::ModelCommand) && !queued);
+    queued.emplace();
+    std::memcpy(&*queued,data,bytes);
+    return true;
+}
+}
 namespace at1_native_model_ingress {
-std::uint64_t lifetime() noexcept { return epoch; }
-void publish(std::uint64_t generation,author::Group &&group) noexcept {
-    assert(group.images.size()==1 && group.passes.size()==1 && group.images[0].generation==generation);
-    delivered_generation=generation;
-    delivered=model::TexturedShapeDraw{std::move(group.images[0]),std::get<author::MeshDraw>(std::move(group.passes[0]))};
+std::uint64_t lifetime() noexcept { return bus::source_stamp(source_frame).layout; }
+void publish(const PoseWitness &pose,author::Group &&group) noexcept {
+    assert(group.images.size()==1 && group.passes.size()==1 && group.images[0].generation==pose.generation);
+    assert(bus::offer_model_shadow(bus::source_stamp(source_frame),pose,source_frame==51?1'000'000:17'000'000,std::move(group)));
 }
 }
 void preview_call(Cpu &c,unsigned pc) {
@@ -87,9 +103,10 @@ void preview_call(Cpu &c,unsigned pc) {
 }
 }
 namespace {
-std::optional<model::TexturedShapeDraw> publish_live(std::span<const std::uint8_t> source,std::string_view control) {
+std::optional<Sample> publish_live(std::span<const std::uint8_t> source,std::string_view control,bool repeat=false) {
     using namespace ps2;
     namespace ingress=ps2::at1_native_model_ingress;
+    source_frame=repeat?52:51;
     // The original 0x12C8B8 writer obtains projection inputs from the live
     // camera object (fixture pose, original constants). No clip matrix is injected.
     storef(cam+448,320.f);storef(cam+452,10.f);storef(cam+456,1200.f);storef(cam+460,1.f);
@@ -107,17 +124,20 @@ std::optional<model::TexturedShapeDraw> publish_live(std::span<const std::uint8_
     std::memcpy(g_ram+local,source.data()+0x2550,64);
     columns(rotation,{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1});
     storef(scale,1);storef(scale+4,1);storef(scale+8,1);
-    storef(shape_delta,control=="move"?40.f:18.f);storef(shape_delta+4,-9.f);storef(shape_delta+8,240.f);
+    storef(shape_delta,control=="move"?40.f:control=="center"?29.f:control=="quarter"?23.5f:18.f);
+    storef(shape_delta+4,-9.f);storef(shape_delta+8,240.f);
     c=source_cpu(); c.r[4].w[0]=record+16; c.r[5].w[0]=local; c.r[6].w[0]=shape_delta;
     c.r[7].w[0]=rotation;c.r[8].w[0]=scale;
     original_world::run(c);assert(c.pc==ret);
     std::ifstream elf(std::string(std::getenv("AT1_MODEL_GAME_DATA"))+"/boot.elf",std::ios::binary);
     elf.seekg(0x592cc0-0xff000);elf.read(reinterpret_cast<char*>(g_ram+0x592cc0),128);assert(elf);
     put(0xa836d0,0x592cc0);put(0xa836d4,8);
-    loading=source;
-    auto ctor=source_cpu();ctor.r[4].w[0]=object;ctor.r[5].w[0]=1;
-    auto_load::run(ctor);assert(ctor.pc==0x14f104 && ld32(asset)==0x02000001);
-    loading={};
+    if (!repeat) {
+        loading=source;
+        auto ctor=source_cpu();ctor.r[4].w[0]=object;ctor.r[5].w[0]=1;
+        auto_load::run(ctor);assert(ctor.pc==0x14f104 && ld32(asset)==0x02000001);
+        loading={};
+    }
     const auto node=ld32(asset+0x4c);
     assert(node==asset+0x120 && ld32(node+8)==0x338378);
     // Scope of replay: mode-1 SDK allocators/record initialization is a
@@ -128,14 +148,16 @@ std::optional<model::TexturedShapeDraw> publish_live(std::span<const std::uint8_
     put(state+12,chunk);put(state+52,indices);put(state+56,indices+16);
     put(chunk+12,1);put(record+8,control=="clipped"?1:0);put(record+12,0);
     put(indices,0xffffffffu);put(indices+16,1);
-    auto ready=source_cpu();ready.r[19].w[0]=object;ready.r[31].w[0]=0x14f4a0;
-    put(stack+32,ret);auto_ready::run(ready);assert(ready.pc==ret);
+    if (!repeat) {
+        auto ready=source_cpu();ready.r[19].w[0]=object;ready.r[31].w[0]=0x14f4a0;
+        put(stack+32,ret);auto_ready::run(ready);assert(ready.pc==ret);
+    }
     if (control=="wrong-owner") {auto retired=source_cpu();retired.r[4].w[0]=asset;ingress::freed(retired);}
     if (control=="wrong-camera") put(common,ld32(common)^1);
     if (control=="reset") ingress::reset();
     const std::vector<std::uint8_t> entry(g_ram,g_ram+kRamSize);
     auto before=source_cpu();before.r[4].w[0]=state;
-    legacy.clear(); original_shape::run(before);assert(before.pc==ret && !delivered);
+    legacy.clear(); original_shape::run(before);assert(before.pc==ret && !queued);
 
     const auto stock=legacy;
     std::memcpy(g_ram,entry.data(),entry.size());
@@ -144,9 +166,16 @@ std::optional<model::TexturedShapeDraw> publish_live(std::span<const std::uint8_
     legacy.clear(); auto_dispatch::run(c);
     assert(c.pc==ret && legacy==stock);
     if (control=="clipped" || control=="wrong-owner" || control=="wrong-camera" || control=="reset") {
-        assert(!delivered);return {};
+        assert(!queued);return {};
     }
-    assert(delivered && delivered_generation==1 && std::ranges::count(stock,0x32edb8u)==1);
-    return std::move(delivered);
+    const auto incoming=std::exchange(queued,{});
+    assert(incoming && incoming->pose.generation==1 && incoming->base.shadow==bus::Command::Shadow::model &&
+           !incoming->base.requires_receipt && std::ranges::count(stock,0x32edb8u)==1);
+    const auto delivery=bus::receive(incoming->base,bus::source_stamp(source_frame),[&](const bus::transport::Work &work) {
+        delivered=Sample{work.stamp,incoming->pose,incoming->time_ns,work.group};
+        return false; // no acknowledged live draw
+    });
+    assert(delivery==bus::transport::Delivery::delivered && delivered);
+    return std::exchange(delivered,{});
 }
 }

@@ -1391,6 +1391,7 @@ def main() -> int:
     receipt['jobs'] = args.jobs
     receipt['timings'] = {}
     workspace_stack = ExitStack()
+    destination_created = False
     # CMD pushd drive mappings are shared by concurrent Windows processes.
     # Keep one owner across preflight, compilation and archive/link commands;
     # a second build using the same SDK must not recycle its temporary drive.
@@ -1424,6 +1425,8 @@ def main() -> int:
         lock_started = time.monotonic()
         fcntl.flock(native_lock, fcntl.LOCK_EX)
         receipt['timings']['sdk_lock_wait_seconds'] = round(time.monotonic() - lock_started, 3)
+        if destination.exists() or (generated.exists() and any(generated.iterdir())):
+            raise FileExistsError('refusing to overwrite a prior revision after acquiring the SDK lock')
         target = subprocess.check_output([str(compiler), '-dumpmachine'], text=True).strip()
         receipt['compiler_target'] = target
         if target != WINDOWS_TARGET:
@@ -1696,6 +1699,7 @@ def main() -> int:
         if len(links) != 1 or 'port_launcher.cpp.obj' not in links[0]:
             raise RuntimeError('embedded entrypoint is absent from the engine link')
         destination.mkdir(parents=True)
+        destination_created = True
         shutil.copy2(build / 'ps2run.exe', destination / 'ArTonelico.exe')
         (destination / 'ArTonelico.exe').chmod(0o755)
         shutil.copy2(deps / 'sdl2/bin/SDL2.dll', destination / 'SDL2.dll')
@@ -1729,7 +1733,8 @@ def main() -> int:
         native_lock.close()
         receipt['elapsed_seconds'] = round(time.monotonic() - started, 3)
         (out / 'build-receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
-        if destination.exists():
+        # Another invocation can claim the destination after our preflight.
+        if destination_created:
             shutil.copy2(out / 'build-receipt.json', destination / 'build-receipt.json')
     return 0
 

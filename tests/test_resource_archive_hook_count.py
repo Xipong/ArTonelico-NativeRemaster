@@ -80,7 +80,7 @@ def test_actual_producer_count_matches_player_verifier():
 
 def test_historical_base_roster_requires_absence_of_campaign_slice_headers():
     archived = receipt()
-    for key in ('00195D4C', '00195DA0', '00194FD0', '00195040', '00184FF4', '0031ABE0', '00327DA0', '0015CAB8'):
+    for key in ('00195D4C', '00195DA0', '00194FD0', '00195040', '00184FF4', '0031ABE0', '00327DA0', '0015C724', '0015C72C', '0015CAB8'):
         del archived['hooks'][key]
     assert not rejects(archived, archived_slice_files=())
     for header in SLICE_HEADERS:

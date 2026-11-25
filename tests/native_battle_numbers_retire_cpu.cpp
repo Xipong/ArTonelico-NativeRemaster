@@ -15,7 +15,12 @@ std::uint64_t g_writes[128]{},g_primitives{};
 std::uint32_t g_setup_generation{};
 const char *g_gsseq=nullptr;
 unsigned palette_reads=0;
-namespace trace {unsigned g_frame=0,g_number=0;bool traced(unsigned){return false;}bool g_any=false;bool draw(const State&,int){return true;}}
+namespace trace {
+unsigned g_frame=0,g_number=0;
+bool traced(unsigned){return false;}
+bool g_any=false;
+void observe_draw(const State&,int){throw std::runtime_error("unexpected draw tracing");}
+}
 namespace gpu {void load_clut(std::uint64_t,std::uint64_t){++palette_reads;}}
 #define PS2_GPU
 #include "number_retirement.inc"

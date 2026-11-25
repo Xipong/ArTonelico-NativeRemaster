@@ -38,6 +38,10 @@ class NativeDialogueInk(unittest.TestCase):
         subprocess.run([str(self.executable), "saved-continuation"], check=True, timeout=30,
                        env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
 
+    def test_normal_dialogue_cells_preserve_fine_stroke_coverage(self):
+        subprocess.run([str(self.executable), "fine-coverage"], check=True, timeout=30,
+                       env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+
 
     def test_refused_receipt_restores_the_stock_writer_once(self):
         for scenario in ("refused-receipt", "allocation-refusal", "submit-allocation-refusal"):

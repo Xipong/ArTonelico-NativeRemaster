@@ -190,7 +190,6 @@ constexpr std::uint32_t kDecodePrims = 64;
 
 
 Mode g_mode = Mode::off;
-bool g_hud_qa_no_encounter_fallback=false;
 // Only the synchronous startup owner may unwind to the player launcher. A
 // driver callback or background worker must keep its existing fatal policy.
 thread_local bool g_initializing = false;
@@ -1114,6 +1113,9 @@ struct Batch {
     std::array<hw::ScenePortrait, hw::kScenePortraitLimit> portraits;
     unsigned portrait_count = 0;
     bool portrait_overflow = false;
+    std::array<hw::ScenePartySprite,160> party;
+    unsigned party_count = 0;
+    bool party_overflow = false;
     BatchFringe fringe;
     std::optional<FringeProof> fringe_proof;
     std::vector<unsigned> battle_caption; // same setup index, exact sprite UV selector
@@ -2599,6 +2601,8 @@ void reset_batch() {
     exact_reset();
     b.prims.clear();
     b.portrait_count = 0;
+    b.party_count = 0;
+    b.party_overflow = false;
     b.scene_only.clear();
     b.across_clut = false;
     b.portrait_overflow = false;
@@ -2836,10 +2840,8 @@ static bool wave_strip_fits(const std::uint32_t *r, int axis, unsigned width, un
 // Recognize the actual renderer contract, not a frame, color, ELF PC or
 // recycled address. Whole-box consumers do not qualify.
 static bool wave_batch(const Batch &b, unsigned count, unsigned hd) {
-    static const bool skipped_writer = !os::env("PS2_GPU_SKIP").empty();
     if (!g_pc_scene || g_bench.configured || g_profile_out || hse::raster_count ||
         at1_scene_provenance::enabled.load(std::memory_order_relaxed) ||
-        skipped_writer ||
         hd != ~0u || b.any_mip || b.zwrite || b.portrait_count || b.fringe.present ||
         !count || count > kWaveBatchLimit) return false;
     constexpr auto conditions = 2u|8u|16u|32u|512u|2048u|8192u|16384u;
@@ -3189,7 +3191,8 @@ void flush_batch() {
                                b.minx, b.miny, b.maxx, b.maxy, nullptr, 0, frame_count(), snapshot_hi > snapshot_lo,
                                {b.portraits.data(), b.portrait_count}, !b.portrait_overflow && prims==original_prims && b.setups.size()==original_setup_words,
                                planned_batch_fringe(b,original_prims,original_setup_words,prims,hd_offset), strips,dense_input,
-                               g_title_backdrop.batch_layer};
+                               g_title_backdrop.batch_layer, false, {b.party.data(),b.party_count},
+                               !b.party_overflow && b.scene_only.empty() && prims==original_prims && b.setups.size()==original_setup_words};
         const bool mip_selection = b.any_mip && scene_requires_mip_selection(
             {b.setups.data(), b.setups.size()}, {b.mips.data(), b.mips.size()});
         hw::scene_batch(lb, mip_selection, hd_offset, {g_arena.data(), g_arena.size()});
@@ -4467,10 +4470,9 @@ static unsigned replace_rgb24_pair() {
     if (plan.count!=plan.uploads.size()) return 0;
     if (audit) note.stage="painter-state";
     auto &painter=g_ordered_rgb24.painter;
-    static const bool skipped_writer=!os::env("PS2_GPU_SKIP").empty();
     if (!g_pc_scene || !g_vram || g_scale!=1 || !painter.pair_pipelines_ready(g_device) || g_ordered_rgb24.size ||
         g_bench.configured || g_profile_out || hse::raster_count || !g_pre.empty() || !g_batch.prims.empty() ||
-        at1_scene_provenance::enabled.load(std::memory_order_relaxed) || original_rgb24_pair_requested() || skipped_writer) return 0;
+        at1_scene_provenance::enabled.load(std::memory_order_relaxed) || original_rgb24_pair_requested()) return 0;
 
     constexpr unsigned width=640, height=448, band=32, pixels=width*band;
     struct Candidate {
@@ -4626,10 +4628,10 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         finish_tiles(true);
     }
     place_shapes();
-    const auto prepare_hse = [](bool skip) {
+    const auto prepare_hse = [](bool profile_only) {
         return hse::raster_count && hse::raster_prepare(g_serial,g_commands,g_param_records,
             {g_arena.data(),g_arena.size()},{g_shapes.words.data(),g_shapes.begin},g_shapes.size(),
-            [](const Command &c){return c.pipeline==kRaster;},skip);
+            [](const Command &c){return c.pipeline==kRaster;},profile_only);
     };
     if(at1_scene_provenance::enabled.load(std::memory_order_relaxed))
         at1_scene_provenance::gpu_capture(g_serial,g_commands,g_param_records,
@@ -4662,7 +4664,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
             if (cmd.pipeline != kRaster || cmd.covered_strips || cmd.mip || cmd.native_effect || cmd.bank_clear) return hw::SceneCommand::barrier;
             const auto &p = g_param_records[cmd.param];
             return p[5]==p[6] ? hw::SceneCommand::raster : hw::SceneCommand::frozen_raster;
-        });
+        }, g_param_records);
     }
     if (ps2::hitch::on()) {
         for (const Command &c : g_commands) {
@@ -4777,14 +4779,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     };
     ++g_submits;
     ++g_total_passes;
-    static const unsigned skip = [] {  // PS2_GPU_SKIP=raster,snapshot: leave these kinds of work out (the picture is wrong; only to see what they cost)
-        unsigned mask = 0;
-        const std::string list = os::env("PS2_GPU_SKIP");
-        for (int k = 0; k < kPipelines && !list.empty(); ++k)
-            if (list.find(kEntryPoints[k]) != std::string::npos) mask |= 1u << k;
-        return mask;
-    }();
-    const auto hse_submission=prepare_hse((skip&(1u<<kRaster))!=0)?g_serial:0;
+    const auto hse_submission=prepare_hse(false)?g_serial:0;
     std::uint32_t command_index = 0;
     std::size_t next_rgb24 = 0;
     const auto record_rgb24 = [&] {
@@ -4804,7 +4799,6 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         ++command_index;
         if (c.covered_clut || c.covered_strips) continue; // still service native operations at this index
         if (!c.bank_clear.only_draw) ++g_dispatches[c.pipeline];
-        if (skip & (1u << c.pipeline)) continue;
         if (c.bank_clear) {
             if (pass) {
                 wgpuComputePassEncoderEnd(pass);
@@ -6316,6 +6310,7 @@ private:
 };
 
 static void draw_atlas_cell_u(const State &, const Vertex *, int, atlas_dma::Cell);
+static void draw_qmap_apron(const State &, std::span<const atlas_dma::SideQuad>);
 
 static bool prepare_rgb24_band_pipelines(bool startup) {
     auto &painter=g_ordered_rgb24.painter;
@@ -6343,6 +6338,7 @@ static bool prepare_rgb24_band_pipelines(bool startup) {
 
 bool init(Mode m, const SurfaceTarget *target) {
     atlas_dma::consumer = nullptr;
+    atlas_dma::side_consumer = nullptr;
     if (m == Mode::off) return false;
     g_dense_classic = {};
     g_dense_classic_pool.reset(); // new renderer/device lifetime, not a DAR change
@@ -6577,10 +6573,6 @@ bool init(Mode m, const SurfaceTarget *target) {
         }
     }
     battle::active = !os::env("PS2_AT1_BATTLE_TEXT").empty() && !os::env("PS2_AT1_NATIVE_LABELS").empty();
-    g_hud_qa_no_encounter_fallback =
-        m == Mode::primary && os::env("PS2_AT1_QA_NO_ENCOUNTER_GS_FALLBACK") == "1";
-    if (g_hud_qa_no_encounter_fallback)
-        std::fprintf(stderr,"[native-hud] QA: verified encounter draws show native failures without GS fallback\n");
     // make_mip() already suppresses every mip draw with PS2_MIPMAP=0. Do not
     // compile its unused variant anyway (tens of seconds on FXC).
     const char *mipmap = std::getenv("PS2_MIPMAP");
@@ -6745,7 +6737,10 @@ bool init(Mode m, const SurfaceTarget *target) {
         return true;
     };
     g_current_mode = m;
-    if (m == Mode::primary) atlas_dma::consumer = draw_atlas_cell_u;
+    if (m == Mode::primary) {
+        atlas_dma::consumer = draw_atlas_cell_u;
+        if (g_pc_scene) atlas_dma::side_consumer = draw_qmap_apron;
+    }
     startup.completed = true;
     return true;
 }
@@ -6860,6 +6855,10 @@ bool draw_battle_numbers(const State &state, const at1::battle_numbers::Draw &dr
     if (aliases) return refuse("number-source-target-alias");
     // Every fallible source check is complete. The ordinary native canvas
     // owner copies pixels to its submit arena before this call returns.
+    const auto &ticket=draw.party;
+    const at1::hud_packets::PartyCanvas part{ticket,draw.party_ordinal,draw.row.kind==at1::battle_numbers::Kind::stats};
+    const bool party=ticket.invocation && ticket.frame==draw.frame && ticket.epoch==draw.epoch;
+    const at1::hud_packets::PartyCanvasScope scoped_party(party?&part:nullptr);
     if (!draw_native_ui(effective,canvas,reason)) return false;
     if (trace_number(frame_count())) {
         const auto a=draw.row.current.number.text(),b=draw.row.maximum.number.text();
@@ -7164,6 +7163,19 @@ static void append_fringe_neighbour(Batch &b, const std::uint32_t (&shape)[kPrim
     r[18] = f2u(float(z.u)); r[19] = f2u(float(z.v)); r[20] = f2u(1.f); r[24] = z.z;
     append_batch_shape(b,shape,&lower,source);
     b.fringe_proof = std::move(proof);
+}
+
+static std::optional<hw::ScenePartySprite> scene_party_sprite(const Vertex *v,unsigned primitive) {
+    namespace packets = at1::hud_packets;
+    const auto xyz=[](const Vertex &a) {return std::uint64_t(a.x)|(std::uint64_t(a.y)<<16)|(std::uint64_t(a.z)<<32);};
+    const auto *p=packets::active_scene_party;
+    // Queued DMA can run after EE has advanced. Exact picture admission
+    // compares this immutable source token, not the live EE counter.
+    if (!p || !packets::current(*p) ||
+        xyz(v[0])!=p->first.actual || xyz(v[1])!=p->second.actual) return {};
+    const auto &source=p->first;
+    return hw::ScenePartySprite{primitive,{{source.scene_invocation,source.frame,source.epoch,source.display},
+        source.reserved,packets::scene_party_card(source.family)}};
 }
 
 static void draw_impl(const State &st, const Vertex *v, int count, const atlas_dma::Cell *cell) {
@@ -7532,6 +7544,13 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
             }
         }
     }
+    if (at1::hud_packets::active_scene_party && g_pc_scene && prim==6 && count==2 && !cell && !q38_neighbour) {
+        if (const auto part=scene_party_sprite(v,unsigned(b.prims.size()/kPrimWords))) {
+            // One stock member, not a complete-party finish. Draw unchanged.
+            if (b.party_count==b.party.size()) b.party_overflow=true;
+            else b.party[b.party_count++]=*part;
+        }
+    }
     if (g_pc_scene && !cell && q38_neighbour) append_fringe_neighbour(b,rec,q38_neighbour,std::move(fringe_proof),st);
     else append_batch_shape(b,rec);
     static_assert(kPrimWords==28&&kSetupWords==40);
@@ -7562,6 +7581,45 @@ void draw(const State &st, const Vertex *v, int count) {
 
 static void draw_atlas_cell_u(const State &st, const Vertex *v, int count, atlas_dma::Cell cell) {
     draw_impl(st,v,count,&cell);
+}
+
+static void draw_qmap_apron(const State &st, std::span<const atlas_dma::SideQuad> source) {
+    if (source.empty() || source.size() > hw::kSceneSideQuadLimit || !g_pc_scene || g_mode != Mode::primary ||
+        g_scale != 1 || g_bench.configured || g_profile_out || g_device_lost.load(std::memory_order_acquire)) return;
+    std::array<hw::SceneSideQuad, hw::kSceneSideQuadLimit> quads;
+    std::uint32_t offset = source.front().offset;
+    unsigned count = 0;
+    for (const auto &q : source) {
+        if (q.offset != offset || q.context > 1u || q.fog_color > 0x1000000u || !(st.prmodecont & 1u)) return;
+        State state = st;
+        if (q.fog_color <= 0xffffffu) state.fogcol = q.fog_color;
+        state.prim = 0x174u | (std::uint64_t(q.context)<<9);
+        auto &c = state.ctx[q.context];
+        c.tex0 = q.tex0; // private material; never call load_clut or update the GS descriptor
+        if (c.tex1 != 0x60u || (c.tex0 >> 51) != (1u<<10)) return; // CSM1, CT32, CSA0, CLD1
+        auto &dst = quads[count++];
+        make_setup(state,state.prim,dst.setup.data());
+        dst.cbp = (q.tex0 >> 37) & 0x3fffu;
+        dst.fog = q.fog;
+        const int ofx = c.xyoffset & 65535u, ofy = (c.xyoffset >> 32) & 65535u;
+        for (unsigned i = 0; i < q.strip.size(); ++i) {
+            const auto &v = q.strip[i];
+            if (v.x16 > 65535u || v.y16 > 65535u) return;
+            dst.strip[i] = {(int(v.x16)-ofx)/16.f,(int(v.y16)-ofy)/16.f,v.z,v.u16,v.v16};
+        }
+    }
+    // Materialize the original prefix, including transfers, before recording
+    // the native read. The next GIF tag cannot enter this batch; subsequent
+    // uploads/copies therefore remain after the native op on the command tape.
+    flush_all();
+    const auto command = static_cast<std::uint32_t>(g_commands.size());
+    if (std::any_of(g_ordered_rgb24.items.begin(),g_ordered_rgb24.items.begin()+g_ordered_rgb24.size,
+                    [command](const auto &op) { return op.before == command; })) return;
+    const auto frame = frame_count();
+    const auto added = hw::scene_qmap_apron(std::span(quads).first(count),command,frame);
+    if (scene_audit_includes(frame))
+        std::fprintf(stderr,"[at1-qmap-apron] frame=%llu command=%u offset=%u quads=%u/%u\n",
+            static_cast<unsigned long long>(frame),command,offset,added,count);
 }
 
 namespace {
@@ -8034,9 +8092,8 @@ void local_copy(const State &s) {
 
 static void fringe_before_neighbour_clut(const q38_source::Receipt &source, std::uint64_t upper) {
     g_fringe_at_tag.reset();
-    static const bool skipped_writer = [] { const auto *p = std::getenv("PS2_GPU_SKIP"); return p && *p; }();
     const auto tex0 = source.tex0;
-    if (!g_pc_scene || g_mode != Mode::primary || skipped_writer || g_bench.configured || g_profile_out ||
+    if (!g_pc_scene || g_mode != Mode::primary || g_bench.configured || g_profile_out ||
         !q38_source::current(source) || upper != q38_source::word<std::uint64_t>(source.packet.data()+32) ||
         (upper >> 61) != 1 || (tex0 >> 51) != (1u << 10)) return;
     const auto tw = unsigned(tex0 >> 26)&15u, th = unsigned(tex0 >> 30)&15u;
@@ -8575,11 +8632,9 @@ void stats() {
     }
     const auto hud_accepted = g_hud_accepted.load(std::memory_order_relaxed);
     const auto hud_refused = g_hud_refused.load(std::memory_order_relaxed);
-    const auto encounter_hidden = g_hud_encounter_qa_hidden.load(std::memory_order_relaxed);
-    if(hud_accepted || hud_refused || encounter_hidden)
-        std::fprintf(stderr,"[native-hud] admitted=%llu fallback=%llu encounter_qa_hidden=%llu (draw admission, not present count)\n",
-            static_cast<unsigned long long>(hud_accepted),static_cast<unsigned long long>(hud_refused),
-            static_cast<unsigned long long>(encounter_hidden));
+    if(hud_accepted || hud_refused)
+        std::fprintf(stderr,"[native-hud] admitted=%llu fallback=%llu (draw admission, not present count)\n",
+            static_cast<unsigned long long>(hud_accepted),static_cast<unsigned long long>(hud_refused));
     if (g_mode == Mode::off) return;
     if (tiles::owner()) finish_tiles(true);  // the lists of the batches that were flushed but not submitted yet count in the fingerprint below; not from the emulation thread,
                                              // which calls this at the end of a run while the window thread may still be placing jobs (a crash at the end, 2026-11-11)
@@ -9130,6 +9185,9 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
         }
         return false;
     }
+    // `present` already flushed the draw batch. EE Return only publishes
+    // the roster; the exact source can finish it after native intake.
+    hw::scene_party_finish_source(source_frame,target_wide);
     bool sealed = false;
     const bool same_projection = g_hardware_scene_wide == target_wide;
     const auto *movie_bank=fmv_bank(src.fbp);

@@ -38,7 +38,9 @@ def source():
                                         +top_level(sig) for sig in signatures)
     cpu = re.sub(r'^struct State .*?\}g_state;$', 'State g_state{};', cpu, flags=re.M)
     cpu = re.sub(r'\btrace\b', 'fixture_trace', cpu)
-    cpu = cpu[:cpu.index('void write(unsigned reg,')] + (HERE/'battle_hse_gif_gs.inc').read_text() + extracted + '\n' + cpu[cpu.index('void write_image('):]
+    trace = gs[gs.index('namespace trace {\n\nconst char *spec()'):gs.index('\nnamespace at1_title_backdrop {\nnamespace {')]
+    gs_boundary = (HERE/'battle_hse_gif_gs.inc').read_text().replace('/* ACTUAL_DRAW_TRACE */', trace)
+    cpu = cpu[:cpu.index('void write(unsigned reg,')] + gs_boundary + extracted + '\n' + cpu[cpu.index('void write_image('):]
     # Use the actual kGif dispatch statements for an ordinary HSE trailer.
     # This fixture doesn't install a backdrop or an ordered particle lease.
     vu = re.search(r'case gs::queue::kGif: (gif::[^;]+;)', system)
@@ -69,7 +71,9 @@ bool native_sprite_ready(){''')
   else {if(vu){ps2::gif::drop_held();''')
     for sig in ('std::array<std::uint8_t,80> packet(', 'void stage(unsigned offset,', 'std::vector<std::pair<unsigned,std::uint64_t>> expected('):
         cpu = cpu.replace(sig, '[[maybe_unused]] '+sig)
-    return '#define AT1_PACKET_TRANSPORT_HELPERS_ONLY\n#include "gs/gs.hpp"\n'+cpu+'\n'+(HERE/'battle_hse_gif_cpu.inc').read_text()
+    return ('#define AT1_PACKET_TRANSPORT_HELPERS_ONLY\n#include "gs/gs.hpp"\n#include "ps2/os.hpp"\n#include <sstream>\n'
+            'namespace ps2::vu { std::uint32_t g_trace_vu1_pc; void trace_dump(const char *){std::abort();} }\n'
+            +cpu+'\n'+(HERE/'battle_hse_gif_cpu.inc').read_text())
 
 
 @pytest.fixture(scope='module')
@@ -83,8 +87,8 @@ def executable(tmp_path_factory):
 
 
 def run(exe, *args):
-    env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1')
-    env.pop('PS2_TRACE_GSSEQ', None)
+    env = {k:v for k,v in os.environ.items() if not k.startswith('PS2_')}
+    env['ASAN_OPTIONS'] = 'detect_leaks=0:halt_on_error=1'
     p = subprocess.run([str(exe), *map(str,args)], env=env, capture_output=True, text=True, timeout=45)
     assert p.returncode == 0, p.stdout+p.stderr
     for line in p.stdout.splitlines():

@@ -412,14 +412,15 @@ void prepare_battle_captions() {
         const auto glyphs = catalog ? at1::battle_glyphs::find_atlas(*catalog) : std::nullopt;
         for (unsigned i=0; i<2; ++i) {
             const auto text = at1::battle_text::text_or(battle_words.stats[i],labels[i]);
+            // The original sheet already contains these labels. Keep its
+            // raster and sampling path unless the player actually edits one.
+            if (text == labels[i]) continue;
             auto &canvas = battle.stats[i].prepared;
             if (glyphs && at1::battle_glyphs::render_stat(*glyphs,text,material::stats+i,canvas)) {
                 battle.stats[i].preset = 1;
                 continue;
             }
-            // Keep the original sprite if the authenticated glyph source is
-            // unavailable. Other Unicode strings use the admitted battle face.
-            if (text == labels[i]) continue;
+            // Other Unicode strings use the admitted battle face.
             const auto &slot=material::slots[material::stats+i];
             if (paint_battle_label(text,slot.width,slot.height,CaptionStyle::stat,canvas))
                 battle.stats[i].preset = 1;
@@ -777,7 +778,8 @@ static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
                          const ui::TextureTail &tail, ui::Canvas *prepared = nullptr) {
     if (seam != 0x118b58 && seam != 0x116690) return 0;
     prepare_catalog(b);
-    if (!same(b) || !ui::submitter.load() || (state.faces.empty() && !caption_font.raster) || g_watch_on || c.budget < 0) return 0;
+    if (!same(b) || !ui::submitter.load() || (state.faces.empty() && !caption_font.raster) ||
+        g_watch_on || (!prepared && c.budget < 0)) return 0;
     prepare_battle_captions();
     const auto widget = c.r[21].w[0], context = c.r[23].w[0], sp = c.r[29].w[0];
     // Keep the original GIF sprite when its native texture material is owned
@@ -911,9 +913,11 @@ bool draw_packet(Cpu &c, const Binding &b) {
                                   os::env("PS2_AT1_NATIVE_BATTLE_STATS")=="1";
     if (!requested && !shared_titles(b)) return false;
     // Downstream of the actual 1147e8 resource owners, natural capacity flush
-    // and complete 80-byte packet construction. No additional call or yield.
+    // and complete 80-byte packet construction. The retail block charges its
+    // budget after the last write, so it can already be negative here. This
+    // hook only stages metadata; leave the budget and the next yield intact.
     const auto sp=c.r[29].d[0],context=c.r[16].d[0],sprite=c.r[17].d[0];
-    if(g_watch_on || c.budget<0 || sp>kRamSize-2440 || (sp&15) || !span(unsigned(sp),2440) ||
+    if(g_watch_on || sp>kRamSize-2440 || (sp&15) || !span(unsigned(sp),2440) ||
        context!=c.r[23].d[0] || context>kRamSize-104 || (context&15) || !span(unsigned(context),104) ||
        sprite>kRamSize-20 || !span(unsigned(sprite),20) ||
        read<std::uint64_t>(unsigned(sp)+48)!=0x114a70 || read<std::uint64_t>(unsigned(sp)+80)!=0x118b90 ||

@@ -3,7 +3,7 @@
 
     python scripts/soundcheck.py --out games/gow2/sound/arena-on --frames 1200                      # the arena, stretcher on
     python scripts/soundcheck.py --out games/gow2/sound/arena-off --frames 1200 --env PS2_AUDIO_STRETCH=0
-    python scripts/soundcheck.py --state gow2_f052625.state --start 52625 --out ... --env PS2_GPU_SKIP=raster
+    python scripts/soundcheck.py --state gow2_f052625.state --start 52625 --out ...
 
 Writes into --out: run.log (the runner's output), device.wav (PS2_AUDIO_DUMP: the sound as it went to the device), heard.wav
 (PS2_AUDIO_HEARD: what the speaker played, silence included), chip.wav (PS2_DUMP_AUDIO: what the sound chip made) and prints the

@@ -17,7 +17,10 @@ std::vector<std::array<Vertex,2>> draws;
 bool gpu_on(){return true;}
 void (*title_replay)(const State &,const Vertex *)=nullptr;
 void (*fmv_kick)(const State &,const Vertex *)=nullptr;
-namespace trace {bool g_any=false;bool draw(State&,int){return true;}}
+namespace trace {
+bool g_any=false;
+void observe_draw(const State &,int){std::abort();}
+}
 // This transport fixture never installs the separate authored backdrop owner.
 const at1_new_game_transition::OldBand *g_new_game_band_kick{};
 void report_new_game_band(const char *, unsigned) { std::abort(); }

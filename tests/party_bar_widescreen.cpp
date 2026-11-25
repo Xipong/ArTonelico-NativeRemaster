@@ -1,3 +1,4 @@
+#include "at1_battle_hud.hpp"
 #include "at1_widescreen.hpp"
 #include "ps2/generated.hpp"
 #include <algorithm>

@@ -306,7 +306,7 @@ void graph_variants() {
     check(decision(c),"runtime RAM aliases refused");
 }
 
-void paired_first(bool enabled,float x,float y,unsigned type=0) {
+void paired_first(bool fringe,float x,float y,unsigned type=0) {
     const auto parent=type==5?0x14ff18u:0x150018u;
     setup(x,y,32,48,1,type);auto original=caller(parent),native=original;
     const std::vector<std::uint8_t> before(g_ram,g_ram+kRamSize);
@@ -314,7 +314,6 @@ void paired_first(bool enabled,float x,float y,unsigned type=0) {
     const std::vector<std::uint8_t> expected(g_ram,g_ram+kRamSize),spr(g_spr,g_spr+kScratchpadSize);
     const unsigned baseline=draws;draws=0;std::memcpy(g_ram,before.data(),kRamSize);
     native_model::run(native);
-    const bool fringe=enabled&&(x<0||x>640)&&y>=0&&y<400;
     check(draws==baseline+(fringe?1:0),"first caller draw count");
     check(!auxiliary,"unexpected auxiliary path");
     check(!std::memcmp(expected.data()+object,g_ram+object,608),"model gameplay fields changed");
@@ -362,15 +361,29 @@ int main(int argc,char**argv) { try {
     check(wide.bind_cold_boot(elf,error),"retail bind");check(wide.begin_frame(++frame),"native frame");
     for(const unsigned type:{0u,5u}) {
         paired_first(true,-80,96,type);paired_first(true,680,96,type);
-        paired_first(true,80,96,type);paired_first(true,-80,-96,type);
+        paired_first(false,80,96,type);
+        paired_first(true,80,-96,type);paired_first(true,80,460,type);
+        paired_first(true,-80,-96,type);paired_first(true,680,460,type);
+        paired_first(false,80,-130,type);paired_first(false,680,530,type);
         for(float x:{-200.f,-80.f,680.f,800.f}) {
             setup(x,96,32,48,1,type);auto c=projected(0x14fcec,type==5?0x14ff18:0x150018);
             check(c.r[2].w[0]==1&&c.r[13].w[0]==2&&c.r[11].w[0]==1,"source X-only rejection");
             check(decision(c),"native model fringe refused");
         }
     }
-    for(const auto xy:std::array<std::array<float,2>,6>{{{-230,96},{850,96},{-80,-60},{680,448},{-1800,96},{2500,96}}}) {
-        setup(xy[0],xy[1]);auto c=projected();check(!decision(c),"outside or Y/hardware reject lost");
+    for (float x : {80.f,-80.f}) {
+        for (const auto xy : std::array<std::array<float,2>,2>{{{x,-48.f-1274.f/16.f},{x,448.f+1274.f/16.f}}}) {
+            setup(xy[0],xy[1]);auto c=projected();
+            check(c.r[2].w[0]==1 && c.r[13].w[0]==2 && c.r[11].w[0]==unsigned(x>0) &&
+                  decision(c),"source Y-only and corner rejections retain the exact inside sample");
+            c.r[11].d[0] ^= 1;
+            check(!decision(c),"model axis count must match the original projected bounds");
+        }
+    }
+    for (const auto xy : std::array<std::array<float,2>,8>{{
+            {-230,96},{850,96},{-80,-48.f-1275.f/16.f},{680,448.f+1275.f/16.f},
+            {80,-48.f-1275.f/16.f},{80,448.f+1275.f/16.f},{-1800,96},{2500,96}}}) {
+        setup(xy[0],xy[1]);auto c=projected();check(!decision(c),"outside the apron or hardware reject lost");
     }
     for(float w:{-1.f,0.f,.5f,20000.f}) {
         setup(-80,96,32,48,w);auto c=projected();check(!decision(c),"W/far reject lost");
@@ -385,7 +398,11 @@ int main(int argc,char**argv) { try {
     paired_sorted(680,96,3,true);
     paired_sorted(-180,96,3,true);
     paired_sorted(-240,96,3,false);
-    paired_sorted(-80,-96,3,false);
+    paired_sorted(80,-96,3,true);
+    paired_sorted(-80,-96,3,true);
+    paired_sorted(680,460,3,true);
+    paired_sorted(-80,-130,3,false);
+    paired_sorted(680,530,3,false);
     paired_sorted(-80,96,2,false);
     paired_sorted(-80,96,3,false, [] { at1_widescreen::session().finish_frame(frame); });
     check(wide.begin_frame(++frame),"new sorted test frame");

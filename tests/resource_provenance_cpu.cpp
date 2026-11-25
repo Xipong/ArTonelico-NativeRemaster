@@ -166,24 +166,33 @@ void automatic_source_key(const std::filesystem::path &dir) {
 void battle_material_arming() {
     namespace material = at1::battle_materials;
     const auto sources = std::make_shared<const at1::resources::SourceCatalog>();
-    std::atomic_store(&material::sources,sources);
-    material::battle_resource_served=true;
-    hd_bind_sources();
-    check(!g_battle_probe.tracking(),"Japanese battle allocated a localized upload observer");
-    material::active=true;
-    material::battle_resource_served=false;
-    hd_bind_sources();
-    check(!g_battle_probe.tracking(),"Russian intro allocated a battle upload observer");
-    material::battle_resource_served=true;
-    hd_bind_sources();
-    check(g_battle_probe.tracking(),"first battle resource did not activate its upload observer");
-    hd_bind_sources();
-    check(g_battle_probe.tracking(),"subsequent battle draws lost the upload observer");
-    std::atomic_store(&material::sources,std::shared_ptr<const at1::resources::SourceCatalog>{});
-    hd_bind_sources();
-    check(!g_battle_probe.tracking(),"missing authenticated resources retained the upload observer");
-    material::active=false;
-    material::battle_resource_served=false;
+    check(!g_hd.tracking(), "battle-only fixture has an external texture observer");
+    for (bool localized : {false, true}) {
+        material::active = localized;
+        std::atomic_store(&material::sources, sources);
+        material::battle_resource_served = false;
+        hd_bind_sources();
+        check(!g_battle_probe.tracking() && !hd_material_tracking(),
+              "battle observer armed before resource delivery");
+
+        // Stock native battle numbers authenticate the same image and palette
+        // uploads in either language. Localized materials have their own gate.
+        material::battle_resource_served = true;
+        hd_bind_sources();
+        check(g_battle_probe.tracking() && hd_tracking(),
+              "delivered battle resource did not arm the stock upload observer");
+        check(hd_material_tracking() == localized,
+              "battle upload observer changed localized material planning policy");
+        hd_bind_sources();
+        check(g_battle_probe.tracking(), "subsequent battle draws lost the upload observer");
+
+        std::atomic_store(&material::sources, std::shared_ptr<const at1::resources::SourceCatalog>{});
+        hd_bind_sources();
+        check(!g_battle_probe.tracking() && !hd_material_tracking(),
+              "missing authenticated resources retained battle tracking");
+    }
+    material::active = false;
+    material::battle_resource_served = false;
 }
 void direct_color(const std::filesystem::path &dir) {
     const auto &test=source_cases[0];

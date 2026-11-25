@@ -36,7 +36,7 @@ static void title_label_layout() {
     assert(!layout_label(U"Л Л",LabelRole::setting_value,pen,y,{70,20,180,80},caption_font,centered));
     assert(centered.count==2 && centered.bounds.left==68);
     assert(paint_label(U"Л",LabelRole::speaker_name,pen,y,slot,0x203040,128,caption_font,freshly_painted,24*16));
-    assert(freshly_painted.x==84 && freshly_painted.y==39);
+    assert(freshly_painted.x==75 && freshly_painted.width==11 && freshly_painted.y==39);
     assert(paint_label(U" ",LabelRole::setting_value,pen,y,slot,0x203040,128,caption_font,freshly_painted));
     assert(freshly_painted.rgba.empty());
 }

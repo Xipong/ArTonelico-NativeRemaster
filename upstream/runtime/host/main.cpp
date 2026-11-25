@@ -1124,10 +1124,6 @@ static int run_game(int argc, char **argv) {
                     std::fprintf(stderr, "[at1-wide] scene_3d_observations=%llu scene_2d_observations=%llu\n",
                         static_cast<unsigned long long>(ps2::at1_widescreen::session().observation_3d_hits()),
                         static_cast<unsigned long long>(ps2::at1_widescreen::session().observation_2d_hits()));
-                if (ps2::os::env("PS2_AT1_QA_NO_ENCOUNTER_GS_FALLBACK")=="1")
-                    std::fprintf(stderr,"[at1-encounter-source] matched_prepared_vertices=%llu native_packet_tails=%llu; original material/queue retained\n",
-                        static_cast<unsigned long long>(ps2::at1_widescreen::session().prepared_encounter_vertices()),
-                        static_cast<unsigned long long>(ps2::at1_widescreen::session().native_encounter_packet_tails()));
                 return status;
             } catch (const std::exception &error) {
                 std::fprintf(stderr, "[ee] session aborted: %s\n", error.what());

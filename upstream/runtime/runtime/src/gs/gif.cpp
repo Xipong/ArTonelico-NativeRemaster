@@ -180,6 +180,7 @@ struct GsSink {
         for(unsigned i=0;i<scene->count;++i)if(data==scene->stream.data()+scene->claims[i].offset){scene_claim=&scene->claims[i];return;}
     }
     unsigned native_packet(const std::uint8_t *data,std::uint32_t remaining,const Reg128 &tag) {
+        hud.begin_tag(data,remaining,tag.d[0],tag.d[1]);
         const auto qwc=at1::native_packets::packet_qwc(tag.d[0],tag.d[1]);
         if (!qwc) return 0;
         if (remaining<qwc) {
@@ -355,6 +356,21 @@ struct AtlasSink : GsSink {
         { const atlas_dma::Scope scope(kick);gs::write_packed_run(data+7*16,1,regs,nreg,7); }
         gs::write_packed_run(data+8*16,1,regs,nreg,8);
         { const atlas_dma::Scope scope(kick);gs::write_packed_run(data+9*16,1,regs,nreg,9); }
+    }
+};
+
+struct SideAtlasSink : GsSink {
+    const std::uint8_t *base;
+    std::span<const atlas_dma::SideQuad> remaining;
+
+    void scene_tag(const std::uint8_t *at,std::uint32_t) {
+        const auto offset=static_cast<std::size_t>(at-base);
+        unsigned n=0;
+        while(n<remaining.size() && remaining[n].offset==offset) ++n;
+        if(n) {
+            atlas_dma::side_consumer(gs::g_state,remaining.first(n));
+            remaining=remaining.subspan(n);
+        }
     }
 };
 
@@ -655,7 +671,8 @@ void render_scene(const at1_scene_provenance::Message &m) {
 }
 void transfer_atlas(const atlas_dma::Message &m) {
     if(m.qwc>atlas_dma::bank_bytes/16)return;
-    if(!atlas_dma::current(m.epoch) || !atlas_dma::valid(m) || (hold_here()&&!native_ui_transfer_ready())) {
+    if(!atlas_dma::current(m.epoch) || !atlas_dma::valid(m) || (hold_here()&&!native_ui_transfer_ready()) ||
+       (m.side_count && !hold_here() && g_scan[3].active)) {
         transfer(3,m.stream.data(),m.qwc);return;
     }
     if(hold_here()) {
@@ -670,6 +687,14 @@ void render_atlas(const atlas_dma::Message &m) {
     if(m.qwc>atlas_dma::bank_bytes/16)return;
     if(!atlas_dma::current(m.epoch) || !atlas_dma::valid(m) || !native_ui_render_ready()) {
         render(3,m.stream.data(),m.qwc);return;
+    }
+    if(m.side_count) {
+        if(!atlas_dma::side_consumer) { render(3,m.stream.data(),m.qwc); return; }
+        SideAtlasSink sink{GsSink{3},m.stream.data(),std::span(m.sides).first(m.side_count)};
+        walk(g_paths[3],m.stream.data(),m.qwc,sink);
+        // Rollover may send the side draws at the exact end of its old bank.
+        if(!g_paths[3].active) sink.scene_tag(m.stream.data()+m.qwc*16,0);
+        return;
     }
     AtlasSink sink{GsSink{3},m.stream.data(),std::span(m.claims).first(m.count)};
     walk(g_paths[3],m.stream.data(),m.qwc,sink);

@@ -102,6 +102,11 @@ void exercise(WGPUDevice device, WGPUQueue queue, NearDepth near, bool perspecti
             invalid=draw;
             invalid.policy.depth_write=static_cast<DepthWrite>(255);
             assert(!painter.encode_ordered(encoder,vb,vertices.size(),late));
+
+            invalid=draw;
+            const auto copy_only=buffer(device,vertices.size()*sizeof(scene::Vertex),WGPUBufferUsage_CopyDst);
+            assert(!painter.encode_ordered(encoder,copy_only,vertices.size(),late));
+            wgpuBufferRelease(copy_only);
         }
         auto src=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT; src.texture=target.texture;
         auto dst=WGPU_TEXEL_COPY_BUFFER_INFO_INIT; dst.buffer=rb;

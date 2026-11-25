@@ -248,10 +248,16 @@ void differential(Scenario s) {
         check(captured.wide && captured.row.placement.frame==42 && captured.row.placement.epoch==7,"live Burst party lineage");
         const auto target=num::percent_origin(captured.row);
         check(bool(target)==(captured.row.current.number.size<=5),"Burst bounded live placement");
-        if(target)check(target->x+int(captured.row.width()*16)==636*16 && target->y==(228-24)*16,"Burst follows first visible party slot");
+        if(target) {
+            check(target->x+int(captured.row.width()*16)==636*16 && target->y==(228-24)*16,"Burst follows first visible party slot");
+            const auto receipt=source::detail::docked_burst;
+            check(receipt.frame==42 && receipt.epoch==7 && receipt.bounds.left==target->x &&
+                  receipt.bounds.top==target->y,"only acknowledged native placement reaches the ordered charge lane");
+        }
     }
     c=seed(s);fixture_native=true;accept_native=false;run(c);const auto refused=result(c);
     check(native_calls==1 && refused.stock==original.stock && refused.formats==original.formats,"renderer refusal replays exactly once");
+    if(s.burst) check(!source::detail::docked_burst.frame,"native refusal cannot publish a docked white row");
     check(refused.packets==original.packets,"refusal preserves exact original packet stream");
     same_abi(original.cpu,c);same_live_ram(original.ram,"refused live RAM differential");
 }

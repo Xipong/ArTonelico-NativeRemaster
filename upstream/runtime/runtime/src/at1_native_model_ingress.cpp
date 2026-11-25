@@ -9,7 +9,7 @@ namespace model=at1::native_model;
 namespace author=at1::effect_author;
 // Linked to the canonical private Shadow queue in PLAYER; the source replay
 // can substitute only its terminal delivery and still execute this same owner.
-void publish(std::uint64_t generation,author::Group &&) noexcept;
+void publish(const PoseWitness &,author::Group &&) noexcept;
 std::uint64_t lifetime() noexcept;
 namespace {
 constexpr std::uint32_t camera=0xc26930, shape_callback=0x338378;
@@ -133,8 +133,9 @@ void pre_vif(const Cpu &c) noexcept {
     const auto record=physical(c.r[16].w[0]), matrix=physical(c.r[5].w[0]), chunk=ptr(b->state+12);
     if (!fits(chunk,160) || record!=chunk+16 || matrix!=record+16 || word(chunk+12)!=1 ||
         word(record+8) || word(record+12) || std::memcmp(g_ram+b->common,g_ram+camera,64)!=0) return;
-    const auto clip=at1_native_model_author::camera_shape(
-        std::span<const std::uint8_t,64>(g_ram+camera,64),std::span<const std::uint8_t,64>(g_ram+matrix,64));
+    PoseWitness pose{b->generation,b->timeline,b->epoch,{}};
+    std::memcpy(pose.camera.data(),g_ram+camera,pose.camera.size());
+    const auto clip=at1_native_model_author::camera_shape(pose.camera,std::span<const std::uint8_t,64>(g_ram+matrix,64));
     if (!clip) return;
     try {
         author::Material policy; policy.depth_write=true; // private native comparison, not source blend equivalence
@@ -142,7 +143,7 @@ void pre_vif(const Cpu &c) noexcept {
         if (!draw) return;
         author::Group group{{{{1728*16,1824*16,640,448}}},{std::move(draw->image)},{std::move(draw->draw)}};
         emitted=true;
-        publish(b->generation,std::move(group));
+        publish(pose,std::move(group));
     } catch (...) {}
 }
 } // namespace ps2::at1_native_model_ingress

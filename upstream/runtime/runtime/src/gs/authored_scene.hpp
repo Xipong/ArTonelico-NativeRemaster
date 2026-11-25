@@ -3,6 +3,9 @@
 #include "queue.hpp"
 #include "at1_scene_epoch.hpp"
 #include "../../../engine/include/at1/scene_transport.hpp"
+#ifdef AT1_NATIVE_MODEL_SHADOW
+#include "at1_native_model_ingress.hpp"
+#endif
 
 namespace ps2::gif { bool native_ui_transfer_ready(); }
 
@@ -51,11 +54,19 @@ inline bool offer_shadow(transport::Stamp stamp, std::uint64_t invocation, std::
 }
 #endif
 #ifdef AT1_NATIVE_MODEL_SHADOW
-inline bool offer_model_shadow(transport::Stamp stamp, std::uint64_t generation,
+struct ModelCommand {
+    Command base;
+    at1_native_model_ingress::PoseWitness pose;
+    std::int64_t time_ns{};
+};
+static_assert(std::is_trivially_copyable_v<ModelCommand>);
+inline bool offer_model_shadow(transport::Stamp stamp, const at1_native_model_ingress::PoseWitness &pose,
+                               std::int64_t time_ns,
                                ::at1::effect_author::Group &&group) noexcept {
-    if (!generation || queue::role()!=queue::Role::Emulation || !queue::active()) return false;
+    if (!pose.generation || !pose.timeline || pose.layout!=stamp.layout ||
+        queue::role()!=queue::Role::Emulation || !queue::active()) return false;
     return commands.try_publish(stamp,std::move(group),[=](transport::Ticket ticket) noexcept {
-        const Command packet{ticket,0,0,0,generation,0,Command::Shadow::model};
+        const ModelCommand packet{{ticket,0,0,0,pose.generation,0,Command::Shadow::model},pose,time_ns};
         return queue::outbox().try_post(queue::kAuthoredScene,0,0,&packet,sizeof packet);
     })==transport::Publish::queued;
 }

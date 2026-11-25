@@ -83,6 +83,22 @@ bool speaker_glyph(char32_t cp,::at1::native_ui::LabelGlyph &glyph) {
     if(cp!=U' ') glyph.advance=40+int(cp%9);
     return true;
 }
+int name_slot_left16() {
+    return int(captured_name_entry.r[6].w[0])+int(static_cast<std::int16_t>(ld16(P+100)))*16;
+}
+Tile name_ink(unsigned x,unsigned y) {
+    Tile tile{};tile[y*12+x/2]=15<<((x%2)*4);return tile;
+}
+void check_centered_canvas(const at1::native_ui::Canvas &canvas) {
+    const int scale=int(canvas.raster_scale), stride=int(canvas.width)*scale;
+    int first=stride,last=-1;
+    for(unsigned i=0;i<canvas.rgba.size();++i)if(canvas.rgba[i]>>24){
+        const int x=int(i%unsigned(stride));first=std::min(first,x);last=std::max(last,x);
+    }
+    const int slot_center16=name_slot_left16()-1728*16+58*16;
+    check(first<=last && std::abs((2*canvas.x*scale+first+last+1)*16-2*slot_center16*scale)<=16,
+          "native name ink is not centered in the authored name slot");
+}
 void verify_outline(const std::vector<std::uint8_t> &bytes,unsigned prefix,unsigned count,unsigned id){
     check(passes.size()==9,"outline did not complete exactly nine native draws");
     constexpr int xy[][2]={{-1,-1},{0,-1},{1,-1},{-1,0},{1,0},{-1,1},{0,1},{1,1},{0,0}};
@@ -212,6 +228,17 @@ int main(int argc,char **argv){try{
     ui::state.mode=Mode::present;ui::state.proportional=true;
     for(auto ch:ui::state.glyphs){auto pair=ch>=32&&ch<=126?translated_ascii_cp932(ch):russian_cp932(ch);
         ui::state.metrics.emplace_back(pair,NativeGlyphMetrics{ch==' '?5:10,ch==' '?0:10});}
+    auto tile=name_ink(2,3);tile[23*12+3]=15;
+    for(auto &row:name::state.rows)if(!row.target.empty()) {
+        // Linux controls the low-density font; the AOT pen uses the same
+        // advances, with two visible columns at 2 and 6 in each real glyph.
+        name::NameInk ink;
+        int pen=0;
+        for(auto ch:row.text){if(ch!=U' ')check(ink.append(tile,pen),"controlled fallback tile");pen+=ch==U' '?5:10;}
+        const auto center=ink.center16();
+        check(center.has_value(),"valid translated run refused its slot");
+        row.center_offset16=*center;
+    }
     check(ui::publish(at1_text::external_text_address(ui_offset,ui::state.blob.size()),why),why.c_str());
     saved_ram.assign(g_ram,g_ram+kRamSize);
     unsigned cases=0;
@@ -230,6 +257,11 @@ int main(int argc,char **argv){try{
         check(ui::state.scopes.empty(),"name text object scope not retired");
         check(name::state.draws.empty(),"outline retained a native name-frame lifetime");
         verify_outline(russian,prefix,t.ordinary.size(),row.id);
+        const auto last_glyph=row.text.find_last_not_of(U' ');
+        const auto last_pen=10*int(last_glyph)-5*int(std::count(row.text.begin(),row.text.begin()+last_glyph,U' '));
+        const int first_pen=5*int(row.text.find_first_not_of(U' '));
+        check(2*(int(passes.back().x)-name_slot_left16())+(first_pen+2+last_pen+7)*16==116*16,
+              "translated fallback pen is not centered in the same authored slot");
         check(std::equal(original_template.begin(),original_template.end(),g_ram+P),"original body/name/tail template altered");
         check(captured_prefix==prefix && russian.size()>prefix && std::equal(japanese.begin(),japanese.begin()+prefix,russian.begin()),"body/name-frame packets changed");
         if(tail==2||tail==3||tail==5)check(std::equal(japanese.end()-80,japanese.end(),russian.end()-80),"tail packet changed");
@@ -247,8 +279,8 @@ int main(int argc,char **argv){try{
                   "translated speaker must emit one high-density native canvas instead of nine guest draws");
             check(name::stats.native_draws==claimed+1 && rasterized==row.text && font_calls.empty() &&
                   name_flushes==before_flush+1,"native name changed translated glyphs, skipped chrome flush or used legacy font");
-            check(presented.x==int(fill.x/16)-1728 && presented.y==int(fill.y/16)-1824+2,
-                  "native outline moved from the original fixed16 name anchor");
+            check(presented.y==int(fill.y/16)-1824+2,"native outline moved from its original baseline");
+            check_centered_canvas(presented);
             const auto rgb=[](unsigned c){return (c*255+64)/128;};
             const auto tint=rgb(fill.rgba&255)|(rgb(fill.rgba>>8&255)<<8)|(rgb(fill.rgba>>16&255)<<16);
             const auto opacity=fill.rgba>>24;
@@ -352,6 +384,7 @@ int main(int argc,char **argv){try{
         auto before=menu_draw_fixture::draws;rasterized.clear();named(1,2,0);
         check(menu_draw_fixture::draws==before+1 && rasterized==U"Герой" && passes.empty(),
               "speaker edit did not reach the authenticated canvas");
+        check_centered_canvas(presented);
         restore();setup_packets(target(0x9b1d28));rasterized.clear();named(10,2,1);
         check(menu_draw_fixture::draws==before+2 && rasterized.starts_with(U"AAAAAAAAAAAAAAAAAAAAA") &&
               rasterized.ends_with(name::state.rows[9].text) && passes.empty(),
@@ -364,10 +397,12 @@ int main(int argc,char **argv){try{
     }
     // Exact one-pixel ink bounds; a changed font must be rejected, not cropped
     // or silently replaced with another face/advance.
-    auto ink=[](unsigned x,unsigned y){Tile t{};t[y*12+x/2]=15<<((x%2)*4);return t;};
-    check(name::outline_fits(ink(1,2),0) && name::outline_fits(ink(14,23),100),"real GDI descender/valid outline boundary rejected");
-    check(!name::outline_fits(ink(0,1),0) && !name::outline_fits(ink(1,0),0) &&
-          !name::outline_fits(ink(15,2),100) && !name::outline_fits(ink(1,1),0),"cropped outline admitted");
+    name::NameInk maximum;
+    check(maximum.append(name_ink(0,2),0) && maximum.append(name_ink(17,23),96) &&
+          maximum.center16()==16,"exact-width outline should fit after centering");
+    check(maximum.append(name_ink(18,23),96) && !maximum.center16() &&
+          !name::NameInk{}.append(name_ink(1,0),0) && !name::NameInk{}.append(name_ink(1,1),0),
+          "cropped outline admitted");
     if(viola)speaker_transport_check(produce_speaker_transport);
     // A separate real native cache-MISS witness reaches the existing glyph
     // provider through type15/UI. Stop BEFORE the first external GS upload,

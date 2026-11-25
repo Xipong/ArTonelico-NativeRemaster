@@ -1,4 +1,5 @@
 #include "ps2/cpu.hpp"
+#include "at1_atlas_dma.hpp"
 #include <map>
 #include <vector>
 #include <cstring>
@@ -16,6 +17,9 @@ void st64(unsigned a,std::uint64_t v){for(unsigned i=0;i<8;++i)ram[a+i]=std::uin
 void st32(unsigned a,unsigned v){for(unsigned i=0;i<4;++i)ram[a+i]=std::uint8_t(v>>(8*i));}
 void set32(Reg128&r,unsigned v){r.sd[0]=static_cast<std::int32_t>(v);}
 namespace at1::native_packets {void discard_pending(){pending=false;++drops;}}
+namespace ps2::at1_qmap_atlas::right_panel {
+void arm(unsigned display,unsigned qwc) { atlas_dma::sides::arm(display,::ld32(display+4),qwc); }
+}
 constexpr unsigned kMaxDepth=192;
 void helper(Cpu&c,unsigned id){
  calls.push_back(id);++call_index;

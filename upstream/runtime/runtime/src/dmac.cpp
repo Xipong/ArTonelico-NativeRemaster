@@ -172,6 +172,13 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
             else if ((g_ch[2].chcr&0xdu)!=1u || !gif::authored_path3_boundary() ||
                 !at1_battle_particle_ingress::deliver_ordered(address,{data,bytes},
                     [](const std::uint8_t *chunk,std::uint32_t count) { gif::transfer(3,chunk,count); })) {
+                if (atlas_dma::sides::armed()) [[unlikely]] {
+                    atlas_dma::Message sides;
+                    if (atlas_dma::sides::seal(address,{data,bytes},(g_ch[2].chcr&0xdu)==1u,sides)) {
+                        gif::transfer_atlas(sides);
+                        return;
+                    }
+                }
                 gif::transfer(3, data, qwc);
 #ifdef AT1_HSE_SHADOW
                 ordinary=(g_ch[2].chcr&0xdu)==1u;

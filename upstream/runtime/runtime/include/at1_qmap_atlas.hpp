@@ -1,6 +1,8 @@
 #pragma once
 #include "at1_atlas_dma.hpp"
 #include "ps2/memory.hpp"
+#include <algorithm>
+#include <optional>
 
 namespace ps2::at1_qmap_atlas {
 // Only invoked after the last original store of the authenticated 15c33c
@@ -37,5 +39,208 @@ inline void written_quad(const Cpu &c) noexcept {
     // No yields/foreign calls between the original stores and this hook.
     // Validate the actual packet, not the UV extrema as an ownership guess.
     atlas_dma::stage(at,std::span<const std::uint8_t,atlas_dma::quad_bytes>(ram+at,atlas_dma::quad_bytes),cell);
+}
+
+namespace right_panel {
+// Capture only authored geometry and the live material selector. The ordered
+// PC painter, not this producer, owns texture reads and the open color/depth.
+inline constexpr std::uint32_t descriptor = 0x51d710, record = 0x51b444;
+inline constexpr unsigned handle = 0x08e5, extent = 256;
+inline constexpr std::array<std::uint8_t,20> retail_record{
+    0xe5,8, 255,0, 0,0, 190,0, 171,0, 0xbf,0xff, 172,0, 0,0, 0xbf,0xff, 0x5a,0xff};
+
+inline bool valid_material(std::uint64_t tex0) noexcept {
+    // Allow relocation only. Full 256-entry CT32 CSM1 load (CSA=0, CLD=1),
+    // 256x256 T8H at TBW=4, MODULATE and texture alpha. Refuse alias/wrap.
+    constexpr std::uint64_t bases = 0x3fffull | (0x3fffull << 37);
+    if ((tex0 & ~bases) != (0x20058a0621b11000ull & ~bases)) return false;
+    const auto texture=unsigned(tex0 & 0x3fff), palette=unsigned((tex0 >> 37) & 0x3fff);
+    constexpr unsigned texture_blocks = extent * extent * 4 / 256, palette_blocks = 4;
+    return texture+texture_blocks<=0x4000 && palette+palette_blocks<=0x4000 &&
+        (texture+texture_blocks<=palette || palette+palette_blocks<=texture);
+}
+
+using Vertex=atlas_dma::SideQuad::Vertex; // untouched source coordinate basis and strip order
+struct Quad {
+    std::array<Vertex,4> strip;
+    std::uint32_t slot, data, display, bank, cursor, qwc;
+    std::uint64_t tex0;
+    std::uint8_t context;
+};
+
+// Invoke immediately before the stock r10 rejection (15C72C), on the pinned
+// writer seam only. An admitted quad stays inert until transport proves its
+// exact ordering and the PC bank/material are independently admitted.
+inline std::optional<Quad> capture(const Cpu &c, bool wide16x9) noexcept {
+    if (!wide16x9 || c.r[10].d[0] || c.r[11].d[0]!=1 || c.r[9].d[0]!=1 || c.r[8].d[0]!=1) return {};
+    const auto *ram=PS2_RAM;
+    using atlas_dma::word;
+    const auto span=[](std::uint32_t p,unsigned n){return p && p<=kRamSize-n;};
+    const auto get=[ram](auto addr){return word<std::uint32_t>(ram+addr);};
+    const auto sp=c.r[29].w[0], display=c.r[17].w[0], data=c.r[16].w[0];
+    if (!span(sp,288) || get(sp+280)!=0x15f7b0 || !span(display,104) || !span(data,80)) return {};
+    const auto slot=get(sp+256);
+    if (!span(slot,40) || get(slot)!=descriptor || ram[slot+32]!=1 || get(slot+36)!=data ||
+        get(descriptor)!=record || word<std::int16_t>(ram+descriptor+8)!=0 || get(descriptor+12)!=50 ||
+        std::memcmp(ram+record,retail_record.data(),retail_record.size()) ||
+        word<std::uint16_t>(ram+data+64)!=handle) return {};
+    // Use only this flattened record's texture row, before any material call.
+    // Its candidate value is not permission to read stale or pending VRAM.
+    constexpr auto table=0xadeae0+handle*320;
+    const auto tex0=word<std::uint64_t>(ram+table+32);
+    const auto ctx=ram[data+67];
+    if (!valid_material(tex0) || ctx>1 || word<std::uint16_t>(ram+table+16)!=1 ||
+        get(0xa77cfc)!=0x44200000 || get(0xa77d00)!=0x43e00000) return {};
+    Quad q{{},slot,data,display,get(display+4),get(display),get(display+48),tex0,ctx};
+    const auto bank_index=get(display+64);
+    if (bank_index>1 || q.bank!=kScratchpadBase+bank_index*atlas_dma::bank_bytes ||
+        word<std::int32_t>(ram+display+100)<0 || (q.cursor&15u) || q.cursor<q.bank ||
+        q.cursor-q.bank>atlas_dma::bank_bytes || q.qwc>=atlas_dma::bank_bytes/16) return {};
+    for (unsigned i=0;i<4;++i) {
+        const auto at=sp+160+16*i;
+        const auto u=word<std::uint16_t>(ram+data+48+4*i), v=word<std::uint16_t>(ram+data+50+4*i);
+        q.strip[i]={get(at),get(at+4),get(at+8),u,v};
+        const auto &p=q.strip[i];
+        if (p.x16>65535 || p.y16>65535 || p.z>0xffffff || word<std::int32_t>(ram+at+12)<=0 ||
+            p.u16!=(i&1 ? 191u : 255u)*16 || p.v16!=(i&2 ? 172u : 0u)*16) return {};
+    }
+    const auto &a=q.strip[0], &b=q.strip[1], &d=q.strip[2], &e=q.strip[3];
+    if (a.x16!=d.x16 || b.x16!=e.x16 || a.y16!=b.y16 || d.y16!=e.y16 ||
+        a.x16>=b.x16 || a.y16>=d.y16) return {};
+    const auto x=std::int32_t(a.x16)-1728*16;
+    // The wide aperture ends at 640 * 7/6; do not snap its fractional edge.
+    if (x<640*16 || x*6>=640*7*16 || d.y16<=1824*16 || a.y16>=(1824+448)*16) return {};
+    return q;
+}
+
+inline void arm(std::uint32_t display,std::uint32_t dma_qwc) noexcept {
+    if(atlas_dma::sides::pending.count && display && display<=kRamSize-8)
+        atlas_dma::sides::arm(display,atlas_dma::word<std::uint32_t>(PS2_RAM+display+4),dma_qwc);
+}
+
+} // namespace right_panel
+
+namespace field_side {
+struct Capture {
+    atlas_dma::SideQuad quad;
+    std::uint32_t display, bank;
+};
+
+inline unsigned material_extent(std::uint64_t tex0, unsigned kind) noexcept {
+    const auto psm = unsigned(tex0 >> 20) & 63u;
+    const auto tw = unsigned(tex0 >> 26) & 15u;
+    const auto th = unsigned(tex0 >> 30) & 15u;
+    if ((tex0 >> 51) != (1u << 10) || ((tex0 >> 34) & 7u) != 1u || tw != th) return 0;
+    // CT32 CSM1, CSA0/CLD1 and MODULATE with texture alpha. The admitted
+    // stock type-51 cells use T4HL; type-50 rectangles use T8/T8H.
+    if (kind == 51 ? psm != 0x24u || tw != 8u :
+        kind != 50 ||
+        (psm == 0x13u ? tw != 7u : psm != 0x1bu || (tw != 7u && tw != 8u))) return 0;
+    const unsigned extent = 1u << tw;
+    if (((tex0 >> 14) & 63u) != extent / 64u) return 0;
+    const unsigned texture = tex0 & 0x3fffu, palette = (tex0 >> 37) & 0x3fffu;
+    const unsigned texture_blocks = extent * extent * (psm == 0x13u ? 1u : 4u) / 256u;
+    const unsigned palette_blocks = psm == 0x24u ? 1u : 4u;
+    if (texture + texture_blocks > 0x4000u || palette + palette_blocks > 0x4000u ||
+        (texture + texture_blocks > palette && palette + palette_blocks > texture)) return 0;
+    return extent;
+}
+
+inline std::optional<Capture> capture(const Cpu &c, bool wide16x9) noexcept {
+    const auto left = c.r[11].d[0], right = c.r[10].d[0];
+    if (!wide16x9 || left > 1 || right > 1 || left == right ||
+        c.r[9].d[0] != 1 || c.r[8].d[0] != 1) return {};
+    using atlas_dma::word;
+    const auto *ram = PS2_RAM;
+    const auto span = [](std::uint32_t p, unsigned n) { return p && p <= kRamSize - n; };
+    const auto get = [ram](std::uint32_t at) { return word<std::uint32_t>(ram + at); };
+
+    const auto sp = c.r[29].w[0], display = c.r[17].w[0], data = c.r[16].w[0];
+    if ((sp & 15u) || !span(sp,288) || get(sp+280) != 0x15f7b0u ||
+        !span(display,104) || !span(data,80)) return {};
+    const auto slot = get(sp+256);
+    if (!span(slot,40) || ram[slot+32] != 1 || get(slot+36) != data) return {};
+    const auto descriptor = get(slot);
+    if (!span(descriptor,16)) return {};
+    const auto kind = get(descriptor+12);
+    if (kind != 50 && kind != 51) return {};
+    const auto index = word<std::int16_t>(ram+descriptor+8);
+    const auto record = std::int64_t(get(descriptor)) + std::int64_t(index) * 20;
+    if (index < 0 || record <= 0 || record > kRamSize-20) return {};
+    const auto *row = ram+record;
+    const auto handle = word<std::uint16_t>(ram+data+64);
+    const auto table = 0xadeae0u + handle*320u;
+    if (handle > 0x7fffu || handle != word<std::uint16_t>(row) || !span(table,320) ||
+        word<std::uint16_t>(ram+table+16) != 1) return {};
+    const auto tex0 = word<std::uint64_t>(ram+table+32);
+    const auto extent = material_extent(tex0,kind);
+    const auto context = ram[data+67];
+    if (!extent || context > 1 || get(0xa77cfc) != 0x44200000 || get(0xa77d00) != 0x43e00000)
+        return {};
+
+    const auto bank_index = get(display+64), bank = get(display+4), cursor = get(display);
+    const auto qwc = get(display+48);
+    if (bank_index > 1 || bank != kScratchpadBase+bank_index*atlas_dma::bank_bytes ||
+        !qwc || qwc >= atlas_dma::bank_bytes/16 || cursor != bank+qwc*16 ||
+        word<std::int32_t>(ram+display+100) < 0) return {};
+
+    // The original kind-1 writer sources RGBA from these PACKED lanes. Its
+    // fog callback and two dynamic light slots can change the flat fog data.
+    if (get(0x58eba8) || ram[0xd10de0+19] || ram[0xd10de0+51]) return {};
+    for (unsigned i=0; i<4; ++i)
+        if (ram[sp+224+4*i] != 128) return {};
+
+    const auto fog = ram[data+72];
+    const auto rgb = std::uint32_t(ram[data+69]) | (std::uint32_t(ram[data+70]) << 8) |
+                     (std::uint32_t(ram[data+71]) << 16);
+    Capture result{{{},tex0,cursor-bank,context,rgb,fog},display,bank};
+    auto &vertices = result.quad.strip;
+    std::uint32_t xmin = 65535, xmax = 0, ymin = 65535, ymax = 0;
+    for (unsigned i=0; i<vertices.size(); ++i) {
+        const auto at = sp+160+16*i;
+        // Type 50 is a rectangular cell; the right/bottom corner includes
+        // the terminal texel. Type 51 supplies each corner as a packed byte.
+        constexpr unsigned u_slot[]{3,2,7,6}, v_slot[]{5,4,9,8};
+        const auto u = kind == 50 ? int(word<std::int16_t>(row+(i&1 ? 6 : 2)))+int(i&1) : int(row[u_slot[i]]);
+        const auto v = kind == 50 ? int(word<std::int16_t>(row+(i&2 ? 8 : 4)))+int((i>>1)&1) : int(row[v_slot[i]]);
+        auto &point = vertices[i];
+        point = {get(at),get(at+4),get(at+8),word<std::uint16_t>(ram+data+48+4*i),
+                 word<std::uint16_t>(ram+data+50+4*i)};
+        // The writer packs Z by shifting left four, and the GS XYZF decoder
+        // shifts it back. Keep the already clamped pre-rejection Z.
+        if (point.x16 > 65535 || point.y16 > 65535 || point.z > 0xffffff ||
+            word<std::int32_t>(ram+at+12) <= 0 || u < 0 || v < 0 ||
+            u > int(extent) || v > int(extent) ||
+            point.u16 != unsigned(u)*16 || point.v16 != unsigned(v)*16) return {};
+        xmin = std::min(xmin,point.x16);
+        xmax = std::max(xmax,point.x16);
+        ymin = std::min(ymin,point.y16);
+        ymax = std::max(ymax,point.y16);
+    }
+
+    constexpr int origin_x16 = 1728*16, origin_y16 = 1824*16;
+    const auto wide_x64 = [](int x16) { return 3*(x16-origin_x16)+80*64; };
+    if (xmin >= xmax || ymin >= ymax || ymax <= origin_y16 || ymin >= (1824+448)*16 ||
+        (!left ? xmax >= origin_x16 || wide_x64(int(xmax)) <= 0 :
+                 xmin < (1728+640)*16 || wide_x64(int(xmin)) >= 640*64)) return {};
+    const auto cross = [](const auto &a,const auto &b,const auto &v) {
+        return (std::int64_t(b.x16)-a.x16)*(std::int64_t(v.y16)-a.y16) -
+               (std::int64_t(b.y16)-a.y16)*(std::int64_t(v.x16)-a.x16);
+    };
+    const auto a = cross(vertices[0],vertices[1],vertices[2]);
+    const auto b = cross(vertices[1],vertices[3],vertices[2]);
+    if (!a || !b || (a > 0) != (b > 0)) return {};
+    return result;
+}
+} // namespace field_side
+
+inline void stage_side(const Cpu &cpu, bool wide16x9) noexcept {
+    if (!atlas_dma::side_consumer) return;
+    if (const auto quad = right_panel::capture(cpu,wide16x9)) {
+        atlas_dma::sides::stage(quad->display,quad->bank,
+            {quad->strip,quad->tex0,quad->cursor-quad->bank,quad->context});
+    } else if (const auto field = field_side::capture(cpu,wide16x9)) {
+        atlas_dma::sides::stage(field->display,field->bank,field->quad);
+    }
 }
 }

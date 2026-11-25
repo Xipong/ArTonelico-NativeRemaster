@@ -11,6 +11,8 @@ constexpr std::uint32_t kMovieTableItem = 0x0059255c; // table + 35 * 20
 constexpr std::uint32_t kMovieName = 0x00990910;
 constexpr std::uint32_t kSkipLock = 0x00a77a6c; // gp - 28676
 constexpr std::uint32_t kPadEdges = 0x00adea30; // same accepted edge word as native Start
+constexpr std::uint32_t kScenarioDecoder = 0x00d17710;
+constexpr std::uint32_t kScenarioDecoderMode = 424;
 constexpr std::uint32_t kCircle = 0x2000;
 constexpr char kOpening[] = "movie/AT_OP01.sfd";
 struct Word { std::uint32_t at, value; };
@@ -27,6 +29,16 @@ constexpr Word kMovieWords[] = {
     {0x0014d02c, 0x0c053381}, // poll 0014ce04
     {0x0014d034, 0x14400007}, // nonzero -> cleanup
     {0x0014d054, 0x0c0533cc}, // original cleanup 0014cf30
+};
+constexpr Word kScenarioMovieWords[] = {
+    {0x00305ca8, 0x3c1000d1}, // caller s0 = 0x00d10000, saved by poll
+    {0x00305cac, 0x0c053381}, // poll 0014ce04
+    {0x00305cb0, 0x26047710}, // delay slot: a0 = scenario decoder
+    {0x00305cb4, 0x50400004}, // nonzero return falls through to cleanup
+    {0x00305cbc, 0x0c0c1735}, // cleanup 00305cd4
+    {0x00305cc0, 0x26047710}, // delay slot: same decoder
+    {0x00305cfc, 0x0c0533cc}, // original cleanup 0014cf30
+    {0x00305d04, 0xae1101a8}, // retire active mode (decoder + 424)
 };
 bool span_ok(std::span<const std::uint8_t> ram, std::uint32_t at, std::size_t n) {
     return at <= ram.size() && n <= ram.size() - at;
@@ -47,12 +59,24 @@ bool title_source_in_place(std::span<const std::uint8_t> ram) {
         if (ram[kMovieName+i] != std::uint8_t(kOpening[i])) return false;
     return true;
 }
-// The original SFD player shares this poll between title and scenario.
-// Certify its own continuation and permission, not a global Start binding.
-bool movie_poll_context(const Cpu &c,std::span<const std::uint8_t> ram) {
+enum class MoviePoll { none, blocking, scenario };
+// The original poll serves both a stack-owned blocking player and an async
+// scenario decoder. Admit only continuations that honor the Start result (2).
+MoviePoll movie_poll_context(const Cpu &c,std::span<const std::uint8_t> ram) {
     const auto sp=c.r[29].w[0], context=c.r[16].w[0];
-    return c.r[28].w[0]==kGp && !(sp&15) && std::uint64_t(sp)+32==context &&
-           span_ok(ram,sp,32+464) && word(ram,sp+16)==0x0014d034 && word(ram,sp+20)==0;
+    if(c.r[28].w[0]!=kGp || (sp&15) || !span_ok(ram,sp,32) || word(ram,sp+20))
+        return MoviePoll::none;
+    switch(word(ram,sp+16)) {
+    case 0x0014d034:
+        if(std::uint64_t(sp)+32==context && span_ok(ram,context,464)) return MoviePoll::blocking;
+        break;
+    case 0x00305cb4:
+        if(context==kScenarioDecoder && word(ram,sp)==0x00d10000 && !word(ram,sp+4) &&
+           words_match(ram,kScenarioMovieWords) && word(ram,context+kScenarioDecoderMode)<=1)
+            return MoviePoll::scenario;
+        break;
+    }
+    return MoviePoll::none;
 }
 }
 
@@ -85,12 +109,12 @@ bool SkipOpening::before_instruction(Cpu &c, std::uint32_t pc,
     if (pc == kStartBranch) {
         // Both title compatibility and a fresh keyboard intent use the same
         // native operand and guards. Keyboard has no cold-start lifetime.
-        const bool valid=words_match(ram,kMovieWords) && movie_poll_context(c,ram);
+        const auto consumer=words_match(ram,kMovieWords)?movie_poll_context(c,ram):MoviePoll::none;
         const auto context=c.r[16].w[0];
-        const bool title_poll=phase_==Phase::playing && valid && context==context_ &&
+        const bool title_poll=phase_==Phase::playing && consumer==MoviePoll::blocking && context==context_ &&
             title_source_in_place(ram) && word(ram,kMovieId)==35;
         if(phase_==Phase::playing && !title_poll)cancel();
-        if(!valid || c.r[15].d[0] || !word(ram,context+56) ||
+        if(consumer==MoviePoll::none || c.r[15].d[0] || !word(ram,context+56) ||
            word(ram,context+200)<31 || ram[kSkipLock]!=0)return false;
         if(!take_native_movie_skip() &&
            !(title_poll && (automatic_pending_ || (word(ram,kPadEdges)&kCircle))))return false;

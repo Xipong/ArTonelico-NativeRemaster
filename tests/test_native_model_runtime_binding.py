@@ -54,7 +54,7 @@ def test_composed_private_model_author_binding(tmp_path):
     with pytest.raises(ValueError,match='predecessor'):
         qualify_authored_transition(out,native,wrong,ROOT,mode='native_model_author')
     wrong_profile = dict(native,build_profile='at1-native-pc-v1')
-    with pytest.raises(ValueError,match='private build profile'):
+    with pytest.raises(ValueError,match='invalid build profile'):
         qualify_authored_transition(out,wrong_profile,previous,ROOT,mode='native_model_author')
     unit = source/'unit_0013.cpp'
     unit.write_bytes(unit.read_bytes().replace(b'0x0014F0E0u',b'0x0014F0E4u',1))

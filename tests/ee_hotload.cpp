@@ -5,9 +5,15 @@
 #include <cstdio>
 #include <array>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <vector>
+namespace ps2::quick { void load(); }
+namespace fixture {
+extern bool fail_snapshot;
+extern unsigned input_timeline_audio_resets, music_bindings_resets, music_loop_resets;
+}
 namespace {
 int failed=0;
 void check(bool ok,const char* why) { if(!ok){++failed;std::printf("FAIL %s\n",why);} }
@@ -67,6 +73,60 @@ int main(int argc,char** argv) {
     queue_input();check(!ps2::load_state(state_a.data(),state_a.size()-4),"truncated tail rejected after RAM read");
     check_input_reset();
     check(run()==1,"partial-read failure cannot retain future-image cache");
+    // F8 must use the same timeline reset as a file load and roll back a
+    // late format error without retaining inputs, PCM, or source bindings.
+    namespace fs = std::filesystem;
+    ps2::g_options.quick_dir = fs::path(argv[1]).parent_path().string();
+    const auto states = fs::path(ps2::g_options.quick_dir) / "states";
+    fs::create_directory(states);
+    const auto quick_file = states / "quick_fixture.state";
+    auto write_quick = [&] (const std::vector<std::uint8_t>& bytes) {
+        std::ofstream out(quick_file, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        out.close();
+        check(bool(out), "write isolated F8 fixture");
+    };
+    auto expect_quick = [] (int kind, const char* message) {
+        ps2::QuickNotice notice;
+        check(ps2::quick_notice(notice) && notice.kind == kind, message);
+    };
+    write_quick(state_b);
+    queue_input();
+    auto audio_resets = fixture::input_timeline_audio_resets;
+    auto bindings_resets = fixture::music_bindings_resets;
+    auto loop_resets = fixture::music_loop_resets;
+    ps2::quick::load();
+    expect_quick(2, "F8 reports successful load");
+    check_input_reset();
+    check(run() == 2, "F8 restores executable image B");
+    check(fixture::input_timeline_audio_resets == audio_resets + 1 &&
+          fixture::music_bindings_resets == bindings_resets + 1 &&
+          fixture::music_loop_resets == loop_resets + 1, "F8 revokes host PCM and native music bindings");
+
+    // Keep the magic, version and end marker and damage a section after RAM.
+    auto bad_quick = state_a;
+    bad_quick.erase(bad_quick.end() - 12, bad_quick.end() - 8);
+    write_quick(bad_quick);
+    queue_input();
+    audio_resets = fixture::input_timeline_audio_resets;
+    ps2::quick::load();
+    expect_quick(4, "F8 reports late load failure after restoring live state");
+    check_input_reset();
+    check(!ps2::halted() && run() == 2, "F8 rollback restores image B and keeps running");
+    check(fixture::input_timeline_audio_resets == audio_resets + 2, "F8 retires PCM before failed load and rollback");
+
+    write_quick(state_a);
+    queue_input();
+    audio_resets = fixture::input_timeline_audio_resets;
+    fixture::fail_snapshot = true;
+    ps2::quick::load();
+    fixture::fail_snapshot = false;
+    expect_quick(4, "F8 reports snapshot failure without trying the load");
+    check(!ps2::halted() && run() == 2, "F8 leaves image B running without a rollback snapshot");
+    check(fixture::input_timeline_audio_resets == audio_resets &&
+          ps2::native_input_frame().down[0] == at1::input::bit(at1::input::Action::confirm),
+          "F8 leaves live audio/input intact when no load starts");
+    ps2::reset_native_input();
     // A supported warm ELF load replaces instructions without guest FlushCache.
     std::vector<std::uint8_t> elf(84+sizeof b);
     std::memcpy(elf.data(),"\177ELF\1\1\1",7);

@@ -32,6 +32,10 @@ std::optional<Extent> image_extent(const Image &image) noexcept {
     return Extent{p->width,p->height};
 }
 
+bool valid_scissor(const std::optional<Scissor> &s) noexcept {
+    return !s || (s->left<=s->right && s->top<=s->bottom);
+}
+
 std::optional<Rect> scissor(const std::optional<Scissor> &s, const ClipTransform &clip,
                             const EffectTarget &dest) {
     if (!s) return Rect{};
@@ -233,7 +237,7 @@ static std::optional<EffectPlan> compile_effect_impl(const effect_author::Group 
             const auto &source_image=source.images[image-images.begin()];
             if (samples_straight(shading->paint)!=(source_image.sampling==Image::Sampling::straight_alpha128))
                 return std::nullopt;
-            if (const auto &s=draw->scissor; s && (s->left>s->right || s->top>s->bottom)) return std::nullopt;
+            if (!valid_scissor(draw->scissor)) return std::nullopt;
             const auto tex=image_extent(source_image);
             const auto first=plan.vertices.size();
             if (!append_quad(plan,draw->vertices,clip,*tex,dest,draw->material.tint,false)) return std::nullopt;
@@ -249,7 +253,7 @@ static std::optional<EffectPlan> compile_effect_impl(const effect_author::Group 
             const auto &source_image=source.images[image-images.begin()];
             if (samples_straight(shading->paint)!=(source_image.sampling==Image::Sampling::straight_alpha128))
                 return std::nullopt;
-            if (const auto &s=draw->scissor; s && (s->left>s->right || s->top>s->bottom)) return std::nullopt;
+            if (!valid_scissor(draw->scissor)) return std::nullopt;
             const auto first=plan.vertices.size();
             if (!append_mesh(plan,*draw,dest)) return std::nullopt;
             if (const auto clipped=scissor(draw->scissor,clip,dest))
@@ -261,7 +265,8 @@ static std::optional<EffectPlan> compile_effect_impl(const effect_author::Group 
         if (!draw.source || draw.source==index || draw.source>=targets.size() || !ready[draw.source])
             return std::nullopt;
         const auto shading=resolve(draw.material);
-        if (!shading || samples_straight(shading->paint) || (!draw.sprites.empty() && !draw.quads.empty())) return std::nullopt;
+        if (!shading || samples_straight(shading->paint) || (!draw.sprites.empty() && !draw.quads.empty()) ||
+            !valid_scissor(draw.scissor)) return std::nullopt;
         const auto clipped=scissor(draw.scissor,clip,dest);
         read[draw.source]=true;
         if (!clipped) continue;
@@ -454,10 +459,11 @@ bool EffectRenderer::init(WGPUDevice device,WGPUQueue queue,NearDepth depth,Inte
     next->queue=queue;
     next->depth=depth;
     next->interpolation=interpolation;
-    // Private A/B control used by the live authored-scene initializer as well
-    // as the GPU fixtures. Leave the mapped-buffer route as the default.
+    // Small recordings use a fresh range in an append-only vertex page.
+    // Keep an explicit opt-out for A/B; large or refused allocations still
+    // use a separate mapped buffer without changing the recorded draws.
     const char *stream=std::getenv("AT1_EFFECT_VERTEX_STREAM");
-    next->stream_vertices=stream && std::strcmp(stream,"1")==0;
+    next->stream_vertices=!stream || std::strcmp(stream,"0")!=0;
     storage_=std::move(next);
     return true;
 }

@@ -73,3 +73,12 @@ def test_retail_battle_scene_order(tmp_path, key, frame, start, stop, cards):
     assert ordered_pixels > 30, 'ordering must affect additive reads'
     print(f'frame={frame} visible_cards={cards} shift={dx}px tie_pixels={differences} order_pixels={ordered_pixels}')
     assert np.array_equal(read(3, 960), read(4, 960)), 'true 4:3 geometry must remain untouched'
+    for mode in (5, 6, 7):
+        assert np.array_equal(read(mode, 720), original), 'incomplete or untrusted roster must remain at source position'
+    typed, typed_moved = read(8, 720), read(9, 720)
+    error = np.abs(np.roll(typed, dx, axis=1).astype(np.int16) - typed_moved)
+    assert np.max(error) <= 1, 'exact same translation must include typed ink and retained party sprites'
+    for mode in (10, 11, 13, 15):
+        assert np.array_equal(read(mode, 720), typed), 'late uniform refusal or early prepare must leave the whole group untouched'
+    assert np.array_equal(read(12, 720), typed_moved), 'the exact queued 16:9 copy survives a next-source extent change'
+    assert np.array_equal(read(14, 720), typed_moved), 'the exact 16:9 handoff retains the whole group'

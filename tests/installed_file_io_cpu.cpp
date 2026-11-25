@@ -66,10 +66,20 @@ int main(int argc, char **argv) {
     std::string selected = layout.string(), program, why;
     assert(ps2::host::prepare_direct_disc((root / "boot.elf").string(), selected, program, why));
     assert(program == "cdrom0:\\SLPS_256.04;1" && why.empty());
-    assert(reads.size() == 2); // only the bounded index and CNF, no ELF or ISO sectors
+    const auto rpk_path = root / "assets/RPK.BIN";
+    constexpr off_t encounter_atlas_offset = 0x4d50a800;
+    constexpr std::size_t encounter_atlas_bytes = 7501;
+    assert(reads.size() == (retail ? 3u : 2u));
     const auto index_bytes = fs::file_size(layout), cnf_bytes = fs::file_size(cnf);
     const auto layout_read = reads.front(); reads.erase(reads.begin());
     assert(layout_read.file == identity(layout) && layout_read.at == 0 && layout_read.size == index_bytes);
+    // Only the pinned installed layout admits this bounded encounter HUD read.
+    if (retail) {
+        const auto atlas = reads.front();
+        assert(atlas.file == identity(rpk_path) && atlas.at == encounter_atlas_offset &&
+               atlas.size == encounter_atlas_bytes);
+        reads.erase(reads.begin());
+    }
     exact(cnf, cnf_bytes);
     for (const auto invalid : {"host0:RPK.BIN", "cdrom0:/../RPK.BIN", "cdrom0:RPK.BIN;2",
                                "RPK.BIN;1/junk", "assets/RPK.BIN", "_disc/gap-0.bin", "boot.elf"})
@@ -163,6 +173,8 @@ int main(int argc, char **argv) {
     }
     disc::close();
     rejects([&] { disc::read_native_file(rpk, 0, nullptr, 0); });
-    std::cout << "named mount: " << index_bytes << " index + " << cnf_bytes << " CNF bytes; reboot: "
-              << fs::file_size(image) << " bytes; streamed three held components (64-byte seek read and 7-byte EOF/restore)\n";
+    std::cout << "named mount: " << index_bytes << " index + " << cnf_bytes << " CNF bytes";
+    if (retail) std::cout << " + " << encounter_atlas_bytes << " encounter atlas bytes";
+    std::cout << "; reboot: " << fs::file_size(image)
+              << " bytes; streamed three held components (64-byte seek read and 7-byte EOF/restore)\n";
 }

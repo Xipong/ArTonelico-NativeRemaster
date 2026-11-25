@@ -30,15 +30,28 @@ inline constexpr double screen_to_native_ui_x(double x) noexcept { return ::at1:
 // domain; x64 is the native logical position expressed in 1/64 pixels.
 namespace scene_cull {
 inline constexpr int logical_width = 640;
+inline constexpr int logical_height = 448;
 inline constexpr int side_apron = 64;
 inline constexpr int subpixels = 64;
 inline constexpr int source_origin_x16 = 1728 * 16;
+inline constexpr int source_origin_y16 = 1824 * 16;
+// At 16:9, 10% of drawable width is 8/45 of drawable height.
+inline constexpr int vertical_apron_numerator = logical_height * 8;
+inline constexpr int vertical_apron_denominator = 45;
 inline constexpr std::int64_t x64(std::int32_t projected_x16) noexcept {
     return 3 * (std::int64_t{projected_x16} - source_origin_x16) + 80 * subpixels;
 }
 inline constexpr bool overlaps(std::int32_t left_x16, std::int32_t right_x16) noexcept {
     return right_x16 >= left_x16 && x64(right_x16) > -side_apron * subpixels &&
            x64(left_x16) < (logical_width + side_apron) * subpixels;
+}
+inline constexpr bool overlaps(std::int32_t left_x16, std::int32_t right_x16,
+                               std::int32_t top_y16, std::int32_t bottom_y16) noexcept {
+    constexpr auto apron_y16 = vertical_apron_numerator * 16;
+    const auto top = (std::int64_t{top_y16} - source_origin_y16) * vertical_apron_denominator;
+    const auto bottom = (std::int64_t{bottom_y16} - source_origin_y16) * vertical_apron_denominator;
+    return overlaps(left_x16, right_x16) && bottom_y16 >= top_y16 && bottom > -apron_y16 &&
+           top < logical_height * 16 * vertical_apron_denominator + apron_y16;
 }
 // Mix two symmetric unit side normals. Their difference is the camera's
 // horizontal component; only it shrinks. Normalize afterwards for epsilon
@@ -50,6 +63,19 @@ inline std::array<double, 3> widened_normal(const std::array<double, 3> &side,
     std::array<double, 3> result{};
     for (unsigned i = 0; i < result.size(); ++i)
         result[i] = (1 - side_mix) * side[i] + side_mix * opposite[i];
+    const double length = std::hypot(result[0], result[1], result[2]);
+    if (length > 0)
+        for (double &value : result) value /= length;
+    return result;
+}
+// The original bottom normal is (0,+1024,-224), normalized and
+// transformed to the same basis as the depth normal (0,0,-1).
+inline std::array<double, 3> widened_bottom_normal(const std::array<double, 3> &bottom,
+                                                   const std::array<double, 3> &depth) noexcept {
+    const double shift = double(vertical_apron_numerator) /
+                         (vertical_apron_denominator * std::hypot(1024., 224.));
+    std::array<double, 3> result{};
+    for (unsigned i = 0; i < result.size(); ++i) result[i] = bottom[i] + shift * depth[i];
     const double length = std::hypot(result[0], result[1], result[2]);
     if (length > 0)
         for (double &value : result) value /= length;
@@ -82,7 +108,7 @@ private:
     template<class T> void read(std::uint32_t address, T &value) noexcept;
     template<class T> void write(std::uint32_t address, const T &value) noexcept;
     std::array<std::uint8_t, 1024> workspace_; // [emit SP - 176, emit SP + 848)
-    std::array<Reg128, 8> planes_; // original origins, then normals (only two replaced)
+    std::array<Reg128, 8> planes_; // original origins, then normals
     std::uint32_t base_, origin_;
     bool valid_ = true;
 };
@@ -102,11 +128,11 @@ public:
     bool try_scene_side_clip(Cpu &, bool (*replay)(Cpu &, SceneClipStage &) noexcept) noexcept;
     void finish_scene_side_clip(Cpu &) noexcept;
     // 157394 has already projected the four original vertices. Only its
-    // decorative-list X rejection may proceed to the unchanged GIF writer.
+    // decorative-list aperture rejection may proceed to the unchanged GIF writer.
     bool native_decor_quad_visible(const Cpu &) noexcept;
     std::uint64_t observation_3d_hits() const noexcept { return hits_3d_; }
     std::uint64_t observation_2d_hits() const noexcept { return hits_2d_; }
-    std::uint64_t prepared_encounter_vertices() const noexcept { return prepared_encounter_vertices_; }
+
     std::uint64_t native_encounter_packet_tails() const noexcept {return native_encounter_packet_tails_;}
 
     // Read-only markers at the original projection consumers. All source
@@ -246,7 +272,7 @@ private:
     EncounterWindow encounter_window_{};
     bool encounter_native_bound_{};
     bool encounter_movie() const noexcept { return enabled_ ? frame_movies_ != 0 : movie_observed_; }
-    std::uint64_t prepared_encounter_vertices_{}, native_encounter_packet_tails_{}, native_encounter_type0_layouts_{};
+    std::uint64_t native_encounter_packet_tails_{}, native_encounter_type0_layouts_{};
     std::uint64_t native_encounter_tints_{};
     const at1_encounter_gauge::PreparedSprite *encounter_type0_source(const Cpu &) const noexcept;
     bool prepared_encounter_xyz(std::uint32_t stack,std::uint32_t sprite,

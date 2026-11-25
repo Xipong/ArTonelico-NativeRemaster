@@ -242,7 +242,42 @@ int main(int argc,char **argv) {
     check(run({left},{.shift=margin_shift-16.f}).packet.empty(),
           "a quad beyond the bounded apron remains culled");
     check(run({left},{.shift=-350}).packet.empty() && run({right},{.shift=350}).packet.empty(),"wholly beyond wide horizontal viewport");
-    check(run({left},{.y=500}).packet.empty() && run({left},{.w=-1}).packet.empty(),"original vertical/W reject remains");
+    unsigned center_min_y = 65535, center_max_y = 0;
+    for (const auto &t : stock.draws) for (const auto &v : t.v) {
+        center_min_y = std::min(center_min_y,unsigned(v.y));
+        center_max_y = std::max(center_max_y,unsigned(v.y));
+    }
+    const float upper_shift = 172.f + 1824.f-78.f - center_max_y/16.f;
+    const float lower_shift = 172.f + 1824.f+448.f+78.f - center_min_y/16.f;
+    for (float y : {upper_shift,lower_shift}) {
+        check(run({center},{.stock=true,.y=y}).packet.empty(),"stock Y-only cull");
+        const auto padded_y = run({center},{.y=y});
+        check(padded_y.draws.size()==2 && padded_y.packet.size()==15*16 &&
+              std::none_of(padded_y.draws.begin(),padded_y.draws.end(),
+                           [](const Triangle &t){return t.classic || t.scene;}),
+              "both vertical apron edges keep finite source fans outside the actual raster");
+    }
+    unsigned left_max_y = 0, right_min_y = 65535;
+    for (unsigned i = 0; i < 2; ++i) {
+        for (const auto &v : wide.draws[i].v) left_max_y = std::max(left_max_y,unsigned(v.y));
+        for (const auto &v : wide.draws[i+4].v) right_min_y = std::min(right_min_y,unsigned(v.y));
+    }
+    const float upper_left_y = 172.f + 1824.f-78.f - left_max_y/16.f;
+    const float lower_right_y = 172.f + 1824.f+448.f+78.f - right_min_y/16.f;
+    const auto upper_left = run({left},{.shift=margin_shift,.y=upper_left_y});
+    const auto lower_right = run({right},{.y=lower_right_y});
+    check(run({left},{.stock=true,.shift=margin_shift,.y=upper_left_y}).packet.empty() &&
+          run({right},{.stock=true,.y=lower_right_y}).packet.empty() &&
+          upper_left.draws.size()==2 && lower_right.draws.size()==2 &&
+          std::none_of(upper_left.draws.begin(),upper_left.draws.end(),
+                       [](const Triangle &t){return t.classic || t.scene;}) &&
+          std::none_of(lower_right.draws.begin(),lower_right.draws.end(),
+                       [](const Triangle &t){return t.classic || t.scene;}),
+          "both corners accept precisely the original authored fans admitted by the apron");
+    check(run({center},{.y=upper_shift-4}).packet.empty() && run({center},{.y=lower_shift+4}).packet.empty() &&
+          run({left},{.shift=margin_shift-16,.y=upper_left_y}).packet.empty() &&
+          run({center},{.y=lower_shift,.w=-1}).packet.empty() &&
+          run({left},{.w=-1}).packet.empty(),"vertical apron, coordinate, and W refusals");
     check(run({right},{.sx=90}).packet.empty(),"unsigned packed-coordinate overflow remains rejected");
     std::vector<unsigned> all;
     for(unsigned i=0;i<12;++i) all.push_back(first+48*i);

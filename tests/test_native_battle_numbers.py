@@ -16,6 +16,7 @@ class BattleNumbers(unittest.TestCase):
             program = Path(directory) / 'battle-numbers'
             args = [*shlex.split(os.environ.get('CXX', 'c++')), '-std=c++20', '-Werror',
                     '-Wall', '-Wextra', '-O1', '-I'+str(ROOT / 'native'),
+                    '-I'+str(ROOT / 'upstream/runtime/runtime/include'),
                     str(ROOT / 'tests/native_battle_numbers_cpu.cpp'), '-o', str(program)]
             subprocess.run(args, check=True)
             atlas = os.environ.get('AT1_BATTLE_ATLAS')

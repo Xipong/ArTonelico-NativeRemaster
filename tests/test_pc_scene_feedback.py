@@ -181,15 +181,18 @@ namespace q38_source=ps2::q38_source;
 namespace battle_numbers=::at1::battle_numbers;
 namespace hw {
 """+portrait_types(h)+scope(h,'struct SceneBatch {')+""";
-bool seen=false,frozen=false,requires_mip=false,ordinals_valid=false;
+bool seen=false,frozen=false,requires_mip=false,ordinals_valid=false,party_ordinals_valid=false;
 unsigned fringe=~0u;
 std::vector<ScenePortrait> tickets;
+std::vector<ScenePartySprite> party_tickets;
 std::vector<unsigned> sprite_ids;
 void scene_position(unsigned p){assert(p==0);}
 void scene_batch(const SceneBatch&b,bool mip,unsigned hd,std::span<const unsigned>){
  seen=true;frozen=b.frozen_snapshot;requires_mip=mip;ordinals_valid=b.portrait_ordinals_valid;
  fringe=b.fringe?b.fringe->neighbour:~0u;
  tickets.assign(b.portraits.begin(),b.portraits.end());assert(hd==~0u&&b.frame==42);
+ party_ordinals_valid=b.party_ordinals_valid;
+ party_tickets.assign(b.party.begin(),b.party.end());
  sprite_ids.clear();
  for(unsigned i=0;i<b.prim_count;++i) sprite_ids.push_back(b.prims[i*28+24]);
 }
@@ -203,6 +206,8 @@ struct Batch {
  std::vector<unsigned> setups=std::vector<unsigned>(kSetupWords),mips=std::vector<unsigned>(kMipWords);
  std::array<hw::ScenePortrait,hw::kScenePortraitLimit> portraits{};
  unsigned portrait_count=0;bool portrait_overflow=false;
+ std::array<hw::ScenePartySprite,160> party{};
+ unsigned party_count=0;bool party_overflow=false;
  BatchFringe fringe;
  unsigned fbp=0,fbw=0,fpsm=0,zbp=0,zpsm=0;bool zte=false,zwrite=false,any_mip=false;
  int minx=0,miny=0,maxx=0,maxy=0;
@@ -233,6 +238,7 @@ int main(){
  for(auto pair:{std::pair{0u,0u},std::pair{7u,8u},std::pair{42u,42u}}){
   lo=pair.first;hi=pair.second;hw::seen=false;handoff();
   assert(hw::seen&&hw::frozen==(hi>lo)&&!hw::requires_mip&&hw::tickets.empty()&&hw::ordinals_valid);
+  assert(hw::party_tickets.empty()&&hw::party_ordinals_valid);
  }
  using at1::hud_packets::Family;
  const std::array<hw::ScenePortrait,2> expected{{
@@ -256,6 +262,16 @@ int main(){
  lo=7;hi=8;expect_tickets(true);
  b.portrait_overflow=true;expect_tickets(false);b.portrait_overflow=false;
  expect_tickets(true);b.portrait_count=0;
+ const hw::ScenePartySprite expected_party{2,{{91,42,8,{640,448,1280,896,13}},3,true}};
+ b.party[0]=expected_party;b.party_count=1;
+ const auto expect_party=[&](bool valid){
+  assert(hw::party_ordinals_valid==valid&&hw::party_tickets.size()==1);
+  const auto &got=hw::party_tickets.front();
+  assert(got.primitive==expected_party.primitive&&got.part.ticket==expected_party.part.ticket);
+  assert(got.part.ordinal==expected_party.part.ordinal&&got.part.card==expected_party.part.card);
+ };
+ handoff();expect_party(true);
+ b.party_overflow=true;handoff();expect_party(false);b.party_overflow=false;
  b.fringe.present=true;b.fringe.scene.neighbour=2;handoff();assert(hw::fringe==2);
  b.prims[2*kPrimWords+2]=1;handoff();assert(hw::fringe==~0u);b.prims[2*kPrimWords+2]=0;
  b.fringe.present=false;
@@ -265,7 +281,9 @@ int main(){
  }
  const auto canonical=b.prims;
  handoff();assert((hw::sprite_ids==std::vector<unsigned>{1,81,82,2,3,4,99})&&b.prims==canonical);
+ expect_party(false); // scene-only insertion invalidates canonical party ordinals
  b.scene_only.clear();
+ handoff();expect_party(true);
  b.any_mip=true;b.setups[0]=2u|16384u;
  const auto tex1=[](bool fixed,unsigned max_level,unsigned mag,unsigned min,unsigned k){
   return 0x80000000u|unsigned(fixed)|(max_level<<1)|(mag<<4)|(min<<5)|(k<<16);

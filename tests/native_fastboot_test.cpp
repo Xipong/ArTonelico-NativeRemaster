@@ -34,24 +34,53 @@ void native_title_wait(Cpu &, std::uint32_t);
 void native_title_movie_call(Cpu &, std::uint32_t);
 void native_loop_entry(Cpu &, std::uint32_t);
 void native_poll(Cpu &, std::uint32_t);
+void native_scenario_poll(Cpu &, std::uint32_t);
+void native_scenario_movie_tick(Cpu &, std::uint32_t);
+void native_scenario_movie_update(Cpu &, std::uint32_t);
+void native_scenario_movie_cleanup(Cpu &, std::uint32_t);
 void plain_poll(Cpu &, std::uint32_t);
 void native_cleanup_return(Cpu &, std::uint32_t);
 void plain_cleanup_return(Cpu &, std::uint32_t);
 void native_poll_result(Cpu &, std::uint32_t);
 void native_decoder_cleanup(Cpu &, std::uint32_t);
+void native_decoder_video_mode(Cpu &, std::uint32_t);
+void native_decoder_mode(Cpu &, std::uint32_t);
 
 void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
 unsigned init_calls = 0, cleanup_calls = 0;
 unsigned title_sound_calls = 0, title_idle_fade_calls = 0;
+unsigned decoder_status = 0;
 // Original decoder cleanup executes; only codec/deallocator leaf calls are
 // bounded stubs. This proves native control flow, not actual decoder playback.
 void unit_0010(Cpu &c, std::uint32_t, std::uint32_t) { c.pc = 0xdead0000; }
 void unit_0013(Cpu &c, std::uint32_t entry, std::uint32_t depth) {
     if (entry == 58) { native_title(c, depth); return; }
+    if (entry == 81) { native_decoder_video_mode(c, depth); return; }
+    if (entry == 82) { native_decoder_mode(c, depth); return; }
     if (entry == 86) { ++init_calls; c.pc = 0xdead0000; return; }
+    if (entry == 100) { native_scenario_poll(c, depth); return; }
     if (entry == 111) { ++cleanup_calls; native_decoder_cleanup(c, depth); return; }
+    if (entry == 166) { c.pc = c.r[31].w[0]; return; } // decoded-picture draw
     throw std::runtime_error("unselected external call");
 }
+void unit_0081(Cpu &c, std::uint32_t entry, std::uint32_t depth) {
+    if (entry == 179) { native_scenario_movie_update(c, depth); return; }
+    if (entry == 184) { native_scenario_movie_cleanup(c, depth); return; }
+    throw std::runtime_error("unselected scenario movie call");
+}
+void unit_0003(Cpu &c, std::uint32_t entry, std::uint32_t) {
+    check(entry == 225, "unexpected movie scene renderer"); c.pc = c.r[31].w[0];
+}
+void unit_0004(Cpu &c, std::uint32_t entry, std::uint32_t) {
+    check(entry == 264, "unexpected movie scene prep"); c.pc = c.r[31].w[0];
+}
+void unit_008F(Cpu &c, std::uint32_t entry, std::uint32_t) {
+    check(entry == 132, "unexpected movie sync"); c.pc = c.r[31].w[0];
+}
+void unit_0099(Cpu &c, std::uint32_t entry, std::uint32_t) {
+    check(entry == 288, "unexpected movie status"); c.r[2].d[0] = decoder_status; c.pc = c.r[31].w[0];
+}
+void unit_009A(Cpu &, std::uint32_t, std::uint32_t) { throw std::runtime_error("unexpected movie texture edge"); }
 void unit_0000(Cpu &c, std::uint32_t entry, std::uint32_t) {
     check(entry == 73, "unexpected deallocator"); c.pc = c.r[31].w[0];
 }
@@ -69,7 +98,7 @@ void unit_0098(Cpu &c, std::uint32_t entry, std::uint32_t) {
     check(entry == 47 || entry == 377 || entry == 251, "unexpected codec cleanup"); c.pc = c.r[31].w[0];
 }
 void unit_00A8(Cpu &c, std::uint32_t entry, std::uint32_t) {
-    check(entry == 93, "unexpected decoder stop"); c.pc = c.r[31].w[0];
+    check(entry == 34 || entry == 93, "unexpected decoder wait/stop"); c.pc = c.r[31].w[0];
 }
 std::span<const std::uint8_t> ram() { return {g_ram, kRamSize}; }
 constexpr unsigned SP = 0x1e00000, CTX = SP - 464, GP = 0xa7ea70;
@@ -112,6 +141,38 @@ void arm(SkipOpening &s) {
     check(s.phase() == Phase::playing, "local identity/context setup");
 }
 void same_cpu(const Cpu &a, const Cpu &b) { check(std::memcmp(&a, &b, sizeof a) == 0, "CPU/PC/budget/slot drift"); }
+void check_scenario_movie() {
+    constexpr unsigned decoder = 0xd17710, caller_ra = 0x1cf0a8;
+    auto tick = [&](unsigned edge, bool space, unsigned prior_pictures, unsigned lock,
+                    unsigned end_status, unsigned mode, unsigned expected, bool consume_space) {
+        std::fill_n(g_ram + decoder, 464, 0);
+        st32(decoder + 56, 1); st32(decoder + 200, prior_pictures);
+        st32(decoder + 216, 2); st32(decoder + 424, mode);
+        st32(GP - 28692, 1); st32(GP - 28688, 320);
+        st8(GP - 28676, lock); st32(0xadea30, edge);
+        movie_intent = space; decoder_status = end_status; cleanup_calls = 0;
+        Cpu c{}; c.r[28].w[0] = GP; c.r[29].w[0] = SP; c.r[31].w[0] = caller_ra; c.budget = 9000;
+        native_scenario_movie_tick(c, 0);
+        check(c.r[2].d[0] == expected && cleanup_calls == unsigned(expected != 0),
+              "scenario Start/Space did not select the original decoder result and cleanup");
+        check(c.pc == caller_ra && c.r[29].w[0] == SP && ld32(0xadea30) == edge,
+              "scenario movie changed pad or missed return to scenario tick");
+        check(ld32(decoder + 424) == (expected ? 0xffffffffu : mode) &&
+              ld32(GP - 28692) == unsigned(!expected), "scenario decoder cleanup/liveness drift");
+        check(movie_intent == (space && !consume_space), "wrong scenario semantic edge lifetime");
+        return c;
+    };
+    const auto start = tick(8, false, 30, 0, 0, 0, 2, false);
+    const auto space = tick(0x2000, true, 30, 0, 0, 0, 2, true);
+    same_cpu(start, space);
+    tick(0x2000, false, 30, 0, 0, 0, 0, false); // Circle, or no new Space edge
+    tick(0x2000, true, 29, 0, 0, 0, 0, false);  // next decoded picture is only #30
+    tick(8, false, 30, 1, 0, 0, 0, false);
+    tick(0x2000, true, 30, 1, 0, 0, 0, false);
+    tick(0x2000, true, 30, 0, 3, 0, 1, false); // natural end wins at the decoder
+    tick(0x2000, true, 30, 0, 0, 0xffffffffu, 0, false); // inactive scenario owner
+    movie_intent = false; decoder_status = 0; cleanup_calls = 0;
+}
 void compare_original() {
     auto a = poll(), b = a;
     std::vector<std::uint8_t> before(g_ram, g_ram + kRamSize);
@@ -128,6 +189,7 @@ int main(int argc, char **argv) { try {
     st32(0x592ac0, 35); st32(CTX + 56, 1); st32(CTX + 200, 31);
     auto &s = session();
     check(&s == &session() && s.phase() == Phase::disabled && !s.state_requires_cold_boot(), "default singleton");
+    check_scenario_movie();
     compare_original();
     // Scenario uses the same real poll even without a title/auto binding.
     // Compare the host intent against stock Start; the actual pad stays Circle.

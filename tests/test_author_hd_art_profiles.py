@@ -3,6 +3,8 @@ import json
 import contextlib
 import io
 from pathlib import Path
+import shutil
+import struct
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -53,6 +55,44 @@ class Profiles(unittest.TestCase):
     def test_nearest_can_override_model(self):
         _, method, _ = art.render_master(self.image(), (32, 16), self.options(profile="model", nearest=True))
         self.assertEqual(method, "nearest")
+
+    @unittest.skipUnless(shutil.which("clang++"), "native texture witness needs clang++")
+    def test_indexed_full_upload_with_unassigned_header_pitch(self):
+        # Same 256x256 source at two legal TIM2 header bindings. Each 128x64
+        # page differs, so hashing a one-page stride would alias real texels.
+        w = h = 256
+        packed = bytes((41 * (x // 128) + 17 * (y // 64) + x * y) & 255
+                       for y in range(h) for x in range(w))
+        palette = bytes(v for i in range(256) for v in (i, 255-i, (i*7)&255, 128))
+        catalog_dir = self.root / "catalog"
+        catalog_dir.mkdir()
+        catalog = catalog_dir / "catalog.json"
+        entries = []
+        for stride in (0, 4):
+            header = bytearray(64)
+            header[:5] = b"TIM2\x04"
+            struct.pack_into('<H', header, 6, 1)
+            tex0 = (stride << 14) | (0x13 << 20) | (8 << 26) | (8 << 30)
+            struct.pack_into('<3I2H4B2HQ', header, 16, 48+len(packed)+len(palette), len(palette), len(packed),
+                             48, 256, 0, 1, 3, 5, w, h, tex0)
+            material = bytes(header) + packed + palette
+            name = f"source-{stride}.tm2"
+            (catalog_dir / name).write_bytes(material)
+            entries.append(dict(id=f"pitch{stride}", member_name=name, status="decoded",
+                                source_tm2=name, decoded_sha256=art.sha(material)))
+        catalog.write_text(json.dumps(dict(format="at1-texture-source-inventory-v1",
+                                           elf_sha256=art.ELF_SHA256, entries=entries)))
+        keys = []
+        for entry in entries:
+            with contextlib.redirect_stdout(io.StringIO()):
+                target = self.root / (entry['id'] + '.json')
+                self.assertEqual(art.main(["witness", "--catalog", str(catalog), "--asset", entry['id'],
+                                           "--output", str(target)]), 0)
+            row, = json.loads(target.read_text())['rows']
+            keys.append(row['key'])
+            self.assertEqual(row['source_sha256'], entry['decoded_sha256'])
+            self.assertFalse(row['actual_game_draw_observed'])
+        self.assertEqual(keys[0], keys[1])
 
     def test_independent_cells_never_sample_neighbour_rgb(self):
         source = Image.new("RGBA", (8, 4), (255, 0, 0, 128))

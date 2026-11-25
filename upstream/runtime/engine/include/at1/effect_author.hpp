@@ -17,9 +17,11 @@ namespace at1::effect_author {
 struct ClipTransform {
     std::int32_t x16{}, y16{};
     std::uint16_t width{}, height{};
+    bool operator==(const ClipTransform &) const = default;
 };
 struct Scissor {
     std::int16_t left{}, top{}, right{}, bottom{}; // inclusive target pixels
+    bool operator==(const Scissor &) const = default;
 };
 struct Material {
     // The RGB-only methods sample straight color and raw alpha independently.

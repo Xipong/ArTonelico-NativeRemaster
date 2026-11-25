@@ -1533,6 +1533,41 @@ def test_native_build_owns_shared_sdk_lock_and_releases_on_exit(game_cache, tmp_
         fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
+@pytest.mark.parametrize('published_while_waiting', [True, False])
+def test_build_race_preserves_the_other_build_receipt(game_cache, tmp_path, monkeypatch, published_while_waiting):
+    import fcntl
+
+    _, _, destination, out = install_fake_windows_boundary(game_cache, tmp_path, monkeypatch)
+    winner_receipt = b'{"status":"built"}\n'
+    check_output = module.subprocess.check_output
+    flock = fcntl.flock
+
+    def publish_winner():
+        destination.mkdir()
+        (destination / 'build-receipt.json').write_bytes(winner_receipt)
+
+    def lock_acquired(*args):
+        flock(*args)
+        if published_while_waiting:
+            publish_winner()
+
+    def compiler_target(command, *args, **kwargs):
+        if command == [str(game_cache['compiler']), '-dumpmachine']:
+            assert not published_while_waiting, 'build continued after the output was claimed'
+            publish_winner()
+            raise FileExistsError('fixture build lost the output directory race')
+        return check_output(command, *args, **kwargs)
+
+    monkeypatch.setattr(fcntl, 'flock', lock_acquired)
+    monkeypatch.setattr(module.subprocess, 'check_output', compiler_target)
+
+    with pytest.raises(FileExistsError):
+        module.main()
+
+    assert (destination / 'build-receipt.json').read_bytes() == winner_receipt
+    assert json.loads((out / 'build-receipt.json').read_text())['status'] == 'failed'
+
+
 @pytest.mark.parametrize('public', module.NAME_NATIVE_SOURCES)
 @pytest.mark.parametrize('drift', ['missing', 'bytes', 'symlink'])
 def test_every_staged_name_mirror_is_required_even_without_flag(fixture_repo, public, drift):

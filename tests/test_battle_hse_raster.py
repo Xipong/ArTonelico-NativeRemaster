@@ -25,6 +25,8 @@ def build_exe(tmp, offscreen=False):
     transport = transport.replace(seam, 'void fixture_draw(const State &,const Vertex *,int);\n'+seam+
                                   '\n    fixture_draw(s,vertices,needed);')
     transport = transport.replace('void texflush(){}', 'void texflush();')
+    band = 'bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t>)'
+    transport = transport.replace(band+' { std::abort(); }', band+';')
     gs = (RT/'src/gs/gs.cpp').read_text()
     begin = gs.index('std::uint32_t g_off32[')
     tables = gs[begin:gs.index('void raise(std::uint32_t bit)', begin)]
@@ -46,7 +48,8 @@ def build_exe(tmp, offscreen=False):
     subprocess.run(['g++', '-std=c++20', '-DPS2_GPU', '-O0', '-g0', '-mavx2', '-no-pie', '-pthread',
                     '-ffunction-sections', '-fdata-sections', '-fsanitize=address,undefined',
                     '-fno-sanitize-recover=all', '-Wl,--gc-sections', '-Wl,-rpath,'+str(lib.parent), *flags,
-                    *['-I'+str(p) for p in (HERE, ROOT/'native', RT/'include', RT/'src', RT/'src/gs', sdk/'include')],
+                    *['-I'+str(p) for p in (HERE, ROOT/'native', RT/'include', RT/'src', RT/'src/gs',
+                                            RT.parent/'engine/include', sdk/'include')],
                     *map(str, [tmp/'transport.cpp', tmp/'renderer.cpp', *[gpu/(n+'.cpp') for n in
                               ('tiles','hwdraw','hwstat','at1_hd_textures')], lib]), '-o', str(exe)], check=True, timeout=180)
     return exe
@@ -57,22 +60,24 @@ def raster_exe(tmp_path_factory):
     return build_exe(tmp_path_factory.mktemp('hse-raster'))
 
 
-def run(exe, case, post=0, packet=None):
+def run(exe, case, post=0, packet=None, diagnostics=None):
     env = {k:v for k,v in os.environ.items() if not k.startswith('PS2_')}
     env.update(PS2_GPU_SUBMIT_THREAD=str(post), PS2_TILE_THREAD='0', ASAN_OPTIONS='detect_leaks=0:halt_on_error=1')
     env['UBSAN_OPTIONS'] = 'print_stacktrace=1'
-    if case == 'skip':
-        env['PS2_GPU_SKIP'] = 'raster'
+    if diagnostics:
+        env.update(diagnostics)
     proc = subprocess.run([str(exe), case, *([str(packet)] if packet else [])], env=env,
                           capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stdout+proc.stderr
-    return [json.loads(line)['battle_hse']['packets'][0]['gif_cpu'] for line in proc.stdout.splitlines() if line.startswith('{')]
+    reports = [json.loads(line)['battle_hse']['packets'][0]['gif_cpu'] for line in proc.stdout.splitlines() if line.startswith('{')]
+    records = [json.loads(line.removeprefix('[gs-raw] ')) for line in proc.stderr.splitlines() if line.startswith('[gs-raw] ')]
+    return reports, records
 
 
 @pytest.mark.parametrize('case,post', [('split',0), ('split',1), ('split',2), ('adc3',0), ('adc4',0), ('adc34',0),
-    ('carry',0), ('carry',1), ('never',0), ('culled',0), ('skip',1), ('failed',0), ('stale',1), ('unowned',0)])
+    ('carry',0), ('carry',1), ('never',0), ('culled',0), ('failed',0), ('stale',1), ('unowned',0)])
 def test_production_raster(raster_exe, case, post):
-    first, last = run(raster_exe, case, post)
+    (first, last), _ = run(raster_exe, case, post)
     if case == 'unowned':
         assert first is None and last is None
         return
@@ -81,12 +86,12 @@ def test_production_raster(raster_exe, case, post):
     rasters = [k['raster'] for k in kicks]
     for i, r in enumerate(rasters):
         assert r['present_proven'] is False
-        status = {'culled':'culled','skip':'refused','failed':'failed','stale':'stale'}.get(case,'completed')
+        status = {'culled':'culled','failed':'failed','stale':'stale'}.get(case,'completed')
         if case == 'carry' and i == 1:
             status = 'failed'  # first callback's Success cannot complete the other owner
         assert r['status'] == status
         assert r['queue_completion_proven'] == (status == 'completed')
-        if case in ('culled','skip'):
+        if case == 'culled':
             assert r['command'] is None
             continue
         c = r['command']
@@ -105,6 +110,16 @@ def test_production_raster(raster_exe, case, post):
             assert b['shape_word'] == b['batch_first_word']
     if case in ('split','carry','failed','stale'):
         assert all(k['raster']['status']=='appended' for k in first['kicks'])
+
+
+@pytest.mark.parametrize('retired,value', [('PS2_DRAW_RANGE','1,1'), ('PS2_DRAW_SKIP','0,1'), ('PS2_GPU_SKIP','raster')])
+def test_retired_skip_environment_leaves_trace_and_raster_intact(raster_exe, retired, value):
+    (_, last), records = run(raster_exe, 'split', post=1, diagnostics={
+        'PS2_TRACE_DRAWS':'77', 'PS2_TRACE_VERTS':'0,1', retired:value,
+    })
+    assert [(r['render_frame'], r['primitive'], r['admitted_by_draw_filter']) for r in records] == [(77,0,True),(77,1,True)]
+    assert [k['xyz2_ordinal'] for k in last['kicks']] == [3,4]
+    assert all(k['raster']['status']=='completed' for k in last['kicks'])
 
 
 @pytest.fixture
@@ -128,7 +143,7 @@ def check_retained_rows(exe, rows, tmp_path):
         assert len(data)==176 and struct.unpack_from('<QQ',data)==(0xa0aa400000008001,0xffffff5353535316)
         packet = tmp_path/f'{i}.bin'
         packet.write_bytes(struct.pack('<4I', row['source_frame'],dma['address'],dma['qwc'],dma['offset'])+data)
-        _, end = run(exe, 'retail', post=i, packet=packet)
+        (_, end), _ = run(exe, 'retail', post=i, packet=packet)
         assert [k['xyz2_ordinal'] for k in end['kicks']] == [3,4]
         assert all(k['raster']['status']=='completed' for k in end['kicks'])
         for j, kick in enumerate(end['kicks']):

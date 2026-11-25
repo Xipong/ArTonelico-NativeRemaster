@@ -56,20 +56,23 @@ void machine_state(state::Stream &stream) {
 
 namespace {
 namespace spu = ps2::iop::spu2;
-void feed() {
+void feed(int left = 13000) {
     // Fill the actual ADMA input consumer, not the final sink directly.
     auto &core = spu::g_cores[0];
     core.input_count = spu::kBatch;
     core.input_read = 0;
-    for (auto &frame : core.input) { frame[0] = 13000; frame[1] = -13000; }
+    for (auto &frame : core.input) { frame[0] = left; frame[1] = -left; }
     fixture::advance();
 }
-void render(bool silent, bool adaptive) {
+void render(bool silent, bool adaptive, bool reversed = false) {
     std::array<std::int16_t, 64> output{};
     fixture::pipe->render(output.data(), output.size() / 2, 0.0);
     const bool all_zero = std::all_of(output.begin(), output.end(), [](auto v) { return v == 0; });
     assert(all_zero == silent);
-    if (!silent && !adaptive) for (unsigned i = 0; i < output.size(); i += 2) {
+    if (reversed) for (unsigned i = 0; i < output.size(); i += 2) {
+        assert(output[i] <= 0 && output[i + 1] >= 0);
+    }
+    if (!silent && !adaptive && !reversed) for (unsigned i = 0; i < output.size(); i += 2) {
         assert(output[i] == 12998 && output[i + 1] == -13000);
     }
 }
@@ -117,6 +120,16 @@ void scenario(bool adaptive) {
     spu::reset(); assert(fixture::discontinuities == before_reset + 1);
     render(true, adaptive);
     feed(); render(false, adaptive);
+
+    // The producer can already have published the replacement timeline before
+    // the first callback after a load. The old queue and fade must disappear,
+    // while that first new batch plays with its own stereo polarity.
+    feed();
+    assert(ps2::load_state(saved.out.data(), saved.out.size()));
+    assert(fixture::pipe->queued_ms() == 0);
+    feed(-13000);
+    assert(fixture::pipe->queued_ms() == double(spu::kBatch) * 1000 / ps2sound::kRate);
+    render(false, adaptive, true);
 
     ps2::set_audio_discontinuity_sink({});
     const auto detached = fixture::discontinuities;

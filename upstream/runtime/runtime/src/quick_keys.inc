@@ -624,41 +624,48 @@ void save() {
     });
 }
 
-// The window thread plays the audio queue, which still holds the sound from before the load; it clears it when it sees the notice.
 void load() {
-    worker().drain(10000);  // a save made a moment ago must be in the folder
+    // A just-requested save must finish before choosing the newest file.
+    if (!worker().drain(10000)) {
+        g_tries[1] = 0;
+        notice(4, "Could not load (F8): a save is still being written");
+        return;
+    }
     const std::vector<fs::path> all = quick_states();
     if (all.empty()) {
+        g_tries[1] = 0;
         notice(4, "No quick save yet. Press F5 to make one.");
         return;
     }
     const fs::path file = all.back();
     std::vector<std::uint8_t> data;
     if (!read_whole(file, data) || !looks_like_state(data)) {
+        g_tries[1] = 0;
         notice(4, "The newest quick save cannot be used: " + os::utf8(file.filename()));
         return;
     }
-    // What the machine is now, so a load that fails half way (a bug, not a damaged file: that was checked above) can be undone.
+    // The header check cannot detect a failure after machine_state starts
+    // restoring RAM. Keep a complete rollback image before attempting a load.
     state::Writer before;
     std::string why;
-    if (serialize(before, why) != Serialized::done) before.out.clear();
-    try {
-        state::Reader r(data.data(), data.size());
-        machine_state(r);
-    } catch (const std::exception &e) {
-        std::fprintf(stderr, "[state] quick load failed: %s\n", e.what());
-        try {
-            if (before.out.empty()) throw std::runtime_error("nothing to go back to");
-            state::Reader back(before.out.data(), before.out.size());
-            machine_state(back);
+    const Serialized snapshot = serialize(before, why);
+    if (snapshot == Serialized::busy && retry_later(kLoad, 1)) return;
+    g_tries[1] = 0;
+    if (snapshot != Serialized::done) {
+        notice(4, "Could not load (F8): " + why);
+        return;
+    }
+    const bool was_resumed = g_resumed;
+    if (!ps2::load_state(data.data(), data.size())) {
+        if (ps2::load_state(before.out.data(), before.out.size())) {
+            g_resumed = was_resumed;
             notice(4, "Could not load the quick save; the game goes on where it was");
-        } catch (const std::exception &) {
+        } else {
             halt("a quick load failed and could not be undone");
             notice(4, "The quick load failed and the game cannot go on");
         }
         return;
     }
-    g_resumed = true;
     record_for_state(file, CardAt::own);  // a new recording from this state; the card is the one in use now, not the copy beside the state
     std::fprintf(stderr, "[state] quick load %s (frame %llu)\n", os::utf8(file).c_str(), static_cast<unsigned long long>(g_frames));
     const std::string note = card_note(file);

@@ -39,6 +39,8 @@ WORDS = {
     0x114490: 0xae5e00a8, 0x1146ec: 0xfdaf0030, 0x11471c: 0xfdaf0040,
     0x1149ac: 0xfdae0030, 0x114a00: 0xfdae0040,
     0x115c58: 0xfd6e0030, 0x115c8c: 0xfd6e0040,
+    0x1cf408: 0x02c0202d, 0x1cf40c: 0x0c0bd626, 0x1cf414: 0x0c0c1704,
+    0x1cf48c: 0x3c05000c, 0x1cf498: 0x0c0ae44d, 0x1cf4a0: 0x3c05000d,
     0x11a110: 0xfe6e0048, 0x11a1b0: 0xfe710058,
     0x114e98: 0xfd8e0030, 0x114f14: 0xfd8e0040,
     0x120c90: 0xfdf10048, 0x120c98: 0xfdf00058,
@@ -109,6 +111,16 @@ PORTRAIT_UNIT_PINS = {
 }
 PORTRAIT_INVOKE_UNIT = 'unit_0009.cpp' # shared with actor visibility, one complete raw pin
 PORTRAIT_INVOKE_SITES = ((0x1251c0, 'begin_portrait'), (0x125604, 'finish_portrait'))
+BATTLE_BURST_OWNER = 'unit_0033.cpp' # already fully pinned by PORTRAIT_UNIT_PINS
+BATTLE_BURST_SITES = ((0x1cf408, 'begin_burst_fills'), (0x1cf414, 'end_burst_fills'),
+                      (0x1cf48c, 'begin_party_cards'), (0x1cf4a0, 'end_party_cards'))
+BATTLE_HUD_INCLUDE = '#include "at1_battle_hud.hpp"\n'
+BATTLE_BURST_STORE = '    ps2::at1_battle_hud::record_burst_fill(c);\n'
+BATTLE_SPRITE_STORES = {
+    0x115c8c: BATTLE_BURST_STORE,
+    0x114a00: '    ps2::at1_battle_hud::record_party_sprite(c,false);\n',
+    0x114f14: '    ps2::at1_battle_hud::record_party_sprite(c,true);\n',
+}
 # Store PC, unit, enclosing function interval, packet base/offset, value wrapper.
 VALUE_SITES = (
     (0x1149ac, '0005', 0x1147e8, 0x114a28, 13, 48, 'party_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])'),
@@ -335,9 +347,36 @@ def sites(files):
                   'source_projector_unchanged': True} for pc, owner in VISIBILITY_SITES}
     portrait = {f'{pc:08X}': {'unit': PORTRAIT_INVOKE_UNIT, 'kind': method,
                 'original_instructions_preserved': True} for pc, method in PORTRAIT_INVOKE_SITES}
+    battle_burst_invocation(files[BATTLE_BURST_OWNER])
+    burst = {f'{pc:08X}': {'unit': BATTLE_BURST_OWNER, 'kind': method,
+             'original_instructions_preserved': True} for pc, method in BATTLE_BURST_SITES}
     _, scene_clip = scene_clip_transform(files)
     _, q38 = q38_transform(files)
-    return dict(hooks, **composition, **visibility, **portrait, **scene_clip, **q38)
+    return dict(hooks, **composition, **visibility, **portrait, **scene_clip, **q38, **burst)
+
+
+def battle_burst_invocation(raw):
+    if sha(raw) != PORTRAIT_UNIT_PINS[BATTLE_BURST_OWNER]:
+        raise ValueError('pinned battle Burst invocation drift')
+    text = raw.decode()
+    for pc, method in BATTLE_BURST_SITES:
+        label = f'L_{pc:08X}:\n'
+        if text.count(label) != 1:
+            raise ValueError('battle Burst invocation boundary drift: ' + method)
+        text = text.replace(label, label + f'    ps2::at1_battle_hud::{method}(c);\n', 1)
+    return BATTLE_HUD_INCLUDE + text
+
+
+def battle_burst_original(current):
+    if not current.startswith(BATTLE_HUD_INCLUDE):
+        raise ValueError('missing battle Burst invocation prefix')
+    raw = current[len(BATTLE_HUD_INCLUDE):]
+    for pc, method in BATTLE_BURST_SITES:
+        label = f'L_{pc:08X}:\n'
+        raw = raw.replace(label + f'    ps2::at1_battle_hud::{method}(c);\n', label, 1)
+    if battle_burst_invocation(raw.encode()) != current:
+        raise ValueError('pinned complete battle Burst invocation drift')
+    return raw
 
 
 def q38_transform(files):
@@ -579,13 +618,18 @@ def party_bar_stage(source, inverse=False):
     old='    st64((c.r[13].w[0] + 8u), c.r[14].d[0]);\n'
     new=observed_store(old, SESSION+'.party_bar_xyz(c, c.r[14].d[0])')
     new+=f'    {SESSION}.hud_bar_store(c, (c.r[13].w[0] + 8u), c.r[14].d[0]);\n'
+    tail = ('    st32((c.r[16].w[0]), c.r[15].w[0]);\n'
+            '    c.r[16].d[0] = ld64((c.r[29].w[0] + 16u));\n')
+    observed = tail.replace('\n', '\n    ps2::at1_battle_hud::record_party_bar(c);\n', 1)
     if inverse:
+        if body.count(observed)!=1: raise ValueError('party bar tail inverse drift')
+        body=body.replace(observed,tail,1)
         if body.count(new)!=2 or body.count(old)!=3: raise ValueError('party bar inverse drift')
         body=body.replace(new,old)
     else:
-        if body.count(old)!=3: raise ValueError('party bar packet drift')
+        if body.count(old)!=3 or body.count(tail)!=1: raise ValueError('party bar packet drift')
         first,rest=body.split(old,1)
-        body=first+old+rest.replace(old,new)
+        body=first+old+rest.replace(old,new).replace(tail,observed,1)
     return source[:a]+body+source[b:]
 
 
@@ -617,6 +661,9 @@ def composition_original(name, source):
     if not source.startswith(INCLUDE):
         raise ValueError('missing canonical wide prefix')
     raw=source[len(INCLUDE):]
+    burst = name in ('unit_0003.cpp','unit_0005.cpp') and raw.startswith(BATTLE_HUD_INCLUDE)
+    if burst:
+        raw=raw[len(BATTLE_HUD_INCLUDE):]
     raw=raw.replace(".category_panel_xyz(", ".party_panel_xyz(").replace(".list_number_xyz(", ".party_number_xyz(")
     if name=='unit_0003.cpp': raw=party_bar_stage(raw,inverse=True)
     if name=='unit_0005.cpp':
@@ -628,6 +675,8 @@ def composition_original(name, source):
         if name != f'unit_{unit}.cpp': continue
         old=f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
         wrapped=hud_value_store(old,expression,base,offset)
+        if burst:
+            wrapped+=BATTLE_SPRITE_STORES.get(pc,'')
         if raw.count(wrapped)!=1: raise ValueError('wide inverse seam drift')
         raw=raw.replace(wrapped,old,1)
     if name=='unit_0006.cpp':
@@ -724,9 +773,12 @@ def composition_transform(files, apply):
         body = text[a:b]
         old = f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
         new = hud_value_store(old,expression,base,offset)
+        new += BATTLE_SPRITE_STORES.get(pc,'')
         if body.count(old) != 1:
             raise ValueError(f'composition XYZ store drift {pc:08X}')
         hooks[f'{pc:08X}'] = {'unit': name, 'kind': 'native XYZ observation', 'statement_sha256': sha(old.encode())}
+        if pc == 0x115c8c:
+            hooks[f'{pc:08X}']['scene_party'] = 'observe complete retail Burst fill packet'
         if apply:
             texts[name] = text[:a] + body.replace(old, new, 1) + text[b:]
     # Alternate numeric font second endpoint uses r17, not the common r14.
@@ -840,7 +892,8 @@ def composition_transform(files, apply):
     if apply:
         gauge = gauge.replace(resume, resume + GAUGE_FINISH_SOURCE, 1)
     texts[GAUGE_UNIT] = gauge
-    return {n: ((GAUGE_INCLUDE if n == GAUGE_UNIT else INCLUDE) + t).encode()
+    return {n: ((GAUGE_INCLUDE if n == GAUGE_UNIT else INCLUDE) +
+                (BATTLE_HUD_INCLUDE if n in ('unit_0003.cpp','unit_0005.cpp') else '') + t).encode()
             for n, t in texts.items()}, hooks
 
 
@@ -873,6 +926,7 @@ def instrument(folder, output, elf, binding):
     transformed[owner] = (INCLUDE + text).encode('utf-8')
     composed, _ = composition_transform(files, apply=True)
     transformed.update(composed)
+    transformed[BATTLE_BURST_OWNER] = battle_burst_invocation(files[BATTLE_BURST_OWNER]).encode()
     for owner in VISIBILITY_UNITS:
         transformed[owner] = visibility_transform(files[owner].decode(), owner).encode()
     transformed[SCENE_CLIP_OWNER], _ = scene_clip_transform(files)

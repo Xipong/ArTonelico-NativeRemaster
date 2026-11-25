@@ -27,7 +27,7 @@ def test_effect_renderer_warmup(tmp_path):
     ], check=True, timeout=90)
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)
-    for stream in ('0', '1'):
-        subprocess.run([binary, stream], check=True, timeout=60,
-                       env={**os.environ, 'XDG_RUNTIME_DIR': str(runtime), 'XDG_CACHE_HOME': str(tmp_path / 'cache'),
-                            'AT1_EFFECT_VERTEX_STREAM': stream})
+    env = {**os.environ, 'XDG_RUNTIME_DIR': str(runtime), 'XDG_CACHE_HOME': str(tmp_path / 'cache')}
+    env.pop('AT1_EFFECT_VERTEX_STREAM', None)
+    subprocess.run([binary, '1'], check=True, timeout=60, env=env)  # normal PLAYER policy
+    subprocess.run([binary, '0'], check=True, timeout=60, env={**env, 'AT1_EFFECT_VERTEX_STREAM': '0'})

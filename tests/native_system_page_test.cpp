@@ -53,6 +53,7 @@ struct VolumeCommit {
     std::array<int,12> groups{};
     std::vector<std::pair<unsigned,int>> cri;
     unsigned rpc_count = 0;
+    unsigned input_frame = 0;
 };
 std::vector<VolumeCommit> volume_commits;
 unsigned frame = 0, draws = 0, requests = 0, begins = 0, cancels = 0, applied = 0, keeps = 0;
@@ -368,6 +369,7 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
         }
     } else if (unit == 0x0002 && entry == 76) {
         volume_commits.emplace_back();
+        volume_commits.back().input_frame = frame;
     } else if (unit == 0x0091 && entry == 249) {
         const auto command=c.r[5].w[0];
         check(!volume_commits.empty() && command>=176 && command<188 && c.r[4].w[0]==0x00a7eb40 &&
@@ -530,27 +532,36 @@ int main(int argc, char **argv) {
             ps2::st32(0x00c40720, 0x00c40900);
             ps2::st32(0x00c40734, 1);
             ps2::st32(0x00c40740, unsigned(-1));
-            ps2::st8(b.settings+3, 70); ps2::st8(b.settings+4, 1);
-            volume_commits.clear();
-            // Down to BGM, right; down to SE, left. Both edits publish without
-            // PC child entry, Apply, Keep, or a native output gain change.
-            frames={{64,1},{64,2},{64,3},{32,3},{64,4},{128,4},{16384,4}};
-            wrapper(true);
-            check(ps2::ld8(b.settings+3)==69 && ps2::ld8(b.settings+4)==2 && requests==0,
-                  "original volume edits escaped their settings bytes or entered PC settings");
-            check(volume_commits.size()>=2, "original volume edit did not publish immediately");
-            const auto &bgm=volume_commits[volume_commits.size()-2];
-            const auto &se=volume_commits.back();
-            check(bgm.rpc_count==12 && se.rpc_count==12 && bgm.groups[0]==2 && se.groups[0]==2,
-                  "BGM gain did not reach its original synth group");
-            for(unsigned i=1;i<12;++i) {
-                const auto scale=i<4?125:256;
-                check(bgm.groups[i]==70*scale/100 && se.groups[i]==69*scale/100,
-                      "SE gain did not reach its 11 original groups independently of BGM");
-            }
-            check(bgm.cri.size()==1 && bgm.cri.front().first==0x00c40900 && bgm.cri==se.cri &&
-                  bgm.cri.front().second<0 && bgm.cri.front().second>-960,
-                  "active ADX BGM handle bypassed the original SetOutVol producer");
+            const auto check_edits = [&](bool title, int bgm_before, int se_before, int bgm_after, int se_after) {
+                ps2::st8(b.settings+3, se_before); ps2::st8(b.settings+4, bgm_before);
+                volume_commits.clear();
+                const unsigned bgm_button=bgm_after>bgm_before?32:128;
+                const unsigned se_button=se_after>se_before?32:128;
+                frames={{64,1},{64,2},{64,3},{bgm_button,3},{64,4},{se_button,4},{16384,4}};
+                wrapper(true,false,title);
+                check(ps2::ld8(b.settings+3)==se_after && ps2::ld8(b.settings+4)==bgm_after && requests==0,
+                      "original volume edits escaped their settings bytes or entered PC settings");
+                check(volume_commits.size()>=2, "original volume edit did not publish");
+                const auto &bgm=volume_commits[volume_commits.size()-2];
+                const auto &se=volume_commits.back();
+                check(bgm.input_frame==3 && se.input_frame==5, "volume did not apply on the edit frame");
+                const int bgm_gain=bgm_after*125/100;
+                check(bgm.rpc_count==12 && se.rpc_count==12 && bgm.groups[0]==bgm_gain && se.groups[0]==bgm_gain,
+                      "BGM gain did not reach its original synth group");
+                for(unsigned i=1;i<12;++i) {
+                    const auto scale=i<4?125:256;
+                    check(bgm.groups[i]==se_before*scale/100 && se.groups[i]==se_after*scale/100,
+                          "SE gain did not reach its 11 original groups independently of BGM");
+                }
+                check(bgm.cri.size()==1 && bgm.cri.front().first==0x00c40900 && bgm.cri==se.cri,
+                      "active ADX BGM handle bypassed the original SetOutVol producer or followed SE");
+                return bgm.cri.front().second;
+            };
+            const int low=check_edits(false,1,70,2,69);
+            const int mute=check_edits(false,1,1,0,0);
+            const int full=check_edits(true,99,99,100,100);
+            check(mute==-960 && mute<low && low<full && full<=0,
+                  "original ADX mute, low and full gain ordering changed");
             std::cout << "Original BGM and SE dispatch independently to the synth RPC and active ADX handle\n";
             return 0;
         }

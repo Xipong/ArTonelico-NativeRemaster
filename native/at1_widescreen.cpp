@@ -294,40 +294,51 @@ bool Patch::try_scene_side_clip(Cpu &c, bool (*replay)(Cpu &, SceneClipStage &) 
         std::memcmp(PS2_RAM+stage.origin_, PS2_RAM+stage.origin_+16, 16)) return false;
     std::memcpy(stage.planes_.data(), PS2_RAM+stage.origin_, sizeof(stage.planes_));
     const auto left = stage.planes_[4], right = stage.planes_[5];
-    double ll = 0, rr = 0, lr = 0;
-    for (unsigned k = 0; k < 3; ++k) {
-        const double l = clip_float(left, k), r = clip_float(right, k);
-        ll += l*l; rr += r*r; lr += l*r;
-    }
-    // Opposed normalized side planes from the original (±1024,0,-320)
-    // pair. No change to their shared origin or to either non-side plane.
-    if (!(ll > .99 && ll < 1.01 && rr > .99 && rr < 1.01 && lr > -.84 && lr < -.80)) return false;
-    bool reaches_side = false;
+    const auto depth = stage.planes_[6], bottom = stage.planes_[7];
+    const auto xyz = [](const Reg128 &v) {
+        return std::array<double, 3>{clip_float(v,0), clip_float(v,1), clip_float(v,2)};
+    };
+    const auto dot = [](const Reg128 &a, const Reg128 &b) {
+        return double(clip_float(a,0))*clip_float(b,0) + double(clip_float(a,1))*clip_float(b,1) +
+               double(clip_float(a,2))*clip_float(b,2);
+    };
+    const auto unit = [&](const Reg128 &v) { const double length_sq = dot(v,v); return length_sq > .99 && length_sq < 1.01; };
+    // 154E90 constructs the opposed side normals and a single bottom
+    // normal sharing their origin. Plane 6 has a displaced near origin.
+    const double lr = dot(left,right);
+    if (!unit(left) || !unit(right) || !(lr > -.84 && lr < -.80)) return false;
+    const bool widen_bottom = !std::memcmp(&stage.planes_[0], &stage.planes_[3], sizeof(Reg128)) &&
+        unit(depth) && unit(bottom) &&
+        std::abs(dot(left,depth) - 320./std::hypot(1024.,320.)) < .005 &&
+        std::abs(dot(right,depth) - 320./std::hypot(1024.,320.)) < .005 &&
+        std::abs(dot(bottom,depth) - 224./std::hypot(1024.,224.)) < .005 &&
+        std::abs(dot(bottom,left) - dot(bottom,right)) < .005;
+    const auto outside = [&](const Reg128 &p, const Reg128 &n) {
+        double distance = 0;
+        for (unsigned k = 0; k < 3; ++k)
+            distance += double(clip_float(n,k)) * (double(clip_float(stage.planes_[0],k))-clip_float(p,k));
+        return distance < -.01;
+    };
+    bool reaches_apron = false;
     for (unsigned i = 0; i < 4; ++i) {
         Reg128 p;
         ld128(sp+32+16*i, p);
         // 157A30 clips in world space, including the unchanged near plane.
         // A corner behind the camera is not projected if that plane removes it.
         if (!scene_position_finite(p)) return false;
-        for (const auto &n : {left, right}) {
-            double distance = 0;
-            for (unsigned k = 0; k < 3; ++k)
-                distance += double(clip_float(n,k)) * (double(clip_float(stage.planes_[0],k))-clip_float(p,k));
-            reaches_side |= distance < -.01;
-        }
+        reaches_apron |= outside(p,left) || outside(p,right) || (widen_bottom && outside(p,bottom));
     }
-    if (!reaches_side) return false;
-    // 16:9 Hor+ plus a bounded horizontal apron. Widen the private planes
-    // in camera space, not the visible projection or any original camera data.
+    if (!reaches_apron) return false;
+    // The private clip replay changes only the horizontal and authenticated
+    // bottom half-spaces. The original projector and near plane stay fixed.
     const auto widen = [&] {
-        for (unsigned i = 0; i < 2; ++i) {
-            const auto &n = i ? right : left, &opposite = i ? left : right;
-            const auto widened = scene_cull::widened_normal(
-                {clip_float(n,0), clip_float(n,1), clip_float(n,2)},
-                {clip_float(opposite,0), clip_float(opposite,1), clip_float(opposite,2)});
+        const auto write_normal = [&](unsigned index, const std::array<double, 3> &normal) {
             for (unsigned k = 0; k < 3; ++k)
-                stage.planes_[4+i].w[k] = std::bit_cast<std::uint32_t>(float(widened[k]));
-        }
+                stage.planes_[index].w[k] = std::bit_cast<std::uint32_t>(float(normal[k]));
+        };
+        write_normal(4, scene_cull::widened_normal(xyz(left), xyz(right)));
+        write_normal(5, scene_cull::widened_normal(xyz(right), xyz(left)));
+        if (widen_bottom) write_normal(7, scene_cull::widened_bottom_normal(xyz(bottom), xyz(depth)));
     };
     const auto reset_stage = [&](bool wide) {
         std::memcpy(stage.planes_.data(), PS2_RAM+stage.origin_, sizeof(stage.planes_));
@@ -425,14 +436,12 @@ void Patch::finish_scene_side_clip(Cpu &c) noexcept {
 }
 
 bool Patch::native_decor_quad_visible(const Cpu &c) noexcept {
-    // Register flags are from 158820: completed original count and valid
-    // native GS XY, classic Y intersects, exactly one classic X test failed.
+    // At 158820 all four vertices passed the source projection checks.
+    // A completed aperture rejection leaves the original GS XY available.
     // Do not change r2 or rerun projection (especially not for an ordinary
     // accepted/translucent quad, whose packet must still be emitted once).
     if (!compose_ui() || g_watch_on || c.pc != 0x1573e8u || c.r[31].d[0] != 0x1573e8u ||
-        c.r[2].sd[0] != -1 || c.r[6].d[0] != 4 || c.r[12].d[0] != 4 ||
-        c.r[7].d[0] != 1 || c.r[9].d[0] != 1 || c.r[8].d[0] > 1 || c.r[10].d[0] > 1 ||
-        c.r[8].d[0] == c.r[10].d[0]) return false;
+        c.r[2].sd[0] != -1 || c.r[6].d[0] != 4 || c.r[12].d[0] != 4) return false;
 
     // Stack ownership (writer 224, list item 400, iterator 32); authenticate
     // the specific stage-caller path, never a texture, stage ID or list address.
@@ -445,7 +454,8 @@ bool Patch::native_decor_quad_visible(const Cpu &c) noexcept {
         ld64(sp+224+400+16) != 0x1ddaacu || ld32(camera) != c.r[16].d[0] ||
         ld8(poly+336) != 4u) return false;
 
-    constexpr int x_origin = 1728*16, y_origin = 1824*16;
+    constexpr int x_origin = scene_cull::source_origin_x16;
+    constexpr int y_origin = scene_cull::source_origin_y16;
     int xmin = 65535, xmax = 0, ymin = 65535, ymax = 0;
     for (unsigned i = 0; i < 4; ++i) {
         Reg128 p;
@@ -457,12 +467,12 @@ bool Patch::native_decor_quad_visible(const Cpu &c) noexcept {
         xmin = std::min(xmin, int(x)); xmax = std::max(xmax, int(x));
         ymin = std::min(ymin, int(y)); ymax = std::max(ymax, int(y));
     }
-    // Original aperture stays empty at both ends (including its edge
-    // samples), and the untouched quad reaches the padded wide aperture.
-    // The native raster still clips to the actual viewport.
-    if (xmin >= xmax || ymin >= ymax || ymax <= y_origin || ymin >= y_origin+448*16 ||
-        (c.r[8].d[0] ? xmax >= x_origin : xmin < x_origin+640*16) ||
-        !scene_cull::overlaps(xmin, xmax) ||
+    const bool reaches_left = xmax >= x_origin, reaches_right = xmin < x_origin + scene_cull::logical_width*16;
+    const bool reaches_top = ymax >= y_origin, reaches_bottom = ymin < y_origin + scene_cull::logical_height*16;
+    if (c.r[7].d[0] != reaches_top || c.r[8].d[0] != reaches_right ||
+        c.r[9].d[0] != reaches_bottom || c.r[10].d[0] != reaches_left ||
+        (reaches_left && reaches_right && reaches_top && reaches_bottom) ||
+        xmin >= xmax || ymin >= ymax || !scene_cull::overlaps(xmin, xmax, ymin, ymax) ||
         scene_packet_room(c, c.r[16].d[0], ld16(poly+340), ld8(poly+338), 4) != ScenePacketRoom::ready) return false;
     ++frame_scene_;
     return true;
@@ -691,9 +701,9 @@ bool finite_model_float(std::uint32_t value) noexcept {
     return (value & 0x7f800000u) != 0x7f800000u;
 }
 
-bool horizontal_model_reject(const Cpu &c, unsigned continuation) noexcept {
+bool completed_model_reject(const Cpu &c, unsigned continuation) noexcept {
     return c.pc == continuation && c.r[31].w[0] == continuation &&
-        c.r[2].d[0] == 1 && c.r[13].d[0] == 2 && c.r[11].d[0] == 1;
+        c.r[2].d[0] == 1 && c.r[13].d[0] == 2 && c.r[11].d[0] < 2;
 }
 
 bool model_in_wide_fringe(const Cpu &c, unsigned object, unsigned continuation) noexcept {
@@ -736,9 +746,10 @@ bool model_in_wide_fringe(const Cpu &c, unsigned object, unsigned continuation) 
         if (last < hi) return lo < last;
         return true;
     };
-    return !intersects(minimum[0],maximum[0],27648,37888) &&
-        intersects(minimum[1],maximum[1],29184,36352) &&
-        scene_cull::overlaps(minimum[0],maximum[0]);
+    const unsigned axes = unsigned(intersects(minimum[0],maximum[0],viewport[0],viewport[4])) +
+                          unsigned(intersects(minimum[1],maximum[1],viewport[1],viewport[5]));
+    return axes == c.r[11].d[0] &&
+        scene_cull::overlaps(minimum[0],maximum[0],minimum[1],maximum[1]);
 }
 
 bool model_packet_capacity(unsigned object, unsigned list, unsigned count, unsigned sp,
@@ -752,7 +763,7 @@ constexpr unsigned sorted_parent_return = 0x150084;
 } // namespace
 
 bool Patch::native_model_visible(const Cpu &c, std::uint32_t continuation) noexcept {
-    if (!compose_ui() || continuation != 0x14fcec || !horizontal_model_reject(c,continuation))
+    if (!compose_ui() || continuation != 0x14fcec || !completed_model_reject(c,continuation))
         return false;
     const auto sp = c.r[29].w[0], object = c.r[16].w[0];
     if (sp < 0x100000 + 208 || (sp & 15) || sp > kRamSize - 16) return false;
@@ -793,7 +804,7 @@ bool Patch::owns_sorted_models(const Cpu &c) const noexcept {
 }
 
 void Patch::observe_sorted_model(const Cpu &c) noexcept {
-    if (!horizontal_model_reject(c,0x150194) || !owns_sorted_models(c)) return;
+    if (!completed_model_reject(c,0x150194) || !owns_sorted_models(c)) return;
     const auto index = c.r[17].w[0];
     if (index >= sorted_models_.count) return;
     const auto slot = sorted_models_.list + 4 * index;
@@ -1839,9 +1850,7 @@ void Patch::hud_panel_store(const Cpu &c,std::uint32_t sprite,std::uint32_t addr
     }
     if(stack_fits(sp,96) && ld64(sp+48)==0x114a70 && ld64(sp+80)==0x118b90 &&
        encounter_gauge_sprite(sp,ld32(sp+40),sprite)) {
-        if(prepared_encounter_xyz(sp,sprite,original))++prepared_encounter_vertices_;
-        // Keep the existing endpoint path for unmatched source proofs.
-        // Diagnostic render-time fallback semantics therefore do not change.
+        // Keep endpoint provenance for draws not retired by the authored path.
         hud_store(c,address,original,::at1::hud_packets::Family::encounter);
     }
 }

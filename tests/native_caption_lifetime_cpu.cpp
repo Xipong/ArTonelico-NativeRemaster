@@ -142,6 +142,60 @@ void deliver(std::uint32_t address, std::span<const std::uint8_t> original, bool
     require(!at1::native_packets::take(token, packet, canvas), "retired claim could be consumed twice");
 }
 
+void portrait_scheduler_boundary(std::string_view scenario) {
+    namespace hud = at1::hud_packets;
+    hud::enabled.store(true);
+    for (unsigned first : {0u, bank_size}) {
+        const unsigned banks[] = {first, bank_size - first};
+        Packet packets[2]{};
+        for (unsigned i=0; i<2; ++i) {
+            packets[i].fill(0x30 + i);
+            const auto base = banks[i];
+            ps2::scratch_revision::written(base, packets[i].size());
+            std::memcpy(ps2::g_spr + base, packets[i].data(), packets[i].size());
+            const auto packet = ps2::scratch_revision::snapshot80(base);
+            hud::Vertex v{};
+            v.owner=0x1251c0; v.family=hud::Family::portrait_left; v.reserved=4;
+            v.frame=77; v.display={1920,1080,3840,2160,9};
+            v.portrait={1,static_cast<std::uint16_t>(i),1};
+            for (unsigned endpoint : {48u,64u}) {
+                v.offset = base + endpoint;
+                std::memcpy(&v.original, packets[i].data() + endpoint, 8);
+                v.actual = v.original;
+                require(hud::stage(v, packet), "portrait endpoint refused at staging");
+            }
+            v.family=hud::Family::burst; v.reserved=0; v.portrait={};
+            v.offset=base+16;
+            std::memcpy(&v.actual, packets[i].data()+16, 8);
+            require(hud::stage(v), "ordinary HUD endpoint refused at staging");
+        }
+        ps2::kernel::pending_unwind = true;
+        ps2::g_state_request = scenario == "portrait-state-request";
+        if (scenario == "portrait-kernel-aba") ps2::event_scratch_write = first + 32;
+        ps2::Cpu cpu{};
+        require(ps2::preempt(cpu), "scheduler yield decision changed");
+        for (unsigned i=0; i<2; ++i) {
+            const auto address = scratch_address + banks[i];
+            const auto deliveries = ps2::gif::deliveries;
+            ps2::dmac::deliver(2, address, 5);
+            require(ps2::gif::deliveries == deliveries + 1 && std::ranges::equal(ps2::gif::bytes, packets[i]),
+                    "scheduler boundary changed GIF delivery");
+            const bool intact = !ps2::g_state_request && !(ps2::event_scratch_write && !i);
+            require(bool(ps2::gif::native) == intact, "kernel yield lost an intact portrait packet, or a stale packet was admitted");
+            if (intact) {
+                const auto &claims = ps2::gif::native->hud;
+                require(claims.count == 2 && hud::accept(claims, 80), "partial or foreign HUD claim crossed the yield");
+                for (unsigned j=0; j<2; ++j) {
+                    const auto &v=claims.vertices[j];
+                    require(v.offset==48+16*j && v.family==hud::Family::portrait_left && v.portrait.ordinal==i,
+                            "portrait packet changed its ordinal or endpoint");
+                }
+            }
+            deliver(address, packets[i], false, "retired portrait metadata survived its DMA");
+        }
+    }
+}
+
 void reset() {
     at1::native_packets::reset();
     ps2::scratch_revision::invalidate();
@@ -157,14 +211,16 @@ int main(int argc, char **argv) {
         require(argc == 2, "one scenario required");
         const std::string_view scenario = argv[1];
         reset();
-        if (scenario == "refill") {
+        if (scenario == "refill" || scenario == "kernel-yield") {
+            const bool kernel_yield = scenario == "kernel-yield";
             for (unsigned offset : {0u, bank_size}) {
                 const auto packet = stage(offset, 0x13);
                 ps2::Cpu cpu{};
                 cpu.budget = -1;
-                require(!ps2::preempt(cpu), "ordinary budget refill requested an unwind");
+                ps2::kernel::pending_unwind = kernel_yield;
+                require(ps2::preempt(cpu) == kernel_yield, "scheduler yield decision changed");
                 require(cpu.budget == 80 && ps2::event_calls == ps2::refill_calls, "original scheduler calls changed");
-                deliver(scratch_address + offset, packet, true, "ordinary budget refill lost a live scratch claim");
+                deliver(scratch_address + offset, packet, true, "scheduler safepoint lost a live scratch claim");
                 deliver(scratch_address + offset, packet, false, "bank retirement revived its old claim");
             }
             require(ps2::event_calls == 2, "due events were skipped");
@@ -202,25 +258,29 @@ int main(int argc, char **argv) {
                 deliver(scratch_address + bank_size, second, false, "cross-bank or wrap left a stale second claim");
             }
         } else if (scenario == "unwind") {
-            for (unsigned reason = 0; reason < 4; ++reason) {
+            for (unsigned reason = 0; reason < 3; ++reason) {
                 reset();
                 const auto first = stage(0, 0x73), second = stage(bank_size, 0x87);
                 ps2::g_halted = reason == 0;
                 ps2::g_state_request = reason == 1;
                 ps2::g_state_operation = reason == 2 ? 1 : 0;
-                ps2::kernel::pending_unwind = reason == 3;
+
                 ps2::Cpu cpu{};
                 require(ps2::preempt(cpu), "terminal scheduler state did not request an unwind");
                 deliver(scratch_address, first, false, "unsafe state left the first claim live");
                 deliver(scratch_address + bank_size, second, false, "unsafe state left the second claim live");
             }
-        } else if (scenario == "event-aba") {
+        } else if (scenario == "event-aba" || scenario == "kernel-aba") {
+            const bool kernel_yield = scenario == "kernel-aba";
             const auto first = stage(0, 0x91), second = stage(bank_size, 0xa3);
             ps2::event_scratch_write = 0;
+            ps2::kernel::pending_unwind = kernel_yield;
             ps2::Cpu cpu{};
-            require(!ps2::preempt(cpu), "nonterminal due event requested an unwind");
+            require(ps2::preempt(cpu) == kernel_yield, "scheduler yield decision changed during due event");
             deliver(scratch_address, first, false, "ABA rewrite revived the first claim");
             deliver(scratch_address + bank_size, second, true, "ABA rewrite lost the unaffected peer bank");
+        } else if (scenario.starts_with("portrait-")) {
+            portrait_scheduler_boundary(scenario);
         } else {
             throw std::runtime_error("unknown test scenario");
         }

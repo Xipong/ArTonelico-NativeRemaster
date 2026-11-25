@@ -21,16 +21,13 @@ def test_real_static_sprite_upload_provenance(tmp_path):
         'void scene_begin_uploads()', 'void scene_end_uploads()',
         'void scene_seal(WGPUBuffer, std::uint32_t)', 'void scene_reset()',
         'void scene_position(std::uint32_t)',
+        # The shared fake also uses these callbacks to encode native work in
+        # other cases. The provenance fixture records no native scene op.
+        'void scene_prepare(WGPUBuffer)', 'void scene_submitted()',
     ]
     for signature in notifications:
-        old = signature + ' { fake::forbidden(); }'
-        assert fixture.count(old) == 1, signature
-        fixture = fixture.replace(old, signature + ' {}')
-    # The shared fake implements an actual prepare/encode lifecycle for a
-    # separate mixed-scene case. This provenance fixture records no native op.
-    for signature in ('void scene_prepare(WGPUBuffer)', 'void scene_submitted()'):
-        old = scope(fixture, signature)
-        fixture = fixture.replace(old, signature + ' {}', 1)
+        assert fixture.count(signature) == 1, signature
+        fixture = fixture.replace(scope(fixture, signature), signature + ' {}', 1)
     code = ('#define main upload_fixture_main\n' + fixture + '\n#undef main\n' +
             (ROOT / 'tests/static_sprite_upload_provenance_cpu.inc').read_text())
     cpp, exe = tmp_path / 'sprite-upload-provenance.cpp', tmp_path / 'sprite-upload-provenance'
@@ -43,7 +40,7 @@ def test_real_static_sprite_upload_provenance(tmp_path):
         '-Wno-missing-field-initializers', '-pthread',
         '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
         '-I' + str(runtime / 'runtime/src'), '-I' + str(runtime / 'runtime/include'),
-        '-I' + str(ROOT / 'tests/vendor/wgpu-native/include'), str(cpp),
+        '-I' + str(ROOT / 'tests'), '-I' + str(ROOT / 'tests/vendor/wgpu-native/include'), str(cpp),
         str(runtime / 'runtime/src/gs/gpu/at1_hd_textures.cpp'), '-o', str(exe),
     ], check=True, timeout=180)
     env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}

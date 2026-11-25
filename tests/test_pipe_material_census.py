@@ -74,17 +74,20 @@ def predecessor_bytes(aot, name, receipt):
     # The retained tree may be the final output. Among this stage's owned
     # inputs only the shared flush unit has label edits; undo exactly those.
     assert name == 'unit_0001.cpp'
-    prefix = '#include "at1_native_packets.hpp"\n'
     text = blob.decode('ascii')
-    assert text.startswith(prefix)
-    prior = text.removeprefix(prefix)
-    for pc in (0x106320, 0x1068c0, 0x1069d0, 0x106a90, 0x106bf4):
-        label = f'L_{pc:08X}:\n'
-        combined = label + labels.FLUSH_INSERTION
-        assert prior.count(combined) == 1
-        prior = prior.replace(combined, label, 1)
+    if text.startswith(labels.FLUSH_PREFIX):
+        prior = labels.inverse_flush(text)
+        assert labels.instrument_flush(prior) == text
+    else:
+        prefix = '#include "at1_native_packets.hpp"\n'
+        assert text.startswith(prefix)
+        prior = text.removeprefix(prefix)
+        for pc in (0x106320, 0x1068c0, 0x1069d0, 0x106a90, 0x106bf4):
+            label = f'L_{pc:08X}:\n'
+            combined = label + '    at1::native_packets::discard_pending();\n'
+            assert prior.count(combined) == 1
+            prior = prior.replace(combined, label, 1)
     assert sha256(prior.encode('ascii')).hexdigest() == expected
-    assert labels.instrument_flush(prior) == text
     return prior.encode('ascii')
 
 
@@ -121,7 +124,7 @@ def test_private_pipe_census(tmp_path):
         (prior/name).write_bytes(predecessor_bytes(aot, name, label_binding))
     bound, output = tmp_path/'binding.json', tmp_path/'aot-composed'
     command = [sys.executable, root/pipe.COMPOSER]
-    common = ['--elf', elf, '--input', prior, '--binding', bound]
+    common = ['--qualification', '--elf', elf, '--input', prior, '--binding', bound]
     child = {**os.environ, 'PYTHONPATH': str(TOOLS)}
     subprocess.run([*command, 'snapshot', *common], env=child, check=True)
     subprocess.run([*command, 'apply', *common, '--output', output], env=child, check=True)

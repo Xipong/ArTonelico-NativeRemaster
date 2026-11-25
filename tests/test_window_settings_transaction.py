@@ -1,14 +1,14 @@
 from pathlib import Path
 import subprocess
 
+from test_gpu_present_ack import scope
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_actual_window_setter_failure_recovery(tmp_path):
     source = (ROOT / 'upstream/runtime/host/window.cpp').read_text()
-    start = source.index('bool set_player_video(')
-    end = source.index('// Both the original', start)
-    setter = source[start:end]
+    setter = scope(source, 'bool set_player_video(')
     code = r'''
 #include "settings.hpp"
 #include "presentation.hpp"

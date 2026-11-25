@@ -66,7 +66,8 @@ def check_admission(exe, tmp):
     evd = at + ROW.size
     evd_len = ROW.unpack_from(data, at)[5]
     data[evd + 4] ^= 1  # First record's header word: structurally valid, outside the text span.
-    reject(data, key, 'source identity hash drift')  # Digest still matches the first, authentic row.
+    # A repeated resource must match the authenticated bytes even when its claimed hash is unchanged.
+    reject(data, key, 'same resource source drift')
     data[at + 24:at + 56] = hashlib.sha256(data[evd:evd + evd_len]).digest()
     reject(data, key, 'same resource source drift')
 

@@ -1,7 +1,13 @@
 #pragma once
 #include "ps2/generated.hpp"
+#include <array>
 
 namespace ps2::at1_native_model_ingress {
+struct PoseWitness {
+    std::uint64_t generation{}, timeline{}, layout{};
+    std::array<std::uint8_t,64> camera{}; // exact author camera columns, copied at pre-VIF
+    bool operator==(const PoseWitness &) const = default;
+};
 // Private profile only; all calls are observations of the existing SDK path.
 void loaded(const Cpu &) noexcept;
 void relocated(const Cpu &) noexcept;

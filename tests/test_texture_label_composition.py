@@ -110,8 +110,8 @@ def test_actual_flush_keeps_hse_callbacks_and_legacy_body(predecessor):
     for before in (raw, source):
         transformed = labels.instrument_flush(before)
         assert transformed.count(labels.FLUSH_INSERTION) == 5
-        recovered = transformed.removeprefix('#include "at1_native_packets.hpp"\n')
-        assert recovered.replace(labels.FLUSH_INSERTION, '') == before
+        assert transformed.count(labels.QMAP_DMA_ARM) == 3
+        assert labels.inverse_flush(transformed) == before
         for call in ('flush_begin', 'flush_complete'):
             marker = 'ps2::at1_hse_dma_hooks::' + call + '(c);'
             assert transformed.count(marker) == before.count(marker)

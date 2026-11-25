@@ -59,10 +59,13 @@ inline bool motion_owner(const Cpu&c,Ram ram,std::uint32_t entry_stack,std::uint
 }
 inline bool manual(const Cpu&c,Ram ram){
     const View r(ram);
-    if(c.r[2].d[0]||c.r[20].d[0]||!r.range(0xadea28u,68))return true;
+    // At 1C1548, $v0 already reports the original 1C1988 stick/D-pad
+    // decision. Raw axes need not be exactly centered for that decision to
+    // be neutral; don't discard a click on drift inside its dead zone.
+    if(c.r[2].d[0]||c.r[20].d[0]||!r.range(0xadea28u,12))return true;
     // The retail held latch includes 0xffff0000 when all buttons are released.
     const auto held=r.u32(0xadea28u);
-    return (held&&held!=0xffff0000u)||r.u32(0xadea30u)||ram[0xadea6a]!=128||ram[0xadea6b]!=128;
+    return (held&&held!=0xffff0000u)||r.u32(0xadea30u);
 }
 struct Image {
     std::uint64_t frame{}, viewport{};

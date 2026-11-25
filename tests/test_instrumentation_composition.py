@@ -305,7 +305,7 @@ def test_current_pipeline_preserves_real_callbacks(composed):
         '002DBB7C', '002DD488', '002DD6C0', '003D5BB8', '003D70DC',
         '003D7158', '003D7178'}
     expected_resource_hooks.update(f'{pc:08X}' for pc, _, _ in modules['resource'].ITEM_EFFECT_HOOKS.values())
-    expected_resource_hooks.update(('0015CAB8', '00195D4C', '00195DA0', '00194FD0', '00195040'))
+    expected_resource_hooks.update(('0015C724', '0015C72C', '0015CAB8', '00195D4C', '00195DA0', '00194FD0', '00195040'))
     assert set(receipts['resource']['hooks']) == expected_resource_hooks
     assert final['unit_0017.cpp'].count(
         '    ps2::at1_qmap_atlas::written_quad(c);\n'
@@ -656,3 +656,18 @@ def test_portrait_hooks_survive_the_pinned_complete_consumer_chain(composed):
                 predecessor + '// foreign edit outside both portrait writers\n'):
         with pytest.raises(ValueError, match='drift'):
             recipe.desktop_original(name, bad)
+
+
+def test_party_sprite_receipts_survive_system_and_caption_consumers(composed):
+    modules, _, stages, _ = composed
+    wide, ui = modules['widescreen'], modules['ui_text']
+    hooks = [wide.BATTLE_SPRITE_STORES[pc] for pc in (0x114a00, 0x114f14)]
+    name = 'unit_0005.cpp'
+    for stage in ('widescreen', 'ui_text', 'name_text', 'texture_label'):
+        text = (stages[stage] / name).read_text()
+        assert all(text.count(hook) == 1 for hook in hooks), stage
+    predecessor = (stages['widescreen'] / name).read_text()
+    for bad in (predecessor.replace(hooks[0], hooks[0] * 2),
+                predecessor.replace(hooks[1], hooks[1].replace('true', 'false'))):
+        with pytest.raises(ValueError, match='drift'):
+            ui.instrument_native_list(bad)

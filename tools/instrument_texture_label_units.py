@@ -106,7 +106,7 @@ def packet_validation_body(source):
     body = predecessor[predecessor.index(begin):predecessor.index(end)]
     if wide.GAUGE_PACKET_CALL in body:
         body = wide.encounter_packet_stage(body,inverse=True)
-    for _, unit, lo, hi, base, offset, expression in wide.VALUE_SITES:
+    for pc, unit, lo, hi, base, offset, expression in wide.VALUE_SITES:
         if (unit, lo, hi) != ('0005', 0x1147e8, 0x114a28):
             continue
         store = f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
@@ -115,6 +115,9 @@ def packet_validation_body(source):
         variants = (legacy, current, current.replace('.party_panel_xyz(', '.category_panel_xyz('))
         if sum(body.count(v) for v in variants) != 1:
             raise ValueError('caption exact wide packet producer drift')
+        if observation := wide.BATTLE_SPRITE_STORES.get(pc):
+            for variant in variants[1:]:
+                body = body.replace(variant + observation, variant, 1)
         for variant in variants:
             body = body.replace(variant, legacy, 1)
     return body
@@ -235,7 +238,18 @@ def instrument_packet(source, elf=None):
 LIFETIME_HASHES = {1075392: '6c7448e7e5a6727f009d2df2b70a54d28125825fe27cb7ea3bad0e64f0e1838f', 1075724: '0e570172c8f8db47394c32bf9d88f8fca2e16eaeb04285d2bc6c56fa38f1f2ed'}
 LIFETIME_HASHES[0x106b6c] = 'e35630aa404768c4971702582e706d3f874a589986bc98e0040e43dc7276f391'
 LIFETIME_HASHES[0x106320] = '7923e8d68db8698b49898f395863ef76f7d767c145f174f94911c131db510d0a'
-FLUSH_INSERTION = '    at1::native_packets::discard_pending();\n'
+FLUSH_PREFIX = '#include "at1_native_packets.hpp"\n#include "at1_qmap_atlas.hpp"\n'
+FLUSH_INSERTION = ('    at1::native_packets::discard_pending();\n'
+                   '    ps2::atlas_dma::sides::discard();\n')
+QMAP_DMA_ARM = '    ps2::at1_qmap_atlas::right_panel::arm(c.r[16].w[0], c.r[6].w[0]);\n'
+QMAP_DMA_RETURNS = (0x1069cc, 0x106a90, 0x106bf0)
+
+def qmap_dma_call(return_pc):
+    return f'    {{ c.r[31].sd[0] = static_cast<std::int32_t>(0x{return_pc:08X}u); set32(c.r[5], ld32((c.r[14].w[0])));'
+
+def inverse_flush(source):
+    return source.removeprefix(FLUSH_PREFIX).replace(FLUSH_INSERTION, '').replace(QMAP_DMA_ARM, '')
+
 def instrument_flush(source):
     begin,end='L_0010694C:\n','L_00106A0C:\n'
     if source.count(begin)!=1 or source.count(end)!=1 or FLUSH_INSERTION in source:
@@ -253,7 +267,15 @@ def instrument_flush(source):
     # scratch bytes until its original call at 106be8 returns at 106bf0.
     for pc in (0x106320,0x1068c0,0x1069d0,0x106a90,0x106bf4):
         label=f'L_{pc:08X}:\n';source=source.replace(label,label+FLUSH_INSERTION,1)
-    return '#include "at1_native_packets.hpp"\n'+source
+    # AOT still calls the original sender and owns all its DMA effects. Arm
+    # only immediately before the three checked SDK calls; never on entry
+    # to a function that may skip or reset its bank without submitting it.
+    for pc in QMAP_DMA_RETURNS:
+        seam=qmap_dma_call(pc)
+        if source.count(seam)!=1:
+            raise ValueError('Qmap scratch DMA call drift')
+        source=source.replace(seam,QMAP_DMA_ARM+seam,1)
+    return FLUSH_PREFIX+source
 
 def instrument(folder, output, elf, binding, binding_path=PROFILE):
     folder, output = Path(folder), Path(output)

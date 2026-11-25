@@ -60,8 +60,11 @@ void Stretcher::publish_keep() {
     keep_.store(static_cast<std::uint64_t>(keep), std::memory_order_release);
 }
 
-void Stretcher::flush() {
-    read_ = static_cast<std::int64_t>(head());
+void Stretcher::discard_before(std::uint64_t frame) {
+    // A callback already in progress may have advanced beyond the cutoff.
+    // Don't replay audio or release ring space behind its current read point.
+    const auto next = stretching_ ? cont_ : read_;
+    read_ = std::max(next, static_cast<std::int64_t>(frame));
     stretching_ = false;
     pend_pos_ = pend_len_ = 0;
     publish_keep();
@@ -259,6 +262,12 @@ void Tap::take(std::vector<std::int16_t> &out) {
 
 SoundPipe::SoundPipe(const PipeConfig &config) : config_(config), adaptive_requested_(config.stretch), adaptive_active_(config.stretch), volume_requested_(std::clamp(config.master_volume,0,100)), volume_gain_(std::clamp(config.master_volume,0,100)*focus_ramp_frames), marks_(512), pace_limit_ms_(config.pace_ms) {}
 
+double SoundPipe::waiting_frames() const {
+    const double consumed = position_.load(std::memory_order_acquire);
+    const auto start = timeline_start_.load(std::memory_order_acquire);
+    return static_cast<double>(stretcher_.head()) - std::max(consumed, static_cast<double>(start));
+}
+
 // ---- emulation thread
 
 void SoundPipe::push(const std::int16_t *lr, std::size_t frames, double now) {
@@ -269,7 +278,7 @@ void SoundPipe::push(const std::int16_t *lr, std::size_t frames, double now) {
     wait_since_ = 0.0;
     last_push_t_ = now;
     last_push_.store(now, std::memory_order_relaxed);
-    if (static_cast<double>(stretcher_.head()) - position_.load(std::memory_order_relaxed) > kDropAbove) {
+    if (waiting_frames() > kDropAbove) {
         dropped_ += frames;
         return;
     }
@@ -329,17 +338,16 @@ double SoundPipe::choose_tempo(double now, double waiting_ms) {
     constexpr double kMissedPush = 0.025, kGapSlack = 0.008, kCoverUntil = 0.150;
     const double since_push = now - last;
     const double device_block = device_block_ms_.load(std::memory_order_relaxed) / 1000.0;
-    double horizon = gap;
-    if (last >= 0.0 && since_push > std::max({kMissedPush, gap + kGapSlack, device_block}) && since_push < kCoverUntil) {
-        // Enter WSOLA only if a fresh run can fill this callback. Each hop
-        // can advance by at most one hop, and the search needs kSeek more
-        // source frames. Otherwise the new deadline guard can turn a plain
-        // PCM block into silence even though the producer has supplied it.
+    if (!stretcher_.stretching()) {
+        // A fresh search needs enough input for every hop in this callback.
+        // Keep playing queued PCM if WSOLA would leave a gap in the output.
         const double hops = std::ceil(std::round(device_block * kRate) / Stretcher::kHop);
         const double start_ms = (Stretcher::kSeek + hops * Stretcher::kHop) / (kRate / 1000.0);
-        if (stretcher_.stretching() || waiting_ms >= start_ms)
-            horizon = std::max(gap, kCoverUntil - since_push + device_block);
+        if (waiting_ms < start_ms) return 1.0;
     }
+    double horizon = gap;
+    if (last >= 0.0 && since_push > std::max({kMissedPush, gap + kGapSlack, device_block}) && since_push < kCoverUntil)
+        horizon = std::max(gap, kCoverUntil - since_push + device_block);
     if (horizon > 0.0) s = std::min(s, std::max(0.0, waiting_ms - kFloorMs) / 1000.0 / horizon);
     s = std::max(s_min, std::min(1.0, s));
     if (!stretcher_.stretching() && s > kEnter) s = 1.0;
@@ -364,11 +372,12 @@ void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (
     adaptive_active_=adaptive;
     device_block_ms_.store(frames * 1000.0 / kRate, std::memory_order_relaxed);
     const bool device_changed=device_reset_.exchange(false, std::memory_order_relaxed);
-    if (flush_.exchange(false, std::memory_order_relaxed) || device_changed || mode_changed) {
-        // A state load starts a different audio timeline just like a reopened
-        // output or mode change. Drop its old fade sample and tempo history as
-        // well as queued PCM, so the previous scene cannot leak into silence.
-        stretcher_.flush();
+    const auto start = timeline_start_.load(std::memory_order_acquire);
+    if (start != applied_timeline_start_ || device_changed || mode_changed) {
+        // Reopening or changing modes drops the backlog at the callback.
+        // A source reset drops only data from before the new timeline began.
+        stretcher_.discard_before(device_changed || mode_changed ? stretcher_.head() : start);
+        applied_timeline_start_ = start;
         level_ms_=-1.0;last_render_=-1.0;starved_=true;
         prev_complete_=false;last_live_=false;last_[0]=last_[1]=0;
         fade_in_=adaptive_active_&&playing_;
@@ -454,7 +463,7 @@ void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (
     if (playing_) heard_tap.add(out, frames);
 
     tempo_.store(tempo, std::memory_order_relaxed);
-    position_.store(stretcher_.position(), std::memory_order_relaxed);
+    position_.store(stretcher_.position(), std::memory_order_release);
     std::lock_guard<std::mutex> lock(stats_mutex_);
     stats_.played += made;
     if (playing_) stats_.silence += frames - made;

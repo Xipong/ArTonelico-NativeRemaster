@@ -53,7 +53,7 @@ def run(args, *, env=None, cwd=None):
 
 
 def native_json(exe, *args, env=None, cwd=None):
-    result = run([exe, '--non-interactive', *args], env=env, cwd=cwd)
+    result = run([exe, *args], env=env, cwd=cwd)
     try:
         payload = json.loads(result.stdout)
     except ValueError:
@@ -514,7 +514,7 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(payload['renderer'], 'native')
         self.assertEqual(payload['language'], 'japanese')
         self.assertNotIn('PS2_AT1_TEXT_PACKAGE', payload['environment'])
-        self.assertEqual(payload['environment']['PS2_AT1_NATIVE_BATTLE_NUMBERS'], '1')
+        self.assertNotIn('PS2_AT1_NATIVE_BATTLE_NUMBERS', payload['environment'])
         self.assertEqual(payload['environment']['PS2_PC_DEFAULT_CARD'], '1')
         self.assertNotIn('PS2_GS', payload['environment'])
         self.assertNotIn('PS2_GS_BACKEND', payload['environment'])
@@ -882,59 +882,51 @@ class LauncherTests(unittest.TestCase):
         ret, payload = self.call('--dry-run', '--qa-require-native-adx', '-1')
         self.assertEqual(ret.returncode, 2, payload)
 
-    def test_encounter_qa_override_is_explicit(self):
-        key = 'PS2_AT1_QA_NO_ENCOUNTER_GS_FALLBACK'
-        normal, payload = self.call('--dry-run')
-        self.assertEqual(normal.returncode, 0, payload)
-        self.assertNotIn(key, payload['environment'])
-        qa, payload = self.call('--dry-run', '--qa-native-encounter-only')
-        self.assertEqual(qa.returncode, 0, payload)
-        self.assertEqual(payload['environment'][key], '1')
+    def test_removed_flags_are_rejected_and_not_advertised(self):
+        help_result = run([self.exe, '--help'], env=self.winenv)
+        self.assertEqual(help_result.returncode, 0, help_result.stderr)
+        self.assertIn('--gpu-backend', help_result.stdout)
+        self.assertIn('--qa-fmv-original', help_result.stdout)
+        for option, *values in [('--non-interactive',), ('--qa-gpu-backend', 'vulkan'),
+                                ('--qa-fmv-whole',), ('--qa-native-encounter-only',)]:
+            with self.subTest(option=option):
+                result, payload = self.call('--dry-run', '--frames', '600', option, *values)
+                self.assertEqual(result.returncode, 2, payload)
+                self.assertIn('unknown argument or missing value: ' + option, payload['error'])
+                self.assertFalse(payload['launched'])
+                self.assertNotIn(option, help_result.stdout)
+        result, payload = self.call('--dry-run', '--frontend')
+        self.assertEqual(result.returncode, 2, payload)
+        self.assertEqual(payload['error'], '--frontend was removed; open System > PC settings in the game')
         self.assertFalse(payload['launched'])
         self.assertFalse((self.fixture / 'user-data').exists())
 
-    def test_movie_overrides_are_bounded_and_do_not_change_the_default_plan(self):
+    def test_original_strips_require_bounded_frames_and_leave_normal_fmv_unset(self):
         result, payload = self.call('--dry-run', '--frames', '600')
         self.assertEqual(result.returncode, 0, payload)
         key = 'PS2_AT1_FMV_MODE'
         self.assertNotIn(key, payload['environment'])
-        for option, mode in [('--qa-fmv-whole', 'whole-qa'), ('--qa-fmv-original', 'original')]:
-            result, payload = self.call('--dry-run', '--frames', '600', option)
+        option = '--qa-fmv-original'
+        for frames in ('1', '36000'):
+            result, payload = self.call('--dry-run', '--frames', frames, option)
             self.assertEqual(result.returncode, 0, payload)
-            self.assertEqual(payload['environment'][key], mode)
-            for frames in [(), ('--frames', '36001')]:
-                result, payload = self.call('--dry-run', option, *frames)
-                self.assertEqual(result.returncode, 2, payload)
-                self.assertIn('--frames', payload['error'])
-        result, payload = self.call('--dry-run', '--frames', '600', '--qa-fmv-whole', '--qa-fmv-original')
-        self.assertEqual(result.returncode, 2, payload)
-        self.assertIn('one movie QA mode', payload['error'])
+            self.assertEqual(payload['environment'][key], 'original')
+        for frames in [(), ('--frames', '36001')]:
+            result, payload = self.call('--dry-run', option, *frames)
+            self.assertEqual(result.returncode, 2, payload)
+            self.assertIn('--frames', payload['error'])
 
-    def test_qa_gpu_backend_is_exact_bounded_and_not_inherited(self):
-        key, opt = 'PS2_GPU_BACKEND', '--qa-gpu-backend'
+    def test_game_backend_selection_with_a_frame_limit(self):
+        key, opt = 'PS2_GPU_BACKEND', '--gpu-backend'
         base, plan = self.call('--dry-run', '--frames', '600')
         self.assertEqual(base.returncode, 0, plan)
         self.assertNotIn(key, plan['environment'])
         for backend in ('vulkan', 'dx12'):
-            ret, plan = self.call('--dry-run', '--frames', '36000', opt, backend)
+            ret, plan = self.call('--dry-run', '--frames', '60000', opt, backend)
             self.assertEqual(ret.returncode, 0, plan)
             self.assertEqual(plan['environment'][key], backend)
+            self.assertEqual(plan['argv'][-2:], ['--frames', '60000'])
             self.assertFalse(plan['launched'])
-        for args in [(opt, 'dx12'), (opt, 'dx12', '--frames', '36001'),
-                     (opt, 'dx11', '--frames', '600'), (opt, '', '--frames', '600')]:
-            ret, plan = self.call('--dry-run', *args)
-            self.assertEqual(ret.returncode, 2, plan)
-        self.assertFalse((self.fixture / 'user-data').exists())
-        inherited = dict(self.winenv, PS2_GPU_BACKEND='inherited-backend')
-        if os.name != 'nt':
-            inherited['WSLENV'] += ':PS2_GPU_BACKEND'
-        for extra, expected in (((), ''), ((opt, 'dx12'), 'dx12')):
-            data = self.root / ('backend callback ' + (expected or 'default'))
-            data.mkdir()
-            ret, receipt = self.call('--user-data', builder.winpath(data), '--frames', '1', *extra, env=inherited)
-            self.assertEqual(ret.returncode, 37, receipt)
-            log = data / 'logs' / Path(receipt['log'].replace('\\', '/')).name
-            self.assertEqual(json.loads(log.read_text(encoding='utf-8'))['environment'][key], expected)
 
     def test_game_backend_selection_without_a_frame_limit(self):
         key, opt = 'PS2_GPU_BACKEND', '--gpu-backend'
@@ -951,7 +943,7 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(ret.returncode, 37, receipt)
             log = data / 'logs' / Path(receipt['log'].replace('\\', '/')).name
             self.assertEqual(json.loads(log.read_text(encoding='utf-8'))['environment'][key], expected)
-        for args in [(opt, ''), (opt, 'dx11'), (opt, 'dx12', '--frames', '600', '--qa-gpu-backend', 'vulkan')]:
+        for args in [(opt, ''), (opt, 'dx11')]:
             ret, receipt = self.call('--dry-run', *args)
             self.assertEqual(ret.returncode, 2, receipt)
             self.assertIn('gpu-backend', receipt['error'])
@@ -1188,7 +1180,6 @@ class LauncherTests(unittest.TestCase):
         result, payload = self.call('--dry-run', env=env)
         self.assertEqual(result.returncode, 0, payload)
         self.assertNotIn('PS2_AT1_TEXT_PACKAGE', payload['environment'])
-        self.assertEqual(payload['environment']['PS2_AT1_NATIVE_BATTLE_NUMBERS'], '1')
 
     def test_ru_opening_cli_ini_font_and_pure_validation(self):
         config = self.root / 'external RU настройки.ini'
@@ -1315,7 +1306,6 @@ class LauncherTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, payload)
                 self.assertEqual(payload['language'], 'japanese')
                 self.assertNotIn('PS2_AT1_TEXT_PACKAGE', payload['environment'])
-                self.assertEqual(payload['environment']['PS2_AT1_NATIVE_BATTLE_NUMBERS'], '1')
             finally:
                 saved.rename(target)
         self.assertFalse((self.fixture / 'user-data').exists())

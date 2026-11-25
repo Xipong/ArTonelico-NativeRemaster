@@ -105,6 +105,10 @@ def authenticate(name, text):
         import instrument_widescreen_units as wide
         if sha(wide.visibility_original(text, name).encode()) == UNIT_SHA256[name]:
             return
+    if name == 'unit_0033.cpp':
+        import instrument_widescreen_units as wide
+        if sha(wide.battle_burst_original(text).encode()) == UNIT_SHA256[name]:
+            return
     if name == 'unit_0007.cpp':
         if digest == V14_SELECTOR_SHA256:
             return

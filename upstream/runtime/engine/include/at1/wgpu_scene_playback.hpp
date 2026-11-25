@@ -132,8 +132,12 @@ public:
                                            WGPUCommandEncoder, PoseTarget, EffectTarget);
 
 private:
+    friend class AuthoredMotion;
+    bool record_authored_sample(const EffectRenderer &, WGPUCommandEncoder, PoseTarget, EffectTarget,
+                                scene_motion::Sample) const;
     SourceTicket publish(const NativePose &, std::optional<AuthoredState>);
     bool record_pair(std::int64_t now_ns, const Painter &, WGPUCommandEncoder, PoseTarget, const Pass &);
+    bool record_sample(scene_motion::Sample, const Painter &, WGPUCommandEncoder, PoseTarget, const Pass &) const;
     WGPUDevice device_{};
     std::int64_t delay_ns_;
     std::uint64_t max_buffer_size_{};
@@ -141,6 +145,101 @@ private:
     SourceTicket previous_, current_;
     std::optional<scene_motion::Pair> pair_;
     scene_motion::Cadence cadence_;
+};
+
+// Pin actual color AND depth allocations, not just the working target's
+// extent. The bank owner must not write/destroy either texture while leased.
+// Construct off the optional presentation path (this creates two views).
+class HeldSceneTarget {
+public:
+    using Lease = std::shared_ptr<const HeldSceneTarget>;
+    static Lease retain(PoseTarget, std::uint64_t generation, WGPUTexture color, WGPUTexture depth,
+                        std::uint32_t depth_max, float x_scale=1.f);
+    ~HeldSceneTarget();
+    HeldSceneTarget(const HeldSceneTarget &) = delete;
+    HeldSceneTarget &operator=(const HeldSceneTarget &) = delete;
+    PoseTarget layout() const noexcept { return layout_; }
+    std::uint64_t generation() const noexcept { return generation_; }
+    WGPUTexture color() const noexcept { return color_; }
+    WGPUTexture depth() const noexcept { return depth_; }
+    EffectTarget views() const noexcept { return views_; }
+    bool disjoint(const HeldSceneTarget &) const noexcept;
+
+private:
+    HeldSceneTarget(PoseTarget, std::uint64_t, WGPUTexture, WGPUTexture, std::uint32_t, float);
+    PoseTarget layout_;
+    std::uint64_t generation_;
+    WGPUTexture color_, depth_;
+    EffectTarget views_;
+};
+
+// Indexed queue completion from the existing render owner, on a non-reused
+// queue/device lifetime. A submitted index or CPU handoff is not a completion.
+struct MotionFence {
+    std::uint64_t epoch{}, index{};
+    bool operator==(const MotionFence &) const = default;
+    bool reached_by(MotionFence completed) const noexcept {
+        return epoch && index && epoch==completed.epoch && index<=completed.index;
+    }
+};
+
+struct MotionSource {
+    std::uint64_t token{}; // actual picture token, not the draw interval / VBlank
+    std::int64_t deadline_ns{};
+    MotionFence sealed;
+    HeldSceneTarget::Lease target;
+    bool operator==(const MotionSource &) const = default;
+};
+
+struct MotionSlot {
+    // Exact held newer source; the older one must already have succeeded at
+    // the native present boundary. All times use the host's monotonic clock.
+    const MotionSource *held{};
+    MotionFence completed;
+    std::uint64_t shown_token{};
+    std::int64_t shown_ns{}, now_ns{}, deadline_ns{}, expires_ns{};
+    // Positive authority from the render owner. False for any source work or
+    // attempt due, capture, menu, transition, or absence of a spare GPU/surface slot.
+    bool spare{};
+};
+
+struct MotionRecording {
+    std::uint64_t serial{};
+    explicit operator bool() const noexcept { return serial!=0; }
+    bool operator==(const MotionRecording &) const = default;
+};
+
+// Render-only admission for a completely authored scene. One optional attempt
+// per adjacent pair; no surface access, queue submission, poll, sleep or ACK.
+class AuthoredMotion {
+public:
+    explicit AuthoredMotion(WGPUDevice device) : playback_(device,0) {}
+    void reset() noexcept;
+    [[nodiscard]] ScenePlayback::SourceTicket publish(const MotionSource &, const EffectRenderer &,
+        const AuthoredPose &, const effect_author::Group &, hse_source::Opacity);
+
+    // Caller owns a disjoint optional encoder and an exclusive, preallocated
+    // output bank. Keep that bank exclusive through the optional submission
+    // and any downstream consumer, even if the qualification is retired.
+    [[nodiscard]] MotionRecording try_record(const MotionSlot &, const EffectRenderer &, WGPUCommandEncoder,
+                                             HeldSceneTarget::Lease output);
+    // Report the actual queue index for that recording (or {} on failure),
+    // transferring a worker receipt back to the render owner if needed.
+    [[nodiscard]] bool submitted(MotionRecording, MotionFence) noexcept;
+    [[nodiscard]] HeldSceneTarget::Lease take_ready(const MotionSlot &) noexcept;
+    // The presentation owner rechecks the exact slot once more after acquire.
+    bool eligible(const MotionSlot &) const noexcept;
+
+private:
+    void retire() noexcept;
+    ScenePlayback playback_;
+    MotionSource left_, right_;
+    HeldSceneTarget::Lease output_;
+    MotionRecording recording_;
+    MotionFence submitted_;
+    std::uint64_t next_serial_{}; // not reset; a late worker receipt cannot tag a newer recording
+    std::int64_t slot_ns_{}, expires_ns_{};
+    bool attempted_{};
 };
 
 } // namespace at1::wgpu_scene

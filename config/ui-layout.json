@@ -12,6 +12,13 @@
       "offset_y": 0
     }
   },
+  "scene_groups": {
+    "battle.party": {
+      "anchor": "right",
+      "extra_inset_px": 0,
+      "burst_gap_px": 2
+    }
+  },
   "typography": {
     "battle.commands": {
       "font_px": 17,

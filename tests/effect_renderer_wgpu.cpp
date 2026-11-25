@@ -282,6 +282,14 @@ void exercise_typed_material(WGPUDevice device,WGPUQueue queue) {
     composite.material.alpha.compare=greater;
     run(red,{0,128,32,255}); // left now fails alpha and cannot block the red draw behind it
 
+    for (const auto malformed:{author::Scissor{5,0,4,7},author::Scissor{0,5,7,4}}) {
+        composite.scissor=malformed;
+        assert(!renderer.prepare(source,target,{0,255,255}));
+    }
+    composite.scissor=author::Scissor{side,0,side+1,side-1}; // valid, entirely outside the target
+    run(red,red);
+    composite.scissor.reset();
+
     composite.material.tint[0]=std::numeric_limits<float>::quiet_NaN();
     assert(!renderer.prepare(source,target,{0,255,255}));
     composite.material.tint[0]=1;

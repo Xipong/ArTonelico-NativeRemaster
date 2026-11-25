@@ -373,6 +373,8 @@ def instrument(folder, output, elf, binding=None):
                **{f'{pc:08X}':'native live scene actor registry query; original lifecycle and resumed loops retained' for pc in SCENE_QUERIES},
                '00127F08':'opt-in actor packed sprite producer ownership begin; no guest mutation',
                '00128728':'opt-in owned sprite packet/transform evidence; not GPU identity',
+               '0015C724':'left-side Qmap producer before original rejection; no guest mutation',
+               '0015C72C':'right-side Qmap producer before original rejection; no guest mutation',
                '0015CAB8':'after last Qmap PACKED write on emitting fallthrough only; no guest mutation',
                '001B248C':'opt-in immutable scene evidence begin; unchanged guest draw',
                '001B24B0':'opt-in immutable scene evidence end; no replay/interpolation',

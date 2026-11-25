@@ -45,7 +45,9 @@ def put_sources(folder):
     # Minimal invented statement fixtures, NOT copied retail function bodies.
     (folder / 'unit_0003.cpp').write_text(
         '#include "units.hpp"\nL_0010F6A4:\n'
-        + '    st64((c.r[13].w[0] + 8u), c.r[14].d[0]);\n' * 3 + 'L_0010F7E0:\n')
+        + '    st64((c.r[13].w[0] + 8u), c.r[14].d[0]);\n' * 3
+        + '    st32((c.r[16].w[0]), c.r[15].w[0]);\n'
+          '    c.r[16].d[0] = ld64((c.r[29].w[0] + 16u));\nL_0010F7E0:\n')
     for unit in ('0005', '0006', '000C'):
         text = '#include "units.hpp"\n'
         regions = {}
@@ -112,6 +114,8 @@ def put_sources(folder):
     (folder / 'producer.json').write_bytes(b'{"unchanged":"metadata"}\n')
     for owner in wide.PORTRAIT_UNIT_PINS:
         (folder / owner).write_text('#include "units.hpp"\n')
+    (folder / wide.BATTLE_BURST_OWNER).write_text('#include "units.hpp"\n' + ''.join(
+        f'L_{pc:08X}:\n' for pc, _ in wide.BATTLE_BURST_SITES))
     for owner,steps in wide.Q38_STEPS.items():
         (folder / owner).write_text('#include "units.hpp"\n' + ''.join(f'L_{pc:08X}:\n' +
             ('    vu::div(c.vu0, c.vu0.vf[0].w[3], c.vu0.vf[5].w[3]);\n    c.budget -= 1;\nL_0015BE58:\n' if step=='W' else '')
@@ -236,7 +240,9 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
     assert json.loads((output / wide.RECEIPT_NAME).read_text()) == result
     assert {n: wide.sha((output / n).read_bytes()) for n in before} == result['files']
     changed = {n for n in before if (output / n).read_bytes() != before[n]}
-    assert changed == {'unit_0090.cpp', 'unit_0028.cpp', *wide.COMPOSITION_UNITS, *wide.VISIBILITY_UNITS, *wide.Q38_STEPS}
+    assert changed == {'unit_0090.cpp', 'unit_0028.cpp', wide.BATTLE_BURST_OWNER,
+                       *wide.COMPOSITION_UNITS, *wide.VISIBILITY_UNITS, *wide.Q38_STEPS}
+    assert wide.battle_burst_original((output / wide.BATTLE_BURST_OWNER).read_text()).encode() == before[wide.BATTLE_BURST_OWNER]
     assert set(result['hooks']) == {
         '003424C0', '001A2520', '0010F784', '0010F7BC', '00127E40', '00128144', '001284F8',
         '00114490', '001146EC', '0011471C', '00114914', '001149AC', '00114A00',
@@ -245,6 +251,7 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
         '001CAD50', '001CADB4', '001CAE58', '00120590', '001205C0', '001209C8', '001209D0', '0014FCEC',
         *wide.SORTED_MODEL_CHANGES,
         *(f'{pc:08X}' for pc,_ in wide.PORTRAIT_INVOKE_SITES),
+        *(f'{pc:08X}' for pc,_ in wide.BATTLE_BURST_SITES),
         *(f'{pc:08X}' for steps in wide.Q38_STEPS.values() for pc,_ in steps),
     }
     gauge = (output / wide.GAUGE_UNIT).read_text()
@@ -269,8 +276,16 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
             assert wide.composition_original(owner, (output / owner).read_text()) == before[owner].decode()
             continue
         restored = (output / owner).read_text().removeprefix(wide.INCLUDE)
+        if owner in ('unit_0003.cpp', 'unit_0005.cpp'):
+            assert restored.startswith(wide.BATTLE_HUD_INCLUDE)
+            restored = restored.removeprefix(wide.BATTLE_HUD_INCLUDE)
+        if owner == 'unit_0003.cpp':
+            restored = wide.party_bar_stage(restored, inverse=True)
         if owner == 'unit_0005.cpp':
             restored = wide.portrait_stage(restored, inverse=True)
+            for hook in wide.BATTLE_SPRITE_STORES.values():
+                assert restored.count(hook) == 1
+                restored = restored.replace(hook, '', 1)
         if owner == 'unit_0013.cpp':
             restored = wide.model_visibility_stage(restored, inverse=True)
         if owner == 'unit_0008.cpp':
@@ -471,6 +486,8 @@ def test_actual_private_transformed_slices_use_session_and_preserve_text_guards(
         guards.extend(before_guards)
         if name in wide.VISIBILITY_UNITS:
             assert wide.visibility_original(after.decode(), name).encode() == before
+        elif name == wide.BATTLE_BURST_OWNER:
+            assert wide.battle_burst_original(after.decode()).encode() == before
         elif name == wide.SCENE_CLIP_OWNER:
             assert after == wide.scene_clip_transform({n: (source/n).read_bytes() for n in wide.SCENE_CLIP_UNITS})[0]
         elif name in wide.Q38_STEPS:
@@ -606,7 +623,7 @@ def test_actual_private_ui_geometry_movie_frames_and_composition(tmp_path):
     entry5 = {label: i for i,label in re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);', texts['0005'])}
     selected = ['L_001147E8','L_00114A28','L_00114CCC','L_001158F0']
     dispatch = 'switch(entry){' + ''.join(f'case {entry5[l]}:goto {l};' for l in selected) + 'default:throw std::runtime_error("renderer entry");}'
-    code = '#include "at1_widescreen.hpp"\n#include "at1_fastboot.hpp"\n#include "ps2/generated.hpp"\n#include <stdexcept>\nusing namespace ps2;\n'
+    code = '#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n#include "at1_fastboot.hpp"\n#include "ps2/generated.hpp"\n#include <stdexcept>\nusing namespace ps2;\n'
     code += '''void native5(Cpu&,std::uint32_t,std::uint32_t);
 void native_submit(Cpu&,std::uint32_t,std::uint32_t);
 void unit_0005(Cpu &c,std::uint32_t e,std::uint32_t d){native5(c,e,d);}

@@ -52,6 +52,112 @@ inline bool descriptor(std::uint32_t d, bool numeric) noexcept {
     }
     return true;
 }
+inline constexpr unsigned charge_list=0x4a8058;
+namespace src = ::at1::ui_coordinates::source;
+struct DockedBurst {
+    std::uint64_t frame{},epoch{};
+    unsigned battle{},caller_sp{};
+    src::Rect bounds{};
+};
+inline thread_local DockedBurst docked_burst;
+
+inline void remember_docked_burst(const Cpu &c,const numbers::Draw &draw) noexcept {
+    namespace hud = ps2::at1_battle_hud;
+    const auto sp=c.r[29].w[0];
+    if (draw.row.kind!=numbers::Kind::burst || !draw.wide || ld64(sp+96)!=0x1cf414 ||
+        draw.row.placement.frame!=draw.frame || draw.row.placement.epoch!=draw.epoch) return;
+    const auto owner=ld64(sp+64); // saved battle+DD1D4 in 2F4FEC
+    if (owner<0x100000+hud::burst_offset || owner>kRamSize-144) return;
+    const auto origin=numbers::percent_origin(draw.row);
+    if (!origin || ((origin->x|origin->y)&15)) return;
+    // Both draw chains have 112 bytes of frames below the same 1CED54 call.
+    // Record the acknowledged row, not the party fields that may change at 1CF484.
+    docked_burst={draw.frame,draw.epoch,unsigned(owner)-hud::burst_offset,sp+112,
+        {origin->x,origin->y,origin->x+int(draw.row.width())*src::gs_units,
+         origin->y+int(draw.row.height())*src::gs_units}};
+}
+
+// Effect 7 emits two headings first, then a type-7 sign and type-22
+// centered decimal string. Only the two-row percentage list is relocated.
+inline std::optional<src::Rect> charge_bounds(int x,int y) noexcept {
+    constexpr unsigned d=charge_list, sign=0x4a18dc, digits=0x4a1940;
+    const auto n=numbers::format(std::int32_t(ld32(d+48+16)));
+    if (!n || ld32(d)!=sign || ld32(d+12)!=7 || ld32(d+8) || ld32(d+16)!=100 || ld32(d+20)!=100 ||
+        ld32(d+48)!=digits || ld32(d+48+12)!=22 || ld32(d+48+8) || ld32(d+48+20)!=0x640064 ||
+        ld32(d+48+24)!=0x94b6e8 || ld8(0x94b6e8) || ld32(d+96) ||
+        ld32(0x96812c)!=0x116ae8 || ld32(0x968168)!=0x117a78 || ld32(0x970354)!=0x11ba10 ||
+        ld32(0x56e288)!=0x3f800000 || ld32(0x56e28c)!=0x3f800000 || ld32(0x968100)!=0x42c80000 ||
+        ld16(sign)!=815 || ld16(sign+10)!=41 || ld16(sign+12)!=36 || ld32(sign+16)) return {};
+    for (unsigned i=0; i<10; ++i) {
+        const unsigned s=digits+20*i;
+        if (ld16(s)!=815 || ld16(s+10)!=30 || ld16(s+12)!=36 || ld32(s+16) ||
+            half(s+6)-half(s+2)+1!=30 || half(s+8)-half(s+4)+1!=36) return {};
+    }
+    constexpr int units=src::gs_units;
+    const int sx=x+half(d+4)*units, sy=y+half(d+6)*units;
+    const int dx=x+half(d+48+4)*units, dy=y+half(d+48+6)*units;
+    const int half_width=int(n->size)*15*units;
+    const src::Rect bounds{std::min(sx,dx-half_width),std::min(sy,dy),
+                          std::max(sx+41*units,dx+half_width),std::max(sy,dy)+36*units};
+    return bounds.left>=0 && bounds.right<=src::width*units && bounds.top>=0 &&
+        bounds.bottom<=src::height*units ? std::optional(bounds) : std::nullopt;
+}
+
+inline void separate_charge(Cpu &c) noexcept {
+    namespace hud = ps2::at1_battle_hud;
+    if (!at1_widescreen::session().native_ui_active() || g_watch_on) return;
+    const auto sp=c.r[29].w[0], battle=c.r[23].w[0];
+    if (c.r[29].d[0]!=sp || c.r[23].d[0]!=battle || !hud::detail::stack(sp,104) ||
+        !ram(battle,hud::charge_offset+33) || ld64(sp+32)!=0x11907c || ld64(sp+48)!=0x307a58 ||
+        ld64(sp+72)!=0x2f41c4 || ld64(sp+96)!=0x1cf4b4 || ld64(sp+64)!=battle+hud::charge_offset ||
+        !hud::burst_shape()) return;
+    const auto native=docked_burst;
+    docked_burst={}; // same list invocation consumes the earlier receipt at most once
+    const auto burst=battle+hud::burst_offset;
+    // Same visibility checks as 2F5898 -> 2F4FEC, not the displayed value
+    // from a previous frame. The origin is stored in the drawable at +40.
+    const auto current=ld32(0x863dd0);
+    constexpr unsigned visible=0x1260e0+28199;
+    if (!ram(current,visible+1) || !ld8(current+visible) || ld32(burst)==~0u) return;
+    constexpr int units=src::gs_units;
+    const auto gx=c.r[18].sd[0], gy=c.r[17].sd[0];
+    if (gx<src::gs_origin_x*units || gx>(src::gs_origin_x+src::width)*units ||
+        gy<src::gs_origin_y*units || gy>(src::gs_origin_y+src::height)*units || gx%units || gy%units) return;
+    const auto charge=charge_bounds(int(gx)-src::gs_origin_x*units,int(gy)-src::gs_origin_y*units);
+    if (!charge) return;
+
+    constexpr auto sign=hud::burst_sign, digits=sign+48;
+    const auto value=numbers::format(std::int32_t(ld32(digits+16)));
+    if (!value || !font_source(numbers::Kind::burst) || !descriptor(sign,false) || !descriptor(digits,true)) return;
+    const int bx=half(burst+40+100), by=half(burst+40+102);
+    numbers::Row row{{*value,(bx+half(digits+4)-int(value->size)*19)*units,(by+half(digits+6))*units,units},
+                     {},numbers::Kind::burst};
+    if (row.delimiter_x()!=(bx+half(sign+4))*units || row.current.y!=(by+half(sign+6))*units) return;
+
+    // A native row can also have a classic target. Protect its original
+    // position and the acknowledged wide position, when present.
+    int lane_end=src::width*units;
+    bool overlaps=false;
+    const auto protect=[&](src::Rect white) {
+        const auto [l,t,r,b]=white;
+        if (r<=0 || l>=src::width*units || charge->top>=b || charge->bottom<=t) return;
+        lane_end=std::min(lane_end,l);
+        overlaps |= charge->left < r && charge->right > l;
+    };
+    protect({row.current.x,row.current.y,row.end_x(),row.current.y+int(row.height())*units});
+    if (native.frame && native.battle==battle && native.caller_sp==sp+112 &&
+        native.frame==::at1::hud_packets::source_frame() &&
+        native.epoch==::at1::hud_packets::epoch.load(std::memory_order_acquire)) protect(native.bounds);
+    if (!overlaps) return;
+    constexpr auto end=::at1::ui_coordinates::Edge::end;
+    constexpr auto gap=::at1::ui_layout::battle_party.burst_gap16;
+    if (const auto offset=src::dock_group(*charge,{0,0,lane_end,src::height*units},src::AxisDock{end,gap})) {
+        // 1163B0 owns r18 for the whole list, including ordinary preemption
+        // between descriptors. Its return restores the caller's r18.
+        c.r[18].sd[0]+=offset->dx16;
+    }
+}
+
 inline std::optional<std::uint64_t> tint(std::uint32_t d, bool numeric) noexcept {
     auto value=ld64(rgba);
     if (const auto override=ld32(d+28)) {
@@ -214,15 +320,25 @@ inline void commit(const Plan &p) noexcept {
 // 0: original descriptors once; 1: ordinary 10694C flush/resume; 2/3: the
 // acknowledged complete group. All preparation is repeatable from live RAM.
 inline unsigned draw_list(Cpu &c) {
+    if (c.r[16].d[0]==detail::charge_list) {
+        detail::separate_charge(c);
+        return 0; // both original widgets still run in their original order
+    }
+    if (c.r[16].d[0]==at1_battle_hud::burst_sign) detail::docked_burst={};
     const auto submit=numbers::submitter.load(std::memory_order_acquire);
     if (!submit) return 0;
-    const auto plan=detail::prepare(c);
+    auto plan=detail::prepare(c);
     if (!plan) return 0;
     if (ld32(plan->context+48)) return 1;
+    const auto party=at1_battle_hud::party_number(c);
+    plan->draw.party=party.ticket;
+    plan->draw.party_ordinal=party.ordinal;
     // Only an explicit refusal may replay the original. The renderer catches
     // allocation failure during preparation; exceptions after it starts its
     // commit must propagate, never draw this group a second time.
     if (!submit(plan->draw)) return 0;
+    at1_battle_hud::accept_party_number(c,party);
+    detail::remember_docked_burst(c,plan->draw);
     detail::commit(*plan);
     return plan->descriptors;
 }

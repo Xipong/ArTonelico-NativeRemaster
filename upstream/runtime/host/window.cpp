@@ -2428,8 +2428,9 @@ void hold_for_menu() {
     g_simulation_clock.reset();
 }
 
-// PS2_AUDIO_DUMP=<file.wav>: the sound exactly as the stretcher hands it to the sound device (no silence where it ran short),
-// PS2_AUDIO_HEARD=<file.wav>: what the speaker got, silence included. 48000 Hz 16-bit stereo. The header is brought up to date
+// PS2_AUDIO_DUMP=<file.wav>: produced PCM before the final output trim and background mute, without underrun padding.
+// PS2_AUDIO_HEARD=<file.wav>: callback PCM after both gains, including silence once playback starts; not a device loopback.
+// Both are 48000 Hz 16-bit stereo. The header is brought up to date
 // about once a second, so a run that is killed keeps a file that plays up to there.
 class WavOut {
 public:
@@ -3013,12 +3014,12 @@ bool open_window(bool fullscreen) {
     const std::string dump = ps2::os::env("PS2_AUDIO_DUMP");
     if (!dump.empty() && g_dump.open(dump)) {
         g_pipe->device_tap.on = true;
-        std::fprintf(stderr, "[audio] writing the sound that goes to the device to %s\n", dump.c_str());
+        std::fprintf(stderr, "[audio] writing PCM before output trim and mute to %s\n", dump.c_str());
     }
     const std::string heard = ps2::os::env("PS2_AUDIO_HEARD");
     if (!heard.empty() && g_heard.open(heard)) {
         g_pipe->heard_tap.on = true;
-        std::fprintf(stderr, "[audio] writing what the speaker plays (silence included) to %s\n", heard.c_str());
+        std::fprintf(stderr, "[audio] writing callback PCM after output trim and mute to %s\n", heard.c_str());
     }
     std::fprintf(stderr, "[audio] %s\n", config.stretch ? "when the game runs slower than real time its sound is played slower, with the same pitch (PS2_AUDIO_STRETCH=0 switches that off)"
                                                       : "stretching is off: the sound is played as it comes, with silence where the game was too slow");

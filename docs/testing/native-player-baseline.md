@@ -66,6 +66,13 @@ changes after the initial roadmap draft, `143f615` is the first candidate
 with this launcher option; do not compare a timing trace captured later
 against a visual capture or infer main-branch timings from it.
 
+Use normal pacing for visual checks too. Serialize test windows and avoid
+overlapping a GPU/CPU measurement with a build. If a short diagnostic explicitly
+needs `--no-limit`, set the JSON boolean `"allow_unpaced": true` for
+[`windows_private_launch.ps1`](../../tools/windows_private_launch.ps1). The
+private runner otherwise refuses the launch before starting a child. This does
+not change the public PLAYER's options or the display FPS cap.
+
 ```powershell
 Start-Process .\ArTonelico.exe -Wait -PassThru -ArgumentList '--no-hd','--user-data','qa-timing','--profile','desktop-qhd','--widescreen','1','--frames','8600','--frame-timing','qa-timing/frame-timing.txt'
 ```

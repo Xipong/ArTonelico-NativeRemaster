@@ -30,7 +30,7 @@ python tools/author_hd_art.py build --catalog /path/to/extracted-art/catalog.jso
   --asset "$asset" --witness /path/to/witness.json --scale 4 --output /path/to/artist-pack
 ```
 
-Use `export` with those same catalog, asset and witness arguments to obtain PNGs before making a master. An unambiguous catalog ID such as `r2355-m15` also works. The tool verifies the TIM2 digest against both the catalog and the witness. The CPU probe recreates a full-level indexed upload and its original palette. Actual game draws can use a different region, palette, pixel storage mode, or mip state. Check the target scene before treating an authored replacement as active there.
+Use `export` with those same catalog, asset and witness arguments to obtain PNGs before making a master. Use the catalog ID (for example `r2327-m52`) when multiple archives contain the same member name. The tool verifies the TIM2 digest against both the catalog and the witness. The CPU probe recreates a full-level indexed upload and its original palette. If TIM2 leaves the destination pitch unset, the probe allocates enough columns and uses that same pitch for upload and hash readback. This does not reconstruct the game's live layout: the renderer can use a different region, palette, pixel storage mode, or mip state. Check the target scene before treating an authored replacement as active there.
 
 ## Play and inspect
 

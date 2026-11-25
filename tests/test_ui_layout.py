@@ -29,6 +29,16 @@ class LayoutAuthoring(unittest.TestCase):
     def test_installed_profile_and_both_headers_are_current(self):
         layout.check_generated(ROOT)
 
+    def test_party_profile_uses_source_units_and_a_wide_scene_guide(self):
+        layout.set_values(self.root, 'battle.party', ['extra_inset_px=6', 'burst_gap_px=4'])
+        layout.check_generated(self.root)
+        self.assertIn('battle_party{SceneAnchor::right, 96, 64}', (self.root / layout.HEADERS[0]).read_text())
+        doc = layout.load(self.root / layout.PROFILE)
+        self.assertIn('M 1906.5 0 v 1080', layout.preview_svg(doc, 'battle.party', '16:9'))
+        self.assertNotIn('v 1080', layout.preview_svg(doc, 'battle.party', '4:3'))
+        layout.set_values(self.root, 'battle.party', ['anchor=authored'])
+        self.assertNotIn('v 1080', layout.preview_svg(layout.load(self.root / layout.PROFILE), 'battle.party', '16:9'))
+
     def test_cli_edits_named_owner_and_build_rejects_stale_output(self):
         command = [sys.executable, str(ROOT / 'tools/ui_layout.py'), '--root', str(self.root)]
         subprocess.run([*command, 'set', 'battle.commands', 'font_px=16', 'baseline_px=17.5'],
@@ -76,7 +86,9 @@ class LayoutAuthoring(unittest.TestCase):
                 ('battle.headings', ['bottom_y=0']),
                 ('battle.headings', ['bottom_x=20']),
                 ('battle.commands', ['source_slot=120']),
-                ('battle.party', ['offset_x=20'])]:
+                ('battle.party', ['offset_x=20']),
+                ('battle.party', ['burst_gap_px=2.25']),
+                ('battle.party', ['anchor=center'])]:
             with self.subTest(identifier=identifier, edits=edits), self.assertRaises(ValueError):
                 layout.set_values(self.root, identifier, edits)
             self.assertEqual([path.read_bytes() for path in paths], before)

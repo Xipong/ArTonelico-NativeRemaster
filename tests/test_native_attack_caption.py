@@ -1,11 +1,12 @@
 """Composed attack-banner owner + retail consumer slices (no game window).
 
-AT1_GENERATED selects composed 006E; AT1_RAW_GENERATED selects the original
-bodies for its other calls, excluding unrelated native observers from the CPU
-fixture. Final AOT composition and the full 006E TU are checked separately.
+AT1_GENERATED accepts raw AOT from portable --aot or an explicit post-UI
+composition. Use raw bodies for the other calls to isolate the selected UI
+owner. AT1_RAW_GENERATED optionally overrides those consumer inputs.
 """
 import hashlib
 import importlib
+import json
 import os
 from pathlib import Path
 import re
@@ -18,8 +19,9 @@ import unittest
 PROJECT = Path(__file__).resolve().parents[1]
 PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', PROJECT.parents[1] / 'builds/ArTonelicoNative/private'))
 ELF = Path(os.environ.get('AT1_ELF', PRIVATE / 'retail-files/SLPS_256.04'))
-RAW = Path(os.environ.get('AT1_RAW_GENERATED', PRIVATE / 'generated/retail-2f0a3fe2-text-ascii'))
+RAW = Path(os.environ['AT1_RAW_GENERATED']) if 'AT1_RAW_GENERATED' in os.environ else None
 GENERATED = Path(os.environ['AT1_GENERATED']) if 'AT1_GENERATED' in os.environ else None
+LEGACY_RAW = PRIVATE / 'generated/retail-2f0a3fe2-text-ascii'
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 
 SPANS = {
@@ -37,6 +39,36 @@ SPANS = {
     '006E': [(0x2b9850, 0x2b9948), (0x2b9980, 0x2b99f8)],
     '00B5': [(0x3d7064, 0x3d71a0)],
 }
+
+
+def caption_inputs(instrument):
+    owner = GENERATED / instrument.ATTACK_CAPTION_UNIT if GENERATED else None
+    composed = GENERATED if owner and owner.is_file() and instrument.ATTACK_CAPTION_HOOK in owner.read_text() else None
+    raw = RAW or (GENERATED if not composed else None) or LEGACY_RAW
+    return composed, raw
+
+
+def compose_ui_stage(raw, output):
+    build = importlib.import_module('build_windows')
+    for mode, receipt_name in build.NATIVE_TRANSFORMS:
+        destination = output / mode
+        script = build.hook_script(mode)
+        if mode in ('text', 'widescreen', 'fmv', 'ui_text'):
+            instrument = importlib.import_module(script.stem)
+            receipt = instrument.instrument(raw, destination, ELF, instrument.snapshot(raw, ELF))
+        else:
+            options = {'desktop_modal': True} if mode in ('pointer', 'recipe_pointer') else {}
+            receipt = build.apply_api_transform(script, raw, destination, ELF, **options)
+        path = destination / receipt_name
+        if path.is_file():
+            assert json.loads(path.read_text()) == receipt, mode
+        else:
+            path.write_text(json.dumps(receipt, indent=2) + '\n')
+        if mode == 'ui_text':
+            assert receipt['attack_caption']['unit'] == 'unit_006E.cpp'
+            return destination
+        raw = destination
+    raise AssertionError('ui_text is missing from the production transform order')
 
 
 def slices(composed, retail):
@@ -80,15 +112,20 @@ def slices(composed, retail):
 
 
 class AttackCaption(unittest.TestCase):
-    @unittest.skipUnless(ELF.is_file() and (RAW/'unit_006E.cpp').is_file(), 'requires retail ELF and raw AOT fixture')
+    def setUp(self):
+        tools = str(PROJECT/'tools')
+        sys.path.insert(0, tools)
+        self.addCleanup(sys.path.remove, tools)
+
+    @unittest.skipUnless(ELF.is_file(), 'requires retail ELF and raw AOT fixture')
     def test_width_hook_pins_both_original_owners(self):
-        sys.path.insert(0, str(PROJECT/'tools'))
-        try:
-            instrument = importlib.import_module('instrument_ui_text_units')
-        finally:
-            sys.path.pop(0)
+        instrument = importlib.import_module('instrument_ui_text_units')
+        _, raw = caption_inputs(instrument)
+        owner = raw / instrument.ATTACK_CAPTION_UNIT
+        if not owner.is_file():
+            self.skipTest('requires raw AOT fixture')
         image = instrument.active_profile().validate(ELF.read_bytes())
-        stock = (RAW/instrument.ATTACK_CAPTION_UNIT).read_text()
+        stock = owner.read_text()
         output = instrument.instrument_attack_caption(stock, image)
         hook = instrument.ATTACK_CAPTION_HOOK
         self.assertEqual(output.count(hook), 1)
@@ -101,21 +138,26 @@ class AttackCaption(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'AOT|duplicate'):
                 instrument.instrument_attack_caption(drift, image)
 
-    @unittest.skipUnless(shutil.which('clang++') and ELF.is_file() and GENERATED and (RAW/'units.hpp').is_file(),
-                         'requires clang++, retail ELF, AT1_GENERATED and raw AOT fixture')
+    @unittest.skipUnless(shutil.which('clang++') and ELF.is_file() and GENERATED,
+                         'requires clang++, retail ELF and raw or post-UI AT1_GENERATED')
     def test_retail_caption_producer_and_consumer(self):
         assert GENERATED is not None
+        instrument = importlib.import_module('instrument_ui_text_units')
+        composed, raw = caption_inputs(instrument)
         self.assertEqual(hashlib.sha256(ELF.read_bytes()).hexdigest(), ELF_SHA256)
-        self.assertIn('ps2::at1_ui_text::size_attack_caption(c);', (GENERATED/'unit_006E.cpp').read_text(),
-                      'AT1_GENERATED must be the production composition after ui_text')
+        self.assertTrue((raw/'units.hpp').is_file(), 'missing raw AOT consumer inputs')
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
+            if composed is None:
+                composed = compose_ui_stage(GENERATED, out)
+            owner = (composed/instrument.ATTACK_CAPTION_UNIT).read_text()
+            self.assertEqual(owner.count(instrument.ATTACK_CAPTION_HOOK), 1)
             code = out / 'caption_aot.cpp'
-            code.write_text(slices(GENERATED, RAW))
+            code.write_text(slices(composed, raw))
             exe = out / 'caption'
             subprocess.run(['clang++', '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections',
                             '-DCAPTION_AOT', '-I', PROJECT/'native', '-I', PROJECT/'upstream/runtime/runtime/include',
-                            '-I', RAW, PROJECT/'tests/native_attack_caption_cpu.cpp', code,
+                            '-I', raw, PROJECT/'tests/native_attack_caption_cpu.cpp', code,
                             PROJECT/'native/at1_story_controls.cpp', PROJECT/'native/at1_font_raster.cpp',
                             '-Wl,--gc-sections', '-o', exe], check=True, timeout=90)
             subprocess.run([exe, ELF], check=True, timeout=20)

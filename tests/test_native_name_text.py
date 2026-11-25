@@ -193,13 +193,16 @@ class NameTests(unittest.TestCase):
             at=8+struct.unpack_from('<I',tim,8)[0]
             size,tx,ty,width,height=struct.unpack_from('<I4H',tim,at);width*=4
             from collections import Counter
-            data=tim[at+12:];rgb=bytearray();hist=Counter()
+            data=tim[at+12:];rgb=bytearray();hist=Counter();ink_x=set()
             for yy in range(y,y+h):
                 for xx in range(x,x+w):
                     index=(data[(yy*width+xx)//2]>>(4*(xx%2)))&15
                     hist[index]+=1;c=palette[index]
+                    if c:ink_x.add(xx-x)
                     rgb.extend(((c&31)*255//31,((c>>5)&31)*255//31,((c>>10)&31)*255//31))
             self.assertEqual(hashlib.sha256(rgb).hexdigest(),digest)
+            self.assertLessEqual(abs(min(ink_x)+max(ink_x)+1-w),1,
+                                 'Japanese ink is centered in the name slot, not in the balloon body')
             # Exact selected crop's modal nontransparent/nonwhite interior.
             # STP is not a colour channel. This binds all fill constants to
             # actual resources, including the nonparallel image IDs 8/9/10.

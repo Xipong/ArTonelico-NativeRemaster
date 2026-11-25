@@ -309,6 +309,7 @@ inline HighInkBounds high_ink_bounds(const HighGlyph &glyph) {
 // four samples per logical pixel is ink density, not a render-percent override.
 enum class LabelRole { menu_item, setting_value, actor_name, inventory_translation, speaker_name };
 struct LabelStyle { int cell, baseline; bool centered; };
+inline constexpr int speaker_box_width=116;
 inline constexpr unsigned label_glyph_limit(LabelRole role) {
     return role==LabelRole::inventory_translation?48u:21u;
 }
@@ -318,7 +319,7 @@ inline constexpr LabelStyle label_style(LabelRole role) {
     case LabelRole::inventory_translation: return {18,14,false};
     case LabelRole::setting_value: return {16,13,true};
     case LabelRole::actor_name: return {18,14,false};
-    case LabelRole::speaker_name: return {24,0,false}; // authored tile top, not a UI baseline
+    case LabelRole::speaker_name: return {24,0,true}; // authored tile top, not a UI baseline
     }
     return {};
 }
@@ -372,7 +373,10 @@ inline bool layout_label(std::u32string_view text, LabelRole role, int x16, int 
         pen+=fixed_cell16 ? style.cell*unit : std::max(unit,glyph.advance*style.cell);
     }
     if (!count) { out={};return true; }
-    const int anchor=x16*(unit/16)-(style.centered?(min_x+max_x)/2:0);
+    const int requested=x16*(unit/16);
+    const int anchor=style.centered
+        ? int(ui_coordinates::dock_offset(min_x,max_x,requested,requested,ui_coordinates::Edge::center))
+        : requested;
     min_x+=anchor;max_x+=anchor;
     if (min_x<clip.left*unit || max_x>clip.right*unit || min_y<clip.top*unit || max_y>clip.bottom*unit)
         return false; // No per-label scaling or partially drawn text.

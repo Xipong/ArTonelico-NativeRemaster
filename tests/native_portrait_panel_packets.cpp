@@ -1,6 +1,7 @@
 // The Python driver extracts authenticated original AOT and the production DMA/GIF parser.
 #define AT1_PACKET_TRANSPORT_HELPERS_ONLY
 #include "native_packet_transport_runtime.hpp"
+#include "at1_battle_hud.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_window_ui.hpp"
 #include "ps2/generated.hpp"

@@ -7,6 +7,7 @@
 #include <cstring>
 #include <limits>
 #include <span>
+#include "ps2/scratch_revision.hpp"
 
 namespace ps2::gs { struct State; struct Vertex; }
 
@@ -19,10 +20,24 @@ struct Cell { std::uint16_t left,top,right,bottom; };
 using Consumer = void (*)(const gs::State &,const gs::Vertex *,int,Cell);
 inline Consumer consumer;
 struct Claim { std::uint32_t offset; Cell cell; };
+// A draw created by the native scene owner, not a replacement GIF packet.
+// offset is the byte position BEFORE the next original tag (or at stream end).
+struct SideQuad {
+    struct Vertex { std::uint32_t x16, y16, z, u16, v16; };
+    std::array<Vertex,4> strip;
+    std::uint64_t tex0;
+    std::uint32_t offset;
+    std::uint8_t context;
+    std::uint32_t fog_color{0x1000000u}; // sentinel preserves the inherited GS fog color
+    std::uint8_t fog{255};
+};
+inline void (*side_consumer)(const gs::State &,std::span<const SideQuad>){};
+inline constexpr unsigned side_capacity=16;
 struct Message {
     std::uint64_t epoch;
-    std::uint32_t qwc, count;
+    std::uint32_t qwc, count, side_count;
     std::array<Claim,capacity> claims;
+    std::array<SideQuad,side_capacity> sides;
     std::array<std::uint8_t,bank_bytes> stream;
 };
 inline std::atomic<std::uint64_t> epoch{1};
@@ -54,7 +69,29 @@ inline bool quad(std::span<const std::uint8_t,quad_bytes> packet,Cell cell) noex
     }
     return true;
 }
+// A byte offset alone does not establish ordering: it may point into the
+// data of a tag (including IMAGE). Prove all offsets against the complete
+// original stream before making ANY side draw visible to the consumer.
+inline bool valid_sides(const Message &m) noexcept {
+    if(!m.side_count || m.side_count>side_capacity || !m.qwc || m.qwc>bank_bytes/16) return false;
+    unsigned next=0;
+    for(unsigned at=0;;) {
+        while(next<m.side_count && m.sides[next].offset==at*16) {
+            if(m.sides[next].context>1) return false;
+            ++next;
+        }
+        if(at==m.qwc) return next==m.side_count;
+        if(next<m.side_count && m.sides[next].offset<at*16) return false;
+        const auto tag=word<std::uint64_t>(m.stream.data()+at*16);
+        const auto loops=unsigned(tag)&0x7fffu, mode=unsigned(tag>>58)&3u, regs=unsigned(tag>>60)&15u;
+        const auto data=loops*(regs ? regs : 16u);
+        const auto qwc=mode==0 ? data : mode==1 ? (data+1)/2 : loops;
+        if(qwc>=m.qwc-at) return false;
+        at+=qwc+1;
+    }
+}
 inline bool valid(const Message &m) noexcept {
+    if(m.side_count) return !m.count && valid_sides(m);
     if(m.qwc<quad_words || m.qwc>bank_bytes/16 || !m.count || m.count>capacity)return false;
     unsigned end=0;
     for(unsigned i=0;i<m.count;++i) {
@@ -118,9 +155,71 @@ inline bool seal(std::uint32_t address,std::span<const std::uint8_t> bytes,bool 
     // The writer normally appends in order even across bank flips. Stable
     // sort here rather than requiring chronological addresses across callers.
     for(unsigned i=1;i<count;++i){auto c=out.claims[i];unsigned j=i;while(j && out.claims[j-1].offset>c.offset){out.claims[j]=out.claims[j-1];--j;}out.claims[j]=c;}
-    out.epoch=producer_epoch;out.count=count;out.qwc=static_cast<unsigned>(bytes.size()/16);
+    out.epoch=producer_epoch;out.count=count;out.side_count=0;out.qwc=static_cast<unsigned>(bytes.size()/16);
     std::memcpy(out.stream.data(),bytes.data(),bytes.size());
     return valid(out);
+}
+
+// EE-owner only. An admitted pre-cull quad shares the lifetime of this
+// original bank. The authenticated flush arms only its exact normal channel-2
+// DMA. No counter increments, scratch writes or additional DMA are needed.
+namespace sides {
+inline constexpr std::uint32_t scratch_base=0x70000000u, dma_base=0x80000000u;
+struct Pending {
+    std::array<SideQuad,side_capacity> quads;
+    std::array<scratch_revision::LaneSnapshot,side_capacity> prefix;
+    std::uint64_t epoch{};
+    std::uint32_t display{}, bank{}, count{}, transfer_bytes{};
+    bool refused{};
+};
+inline Pending pending;
+
+inline void discard() noexcept {
+    pending.count=0;
+    pending.transfer_bytes=0;
+    pending.refused=false;
+}
+
+inline void stage(std::uint32_t display,std::uint32_t bank,const SideQuad &q) noexcept {
+    const auto id=epoch.load(std::memory_order_relaxed);
+    if(id!=pending.epoch) { discard(); pending.epoch=id; }
+    if(!id || pending.refused || (bank!=scratch_base && bank!=scratch_base+bank_bytes) ||
+       q.offset>bank_bytes || (q.offset&15u)) return;
+    if(!pending.count) { pending.display=display; pending.bank=bank; }
+    if(display!=pending.display || bank!=pending.bank || pending.count==side_capacity || pending.transfer_bytes ||
+       (pending.count && q.offset<pending.quads[pending.count-1].offset)) {
+        discard(); pending.refused=true; return;
+    }
+    pending.quads[pending.count]=q;
+    if(q.offset) pending.prefix[pending.count]=scratch_revision::snapshot64(bank-scratch_base+q.offset-8);
+    ++pending.count;
+}
+
+inline void arm(std::uint32_t display,std::uint32_t bank,std::uint32_t dma_qwc) noexcept {
+    if(!pending.count) return;
+    pending.transfer_bytes=0;
+    if(!current(pending.epoch) || pending.display!=display || pending.bank!=bank ||
+       !dma_qwc || dma_qwc>bank_bytes/16) return;
+    pending.transfer_bytes=dma_qwc*16;
+}
+
+inline bool armed() noexcept { return pending.transfer_bytes!=0; }
+
+inline bool seal(std::uint32_t address,std::span<const std::uint8_t> bytes,bool normal,Message &out) noexcept {
+    if(!armed()) return false;
+    const auto count=pending.count;
+    const auto size=pending.transfer_bytes;
+    discard(); // single use, even if a competing consumer or boundary refuses
+    if(!normal || !current(pending.epoch) || address!=dma_base+(pending.bank-scratch_base) || bytes.size()!=size) return false;
+    for(unsigned i=0;i<count;++i) {
+        const auto &q=pending.quads[i];
+        if(q.offset>size || (q.offset && !scratch_revision::matches64(pending.prefix[i]))) return false;
+        out.sides[i]=q;
+    }
+    out.epoch=pending.epoch; out.count=0; out.side_count=count; out.qwc=size/16;
+    std::memcpy(out.stream.data(),bytes.data(),size);
+    return valid(out);
+}
 }
 
 // Render-thread stack scope around one actual XYZF2 descriptor. Only an

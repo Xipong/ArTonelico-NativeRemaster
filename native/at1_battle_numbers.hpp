@@ -1,8 +1,11 @@
 #pragma once
 
+#include "at1_hud_packets.hpp"
+
 #include "at1_named_text.hpp"
 #include "at1_resource_identity.hpp"
 #include "at1_ui_coordinates.hpp"
+#include "at1_ui_layout_data.hpp"
 
 #include <algorithm>
 #include <array>
@@ -102,6 +105,8 @@ struct Draw {
     unsigned run_count{};
     std::uint64_t frame{}, epoch{};
     bool wide{};
+    hud_packets::ScenePartyTicket party{};
+    unsigned party_ordinal{};
 };
 using Submit = bool (*)(const Draw &);
 // Refusal must leave the group's GS/GPU state untouched. Success owns both
@@ -129,8 +134,8 @@ inline std::optional<Row> percentage(Field value) {
     return row;
 }
 
-// Preserve the stock run, advances and UVs. Place it two source pixels
-// above the visible team's top card, the stock gap above the world gauge.
+// Preserve the stock run, advances and UVs. Apply the party layout gap
+// above the visible team's top card, not a per-label offset.
 // All live values share the same right anchor, regardless of digit count.
 struct PercentOrigin { int x{}, y{}; };
 inline std::optional<PercentOrigin> percent_origin(const Row &row) noexcept {
@@ -141,7 +146,7 @@ inline std::optional<PercentOrigin> percent_origin(const Row &row) noexcept {
     namespace coords = ui_coordinates::source;
     constexpr auto end=ui_coordinates::Edge::end;
     const auto move=coords::dock_group({row.current.x,row.current.y,row.end_x(),row.current.y+int(row.height())*coords::gs_units},
-        {left,0,right,top},coords::AxisDock{end},coords::AxisDock{end,2*coords::gs_units});
+        {left,0,right,top},coords::AxisDock{end},coords::AxisDock{end,ui_layout::battle_party.burst_gap16});
     if (!move) return {};
     return PercentOrigin{row.current.x+move->dx16,row.current.y+move->dy16};
 }

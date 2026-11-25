@@ -43,6 +43,7 @@ def integration_source() -> str:
 #include "at1_native_ui.hpp"
 #include "at1_window_ui.hpp"
 #include "at1_hud_packets.hpp"
+#include "at1_battle_numbers.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -71,7 +72,7 @@ bool rasterize_pc_glyph(char32_t, ::at1::native_ui::Glyph &) {
 }
 namespace ps2::gs {
 void build_tables() { ++fake::tables; }
-bool consume_native_packet(std::uint64_t, std::span<const std::uint8_t, 80>) {
+bool consume_native_packet(std::uint64_t, std::span<const std::uint8_t>) {
     throw std::runtime_error("startup must register, not execute, the packet callback");
 }
 bool submit_native_ui(const ::at1::native_ui::Canvas &) {
@@ -79,6 +80,9 @@ bool submit_native_ui(const ::at1::native_ui::Canvas &) {
 }
 bool submit_window_ui(const ::at1::window_ui::Canvas &) {
     throw std::runtime_error("startup must register, not execute, the window canvas callback");
+}
+bool submit_battle_numbers(const ::at1::battle_numbers::Draw &) {
+    throw std::runtime_error("startup must register, not execute, the battle numbers callback");
 }
 
 namespace gpu {
@@ -201,11 +205,14 @@ class ShaderStartupCPU(unittest.TestCase):
         from run_isolated_replay_linux import scope
         gpu = RUNTIME / 'runtime/src/gs/gpu/gpu.cpp'
         production = gpu.read_text()
-        # Startup registers this draw consumer. Its address keeps the whole
-        # frame renderer linked even in a test that never submits a primitive.
-        # Leave registration intact and fail if startup ever calls it.
-        atlas_signature = 'static void draw_atlas_cell_u(const State &, const Vertex *, int, atlas_dma::Cell)'
-        atlas = scope(production, 'static void draw_atlas_cell_u(const State &st,')
+        # Registered draw callbacks keep the frame renderer linked even in a
+        # startup-only test. Preserve registration; startup must not draw.
+        for name, parameters in (
+            ('draw_atlas_cell_u', 'const State &, const Vertex *, int, atlas_dma::Cell'),
+            ('draw_qmap_apron', 'const State &, std::span<const atlas_dma::SideQuad>'),
+        ):
+            body = scope(production, f'static void {name}(const State &st,')
+            production = production.replace(body, f'static void {name}({parameters}) {{ std::abort(); }}', 1)
         # The registered scratch upload callback likewise retains IMAGE and
         # submit code. Stub only its gameplay body; keep registration and the
         # RGB24 compute/render pipeline startup under test.
@@ -220,7 +227,7 @@ class ShaderStartupCPU(unittest.TestCase):
         resolver = scope((gpu.parent / 'at1_hd_textures.cpp').read_text(),
                          'const OverrideSource *OverrideResolver::resolve(')
         (Path(out) / 'shader_startup_gpu.inc').write_text(
-            production.replace(atlas, atlas_signature + ' { std::abort(); }', 1).replace(scratch, scratch_stub, 1).replace(dxc,
+            production.replace(scratch, scratch_stub, 1).replace(dxc,
                 'static std::string find_dxc() { return std::getenv("AT1_FAKE_DXC") ? "fake-dxcompiler.dll" : ""; }', 1)
             + '\nnamespace at1::hd {\n' + resolver + '\n}\n')
         cmd = [*shlex.split(os.environ.get('CXX', 'clang++')), *flags,

@@ -74,7 +74,7 @@ def test_title_packets(tmp_path):
     helpers = '\n'.join(next(line for line in header.splitlines() if line.startswith(prefix))
                         for prefix in ('inline constexpr std::uint32_t kMaxDepth', 'inline void set32(',
                                        'bool preempt(', 'void breakpoint('))
-    code = ('#include "at1_widescreen.hpp"\n#include "ps2/fpu.hpp"\n#include "ps2/memory.hpp"\n'
+    code = ('#include "at1_battle_hud.hpp"\n#include "at1_widescreen.hpp"\n#include "ps2/fpu.hpp"\n#include "ps2/memory.hpp"\n'
             '#include "ps2/mmi.hpp"\n#include <stdexcept>\nusing namespace ps2;\n'
             'namespace ps2 {\n' + helpers + '\n}\n')
     code += ''.join(f'void unit_{u}(Cpu&, unsigned, unsigned);\n'

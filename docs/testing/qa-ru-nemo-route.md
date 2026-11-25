@@ -154,9 +154,9 @@ Windows-кандидат `bd9dacea…` собран и выбрал `opening.at1
 `wgpuQueueSubmitForIndex` из `present_again` (Vulkan, private desktop).
 Сбой воспроизвёлся в Immediate, FIFO и FIFO без отложенного захвата
 кадров. Это другой сбой, не повтор `missing code` и не прохождение боя.
-Для изоляции API лаунчер и `tools/probe_portable.py` принимают
-`--qa-gpu-backend dx12|vulkan` только при `--frames 1..36000`; обычный
-выбор API и конфиг игрока не меняются. Прогоны Vulkan:
+Чтобы повторить проверку на одном API, передайте лаунчеру или
+`tools/probe_portable.py` ключ `--gpu-backend dx12|vulkan` и нужный
+лимит `--frames N`. Выбор API действует только на этот запуск. Прогоны Vulkan:
 `logs/agent-runs/at1-viola-missing-code-regression-625a4b93955f4b10b699ecc559e649f9/kept/out/public-probe.zip`,
 `logs/agent-runs/at1-viola-missing-code-fifo-289d6d947300431cba3f1c03ac28d16e/kept/out/public-probe.zip`,
 `logs/agent-runs/at1-viola-missing-code-no-present-capture-9cac5c0dac954163a58fc7d193706787/kept/out/public-probe.zip`.

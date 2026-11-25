@@ -23,6 +23,7 @@ ELF_SIZE = 9974324
 UNIT_SHA256 = {
     'unit_0013.cpp': '793cd929ef03f316d8622248045afe0a0c3c2207938d8ccceaf859ec432820e2',
     'unit_0074.cpp': '6cf57055e9119af872152248504048c804aceef1751639967303c62beab678ab',
+    'unit_0081.cpp': '06939e62b13b74bcce6742a7e70ead805a8738e79fe90ea41028d56f60b4690b',
 }
 WORDS = {
     0x0014c8bc: 0x27bdfff0, 0x0014cfe4: 0x27bdfe30, 0x0014d05c: 0xdfb001b0,
@@ -30,6 +31,11 @@ WORDS = {
     0x0014ceec: 0x15e0000b, 0x0014cefc: 0x31ef0008, 0x0014cf00: 0x11e00007,
     0x0014cf08: 0x838f8ffc, 0x0014cf10: 0x24020002, 0x0014d02c: 0x0c053381,
     0x0014d034: 0x14400007, 0x0014d054: 0x0c0533cc, 0x0059255c: 0x00990910,
+    # Async scenario caller and actual completion; already in the generated
+    # graph. The only modified unit remains the shared poll's owner.
+    0x00305ca8: 0x3c1000d1, 0x00305cac: 0x0c053381, 0x00305cb0: 0x26047710,
+    0x00305cb4: 0x50400004, 0x00305cbc: 0x0c0c1735, 0x00305cc0: 0x26047710,
+    0x00305cfc: 0x0c0533cc, 0x00305d04: 0xae1101a8,
 }
 OPENING_ADDRESS = 0x00990910
 OPENING = b'movie/AT_OP01.sfd\0'

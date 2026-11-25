@@ -928,23 +928,49 @@ bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> 
     const int stride=int(next.width)*density, rows=int(next.height)*density;
     next.rgba.resize(std::size_t(stride)*rows);
     if(!ui::valid(next)) return false;
+    // Integrate each outline texel in the authored fixed16 cell. At the usual
+    // 22px cell, 96 outline texels become 88 samples: centre sampling drops
+    // whole rows/columns and can break thin strokes as the pen phase changes.
+    // In units of 1/(16*96) logical pixels a destination sample spans 384,
+    // while one outline texel spans exactly the live cell's fixed16 size.
+    constexpr int step=sample*16, area=step*step;
+    const int cell_x=w/6,cell_y=h/6;
+    struct TexelSpan {int lo,hi,begin,end;};
+    const auto footprint=[](int origin,int index,int cell,int limit) {
+        const auto lo=origin+index*cell,hi=lo+cell;
+        return TexelSpan{lo,hi,std::clamp(int(coordinates::floor_div(lo,step)),0,limit),
+                                 std::clamp(int(coordinates::ceil_div(hi,step)),0,limit)};
+    };
+    const auto weight=[](const TexelSpan &texel,int sample_index) {
+        return std::min(texel.hi,(sample_index+1)*step)-std::max(texel.lo,sample_index*step);
+    };
+    std::vector<unsigned> coverage;
     for(const auto &placed:ink) {
         const auto &b=placed.glyph.ink;
-        const int x=placed.x-next.x*unit,y=placed.y-next.y*unit;
-        const auto first=[](int start,int edge,int size) {
-            return int(coordinates::ceil_div((start-sample/2)*unit+edge*size,sample*unit));
-        };
-        for(int r=std::max(0,first(y,b.y0,h));r<std::min(rows,first(y,b.y1,h));++r) {
-            const int sy=(r*sample+sample/2-y)*unit/h;
-            for(int c=std::max(0,first(x,b.x0,w));c<std::min(stride,first(x,b.x1,w));++c) {
-                const int sx=(c*sample+sample/2-x)*unit/w;
+        const int x=(placed.x-next.x*unit)*16,y=(placed.y-next.y*unit)*16;
+        std::array<TexelSpan,unit> xs{};
+        for(int i=b.x0;i<b.x1;++i) xs[i]=footprint(x,i,cell_x,stride);
+        const auto left=xs[b.x0].begin,right=xs[b.x1-1].end;
+        const auto top=footprint(y,b.y0,cell_y,rows).begin,bottom=footprint(y,b.y1-1,cell_y,rows).end;
+        const auto sw=right-left,sh=bottom-top;
+        if(!sw || !sh) continue;
+        coverage.assign(std::size_t(sw)*sh,0);
+        for(int sy=b.y0;sy<b.y1;++sy) {
+            const auto ys=footprint(y,sy,cell_y,rows);
+            for(int sx=b.x0;sx<b.x1;++sx) {
                 const auto a=((*placed.glyph.tile)[sy*48+sx/2]>>(4*(sx&1)))&15u;
-                if(a) {
-                    auto &pixel=next.rgba[r*stride+c];
-                    const auto opacity=(a*(placed.rgba>>24)+7)/15;
-                    if(opacity>=pixel>>24) pixel=(placed.rgba&0xffffffu)|(opacity<<24);
+                if(!a) continue;
+                for(int r=ys.begin;r<ys.end;++r) {
+                    const auto ay=a*weight(ys,r);
+                    for(int c=xs[sx].begin;c<xs[sx].end;++c)
+                        coverage[(r-top)*sw+c-left]+=ay*weight(xs[sx],c);
                 }
             }
+        }
+        for(int r=top;r<bottom;++r) for(int c=left;c<right;++c) {
+            const auto opacity=(coverage[(r-top)*sw+c-left]*(placed.rgba>>24)+15*area/2)/(15*area);
+            auto &pixel=next.rgba[r*stride+c];
+            if(opacity && opacity>=pixel>>24) pixel=(placed.rgba&0xffffffu)|(opacity<<24);
         }
     }
     // The original glyph writer is still recoverable. A queue ticket cannot
@@ -1029,14 +1055,15 @@ bool label_font_ready() {
 
 bool paint_speaker_name(unsigned id,std::u32string_view translated,int x16,int y16,
                         std::uint32_t rgb,unsigned opacity,ui::Canvas &out) {
-    if(!label_font_ready() || x16<0 || x16>(coordinates::width-116)*16 ||
+    constexpr int width=ui::speaker_box_width;
+    if(!label_font_ready() || x16<0 || x16>(coordinates::width-width)*16 ||
        y16<0 || y16>(coordinates::height-31)*16 || !opacity || opacity>128) return false;
     const auto left=int(coordinates::floor_div(x16,16));
     const auto top=int(coordinates::floor_div(y16,16));
-    const coordinates::Rect clip{left,top+7,left+116,top+31};
+    const coordinates::Rect clip{left,top+7,left+width,top+31};
     const auto paint=[&](std::u32string_view value) {
         ui::Canvas next;
-        if(!ui::paint_label(value,ui::LabelRole::speaker_name,x16,y16+6*16,clip,rgb,128,label_font,next) ||
+        if(!ui::paint_label(value,ui::LabelRole::speaker_name,x16+width*8,y16+6*16,clip,rgb,128,label_font,next) ||
            !ui::outline_name(next,clip,opacity) ||
            std::none_of(next.rgba.begin(),next.rgba.end(),[](auto pixel){return pixel>>24;})) return false;
         out=std::move(next);

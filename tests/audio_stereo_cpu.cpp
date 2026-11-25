@@ -44,6 +44,27 @@ Frames pipe_signal(bool side) {
 }
 
 namespace {
+void test_short_queue_keeps_playing() {
+    SoundPipe pipe;
+    constexpr std::size_t block = 1024, initial = 3100, burst = 32;
+    const auto pcm = polar_tone(initial + burst, -1);
+    Frames output(block * 2);
+    pipe.push(pcm.data(), initial, 0.0);
+    pipe.frame(0.0);
+    pipe.render(output.data(), block, 0.0);
+    pipe.render(output.data(), block, 0.02);
+
+    // A completed slow tick lowers the requested tempo while the queue holds
+    // only one plain device block. A new WSOLA search cannot fill that block.
+    pipe.push(pcm.data() + initial * 2, burst, 0.04);
+    pipe.frame(0.04);
+    pipe.render(output.data(), block, 0.04);
+    check(std::equal(output.begin(), output.end(), pcm.begin() + 4 * block),
+          "adaptive output plays available stereo PCM when starting WSOLA would underrun");
+    check(pipe.stats().played == 3 * block && pipe.stats().dry == 0,
+          "low-reserve handoff fills the callback without registering an underrun");
+}
+
 constexpr std::size_t kHistoryFrames = 640, kFreshFrames = 3200, kWitnessFrames = 1536;
 enum class Restart { flush, reopen, adaptive };
 
@@ -164,6 +185,7 @@ int main(int argc, char **argv) {
         test_restart_history("retail STREAM.AFS excerpt", real);
         return g_failed ? 1 : 0;
     }
+    test_short_queue_keeps_playing();
     test_restart_history("deterministic stereo control", noise(kFreshFrames, 773));
     const Frames mid = polar_tone(48000 * 3, 1), side = polar_tone(48000 * 3, -1);
     for (double tempo : {1.0, 0.75, 0.5, 0.2}) {

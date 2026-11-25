@@ -401,6 +401,38 @@ void unit_0075(Cpu&c,std::uint32_t e,std::uint32_t){if(!reyv_capture)throw std::
 '''
     for name,lo,hi in [('reyv_initialize',0x2d4c8c,0x2d4dec),('reyv_update',0x2d4dec,0x2d4f18),('reyv_draw',0x2d4928,0x2d4b7c),('reyv_child_initialize',0x2d4f18,0x2d4fe8),('reyv_child_update',0x2d4fe8,0x2d5110),('reyv_child_resume',0x2d50b0,0x2d5110),('reyv_stage4_initialize',0x2d55bc,0x2d5668),('reyv_stage4_update',0x2d5668,0x2d56bc)]:
         source+=wrap(name,part((out/'unit_0075.cpp').read_text(),lo,hi))
+    # Execute the instrumented field consumer and the stock left-stick/D-pad
+    # classifier together. Only the underlying libm arithmetic and the sweep
+    # endpoint are fixture boundaries; the retail magnitude test is not stubbed.
+    field=(out/'unit_0030.cpp').read_text()
+    field_math=(GENERATED/'unit_0002.cpp').read_bytes()
+    assert hashlib.sha256(field_math).hexdigest()=='14e4a1d45e66ec1df1aef4c3e7e66c874e1c5160f15ec4a9a070a81eac49acc5'
+    source=source.replace('void unit_0002(Cpu&c,std::uint32_t e,std::uint32_t){',
+        'void field_stick_measure(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0002(Cpu&c,std::uint32_t e,std::uint32_t d){if(e==52){field_stick_measure(c,0,d);return;}')
+    source+='''
+#include <cmath>
+namespace ps2 { void slow_st128(std::uint32_t,const Reg128&){throw std::runtime_error("unexpected field vector MMIO");} }
+void unit_0028(Cpu&,std::uint32_t,std::uint32_t){throw std::runtime_error("fixture crossed field sweep boundary");}
+void unit_00B2(Cpu&c,std::uint32_t entry,std::uint32_t){
+    const double x=std::bit_cast<double>(c.r[4].d[0]),y=std::bit_cast<double>(c.r[5].d[0]);
+    if(entry==296)c.r[2].d[0]=std::bit_cast<std::uint64_t>(std::atan2(x,y));
+    else if(entry==299)c.r[2].d[0]=std::bit_cast<std::uint64_t>(std::sqrt(x));
+    else throw std::runtime_error("unexpected field libm call");
+    c.pc=c.r[31].w[0];
+}
+void unit_00B4(Cpu&c,std::uint32_t entry,std::uint32_t){
+    const double x=std::bit_cast<double>(c.r[4].d[0]),y=std::bit_cast<double>(c.r[5].d[0]);
+    if(entry==175)c.r[2].d[0]=std::bit_cast<std::uint64_t>(double(c.r[4].sw[0]));
+    else if(entry==153)c.r[2].d[0]=std::bit_cast<std::uint64_t>(x*y);
+    else if(entry==180)set32(c.r[2],static_cast<std::int32_t>(x));
+    else if(entry==188)c.r[2].d[0]=static_cast<std::uint32_t>(x);
+    else throw std::runtime_error("unexpected field libgcc call");
+    c.pc=c.r[31].w[0];
+}
+'''
+    source+=wrap('field_stick_measure',part(field_math.decode(),0x1085e8,0x1086ac))
+    source+=wrap('field_stock_pad',part(field,0x1c1988,0x1c1f70))
+    source+=wrap('field_stock_move',part(field,0x1c1548,0x1c15a4)+'L_001C16B0:\n    c.pc=0x1c16b0;\n')
     slices=tmp_path/'actual-slices.cpp';slices.write_text(source)
     harness=old.HARNESS[:old.HARNESS.index('int main(')]
     harness=harness.replace('desktop_input::PointerBridge transport;','auto &transport=desktop_input::pointer_bridge();')
@@ -427,6 +459,7 @@ void unit_0075(Cpu&c,std::uint32_t e,std::uint32_t){if(!reyv_capture)throw std::
              *[ROOT/'native'/n for n in ['at1_pointer.cpp','at1_pointer_runtime.cpp','at1_crafting_pointer.cpp','at1_dialogue_pointer.cpp','at1_recipe_pointer.cpp','at1_items_pointer.cpp','at1_items_categories.cpp','at1_items_confirmation.cpp','at1_items_target.cpp','at1_shop_pointer.cpp','at1_battle_pointer.cpp','at1_input_prompts.cpp','at1_desktop_pointer.cpp','at1_system_menu.cpp','at1_widescreen.cpp']],
              cpp,slices,'-o',binary])
     assert 'unified desktop coordinator PASS' in checked([binary,ramfile])
+    assert 'source field input PASS' in checked([binary,ramfile,'field'])
 
 
 

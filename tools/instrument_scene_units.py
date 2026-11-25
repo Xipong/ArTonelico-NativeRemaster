@@ -119,6 +119,11 @@ def block(text, lo, hi):
 
 
 QMAP_OWNER = 'unit_0017.cpp'
+QMAP_SIDE_GATES = {
+    reg: (f'    if (c.r[{reg}].d[0] == 0ull) {{ c.r[16].d[0] = ld64((c.r[29].w[0] + 256u));'
+          '  goto L_0015CABC; }\n')
+    for reg in (11, 10)
+}
 QMAP_SPANS = (
     (0x15c33c, 0x15cad0, 15, '733d8145fe9f51f201159f4f8b696367d8a60c5824761b8756f15ff17b43c633',
      '5600c4a4a4c9d9728bd3edb650d80204e3c7dd1fd917e717e61fba66f1e7bfa5'),
@@ -135,6 +140,12 @@ def instrument_qmap_atlas(source, image=None):
                 (image is not None and sha(image.read(lo, hi-lo)) != elf) or
                 source.count(f'case {entry}u: goto L_{lo:08X};') != 1):
             raise ValueError(f'Qmap atlas AOT/ELF drift at {lo:08X}')
-    return '#include "at1_qmap_atlas.hpp"\n' + source.replace(
+    writer = block(source, 0x15c33c, 0x15cad0)
+    for reg, gate in QMAP_SIDE_GATES.items():
+        if writer.count(gate) != 1 or source.count(gate) != 1:
+            raise ValueError('Qmap atlas side gate drift')
+        hook = f'    if (!c.r[{reg}].d[0]) ps2::at1_qmap_atlas::stage_side(c, ps2::g_options.widescreen);\n'
+        source = source.replace(gate, hook + gate, 1)
+    return '#include "at1_qmap_atlas.hpp"\n#include "ps2/system.hpp"\n' + source.replace(
         '    c.budget -= 68;\nL_0015CAB8:\n',
         '    ps2::at1_qmap_atlas::written_quad(c);\n    c.budget -= 68;\nL_0015CAB8:\n', 1)

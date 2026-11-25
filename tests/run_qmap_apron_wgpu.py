@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""Replay the ordered Qmap side-quad consumer in the pinned offscreen WGPU renderer."""
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import subprocess
+
+from run_pc_scene_wgpu import G, R, ROOT, painter_sources
+
+
+def main():
+    obj = Path(os.environ['AGENT_OBJ_DIR'])
+    sdk = Path(os.environ.get('AT1_LINUX_WGPU_ROOT', str(
+        ROOT.parents[1] / 'toolchains/ps2-native-deps/linux-x64/wgpu-native-v29.0.1.1')))
+    lib = (sdk / 'lib/libwgpu_native.so').resolve(strict=True)
+    engine = ROOT / 'upstream/runtime/engine'
+    sources = [ROOT / 'tests/qmap_apron_wgpu.cpp', *painter_sources(obj)[1:], G / 'authored_painter.cpp',
+               *(engine / name for name in ('wgpu_scene.cpp', 'wgpu_effect.cpp', 'hse_geometry.cpp'))]
+    cxx = os.environ.get('CXX', 'clang++')
+    flags = ['-std=c++20', '-O1', '-ffp-contract=off', '-DPS2_GPU', '-ffunction-sections', '-fdata-sections', '-pthread',
+             *['-I' + str(p) for p in (obj, G, R/'src', R/'include', ROOT/'native', engine/'include', sdk/'include')]]
+
+    def compile_one(src):
+        target = obj / (src.stem + '.o')
+        subprocess.run([cxx, *flags, '-c', src, '-o', target], check=True, timeout=180)
+        return target
+
+    with ThreadPoolExecutor(3) as pool:
+        objects = list(pool.map(compile_one, sources))
+    binary = obj / 'qmap-apron'
+    subprocess.run([cxx, *objects, '-Wl,--gc-sections,--wrap=wgpuCommandEncoderBeginRenderPass',
+                    '-Wl,--wrap=wgpuQueueSubmit,--wrap=wgpuQueueSubmitForIndex', '-pthread',
+                    str(lib), '-Wl,-rpath,' + str(lib.parent), '-o', binary], check=True, timeout=120)
+    env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
+    env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj/'cache'), PS2_GPU_BACKEND='vulkan',
+               PS2_GPU_FALLBACK='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', PS2_DECODE_CACHE='0')
+    run = subprocess.run([binary], env=env, capture_output=True, text=True, timeout=120)
+    if run.returncode or 'Validation Error' in run.stderr:
+        raise RuntimeError(f'offscreen Qmap apron exit {run.returncode}\n{run.stderr}')
+    print(run.stdout, end='', flush=True)
+
+
+if __name__ == '__main__':
+    main()

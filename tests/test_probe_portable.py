@@ -271,13 +271,16 @@ def public_probe(tmp_path, monkeypatch):
         return command[2]+'\n'
     monkeypatch.setattr(module.subprocess, 'check_output', check_output)
 
-    def execute(*arguments, translated=False, newline='\n', extra_log='', snapshot=b'P6\n1 1\n255\n\x00\x00\x00'):
+    def execute(*arguments, translated=False, newline='\n', extra_log='', snapshot=b'P6\n1 1\n255\n\x00\x00\x00',
+                dry_run_args=None):
         plan = {'ok':True, 'launched':False, 'source_kind':'game-data',
                 'boot_elf':str(source/'boot.elf'), 'disc_layout':str(source/'disc.at1layout'),
                 'environment': {'PS2_AT1_TEXT_PACKAGE':str(root/'opening.at1ru')} if translated else {}}
 
         def launch(command, **kwargs):
             if '--dry-run' in command:
+                if dry_run_args is not None:
+                    dry_run_args.extend(command[1:-1])
                 return subprocess.CompletedProcess(command, 0, json.dumps(plan), '')
             log = data/'logs/launcher-41-1.log'
             log.parent.mkdir()
@@ -360,6 +363,41 @@ def test_campaign_limits_do_not_extend_ordinary_or_unbounded_probes(public_probe
     with pytest.raises(SystemExit) as error:
         public_probe(*args)
     assert error.value.code == 2
+
+
+@pytest.mark.parametrize('args', [('--non-interactive',), ('--qa-gpu-backend', 'vulkan'),
+                                  ('--qa-fmv-whole',), ('--qa-native-encounter-only',)])
+def test_probe_rejects_removed_flags_before_preparing_launch(public_probe, capsys, args):
+    with pytest.raises(SystemExit) as error:
+        public_probe(*args)
+    assert error.value.code == 2
+    assert f'unrecognized arguments: {args[0]}' in capsys.readouterr().err
+    assert not (Path(module.os.environ['AGENT_RUN_DIR'])/'isolated-user-data').exists()
+
+
+@pytest.mark.parametrize('requested,log_backend,actual,frames,original,expected_code', [
+    ('vulkan', 'Vulkan', 'vulkan', 60000, False, 0),
+    ('dx12', 'Direct3D 12', 'dx12', 36000, True, 0),
+    ('dx12', 'Vulkan', 'vulkan', 600, False, 2),
+])
+def test_probe_forwards_canonical_flags_and_checks_backend(
+        public_probe, requested, log_backend, actual, frames, original, expected_code):
+    dry_run = []
+    args = ('--route', '--frames', str(frames), '--gpu-backend', requested)
+    code, report = public_probe(*args, *(('--qa-fmv-original',) if original else ()),
+                                extra_log=f'[gpu] graphics API: {log_backend}\n', dry_run_args=dry_run)
+    assert code == expected_code
+    assert report['gpu_backend'] == {'requested':requested, 'actual':actual}
+    assert report['observed_frames'] == frames
+    assert ('--qa-fmv-original' in dry_run) == original
+    ix = dry_run.index('--gpu-backend')
+    assert dry_run[ix+1] == requested
+    ix = dry_run.index('--frames')
+    assert dry_run[ix+1] == str(frames)
+    assert not {'--non-interactive', '--qa-gpu-backend', '--qa-fmv-whole'} & set(dry_run)
+    cfg = Path(module.os.environ['AGENT_OUT_DIR'])/'private-launch.json'
+    launch = json.loads(cfg.read_text(encoding='utf-8'))
+    assert launch['command_line'].startswith(subprocess.list2cmdline([launch['executable'], *dry_run])+' ')
 
 
 @pytest.mark.parametrize('newline', ['\n', '\r\n'])

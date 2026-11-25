@@ -21,12 +21,15 @@ def test_qmap_atlas_writer(tmp_path, unused):
         pytest.skip('exact private retail ELF/AOT unavailable')
     sys.path.insert(0,str(ROOT/'tools'))
     import resource_profile as profile
-    from instrument_scene_units import instrument_qmap_atlas
+    from instrument_scene_units import QMAP_SIDE_GATES, instrument_qmap_atlas
     retail = elf.read_bytes()
     image = profile.validate_elf(retail, profile.load_profile())
     old = (raw/'unit_0017.cpp').read_text()
     new = instrument_qmap_atlas(old,image)
     assert new.count('ps2::at1_qmap_atlas::written_quad(c);') == 1
+    for reg, gate in QMAP_SIDE_GATES.items():
+        hook = f'    if (!c.r[{reg}].d[0]) ps2::at1_qmap_atlas::stage_side(c, ps2::g_options.widescreen);\n'
+        assert new.count(hook + gate) == 1
     with pytest.raises(ValueError, match='Qmap atlas AOT/ELF drift'):
         instrument_qmap_atlas(old.replace('c.budget -= 68;\nL_0015CAB8:', 'c.budget -= 69;\nL_0015CAB8:', 1),image)
     writer = part(new,0x15c33c,0x15cad0)

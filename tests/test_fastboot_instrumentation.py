@@ -39,6 +39,7 @@ def bound(tmp_path, monkeypatch):
     text += 'L_0014CED8:\n' + fast.ANDI + fast.BRANCH + 'L_0014CF1C:\n'
     (source / fast.OWNER).write_text(text)
     (source / 'unit_0074.cpp').write_text('#include "units.hpp"\nL_002D37D4:\n')
+    (source / 'unit_0081.cpp').write_text('#include "units.hpp"\n// scenario movie owner\n')
     (source / 'data.bin').write_bytes(b'\0\xff\x80unmodified data')
     (source / 'producer.json').write_bytes(b'{"historical":"unchanged metadata"}\n')
     (source / 'unit_0028.cpp').write_bytes(b'#include "at1_widescreen.hpp"\n// existing widescreen body\n')
@@ -107,7 +108,7 @@ def test_reviewed_binding_covers_all_input_and_inventory_bytes(bound, tmp_path, 
 
 
 @pytest.mark.parametrize('drift', ['missing', 'duplicate', 'owner', 'first', 'andi', 'branch', 'slot',
-                                   'budget', 'inline_label', 'boundary', 'unrelated_unit_byte', 'title_byte'])
+                                   'budget', 'inline_label', 'boundary', 'unrelated_unit_byte', 'title_byte', 'scenario_byte'])
 def test_new_snapshot_cannot_bless_unknown_units_or_changed_seams(bound, tmp_path, drift):
     source, elf, _ = bound
     path = source / fast.OWNER
@@ -134,6 +135,9 @@ def test_new_snapshot_cannot_bless_unknown_units_or_changed_seams(bound, tmp_pat
         text = text.replace(fast.ANDI, 'L_0014CEF0:\n' + fast.ANDI)
     elif drift == 'title_byte':
         p = source / 'unit_0074.cpp'
+        p.write_bytes(p.read_bytes() + b'// drift\n')
+    elif drift == 'scenario_byte':
+        p = source / 'unit_0081.cpp'
         p.write_bytes(p.read_bytes() + b'// drift\n')
     else:
         text += '// unrelated byte also forbidden by pinned whole-unit hash\n'
@@ -287,6 +291,17 @@ def test_actual_text_fastboot_widescreen_composition_preserves_all_prior_bytes(t
                 assert restored.count(call) == 1, (name, step)
                 restored = restored.replace(call, b'', 1)
             assert restored == before, name
+        elif name == wide.BATTLE_BURST_OWNER:
+            # Only the Burst include and four label-bound invocation calls may differ.
+            prefix = wide.BATTLE_HUD_INCLUDE.encode()
+            assert after.startswith(prefix) and not before.startswith(prefix), name
+            restored = after.removeprefix(prefix)
+            for pc, method in wide.BATTLE_BURST_SITES:
+                label = f'L_{pc:08X}:\n'.encode()
+                inserted = label + f'    ps2::at1_battle_hud::{method}(c);\n'.encode()
+                assert restored.count(inserted) == 1, (name, method)
+                restored = restored.replace(inserted, label, 1)
+            assert restored == before, name
         elif name not in wide_units:
             assert before == after, name
         assert TEXT_OBSERVER.findall(before) == TEXT_OBSERVER.findall(after), name
@@ -331,9 +346,20 @@ def test_actual_retail_cli_and_production_hooks_with_real_module(tmp_path, monke
     bodies = {'native_title': part(0x14c8bc, 0x14c8d0),
               'native_loop_entry': part(0x14cfe4, 0x14d01c),
               'native_poll': part(0x14ced8, 0x14cf30),
+              'native_scenario_poll': part(0x14ce04, 0x14cf30),
               'native_cleanup_return': part(0x14d054, 0x14d070),
               'native_poll_result': part(0x14d034, 0x14d070),
-              'native_decoder_cleanup': part(0x14cf30, 0x14cfe4)}
+              'native_decoder_cleanup': part(0x14cf30, 0x14cfe4),
+              'native_decoder_video_mode': part(0x14cb88, 0x14cbc0),
+              'native_decoder_mode': part(0x14cbc0, 0x14cbc8)}
+    scenario = (output / 'unit_0081.cpp').read_bytes()
+    assert fast.sha(scenario) == fast.UNIT_SHA256['unit_0081.cpp']
+    scenario = scenario.decode()
+    def scenario_part(lo, hi):
+        return scenario[scenario.index(f'L_{lo:08X}:'):scenario.index(f'L_{hi:08X}:')]
+    bodies.update(native_scenario_movie_tick=scenario_part(0x305c40, 0x305c6c),
+                  native_scenario_movie_update=scenario_part(0x305c6c, 0x305cd4),
+                  native_scenario_movie_cleanup=scenario_part(0x305cd4, 0x305d34))
     # Follow the production title transform after the fastboot stage. Fastboot
     # itself pins but does not edit this title unit.
     monkeypatch.syspath_prepend(str(ROOT / 'tools'))
@@ -349,7 +375,8 @@ def test_actual_retail_cli_and_production_hooks_with_real_module(tmp_path, monke
     bodies['native_title_movie_call'] = title_part(0x2d37d4, 0x2d37dc) + 'return;\n'
     slices = '#include "at1_fastboot.hpp"\n#include "ps2/generated.hpp"\n#include <stdexcept>\nusing namespace ps2;\n'
     slices += ''.join(f'void unit_{name}(Cpu&,std::uint32_t,std::uint32_t);\n'
-                      for name in ('0000', '0001', '0010', '0011', '0013', '0073', '0083', '0098', '00A8'))
+                      for name in ('0000', '0001', '0003', '0004', '0010', '0011', '0013', '0073',
+                                   '0081', '0083', '008F', '0098', '0099', '009A', '00A8'))
     for name, body in bodies.items():
         missing = set(re.findall(r'goto (L_[0-9A-F]+);', body)) - set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
         traps = ''.join(label + ': throw std::runtime_error("unselected decoder edge");\n' for label in sorted(missing))

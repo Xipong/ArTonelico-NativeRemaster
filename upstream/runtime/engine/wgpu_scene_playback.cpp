@@ -226,8 +226,144 @@ bool ScenePlayback::record_pair(std::int64_t now_ns, const Painter &painter,
     if (!pair_ || !encoder || !painter.supports_interpolation() || !accepts(current_->target_, target, pass))
         return false;
     const auto sample = cadence_.next(*pair_, now_ns, delay_ns_);
-    return sample && painter.encode_interpolated(encoder, pass, previous_->buffer_, current_->buffer_,
-        static_cast<std::uint32_t>(current_->vertices_.size()), sample->alpha(), current_->draws_);
+    return sample && record_sample(*sample,painter,encoder,target,pass);
+}
+
+bool ScenePlayback::record_authored_sample(const EffectRenderer &renderer, WGPUCommandEncoder encoder,
+        PoseTarget target, EffectTarget scene, scene_motion::Sample sample) const {
+    if (sample.offset_ns<=0 || sample.offset_ns>=sample.span_ns) return false;
+    if (!pair_ || !current_->authored_ || target!=current_->target_) return false;
+    const auto pass=current_->authored_->pass_for(renderer,scene,target);
+    const auto *painter=renderer.painter_on(device_);
+    return pass && painter && record_sample(sample,*painter,encoder,target,*pass);
+}
+
+bool ScenePlayback::record_sample(scene_motion::Sample sample, const Painter &painter,
+                                  WGPUCommandEncoder encoder, PoseTarget target, const Pass &pass) const {
+    return encoder && painter.supports_interpolation() && accepts(current_->target_,target,pass) &&
+        painter.encode_interpolated(encoder,pass,previous_->buffer_,current_->buffer_,
+            static_cast<std::uint32_t>(current_->vertices_.size()),sample.alpha(),current_->draws_);
+}
+
+HeldSceneTarget::HeldSceneTarget(PoseTarget layout, std::uint64_t generation, WGPUTexture color,
+        WGPUTexture depth, std::uint32_t depth_max, float x_scale)
+    : layout_(layout), generation_(generation), color_(color), depth_(depth), views_{
+        nullptr,nullptr,nullptr,layout.width,layout.height,depth_max,x_scale} {
+    wgpuTextureAddRef(color_);
+    wgpuTextureAddRef(depth_);
+    views_.color=wgpuTextureCreateView(color_,nullptr);
+    views_.depth=wgpuTextureCreateView(depth_,nullptr);
+}
+
+HeldSceneTarget::~HeldSceneTarget() {
+    if (views_.color) wgpuTextureViewRelease(views_.color);
+    if (views_.depth) wgpuTextureViewRelease(views_.depth);
+    wgpuTextureRelease(color_);
+    wgpuTextureRelease(depth_);
+}
+
+HeldSceneTarget::Lease HeldSceneTarget::retain(PoseTarget layout, std::uint64_t generation,
+        WGPUTexture color, WGPUTexture depth, std::uint32_t depth_max, float x_scale) try {
+    const auto matches=[&](WGPUTexture tex,WGPUTextureFormat format) {
+        if (!tex) return false;
+        // wgpu-native reports the descriptor's sentinel for default 2D.
+        const auto dimension=wgpuTextureGetDimension(tex);
+        return wgpuTextureGetFormat(tex)==format && wgpuTextureGetWidth(tex)==layout.width &&
+            wgpuTextureGetHeight(tex)==layout.height &&
+            (dimension==WGPUTextureDimension_2D || dimension==WGPUTextureDimension_Undefined) &&
+            wgpuTextureGetDepthOrArrayLayers(tex)==1 && wgpuTextureGetMipLevelCount(tex)==1 &&
+            wgpuTextureGetSampleCount(tex)==1 && (wgpuTextureGetUsage(tex)&WGPUTextureUsage_RenderAttachment);
+    };
+    if (!layout.generation || !layout.width || !layout.height || !generation || !depth_max ||
+        !std::isfinite(x_scale) || x_scale<=0 || !matches(color,Painter::color_format) ||
+        !matches(depth,Painter::depth_format)) return {};
+    auto lease=Lease(new HeldSceneTarget(layout,generation,color,depth,depth_max,x_scale));
+    return lease->views_.color && lease->views_.depth ? lease : Lease{};
+} catch (const std::bad_alloc &) { return {}; }
+
+bool HeldSceneTarget::disjoint(const HeldSceneTarget &other) const noexcept {
+    // Formats differ, so there is no possible color↔depth alias.
+    return color_!=other.color_ && depth_!=other.depth_ && generation_!=other.generation_;
+}
+
+void AuthoredMotion::retire() noexcept {
+    output_.reset();
+    recording_={};
+    submitted_={};
+}
+
+void AuthoredMotion::reset() noexcept {
+    retire();
+    left_=right_={};
+    playback_.reset();
+    attempted_=false;
+}
+
+ScenePlayback::SourceTicket AuthoredMotion::publish(const MotionSource &source, const EffectRenderer &renderer,
+        const AuthoredPose &pose, const effect_author::Group &group, hse_source::Opacity opacity) {
+    if (!source.target || !source.token || !source.sealed.epoch || !source.sealed.index ||
+        source.token!=pose.tick || source.target->layout()!=pose.target || source.deadline_ns<0) {
+        reset();
+        return {};
+    }
+    if (right_.target && (source.token<=right_.token || source.deadline_ns<=right_.deadline_ns)) {
+        // A duplicate/rewound receipt cannot arm even one side of a pair.
+        reset();
+        return {};
+    }
+    if (right_.target && (source.token-right_.token!=1 || source.deadline_ns-right_.deadline_ns>50'000'000 ||
+        source.sealed.epoch!=right_.sealed.epoch || source.sealed.index<=right_.sealed.index ||
+        !source.target->disjoint(*right_.target))) reset();
+    const auto ticket=playback_.publish_authored(renderer,pose,group,source.target->views(),opacity);
+    if (!ticket) {
+        reset();
+        return {};
+    }
+    retire();
+    attempted_=false;
+    left_=std::move(right_);
+    right_=source;
+    return ticket;
+}
+
+bool AuthoredMotion::eligible(const MotionSlot &slot) const noexcept {
+    return slot.spare && playback_.pair_ && left_.target && slot.held && *slot.held==right_ &&
+        left_.sealed.reached_by(slot.completed) && right_.sealed.reached_by(slot.completed) &&
+        slot.shown_token==left_.token && slot.shown_ns>=left_.deadline_ns && slot.shown_ns<slot.deadline_ns &&
+        slot.deadline_ns<=slot.now_ns && slot.now_ns<slot.expires_ns && slot.expires_ns<=right_.deadline_ns &&
+        (!attempted_ || (slot.deadline_ns==slot_ns_ && slot.expires_ns==expires_ns_));
+}
+
+MotionRecording AuthoredMotion::try_record(const MotionSlot &slot, const EffectRenderer &renderer,
+        WGPUCommandEncoder encoder, HeldSceneTarget::Lease output) {
+    if (attempted_ || next_serial_==std::numeric_limits<std::uint64_t>::max() || !eligible(slot) ||
+        !output || output->layout()!=right_.target->layout() || !output->disjoint(*left_.target) ||
+        !output->disjoint(*right_.target)) return {};
+    attempted_=true;
+    slot_ns_=slot.deadline_ns;
+    expires_ns_=slot.expires_ns;
+    const auto start=left_.deadline_ns;
+    if (!playback_.record_authored_sample(renderer,encoder,output->layout(),output->views(),
+            {slot_ns_-start,right_.deadline_ns-start})) return {};
+    output_=std::move(output);
+    return recording_={++next_serial_};
+}
+
+bool AuthoredMotion::submitted(MotionRecording recording, MotionFence fence) noexcept {
+    if (!recording || recording!=recording_ || !output_ || submitted_.index) return false;
+    if (fence.epoch!=right_.sealed.epoch || fence.index<=right_.sealed.index) {
+        retire();
+        return false;
+    }
+    submitted_=fence;
+    return true;
+}
+
+HeldSceneTarget::Lease AuthoredMotion::take_ready(const MotionSlot &slot) noexcept {
+    if (!output_) return {};
+    if (!slot.held || *slot.held!=right_ || slot.now_ns>=expires_ns_) retire();
+    if (!eligible(slot) || !submitted_.reached_by(slot.completed)) return {};
+    return std::exchange(output_,{});
 }
 
 } // namespace at1::wgpu_scene

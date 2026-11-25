@@ -49,6 +49,7 @@ int main(int argc,char **argv) {
         assert(in.peek()==EOF);
     }
     gs::build_tables();
+    gs::trace::frame_start(frame);
     gs::gpu::fixture_init();
     gs::write(0x1a,1);
     gs::write(0x18,24000ull|(32000ull<<32));

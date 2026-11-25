@@ -117,7 +117,11 @@ def selected_frame_producer(predecessor):
     out = '#include "at1_widescreen.hpp"\n#include "ps2/generated.hpp"\nusing namespace ps2;\n'
     out += ''.join(f'void unit_000{i}(Cpu&,unsigned,unsigned);\n' for i in (1,3,4,5,7))
     out += 'void record_charge_row(Cpu &);\n'
+    out = '#include "at1_battle_numbers_source.hpp"\n' + out
     out += ''.join(f'void {name}(Cpu &c, unsigned depth) {{\n{body}}}\n' for name, body in pieces)
+    # Exercise the same entry as the production native-list transform. The
+    # original 1163B0 loop still passes each descriptor and its shared origin.
+    out = out.replace('L_001163E4:\n', 'L_001163E4:\n    at1_battle_numbers_source::draw_list(c);\n', 1)
     out += '''
 void unit_0005(Cpu &c,unsigned entry,unsigned depth) {
     switch(entry) {

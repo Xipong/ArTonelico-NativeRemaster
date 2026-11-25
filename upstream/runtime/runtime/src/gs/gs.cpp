@@ -9,6 +9,9 @@
 #if defined(PS2_GPU) && defined(AT1_HSE_SHADOW)
 #include "gpu/hwdraw.hpp"
 #endif
+#if defined(PS2_GPU) && defined(AT1_NATIVE_MODEL_SHADOW)
+#include "gpu/model_shadow_motion.hpp"
+#endif
 #include "at1_q38_source.hpp"
 #include "readback_profile.hpp"
 #include "ps2/native_pointer.hpp"
@@ -1225,6 +1228,9 @@ void init() { init_for_window(nullptr); }
 void render_reset() {
     at1::model_transport::receiver.reset();
     at1::native_packets::reset();
+#if defined(PS2_GPU) && defined(AT1_NATIVE_MODEL_SHADOW)
+    gpu::hw::reset_model_motion();
+#endif
 
 #ifdef PS2_GPU
     if (gpu::title_pending) gpu::reset_title();
@@ -1245,6 +1251,9 @@ void render_reset() {
 void soft_reset() {
     at1::model_transport::receiver.reset();
     at1::native_packets::reset();
+#if defined(PS2_GPU) && defined(AT1_NATIVE_MODEL_SHADOW)
+    gpu::hw::reset_model_motion();
+#endif
 
 #ifdef PS2_GPU
     if (gpu::title_pending) gpu::reset_title();
@@ -1272,16 +1281,13 @@ void reset() {
     else render_reset();
 }
 
-// Draw trace, to find which draws make a part of the picture (docs/gow2-shadows.md, "The draw trace"):
+// Draw trace, to find which draws make a part of the picture:
 // PS2_TRACE_DRAWS=<frame>[,<count>] prints the GS draws of <count> frames (default 1) from <frame> on, to stderr. A frame
 // is the time from one vertical blank to the next, numbered like the --frames-dir pictures and --press (the numbers go on
 // after --load-state); the draws of frame N first show in the picture of frame N+1 or later. Primitives in a row that draw
 // with the same registers share one line: their numbers within the frame, how many, the box they cover, the first one's
 // vertices, then the registers. Image transfers into GS memory and copies inside it get a [gs-xfer] line.
-// PS2_DRAW_RANGE=<first>,<last> draws only the primitives with those numbers in the traced frames and skips the others,
-// to see what the frame looks like part way through; PS2_DRAW_SKIP=<first>,<last> skips just those, to see what they add.
-// PS2_TRACE_PIXEL=<x>,<y> adds a [gs-pixel] line for every primitive of the traced frames that reaches that pixel (of any
-// buffer): what became of it (drawn, or which test stopped it), the pixel and depth before and after (software renderer).
+// PS2_TRACE_VERTS=<first>,<last> filters the detailed vertex records, not the draws.
 // Exact frame borders need one thread (--frames-dir or PS2_ONE_THREAD=1); with threads they can be off by a few draws.
 namespace trace {
 
@@ -1375,7 +1381,7 @@ void dump_texture(const State &s, std::uint64_t attr, const char *spec) {
 // Ungrouped companion to PS2_TRACE_VERTS. Frame domain is render submission,
 // not the current EE clock or an acknowledged image. No drawing state changes.
 void raw_draw(const State &s, std::uint64_t attr, int needed, std::uint64_t frame,
-              std::uint64_t ordinal, bool admitted) {
+              std::uint64_t ordinal) {
     static unsigned records=0;static bool warned=false;
     if(needed<1||needed>3)return;
     if(records==4096){if(!warned){std::fprintf(stderr,"[gs-raw-limit] records=4096 coverage_complete=false\n");warned=true;}return;}
@@ -1383,8 +1389,9 @@ void raw_draw(const State &s, std::uint64_t attr, int needed, std::uint64_t fram
     const auto &c=s.ctx[attr>>9&1];
     const auto bits=[](float f){std::uint32_t v;std::memcpy(&v,&f,sizeof v);return v;};
     std::ostringstream row;
+    // Keep the field readable alongside old captures; there is no draw filter now.
     row<<"[gs-raw] {\"render_frame\":"<<frame<<",\"primitive\":"<<ordinal
-       <<",\"attr\":"<<attr<<",\"admitted_by_draw_filter\":"<<(admitted?"true":"false")
+       <<",\"attr\":"<<attr<<",\"admitted_by_draw_filter\":true"
        <<",\"xyoffset\":"<<c.xyoffset<<",\"scissor\":"<<c.scissor<<",\"tex0\":"<<c.tex0
        <<",\"tex1\":"<<c.tex1<<",\"clamp\":"<<c.clamp<<",\"alpha\":"<<c.alpha
        <<",\"test\":"<<c.test<<",\"frame\":"<<c.frame<<",\"zbuf\":"<<c.zbuf
@@ -1398,17 +1405,9 @@ void raw_draw(const State &s, std::uint64_t attr, int needed, std::uint64_t fram
     const auto text=row.str();std::fwrite(text.data(),1,text.size(),stderr);
 }
 
-// Called for every primitive; false: skip drawing it (PS2_DRAW_RANGE).
-bool draw(const State &s, int needed) {
-    if (!traced(g_frame)) [[likely]] return true;
-    static const char *range = std::getenv("PS2_DRAW_RANGE");
-    static const std::uint64_t first = range ? std::strtoull(range, nullptr, 10) : 0;
-    static const std::uint64_t last = range && std::strchr(range, ',') ? std::strtoull(std::strchr(range, ',') + 1, nullptr, 10) : ~0ull;
-    static const char *skip = std::getenv("PS2_DRAW_SKIP");
-    static const std::uint64_t skip_first = skip ? std::strtoull(skip, nullptr, 10) : 1;
-    static const std::uint64_t skip_last = skip && std::strchr(skip, ',') ? std::strtoull(std::strchr(skip, ',') + 1, nullptr, 10) : skip_first;
+void observe_draw(const State &s, int needed) {
+    if (!traced(g_frame)) [[likely]] return;
     const std::uint64_t n = g_number++;
-    const bool admitted=n>=first&&n<=last&&!(skip&&n>=skip_first&&n<=skip_last);
     if (static const char *vd = std::getenv("PS2_DUMP_VU1AT"); vd && std::strchr(vd, ',') && n == std::strtoull(vd, nullptr, 10)) ps2::vu::trace_dump(std::strchr(vd, ',') + 1);
     static const char *dump_at = std::getenv("PS2_DUMP_TEXAT");
     if (dump_at && n == std::strtoull(dump_at, nullptr, 10)) dump_texture(s, s.prmodecont & 1u ? s.prim : (s.prim & 7u) | (s.prmode & ~7ull), dump_at);
@@ -1428,7 +1427,7 @@ bool draw(const State &s, int needed) {
             std::fprintf(stderr, " | %.3f %.3f %u %.5f %.5f %.5f", (static_cast<int>(v.x) - ofx) / 16.0, (static_cast<int>(v.y) - ofy) / 16.0, v.z, v.s, v.t, v.q);
         }
         std::fprintf(stderr, "\n");
-        raw_draw(s,attr,needed,g_frame,n,admitted);
+        raw_draw(s,attr,needed,g_frame,n);
     }
     std::string state = registers(s, attr);
     { char tail[32]; std::snprintf(tail, sizeof tail, "| vu1pc %X ", ps2::vu::g_trace_vu1_pc); state += tail; }
@@ -1449,7 +1448,6 @@ bool draw(const State &s, int needed) {
             g_vertices += text;
         }
     }
-    return admitted;
 }
 
 void transfer(const State &s, std::uint64_t dir) {
@@ -1885,27 +1883,26 @@ void finish(const Cpu &c) {
             endpoint=observation->kick(prim,s.queue,needed,s.ctx[(attrs>>9)&1u].tex0);
         }
         if(at1::model_transport::receiver.active()) at1::model_transport::receiver.primitive(static_cast<unsigned>(needed));
-        if (!trace::g_any || trace::draw(s, needed)) {
-            at1_scene_provenance::primitive(prim,s.queue,needed);
+        if (trace::g_any) [[unlikely]] trace::observe_draw(s, needed);
+        at1_scene_provenance::primitive(prim,s.queue,needed);
 #ifdef PS2_GPU
-            if (title_replay) title_replay(s, s.queue);
-            else if (fmv_kick) fmv_kick(s, s.queue);
-            else if (gpu_on()) {
-                if (const auto *band = std::exchange(g_new_game_band_kick, nullptr); band) [[unlikely]] {
-                    const bool accepted = prim == 6 && needed == 2 && gpu::draw_authored_rgb24_band(s, s.queue, band->rgb);
-                    report_new_game_band(accepted ? "draw-replaced" : "renderer-refused", at1_new_game_transition::pair_image_messages);
-                    if (!accepted) gpu::draw(s, s.queue, needed);
-                } else if(endpoint) [[unlikely]] {
-                    const hse::RasterScope scope(observation->claim,endpoint,&s,s.queue);
-                    gpu::draw(s, s.queue, needed);
-                } else if (const auto *cell=atlas_dma::active; cell && prim==4 && needed==3 &&
-                           ((s.prmodecont&1u)?s.prim:((s.prim&7u)|(s.prmode&~7ull)))==cell->attr &&
-                           s.ctx[(cell->attr>>9)&1u].tex0==cell->tex0 && atlas_dma::consumer) [[unlikely]] {
-                    atlas_dma::consumer(s,s.queue,needed,cell->cell);
-                } else gpu::draw(s, s.queue, needed);
-            }
-#endif
+        if (title_replay) title_replay(s, s.queue);
+        else if (fmv_kick) fmv_kick(s, s.queue);
+        else if (gpu_on()) {
+            if (const auto *band = std::exchange(g_new_game_band_kick, nullptr); band) [[unlikely]] {
+                const bool accepted = prim == 6 && needed == 2 && gpu::draw_authored_rgb24_band(s, s.queue, band->rgb);
+                report_new_game_band(accepted ? "draw-replaced" : "renderer-refused", at1_new_game_transition::pair_image_messages);
+                if (!accepted) gpu::draw(s, s.queue, needed);
+            } else if(endpoint) [[unlikely]] {
+                const hse::RasterScope scope(observation->claim,endpoint,&s,s.queue);
+                gpu::draw(s, s.queue, needed);
+            } else if (const auto *cell=atlas_dma::active; cell && prim==4 && needed==3 &&
+                       ((s.prmodecont&1u)?s.prim:((s.prim&7u)|(s.prmode&~7ull)))==cell->attr &&
+                       s.ctx[(cell->attr>>9)&1u].tex0==cell->tex0 && atlas_dma::consumer) [[unlikely]] {
+                atlas_dma::consumer(s,s.queue,needed,cell->cell);
+            } else gpu::draw(s, s.queue, needed);
         }
+#endif
         ++g_primitives;
     }
     switch (prim) {
@@ -2871,16 +2868,37 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         }
         case queue::kAuthoredScene: {
             authored_scene::Command command{};
-            if (h.bytes!=sizeof command) break;
-            std::memcpy(&command,payload,sizeof command);
+#ifdef AT1_NATIVE_MODEL_SHADOW
+            authored_scene::ModelCommand model{};
+            const bool has_model=h.bytes==sizeof model;
+            if (has_model) {
+                std::memcpy(&model,payload,sizeof model);
+                command=model.base;
+            } else
+#endif
+            {
+                if (h.bytes!=sizeof command) break;
+                std::memcpy(&command,payload,sizeof command);
+            }
             const bool model_shadow=command.shadow==authored_scene::Command::Shadow::model;
-            const auto stamp=(!h.arg0 && (model_shadow || gif::native_ui_render_ready()) && !at1::model_transport::receiver.active()) ?
+#ifdef AT1_NATIVE_MODEL_SHADOW
+            const bool valid_kind=has_model==model_shadow;
+#else
+            constexpr bool valid_kind=true;
+#endif
+            const auto stamp=(valid_kind && !h.arg0 && (model_shadow || gif::native_ui_render_ready()) && !at1::model_transport::receiver.active()) ?
                 authored_scene::source_stamp(trace::g_frame) : authored_scene::transport::Stamp{};
-            (void)authored_scene::receive(command,stamp,[&](const authored_scene::transport::Work &work) {
+            [[maybe_unused]] const auto delivery=authored_scene::receive(command,stamp,[&](const authored_scene::transport::Work &work) {
                 if (command.shadow!=authored_scene::Command::Shadow::none) {
 #if defined(PS2_GPU) && defined(AT1_NATIVE_MODEL_SHADOW)
-                    if (command.shadow!=authored_scene::Command::Shadow::model || command.requires_receipt ||
-                        command.offset || command.bytes || command.transfer || !command.invocation) return false;
+                    if (!has_model || !model_shadow || command.requires_receipt || command.offset || command.bytes ||
+                        command.transfer || !command.invocation || command.invocation!=model.pose.generation ||
+                        work.stamp.layout!=model.pose.layout) return false;
+                    if (gpu_on() && gpu::hw::model_motion_enabled()) {
+                        if (!gpu::hw::stage_model_motion(work.stamp,model.pose,model.time_ns,work.group))
+                            gpu::hw::reject_model_motion();
+                        return false; // private staging is never a live draw receipt
+                    }
                     const bool submitted=gpu_on() && gpu::hw::draw_authored_shadow(work.group,work.stamp.scene,work.stamp.layout);
                     if (tail_trace::includes(work.stamp.scene))
                         std::fprintf(stderr,"[hip-model-shadow] source=%llu layout=%llu generation=%llu submitted=%u\n",
@@ -2918,13 +2936,28 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
                 return false;
 #endif
             });
+#if defined(PS2_GPU) && defined(AT1_NATIVE_MODEL_SHADOW)
+            if (model_shadow && delivery!=authored_scene::transport::Delivery::delivered && gpu::hw::model_motion_enabled())
+                gpu::hw::reject_model_motion();
+#endif
             break;
         }
-        case queue::kGifReset: at1::model_transport::receiver.reset(); gif::render_reset(); break;
+        case queue::kGifReset:
+#if defined(PS2_GPU) && defined(AT1_NATIVE_MODEL_SHADOW)
+            gpu::hw::reset_model_motion();
+#endif
+            at1::model_transport::receiver.reset(); gif::render_reset(); break;
         case queue::kReset: render_reset(); break;
         case queue::kSoftReset: soft_reset(); break;
         case queue::kVblank:
             tail_trace::source_frame = h.arg0;
+#if defined(PS2_GPU) && defined(AT1_NATIVE_MODEL_SHADOW)
+            if (gpu_on() && gpu::hw::model_motion_enabled()) {
+                if (trace::g_frame<h.arg0 && h.arg0-trace::g_frame==1)
+                    gpu::hw::seal_model_motion(authored_scene::source_stamp(trace::g_frame));
+                else gpu::hw::reset_model_motion();
+            }
+#endif
             if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
             rb::render_boundary(h.arg0);
             trace::frame_start(h.arg0);
@@ -2950,6 +2983,9 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             break;
         }
         case queue::kState:
+#if defined(PS2_GPU) && defined(AT1_NATIVE_MODEL_SHADOW)
+            gpu::hw::reset_model_motion();
+#endif
             if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
             serve_state(payload); break;
         case queue::kAuthoredBand:

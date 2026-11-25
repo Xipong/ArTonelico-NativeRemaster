@@ -30,6 +30,8 @@ PLACEMENT = dict(anchor=('left', 'center', 'right'), offset_x=('number', -1920, 
 FIELDS = {
     'field.encounter': PLACEMENT,
     'dialogue.advance': PLACEMENT,
+    'battle.party': dict(anchor=('authored', 'right'), extra_inset_px=('int', 0, 106),
+                         burst_gap_px=('int', 0, 16)),
     'battle.commands': dict(font_px=('int', 8, 24), margin_px=('number', 0, 11.25),
                             baseline_px=('number', 0, 23)),
     'battle.names': dict(font_px=('int', 8, 24), tracking_px=('number', 0, 4),
@@ -46,6 +48,9 @@ INFO = {
     'dialogue.advance': dict(title='Индикатор продолжения диалога',
         units='1080-high logical canvas', consumer='native/at1_hud_canvas.hpp',
         source='native/at1_hud_packets.hpp'),
+    'battle.party': dict(title='Боевая группа HP/MP и Burst',
+        units='source pixels in ordered native scene',
+        consumer='upstream/runtime/runtime/src/gs/gpu/hwdraw.cpp', source='native/at1_battle_hud.hpp'),
     'battle.commands': dict(title='Подписи команд кольца', units='source pixels; raster 4x',
         consumer='native/at1_battle_commands.hpp', source='native/at1_battle_materials.hpp',
         source_slot=[91, 23], atlas='AT_RING_MOJI', text_ids='battle.command.*'),
@@ -61,7 +66,9 @@ INFO = {
 def section(identifier: str) -> str:
     if identifier not in FIELDS:
         raise ValueError(f'unknown editable ID: {identifier}; use list')
-    return 'placements' if identifier in ('field.encounter', 'dialogue.advance') else 'typography'
+    if identifier in ('field.encounter', 'dialogue.advance'):
+        return 'placements'
+    return 'scene_groups' if identifier == 'battle.party' else 'typography'
 
 
 def exact_keys(value, keys, name):
@@ -70,10 +77,11 @@ def exact_keys(value, keys, name):
 
 
 def validate(doc: dict) -> None:
-    exact_keys(doc, ('format', 'placements', 'typography'), PROFILE)
+    groups = ('placements', 'scene_groups', 'typography')
+    exact_keys(doc, ('format', *groups), PROFILE)
     if doc['format'] != 'at1-ui-layout-v1':
         raise ValueError('unsupported UI layout format')
-    for group in ('placements', 'typography'):
+    for group in groups:
         exact_keys(doc[group], [key for key in FIELDS if section(key) == group], group)
         for identifier, values in doc[group].items():
             exact_keys(values, FIELDS[identifier], identifier)
@@ -82,7 +90,7 @@ def validate(doc: dict) -> None:
                 label = identifier + '.' + key
                 if key == 'anchor':
                     if type(value) is not str or value not in domain:
-                        raise ValueError(f'{label}: expected left, center or right')
+                        raise ValueError(f'{label}: expected {", ".join(domain)}')
                     continue
                 kind, low, high = domain
                 if (type(value) not in (int, float) or not low <= value <= high
@@ -133,6 +141,11 @@ def render_header(doc: dict) -> str:
         lines.append('inline constexpr Placement ' + identifier.replace('.', '_') +
             '{Anchor::' + value['anchor'] + ', ' + repr(float(value['offset_x'])) +
             ', ' + repr(float(value['offset_y'])) + '};')
+    value = doc['scene_groups']['battle.party']
+    lines += ['enum class SceneAnchor { authored, right };',
+              'struct SceneParty { SceneAnchor anchor; int extra_inset16, burst_gap16; };',
+              f'inline constexpr SceneParty battle_party{{SceneAnchor::{value["anchor"]}, '
+              f'{int(value["extra_inset_px"]*16)}, {int(value["burst_gap_px"]*16)}}};']
     lines += ['inline constexpr int battle_source_em = 24;',
         'struct Commands { int font_px; double margin_px, baseline_px; };']
     value = doc['typography']['battle.commands']
@@ -258,6 +271,15 @@ def preview_svg(doc: dict, identifier: str, aspect: str) -> str:
                   f'offset=({value["offset_x"]}, {value["offset_y"]}) · '
                   f'x={tx:g}+2.25u; y={ty:g}+1080/448v')
         note += ' Числа сетки — исходные 640×448; пунктир — центральная область 4:3.'
+    elif group == 'scene_groups':
+        # The outer guide is the fitted scene, not an invented card rectangle.
+        start = (width - 1440) / 2
+        inset = value['extra_inset_px'] * 2.25
+        shapes.append(f'<rect x="{start:g}" y="0" width="1440" height="1080" fill="none" stroke="#8394a9"/>')
+        if n * 3 > d * 4 and value['anchor'] == 'right':
+            shapes.append(f'<path d="M {width-inset:g} 0 v 1080" stroke="#80e3cf" stroke-width="4"/>')
+        detail = f'{aspect} · anchor={value["anchor"]} · extra inset={value["extra_inset_px"]} · Burst gap={value["burst_gap_px"]}'
+        note += ' Направляющая не включает исходный отступ карточек. Точные границы даёт полный список боевого HUD.'
     else:
         sw, sh = INFO[identifier]['source_slot']
         width, height = sw * 10, sh * 10

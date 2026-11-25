@@ -48,6 +48,14 @@ bool glyph(char32_t,ui::LabelGlyph &out) {
     auto tile=std::make_shared<ui::HighGlyph>();tile->fill(255);
     out={tile,ui::high_ink_bounds(*tile),96,96};return true;
 }
+bool fine_cross(char32_t,ui::LabelGlyph &out) {
+    auto tile=std::make_shared<ui::HighGlyph>();
+    for(unsigned i=0;i<96;++i) {
+        (*tile)[i*48+3]|=0xf0; // column 7, skipped by 96→88 centre sampling in a 22px cell
+        (*tile)[7*48+i/2]|=0xf<<(4*(i&1));
+    }
+    out={tile,ui::high_ink_bounds(*tile),96,96};return true;
+}
 bool allocation_refusal(char32_t,ui::LabelGlyph &) { throw std::bad_alloc(); }
 Cpu prepare() {
     std::fill_n(g_ram+frame,2240,0);std::fill_n(g_ram+slot,480,0);
@@ -86,6 +94,35 @@ int main(int argc,char **argv) { try {
         check(captured.rgba.front()==0x80ffffff && captured.rgba.back()==0x80ffffff &&
               captured.rgba[(y*4)*stride+x*4]==0x80ffffff,
               "dialogue ink cropped or moved at the canvas edge");
+    } else if(scenario=="fine-coverage") {
+        labels::label_font=fine_cross;
+        // Authored 22px body, four destination samples per logical pixel.
+        // Run on the same fixed16 AOT journal as the real painter and compare
+        // against an independent rectangle-union area oracle.
+        for(const auto &[x16,y16,d,h]:std::array<std::array<int,4>,4>{{
+            {0,0,352,352},{1,3,352,352},{7,11,336,368},{0,0,384,384}}}) {
+            cpu=prepare();st16(text+22,d);st16(text+24,h);
+            check(labels::begin_dialogue(cpu,codec),"fine glyph was not admitted");
+            record(0,0,0);
+            st16(frame+68,1728*16+x16);st16(frame+70,1824*16+y16);
+            check(labels::finish_dialogue(cpu,false,codec)==2,"fine glyph was not submitted");
+            const int stride=captured.width*4,rows=captured.height*4;
+            for(int dy=0;dy<rows;++dy) for(int dx=0;dx<stride;++dx) {
+                // Use a common denominator of 16*96 subdivisions per logical
+                // pixel: a source texel is d×h, a destination sample 384².
+                const int x=(captured.x*4+dx)*384-x16*96,y=(captured.y*4+dy)*384-y16*96;
+                const auto overlap=[](int a,int b,int c,int d) {
+                    return std::max(0,std::min(b,d)-std::max(a,c));
+                };
+                const int cx=overlap(x,x+384,7*d,8*d),cy=overlap(y,y+384,7*h,8*h);
+                const int bx=overlap(x,x+384,0,96*d),by=overlap(y,y+384,0,96*h);
+                const int area=cx*by+cy*bx-cx*cy;
+                const unsigned opacity=(128*area+384*384/2)/(384*384);
+                check(captured.rgba[dy*stride+dx]==(opacity ? (opacity<<24)|0xffffffu : 0u),
+                      "22px dialogue lost/duplicated a fine stroke or changed its coverage phase");
+            }
+        }
+        check(submitted==4,"one render receipt required for each admitted canvas");
     } else if(scenario=="saved-continuation") {
         check(labels::begin_dialogue(cpu,codec),"font-ready dialogue not admitted");
         record(0,0,0);

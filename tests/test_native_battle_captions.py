@@ -72,10 +72,15 @@ class BattleCaptions(unittest.TestCase):
                 env['AT1_TEST_STOCK_BATTLE_TIM2']=str(atlas)
             default=subprocess.check_output([str(binary),elf,catalog,'material-ru'],env=env,text=True).splitlines()
             self.assertEqual(len(default),21)
+            self.assertEqual(default[19:], ['original','original'])
             if retail_rpk:
-                self.assertTrue(all(row.isdecimal() for row in default[19:]))
-            else:
-                self.assertEqual(default[19:], ['original','original'])
+                stock_edit = Path(tmp)/'original-glyph-edit.at1text'
+                stock_edit.write_text(table.read_text(encoding='utf-8').replace('stat.hp\tHP', 'stat.hp\tPH'),
+                                      encoding='utf-8')
+                env['PS2_AT1_BATTLE_TEXT']=str(stock_edit)
+                changed=subprocess.check_output([str(binary),elf,catalog,'material-original-edit'],env=env,text=True).splitlines()
+                self.assertEqual(changed[:19], default[:19]); self.assertEqual(changed[20], 'original')
+                self.assertTrue(changed[19].isdecimal(), 'an edited label can still use the original font cells')
             edited=Path(tmp)/'edited.at1text'
             edits={'battle.command.attack':'Удар','battle.name.lyner':'Лайнёр',
                    'battle.name.shurelia':'Шурэль','stat.hp':'ОЗ','stat.mp':'ОМ'}

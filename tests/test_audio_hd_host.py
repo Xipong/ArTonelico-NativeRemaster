@@ -8,7 +8,8 @@ class HDHost(unittest.TestCase):
   if not include or not library:self.skipTest('installed SDL2 headers/library required')
   source=(ROOT/'upstream/runtime/host/window.cpp').read_text()
   start=source.index('void queue_audio(const std::int16_t *samples, std::size_t frames) {')
-  end=source.index('// All operations below run on the window/emulation owner.',start)
+  callback=source.index('\nvoid audio_callback(',start)
+  end=source.index('\n}\n',callback)+2
   fragment=source[start:end]
   self.assertEqual(fragment.count('void audio_callback('),1);self.assertEqual(fragment.count('g_pipe->render('),1);self.assertEqual(fragment.count('g_pipe->push('),1)
   harness=(ROOT/'tests/audio_hd_host_cpu.cpp').read_text();self.assertEqual(harness.count('// INSERT_PRODUCTION_CALLBACKS'),1)

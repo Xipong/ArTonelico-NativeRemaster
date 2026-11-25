@@ -20,7 +20,8 @@ def test_actual_alternate_flush_lifecycle():
     assert 'L_00106A90:\n' + hook.FLUSH_INSERTION in native
     assert 'L_00106B6C:\n' + hook.FLUSH_INSERTION not in native
     assert 'L_00106BF4:\n' + hook.FLUSH_INSERTION in native
-    assert native.removeprefix('#include "at1_native_packets.hpp"\n').replace(hook.FLUSH_INSERTION, '') == source
+    assert hook.inverse_flush(native) == source
+    assert native.count(hook.QMAP_DMA_ARM) == len(hook.QMAP_DMA_RETURNS)
     with unittest.TestCase().assertRaises(ValueError):
         hook.instrument_flush(native)
     # Terminal join itself is inside the authenticated source span.

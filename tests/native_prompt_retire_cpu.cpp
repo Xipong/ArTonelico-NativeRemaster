@@ -14,7 +14,10 @@ namespace ps2::gs {
 State g_state{}; std::uint64_t g_writes[128]{},g_primitives{};
 std::uint32_t g_setup_generation{};
 const char *g_gsseq=nullptr;
-namespace trace { bool g_any=false;bool draw(const State &,int){return true;} }
+namespace trace {
+bool g_any=false;
+void observe_draw(const State &,int){throw std::runtime_error("unexpected draw tracing");}
+}
 #define PS2_GPU
 #include "native_prompt_retire.inc"
 std::uint64_t g_native_ui_accepted=0,g_native_ui_refused=0;

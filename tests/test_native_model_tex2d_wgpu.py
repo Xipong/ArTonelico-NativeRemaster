@@ -118,8 +118,11 @@ def compile_renderer(tmp_path, private=False):
             pytest.skip('requires raw AT1_GENERATED for pre-VIF qualification')
         from native_model_author_extract import write_aot
         write_aot(Path(generated), (Path(installed) / 'boot.elf').read_bytes(), tmp_path)
-        extra = ['-DAT1_NATIVE_MODEL_LIVE','-mavx2','-Wno-unused-label', '-I', tmp_path,
+        extra = ['-DAT1_NATIVE_MODEL_LIVE','-DAT1_NATIVE_MODEL_SHADOW=1','-mavx2','-Wno-unused-label', '-I', tmp_path,
                  '-I', ROOT / 'upstream/runtime/runtime/include',
+                 '-I', ROOT / 'upstream/runtime/runtime/src/gs',
+                 '-I', ROOT / 'upstream/runtime/runtime/src/gs/gpu',
+                 ENGINE / 'scene_motion.cpp', ENGINE / 'wgpu_scene_playback.cpp',
                  ROOT / 'upstream/runtime/runtime/src/at1_native_model_ingress.cpp']
     subprocess.run([
         os.environ.get('CXX', 'clang++'), '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror',
@@ -176,6 +179,31 @@ def test_native_model_live_author_vulkan(tmp_path):
         print(f'pre-VIF {control}: {checked} checked Vulkan pixels, {inside} model pixels')
         images.append(result.stdout)
     assert images[0] != images[1]
+    midpoint = render(source, 'midpoint')
+    assert midpoint.returncode == 0, midpoint.stderr.decode(errors='replace')
+    assert midpoint.stdout not in images
+    assert midpoint.stdout != bytes((a+b)//2 for a,b in zip(*images))
+    checked, inside = oracle(source, midpoint.stdout, 29)
+    print(f'pre-VIF midpoint: {checked} checked Vulkan pixels, {inside} model pixels')
+    ordered = {}
+    for pose in ('normal', 'move', 'center', 'midpoint', 'quarter', 'slot-quarter'):
+        result = render(source, 'ordered-' + pose)
+        assert result.returncode == 0, result.stderr.decode(errors='replace')
+        assert len(result.stdout) == WIDTH * HEIGHT * 4
+        ordered[pose] = result.stdout
+    assert ordered['midpoint'] == ordered['center']
+    assert ordered['midpoint'] not in (ordered['normal'], ordered['move'])
+    assert ordered['slot-quarter'] == ordered['quarter']
+    assert ordered['slot-quarter'] not in (ordered['normal'], ordered['midpoint'], ordered['move'])
+
+    def pixel(x, y):
+        offset = 4 * (y * WIDTH + x)
+        return tuple(ordered['midpoint'][offset:offset+4])
+    assert pixel(0, 0) == (0, 0, 0, 0)  # clear outside authored backdrop
+    assert pixel(10, 80) == (10, 45, 120, 255)  # original backdrop
+    assert pixel(82, 86) == (14, 220, 30, 255)  # near cover wins even before model
+    assert pixel(10, 86) == (210, 7, 190, 255)  # later depth consumer sees empty depth
+    assert pixel(94, 86) != (210, 7, 190, 255)  # generated model depth rejects later pass
     recolored = bytearray(source)
     recolored[0x2290+15*4:0x2290+16*4] = bytes((12, 224, 37, 64))
     material = render(recolored, 'normal')

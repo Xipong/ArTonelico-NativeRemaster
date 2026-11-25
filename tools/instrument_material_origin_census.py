@@ -145,7 +145,7 @@ ORDER = '''    // Inspect the command records which will actually be handed to t
         for (std::size_t ordinal = 0; ordinal < g_commands.size() && census_order_row(); ++ordinal) {
             const auto &cmd = g_commands[ordinal];
             const auto &p = g_param_records[cmd.param];
-            const auto active = unsigned(!cmd.covered_clut && !cmd.covered_strips);
+            const auto active = unsigned(!cmd.covered_clut && !cmd.covered_strips && !cmd.bank_clear.only_draw);
             std::fprintf(stderr,"[material-census] kind=command serial=%llu command=%zu pipeline=%s active=%u grid=%ux%u\\n",
                          census::number(g_serial),ordinal,kEntryPoints[cmd.pipeline],active,cmd.x,cmd.y);
             if (cmd.pipeline==kLoadClut) {
@@ -188,7 +188,10 @@ def inputs(root: Path):
     g = insert(gpu, '#include "ps2/os.hpp"\n', HEADER)
     g = insert(g, 'std::uint64_t g_serial = 1;\n', RENDER_SCOPE)
     g = insert(g, '    g_commands.back().native_zero_clear = producer.zero_clear;\n', READERS)
-    g = insert(g, '    const auto covered_strips = replace_surface_strips();\n', ORDER)
+    coverage = ('    const auto covered_rgb24 = replace_rgb24_pair();\n'
+                '    const auto covered_cluts = cover_direct_clut_loads();\n'
+                '    const auto covered_strips = replace_surface_strips()+covered_rgb24;\n')
+    g = insert(g, coverage, ORDER)
     return {ASSETS: (asset, a), GPU: (gpu, g)}
 
 

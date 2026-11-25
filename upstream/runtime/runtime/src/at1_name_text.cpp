@@ -43,7 +43,7 @@ constexpr std::uint32_t words[][2] = {
     {0x13233c,0x27bdf790}, {0x131440,0x27bdffe0},
     {0x968110,0x118b58}, {0x96814c,0x117164},
 };
-struct Name {std::uint32_t id{},source{},blob_offset{};Bytes original,image,target;std::u32string text;};
+struct Name {std::uint32_t id{},source{},blob_offset{};int center_offset16{};Bytes original,image,target;std::u32string text;};
 struct Draw {
     std::uint32_t entry_sp,slot,shadow,context,x,y;
     unsigned row,pass{};std::uint8_t alpha;
@@ -92,17 +92,28 @@ bool resident() {
     for(const auto &w:words)if(ld32(w[0])!=w[1])return false;
     return ld32(0x58efe0)==panel;
 }
-bool outline_fits(const at1_text::Tile &tile,unsigned pen) {
-    // All eight shifted copies must stay in the original 116x24 ink region.
-    // Mplus descenders occupy tile row23. Shift the NAME draw up one pixel
-    // inside its native box, not the shared font/baseline/cache or body text.
-    for(unsigned y=0;y<24;++y)for(unsigned x=0;x<24;++x)
-        if((tile[y*12+x/2]>>((x%2)*4))&15) {
-            const int box_y=int(y)-1;
-            if(pen+x<1 || pen+x+1>=116 || box_y<1 || box_y+1>=24)return false;
-        }
-    return true;
-}
+struct NameInk {
+    int left=::at1::native_ui::speaker_box_width,right=0;
+    bool append(const at1_text::Tile &tile,int pen) {
+        // The 24px tile starts one row above the header. Keep that baseline
+        // and room for the one-pixel outline, including descenders.
+        for(int y=0;y<24;++y)for(int x=0;x<24;++x)
+            if((tile[y*12+x/2]>>((x%2)*4))&15) {
+                if(y<2)return false;
+                left=std::min(left,pen+x);right=std::max(right,pen+x+1);
+            }
+        return true;
+    }
+    std::optional<int> center16() const {
+        namespace src=::at1::ui_coordinates::source;
+        constexpr int width=::at1::native_ui::speaker_box_width;
+        if(left>=right)return {};
+        const auto offset=src::dock_group({(left-1)*16,0,(right+1)*16,1},
+                                         {0,0,width*16,1},src::AxisDock{::at1::ui_coordinates::Edge::center});
+        if(!offset)return {};
+        return offset->dx16;
+    }
+};
 }
 bool configure(const std::filesystem::path &package,std::span<const std::uint8_t> elf,
                at1_text::Mode mode,const at1_text::NativeFontConfig &font,std::string &error) {
@@ -151,7 +162,7 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
         if(row.target==row.original)row.target.clear();
         if(row.target.empty())continue;
         require(row.target.size()>1 && row.target.back()==0 && row.target.size()%2==1,"name ordinary target bounds");
-        unsigned pen=0,ink=0;
+        int pen=0;NameInk ink;
         for(std::size_t i=0;i+1<row.target.size();i+=2) {
             const auto c=scalar(std::uint16_t(row.target[i]*256+row.target[i+1]));require(c!=0,"name target must contain only translated ordinary glyphs");
             row.text.push_back(c);
@@ -160,11 +171,16 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
                 require(font.proportional,"name presentation requires the shared proportional UI font");
                 require(at1_text::rasterize_translated_glyph(c,font,tile,why,&m),why.c_str());
                 require(m.advance>0 && m.advance<=24 && m.ink_right>=0 && m.ink_right<=24,"name font metrics");
-                require(outline_fits(tile,pen),"name outline would leave original 116x24 header");
-                ink=std::max(ink,pen+unsigned(m.ink_right));pen+=unsigned(m.advance);
+                require(ink.append(tile,pen),"name outline would leave original 116x24 header");
+                pen+=m.advance;
             }
         }
-        require(pen<=116 && ink<=115,"outlined name does not fit original 116x24 header");
+        if(mode==at1_text::Mode::present) {
+            const auto offset=ink.center16();
+            require(pen<=::at1::native_ui::speaker_box_width && offset.has_value(),
+                    "outlined name does not fit original 116x24 header");
+            row.center_offset16=*offset;
+        }
         // Immutable shadow, not a mutation of record 2 or the original ELF. Its
         // source pointer deliberately remains native; UI owns substitution and
         // proportional advances in the native type15 stack-local text object.
@@ -265,12 +281,12 @@ bool observe(Cpu &c,std::uint32_t pc) {
     if(!pointer || !equal(pointer,state.descriptor) || sp<2224 ||
        state.draws.size()>=16 || std::any_of(state.draws.begin(),state.draws.end(),
            [=](const auto &d){return d.entry_sp==sp;})) {++stats.refusals;return false;}
+    const auto x16=c.r[6].w[0]+std::uint32_t(x*16+row.center_offset16);
     state.draws.push_back({sp,s,pointer+row.blob_offset,c.r[4].w[0],
-        c.r[6].w[0]+std::uint32_t(x*16),c.r[7].w[0]+6*16,unsigned(selected-state.rows.data()),0,ld8(0xc265dc)});
+        x16,c.r[7].w[0]+6*16,unsigned(selected-state.rows.data()),0,ld8(0xc265dc)});
     c.r[5].sd[0]=pointer+row.blob_offset;
-    // Preserve the native left/right header box position. The list retains its
-    // own saved origin; only this record's volatile argument is adjusted.
-    c.r[6].sd[0]=static_cast<std::int32_t>(c.r[6].w[0]+std::uint32_t(x*16));
+    // Keep the header and its left/right slot; center only this record's ink.
+    c.r[6].sd[0]=static_cast<std::int32_t>(x16);
     ++stats.redirected;return false;
 }
 bool next_pass(Cpu &c) {

@@ -49,7 +49,7 @@ def test_late_material_owner(tmp_path):
                         image,late.SITES['0009'])
     receipt, output = tmp_path/'binding.json', tmp_path/'aot-out'
     command=[sys.executable,root/pipe.COMPOSER]
-    options=['--elf',elf,'--input',prior,'--binding',receipt]
+    options=['--qualification','--elf',elf,'--input',prior,'--binding',receipt]
     env = {**os.environ,'PYTHONPATH':str(TOOLS)}
     subprocess.run([*command,'snapshot',*options],env=env,check=True,timeout=120)
     subprocess.run([*command,'apply',*options,'--output',output],env=env,check=True,timeout=120)
