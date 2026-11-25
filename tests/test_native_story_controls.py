@@ -117,7 +117,11 @@ class LayoutTests(unittest.TestCase):
             with self.assertRaises(ValueError): comp.layout(raw, 13, 3)
 
 
-@unittest.skipUnless(ELF.is_file() and GENERATED.is_dir(), 'private retail fixtures unavailable')
+@unittest.skipUnless(ELF.is_file() and GENERATED.is_dir() and all((PRIVATE/name).is_file() for name in (
+    'localization/retail-catalog.json',
+    'localization/ru-opening/delivery/opening-ru.overlay.json',
+    'retail-files/SLPS_256.04', 'retail-files/RPK.BIN')),
+    'exact retail AOT, source ELF/RPK, catalog and opening overlay required')
 class RetailTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -172,6 +172,8 @@ bool pull_native_capture_page(std::uint8_t*,unsigned,unsigned){std::abort();}
 void reset_title(){std::abort();}
 void reset_downloads(bool){std::abort();}
 void draw_fmv(const State &,const Vertex (&)[2],std::shared_ptr<const at1::hd::Image>){std::abort();}
+// The separate new-game RGB24-band route is outside this title witness.
+bool draw_authored_rgb24_band(const State &,const Vertex *,std::span<const std::uint8_t>){std::abort();}
 }
 
 int main(int argc,char **argv) {
