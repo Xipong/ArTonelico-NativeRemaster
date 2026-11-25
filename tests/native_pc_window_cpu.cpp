@@ -118,7 +118,10 @@ int main() {
         Fixture f(display);
         if(failure==0)f.cpu.r[28].d[0]^=4;
         if(failure==1)accept=false;
-        if(failure==2)page::write<std::uint8_t>(f.list+28,0);
+        if(failure==2) {
+            assert(page::read<std::uint32_t>(f.list+28)==0);
+            page::write<std::uint8_t>(f.list+28,1); // corrupt the current record's reserved zero
+        }
         if(failure==3)font_ok=false;
         if(failure==4)page::write<std::uint8_t>(f.binding.fade,64);
         const std::vector before(ps2::g_ram+f.header,ps2::g_ram+f.header+page::extra_bytes);
