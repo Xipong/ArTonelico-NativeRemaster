@@ -30,6 +30,10 @@ struct WGPURenderPassEncoderImpl {
 };
 
 namespace fake {
+// The GPU is free to schedule independent IMAGE records in a dispatch in any
+// order. The planner scenario exercises a second legal order at this boundary.
+bool reverse_upload_records = false;
+
 using namespace ps2::gs;
 using namespace ps2::gs::gpu;
 int checks = 0, submits = 0, cache_writes = 0, uploads = 0, cluts = 0, copies = 0;
@@ -108,7 +112,8 @@ void compute(WGPUBindGroup group, WGPUComputePipeline pipeline, std::uint32_t of
         raster_palettes.push_back(std::move(raw));
     } else if (kind == kUpload) {
         ++uploads;
-        for (std::uint32_t j = 0; j < prm(1); ++j) {
+        for (std::uint32_t i = 0; i < prm(1); ++i) {
+            const auto j = reverse_upload_records ? prm(1) - 1 - i : i;
             const std::uint32_t r = prm(0) + j * 12;
             const auto rec = [&](std::uint32_t n) { return word(data, r + n); };
             WGPUBuffer source = group->buffers[(rec(10) & 0x80000000u) ? 6 : 3];

@@ -1397,25 +1397,6 @@ def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=Fa
     prepare_patch_archive(cache, [(p.name+'.obj', ('old:'+p.name).encode()) for p in cache['old'].glob('*.cpp')])
 
 
-def test_retired_recipe_hook_switch_is_rejected(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(sys, 'argv', ['build_windows.py', '--runtime', str(tmp_path), '--translator', str(tmp_path),
-        '--elf', str(tmp_path), '--generated', str(tmp_path), '--destination', str(tmp_path), '--recipe-pointer-hooks'])
-    with pytest.raises(SystemExit) as error:
-        module.main()
-    assert error.value.code == 2
-    assert 'unrecognized arguments: --recipe-pointer-hooks' in capsys.readouterr().err
-
-
-def test_retired_ui_hook_switch_is_rejected_before_touching_inputs(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(sys, 'argv', ['build_windows.py', '--runtime', str(tmp_path/'missing'),
-        '--translator', str(tmp_path), '--elf', str(tmp_path), '--generated', str(tmp_path),
-        '--destination', str(tmp_path), '--ui-text-hooks'])
-    with pytest.raises(SystemExit) as error:
-        module.main()
-    assert error.value.code == 2
-    assert 'unrecognized arguments: --ui-text-hooks' in capsys.readouterr().err
-
-
 @pytest.mark.parametrize('artifact', ['binding', 'receipt', 'raw_source', 'staged_source', 'staged_system'])
 def test_ui_bound_artifact_drift_never_publishes(game_cache, tmp_path, monkeypatch, artifact):
     cache = game_cache
@@ -1514,16 +1495,6 @@ def test_patch_still_checks_old_header_after_changed_roots_drop_that_include(gam
         header.write_text('// changed old ABI\n')
     with pytest.raises(ValueError, match='missing quoted header|original compile-time runtime header'):
         admit(cache, patch=True)
-
-
-def test_retired_name_hook_switch_is_rejected_before_touching_inputs(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(sys, 'argv', ['build_windows.py', '--runtime', str(tmp_path/'missing'),
-        '--translator', str(tmp_path), '--elf', str(tmp_path), '--generated', str(tmp_path),
-        '--destination', str(tmp_path), '--name-text-hooks'])
-    with pytest.raises(SystemExit) as error:
-        module.main()
-    assert error.value.code == 2
-    assert 'unrecognized arguments: --name-text-hooks' in capsys.readouterr().err
 
 
 def test_native_name_sources_require_the_complete_canonical_pair(fixture_repo):

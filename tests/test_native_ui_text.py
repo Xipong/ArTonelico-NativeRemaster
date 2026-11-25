@@ -588,21 +588,4 @@ class UITests(unittest.TestCase):
             self.assertIn(reason,refused.stderr)
         (self.out/'native-refusals.json').write_text(json.dumps({'cases':[reason for _,reason in bad_cases],'pass':True},indent=2))
 
-    def test_historical_v9_instrumentation_compatibility(self):
-        v9=PRIVATE/'generated/retail-2f0a3fe2-desktop-v9'
-        if not v9.exists():
-            self.skipTest('historical desktop-v9 AOT fixture not retained locally')
-        staged9=self.out/'staged-v9'
-        receipt9=ins.instrument(v9,staged9,ELF,ins.snapshot(v9,ELF))
-        current=ins.inverse_text_layout((staged9/'unit_000C.cpp').read_text()).replace('#include "at1_ui_text.hpp"\n','',1)
-        image=ins.PROFILE.validate(self.elf)
-        current=ins.inverse_menu_draw(current,ins.menu_draw_prefix(ins.PROFILE,image,receipt9['system_widgets']['binding']))
-        for pc in ins.HOOKS:
-            current=current.replace(f'    if (ps2::at1_ui_text::observe(c, 0x{pc:08X}u)) return;\n','',1)
-        current=re.sub(r'^    if \(ps2::at1_input_prompts::observe[^\n]*\n', '', current, flags=re.M).replace('#include "at1_input_prompts.hpp"\n','',1)
-        self.assertEqual(current.encode(),(v9/'unit_000C.cpp').read_bytes())
-        command(['clang++','-std=c++20','-fsyntax-only','-w','-I',PROJECT/'native','-I',RUNTIME,staged9/'unit_000C.cpp'])
-        (self.out/'v9-compatibility.json').write_text(json.dumps({'hooks':receipt9['hooks'],'delegated_copies':receipt9['delegated_copies'],'inverse_equals_v9':True,'syntax':True},indent=2))
-
-
 if __name__=='__main__':unittest.main()

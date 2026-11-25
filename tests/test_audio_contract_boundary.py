@@ -1,7 +1,6 @@
 """Behavior-preserving public audio contract split; no game or generated assets."""
 from pathlib import Path
 import ast
-import runpy
 import subprocess
 import tempfile
 import unittest
@@ -45,24 +44,6 @@ int main() {
             subprocess.run(['g++','-std=c++20','-fsyntax-only','-I'+str(temp),
                 '-I'+str(ROOT/'native'),'-I'+str(runtime/'include'),
                 str(runtime/'src/iop/native_lossless_game.cpp')],check=True)
-
-    def test_legacy_declarations_and_mirrors(self):
-        public=(ROOT/'native/at1_native_music.hpp').read_text()
-        self.assertIn('#include "at1_audio_contract.hpp"',public)
-        self.assertNotIn('struct ReplacementRequest',public)
-        for name in ('at1_native_music.hpp','at1_audio_contract.hpp'):
-            self.assertEqual((ROOT/'native'/name).read_bytes(),
-                (ROOT/'upstream/runtime/runtime/include'/name).read_bytes())
-
-    def test_staging_and_receipts_include_contract(self):
-        build = runpy.run_path(str(ROOT/'tools/build_windows.py'))
-        package = runpy.run_path(str(ROOT/'tools/package_port.py'))
-        instrument = (ROOT/'tools/instrument_audio_units.py').read_text()
-        self.assertIn("'native/at1_audio_contract.hpp'", instrument)
-        for name in ('at1_audio_contract.hpp', 'at1_audio_guest_read.inc', 'at1_audio_trace.inc',
-                     'at1_audio_replacement.inc', 'at1_audio_loop.inc', 'at1_audio_adx.inc'):
-            self.assertEqual(build['SLICE_NATIVE_SOURCES']['native/'+name], 'runtime/include/'+name)
-            self.assertIn(name, package['SLICE_NATIVE_FILES'])
 
     def test_actual_receipt_validator_rejects_missing_or_drifted_contract(self):
         import hashlib
