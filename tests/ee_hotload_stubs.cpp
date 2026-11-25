@@ -45,6 +45,7 @@ namespace ps2::ee::live { bool translate_missing(std::uint32_t) { std::abort(); 
 // Unrelated optional native subsystems/device state are disabled in this
 // synthetic machine; real EE RAM/CPU, kernel and hardware sections are kept.
 #include "at1_native_resources.hpp"
+#include "at1_native_effect_assets.hpp"
 #include "at1_desktop_pointer.hpp"
 #include "desktop_pointer.hpp"
 #include "at1_fastboot.hpp"
@@ -57,6 +58,11 @@ namespace ps2::ee::live { bool translate_missing(std::uint32_t) { std::abort(); 
 namespace ps2::at1_native_resources {
 Session& session(){static Session s;return s;}
 void Session::state(ps2::state::Stream& s){s.tag("fixture-resource");}
+}
+namespace ps2::at1_native_effect_assets {
+// Public load_state retires renderer-only leases; this fixture admits none.
+Session& session() noexcept {static Session s;return s;}
+void Session::reset() noexcept {}
 }
 namespace ps2::at1_desktop_pointer {
 Coordinator::Coordinator(desktop_input::PointerBridge& t,at1_pointer::Runtime& c,at1_dialogue_pointer::Bridge& d):transport_(t),choice_(c),dialogue_(d){}

@@ -127,9 +127,15 @@ bool fixture_canvas(const at1::native_ui::Canvas &canvas) {
             check(canvas.glyphs.front().x==first_left && canvas.glyphs.front().y==0,
                   "PC caption no longer follows the first plate");
             constexpr int first_row_y=27+(26-14)/2-4;
-            check(std::any_of(canvas.glyphs.begin(),canvas.glyphs.end(),[&](const auto &q){
+            const bool aligned = std::any_of(canvas.glyphs.begin(),canvas.glyphs.end(),[&](const auto &q){
                 return (japanese_pages==5 || q.x==first_left) && q.y==first_row_y;
-            }),"first value row isn't vertically centered on its plate");
+            });
+            if (!aligned) {
+                std::cerr << "JP subpage " << japanese_pages << ", row y=" << first_row_y << ":";
+                for(const auto &q:canvas.glyphs) if(q.y==first_row_y) std::cerr << ' ' << q.x;
+                std::cerr << '\n';
+            }
+            check(aligned,"first value row isn't vertically centered on its plate");
             const auto bit=1u<<japanese_pages;
             if (!(japanese_ink&bit) && !ps2::ld64(0x01800000 - 6144 + 24)) {
                 if (japanese_pages==0) export_ink(canvas,"settings-jp-basic.pgm");

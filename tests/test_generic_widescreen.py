@@ -43,7 +43,7 @@ def main():
         '0011A110 00131E28 00131ED8 0011A1B0 00120C90 00120C98 001329B4 001329C8 '
         '0014D554 00114490 001146EC 0011471C '
         '00120590 001205C0 001209C8 001209D0 0014FCEC 00150118 00150194 001502B0 '
-        '00150304 001503B8 00150438 001504F4 00114914 0011660C 00118B58 001CAD50 001CADB4'.split())
+        '00150304 001503B8 00150438 001504F4 00114914 0011660C 00118B58 001CAD50 001CADB4 001CAE58'.split())
     # Observer hashes authenticate only known wrappers; never strip actual stores.
     observed=ui.instrument_native_list(out['unit_0005.cpp'].decode())
     assert observed.count('.party_panel_xyz(')==out['unit_0005.cpp'].decode().count('.party_panel_xyz(')

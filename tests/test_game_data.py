@@ -8,6 +8,7 @@ import importlib.util
 import json
 from pathlib import Path
 import struct
+from types import SimpleNamespace
 import pytest
 
 P = Path(__file__).resolve().parents[1]
@@ -160,12 +161,13 @@ def test_exporter_validation_refuses_manifest_payload_drift(retail_fixture, tmp_
         gd.validate_game_data_dir(root)
 
 
-def test_builder_atomic_publication_and_read_only_source(retail_fixture, tmp_path):
+def test_builder_atomic_publication_and_read_only_source(retail_fixture, tmp_path, monkeypatch):
     source, elf = retail_fixture
     before = source.read_bytes(), source.stat().st_mtime_ns
     work = tmp_path / 'owned'; work.mkdir()
     destination = tmp_path / 'published'
     receipt = tmp_path / 'import-receipt.json'
+    monkeypatch.setattr(gd.shutil, 'disk_usage', lambda _: SimpleNamespace(free=gd.ISO_BYTES + gd.RESERVE))
     result = gd.build_game_data(source, destination, work, receipt)
     assert result['roundtrip_sha256'] == gd.ISO_SHA256
     assert gd.validate_game_data_dir(destination) == result['payload']
@@ -173,6 +175,17 @@ def test_builder_atomic_publication_and_read_only_source(retail_fixture, tmp_pat
     assert not list(work.iterdir())
     with pytest.raises(ValueError, match='exists'):
         gd.build_game_data(source, destination, work, tmp_path / 'another.json')
+
+
+def test_builder_refuses_free_space_below_required_reserve(retail_fixture, tmp_path, monkeypatch):
+    source, _ = retail_fixture
+    work = tmp_path / 'owned'; work.mkdir()
+    destination = tmp_path / 'published'
+    receipt = tmp_path / 'import-receipt.json'
+    monkeypatch.setattr(gd.shutil, 'disk_usage', lambda _: SimpleNamespace(free=gd.ISO_BYTES + gd.RESERVE - 1))
+    with pytest.raises(ValueError, match='insufficient free space.*10 GiB reserve'):
+        gd.build_game_data(source, destination, work, receipt)
+    assert not destination.exists() and not receipt.exists() and not list(work.iterdir())
 
 
 def test_actual_runtime_elf_identity_remains_authority():

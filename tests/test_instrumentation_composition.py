@@ -284,8 +284,10 @@ def test_current_pipeline_preserves_real_callbacks(composed):
                 prefix += '    ps2::at1_scene_capture::sprite_end(c);\n'
             assert final[name].count(prefix+call) == 1
     assert final['unit_0007.cpp'].count('ps2::at1_battle_pointer::scoped_read(c, ps2::at1_desktop_pointer::session().selector_pressed(') == 1
+    names = modules['name_text']
     for pc, owner in receipts['name_text']['hooks'].items():
-        assert f'L_{pc}:\n    if (ps2::at1_name_text::' in final[owner]
+        hook = {'00116588': names.ENTRY, '00117640': names.FINISH}[pc]
+        assert final[owner].count(f'L_{pc}:\n' + hook) == 1
     report['actual_text_ui_prompt_battle_name_callbacks'] = 'PASS'
     assert final['unit_0000.cpp'].count('session().prepare(c)') == 1
     assert final['unit_0000.cpp'].count('session().finish(c)') == 1
@@ -316,7 +318,7 @@ def test_current_pipeline_preserves_real_callbacks(composed):
     labels = modules['texture_label']
     assert receipts['texture_label']['input']['files'] == {
         p.name: sha(p) for p in stages['authored_effect'].iterdir()}
-    assert final['unit_0005.cpp'].count('L_00116588:\n' + modules['name_text'].ENTRY) == 1
+
     assert final['unit_0005.cpp'].count('L_00116690:\n' + labels.CENTER_INSERTION) == 1
     assert final['unit_0006.cpp'].count(labels.ENTRY + labels.INSERTION) == 1
     text = modules['text']
@@ -445,8 +447,12 @@ def test_page_full_pins_authenticate_composed_selector_without_dropping_hooks(co
     # width producer. Validating the selector must still leave it untouched.
     before, after = receipts['ui_text']['input']['files'], receipts['ui_text']['files']
     assert {owner for owner in before if before[owner] != after[owner]} == {
-        'unit_0005.cpp', 'unit_000C.cpp', 'unit_006E.cpp', 'unit_0073.cpp', 'unit_0085.cpp'}
+        'unit_0005.cpp', 'unit_000C.cpp', 'unit_0026.cpp', 'unit_0027.cpp',
+        'unit_006E.cpp', 'unit_0073.cpp', 'unit_0076.cpp', 'unit_0085.cpp'}
     assert (stages['ui_text']/ui.ATTACK_CAPTION_UNIT).read_text().count(ui.ATTACK_CAPTION_HOOK) == 1
+    for owner, pc in (('0026', '0019BF84'), ('0027', '0019C010'), ('0076', '002D94A8')):
+        text = (stages['texture_label']/f'unit_{owner}.cpp').read_text()
+        assert text.count(f'ps2::at1_ui_text::observe(c, 0x{pc}u);') == 1
     assert (stages['ui_text']/name).read_text() == variants['battle_pointer']
     report['page_full_pin_composition_and_foreign_edit_refusals'] = 'PASS'
 

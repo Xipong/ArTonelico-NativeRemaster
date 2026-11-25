@@ -207,7 +207,8 @@ class NativeSystemPageTests(unittest.TestCase):
             self.assertEqual(ui.inventory(Path(generated)), raw_before)
             self.assertEqual(ui.inventory(folder), before['files'])
             changed = {p for p, digest in receipt['files'].items() if digest != before['files'][p]}
-            self.assertEqual(changed, {'unit_0005.cpp', 'unit_000C.cpp', 'unit_0073.cpp'})
+            self.assertEqual(changed, {'unit_0005.cpp', 'unit_000C.cpp', 'unit_0026.cpp', 'unit_0027.cpp',
+                                       'unit_006E.cpp', 'unit_0073.cpp', 'unit_0076.cpp', 'unit_0085.cpp'})
             original = (output / 'unit_0073.cpp').read_text()
             original = original.removeprefix(ui.system_widget_prefix(receipt['system_widgets']['binding']))
             original = original.removeprefix(ui.system_page_prefix(receipt['system_page']['binding']))
