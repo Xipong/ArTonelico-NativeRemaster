@@ -626,17 +626,24 @@ struct ResidentTransfer {
 };
 struct ResidentTextures {
     struct Entry {
-        std::shared_ptr<const at1::hd::Image> image;
+        // The GPU buffer owns the resident bytes. Keeping a strong CPU image
+        // here would prevent the bounded DDS cache from evicting it, and a
+        // larger replacement could never reach this owner's rollover path.
+        std::weak_ptr<const at1::hd::Image> image;
         std::uint64_t generation{}, serial{}, offset{};
     };
     WGPUBuffer buffer=nullptr;
     std::uint64_t capacity{}, used{};
     bool rollover{};
     std::unordered_map<std::string,Entry> entries;
+    // Localization aliases share immutable CPU blocks while retaining their
+    // own Image geometry and sampling policy. Index only retained payloads;
+    // a key replacement can leave a stale hint, so validate its owner below.
+    std::unordered_map<const std::uint32_t *,std::string> payload_keys;
     std::vector<ResidentTransfer> transfers;
 
     void clear_entries() {
-        entries.clear();used=0;rollover=false;
+        entries.clear();payload_keys.clear();used=0;rollover=false;
     }
     void finish_submit() {
         transfers.clear();
@@ -653,15 +660,34 @@ struct ResidentTextures {
         const auto found=entries.find(image->key);
         if(found!=entries.end()) {
             const auto &e=found->second;
-            const auto &old=*e.image;
-            const bool exact=e.generation==generation && (e.image==image ||
-                (old.width==image->width && old.height==image->height && old.format==image->format &&
-                 old.art_profile==image->art_profile && old.blocks==image->blocks));
+            const auto old=e.image.lock();
+            const bool exact=old && e.generation==generation && (old==image ||
+                (old->width==image->width && old->height==image->height && old->format==image->format &&
+                 old->art_profile==image->art_profile && old->blocks==image->blocks));
             if(exact) {
                 // Only an earlier encoder can have initialized this range.
                 // Same-submit dedup normally never calls this a second time.
                 if(e.serial!=serial)transfers.push_back({at,e.offset,bytes,false,title_id});
                 return;
+            }
+        }
+        const auto alias=payload_keys.find(image->blocks.data());
+        if(alias!=payload_keys.end()) {
+            const auto retained=entries.find(alias->second);
+            if(retained!=entries.end()) {
+                const auto &e=retained->second;
+                const auto owner=e.image.lock();
+                if(owner && e.generation==generation && owner->blocks.data()==image->blocks.data() &&
+                   owner->blocks.size()==image->blocks.size()) {
+                    // Copy the lease before replacing a key: each alias still
+                    // owns its descriptor, but consumes no additional GPU bytes.
+                    const Entry shared{image,generation,e.serial,e.offset};
+                    entries.insert_or_assign(image->key,shared);
+                    // A cold alias in this submit keeps its ordinary upload.
+                    // Later submissions can use the initialized resident range.
+                    if(shared.serial!=serial)transfers.push_back({at,shared.offset,bytes,false,title_id});
+                    return;
+                }
             }
         }
         if(bytes>capacity-used) {rollover=true;return;}
@@ -671,6 +697,10 @@ struct ResidentTextures {
         entries.insert_or_assign(image->key,Entry{image,generation,serial,used});
         transfers.push_back({at,used,bytes,true,title_id});
         used+=bytes;
+        // This optional index may allocate. Publish it only after the cold
+        // transfer owns the bytes, so a failed insertion cannot expose an
+        // uninitialized resident entry or change the ordinary upload fallback.
+        payload_keys.insert_or_assign(image->blocks.data(),image->key);
     } catch(const std::bad_alloc &) {
         // The arena still contains this exact payload. Optional residency
         // must not affect draw admission or its replacement precedence.
@@ -816,6 +846,16 @@ struct Range {
     }
 };
 
+// Transfer and texture addresses wrap in the same 4 MiB VRAM. Range also
+// describes non-VRAM arenas, so keep its ordinary interval predicate intact.
+bool vram_overlaps(const Range &a, const Range &b) {
+    if (a.hi<=a.lo || b.hi<=b.lo) return false;
+    const auto na=a.hi-a.lo, nb=b.hi-b.lo;
+    if (na>=kMemorySize || nb>=kMemorySize) return true;
+    constexpr auto mask=std::uint64_t(kMemorySize-1);
+    return ((b.lo-a.lo)&mask)<na || ((a.lo-b.lo)&mask)<nb;
+}
+
 // One authenticated movie generation per physical bank. The guest can scan
 // the previous bank while the next complete kick writes the other bank.
 struct FmvPicture {
@@ -849,6 +889,10 @@ struct RasterSeal {
     native_video::SceneExtent raster{};
     bool wide = false;
     bool classic_raster = false;
+    // A content generation can survive several scanout tokens before a bank
+    // flip. Keep its original frame for the certified movie's ownership link,
+    // and track token continuity separately while its exact RGB stays intact.
+    std::uint64_t last_source_frame = 0;
 } g_raster_seal;
 
 void fmv_written(const Range &r) {
@@ -1671,10 +1715,14 @@ void scene_rgb_reset() {
 }
 
 void mark_rendered(const Range &r) {
+    if (r.hi<=r.lo) return;
     fmv_written(r);
     dense_effect_written(r);
-    for (std::uint64_t at = r.lo; at < r.hi; at += 8192) g_rendered[(at >> 13) & 511u] = true;
-    if (!g_pc_scene || r.hi<=r.lo) return;
+    // TBP/DBP can start between page boundaries. Include the trailing partial
+    // page as well, including a physical 4 MiB wrap.
+    const auto first=r.lo>>13, last=(r.hi-1)>>13;
+    for (auto page=first; page<=last && page-first<512; ++page) g_rendered[page&511u] = true;
+    if (!g_pc_scene) return;
     g_scene_rgb_uploads.invalidate(r.lo,r.hi);
     // IMAGE data can arrive in chunks. If a writer intervenes after a prefix,
     // completion cannot certify that prefix again. Earlier queued writers may
@@ -1690,8 +1738,10 @@ void mark_rendered(const Range &r) {
 }
 
 bool rendered(const Range &r) {
-    for (std::uint64_t at = r.lo; at < r.hi; at += 8192)
-        if (g_rendered[(at >> 13) & 511u]) return true;
+    if (r.hi<=r.lo) return false;
+    const auto first=r.lo>>13, last=(r.hi-1)>>13;
+    for (auto page=first; page<=last && page-first<512; ++page)
+        if (g_rendered[page&511u]) return true;
     return false;
 }
 
@@ -2162,13 +2212,38 @@ struct Decode {
 constexpr std::size_t kDecodeBatchLimit = kParamStride / 16 - 1;
 std::vector<Decode> g_decodes;   // the decodes this batch dispatches
 std::vector<Decode> g_assigned;  // every decoded texture a setup of this batch reads, dispatched or kept, for setups that share it
+std::vector<std::uint32_t> g_assigned_slots; // open-addressed indices into g_assigned; storage reused between batches
 std::vector<double> g_setup_taps;  // per setup of the batch: pixels in the boxes of its shapes (plan_decodes, filled when first asked)
 std::vector<bool> g_native_surface_setups;
+
+constexpr int kDecodeKey[] = {12, 13, 14, 15, 16, 17, 20, 22};
+constexpr std::size_t kDecodeIndexThreshold = 128;
+
+std::uint32_t decode_assignment_hash(const std::uint32_t *w) {
+    std::uint64_t hash = w[0] & 32768u;
+    for (int k : kDecodeKey) hash = mix64(hash, w[k]);
+    return static_cast<std::uint32_t>(hash);
+}
+
+// Keep the cold construction outside the per-setup admission loop so small
+// and highly shared batches retain its compact scalar path.
+[[gnu::noinline]] void index_assigned_decodes(const Batch &b, std::uint32_t setups) {
+    std::size_t slots = 128;
+    while (slots < std::size_t(setups) * 2) slots *= 2;
+    g_assigned_slots.assign(slots, ~0u);
+    const auto mask = static_cast<std::uint32_t>(slots - 1);
+    for (std::uint32_t j = 0; j < g_assigned.size(); ++j) {
+        auto slot = decode_assignment_hash(b.setups.data() + g_assigned[j].setup * kSetupWords) & mask;
+        while (g_assigned_slots[slot] != ~0u) slot = (slot + 1) & mask;
+        g_assigned_slots[slot] = j;
+    }
+}
 
 void plan_decodes(std::uint32_t prims) {
     Batch &b = g_batch;
     g_decodes.clear();
     g_assigned.clear();
+    g_assigned_slots.clear();
     g_setup_taps.clear();
     if (!g_decode) return;
     const bool big = prims > kDecodePrims, cache = g_dec_on;
@@ -2185,7 +2260,8 @@ void plan_decodes(std::uint32_t prims) {
                 g_native_surface_setups[shape[0]] = true;
         }
     } else g_native_surface_setups.clear();
-    static const int kKey[] = {12, 13, 14, 15, 16, 17, 20, 22};
+    std::uint32_t *assignment_slots = nullptr;
+    std::uint32_t assignment_mask = 0;
     for (std::uint32_t i = 0; i < setups; ++i) {
         std::uint32_t *w = b.setups.data() + i * kSetupWords;
         if (!(w[0] & 2u) || (!g_native_surface_setups.empty() && g_native_surface_setups[i])) continue;
@@ -2194,19 +2270,40 @@ void plan_decodes(std::uint32_t prims) {
         const auto inside = [](std::uint32_t mode, std::uint32_t region, std::uint32_t size) { return mode < 2 || ((region & 0x3FFu) < (1u << size) && (region >> 16) < (1u << size)); };
         // every set-up checks its own clamp or repeat region against the texture, also one that would share a decode (it reads past it otherwise)
         if (!inside(mu, w[18], tw) || !inside(mv, w[19], th)) continue;
-        bool shared = false;
-        for (const Decode &d : g_assigned) {
+        const auto same_texture = [&](const Decode &d) {
             const std::uint32_t *o = b.setups.data() + d.setup * kSetupWords;
             bool same = (o[0] & 32768u) == (w[0] & 32768u);
-            for (int k : kKey) same = same && o[k] == w[k];
-            if (same) {
-                w[24] = d.offset;
-                shared = true;
-                break;
+            for (int k : kDecodeKey) same = same && o[k] == w[k];
+            return same;
+        };
+        bool shared = false;
+        std::uint32_t assignment_slot = ~0u;
+        if (!assignment_slots) {
+            for (const Decode &d : g_assigned) if (same_texture(d)) {
+                w[24] = d.offset; shared = true; break;
+            }
+        } else {
+            assignment_slot = decode_assignment_hash(w) & assignment_mask;
+            while (assignment_slots[assignment_slot] != ~0u) {
+                const auto &d = g_assigned[assignment_slots[assignment_slot]];
+                if (same_texture(d)) { w[24] = d.offset; shared = true; break; }
+                assignment_slot = (assignment_slot + 1) & assignment_mask;
             }
         }
         if (shared) continue;
         const std::uint32_t words = 1u << (tw + th);
+        const auto remember = [&](std::uint32_t offset) {
+            const auto assigned = static_cast<std::uint32_t>(g_assigned.size());
+            g_assigned.push_back({i, offset, words});
+            if (assignment_slots) assignment_slots[assignment_slot] = assigned;
+            else if (g_assigned.size() == kDecodeIndexThreshold && setups > kDecodeIndexThreshold) {
+                // Shared batches keep the cheap scan; only successful,
+                // distinct admissions build a half-full exact-key index.
+                index_assigned_decodes(b, setups);
+                assignment_slots = g_assigned_slots.data();
+                assignment_mask = static_cast<std::uint32_t>(g_assigned_slots.size() - 1);
+            }
+        };
         // Decoding costs the chip about one read per texel of the whole texture, reading in place about one per tap of the pixels that use it.
         // A texture whose shapes cover few pixels is read in place, as a small batch's are (the same texels either way): Silent Hill 2 draws
         // its 512 x 512 palette pages with a few pixels per set-up and many palettes, and decoded 6 to 8 million texels a frame for that.
@@ -2241,7 +2338,7 @@ void plan_decodes(std::uint32_t prims) {
                     found->used = g_serial;
                     found->batch = g_dec_batch;
                     w[24] = found->offset;
-                    g_assigned.push_back({i, found->offset, words});
+                    remember(found->offset);
                     continue;
                 }
                 if (!big) continue;
@@ -2267,7 +2364,7 @@ void plan_decodes(std::uint32_t prims) {
                     g_dec_count.decoded_words += words;
                     w[24] = offset;
                     g_decodes.push_back({i, offset, words});
-                    g_assigned.push_back({i, offset, words});
+                    remember(offset);
                     continue;
                 }
                 ++g_dec_count.refused;
@@ -2285,7 +2382,7 @@ void plan_decodes(std::uint32_t prims) {
         g_dec_count.picture_words += words;
         w[24] = kCachedWords + g_decoded_used;
         g_decodes.push_back({i, w[24], words});
-        g_assigned.push_back({i, w[24], words});
+        remember(w[24]);
         g_decoded_used += words;
     }
 }
@@ -2381,11 +2478,21 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
     if (g_title_backdrop.batch || g_batch_reads.empty()) return 0;
     const Range fb = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
     const Range z = pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
-    const auto written = [&](const Range &t) { return t.overlaps(fb.lo, fb.hi) || (b.zwrite && t.overlaps(z.lo, z.hi)); };
+    const auto written = [&](const Range &t) { return vram_overlaps(t, fb) || (b.zwrite && vram_overlaps(t, z)); };
     bool any = false;
     for (const Range &t : g_batch_reads) any = any || written(t);
     if (!any) return 0;
     Range shared;
+    const auto physical = [](const Range &r) {
+        std::array<Range,2> parts{};
+        if (r.hi<=r.lo) return parts;
+        const auto bytes=r.hi-r.lo;
+        if (bytes>=kMemorySize) { parts[0]={0,kMemorySize}; return parts; }
+        const auto lo=r.lo&(kMemorySize-1u), hi=lo+bytes;
+        parts[0]={lo,std::min<std::uint64_t>(hi,kMemorySize)};
+        if (hi>kMemorySize) parts[1]={0,hi-kMemorySize};
+        return parts;
+    };
     for (std::uint32_t i = 0; i < prims; ++i) {
         const std::uint32_t *rec = b.prims.data() + i * kPrimWords;
         const std::uint32_t *setup = b.setups.data() + rec[0] * kSetupWords;
@@ -2400,8 +2507,18 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
             const Range levels = mip_range(setup, mip, top);
             t.add(levels.lo, levels.hi);
         }
-        for (const Range *w : {&fb, b.zwrite ? &z : nullptr})
-            if (w && t.overlaps(w->lo, w->hi)) shared.add(std::max(t.lo, w->lo), std::min(t.hi, w->hi));
+        for (const Range *w : {&fb, b.zwrite ? &z : nullptr}) {
+            if (!w || !vram_overlaps(t,*w)) continue;
+            if (t.hi<=kMemorySize && w->hi<=kMemorySize) {
+                shared.add(std::max(t.lo,w->lo),std::min(t.hi,w->hi));
+                continue;
+            }
+            // The shader snapshots physical word offsets. Intersect both
+            // wrapped pieces before joining their bounded copy envelope.
+            for (const auto &read:physical(t)) for (const auto &write:physical(*w))
+                if (read.overlaps(write.lo,write.hi))
+                    shared.add(std::max(read.lo,write.lo),std::min(read.hi,write.hi));
+        }
     }
     if (shared.lo >= shared.hi) return 0;
     lo = static_cast<std::uint32_t>(std::min<std::uint64_t>(shared.lo, kMemorySize) / 4);
@@ -3153,11 +3270,11 @@ bool batch_conflict(const Range &r, bool clut) {
         return writes_source(b.fbp, b.fpsm) || (b.zwrite && writes_source(b.zbp, b.zpsm));
     }
     batch_ranges();
-    if (b.fb_range.overlaps(r.lo, r.hi)) return true;
-    if (b.zte && b.z_range.overlaps(r.lo, r.hi)) return true;
+    if (vram_overlaps(b.fb_range, r)) return true;
+    if (b.zte && vram_overlaps(b.z_range, r)) return true;
     if (!clut)
         for (const Range &t : g_batch_reads)
-            if (t.overlaps(r.lo, r.hi)) return true;
+            if (vram_overlaps(t, r)) return true;
     return false;
 }
 
@@ -3338,14 +3455,23 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
     op.rect_unaliased = op.range.hi <= kMemorySize && op.x1 < std::min(pitch, 2048u) && op.y1 < 2048u;
     queue_pre(op);
     hd_bind_sources();
-    const auto uploaded = std::span<const std::uint8_t>(bytes, n);
-    if (g_pc_scene && !op.rect_unaliased) {
-        // A single GPU dispatch can alias itself; the CPU loop's last value
-        // is not authoritative. Invalidate only its possible physical writes.
-        for_each_copy_write_range(im.dbp,im.dbw,im.dpsm,int(op.x0),int(op.y0&2047u),
-            int(op.x1-op.x0+1),int(op.y1-op.y0+1),[&](const Range &r) { g_hd.invalidate(r.lo,r.hi,fringe_transfer_mask(im.dpsm)); });
-    } else g_hd.upload(op.rec, uploaded);
-    if (g_battle_probe.tracking()) g_battle_probe.upload(op.rec, uploaded);
+    if (hd_tracking()) {
+        const auto uploaded = std::span<const std::uint8_t>(bytes, n);
+        if (!op.rect_unaliased) {
+            // A single GPU dispatch can alias itself; the CPU loop's last value
+            // is not authoritative for either texture witness, with or without a
+            // native scene. Invalidate only its possible physical write bitplanes.
+            for_each_copy_write_range(im.dbp,im.dbw,im.dpsm,int(op.x0),int(op.y0&2047u),
+                int(op.x1-op.x0+1),int(op.y1-op.y0+1),[&](const Range &r) {
+                    const auto mask=fringe_transfer_mask(im.dpsm);
+                    g_hd.invalidate(r.lo,r.hi,mask);
+                    g_battle_probe.invalidate(r.lo,r.hi,mask);
+                });
+        } else {
+            g_hd.upload(op.rec, uploaded);
+            if (g_battle_probe.tracking()) g_battle_probe.upload(op.rec, uploaded);
+        }
+    }
     if (g_dec_on) id_upload(op.rec, source ? mix64(g_cache_uid, 0xCAC4Eull) : n < kCacheMinBytes ? bytes_id(bytes, n) : fresh_id());  // after queue_pre flushed readers of the old bytes
     im.done += pixels;
     return used;
@@ -7130,7 +7256,9 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
             // The same holds for a 24-bit colour buffer: write_frame (gs.wgsl) keeps bits 24 to 31 of a PSMCT24 word. Gundam vs. Zeta Gundam
             // keeps its font in the upper byte of its 24-bit colour buffer and reads it in thousands of small draws per menu frame (docs/gvz.md).
             const bool fb_untouched = upper_byte && b.fpsm == PSMCT24;
-            const auto written = [&](const Range &t) { return (!fb_untouched && t.overlaps(b.fb_range.lo, b.fb_range.hi)) || (b.zwrite && !z_untouched && t.overlaps(b.z_range.lo, b.z_range.hi)); };
+            // A later reader needs the preceding physical VRAM version even
+            // when either logical range crosses the end of memory.
+            const auto written = [&](const Range &t) { return (!fb_untouched && vram_overlaps(t, b.fb_range)) || (b.zwrite && !z_untouched && vram_overlaps(t, b.z_range)); };
             int rect[4];
             if (written(tex) && cache.mip_top) {
                 // The rectangle and word-set tests below know only the base level: a shape that reads other levels too is cut off whenever any level was drawn on.
@@ -7142,7 +7270,7 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
                 const bool exact_ok = prim == 6 && !shares_frame(setup, b);
                 const auto exact_join = [&]() {
                     Range reads;
-                    return exact_clear(rec, setup, minx, miny, maxx, maxy, reads) && !(b.zwrite && !z_untouched && reads.overlaps(b.z_range.lo, b.z_range.hi));
+                    return exact_clear(rec, setup, minx, miny, maxx, maxy, reads) && !(b.zwrite && !z_untouched && vram_overlaps(reads, b.z_range));
                 };
                 if (!texel_rect(setup, v, count, prim, fst, rect)) {
                     if (!exact_ok || !exact_join()) {
@@ -7154,8 +7282,8 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
                     const bool small = rect[2] - rect[0] < 64 && rect[3] - rect[1] < 64;
                     const bool cached = b.texflushes == g_texflushes && small && shares_frame(setup, b);
                     const bool same = shares_frame(setup, b);
-                    const bool frame = !cached && (same ? drawn_under(b, rect) : used.overlaps(b.fb_range.lo, b.fb_range.hi));
-                    const bool zhit = b.zwrite && !z_untouched && used.overlaps(b.z_range.lo, b.z_range.hi);
+                    const bool frame = !cached && (same ? drawn_under(b, rect) : vram_overlaps(used, b.fb_range));
+                    const bool zhit = b.zwrite && !z_untouched && vram_overlaps(used, b.z_range);
                     if ((frame || zhit) && !(frame && !zhit && exact_ok && exact_join())) {
                         if (g_batch_log_frame > 1 && frame_count() == g_batch_log_frame) {
                             int hit = -1;
@@ -7252,9 +7380,9 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
         if (texel_rect(setup, v, count, prim, fst, rect)) {
             const Range used = region(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3]);
             const bool drawn = rendered(pages(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3]));
-            const bool pending = !b.prims.empty() && used.overlaps(b.fb_range.lo, b.fb_range.hi);
+            const bool pending = !b.prims.empty() && vram_overlaps(used, b.fb_range);
             if(exact_candidate && drawn && !pending && used.hi<=kMemorySize &&
-                !used.overlaps(b.fb_range.lo,b.fb_range.hi)) {
+                !vram_overlaps(used,b.fb_range)) {
                 const auto source_pages=pages(setup[12],setup[13],setup[14],rect[0],rect[1],rect[2],rect[3]);
                 bool owned=source_pages.lo<source_pages.hi && source_pages.hi<=kMemorySize;
                 for(auto at=source_pages.lo;owned && at<source_pages.hi;at+=8192) owned=g_rendered[at>>13];
@@ -7792,20 +7920,25 @@ void local_copy(const State &s) {
                                       std::uint32_t(pos)&2047u,std::uint32_t(pos>>16)&2047u,w,h};
         const std::uint32_t to[8] = {std::uint32_t(buf>>32)&16383u,std::uint32_t(buf>>48)&63u,std::uint32_t(buf>>56)&63u,
                                     std::uint32_t(pos>>32)&2047u,std::uint32_t(pos>>48)&2047u,w,h,std::uint32_t(pos>>59)&3u};
-        if (g_hd.tracking()) {
-            std::uint32_t pw, ph;
-            page_size(dpsm,pw,ph);
-            const auto pitch = std::max(1u,dbw*64/pw)*pw;
-            const auto bytes = pages(dbp,dbw,dpsm,dx,dy,dx+w-1,dy+h-1);
-            // Copy dispatches are ordered, but duplicate destinations are
-            // not, and a copy clipped by scratch has no full CPU witness.
-            const auto pixels = std::uint64_t(w)*h;
-            if (g_pc_scene && (dx+w > std::min(2048u,pitch) || dy+h > 2048u || bytes.hi > kMemorySize ||
-                pixels > (2u<<20) || pixels*g_scale*g_scale > std::uint64_t(g_copy_words)+2ull*g_field_words)) {
-                destination([&](const Range &r) { g_hd.invalidate(r.lo,r.hi,fringe_transfer_mask(dpsm)); });
-            } else g_hd.local_copy(from,to);
+        std::uint32_t pw, ph;
+        page_size(dpsm,pw,ph);
+        const auto pitch = std::max(1u,dbw*64/pw)*pw;
+        const auto bytes = pages(dbp,dbw,dpsm,dx,dy,dx+w-1,dy+h-1);
+        // Copy dispatches are ordered, but duplicate destinations are not,
+        // and a copy clipped by scratch has no full CPU witness. Both shadow
+        // owners must refuse it independently of the chosen scene route.
+        const auto pixels = std::uint64_t(w)*h;
+        if (dx+w > std::min(2048u,pitch) || dy+h > 2048u || bytes.hi > kMemorySize ||
+            pixels > (2u<<20) || pixels*g_scale*g_scale > std::uint64_t(g_copy_words)+2ull*g_field_words) {
+            destination([&](const Range &r) {
+                const auto mask=fringe_transfer_mask(dpsm);
+                g_hd.invalidate(r.lo,r.hi,mask);
+                g_battle_probe.invalidate(r.lo,r.hi,mask);
+            });
+        } else {
+            g_hd.local_copy(from,to);
+            g_battle_probe.local_copy(from,to);
         }
-        if (g_battle_probe.tracking()) g_battle_probe.local_copy(from,to);
     }
     if (g_dec_on) destination([](const Range &to) { stamp_pages(to, true); });
     const std::uint32_t read = push_params({static_cast<std::uint32_t>(buf) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 16) & 0x3Fu, static_cast<std::uint32_t>(buf >> 24) & 0x3Fu,
@@ -8929,7 +9062,7 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
     // Reuse only the immutable seal, not working color/depth or the new film.
     const auto *other_bank=movie_layout ? fmv_bank(src.fbp==0 ? kFmvBankB : 0) : nullptr;
     const bool same_seal = bank_layout && !g_bench.configured &&
-        prior.frame && source_frame > prior.frame && source_frame - prior.frame == 1 &&
+        prior.frame && source_frame > prior.last_source_frame && source_frame - prior.last_source_frame == 1 &&
         src.fbp==prior.bp && src.psm==prior.psm && prior.pixels==g_scene_pixels && g_scene_group && g_blit_layout &&
         !g_fmv_seal.group && !g_dense_classic_to_seal &&
         g_surface_width==prior.surface_w && g_surface_height==prior.surface_h &&
@@ -8997,10 +9130,17 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
                 hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
                 hw::scene_seal(g_scene_pixels, static_cast<std::uint32_t>(pitch));
             }
-            if (bank_layout && !movie && !movie_hold && source_frame && !src.movie_observed && !g_bench.configured &&
+            if (movie_hold) {
+                // The movie writer owns the other bank. Until scanout really
+                // flips, retain this exact immutable generation across every
+                // adjacent source. fmv_written still revokes it on any physical
+                // overlap; no render failure can turn an old frame into a hold.
+                g_raster_seal = prior;
+                g_raster_seal.last_source_frame = source_frame;
+            } else if (bank_layout && !movie && source_frame && !src.movie_observed && !g_bench.configured &&
                 ((target_wide && non_movie_source) || (!target_wide && !g_options.widescreen && !classic_stamp)))
                 g_raster_seal = {source_frame,g_scene_pixels,pages(src.fbp,src.fbw,src.psm,0,0,src.width-1,src.height-1),
-                    src.fbp,src.psm,g_surface_width,g_surface_height,g_render_percent,rect,produced,target_wide,classic_raster};
+                    src.fbp,src.psm,g_surface_width,g_surface_height,g_render_percent,rect,produced,target_wide,classic_raster,source_frame};
             blit[0] = produced.width; blit[1] = produced.height; blit[2] = 0;
             blit[3] = static_cast<std::uint32_t>(pitch / 4); blit[4] = 0; blit[7] |= kBlitScene;
             sealed = true;

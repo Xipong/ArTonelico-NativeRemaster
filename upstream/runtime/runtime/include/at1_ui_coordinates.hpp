@@ -1,6 +1,7 @@
 #pragma once
 // Window-native layout uses a 1080-high, aspect-responsive logical canvas.
 // Original GS geometry is confined to the explicit source adapter below.
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -45,6 +46,13 @@ inline bool valid(RectD r) noexcept {
         std::isfinite(r.right) && std::isfinite(r.bottom) &&
         r.left<r.right && r.top<r.bottom;
 }
+constexpr RectD intersect(RectD a, RectD b) noexcept {
+    return {std::max(a.left,b.left),std::max(a.top,b.top),
+            std::min(a.right,b.right),std::min(a.bottom,b.bottom)};
+}
+constexpr RectD canvas_bounds(CanvasSpace s) noexcept {
+    return {0,0,s.width,s.height};
+}
 inline bool inside(CanvasSpace s,Point p) noexcept {
     return p.x>=0 && p.x<s.width && p.y>=0 && p.y<s.height;
 }
@@ -70,16 +78,29 @@ inline bool pick_window(CanvasSpace s,Point client,Point &logical) noexcept {
     if(!inside(s,point))return false;
     logical=point;return true;
 }
+namespace detail {
+constexpr double normalized_threshold(double edge) noexcept { return edge*normalized_extent; }
+constexpr double normalized_sample(int index,double span) noexcept { return double(index)*span; }
+inline int first_sample(double edge,double span) noexcept {
+    const auto threshold=normalized_threshold(edge);
+    int index=int(std::ceil(threshold/span));
+    // Correct rounding on either side of an exact sample boundary using
+    // the same predicate as hit testing, including the 65536 sentinel.
+    if(index>0 && normalized_sample(index-1,span)>=threshold) --index;
+    if(index<normalized_extent && normalized_sample(index,span)<threshold) ++index;
+    return index;
+}
+}
 inline bool normalized_hit(CanvasSpace s,int x,int y,RectD bounds) noexcept {
     if(!valid(s) || !valid(bounds) || x<0 || y<0 || x>=normalized_extent || y>=normalized_extent)return false;
-    const double px=double(x)*s.width,py=double(y)*s.height;
-    return px>=bounds.left*normalized_extent && px<bounds.right*normalized_extent &&
-        py>=bounds.top*normalized_extent && py<bounds.bottom*normalized_extent;
+    const auto px=detail::normalized_sample(x,s.width),py=detail::normalized_sample(y,s.height);
+    return px>=detail::normalized_threshold(bounds.left) && px<detail::normalized_threshold(bounds.right) &&
+        py>=detail::normalized_threshold(bounds.top) && py<detail::normalized_threshold(bounds.bottom);
 }
 inline std::array<int,4> normalized_bounds(CanvasSpace s,RectD r) noexcept {
     if(!valid(s) || !valid(r) || r.left<0 || r.top<0 || r.right>s.width || r.bottom>s.height)return {};
-    return {int(std::ceil(r.left/s.width*normalized_extent)),int(std::ceil(r.top/s.height*normalized_extent)),
-            int(std::ceil(r.right/s.width*normalized_extent)),int(std::ceil(r.bottom/s.height*normalized_extent))};
+    return {detail::first_sample(r.left,s.width),detail::first_sample(r.top,s.height),
+            detail::first_sample(r.right,s.width),detail::first_sample(r.bottom,s.height)};
 }
 
 // Authenticated original packets, captured widget bounds and source captions
@@ -90,6 +111,29 @@ inline constexpr int width = 640, height = 448;
 inline constexpr int normalized_extent = 65536;
 inline constexpr int gs_units = 16, gs_origin_x = 1728, gs_origin_y = 1824;
 using Point = ::at1::ui_coordinates::Point;
+constexpr Point gs_point(std::uint64_t xyz) noexcept {
+    return {(double(xyz&0xffffu)/gs_units)-gs_origin_x,
+            (double((xyz>>16)&0xffffu)/gs_units)-gs_origin_y};
+}
+
+// Retail HUD artwork lives on a 4:3 board inside the modern canvas.
+// The final compositor anchors this window-space output to the retained
+// scene aperture. No internal-resolution or window-client pixels enter here.
+struct HudBoard {
+    static constexpr double artwork_width = reference_height*4/3;
+    static constexpr double scale_x = artwork_width/width;
+    static constexpr double scale_y = reference_height/height;
+    CanvasSpace space;
+    constexpr double left() const noexcept { return space.width-artwork_width; }
+    constexpr double x(double value) const noexcept { return left()+value*scale_x; }
+    constexpr double y(double value) const noexcept { return value*scale_y; }
+    constexpr RectD project(RectD r) const noexcept {
+        return {x(r.left),y(r.top),x(r.right),y(r.bottom)};
+    }
+    constexpr RectD visible_source() const noexcept {
+        return {-left()/scale_x,0,width,height};
+    }
+};
 struct Rect { int left{}, top{}, right{}, bottom{}; }; // half-open logical pixels
 struct Viewport {
     double left{}, top{}, width{}, height{}; // same host units as the event

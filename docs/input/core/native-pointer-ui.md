@@ -11,6 +11,8 @@ A mouse action needs two independent facts: which widget the player was shown an
 
 ## Coordinates and presentation
 
+Presentation retirement is narrower than an owner reset. A failed, invalid or stale ACK for T retires published hits and pending actions, while preserving the independent submission for T+1 and geometry currently collected for T+2. T+1 still needs its own valid successful ACK. When that ACK replaces the surface, Items, Recipe and Shop cancel old actions without aborting their next source draw. Focus, owner, scene and reset transitions continue to perform full invalidation. The [presentation retirement fixture](../../../tests/test_pointer_presentation_retirement.py) exercises this sequence through the production coordinator and list bridges.
+
 Use [DisplayMetrics and source adapters](../../../native/at1_ui_coordinates.hpp) to keep three spaces distinct:
 
 - Original drawn controls live in **640×448**. GS origins 1728/1824 belong to packet encoding, not mouse offsets. An admitted 16:9 source-space widget may use the inverse of `x_display = 80 + 3*x_source/4`. A scene submitted wide but actually shown at 4:3 must use the **actual fitted drawable**, rejecting its bars (`source_classic`), and only for a screen that authenticated that fallback. A requested aspect ratio does not admit a picture. Map event client units to drawable pixels before the fit; a DPI or viewport change retires the old map.

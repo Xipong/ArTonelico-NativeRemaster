@@ -360,35 +360,58 @@ int run(const std::string &dir,unsigned scale) {
         begin_wide();
         const auto before=native_pixels(wide_size);
         strips(a,true,tint); // new movie in A; shared Z does not touch B's color
-        scan(source_b,false,true,true,true);
-        require(native_pixels(wide_size)==before,"wide FMV entry was not the exact prior RGBA seal");
+        for (unsigned hold=0;hold<4;++hold) {
+            // The guest may keep scanning B for several refreshes after A
+            // receives its first movie. Every source still selects B's exact
+            // unchanged color; the movie cue is not itself a bank flip.
+            if (hold==2) strips(a,true,tint); // another movie still owns A, not B
+            auto selected=source_b;
+            selected.movie_observed=hold==0 || hold==2;
+            scan(selected,false,true,true,true);
+            require(native_pixels(wide_size)==before,"wide FMV entry was not the exact prior RGBA seal");
+        }
         scan(source,false,true,true,false,true); // first actual movie scanout
+        scan(source_b,false,true,false,false); // the old wide seal cannot outlive the real flip
 
         begin_wide();
         scan(source_b,false,true,false,false); // no new movie certificate
         begin_wide();
         strips(a,true,tint);
-        scan(source_b,false,false,false,false); // newly painted movie does not authorize an untagged source
+        scan(source_b,false,true,true,true);
+        scan(source_b,false,false,false,false); // extending the hold still requires the queued movie stamp
         begin_wide();
         strips(a,true,tint);
+        scan(source_b,false,true,true,true);
+        scan(source_b,false,true,true,true);
         ++frame;
-        scan(source_b,false,true,false,false); // gap: not the immediate source successor
+        scan(source_b,false,true,false,false); // gap after an extended hold still revokes continuity
         begin_wide();
         strips(a,true,tint);
+        scan(source_b,false,true,true,true);
         auto other_layout=source_b;
         other_layout.psm=PSMCT32;
         scan(other_layout,false,true,false,false); // same address, different selected layout
         begin_wide();
         strips(a,true,tint);
+        scan(source_b,false,true,true,true);
+        scan(source_b,false,true,true,true);
         image_begin(upload); image_data(data,sizeof data); // base 0 + y=448 aliases B
         scan(source_b,false,true,false,false);
         begin_wide();
+        strips(a,true,tint);
+        scan(source_b,false,true,true,true);
         auto aliased_z=a;
         aliased_z.ctx[0].zbuf=(10ull<<24)|140u; // valid FMV writes Z16S into B's RGB pages
         strips(aliased_z,true,tint);
         scan(source_b,false,true,false,false);
         scan(source,false,true,true,false,true);
-        std::cout<<"PASS FMV entry exact prior wide RGBA, next-bank 4:3, no certificate/stamp, token/layout/RGB/Z refusals\n";
+        begin_wide();
+        strips(a,true,tint);
+        scan(source_b,false,true,true,true);
+        g_render_percent=100;
+        scan(source_b,false,true,false,false); // a live scale edit cannot retain the old resolution proof
+        g_render_percent=125;
+        std::cout<<"PASS FMV entry repeated exact prior wide RGBA, next-bank 4:3, no certificate/stamp, token/layout/RGB/Z/scale refusals\n";
 
         g_options.widescreen=false;
         const auto classic_size=native_video::scene_extent(fit.width,fit.height,g_render_percent);

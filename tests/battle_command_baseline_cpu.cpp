@@ -44,5 +44,20 @@ int main(int argc,char**argv){
   std::cout<<i<<" baseline_24ths="<<new_y*24+17*(baseline-top)<<" shift_dense="<<shift<<'\n';
  }
  std::cout<<"PASS actual production font preparation, ten common bearing baselines, exact Y-only translation, bounds/fallback\n";
+ // Internal heading rectangles are authored independently of the immutable
+ // 83x40 texture slot. Moving the lower row must not move the upper row.
+ Canvas headings,shifted;
+ const at1::ui_layout::Headings defaults{83,20,68,20,0,20}, moved{83,20,68,20,8,20};
+ assert(paint_battle_headings(U"Рейватель",U"Команды",headings,defaults));
+ assert(paint_battle_headings(U"Рейватель",U"Команды",shifted,moved));
+ assert(shifted.width==83 && shifted.height==40 && shifted.raster_scale==4);
+ for(int y=0;y<160;++y)for(int x=0;x<332;++x) {
+  const auto expected=y<80 ? headings.rgba[y*332+x] : x>=32 ? headings.rgba[y*332+x-32] : 0;
+  assert(shifted.rgba[y*332+x]==expected);
+ }
+ auto invalid=defaults;invalid.bottom_y=19;
+ const auto before=shifted.rgba;
+ assert(!paint_battle_headings(U"Рейватель",U"Команды",shifted,invalid) && shifted.rgba==before);
+ std::cout<<"PASS independent authored heading rows, source slot preserved and overlap refused\n";
  return 0;
 }

@@ -34,6 +34,16 @@ def font_profile_tools():
     return helper
 
 
+def ui_layout_tools():
+    path = Path(__file__).with_name('ui_layout.py')
+    spec = importlib.util.spec_from_file_location('_at1_ui_layout', path)
+    if not spec or not spec.loader:
+        raise ValueError('missing UI layout tool')
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper
+
+
 def build_workspace_tools():
     """Also support exporters importing this driver without tools on sys.path."""
     script = Path(__file__).resolve().with_name('build_workspace.py')
@@ -125,6 +135,7 @@ NAME_NATIVE_SOURCES = native_mirrors(
 
 TEXTURE_LABEL_NATIVE_SOURCES = native_mirrors(
     'at1_texture_labels.hpp', 'at1_texture_labels.cpp', 'at1_ui_coordinates.hpp',
+    'at1_ui_layout_data.hpp',
     'at1_battle_names.hpp', 'at1_rodin_pc_font.hpp', 'at1_battle_commands.hpp',
     'at1_native_packets.hpp', 'at1_hud_packets.hpp', 'at1_caption_transport.hpp', 'at1_utf8.hpp',
 )
@@ -256,6 +267,11 @@ CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for siz
 
 
 HOST_SUPPORT_HEADERS = {
+    'at1_ui_layout_data.hpp': ('runtime/include/at1_hud_layout.hpp', 'runtime/include/at1_window_ui.hpp',
+                              'runtime/include/at1_battle_commands.hpp', 'runtime/include/at1_battle_names.hpp',
+                              'runtime/src/at1_texture_labels.cpp'),
+    'at1_hud_layout.hpp': ('runtime/include/at1_authored_hud.hpp', 'runtime/include/at1_hud_canvas.hpp',
+                          'runtime/src/gs/gpu/at1_hud_gpu.inc'),
     'at1_window_ui.hpp': ('host/desktop_input.hpp', 'runtime/src/gs/gs.cpp', 'runtime/src/gs/gpu/gpu.hpp',
                           'runtime/include/at1_hud_canvas.hpp'),
     'at1_ui_coordinates.hpp': ('host/desktop_input.hpp', 'runtime/include/at1_window_ui.hpp',
@@ -360,6 +376,8 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
                **({'native/at1_player_settings.hpp': 'host/at1_player_settings.hpp'} if settings else {})}
     if complete:
         sources = native_profile_sources()
+    if 'native/at1_ui_layout_data.hpp' in sources:
+        ui_layout_tools().check_generated(project, runtime)
     for public, staged in sources.items():
         canonical, path = project / public, runtime / staged
         for candidate in (canonical, path):

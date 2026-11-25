@@ -6,8 +6,10 @@
 
 namespace at1::scene_motion {
 
-// All positions are render-only homogeneous clip coordinates. Only positive W
-// and visible depth form a stable motion pair. The scene producer supplies
+// All positions are render-only homogeneous clip coordinates. Positive W at
+// both endpoints keeps their convex interpolation in front of the eye. Depth
+// may cross the near/far planes: retain the full triangles for the rasterizer
+// to clip, just like the ordinary source draw. The scene producer supplies
 // stable part, resource and camera-cut identities. There are no GS addresses.
 struct Point {
     float x{}, y{}, depth{}, w{1.f};

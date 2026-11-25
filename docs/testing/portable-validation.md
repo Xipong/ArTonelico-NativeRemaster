@@ -17,6 +17,28 @@ python3 tests/run_portable.py --compiler clang++ --aot --output "$results"
 - Сохраняй `summary.json` **и при ненулевом коде**. Он обновляется после AOT и каждого модуля. `started` — выборка не закончена. Ошибка, тайм-аут, пустая коллекция или отсутствующий JUnit — не пропуск. `skipped` означает, что собранные тесты явно отказались от запуска; причины приведены отдельно. Самостоятельный процесс не создаёт фиктивных pytest-кейсов.
 - Для ошибки смотри `failure_reason`, `returncode`, `case_diagnostics` и `output_excerpt`; для тайм-аута — также `timeout_seconds`. `log` и `junit` отсчитываются от каталога результата. При передаче наружу проверь выдержки: полные JUnit, пути частных данных и сгенерированный retail-код не публикуются. Старый результат не пересчитывается после исправления: сохраняй результат нового прогона рядом.
 
+## Быстрая проверка текстур и нативного текста
+
+[`rendering-components.yml`](../../.github/workflows/rendering-components.yml)
+запускает на pull request шесть независимых от игровых данных модулей:
+согласованность CPU-копий VRAM и очереди GPU, общий UI canvas, диалоговый
+журнал и растеризацию, правки названий, перенос строк и UTF-8. Для этой
+выборки достаточно Python 3.12, `pytest` и GCC с C++20. Повторить локально:
+
+```sh
+python3 -B tests/run_portable.py --compiler g++ \
+  --suite test_gpu_upload_batch.py --suite test_native_ui.py \
+  --suite test_native_dialogue_ink.py --suite test_native_label_edits.py \
+  --suite test_native_text_flow.py --suite test_native_utf8.py \
+  --output "$results"
+```
+
+Здесь `$results` тоже должен быть новым каталогом. CI сохраняет только
+очищенный `summary.json`; временные DDS для проверки CLUT создаёт сам тест.
+Диалоговая проверка компилирует настоящий C++-владелец с ASan/UBSan и
+подставными границами RAM, шрифта и вывода. Эта выборка не требует `--aot`,
+не выполняет шейдеры и не заменяет Windows PLAYER или сравнение с оригиналом.
+
 ## Когда нужен `--aot`
 
 Runner по исходникам компилирует EE translator, проверяет `game-data/boot.elf` (или `--elf /путь/boot.elf`), извлекает `.init`/`.fini` через тот же `bootstrap_entries`, что и Windows builder, и передаёт их через `--entries`. Результат — `aot/generated-raw` и `aot/receipt.json` с хешами входов и выхода. Незасеянные units, другой ELF и ранее модифицированное дерево не эквивалентны этому входу. До начала зависимых тестов валидируются тела функций загрузчика, аллокатора и direct-entry ID. Ошибка генерации делает общий результат неуспешным; независимые CPU-проверки могут продолжиться.

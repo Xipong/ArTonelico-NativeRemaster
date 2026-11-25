@@ -21,6 +21,34 @@ from test_native_texture_labels import write_consumers
 
 
 class CaptionFontTests(unittest.TestCase):
+    def test_menu_only_sizes_keep_shared_pc_and_battle_font(self):
+        # Exercise the real recipe compiler with the private source/font
+        # boundaries substituted. The shared em24 must survive even when no
+        # menu row asks for it; the menu's own em22 choice must stay unchanged.
+        binding,digest=labels.profile()
+        source=binding['labels'][-1]
+        binding=dict(binding,assets=[],labels=[source])
+        region=dict(ja=source['ja'],rect=source['rect'],ru='Тест',
+                    native_preset=labels.PRESET,font_size=22,minimum_font_size=22)
+        recipe=dict(format='at1-texture-authoring-recipes-v1',assets=[dict(
+            id=source['asset_id'],style='menu',text_regions=[region])])
+        selected=[]
+        def provider(path,sizes):
+            selected.append(set(sizes))
+            glyphs={c:dict(width=8,height=16,y=-16) for c in region['ru']}
+            return b'font-fixture',{em:glyphs for em in sizes},dict(faces=sorted(sizes))
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            recipes=root/'recipe.json';recipes.write_text(json.dumps(recipe,ensure_ascii=False),encoding='utf-8')
+            elf=root/'fixture.elf';elf.write_bytes(b'fixture')
+            with mock.patch.object(labels,'profile',return_value=(binding,digest)), \
+                 mock.patch.object(labels,'elf_reader',return_value=lambda *_:b''), \
+                 mock.patch('extract_texture_localization.inventory',return_value=[]), \
+                 mock.patch.object(labels,'font_asset',side_effect=provider):
+                result=labels.compile_labels(recipes,root,elf,root/'fixture.rpk',root/'labels.at1labels',font=root/'fixture.otf')
+        self.assertEqual(selected,[{22,24}])
+        self.assertEqual(result['labels'][0]['fit']['em'],22)
+
     def test_explicit_preset_and_legacy_are_separate(self):
         source=labels.profile()[0]['labels'][-1]
         r=dict(ja=source['ja'],rect=source['rect'],ru='Справка',native_preset=labels.PRESET)

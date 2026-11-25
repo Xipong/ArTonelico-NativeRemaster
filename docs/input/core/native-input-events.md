@@ -17,6 +17,8 @@ The [host keyboard policy](../../../upstream/runtime/host/keyboard_policy.hpp) r
 
 On port 0, hold Select then press Start for the PC menu. `SelectGate` delays controller Select 300 ms; a release without the chord produces an 80 ms pulse. A recognized chord revokes pending game actions even if menu opening fails; it cannot undo past ticks. A mapped keyboard Select has no such delay. The physical Select state participates in the return-to-neutral guard.
 
+Each newly opened controller also has its own connection gate. Both ports wait for physically released buttons/triggers and neutral sticks before admitting the new device to gameplay; port 0 applies the same rule to the PC menu and input-activity hints. Polling reconciles missing release events. This gate is independent of the shared focus/menu gate, so a controller held during connection does not suppress a valid keyboard action on port 0. Reconnect resets the Select chord and menu-stick history; the first fresh press after neutral is usable.
+
 ## Verify and stage a change
 
 Run `python -m pytest -q tests/test_native_input_events.py tests/test_native_action_queue.py tests/test_host_input_lifecycle.py` from the repository root. These cover tick projection, event order, revocation, focus, device changes and SDL routing. SDL legs need `sdl2-config` or `SDL2_INCLUDE_DIR` and `SDL2_LIBRARY`; an SDK skip is not input acceptance. Exercise the changed menu/action in a PLAYER with an isolated profile to verify the result.

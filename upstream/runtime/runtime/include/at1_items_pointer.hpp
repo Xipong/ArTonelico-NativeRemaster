@@ -65,6 +65,7 @@ public:
     bool empty_active(std::span<const std::uint8_t>) const;
     bool empty_snapshot(std::span<const std::uint8_t>,std::uint64_t,Viewport,Snapshot&) const;
     void reset();
+    void cancel_actions(); // retire old hits without aborting the next source draw
     void cancel();
     bool begin_draw(Binding live, std::uint64_t frame, Viewport viewport);
     bool row_draw(std::span<const std::uint8_t> ram, RowDraw draw);

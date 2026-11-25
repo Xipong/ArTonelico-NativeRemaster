@@ -63,6 +63,7 @@ public:
     bool lifetime(std::uint32_t pc, std::uint32_t owner, int result = -1);
     Binding binding() const { return live_; }
     void reset();
+    void cancel_actions(); // retire old hits without aborting the next source draw
     void cancel();
     bool begin_draw(Binding live, std::uint64_t frame, Viewport viewport);
     bool row_draw(std::span<const std::uint8_t> ram, RowDraw draw);

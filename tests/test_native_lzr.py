@@ -117,6 +117,7 @@ def test_real_lzr_aot_cpu_ram_allocation_and_continuations(tmp_path):
     results = json.loads(run.stdout)
     assert all(hooks.sha((ROOT / name).read_bytes()) == value for name, value in sources.items())
     assert results['cases'] >= 200 and results['native_tokens'] >= 10000
+    assert results['backreference_combinations'] == 4095 * 16
     assert results['preemption_checkpoints'] >= 100 and results['guard_cases'] >= 20
     assert results['full_cpu_and_ram_equal'] and results['original_allocator_and_free']
     assert not results['game_launched']

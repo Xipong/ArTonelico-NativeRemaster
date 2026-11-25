@@ -10,6 +10,7 @@
 #include "at1_caption_geometry.hpp"
 #include "at1_model_sha256.hpp"
 #include "at1_rodin_pc_font.hpp"
+#include "at1_ui_layout_data.hpp"
 #include "at1_utf8.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/os.hpp"
@@ -306,17 +307,25 @@ bool paint_battle_label(std::u32string_view text, int width, int height, Caption
     }
     return true;
 }
-bool paint_battle_headings(std::u32string_view reyvateil, std::u32string_view commands, ui::Canvas &canvas) {
-    constexpr unsigned width = 83, height = 40, scale = 4;
+bool paint_battle_headings(std::u32string_view reyvateil, std::u32string_view commands, ui::Canvas &canvas,
+                           const at1::ui_layout::Headings &profile=at1::ui_layout::battle_headings) {
+    constexpr auto slot=material::slots[material::headings];
+    constexpr unsigned width=slot.width, height=slot.height, scale=4;
+    if(profile.top_width<=0 || profile.top_height<=0 || profile.top_width>int(width) ||
+       profile.top_height>int(height) || profile.bottom_x<0 || profile.bottom_x>=int(width) ||
+       profile.bottom_y<0 || profile.bottom_y>=int(height) || profile.bottom_width<=0 || profile.bottom_height<=0 ||
+       profile.bottom_width>int(width)-profile.bottom_x || profile.bottom_height>int(height)-profile.bottom_y ||
+       (profile.bottom_x<profile.top_width && profile.bottom_y<profile.top_height)) return false;
     ui::Canvas top, bottom;
-    if (!paint_battle_label(reyvateil,width,20,CaptionStyle::heading,top) ||
-        !paint_battle_label(commands,68,20,CaptionStyle::heading,bottom)) return false;
+    if (!paint_battle_label(reyvateil,profile.top_width,profile.top_height,CaptionStyle::heading,top) ||
+        !paint_battle_label(commands,profile.bottom_width,profile.bottom_height,CaptionStyle::heading,bottom)) return false;
     canvas = {0,0,width,height,{},scale};
     canvas.rgba.assign(std::size_t(width) * height * scale * scale,0);
-    std::copy(top.rgba.begin(),top.rgba.end(),canvas.rgba.begin());
+    for (unsigned y=0; y<top.height*scale; ++y)
+        std::copy_n(top.rgba.data()+y*top.width*scale,top.width*scale,canvas.rgba.data()+y*width*scale);
     for (unsigned y=0; y<bottom.height*scale; ++y)
         std::copy_n(bottom.rgba.data()+y*bottom.width*scale,bottom.width*scale,
-                    canvas.rgba.data()+(top.height*scale+y)*width*scale);
+                    canvas.rgba.data()+(profile.bottom_y*scale+y)*width*scale+profile.bottom_x*scale);
     return true;
 }
 bool baked_battle_names_installed() {
@@ -357,7 +366,7 @@ bool baked_battle_names_installed() {
 void prepare_battle_captions() {
     if(battle.attempted || !state.ready) return;
     battle.attempted=true;
-    const auto face=std::find_if(state.faces.begin(),state.faces.end(),[](const auto &f){return f.em==24;});
+    const auto face=std::find_if(state.faces.begin(),state.faces.end(),[](const auto &f){return f.em==at1::ui_layout::battle_source_em;});
     if(face==state.faces.end())return;
     const auto path=os::env("PS2_AT1_BATTLE_TEXT");
     const at1::battle_text::Table empty_words;
@@ -380,9 +389,9 @@ void prepare_battle_captions() {
             names[i]=at1::battle_text::text_or(battle_words.names[i],at1::battle_names::names[i]);
         const bool baked_defaults=baked_battle_names_installed();
         for(unsigned i=0;i<names.size();++i) {
-            // Do not publish the distinct Rodin rendering of an unedited
-            // name over its baked lettering when source admission varies.
-            if(baked_defaults && names[i]==at1::battle_names::names[i]) continue;
+            // Preserve baked lettering for the default text/style. An explicit
+            // typography edit must take effect even when the word is unchanged.
+            if(baked_defaults && at1::ui_layout::default_battle_names && names[i]==at1::battle_names::names[i]) continue;
             auto &row=battle.names[i];
             if(!at1::battle_names::render(i,names,[&](char32_t c){return glyph(*face,c);},row.prepared))
                 warn_fit(at1::battle_text::name_ids[i]);
@@ -412,14 +421,16 @@ void prepare_battle_captions() {
             // Keep the original sprite if the authenticated glyph source is
             // unavailable. Other Unicode strings use the admitted battle face.
             if (text == labels[i]) continue;
-            if (paint_battle_label(text,i==0 ? 26 : 28,14,CaptionStyle::stat,canvas))
+            const auto &slot=material::slots[material::stats+i];
+            if (paint_battle_label(text,slot.width,slot.height,CaptionStyle::stat,canvas))
                 battle.stats[i].preset = 1;
             else warn_fit(at1::battle_text::stat_ids[i]);
         }
     }
     if (os::env("PS2_AT1_NATIVE_BATTLE_COMMANDS")=="1") {
         for (unsigned i=0; i<10; ++i) {
-            Label l;l.text=at1::battle_text::text_or(battle_words.commands[i],at1::battle_commands::captions[i]);l.preferred=l.minimum=24;
+            Label l;l.text=at1::battle_text::text_or(battle_words.commands[i],at1::battle_commands::captions[i]);
+            l.preferred=l.minimum=at1::ui_layout::battle_source_em;
             l.width=256;l.height=40;l.align=1;
             ui::Canvas source;int baseline=-1;
             const auto render=[&](std::u32string_view,ui::Canvas &canvas){canvas=std::move(source);return true;};

@@ -396,7 +396,95 @@ void resident(const std::filesystem::path &root) {
     check(fake::word(g_data,word_offset)==0xfedcba98 && fake::arena_upload_bytes-byte0==size &&
           !g_texture_resident.used && g_texture_resident.entries.empty(),"rollover was not bounded by the submit");
     verify(0xfedcba98,false,0);verify(0xfedcba98,true,0);
+
+    // Real startup localization aliases can have different DDS geometry while
+    // sharing the same immutable BC payload. Keep both descriptors, but fit
+    // their bytes into a resident pool that holds only one image.
+    const auto aliases=root.parent_path()/(root.filename().string()+"-aliases");
+    std::filesystem::create_directory(aliases);
+    auto first=s, second=source(PSMT8,5,4,0,0,0,0,512), third=source(PSMT8,5,4,0,0,0,0,768);
+    second.bytes[0]^=7;third.bytes[0]^=11;
+    feed_source(first);const auto first_key=expected(first);
+    feed_source(second);const auto second_key=expected(second);
+    feed_source(third);const auto third_key=expected(third);
+    check(first_key!=second_key && first_key!=third_key && second_key!=third_key,"alias source identities collapsed");
+    save(aliases/(first_key+".dds"),dds(128,64));
+    save(aliases/(second_key+".dds"),dds(64,128));
+    save(aliases/(third_key+".dds"),dds(256,32));
+    g_hd.configure({},aliases.string());g_hd.prepare_localization();
+    feed_source(first);const auto first_image=g_hd.lookup(first.request);
+    feed_source(second);const auto second_image=g_hd.lookup(second.request);
+    feed_source(third);const auto third_image=g_hd.lookup(third.request);
+    check(first_image && second_image && third_image && first_image!=second_image &&
+          first_image->blocks.data()==second_image->blocks.data() &&
+          first_image->blocks.data()==third_image->blocks.data(),"locale aliases did not share immutable blocks");
+    g_texture_resident.clear_entries();
+    g_texture_resident.capacity=data.size()-128;
+    const auto alias_plan=[&](Source source,unsigned width,unsigned height) {
+        // Both original uploads were completed above. Do not insert a submit
+        // between these two material plans: their cold alias is same-frame.
+        s=std::move(source);st.ctx[0].tex0=s.request.tex0;st.texa=s.request.texa;
+        make_setup(st,0x110,w);
+        const auto descriptor=plan();
+        check(descriptor!=~0u && g_arena[descriptor+1]==width && g_arena[descriptor+2]==height,
+              "shared resident payload changed the selected descriptor geometry");
+        return g_arena[descriptor];
+    };
+    const auto a=alias_plan(first,128,64),b=alias_plan(second,64,128);
+    check(g_texture_resident.used==g_texture_resident.capacity && !g_texture_resident.rollover &&
+          g_texture_resident.transfers.size()==1 && g_texture_resident.transfers[0].warming,
+          "same-submit locale aliases duplicated residency or consumed an uninitialized range");
+    auto upload0=fake::arena_upload_bytes, arena_bytes=g_arena.size()*4;
+    g_commands.push_back({kDisplay,1,1,push_params({0})});submit();post::drain();
+    check(fake::arena_upload_bytes-upload0==arena_bytes &&
+          fake::word(g_data,a)==0x68880080 && fake::word(g_data,b)==0x68880080,
+          "cold aliases lost their ordinary byte-exact uploads");
+    // This key has never entered the GPU cache: exercise warm payload sharing,
+    // rather than the ordinary key hit for the already planned second image.
+    const auto next=alias_plan(third,256,32);
+    check(g_texture_resident.transfers.size()==1 && !g_texture_resident.transfers[0].warming &&
+          g_texture_resident.transfers[0].resident==0 && !g_texture_resident.rollover,
+          "warm locale alias failed to reuse the original resident range");
+    upload0=fake::arena_upload_bytes;arena_bytes=g_arena.size()*4;
+    fake::put(g_data,next,0xdeadc0de);
+    g_commands.push_back({kDisplay,1,1,push_params({0})});submit();post::drain();
+    check(fake::word(g_data,next)==0x68880080 &&
+          fake::arena_upload_bytes-upload0==arena_bytes-g_texture_resident.capacity,
+          "warm locale alias did not restore exact bytes through its resident copy");
+
+    // Replacing a canonical key must not let its old pointer hint name the
+    // new bytes when another alias first asks for the previous payload.
+    g_texture_resident.clear_entries();g_texture_resident.capacity=gpu_resident->bytes.size();
+    auto changed=std::make_shared<at1::hd::Image>(*first_image);
+    std::vector<std::uint32_t> words(changed->blocks.begin(),changed->blocks.end());words[0]^=1;
+    changed->blocks=std::move(words);
+    const auto generation=g_hd.generation(),serial=g_serial;
+    g_texture_resident.admit(0,first_image,generation,serial);
+    g_texture_resident.admit(2048,changed,generation,serial);
+    auto late_alias=std::make_shared<at1::hd::Image>(*second_image);late_alias->key="late-alias";
+    const auto transfers=g_texture_resident.transfers.size();
+    g_texture_resident.admit(4096,late_alias,generation,serial+1);
+    check(g_texture_resident.rollover && g_texture_resident.transfers.size()==transfers,
+          "stale payload index restored the replacement of its canonical key");
+    // The original indexed Image can expire even when an alias keeps its
+    // SharedWords alive. A stale weak hint must fall back to cold admission.
+    g_texture_resident.clear_entries();
+    auto anchor=std::make_shared<at1::hd::Image>(*first_image);anchor->key="weak-anchor";
+    auto successor=std::make_shared<at1::hd::Image>(*anchor);successor->key="weak-successor";
+    g_texture_resident.admit(0,anchor,generation,serial);
+    std::weak_ptr<const at1::hd::Image> retired=anchor;
+    anchor.reset();
+    check(retired.expired(),"resident payload index pinned its CPU image");
+    g_texture_resident.finish_submit();
+    g_texture_resident.admit(2048,successor,generation,serial+1);
+    check(g_texture_resident.transfers.size()==1 && g_texture_resident.transfers[0].warming &&
+          g_texture_resident.transfers[0].resident==successor->blocks.size()*4 &&
+          !g_texture_resident.rollover,"expired alias hint failed to schedule a fresh cold copy");
+    // These last direct admissions only inspect ownership; no commands use
+    // their diagnostic offsets or execute their pending copies.
+    g_texture_resident.transfers.clear();g_texture_resident.clear_entries();
     std::printf("NATIVE_HD_RESIDENT PASS: next-submit hits save %zu host bytes/copy; capture data intact\n",data.size()-128);
+    std::puts("NATIVE_HD_RESIDENT_ALIASES PASS: one payload, independent geometry, cold/warm order, stale-key refusal");
 }
 void lru(const std::filesystem::path &root) {
     auto first=source(PSMT8,5,4);g_hd.configure(root.string());feed_source(first);const auto k1=expected(first);
@@ -412,6 +500,59 @@ void lru(const std::filesystem::path &root) {
     publish(second);im=c.lookup(second.request);check(bool(im) && c.stats().evict==1 && c.stats().cachebytes==8192,"LRU budget/retirement failure");
     im.reset();publish(first);im=c.lookup(first.request);check(bool(im) && c.stats().load==3 && c.stats().evict==2,"LRU evicted image was not reloaded");
     std::printf("native HD LRU: PASS (8192 byte budget, eviction and on-demand reload)\n");
+}
+void resident_pressure(const std::filesystem::path &root) {
+    save(root/"1-2-00000893.dds",dds(16,16));
+    auto first=source(PSMT8,5,4);g_hd.configure(root.string());feed_source(first);
+    const auto k1=expected(first);
+    auto second=first;second.bytes[0]^=7;feed_source(second);
+    const auto k2=expected(second);
+    auto small=dds(128,64,1);
+    save(root/(k1+".dds"),small);save(root/(k2+".dds"),dds(128,64));
+    at1::hd::Consumer c(hd_locate,8192);c.configure(root.string());
+    const auto publish=[&](Source &s) {
+        const std::uint32_t rec[11]={256,2,PSMT8,0,0,32,0,512,0,0,8};c.upload(rec,s.bytes);
+        const auto bytes=fake::bytes(256*4,17);
+        const std::uint32_t pal[11]={1024,1,PSMCT32,0,0,16,0,256,0,0,32};c.upload(pal,bytes);
+        const std::uint32_t clut[10]={0,1,1024,PSMCT32,0,0,1,0,0,0};c.palette_load(clut);s.request.slot=1;
+    };
+    publish(first);auto image=c.lookup(first.request);
+    check(image && image->blocks.size()*4==4096,"resident pressure first DDS missing");
+    std::weak_ptr<const at1::hd::Image> old=image;
+    g_mode=Mode::primary;
+    g_texture_resident.buffer=fake::buffer(8192);
+    g_texture_resident.capacity=8192;
+    const auto warm=[&](const std::shared_ptr<const at1::hd::Image> &value) {
+        const auto at=arena_append(value->blocks.data(),value->blocks.size()*4);
+        g_texture_resident.admit(at,value,c.generation(),g_serial);
+        g_commands.push_back({kDisplay,1,1,push_params({0})});
+        submit();post::drain();
+    };
+    warm(image);
+    check(fake::word(g_texture_resident.buffer,0)==0x07e0f800,"resident pressure cold copy missing");
+    image.reset();
+    // The GPU already owns its payload. Its optional index must not pin an
+    // otherwise idle CPU image and prevent another valid DDS from fitting.
+    publish(second);image=c.lookup(second.request);
+    check(image && image->blocks.size()*4==8192 && c.stats().evict==1,
+          "GPU residency pinned idle CPU DDS and permanently blocked cache admission");
+    check(old.expired(),"resident index retained an evicted CPU image");
+    image.reset();
+    // An evicted image can be read again with different selected bytes. The
+    // expired identity cannot certify the old GPU range as an exact hit.
+    put32(small,128,0x12345678);save(root/(k1+".dds"),small);
+    publish(first);image=c.lookup(first.request);
+    check(image && image->blocks[0]==0x12345678 && c.stats().evict==2,
+          "evicted DDS did not load its current payload");
+    const auto copies=fake::copy_records.size();
+    warm(image);
+    check(fake::copy_records.size()==copies+1 && fake::copy_records.back().to==g_texture_resident.buffer &&
+          fake::copy_records.back().destination==4096,
+          "expired resident identity reused old GPU bytes instead of a cold copy");
+    check(fake::word(g_texture_resident.buffer,0)==0x07e0f800 &&
+          fake::word(g_texture_resident.buffer,1024)==0x12345678,
+          "new DDS payload overwrote or aliased the previous resident range");
+    std::printf("NATIVE_HD_RESIDENT_PRESSURE PASS: CPU eviction, budget recovery and expired GPU identity\n");
 }
 void decode() {
     for(unsigned fmt:{1u,2u,3u}) {
@@ -435,6 +576,10 @@ int main(int argc,char **argv) {
         if(argc==3 && std::string(argv[1])=="--resident") {
             fake::init();std::filesystem::path root(argv[2]);std::filesystem::create_directories(root);
             hdtest::resident(root);return 0;
+        }
+        if(argc==3 && std::string(argv[1])=="--resident-pressure") {
+            fake::init();std::filesystem::path root(argv[2]);std::filesystem::create_directories(root);
+            hdtest::resident_pressure(root);return 0;
         }
         if(argc==3 && std::string(argv[1])=="--invalidation") {
             fake::init();std::filesystem::path root(argv[2]);std::filesystem::create_directories(root);

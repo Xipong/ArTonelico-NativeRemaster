@@ -10,7 +10,9 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import shlex
+import struct
 import subprocess
+import tempfile
 import unittest
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -40,6 +42,19 @@ class GPUUploadBatchCPU(unittest.TestCase):
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
         if proc.returncode:
             raise RuntimeError('CPU harness compilation failed:\n' + proc.stdout + proc.stderr)
+        # The CLUT witnesses need a locale-only resolver, not shipped game art.
+        # Real source pixels and palettes are supplied by the C++ fixture; these
+        # valid DDS files deliberately use unrelated replacement content keys.
+        cls.locale_directory = tempfile.TemporaryDirectory(prefix='clut-locale-', dir=cls.binary.parent)
+        cls.addClassCleanup(cls.locale_directory.cleanup)
+        cls.locale = Path(cls.locale_directory.name)
+        header = bytearray(128)
+        header[:4] = b'DDS '
+        struct.pack_into('<7I', header, 4, 124, 0x100F, 1, 1, 4, 0, 0)
+        struct.pack_into('<8I', header, 76, 32, 0x41, 0, 32, 0xFF, 0xFF00, 0xFF0000, 0xFF000000)
+        struct.pack_into('<I', header, 108, 0x1000)
+        for key in (1, 2):
+            (cls.locale / f'{key:016x}-0000000000000000-00001dd3.dds').write_bytes(header + b'\x03\x05\x07\x80')
 
     def run_case(self, case, mode=0, *, clut_budget=None):
         env = os.environ.copy()
@@ -66,8 +81,24 @@ class GPUUploadBatchCPU(unittest.TestCase):
     def test_ring_wrap_variable_sizes_pins_and_byte_exact_cache_hits(self):
         self.run_case('ring')
 
+    def test_unaligned_copy_and_texture_footprints_include_the_last_physical_page(self):
+        self.run_case('rendered-pages')
+
+    def test_decode_assignments_preserve_exact_keys_order_and_per_setup_admission(self):
+        self.run_case('decode-planner')
+
     def test_physical_aliases_are_not_one_unordered_dispatch(self):
         self.run_case('hazards')
+
+    def test_ambiguous_image_invalidates_both_texture_shadows(self):
+        for mode in (0, 1, 2):
+            with self.subTest(submit_thread=mode):
+                self.run_case('image-shadow', mode)
+
+    def test_ambiguous_local_copy_invalidates_both_texture_shadows(self):
+        for mode in (0, 1, 2):
+            with self.subTest(submit_thread=mode):
+                self.run_case('copy-shadow', mode)
 
     def test_per_frame_aspect_sentinel_4_3_and_16_9(self):
         for mode in (0, 1, 2):
@@ -80,7 +111,7 @@ class GPUUploadBatchCPU(unittest.TestCase):
     def test_clut_locale_observation_keeps_original_loads_and_reports_full_epoch(self):
         base = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
         base['AT1_CLUT_BATCH_REFERENCE'] = '1'
-        base['AT1_CLUT_LOCALE'] = str(PROJECT / 'localization/ru-opening/textures')
+        base['AT1_CLUT_LOCALE'] = str(self.locale)
         hitch = {'PS2_HITCH_LOG': '20'}
         opt_in = {'PS2_CLUT_OBSERVE_REUSE': '1'}
         for enabled, flags in ((False, hitch), (False, opt_in), (True, hitch | opt_in)):
@@ -97,7 +128,7 @@ class GPUUploadBatchCPU(unittest.TestCase):
 
     def test_clut_locale_reuse_keeps_both_mirror_consumers_and_all_physical_dependencies(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_') and k != 'AT1_CLUT_BATCH_REFERENCE'}
-        env['AT1_CLUT_LOCALE'] = str(PROJECT / 'localization/ru-opening/textures')
+        env['AT1_CLUT_LOCALE'] = str(self.locale)
         proc = subprocess.run([str(self.binary), 'clut-locale-observe'], env=env,
                               capture_output=True, text=True, timeout=40)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -123,6 +154,21 @@ class GPUUploadBatchCPU(unittest.TestCase):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):
                 self.run_case('ordering', mode)
+
+    def test_wrapped_texture_reader_precedes_later_low_address_upload(self):
+        for mode in (0, 1, 2):
+            with self.subTest(submit_thread=mode):
+                self.run_case('wrapped-reader-order', mode)
+
+    def test_feedback_snapshot_covers_wrapped_texture_color_and_depth(self):
+        for mode in (0, 1, 2):
+            with self.subTest(submit_thread=mode):
+                self.run_case('wrapped-feedback', mode)
+
+    def test_wrapped_draw_dependency_flushes_color_and_depth_producers(self):
+        for mode in (0, 1, 2):
+            with self.subTest(submit_thread=mode):
+                self.run_case('wrapped-draw-order', mode)
 
     def test_resolve_copy_one_submit_deferred_map_and_async_lifecycle(self):
         for mode in (0, 1, 2):

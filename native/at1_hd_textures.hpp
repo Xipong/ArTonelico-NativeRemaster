@@ -163,6 +163,8 @@ public:
     void prepare_localization();
     // Render owner calls once after the source frame, so a file that finishes
     // mid-frame cannot change later draws of the same image in that frame.
+    // Background arrivals retain images used by that source frame even when
+    // the GPU has copied their bytes and no longer holds a shared Image.
     void publish_ready();
     bool enabled() const { return enabled_; }
     bool source_keys() const { return overrides_.source_keys(); }
@@ -286,6 +288,10 @@ private:
     const std::size_t budget_, locale_cap_;
     std::size_t locale_extra_ = 0; // charged only after atomic startup admission
     std::uint64_t revision_ = 1, clock_ = 0, generation_ = 0;
+    // Lookup retries protect the completed frame too: their draw order must
+    // not repeatedly queue an image before a visible resident is requested.
+    std::uint64_t frame_clock_ = 0, previous_frame_clock_ = 0;
+    bool frame_requested_ = false; // empty Vblanks keep the last visible set
     std::uint64_t source_binding_ = 0; // bind_sources may change matches without bumping revision_
     std::uint64_t palette_lifetime_ = 0;
     bool shadow_revision_exhausted_ = false;
@@ -322,7 +328,8 @@ private:
     void clear_tracking();
     std::shared_ptr<const Image> lookup_selected(const Request &, std::string *, bool *refused);
     std::shared_ptr<const TextureSnapshot> snapshot_region(const Request &, const TextureRect *, SnapshotStatus *);
-    bool can_fit(std::size_t bytes) const;
+    bool evictable(const Cached &, std::uint64_t used_through) const;
+    bool can_fit(std::size_t bytes, std::uint64_t used_through = ~std::uint64_t{}) const;
     bool finish_intake(Cached &, const OverrideSource &, Intake);
 };
 } // namespace at1::hd

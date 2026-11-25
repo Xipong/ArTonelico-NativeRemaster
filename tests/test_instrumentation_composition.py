@@ -316,6 +316,11 @@ def test_current_pipeline_preserves_real_callbacks(composed):
     for name in {hook['file'] for hook in audio_hooks.values()}:
         assert final[name] == (stages['audio']/name).read_text()
     labels = modules['texture_label']
+    # The live producer must bind the same canonical modules as build
+    # admission, including generated typography/layout dependencies.
+    label_sources = importlib.import_module('build_windows').TEXTURE_LABEL_NATIVE_SOURCES
+    assert receipts['texture_label']['module_sources'] == {
+        name: sha(ROOT/name) for name in (*label_sources, 'native/at1_native_ui.hpp')}
     assert receipts['texture_label']['input']['files'] == {
         p.name: sha(p) for p in stages['authored_effect'].iterdir()}
 

@@ -231,6 +231,28 @@ int main(int argc,char **argv) {
         check(!hud::solid(p,s,0x80000000,out,coord::RectD{0,0,std::numeric_limits<double>::quiet_NaN(),448}),"nonfinite clip rejected");
         check(!hud::solid(p,s,0x80000000,out,coord::RectD{0,0,10,10}),"fully clipped original retained");
 
+        // A translated label produced in the compensated scene retains its
+        // authored right margin and the crop's fractional UV coordinates.
+        for(const unsigned w:{900u,1440u,1920u,2580u}) {
+            const auto display=space(w);
+            auto q=pair(display,400,20,480,60);
+            q.first.actual=xyz(500,30);q.second.actual=xyz(540,50);
+            hud::Mapping layout;
+            check(hud::caption_geometry(q,display,{504,32,536,48},{512,34,530,46},layout),
+                  "compensated caption cropped inside the source scissor");
+            check(near(layout.bounds.left,w-1440.0+424*2.25) &&
+                  near(layout.bounds.right,w-1440.0+460*2.25) &&
+                  near(layout.bounds.top,28*1080.0/448) && near(layout.bounds.bottom,52*1080.0/448),
+                  "text and native HUD use the same right-anchored board");
+            check(near(layout.fraction.left,8.0/32) && near(layout.fraction.right,26.0/32) &&
+                  near(layout.fraction.top,2.0/16) && near(layout.fraction.bottom,14.0/16),
+                  "clipping maps to original ink, not a compressed substitute");
+            const auto accepted=layout;
+            check(!hud::caption_geometry(q,display,{504,32,536,48},{0,0,1,1},layout) &&
+                  layout.bounds==accepted.bounds && layout.fraction==accepted.fraction,
+                  "refused caption does not replace prior geometry");
+        }
+
         // Source UV normalization is derived from the production GS integer
         // sample convention. Compare every covered original pixel with an
         // independent fixed16 rational selector, including reversed axes,

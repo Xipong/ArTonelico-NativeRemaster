@@ -116,6 +116,8 @@ void revoke_gameplay_actions() {
     ps2::reset_native_input();
 }
 at1_host_input::PortGate g_port_gate[2];
+// A new physical controller releases independently of the shared keyboard port.
+at1_host_input::PortGate g_connection_gate[2];
 at1_host_input::ControllerButtons g_pad_buttons[2];
 std::uint16_t g_pad_triggers[2]{};
 at1_host_input::Cursor g_cursor;
@@ -350,6 +352,8 @@ void open_pad(int device) {
     for (int port = 0; port < 2; ++port)
         if (!g_pads[port]) {
             g_pads[port] = SDL_GameControllerOpen(device);
+            g_connection_gate[port].suspend();
+            g_port_gate[port].reset_select();
             g_pad_buttons[port].reset();
             g_pad_triggers[port]=0;
             sync_menu_stick(port);
@@ -367,6 +371,7 @@ void close_pad(SDL_JoystickID id) {
         std::fprintf(stderr, "[pad] %s unplugged from port %d\n", or_unknown(SDL_GameControllerName(pad)), port + 1);
         SDL_GameControllerClose(pad);
         pad = nullptr;
+        g_connection_gate[port].suspend();
         g_pad_buttons[port].reset();
         g_pad_triggers[port]=0;
         g_stick_step[port] = 0;
@@ -385,6 +390,7 @@ void controller_button_event(const SDL_Event &event, bool allowed) {
     const auto id=button?event.cbutton.which:event.caxis.which;
     for (int port = 0; port < 2; ++port) {
         if (!g_pads[port] || SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[port])) != id) continue;
+        allowed=allowed && !g_connection_gate[port].blocked();
         if(button) {
             const auto mask=at1_host_input::pad_mask(SDL_GameControllerButton(event.cbutton.button));
             g_pad_buttons[port].event(mask,event.type==SDL_CONTROLLERBUTTONDOWN,allowed && !g_port_gate[port].blocked());
@@ -807,7 +813,22 @@ void poll_port(int port) {
     std::uint8_t l2 = 0xFF, r2 = 0xFF;
     std::uint8_t lx = 0x80, ly = 0x80, rx = 0x80, ry = 0x80;
     if (port == 0) read_keyboard(pressed, lx, ly, rx, ry);
-    if (pad) {
+    const bool pad_ready = [&] {
+        if(!pad)return false;
+        if(!g_connection_gate[port].blocked())return true;
+        bool released=true;
+        for(int b=SDL_CONTROLLER_BUTTON_A;b<=SDL_CONTROLLER_BUTTON_DPAD_RIGHT;++b)
+            released=released && !SDL_GameControllerGetButton(pad,SDL_GameControllerButton(b));
+        released=released && SDL_GameControllerGetAxis(pad,SDL_CONTROLLER_AXIS_TRIGGERLEFT)<=2000 &&
+            SDL_GameControllerGetAxis(pad,SDL_CONTROLLER_AXIS_TRIGGERRIGHT)<=2000 &&
+            at1_host_input::neutral(0,axis(pad,SDL_CONTROLLER_AXIS_LEFTX),axis(pad,SDL_CONTROLLER_AXIS_LEFTY),
+                axis(pad,SDL_CONTROLLER_AXIS_RIGHTX),axis(pad,SDL_CONTROLLER_AXIS_RIGHTY));
+        // Reconcile even missing release events before accepting the new owner.
+        g_pad_buttons[port].reset();g_pad_triggers[port]=0;g_port_gate[port].reset_select();
+        if(released)g_stick_step[port]=0; // blocked menu events never saw the release
+        return g_connection_gate[port].deliver(true,released,false);
+    }();
+    if (pad_ready) {
         std::uint16_t physical_buttons = 0;
         for (int b = SDL_CONTROLLER_BUTTON_A; b <= SDL_CONTROLLER_BUTTON_DPAD_RIGHT; ++b)
             if (SDL_GameControllerGetButton(pad, SDL_GameControllerButton(b)))
@@ -855,10 +876,10 @@ void poll_port(int port) {
     // Reconcile missed device events and the Select timer through the same
     // action producer. Keyboard and pointer own separate contributions.
     const bool admitted=game_allowed && !g_port_gate[port].blocked();
-    if(pad && admitted) {
+    if(pad_ready && admitted) {
         g_pad_triggers[port]=controller_buttons&(kL2|kR2);
         g_action_queue.controller(unsigned(port),controller_buttons,SDL_GetTicks());
-    } else if(!admitted) {
+    } else if(!pad_ready || !admitted) {
         g_action_queue.revoke(at1::input::Source::controller,unsigned(port),SDL_GetTicks());
     }
     if (state == last[port]) return;
@@ -1651,6 +1672,12 @@ bool system_controls_event(const SDL_Event &e) {
     const bool input=desktop_input::desktop_event(e)||e.type==SDL_CONTROLLERBUTTONDOWN||
         e.type==SDL_CONTROLLERBUTTONUP||e.type==SDL_CONTROLLERAXISMOTION;
     if(!input)return false;
+    if(e.type==SDL_CONTROLLERBUTTONDOWN||e.type==SDL_CONTROLLERBUTTONUP||e.type==SDL_CONTROLLERAXISMOTION) {
+        const auto id=e.type==SDL_CONTROLLERAXISMOTION?e.caxis.which:e.cbutton.which;
+        for(int port=0;port<2;++port)
+            if(g_pads[port] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[port]))==id &&
+               g_connection_gate[port].blocked())return true;
+    }
     if(g_controls_wait_release)return true;
     if((e.type==SDL_KEYDOWN&&e.key.keysym.scancode==SDL_SCANCODE_ESCAPE)||e.type==SDL_CONTROLLERBUTTONDOWN) {
         g_controls_capture=-1;g_controls_note="Binding cancelled";
@@ -1872,7 +1899,7 @@ bool menu_event(const SDL_Event &e) {
     if(e.type==SDL_CONTROLLERBUTTONDOWN||e.type==SDL_CONTROLLERBUTTONUP||e.type==SDL_CONTROLLERAXISMOTION) {
         const auto id=e.type==SDL_CONTROLLERAXISMOTION?e.caxis.which:e.cbutton.which;
         const bool owned=(g_pads[0]&&SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0]))==id);
-        if(!owned)return g_menu.is_open();
+        if(!owned || g_connection_gate[0].blocked())return g_menu.is_open();
     }
     if (!g_menu.is_open()) {
         if(g_player_access&&g_note_text.empty()&&e.type==SDL_MOUSEBUTTONDOWN&&e.button.button==SDL_BUTTON_LEFT) {
@@ -2119,7 +2146,7 @@ void poll() {
             ps2::halt("window closed");
             close_menu("the window was closed");  // a game that waits for the menu must go on to see the halt
         }
-        const auto cursor_pad = g_pads[0] ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0])) : -1;
+        const auto cursor_pad = g_pads[0] && !g_connection_gate[0].blocked() ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0])) : -1;
         g_cursor.event(e, SDL_GetWindowID(g_window), g_desktop.focused(), cursor_pad);
         controller_button_event(e, g_controls_capture<0 && !g_menu.is_open() && (g_desktop.focused() || !g_script.empty()));
         const bool menu_owned = system_controls_event(e) || menu_event(e);
@@ -2139,7 +2166,7 @@ void poll() {
         if(e.type==SDL_CONTROLLERAXISMOTION) {
             (void)g_desktop.sample(ps2::frames_run());
             g_input_activity.motion(e, pad_id, pad_family,
-                !g_menu.is_open() && !g_port_gate[0].blocked() && (g_desktop.focused() || (!g_script.empty() && !desktop_input::desktop_event(e))));
+                !g_menu.is_open() && !g_port_gate[0].blocked() && !g_connection_gate[0].blocked() && (g_desktop.focused() || (!g_script.empty() && !desktop_input::desktop_event(e))));
         }
         drain_native_actions();
         if (keyboard_policy::host_keydown(e, SDL_GetWindowID(g_window), g_desktop.focused()) && e.key.keysym.scancode == SDL_SCANCODE_F11) toggle_fullscreen();

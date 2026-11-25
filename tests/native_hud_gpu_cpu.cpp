@@ -530,10 +530,98 @@ void party_status_shared_owner() {
     check(draw(opaque,v,p) && boundary::accepted.images.size()==1,
           "party ownership change disabled a different HUD family");
 }
+void edited_layout_consumers() {
+    begin("edited owner placements reach artwork, dense captions and encoded anchors");
+    using Anchor=at1::ui_layout::Anchor;
+    for(const auto metrics:{coordinates::DisplayMetrics{1440,1080,1440,1080,31},
+                            coordinates::DisplayMetrics{1280,800,2560,1600,32},
+                            coordinates::DisplayMetrics{1280,720,2560,1440,33}}) {
+        const auto space=coordinates::make_canvas(metrics);
+        for(const auto family:{provenance::Family::encounter,provenance::Family::dialogue_advance}) {
+            reset();ui::publish_display(metrics);upload_original();
+            const bool encounter=family==provenance::Family::encounter;
+            // Expectations come from the independently edited JSON fixture,
+            // not the generated header or the new coordinate helper.
+            const double tx=encounter?-18:(space.width-1440)*.5+27;
+            const double ty=encounter?-12:-6;
+            const Anchor anchor=encounter?Anchor::left:Anchor::center;
+            auto p=pair(500,100,508,104,500,508);
+            p.first.family=p.second.family=family;p.first.display=p.second.display=metrics;
+            check(draw(state(),vertices(p),p),"edited artwork placement not admitted");
+            near(last().bounds.left,tx+1125,"artwork ignored generated X/anchor");
+            near(last().bounds.top,ty+100*1080.0/448,"artwork ignored generated Y");
+            check(last().hud_anchor==anchor,"artwork lost fitted anchor");
+            auto label=pair(500,100,564,118,455,503);
+            label.first.family=label.second.family=family;label.first.display=label.second.display=metrics;
+            auto s=state();auto c=dense(label);
+            check(caption(s,c,label),"edited native caption placement not admitted");
+            near(last().bounds.left,tx+1125,"caption did not share artwork X/anchor");
+            near(last().bounds.top,ty+100*1080.0/448,"caption did not share artwork Y");
+            near(last().bounds.right,tx+1269,"caption changed width while moving");
+            check(last().hud_anchor==anchor,"caption lost fitted anchor");
+            s.ctx[0].scissor=scissor(460,104,479,109);
+            check(caption(s,c,label),"edited caption source scissor not admitted");
+            near(last().bounds.left,tx+1140,"caption clip did not move with its owner");
+            near(last().bounds.right,tx+1200,"caption clip did not retain source extent");
+            near(last().source_uv->left,20,"caption move changed dense source left");
+            near(last().source_uv->right,100,"caption move changed dense source right");
+            near(last().source_uv->top,16,"caption move changed dense source top");
+            near(last().source_uv->bottom,40,"caption move changed dense source bottom");
+            ui::Packet encoded;
+            check(ui::encode(boundary::accepted,encoded),"edited artwork/caption not encodable");
+            for(const auto &row:encoded.draws)
+                check(((row.side>>28u)&3u)==(encounter?2u:1u),"mixed artwork/caption anchors in shipping draw ABI");
+            auto resized=metrics;++resized.revision;ui::publish_display(resized);
+            check(!caption(s,c,label),"edited caption reused a stale resize/DPI snapshot");
+        }
+    }
 }
-int main() {
+void offscreen_layout_consumers() {
+    begin("fully offscreen profile retires valid source only after complete admission");
+    for(const auto family:{provenance::Family::encounter,provenance::Family::dialogue_advance}) {
+        reset();upload_original();
+        auto p=pair(500,100,508,104,500,508);p.first.family=p.second.family=family;
+        check(draw(state(),vertices(p),p),"fully offscreen artwork restored original raster");
+        const auto &image=last();
+        check(image.aperture_clip && (image.bounds.left>=1920 || image.bounds.top>=1080),
+              "offscreen artwork did not preserve complete transformed quad");
+        check(image.source_uv==coordinates::RectD{0,0,8,4},"offscreen placement discarded original material proof");
+        auto label=pair(500,100,564,118,455,503);label.first.family=label.second.family=family;
+        auto c=dense(label);const auto s=state();
+        check(caption(s,c,label),"fully offscreen native caption restored original raster");
+        check(last().aperture_clip && (last().bounds.left>=1920 || last().bounds.top>=1080),
+              "offscreen caption did not preserve complete transformed quad");
+        ui::Packet packet;check(ui::encode(boundary::accepted,packet) && packet.draws.size()==2,
+              "offscreen owned rows could not be encoded as a normal nonempty layer");
+        const auto count=boundary::accepted.images.size();
+        c.rgba[3]=0xff112233;check(!caption(s,c,label),"invisible caption bypassed source alpha validation");
+        c=dense(label);c.texture_tail.xyz0++;
+        check(!caption(s,c,label),"invisible caption bypassed exact owner validation");
+        upload_original(Pixels(32,0xff112233));
+        check(!draw(s,vertices(p),p),"invisible artwork bypassed original texture alpha validation");
+        upload_original();boundary::accepting=false;
+        check(!draw(s,vertices(p),p),"rejected offscreen submission suppressed original artwork");
+        check(boundary::accepted.images.size()==count && g_hud_builder.pending().images.size()==count,
+              "rejected offscreen source modified the prior accepted layer");
+    }
+}
+}
+int main(int argc,char **argv) {
     try {
         ps2::gs::build_tables();ps2::gs::swizzle_tables(ps2::gs::gpu::g_swizzle);
+        if(argc==2 && std::string_view(argv[1])=="edited-layout") {
+            fixture::edited_layout_consumers();
+            std::cout<<"NATIVE_HUD_EDITED_LAYOUT PASS checks="<<fixture::checks
+                <<" actual_artwork_and_caption_consumers=1 gpu_raster=NOT_TESTED\n";
+            return 0;
+        }
+        if(argc==2 && std::string_view(argv[1])=="offscreen-layout") {
+            fixture::offscreen_layout_consumers();
+            std::cout<<"NATIVE_HUD_OFFSCREEN_LAYOUT PASS checks="<<fixture::checks
+                <<" actual_artwork_and_caption_consumers=1 gpu_raster=NOT_TESTED\n";
+            return 0;
+        }
+        if(argc!=1)throw std::runtime_error("unknown native HUD fixture mode");
         fixture::party_status_shared_owner();fixture::original_material();fixture::atomicity();fixture::encounter_fail_visible();fixture::gate_refusals();fixture::clipping();fixture::modern_anchors();fixture::atlas_region();
         fixture::localized_material();fixture::dense_caption();
         std::cout<<"NATIVE_HUD_GPU PASS checks="<<fixture::checks<<" scenarios="<<fixture::scenarios

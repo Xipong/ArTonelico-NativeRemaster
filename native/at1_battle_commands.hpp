@@ -1,5 +1,7 @@
 #pragma once
 #include "at1_native_ui.hpp"
+#include "at1_battle_materials.hpp"
+#include "at1_ui_layout_data.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -10,11 +12,19 @@ namespace at1::battle_commands {
 // The recipe's longer descriptions are not the atlas's visible captions.
 inline constexpr std::u32string_view captions[]{U"Атака",U"Навык",U"Защита",U"Предмет",U"Петь",U"Сменить",U"Исполнить",U"Отход",U"Отмена",U"Ждать"};
 // Render supplies verified Rodin em24/4x glyphs with the command profile. Reduce
-// the complete upright styled image uniformly to em17 on both axes.
+// the complete upright styled image uniformly using the authored command size.
 // No mutable guest widget, panel size, anchor, texture UV or battle state edit.
 template<class Render>
-bool prepare(std::u32string_view caption, Render render, native_ui::Canvas &out, int source_baseline=-1) {
-    if(caption.empty() || source_baseline < -1) return false;
+bool prepare(std::u32string_view caption, Render render, native_ui::Canvas &out, int source_baseline=-1,
+             const ui_layout::Commands &profile=ui_layout::battle_commands) {
+    constexpr auto slot=battle_materials::slots[battle_materials::commands];
+    constexpr int cw=slot.width*4, ch=slot.height*4, scale_den=ui_layout::battle_source_em;
+    const auto quarter=[](double value,double low,double high) {
+        return std::isfinite(value) && value>=low && value<=high && value*4==std::floor(value*4);
+    };
+    if(caption.empty() || source_baseline < -1 || profile.font_px<8 || profile.font_px>scale_den ||
+       !quarter(profile.margin_px,0,11.25) || !quarter(profile.baseline_px,0,slot.height)) return false;
+    const int scale_num=profile.font_px, margin=int(profile.margin_px*4);
     native_ui::Canvas source;
     if(!render(caption,source) || source.raster_scale!=4 || source.glyph_mode ||
        source.width>512 || source.height>128 || !source.width || !source.height ||
@@ -30,27 +40,26 @@ bool prepare(std::u32string_view caption, Render render, native_ui::Canvas &out,
     const int sw=right-left+1,sh=bottom-top+1;
     // The measured 91x23 source bounds leave space for the heavier rim
     // while keeping the same scale for all words. Ceil adds transparent edge coverage.
-    constexpr int scale_num=17, scale_den=24, cw=364, ch=92, margin=2;
     const int w=(sw*scale_num+scale_den-1)/scale_den,h=(sh*scale_num+scale_den-1)/scale_den;
     if(w>cw-2*margin || h>ch-2*margin) return false;
-    native_ui::Canvas canvas;canvas.width=91;canvas.height=23;canvas.raster_scale=4;
+    native_ui::Canvas canvas;canvas.width=slot.width;canvas.height=slot.height;canvas.raster_scale=4;
     // All ten original AT_RING_MOJI rows start at source U=0 in the same
     // 91x23 sprite, drawn at the panel's fixed +24,+1 label origin. Re-centering
     // each translated word introduced a different horizontal displacement.
-    // Expanded rim starts half a logical pixel in. The opaque source ink
-    // starts another two pixels right, matching the original left edge.
+    // The default rim starts half a logical pixel in; the profile can adjust
+    // that inset while keeping the unchanged source slot and left alignment.
     const int ox=margin;
     int oy=(ch-h)/2; // compatibility for producers without font-bearing metadata
     if(source_baseline>=0) {
         if(source_baseline<top || source_baseline>rows) return false;
         // The real em24 bearing, not a guess from the word's flattened ink.
-        // Common 16.5px baseline leaves the original contour's tall body,
+        // The default common 16.5px baseline leaves the contour's tall body,
         // thick rim and Cyrillic descenders inside the 23px source crop.
-        oy=66-((source_baseline-top)*scale_num+scale_den/2)/scale_den;
+        oy=int(profile.baseline_px*4)-((source_baseline-top)*scale_num+scale_den/2)/scale_den;
         if(oy<margin || oy+h>ch-margin) return false;
     }
     canvas.rgba.assign(cw*ch,0);
-    constexpr double step=double(scale_den)/scale_num;
+    const double step=double(scale_den)/scale_num;
     for(int y=0;y<h;++y) for(int x=0;x<w;++x) {
         const double x0=x*step,x1=(x+1)*step,y0=y*step,y1=(y+1)*step;
         double alpha=0;std::array<double,3> rgb{};
@@ -70,8 +79,9 @@ bool prepare(std::u32string_view caption, Render render, native_ui::Canvas &out,
     out=std::move(canvas);return true;
 }
 template<class Render>
-bool prepare(unsigned index, Render render, native_ui::Canvas &out, int source_baseline=-1) {
-    return index<std::size(captions) && prepare(captions[index],std::move(render),out,source_baseline);
+bool prepare(unsigned index, Render render, native_ui::Canvas &out, int source_baseline=-1,
+             const ui_layout::Commands &profile=ui_layout::battle_commands) {
+    return index<std::size(captions) && prepare(captions[index],std::move(render),out,source_baseline,profile);
 }
 }
 

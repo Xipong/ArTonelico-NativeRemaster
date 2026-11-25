@@ -56,6 +56,21 @@ The five-slot balloon draw loop (`0x13e9c0 → 0x13e8c0 → 0x13233c`) has a nat
 
 Each visible glyph is captured with its original fixed16 position and colour before `0x131598` would look up a cache cell. The frame-owned journal replaces the original scratch glyph batch, so admitted draws do not preload the font bank or enter the nonempty `0x131c90` GIF writer. Once the original `0x10694c` chrome flush returns, one complete canvas goes to the shared native outline and compositor path. Hide stays in the original caller; a new invocation starts with an empty journal even if it reuses the same slot and pointer. A presentation repeat does not run this producer.
 
+The shared canvas admits the complete **640×448 source viewport**. Its capacity
+must not inherit the PC Settings page's 432×268 layout: wide or tall dialogue
+ink can legitimately exceed that page after the original glyphs have been
+retired. The page keeps its own layout; dialogue coverage, stream validation
+and GPU payload storage share the source-viewport bound. At density 4 the
+maximum dense payload is 4,587,520 words. A payload too large for the bounded
+bus keeps the existing synchronous submission path.
+
+The [dialogue ink component fixture](../../../tests/test_native_dialogue_ink.py)
+executes the production admission, glyph journal and painter with controlled
+RAM, font and submission boundaries. It covers wide, tall and full-source
+ink, plus restoring the RAM journal mid-draw and resuming through a yielded
+chrome flush. Do not add host-only continuation state that a RAM restore
+cannot reconstruct. This fixture runs no retail AOT, GDI or GPU.
+
 There are two remaining boundaries. A late canvas refusal currently leaves no body: the old glyph batch has already been consumed. Reserve the native submission before retiring that batch, or keep its exact ordered replay until receipt; never let a successful native body and the original glyphs both display. Admission also keeps entire bodies with inline icons, Hymmnos or other unsupported controls on the old raster. For the next migration, use one shaped line plan for measuring and drawing the confirmed type-16 body. Preserve reveal, slot replacement, and hard line breaks; an apparent `CR` inserted inside a protected `#1…` ASCII run is not a break. Type-17 is known for centered System values, not for all five-slot bodies; don't include it by relaxing the type check.
 
 The [AOT CPU witness](../../../tests/test_native_ui_text.py) checks the original hide branch and continuation, exact glyph positions and colour against the guest writer, reveal/hide/slot reuse, disabled guest font/texture state, yielded flush, renderer refusal, and an actual copied Russian layout. The [Windows GDI witness](../../../tests/test_native_font_raster.py) separately verifies real 96px glyph pixels and metrics, one prepared face and no font-file opens or registration during uncached label lookups.

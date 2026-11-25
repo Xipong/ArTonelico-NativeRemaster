@@ -77,6 +77,12 @@ class NativeHD(unittest.TestCase):
                 p = self.run_binary(self.binary, ['--resident', self.out/f'resident-{mode}'], mode)
                 self.assertIn('NATIVE_HD_RESIDENT PASS', p.stdout)
 
+    def test_gpu_residency_does_not_pin_cpu_cache_or_reuse_expired_identity(self):
+        for mode in (0,1,2):
+            with self.subTest(mode=mode):
+                p = self.run_binary(self.binary, ['--resident-pressure', self.out/f'resident-pressure-{mode}'], mode)
+                self.assertIn('NATIVE_HD_RESIDENT_PRESSURE PASS', p.stdout)
+
     def test_source_lifetime_hash_cache(self):
         binary = self.compile(P/'tests/native_hd_source_cache_cpu.cpp', 'hd-source-cache')
         p = self.run_binary(binary, [self.out/'source-cache'])

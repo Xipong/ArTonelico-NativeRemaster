@@ -4,6 +4,7 @@
 // address, VRAM snapshot, or scene identity. The source owner chooses the
 // immutable atlas cell for each record; the window painter sees only quads.
 #include "at1_window_ui.hpp"
+#include "at1_hud_layout.hpp"
 #include <algorithm>
 #include <bit>
 #include <cstdint>
@@ -126,26 +127,24 @@ inline std::optional<std::uint32_t> modulate(std::uint32_t texel, std::uint32_t 
 }
 
 inline bool canvas(std::span<const Type0> rows, int x, int y, State state, const coords::CanvasSpace &space,
-                   std::uint64_t frame, std::uint64_t epoch, window_ui::Canvas &out) noexcept {
+                   std::uint64_t frame, std::uint64_t epoch, window_ui::Canvas &out,
+                   ui_layout::Placement placement) noexcept {
     if (rows.empty() || rows.size()>256 || !frame || !epoch || !coords::valid(space)) return false;
+    const auto transform=hud_layout::resolve(space,placement);
+    if (!transform.valid()) return false;
     try {
         window_ui::Canvas next;
         next.space=space;next.frame=frame;next.owner_epoch=epoch;next.layer=window_ui::Layer::hud;
         next.images.reserve(rows.size());
-        constexpr double sx=1440.0/coords::source::width, sy=1080.0/coords::source::height;
-        const double anchor=space.width-1440.0;
         std::uint64_t pixels=0;
         for (const auto &row:rows) {
             const auto draw=geometry(row,x,y,state);
             if (!draw) return false;
-            const auto rect=draw->bounds;
-            const RectD full{anchor+rect.left*sx,rect.top*sy,anchor+rect.right*sx,rect.bottom*sy};
-            const RectD visible{std::max(0.0,full.left),std::max(0.0,full.top),
-                                std::min(space.width,full.right),std::min(space.height,full.bottom)};
-            if (!coords::valid(visible)) continue;
+            const auto full=transform.to_canvas(draw->bounds);
+            if (!window_ui::valid_hud_bounds(space,full)) return false;
             const auto uv=draw->samples;
             window_ui::ImageQuad q;
-            q.bounds=visible;q.width=uv.right-uv.left;q.height=uv.bottom-uv.top;
+            q.bounds=full;q.width=uv.right-uv.left;q.height=uv.bottom-uv.top;
             pixels+=std::uint64_t(q.width)*q.height;
             if (pixels>4u*1024u*1024u) return false;
             q.pixels.reserve(std::size_t(q.width)*q.height);
@@ -154,10 +153,13 @@ inline bool canvas(std::span<const Type0> rows, int x, int y, State state, const
                 if (!pixel) return false;
                 q.pixels.push_back(*pixel);
             }
-            const auto u=[&](double p){return std::clamp((p-full.left)/sx,0.0,double(q.width));};
-            const auto v=[&](double p){return std::clamp((p-full.top)/sy,0.0,double(q.height));};
-            q.source_uv=RectD{u(visible.left),v(visible.top),u(visible.right),v(visible.bottom)};
+            // Validate/copy every owned source texel, even when an edit places
+            // the whole sprite offscreen. Successful native retirement then
+            // remains independent of visibility and never revives old GS art.
+            q.source_uv=RectD{0,0,double(q.width),double(q.height)};
             q.sampling=window_ui::ImageSampling::nearest;
+            q.hud_anchor=placement.anchor;
+            q.aperture_clip=true;
             next.images.push_back(std::move(q));
         }
         if (!window_ui::valid(next)) return false;

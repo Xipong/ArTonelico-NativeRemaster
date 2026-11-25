@@ -56,8 +56,39 @@ int main() {
             check(ui::normalized_hit(s,x,cy,r)==(x>=n[0]&&x<n[2]));
         for(int y=0;y<65536;++y)
             check(ui::normalized_hit(s,cx,y,r)==(y>=n[1]&&y<n[3]));
+        // At an exact normalized lattice edge, division can round the
+        // quotient to the wrong side. Exercise both adjacent doubles too.
+        for(const int edge : {3,11,21,137,34917,64541}) {
+            const double x=double(edge)*s.width/ui::normalized_extent;
+            const double y=double(edge)*s.height/ui::normalized_extent;
+            for(const auto p : {ui::Point{x,y},ui::Point{std::nextafter(x,0.0),std::nextafter(y,0.0)},
+                                ui::Point{std::nextafter(x,s.width),std::nextafter(y,s.height)}}) {
+                const ui::RectD after{p.x,p.y,s.width,s.height}, before{0,0,p.x,p.y};
+                const auto n=ui::normalized_bounds(s,after), m=ui::normalized_bounds(s,before);
+                for(int i=edge-1;i<=edge+1;++i) {
+                    check(ui::normalized_hit(s,i,65535,after)==(i>=n[0]));
+                    check(ui::normalized_hit(s,65535,i,after)==(i>=n[1]));
+                    check(ui::normalized_hit(s,i,0,before)==(i<m[2]));
+                    check(ui::normalized_hit(s,0,i,before)==(i<m[3]));
+                }
+            }
+        }
         auto corrupt=s;corrupt.width+=1;check(!ui::valid(corrupt));
         corrupt=s;corrupt.height=448;check(!ui::valid(corrupt));
+    }
+    // Retail artwork keeps the same right margin and height at every aspect.
+    // Window logical coordinates contain neither the GS origin nor DPI.
+    for(const auto display:displays) {
+        const auto s=ui::make_canvas(display);
+        const ui::source::HudBoard board{s};
+        const auto original=ui::source::gs_point(0xc0ffee0000000000ull |
+            (std::uint64_t(1824*16+322) << 16) | (1728*16+9331));
+        check(original.x==583.1875 && original.y==20.125);
+        const auto panel=board.project({original.x,original.y,615,52});
+        check(near(s.width-panel.right,56.25));
+        check(near(panel.top,original.y*1080/448));
+        const auto clipped=ui::intersect(board.project(board.visible_source()),ui::canvas_bounds(s));
+        check(near(clipped.left,0)&&near(clipped.right,s.width)&&near(clipped.bottom,s.height));
     }
     check(ui::make_canvas(displays[0]).width==1920);
     check(ui::make_canvas(displays[1]).width==1440);

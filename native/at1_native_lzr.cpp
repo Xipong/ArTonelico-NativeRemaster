@@ -128,13 +128,19 @@ bool decode_tokens(Cpu &c) noexcept {
             } else if (token.mode == 2) {
                 std::memset(g_ram + to, token.value, token.count); from += 2;
             } else {
-                // Copy forward: overlapping references repeat newly decoded
-                // bytes and are not memmove semantics. Each chunk is disjoint.
-                unsigned copied = 0;
-                while (copied < token.count) {
-                    const auto chunk = std::min<unsigned>(token.distance, token.count - copied);
-                    std::memcpy(g_ram + to + copied, g_ram + to + copied - token.distance, chunk);
-                    copied += chunk;
+                // Forward references repeat newly decoded bytes; memmove is
+                // not equivalent. Expand the known periodic prefix each time:
+                // distance + copied bytes precede the next destination, so
+                // every memcpy remains disjoint. A one-byte period is a fill.
+                if (token.distance == 1) {
+                    std::memset(g_ram + to, g_ram[to - 1], token.count);
+                } else {
+                    unsigned copied = 0;
+                    while (copied < token.count) {
+                        const auto chunk = std::min<unsigned>(token.distance + copied, token.count - copied);
+                        std::memcpy(g_ram + to + copied, g_ram + to - token.distance, chunk);
+                        copied += chunk;
+                    }
                 }
                 from += 2;
             }
