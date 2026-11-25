@@ -38,7 +38,7 @@ def native_record(stages, labels=False, runtime=R):
     native = {'elf_sha256': ep.port.RESOURCE_ELF_SHA, 'generated': str(stages['audio']),
               'resource_manifest': build.resource_manifest_binding(ROOT),
               'canonical_native_sources': {n:build.digest(ROOT/n) for n in build.SLICE_NATIVE_SOURCES}}
-    for mode, prior in (('resource','name_text'),('audio','resource')):
+    for mode, prior in (('resource','save_backgrounds'),('audio','resource')):
         native[mode+'_hooks'] = {
             'script': build.file_binding(ROOT/('tools/instrument_'+mode+'_units.py')),
             'raw_inputs': build.game_inputs(stages[prior],R),
@@ -95,6 +95,10 @@ def test_real_selected_receipts_and_strict_generated_tree(composed):
     _, _, stages, report = composed
     native = native_record(stages)
     assert native['native_slices']['format']=='at1-native-slices-v1'
+    stale_parent = copy.deepcopy(native)
+    stale_parent['resource_hooks']['raw_inputs'] = build.game_inputs(stages['name_text'], R)
+    with pytest.raises(ValueError, match='^native slice raw input receipt drift: resource$'):
+        build.validate_slice_receipts(stages['audio'], R, stale_parent)
     # Missing receipt, stale script/adapters and tampered selected payload fail
     # even when no compiler is invoked. Restore only our OWNED generated files.
     for mode,filename in build.SLICE_RECEIPTS.items():
