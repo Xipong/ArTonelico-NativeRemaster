@@ -4,7 +4,44 @@
 #include <limits>
 namespace ui=at1::window_ui;
 struct Image {ui::Packet packet;};
+static bool caption_font(char32_t ch,at1::native_ui::LabelGlyph &out) {
+    using namespace at1::native_ui;
+    static const auto tile=[] {
+        auto value=std::make_shared<HighGlyph>();
+        for(int y=16;y<48;++y)for(int x=8;x<28;++x)(*value)[y*48+x]=0xff;
+        return value;
+    }();
+    if(ch!=U'Л' && ch!=U' ')return false;
+    out={tile,ch==U' '?HighInkBounds{}:high_ink_bounds(*tile),48,64};
+    return true;
+}
+static void title_label_layout() {
+    using namespace at1::native_ui;
+    const at1::ui_coordinates::source::Rect slot{30,20,180,80};
+    constexpr int pen=80*16+4, y=35*16+8;
+    LabelLayout centered;
+    assert(layout_label(U"Л Л",LabelRole::setting_value,pen,y,slot,caption_font,centered));
+    assert(centered.count==2 && centered.cell==16);
+    assert(centered.glyphs[1].x-centered.glyphs[0].x==2*48*16);
+    assert(centered.bounds.left==68 && centered.bounds.right==92);
+    Canvas freshly_painted;
+    assert(paint_label(U"Л Л",LabelRole::setting_value,pen,y,slot,0x203040,128,caption_font,freshly_painted));
+    assert(freshly_painted.x==centered.bounds.left && freshly_painted.y==centered.bounds.top);
+    assert(freshly_painted.width==unsigned(centered.bounds.right-centered.bounds.left));
+    assert(freshly_painted.raster_scale==4 &&
+           std::count(freshly_painted.rgba.begin(),freshly_painted.rgba.end(),0x80203040u)>0);
+    const auto pixels=freshly_painted.rgba;
+    assert(!paint_label(U"Л ?",LabelRole::setting_value,pen,y,slot,0x203040,128,caption_font,freshly_painted));
+    assert(freshly_painted.rgba==pixels); // a refused translation doesn't claim the old draw
+    assert(!layout_label(U"Л Л",LabelRole::setting_value,pen,y,{70,20,180,80},caption_font,centered));
+    assert(centered.count==2 && centered.bounds.left==68);
+    assert(paint_label(U"Л",LabelRole::speaker_name,pen,y,slot,0x203040,128,caption_font,freshly_painted,24*16));
+    assert(freshly_painted.x==84 && freshly_painted.y==39);
+    assert(paint_label(U" ",LabelRole::setting_value,pen,y,slot,0x203040,128,caption_font,freshly_painted));
+    assert(freshly_painted.rgba.empty());
+}
 int main() {
+    title_label_layout();
     auto metrics=at1::ui_coordinates::DisplayMetrics{1280,720,2560,1440,9};
     ui::publish_display(metrics);
     ui::Canvas c;c.space=ui::space();c.frame=11;c.owner_epoch=7;
