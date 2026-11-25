@@ -230,5 +230,19 @@ bool recipe_pending_fixture() {return state.recipe.owner!=0;}
     subprocess.run([str(exe), str(ELF), str(package_path)], check=True)
 
 
+def test_recipe_format_source():
+    import pytest
+
+    recipe = Path(os.environ.get('AT1_RECIPE_CANDIDATE', str(PRIVATE / 'localization/ru-campaign/candidates/ui-recipe-messages.json')))
+    required = (ELF, recipe, GENERATED / 'units.hpp',
+                *(GENERATED / f'unit_{unit}.cpp' for unit in PIN))
+    missing = [str(path) for path in required if not path.is_file()]
+    if missing:
+        pytest.skip('private authored Recipe catalog / pinned retail AOT unavailable: ' + ', '.join(missing))
+    # Execute the original formatter/call-site witness with all hash, package,
+    # source round-trip and runtime assertions intact once its inputs exist.
+    main()
+
+
 if __name__ == '__main__':
     main()

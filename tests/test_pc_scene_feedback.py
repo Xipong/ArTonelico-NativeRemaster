@@ -20,6 +20,7 @@ def source():
 #include <vector>
 #include "at1_battle_numbers.hpp"
 #include "at1_hud_packets.hpp"
+#include "at1_battle_numbers.hpp"
 #include "sprite_texture_bounds.hpp"
 #include "scene_bank_copy.hpp"
 #include "scene_feedback_apron.hpp"
@@ -173,10 +174,11 @@ int main(int argc,char **argv) {
 #include <cassert>
 #include "at1_battle_numbers.hpp"
 #include "at1_hud_packets.hpp"
+#include "at1_battle_numbers.hpp"
 #include "at1_q38_source.hpp"
 using WGPUTexture=void*;using WGPUTextureView=void*;
 namespace q38_source=ps2::q38_source;
-namespace battle_numbers=at1::battle_numbers;
+namespace battle_numbers=::at1::battle_numbers;
 namespace hw {
 """+portrait_types(h)+scope(h,'struct SceneBatch {')+""";
 bool seen=false,frozen=false,requires_mip=false,ordinals_valid=false;
@@ -185,6 +187,7 @@ std::vector<ScenePortrait> tickets;
 std::vector<unsigned> sprite_ids;
 void scene_position(unsigned p){assert(p==0);}
 void scene_batch(const SceneBatch&b,bool mip,unsigned hd,std::span<const unsigned>){
+ assert(!b.battle_percent);
  seen=true;frozen=b.frozen_snapshot;requires_mip=mip;ordinals_valid=b.portrait_ordinals_valid;
  fringe=b.fringe?b.fringe->neighbour:~0u;
  tickets.assign(b.portraits.begin(),b.portraits.end());assert(hd==~0u&&b.frame==42);
@@ -223,7 +226,8 @@ struct {bool batch=false; hw::TitleLayer batch_layer{};} g_title_backdrop;
 unsigned g_serial=0;
 unsigned title_material(unsigned){std::abort();}
 bool rewrite_prims=false,rewrite_setups=false;
-unsigned plan_hd(unsigned count,unsigned *prims,battle_numbers::ScenePercent* = nullptr){
+unsigned plan_hd(unsigned count,unsigned *prims,battle_numbers::ScenePercent *percent=nullptr){
+ if(percent)assert(!percent->frame&&!percent->epoch); // This feedback cohort has no battle-number ticket.
  if(rewrite_prims)*prims=count-1;
  if(rewrite_setups)b.setups.resize(b.setups.size()+kSetupWords);
  return ~0u;

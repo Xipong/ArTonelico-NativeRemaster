@@ -3485,15 +3485,25 @@ void finish_image_if_done() {
     scene_rgb_completed_image(im);
     const std::uint32_t psm = im.dpsm;
     if (psm != PSMCT32 && psm != PSMCT16 && psm != PSMCT16S && psm != PSMT8 && psm != PSMT4 && psm != PSMZ32 && psm != PSMZ16 && psm != PSMZ16S) return;
-    std::uint32_t pw, ph;
-    page_size(psm, pw, ph);
     // every page the upload touches, even in part: a texture sheet smaller than a page (Urban Reign's 128 x 64 4-bit button icons, put
     // where the fights draw their glow) must not be read as an upscaled picture (kUpscaledSource)
-    const std::uint32_t per_row = std::max<std::uint32_t>(1, im.dbw * 64 / pw), rows = im.rrw ? im.total / im.rrw : 0;
+    const std::uint32_t rows = im.rrw ? im.total / im.rrw : 0;
     if (!rows) return;
-    for (std::uint32_t py = im.dsay / ph; py <= (im.dsay + rows - 1) / ph; ++py)
-        for (std::uint32_t px = im.dsax / pw; px <= (im.dsax + im.rrw - 1) / pw; ++px)
-            g_rendered[((im.dbp * 256 + (px + py * per_row) * 8192) >> 13) & 511u] = false;
+    std::uint32_t format[5];
+    fmt_words(psm, im.dbp, im.dbw, format);
+    // Clear only physical pages containing uploaded cells. Expanding an
+    // unaligned logical page would also erase provenance of untouched nearby
+    // render targets. Transfer coordinates wrap independently at 2048.
+    for (std::uint32_t row = 0; row < rows;) {
+        const auto y = (im.dsay + row) & 2047u, height = std::min(rows - row, 2048u - y);
+        for (std::uint32_t col = 0; col < im.rrw;) {
+            const auto x = (im.dsax + col) & 2047u, width = std::min(im.rrw - col, 2048u - x);
+            for_cells(format, x, y, x + width - 1, y + height - 1,
+                      [](std::uint32_t block, auto, auto, auto, auto) { g_rendered[block >> 5] = false; });
+            col += width;
+        }
+        row += height;
+    }
 }
 
 void flush_image() {
@@ -9233,8 +9243,10 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     // The compositor already has these pixels after the first successful
     // present. Give the next two nominal 60 Hz sources room before spending
     // swapchain credit on an idle duplicate. Long idle periods still repeat.
+    // Window visibility is independent of DX12 source/blit fusion: Vulkan,
+    // Metal and unfused workers need the same retained-picture budget.
     static const bool delay_repeats = [] { const char *v=std::getenv("AT1_DX12_REPEAT_GRACE"); return !v || std::strcmp(v,"0")!=0; }();
-    g_picture.repeat_after = delay_repeats && g_scheduled_surface_visible && !g_midpoint_repeat_enabled
+    g_picture.repeat_after = delay_repeats && g_scheduled_window_visible && !g_midpoint_repeat_enabled
         ? host_presentation::Clock::now() + std::chrono::milliseconds(34) : host_presentation::Clock::time_point{};
     g_window_pictures.seal(frame);
     // Seal diagnostic provenance at ingest. Never sample the EE clock in a

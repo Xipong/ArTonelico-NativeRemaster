@@ -3,6 +3,8 @@
 #include "at1_encounter_gauge.hpp"
 #include "at1_encounter_hud_assets.hpp"
 #include "ps2/memory.hpp"
+#include <atomic>
+#include <memory>
 
 namespace ps2::at1_encounter_hud {
 namespace hud = ::at1::authored_hud;
@@ -10,7 +12,11 @@ namespace win = ::at1::window_ui;
 using Atlas = ::at1::encounter_hud_assets::Atlas;
 
 // Disc lifetime only; no renderer or EE resource address is an atlas key.
+#if defined(__cpp_lib_atomic_shared_ptr) && __cpp_lib_atomic_shared_ptr >= 201711L
+inline std::atomic<std::shared_ptr<const Atlas>> installed{};
+#else
 inline std::shared_ptr<const Atlas> installed;
+#endif
 inline void bind_installed(Atlas atlas = {}) noexcept {
     std::shared_ptr<const Atlas> next;
     try { if(atlas.image()) next=std::make_shared<const Atlas>(std::move(atlas)); }

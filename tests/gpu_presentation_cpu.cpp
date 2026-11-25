@@ -46,6 +46,7 @@ struct WGPUSurfaceTexture {WGPUTexture texture; WGPUSurfaceGetCurrentTextureStat
 #define WGPU_SURFACE_TEXTURE_INIT {}
 struct DisplaySource {std::uint32_t width=640,height=448;bool halved=true;};
 bool device_lost=false,async=false,view_ok=true,present_ok=true,acquire_ok=true,texture_ok=true;
+const char *g_shader_backend="dx12";
 void* g_surface=reinterpret_cast<void*>(1);
 void* g_device=nullptr;
 struct CaptureFixture {
@@ -95,7 +96,7 @@ void report_raster(const DisplaySource&,native_video::Rect){}
 constexpr std::uint32_t kBlitScene=0x40000000u;
 bool g_pc_scene=false;
 int g_dense_effect=0, g_dense_classic=0;
-struct { void reset() {} } g_dense_effect_pool, g_dense_classic_pool, g_dense_classic_to_seal;
+struct { void reset() {} } g_dense_effect_pool, g_dense_classic_to_seal;
 struct { void clear() {} } g_native_effect_paints;
 std::array<int,2> g_fmv_banks{};
 struct { WGPUBindGroup group=nullptr; } g_fmv_seal;
@@ -132,6 +133,8 @@ void wgpuBindGroupRelease(WGPUBindGroup){}
 WGPUTextureView wgpuTextureCreateView(void*,void*){return view_ok?reinterpret_cast<void*>(3):nullptr;}
 WGPUStatus wgpuSurfacePresent(void*){++native_presents;return present_ok?WGPUStatus_Success:WGPUStatus_Error;}
 namespace post {
+int worker_mode=2;
+int mode(){return worker_mode;}
 std::uint32_t g_blit[8]={};bool g_blit_pending=false,g_presented_async=false;
 WGPUTexture g_present_texture=nullptr;
 struct {bool busy=false;std::uint64_t frame=0;std::array<std::uint32_t,8> blit{};bool source_viewport_matches=true;} job;
@@ -371,6 +374,46 @@ int main(){
         check(present_again()&&post::g_blit[2]==g_picture.blit[2]&&acks.back()==std::make_pair(std::uint64_t(705),true),
               "midpoint whose ownership changes during acquire falls back on the same image");
         reset_presentation();g_midpoint_repeat_enabled=false;invalidate_midpoint_at_acquire=false;
+        // Repeat grace belongs to the visible retained picture, independently
+        // of whether this backend/worker can fuse the source with its first blit.
+        hp::boundary.configure(0);async=false;
+        const std::array unfused_routes{std::pair{"vulkan",2},std::pair{"metal",2},
+                                       std::pair{"dx12",0},std::pair{"dx12",1}};
+        std::uint64_t unfused_frame=800;
+        for(const auto &[backend,worker]:unfused_routes) {
+            reset_presentation();g_shader_backend=backend;post::worker_mode=worker;
+            set_scheduled_surface_visible(true);
+            check(g_scheduled_window_visible&&!g_scheduled_surface_visible,"visible unfused route keeps its actual window state");
+            const auto sealed_at=hp::Clock::now();
+            check(present(src,++unfused_frame,0)&&g_picture.repeat_after>=sealed_at+std::chrono::milliseconds(34),
+                  "every visible backend reserves idle grace without source fusion");
+            // Pin the clock after proving the real seal initialized it. No
+            // timing assertion depends on how quickly the fixture is scheduled.
+            g_picture.repeat_after=hp::Clock::now()+std::chrono::seconds(10);
+            check(scheduled_picture_needs_present(),"idle grace never delays a new source");
+            const auto first_attempt=acquires;
+            acquire_ok=false;
+            check(!present_scheduled_picture(false,false)&&acquires==first_attempt+1&&scheduled_picture_needs_present(),
+                  "unfused first attempt bypasses grace and failed acquire stays urgent");
+            acquire_ok=true;
+            check(present_scheduled_picture(false,false)&&acquires==first_attempt+2&&!scheduled_picture_needs_present(),
+                  "unfused acquire retry bypasses grace");
+            check(!present_scheduled_picture(true,false)&&acquires==first_attempt+2,
+                  "successful unfused source does not spend a slot on an immediate idle duplicate");
+            check(present_scheduled_picture(false,true)&&acquires==first_attempt+3,
+                  "explicit unfused redraw bypasses idle grace");
+            g_picture.repeat_after=hp::Clock::now()-std::chrono::microseconds(1);
+            check(present_scheduled_picture(true,false)&&acquires==first_attempt+4,
+                  "unfused idle duplicate resumes after grace");
+            g_midpoint_repeat_enabled=true;
+            check(present(src,++unfused_frame,0)&&g_picture.repeat_after==hp::Clock::time_point{},
+                  "midpoint cadence has no idle grace on unfused backends");
+            g_midpoint_repeat_enabled=false;set_scheduled_surface_visible(false);
+            check(present(src,++unfused_frame,0)&&g_picture.repeat_after==hp::Clock::time_point{},
+                  "hidden window does not arm repeat grace");
+        }
+        reset_presentation();g_shader_backend="dx12";post::worker_mode=2;
+        set_scheduled_surface_visible(true);
         g_scheduled_surface_visible=true;async=true;
         const auto before_fused=acquires;
         count=acks.size();

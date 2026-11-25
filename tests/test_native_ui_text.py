@@ -20,7 +20,7 @@ import unittest
 
 PROJECT = Path(__file__).resolve().parents[1]
 WS = Path('/home/xipong/agent-work-main')
-PRIVATE = WS/'builds/ArTonelicoNative/private'
+PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', WS/'builds/ArTonelicoNative/private'))
 sys.path.insert(0, str(PROJECT/'tools'))
 import compile_native_ui_text as comp
 import instrument_ui_text_units as ins
@@ -38,14 +38,14 @@ def choice_targets(payload):
         raise AssertionError('choice package EOF')
     return rows
 
-ELF = PRIVATE/'retail-files/SLPS_256.04'
+ELF = Path(os.environ.get('AT1_ELF', PRIVATE/'retail-files/SLPS_256.04'))
 CATALOG = PRIVATE/'localization/ru-opening/delivery/basic-ui-ru.source-bound.json'
 CANONICAL_UI = PROJECT/'localization/ru-opening/basic-ui.at1ui'
 CANONICAL_UI_SHA256 = '0c63d4fcd3976a06fdccbe827e4576c78cf15e863c00c03312b3d9c03b26ab8c'
 SYSTEM_UI_EDITS = PROJECT/'config/ru-system-ui-edits.json'
 WORKBOOK_UI_SHA256 = 'ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e'
-GENERATED = PRIVATE/'generated/retail-2f0a3fe2-text-ascii'
-RUNTIME = PRIVATE/'runtime-desktop-v2/runtime/include'
+GENERATED = Path(os.environ.get('AT1_WIDE_GENERATED', PRIVATE/'generated/retail-2f0a3fe2-text-ascii'))
+RUNTIME = PROJECT/'upstream/runtime/runtime/include'
 
 
 def command(args, **kwargs):
@@ -55,7 +55,7 @@ def command(args, **kwargs):
     return p
 
 
-def make_slices(folder, output):
+def make_slices(folder, output, *, elf_path=ELF):
     # Every included instruction is from the actual staged AOT. Unknown
     # callees throw; there are no native-consumer success stubs.
     spans = {
@@ -74,7 +74,7 @@ def make_slices(folder, output):
         '00B5': [(0x3d6f50,0x3d71a0),(0x3d7350,0x3d7508)],
     }
     parts = ['#include "at1_ui_text.hpp"\n#include "at1_input_prompts.hpp"\n#include "at1_text_layout.hpp"\n#include "at1_help_layout.hpp"\n#include "units.hpp"\n#include <stdexcept>\n']
-    elf = ins.PROFILE.validate(ELF.read_bytes())
+    elf = ins.PROFILE.validate(elf_path.read_bytes())
     parts.append(ins.menu_draw_prefix(ins.PROFILE, elf, ins.system_widget_binding(ins.PROFILE, elf)))
     parts.append('namespace gen { using namespace ps2; void fixture_dialogue_packet(Cpu &);\n')
     refs = set()

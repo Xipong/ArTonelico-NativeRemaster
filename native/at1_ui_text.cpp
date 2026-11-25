@@ -848,8 +848,9 @@ void load_label_edits() {
 }
 
 constexpr unsigned dialogue_caller=0x13e8c0, dialogue_loop=0x13e9c0;
-constexpr unsigned dialogue_frame=2160, dialogue_mark=2100, dialogue_count=2104;
-constexpr unsigned dialogue_signature=0xd1a1090e, max_dialogue_glyphs=(2096-64)/10;
+constexpr unsigned dialogue_frame=2160, dialogue_mark=2100, dialogue_count=2104, dialogue_fade=2108;
+constexpr unsigned dialogue_signature=0xd1a1090e, dialogue_replay=0xd1a1090f;
+constexpr unsigned max_dialogue_glyphs=(2096-64)/10;
 
 bool dialogue_owner(std::uint32_t frame,std::uint32_t text) {
     return text>=copy_base+64 && text<copy_base+copy_stride*copy_count &&
@@ -946,7 +947,9 @@ bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> 
             }
         }
     }
-    return ui::submit_authored_ink(std::move(next));
+    // The original glyph writer is still recoverable. A queue ticket cannot
+    // retire it: the render owner may refuse this canvas's target later.
+    return submit(next);
 }
 
 bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std::uint32_t o,
@@ -1049,12 +1052,17 @@ bool paint_speaker_name(unsigned id,std::u32string_view translated,int x16,int y
 bool begin_dialogue(Cpu &c,std::span<const MenuCodepoint> pairs) {
     const auto frame=c.r[29].w[0],text=c.r[16].w[0],ctx=c.r[17].w[0];
     if(!span(frame,dialogue_frame)) return false;
+    const bool replay=ld32(frame+dialogue_mark)==dialogue_replay;
     st32(frame+dialogue_mark,0);
+    if(replay) return false; // One stock retry inside the same original frame.
     if(!dialogue_owner(frame,text) || c.r[28].w[0]!=0xa7ea70 || !ui::submitter.load() || !label_font_ready() ||
        !span(ctx,104) || (ctx&15) || ld32(ctx+48)>=512 || g_watch_on ||
        static_cast<std::int32_t>(ld32(ctx+100))<0 || ld8(text+4)!=16 ||
        !ld16(text+22) || ld16(text+22)>512 || !ld16(text+24) || ld16(text+24)>512 ||
        ld16(text+174)!=100 || ld16(text+176)!=100) return false;
+    // The unmeasured CR path can publish row metrics into the text object.
+    // Keep that uncommon writer stock instead of executing its mutations twice.
+    if(!ld16(text+48) && ld8(0xa76fc0)) return false;
     const auto slot=text-64,ptr=ld32(text);
     const bool original=ptr==slot+244;
     if(!original && !at1_text::owns_dialogue_layout(slot,ptr)) return false;
@@ -1067,6 +1075,7 @@ bool begin_dialogue(Cpu &c,std::span<const MenuCodepoint> pairs) {
     }
     st32(frame+2096,0); // Original glyph batch stays empty, including colour flushes.
     st32(frame+dialogue_count,0);
+    st32(frame+dialogue_fade,ld8(text+19)|(unsigned(ld16(text+20))<<8));
     st32(frame+dialogue_mark,dialogue_signature);
     return true;
 }
@@ -1097,8 +1106,15 @@ int finish_dialogue(Cpu &c,bool after_flush,std::span<const MenuCodepoint> pairs
     if(count && !after_flush && ld32(ctx+48)) return 1;
     st32(frame+dialogue_mark,0);
     if(count && (ld32(ctx+48) || !paint_dialogue(frame,text,pairs))) {
-        static bool reported=false;
-        if(!reported) { reported=true;std::fputs("[at1-ui] native dialogue canvas refused; guest glyphs suppressed\n",stderr); }
+        // Rejoin the pinned preparation after the prologue, retaining the
+        // existing translation/prompt scopes and caller stack. Only fade is a
+        // guest-object mutation in the admitted loop; undo it before the stock
+        // pass applies it once. Its font preload and glyph batches stay lazy.
+        const auto fade=ld32(frame+dialogue_fade);
+        st8(text+19,fade&255u);st16(text+20,fade>>8);
+        c.r[4].sd[0]=static_cast<std::int32_t>(ld32(text));
+        st32(frame+dialogue_mark,dialogue_replay);
+        return 3;
     }
     return 2;
 }

@@ -36,6 +36,10 @@ bool submit(const ui::Canvas &canvas) {
     check(ui::valid(canvas),"invalid submitted dialogue");
     ++submitted;captured=canvas;return true;
 }
+bool refuse(const ui::Canvas &canvas) {
+    check(ui::valid(canvas),"invalid rejected dialogue");
+    ++submitted;return false;
+}
 bool glyph(char32_t,ui::LabelGlyph &out) {
     auto tile=std::make_shared<ui::HighGlyph>();tile->fill(255);
     out={tile,ui::high_ink_bounds(*tile),96,96};return true;
@@ -97,6 +101,18 @@ int main(int argc,char **argv) { try {
               captured.x==first.x && captured.y==first.y && captured.width==first.width &&
               captured.height==first.height && captured.rgba==first.rgba,
               "restored dialogue journal lost its glyphs, placement or continuation");
+    } else if(scenario=="refused-receipt") {
+        ui::install(refuse,nullptr);
+        st8(text+19,64);st16(text+20,3);
+        check(labels::begin_dialogue(cpu,codec),"font-ready dialogue not admitted");
+        record(0,0,0);record(1,618,426);
+        st8(text+19,72);st16(text+20,2); // Original loop advanced fade before receipt.
+        check(labels::finish_dialogue(cpu,false,codec)==3 && submitted==1 &&
+              ld8(text+19)==64 && ld16(text+20)==3 && cpu.r[4].w[0]==source,
+              "rejected full-size canvas failed to restore the original writer's inputs");
+        check(!labels::begin_dialogue(cpu,codec) && ld32(frame+labels::dialogue_mark)==0 &&
+              !labels::finish_dialogue(cpu,false,codec) && submitted==1,
+              "replay did not bypass native capture exactly once");
     } else throw std::runtime_error("unknown scenario");
     std::cout<<"native dialogue ink "<<scenario<<" PASS\n";
     return 0;

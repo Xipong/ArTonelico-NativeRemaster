@@ -1,16 +1,17 @@
 """Japanese retail Help AOT geometry observer; no PLAYER or GPU launch."""
 from pathlib import Path
-import hashlib
 import json
 import os
 import re
+import shlex
 import struct
 import tempfile
 import unittest
 
 import test_native_ui_text as ui
+from compile_campaign_targets import ui_catalog
 
-CAMPAIGN = ui.PRIVATE / 'localization/ru-campaign'
+CAMPAIGN = ui.PROJECT / 'localization/ru-campaign'
 OWNER = (0x2ccc60, 0x2ccde4)
 SPANS = {
     '0073': [OWNER],
@@ -95,30 +96,35 @@ def compile_fixture(elf, output):
     }
     if len(art) != 108:
         raise AssertionError('retail illustrated Help page census')
-    names = ['ui-help-encounters.json', 'ui-help-howto-additions.json']
-    names += ['ui-world-terms-' + ids + '.json' for ids in
-              ('000-010', '011-016', '017-022', '023-030', '031-044', '045-059', '060-072')]
-    records = []
-    for name in names:
-        candidate = json.loads((CAMPAIGN / 'candidates' / name).read_bytes())
-        records.extend(r for r in candidate['records'] + candidate.get('deferred_records', [])
-                       if int(r['offset_hex'], 16) in art)
-    if len(records) != len(art) or {int(r['offset_hex'], 16) for r in records} != art:
+    targets = json.loads((CAMPAIGN / 'ui.targets.json').read_bytes())
+    targets['targets'] = {key: row for key, row in targets['targets'].items()
+                          if int(key.rsplit('/', 1)[1], 16) in art}
+    if len(targets['targets']) != len(art):
         raise AssertionError('authored illustrated Help page coverage drift')
-    catalog = {'format': 'artonelico-retail-elf-ui-candidate-v1',
-               'source': {'path': str(ui.ELF), 'sha256': hashlib.sha256(elf).hexdigest()}, 'records': records}
+    # Reconstruct originals from the exact ELF; the public compiler authenticates
+    # every target's source hash and protected controls before package assembly.
+    catalog = ui_catalog(elf, targets)
     package, _ = ui.comp.compile_package(elf, catalog)
     output.write_bytes(package)
 
 
 class HelpGeometryTest(unittest.TestCase):
+    @unittest.skipUnless(ui.ELF.is_file() and (ui.GENERATED.is_dir() or os.environ.get('AT1_GENERATED')),
+                         'verified retail ELF and text-stage or raw AOT required')
     def test_retail_help_draw(self):
         with tempfile.TemporaryDirectory(prefix='help-layout-', dir=os.environ.get('AGENT_OUT_DIR')) as directory:
             out = Path(directory)
             elf = ui.ELF.read_bytes()
             ui.ins.PROFILE.validate(elf)
-            sources = {f'unit_{unit}.cpp': (ui.GENERATED/f'unit_{unit}.cpp').read_text() for unit, *_ in ui.ins.HELP_AOT}
-            sources['unit_000C.cpp'] = (ui.GENERATED/'unit_000C.cpp').read_text()
+            generated = ui.GENERATED
+            if os.environ.get('AT1_GENERATED') and not os.environ.get('AT1_WIDE_GENERATED'):
+                import instrument_text_units as text
+                raw = Path(os.environ['AT1_GENERATED'])
+                generated = Path(os.environ.get('AT1_PORTABLE_TEXT_STAGE', out/'text-stage'))
+                if not (generated/'at1-text-instrumentation.json').is_file():
+                    text.instrument(raw, generated, ui.ELF, text.snapshot(raw, ui.ELF))
+            sources = {f'unit_{unit}.cpp': (generated/f'unit_{unit}.cpp').read_text() for unit, *_ in ui.ins.HELP_AOT}
+            sources['unit_000C.cpp'] = (generated/'unit_000C.cpp').read_text()
             ui.ins.validate_help(sources, ui.ins.PROFILE.validate(elf))
             list_unit = sources['unit_0005.cpp']
             instrumented = ui.ins.instrument_native_list(list_unit)
@@ -129,11 +135,11 @@ class HelpGeometryTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Help inverse seam drift'):
                 ui.ins.native_list_original(changed)
             slices, package, executable = out/'help.cpp', out/'help.at1ui', out/'help-cpu'
-            make_slices(ui.GENERATED, slices)
+            make_slices(generated, slices)
             compile_fixture(elf, package)
             heap = ['-DUI_TEST_CORE_HAS_SHARED_HEAP'] if 'bool reserve_external_text_blob(' in (ui.PROJECT/'native/at1_text_overlay.cpp').read_text() else []
-            ui.command(['clang++', '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections', *heap,
-                        '-I', ui.PROJECT/'native', '-I', ui.RUNTIME, '-I', ui.GENERATED,
+            ui.command([*shlex.split(os.environ.get('CXX', 'clang++')), '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections', *heap,
+                        '-I', ui.PROJECT/'native', '-I', ui.RUNTIME, '-I', generated,
                         ui.PROJECT/'tests/native_help_layout_cpu.cpp', ui.PROJECT/'native/at1_font_raster.cpp',
                         ui.PROJECT/'native/at1_name_text.cpp', ui.PROJECT/'native/at1_story_controls.cpp',
                         ui.PROJECT/'native/at1_input_prompts.cpp', slices, '-Wl,--gc-sections', '-o', executable])

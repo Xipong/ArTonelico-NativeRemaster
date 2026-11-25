@@ -17,7 +17,7 @@ unsigned SDL_GetWindowFlags(bool){return 0;}
 
 namespace ps2 {
 // The unguarded negative control intentionally removes the sole options use.
-[[maybe_unused]] struct { bool pal=false; } g_options;
+struct { bool pal=false; } g_options [[maybe_unused]];
 enum class Rendered { idle, presented, busy };
 namespace gs {
 namespace queue {
