@@ -40,8 +40,10 @@ class NativeDialogueInk(unittest.TestCase):
 
 
     def test_refused_receipt_restores_the_stock_writer_once(self):
-        subprocess.run([str(self.executable), "refused-receipt"], check=True, timeout=30,
-                       env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+        for scenario in ("refused-receipt", "allocation-refusal", "submit-allocation-refusal"):
+            with self.subTest(scenario=scenario):
+                subprocess.run([str(self.executable), scenario], check=True, timeout=30,
+                               env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
 
 if __name__ == "__main__":
     unittest.main()

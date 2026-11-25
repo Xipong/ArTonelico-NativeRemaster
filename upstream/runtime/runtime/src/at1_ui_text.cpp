@@ -1105,7 +1105,17 @@ int finish_dialogue(Cpu &c,bool after_flush,std::span<const MenuCodepoint> pairs
     require(count<=max_dialogue_glyphs && ld32(frame+2096)==0,"admitted dialogue journal drift");
     if(count && !after_flush && ld32(ctx+48)) return 1;
     st32(frame+dialogue_mark,0);
-    if(count && (ld32(ctx+48) || !paint_dialogue(frame,text,pairs))) {
+    bool accepted=!count;
+    if(count && !ld32(ctx+48)) {
+        try {
+            accepted=paint_dialogue(frame,text,pairs);
+        } catch(const std::bad_alloc &) {
+            // Admission has already retired the source glyph batch. A font,
+            // canvas or render allocation failure must take the same saved
+            // continuation as an ordinary refusal, without advancing fade twice.
+        }
+    }
+    if(!accepted) {
         // Rejoin the pinned preparation after the prologue, retaining the
         // existing translation/prompt scopes and caller stack. Only fade is a
         // guest-object mutation in the admitted loop; undo it before the stock
