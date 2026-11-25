@@ -243,16 +243,12 @@ def test_native_text_sources_require_canonical_ui_ownership(fixture_repo):
 
 def test_system_native_sources_do_not_require_russian_text_modules(fixture_repo):
     expected = stage_system_sources(fixture_repo)
-    assert module.SYSTEM_NATIVE_SOURCES == {
-        'native/at1_system_menu.hpp': 'runtime/include/at1_system_menu.hpp',
-        'native/at1_system_menu.cpp': 'runtime/src/at1_system_menu.cpp',
-        'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp',
-        'native/at1_native_ui_bridge.hpp': 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp',
-        'native/at1_pc_settings_model.hpp': 'runtime/include/at1_pc_settings_model.hpp',
-        'native/at1_ui_coordinates.hpp': 'runtime/include/at1_ui_coordinates.hpp',
-            'native/at1_window_ui.hpp': 'runtime/include/at1_window_ui.hpp',
-    }
+    # The generated list must find both native producers and their shared
+    # transport on the public runtime include path, independently of RU text.
+    for header in ('at1_system_menu.hpp', 'at1_battle_numbers_source.hpp', 'at1_native_ui.hpp'):
+        assert (fixture_repo / 'runtime/include' / header).read_bytes() == (ROOT / 'native' / header).read_bytes()
     assert not (module.SYSTEM_NATIVE_SOURCES.keys() & module.RU_NATIVE_SOURCES.keys())
+    assert not any((fixture_repo / staged).exists() for staged in module.RU_NATIVE_SOURCES.values())
     assert module.validate_native_sources(fixture_repo) == expected
 
 
@@ -615,9 +611,11 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
                     result['module_sources'] = {'native/'+owner+ext: module.digest(ROOT/('native/'+owner+ext))
                                                 for owner in owners for ext in ('.hpp','.cpp')}
                     if mode == 'ui_text':
-                        for name in ('at1_native_ui.hpp', 'at1_text_layout.hpp', 'at1_help_layout.hpp', 'at1_pc_settings_model.hpp',
-                                     'at1_ui_coordinates.hpp', 'at1_window_ui.hpp'):
-                            public = 'native/' + name
+                        # Model the declared generated-list owners; the GPU
+                        # bridge belongs to the renderer's separate source set.
+                        for public in (*module.SYSTEM_NATIVE_SOURCES, 'native/at1_text_layout.hpp', 'native/at1_help_layout.hpp'):
+                            if public == 'native/at1_native_ui_bridge.hpp':
+                                continue
                             result['module_sources'][public] = module.digest(ROOT / public)
                         result['source_profile'] = module.ui_source_profile(ROOT)
                         result['input'] = {'profile_id': result['source_profile']['id'],

@@ -247,11 +247,31 @@ int main(int argc,char **argv) {
     std::vector<unsigned> all;
     for(unsigned i=0;i<12;++i) all.push_back(first+48*i);
     const auto stock_list=run(all,{.stock=true}),wide_list=run(all);
-    check(stock_list.packet.size()==6*15*16 && wide_list.packet.size()>=8*15*16 &&
-          wide_list.packet.size()<=12*15*16,
-          "finite retail list preserves accepted fringes without duplicating tiles");
-    check(std::equal(stock_list.packet.begin(),stock_list.packet.end(),wide_list.packet.begin()+15*16),
-          "every original visible packet retains its bytes and relative order");
+    check(stock_list.packet.size()==6*15*16 && wide_list.packet.size()==10*15*16 &&
+          stock_list.draws.size()==12 && wide_list.draws.size()==20,
+          "finite retail list emits exactly six classic and ten padded-wide quads");
+    // The 64px cull apron admits records 1 and 10 as well as the visible
+    // fringes 2 and 9. Match complete original-writer packets by their source
+    // record; the old six no longer start at a one-packet fixed offset.
+    std::vector<std::uint8_t> ordered_stock,ordered_wide;
+    for(unsigned i=0;i<all.size();++i) {
+        const auto original=run({all[i]},{.stock=true}),native=run({all[i]});
+        const bool classic_visible=i>=3 && i<=8, padded_visible=i>=1 && i<=10;
+        check(original.packet.size()==(classic_visible?15*16:0) &&
+              native.packet.size()==(padded_visible?15*16:0),
+              "individual source records retain exact classic and bounded-apron admission");
+        if(classic_visible)
+            check(original.packet==native.packet,"every original visible packet remains byte-identical");
+        if(i==1 || i==10)
+            check(native.draws.size()==2 &&
+                  std::none_of(native.draws.begin(),native.draws.end(),
+                               [](const Triangle &t){return t.classic || t.scene;}),
+                  "extra apron records remain outside the actual raster viewport");
+        ordered_stock.insert(ordered_stock.end(),original.packet.begin(),original.packet.end());
+        ordered_wide.insert(ordered_wide.end(),native.packet.begin(),native.packet.end());
+    }
+    check(stock_list.packet==ordered_stock && wide_list.packet==ordered_wide,
+          "every accepted packet retains its bytes and source-list order without duplication");
     player.finish_frame(1);check(player.begin_frame(2),"movie frame");player.movie_packet();
     check(run({left,right}).packet.empty(),"movie fallback untouched");
     std::cout<<"retail decorative quad: original/PLAYER 15/45 QW; ordered center and both authored fringes, classic SCISSOR, UV, refusal controls PASS\n";

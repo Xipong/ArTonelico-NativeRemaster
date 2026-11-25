@@ -98,6 +98,7 @@ jobs:
             --suite test_game_source_bindings.py --suite test_instrumentation_composition.py \
             --suite test_native_lzr.py --suite test_hse_native_bulk_revisions.py \
             --suite test_native_battle_numbers_source.py --suite test_native_system_page.py \
+            --suite test_native_decor_quad.py \
             --output "$RUNNER_TEMP/at1-native-aot"
       - name: Preserve source-bound results
         if: always()
