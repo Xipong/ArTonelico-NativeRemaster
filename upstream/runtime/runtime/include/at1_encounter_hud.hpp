@@ -3,6 +3,7 @@
 #include "at1_encounter_gauge.hpp"
 #include "at1_encounter_hud_assets.hpp"
 #include "ps2/memory.hpp"
+#include <atomic>
 
 namespace ps2::at1_encounter_hud {
 namespace hud = ::at1::authored_hud;
@@ -10,14 +11,14 @@ namespace win = ::at1::window_ui;
 using Atlas = ::at1::encounter_hud_assets::Atlas;
 
 // Disc lifetime only; no renderer or EE resource address is an atlas key.
-inline std::shared_ptr<const Atlas> installed;
+inline std::atomic<std::shared_ptr<const Atlas>> installed;
 inline void bind_installed(Atlas atlas = {}) noexcept {
     std::shared_ptr<const Atlas> next;
     try { if(atlas.image()) next=std::make_shared<const Atlas>(std::move(atlas)); }
     catch(const std::bad_alloc &) {}
-    std::atomic_store(&installed,std::move(next));
+    installed.store(std::move(next));
 }
-inline auto mounted_atlas() noexcept { return std::atomic_load(&installed); }
+inline auto mounted_atlas() noexcept { return installed.load(); }
 
 // Atlas cells are private to the following source records. The backing and
 // fill intentionally share a cell; the frame starts on the next row. Crops
