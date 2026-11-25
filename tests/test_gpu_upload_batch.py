@@ -137,6 +137,11 @@ class GPUUploadBatchCPU(unittest.TestCase):
             with self.subTest(submit_thread=mode):
                 self.run_case('wrapped-feedback', mode)
 
+    def test_wrapped_draw_dependency_flushes_color_and_depth_producers(self):
+        for mode in (0, 1, 2):
+            with self.subTest(submit_thread=mode):
+                self.run_case('wrapped-draw-order', mode)
+
     def test_resolve_copy_one_submit_deferred_map_and_async_lifecycle(self):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):

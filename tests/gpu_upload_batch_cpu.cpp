@@ -389,6 +389,54 @@ void wrapped_feedback() {
         }
     }
 }
+void wrapped_draw_order() {
+    struct Case { unsigned source, target, y, u, v; bool depth; };
+    const Case cases[]{
+        {16383, 0, 0, 8, 0, false},       // wrapped texture reads ordinary color
+        {0, 16352, 32, 0, 0, false},      // ordinary texture reads wrapped color
+        {0, 16352, 32, 32, 16, true},     // ordinary texture reads wrapped depth
+    };
+    g_decode = false; palette_consumer = true;
+    for (const auto &item : cases) {
+        constexpr std::uint32_t earlier = 0x80112233, produced = 0x80776655;
+        const auto psm = item.depth ? PSMZ32 : PSMCT32;
+        write_pixel(psm, item.target, 1, 0, item.y, earlier);
+        check(read_pixel(PSMCT32, item.source, 1, item.u, item.v) == earlier,
+              "wrapped draw fixture source does not alias producer");
+        State s{}; s.prmodecont = 1;
+        auto &c = s.ctx[0];
+        c.frame = (item.depth ? 4u : item.target / 32) | 1ull << 16;
+        c.zbuf = item.target / 32 | (item.depth ? 0ull : 1ull << 32);
+        c.test = item.depth ? 3u << 16 : 0;
+        c.scissor = 2047ull << 16 | 2047ull << 48;
+        c.tex0 = item.source | 1ull << 14 | 6ull << 26 | 5ull << 30;
+        Vertex point{}; point.y = item.y * 16; point.q = 1;
+        point.u = item.u * 16; point.v = item.v * 16;
+        unsigned draws = 0; std::uint32_t sampled = 0;
+        raster_observer = [&] {
+            if (++draws == 1) write_pixel(psm, item.target, 1, 0, item.y, produced);
+            else sampled = read_pixel(PSMCT32, item.source, 1, item.u, item.v);
+        };
+        ++g_setup_generation; draw(s, &point, 1);
+        s.prim = 0x110; point.x = 16;
+        draw(s, &point, 1);
+        check(g_batch.prims.size() == kPrimWords,
+              "wrapped draw dependency merged producer and consumer into one snapshot");
+        finish();
+        check(draws == 2 && sampled == produced, "wrapped draw sampled an earlier physical source version");
+        raster_observer = {};
+    }
+    State disjoint{}; disjoint.prmodecont = 1;
+    disjoint.ctx[0].frame = 4u | 1ull << 16;
+    disjoint.ctx[0].zbuf = 1ull << 32;
+    disjoint.ctx[0].tex0 = 16383u | 1ull << 14 | 6ull << 26 | 5ull << 30;
+    Vertex point{}; point.q = 1;
+    ++g_setup_generation; draw(disjoint, &point, 1);
+    disjoint.prim = 0x110; draw(disjoint, &point, 1);
+    check(g_batch.prims.size() == 2 * kPrimWords && g_commands.empty(),
+          "disjoint wrapped texture unnecessarily split a draw batch");
+    reset_batch();
+}
 void readback(bool profile) {
     defer_maps = true;
     g_device = reinterpret_cast<WGPUDevice>(1); // fake handle selects native pump()->DevicePoll(wait=true)
@@ -979,6 +1027,8 @@ void native_pointer_presented(std::uint64_t frame, bool success, bool) { native_
 namespace ps2::gs::gpu::stat {
 bool g_on = false;
 void state_loaded() {}
+void shape(const State &, std::uint64_t, const Vertex *, int, std::uint32_t, int, int, int, int,
+           std::uint64_t, std::uint64_t) { fake::forbidden(); }
 void upload(std::uint32_t, std::uint32_t, std::uint32_t, int, int, std::uint32_t, std::uint32_t, std::uint64_t) { fake::forbidden(); }
 void local_copy(std::uint32_t, std::uint32_t, std::uint32_t, int, int, std::uint32_t, std::uint32_t) { fake::forbidden(); }
 void batch(std::uint32_t, const char *) { fake::forbidden(); }
@@ -1029,6 +1079,8 @@ void memlog_report(void *, void *, std::uint64_t) { fake::forbidden(); }
 namespace ps2::gs::gpu::tiles {
 bool threaded() { return false; } std::size_t backlog() { return fake::tile_backlog; } bool logging() { return false; }
 Job *start(const std::uint32_t *, std::uint32_t) { fake::forbidden(); return nullptr; }
+Job *open(const std::uint32_t *, std::uint32_t) { fake::forbidden(); return nullptr; }
+void feed(Job *, const std::uint32_t *, std::uint32_t) { fake::forbidden(); }
 void close(Job *, const std::uint32_t *, std::uint32_t) { fake::forbidden(); }
 void cancel(Job *) { fake::forbidden(); } void release(Job *) { fake::forbidden(); }
 void build_waiting() {} Job *next_finished(bool) { return nullptr; }
@@ -1207,6 +1259,7 @@ int main(int argc, char **argv) {
         else if (test == "ordering") fake::ordering();
         else if (test == "wrapped-reader-order") fake::wrapped_reader_order();
         else if (test == "wrapped-feedback") fake::wrapped_feedback();
+        else if (test == "wrapped-draw-order") fake::wrapped_draw_order();
         else if (test == "readback") fake::readback(false);
         else if (test == "readback-profile") fake::readback(true);
         else if (test == "clut-reuse") fake::clut_reuse();

@@ -7169,7 +7169,9 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
             // The same holds for a 24-bit colour buffer: write_frame (gs.wgsl) keeps bits 24 to 31 of a PSMCT24 word. Gundam vs. Zeta Gundam
             // keeps its font in the upper byte of its 24-bit colour buffer and reads it in thousands of small draws per menu frame (docs/gvz.md).
             const bool fb_untouched = upper_byte && b.fpsm == PSMCT24;
-            const auto written = [&](const Range &t) { return (!fb_untouched && t.overlaps(b.fb_range.lo, b.fb_range.hi)) || (b.zwrite && !z_untouched && t.overlaps(b.z_range.lo, b.z_range.hi)); };
+            // A later reader needs the preceding physical VRAM version even
+            // when either logical range crosses the end of memory.
+            const auto written = [&](const Range &t) { return (!fb_untouched && vram_overlaps(t, b.fb_range)) || (b.zwrite && !z_untouched && vram_overlaps(t, b.z_range)); };
             int rect[4];
             if (written(tex) && cache.mip_top) {
                 // The rectangle and word-set tests below know only the base level: a shape that reads other levels too is cut off whenever any level was drawn on.
@@ -7181,7 +7183,7 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
                 const bool exact_ok = prim == 6 && !shares_frame(setup, b);
                 const auto exact_join = [&]() {
                     Range reads;
-                    return exact_clear(rec, setup, minx, miny, maxx, maxy, reads) && !(b.zwrite && !z_untouched && reads.overlaps(b.z_range.lo, b.z_range.hi));
+                    return exact_clear(rec, setup, minx, miny, maxx, maxy, reads) && !(b.zwrite && !z_untouched && vram_overlaps(reads, b.z_range));
                 };
                 if (!texel_rect(setup, v, count, prim, fst, rect)) {
                     if (!exact_ok || !exact_join()) {
@@ -7193,8 +7195,8 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
                     const bool small = rect[2] - rect[0] < 64 && rect[3] - rect[1] < 64;
                     const bool cached = b.texflushes == g_texflushes && small && shares_frame(setup, b);
                     const bool same = shares_frame(setup, b);
-                    const bool frame = !cached && (same ? drawn_under(b, rect) : used.overlaps(b.fb_range.lo, b.fb_range.hi));
-                    const bool zhit = b.zwrite && !z_untouched && used.overlaps(b.z_range.lo, b.z_range.hi);
+                    const bool frame = !cached && (same ? drawn_under(b, rect) : vram_overlaps(used, b.fb_range));
+                    const bool zhit = b.zwrite && !z_untouched && vram_overlaps(used, b.z_range);
                     if ((frame || zhit) && !(frame && !zhit && exact_ok && exact_join())) {
                         if (g_batch_log_frame > 1 && frame_count() == g_batch_log_frame) {
                             int hit = -1;
@@ -7291,9 +7293,9 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
         if (texel_rect(setup, v, count, prim, fst, rect)) {
             const Range used = region(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3]);
             const bool drawn = rendered(pages(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3]));
-            const bool pending = !b.prims.empty() && used.overlaps(b.fb_range.lo, b.fb_range.hi);
+            const bool pending = !b.prims.empty() && vram_overlaps(used, b.fb_range);
             if(exact_candidate && drawn && !pending && used.hi<=kMemorySize &&
-                !used.overlaps(b.fb_range.lo,b.fb_range.hi)) {
+                !vram_overlaps(used,b.fb_range)) {
                 const auto source_pages=pages(setup[12],setup[13],setup[14],rect[0],rect[1],rect[2],rect[3]);
                 bool owned=source_pages.lo<source_pages.hi && source_pages.hi<=kMemorySize;
                 for(auto at=source_pages.lo;owned && at<source_pages.hi;at+=8192) owned=g_rendered[at>>13];
