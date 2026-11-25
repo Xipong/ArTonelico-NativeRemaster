@@ -30,7 +30,7 @@ inline constexpr double screen_to_native_ui_x(double x) noexcept { return ::at1:
 // domain; x64 is the native logical position expressed in 1/64 pixels.
 namespace scene_cull {
 inline constexpr int logical_width = 640;
-inline constexpr int side_apron = 12;
+inline constexpr int side_apron = 64;
 inline constexpr int subpixels = 64;
 inline constexpr int source_origin_x16 = 1728 * 16;
 inline constexpr std::int64_t x64(std::int32_t projected_x16) noexcept {

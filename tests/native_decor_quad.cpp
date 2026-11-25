@@ -232,16 +232,16 @@ int main(int argc,char **argv) {
     unsigned left_max = 0;
     for (unsigned fan = 0; fan < 2; ++fan)
         for (const auto &v : wide.draws[fan].v) left_max = std::max(left_max, unsigned(v.x));
-    const float margin_shift = (1728.f - 116.f) - left_max / 16.f;
+    const float margin_shift = (1728.f - 180.f) - left_max / 16.f;
     const auto padded = run({left},{.shift=margin_shift});
     check(run({left},{.stock=true,.shift=margin_shift}).packet.empty() &&
           padded.draws.size()==2 &&
           std::none_of(padded.draws.begin(),padded.draws.end(),
                        [](const Triangle &t){return t.classic || t.scene;}),
           "padded culling keeps the real packet without widening raster visibility");
-    check(run({left},{.shift=margin_shift-8.f}).packet.empty(),
+    check(run({left},{.shift=margin_shift-16.f}).packet.empty(),
           "a quad beyond the bounded apron remains culled");
-    check(run({left},{.shift=-230}).packet.empty() && run({right},{.shift=250}).packet.empty(),"wholly beyond wide horizontal viewport");
+    check(run({left},{.shift=-350}).packet.empty() && run({right},{.shift=350}).packet.empty(),"wholly beyond wide horizontal viewport");
     check(run({left},{.y=500}).packet.empty() && run({left},{.w=-1}).packet.empty(),"original vertical/W reject remains");
     check(run({right},{.sx=90}).packet.empty(),"unsigned packed-coordinate overflow remains rejected");
     std::vector<unsigned> all;

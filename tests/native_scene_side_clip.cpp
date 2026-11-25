@@ -298,20 +298,20 @@ int main(int argc,char **argv) {
     const auto wide=draw(crossing);
     const auto [cl,cr]=extents(classic);const auto [wl,wr]=extents(wide);
     check(cl>=-1 && cl<=1 && cr>=10239 && cr<=10241,"retail producer clips at source x=0/640");
-    // Nominal 16:9 covers source x=-106.67..746.67; the extra 12 logical
-    // pixels are 16 source pixels per edge. Projector quantizes to 1/16.
-    check(std::abs(wl+1963)<=2 && std::abs(wr-12203)<=2,
-          "PLAYER preserves 12 logical pixels of geometry past each visible edge");
+    // Nominal 16:9 covers source x=-106.67..746.67; the extra 64 logical
+    // pixels extend it to -192..832. Projector quantizes to 1/16.
+    check(std::abs(wl+3072)<=2 && std::abs(wr-13312)<=2,
+          "PLAYER preserves 64 logical pixels of geometry past each visible edge");
     for (const auto &r : {&classic,&wide}) for(const auto &t:r->draws) for(const auto &v:t) {
         const float authored_u=(float(int(v.x)-1728*16)/16.f-320.f+700.f)/1400.f;
         check(std::abs(v.s/v.q-authored_u)<.001f && v.z==512 && v.y>= (1824+184)*16 && v.y<= (1824+264)*16,
               "actual GS perspective UV slope, Y and Z unchanged");
     }
-    for (const auto &fringe : {quad(-440,-430),quad(430,440)}) {
+    for (const auto &fringe : {quad(-505,-490),quad(490,505)}) {
         check(!draw(fringe,true).size && draw(fringe).size,
               "geometry just outside 16:9 can reach the unchanged raster");
     }
-    for (const auto &outside : {quad(-470,-450),quad(450,470)}) {
+    for (const auto &outside : {quad(-545,-520),quad(520,545)}) {
         same(draw(outside,true),draw(outside));
     }
     for (const auto &fringe : {quad(-410,-350),quad(350,410)}) {
@@ -345,7 +345,7 @@ int main(int argc,char **argv) {
     same(draw(crossing,true,0,0,0,1,floor_slot,true),draw(crossing,false,0,0,0,1,floor_slot,true));
     same(draw(crossing,true,0,0,0,1,floor_slot,false,true),draw(crossing,false,0,0,0,1,floor_slot,false,true));
 
-    Quad grows{vec(-400,-40,1024,1),vec(100,-40,1024,1),vec(100,40,1024,1),vec(-500,40,1024,1)};
+    Quad grows{vec(-400,-40,1024,1),vec(100,-40,1024,1),vec(100,40,1024,1),vec(-560,40,1024,1)};
     const auto original_grows=draw(grows,true);
     check(original_grows.count==4 && draw(grows).count==5,"growth of original fan under side clipping");
     const auto low=[&](bool stock,bool drift=false) { return draw(grows,stock,0,0,0,1,floor_slot,false,false,1.f,true,drift); };

@@ -21,10 +21,10 @@ int main() {
     };
     // Left/right objects wholly outside the visible aperture but inside the
     // early guard. The renderer still clips them at the same visible edge.
-    assert(cull::overlaps(project(-121), project(-110)));
-    assert(cull::overlaps(project(750), project(762)));
-    assert(!cull::overlaps(project(-138), project(-123)));
-    assert(!cull::overlaps(project(763), project(785)));
+    assert(cull::overlaps(project(-191), project(-180)));
+    assert(cull::overlaps(project(820), project(831)));
+    assert(!cull::overlaps(project(-210), project(-192)));
+    assert(!cull::overlaps(project(832), project(850)));
     assert(cull::overlaps(project(-100), project(750)));
     assert(!cull::overlaps(project(300), project(200)));
     assert(cull::x64(project(0)) == 80 * 64);
@@ -32,7 +32,7 @@ int main() {
 
     // Build the source side planes of a rotated camera. Widening must not
     // invent tilt or change forward orientation: the dot with the boundary
-    // ray at depth 1024 still crosses exactly at ±442 2/3 source pixels.
+    // ray at depth 1024 crosses at ±512 source pixels.
     const auto camera = [](double x, double z) {
         return std::array{x * 0.8 + z * 0.6, 0.0, z * 0.8 - x * 0.6};
     };
@@ -43,8 +43,8 @@ int main() {
                                                camera(-sign * 1024 / n, -320 / n));
         assert(std::abs(dot(side, side) - 1) < 1e-12);
         assert(side[1] == 0);
-        assert(dot(side, camera(sign * 441, 1024)) < 0);
-        assert(dot(side, camera(sign * 444, 1024)) > 0);
+        assert(dot(side, camera(sign * 511, 1024)) < 0);
+        assert(dot(side, camera(sign * 513, 1024)) > 0);
     }
 }
 ''')
