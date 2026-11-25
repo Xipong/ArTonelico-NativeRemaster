@@ -24,7 +24,6 @@
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/os.hpp"
-#include "ps2/pace.hpp"
 #include "ps2/state.hpp"
 #include "ps2/state_request.hpp"
 #include "ps2/system.hpp"
@@ -632,7 +631,7 @@ void machine_state(state::Stream &s) {
     // 7 adds the SIF RPC endpoints kept per server (guest servers, their order) and the IOP-to-EE request packet ring (SIF RPC rework, PR #27);
     // 8 adds the IOP's low-level hardware timers (AllocHardTimer, SetTimerCompare, SetTimerMode) that raise an interrupt;
     // 9 adds the count of GS FINISH events that wait until the game has cleared CSR.FINISH;
-    // 10 adds the picture pace's last picture and a hold that is due (kernel.cpp, ps2/pace.hpp).
+    // 10 adds the retired picture-hold wire slots (kernel.cpp still consumes them).
     // 11 adds a resumable asynchronous IPU IDEC event; older readers must reject it.
     // 12 adds source-bound native resource activity and pending guest allocator frames.
     if (version != kStateVersion && !(s.loading() && (version >= 4 && version <= 11))) throw std::runtime_error("state file from another version");
@@ -831,25 +830,6 @@ void request_iop_sync() {
     if (g_cpu.budget > 64) set_budget(g_cpu, 64);
 }
 
-// The picture pace (ps2/pace.hpp): PS2_PACE (a window run sets it from the game's keys.ini, PS2_PACE_FROM names the
-// file) wins over the built-in list of serials. A replay takes it from the recording instead (quick_keys.inc).
-static void setup_pace() {
-    const std::string serial = pace::serial_of(g_options.program_path);
-    if (const std::string setting = os::env("PS2_PACE"); !setting.empty()) {
-        if (const int every = pace::parse(setting)) {
-            const std::string from = os::env("PS2_PACE_FROM");
-            kernel::pace_setup(every, (from.empty() ? "PS2_PACE=" + setting : from + ": pace = " + setting).c_str());
-            return;
-        }
-        std::fprintf(stderr, "[pace] PS2_PACE=%s is not 30, 20, 15, 60 or off: ignored\n", setting.c_str());
-    }
-    if (const pace::Listed *l = pace::listed(serial)) {
-        kernel::pace_setup(l->every, ("built-in list for " + serial + ", " + l->why).c_str());
-        return;
-    }
-    kernel::pace_setup(1, "");
-}
-
 void boot(std::uint32_t entry, const std::vector<std::string> &args) {
     // The native host already mounted and checked its layout before loading
     // the ELF. Keep those exact component handles through guest boot.
@@ -900,7 +880,6 @@ void boot(std::uint32_t entry, const std::vector<std::string> &args) {
     }
     store<std::uint32_t>(g_ram + argv + 4 * guest_args.size(), 0);
     kernel::start_main_thread(entry, 0, static_cast<std::uint32_t>(guest_args.size()), argv);
-    setup_pace();
     schedule(hw::kEventVblank, frame_cycles(), vblank);
 }
 
