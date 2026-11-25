@@ -2001,6 +2001,7 @@ std::uint64_t palette_id(const std::uint32_t *w) {
 // (the pages a texture lies in are remembered, they depend only on its base, width, format and size).
 struct TexMemo {
     std::uint64_t ident = 0, seq = 0;
+    std::array<std::uint32_t, 4> geometry{}; // exact base, pitch, format and extent, not their hash
     bool picture = false;
     std::vector<std::uint16_t> pages;
 };
@@ -2009,35 +2010,49 @@ std::unordered_map<std::uint64_t, TexMemo> g_tex_memo;
 bool texture_id(const std::uint32_t *w, std::uint64_t &ident) {
     const std::uint64_t key = mix64(mix64(mix64(w[12], w[13]), w[14]), w[15]);
     auto it = g_tex_memo.find(key);
-    if (it != g_tex_memo.end()) {
+    // The hash selects a memo, but only the exact descriptor certifies its
+    // pages. An all-zero descriptor is valid and needs a populated witness.
+    const bool same_geometry = it != g_tex_memo.end() && !it->second.pages.empty() &&
+                               std::equal(w + 12, w + 16, it->second.geometry.begin());
+    if (same_geometry) {
         const TexMemo &m = it->second;
         bool valid = true;
         for (std::uint16_t p : m.pages) {
             if (g_id.page_drawn[p] && g_id.page_seq[p] > g_id.block_write[p]) return false;  // every block of the page is drawn
-            valid = valid && g_id.touched[p] <= m.seq;
+            valid &= g_id.touched[p] <= m.seq;
         }
         if (valid) {
             ident = m.ident;
             return !m.picture;
         }
-    } else {
+    } else if (it == g_tex_memo.end()) {
         if (g_tex_memo.size() >= 4096) g_tex_memo.clear();
         it = g_tex_memo.emplace(key, TexMemo{}).first;
     }
     TexMemo &m = it->second;
-    m.pages.clear();
     m.seq = g_id.seq;
     std::uint64_t h = key;
     bool drawn = false;
     const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
     const std::uint32_t *f = w + 25;  // the texture's format words (fmt_words)
-    for_cells(f, 0, 0, (1u << tw) - 1, (1u << th) - 1, [&](std::uint32_t b, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {
+    const auto fold = [&](std::uint32_t b, auto, auto, auto, auto) {
         h = mix64(h, block_id(b, drawn));
-        const std::uint16_t p = static_cast<std::uint16_t>(b >> 5);
-        if (m.pages.empty() || m.pages.back() != p) m.pages.push_back(p);
-    });
-    std::sort(m.pages.begin(), m.pages.end());
-    m.pages.erase(std::unique(m.pages.begin(), m.pages.end()), m.pages.end());
+    };
+    if (same_geometry) {
+        // Content changed, not its address layout. Re-fold every original
+        // block visit (including aliases) without rebuilding the page set.
+        for_cells(f, 0, 0, (1u << tw) - 1, (1u << th) - 1, fold);
+    } else {
+        std::copy(w + 12, w + 16, m.geometry.begin());
+        m.pages.clear();
+        for_cells(f, 0, 0, (1u << tw) - 1, (1u << th) - 1, [&](std::uint32_t b, auto x0, auto y0, auto x1, auto y1) {
+            fold(b, x0, y0, x1, y1);
+            const std::uint16_t p = static_cast<std::uint16_t>(b >> 5);
+            if (m.pages.empty() || m.pages.back() != p) m.pages.push_back(p);
+        });
+        std::sort(m.pages.begin(), m.pages.end());
+        m.pages.erase(std::unique(m.pages.begin(), m.pages.end()), m.pages.end());
+    }
     m.ident = ident = h;
     m.picture = drawn;
     ++g_dec_count.walks;
