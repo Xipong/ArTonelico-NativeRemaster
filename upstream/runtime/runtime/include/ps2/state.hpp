@@ -28,12 +28,22 @@ public:
     template <typename T>
     void pod(T &v) {
         static_assert(std::is_trivially_copyable_v<T>);
-        bytes(&v, sizeof v);
+        if constexpr (std::is_same_v<T, bool>) {
+            static_assert(sizeof(bool) == sizeof(std::uint8_t));
+            std::uint8_t encoded = saving() && v ? 1 : 0;
+            bytes(&encoded, sizeof encoded);
+            if (encoded > 1) throw std::runtime_error("invalid state boolean");
+            if (loading()) v = encoded != 0;
+        } else {
+            bytes(&v, sizeof v);
+        }
     }
 
     void size(std::size_t &v) {
         std::uint64_t wide = v;
         pod(wide);
+        if (wide > std::numeric_limits<std::size_t>::max())
+            throw std::runtime_error("state size does not fit this host");
         v = static_cast<std::size_t>(wide);
     }
 
@@ -49,6 +59,8 @@ public:
     }
 
     std::uint32_t count(std::size_t n) {
+        if (saving() && n > std::numeric_limits<std::uint32_t>::max())
+            throw std::runtime_error("state container count overflow");
         std::uint32_t v = static_cast<std::uint32_t>(n);
         pod(v);
         return v;

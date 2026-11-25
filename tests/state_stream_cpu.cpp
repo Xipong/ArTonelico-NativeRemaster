@@ -90,4 +90,27 @@ int main() {
     empty.bytes(nullptr, 0);
     std::uint8_t byte{};
     truncated([&] { empty.pod(byte); });
+
+    // Never install a noncanonical bool representation into live state.
+    // Valid legacy files still use one byte for each standalone flag.
+    for (const std::uint8_t encoded : {0, 1, 2, 255}) {
+        Reader flag_reader(&encoded, 1);
+        bool flag = true, rejected = false;
+        try { flag_reader.pod(flag); }
+        catch (const std::runtime_error &) { rejected = true; }
+        assert(rejected == (encoded > 1));
+        assert(flag == (encoded != 0)); // failed admission preserves the old flag
+    }
+    Writer flags;
+    bool off = false, on = true;
+    flags.pod(off); flags.pod(on);
+    assert((flags.out == std::vector<std::uint8_t>{0, 1}));
+
+    if constexpr (sizeof(std::size_t) > sizeof(std::uint32_t)) {
+        Writer oversized;
+        bool rejected = false;
+        try { oversized.count(std::size_t{std::numeric_limits<std::uint32_t>::max()} + 1); }
+        catch (const std::runtime_error &) { rejected = true; }
+        assert(rejected && oversized.out.empty());
+    }
 }
