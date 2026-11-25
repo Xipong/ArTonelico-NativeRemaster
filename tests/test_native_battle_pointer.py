@@ -10,6 +10,7 @@ import sys
 import unittest
 
 PROJECT = Path(__file__).resolve().parents[1]
+RUNTIME = PROJECT / 'upstream/runtime'
 PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT','/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
 GENERATED = PRIVATE/'generated/retail-2f0a3fe2-text-ascii'
 
@@ -257,7 +258,7 @@ void unit_0037(Cpu &c,unsigned e,unsigned){if(e!=180)throw std::runtime_error("s
         harness=self.out/'battle-private.cpp';harness.write_text(HARNESS+headers+bodies)
         binary=self.out/'battle-private'
         self.run_checked([self.cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter',
-            '-I'+str(PROJECT/'native'),'-I'+str(PRIVATE/'runtime-desktop-v2/runtime/include'),
+            '-I'+str(PROJECT/'native'),'-I'+str(RUNTIME/'runtime/include'),
             PROJECT/'native/at1_battle_pointer.cpp',harness,'-o',binary])
         print(self.run_checked([binary,self.elf]),end='')
 
@@ -272,7 +273,7 @@ void unit_0037(Cpu &c,unsigned e,unsigned){if(e!=180)throw std::runtime_error("s
         output=self.out/'battle-instrumented';receipt=self.ins.instrument(GENERATED,output,self.elf)
         for name,h in receipt['output'].items():self.assertEqual(hashlib.sha256((output/name).read_bytes()).hexdigest(),h)
         for name in self.ins.UNIT_SHA256:
-            self.run_checked([self.cxx,'-std=c++20','-fsyntax-only','-I'+str(PROJECT/'native'),'-I'+str(PRIVATE/'runtime-desktop-v2/runtime/include'),output/name])
+            self.run_checked([self.cxx,'-std=c++20','-fsyntax-only','-I'+str(PROJECT/'native'),'-I'+str(RUNTIME/'runtime/include'),output/name])
         with self.assertRaises(ValueError):self.ins.instrument(GENERATED,output,self.elf)
         print('complete ELF/raw unit pins; fresh output hashes; direct hook syntax; drift/reinstrumentation refusal PASS')
 

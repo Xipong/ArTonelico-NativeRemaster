@@ -2892,8 +2892,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             !rgba8[3] && !rgba8[4] && tw <= 11 && th <= 11 &&
             rgba8[5] == (1u<<tw) && rgba8[6] == (1u<<th);
         std::array<std::int32_t,2> cell_offset{};
+        bool cell_mirror_u = false;
         const bool indexed_cells = atlas_bounds && !full_surface &&
-            native_sprite_sampling::indexed_composite_cells(s,r,sprite_bounds,cell_offset);
+            native_sprite_sampling::indexed_composite_cells(s,r,sprite_bounds,cell_offset,cell_mirror_u);
         std::uint32_t si = base + r[0];
         if (atlas_bounds || replacement_bounds || snapshot || bank_copy || disjoint_effect || unit_sprite) {
             // Shape-local texture phase, bounds and source-over output alpha
@@ -2918,6 +2919,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             w[41] = 4u; // original indexed sprite footprint in words 42 and 43
             if (indexed_cells) {
                 w[41] |= 64u; // sample the owning GS cell, not the adjacent half-texel
+                if (cell_mirror_u) w[41] |= native_sprite_sampling::kSceneIndexedMirrorU;
                 w[42] = sprite_bounds[0]; w[43] = sprite_bounds[1];
                 w[44] = std::bit_cast<std::uint32_t>(cell_offset[0]);
                 w[45] = std::bit_cast<std::uint32_t>(cell_offset[1]);

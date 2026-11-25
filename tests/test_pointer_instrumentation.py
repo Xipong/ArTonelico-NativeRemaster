@@ -14,6 +14,7 @@ import sys
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+RUNTIME = ROOT / 'upstream/runtime'
 PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
 ELF = PRIVATE / 'retail-files/SLPS_256.04'
 GENERATED = PRIVATE / 'generated/retail-2f0a3fe2-text-ascii'
@@ -179,7 +180,8 @@ bool present(unsigned frame,bool success=true) {
 }
 void click(unsigned frame,int row=2) {
  auto r=desktop_input::pointer_bridge().click(frame,110*65536/640,(245+row*26)*65536/448,false);
- check(r.owned&&r.buttons==0,"scoped menu click leaked global buttons");
+ check(r.owned&&r.generation!=0,"host transport did not admit the presented menu click");
+ check(r.buttons==0,"scoped menu click leaked global buttons");
 }
 void selector(ps2::Cpu &c,unsigned native_word=0,unsigned q=M+28) {
  c.budget=1000000;c.r[4].w[0]=q;c.r[29].w[0]=SP;c.r[31].w[0]=0x11111110;
@@ -188,12 +190,15 @@ void selector(ps2::Cpu &c,unsigned native_word=0,unsigned q=M+28) {
 }
 int main(){try {
  auto &r=session();ps2::Cpu c{};c.budget=1000000;
+ auto &transport=desktop_input::pointer_bridge();
+ // The host must publish a focused viewport before a menu surface can admit clicks.
+ transport.publish_environment({true,true,false,1});
  check(r.bind_cold_boot(retail_sha256),"coldboot exact binding");r.set_modal_owner(true);
  start(c);auto gen=r.binding().generation;check(gen!=0,"new generation");
  c.r[4].w[0]=D;c.r[5].w[0]=0;hooked_setup(c,true);
  check(r.binding().generation==gen,"active repeat manufactured generation");
  draw_at(c,10,true);
- check(!desktop_input::pointer_bridge().click(10,100,100,false).owned,"unpresented draw published early");
+ check(!transport.click(10,100,100,false).owned,"unpresented draw published early");
  // Draw for frame 11 changes geometry, and stack dies BEFORE frame 10 presents.
  ps2::st32(M+4,101);draw_at(c,11);ps2::st16(SP+4,300);
  check(present(10),"frame10 immutable copy not published");click(11);
@@ -222,7 +227,7 @@ int main(){try {
  ps2::test_frame=16;r.on_frame_submitted(16);check(!present(16),"no-draw latest snapshot fallback");
  start(c);draw_at(c,17);check(present(17),"present17");
  r.set_modal_owner(false);
- auto &transport=desktop_input::pointer_bridge();transport.publish({desktop_input::SurfaceKind::menu,999,18,false,false});
+ transport.publish({desktop_input::SurfaceKind::menu,999,18,false,false});
  check(!present(18,false),"retired owner claimed presentation");
  auto other=transport.click(18,10,10,false);check(other.generation==999,"retired owner cleared another modal publisher");
  r.set_modal_owner(true);start(c);draw_at(c,19);check(present(19),"reacquired fresh draw");click(19);
@@ -281,10 +286,8 @@ def test_transformed_native_cpu_consumers_with_actual_threadsafe_host_transport(
     cxx = os.environ.get('CXX') or shutil.which('clang++')
     if not cxx:
         pytest.skip('existing C++20 compiler unavailable')
-    host = PRIVATE / 'runtime-desktop-v2/host'
-    include = PRIVATE / 'runtime-desktop-v2/runtime/include'
-    if not (host / 'desktop_pointer.hpp').is_file():
-        pytest.skip('actual host transport header unavailable')
+    host = RUNTIME / 'host'
+    include = RUNTIME / 'runtime/include'
     out = tmp_path / 'transformed'
     pointer.instrument(actual, out, ELF)
     old_test = load('old_pointer_fixture', ROOT / 'tests/test_native_pointer.py')

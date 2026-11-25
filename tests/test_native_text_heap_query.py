@@ -1,5 +1,6 @@
-"""Real desktop production-kernel regressions, controlled boundaries; never boot a game.
-Run through agent-storage. All generated slices, executables and receipts are owned output.
+"""Canonical PLAYER kernel regressions, controlled boundaries; never boot a game.
+Run through agent-storage with fresh raw AT1_GENERATED, as produced by the
+portable AOT runner. Slices, executables and receipts are owned output.
 """
 from __future__ import annotations
 
@@ -8,15 +9,15 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
+import shutil
 import struct
 import subprocess
 import unittest
 
-from test_native_text_overlay import PROJECT, WORKSPACE, PRIVATE, comp
+from test_native_text_overlay import PROJECT, comp
 
-RUNTIME = PRIVATE / 'runtime-desktop-v2/runtime'
-GENERATED = PRIVATE / 'generated/retail-2f0a3fe2-desktop-v9'
-ELF = PRIVATE / 'retail-files/SLPS_256.04'
+RUNTIME = PROJECT / 'upstream/runtime/runtime'
 WORDS = {
     0x13f2e8: 0xae300040, 0x18bdd0: 0x27bdffb0,
     0x132af0: 0x27bdf780, 0x13233c: 0x27bdf790,
@@ -40,7 +41,7 @@ def source_word(data, pc):
     return struct.unpack_from('<I', data, pc - 0xff000)[0]
 
 
-def allocator_slices(output):
+def allocator_slices(generated, output):
     """Same allocator spans as native_slices(), plus unchanged _sbrk/EndOfHeap.
 
     No text-measure/draw bodies or presentation instrumentation belong in this lane.
@@ -56,7 +57,7 @@ def allocator_slices(output):
     parts = ['#include "units.hpp"\nnamespace gen {\nusing namespace ps2;\n']
     refs, receipt, bases = set(), {}, {}
     for unit, spans in ranges.items():
-        source = (GENERATED / f'unit_{unit}.cpp').read_text()
+        source = (generated / f'unit_{unit}.cpp').read_text()
         bodies = []
         for lo, hi in spans:
             body = source[source.index(f'L_{lo:08X}:'):source.index(f'L_{hi:08X}:')]
@@ -86,11 +87,16 @@ def allocator_slices(output):
 class NativeTextHeapQueryTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        generated = os.environ.get('AT1_GENERATED')
+        if not generated:
+            raise unittest.SkipTest('requires fresh raw AT1_GENERATED (tests/run_portable.py --aot)')
+        cls.generated = Path(generated).resolve(strict=True)
         if not os.environ.get('AGENT_OUT_DIR'):
             raise RuntimeError('run through agent-storage')
         cls.out = Path(os.environ['AGENT_OUT_DIR']) / 'native-text-heap-query'
         cls.out.mkdir()
-        data = ELF.read_bytes()
+        elf = Path(os.environ.get('AT1_ELF', PROJECT / 'game-data/boot.elf'))
+        data = elf.read_bytes()
         if hashlib.sha256(data).hexdigest() != comp.BINDING['elf_sha256']:
             raise ValueError('unsupported actual retail ELF')
         for pc, expected in WORDS.items():
@@ -98,26 +104,35 @@ class NativeTextHeapQueryTests(unittest.TestCase):
                 raise ValueError(f'retail instruction drift at {pc:x}')
         # Bind the whole retail source before any address-derived extraction.
         slices = cls.out / 'generated_text_slices.hpp'
-        receipt = allocator_slices(slices)
+        receipt = allocator_slices(cls.generated, slices)
         fixture = (PROJECT / 'tests/native_text_guest_heap_test.cpp').read_text()
         prefix = fixture[:fixture.index('int main(){try{')]
         include = '#include "../native/at1_text_overlay.cpp"\n'
         if prefix.count(include) != 1:
             raise ValueError('controlled fixture include drift')
-        # Reuse controlled boundaries/setup unchanged; do not pull unrelated UI
-        # implementation or the legacy layout main into a kernel-only regression.
-        (cls.out / 'heap_kernel_fixture.hpp').write_text(prefix.replace(include, ''))
+        # Reuse the CPU/clock/dispatch setup, not the unrelated layout main.
+        # The canonical general syscall handler also links EE cache maintenance.
+        # None of these heap cases may invalidate code windows.
+        (cls.out / 'heap_kernel_fixture.hpp').write_text(prefix.replace(include, '') + '''
+namespace ps2 {
+void invalidate_window_instances() {
+    throw std::runtime_error("unexpected EE code-window invalidation in heap query fixture");
+}
+}
+''')
         seed = ['inline void seed_heap_query_words(){\n']
         for pc in WORDS:
             seed.append(f'ps2::st32(0x{pc:x},0x{source_word(data, pc):x});\n')
         seed.append('}\n')
         (cls.out / 'heap_query_source_words.hpp').write_text(''.join(seed))
         cls.kernel = RUNTIME / 'src/kernel.cpp'
-        cls.cxx = WORKSPACE / 'toolchains/clang-18.1.3/bin/clang++'
+        cls.cxx = shlex.split(os.environ.get('CXX') or shutil.which('clang++') or '')
+        if not cls.cxx:
+            raise RuntimeError('requires existing clang++ or CXX')
         cls.exe = cls.out / 'heap-query'
         cls.build(cls.kernel, cls.exe)
         cls.receipt = {
-            'scope': 'real desktop production kernel + unchanged retail AOT slices; controlled clock/dispatch, NOT game boot',
+            'scope': 'canonical PLAYER kernel + unchanged retail AOT slices; controlled clock/dispatch, NOT game boot',
             'kernel_sha256': hashlib.sha256(cls.kernel.read_bytes()).hexdigest(),
             'elf_sha256': hashlib.sha256(data).hexdigest(), 'slices_sha256': receipt,
             'fixture_sha256': {name: hashlib.sha256((PROJECT / 'tests' / name).read_bytes()).hexdigest()
@@ -127,11 +142,10 @@ class NativeTextHeapQueryTests(unittest.TestCase):
 
     @classmethod
     def build(cls, kernel, exe):
-        # Canonical native headers precede the old runtime's pragma-once copies.
-        run([cls.cxx, '-std=c++20', '-O1', '-g0', '-ffunction-sections', '-fdata-sections',
+        run([*cls.cxx, '-std=c++20', '-O1', '-g0', '-ffunction-sections', '-fdata-sections',
              '-Wno-unused-label', '-Wno-unused-variable',
-             '-I' + str(PROJECT / 'native'), '-I' + str(RUNTIME / 'include'),
-             '-I' + str(RUNTIME / 'src'), '-I' + str(GENERATED), '-I' + str(cls.out),
+             '-I' + str(RUNTIME / 'include'), '-I' + str(RUNTIME / 'src'),
+             '-I' + str(cls.generated), '-I' + str(cls.out),
              '-DAT1_KERNEL_CPP="' + str(kernel) + '"',
              PROJECT / 'tests/native_text_heap_query_test.cpp',
              '-Wl,--gc-sections', '-o', exe])

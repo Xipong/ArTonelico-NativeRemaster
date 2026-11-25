@@ -17,7 +17,8 @@ namespace detail {
 // read envelope containing unused texture pages, so only that flag is ignored
 // here. Exact rendered-source modes still cannot use this sampling contract.
 inline bool unit_texel_centers(const std::uint32_t *s, const std::uint32_t *r,
-                               std::array<std::uint32_t,2> &bounds) noexcept {
+                               std::array<std::uint32_t,2> &bounds,
+                               bool repeat_u_period = false) noexcept {
     const auto geometry=r[1]&~0x100u;
     if ((geometry&0x7ffu)!=1 || (s[0]&(2u|16u))!=(2u|16u)) return false;
     const unsigned exponent[2]={s[15]&255u,s[15]>>8};
@@ -34,10 +35,17 @@ inline bool unit_texel_centers(const std::uint32_t *s, const std::uint32_t *r,
         const double slope=(uv1-uv0)/size;
         const double first=(uv0+(std::min(origin,end)-origin)*slope)/16;
         const double last=(uv0+(std::max(origin,end)-1-origin)*slope)/16;
-        const double lo=std::min(first,last),hi=std::max(first,last);
-        if (lo<.5 || hi>double(1u<<exponent[axis])-.5 ||
-            std::floor(lo)!=lo-.5 || std::floor(hi)!=hi-.5) return false;
+        double lo=std::min(first,last),hi=std::max(first,last);
         const unsigned mode=(s[7]>>(24+2*axis))&3u;
+        const double extent=double(1u<<exponent[axis]);
+        // The mirrored writer can add a whole texture width to both ends.
+        // Normalize a shared repeat period of the covered centers only;
+        // a sprite that actually crosses the wrap is not a bounded span.
+        if (axis==0 && repeat_u_period && mode==0 && lo>=extent) {
+            const double period=std::floor(lo/extent)*extent;
+            lo-=period; hi-=period;
+        }
+        if (lo<.5 || hi>extent-.5 || std::floor(lo)!=lo-.5 || std::floor(hi)!=hi-.5) return false;
         const auto region=s[18+axis];
         if (mode==3 || (mode==2 && ((region&65535u)>lo || (region>>16)<hi-.5))) return false;
         result[axis]=static_cast<std::uint32_t>(lo) | (static_cast<std::uint32_t>(hi)<<16);
@@ -53,21 +61,27 @@ inline bool unit_texel_centers(const std::uint32_t *s, const std::uint32_t *r,
 }
 
 // In a source-over pair such as Lyner's cutout and expression, the opaque
-// GS cell ends where the next starts. Continuous u+0.5 reads the transparent
-// texel early, before the adjacent expression quad begins. Only forward,
-// unit-scale, point-sampled CT32-CLUT layers use the original cell lattice.
+// GS cell ends where the next starts. Continuous v+0.5 reads the transparent
+// texel early, before the adjacent expression quad begins. Type-3 portraits
+// mirror U without changing geometry or V. Admit only proven unit-scale,
+// point-sampled CT32-CLUT layers with the complete cell span in the page.
+inline constexpr unsigned kSceneIndexedMirrorU = 1024u; // native setup word 41
 inline bool indexed_composite_cells(const std::uint32_t *s, const std::uint32_t *r,
                                     std::array<std::uint32_t,2> &bounds,
-                                    std::array<std::int32_t,2> &offset) noexcept {
+                                    std::array<std::int32_t,2> &offset, bool &mirror_u) noexcept {
     constexpr unsigned required=2u|8u|16u|8192u, unsupported=4u|64u|128u|1024u|16384u;
     if ((s[0]&(required|unsupported))!=required || s[3]!=1 || s[16]!=0 ||
         (s[14]!=0x13 && s[14]!=0x1b) || ((s[7]>>12)&0xffu)!=0x44u ||
         ((s[7]>>20)&3u)>1 || ((s[0]&512u) && (((s[7]>>8)&3u)!=1 || !(s[0]&32u)))) return false;
     const auto f=[](std::uint32_t u){return std::bit_cast<float>(u);};
-    if (!(f(r[6])>0 && f(r[7])>0 && f(r[18])>f(r[15]) && f(r[19])>f(r[16])) ||
-        !detail::unit_texel_centers(s,r,bounds)) return false;
-    for (unsigned axis=0; axis<2; ++axis)
-        offset[axis]=static_cast<std::int32_t>(bounds[axis]&65535u)-static_cast<std::int32_t>(f(r[4+axis]));
+    const bool mirrored=f(r[18])<f(r[15]);
+    if (!(f(r[6])>0 && f(r[7])>0 && f(r[19])>f(r[16])) ||
+        !detail::unit_texel_centers(s,r,bounds,mirrored)) return false;
+    mirror_u=mirrored;
+    const auto x=static_cast<std::int32_t>(f(r[4])), y=static_cast<std::int32_t>(f(r[5]));
+    offset[0]=mirror_u ? static_cast<std::int32_t>(bounds[0]>>16)+x :
+                         static_cast<std::int32_t>(bounds[0]&65535u)-x;
+    offset[1]=static_cast<std::int32_t>(bounds[1]&65535u)-y;
     return true;
 }
 

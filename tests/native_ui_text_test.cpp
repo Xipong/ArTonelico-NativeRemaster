@@ -312,21 +312,23 @@ void native_dialogue_recovery() {
         const auto before=draws,old_flushes=flushes;
         native_refusal_observed=false;before_refusal_preempts=after_refusal_preempts=0;
         accept=false;refused_glyph=font_refusal?U'イ':0;
-        draw_dialogue_tail(3,false,queued,yields);
         const unsigned expected=candidate && !font_refusal && !measuring;
+        // An unavailable outline refuses the whole line before any native
+        // flush. The original writer keeps preceding chrome in its batch.
+        draw_dialogue_tail(3,false,queued,yields && expected);
         check(draws==before+expected,
               "dialogue retirement retried native ink or missed its render receipt");
-        check(flushes==old_flushes+unsigned(candidate && queued && !measuring),
+        check(flushes==old_flushes+unsigned(expected && queued),
               "dialogue replay flushed chrome twice");
         check(ui::state.scopes.empty(),"dialogue replay left a translated scope active");
-        if(dialogue_budget!=5000000 && candidate && !measuring)
+        if(dialogue_budget!=5000000 && expected)
             check(before_refusal_preempts && after_refusal_preempts,
                   "bounded execution missed native-capture or stock-replay preemption");
         return Result{{g_ram+packets,g_ram+ld32(packet_context)},
                       {g_ram+text,g_ram+text+180},ld32(packet_context+48)};
     };
     for(unsigned fade:{0u,1u,2u}) for(bool queued:{false,true}) for(bool missing:{false,true}) {
-        const auto original=draw(false,false,false,false,fade,false);
+        const auto original=draw(false,false,queued && missing,false,fade,false);
         const auto fallback=draw(true,missing,queued,queued,fade,false);
         check(!original.packets.empty() && fallback.packets==original.packets,
               "refused dialogue lost, duplicated, moved or recoloured original glyph packets");
@@ -335,7 +337,7 @@ void native_dialogue_recovery() {
     }
     dialogue_budget=64;
     for(bool missing:{false,true}) {
-        const auto original=draw(false,false,false,false,1,false);
+        const auto original=draw(false,false,missing,false,1,false);
         const auto fallback=draw(true,missing,true,true,1,false);
         check(fallback.packets==original.packets && fallback.text==original.text && fallback.count==original.count,
               "budget resumption lost dialogue replay state or duplicated its mutations");

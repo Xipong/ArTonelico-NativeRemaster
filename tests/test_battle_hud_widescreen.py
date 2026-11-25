@@ -87,7 +87,8 @@ def selected_frame_producer(predecessor):
     transformed, _ = wide.composition_transform(files, True)
     unit7 = (predecessor/'unit_0007.cpp').read_bytes()
     assert hashlib.sha256(unit7).hexdigest() == '18d9161be631d24d2bd5c30e5f4937ea8fecb7ace482be49b85b33bfdc1b1ce6'
-    u5, u7, u8 = transformed['unit_0005.cpp'].decode(), unit7.decode(), transformed['unit_0008.cpp'].decode()
+    u5, u6, u7, u8 = (transformed['unit_0005.cpp'].decode(), transformed['unit_0006.cpp'].decode(),
+                       unit7.decode(), transformed['unit_0008.cpp'].decode())
 
     def part(text, start, end):
         return text[text.index(start):text.index(end, text.index(start)+len(start))]
@@ -108,17 +109,22 @@ def selected_frame_producer(predecessor):
         ('draw_stretch_leaf', block(u5,'00114CCC','00114F44')),
         ('draw_stretch', block(u5,'001158F0','00115948')),
         ('draw_frame', frame),
+        ('battle_charge_list', block(u6,'00119060','00119088')),
+        ('original_list_loop', block(u5,'001163B0','00116420')),
         ('battle_frame', block(u5,'00116D20','00116DEC')+block(u5,'00117154','0011715C')+
          '    c.pc = 0x11715c; return;\n'),
     )
     out = '#include "at1_widescreen.hpp"\n#include "ps2/generated.hpp"\nusing namespace ps2;\n'
     out += ''.join(f'void unit_000{i}(Cpu&,unsigned,unsigned);\n' for i in (1,3,4,5,7))
+    out += 'void record_charge_row(Cpu &);\n'
     out += ''.join(f'void {name}(Cpu &c, unsigned depth) {{\n{body}}}\n' for name, body in pieces)
     out += '''
 void unit_0005(Cpu &c,unsigned entry,unsigned depth) {
     switch(entry) {
     case 39: draw_stretch_leaf(c,depth); return;
     case 88: draw_stretch(c,depth); return;
+    case 136: original_list_loop(c,depth); return;
+    case 148: record_charge_row(c); c.pc=c.r[31].w[0]; return;
     }
     __builtin_trap();
 }
@@ -133,13 +139,35 @@ void unit_0007(Cpu &c,unsigned entry,unsigned depth) {
     return out
 
 
-def test_retail_battle_hud_headless():
-    keys = ('AT1_ELF', 'AT1_WIDE_GENERATED', 'AT1_BATTLE_TRACE', 'AT1_BATTLE_STATE')
+@pytest.fixture(scope='module')
+def retail_battle_producer(tmp_path_factory):
+    keys = ('AT1_ELF', 'AT1_WIDE_GENERATED')
     if not all(k in os.environ for k in keys):
         pytest.skip('set '+', '.join(keys)+' to the private retail inputs')
-    elf, predecessor, trace, archive = (Path(os.environ[k]) for k in keys)
+    elf, predecessor = (Path(os.environ[k]) for k in keys)
     wide.elf_binding(elf)
-    obj = Path(os.environ['AGENT_OBJ_DIR'])
+    obj = tmp_path_factory.mktemp('battle-hud-headless')
+    (obj/'battle-frame.cpp').write_text(selected_frame_producer(predecessor))
+    binary = obj/'battle-hud-headless'
+    subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-mavx2',
+                    '-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
+                    '-I'+str(ROOT/'upstream/runtime/runtime/include'),
+                    ROOT/'tests/battle_hud_widescreen.cpp', obj/'battle-frame.cpp',
+                    ROOT/'upstream/runtime/runtime/src/at1_widescreen.cpp', '-o', binary], check=True, timeout=120)
+    return binary, elf
+
+
+def test_retail_battle_charge_source(retail_battle_producer):
+    subprocess.run(retail_battle_producer, check=True, timeout=20)
+
+
+def test_retail_battle_hud_headless(retail_battle_producer, tmp_path):
+    keys = ('AT1_BATTLE_TRACE', 'AT1_BATTLE_STATE')
+    if not all(k in os.environ for k in keys):
+        pytest.skip('set '+', '.join(keys)+' to the private retail inputs')
+    trace, archive = (Path(os.environ[k]) for k in keys)
+    binary, elf = retail_battle_producer
+    obj = tmp_path
     with zipfile.ZipFile(archive) as z:
         matches = [n for n in z.namelist() if n.endswith('f028000/report.state')]
         assert len(matches) == 1
@@ -153,13 +181,6 @@ def test_retail_battle_hud_headless():
     assert struct.unpack_from('<I', state, 0x4a30d8 - 0x4a2d78 + 20)[0] != 0x270f
     (obj/'battle-lists.bin').write_bytes(state)
     (obj/'battle-rows.txt').write_text(captured_rows(trace, elf.read_bytes()))
-    (obj/'battle-frame.cpp').write_text(selected_frame_producer(predecessor))
-    binary = obj/'battle-hud-headless'
-    subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-mavx2',
-                    '-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-                    '-I'+str(ROOT/'upstream/runtime/runtime/include'),
-                    ROOT/'tests/battle_hud_widescreen.cpp', obj/'battle-frame.cpp',
-                    ROOT/'upstream/runtime/runtime/src/at1_widescreen.cpp', '-o', binary], check=True, timeout=120)
     subprocess.run([binary, elf, obj/'battle-lists.bin', obj/'battle-rows.txt'], check=True, timeout=20)
     assert (ROOT/'native/at1_battle_hud.hpp').read_bytes() == (
         ROOT/'upstream/runtime/runtime/include/at1_battle_hud.hpp').read_bytes()

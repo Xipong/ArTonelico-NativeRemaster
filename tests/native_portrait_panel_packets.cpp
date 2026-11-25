@@ -120,7 +120,7 @@ unsigned list_size(unsigned desc) {
     return size;
 }
 Draw draw(unsigned side,unsigned id,bool observe,unsigned mode,unsigned bank_index=0,unsigned ret=0x1cf5f8,
-          Control control=Control::ordinary,bool same_epoch=false) {
+          Control control=Control::ordinary,bool same_epoch=false,bool jack_atlas=false) {
     if (same_epoch) {gs::writes.clear();gs::g_state={};}
     else fresh(mode);
     gs::portrait_kicks=0;
@@ -155,6 +155,14 @@ Draw draw(unsigned side,unsigned id,bool observe,unsigned mode,unsigned bank_ind
     for(unsigned i=0;i<2048;++i){
         auto t=0xadeae0+320*i;
         st64(t+32,0x201585061e408e00ull);
+    }
+    if (jack_atlas) for (unsigned id:{466u,467u}) {
+        const auto t=0xadeae0+320*id;
+        // Resident dimensions from the 256x256 TIM2 via the 0x109FAC parser
+        // (width store at 0x10A00C). The replay does not claim a live allocation.
+        st16(t+22,256);
+        st16(t+24,256);
+        st64(t+32,0x621313000ull);
     }
     std::memset(g_ram+gen::display+52,0,48);
     st32(gen::display+64,bank_index);st32(gen::display+100,0);
@@ -321,6 +329,17 @@ int main(int argc,char **argv) try {
         if (invocation<=previous) ps2::bad("rollover reused invocation");
         previous=invocation;
     }
+    const auto jack=draw(1,304,false,0,0,0x18bb80,Control::ordinary,false,true);
+    const auto read=[&](unsigned n,unsigned byte) {
+        std::uint64_t q{};
+        std::memcpy(&q,jack.bank.data()+80*n+byte,8);
+        return q;
+    };
+    const auto uv=[](unsigned uf,unsigned vf){return uf*16u+8u|(std::uint64_t(vf*16u+8u)<<16);};
+    if (read(1,16)!=0x156 || read(2,16)!=0x156 || read(1,24)!=0x621313000ull || read(2,24)!=0x621313000ull ||
+        read(1,40)!=uv(447,0) || read(1,56)!=uv(255,102) ||
+        read(2,40)!=uv(301,205) || read(2,56)!=uv(255,256))
+        ps2::bad("BucJack00L original type-3 TEX0/UV packets disagree with the repeat-period replay");
     std::cout<<"PASS exact retail 1CF5F0 and 18BB5C original writers (including 10+1 rollover): ordered source intent, identical DMA/GIF bytes and register order\n";
     return 0;
 } catch(const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}

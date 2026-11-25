@@ -10,6 +10,18 @@ namespace ui = at1::ui_coordinates::source;
 int main() {
     unsigned checks = 0;
     const auto check = [&](bool ok) { ++checks; assert(ok); };
+    using at1::ui_coordinates::Edge;
+    using at1::ui_coordinates::dock_offset;
+    // The same group placement works for fixed16 or native logical units.
+    check(dock_offset(607,681,0,1280,Edge::end,18)==581);
+    check(dock_offset(607,681,40,1280,Edge::start,18)==-549);
+    check(dock_offset(607,681,0,1280,Edge::center)==-4);
+    constexpr ui::Rect card{505*16,310*16,629*16,386*16}, scene{0,0,736*16,448*16};
+    const auto group=ui::dock_group(card,scene,ui::AxisDock{Edge::end,11*16});
+    check(group && group->dx16==96*16 && group->dy16==0);
+    const auto vertical=ui::dock_group(card,scene,{},ui::AxisDock{Edge::end,4*16});
+    check(vertical && vertical->dx16==0 && vertical->dy16==58*16);
+    check(!ui::dock_group(card,scene,ui::AxisDock{Edge::end,700*16}));
     for (const auto size : {std::array{1280,720}, std::array{1920,1080},
                            std::array{2560,1440}, std::array{3840,2160}, std::array{2561,1441}}) {
         for (const bool wide : {false,true}) for (double dpi : {1.0,1.25,1.5,2.0}) {

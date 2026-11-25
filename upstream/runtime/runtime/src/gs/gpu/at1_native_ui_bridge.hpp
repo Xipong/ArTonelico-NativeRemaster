@@ -62,18 +62,32 @@ inline bool admit(const State &state, const at1::native_ui::Canvas &canvas, Targ
     const auto last_page = (canvas.y + canvas.height - 1) / 32 * bw + (x + width - 1) / 64;
     if (next.left > next.right || next.top > next.bottom) return refuse("empty-scissor");
     if (std::uint64_t(next.bp) * 256 + (last_page + 1) * 8192 > kMemorySize) return refuse("framebuffer-wrap");
-    // Native glyphs do not read the original palette. For CLD=1, the
-    // identical TEX0 write can retire after the canvas only when the CT32
-    // CSM1 palette footprint is disjoint from every page the canvas writes.
-    // The native CLUT loads read 16x16 for T8/T8H and 8x2 for T4/T4HL, all
-    // contained in the first CT32 page relative to CBP.
+    // The canvas does not sample the original palette. Its TEX0 write still
+    // performs the original CLD=1 load, after the canvas, so the full read
+    // footprint must be disjoint from the destination. Match gs.wgsl's
+    // clut_read: CSM1 stays within one page in all admitted CPSMs, while
+    // CSM2 reads one TEXCLUT row. CSA selects slot entries, not source pages.
     if (canvas.textured_state && (canvas.texture_tail.tex0 >> 61) == 1u) {
         const auto tex0 = canvas.texture_tail.tex0;
         const auto tex_psm = (tex0 >> 20) & 63u;
-        if ((tex_psm != PSMT8 && tex_psm != PSMT8H && tex_psm != PSMT4 && tex_psm != PSMT4HL) || ((tex0 >> 51) & 31u))
+        const auto cpsm = (tex0 >> 51) & 15u;
+        const bool eight = tex_psm == PSMT8 || tex_psm == PSMT8H;
+        if ((!eight && tex_psm != PSMT4 && tex_psm != PSMT4HL && tex_psm != PSMT4HH) ||
+            (cpsm != PSMCT32 && cpsm != PSMCT16 && cpsm != PSMCT16S))
             return refuse("source-clut-layout");
-        const std::uint64_t clut_start = ((tex0 >> 37) & 0x3fffu) * 256;
-        const std::uint64_t clut_end = clut_start + 8192;
+        const std::uint64_t base = ((tex0 >> 37) & 0x3fffu) * 256;
+        std::uint64_t first_page = 0, last_page = 0;
+        if (tex0 & (1ull << 55)) {
+            const auto cbw = state.texclut & 63u;
+            if (!cbw) return refuse("source-clut-layout");
+            const auto u = ((state.texclut >> 6) & 63u) * 16;
+            const auto v = (state.texclut >> 12) & 1023u;
+            const auto row = (v / (cpsm == PSMCT32 ? 32 : 64)) * cbw;
+            first_page = row + u / 64;
+            last_page = row + (u + (eight ? 255 : 15)) / 64;
+        }
+        const auto clut_start = base + first_page * 8192;
+        const auto clut_end = base + (last_page + 1) * 8192;
         if (clut_end > kMemorySize) return refuse("source-clut-wrap");
         bool aliases=false;
         for_each_write_page_run(next,write_rect(next,canvas),[&](auto first,auto end) {

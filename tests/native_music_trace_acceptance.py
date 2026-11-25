@@ -15,7 +15,7 @@ import zipfile
 
 P = Path(__file__).resolve().parents[1]
 W = P.parents[1]
-R = W / 'builds/ArTonelicoNative/private/runtime-desktop-v2'
+R = P / 'upstream/runtime'
 MODES = ('flood', 'variants', 'clock', 'poll-pressure', 'reclaim', 'invalid', 'reset', 'disabled', 'max-json')
 POLL_PCS = {0x3A7A58, 0x3A7A74, 0x3A7DD8, 0x3A7E0C, 0x3A81A8, 0x3A81C4,
             0x3A9120, 0x3A913C, 0x3A93C0, 0x3A93DC}

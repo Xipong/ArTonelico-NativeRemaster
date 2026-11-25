@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 
 namespace at1::ui_coordinates {
 inline constexpr double reference_height = 1080.0;
@@ -14,6 +15,15 @@ struct RectD {
     double left{}, top{}, right{}, bottom{}; // half-open logical units
     bool operator==(const RectD &) const = default;
 };
+enum class Edge { start, center, end };
+// Translate a complete group in one coordinate space. An edge inset points
+// inward; a center inset is a signed offset from the center.
+constexpr double dock_offset(double first, double last, double edge_first, double edge_last,
+                             Edge dock, double inset = 0) noexcept {
+    if (dock == Edge::start) return edge_first + inset - first;
+    if (dock == Edge::end) return edge_last - inset - last;
+    return ((edge_first - first) + (edge_last - last)) * 0.5 + inset;
+}
 // Capture client and drawable dimensions together. SDL events use client
 // units; rendering uses drawable pixels. A DPI transition can change either.
 struct DisplayMetrics {
@@ -135,6 +145,26 @@ struct HudBoard {
     }
 };
 struct Rect { int left{}, top{}, right{}, bottom{}; }; // half-open logical pixels
+struct AxisDock { Edge edge; int inset16{}; };
+struct GroupOffset { int dx16{}, dy16{}; };
+// Inputs are half-open GS 12.4, relative to XYOFFSET: the union of a complete
+// group and the owning viewport (or a lane inside it) in the same coordinates.
+// An undocked axis keeps its authored placement and clipping.
+constexpr std::optional<GroupOffset> dock_group(Rect bounds, Rect aperture,
+    std::optional<AxisDock> horizontal, std::optional<AxisDock> vertical = {}) noexcept {
+    const auto axis = [](int first, int last, int lo, int hi, std::optional<AxisDock> dock) -> std::optional<int> {
+        if (first >= last || lo >= hi || first < -65535 || last > 65535 || lo < -65535 || hi > 65535) return {};
+        if (!dock) return 0;
+        if (dock->edge != Edge::center && dock->inset16 < 0) return {};
+        const auto delta = dock_offset(first,last,lo,hi,dock->edge,dock->inset16);
+        if (delta < lo-first || delta > hi-last) return {};
+        return int(delta); // quantize one group displacement, never its separate layers
+    };
+    const auto x = axis(bounds.left,bounds.right,aperture.left,aperture.right,horizontal);
+    const auto y = axis(bounds.top,bounds.bottom,aperture.top,aperture.bottom,vertical);
+    if (!x || !y) return {};
+    return GroupOffset{*x,*y};
+}
 struct Viewport {
     double left{}, top{}, width{}, height{}; // same host units as the event
     std::uint64_t revision{}; // resize/DPI/crop/composition invalidates old hits

@@ -33,7 +33,7 @@ EXCLUDED = {
                    'Requires Windows compiler/process/desktop interop.'),
     **dict.fromkeys(('test_native_external_dialogue.py', 'test_native_mirrored_balloon.py',
                     'test_native_resources.py', 'test_native_ru_presentation.py',
-                    'test_native_text_heap_query.py', 'test_native_text_overlay.py',
+                    'test_native_text_overlay.py',
                     'test_native_ui_text.py', 'test_native_input_prompts.py',
                     'test_native_name_text.py', 'test_native_opening_payload.py'),
                    'Requires historical retail AOT, RPK and/or authored translation fixtures outside the repository.'),
@@ -41,7 +41,6 @@ EXCLUDED = {
     'test_help_texture_native.py': 'Requires prior Windows PLAYER receipt and retail HELP texture fixture.',
     'test_inspect_art_trace.py': 'Requires previously captured retail art trace outside the repository.',
     'test_native_art_trace.py': 'Requires historical capture/retail artifacts and Windows interop.',
-    'test_native_ee_load.py': 'Historical runner hardcodes private runtime and Windows SDK paths.',
     'test_native_font_raster.py': 'Historical runner hardcodes private runtime headers and Windows GDI toolchain.',
 }
 DESELECTED = {}

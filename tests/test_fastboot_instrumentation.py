@@ -16,6 +16,7 @@ import sys
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+RUNTIME = ROOT / 'upstream/runtime/runtime'
 SPEC = importlib.util.spec_from_file_location('instrument_fastboot_units', ROOT / 'tools/instrument_fastboot_units.py')
 fast = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(fast)
@@ -306,9 +307,8 @@ def test_actual_retail_cli_and_production_hooks_with_real_module(tmp_path, monke
     """
     source = PRIVATE / 'generated/retail-2f0a3fe2-text-ascii'
     elf = PRIVATE / 'retail-files/SLPS_256.04'
-    include = PRIVATE / 'runtime-desktop-v2/runtime/include'
-    if not source.is_dir() or not elf.is_file() or not include.is_dir():
-        pytest.skip('requires private retail ELF/AOT/headers; no game data downloads')
+    if not source.is_dir() or not elf.is_file():
+        pytest.skip('requires private retail ELF/AOT; no game data downloads')
     binding = fast.snapshot(source, elf)
     output = tmp_path / 'actual-fast'
     # Exercise real executable CLI with UNMODIFIED production hash constants.
@@ -364,15 +364,15 @@ def test_actual_retail_cli_and_production_hooks_with_real_module(tmp_path, monke
     cxx = os.environ.get('CXX') or shutil.which('clang++') or shutil.which('g++')
     assert cxx, 'requires existing C++20 compiler'
     flags = [cxx, '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-Wno-unused-parameter',
-             '-ffunction-sections', '-fdata-sections', '-I' + str(ROOT / 'native'),
-             '-I' + str(ROOT / 'upstream/runtime/runtime/include'), '-I' + str(include)]
+             '-ffunction-sections', '-fdata-sections', '-I' + str(RUNTIME / 'include')]
     # The complete transformed AOT units must also compile against real headers.
     checked([*flags, '-fsyntax-only', output / fast.OWNER])
     title_unit = tmp_path / 'unit_0074.cpp'
     title_unit.write_text(title)
     checked([*flags, '-I' + str(output), '-fsyntax-only', title_unit])
     binary = tmp_path / 'native-fastboot'
-    checked([*flags, ROOT / 'native/at1_fastboot.cpp', ROOT / 'native/at1_text_overlay.cpp', ROOT / 'native/at1_font_raster.cpp', ROOT / 'native/at1_ui_text.cpp', ROOT / 'native/at1_story_controls.cpp',
+    checked([*flags, *(RUNTIME / 'src' / (name + '.cpp') for name in
+                      ('at1_fastboot', 'at1_text_overlay', 'at1_font_raster', 'at1_ui_text', 'at1_story_controls')),
              ROOT / 'tests/native_fastboot_test.cpp', private_slices, '-Wl,--gc-sections', '-o', binary])
     results = {mode: checked([binary, elf, mode], timeout=30).strip() for mode in ('automatic', 'passive')}
     assert all('PASS' in result for result in results.values())

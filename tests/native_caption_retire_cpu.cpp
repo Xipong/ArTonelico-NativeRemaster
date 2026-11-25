@@ -183,6 +183,67 @@ int main(){try{
     ring.texture_tail.tex0 = (ring.texture_tail.tex0 & ~(0x3fffull<<37)) | (std::uint64_t(ring_alias_bp)<<37);
     check(!gpu::native_ui_bridge::admit(retail,ring,target,&reason) && std::string_view(reason)=="source-clut-alias");
 
+    // The palette read stays original when an authenticated caption replaces
+    // only the draw. Exercise distinct texture PSM and palette CPSM fields.
+    for (auto format : {PSMCT32, PSMCT16, PSMCT16S}) {
+        auto caption = hp;
+        caption.texture_tail.tex0 = (hp.texture_tail.tex0 & ~((63ull<<20)|(15ull<<51))) |
+            (std::uint64_t(PSMT4HH)<<20) | (std::uint64_t(format)<<51);
+        check(gpu::native_ui_bridge::admit(retail,caption,target));
+        const auto saved = caption.texture_tail.tex0;
+        caption.texture_tail.tex0 = (saved & ~(0x3fffull<<37)) | (std::uint64_t(alias_bp)<<37);
+        check(!gpu::native_ui_bridge::admit(retail,caption,target,&reason) && std::string_view(reason)=="source-clut-alias");
+        caption.texture_tail.tex0 = saved;
+        // CSM2: a row on the following palette page, with a different CSA.
+        // Nothing in the native caption itself consumes the palette.
+        auto linear = retail;
+        const unsigned row = format == PSMCT32 ? 32u : 64u;
+        linear.texclut = 4ull | (4ull<<6) | (std::uint64_t(row)<<12);
+        caption.texture_tail.tex0 |= (1ull<<55) | (7ull<<56);
+        check(gpu::native_ui_bridge::admit(linear,caption,target));
+        const auto save_linear = caption.texture_tail.tex0;
+        caption.texture_tail.tex0 = (save_linear & ~(0x3fffull<<37)) | (std::uint64_t(alias_bp-5*32)<<37);
+        check(!gpu::native_ui_bridge::admit(linear,caption,target,&reason) && std::string_view(reason)=="source-clut-alias");
+        caption.texture_tail.tex0 = save_linear | (0x3fffull<<37);
+        check(!gpu::native_ui_bridge::admit(linear,caption,target,&reason) && std::string_view(reason)=="source-clut-wrap");
+        caption.texture_tail.tex0 = save_linear;
+        g_state = linear;
+        palette_reads = 0;
+        retire_native_texture(caption);
+        check(palette_reads == 1 && last_tex0 == save_linear && last_texclut == linear.texclut);
+    }
+
+    // Send the T4HH sidecar through actual GIF consumption on both sides of
+    // the alias guard. Both paths keep the exact load and GS state; only the
+    // disjoint case may retire the original raster kick.
+    for (bool alias : {false, true}) {
+        auto high = hp;
+        auto &t = high.texture_tail;
+        t.tex0 = (t.tex0 & ~(63ull<<20)) | (std::uint64_t(PSMT4HH)<<20);
+        if (alias) t.tex0 = (t.tex0 & ~(0x3fffull<<37)) | (std::uint64_t(alias_bp)<<37);
+        const std::array<std::uint64_t,10> packet{0x8400000000008001ull,0xf5353160ull,0x156,t.tex0,t.rgbaq,t.uv0,t.xyz0,t.uv1,t.xyz1,0};
+        const auto *bytes = reinterpret_cast<const std::uint8_t *>(packet.data());
+        const auto reset = [&] { g_state = retail; palette_reads = legacy_draws = 0; };
+        reset();
+        ps2::gif::Path plain;
+        ps2::gif::Sink original;
+        ps2::gif::walk(plain,bytes,5,original);
+        const auto expected = g_state;
+        check(legacy_draws == 1 && palette_reads == 1 && last_tex0 == t.tex0);
+        reset();
+        gpu::before = retail; gpu::before.q = 1;
+        at1::native_packets::reset();
+        at1::native_packets::Message message;
+        check(at1::native_packets::stage(0,std::span<const std::uint8_t,80>(bytes,80),high));
+        check(at1::native_packets::seal(0,std::span<const std::uint8_t>(bytes,80),message) && message.claim_count == 1);
+        ps2::gif::Path claimed;
+        ps2::gif::NativeSink sink;
+        sink.path = 3; sink.native_batch = message.packet.data(); sink.native_claims = std::span(message.claims).first(1);
+        ps2::gif::walk(claimed,message.packet.data(),5,sink);
+        check(legacy_draws == unsigned(alias) && palette_reads == 1 && last_tex0 == t.tex0);
+        check(!std::memcmp(&g_state,&expected,sizeof expected));
+    }
+
     gpu::validate_bridge=false;
     g_state=safe;gpu::before=g_state;gpu::accepted=false;auto original_state=g_state;
     check(!render_native_ui(c));check(!std::memcmp(&original_state,&g_state,sizeof g_state));

@@ -95,7 +95,10 @@ fn indexed_composite_cell(pos: vec2<f32>, setup: u32) -> vec2<i32> {
     let d = select(2, 6, wide) * width;
     let x = select(n, n - d + 1, n < 0) / d;
     let y = p.y * i32(view.y) / (2 * i32(view.z));
-    return vec2<i32>(x, y) + vec2<i32>(bitcast<i32>(setups[setup + 44u]), bitcast<i32>(setups[setup + 45u]));
+    // Reflect the integer source cell after undoing projection/placement.
+    // Reflecting the continuous UV would still read the next V row too soon.
+    let mirror_u = (setups[setup + 41u] & 1024u) != 0u;
+    return vec2<i32>(select(x, -x, mirror_u), y) + vec2<i32>(bitcast<i32>(setups[setup + 44u]), bitcast<i32>(setups[setup + 45u]));
 }
 
 fn unpack(c: u32) -> vec4<f32> {

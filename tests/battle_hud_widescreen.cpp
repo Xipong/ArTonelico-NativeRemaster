@@ -12,16 +12,19 @@ namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{};
 alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
 bool g_watch_on=false;
+bool preempt(Cpu &) { throw std::runtime_error("unexpected EE preemption"); }
 std::uint32_t g_watch_base=0,g_watch_end=0;
 void watch_hit(std::uint32_t,std::uint32_t,const char*) { throw std::runtime_error("watch"); }
 void breakpoint(Cpu&,std::uint32_t) { throw std::runtime_error("unexpected EE breakpoint"); }
 #define LOAD(N,T) T slow_ld##N(std::uint32_t) { throw std::runtime_error("unexpected IO load"); }
 LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
+void slow_ld128(std::uint32_t, Reg128 &) { throw std::runtime_error("unexpected IO load128"); }
 #define STORE(N,T) void slow_st##N(std::uint32_t,T) { throw std::runtime_error("unexpected IO store"); }
 STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
 }
 using namespace ps2;
 void battle_frame(Cpu&, unsigned);
+void battle_charge_list(Cpu&, unsigned);
 void check(bool ok,const char *why) { if (!ok) throw std::runtime_error(why); }
 void unit_0001(Cpu&,unsigned,unsigned) { throw std::runtime_error("unexpected packet flush"); }
 void unit_0004(Cpu&,unsigned,unsigned) { throw std::runtime_error("unexpected texture load"); }
@@ -30,6 +33,42 @@ void unit_0003(Cpu &c,unsigned entry,unsigned) {
     c.pc=c.r[31].w[0];
 }
 constexpr unsigned listsp=0x1d00000, packet=0x1b00000, first=0x4a2d78, last=0x4a31f8;
+
+std::vector<std::array<unsigned,3>> charge_rows;
+void record_charge_row(Cpu &c) { charge_rows.push_back({c.r[5].w[0],c.r[6].w[0],c.r[7].w[0]}); }
+
+void verify_charge_source() {
+    Cpu c{};
+    c.budget=10000;
+    set32(c.r[5],0x4a8058);
+    set32(c.r[6],570);
+    set32(c.r[7],125);
+    set32(c.r[29],listsp);
+    set32(c.r[31],0x307a58);
+    st64(listsp+8,0x2f41c4);
+    st64(listsp+32,0x1cf4b4);
+    const unsigned numeric=0x4a8088, value=ld32(numeric+16);
+    check(ld32(0x8aee94)==0x8ae748 && ld32(0x8ae83c)==0x4a8058 && ld32(0x8ae8b4)==numeric,
+          "effect 7 binds sign and multiplier as distinct source rows");
+    check(ld32(0x307a50)==0x0c046418 && ld32(0x2f41bc)==0x0c0c1e7b && ld32(0x1cf4ac)==0x0c0bd05b,
+          "exact battle effect caller identity");
+    check(ld32(0x4a8058)==0x4a18dc && ld16(0x4a8058+12)==7 && ld32(numeric)==0x4a1940 &&
+          ld16(numeric+12)==22, "purple effect descriptor sources/types");
+    st32(numeric+16,190);
+
+    auto *start=g_ram+0x4a8058;
+    const std::vector<std::uint8_t> original(start,start+100);
+    charge_rows.clear();
+    battle_charge_list(c,0);
+    check(c.pc==0x307a58u && c.r[29].w[0]==listsp,"purple effect continuation");
+    check(std::equal(original.begin(),original.end(),start),"purple effect descriptors changed");
+    check(charge_rows.size()==2,"complete two-row charge effect");
+    for (unsigned i=0;i<2;++i) {
+        const std::array expected{0x4a8058u+48*i,(1728u+570)*16,(1824u+125)*16};
+        check(charge_rows[i]==expected,"charge list has incomplete or wrong placement");
+    }
+    st32(numeric+16,value);
+}
 
 struct Primitive { char kind; unsigned desc,sprite,route; std::uint64_t a,b,u0,u1; };
 unsigned stack_for(Cpu &c,const Primitive &p) {
@@ -105,16 +144,19 @@ void retail_stretched_frame(const Primitive *card,unsigned pass) {
         const auto at=packet+i*80;
         check(ld64(at+16)==342,"retail frame sprite primitive");
         check(ld64(at+40)==card[i].u0 && ld64(at+56)==card[i].u1,"retail stretched frame UV mismatch");
-        check(ld64(at+48)==(pass==2?expected(card[i].a):card[i].a) &&
-              ld64(at+64)==(pass==2?expected(card[i].b):card[i].b),"retail stretched frame XYZ mismatch");
+        // Layout callbacks are witnesses; the authenticated AOT writer keeps
+        // the actual XYZ unchanged until the ordered scene consumer.
+        check(ld64(at+48)==card[i].a && ld64(at+64)==card[i].b,"retail stretched frame XYZ changed");
     }
 }
 int main(int argc,char **argv) try {
-    check(argc==4,"ELF, retained list bytes, retained GS replay rows required");
+    check(argc==2 || argc==4,"ELF, optionally with retained list bytes and GS replay rows");
     std::ifstream f(argv[1],std::ios::binary);
     const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(f)),{});
     check(elf.size()==9974324,"retail size");
     std::copy(elf.begin()+0x1000,elf.end(),g_ram+0x100000);
+    verify_charge_source();
+    if (argc==2) return 0;
     std::ifstream g(argv[2],std::ios::binary);
     const std::vector<std::uint8_t> lists((std::istreambuf_iterator<char>(g)),{});
     check(lists.size()==last-first,"live list bytes");
@@ -128,6 +170,7 @@ int main(int argc,char **argv) try {
         if(pass==1) { std::string error; check(w.bind_cold_boot(elf,error),error.c_str()); }
         if(pass>=2) check(w.begin_frame(pass),"frame begin");
         if(pass==8) w.movie_packet();
+        if(pass==2) verify_charge_source();
         for(const auto &p:cases) {
             if(p.kind=='R') {
                 if(!p.route) retail_stretched_frame(&p,pass);

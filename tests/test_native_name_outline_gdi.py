@@ -2,6 +2,7 @@
 
 No game/window; run through agent-storage with WINDOWS_CXX. The native packet
 fixture remains separate: this catches real font descenders that fake tiles miss.
+AT1_RUNTIME_INCLUDE explicitly overrides the checkout runtime's headers.
 """
 import hashlib
 import importlib.util
@@ -26,7 +27,7 @@ class NameOutlineGdiTests(unittest.TestCase):
         (out/'outline_predicate.hpp').write_text(match[0]+'\n')
         spec=importlib.util.spec_from_file_location('outline_gdi_builder',ROOT/'tools/windows_toolchain.py')
         b=importlib.util.module_from_spec(spec);spec.loader.exec_module(b)
-        headers=Path(os.environ.get('AT1_RUNTIME_INCLUDE','/home/xipong/agent-work-main/builds/ArTonelicoNative/private/runtime-desktop-v2/runtime/include'))
+        headers=Path(os.environ.get('AT1_RUNTIME_INCLUDE',ROOT/'upstream/runtime/runtime/include'))
         exe=out/'outline-gdi.exe';env=b.windows_env(out)
         cmd=[CXX,'-std=c++20','-O2','-static','-municode','-DNOMINMAX',
              '-I'+b.winpath(ROOT/'native'),'-I'+b.winpath(headers),'-I'+b.winpath(out),

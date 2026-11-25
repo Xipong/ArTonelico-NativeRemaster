@@ -21,6 +21,7 @@ PRIVATE=Path('/home/xipong/agent-work-main/builds/ArTonelicoNative/private')
 ELF=PRIVATE/'retail-files/SLPS_256.04'
 GENERATED=PRIVATE/'generated/retail-2f0a3fe2-text-ascii'
 RUNTIME=ROOT/'upstream/runtime/runtime/include'
+RUNTIME_SRC=RUNTIME.parent/'src'
 sys.path.insert(0,str(ROOT/'tools'))
 import instrument_name_text_units as ins
 import instrument_ui_text_units as ui_ins
@@ -34,8 +35,35 @@ def command(args):
     return p
 
 
+def name_transport_source():
+    from test_gpu_present_ack import scope
+    from test_native_packet_transport import production_transport_source
+
+    # Reuse the real GIF parser/DMA delivery projection, replacing its deque
+    # with the actual ring. The shared GS write observer remains a CPU fixture.
+    source=production_transport_source().split('namespace {\nunsigned checks=',1)[0]
+    source=source.replace('alignas(64) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};', '')
+    source=source.replace('bool g_watch_on=false;', '')
+    queue=scope(source,'namespace queue {')
+    source=source.replace(queue,'',1)
+    source=source.replace('frame{},test{},alpha{},zbuf{};',
+                          'frame{},test{},alpha{},zbuf{},xyoffset{},scissor{};')
+    source=source.replace('int count=0;', 'int count=0; unsigned scanmsk=0;')
+    gs=(RUNTIME_SRC/'gs/gs.cpp').read_text()
+    system=(RUNTIME_SRC/'system.cpp').read_text()
+    request=gs[gs.index('enum class TitleOp'):gs.index('std::uint64_t g_native_ui_accepted')]
+    vu_arm=system.split('            case gs::queue::kNativeUi:\n',1)[1].split('                break;\n',1)[0]
+    render_arm=scope(gs,'case queue::kNativeUi: {').split('{',1)[1].rsplit('break;',1)[0]
+    native=scope(gs,'bool render_native_ui(')+'\n'+scope(gs,'bool submit_native_ui(')
+    fixture=(ROOT/'tests/native_name_transport_test.cpp').read_text()
+    return ('#include "gs/queue.hpp"\n'+source+fixture.replace('/* ACTUAL_REQUEST */',request)
+            .replace('/* ACTUAL_NATIVE */',native).replace('/* ACTUAL_VU_UI */',vu_arm)
+            .replace('/* ACTUAL_GS_UI */',render_arm))
+
+
 def slices(folder,output):
     spans={
+        '0001':[(0x10694c,0x106a0c)],
         '0003':[(0x10e5ec,0x10e79c),(0x10ecbc,0x10ed04)],
         '0005':[(0x1147e8,0x114a90),(0x114ccc,0x114f44),(0x1158f0,0x115948),
                 (0x1163b0,0x116420),(0x116510,0x116690),(0x11700c,0x11724c),
@@ -48,19 +76,23 @@ def slices(folder,output):
         '0010':[(0x140004,0x140064),(0x140184,0x14021c)],
     }
     text={u:(folder/f'unit_{u}.cpp').read_text() for u in spans}
+    from instrument_texture_label_units import instrument_flush
+    text['0001']=instrument_flush(text['0001'])
     # The System-only observers do not own any slot/record used by this fixture.
     # Remove exactly their validated insertions, preserving every name hook.
     text['0005']=ui_ins.native_list_original(text['0005'])
-    code=['#include "units.hpp"\n#include "at1_name_text.hpp"\n#include "at1_ui_text.hpp"\n#include "at1_input_prompts.hpp"\n#include "at1_text_layout.hpp"\n#include <stdexcept>\n']
+    code=['#include "units.hpp"\n#include "at1_name_text.hpp"\n#include "at1_ui_text.hpp"\n#include "at1_input_prompts.hpp"\n#include "at1_native_packets.hpp"\n#include "at1_text_layout.hpp"\n#include <stdexcept>\n']
     image=ui_ins.PROFILE.validate(ELF.read_bytes())
     code.append(ui_ins.menu_draw_prefix(ui_ins.PROFILE,image,ui_ins.system_widget_binding(ui_ins.PROFILE,image)))
-    code.append('extern void capture_name_entry(ps2::Cpu&);\nextern void capture_name_pass(ps2::Cpu&);\nextern void capture_name_font(ps2::Cpu&);\nextern bool stop_name_font_upload;\nnamespace gen {using namespace ps2;\n')
+    code.append('extern void capture_name_entry(ps2::Cpu&);\nextern void capture_name_pass(ps2::Cpu&);\nextern void capture_name_font(ps2::Cpu&);\nextern bool stop_name_font_upload;\nnamespace gen {using namespace ps2;\nbool fixture_name_flush(Cpu &,unsigned);\nvoid fixture_name_dma_call(Cpu &,unsigned);\n')
     refs=set();receipt={}
     for u,ranges in spans.items():
         body=''
         for lo,hi in ranges:
             t=text[u];raw=t[t.index(f'L_{lo:08X}:'):t.index(f'L_{hi:08X}:')] if hi else t[t.index(f'L_{lo:08X}:'):t.rfind('\n}\n\n}\n')]
             receipt[f'{u}:{lo:08X}-{hi or 0:08X}']=hashlib.sha256(raw.encode()).hexdigest()
+            if lo==0x10694c:
+                raw=raw.replace('L_0010694C:\n','L_0010694C:\n    if (fixture_name_flush(c,entry)) return;\n',1)
             if lo==0x11fdd0:
                 call=next(l for l in raw.splitlines() if 'unit_0008(c, 71u' in l)
                 raw=raw[:raw.index(call)+len(call)]
@@ -85,15 +117,15 @@ def slices(folder,output):
                  body,''.join(f'{l}:throw std::runtime_error("unselected edge {l}");\n' for l in sorted(missing)),'}\n']
         refs.update(re.findall(r'\bunit_([0-9A-F]{4})\(c,',body))
     for u in refs-spans.keys():
-        if u=='0001':code += ['extern void fixture_name_flush(Cpu &,unsigned);\nvoid unit_0001(Cpu &c,std::uint32_t e,std::uint32_t){fixture_name_flush(c,e);}\n']
+        if u=='008F':code += ['void unit_008F(Cpu &c,std::uint32_t e,std::uint32_t){fixture_name_dma_call(c,e);}\n']
+        elif u=='008B':code += ['void unit_008B(Cpu &c,std::uint32_t e,std::uint32_t){if(e!=123||c.r[31].w[0]!=0x106994)throw std::runtime_error("unexpected GS sync boundary");c.pc=c.r[31].w[0];}\n']
         elif u=='0004':code += ['void unit_0004(Cpu &c,std::uint32_t e,std::uint32_t){if(e!=255&&e!=290)throw std::runtime_error("unselected texture/opacity");c.pc=c.r[31].w[0];}\n']
         else:code += [f'void unit_{u}(Cpu&,std::uint32_t,std::uint32_t){{throw std::runtime_error("unexecuted callee {u}");}}\n']
     code+=['}\nnamespace ps2 {void dispatch(Cpu &c,std::uint32_t,std::uint32_t depth){switch(c.pc&~0x3fffu){\n']
     for u,t in text.items():
         base=int(re.search(r'^L_([0-9A-F]+):',t,re.M)[1],16)&~0x3fff
         code += [f'case 0x{base:x}:gen::unit_{u}(c,gen::entries_{u}[(c.pc-0x{base:x})>>2],depth);return;\n']
-    code+=['case 0x104000:gen::fixture_name_flush(c,259);return;\n'
-           'default:throw std::runtime_error("unexecuted dispatch "+std::to_string(c.pc));}}}\n']
+    code+=['default:throw std::runtime_error("unexecuted dispatch "+std::to_string(c.pc));}}}\n']
     output.write_text(''.join(code));return receipt
 
 
@@ -214,11 +246,13 @@ class NameTests(unittest.TestCase):
         generated=self.reviewed_ui_stage()
         staged=self.out/'native-staged';ins.instrument(generated,staged,ELF,ins.snapshot(generated,ELF))
         source=self.out/'name-slices.cpp';receipt=slices(staged,source)
+        transport=self.out/'name-transport.cpp';transport.write_text(name_transport_source())
         exe=self.out/'name-cpu'
         command(['clang++','-std=c++20','-O1','-w','-ffunction-sections','-fdata-sections',
-                 '-DUI_TEST_CORE_HAS_SHARED_HEAP','-I',ROOT/'native','-I',RUNTIME,'-I',staged,
+                 '-DUI_TEST_CORE_HAS_SHARED_HEAP','-DPS2_GPU','-I',ROOT/'native','-I',RUNTIME,'-I',RUNTIME_SRC,'-I',staged,
                  ROOT/'tests/native_name_text_test.cpp',ROOT/'native/at1_font_raster.cpp',ROOT/'native/at1_story_controls.cpp',
-                 ROOT/'native/at1_input_prompts.cpp',source,'-Wl,--gc-sections','-o',exe])
+                 ROOT/'native/at1_input_prompts.cpp',source,transport,RUNTIME_SRC/'gs/queue.cpp',
+                 '-pthread','-Wl,--gc-sections','-o',exe])
         canonical=ROOT/'localization/ru-opening/basic-ui.at1ui'
         extended=canonical.read_bytes()
         self.assertEqual(hashlib.sha256(extended).hexdigest(),
@@ -235,6 +269,7 @@ class NameTests(unittest.TestCase):
         legacy=self.out/'without-id49.at1ui';legacy.write_bytes(payload)
         baseline=command([exe,ELF,legacy]);print(baseline.stdout)
         result=command([exe,ELF,canonical,'viola']);self.assertIn('PASS Viola speaker image 49',result.stdout)
+        self.assertIn('PASS speaker transport',result.stdout)
         print(result.stdout)
         if full_ui:=os.environ.get('AT1_CAMPAIGN_UI'):
             checked=command([exe,ELF,full_ui,'campaign']);print(checked.stdout)

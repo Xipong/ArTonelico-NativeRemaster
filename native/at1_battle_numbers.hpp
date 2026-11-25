@@ -2,6 +2,7 @@
 
 #include "at1_named_text.hpp"
 #include "at1_resource_identity.hpp"
+#include "at1_ui_coordinates.hpp"
 
 #include <algorithm>
 #include <array>
@@ -137,9 +138,12 @@ inline std::optional<PercentOrigin> percent_origin(const Row &row) noexcept {
         !valid(row.current) || row.current.step!=16 || row.current.number.size>5) return {};
     const auto [left,right,top]=row.placement.party;
     if (left<0 || right>640*16 || left>=right || top>448*16) return {};
-    const auto x=right-(row.end_x()-row.current.x), y=top-int(row.height()+2)*16;
-    if (x<left || y<0) return {};
-    return PercentOrigin{x,y};
+    namespace coords = ui_coordinates::source;
+    constexpr auto end=ui_coordinates::Edge::end;
+    const auto move=coords::dock_group({row.current.x,row.current.y,row.end_x(),row.current.y+int(row.height())*coords::gs_units},
+        {left,0,right,top},coords::AxisDock{end},coords::AxisDock{end,2*coords::gs_units});
+    if (!move) return {};
+    return PercentOrigin{row.current.x+move->dx16,row.current.y+move->dy16};
 }
 
 // Compose the semantic string before drawing. In the one-cell overlap

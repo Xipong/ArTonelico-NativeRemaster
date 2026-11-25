@@ -99,7 +99,10 @@ int main(int argc,char **argv) {
     assert(format(7)->text()=="7");
     assert(format(999999)->text()=="999999");
     assert(!format(-1) && !format(1000000) && !format(INT32_MAX));
+    assert(text(stat(576,576))=="576/576");
+    assert(text(stat(745,745))=="745/745");
     assert(text(stat(1926,1926))=="1926/1926");
+    assert(text(stat(2473,2617))=="2473/2617");
     assert(text(stat(514,576,12))=="514/576");
     const auto a=stat(2083,2617);
     const auto b=stat(2077,2617);
@@ -113,7 +116,8 @@ int main(int argc,char **argv) {
     const auto burst=percentage({*format(999999),50*16,40*16,16});
     assert(burst && text(*burst)=="999999%" && burst->width()==136 && burst->height()==22);
     assert(burst->scalar(burst->storage_position(0))=='%');
-    assert(text(*percentage({*format(500),50*16,40*16,16}))=="500%");
+    const auto elma_burst=percentage({*format(510),50*16,40*16,16});
+    assert(elma_burst && text(*elma_burst)=="510%" && elma_burst->width()==79);
     assert(text(*percentage({*format(2130),50*16,40*16,16}))=="2130%");
     assert(!percentage({*format(2130),600*16,40*16,16}));
 
@@ -143,8 +147,8 @@ int main(int argc,char **argv) {
         assert(changed);
         for (int max:{1000,2000,3000,4000,5000,6000,7000,8000,9000})
             raster(stat(1,max,12));
-        raster(stat(1926,1926));
-        raster(*burst);
+        for (const auto &row : {stat(576,576),stat(745,745),stat(1926,1926),stat(2473,2617),*elma_burst,*burst})
+            raster(row);
     }
     std::cout<<"PASS live-value formatting, right alignment, scope, overflow and original numeric glyph masks\n";
 }

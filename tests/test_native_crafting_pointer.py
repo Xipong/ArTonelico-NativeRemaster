@@ -12,6 +12,7 @@ import subprocess
 import unittest
 
 PROJECT = Path(__file__).resolve().parents[1]
+RUNTIME = PROJECT / 'upstream/runtime'
 PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
 GENERATED = PRIVATE / 'generated/retail-2f0a3fe2-text-ascii'
 SHA = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
@@ -336,7 +337,7 @@ void unit_0025(Cpu &c,std::uint32_t entry,std::uint32_t) {
         +wrap('native_outer',part(craft,0x3174b4,0x317510))
         +wrap('native_entry',part(menu,0x2bf40c,0x2bf414),'c.pc=0x2bf414;return;\n'))
         self.compile_run('crafting-pointer-native', ['-DAT1_NATIVE','-Wno-unused-label','-Wno-unused-parameter',
-                         '-I'+str(PRIVATE/'runtime-desktop-v2/runtime/include'),source])
+                         '-I'+str(RUNTIME/'runtime/include'),source])
 
 
 if __name__ == '__main__':

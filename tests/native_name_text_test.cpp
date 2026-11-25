@@ -5,29 +5,49 @@
 #include "native_ui_text_test.cpp"
 #undef main
 #include "../native/at1_name_text.cpp"
+#include "at1_native_packets.hpp"
 namespace name = ps2::at1_name_text;
+namespace ps2::gs {bool submit_native_ui(const at1::native_ui::Canvas &);}
+void speaker_dma(std::uint32_t,std::uint32_t);
+void speaker_transport_check(void (*)(bool,bool));
 bool stop_name_font_upload=false;
 std::vector<std::array<unsigned,3>> font_calls;
 void capture_name_font(Cpu &c){font_calls.push_back({c.r[5].w[0],c.r[6].w[0],c.r[31].w[0]});}
+bool real_name_transport=false;
+unsigned packet_base(){return real_name_transport?ld32(packet_context+4):packets;}
 Cpu captured_name_entry{};unsigned captured_prefix{};
-void capture_name_entry(Cpu &c){if(c.r[5].w[0]==0x417810){captured_name_entry=c;captured_prefix=ld32(packet_context)-packets;}}
+void capture_name_entry(Cpu &c){if(c.r[5].w[0]==0x417810){captured_name_entry=c;captured_prefix=ld32(packet_context)-packet_base();}}
 bool yield_name_flush=false;
 unsigned name_flushes{};
 namespace gen {
-void fixture_name_flush(Cpu &c,unsigned entry) {
+bool fixture_name_flush(Cpu &c,unsigned entry) {
+    if(real_name_transport)return false;
     check(entry==259 && c.r[31].w[0]==0x116588 && c.r[4].w[0]==packet_context && ld32(packet_context+48),
           "wrong native speaker flush or no preceding chrome");
     ++name_flushes;
     st32(packet_context+48,0);
     for(unsigned r:{4u,5u,6u,7u})c.r[r].d[0]=0;
     c.pc=yield_name_flush?0x106980:c.r[31].w[0];
+    return true;
+}
+void fixture_name_dma_call(Cpu &c,unsigned entry) {
+    const auto ra=c.r[31].w[0];
+    check(real_name_transport,"unexpected actual flush platform call");
+    if(entry==239) {
+        const auto start=packet_base(),end=ld32(packet_context);
+        check(ra==0x1069cc && (start==0x70000000 || start==0x70002000) && end>start &&
+              c.r[5].w[0]==(0x80000000u|(start&0x3fffu)),"wrong flush DMA bank");
+        check(c.r[6].w[0]==(end-start)/16 && end-start<=8192,"wrong flush DMA length");
+        speaker_dma(c.r[5].w[0],c.r[6].w[0]);
+    } else check((entry==253&&ra==0x106980)||(entry==132&&ra==0x10698c),"unexpected flush precheck boundary");
+    c.pc=ra;
 }
 }
 struct Pass {unsigned end,x,y,rgba;};
 std::vector<Pass> passes;
 Cpu captured_pass{};std::vector<name::Draw> captured_draws;
 void capture_name_pass(Cpu &c){auto o=c.r[29].w[0]+464;
-    passes.push_back({ld32(packet_context)-packets,ld32(o+8),ld32(o+12),ld32(o+16)});
+    passes.push_back({ld32(packet_context)-packet_base(),ld32(o+8),ld32(o+12),ld32(o+16)});
     captured_pass=c;captured_draws=name::state.draws;}
 constexpr unsigned P=0x4177b0,SLOT=0xc3fb98,SP=0x1800000,SENTINEL=0x1fff000;
 std::vector<std::uint8_t> saved_ram;
@@ -79,6 +99,10 @@ void verify_outline(const std::vector<std::uint8_t> &bytes,unsigned prefix,unsig
         for(unsigned at=start;at+64<=p.end;at+=16)
             if(get64(at)==((std::uint64_t(13)<<58)|32769) && get64(at+8)==61792){batch=at;++hits;}
         check(hits==1 && batch+64+32*count<=p.end,"missing actual native GS glyph batch");
+        if(real_name_transport && count>=1) {
+            check(!at1::native_packets::packet_qwc(get64(batch),get64(batch+8)),
+                  "name glyph run unexpectedly matches an existing sprite sidecar");
+        }
         check(get64(batch+32)==p.rgba,"GS RGBAQ does not carry the layer colour/alpha");
         check((get64(batch+48)&0x7fff)==count,"GS batch glyph count changed between layers");
         std::vector<std::uint8_t> current(bytes.begin()+batch,bytes.begin()+batch+64+32*count);
@@ -93,6 +117,40 @@ void verify_outline(const std::vector<std::uint8_t> &bytes,unsigned prefix,unsig
         if(pass==0)normalized=current;else check(normalized==current,"outline changed UV/advance/size/GS state instead of native glyph placement");
         start=p.end;
     }
+}
+
+bool transport_submit(const at1::native_ui::Canvas &canvas) {
+    check(real_name_transport && passes.empty() && ld32(packet_context)==packet_base() &&
+          packet_base()==0x70002000 && ld32(packet_context+48)==0,
+          "fallback was already produced at the queue offer");
+    // Sentinel bytes expose a speculative packet writer even if it hid its cursor.
+    check(std::all_of(g_spr+8192,g_spr+16384,[](auto x){return x==0xa5;}),"fallback bank was already written at offer");
+    return ps2::gs::submit_native_ui(canvas);
+}
+
+void produce_speaker_transport(bool native,bool right) {
+    const auto id=right?49u:1u;
+    const auto &t=target(right?0x9b2230:0x9b1ca0);
+    restore();setup_packets(t);name::state.mode=Mode::present;
+    std::fill(g_spr,g_spr+kScratchpadSize,0xa5);
+    check(ld32(0xa76bd8)==0x70000000 && ld32(0xa76bdc)==0x70002000 &&
+          ld32(0xa76be0)==0x80000000 && ld32(0xa76be4)==0x80002000,"retail flush bank table drift");
+    st32(packet_context,0x70000000);st32(packet_context+4,0x70000000);
+    real_name_transport=true;
+    ui::label_font=speaker_glyph;
+    if(native)at1::native_ui::install(transport_submit,nullptr);
+    const auto high=name::stats.native_draws;
+    auto c=named(id,2,right);
+    const auto start=packet_base(),end=ld32(packet_context);
+    if(name::stats.native_draws==high) {
+        const auto *p=g_spr+(start&0x3fff);
+        verify_outline({p,p+end-start},start==0x70000000?captured_prefix:0,t.ordinary.size(),id);
+    } else check(name::stats.native_draws==high+1 && passes.empty(),"accepted native name also ran the fallback");
+    check(end>start && ld32(packet_context+48),"producer did not leave appendable tail bytes");
+    c.r[4].w[0]=packet_context;
+    call_native(c,0x10694c); // following normal flush of the remaining bank
+    real_name_transport=false;
+    ui::label_font=ui::bundled_label_glyph;
 }
 
 int main(int argc,char **argv){try{
@@ -310,6 +368,7 @@ int main(int argc,char **argv){try{
     check(name::outline_fits(ink(1,2),0) && name::outline_fits(ink(14,23),100),"real GDI descender/valid outline boundary rejected");
     check(!name::outline_fits(ink(0,1),0) && !name::outline_fits(ink(1,0),0) &&
           !name::outline_fits(ink(15,2),100) && !name::outline_fits(ink(1,1),0),"cropped outline admitted");
+    if(viola)speaker_transport_check(produce_speaker_transport);
     // A separate real native cache-MISS witness reaches the existing glyph
     // provider through type15/UI. Stop BEFORE the first external GS upload,
     // not by fabricating its success. Tiles themselves are controlled patterns.
@@ -330,6 +389,6 @@ int main(int argc,char **argv){try{
     std::cout<<"PASS shared name font leaf: "<<font_calls.size()<<" actual bank0/RA1313c4 calls, exact 24x24 4bpp cache tiles, stopped before GS upload\n";
     check(cases==(viola?110u:100u),"wrong native name case coverage");
     if(viola)std::cout<<"PASS Viola speaker image 49: exact authored caption, 10 native draw cases, original neighbour sprites\n";
-    std::cout<<"PASS names: "<<cases<<" actual native producer/list/type15/UI cases, "<<cases*9<<" native GS glyph batches: eight 1px white layers then TIM-coloured fill; exact UV/size/Z/alpha/advance, left/right anchors, 5 tails, 20 identity refusals, "<<corruptions<<" mid-scope corruptions stop before writes, ordinary UI unchanged, outline ink bounds; no game/GDI/GS execution\n";
+    std::cout<<"PASS names: "<<cases<<" actual native producer/list/type15/UI cases, "<<cases*9<<" native GS glyph batches: eight 1px white layers then TIM-coloured fill; exact UV/size/Z/alpha/advance, left/right anchors, 5 tails, 20 identity refusals, "<<corruptions<<" mid-scope corruptions stop before writes, ordinary UI unchanged, outline ink bounds; no game/GDI/GPU execution\n";
     return 0;
 }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

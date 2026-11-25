@@ -12,6 +12,7 @@ import sys
 import unittest
 
 P = Path(__file__).resolve().parents[1]
+RUNTIME = P / 'upstream/runtime'
 PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
 G = PRIVATE/'generated/retail-2f0a3fe2-text-ascii'
 ELF = PRIVATE/'retail-files/SLPS_256.04'
@@ -276,7 +277,7 @@ class TargetTests(unittest.TestCase):
         if not cxx:self.skipTest('existing Clang unavailable')
         source=out/'target-private.cpp';source.write_text(build_source());binary=out/'target-private'
         for cmd in [[cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter',
-                     '-I'+str(P/'native'),'-I'+str(PRIVATE/'runtime-desktop-v2/runtime/include'),P/'native/at1_battle_pointer.cpp',source,'-o',binary],
+                     '-I'+str(P/'native'),'-I'+str(RUNTIME/'runtime/include'),P/'native/at1_battle_pointer.cpp',source,'-o',binary],
                     [binary,ELF]]:
             result=subprocess.run(list(map(str,cmd)),capture_output=True,text=True,timeout=120)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
