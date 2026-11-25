@@ -671,35 +671,52 @@ void render_scene(const at1_scene_provenance::Message &m) {
     }
     GsSink sink{3};sink.scene=&m;walk(g_paths[3],m.stream.data(),m.qwc,sink);
 }
-static void transfer_atlas_impl(const atlas_dma::Message &m,std::span<const std::uint8_t> wire) {
+static void atlas_account_held(const std::uint8_t *data,std::uint32_t qwc) {
+    std::uint32_t done=0;
+    while(done<qwc)done+=packet_length(data+std::size_t(done)*16,qwc-done);
+}
+void transfer_atlas(const atlas_dma::Message &m) {
     if(m.qwc>atlas_dma::bank_bytes/16)return;
-    if(!atlas_dma::current(m.epoch) || !atlas_dma::valid(m) || (hold_here()&&!native_ui_transfer_ready()) ||
-       (m.side_count && !hold_here() && g_scan[3].active)) {
-        transfer(3,m.stream.data(),m.qwc);return;
+    const auto *data=m.stream.data();
+    const bool hold=hold_here();
+    if(!atlas_dma::current(m.epoch) || !atlas_dma::valid(m) || (hold&&!native_ui_transfer_ready()) ||
+       (m.side_count && !hold && g_scan[3].active)) {
+        transfer(3,data,m.qwc);return;
+    }
+    if(hold && !gs::queue::active()) {
+        atlas_account_held(data,m.qwc);
+        render_atlas(m);
+        return;
     }
     // Serialize before advancing either scanner: an allocation refusal must
     // fall back through the original transfer owner without scanning twice.
     atlas_dma::WireBuffer storage;
-    if((!hold_here() || gs::queue::active()) && wire.empty()) {
-        wire=atlas_dma::encode(m,storage);
-        if(wire.empty()){transfer(3,m.stream.data(),m.qwc);return;}
-    }
-    if(hold_here()) {
-        std::uint32_t done=0;
-        while(done<m.qwc)done+=packet_length(m.stream.data()+std::size_t(done)*16,m.qwc-done);
-        if(!gs::queue::active()){render_atlas(m);return;}
-    }
-    if(gs::queue::role()!=gs::queue::Role::Vu)scan(g_scan[3],m.stream.data(),m.qwc);
+    const auto wire=atlas_dma::encode(m,storage);
+    if(wire.empty()){transfer(3,data,m.qwc);return;}
+    if(hold)atlas_account_held(data,m.qwc);
+    if(gs::queue::role()!=gs::queue::Role::Vu)scan(g_scan[3],data,m.qwc);
     gs::queue::post(gs::queue::kGifAtlas,3,m.qwc,wire.data(),static_cast<std::uint32_t>(wire.size()));
-}
-void transfer_atlas(const atlas_dma::Message &m) {
-    transfer_atlas_impl(m,{});
 }
 void transfer_atlas_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uint32_t bytes) {
     const std::span<const std::uint8_t> wire(payload,bytes);
-    atlas_dma::Message m;
-    if(atlas_dma::decode(qwc,wire,m))transfer_atlas_impl(m,wire);
-    else if(!atlas_dma::original_bytes(qwc,wire).empty())transfer(3,payload,qwc);
+    if(atlas_dma::original_bytes(qwc,wire).empty())return;
+    // The VU owns PATH3 hold accounting, not the side quads. Validate the
+    // bounded wire in place and forward it; render is the first typed consumer.
+    if(gs::queue::active() && gs::queue::role()==gs::queue::Role::Vu) {
+        const auto view=atlas_dma::view_wire(qwc,wire);
+        if(native_ui_transfer_ready() && atlas_dma::current(view.header.epoch) && view.valid()) {
+            atlas_account_held(payload,qwc);
+            gs::queue::post(gs::queue::kGifAtlas,3,qwc,payload,bytes);
+            return;
+        }
+    } else {
+        atlas_dma::Message m;
+        if(atlas_dma::decode(qwc,wire,m)) {
+            transfer_atlas(m);
+            return;
+        }
+    }
+    transfer(3,payload,qwc);
 }
 void render_atlas(const atlas_dma::Message &m) {
     if(m.qwc>atlas_dma::bank_bytes/16)return;

@@ -3,6 +3,7 @@
 // crosses the DMA boundary; unsupported streams still deliver original bytes.
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -51,7 +52,7 @@ struct WireHeader {
     std::uint32_t count, side_count;
 };
 static_assert(sizeof(WireHeader)==16 && std::is_trivially_copyable_v<Claim> &&
-              std::is_trivially_copyable_v<SideQuad>);
+              std::is_trivially_copyable_v<SideQuad> && std::is_standard_layout_v<SideQuad>);
 // Ring::post has a 32-bit byte length. Refuse only an unrepresentable envelope
 // or allocation failure, never a scene-dependent fixed quad count.
 inline constexpr auto max_side_count=(UINT32_MAX-bank_bytes-sizeof(WireHeader)-capacity*sizeof(Claim))/sizeof(SideQuad);
@@ -88,36 +89,51 @@ inline bool quad(std::span<const std::uint8_t,quad_bytes> packet,Cell cell) noex
 // A byte offset alone does not establish ordering: it may point into the
 // data of a tag (including IMAGE). Prove all offsets against the complete
 // original stream before making ANY side draw visible to the consumer.
-inline bool valid_sides(const Message &m) noexcept {
-    if(!m.side_count || m.side_count!=m.sides.size() || m.side_count>max_side_count ||
-       !m.qwc || m.qwc>bank_bytes/16) return false;
-    unsigned next=0;
-    for(unsigned at=0;;) {
-        while(next<m.side_count && m.sides[next].offset==at*16) {
-            if(m.sides[next].context>1) return false;
-            ++next;
-        }
-        if(at==m.qwc) return next==m.side_count;
-        if(next<m.side_count && m.sides[next].offset<at*16) return false;
-        const auto tag=word<std::uint64_t>(m.stream.data()+at*16);
+template<class ReadSide>
+inline bool valid_side_records(std::span<const std::uint8_t> stream, unsigned count, ReadSide read) noexcept {
+    const auto qwc=stream.size()/16;
+    unsigned at=0;
+    const auto advance=[&] {
+        const auto tag=word<std::uint64_t>(stream.data()+at*16);
         const auto loops=unsigned(tag)&0x7fffu, mode=unsigned(tag>>58)&3u, regs=unsigned(tag>>60)&15u;
         const auto data=loops*(regs ? regs : 16u);
-        const auto qwc=mode==0 ? data : mode==1 ? (data+1)/2 : loops;
-        if(qwc>=m.qwc-at) return false;
-        at+=qwc+1;
+        const auto payload=mode==0 ? data : mode==1 ? (data+1)/2 : loops;
+        if(payload>=qwc-at) return false;
+        at+=payload+1;
+        return true;
+    };
+    for(unsigned i=0;i<count;++i) {
+        const auto [offset, ctx]=read(i);
+        if(ctx>1 || offset>stream.size()) return false;
+        while(at*16<offset) if(!advance()) return false;
+        if(at*16!=offset) return false;
     }
+    while(at<qwc) if(!advance()) return false;
+    return true;
 }
-inline bool valid(const Message &m) noexcept {
-    if(m.side_count) return !m.count && valid_sides(m);
-    if(!m.sides.empty() || m.qwc<quad_words || m.qwc>bank_bytes/16 || !m.count || m.count>capacity)return false;
+template<class ReadClaim>
+inline bool valid_claim_records(std::span<const std::uint8_t> stream, unsigned count, ReadClaim read) noexcept {
+    if(stream.size()<quad_bytes || !count || count>capacity) return false;
     unsigned end=0;
-    for(unsigned i=0;i<m.count;++i) {
-        const auto &c=m.claims[i];
-        if((c.offset&15) || c.offset<end || c.offset>m.qwc*16-quad_bytes ||
-           !quad(std::span<const std::uint8_t,quad_bytes>(m.stream.data()+c.offset,quad_bytes),c.cell))return false;
+    for(unsigned i=0;i<count;++i) {
+        const auto c=read(i);
+        if((c.offset&15) || c.offset<end || c.offset>stream.size()-quad_bytes ||
+           !quad(std::span<const std::uint8_t,quad_bytes>(stream.data()+c.offset,quad_bytes),c.cell))return false;
         end=c.offset+quad_bytes;
     }
     return true;
+}
+struct SidePosition { std::uint32_t offset; std::uint8_t context; };
+inline bool valid(const Message &m) noexcept {
+    if(!m.qwc || m.qwc>bank_bytes/16) return false;
+    const auto stream=std::span(m.stream).first(m.qwc*16);
+    if(m.side_count) {
+        return !m.count && m.side_count==m.sides.size() && m.side_count<=max_side_count &&
+            valid_side_records(stream,m.side_count,[&](unsigned i) {
+                return SidePosition{m.sides[i].offset,m.sides[i].context};
+            });
+    }
+    return m.sides.empty() && valid_claim_records(stream,m.count,[&](unsigned i) { return m.claims[i]; });
 }
 
 // The original stream is the first bounded prefix of every queue item. Even
@@ -140,22 +156,46 @@ inline std::span<const std::uint8_t> encode(const Message &m,WireBuffer &storage
     append(m.sides.data(),m.sides.size()*sizeof(SideQuad));
     return storage;
 }
-inline bool decode(unsigned qwc,std::span<const std::uint8_t> wire,Message &m) noexcept {
+struct WireView {
+    WireHeader header{};
+    std::span<const std::uint8_t> stream, records;
+    bool valid() const noexcept {
+        if(records.empty()) return false;
+        if(header.side_count)
+            return valid_side_records(stream,header.side_count,[&](unsigned i) {
+                const auto *p=records.data()+std::size_t(i)*sizeof(SideQuad);
+                return SidePosition{word<std::uint32_t>(p+offsetof(SideQuad,offset)),p[offsetof(SideQuad,context)]};
+            });
+        return valid_claim_records(stream,header.count,[&](unsigned i) {
+            return word<Claim>(records.data()+std::size_t(i)*sizeof(Claim));
+        });
+    }
+};
+// Borrow from the queue item only for the duration of its consumer. The next
+// queue still takes an owned copy; this view never survives either queue call.
+inline WireView view_wire(unsigned qwc,std::span<const std::uint8_t> wire) noexcept {
     const auto original=original_bytes(qwc,wire);
-    if(original.empty() || wire.size()>UINT32_MAX)return false;
-    auto suffix=wire.subspan(original.size());
-    if(suffix.size()<sizeof(WireHeader))return false;
+    if(original.empty() || wire.size()>UINT32_MAX)return {};
+    const auto suffix=wire.subspan(original.size());
+    if(suffix.size()<sizeof(WireHeader))return {};
     const auto header=word<WireHeader>(suffix.data());
-    if(header.count>capacity || header.side_count>max_side_count)return false;
-    suffix=suffix.subspan(sizeof header);
-    const auto claims=std::size_t(header.count)*sizeof(Claim), sides=std::size_t(header.side_count)*sizeof(SideQuad);
-    if(suffix.size()!=claims+sides || (header.count && header.side_count))return false;
+    if(header.count>capacity || header.side_count>max_side_count ||
+       (bool(header.count)==bool(header.side_count))) return {};
+    const auto records=suffix.subspan(sizeof header);
+    const auto bytes=std::size_t(header.count)*sizeof(Claim)+std::size_t(header.side_count)*sizeof(SideQuad);
+    if(records.size()!=bytes)return {};
+    return {header,original,records};
+}
+inline bool decode(unsigned qwc,std::span<const std::uint8_t> wire,Message &m) noexcept {
+    const auto view=view_wire(qwc,wire);
+    if(!current(view.header.epoch) || !view.valid())return false;
+    const auto &header=view.header;
     try { m.sides.resize(header.side_count); } catch(const std::bad_alloc &) { return false; }
     m.epoch=header.epoch;m.qwc=qwc;m.count=header.count;m.side_count=header.side_count;
-    std::memcpy(m.stream.data(),original.data(),original.size());
-    if(claims)std::memcpy(m.claims.data(),suffix.data(),claims);
-    if(sides)std::memcpy(m.sides.data(),suffix.data()+claims,sides);
-    return valid(m);
+    std::memcpy(m.stream.data(),view.stream.data(),view.stream.size());
+    if(header.count)std::memcpy(m.claims.data(),view.records.data(),view.records.size());
+    else std::memcpy(m.sides.data(),view.records.data(),view.records.size());
+    return true;
 }
 
 // EE thread only. Observe physical RAM writes after reservation, even if they
