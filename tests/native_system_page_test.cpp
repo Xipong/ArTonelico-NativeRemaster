@@ -127,15 +127,15 @@ bool fixture_canvas(const at1::native_ui::Canvas &canvas) {
             check(canvas.glyphs.front().x==first_left && canvas.glyphs.front().y==0,
                   "PC caption no longer follows the first plate");
             constexpr int first_row_y=27+(26-14)/2-4;
-            const bool aligned = std::any_of(canvas.glyphs.begin(),canvas.glyphs.end(),[&](const auto &q){
-                return (japanese_pages==5 || q.x==first_left) && q.y==first_row_y;
+            // The Audio page now starts with a navigation action, not a
+            // volume. Like Choose textures, its caption is centered in X.
+            const bool first_is_action = japanese_pages==3 || japanese_pages==5;
+            const auto first = std::find_if(canvas.glyphs.begin(),canvas.glyphs.end(),[&](const auto &q){
+                return q.y==first_row_y;
             });
-            if (!aligned) {
-                std::cerr << "JP subpage " << japanese_pages << ", row y=" << first_row_y << ":";
-                for(const auto &q:canvas.glyphs) if(q.y==first_row_y) std::cerr << ' ' << q.x;
-                std::cerr << '\n';
-            }
-            check(aligned,"first value row isn't vertically centered on its plate");
+            check(first!=canvas.glyphs.end() &&
+                  (first_is_action ? first->x>first_left && first->x<first_left+151 : first->x==first_left),
+                  "first settings row isn't aligned to its plate");
             const auto bit=1u<<japanese_pages;
             if (!(japanese_ink&bit) && !ps2::ld64(0x01800000 - 6144 + 24)) {
                 if (japanese_pages==0) export_ink(canvas,"settings-jp-basic.pgm");
