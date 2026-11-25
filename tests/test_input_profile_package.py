@@ -75,4 +75,4 @@ def test_player_slice_tool_inventory_keeps_all_native_dependencies():
     assert set(ep.port.SLICE_TOOLS)==set(prior['package_slice_tools']) | {
         'tools/at1_tim2.py','tools/at1_lzr.py','tools/instrument_scene_units.py',
         'tools/instrument_battle_pointer_units.py','tools/input_source_profiles.py',
-        'tools/at1_pak.py','tools/at1_iso_root.py'}
+        'tools/instrument_effect_asset_units.py','tools/at1_pak.py','tools/at1_iso_root.py'}
