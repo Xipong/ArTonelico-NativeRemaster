@@ -21,8 +21,10 @@ jobs:
       - name: Verify SOURCE and run checks from the extracted kit
         shell: bash
         run: |
-          kit="$RUNNER_TEMP/ArTonelico SOURCE.zip"
+          kit_dir="$RUNNER_TEMP/at1-contributor-kit"
+          kit="$kit_dir/ArTonelico-Contributor-SOURCE.zip"
           source_dir="$RUNNER_TEMP/ArTonelico contributor source"
+          mkdir "$kit_dir"
           python -B tools/cloud_source.py --revision "$GITHUB_SHA" --destination "$kit"
           python -m zipfile -e "$kit" "$source_dir"
           cd "$source_dir"
@@ -31,3 +33,15 @@ jobs:
             --suite test_campaign_source_package.py --suite test_cloud_source.py --suite test_game_data.py \
             --suite test_pointer_aspect_gate.py --suite test_run_portable.py \
             --suite test_source_tree_binding.py --output "$RUNNER_TEMP/at1-portable"
+          cd "$kit_dir"
+          sha256sum ArTonelico-Contributor-SOURCE.zip > SHA256SUMS
+      - name: Publish verified contributor SOURCE
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: contributor-source-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/at1-contributor-kit/ArTonelico-Contributor-SOURCE.zip
+            ${{ runner.temp }}/at1-contributor-kit/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
