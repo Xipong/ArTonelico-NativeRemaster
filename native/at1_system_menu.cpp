@@ -960,6 +960,16 @@ bool rasterize_pc_glyph(char32_t scalar, at1::native_ui::Glyph &out) {
     return rasterize_independent_pc_glyph(scalar, out);
 }
 
+// A Japanese settings page uses the retail 24px atlas. A Cyrillic edit uses
+// the prepared PC family's matching 24px tile for that row, not a different
+// language or raster density for every other row.
+static bool pc_edit_tile(char32_t scalar, at1::native_ui::Glyph &out) {
+    const auto face = at1::native_ui::rasterizer.load();
+    if (!face || !face(scalar,out)) return false;
+    out.high.reset();
+    return true;
+}
+
 namespace {
 std::uint32_t root_index(const PageBinding &b,unsigned slot) {
     return slot<6?b.root_label_indices[slot]:slot<18?b.root_arrow_indices[slot-6]:b.root_meter_indices[slot-18];
@@ -1167,14 +1177,14 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         std::lock_guard lock(pc_settings_text_mutex);
         return pc_settings_text;
     }();
-    const bool japanese = capture_view.view.japanese && !language;
+    const bool japanese = capture_view.view.japanese;
     const auto original_raster = japanese ? rasterize_japanese_pc_glyph : ui::rasterizer.load();
     ui::Glyph probe;
     // Localization replaces strings, not the typeface. Use the same prepared
     // Rodin (or complete Windows PC face) for the whole page. Only if that
     // provider is absent may the optional ASCII bitmap take the whole page.
-    const bool bitmap = language && !original_raster(U' ',probe);
-    const auto raster = bitmap ? language->bitmap : original_raster;
+    const bool bitmap = !japanese && language && !original_raster(U' ',probe);
+    const auto page_raster = bitmap ? language->bitmap : original_raster;
 
     PointerSnapshot pointer;pointer.owner=owner;pointer.header=h;pointer.root=is_root;
     pointer.epoch=capture_view.epoch;pointer.wide=capture_view.view.widescreen;pointer.advanced=!is_root&&capture_view.view.advanced;pointer.audio=!is_root&&capture_view.view.audio;pointer.audio_levels=!is_root&&capture_view.view.audio_levels;pointer.controls=!is_root&&capture_view.view.controls;pointer.controls_page=capture_view.view.controls_page;pointer.key_capture=capture_view.view.key_capture;
@@ -1204,6 +1214,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         std::u32string text;
         const auto first=quads.size();
         const bool row = style.role==TextRole::row;
+        auto raster=page_raster;
         const auto draw_line = [&] {
             switch (style.role) {
             case TextRole::help:
@@ -1219,6 +1230,8 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
             return false;
         };
         if (!::at1::pc_settings::localized_line(i, ascii, text, language ? &language->catalog : nullptr, japanese)) return refuse(8);
+        if (japanese && language && std::any_of(text.begin(),text.end(),[](char32_t ch){return ch>=0x0400 && ch<=0x04ff;}))
+            raster=pc_edit_tile;
         if (!draw_line()) {
             if (!language) return refuse(8);
             // An edited line can exceed its pixel budget even with 30 glyphs.
@@ -1226,7 +1239,8 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
             if (bitmap) {
                 // The host bitmap covers our built-in ASCII add-on text.
                 text.assign(ascii.begin(), ascii.end());
-            } else if (!::at1::pc_settings::russian_line(i, ascii, text)) return refuse(8);
+            } else if (!::at1::pc_settings::localized_line(i, ascii, text, nullptr, japanese)) return refuse(8);
+            raster=page_raster;
             if (!draw_line()) return refuse(8);
         }
         if (is_root || row) {

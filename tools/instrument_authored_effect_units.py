@@ -51,6 +51,18 @@ INGRESS = '#include "at1_authored_effect_ingress.hpp"\n'
 PARTICLE_INGRESS = '#include "at1_battle_particle_ingress.hpp"\n'
 RESULT = 'at1-authored-effect-instrumentation.json'
 FORMAT = 'at1-authored-effect-source-v1'
+PRODUCTION = 'mode17-wave'
+QUALIFICATION = 'qualification'
+# Shadow and battle particles have independent (unqualified) consumers.
+WAVE_UNITS = {'unit_001F.cpp', 'unit_0016.cpp', 'unit_0009.cpp', 'unit_008F.cpp'}
+
+
+def units_for(profile):
+    if profile == PRODUCTION:
+        return set(SITES) | WAVE_UNITS
+    if profile == QUALIFICATION:
+        return set(SITES) | set(SCOPES)
+    raise ValueError('unknown authored effect slice: '+str(profile))
 
 
 def digest(data):
@@ -82,7 +94,7 @@ def original_hse(block):
     return block
 
 
-def graph_unit(name, text):
+def graph_unit(name, text, profile=PRODUCTION):
     if name=='unit_0001.cpp':
         return shadow_flush(text)
     if name=='unit_0018.cpp':
@@ -130,15 +142,17 @@ def graph_unit(name, text):
         else:
             store='st64((c.r[13].w[0] + 8u), c.r[15].d[0]);'
             rotated='true' if lo==0x126abc else 'false'
-            changed=exact(block,store,store.replace('c.r[15].d[0]',
-                'ps2::at1_hse_pose_cut::regs(c,ps2::at1_effect_graph_cut::hse_regs(c,c.r[15].d[0]),'+rotated+')'))
+            regs='ps2::at1_effect_graph_cut::hse_regs(c,c.r[15].d[0])'
+            if profile==QUALIFICATION:
+                regs='ps2::at1_hse_pose_cut::regs(c,'+regs+','+rotated+')'
+            changed=exact(block,store,store.replace('c.r[15].d[0]',regs))
         text=text.replace(block,changed,1)
     if name=='unit_001F.cpp':
         text=exact(text,'\nL_0017F24C:\n    c.budget -= 2;\n',
                    '\nL_0017F24C:\n    ps2::at1_effect_graph_cut::finish(c);\n    c.budget -= 2;\n')
     if name=='unit_0018.cpp':
         return PARTICLE_INGRESS+text
-    if name=='unit_0009.cpp':
+    if name=='unit_0009.cpp' and profile==QUALIFICATION:
         for pc, call in ((0x126328,'entry'),(0x126ea0,'appended'),(0x126ee4,'completion')):
             anchor=f'\nL_{pc:08X}:\n'
             text=exact(text,anchor,anchor+f'    ps2::at1_hse_pose_cut::{call}(c);\n')
@@ -146,27 +160,28 @@ def graph_unit(name, text):
     return OWNER+(INGRESS if name=='unit_001F.cpp' else '')+text
 
 
-def plan(source, elf):
+def plan(source, elf, *, profile=PRODUCTION):
     raw = elf.read_bytes()
     image = authenticate_elf(raw)  # also binds every byte of the dispatch/writer ELF
-    for pc, word in PARTICLE_ELF_WORDS.items():
-        if unpack('<I',image.read(pc,4))[0] != word:
-            raise ValueError(f'authored particle ELF word drift at {pc:#x}')
+    if profile==QUALIFICATION:
+        for pc, word in PARTICLE_ELF_WORDS.items():
+            if unpack('<I',image.read(pc,4))[0] != word:
+                raise ValueError(f'authored particle ELF word drift at {pc:#x}')
     files = {}
-    for name in sorted(set(SITES)|set(SCOPES)):
+    for name in sorted(units_for(profile)):
         path=source/name
         if path.is_symlink() or not path.is_file():
             raise ValueError('authored effect AOT unit missing or symlinked: '+name)
         before=path.read_bytes()
         text=before.decode('ascii')
-        after=(graph_unit(name,text) if name in SCOPES else instrument_unit(name,text)).encode('ascii')
+        after=(graph_unit(name,text,profile) if name in SCOPES else instrument_unit(name,text)).encode('ascii')
         files[name]=(before,after)
-    return {'format':FORMAT,'elf_sha256':digest(raw),
+    return {'format':FORMAT,'slice':profile,'elf_sha256':digest(raw),
             'units':{n:{'before':digest(b),'after':digest(a)} for n,(b,a) in files.items()}},files
 
 
-def apply(source, elf, output, expected):
-    receipt,files=plan(source,elf)
+def apply(source, elf, output, expected, *, profile=PRODUCTION):
+    receipt,files=plan(source,elf,profile=profile)
     if receipt!=expected:
         raise ValueError('authored effect AOT input binding drift')
     members=sorted(source.iterdir())
@@ -180,6 +195,12 @@ def apply(source, elf, output, expected):
         else:
             shutil.copy2(member,dst)
     (output/RESULT).write_text(json.dumps(receipt,indent=2)+'\n',encoding='utf-8')
+    return receipt
+
+
+def instrument(source, output, elf):
+    binding,_=plan(source,elf)
+    return apply(source,elf,output,binding)
 
 
 def main():
@@ -189,16 +210,18 @@ def main():
     p.add_argument('--elf',required=True,type=Path)
     p.add_argument('--binding',required=True,type=Path)
     p.add_argument('--output',type=Path)
+    p.add_argument('--qualification',action='store_true')
     a=p.parse_args()
+    profile=QUALIFICATION if a.qualification else PRODUCTION
     if a.mode=='snapshot':
-        binding,_=plan(a.source,a.elf)
+        binding,_=plan(a.source,a.elf,profile=profile)
         with a.binding.open('x',encoding='utf-8') as stream:
             json.dump(binding,stream,indent=2)
             stream.write('\n')
     elif a.output is None:
         p.error('apply requires --output')
     else:
-        apply(a.source,a.elf,a.output,json.loads(a.binding.read_text(encoding='utf-8')))
+        apply(a.source,a.elf,a.output,json.loads(a.binding.read_text(encoding='utf-8')),profile=profile)
 
 
 if __name__=='__main__':

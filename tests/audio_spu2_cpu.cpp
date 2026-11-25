@@ -123,6 +123,32 @@ int main() {
     ps2::state::Reader restore(state.out.data(), state.out.size()); spu::state(restore);
     fixture::pcm.resize(960); fixture::advance();
     check(fixture::pcm == after, "existing SPU2 state layout round-trips on the dry path");
+
+    // Test a gain write into the already-running ADMA buffer, not a restart.
+    reset();
+    for (unsigned i = 0; i < 256; ++i) {
+        const std::int16_t l = 0, r = -4000;
+        std::memcpy(ps2::iop::g_ram + 0x10000 + i * 2, &l, 2);
+        std::memcpy(ps2::iop::g_ram + 0x10200 + i * 2, &r, 2);
+    }
+    reg(0x1b0, 1); spu::dma(0, 0x10000, 256, true, -1);
+    for (int i = 0; i < 9; ++i) fixture::advance();
+    const int stream_full = fixture::pcm.back();
+    reg(0x76e, 0); fixture::advance();
+    const int stream_muted = fixture::pcm.back();
+    reg(0x76e, 0x7fff); fixture::advance();
+    check(stream_full < 0 && stream_muted == 0 && fixture::pcm.back() == stream_full,
+          "ADMA input volume mutes and restores the next native PCM tick");
+    check(fixture::next == 12 * 32 * 768 && fixture::pcm.size() == 11 * 64,
+          "ADMA volume does not reset stream playback or alter PCM cadence");
+    // Same voice producer, dry route, and sink, varying only the original
+    // volume register. Use a known audible sample before the packet ends.
+    for (unsigned gain : {0u, 0x0800u}) {
+        reset(); voices(1, false);
+        reg(0, gain); fixture::advance();
+        check(fixture::pcm[41] > 0 && (gain ? fixture::pcm[40] > 0 : fixture::pcm[40] == 0),
+              "voice volume controls only the addressed side of the PCM mix");
+    }
     std::printf("spu2: %d/%d passed\n", fixture::checks - fixture::failed, fixture::checks);
     return fixture::failed ? 1 : 0;
 }

@@ -3,9 +3,17 @@
 | Что меняется | Где работать |
 |---|---|
 | Готовый диалог, подпись боя, правка конкретной ELF-строки | [Материалы русского пролога](../../localization/RU_OPENING.md) и [редактируемые реплики](../../localization/EDITABLE_DIALOGUE.md) |
-| Книга сценария, привязка к retail, повторная компиляция пакетов | [Книга переводчика](../../localization/WORKBOOK.md) → [компиляторы AT1RU03 и AT1UI01](../localization/native-russian-adapter.md#сборка-пакетов-из-source) |
+| Книга сценария, привязка к retail, повторная компиляция пакетов | [Книга переводчика](../../localization/WORKBOOK.md) → [компиляторы AT1RU03/04 и AT1UI01](../localization/native-russian-adapter.md#сборка-пакетов-из-source) |
 | Шрифт, имя, выход рамки за экран | `native/at1_font_raster.cpp`, `at1_name_text.cpp`, `at1_text_overlay.cpp`; [привязка и геометрия](../localization/native-russian-adapter.md) |
 | Текст в картинке или меню | [Локализация текстур](../../localization/texture-localization.md), [редактор надписей](../localization/editing-texture-labels.md); для боевых строк — [формат AT1BATTLE1](../localization/native-battle-captions.md) |
+
+## Продолжение кампании
+
+Рабочие материалы продолжения лежат в приватной `builds/ArTonelicoNative/private/localization/ru-campaign/`: `context/campaign-graph.json`, посценовые `context/event-*.md` и авторские `candidates/event-*.json`. Граф ссылается на точные ID японского retail. В нём отдельно живут история мира, порядок показа, условные варианты, знания и отношения на конкретном этапе. Сверяй граф с исходной сценой: он не задаёт неизвестные предикаты VM и не даёт герою знаний из будущей реплики.
+
+`assemble_story.py` берёт только явно написанные цели из батчей и переносит их в заполненную сценарную книгу, проверяя точный источник каждого сегмента, полноту назначенных событий и отсутствие переписывания пролога. `delivery/ArTonelico-I-campaign-ru.xlsx` — редактируемая книга с последним объединённым диапазоном. Редакторские правки закрепляй в соответствующем исходном батче перед следующей сборкой. Не заполняй пустые клетки по совпадению японского текста.
+
+`delivery/Play-RU.cmd` запускает локальный Windows PLAYER с `campaign.at1pack` и уже установленным `PLAYER-main-defaults/game-data`; это не автономная поставка и не замена штатного `ru-opening`. Вне переведённых ресурсов игра сохраняет оригинал.
 
 ## Идентичность перевода
 
@@ -25,6 +33,12 @@ The inspected Japanese corpus contains incompatible prologues in Event/1 versus 
 When story graphs are requested, distinguish calendar events from later dreams/memories, variants from repeated events, character hypotheses from facts and wiki knowledge from stage-local character knowledge. Attach source IDs/hashes/quotes and time-bound relationships. The Nemo endpoint is the A.B.R. attack, battle/tutorials and immediate aftermath, not a boss inferred from an earlier numeric resource ID.
 
 Maintain the project glossary/voices. Preserve source recipe/material/code disagreements unless the real recipe/VM consumer resolves them; consistency is not permission to repair the script silently. Durable wiki-derived graphs need full revisions with URL, revision and body hash, not truncated extraction.
+
+## Тире в русских репликах
+
+Сверяй функцию знака по японской реплике целиком. Оставляй авторский обрыв, перебивку или паузу на том же месте; японский `ー` сам по себе не повод ставить тире. Добавленное ради русского синтаксиса тире убирай естественной связкой, запятой или границей предложений без новых фактов и без потери интонации. Дефисы в словах, числовые минусы и технические разделители сохраняй. Если в оригинале только многоточие, не превращай его в тире.
+
+В кампании `ru-campaign/story_editorial.py` показывает полные JP/RU реплики со знаками для чтения, но ничего не заменяет. `assemble_story.py` накладывает ручные дельты `editorial/long-dash-*.json` после исходной проверки книги, только если совпали японская часть и прежний русский текст. Проверяй результат с игровым шрифтом: одиночное тире не должно занимать строку из-за переноса.
 
 ## Геометрия, цвета и текстуры
 

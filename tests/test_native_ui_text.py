@@ -55,8 +55,8 @@ def command(args, **kwargs):
 
 
 def make_slices(folder, output):
-    # Every included instruction is from the actual staged AOT. Omitted callees
-    # throw; there are no native-consumer success stubs.
+    # Every included instruction is from the actual staged AOT. Unknown
+    # callees throw; there are no native-consumer success stubs.
     spans = {
         '000C': [(0x130adc,0x131a8c),(0x131a8c,0x132e54),(0x132fec,0x133ad0)],
         '0003': [(0x10e5ec,0x10e79c),(0x10ecbc,0x10ed04)],
@@ -65,12 +65,14 @@ def make_slices(folder, output):
         '0007': [(0x11e0ec,0x11e2dc),(0x11e830,0x11efbc)],
         '0004': [(0x1138b4,0x113900)],
         '000F': [(0x13e864,0x13e918),(0x13f2ac,0x13f2f4)],
+        '0010': [(0x142ca8,0x142d04),(0x142d70,0x142e30)],
         '0021': [(0x185120,0x185170)],
         '006F': [(0x2bf1b4,0x2bf218),(0x2bf688,0x2bf694)],
         '0070': [(0x2c06fc,0x2c0764),(0x2c189c,0x2c1928)],
+        '0086': [(0x31ad94,0x31ada8)],
         '00B5': [(0x3d6f50,0x3d71a0),(0x3d7350,0x3d7508)],
     }
-    parts = ['#include "at1_ui_text.hpp"\n#include "at1_input_prompts.hpp"\n#include "at1_text_layout.hpp"\n#include "units.hpp"\n#include <stdexcept>\n']
+    parts = ['#include "at1_ui_text.hpp"\n#include "at1_input_prompts.hpp"\n#include "at1_text_layout.hpp"\n#include "at1_help_layout.hpp"\n#include "units.hpp"\n#include <stdexcept>\n']
     elf = ins.PROFILE.validate(ELF.read_bytes())
     parts.append(ins.menu_draw_prefix(ins.PROFILE, elf, ins.system_widget_binding(ins.PROFILE, elf)))
     parts.append('namespace gen { using namespace ps2; void fixture_dialogue_packet(Cpu &);\n')
@@ -104,6 +106,14 @@ def make_slices(folder, output):
             # after publishing the name and color. Stop at that real call.
             cases.extend(re.findall(r'case (\d+)u: goto (L_002C039C);',src))
             body += 'L_002C039C: c.pc = 0x2c039c; return;\n'
+        if unit == '0010':
+            # Fixture starts with a cleared list and controls scroll. Bound the
+            # three ancillary clear/chrome/scroll calls, not the factory stores.
+            for target, continuation in ((0x142158,0x142dbc),(0x1428b0,0x142dfc),(0x1427a8,0x142e04)):
+                cases.extend(re.findall(rf'case (\d+)u: goto (L_{target:08X});',src))
+                body += (f'L_{target:08X}: if (c.r[31].w[0] != 0x{continuation:x}) '
+                         'throw std::runtime_error("unexpected inventory factory auxiliary call"); '
+                         'c.pc = c.r[31].w[0]; return;\n')
         table = re.search(r'const std::uint16_t entries_'+unit+r'\[4096\] = \{.*?\n\};',src,re.S)[0]
         parts += [table, f'\nvoid unit_{unit}(Cpu &c,std::uint32_t entry,std::uint32_t depth){{\ndispatch_entry:\nswitch(entry){{\n',
                   ''.join(f'case {n}u: goto {l};\n' for n,l in cases),
@@ -203,6 +213,76 @@ class UITests(unittest.TestCase):
         # retail VA displacement for another segment layout.
         self.assertEqual(comp.guest_address([(0x100,0x700000,0x100,0x200)],0x120,10),0x700020)
         with self.assertRaises(ValueError):comp.guest_address([(0x100,0x700000,10,100)],0x108,8)
+
+    def test_authored_capacity_and_independent_external_slots(self):
+        candidates = Path(os.environ.get('AT1_UI_CAPACITY_CANDIDATES', str(PRIVATE/'localization/ru-campaign/candidates')))
+        batches = sorted(candidates.glob('ui-*.json'))
+        if not batches:
+            self.skipTest('requires the private authored UI campaign candidate batches')
+        legacy_max, new_max = 4096, 8192
+        records = []
+        for file in batches:
+            batch = comp.load_json(file)
+            self.assertEqual(batch['format'], self.catalog['format'], file.name)
+            self.assertEqual(batch['source']['sha256'], self.catalog['source']['sha256'], file.name)
+            records.extend(batch['records'])
+            # Not a corpus audit: retain just one witness from a level of
+            # growth that used to be rejected by the wire count alone.
+            if any(not comp.tokens(row['ru']) and any(ch in comp.RUSSIAN for ch in row['ru'])
+                   for row in records[legacy_max:]):
+                break
+        self.assertGreater(len(records), legacy_max, 'not enough real authored UI records')
+        last = next(row for row in records[legacy_max:]
+                    if not comp.tokens(row['ru']) and any(ch in comp.RUSSIAN for ch in row['ru']))
+        # Use deliberately non-monotone physical offsets; sorting the actual
+        # Target vector would break the wire row and the existing lease IDs.
+        rows = sorted(records[:legacy_max], key=lambda r: int(r['offset_hex'],16), reverse=True) + [last]
+        catalog = {**self.catalog, 'records': rows}
+        self.assertEqual(len({r['id'] for r in rows}), legacy_max+1)
+        payload, report = comp.compile_package(self.elf, catalog)
+        self.assertEqual(report['count'], legacy_max+1)
+        self.assertEqual(struct.unpack_from('<I', payload, 40)[0], legacy_max+1)
+        pairs = comp.font_pairs(self.elf)
+        pos = 44
+        for row in rows:
+            off, ns, nt, flags = comp.ROW.unpack_from(payload, pos)
+            self.assertEqual(off, int(row['offset_hex'],16))
+            pos += comp.ROW.size
+            self.assertEqual(payload[pos:pos+ns], bytes.fromhex(row['source_hex']))
+            self.assertEqual(payload[pos:pos+ns], self.elf[off:off+ns])
+            self.assertEqual(payload[pos+ns:pos+ns+nt], comp.lower(row['ru'], pairs))
+            self.assertEqual(flags, comp.tokens(row['ja']).count('%s'))
+            pos += ns+nt
+        self.assertEqual(pos, len(payload))
+        self.assertEqual(comp.edit_package(self.elf, payload, {'base_sha256': report['package_sha256'], 'targets': {}})[0], payload)
+        with self.assertRaisesRegex(ValueError, 'UI record count'):
+            comp.compile_package(self.elf, {**catalog, 'records': rows[:1]*(new_max+1)})
+
+        exe = self.out/'ui-capacity'
+        command(['clang++','-std=c++20','-O1','-w','-ffunction-sections','-fdata-sections',
+                 '-DUI_TEST_CAPACITY','-DUI_TEST_CORE_HAS_SHARED_HEAP','-I',PROJECT/'native',
+                 '-I',PROJECT/'upstream/runtime/runtime/include',PROJECT/'tests/native_ui_text_test.cpp',
+                 *(PROJECT/'native'/f'at1_{name}.cpp' for name in ('font_raster','name_text','story_controls')),
+                 '-Wl,--gc-sections','-o',exe])
+        package = self.out/'authored-capacity.at1ui'
+        package.write_bytes(payload)
+        result = command([exe,ELF,package])
+        self.assertIn('UI_CAPACITY static=4097', result.stdout)
+        print(result.stdout.strip(), f"package_sha256={report['package_sha256']}", flush=True)
+        for count, reader_refusal, native_refusal in (
+            (new_max, 'truncated UI base row', 'truncated UI/ELF word'),
+            (new_max+1, 'UI base record count', 'UI target count'),
+        ):
+            # Historic retail has fewer authored rows than the new maximum;
+            # the envelope must admit the bound itself and refuse count+1.
+            bad = payload[:40] + struct.pack('<I', count)
+            with self.assertRaisesRegex(ValueError, reader_refusal):
+                comp.edit_package(self.elf,bad,{'base_sha256':hashlib.sha256(bad).hexdigest(),'targets':{}})
+            boundary = self.out/f'capacity-count-{count}.at1ui'
+            boundary.write_bytes(bad)
+            refused = subprocess.run(list(map(str,[exe,ELF,boundary])),capture_output=True,text=True,timeout=30)
+            self.assertNotEqual(refused.returncode,0)
+            self.assertIn(native_refusal,refused.stderr)
 
     def test_packaged_nemo_labels_edit_without_private_catalog(self):
         base = self.package
@@ -331,7 +411,12 @@ class UITests(unittest.TestCase):
         ui_package = out/'ellipsis.at1ui'
         ui_package.write_bytes(ui_payload)
         source, source_catalog, overlay = self.ellipsis_choice_fixture()
-        payload = story.compile_package(source, source_catalog, overlay, 3)
+        literal_ids = {*(f'Event/517.evd:choice/1/{i}' for i in range(4)), 'Event/660.evd:choice/2/0'}
+        literal_targets = {r['id']: {'source_sha256': r['source_sha256'], 'segments': [
+            {'kind': 'text', 'text': 'Номер №'} if s['kind'] == 'text' else s for s in r['segments']]}
+            for r in source_catalog['records'] if r['id'] in literal_ids}
+        payload = story.compile_package(source, source_catalog,
+                                        overlay | {'targets': overlay['targets'] | literal_targets}, 4)
         package = out/'choices.at1ru'
         package.write_bytes(payload)
         staged = out/'staged'
@@ -345,15 +430,17 @@ class UITests(unittest.TestCase):
                  PROJECT/'native/at1_story_controls.cpp', PROJECT/'native/at1_input_prompts.cpp',
                  slices, '-Wl,--gc-sections', '-o', exe])
         result = command([exe, ELF, ui_package, package, source.rpk])
-        self.assertIn('EVD_choices=3', result.stdout)
+        self.assertIn('EVD_choices=8 protected_literal_choices=5', result.stdout)
         self.assertIn('original8163=PASS', result.stdout)
         (out/'native-result.txt').write_text(result.stdout+result.stderr)
         (out/'source-receipt.json').write_text(json.dumps(receipt, indent=2))
         # Native package admission must still refuse an unsupported private key,
         # even when the checksum and all retail source bindings remain valid.
         bad = bytearray(payload)
-        ne = struct.unpack_from('<I', bad, 108+20)[0]
-        bad[108+88+ne:108+88+ne+2] = b'\xf0\xa1'
+        at = 112
+        for _ in range(struct.unpack_from('<I', bad, 108)[0]):
+            at += 40 + struct.unpack_from('<I', bad, at+4)[0]
+        bad[at+52:at+54] = b'\xf0\xa2'
         bad[-32:] = hashlib.sha256(bad[:-32]).digest()
         bad_package = out/'unknown-glyph.at1ru'
         bad_package.write_bytes(bad)
@@ -361,10 +448,10 @@ class UITests(unittest.TestCase):
                                  capture_output=True, text=True, timeout=180)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn('Event/377.evd:choice/0/0: unsupported target glyph', refused.stderr)
-        # The UI loader has the same closed extension; F0A1 is NOT punctuation.
+        # The UI loader has the same closed extension; F0A2 remains unowned.
         bad_ui = bytearray(ui_payload)
         ns = struct.unpack_from('<I', bad_ui, 48)[0]
-        bad_ui[60+ns:62+ns] = b'\xf0\xa1'
+        bad_ui[60+ns:62+ns] = b'\xf0\xa2'
         bad_ui_package = out/'unknown-glyph.at1ui'
         bad_ui_package.write_bytes(bad_ui)
         refused_ui = subprocess.run(list(map(str, [exe, ELF, bad_ui_package, package, source.rpk])),
@@ -470,11 +557,11 @@ class UITests(unittest.TestCase):
         (self.out/'source-receipt.json').write_text(json.dumps(source_receipt,indent=2))
         print(result.stdout)
         bad_cases=[]
-        bad=bytearray(self.payload);struct.pack_into('<I',bad,40,4097);bad_cases.append((bad,'UI target count'))
-        bad=bytearray(self.payload);struct.pack_into('<I',bad,56,2);bad_cases.append((bad,'UI row identity/bounds'))
+        bad=bytearray(self.payload);struct.pack_into('<I',bad,40,8193);bad_cases.append((bad,'UI target count'))
+        bad=bytearray(self.payload);struct.pack_into('<I',bad,56,2);bad_cases.append((bad,'UI unbound printf template slots'))
         bad=bytearray(self.payload);bad[60]^=1;bad_cases.append((bad,'UI actual ELF C-string drift'))
         ns=struct.unpack_from('<I',self.payload,48)[0]
-        bad=bytearray(self.payload);bad[60+ns:62+ns]=bytes.fromhex('f0a1');bad_cases.append((bad,'UI glyph absent'))
+        bad=bytearray(self.payload);bad[60+ns:62+ns]=bytes.fromhex('f0a2');bad_cases.append((bad,'UI glyph absent'))
         bad_cases.append((self.payload[:-1],'truncated UI package'))
         bad_cases.append((self.payload+b'X','UI package EOF'))
         for i,(payload,reason) in enumerate(bad_cases):

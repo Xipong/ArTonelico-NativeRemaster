@@ -19,12 +19,20 @@ Capture capture;
 ng::Snapshot snapshot;
 std::optional<ng::BackdropPair> pair;
 enum Mode { clean, last_image, last_cld, foreign, unwind, held, early_resume,
-            band_accept, band_refuse, band_interleave, band_payload, band_wrong_thread, band_boundary, band_image, band_relay_blocked } mode;
+            band_accept, band_refuse, band_interleave, band_payload, band_wrong_thread, band_boundary, band_image, band_relay_blocked,
+            scratch_accept, scratch_refuse, scratch_last_image, scratch_interrupt, scratch_blocked, scratch_original,
+            scratch_clustered, scratch_undrained } mode;
 bool band_case() { return mode >= band_accept; }
-bool yields() { return mode == early_resume || band_case(); }
+bool scratch_case() { return mode >= scratch_accept; }
+bool clustered() { return mode == scratch_clustered || mode == scratch_undrained; }
+bool yields() { return mode == early_resume || (band_case() && mode != scratch_undrained); }
 unsigned legacy_draws, band_draws, band_cld, band_uploads, band_flushes, image_wraps;
+unsigned scratch_replaced, scratch_attempts, interrupted_at, scratch_markers;
+gs::State pending_upload;
+std::array<unsigned, ng::width * ng::band_height> scratch_words;
 std::atomic<std::uint32_t> checkpoint{};
 std::atomic<bool> old_image_dma_entered{};
+std::atomic<bool> clustered_images_queued{};
 
 unsigned incarnation = 1;
 std::vector<std::uint8_t> expected_band;
@@ -80,16 +88,29 @@ void packet_boundary(const Cpu &c, ng::PairLayer layer) noexcept {
 // GPU endpoints below record only. The legacy diagnostics keep their runner.
 void drain_band(std::stop_token stop) {
     q::role() = q::Role::Render;
+    const auto release_cluster = [] {
+        clustered_images_queued.store(true,std::memory_order_release);
+        clustered_images_queued.notify_one();
+    };
+    std::stop_callback stop_cluster(stop,release_cluster);
+    if (mode==scratch_undrained) clustered_images_queued.wait(false,std::memory_order_acquire);
     // Throttle only until the original source starts its first IMAGE DMA.
     // An EE admission round trip still waiting for the begin marker would
     // deadlock here. The large DMA itself can back-pressure the normal ring.
-    if (mode==band_accept)
+    if (mode==band_accept || mode==scratch_accept)
         old_image_dma_entered.wait(false,std::memory_order_acquire);
     std::uintptr_t last_image{};
     for (;;) {
         q::Header h;
         const std::uint8_t *bytes;
         while (q::render().peek(h, bytes)) {
+            if (mode == scratch_interrupt && replayed == 41) {
+                const q::Header boundary{q::kVblank, 0, 0, 0};
+                require(!gs::stage_new_game_scratch(boundary, nullptr), "intervening event was swallowed");
+                interrupted_at = band_uploads;
+                gs::gpu::flush();
+            }
+            const bool staged = gs::stage_new_game_scratch(h, bytes);
             auto band = gs::observe_new_game_band_message(h, bytes);
             if (h.type == q::kGif) {
                 if (replayed < ng::pair_image_messages) {
@@ -100,9 +121,10 @@ void drain_band(std::stop_token stop) {
                 ++replayed;
                 replayed_qwc += h.arg1;
                 for (unsigned i=0;i<h.arg1*16;++i) replay_hash=(replay_hash^bytes[i])*1099511628211ull;
-                gs::render_ordered_gif(h, bytes, band ? &*band : nullptr);
+                if (!staged) gs::render_ordered_gif(h, bytes, band ? &*band : nullptr);
             } else if (h.type == q::kAuthoredBand) {
-                if (mode==band_relay_blocked) h.arg0=1;
+                ++scratch_markers;
+                if (mode==band_relay_blocked || mode==scratch_blocked) h.arg0=1;
                 gs::consume_authored_band(h,bytes);
             } else if (h.type == q::kVblank) {
                 gs::gpu::flush();
@@ -110,6 +132,11 @@ void drain_band(std::stop_token stop) {
                 q::notify(checkpoint);
             } else require(false,"unexpected band queue item");
             q::render().pop(h);
+            // The first IMAGE was serviced before the real texture-use
+            // yield. Keep the render owner behind that boundary until the
+            // guest resumes and submits the remaining old/current burst.
+            if (mode==scratch_clustered && h.type==q::kVblank && h.arg0==1)
+                clustered_images_queued.wait(false,std::memory_order_acquire);
         }
         if (stop.stop_requested()) return;
         q::render().wait_for_work(5);
@@ -171,7 +198,25 @@ void observe(const Cpu &c, ng::PairSeam seam) noexcept {
 
 namespace ps2::gs::gpu {
 Mode g_current_mode = Mode::off;
-void draw(const State &, const Vertex *, int) { ++legacy_draws; }
+void draw(const State &, const Vertex *, int) {
+    if (scratch_case()) {
+        const auto layer = legacy_draws % 2, band = legacy_draws / 2;
+        require(band_cld == legacy_draws + 1, "scratch upload changed CLD order");
+        for (unsigned i = 0; i < ng::band_tiles; ++i) for (unsigned y = 0; y < ng::tile; ++y)
+            for (unsigned x = 0; x < ng::tile; ++x) {
+                const auto addr = ng::linear_offset(i, y) / 3 + x;
+                const auto n = band * ng::band_bytes + i * ng::tile_bytes + y * ng::row_bytes + x * 3;
+                auto expected = [&](unsigned component) {
+                    auto value = std::uint8_t((n+component)*7 + (n+component)/31 + layer*41 + 19);
+                    if (::mode==scratch_last_image && legacy_draws==1 && n+component==ng::band_bytes-1) value ^= 0x80;
+                    return unsigned(value);
+                };
+                require(scratch_words[addr] == (0xa5000000u | expected(0) | expected(1)<<8 | expected(2)<<16),
+                        "original draw saw wrong scratch RGB or CT24 high byte");
+            }
+    }
+    ++legacy_draws;
+}
 bool draw_authored_rgb24_band(const State &s, const Vertex *v, std::span<const std::uint8_t> rgb) {
     require(band_draws++ == 0 && legacy_draws == 0 && band_cld == 1 && band_uploads == 80 && band_flushes >= 1,
             "replacement out of order or not a single original kick");
@@ -183,8 +228,29 @@ bool draw_authored_rgb24_band(const State &s, const Vertex *v, std::span<const s
 }
 void flush() { ++band_flushes; }
 void load_clut(std::uint64_t, std::uint64_t) { ++band_cld; }
-void image_begin(const State &) { ++band_uploads; }
-void image_data(const std::uint8_t *, std::size_t) {}
+void image_begin(const State &s) { ++band_uploads; pending_upload = s; }
+void scratch_write(unsigned x, unsigned y, unsigned w, unsigned h, std::span<const std::uint8_t> rgb) {
+    require(x+w <= ng::width && y+h <= ng::band_height && rgb.size()==w*h*3, "scratch write range");
+    for (unsigned i = 0; i < w*h; ++i) {
+        auto &pixel = scratch_words[(y + i/w) * ng::width + x + i%w];
+        pixel = (pixel & 0xff000000u) | unsigned(rgb[3*i]) | unsigned(rgb[3*i+1])<<8 | unsigned(rgb[3*i+2])<<16;
+    }
+}
+void image_data(const std::uint8_t *data, std::size_t n) {
+    if (!scratch_case()) return;
+    require(pending_upload.bitbltbuf == (ng::ct24 | (std::uint64_t(scratch)<<32)), "original scratch upload target");
+    scratch_write(unsigned(pending_upload.trxpos>>32)&2047u, unsigned(pending_upload.trxpos>>48)&2047u,
+        unsigned(pending_upload.trxreg)&4095u, unsigned(pending_upload.trxreg>>32)&4095u, {data, n});
+}
+bool replace_scratch(unsigned block, std::span<const std::uint8_t> rgb) {
+    ++scratch_attempts;
+    require(block == scratch && band_cld == legacy_draws, "scratch replacement moved after its CLD reader");
+    if (::mode == scratch_refuse) return false;
+    ++scratch_replaced;
+    ++band_uploads;
+    scratch_write(0, 0, ng::width, ng::band_height, rgb);
+    return true;
+}
 void image_data_resident(const std::uint8_t *, std::size_t) { require(false,"unexpected direct upload"); }
 void texflush() {}
 void consume_title_sprite(const State &, const Vertex *) { require(false,"unexpected title sprite"); }
@@ -209,7 +275,7 @@ void unit_008F(Cpu &c,unsigned entry,unsigned depth) {
     constexpr unsigned gif_dma=0x1000a000;
     const auto ret=c.r[31].w[0];
     if (entry==236) {
-        if (mode==band_accept && !transfers) {
+        if ((mode==band_accept || mode==scratch_accept) && !transfers) {
             old_image_dma_entered.store(true,std::memory_order_release);
             old_image_dma_entered.notify_one();
         }
@@ -221,8 +287,12 @@ void unit_008F(Cpu &c,unsigned entry,unsigned depth) {
         }
         auto &source_byte = PS2_RAM[base+ng::old_offset+ng::band_bytes-1];
         const bool change_source = mode==band_image && !transfers;
+        auto &current_byte = PS2_RAM[base+ng::current_offset+ng::band_bytes-1];
+        const bool change_current = mode==scratch_last_image && transfers==1;
         if (change_source) source_byte ^= 0x80;
+        if (change_current) current_byte ^= 0x80;
         write(gif_dma+0x30,c.r[5].w[0]); write(gif_dma+0x20,0); write(gif_dma,0x105);
+        if (change_current) current_byte ^= 0x80;
         if (change_source) source_byte ^= 0x80;
         ++transfers;
         if (yields() && transfers==1) c.budget=0; // next real preemption point
@@ -307,7 +377,8 @@ void retire_transfer(unsigned,std::size_t) noexcept {}
 }
 
 namespace {
-void run(const char *file, bool band_only) {
+void run(const char *file, std::string_view route) {
+    const bool band_only = !route.empty();
     std::ifstream templates(file,std::ios::binary);
     for (auto a:{0x94b2e0,0x94b300,0x94b530,0x94b360,0x94b370,0x94b1e0}) templates.read(reinterpret_cast<char *>(PS2_RAM+a),16);
     templates.read(reinterpret_cast<char *>(PS2_RAM+gp-32408),16);
@@ -331,21 +402,25 @@ void run(const char *file, bool band_only) {
         gen::unit_000D(c,102,0);
         require(c.pc==0x1234,"retail chain constructor");
     }
-    // A band spans the physical end of this ring, but retains its original
-    // logical message boundaries. The diagnostic runner drains whole chains.
-    q::render().start(1u << (band_only ? 16u : 20u));
-    ng::pair_source_observer=observe;
-    ng::pair_packet_observer=packet_boundary;
+    // The small ring forces wrap in the other band cases. Use the production
+    // 8 MiB ring for the undrained burst (the entire wire stream fits).
+    q::render().start(1u << (route=="clustered" ? 23u : band_only ? 16u : 20u));
     std::uint64_t original_hash{};
     constexpr std::array cases{clean,last_image,last_cld,foreign,unwind,held,early_resume,
-         band_accept,band_refuse,band_interleave,band_payload,band_wrong_thread,band_boundary,band_image,band_relay_blocked};
+         band_accept,band_refuse,band_interleave,band_payload,band_wrong_thread,band_boundary,band_image,band_relay_blocked,
+         scratch_accept,scratch_refuse,scratch_last_image,scratch_interrupt,scratch_blocked,scratch_original,
+         scratch_clustered,scratch_undrained};
     expected_band.resize(ng::band_bytes);
     for (unsigned i=0; i<ng::band_tiles; ++i) for (unsigned y=0; y<ng::tile; ++y)
         std::memcpy(expected_band.data()+ng::linear_offset(i,y),PS2_RAM+base+ng::old_offset+i*ng::tile_bytes+y*ng::row_bytes,
                     ng::row_bytes);
     for (unsigned page : {0u,140u}) for (auto scenario : cases) {
         mode=scenario;
-        if (band_only != band_case()) continue;
+        const bool selected = route.empty() ? !band_case() :
+            route == "band" ? band_case() && !scratch_case() :
+            route == "clustered" ? clustered() :
+            route == "original" ? mode == scratch_original : scratch_case() && !clustered() && mode != scratch_original;
+        if (!selected) continue;
         pair.reset(); transfers=sprites=completes=cancels=replayed=replayed_qwc=accepted=dma_finished=0;
         dma_waits=dma_reads=packet_proofs=0; pending_packet.reset();
         replay_hash=14695981039346656037ull;
@@ -370,8 +445,12 @@ void run(const char *file, bool band_only) {
         std::jthread renderer;
         if (band_case()) {
             band_draws=legacy_draws=band_cld=band_uploads=band_flushes=image_wraps=0;
+            scratch_replaced=scratch_attempts=interrupted_at=scratch_markers=0;
+            scratch_words.fill(0xa5000000u);
+            gs::gpu::upload_authored_rgb24_scratch=gs::gpu::replace_scratch;
             checkpoint=0;
             old_image_dma_entered=false;
+            clustered_images_queued=false;
             renderer=std::jthread(drain_band);
             ng::freeze(c);
         } else {
@@ -388,8 +467,15 @@ void run(const char *file, bool band_only) {
             require(c.pc==(0x10d928u|kUnwind) && c.r[31].w[0]==0x10d974 && dma_waits==1 && dma_reads==1 &&
                     transfers==1 && !sprites && !packet_proofs && ld32(ng::packet_owner+48)==9,
                     "expected texture-use yield, not TEXFLUSH rollover/SyncDma");
-            require(replayed==161 && replayed_qwc==4163 && gs::primitives_drawn()==old_kicks && (!band_case() || image_wraps>=1),
+            require(replayed==161 && replayed_qwc==4163 && gs::primitives_drawn()==old_kicks &&
+                    (!band_case() || mode==scratch_clustered || image_wraps>=1),
                     "first IMAGE reached GS before the scheduler, before any draw");
+            if (scratch_case()) {
+                const bool first = mode==scratch_accept || mode==scratch_last_image || mode==scratch_clustered;
+                require(band_uploads == (first ? 1u : ng::band_tiles) && scratch_replaced == unsigned(first) &&
+                        !gs::g_new_game_scratch.image && gif::native_ui_render_ready(),
+                        "full first IMAGE was not settled before the producer yield");
+            }
             // The first IMAGE is already consumed. Its copy must still outlive
             // writes to the original tiled RAM while the producer is suspended.
             auto &retired_tile=PS2_RAM[base+ng::old_offset];
@@ -415,9 +501,39 @@ void run(const char *file, bool band_only) {
         if (band_case()) {
             set32(c.r[29],sp);
             ng::end(c);
+            if (clustered()) {
+                clustered_images_queued.store(true,std::memory_order_release);
+                clustered_images_queued.notify_one();
+            }
             band_checkpoint(2);
             renderer.request_stop();
             renderer.join();
+            if (scratch_case()) {
+                const unsigned replaced = mode==scratch_accept || clustered() ? ng::pair_kicks :
+                    mode==scratch_last_image || mode==scratch_interrupt ? ng::pair_kicks-1 : 0;
+                if (clustered()) {
+                    std::fprintf(stderr,"clustered FRAME=%u yield=%u: markers=%u attempts=%u replaced=%u uploads=%u draws=%u CLD=%u\n",
+                        page,unsigned(yields()),scratch_markers,scratch_attempts,scratch_replaced,band_uploads,legacy_draws,band_cld);
+                    require(scratch_markers==ng::pair_kicks, "ordered scratch markers lost in undrained retail burst");
+                }
+                require(scratch_attempts == (mode==scratch_refuse ? ng::pair_kicks : replaced) &&
+                        scratch_replaced == replaced && band_uploads == replaced + (ng::pair_kicks-replaced)*ng::band_tiles &&
+                        (mode!=scratch_interrupt || interrupted_at==20), "unexpected coalescence or damaged original prefix");
+                require(!band_draws && legacy_draws==ng::pair_kicks && band_cld==ng::pair_kicks &&
+                        gs::primitives_drawn()-old_kicks==ng::pair_kicks && !gs::g_new_game_scratch.image &&
+                        transfers==ng::pair_kicks && sprites==ng::pair_kicks && dma_finished==2*ng::pair_kicks,
+                        "scratch cut changed draw/CLD/DMA lifecycle");
+                require(replayed==ng::pair_messages && replayed_qwc==ng::pair_stream_qwc,
+                        "scratch cut changed original wire shape");
+                if (mode==scratch_accept) original_hash=replay_hash;
+                if (!clustered() && mode!=scratch_last_image && mode!=scratch_original)
+                    require(replay_hash==original_hash,"scratch cut cloned or altered GIF bytes");
+                require(gs::g_state.bitbltbuf==(ng::ct24 | std::uint64_t(scratch)<<32) &&
+                        gs::g_state.trxpos==ng::tile_position(ng::band_tiles-1,0) &&
+                        gs::g_state.trxreg==(ng::tile | std::uint64_t(ng::tile)<<32) && !gs::g_state.trxdir,
+                        "original transfer register state did not replay");
+                continue;
+            }
             const bool offered = mode==band_accept || mode==band_refuse;
             require(band_draws==unsigned(offered) && legacy_draws==ng::pair_kicks-unsigned(mode==band_accept),
                     "band authorization/refusal did not preserve exactly one raster action per kick");
@@ -449,11 +565,12 @@ void run(const char *file, bool band_only) {
                     "effective GS register writes");
         }
     }
-    std::puts(band_only ? "PASS both FRAME pages; real SDK STR, ring wrap, 10D928 yield, one authored or original raster"
-                        : "PASS both FRAME pages; 161/4163 EE yield at 10D928, 28 next-packet proofs, no diagnostic retirement");
+    std::puts(route=="band" ? "PASS both FRAME pages; real SDK STR, ring wrap, 10D928 yield, one authored or original raster"
+              : band_only ? "PASS both FRAME pages; complete CT24 scratch writes before 10D928 yield; original CLD and kicks"
+                          : "PASS both FRAME pages; 161/4163 EE yield at 10D928, 28 next-packet proofs, no diagnostic retirement");
 }
 }
 int main(int argc,char **argv) {
     if (argc!=2 && argc!=3) return 2;
-    try { run(argv[1], argc==3); } catch(const std::exception &e) { std::fprintf(stderr,"FAIL: %s\n",e.what()); return 1; }
+    try { run(argv[1], argc==3 ? argv[2] : ""); } catch(const std::exception &e) { std::fprintf(stderr,"FAIL: %s\n",e.what()); return 1; }
 }

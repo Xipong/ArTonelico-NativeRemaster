@@ -11,7 +11,7 @@ enum class Action : std::uint8_t {
     up, down, left, right, left_up, left_down, left_left, left_right,
     right_up, right_down, right_left, right_right,
     cancel, confirm, square, triangle, l1, r1, l2, r2, l3, r3, start, select,
-    help, menu, count
+    help, menu, skip_movie, count
 };
 enum class Source : std::uint8_t { desktop, controller, automation, pointer, navigation, count };
 enum class Edge : std::uint8_t { press, release, reset, reset_all };

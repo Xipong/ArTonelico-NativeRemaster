@@ -26,6 +26,8 @@ unsigned submitted{};
 ui::Canvas captured;
 std::u32string drawn;
 bool reject_submit=false;
+unsigned enqueued{};
+bool queue_ink(ui::Canvas &&){++enqueued;return true;}
 bool submit(const ui::Canvas &canvas){++submitted;captured=canvas;return !reject_submit && ui::valid(canvas);}
 bool glyph(char32_t cp,ui::LabelGlyph &out) {
     if(cp==U'猫') return false; // missing in controlled face, not a parser error
@@ -52,7 +54,7 @@ int main() {try {
     write("\xef\xbb\xbf" "AT1-NATIVE-LABELS-1\r\n# sample\r\nfield.4=А試A\r\nactor.0=ライ\r\n");
     labels::prepare_label_font();
     check(labels::label_edits.field[0]==U"А試A" && labels::label_edits.actor[0]==U"ライ","mixed native UTF-8 lost");
-    ui::install(submit,nullptr);labels::label_font=glyph;
+    ui::install(submit,nullptr);ui::queue_ink.store(queue_ink);labels::label_font=glyph;
     constexpr unsigned sp=0x1800000,w=0x1720000,ctx=0x1710000,o=sp+464,source=0x1750000;
     constexpr labels::MenuLabel menu[]{{source,{0x8140}}};
     constexpr labels::MenuCodepoint codec[]{{0x8140,U'試'}};
@@ -68,7 +70,8 @@ int main() {try {
         Cpu c{};c.r[4].d[0]=ctx;c.r[5].d[0]=o;c.r[21].d[0]=w;c.r[23].d[0]=ctx;
         c.r[28].d[0]=0xa7ea70;c.r[29].d[0]=sp;c.r[31].d[0]=foreign?0x117644:0x117640;
         const auto status=labels::draw_menu_label(c,menu,{},{},codec);
-        check(status==(foreign?0:2) && submitted==before+!foreign,"exactly one host label / no foreign claim");
+        check(status==(foreign||reject_submit?0:2) && submitted==before+!foreign && !enqueued,
+              "field draw must use exactly one synchronous receipt or fall through to AOT");
         check(ld32(ctx)==0x1740000 && !ld32(ctx+48) && ld32(o)==source &&
               ld32(w+24)==source && ld16(source)==0x4081,"guest glyph packets or source rewritten");
         if(!foreign)check(captured.raster_scale==4 && captured.y==54 &&
@@ -79,8 +82,17 @@ int main() {try {
     check(drawn==U"А試A","edit did not reach actual native label renderer");
     run(true);
     reject_submit=true;
-    run();check(drawn==U"А試A","renderer refusal retried the edit or submitted an original glyph");
+    run();check(drawn==U"А試A","renderer refusal retried the edit");
     reject_submit=false;
+    {
+        Cpu c{};c.r[4].d[0]=ctx;c.r[5].d[0]=o;c.r[21].d[0]=w;c.r[23].d[0]=ctx;
+        c.r[28].d[0]=0xa7ea70;c.r[29].d[0]=sp;c.r[31].d[0]=0x117640;
+        const auto before=submitted;
+        labels::label_font=labels::bundled_label_glyph;
+        check(labels::draw_menu_label(c,menu,{},{},codec)==0 && submitted==before && c.r[31].d[0]==0x117640,
+              "unprepared font suppressed the original menu draw");
+        labels::label_font=glyph;
+    }
     {
         constexpr unsigned grid=0x1760000,card=grid+16,widget=card+308;
         st64(sp+2256,0x2c09b8);st64(sp+2232,card);st64(sp+2408,grid);
@@ -166,16 +178,20 @@ int main() {try {
 
     {
         // Exact retail saved-return chain and ordinary type-15 row/command.
-        constexpr unsigned owner=0x1780000,list=owner+2704,command=list+2288+3*8*2;
+        constexpr unsigned owner=0x1780000,list=owner+2704,command=list+2288+5*8*2;
         constexpr unsigned name=0x4208d0,quantity=name+48;
         st64(sp+2216,0x116480);st64(sp+2232,list);st64(sp+2280,0x142658);
         st64(sp+2352,0x14278c);st64(sp+2368,owner);st64(sp+2384,0x31ae04);st64(sp+2400,0x2c497c);
         st16(list-12,3);st32(list,0x4207b0);st32(list+12,10);st32(list+16,6);
-        st32(list+20,4);st32(list+24,3);st32(list+28,3);st32(list+36,list+2288);st32(list+2144,2);
+        st32(list+20,4);st32(list+24,3);st32(list+28,5);st32(list+36,list+2288);st32(list+2144,2);
         st16(command+2,3);st32(command+4,source);
+        st32(command+8,0x00010001);st32(command+12,99);
+        st32(command+32,0x00020001);st32(command+36,0x433dde80);
         st32(name,0xc265b0);st16(name+4,63);st16(name+12,15);st32(name+24,source);
         st32(quantity,0x40ce90);st16(quantity+4,250);st16(quantity+12,20);st32(quantity+16,99);
+        st32(quantity+20,0x433dde80);
         st32(o,source);st8(o+4,16);st16(o+22,288);st16(o+24,288);
+        st16(o+174,100);st16(o+176,100);
         st32(o+8,(1728+63)*16);st32(o+12,(1824+19)*16);
         const auto inventory=[&](int expected,bool resumed=false) {
             Cpu c{};c.r[4].d[0]=resumed?0:ctx;c.r[5].d[0]=resumed?0:o;c.r[21].d[0]=name;c.r[23].d[0]=ctx;
@@ -187,9 +203,13 @@ int main() {try {
             check(ld32(ctx)==0x1740000 && ld32(o)==source && ld32(command+4)==source,
                   "inventory name altered guest packet position or command");
         };
-        const auto *qa=std::getenv("AT1_NATIVE_INVENTORY_NAMES_QA");
         const auto before=submitted;
-        if(qa && std::string_view(qa)=="1") {
+        const auto refused_before_paint=[&](unsigned addr,unsigned value,const char *message) {
+            const auto saved=ld32(addr);st32(addr,value);
+            inventory(0);check(submitted==before+2 && drawn.empty(),message);
+            st32(addr,saved);
+        };
+        {
             st32(ctx+48,12);
             inventory(1);check(submitted==before,"inventory ran ahead of queued chrome");
             st32(ctx+48,0); // original flush completion is controlled by this fixture
@@ -205,8 +225,43 @@ int main() {try {
             st16(command+2,3);st8(source+2,'C');st8(source+3,'R');
             inventory(0);check(submitted==before+2,"formatted name accepted as a literal");
             st16(source+2,0);
-        } else {
-            inventory(0);check(submitted==before,"inventory lane accidentally enabled without QA flag");
+            st16(list-12,4);
+            inventory(0);check(submitted==before+2,"mode 4 accepted as ordinary field Items");
+            st16(list-12,3);st8(0xa76fb2,1);
+            inventory(0);check(submitted==before+2,"dirty retail font accepted");
+            st8(0xa76fb2,0);
+            refused_before_paint(list,0x4207b4,"foreign widget bank reached paint");
+            refused_before_paint(list+12,9,"wrong visible-row count reached paint");
+            refused_before_paint(list+16,7,"wrong first widget slot reached paint");
+            refused_before_paint(list+20,3,"wrong widget stride reached paint");
+            refused_before_paint(list+28,3,"old fake command stride reached paint");
+            refused_before_paint(list+24,0,"empty command list reached paint");
+            refused_before_paint(list+24,2,"selected row past active command list reached paint");
+            refused_before_paint(list+24,453,"command count entered the next list member");
+            refused_before_paint(list+24,0xffffffff,"wrapped command count reached paint");
+            refused_before_paint(list+36,list+2280,"foreign command base reached paint");
+            refused_before_paint(list+2144,0xffffffff,"wrapped scroll index reached paint");
+            refused_before_paint(o+20,272u<<16,"foreign cell width reached paint");
+            refused_before_paint(o+24,272,"foreign cell height reached paint");
+            refused_before_paint(o+24,(16u<<16)|288,"tracked glyph run reached fixed-cell paint");
+            refused_before_paint(o+172,(99u<<16)|ld16(o+172),"horizontal retail scaling reached fixed-cell paint");
+            refused_before_paint(o+176,99,"vertical retail scaling reached fixed-cell paint");
+            refused_before_paint(command+8,0x00000001,"absent quantity command reached paint");
+            refused_before_paint(command+8,0x00010000,"wrong quantity slot reached paint");
+            refused_before_paint(command+12,100,"quantity command/widget disagreement reached paint");
+            refused_before_paint(command+12,0xffffffff,"negative quantity reached paint");
+            refused_before_paint(quantity+20,0,"quantity tint command/widget disagreement reached paint");
+            refused_before_paint(command+32,0x00020000,"wrong quantity tint slot reached paint");
+            const auto truncated_list=kRamSize-2288-3*40;
+            std::memcpy(g_ram+truncated_list-12,g_ram+list-12,12+2288+3*40);
+            st32(truncated_list+36,truncated_list+2288);
+            st32(truncated_list+24,4); // chosen row fits; the advertised tail does not
+            st64(sp+2232,truncated_list);st64(sp+2368,truncated_list-2704);
+            inventory(0);check(submitted==before+2 && drawn.empty(),"truncated active command arena reached paint");
+            st64(sp+2232,list);st64(sp+2368,owner);
+            st16(quantity+4,90);
+            inventory(0);check(submitted==before+2,"name crossed the stock quantity ink boundary");
+            st16(quantity+4,250);
         }
         st64(sp+2216,0x1163f4);
         st32(o+8,(1728+180)*16);st32(o+12,(1824+52)*16);st16(o+22,0);st16(o+24,0);
@@ -239,6 +294,7 @@ int main() {try {
     std::filesystem::create_symlink("source.at1text","native-labels.at1text");
     labels::prepare_label_font();run();
     check(drawn==U"試","profile label loader followed symlink");
+    check(!enqueued,"reversible labels used an authored-ink queue ACK");
     std::cout<<"Native label startup, ownership and UTF-8 paint OK\n";
     return 0;
 } catch(const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}}

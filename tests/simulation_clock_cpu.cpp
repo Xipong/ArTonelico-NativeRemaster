@@ -1,10 +1,63 @@
 #include "simulation_clock.hpp"
+#include "simulation_wait.hpp"
 #include "presentation.hpp"
 #include <cassert>
 #include <cstdio>
 #include <limits>
 using host_simulation::Clock;
+
+static void verify_deadline_wait() {
+    constexpr std::uint64_t frequency = 10'000'000; // one tick = 100 ns
+    constexpr std::uint64_t period = 166667;
+    // Exact, early, and badly late kernel wake. The edge is never returned
+    // early, no active wait outside the final tail, and no extra wait when late.
+    for (const int wake_error : {0, -10000, 156250}) {
+        Clock clock;
+        std::uint64_t now = 1'000'000;
+        assert(clock.deadline(now, period) == now);
+        const auto target = clock.deadline(now, period);
+        unsigned blocks = 0, relaxes = 0;
+        assert(host_simulation::try_wait_for_deadline(target, frequency, [&] { return now; },
+            [&](std::int64_t duration) {
+                assert(duration > 0);
+                assert(now + duration == target - 2500);
+                now += duration + (blocks++ == 0 ? wake_error : 0);
+                return true;
+            }, [&] {
+                assert(target - now <= 2500);
+                ++relaxes;
+                now += 100;
+            }));
+        assert(blocks == (wake_error < 0 ? 2u : 1u));
+        assert(relaxes == (wake_error > 0 ? 0u : 25u));
+        assert(now == target + (wake_error > 0 ? 153750 : 0));
+        assert(clock.deadline(now, period) == target + period);
+    }
+
+    // Failed native setup may itself take time. Fallback starts at the
+    // current counter rather than applying the original sleep request again.
+    std::uint64_t now = 0;
+    const auto counter = [&] { return now; };
+    assert(!host_simulation::try_wait_for_deadline(period, frequency, counter,
+        [&](std::int64_t) { now = period - 1000; return false; }, [] { assert(false); }));
+    host_simulation::wait_for_deadline_fallback(period, frequency, counter,
+        [](std::uint32_t) { assert(false); }, [&] { now += 1000; });
+    assert(now == period);
+    assert(host_simulation::try_wait_for_deadline(period, frequency, counter,
+        [](std::int64_t) { assert(false); return false; }, [] { assert(false); }));
+
+    // Unsupported timer with most of the period left still blocks through SDL.
+    now = 0;
+    assert(!host_simulation::try_wait_for_deadline(period, frequency, counter,
+        [](std::int64_t) { return false; }, [] { assert(false); }));
+    host_simulation::wait_for_deadline_fallback(period, frequency, counter,
+        [&](std::uint32_t ms) { assert(ms == 15); now += ms * 10'000; },
+        [&] { assert(period - now <= 20'000); now += 100; });
+    assert(now >= period && now < period + 100);
+}
+
 int main() {
+    verify_deadline_wait();
     Clock c;
     assert(c.deadline(0, 20000) == 0); // zero is a valid counter value
     assert(c.deadline(4000, 20000) == 20000);

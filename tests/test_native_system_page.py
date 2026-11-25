@@ -25,7 +25,9 @@ import instrument_ui_text_units as ui
 def consumer_unit(source, unit, ranges, hooked=False, profile=None):
     """Retain statements verbatim; trap every excluded fallthrough boundary."""
     if unit == '0005':
-        source = ui.instrument_native_list(source)
+        # This isolated Japanese System fixture does not link the RU package
+        # reader. The separate Help fixture executes the type-15 Help hook.
+        source = ui.instrument_native_list(source, help_layout=False)
     chunks = []
     for begin, end in ranges:
         body = source[source.index(f'L_{begin:08X}:\n'):source.index(f'L_{end:08X}:\n')]
@@ -47,6 +49,12 @@ def consumer_unit(source, unit, ranges, hooked=False, profile=None):
 
 class NativeSystemPageTests(unittest.TestCase):
     def test_actual_system_selector_widget_lifecycle(self):
+        self.check_actual_system(volume_only=False)
+
+    def test_actual_system_volume_producer(self):
+        self.check_actual_system(volume_only=True)
+
+    def check_actual_system(self, *, volume_only):
         elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
         generated = os.environ.get('AT1_SYSTEM_MENU_GENERATED')
         if not generated or not elf.is_file():
@@ -56,7 +64,7 @@ class NativeSystemPageTests(unittest.TestCase):
         widget = ui.system_widget_binding(profile, image)
         page = ui.system_page_binding(profile, image)
         sources = {f'unit_{unit}.cpp': (Path(generated) / f'unit_{unit}.cpp').read_text()
-                   for unit in ('0001', '0005', '0006', '0007', '0008', '000C', '0073', '00B5')}
+                   for unit in ('0001', '0005', '0006', '0007', '0008', '000C', '000E', '0011', '0012', '0073', '00B5')}
         ui.validate_page_aot(profile, sources)
         # The widget runtime attachment/enter and selector are contiguous real
         # consumers. Their complete source digest is checked separately below.
@@ -80,7 +88,19 @@ class NativeSystemPageTests(unittest.TestCase):
             ('00B5', 0x3d7064, 0x3d71a0): '5ef2cf891b5f28b518012fd8e29562a154100ebc755ab287a6a22f5a0bbca138',
             ('00B5', 0x3d7350, 0x3d7508): '530415004fa586c04018cf07440db4aa5c39360c5dc60bf3d2f788c2ff370c6c',
         }
-        for (unit, begin, end), digest in font_pins.items():
+        # Keep the original confirm/update -> settings -> group RPC and ADX
+        # handle-volume producers intact. The fixture observes their payloads.
+        audio_pins = {
+            ('000E', 0x1396c8, 0x139750): '530a187d7dd3f6841d61773c890d4d908cfeba7802735cf588b58fff526472b5',
+            ('0011', 0x144de0, 0x144e98): 'a5ff8ade7b5f9902360af61c383eed1fd3123faaf09025916ebd5ac82c285b75',
+            ('0011', 0x146108, 0x146188): 'bc09332e155e43e4cd79d7107d6784e39d0cbe217e5bd1e2189772e41077d465',
+            ('0012', 0x148894, 0x148a24): 'cd574ed1f9734d7d78a3e5eeccc2ab65e1c05c2bdf7dccdf9a53a5892090734d',
+            ('0012', 0x149470, 0x1495f8): '1faf1c13a6ea18c1c437396fb9f1c12b1511822bd4e0bcaa589b4331c62cf52b',
+            ('0012', 0x148628, 0x148740): 'f0a2d5dda7a390e085746ce9e53e0942669c98913095e8ac32bdcc9ecfad0f87',
+        }
+        for unit, begin, end in audio_pins:
+            spans.setdefault(unit, []).append((begin, end))
+        for (unit, begin, end), digest in (font_pins | audio_pins).items():
             text = sources[f'unit_{unit}.cpp']
             body = text[text.index(f'L_{begin:08X}:\n'):text.index(f'L_{end:08X}:\n')]
             body = body.replace('    if (ps2::at1_text::observe(c, 0x00131440u)) return;\n', '')
@@ -92,7 +112,10 @@ class NativeSystemPageTests(unittest.TestCase):
             # font provider; the legacy classifier remains an isolated control.
             header += '\nnamespace ps2::at1_text { bool observe(Cpu &, std::uint32_t) { return false; } }\n'
             helpers = (ROOT / 'upstream/runtime/runtime/include/ps2/generated.hpp').read_text()
-            header += '\nnamespace ps2 {\n' + re.search(r'^inline void set32\([^\n]+\n', helpers, re.M).group() + '}\n'
+            set32 = re.search(r'^inline void set32\([^\n]+\n', helpers, re.M)
+            compare = re.search(r'^inline void fpu_compare\(.*?^}\n', helpers, re.M | re.S)
+            assert set32 is not None and compare is not None
+            header += '\nnamespace ps2 {\n' + set32.group() + compare.group() + '}\n'
             header += '\nnamespace gen {\nusing namespace ps2;\nconstexpr unsigned kMaxDepth = 192;\n'
             unit_ids = set()
             for unit, ranges in spans.items():
@@ -124,8 +147,13 @@ class NativeSystemPageTests(unittest.TestCase):
             build = subprocess.run(command, text=True, capture_output=True, timeout=90)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             run_command = [str(binary), str(elf), str(output / 'player-settings.ini')]
+            if volume_only:
+                run_command.append('--volume-only')
             run = subprocess.run(run_command, text=True, capture_output=True, timeout=60)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            if volume_only:
+                self.assertEqual(run.stdout, 'Original BGM and SE dispatch independently to the synth RPC and active ADX handle\n')
+                return
             result = json.loads(run.stdout)
             self.assertTrue(result['original_stack_restored'])
             self.assertTrue(result['original_template_unchanged'])
@@ -179,7 +207,8 @@ class NativeSystemPageTests(unittest.TestCase):
             self.assertEqual(ui.inventory(Path(generated)), raw_before)
             self.assertEqual(ui.inventory(folder), before['files'])
             changed = {p for p, digest in receipt['files'].items() if digest != before['files'][p]}
-            self.assertEqual(changed, {'unit_0005.cpp', 'unit_000C.cpp', 'unit_0073.cpp'})
+            self.assertEqual(changed, {'unit_0005.cpp', 'unit_000C.cpp', 'unit_0026.cpp', 'unit_0027.cpp',
+                                       'unit_006E.cpp', 'unit_0073.cpp', 'unit_0076.cpp', 'unit_0085.cpp'})
             original = (output / 'unit_0073.cpp').read_text()
             original = original.removeprefix(ui.system_widget_prefix(receipt['system_widgets']['binding']))
             original = original.removeprefix(ui.system_page_prefix(receipt['system_page']['binding']))
@@ -192,12 +221,7 @@ class NativeSystemPageTests(unittest.TestCase):
             self.assertEqual(original, (folder / 'unit_0073.cpp').read_text())
             original_list = (output / 'unit_0005.cpp').read_text().removeprefix('#include "at1_system_menu.hpp"\n')
             original_list = original_list.removeprefix(ui.system_page_prefix(receipt['system_page']['binding']))
-            self.assertEqual(original_list.count(ui.native_list_insertion()), 1)
-            original_list = original_list.replace(ui.native_list_insertion(), '', 1)
-            original_list = original_list.replace(ui.root_sprite_insertion(), '', 1)
-            original_list = original_list.replace(ui.root_arrow_insertion(), '', 1)
-            original_list = original_list.replace(ui.root_meter_insertion(), '', 1)
-            self.assertEqual(original_list, (folder / 'unit_0005.cpp').read_text())
+            self.assertEqual(ui.native_list_original(original_list), (folder / 'unit_0005.cpp').read_text())
 
 
 if __name__ == '__main__':

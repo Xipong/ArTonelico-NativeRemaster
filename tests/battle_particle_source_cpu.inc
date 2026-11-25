@@ -48,7 +48,7 @@ bool Ring::try_post(Type type,std::uint32_t a,std::uint32_t b,const void *data,s
     const auto cmd=*static_cast<const scene::Command *>(data);
     auto stamp=scene::source_stamp(frame_count());
     if (wrong_layout) ++stamp.layout;
-    assert(cmd.requires_receipt);
+    assert(cmd.requires_receipt && cmd.cutover==scene::Cutover::battle_particle);
     ++posted;
     if (batch_author) order.push_back(0);
     scene::receive(cmd,stamp,[](const auto &work) {
@@ -179,6 +179,7 @@ int main(int argc,char **argv) {
             const auto &draw=std::get<model::ImageQuad>(staged->passes[0]);
             assert(draw.image==binding::eff1_id && draw.material.rgb_weight==255 &&
                    draw.material.blend==model::Material::Blend::modulated_add_rgb && !draw.material.depth_write);
+            assert(!draw.scissor && "battle particle projected a second 4:3 scissor over the world");
             for (unsigned i=0;i<4;++i) {
                 const auto &v=draw.vertices[i];
                 const auto pos=packet+64+32*i;

@@ -115,6 +115,10 @@ int main() {
         page::write<std::uint64_t>(owner-16,b.update_caller);
         check(page::update_page(u,b));check(u.r[2].d[0]==0);
     };
+    const auto write_page=[&]{
+        const auto model=at1::pc_settings::build(host,0);
+        for(unsigned i=0;i<model.rows.size();++i)page::string(h,i+1,model.rows[i].c_str());
+    };
     draw();check(!transport.click(10,20000,20000,false).owned); // draw is not presentation
     seal();check(co.owner()==ps2::at1_desktop_pointer::Owner::pc_page);
     ps2::at1_input_prompts::accepted_input(ps2::at1_input_prompts::Device::playstation);
@@ -134,8 +138,7 @@ int main() {
     check(page::host_complete(request,host,true));update();
     check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
     check(!desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
-    const auto display=at1::pc_settings::build(host,0);
-    for(unsigned i=0;i<5;++i)page::string(h,i+1,display.rows[i].c_str());
+    write_page();
     for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,3>{{{0,page::Command::aspect},{1,page::Command::render_percent},{3,page::Command::language}}}) {
         draw();seal();click(row);update();check(page::host_take(request)&&request.command==command&&request.step==1);
         check(page::host_complete(request,host,true));update();
@@ -143,28 +146,40 @@ int main() {
     draw();seal();click(2);update();check(page::host_take(request)&&request.command==page::Command::advanced);
     host.audio=false;page::host_publish(host);check(!page::pointer_live());
     check(page::host_complete(request,host,true));update();
-    const auto advanced=at1::pc_settings::build(host,0);
-    for(unsigned i=0;i<7;++i)page::string(h,i+1,advanced.rows[i].c_str());
-    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,4>{{{0,page::Command::cursor},{1,page::Command::display},{2,page::Command::present_mode},{3,page::Command::frame_latency}}}){
+    write_page();
+    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,4>{{{0,page::Command::cursor},{1,page::Command::interpolation_hz},{2,page::Command::present_mode},{3,page::Command::frame_latency}}}){
         draw();seal();click(row);update();check(page::host_take(request)&&request.command==command);
         check(page::host_complete(request,host,true));update();
     }
+    draw();seal();click(6);update();check(page::host_take(request)&&request.command==page::Command::basic);
+    host.advanced=false;page::host_publish(host);check(!page::pointer_live());
+    check(page::host_complete(request,host,true));update();check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
+    write_page();
+    // Wall textures belong to Content packs, not Advanced display.
+    draw();seal();click(3);update();check(page::host_take(request)&&request.command==page::Command::display);
+    host.advanced=true;host.audio=true;host.packs_available=true;
+    check(page::host_complete(request,host,true));update();write_page();
+    draw();seal();click(4);update();check(page::host_take(request)&&request.command==page::Command::packs);
+    host.packs=true;
+    check(page::host_complete(request,host,true));update();write_page();
     draw();seal();
     host.walls_available=true;page::host_publish(host);check(!page::pointer_live());
-    const auto walls=at1::pc_settings::build(host,1);
-    page::string(h,2,walls.rows[1].c_str());
-    draw();seal();click(1);update();
+    write_page();
+    draw();seal();click(4);update();
     check(page::host_take(request)&&request.command==page::Command::wall_textures);
     check(page::host_complete(request,host,true));update();
     draw();seal();
-    const auto &wall_row=page::pointer_shown.bounds[1];
+    const auto &wall_row=page::pointer_shown.bounds[4];
     const int wx=int(std::int64_t(wall_row[0]+wall_row[2])*65536/(2*pu*640));
     const int wy=int(std::int64_t(wall_row[1]+wall_row[3])*65536/(2*pu*448));
     check(transport.wheel(ps2::pc_frame,wx,wy,-1).owned);update();
     check(page::host_take(request)&&request.command==page::Command::wall_textures&&request.step==-1);
     check(page::host_complete(request,host,true));update();
+    draw();seal();click(6);update();check(page::host_take(request)&&request.command==page::Command::packs_back);
+    host.packs=false;
+    check(page::host_complete(request,host,true));update();write_page();
     draw();seal();click(6);update();check(page::host_take(request)&&request.command==page::Command::basic);
-    host.advanced=false;page::host_publish(host);check(!page::pointer_live());
+    host.advanced=false;host.audio=false;page::host_publish(host);check(!page::pointer_live());
     check(page::host_complete(request,host,true));update();check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
     for(unsigned i=0;i<9;++i)page::string(h,i,lines[i]);
     // Audio is a third semantic view, with its own stale-surface/keyboard lease.
@@ -172,23 +187,21 @@ int main() {
     host.audio=true;page::host_publish(host);check(!page::pointer_live());
     check(page::host_complete(request,host,true));update();check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
     check(!desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
-    const char* audio[]{"  Master volume: 100%","  Audio: Direct","  Background: Mute","  Output (restart): Named","  More audio settings"};
+    const char* audio[]{"  Basic settings","  Audio: Direct","  Background: Mute","  Output (restart): Named","  More audio settings"};
     for(unsigned i=0;i<5;++i)page::string(h,i+1,audio[i]);
-    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,4>{{{0,page::Command::master_volume},{1,page::Command::audio_mode},{2,page::Command::background_audio},{3,page::Command::audio_output}}}){
+    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,3>{{{1,page::Command::audio_mode},{2,page::Command::background_audio},{3,page::Command::audio_output}}}){
         draw();seal();click(row);update();check(page::host_take(request)&&request.command==command);
         check(page::host_complete(request,host,true));update();
     }
-    const std::array editable{page::Command::master_volume,page::Command::audio_mode,page::Command::background_audio,page::Command::audio_output};
+    const std::array editable{page::Command::audio_mode,page::Command::background_audio,page::Command::audio_output};
     for(unsigned row=0;row<7;++row)for(int step:{-1,1}){
         draw();seal();const auto &r=page::pointer_shown.bounds[row];
         const int x=int(std::int64_t(r[0]+r[2])*65536/(2*pu*640)),y=int(std::int64_t(r[1]+r[3])*65536/(2*pu*448));
         check(transport.wheel(ps2::pc_frame,x,y,step).owned);update();
-        const bool changed=page::host_take(request);check(changed==(row<4));
+        const bool changed=page::host_take(request);check(changed==(row>0&&row<4));
         if(changed){
-            check(request.command==editable[row]&&request.step==step);
-            if(row==0)host.master_volume=step<0?95:100;
+            check(request.command==editable[row-1]&&request.step==step);
             check(page::host_complete(request,host,true));update();
-            if(row==0)page::string(h,1,at1::pc_settings::build(host,0).rows[0].c_str());
         }
     }
     const auto write_audio_page=[&]{

@@ -533,6 +533,26 @@ int simulation_main() {
               "all WASAPI blocks before the 130 ms producer resumes contain PCM",
               fmt("%.0f padded frames", static_cast<double>(after.silence - before.silence)));
     }
+    {
+        // The producer has not reported a frame gap yet. At the missed
+        // deadline the queue fits a plain callback, but not a WSOLA step.
+        SoundPipe pipe(on);
+        constexpr std::size_t block = 1024, batch = 32, initial = 98 * batch;
+        const Frames tone = sine(440, initial);
+        Frames out(block * 2);
+        for (std::size_t i = 0; i < initial; i += batch) pipe.push(tone.data() + i * 2, batch, 0.0);
+        pipe.frame(0.0);
+        pipe.render(out.data(), block, 0.0);
+        pipe.render(out.data(), block, double(block) / kRate);
+        const auto before = pipe.stats();
+        check(before.played == 2 * block && pipe.queued_ms() * (kRate / 1000.0) == initial - 2 * block,
+              "cold producer pause leaves enough PCM for exactly one more callback");
+        pipe.render(out.data(), block, 2.0 * block / kRate);
+        const auto after = pipe.stats();
+        check(after.played == before.played + block && after.silence == before.silence && after.dry == before.dry &&
+              std::equal(out.begin(), out.end(), tone.begin() + 4 * block),
+              "a missed producer deadline must not silence a callback that fits in plain PCM");
+    }
     // A single pause can empty part of the queue without making the producer
     // persistently slow. Once it has refilled, a slow tempo ramp must not make
     // the emulation wait through several extra device blocks per frame.

@@ -131,6 +131,11 @@ inline std::optional<FrameReplay> prepare(std::span<const Reg128> stream, Frame 
         if (why) *why = {"draw-state",0,{packet->tex0,0},{}};
         return {};
     }
+    if (frame.subtitle_track) {
+        const auto g = geometry(frame.record);
+        subtitles::apply(*frame.subtitle_track,frame.record,frame.source_picture,frame.source_rate,
+                         g.decoded_width(),g.decoded_height(),frame.pixels,retail_movie(frame.record)->card_outline);
+    }
     if (why) why->stage = "material";
     if (auto image = materials.take(frame)) return FrameReplay{std::move(image),geometry(frame.record)};
     return {};

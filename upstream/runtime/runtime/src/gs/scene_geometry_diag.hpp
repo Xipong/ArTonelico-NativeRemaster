@@ -14,6 +14,8 @@ struct Trailer {
 };
 static_assert(std::is_trivially_copyable_v<Trailer>);
 const Hooks *hooks() noexcept;
+// Called once at Path3 entry, before the original ordering gate. collect is
+// valid only immediately after that entry when the gate accepts the transfer.
 bool scratch(const std::uint8_t *, std::uint32_t qwc) noexcept;
 std::optional<Trailer> collect(const std::uint8_t *, std::uint32_t qwc) noexcept;
 void discard(Trailer) noexcept;

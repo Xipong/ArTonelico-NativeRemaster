@@ -63,7 +63,7 @@ READER_FILES = ('README-launcher.md', 'docs/player/steam-deck.md', 'docs/build/p
                 'docs/player/native-resource-selection.md', 'config/resource-pack.example.at1pack')
 TEXT_NATIVE_FILES = ('at1_text_bootstrap.cpp', 'at1_text_overlay.cpp', 'at1_text_bootstrap.hpp', 'at1_text_overlay.hpp', 'at1_text_flow.hpp')
 RU_NATIVE_FILES = ('at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp',
-                   'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
+                   'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_help_layout.hpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
                    'at1_input_prompts.hpp', 'at1_input_prompts.cpp', 'at1_text_layout.hpp')
 SYSTEM_UI_FILES = ('at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_ui_coordinates.hpp', 'at1_window_ui.hpp', 'at1_pc_settings_model.hpp')
 SYSTEM_NATIVE_FILES = (*SYSTEM_UI_FILES, 'at1_native_ui_bridge.hpp')
@@ -92,7 +92,7 @@ SLICE_NATIVE_FILES = ('at1_native_resources.hpp', 'at1_native_resources.cpp', 'a
                       'at1_resource_manifest.hpp', 'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_resource_package.hpp', 'at1_resource_package.cpp', 'at1_resource_file.hpp', 'at1_resource_file.cpp', 'at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp','at1_audio_codec.hpp', 'at1_audio_trace.hpp','at1_audio_loop_contract.hpp',
                       'at1_audio_guest_read.inc', 'at1_audio_trace.inc', 'at1_audio_replacement.inc', 'at1_audio_loop.inc', 'at1_audio_adx.inc',
                       *(name for group in SLICE_OPTIONAL_GROUPS for name in group))
-SLICE_TOOLS = ('tools/instrument_model_resource_units.py', 'tools/instrument_hse_owner_units.py', 'tools/instrument_hse_dma_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_audio_units.py', 'tools/build_native_resources.py',
+SLICE_TOOLS = ('tools/instrument_model_resource_units.py', 'tools/instrument_hse_owner_units.py', 'tools/instrument_hse_dma_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_audio_units.py', 'tools/instrument_effect_asset_units.py', 'tools/build_native_resources.py',
                'tools/build_windows.py', 'tools/verify_ru_source_build.py', 'tools/instrument_fastboot_units.py',
                'tools/instrument_text_units.py', 'tools/artonelico_resources.py',
                'tools/resource_profile.py', 'tools/asset_registry.py', 'tools/game_source_bindings.py',
@@ -198,6 +198,10 @@ RU_OPENING_EDITS_LIMIT = 4 << 20
 RU_OPENING_EDITS_DOC = 'localization/EDITABLE_DIALOGUE.md'
 PC_SETTINGS_TEXT_HEADER = 'native/at1_pc_settings_text.hpp'
 PC_SETTINGS_TEXT_SAMPLE = 'localization/pc-settings.lang'
+CAMPAIGN_TARGETS = ('localization/ru-campaign/story.targets.json', 'localization/ru-campaign/ui.targets.json')
+CAMPAIGN_COMPILER = 'tools/compile_campaign_targets.py'
+CAMPAIGN_SOURCE_FILES = (*CAMPAIGN_TARGETS, 'localization/ru-campaign/README.md', CAMPAIGN_COMPILER,
+                         'tools/compile_native_text_overlay.py', 'tools/compile_native_ui_text.py')
 PC_SETTINGS_TEXT_GUIDE = 'docs/ui/settings/native-pc-settings-model.md'
 RU_BATTLE_TEXT = 'localization/ru-opening/battle.at1text'
 RU_BATTLE_TEXT_HEADER = 'native/at1_battle_text.hpp'
@@ -856,6 +860,22 @@ def add_source_tree(payload: Payload, root: Path, identity: dict, prefix: str):
         if non_source_member(name):
             fail('non-source upstream member: ' + name)
         payload.file(root, name, prefix + '/' + name)
+
+
+def campaign_source_files(present, read):
+    if not any(present(name) for name in (*CAMPAIGN_TARGETS, CAMPAIGN_COMPILER)):
+        return ()  # historical SOURCE packages predate authored campaign targets
+    if not all(present(name) for name in CAMPAIGN_SOURCE_FILES):
+        fail('campaign SOURCE requires both authored targets and their compiler and README')
+    # Always use the verifier's local trusted compiler, never code from the ZIP.
+    # API callers may have imported the exporter without tools on sys.path.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from compile_campaign_targets import validate_authored_targets
+    finally:
+        sys.path.pop(0)
+    validate_authored_targets(*(decode_json(read(name), name) for name in CAMPAIGN_TARGETS))
+    return CAMPAIGN_SOURCE_FILES
 
 
 def add_project_sources(payload: Payload, project: Path, *, exclude=()):
@@ -1585,6 +1605,10 @@ def prepare(args):
         if any('native/' + n in canonical_sources for n in NAME_NATIVE_FILES):
             for name in name_source_tools(lambda name: contained(args.project, name).read_bytes()):
                 contained(args.project, name)
+        for name in campaign_source_files(
+                lambda n: (args.project / n).exists() or (args.project / n).is_symlink(),
+                lambda n: contained(args.project, n).read_bytes()):
+            payload.file(args.project, name)
         add_project_sources(payload, args.project, exclude={'config/gs-portable-source-binding.json', 'config/gs-external-source-binding.json'})
         add_source_tree(payload, args.runtime_source, runtime, 'upstream/runtime')
         # The docs provide a direct CMake recipe for these patched trees: no .git,
@@ -1712,7 +1736,7 @@ def verify_native_profile(archive, manifest, names, required):
             fail('archive native producer receipt binding mismatch: ' + mode)
         # Specialized producer records below must bind the very same script
         # and receipt; deleting them cannot turn a current build into a partial one.
-        if mode in ('resource', 'audio'):
+        if mode in ('resource', 'audio', 'authored_effect'):
             record = provenance.get('native_slices', {}).get(mode, {})
         elif mode == 'texture_label':
             record = provenance.get('texture_label_hooks', {})
@@ -2218,7 +2242,11 @@ def verify_archive(path: Path) -> dict:
                     required.add(BUNDLED_ART_TOOL)
             canonical = manifest['provenance'].get('canonical_native_sources', {})
             authored_catalogs = {PC_SETTINGS_TEXT_SAMPLE} if PC_SETTINGS_TEXT_HEADER in canonical else set()
-            if any(non_source_member(n) or (n.startswith('localization/') and Path(n).suffix != '.md'
+            campaign = campaign_source_files(names.__contains__, archive.read)
+            if campaign:
+                authored_catalogs.update(CAMPAIGN_TARGETS)
+                required.update(campaign)
+            if any(non_source_member(n) or (n.casefold().startswith('localization/') and Path(n).suffix != '.md'
                                             and n not in authored_catalogs) for n in names):
                 fail('non-source archive member')
             required.update(name_source_tools(lambda name: archive.read(name) if name in names else b''))
@@ -2367,7 +2395,7 @@ def verify_archive(path: Path) -> dict:
                     fail('native slice CMake consumer missing')
             else:
                 record = provenance.get('native_slices')
-                if not isinstance(record,dict) or set(record)!={'format','resource','audio','decoder_sources'} or record['format']!='at1-native-slices-v1':
+                if not isinstance(record,dict) or set(record)!={'format','resource','audio','authored_effect','decoder_sources'} or record['format']!='at1-native-slices-v1':
                     fail('native slice producer inventory missing')
                 if set(record.get('decoder_sources',{}))!=set(ADX_SOURCES) or any(
                     record['decoder_sources'][n].get('sha256')!=bound[n] for n in ADX_SOURCES):
@@ -2396,6 +2424,19 @@ def verify_archive(path: Path) -> dict:
                             or (previous is not None and transform.get('input',{}).get('files')!=previous)):
                         fail('native slice archive transform receipt mismatch: '+mode)
                     previous = {**transform['files'],filename:manifest['files'][member]['sha256']}
+                builder = build_helper()
+                authored = builder.authored_instrumenter()
+                member = 'diagnostics/build/' + authored.RESULT
+                if previous is not None and member in names:
+                    transform = decode_json(archive.read(member), 'authored effect receipt')
+                    units = transform.get('units')
+                    if (transform.get('format') != authored.FORMAT or transform.get('slice') != authored.PRODUCTION
+                            or transform.get('elf_sha256') != provenance.get('accepted_elf_sha256')
+                            or not isinstance(units, dict) or set(units) != authored.units_for(authored.PRODUCTION)
+                            or record['authored_effect'].get('units') != units):
+                        fail('native authored effect archive transform receipt mismatch')
+                    previous = {**builder.authored_transition_units(previous, units),
+                                authored.RESULT: manifest['files'][member]['sha256']}
         verify_texture_labels(archive, manifest, names, required, previous)
         hd = 'native_hd' in provenance or HD_SAMPLING_SOURCE in canonical or any(
             public in canonical or public in names or staged in bound

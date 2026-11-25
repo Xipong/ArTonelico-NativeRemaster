@@ -66,6 +66,7 @@ public:
     bool bind_encounter_cold_boot(std::span<const std::uint8_t> elf, std::string &error);
     bool enabled() const noexcept { return enabled_; }
     bool try_scene_side_clip(Cpu &, bool (*replay)(Cpu &, SceneClipStage &) noexcept) noexcept;
+    void finish_scene_side_clip(Cpu &) noexcept;
     // 157394 has already projected the four original vertices. Only its
     // decorative-list X rejection may proceed to the unchanged GIF writer.
     bool native_decor_quad_visible(const Cpu &) noexcept;

@@ -54,10 +54,10 @@ Pipe *g_pipe=&pipe_state;
 /*SETTER*/
 int main(int argc,char **argv){
     assert(argc==2);
-    g_live_video.width=1280;g_live_video.height=720;g_live_video.fps=60;g_live_video.master_volume=100;
+    g_live_video.width=1280;g_live_video.height=720;g_live_video.fps=60;
     host_presentation::boundary.configure(60);
     const auto now=host_presentation::Clock::now();assert(host_presentation::boundary.begin(now));
-    auto target=g_live_video;target.width=1920;target.height=1080;target.fps=144;target.cursor=150;target.audio_mode=1;target.audio_background=1;target.master_volume=40;
+    auto target=g_live_video;target.width=1920;target.height=1080;target.fps=144;target.cursor=150;target.audio_mode=1;target.audio_background=1;
     target.widescreen=true;target.render_percent=150;target.present_mode=2;target.frame_latency=3;
     assert(host_presentation::interpolation_hz()==0);
     target.interpolation_hz=240;
@@ -66,7 +66,7 @@ int main(int argc,char **argv){
     assert(!set_player_video(target,error));
     assert(window.width==1280&&window.height==720&&!window.fullscreen);
     assert(g_live_video.fps==60&&g_cursor.scale==0&&cursor_updates==0&&pipe_state.requests==0&&pipe_state.mute_requests==0);
-    assert(pipe_state.volume==100&&g_live_video.master_volume==100);
+    assert(pipe_state.volume==100);
     assert(!host_presentation::boundary.ready(now)); // failed change did not rearm cap
     error.clear();target.fullscreen=true;reject_fullscreen=1;
     assert(!set_player_video(target,error)); // resize succeeded, entering fullscreen failed
@@ -84,7 +84,7 @@ int main(int argc,char **argv){
     assert(!g_live_video.widescreen&&g_live_video.render_percent==150);
     assert((ps2::gpu==ps2::NativePlan{3840,2160,150,2,3}));
     assert(pipe_state.requests==1&&!pipe_state.adaptive&&pipe_state.mute_requests==1&&pipe_state.muted);
-    assert(pipe_state.volume==40&&g_live_video.master_volume==40);
+    assert(pipe_state.volume==100);
     auto before=g_live_video;
     target.width=2560;target.height=1440;reject_size=1;error.clear();
     assert(!set_player_video(target,error)); // fullscreen exit succeeded, resize clamped
@@ -155,7 +155,7 @@ int main(int argc,char **argv){
 
 def test_renderer_refuses_unsupported_preview_before_mutating_swapchain(tmp_path):
     source = (ROOT / 'upstream/runtime/runtime/src/gs/gpu/gpu.cpp').read_text()
-    helpers = source[source.index('constexpr std::array kWindowPresentModes'):source.index('static bool prepare_surface(const SurfaceTarget &target) {')]
+    helpers = source[source.index('constexpr std::array kWindowPresentModes'):source.index('// Physical storage belongs to the configured drawable')]
     transaction = source[source.index('const char *configure_window_video('):source.index('bool has_surface()')]
     code = r'''
 #include "ps2/native_video.hpp"
@@ -168,7 +168,7 @@ def test_renderer_refuses_unsupported_preview_before_mutating_swapchain(tmp_path
 #include <string>
 namespace native_video=ps2::native_video;
 WGPULimits g_video_limits=WGPU_LIMITS_INIT;
-int drains=0, configs=0, g_boot_present_request=0, g_render_percent=100;
+int drains=0, configs=0, prepares=0, g_boot_present_request=0, g_render_percent=100;
 unsigned g_surface_width=2560,g_surface_height=1440,g_frame_latency=0;
 unsigned g_raster_seal=43; // only lifetime invalidation is in scope in this fixture
 auto g_present_mode=WGPUPresentMode_Mailbox;
@@ -178,6 +178,10 @@ struct { bool widescreen=true; } g_options;
 namespace tiles { bool is_owner=true; bool owner(){return is_owner;} }
 namespace post { void drain(){++drains;if(lose_on_drain)g_device_lost=true;} }
 void configure_surface(){++configs;assert(drains==configs);}
+void prepare_dense_classic(unsigned w,unsigned h,int percent) {
+    assert(w==g_surface_width && h==g_surface_height && percent==g_render_percent);
+    ++prepares;
+}
 const char *present_mode_name(WGPUPresentMode){return "test";}
 bool surface_capabilities(bool,WGPUSurfaceCapabilities &caps){
     static constexpr WGPUPresentMode modes[]={WGPUPresentMode_Fifo,WGPUPresentMode_Mailbox};
@@ -206,7 +210,7 @@ int main(){
     tiles::is_owner=false;
     assert(configure_window_video(2560,1440,125,0,0));
     tiles::is_owner=true;
-    assert(!configs&&!drains&&g_render_percent==100&&g_present_mode==WGPUPresentMode_Mailbox&&g_raster_seal==43);
+    assert(!configs&&!drains&&!prepares&&g_render_percent==100&&g_present_mode==WGPUPresentMode_Mailbox&&g_raster_seal==43);
     assert(!configure_window_video(2560,1440,125,0,0));
     assert(g_raster_seal==0);
     assert(g_render_percent==125&&!configs&&!drains); // scale does not reopen swapchain
@@ -216,12 +220,75 @@ int main(){
     assert(configs==2&&g_present_mode==WGPUPresentMode_Mailbox&&g_frame_latency==0&&g_render_percent==100);
     lose_on_drain=true;
     assert(configure_window_video(1280,720,125,1,1));
-    assert(drains==3&&configs==2&&g_surface_width==2560&&g_frame_latency==0&&g_render_percent==100);
+    assert(drains==3&&configs==2&&prepares==3&&g_surface_width==2560&&g_frame_latency==0&&g_render_percent==100);
 }
 '''
     cpp = tmp_path / 'window_gpu.cpp'
     cpp.write_text(code.replace('/*HELPERS*/', helpers).replace('/*TRANSACTION*/', transaction))
     exe = tmp_path / 'window_gpu'
+    subprocess.run(['g++', '-std=c++20', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
+                    '-I' + str(ROOT / 'tests/vendor/wgpu-native/include'), str(cpp), '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
+
+
+def test_classic_storage_prepares_one_bounded_buffer_for_actual_drawable(tmp_path):
+    source = (ROOT / 'upstream/runtime/runtime/src/gs/gpu/gpu.cpp').read_text()
+    extent = source[source.index('static std::uint64_t scene_copy_pitch('):source.index('static bool window_scene_extents_fit(std::uint32_t width, std::uint32_t height, int percent) {')]
+    prepare = source[source.index('static void prepare_dense_classic('):source.index('static bool prepare_surface(const SurfaceTarget &target) {')]
+    code = r'''
+#include "ps2/native_video.hpp"
+#include <webgpu/webgpu.h>
+#include <algorithm>
+#include <cassert>
+#include <memory>
+namespace native_video=ps2::native_video;
+WGPULimits g_video_limits=WGPU_LIMITS_INIT;
+bool g_pc_scene=true,g_raster_native=true, valid=true;
+WGPUDevice g_device{};
+unsigned allocations, frees, drains;
+std::uint64_t bytes;
+WGPUStringView view(const char *s){return {s,WGPU_STRLEN};}
+struct DenseEffectTarget {
+    WGPUBuffer pixels{};
+    std::uint32_t width{},height{},pitch{},depth_at{};
+    ~DenseEffectTarget(){frees+=bool(pixels);}
+};
+std::shared_ptr<DenseEffectTarget> g_dense_classic_pool;
+struct ShaderStartupScopes { bool finish(){return valid;} };
+namespace post { void drain(){++drains;} }
+extern "C" WGPUBuffer wgpuDeviceCreateBuffer(WGPUDevice,const WGPUBufferDescriptor *desc){
+    assert(desc->usage==(WGPUBufferUsage_Storage|WGPUBufferUsage_CopySrc));
+    bytes=desc->size;
+    return reinterpret_cast<WGPUBuffer>(++allocations);
+}
+/*EXTENT*/
+/*PREPARE*/
+int main(){
+    g_video_limits.maxTextureDimension2D=8192;
+    g_video_limits.maxStorageBufferBindingSize=g_video_limits.maxBufferSize=256u<<20;
+    prepare_dense_classic(2560,1440,125); // exact G drawable/scale
+    const auto packed=g_dense_classic_pool;
+    assert(packed && packed->width==2400 && packed->height==1800 && packed->pitch==2432);
+    assert(packed->depth_at==2432u*1800u && bytes==8ull*packed->depth_at);
+    prepare_dense_classic(2560,1440,125);
+    assert(g_dense_classic_pool==packed && allocations==1 && drains==1);
+    g_video_limits.maxStorageBufferBindingSize=18u<<20;
+    prepare_dense_classic(1920,1080,150); // only the single color plane fits
+    const auto color=g_dense_classic_pool;
+    assert(color && color!=packed && !color->depth_at && bytes==4ull*color->pitch*color->height);
+    assert(frees==0 && allocations==2); // earlier queued users retain the old buffer
+    valid=false; // an error handle is not publishable
+    prepare_dense_classic(1280,720,125);
+    assert(!g_dense_classic_pool && allocations==3 && drains==3 && frees==1);
+    g_video_limits.maxStorageBufferBindingSize=32;
+    prepare_dense_classic(1920,1080,125);
+    assert(!g_dense_classic_pool && allocations==3);
+}
+'''
+    cpp = tmp_path / 'classic_storage.cpp'
+    cpp.write_text(code.replace('/*EXTENT*/', extent).replace('/*PREPARE*/', prepare))
+    exe = tmp_path / 'classic_storage'
     subprocess.run(['g++', '-std=c++20', '-Wall', '-Wextra', '-Werror',
                     '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
                     '-I' + str(ROOT / 'tests/vendor/wgpu-native/include'), str(cpp), '-o', str(exe)], check=True)

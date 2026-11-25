@@ -17,7 +17,7 @@
 namespace ps2::at1_text::font_backend {
 namespace {
 bool owned_scalar(char32_t c) {
-    return (c >= 0x410 && c <= 0x44f) || c == 0x401 || c == 0x451 || c == 0x2026 || (c >= 0x20 && c <= 0x7e);
+    return (c >= 0x410 && c <= 0x44f) || c == 0x401 || c == 0x451 || c == 0x2026 || c == 0x2116 || (c >= 0x20 && c <= 0x7e);
 }
 #ifdef _WIN32
 using Bytes = std::vector<std::uint8_t>;
@@ -193,7 +193,22 @@ struct Session {
             return true;
         }
         constexpr UINT flags = GGO_GRAY8_BITMAP | GGO_GLYPH_INDEX;
-        const auto bytes = GetGlyphOutlineW(dc, index, flags, &gm, 0, nullptr, &matrix);
+        auto outline_size = [&] { return GetGlyphOutlineW(dc, index, flags, &gm, 0, nullptr, &matrix); };
+        auto bytes = outline_size();
+        if constexpr (Scale == 1) {
+            if (c == U'№' && bytes != GDI_ERROR) {
+                // PT Serif Caption's № is wider than the guest cell at its
+                // shipped em. Fit only this outline horizontally; preserve
+                // the selected face, its vertical metrics and the pen inset.
+                const int bearing = config.proportional ? int(gm.gmptGlyphOrigin.x) + pen_inset : 0;
+                const int width = std::max(int(gm.gmCellIncX), int(gm.gmBlackBoxX) + bearing);
+                if (width > side) {
+                    // Leave one pixel for GDI's integral metrics rounding.
+                    matrix.eM11 = {WORD((side - 1) * 65536u / unsigned(width)), 0};
+                    bytes = outline_size();
+                }
+            }
+        }
         if (bytes == GDI_ERROR || !bytes || bytes > 65536) { error = "unavailable glyph outline"; return false; }
         const int x = config.proportional ? int(gm.gmptGlyphOrigin.x) + pen_inset : (side - int(gm.gmBlackBoxX)) / 2;
         int y = config.baseline - gm.gmptGlyphOrigin.y;
@@ -240,7 +255,7 @@ bool rasterize(char32_t c, const NativeFontConfig &font, Tile &out, std::string 
                NativeGlyphMetrics *metrics, int pen_inset) {
     out.fill(0);
     error.clear();
-    if (!owned_scalar(c)) { error = "not a Russian/printable ASCII glyph"; return false; }
+    if (!owned_scalar(c)) { error = "not an owned Russian/ASCII/punctuation glyph"; return false; }
 #ifdef _WIN32
     // Thread-local HDC ownership, bounded to one configuration; no global lock,
     // installed-font mutation, unbounded glyph map or default-Japanese work.

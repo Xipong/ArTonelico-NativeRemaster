@@ -382,6 +382,9 @@ def decor_quad_transform(files, emit=None):
                      'original_packet_writer': '001573F0'}}
 
 
+SCENE_CLIP_FINISH = f'    {SESSION}.finish_scene_side_clip(c);\n'
+
+
 def scene_clip_transform(files):
     """Compose the two authenticated visibility seams in the same AOT owner."""
     for unit, digest in SCENE_CLIP_UNITS.items():
@@ -443,6 +446,10 @@ def scene_clip_transform(files):
     if emit.count(at) != 1 or emit.count(anchor) != 1:
         raise ValueError('scene clip producer seam drift')
     result = INCLUDE + emit.replace(anchor, anchor + hook, 1).replace(at, helpers + '\n' + at, 1)
+    finish = label(hi)
+    if result.count(finish) != 1:
+        raise ValueError('scene clip projection seam drift')
+    result = result.replace(finish, finish + SCENE_CLIP_FINISH, 1)
     decor_emitted, decor_hooks = decor_quad_transform(files, result.encode())
     return decor_emitted, {'00157A30': {'unit': SCENE_CLIP_OWNER, 'kind': 'bounded original scene side clip',
                                         'units': SCENE_CLIP_UNITS, 'resume_on_accept': '00157AA8'},

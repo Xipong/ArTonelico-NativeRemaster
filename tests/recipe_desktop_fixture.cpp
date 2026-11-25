@@ -105,12 +105,13 @@ int main(int argc,char **argv){try{
  for(unsigned mode=1;mode<=4;++mode){fixture();setup_cpu();dispatch_mode=mode;bool fatal=false;
   try{kernel::set_recipe_pointer_focus(g_cpu,0x3132e8,R,1,10);}catch(...){fatal=true;}
   check(fatal&&stopped&&kernel::g_recipe_call,"partial setter was not fatal");}
- for(int mode:{3,4})for(int scroll:{0,4}){
-  birth_recipe(mode,scroll);present_recipe();click_recipe();auto before=dispatch_count;run_mapping();
+ for(unsigned held:{0u,0xffff0000u})for(int mode:{3,4})for(int scroll:{0,4}){
+  birth_recipe(mode,scroll);present_recipe();click_recipe();st32(0xadea28,held);auto before=dispatch_count;run_mapping();
   check(dispatch_count==before+1&&ld16(G+1088)==scroll+1&&ld16(F+28810)==10,"presented cell->ORIGINAL setter->ORIGINAL recipe mapping");
   check(run_input()==1,"ORIGINAL native selector did not accept recipe");
   stages.clear();g_cpu.r[19].w[0]=R;accept_native(g_cpu,0,0);check(stages==std::vector<int>{1},"ORIGINAL accepted stage consumer");
   check(run_input()!=1&&ld32(0xadea30)==0,"duplicate/global confirm");
+  check(ld32(0xadea28)==held,"Recipe changed the native held word");st32(0xadea28,0);
  }
  for(int failure=0;failure<23;++failure){
   birth_recipe();present_recipe(failure!=0);click_recipe(failure==1?301:40,failure==2?139:147);
@@ -123,7 +124,7 @@ int main(int argc,char **argv){try{
   if(failure==9){++tick;co.on_frame_submitted(ram(),tick);check(co.on_frame_presented(tick,true),"empty ACK");co.frame_boundary(ram());}
   if(failure==10){tick+=3;co.frame_boundary(ram());}
   if(failure==11)st16(L+20418,104);
-  if(failure==22)st32(0xadea28,0x20);
+  if(failure==22)st32(0xadea28,0xffff0020u);
   if(failure==20){setup_cpu();g_cpu.budget=191;mapping_native(g_cpu,0,0);}else run_mapping();
   if(failure==22){check(ld16(G+1088)==0,"held controller navigation lost arbitration");st32(0xadea28,0);}
   if(failure==21){g_cpu.r[19].w[0]=R;g_cpu.r[14].sw[0]=-1;seam_313558(g_cpu);}

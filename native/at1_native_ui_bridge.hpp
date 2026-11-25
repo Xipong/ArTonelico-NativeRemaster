@@ -7,6 +7,26 @@ struct Target {
     std::uint32_t bp{}, bw{}, left{}, top{}, right{}, bottom{};
     std::uint32_t psm = PSMCT32;
 };
+struct WriteRect {
+    unsigned left, top, right, bottom; // inclusive, as in GS SCISSOR
+    explicit operator bool() const { return left<=right && top<=bottom; }
+};
+// The canonical shader applies this scissor before sampling ink or touching
+// VRAM, independently of how the source pixels are encoded. Use after admit.
+inline WriteRect write_rect(const Target &target, const at1::native_ui::Canvas &canvas) {
+    const auto x=unsigned(at1::native_ui::target_x(canvas)), y=unsigned(canvas.y);
+    return {std::max(x,target.left),std::max(y,target.top),
+            std::min(x+at1::native_ui::target_width(canvas)-1,target.right),
+            std::min(y+canvas.height-1,target.bottom)};
+}
+template<class Visit> void for_each_write_page_run(const Target &target, WriteRect rect, Visit visit) {
+    // Admitted CT24/32 share 64x32 pages and have page-aligned, nonwrapping bases.
+    if (!rect) return;
+    for (unsigned row=rect.top/32; row<=rect.bottom/32; ++row) {
+        const auto base=std::uint64_t(target.bp)*256 + std::uint64_t(row*target.bw)*8192;
+        visit(base+std::uint64_t(rect.left/64)*8192,base+std::uint64_t(rect.right/64+1)*8192);
+    }
+}
 // Hardware adaptation stays here. The source's standalone PC UI owns white
 // source-over ink and no depth write, not the previous primitive's texture,
 // alpha-test, Z or blend state. Unknown target storage/masks/offsets refuse.
@@ -52,13 +72,11 @@ inline bool admit(const State &state, const at1::native_ui::Canvas &canvas, Targ
         const std::uint64_t clut_start = ((tex0 >> 37) & 0x3fffu) * 256;
         const std::uint64_t clut_end = clut_start + 8192;
         if (clut_end > kMemorySize) return refuse("source-clut-wrap");
-        const unsigned left = std::max(unsigned(x),next.left), right = std::min(unsigned(x)+width-1,next.right);
-        const unsigned top = std::max(unsigned(canvas.y),next.top), bottom = std::min(unsigned(canvas.y)+canvas.height-1,next.bottom);
-        if (left<=right && top<=bottom) for (unsigned row=top/32; row<=bottom/32; ++row) {
-            const auto first = std::uint64_t(next.bp)*256 + std::uint64_t(row*bw+left/64)*8192;
-            const auto end = first + std::uint64_t(right/64-left/64+1)*8192;
-            if (first<clut_end && clut_start<end) return refuse("source-clut-alias");
-        }
+        bool aliases=false;
+        for_each_write_page_run(next,write_rect(next,canvas),[&](auto first,auto end) {
+            aliases |= first<clut_end && clut_start<end;
+        });
+        if (aliases) return refuse("source-clut-alias");
     }
     for (auto pixel : canvas.rgba) if ((pixel >> 24) > 128) return refuse("opacity-domain");
     out = next; return true;

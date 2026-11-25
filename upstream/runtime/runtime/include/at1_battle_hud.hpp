@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ps2/memory.hpp"
+#include "at1_battle_numbers.hpp"
 #include "at1_ui_coordinates.hpp"
 #include <array>
 #include <cstdint>
@@ -125,6 +126,37 @@ inline bool burst_number(std::uint32_t sp) noexcept {
     for (unsigned i=0; i<burst_rows.size(); ++i)
         if (ld32(base+i*48)!=burst_rows[i].source || ld16(base+i*48+12)!=burst_rows[i].type) return false;
     return true;
+}
+
+// 1CF408 passes battle+DD1D4 to 2F5898, which preserves the same r16
+// that 2F4FEC saves. Recover the live party owner used by 1CF498 -> 2B9134.
+inline std::optional<::at1::battle_numbers::PartyAnchor> burst_party_anchor(std::uint32_t sp) noexcept {
+    if (!burst_number(sp)) return {};
+    const auto list = sp+4352;
+    if (ld64(list+2320)!=0x1cf414) return {};
+    constexpr unsigned party_delta=0xdd1d4-0xca170, origins=0x890990;
+    const auto owner=ld64(list+2288);
+    if (owner<party_delta+0x100000 || owner>kRamSize-128) return {};
+    const auto party=unsigned(owner)-party_delta;
+    if ((party&15u) || !(ld64(party+448)&0x10000)) return {};
+    const int x=(std::int32_t(ld32(party+4))>>4)-1728;
+    const int y=(std::int32_t(ld32(party+8))>>4)-1824;
+    int left=640, right=0, top=448;
+    for (unsigned i=0; i<4; ++i) {
+        const auto slot=party+64+96*i;
+        if (ld16(slot+56)==0xffff) continue;
+        const bool has_mp=std::int32_t(ld32(slot+80))>0;
+        const auto card=has_mp ? detail::hp_mp_list : detail::hp_list;
+        const auto width=ld32(card+16);
+        if (ld32(card)!=detail::frame_atlas || ld16(card+12)!=11 || width!=124) return {};
+        const auto l=std::int64_t(x)+std::int32_t(ld32(origins+8*i));
+        auto t=std::int64_t(y)+std::int32_t(ld32(origins+8*i+4));
+        if (has_mp) t=std::min<std::int64_t>(t,325);
+        if (l<0 || l+width>640 || t<0 || t>=448) return {};
+        left=std::min(left,int(l)); right=std::max(right,int(l+width)); top=std::min(top,int(t));
+    }
+    if (left>=right) return {};
+    return ::at1::battle_numbers::PartyAnchor{left*16,right*16,top*16};
 }
 
 inline bool bar(std::uint32_t sp) noexcept {

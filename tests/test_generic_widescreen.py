@@ -43,7 +43,7 @@ def main():
         '0011A110 00131E28 00131ED8 0011A1B0 00120C90 00120C98 001329B4 001329C8 '
         '0014D554 00114490 001146EC 0011471C '
         '00120590 001205C0 001209C8 001209D0 0014FCEC 00150118 00150194 001502B0 '
-        '00150304 001503B8 00150438 001504F4 00114914 0011660C 00118B58 001CAD50 001CADB4'.split())
+        '00150304 001503B8 00150438 001504F4 00114914 0011660C 00118B58 001CAD50 001CADB4 001CAE58'.split())
     # Observer hashes authenticate only known wrappers; never strip actual stores.
     observed=ui.instrument_native_list(out['unit_0005.cpp'].decode())
     assert observed.count('.party_panel_xyz(')==out['unit_0005.cpp'].decode().count('.party_panel_xyz(')
@@ -63,7 +63,7 @@ def main():
             (Path(chain)/'unit_0005.cpp').write_text(ui_source)
             (Path(chain)/'units.hpp').write_bytes((generated/'units.hpp').read_bytes())
             names.snapshot(Path(chain),elf)
-        named='#include "at1_name_text.hpp"\n'+ui_source.replace('L_00116588:\n','L_00116588:\n    if (ps2::at1_name_text::observe(c, 0x00116588u)) return;\n',1).replace('L_00117640:\n','L_00117640:\n    if (ps2::at1_name_text::next_pass(c)) goto L_00117638;\n',1)
+        named=names.consumer(ui_source)
         labels.validate_complete_consumers({'unit_0005.cpp':named,'unit_0006.cpp':produced['unit_0006.cpp'].decode()},raw)
     print('PASS: complete wide/nonwide -> UI observer -> name snapshot -> texture label predecessor guards')
     # The older producer did not yet stamp HUD or portrait evidence. Start

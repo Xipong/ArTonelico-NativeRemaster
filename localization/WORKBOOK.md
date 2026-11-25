@@ -27,7 +27,7 @@ python3 tools/compile_native_text_overlay.py --version 3 \
 
 Подключите результат через `--language japanese --text-package "$WORK/story.at1ru" --text-mode present`. При необходимости выгрузите для него [редактируемый файл](EDITABLE_DIALOGUE.md). Один пакет V3 вмещает до 4 096 записей и 64 МиБ. Ограничение пула runtime составляет 4 МиБ. Часть исходных управляющих команд пока не поддерживается компилятором.
 
-Для проверки отдельных событий из большой книги задайте в команде компиляции `--event 377` или передайте `--event` несколько раз с нужными номерами. Для одновременной загрузки полного корпуса понадобится расширить формат пакета и обработку оставшихся команд.
+Для проверки отдельных событий из большой книги задайте в команде компиляции `--event 377` или передайте `--event` несколько раз с нужными номерами. Новый runtime принимает `--version 4` от того же компилятора: AT1RU04 хранит исходный EVD один раз на событие и вмещает до 32 768 записей. У него те же управляющие команды и лимит 4 МиБ для игрового пула; совместимость всего будущего перевода с этими ограничениями проверяется на его фактическом тексте. Для старых PLAYER оставьте AT1RU03.
 
 ## Готовая рабочая книга
 
@@ -98,7 +98,7 @@ python3 tools/compile_native_text_overlay.py --version 3 \
 ```bash
 PY=/home/xipong/agent-work-main/scripts/agent-python
 STORE=/home/xipong/agent-work-main/scripts/agent-storage
-P=/home/xipong/agent-work-main/projects/ArTonelicoNative
+P=/home/xipong/agent-work-main/projects/ArTonelico-NativeRemaster
 D=/home/xipong/agent-work-main/builds/ArTonelicoNative/private
 
 "$PY" -B "$P/tools/translation_workbook.py" --help

@@ -8,9 +8,11 @@
 #include <atomic>
 #include <cstring>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <span>
 #include <type_traits>
+#include <vector>
 
 namespace at1::hud_packets {
 inline constexpr unsigned bank_bytes=8192, capacity=256;
@@ -49,7 +51,9 @@ inline std::uint64_t next_serial=1;
 struct Pending {Vertex vertex;ps2::scratch_revision::LaneSnapshot revision;ps2::scratch_revision::Snapshot packet;};
 inline std::mutex mutex;
 inline std::array<std::uint64_t,128> issued{};
-inline std::array<std::array<std::optional<Pending>,bank_bytes/8>,2> pending{};
+// Keep only written lanes, in source offset order. Restaging a lane replaces
+// its witness; the physical lane count still bounds each bank.
+inline std::array<std::vector<Pending>,2> pending;
 inline bool family_valid(Family f) {
     return f==Family::party || f==Family::encounter || f==Family::burst || f==Family::dialogue_advance ||
         f==Family::encounter_retired || portrait_dx(f);
@@ -85,13 +89,14 @@ inline bool valid(const Claims &c,unsigned bytes) {
 inline void discard_range(unsigned offset,std::size_t bytes) {
     if(!bytes)return;
     std::lock_guard lock(mutex);
-    if(offset>=2*bank_bytes || bytes>2*bank_bytes-offset){for(auto &b:pending)for(auto &v:b)v.reset();return;}
-    for(unsigned b=offset/bank_bytes;b<=(offset+bytes-1)/bank_bytes;++b)for(auto &v:pending[b])v.reset();
+    if(offset>=2*bank_bytes || bytes>2*bank_bytes-offset){for(auto &bank:pending)bank.clear();return;}
+    for(unsigned b=offset/bank_bytes;b<=(offset+bytes-1)/bank_bytes;++b)pending[b].clear();
 }
 inline void discard_pending() {discard_range(0,2*bank_bytes);}
+inline bool has_staged(unsigned bank) {std::lock_guard lock(mutex);return !pending[bank].empty();}
 inline void reset() {
     std::lock_guard lock(mutex);
-    for(auto &bank:pending)for(auto &item:bank)item.reset();
+    for(auto &bank:pending)bank.clear();
     issued={};
     auto value=epoch.load(std::memory_order_relaxed);
     if(value==UINT64_MAX){enabled.store(false);return;}
@@ -109,41 +114,49 @@ inline bool stage(Vertex value, ps2::scratch_revision::Snapshot packet={}) {
        (!ps2::scratch_revision::matches(packet) || (value.offset!=packet.offset+48 && value.offset!=packet.offset+64))))return false;
     std::lock_guard lock(mutex);
     if(value.epoch!=epoch.load(std::memory_order_relaxed) || !enabled.load(std::memory_order_relaxed))return false;
-    pending[value.offset/bank_bytes][value.offset%bank_bytes/8]=Pending{value,revision,packet};
+    auto &bank=pending[value.offset/bank_bytes];
+    const auto slot=std::lower_bound(bank.begin(),bank.end(),value.offset,
+        [](const Pending &item,unsigned offset){return item.vertex.offset<offset;});
+    if(slot!=bank.end() && slot->vertex.offset==value.offset)*slot=Pending{value,revision,packet};
+    else try {bank.insert(slot,Pending{value,revision,packet});}
+         catch(const std::bad_alloc &) {bank.clear();return false;}
     return true;
 }
 // A DMA attempt consumes the bank's metadata, including every rejected entry.
-inline Claims seal(unsigned offset,std::span<const std::uint8_t> bytes) {
-    Claims out{};
-    if((offset!=0 && offset!=bank_bytes) || bytes.empty() || bytes.size()>bank_bytes || (bytes.size()&15))return out;
+inline void seal(unsigned offset,std::span<const std::uint8_t> bytes,Claims &out) {
+    out.count=0;out.reserved=0;out.serial=0;
+    if((offset!=0 && offset!=bank_bytes) || bytes.empty() || bytes.size()>bank_bytes || (bytes.size()&15))return;
     std::lock_guard lock(mutex);
     auto &bank=pending[offset/bank_bytes];
-    bool overflow=false;
-    for(auto &slot:bank)if(slot){
-        auto item=std::move(*slot);slot.reset();
-        auto &v=item.vertex;
+    if(next_serial==UINT64_MAX){bank.clear();return;}
+    for(const auto &item:bank){
+        const auto &v=item.vertex;
         if(!enabled.load(std::memory_order_acquire) || v.epoch!=epoch.load(std::memory_order_acquire) ||
            !ps2::scratch_revision::matches64(item.revision) || v.offset<offset || v.offset-offset+8>bytes.size())continue;
         if(whole_packet(v.family) && (!ps2::scratch_revision::matches(item.packet) ||
            item.packet.offset<offset || item.packet.offset-offset+80>bytes.size()))continue;
         std::uint64_t actual{};std::memcpy(&actual,bytes.data()+v.offset-offset,8);
         if(actual!=v.actual)continue;
-        if(out.count==capacity){overflow=true;continue;}
-        v.offset-=offset;out.vertices[out.count++]=v;
+        if(out.count==capacity){out.count=0;break;}
+        out.vertices[out.count]=v;
+        out.vertices[out.count++].offset-=offset;
     }
-    if(overflow || next_serial==UINT64_MAX){out={};return out;}
+    bank.clear();
     // A group may span DMA banks; a sprite may not. Each 80-byte packet
     // and its endpoint revisions are checked above, and Walker only lends
     // matching endpoints to its second XYZ. The render owner, not DMA,
     // decides whether the full ordered invocation is still reversible.
     if(out.count){
         const auto free=std::find(issued.begin(),issued.end(),0);
-        if(free==issued.end())return {};
+        if(free==issued.end()){out.count=0;return;}
         out.serial=next_serial++;*free=out.serial;
     }
-    return out;
+}
+inline Claims seal(unsigned offset,std::span<const std::uint8_t> bytes) {
+    Claims out{};seal(offset,bytes,out);return out;
 }
 inline void drop(const Claims &c) {
+    if(!c.serial)return;
     std::lock_guard lock(mutex);
     for(auto &token:issued)if(token==c.serial){token=0;break;}
 }

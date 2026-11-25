@@ -252,7 +252,10 @@ class RetailInstrumentationTests(unittest.TestCase):
         subset.mkdir()
         units = {span['unit'] for span in cls.profile.menu_evidence['source_spans']}
         units.add('0008')  # nine-slice meter consumer
-        units.update(unit for unit, *_ in ui.ITEM_NAMES_AOT)
+        units.add('0085')  # recipe message producer
+        units.add(Path(ui.ATTACK_CAPTION_UNIT).stem.removeprefix('unit_'))
+        for pins in (ui.ITEM_NAMES_AOT, ui.DIALOGUE_AOT, ui.HELP_AOT, ui.PICKUP_PINS):
+            units.update(unit for unit, *_ in pins)
         units.update(f'{(pc - 0x100000) // 0x4000:04X}' for pc in text.HOOKS)
         for name in ['units.hpp', *(f'unit_{unit}.cpp' for unit in sorted(units))]:
             shutil.copyfile(raw / name, subset / name)

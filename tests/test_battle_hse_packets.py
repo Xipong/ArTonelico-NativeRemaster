@@ -157,7 +157,7 @@ def test_retained_first_battle_producer(tmp_path):
     subprocess.run([cxx, '-std=c++20', '-O1', '-mavx2', '-Wall', '-Wextra', '-Werror', '-Wno-unused-label',
                     '-Wno-unused-parameter', '-Wno-misleading-indentation', '-fsanitize=address,undefined',
                     '-fno-sanitize-recover=all', '-no-pie',
-                    '-I'+str(runtime), '-I'+str(P/'native'), source, P/'native/at1_battle_pointer.cpp',
+                    '-I'+str(runtime), '-I'+str(P/'native'), '-I'+str(P/'tests'), source, P/'native/at1_battle_pointer.cpp',
                     '-o', binary], check=True, timeout=90)
     exe = subprocess.run([binary, *(str(tmp_path/f'{frame}.bin') for frame in FRAMES), tmp_path],
                          capture_output=True, text=True, timeout=45)

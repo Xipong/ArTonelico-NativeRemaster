@@ -57,12 +57,7 @@ def name_list_original(source, elf):
     """Recover a pinned original through exact current name/UI/desktop owners."""
     import instrument_ui_text_units as ui
     import instrument_name_text_units as names
-    prefix = '#include "at1_name_text.hpp"\n'
-    first = '    if (ps2::at1_name_text::observe(c, 0x00116588u)) return;\n'
-    next_pass = '    if (ps2::at1_name_text::next_pass(c)) goto L_00117638;\n'
-    if not source.startswith(prefix) or source.count(first) != 1 or source.count(next_pass) != 1:
-        raise ValueError('label stage requires canonical complete name producer')
-    original = source[len(prefix):].replace('L_00116588:\n'+first,'L_00116588:\n',1).replace('L_00117640:\n'+next_pass,'L_00117640:\n',1)
+    original = names.consumer_original(source)
     # The UI native-list producer owns its own repair insertion. Import its
     # current bytes; changing that owner cannot be blessed by a fresh unit hash.
     profile = ui.active_profile()
@@ -75,9 +70,6 @@ def name_list_original(source, elf):
     raw = names.reviewed_original(predecessor)
     if page_prefix + ui.instrument_native_list(predecessor) != original:
         raise ValueError('label complete UI/name predecessor drift')
-    rebuilt = prefix + original.replace('L_00116588:\n','L_00116588:\n'+first,1).replace('L_00117640:\n','L_00117640:\n'+next_pass,1)
-    if rebuilt != source:
-        raise ValueError('label canonical name round-trip drift')
     return raw
 
 
@@ -146,7 +138,15 @@ def validate_aot(sources, p, elf):
     raw = validate_complete_consumers(sources, elf)
     original_flush = flush_validation_source(sources['unit_0001.cpp'])
     for s in p['aot_spans']:
-        text = original_flush if s['unit'] == '0001' else sources[f"unit_{s['unit']}.cpp"]
+        if s['name'] == 'widget_decoder':
+            # The existing profile pins this original span plus the original
+            # name observer. The complete current name/UI/wide unit has already
+            # been authenticated and replayed above; this is only its pin view.
+            from instrument_name_text_units import OBSERVE
+            entry = 'L_00116588:\n'
+            text = raw.replace(entry, entry + OBSERVE, 1)
+        else:
+            text = original_flush if s['unit'] == '0001' else sources[f"unit_{s['unit']}.cpp"]
         begin, end = (f"L_{int(s[k], 16):08X}:\n" for k in ('begin', 'end'))
         if text.count(begin) != 1 or text.count(end) != 1: raise ValueError('missing label AOT span')
         body = text[text.index(begin):text.index(end)]
@@ -154,10 +154,7 @@ def validate_aot(sources, p, elf):
             import instrument_widescreen_units as wide
             if wide.GAUGE_TYPE0_CALL in body:
                 body = wide.encounter_type0_stage(body,inverse=True)
-        if s['name'] == 'widget_decoder':
-            import instrument_widescreen_units as wide
-            if wide.GAUGE_TINT_CALL in body:
-                body = wide.encounter_tint_stage(body,inverse=True)
+
         if s['name'] == 'sprite_packet':
             if (s['unit'], begin, end) != ('0005', 'L_001147E8:\n', 'L_00114A28:\n'):
                 raise ValueError('caption original packet span drift')
@@ -270,7 +267,9 @@ def instrument(folder, output, elf, binding, binding_path=PROFILE):
     if {n: sha(b) for n,b in files.items()} != current['files']: raise ValueError('native label input changed during copy')
     text = files[UNIT].decode()
     if text.count(ENTRY) != 1 or text.count(CONTINUATION) != 1: raise ValueError('native label insertion seam drift')
-    text = prefix(Path(elf).read_bytes(), p, digest) + text.replace(ENTRY, ENTRY + INSERTION, 1)
+    publish = ('namespace { [[maybe_unused]] const auto *const at1_label_boot = '
+               '(ps2::at1_texture_labels::startup_binding = &at1_texture_label_binding); }\n')
+    text = prefix(Path(elf).read_bytes(), p, digest) + publish + text.replace(ENTRY, ENTRY + INSERTION, 1)
     # Last owner of this unit: all complete-unit validations have run on the
     # predecessor. TIM text dispatch remains in the original shared writer.
     text = instrument_hymmnos_packets(text, Path(elf).read_bytes())

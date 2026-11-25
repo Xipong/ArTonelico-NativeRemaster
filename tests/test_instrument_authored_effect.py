@@ -9,7 +9,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
-from instrument_authored_effect_units import RESULT, SCOPES, SITES, apply, plan
+from instrument_authored_effect_units import QUALIFICATION, RESULT, SCOPES, SITES, WAVE_UNITS, apply, plan
 
 
 def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_path):
@@ -26,11 +26,11 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     # Compose an earlier transform outside the owned code region.
     dispatch=source/'unit_001F.cpp'
     dispatch.write_bytes(b'// independent predecessor observer\n'+dispatch.read_bytes())
-    binding,files=plan(source,elf)
+    binding,files=plan(source,elf,profile=QUALIFICATION)
     assert set(binding['units'])==set(SITES)|set(SCOPES)
     assert all(before!=after for before,after in files.values())
     output=tmp_path/'authored'
-    apply(source,elf,output,binding)
+    apply(source,elf,output,binding,profile=QUALIFICATION)
     actual={name:(output/name).read_bytes() for name in files}
     assert (output/RESULT).is_file()
     assert actual['unit_001F.cpp'].count(b'::stage_mode17(c)')==1
@@ -51,7 +51,7 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     wrong=deepcopy(binding)
     wrong['units']['unit_0009.cpp']['before']='0'*64
     with pytest.raises(ValueError,match='input binding drift'):
-        apply(source,elf,refused,wrong)
+        apply(source,elf,refused,wrong,profile=QUALIFICATION)
     original=dispatch.read_bytes()
     dispatch.write_bytes(original.replace(b'L_0017F244:\n',b'L_0017F244:\n    /* drift */\n',1))
     with pytest.raises(ValueError,match='AOT body drift'):
@@ -70,8 +70,23 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
         assert body.count(marker)==1
         body=body.replace(marker,marker+b'    ps2::at1_hse_dma_hooks::'+hook+b'(c);\n',1)
     hse.write_bytes(body)
-    composed, files=plan(source,elf)
+    composed, files=plan(source,elf,profile=QUALIFICATION)
     assert composed!=binding and files[hse.name][1].count(b'ps2::at1_hse_dma_hooks::')==3
     hse.write_bytes(body.replace(b'::reject_rotated(c)',b'::append_begin(c)',1))
     with pytest.raises(ValueError,match='AOT body drift'):
         plan(source,elf)
+
+    hse.write_bytes(body)
+    default, production=plan(source,elf)
+    assert set(default['units']) == set(SITES) | WAVE_UNITS
+    with pytest.raises(ValueError,match='input binding drift'):
+        apply(source,elf,refused,composed)
+    published=tmp_path/'production'
+    apply(source,elf,published,default)
+    for name in ('unit_0001.cpp','unit_0018.cpp'):
+        assert (published/name).read_bytes() == (source/name).read_bytes()
+    for name in production:
+        assert b'::at1_hse_pose_cut::' not in production[name][1]
+    for name in WAVE_UNITS - {hse.name}:
+        assert production[name] == files[name]
+    assert production[hse.name][1].count(b'::hse_regs(') == 2

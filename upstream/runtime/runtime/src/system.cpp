@@ -1195,8 +1195,7 @@ void run_vu_thread() {
                 break;
             }
             case gs::queue::kGifNative: {
-                at1::native_packets::Message message; std::memcpy(&message,payload,sizeof message);
-                gif::transfer_native(message); break;
+                gif::transfer_native_queued(payload,h.arg1,h.bytes); break;
             }
             case gs::queue::kPath3Idle: gif::vif1_idle(); break;
             case gs::queue::kAuthoredScene:
@@ -1372,7 +1371,8 @@ std::uint64_t primitives_drawn() { return gs::primitives_drawn(); }
 // remain frame-latched alongside it; native consumers can inspect both edges.
 void submit_native_input(at1::input::Event event) {
     std::lock_guard<std::mutex> hold(g_pad_lock);
-    if (g_input_replaying) return;
+    if (g_input_replaying || (event.action==at1::input::Action::skip_movie &&
+        (event.source!=at1::input::Source::desktop || event.port!=0))) return;
     pad_init(); g_input_events.submit(event);
 }
 void revoke_native_input(at1::input::Source source, int port) {
@@ -1380,6 +1380,8 @@ void revoke_native_input(at1::input::Source source, int port) {
     std::lock_guard<std::mutex> hold(g_pad_lock);
     if (g_input_replaying) return;
     g_input_events.revoke(source,unsigned(port));
+    if(source==at1::input::Source::desktop && port==0)
+        g_input_frame.pressed[0]&=~at1::input::bit(at1::input::Action::skip_movie);
 }
 void reset_native_input() {
     std::lock_guard<std::mutex> hold(g_pad_lock);
@@ -1392,6 +1394,13 @@ bool native_input_replaying() {
 at1::input::Frame native_input_frame() {
     std::lock_guard<std::mutex> hold(g_pad_lock);
     return g_input_frame;
+}
+bool take_native_movie_skip() {
+    std::lock_guard<std::mutex> hold(g_pad_lock);
+    constexpr auto semantic=at1::input::bit(at1::input::Action::skip_movie);
+    if(g_input_replaying || !(g_input_frame.pressed[0]&semantic))return false;
+    g_input_frame.pressed[0]&=~semantic;
+    return true;
 }
 // Explicit state-based automation is adapted to edges at its producer boundary.
 

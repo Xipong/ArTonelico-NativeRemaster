@@ -48,20 +48,19 @@ int main(){
    assert(a.stats().played==b.stats().played&&a.stats().silence==b.stats().silence);
  }
  namespace menu=ps2::at1_system_menu;
- menu::HostView view;view.audio=true;view.master_volume=35;
+ menu::HostView view;view.audio=true;
  auto page=at1::pc_settings::build(view,0);
- assert(page.rows[0]=="> Master volume: 35%");
+ assert(page.rows[0]=="> Basic settings");
+ for(const auto &row:page.rows)assert(row.find("volume")==std::string::npos);
  assert(page.rows[4]=="  More audio settings");
- assert(menu::row_commands(false,true)[0]==menu::Command::master_volume);
+ assert(menu::row_commands(false,true)[0]==menu::Command::basic);
+ assert(!menu::adjustment_command(menu::row_commands(false,true)[0]));
  assert(menu::row_commands(false,true)[4]==menu::Command::audio_levels);
  assert(menu::navigation_command(menu::Command::audio_levels));
  view.soundtrack_available=true;
  assert(menu::row_commands(false,true,false,true,false,false,false,true)[1]==menu::Command::soundtrack);
- std::u32string ru;
- assert(at1::pc_settings::russian_line(1,"> Master volume: 35%",ru));
- assert(ru==U"> Общая громкость: 35%");
- const auto fields=at1::pc_settings::text_fields("audio.master.percent");
- assert(fields&&fields->size()==1&&(*fields)[0]=="percent");
+ view.audio_levels=true;
+ for(const auto &row:at1::pc_settings::build(view,0).rows)assert(row.find("volume")==std::string::npos);
 }
 '''
   with tempfile.TemporaryDirectory() as d:
@@ -75,6 +74,7 @@ int main(){
   self.assertIn('{L"--master-volume", L"master_volume"}',launcher)
   self.assertIn('at1_player_settings::audio_environment(settings)',launcher)
   window=(ROOT/'upstream/runtime/host/window.cpp').read_text()
-  self.assertIn('g_pipe->request_volume(g_settings.current.master_volume);',window)
-  self.assertIn('g_live_video.master_volume=target.master_volume;',window)
+  self.assertIn('config.master_volume=',window)
+  self.assertNotIn('Command::master_volume',window)
+  self.assertNotIn('g_pipe->request_volume(target.master_volume)',window)
 if __name__=='__main__':unittest.main()

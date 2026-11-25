@@ -11,6 +11,7 @@
 
 namespace at1::native_ui { struct Canvas; }
 namespace at1::effect_author { struct Group; }
+namespace at1::battle_numbers { struct ScenePercent; }
 namespace ps2::gs::gpu::native_ui_bridge { struct Target; }
 
 namespace ps2::gs::gpu::hw {
@@ -22,6 +23,7 @@ struct Context {
     std::uint32_t scale;
     const char *gs_shader;
     bool parallel_material_startup = false; // opt in only on the known Vulkan C-ABI path
+    bool localized_title_rgba8 = false;
 };
 
 inline constexpr unsigned kScenePortraitLimit = at1::hud_packets::capacity / 2;
@@ -98,6 +100,7 @@ struct SceneBatch {
     bool surface_strips = false;
     NativeEffect native_effect{};
     TitleLayer title_layer{}; // the authenticated title transaction, not an arbitrary replacement material
+    const at1::battle_numbers::ScenePercent *battle_percent = nullptr;
 };
 inline constexpr std::uint32_t kSceneStaticTexture = 0x800u; // whole stock texture has no rendered subpixels
 inline constexpr std::uint32_t kSceneStaticSprite = 0x1000u; // authored unit sprite samples are certified host uploads
@@ -165,7 +168,7 @@ struct SceneCanvas {
     bool widescreen = false;
 };
 SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
-                         std::uint32_t param_offset, std::uint64_t lo, std::uint64_t hi);
+                         std::uint32_t param_offset);
 struct ScenePicture {
     std::uint32_t width = 0, height = 0, triangles = 0, rgba8_draws = 0, sprites = 0, canvases = 0;
     const char *reason = "no eligible scene content";
@@ -197,6 +200,7 @@ struct SceneColorTarget {
 SceneAttachment scene_attachment_for_color(SceneColorTarget);
 SceneAttachment scene_attachment_for_buffers(SceneColorTarget, std::uint32_t zbp, std::uint32_t zpsm);
 bool scene_color_write_isolated(SceneColorTarget, std::uint64_t lo, std::uint64_t hi);
+bool scene_scratch_write_isolated(std::uint64_t lo, std::uint64_t hi);
 bool authored_scene_init(WGPUDevice device,WGPUQueue queue);
 void authored_scene_device_reset();
 bool append_authored_scene(const SceneAttachment &target,const ::at1::effect_author::Group &group);
@@ -209,6 +213,14 @@ bool draw_authored_shadow(const ::at1::effect_author::Group &, std::uint64_t sou
 // compatibility; it must close any render pass before returning.
 inline constexpr std::size_t kSceneAuthoredLimit = 32;
 using RecordSceneWork = void (*)(WGPUCommandEncoder, std::span<const void *const>) noexcept;
+struct SceneRGB24Kick {
+    std::uint32_t command, rgba;
+    const std::uint32_t *setup;
+};
+using PrepareSceneWork = std::shared_ptr<const void> (*)(void *, SceneAttachment);
+// Validate consecutive retained PC mirrors of the packed plan. Commit one
+// terminal publication only if the whole original interval is unobserved.
+bool scene_replace_rgb24_pair(SceneColorTarget, std::span<const SceneRGB24Kick>, void *, PrepareSceneWork, RecordSceneWork);
 // Optional authored work must not force a flush just to find a free slot.
 // This is a render-owner preflight only; scene_append still authorizes the target.
 bool scene_authored_room();
@@ -220,7 +232,7 @@ bool scene_before(std::uint32_t command);
 // A palette command writes CLUT storage only; only mirrors with no CLUT
 // reads can cross it. Everything else (including a renderer-owned source
 // producer, replaced raster, transfer, snapshot, or unknown) is a barrier.
-enum class SceneCommand { barrier, raster, palette };
+enum class SceneCommand { barrier, raster, palette, frozen_raster };
 using SceneCommandAt = SceneCommand (*)(std::uint32_t);
 void scene_prepare(WGPUBuffer scene_arena);
 namespace detail {

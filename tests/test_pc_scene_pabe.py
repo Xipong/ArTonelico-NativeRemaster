@@ -52,7 +52,8 @@ class Pabe(unittest.TestCase):
   with tempfile.TemporaryDirectory() as d:
    binary=Path(d)/'pipeline-trace'
    subprocess.run(['g++','-std=c++20','-O1','-Wno-subobject-linkage','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
-                   '-pthread','-I'+str(runtime/'include'),'-I'+str(ROOT/'tests/vendor/wgpu-native/include'),
+                   '-pthread','-I'+str(runtime/'include'),'-I'+str(runtime.parent/'engine/include'),
+                   '-I'+str(ROOT/'tests/vendor/wgpu-native/include'),
                    str(ROOT/'tests/pc_scene_pipeline_trace_cpu.cpp'),'-o',str(binary)],check=True)
    env={k:v for k,v in os.environ.items() if not k.startswith('PS2_')}
    off=subprocess.run([str(binary)],check=True,env=env,capture_output=True,text=True)
@@ -77,6 +78,17 @@ class Pabe(unittest.TestCase):
    self.assertIn('polls=1 result=failed',failed)
    self.assertGreater(float(color.split('create_ms=')[1].split()[0]),5.0)
    self.assertGreater(float(failed.split('poll_ms=')[1].split()[0]),5.0)
+   for mode in ('title-stock', 'title-localized'):
+    with self.subTest(mode=mode):
+     run=subprocess.run([str(binary),mode],check=True,env=dict(env,PS2_HW_PIPELINE_LOG='1'),capture_output=True,text=True)
+     rows=[line for line in run.stderr.splitlines() if 'key=0x00907013' in line]
+     if mode == 'title-localized':
+      self.assertEqual(len(rows),1)
+      self.assertIn('site=startup',rows[0])
+      self.assertIn('bmode=2 rgba8=1 pabe=0',rows[0])
+      self.assertIn('result=ok',rows[0])
+     else:
+      self.assertEqual(rows,[])
    for mode, outcome in [('batch-ready','ready'), ('batch-retry','retry_serial')]:
     with self.subTest(mode=mode):
      run=subprocess.run([str(binary),mode],env=dict(env,PS2_HW_PIPELINE_LOG='1'),capture_output=True,text=True)

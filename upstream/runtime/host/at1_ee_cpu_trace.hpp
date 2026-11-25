@@ -59,6 +59,7 @@ class Trace {
 
     Range range_;
     HANDLE target_ = nullptr, wake_ = nullptr;
+    const char *label_ = "at1-ee-cpu";
     const std::uint32_t *guest_pc_ = nullptr, *guest_ra_ = nullptr;
     std::uintptr_t stack_base_{};
     std::thread worker_;
@@ -105,7 +106,7 @@ class Trace {
                     s.ip[i] = c.Rip;
                 // Generated direct jumps/calls need not write Cpu.pc; this
                 // is the last published guest context, NOT the sampled RIP.
-                s.guest_context_read = read(reinterpret_cast<std::uintptr_t>(guest_pc_), &s.guest_pc, sizeof s.guest_pc) &&
+                s.guest_context_read = guest_pc_ && read(reinterpret_cast<std::uintptr_t>(guest_pc_), &s.guest_pc, sizeof s.guest_pc) &&
                                        read(reinterpret_cast<std::uintptr_t>(guest_ra_), &s.guest_ra, sizeof s.guest_ra);
             }
         }
@@ -148,16 +149,30 @@ public:
     bool start(const std::uint32_t &guest_pc, const std::uint32_t &guest_ra) {
         if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &target_,
                              THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, 0)) return false;
-        wake_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!wake_) return false;
         guest_pc_ = &guest_pc;
         guest_ra_ = &guest_ra;
         stack_base_ = reinterpret_cast<std::uintptr_t>(reinterpret_cast<const NT_TIB *>(NtCurrentTeb())->StackBase);
+        return start_worker();
+    }
+
+    bool start_render(DWORD id, std::uintptr_t stack_base) {
+        target_ = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, id);
+        if (!target_) return false;
+        stack_base_ = stack_base;
+        label_ = "at1-render-cpu"; // EE edges delimit the sample window, not the suspended thread
+        return start_worker();
+    }
+
+private:
+    bool start_worker() {
+        wake_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!wake_) return false;
         try { worker_ = std::thread([this] { run_worker(); }); }
         catch (...) { return false; }
         return true;
     }
 
+public:
     void before_callback(std::uint64_t frame) {
         if (!range_.includes(frame)) return;
         auto &span = intervals_[frame - range_.first];
@@ -180,18 +195,18 @@ public:
     template <typename Describe>
     void finish(std::FILE *out, std::uintptr_t image_begin, std::uintptr_t image_end, Describe describe) {
         stop();
-        std::fprintf(out, "[at1-ee-cpu] begin first_source=%llu last_source=%llu attempts=%u samples=%u failed=%u budget_used=%d timeout=%d timer_1ms=%d\n",
+        std::fprintf(out, "[%s] begin first_source=%llu last_source=%llu attempts=%u samples=%u failed=%u budget_used=%d timeout=%d timer_1ms=%d\n", label_,
             static_cast<unsigned long long>(range_.first), static_cast<unsigned long long>(range_.last),
             attempted_, used_, failed_, int(attempted_ == samples_.size()), int(window_timeout_), int(timer_1ms_));
         for (auto source = range_.first;; ++source) {
             const auto &span = intervals_[source - range_.first];
-            std::fprintf(out, "[at1-ee-cpu] source=%llu begin_ns=%lld end_ns=%lld\n",
+            std::fprintf(out, "[%s] source=%llu begin_ns=%lld end_ns=%lld\n", label_,
                 static_cast<unsigned long long>(source), span.begin, span.end);
             if (source == range_.last) break;
         }
         for (unsigned i = 0; i < used_; ++i) {
             const Sample &s = samples_[i];
-            std::fprintf(out, "[at1-ee-cpu] sample source=%llu ns=%lld pause_ns=%lld guest_context_read=%d guest_pc_hint=%08x guest_ra_hint=%08x stack=",
+            std::fprintf(out, "[%s] sample source=%llu ns=%lld pause_ns=%lld guest_context_read=%d guest_pc_hint=%08x guest_ra_hint=%08x stack=", label_,
                 static_cast<unsigned long long>(s.source), s.at, s.pause_ns, int(s.guest_context_read), s.guest_pc, s.guest_ra);
             for (unsigned depth = 0; depth < s.ip.size() && s.ip[depth]; ++depth) {
                 // Return addresses describe the caller at the call instruction,
@@ -204,7 +219,7 @@ public:
             }
             std::fputc('\n', out);
         }
-        std::fprintf(out, "[at1-ee-cpu] end\n");
+        std::fprintf(out, "[%s] end\n", label_);
     }
 };
 } // namespace at1::ee_cpu_trace

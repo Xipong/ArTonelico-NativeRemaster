@@ -143,11 +143,14 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
                 at1::native_packets::discard_pending();
             } else if (qwc && qwc<=512 && (address==0x80000000u || address==0x80002000u)) {
                 // Seal makes its own bank terminal, even when no claim matches.
-                at1::native_packets::Message message;
-                if (at1::native_packets::seal(address & 0x3fffu, {data,bytes}, message)) {
-                    at1::native_packets::sealed_count.fetch_add(message.claim_count,std::memory_order_relaxed);
-                    gif::transfer_native(message);
-                    return;
+                const auto offset=address & 0x3fffu;
+                if (at1::native_packets::has_staged(offset)) {
+                    at1::native_packets::Message message;
+                    if (at1::native_packets::seal(offset, {data,bytes}, message)) {
+                        if (message.claim_count) at1::native_packets::sealed_count.fetch_add(message.claim_count,std::memory_order_relaxed);
+                        gif::transfer_native(message);
+                        return;
+                    }
                 }
             } else if (address & 0x80000000u) {
                 at1::native_packets::discard_dma_range(address & (kScratchpadSize - 1), bytes);

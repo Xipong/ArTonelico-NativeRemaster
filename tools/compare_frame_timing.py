@@ -163,10 +163,11 @@ def summarize_source_acks(events: list[tuple[int, int]], first: int, last: int) 
     }
 
 
-def strict_route_budget(events: list[tuple[int, int]], first: int, last: int, *, overflow: bool, journal: str) -> dict:
+def strict_route_budget(events: list[tuple[int, int]], first: int, last: int, *, overflow: bool, journal: str,
+                        limit_ns: int = STRICT_ROUTE_LIMIT_NS) -> dict:
     seen, repeats, longest = source_ack_intervals(events, first, last)
     missing = last - first + 1 - len(seen)
-    violations = sum(ns >= STRICT_ROUTE_LIMIT_NS for ns, _, _ in longest)
+    violations = sum(ns >= limit_ns for ns, _, _ in longest)
     incomplete = journal != 'complete' or missing or repeats or overflow or not longest
     return {
         'status': 'incomplete' if incomplete else ('over_budget' if violations else 'passed'),
@@ -215,17 +216,22 @@ def main() -> int:
                    help='exit 1 if the candidate misses the application budget in any explicit range')
     p.add_argument('--strict-20ms', action='store_true',
                    help='reject any source ACK interval above 20 ms, even if p99 passes')
-    p.add_argument('--strict-18ms', action='store_true',
-                   help='require a complete AT1_SOURCE_ACK_ROUTE journal, with all new-source intervals below 18 ms')
+    route_limit = p.add_mutually_exclusive_group()
+    route_limit.add_argument('--strict-18ms', action='store_const', const=18, dest='route_ms',
+                             help='require a complete source journal with every interval below 18 ms')
+    route_limit.add_argument('--strict-route-ms', type=int, dest='route_ms', metavar='MS',
+                             help='require every source interval strictly below this many milliseconds; no missing sources')
     p.add_argument('--route-range', action='append', metavar='FIRST:LAST',
-                   help='inclusive expected source tokens for --strict-18ms (not inferred from observed ACKs)')
+                   help='inclusive expected source tokens for a strict route (not inferred from observed ACKs)')
     a = p.parse_args()
     route_bounds = None
-    if a.strict_18ms:
+    if a.route_ms is not None:
+        if a.route_ms <= 0:
+            p.error('--strict-route-ms needs a positive integer')
         if not a.source_acks or len(a.route_range or ()) != 1:
-            p.error('--strict-18ms needs --source-acks and exactly one --route-range FIRST:LAST')
+            p.error('strict route needs --source-acks and exactly one --route-range FIRST:LAST')
         if a.ranges or a.require_source_budget or a.strict_20ms:
-            p.error('--strict-18ms does not combine with --range, --require-source-budget or --strict-20ms')
+            p.error('strict route does not combine with --range, --require-source-budget or --strict-20ms')
         if not re.fullmatch(r'[0-9]+:[0-9]+', a.route_range[0]):
             p.error('--route-range must be FIRST:LAST with positive frame IDs')
         route_first, route_last = map(int, a.route_range[0].split(':'))
@@ -233,7 +239,7 @@ def main() -> int:
             p.error('--route-range must be FIRST:LAST with 1 <= FIRST < LAST')
         route_bounds = route_first, route_last
     elif a.route_range:
-        p.error('--route-range requires --strict-18ms')
+        p.error('--route-range requires --strict-18ms or --strict-route-ms')
     if (a.require_source_budget or a.strict_20ms) and not (a.source_acks and a.ranges):
         p.error('source budget checks need --source-acks and at least one explicit --range')
     before, after = load(a.before), load(a.after)
@@ -277,15 +283,17 @@ def main() -> int:
                                                    for label, report in reports.items()}
     if route_bounds is not None:
         route_first, route_last = route_bounds
+        assert a.route_ms is not None
         route = {
             'scope': 'application source acknowledgements across the declared route; not physical scanout',
             'first_expected': route_first, 'last_expected': route_last,
             'expected_sources': route_last - route_first + 1,
-            'exclusive_limit_ns': STRICT_ROUTE_LIMIT_NS,
+            'exclusive_limit_ns': a.route_ms * NS_PER_MS,
         }
         for label, path in paths.items():
             events, overflow, journal = load_source_ack_trace(path)
-            route[label] = strict_route_budget(events, route_first, route_last, overflow=overflow, journal=journal)
+            route[label] = strict_route_budget(events, route_first, route_last, overflow=overflow, journal=journal,
+                                               limit_ns=route['exclusive_limit_ns'])
         result['source_ack_route'] = route
     a.output.parent.mkdir(parents=True, exist_ok=True)
     a.output.write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')

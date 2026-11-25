@@ -1,6 +1,8 @@
 #pragma once
 // Native painter HD consumer. No emulator/device dependency and no GPU readback.
+#include <algorithm>
 #include <array>
+#include <bitset>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -32,6 +34,7 @@ struct OverrideSource {
     std::string key{}; // normalized identity of this selected file
 };
 class OverrideResolver {
+    static constexpr std::size_t signature_count = 1u << 14;
 public:
     struct Counts { std::size_t user_hd = 0, native_fix = 0, localization = 0; };
     // Exact-key precedence: localization > native correction > user HD.
@@ -41,6 +44,10 @@ public:
     void configure(const std::string &user_hd, const std::string &localization = {},
                    const std::string &native_fixes = {});
     const OverrideSource *resolve(const std::string &key, const std::string &source_key = {}) const;
+    // The compatible filename stores TEX0.PSM/TW/TH (bits 20..33) in its low 14 bits.
+    bool may_have_compatible_key(std::uint64_t tex0) const {
+        return compatible_keys_[(tex0 >> 20) & (signature_count-1)];
+    }
     bool source_keys() const { return source_keys_; }
     std::size_t indexed() const { return paths_.size(); }
     const Counts &counts() const { return counts_; }
@@ -48,15 +55,39 @@ public:
 private:
     std::unordered_map<std::string,OverrideSource> paths_;
     Counts counts_;
+    std::bitset<signature_count> compatible_keys_;
     bool source_keys_ = false;
 };
 // Per selected replacement, never inferred from dimensions, PSM or draw kind.
 // Both profiles preserve exact DDS texels/alpha; only painted2d overrides taps.
 enum class ArtProfile : std::uint8_t { original_filter, painted2d, model };
+// Only the immutable words can be shared; the selected Image owns its own
+// header/geometry, source and sampling policy even for byte-identical payloads.
+class BlockPayload {
+    std::shared_ptr<const std::vector<std::uint32_t>> words_;
+    std::span<const std::uint32_t> view() const { return words_ ? std::span(*words_) : std::span<const std::uint32_t>(); }
+public:
+    BlockPayload() = default;
+    explicit BlockPayload(std::vector<std::uint32_t> words)
+        : words_(std::make_shared<const std::vector<std::uint32_t>>(std::move(words))) {}
+    BlockPayload &operator=(std::vector<std::uint32_t> words) { return *this=BlockPayload(std::move(words)); }
+    auto size() const { return view().size(); }
+    auto data() const { return view().data(); }
+    auto empty() const { return view().empty(); }
+    auto begin() const { return view().begin(); }
+    auto end() const { return view().end(); }
+    auto operator[](std::size_t index) const { return view()[index]; }
+    auto back() const { return view().back(); }
+    auto front() const { return view().front(); }
+    bool operator==(std::span<const std::uint32_t> other) const {
+        return std::equal(begin(),end(),other.begin(),other.end());
+    }
+    bool operator==(const BlockPayload &other) const { return words_==other.words_ || *this==other.view(); }
+};
 struct Image {
     std::string key;
     std::uint32_t width = 0, height = 0, format = 0; // 1=BC1, 2=BC2, 3=BC3, 4=RGBA8, 5=BGRA8, unorm (not sRGB)
-    std::vector<std::uint32_t> blocks; // exact base level, little endian
+    BlockPayload blocks; // exact base level, little endian
     OverrideSource source; // assigned by lookup, unknown for a bare parse_dds
     ArtProfile art_profile = ArtProfile::original_filter;
 };
@@ -96,13 +127,15 @@ struct SourceMatch {
     std::uint32_t picture = 0;
 };
 struct Stats {
+    // Filename-only misses are not refusals. Incoherent/unsupported count
+    // attempted compatible hashes, not requests prefiltered by the names.
     // dds_read_bytes counts bytes returned to header/base-level consumers,
     // including partial failed reads; it is not an OS/physical disk I/O counter.
     std::uint64_t lookup = 0, hit = 0, load = 0, draw = 0, reject = 0,
                   incoherent = 0, unsupported = 0, bad_dds = 0, evict = 0,
                   cache_pressure = 0, over_budget = 0, dds_read_bytes = 0;
     std::uint64_t streamed = 0, queue_full = 0;
-    std::size_t cachebytes = 0;
+    std::size_t cachebytes = 0; // resident payload bytes, not the sum over logical keys
 };
 std::string normalize_name(const std::string &name); // empty for unsupported/malformed base names
 Image parse_dds(std::span<const std::uint8_t> bytes); // throws on corrupt/unsupported input
@@ -114,7 +147,8 @@ public:
     static constexpr std::uint32_t memory_words = 1u << 20, slots = 2048;
     static constexpr std::size_t default_budget = 64u << 20;
     enum class UserHdLoading { immediate, background };
-    explicit Consumer(Locate locate, std::size_t budget = default_budget);
+    explicit Consumer(Locate locate);
+    Consumer(Locate locate, std::size_t budget, std::size_t locale_cap = 0);
     ~Consumer();
     // Independent roots: locale > native corrections > user HD, by exact key.
     // A corrupt locale hit falls back to native, never a differently worded HD label.
@@ -156,6 +190,10 @@ public:
     PaletteObservation palette_observation() const {
         return {revision_, generation_, source_binding_, tracking(), original_tracking_};
     }
+    // Unlike the global observer, these stamps do not advance when another
+    // palette is loaded. Callers must also prove the inherited slot entries.
+    std::uint64_t palette_lifetime() const { return palette_lifetime_; }
+    std::uint64_t palette_source_revision(std::uint16_t page) const { return source_revision(page, ~0u); }
     // CPU shadow only, not GPU readiness, upload ownership or command order.
     // A value means every requested 4HL nibble and all 16 raw CT32 entries
     // at TEX0's own CSM1/CSA0 CBP were known. No latched CLUT or HD lookup.
@@ -245,9 +283,11 @@ private:
     struct SourceMemo { std::uint64_t digest = 0; std::vector<SourcePage> pages; };
     Locate locate_;
     bool enabled_ = false, original_tracking_ = false;
-    std::size_t budget_;
+    const std::size_t budget_, locale_cap_;
+    std::size_t locale_extra_ = 0; // charged only after atomic startup admission
     std::uint64_t revision_ = 1, clock_ = 0, generation_ = 0;
     std::uint64_t source_binding_ = 0; // bind_sources may change matches without bumping revision_
+    std::uint64_t palette_lifetime_ = 0;
     bool shadow_revision_exhausted_ = false;
     std::vector<std::uint32_t> memory_, valid_;
     // Exact count of nonzero word masks in each physical 8 KiB page. Zero
@@ -277,6 +317,7 @@ private:
     std::uint64_t fringe_shadow_stamp(const FringeShadowObservation &) const;
     std::uint32_t read(Location l, bool &ok) const;
     std::string hash(const Request &);
+    const std::string &compatible_key(const Request &);
     bool ensure_tracking();
     void clear_tracking();
     std::shared_ptr<const Image> lookup_selected(const Request &, std::string *, bool *refused);

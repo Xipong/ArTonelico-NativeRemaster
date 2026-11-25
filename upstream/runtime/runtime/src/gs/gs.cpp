@@ -27,6 +27,8 @@
 #ifdef PS2_GPU
 #include "gpu/gpu.hpp"
 #include "at1_fmv_transaction.hpp"
+#include "at1_fmv_subtitle_source.hpp"
+#include "../../../host/presentation.hpp"
 #endif
 
 #include "ps2/hitch.hpp"
@@ -310,9 +312,57 @@ struct AuthoredBandWork {
     std::uint64_t id{};
     std::unique_ptr<at1_new_game_transition::OldBand> begin;
     std::optional<at1_new_game_transition::PairPacket> packet;
-    // Neither field means cancel. The original GIF stream is independent.
+    std::unique_ptr<at1_new_game_transition::ScratchImage> image;
+    // No payload means cancel for the experimental draw lease only.
 };
-authored_scene::transport::WorkPool<4, AuthoredBandWork> g_authored_bands;
+// One outstanding marker per authored scratch IMAGE, in the original GIF
+// order. EE can enqueue the entire pair before render reaches any of it;
+// the byte rings fit it already. Bound optional ownership by one full pair,
+// without a drain or a retry when even that budget is occupied.
+authored_scene::transport::WorkPool<at1_new_game_transition::pair_kicks, AuthoredBandWork> g_authored_bands;
+
+struct NewGameScratchCapture {
+    OrderedGifCapture<at1_new_game_transition::pair_upload_qwc, at1_new_game_transition::pair_image_messages> gif;
+    std::optional<at1_new_game_transition::ScratchImage> image;
+    std::uint64_t layout{};
+};
+NewGameScratchCapture g_new_game_scratch;
+
+bool stage_new_game_scratch(const queue::Header &h, const std::uint8_t *payload) {
+    namespace ng = at1_new_game_transition;
+    auto &capture = g_new_game_scratch;
+    if (!capture.image) return false;
+    auto &gif = capture.gif;
+    const auto &image = *capture.image;
+    // Require the actual ordinary PATH3 envelope (no provenance stripping).
+    // A late mismatch must deliver the collected prefix *before* this item.
+    if (capture.layout != authored_scene::source_stamp(1).layout || !native_sprite_ready() ||
+        h.type != queue::kGif || h.arg0 != 3 || h.arg1 > ng::image_qwc || h.bytes != h.arg1 * 16 ||
+        !ng::match_band_image(gif.messages, {reinterpret_cast<const Reg128 *>(payload), h.arg1}, image.rgb, image.block) ||
+        !gif.append(payload, h.arg1, h.bytes)) {
+        capture.image.reset();
+        gif.replay(ps2::gif::render);
+        return false;
+    }
+    if (gif.messages != ng::pair_image_messages) return true;
+
+    // The complete chain is now present, before the sprite author can yield
+    // and before the next FIFO item. This is the only retirement boundary.
+    // The renderer may refuse without writes; either way replay GS bookkeeping.
+    const bool replaced = gpu::upload_authored_rgb24_scratch && gpu::upload_authored_rgb24_scratch(image.block, image.rgb);
+    capture.image.reset();
+    const bool previous = std::exchange(g_new_game_replay, replaced);
+    gif.replay(ps2::gif::render);
+    g_new_game_replay = previous;
+    if (replaced) {
+        static bool reported = false;
+        if (!reported) {
+            reported = true;
+            std::fputs("[native-new-game] result=scratch-ct24 source=old/current tiles=80\n", stderr);
+        }
+    }
+    return true;
+}
 
 bool offer_authored_band(AuthoredBandWork &&work) noexcept {
     if (!queue::active() || queue::role() != queue::Role::Emulation) return false;
@@ -442,7 +492,13 @@ void consume_authored_band(const queue::Header &header,const std::uint8_t *paylo
         const bool ready=gpu_on() && native_sprite_ready() && gif::native_ui_render_ready() &&
             !g_title_capture.id && !g_fmv_capture.id && !g_new_game_capture.id && !g_new_game_pair_capture &&
             !at1::model_transport::receiver.active();
-        if (value.begin) {
+        if (value.image) {
+            if (ready && !enable_new_game_band() && !qualify_new_game_pair() && !use_original_title() && !band.id &&
+                !g_new_game_scratch.image && value.image->rgb.size() == at1_new_game_transition::band_bytes) {
+                g_new_game_scratch.image.emplace(std::move(*value.image));
+                g_new_game_scratch.layout = work.stamp.layout;
+            }
+        } else if (value.begin) {
             // This only arms observation of IMAGE. The effective framebuffer
             // and material are checked at the later, original scratch packet.
             band={};
@@ -1630,6 +1686,14 @@ void send_old_band(const Cpu &cpu) noexcept {
     offer_authored_band({band_lease.id,{},packet});
     band_lease = {};
 }
+
+void observe_live_scratch(const Cpu &cpu, PairLayer layer) noexcept {
+    if (!gpu_on() || !queue::active() || queue::role() != queue::Role::Emulation || !gif::authored_path3_boundary()) return;
+    auto image = g_new_game_snapshot.scratch_image(cpu, Source({PS2_RAM,kRamSize}), layer);
+    if (!image) return;
+    std::unique_ptr<ScratchImage> owned(new (std::nothrow) ScratchImage(std::move(*image)));
+    if (owned) offer_authored_band({0, {}, {}, std::move(owned)});
+}
 }
 #endif
 
@@ -1642,7 +1706,7 @@ void freeze(const Cpu &cpu) {
             pair_source_observer = observe_live_band;
             pair_packet_observer = observe_live_band_packet;
             old_band_dma_observer = send_old_band;
-        }
+        } else if (captured) pair_image_observer = observe_live_scratch;
     }
 #else
     (void)cpu;
@@ -1681,6 +1745,7 @@ void finish(const Cpu &cpu) {
 
 void end(const Cpu &cpu) {
 #ifdef PS2_GPU
+    pair_image_observer = nullptr;
     if (pair_source_observer==observe_live_pair) {
         observe_live_pair(cpu,PairSeam::cancel);
         pair_source_observer=nullptr;
@@ -1697,6 +1762,16 @@ void end(const Cpu &cpu) {
 
 namespace at1_fmv {
 #ifdef PS2_GPU
+void prepare_subtitle_source() noexcept {
+    // Only the explicit resource manifest selects original-source subtitle art.
+    try {
+        subtitle_source().prepare(os::env("PS2_PLAYER_MANIFEST_OWNS_PACKS") == "1"
+            ? os::env("PS2_AT1_MOVIE_SUBTITLES") : std::string{});
+    } catch (const std::exception &) {
+        subtitle_source().prepare({});
+    }
+}
+
 namespace {
 thread_local SourceLease movie_lease;
 thread_local std::uint64_t next_movie_token;
@@ -1729,6 +1804,7 @@ void arm(const Cpu &c) {
         (!queue::vu_active() && !gif::native_ui_transfer_ready())) return;
     const auto record=first_upload_candidate({PS2_RAM,kRamSize},c,playback);
     if (!record) return;
+    if (retail_movie(record)->subtitle_only && !subtitle_source().bound(record)) return;
     movie_lease = {};
     if (!++next_movie_token) ++next_movie_token;
     if (send_movie(FmvOp::begin,next_movie_token)) movie_lease.begin(c,next_movie_token,record);
@@ -1740,6 +1816,8 @@ void arm(const Cpu &c) {
 void ready(const Cpu &c) {
 #ifdef PS2_GPU
     movie_lease.observe({PS2_RAM,kRamSize},c);
+    if (movie_lease.frame && movie_lease.matches(c) && c.r[17].w[0] == 0)
+        movie_lease.frame->subtitle_track = subtitle_source().find(*movie_lease.frame);
 #else
     (void)c;
 #endif
@@ -2475,10 +2553,9 @@ void start_thread() {
     const char *mb = std::getenv("PS2_GS_RING_MB");
     queue::render().start((mb && std::atoi(mb) > 0 ? static_cast<std::size_t>(std::atoi(mb)) : 8u) << 20);
 #ifdef PS2_GPU
-    if (os::env("AT1_NATIVE_TEXT_QUEUE_QA") == "1") {
-        at1::native_ui::queue_ink.store(native_text_queue::offer, std::memory_order_release);
-        std::fputs("[at1-native-text] ordered queue enabled\n", stderr);
-    }
+    // Only ink already owned by the native painter uses this offer. A draw
+    // deciding whether to suppress the original must obtain a render receipt.
+    at1::native_ui::queue_ink.store(native_text_queue::offer, std::memory_order_release);
 #endif
 }
 
@@ -2555,31 +2632,38 @@ void post_present() {
     }
 }
 
+#ifdef PS2_GPU
+static bool draw_world_battle_particles(const ::at1::effect_author::Group &group, authored_scene::transport::Stamp stamp) {
+    if (stamp!=authored_scene::source_stamp(trace::g_frame) || !gpu_on() ||
+        !native_sprite_ready() || group.surfaces.empty()) return false;
+    const auto &clip=group.surfaces.front().clip;
+    // The authenticated tag selects PRE/PRIM 0x174 (context 0) and
+    // does not write SCISSOR or XYOFFSET. Match the inherited world clip
+    // before dropping the old draw; a narrow source clip stays original.
+    const auto &ctx=g_state.ctx[0];
+    if (!(g_state.prmodecont&1) || !clip.width || !clip.height ||
+        (ctx.scissor&0x07ff07ff07ff07ffull)!=
+            ((std::uint64_t(clip.width-1)<<16) | (std::uint64_t(clip.height-1)<<48)) ||
+        (ctx.xyoffset&0x0000ffff0000ffffull)!=
+            (std::uint64_t(clip.x16) | (std::uint64_t(clip.y16)<<32))) return false;
+    // The source material projects additive RGB onto a CT24 target with
+    // no depth writes. Authenticated geometry cannot authorize replacing
+    // another inherited blend, alpha/depth test or channel write policy.
+    if ((ctx.frame>>24&63)!=PSMCT24 || (ctx.frame>>32&0xffffff) ||
+        !(ctx.zbuf&(1ull<<32)) || (ctx.test&0x77fffull)!=0x5140b ||
+        (ctx.alpha&0xff)!=0x48 || (g_state.pabe&1) || !(g_state.colclamp&1) ||
+        (g_state.scanmsk&3) || (g_state.fogcol&0xffffff) || (ctx.fba&1)) return false;
+    return gpu::draw_authored_scene_for_target(group,ctx.frame,ctx.zbuf);
+}
+#endif
+
 static void render_battle_particle_gif(battle_particle_ordered::Trailer trailer, const std::uint8_t *payload,
                                        unsigned qwc, bool allowed) {
     const auto stamp=allowed && native_sprite_ready() ? authored_scene::source_stamp(trace::g_frame) :
         authored_scene::transport::Stamp{};
     battle_particle_ordered::render(trailer,payload,qwc,stamp,[&](const auto &group,unsigned count) {
 #ifdef PS2_GPU
-        if (stamp!=authored_scene::source_stamp(trace::g_frame) || !gpu_on() || group.surfaces.empty()) return false;
-        const auto &clip=group.surfaces.front().clip;
-        // The authenticated tag selects PRE/PRIM 0x174 (context 0) and
-        // does not write SCISSOR or XYOFFSET. Match the inherited world clip
-        // before dropping the old draw; a narrow source clip stays original.
-        const auto &ctx=g_state.ctx[0];
-        if (!(g_state.prmodecont&1) || !clip.width || !clip.height ||
-            (ctx.scissor&0x07ff07ff07ff07ffull)!=
-                ((std::uint64_t(clip.width-1)<<16) | (std::uint64_t(clip.height-1)<<48)) ||
-            (ctx.xyoffset&0x0000ffff0000ffffull)!=
-                (std::uint64_t(clip.x16) | (std::uint64_t(clip.y16)<<32))) return false;
-        // The source material projects additive RGB onto a CT24 target with
-        // no depth writes. Authenticated geometry cannot authorize replacing
-        // another inherited blend, alpha/depth test or channel write policy.
-        if ((ctx.frame>>24&63)!=PSMCT24 || (ctx.frame>>32&0xffffff) ||
-            !(ctx.zbuf&(1ull<<32)) || (ctx.test&0x77fffull)!=0x5140b ||
-            (ctx.alpha&0xff)!=0x48 || (g_state.pabe&1) || !(g_state.colclamp&1) ||
-            (g_state.scanmsk&3) || (g_state.fogcol&0xffffff) || (ctx.fba&1) ||
-            !gpu::draw_authored_scene_for_target(group,ctx.frame,ctx.zbuf)) return false;
+        if (!draw_world_battle_particles(group,stamp)) return false;
         if (tail_trace::includes(stamp.scene)) std::fprintf(stderr,
             "[authored-particle-ordered] frame=%llu retired=%u materials=%zu first=%u second=%u\n",
             static_cast<unsigned long long>(stamp.scene),count,group.images.size(),
@@ -2599,6 +2683,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
     // A diagnostic selected the exact retained source. Yield to the host's
     // ordinary deadline pump before later GIF/UI/display work can replace it.
     if (gpu_on() && gpu::capture_source_pending()) return Rendered::busy;
+    static host_presentation::SourceTurn source_turn; // one render owner
 #endif
     queue::Header h;
     const std::uint8_t *payload = nullptr;
@@ -2611,6 +2696,14 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
     const bool hitch_on = hitch::on();
     for (std::uint32_t n = 1; queue::render().peek(h, payload); ++n) {
         if (!(n & 7u) && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() > budget_ms) return Rendered::busy;
+#ifdef PS2_GPU
+        // Keep the future marker at the head, before GS seal can replace the
+        // eligible predecessor. Return to the normal host pump, not an EE
+        // fence, capture hold, sleep or new presentation slot.
+        if (h.type == queue::kPresent && gpu::pending_source_precedes(h.arg0) &&
+            source_turn.yield(h.arg0, g_options.pal ? 50 : 60, std::chrono::steady_clock::now()))
+            return Rendered::busy;
+#endif
         bool presented = false;
         hitch::Clock::time_point step_start{};
         double step_cpu = 0;
@@ -2619,6 +2712,12 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             step_cpu = hitch::thread_cpu_ms();
             if (!cpu_at_start) cpu_at_start = step_cpu;
         }
+#ifdef PS2_GPU
+        if (g_new_game_scratch.image && stage_new_game_scratch(h, payload)) {
+            queue::render().pop(h);
+            continue;
+        }
+#endif
         const auto particle=h.type==queue::kGif ? battle_particle_ordered::trailer(h.arg0,payload,h.arg1,h.bytes) : std::nullopt;
         if (particle && !h.arg1) {
             battle_particle_ordered::retire(*particle);
@@ -2711,8 +2810,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         }
         case queue::kGifNative: {
             if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
-            at1::native_packets::Message message; std::memcpy(&message,payload,sizeof message);
-            gif::render_native(message); break;
+            gif::render_native_queued(payload,h.arg1,h.bytes); break;
         }
         case queue::kAuthoredScene: {
             authored_scene::Command command{};
@@ -2755,6 +2853,8 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
 #endif
                 if (command.transfer) return false; // never send a Shadow to the main target
 #ifdef PS2_GPU
+                if (command.cutover==authored_scene::Cutover::battle_particle)
+                    return command.requires_receipt && draw_world_battle_particles(work.group,work.stamp);
                 return gpu_on() && gpu::draw_authored_scene(work.group);
 #else
                 (void)work;

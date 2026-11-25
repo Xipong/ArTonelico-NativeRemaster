@@ -902,13 +902,17 @@ void scene_writer(std::uint64_t, std::uint64_t, std::uint32_t, const std::uint32
 void scene_begin_uploads() { fake::forbidden(); }
 void scene_end_uploads() { fake::forbidden(); }
 SceneCanvas scene_canvas(const native_ui_bridge::Target &, const at1::native_ui::Canvas &,
-                         std::uint32_t, std::uint64_t, std::uint64_t) { fake::forbidden(); return {}; }
+                         std::uint32_t) { fake::forbidden(); return {}; }
 void scene_extent(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, bool) { fake::forbidden(); }
 bool scene_unclipped_visible(const std::uint32_t *, const std::uint32_t *, int) { return false; }
 ScenePicture scene_picture(const SceneDisplay &, bool, bool) { fake::forbidden(); return {}; }
 void scene_seal(WGPUBuffer, std::uint32_t) { fake::forbidden(); }
 void scene_reset() { fake::forbidden(); }
 void scene_position(std::uint32_t) { fake::forbidden(); }
+bool scene_replace_rgb24_pair(SceneColorTarget,std::span<const SceneRGB24Kick>,void *,PrepareSceneWork,RecordSceneWork) {
+    fake::forbidden();
+    return false;
+}
 void scene_prepare(WGPUBuffer) { fake::check(fake::mixed_scene && !fake::scene_prepared,"unexpected scene prepare"); fake::scene_prepared=true; }
 void scene_submitted() {
     fake::check(fake::mixed_scene && fake::scene_prepared && !fake::scene_closed,"unexpected scene recording cleanup");
@@ -954,6 +958,10 @@ void wgpuBindGroupRelease(WGPUBindGroup) {}
 void wgpuBindGroupLayoutRelease(WGPUBindGroupLayout) { fake::forbidden(); }
 void wgpuComputePipelineRelease(WGPUComputePipeline) { fake::forbidden(); }
 void wgpuRenderPipelineRelease(WGPURenderPipeline) { fake::forbidden(); }
+void *wgpuBufferGetMappedRange(WGPUBuffer,std::size_t,std::size_t) { fake::forbidden(); return nullptr; }
+std::uint64_t wgpuBufferGetSize(WGPUBuffer) { fake::forbidden(); return 0; }
+WGPUBindGroupLayout wgpuComputePipelineGetBindGroupLayout(WGPUComputePipeline,std::uint32_t) { fake::forbidden(); return nullptr; }
+WGPUBindGroupLayout wgpuRenderPipelineGetBindGroupLayout(WGPURenderPipeline,std::uint32_t) { fake::forbidden(); return nullptr; }
 void wgpuQueueWriteBuffer(WGPUQueue, WGPUBuffer b, std::uint64_t offset, const void *data, std::size_t size) {
     if (b == ps2::gs::gpu::g_blit_params) ++fake::blit_writes;
     if (b == ps2::gs::gpu::g_cache) { ++fake::cache_writes; fake::cache_bytes += size; }
@@ -1114,6 +1122,7 @@ int main(int argc, char **argv) {
             fake::feed(fake::state(ps2::gs::PSMCT32, 128, 1, 0, 0, 1, 1), fake::bytes(4, 1));
             fake::finish();
             fake::check(fake::uploads == 1, "observer changed source dispatch");
+            if (ps2::tail_trace::defer_slow_steps()) ps2::tail_trace::slow_journal().finish(stderr);
         }
         else if (test == "hazards") fake::hazards();
         else fake::forbidden();

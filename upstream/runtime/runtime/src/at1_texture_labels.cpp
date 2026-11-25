@@ -8,6 +8,7 @@
 #include "at1_battle_names.hpp"
 #include "at1_battle_text.hpp"
 #include "at1_caption_geometry.hpp"
+#include "at1_model_sha256.hpp"
 #include "at1_rodin_pc_font.hpp"
 #include "at1_utf8.hpp"
 #include "ps2/memory.hpp"
@@ -16,6 +17,7 @@
 #include <cstdio>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <stdexcept>
@@ -317,6 +319,41 @@ bool paint_battle_headings(std::u32string_view reyvateil, std::u32string_view co
                     canvas.rgba.data()+(top.height*scale+y)*width*scale);
     return true;
 }
+bool baked_battle_names_installed() {
+    const auto root = os::env("PS2_AT1_TEXTURE_LOCALE_ROOT");
+    if (root.empty()) return false;
+    const auto locale = os::path(root);
+    // Both keys in the Russian texture-localization manifest point to the
+    // same atlas bytes. The resource pack selects `locale`, whereas legacy
+    // installs select `textures` itself. Neither a name-only match nor a
+    // partial pair reserves the native rows. This is not a draw admission:
+    // the texture consumer still verifies the actual indexed image and CLUT.
+    constexpr std::array keys{
+        "e5ed0e7dc6babf77-ca017aa60ebcf47d-00001e13.dds",
+        "de1fc09421e7b499-ca017aa60ebcf47d-00001e1b.dds",
+    };
+    constexpr auto bytes = 524416;
+    constexpr ::at1::model_resource::detail::Hash expected{
+        0xc6,0x9b,0xdf,0x67,0x98,0xdb,0xf1,0x11,0x48,0xbb,0x13,0xd9,0xc1,0x1d,0x1b,0xe2,
+        0x75,0xb3,0x0b,0xb6,0x28,0x5f,0xce,0x77,0x3f,0x75,0xc4,0x6d,0xb4,0x38,0x91,0x60,
+    };
+    const auto has_pair = [&](const auto &dir) {
+        std::vector<std::uint8_t> data;
+        for (const auto key : keys) {
+            const auto file = dir/key;
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(file,ec))) return false;
+            std::ifstream f(file,std::ios::binary|std::ios::ate);
+            if (!f || f.tellg()!=bytes) return false;
+            data.resize(bytes);
+            f.seekg(0);
+            if (!f.read(reinterpret_cast<char *>(data.data()),bytes) || f.peek()!=std::char_traits<char>::eof() ||
+                ::at1::model_resource::detail::sha256(data)!=expected) return false;
+        }
+        return true;
+    };
+    return has_pair(locale/"textures") || has_pair(locale);
+}
 void prepare_battle_captions() {
     if(battle.attempted || !state.ready) return;
     battle.attempted=true;
@@ -341,12 +378,20 @@ void prepare_battle_captions() {
         std::array<std::u32string_view,std::size(at1::battle_names::names)> names;
         for(unsigned i=0;i<names.size();++i)
             names[i]=at1::battle_text::text_or(battle_words.names[i],at1::battle_names::names[i]);
-        battle.names_ready=true;
-        for(unsigned i=0;i<names.size();++i)
-            if(!at1::battle_names::render(i,names,[&](char32_t c){return glyph(*face,c);},battle.names[i].prepared))
+        const bool baked_defaults=baked_battle_names_installed();
+        for(unsigned i=0;i<names.size();++i) {
+            // Do not publish the distinct Rodin rendering of an unedited
+            // name over its baked lettering when source admission varies.
+            if(baked_defaults && names[i]==at1::battle_names::names[i]) continue;
+            auto &row=battle.names[i];
+            if(!at1::battle_names::render(i,names,[&](char32_t c){return glyph(*face,c);},row.prepared))
                 warn_fit(at1::battle_text::name_ids[i]);
+            else {
+                row.preset=1;
+                battle.names_ready=true;
+            }
+        }
     }
-    if(battle.names_ready)for(auto &l:battle.names)l.preset=1;
     if (os::env("PS2_AT1_NATIVE_BATTLE_HEADINGS")=="1") {
         const auto first = at1::battle_text::text_or(battle_words.headings[0],U"Рейватель");
         const auto second = at1::battle_text::text_or(battle_words.headings[1],U"Команды");
@@ -712,6 +757,11 @@ static void prepare_catalog(const Binding &b) {
         if (!load_catalog(os::path(path), b, error))
             std::fprintf(stderr, "[at1-labels] %s; original sprites retained\n", error.c_str());
     }
+}
+void prepare_selected_catalog() {
+    if (!startup_binding) return;
+    prepare_catalog(*startup_binding);
+    if (state.ready) prepare_battle_captions();
 }
 static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
                          const ui::TextureTail &tail, ui::Canvas *prepared = nullptr) {

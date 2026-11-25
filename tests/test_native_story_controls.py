@@ -1,4 +1,4 @@
-"""Opening-only compiler + actual retail AOT control witnesses (no game/GS).
+"""Story compiler + actual retail AOT control witnesses (no game/GS).
 Run via scripts/agent-storage; all generated data stays under AGENT_OUT_DIR.
 """
 from __future__ import annotations
@@ -31,10 +31,11 @@ def command(args):
 
 
 def make_slices(output):
-    # Same bounded real-instruction technique as test_native_ui_text, but only
-    # classifier, hex parser, original fallback fill, init/count/measure/control.
-    spans = {'000C': [(0x130adc, 0x130c1c), (0x131440, 0x131598),
-                      (0x131a8c, 0x131b38), (0x132218, 0x13233c),
+    # Real classifier/control, measure, ordinary draw and glyph-batch writer.
+    # Raw fixtures get the two production metric hooks; retained text fixtures
+    # may already contain them. Unselected work is a trap, never a fake draw.
+    spans = {'000C': [(0x130adc, 0x130c1c), (0x131440, 0x1315f0),
+                      (0x131a8c, 0x131b38), (0x131c2c, 0x13233c),
                       (0x1326a0, 0x132714), (0x132af0, 0x132e54),
                       (0x132fec, 0x133ad0)],
              '00B5': [(0x3d7064, 0x3d71a0), (0x3d7350, 0x3d7508)]}
@@ -50,7 +51,12 @@ def make_slices(output):
             end = next(m.start() for m in labels if int(m[1], 16) >= hi)
             raw = source[start:end]
             receipt[f'{unit}:{lo:08x}-{hi:08x}'] = hashlib.sha256(raw.encode()).hexdigest()
-            body += raw
+            for pc in (0x1321d4, 0x132cd8):
+                label = f'L_{pc:08X}:\n'
+                hook = f'    if (ps2::at1_text::observe(c, 0x{pc:08X}u)) return;\n'
+                if label in raw and label + hook not in raw:
+                    raw = raw.replace(label, label + hook, 1)
+            body += raw + '    throw std::runtime_error("unexecuted story native fallthrough");\n'
         included = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
         cases = [(n, label) for n, label in re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);', source) if label in included]
         table = re.search(r'const std::uint16_t entries_'+unit+r'\[4096\] = \{.*?\n\};', source, re.S)[0]
@@ -71,11 +77,11 @@ def make_slices(output):
 class LayoutTests(unittest.TestCase):
     def test_closed_control_domain_and_capacity(self):
         pair = 'А'.encode('cp932')
-        for raw in (b'IM00', b'IM03', b'VB15', b'CS30', b'1X'):
+        for raw in (b'IM00', b'IM02', b'IM03', b'IM22', b'IM23', b'VB15', b'CS30', b'1X', b'SC15', b'SC25', b'SC30', b'SC50'):
             with self.assertRaisesRegex(ValueError, 'unsupported'):
                 comp.layout(raw+b'\0', 13)
             comp.layout(raw+b'\0', 13, 3)
-        for raw in (b'IM01', b'IM07', b'IM0', b'VB16', b'VB', b'CS31', b'SC30',
+        for raw in (b'IM01', b'IM07', b'IM21', b'IM24', b'IM0', b'VB16', b'VB', b'CS31', b'SC0', b'SC26', b'SC3a',
                     b'2X', b'HX', b'F0', b'#0abc#', b'ABC', b'30', b'CS'):
             with self.assertRaisesRegex(ValueError, 'unsupported'):
                 comp.layout(raw+b'\0', 13, 3)
@@ -88,10 +94,24 @@ class LayoutTests(unittest.TestCase):
         # IM is neither a glyph nor an immediate wrap. Width/D is truncated.
         self.assertEqual(comp.layout(b'IM00'+pair+b'\0', 2, 3, d=352)['max_line_index'], 0)
         self.assertEqual(comp.layout(b'IM00'+pair+b'\0', 2, 3, d=160)['max_line_index'], 1)
+        self.assertEqual(comp.layout(b'IM02IM22IM23'+pair+b'\0', 4, 3, d=320)['max_line_index'], 1)
         self.assertEqual(comp.layout(b'IM00'+pair+b'\0', 2, 3, d=160, scale_x=50)['max_line_index'], 1)
         self.assertEqual(comp.layout(b'IM00'+pair+b'\0', 3, 3, d=160, scale_x=50)['max_line_index'], 0)
         self.assertEqual(comp.layout(b'1XIM00'+pair+b'\0', 3, 3, d=160, scale_x=50)['max_line_index'], 1)
         self.assertEqual(comp.layout(b'CS30'+pair+b'1X\0', 255, 3)['glyphs'], 3)
+        for token, percent in ((b'SC15', 65), (b'SC25', 115), (b'SC30', 150), (b'SC50', 250)):
+            self.assertEqual(comp.story_control(token, version=3), ('scale', 4, percent))
+            with self.assertRaisesRegex(ValueError, 'unsupported'):
+                comp.story_control(token, version=4)  # internal UI grammar is not a story wire version
+        # Native image columns are floor(floor(W*localX/100)/D), ordinary
+        # columns ignore scale. CR retains scale and 1X resets it.
+        self.assertEqual(comp.layout(b'SC50CRIM00'+pair+b'\0', 3, 3)['max_line_index'], 2)
+        self.assertEqual(comp.layout(b'SC50CR1XIM00'+pair+b'\0', 3, 3)['max_line_index'], 1)
+        for token, advance in comp.STORY_ALT_ADVANCES.items():
+            self.assertEqual(comp.story_control(token+pair+b'\0', version=3), ('alternate_font', len(token), advance))
+            self.assertEqual(comp.layout(b'SC15'+token+pair+b'\0', 255, 3)['glyphs'], 1)
+            with self.assertRaisesRegex(ValueError, 'unsupported'):
+                comp.layout(token+b'CR'+pair+b'\0', 13, 3)
         # Truncated/embedded NUL and invalid pair still refuse.
         for raw in (b'', b'CR', b'CR\0CR\0', b'\x81\0', b'\x81\x7f\0'):
             with self.assertRaises(ValueError): comp.layout(raw, 13, 3)
@@ -194,7 +214,9 @@ class RetailTests(unittest.TestCase):
         command(['clang++', '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections',
                  '-I', PROJECT/'native', '-I', RUNTIME, '-I', GENERATED,
                  PROJECT/'tests/fixtures/native_story_controls_test.cpp',
-                 PROJECT/'native/at1_story_controls.cpp', slices, '-Wl,--gc-sections', '-o', exe])
+                 *(PROJECT/'native'/name for name in ('at1_story_controls.cpp', 'at1_font_raster.cpp',
+                      'at1_ui_text.cpp', 'at1_name_text.cpp')),
+                 slices, '-Wl,--gc-sections', '-o', exe])
         result = command([exe, ELF])
         (self.out/'native-result.txt').write_text(result.stdout+result.stderr)
         (self.out/'source-receipt.json').write_text(json.dumps(receipt, indent=2))

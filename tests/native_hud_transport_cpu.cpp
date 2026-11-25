@@ -67,7 +67,9 @@ void immutable_and_short_packets() {
         if(mode) {
             const auto &queue=mode==2?ps2::gs::queue::vu_messages:ps2::gs::queue::render_messages;
             expect(queue.size()==1 && queue.front().type==ps2::gs::queue::kGifNative,"short bar lost its owned envelope");
-            Message m;std::memcpy(&m,queue.front().bytes.data(),sizeof m);
+            const auto &item=queue.front();Message m;
+            expect(item.bytes.size()==p.size()+sizeof(native::WireClaims)+2*sizeof(Vertex),"short bar copied idle metadata capacity");
+            expect(native::decode(item.arg1,item.bytes,m),"short bar queue framing could not be decoded");
             expect(m.qwc==3 && !m.claim_count && m.hud.count==2 && native::valid_message(m),"HUD-only envelope required a caption");
         }
         // Writes after DMA may revoke pending source claims, but cannot rewrite
@@ -114,6 +116,30 @@ void coherence_and_lane_revisions() {
     fresh_hud(0);copy_source(0,p);stage_pair(0,p,32,40);
     ps2::scratch_revision::written(16380,8); // invalid/wrapping range revokes epoch
     ps2::dma_fixture::deliver(2,0x80000000u,3);assert_no_scope();
+}
+void sparse_bank_boundaries() {
+    const auto p=bar();
+    fresh_hud(2);copy_source(0,p);copy_source(8192,p);
+    // Stage in reverse order, replacing a stale witness at the same lane.
+    stage_vertex(witness(8192+40,get(p,40),1));
+    stage_vertex(witness(8192+32,get(p,32)^1));
+    stage_vertex(witness(8192+32,get(p,32)));
+    ps2::dma_fixture::deliver(2,0x80000000u,3);flush();assert_no_scope();
+    ps2::dma_fixture::deliver(2,0x80002000u,3);flush();
+    const auto pairs=ordinary_pairs();expect(pairs.size()==1,"empty peer lost or reordered the staged bank");
+    check_pair(pairs[0],get(p,32),get(p,40));
+
+    for(unsigned count:{hud::capacity,hud::capacity+1}) {
+        fresh_hud(0);const Bytes bytes(hud::bank_bytes);copy_source(0,bytes);
+        for(unsigned i=count;i-->0;)stage_vertex(witness(8*i,0));
+        Message m;const bool accepted=native::seal(0,bytes,m);
+        expect(accepted==(count==hud::capacity),"HUD capacity did not fail closed");
+        if(accepted){
+            expect(m.hud.count==count && native::valid_message(m),"dense witness order changed");
+            native::drop_message(m);
+        }
+        expect(!native::has_staged(0),"seal did not consume its bank");
+    }
 }
 void terminal_fallback() {
     const auto p=bar();
@@ -283,7 +309,7 @@ void portrait_rollover() {
 int main(){try{
     at1::native_ui::packet_consumer::consume.store(ps2::gs::consume_native_packet);
     at1::native_ui::packet_consumer::invalidate_claims.store(at1::native_packets::reset);
-    hud_test::immutable_and_short_packets();hud_test::coherence_and_lane_revisions();
+    hud_test::immutable_and_short_packets();hud_test::coherence_and_lane_revisions();hud_test::sparse_bank_boundaries();
     hud_test::terminal_fallback();hud_test::reset_replay_and_rejected_envelopes();
     hud_test::caption_coexistence();hud_test::packed_primitive_barrier();hud_test::portrait_rollover();
     std::cout<<"NATIVE_HUD_TRANSPORT PASS "<<hud_test::assertions<<" checks / "<<hud_test::scenarios

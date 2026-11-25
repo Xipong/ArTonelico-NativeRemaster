@@ -37,7 +37,7 @@ void submit_bank(unsigned offset,unsigned qwc,unsigned prefix=0){
     {
         std::lock_guard lock(at1::hud_packets::mutex);
         for (const auto &item:at1::hud_packets::pending[offset/8192])
-            if (item && at1::hud_packets::portrait_dx(item->vertex.family)) transfer.intent.push_back(item->vertex);
+            if (at1::hud_packets::portrait_dx(item.vertex.family)) transfer.intent.push_back(item.vertex);
     }
     dma_fixture::deliver(2,0x80000000u|offset,qwc);
 }

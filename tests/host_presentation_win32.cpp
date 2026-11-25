@@ -6,6 +6,7 @@
 #undef wmain
 #include "presentation.hpp"
 #include "stretch.hpp"
+#include "ps2/at1_tail_trace.hpp"
 #include "ps2/system.hpp"
 #include <psapi.h>
 #include <thread>
@@ -20,6 +21,7 @@ ps2sound::SoundPipe *g_pipe=nullptr;
 }
 namespace ps2 {
 Options g_options;
+std::uint32_t picture_frame(){return 0;}
 double gpu_busy_ms(){return 0;}
 namespace gs::gpu {
 bool scheduled_picture_available(){return available;}

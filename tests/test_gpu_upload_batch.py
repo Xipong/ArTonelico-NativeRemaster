@@ -153,6 +153,15 @@ class GPUUploadBatchCPU(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertRegex(proc.stderr, rf'\[gpu-live\] phase=finish route={route} context_frame=1 commands=1 indexed_before=0 ms=')
 
+    def test_route_defers_worker_finish_without_inline_output(self):
+        base = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
+        env = base | {'AT1_GPU_LIVE_TRACE_MS': '1', 'AT1_SOURCE_ACK_ROUTE': '1', 'PS2_GPU_SUBMIT_THREAD': '2'}
+        proc = subprocess.run([str(self.binary), 'live-trace'], text=True, capture_output=True, env=env, timeout=40)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn('[gpu-live]', proc.stderr)
+        self.assertRegex(proc.stderr, r'\[route-step\] phase=finish route=source-post frame=1 commands=1 queued=0 begin=\d+ end=\d+')
+        self.assertRegex(proc.stderr, r'\[route-steps\] records=[1-9]\d* dropped=0')
+
 
 if __name__ == '__main__':
     unittest.main()

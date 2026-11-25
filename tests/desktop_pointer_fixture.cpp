@@ -193,6 +193,52 @@ void selector(ps2::Cpu &c,unsigned n=mf::N){
  native_confirm(c,0,0);check(ps2::ld32(0xadea30)==0,"global pressed RAM mutated");
 }
 bool reyv_lease_active(){return desktop_input::keyboard_navigation().active(ps2::frame_count(),desktop_input::pointer_bridge().environment());}
+void field_ack_replacement(){
+ using namespace ps2::at1_field_pointer;
+ desktop_input::PointerBridge bridge;
+ ps2::at1_pointer::Runtime choices(bridge);
+ ps2::at1_dialogue_pointer::Bridge text;
+ ps2::at1_desktop_pointer::Coordinator field(bridge,choices,text);
+ std::memcpy(ram.data(),image.data(),image.size());
+ std::fill_n(ram.data()+base,2420,0); // ordinary field, not the dialogue fixture's modal
+ check(field.bind_cold_boot(retail_sha256),"field binding");
+ constexpr unsigned camera=0x1400000,cells=0x1500000,records=0x1510000,sp=0x1b00000;
+ constexpr Matrix matrix{512,0,0,0,0,512,0,0,2048,1948,1,1,204800,219800,100,100};
+ ps2::st32(0x863dd0,0);ps2::st32(0xadea28,0xffff0000u);ps2::st32(0xadea30,0);
+ ram[0xadea6a]=ram[0xadea6b]=128;
+ ps2::st32(grid,1|(10u<<16)|(10u<<24));ps2::st32(grid+12,cells);
+ ram[cells]=1;ps2::st32(cells+4,records);ps2::st32(camera_slot,camera);
+ for(unsigned i=0;i<matrix.size();++i)ps2::st32(camera+960+i*4,std::bit_cast<std::uint32_t>(matrix[i]));
+ const auto put=[&](unsigned p,Position value){for(unsigned i=0;i<3;++i)ps2::st32(p+4*i,std::bit_cast<std::uint32_t>(value[i]));};
+ put(actor+96,{26,0,24});bridge.publish_environment({true,true,false,54});
+ const auto begin=[&](unsigned frame){
+   clock_at(frame);ps2::Cpu c{};c.r[29].w[0]=sp;c.r[31].w[0]=0x199130;
+   c.r[4].w[0]=actor;c.r[5].w[0]=grid;ps2::st32(sp+8,0x198f60);
+   field.field_observe(c,begin_pc,ram);check(field.owner()==Owner::field,"field update not admitted");
+ };
+ const auto draw=[&]{
+   ps2::Cpu c{};c.r[29].w[0]=sp-48;c.r[14].w[0]=camera;c.r[15].w[0]=camera+208;
+   ps2::st32(sp-16,draw_done_pc);field.field_observe(c,camera_pc,ram);
+   c.r[29].w[0]=sp;c.r[31].w[0]=draw_done_pc;field.field_observe(c,draw_done_pc,ram);
+ };
+ const auto seal=[&](unsigned frame){clock_at(frame);field.on_frame_submitted(ram,frame);};
+ begin(1000);draw();seal(1001);
+ begin(1001);draw();seal(1002);
+ check(field.on_frame_presented(1001,false),"field superseded ACK");
+ field.frame_boundary(ram);
+ check(!bridge.click(1002,43000,43500,false).owned,"unshown field frame published");
+ check(field.on_frame_presented(1002,true),"superseded frame erased replacement ACK");
+ begin(1002);
+ const auto click=bridge.click(1002,421*65536/640,300*65536/448,false);
+ check(click.owned&&!click.buttons,"replacement not clickable or leaked pad input");
+ ps2::Cpu c{};c.r[29].w[0]=sp-112;c.r[31].w[0]=drive_pc;c.r[17].w[0]=actor;c.r[19].w[0]=grid;
+ ps2::st32(sp-8,0x199130);put(sp-112,{26,0,24});
+ field.field_observe(c,drive_pc,ram);
+ check(c.r[2].d[0]==1 && position(ram,sp-112)[2]>24 && position(ram,actor+96)[2]==24,
+       "real click did not reach bounded native movement candidate");
+ check(ps2::ld32(0xadea28)==0xffff0000u && !ps2::ld32(0xadea30),"field edited original pad");
+ field.cancel();
+}
 int main(int argc,char **argv){try{
  check(argc==2,"image argument");std::ifstream input(argv[1],std::ios::binary);
  image.resize(ps2::kRamSize);input.read(reinterpret_cast<char*>(image.data()),image.size());check(bool(input),"RAM image");
@@ -1353,6 +1399,7 @@ int main(int argc,char **argv){try{
  co.cancel();transport.publish({desktop_input::SurfaceKind::menu,999,38,false,false});ack(38,false);
  check(transport.click(38,100,100,false).generation==999,"retired ACK cleared another publisher");
  check(!co.bind_cold_boot(retail_sha256),"cancelled process rebound");
+ field_ack_replacement();
  std::cout<<"unified desktop coordinator PASS\n";return 0;
  }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
 

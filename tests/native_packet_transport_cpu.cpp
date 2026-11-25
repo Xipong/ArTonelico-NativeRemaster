@@ -141,8 +141,12 @@ void drain(bool vu){
  ps2::gs::queue::who=vu?ps2::gs::queue::Role::Vu:ps2::gs::queue::Role::Render;
  while(!q.empty()){
  auto item=std::move(q.front());q.pop_front();
- if(item.type==ps2::gs::queue::kGifNative){check(item.bytes.size()==sizeof(Message));Message m;std::memcpy(&m,item.bytes.data(),sizeof m);
- if(vu)ps2::gif::transfer_native(m);else ps2::gif::render_native(m);}
+ if(item.type==ps2::gs::queue::kGifNative){
+  using namespace ps2;
+  const struct {unsigned arg1,bytes;} h{item.arg1,unsigned(item.bytes.size())};
+  const auto *payload=item.bytes.data();
+  if(vu){/* ACTUAL_VU_READER */}else{/* ACTUAL_GS_READER */}
+ }
  else if(item.type==ps2::gs::queue::kGifScene){check(item.bytes.size()==sizeof(ps2::at1_scene_provenance::Message));ps2::at1_scene_provenance::Message m;std::memcpy(&m,item.bytes.data(),sizeof m);
  if(vu)ps2::gif::transfer_scene(m);else ps2::gif::render_scene(m);}
  else if(item.type==ps2::gs::queue::kGif){if(vu)ps2::gif::transfer_queued(int(item.arg0),item.bytes.data(),item.arg1,item.bytes.size());else ps2::gif::render_queued(int(item.arg0),item.bytes.data(),item.arg1,item.bytes.size());}
@@ -169,8 +173,16 @@ int main(){try{
          scan.reg==0 && scan.flg==1 && scan.regs==0xf5353160ull);
    check(ps2::gs::queue::vu_messages.size()==1 && ps2::gs::queue::render_messages.empty());
   }
+  if(mode){
+   const auto &q=mode==2?ps2::gs::queue::vu_messages:ps2::gs::queue::render_messages;
+   check(q.size()==1 && q.front().type==ps2::gs::queue::kGifNative && q.front().bytes.size()==112);
+   check(std::equal(p.begin(),p.end(),q.front().bytes.begin()));
+  }
   // Rewrite source BEFORE queued consumers: they must use their owned original.
-  ps2::scratch_revision::written(offset,80);std::memset(ps2::g_spr+offset,0xff,80);flush();
+  ps2::scratch_revision::written(offset,80);std::memset(ps2::g_spr+offset,0xff,80);
+  if(mode==2){const auto original=ps2::gs::queue::vu_messages.front().bytes;drain(true);
+   check(ps2::gs::queue::render_messages.size()==1 && ps2::gs::queue::render_messages.front().bytes==original);}
+  flush();
   const auto native_held_after_pump=held_state();
   const auto native_scan_after_pump=scan_state(ps2::gif::g_scan[3]);
   check(ps2::gs::native_draws==1);check(ps2::gs::writes==expected(p));check(!ps2::gif::g_paths[3].active);check(ps2::gif::g_tags[3][1]==1);
@@ -246,6 +258,22 @@ int main(){try{
   if(direct)ps2::gif::render_native(message);else ps2::gif::transfer_native(message);
   flush();check(ps2::gs::writes==expected(p));check(ps2::gs::native_draws==0);
   at1::native_ui::Canvas c;check(!at1::native_packets::take(message.claims[0].token,p,c));
+ }
+ // Both exact queue readers must preserve a bounded GIF stream even with a
+ // malformed trailer and refuse a stream that cannot supply its original bytes.
+ for(unsigned mode:{1u,2u})for(unsigned why=0;why<5;++why){
+  fresh(mode);const auto p=packet(19);stage(0,p);ps2::dma_fixture::deliver(2,0x80000000,5);
+  auto &q=mode==2?ps2::gs::queue::vu_messages:ps2::gs::queue::render_messages;
+  auto &wire=q.front().bytes;
+  const auto original=wire;
+  if(why==0)wire.resize(p.size()-1);
+  if(why==1)wire.resize(p.size()+1);
+  if(why==2)wire.push_back(0);
+  if(why==3)wire[p.size()]=0xff; // impossible count
+  if(why==4)wire[p.size()+sizeof(at1::native_packets::WireClaims)+8]=1; // bad caption offset, valid framing
+  flush();check(ps2::gs::native_draws==0);
+  check(ps2::gs::writes==(why==0?decltype(expected(p)){}:expected(p)));
+  if(why==4){ps2::gif::render_native_queued(original.data(),5,original.size());check(ps2::gs::native_draws==0);}
  }
  // Multi-claim batch: every caption may retire, in original order. Reverse
  // staging cannot reorder GIF execution, and one stale claim cannot kill peers.

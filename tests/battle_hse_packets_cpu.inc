@@ -2,6 +2,7 @@
 #include "at1_atlas_dma.hpp"
 #include "at1_q38_source.hpp"
 #include "at1_caption_transport.hpp"
+#include "dma_fixture_boundaries.hpp"
 
 namespace bp=ps2::at1_battle_pointer;
 namespace sc=ps2::at1_scene_capture;

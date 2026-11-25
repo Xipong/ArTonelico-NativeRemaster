@@ -34,7 +34,7 @@ def run_scene_fixture(tmp_path, source, *args):
     subprocess.run([os.environ.get('CXX', 'g++'), '-std=c++20', '-DPS2_GPU', '-O1', '-ffp-contract=off',
                     '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-pthread',
                     *['-I' + str(p) for p in (tmp_path, GPU, RUNTIME / 'src', RUNTIME / 'include',
-                                              ROOT / 'native', SDK / 'include')],
+                                              RUNTIME.parent / 'engine/include', ROOT / 'native', SDK / 'include')],
                     str(ROOT / 'tests' / source), str(library),
                     '-Wl,-rpath,' + str(library.parent), '-o', str(binary)], check=True, timeout=180)
     env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}

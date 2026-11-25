@@ -14,7 +14,8 @@ void finish(const Cpu &cpu);
 enum class Playback { player, original };
 
 constexpr bool use_whole_frame(unsigned record, Playback playback) {
-    return playback != Playback::original && retail_movie(record);
+    const auto *movie=retail_movie(record);
+    return playback != Playback::original && movie && !movie->subtitle_only;
 }
 
 inline unsigned first_upload_candidate(std::span<const std::uint8_t> ram, const Cpu &cpu, Playback playback) {
@@ -34,6 +35,7 @@ inline unsigned first_upload_candidate(std::span<const std::uint8_t> ram, const 
     return word(loop+152)==draw_return &&
            word(loop+160)==ready_return &&
            word(object+204)==std::uint32_t(movie->loop) && !word(object+208) &&
+           word(object+212)<=unsigned(movie->alternate_audio) &&
            word(object+412)==g.scale_bits() && word(object+416)==g.scale_bits() &&
            word(object+68)==g.decoded_width() && word(object+72)==g.decoded_height() ? movie->record : 0;
 }

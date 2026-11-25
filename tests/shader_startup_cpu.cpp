@@ -33,6 +33,10 @@ std::array<int, ps2::gs::gpu::kPipelines + 2> shader_calls{}, shader_releases{};
 int texture_configs = 0, locale_prepares = 0;
 std::atomic<bool> compiling{false};
 int authored_starts = 0, authored_resets = 0;
+WGPUShaderModule rgb24_module = reinterpret_cast<WGPUShaderModule>(14);
+WGPUComputePipeline rgb24_compute = reinterpret_cast<WGPUComputePipeline>(128);
+WGPURenderPipeline rgb24_color = reinterpret_cast<WGPURenderPipeline>(129);
+int rgb24_builds = 0, rgb24_module_releases = 0, rgb24_releases = 0;
 std::vector<std::uint64_t> buffer_sizes;
 std::uint32_t scene_grid = 0;
 std::array<std::uint32_t, 2> scene_target{};
@@ -44,6 +48,15 @@ void limits(WGPULimits *v) {
     v->maxStorageBufferBindingSize = 512ull << 20;
     v->maxBufferSize = 1ull << 30;
     v->maxTextureDimension2D = 16384;
+}
+std::string_view text(WGPUStringView v) {
+    return {v.data, v.length == WGPU_STRLEN ? std::strlen(v.data) : v.length};
+}
+void check_rgb24_scope(WGPUDevice d, WGPUShaderModule module) {
+    check(d == device && module == rgb24_module && std::this_thread::get_id() == startup_thread &&
+          ps2::gs::gpu::g_initializing && !ps2::gs::gpu::post::g_state && shader_in_flight == 0 &&
+          shader_scopes == std::vector{WGPUErrorFilter_OutOfMemory, WGPUErrorFilter_Validation},
+          "RGB24 pipeline was not built on the scoped startup owner");
 }
 void reset() {
     using namespace ps2::gs::gpu;
@@ -65,6 +78,7 @@ void reset() {
     compiling = false;
     setenv("PS2_AT1_TEXTURE_LOCALE_ROOT", "test-locale", 1);
     authored_starts = authored_resets = 0;
+    rgb24_builds = rgb24_module_releases = rgb24_releases = 0;
     buffer_sizes.clear(); scene_grid = 0; scene_target = {};
     shader_scopes.clear();
     module_releases = mip_started = mip_finished = 0;
@@ -73,6 +87,7 @@ void reset() {
     unsetenv("PS2_PRESENT_MODE"); unsetenv("PS2_FRAME_LATENCY");
     unsetenv("PS2_RENDER_PERCENT"); unsetenv("PS2_SCALE"); unsetenv("PS2_MIPMAP");
     unsetenv("AT1_FAKE_DXC"); unsetenv("PS2_EXPLICIT_FMA");
+    unsetenv("PS2_AT1_TITLE_ORIGINAL"); unsetenv("AT1_NEW_GAME_BAND_QA");
 }
 }
 namespace ps2 {
@@ -82,6 +97,7 @@ void native_pointer_presented(std::uint64_t frame, bool success, bool) { native_
 }
 const char kBlitShader[] = "fake blit WGSL";
 const char kGsShader[] = "fake GS WGSL";
+const char kWindowUiShader[] = "fake window UI WGSL";
 namespace ps2::gs {
 void swizzle_tables(std::vector<std::uint32_t> &out) { out.assign(8, 0); }
 std::uint32_t address32(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) { std::abort(); }
@@ -111,7 +127,9 @@ void scene_reset() {}
 namespace at1::hd {
 // No decoder or worker is started by this startup fixture.
 class Consumer::Worker {};
-Consumer::Consumer(Locate locate, std::size_t budget) : locate_(std::move(locate)), budget_(budget) {}
+Consumer::Consumer(Locate locate) : Consumer(std::move(locate), default_budget, 0) {}
+Consumer::Consumer(Locate locate, std::size_t budget, std::size_t cap)
+    : locate_(std::move(locate)), budget_(budget), locale_cap_(cap) {}
 Consumer::~Consumer() = default;
 void Consumer::enable_original_tracking(bool) {}
 void Consumer::configure(const std::string &, const std::string &, const std::string &, UserHdLoading) {
@@ -240,7 +258,11 @@ void wgpuSurfaceConfigure(WGPUSurface s, const WGPUSurfaceConfiguration *c) {
     check(c->width == target.width && c->height == target.height, "drawable dimensions changed");
     check(c->format == WGPUTextureFormat_BGRA8Unorm && c->presentMode == WGPUPresentMode_Mailbox, "format/present preference changed");
 }
-WGPUShaderModule wgpuDeviceCreateShaderModule(WGPUDevice, const WGPUShaderModuleDescriptor *) {
+WGPUShaderModule wgpuDeviceCreateShaderModule(WGPUDevice, const WGPUShaderModuleDescriptor *d) {
+    if (d->nextInChain && d->nextInChain->sType == WGPUSType_ShaderSourceWGSL) {
+        const auto &wgsl = *reinterpret_cast<const WGPUShaderSourceWGSL *>(d->nextInChain);
+        if (fake::text(wgsl.code).find("fn pair_fragment(") != std::string_view::npos) return fake::rgb24_module;
+    }
     return fake::init_failure == "module" ? nullptr : reinterpret_cast<WGPUShaderModule>(10);
 }
 WGPUShaderModule wgpuDeviceCreateShaderModuleTrusted(WGPUDevice device, const WGPUShaderModuleDescriptor *d, WGPUShaderRuntimeChecks) {
@@ -248,8 +270,25 @@ WGPUShaderModule wgpuDeviceCreateShaderModuleTrusted(WGPUDevice device, const WG
 }
 WGPUBindGroupLayout wgpuDeviceCreateBindGroupLayout(WGPUDevice, const WGPUBindGroupLayoutDescriptor *) { return reinterpret_cast<WGPUBindGroupLayout>(11); }
 WGPUPipelineLayout wgpuDeviceCreatePipelineLayout(WGPUDevice, const WGPUPipelineLayoutDescriptor *) { return reinterpret_cast<WGPUPipelineLayout>(12); }
-WGPURenderPipeline wgpuDeviceCreateRenderPipeline(WGPUDevice, const WGPURenderPipelineDescriptor *) { return reinterpret_cast<WGPURenderPipeline>(13); }
+WGPURenderPipeline wgpuDeviceCreateRenderPipeline(WGPUDevice device, const WGPURenderPipelineDescriptor *d) {
+    using namespace fake;
+    if (d->vertex.module != rgb24_module) return reinterpret_cast<WGPURenderPipeline>(13);
+    check_rgb24_scope(device, d->vertex.module);
+    check(++rgb24_builds == 2 && text(d->vertex.entryPoint) == "pair_vertex" && d->fragment &&
+          d->fragment->module == rgb24_module && text(d->fragment->entryPoint) == "pair_fragment" &&
+          d->fragment->targetCount == 1, "unexpected RGB24 render pipeline descriptor");
+    const auto &target = d->fragment->targets[0];
+    check(target.format == WGPUTextureFormat_RGBA8Unorm && target.blend &&
+          target.blend->color.operation == WGPUBlendOperation_Add &&
+          target.blend->color.srcFactor == WGPUBlendFactor_SrcAlpha &&
+          target.blend->color.dstFactor == WGPUBlendFactor_OneMinusSrcAlpha &&
+          target.writeMask == (WGPUColorWriteMask_Red | WGPUColorWriteMask_Green | WGPUColorWriteMask_Blue),
+          "RGB24 render pipeline lost fixed-function source-over or RGB-only writes");
+    if (init_failure == "pair-validation") shader_errors[0] = true;
+    return rgb24_color;
+}
 void wgpuRenderPipelineRelease(WGPURenderPipeline p) {
+    if (p == fake::rgb24_color) { ++fake::rgb24_releases; return; }
     fake::check(p == reinterpret_cast<WGPURenderPipeline>(13),"released an invalid render pipeline");
 }
 WGPUBuffer wgpuDeviceCreateBuffer(WGPUDevice, const WGPUBufferDescriptor *d) {
@@ -293,22 +332,34 @@ WGPUFuture wgpuDevicePopErrorScope(WGPUDevice, WGPUPopErrorScopeCallbackInfo cal
 }
 void wgpuComputePipelineRelease(WGPUComputePipeline p) {
     std::lock_guard lock(fake::shader_mutex);
+    if (p == fake::rgb24_compute) { ++fake::rgb24_releases; return; }
     const auto index = reinterpret_cast<std::uintptr_t>(p) - 16;
     fake::check(index < fake::shader_calls.size() && fake::shader_calls[index] == 1 &&
                 ++fake::shader_releases[index] == 1, "released an invalid or already released pipeline");
 }
-WGPUComputePipeline wgpuDeviceCreateComputePipeline(WGPUDevice, const WGPUComputePipelineDescriptor *d) {
+WGPUComputePipeline wgpuDeviceCreateComputePipeline(WGPUDevice device, const WGPUComputePipelineDescriptor *d) {
     using namespace ps2::gs::gpu;
     using namespace fake;
-    const auto text = [](WGPUStringView v) { return std::string_view(v.data, v.length == WGPU_STRLEN ? std::strlen(v.data) : v.length); };
     const auto entry = text(d->compute.entryPoint);
+    if (d->compute.module == rgb24_module) {
+        check_rgb24_scope(device, d->compute.module);
+        check(++rgb24_builds == 1 && entry == "composite" && !d->compute.constantCount,
+              "unexpected RGB24 packed compute pipeline descriptor");
+        return rgb24_compute;
+    }
     bool mip = false, fma = false, exact = false;
+    unsigned hd_entries = 0;
+    double hd = 0;
     for (std::size_t i = 0; i < d->compute.constantCount; ++i) {
         const auto key = text(d->compute.constants[i].key);
         if (key == "HAS_MIP") mip = d->compute.constants[i].value != 0;
         if (key == "EXPLICIT_FMA") fma = d->compute.constants[i].value != 0;
         if (key == "HAS_EXACT_RT") exact = d->compute.constants[i].value != 0;
+        if (key == "HAS_HD") { ++hd_entries; hd = d->compute.constants[i].value; }
     }
+    // The fixture installs no DDS; the built-in battle number material still
+    // needs HAS_HD on every startup GS compute descriptor (plain/native/mip).
+    check(hd_entries == 1 && hd == 1.0, "startup descriptor lost HAS_HD for built-in materials");
     const bool dxc = std::getenv("AT1_FAKE_DXC") != nullptr;
     check(!dxc || std::this_thread::get_id() == startup_thread, "shared DXC object used outside its owner thread");
     const int index = mip ? kPipelines + 1 : entry == "raster_native" ? kPipelines :
@@ -349,10 +400,11 @@ WGPUComputePipeline wgpuDeviceCreateComputePipeline(WGPUDevice, const WGPUComput
     }
     return reinterpret_cast<WGPUComputePipeline>(16 + index);
 }
-void wgpuShaderModuleRelease(WGPUShaderModule) {
+void wgpuShaderModuleRelease(WGPUShaderModule module) {
     std::lock_guard lock(fake::shader_mutex);
     fake::check(fake::shader_in_flight == 0, "module released before compilers joined");
-    ++fake::module_releases;
+    if (module == fake::rgb24_module) ++fake::rgb24_module_releases;
+    else ++fake::module_releases;
 }
 WGPUQueue wgpuDeviceGetQueue(WGPUDevice) { return reinterpret_cast<WGPUQueue>(17); }
 WGPUQuerySet wgpuDeviceCreateQuerySet(WGPUDevice, const WGPUQuerySetDescriptor *) { return reinterpret_cast<WGPUQuerySet>(18); }
@@ -392,6 +444,8 @@ int main(int argc, char **argv) {
                 check(fake::locale_prepares == int(windowed), "locale working set did not follow the windowed init boundary");
                 check(fake::authored_starts == int(windowed) && fake::authored_resets == 0,
                       "only the windowed device owns the warmed authored renderer");
+                check(fake::rgb24_builds == 2 * int(windowed) && g_ordered_rgb24.painter.pair_pipelines_ready(g_device) == windowed,
+                      "RGB24 pipeline warming did not follow windowed startup");
                 const auto bytes = [](WGPUBuffer buffer) {
                     return fake::buffer_sizes.at(reinterpret_cast<std::uintptr_t>(buffer) - 1);
                 };
@@ -441,9 +495,10 @@ int main(int argc, char **argv) {
                 try { ready = init(Mode::primary, &fake::target); }
                 catch (const std::runtime_error &e) { failure = e.what(); }
                 const bool caught = !failure.empty();
+                const bool pair_refused = fake::init_failure == "pair-validation";
                 const bool expected_ready = fake::init_failure == "success" || no_mip ||
                                             fake::init_failure.starts_with("dxc-") ||
-                                            fake::init_failure == "allowed-scene-boundary";
+                                            fake::init_failure == "allowed-scene-boundary" || pair_refused;
                 check(ready == expected_ready, "production initialization failure did not reach its caller");
                 check(!g_initializing, "startup owner flag survived return/unwind");
                 check((g_mode == Mode::primary) == ready && (g_current_mode == Mode::primary) == ready,
@@ -466,6 +521,10 @@ int main(int argc, char **argv) {
                               "ready renderer missed, swapped or released a required compute pipeline");
                     }
                     check(fake::authored_starts == 1 && !fake::authored_resets,"ready renderer published without warmed materials");
+                    check(upload_authored_rgb24_scratch && fake::rgb24_builds == 2 && fake::rgb24_module_releases == 2 &&
+                          fake::rgb24_releases == 2 * int(pair_refused) &&
+                          g_ordered_rgb24.painter.pair_pipelines_ready(g_device) == !pair_refused,
+                          "RGB24 startup admission, fallback or callback registration changed");
                 } else if (fake::init_failure == "authored-material") {
                     check(caught && failure=="native scene material pipeline initialization failed" &&
                           fake::authored_starts==1 && fake::authored_resets==1 &&

@@ -211,7 +211,16 @@ NumberPlans plan_battle_numbers(std::uint32_t prims,const Range &fb,const Range 
                 match=source.status==at1::hd::SourceMatch::Status::unique_package_content &&
                       battle::owns(battle::names,*source.asset);
             }
-            if (match) { owned=&row; break; }
+            if (match) {
+                // Repeated source values and coordinates can occur on adjacent
+                // frames. Only this frame may supply the live card anchor.
+                if (!owned) owned=&row;
+                if (row.kind!=battle_numbers::Kind::burst ||
+                    (row.placement.frame && row.placement.frame==frame_count()+1)) {
+                    owned=&row;
+                    break;
+                }
+            }
         }
         if (!owned) { ++i; continue; }
         const auto &row=*owned;
@@ -265,7 +274,8 @@ bool trace_number(std::uint64_t frame) {
     return selected;
 }
 
-void replace_number_shapes(NumberPlans &plans,std::uint32_t prims,std::uint32_t &rewritten) {
+void replace_number_shapes(NumberPlans &plans,std::uint32_t prims,std::uint32_t &rewritten,
+                           battle_numbers::ScenePercent *percent) {
     auto &batch=g_batch;
     auto *shapes=batch.prims.data();
     unsigned cursor=0,written=0;
@@ -278,6 +288,14 @@ void replace_number_shapes(NumberPlans &plans,std::uint32_t prims,std::uint32_t 
         std::copy(plan.shape.begin(),plan.shape.end(),shapes+written*kPrimWords);
         batch.setups.insert(batch.setups.end(),plan.setup.begin(),plan.setup.end());
         batch.mips.insert(batch.mips.end(),kMipWords,0);
+        if (percent)
+            if (const auto origin=battle_numbers::percent_origin(plan.row)) {
+                const auto &row=plan.row;
+                *percent={written,plan.shape[0],row.placement.frame,row.placement.epoch,
+                          row.current.x,row.current.y,row.end_x()-row.current.x,int(row.height()*16),
+                          origin->x,origin->y};
+                percent=nullptr; // only one authenticated Burst source per battle frame
+            }
         ++written;
         cursor=plan.first+plan.count;
         const auto frame=frame_count();
@@ -299,7 +317,8 @@ void replace_number_shapes(NumberPlans &plans,std::uint32_t prims,std::uint32_t 
 std::array<std::uint64_t,3> g_source_draws{}; // unresolved, unique package content, ambiguous
 std::uint32_t g_source_messages=0;
 void drop_stream();
-std::uint32_t plan_hd(std::uint32_t prims,std::uint32_t *rewritten=nullptr) try {
+std::uint32_t plan_hd(std::uint32_t prims,std::uint32_t *rewritten=nullptr,
+                      battle_numbers::ScenePercent *percent=nullptr) try {
     hd_bind_sources();
     if (!hd_material_tracking()) return ~0u;
     auto &b=g_batch;
@@ -411,7 +430,7 @@ std::uint32_t plan_hd(std::uint32_t prims,std::uint32_t *rewritten=nullptr) try 
         // Every allocation can still fall back to the untouched GS sprites
         // until this point. The tile worker must release the old record list.
         drop_stream();
-        replace_number_shapes(number_plans,prims,*rewritten);
+        replace_number_shapes(number_plans,prims,*rewritten,percent);
     }
     g_hd.count_draw(draws); // dispatched replacement primitives, not pixel coverage/GPU completion
     return at;

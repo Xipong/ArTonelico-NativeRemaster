@@ -33,6 +33,8 @@ def source():
 #include <string>
 #include <vector>
 #include "at1_hud_packets.hpp"
+#include "scene_feedback_apron.hpp"
+using namespace ps2::gs::gpu::hw;
 using WGPUTexture=void*;using WGPUTextureView=void*;
 namespace os {std::string env(const char*){return {};}}
 namespace authored_scene {void invalidate_layout(){}}
@@ -120,6 +122,7 @@ void account(const std::uint32_t *r,const std::uint32_t *s,Look l={}) {
  struct {unsigned fpsm=1;} b;
  const bool triangle=(r[1]&3u)==0;
  unsigned rgba8_draws=0, ct16_effects=0;
+ [[maybe_unused]] bool color_initialized=false;
  // This fixture does not supply an authenticated whole-image descriptor.
  const auto title_direct=[](const std::uint32_t *,const std::uint32_t *){return false;};
 '''+scope(batch,'const auto full_clear =')+';\n'+batch[overwrite:geometry]+batch[accounting:end]+'''(void)rgba8_draws; (void)ct16_effects;
@@ -131,6 +134,6 @@ class Owner(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             p=Path(temp);s=source()+(ROOT/'tests/pc_scene_sprite_owner.inc').read_text()
             (p/'test.cpp').write_text(s)
-            subprocess.run(['g++','-std=c++20','-O1','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(RUNTIME_INCLUDE),str(p/'test.cpp'),'-o',str(p/'test')],check=True)
+            subprocess.run(['g++','-std=c++20','-O1','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(RUNTIME_INCLUDE),'-I'+str(ROOT/'upstream/runtime/runtime/src/gs/gpu'),str(p/'test.cpp'),'-o',str(p/'test')],check=True)
             subprocess.run([str(p/'test')],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
 if __name__=='__main__':unittest.main()

@@ -107,10 +107,10 @@ int main() {
     view.advanced=false;
     std::snprintf(view.audio_output_name.data(),view.audio_output_name.size(),"USB headphones");
     page=model::build(view,0);
-    assert(page.rows[0]=="> Master volume: 100%" && page.rows[1]=="  Audio: Direct" && page.rows[2]=="  Background: Mute");
-    assert(page.note=="Final volume; BGM/SE unchanged");
+    assert(page.rows[0]=="> Basic settings" && page.rows[1]=="  Audio: Direct" && page.rows[2]=="  Background: Mute");
+    assert(page.note=="Return to basic settings");
     assert(model::build(view,1).note=="Direct: no stretch, may gap");
-    assert(model::russian_line(1,page.rows[0],ru) && ru==U"> Общая громкость: 100%");
+    assert(model::russian_line(1,page.rows[0],ru) && ru==U"> Основные настройки");
     assert(model::build(view,3).note=="USB headphones");
     view.save_for_restart=true;view.preview=true;page=model::build(view,5);
     assert(page.rows[5]=="> Keep / save changes" && page.rows[6]=="  Cancel / restore");
@@ -160,7 +160,7 @@ int main() {
     view.advanced=false;
     for(int audio=0;audio<=1;++audio)for(int background=0;background<=1;++background) {
         view.audio_mode=audio;view.audio_background=background;
-        for(int volume:{0,5,50,95,100}){view.master_volume=volume;fits(view);}
+        fits(view);
         view.audio_levels=true;fits(view);view.audio_levels=false;
     }
     view.preview=true;fits(view);view.recovery=true;fits(view);

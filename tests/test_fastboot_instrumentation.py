@@ -364,7 +364,8 @@ def test_actual_retail_cli_and_production_hooks_with_real_module(tmp_path, monke
     cxx = os.environ.get('CXX') or shutil.which('clang++') or shutil.which('g++')
     assert cxx, 'requires existing C++20 compiler'
     flags = [cxx, '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-Wno-unused-parameter',
-             '-ffunction-sections', '-fdata-sections', '-I' + str(ROOT / 'native'), '-I' + str(include)]
+             '-ffunction-sections', '-fdata-sections', '-I' + str(ROOT / 'native'),
+             '-I' + str(ROOT / 'upstream/runtime/runtime/include'), '-I' + str(include)]
     # The complete transformed AOT units must also compile against real headers.
     checked([*flags, '-fsyntax-only', output / fast.OWNER])
     checked([*flags, '-DPS2_LIVE_EE', '-fsyntax-only', output / fast.OWNER])

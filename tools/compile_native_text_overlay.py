@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Strict, source-bound immutable story package; never writes game assets.
-V2 is the default; V3 adds source-bound choices and verified opening controls.
+V2 is the default; V3 adds source-bound choices and verified story controls.
+Opt-in V4 keeps V3 text semantics and stores each source EVD only once.
 Binary EVD exporter/font guard remains a separate, unchanged owner.
 """
 from __future__ import annotations
@@ -21,6 +22,7 @@ BINDING = {
 RUSSIAN = ''.join(chr(i) for i in range(0x410, 0x450)) + 'Ёё'
 MAGIC = b'AT1RU02\0'
 V3_MAGIC = b'AT1RU03\0'
+V4_MAGIC = b'AT1RU04\0'
 V1_MAGIC = b'AT1RU01\0'
 # Source table 0x58ddb0, ELF-bound; native helper compares the NEXT two bytes.
 KINSOKU = {bytes.fromhex(x) for x in ('8141','8142','8166','8168','816a','816c','816e','8170','8172','8174','8176','8178','817a','8148','8149')}
@@ -31,9 +33,9 @@ ASCII_SPECIAL = {' ': '\u3000', '\"': '”', "'": '’', '-': '―', '–': '―
 VIRTUAL_ASCII = {chr(0x20+i): chr(0xe000+i).encode('cp932', errors='strict') for i in range(95)}
 assert all(len(pair) == 2 and pair.decode('cp932', errors='strict') == chr(0xe000+i)
            for i, pair in enumerate(VIRTUAL_ASCII.values()))
-# Keep ASCII95 API stable for UI/name consumers. Punctuation is additive and
-# distinct from the original Japanese U+2026/8163. Recompile packages, not corpus.
-VIRTUAL_PUNCTUATION = {'…': b'\xf0\xa0'}
+# Keep ASCII95 API stable for UI/name consumers. The Western ellipsis is
+# distinct from Japanese U+2026/8163; native FontList has no № glyph.
+VIRTUAL_PUNCTUATION = {'…': b'\xf0\xa0', '№': b'\xf0\xa1'}
 VIRTUAL_PAIRS = frozenset(VIRTUAL_ASCII.values()) | frozenset(VIRTUAL_PUNCTUATION.values())
 
 
@@ -42,9 +44,56 @@ def validate_virtual_font_domain(font_pairs):
         raise ValueError('virtual ASCII collision with bound main FontList')
 
 
-# Closed V3 extension for the supplied opening, mirrored by at1_story_controls.
+def ordinary_pair(raw, offset):
+    return (0x81 <= raw[offset] <= 0x9f or 0xe0 <= raw[offset] <= 0xfc) and (
+        0x40 <= raw[offset+1] <= 0xfc and raw[offset+1] != 0x7f)
+
+
+def ordinary_run(raw):
+    return len(raw) > 0 and len(raw) % 2 == 0 and all(ordinary_pair(raw, i) for i in range(0, len(raw), 2))
+
+
+def choice_literal(source):
+    """Only the two witnessed complete choice shapes, never a raw ASCII grammar."""
+    if len(source) < 4 or source[-1] != 0:
+        return b''
+    if source[:2] == b'DP' and ordinary_run(source[2:-1]):
+        return b'DP'
+    if source[-2] in b'1234' and ordinary_run(source[:-2]):
+        return bytes(source[-2:-1])
+    return b''
+
+
+def choice_literal_wire(literal):
+    return b''.join(VIRTUAL_ASCII[chr(c)] for c in literal)
+
+
+def choice_edit_bounds(target, literal):
+    """Verified literal edges stay outside the editable (and control) body."""
+    if not literal:
+        return 0, len(target)-1
+    wire = choice_literal_wire(literal)
+    if len(target) < len(wire)+3 or target[-1] != 0:
+        raise ValueError('protected choice literal edge/body changed')
+    start, end = (len(wire), len(target)-1) if literal == b'DP' else (0, len(target)-1-len(wire))
+    edge = target[:start] if start else target[end:-1]
+    if edge != wire or not ordinary_run(target[start:end]):
+        raise ValueError('protected choice literal edge/body changed')
+    return start, end
+
+
+# Source-authenticated story controls, mirrored by at1_story_controls.
 # These descriptors are from the bound ELF, not font metrics (guest fixed units).
-STORY_IMAGES = {0: (320, 352), 3: (320, 352)}
+STORY_IMAGES = {i: (320, 352) for i in (0x00, 0x02, 0x03, 0x22, 0x23)}
+STORY_IMAGE_TOKENS = tuple((f'IM{i:02X}'.encode('ascii'), 'image', i) for i in STORY_IMAGES)
+# 1334e8: hexadecimal suffix, then floor(value * 100 / 32). Only the
+# campaign's witnessed variants, not a general SCxx/ASCII grammar.
+STORY_SCALE_TOKENS = tuple((f'SC{i:02X}'.encode('ascii'), 'scale', i * 100 // 32)
+                           for i in (0x15, 0x25, 0x30, 0x50))
+# 13398c, with the story object's verified global X=100. Each protected
+# Hymmnos run stops at the first high byte or NUL, not at an inserted CR.
+STORY_ALT_ADVANCES = {b'#1MULE_TEIWAZ_ARTONELICO': 3712,
+                      b'#1MISYA_FEHU_EOLIA_ARTONELICO': 4384}
 
 
 def story_control(raw, offset=0, version=2):
@@ -59,7 +108,12 @@ def story_control(raw, offset=0, version=2):
         if raw.startswith(token, offset):
             return ('newline' if token == b'CR' else 'color', len(token), 0)
     if version == 3:
-        for token, kind, value in ((b'IM00', 'image', 0), (b'IM03', 'image', 3),
+        if raw[offset] == ord('#'):
+            for token, advance in STORY_ALT_ADVANCES.items():
+                end = offset + len(token)
+                if raw.startswith(token, offset) and end < len(raw) and (raw[end] == 0 or raw[end] >= 128):
+                    return 'alternate_font', len(token), advance
+        for token, kind, value in (*STORY_IMAGE_TOKENS, *STORY_SCALE_TOKENS,
                                    (b'VB15', 'vibration', 0x15),
                                    (b'CS30', 'legacy_ascii', 2),
                                    (b'1X', 'scale', 100)):
@@ -72,7 +126,7 @@ def layout(raw, columns, version=2, *, d=352, scale_x=100):
     """Mirror measure 132bc0..132cb0 AND ordinary draw 132150..1321a8.
     Draw also wraps at final NUL; measure does not. Both suppress before CR or
     next kinsoku pair; CR advances even when trailing. V3 adds only the verified
-    opening controls. Actual runtime D/scale/extent must still be rechecked.
+    story controls. Actual runtime D/scale/extent must still be rechecked.
     """
     if (version not in (1, 2, 3) or not 1 <= columns <= 255
             or not 1 <= d <= 65535 or not 1 <= scale_x <= 65535
@@ -97,7 +151,7 @@ def layout(raw, columns, version=2, *, d=352, scale_x=100):
 
     while i < len(raw)-1:
         if raw[i] >= 128:
-            if i+2 >= len(raw) or not (0x81 <= raw[i] <= 0x9f or 0xe0 <= raw[i] <= 0xfc) or not (0x40 <= raw[i+1] <= 0xfc and raw[i+1] != 0x7f):
+            if i+2 >= len(raw) or not ordinary_pair(raw, i):
                 raise ValueError('invalid ordinary native pair')
             ordinary()
         else:
@@ -115,6 +169,8 @@ def layout(raw, columns, version=2, *, d=352, scale_x=100):
                 elif kind == 'image':
                     # 1334c8: no ordinary total increment, no immediate wrap.
                     col += (STORY_IMAGES[parameter][0] * scale_x // 100) // d
+                elif kind == 'alternate_font':
+                    col += parameter // d  # global X, unaffected by SC/1X
                 elif kind == 'scale':
                     scale_x = parameter
         if line >= 20:
@@ -123,6 +179,9 @@ def layout(raw, columns, version=2, *, d=352, scale_x=100):
 
 MAX_EVD = 1 << 20
 MAX_JSON = 64 << 20
+MAX_PACKAGE = 64 << 20
+MAX_V4_TARGETS = 1 << 15  # Host index, not a guest-RAM budget.
+MAX_EVENTS = 2805        # Number of members in the bound retail ELF index.
 
 
 def unique_object(pairs):
@@ -146,10 +205,12 @@ def exact_keys(obj, keys, label):
         raise ValueError('invalid schema: ' + label)
 
 
-def lower(source_segments, target_segments, font_pairs, version=2, *, virtual_ascii=True, western_ellipsis=True):
+def lower(source_segments, target_segments, font_pairs, version=2, *, virtual_ascii=True, western_ellipsis=True,
+          choice_source=b''):
     if version not in (1, 2, 3):
         raise ValueError('package version')
     validate_virtual_font_domain(font_pairs)
+    literal = choice_literal(choice_source) if version == 3 else b''
     cleaned = resources.validate_segments(source_segments, target_segments)
     # Do not move a protected control boundary relative to typed text segments.
     if [s['kind'] for s in cleaned] != [s['kind'] for s in source_segments]:
@@ -159,9 +220,14 @@ def lower(source_segments, target_segments, font_pairs, version=2, *, virtual_as
     for seg in cleaned:
         if seg['kind'] == 'opaque_ascii':
             raw = bytes.fromhex(seg['hex'])
-            # Conservative subset: no main-bank directive or TIM-font switch.
-            # Unknown semantics stay opaque, never guessed or rewritten.
-            if b'F' in raw or b'#' in raw:
+            if literal and raw == literal:
+                if not virtual_ascii:
+                    raise ValueError('protected choice literal requires virtual glyphs')
+                parts.append(choice_literal_wire(literal))
+                continue
+            # Preserve only the observed protected inline Hymmnos spans; do
+            # not accept a new bank directive or infer another font grammar.
+            if not (version == 3 and raw in STORY_ALT_ADVANCES) and (b'F' in raw or b'#' in raw):
                 raise ValueError('unproved bank/alternate-font control (F/#)')
             parts.append(raw)
         else:
@@ -169,14 +235,14 @@ def lower(source_segments, target_segments, font_pairs, version=2, *, virtual_as
                 if version >= 2 and ch == '\u2028':
                     parts.append(b'CR')
                     continue
-                if version >= 2 and virtual_ascii and western_ellipsis and ch in VIRTUAL_PUNCTUATION:
+                if version >= 2 and virtual_ascii and ch in VIRTUAL_PUNCTUATION and (ch != '…' or western_ellipsis):
                     parts.append(VIRTUAL_PUNCTUATION[ch])
                     continue
                 if version >= 2 and virtual_ascii and ch in VIRTUAL_ASCII:
                     parts.append(VIRTUAL_ASCII[ch])
                     continue
                 # Reserved PUA is a wire code, not supported authored Unicode.
-                if 0xe000 <= ord(ch) < 0xe000+96:
+                if 0xe000 <= ord(ch) < 0xe000+97:
                     raise ValueError('reserved virtual ASCII scalar in authored text')
                 if version >= 2:
                     ch = ASCII_SPECIAL.get(ch, chr(ord(ch)+0xfee0) if not virtual_ascii and 32 <= ord(ch) <= 126 else ch)
@@ -191,6 +257,7 @@ def lower(source_segments, target_segments, font_pairs, version=2, *, virtual_as
     raw = b''.join(parts) + b'\0'
     if version >= 2:
         layout(raw, 13, version)  # narrowest standard slot; actual T+30 rechecked before publication
+    choice_edit_bounds(raw, literal)
     return raw
 
 
@@ -204,8 +271,9 @@ def font_pairs(elf):
 
 
 def compile_package(source, catalog, overlay, version=2, *, virtual_ascii=True, events=None):
-    if version not in (1, 2, 3):
+    if version not in (1, 2, 3, 4):
         raise ValueError("package version")
+    compact = version == 4
     if source.binding != BINDING or catalog.get('binding') != BINDING:
         raise ValueError('unsupported retail source/catalog binding')
     exact_keys(catalog, ('format', 'binding', 'resources', 'records', 'excluded'), 'catalog')
@@ -225,13 +293,22 @@ def compile_package(source, catalog, overlay, version=2, *, virtual_ascii=True, 
         missing = names - {value['resource'] for value in targets.values()}
         if missing:
             raise ValueError('no translated rows for requested event(s): ' + ', '.join(sorted(missing)))
-    if len(targets) > (1 if version == 1 else 4096):
+    if compact and len(targets) > MAX_V4_TARGETS:
+        raise ValueError(f'V4 packages admit up to {MAX_V4_TARGETS} targets')
+    if not compact and len(targets) > (1 if version == 1 else 4096):
         raise ValueError('V1 admits one dialogue; V2/V3 packages admit up to 4096 targets')
-    out = bytearray(V1_MAGIC if version == 1 else V3_MAGIC if version == 3 else MAGIC)
+    out = bytearray((V1_MAGIC, MAGIC, V3_MAGIC, V4_MAGIC)[version - 1])
     for k in ('elf_sha256', 'rpk_sha256', 'index_sha256'):
         out += bytes.fromhex(BINDING[k])
     count_offset = len(out)
     out += struct.pack('<I', 0)
+    if compact:
+        # Target count, event count, then (event, size, SHA-256, EVD) table.
+        # Rows follow in authored order, keyed by event ID (not table position).
+        out += struct.pack('<I', 0)
+    row_out = bytearray() if compact else out
+    cached_events = {}
+    emitted_events = set()
     emitted = 0
     pairs = None
     source_entries = {entry.name: entry for entry in source.entries}
@@ -248,57 +325,84 @@ def compile_package(source, catalog, overlay, version=2, *, virtual_ascii=True, 
             ordinal = int(m[3]); expected_kind = 'dialogue'
             if ordinal > 0x7fffffff: raise ValueError('dialogue ordinal bound')
         else:
-            if version != 3: raise ValueError('V1/V2 dialogue packages do not admit choices; choices require package V3')
+            if version < 3: raise ValueError('V1/V2 dialogue packages do not admit choices; choices require package V3')
             group, option = int(m[4]), int(m[5])
             if group >= 20 or option >= 9: raise ValueError('native choice group/option bound')
             ordinal = 0x80000000 | (group << 16) | option
             expected_kind = 'choice'
         name = 'Event/%d.evd' % event
-        entry = source_entries.get(name)
-        if entry is None:
-            raise ValueError('source event missing')
-        raw = source.read(entry)
-        if len(raw) > MAX_EVD:
-            raise ValueError('EVD bound exceeded')
-        evd = resources.parse_evd(raw)
-        record = next((r for r in evd.records if r.key == record_key), None)
+        if event not in cached_events:
+            entry = source_entries.get(name)
+            if entry is None:
+                raise ValueError('source event missing')
+            raw = source.read(entry)
+            if len(raw) > MAX_EVD:
+                raise ValueError('EVD bound exceeded')
+            evd = resources.parse_evd(raw)
+            event_hash = resources.digest(raw)
+            expected = {'name': name, 'sha256': event_hash, 'size': entry.size,
+                        'sector': entry.sector, 'records': len(evd.records),
+                        'command_sha256': [resources.digest(b) for b in evd.command_blocks]}
+            if compact:
+                records = {r.key: r for r in evd.records}
+                cached_events[event] = raw, event_hash, expected, records
+                record = records.get(record_key)
+            else:
+                record = next((r for r in evd.records if r.key == record_key), None)
+        else:
+            raw, event_hash, expected, records = cached_events[event]
+            record = records.get(record_key)
         if record is None:
             raise ValueError('dialogue ordinal absent')
         if (row['resource'] != name or row['record'] != record.key or row['kind'] != expected_kind
-                or row['resource_sha256'] != resources.digest(raw)
+                or row['resource_sha256'] != event_hash
                 or row['source_sha256'] != resources.digest(record.raw)
                 or row['raw_hex'] != record.raw.hex() or row['text_offset'] != record.text_offset
                 or row['header_words'] != list(record.metadata) or row['source_text'] != record.text
                 or row['segments'] != resources.text_segments(record.text)):
             raise ValueError('catalog record/source bytes drift')
-        resource = entries.get(name)
-        if resource != {'name': name, 'sha256': resources.digest(raw), 'size': entry.size,
-                        'sector': entry.sector, 'records': len(evd.records),
-                        'command_sha256': [resources.digest(b) for b in evd.command_blocks]}:
+        if entries.get(name) != expected:
             raise ValueError('catalog resource/source drift')
-        # Authenticate omitted no-op records too; only the original consumer
-        # renders the unchanged BANPRESTO/GUST credits. No ASCII reinterpretation.
-        if version == 3 and target['segments'] == row['segments']:
+        # Authenticate omitted no-op records too; unchanged credits stay with
+        # the original consumer. The two choice shapes still need safe glyphs.
+        choice_source = record.raw if expected_kind == 'choice' else b''
+        if version >= 3 and target['segments'] == row['segments'] and not choice_literal(choice_source):
             continue
         try:
             # Dialogue and generation-bound UI choices share the private glyph
             # domain; original EVD/FontList pairs are never rewritten.
             if pairs is None:
                 pairs = font_pairs(source.executable.read_bytes())
-            target_raw = lower(row['segments'], target['segments'], pairs, version, virtual_ascii=virtual_ascii)
+            target_raw = lower(row['segments'], target['segments'], pairs, min(version, 3),
+                               virtual_ascii=virtual_ascii, choice_source=choice_source)
         except (ValueError, UnicodeError) as exc:
             raise ValueError(key + ': ' + str(exc)) from exc
         if version == 1 and len(target_raw) > len(record.raw):
             raise ValueError('expanded target refused: %d > %d' % (len(target_raw), len(record.raw)))
         if len(target_raw) > 4096:
             raise ValueError('target length bound exceeded')
-        out += struct.pack('<6I', event, ordinal, record.text_offset,
-                           len(record.raw), len(target_raw), len(raw))
-        out += bytes.fromhex(resources.digest(raw)) + bytes.fromhex(resources.digest(record.raw))
-        out += raw + target_raw
+        source_hash = bytes.fromhex(resources.digest(record.raw))
+        record_fields = event, ordinal, record.text_offset, len(record.raw), len(target_raw)
+        if compact:
+            first = event not in emitted_events
+            event_bytes = 40 + len(raw) if first else 0
+            if len(out) + len(row_out) + event_bytes + 52 + len(target_raw) + 32 > MAX_PACKAGE:
+                raise ValueError('native package 64 MiB bound exceeded')
+            if first:
+                if len(emitted_events) >= MAX_EVENTS:
+                    raise ValueError('V4 event table count bound')
+                out += struct.pack('<2I', event, len(raw)) + bytes.fromhex(event_hash) + raw
+                emitted_events.add(event)
+            row_out += struct.pack('<5I', *record_fields) + source_hash + target_raw
+        else:
+            out += struct.pack('<6I', *record_fields, len(raw))
+            out += bytes.fromhex(event_hash) + source_hash + raw + target_raw
         emitted += 1
     struct.pack_into('<I', out, count_offset, emitted)
-    if len(out)+32 > 64 << 20:
+    if compact:
+        struct.pack_into('<I', out, count_offset + 4, len(emitted_events))
+        out += row_out
+    if len(out)+32 > MAX_PACKAGE:
         raise ValueError("native package 64 MiB bound exceeded")
     out += hashlib.sha256(out).digest()
     return bytes(out)
@@ -306,7 +410,8 @@ def compile_package(source, catalog, overlay, version=2, *, virtual_ascii=True, 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--version', type=int, choices=(1, 2, 3), default=2, help='V1 archival; V2 dialogue; V3 adds exact native choice identities')
+    p.add_argument('--version', type=int, choices=(1, 2, 3, 4), default=2,
+                   help='V1 archival; V2 dialogue; V3 adds choices; V4 adds a shared source EVD table')
     p.add_argument('--legacy-fullwidth-ascii', action='store_true', help='V2 compatibility output for older loaders; default uses collision-free private ASCII glyphs')
     sources = p.add_mutually_exclusive_group(required=True)
     sources.add_argument('--source', type=Path, help='Read-only extracted disc root')

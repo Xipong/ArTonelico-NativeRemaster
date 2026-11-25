@@ -151,11 +151,17 @@ int ordered_classic() {
     g_surface_width=259; g_surface_height=143; g_render_percent=125;
     const auto fitted=original_output_rect();
     const auto s=native_video::scene_extent(fitted.width,fitted.height,g_render_percent);
+    prepare_dense_classic(g_surface_width,g_surface_height,g_render_percent);
+    const auto packed=g_dense_classic_pool;
+    need(packed && packed->depth_at,"configured drawable reserves packed color and depth");
+    need(wgpuBufferGetSize(packed->pixels)==std::uint64_t(packed->depth_at)*8,"one bounded two-plane allocation");
     native_scene_extent(s.width,s.height,W,H,false);
     auto solid=frame(0,PSMCT24,W,H);
     solid.ctx[0].zbuf=(0xaull<<24)|(zbp/32); solid.ctx[0].test=0x30000;
     kick(solid,sprite(0,0,W*16,H*16,bg,7));
     flush_all();
+    need(g_dense_classic.target==packed && g_dense_classic.depth_ready &&
+         g_param_records[g_commands.back().param][16]==packed->depth_at,"depth seed uses the prepared Z plane");
     solid.ctx[0].test=0x50000;
     solid.ctx[0].zbuf|=1ull<<32;
     kick(solid,sprite(0,0,32*16,H*16,reader,6));
@@ -199,6 +205,8 @@ int ordered_classic() {
     }
     auto repeat=frame(0,PSMCT32,W,H);
     kick(repeat,sprite(0,0,W*16,H*16,0x0080a0c0)); flush_all();
+    need(g_dense_classic.target==packed && !g_dense_classic.depth_ready &&
+         g_param_records[g_commands.back().param][16]==0,"color seed does not expose old depth");
     repeat.prim|=16|256;
     repeat.ctx[0].tex0=0x3fe0u|(1ull<<14)|(6ull<<26)|(3ull<<30);
     repeat.ctx[0].clamp=(3ull<<2)|(32ull<<24); // region repeat wraps page 511 onto visible page 0
@@ -222,6 +230,13 @@ int ordered_classic() {
     need(seal(source,wide,7,true),"first complete wide source after classic must not use 4:3 fallback");
     need(blit[0]==wide_size.width && blit[1]==wide_size.height,"wide source must use the wide projection target");
     submit(); need(wait_gpu(),"complete mixed-projection sequence");
+    need(g_dense_classic_pool==packed && !g_dense_classic.target,"widescreen revokes content, not storage");
+    native_scene_extent(s.width,s.height,W,H,false,wide_size,true);
+    kick(next,sprite(16*16,16*16,32*16,16*16,reader)); flush_all();
+    need(!g_dense_classic.target,"return to 4:3 must not revive an old bank from storage alone");
+    kick(next,sprite(0,0,W*16,H*16,bg)); flush_all();
+    need(g_dense_classic.target==packed,"a new 4:3 clear reuses the original packed buffer");
+    submit(); need(wait_gpu(),"complete reseeded classic bank");
     native_scene_extent(259,143,W,H,true);
     need(g_dec_on && g_id.slot.size()==kClutSlots,"native effect key needs the production texture identity tracker");
     const auto paint=[&] {

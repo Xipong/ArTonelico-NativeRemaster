@@ -18,6 +18,20 @@ from compile_native_ui_text import load_segments
 from instrument_text_units import inventory
 
 HOOKS = {0x116588: ('set32(c.r[29], c.r[29].w[0] - 2224u);', 0x27bdf750)}
+PREFIX = '#include "at1_name_text.hpp"\n'
+OBSERVE = '    if (ps2::at1_name_text::observe(c, 0x00116588u)) return;\n'
+ENTRY = '''    { const int native = ps2::at1_name_text::draw_high(c);
+      if (native == 2) return;
+      if (native == 1) {
+        c.r[31].d[0] = 0x00116588u;
+        if (depth < kMaxDepth) unit_0001(c, 259u, depth + 1u);
+        else { c.pc = 0x0010694Cu; return; }
+        if (c.pc != 0x00116588u) [[unlikely]] return;
+        goto L_00116588;
+      }
+    }
+''' + OBSERVE
+FINISH = '    if (ps2::at1_name_text::next_pass(c)) goto L_00117638;\n'
 REVIEWED_UNITS = {
     '54a7949da91f9bf48d99fa5b0fcc4754b7656c11ed64c233ce1283999ef01c69',
     '09d1c6bd635099f8e36f14de4d8a10f6f31e50e532921bc88648a0137f513533',
@@ -56,6 +70,20 @@ def reviewed_predecessor(source):
         return True
     except ValueError:
         return False
+
+def consumer(source):
+    return PREFIX + source.replace('L_00116588:\n', 'L_00116588:\n'+ENTRY, 1).replace(
+        'L_00117640:\n', 'L_00117640:\n'+FINISH, 1)
+
+
+def consumer_original(source):
+    if not source.startswith(PREFIX) or source.count(ENTRY)!=1 or source.count(FINISH)!=1:
+        raise ValueError('label stage requires canonical complete name producer')
+    original = source[len(PREFIX):].replace('L_00116588:\n'+ENTRY, 'L_00116588:\n', 1).replace(
+        'L_00117640:\n'+FINISH, 'L_00117640:\n', 1)
+    if consumer(original)!=source:
+        raise ValueError('label canonical name round-trip drift')
+    return original
 
 
 
@@ -124,7 +152,7 @@ def instrument(folder, output, elf, binding):
     tail=re.sub(r'^    probe\(c, 0x00116588u\);\n','',tail,count=1)
     if not tail.startswith('    '+HOOKS[0x116588][0]+'\n'):
         raise ValueError('name entry operation drift')
-    src='#include "at1_name_text.hpp"\n'+src.replace(label,label+'    if (ps2::at1_name_text::observe(c, 0x00116588u)) return;\n',1)
+
     # Reviewed native jal 117638 -> 13233c, return 117640, then the original
     # unconditional epilogue edge. Only the admitted name frame repeats it.
     label='L_00117640:\n'
@@ -134,14 +162,15 @@ def instrument(folder, output, elf, binding):
     tail=re.sub(r'^    probe\(c, 0x00117640u\);\n','',tail,count=1)
     if not tail.startswith('    c.budget -= 2;\n    { const bool t = 0ull == 0ull; set32(c.r[15], ld32((c.r[21].w[0] + 28u)));'):
         raise ValueError('name outline original continuation drift')
-    src=src.replace(label,label+'    if (ps2::at1_name_text::next_pass(c)) goto L_00117638;\n',1)
+    src=consumer(src)
     transformed=dict(files);transformed['unit_0005.cpp']=src.encode()
     project=Path(__file__).resolve().parents[1]
     receipt={'format':'at1-name-unit-output-v1','input':binding,
              'instrumenter_sha256':sha(Path(__file__).read_bytes()),
              'module_sources':{n:sha((project/n).read_bytes()) for n in ('native/at1_name_text.cpp','native/at1_name_text.hpp')},
              'hooks':{'00116588':'unit_0005.cpp','00117640':'unit_0005.cpp'},'native_name_ids':[*range(1,11),49],
-             'outline':{'radius_pixels':1,'white_passes':8,'fill_passes':1,'fill_rgb555':[0x1918,0x5138,0x592e,0x2a26,0x09f8,0x2a26,0x592e,0x5138,0x65a6,0x39ce,0x09f8]},
+             'outline':{'radius_pixels':1,'native_canvas_density':4,'compatibility_white_passes':8,
+                        'compatibility_fill_passes':1,'fill_rgb555':[0x1918,0x5138,0x592e,0x2a26,0x09f8,0x2a26,0x592e,0x5138,0x65a6,0x39ce,0x09f8]},
              'files':{n:sha(b) for n,b in transformed.items()}}
     output.parent.mkdir(parents=True,exist_ok=True);output.mkdir()
     try:

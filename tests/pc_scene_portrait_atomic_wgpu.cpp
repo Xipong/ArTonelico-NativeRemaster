@@ -317,7 +317,8 @@ void bank_handoff(Device &gpu, bool wide) {
     scene_extent(width,height,640,448,wide);
     if (wide) draw(bank_a,shared_z,0,0,640,448,0xd9210f); // cannot mutate either sealed copy
     submit();
-    const auto expect = [&](WGPUBuffer pixels, std::initializer_list<std::array<unsigned,3>> samples) {
+    const auto expect = [&](WGPUBuffer pixels, std::initializer_list<std::array<unsigned,3>> samples,
+                            bool uniform = false) {
         WGPUMapAsyncStatus status=WGPUMapAsyncStatus_Aborted;
         auto cb=WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
         cb.mode=WGPUCallbackMode_AllowProcessEvents; cb.userdata1=&status;
@@ -330,10 +331,104 @@ void bank_handoff(Device &gpu, bool wide) {
             x=wide ? unsigned(width*(0.125+0.75*x/640)) : x*width/640; y=y*height/448;
             check(words[y*pitch/4+x]==color,"sealed color/depth belongs to the wrong generation");
         }
+        if (uniform)
+            for (unsigned y=0;y<height;++y)
+                for (unsigned x=0;x<width;++x)
+                    check(words[y*pitch/4+x]==(*samples.begin())[2],"clear did not cover the whole native color target");
         wgpuBufferUnmap(pixels); wgpuBufferRelease(pixels);
     };
     expect(a,{{30,30,bg_a},{130,130,detail_a},{240,130,bg_a}});
     expect(b,{{30,30,bg_b},{130,130,detail_b},{240,130,later_b}});
+    if (wide) {
+        enum Completion { Continue, ColorWrite, DepthWrite, Resize, Movie };
+        for (const auto control : {Continue,ColorWrite,DepthWrite,Resize,Movie}) {
+            begin();
+            draw(bank_a,shared_z,0,0,640,448,bg_a);
+            draw(bank_a,shared_z,100,100,80,80,detail_a,0x6000,false,true);
+            check(picture(bank_a,21).width==width,"initial wide A owned");
+            scene_extent(width,height,640,448,wide);
+            submit();
+            // B opens in a fresh working slot, rather than switching from an
+            // active A. A is still selected while B receives its first triangles.
+            draw(bank_b,shared_z,0,0,640,448,bg_b);
+            draw(bank_b,shared_z,100,100,80,80,detail_b,0x6000,false,true);
+            check(picture(bank_a,22).width==width,"A should still be displayed");
+            const auto seal_a=gpu.buffer(pitch*height,WGPUBufferUsage_CopyDst|WGPUBufferUsage_MapRead);
+            scene_seal(seal_a,pitch);
+            scene_extent(control==Resize ? width+64 : width,height,640,448,wide);
+            submit();
+            if (control==Resize || control==Movie) {
+                auto next=display(bank_b,23); next.movie_observed=control==Movie;
+                check(!scene_picture(next,control!=Movie,true).width,"prepared B crossed a resize or movie boundary");
+            } else {
+                if (control==ColorWrite) scene_writer(bank_b*256u,bank_b*256u+8192u,1);
+                if (control==DepthWrite) scene_writer(shared_z*256u,shared_z*256u+8192u,0x3a);
+                draw(bank_b,shared_z,105,105,24,24,0x118822,0x5000,true); // B's old Z wins
+                draw(bank_b,shared_z,220,110,50,50,later_b,0x5000,true); // new B color
+                draw(bank_a,shared_z,0,0,640,448,0x414a9d); // A reused before B's flip
+                const auto completed=picture(bank_b,23);
+                if (control!=Continue) check(!completed.width,"real RGB/Z writer must revoke B");
+                else {
+                    check(completed.width==width,"newly initialized B lost after a held A");
+                    const auto seal_b=gpu.buffer(pitch*height,WGPUBufferUsage_CopyDst|WGPUBufferUsage_MapRead);
+                    scene_seal(seal_b,pitch);
+                    submit();
+                    expect(seal_b,{{30,30,bg_b},{113,113,detail_b},{240,130,later_b}});
+                }
+            }
+            submit();
+            expect(seal_a,{{30,30,bg_a},{113,113,detail_a},{240,130,bg_a}});
+        }
+        enum SeedHandoff { DepthReuse, RealAlias, DirectFlip, ColdClear };
+        for (const auto mode : {DepthReuse,RealAlias,DirectFlip,ColdClear}) {
+            begin();
+            if (mode!=ColdClear) {
+                draw(bank_a,shared_z,0,0,640,448,bg_a);
+                draw(bank_a,shared_z,100,100,80,80,detail_a); // sprite-only previous source
+                check(picture(bank_a,31).width==width,"initial wide sprite A owned");
+                scene_extent(width,height,640,448,wide);
+                submit();
+            }
+            draw(bank_b,shared_z,0,0,640,448,bg_b);
+            if (mode!=ColdClear) {
+                check(picture(bank_a,32).width==width,"A lost before clear-only B's flip");
+                scene_extent(width,height,640,448,wide);
+                submit();
+            }
+            if (mode==DepthReuse || mode==RealAlias)
+                draw(bank_a,mode==RealAlias ? bank_b : shared_z,0,0,640,448,bg_a);
+            const auto result=picture(bank_b,33);
+            const bool owned=mode==DepthReuse || mode==DirectFlip;
+            check(bool(result.width)==owned,"clear-only bank must require proof and survive only disjoint depth reuse");
+            if (owned) {
+                const auto seal=gpu.buffer(pitch*height,WGPUBufferUsage_CopyDst|WGPUBufferUsage_MapRead);
+                scene_seal(seal,pitch);
+                submit();
+                expect(seal,{{0,0,bg_b}},true);
+            } else submit();
+        }
+    }
+    if (wide) for (unsigned control=0;control<4;++control) {
+        begin();
+        draw(bank_b,shared_z,0,0,640,448,bg_b);
+        draw(bank_b,shared_z,100,100,80,80,detail_b,0x6000);
+        draw(bank_a,shared_z,0,0,640,448,bg_a);
+        const bool direct=control==3;
+        const native_ui_bridge::Target target{direct ? bank_b : bank_a,10,0,0,639,control==2 ? 448u : 447u,1};
+        // The same raw rectangle can claim B's pages while addressing A.
+        // Only the ordinary GS scissor decides whether it can write B.
+        const at1::native_ui::Canvas ink{520,direct ? 0 : control==0 ? 448 : 446,96,40,
+            std::vector<std::uint32_t>(96*40,0x80ffffff)};
+        (void)scene_canvas(target,ink,0);
+        const auto b_pic=picture(bank_b,19);
+        check(bool(b_pic.width)==(control<2),"retained B must survive only the disjoint clipped canvas");
+        if (b_pic.width) {
+            const auto seal=gpu.buffer(pitch*height,WGPUBufferUsage_CopyDst|WGPUBufferUsage_MapRead);
+            scene_seal(seal,pitch);
+            submit();
+            expect(seal,{{30,30,bg_b},{130,130,detail_b},{550,4,bg_b}});
+        } else submit();
+    }
     for (unsigned control=0;control<(wide ? 5u : 7u);++control) {
         begin();
         draw(bank_a,shared_z,0,0,640,448,bg_a);

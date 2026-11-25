@@ -60,7 +60,9 @@ inline bool motion_owner(const Cpu&c,Ram ram,std::uint32_t entry_stack,std::uint
 inline bool manual(const Cpu&c,Ram ram){
     const View r(ram);
     if(c.r[2].d[0]||c.r[20].d[0]||!r.range(0xadea28u,68))return true;
-    return r.u32(0xadea28u)||r.u32(0xadea30u)||ram[0xadea6a]!=128||ram[0xadea6b]!=128;
+    // The retail held latch includes 0xffff0000 when all buttons are released.
+    const auto held=r.u32(0xadea28u);
+    return (held&&held!=0xffff0000u)||r.u32(0xadea30u)||ram[0xadea6a]!=128||ram[0xadea6b]!=128;
 }
 struct Image {
     std::uint64_t frame{}, viewport{};
@@ -135,6 +137,9 @@ public:
         return i.frame&&i.area==area_&&i.area==area(ram)&&i.camera==View(ram).u32(camera_slot);
     }
     void remember(const Image& i){history_.remember(i);last_presented_=std::max(last_presented_,i.frame);}
+    // A displayed picture with no valid camera retires input to the old
+    // image, not the current field update or the next camera collection.
+    void revoke_picture(){history_.clear();last_presented_=0;stop();}
     void stop(){goal_={};attempt_=false;attempt_distance_=0;expires_=0;}
     bool click(Ram ram,std::uint64_t event_image,std::uint64_t viewport,bool wide,int x,int y){
         stop(); // a new click, including an unwalkable click, supersedes a goal

@@ -49,6 +49,23 @@ int main(int argc,char**argv){
   prepare_battle_captions();
   const auto atlas=at1::battle_glyphs::find_atlas(*catalog_source);
   const auto materials=std::atomic_load(&bm::materials);
+  if (bm::active) {
+   // Both retail name widgets share these exact sprite records. Exercise the
+   // production material selector for T8 and T8H, not just the table index.
+   for (const auto widget : {0x4a2da8u, 0x4a2f58u}) {
+    const auto names_table=ps2::load<std::uint32_t>(ps2::g_ram+widget);
+    assert(names_table==0x49d970);
+    for (const auto tex0 : {0x20058f85e1312100ull, 0x20058f85e1b12100ull}) {
+     for (const unsigned index : {0u, 6u, 7u, 10u}) {
+      const auto *sprite=ps2::g_ram+names_table+20*index;
+      const auto uv=[&](unsigned offset){return unsigned(ps2::load<std::uint16_t>(sprite+offset))*16+8;};
+      assert(ps2::load<std::uint16_t>(sprite)==785);
+      const auto slot=bm::caption(tex0,uv(2),uv(4),uv(6)+16,uv(8)+16);
+      assert(slot==(index==10 ? bm::no_caption : bm::names+index));
+     }
+    }
+   }
+  }
   if (!bm::active) {
    assert(!materials);std::cout << "0\n";return 0;
   }
@@ -56,7 +73,7 @@ int main(int argc,char**argv){
   for (unsigned i=0;i<bm::slots.size();++i) {
    const auto *canvas=materials->find(i);
    if (!canvas) {
-    assert(i>=bm::stats);
+    assert(i>=bm::stats || (i>=bm::names && i<bm::headings));
     std::cout << "original\n";
     continue;
    }

@@ -4,6 +4,7 @@
 #define main original_overlay_fixture_main
 #include "native_text_overlay_test.cpp"
 #undef main
+#include "at1_name_text.hpp"
 #include <map>
 #include <chrono>
 
@@ -37,6 +38,9 @@ Bytes without_breaks(const Bytes &b){
     Bytes result;
     for(std::size_t i=0;i+1<b.size();){
         if(b[i]>=128){result.insert(result.end(),b.begin()+i,b.begin()+i+2);i+=2;continue;}
+        if(auto token=story_alternate(b,i,3)) {
+            result.insert(result.end(),token.raw.begin(),token.raw.end());i+=token.raw.size();continue;
+        }
         const auto token=at1_story_controls::parse(b,i,3);check(bool(token),"layout token admission");
         if(token.kind!=at1_story_controls::Kind::newline)result.insert(result.end(),b.begin()+i,b.begin()+i+token.consumed);
         i+=token.consumed;
@@ -55,6 +59,9 @@ LayoutResult all_layouts(){
             unsigned operations=0;
             for(std::size_t i=0;i+1<t.replacement.size();){
                 if(t.replacement[i]>=128){++operations;i+=2;continue;}
+                if(auto token=story_alternate(t.replacement,i,t.version)) {
+                    ++result.controls[std::string(token.raw.begin(),token.raw.end())];i+=token.raw.size();continue;
+                }
                 auto token=at1_story_controls::parse(t.replacement,i,t.version);check(bool(token),"actual target control parse");
                 std::string key(reinterpret_cast<const char*>(t.replacement.data()+i),token.consumed);++result.controls[key];
                 if(token.kind==at1_story_controls::Kind::legacy_ascii){operations+=token.ordinary_pairs;result.cs_pairs+=token.ordinary_pairs;}
@@ -90,8 +97,8 @@ bool ui_bound(Cpu &c,const Target &t){
     geometry(ui_object);st32(ui_object,raw+t.offset);baseline(c);c.r[4].w[0]=ui_object;
     return at1_ui_text::wants_buffer(c,0x132af0);
 }
-void shared_ui_case(Cpu &c,const Bytes &package,const std::vector<LoadSegment> &segments){
-    check(word(package,40)==264,"UI row count");auto off=word(package,44),ns=word(package,48),nt=word(package,52);
+void shared_ui_case(Cpu &c,const Bytes &package,const std::vector<LoadSegment> &segments,unsigned expected_rows){
+    check(word(package,40)==expected_rows,"UI row count");auto off=word(package,44),ns=word(package,48),nt=word(package,52);
     check(word(package,56)==0,"first direct UI fixture");auto source=va_for(segments,off,ns);
     geometry(ui_object);st32(ui_object,source);baseline(c);c.r[4].w[0]=ui_object;
     auto before=Bytes(g_ram+ui_object,g_ram+ui_object+180);auto regs=c;
@@ -103,9 +110,10 @@ void shared_ui_case(Cpu &c,const Bytes &package,const std::vector<LoadSegment> &
     st32(ui_object,source);check(std::equal(before.begin(),before.end(),g_ram+ui_object),"UI changed native style/count fields");st32(ui_object,translated);
     c.r[29].w[0]-=2176;c.r[16].w[0]=ui_object;check(!observe(c,0x132e34),"UI measure exit fallthrough");
     check(ld32(ui_object)==source&&kernel::allocations==1,"UI scope/second allocation");
-    std::cout<<"{\"case\":\"actual_ui_shared_pool_scope\",\"direct_rows_exercised\":1,\"admitted_rows\":264,\"deferred_templates\":1,\"allocations\":1,\"source_va\":"<<source<<"}\n";
+    std::cout<<"{\"case\":\"actual_ui_shared_pool_scope\",\"direct_rows_exercised\":1,\"admitted_rows\":"<<expected_rows
+             <<",\"deferred_templates\":"<<at1_ui_text::counters().deferred_templates<<",\"allocations\":1,\"source_va\":"<<source<<"}\n";
 }
-void choice_cases(Cpu &c){
+void choice_cases(Cpu &c,unsigned expected_choices){
     std::map<unsigned,std::vector<std::size_t>> events;
     for(std::size_t i=0;i<config.targets.size();++i)if(config.targets[i].is_choice())events[config.targets[i].event].push_back(i);
     unsigned labels=0,groups=0,scopes=0,reloads=0;std::set<std::string> unique;
@@ -154,12 +162,18 @@ void choice_cases(Cpu &c){
             if(pass==0){labels+=unsigned(indices.size());groups+=unsigned(seen_groups.size());}
         }
     }
-    check(labels==148&&unique.size()==148&&kernel::allocations==1,"full choice coverage/shared allocation");
+    check(labels==expected_choices&&unique.size()==expected_choices&&kernel::allocations==1,"full choice coverage/shared allocation");
     std::cout<<"{\"case\":\"source_bound_choice_publication\",\"unique_labels\":"<<unique.size()<<",\"events\":"<<events.size()<<",\"groups\":"<<groups<<",\"publication_passes\":"<<events.size()*2<<",\"ui_scopes\":"<<scopes<<",\"reload_revocations\":"<<reloads<<",\"wrong_group_and_owner_flag_refused\":true,\"source_vm_counts_null_order_unchanged\":true,\"native_result_registers_unchanged\":true,\"native_outcomes_executed\":false,\"heap_allocations\":"<<kernel::allocations<<"}\n";
 }
 }
 int main(int argc,char **argv){try{
-    check(argc==7,"MODE PACKAGE UI ELF RPK TTF");std::string mode=argv[1],why;
+    check(argc==7||argc==10||argc==11,"MODE PACKAGE UI ELF RPK TTF [DIALOGUES CHOICES UI_ROWS [UI_TEMPLATES]]");std::string mode=argv[1],why;
+    const bool campaign=mode=="campaign";
+    check(campaign?(argc==10||argc==11):argc==7,"campaign mode requires the expected row counts");
+    const unsigned dialogues=campaign?std::stoul(argv[7]):1256;
+    const unsigned choices=campaign?std::stoul(argv[8]):148;
+    const unsigned ui_rows=campaign?std::stoul(argv[9]):264;
+    const unsigned ui_templates=argc==11?std::stoul(argv[10]):1;
     NativeFontConfig font{std::filesystem::u8path(argv[6]),"Rounded Mplus 1c Medium",500,20,19};font.proportional=true;
     const auto configure_start=std::chrono::steady_clock::now();
     const bool admitted=configure(std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[4]),std::filesystem::u8path(argv[5]),Mode::present,font,why);
@@ -168,17 +182,26 @@ int main(int argc,char **argv){try{
         check(!admitted&&why=="package checksum drift"&&config.targets.empty()&&kernel::allocations==0,"checksum refusal contract");
         std::cout<<"{\"case\":\"checksum_refused\",\"pass\":true}\n";return 0;
     }
-    check(mode=="full", "unknown mode");check(admitted,why.c_str());
+    check(mode=="full"||campaign, "unknown mode");check(admitted,why.c_str());
     auto elf=read_file(std::filesystem::u8path(argv[4]),16u<<20);auto segments=load_elf(elf);Cpu c{};baseline(c);
     check(guest_binding(c)&&equal_guest(0x644ef0,config.font),"actual ELF guest binding");
-    check(config.targets.size()==1404&&config.proportional&&config.virtual_ascii,"full V3 target/provider admission");
+    check(config.targets.size()==std::size_t(dialogues)+choices&&config.proportional&&config.virtual_ascii,"full story target/provider admission");
     auto ui=read_file(std::filesystem::u8path(argv[3]),32u<<20);auto story_bytes=config.blob.size();
     check(at1_ui_text::configure(std::filesystem::u8path(argv[3]),elf,Mode::present,font,why),why.c_str());
     check(config.external_ranges.size()==1&&config.external_ranges[0].first==story_bytes,"UI did not reserve the shared pool");
+    if (campaign) {
+        if (!at1_name_text::configure(std::filesystem::u8path(argv[3]),elf,Mode::present,font,why))
+            throw std::runtime_error("name bootstrap: "+why);
+        check(config.external_ranges.size()==2&&config.external_ranges[1].second==11*48,
+              "campaign name bootstrap did not reserve eleven exact name descriptors");
+        std::cout<<"{\"case\":\"campaign_name_bootstrap\",\"ui_rows\":"<<ui_rows
+                 <<",\"source_bound_name_descriptors\":11,\"shared_ui_ranges\":2}\n";
+    }
     const auto glyphs=at1_ui_text::required_glyphs();
-    // Printable ASCII, 66 Cyrillic letters, plus the owned horizontal ellipsis.
-    check(glyphs.size()==162&&std::find(glyphs.begin(),glyphs.end(),U'…')!=glyphs.end(),"UI prewarm glyph domain drift");
-    check(at1_ui_text::counters().deferred_templates==1&&state_requires_cold_boot(),"UI deferred template/cold gate");
+    // Printable ASCII, 66 Cyrillic letters, plus the two private punctuation glyphs.
+    check(glyphs.size()==163&&std::find(glyphs.begin(),glyphs.end(),U'…')!=glyphs.end()&&
+          std::find(glyphs.begin(),glyphs.end(),U'№')!=glyphs.end(),"UI prewarm glyph domain drift");
+    check(at1_ui_text::counters().deferred_templates==ui_templates&&state_requires_cold_boot(),"UI deferred template/cold gate");
     auto layouts=all_layouts();
     // Source-bound image guard is observed on an ACTUAL IM target after the
     // canonical table/descriptors were loaded from ELF PT_LOAD, never invented.
@@ -192,14 +215,14 @@ int main(int argc,char **argv){try{
     check(std::equal(source_before.begin(),source_before.end(),g_ram+raw),"dialogue publication altered source");
     check(equal_guest(config.guest_blob,config.blob),"canonical immutable combined blob");
     auto [offset,size]=config.external_ranges[0];check(external_text_address(offset,size)==config.guest_blob+offset,"shared UI range resolution");
-    shared_ui_case(c,ui,segments);choice_cases(c);
+    shared_ui_case(c,ui,segments,ui_rows);choice_cases(c,choices);
     // CS30 is not an owned glyph: the original native fallback remains active.
     constexpr unsigned input=0x1702000;st8(input,'C');st8(input+1,'S');st8(input+2,'3');st8(input+3,'0');
     baseline(c);c.r[4].w[0]=input;nochange(c,0x131440);c.r[4].w[0]=input+2;nochange(c,0x131440);
-    std::cout<<"{\"case\":\"full_package_admission\",\"targets\":"<<config.targets.size()<<",\"dialogues\":1256,\"choices\":148,\"ui_rows\":264,\"owned_font_glyphs\":"<<glyphs.size()<<",\"ELF_PT_LOAD_segments\":"<<segments.size()<<",\"pool_bytes\":"<<config.blob.size()<<",\"heap_allocations\":"<<kernel::allocations<<",\"core_configure_seconds\":"<<configure_seconds<<",\"CS30_not_rasterized\":true,\"layouts_pass\":"<<(layouts.failed==0?"true":"false")<<",\"no_window\":true,\"game_booted\":false,\"dynamic_game_geometry_or_GS_verified\":false}\n";
-    check(layouts.passed==1256&&layouts.failed==0,"full opening standard narrow layout gate failed; see LAYOUT_FAIL IDs above");
+    std::cout<<"{\"case\":\"full_package_admission\",\"targets\":"<<config.targets.size()<<",\"dialogues\":"<<dialogues<<",\"choices\":"<<choices<<",\"ui_rows\":"<<ui_rows<<",\"owned_font_glyphs\":"<<glyphs.size()<<",\"ELF_PT_LOAD_segments\":"<<segments.size()<<",\"pool_bytes\":"<<config.blob.size()<<",\"heap_allocations\":"<<kernel::allocations<<",\"core_configure_seconds\":"<<configure_seconds<<",\"CS30_not_rasterized\":true,\"layouts_pass\":"<<(layouts.failed==0?"true":"false")<<",\"no_window\":true,\"game_booted\":false,\"dynamic_game_geometry_or_GS_verified\":false}\n";
+    check(layouts.passed==dialogues&&layouts.failed==0,"full story standard narrow layout gate failed; see LAYOUT_FAIL IDs above");
     check(!configure(std::filesystem::path{},std::filesystem::path{},std::filesystem::path{},Mode::present,font,why),"hot core reconfigure admitted");
     check(!at1_ui_text::configure({},elf,Mode::present,font,why),"hot UI reconfigure admitted");
-    std::cout<<"FULL_OPENING_NATIVE_WINDOWS_GATE PASS; actual canonical core/font/UI/story controls; controlled RAM/heap/parser boundary, not game or native outcome execution\n";
+    std::cout<<(campaign?"CAMPAIGN_NATIVE_WINDOWS_GATE":"FULL_OPENING_NATIVE_WINDOWS_GATE")<<" PASS; actual canonical core/font/UI/story controls; controlled RAM/heap/parser boundary, not game or native outcome execution\n";
     return 0;
 }catch(const std::exception &e){std::cerr<<"FAIL "<<e.what()<<"\n";return 1;}}

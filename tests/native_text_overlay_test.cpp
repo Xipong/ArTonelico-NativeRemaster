@@ -13,6 +13,7 @@ void watch_hit(std::uint32_t,std::uint32_t,const char*){std::abort();}
 std::uint8_t slow_ld8(std::uint32_t){std::abort();}
 std::uint16_t slow_ld16(std::uint32_t){std::abort();}
 std::uint32_t slow_ld32(std::uint32_t){std::abort();}
+std::uint64_t slow_ld64(std::uint32_t){std::abort();}
 void slow_st8(std::uint32_t,std::uint8_t){std::abort();}
 void slow_st16(std::uint32_t,std::uint16_t){std::abort();}
 void slow_st32(std::uint32_t,std::uint32_t){std::abort();}
@@ -27,7 +28,7 @@ void baseline(Cpu &c){c={};c.r[28].w[0]=0xa7ea70;c.r[29].w[0]=0x1800000;c.r[31].
 namespace ps2::kernel {
 static unsigned allocations{}; static bool decline{};
 bool allocate_text_blob(Cpu &,std::uint32_t pc,std::uint32_t size,std::span<const TextProtectedSpan> spans,std::uint32_t &base,std::string &error){
-    check(pc==0x13f2e8&&size&&!(size&15)&&!spans.empty(),"controlled heap boundary ABI");++allocations;
+    check((pc==0x13f2e8||pc==0x18bdd0)&&size&&size<=(4u<<20)&&!(size&15)&&!spans.empty(),"controlled heap boundary ABI");++allocations;
     if(decline){error="controlled refusal";return false;}base=0xe00000;return true;
 }
 }
@@ -158,6 +159,41 @@ int main(int argc,char **argv){try{
         check(kernel::allocations==1,"multi more than one allocation");entry(c,999);
         for(unsigned i=0;i<5;++i)check(ld32(0xc3fb98+i*480+64)==slots[i].pointer&&equal_guest(slots[i].pointer,config.targets[i%3].replacement),"multi generation/stack reuse invalidated old slot");
         std::cout<<"multi resources/targets + five slot immutable generation lifetime PASS; controlled heap boundary\n";return 0;
+    }
+    if(mode=="large-v4"){
+        check(argc==5,"large-v4 PACKAGE ELF RPK");std::string error;
+        const bool ok=configure(std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[3]),
+                                std::filesystem::u8path(argv[4]),Mode::observe_only,error);
+        check(ok,error.c_str());
+        const auto count=config.targets.size();
+        check(count>4097&&!config.targets[count-2].is_choice()&&config.targets.back().is_choice(),"expected late dialogue and choice fixtures");
+        bind_guest();st32(0x18bdd0,0x27bdffb0);Cpu c{};
+        fixture_target=count-2;entry(c,target().event);copy_parse(c);nochange(c,0x196014);
+        choose(c,0,target().ordinal);nochange(c,0x13f2e8);
+        check(stats.source_matches==1&&stats.dialogues==1&&kernel::allocations==0,"observe-only late dialogue must not allocate");
+
+        config.mode=Mode::present; // controlled heap only; font/draw not exercised
+        std::uint32_t offset{};const Bytes external{0x84,0x40,0};
+        check(reserve_external_text_blob(external,offset,error),"pre-allocation UI range reservation");
+        const auto pool_size=config.blob.size();const Bytes too_large(4u<<20,0);
+        std::uint32_t refused{};
+        check(!reserve_external_text_blob(too_large,refused,error)&&error=="shared immutable text pool capacity exceeded"&&
+              config.blob.size()==pool_size,"oversized shared pool must refuse without mutation");
+
+        choose(c,0,target().ordinal);const auto dialogue_pointer_offset=target().blob_offset;
+        check(!observe(c,0x13f2e8)&&c.r[16].w[0]==config.guest_blob+dialogue_pointer_offset&&equal_guest(c.r[16].w[0],target().replacement),"late dialogue lookup/publication");
+        const auto dialogue_pointer=c.r[16].w[0];st32(0xc3fbd8,dialogue_pointer);
+        check(external_text_address(offset,external.size())!=0,"published shared UI range unreadable");
+        fixture_target=count-1;entry(c,target().event);copy_parse(c);nochange(c,0x196014);
+        c.r[4].w[0]=desc;c.r[5].w[0]=target().group();
+        check(!observe(c,0x18bdd0),"choice hook must fall through");
+        const auto p=ld32(desc+16+target().group()*40+target().option()*4);
+        check(p==config.guest_blob+target().blob_offset&&equal_guest(p,target().replacement),"late choice lookup/publication");
+        entry(c,999);std::fill(g_ram+raw,g_ram+raw+fixture_source().evd.size(),0x55);
+        check(kernel::allocations==1&&stats.substitutions==2&&ld32(0xc3fbd8)==dialogue_pointer&&
+              equal_guest(config.guest_blob,config.blob),"event retirement changed allocation or published pool bytes");
+        check(!reserve_external_text_blob(external,refused,error),"published pool accepted a new reservation");
+        std::cout<<"large V4 dialogue/choice and immutable pool PASS; controlled heap boundary\n";return 0;
     }
     if(mode=="configured"||mode=="configured-prop"||mode=="reject"||mode=="empty"||mode=="font-missing"){
         check(argc==5||argc==10,"configured/reject PACKAGE ELF RPK [TTF FACE WEIGHT EM BASELINE]");std::string error;NativeFontConfig font;

@@ -304,6 +304,7 @@ def parse_args():
                    help='time with a verified normal audio backend; mute only the player output')
     p.add_argument('--hitch-ms', type=int, help='diagnose stalls above this threshold (40..1000, with --frame-timing)')
     p.add_argument('--qa-clut-observe', action='store_true', help='count locale CLUT reuse opportunities; requires --hitch-ms')
+    p.add_argument('--qa-rgb24-pair-audit', action='store_true', help='log the bound original New Game background transfers (diagnostic only)')
     a = p.parse_args()
     max_frames, max_timeout = (60000,1050) if a.route else (14400,600)
     if not os.environ.get('AGENT_RUN_DIR') or not 1 <= a.frames <= max_frames or not 1 <= a.timeout <= max_timeout:
@@ -459,6 +460,8 @@ def main() -> int:
     # preserves it. Keep the actual payload in the receipt; no WSLENV needed.
     if a.encounter_kicks is not None:
         config['environment']['AT1_QA_ENCOUNTER_KICKS'] = a.encounter_kicks
+    if a.qa_rgb24_pair_audit:
+        config['environment']['AT1_RGB24_PAIR_AUDIT'] = '1'
     cfg = out / 'private-launch.json'
     cfg.write_text(json.dumps(config, ensure_ascii=False), encoding='utf-8')
     command = ['/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe', '-NoProfile', '-NoLogo',

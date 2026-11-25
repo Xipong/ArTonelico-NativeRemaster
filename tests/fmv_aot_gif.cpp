@@ -28,6 +28,16 @@ enum Trial { good, repeat, foreign, depth, path1, path2, external_present, alpha
              vm_inactive, vm_wrong_record, vm_wrong_object, vm_wrong_poll };
 Trial trial;
 Geometry shape{1};
+std::filesystem::path subtitle_witnesses, subtitle_sfd;
+unsigned source_picture_number = subtitles::no_picture;
+bool subtitle_source_wrong{}, subtitle_selected{};
+std::size_t subtitle_bytes{};
+std::uint32_t subtitle_size{};
+bool subtitle_boot{};
+unsigned subtitle_record=97;
+bool subtitle_batch{};
+constexpr std::array<unsigned,4> subtitle_edges{28,29,106,107};
+std::vector<std::uint8_t> original_rgb;
 std::uint64_t scratch_tex0() { return tbp|(1ull<<14)|(6ull<<26)|(std::uint64_t(shape.scale==2?8:9)<<30)|(1ull<<34); }
 std::shared_ptr<const at1::hd::Image> first_image;
 unsigned sent, submitted, uploads, strips, kicks, texflushes, cleanup, whole_draws, overlays, presents, syncs, commits;
@@ -209,6 +219,8 @@ namespace ps2::gs::gpu {
 Mode g_current_mode=Mode::primary;
 bool draw_title_sprite(const State &,const Vertex *,int){ std::abort(); }
 void consume_title_sprite(const State &,const Vertex *){ std::abort(); }
+bool draw_authored_rgb24_band(const State &,const Vertex *,std::span<const std::uint8_t>){ std::abort(); }
+bool pull_native_capture_page(std::uint8_t *,unsigned,unsigned){ std::abort(); }
 void draw(const State &s,const Vertex *v,int count) {
     if(s.prim==6) {assert((trial==path1 || trial==path2) && kicks==39); ++overlays; return;}
     const auto i=kicks++;
@@ -230,13 +242,63 @@ void draw_fmv(const State &whole,const Vertex (&v)[2],std::shared_ptr<const at1:
     assert(whole.ctx[0].alpha==0x44 && (whole.ctx[0].tex0>>26&15u)==(shape.scale==2?9:10));
     assert(v[1].x==ox+width*16 && v[1].u==w*16+shape.phase());
     assert(image && image->width==w && image->height==h && image->blocks.size()==w*h);
+    if (!original_rgb.empty()) {
+        unsigned changes=0;
+        auto actual=original_rgb;
+        for (unsigned i=0; i<w*h; ++i) {
+            const auto pixel=image->blocks[i];
+            assert((pixel>>24)==128);
+            for (unsigned c=0; c<3; ++c) {
+                const auto v=std::uint8_t(pixel>>(c*8));
+                changes += v!=original_rgb[3*i+c];
+                actual[3*i+c]=v;
+            }
+        }
+        if (!subtitle_batch) {
+            const bool active=subtitle_selected && (source_picture_number==29 || source_picture_number==106);
+            assert(active ? changes>100 && changes<20000 : changes==0);
+        } else {
+            const auto *movie=subtitle_source().bound(subtitle_record);
+            assert(movie);
+            std::vector<std::uint8_t> allowed(w*h);
+            bool active=false;
+            unsigned opacity=0;
+            for (const auto &p:movie->patches) if (p.first<=source_picture_number && source_picture_number<p.end && p.opacity[source_picture_number-p.first]) {
+                active=true;
+                opacity=std::max(opacity,unsigned(p.opacity[source_picture_number-p.first]));
+                for (unsigned y=0;y<p.h;++y) for (unsigned x=0;x<p.w;++x) {
+                    const auto i=(y*p.w+x)*2;
+                    if (p.la[i] || p.la[i+1]) allowed[(p.y+y)*w+p.x+x]=1;
+                    if (20<=subtitle_record && subtitle_record<=24 && p.la[i+1]) {
+                        for (unsigned yy=y-(y>0); yy<=std::min(y+1,p.h-1); ++yy)
+                            for (unsigned xx=x-(x>0); xx<=std::min(x+1,p.w-1); ++xx)
+                                allowed[(p.y+yy)*w+p.x+xx]=1;
+                    }
+                }
+            }
+            for (unsigned i=0;i<allowed.size();++i) if (!allowed[i])
+                assert(!std::memcmp(actual.data()+i*3,original_rgb.data()+i*3,3));
+            std::fprintf(stderr,"composed record=%u picture=%u opacity=%u RGB bytes changed=%u\n",subtitle_record,source_picture_number,opacity,changes);
+            assert(active ? changes<=w*h/3 && (opacity<=2 || changes>0) : changes==0);
+        }
+        if (subtitle_selected) {
+            std::ofstream out(subtitle_witnesses/("native-"+std::to_string(source_picture_number)+".rgb"),std::ios::binary);
+            assert(out.write(reinterpret_cast<const char *>(actual.data()),actual.size()));
+        }
+        std::printf("subtitle picture=%u bytes changed=%u\n",source_picture_number,changes);
+    }
     if(trial==good || trial==loop_first) first_image=image;
     if(trial==repeat || trial==loop_restart) assert(image==first_image);
     if(trial==new_content) assert(image!=first_image && image->blocks.back()==0x81000027u);
 }
 void image_begin(const State &s) { assert((s.trxdir&3)==0 && s.trxreg==(strip_width|(std::uint64_t(shape.decoded_height())<<32))); }
 void image_data(const std::uint8_t *data,std::size_t bytes) {
-    assert(bytes==shape.strip_size() && load<std::uint32_t>(data)==(uploads|0x80000000u));
+    assert(bytes==shape.strip_size());
+    if (original_rgb.empty()) assert(load<std::uint32_t>(data)==(uploads|0x80000000u));
+    else {
+        const auto i = uploads*strip_width*3;
+        assert(load<std::uint32_t>(data)==(0x80000000u|original_rgb[i]|(original_rgb[i+1]<<8)|(original_rgb[i+2]<<16)));
+    }
     ++uploads;
 }
 void texflush(){assert(uploads==texflushes+1); ++texflushes;}
@@ -250,13 +312,44 @@ void reset_title(){std::abort();}
 void reset_downloads(bool){std::abort();}
 }
 
+namespace ps2::disc {
+std::optional<Entry> find(const std::string &path) {
+    if (subtitle_sfd.empty() || path!=retail_movie(subtitle_record)->path) return std::nullopt;
+    return Entry{1,subtitle_size,false,1,1};
+}
+void read_native_file(const Entry &file,std::uint64_t offset,void *out,std::size_t size) {
+    assert(subtitle_boot && offset==subtitle_bytes && size<=1u<<20 && size<=file.size-offset);
+    std::ifstream f(subtitle_sfd,std::ios::binary);
+    f.seekg(offset);
+    assert(f.read(static_cast<char *>(out),size));
+    if (subtitle_source_wrong && offset+size==file.size) static_cast<std::uint8_t *>(out)[size-1] ^= 1;
+    subtitle_bytes += size;
+}
+}
+
 int main(int argc,char **argv) {
-    assert(argc==3);
+    assert(argc==3 || argc==5 || argc>7);
     const std::string_view mode=argv[2];
-    assert(mode=="original" || mode=="player");
+    assert(mode=="original" || mode=="player" || mode=="subtitles" || mode=="subtitle-wrong-sfd" || mode=="subtitle-no-manifest" || mode=="subtitle-composed");
+    if (argc>=5) {
+        subtitle_witnesses=argv[3]; subtitle_sfd=argv[4];
+        subtitle_size=std::filesystem::file_size(subtitle_sfd);
+        subtitle_batch=mode=="subtitle-composed";
+        subtitle_selected=mode=="subtitles" || subtitle_batch;
+        subtitle_source_wrong=mode=="subtitle-wrong-sfd";
+        if (subtitle_batch) subtitle_record=std::stoul(argv[5]);
+        assert(!setenv("PS2_PLAYER_MANIFEST_OWNS_PACKS",mode=="subtitle-no-manifest" ? "0" : "1",1));
+    } else {
+        assert(!unsetenv("PS2_AT1_MOVIE_SUBTITLES") && !unsetenv("PS2_PLAYER_MANIFEST_OWNS_PACKS"));
+    }
     const auto playback=mode=="original" ? Playback::original : Playback::player;
     if (playback==Playback::player) assert(!unsetenv("PS2_AT1_FMV_MODE"));
     else assert(!setenv("PS2_AT1_FMV_MODE",argv[2],1));
+    subtitle_boot=true;
+    prepare_subtitle_source();
+    subtitle_boot=false;
+    const auto expected_source_bytes = argc>=5 && mode!="subtitle-no-manifest" ? subtitle_size : 0;
+    assert(subtitle_bytes==expected_source_bytes);
     static_assert(use_whole_frame(35,Playback::player) && use_whole_frame(94,Playback::player));
     static_assert(!use_whole_frame(35,Playback::original) && !use_whole_frame(94,Playback::original));
     static_assert(!use_whole_frame(93,Playback::player) && !use_whole_frame(100,Playback::player));
@@ -281,10 +374,18 @@ int main(int argc,char **argv) {
         st32(ready_addr,decoded);
         for(unsigned i=388;i<=400;i+=4) st32(object+i,128);
         for(unsigned i=0;i<40;++i) st32(object+228+i*4,upload_chain);
-        shape={85<=record && record<=92 ? 2u : 1u};
+        shape={(20<=record && record<=24) || (85<=record && record<=92) ? 2u : 1u};
         const auto w=shape.decoded_width(), h=shape.decoded_height();
+        if (source_picture_number != subtitles::no_picture) {
+            original_rgb.resize(w*h*3);
+            std::ifstream rgb(subtitle_witnesses/ ("original-"+std::to_string(source_picture_number)+".rgb"),std::ios::binary);
+            assert(rgb.read(reinterpret_cast<char *>(original_rgb.data()),original_rgb.size()));
+        }
         for(unsigned y=0;y<h;++y) for(unsigned x=0;x<w;++x)
-            st32(decoded+4*(x/strip_width*h*strip_width+y*strip_width+x%strip_width),x/strip_width|0x80000000u);
+            st32(decoded+4*(x/strip_width*h*strip_width+y*strip_width+x%strip_width),
+                 0x80000000u|(original_rgb.empty() ? x/strip_width :
+                    unsigned(original_rgb[(y*w+x)*3])|(unsigned(original_rgb[(y*w+x)*3+1])<<8)|
+                    (unsigned(original_rgb[(y*w+x)*3+2])<<16)));
         st32(ready_addr+12,w); st32(ready_addr+16,h); st16(0x00ae0000-5642,h);
         st32(gp-28688,w); // original descriptor reservation uses validated decoder width
         st32(object+412,shape.scale_bits()); st32(object+416,shape.scale_bits());
@@ -298,7 +399,10 @@ int main(int argc,char **argv) {
         const auto options_slot=source::movie_table+record*20+4;
         const auto options=ld32(options_slot);
         st32(object+200,trial==loop_restart ? 0u : 31u);
+        st32(object+88,(record==35 || record==41 || record==102) ? 24000 : 30000);
+        st32(object+112,source_picture_number==subtitles::no_picture ? 0xffffffffu : source_picture_number*1000u);
         st32(object+204,trial==loop_wrong_object ? 0u : (options>>16)&255u);
+        st32(object+212,subtitle_batch && (options&0x100u) ? 1u : 0u);
         if (trial==loop_wrong_options) st32(options_slot,options|0x100u);
         st32(loop_base+192,vm && trial!=vm_wrong_poll ? source::vm_poll_return : source::poll_return);
         gif::render_reset();
@@ -330,6 +434,18 @@ int main(int argc,char **argv) {
         assert(overlays==unsigned(trial==path1 || trial==path2) && presents==unsigned(trial==external_present));
         std::fprintf(stderr,"record=%u trial=%u images=%u texflush=%u strips=%u whole=%u\n",record,unsigned(trial),uploads,texflushes,strips,whole_draws);
     };
+    if (subtitle_batch) {
+        for (int i=6;i<argc;++i) { source_picture_number=std::stoul(argv[i]); check(other_record,subtitle_record,true); }
+        assert(subtitle_bytes==expected_source_bytes);
+        std::puts("PASS composed cue boundaries and unchanged pixels outside source/target glyph masks");
+        return 0;
+    }
+    if (argc==5) {
+        for (unsigned n : subtitle_edges) { source_picture_number=n; check(other_record,97,true); }
+        assert(subtitle_bytes==expected_source_bytes);
+        std::puts("PASS Shurelia source-frame boundaries at 28/29/106/107; original GIF inputs retained");
+        return 0;
+    }
     for (auto run:{good,repeat,depth,path1,path2,external_present,alpha,texture,payload,late_ad,missing,overflow,backend,new_content})
         check(run,94,run==good || run==repeat || run==new_content);
     check(opening,35,true);
@@ -353,6 +469,7 @@ int main(int argc,char **argv) {
         check(payload,record,false);
         check(path2,record,false);
     }
+    for (unsigned record=20;record<=24;++record) check(foreign,record,false);
     for (unsigned record:{93u,100u}) check(foreign,record,false);
     assert(g_fmv_counts.opening==(playback!=Playback::original ? 9u : 0u));
     assert(g_fmv_counts.ending==(playback!=Playback::original ? 5u : 0u));

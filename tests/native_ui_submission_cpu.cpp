@@ -3,6 +3,9 @@
 #include "gs/gpu/gpu.hpp"
 #include "gs/gpu/at1_native_ui_bridge.hpp"
 #include "gs/gpu/hwdraw.hpp"
+#if __has_include("gs/gpu/native_bank_clear.hpp")
+#include "gs/gpu/native_bank_clear.hpp"
+#endif
 #include "at1_hud_packets.hpp"
 #include "native_ui_samples.hpp"
 #include <array>
@@ -19,15 +22,12 @@ bool g_device = true, g_pc_scene = false, g_dec_on = true;
 std::array<bool, kPipelines> g_pipelines;
 unsigned g_scale = 1;
 std::vector<std::string> events;
-struct Written { unsigned bp, bw, psm; int x0, y0, x1, y1; std::uint64_t lo, hi; };
-Written bounds{};
+struct Range { std::uint64_t lo,hi; bool operator==(const Range &) const = default; };
+std::vector<Range> rendered;
 void flush_all() { events.push_back("flush"); }
-Written pages(unsigned bp, unsigned bw, unsigned psm, int x0, int y0, int x1, int y1) {
-    return bounds = {bp, bw, psm, x0, y0, x1, y1, 16, 32};
-}
-void hd_written(Written, unsigned) { events.push_back("hd"); }
-void mark_rendered(Written) { events.push_back("rendered"); }
-void stamp_pages(Written, bool) { events.push_back("decode"); }
+void hd_written(Range, unsigned) { events.push_back("hd"); }
+void mark_rendered(Range r) { events.push_back("rendered"); rendered.push_back(r); }
+void stamp_pages(Range, bool) { events.push_back("decode"); }
 bool draw_hud_caption(const State &, const at1::native_ui::Canvas &, const char **) {
     // This fixture exercises canonical canvases without authenticated HUD
     // ownership; that separate consumer must never be entered here.
@@ -41,8 +41,8 @@ void scene_position(unsigned pos) {
     events.push_back("scene-pos");
 }
 SceneCanvas scene_canvas(const native_ui_bridge::Target &, const at1::native_ui::Canvas &,
-                         std::uint32_t offset, std::uint64_t lo, std::uint64_t hi) {
-    if (offset != g_param_records.size() * kParamStride || lo != 16 || hi != 32)
+                         std::uint32_t offset) {
+    if (offset != g_param_records.size() * kParamStride)
         throw std::runtime_error("scene parameter ownership");
     events.push_back("scene-canvas");
     return next_scene;
@@ -65,6 +65,34 @@ int main() {
         state.ctx[0].xyoffset = (1728 * 16ull) | ((1824 * 16ull) << 32);
         state.ctx[0].scissor = 127ull << 16 | 63ull << 48;
         g_pc_scene = true;
+        // The original caller may retire a clipped canvas, without opening
+        // a renderer command or dirtying a physical page in the other bank.
+        auto outside=state;
+        outside.ctx[0].frame=0x10a0000;
+        outside.ctx[0].scissor=639ull<<16 | 447ull<<48;
+        auto sparse=native_ui_samples::grid(1,3);
+        std::fill(sparse.rgba.begin(),sparse.rgba.end(),0u); sparse.rgba.back()=0x80ffffff;
+        for (auto clipped : {native_ui_samples::grid(1,3),sparse,native_ui_samples::glyph_grid(2,3)}) {
+            clipped.x=520; clipped.y=448;
+            const auto before=g_arena.size();
+            check(draw_native_ui(outside,clipped));
+            check(events.empty() && rendered.empty() && g_commands.empty() && g_param_records.empty() && g_arena.size()==before);
+        }
+        auto partial=native_ui_samples::grid(1,3);
+        partial.x=574; partial.y=446;
+        auto clip=outside; clip.ctx[0].scissor=575ull<<16 | 447ull<<48;
+        check(draw_native_ui(clip,partial));
+        check(rendered==std::vector<Range>{{0x114000,0x116000}});
+        check(g_param_records.back()[2]==574 && g_param_records.back()[3]==446 && g_param_records.back()[4]==3 && g_param_records.back()[5]==3);
+        check(std::equal(partial.rgba.begin(),partial.rgba.end(),g_arena.data()+g_param_records.back()[6]));
+        // A narrow write crossing two row boundaries must not publish the
+        // untouched intervening horizontal pages to the writer trackers.
+        partial.x=62; partial.y=30;
+        clip.ctx[0].scissor=63ull<<16 | 447ull<<48;
+        rendered.clear();
+        check(draw_native_ui(clip,partial));
+        check(rendered==std::vector<Range>{{0,0x2000},{0x14000,0x16000}});
+        events.clear(); rendered.clear(); g_arena.clear(); g_commands.clear(); g_param_records.clear();
         hw::next_scene = {5, 6, 7, 8, 640, 448, true};
         auto scene_input = native_ui_samples::grid(1, 3);
         check(draw_native_ui(state, scene_input));
@@ -72,12 +100,12 @@ int main() {
         check(scene_params[2] == 62 && scene_params[4] == 3 && scene_params[13] == 0 &&
               scene_params[17] == 640 && scene_params[18] == 448 && scene_params[19] == 5 &&
               scene_params[20] == 6 && scene_params[21] == 7 && scene_params[22] == 8 && scene_params[23] == 1);
-        check(events == std::vector<std::string>({"flush", "scene-pos", "scene-canvas", "hd", "rendered", "decode"}));
+        check(events == std::vector<std::string>({"flush", "scene-pos", "scene-canvas", "hd", "rendered", "decode", "hd", "rendered", "decode"}));
         events.clear();
         hw::next_scene = {};
         check(draw_native_ui(state, scene_input));
         check(g_param_records.back()[23] == 0);
-        check(events == std::vector<std::string>({"flush", "scene-pos", "scene-canvas", "scene-writer", "hd", "rendered", "decode"}));
+        check(events == std::vector<std::string>({"flush", "scene-pos", "scene-canvas", "scene-writer", "scene-writer", "hd", "rendered", "decode", "hd", "rendered", "decode"}));
         g_pc_scene = false;
         g_arena.clear(); g_commands.clear(); g_param_records.clear();
         for (unsigned scale : {1u, 2u, 3u, 4u, 5u, 6u}) for (unsigned density : {1u, 2u, 4u}) {
@@ -86,7 +114,7 @@ int main() {
             const auto old_words = g_arena.size(), old_commands = g_commands.size();
             events.clear();
             check(draw_native_ui(state, c));
-            check(events == std::vector<std::string>({"flush", "hd", "rendered", "decode"}));
+            check(events == std::vector<std::string>({"flush", "hd", "rendered", "decode", "hd", "rendered", "decode"}));
             check(g_commands.size() == old_commands + 1 && g_param_records.size() == g_commands.size());
             const auto &p = g_param_records.back();
             check(p[2] == 62 && p[3] == 30 && p[4] == 3 && p[5] == 3 && p[6] == old_words && p[12] == density);
@@ -94,7 +122,7 @@ int main() {
             check(std::equal(c.rgba.begin(), c.rgba.end(), g_arena.data() + p[6]));
             const auto command = g_commands.back();
             check(command.pipeline == kNativeUi && command.x == (9 * scale * scale + 63) / 64 && command.y == 1);
-            check(bounds.x0 == 62 && bounds.y0 == 30 && bounds.x1 == 64 && bounds.y1 == 32);
+            check(rendered[rendered.size()-2] == Range{0,0x4000} && rendered.back() == Range{0x4000,0x8000});
             const auto owned = c.rgba;
             c.rgba.assign(c.rgba.size(), 0xdeadbeef);
             check(std::equal(owned.begin(), owned.end(), g_arena.data() + p[6]));
@@ -139,7 +167,7 @@ int main() {
             c.rgba.back() = 0x0177bb11; // low-alpha coverage on the last logical pixel
             const auto words = g_arena.size(), commands = g_commands.size();
             events.clear(); check(draw_native_ui(state, c));
-            check(events == std::vector<std::string>({"flush", "hd", "rendered", "decode"}));
+            check(events == std::vector<std::string>({"flush", "hd", "rendered", "decode", "hd", "rendered", "decode"}));
             const auto &p = g_param_records.back();
             const auto record = 1 + density * density;
             check(p[13] == 1 && p[14] == 2 && p[12] == density && p[6] == words);

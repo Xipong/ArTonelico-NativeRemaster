@@ -17,6 +17,6 @@ inline void discard_dma_range(unsigned offset, std::size_t bytes) {
     std::lock_guard lock(mutex);
     const auto last = (offset + bytes - 1)/kBankBytes;
     for (auto i = offset/kBankBytes; i <= last; ++i)
-        for (auto &p : pending[i]) p.reset();
+        pending[i].clear();
 }
 }

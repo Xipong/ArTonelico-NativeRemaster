@@ -10,6 +10,7 @@
 #include "at1_text_overlay.hpp"
 #include "at1_text_bootstrap.hpp"
 #include "at1_ui_text.hpp"
+#include "at1_texture_labels.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_fastboot.hpp"
 #include "at1_native_resources.hpp"
@@ -24,6 +25,9 @@
 
 // Private diagnostic close; no AOT/public header dependency.
 namespace ps2::at1_desktop_pointer {void finish_diagnostics();}
+#ifdef PS2_GPU
+namespace ps2::gs::at1_fmv {void prepare_subtitle_source() noexcept;}
+#endif
 
 #include "big_stack_thread.hpp"
 #ifdef PS2_WINDOW
@@ -759,6 +763,10 @@ static int run_game(int argc, char **argv) {
     ps2::g_options.program_path = program;
 
     boot_mark("mount-ready");
+#ifdef PS2_GPU
+    // Verify optional subtitle sources against the held mount before the first EE dispatch.
+    ps2::gs::at1_fmv::prepare_subtitle_source();
+#endif
     // The image can be on another drive, and a portable runner need not be in the build tree. --game-dir names the folder
     // port.sh made independently of both paths. Otherwise keep looking around the ELF, then beside the image, as before.
     std::error_code error;
@@ -1120,7 +1128,10 @@ static int run_game(int argc, char **argv) {
             ps2::record_begin_run();
         }
 #ifdef _WIN32
-        if (window && ps2::disc::is_native_data()) ps2::at1_ui_text::prepare_label_font();
+        if (window && ps2::disc::is_native_data()) {
+            ps2::at1_ui_text::prepare_label_font();
+            ps2::at1_texture_labels::prepare_selected_catalog();
+        }
 #endif
         const auto run_session = [&]() -> int {
             struct DiagnosticExit {~DiagnosticExit(){ps2::at1_desktop_pointer::finish_diagnostics();}} diagnostic_exit;

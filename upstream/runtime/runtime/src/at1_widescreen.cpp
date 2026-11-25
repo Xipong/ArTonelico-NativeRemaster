@@ -213,56 +213,79 @@ bool scene_projection_ok(const Vu0Regs &vu0, const Reg128 &p, bool output) noexc
     return true;
 }
 
-bool scene_packet_room(const Cpu &c, std::uint64_t owner, unsigned slot,
-                       unsigned context, unsigned vertices) noexcept {
+enum class ScenePacketRoom { invalid, limited, ready };
+ScenePacketRoom scene_packet_room(const Cpu &c, std::uint64_t owner, unsigned slot,
+                                 unsigned context, unsigned vertices) noexcept {
     // 1068C0/1069D0 select the active 512-qword scratchpad bank. Both original
     // STQ writers charge 3 + 3*N before writing, separately from any prefix.
     constexpr unsigned display = 0xade9c0, bank_table = 0xa76bd8;
     if (owner != display || c.r[28].d[0] != bank_table + 32408u ||
         ld32(bank_table) != kScratchpadBase || ld32(bank_table+4) != kScratchpadBase+8192u ||
-        (ld32(display+100) & 0x80000000u) || context > 1) return false;
+        (ld32(display+100) & 0x80000000u) || context > 1) return ScenePacketRoom::invalid;
     const unsigned index = ld32(display+64);
-    if (index > 1) return false;
+    if (index > 1) return ScenePacketRoom::invalid;
     const unsigned bank = kScratchpadBase + 8192u*index, cursor = ld32(display);
-    if (ld32(display+4) != bank || cursor < bank || (cursor & 15u)) return false;
+    if (ld32(display+4) != bank || cursor < bank || (cursor & 15u)) return ScenePacketRoom::invalid;
 
     constexpr unsigned textures = 0xadeae0;
-    if (slot >= 0x8000 || slot > (kRamSize-textures-320u)/320u) return false;
+    if (slot >= 0x8000 || slot > (kRamSize-textures-320u)/320u) return ScenePacketRoom::invalid;
     const unsigned texture = textures + 320u*slot;
     const unsigned kind = ld16(texture+16);
-    // Admit the resolved material path only: 10D954 marks usage, while
-    // kind>=2 adds the original 10E194 prefix (3 charged, 2 stored). Do not speculate
-    // across 10CBD4/10CD80 (upload, allocator and unknown packet traffic).
+    const unsigned used = (cursor - bank) >> 4, prior = ld32(display+48);
+    if (used > prior || prior >= 512u) return ScenePacketRoom::invalid;
     const unsigned page = ld32(texture);
     const unsigned slots = (ld16(texture+26) + 31u) >> 5;
-    if (!kind || (page & 0x80000000u) || (ld32(texture+4) & 0x80000000u) ||
-        ld16(texture+304) != ld16(texture+306) ||
-        ((page & 0xffffu) >> 5) + slots > 512u) return false;
+    if (!kind || slots > 512u || (!(page & 0x80000000u) &&
+        ((page & 0xffffu) >> 5) + slots > 512u)) return ScenePacketRoom::invalid;
+    // Pending texture/CLUT work can flush or refill the original writer.
+    // Its authenticated 157AFC..157BC0 preparation depends on the material
+    // and display, not on projected XYZ or ST. Only the equal-count stock
+    // continuation may change operands; immediate/growing draws still need
+    // the resolved-material packet/budget proof (including the 10E194 prefix).
+    if ((page & 0x80000000u) || (ld32(texture+4) & 0x80000000u) ||
+        ld16(texture+304) != ld16(texture+306)) return ScenePacketRoom::limited;
     // Keep the room proof live until all writes finish. The retained path
     // charges 17+28 per projected/emitted vertex and 7 per marked slot;
     // 256 bounds the fixed blocks, including the optional material prefix.
-    if (c.budget < int(256u + 45u*vertices + 7u*slots)) return false;
+
     const unsigned fan_qwc = 3u + 3u*vertices;
     const unsigned stored = fan_qwc + (kind >= 2 ? 2u : 0u);
     const unsigned charged = fan_qwc + (kind >= 2 ? 3u : 0u);
-    const unsigned used = (cursor - bank) >> 4, prior = ld32(display+48);
-    return used <= 512u - stored && used <= prior && prior < 512u - charged;
+    if (c.budget < int(256u + 45u*vertices + 7u*slots) ||
+        used > 512u - stored || prior >= 512u - charged) return ScenePacketRoom::limited;
+    return ScenePacketRoom::ready;
 }
 
-bool scene_packet_room(const Cpu &c, unsigned vertices) noexcept {
+ScenePacketRoom scene_packet_room(const Cpu &c, unsigned vertices) noexcept {
     const auto poly = c.r[22].w[0];
     return scene_packet_room(c, c.r[21].d[0], ld16(poly+340), ld8(poly+338), vertices);
 }
+// A low-budget caller continues through the original EE clipping path. This
+// holds only alternative operands, never a guest continuation or extra cycles.
+struct DeferredSceneClip {
+    const Patch *owner{};
+    const Cpu *cpu{};
+    std::uint64_t frame{};
+    unsigned sp{}, poly{}, origin{}, stock_n{}, wide_n{};
+    std::array<Reg128,8> planes{};
+    std::array<Reg128,8> matrices{};
+    std::array<Reg128,4> source_pos{}, source_st{};
+    std::array<Reg128,SceneClipStage::capacity> stock_pos{}, stock_st{}, wide_pos{}, wide_st{};
+};
+thread_local DeferredSceneClip deferred_clip;
 } // namespace
 
 bool Patch::try_scene_side_clip(Cpu &c, bool (*replay)(Cpu &, SceneClipStage &) noexcept) noexcept {
+    deferred_clip.owner = nullptr;
     if (!compose_ui() || g_watch_on || c.budget < 0 || c.r[31].d[0] != 0x15b7d4u) return false;
     const unsigned sp = c.r[29].w[0], camera = c.r[4].w[0], poly = c.r[22].w[0];
     if (sp < 0x100000u+176u || sp > kRamSize-928u || (sp & 15u) ||
         camera < 0x100000u || camera > kRamSize-1156u || (camera & 15u) ||
         poly < 0x100000u || poly > kRamSize-352u || (poly & 15u) ||
         ld32(sp+832) != camera+1024 || c.r[30].d[0] != camera+1088 ||
-        ld32(sp+836) != 4 || ld8(poly+336) != 4 || !scene_packet_room(c, 3)) return false;
+        ld32(sp+836) != 4 || ld8(poly+336) != 4) return false;
+    const auto entry_room = scene_packet_room(c, 3);
+    if (entry_room == ScenePacketRoom::invalid) return false;
 
     SceneClipStage stage;
     stage.base_ = sp - 176;
@@ -296,32 +319,108 @@ bool Patch::try_scene_side_clip(Cpu &c, bool (*replay)(Cpu &, SceneClipStage &) 
     if (!reaches_side) return false;
     // 16:9 Hor+: scale only the horizontal component of each source normal
     // by 3/4 in the camera basis, then restore a unit normal for source epsilons.
-    for (unsigned i = 0; i < 2; ++i) {
-        const auto &n = i ? right : left, &opposite = i ? left : right;
-        double v[3];
-        for (unsigned k = 0; k < 3; ++k) v[k] = .875*clip_float(n,k) + .125*clip_float(opposite,k);
-        const double len = std::hypot(v[0],v[1],v[2]);
-        for (unsigned k = 0; k < 3; ++k) stage.planes_[4+i].w[k] = std::bit_cast<std::uint32_t>(float(v[k]/len));
+    const auto widen = [&] {
+        for (unsigned i = 0; i < 2; ++i) {
+            const auto &n = i ? right : left, &opposite = i ? left : right;
+            double v[3];
+            for (unsigned k = 0; k < 3; ++k) v[k] = .875*clip_float(n,k) + .125*clip_float(opposite,k);
+            const double len = std::hypot(v[0],v[1],v[2]);
+            for (unsigned k = 0; k < 3; ++k) stage.planes_[4+i].w[k] = std::bit_cast<std::uint32_t>(float(v[k]/len));
+        }
+    };
+    const auto reset_stage = [&](bool wide) {
+        std::memcpy(stage.planes_.data(), PS2_RAM+stage.origin_, sizeof(stage.planes_));
+        std::memcpy(stage.workspace_.data(), PS2_RAM+stage.base_, stage.workspace_.size());
+        stage.valid_ = true;
+        if (wide) widen();
+    };
+    const auto count = [&](const Cpu &result) {
+        const unsigned n = result.r[20].w[0];
+        return n >= 3 && n <= SceneClipStage::capacity && result.r[2].d[0] == n &&
+               result.r[19].d[0] == sp+32 && result.r[23].d[0] == sp+352 ? n : 0u;
+    };
+    if (entry_room == ScenePacketRoom::ready) {
+        reset_stage(true);
+        Cpu candidate = c;
+        const bool replayed = replay(candidate, stage);
+        if (!stage.valid_) return false;
+        if (candidate.budget >= 0) {
+            const unsigned n = count(candidate);
+            if (!replayed || !n) return false;
+            const auto room = scene_packet_room(candidate, n);
+            if (room == ScenePacketRoom::invalid) return false;
+            if (room == ScenePacketRoom::ready) {
+                for (unsigned i = 0; i < n; ++i) {
+                    Reg128 p;
+                    stage.ld128(sp+32+16*i, p);
+                    if (!scene_projection_ok(c.vu0, p, true)) return false;
+                }
+                // The original projector reads only the final position/ST pair.
+                std::memcpy(PS2_RAM+sp+32, stage.workspace_.data()+176+32, 16u*n);
+                std::memcpy(PS2_RAM+sp+352, stage.workspace_.data()+176+352, 16u*n);
+                c = candidate;
+                ++frame_scene_;
+                return true;
+            }
+        }
     }
-    std::memcpy(stage.workspace_.data(), PS2_RAM+stage.base_, stage.workspace_.size());
-    Cpu candidate = c;
-    if (!replay(candidate, stage) || !stage.valid_ || candidate.budget < 0) return false;
-    const unsigned count = candidate.r[20].w[0];
-    if (count < 3 || count > SceneClipStage::capacity || candidate.r[19].w[0] != sp+32 ||
-        candidate.r[23].w[0] != sp+352 || !scene_packet_room(candidate, count)) return false;
-    for (unsigned i = 0; i < count; ++i) {
-        Reg128 p;
-        stage.ld128(sp+32+16*i, p);
-        if (!scene_projection_ok(c.vu0, p, true)) return false;
+    // Bounds for the fast path are not a reason to change the stock clip,
+    // scheduler or bank rollover. Keep alternate operands for its projection
+    // continuation. The extra counter bounds private work only.
+    const auto read_stage = [&](bool wide, auto &pos, auto &st) {
+        reset_stage(wide);
+        Cpu local = c;
+        local.budget = 16384;
+        if (!replay(local, stage) || !stage.valid_ || local.budget < 0) return 0u;
+        const unsigned n = count(local);
+        for (unsigned i = 0; i < n; ++i) {
+            stage.ld128(sp+32+16*i, pos[i]);
+            stage.ld128(sp+352+16*i, st[i]);
+            if (wide && !scene_projection_ok(c.vu0, pos[i], true)) return 0u;
+        }
+        return n;
+    };
+    auto &d = deferred_clip;
+    d.stock_n = read_stage(false, d.stock_pos, d.stock_st);
+    d.wide_n = d.stock_n ? read_stage(true, d.wide_pos, d.wide_st) : 0;
+    if (d.wide_n) {
+        d.cpu = &c; d.frame = active_frame_; d.sp = sp; d.poly = poly; d.origin = stage.origin_;
+        std::memcpy(d.planes.data(), PS2_RAM+d.origin, sizeof(d.planes));
+        std::memcpy(d.matrices.data(), c.vu0.vf+16, sizeof(d.matrices));
+        std::memcpy(d.source_pos.data(), PS2_RAM+poly+176, sizeof(d.source_pos));
+        std::memcpy(d.source_st.data(), PS2_RAM+poly+16, sizeof(d.source_st));
+        d.owner = this;
     }
+    return false;
+}
 
-    // The next original block reads only the final position/ST pair. Publish
-    // those operands and the matching EE state, never speculative spills.
-    std::memcpy(PS2_RAM+sp+32, stage.workspace_.data()+176+32, 16u*count);
-    std::memcpy(PS2_RAM+sp+352, stage.workspace_.data()+176+352, 16u*count);
-    c = candidate;
+void Patch::finish_scene_side_clip(Cpu &c) noexcept {
+    auto &d = deferred_clip;
+    if (d.owner != this || d.cpu != &c || c.r[29].d[0] != d.sp || c.r[22].d[0] != d.poly) return;
+    d.owner = nullptr;
+    if (!compose_ui() || active_frame_ != d.frame || g_watch_on ||
+        c.r[31].d[0] != 0x157a70u || ld64(d.sp+920) != 0x15b7d4u ||
+        c.r[2].d[0] != d.stock_n || c.r[20].d[0] != d.stock_n ||
+        c.r[19].d[0] != d.sp+32 || c.r[23].d[0] != d.sp+352 ||
+        ld32(d.sp+832) != d.origin || c.r[30].d[0] != d.origin+64 || ld32(d.sp+836) != 4 ||
+        std::memcmp(d.planes.data(), PS2_RAM+d.origin, sizeof(d.planes)) ||
+        std::memcmp(d.matrices.data(), c.vu0.vf+16, sizeof(d.matrices)) ||
+        std::memcmp(d.source_pos.data(), PS2_RAM+d.poly+176, sizeof(d.source_pos)) ||
+        std::memcmp(d.source_st.data(), PS2_RAM+d.poly+16, sizeof(d.source_st)) ||
+        std::memcmp(d.stock_pos.data(), PS2_RAM+d.sp+32, 16u*d.stock_n) ||
+        std::memcmp(d.stock_st.data(), PS2_RAM+d.sp+352, 16u*d.stock_n)) return;
+    const auto room = scene_packet_room(c, d.wide_n);
+    // Equal counts follow the same stock budget, packet charge and rollover:
+    // projection and emission use the new operands, not a new reservation.
+    // Any count change still needs the immediate writer/packet proof.
+    if (room == ScenePacketRoom::invalid ||
+        (room != ScenePacketRoom::ready && d.stock_n != d.wide_n)) return;
+    // The actual original clip has completed and any normal budget refill /
+    // dispatch has already happened. Only the live projection operands change.
+    std::memcpy(PS2_RAM+d.sp+32, d.wide_pos.data(), 16u*d.wide_n);
+    std::memcpy(PS2_RAM+d.sp+352, d.wide_st.data(), 16u*d.wide_n);
+    c.r[2].d[0] = c.r[20].d[0] = d.wide_n;
     ++frame_scene_;
-    return true;
 }
 
 bool Patch::native_decor_quad_visible(const Cpu &c) noexcept {
@@ -362,7 +461,7 @@ bool Patch::native_decor_quad_visible(const Cpu &c) noexcept {
     if (xmin >= xmax || ymin >= ymax || ymax <= y_origin || ymin >= y_origin+448*16 ||
         (c.r[8].d[0] ? xmax >= x_origin : xmin < x_origin+640*16) ||
         3*(xmax-x_origin)+80*64 <= 0 || 3*(xmin-x_origin)+80*64 >= 640*64 ||
-        !scene_packet_room(c, c.r[16].d[0], ld16(poly+340), ld8(poly+338), 4)) return false;
+        scene_packet_room(c, c.r[16].d[0], ld16(poly+340), ld8(poly+338), 4) != ScenePacketRoom::ready) return false;
     ++frame_scene_;
     return true;
 }
@@ -743,6 +842,7 @@ bool Patch::draw_sorted_model(const Cpu &c) noexcept {
 }
 
 bool Patch::begin_frame(std::uint64_t id) noexcept {
+    if (deferred_clip.owner == this) deferred_clip.owner = nullptr;
     active_frame_ = frame_ui_ = frame_movies_ = frame_scene_ = 0;
     sorted_models_ = {};
     begin_party_capture(0);
@@ -755,6 +855,7 @@ bool Patch::begin_frame(std::uint64_t id) noexcept {
 }
 
 FramePresentation Patch::finish_frame(std::uint64_t id) noexcept {
+    if (deferred_clip.owner == this) deferred_clip.owner = nullptr;
     sorted_models_ = {};
     if (!active_frame_ || id != active_frame_) {
         active_frame_ = 0; // an invalid seal cannot leak an old movie tag
@@ -1255,10 +1356,18 @@ void record_battle_number(const Cpu &c, std::uint64_t xyz, bool wide, bool burst
     for (unsigned i=0; i<value->size; ++i)
         if (ld8(formatted+i)!=std::uint8_t(value->chars[i])) return;
     if (ld8(formatted+value->size)) return;
-    const auto point=wide ? at1_battle_hud::right_xyz(xyz) : xyz;
-    const number::Field field{*value,int(point&65535)-1728*16,int((point>>16)&65535)-1824*16,wide ? 12 : 16};
+    // The instrumentation stores retail XYZ and only observes this callback.
+    // Match the native formatter to those actual packets, not the aspect
+    // transform returned to layout/hit witnesses but discarded by the writer.
+    const number::Field field{*value,int(xyz&65535)-1728*16,int((xyz>>16)&65535)-1824*16,16};
     if (burst) {
-        if (const auto line=number::percentage(field)) number::pending.publish(*line);
+        if (auto line=number::percentage(field)) {
+            namespace hud = ::at1::hud_packets;
+            if (wide && hud::enabled.load(std::memory_order_acquire))
+                if (const auto card=at1_battle_hud::burst_party_anchor(sp))
+                    line->placement={*card,hud::source_frame(),hud::epoch.load(std::memory_order_acquire)};
+            number::pending.publish(*line);
+        }
         return;
     }
     struct First { std::uint32_t descriptor{}; number::Field field; };
@@ -1283,7 +1392,7 @@ std::uint64_t Patch::party_number_xyz(const Cpu &c,std::uint64_t xyz) noexcept {
         return xyz;
     }
     if (::at1::battle_numbers::active && at1_battle_hud::burst_number(sp)) {
-        record_battle_number(c,xyz,false,true);
+        record_battle_number(c,xyz,wide,true);
         return xyz;
     }
     if(compose_ui() && stack_fits(sp,4352+2432) && ld32(sp+4216)==0x119a88 &&

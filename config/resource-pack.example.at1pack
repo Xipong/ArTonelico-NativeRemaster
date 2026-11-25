@@ -10,9 +10,11 @@ texture_fixes original
 music original
 labels original
 battle_text original
+save_backgrounds original
 # Example replacements (replace the corresponding original row; no duplicates):
 # text "text/opening.at1ru"
 # ui_text "text/basic-ui.at1ui"
 # text_edits "text/opening.at1text"
 # textures "art/replacements"
 # music "music/manifest.txt"
+# save_backgrounds "save/save-bg-ru.at1savebg"

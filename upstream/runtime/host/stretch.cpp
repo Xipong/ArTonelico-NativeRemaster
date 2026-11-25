@@ -331,7 +331,14 @@ double SoundPipe::choose_tempo(double now, double waiting_ms) {
     const double device_block = device_block_ms_.load(std::memory_order_relaxed) / 1000.0;
     double horizon = gap;
     if (last >= 0.0 && since_push > std::max({kMissedPush, gap + kGapSlack, device_block}) && since_push < kCoverUntil) {
-        horizon = std::max(gap, kCoverUntil - since_push + device_block);
+        // Enter WSOLA only if a fresh run can fill this callback. Each hop
+        // can advance by at most one hop, and the search needs kSeek more
+        // source frames. Otherwise the new deadline guard can turn a plain
+        // PCM block into silence even though the producer has supplied it.
+        const double hops = std::ceil(std::round(device_block * kRate) / Stretcher::kHop);
+        const double start_ms = (Stretcher::kSeek + hops * Stretcher::kHop) / (kRate / 1000.0);
+        if (stretcher_.stretching() || waiting_ms >= start_ms)
+            horizon = std::max(gap, kCoverUntil - since_push + device_block);
     }
     if (horizon > 0.0) s = std::min(s, std::max(0.0, waiting_ms - kFloorMs) / 1000.0 / horizon);
     s = std::max(s_min, std::min(1.0, s));

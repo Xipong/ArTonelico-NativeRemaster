@@ -100,6 +100,9 @@ void authored_preop_frontier() {
     image_begin(st);
     image_data(rgba,sizeof rgba);
     require(!g_image.active && g_pre.size()==2, "mixed frontier fixture must retain IMAGE plus CLUT");
+    const auto other_frame=0x1ffull|(10ull<<16)|(1ull<<24);
+    require(!draw_authored_scene_for_target({},other_frame,0) && g_pre.size()==2 && g_commands.size()==before,
+            "refused foreign authored target split unrelated pending work");
     require(authored_scene_frontier() && g_pre.empty() && g_commands.size()==before+2,
             "authored frontier did not materialize CLUT then IMAGE");
     submit();

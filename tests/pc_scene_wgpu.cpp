@@ -1,6 +1,7 @@
 // Replay private, recorded retail GS draws through the production GPU owner.
 // Resident texture/CLUT data and the window-system boundary are test inputs.
 #include "gs/gpu/gpu.cpp"
+#include "at1/effect_author.hpp"
 #include <bit>
 #include <fstream>
 #include <iostream>
@@ -250,6 +251,7 @@ void title_strips(const native_video::SceneExtent &size) {
 
 #include "pc_scene_direct_clut.inc"
 #include "pc_scene_locale_clut.inc"
+#include "pc_scene_native_clut.inc"
 
 int replay(char **argv) {
     g_options.widescreen = true;
@@ -262,13 +264,14 @@ int replay(char **argv) {
     const bool strips = std::string_view(argv[1]) == "--title-strips";
     // The seam is in the PC scene's independent output lattice, so the
     // headless one-sample backing grid is enough for this regression.
-    const bool palettes = std::string_view(argv[1]) == "--direct-clut";
+    const bool palettes = std::string_view(argv[1]) == "--direct-clut" || std::string_view(argv[1]) == "--native-clut";
     require(g_scale == (strips || palettes ? 1u : g_render_percent == 100 ? 4u : 5u), "canonical scale");
     // Supply the presentation attachment offscreen; this is the same scene
     // setup the windowed production owner requests, with no HWND or swapchain.
     hw::Context ctx{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kGsShader};
     require(g_pc_scene = hw::scene_init(ctx), "hwdraw init");
     native_scene_extent(size.width,size.height,width,height,true);
+    if (std::string_view(argv[1]) == "--native-clut") { native_clut_case::run(); return 0; }
     if (palettes) { direct_clut(); return 0; }
     if (strips) { title_strips(size); return 0; }
     std::vector<U> pal(512);

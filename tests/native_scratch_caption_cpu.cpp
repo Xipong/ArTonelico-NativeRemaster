@@ -1,5 +1,6 @@
 // Actual retail sprite/resource bodies; native sink is a controlled boundary.
 #include "caption_impl.inc"
+#include "dma_fixture_boundaries.hpp"
 #include "at1_q38_source.hpp"
 #include "at1_atlas_dma.hpp"
 #include "at1_system_menu.hpp"
@@ -146,7 +147,7 @@ int main(int argc,char**argv){try{
      check(!at1::native_packets::take(claim.token,bytes,canvas));
     }
    }
-   for(const auto &bank_pending:at1::native_packets::pending)for(const auto &item:bank_pending)check(!item);
+   for(const auto &bank_pending:at1::native_packets::pending)check(bank_pending.empty());
   }
  }
  // All 26 source-bound name/command rows accumulated before one natural

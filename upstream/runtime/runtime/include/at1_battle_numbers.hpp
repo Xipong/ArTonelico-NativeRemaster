@@ -44,10 +44,23 @@ constexpr Glyph glyph(Kind kind,char c) {
 // The stock formatter independently right-aligns the two stat fields.
 // The percentage glyph has the original suffix position and glyph advance.
 struct Field { Number number; int x{}, y{}, step{}; };
+struct PartyAnchor { int left{}, right{}, top{}; }; // live card aperture in source 12.4 units
+struct PercentAnchor {
+    PartyAnchor party;
+    std::uint64_t frame{}, epoch{};
+};
+// Handoff after number-shape compaction. The canonical draw and its tile
+// list keep their authored geometry; only the scene consumer may move it.
+struct ScenePercent {
+    std::uint32_t primitive{}, setup{};
+    std::uint64_t frame{}, epoch{};
+    int x{}, y{}, width{}, height{}, target_x{}, target_y{}; // source 12.4 units
+};
 struct Row {
     Field current, maximum;
     Kind kind{};
     unsigned serial{};
+    PercentAnchor placement{};
     unsigned height() const { return kind==Kind::burst ? 22u : 14u; }
     int delimiter_x() const { return current.x+int(current.number.size*(kind==Kind::burst ? 19u : 9u)+1)*current.step; }
     int end_x() const {
@@ -91,6 +104,20 @@ inline std::optional<Row> percentage(Field value) {
     Row row{value,{},Kind::burst};
     if (row.end_x()>16*640 || row.width()>max_width || value.y>16*(448-int(row.height()))) return {};
     return row;
+}
+
+// Preserve the stock run, advances and UVs. Place it two source pixels
+// above the visible team's top card, the stock gap above the world gauge.
+// All live values share the same right anchor, regardless of digit count.
+struct PercentOrigin { int x{}, y{}; };
+inline std::optional<PercentOrigin> percent_origin(const Row &row) noexcept {
+    if (row.kind != Kind::burst || !row.placement.frame || !row.placement.epoch ||
+        !valid(row.current) || row.current.step!=16 || row.current.number.size>5) return {};
+    const auto [left,right,top]=row.placement.party;
+    if (left<0 || right>640*16 || left>=right || top>448*16) return {};
+    const auto x=right-(row.end_x()-row.current.x), y=top-int(row.height()+2)*16;
+    if (x<left || y<0) return {};
+    return PercentOrigin{x,y};
 }
 
 // Compose the semantic string before drawing. In the one-cell overlap

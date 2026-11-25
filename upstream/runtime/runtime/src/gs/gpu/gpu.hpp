@@ -63,6 +63,9 @@ void image_data(const std::uint8_t *data, std::size_t bytes);
 // The complete, source-certified CT24 image may enter the existing upload cache
 // on its first use. Destination writes still happen on every invocation.
 void image_data_resident(const std::uint8_t *data, std::size_t bytes);
+// Render-owner admission for a complete checked scratch upload. A refusal
+// does not write RGB and leaves original host-to-local replay available.
+inline bool (*upload_authored_rgb24_scratch)(std::uint32_t block, std::span<const std::uint8_t> rgb){};
 void local_copy(const State &s);
 void load_clut(std::uint64_t tex0, std::uint64_t texclut);
 void flush();
@@ -92,6 +95,9 @@ bool present(const DisplaySource &src, std::uint64_t frame = 0, int aspect_overr
 // otherwise ingest and let the independent host deadline pump the retained one.
 void set_scheduled_presentation(bool enabled);
 void set_scheduled_surface_visible(bool visible);
+// Render owner: an unreleased successor would replace one eligible, exact
+// unsubmitted predecessor. No submission, timing or capture-policy change.
+bool pending_source_precedes(std::uint64_t next_source);
 bool scheduled_picture_available();
 // With an available retained picture, can a busy source queue defer its repeat?
 bool scheduled_picture_needs_present();

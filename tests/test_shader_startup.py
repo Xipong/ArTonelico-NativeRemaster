@@ -206,11 +206,16 @@ class ShaderStartupCPU(unittest.TestCase):
         # Leave registration intact and fail if startup ever calls it.
         atlas_signature = 'static void draw_atlas_cell_u(const State &, const Vertex *, int, atlas_dma::Cell)'
         atlas = scope(production, 'static void draw_atlas_cell_u(const State &st,')
+        # The registered scratch upload callback likewise retains IMAGE and
+        # submit code. Stub only its gameplay body; keep registration and the
+        # RGB24 compute/render pipeline startup under test.
+        scratch = scope(production, 'upload_authored_rgb24_scratch = [](')
+        scratch_stub = 'upload_authored_rgb24_scratch = [](std::uint32_t, std::span<const std::uint8_t>) -> bool { std::abort(); }'
         # Model only discovery of a side-by-side Windows compiler DLL. Backend
         # selection, descriptor configuration, and scheduling still use gpu.cpp.
         dxc = scope(production, 'static std::string find_dxc()')
         (Path(out) / 'shader_startup_gpu.inc').write_text(
-            production.replace(atlas, atlas_signature + ' { std::abort(); }', 1).replace(dxc,
+            production.replace(atlas, atlas_signature + ' { std::abort(); }', 1).replace(scratch, scratch_stub, 1).replace(dxc,
                 'static std::string find_dxc() { return std::getenv("AT1_FAKE_DXC") ? "fake-dxcompiler.dll" : ""; }', 1))
         cmd = [*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
                '-I' + str(RUNTIME / 'runtime/src'), '-I' + str(RUNTIME / 'runtime/include'),
@@ -244,13 +249,15 @@ class ShaderStartupCPU(unittest.TestCase):
         for failure in ('render', 'unavailable', 'capacity', 'drawable', 'buffer', 'hd', 'module', 'pipeline',
                         'mip-null', 'mip-validation', 'mip-oom', 'native-null', 'native-validation', 'two-scoped-errors',
                         'success', 'success-no-mip', 'dxc-default', 'dxc-no-fma',
-                        'authored-material', 'blocked-scene-boundary', 'allowed-scene-boundary'):
+                        'authored-material', 'pair-validation', 'blocked-scene-boundary', 'allowed-scene-boundary'):
             with self.subTest(failure=failure):
                 proc = self.run_case('init-' + failure)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn('production initialization returned to launcher: PASS', proc.stdout)
                 if failure == 'two-scoped-errors':
                     self.assertEqual(proc.stderr.count('scoped compilation failure with non-null handle'), 2)
+                if failure == 'pair-validation':
+                    self.assertEqual(proc.stderr.count('scoped compilation failure with non-null handle'), 1)
                 if failure == 'blocked-scene-boundary':
                     self.assertIn('initial drawable 4096x2304 at 200% exceeds native scene GPU limits', proc.stderr)
 

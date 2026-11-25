@@ -62,7 +62,10 @@ def source(obj):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--windows-dx12', action='store_true', help='run on the installed Windows DX12 adapter')
+    parser.add_argument('--pc-pair-parity', action='store_true',
+                        help='compare the full pair: exact PC RGBA8, packed VRAM, and CLUT')
     args = parser.parse_args()
+    mode = ['--pc-pair-parity'] if args.pc_pair_parity else []
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     template = source(obj)
     engine = R.parent/'engine'
@@ -102,11 +105,16 @@ def main():
         quote = lambda arg: "'" + arg.replace("'", "''") + "'"
         script = ("$env:PS2_GPU_BACKEND='dx12'; $env:PS2_GPU_SUBMIT_THREAD='0'; $env:PS2_TILE_THREAD='0'; "
                   "$env:PATH=" + quote(path(sdk/'lib')) + "+';'+$env:PATH; & "
-                  + ' '.join(map(quote, (path(exe),path(template)))) + '; exit $LASTEXITCODE')
+                  + ' '.join(map(quote, (path(exe),path(template),*mode))) + '; exit $LASTEXITCODE')
         subprocess.run([POWERSHELL,'-NoProfile','-NonInteractive','-Command',script],env=env,check=True,timeout=120)
+        if args.pc_pair_parity:
+            subprocess.run([POWERSHELL,'-NoProfile','-NonInteractive','-Command',"$env:PS2_AT1_TITLE_ORIGINAL='1'; " + script],
+                           env=env,check=True,timeout=120)
     else:
         env.update(PS2_GPU_BACKEND='vulkan',PS2_GPU_FALLBACK='1',XDG_RUNTIME_DIR=str(obj))
-        subprocess.run([exe,template],env=env,check=True,timeout=120)
+        subprocess.run([exe,template,*mode],env=env,check=True,timeout=120)
+        if args.pc_pair_parity:
+            subprocess.run([exe,template,*mode],env=dict(env,PS2_AT1_TITLE_ORIGINAL='1'),check=True,timeout=120)
 
 
 if __name__ == '__main__':

@@ -35,6 +35,28 @@ change additionally verify the original family's packet builder no longer ran
 4:3 control separately. If a requested drawable was never presented, no PPM
 is written; a raw GS snapshot is not a substitute.
 
+### Triage short visual regressions
+
+From a gameplay clip, keep a short interval on both sides of the symptom and
+note the build, route, language, source pack and the action that triggers it.
+Video time is not an EE tick or a presented source ID. Use the clip to locate
+the event, then sample neighboring sources with `--present-frame` and the
+scene audit. Compare JP and RU with original art before enabling optional HD
+or locale textures; compare lossless crops at the same pixel coordinates.
+
+| Visible symptom | First evidence to collect |
+| --- | --- |
+| Entire battle map flashes or narrows | Match the fitted rectangle and bank to the presented source. A missing source, an authored flash and a switch to GS are distinct. See the [scanout census](../rendering/scene/native-scanout-census.md). |
+| A floor, pipe, character layer or side area alone disappears | Check its authored geometry, material identity, and lifetime in the previous and next source. A full-width PC frame can still lack one layer. For arena layers see [the original writer boundary](../rendering/widescreen/native-scene-side-clip.md#что-срезало-пол-и-где-его-переносить). |
+| A splash shows a square, or one texture is unusually blurry | Compare decoded source color **and alpha**, the artist's intended edge, UV/atlas bounds and the effective sampler/blend in the actual draw. Check another consumer of the same material contract before changing it. |
+| A label or speaker name jumps or changes face for a frame | Bind the affected rectangle to its actual title, name or dialogue owner. Count live native draws and old glyphs separately; successful text commit alone doesn't prove the player saw it. See [native UI typography](../ui/typography/native-ui-text-consumer.md). |
+| Camera is too close | Identify the exact scene and whether it is free field play or an authored cut. Compare JP framing; change the camera owner before projection, not the final image. Check picking, clipping and the next cut. |
+
+A native migration is done only when the ordinary PLAYER submits the new
+owned draw and the corresponding old raster no longer executes. Keep control
+animation, order and the remaining consumers' data correct; an image with
+`route=pc` does not in itself prove legacy retirement.
+
 ## Timing in a separate run
 
 Repeat the same route without capture, readback, scene audit, dummy audio or

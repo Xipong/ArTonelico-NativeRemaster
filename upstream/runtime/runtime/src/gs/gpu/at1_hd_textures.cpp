@@ -114,8 +114,11 @@ ArtProfile read_art_profile(const OverrideSource &source,const Image &image) {
     throw std::runtime_error("unknown texture art profile");
 }
 
-}
-std::string normalize_name(const std::string &name) {
+struct NormalizedName {
+    std::string key;
+    std::uint32_t compatible_bits = 0;
+};
+NormalizedName normalize_dds_name(const std::string &name) {
     try {
         std::string n = name;
         for (char &c:n) if (c>='A' && c<='Z') c=char(c-'A'+'a');
@@ -124,7 +127,7 @@ std::string normalize_name(const std::string &name) {
         if (n.starts_with("asset-")) {
             require(n.size()==70 && std::all_of(n.begin()+6,n.end(),[](char c){
                 return (c>='0' && c<='9') || (c>='a' && c<='f');}),"invalid AssetId filename");
-            return n;
+            return {std::move(n)};
         }
         std::vector<std::string> parts;
         std::size_t start=0;
@@ -152,14 +155,17 @@ std::string normalize_name(const std::string &name) {
             require(k.region_width || k.region_height,"empty region");
         }
         require(i==parts.size()-1,"extra fields");
-        return k.lookup_name();
+        return {k.lookup_name(),k.bits};
     } catch (const std::exception &) { return {}; }
 }
+}
+std::string normalize_name(const std::string &name) { return normalize_dds_name(name).key; }
 Image parse_dds(std::span<const std::uint8_t> b) {
     const auto layout=dds::inspect(b,b.size());
     Image im; im.width=layout.width; im.height=layout.height; im.format=layout.format;
-    im.blocks.resize(layout.bytes/4);
-    std::memcpy(im.blocks.data(),b.data()+layout.offset,layout.bytes);
+    std::vector<std::uint32_t> words(layout.bytes/4);
+    std::memcpy(words.data(),b.data()+layout.offset,layout.bytes);
+    im.blocks=std::move(words);
     return im;
 }
 std::uint32_t decode_texel(const Image &im,std::uint32_t x,std::uint32_t y) {
@@ -175,7 +181,7 @@ const char *override_layer_name(OverrideLayer layer) {
     }
 }
 const OverrideSource *OverrideResolver::resolve(const std::string &key,const std::string &source_key) const {
-    const auto it=paths_.find(key);
+    const auto it=key.empty()?paths_.end():paths_.find(key);
     const auto source=source_key.empty()?paths_.end():paths_.find(source_key);
     const auto *exact=it==paths_.end()?nullptr:&it->second;
     const auto *asset=source==paths_.end()?nullptr:&source->second;
@@ -185,11 +191,13 @@ const OverrideSource *OverrideResolver::resolve(const std::string &key,const std
 }
 void OverrideResolver::configure(const std::string &root, const std::string &locale_root,
                                  const std::string &native_fixes_root) {
-    paths_.clear(); counts_={}; source_keys_=false;
+    paths_.clear(); counts_={}; compatible_keys_.reset(); source_keys_=false;
     // Publish the complete index only. A bad higher-priority root must never
     // leave a lower-priority language/artwork active after configure fails.
     std::unordered_map<std::string,OverrideSource> combined;
     Counts counts;
+    decltype(compatible_keys_) compatible_keys;
+    bool source_keys=false;
     auto index=[&](const std::string &value, OverrideLayer layer) {
         const auto selected=at1::resource_selection::select_utf8(value);
         if (!selected.replaced()) return std::size_t(0);
@@ -203,9 +211,12 @@ void OverrideResolver::configure(const std::string &root, const std::string &loc
             require(++files<=100000 && !e.is_symlink(),"replacement root too large or contains symlinks");
             if (!e.is_regular_file()) continue;
             const auto n=e.path().filename().u8string();
-            const auto key=normalize_name(std::string(n.begin(),n.end()));
+            const auto [key,bits]=normalize_dds_name(std::string(n.begin(),n.end()));
             // Non-DDS provenance files are not replacements. No wildcard/TBP/name aliases.
-            if (!key.empty()) require(lane.emplace(key,e.path()).second,"duplicate normalized replacement key within root");
+            if (key.empty()) continue;
+            require(lane.emplace(key,e.path()).second,"duplicate normalized replacement key within root");
+            if (key.starts_with("asset-")) source_keys=true;
+            else compatible_keys[bits & (signature_count-1)]=true;
         }
         require(!lane.empty(),layer==OverrideLayer::localization ? "PS2_AT1_TEXTURE_LOCALE_ROOT contains no supported DDS names" :
                              layer==OverrideLayer::native_fix ? "PS2_AT1_TEXTURE_FIXES_ROOT contains no supported DDS names" :
@@ -217,8 +228,9 @@ void OverrideResolver::configure(const std::string &root, const std::string &loc
     counts.user_hd=index(root,OverrideLayer::user_hd);
     counts.native_fix=index(native_fixes_root,OverrideLayer::native_fix);
     counts.localization=index(locale_root,OverrideLayer::localization);
+
     paths_=std::move(combined); counts_=counts;
-    for (const auto &[key,path]:paths_) { (void)path; source_keys_|=key.starts_with("asset-"); }
+    compatible_keys_=compatible_keys; source_keys_=source_keys;
 }
 
 std::vector<const OverrideSource *> OverrideResolver::localization_sources() const {
@@ -240,20 +252,31 @@ struct Consumer::Intake {
 
     template<class Admit>
     static Intake read(const OverrideSource &source, const Admit &admit) {
+        return read_with(source, [&](dds::File &input) {
+            return admit(input.layout().bytes) ? read_blocks(input) : BlockPayload{};
+        });
+    }
+    static BlockPayload read_blocks(dds::File &input) {
+        std::vector<std::uint32_t> words(input.layout().bytes / 4);
+        input.read_base(words);
+        return BlockPayload(std::move(words));
+    }
+    template<class Load>
+    static Intake read_with(const OverrideSource &source, const Load &load) {
         Intake result;
         try {
             dds::File input(source.path, result.read_bytes);
             const auto &layout = input.layout();
             result.bytes = layout.bytes;
-            if (!admit(result.bytes)) return result;
+            auto blocks = load(input);
+            if (blocks.empty()) return result;
             auto image = std::make_shared<Image>();
             image->key = source.key;
             image->width = layout.width;
             image->height = layout.height;
             image->format = layout.format;
-            image->blocks.resize(layout.bytes / 4);
+            image->blocks = std::move(blocks);
             image->source = source;
-            input.read_base(image->blocks);
             image->art_profile = read_art_profile(source, *image);
             result.image = std::move(image);
         } catch (...) {
@@ -357,13 +380,15 @@ private:
     }
 };
 
-Consumer::Consumer(Locate locate, std::size_t budget) : locate_(std::move(locate)), budget_(budget) {}
+Consumer::Consumer(Locate locate) : Consumer(std::move(locate), default_budget, 96u << 20) {}
+Consumer::Consumer(Locate locate, std::size_t budget, std::size_t locale_cap)
+    : locate_(std::move(locate)), budget_(budget), locale_cap_(std::min<std::size_t>(locale_cap, 96u << 20)) {}
 Consumer::~Consumer() = default;
 
 void Consumer::configure(const std::string &root, const std::string &locale_root,
                          const std::string &native_fixes_root, UserHdLoading user_hd_loading) {
     worker_.reset();
-    enabled_=false; ++generation_; overrides_={}; cache_.clear(); memo_.clear(); stats_={};
+    enabled_=false; ++generation_; overrides_={}; cache_.clear(); memo_.clear(); stats_={}; locale_extra_=0;
     // Changing an art selection does not write GS memory. Keep original HUD
     // evidence across pack changes; retain the existing no-HUD reset contract.
     if (!original_tracking_) clear_tracking();
@@ -389,7 +414,8 @@ void Consumer::prepare_localization() {
     // The optional HD queue may arrive later; translated UI must not do so.
     const auto count = overrides_.counts().localization;
     if (!count || !cache_.empty()) return;
-    const auto cap = std::min<std::size_t>(budget_/2, 32u << 20);
+    const auto shared = std::min<std::size_t>(budget_/2, 32u << 20);
+    const auto cap = std::max(shared, locale_cap_);
     constexpr std::size_t file_limit = 512;
     if (count > file_limit || !cap) {
         std::fprintf(stderr,"[native-hd-locale] startup set exceeds file/byte budget; using demand intake\n");
@@ -397,11 +423,38 @@ void Consumer::prepare_localization() {
     }
     const auto start = std::chrono::steady_clock::now();
     decltype(cache_) staged;
+    struct Payload { std::uint64_t digest; BlockPayload blocks; };
+    std::vector<Payload> unique;
     std::size_t bytes = 0;
     std::uint64_t reads = 0;
     try {
+        unique.reserve(count);
         for (const auto *source : overrides_.localization_sources()) {
-            auto intake = Intake::read(*source, [&](std::size_t n) { return n <= cap - bytes; });
+            auto intake = Intake::read_with(*source, [&](dds::File &input) -> BlockPayload {
+                const auto n = input.layout().bytes;
+                if (n <= cap - bytes) {
+                    auto blocks = Intake::read_blocks(input);
+                    const auto digest = XXH3_64bits(blocks.data(), n);
+                    for (const auto &candidate : unique)
+                        if (candidate.digest == digest && candidate.blocks == blocks) return candidate.blocks;
+                    unique.push_back({digest, blocks});
+                    bytes += n;
+                    return blocks;
+                }
+                // No room for another payload. Compare against same-size
+                // residents in one bounded pass, dropping candidates as soon
+                // as a byte differs. Headers and styles still belong to source.
+                std::vector<const BlockPayload *> candidates;
+                for (const auto &candidate : unique)
+                    if (candidate.blocks.size()*4 == n) candidates.push_back(&candidate.blocks);
+                if (candidates.empty() || !input.visit_base([&](std::size_t offset, std::span<const char> chunk) {
+                    std::erase_if(candidates, [&](const BlockPayload *candidate) {
+                        return std::memcmp(chunk.data(), candidate->data()+offset/4, chunk.size()) != 0;
+                    });
+                    return !candidates.empty();
+                })) return {};
+                return *candidates.front();
+            });
             reads += intake.read_bytes;
             if (intake.error || !intake.image) {
                 // Do not let a partly warmed pack (or a failed speculative
@@ -410,7 +463,6 @@ void Consumer::prepare_localization() {
                 std::fprintf(stderr,"[native-hd-locale] startup set refused at %s; using demand intake\n",source->key.c_str());
                 return;
             }
-            bytes += intake.bytes;
             auto &cached = staged.try_emplace(source->key).first->second;
             cached.image = std::move(intake.image);
             cached.startup_resident = true;
@@ -421,6 +473,7 @@ void Consumer::prepare_localization() {
         return;
     }
     cache_.swap(staged);
+    locale_extra_ = bytes - std::min(bytes, shared);
     stats_.load += cache_.size();
     stats_.cachebytes = bytes;
     stats_.dds_read_bytes += reads;
@@ -453,6 +506,7 @@ void Consumer::reset() {
     std::fill(memory_.begin(),memory_.end(),0u);
     std::fill(valid_.begin(),valid_.end(),0u);
     std::fill(palettes_.begin(),palettes_.end(),Palette{});
+    ++palette_lifetime_;
     known_words_.fill(0); known_bits_.fill(0); matches_.clear();
     advance_revision(); memo_.clear(); sources_.clear(); page_revisions_={};
 }
@@ -460,6 +514,7 @@ void Consumer::clear_tracking() {
     std::vector<std::uint32_t>().swap(memory_);
     std::vector<std::uint32_t>().swap(valid_);
     std::vector<Palette>().swap(palettes_);
+    ++palette_lifetime_;
     known_words_.fill(0); known_bits_.fill(0); page_revisions_={};
     advance_revision(); memo_.clear(); sources_.clear(); matches_.clear();
 }
@@ -470,6 +525,7 @@ bool Consumer::ensure_tracking() {
         std::vector<std::uint32_t> memory(memory_words), valid(memory_words);
         std::vector<Palette> palettes(slots);
         memory_.swap(memory); valid_.swap(valid); palettes_.swap(palettes);
+        ++palette_lifetime_;
         known_words_.fill(0); known_bits_.fill(0); page_revisions_={};
         advance_revision(); memo_.clear(); sources_.clear(); matches_.clear();
         return true;
@@ -775,15 +831,7 @@ std::string Consumer::hash(const Request &r) {
     stream::stream_palette(psm,std::span<const std::uint32_t>(pal.data(),count),[&](auto b){XXH3_64bits_update(&palette,b.data(),b.size());});
     return artonelico::hd::ReplacementKey::from_compatible_hashes(texture_hash,XXH3_64bits_digest(&palette),r.tex0,r.texa,region.width,region.height).lookup_name();
 }
-std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *computed_key) {
-    return lookup_selected(r,computed_key,nullptr);
-}
-std::shared_ptr<const Image> Consumer::lookup_selected(const Request &r,std::string *computed_key,bool *refused) {
-    if (refused) *refused=false;
-    if (computed_key) computed_key->clear();
-    if (!enabled_) return {};
-    if (!tracking()) { if (refused) *refused=true; return {}; }
-    ++stats_.lookup;
+const std::string &Consumer::compatible_key(const Request &r) {
     auto found=memo_.find(r);
     if (found==memo_.end()) {
         // The bound limits insertions, not reuse: a full cache must keep an
@@ -793,9 +841,27 @@ std::shared_ptr<const Image> Consumer::lookup_selected(const Request &r,std::str
     }
     auto &m=found->second;
     if (m.revision!=revision_) { m.key=hash(r); m.revision=revision_; }
-    if (computed_key) *computed_key=m.key;
+    return m.key;
+}
+std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *computed_key) {
+    return lookup_selected(r,computed_key,nullptr);
+}
+std::shared_ptr<const Image> Consumer::lookup_selected(const Request &r,std::string *computed_key,bool *refused) {
+    if (refused) *refused=false;
+    if (computed_key) computed_key->clear();
+    if (!enabled_) return {};
+    if (!tracking()) { if (refused) *refused=true; return {}; }
+    ++stats_.lookup;
+    // Normal draws need the legacy digest only if an installed key can match.
+    // Diagnostics still ask for the complete key, independent of the index.
+    const bool try_compatible=computed_key || overrides_.may_have_compatible_key(r.tex0);
+    const bool try_source=overrides_.source_keys();
+    if (!try_compatible && !try_source) return {};
+    const std::string no_key;
+    const auto &key=try_compatible?compatible_key(r):no_key;
+    if (computed_key) *computed_key=key;
     std::string source_key;
-    if (overrides_.source_keys()) try {
+    if (try_source) try {
         const auto source=source_match(r);
         if (source.status==SourceMatch::Status::unique_package_content)
             source_key="asset-"+source.asset->asset_id.substr(4);
@@ -806,8 +872,11 @@ std::shared_ptr<const Image> Consumer::lookup_selected(const Request &r,std::str
     // The legacy GS key and exact source evidence are independent selectors.
     // In particular CT16/CT24 have no admitted PCSX2 hash implementation here;
     // do not invent a CT32 alias or block their proven source-named replacement.
-    if (m.key.empty() && source_key.empty()) { ++stats_.reject; return {}; }
-    const auto *file=overrides_.resolve(m.key,source_key); if (!file) return {};
+    if (key.empty() && source_key.empty()) {
+        if (try_compatible) ++stats_.reject;
+        return {};
+    }
+    const auto *file=overrides_.resolve(key,source_key); if (!file) return {};
     // Native UI needs to distinguish no replacement from an explicit selection
     // whose payload cannot be used. A null image alone cannot express that.
     if (refused) *refused=true;
@@ -889,7 +958,7 @@ bool Consumer::finish_intake(Cached &entry, const OverrideSource &source, Intake
     }
     // Publish only a fully validated image. The worker cannot evict anything,
     // and a pinned cache at the frame boundary leaves its residents intact.
-    while (stats_.cachebytes > budget_-n) {
+    while (stats_.cachebytes-locale_extra_ > budget_-n) {
         auto victim=cache_.end();
         for (auto v=cache_.begin();v!=cache_.end();++v)
             if (v->second.image && !v->second.startup_resident && v->second.image.use_count()==1 &&
@@ -1088,13 +1157,13 @@ SourceMatch Consumer::source_match(const Request &r) {
 }
 bool Consumer::can_fit(std::size_t bytes) const {
     if (bytes>budget_) return false;
-    if (stats_.cachebytes<=budget_-bytes) return true;
+    if (stats_.cachebytes-locale_extra_<=budget_-bytes) return true;
     auto pinned=stats_.cachebytes;
     for (const auto &[key,c]:cache_) {
         (void)key;
         if (c.image && !c.startup_resident && c.image.use_count()==1) pinned-=c.image->blocks.size()*4;
     }
-    return pinned<=budget_-bytes;
+    return pinned-locale_extra_<=budget_-bytes;
 }
 void Consumer::report() const {
     if (!enabled_) return;

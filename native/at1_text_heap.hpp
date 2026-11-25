@@ -12,7 +12,8 @@ std::uint32_t external_text_address(std::uint32_t offset, std::size_t bytes);
 // Source owner authenticates the catalog/call generation. At exact 13f2e8,
 // publish a copied UI message through the existing word planner/derived slot.
 // Safe preflight refusal returns false; partial guest allocator failure throws.
+enum class CopyOrigin : std::uint8_t {elf_ui,field_pickup};
 bool present_external_dialogue(Cpu &cpu, std::uint32_t original_source,
     std::span<const std::uint8_t> original, std::span<const std::uint8_t> target,
-    std::uint32_t &published, std::string &error);
+    std::uint32_t &published, std::string &error, CopyOrigin origin=CopyOrigin::elf_ui);
 }

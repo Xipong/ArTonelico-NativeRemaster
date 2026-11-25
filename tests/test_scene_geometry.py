@@ -21,22 +21,29 @@ def test_retail_scene_geometry(tmp_path):
         return
     geometry.authenticate_elf(elf.read_bytes())
     seed = Path(generated)
-    old = (seed/geometry.UNIT).read_text('ascii')
-    new = geometry.instrument_unit(geometry.UNIT, old)
-    assert new.removeprefix('#include "at1_scene_geometry.hpp"\n').replace(
-        '    ps2::at1_scene_geometry::before_clipped(c);\n', '').replace(
-        '    ps2::at1_scene_geometry::after_clipped(c);\n', '').replace(
-        '    ps2::at1_scene_geometry::before_direct(c);\n', '') == old
-    with pytest.raises(ValueError, match='writer drift'):
-        geometry.instrument_unit(geometry.UNIT, old.replace('L_0015B7BC:\n', 'L_0015B7BC:\n    /* drift */\n', 1))
+    emitted = {}
+    for name in geometry.UNITS:
+        old = (seed/name).read_text('ascii')
+        new = geometry.instrument_unit(name, old)
+        restored = new.removeprefix('#include "at1_scene_geometry.hpp"\n')
+        for pc, addition in geometry.HOOKS[name].items():
+            label = f'L_{pc:08X}:\n'
+            restored = restored.replace(addition+label if pc==0x15B7D4 else label+addition, label, 1)
+        assert restored == old
+        hook = next(iter(geometry.HOOKS[name]))
+        label = f'L_{hook:08X}:\n'
+        with pytest.raises(ValueError, match='writer drift'):
+            geometry.instrument_unit(name, old.replace(label, label+'    /* drift */\n', 1))
+        emitted[name] = new
     # The original wrapper, clipper and packet writer execute. Callers just
     # outside this slice supply already prepared matrices/style, as in retail.
     unit15 = (seed/'unit_0015.cpp').read_text('ascii')
-    fixture = [generate_slice('0015', unit15, [(0x154e90,0x155170), (0x157960,0x157d28)]),
+    fixture = [generate_slice('0015', emitted[geometry.EMITTER], [(0x154e90,0x155170), (0x157960,0x157d28)]),
                generate_slice('0015', unit15, [(0x157960,0x157d28)], name='original_unit_0015'),
-               generate_slice('0016', new, [(0x15884c,0x158b58), (0x15b730,0x15b7f8)], stubs=[
+               generate_slice('0016', emitted[geometry.UNIT], [(0x15884c,0x158b58), (0x15b730,0x15b7f8)], stubs=[
                    'case 67u: case 115u: case 151u: return finish_list_setup(c,entry);\n']),
                generate_slice('0090', (seed/'unit_0090.cpp').read_text('ascii'), [(0x341cd8,0x341d00)]),
+               generate_slice('0001', (seed/'unit_0001.cpp').read_text('ascii'), [(0x10694c,0x106a0c)]),
                generate_slice('0003', (seed/'unit_0003.cpp').read_text('ascii'), [(0x10d908,0x10d980), (0x10e194,0x10e264)])]
     (tmp_path/'scene_side_clip.inc').write_text(''.join(fixture))
     with Path(rpk).open('rb') as src:
@@ -47,7 +54,7 @@ def test_retail_scene_geometry(tmp_path):
     tim.write_bytes(image)
     binary = tmp_path/'scene-geometry'
     cxx = shlex.split(os.getenv('AT1_VISIBILITY_CXX', 'g++'))
-    flags, sources, child_env = [], [], dict(os.environ)
+    flags, sources, child_env = [], [], dict(os.environ, AT1_ENABLE_SCENE_GEOMETRY='1', AT1_RENDER_TAIL_TRACE='11:11')
     if sdk := os.getenv('AT1_LINUX_WGPU_ROOT'):
         sdk = Path(sdk).resolve()
         engine = ROOT/'upstream/runtime/engine'
@@ -65,5 +72,6 @@ def test_retail_scene_geometry(tmp_path):
                     *['-I'+str(p) for p in (tmp_path, RT/'include', RT/'src', ROOT/'native')],
                     str(ROOT/'tests/scene_geometry.cpp'), str(RT/'src/gs/gs.cpp'),
                     str(RT/'src/gs/gif.cpp'), str(RT/'src/at1_scene_geometry.cpp'),
+                    str(RT/'src/gs/scene_geometry_diag.cpp'),
                     str(RT/'src/at1_native_effect_assets.cpp'), *flags, *sources, '-o', str(binary)], check=True, timeout=120)
     subprocess.run([binary, elf, tim], check=True, timeout=45, env=child_env)

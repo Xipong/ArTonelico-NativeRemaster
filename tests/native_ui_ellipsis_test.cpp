@@ -9,7 +9,7 @@ bool rasterize(char32_t ch,const NativeFontConfig&,Tile &tile,std::string &error
                NativeGlyphMetrics *metrics,int pen_inset) {
     check(translated_glyph_cp932(ch)!=0 && pen_inset==1,"unexpected font boundary");
     error.clear();tile.fill(ch==U' '?0:1);
-    if(metrics)*metrics={ch==U'…'?20:ch==U' '?5:10,ch==U' '?0:10};
+    if(metrics)*metrics={ch==U'№'?22:ch==U'…'?20:ch==U' '?5:10,ch==U' '?0:10};
     return true;
 }
 }
@@ -19,15 +19,13 @@ void immutable_call(Cpu &c,unsigned pc) {
     check(!at1_text::observe(c,pc),"observe fallthrough");
     check(!std::memcmp(&before,&c,sizeof c) && std::equal(ram.begin(),ram.end(),g_ram),"observe/no-change contract");
 }
-void native_label(Cpu &c,const ui::Target &t,unsigned pointer,unsigned glyphs,bool owned) {
+void native_label(Cpu &c,const ui::Target &t,unsigned pointer,unsigned glyphs,bool owned,unsigned width=0) {
     fresh(c,pointer);auto metrics=ui::stats.metric_advances;
     call_native(c,0x132af0);
     check(ui::stats.metric_advances==metrics+(owned?glyphs:0),"native UI measure missed owned punctuation");
     check(ld32(object_address)==pointer && ui::state.scopes.empty(),"UI measure pointer/scope restoration");
-    if(owned && glyphs==3) {
-        const auto width=2*(352u*10/24)+352u*20/24;
-        check(ld16(object_address+170)==width,"ellipsis advance not used in measured width");
-    }
+    if(!width && owned && glyphs==3)width=2*(352u*10/24)+352u*20/24;
+    if(width)check(ld16(object_address+170)==width,"owned punctuation advance not used in measured width");
     prepare_cache(t);c.r[4].w[0]=packet_context;c.r[5].w[0]=object_address;
     metrics=ui::stats.metric_advances;call_native(c,0x13233c);
     check(ui::stats.metric_advances==metrics+(owned?glyphs:0),"native UI draw missed owned punctuation");
@@ -52,15 +50,17 @@ int main(int argc,char **argv) {try {
     }
     NativeFontConfig font; font.proportional=true;std::string why;
     check(at1_text::configure(argv[3],argv[1],argv[4],Mode::observe_only,font,why),why.c_str());
-    check(config.targets.size()==3 && config.virtual_ascii,"three native choice targets");
+    check(config.targets.size()==8 && config.virtual_ascii,"eight native choice targets");
     // Core source/package admission above is real; only presentation font/heap
     // boundaries are controlled. UI's production configure/prewarm path runs.
     config.mode=Mode::present;config.proportional=true;
     for(auto &m:config.metrics)m={10,10};config.metrics[kEllipsisIndex]={20,10};
     check(ui::configure(argv[2],elf,Mode::present,font,why),why.c_str());
-    check(ui::scalar(0xf0a0)==U'…' && !ui::scalar(0x8163) && !ui::scalar(0xf0a1),"private/original/unknown scalar domain");
+    check(ui::scalar(0xf0a0)==U'…' && ui::scalar(0xf0a1)==U'№' && !ui::scalar(0x8163) && !ui::scalar(0xf0a2),"private/original/unknown scalar domain");
     auto metric=std::find_if(ui::state.metrics.begin(),ui::state.metrics.end(),[](auto &m){return m.first==0xf0a0;});
     check(metric!=ui::state.metrics.end() && metric->second.advance==20,"production UI ellipsis prewarm/key");
+    metric=std::find_if(ui::state.metrics.begin(),ui::state.metrics.end(),[](auto &m){return m.first==0xf0a1;});
+    check(metric!=ui::state.metrics.end() && metric->second.advance==22,"production external numero prewarm/key");
     config.guest_blob=0xe00000;std::copy(config.blob.begin(),config.blob.end(),g_ram+config.guest_blob);
     check(ui::publish(config.guest_blob+ui::state.pool_offset,why),why.c_str());
     Cpu c{};
@@ -76,8 +76,8 @@ int main(int argc,char **argv) {try {
     fresh(c,ui::state.targets[0].source);ui::state.mode=Mode::observe_only;immutable_call(c,0x132af0);ui::state.mode=Mode::present;
 
     constexpr unsigned desc=0x1400000,raw=0x1000000,records=0x1500000;
-    const auto event=config.targets[0].event;
-    const auto &source=config.events.at(event);
+    unsigned protected_choices=0;
+    for(const auto &[event,source]:config.events) {
     std::copy(source.evd.begin(),source.evd.end(),g_ram+raw);
     baseline(c);c.r[4].w[0]=event;c.r[5].w[0]=desc;c.r[6].w[0]=raw;
     immutable_call(c,0x195d74);
@@ -91,33 +91,48 @@ int main(int argc,char **argv) {try {
     for(auto &v:source.choices)st32(desc+16+v.group*40+v.option*4,raw+v.offset);
     for(unsigned g=0;g<source.choice_counts.size();++g)st32(desc+16+g*40+source.choice_counts[g]*4,0);
     c.r[29].w[0]-=304;c.r[18].w[0]=desc;c.r[16].w[0]=raw;immutable_call(c,0x196014);
-    check(stats.source_matches==1,"choice descriptor not authenticated");
+    check(std::any_of(active.begin(),active.end(),[&](auto &v){return v.used&&v.event==event;}),"choice descriptor not authenticated");
     Bytes desc_before(g_ram+desc,g_ram+desc+1111),evd_before(g_ram+raw,g_ram+raw+source.evd.size());
     baseline(c);c.r[4].w[0]=desc;c.r[5].w[0]=0;
     config.mode=Mode::observe_only;immutable_call(c,0x18bdd0);config.mode=Mode::present;
     check(!at1_text::observe(c,0x18bdd0),"choice producer fallthrough");
-    check(stats.substitutions==3 && ui::stats.external_bindings==3,"generation-bound EVD choices not published");
-    for(const auto &t:config.targets) {
+    for(auto index:source.choice_targets) {
+        const auto &t=config.targets[index];
         const auto pointer=ld32(desc+16+t.group()*40+t.option()*4);
         check(pointer==config.guest_blob+t.blob_offset,"native choice pointer identity");
         auto it=std::find_if(ui::state.targets.begin(),ui::state.targets.end(),[&](auto &v){return v.live && v.external && v.pointer==pointer;});
         check(it!=ui::state.targets.end(),"choice not admitted by UI");
-        native_label(c,*it,pointer,3,true);
-        // Permit exactly the three text-pointer writes in the descriptor.
+        if(t.literal) {
+            const auto literals=t.literal.wire_prefix()/2+t.literal.wire_suffix()/2;
+            const auto glyphs=unsigned(7+literals); // Номер, space, №, immutable edge
+            native_label(c,*it,pointer,glyphs,true,(glyphs-2)*(352u*10/24)+352u*5/24+352u*22/24);
+            ++protected_choices;
+        } else native_label(c,*it,pointer,3,true);
+        // Permit only the authored choice text-pointer writes.
         auto at=16+t.group()*40+t.option()*4;
         std::copy_n(g_ram+desc+at,4,desc_before.begin()+at);
     }
     check(std::equal(desc_before.begin(),desc_before.end(),g_ram+desc) && std::equal(evd_before.begin(),evd_before.end(),g_ram+raw),"choice options/NULL/result/VM/source bytes changed");
     baseline(c);c.r[4].w[0]=999;c.r[5].w[0]=desc;c.r[6].w[0]=raw;immutable_call(c,0x195d74);
     check(std::none_of(ui::state.targets.begin(),ui::state.targets.end(),[](auto &t){return t.external && t.live;}),"expired choice generation survived");
+    }
+    check(stats.substitutions==8 && ui::stats.external_bindings==8 && protected_choices==5,"generation-bound EVD choices not published");
+    for(const auto &t:config.targets)if(t.literal) {
+        auto wrong=t.replacement;
+        if(t.literal.prefix)wrong[1]^=1;else wrong[wrong.size()-2]^=1;
+        std::copy(t.original.begin(),t.original.end(),g_ram+0x1750000);
+        std::copy(wrong.begin(),wrong.end(),g_ram+0x1770000);
+        check(!ui::bind_external(999,0x1750000,t.original,0x1770000,wrong,why) && why.find("protected choice literal edge")!=std::string::npos,
+              "external bridge accepted changed literal despite exact RAM readback");
+    }
     // Japanese 8163 is still an original/native key, not a western tile/metric.
     const Bytes original={0x81,0x63,0};
     std::copy(original.begin(),original.end(),g_ram+0x1750000);std::copy(original.begin(),original.end(),g_ram+0x1770000);
     check(ui::bind_external(1000,0x1750000,original,0x1770000,original,why),why.c_str());
     const auto &jp=*std::find_if(ui::state.targets.begin(),ui::state.targets.end(),[](auto &t){return t.external && t.live;});
     native_label(c,jp,jp.source,1,false);ui::unbind_external(1000);
-    const Bytes unknown={0xf0,0xa1,0};std::copy(unknown.begin(),unknown.end(),g_ram+0x1770000);
+    const Bytes unknown={0xf0,0xa2,0};std::copy(unknown.begin(),unknown.end(),g_ram+0x1770000);
     check(!ui::bind_external(1001,0x1750000,original,0x1770000,unknown,why) && why.find("UI glyph absent")!=std::string::npos,"unknown private glyph admitted");
-    std::cout<<"PASS UI_start_middle_end=3 EVD_choices=3 production_prewarm=PASS native_measure_draw_count_fastforward_completion=PASS IM_CR_printf=PASS original8163=PASS unknown_refusal=PASS generation_expiry=PASS observe_inert=PASS; controlled font/cache/heap, no game/GDI/GS\n";
+    std::cout<<"PASS UI_start_middle_end=3 EVD_choices=8 protected_literal_choices=5 production_prewarm=PASS native_measure_draw_count_fastforward_completion=PASS IM_CR_printf=PASS original8163=PASS unknown_refusal=PASS generation_expiry=PASS observe_inert=PASS; controlled font/cache/heap, no game/GDI/GS\n";
     return 0;
 } catch(const std::exception &e){std::cerr<<"ELLIPSIS FAIL: "<<e.what()<<"\n";return 1;}}

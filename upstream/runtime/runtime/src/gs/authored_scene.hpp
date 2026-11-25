@@ -15,6 +15,7 @@ inline transport::Stamp source_stamp(std::uint64_t frame) noexcept {
     return {frame,layout.load(std::memory_order_acquire)};
 }
 enum class Admission : std::uint32_t { pending, refused, staged };
+enum class Cutover : std::uint32_t { standard, battle_particle };
 // One EE author and one render owner. Keep the waiter word alive past the
 // terminal store: the wake syscall may still be completing as EE resumes.
 inline std::atomic<std::uint32_t> cutover_receipt;
@@ -26,14 +27,15 @@ struct Command {
     std::uint32_t offset{}, bytes{};
     std::uint64_t invocation{}, transfer{};
     enum class Shadow : std::uint32_t { none, model } shadow{};
+    Cutover cutover{};
 };
 static_assert(std::is_trivially_copyable_v<Command>);
 inline transport::Publish offer(transport::Stamp stamp, ::at1::effect_author::Group &&group,
-                               bool requires_receipt=false) noexcept {
+                               bool requires_receipt=false, Cutover cutover=Cutover::standard) noexcept {
     if (queue::role()!=queue::Role::Emulation || !queue::active() ||
         (!queue::vu_active() && !gif::native_ui_transfer_ready())) return transport::Publish::bus_refused;
     return commands.try_publish(stamp,std::move(group),[=](transport::Ticket ticket) noexcept {
-        const Command packet{ticket,requires_receipt};
+        const Command packet{ticket,requires_receipt,0,0,0,0,Command::Shadow::none,cutover};
         return queue::outbox().try_post(queue::kAuthoredScene,0,0,&packet,sizeof packet);
     });
 }
@@ -73,9 +75,10 @@ transport::Delivery receive(Command command, transport::Stamp stamp, Stage &&sta
 // Transitional first-cut qualification only: block the original author at
 // its entry until the render owner either owns the exact scene work or refuses.
 // Never call without a running render pump or from inside its owner.
-inline bool stage_for_cutover(transport::Stamp stamp, ::at1::effect_author::Group &&group) noexcept {
+inline bool stage_for_cutover(transport::Stamp stamp, ::at1::effect_author::Group &&group,
+                              Cutover cutover=Cutover::standard) noexcept {
     cutover_receipt.store(static_cast<std::uint32_t>(Admission::pending),std::memory_order_relaxed);
-    if (offer(stamp,std::move(group),true)!=transport::Publish::queued) return false;
+    if (offer(stamp,std::move(group),true,cutover)!=transport::Publish::queued) return false;
     queue::outbox().flush();
     std::uint32_t value;
     while ((value=cutover_receipt.load(std::memory_order_acquire))==static_cast<std::uint32_t>(Admission::pending))

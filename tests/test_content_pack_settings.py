@@ -10,6 +10,36 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ContentPackSettings(unittest.TestCase):
+    def test_manifest_disables_only_the_loose_pack_picker(self):
+        # Exercise the actual host half of the launcher's source handoff; the
+        # policy is latched per PLAYER process, not per call to the settings UI.
+        window=(ROOT/"upstream/runtime/host/window.cpp").read_text()
+        start=window.index('bool content_packs_available() {')
+        gate=window[start:window.index('\n}', start)+2]
+        source=r'''
+#include <cassert>
+#include <cstdlib>
+#include <string>
+namespace ps2::os { std::string env(const char *key) {
+    const auto p=std::getenv(key); return p?p:"";
+} }
+struct { std::string path; } g_settings;
+#define _WIN32 1
+#define AT1_EMBEDDED_PLAYER 1
+#define PS2_GPU 1
+'''+gate+r'''
+int main(int argc,char **argv) {
+    assert(argc==2 && !content_packs_available());
+    g_settings.path="player-settings.ini";
+    assert(content_packs_available()==(argv[1][0]=='1'));
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            cpp=Path(tmp)/'gate.cpp'; exe=Path(tmp)/'gate'; cpp.write_text(source)
+            subprocess.run([os.environ.get('CXX','c++'),'-std=c++20',str(cpp),'-o',str(exe)],check=True,timeout=60)
+            for manifest,available in [('1','0'),('0','1')]:
+                subprocess.run([str(exe),available],env={**os.environ,'PS2_PLAYER_MANIFEST_OWNS_PACKS':manifest},check=True)
+
     def test_native_page_routes_and_preserves_transaction(self):
         compiler = os.environ.get("CXX") or shutil.which("c++")
         if not compiler:

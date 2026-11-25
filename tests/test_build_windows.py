@@ -233,7 +233,7 @@ def test_native_text_sources_require_canonical_ui_ownership(fixture_repo):
     with pytest.raises(ValueError, match='source missing'):
         module.validate_native_sources(fixture_repo, ui_text_hooks=True)
     expected = stage_ru_sources(fixture_repo)
-    assert len(module.RU_NATIVE_SOURCES) == 11
+    assert module.RU_NATIVE_SOURCES['native/at1_help_layout.hpp'] == 'runtime/include/at1_help_layout.hpp'
     assert module.validate_native_sources(fixture_repo) == expected
     with pytest.raises(ValueError, match='at1_system_menu'):
         module.validate_native_sources(fixture_repo, ui_text_hooks=True)
@@ -513,7 +513,7 @@ def test_actual_cmake_compile_commands_bind_per_unit_flags_and_target(game_cache
     assert actual == cache['compile']
 
 
-API_MODES = {'fastboot', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'menu_keyboard', 'battle_pointer'}
+API_MODES = {'fastboot', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'menu_keyboard', 'battle_pointer', 'save_backgrounds'}
 
 
 def expected_transform_events():
@@ -523,13 +523,8 @@ def expected_transform_events():
 
 def stage_complete_native_runtime(runtime):
     original = ROOT / 'upstream/runtime'
-    mappings = {**module.TEXT_NATIVE_SOURCES, **module.RU_NATIVE_SOURCES,
-        **module.SYSTEM_NATIVE_SOURCES, **module.NAME_NATIVE_SOURCES,
-        **module.TEXTURE_LABEL_NATIVE_SOURCES, **module.BATTLE_NATIVE_SOURCES,
-        **module.HD_NATIVE_SOURCES, **module.GAME_DATA_NATIVE_SOURCES,
-        **module.SLICE_NATIVE_SOURCES, **module.DESKTOP_NATIVE_SOURCES,
-        **module.RECIPE_DESKTOP_NATIVE_SOURCES, **module.host_support_sources(original),
-        'native/at1_player_settings.hpp': 'host/at1_player_settings.hpp'}
+    mappings = {**module.native_profile_sources(), **module.DESKTOP_NATIVE_SOURCES,
+                **module.RECIPE_DESKTOP_NATIVE_SOURCES}
     for public, staged in mappings.items():
         target = runtime / staged
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -599,7 +594,8 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
         elif len(command) > 2 and Path(command[1]).name in [
                 'instrument_text_units.py', 'instrument_widescreen_units.py', 'instrument_fmv_units.py',
                 'instrument_ui_text_units.py', 'instrument_name_text_units.py',
-                'instrument_resource_units.py', 'instrument_audio_units.py', 'instrument_texture_label_units.py']:
+                'instrument_resource_units.py', 'instrument_audio_units.py', 'instrument_authored_effect_units.py',
+                'instrument_texture_label_units.py']:
             mode = Path(command[1]).stem.removeprefix('instrument_').removesuffix('_units')
             events.append(mode + '-' + command[2])
             if real_transforms:
@@ -619,7 +615,7 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
                     result['module_sources'] = {'native/'+owner+ext: module.digest(ROOT/('native/'+owner+ext))
                                                 for owner in owners for ext in ('.hpp','.cpp')}
                     if mode == 'ui_text':
-                        for name in ('at1_native_ui.hpp', 'at1_text_layout.hpp', 'at1_pc_settings_model.hpp',
+                        for name in ('at1_native_ui.hpp', 'at1_text_layout.hpp', 'at1_help_layout.hpp', 'at1_pc_settings_model.hpp',
                                      'at1_ui_coordinates.hpp', 'at1_window_ui.hpp'):
                             public = 'native/' + name
                             result['module_sources'][public] = module.digest(ROOT / public)
@@ -687,14 +683,17 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
             mode = script.stem.removeprefix('instrument_').removesuffix('_units')
             events.append(mode + '-api')
             shutil.copytree(source, target)
-            result = {'fixture_receipt': True}
+            result: dict = {'fixture_receipt': True}
             if mode in ('pointer', 'recipe_pointer', 'menu_keyboard'):
                 mappings = module.RECIPE_DESKTOP_NATIVE_SOURCES if mode == 'recipe_pointer' else module.DESKTOP_NATIVE_SOURCES
                 result.update(adapter_sources={name: module.digest(ROOT / name) for name in mappings}, desktop_modal=True)
                 if mode == 'recipe_pointer': result['format'] = 'at1-recipe-pointer-output-v1'
             if mode == 'battle_pointer':
                 result['module'] = {Path(name).name: module.digest(ROOT / name) for name in module.BATTLE_NATIVE_SOURCES}
-            if mode in ('battle_pointer', 'menu_keyboard'):
+            if mode == 'save_backgrounds':
+                name = 'native/at1_save_phase_art.hpp'
+                result['module_sources'] = {name: module.digest(ROOT / name)}
+            if mode in ('battle_pointer', 'menu_keyboard', 'save_backgrounds'):
                 (target / dict(module.NATIVE_TRANSFORMS)[mode]).write_text(json.dumps(result))
             return result
         monkeypatch.setattr(module, 'apply_api_transform', api)
@@ -1442,6 +1441,7 @@ def test_ui_bound_artifact_drift_never_publishes(game_cache, tmp_path, monkeypat
     ('ui_text', 'native/at1_system_menu.cpp', 'hash'),
     ('ui_text', 'native/at1_native_ui.hpp', 'hash'),
     ('ui_text', 'native/at1_native_ui.hpp', 'missing'),
+    ('ui_text', 'native/at1_help_layout.hpp', 'missing'),
     ('ui_text', 'native/at1_ui_coordinates.hpp', 'missing'),
     ('ui_text', 'native/at1_ui_coordinates.hpp', 'hash'),
     ('ui_text', 'native/at1_native_ui_bridge.hpp', 'unknown'),

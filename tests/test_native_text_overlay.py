@@ -107,13 +107,26 @@ VIRTUAL_PROBE = r'''
 #undef main
 int main(int argc,char **argv){try{
     check(argc>=4,"MODE ELF EVD or gdi ELF PACKAGE RPK OUT TTF FACE WEIGHT EM BASELINE");
+    if(std::string(argv[1])=="numero-gdi") {
+        check(argc==7,"numero-gdi TTF FACE WEIGHT EM BASELINE");
+        NativeFontConfig font{std::filesystem::u8path(argv[2]),argv[3],std::stoi(argv[4]),std::stoi(argv[5]),std::stoi(argv[6])};
+        Tile tile;NativeGlyphMetrics metric;std::string why;
+        for(bool proportional:{false,true}) {
+            font.proportional=proportional;
+            const bool ready=rasterize_translated_glyph(U'№',font,tile,why,&metric);
+            check(ready,why.c_str());
+            check(std::any_of(tile.begin(),tile.end(),[](auto b){return b;}) && metric.advance>0 && metric.advance<=24,
+                  "actual numero outline/advance");
+        }
+        std::cout<<"numero GDI fixed/proportional PASS\n";return 0;
+    }
     const bool gdi=std::string(argv[1])=="gdi";
     if(gdi){
         check(argc==11,"gdi args");std::string why;
         NativeFontConfig font{std::filesystem::u8path(argv[6]),argv[7],std::stoi(argv[8]),std::stoi(argv[9]),std::stoi(argv[10])};font.proportional=true;
         check(configure(std::filesystem::u8path(argv[3]),std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[4]),Mode::present,font,why),why.c_str());
         std::ofstream tiles(std::filesystem::u8path(argv[5])/"ascii-95.tiles",std::ios::binary);
-        std::ofstream owned(std::filesystem::u8path(argv[5])/"owned-162.tiles",std::ios::binary);
+        std::ofstream owned(std::filesystem::u8path(argv[5])/"owned.tiles",std::ios::binary);
         for(auto &tile:config.tiles)owned.write(reinterpret_cast<const char*>(tile.data()),tile.size());
         std::cout<<"{\"glyphs\":[";
         for(unsigned i=0;i<95;++i){
@@ -137,12 +150,14 @@ int main(int argc,char **argv){try{
         config.targets.push_back(t);config.blob=t.replacement;config.blob.resize((config.blob.size()+31)&~15u);config.mode=Mode::present;config.proportional=true;config.virtual_ascii=true;
         for(int i=0;i<kGlyphCount;++i){config.metrics[i]={10,10};config.tiles[i].fill(std::uint8_t(i+1));}
         config.tiles[66].fill(0);config.metrics[66]={5,0};config.blank={5,0};
-        for(auto pair:{0xf07fu,0xf0a1u,0xf13fu,0xfcfcu}){auto bad=t;bad.replacement={std::uint8_t(pair>>8),std::uint8_t(pair),0};bool refused=false;
+        for(auto pair:{0xf07fu,0xf0a2u,0xf13fu,0xfcfcu}){auto bad=t;bad.replacement={std::uint8_t(pair>>8),std::uint8_t(pair),0};bool refused=false;
             try{validate_target(bad,config.font);}catch(...){refused=true;}check(refused,"unknown target code admitted");}
         auto font=config.font;font.insert(font.end(),{0xf0,0x40});bool refused=false;try{validate_target(t,font);}catch(...){refused=true;}check(refused,"native font collision admitted");
+        font=config.font;font.insert(font.end(),{0xf0,0xa1});refused=false;try{validate_target(t,font);}catch(...){refused=true;}check(refused,"native numero collision admitted");
     }
     for(unsigned i=0;i<95;++i){const auto pair=translated_ascii_cp932(char32_t(32+i));check(ascii_index(pair)==int(i)&&glyph_index(pair)==int(66+i),"mapping mismatch");}
     check(!translated_ascii_cp932(31)&&!translated_ascii_cp932(127)&&ascii_index(0xf07f)<0&&ascii_index(0xf0a0)<0,"mapping bounds");
+    check(translated_glyph_cp932(U'№')==0xf0a1&&translated_glyph_scalar(0xf0a1)==U'№'&&!translated_glyph_scalar(0xf0a2),"exact numero code");
     // Production planner: virtual punctuation, old fullwidth punctuation and U3000
     // coexist. New virtual space alone gets the narrow GDI blank advance.
     constexpr unsigned text=0xc3fbd8;bind_guest();st16(text+22,352);st16(text+24,352);st16(text+28,16);st16(text+174,100);st16(text+176,100);st8(text+30,13);
@@ -181,7 +196,7 @@ int main(int argc,char **argv){try{
     check(std::equal(cache_before.begin(),cache_before.end(),g_ram+kCache)&&ld8(kDirty)==dirty,"original cache changed");
     check(std::equal(retained.begin(),retained.end(),g_ram+slots[0].pointer),"glyph loads rewrote five layout slices");
     // Unknown bank/code and wrong leaf ABI remain inert.
-    st8(input,0xf0);st8(input+1,0xa1);nochange(c,0x131440);st8(input+1,0x41);c.r[6].w[0]=1;nochange(c,0x131440);c.r[6].w[0]=0;c.r[31].w[0]=0;nochange(c,0x131440);
+    st8(input,0xf0);st8(input+1,0xa2);nochange(c,0x131440);st8(input+1,0x41);c.r[6].w[0]=1;nochange(c,0x131440);c.r[6].w[0]=0;c.r[31].w[0]=0;nochange(c,0x131440);
     std::cout<<"virtual95 mapping/planner/cache/ABI + original2279 unchanged + five slots PASS; real_gdi="<<gdi<<"\n";
     return 0;
 }catch(const std::exception &e){std::cerr<<"FAIL "<<e.what()<<"\n";return 1;}}
@@ -263,7 +278,20 @@ class NativeOverlayTests(unittest.TestCase):
         story = PROJECT / 'localization/ru-opening/opening.at1ru'
         shipped = story.with_suffix('.at1text')
         payload = story.read_bytes()
-        self.assertEqual(shipped.read_text(encoding='utf-8'), editor.export_edits(payload))
+        fresh = editor.export_edits(payload)
+        pristine = self.out / 'opening-unedited.at1text'
+        pristine.write_bytes(fresh.encode('utf-8'))
+        shipped_text = shipped.read_text(encoding='utf-8')
+        def editable_runs(text):
+            return {tuple(line.split('\t', 2)[:2]): line.split('\t', 2)[2]
+                    for line in text.splitlines()[1:] if line and not line.startswith('#')}
+        baseline_runs, authored_runs = map(editable_runs, (fresh, shipped_text))
+        self.assertEqual(baseline_runs.keys(), authored_runs.keys())
+        authored_changes = {
+            ('Event/1.evd:dialogue/67', '0'), ('Event/1.evd:dialogue/67', '1'),
+            ('Event/1.evd:dialogue/67', '2'), ('Event/1.evd:dialogue/83', '1'),
+        }
+        self.assertEqual({key for key in baseline_runs if baseline_runs[key] != authored_runs[key]}, authored_changes)
         original = {}
         offset = editor.PACKAGE_HEADER.size
         for _ in range(editor.PACKAGE_HEADER.unpack_from(payload)[-1]):
@@ -274,9 +302,15 @@ class NativeOverlayTests(unittest.TestCase):
             offset += text_size
         self.assertEqual(len(original), 1404)
         args = [self.lexe, 'story-edits', story, self.source.executable, self.source.rpk]
-        base = command([*args, shipped])
+        base = command([*args, pristine])
         self.assertIn('edited_parts=0 edited_records=0', base.stderr)
         self.assertEqual(dict(row.split('\t') for row in base.stdout.splitlines()), original)
+        published = command([*args, shipped])
+        self.assertIn('edited_parts=4 edited_records=2', published.stderr)
+        published_rows = dict(row.split('\t') for row in published.stdout.splitlines())
+        self.assertEqual(published_rows.keys(), original.keys())
+        self.assertEqual({key for key in original if published_rows[key] != original[key]},
+                         {key for key, _ in authored_changes})
 
         dialogue = 'Event/57.evd:dialogue/3'
         choice = 'Event/57.evd:choice/0/0'
@@ -310,6 +344,167 @@ class NativeOverlayTests(unittest.TestCase):
         result = subprocess.run(list(map(str, [*args, edited])), text=True, capture_output=True, timeout=60)
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn('do not match this .at1ru package', result.stderr)
+
+    def authored_v4(self):
+        path = PRIVATE / 'localization/ru-opening/delivery/opening-ru.overlay.json'
+        if not path.is_file():
+            self.skipTest('requires accepted retail opening-ru.overlay.json')
+        overlay = comp.load_json(path)
+        # Two shared-EVD rows separated by a row from another event. Keep the
+        # accepted authored text and the source-bound CR/IM03/CR controls.
+        keys = ['Event/57.evd:choice/0/0', 'Event/44.evd:dialogue/0', 'Event/57.evd:dialogue/3']
+        overlay['targets'] = {key: overlay['targets'][key] for key in keys}
+        return keys, overlay
+
+    def test_v4_export_native_roundtrip(self):
+        keys, overlay = self.authored_v4()
+        v3 = comp.compile_package(self.source, self.catalog, overlay, version=3)
+        v4 = comp.compile_package(self.source, self.catalog, overlay, version=4)
+        original_lines = editor.export_edits(v3).splitlines()
+        v4_package = self.out / 'authored-v4.at1ru'
+        v4_package.write_bytes(v4)
+        v4_text = self.out / 'authored-v4.at1text'
+        command([sys.executable, PROJECT / 'tools/export_native_text_edits.py', v4_package, v4_text])
+        header, *lines = v4_text.read_text(encoding='utf-8').splitlines()
+        self.assertEqual(header, 'AT1TEXT1\t' + hashlib.sha256(v4).hexdigest())
+        parts = [line for line in lines if not line.startswith('#')]
+        self.assertEqual(parts, [line for line in original_lines[1:] if not line.startswith('#')])
+        self.assertEqual([line.rsplit('\t', 1)[0] for line in parts],
+                         [f'{keys[0]}\t0', f'{keys[1]}\t0', *(f'{keys[2]}\t{i}' for i in range(3))])
+
+        v3_package = self.out / 'authored-v3.at1ru'
+        v3_package.write_bytes(v3)
+        v3_text = self.out / 'authored-v3.at1text'
+        v3_text.write_text('\n'.join(original_lines) + '\n', encoding='utf-8')
+        args = [self.lexe, 'story-edits']
+        bound = [self.source.executable, self.source.rpk]
+        baseline = command([*args, v3_package, *bound, v3_text])
+        v4_result = command([*args, v4_package, *bound, v4_text])
+        self.assertIn('edited_parts=0 edited_records=0', v4_result.stderr)
+        self.assertEqual(v4_result.stdout, baseline.stdout)
+        original = {key: bytes.fromhex(raw) for key, raw in (row.split('\t') for row in baseline.stdout.splitlines())}
+        self.assertEqual(list(original), keys)
+
+        # Edit exactly the run between IM03 and the following CR and one choice.
+        v4_text.write_text(f'{header}\n{keys[0]}\t0\tЖ\n{keys[2]}\t1\tЖ\n', encoding='utf-8')
+        edited = command([*args, v4_package, *bound, v4_text])
+        self.assertIn('edited_parts=2 edited_records=2', edited.stderr)
+        start, middle, tail = original[keys[2]].split(b'CR', 2)
+        self.assertTrue(middle.startswith(b'IM03'))
+        glyph = 'Ж'.encode('cp932')
+        original[keys[0]] = glyph + b'\0'
+        original[keys[2]] = b'CR'.join((start, b'IM03' + glyph, tail))
+        self.assertEqual(edited.stdout, ''.join(f'{key}\t{raw.hex()}\n' for key, raw in original.items()))
+
+    def test_source_bound_choice_literal_edit_roundtrip(self):
+        keys = [*(f'Event/517.evd:choice/1/{i}' for i in range(4)), 'Event/660.evd:choice/2/0']
+        rows = {r['id']: r for r in self.catalog['records'] if r['id'] in keys}
+        text = {'kind': 'text', 'text': 'Номер №'}
+        overlay = self.overlay | {'targets': {key: {'source_sha256': rows[key]['source_sha256'],
+            'segments': [text if s['kind'] == 'text' else s for s in rows[key]['segments']]} for key in keys}}
+        archive = self.out/'literal.at1ru'
+        path = self.out/'literal.at1text'
+        body = 'Номер'.encode('cp932') + comp.VIRTUAL_ASCII[' '] + b'\xf0\xa1'
+        prefix = comp.VIRTUAL_ASCII['D'] + comp.VIRTUAL_ASCII['P']
+        expected = {key: body + comp.VIRTUAL_ASCII[str(i+1)] + b'\0' for i, key in enumerate(keys[:-1])}
+        expected[keys[-1]] = prefix + body + b'\0'
+        args = [self.lexe, 'story-edits', archive, self.source.executable, self.source.rpk, path]
+        for version in (3, 4):
+            blob = comp.compile_package(self.source, self.catalog, overlay, version)
+            if version == 4:
+                self.assertEqual(blob[:8], b'AT1RU04\0')
+            exported = editor.export_edits(blob)
+            lines = [line for line in exported.splitlines()[1:] if not line.startswith('#')]
+            self.assertEqual(lines, [f'{key}\t0\tНомер №' for key in keys])
+            archive.write_bytes(blob)
+            path.write_text(exported, encoding='utf-8')
+            result = command(args)
+            self.assertIn('edited_parts=0 edited_records=0', result.stderr)
+            self.assertEqual(dict(row.split('\t') for row in result.stdout.splitlines()),
+                             {key: raw.hex() for key, raw in expected.items()})
+        path.write_text(exported.replace('Номер №', 'Ж №'), encoding='utf-8')
+        result = command(args)
+        self.assertIn('edited_parts=5 edited_records=5', result.stderr)
+        self.assertEqual(dict(row.split('\t') for row in result.stdout.splitlines()),
+                         {key: raw.replace('Номер'.encode('cp932'), 'Ж'.encode('cp932')).hex()
+                          for key, raw in expected.items()})
+
+        # Rehash wire mutations: refusal has to come from the source edge, not
+        # from a stale checksum. Mutate each edge family independently.
+        for key, forged in ((keys[0], body + comp.VIRTUAL_ASCII['4'] + b'\0'),
+                            (keys[-1], body + prefix + b'\0')):
+            payload = blob[:-32]
+            self.assertEqual(payload.count(expected[key]), 1)
+            payload = payload.replace(expected[key], forged)
+            bad = payload + hashlib.sha256(payload).digest()
+            with self.assertRaisesRegex(ValueError, 'choice literal edge/body'):
+                editor.export_edits(bad)
+            archive.write_bytes(bad)
+            refused = subprocess.run(list(map(str, [*args[:-1], ''])), capture_output=True, text=True)
+            self.assertEqual(refused.returncode, 2)
+            self.assertIn(f'{key}: protected choice literal edge/body changed', refused.stderr)
+
+        for source in (b'DPX\x82\xa0\0', b'\x82\xa0DP\0', b'DP\x82\xa01\0', b'DPCR\x82\xa0\0',
+                       b'\x82\xa012\0', b'\x82\xa05\0', b'\x82\xa01\xff\0', b'\x821\0'):
+            self.assertFalse(comp.choice_literal(source), source)
+        for raw in (b'DP\x82\xa0\0', b'\x82\xa01\0'):
+            with self.assertRaisesRegex(ValueError, 'unsupported'):
+                comp.layout(raw, 13, 3)
+        payload = blob[:-32].replace(expected[keys[-1]], expected[keys[-1]].replace(b'\xf0\xa1', b'\xf0\xa2'))
+        with self.assertRaisesRegex(ValueError, 'unsupported private story glyph'):
+            editor.export_edits(payload + hashlib.sha256(payload).digest())
+
+    def test_v4_export_refuses_malformed_packages(self):
+        keys, overlay = self.authored_v4()
+        v4 = comp.compile_package(self.source, self.catalog, overlay, version=4)
+        payload = v4[:-32]
+        second = 112 + 40 + struct.unpack_from('<I', payload, 116)[0]
+        first_row = second + 40 + struct.unpack_from('<I', payload, second + 4)[0]
+        row_positions = [first_row]
+        for _ in keys:
+            row = row_positions[-1]
+            row_positions.append(row + 52 + struct.unpack_from('<I', payload, row + 16)[0])
+        last_row = row_positions[-2]
+
+        def set_u32(at, value):
+            return payload[:at] + struct.pack('<I', value) + payload[at + 4:]
+
+        # Offset and hash can both match a different retail record in the same
+        # EVD; this must not authenticate the requested dialogue identity.
+        other = next(r for r in self.catalog['records'] if r['id'] == 'Event/57.evd:dialogue/0')
+        other_span = struct.pack('<2I', other['text_offset'], len(bytes.fromhex(other['raw_hex'])))
+        wrong_span = (payload[:last_row + 8] + other_span + payload[last_row + 16:last_row + 20]
+                      + bytes.fromhex(other['source_sha256']) + payload[last_row + 52:])
+        image = payload.index(b'IM03', last_row + 52)
+        cases = [
+            (payload[:8] + bytes([payload[8] ^ 1]) + payload[9:], 'retail binding drift'),
+            (set_u32(104, 32769), 'format/count bound'),
+            (payload[:108], 'event table count'),
+            (set_u32(108, 4), 'event table count'),
+            (payload[:104] + struct.pack('<2I', 32768, 2806) + payload[112:], 'event table count'),
+            (payload[:second + 39], 'truncated.*event'),
+            (set_u32(116, 1 << 21), 'event table field bound'),
+            (set_u32(second, 57), 'duplicate.*event'),
+            (payload[:152] + bytes([payload[152] ^ 1]) + payload[153:], 'event table source hash drift'),
+            (set_u32(first_row, 58), 'event absent from table'),
+            (set_u32(first_row + 4, 0x80000009), 'choice identity'),
+            (set_u32(first_row + 8, 0xffffffff), 'row bound'),
+            (set_u32(first_row + 16, 4097), 'row bound'),
+            (payload[:-1], 'row bound'),
+            (wrong_span, 'source span identity drift'),
+            (payload[:first_row + 20] + b'\0' * 32 + payload[first_row + 52:], 'source identity drift'),
+            (payload[:image] + b'IM02' + payload[image + 4:], 'protected source controls changed'),
+            (payload[:image] + b'IM01' + payload[image + 4:], 'unsupported geometry/control'),
+            (payload[:last_row] + payload[first_row:row_positions[1]], 'duplicate.*identity'),
+            (set_u32(104, 2)[:row_positions[1]] + payload[last_row:], 'unreferenced.*event'),
+            (payload + b'\0', 'EOF/trailing'),
+        ]
+        # Rehash every mutation so the outer checksum cannot mask a bad field.
+        for mutated, diagnostic in cases:
+            with self.subTest(diagnostic=diagnostic), self.assertRaisesRegex(ValueError, diagnostic):
+                editor.export_edits(mutated + hashlib.sha256(mutated).digest())
+        with self.assertRaisesRegex(ValueError, 'checksum drift'):
+            editor.export_edits(v4[:-1] + bytes([v4[-1] ^ 1]))
 
     def test_source_bound_first_scene_smoke(self):
         self.assertEqual(self.source.binding, comp.BINDING)
@@ -439,19 +634,58 @@ class NativeOverlayTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'V1 admits one dialogue'):
             comp.compile_package(self.source,self.catalog,overlay,version=1)
 
+    def test_large_v4_crosses_old_host_index_bound(self):
+        # ABI fixture, not translation. Keep authentic retail row/source bytes
+        # and use one known-safe glyph in rows without protected controls.
+        rows = [row for row in self.catalog['records']
+                if len(row['segments']) == 1 and row['segments'][0]['kind'] == 'text']
+        chosen = [row for row in rows if row['kind'] == 'dialogue']
+        chosen.append(next(row for row in rows if row['kind'] == 'choice'))
+        overlay = {'format': ar.OVERLAY_FORMAT, 'binding': comp.BINDING, 'targets': {
+            row['id']: {'source_sha256': row['source_sha256'],
+                        'segments': [{'kind': 'text', 'text': 'Ж'}]} for row in chosen}}
+        for version in (2, 3):
+            with self.assertRaisesRegex(ValueError, 'V2/V3 packages admit up to 4096'):
+                comp.compile_package(self.source, self.catalog, overlay, version=version)
+        blob = comp.compile_package(self.source, self.catalog, overlay, version=4)
+        self.assertEqual(blob[:8], b'AT1RU04\0')
+        counts = struct.unpack_from('<2I', blob, 104)
+        events = {row['resource'] for row in chosen}
+        self.assertEqual(counts, (len(chosen), len(events)))
+        # The only payload besides one EVD per used event is the header/table,
+        # 52-byte row fields, 3-byte target and final checksum.
+        self.assertEqual(len(blob), 112 + sum(40 + entry['size'] for entry in self.catalog['resources']
+                                              if entry['name'] in events) + len(chosen) * 55 + 32)
+        path = self.out / 'large-abi.at1ru'
+        path.write_bytes(blob)
+        self.assertIn('large V4 dialogue/choice and immutable pool PASS',
+                      command([self.lexe, 'large-v4', path, self.source.executable, self.source.rpk]).stdout)
+        exported = editor.export_edits(blob)
+        parts = [line for line in exported.splitlines()[1:] if not line.startswith('#')]
+        self.assertEqual(parts, [f"{row['id']}\t0\tЖ" for row in chosen])
+
+        for magic, count in [(b'AT1RU04\0', 32769), (comp.V3_MAGIC, 4097), (comp.MAGIC, 4097)]:
+            with self.subTest(magic=magic, count=count):
+                payload = magic + blob[8:104] + struct.pack('<I', count)
+                path.write_bytes(payload + hashlib.sha256(payload).digest())
+                self.assertIn('target count bound', command([
+                    self.lexe, 'reject', path, self.source.executable, self.source.rpk]).stdout)
+
     def test_virtual_ascii_compiler_collision_and_original_preservation(self):
         self.assertEqual(len(comp.VIRTUAL_ASCII), 95)
-        self.assertEqual(len(comp.VIRTUAL_PAIRS), 96)
+        self.assertEqual(len(comp.VIRTUAL_PAIRS), 97)
         self.assertFalse(comp.VIRTUAL_PAIRS & self.font)
         source = [{'kind':'text','text':'親父'}]
         for c, pair in comp.VIRTUAL_ASCII.items():
             self.assertEqual(pair.decode('cp932').encode('cp932'), pair)
             self.assertEqual(comp.lower(source,[{'kind':'text','text':c}],self.font), pair+b'\0')
-        for c in ('\ue000','\ue05e','\ue05f','\ue100'):
+        for c in ('\ue000','\ue05e','\ue05f','\ue060','\ue100'):
             with self.subTest(scalar=ord(c)),self.assertRaises(ValueError):
                 comp.lower(source,[{'kind':'text','text':c}],self.font)
         with self.assertRaisesRegex(ValueError,'collision'):
             comp.lower(source,[{'kind':'text','text':'A'}],self.font|{b'\xf0\x40'})
+        with self.assertRaisesRegex(ValueError,'collision'):
+            comp.lower(source,[{'kind':'text','text':'№'}],self.font|{b'\xf0\xa1'})
         for c in ('親','父','？','！','，','Ａ','０','\u3000'):
             self.assertEqual(comp.lower(source,[{'kind':'text','text':c}],self.font),c.encode('cp932')+b'\0')
         old = comp.compile_package(self.source,self.catalog,self.overlay,virtual_ascii=False)
@@ -560,8 +794,16 @@ class NativeOverlayTests(unittest.TestCase):
         command([WCXX,'-std=c++20','-O1','-g0','-static','-Wall','-Wextra',
                  '-I'+winpath(PRIVATE/'runtime-port/runtime/include'),winpath(probe),winpath(PROJECT/'native/at1_font_raster.cpp'),winpath(PROJECT/'native/at1_ui_text.cpp'),winpath(PROJECT/'native/at1_name_text.cpp'),winpath(PROJECT/'native/at1_story_controls.cpp'),'-lgdi32','-lbcrypt','-o',winpath(exe)],env=env)
         exe.chmod(0o700)
-        profile = json.loads((PROJECT/'assets/fonts/profiles.json').read_text())['profiles'][0]
-        args = [winpath(PROJECT/profile['file']),profile['family'],str(profile['weight']),str(profile['em_height_px']),str(profile['baseline_from_tile_top_px'])]
+        profiles = json.loads((PROJECT/'assets/fonts/profiles.json').read_text())['profiles']
+        def font_args(profile):
+            return [winpath(PROJECT/profile['file']),profile['family'],str(profile['weight']),
+                    str(profile['em_height_px']),str(profile['baseline_from_tile_top_px'])]
+        for profile in profiles:
+            with self.subTest(gdi_numero=profile['id']):
+                self.assertIn('numero GDI fixed/proportional PASS',
+                              command([exe, 'numero-gdi', *font_args(profile)], env=env).stdout)
+        profile = profiles[0]
+        args = font_args(profile)
         result = command([exe,'gdi',winpath(self.source.executable),winpath(self.pkgpath),winpath(self.source.rpk),winpath(self.out),*args],env=env)
         self.assertIn('original2279 unchanged + five slots PASS; real_gdi=1',result.stdout)
         documents = [json.loads(line) for line in result.stdout.splitlines() if line.startswith('{')]
@@ -573,8 +815,9 @@ class NativeOverlayTests(unittest.TestCase):
         self.assertEqual(len(tiles),95*288)
         self.assertFalse(any(tiles[:288]))
         self.assertTrue(all(any(tiles[i*288:(i+1)*288]) for i in range(1,95)))
-        owned = (self.out/'owned-162.tiles').read_bytes()
-        self.assertEqual(len(owned),162*288)
+        owned = (self.out/'owned.tiles').read_bytes()
+        self.assertEqual(len(owned),163*288)
+        self.assertTrue(any(owned[-288:]))  # real Windows GDI, no fallback/blank №
         phrase = self.overlay['targets'][self.id]['segments'][0]['text']
         self.assertEqual(len(smoke['smoke_advances_fixed']),len(phrase))
         # A no-window tile composite, not a game screenshot. Native fixed-unit

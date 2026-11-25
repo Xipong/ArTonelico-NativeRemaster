@@ -92,16 +92,17 @@ int main(int argc,char **argv){try{
  for(unsigned mode=1;mode<=4;++mode){fixture();setup_cpu();dispatch_mode=mode;bool fatal=false;
   try{kernel::set_items_pointer_focus(g_cpu,0x2c4ca8,R,1,10);}catch(...){fatal=true;}
   check(fatal&&stopped&&kernel::g_recipe_call,"partial setter was not fatal");}
- for(int mode:{3,4})for(int scroll:{0,4}){
-  birth_items(mode,scroll);present_items();click_items();auto before=dispatch_count;run_mapping();
+ for(unsigned held:{0u,0xffff0000u})for(int mode:{3,4})for(int scroll:{0,4}){
+  birth_items(mode,scroll);present_items();click_items();st32(0xadea28,held);auto before=dispatch_count;run_mapping();
   check(dispatch_count==before+1&&ld16(G+1088)==scroll+1&&ld32(R+29436)==10,"ACK cell -> original setter -> original Item mapping");
   { auto category=g_cpu;category.r[4].w[0]=R+1528;category.r[31].w[0]=0x2c44c0;category.r[29].w[0]=R-96;
     check(co.selector_pressed(category,std::span<std::uint8_t>(g_ram,kRamSize),0)==0,"category selector stole Items pulse"); }
   check(run_input()==1,"ORIGINAL native selector did not accept Items");
   check(co.selector_pressed(g_cpu,std::span<std::uint8_t>(g_ram,kRamSize),0)==0&&ld32(0xadea30)==0,"duplicate/global confirm");
+  check(ld32(0xadea28)==held,"Items changed the native held word");st32(0xadea28,0);
  }
  // Independently exercise invalidation AFTER focus setter staged a confirm.
- for(int fault=0;fault<8;++fault){
+ for(int fault=0;fault<9;++fault){
   birth_items();present_items();click_items();run_mapping();
   if(fault==0)transport.publish_environment({true,false,false,1});
   if(fault==1)transport.publish_environment({true,true,false,2});
@@ -113,7 +114,9 @@ int main(int argc,char **argv){try{
   if(fault==7) {auto category=g_cpu;category.r[4].w[0]=R+1528;
    category.r[31].w[0]=0x2c44c0;category.r[29].w[0]=R-96;
    check(co.selector_pressed(category,std::span<std::uint8_t>(g_ram,kRamSize),0x1000)==0x1000,"category native input changed");}
+  if(fault==8)st32(0xadea28,0xffff2000u);
   check(run_input()!=1,"retired pending Items click confirmed");
+  if(fault==8){check(ld32(0xadea28)==0xffff2000u,"Items changed a real held button");st32(0xadea28,0);check(run_input()!=1,"Items replayed a click after release");}
   st32(0xadea30,0);transport.publish_environment({true,true,false,1});
  }
  // Wheel moves focus through the actual setter/clamp and can cross the

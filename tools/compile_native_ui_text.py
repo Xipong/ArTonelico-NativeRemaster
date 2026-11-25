@@ -3,7 +3,8 @@
 
 AT1UI01: magic[8], ELF SHA256[32], row_count:u32, then rows
 (file_offset,source_size,target_size,flags):u32[4], source incl NUL, target incl NUL.
-Flag 1 denotes a printf template retained but NOT admitted to direct rendering.
+Nonzero flags denote the number of %s slots, never a direct-render row.
+Multi-slot flags are reserved for authenticated Recipe and pickup templates.
 """
 from __future__ import annotations
 import argparse
@@ -18,8 +19,23 @@ from compile_native_text_overlay import (BINDING, ASCII_SPECIAL, VIRTUAL_ASCII, 
 MAGIC = b'AT1UI01\0'
 ROW = struct.Struct('<4I')
 MAX_PACKAGE = 32 << 20
-PROTECTED = re.compile(r'CR|IM[0-9A-Fa-f]{2}|SP[0-9A-Fa-f]{2}|%s')
+MAX_STATIC_ROWS = 8192
+# A legacy inline font command owns its complete ASCII payload, even if the
+# payload looks like a CR/IM tag. The next alternate-font prefix or non-ASCII
+# glyph ends the run; ## is the original zero-width explicit terminator.
+PROTECTED = re.compile(r'#[01][\x20-\x22\x24-\x7e]*|##|CR|IM[0-9A-Fa-f]{2}|SP[0-9A-Fa-f]{2}|%s')
 VIOLA_WORKBOOK_BASE_SHA256 = 'ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e'
+RECIPE_TEMPLATES = {0x960a50: 1, 0x960a78: 1, 0x960af8: 3, 0x960b38: 4,
+                    0x960b88: 4, 0x960bd8: 1}
+PICKUP_TEMPLATES = {0x90c2b0: 2, 0x90c2d0: 1}
+
+
+def template_slots(offset, source_tokens):
+    slots = source_tokens.count('%s')
+    expected = PICKUP_TEMPLATES.get(offset, RECIPE_TEMPLATES.get(offset))
+    if (expected is not None and expected != slots) or (slots > 1 and expected is None):
+        raise ValueError('unbound UI printf template slots')
+    return slots
 
 
 def load_segments(elf: bytes):
@@ -86,7 +102,7 @@ def compile_package(elf: bytes, catalog):
         raise ValueError('UI source format')
     segments, pairs = load_segments(elf), font_pairs(elf)
     records = catalog['records']
-    if not 0 < len(records) <= 4096:
+    if not 0 < len(records) <= MAX_STATIC_ROWS:
         raise ValueError('UI record count')
     out = bytearray(MAGIC + bytes.fromhex(elf_hash) + struct.pack('<I', len(records)))
     seen = set()
@@ -109,19 +125,26 @@ def compile_package(elf: bytes, catalog):
             ru = r['ru']
             if not isinstance(ru, str) or not ru:
                 raise ValueError('missing Russian translation')
-            if tokens(r['ja']) != tokens(ru):
+            source_tokens = tokens(r['ja'])
+            if source_tokens != tokens(ru):
                 raise ValueError('protected native controls/format tokens changed')
             target = lower(ru, pairs)
-            flags = int('%s' in r['ja'])
+            flags = template_slots(off, source_tokens)
             out += ROW.pack(off, len(source), len(target), flags) + source + target
+            if len(out) > MAX_PACKAGE:
+                raise ValueError('UI package exceeds 32 MiB')
             report['records'].append({'id': r['id'], 'source_va': f'0x{va:08x}',
                                       'source_bytes': len(source), 'target_bytes': len(target),
-                                      'status': 'deferred_printf_template' if flags else 'direct_consumer_candidate'})
+                                      'status': ('recipe_consumer_template' if off in RECIPE_TEMPLATES and flags
+                                                 else 'field_pickup_template' if off in PICKUP_TEMPLATES and flags
+                                                 else 'deferred_printf_template' if flags else 'direct_consumer_candidate')})
         except (ValueError, UnicodeError, KeyError, TypeError) as exc:
             raise ValueError(f"{r.get('id', '?')}: {exc}") from exc
     report['count'] = len(records)
     report['direct_candidates'] = sum(r['status'] == 'direct_consumer_candidate' for r in report['records'])
-    report['deferred_templates'] = report['count'] - report['direct_candidates']
+    report['deferred_templates'] = sum(r['status'] == 'deferred_printf_template' for r in report['records'])
+    report['recipe_templates'] = sum(r['status'] == 'recipe_consumer_template' for r in report['records'])
+    report['field_pickup_templates'] = sum(r['status'] == 'field_pickup_template' for r in report['records'])
     report['package_sha256'] = hashlib.sha256(out).hexdigest()
     return bytes(out), report
 
@@ -159,8 +182,8 @@ def edit_package(elf: bytes, base: bytes, edits):
     if edits['base_sha256'] != base_hash:
         raise ValueError('base package SHA-256 mismatch')
     targets = edits['targets']
-    if not isinstance(targets, dict) or len(targets) > 4096:
-        raise ValueError('UI edits targets must be an object with at most 4096 IDs')
+    if not isinstance(targets, dict) or len(targets) > MAX_STATIC_ROWS:
+        raise ValueError(f'UI edits targets must be an object with at most {MAX_STATIC_ROWS} IDs')
     for key in targets:
         if not re.fullmatch(r'SLPS_256\.04:ui/cstr/[0-9a-f]{8}', key):
             raise ValueError(f'invalid UI label ID: {key!r}')
@@ -169,7 +192,7 @@ def edit_package(elf: bytes, base: bytes, edits):
             or base[:40] != MAGIC + bytes.fromhex(elf_hash)):
         raise ValueError('UI base package format or exact ELF binding')
     count, = struct.unpack_from('<I', base, 40)
-    if not 0 < count <= 4096:
+    if not 0 < count <= MAX_STATIC_ROWS:
         raise ValueError('UI base record count')
     segments, pairs = load_segments(elf), font_pairs(elf)
     pos = 44
@@ -189,7 +212,7 @@ def edit_package(elf: bytes, base: bytes, edits):
         if source != elf[offset:offset+ns] or any(s[-1] != 0 or 0 in s[:-1] for s in (source, target)):
             raise ValueError(f'{key}: UI base source bytes or C-string terminator drift')
         ja = source[:-1].decode('cp932')
-        if flags != int('%s' in ja):
+        if flags != template_slots(offset, tokens(ja)):
             raise ValueError(f'{key}: UI base flags drift')
         if key in targets:
             text = targets[key]

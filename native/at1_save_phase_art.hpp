@@ -1,0 +1,112 @@
+#pragma once
+// Opt-in RGB edits to exactly three SLPS-25604 Save/Load backgrounds, before
+// the original 134304 macroblock pack/strip setup. No new draw or motion path.
+#include "ps2/memory.hpp"
+#include "ps2/os.hpp"
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <span>
+#include <vector>
+
+namespace ps2::at1_save_phase_art {
+inline constexpr unsigned width=640, height=448, bytes=width*height*4;
+inline constexpr unsigned x0=57,y0=350,x1=254,y1=384, cw=x1-x0,ch=y1-y0;
+inline constexpr unsigned max_package=110000;
+inline constexpr auto guard=std::array{0xb3071d486a079dddull,0xfd8f2f026f4fa3e9ull,0x9e568b40456f91f7ull};
+// Hash all decoded RGB in native macroblock order; the package's layout
+// field separately pins the crop's row-major projection. Ignore only alpha,
+// which the original subsequent CT24 packer discards.
+inline constexpr auto frame_guard=std::array{0xfe0ce442f7341464ull,0x1bbcfb63e2e93f16ull,0x37ce7debac9a71b9ull};
+struct Pixel { unsigned xy; std::array<std::uint8_t,3> rgb; };
+struct Package { std::array<std::vector<Pixel>,3> phases; bool valid{}; };
+inline constexpr std::uint32_t u16(const std::uint8_t *b) { return b[0]|(std::uint32_t{b[1]}<<8); }
+inline constexpr std::uint32_t u32(const std::uint8_t *b) { return u16(b)|(u16(b+2)<<16); }
+inline constexpr std::uint64_t u64(const std::uint8_t *b) { return u32(b)|(std::uint64_t{u32(b+4)}<<32); }
+inline std::uint32_t crc(std::span<const std::uint8_t> data) {
+    std::uint32_t r=0xffffffffu;
+    for (auto b:data) { r^=b; for (int k=0;k<8;++k) r=(r>>1)^(0xedb88320u & (0u-(r&1))); }
+    return r^0xffffffffu;
+}
+inline Package parse(std::span<const std::uint8_t> data) {
+    if (data.size()<84 || data.size()>max_package ||
+        std::memcmp(data.data(),"AT1SAVB1",8)!=0 ||
+        u32(data.data()+data.size()-4)!=crc(data.first(data.size()-4))) return {};
+    const auto *p=data.data()+8, *end=data.data()+data.size()-4;
+    if (u16(p)!=width || u16(p+2)!=height || u16(p+4)!=x0 || u16(p+6)!=y0 ||
+        u16(p+8)!=x1 || u16(p+10)!=y1) return {};
+    p+=12;
+    Package out;
+    for (unsigned i=0;i<3;++i) {
+        if (end-p<20 || u32(p)!=6+i || u64(p+12)!=guard[i]) return {};
+        const auto count=u32(p+4), n=u32(p+8);
+        p+=20;
+        if (!count || count>cw*ch || n!=count*5 || std::size_t(end-p)<n) return {};
+        auto &dst=out.phases[i]; dst.reserve(count);
+        for (unsigned j=0;j<count;++j,p+=5) {
+            const auto xy=u16(p);
+            if (xy>=cw*ch || (j && xy<=dst.back().xy)) return {};
+            dst.push_back({xy, {p[2],p[3],p[4]}});
+        }
+    }
+    if (end!=p) return {};
+    out.valid=true;
+    return out;
+}
+inline Package load(const std::string &path) {
+    if (path.empty()) return {};
+    if (auto *f=os::open(path,"rb")) {
+        // The configured pack is allowed one bounded startup read. EOF is
+        // checked by reading max+1, not via a race-prone file-size query.
+        std::array<std::uint8_t,max_package+1> input{};
+        const auto count=std::fread(input.data(),1,input.size(),f);
+        const bool ok=std::feof(f) && !std::ferror(f);
+        std::fclose(f);
+        if (ok) return parse(std::span(input).first(count));
+    }
+    return {};
+}
+inline constexpr unsigned offset(unsigned x,unsigned y) {
+    return ((y/16)*40+x/16)*1024 + ((y%16)*16+x%16)*4;
+}
+inline bool apply(std::span<std::uint8_t> frame, unsigned selector, const Package &pack) {
+    if (selector<6 || selector>8 || frame.size()!=bytes || !pack.valid) return false;
+    std::uint64_t hash=0xcbf29ce484222325ull;
+    for (std::size_t at=0;at<frame.size();at+=4) {
+        for (unsigned k=0;k<3;++k) hash=(hash^frame[at+k])*0x100000001b3ull;
+    }
+    if (hash!=frame_guard[selector-6]) return false;
+    hash=0xcbf29ce484222325ull;
+    for (unsigned y=y0;y<y1;++y) for (unsigned x=x0;x<x1;++x) {
+        const auto at=offset(x,y);
+        for (unsigned k=0;k<3;++k) hash=(hash^frame[at+k])*0x100000001b3ull;
+    }
+    if (hash!=guard[selector-6]) return false;
+    for (const auto &p:pack.phases[selector-6]) {
+        auto *dst=frame.data()+offset(x0+p.xy%cw,y0+p.xy/cw);
+        std::copy(p.rgb.begin(),p.rgb.end(),dst);
+    }
+    return true;
+}
+inline bool draw_source(std::span<std::uint8_t> ram, unsigned sp, unsigned rgb, const Package &pack) {
+    if (!pack.valid || ram.size()!=kRamSize || sp>ram.size()-132 || (sp&15u) ||
+        // 134040 saved ra, 134B6C saved ra, 134C34 saved ra from save owner.
+        u32(ram.data()+sp+80)!=0x134b98 || u32(ram.data()+sp+104)!=0x134c94 ||
+        u32(ram.data()+sp+128)!=0x30bfcc) return false;
+    const auto selector=u32(ram.data()+0xc3ee20), resident=u32(ram.data()+0xc3ee24),
+               picture_size=u32(ram.data()+0xa7d630), backing=u32(ram.data()+0x58e058);
+    if (selector!=resident || selector<6 || selector>8 ||
+        u32(ram.data()+0xa7d628)!=width || u32(ram.data()+0xa7d62c)!=height || picture_size!=1 ||
+        !backing || backing>ram.size()-0x6b640-bytes || rgb!=backing+0x6b640) return false;
+    return apply(ram.subspan(rgb,bytes),selector,pack);
+}
+inline void before_pack(const Cpu &c) {
+    #ifndef PS2_LIVE_EE
+    if (c.r[31].w[0]!=0x134248 || g_watch_on) return;
+    static const auto pack=load(os::env("PS2_AT1_SAVE_BG_LOCALE"));
+    if (pack.valid) draw_source(std::span(g_ram,kRamSize),c.r[29].w[0],c.r[23].w[0],pack);
+    #else
+    (void)c;
+    #endif
+}
+}

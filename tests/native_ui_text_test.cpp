@@ -48,6 +48,7 @@ namespace menu_draw_fixture {
 namespace native = at1::native_ui;
 unsigned flushes=0, draws=0;
 bool accept=true, yield_flush=false;
+bool vary_inventory_advances=false;
 native::Canvas presented;
 std::u32string rasterized;
 bool submit(const native::Canvas &canvas) {
@@ -59,7 +60,8 @@ bool raster(char32_t scalar, native::LabelGlyph &glyph) {
     auto tile=std::make_shared<native::HighGlyph>();
     if (scalar!=U' ') for (int y=12;y<76;++y)
         std::fill_n(tile->begin()+y*48+2,21,0xff);
-    glyph={tile,native::high_ink_bounds(*tile),scalar>=0x3000?80:scalar==U' '?24:53,76};
+    const int advance=vary_inventory_advances ? 33+int(scalar%53) : scalar>=0x3000?80:scalar==U' '?24:53;
+    glyph={tile,native::high_ink_bounds(*tile),advance,76};
     return true;
 }
 }
@@ -159,6 +161,12 @@ void native_dialogue_transitions() {
         (rgb(old_color>>16&255)<<16)|(old_color&0xff000000);
     const auto first_xy=ld32(dialogue_packets[0]+72),second_xy=ld32(dialogue_packets[1]+72);
     dialogue_packets.clear();
+    prepare_cache(control);native::install(submit,nullptr);ui::label_font=ui::bundled_label_glyph;
+    const auto unprepared_draws=draws;
+    draw(3,false,false,false);
+    check(dialogue_packets.size()==2 && ld32(packet_context)>packets && draws==unprepared_draws,
+          "unprepared label face intercepted the original dialogue batch");
+    dialogue_packets.clear();
     const auto original_font=ld32(0x58de80);
     const auto texture=ld64(0xadeb00);
     st32(0x58de80,0);st64(0xadeb00,0);
@@ -213,7 +221,98 @@ int main(int argc,char **argv) {try {
         check(va+n<=kRamSize&&file+n<=elf.size(),"ELF fixture span");std::copy(elf.begin()+file,elf.begin()+file+n,g_ram+va);
     }
     at1_text::NativeFontConfig font;std::string why;
-#ifdef UI_TEST_NEMO_LABELS
+#if defined(UI_TEST_CAPACITY)
+    // Supply the already configured shared story heap and controlled metrics.
+    // Real UI configure reserves its immutable bytes; only heap address and
+    // font device are controlled, as in the existing no-window CPU fixtures.
+    config.mode=Mode::present;config.blob.resize(32);config.targets.emplace_back();attempted=true;
+    check(ui::configure(argv[2],elf,Mode::present,font,why),why.c_str());
+    const auto wire=at1_text::read_file(argv[2],32u<<20);
+    const auto rows=at1_text::word(wire,40);
+    check(rows>4096 && ui::state.targets.size()==rows,"native admission requires real >4096 rows");
+    ui::state.proportional=true;
+    for(auto ch:ui::state.glyphs)ui::state.metrics.emplace_back(translated_glyph_cp932(ch),NativeGlyphMetrics{10,10});
+
+    constexpr unsigned heap=0xe00000, original_proxy=0x1900000, target_proxy=0x1a00000, stride=16, slots=4096;
+    const Bytes stock{0x83,0x41,0};
+    const auto pair=translated_glyph_cp932(U'Ж');
+    const Bytes translated{std::uint8_t(pair>>8),std::uint8_t(pair),0};
+    auto bind=[&](unsigned i,std::uint64_t generation) {
+        const auto source=original_proxy+i*stride,target=target_proxy+i*stride;
+        std::copy(stock.begin(),stock.end(),g_ram+source);
+        std::copy(translated.begin(),translated.end(),g_ram+target);
+        return ui::bind_external(generation,source,stock,target,translated,why);
+    };
+    check(bind(0,1),why.c_str()); // An external generation can predate publication.
+    const auto blob=ui::guest_blob();std::copy(blob.begin(),blob.end(),g_ram+heap);
+    check(ui::publish(heap,why),why.c_str());
+    check(ui::state.targets[rows].pointer==target_proxy,"static publication must not overwrite the live external pointer");
+    for(unsigned i=1;i<slots;++i)if(!bind(i,i+1))throw std::runtime_error(why);
+    check(!bind(slots,slots+1) && why=="UI external generation/binding capacity","independent external slot limit+1 must fail");
+    check(ui::state.targets.size()==rows+slots,"independent 4096 live external slots");
+
+    unsigned first=rows,last=rows,late_row=rows;
+    std::size_t cursor=44,published=0;
+    for(unsigned i=0;i<rows;++i) {
+        const auto file=at1_text::word(wire,cursor), ns=at1_text::word(wire,cursor+4);
+        const auto nt=at1_text::word(wire,cursor+8), flags=at1_text::word(wire,cursor+12);cursor+=16;
+        const auto original=std::span(wire).subspan(cursor,ns),target=std::span(wire).subspan(cursor+ns,nt);cursor+=ns+nt;
+        const auto &t=ui::state.targets[i];
+        check(t.source==ui::address(file,ns) && t.format==flags && ui::equal(t.source,original) &&
+              std::ranges::equal(t.target,target) && ui::find_source(t.source)==i,"wire row, actual ELF source, authored bytes and stable row index");
+        if(flags){check(!t.pointer,"format may not enter direct pointer index");continue;}
+        check(t.pointer==heap+published && ui::equal(t.pointer,target),"exact immutable published offset/readback");
+        published=(published+nt+31)&~std::size_t(15);
+        if(!std::ranges::any_of(t.ordinary,[&](auto at){return ui::scalar(std::uint16_t(t.target[at]*256u+t.target[at+1]))!=0;}))continue;
+        if(first==rows || t.source<ui::state.targets[first].source)first=i;
+        if(last==rows || t.source>ui::state.targets[last].source)last=i;
+        late_row=i;
+    }
+    check(cursor==wire.size() && published==blob.size() && first!=last && last<rows && late_row>=4096 && late_row<rows,
+          "wire EOF and early/late source and package rows covered");
+
+    const auto acquire=[&](unsigned source) {
+        Cpu c{};baseline(c);c.r[4].w[0]=object_address;
+        std::fill_n(g_ram+object_address,180,0);
+        st32(object_address,source);st16(object_address+22,352);st8(object_address+30,100);
+        check(ui::wants_buffer(c,0x132af0) && !ui::observe(c,0x132af0),"direct source must enter original measure");
+        return c;
+    };
+    const auto release=[&](Cpu &c,unsigned source) {
+        c.r[16].w[0]=object_address;c.r[29].w[0]-=2176;
+        check(!ui::observe(c,0x132e34) && ui::state.scopes.empty() && ld32(object_address)==source,"scope restores original pointer");
+    };
+    for(auto row:{first,last,late_row,rows+slots-1}) {
+        const auto &t=ui::state.targets[row];auto c=acquire(t.source);
+        check(ld32(object_address)==t.pointer && ui::state.scopes.back().target==row,"exact published address and lease index");
+        const auto at=*std::ranges::find_if(t.ordinary,[&](auto o){return ui::scalar(std::uint16_t(t.target[o]*256u+t.target[o+1]))!=0;});
+        auto m=c;m.r[16].w[0]=object_address;m.r[15].w[0]=352;
+        const auto sp=m.r[29].w[0];st16(sp+60,100);st32(sp+36,t.pointer+at);
+        const auto advances=ui::counters().metric_advances;
+        st32(object_address,t.pointer+1);
+        ui::observe(m,0x132cd8);
+        check(m.r[15].w[0]==352 && ui::counters().metric_advances==advances,"interior pointer must not obtain metrics");
+        st32(object_address,t.pointer);
+        ui::observe(m,0x132cd8);
+        check(m.r[15].w[0]==352*100*10/2400 && ui::counters().metric_advances==advances+1,"exact indexed glyph advance");
+        if(t.external) {
+            bool refused=false;
+            try {ui::unbind_external(slots);} catch(const std::runtime_error &e){refused=std::string_view(e.what()).starts_with("revoke active UI choice scope");}
+            check(refused,"cannot revoke an active external scope");
+        }
+        release(c,t.source);
+    }
+    const auto source=ui::state.targets[last].source;const auto original_byte=ld8(source);
+    st8(source,original_byte^1);check(ui::direct_layout_target(source).empty(),"indexed source must retain exact source-byte guard");st8(source,original_byte);
+    const auto retired=original_proxy+(slots-1)*stride;
+    ui::unbind_external(slots);
+    check(ui::find_source(retired)==ui::state.targets.size() && bind(slots,slots+1),"external retirement frees independent slot for reuse");
+    check(ui::find_source(original_proxy+slots*stride)==rows+slots-1 && ui::state.targets.size()==rows+slots,
+          "reuse must retain the slot index without appending");
+    auto c=acquire(original_proxy+slots*stride);release(c,original_proxy+slots*stride);
+    std::cout<<"UI_CAPACITY static="<<rows<<" published_bytes="<<published<<" external="<<slots
+             <<" exact_readback=PASS early_late_metrics=PASS source_drift=PASS revoke_reuse=PASS\n";
+#elif defined(UI_TEST_NEMO_LABELS)
     const bool enabled=std::string_view(argv[2])!="-";
     const auto path=enabled?std::filesystem::path(argv[2]):std::filesystem::path{};
     check(ui::configure(path,elf,at1_text::Mode::observe_only,font,why),why.c_str());
@@ -353,6 +452,7 @@ int main(int argc,char **argv) {try {
             check(ld32(w+24)==source,"native label widget source");
             const auto saved_cell=ld32(w+20);
             if (legacy_cell) st32(w+20,legacy_cell);
+            if(!accept) prepare_cache(ui::state.targets[ui::find_source(source)]);
             baseline(c);
             const auto sp=c.r[29].w[0], o=sp+(field?464:656);
             const auto ret=sp+2224+48+16;
@@ -368,7 +468,7 @@ int main(int argc,char **argv) {try {
             // The original type-15/16 call and host painter must work with no
             // guest FontList, bank pointer or cache provider available.
             const auto list=ld32(0x58de80),bank=ld32(0x58dea8);
-            st32(0x58de80,0);st32(0x58dea8,0);
+            if(accept) { st32(0x58de80,0);st32(0x58dea8,0); }
             ps2::dispatch(c,0,0);
             if (queued && yield_flush) {
                 check(c.pc==0x106980 && draws==before_draw,"native draw ran before DMA resume");
@@ -381,6 +481,11 @@ int main(int argc,char **argv) {try {
             st32(w+20,saved_cell);
             check(c.pc==0x1163f4 && c.r[29].w[0]==sp+2224,"native type-15/16 did not unwind");
             check(draws==before_draw+1 && flushes==before_flush+unsigned(queued),"draw/flush count");
+            if(!accept) {
+                check(ld32(packet_context)>packets && ld32(o)==source && ld32(w+24)==source,
+                      "refused native label did not restore the original glyph writer and source");
+                return;
+            }
             check(ld32(packet_context)==packets && !ld32(packet_context+48) && ld32(o)==source && ld32(w+24)==source,
                   "native label produced guest glyph packets or rewrote the selector's source");
             check(presented.y==54 && presented.height==(field?12u:11u) && presented.raster_scale==4,
@@ -423,8 +528,11 @@ int main(int argc,char **argv) {try {
               mixed.height==presented.height && mixed.rgba==presented.rgba,"legacy cell size leaked into native layout");
         entry=std::move(saved);
         accept=false;
-        run(0xa79578,-1,true,true); // no guest fallback on renderer refusal
-        std::cout<<"ROLE_LABELS main=14 system=4 JP_RU_mixed=PASS stock_bank_disabled=PASS role_layout=PASS no_guest_packets=PASS\n";
+        yield_flush=true;
+        run(0xa79578,-1,true,true); // original glyph draw after a yielded flush
+        yield_flush=false;
+        run(source,0,true,false); // also exercise refusal before any flush
+        std::cout<<"ROLE_LABELS main=14 system=4 JP_RU_mixed=PASS stock_bank_disabled=PASS role_layout=PASS refusal_fallback=PASS\n";
         enum class CardOwner { items, field, foreign };
         const auto actor_card = [&](CardOwner owner,unsigned actor,bool russian,bool dim,bool queued,bool admitted,
                                    bool wrong_field_grid=false) {
@@ -446,7 +554,7 @@ int main(int argc,char **argv) {try {
             check(c.pc==0x2c039c && ld32(w+24)==source,"card producer did not publish the selected actor name");
             check(ld8(w+28)==(dim?64:128),"card producer lost original name tint");
 
-            if(russian && (field || foreign)) prepare_cache(ui::state.targets[ui::find_source(source)]);
+            if(russian && (field || foreign || !admitted)) prepare_cache(ui::state.targets[ui::find_source(source)]);
             baseline(c);
             if(field) {
                 // Run the original field call and grid prologue up to the
@@ -470,7 +578,7 @@ int main(int argc,char **argv) {try {
             c.r[21].w[0]=w;c.r[22].w[0]=ld32(card+52);c.r[30].w[0]=ld32(card+56);c.r[23].w[0]=ctx;
             rasterized.clear();const auto before_draw=draws,before_flush=flushes;
             const auto list=ld32(0x58de80),bank=ld32(0x58dea8);
-            if (!foreign && (!field || !russian)) { st32(0x58de80,0);st32(0x58dea8,0); }
+            if (!foreign && admitted && (!field || !russian)) { st32(0x58de80,0);st32(0x58dea8,0); }
             c.pc=0x117164;ps2::dispatch(c,0,0); // real type-15 object and draw call
             if(queued) {
                 check(c.pc==0x106980 && draws==before_draw,"Items name preceded native packet flush");
@@ -484,7 +592,7 @@ int main(int argc,char **argv) {try {
             check(c.pc==0x1163f4 && c.r[29].w[0]==sp+2224 && ld32(w+24)==source,"Items widget unwind/source");
             check(draws==before_draw+unsigned(!foreign) && flushes==before_flush+unsigned(queued),
                   field?"field actor name did not reach the native painter":"Items native draw/flush count");
-            if(!foreign) {
+            if(!foreign && admitted) {
                 check(ld32(ctx)==packets && !ld32(ctx+48),"actor name duplicated original glyph packets");
                 check(presented.x==int(x+17) && presented.y==int(y+11) && presented.height==12 && presented.raster_scale==4,
                       "actor name role geometry differs across card owners");
@@ -493,17 +601,116 @@ int main(int argc,char **argv) {try {
                 check(!rasterized.empty() && (russian?rasterized.front()<0x3000:rasterized.front()>=0x3000),
                       "Items name used wrong locale glyphs");
             } else {
-                check(ld32(ctx)>packets,"foreign card path did not retain original glyph draw");
+                check(ld32(ctx)>packets,"foreign or refused card did not retain original glyph draw");
             }
         };
         for(unsigned i=0;i<8;++i) for(bool russian:{false,true}) actor_card(CardOwner::items,i,russian,i%2,i%2,true);
         actor_card(CardOwner::items,0,true,false,true,false); // consumer refusal after the original flush
         actor_card(CardOwner::foreign,0,true,false,false,false); // another menu with identical text/geometry
-        std::cout<<"ITEM_NAMES actors=8 JP_RU=PASS dim_and_fade=PASS no_guest_packets=PASS no_guest_fallback_after_flush=PASS other_owner=PASS\n";
+        std::cout<<"ITEM_NAMES actors=8 JP_RU=PASS dim_and_fade=PASS no_guest_packets=PASS fallback_after_flush=PASS other_owner=PASS\n";
         for(unsigned i=0;i<8;++i) for(bool russian:{true,false}) actor_card(CardOwner::field,i,russian,i%2,i%2,true);
         actor_card(CardOwner::field,0,true,false,true,false);
         actor_card(CardOwner::field,0,true,false,false,false,true);
         std::cout<<"FIELD_CARD_NAMES actors=8 JP_RU=PASS actor_role=PASS dim_and_fade=PASS no_guest_packets=PASS wrong_grid=PASS\n";
+        {
+            // Real mode table + list factory + row command interpreter. The
+            // fixture controls stock scrolled inputs, not the resulting layout.
+            constexpr unsigned owner=0x1780000, list=owner+2704, ctx=packet_context;
+            const unsigned s=ld32(0x708610); // retail Upgrade Crystal name field
+            check(s==0x9b71b8,"retail crystal source pointer");
+            std::fill_n(g_ram+list,2288+20*40,0);
+            st16(list-12,3);
+            baseline(c);c.r[4].d[0]=list-16;call_native(c,0x31ad94);
+            st16(list-10,c.r[2].w[0]);
+            baseline(c);c.r[4].d[0]=list;c.r[5].d[0]=ld16(list-12);c.r[6].d[0]=20;
+            c.r[7].d[0]=ld16(list-10);c.r[8].d[0]=list+2288;call_native(c,0x142ca8);
+            check(ld32(list)==0x4207b0 && ld32(list+12)==10 && ld32(list+16)==6 && ld32(list+20)==4 &&
+                  ld32(list+24)==20 && ld32(list+28)==5 && ld32(list+36)==list+2288,"retail inventory factory layout");
+            st32(list+2144,3);
+            const auto w=ld32(list)+(ld32(list+16)+ld32(list+20))*48;
+            const auto command=ld32(list+36)+(ld32(list+2144)+1)*ld32(list+28)*8;
+            st16(command,0);st16(command+2,3);st32(command+4,s); // name
+            st16(command+8,1);st16(command+10,1);st32(command+12,1); // quantity
+            st16(command+16,2);st16(command+18,0);st32(command+20,0); // icon
+            st16(command+24,0);st16(command+26,4);st32(command+28,0x80808080); // tint
+            st16(command+32,1);st16(command+34,2);st32(command+36,0x433dde80); // quantity tint
+            baseline(c);c.r[4].d[0]=w;c.r[5].d[0]=command;c.r[6].d[0]=ld32(list+28);call_native(c,0x11e274);
+            check(ld32(w+24)==s && ld32(w+48+16)==1 && ld32(w+48+20)==0x433dde80,"retail row command publication");
+            ui::state.mode=at1_text::Mode::observe_only;
+            vary_inventory_advances=true;
+            for (bool refused : {false,true}) {
+                ui::Target cached;
+                for (unsigned i=0; ld8(s+i); i+=2) {
+                    cached.ordinary.push_back(i);cached.target.push_back(ld8(s+i));cached.target.push_back(ld8(s+i+1));
+                }
+                prepare_cache(cached);
+                baseline(c);const auto sp=c.r[29].w[0];
+                st64(sp+2216,0x116480);st64(sp+2232,list);st64(sp+2280,0x1426b8);
+                st64(sp+2352,0x14278c);st64(sp+2368,owner);st64(sp+2384,0x31ae04);st64(sp+2400,0x2c497c);
+                st32(ctx+48,4);st32(0xc265dc,96);
+                c.r[21].w[0]=w;c.r[22].w[0]=1728*16;c.r[30].w[0]=1824*16;c.r[23].w[0]=ctx;
+                const auto before_draw=draws,before_flush=flushes;
+                accept=!refused;yield_flush=true;rasterized.clear();
+                c.pc=0x117164;ps2::dispatch(c,0,0);
+                check(c.pc==0x106980 && draws==before_draw,"factory-backed inventory row did not lease the original chrome flush");
+                const auto object=sp+464, cell16=unsigned(ld16(object+22));
+                check(cell16==18*16 && ld16(object+24)==cell16 && !ld16(object+26) &&
+                      ld16(object+174)==100 && ld16(object+176)==100,"retail constructed cell geometry");
+                rasterized.clear();
+                c.pc=0x13233c;ps2::dispatch(c,0,0);
+                check(c.pc==0x117640,"inventory name lost type-15 return after yielded flush");
+                ps2::dispatch(c,0,0);
+                check(c.pc==0x116480 && c.r[29].w[0]==sp+2224 && ld32(w+24)==s && ld32(w+48+16)==1 &&
+                      ld32(w+48+20)==0x433dde80,
+                      "inventory draw changed original widget/quantity or return");
+                check(draws==before_draw+1 && flushes==before_flush+1 && (ld32(ctx)>packets)==refused,
+                      "inventory wrote old glyphs on acceptance or lost glyphs on refusal");
+                check(rasterized==U"アップグレイド","factory-backed inventory name painted wrong source");
+                if (refused) {
+                    check(ld32(sp-2160+16)==ld32(object+8)+rasterized.size()*cell16,
+                          "stock AOT pen did not use one constructed 18px cell per glyph");
+                } else {
+                    // Each test outline has the same ink but a different declared
+                    // advance. Inspect the actual submitted 4× raster, not a
+                    // separately calculated placement result.
+                    const auto stride=presented.width*presented.raster_scale;
+                    const auto scan=presented.rgba.data()+presented.height*presented.raster_scale/2*stride;
+                    std::vector<unsigned> starts;
+                    for(unsigned x=0;x<stride;++x)
+                        if ((scan[x]>>24) && (!x || !(scan[x-1]>>24))) starts.push_back(x);
+                    check(starts.size()==rasterized.size(),"native Items cell ink count");
+                    for(unsigned i=1;i<starts.size();++i)
+                        check(starts[i]-starts[i-1]==cell16/16*presented.raster_scale,
+                              "native Items pen followed outline advances instead of the retail cell");
+                }
+            }
+            // Same retail row/quantity, but a source-bound AT1UI01 label is
+            // available. A successful native paint must consume it, not JP.
+            ui::Target translated;
+            translated.source=s;
+            for(unsigned i=0;ld8(s+i);++i)translated.original.push_back(ld8(s+i));
+            translated.original.push_back(0);
+            constexpr std::u32string_view russian=U"Апгрейд";
+            for(auto ch:russian){const auto pair=translated_glyph_cp932(ch);translated.target.insert(translated.target.end(),{std::uint8_t(pair>>8),std::uint8_t(pair)});}
+            translated.target.push_back(0);ui::parse(translated,false);ui::parse(translated,true);
+            ui::state.targets.push_back(translated);ui::state.mode=at1_text::Mode::present;
+            check(ui::binding() && ui::find_source(s)==ui::state.targets.size()-1,"bound retail target fixture not selected");
+            prepare_cache(translated);
+            baseline(c);const auto sp=c.r[29].w[0];
+            st64(sp+2216,0x116480);st64(sp+2232,list);st64(sp+2280,0x1426b8);
+            st64(sp+2352,0x14278c);st64(sp+2368,owner);st64(sp+2384,0x31ae04);st64(sp+2400,0x2c497c);
+            st32(ctx+48,4);st32(0xc265dc,96);
+            c.r[21].w[0]=w;c.r[22].w[0]=1728*16;c.r[30].w[0]=1824*16;c.r[23].w[0]=ctx;
+            const auto before_ru=draws;accept=true;rasterized.clear();c.pc=0x117164;ps2::dispatch(c,0,0);
+            check(c.pc==0x106980 && draws==before_ru,"localized Items row did not lease original chrome flush");
+            rasterized.clear();c.pc=0x13233c;ps2::dispatch(c,0,0);
+            check(draws==before_ru+1 && rasterized==russian && ld32(w+24)==s && ld32(command+4)==s && ld32(w+48+16)==1,
+                  "source-bound Items translation not consumed by the native row painter");
+            ui::state.targets.pop_back();
+            vary_inventory_advances=false;
+            yield_flush=false;
+            std::cout<<"INVENTORY_ROW factory=PASS retail_crystal=PASS scrolled_source=PASS native_accept_and_guest_refusal=PASS stock_native_18px_pen=PASS source_bound_ru=PASS\n";
+        }
         auto label=mixed;
         check(!native::paint_label(U"アЖ A",native::LabelRole::menu_item,180*16,52*16,
                                    {0,0,181,448},0,96,raster,label) && label.rgba==mixed.rgba,
@@ -517,8 +724,9 @@ int main(int argc,char **argv) {try {
     // IMxx executes the actual control dispatcher in measure mode. It bypasses
     // ordinary metrics/count48; count52 adds floor(iconWidth/D).
     constexpr unsigned context=0x1740000,token=0x1750000,consumed=0x1760000;
-    for(unsigned id:{0u,3u,4u,7u,8u,9u}) {
-        fresh(c,0);std::fill(g_ram+context,g_ram+context+2200,0);std::memcpy(g_ram+token,"IM00",5);st8(token+3,'0'+id);
+    for(unsigned id:{0u,3u,4u,7u,8u,9u,0x22u,0x23u}) {
+        fresh(c,0);std::fill(g_ram+context,g_ram+context+2200,0);std::memcpy(g_ram+token,"IM00",5);
+        st8(token+2,'0'+(id>>4));st8(token+3,'0'+(id&15));
         st32(context+36,token);st16(context+60,100);st16(context+62,100);st32(context+48,7);st32(context+52,2);
         st16(object_address+26,16);st16(object_address+28,8);
         baseline(c);c.r[4].w[0]=packet_context;c.r[5].w[0]=context;c.r[6].w[0]=object_address;c.r[7].w[0]=consumed;c.r[8].w[0]=1;
@@ -527,6 +735,13 @@ int main(int argc,char **argv) {try {
         check(ld32(consumed)==4 && ld32(context+16)==16+width,"native icon width/consume");
         check(ld16(object_address+130)==8+height && ld32(context+48)==7,"native icon height/ordinary count");
         check(ld32(context+52)==2+width/352 && ui::stats.metric_advances==metrics,"IM hit ordinary metric or wrong column count");
+        if(id>=0x22u) {
+            ui::Target page;page.controls.emplace_back(reinterpret_cast<char*>(g_ram+token),4);
+            check(width==320&&height==352&&ui::admission(page,object_address),"Help type-15 Green Magic icon not admitted");
+            st32(0x58dfc8+4*id,ld32(0x58dfc8));
+            check(!ui::admission(page,object_address),"Help icon admitted an unrelated live descriptor");
+            st32(0x58dfc8+4*id,desc);
+        }
         std::cout<<"IM"<<id<<" fixed_width="<<width<<" fixed_height="<<height<<" column_increment="<<width/352<<"\n";
     }
     fresh(c,0);std::fill(g_ram+context,g_ram+context+2200,0);std::memcpy(g_ram+token,"SP20",5);
