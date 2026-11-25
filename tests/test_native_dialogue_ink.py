@@ -34,6 +34,10 @@ class NativeDialogueInk(unittest.TestCase):
                 subprocess.run([str(self.executable), scenario], check=True, timeout=30,
                                env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
 
+    def test_saved_dialogue_continuation(self):
+        subprocess.run([str(self.executable), "saved-continuation"], check=True, timeout=30,
+                       env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+
 
 if __name__ == "__main__":
     unittest.main()
