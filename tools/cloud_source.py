@@ -114,10 +114,13 @@ def make_source(revision: str, destination: Path) -> dict:
         # The temporary ZIP and final path share a volume; publish without replacement.
         with tempfile.TemporaryDirectory(prefix='.at1-cloud-source-', dir=parent) as export_dir:
             candidate = Path(export_dir) / 'SOURCE.zip'
+            # This wrapper owns and cleans both directories, even in CI or a
+            # contributor environment without the workspace's storage runner.
+            export_env = dict(os.environ, AGENT_RUN_DIR=temporary, AGENT_OUT_DIR=export_dir)
             result = subprocess.run([
                 sys.executable, '-B', checkout / 'tools/package_port.py', '--source-only',
                 '--runtime-source', checkout / 'upstream/runtime', '--destination', candidate,
-            ], cwd=checkout, stdout=subprocess.PIPE, check=False)
+            ], cwd=checkout, env=export_env, stdout=subprocess.PIPE, check=False)
             try:
                 receipt = json.loads(result.stdout)
             except (UnicodeError, ValueError) as error:
