@@ -76,12 +76,16 @@ def build(tmp_path_factory):
                             + HASH(evd) + HASH(evd[offset:offset+3]) + evd + TEXT)
         (tmp / (kind + '.at1ru')).write_bytes(payload + HASH(payload))
         (tmp / 'fixture_text_overlay.cpp').write_text(source.replace(retail_elf, digest.hex()))
-        subprocess.run([
+        command = [
             *shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2',
             '-ffunction-sections', '-fdata-sections', '-I' + str(tmp), '-I' + str(NATIVE),
             '-I' + str(RUNTIME / 'include'), ROOT / 'tests/text_source_binding_cpu.cpp',
             NATIVE / 'at1_story_controls.cpp', '-Wl,--gc-sections', '-o', tmp / kind,
-        ], check=True, timeout=90)
+        ]
+        if os.environ.get('AT1_TEXT_SANITIZE') == '1':
+            command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-fno-omit-frame-pointer', '-no-pie']
+        subprocess.run(command, check=True, timeout=90)
     (tmp / 'wrong.elf').write_bytes(elf[:-1])
     (tmp / 'wrong.at1ru').write_bytes(payload + bytes(32))
     return tmp
@@ -96,6 +100,13 @@ def test_scoped_rpk_binding(build, mode):
                              build / ('wrong.elf' if mode == 'elf' else kind + '.elf'), build / 'event'],
                             check=True, text=True, capture_output=True, timeout=10)
     assert result.stdout.strip() == 'PASS ' + mode
+
+
+def test_guest_byte_validation_and_ram_boundaries(build):
+    result = subprocess.run([build / 'normal', 'guest-bytes', build / 'normal.at1ru',
+                             build / 'normal.elf', build / 'event'],
+                            check=True, text=True, capture_output=True, timeout=10)
+    assert result.stdout.strip() == 'PASS guest-bytes'
 
 
 @pytest.mark.parametrize(('payload_name', 'mode'), [

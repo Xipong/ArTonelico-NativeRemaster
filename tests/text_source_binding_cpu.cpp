@@ -3,6 +3,12 @@
 #include <iostream>
 #include <cstdlib>
 
+namespace ps2 {
+alignas(64) std::uint8_t g_ram[kRamSize];
+alignas(64) std::uint8_t g_spr[kScratchpadSize];
+std::uint8_t slow_ld8(std::uint32_t) { std::abort(); }
+}
+
 namespace ps2::at1_text::font_backend {
 bool rasterize(char32_t,const NativeFontConfig &,Tile &,std::string &,NativeGlyphMetrics *,int) {
     std::abort();  // Observe-only fixture has no font backend.
@@ -10,6 +16,34 @@ bool rasterize(char32_t,const NativeFontConfig &,Tile &,std::string &,NativeGlyp
 }
 
 namespace {
+void guest_byte_validation() {
+    using ps2::at1_text::equal_guest;
+    using ps2::at1_text::require;
+    for(unsigned size:{1u,2u,15u,16u,31u,32u,63u,64u,234u,4558u,65536u}) {
+        std::vector<std::uint8_t> bytes(size);
+        for(unsigned i=0;i<size;++i)bytes[i]=std::uint8_t(i*73u+19u);
+        // Dialogue/font data, unaligned starts, and the exact RAM end.
+        for(auto address:{0x100000u,0x100001u,0x644ef0u,ps2::kRamSize-size}) {
+            auto *guest=ps2::g_ram+address;
+            std::copy(bytes.begin(),bytes.end(),guest);
+            require(equal_guest(address,bytes),"matching source bytes refused");
+            for(auto offset:{0u,size/2,size-1}) {
+                guest[offset]^=0x80u;
+                require(!equal_guest(address,bytes),"changed source byte accepted");
+                guest[offset]^=0x80u;
+                require(equal_guest(address,bytes),"restored source bytes refused");
+            }
+        }
+        require(!equal_guest(0xfffffu,bytes),"low RAM boundary bypassed");
+        require(!equal_guest(ps2::kRamSize-size+1,bytes),"RAM end crossed");
+        for(auto address:{ps2::kRamSize,0x70000000u,0x80100000u,0xa0100000u,0xffffffffu})
+            require(!equal_guest(address,bytes),"non-direct or wrapping RAM accepted");
+    }
+    const std::span<const std::uint8_t> empty;
+    require(equal_guest(0x100000u,empty) && equal_guest(ps2::kRamSize-1,empty),"empty RAM span refused");
+    require(!equal_guest(0xfffffu,empty) && !equal_guest(ps2::kRamSize,empty) &&
+            !equal_guest(0x70000000u,empty),"empty span bypassed address bounds");
+}
 std::vector<std::string> named_reads;
 std::vector<std::uint8_t> member;
 std::string mode;
@@ -26,6 +60,11 @@ int main(int argc, char **argv) try {
     using namespace ps2::at1_text;
     require(argc==5,"MODE PACKAGE ELF EVENT required");
     mode=argv[1];
+    if(mode=="guest-bytes") {
+        guest_byte_validation();
+        std::cout<<"PASS "<<mode<<'\n';
+        return 0;
+    }
     const auto elf=read_file(argv[3],16u<<20);
     auto evd=read_file(argv[4],1u<<20);
     if(mode=="drift") evd[4]^=1;  // Outside either translated span.
