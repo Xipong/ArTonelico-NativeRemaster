@@ -1,5 +1,6 @@
 #include "ps2/generated.hpp"
 #include "at1_widescreen.hpp"
+#include "at1_effect_graph_cut.hpp"
 #include "gs/gif.hpp"
 #include "gs/gs.hpp"
 #include "gs/gpu/gpu.hpp"
@@ -86,6 +87,8 @@ void draw(const State &s,const Vertex *v,int count) {
 }
 bool draw_title_sprite(const State &, const Vertex *, int) { unexpected(); }
 void consume_title_sprite(const State &, const Vertex *) { unexpected(); }
+bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t>) { unexpected(); }
+bool pull_native_capture_page(std::uint8_t *, unsigned, unsigned) { unexpected(); }
 void load_clut(std::uint64_t,std::uint64_t) {}
 void image_begin(const State &) { unexpected(); }
 void image_data(const std::uint8_t *,std::size_t) { unexpected(); }

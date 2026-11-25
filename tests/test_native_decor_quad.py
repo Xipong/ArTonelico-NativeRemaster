@@ -40,7 +40,16 @@ def test_real_decor_quad_packets(composed, tmp_path):
     selector = src(final, '0016')
     entries = re.search(r'const std::uint16_t entries_0016\[4096\] = \{.*?\n\};', selector, re.S)
     assert entries
-    assert body(selector, 0x15873c, 0x15884c) == body(src(raw, '0016'), 0x15873c, 0x15884c)
+    projection = body(src(raw, '0016'), 0x15873c, 0x15884c)
+    assert body(src(stages['widescreen'], '0016'), 0x15873c, 0x15884c) == projection
+    # The later authored-effect stage guards only the original VU math. The
+    # final consumer must keep that exact hook, its SQ, and every other byte.
+    start = projection.index('    vu::mulabc4<0>(c.vu0, 15u, 20u, c.vu0.vf[4].w[0]);\n')
+    end = projection.index('    st128((c.r[14].w[0]) & ~15u, c.vu0.vf[6]);\n', start)
+    expected = (projection[:start] + '    if (!ps2::at1_effect_graph_cut::reuse_projected_vertex(c)) {\n' +
+                ''.join('    ' + line for line in projection[start:end].splitlines(keepends=True)) +
+                '    }\n' + projection[end:])
+    assert body(selector, 0x15873c, 0x15884c) == expected
     hwdraw = (RT/'src/gs/gpu/hwdraw.cpp').read_text()
     helpers = []
     for signature in ('float f(std::uint32_t u)', 'float scene_project_x(float x)',
