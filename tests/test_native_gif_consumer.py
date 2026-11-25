@@ -12,7 +12,7 @@ def test_actual_gif_consumer_boundary():
     gif = (ROOT / 'upstream/runtime/runtime/src/gs/gif.cpp').read_text()
     body = scope(gif, 'struct Path {') + ';\n'
     body += 'template<typename Sink>\n' + scope(gif, 'void walk(Path &p,')
-    method = scope(gif, 'bool native_packet(const std::uint8_t *data,')
+    method = scope(gif, 'unsigned native_packet(const std::uint8_t *data,')
     source = (ROOT / 'tests/native_gif_consumer_cpu.cpp').read_text()
     source = source.replace('/* ACTUAL_WALK */', body).replace('/* ACTUAL_CLAIM */', method)
     with tempfile.TemporaryDirectory() as tmp:

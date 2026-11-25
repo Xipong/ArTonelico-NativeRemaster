@@ -58,11 +58,8 @@ void walk(Path &p, const std::uint8_t *data, std::uint32_t qwc, Sink &sink) {
             // Replacement belongs at the real GIF consumer, AFTER the game has
             // performed packet accounting, DMA and packet-bank rotation. Never
             // reconstruct or retain fragmented packets on the native side.
-            if constexpr (requires { sink.native_packet(data, qwc); }) {
-                const auto n = at1::native_packets::packet_qwc(q.d[0], q.d[1]);
-                if (n && qwc-i < n) {
-                    if(q.d[1]==at1::native_packets::caption_regs)at1::native_ui::packet_consumer::invalidate();
-                } else if(n && sink.native_packet(data + static_cast<std::size_t>(i)*16,n)) {
+            if constexpr (requires { sink.native_packet(data,qwc,q); }) {
+                if (const auto n=sink.native_packet(data + static_cast<std::size_t>(i)*16,qwc-i,q)) {
                     p.active = false;
                     p.loop = p.nloop;
                     p.reg = 0;
@@ -182,21 +179,25 @@ struct GsSink {
         scene_claim=nullptr;if(!scene||remaining<7)return;
         for(unsigned i=0;i<scene->count;++i)if(data==scene->stream.data()+scene->claims[i].offset){scene_claim=&scene->claims[i];return;}
     }
-    bool native_packet(const std::uint8_t *data, std::uint32_t qwc) {
+    unsigned native_packet(const std::uint8_t *data,std::uint32_t remaining,const Reg128 &tag) {
+        const auto qwc=at1::native_packets::packet_qwc(tag.d[0],tag.d[1]);
+        if (!qwc) return 0;
+        if (remaining<qwc) {
+            if(tag.d[1]==at1::native_packets::caption_regs)at1::native_ui::packet_consumer::invalidate();
+            return 0;
+        }
         // Only a sealed claim at this exact real tag boundary may draw. Claims
         // cannot be stolen by identical packets elsewhere in the same batch.
-        if (path != 3 || !native_batch) return false;
+        if (path != 3 || !native_batch) return 0;
         const auto consume = at1::native_ui::packet_consumer::consume.load();
-        if (!consume) return false;
+        if (!consume) return 0;
         for(const auto &claim:native_claims)
             if(claim.qwc==qwc && data==native_batch+claim.offset) {
-                std::uint64_t regs;
-                std::memcpy(&regs,data+8,sizeof regs);
-                const auto pair=regs==at1::native_packets::caption_regs ? hud.caption(data) : std::nullopt;
+                const auto pair=tag.d[1]==at1::native_packets::caption_regs ? hud.caption(data) : std::nullopt;
                 at1::hud_packets::Scope scope(pair?&*pair:nullptr);
-                return consume(claim.token,{data,std::size_t(qwc)*16});
+                return consume(claim.token,{data,std::size_t(qwc)*16}) ? qwc : 0;
             }
-        return false;
+        return 0;
     }
     void tag(const Path &p, const Reg128 &q) {
         hud.clear(); // a HUD pair never spans a new tag or an intervening PRE
