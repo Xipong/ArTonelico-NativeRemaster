@@ -291,8 +291,11 @@ def test_current_pipeline_preserves_real_callbacks(composed):
     report['actual_text_ui_prompt_battle_name_callbacks'] = 'PASS'
     assert final['unit_0000.cpp'].count('session().prepare(c)') == 1
     assert final['unit_0000.cpp'].count('session().finish(c)') == 1
-    assert final['unit_0000.cpp'].count('L_001037F0:\n'
-        '    if (ps2::at1_native_lzr::decode_tokens(c)) { goto L_001039AC; }\n') == 1
+    for pc, continuation in modules['resource'].LZR_CONTINUATIONS.items():
+        assert final['unit_0000.cpp'].count(f'L_{pc:08X}:\n') == 1
+        assert final['unit_0000.cpp'].count(
+            f'ps2::at1_native_lzr::decode(c, ps2::at1_native_lzr::Continuation::{continuation})') == 1
+    assert 'L_0010397C:\n' not in final['unit_0000.cpp']
     expected_resource_hooks = {
         '001003C0', '00102298', '0010243C', '001037F0', '0010694C',
         '00125C00', '00126790', '00127F08', '00128728', '0014EFE4',

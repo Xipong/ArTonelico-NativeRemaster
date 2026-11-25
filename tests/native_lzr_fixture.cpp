@@ -11,28 +11,68 @@
 #include "ps2/mmi.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <fstream>
 #include <iostream>
 #include <random>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 using namespace ps2;
 static void require(bool ok, const std::string &what) { if (!ok) throw std::runtime_error(what); }
-struct Calls { unsigned allocations{}, frees{}, preempts{}, watches{}; };
+struct Calls { unsigned allocations{}, frees{}, preempts{}, watches{}, diagnostics{}; };
 static Calls calls;
 static std::uint64_t native_tokens{}, native_bytes{}, checkpoints{}, cases{}, guard_cases{};
 static std::string context;
+static Cpu *running = nullptr;
+struct Access {
+    char kind;
+    unsigned address, value;
+    int budget;
+    std::array<std::uint64_t,12> registers;
+    bool operator==(const Access &) const = default;
+};
+static std::vector<Access> accesses;
+static std::set<unsigned> resumed;
+static unsigned routed_cases{}, diagnostic_cases{};
+constexpr unsigned kMapped = 0x10000000, kMappedBytes = 65536;
+static std::array<std::uint8_t,kMappedBytes> mapped{};
+static unsigned side_effect_read = 0;
+static bool yield_at_preempt = true;
+static unsigned event_write_address = 0;
+static void observe(char kind, unsigned address, unsigned value) {
+    require(running, "memory event without active CPU");
+    Access event{kind,address,value,running->budget,{}};
+    unsigned index = 0;
+    for (unsigned reg : {4u,7u,8u,9u,10u,11u,12u,13u,14u,15u,29u,31u})
+        event.registers[index++] = running->r[reg].d[0];
+    accesses.push_back(event);
+}
+template<class T> static T mapped_read(unsigned address) {
+    require(address >= kMapped && address-kMapped <= mapped.size()-sizeof(T), "mapped read extent");
+    T value; std::memcpy(&value,mapped.data()+address-kMapped,sizeof value);
+    observe('r',address,static_cast<unsigned>(value));
+    if (address == side_effect_read) ++mapped[address-kMapped];
+    return value;
+}
+template<class T> static void mapped_write(unsigned address, T value) {
+    require(address >= kMapped && address-kMapped <= mapped.size()-sizeof(T), "mapped write extent");
+    observe('w',address,static_cast<unsigned>(value));
+    std::memcpy(mapped.data()+address-kMapped,&value,sizeof value);
+}
 namespace ps2 {
 Cpu g_cpu{};
 std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
 bool g_watch_on = false;
 std::uint32_t g_watch_base{}, g_watch_end{};
-void watch_hit(std::uint32_t, std::uint32_t, const char *) { ++calls.watches; }
-#define SLOW(T,N) T slow_ld##N(std::uint32_t){throw std::runtime_error("slow read");} \
-    void slow_st##N(std::uint32_t,T){throw std::runtime_error("slow write");}
+void watch_hit(std::uint32_t address, std::uint32_t value, const char *) {
+    ++calls.watches; observe('W',address,value);
+}
+#define SLOW(T,N) T slow_ld##N(std::uint32_t address){return mapped_read<T>(address);} \
+    void slow_st##N(std::uint32_t address,T value){mapped_write(address,value);}
 SLOW(std::uint8_t,8) SLOW(std::uint16_t,16) SLOW(std::uint32_t,32) SLOW(std::uint64_t,64)
 void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error("slow128");}
 void slow_st128(std::uint32_t,const Reg128&){throw std::runtime_error("slow128");}
@@ -40,15 +80,26 @@ std::uint32_t mfc0(Cpu &c, unsigned reg, unsigned) { return c.cop0[reg]; }
 void set_interrupts(Cpu &c, bool enabled) {
     if (enabled) c.cop0[12] |= 0x10000; else c.cop0[12] &= ~0x10000;
 }
-bool preempt(Cpu &) { ++calls.preempts; return true; }
+bool preempt(Cpu &c) {
+    ++calls.preempts;observe('P',event_write_address,0);
+    if(event_write_address)g_ram[event_write_address]^=0x11;
+    if(yield_at_preempt)return true;
+    c.budget=47; // a due event/refill can keep the same task running
+    return false;
+}
 }
 static void witness(unsigned pc) {
     if (pc == 0x100388) ++calls.allocations;
     if (pc == 0x1003c0) ++calls.frees;
 }
-static bool observe_native_tokens(Cpu &c) {
+static void report_diagnostic(Cpu &c) {
+    ++calls.diagnostics;
+    observe('D',c.r[4].w[0],0);
+    c.pc = c.r[31].w[0];
+}
+static at1_native_lzr::Result observe_native_tokens(Cpu &c, at1_native_lzr::Continuation from) {
     const auto before = c.r[7].w[0], output = c.r[11].w[0];
-    const auto done = at1_native_lzr::decode_tokens(c);
+    const auto done = at1_native_lzr::decode(c, from);
     native_tokens += c.r[7].w[0] - before;
     native_bytes += c.r[11].w[0] - output;
     return done;
@@ -86,6 +137,8 @@ struct Stream {
 };
 static Cpu initial(const Stream &stream, int budget) {
     std::copy(baseline.begin(), baseline.end(), g_ram);
+    std::fill_n(g_spr,kScratchpadSize,0);
+    mapped.fill(0); side_effect_read=0;
     const auto encoded = stream.encode(); std::copy(encoded.begin(), encoded.end(), g_ram + kSource);
     Cpu c{};
     for (unsigned i = 0; i < 32; ++i) {
@@ -126,21 +179,38 @@ static Calls paired(Cpu &c, unsigned stop = kReturn, unsigned depth = 0) {
     Calls total;
     for (unsigned turn = 0;; ++turn) {
         require(turn < 20000, context + " continuation loop");
+        resumed.insert(c.pc);
         std::copy_n(g_ram, kRamSize, before_ram.begin());
-        Cpu expected = c; calls = {};
+        std::array<std::uint8_t,kScratchpadSize> before_scratch, expected_scratch;
+        std::copy_n(g_spr,kScratchpadSize,before_scratch.begin());
+        const auto before_mapped = mapped;
+        Cpu expected = c; calls = {}; accesses.clear(); running=&expected;
         original::dispatch(expected, turn ? 0 : depth);
         const auto original_calls = calls;
+        const auto original_accesses = accesses;
+        const auto expected_mapped = mapped;
+        std::copy_n(g_spr,kScratchpadSize,expected_scratch.begin());
         std::copy_n(g_ram, kRamSize, expected_ram.begin());
-        std::copy(before_ram.begin(), before_ram.end(), g_ram); calls = {};
+        std::copy(before_ram.begin(), before_ram.end(), g_ram);
+        std::copy(before_scratch.begin(),before_scratch.end(),g_spr);
+        mapped=before_mapped; calls = {}; accesses.clear(); running=&c;
         native::dispatch(c, turn ? 0 : depth);
         equal_cpu(expected, c);
         if (std::memcmp(g_ram, expected_ram.data(), kRamSize)) {
             const auto where = std::mismatch(expected_ram.begin(), expected_ram.end(), g_ram).first - expected_ram.begin();
             throw std::runtime_error(context + " full RAM mismatch " + std::to_string(where));
         }
+        require(std::equal(expected_scratch.begin(),expected_scratch.end(),g_spr),context+" scratchpad mismatch");
+        require(mapped==expected_mapped,context+" mapped destination mismatch");
+        if (accesses != original_accesses) {
+            std::size_t at=0;
+            while(at<accesses.size() && at<original_accesses.size() && accesses[at]==original_accesses[at]) ++at;
+            throw std::runtime_error(context+" ordered memory/callback mismatch at "+std::to_string(at));
+        }
         require(!std::memcmp(&calls, &original_calls, sizeof calls), context + " boundary calls changed");
         total.allocations += calls.allocations; total.frees += calls.frees;
         total.preempts += calls.preempts; total.watches += calls.watches;
+        total.diagnostics += calls.diagnostics;
         checkpoints += calls.preempts;
         if (c.pc == stop) break;
         c.pc &= ~kUnwind;
@@ -215,6 +285,153 @@ static void guards() {
         g_watch_on = false; ++guard_cases;
     }
 }
+
+static void routed(Cpu &c, unsigned depth=0) {
+    paired(c,0x103a80,depth);
+    ++routed_cases; ++cases;
+}
+
+static void general_engine() {
+    // Every flag phase and token kind must work with ordered watch delivery,
+    // including a yield in the middle of the final token's copy/fill run.
+    for (unsigned phase=0;phase<4;++phase) for (unsigned kind=0;kind<4;++kind) {
+        Stream stream; stream.run(16);
+        while ((stream.modes.size()&3)!=phase) stream.literal(0x52);
+        if (kind==0) stream.literal(0x93);
+        if (kind==1) stream.run(11,0x61);
+        if (kind==2) stream.fill(11,0xa5);
+        if (kind==3) stream.reference(3,11);
+        stream.literal(0x29);
+        for (int budget:{0,20000}) {
+            auto c=leaf(stream,budget);
+            g_watch_on=true;g_watch_base=kDestination;g_watch_end=kDestination+stream.expected.size();
+            context="watched phase="+std::to_string(phase)+" kind="+std::to_string(kind);
+            routed(c);g_watch_on=false;
+        }
+    }
+
+    for(bool watched:{false,true}) {
+        Stream stream;stream.run(31);stream.fill(31);stream.reference(3,15);stream.literal(0x51);
+        auto c=leaf(stream,0);
+        yield_at_preempt=false;event_write_address=kSource+18;
+        g_watch_on=watched;g_watch_base=kDestination;g_watch_end=kDestination+stream.expected.size();
+        context="due-event mutation and refill without unwind";routed(c);
+        g_watch_on=false;yield_at_preempt=true;event_write_address=0;
+    }
+
+    Stream stream; stream.run(16,0x41);stream.fill(7,0x96);stream.reference(3,7);stream.literal(0x5a);
+    const auto encoded=stream.encode();
+    // Keep the same descriptor contract with scratchpad-backed source/output.
+    {
+        auto c=leaf(stream,0);
+        std::copy(encoded.begin(),encoded.end(),g_spr+0x100);
+        c.r[16].d[0]=kScratchpadBase+0x100;
+        st32(kFrame,kScratchpadBase+0x800);
+        st32(kFrame+8,kScratchpadBase+0x110);
+        st32(kFrame+16,kScratchpadBase+0x110+(stream.modes.size()+3)/4);
+        g_watch_on=true;g_watch_base=kScratchpadBase+0x800;g_watch_end=g_watch_base+stream.expected.size();
+        context="scratchpad source/output and watches";routed(c);g_watch_on=false;
+        require(std::equal(stream.expected.begin(),stream.expected.end(),g_spr+0x800),"scratchpad independent output");
+    }
+    // Mapped handlers represent observable I/O. Compare the complete ordered
+    // read/write log, including CPU scratch/cursors/budget at each callback.
+    for (unsigned route=0;route<3;++route) for (int budget:{0,20000}) {
+        auto c=leaf(stream,budget);
+        if(route!=1) {
+            std::copy(encoded.begin(),encoded.end(),mapped.begin()+0x100);
+            c.r[16].d[0]=kMapped+0x100;
+            st32(kFrame+8,kMapped+0x110);
+            st32(kFrame+16,kMapped+0x110+(stream.modes.size()+3)/4);
+        }
+        if(route!=0)st32(kFrame,kMapped+0x1000);
+        if(route==2) {
+            std::memcpy(mapped.data()+0x4000,g_ram+kFrame,24);
+            c.r[4].d[0]=kMapped+0x4000;
+        }
+        context="mapped source/output/descriptor route="+std::to_string(route);routed(c);
+        const auto *output=route==0?g_ram+kDestination:mapped.data()+0x1000;
+        require(std::equal(stream.expected.begin(),stream.expected.end(),output),"mapped independent output");
+    }
+    {
+        Stream changing;changing.run(16,0x41);changing.reference(1,7);
+        auto c=leaf(changing,0);
+        const auto bytes=changing.encode();
+        std::copy(bytes.begin(),bytes.end(),mapped.begin()+0x100);
+        c.r[16].d[0]=kMapped+0x100;
+        st32(kFrame+8,kMapped+0x110);
+        st32(kFrame+16,kMapped+0x111);
+        side_effect_read=kMapped+0x100+bytes.size()-1;
+        context="backreference low byte changes between its two mapped reads";routed(c);
+        require(ld32(kFrame+4)==24,"side-effecting second read selects eight copies");
+        side_effect_read=0;
+    }
+    // A literal run's next input can be overwritten by its previous output.
+    {
+        Stream overlap;overlap.run(8,0x41);
+        auto c=leaf(overlap,0);
+        const auto payload=kSource+17;
+        st32(kFrame,payload+2);
+        context="forward overlapping literal input/output";routed(c);
+        require(std::all_of(g_ram+payload+2,g_ram+payload+10,[](auto b){return b==0x41;}),"overlapping run is byte ordered");
+    }
+    // Output changes the next flag in-place: the next token becomes a run.
+    {
+        Stream alias;alias.modes={0,0};alias.payload={0x10,2,'A','B'};alias.expected.resize(3);
+        auto c=leaf(alias,0);st32(kFrame,kSource+16);
+        context="output aliases reloaded flags";routed(c);
+        require(ld32(kFrame+4)==3 && g_ram[kSource+16]==0x10 && g_ram[kSource+17]=='A' && g_ram[kSource+18]=='B',"flag alias changes next token");
+    }
+    // The loop reads its descriptor each time. The first output extends the
+    // token count from one to two; the second leaves that count unchanged.
+    {
+        Stream alias;alias.modes={0};alias.payload={4,0};alias.expected.resize(2);
+        auto c=leaf(alias,0);st32(kFrame,kFrame+12);
+        context="output extends descriptor token count";routed(c);
+        require(ld32(kFrame+4)==2 && ld32(kFrame+12)==4,"descriptor reload after alias");
+    }
+    for(unsigned distance:{0u,4u}) {
+        Stream odd;odd.modes={3};odd.payload={std::uint8_t(distance>>4),std::uint8_t((distance<<4)|7)};odd.expected.resize(7);
+        auto c=leaf(odd,0);
+        for(unsigned i=0;i<16;++i)g_ram[kDestination-4+i]=std::uint8_t(0x61+i);
+        context="zero/before-output backreference distance="+std::to_string(distance);routed(c);
+    }
+    {
+        Stream unusual;unusual.run(9);unusual.fill(9);unusual.reference(2,7);
+        auto c=leaf(unusual,0);
+        c.r[16].d[0]=0xf0000000; // not the wrapper ABI: leaf consumes descriptor
+        c.r[17].d[0]=0xf0000000;c.r[18].d[0]=0;
+        std::memcpy(g_ram+kSource,"BAD!",4);
+        st32(0x1037f0,0); // original compiled code does not execute patched RAM
+        context="non-wrapper caller and non-LZR header";routed(c);
+    }
+    for(unsigned bits:{0u,3u,0xffffffffu,0x80000000u}) {
+        Stream odd;odd.literal(0x72);
+        auto c=leaf(odd,0);st32(kFrame+12,bits);
+        context="zero/odd/negative descriptor bit count="+std::to_string(bits);routed(c);
+    }
+    // Direct dispatch to the first fill store is a real exported AOT entry,
+    // distinct from the saved continuation after an already published byte.
+    {
+        Stream fill;fill.fill(7,0x67);
+        auto c=leaf(fill,0,true);c.pc=0x103900;c.r[10].d[0]+=2;
+        c.r[12].d[0]=7;c.r[13].d[0]=0;c.r[14].d[0]=0x67;c.r[15].d[0]=1;
+        context="direct fill entry";routed(c);
+    }
+    // Invalid masks still call the original diagnostic through its original
+    // depth/unwind edge. They do not throw or silently become a valid token.
+    constexpr std::uint64_t invalid[]{5,6,7,9,10,11,13,17,31,33,47,49,65,127,129,193,0xffffffffu,1ull<<63};
+    for(auto flag:invalid) for(unsigned depth:{0u,kMaxDepth}) {
+        Stream odd;odd.literal(0x72);
+        auto c=leaf(odd,0,true);c.r[9].d[0]=c.r[15].d[0]=flag;
+        context="diagnostic mask="+std::to_string(flag);
+        const auto result=paired(c,0x103a80,depth);
+        require(result.diagnostics==1,"exact diagnostic callback count");
+        ++diagnostic_cases;++cases;
+    }
+    for(unsigned pc:{0x1037f0u,0x1038c8u,0x103900u,0x103904u,0x10394cu,0x103974u})
+        require(resumed.contains(pc),"missing original serialized continuation "+std::to_string(pc));
+}
+
 int main(int argc, char **argv) { try {
     require(argc == 2, "ELF argument");
     std::ifstream file(argv[1], std::ios::binary | std::ios::ate);
@@ -295,13 +512,16 @@ int main(int argc, char **argv) { try {
     Stream watched; watched.run(255); watched.fill(255); watched.reference(1, 15);
     g_watch_on = true; g_watch_base = kDestination; g_watch_end = kDestination + watched.expected.size();
     const auto tokens_before_watch = native_tokens;
-    context = "watched original fallback"; compare_leaf(watched, 20000);
-    require(native_tokens == tokens_before_watch, "watched native access"); g_watch_on = false;
+    context = "watched native token engine"; compare_leaf(watched, 20000);
+    require(native_tokens > tokens_before_watch, "watched native execution"); g_watch_on = false;
     context = "transactional guards"; guards();
+    general_engine();
     std::cout << "{\"cases\":" << cases << ",\"guard_cases\":" << guard_cases
               << ",\"backreference_combinations\":" << 4095 * 16
               << ",\"native_tokens\":" << native_tokens << ",\"native_bytes\":" << native_bytes
               << ",\"preemption_checkpoints\":" << checkpoints
+              << ",\"routed_cases\":" << routed_cases << ",\"diagnostic_cases\":" << diagnostic_cases
+              << ",\"ordered_memory_and_callbacks_equal\":true,\"serialized_continuations_equal\":true"
               << ",\"full_cpu_and_ram_equal\":true,\"original_allocator_and_free\":true,\"game_launched\":false}\n";
     return 0;
 } catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }
