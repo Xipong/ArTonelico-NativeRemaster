@@ -426,6 +426,72 @@ void background(const Path &root) {
     const auto read=c.stats().dds_read_bytes;
     check(!c.lookup(f.c.request) && c.stats().dds_read_bytes==read,"corrupt background image retried");
 }
+void background_pressure(const Path &root) {
+    using namespace std::chrono_literals;
+    Fixture f(root);
+    constexpr std::size_t payload=256*256;
+    save(f.hd/(f.ka+".dds"),dds(0x51,256));
+    save(f.hd/(f.kb+".dds"),dds(0x52,256));
+    Consumer c(locate,payload);
+    c.configure(f.hd.string(),{},{},Consumer::UserHdLoading::background);
+    const auto await=[&](const auto &complete,const auto &frame) {
+        const auto deadline=std::chrono::steady_clock::now()+3s;
+        while (!complete() && std::chrono::steady_clock::now()<deadline) {
+            frame();
+            c.publish_ready();
+            std::this_thread::sleep_for(1ms);
+        }
+        check(complete(),"background pressure fixture exceeded its worker deadline");
+    };
+    f.a.feed(c);check(!c.lookup(f.a.request),"cold first image did not queue");
+    await([&] { return c.stats().streamed==1; },[] {});
+    f.a.feed(c);
+    const std::weak_ptr<const Image> first=c.lookup(f.a.request);
+    check(!first.expired() && first.use_count()==1,"fixture must not pin its rendered payload");
+    // The GPU arena can own copied bytes without retaining the Image. Both
+    // sources stay on screen, but their optional replacements do not fit
+    // together. A ready job must not turn the visible first image back into
+    // its original while selecting the second, then reverse that next frame.
+    const auto visible=[&] {
+        f.a.feed(c);
+        const auto image=c.lookup(f.a.request);
+        check(image && image==first.lock(),"visible streamed image flickered back to its original");
+    };
+    const auto deferred=[&] {
+        f.b.feed(c);
+        check(!c.lookup(f.b.request),"working set admitted an over-budget optional image");
+        const auto original=c.snapshot(f.b.request);
+        check(original && original->source.layer==OverrideLayer::none,
+              "deferred optional image refused its coherent original snapshot");
+    };
+    worker_probe::Pause pause(payload);
+    visible();deferred();
+    check(worker_probe::entered.try_acquire_for(3s),"second DDS did not pause before payload intake");
+    c.publish_ready(); // completes the source frame while B is still pending
+    for (unsigned blank=0;blank<3;++blank) c.publish_ready();
+    pause.resume();
+    // I/O now completes during empty Vblanks, without new draw lookups. The
+    // retained source is still visible and must keep its working set.
+    await([&] { return c.stats().dds_read_bytes==2*(128+payload); },[] {});
+    check(!first.expired() && c.stats().evict==0 && c.stats().load==1 && c.stats().cachebytes==payload,
+          "frame publication evicted an image used by the source frame");
+    const auto reads=c.stats().dds_read_bytes;
+    for (unsigned frame=0;frame<16;++frame) {
+        if (frame%2) { visible();deferred(); }
+        else { deferred();visible(); }
+        c.publish_ready();
+        std::this_thread::sleep_for(1ms);
+    }
+    check(c.stats().dds_read_bytes==reads && c.stats().evict==0,
+          "stable over-budget working set repeatedly reread or evicted DDS images");
+    // Once the scene stops using the first image, normal LRU admission must
+    // recover without reconfiguration or retaining an unbounded working set.
+    await([&] { return c.stats().streamed==2; },[&] { f.b.feed(c);c.lookup(f.b.request); });
+    f.b.feed(c);
+    const auto second=c.lookup(f.b.request);
+    check(second && second->blocks[0]==0x52 && first.expired() && c.stats().evict==1 &&
+          c.stats().cachebytes==payload,"unused prior-scene image blocked bounded cache recovery");
+}
 void corrupt(const Path &root) {
     Fixture f(root);Consumer c(locate);
     save(f.ru/(f.ka+".dds"),Bytes{1,2,3});
@@ -873,6 +939,7 @@ int main(int argc,char **argv) {
         else if (mode=="localization-startup") localization_startup(root);
         else if (mode=="localization-aliases") localization_aliases(root);
         else if (mode=="background") background(root);
+        else if (mode=="background-pressure") background_pressure(root);
         else if (mode=="corrupt") corrupt(root);
         else if (mode=="pressure") pressure(root);
         else if (mode=="palette") palette(root);
