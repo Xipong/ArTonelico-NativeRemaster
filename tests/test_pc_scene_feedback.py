@@ -1,6 +1,6 @@
 """Real scene_batch ordering/rollback and identity admission with inert GPU stubs."""
 from pathlib import Path
-import subprocess,tempfile,os,unittest
+import subprocess,tempfile,os,shlex,unittest
 from test_pc_scene_sprite_owner import RUNTIME_INCLUDE, portrait_state, portrait_types, scope
 ROOT=Path(__file__).resolve().parents[1]
 def source():
@@ -19,6 +19,7 @@ def source():
 #include <span>
 #include <vector>
 #include "at1_hud_packets.hpp"
+#include "at1_battle_numbers.hpp"
 #include "sprite_texture_bounds.hpp"
 #include "scene_bank_copy.hpp"
 #include "scene_feedback_apron.hpp"
@@ -86,7 +87,7 @@ class Test(unittest.TestCase):
   with tempfile.TemporaryDirectory() as d:
    p=Path(d);(p/'t.cpp').write_text(code)
    gpu = ROOT/'upstream/runtime/runtime/src/gs/gpu'
-   subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-no-pie','-I'+str(gpu),'-I'+str(RUNTIME_INCLUDE),str(p/'t.cpp'),'-o',str(p/'t')],check=True)
+   subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-fsanitize=address,undefined','-no-pie','-I'+str(gpu),'-I'+str(RUNTIME_INCLUDE),str(p/'t.cpp'),'-o',str(p/'t')],check=True)
    subprocess.run([str(p/'t')],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
  def test_snapshot_handoff(self):
   s=(ROOT/'upstream/runtime/runtime/src/gs/gpu/gpu.cpp').read_text()
@@ -106,9 +107,11 @@ class Test(unittest.TestCase):
 #include <span>
 #include <cassert>
 #include "at1_hud_packets.hpp"
+#include "at1_battle_numbers.hpp"
 #include "at1_q38_source.hpp"
 using WGPUTexture=void*;using WGPUTextureView=void*;
 namespace q38_source=ps2::q38_source;
+namespace battle_numbers=::at1::battle_numbers;
 namespace hw {
 """+portrait_types(h)+scope(h,'struct SceneBatch {')+""";
 bool seen=false,frozen=false,requires_mip=false,ordinals_valid=false;
@@ -117,6 +120,7 @@ std::vector<ScenePortrait> tickets;
 std::vector<unsigned> sprite_ids;
 void scene_position(unsigned p){assert(p==0);}
 void scene_batch(const SceneBatch&b,bool mip,unsigned hd,std::span<const unsigned>){
+ if(b.battle_percent) std::abort(); // This fixture admits no battle-number material.
  seen=true;frozen=b.frozen_snapshot;requires_mip=mip;ordinals_valid=b.portrait_ordinals_valid;
  fringe=b.fringe?b.fringe->neighbour:~0u;
  tickets.assign(b.portraits.begin(),b.portraits.end());assert(hd==~0u&&b.frame==42);
@@ -155,7 +159,8 @@ struct {bool batch=false; hw::TitleLayer batch_layer{};} g_title_backdrop;
 unsigned g_serial=0;
 unsigned title_material(unsigned){std::abort();}
 bool rewrite_prims=false,rewrite_setups=false;
-unsigned plan_hd(unsigned count,unsigned *prims){
+unsigned plan_hd(unsigned count,unsigned *prims,battle_numbers::ScenePercent *percent=nullptr){
+ if(percent && percent->frame) std::abort();
  if(rewrite_prims)*prims=count-1;
  if(rewrite_setups)b.setups.resize(b.setups.size()+kSetupWords);
  return ~0u;
@@ -223,6 +228,6 @@ int main(){
 """
   with tempfile.TemporaryDirectory() as d:
    p=Path(d);(p/'t.cpp').write_text(code)
-   subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-no-pie','-I'+str(RUNTIME_INCLUDE),str(p/'t.cpp'),'-o',str(p/'t')],check=True)
+   subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-fsanitize=address,undefined','-no-pie','-I'+str(RUNTIME_INCLUDE),str(p/'t.cpp'),'-o',str(p/'t')],check=True)
    subprocess.run([str(p/'t')],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
 if __name__=='__main__':unittest.main()
