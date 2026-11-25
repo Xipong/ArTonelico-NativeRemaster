@@ -141,6 +141,7 @@ void draw(const State &s,const Vertex *v,int count) {
     if (strips_run && ordinary==13 && mutation==7) assert(s.ctx[0].alpha==0x48);
     ++ordinary;
 }
+bool draw_authored_rgb24_band(const State &,const Vertex *,std::span<const std::uint8_t>){std::abort();}
 bool prepare_title(const State &,const title::Plan &p) {
     assert(!accepted_id && !ordinary && !uploads);
     if (strips_run) {
