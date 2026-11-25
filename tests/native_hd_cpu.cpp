@@ -396,7 +396,81 @@ void resident(const std::filesystem::path &root) {
     check(fake::word(g_data,word_offset)==0xfedcba98 && fake::arena_upload_bytes-byte0==size &&
           !g_texture_resident.used && g_texture_resident.entries.empty(),"rollover was not bounded by the submit");
     verify(0xfedcba98,false,0);verify(0xfedcba98,true,0);
+
+    // Real startup localization aliases can have different DDS geometry while
+    // sharing the same immutable BC payload. Keep both descriptors, but fit
+    // their bytes into a resident pool that holds only one image.
+    const auto aliases=root.parent_path()/(root.filename().string()+"-aliases");
+    std::filesystem::create_directory(aliases);
+    auto first=s, second=source(PSMT8,5,4,0,0,0,0,512), third=source(PSMT8,5,4,0,0,0,0,768);
+    second.bytes[0]^=7;third.bytes[0]^=11;
+    feed_source(first);const auto first_key=expected(first);
+    feed_source(second);const auto second_key=expected(second);
+    feed_source(third);const auto third_key=expected(third);
+    check(first_key!=second_key && first_key!=third_key && second_key!=third_key,"alias source identities collapsed");
+    save(aliases/(first_key+".dds"),dds(128,64));
+    save(aliases/(second_key+".dds"),dds(64,128));
+    save(aliases/(third_key+".dds"),dds(256,32));
+    g_hd.configure({},aliases.string());g_hd.prepare_localization();
+    feed_source(first);const auto first_image=g_hd.lookup(first.request);
+    feed_source(second);const auto second_image=g_hd.lookup(second.request);
+    feed_source(third);const auto third_image=g_hd.lookup(third.request);
+    check(first_image && second_image && third_image && first_image!=second_image &&
+          first_image->blocks.data()==second_image->blocks.data() &&
+          first_image->blocks.data()==third_image->blocks.data(),"locale aliases did not share immutable blocks");
+    g_texture_resident.clear_entries();
+    g_texture_resident.capacity=data.size()-128;
+    const auto alias_plan=[&](Source source,unsigned width,unsigned height) {
+        // Both original uploads were completed above. Do not insert a submit
+        // between these two material plans: their cold alias is same-frame.
+        s=std::move(source);st.ctx[0].tex0=s.request.tex0;st.texa=s.request.texa;
+        make_setup(st,0x110,w);
+        const auto descriptor=plan();
+        check(descriptor!=~0u && g_arena[descriptor+1]==width && g_arena[descriptor+2]==height,
+              "shared resident payload changed the selected descriptor geometry");
+        return g_arena[descriptor];
+    };
+    const auto a=alias_plan(first,128,64),b=alias_plan(second,64,128);
+    check(g_texture_resident.used==g_texture_resident.capacity && !g_texture_resident.rollover &&
+          g_texture_resident.transfers.size()==1 && g_texture_resident.transfers[0].warming,
+          "same-submit locale aliases duplicated residency or consumed an uninitialized range");
+    auto upload0=fake::arena_upload_bytes, arena_bytes=g_arena.size()*4;
+    g_commands.push_back({kDisplay,1,1,push_params({0})});submit();post::drain();
+    check(fake::arena_upload_bytes-upload0==arena_bytes &&
+          fake::word(g_data,a)==0x68880080 && fake::word(g_data,b)==0x68880080,
+          "cold aliases lost their ordinary byte-exact uploads");
+    // This key has never entered the GPU cache: exercise warm payload sharing,
+    // rather than the ordinary key hit for the already planned second image.
+    const auto next=alias_plan(third,256,32);
+    check(g_texture_resident.transfers.size()==1 && !g_texture_resident.transfers[0].warming &&
+          g_texture_resident.transfers[0].resident==0 && !g_texture_resident.rollover,
+          "warm locale alias failed to reuse the original resident range");
+    upload0=fake::arena_upload_bytes;arena_bytes=g_arena.size()*4;
+    fake::put(g_data,next,0xdeadc0de);
+    g_commands.push_back({kDisplay,1,1,push_params({0})});submit();post::drain();
+    check(fake::word(g_data,next)==0x68880080 &&
+          fake::arena_upload_bytes-upload0==arena_bytes-g_texture_resident.capacity,
+          "warm locale alias did not restore exact bytes through its resident copy");
+
+    // Replacing a canonical key must not let its old pointer hint name the
+    // new bytes when another alias first asks for the previous payload.
+    g_texture_resident.clear_entries();g_texture_resident.capacity=gpu_resident->bytes.size();
+    auto changed=std::make_shared<at1::hd::Image>(*first_image);
+    std::vector<std::uint32_t> words(changed->blocks.begin(),changed->blocks.end());words[0]^=1;
+    changed->blocks=std::move(words);
+    const auto generation=g_hd.generation(),serial=g_serial;
+    g_texture_resident.admit(0,first_image,generation,serial);
+    g_texture_resident.admit(2048,changed,generation,serial);
+    auto late_alias=std::make_shared<at1::hd::Image>(*second_image);late_alias->key="late-alias";
+    const auto transfers=g_texture_resident.transfers.size();
+    g_texture_resident.admit(4096,late_alias,generation,serial+1);
+    check(g_texture_resident.rollover && g_texture_resident.transfers.size()==transfers,
+          "stale payload index restored the replacement of its canonical key");
+    // These last direct admissions only inspect ownership; no commands use
+    // their diagnostic offsets or execute their pending copies.
+    g_texture_resident.transfers.clear();g_texture_resident.clear_entries();
     std::printf("NATIVE_HD_RESIDENT PASS: next-submit hits save %zu host bytes/copy; capture data intact\n",data.size()-128);
+    std::puts("NATIVE_HD_RESIDENT_ALIASES PASS: one payload, independent geometry, cold/warm order, stale-key refusal");
 }
 void lru(const std::filesystem::path &root) {
     auto first=source(PSMT8,5,4);g_hd.configure(root.string());feed_source(first);const auto k1=expected(first);

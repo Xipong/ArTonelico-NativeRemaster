@@ -633,10 +633,14 @@ struct ResidentTextures {
     std::uint64_t capacity{}, used{};
     bool rollover{};
     std::unordered_map<std::string,Entry> entries;
+    // Localization aliases share immutable CPU blocks while retaining their
+    // own Image geometry and sampling policy. Index only retained payloads;
+    // a key replacement can leave a stale hint, so validate its owner below.
+    std::unordered_map<const std::uint32_t *,std::string> payload_keys;
     std::vector<ResidentTransfer> transfers;
 
     void clear_entries() {
-        entries.clear();used=0;rollover=false;
+        entries.clear();payload_keys.clear();used=0;rollover=false;
     }
     void finish_submit() {
         transfers.clear();
@@ -664,6 +668,24 @@ struct ResidentTextures {
                 return;
             }
         }
+        const auto alias=payload_keys.find(image->blocks.data());
+        if(alias!=payload_keys.end()) {
+            const auto retained=entries.find(alias->second);
+            if(retained!=entries.end()) {
+                const auto &e=retained->second;
+                if(e.generation==generation && e.image->blocks.data()==image->blocks.data() &&
+                   e.image->blocks.size()==image->blocks.size()) {
+                    // Copy the lease before replacing a key: each alias still
+                    // owns its descriptor, but consumes no additional GPU bytes.
+                    const Entry shared{image,generation,e.serial,e.offset};
+                    entries.insert_or_assign(image->key,shared);
+                    // A cold alias in this submit keeps its ordinary upload.
+                    // Later submissions can use the initialized resident range.
+                    if(shared.serial!=serial)transfers.push_back({at,shared.offset,bytes,false,title_id});
+                    return;
+                }
+            }
+        }
         if(bytes>capacity-used) {rollover=true;return;}
         // Never publish a cache entry unless its cold copy is also scheduled.
         if(transfers.size()==transfers.capacity())
@@ -671,6 +693,10 @@ struct ResidentTextures {
         entries.insert_or_assign(image->key,Entry{image,generation,serial,used});
         transfers.push_back({at,used,bytes,true,title_id});
         used+=bytes;
+        // This optional index may allocate. Publish it only after the cold
+        // transfer owns the bytes, so a failed insertion cannot expose an
+        // uninitialized resident entry or change the ordinary upload fallback.
+        payload_keys.insert_or_assign(image->blocks.data(),image->key);
     } catch(const std::bad_alloc &) {
         // The arena still contains this exact payload. Optional residency
         // must not affect draw admission or its replacement precedence.

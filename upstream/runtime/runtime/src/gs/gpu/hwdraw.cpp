@@ -2900,8 +2900,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         const bool indexed_cells = atlas_bounds && !full_surface &&
             native_sprite_sampling::indexed_composite_cells(s,r,sprite_bounds,cell_offset);
         std::uint32_t si = base + r[0];
-        if (atlas_bounds || replacement_bounds || feedback || bank_copy || disjoint_effect || unit_sprite) {
-            // Shape-local texture phase and bounds do not belong to the GS setup.
+        if (atlas_bounds || replacement_bounds || snapshot || bank_copy || disjoint_effect || unit_sprite) {
+            // Shape-local texture phase, bounds and source-over output alpha
+            // do not belong to the shared GS setup.
             si = static_cast<std::uint32_t>(LV.setups.size() / kHwSetup);
             LV.setups.resize(LV.setups.size() + kHwSetup, 0);
         }

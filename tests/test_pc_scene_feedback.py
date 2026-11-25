@@ -18,6 +18,7 @@ def source():
 #include <memory>
 #include <span>
 #include <vector>
+#include "at1_battle_numbers.hpp"
 #include "at1_hud_packets.hpp"
 #include "sprite_texture_bounds.hpp"
 #include "scene_bank_copy.hpp"
@@ -46,7 +47,7 @@ struct Gen{std::uint64_t id=0;int w=0,h=0;void *shadow=nullptr,*shadow_view=null
     std::abort();
 }
 '''+scope(s,'struct PortraitIntake {')+';\n'
- c+=scope(s,'struct LOp {')+';\n'+scope(s,'struct Run {')+';\n'+'''struct Vtx{float x=0,y=0;};
+ c+=scope(s,'struct LOp {')+';\n'+scope(s,'struct Run {')+';\n'+'''struct Vtx{float x=0,y=0;unsigned si=0;};
 struct {std::vector<Vtx>vertices;std::vector<unsigned>setups;std::vector<Run>runs;std::vector<LOp>ops;unsigned at=0;std::uint64_t bytes=0,cap_bytes=1ull<<30,fringe_lifetime=1; struct { unsigned scale=1; } ctx;} LV;
 '''+ '\n'.join(scope(s,x) for x in ('LOp &push_op(','void scene_refuse(','std::uint32_t scene_edge(',
  'float scene_project_x(','std::uint32_t scene_projected_edge(','std::uint32_t scene_x_edge(','bool scene_full_x_scissor('))+'\n'
@@ -58,14 +59,17 @@ std::unique_ptr<Gen> make_gen(unsigned w,unsigned h,unsigned,unsigned){
 void make_shadow(Gen&g,bool=false){g.shadow=g.shadow_view=&g;}
 bool decodable_of(const unsigned*){return true;}
 bool pipelines_ok(const Look&, const PipelineSite&){return true;}
-bool scene_texture_ok(const unsigned*s,const unsigned*,std::span<const unsigned>,std::span<const unsigned>){return !(s[0]&2);}
+bool fixture_indexed_texture=false;
+bool scene_texture_ok(const unsigned*s,const unsigned*,std::span<const unsigned>,std::span<const unsigned>){
+    return !(s[0]&2)||(fixture_indexed_texture&&s[14]==0x13&&s[16]==2);
+}
 bool scene_indexed_point_sprite(const unsigned*,const unsigned*,bool){return false;}
 bool scene_static_sprite_bounds(const unsigned*,const unsigned*,bool,const Pg&,std::array<unsigned,2>&){return false;}
 unsigned scene_point_span(float,float,float,float){return 0;}
 bool scene_discrete_shape_ok(const unsigned*,const unsigned*r){return (r[1]&255)<2;}
 void scene_discrete_shape_vertices(const unsigned*,unsigned){std::abort();}
 void scene_discrete_target_edges(std::size_t,unsigned,unsigned,unsigned,unsigned){std::abort();}
-void scene_shape_vertices(const unsigned*r,unsigned){LV.vertices.resize(LV.vertices.size()+((r[1]&3)?6:3));}
+void scene_shape_vertices(const unsigned*r,unsigned si){LV.vertices.resize(LV.vertices.size()+((r[1]&3)?6:3),{0,0,si});}
 void scene_feedback_target_edges(std::size_t,const unsigned*,bool){}
 '''+ '\n'.join(scope(s,x)+( ';' if x.endswith('{') else '') for x in (
  'struct UsedTex {','bool used_rect(','bool scene_replacement_payload(','bool scene_identity_feedback(',
@@ -88,6 +92,68 @@ class Test(unittest.TestCase):
    gpu = ROOT/'upstream/runtime/runtime/src/gs/gpu'
    subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-no-pie','-I'+str(gpu),'-I'+str(RUNTIME_INCLUDE),str(p/'t.cpp'),'-o',str(p/'t')],check=True)
    subprocess.run([str(p/'t')],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+ def test_mixed_source_over_setups(self):
+  code=source()+r'''
+int main(int argc,char **argv) {
+ using namespace live;
+ assert(argc==3);
+ const std::array<unsigned,2> alpha{
+     unsigned(std::strtoul(argv[1],nullptr,10)),unsigned(std::strtoul(argv[2],nullptr,10))};
+ SC.width=1280;SC.height=896;SC.logical_w=640;SC.logical_h=448;SC.widescreen=true;
+ fixture_indexed_texture=true; // texture upload is inert; batch material selection is real
+ std::array<unsigned,2*kSetupWords> setups{};
+ std::array<unsigned,3*kPrimWords> prims{};
+ for(unsigned i=0;i<2;++i) {
+  auto *s=setups.data()+i*kSetupWords;
+  s[0]=2048;s[3]=1;s[10]=639u<<16;s[11]=447u<<16;s[23]=0xffffff;
+ }
+ // Both sprites share a bilinear T8/CT16 source-over material. TEXA is 128,
+ // so their vertex alphas straddle the hardware blend factor's upper bound.
+ auto *s=setups.data()+kSetupWords;
+ s[0]|=2|8|16|8192|16384;s[7]=0x44u<<12;
+ s[12]=128;s[13]=2;s[14]=0x13;s[15]=7|(7u<<8);s[16]=2;s[20]=0x8080;
+ for(unsigned i=0;i<3;++i) {
+  auto *r=prims.data()+i*kPrimWords;
+  r[0]=i?1:0;r[1]=1;
+  r[4]=std::bit_cast<unsigned>(i?float(20+i*60):0.f);
+  r[5]=std::bit_cast<unsigned>(i?50.f:0.f);
+  r[6]=std::bit_cast<unsigned>(i?32.f:640.f);
+  r[7]=std::bit_cast<unsigned>(i?32.f:448.f);
+  r[18]=r[19]=std::bit_cast<unsigned>(512.f);
+  r[13]=((i?alpha[i-1]:128u)<<24)|0x808080;
+ }
+ SceneBatch b{};
+ b.prims=prims.data();b.prim_count=3;b.setups=setups.data();b.setup_count=2;
+ b.fbw=10;b.fpsm=1;b.maxx=639;b.maxy=447;
+ scene_batch(b,false,~0u,{});
+ assert(SC.valid&&LV.vertices.size()==18);
+ unsigned snapshots=0;
+ for(unsigned i=0;i<alpha.size();++i) {
+  const bool overbright=alpha[i]>128;
+  const unsigned first=(i+1)*6,si=LV.vertices[first].si;
+  // fs() needs As/128 for ordinary blending and raw alpha for the ordered
+  // source-over shader. A later shape must not change an earlier one's flag.
+  assert(LV.setups[si*kHwSetup+40]==unsigned(!overbright));
+  const auto run=std::find_if(LV.runs.begin(),LV.runs.end(),[&](const Run &r){
+   return first>=r.first_vertex&&first<r.first_vertex+r.vertices;
+  });
+  assert(run!=LV.runs.end()&&run->look.gs_source_over==overbright);
+  snapshots+=overbright;
+ }
+ assert(std::count_if(LV.ops.begin(),LV.ops.end(),[](const LOp &op){return op.kind==LOp::Copy;})==snapshots);
+ if(!snapshots) {
+  assert(LV.vertices[6].si==LV.vertices[12].si);
+  assert(LV.setups.size()==2*kHwSetup); // ordinary draws retain the shared material
+ }
+}
+'''
+  with tempfile.TemporaryDirectory() as d:
+   p=Path(d);(p/'t.cpp').write_text(code)
+   gpu=ROOT/'upstream/runtime/runtime/src/gs/gpu'
+   subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-no-pie','-I'+str(gpu),'-I'+str(RUNTIME_INCLUDE),str(p/'t.cpp'),'-o',str(p/'t')],check=True)
+   for alpha in ((64,192),(192,64),(64,128)):
+    with self.subTest(alpha=alpha):
+     subprocess.run([str(p/'t'),*map(str,alpha)],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
  def test_snapshot_handoff(self):
   s=(ROOT/'upstream/runtime/runtime/src/gs/gpu/gpu.cpp').read_text()
   h=(ROOT/'upstream/runtime/runtime/src/gs/gpu/hwdraw.hpp').read_text()
@@ -105,10 +171,12 @@ class Test(unittest.TestCase):
 #include <vector>
 #include <span>
 #include <cassert>
+#include "at1_battle_numbers.hpp"
 #include "at1_hud_packets.hpp"
 #include "at1_q38_source.hpp"
 using WGPUTexture=void*;using WGPUTextureView=void*;
 namespace q38_source=ps2::q38_source;
+namespace battle_numbers=at1::battle_numbers;
 namespace hw {
 """+portrait_types(h)+scope(h,'struct SceneBatch {')+""";
 bool seen=false,frozen=false,requires_mip=false,ordinals_valid=false;
@@ -155,7 +223,7 @@ struct {bool batch=false; hw::TitleLayer batch_layer{};} g_title_backdrop;
 unsigned g_serial=0;
 unsigned title_material(unsigned){std::abort();}
 bool rewrite_prims=false,rewrite_setups=false;
-unsigned plan_hd(unsigned count,unsigned *prims){
+unsigned plan_hd(unsigned count,unsigned *prims,battle_numbers::ScenePercent* = nullptr){
  if(rewrite_prims)*prims=count-1;
  if(rewrite_setups)b.setups.resize(b.setups.size()+kSetupWords);
  return ~0u;

@@ -723,13 +723,15 @@ bool bundled_label_glyph(char32_t ch,ui::LabelGlyph &out) {
     if (it==label_cache.end()) {
         // Complete retail FontList plus owned ASCII/Russian scalar domain.
         if (label_cache.size()>=2440) return false;
-        it=label_cache.emplace(ch,ui::LabelGlyph{}).first;
         auto tile=std::make_shared<ui::HighGlyph>();
         at1_text::NativeGlyphMetrics metrics;
         std::string why;
+        ui::LabelGlyph prepared;
         if (at1_text::font_backend::rasterize_label(ch,*tile,why,metrics))
-            it->second={tile,ui::high_ink_bounds(*tile),metrics.advance,label_baseline};
+            prepared={tile,ui::high_ink_bounds(*tile),metrics.advance,label_baseline};
         else std::fprintf(stderr,"[at1-ui] bundled label glyph U+%04X refused: %s\n",unsigned(ch),why.c_str());
+        // Constructing a cache entry can throw; never leave an empty entry behind.
+        it=label_cache.emplace(ch,std::move(prepared)).first;
     }
     out=it->second;
     return bool(out.tile);
@@ -868,8 +870,18 @@ bool dialogue_tokens(std::span<const std::uint8_t> bytes,std::span<const MenuCod
         if(bytes.size()-i<2) return false;
         if(bytes[i]>=0x80) {
             const auto pair=std::uint16_t(bytes[i]*256u+bytes[i+1]);
-            if(!bytes[i+1] || (!translated&&scalar(pair)) || !dialogue_scalar(pair,pairs) ||
+            const auto ch=dialogue_scalar(pair,pairs);
+            if(!bytes[i+1] || (!translated&&scalar(pair)) || !ch ||
                ++glyphs>max_dialogue_glyphs) return false;
+            // A retail codepoint does not prove that the selected bundled face
+            // has an outline (Mplus lacks, for example, CP932 9CD4 / U+615F).
+            // Admit the entire line before retiring any guest glyph. The EE
+            // font cache retains immutable tiles and negative lookups, so this
+            // token scan never rerasterizes an already encountered character.
+            ui::LabelGlyph glyph;
+            if(!label_font(ch,glyph) || !glyph.tile) return false;
+            const auto &b=glyph.ink;
+            if(b.x0<b.x1 && b.y0<b.y1 && (b.x0<0 || b.x1>96 || b.y0<0 || b.y1>96)) return false;
             i+=2;continue;
         }
         const std::string_view tail(reinterpret_cast<const char *>(bytes.data()+i),bytes.size()-i);
@@ -1047,7 +1059,12 @@ bool begin_dialogue(Cpu &c,std::span<const MenuCodepoint> pairs) {
     const bool original=ptr==slot+244;
     if(!original && !at1_text::owns_dialogue_layout(slot,ptr)) return false;
     const auto bound=original?234u:4096u;
-    if(!span(ptr,bound) || !dialogue_tokens({g_ram+ptr,bound},pairs,!original)) return false;
+    if(!span(ptr,bound)) return false;
+    try {
+        if(!dialogue_tokens({g_ram+ptr,bound},pairs,!original)) return false;
+    } catch(const std::bad_alloc &) {
+        return false; // Original batch and continuation still own this line.
+    }
     st32(frame+2096,0); // Original glyph batch stays empty, including colour flushes.
     st32(frame+dialogue_count,0);
     st32(frame+dialogue_mark,dialogue_signature);

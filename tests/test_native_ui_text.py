@@ -15,6 +15,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import unittest
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -133,6 +134,22 @@ def make_slices(folder, output):
     parts += ['default: throw std::runtime_error("unexecuted native UI dispatch");}}}\n']
     output.write_text(''.join(parts))
     return receipt
+
+
+class DialogueFontAdmissionTests(unittest.TestCase):
+    def test_missing_glyph_preserves_original_dialogue(self):
+        cxx = os.environ.get('CXX') or shutil.which('clang++')
+        if not cxx:
+            self.skipTest('requires Clang C++20 for the native runtime headers')
+        with tempfile.TemporaryDirectory(prefix='at1-dialogue-font-', dir=os.environ.get('AGENT_OUT_DIR')) as folder:
+            exe = Path(folder)/'dialogue-font'
+            command([cxx, '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections',
+                     '-DUI_TEST_DIALOGUE_ADMISSION', '-DUI_TEST_CORE_HAS_SHARED_HEAP',
+                     '-I', PROJECT/'native', '-I', PROJECT/'upstream/runtime/runtime/include',
+                     PROJECT/'tests/native_ui_text_test.cpp', '-Wl,--gc-sections', '-o', exe])
+            result = command([exe])
+            self.assertIn('DIALOGUE_FONT complete_line=PASS', result.stdout)
+            self.assertIn('guest_unchanged=PASS next_line=PASS', result.stdout)
 
 
 class UITests(unittest.TestCase):
