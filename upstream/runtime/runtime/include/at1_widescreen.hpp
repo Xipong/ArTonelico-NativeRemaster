@@ -7,6 +7,7 @@
 #include "at1_window_ui.hpp"
 #include <cstdint>
 #include <array>
+#include <cmath>
 #include <span>
 #include <string>
 
@@ -23,6 +24,38 @@ inline constexpr std::uint32_t kProjection2dObservationPc = 0x001a2520;
 // Parent pointer hit tests must apply this inverse (or map both panel edges).
 inline constexpr double native_ui_to_screen_x(double x) noexcept { return ::at1::ui_coordinates::source::wide_x(x); }
 inline constexpr double screen_to_native_ui_x(double x) noexcept { return ::at1::ui_coordinates::source::original_x(x); }
+
+// The extra apron belongs to early scene culling, not to the visible target
+// or the UI transform. Coordinates below are the GS 1/16-pixel projection
+// domain; x64 is the native logical position expressed in 1/64 pixels.
+namespace scene_cull {
+inline constexpr int logical_width = 640;
+inline constexpr int side_apron = 12;
+inline constexpr int subpixels = 64;
+inline constexpr int source_origin_x16 = 1728 * 16;
+inline constexpr std::int64_t x64(std::int32_t projected_x16) noexcept {
+    return 3 * (std::int64_t{projected_x16} - source_origin_x16) + 80 * subpixels;
+}
+inline constexpr bool overlaps(std::int32_t left_x16, std::int32_t right_x16) noexcept {
+    return right_x16 >= left_x16 && x64(right_x16) > -side_apron * subpixels &&
+           x64(left_x16) < (logical_width + side_apron) * subpixels;
+}
+// Mix two symmetric unit side normals. Their difference is the camera's
+// horizontal component; only it shrinks. Normalize afterwards for epsilon
+// tests in the original clipper. 480 is the width of 4:3 within 640 at 16:9.
+inline constexpr double side_mix =
+    (1.0 - (0.75 * logical_width) / (logical_width + 2 * side_apron)) / 2;
+inline std::array<double, 3> widened_normal(const std::array<double, 3> &side,
+                                            const std::array<double, 3> &opposite) noexcept {
+    std::array<double, 3> result{};
+    for (unsigned i = 0; i < result.size(); ++i)
+        result[i] = (1 - side_mix) * side[i] + side_mix * opposite[i];
+    const double length = std::hypot(result[0], result[1], result[2]);
+    if (length > 0)
+        for (double &value : result) value /= length;
+    return result;
+}
+} // namespace scene_cull
 
 enum class DisplayAspect : std::uint8_t { unchanged, hor_plus_16_9, native_4_3, unsupported_mixed };
 struct FramePresentation {

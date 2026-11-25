@@ -20,9 +20,9 @@ python3 tests/run_portable.py --compiler clang++ --aot --output "$results"
 ## Быстрая проверка текстур и нативного текста
 
 [`rendering-components.yml`](../../.github/workflows/rendering-components.yml)
-запускает на pull request шесть независимых от игровых данных модулей:
+запускает на pull request семь независимых от игровых данных модулей:
 согласованность CPU-копий VRAM и очереди GPU, общий UI canvas, диалоговый
-журнал и растеризацию, правки названий, перенос строк и UTF-8. Для этой
+журнал и растеризацию, правки названий, перенос строк, UTF-8 и апертуру раннего отсечения 16:9. Для этой
 выборки достаточно Python 3.12, `pytest` и GCC с C++20. Повторить локально:
 
 ```sh
@@ -30,6 +30,7 @@ python3 -B tests/run_portable.py --compiler g++ \
   --suite test_gpu_upload_batch.py --suite test_native_ui.py \
   --suite test_native_dialogue_ink.py --suite test_native_label_edits.py \
   --suite test_native_text_flow.py --suite test_native_utf8.py \
+  --suite test_native_scene_cull.py \
   --output "$results"
 ```
 

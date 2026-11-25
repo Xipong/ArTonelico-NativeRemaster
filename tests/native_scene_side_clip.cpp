@@ -298,11 +298,21 @@ int main(int argc,char **argv) {
     const auto wide=draw(crossing);
     const auto [cl,cr]=extents(classic);const auto [wl,wr]=extents(wide);
     check(cl>=-1 && cl<=1 && cr>=10239 && cr<=10241,"retail producer clips at source x=0/640");
-    check(std::abs(wl+1707)<=1 && std::abs(wr-11947)<=1,"PLAYER exposes both 16:9 fringes at native GS");
+    // Nominal 16:9 covers source x=-106.67..746.67; the extra 12 logical
+    // pixels are 16 source pixels per edge. Projector quantizes to 1/16.
+    check(std::abs(wl+1963)<=2 && std::abs(wr-12203)<=2,
+          "PLAYER preserves 12 logical pixels of geometry past each visible edge");
     for (const auto &r : {&classic,&wide}) for(const auto &t:r->draws) for(const auto &v:t) {
         const float authored_u=(float(int(v.x)-1728*16)/16.f-320.f+700.f)/1400.f;
         check(std::abs(v.s/v.q-authored_u)<.001f && v.z==512 && v.y>= (1824+184)*16 && v.y<= (1824+264)*16,
               "actual GS perspective UV slope, Y and Z unchanged");
+    }
+    for (const auto &fringe : {quad(-440,-430),quad(430,440)}) {
+        check(!draw(fringe,true).size && draw(fringe).size,
+              "geometry just outside 16:9 can reach the unchanged raster");
+    }
+    for (const auto &outside : {quad(-470,-450),quad(450,470)}) {
+        same(draw(outside,true),draw(outside));
     }
     for (const auto &fringe : {quad(-410,-350),quad(350,410)}) {
         check(!draw(fringe,true).size && draw(fringe).size,"fully clipped fringe becomes a real GS fan");
