@@ -7,6 +7,7 @@
 #include "iop/iop.hpp"
 #include "iop/kernel.hpp"
 #include "ps2/disc.hpp"
+#include "installed_disc_fixture.hpp"
 #include "ps2/memory.hpp"
 
 #include <cstdio>
@@ -118,11 +119,7 @@ int main() {
     // ---- cdvdman #44 sceCdGetReadPos ----
     constexpr std::uint32_t kSectors = 64;
     std::vector<std::uint8_t> disc_image(kSectors * ps2::disc::kSector, 0x5E);
-    ps2::disc::open("tales-test.iso", disc_image.size(), [&](std::uint64_t offset, void *out, std::size_t bytes) -> std::size_t {
-        const std::size_t n = offset < disc_image.size() ? std::min<std::size_t>(bytes, disc_image.size() - offset) : 0;
-        std::memcpy(out, disc_image.data() + offset, n);
-        return n;
-    });
+    installed_disc_fixture::open(disc_image);
     check(call("cdvdman", 44, {}) == 0, "#44 is 0 when no read runs");
     check(call("cdvdman", 6, {0, kSectors, 0x10000, 0}) == 1, "sceCdRead of 64 sectors starts");
     check(call("cdvdman", 44, {}) == 0, "#44 is 0 at the very start of a read");

@@ -74,7 +74,6 @@ def main():
         cwd = work / 'empty run folder'
         cwd.mkdir()
         env = {key: val for key, val in os.environ.items() if not key.startswith('PS2_')}
-        env.update(PS2_GS='cpu', PS2_VU_LIVE='0', PS2_EE_LIVE='0')
 
         for opts in [[], ['--disc', layout]]:
             mounted = run([exe, elf, *opts], expected=2, cwd=cwd, env=env)
