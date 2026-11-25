@@ -866,7 +866,6 @@ static void setup_pace() {
 void boot(std::uint32_t entry, const std::vector<std::string> &args) {
     // The native host already mounted and checked its layout before loading
     // the ELF. Keep those exact component handles through guest boot.
-    // Web mounts its callback reader separately and has no host path here.
     if (!g_options.disc_path.empty() && !disc::is_native_data())
         throw std::runtime_error("native component data was not mounted before boot");
     if (boot_started && native_labels_cold_boot())

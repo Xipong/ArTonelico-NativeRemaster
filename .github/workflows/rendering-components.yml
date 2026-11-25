@@ -1,4 +1,4 @@
-name: Rendering and text components
+name: Native runtime components
 
 on:
   pull_request:
@@ -6,6 +6,8 @@ on:
       - '.github/workflows/rendering-components.yml'
       - 'native/**'
       - 'src/**'
+      - 'config/**'
+      - 'tools/**'
       - 'upstream/runtime/**'
       - 'tests/**'
   workflow_dispatch:
@@ -43,5 +45,33 @@ jobs:
         with:
           name: rendering-components-${{ github.sha }}
           path: ${{ runner.temp }}/at1-rendering-components/summary.json
+          if-no-files-found: error
+          retention-days: 7
+
+  native-boundaries:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Install test runner
+        run: python -m pip install 'pytest==8.4.2'
+      - name: Check installed resources and static execution
+        run: |
+          python -B tests/run_portable.py --compiler clang++ \
+            --suite test_static_dispatch.py --suite test_native_packet_transport.py \
+            --suite test_component_disc_reader.py --suite test_native_file_io.py \
+            --suite test_native_disc_transfer.py --suite test_state_stream.py \
+            --output "$RUNNER_TEMP/at1-native-boundaries"
+      - name: Preserve component results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-boundaries-${{ github.sha }}
+          path: ${{ runner.temp }}/at1-native-boundaries/summary.json
           if-no-files-found: error
           retention-days: 7
