@@ -2,7 +2,9 @@
 // Only the WebGPU C boundary is interpreted on the CPU; no graphics API opens.
 #include "gs/gpu/gpu.cpp"
 #include "gs/gs.cpp"
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <stdexcept>
 
 struct WGPUBufferImpl {
@@ -618,9 +620,19 @@ void clut_reuse() {
 }
 void clut_locale_observe() {
     const auto *locale = std::getenv("AT1_CLUT_LOCALE");
-    check(locale != nullptr, "Nemo locale fixture root not supplied");
+    check(locale != nullptr, "synthetic locale fixture root not supplied");
+    // Indexing alone never opens the unrelated keys used by this witness.
+    // Require the generated files to pass the real DDS consumer as well.
+    for (const auto &entry : std::filesystem::directory_iterator(locale)) {
+        std::ifstream file(entry.path(), std::ios::binary);
+        const std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>(file), {}};
+        const auto image = at1::hd::parse_dds(bytes);
+        check(image.width == 1 && image.height == 1 && image.format == 4 &&
+              image.blocks.size() == 1 && image.blocks.front() == 0x80070503u,
+              "synthetic locale DDS must contain the exact RGBA texel");
+    }
     g_hd.configure("", locale);
-    check(g_hd.enabled() && g_hd.indexed() == 42, "not the locale-only Nemo asset set");
+    check(g_hd.enabled() && g_hd.indexed() == 2, "not the synthetic locale-only asset set");
     g_battle_probe.enable_original_tracking(true);
     const bool observe = std::getenv("PS2_CLUT_OBSERVE_REUSE") && std::getenv("PS2_HITCH_LOG");
     const bool reuse = !observe && !clut_batch_reference();
