@@ -26,7 +26,8 @@ void latch(){
 std::uint64_t frames_run() { return frame; }
 void set_pad_connected(int, bool) {}
 void set_pad_pressure(int, std::uint8_t, int) {}
-void set_pad_axis(int, std::uint8_t, int) {}
+std::uint8_t axes[2][4]{{128,128,128,128},{128,128,128,128}};
+void set_pad_axis(int axis, std::uint8_t value, int port) {axes[port][axis]=value;}
 void set_pad_buttons(std::uint16_t buttons, int port) { delivered[port] = buttons; }
 namespace at1_input_prompts { Device selected=Device::keyboard_mouse;void accepted_input(Device device){selected=device;} }
 }
@@ -34,12 +35,14 @@ namespace quickmenu { enum class Command {}; }
 at1_host_input::ControllerButtons g_pad_buttons[2];
 std::uint16_t g_pad_triggers[2]{};
 at1_host_input::ActionQueue g_action_queue;
-at1_host_input::PortGate g_port_gate[2];
+at1_host_input::PortGate g_port_gate[2],g_connection_gate[2];
 at1_host_input::Activity g_input_activity;
 SDL_GameController *g_pads[2]{};
 SDL_Window *g_window = nullptr;
 bool g_pad_log = false, g_player_access = false;
 int g_controls_capture = -1;
+bool g_system_controls=true,g_system_settings=true;
+std::string g_controls_note;
 int g_stick_step[2]{};
 std::string g_script, g_note_text;
 struct { int x=0, y=0, width=0, height=0; } g_menu_picture;
@@ -50,6 +53,7 @@ struct {
 struct {
     bool focus = true;
     bool focused() const { return focus; }
+    void suppress() {assert(false);} // no capture-owner loss in these connection cases
     bool owns(const SDL_Event &) const { return true; }
 } g_desktop;
 int open_attempts = 0;
@@ -64,12 +68,14 @@ void open_menu(const char *, bool = false) {
     if (!refuse_open) g_menu.open = true;
 }
 bool is_menu_key(SDL_Scancode) { return false; }
-// These queue cases exercise gameplay/menu ownership with native binding
-// capture inactive. Any unexpected capture is a fixture failure.
-bool system_controls_event(const SDL_Event &) { assert(g_controls_capture < 0); return false; }
+// Compile the real native-capture admission guard. Binding edits and file
+// writes remain a boundary after admission, outside this connection test.
+/*CONTROLS_ADMISSION*/
 void window_pixels(int &w, int &h) { w=960; h=720; }
-void read_keyboard(std::uint16_t &, std::uint8_t &, std::uint8_t &, std::uint8_t &, std::uint8_t &) {}
+std::uint8_t keyboard_lx=128;
+void read_keyboard(std::uint16_t &, std::uint8_t &lx, std::uint8_t &, std::uint8_t &, std::uint8_t &) {lx=keyboard_lx;}
 void rumble(int) {}
+const char *pad_kind(SDL_GameController *) { return "virtual"; }
 const char *or_unknown(const char *name) { return name ? name : "a controller"; }
 std::uint8_t axis(SDL_GameController *pad, SDL_GameControllerAxis a) {
     return std::uint8_t((int(SDL_GameControllerGetAxis(pad,a)) + 32768) >> 8);
@@ -80,6 +86,7 @@ void native_menu_action(const at1_host_input::RoutedAction &action) {
   open_menu("queued action");
 }
 /*ACTION_DRAIN*/
+/*CONTROLLER_OPEN*/
 /*CONTROLLER_CLOSE*/
 /*CONTROLLER_EVENT*/
 /*MENU_ADMISSION*/
@@ -137,7 +144,7 @@ int main() {
         const int device = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,
             SDL_CONTROLLER_AXIS_MAX, SDL_CONTROLLER_BUTTON_MAX, 0);
         assert(device >= 0);
-        g_pads[port] = SDL_GameControllerOpen(device);
+        open_pad(device);
         assert(g_pads[port]);
     }
     neutral();
@@ -202,9 +209,60 @@ int main() {
     const int replacement = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,
         SDL_CONTROLLER_AXIS_MAX, SDL_CONTROLLER_BUTTON_MAX, 0);
     assert(replacement >= 0);
-    g_pads[0] = SDL_GameControllerOpen(replacement); assert(g_pads[0]); drain();
+    open_pad(replacement); assert(g_pads[0]); drain();poll_port(0);
     edge(0,SDL_CONTROLLER_BUTTON_START,true); edge(0,SDL_CONTROLLER_BUTTON_START,false); drain();
     assert(open_attempts == 0); ++ps2::frame;poll_port(0); assert(ps2::delivered[0] == kStart);
+
+    // A newly connected device must first release every control. Its held
+    // buttons/Select/trigger/stick cannot confirm, move or inherit a shortcut.
+    // The keyboard on port 0 stays usable while either pad is waiting.
+    const auto advance=[] {++ps2::frame;poll_port(0);poll_port(1);};
+    for(int port=0;port<2;++port) {
+        neutral();
+        const auto old=SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[port]));
+        close_pad(old);
+        const int device=SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,
+            SDL_CONTROLLER_AXIS_MAX,SDL_CONTROLLER_BUTTON_MAX,0);
+        assert(device>=0);
+        auto *physical=SDL_JoystickOpen(device);assert(physical);
+        assert(SDL_JoystickSetVirtualButton(physical,SDL_CONTROLLER_BUTTON_A,true)==0);
+        assert(SDL_JoystickSetVirtualButton(physical,SDL_CONTROLLER_BUTTON_BACK,true)==0);
+        assert(SDL_JoystickSetVirtualAxis(physical,SDL_CONTROLLER_AXIS_RIGHTX,24000)==0);
+        assert(SDL_JoystickSetVirtualAxis(physical,SDL_CONTROLLER_AXIS_LEFTY,24000)==0);
+        assert(SDL_JoystickSetVirtualAxis(physical,SDL_CONTROLLER_AXIS_TRIGGERLEFT,32767)==0);
+        SDL_JoystickUpdate();open_pad(device);assert(g_pads[port]);drain();
+        keymap::Config desktop_keys;desktop_keys.inputs[keymap::Square]={4};
+        keyboard_lx=255;g_action_queue.desktop(desktop_keys,4,true);drain_native_actions();
+        advance();
+        assert(ps2::delivered[0]==kSquare && ps2::delivered[1]==0);
+        assert(ps2::axes[port][0]==128 && ps2::axes[0][2]==255);
+        assert(!g_port_gate[0].blocked() && open_attempts==0);
+        edge(port,SDL_CONTROLLER_BUTTON_GUIDE,true);edge(port,SDL_CONTROLLER_BUTTON_GUIDE,false);drain();
+        assert(open_attempts==0); // connection ownership also gates the PC menu shortcut
+        SDL_Event capture{};capture.type=SDL_CONTROLLERBUTTONDOWN;capture.cbutton.button=SDL_CONTROLLER_BUTTON_A;
+        capture.cbutton.which=SDL_JoystickInstanceID(physical);g_controls_capture=0;
+        assert(system_controls_event(capture) && g_controls_capture==0);
+        g_controls_capture=-1;
+        assert(SDL_JoystickSetVirtualButton(physical,SDL_CONTROLLER_BUTTON_A,false)==0);
+        assert(SDL_JoystickSetVirtualButton(physical,SDL_CONTROLLER_BUTTON_BACK,false)==0);
+        SDL_JoystickUpdate();SDL_FlushEvents(SDL_CONTROLLERBUTTONDOWN,SDL_CONTROLLERBUTTONUP);
+        drain();advance(); // missed release events cannot bypass the displaced stick/trigger
+        assert(ps2::delivered[0]==kSquare && ps2::delivered[1]==0);
+        assert(SDL_JoystickSetVirtualAxis(physical,SDL_CONTROLLER_AXIS_RIGHTX,0)==0);
+        assert(SDL_JoystickSetVirtualAxis(physical,SDL_CONTROLLER_AXIS_LEFTY,0)==0);
+        SDL_JoystickUpdate();drain();advance(); // the trigger alone still blocks
+        assert(ps2::delivered[0]==kSquare && ps2::delivered[1]==0);
+        assert(SDL_JoystickSetVirtualAxis(physical,SDL_CONTROLLER_AXIS_TRIGGERLEFT,-32768)==0);
+        SDL_JoystickUpdate();drain();advance(); // neutral retires the connection gate
+        assert(ps2::delivered[0]==kSquare && ps2::delivered[1]==0);
+        assert(g_stick_step[port]==0 && step_menu_stick(24000,g_stick_step[port])==1);
+        sync_menu_stick(port); // an initial held stick cannot swallow the first fresh menu step
+        g_controls_capture=0;assert(!system_controls_event(capture));g_controls_capture=-1;
+        keyboard_lx=128;g_action_queue.desktop(desktop_keys,4,false);drain_native_actions();
+        edge(port,SDL_CONTROLLER_BUTTON_A,true);edge(port,SDL_CONTROLLER_BUTTON_A,false);drain();advance();
+        assert(ps2::delivered[port]==kCircle && ps2::delivered[1-port]==0);
+        assert(open_attempts==0);SDL_JoystickClose(physical);
+    }
 
     for (auto *pad : g_pads) SDL_GameControllerClose(pad);
     SDL_Quit();
