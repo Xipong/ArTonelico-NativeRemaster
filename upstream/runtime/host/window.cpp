@@ -3257,9 +3257,6 @@ int run_window(const std::function<int()> &emulate) {
                  g_scheduled_gpu ? "independent WebGPU deadline" : "source-bound capture");
     if (!threads) {
         ps2::g_options.on_vblank = on_vblank;
-        // The game runs on this thread, so while it waits for a live translation (15 to 35 s) it must still take the window's messages, or
-        // Windows marks the window "not responding" and ends the program when it is clicked (ee_live.cpp, while_pumping).
-        ps2::g_options.keep_alive = [] { poll(); };
         int result = emulate();
         if (!write_closing_native_snapshot() && result == 0) result = 1;
         finish_audio();

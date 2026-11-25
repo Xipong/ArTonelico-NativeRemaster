@@ -143,14 +143,13 @@ void sparse_bank_boundaries() {
 }
 void terminal_fallback() {
     const auto p=bar();
-    for(unsigned mode=0;mode<3;++mode)for(unsigned reason=0;reason<6;++reason) {
+    for(unsigned mode=0;mode<3;++mode)for(unsigned reason=0;reason<5;++reason) {
         fresh_hud(mode);copy_source(0,p);stage_pair(0,p,32,40);
         if(reason==0)ps2::gif::g_held.masked=true;
         if(reason==1)ps2::gif::g_held.flowing=true;
         if(reason==2)ps2::gif::g_paths[1].active=true;
         if(reason==3)ps2::gif::g_paths[2].active=true;
         if(reason==4){auto &path=ps2::gif::g_paths[3];path.active=true;path.flg=2;path.nloop=3;}
-        if(reason==5)ps2::ee::live::loaded=true;
         ps2::dma_fixture::deliver(2,0x80000000u,3);drain(true);
         if(reason==0) {
             expect(ps2::gif::g_held.data==p,"masked fallback lost exact original bytes");
@@ -160,7 +159,6 @@ void terminal_fallback() {
         expect(reason==4?ps2::gs::image_qwords==3:ps2::gs::writes.size()==4,"fallback changed original path consumption");
         // A second ordinary DMA cannot recover the discarded producer metadata.
         for(auto &path:ps2::gif::g_paths)path={};
-        ps2::ee::live::loaded=false;
         ps2::dma_fixture::deliver(2,0x80000000u,3);flush();assert_no_scope();
     }
     // Split before XYZs and between the two caption XYZs. A fresh walker for

@@ -188,7 +188,7 @@ int main(int argc, char **argv) {
         p.key = ps2::vu::program_key(p.code.data(), ps2::vu::reachable(p.code.data(), 4095u, 0), 0);
         std::string dname;
         if (!generate(p, dname).empty()) { std::fprintf(stderr, "VU0 double branch at %u was compiled\n", at); return 7; }
-        const auto result = ps2::vurecomp::generate_files({ps2::vurecomp::Input{p.key, 0, p.code, 0}}, fs::path(argv[1]) / ("double" + std::to_string(at)), 0);
+        const auto result = ps2::vurecomp::generate_files({ps2::vurecomp::Input{p.key, 0, p.code, 0}}, fs::path(argv[1]) / ("double" + std::to_string(at)));
         if (result.programs) { std::fprintf(stderr, "VU0 double branch at %u was written out\n", at); return 7; }
     }
     // A jump through a register with no call (JR alone): left to the interpreter, the whole entry.
@@ -197,14 +197,13 @@ int main(int argc, char **argv) {
     std::memcpy(jump.code.data(), pair.data(), 8);
     std::string name;
     if (!generate(jump, name).empty() || !name.empty()) return 2;
-    const auto result = ps2::vurecomp::generate_files(inputs, argv[1], 0);
+    const auto result = ps2::vurecomp::generate_files(inputs, argv[1]);
     if (result.skipped) return 1;
     auto invalid_unit = inputs.front(); invalid_unit.unit = 2;
     auto invalid_entry = inputs.front(); invalid_entry.entry = 4096;
     auto unaligned = inputs.front(); unaligned.entry = 1;
     auto truncated = inputs.front(); truncated.code.pop_back();
-    if (ps2::vurecomp::generate_files({invalid_unit, invalid_entry, unaligned, truncated}, fs::path(argv[1]) / "invalid", 0).programs) return 3;
-    if (ps2::vurecomp::generate_files({inputs.front()}, fs::path(argv[1]) / "live-vu0", 1).programs) return 4;
+    if (ps2::vurecomp::generate_files({invalid_unit, invalid_entry, unaligned, truncated}, fs::path(argv[1]) / "invalid").programs) return 3;
     return 0;
 }
 '''
@@ -212,18 +211,13 @@ int main(int argc, char **argv) {
 INTERP = fixtures['INTERP'].split('int main(int argc, char **argv) {')[0]
 STUBS = r'''
 #include <atomic>
-#include "ps2/vu_live.hpp"
 namespace ps2 {
 std::uint64_t frame_count() { return 0; } bool test_halted = false; bool halted() { return test_halted; }
 namespace vif {
 std::uint32_t test_itop[2] = {};
 std::uint32_t itop(int unit) { return test_itop[unit]; } void describe_vu1() {}
 }
-namespace vu::live {
-std::atomic<bool> g_ready{false}; bool active() { return false; }
-void note_call(std::uint64_t) {} std::vector<Program> take() { return {}; }
-void unknown(std::uint64_t, std::uint32_t, const std::uint8_t *) {}
-}}
+}
 '''
 DRIVER = r'''
 #include <cstddef>

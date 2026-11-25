@@ -687,8 +687,8 @@ class LauncherTests(unittest.TestCase):
             result, payload = self.call('--dry-run', *args, env=env)
             self.assertEqual(result.returncode, 0, payload)
             self.assertEqual(payload['environment']['PS2_NO_LIMIT'], '1' if enabled else '0')
-            self.assertEqual(payload['environment']['PS2_EE_LIVE'], '0')
-            self.assertEqual(payload['environment']['PS2_VU_LIVE'], '0')
+            self.assertNotIn('PS2_EE_LIVE', payload['environment'])
+            self.assertNotIn('PS2_VU_LIVE', payload['environment'])
             data = self.root / ('no-limit-actual-' + str(enabled))
             result, payload = self.call(*args, '--user-data', builder.winpath(data), env=env)
             self.assertEqual(result.returncode, 37, payload)
@@ -1728,8 +1728,8 @@ class LauncherTests(unittest.TestCase):
             '--disc', builder.winpath(relocated / 'game-data/disc.at1layout'),
             '--window', '--memcard', builder.winpath(data / 'card.ps2'), '--game-dir', builder.winpath(data), '--no-record', '--widescreen'])
         child_env = observed['environment']
-        self.assertEqual(child_env['PS2_EE_LIVE'], '0')
-        self.assertEqual(child_env['PS2_VU_LIVE'], '0')
+        self.assertEqual(child_env['PS2_EE_LIVE'], '')
+        self.assertEqual(child_env['PS2_VU_LIVE'], '')
         self.assertEqual(child_env['PS2_GS_BACKEND'], '')
         self.assertEqual(child_env['PS2_PCSX2_GS_DLL'], '')
         self.assertEqual(child_env['PS2_PCSX2_GS_CACHE'], '')

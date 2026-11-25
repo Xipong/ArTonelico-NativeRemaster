@@ -35,5 +35,3 @@ std::uint32_t get_reg(std::uint32_t) { std::abort(); }
 void set_reg(std::uint32_t, std::uint32_t) { std::abort(); }
 }
 }
-
-namespace ps2::ee::live { bool translate_missing(std::uint32_t) { std::abort(); } }

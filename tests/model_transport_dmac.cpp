@@ -15,7 +15,6 @@ alignas(64) std::uint8_t g_vu0_code[4096]{},g_vu1_code[16384]{};
 alignas(64) std::uint8_t g_vu0_mem[4096]{},g_vu1_mem[16384]{};
 bool g_watch_on=false;void watch_span(unsigned,unsigned,const char*){}
 void drain_vu_thread(){throw std::runtime_error("unexpected drain");}
-namespace ee::live {bool has_loaded_libraries(){return false;}}
 namespace kernel {bool in_handler(){return false;}int current_thread(){return 0;}}
 namespace hw {void dmac_raise(unsigned ch){assert(ch==1);}unsigned read32(unsigned){throw std::runtime_error("unexpected hw read");}}
 namespace vu {void code_changed(int){throw std::runtime_error("unexpected code upload");}}

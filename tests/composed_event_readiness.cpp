@@ -2,7 +2,6 @@
 #include "at1_event_script.hpp"
 #include "at1_event_vm.hpp"
 #include "ps2/disc.hpp"
-#include "ps2/ee_live.hpp"
 #include "ps2/mmi.hpp"
 #include "ps2/system.hpp"
 #include <cstring>
@@ -32,7 +31,6 @@ bool g_watch_on = false;
 std::uint32_t g_watch_base = 0, g_watch_end = 0;
 void watch_hit(std::uint32_t, std::uint32_t, const char *) { throw std::runtime_error("watch"); }
 void halt(const std::string &why) { throw std::runtime_error(why); }
-bool ee::live::translate_missing(std::uint32_t) { throw std::runtime_error("missing generated entry"); }
 bool preempt(Cpu &) { throw std::runtime_error("unexpected preemption"); }
 #define LOAD(n, t) t slow_ld##n(std::uint32_t) { throw std::runtime_error("unexpected MMIO read"); }
 #define STORE(n, t) void slow_st##n(std::uint32_t, t) { throw std::runtime_error("unexpected MMIO write"); }

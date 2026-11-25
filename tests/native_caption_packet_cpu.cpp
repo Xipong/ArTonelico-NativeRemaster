@@ -20,7 +20,6 @@ void slow_st64(unsigned,std::uint64_t){throw std::runtime_error("slow wide store
 inline void set32(Reg128&r,std::uint32_t v){r.sd[0]=static_cast<std::int32_t>(v);}
 }
 // Static-AOT fixture: no live DLL has been loaded. RAM packet owners still refuse.
-namespace ps2::ee::live { bool has_loaded_libraries(){return false;} }
 namespace ps2::at1_widescreen {
 // The host observation return is a controlled boundary. Neither AOT body may
 // write it to the source packet, including when it differs from the input.

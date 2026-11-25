@@ -360,7 +360,6 @@ std::uint64_t frames_run() { return 0; }
 std::uint64_t now() { return 0; }
 std::uint64_t scheduled_at(int) { require(false,"unexpected event query"); return UINT64_MAX; }
 void schedule(int,std::uint64_t,std::function<void()>) { require(false,"unexpected event"); }
-namespace ee::live { bool has_loaded_libraries() { return false; } }
 namespace kernel { bool in_handler() { return false; } int current_thread() { return 0; }
 Incarnation current_incarnation() noexcept { return {1,incarnation}; } }
 namespace hw { void dmac_raise(unsigned ch) { require(ch==2,"foreign DMA"); ++dma_finished; } unsigned read32(unsigned a) { unexpected("hw read32",a); }

@@ -5,8 +5,6 @@
 #include "ps2/os.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
-#include "ps2/ee_live.hpp"
-#include "ps2/vu_live.hpp"
 #include "at1_text_overlay.hpp"
 #include "at1_text_bootstrap.hpp"
 #include "at1_ui_text.hpp"
@@ -842,30 +840,8 @@ static int run_game(int argc, char **argv) {
     if (window) boot_mark("window-ready");
     if (window) ps2::crash::enter_thread(ps2::crash::Thread::Gpu);  // this thread shows the pictures from now on
 #endif
-    // Vector programs the build does not know are compiled in the background while the game runs (docs/vu-live.md). On in a window,
-    // off in headless runs unless PS2_VU_LIVE asks: PS2_VU_LIVE=1 (or a folder for the compiled libraries), PS2_VU_LIVE=0 switches it off.
-    // The libraries go next to the game: the game folder that port.sh made (the one with the vu1 folder), else the program's own folder.
-    {
-        const std::string setting = ps2::os::env("PS2_VU_LIVE");
-        if (setting != "0" && setting != "off" && (window || !setting.empty())) {
-            std::string cache = setting == "1" || setting == "on" ? std::string() : setting;
-            if (cache.empty()) cache = ps2::os::utf8(data_dir / "vu1-live");
-            ps2::vu::live::start(cache);
-        }
-    }
     register_generated_code();
     register_generated_vu();
-    // Main processor code the build does not know (code a game copies into a window while it runs) is translated and compiled on the
-    // spot, the game waiting (docs/ee-live.md). On in a window, off in headless runs unless PS2_EE_LIVE asks (a headless run is how
-    // port.sh explores, and it wants the stop): PS2_EE_LIVE=1 (or a folder for the compiled libraries), PS2_EE_LIVE=0 switches it off.
-    // The libraries go next to the game like the vector programs'; entries.txt and overlays\ of the game folder get what was found.
-    {
-        const std::string setting = ps2::os::env("PS2_EE_LIVE");
-        if (setting != "0" && setting != "off" && (window || !setting.empty())) {
-            const std::string cache = setting.empty() || setting == "1" || setting == "on" ? ps2::os::utf8(data_dir / "ee-live") : setting;
-            ps2::ee::live::start(program, cache, ps2::os::utf8(game_dir));
-        }
-    }
     const auto emulate = [&]() -> int {
         boot_mark("graphics-ready");
         ps2::crash::enter_thread(ps2::crash::Thread::Game);  // the emulation thread (named again in ps2::run, the same name)
@@ -887,7 +863,7 @@ static int run_game(int argc, char **argv) {
             std::fprintf(stderr, "cannot load %s\n", program.c_str());
             return 1;
         }
-        // Segments are in EE RAM and live analysis owns its ELF bytes; release the host boot buffer.
+        // Segments are in EE RAM; retain this buffer until the native source checks finish.
         std::string text_error;
         // supports_elf computes SHA-256 over THIS loaded byte buffer. Its true
         // result proves that the computed digest equals the pinned retail value;

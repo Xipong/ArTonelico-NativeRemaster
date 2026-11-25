@@ -368,11 +368,9 @@ def test_actual_retail_cli_and_production_hooks_with_real_module(tmp_path, monke
              '-I' + str(ROOT / 'upstream/runtime/runtime/include'), '-I' + str(include)]
     # The complete transformed AOT units must also compile against real headers.
     checked([*flags, '-fsyntax-only', output / fast.OWNER])
-    checked([*flags, '-DPS2_LIVE_EE', '-fsyntax-only', output / fast.OWNER])
     title_unit = tmp_path / 'unit_0074.cpp'
     title_unit.write_text(title)
-    for live in ([], ['-DPS2_LIVE_EE']):
-        checked([*flags, *live, '-I' + str(output), '-fsyntax-only', title_unit])
+    checked([*flags, '-I' + str(output), '-fsyntax-only', title_unit])
     binary = tmp_path / 'native-fastboot'
     checked([*flags, ROOT / 'native/at1_fastboot.cpp', ROOT / 'native/at1_text_overlay.cpp', ROOT / 'native/at1_font_raster.cpp', ROOT / 'native/at1_ui_text.cpp', ROOT / 'native/at1_story_controls.cpp',
              ROOT / 'tests/native_fastboot_test.cpp', private_slices, '-Wl,--gc-sections', '-o', binary])

@@ -1,5 +1,4 @@
 #include "at1_caption_transport.hpp"
-#include "ps2/ee_live.hpp"
 #include "at1_texture_labels.hpp"
 #include "at1_battle_commands.hpp"
 #include "at1_battle_glyphs.hpp"
@@ -902,7 +901,7 @@ static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
     ++stats.refused; return 0;
 }
 bool draw_packet(Cpu &c, const Binding &b) {
-    if (!scratch_packet_contract_verified || ee::live::has_loaded_libraries()) return false;
+    if (!scratch_packet_contract_verified) return false;
     // The explicit authenticated package also owns the PC-page font. Load it
     // before caption admission so System does not depend on entering a battle.
     prepare_catalog(b);

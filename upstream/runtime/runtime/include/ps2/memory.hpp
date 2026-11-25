@@ -1,10 +1,8 @@
 #pragma once
 
 #include "cpu.hpp"
-#ifndef PS2_LIVE_EE
 #include "scratch_revision.hpp"
 #include "scene_registry_revision.hpp"
-#endif
 
 #include <cstdint>
 #include <cstring>
@@ -15,19 +13,10 @@ inline constexpr std::uint32_t kRamSize = 32u << 20;
 inline constexpr std::uint32_t kScratchpadBase = 0x70000000u;
 inline constexpr std::uint32_t kScratchpadSize = 16u << 10;
 
-#ifdef PS2_LIVE_EE
-// A library of main processor code compiled while the game runs (ee_live_abi.hpp) reaches the memory through a pointer it is handed
-// when it is loaded: it is not linked to the runner's g_ram.
-extern std::uint8_t *g_live_ram;
-extern std::uint8_t *g_live_spr;
-#define PS2_RAM g_live_ram
-#define PS2_SPR g_live_spr
-#else
 extern std::uint8_t g_ram[];
 extern std::uint8_t g_spr[];
 #define PS2_RAM g_ram
 #define PS2_SPR g_spr
-#endif
 
 extern bool g_watch_on;
 extern std::uint32_t g_watch_base, g_watch_end;
@@ -69,16 +58,11 @@ inline T load(const void *p) {
 template <typename T>
 inline void store(void *p, T v) { std::memcpy(p, &v, sizeof v); }
 
-// Scratchpad-only native-command provenance. EE live libraries have their own
-// globals; native packet staging/claim is disabled while live EE is active.
+// All AOT stores update native-command provenance before writing game memory.
 inline void note_scratch_write(std::uint32_t a, unsigned bytes) {
-#ifndef PS2_LIVE_EE
     scene_registry_revision::written(a, bytes);
     if ((a >> 14) == (kScratchpadBase >> 14))
         scratch_revision::written(a & (kScratchpadSize - 1), bytes);
-#else
-    (void)a; (void)bytes;
-#endif
 }
 
 inline std::uint8_t ld8(std::uint32_t a) {

@@ -44,11 +44,6 @@ bool must_unwind() { return pending_unwind; }
 
 #include "actual_preempt.inc"
 
-namespace ee::live {
-bool loaded = false;
-bool has_loaded_libraries() { return loaded; }
-}
-
 namespace at1_hse_dma_hooks {
 bool active = false;
 void observe_dma(std::uint32_t, std::span<const std::uint8_t>, bool, bool) {
@@ -150,7 +145,7 @@ void deliver(std::uint32_t address, std::span<const std::uint8_t> original, bool
 void reset() {
     at1::native_packets::reset();
     ps2::scratch_revision::invalidate();
-    ps2::g_halted = ps2::g_state_request = ps2::kernel::pending_unwind = ps2::ee::live::loaded = false;
+    ps2::g_halted = ps2::g_state_request = ps2::kernel::pending_unwind = false;
     ps2::g_state_operation = 0;
     ps2::event_calls = ps2::refill_calls = 0;
     ps2::event_scratch_write.reset();
@@ -206,22 +201,16 @@ int main(int argc, char **argv) {
                 deliver(scratch_address, first, false, "cross-bank or wrap left a stale first claim");
                 deliver(scratch_address + bank_size, second, false, "cross-bank or wrap left a stale second claim");
             }
-        } else if (scenario == "unwind" || scenario == "loaded-library") {
-            for (unsigned reason = 0; reason < (scenario == "unwind" ? 4 : 1); ++reason) {
+        } else if (scenario == "unwind") {
+            for (unsigned reason = 0; reason < 4; ++reason) {
                 reset();
                 const auto first = stage(0, 0x73), second = stage(bank_size, 0x87);
-                if (scenario == "unwind") {
-                    ps2::g_halted = reason == 0;
-                    ps2::g_state_request = reason == 1;
-                    ps2::g_state_operation = reason == 2 ? 1 : 0;
-                    ps2::kernel::pending_unwind = reason == 3;
-                    ps2::Cpu cpu{};
-                    require(ps2::preempt(cpu), "terminal scheduler state did not request an unwind");
-                } else {
-                    ps2::ee::live::loaded = true;
-                    deliver(scratch_address, first, false, "loaded library activated native caption ownership");
-                    ps2::ee::live::loaded = false;
-                }
+                ps2::g_halted = reason == 0;
+                ps2::g_state_request = reason == 1;
+                ps2::g_state_operation = reason == 2 ? 1 : 0;
+                ps2::kernel::pending_unwind = reason == 3;
+                ps2::Cpu cpu{};
+                require(ps2::preempt(cpu), "terminal scheduler state did not request an unwind");
                 deliver(scratch_address, first, false, "unsafe state left the first claim live");
                 deliver(scratch_address + bank_size, second, false, "unsafe state left the second claim live");
             }

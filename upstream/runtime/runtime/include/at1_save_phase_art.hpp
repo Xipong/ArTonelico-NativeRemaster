@@ -101,12 +101,8 @@ inline bool draw_source(std::span<std::uint8_t> ram, unsigned sp, unsigned rgb, 
     return apply(ram.subspan(rgb,bytes),selector,pack);
 }
 inline void before_pack(const Cpu &c) {
-    #ifndef PS2_LIVE_EE
     if (c.r[31].w[0]!=0x134248 || g_watch_on) return;
     static const auto pack=load(os::env("PS2_AT1_SAVE_BG_LOCALE"));
     if (pack.valid) draw_source(std::span(g_ram,kRamSize),c.r[29].w[0],c.r[23].w[0],pack);
-    #else
-    (void)c;
-    #endif
 }
 }

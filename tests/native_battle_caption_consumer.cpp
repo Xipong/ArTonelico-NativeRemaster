@@ -11,7 +11,6 @@ std::uint16_t slow_ld16(unsigned){throw std::runtime_error("unexpected retired d
 std::uint32_t slow_ld32(unsigned){throw std::runtime_error("unexpected retired draw read32");}
 std::uint64_t slow_ld64(unsigned){throw std::runtime_error("unexpected retired draw read64");}
 }
-namespace ps2::ee::live { bool has_loaded_libraries(){return false;} }
 namespace {
 at1::native_ui::Canvas submitted;
 bool refuse=false;

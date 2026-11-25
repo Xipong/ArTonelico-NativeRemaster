@@ -8,7 +8,6 @@
 #include "ps2/os.hpp"
 #include "ps2/system.hpp"
 #include "ps2/vu.hpp"
-#include "ps2/vu_live.hpp"
 #include "ps2/vu_ops.hpp"
 
 #include "ps2/state.hpp"
@@ -976,17 +975,6 @@ void register_programs(const Program *programs, std::uint32_t count) {
     if (count > 0) std::fprintf(stderr, "[vu1] Statically registered %u compiled vector programs\n", count);
 }
 
-// Programs the background thread compiled and loaded (vu_live.cpp) join the table of built-in ones. A program the build knew keeps
-// its built-in code. What lookup() remembered is thrown away so that programs that were unknown are looked at again.
-void install_live() {
-    for (const Program &p : live::take()) g_programs.emplace(p.key, p.function);
-    for (EntryCache &e : g_entries) {
-        e.generation = 0;
-        e.candidates.clear();
-        e.next = 0;
-    }
-}
-
 void kick(int unit, std::uint32_t address) {
     Unit u = unit_of(unit);
     xgkick(u, address);
@@ -1078,7 +1066,7 @@ void interpret(int unit, std::uint32_t pc) {
     static const bool plain = std::getenv("PS2_VU_INTERPRET") == nullptr && std::getenv("PS2_VU_COUNT") == nullptr && std::getenv("PS2_VU_CHECK") == nullptr &&
                               std::getenv("PS2_VU_TIME") == nullptr && std::getenv("PS2_TRACE_VU1RUN") == nullptr;
     for (;;) {
-        if (plain && !live::ready()) {
+        if (plain) {
             const EntryCache &e = g_entries[(pc & 16383u) >> 3];
             if (e.generation == g_generation[1] && e.function) {
                 g_trace_vu1_pc = pc;
@@ -1165,7 +1153,6 @@ void run_entry(int unit, std::uint32_t pc) {
     static std::uint64_t compiled = 0, interpreted = 0;
     static std::unordered_map<std::uint32_t, std::uint64_t> misses;
     if (unit == 1 && !interpret_only) {
-        if (live::ready()) install_live();
         const ProgramFn fn = lookup(pc);
         if (fn) {
             ++compiled;
@@ -1232,7 +1219,6 @@ void run_entry(int unit, std::uint32_t pc) {
         }
     }
     if (unit == 1) g_interpreted_calls.fetch_add(1, std::memory_order_relaxed);
-    if (unit == 1 && !interpret_only && live::active()) live::note_call(g_entries[(pc & 16383u) >> 3].key);
     if (count && unit == 1) {
         ++misses[pc];
         if (++interpreted % 5000 == 0) {
@@ -1266,7 +1252,6 @@ ProgramFn lookup(std::uint32_t address) {
     c.function = e.function;
     if (e.candidates.size() < 8) e.candidates.push_back(std::move(c));
     else e.candidates[e.next++ % 8] = std::move(c);
-    if (!e.function) live::unknown(key, address & 16383u, g_vu1_code);
     static const std::string record = ps2::os::env("PS2_VU_RECORD");
     if (!e.function && (!record.empty() || g_options.on_vu_program)) {
         char name[64];

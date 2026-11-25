@@ -94,7 +94,6 @@ namespace at1::model_transport {
 struct Sender {bool running()const{return false;}int payload(unsigned,std::span<const std::uint8_t>){return 0;}} sender;
 }
 namespace ps2 {
-namespace ee::live {bool has_loaded_libraries(){return false;}}
 namespace vif {void transfer(int,const std::uint8_t *,unsigned){throw std::runtime_error("unexpected VIF");}}
 namespace at1_hse_dma_hooks {bool active=false;void observe_dma(unsigned,std::span<const std::uint8_t>,bool,bool){}}
 namespace gif {

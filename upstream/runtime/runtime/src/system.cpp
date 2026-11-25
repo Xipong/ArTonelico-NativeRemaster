@@ -18,7 +18,6 @@
 #include "ps2/crash.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/disc.hpp"
-#include "ps2/ee_live.hpp"
 #include "kernel.hpp"
 #include "dispatch_cache.hpp"
 #include "load_stats.hpp"
@@ -46,7 +45,6 @@
 
 #include <algorithm>
 #ifndef _WIN32
-#include <dlfcn.h>
 #include <pthread.h>
 #endif
 #include <atomic>
@@ -488,7 +486,6 @@ void vblank() {
     quick::frame_check();
     apply_patches(false);
     track_words();
-    ee::live::frame_tick();   // code windows that settled are translated in the background, finished libraries come in here (docs/gvz.md)
     if (g_options.on_vblank) g_options.on_vblank();
     iop::sio2::flush_cards();
     if (g_options.trace_iop_modules && g_frames % 25 == 0) std::fprintf(stderr, "[frame] %llu prims %llu\n", static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(gs::primitives_drawn()));
@@ -1471,8 +1468,6 @@ constexpr ThreadInfo kThreads[] = {
     {"vector unit (VU1)", "ps2 vu1", "vu"},
     {"window and drawing (GPU)", "ps2 gpu", "gpu"},
     {"sound", "ps2 sound", "sound"},
-    {"live compiler (EE code)", "ps2 live-ee", "live-ee"},
-    {"live compiler (VU programs)", "ps2 live-vu", "live-vu"},
     {"log copy", "ps2 log", "tee"},
     {"watchdog", "ps2 watchdog", "watchdog"},
     {"drawing helper (tiles)", "ps2 tiles", "tiles"},
@@ -1482,15 +1477,10 @@ static_assert(sizeof kThreads / sizeof kThreads[0] == static_cast<std::size_t>(T
 thread_local const char *t_name = nullptr;
 void (*g_hook)() = nullptr;
 
-enum class Kind { access, read, stack, divide, illegal, abort, thrown, param, live };
+enum class Kind { access, read, stack, divide, illegal, abort, thrown, param };
 std::uint64_t g_test_frame = 0;
 Kind g_test_kind = Kind::access;
 std::string g_test_here;  // main, emu or tee: PS2_CRASH_TEST's thread when it is one of the fixed places
-
-constexpr int kMaxLive = 1024;
-LiveLibrary g_live[kMaxLive];
-std::atomic<int> g_live_count{0};
-std::mutex g_live_mutex;  // only between two loaders; the report reads without it
 
 [[gnu::noinline]] int recurse(int depth) {
     // A frame this big is probed from the top down, so the overflow is found while most of a page is still left (under Wine the
@@ -1517,17 +1507,6 @@ std::mutex g_live_mutex;  // only between two loaders; the report reads without 
     case Kind::illegal: __builtin_trap();
     case Kind::abort: std::abort();
     case Kind::thrown: throw std::runtime_error("PS2_CRASH_TEST");
-    case Kind::live: {
-        // a fault inside live-compiled code: the newest live library's init function (ps2_ee_live_init / ps2_vu_live_init) is called
-        // with null pointers, which it writes through (test_fire waits until a library is loaded)
-        int count = 0;
-        const LiveLibrary *libraries = live_libraries(count);
-        if (count > 0) {
-            using InitFn = const void *(*)(const void *, std::uint32_t *);
-            std::fprintf(stderr, "%p\n", reinterpret_cast<InitFn>(const_cast<void *>(libraries[count - 1].inside))(nullptr, nullptr));
-        }
-        break;
-    }
     case Kind::param:
 #ifdef _WIN32
         _close(12345);  // the C runtime calls its invalid-parameter handler for a file number that is not open
@@ -1574,24 +1553,6 @@ Where where() {
                  static_cast<std::uint32_t>(call), call != 0};
 }
 
-void note_live_library(Thread kind, const void *inside) {
-    std::lock_guard lock(g_live_mutex);
-    const int n = g_live_count.load(std::memory_order_relaxed);
-    if (n >= kMaxLive) return;
-    std::uint64_t base = 0;
-#ifndef _WIN32
-    Dl_info info{};
-    if (dladdr(inside, &info) && info.dli_fbase) base = reinterpret_cast<std::uint64_t>(info.dli_fbase);
-#endif
-    g_live[n] = LiveLibrary{base, inside, kind};
-    g_live_count.store(n + 1, std::memory_order_release);
-}
-
-const LiveLibrary *live_libraries(int &count) {
-    count = g_live_count.load(std::memory_order_acquire);
-    return g_live;
-}
-
 void test_parse(const char *spec) {
     if (!spec || !*spec) return;
     const char *colon = std::strchr(spec, ':');
@@ -1601,8 +1562,7 @@ void test_parse(const char *spec) {
     g_test_frame = second ? std::strtoull(second + 1, nullptr, 10) : 0;
     static const std::pair<const char *, Kind> kinds[] = {{"access", Kind::access}, {"write", Kind::access}, {"read", Kind::read},
                                                           {"stack", Kind::stack},   {"divide", Kind::divide}, {"illegal", Kind::illegal},
-                                                          {"abort", Kind::abort},   {"throw", Kind::thrown},  {"param", Kind::param},
-                                                          {"live", Kind::live}};
+                                                          {"abort", Kind::abort},   {"throw", Kind::thrown},  {"param", Kind::param}};
     bool known_kind = what.empty();
     for (const auto &[name, kind] : kinds)
         if (what == name) {
@@ -1617,8 +1577,8 @@ void test_parse(const char *spec) {
             if (key == kThreads[i].test) which = static_cast<int>(i);
     if ((which < 0 && g_test_here.empty()) || !known_kind) {
         g_test_here.clear();
-        std::fprintf(stderr, "[crash-test] PS2_CRASH_TEST=%s not understood: <thread>:<kind>[:<frame>], thread main, emu, game, vu, gpu, sound, live-ee, "
-                             "live-vu, tee; kind access, read, stack, divide, illegal, abort, throw, param, live\n", spec);
+        std::fprintf(stderr, "[crash-test] PS2_CRASH_TEST=%s not understood: <thread>:<kind>[:<frame>], thread main, emu, game, vu, gpu, sound, "
+                             "tee; kind access, read, stack, divide, illegal, abort, throw, param\n", spec);
         return;
     }
     g_test_thread = which;
@@ -1629,7 +1589,6 @@ void test_parse(const char *spec) {
 
 void test_fire(Thread thread) {
     if (g_frames < g_test_frame) return;
-    if (g_test_kind == Kind::live && g_live_count.load(std::memory_order_acquire) == 0) return;  // no live library yet
     g_test_thread = -1;  // once
     std::fprintf(stderr, "[crash-test] the %s thread fails on purpose now, frame %llu\n", kThreads[static_cast<std::size_t>(thread)].report,
                  static_cast<unsigned long long>(g_frames));

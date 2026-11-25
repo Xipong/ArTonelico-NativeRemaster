@@ -24,7 +24,6 @@ constexpr bool scratch_packet_contract_verified=true;
 struct Binding { bool shared_title_layout; std::string profile_sha256; };
 struct { bool ready, shared_titles; std::string profile; } state;
 void prepare_catalog(const Binding &){}
-namespace ee::live { bool has_loaded_libraries(){return std::getenv("TEST_LIVE")!=nullptr;} }
 namespace os { std::string env(const char*key){auto*p=std::getenv(key);return p?p:"";} }
 ''' + catalog_gate + prefix + '''
 return true;}
@@ -40,12 +39,10 @@ int main(){
         subprocess.run(['g++', '-std=c++20', '-Wall', '-Wextra', '-Werror', str(p/'test.cpp'), '-o', str(p/'test')], check=True)
         flags = ['PS2_AT1_NATIVE_BATTLE_'+suffix for suffix in ('NAMES', 'COMMANDS', 'HEADINGS', 'STATS')]
         menu = 'PS2_AT1_NATIVE_MENU_TITLES'
-        base = {k:v for k,v in os.environ.items() if k not in (*flags, menu, 'TEST_LIVE', 'TEST_CATALOG')}
+        base = {k:v for k,v in os.environ.items() if k not in (*flags, menu, 'TEST_CATALOG')}
         def expect(overrides, *, enabled):
-            for live in (False, True):
-                env = {**base, **overrides, **({'TEST_LIVE':'1'} if live else {})}
-                result = subprocess.run([str(p/'test')], env=env, timeout=10)
-                assert result.returncode == int(enabled and not live), (overrides, live)
+            result = subprocess.run([str(p/'test')], env={**base, **overrides}, timeout=10)
+            assert result.returncode == int(enabled), overrides
         expect({}, enabled=False)
         for flag in flags:
             for value in ('', '0', 'true', '1'):

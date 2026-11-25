@@ -27,9 +27,6 @@ struct CodegenOptions {
     std::uint32_t unit_bits = 14;
     std::set<std::uint32_t> probes;
     std::map<std::uint32_t, Toggle> toggles;
-    // Not 0: the translation becomes a loadable library of the runner (runtime/src/ee_live.cpp) and table.cpp exports its
-    // ps2_ee_live_stamp() and ps2_ee_live_init() instead of register_generated_code().
-    std::uint64_t live_stamp = 0;
     bool quiet = false;  // no line on stdout
 };
 
@@ -48,10 +45,6 @@ struct Translation {
     // occupies.
     bool fixed_module{};
     std::uint32_t fixed_base{};
-    // Live libraries only: checks of the entries that only a guess made (Program::weak). They do not decide whether the module is in
-    // place; the runner looks at the ones of an entry when that entry is called, and a changed one only takes that entry out. Groups of
-    // {entry offset, n, n * {offset, word}} (runtime/src/dispatch.cpp, ps2_ee_live_soft).
-    std::vector<std::uint32_t> soft;
 };
 
 void generate(const std::vector<Translation> &translations, const CodegenOptions &options);

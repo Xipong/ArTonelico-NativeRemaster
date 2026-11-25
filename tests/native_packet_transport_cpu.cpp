@@ -17,7 +17,6 @@
 namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 bool g_watch_on=false;
-namespace ee::live {bool loaded=false;bool has_loaded_libraries(){return loaded;}}
 namespace gif {
 void render(int,const std::uint8_t*,std::uint32_t);void transfer(int,const std::uint8_t*,std::uint32_t);
 void render_native(const at1::native_packets::Message&);void transfer_native(const at1::native_packets::Message&);
@@ -125,7 +124,7 @@ auto held_state(){
 }
 void fresh(unsigned mode){
  ++cases;at1::native_packets::reset();ps2::scratch_revision::invalidate();
- ps2::gs::writes.clear();ps2::gs::native_positions.clear();ps2::gs::hud_writes.clear();ps2::gs::caption_hud.clear();ps2::gs::g_state={};ps2::gs::native_draws=0;ps2::gs::image_qwords=0;ps2::gs::reject_gpu=false;ps2::gs::trace=false;ps2::ee::live::loaded=false;
+ ps2::gs::writes.clear();ps2::gs::native_positions.clear();ps2::gs::hud_writes.clear();ps2::gs::caption_hud.clear();ps2::gs::g_state={};ps2::gs::native_draws=0;ps2::gs::image_qwords=0;ps2::gs::reject_gpu=false;ps2::gs::trace=false;
  ps2::gs::queue::on=mode!=0;ps2::gs::queue::vu_on=mode==2;ps2::gs::queue::who=ps2::gs::queue::Role::Emulation;
  ps2::gs::queue::vu_messages.clear();ps2::gs::queue::render_messages.clear();
  for(auto&p:ps2::gif::g_paths)p={};
@@ -196,7 +195,7 @@ int main(){try{
  }
  // One selected identical packet INSIDE a batch. Earlier/later identical
  // tags cannot steal its token; the original queue message remains indivisible.
- for(unsigned mode=0;mode<3;++mode)for(unsigned bank:{0u,8192u})for(unsigned qwc:{15u,512u})for(unsigned why=0;why<6;++why){
+ for(unsigned mode=0;mode<3;++mode)for(unsigned bank:{0u,8192u})for(unsigned qwc:{15u,512u})for(unsigned why=0;why<5;++why){
   fresh(mode);auto p=packet(42);std::array<std::uint8_t,8192> bytes{};
   for(unsigned i=0;i<3;++i)std::copy(p.begin(),p.end(),bytes.begin()+i*80);
   std::memcpy(ps2::g_spr+bank,bytes.data(),qwc*16);stage(bank+80,p);
@@ -204,7 +203,6 @@ int main(){try{
   if(why==2)ps2::gs::reject_gpu=true;
   if(why==3)ps2::gif::g_held.masked=true;
   if(why==4)at1::native_packets::discard_pending();
-  if(why==5)ps2::ee::live::loaded=true;
   ps2::dma_fixture::deliver(2,0x80000000|bank,qwc);
   const auto scanned=scan_state(ps2::gif::g_scan[3]);
   if(mode==2)check(ps2::gs::queue::vu_messages.size()==1);
@@ -334,11 +332,10 @@ int main(){try{
  ps2::gif::render_native(messages[0]);check(ps2::gs::native_draws==1);ps2::gif::render_native(messages[0]);check(ps2::gs::native_draws==1);
  auto bad=messages[1];bad.packet[24]^=1;ps2::gif::render_native(bad);ps2::gif::render_native(messages[1]);check(ps2::gs::native_draws==1);
  at1::native_packets::reset();ps2::gif::render_native(messages[2]);check(ps2::gs::native_draws==1);
- // Generation ABA, explicit yield/discard, and already loaded live code.
- for(unsigned why=0;why<3;++why){fresh(0);stage(0,p);
+ // Generation ABA and explicit yield/discard invalidate native claims.
+ for(unsigned why=0;why<2;++why){fresh(0);stage(0,p);
  if(why==0)ps2::scratch_revision::written(0,1);
  if(why==1)at1::native_packets::discard_pending();
- if(why==2)ps2::ee::live::loaded=true;
   ps2::dma_fixture::deliver(2,0x80000000,5);check(ps2::gs::native_draws==0);check(ps2::gs::writes==expected(p));}
  // Exercise the new battle observer through the real delivery, masking and
  // GIF parser owners above. The staged witness is controlled input: this does

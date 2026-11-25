@@ -452,6 +452,7 @@ def main() -> int:
     config = {'executable': native[0], 'command_line': subprocess.list2cmdline(native),
               # Deliberately not the payload cwd: the launcher must resolve itself.
               'cwd': winpath(data), 'log': winpath(out / 'launcher.log'), 'timeout_seconds': a.timeout,
+              # The retired JIT flag must be sanitized too, not propagated to PLAYER.
               'environment': {'PS2_NO_LIMIT': '1', 'PS2_EE_LIVE': '1',
                               'PS2_AT1_TEXT_PACKAGE': 'intentional-inherited-bad-package',
                               'PS2_AT1_UI_PACKAGE': 'intentional-inherited-bad-ui-package',

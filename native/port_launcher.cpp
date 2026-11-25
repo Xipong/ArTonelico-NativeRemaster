@@ -495,7 +495,7 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
         require(directory(p.textures) && p.textures.find_first_of(L";\r\n") == W::npos, "textures must be an existing directory without option delimiters; do not rename its region");
         require(!within(p.textures, p.data) && !within(p.data, p.textures), "textures and user-data must not overlap");
     }
-    p.environment = {{L"PS2_EE_LIVE", L"0"}, {L"PS2_VU_LIVE", L"0"}, {L"PS2_NO_LIMIT", p.no_limit ? L"1" : L"0"},
+    p.environment = {{L"PS2_NO_LIMIT", p.no_limit ? L"1" : L"0"},
         {L"PS2_WINDOW_TITLE", L"Ar tonelico"}, {L"PS2_PRESENT_FPS", std::to_wstring(p.fps_limit)}, {L"PS2_CURSOR_SCALE", p.cursor_scale},
         {L"PS2_WINDOW_WIDTH", std::to_wstring(p.width)}, {L"PS2_WINDOW_HEIGHT", std::to_wstring(p.height)},
         {L"PS2_FULLSCREEN", std::to_wstring(p.fullscreen)},
