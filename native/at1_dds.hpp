@@ -32,15 +32,18 @@ struct Layout {
 // declared mip chain. Only the base level is consumed by the current renderer.
 inline Layout inspect(std::span<const std::uint8_t> b,std::size_t file_bytes) {
     detail::require(b.size()>=128 && detail::u32(b,0)==0x20534444 && detail::u32(b,4)==124 && detail::u32(b,76)==32,"invalid DDS header");
-    const auto flags=detail::u32(b,8), h=detail::u32(b,12), w=detail::u32(b,16), mips=detail::u32(b,28), caps=detail::u32(b,108);
-    detail::require((flags&0x1007)==0x1007 && w && h && w<=8192 && h<=8192,"DDS dimensions/flags");
+    const auto flags=detail::u32(b,8), h=detail::u32(b,12), w=detail::u32(b,16), mips=detail::u32(b,28);
+    // DDS_HEADER documents legacy writers omitting CAPS/PIXELFORMAT/MIPMAPCOUNT
+    // flags and surface caps. Admit their explicit format/count plus exact
+    // extent; these advisory hints do not make valid replacement art corrupt.
+    // https://learn.microsoft.com/en-us/windows/win32/direct3ddds/dds-header
+    detail::require((flags&6)==6 && w && h && w<=8192 && h<=8192,"DDS dimensions/flags");
     // Legacy writers may add DDPF_ALPHAPIXELS to DDPF_FOURCC. It is an
     // alpha-presence hint, not a different encoding or premultiplication mode;
     // the BC payload still supplies the exact (raw GS) alpha. Reject other flags.
-    detail::require(detail::u32(b,24)<=1 && detail::u32(b,112)==0 && (caps&0x1000),"DDS must be single 2D");
+    detail::require(!(flags&0x800000) && detail::u32(b,24)<=1 && detail::u32(b,112)==0,"DDS must be single 2D");
     const bool compressed_flags=(detail::u32(b,80)&~1u)==4;
-    detail::require(bool(flags&0x20000)==bool(mips) && mips<=unsigned(std::bit_width(std::max(w,h))),"DDS mip count");
-    detail::require(mips<=1 || (caps&0x400008)==0x400008,"DDS mip caps");
+    detail::require((!(flags&0x20000) || mips) && mips<=unsigned(std::bit_width(std::max(w,h))),"DDS mip count");
     Layout layout; layout.width=w; layout.height=h;
     const auto fourcc=detail::u32(b,84);
     if (compressed_flags && fourcc==0x31545844) layout.format=1;

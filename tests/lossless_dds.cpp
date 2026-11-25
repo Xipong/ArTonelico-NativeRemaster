@@ -15,12 +15,15 @@ void reject(const Bytes&b){bool failed=false;try{parse_dds(b);}catch(const std::
 int main(){
  for(bool dx:{false,true})for(bool bg:{false,true}){
   auto b=raw(dx,bg);auto im=parse_dds(b);assert(im.format==(bg?5u:4u)&&im.blocks.size()==6);
+  auto omitted=b;put(omitted,8,0xe);put(omitted,108,0);assert(parse_dds(omitted).blocks==im.blocks);
+  put(omitted,28,1);assert(parse_dds(omitted).blocks==im.blocks);
   for(unsigned y=0;y<2;++y)for(unsigned x=0;x<3;++x){auto v=0x80112233u+y*3+x;assert(decode_texel(im,x,y)==(bg?((v&0xff00ff00)|((v&255)<<16)|((v>>16)&255)):v));}
   auto bad=b;bad.pop_back();reject(bad);bad=b;bad.push_back(0);reject(bad);
   for(unsigned pitch:{0u,11u,16u}){bad=b;put(bad,20,pitch);reject(bad);}
   bad=b;put(bad,8,0x1007);reject(bad);bad=b;put(bad,8,0x8100f);reject(bad);
   bad=b;put(bad,16,8193);reject(bad);bad=b;put(bad,112,0x200);reject(bad);
   bad=b;put(bad,8,0x2100f);put(bad,28,2);put(bad,108,0x401008);bad.resize(b.size()+4);auto mip=parse_dds(bad);assert(mip.blocks==im.blocks);
+  omitted=bad;put(omitted,8,0xe);put(omitted,108,0);assert(parse_dds(omitted).blocks==im.blocks);
   bad.pop_back();reject(bad);
   if(dx){for(auto fmt:{29,91,27,90}){bad=b;put(bad,128,fmt);reject(bad);}bad=b;put(bad,144,2);reject(bad);bad=b;put(bad,140,2);reject(bad);}
   else{bad=b;put(bad,80,0x40);reject(bad);bad=b;put(bad,88,24);reject(bad);bad=b;put(bad,104,0);reject(bad);bad=b;put(bad,96,255);reject(bad);}

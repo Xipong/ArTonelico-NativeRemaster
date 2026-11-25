@@ -654,6 +654,25 @@ void dds_stream(const Path &root) {
                 check(actual->blocks[i]==0x12340000u+i,"streamed DDS read the wrong payload offset/mip");
             check(actual->key==f.ka && actual->source.path==path && c.stats().load==1 && !c.stats().bad_dds,
                   "streamed DDS lost exact key/provenance or successful cache admission");
+            // Legacy DDS writers may omit these advisory header/caps hints.
+            // The actual pixel format, mip count and complete payload still
+            // identify one exact base level for both memory and file intake.
+            for (const auto hint:{std::array<unsigned,2>{8,0x1}, {8,0x1000}, {8,0x20000},
+                                  {108,0x1000}, {108,0x8}, {108,0x400000}, {108,0x401008}}) {
+                auto omitted=bytes;
+                const auto flags=hint[0]==8 ? 0x81007u|(dims[2]?0x20000u:0u) : dims[2]>1?0x401008u:0x1000u;
+                put(omitted,hint[0],flags&~hint[1]);
+                const auto memory=parse_dds(omitted);
+                const auto file=file_image(omitted);
+                check(memory.blocks==oracle.blocks && file && file->blocks==oracle.blocks &&
+                      file->width==oracle.width && file->height==oracle.height && file->format==oracle.format,
+                      "advisory DDS flags rejected or changed an otherwise exact payload");
+            }
+            auto omitted=bytes;
+            put(omitted,8,0x80006);put(omitted,108,0);
+            const auto file=file_image(omitted);
+            check(parse_dds(omitted).blocks==oracle.blocks && file && file->blocks==oracle.blocks,
+                  "combined omitted DDS hints changed base-level admission");
         }
     }
     const auto rejected=[&](const Bytes &bytes) {
@@ -673,7 +692,8 @@ void dds_stream(const Path &root) {
         auto bad=valid;bad.push_back(0);rejected(bad);
         bad=valid;put(bad,20,0xffffffffu);rejected(bad);
         bad=valid;put(bad,28,31);rejected(bad);
-        bad=valid;put(bad,108,0x1000);rejected(bad);
+        bad=valid;put(bad,28,0);rejected(bad);
+        bad=valid;put(bad,8,0x8a1007);put(bad,24,1);rejected(bad); // explicit volume, even one slice
         bad=valid;put(bad,16,0xffffffffu);rejected(bad);
         bad=valid;put(bad,112,0x200);rejected(bad);
         if (dx10) {
@@ -747,14 +767,13 @@ void intake(const Path &root) {
     // decision, even when only the header is read and the base exceeds budget.
     auto truncated=large;truncated.pop_back();
     auto trailing=large;trailing.push_back(0);
-    auto no_caps=large;put(no_caps,108,0x1000);
-    auto no_flag=large;put(no_flag,8,0x81007);
+    auto no_count=large;put(no_count,28,0);
     auto bad_count=large;put(bad_count,28,12);
     auto bad_linear=large;put(bad_linear,20,1);
     auto bad_color=mip_dds(17,9,3,true);put(bad_color,128,78);
     auto bad_array=mip_dds(17,9,3,true);put(bad_array,140,2);
     auto short_dx10=mip_dds(17,9,3,true);short_dx10.resize(140);
-    for (const auto &bytes:{Bytes{1,2,3},truncated,trailing,no_caps,no_flag,bad_count,bad_linear,bad_color,bad_array,short_dx10}) {
+    for (const auto &bytes:{Bytes{1,2,3},truncated,trailing,no_count,bad_count,bad_linear,bad_color,bad_array,short_dx10}) {
         bool rejected=false;try { (void)parse_dds(bytes); } catch (const std::exception &) { rejected=true; }
         check(rejected,"pure DDS parser accepted malformed fixture");
         save(target,bytes);small.configure(f.hd.string(),f.ru.string());f.a.feed(small);
