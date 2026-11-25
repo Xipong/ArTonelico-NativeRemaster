@@ -5,8 +5,12 @@
 #include <cstdint>
 #include <span>
 #include <string_view>
+#include <memory>
 #define private public
 #include "at1_dialogue_pointer.hpp"
+#include "at1_recipe_pointer.hpp"
+#include "at1_items_pointer.hpp"
+#include "at1_shop_pointer.hpp"
 #undef private
 /*COORDINATOR_DEPENDENCIES*/
 #include "desktop_pointer.hpp"
@@ -52,7 +56,7 @@ int main() {
         Owner::battle,Owner::title,Owner::title_extra,Owner::save_slots,Owner::equipment,
         Owner::music_hall,Owner::movie_theater,Owner::gallery,Owner::grathnode,Owner::reyvateil};
     for(const auto owner:owners) {
-        Fixture f(owner);auto &co=f.coordinator;
+        auto owned=std::make_unique<Fixture>(owner);auto &f=*owned;auto &co=f.coordinator;
         // Source T+1 can be submitted before supersession of T is consumed.
         // A failed T must retire its old input proof but leave T+1 ACK-able.
         co.collected_valid_=true;co.collected_.frame=13;
@@ -71,13 +75,13 @@ int main() {
         assert(ready[0].frame==12 && ready[0].success);
     }
     for(const bool stale:{false,true}) {
-        Fixture f(Owner::main_menu);auto &co=f.coordinator;
+        auto owned=std::make_unique<Fixture>(Owner::main_menu);auto &f=*owned;auto &co=f.coordinator;
         f.submit(stale?9:11,stale);f.submit(12);
         assert(co.on_frame_presented(stale?9:11,true));co.flush({});
         assert(co.on_frame_presented(12,true)); // invalid/stale image cannot erase newer proof either
     }
     {
-        Fixture f(Owner::main_menu);auto &co=f.coordinator;
+        auto owned=std::make_unique<Fixture>(Owner::main_menu);auto &f=*owned;auto &co=f.coordinator;
         co.menu_depth_=1;co.menus_[0].binding.generation=7;
         Record old{},next{};old.frame=11;next.frame=12;
         old.epoch=next.epoch=1;old.owner=next.owner=Owner::main_menu;old.valid=next.valid=true;
@@ -96,7 +100,7 @@ int main() {
         assert(!f.transport.click(13,100,100,false).owned);
     }
     {
-        Fixture f(Owner::dialogue);auto &bridge=f.dialogue;
+        auto owned=std::make_unique<Fixture>(Owner::dialogue);auto &f=*owned;auto &bridge=f.dialogue;
         bridge.presented_valid_=bridge.staged_valid_=bridge.pending_valid_=true;
         bridge.presented_.frame=11;bridge.staged_.frame=bridge.pending_.frame=13;
         f.transport.publish({desktop_input::SurfaceKind::menu,99,11,false,false});
@@ -104,6 +108,47 @@ int main() {
         assert(!bridge.presented() && bridge.completed() && bridge.completed()->frame==13);
         assert(bridge.staged_valid_ && bridge.staged_.frame==13);
         bridge.deactivate();assert(!bridge.completed() && !bridge.staged_valid_);
+    }
+    {
+        auto owned=std::make_unique<Fixture>(Owner::recipe);auto &f=*owned;auto &co=f.coordinator;auto &bridge=co.recipe_;
+        bridge.supported_=true;bridge.live_.owner=0x1000;bridge.live_.generation=7;bridge.live_.active=true;
+        assert(bridge.begin_draw(bridge.live_,13,{0,0,65536,65536,1}));
+        bridge.armed_row_=bridge.pending_row_=0;
+        Record next{};next.frame=12;next.epoch=1;next.owner=Owner::recipe;next.valid=true;
+        next.recipe.binding=bridge.binding();next.recipe.frame=12;
+        f.submit(11);assert(co.presentation_.submit(next));
+        assert(co.on_frame_presented(11,false));assert(co.on_frame_presented(12,true));
+        // The ACK is drained at a row/list hook, after begin_draw for T+2.
+        co.flush({});
+        assert(co.recipe_presented_valid_ && co.recipe_presented_.frame==12);
+        assert(bridge.drawing_ && bridge.staged_.frame==13);
+        assert(bridge.armed_row_==-1 && bridge.pending_row_==-1);
+        co.revoke();assert(!bridge.drawing_); // owner loss still aborts capture
+    }
+    {
+        auto owned=std::make_unique<Fixture>(Owner::items);auto &f=*owned;auto &co=f.coordinator;auto &bridge=co.items_;
+        bridge.supported_=true;bridge.live_.owner=0x1000;bridge.live_.generation=7;bridge.live_.active=true;
+        assert(bridge.begin_draw(bridge.live_,13,{0,0,65536,65536,1}));
+        bridge.armed_row_=bridge.pending_row_=0;
+        Record next{};next.frame=12;next.epoch=1;next.owner=Owner::items;next.valid=true;
+        next.viewport_matches=false; // a real fallback invalidates old hits, not the new draw
+        assert(co.presentation_.submit(next));assert(co.on_frame_presented(12,true));co.flush({});
+        assert(bridge.drawing_ && bridge.staged_.frame==13);
+        assert(bridge.armed_row_==-1 && bridge.pending_row_==-1);
+        co.revoke();assert(!bridge.drawing_);
+    }
+    {
+        auto owned=std::make_unique<Fixture>(Owner::shop);auto &f=*owned;auto &co=f.coordinator;auto &bridge=co.shop_;
+        bridge.supported_=true;bridge.live_.owner=0x1000;bridge.live_.generation=7;bridge.live_.active=true;
+        assert(bridge.begin_draw(bridge.live_,13,{0,0,65536,65536,1}));
+        bridge.armed_row_=bridge.pending_row_=0;
+        co.shop_presented_valid_=true;
+        Record next{};next.frame=12;next.epoch=1;next.owner=Owner::shop;next.valid=true;
+        assert(co.presentation_.submit(next));assert(co.on_frame_presented(12,true));co.flush({});
+        assert(!co.shop_presented_valid_);
+        assert(bridge.drawing_ && bridge.staged_.frame==13);
+        assert(bridge.armed_row_==-1 && bridge.pending_row_==-1);
+        co.revoke();assert(!bridge.drawing_);
     }
     std::puts("pointer presentation retirement PASS: skipped/invalid/stale image, future draw, successor ACK, owner transition");
 }
