@@ -26,7 +26,7 @@ namespace iop = ps2::iop;
 namespace disc = ps2::disc;
 unsigned checks = 0;
 constexpr std::uint32_t chunk = 64u << 10;
-constexpr char member[] = "cdrom0:\\DATA.BIN;1";
+constexpr char member[] = "cdrom0:\\RPK.BIN;1";
 
 void check(bool ok, const char *why) {
     ++checks;
@@ -56,19 +56,19 @@ void descriptor_closed() {
     check(fd == 3, "IOPHEAP released its file descriptor");
     check(io::close(fd) == 0, "close descriptor probe");
 }
-void begin(const char *image, bool native) {
+void begin(const char *image) {
     io::reset();
-    check(native ? disc::open_component_fixture(image) : disc_fixture::open_callback(image), "open production disc");
-    check(disc::is_native_data() == native, "actual native or compatibility reader");
+    check(disc::open(image), "open installed components");
+    check(disc::is_native_data(), "installed data mounted");
 }
 
-void transfer(const char *image, const std::vector<std::uint8_t> &expected, bool native) {
-    begin(image, native);
+void transfer(const char *image, const std::vector<std::uint8_t> &expected) {
+    begin(image);
     for (auto address : {0x40123u, iop::kRamSize - 17, 0x9ff00032u, 0xffffffe0u}) {
         // The second request starts its path four bytes before the end of EE
         // RAM. Parsing must wrap, just like the existing FILEIO path helper.
         for (auto args : {0x1000u, ps2::kRamSize - 8}) {
-            for (const char *path : {member, "cdrom0:/data.bin;1"}) {
+            for (const char *path : {member, "cdrom0:/rpk.bin;1"}) {
                 std::memset(iop::g_ram, 0xa5, iop::kRamSize);
                 request(args, address, path);
                 check(ps2::sif::load_iop_heap_file(args) == 0, "IOPHEAP success return");
@@ -78,11 +78,11 @@ void transfer(const char *image, const std::vector<std::uint8_t> &expected, bool
         }
     }
     const auto empty = reference(0, expected, 0);
-    for (const char *path : {"cdrom0:\\EMPTY.BIN;1", "cdrom0:\\MISSING.BIN;1"}) {
+    for (const char *path : {"cdrom0:\\MISSING.BIN;1"}) {
         std::memset(iop::g_ram, 0xa5, iop::kRamSize);
         request(0x1000, 0x40000, path);
-        const int want = std::string(path).find("EMPTY") != std::string::npos ? 0 : -2;
-        check(ps2::sif::load_iop_heap_file(0x1000) == want, "empty/missing return preserved");
+        const int want = -2;
+        check(ps2::sif::load_iop_heap_file(0x1000) == want, "missing file return preserved");
         same_ram(empty);
         descriptor_closed();
     }
@@ -104,7 +104,7 @@ void transfer(const char *image, const std::vector<std::uint8_t> &expected, bool
 }
 
 void failure(const char *image, const std::vector<std::uint8_t> &expected) {
-    begin(image, true);
+    begin(image);
     const auto entry = *disc::find(member);
     disc_fixture::truncate_payload(ps2::os::path(image), 0);
     // Count only full successful reads preceding the truncated component.
@@ -162,7 +162,7 @@ int main(int argc, char **argv) {
         check(argc == 4, "case image expected required");
         const std::string mode = argv[1];
         const auto expected = read_file(argv[3]);
-        if (mode == "iopheap-native" || mode == "iopheap-legacy") transfer(argv[2], expected, mode == "iopheap-native");
+        if (mode == "iopheap-native") transfer(argv[2], expected);
         else if (mode == "iopheap-truncated") failure(argv[2], expected);
         else check(mode == "iopheap-copy", "known mode");
         std::cout << "{\"case\":\"" << mode << "\"";

@@ -113,7 +113,7 @@ void write_clock(std::uint32_t p) {
 
 std::vector<std::uint8_t> read_disc_file(const std::string &path) {
     // Whole modules and small text files keep their existing host allocation
-    // bound. Native data avoids sector staging; legacy zero padding stays.
+    // bound. Installed data is read exactly, without optical-disc zero padding.
     constexpr std::uint32_t kMaxFile = 64u << 20;
     std::vector<std::uint8_t> data;
     disc::read_file(path, kMaxFile, data);

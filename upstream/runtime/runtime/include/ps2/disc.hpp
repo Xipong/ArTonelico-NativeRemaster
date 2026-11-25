@@ -20,15 +20,9 @@ struct Entry {
     std::uint64_t mount = 0;
 };
 
-using Reader = std::function<std::size_t(std::uint64_t offset, void *out, std::size_t size)>;
-using Probe = std::function<bool(std::uint64_t offset, std::size_t size)>;
-
-// Native path mount accepts only a .at1layout component index. The callback
-// overload is for Web and developer sources; it does not open host files.
+// Mount only an installed .at1layout component roster. ISO/PAK parsing belongs
+// to the offline importer, not to the running game or a developer fallback.
 bool open(const std::string &path);
-// CPU fixtures for split, arbitrary logical layouts. Not a launcher mode.
-bool open_component_fixture(const std::string &path);
-bool open(const std::string &name, std::uint64_t size, Reader reader, Probe probe = {});
 void close();
 bool is_open();
 bool is_native_data();
@@ -44,7 +38,7 @@ bool read(std::uint32_t sector, std::uint32_t count, void *out);
 void read_exact_bytes(std::uint64_t offset, void *out, std::size_t size);
 using ByteSink = std::function<void(std::size_t offset, const std::uint8_t *data, std::size_t size)>;
 // Stage the exact component request. Returns false without invoking the sink
-// for callback sources.
+// when no installed data is mounted.
 // Native source/allocation errors throw before the first callback. The sink
 // owns publication policy and may use each pointer only during this call.
 bool read_native_bytes(std::uint64_t offset, std::size_t size, const ByteSink &sink);
@@ -58,22 +52,14 @@ void read_native_file(const Entry &file, std::uint64_t offset, void *out, std::s
 bool read_native_file(const Entry &file, std::uint64_t offset, std::size_t size, const ByteSink &sink);
 // Reattach an old save's sector + size to an exact file in the current roster.
 Entry restore_file(Entry saved);
-// Bounded whole-file load for existing module/LOADFILE consumers. Native data
-// reads exact file bytes and publishes out only on success; container errors
-// propagate with out empty. Callback sources keep read()'s sector zero padding:
-// false can still leave a zero-filled file, so the caller retains its existing
-// decision whether to accept that buffer. Missing/directory/oversized entries
-// return false with out empty. Empty files succeed without backing I/O.
+// Bounded whole-file load for module/LOADFILE consumers. Reads exact installed
+// file bytes and publishes out only on success; source errors propagate with
+// out empty. Missing/directory/oversized entries return false with out empty.
 bool read_file(const std::string &path, std::size_t limit, std::vector<std::uint8_t> &out);
 bool ready(std::uint32_t sector, std::uint32_t count);
-std::optional<Entry> find(const std::string &path);  // layer 0's file system first, as cdvdman's sceCdSearchFile
-std::optional<Entry> find(const std::string &path, int layer);  // sceCdLayerSearchFile: layer 1's entry when it has one
+std::optional<Entry> find(const std::string &path);  // Exact installed guest name.
+std::optional<Entry> find(const std::string &path, int layer);  // Pending CDVD ABI; the installed game has one layer.
 std::uint32_t layer1_start();
 std::uint64_t sector_count();
-
-// Developer/test utility: read SYSTEM.CNF's BOOT2 file from the mounted logical disc without extracting it.
-// Host allocation limits: 64 KiB for SYSTEM.CNF and 128 MiB for the ELF (including non-loadable/debug data).
-// On failure outputs are cleared and why explains the problem.
-bool read_boot_elf(std::string &program, std::vector<std::uint8_t> &elf, std::string &why);
 
 }

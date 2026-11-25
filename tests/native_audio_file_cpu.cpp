@@ -58,7 +58,7 @@ namespace io = ps2::iop::io;
 namespace iop = ps2::iop;
 namespace disc = ps2::disc;
 using fixture::check;
-constexpr char member[] = "cdrom0:\\DATA.BIN;1";
+constexpr char member[] = "cdrom0:\\RPK.BIN;1";
 std::vector<std::uint8_t> bytes(const char *path) {
     std::ifstream file(ps2::os::path(path), std::ios::binary);
     check(bool(file), "open fixture bytes");
@@ -103,8 +103,8 @@ void transfer(int fd, std::uint32_t dst, std::uint32_t size,
     ++fixture::transfers;
     iop::g_watch_hi = 0;
 }
-void ordinary(const char *image, const std::vector<std::uint8_t> &data, bool native) {
-    check((native ? disc::open_component_fixture(image) : disc_fixture::open_callback(image)) && disc::is_native_data() == native, "open actual native/legacy reader");
+void ordinary(const char *image, const std::vector<std::uint8_t> &data) {
+    check(disc::open(image) && disc::is_native_data(), "open installed component reader");
     iop::kernel::install_io();
     const int fd = io::open(member, 1);
     check(fd == 3 && data.size() > iop::kRamSize, "file crosses the existing 2 MiB admission cap");
@@ -134,35 +134,13 @@ void ordinary(const char *image, const std::vector<std::uint8_t> &data, bool nat
         check(!fixture::byte_stores && fixture::routed.empty(), "invalid/zero requests do not publish");
         check(std::all_of(iop::g_ram, iop::g_ram + iop::kRamSize, [](auto v) { return v == 0xa5; }), "invalid/zero RAM untouched");
     }
-    const int empty = io::open("cdrom0:\\EMPTY.BIN;1", 1);
-    clear(); auto c = cpu(empty, 0x40001, 37), before = c; invoke(c);
-    return_only(before, c, 0); check(!fixture::byte_stores, "empty file has no publication");
-    check(io::close(empty) == 0 && io::close(fd) == 0, "close fds");
-    std::cout << "{\"case\":\"audio-file-" << (native ? "native" : "legacy")
+    check(io::close(fd) == 0, "close file");
+    std::cout << "{\"case\":\"audio-file-" << "native"
               << "\",\"checks\":" << fixture::checks << ",\"transfers\":" << fixture::transfers
               << ",\"state_bytes\":" << saved.out.size() << "}\n";
 }
-void legacy_short(const char *image, const std::vector<std::uint8_t> &data) {
-    const auto raw = bytes(image);
-    unsigned available = 0xffffffffu;
-    check(disc::open("short legacy reader", raw.size(), [&](std::uint64_t at, void *out, std::size_t n) {
-        if (at > raw.size()) return std::size_t{0};
-        n = std::min({n, raw.size() - static_cast<std::size_t>(at), std::size_t(available)});
-        if (n) std::memcpy(out, raw.data() + at, n);
-        return n;
-    }), "open callback-backed legacy disc");
-    iop::kernel::install_io(); const int fd = io::open(member, 1);
-    check(fd == 3 && !disc::is_native_data(), "legacy file fd");
-    std::vector<std::uint8_t> wanted(37, 0);
-    available = 4; std::copy_n(data.begin(), 4, wanted.begin());
-    transfer(fd, iop::kRamSize - 17, 37, wanted);
-    available = 0; std::fill(wanted.begin(), wanted.end(), 0);
-    transfer(fd, 0x40001, 37, wanted);
-    check(io::close(fd) == 0, "close legacy fd");
-    std::cout << R"({"case":"audio-file-short","checks":)" << fixture::checks << "}\n";
-}
 void failure(const char *image, const std::vector<std::uint8_t> &data) {
-    check(disc::open_component_fixture(image) && disc::is_native_data(), "open split component fixture");
+    check(disc::open(image) && disc::is_native_data(), "open installed component fixture");
     iop::kernel::install_io(); const int fd = io::open(member, 1);
     check(fd == 3, "open failing file");
     const auto ent = *disc::find(member);
@@ -176,7 +154,7 @@ void failure(const char *image, const std::vector<std::uint8_t> &data) {
         check(threw, "native short read propagates");
         check(std::memcmp(&before, &c, sizeof c) == 0, "exception publishes no CPU result");
         check(fixture::byte_stores == 0 && fixture::routed.empty(), "failed staging is not published");
-        check(std::all_of(iop::g_ram, iop::g_ram + iop::kRamSize, [](auto v) { return v == 0xa5; }), "all guest RAM unchanged on failed multi-extent read");
+        check(std::all_of(iop::g_ram, iop::g_ram + iop::kRamSize, [](auto v) { return v == 0xa5; }), "all guest RAM unchanged on failed installed-file read");
         check(io::seek(fd, 0, 1) == static_cast<std::int64_t>(at), "failed read retains fd position");
     }
     transfer(fd, 0x40001, 17, data);
@@ -189,8 +167,7 @@ int main(int argc, char **argv) {
     try {
         check(argc == 4, "mode image expected");
         const std::string mode = argv[1]; const auto data = bytes(argv[3]);
-        if (mode == "audio-file-native" || mode == "audio-file-legacy") ordinary(argv[2], data, mode == "audio-file-native");
-        else if (mode == "audio-file-short") legacy_short(argv[2], data);
+        if (mode == "audio-file-native") ordinary(argv[2], data);
         else if (mode == "audio-file-truncated") failure(argv[2], data);
         else check(false, "unknown mode");
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }

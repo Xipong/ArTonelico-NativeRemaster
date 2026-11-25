@@ -1,34 +1,25 @@
 #pragma once
 
 #include "ps2/disc.hpp"
-#include "ps2/os.hpp"
-
-#include <algorithm>
-#include <cstring>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
-#include <string>
-#include <utility>
-#include <vector>
+#include <span>
+#include <stdexcept>
 
 namespace disc_fixture {
-// Test-only callback source. The fixture, not the native path mount, opens
-// the synthetic ISO. This exercises the same API used by the Web host.
-inline bool open_callback(const std::string &path) {
-    std::ifstream file(ps2::os::path(path), std::ios::binary);
-    if (!file) return false;
-    std::vector<char> bytes(std::istreambuf_iterator<char>{file}, {});
-    const auto size = bytes.size();
-    return ps2::disc::open("in-memory fixture", size, [bytes = std::move(bytes)](std::uint64_t offset, void *out, std::size_t count) {
-        if (offset >= bytes.size()) return std::size_t{0};
-        count = std::min<std::size_t>(count, bytes.size() - offset);
-        std::memcpy(out, bytes.data() + offset, count);
-        return count;
-    });
+// Keep an intact prefix so retries exercise a partially consumed installed
+// asset. The descriptor still names the same held file after truncation.
+inline constexpr std::uint64_t intact_prefix = 4u * 65536 - 31u * 2048;
+inline void truncate_payload(const std::filesystem::path &layout, std::uint64_t tail) {
+    std::filesystem::resize_file(layout.parent_path() / "assets/RPK.BIN", intact_prefix + tail);
 }
-
-inline void truncate_payload(const std::filesystem::path &layout, std::uint64_t size) {
-    std::filesystem::resize_file(layout.parent_path() / "tail.bin", size);
+inline void repair_payload(const std::filesystem::path &layout, std::span<const std::uint8_t> image) {
+    std::fstream file(layout.parent_path() / "assets/RPK.BIN", std::ios::in | std::ios::out | std::ios::binary);
+    const auto entry = ps2::disc::find("RPK.BIN");
+    if (!entry) throw std::runtime_error("missing installed fixture");
+    const auto bytes = image.subspan(std::uint64_t(entry->sector) * 2048, entry->size);
+    file.write(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+    if (!file) throw std::runtime_error("repair installed fixture");
 }
-}
+} // namespace disc_fixture

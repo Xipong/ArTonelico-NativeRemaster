@@ -25,7 +25,7 @@ std::size_t ipu_push_many(const std::uint8_t *, std::size_t) { return 0; }
 
 int main(int argc, char **argv) {
     assert(argc >= 3);
-    assert(ps2::disc::open_component_fixture(argv[1]));
+    assert(ps2::disc::open(argv[1]));
     ps2::ipu::reset(); // Actual EE owner attaches tracing here.
     const auto read = [] {
         bool published = false;

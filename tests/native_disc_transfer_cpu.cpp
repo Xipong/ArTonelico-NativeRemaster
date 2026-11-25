@@ -1,5 +1,5 @@
 #include "disc_fixture.hpp"
-// Production ioman/CDVD job bodies and real disc/PAK readers. Only kernel
+// Production ioman/CDVD job bodies and real installed-data readers. Only kernel
 // scheduling, SIF completion, and memory owners are supplied by this fixture.
 #include "iop/io.hpp"
 #include "iop/kernel.hpp"
@@ -45,10 +45,13 @@ void *operator new(std::size_t size) {
     if (auto *p = std::malloc(size ? size : 1)) return p;
     throw std::bad_alloc();
 }
+void *operator new[](std::size_t size) { return ::operator new(size); }
 // Keep allocation hooks out of callers so GCC does not diagnose the intentional
 // malloc/free implementation of replacement new/delete as a mismatched pair.
 [[gnu::noinline]] void operator delete(void *p) noexcept { std::free(p); }
 [[gnu::noinline]] void operator delete(void *p, std::size_t) noexcept { std::free(p); }
+[[gnu::noinline]] void operator delete[](void *p) noexcept { std::free(p); }
+[[gnu::noinline]] void operator delete[](void *p, std::size_t) noexcept { std::free(p); }
 namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize];
 std::uint64_t rtc_seconds() { return 0; }
@@ -105,7 +108,7 @@ void prepare(const std::string &consumer, const std::vector<std::uint8_t> &sourc
     iop::g_watch_hi = watched ? 1 : 0;
     scheduled.clear();
     if (consumer == "ioman") {
-        descriptor = iop::io::open("cdrom0:DATA.BIN", 1); check(descriptor >= 3, "open actual indexed file");
+        descriptor = iop::io::open("cdrom0:RPK.BIN", 1); check(descriptor >= 3, "open actual indexed file");
     } else if (consumer == "stream") {
         check(call("cdvdman", 59, {31, 0, 0, 0}).r[2] == 1, "stream starts at original sector");
     } else if (consumer == "cdvd") {
@@ -134,10 +137,10 @@ void execute(const std::string &consumer) {
 void run(const std::string &consumer, const std::string &mode, const std::filesystem::path &image,
          const std::filesystem::path &original) {
     std::ifstream f(original, std::ios::binary | std::ios::ate);
-    check(bool(f), "open expected ISO bytes");
+    check(bool(f), "open logical byte oracle");
     std::vector<std::uint8_t> source(static_cast<std::size_t>(f.tellg())); f.seekg(0);
-    f.read(reinterpret_cast<char *>(source.data()), source.size()); check(bool(f), "read expected ISO bytes");
-    check(mode == "legacy" ? disc_fixture::open_callback(image.string()) : ps2::disc::open_component_fixture(image.string()), "mount production native or legacy source");
+    f.read(reinterpret_cast<char *>(source.data()), source.size()); check(bool(f), "read logical byte oracle");
+    check(ps2::disc::open(image.string()), "mount installed components");
     const bool failing = mode == "truncated";
     prepare(consumer, source, mode == "clipped", mode == "watched");
     if (mode == "truncated") disc_fixture::truncate_payload(image, 0);
@@ -149,9 +152,9 @@ void run(const std::string &consumer, const std::string &mode, const std::filesy
         check(!completions && !watches && !stores, "failure does not complete or publish watches/stores");
         check(std::equal(before.begin(), before.end(), memory()), "late source failure leaves all guest RAM untouched");
         if (consumer == "ioman") check(iop::io::seek(descriptor, 0, 1) == 0, "failed native transfer retains fd position");
-        // Retrying the same operation against the equivalent raw source also
-        // checks that stream/fd progress was not advanced by the failed read.
-        check(disc_fixture::open_callback(original.string()), "replace failed source for explicit retry");
+        // Repair the same held component, then retry without remounting or
+        // replacing the descriptor. Failed reads must not advance progress.
+        disc_fixture::repair_payload(image, source);
         execute(consumer);
     } else check(!threw, "successful transfer");
     check(std::equal(expected.begin(), expected.end(), memory()), "all bytes and untouched RAM match original route");
@@ -160,7 +163,6 @@ void run(const std::string &consumer, const std::string &mode, const std::filesy
     check(watches == (ee ? 1u : 0u), "original EE watch notification count");
     if (mode == "native") check(largest == requested, "component transfer stages one exact request");
     if (mode == "watched") check(stores == requested && largest >= requested, "watched IOP spans retain original staging/byte dispatch");
-    if (mode == "legacy") check(largest >= requested, "legacy sector-staging path retained");
     std::cout << "{\"case\":\"" << consumer << '-' << mode << "\",\"checks\":" << checks
               << ",\"requested_bytes\":" << requested << ",\"largest_allocation\":" << largest
               << ",\"allocations\":" << allocations << "}\n";

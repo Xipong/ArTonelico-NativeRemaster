@@ -21,7 +21,7 @@ def run(executable, payload, consumer, mode):
     image, component, _ = payload
     environment = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
     result = subprocess.run([str(executable), consumer, mode,
-                             str(image if mode == 'legacy' else component), str(image)],
+                             str(component), str(image)],
                             env=environment, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     report = json.loads(result.stdout)
@@ -31,14 +31,12 @@ def run(executable, payload, consumer, mode):
 
 
 @pytest.mark.parametrize('consumer', ['ioman', 'cdvd', 'stream', 'fsv', 'ee'])
-@pytest.mark.parametrize('mode', ['native', 'legacy', 'truncated'])
+@pytest.mark.parametrize('mode', ['native', 'truncated'])
 def test_production_consumer_transfers(executable, payload, consumer, mode):
     report = run(executable, payload, consumer, mode)
     assert report['requested_bytes'] == 327680
     if mode == 'native':
         assert report['largest_allocation'] == report['requested_bytes']
-    if mode == 'legacy':
-        assert report['largest_allocation'] >= report['requested_bytes']
 
 
 @pytest.mark.parametrize('consumer', ['ioman', 'cdvd', 'stream', 'fsv'])

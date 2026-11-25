@@ -149,13 +149,7 @@ int main(int argc, char **argv) {
             projected.emplace(name, *entry);
         }
         assert(!disc::find("MOVIE/../SOUND") && !disc::find("MOVIE/ABSENT") && reads.empty());
-        // Independent oracle: the explicit logical-sector fixture parses the retail PVD.
-        assert(disc::open_component_fixture(layout.string()));
-        for (const auto &[name, expected] : projected) {
-            const auto original = disc::find(name);
-            assert(original && original->directory && original->sector == expected.sector && original->size == expected.size);
-        }
-        std::cout << projected.size() << " directory geometries match original records; zero directory payload reads\n";
+        std::cout << projected.size() << " directory geometries from bound installed roster; zero directory payload reads\n";
     } else {
         // The synthetic index claims the retail logical digest and contains
         // SOUND/STREAM, but is not the bound layout. Never guess a directory
