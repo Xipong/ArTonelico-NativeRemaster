@@ -496,7 +496,8 @@ class ExportTests(unittest.TestCase):
             self.assertFalse(any(Path(n).suffix in port.FORBIDDEN_SUFFIXES for n in names))
             self.assertFalse(any('/shadercache/' in n or n.startswith('private/') for n in names))
             self.assertEqual({n for n in names if n.startswith('localization/')},
-                             {'localization/RU_OPENING.md', 'localization/README.md', port.PC_SETTINGS_TEXT_SAMPLE})
+                             {'localization/RU_OPENING.md', 'localization/README.md', port.PC_SETTINGS_TEXT_SAMPLE,
+                              *(n for n in port.CAMPAIGN_SOURCE_FILES if n.startswith('localization/'))})
 
     def test_archive_path_traversal_refused(self):
         with zipfile.ZipFile(self.destination, 'w') as archive:
@@ -1463,8 +1464,11 @@ class ExportTests(unittest.TestCase):
         for name in port.NAME_SOURCE_TOOLS:
             with self.subTest(archive_missing=name):
                 replacement = self.rewrite_archive({name: None})
-                with self.assertRaisesRegex(ValueError, 'required archive inventory missing|archive complete runtime source inventory mismatch'):
+                expected = ('campaign SOURCE requires both authored targets and their compiler and README'
+                            if name in port.CAMPAIGN_SOURCE_FILES else 'required archive inventory missing: ' + name)
+                with self.assertRaises(ValueError) as refused:
                     port.verify_archive(replacement)
+                self.assertEqual(str(refused.exception), expected)
         self.destination.unlink()
         for name in port.NAME_SOURCE_TOOLS:
             path = self.project / name
