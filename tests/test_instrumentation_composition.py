@@ -262,7 +262,8 @@ def test_current_pipeline_preserves_real_callbacks(composed):
         'native/at1_input_prompts.cpp', 'native/at1_input_prompts.hpp',
         'native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp',
         'native/at1_text_layout.hpp', 'native/at1_pc_settings_model.hpp',
-        'native/at1_window_ui.hpp', 'native/at1_ui_coordinates.hpp', 'native/at1_help_layout.hpp'}
+        'native/at1_window_ui.hpp', 'native/at1_ui_coordinates.hpp', 'native/at1_help_layout.hpp',
+        'native/at1_battle_numbers_source.hpp'}
     assert final['unit_0005.cpp'].count('L_001163E4:\n' + ui.native_list_insertion()) == 1
     assert final['unit_0005.cpp'].count(ui.HELP_LABEL + ui.HELP_MEASURE) == 1
     system = receipts['ui_text']['system_widgets']

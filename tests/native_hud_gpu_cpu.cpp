@@ -136,7 +136,7 @@ void reset() {
     boundary::submits=boundary::flushes=boundary::fallbacks=boundary::source_captions=0;
     g_mode=Mode::primary;g_device=reinterpret_cast<void *>(1);g_surface=reinterpret_cast<void *>(2);g_pipelines[0]=true;
     g_clut_slot=1;
-    battle::active=false;battle::battle_resource_served=false;at1::battle_numbers::active=false;
+    battle::active=false;battle::battle_resource_served=false;
     std::atomic_store(&battle::materials,std::shared_ptr<const battle::Materials>{});
     std::atomic_store(&battle::sources,std::shared_ptr<const at1::resources::SourceCatalog>{});
     g_battle_probe.bind_sources(nullptr);g_battle_probe.reset();

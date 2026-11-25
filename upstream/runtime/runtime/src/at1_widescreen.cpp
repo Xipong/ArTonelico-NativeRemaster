@@ -1333,67 +1333,12 @@ std::uint64_t Patch::party_panel_xyz(const Cpu &c,std::uint32_t sprite,
     return category_panel_xyz(c,sprite,xyz);
 }
 
-namespace {
-void record_battle_number(const Cpu &c, std::uint64_t xyz, bool wide, bool burst) {
-    namespace number = ::at1::battle_numbers;
-    if (!number::active || c.r[20].w[0]!=0 || (xyz>>32)) return;
-    const auto sp=c.r[29].w[0];
-    // At the first XYZ store r16 still owns the first glyph record in the
-    // 119a94 frame. At the second store it holds the computed lower Y.
-    if (c.r[16].d[0]!=sp || c.r[14].d[0]!=xyz) return;
-    const auto desc=ld32(sp+4280);
-    const auto base=desc<at1_battle_hud::detail::hp_mp_list ? at1_battle_hud::detail::hp_list :
-        at1_battle_hud::detail::hp_mp_list;
-    const unsigned index=(desc-base)/48;
-    const bool maximum=index==5 || index==11;
-    if (!burst && !maximum && index!=3 && index!=9) return;
-    const auto value=number::format(std::int32_t(ld32(desc+16)));
-    if (!value || c.r[21].d[0]!=value->size ||
-        ld32(sp)!=(burst ? 0x49d6d8 : 0x49da60)+20u*unsigned(value->chars[0]-'0')) return;
-    // Independent witness of the bounded decimal string passed to the stock
-    // number renderer at type-20 118240, before any sprite was built.
-    const auto formatted=sp+4352+16;
-    for (unsigned i=0; i<value->size; ++i)
-        if (ld8(formatted+i)!=std::uint8_t(value->chars[i])) return;
-    if (ld8(formatted+value->size)) return;
-    // The instrumentation stores retail XYZ and only observes this callback.
-    // Match the native formatter to those actual packets, not the aspect
-    // transform returned to layout/hit witnesses but discarded by the writer.
-    const number::Field field{*value,int(xyz&65535)-1728*16,int((xyz>>16)&65535)-1824*16,16};
-    if (burst) {
-        if (auto line=number::percentage(field)) {
-            namespace hud = ::at1::hud_packets;
-            if (wide && hud::enabled.load(std::memory_order_acquire))
-                if (const auto card=at1_battle_hud::burst_party_anchor(sp))
-                    line->placement={*card,hud::source_frame(),hud::epoch.load(std::memory_order_acquire)};
-            number::pending.publish(*line);
-        }
-        return;
-    }
-    struct First { std::uint32_t descriptor{}; number::Field field; };
-    static thread_local First first;
-    if (!maximum) {
-        first={desc,field};
-        return;
-    }
-    if (first.descriptor+96!=desc) return;
-    const auto line=number::pair(first.field,field);
-    first={};
-    if (line) number::pending.publish(*line);
-}
-}
-
 std::uint64_t Patch::party_number_xyz(const Cpu &c,std::uint64_t xyz) noexcept {
     const auto sp=c.r[29].w[0];
     const bool wide=compose_ui();
-    if ((wide || ::at1::battle_numbers::active) && at1_battle_hud::number(sp)) {
-        record_battle_number(c,xyz,wide,false);
-        if (wide) { ++frame_ui_; return at1_battle_hud::right_xyz(xyz); }
-        return xyz;
-    }
-    if (::at1::battle_numbers::active && at1_battle_hud::burst_number(sp)) {
-        record_battle_number(c,xyz,wide,true);
-        return xyz;
+    if (wide && at1_battle_hud::number(sp)) {
+        ++frame_ui_;
+        return at1_battle_hud::right_xyz(xyz);
     }
     if(compose_ui() && stack_fits(sp,4352+2432) && ld32(sp+4216)==0x119a88 &&
        ld32(sp+4224)==0x11a8f4 && ld32(sp+4296)==0x11ba08 &&

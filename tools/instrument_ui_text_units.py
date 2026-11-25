@@ -977,8 +977,104 @@ def instrument_page(source, profile):
 def native_list_insertion():
     # Existing real label is a resumable generated entry; keep the original
     # saved caller and epilogue. No synthetic PC-only redirection or host overlay.
-    return '''    { const int native = ps2::at1_system_menu::draw_native_list(c, at1_system_page_binding);
+    return '''    c.r[4].d[0] = c.r[19].d[0]; // 1163E4 argument, including a restored native flush
+    { const int native = ps2::at1_system_menu::draw_native_list(c, at1_system_page_binding);
       if (native == 2) goto L_00116404;
+      if (native == 1) {
+        c.r[4].d[0] = c.r[19].d[0];
+        c.r[31].sd[0] = static_cast<std::int32_t>(0x001163E4u);
+        if (depth < kMaxDepth) unit_0001(c, 259u, depth + 1u);
+        else { c.pc = 0x0010694Cu; return; }
+        if (c.pc != 0x001163E4u) [[unlikely]] return;
+        goto L_001163E4;
+      }
+    }
+''' + battle_number_list_insertion()
+
+
+BATTLE_NUMBER_INCLUDE = '#include "at1_battle_numbers_source.hpp"\n'
+
+# Native HP/MP/Burst replaces whole list groups before any formatter or GIF
+# packet is authored. Pin the live callers and every bypassed state-writing
+# helper, including the existing flush/return boundary, to that contract.
+BATTLE_NUMBER_AOT = (
+    ('0001', 0x10694c, 0x106a0c, '05ed51bdc2c573ae2f01b4d99d0262984b61fde7269e15463cc82df4512761be'),
+    ('0003', 0x10d908, 0x10d980, '58e2d605f08407940fd839b182f3bc7863dd4ffcc5e4dc47296976190d9a863d'),
+    ('0003', 0x10e6b8, 0x10e79c, '9a5eded765be97928f5e943edfc47b747e82aa820e166686977e58c4d8625288'),
+    ('0003', 0x10ecdc, 0x10ed04, '8d41ab5ce309031b069a9e27307d19ecbb29a12cffca6b9767fac0d5bc7c029d'),
+    ('0004', 0x112afc, 0x112b9c, 'af6a706c442fcc22f2b06d1aa58f75748595c3d848ad7061da9597b767661c82'),
+    ('0004', 0x113700, 0x113784, '8a2e3292140c5748b210192ceca6b9d7a79391f9eeb3611841040be083daec87'),
+    ('0005', 0x1147e8, 0x114a28, 'a5692f1b0b809a0dd764889fb0e979dc41e356ff51f6926f4d03c2d531fd7912'),
+    ('0005', 0x114a28, 0x114a90, '5fecc598f01763a3c6ae7a6d21c48caf4e12a6ae09db058c7ed45d4b6dd4055c'),
+    ('0005', 0x1163b0, 0x116420, '1ac40f29ea7014bccf61bab16cff81da9f7d0407ff0a64e00a8daeca34227b4e'),
+    ('0005', 0x116588, 0x116690, 'c56cb6f5905a266890b5eae7345d4c83ba6dbcf70de6f84e2f234eff62fabfa3'),
+    ('0005', 0x117648, 0x117864, 'b5df1a94b2ea1d6994289db639b3a1b290357af6208800ca5ee2d4af6273a689'),
+    ('0006', 0x118240, 0x118250, '69ead6aca7f8a7506c707714e7f571622e88973639aaa783f591d6609ed04e9a'),
+    ('0006', 0x118b24, 0x118b98, '70f0292ea7cb8b3b0ef1260b59aa88ec35340bc8b5ba158ee1e691cedd62a43c'),
+    ('0006', 0x118fe4, 0x119088, '1be61bfa386b660a2ad4a3b17968acdddea7aa5bfbe6416da0ca3cd223291b04'),
+    ('0006', 0x119978, 0x1199e4, '9c28e22075e1e100adf8e1e5e283b5b259c068c89b1b18eac506b523d5eda00a'),
+    ('0006', 0x1199e4, 0x11a3e0, 'a0c3037ea21c66f783326ecf2ffad9b52aed3b58689b429f3f11e2438cc762fb'),
+    ('0006', 0x11a870, 0x11a91c, '40bd67e0e95fa47520ce401ebf9f0b7b3b2e90e5ccead39272ce9ee0b9999d96'),
+    ('0006', 0x11b744, 0x11b8f0, 'c37cb1aa73920904ea2956549ff12bf384a2ef459f8c5c79c5a1f8acab464f18'),
+    ('0006', 0x11b90c, 0x11b958, '898aa04da2cf7a3ab03d03e34b1c6040b8c598eedb2568058d06b918d84a4163'),
+    ('0006', 0x11b958, 0x11baf0, '8a282e76ac807b1b96fea1ab845bae6994f895a7b42a781f2c59d4ca9fbc82c4'),
+    ('006E', 0x2b8bfc, 0x2b9134, 'ce81d0f4e005b203bd2cf713e8a35754264c7c4171d27163acfaa25eb904b660'),
+    ('007D', 0x2f4fec, 0x2f50dc, '7ae4925ce2544669a0a3f292422f1063fcacb67c25d915b9eade41864f597664'),
+    ('00B4', 0x3d25e8, 0x3d2680, '4d9be6b36d1951659f85646f7eb9c625f00aabf135cd91b523a57cfb21cbe52a'),
+    ('00B5', 0x3d4950, 0x3d49a8, '1eb0448bcd6e8f81ba0348ae0b6dbec94da3e90cb07c9a163104b2c223c2ec12'),
+)
+BATTLE_NUMBER_DATA = (
+    (0x4a2d78, 388, '6357a1917ca66d4cf81cbf7a4d7961bea2c938694aaf3df3c9c2f4fbcff13055'),
+    (0x4a2f28, 676, 'c4ad33424fa397157cefbf5749eb178a44c0c7d8d2c0ee5ac044e7f8d8516659'),
+    (0x4a2c28, 292, '12b91429feb3411b71f67dc00c74dd57a6c97841f48231c4c17c865756f9eac7'),
+    (0x49da60, 220, '884aaa61c81ae17f8378a5e21717250a01c252129b2ef5589f0f25693b5a830e'),
+    (0x49d6d8, 220, 'd408f8abb8866e7e230d25d10feb24ed7ff28455e05dca75c7f14245d1845198'),
+    (0x40bee0, 17, 'c874d61fe303b71282aabb732b632e0403b4696f1a72d62c89d76045ef4a7db0'),
+    (0x40c030, 48, 'b695a2b40408221782a52f5139286a38d771b452307a36a8a95ed200876c8b79'),
+    (0x9680d8, 56, '8a8eea4a1b2faa53d9101ad9e6bd4af05d1ec4f6284ceb92bc90b7dd7239288b'),
+    (0x968110, 220, '30dff7ed50f26638dc2184885147de34e464a857884d737e684f2bb6b0f2bb2d'),
+    (0x97034c, 28, '81d5a328f79140a522fcdc0f6bd0c061c29805f5d0fd2e7c6e3a3fbabebe72cd'),
+)
+
+
+def battle_number_originals(sources):
+    import instrument_recipe_pointer_units as recipe
+    import instrument_widescreen_units as wide
+    original = dict(sources)
+    for name in ('unit_0003.cpp', 'unit_0005.cpp', 'unit_0006.cpp'):
+        current = original[name]
+        original[name] = (recipe.desktop_row_original(current)
+                          if name == 'unit_0005.cpp' and current.startswith('#include "at1_desktop_pointer.hpp"\n')
+                          else wide.composition_original(name, current))
+    return original
+
+
+def validate_battle_numbers(sources, image):
+    original = battle_number_originals(sources)
+    for unit, begin, end, digest in BATTLE_NUMBER_AOT:
+        source = original[f'unit_{unit}.cpp']
+        lo, hi = f'L_{begin:08X}:\n', f'L_{end:08X}:\n'
+        if (source.count(lo) != 1 or source.count(hi) != 1 or
+                sha(source[source.index(lo):source.index(hi)].encode()) != digest):
+            raise ValueError(f'battle number complete AOT body drift {begin:08X}')
+    for address, size, digest in BATTLE_NUMBER_DATA:
+        if sha(image.read(address, size)) != digest:
+            raise ValueError(f'battle number source data drift {address:08X}')
+    for unit, pc, entry in (('0001', 0x10694c, 259), ('0005', 0x1163e4, 137)):
+        source = original[f'unit_{unit}.cpp']
+        table = re.search(r'const std::uint16_t entries_' + unit + r'\[4096\] = \{(.*?)\n\};', source, re.S)
+        values = [int(value) for value in re.findall(r'\d+', table.group(1))] if table else []
+        if (len(values) != 4096 or values[(pc & 0x3fff) >> 2] != entry or
+                source.count(f'case {entry}u: goto L_{pc:08X};') != 1):
+            raise ValueError('battle number flush/list resume dispatch drift')
+
+
+def battle_number_list_insertion():
+    return '''    { const unsigned native = ps2::at1_battle_numbers_source::draw_list(c);
+      if (native >= 2) {
+        set32(c.r[16], c.r[16].w[0] + (native-1)*48u);
+        goto L_001163F4;
+      }
       if (native == 1) {
         c.r[4].d[0] = c.r[19].d[0];
         c.r[31].sd[0] = static_cast<std::int32_t>(0x001163E4u);
@@ -1011,6 +1107,9 @@ def native_list_original(source):
         if raw.count('#include "units.hpp"\n'+HELP_INCLUDE)!=1 or raw.count(HELP_LABEL+HELP_MEASURE)!=1:
             raise ValueError('illustrated Help inverse seam drift')
         raw=raw.replace(HELP_INCLUDE,'',1).replace(HELP_LABEL+HELP_MEASURE,HELP_LABEL,1)
+    if raw.count('#include "units.hpp"\n'+BATTLE_NUMBER_INCLUDE)!=1:
+        raise ValueError('battle number native-list include drift')
+    raw=raw.replace(BATTLE_NUMBER_INCLUDE,'',1)
     for label,insertion in (('L_00114A04:',root_sprite_insertion()),
                             ('L_001147C8:',root_arrow_insertion()),
                             ('L_00114F18:',root_meter_insertion()),
@@ -1025,6 +1124,9 @@ def native_list_original(source):
 
 def instrument_native_list(source, *, help_layout=True):
     import instrument_widescreen_units as wide
+    if source.count('#include "units.hpp"\n')!=1 or BATTLE_NUMBER_INCLUDE in source:
+        raise ValueError('battle number native-list include boundary drift')
+    source=source.replace('#include "units.hpp"\n','#include "units.hpp"\n'+BATTLE_NUMBER_INCLUDE,1)
     label = 'L_001163E4:\n'
     if source.count(label) != 1:
         raise ValueError('System native UI list seam drift')
@@ -1159,6 +1261,7 @@ def instrument(folder, output, elf, binding, *, profile=None):
     validate_dialogue_draw(sources, image)
     validate_item_names(sources)
     validate_help(sources, image)
+    validate_battle_numbers(sources, image)
     recipe_unit = 'unit_0085.cpp'
     validate_recipe_consumers(sources)
     transformed[recipe_unit] = instrument_recipe_message(sources[recipe_unit], image).encode()
@@ -1220,9 +1323,16 @@ def instrument(folder, output, elf, binding, *, profile=None):
                                   ('native/at1_ui_text.cpp', 'native/at1_ui_text.hpp', 'native/at1_input_prompts.cpp', 'native/at1_input_prompts.hpp',
                                    'native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp', 'native/at1_ui_coordinates.hpp',
                                    'native/at1_window_ui.hpp', 'native/at1_pc_settings_model.hpp',
-                                   'native/at1_text_layout.hpp', 'native/at1_help_layout.hpp')},
+                                   'native/at1_text_layout.hpp', 'native/at1_help_layout.hpp',
+                                   'native/at1_battle_numbers_source.hpp')},
                'text_layout': {'unit': 'unit_000C.cpp', 'entry': '00132D70',
                                'continuation': '00132E24', 'aot_sha256': LAYOUT_AOT_SHA},
+               'battle_numbers': {'unit': 'unit_0005.cpp', 'entry': '001163E4',
+                                  'continuation': '001163F4', 'flush': '0010694C',
+                                  'bodies': {f'{u}:{lo:08X}-{hi:08X}': digest
+                                             for u, lo, hi, digest in BATTLE_NUMBER_AOT},
+                                  'data': {f'{lo:08X}+{size}': digest
+                                           for lo, size, digest in BATTLE_NUMBER_DATA}},
                'menu_text': {'binding_sha256': sha(menu_prefix.encode()), 'unit': 'unit_000C.cpp',
                              'entry': '0013233C', 'return': '00117640'},
                'dialogue_text': {'unit': 'unit_000C.cpp', 'entry': '0013233C',

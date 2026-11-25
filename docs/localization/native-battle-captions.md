@@ -93,12 +93,28 @@ Set `PS2_AT1_BATTLE_MATERIAL_TRACE=1` for this diagnostic run.
 
 ## Live battle numbers
 
-In the native Windows player, party HP and MP and the Burst percentage use
-their actual battle values. The stock battle formatter supplies each integer.
-The native renderer lays out the complete current/maximum or percentage string
-using the original numeral, slash, and percent glyphs from authenticated
-`AT_BATTLE` data. The game assembles and draws the string at its original HUD
-position at the active render percentage.
+The native producer reads party HP/MP and Burst values from their live widget
+lists at `1163E4`, before the shared `116588` widget dispatcher, decimal formatter,
+or GIF writer runs. It owns complete current/slash/maximum groups and complete
+percent/value groups. Exact caller frames, sibling list shape, font records,
+scale, tint, and the resident texture-manager entry establish the source. The
+native graphics consumer separately verifies the immutable `AT_BATTLE` resource,
+indexed texture contents, prospective or already latched CLUT, and draw state.
+
+Each accepted group uses the existing ordered native UI transport. Previously
+queued chrome first passes through the original `10694C` flush; its return to
+`1163E4` reconstructs the group from current RAM. No pending row, guest pointer,
+or host continuation must survive a state load. A refusal leaves the group
+uncommitted and the original list executes it once. After renderer acknowledgement,
+the adapter updates the resident texture LRU, font/scale/color selection, and
+ALPHA mirrors, then advances the existing list loop past the group.
+
+On that accepted path the original decimal formatter, glyph writer, and numeric
+GIF packets are skipped. The renderer retires their exact typed register
+transitions after accepting the native raster, including percent-first source
+order and opaque numeric RGBAQ sign extension. The old post-packet row ring and
+GS number-shape parser have been removed. Other scene numbers still use their
+existing producers and rendering path.
 
 Numbers work in Japanese and the Russian prologue. The editable UTF-8 table
 continues to control labels such as HP/MP labels and ring commands.
@@ -113,15 +129,29 @@ The numeric glyph set covers digits, ASCII spaces, and the slash for stats or
 the percent sign for Burst. An alternate line that needs an unavailable
 glyph or exceeds the available width uses the default format. Japanese
 keeps its default numeric format when the edited Russian table is absent.
-Unexpected decimal strings, overlapping runs, or unverified draw state use
-original rendering. The same fallback applies when the original number sprites
-span more than one draw batch.
+Unsupported values or formats, overlapping fields, changed font/sprite records,
+unready texture or palette state, uninitialized libc state, and unverified draw
+state use original rendering. A group is handed off before its packets exist,
+so fragmentation into GS draw batches is no longer an admission condition.
 
 The original retail battle font contains two sizes. Party stat digits advance
 9 pixels and use the small slash; Burst digits advance 19 pixels and use the
 larger percent glyph. Stock palette colors, baseline, and field alignment come
 from the corresponding font and draw list. The native text run keeps neighboring
-atlas artwork out of the number coverage.
+atlas artwork out of the number coverage. In widescreen, the Burst percentage
+uses the verified live party aperture when the team is visible; its canonical
+source geometry and register retirement remain unchanged.
+
+`tests/test_native_battle_numbers_source.py` executes the pinned retail list,
+widget, font, LRU, ALPHA, sign, numeric writer, and flush bodies against the native
+producer. It compares typed runs with actual original packets, all live RAM
+outside the bypassed child scratch frames and the intentionally replaced packet
+cursor fields, callee state, both scratchpad banks, prior chrome, renderer refusal,
+and depth/yield/state restoration. Libc decimal conversion and hardware DMA are
+controlled endpoints. The existing list budget and preemption boundary remains;
+the removed formatter loops are not charged an invented cycle estimate. These
+CPU and renderer fixtures do not establish gameplay timing, Windows PLAYER
+acceptance, or a visual comparison with the Japanese original.
 
 For a private diagnostic run, `PS2_AT1_BATTLE_NUMBERS_TRACE` can name a
 comma-separated list of captured render frames. `1` enables a bounded first

@@ -125,7 +125,7 @@ RU_NATIVE_SOURCES = native_mirrors(
 
 SYSTEM_NATIVE_SOURCES = native_mirrors(
     'at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_ui_coordinates.hpp',
-    'at1_window_ui.hpp', 'at1_pc_settings_model.hpp',
+    'at1_window_ui.hpp', 'at1_pc_settings_model.hpp', 'at1_battle_numbers_source.hpp',
 )
 SYSTEM_NATIVE_SOURCES['native/at1_native_ui_bridge.hpp'] = 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp'
 

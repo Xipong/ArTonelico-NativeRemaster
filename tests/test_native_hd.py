@@ -163,7 +163,7 @@ class NativeHD(unittest.TestCase):
         self.assertIn('source.code = view(kGsShader);', startup)
         # Startup snapshots feature policy before the worker lanes compile with it.
         self.assertRegex(startup, r'const bool hd_enabled = g_hd\.enabled\(\);[\s\S]*?'
-                                  r'const bool has_hd = hd_enabled \|\| battle::active \|\| battle_numbers::active;[\s\S]*?'
+                                  r'const bool has_hd = hd_enabled \|\| battle::active;[\s\S]*?'
                                   r'set\("HAS_HD", has_hd \? 1\.0 : 0\.0\);')
         self.assertIn('os::env("PS2_NATIVE_TEXTURES")',gpu)
         self.assertNotIn('gs::memory()', (P/'native/at1_hd_textures.cpp').read_text())

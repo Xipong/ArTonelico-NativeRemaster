@@ -159,8 +159,8 @@ int main(int argc,char **argv) {
   s=(ROOT/'upstream/runtime/runtime/src/gs/gpu/gpu.cpp').read_text()
   h=(ROOT/'upstream/runtime/runtime/src/gs/gpu/hwdraw.hpp').read_text()
   flush=scope(s,'void flush_batch() {')
-  # Keep the real pre-HD snapshot of the counts. Stub only the HD planner
-  # (to simulate rewrites) and the unrelated command/texture snapshot work.
+  # Keep the real handoff and count proof. HD materials no longer compact
+  # numeric GS sprites; the unrelated command/texture snapshot work is stubbed.
   prepare=flush[flush.index('    std::uint32_t prims ='):flush.index('    // The tile lists')]
   begin=flush.index('    const std::uint32_t snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi);')
   scene_block=scope(flush,'if (g_pc_scene && !no_wave) {')
@@ -187,7 +187,6 @@ std::vector<ScenePortrait> tickets;
 std::vector<unsigned> sprite_ids;
 void scene_position(unsigned p){assert(p==0);}
 void scene_batch(const SceneBatch&b,bool mip,unsigned hd,std::span<const unsigned>){
- assert(!b.battle_percent);
  seen=true;frozen=b.frozen_snapshot;requires_mip=mip;ordinals_valid=b.portrait_ordinals_valid;
  fringe=b.fringe?b.fringe->neighbour:~0u;
  tickets.assign(b.portraits.begin(),b.portraits.end());assert(hd==~0u&&b.frame==42);
@@ -225,13 +224,7 @@ struct GifWork { enum { hd, scene }; struct Scope { explicit Scope(int) {} }; };
 struct {bool batch=false; hw::TitleLayer batch_layer{};} g_title_backdrop;
 unsigned g_serial=0;
 unsigned title_material(unsigned){std::abort();}
-bool rewrite_prims=false,rewrite_setups=false;
-unsigned plan_hd(unsigned count,unsigned *prims,battle_numbers::ScenePercent *percent=nullptr){
- if(percent)assert(!percent->frame&&!percent->epoch); // This feedback cohort has no battle-number ticket.
- if(rewrite_prims)*prims=count-1;
- if(rewrite_setups)b.setups.resize(b.setups.size()+kSetupWords);
- return ~0u;
-}
+unsigned plan_hd(unsigned){return ~0u;}
 """+scope(s,'bool scene_requires_mip_selection(')+'\n'+scope(s,'static const BatchFringe *planned_batch_marker(')+'\n'+scope(s,'static const hw::SceneFringe *planned_batch_fringe(')+"""
 void handoff(){unsigned snapshot_lo=0,snapshot_hi=0;
 """+prepare+flush[begin:end]+""" (void)snapshot;
@@ -262,12 +255,8 @@ int main(){
  expect_tickets(true);
  lo=7;hi=8;expect_tickets(true);
  b.portrait_overflow=true;expect_tickets(false);b.portrait_overflow=false;
- rewrite_prims=true;expect_tickets(false);rewrite_prims=false;
- rewrite_setups=true;expect_tickets(false);rewrite_setups=false;b.setups.resize(kSetupWords);
  expect_tickets(true);b.portrait_count=0;
  b.fringe.present=true;b.fringe.scene.neighbour=2;handoff();assert(hw::fringe==2);
- rewrite_prims=true;handoff();assert(hw::fringe==~0u);rewrite_prims=false;
- rewrite_setups=true;handoff();assert(hw::fringe==~0u);rewrite_setups=false;b.setups.resize(kSetupWords);
  b.prims[2*kPrimWords+2]=1;handoff();assert(hw::fringe==~0u);b.prims[2*kPrimWords+2]=0;
  b.fringe.present=false;
  for(unsigned i=0;i<4;++i) b.prims[i*kPrimWords+24]=i+1;

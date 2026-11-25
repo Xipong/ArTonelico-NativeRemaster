@@ -10,6 +10,7 @@
 #include <cstring>
 #include <span>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -81,6 +82,11 @@ struct Canvas {
     SpriteTail sprite_tail{};
     bool textured_state = false;
     TextureTail texture_tail{};
+    // An authored native presentation may place a complete row elsewhere in
+    // the wide PC scene. Canonical framebuffer writes keep x/y, and ordinary
+    // canvases leave this empty. The scene owner still checks its viewport and
+    // scissor before applying these owned logical coordinates.
+    std::optional<std::array<int,2>> wide_origin{};
 };
 using Submit = bool (*)(const Canvas &);
 // Configure only at renderer startup, before EE execution. Tests can install
@@ -128,7 +134,10 @@ inline unsigned target_width(const Canvas &c) { return c.width; }
 inline constexpr unsigned max_canvas_width = ui_coordinates::source::width;
 inline constexpr unsigned max_canvas_height = ui_coordinates::source::height;
 inline bool valid(const Canvas &c) {
-    return valid_sprite_tail(c) && valid_texture_tail(c) && (c.raster_scale == 1 || c.raster_scale == 2 || c.raster_scale == 4) &&
+    const bool placement=!c.wide_origin || (c.width<=max_canvas_width && c.height<=max_canvas_height &&
+        (*c.wide_origin)[0]>=0 && (*c.wide_origin)[1]>=0 &&
+        (*c.wide_origin)[0]<=640-int(c.width) && (*c.wide_origin)[1]<=448-int(c.height));
+    return placement && valid_sprite_tail(c) && valid_texture_tail(c) && (c.raster_scale == 1 || c.raster_scale == 2 || c.raster_scale == 4) &&
         c.width && c.width <= max_canvas_width && c.height && c.height <= max_canvas_height &&
         c.x >= 0 && c.y >= 0 && c.x <= 2048 - int(c.width) && c.y <= 2048 - int(c.height) &&
         (c.glyph_mode ? valid_glyphs(c) : (c.glyphs.empty() && c.rgba.size() == std::size_t(c.width) * c.height * c.raster_scale * c.raster_scale));

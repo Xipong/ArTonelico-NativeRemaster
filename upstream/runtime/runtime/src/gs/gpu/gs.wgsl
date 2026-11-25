@@ -2169,7 +2169,8 @@ fn pc_scene_canvas_source(sample: vec2<u32>) -> vec4<u32> {
     let native_wide = prm(23u) != 0u;
     // Source and canonical canvases share their unmodified coordinates.
     // Only this native target integrates the wider horizontal view.
-    let origin = vec2<f32>(f32(prm(2u)), f32(prm(3u)));
+    let origin = vec2<f32>(f32(select(prm(2u),prm(25u),prm(27u)!=0u)),
+                          f32(select(prm(3u),prm(26u),prm(27u)!=0u)));
     let source_extent = vec2<f32>(f32(prm(17u)), f32(prm(18u)));
     let inverse_scale = source_extent / vec2<f32>(textureDimensions(pc_scene_color)) * vec2<f32>(select(1.0, 4.0/3.0, native_wide), 1.0);
     let source_left = vec2<f32>(select(0.0, -source_extent.x/6.0, native_wide), 0.0);

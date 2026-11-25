@@ -55,16 +55,20 @@ void source_draws() {
     sprite(s,120,120,16,16,0x80808080,0,0,16,16); // Authored 1:1 texels.
     flush_all();
 }
-void canvas() {
+void canvas(bool placed=false, bool clipped=false) {
+    auto state=source_state();
+    if (clipped) state.ctx[0].scissor=1ull | 638ull<<16 | 447ull<<48;
     at1::native_ui::Canvas dense{400,350,8,8,{},1};
     dense.rgba.assign(64,0x80e6dc14);
-    require(draw_native_ui(source_state(),dense),"native dense canvas refused");
+    if (placed) dense.wide_origin=std::array{150,372};
+    require(draw_native_ui(state,dense),"native dense canvas refused");
     at1::native_ui::Canvas glyph{80,350,14,14,{},4};
     auto ink=std::make_shared<at1::native_ui::HighGlyph>();
     ink->fill(0xff);
     glyph.glyphs.push_back({0,0,14,{{},24,ink}});
     glyph.glyph_mode=true;
-    require(draw_native_ui(source_state(),glyph),"native glyph canvas refused");
+    if (placed) glyph.wide_origin=std::array{450,360};
+    require(draw_native_ui(state,glyph),"native glyph canvas refused");
     flush_all();
 }
 void identity() {
@@ -158,9 +162,9 @@ int run(const std::string &dir) {
     snapshot(dir+"/canvas-source",896,672,1);
     vram_snapshot(dir+"/canvas-source");
     reset(896,672,false);
-    source_draws();canvas();
-    snapshot(dir+"/canvas-source-metadata",896,672,1);
-    vram_snapshot(dir+"/canvas-source-metadata");
+    source_draws();canvas(true);
+    snapshot(dir+"/canvas-source-placed",896,672,1);
+    vram_snapshot(dir+"/canvas-source-placed");
     reset(1280,720,true);
     source_draws();
     const hw::SceneDisplay unknown{0,10,0,0,0,logical_w,logical_h,0,false,false,2};
@@ -176,9 +180,13 @@ int run(const std::string &dir) {
     vram_snapshot(dir+"/canvas");
     reset(1280,720,true);
     source_draws();
-    canvas();
-    snapshot(dir+"/canvas-metadata",1280,720,2);
-    vram_snapshot(dir+"/canvas-metadata");
+    canvas(true);
+    snapshot(dir+"/canvas-placed",1280,720,2);
+    vram_snapshot(dir+"/canvas-placed");
+    reset(1280,720,true);
+    source_draws();canvas(true,true);
+    snapshot(dir+"/canvas-clipped",1280,720,2);
+    vram_snapshot(dir+"/canvas-clipped");
     fade();
     snapshot(dir+"/fade",1280,720,2);
     // A different render extent keeps the same native view and pixel aspect.
@@ -189,12 +197,12 @@ int run(const std::string &dir) {
     reset(896,672,false);
     source_draws();
     snapshot(dir+"/restored",896,672,4);
-    for(bool metadata:{false,true}) {
+    for(bool placed:{false,true}) {
         reset(1280,720,true);
-        source_draws();canvas(metadata);
-        refused_snapshot(dir+(metadata?"/fallback-metadata":"/fallback"),5+unsigned(metadata));
+        source_draws();canvas(placed);
+        refused_snapshot(dir+(placed?"/fallback-placed":"/fallback"),5+unsigned(placed));
     }
-    std::cout<<"PASS native widescreen: source VRAM, fringe, clipping, texels, canonical canvas, unsquashed fallback, feedback, fade, resize, source gate\n";
+    std::cout<<"PASS native widescreen: source VRAM, fringe, clipping, texels, canonical canvas, owned wide placement, unsquashed fallback, feedback, fade, resize, source gate\n";
     return 0;
 }
 } // namespace

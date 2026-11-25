@@ -3101,13 +3101,10 @@ void flush_batch() {
     std::uint32_t prims = static_cast<std::uint32_t>(b.prims.size() / kPrimWords);
     const auto original_prims=prims;
     const auto original_setup_words=b.setups.size();
-    battle_numbers::ScenePercent battle_percent;
     const std::uint32_t hd_offset = [&]{
         const GifWork::Scope sample(GifWork::hd);
         if (g_title_backdrop.batch) return title_material(g_serial);
-        // Scene-only insertions use the original order, so a compacted ordinal
-        // is not sufficient proof for placement in a merged list.
-        return g_pc_scene && b.scene_only.empty() ? plan_hd(prims,&prims,&battle_percent) : plan_hd(prims,&prims);
+        return plan_hd(prims);
     }();
     // The tile lists (tiles.cpp): which tiles every shape touches, and the table and lists the raster program reads. On a threaded run the helper builds them
     // while this thread goes on with the batch, and finish_tiles fills in what they are for (the numbers in the parameter record and the command) when they are
@@ -3177,7 +3174,7 @@ void flush_batch() {
                                b.minx, b.miny, b.maxx, b.maxy, nullptr, 0, frame_count(), snapshot_hi > snapshot_lo,
                                {b.portraits.data(), b.portrait_count}, !b.portrait_overflow && prims==original_prims && b.setups.size()==original_setup_words,
                                planned_batch_fringe(b,original_prims,original_setup_words,prims,hd_offset), strips,dense_input,
-                               g_title_backdrop.batch_layer,battle_percent.frame ? &battle_percent : nullptr};
+                               g_title_backdrop.batch_layer};
         const bool mip_selection = b.any_mip && scene_requires_mip_selection(
             {b.setups.data(), b.setups.size()}, {b.mips.data(), b.mips.size()});
         hw::scene_batch(lb, mip_selection, hd_offset, {g_arena.data(), g_arena.size()});
@@ -6565,7 +6562,6 @@ bool init(Mode m, const SurfaceTarget *target) {
         }
     }
     battle::active = !os::env("PS2_AT1_BATTLE_TEXT").empty() && !os::env("PS2_AT1_NATIVE_LABELS").empty();
-    battle_numbers::active = true;
     g_hud_qa_no_encounter_fallback =
         m == Mode::primary && os::env("PS2_AT1_QA_NO_ENCOUNTER_GS_FALLBACK") == "1";
     if (g_hud_qa_no_encounter_fallback)
@@ -6576,7 +6572,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     const bool mip_enabled = !(mipmap && mipmap[0] == '0');
     const int scale = static_cast<int>(g_scale), tile = g_tile;
     const std::uint32_t sharp = g_sharp_2d;
-    const bool has_hd = hd_enabled || battle::active || battle_numbers::active;
+    const bool has_hd = hd_enabled || battle::active;
     // `mip`: the draw program that reads mipmap levels (HAS_MIP in gs.wgsl); without it the program is the plain one
     const auto make_pipeline = [&module, scale, tile, sharp, explicit_fma, has_hd](int entry, bool mip) {
         WGPUComputePipelineDescriptor cd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
@@ -6795,7 +6791,8 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     const auto param = push_params({target.bp, target.bw, std::uint32_t(x), std::uint32_t(canvas.y),
         width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.psm,
         canvas.raster_scale, direct_high ? 6u : at1::native_ui::high_glyphs(canvas) ? 4u : canvas.glyph_mode ? 2u : std::uint32_t(compact), count, canvas.width, std::uint32_t(canvas.x),
-        scene.logical_w, scene.logical_h, scene.x, scene.y, scene.width, scene.height, std::uint32_t(scene.widescreen)});
+        scene.logical_w, scene.logical_h, scene.x, scene.y, scene.width, scene.height, std::uint32_t(scene.widescreen),
+        0,scene.source_x,scene.source_y,std::uint32_t(scene.logical_w!=0)});
     dispatch_linear(kNativeUi, count * g_scale * g_scale, param);
     native_ui_bridge::for_each_write_page_run(target,writes,[&](auto lo,auto hi) {
         const Range r{lo,hi};
@@ -6803,6 +6800,59 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
         mark_rendered(r);
         if (g_dec_on) stamp_pages(r, true);
     });
+    return true;
+}
+
+bool draw_battle_numbers(const State &state, const at1::battle_numbers::Draw &draw, const char **reason) {
+    if (reason) *reason=nullptr;
+    const auto refuse=[&](const char *why){if(reason)*reason=why;return false;};
+    if (!battle_numbers_bridge::valid(draw)) return refuse("invalid-number-owner");
+    if (draw.frame!=frame_count()+1 || draw.epoch!=at1::hud_packets::epoch.load(std::memory_order_acquire))
+        return refuse("number-frame-or-epoch");
+    if (!battle_numbers_bridge::state(state,draw)) return refuse("number-material-state");
+    if (g_image.active || at1::hud_packets::active) return refuse("number-transfer-active");
+    const auto tex0=draw.runs[0].tex0;
+    const auto psm=unsigned(tex0>>20)&63u;
+    const auto image=pages(unsigned(tex0)&16383u,unsigned(tex0>>14)&63u,psm,0,0,255,127);
+    const Range palette{((tex0>>37)&16383u)*256,((tex0>>37)&16383u)*256+8192};
+    if (image.lo>=image.hi || image.hi>kMemorySize || ((tex0>>61) && palette.hi>kMemorySize))
+        return refuse("number-source-wrap");
+    // Open batches have not invalidated the source shadow yet. Refuse an
+    // overlapping writer before flush_all can materialize it or alter CLUT.
+    const auto overlaps=[&](const Range &writes,unsigned format) {
+        return (image.overlaps(writes.lo,writes.hi) && (hd_read_mask(psm)&hd_write_mask(format))) ||
+            ((tex0>>61) && palette.overlaps(writes.lo,writes.hi));
+    };
+    if (!g_batch.prims.empty() &&
+        (overlaps(pages(g_batch.fbp,g_batch.fbw,g_batch.fpsm,g_batch.minx,g_batch.miny,g_batch.maxx,g_batch.maxy),g_batch.fpsm) ||
+         (g_batch.zwrite && overlaps(pages(g_batch.zbp,g_batch.fbw,g_batch.zpsm,g_batch.minx,g_batch.miny,g_batch.maxx,g_batch.maxy),g_batch.zpsm))))
+        return refuse("number-source-pending-writer");
+    const auto atlas=at1::battle_glyphs::find_atlas(*draw.owner);
+    const at1::hd::Request request{tex0,state.texa,0,g_clut_slot,false};
+    if (!atlas || !g_battle_probe.matches_indexed_source(request,atlas->indices,atlas->palette))
+        return refuse("number-source-content");
+    at1::native_ui::Canvas canvas;
+    State effective=state;
+    effective.ctx[0].alpha=0x44; // first digit run owns it; Burst was checked above
+    native_ui_bridge::Target target;
+    try {
+        if (!compose_battle_numbers(draw,canvas)) return refuse("number-canvas");
+        if (!native_ui_bridge::admit(effective,canvas,target,reason)) return false;
+    } catch (const std::bad_alloc &) { return refuse("number-allocation"); }
+    bool aliases=false;
+    native_ui_bridge::for_each_write_page_run(target,native_ui_bridge::write_rect(target,canvas),
+        [&](auto lo,auto hi){aliases|=overlaps({lo,hi},target.psm);});
+    if (aliases) return refuse("number-source-target-alias");
+    // Every fallible source check is complete. The ordinary native canvas
+    // owner copies pixels to its submit arena before this call returns.
+    if (!draw_native_ui(effective,canvas,reason)) return false;
+    if (trace_number(frame_count())) {
+        const auto a=draw.row.current.number.text(),b=draw.row.maximum.number.text();
+        std::fprintf(stderr,"[at1-battle-numbers] frame=%llu native=%.*s%c%.*s at=%d,%d glyphs=%u\n",
+            static_cast<unsigned long long>(frame_count()),int(a.size()),a.data(),
+            draw.row.kind==at1::battle_numbers::Kind::burst?'%':'/',int(b.size()),b.data(),
+            canvas.x,canvas.y,draw.row.glyphs());
+    }
     return true;
 }
 
@@ -7336,7 +7386,7 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
     const std::size_t setups = b.setups.size() / kSetupWords;
     const bool track_texture = hd_material_tracking();
     const auto request = track_texture ? hd_request(st, attr) : at1::hd::Request{};
-    const bool track_battle = g_battle_probe.tracking();
+    const bool track_battle = battle::active && g_battle_probe.tracking();
     // A newly served battle resource can arm this observer while a prior
     // unrelated draw is still queued. Existing setups have no typed material.
     if (track_battle && b.battle_caption.empty()) b.battle_caption.resize(setups,battle::no_caption);
@@ -8437,7 +8487,6 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
     g_texture_resident.transfers.clear(); // if idle had no commands, the full CPU arena remains usable
     g_texture_resident.clear_entries();
     g_battle_probe.reset();
-    battle_numbers::pending.reset();
     const std::size_t words = kMemorySize / 4;
     const std::uint32_t from = scale * scale, to = g_scale * g_scale;
     // A page counts as drawn by the GS when its samples differ within a texel; one that is the same in all of them was uploaded (or

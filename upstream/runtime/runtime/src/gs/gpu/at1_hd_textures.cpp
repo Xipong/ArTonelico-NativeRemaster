@@ -1090,6 +1090,29 @@ std::shared_ptr<const TextureSnapshot> Consumer::snapshot_region(const Request &
         return result;
     } catch (const std::bad_alloc &) { return fail(SnapshotStatus::allocation_failure); }
 }
+bool Consumer::matches_indexed_source(const Request &r, std::span<const std::uint8_t> indices,
+                                      std::span<const std::uint8_t> palette) const {
+    const auto psm=unsigned(r.tex0>>20)&63u, tw=unsigned(r.tex0>>26)&15u, th=unsigned(r.tex0>>30)&15u;
+    const auto cld=unsigned(r.tex0>>61);
+    if (!tracking() || r.clamp || r.mipmapped || (psm!=0x13 && psm!=0x1b) ||
+        tw>10 || th>10 || ((r.tex0>>51)&1023u) || cld>1 ||
+        indices.size()!=std::size_t(1u<<tw)*(1u<<th) || palette.size()!=256*4) return false;
+    const auto bp=unsigned(r.tex0)&16383u, bw=unsigned(r.tex0>>14)&63u;
+    for (unsigned y=0; y<(1u<<th); ++y) for (unsigned x=0; x<(1u<<tw); ++x) {
+        bool known=true;
+        if (read(locate_(psm,bp,bw,x,y),known)!=indices[std::size_t(y)*(1u<<tw)+x] || !known)
+            return false;
+    }
+    const auto cbp=unsigned(r.tex0>>37)&16383u;
+    for (unsigned k=0; k<256; ++k) {
+        const auto stored=(k&~24u)|((k&8u)<<1)|((k&16u)>>1);
+        bool known=true;
+        const auto value=cld ? read(locate_(0,cbp,1,stored&15u,stored>>4),known) : palettes_[r.slot%slots].value[k];
+        if (!cld) known=palettes_[r.slot%slots].valid[k];
+        if (!known || value!=u32(palette,stored*4)) return false;
+    }
+    return true;
+}
 SourceMatch Consumer::source_match(const Request &r) {
     if (!tracking() || !source_catalog_ || r.mipmapped) return {};
     const auto psm=std::uint32_t((r.tex0>>20)&63), tw=std::uint32_t((r.tex0>>26)&15), th=std::uint32_t((r.tex0>>30)&15);

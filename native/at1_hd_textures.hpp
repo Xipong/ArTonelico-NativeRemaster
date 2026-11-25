@@ -177,6 +177,12 @@ public:
     void bind_sources(std::shared_ptr<const at1::resources::SourceCatalog>);
     // Pointer valid until bind_sources; never cached in a replacement Image.
     SourceMatch source_match(const Request &);
+    // Read-only comparison for a typed native owner with an already validated
+    // T8 atlas. CLD=1 observes the prospective CSM1/CT32 load from shadow VRAM;
+    // CLD=0 observes the current latched slot. No binding, palette load, memo,
+    // GPU flush or statistics change is allowed during native admission.
+    bool matches_indexed_source(const Request &, std::span<const std::uint8_t> indices,
+                                std::span<const std::uint8_t> palette) const;
     std::uint64_t generation() const { return generation_; }
     void reset(); // unknown VRAM/CLUT after state load; uploads re-establish validity
     void upload(const std::uint32_t *rec, std::span<const std::uint8_t> bytes);

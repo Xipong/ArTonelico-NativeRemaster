@@ -1,13 +1,13 @@
 #pragma once
 
 #include "at1_named_text.hpp"
+#include "at1_resource_identity.hpp"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <charconv>
 #include <cstdint>
-#include <mutex>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -49,17 +49,9 @@ struct PercentAnchor {
     PartyAnchor party;
     std::uint64_t frame{}, epoch{};
 };
-// Handoff after number-shape compaction. The canonical draw and its tile
-// list keep their authored geometry; only the scene consumer may move it.
-struct ScenePercent {
-    std::uint32_t primitive{}, setup{};
-    std::uint64_t frame{}, epoch{};
-    int x{}, y{}, width{}, height{}, target_x{}, target_y{}; // source 12.4 units
-};
 struct Row {
     Field current, maximum;
     Kind kind{};
-    unsigned serial{};
     PercentAnchor placement{};
     unsigned height() const { return kind==Kind::burst ? 22u : 14u; }
     int delimiter_x() const { return current.x+int(current.number.size*(kind==Kind::burst ? 19u : 9u)+1)*current.step; }
@@ -85,6 +77,36 @@ struct Row {
         return kind==Kind::burst ? (i==0 ? current.number.size : i-1) : i;
     }
 };
+// The original list owner submits a complete numeric group before the stock
+// formatter or sprite writer runs. The native row and its immutable resource
+// owner survive the synchronous ordered UI transport. No address in this
+// command points into guest RAM, scratchpad, or a generated GIF packet.
+struct Sprite {
+    std::uint64_t uv0{}, xyz0{}, uv1{}, xyz1{};
+};
+struct Run {
+    std::uint64_t tex0{}, rgbaq{};
+    std::array<Sprite,max_digits> sprites{};
+    unsigned count{};
+    // Numeric runs set ALPHA_1=0x44, then emit a PRIM/TEX0/RGBAQ header and a
+    // separate UV/XYZ tag. A sign has one original 80-byte sprite tag. The
+    // renderer retires these distinct state transitions after accepting ink.
+    bool numeric{};
+};
+struct Draw {
+    Row row;
+    std::shared_ptr<const resources::SourceCatalog> owner;
+    unsigned asset{};
+    std::array<Run,3> runs{}; // current, slash, maximum; or percent, value
+    unsigned run_count{};
+    std::uint64_t frame{}, epoch{};
+    bool wide{};
+};
+using Submit = bool (*)(const Draw &);
+// Refusal must leave the group's GS/GPU state untouched. Success owns both
+// its raster and exact source retirement. The caller retains Draw until the
+// acknowledgement; no new queue, delayed guest pointer, or save-state token.
+inline std::atomic<Submit> submitter{nullptr};
 inline bool valid(Field field) {
     return field.number.size && field.number.size<=max_digits &&
         field.x>=0 && field.x<16*640 && field.y>=0 && field.y<16*448 &&
@@ -204,32 +226,4 @@ bool paint_display(const Row &row, const named_text::Program *format, Pixel pixe
     return paint(row, pixel, out);
 }
 
-// Only the original live formatter may publish rows. The graphics owner must
-// check every original sprite against the complete row before replacing it.
-inline std::atomic_bool active{false};
-class Pending {
-public:
-    static constexpr unsigned capacity = 32;
-    using Rows = std::array<Row,capacity>;
-    void publish(Row row) {
-        std::lock_guard guard(mutex_);
-        row.serial=++serial_;
-        // Rendering can trail the EE. Multiple versions for a card must remain
-        // available until the exact old glyph set has been checked or evicted.
-        rows_[serial_%capacity]=row;
-    }
-    Rows snapshot() {
-        std::lock_guard guard(mutex_);
-        return rows_;
-    }
-    void reset() {
-        std::lock_guard guard(mutex_);
-        rows_={};
-    }
-private:
-    std::mutex mutex_;
-    Rows rows_;
-    unsigned serial_{};
-};
-inline Pending pending;
 }

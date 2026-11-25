@@ -15,6 +15,7 @@
 #include "at1_widescreen.hpp"
 #include "at1_system_menu.hpp"
 #include "at1_caption_transport.hpp"
+#include "at1_battle_numbers.hpp"
 #include "at1_window_ui.hpp"
 
 #include "gif.hpp"
@@ -93,6 +94,7 @@ enum class NewGameOp { none, begin, finish, pair_begin, pair_finish, pair_cancel
 struct NativeUiRequest : std::enable_shared_from_this<NativeUiRequest> {
     const at1::native_ui::Canvas *canvas = nullptr;
     const at1::window_ui::Canvas *window = nullptr;
+    const at1::battle_numbers::Draw *numbers = nullptr;
     const at1_title_backdrop::Plan *title = nullptr;
     std::uint64_t title_id{};
     TitleOp title_op{};
@@ -653,6 +655,30 @@ bool render_fmv(NativeUiRequest &request, bool transfer_blocked) {
 
 void retire_native_sprite(const at1::native_ui::Canvas &canvas);
 void retire_native_texture(const at1::native_ui::Canvas &canvas);
+void retire_battle_numbers(const at1::battle_numbers::Draw &draw);
+bool render_battle_numbers(const at1::battle_numbers::Draw &draw) {
+    if (!native_sprite_ready() || !gif::native_ui_render_ready()) return false;
+#ifdef PS2_GPU
+    if (!gpu::draw_battle_numbers(g_state,draw)) return false;
+    retire_battle_numbers(draw);
+    return true;
+#else
+    (void)draw;return false;
+#endif
+}
+bool submit_battle_numbers(const at1::battle_numbers::Draw &draw) {
+    if (!queue::vu_active() && !gif::native_ui_transfer_ready()) return false;
+    if (!queue::active()) return render_battle_numbers(draw);
+    if (queue::role()!=queue::Role::Emulation) return false;
+    auto request=std::make_shared<NativeUiRequest>();
+    request->numbers=&draw;
+    const auto pointer=reinterpret_cast<std::uintptr_t>(request.get());
+    queue::post(queue::kNativeUi,0,0,&pointer,sizeof pointer);
+    queue::outbox().flush();
+    for (auto done=request->done.load(std::memory_order_acquire);!done;done=request->done.load(std::memory_order_acquire))
+        queue::wait(request->done,done);
+    return request->accepted;
+}
 bool render_native_ui(const at1::native_ui::Canvas &canvas) {
     if ((canvas.sprite_state || canvas.textured_state) && !native_sprite_ready()) return false;
     bool accepted = false;
@@ -1170,6 +1196,7 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     if (!gpu::init(gpu::Mode::primary, target ? &surface_target : nullptr))
         throw std::runtime_error("native GPU initialization failed; no alternate renderer is installed");
     at1::native_ui::install(submit_native_ui, at1_system_menu::rasterize_pc_glyph);
+    at1::battle_numbers::submitter.store(submit_battle_numbers,std::memory_order_release);
     at1::hud_packets::frame_provider.store(+[]()->std::uint64_t {
         const auto frame=frame_count();return frame==UINT64_MAX?0:frame+1;
     },std::memory_order_release);
@@ -2099,7 +2126,8 @@ static void write_packed_generic(std::uint32_t reg, const Reg128 &q);
 
 // The native renderer replaces pixels, not persistent GS register/vertex state.
 // Trace modes keep the original packet so register and primitive trace ordering
-// is never approximated. No allocation or guest callback occurs after commit.
+// is never approximated. Retirement cannot refuse or call back into the guest;
+// a fatal renderer/CLUT allocation failure must not replay the original draw.
 namespace {
 bool native_sprite_ready() { return !g_gsseq && !trace::g_any; }
 void retire_native_sprite(const at1::native_ui::Canvas &canvas) {
@@ -2135,6 +2163,33 @@ void retire_native_texture(const at1::native_ui::Canvas &canvas) {
     g_writes[0x0d] -= 2;
     g_writes[0x05] += 2;
     ++g_primitives;
+}
+void retire_battle_numbers(const at1::battle_numbers::Draw &draw) {
+    // Distinct source packets, in list order. Only XYZ kicks are suppressed:
+    // ALPHA, PRIM, TEX0/CLD, RGBAQ, NOP, Q boundaries and vertex queues retain
+    // their real owners. A sign's NOP follows its vertices. The numeric
+    // header has NREG=3: its fourth word is padding, never a NOP write.
+    for (unsigned i=0;i<draw.run_count;++i) {
+        const auto &run=draw.runs[i];
+        if (run.numeric) {
+            g_state.q=1.f;
+            write(0x42,0x44);
+        }
+        g_state.q=1.f;
+        write(0x00,0x156);
+        write(0x06,run.tex0);
+        write(0x01,run.rgbaq);
+        if (run.numeric) g_state.q=1.f;
+        for (unsigned j=0;j<run.count;++j) {
+            const auto &s=run.sprites[j];
+            write(0x03,s.uv0);write(0x0d,s.xyz0);
+            write(0x03,s.uv1);write(0x0d,s.xyz1);
+        }
+        if (!run.numeric) write(0x0f,0);
+        g_writes[0x0d]-=2*run.count;
+        g_writes[0x05]+=2*run.count;
+        g_primitives+=run.count;
+    }
 }
 }
 
@@ -2909,7 +2964,8 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             } else {
                 if (request->title_op == TitleOp::none && at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
                 request->accepted = request->title_op != TitleOp::none ? render_title(*request, h.arg0 != 0) :
-                    !h.arg0 && (request->window ? render_window_ui(*request->window) : render_native_ui(*request->canvas));
+                    !h.arg0 && (request->numbers ? render_battle_numbers(*request->numbers) :
+                        request->window ? render_window_ui(*request->window) : render_native_ui(*request->canvas));
             }
             request->done.store(1, std::memory_order_release);
             queue::notify(request->done);

@@ -27,13 +27,13 @@ inline constexpr std::array rows{
     Row{0x49d87c,0}, Row{0xc265b0,42},
 };
 
-// From the 116588 descriptor frame: list loop -> list wrapper -> status card
-// -> four-card party HUD -> battle draw. No cursor, action, target or text-atlas
-// admission. Both lists have the same HP prefix; the second adds the MP row.
-inline bool owns(std::uint32_t sp, std::uint32_t descriptor, unsigned type) noexcept {
+// From the live 1163B0 list frame: list wrapper -> status card -> four-card
+// party HUD -> battle draw. The pre-format native producer and the retained
+// sprite observers share this owner, without depending on dead child frames.
+inline bool owns_list(std::uint32_t sp, std::uint32_t descriptor, unsigned type) noexcept {
     if (descriptor < hp_list || descriptor >= hp_mp_list + rows.size()*48 ||
-        !stack(sp, 2376) || ld64(sp+2216)!=0x1163f4 || ld64(sp+2256)!=0x11907c ||
-        ld64(sp+2272)!=0x2b8d70 || ld64(sp+2296)!=0x2b9264 || ld64(sp+2368)!=0x1cf4a0)
+        !stack(sp, 152) || ld64(sp+32)!=0x11907c || ld64(sp+48)!=0x2b8d70 ||
+        ld64(sp+72)!=0x2b9264 || ld64(sp+144)!=0x1cf4a0)
         return false;
     const auto base = descriptor >= hp_mp_list ? hp_mp_list : hp_list;
     const auto count = base == hp_mp_list ? rows.size() : 8;
@@ -48,6 +48,10 @@ inline bool owns(std::uint32_t sp, std::uint32_t descriptor, unsigned type) noex
         if (ld32(row)!=rows[i].source || ld16(row+12)!=rows[i].type) return false;
     }
     return true;
+}
+
+inline bool owns(std::uint32_t sp, std::uint32_t descriptor, unsigned type) noexcept {
+    return stack(sp,2376) && ld64(sp+2216)==0x1163f4 && owns_list(sp+2224,descriptor,type);
 }
 
 // 1fdd0 (type 11) retains its original descriptor in saved s5 and its
@@ -113,12 +117,11 @@ inline bool number_frame(std::uint32_t sp) noexcept {
 inline bool number(std::uint32_t sp) noexcept {
     return number_frame(sp) && detail::owns(sp+4352,ld32(sp+4280),20);
 }
-inline bool burst_number(std::uint32_t sp) noexcept {
+inline bool burst_list(std::uint32_t sp, std::uint32_t descriptor) noexcept {
     constexpr unsigned base=0x4a2c28;
-    if (!number_frame(sp) || ld32(sp+4280)!=base+5*48) return false;
-    const auto parent=sp+4352;
-    if (ld64(parent+2216)!=0x1163f4 || ld64(parent+2256)!=0x11907c ||
-        ld64(parent+2272)!=0x2f5034 || ld64(parent+2304)!=0x2f58b8 || ld32(base+6*48)) return false;
+    if (!detail::stack(sp,104) || (descriptor!=base+4*48 && descriptor!=base+5*48) ||
+        ld64(sp+32)!=0x11907c || ld64(sp+48)!=0x2f5034 || ld64(sp+80)!=0x2f58b8 ||
+        ld32(base+6*48)) return false;
     constexpr std::array burst_rows{
         detail::Row{0x49d698,5}, detail::Row{0x49d6ac,5}, detail::Row{0x49d670,0},
         detail::Row{0x49d684,0}, detail::Row{0x49d7a0,0}, detail::Row{0x49d6d8,20},
@@ -130,12 +133,10 @@ inline bool burst_number(std::uint32_t sp) noexcept {
 
 // 1CF408 passes battle+DD1D4 to 2F5898, which preserves the same r16
 // that 2F4FEC saves. Recover the live party owner used by 1CF498 -> 2B9134.
-inline std::optional<::at1::battle_numbers::PartyAnchor> burst_party_anchor(std::uint32_t sp) noexcept {
-    if (!burst_number(sp)) return {};
-    const auto list = sp+4352;
-    if (ld64(list+2320)!=0x1cf414) return {};
+inline std::optional<::at1::battle_numbers::PartyAnchor> burst_list_party_anchor(std::uint32_t sp) noexcept {
+    if (!burst_list(sp,0x4a2c28+4*48) || ld64(sp+96)!=0x1cf414) return {};
     constexpr unsigned party_delta=0xdd1d4-0xca170, origins=0x890990;
-    const auto owner=ld64(list+2288);
+    const auto owner=ld64(sp+64);
     if (owner<party_delta+0x100000 || owner>kRamSize-128) return {};
     const auto party=unsigned(owner)-party_delta;
     if ((party&15u) || !(ld64(party+448)&0x10000)) return {};

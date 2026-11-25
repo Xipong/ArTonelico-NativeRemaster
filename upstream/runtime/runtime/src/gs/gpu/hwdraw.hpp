@@ -11,7 +11,6 @@
 
 namespace at1::native_ui { struct Canvas; }
 namespace at1::effect_author { struct Group; }
-namespace at1::battle_numbers { struct ScenePercent; }
 namespace ps2::gs::gpu::native_ui_bridge { struct Target; }
 
 namespace ps2::gs::gpu::hw {
@@ -100,7 +99,6 @@ struct SceneBatch {
     bool surface_strips = false;
     NativeEffect native_effect{};
     TitleLayer title_layer{}; // the authenticated title transaction, not an arbitrary replacement material
-    const at1::battle_numbers::ScenePercent *battle_percent = nullptr;
 };
 inline constexpr std::uint32_t kSceneStaticTexture = 0x800u; // whole stock texture has no rendered subpixels
 inline constexpr std::uint32_t kSceneStaticSprite = 0x1000u; // authored unit sprite samples are certified host uploads
@@ -166,6 +164,7 @@ void scene_writer(std::uint64_t lo, std::uint64_t hi, std::uint32_t psm = ~0u,
 struct SceneCanvas {
     std::uint32_t x = 0, y = 0, width = 0, height = 0, logical_w = 0, logical_h = 0;
     bool widescreen = false;
+    std::uint32_t source_x = 0, source_y = 0;
 };
 SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
                          std::uint32_t param_offset);

@@ -4,6 +4,7 @@
 #include "ps2/mmi.hpp"
 #include "ps2/fpu.hpp"
 #include "at1_system_menu.hpp"
+#include "at1_battle_numbers_source.hpp"
 #include "settings.hpp"
 #include <bit>
 #include <cmath>

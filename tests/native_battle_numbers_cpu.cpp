@@ -117,13 +117,6 @@ int main(int argc,char **argv) {
     assert(text(*percentage({*format(2130),50*16,40*16,16}))=="2130%");
     assert(!percentage({*format(2130),600*16,40*16,16}));
 
-    Pending local;
-    local.publish(a);local.publish(b);
-    auto claims=local.snapshot();
-    assert(text(claims[1])=="2083/2617" && text(claims[2])=="2077/2617");
-    local.reset();
-    for (const auto &claim:local.snapshot()) assert(!claim.serial);
-
     if (argc==3) {
         std::ifstream input(argv[2],std::ios::binary);
         assert(input);
