@@ -1156,7 +1156,7 @@ void run_vu_thread() {
                 break;
             }
             case gs::queue::kGifAtlas: {
-                if(h.bytes==sizeof(atlas_dma::Message)){atlas_dma::Message m;std::memcpy(&m,payload,sizeof m);gif::transfer_atlas(m);}
+                gif::transfer_atlas_queued(payload,h.arg1,h.bytes);
                 break;
             }
             case gs::queue::kGifNative: {

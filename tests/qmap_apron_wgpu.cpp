@@ -10,6 +10,8 @@ constexpr unsigned texbp=0x1000, palbp=0x2c50, bg_rgb=0x603040, front_rgb=0x2797
 constexpr unsigned early_high=0xbe755028, early_low=0x207bbcda;
 constexpr atlas_dma::SideQuad original{{{{37825,30919,1984,4080,0}, {39905,30919,2103,3056,0},
     {37825,36423,1981,4080,2752}, {39905,36423,2101,3056,2752}}},0x20058a0621b11000ull,176,0};
+static_assert(original.rgba==0x80808080u);
+static_assert(hw::SceneSideQuad{}.rgba==0x80808080u);
 
 State apron_state(unsigned bank) {
     State s{};
@@ -55,6 +57,16 @@ unsigned apron_blend(unsigned dst,unsigned rgba,unsigned fog=255,unsigned fog_co
     }
     return out;
 }
+unsigned apron_modulate(unsigned texture,unsigned vertex) {
+    // Independent GS MODULATE oracle, including texture alpha and channel
+    // saturation before fog, alpha test and source-over blending.
+    unsigned result=0;
+    for(unsigned channel=0;channel<4;++channel) {
+        const auto t=(texture>>(8*channel))&255u, v=(vertex>>(8*channel))&255u;
+        result|=std::min(255u,(t*v)>>7)<<(8*channel);
+    }
+    return result;
+}
 int apron_run() {
     build_tables(); need(init(Mode::primary)&&g_scale==1,"offscreen GPU");
     need(wgpuGetVersion()==0x1d000101,"pinned WGPU");
@@ -65,15 +77,24 @@ int apron_run() {
     const auto late=apron_palette(0x800060feu,0x80e03008u), early=apron_palette(early_high,early_low);
     std::vector<std::uint8_t> indices(256*256), old_indices(256*256,27);
     for(unsigned i=0;i<indices.size();++i) indices[i]=i%256>=227?141:27;
-    enum Variant {Off, On, OffBank1, OnBank1, WrongPair, PaletteAlias, DepthAlias,
+    enum Variant {Off, On, BadTexFirst, BadTexLast, WrongFrameFirst, WrongFrameLast,
+                  WrongDepthFirst, WrongDepthLast, Tint, TintFog, TintLowAlpha,
+                  OffBank1, OnBank1, WrongPair, PaletteAlias, DepthAlias,
                   Left, LeftT8H128, LeftT4HL, LeftT8, LeftT8ColorAlias, Classic, NoOpen};
     constexpr unsigned left_fog=120, left_fog_color=0x395e21;
     std::vector<unsigned> canonical(kMemorySize/4), reference(canonical.size());
-    for(auto variant:{Off,On,OffBank1,OnBank1,WrongPair,PaletteAlias,DepthAlias,
+    for(auto variant:{Off,On,BadTexFirst,BadTexLast,WrongFrameFirst,WrongFrameLast,
+                      WrongDepthFirst,WrongDepthLast,Tint,TintFog,TintLowAlpha,
+                      OffBank1,OnBank1,WrongPair,PaletteAlias,DepthAlias,
                       Left,LeftT8H128,LeftT4HL,LeftT8,LeftT8ColorAlias,Classic,NoOpen}) {
         const bool left = variant>=Left && variant<=LeftT8ColorAlias;
+        const bool mixed = variant>=BadTexFirst && variant<=WrongDepthLast;
+        const bool tinted = variant>=Tint && variant<=TintLowAlpha;
         const unsigned bank=(variant==OffBank1 || variant==OnBank1)?0x8c:0;
-        const bool enabled=variant==On || variant==OnBank1;
+        const bool enabled=variant==On || variant==OnBank1 || mixed || tinted;
+        const unsigned tint=tinted ? (variant==TintLowAlpha ? 0x20d040b0u : 0x40d040b0u) : 0x80808080u;
+        const unsigned fog=variant==TintFog ? left_fog : 255u;
+        const unsigned fog_color=variant==TintFog ? left_fog_color : 0u;
         const bool wide=variant!=Classic;
         const unsigned width=wide?aw:960u;
         const unsigned pitch=(width*4+255)&~255u;
@@ -93,6 +114,11 @@ int apron_run() {
         if(variant!=Off && variant!=OffBank1) {
             auto q=original;
             auto state=live;
+            if(tinted) {
+                q.rgba=tint;
+                q.fog=fog;
+                q.fog_color=fog_color;
+            }
             if(variant==WrongPair) state.ctx[0].zbuf^=1u;
             if(variant==PaletteAlias) q.tex0=(q.tex0&~(0x3fffull<<37))|(std::uint64_t(bank*32)<<37);
             if(variant==DepthAlias) q.tex0=(q.tex0&~0x3fffull)|0x2300u;
@@ -119,7 +145,20 @@ int apron_run() {
                 apron_upload(palbp,1,PSMCT32,8,2,colors.data(),sizeof colors);
             }
             const auto cslot=g_clut_slot, cload=g_clut_loads;
-            draw_qmap_apron(state,{&q,1});
+            if(mixed) {
+                // Both source contexts can share one command boundary. A
+                // refused neighbor must neither hide this valid draw nor paint
+                // a second copy of it, regardless of source list order.
+                state.ctx[1]=state.ctx[0];
+                if(variant==BadTexFirst || variant==BadTexLast) state.ctx[1].tex1=0x61u;
+                if(variant==WrongFrameFirst || variant==WrongFrameLast) state.ctx[1].frame^=0x8cu;
+                if(variant==WrongDepthFirst || variant==WrongDepthLast) state.ctx[1].zbuf^=1u;
+                auto neighbor=q;
+                neighbor.context=1;
+                const bool first=variant==BadTexFirst || variant==WrongFrameFirst || variant==WrongDepthFirst;
+                const std::array batch=first ? std::array{neighbor,q} : std::array{q,neighbor};
+                draw_qmap_apron(state,batch);
+            } else draw_qmap_apron(state,{&q,1});
             need(state.ctx[0].tex0==live.ctx[0].tex0 && state.prim==live.prim,"callback rewrote live GS state");
             need(g_clut_slot==cslot && g_clut_loads==cload,"side draw changed canonical palette latch");
         }
@@ -159,9 +198,11 @@ int apron_run() {
                 pixel(-96,185,bg_rgb,"left apron painted outside its geometry");
             }
             pixel(655,143,front_rgb,"side draw overtook earlier depth");
-            pixel(655,185,enabled?apron_blend(bg_rgb,early_high):bg_rgb,"own, latest T8H/CSM1 palette+index and overbright blend");
-            pixel(730,185,enabled?apron_blend(bg_rgb,early_low):bg_rgb,"alpha-test fail must still paint RGB");
-            pixel(655,240,enabled?apron_blend(bg_rgb,early_high):tail_rgb,"following depth-tested draw missed native Z");
+            const auto high=apron_modulate(early_high,tint), low=apron_modulate(early_low,tint);
+            pixel(655,185,enabled?apron_blend(bg_rgb,high,fog,fog_color):bg_rgb,"source RGBA, latest T8H/CSM1 palette+index and blend");
+            pixel(730,185,enabled?apron_blend(bg_rgb,low,fog,fog_color):bg_rgb,"alpha-test fail must still paint RGB");
+            pixel(655,240,enabled && (high>>24)>=64 ? apron_blend(bg_rgb,high,fog,fog_color) : tail_rgb,
+                  "following draw must test depth after modulated alpha / FB_ONLY");
             pixel(730,240,tail_rgb,"FB_ONLY incorrectly wrote native Z");
             if(enabled) {
                 // Between the two texture columns; the physical pixel center
@@ -176,7 +217,8 @@ int apron_run() {
                     const auto lo=(early_low>>(8*c))&255u, hi=(early_high>>(8*c))&255u;
                     rgba|=unsigned(std::lround(lo*(1-high)+hi*high))<<(8*c);
                 }
-                pixel(x,185,apron_blend(bg_rgb,rgba),"bilinear sample must blend colors after the direct palette lookup");
+                pixel(x,185,apron_blend(bg_rgb,apron_modulate(rgba,tint),fog,fog_color),
+                      "bilinear sample must precede source modulation, fog and blend");
             }
         }
         if(variant<=OnBank1) {
@@ -187,7 +229,8 @@ int apron_run() {
         std::array<unsigned,512> actual_clut{};
         need(read_back(g_clut,sizeof actual_clut,actual_clut.data()) && actual_clut==canon_clut,"canonical CLUT bytes changed");
     }
-    std::cout<<"Qmap native apron: both edges, T8/T8H/T4HL, source fog, ordered palettes, depth, source-over and canonical VRAM isolation\n";
+    std::cout<<"Qmap native apron: both edges, T8/T8H/T4HL, independent mixed-context admission, source RGBA/fog, "
+                "ordered palettes, modulated alpha/depth, source-over and canonical VRAM isolation\n";
     return 0;
 }
 }

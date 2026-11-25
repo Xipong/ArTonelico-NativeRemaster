@@ -2479,10 +2479,7 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
     using namespace live;
     if (quads.empty() || quads.size() > kSceneSideQuadLimit || !SC.widescreen ||
         SC.logical_w != 640 || SC.logical_h != 448 || LV.ctx.scale != 1 ||
-        (!LV.ops.empty() && LV.ops.back().after > command)) return 0;
-    const auto &target = quads.front().setup;
-    if (target[3] != 1u || target[6] != 0x3au ||
-        !scene_attachment_for_buffers({target[1],target[2],target[3]},target[5],target[6]).generation) return 0;
+        (!LV.ops.empty() && LV.ops.back().after > command) || !scene_attachment().generation) return 0;
 
     auto &gen = *SC.gen;
     struct Paint { const SceneSideQuad *quad; Run run; };
@@ -2500,7 +2497,11 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
         const bool t8h = s[14] == 0x1bu && (size128 || size256);
         const bool t4hl = s[14] == 0x24u && size256;
         constexpr unsigned flags = 2u|4u|8u|16u|64u|512u|2048u|8192u|16384u|32768u;
-        if (fringe_target_of(s.data()) != fringe_target_of(target.data()) || s[0] != flags || s[4] ||
+        // The open color/depth pair is authoritative, not the first source
+        // record: either GS context may contain an unrelated offscreen draw.
+        if (s[3] != 1u || s[6] != 0x3au ||
+            !scene_attachment_for_buffers({s[1],s[2],s[3]},s[5],s[6]).generation ||
+            s[0] != flags || s[4] ||
             s[7] != (5u | 1u<<4 | 2u<<8 | 0x44u<<12 | 5u<<24) || s[8] != 64u || s[10] != (639u<<16) ||
             s[11] != (447u<<16) || s[12] >= 16384 || !(t8 || t8h || t4hl) ||
             s[16] || s[17] || q.cbp >= 16384u) continue;
@@ -2590,7 +2591,7 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
         p.run.first_vertex = static_cast<std::uint32_t>(LV.vertices.size());
         for (const auto i : {0u,1u,2u,1u,2u,3u}) {
             const auto &v = p.quad->strip[i];
-            corner(LV.vertices,scene_project_x(v.x),v.y,v.z,0x80808080u,float(v.u16),float(v.v16),1.f,float(p.quad->fog),si);
+            corner(LV.vertices,scene_project_x(v.x),v.y,v.z,p.quad->rgba,float(v.u16),float(v.v16),1.f,float(p.quad->fog),si);
         }
         auto &copy = push_op(LOp::Copy,&gen);
         std::copy_n(p.run.scissor,4,copy.rect);

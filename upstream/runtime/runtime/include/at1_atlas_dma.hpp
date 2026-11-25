@@ -6,7 +6,10 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <new>
 #include <span>
+#include <type_traits>
+#include <vector>
 #include "ps2/scratch_revision.hpp"
 
 namespace ps2::gs { struct State; struct Vertex; }
@@ -30,16 +33,29 @@ struct SideQuad {
     std::uint8_t context;
     std::uint32_t fog_color{0x1000000u}; // sentinel preserves the inherited GS fog color
     std::uint8_t fog{255};
+    std::uint32_t rgba{0x80808080u};
 };
 inline void (*side_consumer)(const gs::State &,std::span<const SideQuad>){};
-inline constexpr unsigned side_capacity=16;
+// A render working set, not a limit on geometry in an original bank. Culled
+// side quads consume no guest QW, so one tag boundary can own any list length.
+inline constexpr unsigned side_batch_size=16;
 struct Message {
     std::uint64_t epoch;
     std::uint32_t qwc, count, side_count;
     std::array<Claim,capacity> claims;
-    std::array<SideQuad,side_capacity> sides;
+    std::vector<SideQuad> sides;
     std::array<std::uint8_t,bank_bytes> stream;
 };
+struct WireHeader {
+    std::uint64_t epoch;
+    std::uint32_t count, side_count;
+};
+static_assert(sizeof(WireHeader)==16 && std::is_trivially_copyable_v<Claim> &&
+              std::is_trivially_copyable_v<SideQuad>);
+// Ring::post has a 32-bit byte length. Refuse only an unrepresentable envelope
+// or allocation failure, never a scene-dependent fixed quad count.
+inline constexpr auto max_side_count=(UINT32_MAX-bank_bytes-sizeof(WireHeader)-capacity*sizeof(Claim))/sizeof(SideQuad);
+using WireBuffer=std::vector<std::uint8_t>;
 inline std::atomic<std::uint64_t> epoch{1};
 inline bool current(std::uint64_t id) noexcept { return id && id==epoch.load(std::memory_order_relaxed); }
 inline void reset_epoch() noexcept {
@@ -73,7 +89,8 @@ inline bool quad(std::span<const std::uint8_t,quad_bytes> packet,Cell cell) noex
 // data of a tag (including IMAGE). Prove all offsets against the complete
 // original stream before making ANY side draw visible to the consumer.
 inline bool valid_sides(const Message &m) noexcept {
-    if(!m.side_count || m.side_count>side_capacity || !m.qwc || m.qwc>bank_bytes/16) return false;
+    if(!m.side_count || m.side_count!=m.sides.size() || m.side_count>max_side_count ||
+       !m.qwc || m.qwc>bank_bytes/16) return false;
     unsigned next=0;
     for(unsigned at=0;;) {
         while(next<m.side_count && m.sides[next].offset==at*16) {
@@ -92,7 +109,7 @@ inline bool valid_sides(const Message &m) noexcept {
 }
 inline bool valid(const Message &m) noexcept {
     if(m.side_count) return !m.count && valid_sides(m);
-    if(m.qwc<quad_words || m.qwc>bank_bytes/16 || !m.count || m.count>capacity)return false;
+    if(!m.sides.empty() || m.qwc<quad_words || m.qwc>bank_bytes/16 || !m.count || m.count>capacity)return false;
     unsigned end=0;
     for(unsigned i=0;i<m.count;++i) {
         const auto &c=m.claims[i];
@@ -101,6 +118,44 @@ inline bool valid(const Message &m) noexcept {
         end=c.offset+quad_bytes;
     }
     return true;
+}
+
+// The original stream is the first bounded prefix of every queue item. Even
+// malformed/stale metadata can fall back to its unchanged GIF bytes once.
+inline std::span<const std::uint8_t> original_bytes(unsigned qwc,std::span<const std::uint8_t> wire) noexcept {
+    if(!qwc || qwc>bank_bytes/16 || wire.size()<qwc*16)return {};
+    return wire.first(qwc*16);
+}
+inline std::span<const std::uint8_t> encode(const Message &m,WireBuffer &storage) noexcept {
+    if(!valid(m))return {};
+    const WireHeader header{m.epoch,m.count,m.side_count};
+    const auto bytes=std::size_t(m.qwc)*16+sizeof header+m.count*sizeof(Claim)+m.sides.size()*sizeof(SideQuad);
+    if(bytes>UINT32_MAX)return {};
+    try { storage.resize(bytes); } catch(const std::bad_alloc &) { return {}; }
+    auto *dst=storage.data();
+    const auto append=[&](const void *src,std::size_t n){if(n)std::memcpy(dst,src,n);dst+=n;};
+    append(m.stream.data(),m.qwc*16);
+    append(&header,sizeof header);
+    append(m.claims.data(),m.count*sizeof(Claim));
+    append(m.sides.data(),m.sides.size()*sizeof(SideQuad));
+    return storage;
+}
+inline bool decode(unsigned qwc,std::span<const std::uint8_t> wire,Message &m) noexcept {
+    const auto original=original_bytes(qwc,wire);
+    if(original.empty() || wire.size()>UINT32_MAX)return false;
+    auto suffix=wire.subspan(original.size());
+    if(suffix.size()<sizeof(WireHeader))return false;
+    const auto header=word<WireHeader>(suffix.data());
+    if(header.count>capacity || header.side_count>max_side_count)return false;
+    suffix=suffix.subspan(sizeof header);
+    const auto claims=std::size_t(header.count)*sizeof(Claim), sides=std::size_t(header.side_count)*sizeof(SideQuad);
+    if(suffix.size()!=claims+sides || (header.count && header.side_count))return false;
+    try { m.sides.resize(header.side_count); } catch(const std::bad_alloc &) { return false; }
+    m.epoch=header.epoch;m.qwc=qwc;m.count=header.count;m.side_count=header.side_count;
+    std::memcpy(m.stream.data(),original.data(),original.size());
+    if(claims)std::memcpy(m.claims.data(),suffix.data(),claims);
+    if(sides)std::memcpy(m.sides.data(),suffix.data()+claims,sides);
+    return valid(m);
 }
 
 // EE thread only. Observe physical RAM writes after reservation, even if they
@@ -155,7 +210,7 @@ inline bool seal(std::uint32_t address,std::span<const std::uint8_t> bytes,bool 
     // The writer normally appends in order even across bank flips. Stable
     // sort here rather than requiring chronological addresses across callers.
     for(unsigned i=1;i<count;++i){auto c=out.claims[i];unsigned j=i;while(j && out.claims[j-1].offset>c.offset){out.claims[j]=out.claims[j-1];--j;}out.claims[j]=c;}
-    out.epoch=producer_epoch;out.count=count;out.side_count=0;out.qwc=static_cast<unsigned>(bytes.size()/16);
+    out.epoch=producer_epoch;out.count=count;out.side_count=0;out.sides.clear();out.qwc=static_cast<unsigned>(bytes.size()/16);
     std::memcpy(out.stream.data(),bytes.data(),bytes.size());
     return valid(out);
 }
@@ -166,8 +221,8 @@ inline bool seal(std::uint32_t address,std::span<const std::uint8_t> bytes,bool 
 namespace sides {
 inline constexpr std::uint32_t scratch_base=0x70000000u, dma_base=0x80000000u;
 struct Pending {
-    std::array<SideQuad,side_capacity> quads;
-    std::array<scratch_revision::LaneSnapshot,side_capacity> prefix;
+    std::vector<SideQuad> quads;
+    std::vector<scratch_revision::LaneSnapshot> prefix;
     std::uint64_t epoch{};
     std::uint32_t display{}, bank{}, count{}, transfer_bytes{};
     bool refused{};
@@ -186,10 +241,14 @@ inline void stage(std::uint32_t display,std::uint32_t bank,const SideQuad &q) no
     if(!id || pending.refused || (bank!=scratch_base && bank!=scratch_base+bank_bytes) ||
        q.offset>bank_bytes || (q.offset&15u)) return;
     if(!pending.count) { pending.display=display; pending.bank=bank; }
-    if(display!=pending.display || bank!=pending.bank || pending.count==side_capacity || pending.transfer_bytes ||
+    if(display!=pending.display || bank!=pending.bank || pending.count==max_side_count || pending.transfer_bytes ||
        (pending.count && q.offset<pending.quads[pending.count-1].offset)) {
         discard(); pending.refused=true; return;
     }
+    try {
+        if(pending.count==pending.quads.size())pending.quads.push_back(q);
+        if(pending.count==pending.prefix.size())pending.prefix.emplace_back();
+    } catch(const std::bad_alloc &) { discard();pending.refused=true;return; }
     pending.quads[pending.count]=q;
     if(q.offset) pending.prefix[pending.count]=scratch_revision::snapshot64(bank-scratch_base+q.offset-8);
     ++pending.count;
@@ -214,8 +273,9 @@ inline bool seal(std::uint32_t address,std::span<const std::uint8_t> bytes,bool 
     for(unsigned i=0;i<count;++i) {
         const auto &q=pending.quads[i];
         if(q.offset>size || (q.offset && !scratch_revision::matches64(pending.prefix[i]))) return false;
-        out.sides[i]=q;
     }
+    try { out.sides.assign(pending.quads.begin(),pending.quads.begin()+count); }
+    catch(const std::bad_alloc &) { return false; }
     out.epoch=pending.epoch; out.count=0; out.side_count=count; out.qwc=size/16;
     std::memcpy(out.stream.data(),bytes.data(),size);
     return valid(out);

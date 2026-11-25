@@ -153,6 +153,7 @@ struct SceneSideQuad {
     std::array<std::uint32_t, 40> setup;
     std::uint32_t cbp;
     std::uint8_t fog{255};
+    std::uint32_t rgba{0x80808080u};
 };
 inline constexpr unsigned kSceneSideQuadLimit = 16;
 // Append only to the currently open wide color/depth pair at this command
