@@ -161,6 +161,24 @@ State state(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t
     s.trxreg = w | std::uint64_t(h) << 32;
     return s;
 }
+void rendered_pages() {
+    // DBP/TBP are 256-byte blocks, while the rendered-source map uses pages.
+    // A local copy at DBP=1 straddles two physical pages even at a 64x32 extent.
+    for (const auto bp : {1u, 16383u}) {
+        std::fill(std::begin(g_rendered), std::end(g_rendered), false);
+        local_copy(state(PSMCT32, bp, 1, 0, 0, 64, 32));
+        const auto first = (bp * 256u) >> 13;
+        const auto last = (first + 1) & 511u;
+        check(g_rendered[first] && g_rendered[last], "local copy missed its final physical page");
+        const auto footprint = pages(bp, 1, PSMCT32, 0, 0, 63, 31);
+        g_rendered[first] = false;
+        check(rendered(footprint), "texture footprint missed its rendered tail page");
+        check(!rendered({std::uint64_t(last + 1u) * 8192, std::uint64_t(last + 2u) * 8192}),
+              "unrelated page inherited a rendered-source flag");
+        finish();
+    }
+    check(!rendered({8192, 8192}) && !rendered({8192, 4096}), "empty rendered range was read");
+}
 std::vector<std::uint8_t> bytes(std::size_t n, std::uint32_t seed) {
     std::vector<std::uint8_t> out(n);
     for (auto &b : out) { seed = seed * 1664525u + 1013904223u; b = static_cast<std::uint8_t>(seed >> 24); }
@@ -1106,6 +1124,7 @@ int main(int argc, char **argv) {
         const std::string test(argv[1]);
         if (test == "bulk") fake::bulk();
         else if (test == "ring") fake::ring();
+        else if (test == "rendered-pages") fake::rendered_pages();
         else if (test == "ordering") fake::ordering();
         else if (test == "readback") fake::readback(false);
         else if (test == "readback-profile") fake::readback(true);

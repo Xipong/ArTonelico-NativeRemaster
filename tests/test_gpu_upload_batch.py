@@ -66,6 +66,9 @@ class GPUUploadBatchCPU(unittest.TestCase):
     def test_ring_wrap_variable_sizes_pins_and_byte_exact_cache_hits(self):
         self.run_case('ring')
 
+    def test_unaligned_copy_and_texture_footprints_include_the_last_physical_page(self):
+        self.run_case('rendered-pages')
+
     def test_physical_aliases_are_not_one_unordered_dispatch(self):
         self.run_case('hazards')
 

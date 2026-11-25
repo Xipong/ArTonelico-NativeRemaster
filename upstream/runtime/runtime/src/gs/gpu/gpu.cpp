@@ -1671,10 +1671,14 @@ void scene_rgb_reset() {
 }
 
 void mark_rendered(const Range &r) {
+    if (r.hi<=r.lo) return;
     fmv_written(r);
     dense_effect_written(r);
-    for (std::uint64_t at = r.lo; at < r.hi; at += 8192) g_rendered[(at >> 13) & 511u] = true;
-    if (!g_pc_scene || r.hi<=r.lo) return;
+    // TBP/DBP can start between page boundaries. Include the trailing partial
+    // page as well, including a physical 4 MiB wrap.
+    const auto first=r.lo>>13, last=(r.hi-1)>>13;
+    for (auto page=first; page<=last && page-first<512; ++page) g_rendered[page&511u] = true;
+    if (!g_pc_scene) return;
     g_scene_rgb_uploads.invalidate(r.lo,r.hi);
     // IMAGE data can arrive in chunks. If a writer intervenes after a prefix,
     // completion cannot certify that prefix again. Earlier queued writers may
@@ -1690,8 +1694,10 @@ void mark_rendered(const Range &r) {
 }
 
 bool rendered(const Range &r) {
-    for (std::uint64_t at = r.lo; at < r.hi; at += 8192)
-        if (g_rendered[(at >> 13) & 511u]) return true;
+    if (r.hi<=r.lo) return false;
+    const auto first=r.lo>>13, last=(r.hi-1)>>13;
+    for (auto page=first; page<=last && page-first<512; ++page)
+        if (g_rendered[page&511u]) return true;
     return false;
 }
 
