@@ -238,12 +238,16 @@ std::uint32_t Bridge::pressed_read(std::span<const std::uint8_t> r, std::uint32_
     }
     return original;
 }
+void Bridge::revoke_presented() {
+    if (transport_ && presented_valid_) transport_->clear();
+    presented_valid_=false; presented_={};
+}
 void Bridge::deactivate() {
     // Context eligibility is not transport ownership. Once deactivated, native
     // lifetime hooks still run and must not clear the next modal publisher.
-    if (transport_ && presented_valid_) transport_->clear();
-    staged_valid_=pending_valid_=presented_valid_=false;
-    staged_={}; pending_={}; presented_={};
+    revoke_presented();
+    staged_valid_=pending_valid_=false;
+    staged_={}; pending_={};
 }
 Bridge &session() { static Bridge bridge; return bridge; }
 } // namespace ps2::at1_dialogue_pointer

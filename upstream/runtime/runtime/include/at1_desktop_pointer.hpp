@@ -154,6 +154,7 @@ private:
     at1_field_pointer::Walk field_;
     void refresh(std::span<const std::uint8_t> ram, bool start_collection = true);
     void handoff(Owner next);
+    void revoke_presented();
     void revoke();
     void flush(std::span<const std::uint8_t> ram);
     void menu_lifetime(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);

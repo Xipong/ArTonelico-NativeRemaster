@@ -62,6 +62,7 @@ public:
                               std::uint32_t pc, std::uint32_t address,
                               std::uint32_t consumer_slot, std::uint64_t host_frame,
                               std::uint32_t original_word);
+    void revoke_presented(); // retire input proof without erasing the next draw
     void deactivate(); // call BEFORE another modal publisher acquires transport
     const Snapshot *presented() const { return presented_valid_ ? &presented_ : nullptr; }
     // Exact direct AOT seams; templates use the REAL runtime Cpu register layout.

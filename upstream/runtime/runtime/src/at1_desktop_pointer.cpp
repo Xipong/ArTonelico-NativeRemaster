@@ -155,6 +155,27 @@ bool Coordinator::serial(std::uint64_t &v) {
     if (v==std::numeric_limits<std::uint64_t>::max()) { cancel(); return false; }
     ++v; return true;
 }
+void Coordinator::revoke_presented() {
+    // Retiring T must not erase T+1's draw or immutable submission. This is a
+    // presentation failure, not a source-owner, focus, or scene transition.
+    transport_.clear();
+    desktop_input::keyboard_navigation().revoke();
+    at1_system_menu::navigation_revoke();at1_system_menu::pointer_revoke();pc_presented_generation_=0;
+    title_navigation_={};extra_navigation_={};music_navigation_={};movie_navigation_={};
+    items_navigation_={};main_navigation_={};choice_navigation_={};recipe_navigation_={};
+    battle_navigation_={};save_navigation_={};equipment_navigation_={};
+    grathnode_navigation_={};reyvateil_navigation_={};gallery_navigation_={};
+    dialogue_.revoke_presented();
+    main_cancel_pending_=false;main_cancel_image_={};menu_.cancel();presented_valid_=false;
+    item_target_presented_valid_=item_confirm_presented_valid_=item_tabs_presented_valid_=false;
+    item_target_pending_=item_confirm_pending_=-1;items_deferred_={};
+    shop_confirm_presented_valid_=quantity_presented_valid_=shop_presented_valid_=false;
+    shop_confirm_pending_=-1;quantity_operand_=quantity_stack_=0;shop_pending_=false;
+    items_presented_valid_=items_pending_=recipe_presented_valid_=recipe_pending_=false;
+    recipe_update_sp_=0;
+    battle_.cancel();battle_presented_valid_=battle_pending_=false;battle_acked_.clear();
+    choice_bridge_.cancel();choice_presented_valid_=false;
+}
 void Coordinator::revoke() {
     field_.reset();
     title_navigation_={};title_evidence_.revoke();
@@ -1236,16 +1257,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             continue;
         }
         if (!s.success || !s.valid || frame_<s.frame || frame_-s.frame>2) {
-            if (owner_==Owner::battle && s.frame<=frame_) {
-                // Latest-picture supersession can reject T while T+1 is
-                // being drawn, sealed, or already submitted. Retire input,
-                // not the next draw or its independent presentation record.
-                transport_.clear();
-                desktop_input::keyboard_navigation().revoke();
-                battle_navigation_={};
-                battle_.cancel(); battle_presented_valid_=battle_pending_=false;
-                battle_acked_.clear();
-            } else revoke();
+            revoke_presented();
             continue;
         }
         // A proved wide System source can be presented at the classic 4:3
