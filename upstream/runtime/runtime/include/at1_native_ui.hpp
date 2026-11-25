@@ -208,6 +208,15 @@ inline std::uint64_t high_glyph_hint(const HighGlyph &g) {
     }
     return h;
 }
+// Storage words are little-endian packed alpha4. The native source glyph
+// stream and the window painter both consume these very same words.
+inline void append_glyph_words(std::vector<std::uint32_t> &out,const Glyph &glyph) {
+    const auto *bytes=glyph.high?glyph.high->data():glyph.alpha4.data();
+    const auto size=glyph.high?glyph.high->size():glyph.alpha4.size();
+    for(std::size_t i=0;i<size;i+=4)
+        out.push_back(unsigned(bytes[i]) | (unsigned(bytes[i+1])<<8) |
+                      (unsigned(bytes[i+2])<<16) | (unsigned(bytes[i+3])<<24));
+}
 inline bool make_glyph_stream(const Canvas &c, std::vector<std::uint32_t> &out) {
     if (!c.glyph_mode || !valid(c)) return false;
     const unsigned columns = (c.width + 15)/16, rows = (c.height + 15)/16;
@@ -266,12 +275,7 @@ inline bool make_glyph_stream(const Canvas &c, std::vector<std::uint32_t> &out) 
         next.push_back(unsigned(origin24(c.glyphs[i]))); next.push_back(unsigned(c.glyphs[i].y)*24); next.push_back(indices[i]);
     }
     next[2] = unsigned(next.size());
-    for (const auto *g : atlas) {
-        const auto *bytes = high ? g->high->data() : g->alpha4.data();
-        const unsigned size = high ? 96*48 : 24*12;
-        for(unsigned i=0;i<size;i+=4)
-            next.push_back(unsigned(bytes[i]) | (unsigned(bytes[i+1])<<8) | (unsigned(bytes[i+2])<<16) | (unsigned(bytes[i+3])<<24));
-    }
+    for (const auto *g : atlas) append_glyph_words(next,*g);
     // Worst case: 540 unique 96px tiles plus bounded tile lists/quad metadata.
     if(next.size()>700000) return false;
     out = std::move(next); return true;

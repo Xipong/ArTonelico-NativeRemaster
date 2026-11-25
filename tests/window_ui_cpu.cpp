@@ -55,6 +55,19 @@ int main() {
     assert(packet.draws.size()==5 && packet.atlas.size()==4+72+1152);
     assert(packet.draws[2].offset==packet.draws[3].offset && packet.draws[4].side==96);
     assert(packet.draws[2].left==100.125f && packet.draws[2].right==139.625f);
+    // A different immutable glyph allocation with the same bytes shares
+    // one tile; a change outside the hint must still allocate a new tile.
+    auto extras=c;
+    auto duplicate=std::make_shared<at1::native_ui::HighGlyph>(*high);
+    auto collision=std::make_shared<at1::native_ui::HighGlyph>(*high);
+    (*collision)[16]=0x4b;
+    assert(at1::native_ui::high_glyph_hint(*collision)==at1::native_ui::high_glyph_hint(*duplicate));
+    q.glyph.high=duplicate; extras.glyphs.push_back(q);
+    q.glyph.high=collision; extras.glyphs.push_back(q);
+    ui::Packet glyph_packet;assert(ui::encode(extras,glyph_packet));
+    assert(glyph_packet.draws[4].offset==glyph_packet.draws[5].offset);
+    assert(glyph_packet.draws[4].offset!=glyph_packet.draws[6].offset);
+    assert(glyph_packet.atlas[glyph_packet.draws[6].offset+4]==0x3a3a3a4bu);
     const auto owned=packet.atlas;high->fill(0);c.images[0].pixels[0]=0;c.glyphs[0].glyph.alpha4.fill(0);
     assert(packet.atlas==owned);
     const auto original=c;
