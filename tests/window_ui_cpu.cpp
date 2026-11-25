@@ -94,6 +94,9 @@ int main() {
     pictures.reset();modal->packet.frame=1;modal->packet.space=ui::space();
     assert(pictures.stage(modal));pictures.seal(1);assert(pictures.shown(metrics)[1]==modal);
     ui::record_presented({1,10,7},true);assert(ui::presented(1,10,7));
-    ui::reset_presented();assert(!ui::presented(1,10,7));
+    // Reset the compositor under the same display revision (e.g. a surface
+    // format change). The previously presented modal can no longer take input.
+    pictures.reset();
+    assert(!pictures.shown(metrics)[1] && !ui::presented(1,10,7));
     std::cout<<"window UI owned atlas, images, geometry, source-frame sealing and exact present receipts PASS\n";
 }

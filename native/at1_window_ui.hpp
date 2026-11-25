@@ -245,7 +245,12 @@ public:
         for(unsigned i=0;i<2;++i)if(shown_[i] && same_display(shown_[i]->packet.space.display,current))result[i]=shown_[i];
         return result;
     }
-    void reset() {pending_={};shown_={};last_frame_=0;}
+    void reset() {
+        pending_={};shown_={};last_frame_=0;
+        // Surface format changes can discard the retained layers without a
+        // resize or a new source frame. Their click proofs expire here too.
+        reset_presented();
+    }
 private:
     std::uint64_t last_frame_{};
     std::array<std::shared_ptr<Image>,2> pending_{},shown_{};
