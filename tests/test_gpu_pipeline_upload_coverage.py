@@ -15,6 +15,7 @@ from test_gpu_present_ack import scope
 
 OLD_GROUPING = '''    std::size_t i = 0;
     while (i < g_pre.size()) {
+        const PreOp &first = g_pre[i];
         const bool clut = g_pre[i].clut;
         std::size_t j = i + 1;
         while (j < g_pre.size() && g_pre[j].clut == clut) {

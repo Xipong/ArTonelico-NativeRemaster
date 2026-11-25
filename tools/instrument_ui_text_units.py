@@ -414,6 +414,9 @@ int finish_dialogue(Cpu &, bool, std::span<const MenuCodepoint>);
 }
 '''
 DIALOGUE_EDITS = {
+    '    { const bool t = c.r[4].d[0] == 0ull; c.r[16].d[0] = c.r[5].d[0] + 0ull;  if (t) { goto L_001324FC; } }\n':
+        ('    { const bool t = c.r[4].d[0] == 0ull; c.r[16].d[0] = c.r[5].d[0] + 0ull;  if (t) { goto L_001324FC; } }\n',
+         'L_AT1_DIALOGUE_RETRY:\n'),
     '    st8((c.r[29].w[0] + 28u), static_cast<std::uint8_t>(0u));\n'
     '    c.budget -= 7;\n'
     '    { c.r[31].sd[0] = static_cast<std::int32_t>(0x00132378u);':
@@ -422,6 +425,7 @@ DIALOGUE_EDITS = {
     'L_00131F64:\n': ('L_00131F64:\n', '    if (ps2::at1_ui_text::dialogue_glyph(c)) return;\n'),
     'L_001324D4:\n': ('L_001324D4:\n', '''    { const int native = ps2::at1_ui_text::finish_dialogue(c, false, at1_label_pairs);
       if (native == 2) goto L_001324FC;
+      if (native == 3) goto L_AT1_DIALOGUE_RETRY;
       if (native == 1) {
         c.r[4].d[0] = c.r[17].d[0];
         c.r[31].d[0] = 0x001324E0u;
@@ -433,7 +437,11 @@ DIALOGUE_EDITS = {
     }
 '''),
     'L_001324E0:\n': ('L_001324E0:\n',
-        '    if (ps2::at1_ui_text::finish_dialogue(c, true, at1_label_pairs)) goto L_001324FC;\n'),
+        '''    { const int native = ps2::at1_ui_text::finish_dialogue(c, true, at1_label_pairs);
+      if (native == 2) goto L_001324FC;
+      if (native == 3) goto L_AT1_DIALOGUE_RETRY;
+    }
+'''),
 }
 DIALOGUE_AOT = (
     ('000C', 0x131f64, 0x13233c, '6d875af2df94b0fc2a88905e245a3196ad7c8dd8a068719b0baa8d007be8484f'),

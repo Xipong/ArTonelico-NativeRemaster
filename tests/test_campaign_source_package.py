@@ -31,6 +31,7 @@ def test_source_accepts_only_the_paired_authored_campaign_targets():
                 fixtures.put(case.project, name, (fixtures.PROJECT / name).read_bytes())
         fixtures.put(case.project, guide, 'Contributor instructions')
         fixtures.json_put(case.project, story_name, story_doc)
+        (case.project / ui_name).unlink()
         case.refused('campaign SOURCE requires both', source=True)
         fixtures.json_put(case.project, ui_name, ui_doc)
         near = 'localization/ru-campaign/story.targets-copy.json'

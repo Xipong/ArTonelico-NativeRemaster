@@ -83,10 +83,6 @@ struct Canvas {
     TextureTail texture_tail{};
 };
 using Submit = bool (*)(const Canvas &);
-// Authored ink whose guest path is already retired does not need a render
-// receipt. Refusal to enqueue must leave the canvas available for sync submit.
-using QueueInk = bool (*)(Canvas &&);
-inline std::atomic<QueueInk> queue_ink{nullptr};
 // Configure only at renderer startup, before EE execution. Tests can install
 // controlled font/render boundaries without substituting the layout consumer.
 inline std::atomic<Submit> submitter{nullptr};
@@ -95,14 +91,8 @@ inline std::atomic<Raster> rasterizer{nullptr};
 // catalog loader. One complete ASCII/Russian family, never per-glyph fallback.
 inline std::atomic<Raster> pc_caption_rasterizer{nullptr};
 inline void install(Submit submit, Raster raster) {
-    queue_ink.store(nullptr, std::memory_order_release);
     rasterizer.store(raster, std::memory_order_release);
     submitter.store(submit, std::memory_order_release);
-}
-inline bool submit_authored_ink(Canvas &&canvas) {
-    if (const auto offer = queue_ink.load(); offer && offer(std::move(canvas))) return true;
-    if (const auto submit = submitter.load()) return submit(canvas);
-    return false;
 }
 inline bool available() { return submitter.load() && rasterizer.load(); }
 inline bool high_glyphs(const Canvas &c) { return !c.glyphs.empty() && bool(c.glyphs.front().glyph.high); }

@@ -180,6 +180,65 @@ void reference(const State &s, const std::vector<std::uint8_t> &b) {
                     bits(b.data(), std::size_t(k) * bpp, bpp));
 }
 std::vector<std::uint8_t> snapshot() { return {ps2::gs::memory(), ps2::gs::memory() + kMemorySize}; }
+void rendered_page_provenance() {
+    // A GS texture base is aligned to 256 bytes, not necessarily to an 8-KiB
+    // physical page. Derive the touched pages from actual swizzled texels.
+    for (const auto psm : {PSMCT32, PSMCT16, PSMCT16S, PSMT8, PSMT4, PSMZ32, PSMZ16, PSMZ16S})
+        for (const unsigned bp : {0u, 1u, 31u, 32u, 16352u, 16383u}) {
+            unsigned width, height;
+            page_size(psm, width, height);
+            const auto bw = width / 64;
+            std::array<bool, 512> touched{};
+            for (unsigned y = 0; y < height; ++y)
+                for (unsigned x = 0; x < width; ++x)
+                    touched[hd_locate(psm, bp, bw, x, y).word / 2048] = true;
+            const auto range = pages(bp, bw, psm, 0, 0, width - 1, height - 1);
+            std::fill(std::begin(g_rendered), std::end(g_rendered), false);
+            mark_rendered(range);
+            check(std::equal(std::begin(g_rendered), std::end(g_rendered), touched.begin()),
+                  "rendered source lost the final unaligned or wrapped physical page");
+            // A reader of this texture can depend on either physical page,
+            // including only the page that follows its unaligned base.
+            std::fill(std::begin(g_rendered), std::end(g_rendered), false);
+            for (unsigned page = 0; page < touched.size(); ++page) {
+                g_rendered[page] = true;
+                check(rendered(range) == touched[page], "rendered texture query missed a physical page");
+                g_rendered[page] = false;
+            }
+            // A complete host upload replaces every subpixel of these words.
+            // The untouched neighbouring pages must keep their provenance.
+            std::fill(std::begin(g_rendered), std::end(g_rendered), true);
+            feed(state(psm, bp, bw, 0, 0, width, height),
+                 bytes(std::size_t(width) * height * ps2::gs::gpu::bits_per_pixel(psm) / 8, bp + psm + 1));
+            finish();
+            for (unsigned page = 0; page < touched.size(); ++page)
+                check(g_rendered[page] == !touched[page], "completed upload kept stale rendered-page provenance");
+            // Small uploads cannot clear the other half of an unaligned
+            // logical page; coordinate wrap must not clear a different bank.
+            for (const unsigned start : {0u, 24u, 2040u}) {
+                touched.fill(false);
+                for (unsigned y = 0; y < 16; ++y)
+                    for (unsigned x = 0; x < 16; ++x)
+                        touched[hd_locate(psm, bp, bw, (start + x) & 2047u, (start + y) & 2047u).word / 2048] = true;
+                std::fill(std::begin(g_rendered), std::end(g_rendered), true);
+                feed(state(psm, bp, bw, start, start, 16, 16),
+                     bytes(16 * 16 * ps2::gs::gpu::bits_per_pixel(psm) / 8, bp + psm + start + 1));
+                finish();
+                for (unsigned page = 0; page < touched.size(); ++page)
+                    check(g_rendered[page] == !touched[page], "partial or wrapped upload cleared an untouched physical page");
+            }
+        }
+    std::fill(std::begin(g_rendered), std::end(g_rendered), false);
+    for (const Range empty : {Range{}, Range{8193, 8193}, Range{8194, 8193}}) {
+        mark_rendered(empty);
+        check(!rendered(empty), "empty physical range was treated as rendered");
+    }
+    check(std::none_of(std::begin(g_rendered), std::end(g_rendered), [](bool value) { return value; }),
+          "empty physical range changed page provenance");
+    mark_rendered({kMemorySize - 256, 2 * kMemorySize + 256});
+    check(std::all_of(std::begin(g_rendered), std::end(g_rendered), [](bool value) { return value; }),
+          "multi-wrap range failed to mark the complete physical memory");
+}
 void bulk() {
     constexpr int count = 1120;
     std::vector<State> states;
@@ -1105,6 +1164,7 @@ int main(int argc, char **argv) {
         fake::init();
         const std::string test(argv[1]);
         if (test == "bulk") fake::bulk();
+        else if (test == "rendered-pages") fake::rendered_page_provenance();
         else if (test == "ring") fake::ring();
         else if (test == "ordering") fake::ordering();
         else if (test == "readback") fake::readback(false);

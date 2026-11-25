@@ -87,7 +87,10 @@ class LegacyFontTests(unittest.TestCase):
         for name, owner in (('at1_story_controls.hpp', RUNTIME), ('at1_story_controls.cpp', RUNTIME.parent/'src')):
             self.assertEqual((PROJECT/'native'/name).read_bytes(), (owner/name).read_bytes())
 
-    @unittest.skipUnless(ELF.is_file() and GENERATED.is_dir(), 'private retail AOT unavailable')
+    @unittest.skipUnless(ELF.is_file() and GENERATED.is_dir()
+                         and (PRIVATE/'localization/retail-catalog.json').is_file()
+                         and (PRIVATE/'retail-files/RPK.BIN').is_file(),
+                         'exact retail AOT, catalog and RPK inputs required')
     def test_retail_source_and_aot(self):
         from test_native_story_controls import command
         elf = ELF.read_bytes()

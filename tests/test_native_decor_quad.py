@@ -40,7 +40,12 @@ def test_real_decor_quad_packets(composed, tmp_path):
     selector = src(final, '0016')
     entries = re.search(r'const std::uint16_t entries_0016\[4096\] = \{.*?\n\};', selector, re.S)
     assert entries
-    assert body(selector, 0x15873c, 0x15884c) == body(src(raw, '0016'), 0x15873c, 0x15884c)
+    before_authored = src(stages['audio'], '0016')
+    assert body(before_authored, 0x15873c, 0x15884c) == body(src(raw, '0016'), 0x15873c, 0x15884c)
+    # The later effect stage wraps this shared projector in its authenticated
+    # reuse guard. Keep that real composed path in the packet witness below.
+    projected = modules['authored_effect'].graph_unit('unit_0016.cpp', before_authored)
+    assert body(selector, 0x15873c, 0x15884c) == body(projected, 0x15873c, 0x15884c)
     hwdraw = (RT/'src/gs/gpu/hwdraw.cpp').read_text()
     helpers = []
     for signature in ('float f(std::uint32_t u)', 'float scene_project_x(float x)',
@@ -62,7 +67,7 @@ def test_real_decor_quad_packets(composed, tmp_path):
                       cases='case 227u: case 229u: case 231u: case 233u: return stage_state_setup(c);'),
     ]))
     bin = tmp_path/'decor-quad'
-    cxx = shlex.split(os.environ.get('AT1_VISIBILITY_CXX', 'g++'))
+    cxx = shlex.split(os.environ.get('AT1_VISIBILITY_CXX', os.environ.get('CXX', 'g++')))
     subprocess.run([*cxx,'-std=c++20','-mavx2','-O1','-g','-DPS2_GPU',
                     '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
                     '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',

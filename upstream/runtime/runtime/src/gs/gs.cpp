@@ -21,7 +21,6 @@
 #include "queue.hpp"
 #include "authored_scene.hpp"
 #include "battle_particle_ordered.hpp"
-#include "native_text_queue.hpp"
 #include "../hw.hpp"
 #include "../kernel.hpp"
 #ifdef PS2_GPU
@@ -2552,11 +2551,6 @@ void flush_and_wait() {
 void start_thread() {
     const char *mb = std::getenv("PS2_GS_RING_MB");
     queue::render().start((mb && std::atoi(mb) > 0 ? static_cast<std::size_t>(std::atoi(mb)) : 8u) << 20);
-#ifdef PS2_GPU
-    // Only ink already owned by the native painter uses this offer. A draw
-    // deciding whether to suppress the original must obtain a render receipt.
-    at1::native_ui::queue_ink.store(native_text_queue::offer, std::memory_order_release);
-#endif
 }
 
 std::uint32_t g_present_frame = 0;
@@ -2895,13 +2889,6 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         case queue::kState:
             if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
             serve_state(payload); break;
-        case queue::kNativeText: {
-            if (at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
-            (void)native_text_queue::consume(h, payload, [](const auto &canvas) {
-                (void)render_native_ui(canvas);
-            });
-            break;
-        }
         case queue::kAuthoredBand:
 #ifdef PS2_GPU
             consume_authored_band(h,payload);

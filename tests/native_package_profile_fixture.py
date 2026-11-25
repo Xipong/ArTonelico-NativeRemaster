@@ -7,6 +7,7 @@ Windows linking, playback or gameplay. Production validators run unchanged.
 from pathlib import Path
 import hashlib
 import json
+import sys
 
 
 def runtime_identity(modified_sources=None):
@@ -50,6 +51,22 @@ def install(test, port, project, put, json_put):
     # These are public source dependencies, never an imported game or binary.
     for source in (project / 'tools').glob('*.py'):
         put(test.project, 'tools/' + source.name, source.read_bytes())
+    # Copying the campaign compiler also requires its paired authored inputs.
+    # Tiny invented targets keep exporter fixtures independent of retail data.
+    sys.path.insert(0, str(project / 'tools'))
+    try:
+        from compile_campaign_targets import story
+    finally:
+        sys.path.pop(0)
+    json_put(test.project, 'localization/ru-campaign/story.targets.json', {
+        'format': 'at1-campaign-story-targets-v1', 'binding': story.BINDING,
+        'targets': {'Event/0.evd:dialogue/0': {'source_sha256': 'a' * 64, 'parts': {'0': 'Пример'}}},
+    })
+    json_put(test.project, 'localization/ru-campaign/ui.targets.json', {
+        'format': 'at1-campaign-ui-targets-v1', 'elf_sha256': story.BINDING['elf_sha256'],
+        'targets': {'SLPS_256.04:ui/cstr/00000004': {'source_sha256': 'b' * 64, 'parts': ['Меню']}},
+    })
+    put(test.project, 'localization/ru-campaign/README.md', 'Invented authored campaign fixture\n')
     for name in ('config/native-resource-profile.json', build.UI_PROFILE_SOURCE,
                  build.TEXTURE_LABEL_PROFILE, port.PC_SETTINGS_TEXT_SAMPLE,
                  port.PC_SETTINGS_TEXT_GUIDE, 'localization/README.md'):

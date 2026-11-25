@@ -1208,7 +1208,6 @@ void run_vu_thread() {
                 // DMA completed. Never let native UI overtake that pending GIF.
                 out.post(gs::queue::kNativeUi, h.arg0 || !gif::native_ui_transfer_ready(), h.arg1, payload, h.bytes);
                 break;
-            case gs::queue::kNativeText:
             case gs::queue::kAuthoredBand:
                 // Preserve blocked markers too: the render owner must retire
                 // their owned work even when PATH3 is not ready.

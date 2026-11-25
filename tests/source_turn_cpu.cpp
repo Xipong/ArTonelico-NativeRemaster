@@ -16,7 +16,7 @@ constexpr unsigned SDL_WINDOW_MINIMIZED=1, SDL_WINDOW_HIDDEN=2;
 unsigned SDL_GetWindowFlags(bool){return 0;}
 
 namespace ps2 {
-struct { bool pal=false; } g_options;
+struct { bool pal=false; } g_options [[maybe_unused]];
 enum class Rendered { idle, presented, busy };
 namespace gs {
 namespace queue {
