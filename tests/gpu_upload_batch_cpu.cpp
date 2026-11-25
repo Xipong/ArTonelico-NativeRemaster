@@ -86,7 +86,11 @@ void compute(WGPUBindGroup group, WGPUComputePipeline pipeline, std::uint32_t of
     const auto prm = [&](std::uint32_t n) { return word(group->buffers[2], offset / 4 + n); };
     WGPUBuffer data = group->buffers[3];
     executed.push_back(kind);
-    if (kind == kResolve) {
+    if (kind == kSnapshot) {
+        // Boundary interpretation of the bounded copy; no raster shading.
+        for (std::uint32_t k = 0; k < prm(1); ++k)
+            put(group->buffers[5], k, word(group->buffers[0], prm(0) * g_scale * g_scale + k));
+    } else if (kind == kResolve) {
         // Boundary interpreter of resolve's first-sample load, NOT GPU/WGSL validation.
         ++resolves;
         for (std::uint32_t k = 0; k < x * y * 64 && prm(0) + k < kMemorySize / 4; ++k)
@@ -343,6 +347,47 @@ void wrapped_reader_order() {
     check(observed == earlier, "wrapped texture reader saw a later upload");
     check(read_pixel(PSMCT32, 0, 1, 0, 0) == later, "later upload lost its final contents");
     raster_observer = {};
+}
+void wrapped_feedback() {
+    struct Case { unsigned source, target, top, bottom; bool depth; unsigned lo, hi; };
+    const Case cases[]{
+        {16383, 0, 0, 31, false, 0, 7936},  // wrapped texture into ordinary color
+        {0, 16352, 32, 63, false, 0, 8192}, // wrapped color into ordinary texture
+        {0, 16352, 32, 63, true, 0, 8192},  // wrapped writable depth
+        {16383, 16352, 0, 63, false, 0, kMemorySize}, // both ends need a snapshot
+        {16383, 256, 0, 31, false, 0, 0},   // disjoint native memory needs no copy
+    };
+    for (const auto scale : {1u, 2u}) {
+        g_scale = scale;
+        g_vram = buffer(kMemorySize * scale * scale);
+        g_scratch = buffer(kMemorySize * scale * scale);
+        rebuild_group();
+        const auto value = [](unsigned k) { return k * 0x9e3779b9u + 0x12345678u; };
+        for (unsigned k = 0; k < kMemorySize / 4 * scale * scale; ++k) put(g_vram, k, value(k));
+        for (const auto &item : cases) {
+            State s{}; s.prim = 0x110; s.prmodecont = 1;
+            s.ctx[0].tex0 = item.source | 1ull << 14 | 6ull << 26 | 5ull << 30;
+            auto &b = g_batch;
+            std::uint32_t point[kPrimWords]{}; point[1] = 3;
+            b.prims.append(point, kPrimWords);
+            b.setups.resize(kSetupWords); make_setup(s, s.prim, b.setups.data());
+            b.fbw = 1; b.fpsm = PSMCT32;
+            b.fbp = item.depth ? 512 : item.target;
+            b.zbp = item.target; b.zpsm = PSMZ32; b.zwrite = item.depth;
+            b.minx = 0; b.maxx = 63; b.miny = item.top; b.maxy = item.bottom;
+            g_batch_reads.push_back(region(item.source, 1, PSMCT32, 0, 0, 63, 31));
+            std::uint32_t lo, hi;
+            const auto copied = snapshot_batch(1, lo, hi);
+            check(lo == item.lo / 4 && hi == item.hi / 4 && copied == (hi - lo) * scale * scale,
+                  "feedback snapshot omitted wrapped physical texture/color/depth bytes");
+            reset_batch();
+            if (!copied) { check(g_commands.empty(), "disjoint feedback recorded a snapshot"); continue; }
+            submit(); post::drain();
+            for (unsigned k = 0; k < copied; ++k)
+                check(word(g_scratch, k) == value(lo * scale * scale + k),
+                      "feedback snapshot copied the wrong physical sample");
+        }
+    }
 }
 void readback(bool profile) {
     defer_maps = true;
@@ -1161,6 +1206,7 @@ int main(int argc, char **argv) {
         else if (test == "rendered-pages") fake::rendered_pages();
         else if (test == "ordering") fake::ordering();
         else if (test == "wrapped-reader-order") fake::wrapped_reader_order();
+        else if (test == "wrapped-feedback") fake::wrapped_feedback();
         else if (test == "readback") fake::readback(false);
         else if (test == "readback-profile") fake::readback(true);
         else if (test == "clut-reuse") fake::clut_reuse();

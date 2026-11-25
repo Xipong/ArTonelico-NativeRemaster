@@ -2400,11 +2400,21 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
     if (g_title_backdrop.batch || g_batch_reads.empty()) return 0;
     const Range fb = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
     const Range z = pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
-    const auto written = [&](const Range &t) { return t.overlaps(fb.lo, fb.hi) || (b.zwrite && t.overlaps(z.lo, z.hi)); };
+    const auto written = [&](const Range &t) { return vram_overlaps(t, fb) || (b.zwrite && vram_overlaps(t, z)); };
     bool any = false;
     for (const Range &t : g_batch_reads) any = any || written(t);
     if (!any) return 0;
     Range shared;
+    const auto physical = [](const Range &r) {
+        std::array<Range,2> parts{};
+        if (r.hi<=r.lo) return parts;
+        const auto bytes=r.hi-r.lo;
+        if (bytes>=kMemorySize) { parts[0]={0,kMemorySize}; return parts; }
+        const auto lo=r.lo&(kMemorySize-1u), hi=lo+bytes;
+        parts[0]={lo,std::min<std::uint64_t>(hi,kMemorySize)};
+        if (hi>kMemorySize) parts[1]={0,hi-kMemorySize};
+        return parts;
+    };
     for (std::uint32_t i = 0; i < prims; ++i) {
         const std::uint32_t *rec = b.prims.data() + i * kPrimWords;
         const std::uint32_t *setup = b.setups.data() + rec[0] * kSetupWords;
@@ -2419,8 +2429,18 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
             const Range levels = mip_range(setup, mip, top);
             t.add(levels.lo, levels.hi);
         }
-        for (const Range *w : {&fb, b.zwrite ? &z : nullptr})
-            if (w && t.overlaps(w->lo, w->hi)) shared.add(std::max(t.lo, w->lo), std::min(t.hi, w->hi));
+        for (const Range *w : {&fb, b.zwrite ? &z : nullptr}) {
+            if (!w || !vram_overlaps(t,*w)) continue;
+            if (t.hi<=kMemorySize && w->hi<=kMemorySize) {
+                shared.add(std::max(t.lo,w->lo),std::min(t.hi,w->hi));
+                continue;
+            }
+            // The shader snapshots physical word offsets. Intersect both
+            // wrapped pieces before joining their bounded copy envelope.
+            for (const auto &read:physical(t)) for (const auto &write:physical(*w))
+                if (read.overlaps(write.lo,write.hi))
+                    shared.add(std::max(read.lo,write.lo),std::min(read.hi,write.hi));
+        }
     }
     if (shared.lo >= shared.hi) return 0;
     lo = static_cast<std::uint32_t>(std::min<std::uint64_t>(shared.lo, kMemorySize) / 4);

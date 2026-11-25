@@ -132,6 +132,11 @@ class GPUUploadBatchCPU(unittest.TestCase):
             with self.subTest(submit_thread=mode):
                 self.run_case('wrapped-reader-order', mode)
 
+    def test_feedback_snapshot_covers_wrapped_texture_color_and_depth(self):
+        for mode in (0, 1, 2):
+            with self.subTest(submit_thread=mode):
+                self.run_case('wrapped-feedback', mode)
+
     def test_resolve_copy_one_submit_deferred_map_and_async_lifecycle(self):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):
