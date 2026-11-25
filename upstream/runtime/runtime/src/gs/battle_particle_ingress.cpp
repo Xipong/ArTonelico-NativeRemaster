@@ -22,7 +22,6 @@ namespace source=binding::source;
 using Stamp=scene::transport::Stamp;
 namespace ordered=gs::battle_particle_ordered;
 constexpr source::model::ClipTransform chart{1728*16,1824*16,640,448};
-constexpr source::model::Scissor scissor{0,0,639,447};
 using ordered::header, ordered::registers, ordered::without_kick, ordered::bank_qwc, ordered::primitive_qwc;
 struct ListLink { std::uint32_t context{}, record{}, next{}; };
 struct Pending {
@@ -201,11 +200,9 @@ bool deliver_ordered(std::uint32_t address,std::span<const std::uint8_t> data,De
         } while (last<qwc && candidate[last] && bank.entries[last].material.generation==image.generation &&
                  bank.entries[last].material.ordinal==image.ordinal);
         std::optional<source::model::Group> group;
-        // The ordered consumer verifies the inherited full-world clip at the
-        // original draw position. That policy clips to the native attachment,
-        // not to the central 4:3 projection of an explicit source rectangle.
-        try { group=source::author(chart,qa ? std::nullopt : std::optional{scissor},image,
-                                   std::span(evaluations.data(),count)); }
+        // Both render routes prove the inherited full-world clip before the
+        // cut. A literal source rectangle would crop the wide attachment.
+        try { group=source::author(chart,std::nullopt,image,std::span(evaluations.data(),count)); }
         catch (const std::bad_alloc &) {}
         if (group) {
             deliver(sent,first); // publish every earlier legacy operation first
@@ -214,7 +211,7 @@ bool deliver_ordered(std::uint32_t address,std::span<const std::uint8_t> data,De
                 // One claim per complete EOP range. A foreign/unrecognized
                 // group stays at its original position, even in mixed DMA.
                 if (ee_author() && ordered::offer(stamp,std::move(*group),data.subspan(16*first,16*(last-first)))) sent=last;
-            } else if (scene::stage_for_cutover(stamp,std::move(*group))) {
+            } else if (scene::stage_for_cutover(stamp,std::move(*group),scene::Cutover::battle_particle)) {
                 std::memcpy(state_only.data(),data.data()+16*first,16*(last-first));
                 for (unsigned i=0;i<count;++i)
                     std::memcpy(state_only.data()+16*i*primitive_qwc+8,&without_kick,8);

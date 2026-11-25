@@ -14,7 +14,7 @@
 // gpu::flush also links diagnostic branches. This fixture only exercises the
 // normal frame boundary, so any profiling/replay operation is a failure.
 void ps2::gs::gpu::stat::frame_end() { fake::forbidden(); }
-extern "C" std::uint64_t wgpuBufferGetSize(WGPUBuffer) { fake::forbidden(); return 0; }
+
 extern "C" WGPUBufferUsage wgpuBufferGetUsage(WGPUBuffer) { fake::forbidden(); return WGPUBufferUsage_None; }
 
 namespace hdtest {
@@ -276,7 +276,7 @@ void hash_abort(const std::filesystem::path &root) {
                                 "mip refusal invoked source reader or changed classification");
         // Catch only our local abort sentinel, never exceptions raised by a real locator.
         auto fresh=s.request;fresh.tex0^=1;throw_locator=true;bool propagated=false;
-        try{c.lookup(fresh);}catch(const std::runtime_error &e){propagated=std::string(e.what())=="locator failure witness";}
+        try{c.lookup(fresh,&key);}catch(const std::runtime_error &e){propagated=std::string(e.what())=="locator failure witness";}
         check(propagated && c.stats().incoherent==incoherent+1,"hash swallowed unrelated locator exception");
         ++fixtures;
     }

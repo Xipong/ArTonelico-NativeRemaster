@@ -1,6 +1,7 @@
 #include "at1_caption_transport.hpp"
 #include "at1_q38_source.hpp"
 #include "at1_scene_capture.hpp"
+#include "dma_fixture_boundaries.hpp"
 #include "gs/gif.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/memory.hpp"

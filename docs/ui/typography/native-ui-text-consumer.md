@@ -32,7 +32,7 @@ The instrumenter decodes the source-bound CP932 character identities once from t
 
 Whole runs are admitted against actual ink bounds; overflow does not shrink or clip a label. Pen positions, the live card dim tint, and fade reach the same native canvas painter. The 4× source coverage is independent of render percent; the existing host compositor takes logical coordinates and projects to the active extent once. This slice does not change the render-scale setting or renderer target selection.
 
-Keep the original `0x10694c` flush of queued chrome before submission, including a yielded flush. On this authenticated lane the hook retires without writing an original glyph packet, including native renderer refusal (diagnostic, no secondary renderer). Unmatched callers and unsupported widget types keep the existing original path. Mode 5 (animated overlay), the numeric glyphs, other name-table consumers and the stock System's sprite labels are outside this slice.
+Keep the original `0x10694c` flush of queued chrome before submission, including a yielded flush. A successful synchronous draw retires the original glyph packet. If the font, layout or renderer refuses, the original type-15/16 draw resumes with its arguments intact. Mode 5 (animated overlay), numeric glyphs, other name-table consumers and the stock System's sprite labels are outside this slice.
 
 [Producer/consumer fixture](../../../tests/test_native_ui_text.py): actual AOT menu publication, text constructors and type-15/16 draw/unwind; JP, RU and mixed text; old bank pointers disabled on the admitted draws; original fade/tint, scissor, unchanged guest packet cursor on acceptance/refusal and foreign caller rejection. The same suite checks real TTF character coverage. The native font callback and packet flush are controlled on Linux; neither this fixture nor [offscreen shader tests](native-ui-render-slice.md#verification) establishes visual Windows PLAYER acceptance.
 
@@ -41,6 +41,12 @@ Keep the original `0x10694c` flush of queued chrome before submission, including
 A popup can reach measure/draw after original `strcpy`, with no ELF pointer left in the object. At delegated `0x13f2e8`, [copied_dialogue](../../../native/at1_ui_text.cpp) authenticates the original source in `s8`, one of five 480-byte slots, the copy at slot+244 (234-byte bound), text object at slot+64, retail GP, native ID and the original 112-byte frame/caller. It checks saved returns `13f3d8/13f408/13f438/13f4ac` and their source JAL. Retire the old derived slot before delegating. Only [present_external_dialogue](../../../native/at1_text_overlay.cpp) plans and publishes the translated layout; never write Russian into the retail copy buffer. Each reuse starts a fresh generation even if address and bytes repeat. Changes to native ID, selector or pointer expire it; unknown sources revoke it. Do not loosen the story wire grammar to admit copied-UI controls.
 
 For EVD choices the source owner binds a generation plus exact original and translated buffers using `bind_external`; revoke via `unbind_external` before reuse/free/reload. Verify RAM readback, not content similarity. A later direct UI publication must not overwrite that generation's pointer. See [actual AOT UI consumer](../../../tests/test_native_ui_text.py) and [copied-dialogue helper fixture](../../../tests/test_native_external_dialogue.py). These exercise original instructions with controlled font/heap/cache state, not the presented frame.
+
+## Balloon speaker names
+
+The ordinary style-0 speaker uses the live name record at `0x417810`, selected TIM descriptor and dialogue-slot ID, not the party getter or a string match. For translated IDs 1–10 and 49, `at1_name_text::draw_high` intercepts `0x116588` before entering the old widget. It flushes preceding chrome via `0x10694c` (including budget resumption), then submits one 4× canvas through the same 96px outline face used by the field labels and dialogue body. Placement keeps the retail 116×24 box, left/right anchor, TIM-derived fill, one logical pixel of white outline and live fade. The raster does not set the balloon width or move its tail.
+
+Only a synchronous renderer receipt suppresses the translated name's previous eight outline batches plus fill. A refusal resumes the previous translated path; a foreign caller or absent translation keeps the original image. The AOT regression runs both paths with the real producer and compares the surrounding chrome/tail packets; Linux controls the outline source and final receipt. In a Windows PLAYER, follow the same left/right speaker through the field/Items card and the balloon, including fade, dialogue advance and slot reuse, in 4:3 and 16:9. Compare 1:1 PNG crops against the Japanese composition at matching presented sources. Check that `[at1-name]` reports native receipts and no compatibility layers for the admitted invocations; match actual displayed sources, not app present counts.
 
 ## Layout and control grammar
 
@@ -56,7 +62,7 @@ For a live regression check, run the Russian opening from an empty test card, DX
 
 The remaining 185→186 spike was the first window HUD: queue item `kGifNative` occupied the render owner for 26.76 ms (`at1-label-ordered-message-proof`). Window HUD and PC menu now share a pipeline prepared at native surface attachment, never at canvas admission. In a second untraced A/B, the label-only control took 36.44–37.61 ms and `4357cdc97758` took 16.55–16.61 ms at 185→186; all 23 intervals in each of the three candidate windows 169–192 were below 18 ms. The same three captures matched RGB again. This is an opening-window regression check, not full-route acceptance. Measure source ACK intervals, not any same-numbered host timing column.
 
-`AT1_NATIVE_TEXT_QUEUE_QA=1` tests a nonblocking path for these authored labels and dialogue bodies. The original bus carries an owned canvas ticket at the same position. It preserves the existing transfer check and falls back to synchronous submission when admission fails; it does not change legacy glyph/texture or window submissions. [`test_scene_transport.py`](../../../tests/test_scene_transport.py) checks relay order, stale layouts and saturation. On DX12 `perf-dae670b05a33` (`at1-owned-ink-*`), four captures (180, 182, 187, 193) matched RGB and both timing runs recorded all 42 source ACKs in 169–210. Maxima were 17.19 ms with the original route and 17.34 ms with the queue. That A/B did not reproduce the earlier render wait and does not show a timing improvement; the queue remains opt-in.
+An admitted dialogue body sends its owned canvas on the original bus, at the same position, without waiting on the EE thread. If the queue refuses admission, submission is synchronous. A field/System/Items label still requires a **render receipt**, not a queue ticket, before it may skip the stock draw. [`test_scene_transport.py`](../../../tests/test_scene_transport.py) checks relay order, stale layouts and saturation. In the earlier DX12 queue experiment (`at1-owned-ink-*`), four captures (180, 182, 187, 193) matched RGB; both runs delivered 42/42 source ACKs and maxima were 17.19/17.34 ms. This did not establish a frame-time gain.
 
 ### Shared controls
 
@@ -69,8 +75,8 @@ The remaining 185→186 spike was the first window HUD: queue item `kGifNative` 
 
 For the Windows PLAYER, create `native-labels.at1text` in the active
 `user-data` folder next to `player-settings.ini`, save in UTF-8, then restart.
-The file is optional; it applies with either locale and needs no text-package
-rebuild. The first line is a version marker. Empty lines and lines starting with
+The file is optional and needs no text-package rebuild. Field, actor and stock
+System overrides work in either locale. The first line is a version marker. Empty lines and lines starting with
 `#` are ignored. Supply only rows you want to change:
 
 ```text
@@ -79,6 +85,8 @@ AT1-NATIVE-LABELS-1
 field.4=Новое меню
 # The first actor table slot (slot 0, not the current party position)
 actor.0=Имя
+# The first balloon name image (speaker ID 1, not an actor table slot)
+speaker.1=Герой
 # System message reveal speed and shared Off/On values
 system.instant=Сразу
 system.character-by-character=По буквам
@@ -90,6 +98,9 @@ The allowed keys are `field.4` through `field.17` in the retail field-menu
 label table order, and `actor.0` through `actor.7` from the original actor
 name table. Actor names here affect the authenticated type-15 field/Items cards,
 not battle, dialogue, status panels with a different owner, or saved identities.
+`speaker.1` through `speaker.10` and `speaker.49` instead override an already
+translated ordinary balloon caption while the Russian UI package is active.
+They do not change the speaker image ID, the character identity, or the dialogue body.
 The four `system.*` keys replace only the source-bound type-16 values in the
 original System page. `system.off` and `system.on` affect every admitted use
 of those shared values there. The message speed, toggle state, highlighting,
@@ -98,7 +109,7 @@ The values are literal, single-line text (up to 21 characters; the actual
 widget may be narrower). Keep the original visual fit; an edit that won't fit
 or cannot produce visible ink in the bundled font uses the unedited native
 label instead. Intentionally hidden values remain hidden; a renderer refusal
-still does not retry or submit a second draw.
+leaves the original draw responsible for the label.
 An invalid header, unknown or repeated key, or invalid value rejects the entire
 file and logs the reason. A link or non-regular file is not loaded. Delete the file to restore the previous behavior.
 
@@ -108,7 +119,7 @@ geometry, or titles from other sources. `python3 tests/test_native_label_edits.p
 exercises startup lookup, strict parsing, the actual admitted native field/Items/System
 draw owners and one-canvas submission via controlled font/memory boundaries.
 
-## Field Items names (QA only)
+## Field Items names
 
 The field Items screen at `0x2c4974` draws its inventory through `0x31adf4 →
 0x142730 → 0x142338 → 0x116420 → 0x116588 → 0x13233c`. The names are type-15
@@ -117,15 +128,44 @@ type-20 quantity or the party-card actor label. The item producer
 `0x31b044` publishes command 3 with the pointer returned by the original
 item-name resolver. The native owner checks the saved callers, visible row,
 live command, text-object pointer and bounded plain glyphs from the
-pinned retail FontList. It leaves the command, selection and other rows'
+pinned retail FontList. Mode 3 has five eight-byte commands per row. The type-20
+quantity's `+16` is the decimal value; `+20` is its packed tint, not another
+number. The empty-tab `（なし）` row has no quantity command and deliberately uses
+the original draw. It leaves the command, selection and other rows'
 draws unchanged. Text controls and a dirty retail font keep the original
 path. Mode 4 has another numeric field and is not admitted. Native ink must
 fit the original row without entering its adjacent quantity area (the original
 right anchor minus 12 logical pixels per decimal digit).
 
-The lane is disabled by default. For controlled live testing only, set
-`AT1_NATIVE_INVENTORY_NAMES_QA=1`. It uses a synchronous renderer receipt
-to keep the stock draw on refusal and flushes queued chrome first. This may
-synchronize repeatedly in one frame; compare frametimes, scrolling, text
-and draw order with the flag off before replacing it with a production
-path. The CPU fixture does not establish Windows visual parity or speed.
+For a literal item name the original draw advances by the object's fixed
+18-pixel cell (`0x1321b4..0x1321fc`), not the outline font's proportional advance.
+Use the original pen step and retain the native outline within each cell. This
+rule does not apply to the editable field labels or the rest of the menu.
+
+The ordinary PLAYER uses this lane without a QA switch. It flushes queued
+chrome first and only suppresses the stock draw on a synchronous renderer
+receipt. Quantities, scrolling and the selection remain game-owned. Compare
+frame times on populated lists; admission can synchronize more than once per frame.
+
+For a populated in-game control, take the purple Upgrade crystal (`アップグレイド`)
+from the chest beyond the first Viola Forest save and open its Items tab. On the
+matched Windows route, inspect frame 13690 and require the actual successful
+draw in `native.log`: `native Items name drawn: source=009b71b8 row=0 commands=5`.
+The original level icon and `1` quantity must match without including the name
+in the comparison; after cancel, compare field frames 14000 and 14100. A visually
+correct row with no draw receipt can just be the original renderer. The `field.4` edit
+changes the field menu entry, **not** that crystal's name.
+
+At QHD/125%, the bright ink of the seven-character crystal label measured
+367 pixels across in the stock drawable, 303 with proportional advance, and
+357 with the restored retail cell on `ef4c24787454`. The native outline is
+different; the icon, quantity and both return-to-field frames matched RGB.
+Lossless pair: `at1-main-items-retail-advance-play-09b26501fb8647b29544ae466e1fb354/kept/out/items-1to1.png`.
+
+Two separate layout faults are visible with the Russian Nemo UI package on
+the **stock** Items card. Do not fix them by shrinking the inventory name:
+`ui/cstr/0092e138` (`装備【武器】`) overruns the quantity from the category field
+on the adjacent equipment card; `ui/cstr/0084e440` (`品質`) reaches the original
+quality stars. For the latter, the caption begins at logical X=10, and the
+first star at X=48. Verify all uses of a shared translation, or constrain the
+change to the card's own label layout; leave the icon and number anchors alone.

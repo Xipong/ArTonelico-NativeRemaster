@@ -203,6 +203,14 @@ class StrictSourceAckRoute(unittest.TestCase):
                 self.assertEqual(report['worst_intervals'][0]['previous'], 10)
                 self.assertEqual(report['worst_intervals'][0]['next'], 11)
 
+    def test_custom_route_budget_is_exclusive_at_one_nanosecond(self):
+        for gap in (18_999_999, 19_000_000):
+            events = [(frame, ns + (gap - 16_000_000 if frame >= 11 else 0)) for frame, ns in self.nominal]
+            self.write(self.after, events)
+            result = self.run_tool(self.args + ['--strict-route-ms', '19', '--route-range', '8:13'])
+            self.assertEqual(result.returncode, int(gap >= 19_000_000), result.stderr)
+            self.assertEqual(json.loads(self.output.read_text())['source_ack_route']['exclusive_limit_ns'], 19_000_000)
+
     def test_missing_or_duplicate_sources_and_overflow_are_incomplete(self):
         duplicate = (10, dict(self.nominal)[10] + 8_000_000)
         cases = [

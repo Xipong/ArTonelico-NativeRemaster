@@ -1,6 +1,7 @@
 // Production resolver, DDS parser and Consumer ownership tests. Synthetic 4x4
 // uploads use a linear locator; this is not evidence for GS/GPU/game rendering.
 #include "at1_hd_textures.hpp"
+#include "at1_model_sha256.hpp"
 #include <algorithm>
 #include <bit>
 #include <atomic>
@@ -243,6 +244,18 @@ void localization_startup(const Path &root) {
     verify(c,f.a,0x61,locale);
     verify(c,f.b,0x62,locale);
 
+    Consumer campaign(locate,32,32);
+    campaign.configure(f.hd.string(),f.ru.string());
+    campaign.prepare_localization();
+    check(campaign.stats().cachebytes==32 && campaign.stats().load==2,"campaign locale was discarded at the shared cap");
+    verify(campaign,f.a,0x61,locale); verify(campaign,f.b,0x62,locale);
+    check(campaign.stats().dds_read_bytes==288,"campaign first draw read a locale DDS");
+    verify(campaign,f.c,0x13,hd);
+    check(campaign.stats().cachebytes==48,"pinned campaign displaced optional HD");
+    campaign.configure(f.hd.string());
+    verify(campaign,f.a,0x11,hd); verify(campaign,f.b,0x12,hd); verify(campaign,f.c,0x13,hd);
+    check(campaign.stats().cachebytes==32,"unmount retained locale allowance");
+
     Consumer larger(locate,64);
     save(ru_b,Bytes(3));
     larger.configure(f.hd.string(),f.ru.string());
@@ -257,6 +270,83 @@ void localization_startup(const Path &root) {
     c.prepare_localization();
     check(!c.stats().dds_read_bytes,"startup read optional HD content");
     verify(c,f.a,0x11,hd);
+}
+void localization_aliases(const Path &root) {
+    Fixture f(root);
+    const auto ru=root/"aliases";
+    constexpr unsigned side=512;
+    constexpr std::size_t base=side*side;
+    const auto original=dds(0x31,side);
+    auto distinct=original;distinct.back()^=1; // Same extent and prefix; only the final byte differs.
+    save(ru/"0-00000000.dds",distinct);
+    save(ru/"1-00000000.dds",distinct); // Alias while another full payload still fits.
+    save(ru/"2-00000000.dds",original);
+
+    // Two real source selectors, with lower-priority compatible DDS files.
+    // Their asset-* keys sort after the two distinct payloads that exhaust the cap.
+    auto catalog=std::make_shared<at1::resources::SourceCatalog>();
+    const auto add_asset=[&](const Source &source,char id) {
+        Bytes tim2(64);
+        put(tim2,0,0x324d4954);put(tim2,4,0x00010004);
+        put(tim2,16,112);put(tim2,24,64);put(tim2,28,48);
+        put(tim2,32,0x03000100);put(tim2,36,0x00040004);
+        put(tim2,40,std::uint32_t(source.request.tex0));
+        put(tim2,44,std::uint32_t(source.request.tex0>>32));
+        tim2.insert(tim2.end(),source.bytes.begin(),source.bytes.end());
+        const auto suffix=std::string(64,id);
+        auto &asset=catalog->assets.emplace_back();
+        asset.asset_id="at1:"+suffix;asset.tim2=std::move(tim2);
+        return "asset-"+suffix;
+    };
+    const auto a=add_asset(f.a,'a'),b=add_asset(f.b,'b');
+    const auto pa=ru/(a+".dds"),pb=ru/(b+".dds");
+    save(pa,original);
+    auto bc2=original;put(bc2,84,0x33545844);save(pb,bc2);
+    const auto digest=at1::model_resource::detail::sha256({original.data()+128,base});
+    std::string hex;
+    for (auto byte:digest) {hex+="0123456789abcdef"[byte>>4];hex+="0123456789abcdef"[byte&15];}
+    const auto profile=Path(pb.string()+".at1style");
+    const auto style="AT1STYLE1 "+b+" 512 512 2 "+hex+" painted2d\n";
+    save(profile,Bytes(style.begin(),style.end()));
+
+    Consumer c(locate,base,2*base);
+    c.bind_sources(catalog);
+    const auto configure=[&] {c.configure(f.hd.string(),ru.string());};
+    configure();
+    {
+        intake_probe::Scope measure(base);
+        c.prepare_localization();
+        check(c.stats().load==5 && c.stats().cachebytes==2*base,"aliases after a full startup cap discarded the locale set");
+        check(intake_probe::payload_allocations<=3,"startup allocated a full payload for an alias beyond the cap");
+    }
+    const auto reads=c.stats().dds_read_bytes;
+    check(reads==5*(128+base),"streamed alias did not read the complete base exactly once");
+    const auto lookup=[&](const Source &source) {source.feed(c);return c.lookup(source.request);};
+    const auto ia=lookup(f.a),ib=lookup(f.b);
+    check(ia && ib && ia!=ib && ia->blocks.data()==ib->blocks.data(),"alias did not share only the immutable payload");
+    check(ia->key==a && ib->key==b && ia->source.key==a && ib->source.key==b &&
+          ia->source.path==pa && ib->source.path==pb && ia->source.layer==OverrideLayer::localization &&
+          ib->source.layer==OverrideLayer::localization && ia->format==3 && ib->format==2 &&
+          ia->art_profile==ArtProfile::original_filter && ib->art_profile==ArtProfile::painted2d,
+          "aliases lost their independently selected key, source, format or style");
+
+    c.reset();
+    check(!c.lookup(f.b.request) && lookup(f.b)==ib && c.stats().dds_read_bytes==reads,
+          "reset reused stale selector evidence or reloaded the resident alias");
+    // An otherwise identical asset with a changed final byte must refuse the
+    // whole warm set, never resolve to the previous generation's payload.
+    std::filesystem::remove(profile);distinct.back()^=2;save(pb,distinct);configure();
+    c.prepare_localization();
+    check(!c.stats().load && !c.stats().cachebytes,"unequal payload after cap published a partial locale set");
+    const auto changed=lookup(f.b);
+    check(changed && changed->key==b && changed->blocks.back()!=ib->blocks.back() &&
+          changed->art_profile==ArtProfile::original_filter,"reconfigure reused previous alias bytes/style or wrong selector");
+
+    // An equal payload does not authorize another key's style sidecar.
+    save(pb,bc2);auto bad_style=style;bad_style.replace(bad_style.find(b),b.size(),a);
+    save(profile,Bytes(bad_style.begin(),bad_style.end()));configure();c.prepare_localization();
+    check(!c.stats().load && !c.stats().cachebytes && !lookup(f.b) && c.stats().bad_dds==1,
+          "corrupt alias style warmed the pack or fell through to HD");
 }
 void background(const Path &root) {
     using namespace std::chrono_literals;
@@ -499,6 +589,48 @@ void descriptors(const Path &root) {
     f.a.feed(c);r.slot=0;c.lookup(r);
     check(c.stats().unsupported==2051,"source revision failed to retire a cached refusal");
 }
+void compatibility_filter(const Path &root) {
+    Fixture f(root);
+    const auto pack=root/"unrelated-pack";
+    // The fixture is CT32, TW=2, TH=2. Each admitted filename differs in
+    // exactly one component; independent PSM/TW/TH sets would all match.
+    save(pack/"replacements"/"1-2-00000893.dds",dds(0)); // T8
+    save(pack/"replacements"/"1-000008c0.dds",dds(0));   // TW=3
+    save(pack/"replacements"/"1-00000c80.dds",dds(0));   // TH=3
+    std::size_t reads=0;
+    Consumer c([&](auto p,auto bp,auto bw,auto x,auto y) { ++reads;return locate(p,bp,bw,x,y); });
+    c.enable_original_tracking(true);
+    c.configure(pack.string());
+    check(c.indexed()==3,"unrelated external pack filenames were not indexed");
+    for (const auto *s:{&f.a,&f.b}) {
+        s->feed(c);reads=0;
+        const auto image=c.lookup(s->request);
+        std::printf("HD_COMPATIBILITY_FILTER normal_locator_reads=%zu\n",reads);
+        check(!image && !reads,"ordinary impossible lookup still read GS content");
+        std::string key="previous-key";
+        check(!c.lookup(s->request,&key) && reads==16 && key==(s==&f.a?f.ka:f.kb),
+              "diagnostic lookup skipped or reused an incomplete/stale content key");
+    }
+    check(c.stats().lookup==4 && !c.stats().hit && !c.stats().dds_read_bytes,
+          "impossible keys changed lookup accounting or opened DDS payloads");
+    reads=0;SnapshotStatus status;
+    const auto original=c.snapshot(f.b.request,&status);
+    check(original && status==SnapshotStatus::ready && reads==16 &&
+          original->source.layer==OverrideLayer::none && original->pixels.front()==0x5c5b5a59u,
+          "filename miss did not leave the original native snapshot available");
+
+    // Refresh the index without changing the valid GS shadow. Old TCC and a
+    // case-insensitive extension must not mask a real filename candidate.
+    const auto old_name=f.kb.substr(0,f.kb.size()-8)+"00004880.DDS";
+    const auto matching_pack=root/"matching-pack";
+    save(matching_pack/"replacements"/old_name,dds(0x71));
+    c.configure(matching_pack.string());reads=0;
+    const auto exact=c.lookup(f.b.request);
+    check(exact && exact->key==f.kb && exact->blocks[0]==0x71 && reads==16,
+          "matching normalized filename no longer selected its exact DDS");
+    c.configure(pack.string());reads=0;
+    check(!c.lookup(f.b.request) && !reads,"reconfigure retained an obsolete candidate signature");
+}
 void dds_stream(const Path &root) {
     Fixture f(root);Consumer c(locate);
     const auto path=f.hd/(f.ka+".dds");
@@ -739,12 +871,14 @@ int main(int argc,char **argv) {
         const std::string mode=argv[1];const Path root=argv[2];
         if (mode=="precedence") precedence(root);
         else if (mode=="localization-startup") localization_startup(root);
+        else if (mode=="localization-aliases") localization_aliases(root);
         else if (mode=="background") background(root);
         else if (mode=="corrupt") corrupt(root);
         else if (mode=="pressure") pressure(root);
         else if (mode=="palette") palette(root);
         else if (mode=="validation") validation(root);
         else if (mode=="descriptors") descriptors(root);
+        else if (mode=="compatibility-filter") compatibility_filter(root);
         else if (mode=="dds-stream") dds_stream(root);
         else if (mode=="intake") intake(root);
         else if (mode=="allocation") allocation(root);

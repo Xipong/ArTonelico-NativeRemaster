@@ -273,7 +273,6 @@ struct Video {
     int interpolation_hz=0;
     bool widescreen=false;
     int present_mode=-1,frame_latency=-1; // -1 preserves unknown keys; host startup supplies requested values
-    int master_volume=-1; // -1 preserves unknown saved setting; 0..100 output-only gain
     int audio_mode=-1; // -1 preserves unknown legacy setting; 0 adaptive, 1 direct
     bool audio_device_known=false; // unknown snapshots preserve the saved exact name
     std::optional<std::string> texture_pack, music_pack; // persisted paths; nullopt leaves the current setting alone
@@ -290,7 +289,6 @@ inline Settings video_patch(const Video &v) {
     require(std::find(render_percentages.begin(),render_percentages.end(),v.render_percent)!=render_percentages.end(),"invalid render percentage");
     require(v.cursor==0||v.cursor==100||v.cursor==150||v.cursor==200,"invalid cursor setting");
     require(v.present_mode>=-1&&v.present_mode<int(presentation_modes.size())&&v.frame_latency>=-1&&v.frame_latency<=8,"invalid presentation setting");
-    require(v.master_volume>=-1&&v.master_volume<=100,"invalid master volume");
     require(v.audio_mode>=-1&&v.audio_mode<=1,"invalid audio mode");
     require(v.audio_background>=-1&&v.audio_background<=1,"invalid background audio");
     require(v.audio_buffer==-1||std::find(audio_buffers.begin(),audio_buffers.end(),v.audio_buffer)!=audio_buffers.end(),"invalid audio buffer");
@@ -302,7 +300,6 @@ inline Settings video_patch(const Video &v) {
     if(v.audio_device_known){valid_audio_device(v.audio_device);patch["audio_device"]=v.audio_device;}
     if(v.audio_background>=0)patch["background_audio"]=v.audio_background?"mute":"play";
     if(v.audio_buffer>=0)patch["audio_buffer"]=std::to_string(v.audio_buffer);
-    if(v.master_volume>=0)patch["master_volume"]=std::to_string(v.master_volume);
     if(v.audio_mode>=0)patch["audio_mode"]=v.audio_mode?"direct":"adaptive";
     if(v.present_mode>=0)patch["present_mode"]=presentation_modes[std::size_t(v.present_mode)];
     if(v.frame_latency>=0)patch["frame_latency"]=std::to_string(v.frame_latency);

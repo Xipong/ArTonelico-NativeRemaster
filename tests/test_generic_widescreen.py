@@ -63,7 +63,7 @@ def main():
             (Path(chain)/'unit_0005.cpp').write_text(ui_source)
             (Path(chain)/'units.hpp').write_bytes((generated/'units.hpp').read_bytes())
             names.snapshot(Path(chain),elf)
-        named='#include "at1_name_text.hpp"\n'+ui_source.replace('L_00116588:\n','L_00116588:\n    if (ps2::at1_name_text::observe(c, 0x00116588u)) return;\n',1).replace('L_00117640:\n','L_00117640:\n    if (ps2::at1_name_text::next_pass(c)) goto L_00117638;\n',1)
+        named=names.consumer(ui_source)
         labels.validate_complete_consumers({'unit_0005.cpp':named,'unit_0006.cpp':produced['unit_0006.cpp'].decode()},raw)
     print('PASS: complete wide/nonwide -> UI observer -> name snapshot -> texture label predecessor guards')
     # The older producer did not yet stamp HUD or portrait evidence. Start

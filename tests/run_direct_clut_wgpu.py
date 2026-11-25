@@ -23,7 +23,9 @@ def write_locale_fixture(locale):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--locale-reuse', action='store_true', help='compare the locale fast path with its observer control')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--locale-reuse', action='store_true', help='compare the locale fast path with its observer control')
+    mode.add_argument('--native-latch', action='store_true', help='compare historical native latch reuse with ordered original loads')
     args = parser.parse_args()
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     sdk = Path(os.environ.get('AT1_LINUX_WGPU_ROOT', '/home/xipong/agent-work-main/toolchains/ps2-native-deps/linux-x64/wgpu-native-v29.0.1.1'))
@@ -41,7 +43,8 @@ def main():
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj/'cache'), PS2_GPU_BACKEND='vulkan',
                PS2_GPU_FALLBACK='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', PS2_SCALE='1')
     if not args.locale_reuse:
-        subprocess.run([str(exe), '--direct-clut', '100', str(obj/'unused')], env=env, check=True, timeout=200)
+        subprocess.run([str(exe), '--native-clut' if args.native_latch else '--direct-clut', '100', str(obj/'unused')],
+                       env=env, check=True, timeout=200)
         return
     # Not AT1_CLUT_BATCH_REFERENCE: that flag would also alter batch, Z and
     # wave handling. Both legs keep the same diagnostic submit policy; only

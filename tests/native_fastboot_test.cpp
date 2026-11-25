@@ -24,6 +24,8 @@ void slow_st16(std::uint32_t, std::uint16_t) { throw std::runtime_error("slow st
 void slow_st32(std::uint32_t, std::uint32_t) { throw std::runtime_error("slow st32"); }
 void slow_st64(std::uint32_t, std::uint64_t) { throw std::runtime_error("slow st64"); }
 bool preempt(Cpu &) { throw std::runtime_error("unexpected preemption"); }
+bool movie_intent = false;
+bool take_native_movie_skip() { const auto value=movie_intent;movie_intent=false;return value; }
 }
 using namespace ps2;
 using namespace ps2::at1_fastboot;
@@ -127,6 +129,23 @@ int main(int argc, char **argv) { try {
     auto &s = session();
     check(&s == &session() && s.phase() == Phase::disabled && !s.state_requires_cold_boot(), "default singleton");
     compare_original();
+    // Scenario uses the same real poll even without a title/auto binding.
+    // Compare the host intent against stock Start; the actual pad stays Circle.
+    st32(0x592ac0,41);st32(0xadea30,8);
+    auto scenario_start=poll();plain_poll(scenario_start,0);
+    st32(0xadea30,0x2000);movie_intent=true;
+    auto scenario_space=poll();native_poll(scenario_space,0);same_cpu(scenario_space,scenario_start);
+    check(!movie_intent && ld32(0xadea30)==0x2000 && scenario_space.r[2].d[0]==2 && s.phase()==Phase::disabled,
+          "scenario Space not equivalent to real Start, or modified global pad/auto lifetime");
+    compare_original(); // controller Circle, held Space or an already used edge are not Start
+    movie_intent=true;g_ram[0xa77a6c]=1;compare_original();g_ram[0xa77a6c]=0;
+    st32(CTX+200,30);compare_original();st32(CTX+200,31);
+    auto foreign=poll();foreign.r[28].w[0]=0;
+    check(!s.before_instruction(foreign,kStartBranch,ram()),"foreign movie context");
+    check(!s.before_instruction(foreign,0x1430a4,ram()),"prompt borrowed movie intent");
+    g_ram[0x14cf00]^=1;compare_original();g_ram[0x14cf00]^=1;
+    check(movie_intent,"a source guard consumed the intent");
+    movie_intent=false;st32(0x592ac0,35);st32(0xadea30,0);
     auto inactive = title(); native_title(inactive, 0);
     check(s.phase() == Phase::disabled && inactive.r[29].w[0] == SP - 16, "default direct title/prologue");
     SkipOpening cancelled;

@@ -27,6 +27,7 @@ int main(){
     assert(replaced_environment(L"AT1_LOSSLESS_MUSIC"));
     assert(replaced_environment(L"At1_Lossless_Music"));
     assert(replaced_environment(L"PS2_AT1_TEXT_SOURCE"));
+    assert(replaced_environment(L"PS2_AT1_SAVE_BG_LOCALE"));
     assert(!replaced_environment(L"SteamAppId"));
     assert(!replaced_environment(L"SDL_GAMECONTROLLERCONFIG"));
 }
@@ -78,17 +79,25 @@ void write(const fs::path &path,const std::string &text){fs::create_directories(
 int main(int argc,char **argv){
     assert(argc==2);const fs::path root=argv[1];fs::create_directories(root/"art");
     write(root/"text/story.at1ru","text");write(root/"music/manifest.txt","music");
+    write(root/"movie/campaign.at1fmv","movie");
+    write(root/"save/art phase.at1savebg","save backgrounds");
     const std::string header="AT1_RESOURCE_SOURCES_V1\n";
-    write(root/"selected.at1pack",header+"text \"text/story.at1ru\"\ntextures \"art\"\nmusic \"music/manifest.txt\"\n");
+    write(root/"selected.at1pack",header+"text \"text/story.at1ru\"\ntextures \"art\"\nmusic \"music/manifest.txt\"\nmovie_subtitles \"movie/campaign.at1fmv\"\nsave_backgrounds \"save/art phase.at1savebg\"\n");
     write(root/"original.at1pack",header);
+    write(root/"stock-save-bg.at1pack",header+"save_backgrounds original\n");
     auto active=run(root.wstring(),{{L"resource_pack",L"selected.at1pack"},{L"textures",L"old-art"},{L"music_pack",L"old-music"}});
     assert(active.selected && active.settings.at(L"textures")== (root/"art").wstring());
     assert(active.plan.environment.at(L"PS2_AT1_TEXT_PACKAGE")== (root/"text/story.at1ru").wstring());
     assert(active.plan.environment.at(L"AT1_LOSSLESS_MUSIC")== (root/"music/manifest.txt").wstring());
+    assert(active.plan.environment.at(L"PS2_AT1_MOVIE_SUBTITLES")== (root/"movie/campaign.at1fmv").wstring());
+    assert(active.plan.environment.at(L"PS2_AT1_SAVE_BG_LOCALE")== (root/"save/art phase.at1savebg").wstring());
     assert(active.plan.environment.at(L"PS2_AT1_TEXTURE_LOCALE_ROOT").empty());
     auto original=run(root.wstring(),{{L"resource_pack",L"original.at1pack"},{L"music_pack",L"old-music"}});
-    assert(original.selected);for(const auto &[key,value]:original.plan.environment){(void)key;assert(value.empty());}
-    assert(!run(root.wstring(),{}).selected);
+    const auto owner=L"PS2_PLAYER_MANIFEST_OWNS_PACKS";
+    assert(original.selected && original.plan.environment.at(owner)==L"1" && active.plan.environment.at(owner)==L"1");
+    for(const auto &[key,value]:original.plan.environment)if(key!=owner)assert(value.empty());
+    assert(run(root.wstring(),{{L"resource_pack",L"stock-save-bg.at1pack"}}).plan.environment.at(L"PS2_AT1_SAVE_BG_LOCALE").empty());
+    const auto loose=run(root.wstring(),{});assert(!loose.selected && loose.plan.environment.at(owner)==L"0");
     command({{L"resource_pack",L"selected.at1pack"}},{{L"resource_pack",L"selected.at1pack"}},false);
     command({{L"resource_pack",L""}},{{L"textures",L"explicit-art"}},false);
     for(const auto *key:{L"textures",L"music_pack",L"text_package",L"ui_text_package",L"text_edits",L"battle_text",L"native_labels_package",L"native_battle_names",L"native_battle_commands"}){
@@ -97,6 +106,8 @@ int main(int argc,char **argv){
     bool refused=false;try{command({{L"resource_pack",L"selected.at1pack"}},{},true);}catch(...){refused=true;}assert(refused);
     write(root/"user-data/bad.txt","selected source cannot overlap save storage");
     write(root/"overlap.at1pack",header+"music \"user-data/bad.txt\"\n");
+    refused=false;try{run(root.wstring(),{{L"resource_pack",L"overlap.at1pack"}});}catch(...){refused=true;}assert(refused);
+    write(root/"overlap.at1pack",header+"save_backgrounds \"user-data/bad.txt\"\n");
     refused=false;try{run(root.wstring(),{{L"resource_pack",L"overlap.at1pack"}});}catch(...){refused=true;}assert(refused);
     std::cout<<"resource launcher source snapshot/clear/CLI conflict/overlap PASS\n";
 }

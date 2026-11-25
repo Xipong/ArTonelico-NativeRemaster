@@ -36,7 +36,9 @@ int main(){try{
     u32 seed=29;auto random=[&](){seed=seed*1664525u+1013904223u;return seed;};
     for(u32 fmt:{1u,2u,3u})for(unsigned n=0;n<1000;++n){
         at1::hd::Image im;im.width=im.height=4;im.format=fmt;
-        for(unsigned i=0;i<(fmt==1?2u:4u);++i) { im.blocks.push_back(random()); }
+        std::vector<u32> blocks(fmt==1?2u:4u);
+        for(auto &word:blocks) word=random();
+        im.blocks=std::move(blocks);
         bind(im,1,1);
         for(u32 y=0;y<4;++y)for(u32 x=0;x<4;++x)check(hd_tap(s,i32(x),i32(y))==at1::hd::decode_texel(im,x,y),"WGSL BC tap differs from independent CPU oracle");
     }

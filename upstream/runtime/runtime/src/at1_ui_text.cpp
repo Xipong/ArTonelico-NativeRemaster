@@ -1,5 +1,6 @@
 #include "at1_ui_text.hpp"
 #include "at1_native_ui.hpp"
+#include "at1_story_controls.hpp"
 #include "at1_utf8.hpp"
 #ifdef _WIN32
 #include "at1_font_profiles.hpp"
@@ -31,6 +32,8 @@ bool owns_dialogue_layout(std::uint32_t slot,std::uint32_t pointer);
 namespace ps2::at1_ui_text {
 namespace {
 using Bytes = std::vector<std::uint8_t>;
+using IndexedRow = std::pair<std::uint32_t,std::size_t>;
+constexpr unsigned max_external_slots=4096;
 void require(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
 bool span(std::uint32_t p, std::size_t n) { return p >= 0x100000 && n <= kRamSize && p <= kRamSize-n; }
 bool equal(std::uint32_t p, std::span<const std::uint8_t> b) {
@@ -50,9 +53,16 @@ struct Segment {std::uint32_t off,va,size,mem;};
 struct Target {
     std::uint32_t source{},pointer{},blob_offset{};Bytes original,target;
     std::vector<std::uint32_t> ordinary;std::vector<std::string> controls;
-    std::uint64_t generation{};bool format{},external{},live=true,seen{},copy_refusal_logged{};
+    std::uint64_t generation{};unsigned format{};bool external{},live=true,seen{},copy_refusal_logged{};
 };
-struct Scope {std::uint32_t sp,object,original,pointer,frame;std::size_t target;std::uint64_t copy_generation{};};
+struct Scope {
+    std::uint32_t sp,object,original,pointer,frame;
+    std::size_t target;
+    std::uint64_t copy_generation{};
+    bool recipe_heading{};
+    std::uint32_t caption_anchor{};
+    std::uint16_t caption_cell{};
+};
 // These are native dialogue slots, not a second guest allocation or aliases for
 // their mutable +244 copies. Only the exact producer below may publish a layout.
 constexpr std::uint32_t copy_base=0xc3fb98,copy_stride=480,copy_count=5;
@@ -60,13 +70,32 @@ struct CopyBinding {
     std::uint64_t generation{};std::uint32_t pointer{},id{},selector{};
     std::size_t target{};Bytes layout;
 };
+struct RecipeMessage {
+    std::uint32_t owner{},sp{},source{},retire{},producer{};
+    std::size_t format{},name{};
+    Bytes jp,ru;
+};
+struct PickupMessage {
+    const Cpu *cpu{};
+    unsigned sp{},show{},dest{},item{},quantity{},name{},format{};
+    Bytes badge,jp,ru;
+    bool ready{},popup{};
+};
 struct State {
     at1_text::Mode mode=at1_text::Mode::observe_only;bool attempted{},configured{},proportional{};
     std::uint32_t base{},pool_offset{},elf_end{};Bytes blob,font;std::vector<Target> targets;
+    // The AT1UI01 prefix is immutable and keeps its wire order/row indices.
+    // External generations reuse slots only in the independent suffix.
+    std::vector<IndexedRow> static_sources,static_blob_offsets;
     std::vector<Segment> segments;std::vector<char32_t> glyphs;
     std::vector<std::pair<std::uint16_t,at1_text::NativeGlyphMetrics>> metrics;
     std::vector<Scope> scopes;
     std::array<CopyBinding,copy_count> copies{};std::uint64_t copy_generation{};
+    RecipeMessage recipe,heading;
+    PickupMessage pickup;
+    bool heading_ready{};
+    Target heading_draw;
+    Bytes heading_saved;
 } state;
 Counters stats;
 char32_t scalar(std::uint16_t pair) {
@@ -77,15 +106,39 @@ bool original_pair(std::uint16_t p) {
     return false;
 }
 bool hex(std::uint8_t c) { return (c>='0'&&c<='9')||(c>='a'&&c<='f')||(c>='A'&&c<='F'); }
-void parse(Target &t, bool translated) {
+std::size_t retail_item_literal(std::uint32_t source,std::span<const std::uint8_t> b,std::size_t i) {
+    // These original item-card abbreviations are data, not new wire controls.
+    // Admit only these bytes at the exact position in the authenticated ELF row.
+    struct Literal {std::uint32_t file_offset;std::size_t position;std::string_view text;};
+    constexpr Literal fields[]={{0x8bef08,0,"HP"},{0x8bef98,0,"HP"},{0x8bf050,0,"HP"},{0x8bf0e8,0,"HP"},
+                                {0x8bf630,4,"A2"},{0x8bff98,6,"RT"},{0x8c0120,0,"MP"},{0x8c0410,4,"A2"},
+                                {0x8a4408,10,"C"},{0x8a4430,10,"D"},
+                                {0x8c44e8,0,"HP"},{0x8c4590,0,"RT"}};
+    for(const auto &f:fields)if(source==f.file_offset+0xff000 && i==f.position &&
+        i+f.text.size()<b.size() && (f.text.size()>1 || b[i+1]==0) &&
+        std::equal(f.text.begin(),f.text.end(),b.begin()+i))return f.text.size();
+    return 0;
+}
+void parse(Target &t, bool translated, at1_text::ChoiceLiteral literal={}) {
     const auto &b=translated?t.target:t.original;
     require(!b.empty() && b.size()<=4096 && b.back()==0 && std::find(b.begin(),b.end()-1,0)==b.end()-1,"UI C-string NUL/bounds");
+    // Only the authenticated external choice bridge supplies a literal.
+    // Its source edge is not a control; the target edge is counted as glyphs.
+    if(translated)require(literal.matches(b),"UI protected choice literal edge/body changed");
+    const auto payload_end=b.size()-1-(translated?0:literal.suffix);
     std::vector<std::string> controls;std::vector<std::uint32_t> ordinary;
-    for(std::size_t i=0;i+1<b.size();) {
+    for(std::size_t i=translated?0:literal.prefix;i<payload_end;) {
         if(b[i]>=0x80) {
-            require(i+2<b.size(),"UI dangling ordinary byte");auto pair=std::uint16_t(b[i]*256+b[i+1]);
+            require(i+1<payload_end,"UI dangling ordinary byte");auto pair=std::uint16_t(b[i]*256+b[i+1]);
             require((translated && scalar(pair)) || original_pair(pair),"UI glyph absent from owned/original FontList");
             ordinary.push_back(std::uint32_t(i));i+=2;
+        } else if(b[i]=='#') {
+            const auto token=at1_story_controls::parse_alternate_font(b,i);
+            require(token && token.raw.size()<=payload_end-i,"UI invalid alternate-font run");
+            controls.emplace_back(reinterpret_cast<const char*>(token.raw.data()),token.raw.size());
+            i+=token.raw.size();
+        } else if(const auto literal_size=translated||t.external?0:retail_item_literal(t.source,b,i)) {
+            i+=literal_size; // Translated abbreviations use ordinary private glyphs.
         } else {
             std::size_t n=0;
             if(b[i]=='C' && b[i+1]=='R')n=2;
@@ -109,9 +162,19 @@ std::uint32_t address(std::uint32_t offset, std::uint32_t n) {
     require(count==1,"UI file offset does not map to exactly one PT_LOAD");return result;
 }
 std::uint32_t object(const Cpu &c,std::uint32_t pc) {return c.r[pc==0x132af0?4:5].w[0];}
+std::size_t indexed_row(const std::vector<IndexedRow> &index,std::uint32_t key) {
+    const auto it=std::lower_bound(index.begin(),index.end(),key,
+        [](const auto &entry,std::uint32_t value){return entry.first<value;});
+    return it!=index.end() && it->first==key?it->second:state.targets.size();
+}
 std::size_t find_source(std::uint32_t p) {
-    for(std::size_t i=0;i<state.targets.size();++i) {
-        auto &t=state.targets[i];if(t.live && t.source==p && equal(p,t.original))return i;
+    const auto row=indexed_row(state.static_sources,p);
+    if(row!=state.targets.size()) {
+        const auto &t=state.targets[row];
+        if(t.live && equal(p,t.original))return row;
+    }
+    for(auto i=state.static_sources.size();i<state.targets.size();++i) {
+        const auto &t=state.targets[i];if(t.live && t.source==p && equal(p,t.original))return i;
     }
     return state.targets.size();
 }
@@ -123,12 +186,24 @@ bool admission(const Target &t,std::uint32_t o) {
     auto digit=[](char c)->unsigned {return c<='9'?c-'0':(c>='a'?c-'a'+10:c-'A'+10);};
     for(auto &tag:t.controls) {
         if(tag=="CR"){++breaks;continue;}
+        if(tag.starts_with('#')) {
+            const auto bytes=std::span(reinterpret_cast<const std::uint8_t*>(tag.c_str()),tag.size()+1);
+            const auto token=at1_story_controls::parse_alternate_font(bytes,0);
+            const auto metric=at1_story_controls::measure_alternate_font(token,ld16(o+174),d);
+            if(!metric || token.raw.size()!=tag.size())return false;
+            columns+=metric->columns;width+=metric->advance_fixed;continue;
+        }
+        if(tag.size()!=4)return false;
         const auto value=digit(tag[2])*16+digit(tag[3]);
         if(tag.starts_with("SP")){width+=value;continue;}
-        if(!tag.starts_with("IM") || value>=std::size(icons) || ld32(0x58dfc8+value*4)!=icons[value])return false;
-        auto w=static_cast<std::int16_t>(ld16(icons[value]+10));
-        auto h=static_cast<std::int16_t>(ld16(icons[value]+12));
+        // The direct Help/Green Magic page uses the same 20×22 glyph-sized
+        // controllers as the original story tutorial (IM22/IM23).
+        const auto desc=value<std::size(icons)?icons[value]:value==0x22?0x413548u:value==0x23?0x413570u:0;
+        if(!tag.starts_with("IM") || !desc || ld32(0x58dfc8+value*4)!=desc)return false;
+        auto w=static_cast<std::int16_t>(ld16(desc+10));
+        auto h=static_cast<std::int16_t>(ld16(desc+12));
         if(w<=0||h<=0||w>4096||h>4096)return false;
+        if(value>=std::size(icons)&&(w!=20||h!=22))return false;
         auto fixed=std::uint32_t(w)*16;columns+=fixed/d;width+=fixed+ld16(o+26);
     }
     // IM contributes floor(iconWidth/D) columns, NOT one ordinary glyph. SP
@@ -164,22 +239,312 @@ bool copy_frame(const Cpu &c) {
     return (caller==0x13f3d8 || caller==0x13f408 || caller==0x13f438 || caller==0x13f4ac) &&
            ld32(caller-8)==0x0c04fb62;
 }
+constexpr unsigned recipe_slots(std::uint32_t source) {
+    switch(source) {
+    case 0xa5fa50:case 0xa5fa78:case 0xa5fbd8:return 1;
+    case 0xa5faf8:return 3;
+    case 0xa5fb38:case 0xa5fb88:return 4;
+    default:return 0;
+    }
+}
+struct RecipeEdge { std::uint32_t pc,delay,retire;unsigned owner_register,slots; };
+constexpr RecipeEdge recipe_edges[]={
+    {0x314514,0x24a5fa50,0x314544,17,1},
+    {0x315054,0x27a80020,0x315128,20,3},{0x315114,0x27a90020,0x315128,20,4},
+    {0x317120,0x27a80020,0x3171f4,20,3},{0x3171e0,0x27a90020,0x3171f4,20,4},
+    {0x315810,0x24a5fbd8,0x315834,21,1},
+    {0x3145e4,0x24a5fa78,0x3145ec,18,1},{0x3167f4,0x24a5fa78,0x3167fc,19,1},
+};
+const RecipeEdge *recipe_edge(std::uint32_t pc) {
+    for(const auto &edge:recipe_edges)if(edge.pc==pc)return &edge;
+    return nullptr;
+}
+bool recipe_call_binding(const RecipeEdge &e) {
+    if(ld32(e.pc)!=0x0c0f5a46 || ld32(e.pc+4)!=e.delay)return false;
+    if(e.retire==0x314544)
+        return ld32(0x3144f4)==0x0c0b5df3 && ld32(0x31453c)==0x0c04fcf0;
+    if(e.retire==0x315834)
+        return ld32(0x31581c)==0xae306b64 && ld32(0x31582c)==0x0c04fd38 &&
+               ld32(0x13f4a4)==0x0c04fb62 && ld32(0x13f4f0)==0x0c04fd11;
+    if(e.delay==0x24a5fa78)
+        return ld32(e.retire+4)==0xadf07e78 && ld32(0x116560)==0xae320000 &&
+               ld32(0x117638)==0x0c04c8cf && ld32(0x312d94)==0x0c0478f5;
+    return ld32(e.retire-8)==0x0c04f30e && ld32(0x315b74)==0x0c04fcf0 && ld32(0x13cc9c)==0x01e0f809;
+}
+bool recipe_plain_name(const Bytes &b) {
+    if(b.size()<3 || !(b.size()&1))return false;
+    for(std::size_t i=0;i+1<b.size();i+=2)if(b[i]<0x80)return false;
+    return true;
+}
+Bytes recipe_number(std::uint32_t pointer,unsigned max_digits) {
+    if(!span(pointer,2*(max_digits+1)+1))return {};
+    Bytes b;
+    if(ld16(pointer)==0x5b81){b={0x81,0x5b};pointer+=2;}
+    for(unsigned digits=0;digits<max_digits;++digits,pointer+=2) {
+        const auto hi=ld8(pointer),lo=ld8(pointer+1);
+        if(hi!=0x82 || lo<0x4f || lo>0x58)return {};
+        b.insert(b.end(),{hi,lo});
+        if(!ld8(pointer+2)){b.push_back(0);return b;}
+    }
+    return {};
+}
+Bytes recipe_quality(std::uint32_t pointer) {
+    constexpr std::array<std::uint8_t,4> low{0x62,0x61,0x60,0x72}; // Ｃ, Ｂ, Ａ, Ｓ
+    if(pointer<0xa5f940 || pointer>0xa5f958 || (pointer-0xa5f940)%8)return {};
+    const auto i=(pointer-0xa5f940)/8;
+    if(ld32(0x8bc038+4*i)!=pointer || ld16(pointer)!=(low[i]*256+0x82) || ld8(pointer+2))return {};
+    return {0x82,low[i],0};
+}
+Bytes recipe_expand(const Bytes &format,std::span<const Bytes *const> slots,std::size_t limit) {
+    Bytes bytes;std::size_t slot=0;
+    for(std::size_t at=0;at<format.size()-1;) {
+        if(format[at]=='%' && format[at+1]=='s') {
+            if(slot>=slots.size())return {};
+            const auto &operand=*slots[slot++];
+            if(operand.empty() || bytes.size()+operand.size()>limit)return {};
+            bytes.insert(bytes.end(),operand.begin(),operand.end()-1);at+=2;
+        } else {
+            bytes.push_back(format[at++]);
+            if(bytes.back()>=0x80)bytes.push_back(format[at++]);
+            if(bytes.size()>=limit)return {};
+        }
+    }
+    if(slot!=slots.size())return {};
+    bytes.push_back(0);return bytes;
+}
+void capture_recipe_message(const Cpu &c,const RecipeEdge &e) {
+    // Exact call after its delay slot. No guest write: the formatter still
+    // receives, returns and stores all of its original operands and bytes.
+    const bool heading=e.delay==0x24a5fa78;
+    const auto owner=c.r[e.owner_register].w[0],sp=c.r[29].w[0],source=c.r[4].w[0],fmt=c.r[5].w[0];
+    if(heading || (state.heading.source && source==state.heading.source)){state.heading={};state.heading_ready=false;}
+    auto &pending=heading?state.heading:state.recipe;
+    pending={};
+    const auto offset=e.pc==0x314514?0x2f5aau:0x2f52au;
+    const auto mix=e.slots==3;
+    if(state.mode!=at1_text::Mode::present || !state.proportional || c.r[28].w[0]!=0xa7ea70 ||
+       c.r[31].w[0]!=e.pc+8 || !span(owner,offset+1) || source!=owner+offset || !span(sp,64) ||
+       recipe_slots(fmt)!=e.slots || !recipe_call_binding(e))return;
+    if((e.pc==0x314514 && fmt!=0xa5fa50) || (e.pc==0x315810 && fmt!=0xa5fbd8))return;
+    if(heading && fmt!=0xa5fa78)return;
+    const auto name_slot=e.slots==1?0u:mix?1u:2u;
+    const auto format=find_source(fmt),name=find_source(c.r[6+name_slot].w[0]);
+    if(format==state.targets.size() || name==state.targets.size())return;
+    const auto &t=state.targets[format],&n=state.targets[name];
+    if(t.external || t.format!=e.slots || n.external || n.format || !n.controls.empty() ||
+       !recipe_plain_name(n.original) || !recipe_plain_name(n.target))return;
+    std::array<const Bytes *,4> args{};
+    Bytes amount,quality,count;
+    if(e.slots>1) {
+        // 1307E4 writes already formatted zenkaku decimal; the quality table
+        // supplies a fullwidth score. Those bytes are shared, not recomputed.
+        if(c.r[6+e.slots-1].w[0]!=sp+32 || (!mix && c.r[6].w[0]!=sp))return;
+        if(!mix){amount=recipe_number(sp,10);args[0]=&amount;}
+        quality=recipe_quality(c.r[6+(mix?0:1)].w[0]);args[mix?0:1]=&quality;
+        count=recipe_number(sp+32,3);args[e.slots-1]=&count;
+    }
+    args[name_slot]=&n.original;
+    auto jp=recipe_expand(t.original,std::span(args).first(e.slots),234);
+    args[name_slot]=&n.target;
+    auto ru=recipe_expand(t.target,std::span(args).first(e.slots),4096);
+    if(jp.empty() || ru.empty())return;
+    pending={owner,sp,source,e.retire,e.pc,format,name,std::move(jp),std::move(ru)};
+}
+void commit_recipe_heading(const Cpu &c,std::uint32_t pc) {
+    const auto &h=state.heading;
+    if(h.retire!=pc || !h.owner)return;
+    const auto &edge=*recipe_edge(h.producer);
+    state.heading_ready=h.sp==c.r[29].w[0] && h.owner==c.r[edge.owner_register].w[0] &&
+        c.r[16].w[0]==h.source && c.r[2].w[0]==h.jp.size()-1 && recipe_call_binding(edge) && equal(h.source,h.jp);
+    if(!state.heading_ready)state.heading={};
+}
+bool begin_recipe_heading(const Cpu &c,std::uint32_t o) {
+    if(!state.heading_ready || c.r[31].w[0]!=0x117640 || c.r[21].w[0]!=0x427e60)return false;
+    const auto sp=c.r[29].w[0];const auto &h=state.heading;
+    if(!span(sp,2344) || o!=sp+656 || ld64(sp+2216)!=0x1163f4 || ld64(sp+2256)!=0x11907c ||
+       ld64(sp+2272)!=0x11e4e8 || ld64(sp+2288)!=h.owner+0x2ebcc || ld64(sp+2304)!=0x11e430 ||
+       ld64(sp+2336)!=0x312d9c || ld16(0x427e6c)!=16)return false;
+    const auto &t=state.targets[h.format],&n=state.targets[h.name];
+    if(ld32(0x427e78)!=h.source || ld32(o)!=h.source || !equal(h.source,h.jp) ||
+       !equal(t.source,t.original) || !equal(n.source,n.original)) {
+        state.heading={};state.heading_ready=false;return false;
+    }
+    if(!binding() || c.r[28].w[0]!=0xa7ea70 || !recipe_call_binding(*recipe_edge(h.producer)) ||
+       !state.heading_saved.empty() || state.scopes.size()>=64 || h.ru.size()>511 || !recipe_plain_name(h.ru))return false;
+    Target draw;draw.target=h.ru;
+    for(std::uint32_t i=0;i+1<draw.target.size();i+=2)draw.ordinary.push_back(i);
+    if(!admission(draw,o))return false;
+    // Type 16 uses the text object at SP+656. A different type owns the
+    // disjoint SP+1232 object. Borrow its unused bytes only for this draw;
+    // the original draw epilogue restores them, including on AOT resume.
+    draw.pointer=sp+1232;
+    state.heading_saved.assign(g_ram+draw.pointer,g_ram+draw.pointer+draw.target.size());
+    for(std::size_t i=0;i<draw.target.size();++i)st8(draw.pointer+i,draw.target[i]);
+    st32(o,draw.pointer);
+    state.scopes.push_back({sp,o,h.source,draw.pointer,2160,h.format,0,true});
+    state.heading_draw=std::move(draw);++stats.draws;++stats.matched;state.targets[h.format].seen=true;
+    return true;
+}
+std::size_t take_recipe_copy(const Cpu &c,std::uint32_t source,Bytes &jp,Bytes &ru) {
+    const auto &pending=state.recipe;const auto sp=c.r[29].w[0];
+    if(!pending.owner || source!=pending.source || !span(sp,112) || !copy_frame(c))return state.targets.size();
+    const auto owner=pending.owner;
+    if(pending.retire==0x314544) {
+        if(sp+128!=pending.sp || ld64(sp+40)!=owner || ld64(sp+104)!=0x13f3d8 ||
+           ld64(sp+112)!=pending.retire)return state.targets.size();
+    } else if(pending.retire==0x315834) {
+        if(sp+160!=pending.sp || ld64(sp+104)!=0x13f4ac || ld64(sp+128)!=0x13f4f8 ||
+           ld64(sp+144)!=pending.retire || ld64(sp+32)!=owner+0x2eb50 || ld64(sp+72)!=owner ||
+           ld32(owner+0x2eb64)!=source)return state.targets.size();
+    } else {
+        const auto mode=pending.retire==0x315128?11u:10u;
+        if(sp+192!=pending.sp || ld64(sp+104)!=0x13f3d8 || ld64(sp+112)!=0x315b7c ||
+           ld64(sp+136)!=0x13cca4 || ld64(sp+176)!=pending.retire || ld64(sp+32)!=source ||
+           ld64(sp+64)!=owner || ld64(sp+128)!=owner || ld16(owner)!=mode || ld32(owner+8)!=owner ||
+           ld32(owner+32+mode*4)!=0x315b3c)return state.targets.size();
+    }
+    // The matching copy consumes the witness even on refusal; a continuation
+    // which skipped publication expires it at the original caller's return.
+    auto r=std::move(state.recipe);state.recipe={};
+    if(!recipe_call_binding(*recipe_edge(r.producer)) || !equal(source,r.jp))return state.targets.size();
+    const auto &t=state.targets[r.format],&n=state.targets[r.name];
+    if(!equal(t.source,t.original) || !equal(n.source,n.original))return state.targets.size();
+    jp=std::move(r.jp);ru=std::move(r.ru);return r.format;
+}
+// Only successful field pickups: the retail formatter and both strcpy calls
+// still execute with their original operands. The only substitution is the
+// derived layout consumed by the existing copied-dialogue owner.
+struct PickupRoute { unsigned make, show, offset, make_delay, show_delay; };
+constexpr PickupRoute pickup_routes[] = {
+    {0x1be990,0x1be9dc,32, 0x0220302d,0x27a40020},
+    {0x1bebf8,0x1bed8c,304,0x0200302d,0x27a40130},
+    {0x1c08d4,0x1c0910,464,0x0220302d,0x27a401d0},
+    {0x1c8f3c,0x1c8f88,32, 0x0220302d,0x27a40020},
+    {0x1c9068,0x1c909c,32, 0x0200302d,0x0200202d},
+};
+bool pickup_route_binding(const PickupRoute &r) {
+    return ld32(r.make-8)==0x0c066fa3 && ld32(r.make-4)==r.make_delay &&
+           ld32(r.show-8)==0x0c066ff5 && ld32(r.show-4)==r.show_delay;
+}
+constexpr auto pickup_plural=0xa0b2b0u,pickup_single=0xa0b2d0u;
+void pickup_observe(const Cpu &c,unsigned pc) {
+    auto &p=state.pickup;
+    const auto sp=c.r[29].w[0],ra=c.r[31].w[0],a0=c.r[4].w[0],a1=c.r[5].w[0];
+    if(pc==0x19be8c) {
+        p={};
+        if(state.mode!=at1_text::Mode::present || !state.proportional || c.r[28].w[0]!=0xa7ea70)return;
+        const auto route=std::find_if(std::begin(pickup_routes),std::end(pickup_routes),[&](auto &r){return r.make==ra;});
+        if(route==std::end(pickup_routes) || !pickup_route_binding(*route) || sp<0x100000+624 ||
+           !span(sp,route->offset+234) || c.r[6].w[0]!=sp+route->offset || a0>=925 ||
+           !a1 || a1>99 || ld32(pc)!=0x27bdfdc0)return;
+        p.cpu=&c;p.sp=sp;p.show=route->show;p.dest=c.r[6].w[0];p.item=a0;p.quantity=a1;
+        return;
+    }
+    if(p.cpu!=&c)return;
+    if(pc==0x2d94a8) {
+        // The name operand is captured at the exact badge formatter edge,
+        // while it is still a resolver pointer (not materialized text).
+        if(sp+624!=p.sp || ld64(sp+32)!=0x19bee0 || ld32(0x19bed8)!=0x0c0b64b3 ||
+           ld32(0x2d92cc)!=0x27bdffd0 || ra!=pc+8 || ld32(pc)!=0x0c0f5a46 ||
+           a0!=sp+304 || c.r[17].w[0]!=p.item)return;
+        const auto raw_name=c.r[6].w[0];
+        const auto name=find_source(raw_name);
+        if(name==state.targets.size())return;
+        const auto &row=state.targets[name];
+        if(row.external || row.format || !row.controls.empty() || !recipe_plain_name(row.original) ||
+           !recipe_plain_name(row.target))return;
+        // Family 7 supplies a dynamic icon through a different call site;
+        // it deliberately falls through to retail here.
+        constexpr std::string_view badge_codes[]={"1D","1A","","1B","1C","1E","1F","20","21"};
+        if(a1<0xa796b0 || a1>0xa796f0 || (a1&7))return;
+        const auto badge=badge_codes[(a1-0xa796b0)/8];
+        Bytes syntax;
+        if(!badge.empty())syntax={'I','M',std::uint8_t(badge[0]),std::uint8_t(badge[1])};
+        p.badge=syntax;
+        syntax.insert(syntax.end(),{'%','s',0});
+        if(!equal(a1,syntax))return;
+        p.name=raw_name;
+        return;
+    }
+    if(pc==0x19bf84 || pc==0x19bf9c) {
+        const bool plural=pc==0x19bf84;
+        if(sp+576!=p.sp || !p.name || c.r[19].w[0]!=p.dest || c.r[17].w[0]!=p.quantity ||
+           (plural?p.quantity<2:p.quantity!=1) || a0!=sp || a1!=(plural?pickup_plural:pickup_single) ||
+           c.r[6].w[0]!=sp+256 || ra!=pc+8 || ld32(pc)!=0x0c0f5a46)return;
+        const auto f=find_source(a1),n=find_source(p.name);
+        if(f==state.targets.size() || n==state.targets.size())return;
+        const auto &fmt=state.targets[f],&name=state.targets[n];
+        if(fmt.external || fmt.format!=(plural?2u:1u))return;
+        auto jp_name=p.badge,ru_name=p.badge;
+        jp_name.insert(jp_name.end(),name.original.begin(),name.original.end());
+        ru_name.insert(ru_name.end(),name.target.begin(),name.target.end());
+        if(!equal(sp+256,jp_name))return;
+        Bytes count;
+        if(plural) {
+            if(c.r[7].w[0]!=sp+512 || ld32(0x19bf6c)!=0x0c04c9fd)return;
+            count=recipe_number(sp+512,2);
+            unsigned quantity=0;
+            if(count.empty() || count[0]!=0x82)return;
+            for(std::size_t i=1;i<count.size();i+=2)quantity=10*quantity+(count[i]-0x4f);
+            if(quantity!=p.quantity)return;
+        }
+        const auto nslots=std::size_t(fmt.format);
+        const std::array<const Bytes*,2> jp{&jp_name,&count},ru{&ru_name,&count};
+        p.jp=recipe_expand(fmt.original,std::span(jp).first(nslots),234);
+        p.ru=recipe_expand(fmt.target,std::span(ru).first(nslots),4096);
+        p.format=a1;
+        return;
+    }
+    if(pc==0x19bfb4) {
+        // Original inner sprintf followed by its stock strcpy to caller RAM.
+        if(sp+576!=p.sp || p.jp.empty() || p.ru.empty() || ra!=pc ||
+           c.r[2].w[0]!=p.dest || ld32(0x19bfac)!=0x0c0f5bd4 ||
+           !equal(sp,p.jp) || !equal(p.dest,p.jp))p={};
+        else p.ready=true;
+        return;
+    }
+    if(pc==0x19c010) {
+        // The 32-byte popup wrapper gets the *same* actor stack buffer.
+        if(!p.ready || sp+32!=p.sp || a0!=p.dest || a1!=6 || ra!=0x19c018 ||
+           ld64(sp+24)!=p.show || ld32(0x19bfd4)!=0x27bdffe0 || ld32(pc)!=0x0c04fcf0 ||
+           !equal(p.dest,p.jp))p={};
+        else p.popup=true;
+        return;
+    }
+    if(pc==0x19c018 && sp+32==p.sp)p={};
+}
+std::size_t take_pickup_copy(const Cpu &c,unsigned source,Bytes &jp,Bytes &ru) {
+    auto &p=state.pickup;
+    const auto sp=c.r[29].w[0];
+    const auto none=state.targets.size();
+    if(p.cpu!=&c || !p.popup || source!=p.dest || sp+160!=p.sp || !span(sp,160) ||
+       ld64(sp+104)!=0x13f3d8 || ld64(sp+112)!=0x19c018 || ld64(sp+152)!=p.show || !copy_frame(c))return none;
+    auto witness=std::move(p);p={};
+    const auto fmt=find_source(witness.format),name=find_source(witness.name);
+    if(fmt==none || name==none || !equal(source,witness.jp))return none;
+    jp=std::move(witness.jp);ru=std::move(witness.ru);return fmt;
+}
 void copied_dialogue(Cpu &c) {
     const auto slot=c.r[17].w[0];
     if(slot<copy_base || slot>=copy_base+copy_count*copy_stride || (slot-copy_base)%copy_stride)return;
     // Core has retired its old derived slot before delegating here. Revoke our
     // generation BEFORE its helper can overwrite that owned derived layout.
     retire_copy((slot-copy_base)/copy_stride);
-    const auto source=c.r[30].w[0];const auto i=find_source(source);
-    if(i==state.targets.size() || state.targets[i].external || state.targets[i].format)return;
+    const auto source=c.r[30].w[0];auto i=find_source(source);
+    Bytes jp,ru;
+    if(i==state.targets.size())i=take_pickup_copy(c,source,jp,ru);
+    const auto origin=i<state.targets.size() && !jp.empty()?at1_text::CopyOrigin::field_pickup:at1_text::CopyOrigin::elf_ui;
+    if(i==state.targets.size())i=take_recipe_copy(c,source,jp,ru);
+    if(i==state.targets.size() || state.targets[i].external || (state.targets[i].format && jp.empty()))return;
     auto &t=state.targets[i];
-    if(!binding() || c.r[28].w[0]!=0xa7ea70 || !copy_frame(c) || t.original.size()>234 || !equal(slot+244,t.original)) {
+    const auto &original=t.format?jp:t.original,&replacement=t.format?ru:t.target;
+    if(!binding() || c.r[28].w[0]!=0xa7ea70 || !copy_frame(c) || original.size()>234 || !equal(slot+244,original)) {
         ++stats.refusals;return;
     }
     ++stats.matched;t.seen=true;
     if(state.mode!=at1_text::Mode::present)return;
     std::uint32_t pointer=0;std::string why;
-    if(!at1_text::present_external_dialogue(c,source,t.original,t.target,pointer,why)) {
+    if(!at1_text::present_external_dialogue(c,source,original,replacement,pointer,why,origin)) {
         ++stats.refusals;
         if(!t.copy_refusal_logged) {
             std::fprintf(stderr,"[at1-ui] copied source=%08x refused: %s\n",source,why.c_str());t.copy_refusal_logged=true;
@@ -191,6 +556,87 @@ void copied_dialogue(Cpu &c) {
     require(!layout.empty() && layout.back()==0,"UI copied-dialogue layout bound; terminate session");
     state.copies[(slot-copy_base)/copy_stride]={++state.copy_generation,pointer,ld16(slot),ld32(slot+4),i,std::move(layout)};
 }
+auto glyph_metric(std::uint16_t pair) {
+    return std::find_if(state.metrics.begin(),state.metrics.end(),[=](const auto &m){return m.first==pair;});
+}
+unsigned proportional_advance(unsigned cell,unsigned scale,unsigned advance) {
+    return cell*scale*advance/2400;
+}
+
+constexpr unsigned attack_template=0x4a3b28, attack_widget_stride=48;
+constexpr unsigned attack_cell=20*16, attack_inset=27, attack_shadow_x=2, attack_max_width=640;
+struct AttackCaptionLayout {unsigned plate_width, cell, ink_width;};
+
+// Share one width policy between the plate producer and both type-16 text
+// passes. The last glyph still has a full quad; the previous ones advance
+// by the same fixed-point metrics used by 1321d4. Reserve the authored +2 px
+// shadow offset symmetrically so the foreground keeps its original center.
+AttackCaptionLayout attack_caption_layout(const Target &t) {
+    const auto count=t.ordinary.size();
+    if(t.external || t.format || !count || count>=100 || !t.controls.empty() || t.target.size()!=2*count+1)return {};
+    std::array<unsigned,99> advances{};
+    for(std::size_t i=0;i<count;++i) {
+        if(t.ordinary[i]!=2*i)return {};
+        const auto pair=std::uint16_t(t.target[2*i]*256+t.target[2*i+1]);
+        const auto m=glyph_metric(pair);
+        advances[i]=state.proportional && m!=state.metrics.end()?unsigned(m->second.advance):24;
+    }
+    const auto ink_width=[&](unsigned cell) {
+        auto width=cell;
+        for(std::size_t i=0;i+1<count;++i)width+=proportional_advance(cell,100,advances[i]);
+        return width;
+    };
+    const auto plate_width=[](unsigned ink) {
+        // Original `320 - width/2` is integer. An even width keeps both caps
+        // equidistant from the original anchor at every stage of the fade.
+        return (((ink+31)/32)*2)+2*(attack_inset+attack_shadow_x);
+    };
+    auto cell=attack_cell;
+    if(plate_width(ink_width(cell))>attack_max_width) {
+        unsigned lo=15*16, hi=cell;
+        if(plate_width(ink_width(lo))>attack_max_width)return {};
+        while(lo+1<hi) {
+            const auto mid=(lo+hi)/2;
+            if(plate_width(ink_width(mid))<=attack_max_width)lo=mid;else hi=mid;
+        }
+        cell=lo;
+    }
+    const auto ink=ink_width(cell);
+    return {plate_width(ink),cell,ink};
+}
+
+bool attack_caption_pass(const Cpu &c,std::uint32_t o) {
+    const auto sp=c.r[29].w[0], w=c.r[21].w[0];
+    return c.r[31].d[0]==0x117640 && (w==attack_template+attack_widget_stride || w==attack_template+2*attack_widget_stride) &&
+           o==sp+656 && span(sp,2344) && ld64(sp+2216)==0x1163f4 && ld64(sp+2256)==0x11907c &&
+           ld64(sp+2272)==0x11e4e8 && ld64(sp+2304)==0x11e430 && ld64(sp+2336)==0x2b99e4 &&
+           ld32(0x2b99dc)==(0x0c000000|(0x11e3d4/4));
+}
+bool fit_attack_caption(const Cpu &c,const Target &t,Scope &s) {
+    const auto sp=s.sp, o=s.object, w=c.r[21].w[0];
+    const auto owner=ld64(sp+2288); // 11e444 saved s0 from 11e3d4, also saved by 11e3d4
+    if(owner>=kRamSize || owner!=ld64(sp+2320) || !span(std::uint32_t(owner),128) || t.external ||
+       ld32(owner)!=attack_template || ld32(owner+0x60)!=1 || ld32(owner+0x64)!=0x00010000 ||
+       ld32(owner+0x6c)!=0x00030001 || ld32(owner+0x74)!=0x00030002 ||
+       ld32(owner+0x70)!=t.source || ld32(owner+0x78)!=t.source || ld32(w+24)!=t.source || ld16(w+12)!=16)
+        return false;
+
+    const auto plan=attack_caption_layout(t);
+    const auto plate_width=ld32(owner+0x68), x=ld32(o+8);
+    const auto origin=(1728+ld16(owner+8))*16u;
+    if(!plan.plate_width || plan.plate_width!=plate_width || ld16(owner+8)!=320u-plate_width/2 ||
+       ld32(attack_template+16)!=plate_width || ld16(attack_template+attack_widget_stride+4)!=plate_width/2 ||
+       ld16(attack_template+2*attack_widget_stride+4)!=plate_width/2+attack_shadow_x ||
+       c.r[22].d[0]!=origin || x!=origin+ld16(w+4)*16u || ld16(o+22)!=attack_cell || ld16(o+24)!=attack_cell ||
+       (ld8(o+4)&0xf)!=1 || ld16(o+26) || ld16(o+174)!=100 || t.ordinary.size()>=ld8(o+30))
+        return false;
+    s.caption_anchor=x;s.caption_cell=attack_cell;
+    // Keep stock centering/renderer; compensate its fixed-width estimate.
+    st32(o+8,x+unsigned(t.ordinary.size())*plan.cell/2-plan.ink_width/2);
+    st16(o+22,std::uint16_t(plan.cell));
+    return true;
+}
+
 void metric(Cpu &c,std::uint32_t pc) {
     if(!state.proportional)return;
     const auto text=c.r[pc==0x1321d4?17:16].w[0],context=c.r[pc==0x1321d4?16:29].w[0];
@@ -207,16 +653,32 @@ void metric(Cpu &c,std::uint32_t pc) {
         return;
     }
     auto start=ld32(text),current=ld32(context+36);
-    for(auto &t:state.targets)if(t.live && t.pointer && t.pointer==start && !t.format) {
+    const auto apply=[&](const Target &t) {
         require(equal(start,t.target),"published UI/choice buffer drift; terminate session");
         require(current>=start && std::binary_search(t.ordinary.begin(),t.ordinary.end(),current-start),"UI metric token provenance drift; terminate session");
         auto pair=std::uint16_t(ld8(current)*256+ld8(current+1));
-        auto it=std::find_if(state.metrics.begin(),state.metrics.end(),[&](auto &m){return m.first==pair;});
+        auto it=glyph_metric(pair);
         if(it==state.metrics.end())return; // Japanese/fullwidth glyph remains native.
         auto d=ld16(text+22),scale=ld16(context+60);
         require(d>0 && scale>0 && scale<=1000 && c.r[15].w[0]==std::uint32_t(d)*scale/100,"UI metric geometry/advance drift; terminate session");
-        c.r[15].sd[0]=std::uint32_t(d)*scale*std::uint32_t(it->second.advance)/2400;
-        ++stats.metric_advances;return;
+        c.r[15].sd[0]=proportional_advance(d,scale,unsigned(it->second.advance));
+        ++stats.metric_advances;
+    };
+    if(!state.heading_saved.empty() && start==state.heading_draw.pointer) {
+        require(std::any_of(state.scopes.begin(),state.scopes.end(),[&](const auto &s){return s.recipe_heading&&s.object==text;}),
+                "Recipe heading metric escaped its widget frame; terminate session");
+        apply(state.heading_draw);return;
+    }
+    if(state.base && start>=state.base) {
+        const auto row=indexed_row(state.static_blob_offsets,start-state.base);
+        if(row!=state.targets.size()) {
+            const auto &t=state.targets[row];
+            if(t.live && t.pointer==start){apply(t);return;}
+        }
+    }
+    for(auto i=state.static_sources.size();i<state.targets.size();++i) {
+        const auto &t=state.targets[i];
+        if(t.live && t.pointer && t.pointer==start && !t.format){apply(t);return;}
     }
 }
 void end(Cpu &c,std::uint32_t pc) {
@@ -227,9 +689,19 @@ void end(Cpu &c,std::uint32_t pc) {
         if(s.copy_generation) {
             auto *b=find_copy(s.object);
             require(b && b->generation==s.copy_generation,"UI copied-dialogue scope generation drift; terminate session");
+        } else if(s.recipe_heading) {
+            require(equal(s.pointer,state.heading_draw.target) && state.heading_draw.pointer==s.pointer &&
+                    state.heading_saved.size()==state.heading_draw.target.size(),"Recipe heading scoped bytes drift; terminate session");
+            st32(s.object,s.original);
+            for(std::size_t at=0;at<state.heading_saved.size();++at)st8(s.pointer+at,state.heading_saved[at]);
+            state.heading_saved.clear();state.heading_draw={};
         } else {
             require(equal(s.pointer,state.targets[s.target].target),"UI scoped immutable buffer drift; terminate session");
             st32(s.object,s.original);
+            if(s.caption_cell) {
+                st32(s.object+8,s.caption_anchor);
+                st16(s.object+22,s.caption_cell);
+            }
         }
         state.scopes.erase(state.scopes.begin()+i);return;
     }
@@ -238,8 +710,8 @@ void end(Cpu &c,std::uint32_t pc) {
 namespace ui = ::at1::native_ui;
 namespace coordinates = ::at1::ui_coordinates::source;
 
-#ifdef _WIN32
 thread_local int label_baseline = -1;
+#ifdef _WIN32
 // Negative entries prevent repeated GDI calls for missing outlines.
 thread_local std::map<char32_t,ui::LabelGlyph> label_cache;
 #endif
@@ -283,9 +755,16 @@ constexpr SystemLabelKey system_label_keys[]{
 struct LabelEdits {
     std::array<std::u32string,14> field;
     std::array<std::u32string,8> actor;
+    std::array<std::u32string,11> speaker;
     std::array<std::u32string,std::size(system_label_keys)> system;
 };
 thread_local LabelEdits label_edits;
+
+std::size_t speaker_edit_index(unsigned id) {
+    if(id>=1 && id<=10) return id-1;
+    if(id==49) return 10;
+    return label_edits.speaker.size();
+}
 
 std::u32string &label_edit_row(LabelEdits &edits,std::string_view key) {
     if (key.starts_with("system.")) {
@@ -293,13 +772,18 @@ std::u32string &label_edit_row(LabelEdits &edits,std::string_view key) {
             if (system_label_keys[i].key==key) return edits.system[i];
         require(false,"unknown native System label edit key");
     }
-    const bool field=key.starts_with("field.");
-    require(field || key.starts_with("actor."),"unknown native label edit group");
-    key.remove_prefix(6);
+    const bool field=key.starts_with("field."), speaker=key.starts_with("speaker.");
+    require(field || speaker || key.starts_with("actor."),"unknown native label edit group");
+    key.remove_prefix(speaker?8:6);
     unsigned id=0;
     const auto parsed=std::from_chars(key.data(),key.data()+key.size(),id);
     require(parsed.ec==std::errc{} && parsed.ptr==key.data()+key.size() &&
             (key.size()==1 || key.front()!='0'),"invalid native label edit ID");
+    if(speaker) {
+        const auto at=speaker_edit_index(id);
+        require(at<edits.speaker.size(),"unknown native speaker edit ID");
+        return edits.speaker[at];
+    }
     auto rows=field ? std::span<std::u32string>(edits.field) : std::span<std::u32string>(edits.actor);
     const unsigned base=field?4:0;
     require(id>=base && id-base<rows.size(),"unknown native label edit ID");
@@ -466,23 +950,19 @@ bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std
     const auto x=ld32(o+8),y=ld32(o+12);
     constexpr auto ox=coordinates::gs_origin_x*16,oy=coordinates::gs_origin_y*16;
     if (x<ox || x>=ox+coordinates::width*16 || y<oy || y>=oy+coordinates::height*16) return false;
+    const auto opacity=ld8(o+19);
+    if (!opacity) return true; // Intentional hide, not a failed visible draw.
     const auto rgb=[](unsigned v){return std::min(255u,(v*255u+64u)/128u);};
     const auto color=rgb(ld8(o+16))|(rgb(ld8(o+17))<<8)|(rgb(ld8(o+18))<<16);
     ui::Canvas canvas;
     const auto paint=[&](std::u32string_view value) {
-        return ui::paint_label(value,role,int(x-ox),int(y-oy),clip,color,ld8(o+19),label_font,canvas);
+        return ui::paint_label(value,role,int(x-ox),int(y-oy),clip,color,opacity,label_font,canvas) &&
+            std::any_of(canvas.rgba.begin(),canvas.rgba.end(),[](std::uint32_t pixel){return pixel>>24;});
     };
-    const auto post=[&](){return !canvas.width || ui::submit_authored_ink(std::move(canvas));};
-    // A glyph can resolve successfully yet have no ink. A visible label
-    // must not disappear because the edit produced an empty run. Zero
-    // opacity is intentional and still retires without submitting a canvas.
-    if (!edit.empty() && edit.size()<=ld8(o+30) && paint(edit)) {
-        if (!ld8(o+19)) return true;
-        if (std::any_of(canvas.rgba.begin(),canvas.rgba.end(),
-                        [](std::uint32_t pixel){return pixel>>24;})) return post();
-    }
-    // A missing font glyph or a role that cannot fit the edited text leaves
-    // the original native label eligible, never a second guest text draw.
+    // A rejected edit gets a chance with the stock native text; an actual
+    // renderer refusal must go straight to the original AOT, not retry ink.
+    // A bus enqueue ACK is not sufficient to suppress that fallback.
+    if (!edit.empty() && edit.size()<=ld8(o+30) && paint(edit)) return submit(canvas);
     const auto i=find_source(label.source);
     const auto text=state.configured && state.mode==at1_text::Mode::present && i<state.targets.size()
         ? std::span<const std::uint8_t>(state.targets[i].target) : std::span<const std::uint8_t>(source_bytes);
@@ -499,14 +979,7 @@ bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std
         }
         decoded[at/2]=ch;
     }
-    return paint({decoded.data(),text.size()/2}) && post();
-}
-void report_label_refusal(std::uint32_t source) {
-    static bool reported=false;
-    if (!reported) {
-        reported=true;
-        std::fprintf(stderr,"[at1-ui] native menu label %08x unavailable; guest text draw suppressed\n",source);
-    }
+    return paint({decoded.data(),text.size()/2}) && submit(canvas);
 }
 }
 
@@ -535,13 +1008,37 @@ void prepare_label_font() {
 #endif
 }
 
+bool label_font_ready() {
+    return label_font && (label_font!=bundled_label_glyph || label_baseline>=0);
+}
+
+bool paint_speaker_name(unsigned id,std::u32string_view translated,int x16,int y16,
+                        std::uint32_t rgb,unsigned opacity,ui::Canvas &out) {
+    if(!label_font_ready() || x16<0 || x16>(coordinates::width-116)*16 ||
+       y16<0 || y16>(coordinates::height-31)*16 || !opacity || opacity>128) return false;
+    const auto left=int(coordinates::floor_div(x16,16));
+    const auto top=int(coordinates::floor_div(y16,16));
+    const coordinates::Rect clip{left,top+7,left+116,top+31};
+    const auto paint=[&](std::u32string_view value) {
+        ui::Canvas next;
+        if(!ui::paint_label(value,ui::LabelRole::speaker_name,x16,y16+6*16,clip,rgb,128,label_font,next) ||
+           !ui::outline_name(next,clip,opacity) ||
+           std::none_of(next.rgba.begin(),next.rgba.end(),[](auto pixel){return pixel>>24;})) return false;
+        out=std::move(next);
+        return true;
+    };
+    const auto at=speaker_edit_index(id);
+    if(at<label_edits.speaker.size() && !label_edits.speaker[at].empty() && paint(label_edits.speaker[at])) return true;
+    return paint(translated);
+}
+
 // Journal lives in the original 2048-byte text scratch span. It has the same
 // lifetime as the AOT frame, including budget resumption, not the prior line.
 bool begin_dialogue(Cpu &c,std::span<const MenuCodepoint> pairs) {
     const auto frame=c.r[29].w[0],text=c.r[16].w[0],ctx=c.r[17].w[0];
     if(!span(frame,dialogue_frame)) return false;
     st32(frame+dialogue_mark,0);
-    if(!dialogue_owner(frame,text) || c.r[28].w[0]!=0xa7ea70 || !ui::submitter.load() ||
+    if(!dialogue_owner(frame,text) || c.r[28].w[0]!=0xa7ea70 || !ui::submitter.load() || !label_font_ready() ||
        !span(ctx,104) || (ctx&15) || ld32(ctx+48)>=512 || g_watch_on ||
        static_cast<std::int32_t>(ld32(ctx+100))<0 || ld8(text+4)!=16 ||
        !ld16(text+22) || ld16(text+22)>512 || !ld16(text+24) || ld16(text+24)>512 ||
@@ -589,90 +1086,142 @@ int finish_dialogue(Cpu &c,bool after_flush,std::span<const MenuCodepoint> pairs
     return 2;
 }
 
+constexpr unsigned menu_draw_caller=0x117640;
+
+int original_menu_draw(Cpu &c,unsigned ctx,unsigned object,bool resumed) {
+    if (resumed) {
+        // The original flush clobbers the entry arguments and RA. Rejoin the
+        // original prologue at this PC, restoring the type-15/16 call ABI.
+        c.r[4].d[0]=ctx;c.r[5].d[0]=object;c.r[31].d[0]=menu_draw_caller;
+    }
+    return 0;
+}
+
 // Plain field Items row names. The same type-15 leaf is used by other lists;
 // only accept the ranged draw from this item menu and its live row command.
 int draw_inventory_name(Cpu &c,std::span<const MenuCodepoint> pairs,
                         unsigned sp,unsigned w,unsigned ctx,bool resumed) {
-    constexpr unsigned caller=0x117640, object_offset=464;
+    constexpr unsigned caller=menu_draw_caller, object_offset=464;
     const auto object=sp+object_offset;
-    const auto fallback=[&]() {
-        if(resumed) {
-            c.r[4].d[0]=ctx;c.r[5].d[0]=object;c.r[31].d[0]=caller;
-        }
-        return 0;
-    };
+    const auto fallback=[&]() {return original_menu_draw(c,ctx,object,resumed);};
     if(!span(sp,2408) || ld16(w+12)!=15 || ld32(w)!=0xc265b0 ||
        ld32(w+16) || ld32(w+20) || (!resumed && (c.r[4].d[0]!=ctx || c.r[5].d[0]!=object)) ||
        (ld64(sp+2280)!=0x142658 && ld64(sp+2280)!=0x1426b8) ||
        ld64(sp+2352)!=0x14278c || ld64(sp+2384)!=0x31ae04 || ld64(sp+2400)!=0x2c497c)
         return fallback();
+    // 31BF00 passes the mode-3 layout to 142CA8/142D70. The command
+    // arena ends at the next parent member, the row-to-item map at +20416.
+    constexpr unsigned base=0x4207b0, visible=10, first_slot=6, slots_per_row=4, widget_size=48;
+    constexpr unsigned list_offset=16, commands_offset=2304-list_offset, commands_per_row=5;
+    constexpr unsigned row_bytes=commands_per_row*8, row_capacity=(20416-2304)/row_bytes;
     const auto list=ld64(sp+2232),owner=ld64(sp+2368);
-    if(owner>=kRamSize || list>=kRamSize || !span(std::uint32_t(list),2288) || list!=owner+2704 ||
-       ld8(0xa76fb2) || ld8(0xa76fb3))
-        return fallback(); // A dirty retail font still needs the original reload.
+    if(owner>=kRamSize || list>=kRamSize || !span(std::uint32_t(list),commands_offset) || list!=owner+2704)
+        return fallback();
     if(ld16(list-12)!=3) return fallback(); // mode 4 has another numeric field
-    constexpr unsigned base=0x4207b0, stride=4;
-    const auto first=base+6*48;
-    if(ld32(list)!=base || ld32(list+12)!=10 || ld32(list+16)!=6 ||
-       ld32(list+20)!=stride || ld32(list+28)!=3 || w<first ||
-       (w-first)%(stride*48) || (w-first)/(stride*48)>=10)
+    const auto source=ld32(w+24);
+    const auto refuse=[&](const char *why) {
+        static bool reported=false;
+        if(!reported) {
+            reported=true;
+            std::fprintf(stderr,"[at1-ui] native Items name refused: source=%08x reason=%s\n",source,why);
+        }
         return fallback();
-    const auto row=(w-first)/(stride*48), count=ld32(list+24), start=ld32(list+2144);
-    if(count>566 || start>=count || row>=count-start || ld32(list+36)!=list+2288)
-        return fallback();
-    const auto command=std::uint32_t(list+2288+(start+row)*ld32(list+28)*8);
-    const auto source=ld32(w+24),max_glyphs=std::min(21u,unsigned(ld8(object+30)));
-    if(!span(command,8) || ld16(command) || ld16(command+2)!=3 || ld32(command+4)!=source ||
-       ld32(object)!=source || !span(source,max_glyphs*2+1) ||
-       (ctx&15u) || !span(ctx,104) || ld32(ctx+48)>=512 ||
+    };
+    if(ld8(0xa76fb2) || ld8(0xa76fb3)) return refuse("retail-font-reload");
+    constexpr unsigned first=base+first_slot*widget_size, widget_row_bytes=slots_per_row*widget_size;
+    if(ld32(list)!=base || ld32(list+12)!=visible || ld32(list+16)!=first_slot ||
+       ld32(list+20)!=slots_per_row || ld32(list+28)!=commands_per_row || w<first ||
+       (w-first)%widget_row_bytes || (w-first)/widget_row_bytes>=visible)
+        return refuse("widget-layout");
+    const auto row=(w-first)/widget_row_bytes, count=ld32(list+24), start=ld32(list+2144);
+    const auto command_base=ld32(list+36);
+    if(count>row_capacity || start>=count || row>=count-start || command_base!=list+commands_offset ||
+       !span(command_base,count*row_bytes))
+        return refuse("command-arena");
+    const auto command=command_base+(start+row)*row_bytes;
+    const auto max_glyphs=std::min(21u,unsigned(ld8(object+30)));
+    if(ld16(command) || ld16(command+2)!=3 || ld32(command+4)!=source ||
+       ld32(object)!=source || !span(source,max_glyphs*2+1)) return refuse("name-command");
+    // Original 0x1321b4..0x1321fc advances by (+22 * runScale/100 +
+    // tracking +26) * (+174)/100. Plain mode-3 names have a 100% run,
+    // zero tracking and unscaled square cells, as built by 0x117164.
+    const auto cell16=ld16(object+22);
+    if((ctx&15u) || !span(ctx,104) || ld32(ctx+48)>=512 ||
        static_cast<std::int32_t>(ld32(ctx+100))<0 || g_watch_on ||
-       ld8(object+4)!=16 || ld16(object+20) || ld16(object+22)!=288 || ld16(object+24)!=288 ||
-       ld16(object+26) || ld16(object+28) || ld8(object+31)!=255 || !ld8(object+19))
-        return fallback();
-    std::array<char32_t,21> text{};
+       ld8(object+4)!=16 || ld16(object+20) || cell16!=18*16 || ld16(object+24)!=cell16 ||
+       ld16(object+26) || ld16(object+28) || ld16(object+174)!=100 || ld16(object+176)!=100 ||
+       ld8(object+31)!=255 || !ld8(object+19))
+        return refuse("draw-context");
+    const Target *localized=nullptr;
+    if(state.configured && state.mode==at1_text::Mode::present && binding()) {
+        const auto at=find_source(source);
+        if(at<state.targets.size()) {
+            const auto &t=state.targets[at];
+            if(!t.format && !t.external && t.controls.empty())localized=&t;
+        }
+    }
+    constexpr auto stock_role=ui::LabelRole::menu_item;
+    constexpr auto ru_role=ui::LabelRole::inventory_translation;
+    std::array<char32_t,ui::label_glyph_limit(ru_role)> text{};
     unsigned n=0;
-    for(;n<max_glyphs && ld8(source+n*2);++n) {
-        const auto pair=std::uint16_t(ld8(source+n*2)*256u+ld8(source+n*2+1));
+    const auto byte=[&](unsigned i){return localized?localized->target[i]:ld8(source+i);};
+    const auto limit=localized?unsigned(localized->ordinary.size()):max_glyphs;
+    if(limit>text.size() || (localized && localized->target.size()!=limit*2+1))return refuse("name-length");
+    for(;n<limit && byte(n*2);++n) {
+        const auto pair=std::uint16_t(byte(n*2)*256u+byte(n*2+1));
+        if(localized)if(const auto ch=scalar(pair)){text[n]=ch;continue;}
         const auto found=std::lower_bound(pairs.begin(),pairs.end(),pair,
             [](const auto &entry,std::uint16_t code){return entry.pair<code;});
-        if(pair<0x8000 || !ld8(source+n*2+1) || found==pairs.end() || found->pair!=pair)
-            return fallback(); // controls or a non-retail glyph code
+        if(pair<0x8000 || !byte(n*2+1) || found==pairs.end() || found->pair!=pair)
+            return refuse("non-literal-name"); // controls or a non-retail glyph code
         text[n]=found->scalar;
     }
-    if(!n || ld8(source+n*2)) return fallback();
+    if(!n || byte(n*2)) return refuse("name-length");
     const auto x=ld32(object+8),y=ld32(object+12);
     constexpr unsigned ox=coordinates::gs_origin_x*16,oy=coordinates::gs_origin_y*16;
     if(x<ox || x>=ox+coordinates::width*16 || y<oy || y>=oy+coordinates::height*16)
-        return fallback();
+        return refuse("name-position");
     const auto submit=ui::submitter.load();
-    if(!submit) return fallback();
+    if(!submit || !label_font_ready()) return refuse("renderer-or-font-unavailable");
     // Leave enough room for the adjacent right-aligned stock quantity. Use
     // original logical coordinates; no label scaling or partial clipping.
     const int left=int(x-ox)/16, top=int(y-oy)/16;
-    const auto quantity=w+48;
-    if(ld32(quantity)!=0x40ce90 || ld16(quantity+12)!=20 || ld32(quantity+16)>999999 || ld32(quantity+20)>999999999)
-        return fallback();
+    const auto quantity=w+widget_size, amount=ld32(command+12);
+    // 31B044/31B4E0 publish a signed-byte amount and packed stock tint.
+    // 117648 decodes that tint; it is not a second decimal quantity.
+    constexpr unsigned quantity_tint=0x433dde80;
+    if(ld32(quantity)!=0x40ce90 || ld16(quantity+12)!=20 ||
+       ld32(command+8)!=0x00010001 || amount>127 || ld32(quantity+16)!=amount ||
+       ld32(command+32)!=0x00020001 || ld32(command+36)!=quantity_tint || ld32(quantity+20)!=quantity_tint)
+        return refuse("quantity-command");
     // 119a94 font 2 measures U1-U0+1 for the live nonnegative decimal;
     // each of the ten bound 40ce90 digit descriptors is exactly 12 px.
     unsigned digits=1;
-    for(auto value=ld32(quantity+16);value>=10;value/=10) ++digits;
+    for(auto value=amount;value>=10;value/=10) ++digits;
     const int right=left+int(std::int16_t(ld16(quantity+4)))-int(std::int16_t(ld16(w+4)))-int(12*digits);
     const int bottom=top+24;
     ui::Canvas canvas;
     const auto rgb=[](unsigned v){return std::min(255u,(v*255u+64u)/128u);};
     const auto color=rgb(ld8(object+16))|(rgb(ld8(object+17))<<8)|(rgb(ld8(object+18))<<16);
-    if(!ui::paint_label({text.data(),n},ui::LabelRole::menu_item,int(x-ox),int(y-oy),
-                       {left,top,right,bottom},color,ld8(object+19),label_font,canvas) ||
+    if(!ui::paint_label({text.data(),n},localized?ru_role:stock_role,int(x-ox),int(y-oy),
+                       {left,top,right,bottom},color,ld8(object+19),label_font,canvas,localized?0:cell16) ||
        std::none_of(canvas.rgba.begin(),canvas.rgba.end(),[](auto rgba){return rgba>>24;}))
-        return fallback();
+        return refuse("name-ink-or-fit");
     if(!resumed && ld32(ctx+48)) return 1; // original queued chrome must precede the name
-    if(ld32(ctx+48) || !submit(canvas)) return fallback();
+    if(ld32(ctx+48)) return refuse("chrome-not-flushed");
+    if(!submit(canvas)) return refuse("renderer-refused");
+    static bool reported=false;
+    if(!reported) {
+        reported=true;
+        std::fprintf(stderr,"[at1-ui] native Items name drawn: source=%08x row=%u commands=%u\n",
+                     source,row,commands_per_row);
+    }
     c.r[31].d[0]=caller;c.pc=caller;return 2;
 }
 
 int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuLabel> system,
                     std::span<const MenuLabel> items_names,std::span<const MenuCodepoint> pairs) {
-    constexpr unsigned draw=0x13233c, caller=0x117640, widget_frame=2224, list_frame=48, pixel_frame=16;
+    constexpr unsigned draw=0x13233c, caller=menu_draw_caller, widget_frame=2224, list_frame=48, pixel_frame=16;
     const bool resumed=c.r[31].d[0]==draw;
     if(!resumed && c.r[31].d[0]!=caller) return 0;
     const auto sp=c.r[29].w[0], w=c.r[21].w[0], ctx=c.r[23].w[0];
@@ -680,31 +1229,18 @@ int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuL
     if(c.r[28].d[0]!=0xa7ea70 || c.r[29].d[0]!=sp || c.r[21].d[0]!=w || c.r[23].d[0]!=ctx ||
        !span(sp,widget_frame+list_frame+pixel_frame+72) || !span(w,48)) return foreign();
     const auto widget_return=ld64(sp+2216);
-    if(widget_return==0x116480) {
-        // Synchronous render receipts make rejection reversible but may stall
-        // multiple times per inventory frame. Do not enable before live QA.
-        static const bool qa=[]() {
-            const auto *value=std::getenv("AT1_NATIVE_INVENTORY_NAMES_QA");
-            return value && std::string_view(value)=="1";
-        }();
-        if(qa) return draw_inventory_name(c,pairs,sp,w,ctx,resumed);
-    }
+    if(widget_return==0x116480) return draw_inventory_name(c,pairs,sp,w,ctx,resumed);
     if(widget_return!=0x1163f4) return foreign();
     const bool context_ok=!(ctx&15u) && span(ctx,104) && ld32(ctx+48)<512;
     if(ld64(sp+2256)==0x2c09b8) {
         // The field menu's party grid and the Items target grid share the same
         // mode-0 card producer. Keep the distinct owners above the grid frame.
         // Each frame saves its caller's r17: list -> card -> grid -> context.
-        const auto card=ld64(sp+2232), grid=ld64(sp+2408);
         const auto object=sp+464;
-        const auto fallback=[&]() {
-            if(resumed) {
-                c.r[4].d[0]=ctx;c.r[5].d[0]=object;c.r[31].d[0]=caller;
-            }
-            return 0;
-        };
-        if(!span(sp,2528) || ld64(sp+2464)!=0x2c18f4 ||
-           grid>=kRamSize || !span(std::uint32_t(grid),42900) || (grid&15) ||
+        const auto fallback=[&]() {return original_menu_draw(c,ctx,object,resumed);};
+        if(!span(sp,2528) || ld64(sp+2464)!=0x2c18f4) return fallback();
+        const auto card=ld64(sp+2232), grid=ld64(sp+2408);
+        if(grid>=kRamSize || !span(std::uint32_t(grid),42900) || (grid&15) ||
            card<grid+16 || card>=grid+16+8*5360 || (card-grid-16)%5360 ||
            w!=card+308 || !ld8(card+13) || ld16(card+104)!=0 || ld16(w+12)!=15 ||
            ld32(card+212)!=0x411020 || ld32(card+228)!=192 || ld32(card+232)!=94 ||
@@ -731,12 +1267,13 @@ int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuL
            ld32(object+8)!=x+17*16 || ld32(object+12)!=y+9*16 ||
            ld8(object+4)!=16 || ld16(object+22)!=18*16 || ld16(object+24)!=18*16 ||
            !ld8(object+19)) return fallback();
+        if(!ui::submitter.load() || !label_font_ready()) return fallback();
         if(!resumed && ld32(ctx+48)) return 1;
         const int left=int(x/16)-1728,top=int(y/16)-1824;
         if(ld32(ctx+48) || !menu_canvas(items_names[actor],pairs,object,ui::LabelRole::actor_name,
                                        {left,top,left+192,top+94}, actor<label_edits.actor.size()
                                            ? std::u32string_view(label_edits.actor[actor]) : std::u32string_view{}))
-            report_label_refusal(source);
+            return fallback();
         c.r[31].d[0]=caller;c.pc=caller;return 2;
     }
     if(ld64(sp+widget_frame+32)!=0x11907c) return foreign();
@@ -751,16 +1288,33 @@ int draw_menu_label(Cpu &c,std::span<const MenuLabel> main,std::span<const MenuL
     const auto label=std::find_if(labels.begin(),labels.end(),[=](const auto &v){return v.source==source;});
     if(label==labels.end() || ld32(object)!=source ||
        (!resumed && (c.r[5].d[0]!=object || c.r[4].d[0]!=ctx))) return foreign();
-    if(context_ok && static_cast<std::int32_t>(ld32(ctx+100))>=0 && !g_watch_on) {
-        if(!resumed && ld32(ctx+48)) return 1;
-        const auto row=std::size_t(label-labels.begin());
-        const auto edit=field ? (row<label_edits.field.size() ? std::u32string_view(label_edits.field[row])
-                                                             : std::u32string_view{}) : system_label_edit(source);
-        if(ld32(ctx+48) || !menu_canvas(*label,pairs,object,field?ui::LabelRole::menu_item:ui::LabelRole::setting_value,
-                                       {0,0,coordinates::width,coordinates::height},edit))
-            report_label_refusal(source);
-    }
+    const auto fallback=[&]() {return original_menu_draw(c,ctx,object,resumed);};
+    if(!context_ok || static_cast<std::int32_t>(ld32(ctx+100))<0 || g_watch_on ||
+       !ui::submitter.load() || !label_font_ready()) return fallback();
+    if(!resumed && ld32(ctx+48)) return 1;
+    const auto row=std::size_t(label-labels.begin());
+    const auto edit=field ? (row<label_edits.field.size() ? std::u32string_view(label_edits.field[row])
+                                                         : std::u32string_view{}) : system_label_edit(source);
+    if(ld32(ctx+48) || !menu_canvas(*label,pairs,object,field?ui::LabelRole::menu_item:ui::LabelRole::setting_value,
+                                   {0,0,coordinates::width,coordinates::height},edit))
+        return fallback();
     c.r[31].d[0]=caller;c.pc=caller;return 2;
+}
+
+void size_attack_caption(Cpu &c) {
+    // 2b9850 has calculated the original width from the original string.
+    // Feed just the replacement width into its original anchor/plate/text
+    // setup; no guest pointers, template bytes or animation state are edited here.
+    const auto sp=c.r[29].w[0], owner=c.r[17].w[0], source=c.r[20].w[0];
+    if(!state.configured || state.mode!=at1_text::Mode::present || g_watch_on || c.r[28].d[0]!=0xa7ea70 ||
+       !span(sp,48) || !span(owner,128) || c.r[31].d[0]!=0x2b987c || ld64(sp+40)!=0x2b9930 ||
+       ld32(0x2b988c)!=0x00109843 || ld32(0x2b9928)!=0x0c0ae614 || !binding())return;
+    const auto row=find_source(source);
+    if(row==state.targets.size())return;
+    const auto &t=state.targets[row];
+    if(c.r[16].d[0]!=2*attack_inset+20*((t.original.size()-1)/2))return;
+    if(const auto layout=attack_caption_layout(t); layout.plate_width)
+        c.r[16].d[0]=layout.plate_width;
 }
 
 bool configure(const std::filesystem::path &package,std::span<const std::uint8_t> elf,
@@ -787,17 +1341,20 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
         }
         require(state.font.size()==4558,"UI FontList mapping");
         for(std::size_t i=0;i<state.font.size();i+=2)require(!scalar(std::uint16_t(state.font[i]*256+state.font[i+1])),"UI owned/original glyph collision");
-        auto bytes=read(package,32u<<20);std::size_t pos=0;
+        auto bytes=read(package,package_max_bytes);std::size_t pos=0;
         auto take=[&](std::size_t n) {require(pos<=bytes.size()&&n<=bytes.size()-pos,"truncated UI package");Bytes b(bytes.begin()+pos,bytes.begin()+pos+n);pos+=n;return b;};
         auto u32=[&]() {auto w=word(bytes,pos);pos+=4;return w;};
         auto magic=take(8);require(std::memcmp(magic.data(),"AT1UI01\0",8)==0,"UI package format");
         constexpr std::uint8_t hash[]={0x2f,0x0a,0x3f,0xe2,0xd1,0x05,0x74,0x66,0x0c,0xe2,0x01,0xce,0x67,0x0d,0x4f,0x6e,0x74,0x56,0x8e,0x15,0xbe,0x83,0xb9,0xd8,0x79,0xc5,0x8e,0x17,0x17,0xfa,0x5a,0x15};
         require(take(32)==Bytes(std::begin(hash),std::end(hash)),"UI package ELF binding");
-        auto rows=u32();require(rows>0&&rows<=4096,"UI target count");std::set<std::uint32_t> offsets;std::set<char32_t> glyphs;
+        auto rows=u32();require(rows>0&&rows<=package_max_rows,"UI target count");std::set<std::uint32_t> offsets;std::set<char32_t> glyphs;
+        state.targets.reserve(rows);state.static_sources.reserve(rows);state.static_blob_offsets.reserve(rows);
         for(unsigned i=0;i<rows;++i) {
             auto off=u32(),ns=u32(),nt=u32(),flags=u32();
-            require(offsets.insert(off).second && ns>0 && ns<=4096 && nt>0 && nt<=4096 && flags<=1,"UI row identity/bounds");
-            Target t;t.source=address(off,ns);t.original=take(ns);t.target=take(nt);t.format=flags!=0;
+            require(offsets.insert(off).second && ns>0 && ns<=package_max_row_bytes && nt>0 && nt<=package_max_row_bytes,"UI row identity/bounds");
+            Target t;t.source=address(off,ns);t.original=take(ns);t.target=take(nt);t.format=flags;
+            const auto slots=t.source==pickup_plural?2u:t.source==pickup_single?1u:recipe_slots(t.source);
+            require(slots?flags==slots:flags<=1,"UI unbound printf template slots");
             require(std::equal(t.original.begin(),t.original.end(),elf.begin()+off),"UI actual ELF C-string drift");
             parse(t,false);parse(t,true);
             for(auto at:t.ordinary)if(auto ch=scalar(std::uint16_t(t.target[at]*256+t.target[at+1])))glyphs.insert(ch);
@@ -805,16 +1362,19 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
             else {
                 t.blob_offset=std::uint32_t(state.blob.size());state.blob.insert(state.blob.end(),t.target.begin(),t.target.end());
                 state.blob.resize((state.blob.size()+31)&~std::size_t(15),0);
+                state.static_blob_offsets.emplace_back(t.blob_offset,i); // packed in strictly increasing order
             }
+            state.static_sources.emplace_back(t.source,i);
             state.targets.push_back(std::move(t));
         }
         require(pos==bytes.size(),"UI package EOF/trailing bytes");
+        std::sort(state.static_sources.begin(),state.static_sources.end());
         // The optional EVD-choice bridge shares this exact finite domain. Ask
         // the parent tile provider for all owned pairs before boot, so later
         // generation-bound choices cannot introduce an unprewarmed letter.
         for(char32_t ch=32;ch<=126;++ch)glyphs.insert(ch);
         for(char32_t ch=0x410;ch<=0x44f;++ch)glyphs.insert(ch);
-        glyphs.insert(0x401);glyphs.insert(0x451);glyphs.insert(U'…');
+        glyphs.insert(0x401);glyphs.insert(0x451);glyphs.insert(U'…');glyphs.insert(U'№');
         state.glyphs.assign(glyphs.begin(),glyphs.end());state.mode=mode;state.proportional=font.proportional;
         if(mode==at1_text::Mode::present && font.proportional)for(auto ch:state.glyphs) {
             at1_text::Tile tile;at1_text::NativeGlyphMetrics m;std::string why;
@@ -829,7 +1389,8 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
         }
         state.configured=true;return true;
     } catch(const std::exception &e) {
-        error=e.what();state.configured=false;state.targets.clear();state.blob.clear();return false;
+        error=e.what();state.configured=false;state.targets.clear();state.blob.clear();
+        state.static_sources.clear();state.static_blob_offsets.clear();return false;
     }
 }
 bool configure(const std::filesystem::path &package,const std::filesystem::path &elf,
@@ -844,15 +1405,40 @@ bool publish(std::uint32_t base,std::string &error) {
     if(!state.configured || state.mode!=at1_text::Mode::present || state.base || (base&15) || base<state.elf_end || !equal(base,state.blob)) {
         error="UI publication requires copied immutable legal heap subspan, alignment, cold process";return false;
     }
-    state.base=base;for(auto &t:state.targets)if(!t.format && !t.external)t.pointer=base+t.blob_offset;return true;
+    state.base=base;
+    for(const auto &[offset,row]:state.static_blob_offsets)state.targets[row].pointer=base+offset;
+    return true;
 }
 bool wants_buffer(const Cpu &c,std::uint32_t pc) {
     if(!state.configured || (pc!=0x132af0 && pc!=0x13233c))return false;
     auto o=object(c,pc);if(!span(o,180))return false;auto i=find_source(ld32(o));
     return i<state.targets.size() && !state.targets[i].format;
 }
+std::span<const std::uint8_t> direct_layout_target(std::uint32_t source) {
+    if(!state.configured || state.mode!=at1_text::Mode::present || !binding())return {};
+    const auto i=find_source(source);
+    if(i==state.targets.size())return {};
+    const auto &t=state.targets[i];
+    return !t.format && !t.external?std::span<const std::uint8_t>(t.target):std::span<const std::uint8_t>{};
+}
 bool observe(Cpu &c,std::uint32_t pc) {
     if(!state.configured)return false;
+    switch(pc) {
+    case 0x19be8c:case 0x2d94a8:case 0x19bf84:case 0x19bf9c:
+    case 0x19bfb4:case 0x19c010:case 0x19c018:pickup_observe(c,pc);return false;
+    default:break;
+    }
+    if(const auto *edge=recipe_edge(pc)){capture_recipe_message(c,*edge);return false;}
+    if(pc==0x3145ec || pc==0x3167fc){commit_recipe_heading(c,pc);return false;}
+    if(pc==0x314a58 || pc==0x316a90) {
+        if(state.heading.owner==c.r[16].w[0]){state.heading={};state.heading_ready=false;}
+        return false;
+    }
+    if(pc==state.recipe.retire && pc) {
+        const auto &r=state.recipe;
+        if(r.sp==c.r[29].w[0] && r.owner==c.r[recipe_edge(r.producer)->owner_register].w[0])state.recipe={};
+        return false;
+    }
     if(pc==0x13f2e8){copied_dialogue(c);return false;}
     if(state.mode==at1_text::Mode::present && (pc==0x132e34 || pc==0x1324fc)){end(c,pc);return false;}
     if(pc==0x1321d4 || pc==0x132cd8 || pc==0x132c0c) {
@@ -860,6 +1446,7 @@ bool observe(Cpu &c,std::uint32_t pc) {
     }
     if(pc!=0x132af0 && pc!=0x13233c)return false;
     auto o=object(c,pc);if(!span(o,180))return false;
+    if(pc==0x13233c && begin_recipe_heading(c,o))return false;
     if(state.mode==at1_text::Mode::present)if(auto *b=find_copy(o)) {
         require(binding() && c.r[28].w[0]==0xa7ea70 && state.scopes.size()<64,
             "published UI copied-dialogue consumer binding drift; terminate session");
@@ -882,19 +1469,23 @@ bool observe(Cpu &c,std::uint32_t pc) {
     }
     if(!t.pointer){++stats.refusals;return false;}
     require(equal(t.pointer,t.target),"published UI translation drift; terminate session");
-    state.scopes.push_back({c.r[29].w[0],o,t.source,t.pointer,pc==0x132af0?2176u:2160u,i});
+    Scope scope{c.r[29].w[0],o,t.source,t.pointer,pc==0x132af0?2176u:2160u,i};
+    if(pc==0x13233c && attack_caption_pass(c,o) && !fit_attack_caption(c,t,scope)) {++stats.refusals;return false;}
+    state.scopes.push_back(scope);
     st32(o,t.pointer);if(pc==0x132af0)++stats.measurements;else ++stats.draws;
     return false;
 }
 bool bind_external(std::uint64_t generation,std::uint32_t source,std::span<const std::uint8_t> original,
                    std::uint32_t translated,std::span<const std::uint8_t> target,std::string &error) {
     error.clear();try {
-        auto reusable=std::find_if(state.targets.begin(),state.targets.end(),[](auto &t){return t.external&&!t.live;});
-        require(state.configured && generation && (state.targets.size()<8192 || reusable!=state.targets.end()),"UI external generation/binding capacity");
+        auto reusable=std::find_if(state.targets.begin()+state.static_sources.size(),state.targets.end(),[](auto &t){return t.external&&!t.live;});
+        require(state.configured && generation && (state.targets.size()-state.static_sources.size()<max_external_slots || reusable!=state.targets.end()),
+                "UI external generation/binding capacity");
         require(source!=translated && equal(source,original) && equal(translated,target),"UI external source/translation readback");
         for(auto &t:state.targets)if(t.live)require(t.source!=source && t.pointer!=translated,"duplicate UI external alias");
         Target t;t.source=source;t.pointer=translated;t.original.assign(original.begin(),original.end());t.target.assign(target.begin(),target.end());t.external=true;t.generation=generation;
-        parse(t,false);t.format=std::find(t.controls.begin(),t.controls.end(),"%s")!=t.controls.end();parse(t,true);
+        const auto literal=at1_text::choice_literal(original);
+        parse(t,false,literal);t.format=std::find(t.controls.begin(),t.controls.end(),"%s")!=t.controls.end();parse(t,true,literal);
         require(!t.format,"UI external printf templates unsupported");
         for(auto at:t.ordinary)if(auto ch=scalar(std::uint16_t(t.target[at]*256+t.target[at+1]))) {
             require(!state.proportional || std::any_of(state.metrics.begin(),state.metrics.end(),[&](auto &m){return m.first==std::uint16_t(t.target[at]*256+t.target[at+1]);}),"external glyph metrics not prewarmed");
@@ -906,7 +1497,9 @@ bool bind_external(std::uint64_t generation,std::uint32_t source,std::span<const
 }
 void unbind_external(std::uint64_t generation) {
     for(auto &s:state.scopes)require(!state.targets[s.target].external || state.targets[s.target].generation!=generation,"revoke active UI choice scope; terminate session");
-    for(auto &t:state.targets)if(t.external && t.generation==generation)t.live=false;
+    for(auto i=state.static_sources.size();i<state.targets.size();++i) {
+        auto &t=state.targets[i];if(t.external && t.generation==generation)t.live=false;
+    }
 }
 std::uint32_t prompt_source_identity(const Cpu &c,std::uint32_t pc) {
     if(pc!=0x132af0 && pc!=0x13233c)return 0;

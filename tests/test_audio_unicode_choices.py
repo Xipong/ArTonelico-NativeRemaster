@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_native_unicode_audio_choices():
     window = (ROOT / 'upstream/runtime/host/window.cpp').read_text()
-    start = window.index('std::string audio_output_label(const std::string& exact) {')
+    start = window.index('bool enumerate_audio_choices(std::vector<std::string>& names) {')
     selector = window[start:window.index('\nvoid note_audio()', start)]
     code = r'''
 #include "audio_output_device.hpp"
@@ -19,7 +19,8 @@ struct AudioOutputOps {
  static inline int calls=0;
  static inline std::vector<std::string> names{"Наушники 音楽","長い名前","Another very long audio output name over thirty bytes","same","same"};
  static bool enumerate(std::vector<std::string>& out){++calls;out=names;return available;}
-};
+ template<class Call> bool trace_call(const char*,Call call){return call();}
+} g_audio_ops;
 ps2sound::OutputChoiceCache g_audio_choices;
 std::uint64_t now=0;
 std::uint64_t SDL_GetTicks64(){return now;}

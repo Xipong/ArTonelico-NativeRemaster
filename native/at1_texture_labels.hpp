@@ -21,8 +21,11 @@ struct Binding {
     std::span<const Guard> guards;
     bool shared_title_layout = false;
 };
-// Process-once, cold boot. Production draw lazily calls this with ONLY the
-// explicit PS2_AT1_NATIVE_LABELS path; absent/empty means original Japanese.
+// The pinned AOT publishes its read-only binding before main. Cold boot may
+// prepare its CPU art after ELF load, without publishing a guest draw.
+inline constinit const Binding *startup_binding = nullptr;
+void prepare_selected_catalog();
+// Only the explicit PS2_AT1_NATIVE_LABELS path is read; empty means original.
 // Public for the same source-bound CPU contract, not a second configuration lane.
 bool load_catalog(const std::filesystem::path &, const Binding &, std::string &error);
 bool state_requires_cold_boot();

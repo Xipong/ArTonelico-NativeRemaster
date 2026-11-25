@@ -140,16 +140,31 @@ class NativeHD(unittest.TestCase):
         self.assertEqual((P/'src/pcsx2_replacement_key.hpp').read_bytes(), (G/'pcsx2_replacement_key.hpp').read_bytes())
         shader = (G/'gs.wgsl').read_text()
         self.assertIn((P/'native/at1_hd_sampling.wgsl').read_text().strip(), shader)
+        raster = shader[shader.index('fn raster_pixel_span('):shader.index('fn raster_pixel(')]
+        self.assertRegex(raster, r'if \(HAS_HD && prm\(10u\) != 0xFFFFFFFFu\) \{\s*'
+                                 r'let hp = prm\(10u\) \+ si \* 8u;\s*'
+                                 r'if \(hp \+ 8u <= arrayLength\(&data\) && data\[hp\] != 0xFFFFFFFFu\) \{ s\.hd = hp; \}')
         sample = shader[shader.index('fn sample(s: Setup'):shader.index('// Mip level n')]
-        self.assertLess(sample.index('sample_hd('),sample.index('floor(uin)'))
+        self.assertRegex(sample[:sample.index('floor(uin)')],
+                         r'if \(HAS_HD && s\.hd != 0xFFFFFFFFu\) \{\s*'
+                         r'if \(data\[s\.hd \+ 7u\] == 0x204u\) \{ return title_sample\(s, uin, vin\); \}\s*'
+                         r'return sample_hd\(s, uin, vin\);\s*\}',
+                         'the live sampler must gate title/HD on a valid descriptor before stock sampling')
         self.assertIn('(!HAS_HD || s.hd == 0xFFFFFFFFu)',shader)
         self.assertIn('s.hd = 0xFFFFFFFFu;',shader)
         gpu = (G/'gpu.cpp').read_text()
-        self.assertIn('set("HAS_HD", hd_enabled || battle::active || battle_numbers::active ? 1.0 : 0.0)',gpu)
+        startup = gpu[gpu.index('bool init(Mode m, const SurfaceTarget *target) {'):gpu.index('bool draw_native_ui(')]
+        self.assertIn('source.code = view(kGsShader);', startup)
+        # Startup snapshots feature policy before the worker lanes compile with it.
+        self.assertRegex(startup, r'const bool hd_enabled = g_hd\.enabled\(\);[\s\S]*?'
+                                  r'const bool has_hd = hd_enabled \|\| battle::active \|\| battle_numbers::active;[\s\S]*?'
+                                  r'set\("HAS_HD", has_hd \? 1\.0 : 0\.0\);')
         self.assertIn('os::env("PS2_NATIVE_TEXTURES")',gpu)
         self.assertNotIn('gs::memory()', (P/'native/at1_hd_textures.cpp').read_text())
         # The slot-independent byte stream and hash library are source-pinned.
-        self.assertIn('runtime/src/gs/gpu/at1_hd_textures.cpp', (R/'CMakeLists.txt').read_text())
+        cmake = (R/'CMakeLists.txt').read_text()
+        self.assertIn('runtime/src/gs/gpu/at1_hd_textures.cpp', cmake)
+        self.assertRegex(cmake, r'-DSRC=\S*/runtime/src/gs/gpu/gs\.wgsl\s+\S+\s+-DNAME=kGsShader\b')
 
 if __name__ == '__main__':
     unittest.main()

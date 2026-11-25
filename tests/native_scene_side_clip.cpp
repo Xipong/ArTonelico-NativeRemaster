@@ -31,7 +31,12 @@ void slow_st32(unsigned, std::uint32_t) { unexpected(); }
 void slow_st64(unsigned, std::uint64_t) { unexpected(); }
 void slow_st128(unsigned, const Reg128&) { unexpected(); }
 bool allow_yield = false;
-bool preempt(Cpu&) { if (allow_yield) return true; unexpected(); }
+bool refill_in_place = false;
+bool preempt(Cpu &c) {
+    if (refill_in_place) { c.budget=9007; return false; }
+    if (allow_yield) return true;
+    unexpected();
+}
 std::uint64_t now() { return 0; }
 std::uint64_t frame_count() { return 0; }
 std::uint64_t scheduled_at(int) { unexpected(); }
@@ -66,6 +71,8 @@ void draw(const State &s, const Vertex *vertices, int count) {
 }
 bool draw_title_sprite(const State &, const Vertex *, int) { unexpected(); }
 void consume_title_sprite(const State &, const Vertex *) { unexpected(); }
+bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t>) { unexpected(); }
+bool pull_native_capture_page(std::uint8_t *, unsigned, unsigned) { unexpected(); }
 void load_clut(std::uint64_t,std::uint64_t) {}
 void image_begin(const State &) { unexpected(); }
 void image_data(const std::uint8_t *,std::size_t) { unexpected(); }
@@ -84,8 +91,46 @@ void unit_0015(Cpu&,unsigned,unsigned);
 void original_unit_0015(Cpu&,unsigned,unsigned);
 void unit_0016(Cpu&,unsigned,unsigned);
 void unit_0090(Cpu&,unsigned,unsigned);
-void unit_0001(Cpu&,unsigned,unsigned) { unexpected(); } // no producer-triggered rollover allowed in these trials
+void unit_0001(Cpu&,unsigned,unsigned);
 void unit_0003(Cpu&,unsigned,unsigned);
+unsigned flushed_index{}, flushed_qwc{}, flush_step{}, material_calls{};
+void resolve_material(Cpu &c, unsigned entry) {
+    check(c.r[4].d[0] == display && c.r[5].w[0] < 0x8000u,
+          "original material helper receives owner and slot, not geometry");
+    const auto t = textures+320*c.r[5].w[0];
+    ++material_calls;
+    if (entry == 92u) {
+        check(c.r[31].d[0] == 0x157b70u && (ld32(t) & 0x80000000u), "original pending texture resolver");
+        st32(t,32);
+    } else {
+        check(entry == 108u && c.r[31].d[0] == 0x157bbcu && ld16(t+304) != ld16(t+306),
+              "original pending palette resolver");
+        st16(t+304,ld16(t+306));
+    }
+    // Actual retail caller/continuation is retained. Control only the external
+    // allocator/upload: no geometry input, one observable descriptor update.
+    c.pc = c.r[31].w[0];
+}
+bool allow_rollover{};
+// Execute the exact original 10694C/1069D0 bank switch; its peripheral
+// synchronization and DMA start are the only observed external boundaries.
+void unit_008F(Cpu &c, unsigned entry, unsigned) {
+    check(allow_rollover, "unexpected original packet rollover");
+    if (entry==253u) check(flush_step++==0 && c.r[31].d[0]==0x106980u, "original DMA sync");
+    else if (entry==132u) check(flush_step++==1 && c.r[31].d[0]==0x10698cu, "original GS sync");
+    else {
+        check(entry==239u && flush_step++==3 && c.r[31].d[0]==0x1069ccu, "one original DMA submit");
+        flushed_index=ld32(display+64); flushed_qwc=c.r[6].w[0];
+        check(c.r[5].w[0]==0x80000000u+8192u*flushed_index &&
+              flushed_qwc==(ld32(display)-ld32(display+4))/16u, "original DMA address and QWC");
+    }
+    c.pc=c.r[31].w[0];
+}
+void unit_008B(Cpu &c,unsigned entry,unsigned) {
+    check(allow_rollover && entry==123u && flush_step++==2 && c.r[31].d[0]==0x106994u,
+          "original finish sync before DMA submit");
+    c.pc=c.r[31].w[0];
+}
 void finish_list_setup(Cpu &c, unsigned entry) {
     check((entry==67 && c.r[31].w[0]==0x15b7ac) || (entry==115 && c.r[31].w[0]==0x15b7bc) ||
           (entry==151 && c.r[31].w[0]==0x15b7e4), "retained list prep/teardown call order");
@@ -103,6 +148,8 @@ struct Result {
     unsigned qwc, size, count;
     std::vector<Triangle> draws;
     Cpu end;
+    unsigned resume_pc{};
+    unsigned flush_steps{}, flushed_qwc{}, final_bank{}, material_calls{};
 };
 using Quad = std::array<Reg128,4>;
 Quad quad(float left,float right,float y=0,float z=1024) {
@@ -110,10 +157,16 @@ Quad quad(float left,float right,float y=0,float z=1024) {
 }
 Result draw(const Quad &pos, bool use_original=false, unsigned bank_index=0, unsigned cursor_qwc=0,
             unsigned written_qwc=0, unsigned kind=1, unsigned slot=floor_slot, bool yield=false,
-            bool wrong_owner=false, float projection_scale=1.f) {
+            bool wrong_owner=false, float projection_scale=1.f, bool refill=false, bool drift=false,
+            bool in_place=false, bool rotate=false, int entry_budget=0, unsigned unresolved=0) {
     auto c=cpu(); gen::use_original=use_original;
-    allow_yield=yield;
+    allow_yield=yield || refill;
+    refill_in_place=in_place;
     if (yield) c.budget=190;
+    if (refill) c.budget=627; // 486 at the authenticated clip seam after retail setup
+    if (entry_budget) c.budget=entry_budget+141; // actual charged retail setup before 157A30
+    gen::allow_rollover=rotate;
+    gen::flush_step=gen::flushed_index=gen::flushed_qwc=gen::material_calls=0;
     const unsigned bank=kScratchpadBase+8192*bank_index, start=bank+16*cursor_qwc;
     std::memset(g_spr,0x5a,kScratchpadSize);
     std::memset(g_ram+sp-1600,0x5a,1600);
@@ -128,7 +181,9 @@ Result draw(const Quad &pos, bool use_original=false, unsigned bank_index=0, uns
         st128(poly+16+i*16,vec((x+700)/1400.f,(y+40)/80.f,1,0));
     }
     const unsigned texture=textures+320*slot;
-    st32(texture,32);st32(texture+4,16);st16(texture+16,kind);st16(texture+26,64);st64(texture+32,tex0);
+    st32(texture,unresolved==1 ? 0x80000000u : 32u);
+    st32(texture+4,16);st16(texture+16,kind);st16(texture+26,64);st64(texture+32,tex0);
+    st16(texture+304,0);st16(texture+306,unresolved==2 ? 1 : 0);
     c.r[4].w[0]=camera;c.r[5].w[0]=list;
     c.vu0.vf[16]=vec(1,0,0,0);c.vu0.vf[17]=vec(0,1,0,0);
     c.vu0.vf[18]=vec(0,0,1,0);c.vu0.vf[19]=vec(0,0,0,1);
@@ -141,19 +196,47 @@ Result draw(const Quad &pos, bool use_original=false, unsigned bank_index=0, uns
         c.r[5].w[0]=poly;c.r[6].w[0]=camera+1024;c.r[7].w[0]=camera+1088;c.r[8].w[0]=4;
         gen::unit_0015(c,use_original?0x10000u:230u,0);
     } else gen::unit_0016(c,163u,0);
-    if (yield) check((c.pc & kUnwind) && c.r[29].w[0]!=sp,"original AOT can suspend after staged refusal");
+    unsigned resume_pc=0;
+    if (refill && !in_place) {
+        check((c.pc & kUnwind) && c.r[29].w[0]!=sp, "real original generated clip suspended");
+        c.pc &= ~kUnwind;
+        resume_pc=c.pc;
+        c.budget=9007; // mock the scheduler at the actual original yield, equally for both arms
+        allow_yield=false;
+        if (drift) st32(poly+176, bits(-701.f));
+        for (unsigned i=0; c.pc!=0x100000 && i<5; ++i) {
+            const auto owner = use_original ? gen::original_unit_0015 : gen::unit_0015;
+            switch (c.pc) {
+            case 0x1588bc: gen::unit_0016(c,28u,0); break;
+            case 0x157a48: owner(c,234u,0); break;
+            case 0x157a70: owner(c,235u,0); break;
+            case 0x15b7d4: gen::unit_0016(c,169u,0); break;
+            case 0x15b75c: gen::unit_0016(c,165u,0); break;
+            default: unexpected();
+            }
+        }
+        check(c.pc==0x100000 && c.r[29].w[0]==sp, "actual continuation chain completed");
+    } else if (yield) check((c.pc & kUnwind) && c.r[29].w[0]!=sp,"original AOT can suspend after staged refusal");
     else check(c.pc==0x100000 && c.r[29].w[0]==sp,"original list emitter did not return");
-    const unsigned end=ld32(display), size=end-start;
-    check(end>=start && end<=bank+8192 && size%16==0,"original cursor stays inside actual bank");
-    const auto *packet=g_spr+(start-kScratchpadBase);
-    const unsigned prefix=size && kind>=2?2:0;
-    const unsigned count=size ? (ld32(start+16*prefix+32)&0x7fffu) : 0;
-    if (size) check(count>=3 && size==16*prefix+48+48*count && ld64(start+16*prefix+16)==tex0,
+    const unsigned final_bank=ld32(display+4), end=ld32(display);
+    const unsigned packet_start=rotate ? final_bank : start, size=end-packet_start;
+    check(end>=packet_start && end<=final_bank+8192 && size%16==0,"original cursor stays inside actual bank");
+    check((rotate && gen::flush_step==4 && gen::flushed_index==bank_index &&
+           final_bank==kScratchpadBase+8192u*(bank_index^1u)) ||
+          (!rotate && !gen::flush_step && final_bank==bank), "exactly the original bank rotation");
+    const auto *packet=g_spr+(packet_start-kScratchpadBase);
+    const unsigned material_prefix=size && kind>=2?2:0;
+    const unsigned prefix=rotate ? 0 : material_prefix;
+    const unsigned count=size ? (ld32(packet_start+16*prefix+32)&0x7fffu) : 0;
+    if (size) check(count>=3 && size==16*prefix+48+48*count && ld64(packet_start+16*prefix+16)==tex0,
                     "original GIF envelope, prefix and packed loop count");
-    check(ld32(display+48)==written_qwc+size/16+(prefix ? 1 : 0),"exact accounting versus packet cursor advance");
-    for (unsigned i=0;i<kScratchpadSize;++i)
-        if (i < start-kScratchpadBase || i >= end-kScratchpadBase)
+    check(ld32(display+48)==(rotate ? 0 : written_qwc)+(size/16)+(prefix ? 1 : 0),
+          "exact accounting versus packet cursor advance");
+    for (unsigned i=0;i<kScratchpadSize;++i) {
+        const unsigned addr=i+kScratchpadBase;
+        if (!(addr>=packet_start && addr<end) && !(rotate && addr>=start && addr<start+16*material_prefix))
             check(g_spr[i]==0x5a,"packet touched other bank/prefix/suffix");
+    }
     triangles.clear();
     gif::render_reset();
     gs::g_state={};gs::g_state.prmodecont=1;
@@ -162,7 +245,9 @@ Result draw(const Quad &pos, bool use_original=false, unsigned bank_index=0, uns
     Result result{};
     std::memcpy(result.scratch.data(),g_spr,result.scratch.size());
     std::memcpy(result.stack.data(),g_ram+sp-1600,result.stack.size());
-    result.qwc=ld32(display+48);result.size=size;result.count=count;result.draws=triangles;result.end=c;
+    result.qwc=ld32(display+48);result.size=size;result.count=count;result.draws=triangles;result.end=c;result.resume_pc=resume_pc;
+    result.flush_steps=gen::flush_step; result.flushed_qwc=gen::flushed_qwc; result.final_bank=final_bank;
+    result.material_calls=gen::material_calls;
     return result;
 }
 std::pair<int,int> extents(const Result &r) {
@@ -174,7 +259,9 @@ std::pair<int,int> extents(const Result &r) {
 }
 void same(const Result &stock, const Result &current) {
     check(stock.scratch==current.scratch && stock.stack==current.stack && stock.qwc==current.qwc &&
-          stock.size==current.size && !std::memcmp(&stock.end,&current.end,sizeof(Cpu)),
+          stock.size==current.size && stock.flush_steps==current.flush_steps &&
+          stock.flushed_qwc==current.flushed_qwc && stock.final_bank==current.final_bank &&
+          !std::memcmp(&stock.end,&current.end,sizeof(Cpu)),
           "non-admitted branch must be the identical original packet, scratch, CPU and guest stack");
 }
 }
@@ -199,6 +286,10 @@ int main(int argc,char **argv) {
     std::memcpy(planes.data(),g_ram+camera+1024,planes.size());
     const auto classic=draw(crossing,true);
     same(classic,draw(crossing)); // 4:3/no cold bind
+    same(draw(crossing,true,0,500,502,1,floor_slot,false,false,1.f,false,false,false,true),
+         draw(crossing,false,0,500,502,1,floor_slot,false,false,1.f,false,false,false,true));
+    same(draw(crossing,true,0,0,0,1,floor_slot,false,false,1.f,true),
+         draw(crossing,false,0,0,0,1,floor_slot,false,false,1.f,true));
     auto &player=ps2::at1_widescreen::session();
     std::string error;
     check(player.bind_cold_boot(boot,error),"real cold bind");
@@ -247,6 +338,68 @@ int main(int argc,char **argv) {
     Quad grows{vec(-400,-40,1024,1),vec(100,-40,1024,1),vec(100,40,1024,1),vec(-500,40,1024,1)};
     const auto original_grows=draw(grows,true);
     check(original_grows.count==4 && draw(grows).count==5,"growth of original fan under side clipping");
+    const auto low=[&](bool stock,bool drift=false) { return draw(grows,stock,0,0,0,1,floor_slot,false,false,1.f,true,drift); };
+    const auto low_stock=low(true), low_wide=low(false);
+    check(low_stock.resume_pc==low_wide.resume_pc && low_stock.count==4 && low_wide.count==5,
+          "low-budget widened fan uses the same original suspension and remaining continuation");
+    check(low_stock.end.budget-low_wide.end.budget==45, "only the original projection/emission of the fifth vertex costs EE cycles");
+    const auto normal_wide=draw(grows);
+    check(low_wide.scratch==normal_wide.scratch && low_wide.qwc==normal_wide.qwc,
+          "resumed fan matches the normal widened producer including ST and Z");
+    same(low(true,true),low(false,true));
+    const auto refill=[&](bool stock) { return draw(grows,stock,0,0,0,1,floor_slot,false,false,1.f,true,false,true); };
+    const auto refill_stock=refill(true), refill_wide=refill(false);
+    check(refill_stock.count==4 && refill_wide.scratch==normal_wide.scratch &&
+          refill_stock.end.budget-refill_wide.end.budget==45,
+          "an in-place normal refill also keeps stock clip timing and emits the same wide fan");
+    // Two independent quad/material inputs, each with an admitting stock
+    // fan. Cross the real writer bank limit; do not synthesize a rollover.
+    const auto viola_list=ld32(0x887bf0+13*352+12);
+    const auto grass=ld16(ld32(viola_list+96));
+    check(viola_list==0x4ba250 && grass==0x396, "retail Viola foreground floor selector");
+    const auto bank_limited=[&](const Quad &p,bool stock,unsigned bank,unsigned slot,unsigned kind,int budget=0) {
+        return draw(p,stock,bank,500,502,kind,slot,false,false,1.f,false,false,budget!=0,true,budget);
+    };
+    for (unsigned arm=0; arm<2; ++arm) {
+        const auto p=arm ? quad(-610,540,-15,900) : crossing;
+        const auto slot=arm ? floor_slot : grass, kind=1+arm;
+        const auto stock=bank_limited(p,true,arm,slot,kind,arm ? 190 : 0);
+        const auto repaired=bank_limited(p,false,arm,slot,kind,arm ? 190 : 0);
+        const auto roomy=draw(p,false,0,0,0,kind,slot);
+        check(stock.count==4 && repaired.count==4 && roomy.count==4 &&
+              extents(stock)!=extents(repaired) && extents(repaired)==extents(roomy),
+              "same-size fan keeps both wide fringes after original rollover");
+        const auto old=8192*arm, next=8192*(arm^1u), prefix=16*2*arm;
+        check(repaired.flushed_qwc==500+2*arm && repaired.flushed_qwc==stock.flushed_qwc &&
+              repaired.flush_steps==stock.flush_steps && repaired.final_bank==stock.final_bank &&
+              repaired.qwc==stock.qwc && repaired.end.budget==stock.end.budget &&
+              !std::memcmp(stock.scratch.data()+old,repaired.scratch.data()+old,8192) &&
+              !std::memcmp(repaired.scratch.data()+next,roomy.scratch.data()+prefix,repaired.size),
+              "original bank transfer, accounting, EE time, and wide packet bytes");
+    }
+    const auto pending=[&](const Quad &p,bool stock,unsigned unresolved) {
+        return draw(p,stock,0,19,19,1,grass,false,false,1.f,false,false,false,false,0,unresolved);
+    };
+    const auto resolved=pending(crossing,false,0);
+    for (unsigned unresolved : {1u,2u}) {
+        const auto stock=pending(crossing,true,unresolved), wide=pending(crossing,false,unresolved);
+        check(stock.material_calls==1 && wide.material_calls==1 && stock.count==4 && wide.count==4 &&
+              wide.qwc==stock.qwc && wide.end.budget==stock.end.budget &&
+              extents(stock)!=extents(wide) && wide.scratch==resolved.scratch,
+              "unresolved material preserves original call and equal-count footprint, while widening the fan");
+        same(pending(grows,true,unresolved),pending(grows,false,unresolved));
+    }
+    const auto reserved=100000-classic.end.budget-141+1;
+    for (const auto budget : {190, reserved}) {
+        const auto bounded=[&](bool stock) {
+            return draw(crossing,stock,0,0,0,1,grass,false,false,1.f,false,false,true,false,budget);
+        };
+        const auto stock=bounded(true), repaired=bounded(false);
+        check(stock.count==4 && repaired.scratch==wide.scratch && stock.qwc==repaired.qwc &&
+              stock.end.budget==repaired.end.budget && !repaired.flush_steps,
+              "entry or downstream budget limit changes positions/ST, not original cycle accounting");
+    }
+    same(bank_limited(grows,true,0,grass,1),bank_limited(grows,false,0,grass,1));
     // 10E194 charges 3 but stores 2; the original 5-vertex fan adds 18
     // QW to both. The accounting must cover the physical cursor, and the
     // original four-vertex fallback still fits in each negative control.
@@ -266,6 +419,7 @@ int main(int argc,char **argv) {
     same(cap,draw(eleven));
     player.movie_packet();
     same(classic,draw(crossing));
+    same(bank_limited(crossing,true,0,grass,1),bank_limited(crossing,false,0,grass,1));
     check(!std::memcmp(planes.data(),g_ram+camera+1024,planes.size()),"camera clip planes unchanged");
     check(ld32(0xa77b74)==0x44800000 && ld32(0xa77b7c)==0xc4800000,"retail constants unchanged");
     std::cout << "native GS X16 retail ["<<cl<<','<<cr<<"], PLAYER ["<<wl<<','<<wr

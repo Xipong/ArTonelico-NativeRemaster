@@ -56,6 +56,8 @@
 
 Это частичная локализация. В русском режиме доступны `opening.at1text` для редактируемых реплик, `menu.at1labels` для native-заголовков и `battle.at1text` для боевых подписей, если соответствующие файлы присутствуют в комплекте. Текстовый каталог не является полным переводом всех сцен.
 
+Для подписей полевого меню, имён на карточках и четырёх значений System в любом языке положите [`native-labels.at1text`](docs/ui/typography/native-ui-text-consumer.md#editing-field-labels-party-card-names-and-stock-system-values) рядом с `user-data/player-settings.ini`. Файл читается при следующем запуске; редактирование подписи не меняет сохранённое имя или выбор пункта.
+
 Свои файлы можно выбрать через `--text-edits FILE`, `--native-labels-package FILE` и `--battle-text FILE`. `--text-edits off` использует базовый текстовый пакет; `--battle-text off` оставляет исходные боевые подписи. Флаги `--native-battle-names 0|1` и `--native-battle-commands 0|1` переопределяют настройки таблицы подписей. Подробнее: [диалоги](localization/EDITABLE_DIALOGUE.md), [боевые подписи](docs/localization/native-battle-captions.md).
 
 ## HD-арты

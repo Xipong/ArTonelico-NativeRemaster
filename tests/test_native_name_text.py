@@ -6,6 +6,7 @@ not proof of Windows GDI, a real allocator invocation, texture upload or GS.
 """
 from __future__ import annotations
 import hashlib
+import importlib
 import json
 import os
 from pathlib import Path
@@ -23,6 +24,7 @@ RUNTIME=ROOT/'upstream/runtime/runtime/include'
 sys.path.insert(0,str(ROOT/'tools'))
 import instrument_name_text_units as ins
 import instrument_ui_text_units as ui_ins
+
 import compile_native_ui_text as ui_compile
 
 
@@ -49,7 +51,10 @@ def slices(folder,output):
     # The System-only observers do not own any slot/record used by this fixture.
     # Remove exactly their validated insertions, preserving every name hook.
     text['0005']=ui_ins.native_list_original(text['0005'])
-    code=['#include "units.hpp"\n#include "at1_name_text.hpp"\n#include "at1_ui_text.hpp"\n#include "at1_input_prompts.hpp"\n#include "at1_text_layout.hpp"\n#include <stdexcept>\nextern void capture_name_entry(ps2::Cpu&);\nextern void capture_name_pass(ps2::Cpu&);\nextern void capture_name_font(ps2::Cpu&);\nextern bool stop_name_font_upload;\nnamespace gen {using namespace ps2;\n']
+    code=['#include "units.hpp"\n#include "at1_name_text.hpp"\n#include "at1_ui_text.hpp"\n#include "at1_input_prompts.hpp"\n#include "at1_text_layout.hpp"\n#include <stdexcept>\n']
+    image=ui_ins.PROFILE.validate(ELF.read_bytes())
+    code.append(ui_ins.menu_draw_prefix(ui_ins.PROFILE,image,ui_ins.system_widget_binding(ui_ins.PROFILE,image)))
+    code.append('extern void capture_name_entry(ps2::Cpu&);\nextern void capture_name_pass(ps2::Cpu&);\nextern void capture_name_font(ps2::Cpu&);\nextern bool stop_name_font_upload;\nnamespace gen {using namespace ps2;\n')
     refs=set();receipt={}
     for u,ranges in spans.items():
         body=''
@@ -67,8 +72,7 @@ def slices(folder,output):
             raw=raw.replace('L_00131990:\n','L_00131990:\n    if(stop_name_font_upload)throw std::runtime_error("EXPECTED name font upload boundary");\n',1)
             raw=raw.replace('L_00117640:\n','L_00117640:\n    capture_name_pass(c);\n',1)
             if lo==0x116510:
-                raw=raw.replace('    if (ps2::at1_name_text::observe(c, 0x00116588u)) return;',
-                    '    capture_name_entry(c);\n    if (ps2::at1_name_text::observe(c, 0x00116588u)) return;')
+                raw=raw.replace('L_00116588:\n','L_00116588:\n    capture_name_entry(c);\n',1)
             body+=raw+'\nthrow std::runtime_error("removed fallthrough '+u+':'+f'{lo:08X}'+'");\n'
         labels=set(re.findall(r'^(L_[0-9A-F]+):',body,re.M))
         missing=set(re.findall(r'goto (L_[0-9A-F]+);',body))-labels
@@ -81,13 +85,15 @@ def slices(folder,output):
                  body,''.join(f'{l}:throw std::runtime_error("unselected edge {l}");\n' for l in sorted(missing)),'}\n']
         refs.update(re.findall(r'\bunit_([0-9A-F]{4})\(c,',body))
     for u in refs-spans.keys():
-        if u=='0004':code += ['void unit_0004(Cpu &c,std::uint32_t e,std::uint32_t){if(e!=255&&e!=290)throw std::runtime_error("unselected texture/opacity");c.pc=c.r[31].w[0];}\n']
+        if u=='0001':code += ['extern void fixture_name_flush(Cpu &,unsigned);\nvoid unit_0001(Cpu &c,std::uint32_t e,std::uint32_t){fixture_name_flush(c,e);}\n']
+        elif u=='0004':code += ['void unit_0004(Cpu &c,std::uint32_t e,std::uint32_t){if(e!=255&&e!=290)throw std::runtime_error("unselected texture/opacity");c.pc=c.r[31].w[0];}\n']
         else:code += [f'void unit_{u}(Cpu&,std::uint32_t,std::uint32_t){{throw std::runtime_error("unexecuted callee {u}");}}\n']
     code+=['}\nnamespace ps2 {void dispatch(Cpu &c,std::uint32_t,std::uint32_t depth){switch(c.pc&~0x3fffu){\n']
     for u,t in text.items():
         base=int(re.search(r'^L_([0-9A-F]+):',t,re.M)[1],16)&~0x3fff
         code += [f'case 0x{base:x}:gen::unit_{u}(c,gen::entries_{u}[(c.pc-0x{base:x})>>2],depth);return;\n']
-    code+=['default:throw std::runtime_error("unexecuted dispatch "+std::to_string(c.pc));}}}\n']
+    code+=['case 0x104000:gen::fixture_name_flush(c,259);return;\n'
+           'default:throw std::runtime_error("unexecuted dispatch "+std::to_string(c.pc));}}}\n']
     output.write_text(''.join(code));return receipt
 
 
@@ -182,9 +188,14 @@ class NameTests(unittest.TestCase):
         for n,h in binding['files'].items():
             current=(staged/n).read_bytes()
             if n=='unit_0005.cpp':
-                current=current.replace(b'#include "at1_name_text.hpp"\n',b'',1).replace(b'    if (ps2::at1_name_text::observe(c, 0x00116588u)) return;\n',b'',1)
-                current=current.replace(b'    if (ps2::at1_name_text::next_pass(c)) goto L_00117638;\n',b'',1)
+                current=ins.consumer_original(current.decode()).encode()
             self.assertEqual(hashlib.sha256(current).hexdigest(),h)
+        composed={n:(staged/n).read_text() for n in ('unit_0005.cpp','unit_0006.cpp')}
+        label_ins=importlib.import_module('instrument_texture_label_units')
+        label_ins.validate_complete_consumers(composed,ELF.read_bytes())
+        with self.assertRaisesRegex(ValueError,'canonical complete name producer'):
+            label_ins.validate_complete_consumers({**composed,'unit_0005.cpp':composed['unit_0005.cpp'].replace(
+                'if (native == 2) return;', 'if (native == 2) goto L_001163F4;',1)},ELF.read_bytes())
         with self.assertRaisesRegex(ValueError,'existing'):ins.instrument(generated,staged,ELF,binding)
         with self.assertRaisesRegex(ValueError,'already'):ins.snapshot(staged,ELF)
         bad=dict(binding);bad['elf_sha256']='0'*64
@@ -225,6 +236,8 @@ class NameTests(unittest.TestCase):
         baseline=command([exe,ELF,legacy]);print(baseline.stdout)
         result=command([exe,ELF,canonical,'viola']);self.assertIn('PASS Viola speaker image 49',result.stdout)
         print(result.stdout)
+        if full_ui:=os.environ.get('AT1_CAMPAIGN_UI'):
+            checked=command([exe,ELF,full_ui,'campaign']);print(checked.stdout)
         # A legal custom UI subset and fixed-grid mode predate name rendering.
         # The optional header consumer must neither demand all ten translations
         # nor turn those supported UI modes into startup failures.

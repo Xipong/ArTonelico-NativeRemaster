@@ -155,6 +155,12 @@ struct OldBand {
     std::uint32_t scratch_block{};
 };
 enum class PairLayer : unsigned { old, current };
+// One complete scratch write. Its retirement does not authorize a draw or
+// any other layer, including a later write to the same scratch address.
+struct ScratchImage {
+    std::vector<std::uint8_t> rgb;
+    std::uint32_t block{};
+};
 struct PairPacket {
     unsigned kick{}, qwc{}, source{};
     std::array<Reg128, pair_first_setup_qwc + 9> words{};
@@ -234,6 +240,30 @@ public:
     } catch (const std::bad_alloc &) { return false; }
 
     void end(const Cpu &cpu) { if (cpu_ == &cpu && cpu.r[29].w[0] == sp_) clear(); }
+
+    std::optional<ScratchImage> scratch_image(const Cpu &cpu, const Source &ram, PairLayer layer) const try {
+        const unsigned band = cpu.r[19].w[0];
+        if (band >= bands || !pair_stack(cpu, ram)) return {};
+        const auto scratch = pair_scratch(ram);
+        const bool current = layer == PairLayer::current;
+        const auto chain = base_ + (current ? 0x4fc00u : 0x34a00u) + 7936u * band;
+        const auto start = base_ + (current ? current_offset : old_offset) + band * band_bytes;
+        const auto src = ram.bytes(start, band_bytes);
+        if (!scratch || src.empty() || (cpu.r[4].w[0] & ~0x20000000u) != chain ||
+            !band_chain(ram, chain, start, scratch)) return {};
+        ScratchImage image{{}, scratch};
+        if (current) {
+            const auto captured = std::span(rgb_).subspan(band * band_bytes, band_bytes);
+            for (unsigned i = 0; i < band_tiles; ++i)
+                if (!tile_matches(captured, i, src.data() + i * tile_bytes)) return {};
+            image.rgb.assign(captured.begin(), captured.end());
+        } else {
+            image.rgb.resize(band_bytes);
+            for (unsigned i = 0; i < band_tiles; ++i) for (unsigned y = 0; y < tile; ++y)
+                std::memcpy(image.rgb.data() + linear_offset(i, y), src.data() + i * tile_bytes + y * row_bytes, row_bytes);
+        }
+        return image;
+    } catch (const std::bad_alloc &) { return {}; }
 
     std::optional<OldBand> old_band(const Cpu &cpu, const Source &ram) const try {
         if (!pair_stack(cpu, ram) || cpu.r[19].w[0]) return {};
@@ -353,6 +383,10 @@ public:
 
 // The whole-stream diagnostic still treats the first-author unwind as cancel.
 enum class PairSeam { begin, cancel, returned, first_author_unwind };
+inline thread_local void (*pair_image_observer)(const Cpu &, PairLayer) noexcept = nullptr;
+inline void observe_pair_image(const Cpu &cpu, PairLayer layer) noexcept {
+    if (pair_image_observer) pair_image_observer(cpu, layer);
+}
 inline thread_local void (*old_band_dma_observer)(const Cpu &) noexcept = nullptr;
 inline void old_band_dma_start(const Cpu &cpu) noexcept {
     if (old_band_dma_observer) old_band_dma_observer(cpu);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ps2/cpu.hpp"
+#include "at1_fmv_subtitles.hpp"
 
 #include <cstdint>
 #include <cstring>
@@ -39,17 +40,51 @@ struct RetailMovie {
     Geometry geometry;
     MovieFamily family;
     bool loop = false;
+    bool subtitle_only = false; // do not change unselected original playback paths
+    bool alternate_audio = false; // record +5, not alternate image/alpha at +7
+    bool card_outline = false;
 };
 
 // The ordinary CT32 producer can also serve explicitly bound loop records.
 // Loop changes middleware start, not the decoder layout or material; do not
 // infer it from geometry or admit the auxiliary/alternate-alpha variants.
 inline constexpr RetailMovie retail_movies[] = {
+    // City cards use the blocking 06d/06f -> 0x14c8e8 path with CT32 2x.
+    // Their whole-frame composition is opt-in for a bound subtitle track.
+    {20, 0x00990780, "movie/event/H_INIT.sfd", {2}, MovieFamily::opening, false, true, false, true},
+    {21, 0x00990798, "movie/event/K_INIT.sfd", {2}, MovieFamily::opening, false, true, false, true},
+    {22, 0x009907b0, "movie/event/N_INIT.sfd", {2}, MovieFamily::opening, false, true, false, true},
+    {23, 0x009907c8, "movie/event/I_INIT.sfd", {2}, MovieFamily::opening, false, true, false, true},
+    {24, 0x009907e0, "movie/event/P_INIT.sfd", {2}, MovieFamily::opening, false, true, false, true},
     {35, 0x00990910, "movie/AT_OP01.sfd", {1}, MovieFamily::opening},
     {41, 0x009909e8, "movie/AT_OP02.sfd", {1}, MovieFamily::opening},
     // Blocking campaign playback. Use the ordinary 1× telemetry bucket.
+    // Each additional result card requires its exact selected subtitle track.
     {42, 0x00990a00, "movie/csl/MLV1.sfd", {1}, MovieFamily::opening},
+    {43, 0x00990a38, "movie/csl/MLV2.sfd", {1}, MovieFamily::opening, false, true},
+    {44, 0x00990a50, "movie/csl/MLV3.sfd", {1}, MovieFamily::opening, false, true},
+    {45, 0x00990a68, "movie/csl/MLV4.sfd", {1}, MovieFamily::opening, false, true},
+    {46, 0x00990a80, "movie/csl/MLV5.sfd", {1}, MovieFamily::opening, false, true},
+    {47, 0x00990a98, "movie/csl/MLV6.sfd", {1}, MovieFamily::opening, false, true},
+    {48, 0x00990ab0, "movie/csl/MLV7.sfd", {1}, MovieFamily::opening, false, true},
+    {49, 0x00990ac8, "movie/csl/MLV8.sfd", {1}, MovieFamily::opening, false, true},
+    {50, 0x00990ae0, "movie/csl/MLV9.sfd", {1}, MovieFamily::opening, false, true},
+    {51, 0x00990af8, "movie/csl/MLVE.sfd", {1}, MovieFamily::opening, false, true},
+    {52, 0x00990b10, "movie/csl/MLVM.sfd", {1}, MovieFamily::opening, false, true},
+    {53, 0x00990b28, "movie/csl/OLV1.sfd", {1}, MovieFamily::opening, false, true},
+    {54, 0x00990b60, "movie/csl/OLV2.sfd", {1}, MovieFamily::opening, false, true},
+    {55, 0x00990b78, "movie/csl/OLV3.sfd", {1}, MovieFamily::opening, false, true},
+    {56, 0x00990b90, "movie/csl/OLV4.sfd", {1}, MovieFamily::opening, false, true},
+    {57, 0x00990ba8, "movie/csl/OLV5.sfd", {1}, MovieFamily::opening, false, true},
+    {58, 0x00990bc0, "movie/csl/OLV6.sfd", {1}, MovieFamily::opening, false, true},
+    {59, 0x00990bd8, "movie/csl/OLV7.sfd", {1}, MovieFamily::opening, false, true},
+    {60, 0x00990bf0, "movie/csl/OLV8.sfd", {1}, MovieFamily::opening, false, true},
+    {61, 0x00990c08, "movie/csl/OLV9.sfd", {1}, MovieFamily::opening, false, true},
+    {62, 0x00990c20, "movie/csl/OLVE.sfd", {1}, MovieFamily::opening, false, true},
     {72, 0x00990d10, "movie/cs/OSV1.sfd", {1}, MovieFamily::opening},
+    // EVD193/194 and EVD429 call the blocking 1x interphase route.
+    {81, 0x00990de8, "movie/event/eye1.sfd", {1}, MovieFamily::opening, false, true, false, false},
+    {82, 0x00990e18, "movie/event/eye2.sfd", {1}, MovieFamily::opening, false, true, false, false},
     {85, 0x00990e80, "movie/op/OP_roll1.sfd", {2}, MovieFamily::roll},
     {86, 0x00990e98, "movie/op/OP_roll2.sfd", {2}, MovieFamily::roll},
     {87, 0x00990eb0, "movie/op/OP_roll3.sfd", {2}, MovieFamily::roll},
@@ -58,12 +93,14 @@ inline constexpr RetailMovie retail_movies[] = {
     {90, 0x00990ef8, "movie/op/OP_roll6.sfd", {2}, MovieFamily::roll},
     {91, 0x00990f10, "movie/op/OP_roll7.sfd", {2}, MovieFamily::roll},
     {92, 0x00990f28, "movie/op/M000_010.sfd", {2}, MovieFamily::roll},
+    {93, 0x00990f40, "movie/op/avan_at.sfd", {1}, MovieFamily::opening, false, true, true},
     {94, 0x00990f58, "movie/ed/ending20.sfd", {1}, MovieFamily::ending},
     {95, 0x00990f88, "movie/ed/ending31.sfd", {1}, MovieFamily::ending},
     {96, 0x00990fc0, "movie/ed/ending34.sfd", {1}, MovieFamily::ending},
     {97, 0x00990fe8, "movie/event/syu_OP.sfd", {1}, MovieFamily::opening, true},
     {98, 0x00991010, "movie/event/syu_OP2.sfd", {1}, MovieFamily::opening, true},
     {101, 0x00991088, "movie/op0B.sfd", {1}, MovieFamily::opening},
+    {102, 0x00991098, "movie/AT_OP0D.sfd", {1}, MovieFamily::opening, false, true, true},
 };
 
 constexpr const RetailMovie *retail_movie(unsigned record) {
@@ -88,6 +125,8 @@ struct Frame {
     std::uint32_t object, picture;    // source metadata, NOT a presentation/ACK token
     std::uint32_t tbp, x, y, rgba;    // first descriptor / allocation identity
     std::uint32_t record;
+    unsigned source_picture = subtitles::no_picture, source_rate = 0;
+    const subtitles::Movie *subtitle_track = nullptr; // immutable, lives through synchronous GS handoff
 };
 
 namespace source {
@@ -123,7 +162,8 @@ inline const RetailMovie *supported_movie(std::span<const std::uint8_t> ram,
     const auto scale_bits=movie->geometry.scale_bits();
     const auto name_addr=movie->path_addr;
     const auto name=movie->path;
-    if (word(record)!=name_addr || word(record+4)!=(std::uint32_t(movie->loop)<<16) ||
+    const auto options=(unsigned(movie->loop)<<16)|(unsigned(movie->alternate_audio)<<8);
+    if (word(record)!=name_addr || word(record+4)!=options ||
         word(record+8)!=scale_bits || word(record+12)!=scale_bits ||
         name_addr >= ram.size() || name.size() >= ram.size()-name_addr ||
         std::memcmp(ram.data()+name_addr,name.data(),name.size()) || ram[name_addr+name.size()]) return nullptr;
@@ -163,6 +203,7 @@ inline std::optional<Frame> capture(std::span<const std::uint8_t> ram, StripSite
     const auto w = g.decoded_width(), h = g.decoded_height();
     if (d != loop - 96 * g.strips() ||
         word(obj+204) != std::uint32_t(movie->loop) || word(obj+208) != 0 ||
+        word(obj+212) > unsigned(movie->alternate_audio) ||
         word(obj+412) != g.scale_bits() || word(obj+416) != g.scale_bits()) return {};
 
     // 0014CEB4 passes &object[56], not object[56]. 0014D5D8 loads
@@ -186,6 +227,10 @@ inline std::optional<Frame> capture(std::span<const std::uint8_t> ram, StripSite
     }
 
     Frame out{{},obj,word(obj+200),word(loop+20)&0xffffu,x,y,rgba,movie->record};
+    // Authenticated CRI mwPlyGetCurFrm output (0014CEB4 passes obj+56).
+    // 00363408 exports the rate and 0036341C exports the local picture time.
+    out.source_rate = word(obj+88);
+    out.source_picture = subtitles::source_picture(word(obj+112),out.source_rate);
     if (out.tbp > 0x3fffu) return {};
     out.pixels.resize(w*h);
     for (unsigned y=0;y<h;++y) for (unsigned i=0;i<g.strips();++i) {

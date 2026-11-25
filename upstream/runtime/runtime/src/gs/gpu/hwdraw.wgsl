@@ -195,6 +195,31 @@ fn target_raw(x: i32, y: i32) -> u32 {
     return c.x | (c.y << 8u) | (c.z << 16u) | (c.w << 24u);
 }
 
+// This is an extension only into the new 16:9 screen area. Retain each
+// side's own feedback sample: carry the authored attenuation envelope,
+// not an extrapolated UV or the color sampled by the authored quad.
+fn feedback_apron_gain(pos: vec2<f32>, b: u32) -> f32 {
+    let tail = setups[b + 42u];
+    let width = setups[tail + 12u];
+    let x8 = u32(pos.x) * 8u + 4u;
+    if (x8 >= width && x8 <= 7u * width) { return 1.0; }
+    let edge = width - min(x8, width) + max(x8, 7u * width) - 7u * width;
+    let u = f32(edge) / f32(width);
+    let p = vec3<f32>(pos * view.xy / vec2<f32>(f32(width), view.z), 1.0);
+    var outside = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        let e = tail + 3u*i;
+        let plane = bitcast<vec3<f32>>(vec3<u32>(setups[e], setups[e+1u], setups[e+2u]));
+        outside = max(outside, dot(plane,p));
+    }
+    // Keep samples on or near the authored raster edge untouched (including
+    // hardware subpixel bins). Feather one guest cell into its complement.
+    let matte = smoothstep(0.0625, 1.0625, outside);
+    let tint = setups[b + 43u];
+    let loss = f32((128u - (tint & 255u)) * (tint >> 24u)) / 16384.0;
+    return 1.0 - loss * smoothstep(0.0, 1.0, u) * matte;
+}
+
 fn texel_axes(t: Tex, ax: Axis, ay: Axis) -> vec4<f32> {
     return unpack(convert(t, raw_axes(t, ax, ay)));
 }
@@ -689,6 +714,9 @@ fn shade(in: VOut) -> Shaded {
             let c00 = unpack(convert(tex, target_raw(p.x,p.y)));
             if ((flags & F_BILINEAR) == 0u) {
                 t = c00;
+                if ((source & 512u) != 0u) {
+                    t = vec4<f32>(floor(t.rgb * feedback_apron_gain(in.pos.xy,b) + 0.5), t.a);
+                }
             } else {
                 let rem = vec2<u32>(setups[b+46u],setups[b+47u]);
                 let f = vec2<f32>(rem) * (1.0/256.0);

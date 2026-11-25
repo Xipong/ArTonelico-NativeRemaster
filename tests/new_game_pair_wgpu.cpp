@@ -19,6 +19,7 @@ constexpr std::uint64_t tex=0x2000000568128000ull|scratch;
 ng::Snapshot snapshot;
 std::optional<ng::BackdropPair> pair;
 unsigned deliveries{}, kicks{};
+bool use_authored_scratch{};
 void require(bool ok,const char *why) { if(!ok) throw std::runtime_error(why); }
 void chain(unsigned addr) {
     for (unsigned n=0;n<162;++n) {
@@ -28,7 +29,10 @@ void chain(unsigned addr) {
         if (kind==7) { require(!qwc && n==161,"complete 80-tile chain"); return; }
         require(kind==1 || kind==3,"unexpected DMA tag");
         const auto from=kind==1?addr:unsigned(tag>>32);
-        gif::render(3,fast<std::uint8_t>(from),qwc);
+        const auto *data=fast<std::uint8_t>(from);
+        if (use_authored_scratch)
+            require(stage_new_game_scratch({queue::kGif,qwc*16,3,qwc},data),"authored scratch stream refused");
+        else gif::render(3,data,qwc);
         if (kind==1) addr+=16*qwc;
     }
     require(false,"missing DMA END");
@@ -51,7 +55,18 @@ void unit_008F(Cpu &c,unsigned entry,unsigned) {
         require(!snapshot.pair(c,mem),"late REF alias admitted");
         st32(addr,ref);
     }
-    if (entry==236) { chain(c.r[5].w[0]); ++deliveries; }
+    if (entry==236) {
+        if (use_authored_scratch) {
+            require(pair && deliveries<28,"complete producer source at E upload");
+            const auto rgb=pair->images()[deliveries%2].subspan(deliveries/2*ng::band_bytes,ng::band_bytes);
+            require(!g_new_game_scratch.image,"previous E chain was incomplete");
+            g_new_game_scratch.image.emplace(ng::ScratchImage{{rgb.begin(),rgb.end()},scratch});
+            g_new_game_scratch.layout=authored_scene::source_stamp(1).layout;
+        }
+        chain(c.r[5].w[0]);
+        require(!g_new_game_scratch.image,"production E did not finish the scratch chain");
+        ++deliveries;
+    }
     else if (entry==239) gif::render(3,fast<std::uint8_t>(c.r[5].w[0]),c.r[6].w[0]);
     else require(entry==132 || entry==253,"unexpected DMA SDK entry");
     c.pc=c.r[31].w[0];
@@ -108,6 +123,10 @@ auto &painter=g_ordered_rgb24.painter;
 std::unique_ptr<hwc::RGB24Compositor::Source> coat_source;
 unsigned source_uploads{}, coat_jobs{};
 unsigned mode{}; // 0/1/2 packed A/B + negative; 3/4/5/6 PC band baseline, candidate, full tape, stale painter
+constexpr unsigned kWholePcCandidate=8;
+constexpr unsigned kWholePcInterrupted=9;
+constexpr unsigned kWholePcMixedReference=10, kWholePcMixed=11;
+bool compare_whole_pc{};
 
 constexpr unsigned scene_w=3200, scene_h=1800, scene_pitch=scene_w*4;
 WGPUBuffer band_readback{};
@@ -117,7 +136,7 @@ void read_packed_frontier(WGPUCommandEncoder encoder, std::span<const void *cons
     for (auto *w : work)
         wgpuCommandEncoderCopyBufferToBuffer(encoder,g_vram,*static_cast<const std::uint64_t *>(w),frontier_readback,0,4);
 }
-void check_first_band(unsigned page) {
+void seal_scene(unsigned page) {
     flush_all();
     const auto picture=hw::scene_picture({page*32u,10,1,0,0,w,h,0,false,false,721,false,true,true},true);
     require(picture.width==scene_w && picture.height==scene_h,"PC scene not admitted at the late reader");
@@ -174,10 +193,21 @@ void kick_pair(const State &s,const Vertex *v) {
                  coats[layer].mask==m.mask && coats[layer].texture_alpha==m.texture_alpha &&
                  coats[layer].alpha_nonzero==m.alpha_nonzero && coats[layer].color_clamp==m.color_clamp &&
                  coats[layer].per_pixel_blend==m.per_pixel_blend,"material changes inside pair");
+    if (compare_whole_pc) {
+        draw(s,v,2); // every actual kick reaches the production planner
+        if (mode==kWholePcInterrupted && i==1) {
+            flush_all();
+            auto target=hw::scene_attachment_for_color({unsigned(c.frame&511u)*32u,10,PSMCT24});
+            const auto witness=std::make_shared<const std::uint64_t>(address32(0,10,0,0));
+            hw::scene_position(static_cast<unsigned>(g_commands.size()));
+            require(hw::scene_append(target.generation,witness,read_packed_frontier),"intervening ordered reader");
+        }
+        return;
+    }
     if (mode>=3) {
-        if (i==1) { // after the next original TEX0/CLD
+        if (i==1 && !compare_whole_pc) { // after the next original TEX0/CLD
             depth_readers(s);
-            check_first_band(unsigned(c.frame&511u));
+            seal_scene(unsigned(c.frame&511u));
         }
         if (mode>=4 && !i) {
             flush_all();
@@ -243,23 +273,46 @@ void indexed_reader(unsigned target, unsigned psm, unsigned source_base, bool pa
     ++g_setup_generation; draw(s,v,2);
 }
 
-void production_scene_band(const RawWords &seed, const RawWords &clut, bool wide) {
+
+void require_scene_parity(const RawWords &reference,const RawWords &result,bool wide) {
+    if (reference==result) return;
+    const auto inset=wide ? scene_w/8 : 0u;
+    unsigned differences{}, single_lsb{}, other{};
+    for (unsigned y=0; y<scene_h; ++y) for (unsigned x=0; x<scene_w; ++x) {
+        const auto a=reference[y*scene_w+x], b=result[y*scene_w+x];
+        if (x<inset || x>=scene_w-inset || a>>24!=b>>24) other+=a!=b;
+        if (x<inset || x>=scene_w-inset) continue;
+        const int delta=std::max({std::abs(int(a&255)-int(b&255)),std::abs(int(a>>8&255)-int(b>>8&255)),
+                                 std::abs(int(a>>16&255)-int(b>>16&255))});
+        differences+=delta!=0;
+        single_lsb+=delta==1;
+    }
+    constexpr unsigned sample=2*scene_w+417;
+    std::fprintf(stderr,"full PC scene: %u/%u in-aperture RGB differences (%u single-LSB), %u aperture/alpha errors; (417,2) original=%06x compositor=%06x\n",
+                 differences,(scene_w-2*inset)*scene_h,single_lsb,other,reference[sample]&0xffffffu,result[sample]&0xffffffu);
+    require(false,"full PC compositor must match the original scene color");
+}
+
+void production_scene_band(const RawWords &seed, const RawWords &clut, bool wide, unsigned page=0) {
     hw::Context ctx{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kGsShader};
     require(g_pc_scene=hw::scene_init(ctx),"production scene startup");
-    constexpr unsigned page=0, zbuf=140|(1u<<24); // disjoint 24-bit depth bank
+    const auto zbuf=(page==0 ? 140u : 0u)|(1u<<24); // disjoint 24-bit depth bank
     const auto map0=g_ordered_rgb24.band_map({0,10,PSMCT24},w,32);
     const auto map1=g_ordered_rgb24.band_map({140*32,10,PSMCT24},w,32);
     require(map0 && map1 && map0!=map1 && g_ordered_rgb24.band_map({0,10,PSMCT24},w,32)==map0 &&
             g_ordered_rgb24.band_map({140*32,10,PSMCT24},w,32)==map1 &&
             !g_ordered_rgb24.band_map({0,10,PSMCT32},w,32),"immutable CT24 address maps reused only by the same bank");
+
     constexpr std::uint64_t bytes=std::uint64_t(scene_pitch)*scene_h;
     band_readback=make_buffer(bytes,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst);
     frontier_readback=make_buffer(4,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst);
     RawWords reference, reference_vram, reference_clut;
     std::uint64_t reference_rasters{};
-    for (mode=3; mode<=7; ++mode) {
-        if (wide && mode!=3 && mode!=7) continue;
+    const bool original=compare_whole_pc && original_rgb24_pair_requested();
+    for (mode=3; mode<=(compare_whole_pc ? (original ? kWholePcCandidate : kWholePcMixed) : 7u); ++mode) {
+        if (compare_whole_pc ? mode!=3 && mode<kWholePcCandidate : wide && mode!=3 && mode!=7) continue;
         require(painter.init(g_device) && painter.init_scene_pipeline(),"native color pass startup");
+        if (compare_whole_pc) require(painter.init_scene_pair_pipeline(),"pair color pass startup");
         write_state(seed,1,clut);
         hw::scene_extent(scene_w,scene_h,w,h,wide);
         gif::render_reset(); g_state={}; g_state.prmodecont=g_state.colclamp=1; g_state.texa=128;
@@ -274,18 +327,44 @@ void production_scene_band(const RawWords &seed, const RawWords &clut, bool wide
         require(hw::scene_attachment().generation,"original full clear did not own depth and color");
         s.zbuf=zbuf|(1ull<<32); s.alpha=0x8000000044ull; g_state.texa=0x8000000080ull;
         ++g_setup_generation;
+        if (compare_whole_pc) {
+            // Admit the scene independently of either backdrop leg. Both
+            // replace this marker; neither comparison injects a mid-fade read.
+            Vertex marker[]{v[0],v[0]};
+            marker[1].x+=16; marker[1].y+=16;
+            draw(g_state,marker,2); flush_all();
+        }
         st32(ng::backdrop+8,100); st32(ng::backdrop+12,std::uint32_t(-17));
         st32(ng::packet_owner,bank0); st32(ng::packet_owner+4,bank0);
         st32(ng::packet_owner+48,0); st32(ng::packet_owner+64,0);
         Cpu c{}; c.budget=1'000'000;
         set32(c.r[29],sp); set32(c.r[17],ng::packet_owner); set32(c.r[28],gp);
         require(snapshot.freeze(c,ng::Source({PS2_RAM,kRamSize})),"band A/B captured source");
-        pair.reset(); kicks=deliveries=0; band_prepared=false;
+        pair.reset(); coat_source.reset();
+        kicks=deliveries=source_uploads=coat_jobs=0; band_prepared=false;
         set32(c.r[31],0x2cdd34); set32(c.r[4],ng::packet_owner);
-        const auto submissions=g_submits, rasters=g_dispatches[kRaster];
+        const auto submissions=g_submits, rasters=g_dispatches[kRaster], native_pairs=g_native_rgb24_pairs;
+        use_authored_scratch=compare_whole_pc && mode>=kWholePcCandidate && mode!=kWholePcMixedReference;
         fmv_kick=kick_pair; gen::unit_000D(c,91,0); fmv_kick=nullptr;
+        use_authored_scratch=false;
         require(c.pc==0x2cdd34 && kicks==28 && deliveries==28 && band_prepared==(mode==4 || mode==7),"one old kick candidate only");
-        flush_all(); submit();
+        if (mode>=kWholePcMixedReference) {
+            // Match the later fade's untextured 0x46 rectangle and let the
+            // original planner batch it with the last current sprite.
+            auto fade=g_state;
+            fade.prim=0x46;
+            for (auto &p:v) { p.r=p.g=p.b=0; p.a=32; }
+            ++g_setup_generation;
+            draw(fade,v,2);
+        }
+        flush_all();
+        if (compare_whole_pc) {
+            require(g_dispatches[kRaster]==rasters && g_native_rgb24_pairs==native_pairs,"cut must not commit during intake");
+            if (mode>=kWholePcMixedReference) require(g_commands.back().pipeline==kRaster && g_commands.back().primitives==2,
+                "the last current must share the actual raster with the separate fade");
+            seal_scene(page);
+        }
+        submit();
         const auto count=g_dispatches[kRaster]-rasters;
         require(g_submits-submissions==1,"old-band replacement added a submit");
         RawWords color(scene_w*scene_h);
@@ -309,6 +388,28 @@ void production_scene_band(const RawWords &seed, const RawWords &clut, bool wide
         require(mapped==WGPUMapAsyncStatus_Success,"scene band readback");
         std::memcpy(color.data(),wgpuBufferGetConstMappedRange(band_readback,0,bytes),bytes);
         wgpuBufferUnmap(band_readback);
+        if (compare_whole_pc) {
+            indexed_reader(0x1f0,PSMCT24,scratch,false);
+            indexed_reader(0x1f1,PSMT4HL,0x3600,true);
+            RawWords vram,palette; unsigned scale{}; read_state(vram,scale,palette);
+            require(scale==1 && palette.size()==512,"full pair packed readback");
+            if (mode==3 || mode==kWholePcMixedReference) {
+                require(count>=kicks && g_native_rgb24_pairs==native_pairs,"all original rasters in the PC reference");
+                reference_rasters=count;
+                reference=std::move(color); reference_vram=std::move(vram); reference_clut=std::move(palette);
+            } else {
+                const unsigned retired=mode==kWholePcMixed ? 26u : mode==kWholePcCandidate && !original ? 28u : 0u;
+                require(count+retired==reference_rasters && !g_ordered_rgb24.size && g_native_rgb24_pairs-native_pairs==bool(retired),
+                        "terminal pair admission or ordered-reader refusal");
+                require(vram==reference_vram && palette==reference_clut,"full PC pair changed packed VRAM, CLUT or late readers");
+                require_scene_parity(reference,color,wide);
+                std::printf("PASS full PC pair page=%u wide=%u: exact RGBA8 + 4 MiB CT24 and CLUT; %s, one submit\n",page,unsigned(wide),
+                    retired==28 ? "28 raster -> three packed jobs and one PC publication" :
+                    retired==26 ? "26 raster retired; last pair and mixed fade original" :
+                    original ? "QA original preserved raster" : "ordered reader refused native cut");
+            }
+            continue;
+        }
         indexed_reader(0x1f1,PSMT4HL,0x3600,true);
         RawWords vram,palette; unsigned scale{}; read_state(vram,scale,palette);
         if (mode==3) {
@@ -376,13 +477,22 @@ int run(const char *template_filename) {
     }
     build_tables(); require(init(Mode::primary) && g_scale==1,"headless canonical device");
     require(painter.init(g_device),"native compositor startup");
-    // Isolate palette slot ownership in this fixture, not unrelated CLUT reuse.
-    g_dec_on=false;
+    // The sealed runtime cut uses production decode and palette admission.
+    // The older isolated packed controls still need one physical slot per CLD.
+    if (!compare_whole_pc) g_dec_on=false;
     RawWords seed(kMemorySize/4), clut(512), map(w*h);
     for(unsigned i=0;i<seed.size();++i) seed[i]=0x804f5bdfu ^ (i*0x10203u);
     for(unsigned i=0;i<clut.size();++i) clut[i]=0x90ff0000u+i;
     constexpr unsigned indexed=0x3600;
     seed[address32(indexed,1,0,0)/4]=0x80000000u;
+    if (compare_whole_pc) {
+        st32(ng::backdrop,4096); st32(ng::backdrop+4,4096);
+        st32(ng::backdrop+16,0x518f74);
+        st32(sp+64,0x2d3c7c);
+        production_scene_band(seed,clut,true);
+        production_scene_band(seed,clut,false,140);
+        return 0;
+    }
     layout=make_buffer(map.size()*4,WGPUBufferUsage_Storage|WGPUBufferUsage_CopyDst);
     for (unsigned page:{0u,140u}) for (unsigned controls:{0u,1u}) {
         for(unsigned y=0;y<h;++y) for(unsigned x=0;x<w;++x) map[y*w+x]=address32(page*32u,10,x,y)/4;
@@ -457,7 +567,8 @@ int run(const char *template_filename) {
 }
 }
 int main(int argc,char **argv) {
-    if(argc!=2) return 2;
+    if(argc!=2 && !(argc==3 && std::string_view(argv[2])=="--pc-pair-parity")) return 2;
+    ps2::gs::gpu::compare_whole_pc=argc==3;
     try { return ps2::gs::gpu::run(argv[1]); }
     catch(const std::exception &e) { std::fprintf(stderr,"FAIL: %s\n",e.what()); return 1; }
 }

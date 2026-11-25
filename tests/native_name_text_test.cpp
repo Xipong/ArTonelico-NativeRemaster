@@ -11,6 +11,18 @@ std::vector<std::array<unsigned,3>> font_calls;
 void capture_name_font(Cpu &c){font_calls.push_back({c.r[5].w[0],c.r[6].w[0],c.r[31].w[0]});}
 Cpu captured_name_entry{};unsigned captured_prefix{};
 void capture_name_entry(Cpu &c){if(c.r[5].w[0]==0x417810){captured_name_entry=c;captured_prefix=ld32(packet_context)-packets;}}
+bool yield_name_flush=false;
+unsigned name_flushes{};
+namespace gen {
+void fixture_name_flush(Cpu &c,unsigned entry) {
+    check(entry==259 && c.r[31].w[0]==0x116588 && c.r[4].w[0]==packet_context && ld32(packet_context+48),
+          "wrong native speaker flush or no preceding chrome");
+    ++name_flushes;
+    st32(packet_context+48,0);
+    for(unsigned r:{4u,5u,6u,7u})c.r[r].d[0]=0;
+    c.pc=yield_name_flush?0x106980:c.r[31].w[0];
+}
+}
 struct Pass {unsigned end,x,y,rgba;};
 std::vector<Pass> passes;
 Cpu captured_pass{};std::vector<name::Draw> captured_draws;
@@ -37,12 +49,20 @@ Cpu named(unsigned id,unsigned tail,unsigned anchor){
     Cpu c{};baseline(c);c.r[29].w[0]=SP;c.r[17].w[0]=SLOT+16;
     c.r[22].w[0]=packet_context;c.pc=0x13fea0;
     std::vector<std::uint8_t> slots(g_ram+SLOT,g_ram+SLOT+5*480);
-    dispatch(c,0,0);
+    for(unsigned n=0;n<8 && c.pc!=SENTINEL;++n) {
+        if(c.pc==0x106980) {check(yield_name_flush,"unexpected name flush suspension");c.pc=c.r[31].w[0];}
+        dispatch(c,0,0);
+    }
     check(c.pc==SENTINEL && c.r[29].w[0]==SP+128,"named original continuation/frame");
     check(std::equal(slots.begin(),slots.end(),g_ram+SLOT),"slot/name/tail/lifetime mutation");return c;
 }
 std::vector<std::uint8_t> packet(){return {g_ram+packets,g_ram+ld32(packet_context)};}
 void setup_packets(const ui::Target &t){prepare_cache(t);st8(0xa76fb2,0);st8(0xa76fb3,0);}
+bool speaker_glyph(char32_t cp,::at1::native_ui::LabelGlyph &glyph) {
+    if(!menu_draw_fixture::raster(cp,glyph)) return false;
+    if(cp!=U' ') glyph.advance=40+int(cp%9);
+    return true;
+}
 void verify_outline(const std::vector<std::uint8_t> &bytes,unsigned prefix,unsigned count,unsigned id){
     check(passes.size()==9,"outline did not complete exactly nine native draws");
     constexpr int xy[][2]={{-1,-1},{0,-1},{1,-1},{-1,0},{1,0},{-1,1},{0,1},{1,1},{0,0}};
@@ -76,7 +96,7 @@ void verify_outline(const std::vector<std::uint8_t> &bytes,unsigned prefix,unsig
 }
 
 int main(int argc,char **argv){try{
-    check(argc==3||argc==4,"ELF UI-PACKAGE [viola|none|subset|unchanged|fixed|disabled]");auto elf=at1_text::read_file(argv[1],16u<<20);
+    check(argc==3||argc==4,"ELF UI-PACKAGE [viola|campaign|none|subset|unchanged|fixed|disabled]");auto elf=at1_text::read_file(argv[1],16u<<20);
     auto ph=at1_text::word(elf,28),count=elf[44]|(unsigned(elf[45])<<8);
     for(unsigned i=0;i<count;++i){auto at=ph+32*i;if(at1_text::word(elf,at)!=1)continue;
         auto off=at1_text::word(elf,at+4),va=at1_text::word(elf,at+8),n=at1_text::word(elf,at+16);
@@ -94,8 +114,14 @@ int main(int argc,char **argv){try{
         font.proportional=false;at1_text::attempted=true;at1_text::config.mode=Mode::present;
         at1_text::config.targets.emplace_back();at1_text::config.blob.assign(16,0);
     }
-    check(ui::configure(argv[2],elf,config_mode,font,why),why.c_str());
-    check(name::configure(argv[2],elf,config_mode,font,why),why.c_str());
+    if (!ui::configure(argv[2],elf,config_mode,font,why)) throw std::runtime_error(why);
+    if (!name::configure(argv[2],elf,config_mode,font,why)) throw std::runtime_error(why);
+    if (config_case=="campaign") {
+        const auto translated=std::count_if(name::state.rows.begin(),name::state.rows.end(),[](auto &r){return !r.target.empty();});
+        check(ui::state.targets.size()>4096 && ui::state.configured && name::state.configured &&
+              translated==11 && name::state.descriptor.size()==11*48,"campaign must admit exact eleven source-bound names");
+        std::cout<<"PASS boot admission UI="<<ui::state.targets.size()<<" names="<<translated<<'\n';return 0;
+    }
     const bool viola=config_case=="viola";
     if(!config_case.empty()&&!viola){
         const auto translated=std::count_if(name::state.rows.begin(),name::state.rows.end(),[](auto &r){return !r.target.empty();});
@@ -149,6 +175,44 @@ int main(int argc,char **argv){try{
         check(std::equal(original_template.begin(),original_template.end(),g_ram+P),"original body/name/tail template altered");
         check(captured_prefix==prefix && russian.size()>prefix && std::equal(japanese.begin(),japanese.begin()+prefix,russian.begin()),"body/name-frame packets changed");
         if(tail==2||tail==3||tail==5)check(std::equal(japanese.end()-80,japanese.end(),russian.end()-80),"tail packet changed");
+        if(tail==2) {
+            using namespace menu_draw_fixture;
+            const auto fill=passes.back();
+            restore();setup_packets(t);
+            const auto before_flush=name_flushes;
+            yield_name_flush=anchor!=0;
+            native::install(submit,nullptr);ui::label_font=speaker_glyph;
+            rasterized.clear();font_calls.clear();
+            auto before=menu_draw_fixture::draws;auto claimed=name::stats.native_draws;
+            named(row.id,tail,anchor);
+            check(menu_draw_fixture::draws==before+1 && presented.raster_scale==4 && passes.empty(),
+                  "translated speaker must emit one high-density native canvas instead of nine guest draws");
+            check(name::stats.native_draws==claimed+1 && rasterized==row.text && font_calls.empty() &&
+                  name_flushes==before_flush+1,"native name changed translated glyphs, skipped chrome flush or used legacy font");
+            check(presented.x==int(fill.x/16)-1728 && presented.y==int(fill.y/16)-1824+2,
+                  "native outline moved from the original fixed16 name anchor");
+            const auto rgb=[](unsigned c){return (c*255+64)/128;};
+            const auto tint=rgb(fill.rgba&255)|(rgb(fill.rgba>>8&255)<<8)|(rgb(fill.rgba>>16&255)<<16);
+            const auto opacity=fill.rgba>>24;
+            check(std::count(presented.rgba.begin(),presented.rgba.end(),opacity<<24|0xffffff)>0 &&
+                  std::count(presented.rgba.begin(),presented.rgba.end(),opacity<<24|tint)>0 &&
+                  std::all_of(presented.rgba.begin(),presented.rgba.end(),[=](auto p){return (p>>24)<=opacity;}),
+                  "native halo/fill lost TIM-derived color or live opacity");
+            auto pixels=packet();
+            check(pixels.size()==prefix+80 && std::equal(japanese.begin(),japanese.begin()+prefix,pixels.begin()) &&
+                  std::equal(japanese.end()-80,japanese.end(),pixels.end()-80),"native speaker altered adjacent chrome/tail packets");
+            if(row.id==1) {
+                // Reject exactly the native raster: resume the ordinary call
+                // ABI, keep the accepted translation, do not retry submission.
+                restore();setup_packets(t);accept=false;
+                const auto before=menu_draw_fixture::draws;
+                named(row.id,tail,anchor);
+                check(menu_draw_fixture::draws==before+1 && packet()==russian,"renderer refusal changed translated fallback packets");
+                accept=true;
+            }
+            yield_name_flush=false;
+            native::install(nullptr,nullptr);ui::label_font=ui::bundled_label_glyph;
+        }
         last_id=row.id;last_source=row.source;
         ++cases;
     }
@@ -222,6 +286,24 @@ int main(int argc,char **argv){try{
         check(ui::stats.draws==draws+1 && name::state.draws.empty(),"ordinary UI string acquired name layers");return packet();};
     auto plain=ordinary(Mode::observe_only);auto unchanged=ordinary(Mode::present);
     check(plain==unchanged,"name styling contaminated ordinary UI glyphs/packets");
+    {
+        using namespace menu_draw_fixture;
+        restore();setup_packets(target(0x9b1ca0));name::state.mode=Mode::present;
+        native::install(submit,nullptr);ui::label_font=speaker_glyph;
+        ui::parse_label_edits("AT1-NATIVE-LABELS-1\nspeaker.1=Герой\nspeaker.10=AAAAAAAAAAAAAAAAAAAAA\n");
+        auto before=menu_draw_fixture::draws;rasterized.clear();named(1,2,0);
+        check(menu_draw_fixture::draws==before+1 && rasterized==U"Герой" && passes.empty(),
+              "speaker edit did not reach the authenticated canvas");
+        restore();setup_packets(target(0x9b1d28));rasterized.clear();named(10,2,1);
+        check(menu_draw_fixture::draws==before+2 && rasterized.starts_with(U"AAAAAAAAAAAAAAAAAAAAA") &&
+              rasterized.ends_with(name::state.rows[9].text) && passes.empty(),
+              "overlong speaker edit did not fall back to accepted native translation");
+        restore();setup_packets(target(0x9b1ca0));name::state.mode=Mode::observe_only;
+        rasterized.clear();named(1,2,0);
+        check(menu_draw_fixture::draws==before+2 && rasterized.empty() && passes.empty(),"speaker edit escaped the translated owner's mode");
+        ui::label_edits={};ui::label_font=ui::bundled_label_glyph;native::install(nullptr,nullptr);
+        name::state.mode=Mode::present;
+    }
     // Exact one-pixel ink bounds; a changed font must be rejected, not cropped
     // or silently replaced with another face/advance.
     auto ink=[](unsigned x,unsigned y){Tile t{};t[y*12+x/2]=15<<((x%2)*4);return t;};

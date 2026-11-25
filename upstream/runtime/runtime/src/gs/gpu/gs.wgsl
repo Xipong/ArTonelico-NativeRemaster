@@ -1832,7 +1832,12 @@ fn raster_pixel_span(first: u32, end: u32, x: i32, y: i32, k: u32, px: f32, py: 
 }
 
 fn raster_pixel(tile: u32, x: i32, y: i32, k: u32, px: f32, py: f32, native: bool) {
-    raster_pixel_span(data[tile + 1u], data[tile + 3u], x, y, k, px, py, native);
+    var first = data[tile + 1u];
+    let end = data[tile + 3u];
+    // A native buffer clear already committed ordinal zero at this command
+    // frontier. A tile can begin with a later primitive, so check the ID.
+    if (prm(18u) != 0u && first < end && tile_primitive(prm(4u), first) == 0u) { first += 1u; }
+    raster_pixel_span(first, end, x, y, k, px, py, native);
 }
 
 @compute @workgroup_size(TILE, TILE)

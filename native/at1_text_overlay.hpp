@@ -37,7 +37,7 @@ void report();
 bool observe(Cpu &cpu, std::uint32_t guest_pc);
 Counters counters();
 struct NativeGlyphMetrics { int advance{}, ink_right{}; };
-// Shared exact private-font path; Russian, printable ASCII and Western ellipsis,
+// Shared exact private-font path; Russian, printable ASCII, ellipsis and №,
 // never authored PUA/fullwidth. Retail Japanese 8163 remains entirely native.
 // Proportional virtual-domain tiles share a one-texel pen inset (supports j=-1's
 // bearing without clipping); advances stay GDI, ink_right includes the inset.
@@ -45,8 +45,19 @@ struct NativeGlyphMetrics { int advance{}, ink_right{}; };
 bool rasterize_translated_glyph(char32_t scalar, const NativeFontConfig &font, Tile &out, std::string &error, NativeGlyphMetrics *metrics = nullptr);
 std::uint16_t translated_ascii_cp932(char32_t scalar); // F040..F09F, skips F07F
 // Additive shared wire mapping; old ASCII/Russian APIs retain their exact domain.
-std::uint16_t translated_glyph_cp932(char32_t scalar); // adds U+2026 -> F0A0
+std::uint16_t translated_glyph_cp932(char32_t scalar); // U+2026 -> F0A0, U+2116 -> F0A1
 char32_t translated_glyph_scalar(std::uint16_t pair); // 0 for original/unowned
+// Only after the caller has authenticated the complete source choice C-string.
+// A nonempty edge is immutable in both the package and the loose text editor.
+struct ChoiceLiteral {
+    std::uint8_t prefix{}, suffix{}; // source byte counts (not including NUL)
+    char digit{};
+    explicit operator bool() const { return prefix || suffix; }
+    std::size_t wire_prefix() const { return prefix*2u; }
+    std::size_t wire_suffix() const { return suffix*2u; }
+    bool matches(std::span<const std::uint8_t> target) const;
+};
+ChoiceLiteral choice_literal(std::span<const std::uint8_t> source);
 bool rasterize_russian(char32_t scalar, const NativeFontConfig &font, Tile &out, std::string &error, NativeGlyphMetrics *metrics = nullptr);
 // Explicit legacy technical-test-only rasterizer. configure(V2) never calls it.
 bool rasterize_russian(char32_t scalar, Tile &out, std::string &error);

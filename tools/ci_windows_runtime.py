@@ -189,7 +189,7 @@ def compile_and_package(src, work, out, elf, head, sdk, workspace, jobs, timings
                 json.dump(result,stream,indent=2);stream.write('\n')
         current=nxt
     for stage, receipt_name in NATIVE_TRANSFORMS:
-        if stage in ('fastboot','dialogue_pointer','pointer','recipe_pointer','menu_keyboard','battle_pointer'):
+        if stage in ('fastboot','dialogue_pointer','pointer','recipe_pointer','menu_keyboard','battle_pointer','save_backgrounds'):
             api(stage, receipt_name, **({'desktop_modal':True} if stage in ('pointer','recipe_pointer') else {}))
         else:
             bound(stage)

@@ -505,6 +505,7 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
         // legacy startup overlay/banner; the runtime's F1 debug menu stays available.
         {L"PS2_PLAYER_MENU", L"0"}};
     p.environment[L"PS2_PLAYER_LANGUAGE"] = p.language;
+
     const W walls = settings.count(L"wall_textures") ? settings[L"wall_textures"] : L"original";
     require(walls == L"original" || walls == L"installed", "wall_textures must be original or installed");
     if (p.textures.empty() && !diagnostics.textures_override && !sources) {
@@ -697,6 +698,9 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
             p.environment[wide(key)]=wide(value);
         }
     }
+    // An explicit manifest owns both original and replacement choices. A
+    // standalone pack picker cannot change either one on the next launch.
+    p.environment[L"PS2_PLAYER_MANIFEST_OWNS_PACKS"] = sources ? L"1" : L"0";
     p.args = {p.runner, p.boot_elf, L"--disc", p.disc_layout, L"--window", L"--memcard", p.card, L"--game-dir", p.data, L"--no-record"};
     p.environment[L"PS2_PC_DEFAULT_CARD"] = L"1";
     p.environment[L"PS2_AT1_NATIVE_BATTLE_NUMBERS"] = L"1";

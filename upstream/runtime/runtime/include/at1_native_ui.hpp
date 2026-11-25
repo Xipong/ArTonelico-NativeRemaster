@@ -300,13 +300,18 @@ inline HighInkBounds high_ink_bounds(const HighGlyph &glyph) {
 
 // Shared source-bound PC label painter. Geometry is in logical source units;
 // four samples per logical pixel is ink density, not a render-percent override.
-enum class LabelRole { menu_item, setting_value, actor_name };
+enum class LabelRole { menu_item, setting_value, actor_name, inventory_translation, speaker_name };
 struct LabelStyle { int cell, baseline; bool centered; };
+inline constexpr unsigned label_glyph_limit(LabelRole role) {
+    return role==LabelRole::inventory_translation?48u:21u;
+}
 inline constexpr LabelStyle label_style(LabelRole role) {
     switch (role) {
     case LabelRole::menu_item: return {18,14,false};
+    case LabelRole::inventory_translation: return {18,14,false};
     case LabelRole::setting_value: return {16,13,true};
     case LabelRole::actor_name: return {18,14,false};
+    case LabelRole::speaker_name: return {24,0,false}; // authored tile top, not a UI baseline
     }
     return {};
 }
@@ -317,17 +322,21 @@ struct LabelGlyph {
 };
 using LabelRaster = bool (*)(char32_t, LabelGlyph &);
 inline bool paint_label(std::u32string_view text, LabelRole role, int x16, int y16, ui_coordinates::source::Rect clip,
-                        std::uint32_t rgb, unsigned opacity, LabelRaster raster, Canvas &out) {
+                        std::uint32_t rgb, unsigned opacity, LabelRaster raster, Canvas &out, int fixed_cell16=0) {
     namespace source = ui_coordinates::source;
-    constexpr int max_glyphs=21, unit=96, scale=4, sample=unit/scale;
-    const auto style=label_style(role);
-    if (!raster || !style.cell || text.empty() || text.size()>max_glyphs || rgb>0xffffff || opacity>128 ||
+    constexpr int unit=96, scale=4, sample=unit/scale;
+    auto style=label_style(role);
+    // A fixed source cell sets both the em and pen step; outline metrics still
+    // position/shape the ink within it. Other roles remain proportional.
+    if (fixed_cell16<0 || fixed_cell16>unit*16 || fixed_cell16%16) return false;
+    if (fixed_cell16) style.cell=fixed_cell16/16;
+    if (!raster || !style.cell || text.empty() || text.size()>label_glyph_limit(role) || rgb>0xffffff || opacity>128 ||
         clip.left<0 || clip.top<0 || clip.right>source::width || clip.bottom>source::height ||
         clip.left>=clip.right || clip.top>=clip.bottom || x16<0 || x16>=source::width*16 ||
         y16<0 || y16>=source::height*16) return false;
     if (!opacity) { out={};return true; }
     struct Placed { LabelGlyph glyph; int x,y; };
-    std::array<Placed,max_glyphs> placed;
+    std::array<Placed,label_glyph_limit(LabelRole::inventory_translation)> placed;
     unsigned count=0;
     int pen=0,min_x=unit*source::width,min_y=unit*source::height,max_x=0,max_y=0;
     for (const auto ch : text) {
@@ -337,12 +346,12 @@ inline bool paint_label(std::u32string_view text, LabelRole role, int x16, int y
         const auto &b=glyph.ink;
         if (b.x0<b.x1 && b.y0<b.y1) {
             if (b.x0<0 || b.x1>unit || b.y0<0 || b.y1>unit) return false;
-            const int y=y16*(unit/16)+style.baseline*unit-glyph.baseline*style.cell;
+            const int y=y16*(unit/16)+(role==LabelRole::speaker_name ? 0 : style.baseline*unit-glyph.baseline*style.cell);
             min_x=std::min(min_x,pen+b.x0*style.cell); max_x=std::max(max_x,pen+b.x1*style.cell);
             min_y=std::min(min_y,y+b.y0*style.cell); max_y=std::max(max_y,y+b.y1*style.cell);
             placed[count++]={glyph,pen,y};
         }
-        pen+=std::max(unit,glyph.advance*style.cell);
+        pen+=fixed_cell16 ? style.cell*unit : std::max(unit,glyph.advance*style.cell);
     }
     if (!count) { out={};return true; }
     const int anchor=x16*(unit/16)-(style.centered?(min_x+max_x)/2:0);
@@ -368,6 +377,46 @@ inline bool paint_label(std::u32string_view text, LabelRole role, int x16, int y
                 pixel=std::max(pixel,a?rgb|(((a*opacity+7)/15)<<24):0u);
             }
         }
+    }
+    out=std::move(next);
+    return true;
+}
+
+// One source-bound name plate: keep the authentic 1px white ring and the
+// TIM-derived fill, then fade the complete ink once. The undilated fill is
+// the ordinary high-outline label canvas. Do not grow the authored header.
+inline bool outline_name(Canvas &out, ui_coordinates::source::Rect clip, unsigned opacity) {
+    constexpr int radius=1, scale=4;
+    if(!valid(out) || out.raster_scale!=scale || out.glyph_mode || opacity>128 ||
+       out.x-radius<clip.left || out.y-radius<clip.top ||
+       out.x+int(out.width)+radius>clip.right || out.y+int(out.height)+radius>clip.bottom) return false;
+    Canvas next{out.x-radius,out.y-radius,out.width+2*radius,out.height+2*radius,{},scale};
+    const int stride=int(next.width)*scale, old_stride=int(out.width)*scale;
+    const int old_rows=int(out.height)*scale;
+    next.rgba.resize(std::size_t(stride)*next.height*scale);
+    if(!valid(next)) return false;
+    for(int y=0;y<old_rows;++y) for(int x=0;x<old_stride;++x) {
+        const auto fill=out.rgba[y*old_stride+x];
+        if(!(fill>>24)) continue;
+        for(int dy=0;dy<=2;++dy) for(int dx=0;dx<=2;++dx) {
+            auto &sample=next.rgba[(y+dy*scale)*stride+x+dx*scale];
+            sample=std::max(sample,(fill&0xff000000u)|0x00ffffffu);
+        }
+    }
+    for(int y=0;y<int(next.height)*scale;++y) for(int x=0;x<stride;++x) {
+        auto &sample=next.rgba[y*stride+x];
+        const unsigned bound=sample>>24;
+        if(!bound) continue;
+        const int sx=x-scale,sy=y-scale;
+        const auto fill=sx>=0 && sx<old_stride && sy>=0 && sy<old_rows ? out.rgba[sy*old_stride+sx] : 0;
+        const unsigned a=fill>>24;
+        // The outline owns the outer coverage; colour occupies the fraction
+        // of that coverage measured by the undilated glyph stencil.
+        unsigned rgb=0;
+        for(unsigned shift=0;shift<24;shift+=8)
+            rgb|=(((fill>>shift&255)*a+255*(bound-a)+bound/2)/bound)<<shift;
+        const auto alpha=(bound*opacity+64)/128;
+        sample=alpha ? rgb|(alpha<<24) : 0;
     }
     out=std::move(next);
     return true;

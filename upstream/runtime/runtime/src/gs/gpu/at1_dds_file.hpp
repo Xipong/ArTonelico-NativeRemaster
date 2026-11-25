@@ -42,16 +42,37 @@ public:
     // partial destination bytes: never publish it before this method succeeds.
     void read_base(std::span<std::uint32_t> destination) {
         static_assert(std::endian::native==std::endian::little,"native DDS words require little endian");
-        detail::require(!consumed_,"DDS base level already consumed");
         detail::require(destination.size_bytes()==layout_.bytes,"DDS destination size");
-        consumed_=true;
+        begin_base();
         read_exact(destination.data(),layout_.bytes);
+        verify_extent();
+    }
+    // Visit an oversized candidate without allocating final storage. An early
+    // false only rejects; a match requires every byte and a stable file extent.
+    template<class Visit>
+    bool visit_base(const Visit &visit) {
+        begin_base();
+        std::array<char,64u<<10> chunk;
+        for (std::size_t offset=0;offset<layout_.bytes;) {
+            const auto n=std::min(chunk.size(),layout_.bytes-offset);
+            read_exact(chunk.data(),n);
+            if (!visit(offset,std::span(chunk).first(n))) return false;
+            offset+=n;
+        }
+        verify_extent();
+        return true;
+    }
+private:
+    void begin_base() {
+        detail::require(!consumed_,"DDS base level already consumed");
+        consumed_=true;
+    }
+    void verify_extent() {
         // The extent belongs to this opened file, not a separate path stat.
         // Also detect truncation/growth of mip bytes that were not consumed.
         stream_.seekg(0,std::ios::end);
         detail::require(bool(stream_) && stream_.tellg()==extent_,"DDS extent changed during read");
     }
-private:
     std::ifstream stream_;
     std::uint64_t &delivered_bytes_;
     Layout layout_{};

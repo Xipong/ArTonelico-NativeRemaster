@@ -1,5 +1,8 @@
 // Native PC scene rendering, ordered with canonical GPU graphics commands.
 #include "hwdraw.hpp"
+#include "scene_bank_copy.hpp"
+#include "scene_feedback_apron.hpp"
+#include "at1_battle_numbers.hpp"
 #include "at1_native_ui_bridge.hpp"
 #include "at1_window_ui.hpp"
 #include "sprite_texture_bounds.hpp"
@@ -773,7 +776,7 @@ struct Gen {
 };
 
 struct LOp {
-    enum Kind { Draw, Copy, SceneSeal, SceneCanvas, OwnedImport, OwnedExport, Authored } kind = Draw;
+    enum Kind { Draw, Copy, SceneSeal, SceneCanvas, OwnedImport, OwnedExport, Authored, Absorbed } kind = Draw;
     std::uint32_t after = 0;
     Gen *g = nullptr, *src = nullptr;
     NativeEffect native_effect{}; // independent of feedback/retained-bank source
@@ -837,6 +840,8 @@ struct Scene {
     bool non_movie_source = false;
     Pg color_pages, depth_pages;
     std::unique_ptr<Gen> gen;
+    scene_feedback_apron::Pending feedback_apron;
+    std::vector<scene_feedback_apron::Pending> completed_aprons;
     const char *reason = "no full clear";
     std::uint32_t culprit[6] = {};
     std::uint64_t boundary = 0;
@@ -853,6 +858,12 @@ struct Scene {
     WGPUTexture canvas_scratch = nullptr;
     WGPUTextureView canvas_view = nullptr;
     std::uint32_t canvas_w = 0, canvas_h = 0;
+    bool prepared_color() const {
+        // Valid work starts with a complete overwrite. With a confirmed wide
+        // source scanning the other bank, even a clear-only bank has valid RGB.
+        return valid && widescreen && prepared_back_bank && non_movie_source &&
+            !(triangles || sprites || canvases);
+    }
     bool classic_bank(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm) const {
         return !widescreen && logical_w == 640 && logical_h == 448 && bw == 10 && psm == 1 && (bp == 0 || bp == 0x1180);
     }
@@ -868,10 +879,11 @@ struct DeferredScene {
     bool awaiting_source = false; // ordered bank switch preceded the next source token
     bool classic_title = false, title_fresh = false, title_unshown = false;
     bool classic_gameplay = false, classic_overwrite = false;
+    bool prepared_color = false;
     bool owned() const { return boundary || awaiting_source; }
     void invalidate() {
         boundary = 0;
-        awaiting_source = classic_title = title_fresh = title_unshown = classic_gameplay = classic_overwrite = false;
+        awaiting_source = classic_title = title_fresh = title_unshown = classic_gameplay = classic_overwrite = prepared_color = false;
     }
 } SD, SD2;
 auto retained_scenes() { return std::array{&SD, &SD2}; }
@@ -1218,6 +1230,7 @@ bool used_rect(const std::uint32_t *s, const UsedTex &u, Rect &out) {
 }
 
 void scene_refuse(const char *reason) {
+    SC.feedback_apron = {};
     if (LV.fringe_lifetime != UINT64_MAX) ++LV.fringe_lifetime;
     scene_portrait_discard(PortraitDiscard::Current); // separately owned pictures survive a current-target refusal
     SC.valid = false;
@@ -1759,7 +1772,7 @@ static void prepare_scene_pipelines(bool parallel) {
     enum class Blend : std::uint32_t {
         Opaque, SourceOver = 0x44, AddSource = 0x48, AddFix = 0x68, ReverseSource = 0x42, ReverseFix = 0x62,
     };
-    enum class Source { Stock, Rgba8, SnapshotRgba8 };
+    enum class Source { Stock, Rgba8, SnapshotRgba8, LocalizedTitleRgba8 };
     enum class Depth : std::uint32_t { Always = 1, GreaterEqual = 2 };
     enum class WriteZ { Masked, Always, AlphaFailDepthOnly };
     struct Material { Blend blend; Source source; Depth depth; WriteZ write = WriteZ::Masked; };
@@ -1773,6 +1786,7 @@ static void prepare_scene_pipelines(bool parallel) {
         {Blend::Opaque, Source::Stock, Depth::Always, WriteZ::Always},
         {Blend::SourceOver, Source::Stock, Depth::GreaterEqual, WriteZ::AlphaFailDepthOnly},
         {Blend::ReverseFix, Source::Stock, Depth::GreaterEqual}, // FIX subtractive material; live DX12 cold miss
+        {Blend::AddSource, Source::LocalizedTitleRgba8, Depth::Always}, // first localized title sprite
     };
     struct Job { Look look; bool depth_only; std::uint32_t key; };
     std::array<Job, std::size(profile) * 3> jobs{};
@@ -1784,6 +1798,7 @@ static void prepare_scene_pipelines(bool parallel) {
         jobs[count++] = {look, depth_only, key};
     };
     for (const auto &m : profile) {
+        if (m.source == Source::LocalizedTitleRgba8 && !g_gpu.ctx->localized_title_rgba8) continue;
         std::uint32_t setup[40]{};
         setup[0] = 512u | 2048u; // ZTE, COLCLAMP
         if (m.blend != Blend::Opaque) setup[0] |= 8u; // ABE
@@ -2080,6 +2095,7 @@ void scene_reset() {
     authored_scene::invalidate_layout();
     live::scene_portrait_discard(live::PortraitDiscard::All);
     live::scene_mirrors.clear();
+    live::SC.completed_aprons.clear();
     for (auto *scene : live::retained_scenes()) scene->invalidate();
     live::SC.last_wide_source = 0;
     live::SC.last_classic_title = 0;
@@ -2090,7 +2106,7 @@ void scene_reset() {
 
 static bool scene_has_content() {
     using namespace live;
-    return SC.triangles || (SC.classic_raster_source && SC.classic_overwrite) ||
+    return SC.triangles || SC.prepared_color() || (SC.classic_raster_source && SC.classic_overwrite) ||
         ((SC.non_movie_source || SC.classic_title) && (SC.sprites || SC.canvases));
 }
 
@@ -2131,6 +2147,7 @@ static void scene_retain_work(bool reusable, bool awaiting_source = false, bool 
     slot->title_unshown = SC.title_unshown;
     slot->classic_gameplay = classic_gameplay;
     slot->classic_overwrite = SC.classic_raster_source && SC.classic_overwrite;
+    slot->prepared_color = SC.prepared_color();
 }
 
 void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h, bool widescreen) {
@@ -2155,17 +2172,18 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
         // Keep proven color banks and the active bank's working depth.
         const bool gameplay = SC.last_classic_gameplay && SC.last_classic_gameplay == SC.boundary;
         const bool working_classic_bank = gameplay && SC.classic_bank(SC.fbp, SC.fbw, SC.fpsm);
+        const bool working_wide_depth = SC.wide_scanout && SC.depth;
         const bool reusable = SC.wide_scanout || SC.classic_scanout || gameplay;
         if (!reusable) for (auto *scene : retained_scenes()) scene->invalidate();
         if (SC.gen && SC.valid && SC.boundary && (reusable || !SC.scanning_current)) {
             if (reusable && !SC.scanning_current && SC.selection && SC.selection != SC.gen.get() &&
-                (SC.prepared_back_bank || !scene_has_content() || working_classic_bank) &&
+                (SC.prepared_back_bank || working_wide_depth || !scene_has_content() || working_classic_bank) &&
                 (!gameplay || working_classic_bank)) {
                 // The other bank still owns scanout. Keep the initialized
                 // color AND depth for ordered work on this prepared bank,
-                // even if some scene draws have already arrived. It can
-                // receive more draws before the flip; a color-only snapshot
-                // here would invalidate on that next legitimate write.
+                // even if it opened after the previous seal, with no switch
+                // from active work. A first batch is not the end of the bank:
+                // a color-only snapshot here would lose later draws and Z tests.
                 SC.prepared_back_bank = true;
                 SC.selection = nullptr;
                 return;
@@ -2202,6 +2220,7 @@ bool scene_mirror_upload(Gen &g, const Rect &rect, const std::uint32_t *u,
 void scene_writer(std::uint64_t lo, std::uint64_t hi, std::uint32_t psm, const std::uint32_t *upload,
                   SceneUploadParams params) {
     using namespace live;
+    if (hi > lo) SC.feedback_apron = {};
     if (hi <= lo || (!SC.valid && !SD.owned() && !SD2.owned())) return;
     const Rect rect = upload && params && psm == 1 ? scene_ct24_upload(upload) : Rect{};
     const Pg writes = rect.empty() ? pages_bytes(lo, hi) : scene_pages(upload[0], upload[1], psm, rect);
@@ -2497,11 +2516,17 @@ void scene_end_uploads() {
 }
 
 SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
-                         std::uint32_t param_offset, std::uint64_t lo, std::uint64_t hi) {
+                         std::uint32_t param_offset) {
     using namespace live;
-    // The canonical write can also invalidate an older completed buffer.
-    for (auto *scene : retained_scenes())
-        if (scene->owned() && (pages_bytes(lo, hi) & scene->color_pages).any()) scene->invalidate();
+    // The canonical writer can reach a retained bank through a physical
+    // alias, but only where its scissored write actually reaches GS pages.
+    if (SD.owned() || SD2.owned()) {
+        Pg writes;
+        native_ui_bridge::for_each_write_page_run(target,native_ui_bridge::write_rect(target,canvas),
+            [&](auto lo,auto hi) { writes |= pages_bytes(lo,hi); });
+        for (auto *scene : retained_scenes())
+            if (scene->owned() && (writes & scene->color_pages).any()) scene->invalidate();
+    }
     // Pages below the owned color extent can alias depth or another target.
     if (!SC.valid || !SC.gen || !g_gpu.scene_canvas || SC.width < SC.logical_w || SC.height < SC.logical_h ||
         std::uint32_t(canvas.y) + canvas.height > SC.logical_h ||
@@ -2558,6 +2583,10 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     bool fringe_ready = fringe_position_ok && !fringe_waiting && preflight_fringe(b,bounds,fringe_look);
     const bool same = SC.valid && b.fbp == SC.fbp && b.fbw == SC.fbw && b.fpsm == SC.fpsm;
     const bool visible = b.fbw * 64u == SC.logical_w && b.fpsm <= 1 && inter(bounds, view);
+    const bool apron_batch = SC.widescreen && LV.ctx.scale == 1 && visible &&
+        !mipmapped && !b.surface_strips && !b.fringe && b.portraits.empty() &&
+        b.title_layer == TitleLayer::none;
+    if (!same || !apron_batch) SC.feedback_apron = {};
     constexpr std::size_t hd_words = 8;
     const bool table_fits = hd_table == ~0u ||
         (hd_table <= arena.size() && b.setup_count <= (arena.size()-hd_table)/hd_words);
@@ -2601,7 +2630,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             const bool gameplay_flip = classic_flip && SC.last_classic_gameplay && SC.triangles;
             const bool raster_flip = classic_flip && SC.classic_raster_source && SC.classic_overwrite;
             if ((SC.widescreen || title_flip || gameplay_flip || raster_flip) && SC.gen &&
-                (SC.triangles || SC.sprites || SC.canvases || raster_flip) &&
+                (SC.triangles || SC.sprites || SC.canvases || raster_flip || SC.prepared_color()) &&
                 visible && table_fits && first < b.prim_count &&
                 !(SC.color_pages & (writes | scene_pages(b.fbp,b.fbw,b.fpsm,view))).any()) {
                 scene_retain_work(true, true, gameplay_flip);
@@ -2651,19 +2680,21 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         }
     }
     const auto v0 = LV.vertices.size(), s0 = LV.setups.size(), r0 = LV.runs.size(), o0 = LV.ops.size();
+    const auto apron0 = SC.completed_aprons.size();
     const auto fail = [&](const char *why) {
         LV.vertices.resize(v0); LV.setups.resize(s0); LV.runs.resize(r0); LV.ops.resize(o0);
+        SC.completed_aprons.resize(apron0);
         scene_refuse(why);
     };
     std::size_t pending = r0;
     bool pending_native_effect = false;
-    const auto emit = [&](bool snapshot) {
+    const auto emit = [&](bool snapshot, Gen *bank = nullptr) {
         if (pending == LV.runs.size()) return;
         LOp &o = push_op(LOp::Draw, SC.gen.get());
         o.strip_mirror = b.surface_strips && !snapshot;
         if (o.strip_mirror && !opened) o.strip_source = strip_source;
         o.clear = opened;
-        o.src = snapshot ? SC.gen.get() : nullptr;
+        o.src = snapshot ? SC.gen.get() : bank;
         if (pending_native_effect && !snapshot) {
             o.native_effect = b.native_effect;
             o.native_effect_frame = b.frame;
@@ -2679,6 +2710,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     };
     const std::uint32_t base = s0 / kHwSetup;
     std::uint32_t rgba8_draws = 0, ct16_effects = 0;
+    bool color_initialized = !opened;
     LV.setups.resize(s0 + static_cast<std::size_t>(b.setup_count) * kHwSetup, 0);
     for (std::uint32_t i = first; i < b.prim_count; ++i) {
         const auto *portrait = portraits.at(i);
@@ -2688,7 +2720,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         SC.culprit[3] = s[12]; SC.culprit[4] = s[14]; SC.culprit[5] = b.prim_count;
         Look l = classify(s, decodable_of(s));
         if (!l.ok) return fail(l.why);
-        if (l.skip) continue;
+        if (l.skip) { SC.feedback_apron = {}; continue; }
         std::span<const std::uint32_t> rgba8;
         std::uint32_t record = ~0u;
         if (hd_table != ~0u) {
@@ -2711,7 +2743,25 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                               scene_bilinear_feedback(s,r,!rgba8.empty(),feedback_offset,feedback_phase);
         SceneEffect effect;
         const char *effect_refusal = nullptr;
-        const bool disjoint_effect = !feedback && scene_disjoint_effect(s,r,!rgba8.empty(),b.frozen_snapshot,material_writes,effect,&effect_refusal);
+        Gen *bank_copy = nullptr;
+        if (!feedback && (s[0] & (2u|16u)) == (2u|16u) && s[14] == 1 && s[12] != b.fbp) {
+            const scene_bank_copy::Chart chart{SC.logical_w, SC.logical_h, SC.width, SC.height, SC.widescreen};
+            DeferredScene *best = nullptr;
+            for (auto *retained : retained_scenes()) {
+                if (!retained->owned() || !retained->non_movie_source || !retained->gen ||
+                    retained->gen.get() == SC.gen.get() || retained->fbp != s[12] || retained->fbw != s[13] || retained->fpsm != s[14] ||
+                    retained->gen->w != int(SC.width) || retained->gen->h != int(SC.height) ||
+                    retained->color_pages != scene_pages(s[12],s[13],s[14],view)) continue;
+                const scene_bank_copy::Source owned{retained->fbp, retained->fbw, retained->fpsm, chart, true,
+                    !(retained->color_pages & material_writes).any()};
+                if (!scene_bank_copy::plan(r,s,chart,owned,color_initialized,mipmapped,!rgba8.empty(),LV.ctx.scale,hw::kSceneRenderedTexture).admit) continue;
+                if (!best || retained->boundary > best->boundary) best = retained;
+            }
+            // This exact source is read at LV.at, before any later reuse of
+            // its texture; same-submit rendering is already GPU-ordered.
+            if (best) bank_copy=best->gen.get();
+        }
+        const bool disjoint_effect = !feedback && !bank_copy && scene_disjoint_effect(s,r,!rgba8.empty(),b.frozen_snapshot,material_writes,effect,&effect_refusal);
         std::array<std::uint32_t,2> sprite_bounds{};
         const bool unit_sprite = !feedback && !disjoint_effect &&
             scene_static_sprite_bounds(s,r,l.scene_rgba8,material_writes,sprite_bounds);
@@ -2720,13 +2770,15 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         // per-primitive copy is only equivalent for a single-primitive batch.
         if (feedback && b.prim_count != 1 && (b.frozen_snapshot || !scene_identity_feedback(s,r,!rgba8.empty())))
             return fail("feedback needs single-primitive frozen snapshot");
-        if ((s[0] & 2u) && !feedback && !disjoint_effect &&
+        if ((s[0] & 2u) && !feedback && !bank_copy && !disjoint_effect &&
             !scene_texture_ok(s,r,rgba8,unit_sprite ? std::span<const std::uint32_t>(sprite_bounds) : std::span<const std::uint32_t>{}))
             return fail(effect_refusal ? effect_refusal : "render-target feedback or unknown texture bounds");
         const bool title_blend = !rgba8.empty() && rgba8[7] == 0x204u && l.blend && l.mask &&
                                  s[3] == 1 && !l.pabe_pass && ((s[7] >> 12) & 0x3ffu) == 0x44u;
         if (title_blend || scene_overbright_source_over(s, r, l)) use_gs_source_over(l);
         const bool snapshot = feedback || l.gs_source_over;
+        if (bank_copy) emit(false); // unlike self feedback, no copy needed
+
         // Binding 6 is the feedback/overbright destination snapshot when
         // that path needs it. Only a proven, disjoint CT16 read can use it
         // as a packed native source; all other materials keep their sampler.
@@ -2755,7 +2807,23 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                 sc[i]=lo; sc[i+2]=hi>lo ? hi-lo : 0;
             }
         }
-        if (!sc[2] || !sc[3]) continue;
+        if (!sc[2] || !sc[3]) { SC.feedback_apron = {}; continue; }
+        const auto *percent=b.battle_percent;
+        const bool move_percent=percent && percent->primitive==i && percent->setup==r[0] &&
+            percent->frame && b.frame!=UINT64_MAX && percent->frame==b.frame+1 &&
+            percent->epoch==at1::hud_packets::epoch.load(std::memory_order_acquire) &&
+            at1::hud_packets::enabled.load(std::memory_order_acquire) &&
+            SC.widescreen && SC.logical_w==640 && SC.logical_h==448 &&
+            (r[1]&255u)==1 && l.scene_rgba8 && rgba8.size()==8 && rgba8[7]==4u &&
+            !snapshot && !bank_copy && !disjoint_effect && !l.zwrite && !l.ztest &&
+            scene_full_x_scissor(s[10]) && percent->height==22*16 &&
+            percent->width>0 && percent->width<=117*16 &&
+            percent->target_x>=0 && percent->target_x<=640*16-percent->width &&
+            percent->target_y>=0 && percent->target_y<=448*16-percent->height &&
+            percent->target_y>=int((s[11]&65535u)*16) &&
+            percent->target_y+percent->height<=int(((s[11]>>16)+1u)*16) &&
+            f(r[4])==percent->x/16.f && f(r[5])==percent->y/16.f &&
+            f(r[6])==percent->width/16.f && f(r[7])==percent->height/16.f;
         const bool projected_strip = b.surface_strips && disjoint_effect;
         // Mixed strips may have left the GS scissor before receiving the
         // upscaled-source flag. Both native sampling paths stay in the same
@@ -2786,7 +2854,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         const bool full_surface = (r[1]&3u)==1 && scene_full_x_scissor(s[10]) &&
             !(s[11]&65535u) && (s[11]>>16)>=SC.logical_h-1 &&
             f(r[4])<=0 && f(r[5])<=0 && f(r[4])+f(r[6])>=SC.logical_w && f(r[5])+f(r[7])>=SC.logical_h &&
-            (feedback || !(s[0]&(2u|4u)) || title_direct(r,s));
+            (feedback || bank_copy || !(s[0]&(2u|4u)) || title_direct(r,s));
         const bool overwrite = full_clear(r, s, l);
         if (overwrite) scene_portrait_discard(PortraitDiscard::Current);
         auto dx = portrait && SC.widescreen && SC.logical_w==640 && !feedback && !disjoint_effect && !full_surface &&
@@ -2796,7 +2864,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             !snapshot && !disjoint_effect && !full_surface && append_fringe(fringe->candidate,fringe_look);
         if (snapshot) {
             std::uint32_t destination[4], source_copy[4];
-            if (!scene_sprite_destination(r,full_surface,sc,destination,0)) continue;
+            if (!scene_sprite_destination(r,full_surface,sc,destination,0)) { SC.feedback_apron = {}; continue; }
             if (dx) {
                 std::uint32_t moved[4];
                 if (f(r[6]) <= 0 || f(r[7]) <= 0 || !scene_sprite_destination(r,false,sc,moved,dx)) dx = 0;
@@ -2832,7 +2900,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         const bool indexed_cells = atlas_bounds && !full_surface &&
             native_sprite_sampling::indexed_composite_cells(s,r,sprite_bounds,cell_offset);
         std::uint32_t si = base + r[0];
-        if (atlas_bounds || replacement_bounds || feedback || disjoint_effect || unit_sprite) {
+        if (atlas_bounds || replacement_bounds || feedback || bank_copy || disjoint_effect || unit_sprite) {
             // Shape-local texture phase and bounds do not belong to the GS setup.
             si = static_cast<std::uint32_t>(LV.setups.size() / kHwSetup);
             LV.setups.resize(LV.setups.size() + kHwSetup, 0);
@@ -2840,8 +2908,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         auto *w = LV.setups.data() + std::size_t(si) * kHwSetup;
         std::memcpy(w, s, kSetupWords * 4);
         w[40] = l.alpha_out ? 1u : 0u;
-        if (feedback) {
-            w[41] = 8u; // exact physical sample from the preceding owned snapshot
+        if (feedback || bank_copy) {
+            w[41] = 8u; // exact physical sample from an ordered native color view
             w[44] = static_cast<std::uint32_t>(feedback_offset[0]);
             w[45] = static_cast<std::uint32_t>(feedback_offset[1]);
             w[46] = feedback_phase[0]; // exact bilinear X phase / 256
@@ -2891,7 +2959,15 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         if (SC.widescreen && !full_surface && !projected_strip) {
             for (auto at=vertex_begin; at<LV.vertices.size(); ++at) LV.vertices[at].x=scene_project_x(LV.vertices[at].x);
         }
-        if (feedback) scene_feedback_target_edges(vertex_begin,r,full_surface);
+        if (move_percent && !full_surface && LV.vertices.size()==vertex_begin+6) {
+            const float dx=(percent->target_x-percent->x)*(0.75f/16.f);
+            const float dy=(percent->target_y-percent->y)/16.f;
+            for (auto at=vertex_begin; at<LV.vertices.size(); ++at) {
+                LV.vertices[at].x+=dx;
+                LV.vertices[at].y+=dy;
+            }
+        }
+        if (feedback || bank_copy) scene_feedback_target_edges(vertex_begin,r,full_surface);
         if ((r[1]&255u)>=2) scene_discrete_target_edges(vertex_begin,SC.width,SC.height,SC.logical_w,SC.logical_h);
         Run &run = LV.runs.back();
         const auto count = triangle ? 3u : 6u;
@@ -2921,6 +2997,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         if (overwrite && b.title_layer == TitleLayer::none)
             SC.title_open = SC.classic_title = SC.title_fresh = SC.title_unshown = false;
         if (overwrite) {
+            color_initialized = true;
             // The untextured full overwrite is the bank's seed, not its
             // sprite count, asset address or a tag guessed from 4:3 DAR.
             SC.classic_overwrite = !(s[0] & 2u) && SC.classic_bank(SC.fbp,SC.fbw,SC.fpsm);
@@ -2955,6 +3032,45 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             }
         }
         if (snapshot) emit(true); // next self-read needs the newly written color
+        else if (bank_copy) emit(false,bank_copy);
+        if (apron_batch) {
+            namespace apron = scene_feedback_apron;
+            auto &pair = SC.feedback_apron;
+            const apron::Target target{b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm};
+            if (bank_copy && !pair.generation && full_surface && !fringe_added && rgba8.empty() &&
+                apron::copy(s,r,target,SC.logical_w,SC.logical_h)) {
+                pair.generation = SC.gen->id;
+                pair.target = target;
+                pair.setup = std::size_t(si)*kHwSetup;
+                pair.copy_op = LV.ops.size()-1;
+                pair.at[0] = LV.at;
+                pair.frozen_copy = b.frozen_snapshot;
+            } else if (pair.generation) {
+                // The only possible native op between consecutive primitives
+                // is emission of the first matched triangle at a batch cut.
+                const bool ordered = LV.ops.size() == pair.next_op ||
+                    (pair.matched == 1 && LV.ops.size() == pair.next_op+1 &&
+                     LV.ops.back().kind == LOp::Draw && LV.ops.back().g == SC.gen.get() &&
+                     !LV.ops.back().clear && !LV.ops.back().src);
+                Rect texture;
+                texture.add(0,0,511,255);
+                if (pair.generation != SC.gen->id || target != pair.target || pair.next_vertex != vertex_begin ||
+                    !ordered || overwrite || !triangle || snapshot || bank_copy || disjoint_effect ||
+                    (b.frozen_snapshot && (!pair.frozen_copy || LV.at != pair.at[0])) ||
+                    fringe_added || !rgba8.empty() ||
+                    !apron::accept(pair,s,r,SC.logical_w,SC.logical_h,LV.at) ||
+                    (scene_pages(s[12],s[13],s[14],texture) & material_writes).any()) {
+                    pair = {};
+                } else if (pair.matched == 2) {
+                    if (SC.completed_aprons.size() < apron::limit) SC.completed_aprons.push_back(pair);
+                    pair = {};
+                }
+            }
+            if (pair.generation) {
+                pair.next_vertex = LV.vertices.size();
+                pair.next_op = LV.ops.size();
+            }
+        }
     }
     if (LV.runs.size() != r0) {
         SC.rgba8_draws += rgba8_draws;
@@ -2975,6 +3091,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
 
 ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool audit) {
     using namespace live;
+    SC.feedback_apron = {};
     const bool layout = !d.overlay && !d.halved && !d.dbx && !d.dby && d.width == SC.logical_w && d.height == SC.logical_h &&
                         d.psm <= 1; // CT24/32 scanout shares RGB; alpha is not displayed
     const bool matches = layout && d.fbp == SC.fbp && d.fbw == SC.fbw;
@@ -3022,6 +3139,7 @@ ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool au
         const bool title = classic && scene->classic_title && (title_activity || scene->title_unshown);
         const bool triangle_bank = gameplay && scene->classic_gameplay;
         const bool raster_bank = raster && scene->classic_overwrite;
+        const bool prepared_color = reusable && scene->prepared_color;
         if (scene->awaiting_source) {
             if ((!reusable && !title && !triangle_bank && !raster_bank) || d.source_frame <= scene->boundary ||
                 d.fbp != scene->fbp || d.fbw != scene->fbw) continue;
@@ -3032,13 +3150,14 @@ ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool au
         if ((!SC.widescreen || non_movie_source) && layout && scene->gen && scene->boundary && d.source_frame >= scene->boundary &&
             (title || triangle_bank || raster_bank || (reusable && scene->non_movie_source) || d.source_frame - scene->boundary == 1) &&
             d.fbp == scene->fbp && d.fbw == scene->fbw &&
-            (scene->triangles || raster_bank || ((title || (non_movie_source && scene->non_movie_source)) && (scene->sprites || scene->canvases))) &&
+            (scene->triangles || raster_bank || prepared_color || ((title || (non_movie_source && scene->non_movie_source)) && (scene->sprites || scene->canvases))) &&
             (!deferred || deferred->boundary < scene->boundary)) deferred = scene;
     }
     // Without an explicit source classification the sprite-only default
     // stays closed. Both 4:3 admissions require the actual selected bank.
+    const bool current_prepared_color = reusable && SC.prepared_color();
     const bool current = (!SC.widescreen || non_movie_source) && SC.valid &&
-        (SC.triangles || (raster && SC.classic_overwrite) ||
+        (SC.triangles || (raster && SC.classic_overwrite) || current_prepared_color ||
                          ((non_movie_source || (classic && SC.classic_title && (title_activity || SC.title_unshown))) &&
                          (SC.sprites || SC.canvases))) && matches;
     if (current) SC.title_unshown = false;
@@ -3059,6 +3178,8 @@ ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool au
     static unsigned budget = 8, window_budget = 96;
     const bool ready = SC.selection != nullptr;
     const auto why = [&] {
+        if (current ? current_prepared_color : deferred && deferred->prepared_color)
+            return current ? "prepared color current" : "prepared color bank handoff";
         if (classic && (current ? SC.classic_title : deferred && deferred->classic_title))
             return current ? "classic title current" : "classic title bank handoff";
         if (raster && (current ? SC.classic_overwrite && !SC.triangles :
@@ -3150,6 +3271,16 @@ bool scene_color_write_isolated(SceneColorTarget target, std::uint64_t lo, std::
     return true;
 }
 
+bool scene_scratch_write_isolated(std::uint64_t lo, std::uint64_t hi) {
+    using namespace live;
+    if (lo >= hi || hi > kMemorySize) return false;
+    const auto pages = pages_bytes(lo, hi);
+    if (SC.valid && (pages & (SC.color_pages | SC.depth_pages)).any()) return false;
+    for (const auto *retained : retained_scenes())
+        if (retained->owned() && (pages & retained->color_pages).any()) return false;
+    return true;
+}
+
 at1_scene_geometry::scene_fan::Pair scene_clipped_fan_pair() noexcept {
     const auto target=scene_attachment();
     return {target.color,target.depth,target.generation,authored_scene::layout.load(std::memory_order_acquire),
@@ -3225,12 +3356,115 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
     return true;
 }
 
+bool scene_replace_rgb24_pair(SceneColorTarget target,std::span<const SceneRGB24Kick> kicks,
+        void *context,PrepareSceneWork prepare,RecordSceneWork record) try {
+    using namespace live;
+    if ((kicks.size()!=28 && kicks.size()!=26) || !prepare || !record || !SC.valid || !SC.gen || !SC.depth || LV.cursor || LV.fringe_prepared ||
+        !LV.strip_ops.empty() || !scene_authored_room() || (SC.selection && SC.selection!=SC.gen.get()) ||
+        target!=SceneColorTarget{SC.fbp,SC.fbw,SC.fpsm} || SC.logical_w!=640 || SC.logical_h!=448) return false;
+    if ((SC.color_pages&SC.depth_pages).any()) return false;
+    for (const auto *scene:retained_scenes())
+        if (scene->owned() && (scene->color_pages&SC.color_pages).any()) return false;
+
+    const auto first=std::lower_bound(LV.ops.begin(),LV.ops.end(),kicks.front().command,
+        [](const LOp &op,unsigned at) { return op.after<at; });
+    if (std::size_t(LV.ops.end()-first)<kicks.size()) return false;
+    const auto end=first+kicks.size();
+    if (end!=LV.ops.end() && end->after<=kicks.back().command) return false;
+    for (unsigned i=0;i<kicks.size();++i) {
+        const auto &kick=kicks[i];
+        const auto &op=first[i];
+        if (op.after!=kick.command || op.kind!=LOp::Draw || op.g!=SC.gen.get() || op.src || op.clear ||
+            op.strip_mirror || op.storage_depth || op.native_effect.view || op.run_count!=1) return false;
+        const auto &run=LV.runs[op.run_first];
+        const auto expected=classify(kick.setup,true);
+        if (!expected.ok || run.vertices!=6 || run.shapes!=1 || run.native_effect || !(run.look==expected) ||
+            run.scissor[0] || run.scissor[1] || run.scissor[2]!=SC.width || run.scissor[3]!=SC.height) return false;
+        const auto *vertices=LV.vertices.data()+run.first_vertex;
+        for (unsigned j=0;j<6;++j) {
+            const auto &v=vertices[j];
+            if (v.si!=vertices[0].si || v.si>=LV.setups.size()/kHwSetup) return false;
+            const bool right=j==1 || j==3 || j==4, bottom=j==2 || j==4 || j==5;
+            if (v.x!=scene_project_x(right ? 640.f : 0.f) || v.y!=float(32*(i/2+unsigned(bottom))) ||
+                v.s!=(right ? 10248.f : 8.f) || v.t!=(bottom ? 520.f : 8.f) ||
+                v.r!=float(kick.rgba&255u) || v.g!=float(kick.rgba>>8&255u) ||
+                v.b!=float(kick.rgba>>16&255u) || v.a!=float(kick.rgba>>24)) return false;
+        }
+        const auto *setup=LV.setups.data()+vertices[0].si*kHwSetup;
+        if (!std::equal(setup,setup+kSetupWords,kick.setup) || setup[40]!=1 || setup[41]!=32 ||
+            setup[42]!=(639u<<16) || setup[43]!=(31u<<16)) return false;
+    }
+    const auto attachment=SceneAttachment{SC.gen->color_view,SC.gen->depth_view,SC.gen->id,
+        SC.width,SC.height,SC.logical_w,SC.logical_h,SC.widescreen ? .75f : 1.f};
+    auto work=prepare(context,attachment);
+    if (!work) return false;
+    const auto index=static_cast<unsigned>(LV.authored.size());
+    LV.authored.emplace_back(std::move(work),record); // last potentially fallible step
+    const auto terminal=kicks.back().command+1;
+    // Preserve indices already retained by unrelated scene receipts; an
+    // absorbed entry opens no pass. Move only through the verified mirrors.
+    for (auto at=first;at!=end;++at) {
+        at->after=terminal;
+        at->kind=LOp::Absorbed;
+    }
+    auto &last=*(end-1);
+    last.kind=LOp::Authored;
+    last.param=index;
+    return true;
+} catch (const std::bad_alloc &) { return false; }
+
 bool scene_pending() { return live::SC.on && (live::LV.cursor < live::LV.ops.size() || !live::LV.strip_ops.empty()); }
 
 bool scene_before(std::uint32_t command) { return live::LV.cursor < live::LV.ops.size() && live::LV.ops[live::LV.cursor].after <= command; }
 
+static void scene_commit_feedback_aprons() {
+    using namespace live;
+    // At the last mutable boundary, prove there is no foreign canonical
+    // writer between the original identity copy and its ordered quad. Palette
+    // loads can split these direct-color batches without changing any RGB/Z.
+    if (const auto command_at=detail::scene_command_at) for (const auto &pair : SC.completed_aprons) {
+        if (pair.copy_op < LV.cursor || pair.copy_op >= LV.ops.size() ||
+            pair.setup+kHwSetup > LV.setups.size() || LV.setups[pair.setup+41] != 8u) continue;
+        const auto &copy = LV.ops[pair.copy_op];
+        if (copy.kind != LOp::Draw || !copy.g || copy.g->id != pair.generation || !copy.src ||
+            copy.src == copy.g || copy.after != pair.at[0]) continue;
+        bool ordered = true;
+        for (auto i=pair.at[0]; ; ++i) {
+            const bool draw = i==pair.at[0] || i==pair.at[1] || i==pair.at[2];
+            const auto expected = i==pair.at[0] && pair.frozen_copy ? SceneCommand::frozen_raster :
+                draw ? SceneCommand::raster : SceneCommand::palette;
+            if (command_at(i) != expected) { ordered=false; break; }
+            if (i==pair.at[2]) break;
+        }
+        if (!ordered) continue;
+        // The identity copy uses zero translation/phase here. A full aligned
+        // record carries a private apron descriptor, not a new GS setup.
+        const auto tail = static_cast<std::uint32_t>(LV.setups.size());
+        LV.setups.resize(std::size_t(tail)+kHwSetup,0);
+        auto *w = LV.setups.data()+pair.setup;
+        w[41] |= scene_feedback_apron::flag;
+        w[42] = tail;
+        w[43] = pair.rgba;
+        const auto project = [&](scene_feedback_apron::Point v) {
+            return scene_feedback_apron::Point{0.75f*v.x + 8.0f*pair.target[1],v.y};
+        };
+        for (unsigned i=0; i<4; ++i) {
+            const auto a=project(pair.quad[i]), b=project(pair.quad[(i+1)&3u]);
+            const float inv=1.0f/std::hypot(b.x-a.x,b.y-a.y);
+            const float nx=(b.y-a.y)*inv, ny=(a.x-b.x)*inv;
+            LV.setups[tail+3*i]   = std::bit_cast<std::uint32_t>(nx);
+            LV.setups[tail+3*i+1] = std::bit_cast<std::uint32_t>(ny);
+            LV.setups[tail+3*i+2] = std::bit_cast<std::uint32_t>(-nx*a.x-ny*a.y);
+        }
+        LV.setups[tail+12] = static_cast<std::uint32_t>(copy.g->w);
+    }
+    SC.feedback_apron = {};
+    SC.completed_aprons.clear();
+}
+
 void scene_prepare(WGPUBuffer scene_arena) {
     using namespace live;
+    scene_commit_feedback_aprons();
     if (LV.fringe_lifetime != UINT64_MAX) ++LV.fringe_lifetime;
     LV.fringe_prepared = true;
     Context &c = *g_gpu.ctx;
@@ -3401,6 +3635,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
     while (LV.cursor < LV.ops.size() && LV.ops[LV.cursor].after <= upto) {
         const LOp &op = LV.ops[LV.cursor++];
         switch (op.kind) {
+        case LOp::Absorbed: break;
         case LOp::Authored: {
             close();
             const auto &[owned, record]=LV.authored[op.param];
@@ -3587,6 +3822,8 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
 
 void scene_submitted() {
     using namespace live;
+    SC.feedback_apron = {};
+    SC.completed_aprons.clear();
     if (LV.fringe_lifetime != UINT64_MAX) ++LV.fringe_lifetime;
     LV.fringe_prepared = false;
     scene_portrait_discard(PortraitDiscard::All);

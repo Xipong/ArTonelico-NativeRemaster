@@ -30,6 +30,8 @@ def source():
 #include <string>
 #include <vector>
 #include "at1_hud_packets.hpp"
+#include "scene_feedback_apron.hpp"
+using namespace ps2::gs::gpu::hw;
 using WGPUTexture=void*;using WGPUTextureView=void*;
 struct Gen {unsigned id;};
 '''
@@ -76,7 +78,8 @@ class SceneCt24Batch(unittest.TestCase):
             (root / 'batch.cpp').write_text(source())
             subprocess.run([os.environ.get('CXX', 'g++'), '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror',
                             '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
-                            '-I' + str(RUNTIME_INCLUDE), str(root / 'batch.cpp'), '-o', str(root / 'batch')],
+                            '-I' + str(RUNTIME_INCLUDE), '-I' + str(ROOT/'upstream/runtime/runtime/src/gs/gpu'),
+                            str(root / 'batch.cpp'), '-o', str(root / 'batch')],
                            check=True, timeout=90)
             subprocess.run([str(root / 'batch')], check=True, timeout=30,
                            env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))

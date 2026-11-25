@@ -25,14 +25,16 @@ def production_transport_source():
         scope(gif,'bool authored_path3_boundary() {'),
         scope(gif,'void drop_held() {'),scope(gif,'void reset_scan() {'),
         scope(gif,'void reset() {'),scope(gif,'void render_reset() {'),scope(gif,'void render(int path,'),
-        scope(gif,'void transfer_native('),scope(gif,'bool native_packet_render_ready() {'),
-        scope(gif,'void render_native('),scope(gif,'void transfer_scene('),scope(gif,'void render_scene('),
+        scope(gif,'static void post_native('),scope(gif,'static void transfer_native_impl('),
+        scope(gif,'void transfer_native('),scope(gif,'void transfer_native_queued('),scope(gif,'bool native_packet_render_ready() {'),
+        scope(gif,'void render_native('),scope(gif,'void render_native_queued('),scope(gif,'void transfer_scene('),scope(gif,'void render_scene('),
         scope(gif,'void transfer_atlas('),scope(gif,'void render_atlas('),
         scope(gif,'static void transfer_impl('),scope(gif,'void transfer(int path,'),scope(gif,'void transfer_hse('),
         scope(gif,'void transfer_q38('),scope(gif,'static bool q38_trailer('),scope(gif,'static unsigned trailer_count('),scope(gif,'std::uint32_t stream_bytes('),
         scope(gif,'[[gnu::noinline]] static void handle_trailer('),scope(gif,'void transfer_queued('),scope(gif,'void render_queued('),
         scope(gif,'void set_path3_masked(')]
     gs=(RT/'src/gs/gs.cpp').read_text()
+    system=(RT/'src/system.cpp').read_text()
     source=(ROOT/'tests/native_packet_transport_cpu.cpp').read_text()
     # No pending battle-author records in this generic transport fixture.
     source=('#include "at1_encounter_hud_qa.hpp"\n#include "at1_battle_particle_ingress.hpp"\n'
@@ -46,10 +48,16 @@ def production_transport_source():
             'void retire_transfer(std::uint32_t,std::size_t) noexcept {}\n}\n'
             +source.replace('/* ACTUAL_GIF */','\n'.join(pieces)))
     source=source.replace('/* ACTUAL_CONSUME */',scope(gs,'bool consume_native_packet('))
+    for owner, code, arm in (('VU',system,'case gs::queue::kGifNative: {'),
+                             ('GS',gs,'case queue::kGifNative: {')):
+        body=scope(code,arm).split('{',1)[1].rsplit('break;',1)[0]
+        source=source.replace(f'/* ACTUAL_{owner}_READER */',body)
     source=source.replace('/* ACTUAL_DMA */',scope((RT/'src/dmac.cpp').read_text(),'void deliver(int ch,'))
     return source
 
 def test_native_packet_transport():
+    for name in ('at1_native_packets.hpp','at1_hud_packets.hpp','at1_caption_transport.hpp'):
+        assert (ROOT/'native'/name).read_bytes()==(RT/'include'/name).read_bytes()
     source=production_transport_source()
     with tempfile.TemporaryDirectory() as tmp:
         tmp=Path(tmp);(tmp/'test.cpp').write_text(source)

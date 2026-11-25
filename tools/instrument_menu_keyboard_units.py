@@ -223,6 +223,16 @@ def bind_new_game_pair(source):
         if body.count(seam) != 1 or not re.search(rf'^    case \d+u: goto L_{pc:08X};$', source, re.M):
             raise ValueError('missing two-layer New Game packet continuation')
         body = body.replace(seam, seam + f'    {ns}::observe_pair_packet(c, {ns}::PairLayer::{layer});\n', 1)
+    # Match the two real chain calls after the original delay-slot operand
+    # has produced a concrete A0. A depth unwind must not arm a transfer.
+    for pc, layer in ((0x1346f4, 'old'), (0x134754, 'current')):
+        call = 'if (depth < kMaxDepth) unit_000D(c, 131u, depth + 1u);'
+        anchor = rf'(c\.r\[31\]\.sd\[0\] = static_cast<std::int32_t>\(0x{pc:08X}u\); [^;]+;  ){re.escape(call)}'
+        body, n = re.subn(anchor, lambda m: m[1] + 'if (depth < kMaxDepth) { '
+                          f'{ns}::observe_pair_image(c, {ns}::PairLayer::{layer}); '
+                          'unit_000D(c, 131u, depth + 1u); }', body)
+        if n != 1:
+            raise ValueError('missing/duplicate two-layer New Game IMAGE chain call')
     return (source[:i] + body +
             tail + f'    {ns}::observe_pair(c, {ns}::PairSeam::returned);\n' + source[j+len(tail):])
 

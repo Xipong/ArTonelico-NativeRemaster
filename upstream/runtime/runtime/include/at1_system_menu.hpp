@@ -58,8 +58,9 @@ bool prepare(Cpu &, const Binding &);
 // an INI. Host takes each request once and completes it after using its existing
 // settings transaction (including preview, keep, cancel and focus-loss rollback).
 // No host publication => the original six-row menu, with no stack extension.
+// Value 34 was the retired PC volume command; never reinterpret it on restore.
 enum class Command : std::uint32_t {
-    begin, resolution, fullscreen, fps, cursor, render_percent, apply, cancel, advanced, basic, present_mode, frame_latency, audio_mode, audio, background_audio, audio_buffer, audio_output, display, aspect, language, wall_textures, soundtrack, controls, key_edit, key_page, key_save, controls_back, packs, packs_back, choose_textures, clear_textures, choose_music, clear_music, audio_levels, master_volume, interpolation_hz
+    begin, resolution, fullscreen, fps, cursor, render_percent, apply, cancel, advanced, basic, present_mode, frame_latency, audio_mode, audio, background_audio, audio_buffer, audio_output, display, aspect, language, wall_textures, soundtrack, controls, key_edit, key_page, key_save, controls_back, packs, packs_back, choose_textures, clear_textures, choose_music, clear_music, audio_levels, interpolation_hz=35
 };
 inline constexpr bool navigation_command(Command c) {return c==Command::audio_levels||c==Command::advanced||c==Command::basic||c==Command::audio||c==Command::display||c==Command::controls||c==Command::key_page||c==Command::controls_back||c==Command::packs||c==Command::packs_back;}
 inline constexpr bool adjustment_command(Command c) {
@@ -72,7 +73,7 @@ inline constexpr std::array<Command,5> row_commands(bool advanced,bool audio=fal
     if(controls)return {Command::key_edit,Command::key_edit,Command::key_edit,Command::key_edit,Command::key_page};
     // The two existing page identity bits also key the presented mouse ticket.
     if(advanced&&audio)return {Command::aspect,Command::render_percent,Command::advanced,Command::language,packs_available?Command::packs:Command::basic};
-    if(audio)return {Command::master_volume,Command::audio_mode,Command::background_audio,Command::audio_output,Command::audio_levels};
+    if(audio)return {Command::basic,Command::audio_mode,Command::background_audio,Command::audio_output,Command::audio_levels};
     return advanced?std::array{Command::cursor,Command::interpolation_hz,Command::present_mode,Command::frame_latency,Command::controls}
                    :std::array{Command::resolution,Command::fullscreen,Command::fps,Command::display,Command::audio};
 }

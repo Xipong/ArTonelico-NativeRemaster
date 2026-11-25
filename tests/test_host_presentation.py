@@ -67,58 +67,194 @@ class HostPresentation(unittest.TestCase):
         self.assertIn('ps2::gs::gpu::suspend_presentation();', source)
         self.assertIn('ps2::gs::gpu::set_scheduled_presentation(false);', source)
         self.assertIn('&& ps2::g_options.frames_dir.empty()', source)
-        loop = source.split('> no_readback;\n    for (;;) {', 1)[1].split('    emulation.join();', 1)[0]
+        loop = source.split('> no_readback;', 1)[1].split('    emulation.join();', 1)[0]
         self.assertLess(loop.index('const auto observed_wake=ps2::render_wake_ticket();'),
                         loop.index('if (done.load()) break;'))
         self.assertIn('ps2::wait_render_work(timeout,observed_wake);', loop)
-        self.assertEqual(loop.count('service_gpu_presentation(idle);'), 1)
+        self.assertEqual(loop.count('service_gpu_presentation(idle,'), 1)
         self.assertIn('host_presentation::boundary.work_budget_ms(8.0)', loop)
-        self.assertLess(loop.index('service_gpu_presentation(false);'), loop.index('ps2::render_pending(true,'))
+        self.assertLess(loop.index('service_gpu_presentation(false,'), loop.index('ps2::render_pending(true,'))
         self.assertIn('const int timeout = presentation_wait_timeout();', loop)
         self.assertIn('const bool capture_held = capture_holds_source();', loop)
-        self.assertIn('const bool idle = capture_held || ps2::render_pending', loop)
+        self.assertIn('const auto rendered = capture_held ? ps2::Rendered::idle : ps2::render_pending', loop)
         self.assertIn('if (capture_holds_source()) std::this_thread::sleep_for', loop)
         self.assertNotIn('continue;', loop)  # instrumentation must not bypass pump
         callback = source.split('void on_vblank() {', 1)[1].split('void hold_for_menu()', 1)[0]
         self.assertNotIn('service_gpu_presentation();', callback)
         self.assertIn('present();\n    pace();', callback)
 
-    def test_ready_game_picture_gets_a_turn_before_the_next_render_item(self):
+    def test_ready_game_picture_gets_a_turn_before_the_next_render_item_at_any_motion_rate(self):
         source = (ROOT / 'upstream/runtime/host/window.cpp').read_text()
         pre = source.split('        // Once this source\'s simulation edge', 1)[1]
-        call = pre[pre.index('        if (g_scheduled_gpu'):pre.index('            service_gpu_presentation(false);')]
-        call += '            service_gpu_presentation(false);\n'
+        call = pre[pre.index('        if (g_scheduled_gpu'):pre.index('        if (g_scheduled_gpu && (g_menu_redraw')]
         cpp = r'''
+#include "at1_player_settings.hpp"
+#include "presentation.hpp"
 #include <cassert>
+#include <memory>
+#include <string_view>
 bool g_scheduled_gpu=true, drain_diagnostic_sources=false, g_menu_redraw=false;
 bool available=true, novel=true;
-int interpolation=0, printed=0, unit=0, ack=0;
+bool trace_slow=false,trace_prior=false;
+std::unique_ptr<int> present_trace;
+std::string steps;
 namespace ps2::gs::gpu {
 bool scheduled_picture_available(){return available;}
 bool scheduled_picture_needs_present(){return novel;}
 }
-namespace host_presentation { int interpolation_hz(){return interpolation;} }
-void service_gpu_presentation(bool repeat){assert(!repeat);++printed;ack=++unit;}
-void pass(){
+void service_gpu_presentation(bool repeat,int *trace,bool pre){assert(!repeat&&!trace&&pre);steps+='P';}
+void pass(std::string_view expected){
+    steps.clear();
 ''' + call + r'''
-    ++unit; // effect of starting the next queue item
+    steps+='G'; // start the next GS queue item
+    assert(steps==expected);
 }
 int main(){
-    pass(); assert(printed==1 && ack==1 && unit==2);
-    available=false;pass();available=true;
-    novel=false;pass();novel=true;
-    g_menu_redraw=true;pass();g_menu_redraw=false;
-    drain_diagnostic_sources=true;pass();drain_diagnostic_sources=false;
-    interpolation=240;pass();interpolation=0;
-    g_scheduled_gpu=false;pass();
-    assert(printed==1 && unit==8);
+    for (const int hz : at1_player_settings::interpolation_rates) {
+        host_presentation::set_interpolation_hz(hz);
+        pass("PG");
+        available=false;pass("G");available=true;
+        novel=false;pass("G");novel=true;
+        g_menu_redraw=true;pass("G");g_menu_redraw=false;
+        drain_diagnostic_sources=true;pass("G");drain_diagnostic_sources=false;
+        g_scheduled_gpu=false;pass("G");g_scheduled_gpu=true;
+    }
 }
 '''
         src = self.out / 'source_before_work.cpp'
         binary = self.out / 'source_before_work'
         src.write_text(cpp)
-        subprocess.run(['g++', '-std=c++20', '-Wall', '-Wextra', '-Werror', str(src), '-o', str(binary)], check=True)
+        compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
+        subprocess.run(compiler + ['-std=c++20', '-Wall', '-Wextra', '-Werror', '-pthread',
+                                   '-I' + str(ROOT / 'native'), '-I' + str(ROOT / 'upstream/runtime/host'),
+                                   str(src), '-o', str(binary)], check=True, timeout=120)
         subprocess.run([str(binary)], check=True, timeout=10)
+
+    def test_window_tail_observes_real_service_order_without_owning_the_slot(self):
+        from run_isolated_replay_linux import scope
+        host = (ROOT/'upstream/runtime/host/window.cpp').read_text()
+        service = scope(host, 'void service_gpu_presentation(')
+        cpp = r'''
+#include "presentation.hpp"
+#include "ps2/at1_tail_trace.hpp"
+#include <cassert>
+namespace hp = host_presentation;
+namespace tail = ps2::tail_trace;
+bool g_scheduled_gpu = true, g_menu_redraw = false;
+bool g_window = true, available = false, needs_present = true, busy = false;
+constexpr unsigned SDL_WINDOW_MINIMIZED=1, SDL_WINDOW_HIDDEN=2;
+unsigned SDL_GetWindowFlags(bool){return 0;}
+unsigned calls = 0;
+std::uint32_t marker = 11;
+namespace ps2 {
+std::uint32_t picture_frame(){return marker;}
+namespace gs::gpu {
+void suspend_presentation(){assert(false);}
+bool scheduled_picture_available(){return available;}
+bool scheduled_picture_needs_present(){return needs_present;}
+bool scheduled_repeat_due(){return false;}
+bool present_scheduled_picture(bool repeat,bool redraw){
+    assert(!repeat && !redraw);
+    ++calls;
+    if (busy) return false;
+    assert(hp::begin());
+    hp::completed(true,marker);
+    return true;
+}
+}
+}
+''' + service + r'''
+int main(){
+    tail::WindowPresentTrace trace;
+    service_gpu_presentation(false,&trace); // edge not yet eligible
+    available=true;
+    hp::boundary.configure(1);
+    assert(hp::boundary.begin(hp::Clock::now()+std::chrono::seconds(1)));
+    service_gpu_presentation(false,&trace,true); // fresh picture, cap still closed
+    service_gpu_presentation(false,&trace,true); // same pre decision must not spam
+    assert(calls==0);
+    hp::boundary.configure(240);
+    busy=true;
+    service_gpu_presentation(false,&trace,true); // rejected before native admission
+    assert(calls==1 && hp::boundary.snapshot().presents==0);
+    busy=false;
+    service_gpu_presentation(false,&trace,true);
+    assert(calls==2 && hp::boundary.snapshot().presents==1);
+    needs_present=false;
+    service_gpu_presentation(true,&trace); // no work, no phantom ACK
+    assert(calls==2);
+    // Out-of-range slow events and selected markers share a bounded owner.
+    const auto now=hp::Clock::now();
+    trace.decision(20,false,tail::WindowDecision::rejected,false,now-std::chrono::milliseconds(7),{});
+    for (unsigned n=0;n<4092;++n) trace.record("window-test",20,0,0,now,now);
+    std::fputs("[finished work]\n",stderr);
+    trace.finish(stderr);
+}
+'''
+        unit, binary = self.out/'host-tail.cpp', self.out/'host-tail'
+        unit.write_text(cpp)
+        compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
+        subprocess.run(compiler+['-std=c++20','-DPS2_GPU','-Wall','-Wextra','-Werror','-pthread',
+                                 '-I'+str(ROOT/'upstream/runtime/host'),
+                                 '-I'+str(ROOT/'upstream/runtime/runtime/include'),str(unit),'-o',str(binary)],
+                       check=True,timeout=90)
+        result=subprocess.run([str(binary)],capture_output=True,text=True,timeout=10,
+                              env={**os.environ,'AT1_RENDER_TAIL_TRACE':'11:11',
+                                   'AT1_SOURCE_ACK_WINDOW':'11:11','AT1_SOURCE_ACK_ROUTE':'0'})
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr[-1000:])
+        lines=result.stderr.splitlines()
+        self.assertRegex(lines[0],r'^\[native-source-ack\] frame=11 nanoseconds=\d+$')
+        self.assertEqual(lines[1],'[finished work]')
+        events=re.findall(r'^\[at1-tail\] kind=(window-present-[\w-]+) frame=(\d+) a=(\d+) b=(\d+) begin=(\d+) end=(\d+)$',
+                          result.stderr,re.M)
+        self.assertEqual([e[:3] for e in events],[(f'window-present-{phase}',str(marker),str(state))
+                         for phase,marker,state in [('post',11,2),('pre',11,6),('pre',11,8),('pre',11,10),
+                                                    ('post',11,5),('slow',20,4)]])
+        self.assertGreater(int(events[1][3]),int(events[1][5]))  # closed until measured deadline
+        self.assertEqual(lines[-1],'[at1-window-tail] records=4096 omitted=2')
+
+    def test_future_marker_gives_unseen_predecessor_one_legal_turn(self):
+        from run_isolated_replay_linux import scope
+        runtime = ROOT/'upstream/runtime'
+        gs = (runtime/'runtime/src/gs/gs.cpp').read_text()
+        gpu = (runtime/'runtime/src/gs/gpu/gpu.cpp').read_text()
+        host = (runtime/'host/window.cpp').read_text()
+        loop = gs.split('    for (std::uint32_t n = 1; queue::render().peek',1)[1]
+        ingress = '    for (std::uint32_t n = 1; queue::render().peek' + loop.split('        bool presented = false;',1)[0]
+        egress = '        queue::render().pop(h);\n        if (presented) {' + loop.split(
+            '        queue::render().pop(h);\n        if (presented) {',1)[1].split('\n}',1)[0] + '\n}'
+        shim = r'''
+namespace ps2::gs {
+Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn) {
+    queue::Header h{};
+    const std::uint8_t *payload=nullptr;
+    const auto start=now;
+    constexpr double budget_ms=8.0;
+'''
+        marker = r'''
+        const bool presented = h.type==queue::kPresent;
+        if (presented) gpu::seal(h.arg0);
+'''
+        gpu_owner = 'namespace ps2::gs::gpu {\n' + '\n'.join(
+            scope(gpu,sig) for sig in ('bool scheduled_picture_available(', 'bool pending_source_precedes(')) + '\n}\n'
+        host_owner = scope(host,'void service_gpu_presentation(').replace('boundary.ready()', 'boundary.ready(now)')
+        slice_file = self.out/'source_turn_slice.hpp'
+        compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
+        old_ingress, removed = re.subn(r'#ifdef PS2_GPU\n.*?\n#endif\n', '', ingress, flags=re.S)
+        self.assertEqual(removed,1)  # original peek → dispatch path, no presentation guard
+        for guarded, expected in ((False,1),(True,0)):
+            with self.subTest(guarded=guarded):
+                observed = (ingress if guarded else old_ingress).replace('std::chrono::steady_clock::now()', 'now')
+                slice_file.write_text(gpu_owner + shim + observed + marker + egress + '\n}\n' + host_owner)
+                binary = self.out/'source-turn'
+                subprocess.run(compiler+['-std=c++20','-DPS2_GPU','-Wall','-Wextra','-Werror','-pthread',
+                                         '-I'+str(runtime/'host'),'-I'+str(runtime/'runtime/include'),
+                                         '-I'+str(self.out),str(ROOT/'tests/source_turn_cpu.cpp'),'-o',str(binary)],
+                               check=True,timeout=90)
+                result=subprocess.run([str(binary)],capture_output=True,text=True,timeout=10)
+                self.assertEqual(result.returncode,expected,result.stdout+result.stderr)
+                if not guarded:
+                    self.assertEqual(result.stderr, 'source 10 replaced before its first legal present slot\n')
 
     def test_clock_edge_publishes_the_source_without_changing_diagnostic_order(self):
         host = (ROOT/'upstream/runtime/host/window.cpp').read_text()

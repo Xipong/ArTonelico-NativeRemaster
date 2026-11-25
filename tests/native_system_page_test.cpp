@@ -5,6 +5,8 @@
 #include "ps2/fpu.hpp"
 #include "at1_system_menu.hpp"
 #include "settings.hpp"
+#include <bit>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -46,6 +48,12 @@ namespace menu = ps2::at1_system_menu;
 void check(bool ok, const char *why) { if (!ok) throw std::runtime_error(why); }
 struct Frame { unsigned buttons, selected; bool focus_lost = false, reset_host = false; };
 std::vector<Frame> frames;
+struct VolumeCommit {
+    std::array<int,12> groups{};
+    std::vector<std::pair<unsigned,int>> cri;
+    unsigned rpc_count = 0;
+};
+std::vector<VolumeCommit> volume_commits;
 unsigned frame = 0, draws = 0, requests = 0, begins = 0, cancels = 0, applied = 0, keeps = 0;
 unsigned text_markers = 0, focus_rollbacks = 0;
 unsigned chrome_lists = 0, chrome_records = 0, chrome_slot = 0;
@@ -56,6 +64,7 @@ bool native_mode = false, reject_native = false, suspend_flush = false, widescre
 unsigned native_canvases = 0, native_attempts = 0, native_flushes = 0, native_flush_yields = 0;
 unsigned wide_child_canvases = 0;
 unsigned japanese_pages = 0, japanese_canvases = 0, japanese_ink = 0;
+bool mixed_edit = false, saw_mixed_ink = false;
 unsigned interpolation_commands = 0;
 bool japanese = false, japanese_subpage = false;
 const char *visual_output = nullptr;
@@ -63,9 +72,11 @@ unsigned help_frames = 0, help_slices = 0;
 std::uint32_t active_help_frame = 0;
 constexpr unsigned draw_context = 0x00ade9c0;
 bool fixture_raster(char32_t scalar, at1::native_ui::Glyph &glyph) {
-    check(!japanese,"Japanese settings borrowed the host font");
+    check(!japanese || (mixed_edit && std::u32string_view(U"Я: 0123456789x").find(scalar)!=std::u32string_view::npos),
+          "an unedited Japanese settings row borrowed the host font");
     if (scalar != U' ') glyph.alpha4.fill(0xff);
     glyph.alpha4[0] = std::uint8_t(scalar);
+    if (scalar == U'Я') glyph.alpha4[2]=0x9b;
     glyph.advance = scalar == U'W' ? 24 : 12; return true;
 }
 void export_ink(const at1::native_ui::Canvas &canvas, const char *name) {
@@ -108,6 +119,9 @@ bool fixture_canvas(const at1::native_ui::Canvas &canvas) {
             if(a.y==b.y && matches_bank(a,0x90dd) && matches_bank(b,0x92e8)) { title=true; break; } // 設定
         }
         check(title,"expected unmodified Japanese bitmap tiles in the native PC caption");
+        if (mixed_edit && child)
+            for (const auto &q:canvas.glyphs)
+                saw_mixed_ink |= q.glyph.alpha4[0]==std::uint8_t(U'Я') && q.glyph.alpha4[1]==0xff && q.glyph.alpha4[2]==0x9b;
         if(child) {
             const int first_left = wide_child ? 53 : 66;
             check(canvas.glyphs.front().x==first_left && canvas.glyphs.front().y==0,
@@ -345,6 +359,24 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
             saw_pc_title |= text == "PC SETTINGS";
             ++text_markers;
         }
+    } else if (unit == 0x0002 && entry == 76) {
+        volume_commits.emplace_back();
+    } else if (unit == 0x0091 && entry == 249) {
+        const auto command=c.r[5].w[0];
+        check(!volume_commits.empty() && command>=176 && command<188 && c.r[4].w[0]==0x00a7eb40 &&
+              c.r[6].w[0]==0 && c.r[7].w[0]==0x00a7eb00 && c.r[8].w[0]==16 && c.r[10].w[0]==0,
+              "original settings RPC payload drift");
+        auto &commit=volume_commits.back();
+        ++commit.rpc_count;
+        commit.groups[command-176]=ld32(c.r[7].w[0]);
+    } else if (unit == 0x00B2 && entry == 303) {
+        const auto linear=std::bit_cast<float>(c.f[12]);
+        check(linear>0.f && linear<=1.f,"ADX volume logarithm input outside admitted fixture range");
+        c.f[0]=std::bit_cast<std::uint32_t>(std::log10(linear));
+    } else if (unit == 0x00AA && entry == 70) {
+        volume_commits.back().cri.emplace_back(c.r[4].w[0],c.r[5].sw[0]);
+    } else if (unit == 0x00A8 && entry == 34) {
+        // Stream service is beyond the transport observation boundary.
     } else if ((unit == 0x0004 && (entry == 282 || entry == 264 || entry == 255)) ||
                (unit == 0x0002 && entry == 49) || (unit == 0x000C && entry == 327) ||
                (unit == 0x000D && entry == 91) || (unit == 0x000E && entry == 15) ||
@@ -424,7 +456,8 @@ void wrapper(bool enabled, bool bounded_budget = false, bool title = false) {
 
 int main(int argc, char **argv) {
     try {
-        check(argc == 3, "ELF and owned settings path required");
+        const bool volume_only=argc==4 && std::string_view(argv[3])=="--volume-only";
+        check(argc == 3 || volume_only, "ELF and owned settings path required");
         visual_output=std::getenv("AT1_SYSTEM_PAGE_VISUAL_OUT");
         std::ifstream input(argv[1], std::ios::binary);
         const std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)), {});
@@ -484,6 +517,36 @@ int main(int argc, char **argv) {
         }
         frames = {{16384, 0}}; wrapper(false);
         check(!saw_pc_entry && requests == 0, "unpublished backend installed a page");
+        if (volume_only) {
+            // Original active-slot state: one BGM handle and one inactive slot.
+            ps2::st32(0x00a7eb80, 1); ps2::st32(0x00a7eb90, unsigned(-1));
+            ps2::st32(0x00c40720, 0x00c40900);
+            ps2::st32(0x00c40734, 1);
+            ps2::st32(0x00c40740, unsigned(-1));
+            ps2::st8(b.settings+3, 70); ps2::st8(b.settings+4, 1);
+            volume_commits.clear();
+            // Down to BGM, right; down to SE, left. Both edits publish without
+            // PC child entry, Apply, Keep, or a native output gain change.
+            frames={{64,1},{64,2},{64,3},{32,3},{64,4},{128,4},{16384,4}};
+            wrapper(true);
+            check(ps2::ld8(b.settings+3)==69 && ps2::ld8(b.settings+4)==2 && requests==0,
+                  "original volume edits escaped their settings bytes or entered PC settings");
+            check(volume_commits.size()>=2, "original volume edit did not publish immediately");
+            const auto &bgm=volume_commits[volume_commits.size()-2];
+            const auto &se=volume_commits.back();
+            check(bgm.rpc_count==12 && se.rpc_count==12 && bgm.groups[0]==2 && se.groups[0]==2,
+                  "BGM gain did not reach its original synth group");
+            for(unsigned i=1;i<12;++i) {
+                const auto scale=i<4?125:256;
+                check(bgm.groups[i]==70*scale/100 && se.groups[i]==69*scale/100,
+                      "SE gain did not reach its 11 original groups independently of BGM");
+            }
+            check(bgm.cri.size()==1 && bgm.cri.front().first==0x00c40900 && bgm.cri==se.cri &&
+                  bgm.cri.front().second<0 && bgm.cri.front().second>-960,
+                  "active ADX BGM handle bypassed the original SetOutVol producer");
+            std::cout << "Original BGM and SE dispatch independently to the synth RPC and active ADX handle\n";
+            return 0;
+        }
         settings.path = argv[2]; settings.current.fps = 60; settings.draft = settings.current;
         at1_player_settings::atomic_ini(settings.path, at1_player_settings::video_patch(settings.current));
         frames = {{16, 6}, {8192, 0}, {0, 0}, {64, 1}, {64, 2}};
@@ -545,6 +608,12 @@ int main(int argc, char **argv) {
         wrapper(true);
         check(wide_child_canvases==wide_before && text_markers>markers_wide,"wide refusal drew text");
         diagnostic_note.clear(); reject_native=false; japanese=true;
+        // An override of one Latin-captioned value must not translate the
+        // other rows or dispatch even their unedited glyphs to the host font.
+        const auto partial=at1::pc_settings_text::Catalog::parse(
+            "AT1-PC-SETTINGS-LANG 1\ndisplay.resolution = Size: {width} x {height}\n",at1::pc_settings::text_fields);
+        check(partial && !partial->empty(),"partial JP catalog");
+        ps2::at1_system_menu::host_set_pc_settings_text(*partial,nullptr);
         for(japanese_pages=0;japanese_pages<7;++japanese_pages) {
             widescreen = japanese_pages!=0;
             japanese_subpage=true;
@@ -560,6 +629,16 @@ int main(int argc, char **argv) {
         }
         check(japanese_ink==127 && japanese_canvases>=7,"JP rendering did not reach all seven settings views");
         check(interpolation_commands==1,"real selector did not emit interpolation command");
+        const auto mixed=at1::pc_settings_text::Catalog::parse(
+            "AT1-PC-SETTINGS-LANG 1\ndisplay.resolution = Я: {width} x {height}\n",at1::pc_settings::text_fields);
+        check(mixed && !mixed->empty(),"mixed JP catalog");
+        ps2::at1_system_menu::host_set_pc_settings_text(*mixed,nullptr);
+        mixed_edit=true; japanese_pages=0; widescreen=false; japanese_subpage=true;
+        frames={{16,6},{8192,0},{0,0},{16384,0},{0,6},{16384,6}};
+        wrapper(true);
+        check(saw_mixed_ink,"edited Cyrillic setting never reached the Japanese page's submitted canvas");
+        mixed_edit=false;
+        ps2::at1_system_menu::host_set_pc_settings_text({},nullptr);
         japanese=false;
         widescreen=false;
         native_mode = false;

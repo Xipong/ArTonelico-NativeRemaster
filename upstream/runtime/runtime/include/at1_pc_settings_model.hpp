@@ -27,7 +27,6 @@ struct HostView {
     unsigned controls_page = 0;
     std::array<std::array<char,61>,4> key_rows{};
     int present_mode = 0, frame_latency = 0;
-    int master_volume = 100;
     int audio_mode = -1; // 0 adaptive, 1 direct, -1 unknown
     int audio_background = -1, audio_buffer = 1024;
     bool audio_output_default=true;
@@ -88,7 +87,7 @@ inline std::string context_note(const View &view,unsigned selected) {
                               (view.next_russian||view.russian_available)?"Language: next launch":"Russian package unavailable";
         if(selected==4)return view.packs_available?"Choose external graphics/music":"Return to basic settings";
     } else if(view.audio) {
-        if(selected==0)return "Final volume; BGM/SE unchanged";
+        if(selected==0)return "Return to basic settings";
         if(selected==1)return view.audio_mode==1?"Direct: no stretch, may gap":"Adaptive: smooth slowdowns";
         if(selected==2)return view.audio_background==1?"Mute: source keeps running":"Play: sound while unfocused";
         if(selected==3)return view.audio_output_default?"System default on next launch":bounded(view.audio_output_name);
@@ -134,7 +133,7 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
         std::snprintf(rows[4].data(),128,"Controls");
     }
     if(view.audio) {
-        std::snprintf(rows[0].data(),128,"Master volume: %d%%",view.master_volume);
+        std::snprintf(rows[0].data(),128,"Basic settings");
         std::snprintf(rows[1].data(),128,"Audio: %s",view.audio_mode==0?"Adaptive":view.audio_mode==1?"Direct":"Unknown");
         std::snprintf(rows[2].data(),128,"Background: %s",view.audio_background==1?"Mute":"Play");
         std::snprintf(rows[3].data(),128,"Output (restart): %s",view.audio_output_default?"Default":"Named");
@@ -207,7 +206,6 @@ struct Message {
 inline constexpr Message note_translations[]{
     {"Open More audio settings.","audio.levels.open",U"Откройте другие настройки", U"詳細な音声設定を開きます"},
     {"Buffer and soundtrack","audio.levels.hint",U"Буфер и музыка", U"バッファと曲の設定"},
-    {"Final volume; BGM/SE unchanged","audio.volume.hint",U"Баланс музыки и звуков прежний", U"音楽と効果音の比率は変わりません"},
     {"Return to Audio settings","audio.levels.back",U"Назад к настройкам звука", U"音声設定へ戻ります"},
     {"Texture change: next launch","packs.texture_pending",U"Текстуры: после перезапуска", U"次回起動時に絵柄を変更"},
     {"Music change: next launch","packs.music_pending",U"Музыка: после перезапуска", U"次回起動時に曲を変更"},
@@ -372,7 +370,7 @@ inline std::optional<at1::pc_settings_text::Fields> text_fields(std::string_view
     if (key == "display.fps.cap" || key == "display.fps.old") return Fields(fps_fields);
     if (key == "display.interpolation.hz") return Fields(hz_fields);
     if (key == "audio.buffer.frames" || key == "display.queue.frames") return Fields(frames_fields);
-    if (key == "audio.master.percent" || key == "cursor.size.percent" || key == "cursor.legacy.percent") return Fields(percent_fields);
+    if (key == "cursor.size.percent" || key == "cursor.legacy.percent") return Fields(percent_fields);
     if (key == "preview.countdown") return Fields(seconds_fields);
     if (key == "display.mode.value" || key == "display.queue.value")
         return Fields(value_fields);
@@ -516,8 +514,7 @@ inline bool localized_line(unsigned index, std::string_view source, std::u32stri
         const auto percent = ascii(suffix.ends_with('%') ? suffix.substr(0, suffix.size() - 1) : suffix);
         return append(key, std::u32string(label) + original, std::u32string(jp_label) + original, {percent});
     };
-    return cursor_value("Master volume: ", "audio.master.percent", U"Общая громкость: ", U"全体音量: ") ||
-           cursor_value(cursor_prefix, "cursor.size.percent", U"Размер курсора: ", U"カーソルの大きさ: ") ||
+    return cursor_value(cursor_prefix, "cursor.size.percent", U"Размер курсора: ", U"カーソルの大きさ: ") ||
            cursor_value(old_cursor_prefix, "cursor.legacy.percent", U"Курсор: ", U"カーソル: ") ||
            value("Buffer (restart): ", "audio.buffer.frames", U"Буфер (перезапуск): ", U"バッファ（要再起動）: ") ||
            value("Mode: ", "display.mode.value", U"Вывод: ", U"画面出力: ") ||

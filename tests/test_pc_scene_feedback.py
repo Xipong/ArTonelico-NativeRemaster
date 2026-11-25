@@ -20,6 +20,9 @@ def source():
 #include <vector>
 #include "at1_hud_packets.hpp"
 #include "sprite_texture_bounds.hpp"
+#include "scene_bank_copy.hpp"
+#include "scene_feedback_apron.hpp"
+using namespace ps2::gs::gpu::hw;
 constexpr unsigned kPrimWords=28,kSetupWords=40,kHwSetup=48;
 using WGPUTexture=void*;using WGPUTextureView=void*;using WGPUBuffer=void*;using WGPUBindGroup=void*;
 float f(unsigned v){return std::bit_cast<float>(v);}float g_round=.496f;
@@ -35,7 +38,7 @@ float f(unsigned v){return std::bit_cast<float>(v);}float g_round=.496f;
  c+='''namespace live {
 using Pg=std::bitset<512>;
 std::uint64_t g_scene_shadow_bytes=0;
-struct Gen{std::uint64_t id=0;void *shadow=nullptr,*shadow_view=nullptr;};
+struct Gen{std::uint64_t id=0;int w=0,h=0;void *shadow=nullptr,*shadow_view=nullptr;};
 '''+scope(s,'struct Scene {')+' SC;\n'+scope(s,'struct DeferredScene {')+' SD, SD2;\n'+scope(s,'auto retained_scenes()')+'\n'
  c+=portrait_state(s)+'''// The feedback cases have no portrait tickets. Do not silently drop one.
 [[noreturn]] void scene_portrait_record(const ScenePortrait&, const PortraitPiece*) {
@@ -44,12 +47,14 @@ struct Gen{std::uint64_t id=0;void *shadow=nullptr,*shadow_view=nullptr;};
 }
 '''+scope(s,'struct PortraitIntake {')+';\n'
  c+=scope(s,'struct LOp {')+';\n'+scope(s,'struct Run {')+';\n'+'''struct Vtx{float x=0,y=0;};
-struct {std::vector<Vtx>vertices;std::vector<unsigned>setups;std::vector<Run>runs;std::vector<LOp>ops;unsigned at=0;std::uint64_t bytes=0,cap_bytes=1ull<<30,fringe_lifetime=1;} LV;
+struct {std::vector<Vtx>vertices;std::vector<unsigned>setups;std::vector<Run>runs;std::vector<LOp>ops;unsigned at=0;std::uint64_t bytes=0,cap_bytes=1ull<<30,fringe_lifetime=1; struct { unsigned scale=1; } ctx;} LV;
 '''+ '\n'.join(scope(s,x) for x in ('LOp &push_op(','void scene_refuse(','std::uint32_t scene_edge(',
  'float scene_project_x(','std::uint32_t scene_projected_edge(','std::uint32_t scene_x_edge(','bool scene_full_x_scissor('))+'\n'
  c+='''bool inter(const Rect&a,const Rect&b){return a.x0<=b.x1&&a.x1>=b.x0&&a.y0<=b.y1&&a.y1>=b.y0;}
 Pg scene_pages(unsigned bp,unsigned,unsigned,const Rect&){Pg p;p.set((bp/32u)%512u);return p;}
-std::unique_ptr<Gen> make_gen(unsigned,unsigned,unsigned,unsigned){return std::make_unique<Gen>();}
+std::unique_ptr<Gen> make_gen(unsigned w,unsigned h,unsigned,unsigned){
+    static std::uint64_t next=0; auto g=std::make_unique<Gen>();g->id=++next;g->w=int(w);g->h=int(h);return g;
+}
 void make_shadow(Gen&g,bool=false){g.shadow=g.shadow_view=&g;}
 bool decodable_of(const unsigned*){return true;}
 bool pipelines_ok(const Look&, const PipelineSite&){return true;}

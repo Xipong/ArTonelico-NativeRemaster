@@ -2,6 +2,7 @@
 // controlled boundaries: this is ownership/error coverage, not GPU performance.
 #include "presentation.hpp"
 #include "ps2/native_video.hpp"
+#include "ps2/at1_tail_trace.hpp"
 #include "at1_window_ui.hpp"
 #include <atomic>
 #include <chrono>

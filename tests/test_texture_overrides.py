@@ -54,6 +54,9 @@ class TextureOverrides(unittest.TestCase):
     def test_localization_startup_set_stays_resident_without_changing_precedence(self):
         self.run_case('localization-startup')
 
+    def test_localization_aliases_share_payload_at_full_cap_without_sharing_identity(self):
+        self.run_case('localization-aliases')
+
     def test_corrupt_high_priority_replacement_never_falls_through(self):
         self.run_case('corrupt')
 
@@ -68,6 +71,9 @@ class TextureOverrides(unittest.TestCase):
 
     def test_exact_descriptor_keys_and_hot_entries_at_memo_capacity(self):
         self.run_case('descriptors')
+
+    def test_impossible_filename_shape_skips_normal_hash_but_preserves_diagnostic_key(self):
+        self.run_case('compatibility-filter')
 
     def test_streamed_dds_preserves_base_payload_and_rejects_invalid_mip_extents(self):
         self.run_case('dds-stream')

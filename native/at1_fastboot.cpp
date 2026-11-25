@@ -1,5 +1,6 @@
 #include "at1_fastboot.hpp"
 #include "at1_text_overlay.hpp"
+#include "ps2/system.hpp"
 
 namespace ps2::at1_fastboot {
 namespace {
@@ -13,9 +14,11 @@ constexpr std::uint32_t kPadEdges = 0x00adea30; // same accepted edge word as na
 constexpr std::uint32_t kCircle = 0x2000;
 constexpr char kOpening[] = "movie/AT_OP01.sfd";
 struct Word { std::uint32_t at, value; };
-constexpr Word kWords[] = {
+constexpr Word kTitleWords[] = {
     {0x002d37d4, 0x0c05322f}, // jal 0014c8bc, title entry only
     {0x002d37d8, 0x24040023}, // delay slot: a0 = 35
+};
+constexpr Word kMovieWords[] = {
     {0x0014ceec, 0x15e0000b}, // frames < 31 -> not skippable yet
     {0x0014cefc, 0x31ef0008}, // andi t7,t7,8
     {0x0014cf00, 0x11e00007}, // beq t7,zero,epilogue
@@ -32,13 +35,24 @@ std::uint32_t word(std::span<const std::uint8_t> ram, std::uint32_t at) {
     return std::uint32_t(ram[at]) | (std::uint32_t(ram[at+1]) << 8) |
            (std::uint32_t(ram[at+2]) << 16) | (std::uint32_t(ram[at+3]) << 24);
 }
-bool source_in_place(std::span<const std::uint8_t> ram) {
+bool words_match(std::span<const std::uint8_t> ram,std::span<const Word> words) {
     if (ram.size() != kRamBytes) return false;
-    for (const auto &w : kWords) if (word(ram, w.at) != w.value) return false;
+    for (const auto &w : words) if (word(ram, w.at) != w.value) return false;
+    return true;
+}
+bool title_source_in_place(std::span<const std::uint8_t> ram) {
+    if (!words_match(ram,kTitleWords)) return false;
     if (word(ram, kMovieTableItem) != kMovieName) return false;
     for (std::size_t i = 0; i < sizeof kOpening; ++i)
         if (ram[kMovieName+i] != std::uint8_t(kOpening[i])) return false;
     return true;
+}
+// The original SFD player shares this poll between title and scenario.
+// Certify its own continuation and permission, not a global Start binding.
+bool movie_poll_context(const Cpu &c,std::span<const std::uint8_t> ram) {
+    const auto sp=c.r[29].w[0], context=c.r[16].w[0];
+    return c.r[28].w[0]==kGp && !(sp&15) && std::uint64_t(sp)+32==context &&
+           span_ok(ram,sp,32+464) && word(ram,sp+16)==0x0014d034 && word(ram,sp+20)==0;
 }
 }
 
@@ -49,7 +63,7 @@ bool SkipOpening::bind_cold_boot(std::span<const std::uint8_t> elf,
     if (elf.size() != 9974324 || !at1_text::supports_elf(elf)) {
         error = "opening skip requires exact JP SLPS_256.04 retail ELF SHA-256"; return false;
     }
-    if (!source_in_place(ram)) {
+    if (!title_source_in_place(ram) || !words_match(ram,kMovieWords)) {
         error = "opening skip ELF/RAM witnesses differ; bind after load_elf before boot"; return false;
     }
     bound_once_ = true;
@@ -68,9 +82,28 @@ void SkipOpening::cancel() noexcept {
 
 bool SkipOpening::before_instruction(Cpu &c, std::uint32_t pc,
                                      std::span<const std::uint8_t> ram) noexcept {
+    if (pc == kStartBranch) {
+        // Both title compatibility and a fresh keyboard intent use the same
+        // native operand and guards. Keyboard has no cold-start lifetime.
+        const bool valid=words_match(ram,kMovieWords) && movie_poll_context(c,ram);
+        const auto context=c.r[16].w[0];
+        const bool title_poll=phase_==Phase::playing && valid && context==context_ &&
+            title_source_in_place(ram) && word(ram,kMovieId)==35;
+        if(phase_==Phase::playing && !title_poll)cancel();
+        if(!valid || c.r[15].d[0] || !word(ram,context+56) ||
+           word(ram,context+200)<31 || ram[kSkipLock]!=0)return false;
+        if(!take_native_movie_skip() &&
+           !(title_poll && (automatic_pending_ || (word(ram,kPadEdges)&kCircle))))return false;
+        c.r[15].d[0]=8;
+        if(title_poll) {
+            ++skip_requests_;
+            phase_=Phase::requested;
+        }
+        return true;
+    }
     if (phase_ == Phase::disabled || phase_ == Phase::cancelled) return false;
-    if (pc != kTitleMovieEntry && pc != kMovieLoopEntry && pc != kStartBranch && pc != kAfterMovieCleanup) return false;
-    if (!source_in_place(ram)) { cancel(); return false; }
+    if (pc != kTitleMovieEntry && pc != kMovieLoopEntry && pc != kAfterMovieCleanup) return false;
+    if (!title_source_in_place(ram) || !words_match(ram,kMovieWords)) { cancel(); return false; }
     if (pc == kTitleMovieEntry) {
         const bool waiting = phase_ == Phase::waiting_title || phase_ == Phase::finished;
         if (waiting && c.r[31].w[0] == 0x002d37dc && c.r[4].d[0] == 35) {
@@ -90,25 +123,7 @@ bool SkipOpening::before_instruction(Cpu &c, std::uint32_t pc,
         phase_ = Phase::playing;
         return false;
     }
-    if (pc == kStartBranch) {
-        if (phase_ != Phase::playing) return false;
-        const auto sp = c.r[29].w[0];
-        if (c.r[16].w[0] != context_ || context_ < 32 || sp != context_ - 32 ||
-            !span_ok(ram, sp, 32) || word(ram, sp + 16) != 0x0014d034 ||
-            word(ram, sp + 20) != 0 || c.r[28].w[0] != kGp || word(ram, kMovieId) != 35) {
-            cancel(); return false;
-        }
-        // Never bypass first-picture readiness, 31-picture minimum, the game's
-        // skip permission, or an already-delivered real Start. All are original
-        // gates in 0014ce04; no assumed wall-time delay is introduced.
-        if (!word(ram, context_ + 56) || word(ram, context_ + 200) < 31 ||
-            ram[kSkipLock] != 0 || c.r[15].d[0] != 0) return false;
-        if (!automatic_pending_ && !(word(ram, kPadEdges) & kCircle)) return false;
-        c.r[15].d[0] = 8;
-        ++skip_requests_;
-        phase_ = Phase::requested;
-        return true;
-    }
+
     if ((phase_ == Phase::playing || phase_ == Phase::requested) &&
         c.r[17].w[0] == context_ && c.r[29].w[0] == context_) {
         ++cleanups_seen_;

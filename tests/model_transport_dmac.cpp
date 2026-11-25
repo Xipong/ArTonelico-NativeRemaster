@@ -1,6 +1,7 @@
 #include "at1_model_transport.hpp"
 #include "ps2/memory.hpp"
 #include "dmac.hpp"
+#include "dma_fixture_boundaries.hpp"
 #include "gs/gif.hpp"
 #include "gs/queue.hpp"
 #include <cassert>

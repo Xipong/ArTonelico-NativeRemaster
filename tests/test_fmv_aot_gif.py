@@ -1,5 +1,6 @@
 """Opt-in retail AOT -> original GIF -> production GS bounded integration (no game launch)."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -100,7 +101,7 @@ def test_fmv_aot_to_gif(tmp_path):
     # Copy each exact record and its NUL-terminated SFD key into a bounded RAM
     # fixture; tests do not derive the roster from the production allowlist.
     chunks = []
-    for record in retail.MOVIES:
+    for record in (20,21,22,23,24,*retail.MOVIES,102):
         addr = retail.TABLE + record * 20
         key_address = elf.u32(addr)
         chunks.extend(((addr, elf.read(addr, 20)), (key_address, elf.cstring(key_address, 64))))
@@ -115,3 +116,17 @@ def test_fmv_aot_to_gif(tmp_path):
                     str(RT/'src/gs/gif.cpp'), '-o', str(exe)], check=True, timeout=120)
     for mode in ('player', 'original'):
         subprocess.run([str(exe), str(blob), mode], check=True, timeout=30)
+    if os.environ.get('AT1_FMV_SUBTITLE_WITNESSES'):
+        for mode in ('subtitles', 'subtitle-wrong-sfd', 'subtitle-no-manifest'):
+            subprocess.run([str(exe), str(blob), mode, os.environ['AT1_FMV_SUBTITLE_WITNESSES'],
+                            os.environ['AT1_FMV_SUBTITLE_SFD']], check=True, timeout=30)
+    if os.environ.get('AT1_FMV_COMPOSED_WITNESSES'):
+        movies = Path(os.environ['AT1_FMV_COMPOSED_MOVIES'])
+        for folder in sorted(Path(os.environ['AT1_FMV_COMPOSED_WITNESSES']).iterdir()):
+            record = int(folder.name)
+            key = elf.cstring(elf.u32(retail.TABLE+record*20),64)[:-1].decode()
+            sfd = movies.joinpath(*(part.upper() for part in key.split('/')[1:]))
+            rows = json.loads((folder/'cuts.json').read_text(encoding='utf-8'))
+            frames = sorted({int(n) for row in rows for n in row['opacity_samples']})
+            subprocess.run([str(exe),str(blob),'subtitle-composed',str(folder),str(sfd),str(record),*map(str,frames)],
+                           check=True,timeout=60)

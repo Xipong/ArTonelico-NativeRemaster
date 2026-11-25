@@ -2,18 +2,31 @@
 #include "at1_text_overlay.hpp"
 #include <vector>
 #include <array>
+#include <string_view>
 
+namespace at1::native_ui { struct Canvas; }
 namespace ps2::at1_ui_text {
 
+// AT1UI01's static package contract, shared by the UI and name readers.
+inline constexpr unsigned package_max_rows=8192;
+inline constexpr unsigned package_max_row_bytes=4096;
+inline constexpr std::size_t package_max_bytes=32u<<20;
+
 // Initialize the label face on the EE owner before entering the game loop.
-// A missing bundled face leaves the existing native label refusal in place.
+// A missing bundled face leaves the original text renderer in place.
 void prepare_label_font();
+// The producer authenticates the speaker, translated row, authored box and
+// fade. This uses the same outline face and sample lattice as menu text.
+bool label_font_ready();
+bool paint_speaker_name(unsigned id, std::u32string_view translated, int x16, int y16,
+                        std::uint32_t rgb, unsigned opacity, ::at1::native_ui::Canvas &);
 
 // Exact plain C-strings and CP932 character identities recovered from the ELF.
 struct MenuLabel { std::uint32_t source; std::array<std::uint16_t, 8> pairs; };
 struct MenuCodepoint { std::uint16_t pair; char32_t scalar; };
-// 0: foreign draw; 1: flush with this PC as RA; 2: resume the original
-// type-15/16 caller without drawing a guest glyph.
+// 0: run the original draw (arguments and RA restored after a native flush);
+// 1: flush with this PC as RA; 2: accepted native draw or intentional hide,
+// resume the type-15/16 caller without drawing a guest glyph.
 int draw_menu_label(Cpu &, std::span<const MenuLabel> main, std::span<const MenuLabel> system,
                     std::span<const MenuLabel> items_names, std::span<const MenuCodepoint> pairs);
 // Configure once AFTER story/core configure and BEFORE cold boot. Present mode
@@ -35,10 +48,15 @@ bool state_requires_cold_boot();
 // Read-only trigger for the parent's early shared-heap allocation. Only the two
 // entry seams are considered; no write/implicit allocation is performed here.
 bool wants_buffer(const Cpu &, std::uint32_t pc);
+// The source-bound Help producer can measure a cold immutable direct target
+// before the original widget constructs/scopes its guest drawing object.
+std::span<const std::uint8_t> direct_layout_target(std::uint32_t source);
 // Invoke at pinned AOT labels; false ALWAYS falls through. UI never handles a
 // glyph leaf itself, so this implementation always returns false. Fatal drift of
 // published/scoped buffers throws and must terminate the session.
 bool observe(Cpu &, std::uint32_t pc);
+// Authenticated 2b9850 continuation before the retail plate/label anchor setup.
+void size_attack_caption(Cpu &);
 struct Counters {
     std::uint64_t matched{}, measurements{}, draws{}, metric_advances{},
                   refusals{}, deferred_templates{}, external_bindings{};

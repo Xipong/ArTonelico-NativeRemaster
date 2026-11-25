@@ -2,6 +2,7 @@
 
 #include "at1_native_effect_assets.hpp"
 #include "../../engine/include/at1/scene_transport.hpp"
+#include "ps2/scratch_revision.hpp"
 #include <algorithm>
 
 namespace ps2::at1_scene_geometry {
@@ -35,6 +36,9 @@ struct Binding {
 struct Fan {
     std::uint32_t bank{}, offset{}, size{};
     std::array<std::uint8_t,16+48*10> bytes{};
+    std::array<scratch_revision::LaneSnapshot, (16+48*10)/8> lanes{};
+    // EE-only: verify the values actually being sent in the original DMA.
+    bool matches_transfer(std::span<const std::uint8_t>) const noexcept;
 };
 struct Work {
     Source source;
@@ -63,8 +67,17 @@ private:
     const Hooks *previous_;
     Hooks hooks_;
 };
-void before_clipped(const Cpu &) noexcept;
-void after_clipped(const Cpu &) noexcept;
+// Scoped lexically around the original generated call. A yield, depth-limit
+// return or foreign nested invocation cannot leave an offer for a later call.
+class ClippedInvocation {
+public:
+    explicit ClippedInvocation(const Cpu &) noexcept;
+    ~ClippedInvocation();
+    ClippedInvocation(const ClippedInvocation &)=delete;
+    ClippedInvocation &operator=(const ClippedInvocation &)=delete;
+    void complete(const Cpu &) noexcept;
+};
+void reserve_clipped_fan(const Cpu &) noexcept;
 void before_direct(const Cpu &) noexcept;
 
 // The bus fills this from the actual ordered handoff, after the original

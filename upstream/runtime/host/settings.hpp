@@ -27,7 +27,7 @@ public:
            draft.interpolation_hz!=current.interpolation_hz ||
            draft.render_percent!=current.render_percent || draft.present_mode!=current.present_mode ||
            draft.frame_latency!=current.frame_latency ||
-           draft.master_volume!=current.master_volume || draft.audio_mode!=current.audio_mode || draft.audio_background!=current.audio_background) return false;
+           draft.audio_mode!=current.audio_mode || draft.audio_background!=current.audio_background) return false;
         return draft.widescreen!=current.widescreen || draft.audio_buffer!=current.audio_buffer ||
                draft.language!=current.language || draft.wall_textures!=current.wall_textures ||
                draft.soundtrack!=current.soundtrack || draft.texture_pack!=current.texture_pack || draft.music_pack!=current.music_pack ||

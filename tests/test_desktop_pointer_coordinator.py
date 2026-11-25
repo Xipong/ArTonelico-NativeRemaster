@@ -119,6 +119,7 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path,d
     # a menu is not the title owner. With no title lease, finish/end are idle.
     source+='''
 #include "at1_title_backdrop.hpp"
+#include "at1_new_game_transition.hpp" // real inline observers with no renderer attached
 namespace ps2::gs::at1_title_backdrop {
 bool arm(Cpu &c,std::uint32_t packet,bool transition,bool direct){
     SourceCheck result;

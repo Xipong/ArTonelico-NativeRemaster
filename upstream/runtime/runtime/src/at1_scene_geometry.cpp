@@ -15,7 +15,8 @@ using Vec = std::array<double,4>;
 struct Corner { Vec position; std::array<double,2> st; };
 thread_local const Hooks *active{};
 constexpr std::uint32_t record_bytes=368, display_writer=0xade9c0;
-struct Pending { Work work; unsigned stack, record, camera, bank, cursor; };
+constexpr unsigned bank_bytes=8192, clip_stack=928;
+struct Pending { Work work; unsigned stack, record, camera; };
 thread_local std::optional<Pending> pending;
 bool ram(std::uint32_t p,std::size_t n,unsigned align) noexcept {
     return p>=16 && p%align==0 && p<kRamSize && n<=kRamSize-p;
@@ -130,10 +131,7 @@ void capture(const Cpu &c,const Hooks &hooks,Writer writer) {
                         {author::MeshDraw{0,src.image.value,std::move(geo),0,count,bind->material,{}}}};
     Work work{src,bind->target,bind->lease.key,std::move(group),{},bind->depth_max};
     if (!clipped) return hooks.offer(hooks.owner,std::move(work));
-    const auto bank=ld32(display_writer+4), cursor=ld32(display_writer);
-    if ((bank!=kScratchpadBase && bank!=kScratchpadBase+8192u) || (cursor&15u) ||
-        cursor<bank || cursor-bank>=8192u) return;
-    pending=Pending{std::move(work),c.r[29].w[0],record,camera,bank,cursor};
+    pending=Pending{std::move(work),c.r[29].w[0],record,camera};
 }
 const Hooks *current_hooks() noexcept {
     if (active) return active;
@@ -153,28 +151,68 @@ void before(const Cpu &c,Writer writer) noexcept {
 
 Scope::Scope(const Hooks &h) noexcept : previous_(active),hooks_(h) { pending.reset(); active=&hooks_; }
 Scope::~Scope() { pending.reset(); active=previous_; }
-void before_clipped(const Cpu &c) noexcept { before(c,Writer::clipped_fan); }
+ClippedInvocation::ClippedInvocation(const Cpu &c) noexcept { before(c,Writer::clipped_fan); }
+ClippedInvocation::~ClippedInvocation() { pending.reset(); }
 void before_direct(const Cpu &c) noexcept { before(c,Writer::direct_fan); }
-void after_clipped(const Cpu &c) noexcept {
+
+void reserve_clipped_fan(const Cpu &c) noexcept {
+    if (!pending) return;
+    auto &p=*pending;
+    const auto sp=c.r[29].w[0];
+    if (p.work.old.size || c.r[29].d[0]!=sp || !ram(sp,clip_stack,16) || sp+clip_stack!=p.stack ||
+        ld64(sp+848)!=p.camera || ld64(sp+856)!=p.record || ld64(sp+920)!=0x15b7d4u ||
+        c.r[21].d[0]!=display_writer || c.r[22].d[0]!=p.record+16u) {
+        pending.reset();
+        return;
+    }
+    // 157C08 is reached after material preparation and the stock rollover.
+    // The unmodified writer now emits 2 setup QWs, the tag, then 3 QWs/vertex.
+    const auto n=c.r[20].d[0];
+    const auto bank=ld32(display_writer+4), cursor=ld32(display_writer);
+    if (n<3 || n>10 || (bank!=kScratchpadBase && bank!=kScratchpadBase+bank_bytes) ||
+        (cursor&15u) || cursor<bank || cursor-bank>bank_bytes-48u-48u*n) {
+        pending.reset();
+        return;
+    }
+    auto &fan=p.work.old;
+    fan.bank=bank;
+    fan.offset=cursor-bank+32;
+    fan.size=16+48*static_cast<unsigned>(n);
+    for (unsigned i=0;i<fan.size/8;++i)
+        fan.lanes[i]=scratch_revision::snapshot64(bank-kScratchpadBase+fan.offset+8*i);
+}
+
+void ClippedInvocation::complete(const Cpu &c) noexcept {
     auto p=std::exchange(pending,{});
     if (!p) return;
     const auto *hooks=current_hooks();
+    auto &fan=p->work.old;
     if (!hooks || c.r[31].d[0]!=0x15b7d4u || c.r[29].w[0]!=p->stack ||
-        c.r[16].w[0]!=p->camera || c.r[17].w[0]!=p->record || ld32(display_writer+4)!=p->bank) return;
-    const auto end=ld32(display_writer);
-    if ((end&15u) || end<=p->cursor || end-p->bank>8192u) return;
-    // The known writer adds 2 setup qwords and may prepend 2 material
-    // qwords. Only a complete fan at the end of this invocation can retire.
-    for (const auto setup:{32u,64u}) {
-        if (end-p->cursor<=setup) continue;
-        const auto offset=p->cursor-p->bank+setup;
-        const auto size=end-p->bank-offset;
-        const auto original=std::span(g_spr+(p->bank-kScratchpadBase+offset),size);
-        if (!no_kick_registers(original)) continue;
-        p->work.old.bank=p->bank; p->work.old.offset=offset; p->work.old.size=size;
-        std::memcpy(p->work.old.bytes.data(),original.data(),size);
-        return hooks->offer(hooks->owner,std::move(p->work));
+        c.r[16].d[0]!=p->camera || c.r[17].d[0]!=p->record || !fan.size ||
+        ld32(display_writer+4)!=fan.bank || ld32(display_writer)!=fan.bank+fan.offset+fan.size) return;
+    for (unsigned i=0;i<fan.size/8;++i) {
+        auto &before=fan.lanes[i];
+        const auto after=scratch_revision::snapshot64(before.offset);
+        // Every lane in the certified tag+vertices is written exactly once.
+        // An intervening identical write or reset can't acquire ownership.
+        if (!before.epoch || before.epoch!=after.epoch || after.revision<=before.revision ||
+            after.revision-before.revision!=1u) return;
+        before=after;
     }
+    const auto original=std::span(g_spr+(fan.bank-kScratchpadBase+fan.offset),fan.size);
+    if (!no_kick_registers(original)) return;
+    std::memcpy(fan.bytes.data(),original.data(),fan.size);
+    hooks->offer(hooks->owner,std::move(p->work));
+}
+
+bool Fan::matches_transfer(std::span<const std::uint8_t> data) const noexcept {
+    if ((bank!=kScratchpadBase && bank!=kScratchpadBase+bank_bytes) || (offset&15u) ||
+        !size || (size&15u) || size>bytes.size() || offset>bank_bytes-size ||
+        offset>data.size() || size>data.size()-offset ||
+        std::memcmp(data.data()+offset,bytes.data(),size)!=0) return false;
+    for (unsigned i=0;i<size/8;++i)
+        if (lanes[i].offset!=bank-kScratchpadBase+offset+8*i || !scratch_revision::matches64(lanes[i])) return false;
+    return true;
 }
 
 } // namespace ps2::at1_scene_geometry

@@ -23,10 +23,8 @@ class NativeLabelEditsCPU(unittest.TestCase):
                 "-I", runtime / "include", ROOT / "tests/native_label_edits_cpu.cpp",
                 "-o", exe,
             ], check=True)
-            for qa in ("0", "1"):
-                env = dict(os.environ, AT1_NATIVE_INVENTORY_NAMES_QA=qa)
-                with tempfile.TemporaryDirectory() as profile:
-                    subprocess.run([exe], cwd=profile, env=env, check=True)
+            with tempfile.TemporaryDirectory() as profile:
+                subprocess.run([exe], cwd=profile, check=True)
 
 
 if __name__ == "__main__":

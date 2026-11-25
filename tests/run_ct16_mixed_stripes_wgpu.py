@@ -17,7 +17,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--scale', choices=(1, 2), type=int, default=1,
                         help='canonical 1x compatibility storage, or historical diagnostic 2x')
-    scale = parser.parse_args().scale
+    parser.add_argument('--ordered-classic-only', action='store_true', help='check the fitted color/depth target without the stripe matrix')
+    args = parser.parse_args()
+    scale = args.scale
+    if args.ordered_classic_only and scale != 1:
+        parser.error('ordered classic uses the canonical 1x layout')
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     sdk = Path(os.environ.get('AT1_LINUX_WGPU_ROOT',
                              '/home/xipong/agent-work-main/toolchains/ps2-native-deps/linux-x64/wgpu-native-v29.0.1.1'))
@@ -39,10 +43,12 @@ void measured_scene_prepare(WGPUBuffer, SceneCommandAt = nullptr);
 #define scene_prepare measured_scene_prepare
 ''' + code + '\n#undef scene_prepare\n'
     (obj/'mixed_stripes_offscreen_gpu.cpp').write_text(code)
-    sources = [ROOT/'tests/ct16_mixed_stripes_wgpu.cpp', *painter_sources(obj)[1:]]
+    engine = R.parent/'engine'
+    sources = [ROOT/'tests/ct16_mixed_stripes_wgpu.cpp', *painter_sources(obj)[1:], G/'authored_painter.cpp',
+               *(engine/name for name in ('wgpu_scene.cpp', 'wgpu_effect.cpp', 'hse_geometry.cpp'))]
     cxx = os.environ.get('CXX', 'clang++')
     flags = ['-std=c++20', '-O1', '-ffp-contract=off', '-DPS2_GPU', '-ffunction-sections', '-fdata-sections', '-pthread',
-             *['-I'+str(p) for p in (obj,G,R/'src',R/'include',ROOT/'native',sdk/'include')]]
+             *['-I'+str(p) for p in (obj,G,R/'src',R/'include',engine/'include',ROOT/'native',sdk/'include')]]
 
     def compile_one(src):
         target = obj/(src.stem+'.o')
@@ -65,6 +71,8 @@ void measured_scene_prepare(WGPUBuffer, SceneCommandAt = nullptr);
         print(classic.stdout,end='',flush=True)
         if classic.returncode or 'Validation Error' in classic.stderr:
             raise RuntimeError(f'ordered classic: exit {classic.returncode}\n{classic.stderr}')
+        if args.ordered_classic_only:
+            return
     cases = ('mixed', 'pressure', 'source-alias')
     if scale == 1:
         cases += ('dense-horizontal', 'dense-alias', 'dense-seal', 'dense-indexed')

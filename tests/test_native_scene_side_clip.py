@@ -69,8 +69,10 @@ def test_retail_scene_polygon_side_clip(tmp_path):
     base = selected[wide.SCENE_CLIP_OWNER].decode()
     native = (result / wide.SCENE_CLIP_OWNER).read_text()
     assert emitted['files'][wide.SCENE_CLIP_OWNER] == wide.sha(native.encode())
+    assert native.count(wide.SCENE_CLIP_FINISH) == 1
+    projection = body(native, 0x157aa8, 0x157d28).replace(wide.SCENE_CLIP_FINISH, '')
     assert (body(base, 0x154e90, 0x155170) == body(native, 0x154e90, 0x155170) and
-            body(base, 0x157aa8, 0x157d28) == body(native, 0x157aa8, 0x157d28))
+            body(base, 0x157aa8, 0x157d28) == projection)
     assert hashlib.sha256(body(base, 0x157960, 0x157d28).encode()).hexdigest() == (
         '75a724496b5181b7e7747e9c075497d9c2c77b3732c5064d9bb5883f02858fa5')
     starts = native.index('// Bounded scene replay,')
@@ -91,8 +93,10 @@ def test_retail_scene_polygon_side_clip(tmp_path):
     out += [generate_slice('0016', clip, [(0x15884c,0x158b58), (0x15b730,0x15b7f8)], stubs=[
         'case 67u: case 115u: case 151u: return finish_list_setup(c,entry);\n'])]
     out += [generate_slice('0090', selected['unit_0090.cpp'].decode(), [(0x341cd8,0x341d00)])]
+    out += [generate_slice('0001', initial['unit_0001.cpp'].decode(), [(0x10694c,0x106a0c)])]
     assert wide.sha(initial['unit_0003.cpp']) == wide.COMPOSITION_UNITS['unit_0003.cpp']
-    out += [generate_slice('0003', initial['unit_0003.cpp'].decode(), [(0x10d908,0x10d980), (0x10e194,0x10e264)])]
+    out += [generate_slice('0003', initial['unit_0003.cpp'].decode(), [(0x10d908,0x10d980), (0x10e194,0x10e264)],
+                           stubs=['case 92u: case 108u: return resolve_material(c,entry);\n'])]
     (tmp_path / 'scene_side_clip.inc').write_text(''.join(out))
     binary = tmp_path / 'scene-side-clip'
     cxx = shlex.split(os.environ.get('AT1_VISIBILITY_CXX', 'g++'))

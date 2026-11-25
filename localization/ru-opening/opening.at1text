@@ -895,9 +895,9 @@ Event/1.evd:dialogue/64	0	Подождите, Лайнер.
 Event/1.evd:dialogue/64	1	Сначала я проведу анализ.
 Event/1.evd:dialogue/66	0	…Действительно… Ни с одним из прежних образцов
 Event/1.evd:dialogue/66	1	совпадений нет.
-Event/1.evd:dialogue/67	0	Модель поведения, свойства ―
-Event/1.evd:dialogue/67	1	ничего не известно… В этом бою
-Event/1.evd:dialogue/67	2	может произойти что угодно.
+Event/1.evd:dialogue/67	0	Мы не знаем, как он себя
+Event/1.evd:dialogue/67	1	поведёт и на что способен…
+Event/1.evd:dialogue/67	2	В этом бою возможно всё.
 Event/1.evd:dialogue/68	0	Но ведь он всё равно
 Event/1.evd:dialogue/68	1	остаётся вирусом!
 Event/1.evd:dialogue/68	2	Кто первым ударит, тот и победит!
@@ -925,7 +925,7 @@ Event/1.evd:dialogue/81	0	Что?!
 Event/1.evd:dialogue/82	0	Считаю это разумным решением.
 Event/1.evd:dialogue/82	1	Вернёмся.
 Event/1.evd:dialogue/83	0	Да погодите вы!
-Event/1.evd:dialogue/83	1	Мы же рыцари Элемии! Наша работа ― уничтожать вирусов!
+Event/1.evd:dialogue/83	1	Мы же рыцари Элемии! Разве не наш долг уничтожать вирусы?
 Event/1.evd:dialogue/84	0	А вы хотите бросить всё
 Event/1.evd:dialogue/84	1	и сбежать, когда дело настолько плохо?!
 Event/1.evd:dialogue/85	0	Лайнер! Как ты разговариваешь с госпожой Шурелией?!

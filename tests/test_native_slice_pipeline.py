@@ -45,6 +45,16 @@ def native_record(stages, labels=False, runtime=R):
             'receipt': build.file_binding(stages['audio']/build.SLICE_RECEIPTS[mode])}
     if labels:
         native['generated'] = str(stages['texture_label'])
+        native['build_profile'] = 'at1-native-pc-v1'
+        authored = build.authored_instrumenter()
+        final = stages['texture_label']
+        binding = final/'authored_effect-hooks-binding.json'
+        native['authored_effect_hooks'] = {
+            'script': build.file_binding(build.hook_script('authored_effect')),
+            'asset_instrumenter': build.file_binding(build.hook_script('effect_asset')),
+            'raw_inputs': build.game_inputs(stages['audio'], R),
+            'receipt': build.file_binding(final/authored.RESULT),
+            'binding': {'path': str(binding), **build.file_binding(binding)}}
         native['canonical_native_sources'].update({n: build.digest(ROOT/n) for n in
             (*build.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp')})
         native.update({key+'_hooks': {} for key in ('text', 'ui_text', 'name_text')})
@@ -52,7 +62,7 @@ def native_record(stages, labels=False, runtime=R):
         native['texture_label_hooks'] = {
             'script': build.file_binding(ROOT/'tools/instrument_texture_label_units.py'),
             'receipt': build.file_binding(stages['texture_label']/build.TEXTURE_LABEL_RECEIPT),
-            'raw_inputs': build.game_inputs(stages['audio'],R),
+            'raw_inputs': build.game_inputs(stages['authored_effect'],R),
             'source_files': build.texture_label_source_files(ROOT),
             'staged_module_sources': {mirror: build.digest(ROOT/name) for name, mirror in mappings.items()}}
     native['native_slices'] = build.validate_slice_receipts(Path(native['generated']),runtime,native)
@@ -149,6 +159,7 @@ def test_actual_builder_executes_complete_native_profile(game_cache,tmp_path,mon
     _,_,stages,_=composed
     cache=game_cache; runtime=cache['runtime']
     shutil.copytree(R/'runtime/include',runtime/'runtime/include',dirs_exist_ok=True)
+    shutil.copytree(R/'engine/include',runtime/'engine/include',dirs_exist_ok=True)
     bw.stage_complete_native_runtime(runtime)
     # The checkout's real CMake file above must already own the System source.
     assert build.SYSTEM_NATIVE_SOURCES['native/at1_system_menu.cpp'] in (runtime/'CMakeLists.txt').read_text()
@@ -190,6 +201,7 @@ def export_fixture(composed):
         port=ep.port
         # Real AOT inputs bind their transitive runtime header closure too.
         shutil.copytree(R/'runtime/include',test.runtime/'runtime/include',dirs_exist_ok=True)
+        shutil.copytree(R/'engine/include',test.runtime/'engine/include',dirs_exist_ok=True)
         # Stage the actual System and component dependencies declared by CMake.
         native_files=(*port.SLICE_NATIVE_FILES,*port.SYSTEM_NATIVE_FILES,*port.TEXTURE_LABEL_NATIVE_FILES,
                       *port.COMPONENT_NATIVE_FILES,port.STREAM_NATIVE)
@@ -215,6 +227,9 @@ def export_fixture(composed):
                 script={'path':str(script),**build.file_binding(script)},
                 raw_inputs=build.game_inputs(prior,test.runtime),
                 receipt={'path':str(final/filename),**build.file_binding(final/filename)})
+            if mode == 'authored_effect':
+                sidecar = final/(mode+'-hooks-binding.json')
+                native[mode+'_hooks']['binding'] = {'path':str(sidecar), **build.file_binding(sidecar)}
             prior=stages[mode]
         test.native_receipt.setdefault('canonical_native_sources',{}).update({
             'native/'+n:port.digest(test.project/('native/'+n)) for n in native_files})

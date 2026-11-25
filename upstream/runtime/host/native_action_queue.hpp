@@ -2,6 +2,7 @@
 #include "at1_input_events.hpp"
 #include "native_action_state.hpp"
 #include "native_input_protocol.hpp"
+#include <algorithm>
 #include <array>
 #include <cstdint>
 
@@ -23,7 +24,8 @@ struct RoutedAction {
 // sink transfers accepted events to its frame-boundary timeline.
 class ActionQueue {
 public:
-    static_assert(unsigned(Action::count)==keymap::ActionCount);
+    static_assert(unsigned(Action::skip_movie)==keymap::ActionCount);
+    explicit ActionQueue(int movie_skip_key=0):movie_skip_key_(movie_skip_key){}
     void desktop(const keymap::Config &config,int input,bool down,std::uint32_t time=0) {
         if(input<=0 || input>=desktop_input::kInputCount) return;
         if(input==desktop_input::kPointerConfirm || input==desktop_input::kPointerCancel) {
@@ -84,6 +86,18 @@ private:
     void resolve_desktop(const keymap::Config &config,std::uint32_t time,bool activity) {
         const auto resolved=desktop_input::resolve_actions(config,desktop_);
         auto actions=std::uint32_t(resolved.down.to_ulong());
+        // Space keeps its configured confirm binding. The movie intent is
+        // keyboard-only, has no controller bit, and is ignored by other UI.
+        if(movie_skip_key_>0 && movie_skip_key_<desktop_input::kInputCount && desktop_.test(movie_skip_key_)) {
+            const auto bound=[&](int action){
+                const auto &inputs=config.inputs[action];
+                return std::find(inputs.begin(),inputs.end(),movie_skip_key_)!=inputs.end();
+            };
+            bool exclusive=bound(keymap::Circle);
+            for(int action=0;exclusive && action<keymap::ActionCount;++action)
+                if(action!=keymap::Circle && bound(action))exclusive=false;
+            if(exclusive)actions|=at1::input::bit(Action::skip_movie);
+        }
         if(menu_navigation_) {
             const auto has=[&](Action action){return (actions&at1::input::bit(action))!=0;};
             const int x=int(has(Action::right)||has(Action::left_right))-int(has(Action::left)||has(Action::left_left));
@@ -122,6 +136,7 @@ private:
         return true;
     }
     desktop_input::Snapshot desktop_{};
+    int movie_skip_key_{};
     bool menu_navigation_{};
     std::array<std::array<std::uint32_t,2>,unsigned(Source::count)> held_{};
     std::array<std::array<bool,2>,unsigned(Source::count)> active_{};

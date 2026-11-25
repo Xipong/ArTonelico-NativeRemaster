@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import struct
 import subprocess
 import sys
@@ -87,17 +88,17 @@ def composed():
     try:
         for mode, module in modules.items():
             destination = obj/('composition-'+mode)
-            if mode == 'fmv':
+            if mode in ('fmv', 'authored_effect'):
                 # Exercise the real snapshot/apply entrypoint shared by Windows
                 # build and CI; retain the receipt as the successor will see it.
-                binding_path = obj/'fmv-hooks-binding.json'
+                binding_path = obj/(mode+'-hooks-binding.json')
                 cli = [sys.executable, str(build.hook_script(mode))]
                 args = ['--input', str(stage), '--elf', str(elf), '--binding', str(binding_path)]
                 for verb, extra in (('snapshot', []), ('apply', ['--output', str(destination)])):
                     invoked = subprocess.run([*cli, verb, *args, *extra], capture_output=True, text=True, timeout=60)
                     assert invoked.returncode == 0, invoked.stdout + invoked.stderr
-                receipt = json.loads((destination/module.RECEIPT_NAME).read_text())
-                assert receipt['input'] == json.loads(binding_path.read_text())
+                receipt = json.loads((destination/dict(build.NATIVE_TRANSFORMS)[mode]).read_text())
+                assert (receipt['input'] if mode == 'fmv' else receipt) == json.loads(binding_path.read_text())
             elif mode in ('text', 'widescreen', 'ui_text', 'name_text', 'audio', 'texture_label'):
                 receipt = module.instrument(stage, destination, elf, module.snapshot(stage, elf))
             else:
@@ -119,6 +120,8 @@ def composed():
             print(mode+' PASS', flush=True)
             stage = destination
         after = {name: sha(ROOT/name) for name in before}
+        authored_binding = 'authored_effect-hooks-binding.json'
+        shutil.copy2(obj/authored_binding, stage/authored_binding)
         report['source_unchanged'] = before == after
         assert before == after, 'canonical source changed during composition; source-only snapshot must be rerun'
         yield modules, receipts, stages, report
@@ -259,8 +262,9 @@ def test_current_pipeline_preserves_real_callbacks(composed):
         'native/at1_input_prompts.cpp', 'native/at1_input_prompts.hpp',
         'native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp',
         'native/at1_text_layout.hpp', 'native/at1_pc_settings_model.hpp',
-        'native/at1_window_ui.hpp', 'native/at1_ui_coordinates.hpp'}
+        'native/at1_window_ui.hpp', 'native/at1_ui_coordinates.hpp', 'native/at1_help_layout.hpp'}
     assert final['unit_0005.cpp'].count('L_001163E4:\n' + ui.native_list_insertion()) == 1
+    assert final['unit_0005.cpp'].count(ui.HELP_LABEL + ui.HELP_MEASURE) == 1
     system = receipts['ui_text']['system_widgets']
     assert system['entry'] == '002CD860' and system['unit'] == 'unit_0073.cpp'
     assert final[system['unit']].count(
@@ -311,7 +315,8 @@ def test_current_pipeline_preserves_real_callbacks(composed):
         assert final[name] == (stages['audio']/name).read_text()
     labels = modules['texture_label']
     assert receipts['texture_label']['input']['files'] == {
-        p.name: sha(p) for p in stages['audio'].iterdir()}
+        p.name: sha(p) for p in stages['authored_effect'].iterdir()}
+    assert final['unit_0005.cpp'].count('L_00116588:\n' + modules['name_text'].ENTRY) == 1
     assert final['unit_0005.cpp'].count('L_00116690:\n' + labels.CENTER_INSERTION) == 1
     assert final['unit_0006.cpp'].count(labels.ENTRY + labels.INSERTION) == 1
     text = modules['text']
@@ -436,13 +441,33 @@ def test_page_full_pins_authenticate_composed_selector_without_dropping_hooks(co
                     selector.replace('#include ', '// removed include ', 1)):
             with pytest.raises(ValueError, match='complete AOT body drift'):
                 ui.validate_page_aot(profile, {**sources, name: bad})
-    # UI only changes its three owning units. Authentication is a read-only view,
-    # not a rewrite that could silently erase pointer/battle callbacks.
+    # UI changes only its draw/layout owners, including the battle caption's
+    # width producer. Validating the selector must still leave it untouched.
     before, after = receipts['ui_text']['input']['files'], receipts['ui_text']['files']
     assert {owner for owner in before if before[owner] != after[owner]} == {
-        'unit_0005.cpp', 'unit_000C.cpp', 'unit_0073.cpp'}
+        'unit_0005.cpp', 'unit_000C.cpp', 'unit_006E.cpp', 'unit_0073.cpp', 'unit_0085.cpp'}
+    assert (stages['ui_text']/ui.ATTACK_CAPTION_UNIT).read_text().count(ui.ATTACK_CAPTION_HOOK) == 1
     assert (stages['ui_text']/name).read_text() == variants['battle_pointer']
     report['page_full_pin_composition_and_foreign_edit_refusals'] = 'PASS'
+
+
+def test_recipe_pins_preserve_exact_menu_keyboard_overlap(composed):
+    modules, _, stages, report = composed
+    ui = modules['ui_text']
+    recipe, modal = 'unit_0085.cpp', 'unit_000F.cpp'
+    predecessor = {name: (stages['battle_pointer']/name).read_text() for name in (recipe, modal, 'unit_0005.cpp')}
+    # Authenticated earlier observer survives byte-identically through UI.
+    assert (stages['ui_text']/modal).read_text() == predecessor[modal]
+    assert 'menu_keyboard_observe(c, 0x0013CC38u,' in predecessor[modal]
+    image = ui.PROFILE.validate(Path(report['elf']).read_bytes())
+    assert (stages['ui_text']/recipe).read_text() == ui.instrument_recipe_message(predecessor[recipe], image)
+    for bad in (predecessor[modal].replace('menu_keyboard_observe(c, 0x0013CC38u,',
+                                          'menu_keyboard_observe(c, 0x0013CC3Cu,', 1),
+                predecessor[modal].replace('L_0013CCA4:\n', 'L_0013CCA4:\n    foreign(c);\n', 1)):
+        assert bad != predecessor[modal]
+        with pytest.raises(ValueError, match='Recipe complete AOT body drift 0013CC18'):
+            ui.validate_recipe_consumers({**predecessor, modal: bad})
+    report['recipe_modal_predecessor_and_foreign_edit_refusals'] = 'PASS'
 
 
 def test_selector_inverse_requires_complete_recipe_and_battle_replay(composed):

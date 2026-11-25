@@ -1,4 +1,5 @@
 #include "at1_name_text.hpp"
+#include "at1_native_ui.hpp"
 #include "at1_text_heap.hpp"
 #include "at1_ui_text.hpp"
 #include "ps2/memory.hpp"
@@ -42,14 +43,14 @@ constexpr std::uint32_t words[][2] = {
     {0x13233c,0x27bdf790}, {0x131440,0x27bdffe0},
     {0x968110,0x118b58}, {0x96814c,0x117164},
 };
-struct Name {std::uint32_t id{},source{},blob_offset{};Bytes original,image,target;};
+struct Name {std::uint32_t id{},source{},blob_offset{};Bytes original,image,target;std::u32string text;};
 struct Draw {
     std::uint32_t entry_sp,slot,shadow,context,x,y;
     unsigned row,pass{};std::uint8_t alpha;
 };
 struct State {
     bool attempted{},configured{};at1_text::Mode mode=at1_text::Mode::observe_only;
-    std::uint32_t pool_offset{};Bytes descriptor;std::vector<Name> rows;
+    std::uint32_t pool_offset{},reported_native{};Bytes descriptor;std::vector<Name> rows;
     std::vector<Draw> draws;
 } state;
 Counters stats;
@@ -74,7 +75,7 @@ std::size_t elf_offset(std::span<const std::uint8_t> e,std::uint32_t va,std::siz
 }
 Bytes read(const std::filesystem::path &p) {
     std::ifstream f(p,std::ios::binary|std::ios::ate);require(bool(f),"cannot open name UI package");
-    auto n=f.tellg();require(n>0 && std::uint64_t(n)<=32u<<20,"name UI package size");
+    auto n=f.tellg();require(n>0 && std::uint64_t(n)<=at1_ui_text::package_max_bytes,"name UI package size");
     Bytes b(static_cast<std::size_t>(n));f.seekg(0);f.read(reinterpret_cast<char*>(b.data()),n);
     require(bool(f),"truncated name UI package");return b;
 }
@@ -126,11 +127,12 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
         // executable identity and exact selected source rows, not equal contents.
         constexpr std::array<std::uint8_t,32> digest{0x2f,0x0a,0x3f,0xe2,0xd1,0x05,0x74,0x66,0x0c,0xe2,0x01,0xce,0x67,0x0d,0x4f,0x6e,0x74,0x56,0x8e,0x15,0xbe,0x83,0xb9,0xd8,0x79,0xc5,0x8e,0x17,0x17,0xfa,0x5a,0x15};
         require(std::equal(digest.begin(),digest.end(),b.begin()+8),"name package ELF binding");
-        const auto count=word(b,40);require(count>0 && count<=4096,"name UI row count");
+        const auto count=word(b,40);require(count>0 && count<=at1_ui_text::package_max_rows,"name UI row count");
         std::size_t at=44;unsigned found=0;
         for(unsigned i=0;i<count;++i) {
             const auto off=word(b,at),ns=word(b,at+4),nt=word(b,at+8),flags=word(b,at+12);at+=16;
-            require(ns>0 && ns<=4096 && nt>0 && nt<=4096 && at<=b.size() && std::uint64_t(ns)+nt<=b.size()-at,"name UI row bounds");
+            require(ns>0 && ns<=at1_ui_text::package_max_row_bytes && nt>0 && nt<=at1_ui_text::package_max_row_bytes &&
+                    at<=b.size() && std::uint64_t(ns)+nt<=b.size()-at,"name UI row bounds");
             for(auto &row:state.rows)if(off==elf_offset(elf,row.source,row.original.size())) {
                 require(row.target.empty() && flags==0 && ns==row.original.size() && std::equal(row.original.begin(),row.original.end(),b.begin()+at),"name source row identity");
                 row.target.assign(b.begin()+at+ns,b.begin()+at+ns+nt);++found;
@@ -152,6 +154,7 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
         unsigned pen=0,ink=0;
         for(std::size_t i=0;i+1<row.target.size();i+=2) {
             const auto c=scalar(std::uint16_t(row.target[i]*256+row.target[i+1]));require(c!=0,"name target must contain only translated ordinary glyphs");
+            row.text.push_back(c);
             if(mode==at1_text::Mode::present) {
                 at1_text::Tile tile;at1_text::NativeGlyphMetrics m;std::string why;
                 require(font.proportional,"name presentation requires the shared proportional UI font");
@@ -184,32 +187,86 @@ bool configure(const std::filesystem::path &package,const std::filesystem::path 
     catch(const std::exception &e){error=e.what();return false;}
 }
 bool state_requires_cold_boot() {return state.configured;}
-bool observe(Cpu &c,std::uint32_t pc) {
-    if(!state.configured || pc!=0x116588 || c.r[5].w[0]!=record)return false;
+namespace {
+struct Selection {const Name *name{};unsigned slot{};int x{};};
+Selection select(const Cpu &c) {
+    if(!state.configured || c.r[5].w[0]!=record) return {};
     // 119060 allocates 16 bytes, then 1163b0 allocates 48 bytes. Both saved RAs
     // and the saved original r17=slot+16 authenticate the actual dialogue owner.
     const auto sp=c.r[29].w[0];
-    if(!span(sp,64) || (sp&15) || c.r[31].w[0]!=0x1163f4 || ld32(sp+32)!=0x11907c || ld32(sp+48)!=0x1401ec || !resident()) {++stats.refusals;return false;}
+    if(!span(sp,64) || (sp&15) || c.r[31].w[0]!=0x1163f4 || ld32(sp+32)!=0x11907c || ld32(sp+48)!=0x1401ec || !resident()) return {};
     const auto s=ld32(sp+8)-16;
     if(s<slot_base || s>=slot_base+5*480 || (s-slot_base)%480 || !span(s,480) ||
        ld16(s)==0xffff || ld8(s+18)!=0 || ld16(s+28)!=100 ||
        ld32(record)!=sprite || ld16(record+6)!=7 || ld32(record+12)!=0 ||
-       ld32(0x56e288)!=0x3f800000 || ld32(0x56e28c)!=0x3f800000) {++stats.refusals;return false;}
+       ld32(0x56e288)!=0x3f800000 || ld32(0x56e28c)!=0x3f800000) return {};
     const auto id=ld16(s+42);
     const auto selected=std::find_if(state.rows.begin(),state.rows.end(),[=](const auto &r){return r.id==id;});
-    if(selected==state.rows.end() || ld32(record+8)!=id-1u) {++stats.refusals;return false;}
+    if(selected==state.rows.end() || ld32(record+8)!=id-1u) return {};
     const auto &row=*selected;
-    if(row.target.empty())return false; // no name translation in this UI subset
+    if(row.target.empty())return {}; // no name translation in this UI subset
     const auto x=static_cast<std::int16_t>(ld16(record+4));const auto width=ld32(panel+16);
     if(!equal(row.source,row.original) || !equal(sprite+(row.id-1)*20,row.image) ||
-       width<137 || width>640 || (x!=21 && x!=int(width)-137)) {++stats.refusals;return false;}
+       width<137 || width>640 || (x!=21 && x!=int(width)-137)) return {};
+    return {&row,s,x};
+}
+}
+
+int draw_high(Cpu &c) {
+    namespace ui = ::at1::native_ui;
+    namespace coords = ::at1::ui_coordinates::source;
+    constexpr unsigned entry=0x116588, caller=0x1163f4;
+    const bool resumed=c.r[31].d[0]==entry;
+    if(resumed) {
+        // The 1163b0 list owns these saved arguments across the original
+        // packet flush, even if the EE scheduler yielded inside 10694c.
+        c.r[4].d[0]=c.r[19].d[0];c.r[5].d[0]=c.r[16].d[0];
+        c.r[6].d[0]=c.r[18].d[0];c.r[7].d[0]=c.r[17].d[0];c.r[31].d[0]=caller;
+    }
+    const auto submit=ui::submitter.load();
+    if(state.mode!=at1_text::Mode::present || !submit || !at1_ui_text::label_font_ready()) return 0;
+    const auto selection=select(c);
+    const auto *row=selection.name;
+    if(!row || c.r[28].w[0]!=0xa7ea70 || g_watch_on) return 0;
+    const auto ctx=c.r[4].w[0];
+    if((ctx&15) || !span(ctx,104) || ld32(ctx+48)>=512 || static_cast<std::int32_t>(ld32(ctx+100))<0 ||
+       c.r[4].d[0]!=c.r[19].d[0] || c.r[5].d[0]!=c.r[16].d[0] ||
+       c.r[6].d[0]!=c.r[18].d[0] || c.r[7].d[0]!=c.r[17].d[0]) return 0;
+    const auto opacity=ld8(0xc265dc);
+    if(!opacity) {c.pc=caller;return 2;}
+    const auto x=std::int64_t(c.r[6].w[0])+(selection.x-coords::gs_origin_x)*16;
+    const auto y=std::int64_t(c.r[7].w[0])-coords::gs_origin_y*16;
+    if(x<0 || x>=coords::width*16 || y<0 || y>=coords::height*16 || opacity>128) return 0;
+    if(ld32(ctx+48)) return resumed ? 0 : 1;
+    const auto index=unsigned(row-state.rows.data());
+    std::uint32_t rgb=0;
+    for(unsigned ch=0;ch<3;++ch) rgb|=std::min(255u,(unsigned(tint(index,ch))*255+64)/128)<<(8*ch);
+    ui::Canvas canvas;
+    if(!at1_ui_text::paint_speaker_name(row->id,row->text,int(x),int(y),rgb,opacity,canvas) || !submit(canvas)) return 0;
+    ++stats.matched;++stats.native_draws;
+    const auto bit=1u<<index;
+    if(!(state.reported_native&bit)) {
+        state.reported_native|=bit;
+        std::fprintf(stderr,"[at1-name] native speaker id=%u density=%u at=%d,%d\n",
+                     row->id,canvas.raster_scale,canvas.x,canvas.y);
+    }
+    c.pc=caller;
+    return 2;
+}
+
+bool observe(Cpu &c,std::uint32_t pc) {
+    if(!state.configured || pc!=0x116588 || c.r[5].w[0]!=record)return false;
+    const auto [selected,s,x]=select(c);
+    if(!selected) {++stats.refusals;return false;}
+    const auto &row=*selected;
+    const auto sp=c.r[29].w[0];
     ++stats.matched;if(state.mode!=at1_text::Mode::present)return false;
     const auto pointer=at1_text::external_text_address(state.pool_offset,state.descriptor.size());
     if(!pointer || !equal(pointer,state.descriptor) || sp<2224 ||
        state.draws.size()>=16 || std::any_of(state.draws.begin(),state.draws.end(),
            [=](const auto &d){return d.entry_sp==sp;})) {++stats.refusals;return false;}
     state.draws.push_back({sp,s,pointer+row.blob_offset,c.r[4].w[0],
-        c.r[6].w[0]+std::uint32_t(x*16),c.r[7].w[0]+6*16,unsigned(selected-state.rows.begin()),0,ld8(0xc265dc)});
+        c.r[6].w[0]+std::uint32_t(x*16),c.r[7].w[0]+6*16,unsigned(selected-state.rows.data()),0,ld8(0xc265dc)});
     c.r[5].sd[0]=pointer+row.blob_offset;
     // Preserve the native left/right header box position. The list retains its
     // own saved origin; only this record's volatile argument is adjusted.
@@ -263,7 +320,8 @@ bool next_pass(Cpu &c) {
     c.r[4].d[0]=c.r[23].d[0];c.r[5].sd[0]=o;return true;
 }
 Counters counters(){return stats;}
-void report(){std::fprintf(stderr,"[at1-name] matched=%llu redirected=%llu refused=%llu outlined=%llu layers=%llu scope=name-ids-1-10,49-style-0\n",
+void report(){std::fprintf(stderr,"[at1-name] matched=%llu redirected=%llu refused=%llu outlined=%llu layers=%llu native=%llu scope=name-ids-1-10,49-style-0\n",
     static_cast<unsigned long long>(stats.matched),static_cast<unsigned long long>(stats.redirected),static_cast<unsigned long long>(stats.refusals),
-    static_cast<unsigned long long>(stats.outlined),static_cast<unsigned long long>(stats.layers));}
+    static_cast<unsigned long long>(stats.outlined),static_cast<unsigned long long>(stats.layers),
+    static_cast<unsigned long long>(stats.native_draws));}
 }

@@ -95,7 +95,9 @@ int main(){
   check(SC.prepared_back_bank && SC.valid && SC.gen->id==43);
  }
  check(scene_picture(display(96,72),true).sprites==2 && SC.selection->id==43);
- begin_clear_back_bank();check(!scene_picture(display(96,72),true).width); // not a complete scene
+ // An initialized, untouched RGB target can be a complete wide source even
+ // without a detail primitive, once the real scanout selects that bank.
+ begin_clear_back_bank();check(scene_picture(display(96,72),true).width==2560 && SC.selection->id==43);
  account(sprite,texture);check(scene_picture(display(96,73),true).width==2560 && SC.selection->id==43);
  begin_clear_back_bank();scene_writer(3*8192,3*8192+1);check(!SC.valid); // write reaches open back bank
  begin_clear_back_bank();account(sprite,texture);check(!scene_picture(display(96,59),true).width); // rewind

@@ -645,6 +645,7 @@ void native_tiles(Cpu&,std::uint32_t,std::uint32_t);
 void native_movie(Cpu&,std::uint32_t,std::uint32_t);
 namespace ps2 {
 void breakpoint(Cpu&,std::uint32_t){throw std::runtime_error("breakpoint");}
+bool take_native_movie_skip(){return false;} // this renderer fixture has no live input
 }
 extern int movie_mode,movie_calls;
 extern bool split_frames;extern std::uint64_t submit_frame;

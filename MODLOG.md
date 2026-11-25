@@ -43,3 +43,9 @@ The PLAYER and engine CMake target definitions are unchanged from `981e2b3`. The
 ## Earlier revisions
 
 [Full technical log through `981e2b3`](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/981e2b3b28deb74fbc76b3248c32665a2d144fdf/MODLOG.md). Offline: `git show 981e2b3:MODLOG.md`.
+
+### V16.4-dev5 local delivery (V16m)
+
+The relocated Russian PLAYER loaded bundled `game-data` without an ISO and completed a cold start at normal game speed: 1,200 EE ticks, 1,120 successful presents, exit 0. A separate 12,000-tick run showed the native «Справка» header without visible clipping. Neither run establishes coverage of the first 90 minutes, interactive mouse/settings behavior, music parity, or full campaign completion.
+
+The historical PLAYER archive SHA-256 was `214f214d66cf0366bd7696b6e9db1bf56a5cefe2c17b75012fde5847afdb95a2`; the SOURCE archive SHA-256 was `6028bda2b4878999897861b496cdcc55e8c934a1c9bb29c95ff7cc45b35a78f9`. The pre-consolidation sources are in `3a107ea`. The delivery receipt and compact evidence are in the workspace under `builds/ArTonelicoNative/private/evidence/retired-local-builds/releases/native-remaster-v16.4-dev5/`; they are not current build requirements.

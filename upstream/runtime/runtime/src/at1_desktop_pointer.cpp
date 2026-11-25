@@ -44,6 +44,13 @@ std::uint32_t u32(std::span<const std::uint8_t> r, std::uint32_t a) {
 unsigned u16(std::span<const std::uint8_t> r, std::uint32_t a) {
     return ::at1::source_ui::SourceRamView(r).u16(a);
 }
+// Items (including its child selectors) and Recipe share the retail pad
+// latch. FFFF0000 is released, not a held button. Keep every actual edge and
+// hold competing with the mouse; the original selector still masks its operand.
+bool inventory_pad_activity(std::span<const std::uint8_t> ram) {
+    const auto held=u32(ram,0xadea28);
+    return u32(ram,0xadea30) || (held && held!=0xffff0000u);
+}
 // Match the retail writer's real memory domains, not just fixture RAM packets.
 std::span<const std::uint8_t> art_packet_memory(std::span<const std::uint8_t> ram,
         std::span<const std::uint8_t> scratch, std::uint32_t p, unsigned n) {
@@ -1212,6 +1219,22 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
     std::sort(ready.begin(),ready.end(),[](const auto &a,const auto &b){return a.frame<b.frame;});
     for (const auto &s:ready) {
         if (!s.frame || s.epoch!=epoch_ || s.owner!=owner_) continue;
+        if (owner_==Owner::field) {
+            // Superseded submissions were never displayed. They cannot retire
+            // the actual visible image or erase a newer camera/ACK in flight.
+            if (!s.success) continue;
+            if (!s.valid || frame_<s.frame || frame_-s.frame>2 || !s.viewport_matches ||
+                !field_unblocked(ram) || s.field.frame!=s.frame ||
+                s.field.viewport!=environment_.revision() || s.field.wide!=environment_.wide_layout() ||
+                !field_.matches(s.field,ram)) {
+                transport_.clear();
+                field_.revoke_picture();
+                continue;
+            }
+            field_.remember(s.field);
+            transport_.publish({desktop_input::SurfaceKind::menu,epoch_,s.frame,false,true});
+            continue;
+        }
         if (!s.success || !s.valid || frame_<s.frame || frame_-s.frame>2) {
             if (owner_==Owner::battle && s.frame<=frame_) {
                 // Latest-picture supersession can reject T while T+1 is
@@ -1245,13 +1268,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             recipe_pending_=battle_pending_=false;
             battle_acked_.clear();
         }
-        if(owner_==Owner::field) {
-            if(!s.viewport_matches || !field_unblocked(ram) || s.field.frame!=s.frame ||
-               s.field.viewport!=environment_.revision() || s.field.wide!=environment_.wide_layout() ||
-               !field_.matches(s.field,ram)) {revoke();continue;}
-            field_.remember(s.field);
-            transport_.publish({desktop_input::SurfaceKind::menu,epoch_,s.frame,false,true});
-        } else if(owner_==Owner::music_hall) {
+        if(owner_==Owner::music_hall) {
             if(!(s.music==music_binding(ram)))continue;
             transport_.clear();music_navigation_=s.music;
             desktop_input::keyboard_navigation().publish(frame_,environment_.revision());
@@ -1807,7 +1824,7 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, std::spa
         recipe_.cancel(); recipe_pending_=false;
         if (consumed_recipe_==b.generation || c.r[19].w[0]!=b.owner) { revoke(); return; }
         if (!recipe_presented_valid_ || frame_<recipe_presented_.frame ||
-            frame_-recipe_presented_.frame>2 || u32(ram,0xadea30) || u32(ram,0xadea28)) {
+            frame_-recipe_presented_.frame>2 || inventory_pad_activity(ram)) {
             // Native pad/keyboard wins this evaluation. Retire pointer geometry
             // and queued clicks, not the authenticated keyboard source lifetime.
             recipe_presented_valid_=false;transport_.clear();return;
@@ -1904,7 +1921,7 @@ void Coordinator::items_target_observe(Cpu &c,std::uint32_t pc,std::span<const s
     }
     if(pc!=0x2c20cc)return;
     if(u32(ram,pc)!=0x27bdffe0){cancel();return;}
-    if(u32(ram,0xadea30)||u32(ram,0xadea28)) {
+    if(inventory_pad_activity(ram)) {
         item_target_pending_=-1;transport_.clear();return;
     }
     if(item_target_pending_!=-1){if(frame_<item_target_presented_.frame||frame_-item_target_presented_.frame>2)revoke();return;}
@@ -2065,7 +2082,7 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::u
         }
         if(pc!=0x2bec40)return;
         if(u32(ram,pc)!=0x27bdfff0){cancel();return;}
-        if(u32(ram,0xadea30)||u32(ram,0xadea28)) {
+        if(inventory_pad_activity(ram)) {
             item_confirm_pending_=-1;transport_.clear();return;
         }
         if(item_confirm_pending_!=-1){if(frame_<item_confirm_presented_.frame||frame_-item_confirm_presented_.frame>2)revoke();return;}
@@ -2102,7 +2119,7 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::u
     if(pc==0x2c4ad0) {
         if(u32(ram,pc)!=0x8e2f72f8) {cancel();return;}
         if(items_deferred_.valid||items_pending_||!item_tabs_presented_valid_||frame_<item_tabs_presented_.frame||
-           frame_-item_tabs_presented_.frame>2||u32(ram,0xadea30)||u32(ram,0xadea28))return;
+           frame_-item_tabs_presented_.frame>2||inventory_pad_activity(ram))return;
         desktop_input::PointerCommand command{};
         if(!transport_.take(frame_,menu_surface_,command))return;
         const int tab=command.action==desktop_input::PointerAction::activate?
@@ -2125,7 +2142,7 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::u
         items_.cancel(); items_pending_=false;
     }
     if(!items_presented_valid_ || frame_<items_presented_.frame || frame_-items_presented_.frame>2 ||
-       u32(ram,0xadea30) || u32(ram,0xadea28)) { items_.cancel(); items_deferred_={}; transport_.clear(); return; }
+       inventory_pad_activity(ram)) { items_.cancel(); items_deferred_={}; transport_.clear(); return; }
     desktop_input::PointerCommand command{};
     const auto take=[&] {
         if(items_deferred_.valid) {
@@ -2206,7 +2223,7 @@ std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram,
     if(owner_==Owner::items_target){
         if(item_target_pending_==-1)return original;
         const auto b=item_target_.binding();const auto sp=c.r[29].w[0];
-        if(original||u32(ram,0xadea30)||u32(ram,0xadea28)){revoke();return original;}
+        if(original||inventory_pad_activity(ram)){revoke();return original;}
         if(cancelling!=(item_target_pending_==-2))return original;
         if(c.r[4].w[0]!=b.owner+44496||c.r[31].w[0]!=0x2c21ac||std::uint64_t(sp)+128!=b.owner)return original;
         const int target=item_target_pending_;item_target_pending_=-1;
@@ -2218,7 +2235,7 @@ std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram,
     if(owner_==Owner::items_confirmation) {
         if(item_confirm_pending_==-1)return original;
         const auto b=items_.binding();const auto sp=c.r[29].w[0];
-        if(original||u32(ram,0xadea30)||u32(ram,0xadea28)){revoke();return original;}
+        if(original||inventory_pad_activity(ram)){revoke();return original;}
         if(cancelling!=(item_confirm_pending_==-2))return original;
         if(c.r[4].w[0]!=b.owner+28252||c.r[31].w[0]!=0x2bec6c||std::uint64_t(sp)+208!=b.owner)return original;
         const int target=item_confirm_pending_;item_confirm_pending_=-1;
@@ -2229,7 +2246,7 @@ std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram,
     }
     if (owner_==Owner::items) {
         if(!items_pending_) return original;
-        if(original || u32(ram,0xadea30) || u32(ram,0xadea28)) { revoke(); return original; }
+        if(original || inventory_pad_activity(ram)) { revoke(); return original; }
         if(cancelling!=items_.cancel_pending())return original;
         // The category selector executes first in the same Items main update.
         // It must not consume the list's pending pulse. Only the authenticated
@@ -2270,11 +2287,11 @@ std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram,
     if (owner_==Owner::recipe) {
         if (!recipe_pending_) return original;
         // Native confirm may return before the separate cancel read.
-        if(original || u32(ram,0xadea30) || u32(ram,0xadea28)){revoke();return original;}
+        if(original || inventory_pad_activity(ram)){revoke();return original;}
         if(cancelling!=recipe_.cancel_pending())return original;
         recipe_pending_=false;
         const auto b=recipe_.binding();
-        if (original || u32(ram,0xadea30) || u32(ram,0xadea28) || !recipe_presented_valid_ ||
+        if (!recipe_presented_valid_ ||
             frame_<recipe_presented_.frame || frame_-recipe_presented_.frame>2 ||
             c.r[19].w[0]!=b.owner || std::uint64_t(c.r[29].w[0])+64!=recipe_update_sp_) { revoke(); return original; }
         const auto operand=recipe_.pressed_read(ram,b,{cancelling?0x11e900u:0x11e870u,c.r[4].w[0],c.r[29].w[0],c.r[31].w[0]},original);

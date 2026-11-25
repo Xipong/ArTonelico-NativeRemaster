@@ -109,7 +109,7 @@ TEXT_NATIVE_SOURCES = native_mirrors(
 
 RU_NATIVE_SOURCES = native_mirrors(
     'at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp',
-    'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
+    'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_help_layout.hpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
     'at1_input_prompts.hpp', 'at1_input_prompts.cpp', 'at1_text_layout.hpp',
 )
 
@@ -305,6 +305,7 @@ def native_profile_sources() -> dict:
         **TEXT_NATIVE_SOURCES, **RU_NATIVE_SOURCES, **SYSTEM_NATIVE_SOURCES,
         **NAME_NATIVE_SOURCES, **HD_NATIVE_SOURCES, **TEXTURE_LABEL_NATIVE_SOURCES,
         **BATTLE_NATIVE_SOURCES, **GAME_DATA_NATIVE_SOURCES, **SLICE_NATIVE_SOURCES,
+        **native_mirrors('at1_fmv_subtitles.hpp', 'at1_save_phase_art.hpp'),
         **{'native/' + name: 'runtime/include/' + name for name in HOST_SUPPORT_HEADERS},
         'native/at1_player_settings.hpp': 'host/at1_player_settings.hpp',
     }
@@ -497,19 +498,43 @@ def validate_ui_profile_receipt(generated: Path, native: dict, project: Path | N
         name: file_binding(project / name) for name in (UI_PROFILE_SOURCE, UI_PROFILE_VALIDATOR)}}
 
 
+def authored_transition_units(previous: dict, units: dict) -> dict:
+    updated = previous.copy()
+    for name, change in units.items():
+        if (not isinstance(change, dict) or not re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', name) or name not in previous
+                or change.get('before') != previous[name] or not isinstance(change.get('after'), str)
+                or not re.fullmatch(r'[0-9a-f]{64}', change['after']) or change['after'] == previous[name]):
+            raise ValueError('authored effect predecessor unit drift: '+name)
+        updated[name] = change['after']
+    return updated
+
+
+def authored_instrumenter(mode='authored_effect'):
+    script = hook_script(mode)
+    spec = importlib.util.spec_from_file_location('_at1_receipt_' + mode, script)
+    if not spec or not spec.loader:
+        raise ValueError('missing authored instrumenter: '+mode)
+    helper = importlib.util.module_from_spec(spec)
+    search_path = sys.path[:]
+    try:
+        sys.path.insert(0, str(script.parent))
+        spec.loader.exec_module(helper)
+    finally:
+        sys.path[:] = search_path
+    return helper
+
+
 def qualify_authored_transition(generated: Path, native: dict, previous: dict, project: Path, *,
                                  mode='authored_effect') -> tuple[dict, dict]:
-    """Authenticate the private adapter as an actual link in the AOT chain."""
-    if mode == 'native_model_author':
-        from instrument_native_model_author_units import RESULT as result, FORMAT as format_id
-    elif mode == 'scene_geometry':
-        from instrument_scene_geometry_units import RESULT as result, FORMAT as format_id
-    else:
-        result, format_id = 'at1-authored-effect-instrumentation.json', 'at1-authored-effect-source-v1'
+    """Authenticate the selected authored slice as an actual link in the AOT chain."""
+    helper = authored_instrumenter(mode)
+    private = native.get('build_profile') == 'at1-private-authored-effects-v1'
+    result, format_id = helper.RESULT, helper.FORMAT
     hooks = native.get(mode+'_hooks')
     path = generated / result
-    if native.get('build_profile') != 'at1-private-authored-effects-v1' or not isinstance(hooks, dict):
-        raise ValueError('authored effects require their explicit private build profile')
+    if (not isinstance(hooks, dict) or (not private and
+            (mode != 'authored_effect' or native.get('build_profile') != 'at1-native-pc-v1'))):
+        raise ValueError('authored effect missing producer or invalid build profile')
     script = project / ('tools/instrument_'+mode+'_units.py')
     for p, key in ((script, 'script'), (path, 'receipt')):
         if p.is_symlink() or not p.is_file() or {k:v for k,v in hooks.get(key, {}).items() if k!='path'} != file_binding(p):
@@ -522,16 +547,17 @@ def qualify_authored_transition(generated: Path, native: dict, previous: dict, p
     if (record != json.loads(binding.read_text()) or record.get('format') != format_id
             or record.get('elf_sha256') != native.get('elf_sha256') or not isinstance(units, dict) or not units):
         raise ValueError('authored effect format/ELF/unit binding drift')
+    if mode == 'authored_effect':
+        selected = helper.QUALIFICATION if private else helper.PRODUCTION
+        if record.get('slice') != selected or set(units) != helper.units_for(selected):
+            raise ValueError('authored effect selected slice drift')
+        asset_script = project / 'tools/instrument_effect_asset_units.py'
+        if hooks.get('asset_instrumenter') != file_binding(asset_script):
+            raise ValueError('authored effect asset instrumenter binding drift')
     raw = hooks.get('raw_inputs', {}).get('generated_files', {})
     if {n:b.get('sha256') for n,b in raw.items()} != {n:h for n,h in previous.items() if Path(n).suffix in CPP_SUFFIXES}:
         raise ValueError('authored effect predecessor inventory drift')
-    updated = previous.copy()
-    for name, change in units.items():
-        if (not re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', name) or name not in previous
-                or change.get('before') != previous[name] or not re.fullmatch(r'[0-9a-f]{64}', change.get('after', ''))
-                or change['after'] == previous[name]):
-            raise ValueError('authored effect predecessor unit drift: '+name)
-        updated[name] = change['after']
+    updated = authored_transition_units(previous, units)
     updated[path.name] = digest(path)
     return updated, {'script':file_binding(script),'receipt':file_binding(path),'units':units}
 
@@ -539,7 +565,7 @@ def qualify_authored_transition(generated: Path, native: dict, previous: dict, p
 def validate_slice_receipts(generated: Path, runtime: Path, native: dict, project: Path | None = None) -> dict:
     """Authenticate the selected tree, not a sidecar from an earlier stage.
 
-    Resource then native-pair audio precede optional private authored effects
+    Resource then native-pair audio precede the selected authored effect slice
     and the LAST texture-label stage.
     Each input authenticates the preceding output including its receipt.
     This is also the exporter gate; no compiler/game execution is involved.
@@ -596,7 +622,7 @@ def validate_slice_receipts(generated: Path, runtime: Path, native: dict, projec
         previous = {**outputs, filename: digest(path)}
         result[mode] = {'script': file_binding(script), 'receipt': file_binding(path), 'adapter_sources': adapters}
     if ('authored_effect_hooks' in native or (generated/'at1-authored-effect-instrumentation.json').exists()
-            or native.get('build_profile')=='at1-private-authored-effects-v1'):
+            or native.get('build_profile') in ('at1-native-pc-v1', 'at1-private-authored-effects-v1')):
         if previous is None:
             raise ValueError('authored effect has no authenticated predecessor')
         previous, result['authored_effect'] = qualify_authored_transition(generated,native,previous,project)
@@ -1190,7 +1216,8 @@ def patch_game_archive(admitted: dict, objects: dict, delta: Path, staged: Path,
 
 # Stable composition order for the supported native PC executable. The last
 # stage owns generated/, so no partially instrumented executable is produced.
-FMV_PRODUCER_HEADERS = ('runtime/include/at1_fmv_hooks.hpp', 'runtime/include/at1_fmv_frame.hpp')
+FMV_PRODUCER_HEADERS = ('runtime/include/at1_fmv_hooks.hpp', 'runtime/include/at1_fmv_frame.hpp',
+                        'runtime/include/at1_fmv_subtitles.hpp')
 NATIVE_TRANSFORMS = (
     ('text', 'at1-text-instrumentation.json'),
     ('fastboot', 'fastboot-hooks-receipt.json'),
@@ -1203,8 +1230,13 @@ NATIVE_TRANSFORMS = (
     ('battle_pointer', 'at1-battle-pointer-instrumentation.json'),
     ('ui_text', 'at1-ui-instrumentation.json'),
     ('name_text', 'at1-name-instrumentation.json'),
+    # Save art only edits the menu-keyboard-owned IPU decode unit. Bind its
+    # output before the resource/audio/effect/label receipt chain begins so
+    # those consecutive content transitions still check exact inventories.
+    ('save_backgrounds', 'at1-save-backgrounds-instrumentation.json'),
     ('resource', 'at1-resource-instrumentation.json'),
     ('audio', 'at1-audio-instrumentation.json'),
+    ('authored_effect', 'at1-authored-effect-instrumentation.json'),
     ('texture_label', 'at1-texture-label-instrumentation.json'),
 )
 
@@ -1316,10 +1348,6 @@ def main() -> int:
     # every executable. Source instrumentation is separate from user choices
     # such as language, opening skip and display aspect ratio.
     transform_order = list(NATIVE_TRANSFORMS)
-    if args.qualify_authored_effects:
-        # The final texture label stage authenticates the final generated tree.
-        from instrument_authored_effect_units import RESULT
-        transform_order.insert(-1, ('authored_effect', RESULT))
     if args.qualify_native_models:
         from instrument_native_model_author_units import RESULT
         transform_order.insert(-1, ('native_model_author', RESULT))
@@ -1390,7 +1418,7 @@ def main() -> int:
             # transform in place or mutate a stage after the next snapshot.
             result = generated if index == len(transforms) - 1 else Path(os.environ['AGENT_OBJ_DIR']) / (mode + '-generated')
             raw_inputs = game_inputs(stage, runtime)
-            if mode in ('fastboot', 'pointer', 'dialogue_pointer', 'recipe_pointer', 'menu_keyboard', 'battle_pointer'):
+            if mode in ('fastboot', 'pointer', 'dialogue_pointer', 'recipe_pointer', 'menu_keyboard', 'battle_pointer', 'save_backgrounds'):
                 # This helper owns its exact source/ELF binding and fresh-output
                 # checks. Preserve its returned receipt without guessing a CLI.
                 options = {'desktop_modal': True} if mode in ('pointer', 'recipe_pointer') else {}
@@ -1409,9 +1437,15 @@ def main() -> int:
                     receipt['battle_pointer_hooks']['setter_sources'] = {
                         name: file_binding(runtime / name) for name in
                         ('runtime/src/kernel.cpp', 'runtime/include/ps2/battle_pointer_setter.hpp')}
-                if mode in ('battle_pointer', 'menu_keyboard'):
+                if mode == 'save_backgrounds':
+                    save_header = 'native/at1_save_phase_art.hpp'
+                    same_binding(transformed.get('module_sources', {}), {save_header: canonical_sources[save_header]},
+                                 'Save Backgrounds module source binding')
+                    receipt['save_backgrounds_hooks']['staged_module_sources'] = {
+                        native_mirrors('at1_save_phase_art.hpp')[save_header]: canonical_sources[save_header]}
+                if mode in ('battle_pointer', 'menu_keyboard', 'save_backgrounds'):
                     if json.loads((result / result_name).read_text()) != transformed:
-                        raise ValueError('battle instrumenter receipt/return mismatch')
+                        raise ValueError(mode + ' instrumenter receipt/return mismatch')
                 else:
                     with (result / result_name).open('x', encoding='utf-8') as stream:
                         json.dump(transformed, stream, indent=2)
@@ -1420,10 +1454,11 @@ def main() -> int:
                                                          if options else 'instrument(source, destination, elf)')
             else:
                 binding = out / (mode + '-hooks-binding.json')
+                flags = ['--qualification'] if mode == 'authored_effect' and args.qualify_authored_effects else []
                 run([sys.executable, str(script), 'snapshot', '--input', str(stage), '--elf', str(elf),
-                     '--binding', str(binding)])
+                     '--binding', str(binding), *flags])
                 run([sys.executable, str(script), 'apply', '--input', str(stage), '--elf', str(elf),
-                     '--binding', str(binding), '--output', str(result)])
+                     '--binding', str(binding), '--output', str(result), *flags])
                 receipt[mode + '_hooks']['binding'] = {'path': str(generated / binding.name), **file_binding(binding)}
                 if mode in ('ui_text', 'name_text', 'texture_label'):
                     transformed = json.loads((result / result_name).read_text())
@@ -1438,7 +1473,8 @@ def main() -> int:
                     if mode == 'texture_label':
                         expected.update({name: canonical_sources[name] for name in TEXTURE_LABEL_NATIVE_SOURCES})
                     if mode == 'ui_text':
-                        expected['native/at1_text_layout.hpp'] = canonical_sources['native/at1_text_layout.hpp']
+                        for header in ('native/at1_text_layout.hpp', 'native/at1_help_layout.hpp'):
+                            expected[header] = canonical_sources[header]
                         expected.update({name: canonical_sources[name] for name in SYSTEM_NATIVE_SOURCES if name!='native/at1_native_ui_bridge.hpp'})
                     same_binding(transformed.get('module_sources', {}), expected,
                                  ('UI' if mode == 'ui_text' else 'Name')+' module source binding')

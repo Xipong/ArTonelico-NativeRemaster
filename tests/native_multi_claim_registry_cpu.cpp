@@ -9,7 +9,7 @@ auto packet(unsigned offset){return std::span<const std::uint8_t,80>(bytes.data(
 at1::native_ui::Canvas canvas(){at1::native_ui::Canvas c;c.width=c.height=2;c.rgba.assign(4,0x80ffffff);c.textured_state=true;c.texture_tail.rgbaq=0x80808080;c.texture_tail.xyz0=std::uint64_t(1728*16)|(std::uint64_t(1824*16)<<16);c.texture_tail.xyz1=std::uint64_t(1730*16)|(std::uint64_t(1826*16)<<16);return c;}
 void stamp(unsigned offset){const std::array<std::uint64_t,3> h{0x8400000000008001ull,0xf5353160ull,0x156};std::memcpy(bytes.data()+offset,h.data(),24);}
 void clean(){reset();ps2::scratch_revision::invalidate();bytes.fill(0);}
-unsigned pending_count(unsigned bank){unsigned n=0;for(const auto&p:pending[bank])n+=bool(p);return n;}
+unsigned pending_count(unsigned bank){return pending[bank].size();}
 unsigned queued_count(){unsigned n=0;for(const auto&q:queued)n+=bool(q);return n;}
 int main(){try{
  for(unsigned bank:{0u,8192u}){

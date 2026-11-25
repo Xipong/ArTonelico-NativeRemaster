@@ -51,6 +51,14 @@ int main(){
  latch_pads_now();assert(observed[0].buttons==(1u<<13));
  const auto frame=native_input_frame();assert(frame.count==2 && frame.released[0]==bit(Action::confirm));
  latch_pads_now();assert(!observed[0].buttons);
+ submit_native_input({Action::skip_movie,Edge::press,Source::desktop});
+ submit_native_input({Action::skip_movie,Edge::release,Source::desktop});
+ latch_pads_now();assert(!observed[0].buttons && take_native_movie_skip() && !take_native_movie_skip());
+ submit_native_input({Action::skip_movie,Edge::press,Source::controller});
+ latch_pads_now();assert(!take_native_movie_skip());
+ submit_native_input({Action::skip_movie,Edge::press,Source::desktop});
+ latch_pads_now();revoke_native_input(Source::desktop,0);assert(!take_native_movie_skip());
+ latch_pads_now();assert(!take_native_movie_skip());
  set_pad_buttons(1u<<14,0);set_pad_buttons(0,0);
  latch_pads_now();assert(observed[0].buttons==(1u<<14));
  latch_pads_now();assert(!observed[0].buttons);
@@ -121,10 +129,12 @@ int main(){
  using namespace at1::input;
  // A live edge queued before the first replay latch must not leak through.
  submit_native_input({Action::square,Edge::press,Source::desktop});
+ submit_native_input({Action::skip_movie,Edge::press,Source::desktop});
  PadSample first,second;first.connected=second.connected=true;
  first.buttons=1u<<13;first.axes[0]=211;second.buttons=1u<<14;
  quick::g_rep.active=true;quick::g_rep.pads[1]={{0,first},{1,second}};
  latch_pads_now();auto frame=native_input_frame();assert(native_input_replaying());
+ assert(!take_native_movie_skip());
  assert(frame.down[0]==bit(Action::confirm)&&frame.down[1]==bit(Action::cancel));
  assert(observed[0].buttons==first.buttons&&observed[0].axes[0]==211);
  // Producers consult only the locked replay flag, even from another thread.

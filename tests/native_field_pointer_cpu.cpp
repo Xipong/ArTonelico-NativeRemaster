@@ -1,6 +1,7 @@
 #include "at1_field_pointer.hpp"
 #include <iostream>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -65,14 +66,17 @@ int main(){
     check(!f.click(30,false,6),"retired viewport revision");
     check(!f.click(29),"unpresented image");
     check(!f.click(30,true),"affine mismatch");
+    f.put(0xadea28,0xffff0000u);
     check(f.click(30),"valid clicked ground");
     c=f.move();
-    check(f.walk.drive(c,f.ram,30)&&c.r[2].d[0]==1,"candidate movement");
+    check(!manual(c,f.ram),"retail released pad must not clear the click queue");
+    check(f.walk.drive(c,f.ram,30)&&c.r[2].d[0]==1,"candidate movement with retail released pad");
     auto cur=position(f.ram,actor+96),candidate=position(f.ram,sp-112);
     check(cur==Position{26,0,24},"no direct teleport/actor pos write");
     check(distance(cur,candidate)>0&&distance(cur,candidate)<=6.0001,"bounded stock movement");
     check(candidate[1]==cur[1]&&View(f.ram).u32(actor+416)==0xaabbcd25u,"original Y and facing flag");
-    check(f.ram[0xadea6a]==128&&f.ram[0xadea6b]==128&&!View(f.ram).u32(0xadea28),"no controller state mutation");
+    check(f.ram[0xadea6a]==128&&f.ram[0xadea6b]==128&&View(f.ram).u32(0xadea28)==0xffff0000u&&
+          !View(f.ram).u32(0xadea30),"no controller state mutation");
     check(!f.walk.drive(c,f.ram,30),"duplicate update");
     // Substitute a blocked sweep's output for this portable test. No actual
     // collision result is written by the click path. Lost progress cancels.
@@ -97,5 +101,18 @@ int main(){
     redirected.walk.stop();
     redirected.ready(61);c=redirected.move();
     check(!redirected.walk.drive(c,redirected.ram,61),"right-click stop primitive");
+    for(const auto [address,value]: {std::pair{0xadea28u,0xffff0020u},std::pair{0xadea30u,0x2000u}}) {
+        Fixture input;
+        input.put(0xadea28,0xffff0000u);
+        input.ready(70);check(input.capture(70)&&input.click(70),"manual button competition goal");
+        input.put(address,value);c=input.move();
+        check(manual(c,input.ram)&&!input.walk.drive(c,input.ram,70)&&!c.r[2].d[0],"held button or pressed edge wins");
+        check(View(input.ram).u32(address)==value,"manual buttons unchanged");
+        input.put(0xadea28,0xffff0000u);input.put(0xadea30,0);
+        input.ready(71);c=input.move();
+        check(!manual(c,input.ram)&&!input.walk.drive(c,input.ram,71),"release cannot replay old goal");
+        input.ready(72);check(input.capture(72)&&input.click(72),"fresh click after release");
+        c=input.move();check(input.walk.drive(c,input.ram,72),"fresh goal drives after release");
+    }
     std::cout<<"PASS field source/present provenance, semantic step and cancel guards\n";
 }

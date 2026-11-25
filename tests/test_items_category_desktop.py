@@ -58,15 +58,17 @@ void choose(int target){
 int main(int argc,char **argv){try{
  check(argc==2,"ELF");std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
  check(co.bind_cold_boot(rp::retail_sha256),"boot");transport.publish_environment({true,true,false,1});
- for(bool empty:{false,true})for(int target=1;target<8;++target){prepare(0,empty);show();const auto count=dispatch_count;choose(target);
+ for(bool empty:{false,true})for(int target=1;target<8;++target){prepare(0,empty);show();const auto count=dispatch_count;st32(0xadea28,0xffff0000u);choose(target);
   check(dispatch_count==count+1&&ld16(R+2556)==target&&g_cpu.r[2].sd[0]==target,"ACK tab->original selector->getter continuation");
   check(ld32(R+29432)==0&&ld32(R+29436)==104,"host rewrote native category rebuild/ItemID");
   check(co.selector_pressed(g_cpu,std::span<std::uint8_t>(g_ram,kRamSize),0)==0,"tab click confirmed item");
+  check(ld32(0xadea28)==0xffff0000u,"category changed native held word");st32(0xadea28,0);
  }
- for(int fault=0;fault<6;++fault){prepare(0,false);show();
+ for(int fault=0;fault<7;++fault){prepare(0,false);show();
   if(fault==0)transport.publish_environment({true,false,false,1});if(fault==1)transport.publish_environment({true,true,false,2});
   if(fault==2)st16(R,1);if(fault==3)st32(R+1032,2);if(fault==4)st32(0xadea30,1);if(fault==5)tick+=3;
-  const auto count=dispatch_count;choose(2);check(dispatch_count==count,"stale category click dispatched");st32(0xadea30,0);transport.publish_environment({true,true,false,1});
+  if(fault==6)st32(0xadea28,0xffff2000u);
+  const auto count=dispatch_count;choose(2);check(dispatch_count==count,"stale category click dispatched");st32(0xadea30,0);st32(0xadea28,0);transport.publish_environment({true,true,false,1});
  }
  prepare(0,false);show(true);click_items();
  setup_cpu();g_cpu.r[4].sd[0]=R+1524;g_cpu.r[2].sd[0]=0;co.items_observe(g_cpu,0x2c4ad0,ram());

@@ -8,6 +8,7 @@ extern const char kHwShader[] = "inert module source for the CPU fixture";
 namespace {
 unsigned creates = 0, pushes = 0, pops = 0, polls = 0, releases = 0;
 unsigned material_creates[11]{};
+unsigned localized_title_creates = 0;
 bool deferred_failure = false;
 std::string_view startup_case;
 const auto owner = std::this_thread::get_id();
@@ -118,7 +119,7 @@ extern "C" WGPURenderPipeline wgpuDeviceCreateRenderPipeline(WGPUDevice d, const
         assert(rgba8 == 0 || rgba8 == 1);
         if (depth_only || opaque) assert(rgba8 == 0 && !target.blend);
         else if (snapshot) assert(rgba8 == 1 && !target.blend);
-        else if (additive || subtract) assert(rgba8 == 0 && target.blend &&
+        else if (additive || subtract) assert((rgba8 == 0 || (additive && !fix && !storage && !gequal)) && target.blend &&
                                   target.blend->color.operation == (subtract ? WGPUBlendOperation_ReverseSubtract : WGPUBlendOperation_Add) &&
                                   target.blend->color.srcFactor == WGPUBlendFactor_One && target.blend->color.dstFactor == WGPUBlendFactor_One);
         else assert(target.blend && target.blend->color.operation == WGPUBlendOperation_Add &&
@@ -127,8 +128,9 @@ extern "C" WGPURenderPipeline wgpuDeviceCreateRenderPipeline(WGPUDevice d, const
         assert(!fix || additive || subtract);
         if (target.blend) assert(target.blend->alpha.operation == WGPUBlendOperation_Add &&
                                  target.blend->alpha.srcFactor == WGPUBlendFactor_One && target.blend->alpha.dstFactor == WGPUBlendFactor_Zero);
-        ++material_creates[storage ? 4 : subtract ? (fix ? 10 : 6) : fix ? 5 : snapshot ? 2 : additive ? 3 :
-                           depth_only ? 9 : opaque ? 7 : gequal ? 8 : unsigned(rgba8)];
+        if (additive && rgba8) ++localized_title_creates;
+        else ++material_creates[storage ? 4 : subtract ? (fix ? 10 : 6) : fix ? 5 : snapshot ? 2 : additive ? 3 :
+                                depth_only ? 9 : opaque ? 7 : gequal ? 8 : unsigned(rgba8)];
         const double values[] = {double(depth_only), 0, double(bmode), double(fix), 0, 0.496f, rgba8, 0, double(storage)};
         for (unsigned i = 0; i < std::size(keys); ++i) {
             assert(text(desc->fragment->constants[i].key) == keys[i]);
@@ -184,6 +186,29 @@ int main(int argc, char **argv) {
     if (argc > 1) {
         startup_case = argv[1];
         ctx.gs_shader = kHwShader;
+        if (startup_case.starts_with("title-")) {
+            ctx.localized_title_rgba8 = startup_case == "title-localized";
+            assert(scene_init(ctx));
+            assert(localized_title_creates == unsigned(ctx.localized_title_rgba8));
+
+            // The retail CT24 additive foreground uses the same RGB mask,
+            // As/128, and destination blend with or without the matched DDS.
+            unsigned state[40]{};
+            state[0] = 2u | 8u | 2048u; // TME, ABE, COLCLAMP; no depth write
+            state[3] = 1;
+            state[7] = 0x48u << 12; // Cs * As + Cd
+            auto look = classify(state, true);
+            const PipelineSite title{3660, 9, 0, 0, 0};
+            const auto startup_creates = creates;
+            assert(look.ok && pipe_key(look, false, false) == 0x00107013u);
+            assert(live::pipelines_ok(look, title) && creates == startup_creates);
+            if (ctx.localized_title_rgba8) {
+                look.scene_rgba8 = true; // the verified replacement table resolved
+                assert(pipe_key(look, false, false) == 0x00907013u);
+                assert(live::pipelines_ok(look, title) && creates == startup_creates);
+            }
+            return 0;
+        }
         if (startup_case.starts_with("batch-")) {
             assert(init_scene(ctx));
             prepare_scene_pipelines(true);

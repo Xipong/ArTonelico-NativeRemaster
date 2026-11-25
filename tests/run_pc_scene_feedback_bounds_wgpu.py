@@ -80,7 +80,8 @@ int main(int argc,char **argv) {
 }
 '''
     (work / 'producer.cpp').write_text(code)
-    subprocess.run(['g++', '-std=c++20', '-O1', str(work / 'producer.cpp'), '-o', str(work / 'producer')], check=True)
+    subprocess.run(['g++', '-std=c++20', '-O1', '-I'+str(GPU), '-I'+str(GPU.parents[2]/'include'),
+                    str(work / 'producer.cpp'), '-o', str(work / 'producer')], check=True)
 
 
 def main():

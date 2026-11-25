@@ -77,6 +77,20 @@ public:
         std::lock_guard lock(mutex_);
         return !period_.count() || !armed_ || now >= next_;
     }
+    // Optional trace of the existing cap; does not reserve a slot.
+    Clock::time_point deadline() const {
+        std::lock_guard lock(mutex_);
+        return period_.count() && armed_ ? next_ : Clock::time_point{};
+    }
+    // Only a faster presenter can spend a recovery slot without competing
+    // with the next nominal simulation picture. This does not reserve it.
+    Clock::time_point nearby_source_slot(unsigned source_hz, Clock::time_point now) const {
+        std::lock_guard lock(mutex_);
+        constexpr auto second = std::chrono::nanoseconds(std::chrono::seconds(1)).count();
+        if (!source_hz || period_.count() >= (second + source_hz - 1) / source_hz) return {};
+        const auto slot = period_.count() && armed_ ? std::max(next_, now) : now;
+        return slot - now <= std::chrono::milliseconds(2) ? slot : Clock::time_point{};
+    }
     // Render-owner waits must wake for the next presentation deadline even if
     // the EE/VU queues are empty. Round DOWN: the final sub-ms tail is yielded,
     // never a fixed sleep that quantizes 165/200/240 Hz to the source cadence.
@@ -210,6 +224,23 @@ private:
     std::atomic<std::uint64_t> held_{0};
 };
 inline SourceEdge source_edge;
+
+// The render ring keeps one already queued marker in place, not another
+// retained picture. Never re-arm an expired turn for that same marker.
+class SourceTurn {
+public:
+    bool yield(std::uint64_t next_source, unsigned source_hz, Clock::time_point now) {
+        const auto slot = boundary.nearby_source_slot(source_hz, now);
+        if (next_source != source_) {
+            source_ = next_source;
+            expires_ = slot == Clock::time_point{} ? slot : slot + std::chrono::microseconds(250);
+        }
+        return slot != Clock::time_point{} && now < expires_ && slot < expires_;
+    }
+private:
+    std::uint64_t source_{};
+    Clock::time_point expires_{};
+};
 
 struct SourceAckWindow {
     std::uint64_t first{}, last{};

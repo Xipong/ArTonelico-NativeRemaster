@@ -106,5 +106,37 @@ int main() {
     assert(bridge.take(13,79,command)&&command.action==desktop_input::PointerAction::position&&command.x==50000);
     bridge.click(13,100,100,false);bridge.cancel_drag();
     queue.drain([&](const RoutedAction &action){assert(!bridge.submit(action.pointer,13));});
+    // Space is a keyboard-only edge even when another Confirm key is held.
+    static constexpr int space=44;
+    ActionQueue movies(space);
+    at1::input::Timeline<> movie_events;
+    keys.inputs[keymap::Circle]={10,space,keymap::kMouseMiddle};
+    const auto latch_movie = [&] {
+        movies.drain([&](const RoutedAction &action) {
+            assert(action.target==Target::game);
+            const auto &e=action.event;
+            if(e.edge==Edge::reset)movie_events.revoke(e.source,e.port);else movie_events.submit(e);
+        });
+        return movie_events.latch();
+    };
+    const auto skip=at1::input::bit(Action::skip_movie);
+    assert(!(at1::input::source_buttons(skip)));
+    movies.desktop(keys,10,true);
+    assert(!(latch_movie().pressed[0]&skip));
+    movies.desktop(keys,space,true);movies.desktop(keys,space,true);movies.desktop(keys,space,false);
+    frame=latch_movie();assert(frame.pressed[0]==skip && frame.buttons(0)==(1u<<13));
+    movies.desktop(keys,10,false);latch_movie();
+    movies.controller(0,(1u<<13)|(1u<<3));frame=latch_movie();
+    assert(!(frame.pressed[0]&skip) && frame.buttons(0)==((1u<<13)|(1u<<3)));
+    movies.controller(0,0);latch_movie();
+    movies.desktop(keys,keymap::kMouseMiddle,true);assert(!(latch_movie().pressed[0]&skip));
+    movies.desktop(keys,keymap::kMouseMiddle,false);latch_movie();
+    movies.desktop(keys,space,true);movies.revoke(Source::desktop,0);assert(!(latch_movie().pressed[0]&skip));
+    keys.inputs[keymap::Square]={space};
+    movies.desktop(keys,space,true);assert(!(latch_movie().pressed[0]&skip));
+    movies.desktop(keys,space,false);latch_movie();
+    keys.inputs[keymap::Circle]={10};
+    movies.desktop(keys,space,true);frame=latch_movie();
+    assert(!(frame.pressed[0]&skip) && frame.buttons(0)==(1u<<15));
     std::puts("native action queue PASS: keyboard/mouse/pad, duplicate bindings, pointer leases, menu edges and overflow");
 }

@@ -585,7 +585,16 @@ void render(int path, const std::uint8_t *data, std::uint32_t qwc) {
 
 // The metadata message never enters Held: a masked/incomplete stream downgrades
 // to the exact original bytes through the original transfer owner.
-void transfer_native(const at1::native_packets::Message &message) {
+static void post_native(const at1::native_packets::Message &message, std::span<const std::uint8_t> wire) {
+    if (!wire.empty()) {
+        gs::queue::post(gs::queue::kGifNative, 3, message.qwc, wire.data(), wire.size());
+        return;
+    }
+    at1::native_packets::WireBuffer storage;
+    const auto encoded=at1::native_packets::encode(message,storage);
+    gs::queue::post(gs::queue::kGifNative, 3, message.qwc, encoded.data(), encoded.size());
+}
+static void transfer_native_impl(const at1::native_packets::Message &message, std::span<const std::uint8_t> wire) {
     if (!at1::native_packets::valid_message(message)) {
         at1::native_packets::drop_message(message);
         if(message.qwc<=at1::native_packets::kBankBytes/16) transfer(3,message.packet.data(),message.qwc);
@@ -594,7 +603,7 @@ void transfer_native(const at1::native_packets::Message &message) {
     if (!hold_here()) {
         // Match out(): the EE owns signal/path scanning before the VU queue.
         scan(g_scan[3], message.packet.data(), message.qwc);
-        gs::queue::post(gs::queue::kGifNative, 3, message.qwc, &message, sizeof message);
+        post_native(message,wire);
         return;
     }
     if (!native_ui_transfer_ready()) {
@@ -609,7 +618,16 @@ void transfer_native(const at1::native_packets::Message &message) {
     while(done<message.qwc) done+=packet_length(message.packet.data()+std::size_t(done)*16,message.qwc-done);
     if (!gs::queue::active()) { render_native(message); return; }
     if (gs::queue::role() != gs::queue::Role::Vu) scan(g_scan[3], message.packet.data(), message.qwc);
-    gs::queue::post(gs::queue::kGifNative, 3, message.qwc, &message, sizeof message);
+    post_native(message,wire);
+}
+void transfer_native(const at1::native_packets::Message &message) {
+    transfer_native_impl(message,{});
+}
+void transfer_native_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uint32_t bytes) {
+    const std::span<const std::uint8_t> wire(payload,bytes);
+    at1::native_packets::Message message;
+    if (at1::native_packets::decode(qwc,wire,message)) transfer_native_impl(message,wire);
+    else if (!at1::native_packets::original_bytes(qwc,wire).empty()) transfer(3,payload,qwc);
 }
 // Separate diagnostic envelope, never held or reconstructed. Unsupported
 // ownership falls back to the unchanged ordinary GIF bytes.
@@ -671,6 +689,12 @@ void render_native(const at1::native_packets::Message &message) {
     walk(g_paths[3],message.packet.data(),message.qwc,sink);
     // Refusal, incomplete predecessor or malformed identity is also terminal.
     at1::native_packets::drop_message(message);
+}
+void render_native_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uint32_t bytes) {
+    const std::span<const std::uint8_t> wire(payload,bytes);
+    at1::native_packets::Message message;
+    if (at1::native_packets::decode(qwc,wire,message)) render_native(message);
+    else if (!at1::native_packets::original_bytes(qwc,wire).empty()) render(3,payload,qwc);
 }
 
 // VU1's GIF reads a kicked packet round the data memory until a tag with EOP has had all its data, and the next XGKICK waits for

@@ -37,12 +37,15 @@ struct Texture {
     std::vector<std::uint16_t> raw;
     Texture(U ver,U w,U h) {
         rgba->width=w;rgba->height=h;rgba->format=4;
+        std::vector<U> blocks;
+        blocks.reserve(std::size_t(w)*h);
         for(U y=0;y<h;++y)for(U x=0;x<w;++x){
             const U a=(x/2+y/2+ver)%3!=0;
             const U r=(x*3+2+ver*11)%32,g=(y*5+4+ver*7)%32,b=(x+y*2+ver*13)%32;
             raw.push_back((a<<15)|(b<<10)|(g<<5)|r);
-            rgba->blocks.push_back((a?96u:0u)<<24|(b<<19)|(g<<11)|(r<<3));
+            blocks.push_back((a?96u:0u)<<24|(b<<19)|(g<<11)|(r<<3));
         }
+        rgba->blocks=std::move(blocks);
     }
 };
 State material(const Texture* t,U alpha) {

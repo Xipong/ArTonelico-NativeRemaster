@@ -56,11 +56,20 @@ int main(int argc, char **argv) try {
             require(!accepted && config.targets.empty() && why.find(error)!=why.npos &&
                     named_reads==std::vector<std::string>{"Event/1.evd"},"named refusal masked or retried");
         }
-    } else if(mode=="valid" || mode=="unsplit"){
+    } else if(mode=="valid" || mode=="unsplit" || mode=="large"){
         if(mode=="unsplit") require(named_reads==std::vector<std::string>{"Event/1.evd","Event/2.evd"},"missing unsplit probe");
         require(accepted,why.c_str());
-        require(config.targets.size()==3&&reads==std::vector<std::uint64_t>{first,second},
+        require(config.targets.size()==(mode=="large"?32768:3)&&reads==std::vector<std::uint64_t>{first,second},
                 "must check once per distinct translated event; no other RPK reads");
+        if(mode=="large"){
+            const auto &last=config.events.at(2).records.back();
+            require(last.target==32767&&config.events.at(1).records.front().target==0&&
+                    config.targets[last.target].event==2&&config.targets[last.target].ordinal==16383&&
+                    config.blob.size()==(1u<<20)&&config.guest_blob==0,"V4 boundary index or host pool drift");
+        }
+    } else if(mode.starts_with("compact-refusal:")) {
+        require(!accepted&&config.targets.empty()&&config.blob.empty()&&config.events.empty(),"V4 refusal published partial configuration");
+        require(why.find(mode.substr(mode.find(':')+1))!=why.npos,why.c_str());
     } else {
         if(mode=="drift") require(why.find("actual RPK EVD source drift")!=std::string::npos,"changed EVD must be refused");
         else if(mode=="unreadable") require(why.find("source input read failed")!=std::string::npos,"failed EVD read must be refused");

@@ -18,6 +18,7 @@ int main() {
     put(loop+20,tbp); put(loop+32,source | 0x20000000); put(loop+40,descriptor);
     put(loop+152,0x14d5f8); put(loop+160,0x14cec0); put(loop+192,0x14d034);
     put(object+200,31); put(object+412,0x3f800000); put(object+416,0x3f800000);
+    put(object+88,24000); put(object+112,90000); // CRI local time, not the draw counter
     put(ready,source); put(ready+12,640); put(ready+16,448);
     put(0x592ac0,94);
     put(0x5922a0+94*20,0x990f58); put(0x5922a0+94*20+8,0x3f800000); put(0x5922a0+94*20+12,0x3f800000);
@@ -32,7 +33,14 @@ int main() {
     put(descriptor+80,6);
 
     auto frame = capture(ram, site);
-    assert(frame && frame->picture == 31 && frame->pixels.size() == 640*448);
+    assert(frame && frame->picture == 31 && frame->source_picture == 90 && frame->source_rate == 24000 &&
+           frame->pixels.size() == 640*448);
+    put(object+112,0xffffffffu);
+    assert(capture(ram,site)->source_picture == subtitles::no_picture);
+    put(object+112,90001);
+    assert(capture(ram,site)->source_picture == subtitles::no_picture);
+    put(object+112,0); // next decoded pass may restart without changing the guest draw counter
+    assert(capture(ram,site)->source_picture == 0 && capture(ram,site)->picture == 31);
     for (unsigned py=0;py<448;++py) for (unsigned px=0;px<640;++px)
         assert(frame->pixels[py*640+px] == expected(px,py));
     for (const auto bad : {StripSite{loop,object,descriptor,1}, StripSite{loop+16,object,descriptor,0},
@@ -140,4 +148,30 @@ int main() {
     for (unsigned i=0;i<strip_count;++i) replay.kick(state,verts,sink);
     assert(replay.consumed==strip_count && emitted==1);
     std::puts("PASS FMV: retail source gate, 286720 CT32 texels, immutable ownership, authenticated packet expansion and refusals");
+
+    std::vector<std::uint8_t> wire{'A','T','1','F','M','V','0','1'};
+    wire.insert(wire.end(),subtitles::retail_elf.begin(),subtitles::retail_elf.end());
+    const auto append = [&](std::initializer_list<unsigned> words) {
+        for (unsigned word : words) for (unsigned char lane=0; lane<4; ++lane)
+            wire.push_back(static_cast<std::uint8_t>(word>>(lane*8)));
+    };
+    append({1,97,30000,1800,1000,640,448});
+    wire.resize(wire.size()+32,0x73); // SFD source binding is checked by the disc consumer
+    append({1,29,107,12,13,2,1});
+    wire.insert(wire.end(),{110,255,255,0});
+    auto tracks=subtitles::parse(wire);
+    assert(tracks && tracks->size()==1);
+    const auto &track=tracks->front();
+    std::vector<std::uint32_t> written(640*448,0x82102030u);
+    for (unsigned n : {28u,107u,subtitles::no_picture})
+        assert(!subtitles::apply(track,97,n,30000,640,448,written));
+    assert(!subtitles::apply(track,92,29,30000,640,448,written));
+    assert(!subtitles::apply(track,97,29,24000,640,448,written));
+    assert(subtitles::apply(track,97,29,30000,640,448,written));
+    for (unsigned i=0; i<written.size(); ++i)
+        assert(written[i]==(i==13*640+12 ? 0x826e6e6eu : 0x82102030u));
+    assert(!subtitles::parse(std::span(wire).first(wire.size()-1)));
+    { auto bad=wire; bad[8]^=1; assert(!subtitles::parse(bad)); }
+    { auto bad=wire; bad[44]=92; assert(!subtitles::parse(bad)); }
+    { auto bad=wire; bad.push_back(0); assert(!subtitles::parse(bad)); }
 }
