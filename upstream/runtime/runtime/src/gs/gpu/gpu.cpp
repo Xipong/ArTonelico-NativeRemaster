@@ -3452,12 +3452,18 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
     std::uint32_t pw, ph;
     page_size(im.dpsm, pw, ph);
     const std::uint32_t pitch = std::max(1u, im.dbw * 64 / pw) * pw;
-    op.rect_unaliased = op.range.hi <= kMemorySize && op.x1 < std::min(pitch, 2048u) && op.y1 < 2048u;
+    const bool coordinates_unaliased = op.x1 < std::min(pitch, 2048u) && op.y1 < 2048u;
+    op.rect_unaliased = op.range.hi <= kMemorySize && coordinates_unaliased;
+    // A physical wrap still maps each source texel to a distinct destination
+    // when this bounded rectangle spans at most one VRAM revolution. It can
+    // therefore certify CPU texture bytes. Dispatch grouping needs the stricter
+    // no-wrap predicate above: different rectangles may still alias each other.
+    const bool shadow_unaliased = coordinates_unaliased && op.range.hi - op.range.lo <= kMemorySize;
     queue_pre(op);
     hd_bind_sources();
     if (hd_tracking()) {
         const auto uploaded = std::span<const std::uint8_t>(bytes, n);
-        if (!op.rect_unaliased) {
+        if (!shadow_unaliased) {
             // A single GPU dispatch can alias itself; the CPU loop's last value
             // is not authoritative for either texture witness, with or without a
             // native scene. Invalidate only its possible physical write bitplanes.

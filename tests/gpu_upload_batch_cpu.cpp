@@ -310,6 +310,45 @@ void reference(const State &s, const std::vector<std::uint8_t> &b) {
                     bits(b.data(), std::size_t(k) * bpp, bpp));
 }
 std::vector<std::uint8_t> snapshot() { return {ps2::gs::memory(), ps2::gs::memory() + kMemorySize}; }
+void physical_wrap_shadow() {
+    g_hd.enable_original_tracking(true);
+    g_battle_probe.enable_original_tracking(true);
+    constexpr unsigned destination=16383, width=64, height=64;
+    at1::hd::Request color;
+    color.tex0=destination | (1ull<<14) | (6ull<<26) | (6ull<<30);
+    const auto seed=bytes(width*height*4,47);
+    const std::array consumers{&g_hd,&g_battle_probe};
+    for (const bool scene : {false,true}) {
+        for (const auto psm : {PSMCT32,PSMCT24,PSMCT16,PSMCT16S,PSMT8,PSMT4,PSMT8H,PSMT4HL,PSMT4HH}) {
+            feed(state(PSMCT32,destination,1,0,0,width,height),seed);
+            finish();
+            g_pc_scene=shadow_transfer_scene=scene;
+            feed(state(psm,destination,1,0,0,width,height),
+                 bytes(std::size_t(width)*height*ps2::gs::gpu::bits_per_pixel(psm)/8,psm+131));
+            g_pc_scene=shadow_transfer_scene=false;
+            finish();
+            for (auto *consumer : consumers) {
+                const auto observed=consumer->snapshot(color);
+                check(bool(observed),"one-to-one physical wrap discarded texture evidence");
+                for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x)
+                    check(observed->pixels[y*width+x]==read_pixel(PSMCT32,destination,1,x,y),
+                          "wrapped texture evidence disagrees with executed bitplane writes");
+            }
+        }
+        // Coordinates stay within pitch and 2048, but this one dispatch writes
+        // more than 4 MiB. Different texels now share physical destinations;
+        // the fake GPU's serial order must not certify either CPU witness.
+        g_pc_scene=shadow_transfer_scene=scene;
+        feed(state(PSMCT32,0,32,0,0,2048,544),bytes(2048u*544*4,193));
+        g_pc_scene=shadow_transfer_scene=false;
+        for (auto *consumer : consumers) {
+            at1::hd::SnapshotStatus status{};
+            check(!consumer->snapshot(color,&status) && status==at1::hd::SnapshotStatus::unknown_texel,
+                  "multi-wrap IMAGE certified a serial texture witness");
+        }
+        finish();
+    }
+}
 #include "decode_planner_cpu.inc"
 void rendered_page_provenance() {
     // A GS texture base is aligned to 256 bytes, not necessarily to an 8-KiB
@@ -1462,6 +1501,7 @@ int main(int argc, char **argv) {
         else if (test == "hazards") fake::hazards();
         else if (test == "image-shadow") fake::transfer_shadow(false);
         else if (test == "copy-shadow") fake::transfer_shadow(true);
+        else if (test == "physical-wrap-shadow") fake::physical_wrap_shadow();
         else fake::forbidden();
         std::printf("GPU upload batching CPU: PASS (%s; %d assertions)\n", argv[1], fake::checks);
         return 0;

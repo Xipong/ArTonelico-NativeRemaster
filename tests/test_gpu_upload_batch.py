@@ -103,6 +103,11 @@ class GPUUploadBatchCPU(unittest.TestCase):
             with self.subTest(submit_thread=mode):
                 self.run_case('copy-shadow', mode)
 
+    def test_physical_wrap_preserves_exact_texture_shadows_but_multiwrap_refuses(self):
+        for mode in (0, 1, 2):
+            with self.subTest(submit_thread=mode):
+                self.run_case('physical-wrap-shadow', mode)
+
     def test_per_frame_aspect_sentinel_4_3_and_16_9(self):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):
