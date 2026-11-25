@@ -10,6 +10,7 @@
 
 | Если сломано… | Точка входа и владелец | Контракт / ближайшая проверка |
 |---|---|---|
+| Нужно изменить HUD 16:9, размер/отступ боевой надписи или посмотреть сетку атласа | `python tools/ui_layout.py list` → `config/ui-layout.json`; текст — `battle.at1text`; карта recipe — `tools/texture_label_editor.html` | [Редактирование UI](ui/ui-authoring.md), `tests/test_ui_layout.py`. Каталог перечисляет реальные editable consumers и единицы; `set` обновляет оба runtime-заголовка |
 | Запуск, обнаружение компонентов, язык, настройки запуска | `native/port_launcher.cpp`, `config/launcher-defaults.ini`; `upstream/runtime/host/main.cpp` принимает подготовленный запуск | `tests/test_port_launcher.py`, `tools/probe_portable.py`; [лаунчер](../README-launcher.md) |
 | Клавиатура, мышь, подсказки и выбор команды | `upstream/runtime/host/window.cpp`, `keymap.cpp`; `native/at1_desktop_pointer.*`, `at1_battle_pointer.*`; `tools/instrument_battle_pointer_units.py` для боевых селекторов | [События ввода](input/core/native-input-events.md), [боевой выбор](input/battle/native-battle-pointer.md), `tests/test_battle_desktop_pointer.py`. Координаты привязаны к реально показанному кадру и живому владельцу меню |
 | PC Settings, шрифт, диалог | `native/at1_system_menu.*`, `at1_pc_settings_model.hpp`, `at1_text_overlay.*`, `at1_font_raster.*`; транзакции в `upstream/runtime/host/` | [Модель настроек](ui/settings/native-pc-settings-model.md), [типографика](localization/native-russian-adapter.md), `tests/run_in_game_settings.py`, `tests/test_native_text_overlay.py` |
