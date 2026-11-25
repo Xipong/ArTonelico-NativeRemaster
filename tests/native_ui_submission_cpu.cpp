@@ -147,8 +147,8 @@ int main() {
         // Force the real Arena growth path at the admitted maximum, preserving
         // previously published payloads. Never store caller pointers in queue.
         std::vector<unsigned> previous(g_arena.data(), g_arena.data() + g_arena.size());
-        c = {0, 0, 432, 268, std::vector<std::uint32_t>(432 * 268 * 16, 0x80ffffff), 4};
-        state.ctx[0].frame = 10ull << 16; state.ctx[0].scissor = 639ull << 16 | 319ull << 48;
+        c = {0, 0, 640, 448, std::vector<std::uint32_t>(640 * 448 * 16, 0x80ffffff), 4};
+        state.ctx[0].frame = 10ull << 16; state.ctx[0].scissor = 639ull << 16 | 447ull << 48;
         check(draw_native_ui(state, c));
         check(std::equal(previous.begin(), previous.end(), g_arena.data()));
         check(g_arena.size() == previous.size() + c.rgba.size() + 1);

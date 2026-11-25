@@ -133,9 +133,13 @@ inline bool valid_texture_tail(const Canvas &c) {
 }
 inline int target_x(const Canvas &c) { return c.x; }
 inline unsigned target_width(const Canvas &c) { return c.width; }
+// Dialogue ink can cover the complete authored source area. The PC settings
+// page keeps its own 432x268 layout; it does not bound other canvas producers.
+inline constexpr unsigned max_canvas_width = ui_coordinates::source::width;
+inline constexpr unsigned max_canvas_height = ui_coordinates::source::height;
 inline bool valid(const Canvas &c) {
     return valid_sprite_tail(c) && valid_texture_tail(c) && (c.raster_scale == 1 || c.raster_scale == 2 || c.raster_scale == 4) &&
-        c.width && c.width <= 432 && c.height && c.height <= 268 &&
+        c.width && c.width <= max_canvas_width && c.height && c.height <= max_canvas_height &&
         c.x >= 0 && c.y >= 0 && c.x <= 2048 - int(c.width) && c.y <= 2048 - int(c.height) &&
         (c.glyph_mode ? valid_glyphs(c) : (c.glyphs.empty() && c.rgba.size() == std::size_t(c.width) * c.height * c.raster_scale * c.raster_scale));
 }
@@ -155,9 +159,9 @@ inline bool make_pixel_stream(const Canvas &c, PixelStream &out) {
     const auto density = c.raster_scale, stride = c.width * density;
     const auto record_words = 1u + density * density;
     // Bounded scratch occupancy avoids a second scan of the dense RGBA image.
-    // At maximum canvas extent this is 14,472 stack bytes, independent of
+    // At maximum canvas extent this is 35,840 stack bytes, independent of
     // raster density; the second pass touches only retained source blocks.
-    std::array<std::uint64_t, (432 * 268 + 63) / 64> occupied{};
+    std::array<std::uint64_t, (max_canvas_width * max_canvas_height + 63) / 64> occupied{};
     std::uint32_t count = 0;
     for (unsigned y = 0; y < c.height; ++y) for (unsigned x = 0; x < c.width; ++x) {
         bool visible = false;

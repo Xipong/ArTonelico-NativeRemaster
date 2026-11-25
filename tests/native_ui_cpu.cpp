@@ -117,7 +117,7 @@ int main() {
     state.prmodecont = 1;
     for (unsigned density : {1u, 2u, 4u}) {
         Canvas dense{0, 0, 432, 268, std::vector<std::uint32_t>(432 * 268 * density * density), density};
-        check(valid(dense)); // maximum logical area, including density4 payload
+        check(valid(dense)); // PC page keeps its existing logical area/density
         check(ps2::gs::gpu::native_ui_bridge::admit(state, dense, target));
         check(paint(quads, 64, dense));
         check(dense.rgba[(6 * density) * (432 * density) + 13 * density] == 0x40ffffff);
@@ -138,11 +138,20 @@ int main() {
     }
     for (unsigned axis = 0; axis < 4; ++axis) {
         Canvas bad{0, 0, 1, 1, {0}};
-        if (axis == 0) bad.width = 433;
-        if (axis == 1) bad.height = 269;
+        if (axis == 0) { bad.width = 641; bad.rgba.resize(641); }
+        if (axis == 1) { bad.height = 449; bad.rgba.resize(449); }
         if (axis == 2) bad.width = 0xffffffffu;
         if (axis == 3) bad.height = 0xffffffffu;
         check(!valid(bad));
+    }
+    state.ctx[0].scissor = 639ull << 16 | 447ull << 48;
+    for (unsigned density : {1u, 2u, 4u}) {
+        Canvas full{0,0,640,448,std::vector<std::uint32_t>(640*448*density*density),density};
+        full.rgba.back()=0x80ffffff;
+        check(valid(full) && ps2::gs::gpu::native_ui_bridge::admit(state,full,target));
+        const auto rect=ps2::gs::gpu::native_ui_bridge::write_rect(target,full);
+        check(rect.left==0 && rect.top==0 && rect.right==639 && rect.bottom==447);
+        full.rgba.pop_back();check(!valid(full));
     }
     Canvas edge{2047, 2047, 1, 1, std::vector<std::uint32_t>(16), 4};
     check(valid(edge)); ++edge.x; check(!valid(edge)); --edge.x; ++edge.y; check(!valid(edge));
