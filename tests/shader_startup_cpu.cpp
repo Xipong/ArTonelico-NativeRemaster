@@ -111,7 +111,10 @@ namespace ps2::gs::gpu::stat {
 void init() {}
 }
 namespace ps2::gs::gpu::hw {
-bool scene_init(Context &ctx) { fake::scene_grid = ctx.scale; return true; }
+bool scene_init(Context &ctx) {
+    fake::check(!ctx.localized_title_rgba8, "empty override index selected a localized title pipeline");
+    fake::scene_grid = ctx.scale; return true;
+}
 bool authored_scene_init(WGPUDevice device,WGPUQueue queue) {
     fake::check(device==fake::device && queue && g_initializing && !post::g_state &&
                 fake::shader_scopes.size()==2 && fake::scene_grid,

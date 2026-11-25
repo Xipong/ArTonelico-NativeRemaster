@@ -10,6 +10,7 @@
 #include "iop/kernel.hpp"
 #include "iop/sif.hpp"
 #include "ps2/disc.hpp"
+#include "installed_disc_fixture.hpp"
 #include "ps2/memory.hpp"
 
 #include <algorithm>
@@ -63,41 +64,8 @@ std::uint32_t new_call(std::uint32_t method, const Packet &p) {
 }
 bool result_untouched() { return word(kResult + 16) == kSentinel; }
 
-constexpr std::uint32_t kSector = 2048;
-
-// ---- a one-layer ISO 9660 image with SYSTEM.CNF (an American game's boot file) ----
-std::vector<std::uint8_t> g_img;
-void put(std::size_t at, std::uint32_t v) { std::memcpy(g_img.data() + at, &v, 4); }
-std::size_t record(std::size_t at, std::uint32_t lba, std::uint32_t size, bool dir, const std::string &name) {
-    const std::size_t length = (33 + name.size() + 1) & ~std::size_t{1};
-    g_img[at] = static_cast<std::uint8_t>(length);
-    put(at + 2, lba);
-    put(at + 10, size);
-    g_img[at + 25] = dir ? 2 : 0;
-    g_img[at + 32] = static_cast<std::uint8_t>(name.size());
-    std::memcpy(g_img.data() + at + 33, name.data(), name.size());
-    return at + length;
-}
 const char kCnf[] = "BOOT2 = cdrom0:\\PBPX_952.01;1\r\nVER = 1.00\r\n";
-void open_disc() {
-    g_img.assign(40 * kSector, 0);
-    const std::size_t pvd = 16 * kSector;
-    std::memcpy(g_img.data() + pvd, "\x01" "CD001\x01", 7);
-    put(pvd + 80, 40);
-    put(pvd + 156 + 2, 20);
-    put(pvd + 156 + 10, kSector);
-    std::size_t at = 20 * kSector;
-    at = record(at, 20, kSector, true, std::string(1, '\0'));
-    at = record(at, 20, kSector, true, std::string(1, '\1'));
-    record(at, 30, sizeof kCnf - 1, false, "SYSTEM.CNF;1");
-    std::memcpy(g_img.data() + 30 * kSector, kCnf, sizeof kCnf - 1);
-    disc::open("fileio.iso", g_img.size(), [](std::uint64_t offset, void *out, std::size_t bytes) -> std::size_t {
-        if (offset >= g_img.size()) return 0;
-        const std::size_t n = std::min<std::size_t>(bytes, g_img.size() - offset);
-        std::memcpy(out, g_img.data() + offset, n);
-        return n;
-    });
-}
+void open_disc() { installed_disc_fixture::open({}, kCnf); }
 
 std::string dest_text(std::size_t n) { return std::string(reinterpret_cast<const char *>(ps2::g_ram + kDest), n); }
 

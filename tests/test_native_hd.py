@@ -77,6 +77,12 @@ class NativeHD(unittest.TestCase):
                 p = self.run_binary(self.binary, ['--resident', self.out/f'resident-{mode}'], mode)
                 self.assertIn('NATIVE_HD_RESIDENT PASS', p.stdout)
 
+    def test_gpu_residency_does_not_pin_cpu_cache_or_reuse_expired_identity(self):
+        for mode in (0,1,2):
+            with self.subTest(mode=mode):
+                p = self.run_binary(self.binary, ['--resident-pressure', self.out/f'resident-pressure-{mode}'], mode)
+                self.assertIn('NATIVE_HD_RESIDENT_PRESSURE PASS', p.stdout)
+
     def test_source_lifetime_hash_cache(self):
         binary = self.compile(P/'tests/native_hd_source_cache_cpu.cpp', 'hd-source-cache')
         p = self.run_binary(binary, [self.out/'source-cache'])
@@ -157,7 +163,7 @@ class NativeHD(unittest.TestCase):
         self.assertIn('source.code = view(kGsShader);', startup)
         # Startup snapshots feature policy before the worker lanes compile with it.
         self.assertRegex(startup, r'const bool hd_enabled = g_hd\.enabled\(\);[\s\S]*?'
-                                  r'const bool has_hd = hd_enabled \|\| battle::active \|\| battle_numbers::active;[\s\S]*?'
+                                  r'const bool has_hd = hd_enabled \|\| battle::active;[\s\S]*?'
                                   r'set\("HAS_HD", has_hd \? 1\.0 : 0\.0\);')
         self.assertIn('os::env("PS2_NATIVE_TEXTURES")',gpu)
         self.assertNotIn('gs::memory()', (P/'native/at1_hd_textures.cpp').read_text())

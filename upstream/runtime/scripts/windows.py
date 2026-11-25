@@ -23,8 +23,7 @@ exactly the image the game was running when it called the missing entry.
 
 The folder is bounded, because the build translates every image in it (a window
 that shares its memory with changing data gets a new name, the CRC, every time:
-Tekken 5 wrote 374 MB in a few runs). The same rules as runtime/src/ee_live.cpp:
-an image that differs from a saved one at the same address in at most 1/16 of its
+the capture inventory can otherwise grow without bounds). An image that differs from a saved one at the same address in at most 1/16 of its
 words is the same code with other data and is not saved again; at most 8 images
 per address, 32 in all, 16 MiB together, the least recently used go first. Only
 names of the form <8 hex>_<8 hex>.bin are managed.

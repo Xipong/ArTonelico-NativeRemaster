@@ -25,7 +25,7 @@ __pycache__/
 *.img
 *.elf
 
-# PCSX2 patch files (downloaded by scripts/pnach.py fetch into isos/patches/) are never committed.
+# External emulator patch files are not project inputs.
 *.pnach
 
 # Memory cards (they hold game saves), save states and memory dumps of a running game. The README's example

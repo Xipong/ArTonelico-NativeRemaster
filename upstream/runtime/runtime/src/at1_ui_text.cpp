@@ -723,13 +723,15 @@ bool bundled_label_glyph(char32_t ch,ui::LabelGlyph &out) {
     if (it==label_cache.end()) {
         // Complete retail FontList plus owned ASCII/Russian scalar domain.
         if (label_cache.size()>=2440) return false;
-        it=label_cache.emplace(ch,ui::LabelGlyph{}).first;
         auto tile=std::make_shared<ui::HighGlyph>();
         at1_text::NativeGlyphMetrics metrics;
         std::string why;
+        ui::LabelGlyph prepared;
         if (at1_text::font_backend::rasterize_label(ch,*tile,why,metrics))
-            it->second={tile,ui::high_ink_bounds(*tile),metrics.advance,label_baseline};
+            prepared={tile,ui::high_ink_bounds(*tile),metrics.advance,label_baseline};
         else std::fprintf(stderr,"[at1-ui] bundled label glyph U+%04X refused: %s\n",unsigned(ch),why.c_str());
+        // Constructing a cache entry can throw; never leave an empty entry behind.
+        it=label_cache.emplace(ch,std::move(prepared)).first;
     }
     out=it->second;
     return bool(out.tile);
@@ -846,8 +848,9 @@ void load_label_edits() {
 }
 
 constexpr unsigned dialogue_caller=0x13e8c0, dialogue_loop=0x13e9c0;
-constexpr unsigned dialogue_frame=2160, dialogue_mark=2100, dialogue_count=2104;
-constexpr unsigned dialogue_signature=0xd1a1090e, max_dialogue_glyphs=(2096-64)/10;
+constexpr unsigned dialogue_frame=2160, dialogue_mark=2100, dialogue_count=2104, dialogue_fade=2108;
+constexpr unsigned dialogue_signature=0xd1a1090e, dialogue_replay=0xd1a1090f;
+constexpr unsigned max_dialogue_glyphs=(2096-64)/10;
 
 bool dialogue_owner(std::uint32_t frame,std::uint32_t text) {
     return text>=copy_base+64 && text<copy_base+copy_stride*copy_count &&
@@ -868,8 +871,18 @@ bool dialogue_tokens(std::span<const std::uint8_t> bytes,std::span<const MenuCod
         if(bytes.size()-i<2) return false;
         if(bytes[i]>=0x80) {
             const auto pair=std::uint16_t(bytes[i]*256u+bytes[i+1]);
-            if(!bytes[i+1] || (!translated&&scalar(pair)) || !dialogue_scalar(pair,pairs) ||
+            const auto ch=dialogue_scalar(pair,pairs);
+            if(!bytes[i+1] || (!translated&&scalar(pair)) || !ch ||
                ++glyphs>max_dialogue_glyphs) return false;
+            // A retail codepoint does not prove that the selected bundled face
+            // has an outline (Mplus lacks, for example, CP932 9CD4 / U+615F).
+            // Admit the entire line before retiring any guest glyph. The EE
+            // font cache retains immutable tiles and negative lookups, so this
+            // token scan never rerasterizes an already encountered character.
+            ui::LabelGlyph glyph;
+            if(!label_font(ch,glyph) || !glyph.tile) return false;
+            const auto &b=glyph.ink;
+            if(b.x0<b.x1 && b.y0<b.y1 && (b.x0<0 || b.x1>96 || b.y0<0 || b.y1>96)) return false;
             i+=2;continue;
         }
         const std::string_view tail(reinterpret_cast<const char *>(bytes.data()+i),bytes.size()-i);
@@ -934,7 +947,9 @@ bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> 
             }
         }
     }
-    return ui::submit_authored_ink(std::move(next));
+    // The original glyph writer is still recoverable. A queue ticket cannot
+    // retire it: the render owner may refuse this canvas's target later.
+    return submit(next);
 }
 
 bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std::uint32_t o,
@@ -1037,19 +1052,30 @@ bool paint_speaker_name(unsigned id,std::u32string_view translated,int x16,int y
 bool begin_dialogue(Cpu &c,std::span<const MenuCodepoint> pairs) {
     const auto frame=c.r[29].w[0],text=c.r[16].w[0],ctx=c.r[17].w[0];
     if(!span(frame,dialogue_frame)) return false;
+    const bool replay=ld32(frame+dialogue_mark)==dialogue_replay;
     st32(frame+dialogue_mark,0);
+    if(replay) return false; // One stock retry inside the same original frame.
     if(!dialogue_owner(frame,text) || c.r[28].w[0]!=0xa7ea70 || !ui::submitter.load() || !label_font_ready() ||
        !span(ctx,104) || (ctx&15) || ld32(ctx+48)>=512 || g_watch_on ||
        static_cast<std::int32_t>(ld32(ctx+100))<0 || ld8(text+4)!=16 ||
        !ld16(text+22) || ld16(text+22)>512 || !ld16(text+24) || ld16(text+24)>512 ||
        ld16(text+174)!=100 || ld16(text+176)!=100) return false;
+    // The unmeasured CR path can publish row metrics into the text object.
+    // Keep that uncommon writer stock instead of executing its mutations twice.
+    if(!ld16(text+48) && ld8(0xa76fc0)) return false;
     const auto slot=text-64,ptr=ld32(text);
     const bool original=ptr==slot+244;
     if(!original && !at1_text::owns_dialogue_layout(slot,ptr)) return false;
     const auto bound=original?234u:4096u;
-    if(!span(ptr,bound) || !dialogue_tokens({g_ram+ptr,bound},pairs,!original)) return false;
+    if(!span(ptr,bound)) return false;
+    try {
+        if(!dialogue_tokens({g_ram+ptr,bound},pairs,!original)) return false;
+    } catch(const std::bad_alloc &) {
+        return false; // Original batch and continuation still own this line.
+    }
     st32(frame+2096,0); // Original glyph batch stays empty, including colour flushes.
     st32(frame+dialogue_count,0);
+    st32(frame+dialogue_fade,ld8(text+19)|(unsigned(ld16(text+20))<<8));
     st32(frame+dialogue_mark,dialogue_signature);
     return true;
 }
@@ -1079,9 +1105,26 @@ int finish_dialogue(Cpu &c,bool after_flush,std::span<const MenuCodepoint> pairs
     require(count<=max_dialogue_glyphs && ld32(frame+2096)==0,"admitted dialogue journal drift");
     if(count && !after_flush && ld32(ctx+48)) return 1;
     st32(frame+dialogue_mark,0);
-    if(count && (ld32(ctx+48) || !paint_dialogue(frame,text,pairs))) {
-        static bool reported=false;
-        if(!reported) { reported=true;std::fputs("[at1-ui] native dialogue canvas refused; guest glyphs suppressed\n",stderr); }
+    bool accepted=!count;
+    if(count && !ld32(ctx+48)) {
+        try {
+            accepted=paint_dialogue(frame,text,pairs);
+        } catch(const std::bad_alloc &) {
+            // Admission has already retired the source glyph batch. A font,
+            // canvas or render allocation failure must take the same saved
+            // continuation as an ordinary refusal, without advancing fade twice.
+        }
+    }
+    if(!accepted) {
+        // Rejoin the pinned preparation after the prologue, retaining the
+        // existing translation/prompt scopes and caller stack. Only fade is a
+        // guest-object mutation in the admitted loop; undo it before the stock
+        // pass applies it once. Its font preload and glyph batches stay lazy.
+        const auto fade=ld32(frame+dialogue_fade);
+        st8(text+19,fade&255u);st16(text+20,fade>>8);
+        c.r[4].sd[0]=static_cast<std::int32_t>(ld32(text));
+        st32(frame+dialogue_mark,dialogue_replay);
+        return 3;
     }
     return 2;
 }

@@ -172,7 +172,12 @@ struct Slot {
 std::array<Slot,5> slots{};
 bool span(std::uint32_t a,std::size_t n){return a>=0x100000 && a<kRamSize && n<=kRamSize-a;}
 bool overlap(std::uint32_t a,std::size_t n,std::uint32_t b,std::size_t m){return std::uint64_t(a)<std::uint64_t(b)+m && std::uint64_t(b)<std::uint64_t(a)+n;}
-bool equal_guest(std::uint32_t p,std::span<const std::uint8_t> b){if(!span(p,b.size()))return false;for(std::size_t i=0;i<b.size();++i)if(ld8(p+std::uint32_t(i))!=b[i])return false;return true;}
+bool equal_guest(std::uint32_t p,std::span<const std::uint8_t> b){
+    // The complete span is direct EE RAM, with no scratchpad/MMIO or wrap.
+    // Keep checking every byte on every call, but let the host compare whole
+    // words instead of repeating guest address decoding for each font byte.
+    return span(p,b.size()) && std::equal(b.begin(),b.end(),PS2_RAM+p);
+}
 constexpr std::uint16_t kKinsoku[] = {0x8141,0x8142,0x8166,0x8168,0x816a,0x816c,0x816e,0x8170,0x8172,0x8174,0x8176,0x8178,0x817a,0x8148,0x8149};
 auto story_alternate(std::span<const std::uint8_t> b,std::size_t p,unsigned version) {
     using at1_story_controls::AlternateFontToken;

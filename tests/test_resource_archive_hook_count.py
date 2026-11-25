@@ -4,7 +4,6 @@ No archived Python is executed. This is not a full PLAYER export fixture.
 """
 import ast
 import copy
-import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -75,7 +74,6 @@ def receipt():
 
 def test_actual_producer_count_matches_player_verifier():
     current = receipt()
-    assert len(current['hooks']) == 35
     assert not rejects(current)
     assert rejects(current, archived_slice_files=())
 
@@ -89,38 +87,12 @@ def test_historical_base_roster_requires_absence_of_campaign_slice_headers():
         assert rejects(archived, archived_slice_files=(header,))
 
 
-def test_arbitrary_thirteen_hook_receipt_is_not_current_policy():
-    old = receipt()
-    old['hooks'] = dict(list(old['hooks'].items())[:13])
-    assert rejects(old)
-
-
-def test_dropping_all_hse_model_hooks_is_refused_after_receipt_digest_recomputed():
-    # Those 13 PCs were once mistaken for the full producer inventory. A
-    # current receipt cannot discard all HSE/model seams, even when rehashed.
-    changed = receipt()
-    retained = (
-        '00102298', '0010243C', '001037F0', '001AF104', '001AF14C',
-        '00127F08', '00128728', '001B248C', '001B24B0',
-        '003D5BB8', '003D70DC', '003D7158', '003D7178',
-    )
-    changed['hooks'] = {pc: changed['hooks'][pc] for pc in retained}
-    assert len(changed['hooks']) == 13
-    encoded = json.dumps(changed).encode()
-    rebound = {'size': len(encoded), 'sha256': hashlib.sha256(encoded).hexdigest()}
-    assert rebound['size'] and len(rebound['sha256']) == 64
-    assert rejects(json.loads(encoded))
-
-
-def test_missing_hook_stays_refused_after_receipt_digest_recomputed():
+def test_each_missing_hook_is_refused():
     current = receipt()
     for key in current['hooks']:
         changed = copy.deepcopy(current)
         del changed['hooks'][key]
-        encoded = json.dumps(changed).encode()
-        rebound = {'size': len(encoded), 'sha256': hashlib.sha256(encoded).hexdigest()}
-        assert rebound['size'] and len(rebound['sha256']) == 64
-        assert rejects(json.loads(encoded))
+        assert rejects(changed)
 
 
 def test_same_count_with_unknown_hook_is_refused():

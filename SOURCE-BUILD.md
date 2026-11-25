@@ -2,6 +2,8 @@
 
 Поддерживается один полный профиль `at1-native-pc-v1`: **SDL2 + WGPU + встроенный `ArTonelico.exe`**. Исходники runtime находятся в `upstream/runtime`; общий список обязательных преобразований — `NATIVE_TRANSFORMS` в `tools/build_windows.py`.
 
+`eerecomp` и `vurecomp` работают на этапе сборки. Готовый runtime не компилирует EE/VU-код во время игры: для EE используются AOT-модули, а для неподготовленных VU-программ остаётся интерпретатор. `game-data/disc.at1layout` и файлы компонентов нужны для запуска; импорт ISO/AT1PAK выполняется отдельно. [Какие части оригинального runtime ещё используются](docs/build/native-only-pipeline.md).
+
 ## Windows CI
 
 Workflow `.github/workflows/windows-runtime.yml` запускается вручную в приватном репозитории для точного 40-символьного commit SHA. Он использует `tools/ci_windows_runtime.py`: подготавливает закреплённые SDK, проверяет retail ELF, собирает translator, применяет полный граф преобразований, компилирует и линкует встроенный player, проверяет PE-зависимости и `--help`, затем сохраняет runtime artifact.
@@ -29,6 +31,12 @@ python3 tools/build_windows.py \
 Драйвер ожидает новые рабочие каталоги `AGENT_RUN_DIR`, `AGENT_OUT_DIR`, `AGENT_OBJ_DIR`, подготовленные используемым storage runner. `--generated` и `--destination` не должны содержать предыдущую сборку. **Объекты компиляции при этом сохраняются автоматически** в `SDK_ROOT/at1-build-cache`, вне временных каталогов агента. Следующий запуск той же команды с новыми выходными путями использует этот кэш. Схема SDK и закреплённые версии проверяются в драйвере: llvm-mingw, Windows CMake/Ninja, SDL2 и статический wgpu-native. Это не команда для обычного Linux-компилятора без Windows interop.
 
 ## Быстрые повторные сборки
+
+Для правок HUD и боевой типографики используйте `python tools/ui_layout.py set <ID> <поле>=<значение>`:
+команда обновляет `config/ui-layout.json` и оба runtime-заголовка. После ручной
+правки JSON выполните `python tools/ui_layout.py generate`. Сборка проверяет их
+соответствие и отклоняет устаревшую генерацию до компиляции.
+[Каталог параметров, сетки и предпросмотр](docs/ui/ui-authoring.md).
 
 Собрать или переиспользовать Linux-версию `eerecomp` отдельно от Windows-графа:
 

@@ -1,0 +1,37 @@
+{
+  "format": "at1-ui-layout-v1",
+  "placements": {
+    "field.encounter": {
+      "anchor": "right",
+      "offset_x": 0,
+      "offset_y": 0
+    },
+    "dialogue.advance": {
+      "anchor": "right",
+      "offset_x": 0,
+      "offset_y": 0
+    }
+  },
+  "typography": {
+    "battle.commands": {
+      "font_px": 17,
+      "margin_px": 0.5,
+      "baseline_px": 16.5
+    },
+    "battle.names": {
+      "font_px": 14,
+      "tracking_px": 0.25,
+      "space_px": 5,
+      "rim_px": 1.75,
+      "outline_gray": 50
+    },
+    "battle.headings": {
+      "top_width": 83,
+      "top_height": 20,
+      "bottom_width": 68,
+      "bottom_height": 20,
+      "bottom_x": 0,
+      "bottom_y": 20
+    }
+  }
+}

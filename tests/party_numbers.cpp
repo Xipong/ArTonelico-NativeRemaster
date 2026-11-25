@@ -45,38 +45,6 @@ std::vector<std::uint64_t> render(unsigned record,unsigned value,unsigned fault=
  descriptor(c,0);check(c.pc==0x118248&&c.r[29].w[0]==sp,"numeric completion ABI");
  const auto bytes=ld32(ctx)-buffer;check(bytes&&bytes<16384,"numeric packets");std::vector<std::uint64_t> out(bytes/8);std::memcpy(out.data(),g_ram+buffer,bytes);return out;
 }
-void verify_retail_burst(unsigned value,bool visible,bool caller) {
- namespace num=::at1::battle_numbers;
- namespace hud=::at1::hud_packets;
- constexpr unsigned ctx=0x1c00000,buffer=0x1c01000,party=0x1b00000,sp=0x1d00000;
- constexpr unsigned d=0x4a2c28+5*48;
- num::active=true;num::pending.reset();hud::enabled=true;
- hud::frame_provider=+[]() -> std::uint64_t {return 42;};
- st32(d+16,value);
- st64(sp+2216,0x1163f4);st64(sp+2256,0x11907c);st64(sp+2272,0x2f5034);
- st64(sp+2288,party+0xdd1d4-0xca170);st64(sp+2304,0x2f58b8);st64(sp+2320,caller?0x1cf414:0);
- st32(party+4,(1728+7)*16);st32(party+8,(1824+3)*16);
- st64(party+448,visible?0x10000:0);
- // First and third slots absent. The title follows slot 1, not an
- // assumed original top of 175 or the world anchor passed to 118240.
- for(unsigned i=0;i<4;++i)st16(party+64+i*96+56,i%2?i:0xffff);
- st32(ctx,buffer);st32(ctx+48,1);std::memset(g_ram+buffer,0,16384);
- Cpu c{};c.r[28].w[0]=0xa7ea70;c.budget=1000000;c.r[29].w[0]=sp;c.r[21].w[0]=d;
- c.r[23].w[0]=ctx;c.r[22].w[0]=(1728+530)*16;c.r[30].w[0]=(1824+170)*16;
- descriptor(c,0);
- check(c.pc==0x118248&&c.r[29].w[0]==sp,"retail Burst type20 completion");
- check(ld32(ctx)>buffer,"retail Burst type20 packets");
- const auto rows=num::pending.snapshot();
- const auto row=std::find_if(rows.begin(),rows.end(),[&](const auto &r){return r.serial && r.kind==num::Kind::burst;});
- check(row!=rows.end() && row->current.number.text()==std::to_string(value),"stock Burst run not observed");
- check(row->current.step==16 && row->end_x()==573*16 && row->current.y==146*16,
-       "native formatter must match the actual original packet geometry");
- const auto origin=num::percent_origin(*row);
- check(bool(origin)==(visible&&caller),"Burst requires the visible party and battle root");
- if(origin)check(row->placement.frame==42 && origin->y==(228-24)*16 &&
-                 origin->x+int(row->width()*16)==636*16,"Burst did not follow the live party aperture");
-}
-
 int main(int argc,char**argv){try{
  check(argc==2,"ELF");std::ifstream f(argv[1],std::ios::binary);std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(f)),{});check(elf.size()==9974324,"retail size");std::copy(elf.begin()+0x1000,elf.end(),g_ram+0x100000);
  struct Case{unsigned r,v;std::vector<std::uint64_t> original;};std::vector<Case> cases;
@@ -84,8 +52,4 @@ int main(int argc,char**argv){try{
  std::string error;auto&p=at1_widescreen::session();check(p.bind_cold_boot(elf,error),error.c_str());check(p.begin_frame(1),"begin");
  for(auto&t:cases){auto now=render(t.r,t.v);check(now.size()==t.original.size(),"packet size");unsigned changes=0;for(unsigned i=0;i<now.size();++i)if(now[i]!=t.original[i]){auto old=t.original[i];auto want=(old&~65535ull)|((3*(old&65535)+32768)/4);check(now[i]==want,"non-X numeric mutation");++changes;}check(changes==2*std::to_string(t.v).size(),"every numeric glyph transformed");check(render(t.r,t.v,1)==t.original,"mode5 numbers unchanged");check(render(t.r,t.v,2)==t.original,"other owner unchanged");check(render(t.r,t.v,3)==t.original,"changed sibling record refuses whole card");check(render(t.r,t.v,4)==t.original,"changed terminator refuses whole card");}
  std::cout<<"PASS: original type20/type21 full numeric packets, both alignment wrappers, all four party descriptors, XYZ-only scoped transform\n";
- for (unsigned value : {0,25,2520,99999}) verify_retail_burst(value,true,true);
- verify_retail_burst(123,false,true);
- verify_retail_burst(123,true,false);
- std::cout<<"PASS: actual Burst type20 writer, live decimal values and party anchor, hidden/foreign owner refusal\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

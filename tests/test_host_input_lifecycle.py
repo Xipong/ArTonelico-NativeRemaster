@@ -95,8 +95,10 @@ int main() {
         # rendering/settings and the game's controller sink are substituted.
         parts = {
             "BUTTON_ENUM": window[window.index("enum Button :"):window.index("at1_host_input::Activity g_input_activity")],
+            "CONTROLLER_OPEN": window[window.index("constexpr int menu_stick_direction("):window.index("void close_pad(")],
             "CONTROLLER_CLOSE": window[window.index("void close_pad("):window.index("void controller_button_event(")],
             "CONTROLLER_EVENT": window[window.index("void controller_button_event("):window.index("// --- PS2_PAD_SCRIPT")],
+            "CONTROLS_ADMISSION": window[window.index("bool system_controls_event(const SDL_Event &e) {"):window.index("    if(g_controls_wait_release)", window.index("bool system_controls_event(const SDL_Event &e) {"))] + "    return false;\n}\n",
             "MENU_ADMISSION": window[window.index("bool menu_event("):window.index("    const auto side =", window.index("bool menu_event("))] + "    return input;\n}\n",
             "POLL_PORT": window[window.index("void poll_port("):window.index("// keys.ini with some lines changed")].replace("void poll_port(", "void poll_port_production("),
             "ACTION_DRAIN": window[window.index("void drain_native_actions() {"):window.index("// Keys, buttons and the mouse for the menu.")],

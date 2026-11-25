@@ -222,29 +222,24 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(tuple(payload['environment'][k] for k in
                                    ('PS2_WINDOW_WIDTH', 'PS2_WINDOW_HEIGHT', 'PS2_FULLSCREEN')), expected)
 
-    def test_ordinary_no_argument_entry_launches_game_without_legacy_overlay(self):
+    def test_ordinary_no_argument_entry_launches_with_local_user_data(self):
         # Entire root is synthetic and private; no game or HWND can be created.
         root = self.root / 'ordinary-player'
         root.mkdir()
         exe = root / 'ArTonelico.exe'; shutil.copy2(self.exe, exe); exe.chmod(0o755)
         make_bundle(root / 'game-data')
         env = self.winenv.copy()
-        env['PS2_PLAYER_MENU'] = '1'
-        env['PS2_PLAYER_SETTINGS'] = 'inherited-unowned-settings.ini'
-        env['WSLENV'] += ':PS2_PLAYER_MENU:PS2_PLAYER_SETTINGS'
         result = run([exe], env=env)
         payload = json.loads(result.stdout)
         self.assertEqual(result.returncode, 37, payload)
         data = root / 'user-data'
         observed = json.loads((data / 'logs' / Path(payload['log'].replace('\\', '/')).name).read_text(encoding='utf-8'))['environment']
         self.assertEqual(observed['PS2_PLAYER_SETTINGS'], builder.winpath(data / 'player-settings.ini'))
-        self.assertEqual(observed['PS2_PLAYER_MENU'], '0')
         self.assertEqual(observed['PS2_RENDER_PERCENT'], '100')
-        self.assertEqual(observed['PS2_SCALE'], '')
         self.assertFalse((data / 'player-settings.ini').exists())  # launch itself does not rewrite preferences
         diagnostic, plan = native_json(exe, '--dry-run', '--frames', '1', env=env)
         self.assertEqual(diagnostic.returncode, 0, plan)
-        self.assertEqual(plan['environment']['PS2_PLAYER_MENU'], '0')
+        self.assertFalse(plan['launched'])
 
     def test_saved_interpolation_is_a_host_request_not_an_environment_mode(self):
         data = self.root / 'motion-settings'
@@ -279,24 +274,6 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(observation['environment']['PS2_PRESENT_FPS'], '60')
         self.assertEqual(observation['environment']['PS2_GPU_MIDPOINT_PRESENT'], '')
         self.assertEqual(ini.read_text(encoding='utf-8'), good)
-
-    def test_ordinary_and_diagnostic_plans_disable_legacy_overlay_explicitly(self):
-        data = self.root / 'overlay-free plans'; data.mkdir()
-        env = self.winenv.copy()
-        env['PS2_PLAYER_MENU'] = '1'
-        env['WSLENV'] += ':PS2_PLAYER_MENU'
-        for extension in ['.ppm']:
-            for diagnostics in [[], ['--frames', '1'], ['--press', '0:start'],
-                                ['--snapshot', builder.winpath(data / ('closing' + extension))]]:
-                with self.subTest(diagnostics=diagnostics):
-                    result, payload = self.call('--dry-run',
-                                                '--user-data', builder.winpath(data), *diagnostics, env=env)
-                    self.assertEqual(result.returncode, 0, payload)
-                    self.assertFalse(payload['launched'])
-                    self.assertEqual(payload['environment']['PS2_PLAYER_MENU'], '0')
-                    self.assertEqual(payload['environment']['PS2_PLAYER_SETTINGS'], builder.winpath(data / 'player-settings.ini'))
-                    self.assertEqual(list(data.iterdir()), [])
-        self.assertFalse((self.fixture / 'user-data').exists())
 
     def test_atomic_player_settings_commit_failure_and_reparse(self):
         data = self.root / 'atomic-player'; data.mkdir()
@@ -687,8 +664,6 @@ class LauncherTests(unittest.TestCase):
             result, payload = self.call('--dry-run', *args, env=env)
             self.assertEqual(result.returncode, 0, payload)
             self.assertEqual(payload['environment']['PS2_NO_LIMIT'], '1' if enabled else '0')
-            self.assertEqual(payload['environment']['PS2_EE_LIVE'], '0')
-            self.assertEqual(payload['environment']['PS2_VU_LIVE'], '0')
             data = self.root / ('no-limit-actual-' + str(enabled))
             result, payload = self.call(*args, '--user-data', builder.winpath(data), env=env)
             self.assertEqual(result.returncode, 37, payload)
@@ -699,14 +674,6 @@ class LauncherTests(unittest.TestCase):
         result, payload = self.call('--dry-run', '--no-limit', '--no-limit')
         self.assertEqual(result.returncode, 2)
         self.assertIn('duplicate argument', payload['error'])
-
-    def test_retired_renderer_scale_and_frontend_options_are_rejected(self):
-        for args in [('--renderer', 'native'), ('--renderer', 'pcsx2'), ('--scale', '4'), ('--frontend',)]:
-            with self.subTest(args=args):
-                result, payload = self.call('--dry-run', *args)
-                self.assertEqual(result.returncode, 2, payload)
-                self.assertFalse(payload['launched'])
-                self.assertFalse((self.fixture / 'user-data').exists())
 
     def test_retired_video_ini_upgrade_preserves_files_and_cli_precedence(self):
         data = self.root / 'old-video-player'; data.mkdir()
@@ -1728,8 +1695,8 @@ class LauncherTests(unittest.TestCase):
             '--disc', builder.winpath(relocated / 'game-data/disc.at1layout'),
             '--window', '--memcard', builder.winpath(data / 'card.ps2'), '--game-dir', builder.winpath(data), '--no-record', '--widescreen'])
         child_env = observed['environment']
-        self.assertEqual(child_env['PS2_EE_LIVE'], '0')
-        self.assertEqual(child_env['PS2_VU_LIVE'], '0')
+        self.assertEqual(child_env['PS2_EE_LIVE'], '')
+        self.assertEqual(child_env['PS2_VU_LIVE'], '')
         self.assertEqual(child_env['PS2_GS_BACKEND'], '')
         self.assertEqual(child_env['PS2_PCSX2_GS_DLL'], '')
         self.assertEqual(child_env['PS2_PCSX2_GS_CACHE'], '')

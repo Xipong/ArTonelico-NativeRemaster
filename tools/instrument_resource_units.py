@@ -5,7 +5,9 @@ No runtime dispatch observer and no host allocator. Enter the original loader
 frame, invoke real AOT allocator unit_0000 entry69 (0x100388), then resume at
 original 0x10243c. Pending frame survives normal depth/budget unwinds. Native
 completion explicitly skips read/decode into the original restoring epilogue.
-All original fallthrough statements remain intact. Parent owns build/export.
+Resource-package fallthrough remains intact. The general LZR token loops are
+replaced by their native owner, including serialized partial-run resumes.
+Parent owns build/export.
 """
 from __future__ import annotations
 import argparse
@@ -35,6 +37,10 @@ MEMSET_AOT_SHA256 = 'fd495876d2245a52552e073e941fdec700b585dcc605bcbaa265af97938
 MEMSET_ELF_SHA256 = '09c7829fb0e061976495f53e07fa77cde5f74607c3657deb18319097cf4a51be'
 STRLEN_LOOPS = {0x3d70dc: 16, 0x3d7158: 8, 0x3d7178: 1}
 LZR_WRAPPER_SHA256 = 'e602bbd1f1cda6c876d43c5353eb82c106ce127cf76623ad4ee7dc49fc612ea5'
+LZR_CONTINUATIONS = {
+    0x1037f0: 'Token', 0x1038c8: 'LiteralRun', 0x103900: 'FillRun',
+    0x103904: 'FillStored', 0x10394c: 'ReferenceRun',
+}
 
 
 from instrument_scene_units import (
@@ -240,7 +246,9 @@ def validate(files, elf):
         # Actual entry numbers are part of the generated call/depth contract.
         if text.count(f'case {entry}u: goto L_{pc:08X};')!=1:
             raise ValueError('resource direct-entry mapping drift')
-    for pc, entry in ((0x1037bc,516), (0x1037f0,517), (0x1039c4,523), (0x103a4c,525), (0x103a80,526)):
+    for pc, entry in ((0x1037bc,516), (0x1037f0,517), (0x1038c8,518),
+                      (0x103900,519), (0x103904,520), (0x10394c,521),
+                      (0x103974,522), (0x1039c4,523), (0x103a4c,525), (0x103a80,526)):
         if text.count(f'case {entry}u: goto L_{pc:08X};') != 1:
             raise ValueError('LZR direct-entry mapping drift')
     for pc in (LOADER['loader_start'],LOADER['continuation'],LOADER['epilogue'],0x1037f0,0x1039ac):
@@ -302,8 +310,24 @@ def instrument(folder, output, elf, binding=None):
     )
     text=text.replace(start,start+begin,1)
     text=text.replace(continuation,continuation+'    if (ps2::at1_native_resources::session().finish(c)) { goto '+epilogue+'; }\n',1)
-    text=text.replace('L_001037F0:\n','L_001037F0:\n'
-        '    if (ps2::at1_native_lzr::decode_tokens(c)) { goto L_001039AC; }\n',1)
+    # Native owns all four token kinds and partial-run resumes. Retain the
+    # serialized entry labels, original diagnostic call and completion frame;
+    # none of the replaced instruction loops remains as a fallback.
+    decoder_start = text.index('L_001037F0:\n')
+    diagnostic = text.index('L_0010396C:\n', decoder_start)
+    token_tail = text.index('L_0010397C:\n', diagnostic)
+    complete = text.index('L_001039AC:\n', token_tail)
+    native_lzr = ''
+    for pc, continuation in LZR_CONTINUATIONS.items():
+        native_lzr += (f'L_{pc:08X}:\n'
+            '    {\n'
+            '        const auto result = ps2::at1_native_lzr::decode(c, '
+            f'ps2::at1_native_lzr::Continuation::{continuation});\n'
+            '        if (result == ps2::at1_native_lzr::Result::Complete) goto L_001039AC;\n'
+            '        if (result == ps2::at1_native_lzr::Result::Diagnostic) goto L_0010396C;\n'
+            '        return;\n'
+            '    }\n')
+    text = text[:decoder_start] + native_lzr + text[diagnostic:token_tail] + text[complete:]
     transformed=dict(files)
     transformed[OWNER]=('#include "at1_native_resources.hpp"\n#include "at1_native_lzr.hpp"\n'+text).encode()
     strings=files[STRINGS_OWNER].decode('utf-8')
@@ -345,7 +369,7 @@ def instrument(folder, output, elf, binding=None):
                f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}",
                '00195D4C':'named PC event file size for the original campaign allocator',
                '00195DA0':'load named PC event and publish native dialogue, choices and command streams',
-               '001037F0':'bounded native LZR tokens with original CPU/cycle state -> 001039AC or unchanged token boundary',
+               '001037F0':'native LZR token engine and serialized partial-run continuations; original diagnostic/epilogue retained',
                **{f'{pc:08X}':'native live scene actor registry query; original lifecycle and resumed loops retained' for pc in SCENE_QUERIES},
                '00127F08':'opt-in actor packed sprite producer ownership begin; no guest mutation',
                '00128728':'opt-in owned sprite packet/transform evidence; not GPU identity',
@@ -358,7 +382,7 @@ def instrument(folder, output, elf, binding=None):
                **{f'{pc:08X}':'bounded native strlen nonzero chunks; original terminal/preemption continuation' for pc in STRLEN_LOOPS}},
         allocator={'pc':f"{LOADER['allocator_start']:08X}",'unit':allocator_unit,
                    'entry':LOADER['allocator_entry'],'continuation':f"{LOADER['continuation']:08X}"},
-        scope='manifest-bound logical TIM2, general LZR tokens, live scene actor queries, item effect state, event stream preparation and native strlen/memset loops; original allocation, preemption, GS and raw .lzr ownership retained')
+        scope='manifest-bound logical TIM2, complete native LZR token execution, live scene actor queries, item effect state, event stream preparation and native strlen/memset loops; original allocation, preemption checkpoints, GS and raw .lzr ownership retained')
     if profiles.adapter_sources(project)!=adapter_sources:
         raise ValueError('resource manifest/source changed while binding')
     if files!=read_inputs(folder):

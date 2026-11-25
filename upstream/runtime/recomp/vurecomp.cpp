@@ -74,7 +74,7 @@ int main(int argc, char **argv) {
     };
     if (std::string(argv[1]) != "-" && !load(ps2::os::path(argv[1]), 1)) return 1;
     if (argc == 5 && !load(ps2::os::path(argv[4]), 0)) return 1;
-    const ps2::vurecomp::Result result = ps2::vurecomp::generate_files(std::move(inputs), out_dir, 0);
+    const ps2::vurecomp::Result result = ps2::vurecomp::generate_files(std::move(inputs), out_dir);
     std::printf("%zu VU programs, %zu of them jump targets%s\n", result.programs, result.jump_targets, result.skipped ? ", the rest left to the interpreter" : "");
     return 0;
 }

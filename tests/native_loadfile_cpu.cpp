@@ -49,24 +49,10 @@ int main(int argc, char **argv) try {
     const std::string mode = argv[1];
     const auto expected = bytes(argv[3]);
     check(expected.size() >= 805, "fixture includes segment and named section");
-    std::vector<std::uint8_t> image;
-    std::size_t read_limit = std::numeric_limits<std::size_t>::max();
-    if (mode == "load-short" || mode == "load-zero") {
-        image = bytes(argv[2]);
-        check(ps2::disc::open("legacy short fixture", image.size(), [&](std::uint64_t offset, void *out, std::size_t n) {
-            if (offset > image.size()) return std::size_t{0};
-            n = std::min({n, image.size() - static_cast<std::size_t>(offset), read_limit});
-            std::memcpy(out, image.data() + offset, n);
-            return n;
-        }), "open legacy callback");
-        read_limit = mode == "load-short" ? 4 : 0;
-    } else if (mode == "load-legacy") check(disc_fixture::open_callback(argv[2]), "open callback source");
-    else check(ps2::disc::open_component_fixture(argv[2]), "open component source");
-    const bool native = mode == "load-native" || mode == "load-truncated";
-    check(ps2::disc::is_native_data() == native, "native selection");
+    check(ps2::disc::open(argv[2]) && ps2::disc::is_open(), "open installed components");
     if (mode == "load-truncated")
         disc_fixture::truncate_payload(ps2::os::path(argv[2]), 0);
-    prepare("cdrom0:\\DATA.BIN;1", "all");
+    prepare("cdrom0:\\RPK.BIN;1", "all");
     const auto before = ps2::cost::g_disc_bytes;
     if (mode == "load-truncated") {
         bool threw = false;
@@ -74,13 +60,8 @@ int main(int argc, char **argv) try {
         check(threw, "native read failure propagates");
         untouched(result, 16); untouched(segment, expected.size()); untouched(section, 64);
         check(ps2::watched_spans == 0, "failed read publishes neither ELF nor reply");
-        check(!std::strcmp(reinterpret_cast<const char *>(ps2::g_ram + args + 8), "cdrom0:\\DATA.BIN;1"), "failed load preserves request path");
+        check(!std::strcmp(reinterpret_cast<const char *>(ps2::g_ram + args + 8), "cdrom0:\\RPK.BIN;1"), "failed load preserves request path");
         check(!std::strcmp(reinterpret_cast<const char *>(ps2::g_ram + args + 260), "all"), "failed load preserves requested section");
-    } else if (mode == "load-short" || mode == "load-zero") {
-        call();
-        check(word(result) == 0 && word(result + 12) == static_cast<std::uint32_t>(mode == "load-zero" ? -203 : -201), "legacy read/error distinction preserved");
-        untouched(segment, expected.size()); untouched(section, 64);
-        check(ps2::watched_spans == 1, "legacy refusal publishes reply only");
     } else {
         call();
         check(word(result) == segment + 16 && word(result + 4) == 0 && word(result + 12) == 0, "LOADFILE entry/gp/error ABI");
@@ -88,8 +69,8 @@ int main(int argc, char **argv) try {
         untouched(segment - 1, 1); untouched(segment + expected.size() - 512, 1024); untouched(section, 64);
         check(ps2::watched_spans == 2, "one segment and reply publication");
         const auto requested = ps2::cost::g_disc_bytes - before;
-        check(requested == (native ? expected.size() : (expected.size() + 2047) / 2048 * 2048), "actual LOADFILE native/legacy byte count");
-        prepare("cdrom0:\\DATA.BIN;1", ".slice"); call();
+        check(requested == expected.size(), "actual LOADFILE exact byte count");
+        prepare("cdrom0:\\RPK.BIN;1", ".slice"); call();
         check(std::equal(expected.begin() + 768, expected.begin() + 805, ps2::g_ram + section), "named ELF section bytes");
         untouched(section - 1, 1); untouched(section + 37, 1); untouched(segment, 1024);
         for (const char *path : {"cdrom0:\\MISSING", "cdrom0:\\EMPTY.BIN;1", "cdrom0:\\HUGE.BIN;1"}) {

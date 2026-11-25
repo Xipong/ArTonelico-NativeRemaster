@@ -823,37 +823,6 @@ bool write_card_file(Card &c, bool hurry) {
     return os::replace_file(c.file, c.data.data(), c.data.size());
 }
 
-// PS2_TEST_CARD_DIRTY=<frame>[,stop][,hold][,crash] is a switch for scripts/test_memcard.py, not for players. At that frame a marker text is
-// put into page 4000 of the card, which counts as changed as if the game had just written it. With ",stop" the run ends in the same
-// frame, as if the game had quit, so only a write at the end of the run can save the card: the one 50 frames after the last change
-// has not had its time yet. With ",hold" the 50-frame write never comes, so a test can take its time to end the run from outside
-// (close the window, press Ctrl+Break) and the file can only be there if that way of ending wrote it. With ",crash" the program
-// writes to address 0 right after the change (a crash; on Windows the handler in host/main.cpp then writes the card). With ",raw"
-// the page's ECC is left as it was, so the card fails card_problem, as one cut in the middle of a page would.
-void test_hook(Card &c) {
-    static const std::string spec = os::env("PS2_TEST_CARD_DIRTY");
-    if (spec.empty() || !c.present) return;
-    const std::uint64_t at = std::strtoull(spec.c_str(), nullptr, 10);
-    if (ps2::frames_run() > at && spec.find(",hold") != std::string::npos) c.quiet = 0;
-    if (ps2::frames_run() != at) return;
-    {
-        std::lock_guard<std::mutex> hold(c.lock);
-        char marker[64];
-        std::snprintf(marker, sizeof marker, "ps2-native-recomp card flush test, frame %llu", static_cast<unsigned long long>(ps2::frames_run()));
-        std::uint8_t *page = c.data.data() + static_cast<std::size_t>(4000) * kPageBytes;
-        std::memcpy(page, marker, std::strlen(marker) + 1);
-        if (spec.find(",raw") == std::string::npos) page_ecc(page, page + 512);  // as mcman writes a page, so the card stays whole
-        c.dirty = true;
-        c.quiet = 0;
-    }
-    std::fprintf(stderr, "[mc] test: card marked as changed at frame %llu\n", static_cast<unsigned long long>(ps2::frames_run()));
-    if (spec.find(",stop") != std::string::npos) ps2::halt("memory card test");
-    if (spec.find(",crash") != std::string::npos) {
-        volatile int *nowhere = nullptr;
-        *nowhere = 1;
-    }
-}
-
 // Writes the card file if the game changed the card since the last write. In a hurry (Ctrl+C, the console or terminal closing)
 // the card lock is waited for only a moment; a card command that still holds it is in the middle of changing a page, so then
 // the file is not written at all and keeps the last whole card.
@@ -886,7 +855,6 @@ void write_card(bool hurry) {
 // every frame: the file is written 50 frames after the card was last changed (a game writes it in many small steps)
 void flush_cards() {
     Card &c = g_card;
-    test_hook(c);
     if (!c.dirty || c.quiet.fetch_add(1) + 1 < 50) return;
     write_card(false);
 }

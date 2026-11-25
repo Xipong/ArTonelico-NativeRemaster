@@ -15,11 +15,12 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import unittest
 
 PROJECT = Path(__file__).resolve().parents[1]
 WS = Path('/home/xipong/agent-work-main')
-PRIVATE = WS/'builds/ArTonelicoNative/private'
+PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', WS/'builds/ArTonelicoNative/private'))
 sys.path.insert(0, str(PROJECT/'tools'))
 import compile_native_ui_text as comp
 import instrument_ui_text_units as ins
@@ -37,14 +38,14 @@ def choice_targets(payload):
         raise AssertionError('choice package EOF')
     return rows
 
-ELF = PRIVATE/'retail-files/SLPS_256.04'
+ELF = Path(os.environ.get('AT1_ELF', PRIVATE/'retail-files/SLPS_256.04'))
 CATALOG = PRIVATE/'localization/ru-opening/delivery/basic-ui-ru.source-bound.json'
 CANONICAL_UI = PROJECT/'localization/ru-opening/basic-ui.at1ui'
 CANONICAL_UI_SHA256 = '0c63d4fcd3976a06fdccbe827e4576c78cf15e863c00c03312b3d9c03b26ab8c'
 SYSTEM_UI_EDITS = PROJECT/'config/ru-system-ui-edits.json'
 WORKBOOK_UI_SHA256 = 'ae26b10c8e7a14a1ed1d0455a112f19d50d963eb3a4efe80d5932febf6b9a43e'
-GENERATED = PRIVATE/'generated/retail-2f0a3fe2-text-ascii'
-RUNTIME = PRIVATE/'runtime-desktop-v2/runtime/include'
+GENERATED = Path(os.environ.get('AT1_WIDE_GENERATED', PRIVATE/'generated/retail-2f0a3fe2-text-ascii'))
+RUNTIME = PROJECT/'upstream/runtime/runtime/include'
 
 
 def command(args, **kwargs):
@@ -54,7 +55,7 @@ def command(args, **kwargs):
     return p
 
 
-def make_slices(folder, output):
+def make_slices(folder, output, *, elf_path=ELF):
     # Every included instruction is from the actual staged AOT. Unknown
     # callees throw; there are no native-consumer success stubs.
     spans = {
@@ -73,7 +74,7 @@ def make_slices(folder, output):
         '00B5': [(0x3d6f50,0x3d71a0),(0x3d7350,0x3d7508)],
     }
     parts = ['#include "at1_ui_text.hpp"\n#include "at1_input_prompts.hpp"\n#include "at1_text_layout.hpp"\n#include "at1_help_layout.hpp"\n#include "units.hpp"\n#include <stdexcept>\n']
-    elf = ins.PROFILE.validate(ELF.read_bytes())
+    elf = ins.PROFILE.validate(elf_path.read_bytes())
     parts.append(ins.menu_draw_prefix(ins.PROFILE, elf, ins.system_widget_binding(ins.PROFILE, elf)))
     parts.append('namespace gen { using namespace ps2; void fixture_dialogue_packet(Cpu &);\n')
     refs = set()
@@ -133,6 +134,22 @@ def make_slices(folder, output):
     parts += ['default: throw std::runtime_error("unexecuted native UI dispatch");}}}\n']
     output.write_text(''.join(parts))
     return receipt
+
+
+class DialogueFontAdmissionTests(unittest.TestCase):
+    def test_missing_glyph_preserves_original_dialogue(self):
+        cxx = os.environ.get('CXX') or shutil.which('clang++')
+        if not cxx:
+            self.skipTest('requires Clang C++20 for the native runtime headers')
+        with tempfile.TemporaryDirectory(prefix='at1-dialogue-font-', dir=os.environ.get('AGENT_OUT_DIR')) as folder:
+            exe = Path(folder)/'dialogue-font'
+            command([cxx, '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections',
+                     '-DUI_TEST_DIALOGUE_ADMISSION', '-DUI_TEST_CORE_HAS_SHARED_HEAP',
+                     '-I', PROJECT/'native', '-I', PROJECT/'upstream/runtime/runtime/include',
+                     PROJECT/'tests/native_ui_text_test.cpp', '-Wl,--gc-sections', '-o', exe])
+            result = command([exe])
+            self.assertIn('DIALOGUE_FONT complete_line=PASS', result.stdout)
+            self.assertIn('guest_unchanged=PASS next_line=PASS', result.stdout)
 
 
 class UITests(unittest.TestCase):
@@ -570,22 +587,5 @@ class UITests(unittest.TestCase):
             self.assertNotEqual(refused.returncode,0)
             self.assertIn(reason,refused.stderr)
         (self.out/'native-refusals.json').write_text(json.dumps({'cases':[reason for _,reason in bad_cases],'pass':True},indent=2))
-
-    def test_historical_v9_instrumentation_compatibility(self):
-        v9=PRIVATE/'generated/retail-2f0a3fe2-desktop-v9'
-        if not v9.exists():
-            self.skipTest('historical desktop-v9 AOT fixture not retained locally')
-        staged9=self.out/'staged-v9'
-        receipt9=ins.instrument(v9,staged9,ELF,ins.snapshot(v9,ELF))
-        current=ins.inverse_text_layout((staged9/'unit_000C.cpp').read_text()).replace('#include "at1_ui_text.hpp"\n','',1)
-        image=ins.PROFILE.validate(self.elf)
-        current=ins.inverse_menu_draw(current,ins.menu_draw_prefix(ins.PROFILE,image,receipt9['system_widgets']['binding']))
-        for pc in ins.HOOKS:
-            current=current.replace(f'    if (ps2::at1_ui_text::observe(c, 0x{pc:08X}u)) return;\n','',1)
-        current=re.sub(r'^    if \(ps2::at1_input_prompts::observe[^\n]*\n', '', current, flags=re.M).replace('#include "at1_input_prompts.hpp"\n','',1)
-        self.assertEqual(current.encode(),(v9/'unit_000C.cpp').read_bytes())
-        command(['clang++','-std=c++20','-fsyntax-only','-w','-I',PROJECT/'native','-I',RUNTIME,staged9/'unit_000C.cpp'])
-        (self.out/'v9-compatibility.json').write_text(json.dumps({'hooks':receipt9['hooks'],'delegated_copies':receipt9['delegated_copies'],'inverse_equals_v9':True,'syntax':True},indent=2))
-
 
 if __name__=='__main__':unittest.main()

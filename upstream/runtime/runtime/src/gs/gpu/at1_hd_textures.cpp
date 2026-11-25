@@ -389,6 +389,8 @@ void Consumer::configure(const std::string &root, const std::string &locale_root
                          const std::string &native_fixes_root, UserHdLoading user_hd_loading) {
     worker_.reset();
     enabled_=false; ++generation_; overrides_={}; cache_.clear(); memo_.clear(); stats_={}; locale_extra_=0;
+    previous_frame_clock_=frame_clock_=clock_;
+    frame_requested_=false;
     // Changing an art selection does not write GS memory. Keep original HUD
     // evidence across pack changes; retain the existing no-HUD reset contract.
     if (!original_tracking_) clear_tracking();
@@ -498,6 +500,11 @@ void Consumer::publish_ready() {
         else if (entry.image)
             ++stats_.streamed;
         remaining -= std::min(remaining, bytes);
+    }
+    if (frame_requested_) {
+        previous_frame_clock_=frame_clock_;
+        frame_clock_=clock_;
+        frame_requested_=false;
     }
 }
 void Consumer::reset() {
@@ -877,6 +884,7 @@ std::shared_ptr<const Image> Consumer::lookup_selected(const Request &r,std::str
         return {};
     }
     const auto *file=overrides_.resolve(key,source_key); if (!file) return {};
+    frame_requested_=true;
     // Native UI needs to distinguish no replacement from an explicit selection
     // whose payload cannot be used. A null image alone cannot express that.
     if (refused) *refused=true;
@@ -884,7 +892,8 @@ std::shared_ptr<const Image> Consumer::lookup_selected(const Request &r,std::str
     ++stats_.hit;
     auto it=cache_.find(cache_key);
     if (it!=cache_.end() && it->second.waiting_for_bytes) {
-        if (!can_fit(it->second.waiting_for_bytes)) {
+        const auto used_through=worker_ && file->layer==OverrideLayer::user_hd ? previous_frame_clock_ : ~std::uint64_t{};
+        if (!can_fit(it->second.waiting_for_bytes,used_through)) {
             if (refused && worker_ && file->layer==OverrideLayer::user_hd) *refused=false;
             ++stats_.cache_pressure; ++stats_.reject;
             return {}; // no repeated disk read/decode while the same pins block admission
@@ -945,23 +954,26 @@ bool Consumer::finish_intake(Cached &entry, const OverrideSource &source, Intake
         }
     }
     const auto n = intake.bytes;
+    const auto used_through=worker_ && source.layer==OverrideLayer::user_hd ?
+        (frame_requested_ ? frame_clock_ : previous_frame_clock_) : ~std::uint64_t{};
     if (n > budget_) {
         ++stats_.over_budget; ++stats_.reject;
         if (stats_.over_budget<=8)
             std::fprintf(stderr,"[native-hd] budget refusal key=%s bytes=%zu budget=%zu\n",source.key.c_str(),n,budget_);
         return true;
     }
-    if (!intake.image || !can_fit(n)) {
+    if (!intake.image || !can_fit(n,used_through)) {
         entry.waiting_for_bytes=n;
         ++stats_.cache_pressure; ++stats_.reject;
         return true;
     }
     // Publish only a fully validated image. The worker cannot evict anything,
-    // and a pinned cache at the frame boundary leaves its residents intact.
+    // and arrivals cannot displace the source frame's visible working set
+    // merely because its payload has already been copied into a GPU arena.
     while (stats_.cachebytes-locale_extra_ > budget_-n) {
         auto victim=cache_.end();
         for (auto v=cache_.begin();v!=cache_.end();++v)
-            if (v->second.image && !v->second.startup_resident && v->second.image.use_count()==1 &&
+            if (evictable(v->second,used_through) &&
                 (victim==cache_.end() || v->second.used<victim->second.used)) victim=v;
         require(victim!=cache_.end(),"HD cache ownership changed during admission");
         stats_.cachebytes-=victim->second.image->blocks.size()*4;
@@ -1078,6 +1090,29 @@ std::shared_ptr<const TextureSnapshot> Consumer::snapshot_region(const Request &
         return result;
     } catch (const std::bad_alloc &) { return fail(SnapshotStatus::allocation_failure); }
 }
+bool Consumer::matches_indexed_source(const Request &r, std::span<const std::uint8_t> indices,
+                                      std::span<const std::uint8_t> palette) const {
+    const auto psm=unsigned(r.tex0>>20)&63u, tw=unsigned(r.tex0>>26)&15u, th=unsigned(r.tex0>>30)&15u;
+    const auto cld=unsigned(r.tex0>>61);
+    if (!tracking() || r.clamp || r.mipmapped || (psm!=0x13 && psm!=0x1b) ||
+        tw>10 || th>10 || ((r.tex0>>51)&1023u) || cld>1 ||
+        indices.size()!=std::size_t(1u<<tw)*(1u<<th) || palette.size()!=256*4) return false;
+    const auto bp=unsigned(r.tex0)&16383u, bw=unsigned(r.tex0>>14)&63u;
+    for (unsigned y=0; y<(1u<<th); ++y) for (unsigned x=0; x<(1u<<tw); ++x) {
+        bool known=true;
+        if (read(locate_(psm,bp,bw,x,y),known)!=indices[std::size_t(y)*(1u<<tw)+x] || !known)
+            return false;
+    }
+    const auto cbp=unsigned(r.tex0>>37)&16383u;
+    for (unsigned k=0; k<256; ++k) {
+        const auto stored=(k&~24u)|((k&8u)<<1)|((k&16u)>>1);
+        bool known=true;
+        const auto value=cld ? read(locate_(0,cbp,1,stored&15u,stored>>4),known) : palettes_[r.slot%slots].value[k];
+        if (!cld) known=palettes_[r.slot%slots].valid[k];
+        if (!known || value!=u32(palette,stored*4)) return false;
+    }
+    return true;
+}
 SourceMatch Consumer::source_match(const Request &r) {
     if (!tracking() || !source_catalog_ || r.mipmapped) return {};
     const auto psm=std::uint32_t((r.tex0>>20)&63), tw=std::uint32_t((r.tex0>>26)&15), th=std::uint32_t((r.tex0>>30)&15);
@@ -1155,13 +1190,17 @@ SourceMatch Consumer::source_match(const Request &r) {
     } catch (const std::bad_alloc &) {} // diagnostic memo is never a draw requirement
     return result;
 }
-bool Consumer::can_fit(std::size_t bytes) const {
+bool Consumer::evictable(const Cached &entry,std::uint64_t used_through) const {
+    return entry.image && !entry.startup_resident && entry.image.use_count()==1 &&
+           entry.used<=used_through;
+}
+bool Consumer::can_fit(std::size_t bytes,std::uint64_t used_through) const {
     if (bytes>budget_) return false;
     if (stats_.cachebytes-locale_extra_<=budget_-bytes) return true;
     auto pinned=stats_.cachebytes;
     for (const auto &[key,c]:cache_) {
         (void)key;
-        if (c.image && !c.startup_resident && c.image.use_count()==1) pinned-=c.image->blocks.size()*4;
+        if (evictable(c,used_through)) pinned-=c.image->blocks.size()*4;
     }
     return pinned-locale_extra_<=budget_-bytes;
 }

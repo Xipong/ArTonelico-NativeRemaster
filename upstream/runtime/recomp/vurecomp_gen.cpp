@@ -1129,18 +1129,14 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
 
 namespace ps2::vurecomp {
 
-// Bump this when the generated code changes in a way the headers do not show (a change in this file): libraries made earlier
-// are then left alone and built again (vu_live.cpp).
-const char *const kGeneratorVersion = "vurecomp 15";
-
-Result generate_files(std::vector<Input> inputs, const fs::path &out_dir, std::uint64_t live_stamp, std::size_t per_file, bool with_targets) {
+Result generate_files(std::vector<Input> inputs, const fs::path &out_dir, std::size_t per_file, bool with_targets) {
     std::vector<Program> programs;
     std::set<std::pair<int, std::uint64_t>> recorded_keys;
     for (Input &in : inputs) {
         Program p{in.key, in.entry, std::move(in.code), in.unit, in.order};
         const std::uint32_t kMask = p.unit == 0 ? 4095u : 16383u;
-        if ((p.unit != 0 && p.unit != 1) || p.entry > kMask || (p.entry & 7u) || p.code.size() != kMask + 1u || (live_stamp && p.unit == 0)) {
-            std::fprintf(stderr, "vu%d %016llX at %04X: invalid input or unsupported VU0 live-library request, skipped\n", p.unit, static_cast<unsigned long long>(p.key), p.entry);
+        if ((p.unit != 0 && p.unit != 1) || p.entry > kMask || (p.entry & 7u) || p.code.size() != kMask + 1u) {
+            std::fprintf(stderr, "vu%d %016llX at %04X: invalid input, skipped\n", p.unit, static_cast<unsigned long long>(p.key), p.entry);
             continue;
         }
         const auto pcs = ps2::vu::reachable(p.code.data(), kMask, p.entry);
@@ -1238,37 +1234,7 @@ Result generate_files(std::vector<Input> inputs, const fs::path &out_dir, std::u
     for (std::size_t i = 0; i < programs.size(); ++i) table += std::format("    {{0x{:016X}ull, {}, {}}},\n", programs[i].key, names[i], programs[i].unit);
     if (programs.empty()) table += "    {0, nullptr},\n";
     table += "};\n\n}\n\n";
-    if (live_stamp == 0) {
-        table += std::format("void register_generated_vu() {{ ps2::vu::register_programs(gen::kVuPrograms, {}u); }}\n", programs.size());
-    } else {
-        // A loadable library. The runner is not linked to it, so the few functions the generated code calls are reached through
-        // the table the runner hands over (ps2::vu::LiveHost); nothing but the two functions below is visible from outside.
-        table += std::format(R"(#if defined(_WIN32)
-#define PS2_LIVE_EXPORT extern "C" __declspec(dllexport)
-#else
-#define PS2_LIVE_EXPORT extern "C" __attribute__((visibility("default")))
-#endif
-
-namespace {{
-ps2::vu::LiveHost g_host;
-}}
-
-namespace ps2::vu {{
-void interpret(int unit, std::uint32_t pc) {{ g_host.interpret(unit, pc); }}
-void kick(int unit, std::uint32_t address) {{ g_host.kick(unit, address); }}
-std::uint32_t top() {{ return g_host.top(); }}
-std::uint32_t itop() {{ return g_host.itop(); }}
-}}
-
-PS2_LIVE_EXPORT std::uint64_t ps2_vu_live_stamp() {{ return 0x{:016X}ull; }}
-
-PS2_LIVE_EXPORT const ps2::vu::Program *ps2_vu_live_init(const ps2::vu::LiveHost *host, std::uint32_t *count) {{
-    g_host = *host;
-    *count = {}u;
-    return gen::kVuPrograms;
-}}
-)", live_stamp, programs.size());
-    }
+    table += std::format("void register_generated_vu() {{ ps2::vu::register_programs(gen::kVuPrograms, {}u); }}\n", programs.size());
     put("vu1_table.cpp", table);
     for (const auto &e : fs::directory_iterator(out_dir)) {
         const std::string name = ps2::os::utf8(e.path().filename());

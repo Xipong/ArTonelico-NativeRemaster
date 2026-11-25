@@ -1,6 +1,5 @@
 #include "keymap.hpp"
 
-#include "ps2/pace.hpp"
 
 #include <SDL.h>
 
@@ -241,10 +240,10 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
         std::string name_with_underscore;
         for (char c : trim(line.substr(0, eq))) name_with_underscore += c == ' ' || c == '-' ? '_' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         const std::string value = trim(line.substr(eq + 1));
-        // Retired mouse-to-stick settings remain readable for existing keys.ini.
+        // Retired compatibility settings remain readable for existing keys.ini.
         // Preserve them on unrelated writes; they no longer affect input.
         if (name == "mousestick" || name == "mousespeed" ||
-            name == "mouseinvert" || name == "mousedeadzone") continue;
+            name == "mouseinvert" || name == "mousedeadzone" || name == "pace") continue;
         if (name == "look") {
             const std::string v = squash(value);
             int found = -1;
@@ -262,11 +261,6 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
                 if (v == squash(sharp_2d_word(i)) || v == std::to_string(i)) found = i;
             if (found < 0) bad("sharp_2d is soft, sharp or sharpest, ignored");
             else config.sharp_2d = found;
-            continue;
-        }
-        if (name == "pace") {
-            if (ps2::pace::parse(value)) config.pace = value;
-            else bad("pace is 30, 20, 15, 60 or off, ignored");
             continue;
         }
         auto it = actions.find(name_with_underscore);
@@ -345,11 +339,7 @@ std::string default_file_text() {
         "\n# Text, icons and menus drawn at the console's own size, when the inner resolution is above 1: soft (plain bilinear, as\n"
         "# before), sharp (the default: each texel keeps its colour, its edges stay smooth) or sharpest. Used when the game starts;\n"
         "# the quick menu (F1) writes it here. PS2_SHARP_2D (0, 1, 2), when it is set, wins over this line.\n"
-        "# sharp_2d = sharp\n"
-        "\n# The picture pace, for a game that runs too fast because it moves on once per picture: 30 holds it to one new picture every\n"
-        "# second TV refresh, as a real PS2 shows it (20: every third). 60 or off turns it off, also for a game the program paces by\n"
-        "# itself. Used when the game starts. PS2_PACE, when it is set, wins over this line.\n"
-        "# pace = 30\n";
+        "# sharp_2d = sharp\n";
     return t;
 }
 

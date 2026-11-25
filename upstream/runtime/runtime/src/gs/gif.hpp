@@ -43,7 +43,7 @@ void transfer_native(const at1::native_packets::Message &message);
 void render_native(const at1::native_packets::Message &message);
 void transfer_native_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uint32_t bytes);
 void render_native_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uint32_t bytes);
-bool native_packet_render_ready();
+bool native_packet_render_ready(bool sprite);
 // EE-side scanner reset for GS CSR.RESET; does not touch GIF mask/FIFO or queue ordering.
 void reset_scan();
 void scan_signals(int path, const std::uint8_t *data, std::uint32_t qwc);

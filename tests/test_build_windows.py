@@ -243,16 +243,12 @@ def test_native_text_sources_require_canonical_ui_ownership(fixture_repo):
 
 def test_system_native_sources_do_not_require_russian_text_modules(fixture_repo):
     expected = stage_system_sources(fixture_repo)
-    assert module.SYSTEM_NATIVE_SOURCES == {
-        'native/at1_system_menu.hpp': 'runtime/include/at1_system_menu.hpp',
-        'native/at1_system_menu.cpp': 'runtime/src/at1_system_menu.cpp',
-        'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp',
-        'native/at1_native_ui_bridge.hpp': 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp',
-        'native/at1_pc_settings_model.hpp': 'runtime/include/at1_pc_settings_model.hpp',
-        'native/at1_ui_coordinates.hpp': 'runtime/include/at1_ui_coordinates.hpp',
-            'native/at1_window_ui.hpp': 'runtime/include/at1_window_ui.hpp',
-    }
+    # The generated list must find both native producers and their shared
+    # transport on the public runtime include path, independently of RU text.
+    for header in ('at1_system_menu.hpp', 'at1_battle_numbers_source.hpp', 'at1_native_ui.hpp'):
+        assert (fixture_repo / 'runtime/include' / header).read_bytes() == (ROOT / 'native' / header).read_bytes()
     assert not (module.SYSTEM_NATIVE_SOURCES.keys() & module.RU_NATIVE_SOURCES.keys())
+    assert not any((fixture_repo / staged).exists() for staged in module.RU_NATIVE_SOURCES.values())
     assert module.validate_native_sources(fixture_repo) == expected
 
 
@@ -615,9 +611,11 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
                     result['module_sources'] = {'native/'+owner+ext: module.digest(ROOT/('native/'+owner+ext))
                                                 for owner in owners for ext in ('.hpp','.cpp')}
                     if mode == 'ui_text':
-                        for name in ('at1_native_ui.hpp', 'at1_text_layout.hpp', 'at1_help_layout.hpp', 'at1_pc_settings_model.hpp',
-                                     'at1_ui_coordinates.hpp', 'at1_window_ui.hpp'):
-                            public = 'native/' + name
+                        # Model the declared generated-list owners; the GPU
+                        # bridge belongs to the renderer's separate source set.
+                        for public in (*module.SYSTEM_NATIVE_SOURCES, 'native/at1_text_layout.hpp', 'native/at1_help_layout.hpp'):
+                            if public == 'native/at1_native_ui_bridge.hpp':
+                                continue
                             result['module_sources'][public] = module.digest(ROOT / public)
                         result['source_profile'] = module.ui_source_profile(ROOT)
                         result['input'] = {'profile_id': result['source_profile']['id'],
@@ -1397,25 +1395,6 @@ def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=Fa
     prepare_patch_archive(cache, [(p.name+'.obj', ('old:'+p.name).encode()) for p in cache['old'].glob('*.cpp')])
 
 
-def test_retired_recipe_hook_switch_is_rejected(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(sys, 'argv', ['build_windows.py', '--runtime', str(tmp_path), '--translator', str(tmp_path),
-        '--elf', str(tmp_path), '--generated', str(tmp_path), '--destination', str(tmp_path), '--recipe-pointer-hooks'])
-    with pytest.raises(SystemExit) as error:
-        module.main()
-    assert error.value.code == 2
-    assert 'unrecognized arguments: --recipe-pointer-hooks' in capsys.readouterr().err
-
-
-def test_retired_ui_hook_switch_is_rejected_before_touching_inputs(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(sys, 'argv', ['build_windows.py', '--runtime', str(tmp_path/'missing'),
-        '--translator', str(tmp_path), '--elf', str(tmp_path), '--generated', str(tmp_path),
-        '--destination', str(tmp_path), '--ui-text-hooks'])
-    with pytest.raises(SystemExit) as error:
-        module.main()
-    assert error.value.code == 2
-    assert 'unrecognized arguments: --ui-text-hooks' in capsys.readouterr().err
-
-
 @pytest.mark.parametrize('artifact', ['binding', 'receipt', 'raw_source', 'staged_source', 'staged_system'])
 def test_ui_bound_artifact_drift_never_publishes(game_cache, tmp_path, monkeypatch, artifact):
     cache = game_cache
@@ -1514,16 +1493,6 @@ def test_patch_still_checks_old_header_after_changed_roots_drop_that_include(gam
         header.write_text('// changed old ABI\n')
     with pytest.raises(ValueError, match='missing quoted header|original compile-time runtime header'):
         admit(cache, patch=True)
-
-
-def test_retired_name_hook_switch_is_rejected_before_touching_inputs(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(sys, 'argv', ['build_windows.py', '--runtime', str(tmp_path/'missing'),
-        '--translator', str(tmp_path), '--elf', str(tmp_path), '--generated', str(tmp_path),
-        '--destination', str(tmp_path), '--name-text-hooks'])
-    with pytest.raises(SystemExit) as error:
-        module.main()
-    assert error.value.code == 2
-    assert 'unrecognized arguments: --name-text-hooks' in capsys.readouterr().err
 
 
 def test_native_name_sources_require_the_complete_canonical_pair(fixture_repo):

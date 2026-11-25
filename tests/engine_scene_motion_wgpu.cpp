@@ -288,6 +288,30 @@ void exercise(WGPUDevice device, WGPUQueue queue) {
         const auto expected=x>=56&&x<96&&y>=18&&y<48 ? red : black;
         assert(clipped[y*width+x]==expected);
     }
+
+    // A triangle that crosses a clip plane remains a valid source and motion
+    // pair. Clip the interpolated homogeneous geometry on the GPU; neither
+    // drop the scene nor clamp the endpoint depths into the visible range.
+    for (const bool far_plane : {false,true}) {
+        const auto crossing=[&](int x,float z) {
+            std::vector<gpu::Vertex> v;
+            quad(v,x,18,x+80,48,z);
+            for (auto &point:v)
+                if (point.u==1.f) point.z+=1.f;
+            return v;
+        };
+        const std::array<gpu::PosePart,1> moving{{{{1,1,1,0,6},actor_material,gpu::Paint::solid}}};
+        gpu::ScenePlayback playback(device,20'000'000);
+        assert(playback.configure(200));
+        assert(playback.publish({1,1,0,layout,moving,crossing(16,far_plane?.5f:-.5f)}));
+        assert(playback.publish({2,1,20'000'000,layout,moving,crossing(32,far_plane?.25f:-.25f)}));
+        const auto motion=record([&](auto enc) {
+            assert(playback.record_intermediate(30'000'000,p,enc,layout,pass));
+        });
+        const unsigned first=far_plane?24:54, last=far_plane?74:104;
+        for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x)
+            assert(motion[y*width+x]==(x>=first&&x<last&&y>=18&&y<48?red:black));
+    }
     parts={};
     assert(!retained_material.expired()); // only the two external source tickets own it
     pixels_at(record([&](auto enc) { assert(left->record(p,enc,layout,pass)); }),16);

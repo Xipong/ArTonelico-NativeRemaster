@@ -214,9 +214,15 @@ class ShaderStartupCPU(unittest.TestCase):
         # Model only discovery of a side-by-side Windows compiler DLL. Backend
         # selection, descriptor configuration, and scheduling still use gpu.cpp.
         dxc = scope(production, 'static std::string find_dxc()')
+        # Startup registers a source lookup callback that retains the resolver.
+        # Link its exact production body; Consumer startup failure injection stays
+        # in the fixture, so linking the full Consumer translation unit would clash.
+        resolver = scope((gpu.parent / 'at1_hd_textures.cpp').read_text(),
+                         'const OverrideSource *OverrideResolver::resolve(')
         (Path(out) / 'shader_startup_gpu.inc').write_text(
             production.replace(atlas, atlas_signature + ' { std::abort(); }', 1).replace(scratch, scratch_stub, 1).replace(dxc,
-                'static std::string find_dxc() { return std::getenv("AT1_FAKE_DXC") ? "fake-dxcompiler.dll" : ""; }', 1))
+                'static std::string find_dxc() { return std::getenv("AT1_FAKE_DXC") ? "fake-dxcompiler.dll" : ""; }', 1)
+            + '\nnamespace at1::hd {\n' + resolver + '\n}\n')
         cmd = [*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
                '-I' + str(RUNTIME / 'runtime/src'), '-I' + str(RUNTIME / 'runtime/include'),
                '-I' + str(Path(out)), '-I' + str(gpu.parent),

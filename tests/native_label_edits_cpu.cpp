@@ -26,8 +26,6 @@ unsigned submitted{};
 ui::Canvas captured;
 std::u32string drawn;
 bool reject_submit=false;
-unsigned enqueued{};
-bool queue_ink(ui::Canvas &&){++enqueued;return true;}
 bool submit(const ui::Canvas &canvas){++submitted;captured=canvas;return !reject_submit && ui::valid(canvas);}
 bool glyph(char32_t cp,ui::LabelGlyph &out) {
     if(cp==U'猫') return false; // missing in controlled face, not a parser error
@@ -54,7 +52,7 @@ int main() {try {
     write("\xef\xbb\xbf" "AT1-NATIVE-LABELS-1\r\n# sample\r\nfield.4=А試A\r\nactor.0=ライ\r\n");
     labels::prepare_label_font();
     check(labels::label_edits.field[0]==U"А試A" && labels::label_edits.actor[0]==U"ライ","mixed native UTF-8 lost");
-    ui::install(submit,nullptr);ui::queue_ink.store(queue_ink);labels::label_font=glyph;
+    ui::install(submit,nullptr);labels::label_font=glyph;
     constexpr unsigned sp=0x1800000,w=0x1720000,ctx=0x1710000,o=sp+464,source=0x1750000;
     constexpr labels::MenuLabel menu[]{{source,{0x8140}}};
     constexpr labels::MenuCodepoint codec[]{{0x8140,U'試'}};
@@ -70,7 +68,7 @@ int main() {try {
         Cpu c{};c.r[4].d[0]=ctx;c.r[5].d[0]=o;c.r[21].d[0]=w;c.r[23].d[0]=ctx;
         c.r[28].d[0]=0xa7ea70;c.r[29].d[0]=sp;c.r[31].d[0]=foreign?0x117644:0x117640;
         const auto status=labels::draw_menu_label(c,menu,{},{},codec);
-        check(status==(foreign||reject_submit?0:2) && submitted==before+!foreign && !enqueued,
+        check(status==(foreign||reject_submit?0:2) && submitted==before+!foreign,
               "field draw must use exactly one synchronous receipt or fall through to AOT");
         check(ld32(ctx)==0x1740000 && !ld32(ctx+48) && ld32(o)==source &&
               ld32(w+24)==source && ld16(source)==0x4081,"guest glyph packets or source rewritten");
@@ -294,7 +292,6 @@ int main() {try {
     std::filesystem::create_symlink("source.at1text","native-labels.at1text");
     labels::prepare_label_font();run();
     check(drawn==U"試","profile label loader followed symlink");
-    check(!enqueued,"reversible labels used an authored-ink queue ACK");
     std::cout<<"Native label startup, ownership and UTF-8 paint OK\n";
     return 0;
 } catch(const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}}

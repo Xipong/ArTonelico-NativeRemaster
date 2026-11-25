@@ -11,11 +11,13 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -32,12 +34,19 @@
 #include <unistd.h>
 #endif
 
+namespace ps2::os {
+static bool cut_before_publish = false;
+void cut_before_publish_for_test() {
+    if (cut_before_publish) std::_Exit(3);
+}
+}
+
 namespace {
 namespace fs = std::filesystem;
 using Bytes = std::vector<std::uint8_t>;
 
 constexpr std::size_t kCardBytes = 16384 * 528, kMarkerAt = 4000 * 528;
-const char kMarker[] = "ps2-native-recomp card flush test, frame ";
+constexpr char kMarker[] = "AT1 card data written through SIO2";
 
 #ifdef _WIN32
 constexpr bool g_windows = true;  // the lock file is deleted when the run ends (elsewhere an empty one stays, unlocked)
@@ -143,7 +152,7 @@ Bytes card_packet(Bytes in, unsigned output) {
     return out;
 }
 
-Bytes card_page(unsigned page, Bytes bytes = {}) {
+Bytes card_page(unsigned page, Bytes bytes = {}, bool damage_ecc = false) {
     if (page >= 16384) throw std::runtime_error("page out of range");
     const bool writing = !bytes.empty();
     card_packet({0x81, static_cast<std::uint8_t>(writing ? 0x22 : 0x23), static_cast<std::uint8_t>(page),
@@ -151,6 +160,9 @@ Bytes card_page(unsigned page, Bytes bytes = {}) {
     if (writing) {
         bytes.resize(528);
         ps2::iop::sio2::page_ecc(bytes.data(), bytes.data() + 512);
+        // Deterministically uncorrectable. Merely changing the marker while
+        // keeping old ECC can accidentally produce the same parity.
+        if (damage_ecc) { bytes[512] ^= 1; bytes[513] ^= 1; }
     }
     for (unsigned pos = 0; pos < 528; pos += 128) {
         const auto n = static_cast<std::uint8_t>(std::min(128u, 528 - pos));
@@ -224,14 +236,14 @@ bool card_fs(bool save) {
            word(entries, 4 * cluster) == 0xFFFFFFFF && card_page(2 * (alloc + cluster)) == payload;
 }
 
-// The child: put the card file in slot 1 (as the runner does at boot), let the test switch of sio2.cpp change page 4000 at frame 0
-// as if the game had saved, then end the run the usual way (the card file is written) or as after a crash.
+// The child mounts an isolated card and writes through the same command
+// handler as the game. No test switch is needed in the player.
 int run_child(const std::string &mode, const std::string &card) {
     ps2::g_options.memcard_path = card;
+    ps2::os::cut_before_publish = mode == "pc-card-cut" || mode == "cut-card" || mode == "cut-file";
     if (mode.starts_with("pc-card-")) {
         ps2::g_options.game_dir = ps2::os::utf8(ps2::os::path(card).parent_path());
         ps2::os::set_env("PS2_PC_DEFAULT_CARD", mode == "pc-card-legacy" ? "0" : "1");
-        if (mode == "pc-card-cut") ps2::os::set_env("PS2_TEST_CUT_BEFORE_RENAME", "1");
         ps2::iop::sio2::reset();
         Bytes image;
         const bool present = ps2::iop::sio2::card_image(image, true);
@@ -244,14 +256,30 @@ int run_child(const std::string &mode, const std::string &card) {
         }
         return whole(image) && image[0] == 'S' ? 0 : 1;
     }
-    ps2::os::set_env("PS2_TEST_CARD_DIRTY", mode == "raw-card" ? "0,raw" : "0");
-    if (mode == "cut-card" || mode == "cut-file") ps2::os::set_env("PS2_TEST_CUT_BEFORE_RENAME", "1");
     if (mode == "cut-file") {
         const char text[] = "the new file";
         return ps2::os::replace_file(card, text, sizeof text - 1) ? 0 : 1;  // never returns: cut before the rename
     }
     ps2::iop::sio2::reset();
-    ps2::iop::sio2::flush_cards();  // frame 0: the test switch marks the card as changed
+    if (mode == "no-card") {
+        Bytes image;
+        return ps2::iop::sio2::card_image(image, true) ? 1 : 0;
+    }
+    try {
+        auto page = card_page(4000);
+        std::memcpy(page.data(), kMarker, sizeof kMarker);
+        card_page(4000, std::move(page), mode == "raw-card");
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "%s\n", e.what());
+        return 1;
+    }
+    if (mode == "quiet-card") {
+        const auto path = ps2::os::path(card);
+        for (int frame = 0; frame < 49; ++frame) ps2::iop::sio2::flush_cards();
+        if (has_marker(read_file(path))) return 1;
+        ps2::iop::sio2::flush_cards();
+        return has_marker(read_file(path)) ? 0 : 1;
+    }
     if (mode == "crash-card") return ps2::save_memory_card_after_crash(nullptr) == 1 ? 0 : 1;
     ps2::flush_memory_card(false);
     return 0;
@@ -291,6 +319,11 @@ void card_cases() {
         const Bytes after = read_file(card);
         check(has_marker(after) && same_but_marker(after, before), "valid card: only the changed page is different");
         check(!fs::exists(dir / "card.fresh.ps2"), "valid card: no fresh card is made");
+    }
+    {
+        const fs::path dir = fresh_folder(), card = dir / "card.ps2";
+        write_file(card, valid_card(91));
+        check(child("quiet-card", card) == 0, "dirty card is published after exactly 50 quiet frames");
     }
     bad_card("short file", pattern(1000, 2));
     bad_card("raw image without ECC", pattern(16384 * 512, 3));
@@ -349,7 +382,7 @@ void card_cases() {
         const Bytes bad = pattern(1000, 8), bad_fresh = pattern(2000, 9);
         write_file(card, bad);
         write_file(fresh, bad_fresh);
-        check(child("card", card) == 0, "both unusable: the run ended normally");
+        check(child("no-card", card) == 0, "both unusable: no card is mounted");
         check(read_file(card) == bad && read_file(fresh) == bad_fresh, "both unusable: neither file was changed");
     }
     {
@@ -503,7 +536,7 @@ void guard_cases() {
         const bool held = fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0;
 #endif
         check(held, "lock: the test holds the lock file");
-        check(child("card", card) == 0, "lock: the second run ended normally");
+        check(child("no-card", card) == 0, "lock: the second run cannot mount the card");
         check(read_file(card) == before && !fs::exists(dir / "card.fresh.ps2") && !fs::exists(dir / "card.backups"), "lock: the second run wrote nothing");
 #ifdef _WIN32
         if (fd >= 0) _close(fd);

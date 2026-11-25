@@ -24,13 +24,6 @@ struct Press {
     std::uint8_t stick = 0;
 };
 
-struct Patch {
-    std::uint8_t place;
-    std::uint8_t bytes;
-    std::uint32_t address;
-    std::uint64_t value;
-};
-
 struct AxisPress {
     std::uint64_t frame;
     std::uint32_t frames;
@@ -57,12 +50,7 @@ struct Options {
     bool sync_pictures = false;  // render_pending reads each picture back at once instead of a picture or two later (headless runs with threads)
     std::vector<Press> presses;
     std::vector<AxisPress> axis_presses;
-    std::vector<Patch> patches;
     std::function<void()> on_vblank;
-    // Called about every 20 ms by the game's own thread while it waits for something long (a live translation, ee_live.cpp). Set by a window run
-    // that has the game on the window thread (--frames-dir, PS2_ONE_THREAD): that thread must go on taking window messages, or Windows marks the
-    // window "not responding" after 5 s and ends the program when the player closes it (no crash line: nothing crashed). Empty when the window has a thread of its own.
-    std::function<void()> keep_alive;
     std::function<void(const std::string &name, const std::uint8_t *code, std::size_t size)> on_vu_program;
     std::string memcard_path;
     std::function<void()> on_memcard_saved;
@@ -167,7 +155,6 @@ void wake_render_thread();
 bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 bool parse_press(const std::string &spec, Press &press);
 bool parse_axis(const std::string &spec, AxisPress &press);
-bool load_patches(const std::string &path);
 double gpu_busy_ms();
 std::uint64_t frames_run();
 std::uint64_t primitives_drawn();

@@ -31,7 +31,7 @@ struct Action {ActionKind kind{};int ordinal{-1},item_id{-1};std::uint32_t sette
 class Bridge {
 public:
  explicit Bridge(std::string_view computed_boot_elf_sha256={});
- void bind(Binding);void cancel();
+ void bind(Binding);void cancel_actions();void cancel();
  bool active(std::span<const std::uint8_t>) const;
  bool begin_draw(Binding,std::uint64_t,Viewport);
  bool row_draw(std::span<const std::uint8_t>,RowDraw);

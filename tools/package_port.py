@@ -69,6 +69,7 @@ SYSTEM_UI_FILES = ('at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.
 SYSTEM_NATIVE_FILES = (*SYSTEM_UI_FILES, 'at1_native_ui_bridge.hpp')
 NAME_NATIVE_FILES = ('at1_name_text.hpp', 'at1_name_text.cpp')
 TEXTURE_LABEL_NATIVE_FILES = ('at1_texture_labels.hpp', 'at1_texture_labels.cpp', 'at1_ui_coordinates.hpp',
+                 'at1_ui_layout_data.hpp',
                  'at1_battle_names.hpp', 'at1_rodin_pc_font.hpp', 'at1_battle_commands.hpp', 'at1_native_packets.hpp', 'at1_caption_transport.hpp', 'at1_utf8.hpp')
 TEXTURE_LABEL_PACKAGE = 'localization/ru-opening/menu.at1labels'
 # Match the compiler/runtime: v2 adds a dense glyph atlas and trailing CRC.
@@ -733,6 +734,7 @@ def package_native_sources() -> dict:
 
 
 def validate_native_sources(args, runtime: dict) -> dict:
+    build_helper().ui_layout_tools().check_generated(args.project, args.runtime_source)
     bound = verified_source_files(runtime)
     def read_runtime(name):
         return contained(args.runtime_source, name).read_bytes()
@@ -1717,6 +1719,22 @@ def verify_native_profile(archive, manifest, names, required):
             if member in names and manifest['files'][member]['sha256'] != value:
                 fail('archive FMV producer runtime source binding mismatch: ' + member)
     if manifest['kind'] == 'source':
+        # Validate authoring inputs with this verifier's trusted implementation;
+        # never import or execute the helper bundled inside an untrusted ZIP.
+        layout = builder.ui_layout_tools()
+        required.update((layout.PROFILE, 'tools/ui_layout.py'))
+        if layout.PROFILE in names:
+            if not 0 < archive.getinfo(layout.PROFILE).file_size <= layout.MAX_BYTES:
+                fail('archive UI layout profile size bound')
+            try:
+                profile = json.loads(archive.read(layout.PROFILE).decode('utf-8'),
+                                     object_pairs_hook=layout.unique)
+                expected = layout.render_header(profile).encode('utf-8')
+            except (ValueError, UnicodeError, RecursionError) as error:
+                fail('archive UI layout profile invalid: ' + str(error))
+            for member in layout.HEADERS:
+                if member in names and archive.read(member) != expected:
+                    fail('archive UI layout generated header mismatch: ' + member)
         cmake = 'upstream/runtime/CMakeLists.txt'
         if cmake in names and any(name.encode() not in archive.read(cmake)
                 for name in mappings.values() if name.endswith('.cpp')):

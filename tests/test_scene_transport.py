@@ -11,10 +11,6 @@ def test_scene_transport_cpu(tmp_path):
     run_cpu(tmp_path, 'scene_transport_cpu')
 
 
-def test_native_text_queue_cpu(tmp_path):
-    run_cpu(tmp_path, 'native_text_queue_cpu')
-
-
 def run_cpu(tmp_path, fixture):
     out = tmp_path / fixture
     gs = RUNTIME / 'runtime/src/gs'

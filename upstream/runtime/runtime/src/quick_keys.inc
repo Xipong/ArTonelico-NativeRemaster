@@ -17,7 +17,7 @@ using Clock = std::chrono::steady_clock;
 
 constexpr std::size_t kKeepQuick = 20;           // quick saves kept in the states folder
 constexpr std::size_t kReportLines = 300;        // lines of the log in a report
-constexpr unsigned kSave = 1, kLoad = 2, kReport = 4, kHang = 8;  // kHang: only for tests, see test_keys()
+constexpr unsigned kSave = 1, kLoad = 2, kReport = 4;
 constexpr std::int64_t kGiveUpMs = 4000;         // a request the emulation has not answered in this time is dropped (the game hangs)
 
 std::atomic<unsigned> g_requests{0};
@@ -336,7 +336,7 @@ void record_start(const fs::path &file, const fs::path &state, CardAt card_at) {
     else g_rec.buffer += "start state " + os::utf8(state.filename()) + " frame " + std::to_string(g_frames) + "\n";
     g_rec.buffer += "recorded " + stamp() + "\n";
     if (g_options.rtc_epoch) g_rec.buffer += "rtc " + std::to_string(g_options.rtc_epoch) + "\n";
-    g_rec.buffer += "pace " + std::to_string(kernel::pace_every()) + "\n";  // refreshes per picture (ps2/pace.hpp); a replay holds the game the same way
+    g_rec.buffer += "pace 1\n";  // v1 wire field: native recordings never use synthetic picture holds
     const char *card_line = "card none\n";
     if (!g_options.memcard_path.empty()) {
         if (card_at == CardAt::state) {
@@ -915,56 +915,9 @@ void report(bool emergency) {
 
 // ---- called by the rest of system.cpp ----
 
-struct TestKey {
-    std::uint64_t frame;
-    unsigned bits;
-    bool done = false;  // pressed once only: a load goes back in time and would press it again
-};
-
-// PS2_TEST_KEYS=<frame>:<save|load|report|hang>[,<frame>:<key>...] presses the keys at those frames, for tests without a window. "hang"
-// makes the emulation thread stand still for 12 seconds, to see what the window does when the game hangs. Not for players.
-std::vector<TestKey> &test_keys() {
-    static std::vector<TestKey> keys = [] {
-        std::vector<TestKey> list;
-        const std::string spec = os::env("PS2_TEST_KEYS");
-        std::size_t at = 0;
-        while (at < spec.size()) {
-            std::size_t end = spec.find(',', at);
-            if (end == std::string::npos) end = spec.size();
-            const std::string item = spec.substr(at, end - at);
-            const std::size_t colon = item.find(':');
-            if (colon != std::string::npos) {
-                const std::string what = item.substr(colon + 1);
-                const unsigned bits = what == "save" ? kSave : what == "load" ? kLoad : what == "report" ? kReport : what == "hang" ? kHang : 0u;
-                if (bits) list.push_back({std::strtoull(item.c_str(), nullptr, 10), bits});
-            }
-            at = end + 1;
-        }
-        return list;
-    }();
-    return keys;
-}
-
 // every frame, on the emulation thread: true when a key is waiting to be served
 bool vblank_tick() {
     note_frame();
-    for (TestKey &k : test_keys())
-        if (!k.done && k.frame == g_frames) {
-            k.done = true;
-            if (k.bits == kHang) {
-                std::fprintf(stderr, "[keys] test: the emulation stands still for 12 seconds\n");
-                std::this_thread::sleep_for(std::chrono::seconds(12));
-                continue;
-            }
-            if (k.bits == kReport) {
-                {
-                    std::lock_guard<std::mutex> hold(g_shot_lock);
-                    g_shot_done = false;
-                }
-                g_shot_wanted = true;
-            }
-            if (g_requests.fetch_or(k.bits) == 0) g_asked_at.store(now_ms());
-        }
     return g_requests.load(std::memory_order_relaxed) != 0;
 }
 
@@ -1004,7 +957,7 @@ bool replay_begin() {
     quick::Replay &r = quick::g_rep;
     char line[256];
     bool magic = false;
-    unsigned pace_every = 1;  // a recording without a 'pace' line was made before the picture pace existed: off
+    unsigned legacy_pace = 1;  // older native recordings may omit this optional wire field
     while (std::fgets(line, sizeof line, f)) {
         unsigned long long frame = 0, begin = 0;
         unsigned buttons, a0, a1, a2, a3, l2, r2, conn;
@@ -1030,8 +983,8 @@ bool replay_begin() {
             r.end = std::max<std::uint64_t>(r.end, frame);
         } else if (std::sscanf(line, "start state %199s frame %llu", name, &begin) == 2 || std::sscanf(line, "start power-on frame %llu", &begin) == 1) {
             r.began = begin;
-        } else if (std::sscanf(line, "pace %u", &a0) == 1 && a0 >= 1 && a0 <= 8) {
-            pace_every = a0;
+        } else if (std::sscanf(line, "pace %u", &a0) == 1) {
+            legacy_pace = a0;
         } else if (std::sscanf(line, "rtc %llu", &begin) == 1) {
             if (!g_options.rtc_epoch) g_options.rtc_epoch = begin;  // the clock the game read when this was recorded (--rtc wins)
         } else if (std::sscanf(line, "check-every %u slices %u", &a0, &a1) == 2 && a0 == quick::kCheckEvery && a1 >= 1 && a1 <= 4096 && kRamSize % a1 == 0) {
@@ -1044,8 +997,12 @@ bool replay_begin() {
         r.status = 5;
         return false;
     }
+    if (legacy_pace != 1) {
+        std::fprintf(stderr, "[replay] %s requires retired synthetic picture holds (pace %u)\n", g_options.replay_path.c_str(), legacy_pace);
+        r.status = 5;
+        return false;
+    }
     r.active = true;
-    if (static_cast<int>(pace_every) != kernel::pace_every()) kernel::pace_setup(static_cast<int>(pace_every), "as the recording was made");
     std::fprintf(stderr, "[replay] %s: frames %llu to %llu, %zu checkpoints\n", g_options.replay_path.c_str(), static_cast<unsigned long long>(r.began),
                  static_cast<unsigned long long>(r.end), r.checks.size());
     return true;

@@ -10,6 +10,7 @@
 #include <cstring>
 #include <span>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -22,7 +23,7 @@ namespace at1::native_ui {
 // Install only before EE/render startup; implementations must synchronize claims
 // and invalidation, which may arrive from either execution owner.
 namespace packet_consumer {
-using Consume = bool (*)(std::uint64_t, std::span<const std::uint8_t, 80>);
+using Consume = bool (*)(std::uint64_t, std::span<const std::uint8_t>);
 using Invalidate = void (*)();
 inline std::atomic<Consume> consume{nullptr};
 inline std::atomic<Invalidate> invalidate_claims{nullptr};
@@ -81,12 +82,13 @@ struct Canvas {
     SpriteTail sprite_tail{};
     bool textured_state = false;
     TextureTail texture_tail{};
+    // An authored native presentation may place a complete row elsewhere in
+    // the wide PC scene. Canonical framebuffer writes keep x/y, and ordinary
+    // canvases leave this empty. The scene owner still checks its viewport and
+    // scissor before applying these owned logical coordinates.
+    std::optional<std::array<int,2>> wide_origin{};
 };
 using Submit = bool (*)(const Canvas &);
-// Authored ink whose guest path is already retired does not need a render
-// receipt. Refusal to enqueue must leave the canvas available for sync submit.
-using QueueInk = bool (*)(Canvas &&);
-inline std::atomic<QueueInk> queue_ink{nullptr};
 // Configure only at renderer startup, before EE execution. Tests can install
 // controlled font/render boundaries without substituting the layout consumer.
 inline std::atomic<Submit> submitter{nullptr};
@@ -95,14 +97,8 @@ inline std::atomic<Raster> rasterizer{nullptr};
 // catalog loader. One complete ASCII/Russian family, never per-glyph fallback.
 inline std::atomic<Raster> pc_caption_rasterizer{nullptr};
 inline void install(Submit submit, Raster raster) {
-    queue_ink.store(nullptr, std::memory_order_release);
     rasterizer.store(raster, std::memory_order_release);
     submitter.store(submit, std::memory_order_release);
-}
-inline bool submit_authored_ink(Canvas &&canvas) {
-    if (const auto offer = queue_ink.load(); offer && offer(std::move(canvas))) return true;
-    if (const auto submit = submitter.load()) return submit(canvas);
-    return false;
 }
 inline bool available() { return submitter.load() && rasterizer.load(); }
 inline bool high_glyphs(const Canvas &c) { return !c.glyphs.empty() && bool(c.glyphs.front().glyph.high); }
@@ -133,9 +129,16 @@ inline bool valid_texture_tail(const Canvas &c) {
 }
 inline int target_x(const Canvas &c) { return c.x; }
 inline unsigned target_width(const Canvas &c) { return c.width; }
+// Dialogue ink can cover the complete authored source area. The PC settings
+// page keeps its own 432x268 layout; it does not bound other canvas producers.
+inline constexpr unsigned max_canvas_width = ui_coordinates::source::width;
+inline constexpr unsigned max_canvas_height = ui_coordinates::source::height;
 inline bool valid(const Canvas &c) {
-    return valid_sprite_tail(c) && valid_texture_tail(c) && (c.raster_scale == 1 || c.raster_scale == 2 || c.raster_scale == 4) &&
-        c.width && c.width <= 432 && c.height && c.height <= 268 &&
+    const bool placement=!c.wide_origin || (c.width<=max_canvas_width && c.height<=max_canvas_height &&
+        (*c.wide_origin)[0]>=0 && (*c.wide_origin)[1]>=0 &&
+        (*c.wide_origin)[0]<=640-int(c.width) && (*c.wide_origin)[1]<=448-int(c.height));
+    return placement && valid_sprite_tail(c) && valid_texture_tail(c) && (c.raster_scale == 1 || c.raster_scale == 2 || c.raster_scale == 4) &&
+        c.width && c.width <= max_canvas_width && c.height && c.height <= max_canvas_height &&
         c.x >= 0 && c.y >= 0 && c.x <= 2048 - int(c.width) && c.y <= 2048 - int(c.height) &&
         (c.glyph_mode ? valid_glyphs(c) : (c.glyphs.empty() && c.rgba.size() == std::size_t(c.width) * c.height * c.raster_scale * c.raster_scale));
 }
@@ -155,9 +158,9 @@ inline bool make_pixel_stream(const Canvas &c, PixelStream &out) {
     const auto density = c.raster_scale, stride = c.width * density;
     const auto record_words = 1u + density * density;
     // Bounded scratch occupancy avoids a second scan of the dense RGBA image.
-    // At maximum canvas extent this is 14,472 stack bytes, independent of
+    // At maximum canvas extent this is 35,840 stack bytes, independent of
     // raster density; the second pass touches only retained source blocks.
-    std::array<std::uint64_t, (432 * 268 + 63) / 64> occupied{};
+    std::array<std::uint64_t, (max_canvas_width * max_canvas_height + 63) / 64> occupied{};
     std::uint32_t count = 0;
     for (unsigned y = 0; y < c.height; ++y) for (unsigned x = 0; x < c.width; ++x) {
         bool visible = false;
@@ -206,6 +209,15 @@ inline std::uint64_t high_glyph_hint(const HighGlyph &g) {
         h=(h^word)*1099511628211ull;
     }
     return h;
+}
+// Storage words are little-endian packed alpha4. The native source glyph
+// stream and the window painter both consume these very same words.
+inline void append_glyph_words(std::vector<std::uint32_t> &out,const Glyph &glyph) {
+    const auto *bytes=glyph.high?glyph.high->data():glyph.alpha4.data();
+    const auto size=glyph.high?glyph.high->size():glyph.alpha4.size();
+    for(std::size_t i=0;i<size;i+=4)
+        out.push_back(unsigned(bytes[i]) | (unsigned(bytes[i+1])<<8) |
+                      (unsigned(bytes[i+2])<<16) | (unsigned(bytes[i+3])<<24));
 }
 inline bool make_glyph_stream(const Canvas &c, std::vector<std::uint32_t> &out) {
     if (!c.glyph_mode || !valid(c)) return false;
@@ -265,12 +277,7 @@ inline bool make_glyph_stream(const Canvas &c, std::vector<std::uint32_t> &out) 
         next.push_back(unsigned(origin24(c.glyphs[i]))); next.push_back(unsigned(c.glyphs[i].y)*24); next.push_back(indices[i]);
     }
     next[2] = unsigned(next.size());
-    for (const auto *g : atlas) {
-        const auto *bytes = high ? g->high->data() : g->alpha4.data();
-        const unsigned size = high ? 96*48 : 24*12;
-        for(unsigned i=0;i<size;i+=4)
-            next.push_back(unsigned(bytes[i]) | (unsigned(bytes[i+1])<<8) | (unsigned(bytes[i+2])<<16) | (unsigned(bytes[i+3])<<24));
-    }
+    for (const auto *g : atlas) append_glyph_words(next,*g);
     // Worst case: 540 unique 96px tiles plus bounded tile lists/quad metadata.
     if(next.size()>700000) return false;
     out = std::move(next); return true;
@@ -321,22 +328,33 @@ struct LabelGlyph {
     int advance{}, baseline{}; // in 96px font units
 };
 using LabelRaster = bool (*)(char32_t, LabelGlyph &);
-inline bool paint_label(std::u32string_view text, LabelRole role, int x16, int y16, ui_coordinates::source::Rect clip,
-                        std::uint32_t rgb, unsigned opacity, LabelRaster raster, Canvas &out, int fixed_cell16=0) {
+inline constexpr int label_font_units=96, label_raster_density=4;
+struct LabelLayout {
+    struct Placed { LabelGlyph glyph; int x{},y{}; };
+    std::array<Placed,label_glyph_limit(LabelRole::inventory_translation)> glyphs{};
+    ui_coordinates::source::Rect bounds{};
+    unsigned count{};
+    int cell{};
+};
+
+// The caller owns the slot and style; planning computes visible ink before
+// allocating a pixel buffer. The painter below has no role/anchor decisions.
+inline bool layout_label(std::u32string_view text, LabelRole role, int x16, int y16,
+                         ui_coordinates::source::Rect clip, LabelRaster raster,
+                         LabelLayout &out, int fixed_cell16=0, bool transparent=false) {
     namespace source = ui_coordinates::source;
-    constexpr int unit=96, scale=4, sample=unit/scale;
+    constexpr int unit=label_font_units;
     auto style=label_style(role);
     // A fixed source cell sets both the em and pen step; outline metrics still
     // position/shape the ink within it. Other roles remain proportional.
     if (fixed_cell16<0 || fixed_cell16>unit*16 || fixed_cell16%16) return false;
     if (fixed_cell16) style.cell=fixed_cell16/16;
-    if (!raster || !style.cell || text.empty() || text.size()>label_glyph_limit(role) || rgb>0xffffff || opacity>128 ||
+    if (!raster || !style.cell || text.empty() || text.size()>label_glyph_limit(role) ||
         clip.left<0 || clip.top<0 || clip.right>source::width || clip.bottom>source::height ||
         clip.left>=clip.right || clip.top>=clip.bottom || x16<0 || x16>=source::width*16 ||
         y16<0 || y16>=source::height*16) return false;
-    if (!opacity) { out={};return true; }
-    struct Placed { LabelGlyph glyph; int x,y; };
-    std::array<Placed,label_glyph_limit(LabelRole::inventory_translation)> placed;
+    if (transparent) { out={};return true; }
+    LabelLayout next;
     unsigned count=0;
     int pen=0,min_x=unit*source::width,min_y=unit*source::height,max_x=0,max_y=0;
     for (const auto ch : text) {
@@ -349,7 +367,7 @@ inline bool paint_label(std::u32string_view text, LabelRole role, int x16, int y
             const int y=y16*(unit/16)+(role==LabelRole::speaker_name ? 0 : style.baseline*unit-glyph.baseline*style.cell);
             min_x=std::min(min_x,pen+b.x0*style.cell); max_x=std::max(max_x,pen+b.x1*style.cell);
             min_y=std::min(min_y,y+b.y0*style.cell); max_y=std::max(max_y,y+b.y1*style.cell);
-            placed[count++]={glyph,pen,y};
+            next.glyphs[count++]={glyph,pen,y};
         }
         pen+=fixed_cell16 ? style.cell*unit : std::max(unit,glyph.advance*style.cell);
     }
@@ -359,19 +377,39 @@ inline bool paint_label(std::u32string_view text, LabelRole role, int x16, int y
     if (min_x<clip.left*unit || max_x>clip.right*unit || min_y<clip.top*unit || max_y>clip.bottom*unit)
         return false; // No per-label scaling or partially drawn text.
     const int x=min_x/unit,y=min_y/unit;
-    Canvas next{x,y,unsigned(source::ceil_div(max_x,unit)-x),unsigned(source::ceil_div(max_y,unit)-y),{},scale};
+    const auto width=unsigned(source::ceil_div(max_x,unit)-x), height=unsigned(source::ceil_div(max_y,unit)-y);
+    if (!width || !height || width>max_canvas_width || height>max_canvas_height) return false;
+    for (unsigned i=0;i<count;++i) {
+        next.glyphs[i].x+=anchor-x*unit;
+        next.glyphs[i].y-=y*unit;
+    }
+    next.bounds={x,y,x+int(width),y+int(height)};
+    next.count=count; next.cell=style.cell;
+    out=std::move(next);
+    return true;
+}
+
+inline bool paint_label(std::u32string_view text, LabelRole role, int x16, int y16, ui_coordinates::source::Rect clip,
+                        std::uint32_t rgb, unsigned opacity, LabelRaster raster, Canvas &out, int fixed_cell16=0) {
+    namespace source=ui_coordinates::source;
+    constexpr int scale=label_raster_density, sample=label_font_units/scale;
+    LabelLayout layout;
+    if (rgb>0xffffff || opacity>128 ||
+        !layout_label(text,role,x16,y16,clip,raster,layout,fixed_cell16,!opacity)) return false;
+    if (!layout.count) { out={};return true; }
+    const auto b=layout.bounds;
+    Canvas next{b.left,b.top,unsigned(b.right-b.left),unsigned(b.bottom-b.top),{},scale};
     const auto stride=next.width*scale;
     next.rgba.resize(std::size_t(stride)*next.height*scale);
-    if (!valid(next)) return false;
-    for (unsigned i=0;i<count;++i) {
-        const auto &p=placed[i];
+    for (unsigned i=0;i<layout.count;++i) {
+        const auto &p=layout.glyphs[i];
         const auto &b=p.glyph.ink;
-        const int gx=p.x+anchor-x*unit,gy=p.y-y*unit;
-        const auto first=[&](int start,int edge) {return int(source::ceil_div(start+edge*style.cell-sample/2,sample));};
+        const int gx=p.x,gy=p.y;
+        const auto first=[&](int start,int edge) {return int(source::ceil_div(start+edge*layout.cell-sample/2,sample));};
         for (int row=first(gy,b.y0);row<first(gy,b.y1);++row) {
-            const int sy=(row*sample+sample/2-gy)/style.cell;
+            const int sy=(row*sample+sample/2-gy)/layout.cell;
             for (int col=first(gx,b.x0);col<first(gx,b.x1);++col) {
-                const int sx=(col*sample+sample/2-gx)/style.cell;
+                const int sx=(col*sample+sample/2-gx)/layout.cell;
                 const auto a=((*p.glyph.tile)[sy*48+sx/2]>>(4*(sx&1)))&15u;
                 auto &pixel=next.rgba[row*stride+col];
                 pixel=std::max(pixel,a?rgb|(((a*opacity+7)/15)<<24):0u);

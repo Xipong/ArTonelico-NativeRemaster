@@ -116,6 +116,8 @@ void revoke_gameplay_actions() {
     ps2::reset_native_input();
 }
 at1_host_input::PortGate g_port_gate[2];
+// A new physical controller releases independently of the shared keyboard port.
+at1_host_input::PortGate g_connection_gate[2];
 at1_host_input::ControllerButtons g_pad_buttons[2];
 std::uint16_t g_pad_triggers[2]{};
 at1_host_input::Cursor g_cursor;
@@ -191,7 +193,6 @@ bool g_beep_on = true;
 quickmenu::Menu g_menu;
 host_settings::Session g_settings;
 host_settings::Video g_live_video;
-bool g_player_root_pending=false, g_player_access=false;
 int g_preview_seconds=-1;
 
 std::atomic<bool> g_menu_hold{false};
@@ -350,6 +351,8 @@ void open_pad(int device) {
     for (int port = 0; port < 2; ++port)
         if (!g_pads[port]) {
             g_pads[port] = SDL_GameControllerOpen(device);
+            g_connection_gate[port].suspend();
+            g_port_gate[port].reset_select();
             g_pad_buttons[port].reset();
             g_pad_triggers[port]=0;
             sync_menu_stick(port);
@@ -367,6 +370,7 @@ void close_pad(SDL_JoystickID id) {
         std::fprintf(stderr, "[pad] %s unplugged from port %d\n", or_unknown(SDL_GameControllerName(pad)), port + 1);
         SDL_GameControllerClose(pad);
         pad = nullptr;
+        g_connection_gate[port].suspend();
         g_pad_buttons[port].reset();
         g_pad_triggers[port]=0;
         g_stick_step[port] = 0;
@@ -385,6 +389,7 @@ void controller_button_event(const SDL_Event &event, bool allowed) {
     const auto id=button?event.cbutton.which:event.caxis.which;
     for (int port = 0; port < 2; ++port) {
         if (!g_pads[port] || SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[port])) != id) continue;
+        allowed=allowed && !g_connection_gate[port].blocked();
         if(button) {
             const auto mask=at1_host_input::pad_mask(SDL_GameControllerButton(event.cbutton.button));
             g_pad_buttons[port].event(mask,event.type==SDL_CONTROLLERBUTTONDOWN,allowed && !g_port_gate[port].blocked());
@@ -807,7 +812,22 @@ void poll_port(int port) {
     std::uint8_t l2 = 0xFF, r2 = 0xFF;
     std::uint8_t lx = 0x80, ly = 0x80, rx = 0x80, ry = 0x80;
     if (port == 0) read_keyboard(pressed, lx, ly, rx, ry);
-    if (pad) {
+    const bool pad_ready = [&] {
+        if(!pad)return false;
+        if(!g_connection_gate[port].blocked())return true;
+        bool released=true;
+        for(int b=SDL_CONTROLLER_BUTTON_A;b<=SDL_CONTROLLER_BUTTON_DPAD_RIGHT;++b)
+            released=released && !SDL_GameControllerGetButton(pad,SDL_GameControllerButton(b));
+        released=released && SDL_GameControllerGetAxis(pad,SDL_CONTROLLER_AXIS_TRIGGERLEFT)<=2000 &&
+            SDL_GameControllerGetAxis(pad,SDL_CONTROLLER_AXIS_TRIGGERRIGHT)<=2000 &&
+            at1_host_input::neutral(0,axis(pad,SDL_CONTROLLER_AXIS_LEFTX),axis(pad,SDL_CONTROLLER_AXIS_LEFTY),
+                axis(pad,SDL_CONTROLLER_AXIS_RIGHTX),axis(pad,SDL_CONTROLLER_AXIS_RIGHTY));
+        // Reconcile even missing release events before accepting the new owner.
+        g_pad_buttons[port].reset();g_pad_triggers[port]=0;g_port_gate[port].reset_select();
+        if(released)g_stick_step[port]=0; // blocked menu events never saw the release
+        return g_connection_gate[port].deliver(true,released,false);
+    }();
+    if (pad_ready) {
         std::uint16_t physical_buttons = 0;
         for (int b = SDL_CONTROLLER_BUTTON_A; b <= SDL_CONTROLLER_BUTTON_DPAD_RIGHT; ++b)
             if (SDL_GameControllerGetButton(pad, SDL_GameControllerButton(b)))
@@ -855,10 +875,10 @@ void poll_port(int port) {
     // Reconcile missed device events and the Select timer through the same
     // action producer. Keyboard and pointer own separate contributions.
     const bool admitted=game_allowed && !g_port_gate[port].blocked();
-    if(pad && admitted) {
+    if(pad_ready && admitted) {
         g_pad_triggers[port]=controller_buttons&(kL2|kR2);
         g_action_queue.controller(unsigned(port),controller_buttons,SDL_GetTicks());
-    } else if(!admitted) {
+    } else if(!pad_ready || !admitted) {
         g_action_queue.revoke(at1::input::Source::controller,unsigned(port),SDL_GetTicks());
     }
     if (state == last[port]) return;
@@ -998,17 +1018,23 @@ bool set_player_video(const host_settings::Video &target,std::string &error) {
         target.width,target.height,int(target.fullscreen),target.fps,target.cursor,target.render_percent,target.present_mode,target.frame_latency);
     return true;
 }
-// Both the original game's System page and the debug quickmenu use this one
-// transaction owner. No SDL/INI work runs on the EE worker, no overlay is opened.
-bool edit_player_setting(quickmenu::Command command, int step) {
-    using quickmenu::Command;
+// The native System page owns settings requests. SDL/INI work stays on the
+// host thread; the debug quickmenu never edits this transaction.
+bool edit_player_setting(ps2::at1_system_menu::Command command, int step) {
+    using ps2::at1_system_menu::Command;
+    switch (command) {
+    case Command::begin: case Command::resolution: case Command::fullscreen:
+    case Command::fps: case Command::cursor: case Command::aspect:
+    case Command::render_percent: case Command::apply: case Command::cancel: break;
+    default: return false;
+    }
     try {
         if (command == Command::cancel) return g_settings.cancel(set_player_video);
         if (command == Command::apply) {
             if (!g_settings.preview && !g_settings.recovery && g_settings.draft == g_settings.current) return true;
             return g_settings.apply(SDL_GetTicks(), set_player_video);
         }
-        if (command == Command::settings) {
+        if (command == Command::begin) {
             if (g_settings.preview && !g_settings.cancel(set_player_video)) return false;
             g_settings.current.fullscreen = (SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN) != 0;
             if (!g_settings.current.fullscreen)
@@ -1344,26 +1370,6 @@ void service_system_settings() {
                request.command!=page::Command::wall_textures) {
                 page::host_complete(request,system_settings_view(),false);return;
             }
-            quickmenu::Command action = quickmenu::Command::none;
-            switch (request.command) {
-            case page::Command::begin: action=quickmenu::Command::settings; break;
-            case page::Command::resolution: action=quickmenu::Command::resolution; break;
-            case page::Command::fullscreen: action=quickmenu::Command::fullscreen; break;
-            case page::Command::fps: action=quickmenu::Command::fps; break;
-            case page::Command::cursor: action=quickmenu::Command::cursor; break;
-            case page::Command::render_percent: action=quickmenu::Command::render_percent; break;
-            case page::Command::aspect: action=quickmenu::Command::aspect; break;
-            case page::Command::apply: action=quickmenu::Command::apply; break;
-            case page::Command::cancel: action=quickmenu::Command::cancel; break;
-            case page::Command::advanced:case page::Command::basic:case page::Command::display:
-            case page::Command::present_mode:case page::Command::frame_latency:case page::Command::audio_mode:
-            case page::Command::audio_levels:case page::Command::audio:case page::Command::background_audio:case page::Command::audio_buffer:case page::Command::audio_output:break;
-            case page::Command::language:case page::Command::wall_textures:case page::Command::soundtrack:
-            case page::Command::interpolation_hz:break;
-            case page::Command::controls:case page::Command::controls_back:case page::Command::packs:case page::Command::packs_back:
-            case page::Command::choose_textures:case page::Command::clear_textures:case page::Command::choose_music:case page::Command::clear_music:
-            case page::Command::key_edit:case page::Command::key_page:case page::Command::key_save:break;
-            }
             const bool page_request=page::navigation_command(request.command);
             const bool advanced_field=request.command==page::Command::present_mode||request.command==page::Command::frame_latency||
                 request.command==page::Command::interpolation_hz;
@@ -1429,7 +1435,7 @@ void service_system_settings() {
             } else if ((request.command==page::Command::aspect||request.command==page::Command::render_percent) &&
                        !(g_system_advanced&&g_system_audio))g_settings.note="Open Display settings first.";
             else if (request.command == page::Command::begin || request.command == page::Command::cancel || g_system_settings) {
-                accepted=edit_player_setting(action, request.step);
+                accepted=edit_player_setting(request.command, request.step);
                 if (request.command==page::Command::begin) {g_system_settings=accepted;g_system_advanced=false;g_system_audio=false;g_system_audio_levels=false;g_system_packs=false;}
                 if (request.command==page::Command::cancel && accepted) {g_system_settings=false;g_system_advanced=false;g_system_audio=false;g_system_audio_levels=false;g_system_packs=false;}
             }
@@ -1464,7 +1470,7 @@ void window_pixels(int &w, int &h) {
 // Makes the panel (the menu, or the note after it) for the window's size and hands it to the one who draws (or takes it away).
 void menu_paint(bool show_again = true) {
     if (show_again && !g_scheduled_gpu) g_menu_redraw = true; // scheduled overlay dirtiness retires with native completion
-    g_overlay_on = g_menu.is_open() || !g_note_text.empty() || g_player_access;
+    g_overlay_on = g_menu.is_open() || !g_note_text.empty();
     if (!g_overlay_on) {
 #ifdef PS2_GPU
         if (g_gpu_present) ps2::gs::gpu::set_overlay(nullptr, 0, 0, 0, 0);
@@ -1477,29 +1483,17 @@ void menu_paint(bool show_again = true) {
         quickmenu::Values v;
         v.confirm_key=keyboard_policy::label(g_keys,keyboard_policy::Command::confirm);
         v.cancel_key=keyboard_policy::label(g_keys,keyboard_policy::Command::cancel);
-        v.navigation_keys=keyboard_policy::label(g_keys,keyboard_policy::Command::up)+"/"+
-            keyboard_policy::label(g_keys,keyboard_policy::Command::down)+"/"+
-            keyboard_policy::label(g_keys,keyboard_policy::Command::left)+"/"+
-            keyboard_policy::label(g_keys,keyboard_policy::Command::right);
-        v.video=g_settings.draft;v.preview=g_settings.preview;v.recovery=g_settings.recovery;v.preview_seconds=g_settings.remaining(SDL_GetTicks());
-        v.save_for_restart=g_settings.restart_only();v.unchanged=g_settings.draft==g_settings.current;
-        v.settings_note=g_settings.note;v.persistent=!g_settings.path.empty();
-
         v.look = keymap::look_name(g_look);
-        v.aspect_pending=v.video.widescreen!=g_settings.boot.widescreen;
         v.sharp_now = g_sharp_now;
         v.sharp_next = g_sharp_next;
         v.sharp_locked = g_sharp_locked;
-        v.fullscreen = SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN;
         if (g_menu.on_keys_page()) {
             for (int a = 0; a < keymap::kChangeableCount; ++a) v.key_rows.push_back({keymap::action_label(a), keymap::keys_text(g_keys, a)});
             v.key_note = g_key_note;
         }
         g_menu.draw(w, h, v, g_menu_picture);
-    } else if(!g_note_text.empty()) {
-        quickmenu::Menu::draw_note(w, h, g_note_text, g_menu_picture);
     } else {
-        quickmenu::Menu::draw_access(w,h,g_menu_picture);
+        quickmenu::Menu::draw_note(w, h, g_note_text, g_menu_picture);
     }
     const quickmenu::Picture &p = g_menu_picture;
 #ifdef PS2_GPU
@@ -1573,14 +1567,14 @@ int presentation_wait_timeout() {
     return available ? host_presentation::boundary.wait_timeout_ms(4) : 4;
 }
 
-void open_menu(const char *why, bool root=false) {
+void open_menu(const char *why) {
 
     if (g_menu.is_open()) return;
     if (!reset_system_settings()) return;
     reload_keys_if_changed();
     g_note_text.clear();
     g_key_note.clear();
-    g_menu.open(root);
+    g_menu.open();
     sync_menu_stick(0); sync_menu_stick(1);
     g_desktop.suppress();
     revoke_gameplay_actions();
@@ -1651,6 +1645,12 @@ bool system_controls_event(const SDL_Event &e) {
     const bool input=desktop_input::desktop_event(e)||e.type==SDL_CONTROLLERBUTTONDOWN||
         e.type==SDL_CONTROLLERBUTTONUP||e.type==SDL_CONTROLLERAXISMOTION;
     if(!input)return false;
+    if(e.type==SDL_CONTROLLERBUTTONDOWN||e.type==SDL_CONTROLLERBUTTONUP||e.type==SDL_CONTROLLERAXISMOTION) {
+        const auto id=e.type==SDL_CONTROLLERAXISMOTION?e.caxis.which:e.cbutton.which;
+        for(int port=0;port<2;++port)
+            if(g_pads[port] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[port]))==id &&
+               g_connection_gate[port].blocked())return true;
+    }
     if(g_controls_wait_release)return true;
     if((e.type==SDL_KEYDOWN&&e.key.keysym.scancode==SDL_SCANCODE_ESCAPE)||e.type==SDL_CONTROLLERBUTTONDOWN) {
         g_controls_capture=-1;g_controls_note="Binding cancelled";
@@ -1722,14 +1722,7 @@ bool capture_event(const SDL_Event &e) {
 // what an entry does; step is -1 or 1 for left and right (Enter and a click go forward)
 void menu_command(quickmenu::Command c, int step) {
     using quickmenu::Command;
-    if(g_menu.on_settings_page() && c!=Command::none) {
-        if (edit_player_setting(c, step) && c==Command::cancel) {
-            g_settings.note.clear(); g_menu.leave_settings();
-        }
-        menu_paint();return;
-    }
     switch (c) {
-    case Command::settings: case Command::resolution: case Command::fps: case Command::cursor: case Command::apply: case Command::cancel: break;
     case Command::none: menu_paint(); return;  // (Quit asked once: the entry shows the question)
     case Command::resume: close_menu("Resume"); return;
     case Command::save:
@@ -1743,7 +1736,6 @@ void menu_command(quickmenu::Command c, int step) {
         request_quick(ps2::QuickKey::load);
         return;
     case Command::look: cycle_look(step); break;
-    case Command::render_percent: case Command::aspect: break; // owned by the settings page, never keys.ini
     case Command::sharp_2d:
         if (g_sharp_locked) {
             set_notice("Text and menus are set by PS2_SHARP_2D; remove it to choose here");
@@ -1755,7 +1747,6 @@ void menu_command(quickmenu::Command c, int step) {
         set_notice(std::string("Text and menus: ") + keymap::sharp_2d_word(g_sharp_next) + (g_sharp_next == g_sharp_now ? "" : ", used when the game starts the next time"));
         std::fprintf(stderr, "[menu] 2D art %s for the next start (this run: %s)\n", keymap::sharp_2d_word(g_sharp_next), keymap::sharp_2d_word(g_sharp_now));
         break;
-    case Command::fullscreen: toggle_fullscreen(); break;
     case Command::change_keys: g_key_note.clear(); break;  // (the menu has switched to its keys page)
     case Command::key_edit: g_key_note.clear(); break;     // (the highlighted line waits for a key now)
     case Command::key_save: {
@@ -1825,7 +1816,6 @@ void native_menu_action(const at1_host_input::RoutedAction &action) {
     case A::confirm:if(!action.repeat)menu_command(g_menu.choose(),1);break;
     case A::cancel:
         if(action.repeat)break;
-        if(g_menu.on_settings_page()&&!g_settings.cancel(set_player_video)){menu_paint();break;}
         if(g_menu.back())menu_paint();else close_menu("native cancel action");
         break;
     case A::help:if(!action.repeat)menu_command(quickmenu::Command::keys,1);break;
@@ -1872,17 +1862,9 @@ bool menu_event(const SDL_Event &e) {
     if(e.type==SDL_CONTROLLERBUTTONDOWN||e.type==SDL_CONTROLLERBUTTONUP||e.type==SDL_CONTROLLERAXISMOTION) {
         const auto id=e.type==SDL_CONTROLLERAXISMOTION?e.caxis.which:e.cbutton.which;
         const bool owned=(g_pads[0]&&SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0]))==id);
-        if(!owned)return g_menu.is_open();
+        if(!owned || g_connection_gate[0].blocked())return g_menu.is_open();
     }
     if (!g_menu.is_open()) {
-        if(g_player_access&&g_note_text.empty()&&e.type==SDL_MOUSEBUTTONDOWN&&e.button.button==SDL_BUTTON_LEFT) {
-            int x=0,y=0,ww=1,wh=1,pw=0,ph=0;
-            if(!desktop_input::mouse_event_position(e,g_window,x,y))return false;
-            SDL_GetWindowSize(g_window,&ww,&wh);window_pixels(pw,ph);
-            x=x*pw/std::max(ww,1);y=y*ph/std::max(wh,1);
-            const auto &p=g_menu_picture;
-            if(x>=p.x&&x<p.x+p.width&&y>=p.y&&y<p.y+p.height){open_menu("visible PC settings entry",true);return true;}
-        }
         if (e.type == SDL_KEYDOWN && !e.key.repeat && is_menu_key(e.key.keysym.scancode)) {
             queue(A::menu);
             return true;
@@ -1938,7 +1920,7 @@ bool menu_event(const SDL_Event &e) {
                 request_quick(ps2::QuickKey::report);
             }
             break;
-        case SDL_SCANCODE_F11: if (!e.key.repeat) menu_command(Command::fullscreen, 1); break;
+        case SDL_SCANCODE_F11: if (!e.key.repeat) { toggle_fullscreen(); menu_paint(); } break;
         default:
             if (!e.key.repeat && is_help_key(k)) queue(A::help);
             break;
@@ -2083,9 +2065,6 @@ void poll() {
         for(auto &buttons:g_pad_buttons)buttons.suppress();
         revoke_gameplay_actions();
     } else g_desktop.set_focus(focused);
-    if(g_player_root_pending&&ps2::picture_frame()) {
-        g_player_root_pending=false;open_menu("public in-window PC root",true);
-    }
     const bool reverted=g_settings.tick(SDL_GetTicks(),g_desktop.focused(),set_player_video);
     service_system_settings();
     const int remaining=g_settings.remaining(SDL_GetTicks());
@@ -2119,7 +2098,7 @@ void poll() {
             ps2::halt("window closed");
             close_menu("the window was closed");  // a game that waits for the menu must go on to see the halt
         }
-        const auto cursor_pad = g_pads[0] ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0])) : -1;
+        const auto cursor_pad = g_pads[0] && !g_connection_gate[0].blocked() ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0])) : -1;
         g_cursor.event(e, SDL_GetWindowID(g_window), g_desktop.focused(), cursor_pad);
         controller_button_event(e, g_controls_capture<0 && !g_menu.is_open() && (g_desktop.focused() || !g_script.empty()));
         const bool menu_owned = system_controls_event(e) || menu_event(e);
@@ -2139,7 +2118,7 @@ void poll() {
         if(e.type==SDL_CONTROLLERAXISMOTION) {
             (void)g_desktop.sample(ps2::frames_run());
             g_input_activity.motion(e, pad_id, pad_family,
-                !g_menu.is_open() && !g_port_gate[0].blocked() && (g_desktop.focused() || (!g_script.empty() && !desktop_input::desktop_event(e))));
+                !g_menu.is_open() && !g_port_gate[0].blocked() && !g_connection_gate[0].blocked() && (g_desktop.focused() || (!g_script.empty() && !desktop_input::desktop_event(e))));
         }
         drain_native_actions();
         if (keyboard_policy::host_keydown(e, SDL_GetWindowID(g_window), g_desktop.focused()) && e.key.keysym.scancode == SDL_SCANCODE_F11) toggle_fullscreen();
@@ -2919,8 +2898,6 @@ bool open_window(bool fullscreen) {
         }
     }catch(const std::exception &e){std::fprintf(stderr,"[settings] %s\n",e.what());return false;}
     if (!g_settings.path.empty()) load_pc_settings_text(g_settings.path);
-    g_player_access=ps2::os::env("PS2_PLAYER_MENU")=="1";
-    g_player_root_pending=g_player_access;
 
     const std::string script = ps2::os::env("PS2_PAD_SCRIPT"), pad_log = ps2::os::env("PS2_PAD_LOG"), no_beep = ps2::os::env("PS2_NO_BEEP");
     g_beep_on = no_beep.empty() || no_beep == "0";
@@ -2951,11 +2928,6 @@ bool open_window(bool fullscreen) {
     if (!ps2::native_video::render_percent(std::getenv("PS2_RENDER_PERCENT"),g_settings.current.render_percent) ||
         !g_settings.current.render_percent) {
         std::fprintf(stderr,"[video] PS2_RENDER_PERCENT must be 50, 75, 100, 125, 150 or 200\n");return false;
-    }
-    // The picture pace (ps2/pace.hpp): the 'pace' line of keys.ini, unless PS2_PACE is set. The runtime reads it at boot, after this.
-    if (!g_keys.pace.empty() && ps2::os::env("PS2_PACE").empty()) {
-        ps2::os::set_env("PS2_PACE", g_keys.pace);
-        ps2::os::set_env("PS2_PACE_FROM", g_keys_path);
     }
     g_settings.draft=g_settings.current;g_live_video=g_settings.current;
     // the 2D art filter the same way: PS2_SHARP_2D, else the 'sharp_2d' line of keys.ini, else sharp (gpu.cpp reads it at its start)
@@ -3069,7 +3041,6 @@ bool open_window(bool fullscreen) {
     g_notice_until = SDL_GetTicks() + 30000;
     refresh_title();
     refresh_cursor();
-    if(g_player_access)menu_paint(false);
     reset_system_settings();
     ps2::at1_system_menu::host_publish(system_settings_view());
     return true;
@@ -3230,9 +3201,6 @@ int run_window(const std::function<int()> &emulate) {
                  g_scheduled_gpu ? "independent WebGPU deadline" : "source-bound capture");
     if (!threads) {
         ps2::g_options.on_vblank = on_vblank;
-        // The game runs on this thread, so while it waits for a live translation (15 to 35 s) it must still take the window's messages, or
-        // Windows marks the window "not responding" and ends the program when it is clicked (ee_live.cpp, while_pumping).
-        ps2::g_options.keep_alive = [] { poll(); };
         int result = emulate();
         if (!write_closing_native_snapshot() && result == 0) result = 1;
         finish_audio();

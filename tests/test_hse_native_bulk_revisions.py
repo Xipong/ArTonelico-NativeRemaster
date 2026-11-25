@@ -12,16 +12,19 @@ def test_native_bulk(tmp_path):
         parts.append(source)
     cpp=tmp_path/'test.cpp';cpp.write_text(r'''
 #include "at1_hse_write_revisions.hpp"
+#include "at1_native_lzr.hpp"
 #include <array>
 #include <cassert>
 #include <cstring>
 #include <cstdint>
 namespace ps2 {
 constexpr unsigned kRamSize=32u<<20;unsigned char g_ram[kRamSize]{};bool g_watch_on=false,observe=false;
-union Register{std::uint8_t b[16];std::uint32_t w[4];std::uint64_t d[2];std::int64_t sd[2];};
-struct Cpu{Register r[32]{};int budget{};};
 at1::hse_write_revisions::Ledger revisions;
 namespace scene_registry_revision{void written(unsigned a,unsigned n){if(observe)revisions.written(a,n);}}
+bool preempt(Cpu &){return false;}
+std::uint8_t ld8(unsigned a){return g_ram[a];}
+std::uint32_t ld32(unsigned a){std::uint32_t v;std::memcpy(&v,g_ram+a,4);return v;}
+void st8(unsigned a,std::uint8_t v){scene_registry_revision::written(a,1);g_ram[a]=v;}
 }
 '''+ '\n'.join(parts)+r'''
 int main(){using namespace ps2;using at1::hse_write_revisions::Stamp;Stamp stamp;constexpr unsigned dst=0x1800000,src=0x10000,sp=0x20000,out=0x30000;
@@ -41,5 +44,5 @@ int main(){using namespace ps2;using at1::hse_write_revisions::Stamp;Stamp stamp
  c=setup();g_ram[src+17+7]=3;arm();assert(!at1_native_lzr::decode_tokens(c)&&revisions.unchanged(stamp)); // invalid zero-distance backref: preflight refuses before ANY writes.
 }
 ''')
-    exe=tmp_path/'test';subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),str(cpp),'-o',str(exe)],check=True)
+    exe=tmp_path/'test';subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(cpp),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})

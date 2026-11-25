@@ -69,4 +69,4 @@ def test_delivery():
     assert source.count('at1_hse_dma_hooks::observe_dma(')==1
     case=source[source.index('    case 2: {'):source.index('    case 9:',source.index('    case 2: {'))]
     assert case.index('at1_hse_dma_hooks::observe_dma')<case.index('gif::transfer_native')
-    assert '(g_ch[2].chcr&0xdu)==1u,ee::live::has_loaded_libraries()' in case
+    assert '(g_ch[2].chcr&0xdu)==1u,false' in case

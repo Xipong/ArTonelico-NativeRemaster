@@ -16,7 +16,7 @@ int open(const std::string &path, std::uint32_t flags);
 int close(int fd);
 int read(int fd, std::uint8_t *out, std::uint32_t size);
 // Stage an exact native file request before publishing to its sink.
-// nullopt leaves the fd/sink untouched when this source needs the legacy path.
+// nullopt leaves the fd/sink untouched for an in-memory ROM response.
 // Errors/EOF resolve normally; native read failures publish nothing and retain the fd position.
 std::optional<int> read_native(int fd, std::uint32_t size, const disc::ByteSink &sink);
 int write(int fd, const std::uint8_t *data, std::uint32_t size);

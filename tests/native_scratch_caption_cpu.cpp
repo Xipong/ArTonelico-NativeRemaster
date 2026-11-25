@@ -48,7 +48,6 @@ Session &session(){static Session s;return s;}
 // This leaf fixture has no active System page; its canonical UI observer is inert.
 namespace ps2::at1_system_menu { void observe_root_sprite(Cpu &,const PageBinding &){} }
 constexpr ps2::at1_system_menu::PageBinding at1_system_page_binding{};
-namespace ps2::ee::live { bool enabled=false;bool has_loaded_libraries(){return enabled;} }
 namespace ps2::gif {
 std::vector<std::uint8_t> last_bytes;unsigned deliveries=0,native_deliveries=0;
 at1::native_packets::Message last_message;
@@ -102,8 +101,8 @@ int main(int argc,char**argv){try{
  for(unsigned widget:{0x4a39a8u,0x4a2da8u,0x4a2f58u}){
   const bool command=widget==0x4a39a8;const unsigned count=command?10:8;
   put(outer+2272,std::uint64_t(command?0x2ba510:0x2b8d70));put(outer+(command?2312:2296),std::uint64_t(command?0x1cf1d0:0x2b9264));
-  for(unsigned i=0;i<count;++i)for(unsigned bank=0;bank<2;++bank)for(unsigned mode=0;mode<8;++mode)for(unsigned batched=0;batched<3;++batched){
-   ++cases;at1::native_packets::reset();ee::live::enabled=mode==7;const unsigned base=kScratchpadBase+bank*8192;
+  for(unsigned i=0;i<count;++i)for(unsigned bank=0;bank<2;++bank)for(unsigned mode=0;mode<7;++mode)for(unsigned batched=0;batched<3;++batched){
+   ++cases;at1::native_packets::reset();const unsigned base=kScratchpadBase+bank*8192;
    put(widget+8,std::uint16_t(i));const unsigned sprite=ld32(widget)+20*i;const unsigned slot=0xadeae0+unsigned(ld16(sprite))*320;
    put(slot,std::int32_t(64));put(slot+16,std::uint16_t(0));put(slot+26,std::uint16_t(64));put(slot+32,0x123400ull);
    put(ctx,base);put(ctx+4,base);put(ctx+48,0u);put(ctx+64,bank);put(ctx+100,0);
@@ -154,7 +153,7 @@ int main(int argc,char**argv){try{
  // original flush owner call, not one flush per label. Resource helpers and
  // packet production remain the actual retail bodies on both sides.
  for(unsigned bank=0;bank<2;++bank){
-  ++cases;at1::native_packets::reset();ee::live::enabled=false;
+  ++cases;at1::native_packets::reset();
   const unsigned base=kScratchpadBase+bank*8192;
   put(ctx,base);put(ctx+4,base);put(ctx+48,0u);put(ctx+64,bank);put(ctx+100,0);
   std::memcpy(before.data(),g_ram,kRamSize);std::memcpy(before_spr.data(),g_spr,kScratchpadSize);
@@ -194,7 +193,7 @@ int main(int argc,char**argv){try{
                       Extra{0x4a2da8,64,18,0x2b8d70,true}, Extra{0x4a2f58,64,18,0x2b8d70,true}}) {
   for(bool wide : {false,true}) {
    if(wide && !e.party) continue;
-   ++cases; at1::native_packets::reset(); ee::live::enabled=false; at1_widescreen::wide_party=wide;
+   ++cases; at1::native_packets::reset();  at1_widescreen::wide_party=wide;
    const auto base=kScratchpadBase+8192;
    put(ctx,base);put(ctx+4,base);put(ctx+48,0u);put(ctx+64,1u);put(ctx+100,0);
    put(at1_texture_label_binding.global_pointer-32400+4,0x80002000u);

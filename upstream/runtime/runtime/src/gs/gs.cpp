@@ -15,13 +15,13 @@
 #include "at1_widescreen.hpp"
 #include "at1_system_menu.hpp"
 #include "at1_caption_transport.hpp"
+#include "at1_battle_numbers.hpp"
 #include "at1_window_ui.hpp"
 
 #include "gif.hpp"
 #include "queue.hpp"
 #include "authored_scene.hpp"
 #include "battle_particle_ordered.hpp"
-#include "native_text_queue.hpp"
 #include "../hw.hpp"
 #include "../kernel.hpp"
 #ifdef PS2_GPU
@@ -94,6 +94,7 @@ enum class NewGameOp { none, begin, finish, pair_begin, pair_finish, pair_cancel
 struct NativeUiRequest : std::enable_shared_from_this<NativeUiRequest> {
     const at1::native_ui::Canvas *canvas = nullptr;
     const at1::window_ui::Canvas *window = nullptr;
+    const at1::battle_numbers::Draw *numbers = nullptr;
     const at1_title_backdrop::Plan *title = nullptr;
     std::uint64_t title_id{};
     TitleOp title_op{};
@@ -108,7 +109,7 @@ struct NativeUiRequest : std::enable_shared_from_this<NativeUiRequest> {
     bool accepted = false;
 };
 std::uint64_t g_native_ui_accepted = 0, g_native_ui_refused = 0;
-std::uint64_t g_native_packets_rendered = 0;
+std::uint64_t g_native_packets_rendered = 0, g_native_prompts_rendered = 0;
 bool native_sprite_ready();
 #ifdef PS2_GPU
 // Only the synchronous, prevalidated replay sets this. No queued work can
@@ -654,6 +655,30 @@ bool render_fmv(NativeUiRequest &request, bool transfer_blocked) {
 
 void retire_native_sprite(const at1::native_ui::Canvas &canvas);
 void retire_native_texture(const at1::native_ui::Canvas &canvas);
+void retire_battle_numbers(const at1::battle_numbers::Draw &draw);
+bool render_battle_numbers(const at1::battle_numbers::Draw &draw) {
+    if (!native_sprite_ready() || !gif::native_ui_render_ready()) return false;
+#ifdef PS2_GPU
+    if (!gpu::draw_battle_numbers(g_state,draw)) return false;
+    retire_battle_numbers(draw);
+    return true;
+#else
+    (void)draw;return false;
+#endif
+}
+bool submit_battle_numbers(const at1::battle_numbers::Draw &draw) {
+    if (!queue::vu_active() && !gif::native_ui_transfer_ready()) return false;
+    if (!queue::active()) return render_battle_numbers(draw);
+    if (queue::role()!=queue::Role::Emulation) return false;
+    auto request=std::make_shared<NativeUiRequest>();
+    request->numbers=&draw;
+    const auto pointer=reinterpret_cast<std::uintptr_t>(request.get());
+    queue::post(queue::kNativeUi,0,0,&pointer,sizeof pointer);
+    queue::outbox().flush();
+    for (auto done=request->done.load(std::memory_order_acquire);!done;done=request->done.load(std::memory_order_acquire))
+        queue::wait(request->done,done);
+    return request->accepted;
+}
 bool render_native_ui(const at1::native_ui::Canvas &canvas) {
     if ((canvas.sprite_state || canvas.textured_state) && !native_sprite_ready()) return false;
     bool accepted = false;
@@ -672,11 +697,19 @@ bool render_native_ui(const at1::native_ui::Canvas &canvas) {
     }
     return accepted;
 }
-bool consume_native_packet(std::uint64_t token,std::span<const std::uint8_t,80> packet) {
+bool consume_native_packet(std::uint64_t token,std::span<const std::uint8_t> packet) {
     at1::native_ui::Canvas canvas;
     if (!at1::native_packets::take(token,packet,canvas)) return false;
-    at1::native_packets::taken_count.fetch_add(1,std::memory_order_relaxed);
+    if(!canvas.sprite_state)at1::native_packets::taken_count.fetch_add(1,std::memory_order_relaxed);
 #ifdef PS2_GPU
+    if (canvas.sprite_state) {
+        if (!native_sprite_ready() || !gif::native_packet_render_ready(true) ||
+            !gpu::draw_native_ui(g_state,canvas))return false;
+        retire_native_sprite(canvas);
+        ++g_native_ui_accepted;
+        if (!g_native_prompts_rendered++) std::fprintf(stderr,"[at1-native-ui] scratch DMA prompt consumed on GPU\n");
+        return true;
+    }
     // Diagnose the actual immutable-DMA consumer, not only the standalone UI
     // lane. One line per fixed reason per process, with no heap or log flood.
     const auto refused = [&](const char *reason) {
@@ -697,7 +730,7 @@ bool consume_native_packet(std::uint64_t token,std::span<const std::uint8_t,80> 
     };
     if (!canvas.textured_state) return refused("missing-source-texture-state");
     if (!native_sprite_ready()) return refused("gs-sequence-or-tracing");
-    if (!gif::native_packet_render_ready()) return refused("gif-path-not-ready");
+    if (!gif::native_packet_render_ready(false)) return refused("gif-path-not-ready");
     const char *reason=nullptr;
     if (!gpu::draw_native_ui(g_state,canvas,&reason)) return refused(reason ? reason : "gpu-refused");
     retire_native_texture(canvas);
@@ -1171,6 +1204,7 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     if (!gpu::init(gpu::Mode::primary, target ? &surface_target : nullptr))
         throw std::runtime_error("native GPU initialization failed; no alternate renderer is installed");
     at1::native_ui::install(submit_native_ui, at1_system_menu::rasterize_pc_glyph);
+    at1::battle_numbers::submitter.store(submit_battle_numbers,std::memory_order_release);
     at1::hud_packets::frame_provider.store(+[]()->std::uint64_t {
         const auto frame=frame_count();return frame==UINT64_MAX?0:frame+1;
     },std::memory_order_release);
@@ -2100,7 +2134,8 @@ static void write_packed_generic(std::uint32_t reg, const Reg128 &q);
 
 // The native renderer replaces pixels, not persistent GS register/vertex state.
 // Trace modes keep the original packet so register and primitive trace ordering
-// is never approximated. No allocation or guest callback occurs after commit.
+// is never approximated. Retirement cannot refuse or call back into the guest;
+// a fatal renderer/CLUT allocation failure must not replay the original draw.
 namespace {
 bool native_sprite_ready() { return !g_gsseq && !trace::g_any; }
 void retire_native_sprite(const at1::native_ui::Canvas &canvas) {
@@ -2136,6 +2171,33 @@ void retire_native_texture(const at1::native_ui::Canvas &canvas) {
     g_writes[0x0d] -= 2;
     g_writes[0x05] += 2;
     ++g_primitives;
+}
+void retire_battle_numbers(const at1::battle_numbers::Draw &draw) {
+    // Distinct source packets, in list order. Only XYZ kicks are suppressed:
+    // ALPHA, PRIM, TEX0/CLD, RGBAQ, NOP, Q boundaries and vertex queues retain
+    // their real owners. A sign's NOP follows its vertices. The numeric
+    // header has NREG=3: its fourth word is padding, never a NOP write.
+    for (unsigned i=0;i<draw.run_count;++i) {
+        const auto &run=draw.runs[i];
+        if (run.numeric) {
+            g_state.q=1.f;
+            write(0x42,0x44);
+        }
+        g_state.q=1.f;
+        write(0x00,0x156);
+        write(0x06,run.tex0);
+        write(0x01,run.rgbaq);
+        if (run.numeric) g_state.q=1.f;
+        for (unsigned j=0;j<run.count;++j) {
+            const auto &s=run.sprites[j];
+            write(0x03,s.uv0);write(0x0d,s.xyz0);
+            write(0x03,s.uv1);write(0x0d,s.xyz1);
+        }
+        if (!run.numeric) write(0x0f,0);
+        g_writes[0x0d]-=2*run.count;
+        g_writes[0x05]+=2*run.count;
+        g_primitives+=run.count;
+    }
 }
 }
 
@@ -2552,11 +2614,6 @@ void flush_and_wait() {
 void start_thread() {
     const char *mb = std::getenv("PS2_GS_RING_MB");
     queue::render().start((mb && std::atoi(mb) > 0 ? static_cast<std::size_t>(std::atoi(mb)) : 8u) << 20);
-#ifdef PS2_GPU
-    // Only ink already owned by the native painter uses this offer. A draw
-    // deciding whether to suppress the original must obtain a render receipt.
-    at1::native_ui::queue_ink.store(native_text_queue::offer, std::memory_order_release);
-#endif
 }
 
 std::uint32_t g_present_frame = 0;
@@ -2895,13 +2952,6 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         case queue::kState:
             if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
             serve_state(payload); break;
-        case queue::kNativeText: {
-            if (at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
-            (void)native_text_queue::consume(h, payload, [](const auto &canvas) {
-                (void)render_native_ui(canvas);
-            });
-            break;
-        }
         case queue::kAuthoredBand:
 #ifdef PS2_GPU
             consume_authored_band(h,payload);
@@ -2922,7 +2972,8 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             } else {
                 if (request->title_op == TitleOp::none && at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
                 request->accepted = request->title_op != TitleOp::none ? render_title(*request, h.arg0 != 0) :
-                    !h.arg0 && (request->window ? render_window_ui(*request->window) : render_native_ui(*request->canvas));
+                    !h.arg0 && (request->numbers ? render_battle_numbers(*request->numbers) :
+                        request->window ? render_window_ui(*request->window) : render_native_ui(*request->canvas));
             }
             request->done.store(1, std::memory_order_release);
             queue::notify(request->done);

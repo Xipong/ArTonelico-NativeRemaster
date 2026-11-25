@@ -27,9 +27,9 @@ void load_clut(std::uint64_t tex0,std::uint64_t texclut){++palette_reads;last_te
 #define PS2_GPU
 #include "native_caption_retire.inc"
 std::uint64_t g_native_ui_accepted=0,g_native_ui_refused=0;
-std::uint64_t g_native_packets_rendered=0;
+std::uint64_t g_native_packets_rendered=0,g_native_prompts_rendered=0;
 namespace external { bool selected(){return false;} }
-namespace gif { bool native_ui_render_ready(){return true;} bool native_packet_render_ready(){return true;} }
+namespace gif { bool native_ui_render_ready(){return true;} bool native_packet_render_ready(bool){return true;} }
 namespace gpu {
 bool accepted=true,validate_bridge=false;unsigned calls=0;State before{};
 std::vector<State> ordered_before;unsigned ordered_index=0;

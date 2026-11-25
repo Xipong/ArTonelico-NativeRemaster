@@ -19,6 +19,11 @@
 
 namespace ps2::os {
 
+#ifdef PS2_SAVE_FILES_TEST
+// Defined by ps2savetest only. The player has no fault-injection switch.
+void cut_before_publish_for_test();
+#endif
+
 namespace {
 
 #ifdef _WIN32
@@ -58,6 +63,42 @@ bool move_replacing(const std::string &from, const std::string &to, std::string 
     }
     return true;
 #endif
+}
+
+bool replace_file(const std::string &target, const void *data, std::size_t size, std::string *why) {
+    const std::string temp = target + ".tmp";
+    std::FILE *f = open(temp, "wb");
+    if (!f) {
+        if (why) *why = "cannot create " + temp;
+        return false;
+    }
+    bool ok = size == 0 || std::fwrite(data, 1, size, f) == size;
+    ok = std::fflush(f) == 0 && ok;
+#ifdef _WIN32
+    ok = _commit(_fileno(f)) == 0 && ok;
+#else
+    ok = fsync(fileno(f)) == 0 && ok;
+#endif
+    ok = std::fclose(f) == 0 && ok;
+    std::error_code error;
+    if (!ok) {
+        if (why) *why = "cannot write " + temp + " (is the disk full?)";
+        std::filesystem::remove(path(temp), error);
+        return false;
+    }
+#ifdef PS2_SAVE_FILES_TEST
+    cut_before_publish_for_test();
+#endif
+    // On Windows a virus scanner often opens a file that was just written for a moment, and the rename then fails with "the file
+    // is used by another process" (seen with a 45 MB save state); it is tried again for up to a second.
+    std::string failed;
+    for (int attempt = 0; attempt < 20; ++attempt) {
+        if (attempt) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        if (move_replacing(temp, target, &failed)) return true;
+    }
+    if (why) *why = "cannot replace " + target + ": " + failed;
+    std::filesystem::remove(path(temp), error);
+    return false;
 }
 
 bool path_without_links(const std::filesystem::path &target) {
@@ -124,7 +165,9 @@ bool create_file_once(const std::filesystem::path &target, const void *data, std
     bool published = false;
     if (!ok) why = "cannot write and sync the new card image";
     else {
-        if (!env("PS2_TEST_CUT_BEFORE_RENAME").empty()) std::_Exit(3);
+#ifdef PS2_SAVE_FILES_TEST
+        cut_before_publish_for_test();
+#endif
 #ifdef _WIN32
         // Deliberately omit REPLACE_EXISTING and COPY_ALLOWED.
         if (MoveFileExW(temp.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH)) return true;

@@ -8,7 +8,6 @@
 #include "hw.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
-#include "ps2/ee_live.hpp"
 #include "at1_caption_transport.hpp"
 #include "at1_scene_provenance.hpp"
 #include "at1_scene_capture.hpp"
@@ -116,7 +115,7 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     case 0: vif::transfer(0, data, qwc); break;
     case 1:
         if(at1::model_transport::sender.running()) model_marker(at1::model_transport::sender.payload(address,{data,bytes}));
-        if (qwc == 7 && (g_ch[1].chcr & 0xdu) == 1u && !ee::live::has_loaded_libraries()) {
+        if (qwc == 7 && (g_ch[1].chcr & 0xdu) == 1u) {
             const auto slice = gs::at1_new_game_transition::SetupDma::current({data,bytes});
             if (slice) {
                 vif::transfer_capture_setup(data, *slice);
@@ -130,24 +129,25 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
         bool ordinary=false;
 #endif
         const auto deliver_gif = [&](const std::uint8_t *data, std::span<const at1_scene_capture::hse_gif::Claim> hse = {}) {
-            const auto fringe=q38_source::take(address,{data,bytes},(g_ch[2].chcr&0xdu)==1u && !ee::live::has_loaded_libraries());
+            const auto fringe=q38_source::take(address,{data,bytes},(g_ch[2].chcr&0xdu)==1u);
             // Observe only value-owned ranges in the pinned HSE flush scope. This
             // does not change the ordinary GIF route or confer scene permission.
-            if(at1_hse_dma_hooks::active) at1_hse_dma_hooks::observe_dma(address,{data,bytes},(g_ch[2].chcr&0xdu)==1u,ee::live::has_loaded_libraries());
+            if(at1_hse_dma_hooks::active) at1_hse_dma_hooks::observe_dma(address,{data,bytes},(g_ch[2].chcr&0xdu)==1u,false);
             std::optional<at1_scene_provenance::Message> scene;
             if(at1_scene_provenance::enabled.load(std::memory_order_relaxed)){
                 scene.emplace();
-                if(!at1_scene_provenance::observe_dma(address,std::span<const std::uint8_t>(data,std::size_t(qwc)*16),ee::live::has_loaded_libraries(),&*scene))scene.reset();
+                if(!at1_scene_provenance::observe_dma(address,std::span<const std::uint8_t>(data,std::size_t(qwc)*16),false,&*scene))scene.reset();
             }
-            if (ee::live::has_loaded_libraries()) {
-                at1::native_packets::discard_pending();
-            } else if (qwc && qwc<=512 && (address==0x80000000u || address==0x80002000u)) {
+            if (qwc && qwc<=512 && (address==0x80000000u || address==0x80002000u)) {
                 // Seal makes its own bank terminal, even when no claim matches.
                 const auto offset=address & 0x3fffu;
                 if (at1::native_packets::has_staged(offset)) {
                     at1::native_packets::Message message;
                     if (at1::native_packets::seal(offset, {data,bytes}, message)) {
-                        if (message.claim_count) at1::native_packets::sealed_count.fetch_add(message.claim_count,std::memory_order_relaxed);
+                        unsigned captions=0;
+                        for(unsigned i=0;i<message.claim_count;++i)
+                            captions+=load<std::uint64_t>(message.packet.data()+message.claims[i].offset+8)==at1::native_packets::caption_regs;
+                        if(captions)at1::native_packets::sealed_count.fetch_add(captions,std::memory_order_relaxed);
                         gif::transfer_native(message);
                         return;
                     }
@@ -160,7 +160,7 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
             // Their earlier branches retire this diagnostic join, never post twice.
             if (address<kRamSize && address<atlas_dma::high && std::uint64_t(address)+bytes>atlas_dma::low) {
                 atlas_dma::Message atlas{};
-                const bool normal=(g_ch[2].chcr&0xdu)==1u && !ee::live::has_loaded_libraries();
+                const bool normal=(g_ch[2].chcr&0xdu)==1u;
                 if (atlas_dma::seal(address,{data,bytes},normal,atlas)) {
                     gif::transfer_atlas(atlas);
                     return;
@@ -169,18 +169,18 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
             if (scene) gif::transfer_scene(*scene);
             else if (!hse.empty()) gif::transfer_hse(data,qwc,hse);
             else if (fringe.invocation) gif::transfer_q38(data,qwc,fringe);
-            else if ((g_ch[2].chcr&0xdu)!=1u || ee::live::has_loaded_libraries() || !gif::authored_path3_boundary() ||
+            else if ((g_ch[2].chcr&0xdu)!=1u || !gif::authored_path3_boundary() ||
                 !at1_battle_particle_ingress::deliver_ordered(address,{data,bytes},
                     [](const std::uint8_t *chunk,std::uint32_t count) { gif::transfer(3,chunk,count); })) {
                 gif::transfer(3, data, qwc);
 #ifdef AT1_HSE_SHADOW
-                ordinary=(g_ch[2].chcr&0xdu)==1u && !ee::live::has_loaded_libraries();
+                ordinary=(g_ch[2].chcr&0xdu)==1u;
 #endif
             }
         };
         if (at1_scene_capture::enabled.load(std::memory_order_relaxed) && at1_scene_capture::frame_number)
             at1_scene_capture::battle_hse.transfer(address, {data,bytes}, (g_ch[2].chcr&0xdu)==1u,
-                ee::live::has_loaded_libraries(), at1_scene_capture::frame_number(), deliver_gif);
+                false, at1_scene_capture::frame_number(), deliver_gif);
         else
             deliver_gif(data);
 #ifdef AT1_HSE_SHADOW

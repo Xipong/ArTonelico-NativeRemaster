@@ -5,8 +5,6 @@
 #include "ps2/os.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
-#include "ps2/ee_live.hpp"
-#include "ps2/vu_live.hpp"
 #include "at1_text_overlay.hpp"
 #include "at1_text_bootstrap.hpp"
 #include "at1_ui_text.hpp"
@@ -136,7 +134,7 @@ int usage() {
                  "              [--disc disc.at1layout] [--memcard card.ps2] [--pal | --ntsc] [--trace-syscalls] [--trace-io] [--trace-threads]\n"
                  "              [--trace-iop] [--trace-iop-hle] [--frames-dir dir] [--frame-every n] [--frame-at n]...\n"
                  "              [--press frame:button[+button][:frames]]... [--window] [--fullscreen]\n"
-                 "              [--save-state frame:file] [--load-state file|newest] [--quick-dir dir] [--widescreen] [--skip-title-opening] [--patches file]\n"
+                 "              [--save-state frame:file] [--load-state file|newest] [--quick-dir dir] [--widescreen] [--skip-title-opening]\n"
                  "              [--record file] [--no-record] [--replay file [--replay-continue]] [--rtc seconds] [--game-dir dir]\n");
     return 2;
 }
@@ -703,9 +701,6 @@ static int run_game(int argc, char **argv) {
             ps2::g_options.language = language_number(argv[++i]);
             if (!ps2::g_options.language) return usage();
         }
-        else if (a == "--patches" && i + 1 < argc) {
-            if (!ps2::load_patches(argv[++i])) return usage();
-        }
         else if (a == "--trace-io") ps2::g_options.trace_io = true;
         else if (a == "--trace-threads") ps2::g_options.trace_threads = true;
         else if (a == "--disc" && i + 1 < argc) {
@@ -842,30 +837,8 @@ static int run_game(int argc, char **argv) {
     if (window) boot_mark("window-ready");
     if (window) ps2::crash::enter_thread(ps2::crash::Thread::Gpu);  // this thread shows the pictures from now on
 #endif
-    // Vector programs the build does not know are compiled in the background while the game runs (docs/vu-live.md). On in a window,
-    // off in headless runs unless PS2_VU_LIVE asks: PS2_VU_LIVE=1 (or a folder for the compiled libraries), PS2_VU_LIVE=0 switches it off.
-    // The libraries go next to the game: the game folder that port.sh made (the one with the vu1 folder), else the program's own folder.
-    {
-        const std::string setting = ps2::os::env("PS2_VU_LIVE");
-        if (setting != "0" && setting != "off" && (window || !setting.empty())) {
-            std::string cache = setting == "1" || setting == "on" ? std::string() : setting;
-            if (cache.empty()) cache = ps2::os::utf8(data_dir / "vu1-live");
-            ps2::vu::live::start(cache);
-        }
-    }
     register_generated_code();
     register_generated_vu();
-    // Main processor code the build does not know (code a game copies into a window while it runs) is translated and compiled on the
-    // spot, the game waiting (docs/ee-live.md). On in a window, off in headless runs unless PS2_EE_LIVE asks (a headless run is how
-    // port.sh explores, and it wants the stop): PS2_EE_LIVE=1 (or a folder for the compiled libraries), PS2_EE_LIVE=0 switches it off.
-    // The libraries go next to the game like the vector programs'; entries.txt and overlays\ of the game folder get what was found.
-    {
-        const std::string setting = ps2::os::env("PS2_EE_LIVE");
-        if (setting != "0" && setting != "off" && (window || !setting.empty())) {
-            const std::string cache = setting.empty() || setting == "1" || setting == "on" ? ps2::os::utf8(data_dir / "ee-live") : setting;
-            ps2::ee::live::start(program, cache, ps2::os::utf8(game_dir));
-        }
-    }
     const auto emulate = [&]() -> int {
         boot_mark("graphics-ready");
         ps2::crash::enter_thread(ps2::crash::Thread::Game);  // the emulation thread (named again in ps2::run, the same name)
@@ -887,7 +860,7 @@ static int run_game(int argc, char **argv) {
             std::fprintf(stderr, "cannot load %s\n", program.c_str());
             return 1;
         }
-        // Segments are in EE RAM and live analysis owns its ELF bytes; release the host boot buffer.
+        // Segments are in EE RAM; retain this buffer until the native source checks finish.
         std::string text_error;
         // supports_elf computes SHA-256 over THIS loaded byte buffer. Its true
         // result proves that the computed digest equals the pinned retail value;
@@ -1082,15 +1055,14 @@ static int run_game(int argc, char **argv) {
                 return 2;
             }
             std::fprintf(stderr, "[at1-wide] native Hor+ view enabled; original camera matrices and source data remain unchanged\n");
-        } else if (window && opening_cold && ps2::disc::is_native_data()) {
+        } else if (window && opening_cold) {
             // The authored field HUD is a window layer even in classic 4:3.
             // Binding does not activate Hor+, its frame owner, or GS edits.
             if (!ps2::at1_widescreen::session().bind_encounter_cold_boot(loaded_bytes, text_error))
                 std::fprintf(stderr, "[at1-encounter-source] classic startup fallback: %s\n", text_error.c_str());
         }
-        // Bundled direct-ELF boot still owns a real logical disc. Bind text/UI/
-        // names to the SAME loaded ELF bytes and its open RPK, not an extracted
-        // directory or a second ELF read.
+        // Bind text, UI and names to the already loaded ELF and the installed
+        // RPK, never to a separately extracted directory or a second ELF read.
         bool text_ok;
         if (text_prepare.valid()) {
             auto [ok, reason] = text_prepare.get();
@@ -1098,7 +1070,7 @@ static int run_game(int argc, char **argv) {
             if (!ok) text_error = std::move(reason);
         } else {
             boot_mark("text-bind-begin");
-            text_ok = ps2::at1_text::configure_from_environment(program, ps2::disc::is_native_data(), loaded_bytes, text_error);
+            text_ok = ps2::at1_text::configure_from_environment(loaded_bytes, text_error);
             boot_mark("text-bind-end");
         }
         if (!text_ok) {
@@ -1128,7 +1100,7 @@ static int run_game(int argc, char **argv) {
             ps2::record_begin_run();
         }
 #ifdef _WIN32
-        if (window && ps2::disc::is_native_data()) {
+        if (window) {
             ps2::at1_ui_text::prepare_label_font();
             ps2::at1_texture_labels::prepare_selected_catalog();
         }
@@ -1192,7 +1164,7 @@ static int run_game(int argc, char **argv) {
 #ifdef PS2_WINDOW
     if (window) {
 #ifdef _WIN32
-        if (ps2::disc::is_native_data() && load_path.empty() && ps2::g_options.replay_path.empty() && ps2::at1_text::requested()) {
+        if (load_path.empty() && ps2::g_options.replay_path.empty() && ps2::at1_text::requested()) {
             early_elf = boot_read.valid() ? boot_read.get() : read_boot();
             if (early_elf->error) {
                 std::fprintf(stderr, "[at1-wide] %s\n", early_elf->error);
@@ -1208,10 +1180,10 @@ static int run_game(int argc, char **argv) {
             }
             early_entry = entry;
             try {
-                text_prepare = std::async(std::launch::async, [&early_elf, &program, boot_mark] {
+                text_prepare = std::async(std::launch::async, [&early_elf, boot_mark] {
                     boot_mark("text-bind-begin");
                     std::string why;
-                    const bool ok = ps2::at1_text::configure_from_environment(program, true, early_elf->bytes, why);
+                    const bool ok = ps2::at1_text::configure_from_environment(early_elf->bytes, why);
                     boot_mark("text-bind-end");
                     return std::pair(ok, std::move(why));
                 });

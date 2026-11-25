@@ -426,6 +426,72 @@ void background(const Path &root) {
     const auto read=c.stats().dds_read_bytes;
     check(!c.lookup(f.c.request) && c.stats().dds_read_bytes==read,"corrupt background image retried");
 }
+void background_pressure(const Path &root) {
+    using namespace std::chrono_literals;
+    Fixture f(root);
+    constexpr std::size_t payload=256*256;
+    save(f.hd/(f.ka+".dds"),dds(0x51,256));
+    save(f.hd/(f.kb+".dds"),dds(0x52,256));
+    Consumer c(locate,payload);
+    c.configure(f.hd.string(),{},{},Consumer::UserHdLoading::background);
+    const auto await=[&](const auto &complete,const auto &frame) {
+        const auto deadline=std::chrono::steady_clock::now()+3s;
+        while (!complete() && std::chrono::steady_clock::now()<deadline) {
+            frame();
+            c.publish_ready();
+            std::this_thread::sleep_for(1ms);
+        }
+        check(complete(),"background pressure fixture exceeded its worker deadline");
+    };
+    f.a.feed(c);check(!c.lookup(f.a.request),"cold first image did not queue");
+    await([&] { return c.stats().streamed==1; },[] {});
+    f.a.feed(c);
+    const std::weak_ptr<const Image> first=c.lookup(f.a.request);
+    check(!first.expired() && first.use_count()==1,"fixture must not pin its rendered payload");
+    // The GPU arena can own copied bytes without retaining the Image. Both
+    // sources stay on screen, but their optional replacements do not fit
+    // together. A ready job must not turn the visible first image back into
+    // its original while selecting the second, then reverse that next frame.
+    const auto visible=[&] {
+        f.a.feed(c);
+        const auto image=c.lookup(f.a.request);
+        check(image && image==first.lock(),"visible streamed image flickered back to its original");
+    };
+    const auto deferred=[&] {
+        f.b.feed(c);
+        check(!c.lookup(f.b.request),"working set admitted an over-budget optional image");
+        const auto original=c.snapshot(f.b.request);
+        check(original && original->source.layer==OverrideLayer::none,
+              "deferred optional image refused its coherent original snapshot");
+    };
+    worker_probe::Pause pause(payload);
+    visible();deferred();
+    check(worker_probe::entered.try_acquire_for(3s),"second DDS did not pause before payload intake");
+    c.publish_ready(); // completes the source frame while B is still pending
+    for (unsigned blank=0;blank<3;++blank) c.publish_ready();
+    pause.resume();
+    // I/O now completes during empty Vblanks, without new draw lookups. The
+    // retained source is still visible and must keep its working set.
+    await([&] { return c.stats().dds_read_bytes==2*(128+payload); },[] {});
+    check(!first.expired() && c.stats().evict==0 && c.stats().load==1 && c.stats().cachebytes==payload,
+          "frame publication evicted an image used by the source frame");
+    const auto reads=c.stats().dds_read_bytes;
+    for (unsigned frame=0;frame<16;++frame) {
+        if (frame%2) { visible();deferred(); }
+        else { deferred();visible(); }
+        c.publish_ready();
+        std::this_thread::sleep_for(1ms);
+    }
+    check(c.stats().dds_read_bytes==reads && c.stats().evict==0,
+          "stable over-budget working set repeatedly reread or evicted DDS images");
+    // Once the scene stops using the first image, normal LRU admission must
+    // recover without reconfiguration or retaining an unbounded working set.
+    await([&] { return c.stats().streamed==2; },[&] { f.b.feed(c);c.lookup(f.b.request); });
+    f.b.feed(c);
+    const auto second=c.lookup(f.b.request);
+    check(second && second->blocks[0]==0x52 && first.expired() && c.stats().evict==1 &&
+          c.stats().cachebytes==payload,"unused prior-scene image blocked bounded cache recovery");
+}
 void corrupt(const Path &root) {
     Fixture f(root);Consumer c(locate);
     save(f.ru/(f.ka+".dds"),Bytes{1,2,3});
@@ -654,6 +720,25 @@ void dds_stream(const Path &root) {
                 check(actual->blocks[i]==0x12340000u+i,"streamed DDS read the wrong payload offset/mip");
             check(actual->key==f.ka && actual->source.path==path && c.stats().load==1 && !c.stats().bad_dds,
                   "streamed DDS lost exact key/provenance or successful cache admission");
+            // Legacy DDS writers may omit these advisory header/caps hints.
+            // The actual pixel format, mip count and complete payload still
+            // identify one exact base level for both memory and file intake.
+            for (const auto hint:{std::array<unsigned,2>{8,0x1}, {8,0x1000}, {8,0x20000},
+                                  {108,0x1000}, {108,0x8}, {108,0x400000}, {108,0x401008}}) {
+                auto omitted=bytes;
+                const auto flags=hint[0]==8 ? 0x81007u|(dims[2]?0x20000u:0u) : dims[2]>1?0x401008u:0x1000u;
+                put(omitted,hint[0],flags&~hint[1]);
+                const auto memory=parse_dds(omitted);
+                const auto file=file_image(omitted);
+                check(memory.blocks==oracle.blocks && file && file->blocks==oracle.blocks &&
+                      file->width==oracle.width && file->height==oracle.height && file->format==oracle.format,
+                      "advisory DDS flags rejected or changed an otherwise exact payload");
+            }
+            auto omitted=bytes;
+            put(omitted,8,0x80006);put(omitted,108,0);
+            const auto file=file_image(omitted);
+            check(parse_dds(omitted).blocks==oracle.blocks && file && file->blocks==oracle.blocks,
+                  "combined omitted DDS hints changed base-level admission");
         }
     }
     const auto rejected=[&](const Bytes &bytes) {
@@ -673,7 +758,8 @@ void dds_stream(const Path &root) {
         auto bad=valid;bad.push_back(0);rejected(bad);
         bad=valid;put(bad,20,0xffffffffu);rejected(bad);
         bad=valid;put(bad,28,31);rejected(bad);
-        bad=valid;put(bad,108,0x1000);rejected(bad);
+        bad=valid;put(bad,28,0);rejected(bad);
+        bad=valid;put(bad,8,0x8a1007);put(bad,24,1);rejected(bad); // explicit volume, even one slice
         bad=valid;put(bad,16,0xffffffffu);rejected(bad);
         bad=valid;put(bad,112,0x200);rejected(bad);
         if (dx10) {
@@ -747,14 +833,13 @@ void intake(const Path &root) {
     // decision, even when only the header is read and the base exceeds budget.
     auto truncated=large;truncated.pop_back();
     auto trailing=large;trailing.push_back(0);
-    auto no_caps=large;put(no_caps,108,0x1000);
-    auto no_flag=large;put(no_flag,8,0x81007);
+    auto no_count=large;put(no_count,28,0);
     auto bad_count=large;put(bad_count,28,12);
     auto bad_linear=large;put(bad_linear,20,1);
     auto bad_color=mip_dds(17,9,3,true);put(bad_color,128,78);
     auto bad_array=mip_dds(17,9,3,true);put(bad_array,140,2);
     auto short_dx10=mip_dds(17,9,3,true);short_dx10.resize(140);
-    for (const auto &bytes:{Bytes{1,2,3},truncated,trailing,no_caps,no_flag,bad_count,bad_linear,bad_color,bad_array,short_dx10}) {
+    for (const auto &bytes:{Bytes{1,2,3},truncated,trailing,no_count,bad_count,bad_linear,bad_color,bad_array,short_dx10}) {
         bool rejected=false;try { (void)parse_dds(bytes); } catch (const std::exception &) { rejected=true; }
         check(rejected,"pure DDS parser accepted malformed fixture");
         save(target,bytes);small.configure(f.hd.string(),f.ru.string());f.a.feed(small);
@@ -873,6 +958,7 @@ int main(int argc,char **argv) {
         else if (mode=="localization-startup") localization_startup(root);
         else if (mode=="localization-aliases") localization_aliases(root);
         else if (mode=="background") background(root);
+        else if (mode=="background-pressure") background_pressure(root);
         else if (mode=="corrupt") corrupt(root);
         else if (mode=="pressure") pressure(root);
         else if (mode=="palette") palette(root);

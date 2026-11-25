@@ -33,7 +33,7 @@ def caption_lifetime_cpu(tmp_path_factory):
 
 @pytest.mark.parametrize('scenario', [
     'refill', 'ram', 'empty-bank', 'both-banks', 'short-dma', 'range',
-    'unwind', 'loaded-library', 'event-aba',
+    'unwind', 'event-aba',
 ])
 def test_native_caption_survives_only_its_owner_lifetime(caption_lifetime_cpu, scenario):
     subprocess.run([str(caption_lifetime_cpu), scenario], check=True, timeout=10)

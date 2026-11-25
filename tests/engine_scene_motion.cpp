@@ -92,6 +92,22 @@ int main() {
     bad = right; b.front().x = std::numeric_limits<float>::quiet_NaN();
     assert(!Pair::bind(left,bad));
 
+    // Clip planes do not change topology or identity. Dropping a whole pair
+    // when one vertex crosses them makes otherwise continuous motion stutter.
+    auto clipped_a = a, clipped_b = a;
+    clipped_a.front().depth = -0.5f;
+    clipped_b.front().depth = 1.5f;
+    auto clipped_left = left, clipped_right = right;
+    clipped_left.points = clipped_a; clipped_right.points = clipped_b;
+    assert(valid_pose(clipped_left) && valid_pose(clipped_right));
+    const auto clipped = Pair::bind(clipped_left,clipped_right);
+    assert(clipped && clipped->evaluate({8'000'000,end},scratch));
+    assert(scratch.front().depth > 0 && scratch.front().depth < scratch.front().w);
+    for (float w : {0.f,-1.f,std::numeric_limits<float>::infinity()}) {
+        clipped_b.front().w = w;
+        assert(!valid_pose(clipped_right) && !Pair::bind(clipped_left,clipped_right));
+    }
+
     // Near the end of the signed monotonic domain arithmetic must still work.
     constexpr auto high = std::numeric_limits<std::int64_t>::max();
     b = a; b.front().x += 0.3f;

@@ -50,7 +50,6 @@ def test_source_manifest_helper_is_shipped_hashed_and_required(tmp_path,monkeypa
             missing=case.rewrite_archive(changes)
             with pytest.raises(ValueError,match='required archive inventory missing'):
                 ep.port.verify_archive(missing)
-        assert 'tools/input_source_profiles.py' in ep.port.SLICE_TOOLS
     finally:
         case.doCleanups()
 
@@ -68,11 +67,3 @@ def test_standalone_consumers_cannot_omit_native_input_dependency(tmp_path,monke
             assert 'missing/symlink' in result['error'] or 'missing regular input' in result['error']
             assert not case.destination.exists()
         finally:case.doCleanups()
-
-
-def test_player_slice_tool_inventory_keeps_all_native_dependencies():
-    prior=json.loads((ROOT/'tests/input_source_profiles_legacy.json').read_text())
-    assert set(ep.port.SLICE_TOOLS)==set(prior['package_slice_tools']) | {
-        'tools/at1_tim2.py','tools/at1_lzr.py','tools/instrument_scene_units.py',
-        'tools/instrument_battle_pointer_units.py','tools/input_source_profiles.py',
-        'tools/at1_pak.py','tools/at1_iso_root.py'}

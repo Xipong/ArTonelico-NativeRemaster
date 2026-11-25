@@ -1,7 +1,7 @@
 # Offline AOT window capture
 
 The native runtime can save selected EE RAM windows at selected guest frames
-for offline inspection and recompilation. This is disabled unless all three
+for offline inspection. This is disabled unless all three
 environment variables below are set:
 
 - `PS2_CAPTURE_AOT_DIR`: destination directory.
@@ -16,44 +16,51 @@ each saved window. The capture request does not change guest memory or execution
 Choose base addresses from the game and state under investigation; the runtime
 does not assume addresses for a particular title.
 
-For rendered frames, `ps2run` also accepts repeated `--frame-at <frame>`
-arguments alongside `--frames-dir`. These add exact capture frames to the
-existing `--frame-every <n>` schedule; pass `--frame-every 0` to capture only
-the requested frames.
+These variables are for the source-built diagnostic host linked with the
+game's prepared AOT modules. The shipping PLAYER launcher removes inherited
+`PS2_*` variables, so setting them before `ArTonelico.exe` does not enable this
+capture. The diagnostic host accepts installed `disc.at1layout` data; it no
+longer opens an ISO. Use an isolated game directory and memory card.
 
-Example in PowerShell:
+For rendered frames, the diagnostic host also accepts repeated
+`--frame-at <frame>` arguments alongside `--frames-dir`. Set `--frame-every 0`
+to capture only those selected frames. Example in PowerShell, with the host
+built in `build/diagnostic`:
 
 ```powershell
-$env:PS2_CAPTURE_AOT_DIR = "capture/windows"
+$env:PS2_CAPTURE_AOT_DIR = "$PWD/qa-capture/windows"
 $env:PS2_CAPTURE_AOT_FRAMES = "1200,2400"
 $env:PS2_CAPTURE_AOT_BASES = "0x00100000,0x00200000"
-build/native-mygame/ps2run.exe games/mygame/disc/BOOT.ELF --disc game.iso --frames 2500 --frames-dir capture/screens --frame-every 0 --frame-at 1200 --frame-at 2400
+New-Item -ItemType Directory -Force qa-capture/screens | Out-Null
+build/diagnostic/ps2run.exe game-data/boot.elf `
+  --disc game-data/disc.at1layout --game-dir qa-capture `
+  --memcard qa-capture/card.ps2 --no-record --frames 2500 `
+  --frames-dir qa-capture/screens --frame-every 0 --frame-at 1200 --frame-at 2400
 ```
 
 The environment variables select passive capture points only. They do not
-compile the captured image or prove that a cached native library is correct.
+compile the captured image or change the registered AOT modules. The PLAYER
+has no runtime EE/VU compiler or loadable-code cache.
 
-## Translate a captured image offline
+## Inspect a capture with the offline AOT tools
 
-`eerecomp --live-image` sends a raw captured window through the same analysis
-and C++ generation path used for live EE recompilation. Pass the image base and
-a nonzero library stamp. Give one or more absolute guest entry addresses when
-the capture contains known call targets. `--expect-name` can pin the input to
-the `<base>_<CRC-32>` name used by the live cache, and `--dense-checks` asks the
-generated library to compare the complete window before loading.
+The standalone `eerecomp` still accepts `--overlays DIR` alongside an ELF.
+For this diagnostic input, copy a captured window to a separate directory
+with a name beginning with its hexadecimal base: `<base>_<name>.bin`.
+The translator analyses those images together with the ELF and emits ordinary
+AOT sources. Entry seeds can be supplied through `--entries FILE`; an overlay
+entry uses the module's name and a hexadecimal offset within that module.
 
 ```powershell
-build/tools/eerecomp.exe --live-image capture/windows/frame_0000001200_00100000.bin `
-  --base 00100000 --stamp 0000000000000042 --entry 00100000 `
-  --expect-name 00100000_12345678 --out capture/generated --dense-checks
+New-Item -ItemType Directory -Path qa-capture/overlays
+Copy-Item qa-capture/windows/frame_0000001200_00100000.bin `
+  qa-capture/overlays/00100000_frame1200.bin
+build/tools/eerecomp.exe game-data/boot.elf `
+  --overlays qa-capture/overlays --out qa-capture/generated
 ```
 
-The command reports accepted and rejected entries and fails if none of the
-requested entries is code in the image. The resulting C++ still has to be
-compiled, registered, and loaded by the matching runner. A successful
-translation alone is not proof that the cache covers all runtime code or that
-its entry checks match the game state.
-
-Run `python scripts/test_live_image.py <path-to-eerecomp>` for a synthetic
-smoke test of successful translation and rejection of a wrong image name. It
-uses no disc, BIOS, saved game, or captured title data.
+This is an offline inspection path, not a replacement for the source-bound
+PLAYER build. Generated C++ does not enter a running game. A shipping change
+must go through the normal `NATIVE_TRANSFORMS` pipeline and its source checks,
+then be compiled and tested as a new PLAYER. See the repository's
+`SOURCE-BUILD.md` and `docs/build/native-only-pipeline.md` for that workflow.

@@ -1,13 +1,10 @@
-// No game data: damaged or crafted input from a disc image must be refused cleanly, never crash, over-read, allocate gigabytes
-// or loop for ever. Covers the ISO 9660 directory walk (disc.cpp), reading a whole file from the disc (iop/cdvd.cpp), the IOP
-// module loader (iop/kernel.cpp) and the boot ELF loader (system.cpp), each with tiny hand-made images, plus one valid image of
-// each kind that must still load as before. Build: ninja ps2discinputtest, run build/.../ps2discinputtest (prints
+// No game data: malformed IOP modules and boot ELF inputs are refused cleanly.
+// Installed file/catalog admission is covered by test_component_disc_reader.py;
+// ISO parsing belongs to offline importer tests. Build: ninja ps2discinputtest, run build/.../ps2discinputtest (prints
 // "disc input: 0 failed").
-#include "eerecomp_gen.hpp"
 #include "elf.hpp"
 #include "iop/iop.hpp"
 #include "iop/kernel.hpp"
-#include "ps2/disc.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
 
@@ -24,7 +21,6 @@ std::vector<std::uint8_t> read_disc_file(const std::string &path);
 }
 
 namespace {
-namespace disc = ps2::disc;
 namespace iop = ps2::iop;
 
 int failed = 0, checks = 0;
@@ -34,126 +30,6 @@ void check(bool ok, const char *message) {
 }
 
 template <typename T> void put(std::vector<std::uint8_t> &v, std::size_t at, T value) { std::memcpy(v.data() + at, &value, sizeof value); }
-
-// ---- ISO 9660 (ECMA-119): a primary volume descriptor at sector 16, directory records of 33 bytes plus the name ----
-
-constexpr std::uint32_t kSectors = 64;
-
-std::vector<std::uint8_t> image(std::uint32_t root_lba, std::uint32_t root_size) {
-    std::vector<std::uint8_t> img(kSectors * disc::kSector);
-    std::uint8_t *pvd = img.data() + 16 * disc::kSector;
-    std::memcpy(pvd, "\x01" "CD001\x01", 7);
-    std::memcpy(pvd + 80, &kSectors, 4);          // volume space size: no second layer to look for
-    std::memcpy(pvd + 156 + 2, &root_lba, 4);     // the root directory record: extent ...
-    std::memcpy(pvd + 156 + 10, &root_size, 4);   // ... and data length
-    return img;
-}
-
-// Writes one directory record at byte `at` and returns the offset after it.
-std::size_t record(std::vector<std::uint8_t> &img, std::size_t at, std::uint32_t lba, std::uint32_t size, bool dir, const std::string &name,
-                   int length_override = -1) {
-    const std::size_t length = (33 + name.size() + 1) & ~std::size_t{1};
-    img[at] = static_cast<std::uint8_t>(length_override >= 0 ? length_override : length);
-    put(img, at + 2, lba);
-    put(img, at + 10, size);
-    img[at + 25] = dir ? 2 : 0;
-    img[at + 32] = static_cast<std::uint8_t>(name.size());
-    std::memcpy(img.data() + at + 33, name.data(), name.size());
-    return at + length;
-}
-
-std::size_t dots(std::vector<std::uint8_t> &img, std::size_t at, std::uint32_t self, std::uint32_t parent) {
-    at = record(img, at, self, disc::kSector, true, std::string(1, '\0'));
-    return record(img, at, parent, disc::kSector, true, std::string(1, '\1'));
-}
-
-void open_image(const std::vector<std::uint8_t> &img, const char *name) {
-    disc::open(name, img.size(), [&img](std::uint64_t offset, void *out, std::size_t bytes) -> std::size_t {
-        if (offset >= img.size()) return 0;
-        const std::size_t n = std::min<std::size_t>(bytes, img.size() - offset);
-        std::memcpy(out, img.data() + offset, n);
-        return n;
-    });
-}
-
-void disc_tests() {
-    const std::size_t S = disc::kSector;
-    {   // a valid image: a file in the root and one in a sub-directory
-        auto img = image(20, S);
-        std::size_t at = dots(img, 20 * S, 20, 20);
-        at = record(img, at, 30, 100, false, "SYSTEM.CNF;1");
-        record(img, at, 21, S, true, "DATA");
-        at = dots(img, 21 * S, 21, 20);
-        record(img, at, 31, 5000, false, "A.BIN;1");
-        std::memcpy(img.data() + 30 * S, "BOOT2 = cdrom0:\\X;1", 19);
-        open_image(img, "valid.iso");
-        const auto cnf = disc::find("cdrom0:\\SYSTEM.CNF;1");
-        check(cnf && cnf->sector == 30 && cnf->size == 100 && !cnf->directory, "valid image: SYSTEM.CNF is found");
-        const auto a = disc::find("cdrom0:\\DATA\\A.BIN;1");
-        check(a && a->sector == 31 && a->size == 5000, "valid image: a file in a sub-directory is found");
-        const auto data = iop::kernel::read_disc_file("cdrom0:\\SYSTEM.CNF;1");
-        check(data.size() == 100 && std::memcmp(data.data(), "BOOT2", 5) == 0, "valid image: a whole file reads back");
-    }
-    {   // directories that point back at the root: 40 of them, which used to be followed 40^16 times
-        auto img = image(20, S);
-        std::size_t at = dots(img, 20 * S, 20, 20);
-        for (int i = 0; i < 40; ++i) {
-            char name[8];
-            std::snprintf(name, sizeof name, "D%02d", i);
-            at = record(img, at, 20, S, true, name);
-        }
-        const auto started = std::chrono::steady_clock::now();
-        open_image(img, "loop.iso");
-        const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-        check(s < 5.0, "looping directories: indexing ends at once");
-        check(disc::find("D00").has_value() && disc::find("D39").has_value(), "looping directories: the entries themselves are indexed");
-    }
-    {   // the last record of the directory says it is longer than what is left of the directory's sector
-        auto img = image(20, S);
-        std::size_t at = dots(img, 20 * S, 20, 20);
-        at = record(img, at, 30, 10, false, "GOOD.BIN;1");
-        while (at < S * 21 - 120) at = record(img, at, 31, 10, false, "F");  // fill the sector with small records (a zero length skips to the next sector)
-        record(img, at, 31, 10, false, "BAD", 200);                          // less than 120 bytes before the end, says 200 bytes
-        open_image(img, "long-record.iso");
-        check(disc::find("GOOD.BIN").has_value(), "record past the end: the records before it are indexed");
-        check(!disc::find("BAD").has_value(), "record past the end: it is refused");
-    }
-    {   // a record whose name length runs past its own length (and past the buffer)
-        auto img = image(20, S);
-        std::size_t at = dots(img, 20 * S, 20, 20);
-        at = record(img, at, 30, 10, false, "GOOD.BIN;1");
-        while (at < S * 21 - 68) at = record(img, at, 31, 10, false, "F");
-        const std::size_t bad = at;
-        record(img, bad, 31, 10, false, "B");
-        img[bad] = 34;
-        img[bad + 32] = 200;
-        open_image(img, "long-name.iso");
-        check(disc::find("GOOD.BIN").has_value(), "name past the record: the records before it are indexed");
-        check(disc::find("GOOD.BIN") && disc::find("B") == std::nullopt, "name past the record: it is refused");
-    }
-    {   // a root directory of almost 4 GiB: the sector count used to wrap to 0, then the walk read past an empty buffer
-        auto img = image(20, 0xFFFFF900u);
-        dots(img, 20 * S, 20, 20);
-        open_image(img, "huge-dir.iso");
-        check(true, "huge directory: no crash");
-    }
-    {   // a sub-directory of 1 GiB: refused instead of allocated
-        auto img = image(20, S);
-        std::size_t at = dots(img, 20 * S, 20, 20);
-        at = record(img, at, 21, 0x40000000u, true, "BIG");
-        record(img, at, 30, 10, false, "AFTER.BIN;1");
-        open_image(img, "big-dir.iso");
-        check(disc::find("AFTER.BIN").has_value(), "big sub-directory: the walk goes on after it");
-    }
-    {   // a file of 4 GiB - 1: the size used to wrap, then the vector was grown to 4 GiB
-        auto img = image(20, S);
-        std::size_t at = dots(img, 20 * S, 20, 20);
-        record(img, at, 30, 0xFFFFFFFFu, false, "HUGE.IRX;1");
-        open_image(img, "huge-file.iso");
-        check(disc::find("HUGE.IRX").has_value(), "huge file: it is in the index");
-        check(iop::kernel::read_disc_file("cdrom0:\\HUGE.IRX;1").empty(), "huge file: reading it whole is refused");
-    }
-}
 
 // ---- IOP modules (IRX): an ELF with an iopmod program header (type 0x70000080) and one PT_LOAD ----
 
@@ -198,80 +74,6 @@ void irx_tests() {
     { Irx m; m.shoff = 0x300; m.shnum = 1; m.rel_off = 0x7FFFFFF0u; m.rel_size = 0x80; refused(m, "relocation table past the end: refused"); }
     { Irx m; m.shoff = 0x300; m.shnum = 1; m.rel_off = 0x380; m.rel_size = 0xFFFFFFF8u; refused(m, "relocation table too long: refused"); }
     check(iop::load_module_buffer(irx({}), "valid-again.irx", "") >= 0, "valid module after the refused ones: loads");
-}
-
-// ---- booting directly from SYSTEM.CNF in an ISO ----
-
-struct BootDisc {
-    std::vector<std::uint8_t> bytes;
-    std::size_t cnf_record, elf_record;
-};
-
-BootDisc boot_disc(const std::string &cnf) {
-    BootDisc out{image(20, disc::kSector), 0, 0};
-    auto at = dots(out.bytes, 20 * disc::kSector, 20, 20);
-    out.cnf_record = at;
-    at = record(out.bytes, at, 30, static_cast<std::uint32_t>(cnf.size()), false, "SYSTEM.CNF;1");
-    out.elf_record = at;
-    record(out.bytes, at, 31, 53, false, "BOOT.ELF;1");
-    std::memcpy(out.bytes.data() + 30 * disc::kSector, cnf.data(), cnf.size());
-    std::memcpy(out.bytes.data() + 31 * disc::kSector, "\177ELF\1\1\1", 7);
-    return out;
-}
-
-void boot_disc_tests() {
-    const std::string cnf = "BOOT2 = cdrom0:\\BOOT.ELF;1\r\nVER = 1.00\r\n";
-    auto valid = boot_disc(cnf);
-    open_image(valid.bytes, "boot.iso");
-    std::string program, why;
-    std::vector<std::uint8_t> elf;
-    check(disc::read_boot_elf(program, elf, why) && program == "cdrom0:\\BOOT.ELF;1" && elf.size() == 53 && why.empty(),
-          "ISO boot: BOOT2 path and exact ELF bytes, excluding sector padding");
-    auto padded = boot_disc(std::string("\xEF\xBB\xBF\tboot2\t=\tcdrom0:\\BOOT.ELF;1 \n") + '\0' + "trailing padding");
-    open_image(padded.bytes, "padded-cnf.iso");
-    check(disc::read_boot_elf(program, elf, why) && elf.size() == 53, "ISO boot: BOM, mixed case, tabs, LF and NUL padding");
-    auto relative = boot_disc("BOOT2 = BOOT.ELF;1\n");
-    open_image(relative.bytes, "relative-boot.iso");
-    check(disc::read_boot_elf(program, elf, why) && program == "cdrom0:\\BOOT.ELF;1",
-          "ISO boot: relative BOOT2 becomes a guest disc path without duplicating ;1");
-    const auto refuse = [&](BootDisc &bad, const char *what) {
-        open_image(bad.bytes, "bad-boot.iso");
-        program = "stale";
-        elf.assign(4, 0xFF);
-        check(!disc::read_boot_elf(program, elf, why) && program.empty() && elf.empty() && !why.empty(), what);
-    };
-    { auto bad = valid; bad.bytes[bad.cnf_record + 33] = 'X'; refuse(bad, "ISO boot: missing SYSTEM.CNF"); }
-    { auto bad = valid; bad.bytes[bad.cnf_record + 25] = 2; refuse(bad, "ISO boot: SYSTEM.CNF is a directory"); }
-    { auto bad = boot_disc("BOOT = cdrom0:\\BOOT.ELF;1\n"); refuse(bad, "ISO boot: missing BOOT2"); }
-    { auto bad = boot_disc("BOOT2 = \t\r\n"); refuse(bad, "ISO boot: empty BOOT2"); }
-    { auto bad = boot_disc("BOOT2 = host:BOOT.ELF\n"); refuse(bad, "ISO boot: host path is not opened"); }
-    { auto bad = valid; bad.bytes[bad.elf_record + 33] = 'X'; refuse(bad, "ISO boot: missing boot program"); }
-    { auto bad = valid; bad.bytes[bad.elf_record + 25] = 2; refuse(bad, "ISO boot: boot program is a directory"); }
-    { auto bad = valid; bad.bytes[31 * disc::kSector] = 0; refuse(bad, "ISO boot: invalid ELF magic"); }
-    { auto bad = valid; put(bad.bytes, bad.elf_record + 10, 51u); refuse(bad, "ISO boot: truncated ELF header"); }
-    { auto bad = valid; put(bad.bytes, bad.cnf_record + 10, 65537u); refuse(bad, "ISO boot: configuration allocation is bounded"); }
-    { auto bad = valid; put(bad.bytes, bad.elf_record + 10, 0xFFFFFFFFu); refuse(bad, "ISO boot: ELF allocation is bounded"); }
-    { auto bad = valid; put(bad.bytes, bad.elf_record + 2, 0xFFFFFFFFu); refuse(bad, "ISO boot: ELF extent outside the image"); }
-    disc::open("short-boot.iso", valid.bytes.size(), [&valid](std::uint64_t offset, void *out, std::size_t bytes) -> std::size_t {
-        if (offset >= valid.bytes.size()) return 0;
-        auto count = std::min<std::size_t>(bytes, valid.bytes.size() - offset);
-        if (offset == 31 * disc::kSector && count) --count;
-        std::memcpy(out, valid.bytes.data() + offset, count);
-        return count;
-    });
-    check(!disc::read_boot_elf(program, elf, why) && why.find("short read") != std::string::npos,
-          "ISO boot: a positive but short reader result is refused");
-    auto nested = image(20, disc::kSector);
-    const std::string nested_cnf = "BOOT2=cdrom0:\\DIR\\BOOT.ELF;1\n";
-    auto at = dots(nested, 20 * disc::kSector, 20, 20);
-    at = record(nested, at, 30, static_cast<std::uint32_t>(nested_cnf.size()), false, "SYSTEM.CNF;1");
-    record(nested, at, 21, disc::kSector, true, "DIR");
-    at = dots(nested, 21 * disc::kSector, 21, 20);
-    record(nested, at, 31, 53, false, "BOOT.ELF;1");
-    std::memcpy(nested.data() + 30 * disc::kSector, nested_cnf.data(), nested_cnf.size());
-    std::memcpy(nested.data() + 31 * disc::kSector, "\177ELF\1\1\1", 7);
-    open_image(nested, "nested-boot.iso");
-    check(disc::read_boot_elf(program, elf, why) && program == "cdrom0:\\DIR\\BOOT.ELF;1", "ISO boot: program in a sub-directory");
 }
 
 // ---- the boot ELF: PT_LOAD segments copied into the 32 MiB of EE memory ----
@@ -336,10 +138,9 @@ void elf_tests() {
     { Segment e; e.vaddr = 0xFFFFFF00u; e.filesz = 0; e.memsz = 0x800; check(boot({}, 52, entry, &e), "boot ELF empty segment at the top of the address space: ignored"); }
     { Segment e; e.vaddr = ps2::kRamSize; e.filesz = 0; e.memsz = 0x800; check(boot({}, 52, entry, &e), "boot ELF empty segment right at the end of memory: ignored"); }
 
-    // The static translator and code-window scanner apply the same bounds: ignore empty or out-of-RAM segments
+    // The static translator applies the same bounds: ignore empty or out-of-RAM segments
     // (Champions of Norrath's 0-byte entry at 0, PES 6's 0x03000000, Onimusha's 0x03800000, WRC 3's 0x70000000) and
-    // bound 16 KiB window stepping by each overlay slot's extent (Yu-Gi-Oh! Duelists of the Roses's 833 overlay headers
-    // sharing a 32 KiB slot at 0x01E00000).
+    // merge overlapping in-RAM BSS headers without allocating outside guest memory.
     {
         std::vector<std::uint8_t> elf(52 + 56 * 32 + 0x100);
         std::memcpy(elf.data(), "\177ELF\1\1\1", 7);
@@ -358,9 +159,6 @@ void elf_tests() {
         for (std::size_t i = 0; i < 50; ++i)
             add_ph(6 + i, 0, 0x01E00000u, 0u, 0x8000u, 7u);       // 50 overlay headers sharing one 32 KiB slot (2 x 16 KiB units)
 
-        const auto wins = recomp::code_windows(elf);
-        check(wins.size() == 2 && wins[0] == 0x01E00000u && wins[1] == 0x01E04000u,
-              "code_windows: ignores 0-size and out-of-RAM headers and bounds stepping to the overlay slot");
         const auto img = recomp::Image::load(elf);
         check(img.segments().size() == 2 && img.segments()[0].address == 0x00100000u &&
               img.segments()[1].address == 0x00200000u && img.segments()[1].bytes.size() == 0x3000u,
@@ -371,10 +169,8 @@ void elf_tests() {
 }
 
 int main() {
-    disc_tests();
     irx_tests();
     elf_tests();
-    boot_disc_tests();
     std::printf("disc input: %d failed of %d checks\n", failed, checks);
     return failed ? 1 : 0;
 }

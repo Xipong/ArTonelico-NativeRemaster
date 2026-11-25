@@ -34,14 +34,6 @@ def payload(tmp_path):
     data = bytearray(34 * shared.game_data.BLOCK)
     data[start:start + length] = bytes((i * 13 + i // 257) & 255 for i in range(length))
     data[3 * shared.game_data.BLOCK:4 * shared.game_data.BLOCK] = bytes(shared.game_data.BLOCK)
-    pvd = memoryview(data)[16 * shared.game_data.SECTOR:17 * shared.game_data.SECTOR]
-    pvd[:7] = b'\x01CD001\x01'
-    struct.pack_into('<I', pvd, 80, len(data) // shared.game_data.SECTOR)
-    record = shared.record(b'\0', 20, shared.game_data.SECTOR, True)
-    pvd[156:156 + len(record)] = record
-    directory = (record + shared.record(b'\1', 20, shared.game_data.SECTOR, True)
-                 + shared.record('DATA.BIN;1', 31, length) + shared.record('EMPTY.BIN;1', 31, 0))
-    data[20 * shared.game_data.SECTOR:20 * shared.game_data.SECTOR + len(directory)] = directory
     image, expected = root / 'source.iso', root / 'expected.bin'
     image.write_bytes(data)
     expected.write_bytes(data[start:start + length])
@@ -49,16 +41,11 @@ def payload(tmp_path):
     return image, component, expected
 
 
-@pytest.mark.parametrize('mode', ['native', 'legacy'])
-def test_registered_audio_file_read_publication_and_state(executable, payload, mode):
+def test_registered_audio_file_read_publication_and_state(executable, payload):
+    mode = 'native'
     image, component, expected = payload
-    result = shared.run(executable, 'audio-file-' + mode, component if mode == 'native' else image, expected)
+    result = shared.run(executable, 'audio-file-' + mode, component, expected)
     assert result['transfers'] == 34 and result['state_bytes'] == 37
-
-
-def test_registered_audio_file_legacy_short_and_failed_read_padding(executable, payload):
-    image, _, expected = payload
-    shared.run(executable, 'audio-file-short', image, expected)
 
 
 def test_registered_audio_file_failed_staging_is_not_published(executable, payload):

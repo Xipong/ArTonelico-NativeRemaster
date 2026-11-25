@@ -262,7 +262,8 @@ def test_current_pipeline_preserves_real_callbacks(composed):
         'native/at1_input_prompts.cpp', 'native/at1_input_prompts.hpp',
         'native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp',
         'native/at1_text_layout.hpp', 'native/at1_pc_settings_model.hpp',
-        'native/at1_window_ui.hpp', 'native/at1_ui_coordinates.hpp', 'native/at1_help_layout.hpp'}
+        'native/at1_window_ui.hpp', 'native/at1_ui_coordinates.hpp', 'native/at1_help_layout.hpp',
+        'native/at1_battle_numbers_source.hpp'}
     assert final['unit_0005.cpp'].count('L_001163E4:\n' + ui.native_list_insertion()) == 1
     assert final['unit_0005.cpp'].count(ui.HELP_LABEL + ui.HELP_MEASURE) == 1
     system = receipts['ui_text']['system_widgets']
@@ -291,8 +292,11 @@ def test_current_pipeline_preserves_real_callbacks(composed):
     report['actual_text_ui_prompt_battle_name_callbacks'] = 'PASS'
     assert final['unit_0000.cpp'].count('session().prepare(c)') == 1
     assert final['unit_0000.cpp'].count('session().finish(c)') == 1
-    assert final['unit_0000.cpp'].count('L_001037F0:\n'
-        '    if (ps2::at1_native_lzr::decode_tokens(c)) { goto L_001039AC; }\n') == 1
+    for pc, continuation in modules['resource'].LZR_CONTINUATIONS.items():
+        assert final['unit_0000.cpp'].count(f'L_{pc:08X}:\n') == 1
+        assert final['unit_0000.cpp'].count(
+            f'ps2::at1_native_lzr::decode(c, ps2::at1_native_lzr::Continuation::{continuation})') == 1
+    assert 'L_0010397C:\n' not in final['unit_0000.cpp']
     expected_resource_hooks = {
         '001003C0', '00102298', '0010243C', '001037F0', '0010694C',
         '00125C00', '00126790', '00127F08', '00128728', '0014EFE4',
@@ -316,6 +320,11 @@ def test_current_pipeline_preserves_real_callbacks(composed):
     for name in {hook['file'] for hook in audio_hooks.values()}:
         assert final[name] == (stages['audio']/name).read_text()
     labels = modules['texture_label']
+    # The live producer must bind the same canonical modules as build
+    # admission, including generated typography/layout dependencies.
+    label_sources = importlib.import_module('build_windows').TEXTURE_LABEL_NATIVE_SOURCES
+    assert receipts['texture_label']['module_sources'] == {
+        name: sha(ROOT/name) for name in (*label_sources, 'native/at1_native_ui.hpp')}
     assert receipts['texture_label']['input']['files'] == {
         p.name: sha(p) for p in stages['authored_effect'].iterdir()}
 

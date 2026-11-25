@@ -363,13 +363,13 @@ int main(int argc,char**argv) { try {
     for(const unsigned type:{0u,5u}) {
         paired_first(true,-80,96,type);paired_first(true,680,96,type);
         paired_first(true,80,96,type);paired_first(true,-80,-96,type);
-        for(float x:{-80.f,680.f}) {
+        for(float x:{-200.f,-80.f,680.f,800.f}) {
             setup(x,96,32,48,1,type);auto c=projected(0x14fcec,type==5?0x14ff18:0x150018);
             check(c.r[2].w[0]==1&&c.r[13].w[0]==2&&c.r[11].w[0]==1,"source X-only rejection");
             check(decision(c),"native model fringe refused");
         }
     }
-    for(const auto xy:std::array<std::array<float,2>,6>{{{-160,96},{780,96},{-80,-60},{680,448},{-1800,96},{2500,96}}}) {
+    for(const auto xy:std::array<std::array<float,2>,6>{{{-230,96},{850,96},{-80,-60},{680,448},{-1800,96},{2500,96}}}) {
         setup(xy[0],xy[1]);auto c=projected();check(!decision(c),"outside or Y/hardware reject lost");
     }
     for(float w:{-1.f,0.f,.5f,20000.f}) {
@@ -383,7 +383,8 @@ int main(int argc,char**argv) { try {
     graph_refusals();graph_variants();
     paired_sorted(-80,96,3,true);
     paired_sorted(680,96,3,true);
-    paired_sorted(-180,96,3,false);
+    paired_sorted(-180,96,3,true);
+    paired_sorted(-240,96,3,false);
     paired_sorted(-80,-96,3,false);
     paired_sorted(-80,96,2,false);
     paired_sorted(-80,96,3,false, [] { at1_widescreen::session().finish_frame(frame); });

@@ -40,8 +40,6 @@ void set_reg(std::uint32_t, std::uint32_t) { std::abort(); }
 }
 }
 
-namespace ps2::ee::live { bool translate_missing(std::uint32_t) { std::abort(); } }
-
 // Unrelated optional native subsystems/device state are disabled in this
 // synthetic machine; real EE RAM/CPU, kernel and hardware sections are kept.
 #include "at1_native_resources.hpp"
@@ -102,7 +100,6 @@ void flush_and_wait(){std::abort();}
 std::uint64_t primitives_drawn(){std::abort();}
 }
 namespace ipu {void decode_event(){std::abort();}}
-namespace ee::live {void frame_tick(){std::abort();}}
 namespace iop {
 void vblank(bool){std::abort();}
 namespace sio2 {

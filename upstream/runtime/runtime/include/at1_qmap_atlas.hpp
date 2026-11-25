@@ -6,7 +6,6 @@ namespace ps2::at1_qmap_atlas {
 // Only invoked after the last original store of the authenticated 15c33c
 // PACKED writer, not on its common (also reachable by culling) epilogue label.
 inline void written_quad(const Cpu &c) noexcept {
-#ifndef PS2_LIVE_EE
     if(!atlas_dma::consumer)return;
     const auto *ram=PS2_RAM;
     using atlas_dma::word;
@@ -38,8 +37,5 @@ inline void written_quad(const Cpu &c) noexcept {
     // No yields/foreign calls between the original stores and this hook.
     // Validate the actual packet, not the UV extrema as an ownership guess.
     atlas_dma::stage(at,std::span<const std::uint8_t,atlas_dma::quad_bytes>(ram+at,atlas_dma::quad_bytes),cell);
-#else
-    (void)c;
-#endif
 }
 }

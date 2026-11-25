@@ -72,11 +72,11 @@ int main() {
         check(!make_pixel_stream(bad, untouched));
         check(untouched.count == 7 && untouched.words == original);
     }
-    c = {0, 0, 432, 268, std::vector<std::uint32_t>(432 * 268 * 16, 0x00abcdef), 4};
+    c = {0, 0, 640, 448, std::vector<std::uint32_t>(640 * 448 * 16, 0x00abcdef), 4};
     c.rgba.back() = 0x80aabbcc;
     check(make_pixel_stream(c, untouched));
     check(untouched.count == 1 && untouched.words.size() == 17);
-    check(untouched.words.front() == 432 * 268 - 1 && untouched.words.back() == 0x80aabbcc);
+    check(untouched.words.front() == 640 * 448 - 1 && untouched.words.back() == 0x80aabbcc);
     c.rgba.back() = 0x00aabbcc;
     check(make_pixel_stream(c, untouched));
     check(untouched.count == 0 && untouched.words.empty());

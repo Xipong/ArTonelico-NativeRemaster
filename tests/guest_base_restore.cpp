@@ -14,7 +14,6 @@ std::uint32_t slow_ld32(std::uint32_t){std::abort();}
 void halt(const std::string&){stopped=true;}
 bool halted(){return stopped;}
 void set_budget(Cpu& c,std::int64_t n){c.budget=n;}
-namespace ee::live {bool translate_missing(std::uint32_t){return false;}}
 #include "context.inc"
 namespace kernel {
 bool g_in_handler=false;

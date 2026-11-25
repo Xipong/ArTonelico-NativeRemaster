@@ -1,5 +1,6 @@
 #include "ps2/generated.hpp"
 #include "at1_widescreen.hpp"
+#include "at1_effect_graph_cut.hpp"
 #include "gs/gif.hpp"
 #include "gs/gs.hpp"
 #include "gs/gpu/gpu.hpp"
@@ -85,6 +86,8 @@ void draw(const State &s,const Vertex *v,int count) {
     triangles.push_back({{v[0],v[1],v[2]},box[0]<=box[2] && box[1]<=box[3],wide});
 }
 bool draw_title_sprite(const State &, const Vertex *, int) { unexpected(); }
+bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t>) { unexpected(); }
+bool pull_native_capture_page(std::uint8_t *, unsigned, unsigned) { unexpected(); }
 void consume_title_sprite(const State &, const Vertex *) { unexpected(); }
 void load_clut(std::uint64_t,std::uint64_t) {}
 void image_begin(const State &) { unexpected(); }
@@ -224,16 +227,51 @@ int main(int argc,char **argv) {
     check(run({left},{.prior=0,.used=499}).packet.empty(),"physical cursor overflow with accounting headroom");
     check(run({left},{.wrong_bank=true}).packet.empty() && run({right},{.foreign=true}).packet.empty(),"unknown physical bank/packet owner");
     check(run({left},{.kind=0}).packet.empty(),"unresolved material kept on original refusal");
-    check(run({left},{.shift=-230}).packet.empty() && run({right},{.shift=250}).packet.empty(),"wholly beyond wide horizontal viewport");
+    // Keep a real source quad just behind the old wide edge; the authored
+    // writer may emit it, but neither raster gets a visible primitive.
+    unsigned left_max = 0;
+    for (unsigned fan = 0; fan < 2; ++fan)
+        for (const auto &v : wide.draws[fan].v) left_max = std::max(left_max, unsigned(v.x));
+    const float margin_shift = (1728.f - 180.f) - left_max / 16.f;
+    const auto padded = run({left},{.shift=margin_shift});
+    check(run({left},{.stock=true,.shift=margin_shift}).packet.empty() &&
+          padded.draws.size()==2 &&
+          std::none_of(padded.draws.begin(),padded.draws.end(),
+                       [](const Triangle &t){return t.classic || t.scene;}),
+          "padded culling keeps the real packet without widening raster visibility");
+    check(run({left},{.shift=margin_shift-16.f}).packet.empty(),
+          "a quad beyond the bounded apron remains culled");
+    check(run({left},{.shift=-350}).packet.empty() && run({right},{.shift=350}).packet.empty(),"wholly beyond wide horizontal viewport");
     check(run({left},{.y=500}).packet.empty() && run({left},{.w=-1}).packet.empty(),"original vertical/W reject remains");
     check(run({right},{.sx=90}).packet.empty(),"unsigned packed-coordinate overflow remains rejected");
     std::vector<unsigned> all;
     for(unsigned i=0;i<12;++i) all.push_back(first+48*i);
     const auto stock_list=run(all,{.stock=true}),wide_list=run(all);
-    check(stock_list.packet.size()==6*15*16 && wide_list.packet.size()==8*15*16,
-          "exact finite retail list recovers two of six rejected records, no fabricated tiles");
-    check(std::equal(stock_list.packet.begin(),stock_list.packet.end(),wide_list.packet.begin()+15*16),
-          "every original visible packet retains its bytes and relative order");
+    check(stock_list.packet.size()==6*15*16 && wide_list.packet.size()==10*15*16 &&
+          stock_list.draws.size()==12 && wide_list.draws.size()==20,
+          "finite retail list emits exactly six classic and ten padded-wide quads");
+    // The 64px cull apron admits records 1 and 10 as well as the visible
+    // fringes 2 and 9. Match complete original-writer packets by their source
+    // record; the old six no longer start at a one-packet fixed offset.
+    std::vector<std::uint8_t> ordered_stock,ordered_wide;
+    for(unsigned i=0;i<all.size();++i) {
+        const auto original=run({all[i]},{.stock=true}),native=run({all[i]});
+        const bool classic_visible=i>=3 && i<=8, padded_visible=i>=1 && i<=10;
+        check(original.packet.size()==(classic_visible?15*16:0) &&
+              native.packet.size()==(padded_visible?15*16:0),
+              "individual source records retain exact classic and bounded-apron admission");
+        if(classic_visible)
+            check(original.packet==native.packet,"every original visible packet remains byte-identical");
+        if(i==1 || i==10)
+            check(native.draws.size()==2 &&
+                  std::none_of(native.draws.begin(),native.draws.end(),
+                               [](const Triangle &t){return t.classic || t.scene;}),
+                  "extra apron records remain outside the actual raster viewport");
+        ordered_stock.insert(ordered_stock.end(),original.packet.begin(),original.packet.end());
+        ordered_wide.insert(ordered_wide.end(),native.packet.begin(),native.packet.end());
+    }
+    check(stock_list.packet==ordered_stock && wide_list.packet==ordered_wide,
+          "every accepted packet retains its bytes and source-list order without duplication");
     player.finish_frame(1);check(player.begin_frame(2),"movie frame");player.movie_packet();
     check(run({left,right}).packet.empty(),"movie fallback untouched");
     std::cout<<"retail decorative quad: original/PLAYER 15/45 QW; ordered center and both authored fringes, classic SCISSOR, UV, refusal controls PASS\n";

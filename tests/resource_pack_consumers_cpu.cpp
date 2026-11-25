@@ -21,12 +21,10 @@ std::string edit_text;
 namespace ps2::disc {
 std::uint32_t named_resource(std::string_view, std::size_t, std::vector<std::uint8_t> *){return 0;}
 bool is_open(){return true;}
-std::uint64_t sector_count(){return 1;}
 std::optional<Entry> find(const std::string &name){assert(name=="RPK.BIN");return Entry{0,16,false,1};}
 void read_native_file(const Entry &,std::uint64_t offset,void *out,std::size_t bytes){
     assert(offset<=16 && bytes<=16-offset);std::fill_n(static_cast<std::uint8_t *>(out),bytes,42);
 }
-bool read(std::uint32_t,std::uint32_t,void *){assert(false);return false;}
 }
 namespace ps2::at1_text {
 bool supports_elf(std::span<const std::uint8_t> elf){return elf.size()==3 && elf[0]==1;}
@@ -58,7 +56,7 @@ void configure_text(const selection::Pack &pack) {
     assert(ps2::os::set_env("PS2_AT1_TEXT_FONT_PROFILE",""));
     assert(ps2::os::set_env("PS2_AT1_TEXT_FONT",""));
     std::string error;const std::array<std::uint8_t,3> elf{1,2,3};
-    assert(ps2::at1_text::configure_from_environment("unused",true,elf,error));assert(error.empty());
+    assert(ps2::at1_text::configure_from_environment(elf,error));assert(error.empty());
 }
 int main(int argc,char **argv) {
     assert(argc==2);root=fs::path(argv[1]);

@@ -2,17 +2,13 @@
 
 Some DVD-9 images do that and keep the true size only in the root's own "." record (public pull request 48). Writes
 made-up two-layer images with scripts/mkiso.py (layer 1 is a second mkiso image, its sectors 16 and up, laid behind layer 0)
-and checks that scripts/disc.py and the runner (ps2run's "[disc] ... files, ... layer 1 at" line) find the files of layer 1.
-Bad variants must not crash or index rubbish: a "." record that points elsewhere, a first record that is too short, a huge size,
-a root sector past the end of the image. The runner part uses PS2RUN=<path> or build/native-at-cpu-ee-alu/ps2run and is skipped
-(with a line) when there is none. Run from the repository root: python3 tests/disc_layer1_cases.py (prints "disc layer 1 cases: 0 failed").
+and checks that the offline importer finds the files of layer 1. Bad variants
+must not crash or produce invalid entries. Run: python tests/disc_layer1_cases.py.
 """
 import contextlib
 import io
 import os
-import re
 import struct
-import subprocess
 import sys
 import tempfile
 
@@ -66,24 +62,8 @@ def py_files(path):
     return files, err.getvalue()
 
 
-def run_runner(runner, elf, path):
-    p = subprocess.run([runner, elf, '--disc', path, '--frames', '1'], capture_output=True, timeout=120)
-    text = (p.stdout + p.stderr).decode('latin-1')
-    m = re.search(r'\[disc\] \S+: (\d+) files, (\d+) sectors, layer 1 at (\d+)', text)
-    return p.returncode, (int(m.group(1)), int(m.group(3))) if m else None, text
-
-
 def main():
     sys.path.insert(0, os.path.join(ROOT, 'scripts'))
-    runner = os.path.abspath(os.environ.get('PS2RUN') or os.path.join(ROOT, 'build', 'native-at-cpu-ee-alu', 'ps2run.exe' if os.name == 'nt' else 'ps2run'))
-    elf = os.path.join(ROOT, 'isos', 'autotests', 'cpu-ee-alu', 'TEST.ELF')
-    have_runner = os.path.isfile(runner) and os.path.isfile(elf)
-    if not have_runner:
-        print('disc layer 1 cases: no runner (%s) or test program, runner part skipped' % runner)
-    work = tempfile.mkdtemp(prefix='disc-layer1-')
-    # (label, image arguments, layer 1 files expected from disc.py, runner file count: 3 names on layer 0 side + layer 1 names)
-    cases = []
-
     def damage_dot_extent(img):
         struct.pack_into('<I', img, 20 * SECTOR + 2, 21)
         struct.pack_into('>I', img, 20 * SECTOR + 6, 21)
@@ -99,36 +79,30 @@ def main():
         struct.pack_into('<I', img, 16 * SECTOR + 158, 0x7FFFFF00)
         struct.pack_into('>I', img, 16 * SECTOR + 162, 0x7FFFFF00)
 
-    # layer 0 alone has 3 files: SYSTEM.CNF, B0.ELF, L0A.BIN; the runner's index is by path, so layer 1's SYSTEM.CNF replaces layer 0's
-    # and the count is 3 + 3 (B1.ELF, L1A.BIN, L1B.BIN) = 6 when layer 1 is read, 3 when it is not
-    cases.append(('size 0 in the volume descriptor', dict(), 4, 6))
-    cases.append(('size 10 in the volume descriptor', dict(pvd_root_size=10), 4, 6))
-    cases.append(('true size in the volume descriptor (nothing changed)', dict(pvd_root_size=SECTOR), 4, 6))
-    cases.append(('"." record points elsewhere', dict(patch=damage_dot_extent), 0, 3))
-    cases.append(('first record too short', dict(patch=short_first), 0, 3))
-    cases.append(('huge size in the "." record', dict(patch=huge_size), 0, 3))
-    cases.append(('root sector past the end of the image', dict(patch=root_far_away), 0, 3))
-    cases.append(('root sector cut off the image', dict(keep1=1), 0, None))
-    for label, kwargs, want_l1, want_count in cases:
-        path = two_layers(work, **kwargs)
-        files, info = py_files(path)
-        if want_l1 or label != 'root sector cut off the image':
-            check(files is not None, '%s: disc.py stops (%s)' % (label, info))
-        if files is not None:
-            l0 = sorted(p for p, i in files if i == 0)
-            l1 = sorted(p for p, i in files if i == 1)
-            check(l0 == ['B0.ELF', 'L0A.BIN', 'SYSTEM.CNF'], '%s: layer 0 files are as before, got %s' % (label, l0))
-            if want_l1:
-                check(l1 == ['B1.ELF', 'L1A.BIN', 'L1B.BIN', 'SYSTEM.CNF'], '%s: disc.py finds layer 1 files, got %s' % (label, l1))
-            else:
-                check(l1 == [], '%s: disc.py finds no layer 1 files, got %s' % (label, l1))
-        if have_runner and want_count is not None:
-            rc, line, text = run_runner(runner, elf, path)
-            check(rc is not None and rc >= 0, '%s: the runner does not crash (code %s)' % (label, rc))
-            check(line is not None and line[0] == want_count, '%s: runner says %s files, wanted %s' % (label, line and line[0], want_count))
-        elif have_runner:
-            rc, line, text = run_runner(runner, elf, path)
-            check(rc >= 0 and line is not None, '%s: the runner does not crash and still opens the image (code %s)' % (label, rc))
+    cases = [
+        ('size 0 in the volume descriptor', {}, True),
+        ('size 10 in the volume descriptor', dict(pvd_root_size=10), True),
+        ('true size in the volume descriptor (nothing changed)', dict(pvd_root_size=SECTOR), True),
+        ('"." record points elsewhere', dict(patch=damage_dot_extent), False),
+        ('first record too short', dict(patch=short_first), False),
+        ('huge size in the "." record', dict(patch=huge_size), False),
+        ('root sector past the end of the image', dict(patch=root_far_away), False),
+        ('root sector cut off the image', dict(keep1=1), False),
+    ]
+    with tempfile.TemporaryDirectory(prefix='disc-layer1-') as work:
+        for label, kwargs, want_l1 in cases:
+            path = two_layers(work, **kwargs)
+            files, info = py_files(path)
+            if want_l1 or label != 'root sector cut off the image':
+                check(files is not None, '%s: disc.py stops (%s)' % (label, info))
+            if files is not None:
+                l0 = sorted(p for p, i in files if i == 0)
+                l1 = sorted(p for p, i in files if i == 1)
+                check(l0 == ['B0.ELF', 'L0A.BIN', 'SYSTEM.CNF'], '%s: layer 0 files are as before, got %s' % (label, l0))
+                if want_l1:
+                    check(l1 == ['B1.ELF', 'L1A.BIN', 'L1B.BIN', 'SYSTEM.CNF'], '%s: disc.py finds layer 1 files, got %s' % (label, l1))
+                else:
+                    check(l1 == [], '%s: disc.py finds no layer 1 files, got %s' % (label, l1))
     print('disc layer 1 cases: %d failed' % failed)
     return 1 if failed else 0
 

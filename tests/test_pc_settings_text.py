@@ -12,6 +12,7 @@ def test_editable_pc_settings_text_and_host_loader(tmp_path):
     source = tmp_path / "test.cpp"
     source.write_text(r'''
 #include "at1_system_menu.hpp"
+#include "at1_player_settings.hpp"
 #include "quickmenu.hpp"
 #include <cassert>
 #include <filesystem>

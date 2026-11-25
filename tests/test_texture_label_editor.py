@@ -166,6 +166,103 @@ class TextureLabelEditor(unittest.TestCase):
             return cases.map(s=>{try{new Core.Recipe(s);return false;}catch(e){return true;}});''',text)
         self.assertTrue(all(result))
 
+    def test_atlas_coordinates_image_scale_and_half_open_selection(self):
+        result = self.js('''const r=new Core.Recipe(input.text),before=r.exportText();
+            const diagram=Core.atlasLayout(r,0);
+            const image=Core.atlasLayout(r,0,{width:400,height:240,scale:4});
+            const hits=[[0,0],[89.99,27.99],[0,28],[89.99,55.99],[90,0],[0,56],[-1,4],[NaN,0]]
+                .map(([x,y])=>Core.atlasHit(image,x,y));
+            const f=r.fields(1);f.padding=3;f.align='right';r.setFields(1,f);
+            const edited=Core.atlasLayout(r,1);
+            const errors=[{width:400,height:241,scale:4},{width:80,height:60,scale:1},
+                {width:400,height:240,scale:3}].map(i=>{try{Core.atlasLayout(r,0,i);return false;}catch(e){return true;}});
+            return {diagram:[diagram.width,diagram.height,diagram.knownExtent],
+                image:[image.width,image.height,image.knownExtent],hits,inner:edited.inner,align:edited.align,
+                errors,rects:JSON.parse(r.exportText()).assets[0].text_regions.map(v=>v.rect),
+                step:Core.gridStep(8192,4096,1),off:Core.gridStep(8192,4096,0)};''')
+        self.assertEqual(result['diagram'], [90,56,False])
+        self.assertEqual(result['image'], [100,60,True])
+        self.assertEqual(result['hits'], [0,0,1,1,-1,-1,-1,-1])
+        self.assertEqual(result['inner'], [3,31,84,22])
+        self.assertEqual(result['align'], 'right')
+        self.assertTrue(all(result['errors']))
+        self.assertEqual(result['rects'], [r['rect'] for r in fixture()['assets'][0]['text_regions']])
+        self.assertEqual(result['step'], 64)
+        self.assertEqual(result['off'], 0)
+
+    def test_native_target_rejects_parameters_that_its_consumer_cannot_read(self):
+        doc=fixture();doc['assets'][0]['style']='menu'
+        del doc['assets'][0]['text_regions'][0]['future']
+        result=self.js('''const r=new Core.Recipe(input.text);r.setTarget('native');
+            const before=r.exportText(),bad=[{font_size:22.5},{minimum_font_size:7},
+              {stroke_width:.25},{stroke_width:3.5},{padding:17},{letter_spacing:-5},
+              {letter_spacing:17},{render:'Готово 😀'},{render:'a'.repeat(121)},
+              {render:'a\\n\\nb'},{render:'a\\nb\\nc\\nd\\ne'}];
+            const rejected=bad.map(update=>{try{r.setFields(0,Object.assign(r.fields(0),update));return false;}catch(e){return true;}});
+            return {rejected,unchanged:r.exportText()===before,mode:r.consumer(0),target:r.target};''',json.dumps(doc,ensure_ascii=False))
+        self.assertTrue(all(result['rejected']))
+        self.assertTrue(result['unchanged'])
+        self.assertEqual((result['mode'],result['target']),('native','native'))
+        # A generic recipe remains editable; choosing Native cannot silently
+        # drop unknown fields or pretend that the source binding was proved.
+        result=self.js('''const r=new Core.Recipe(input.text),before=r.exportText();
+            try{r.setTarget('native');return null;}catch(e){return {text:r.exportText(),target:r.target,message:e.message};}''')
+        self.assertEqual(json.loads(result['text']),fixture())
+        self.assertEqual(result['target'],'texture')
+        self.assertIn('style: menu',result['message'])
+
+    def test_native_preset_inheritance_owns_effects_and_defaults(self):
+        doc=fixture();asset=doc['assets'][0];asset['style']='menu';asset['native_preset']='rodin-outline-a'
+        region=asset['text_regions'][0];region.pop('future');region.pop('font_size');region.pop('minimum_font_size')
+        asset['text_regions']=asset['text_regions'][:1]
+        result=self.js('''const r=new Core.Recipe(input.text),before=r.exportText();
+            const bad=[{font_size:22},{font_size:24.5},{stroke_width:1},{fill_rgba:[1,2,3,128]},
+                {outline_rgba:[1,2,3,128]},{letter_spacing:0},{render:'a\\nb'}];
+            const rejected=bad.map(update=>{try{r.setFields(0,Object.assign(r.fields(0),update));return false;}catch(e){return true;}});
+            const unchanged=r.exportText()===before;
+            r.setFields(0,Object.assign(r.fields(0),{font_size:22,minimum_font_size:18,padding:0}));
+            return {mode:r.consumer(0),rejected,unchanged,fields:r.fields(0),output:r.exportText()};''',json.dumps(doc,ensure_ascii=False))
+        self.assertEqual(result['mode'],'rodin')
+        self.assertTrue(all(result['rejected']))
+        self.assertTrue(result['unchanged'])
+        self.assertEqual(json.loads(result['output'])['assets'][0]['native_preset'],'rodin-outline-a')
+        for field in ('stroke_width','fill_rgba','outline_rgba','letter_spacing'):
+            self.assertNotIn(field,result['fields'])
+        # A region can override the asset preset; integer token semantics
+        # must match Python even if JS represents 24.0 and 24 identically.
+        region['native_preset']='rodin-outline-a';asset['native_preset']='unknown-parent'
+        self.assertEqual(self.js('return new Core.Recipe(input.text).consumer(0);',json.dumps(doc)), 'rodin')
+        region['font_size']=24.0
+        self.assertTrue(self.js('try{new Core.Recipe(input.text);return false;}catch(e){return true;}',json.dumps(doc)))
+
+    def test_native_validation_matches_the_actual_package_consumer(self):
+        sys.path.insert(0,str(PROJECT/'tools'))
+        try:
+            import build_native_labels as builder
+        finally:
+            sys.path.pop(0)
+        texts=[];expected=[]
+        for preset,updates in [
+            (None,{}),(None,{'font_size':18.0}),(None,{'stroke_width':.5,'letter_spacing':-4}),
+            (None,{'stroke_width':.25}),(None,{'render':'a\nb\nc\nd'}),
+            (None,{'render':'a\nb\nc\nd\ne'}),(None,{'future_field':1}),
+            ('rodin-outline-a',{}),('rodin-outline-a',{'font_size':22}),
+            ('rodin-outline-a',{'font_size':22,'minimum_font_size':18}),
+            ('rodin-outline-a',{'letter_spacing':0}),('rodin-outline-a',{'native_layout':'shared-title-left'}),
+        ]:
+            region=dict(ja='攻撃',ru='Атака',rect=[0,0,90,28],**updates)
+            asset=dict(id='caption',style='menu',text_regions=[region])
+            if preset:asset['native_preset']=preset
+            doc=dict(format='at1-texture-authoring-recipes-v1',assets=[asset]);texts.append(json.dumps(doc))
+            try:
+                if preset:builder.outline_a_fields(region,{'size':[90,28]},asset)
+                else:builder.fields(region,{'size':[90,28]})
+                expected.append(True)
+            except ValueError:
+                expected.append(False)
+        actual=self.js('return input.texts.map(text=>{try{new Core.Recipe(text,"native");return true;}catch(e){return false;}});',texts=texts)
+        self.assertEqual(actual,expected)
+
     @unittest.skipUnless(os.environ.get('AT1_TEXTURE_EDITOR_RECIPE'), 'set the private real-recipe path')
     def test_production_recipe_roundtrip_preserves_all_other_data(self):
         path = Path(os.environ['AT1_TEXTURE_EDITOR_RECIPE'])
@@ -190,7 +287,7 @@ class TextureLabelEditor(unittest.TestCase):
         original = json.loads(Path(actual).read_text()) if actual else fixture()
         payload = Path(actual).read_bytes() if actual else json.dumps(original, ensure_ascii=False).encode()
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(headless=True)
+            browser = pw.chromium.launch(headless=True, executable_path=os.environ.get('AT1_TEXTURE_EDITOR_CHROMIUM'))
             context = browser.new_context(accept_downloads=True, viewport={'width': 1360, 'height': 1000})
             page = context.new_page()
             errors, network = [], []
@@ -252,6 +349,58 @@ class TextureLabelEditor(unittest.TestCase):
             self.assertEqual(errors, [])
             self.assertEqual(network, [])
             context.close()
+            browser.close()
+
+    @unittest.skipUnless(os.environ.get('AT1_TEXTURE_EDITOR_BROWSER') == '1', 'opt in to the isolated Playwright UI smoke')
+    def test_browser_atlas_image_grid_selection_and_native_controls(self):
+        from io import BytesIO
+        from PIL import Image
+        from playwright.sync_api import sync_playwright
+        owned=Path(os.environ['AGENT_OUT_DIR'])
+        def png(width,height):
+            out=BytesIO();Image.new('RGBA',(width,height),(30,45,60,255)).save(out,format='PNG');return out.getvalue()
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(headless=True,executable_path=os.environ.get('AT1_TEXTURE_EDITOR_CHROMIUM'))
+            page=browser.new_page(viewport={'width':1360,'height':1000})
+            errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+            page.goto(EDITOR.as_uri())
+            page.locator('#file').set_input_files({'name':'atlas.json','mimeType':'application/json','buffer':json.dumps(fixture(),ensure_ascii=False).encode()})
+            page.locator('#editor').wait_for(state='visible')
+            self.assertIn('полный размер атласа неизвестен',page.locator('#atlas-info').inner_text())
+            page.locator('#atlas-scale').select_option('4')
+            page.locator('#atlas-file').set_input_files({'name':'master.png','mimeType':'image/png','buffer':png(400,240)})
+            page.wait_for_function("document.getElementById('atlas-info').textContent.includes('100×60 source px')")
+            self.assertEqual(page.locator('.atlas-region').count(),2)
+            page.locator('.atlas-region[data-index="1"]').click()
+            self.assertTrue(page.locator('#identity').inner_text().endswith('/ 2'))
+            page.locator('.atlas-region[data-index="0"]').focus();page.keyboard.press('Enter')
+            self.assertTrue(page.locator('#identity').inner_text().endswith('/ 1'))
+            page.locator('#use-padding').check();page.locator('#padding').fill('3')
+            self.assertEqual(page.locator('rect.atlas-padding').get_attribute('x'),'3')
+            self.assertEqual(page.locator('rect.atlas-padding').get_attribute('width'),'84')
+            self.assertEqual(page.locator('#rect').inner_text(),'[0,0,90,28]')
+            original_url=page.locator('#atlas image').get_attribute('href')
+            page.locator('#atlas-file').set_input_files({'name':'wrong.png','mimeType':'image/png','buffer':png(40,40)})
+            page.wait_for_function("document.getElementById('error').textContent.includes('выходят за изображение')")
+            self.assertEqual(page.locator('#atlas image').get_attribute('href'),original_url)
+            page.locator('#atlas-grid').select_option('0')
+            self.assertEqual(page.locator('.atlas-grid').count(),0)
+            page.locator('#atlas-grid').select_option('8')
+            page.locator('#atlas-title').scroll_into_view_if_needed()
+            page.screenshot(path=str(owned/'texture-atlas-editor.png'))
+            native=fixture();a=native['assets'][0];a['style']='menu';a['native_preset']='rodin-outline-a'
+            a['text_regions'][0].pop('future')
+            for region in a['text_regions']:region.update(font_size=24,minimum_font_size=24)
+            page.once('dialog',lambda dialog:dialog.accept())
+            page.locator('#file').set_input_files({'name':'native.json','mimeType':'application/json','buffer':json.dumps(native,ensure_ascii=False).encode()})
+            page.wait_for_function("document.getElementById('status').textContent.startsWith('native.json')")
+            for key in ('stroke_width','fill_rgba','outline_rgba','letter_spacing'):
+                self.assertTrue(page.locator('#use-'+key).is_disabled())
+            self.assertIn('Preset rodin-outline-a',page.locator('#consumer-info').inner_text())
+            page.locator('#font_size').fill('24.5');self.assertTrue(page.locator('#export').is_disabled())
+            page.locator('#font_size').fill('24');self.assertFalse(page.locator('#export').is_disabled())
+            self.assertEqual(page.locator('#atlas image').count(),0)
+            self.assertEqual(errors,[])
             browser.close()
 
     @unittest.skipUnless(os.environ.get('AT1_TEXTURE_EDITOR_BUILD') == '1', 'opt in to the real private builder handoff')

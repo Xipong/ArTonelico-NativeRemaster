@@ -1,0 +1,49 @@
+"""Real native dialogue painter with controlled RAM/font/output boundaries."""
+from pathlib import Path
+import os
+import shlex
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class NativeDialogueInk(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.directory = tempfile.TemporaryDirectory(prefix="dialogue-ink-")
+        cls.addClassCleanup(cls.directory.cleanup)
+        cls.executable = Path(cls.directory.name) / "dialogue-ink"
+        runtime = ROOT / "upstream/runtime/runtime"
+        for name in ("at1_ui_text.cpp", "at1_native_ui.hpp"):
+            target = runtime / ("src" if name.endswith(".cpp") else "include") / name
+            if (ROOT / "native" / name).read_bytes() != target.read_bytes():
+                raise AssertionError(f"canonical/runtime mirror mismatch: {name}")
+        subprocess.run([
+            *shlex.split(os.environ.get("CXX", "g++")), "-std=c++20", "-O1", "-g",
+            "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+            "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie",
+            "-I", str(runtime / "include"), str(ROOT / "tests/native_dialogue_ink_cpu.cpp"),
+            "-o", str(cls.executable),
+        ], check=True, timeout=90)
+
+    def test_full_source_dialogue_canvas(self):
+        for scenario in ("wide", "tall", "full-source"):
+            with self.subTest(scenario=scenario):
+                subprocess.run([str(self.executable), scenario], check=True, timeout=30,
+                               env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+
+    def test_saved_dialogue_continuation(self):
+        subprocess.run([str(self.executable), "saved-continuation"], check=True, timeout=30,
+                       env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+
+
+    def test_refused_receipt_restores_the_stock_writer_once(self):
+        for scenario in ("refused-receipt", "allocation-refusal", "submit-allocation-refusal"):
+            with self.subTest(scenario=scenario):
+                subprocess.run([str(self.executable), scenario], check=True, timeout=30,
+                               env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+
+if __name__ == "__main__":
+    unittest.main()

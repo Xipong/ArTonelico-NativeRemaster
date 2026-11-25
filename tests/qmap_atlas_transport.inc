@@ -72,7 +72,7 @@ int main(int argc,char **argv){try{
     check(atlas_dma::used==((variant==4)?0u:1u));
     if(variant==1)st32(bank+160,ld32(bank+160)); // same-byte overwrite
     if(variant==2)atlas_dma::reset_epoch();
-    if(variant==3)ps2::ee::live::loaded=true;
+    if(variant==3)ps2::dma_fixture::g_ch[2].chcr=5; // chain DMA is not an authenticated normal submission
     if(variant==6){std::memcpy(g_ram+bank+176,g_ram+bank,176);} // identical unowned tag
     ps2::dma_fixture::deliver(2,bank,variant==6?22:11);
     if(variant==7)atlas_dma::reset_epoch(); // invalidate in-flight owner, not its bytes

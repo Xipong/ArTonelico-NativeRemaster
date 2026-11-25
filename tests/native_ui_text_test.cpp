@@ -12,6 +12,8 @@ void check(bool ok,const char *message){if(!ok)throw std::runtime_error(message)
 void baseline(Cpu &c){c={};c.r[28].w[0]=0xa7ea70;c.r[29].w[0]=0x1800000;c.budget=5000000;}
 
 namespace ui = ps2::at1_ui_text;
+unsigned dialogue_budget=5000000, before_refusal_preempts{}, after_refusal_preempts{};
+bool native_refusal_observed=false;
 namespace ps2 {
 std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 bool g_watch_on=false;std::uint32_t g_watch_base{},g_watch_end{};
@@ -22,7 +24,11 @@ std::uint32_t slow_ld32(std::uint32_t){throw std::runtime_error("unexpected MMIO
 void slow_st8(std::uint32_t,std::uint8_t){throw std::runtime_error("unexpected MMIO st8");}
 void slow_st16(std::uint32_t,std::uint16_t){throw std::runtime_error("unexpected MMIO st16");}
 void slow_st32(std::uint32_t,std::uint32_t){throw std::runtime_error("unexpected MMIO st32");}
-bool preempt(Cpu&){throw std::runtime_error("unexpected scheduler boundary");}
+bool preempt(Cpu &c){
+    if(dialogue_budget==5000000)throw std::runtime_error("unexpected scheduler boundary");
+    ++(native_refusal_observed?after_refusal_preempts:before_refusal_preempts);
+    c.budget=dialogue_budget;return true;
+}
 std::uint64_t slow_ld64(std::uint32_t){throw std::runtime_error("unexpected MMIO ld64");}
 void slow_st64(std::uint32_t,std::uint64_t){throw std::runtime_error("unexpected MMIO st64");}
 void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error("unexpected MMIO ld128");}
@@ -48,20 +54,34 @@ namespace menu_draw_fixture {
 namespace native = at1::native_ui;
 unsigned flushes=0, draws=0;
 bool accept=true, yield_flush=false;
+char32_t refused_glyph{};
 bool vary_inventory_advances=false;
+unsigned dialogue_font_refusal=0;
 native::Canvas presented;
 std::u32string rasterized;
 bool submit(const native::Canvas &canvas) {
     check(native::valid(canvas),"invalid native menu canvas");
-    ++draws;presented=canvas;return accept;
+    ++draws;presented=canvas;
+    if(!accept)native_refusal_observed=true;
+    return accept;
 }
 bool raster(char32_t scalar, native::LabelGlyph &glyph) {
     rasterized.push_back(scalar);
+    if (scalar==refused_glyph) { native_refusal_observed=true;return false; }
     auto tile=std::make_shared<native::HighGlyph>();
     if (scalar!=U' ') for (int y=12;y<76;++y)
         std::fill_n(tile->begin()+y*48+2,21,0xff);
     const int advance=vary_inventory_advances ? 33+int(scalar%53) : scalar>=0x3000?80:scalar==U' '?24:53;
     glyph={tile,native::high_ink_bounds(*tile),advance,76};
+    return true;
+}
+bool incomplete_dialogue_font(char32_t scalar,native::LabelGlyph &glyph) {
+    if(!raster(scalar,glyph))return false;
+    if(scalar!=U'慟')return true;
+    if(dialogue_font_refusal==1)return false;
+    if(dialogue_font_refusal==2)glyph.tile.reset();
+    if(dialogue_font_refusal==3)glyph.ink.x1=97;
+    if(dialogue_font_refusal==4)throw std::bad_alloc{};
     return true;
 }
 }
@@ -122,14 +142,20 @@ void draw_dialogue_tail(unsigned cap,bool hidden,bool queued,bool yields) {
     st32(stack+32,111);st32(stack+36,188);st64(stack+48,0);st64(stack+56,0);
     st64(stack+64,0x13e9c0); // Actual five-slot draw loop return.
     yield_flush=yields;
-    c.pc=0x13e864;
-    ps2::dispatch(c,0,0);
+    c.pc=0x13e864;c.budget=dialogue_budget;
+    const auto run=[&] {
+        for(unsigned turns=0;turns<10000;++turns) {
+            c.pc&=~kUnwind;
+            ps2::dispatch(c,0,0);
+            if(c.pc==0x13e9c0 || c.pc==0x106980)return;
+        }
+        throw std::runtime_error("dialogue did not resume within its execution budget");
+    };
+    run();
     if(yields) {
         check(c.pc==0x106980,"native dialogue failed to yield its queued chrome flush");
         check(ld32(packet_context)==packets,"guest glyphs ran before flush resumed");
-        c.pc=0x1324e0;ps2::dispatch(c,0,0); // DMA resumes at its original caller return.
-        check(c.pc==0x13e8c0,"native dialogue flush did not reach original outer continuation");
-        ps2::dispatch(c,0,0);
+        c.pc=0x1324e0;run(); // DMA resumes at its original caller return.
     }
     yield_flush=false;
     check(c.pc==0x13e9c0 && c.r[29].w[0]==stack+80,"dialogue outer ABI drift");
@@ -167,6 +193,23 @@ void native_dialogue_transitions() {
     check(dialogue_packets.size()==2 && ld32(packet_context)>packets && draws==unprepared_draws,
           "unprepared label face intercepted the original dialogue batch");
     dialogue_packets.clear();
+    // FontList contains this real retail codepoint, but the shipped Mplus
+    // face has no U+615F outline. Even before the trailing glyph is revealed,
+    // the complete line must stay on the original packet writer.
+    const std::uint8_t missing[]{0x83,0x41,'C','R','C','L','R','E',0x9c,0xd4,0};
+    ui::Target missing_control;
+    missing_control.target.assign(std::begin(missing),std::end(missing));missing_control.ordinary={0,8};
+    std::copy(std::begin(missing),std::end(missing),g_ram+source);
+    ui::label_font=incomplete_dialogue_font;dialogue_font_refusal=1;
+    for(const auto cap:{1u,2u}) {
+        prepare_cache(missing_control);rasterized.clear();
+        draw(cap,false,false,false);
+        check(dialogue_packets.size()==cap && ld32(packet_context)>packets && draws==unprepared_draws &&
+              rasterized==U"ア慟","missing trailing glyph did not preserve the whole original dialogue");
+        dialogue_packets.clear();
+    }
+    dialogue_font_refusal=0;
+    std::copy(std::begin(first),std::end(first),g_ram+source);
     const auto original_font=ld32(0x58de80);
     const auto texture=ld64(0xadeb00);
     st32(0x58de80,0);st64(0xadeb00,0);
@@ -174,13 +217,14 @@ void native_dialogue_transitions() {
     native::install(submit,nullptr);ui::label_font=raster;
     const auto prior=draws;
     rasterized.clear();draw(0,false,false,false);
-    check(draws==prior && rasterized.empty(),"zero-reveal tick emitted ink");
+    check(draws==prior && rasterized==U"アイウ","zero-reveal tick emitted ink or omitted font admission");
+    rasterized.clear();
     draw(1,false,false,false);
-    check(draws==prior+1 && rasterized==U"ア" && ld32(packet_context)==packets,
+    check(draws==prior+1 && rasterized==U"アイウア" && ld32(packet_context)==packets,
           "first reveal did not exclusively submit the native glyph");
     const auto partial=presented;
     rasterized.clear();draw(3,false,true,true);
-    check(draws==prior+2 && rasterized==U"アイウ" && ld32(packet_context)==packets &&
+    check(draws==prior+2 && rasterized==U"アイウアイウ" && ld32(packet_context)==packets &&
           presented.y==partial.y && presented.height>partial.height+20,
           "full reveal did not preserve line breaks or bypass guest packet writer");
     check(std::find(presented.rgba.begin(),presented.rgba.end(),color)!=presented.rgba.end(),
@@ -194,20 +238,132 @@ void native_dialogue_transitions() {
     check(draws==prior+2 && rasterized.empty(),"native layer leaked on original hide edge");
     std::copy(std::begin(next),std::end(next),g_ram+source); // Same slot/address, next line.
     draw(1,false,false,false);
-    check(draws==prior+3 && rasterized==U"エ" && presented.height==partial.height &&
+    check(draws==prior+3 && rasterized==U"エエ" && presented.height==partial.height &&
           old.height!=presented.height && ld32(packet_context)==packets,
           "next line reused retained glyphs from the retired slot");
-    accept=false;draw(1,false,false,false);accept=true;
-    check(draws==prior+4 && ld32(packet_context)==packets && dialogue_packets.empty(),
-          "native refusal re-enabled the old glyph writer");
-    record_dialogue_packets=false;
     st64(0xadeb00,texture);st32(0x58de80,original_font);
+    control.target.assign(std::begin(next),std::end(next));control.ordinary={0};prepare_cache(control);
+    accept=false;draw(1,false,false,false);accept=true;
+    check(draws==prior+4 && ld32(packet_context)>packets && dialogue_packets.size()==1,
+          "native refusal did not restore the original glyph writer");
+    record_dialogue_packets=false;
     native::install(nullptr,nullptr);ui::label_font=ui::bundled_label_glyph;
-    std::cout<<"DIALOGUE reveal_and_color=PASS hide_and_next=PASS flush_resume=PASS no_guest_packets=PASS\n";
+    std::cout<<"DIALOGUE reveal_and_color=PASS hide_and_next=PASS flush_resume=PASS no_guest_packets=PASS missing_glyph_guest_packets=PASS refusal_fallback=PASS\n";
+}
+
+void native_dialogue_font_admission() {
+    using namespace menu_draw_fixture;
+    constexpr unsigned slot=0xc3fb98,text=slot+64,source=slot+244,frame=0x1800000;
+    constexpr ui::MenuCodepoint pairs[]={{0x8341,U'ア'},{0x9cd4,U'慟'}};
+    // CP932 9CD4 is in the retail FontList, but U+615F is absent from the
+    // bundled Mplus face. A valid first glyph must not admit the whole line.
+    const std::uint8_t line[]{0x83,0x41,'C','R','C','L','R','E',0x9c,0xd4,0};
+    std::fill_n(g_ram+slot,480,0);std::fill_n(g_ram+frame,2240,0);
+    std::fill_n(g_ram+packet_context,104,0);
+    st16(slot,1);st32(text,source);st8(text+4,16);
+    st16(text+22,352);st16(text+24,352);st16(text+174,100);st16(text+176,100);
+    st64(frame+2144,ui::dialogue_caller);st64(frame+2224,ui::dialogue_loop);
+    st32(packet_context+48,4);
+    std::copy(std::begin(line),std::end(line),g_ram+source);
+    Cpu c{};baseline(c);c.r[29].w[0]=frame;c.r[16].w[0]=text;c.r[17].w[0]=packet_context;
+    const auto before=c;
+    native::install(submit,nullptr);ui::label_font=incomplete_dialogue_font;
+    const auto prior=draws;
+    for(dialogue_font_refusal=1;dialogue_font_refusal<=4;++dialogue_font_refusal) {
+        st32(frame+2096,7);rasterized.clear();
+        check(!ui::begin_dialogue(c,pairs),"unavailable dialogue glyph retired the original text");
+        check(ld32(frame+2096)==7 && ld32(frame+ui::dialogue_mark)==0 &&
+              ld32(packet_context+48)==4 && ld32(text)==source && draws==prior &&
+              !std::memcmp(&c,&before,sizeof c),"font refusal changed guest batch, pointer or CPU");
+        check(rasterized==U"ア慟","font admission did not check the complete active dialogue");
+    }
+    dialogue_font_refusal=0;rasterized.clear();
+    check(ui::begin_dialogue(c,pairs) && ld32(frame+2096)==0 &&
+          ld32(frame+ui::dialogue_mark)==ui::dialogue_signature && rasterized==U"ア慟",
+          "complete font failed native dialogue admission");
+    // Reusing the same source address for a supported next line must recover.
+    dialogue_font_refusal=1;st8(source+2,0);rasterized.clear();
+    check(ui::begin_dialogue(c,pairs) && rasterized==U"ア","next dialogue inherited a prior missing glyph");
+    st32(frame+ui::dialogue_mark,0);dialogue_font_refusal=0;
+    native::install(nullptr,nullptr);ui::label_font=ui::bundled_label_glyph;
+    std::cout<<"DIALOGUE_FONT complete_line=PASS missing_tile=PASS invalid_ink=PASS allocation=PASS guest_unchanged=PASS next_line=PASS\n";
+}
+
+void native_dialogue_recovery() {
+    using namespace menu_draw_fixture;
+    constexpr unsigned slot=0xc3fb98,text=slot+64,source=slot+244;
+    const std::uint8_t bytes[]{0x83,0x41,'C','R','C','L','R','E',0x83,0x43,
+                              '1','X','C','L','N','R',0x83,0x45,0};
+    ui::Target control;
+    control.target.assign(std::begin(bytes),std::end(bytes));control.ordinary={0,8,16};
+    struct Result { Bytes packets,text; std::uint32_t count; };
+    const auto draw=[&](bool candidate,bool font_refusal,bool queued,bool yields,unsigned fade,bool measuring) {
+        std::fill_n(g_ram+slot,480,0);
+        st16(slot,1);st16(slot+28,80);st32(text,source);
+        st8(text+4,16);st8(text+5,fade);st8(text+16,128);st8(text+17,128);st8(text+18,128);
+        st8(text+19,64);st16(text+20,fade?4:0);
+        st16(text+22,352);st16(text+24,352);st16(text+28,16);st8(text+30,24);
+        st16(text+174,100);st16(text+176,100);
+        std::copy(std::begin(bytes),std::end(bytes),g_ram+source);
+        st8(0xa76fc0,measuring);
+        prepare_cache(control);
+        native::install(candidate?submit:nullptr,nullptr);
+        ui::label_font=candidate?raster:ui::bundled_label_glyph;
+        const auto before=draws,old_flushes=flushes;
+        native_refusal_observed=false;before_refusal_preempts=after_refusal_preempts=0;
+        accept=false;refused_glyph=font_refusal?U'イ':0;
+        draw_dialogue_tail(3,false,queued,yields);
+        const unsigned expected=candidate && !font_refusal && !measuring;
+        check(draws==before+expected,
+              "dialogue retirement retried native ink or missed its render receipt");
+        check(flushes==old_flushes+unsigned(candidate && queued && !measuring),
+              "dialogue replay flushed chrome twice");
+        check(ui::state.scopes.empty(),"dialogue replay left a translated scope active");
+        if(dialogue_budget!=5000000 && candidate && !measuring)
+            check(before_refusal_preempts && after_refusal_preempts,
+                  "bounded execution missed native-capture or stock-replay preemption");
+        return Result{{g_ram+packets,g_ram+ld32(packet_context)},
+                      {g_ram+text,g_ram+text+180},ld32(packet_context+48)};
+    };
+    for(unsigned fade:{0u,1u,2u}) for(bool queued:{false,true}) for(bool missing:{false,true}) {
+        const auto original=draw(false,false,false,false,fade,false);
+        const auto fallback=draw(true,missing,queued,queued,fade,false);
+        check(!original.packets.empty() && fallback.packets==original.packets,
+              "refused dialogue lost, duplicated, moved or recoloured original glyph packets");
+        check(fallback.text==original.text && fallback.count==original.count,
+              "dialogue recovery advanced fade/layout twice or corrupted packet ownership");
+    }
+    dialogue_budget=64;
+    for(bool missing:{false,true}) {
+        const auto original=draw(false,false,false,false,1,false);
+        const auto fallback=draw(true,missing,true,true,1,false);
+        check(fallback.packets==original.packets && fallback.text==original.text && fallback.count==original.count,
+              "budget resumption lost dialogue replay state or duplicated its mutations");
+    }
+    dialogue_budget=5000000;
+    // CR can also populate unmeasured row arrays. Keep that writer stock; its
+    // resulting arrays and glyph packets must still match without a native try.
+    const auto measuring=draw(false,false,false,false,1,true);
+    const auto guarded=draw(true,false,false,false,1,true);
+    check(guarded.text==measuring.text && guarded.packets==measuring.packets,
+          "unmeasured dialogue replay repeated its row mutations");
+    st8(0xa76fc0,0);refused_glyph=0;accept=true;
+    native::install(submit,nullptr);ui::label_font=raster;
+    const auto before=draws;
+    draw_dialogue_tail(3,false,false,false);
+    check(draws==before+1 && ld32(packet_context)==packets,
+          "refused draw disabled the next native body or retained guest glyphs");
+    native::install(nullptr,nullptr);ui::label_font=ui::bundled_label_glyph;
+    std::cout<<"DIALOGUE_RECOVERY exact_original_packets=14 fade_once=PASS missing_font=PASS queued_chrome_resume=PASS render_receipt=PASS budget_resume=PASS metric_writer=PASS next_draw=PASS\n";
 }
 
 int main(int argc,char **argv) {try {
-#ifdef UI_TEST_NEMO_LABELS
+#ifdef UI_TEST_DIALOGUE_ADMISSION
+    native_dialogue_font_admission();
+#else
+#if defined(UI_TEST_DIALOGUE_RECOVERY)
+    check(argc==2,"ELF");
+#elif defined(UI_TEST_NEMO_LABELS)
     check(argc==4,"ELF PACKAGE_OR_DASH TARGET_HEX");
 #else
     check(argc==3,"ELF PACKAGE");
@@ -221,7 +377,10 @@ int main(int argc,char **argv) {try {
         check(va+n<=kRamSize&&file+n<=elf.size(),"ELF fixture span");std::copy(elf.begin()+file,elf.begin()+file+n,g_ram+va);
     }
     at1_text::NativeFontConfig font;std::string why;
-#if defined(UI_TEST_CAPACITY)
+#if defined(UI_TEST_DIALOGUE_RECOVERY)
+    native_dialogue_transitions();
+    native_dialogue_recovery();
+#elif defined(UI_TEST_CAPACITY)
     // Supply the already configured shared story heap and controlled metrics.
     // Real UI configure reserves its immutable bytes; only heap address and
     // font device are controlled, as in the existing no-window CPU fixtures.
@@ -749,6 +908,7 @@ int main(int argc,char **argv) {try {
     baseline(c);c.r[4].w[0]=packet_context;c.r[5].w[0]=context;c.r[6].w[0]=object_address;c.r[7].w[0]=consumed;c.r[8].w[0]=1;call_native(c,0x133128);
     check(ld32(context+16)==42 && ld32(context+48)==7 && ld32(context+52)==2 && ld32(consumed)==4,"native SP20 fixed-unit/count semantics");
     native_input_prompt_checks(c);
+    native_dialogue_font_admission();
     native_dialogue_transitions();
     // Actual live boot's card popup is copied by 13ed88's original strcpy into
     // its five fixed native slots. This reproduces that owner, not a C-string
@@ -794,6 +954,19 @@ int main(int argc,char **argv) {try {
         check(draws==prior+1 && ld32(packet_context)==packets && ld32(copy_object)==popup_pointer &&
               ui::state.scopes.empty() && rasterized.find_first_of(U"абвгдежзийклмнопрстуфхцчшщъыьэюя")!=std::u32string::npos,
               "owned Russian dialogue failed to use the native decoded layout/close its scope");
+        native::install(nullptr,nullptr);prepare_cache(popup);
+        draw_dialogue_tail(255,false,false,false);
+        const Bytes stock_packets{g_ram+packets,g_ram+ld32(packet_context)};
+        const Bytes stock_object{g_ram+copy_object,g_ram+copy_object+180};
+        const auto scopes_before=ui::stats.draws;
+        native::install(submit,nullptr);prepare_cache(popup);accept=false;
+        draw_dialogue_tail(255,false,true,true);accept=true;
+        check(draws==prior+2 && ui::stats.draws==scopes_before+1 && ui::state.scopes.empty() &&
+              ld32(copy_object)==popup_pointer &&
+              Bytes(g_ram+packets,g_ram+ld32(packet_context))==stock_packets &&
+              equal_guest(copy_object,stock_object),
+              "refused Russian body lost its exact stock draw, layout or single translated scope");
+        std::cout<<"TRANSLATED_DIALOGUE_REFUSAL exact_packets=PASS single_scope=PASS derived_pointer=PASS\n";
         native::install(nullptr,nullptr);ui::label_font=ui::bundled_label_glyph;
     }
     // Reusing the same slot/source/bytes must be a NEW generation, including
@@ -871,6 +1044,7 @@ int main(int argc,char **argv) {try {
     std::size_t at=0;for(auto &t:ui::state.targets)if(!t.external){check(equal_guest(t.source,t.original),"source ELF C-string was written");at+=t.original.size();}
     check(at==originals.size(),"source totals");
     ui::report();std::cout<<"PASS admitted=264 measured="<<measured<<" drawn_cache_hit="<<drawn<<" packet_bytes="<<draw_packets<<" menu_labels=14 name_selector=8 IM_measure=6; controlled font/cache/heap, NOT game/GDI/GS\n";
+#endif
 #endif
     return 0;
 } catch(const std::exception &e){std::cerr<<"UI FAIL: "<<e.what()<<"\n";return 1;}}

@@ -2,6 +2,7 @@
 // Native window layout and owned draw payload. Original GS canvases are a
 // separate source adapter; no framebuffer/scissor or game aspect enters here.
 #include "at1_ui_coordinates.hpp"
+#include "at1_ui_layout_data.hpp"
 #include "at1_native_ui.hpp"
 #include <array>
 #include <atomic>
@@ -25,6 +26,17 @@ struct GlyphQuad {
     std::uint32_t rgba = 0xffffffffu;
 };
 enum class ImageSampling { area, nearest };
+// Image side word: two high flags, two aperture-anchor bits, then width.
+// Right uses zero bits to preserve every existing 48-byte draw record.
+inline constexpr unsigned image_width_mask=0x0fffffffu, image_anchor_shift=28;
+constexpr unsigned hud_anchor_bits(ui_layout::Anchor anchor) noexcept {
+    switch(anchor) {
+    case ui_layout::Anchor::right: return 0;
+    case ui_layout::Anchor::center: return 1u<<image_anchor_shift;
+    case ui_layout::Anchor::left: return 2u<<image_anchor_shift;
+    }
+    return 3u<<image_anchor_shift; // invalid, rejected before encoding
+}
 struct ImageQuad {
     ui_coordinates::RectD bounds;
     std::uint32_t width{},height{};
@@ -34,6 +46,11 @@ struct ImageQuad {
     // decreasing endpoints mirror an axis without changing source pixels.
     std::optional<ui_coordinates::RectD> source_uv{};
     ImageSampling sampling=ImageSampling::area;
+    ui_layout::Anchor hud_anchor=ui_layout::Anchor::right;
+    // Explicit source-owned HUD images retain their complete quad until the
+    // render owner knows the fitted scene aperture. Modal images and legacy
+    // adapters keep the strict full-window bounds contract.
+    bool aperture_clip=false;
 };
 enum class Layer { hud, modal };
 struct Canvas {
@@ -86,6 +103,13 @@ inline bool valid_bounds(const ui_coordinates::CanvasSpace &s,ui_coordinates::Re
     return std::isfinite(r.left) && std::isfinite(r.top) && std::isfinite(r.right) && std::isfinite(r.bottom) &&
         r.left>=0 && r.top>=0 && r.left<r.right && r.top<r.bottom && r.right<=s.width && r.bottom<=s.height;
 }
+inline bool valid_hud_bounds(const ui_coordinates::CanvasSpace &s,ui_coordinates::RectD r) {
+    // Covers the original 16-bit GS coordinate lanes plus bounded profile
+    // offsets, without accepting unbounded/infinite offscreen geometry.
+    constexpr double margin=8192.0;
+    return ui_coordinates::valid(r) && r.left>=-margin && r.top>=-margin &&
+        r.right<=s.width+margin && r.bottom<=s.height+margin;
+}
 inline bool valid(const Canvas &c) {
     if(!ui_coordinates::valid(c.space) || !c.frame || !c.owner_epoch ||
        (c.layer!=Layer::hud && c.layer!=Layer::modal) ||
@@ -99,8 +123,11 @@ inline bool valid(const Canvas &c) {
     std::uint64_t image_pixels=0;
     for(const auto &q:c.images) {
         if(!q.width || !q.height || q.width>4096 || q.height>4096 ||
-           std::uint64_t(q.width)*q.height!=q.pixels.size() || !valid_bounds(c.space,q.bounds))return false;
+           std::uint64_t(q.width)*q.height!=q.pixels.size())return false;
+        if(q.aperture_clip ? (c.layer!=Layer::hud || !valid_hud_bounds(c.space,q.bounds))
+                           : !valid_bounds(c.space,q.bounds))return false;
         if(q.sampling!=ImageSampling::area && q.sampling!=ImageSampling::nearest)return false;
+        if(hud_anchor_bits(q.hud_anchor)==(3u<<image_anchor_shift))return false;
         if(q.source_uv) {
             const auto uv=*q.source_uv;
             if(!std::isfinite(uv.left) || !std::isfinite(uv.top) || !std::isfinite(uv.right) || !std::isfinite(uv.bottom) ||
@@ -136,8 +163,9 @@ struct Draw {
 static_assert(sizeof(Draw)==48);
 // The retained picture supplies its *resolved* integer scene rectangle at
 // render encoding. HUD bounds were authored on the full-window 1080-high
-// canvas: preserve distance from the right and bottom of the fitted picture,
-// with uniform scale from fitted height. Modal/window UI keeps the drawable.
+// canvas: preserve each image's horizontal anchor and its vertical position
+// in the fitted picture, with uniform scale from fitted height. Right is the
+// existing default; modal/window UI keeps the drawable.
 // Native scene fitting is centered and trims at most one axis. Pass that
 // exact trim in firstInstance; this avoids mutating in-flight layer buffers.
 struct FittedViewport { int x{},y{},width{},height{}; };
@@ -173,25 +201,33 @@ inline bool encode(const Canvas &c,Packet &out) {
         next.atlas.insert(next.atlas.end(),q.pixels.begin(),q.pixels.end());
         const auto uv=q.source_uv.value_or(ui_coordinates::RectD{0,0,double(q.width),double(q.height)});
         next.draws.push_back({float(q.bounds.left),float(q.bounds.top),float(q.bounds.right),float(q.bounds.bottom),
-            q.rgba,0x80000000u|(q.sampling==ImageSampling::nearest?0x40000000u:0u)|q.width,offset,q.height,
+            q.rgba,0x80000000u|(q.sampling==ImageSampling::nearest?0x40000000u:0u)|
+                hud_anchor_bits(q.hud_anchor)|q.width,offset,q.height,
             float(uv.left),float(uv.top),float(uv.right),float(uv.bottom)});
     }
-    struct Tile {const native_ui::Glyph *glyph;unsigned offset;};
+    struct Tile {const native_ui::Glyph *glyph;unsigned offset;std::uint64_t hint;};
     std::vector<Tile> tiles;
     for(const auto &q:c.glyphs) {
         const bool high=bool(q.glyph.high);
-        auto it=std::find_if(tiles.begin(),tiles.end(),[&](const Tile &t) {
-            if(bool(t.glyph->high)!=high)return false;
-            return high?(t.glyph->high==q.glyph.high || *t.glyph->high==*q.glyph.high):t.glyph->alpha4==q.glyph.alpha4;
+        // Identity is cheap for catalog glyphs. Check the content hint only
+        // once on a miss; it rejects candidates but cannot authorize sharing.
+        auto it=tiles.end();
+        std::uint64_t hint=0;
+        if(high) it=std::find_if(tiles.begin(),tiles.end(),[&](const Tile &t) {
+            return t.glyph->high==q.glyph.high;
         });
+        if(it==tiles.end()) {
+            if(high)hint=native_ui::high_glyph_hint(*q.glyph.high);
+            it=std::find_if(tiles.begin(),tiles.end(),[&](const Tile &t) {
+                if(bool(t.glyph->high)!=high)return false;
+                return high ? t.hint==hint && *t.glyph->high==*q.glyph.high : t.glyph->alpha4==q.glyph.alpha4;
+            });
+        }
         unsigned offset;
         if(it!=tiles.end())offset=it->offset;
         else {
-            offset=unsigned(next.atlas.size());tiles.push_back({&q.glyph,offset});
-            const auto *bytes=high?q.glyph.high->data():q.glyph.alpha4.data();
-            const unsigned count=high?96*48:24*12;
-            for(unsigned i=0;i<count;i+=4)next.atlas.push_back(unsigned(bytes[i]) | unsigned(bytes[i+1])<<8 |
-                unsigned(bytes[i+2])<<16 | unsigned(bytes[i+3])<<24);
+            offset=unsigned(next.atlas.size());tiles.push_back({&q.glyph,offset,hint});
+            native_ui::append_glyph_words(next.atlas,q.glyph);
         }
         const auto side=high?96u:24u;
         next.draws.push_back({float(q.x),float(q.y),float(q.x+q.tile_size),float(q.y+q.tile_size),
@@ -245,7 +281,12 @@ public:
         for(unsigned i=0;i<2;++i)if(shown_[i] && same_display(shown_[i]->packet.space.display,current))result[i]=shown_[i];
         return result;
     }
-    void reset() {pending_={};shown_={};last_frame_=0;}
+    void reset() {
+        pending_={};shown_={};last_frame_=0;
+        // Surface format changes can discard the retained layers without a
+        // resize or a new source frame. Their click proofs expire here too.
+        reset_presented();
+    }
 private:
     std::uint64_t last_frame_{};
     std::array<std::shared_ptr<Image>,2> pending_{},shown_{};

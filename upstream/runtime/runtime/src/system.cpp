@@ -18,14 +18,12 @@
 #include "ps2/crash.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/disc.hpp"
-#include "ps2/ee_live.hpp"
 #include "kernel.hpp"
 #include "dispatch_cache.hpp"
 #include "load_stats.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/os.hpp"
-#include "ps2/pace.hpp"
 #include "ps2/state.hpp"
 #include "ps2/state_request.hpp"
 #include "ps2/system.hpp"
@@ -46,7 +44,6 @@
 
 #include <algorithm>
 #ifndef _WIN32
-#include <dlfcn.h>
 #include <pthread.h>
 #endif
 #include <atomic>
@@ -320,18 +317,6 @@ void time_frames() {
     }
 }
 
-void apply_patches(bool boot) {
-    for (const Patch &p : g_options.patches) {
-        if (boot ? p.place == 1 : p.place == 0) continue;
-        switch (p.bytes) {
-        case 1: st8(p.address, static_cast<std::uint8_t>(p.value)); break;
-        case 2: st16(p.address, static_cast<std::uint16_t>(p.value)); break;
-        case 4: st32(p.address, static_cast<std::uint32_t>(p.value)); break;
-        default: st64(p.address, p.value); break;
-        }
-    }
-}
-
 // PS2_TRACK=address,length (hex, bytes of main memory): at every frame print the words of that range that changed since the
 // last frame ("[track] frame N addr value"), the first frame prints them all. For finding what a game keeps in a state variable.
 void track_words() {
@@ -486,9 +471,7 @@ void vblank() {
     apply_presses();
     latch_pads();
     quick::frame_check();
-    apply_patches(false);
     track_words();
-    ee::live::frame_tick();   // code windows that settled are translated in the background, finished libraries come in here (docs/gvz.md)
     if (g_options.on_vblank) g_options.on_vblank();
     iop::sio2::flush_cards();
     if (g_options.trace_iop_modules && g_frames % 25 == 0) std::fprintf(stderr, "[frame] %llu prims %llu\n", static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(gs::primitives_drawn()));
@@ -648,7 +631,7 @@ void machine_state(state::Stream &s) {
     // 7 adds the SIF RPC endpoints kept per server (guest servers, their order) and the IOP-to-EE request packet ring (SIF RPC rework, PR #27);
     // 8 adds the IOP's low-level hardware timers (AllocHardTimer, SetTimerCompare, SetTimerMode) that raise an interrupt;
     // 9 adds the count of GS FINISH events that wait until the game has cleared CSR.FINISH;
-    // 10 adds the picture pace's last picture and a hold that is due (kernel.cpp, ps2/pace.hpp).
+    // 10 adds the retired picture-hold wire slots (kernel.cpp still consumes them).
     // 11 adds a resumable asynchronous IPU IDEC event; older readers must reject it.
     // 12 adds source-bound native resource activity and pending guest allocator frames.
     if (version != kStateVersion && !(s.loading() && (version >= 4 && version <= 11))) throw std::runtime_error("state file from another version");
@@ -847,30 +830,10 @@ void request_iop_sync() {
     if (g_cpu.budget > 64) set_budget(g_cpu, 64);
 }
 
-// The picture pace (ps2/pace.hpp): PS2_PACE (a window run sets it from the game's keys.ini, PS2_PACE_FROM names the
-// file) wins over the built-in list of serials. A replay takes it from the recording instead (quick_keys.inc).
-static void setup_pace() {
-    const std::string serial = pace::serial_of(g_options.program_path);
-    if (const std::string setting = os::env("PS2_PACE"); !setting.empty()) {
-        if (const int every = pace::parse(setting)) {
-            const std::string from = os::env("PS2_PACE_FROM");
-            kernel::pace_setup(every, (from.empty() ? "PS2_PACE=" + setting : from + ": pace = " + setting).c_str());
-            return;
-        }
-        std::fprintf(stderr, "[pace] PS2_PACE=%s is not 30, 20, 15, 60 or off: ignored\n", setting.c_str());
-    }
-    if (const pace::Listed *l = pace::listed(serial)) {
-        kernel::pace_setup(l->every, ("built-in list for " + serial + ", " + l->why).c_str());
-        return;
-    }
-    kernel::pace_setup(1, "");
-}
-
 void boot(std::uint32_t entry, const std::vector<std::string> &args) {
     // The native host already mounted and checked its layout before loading
     // the ELF. Keep those exact component handles through guest boot.
-    // Web mounts its callback reader separately and has no host path here.
-    if (!g_options.disc_path.empty() && !disc::is_native_data())
+    if (!g_options.disc_path.empty() && !disc::is_open())
         throw std::runtime_error("native component data was not mounted before boot");
     if (boot_started && native_labels_cold_boot())
         throw std::runtime_error("native labels warm boot refused before machine reset; start a new process");
@@ -917,8 +880,6 @@ void boot(std::uint32_t entry, const std::vector<std::string> &args) {
     }
     store<std::uint32_t>(g_ram + argv + 4 * guest_args.size(), 0);
     kernel::start_main_thread(entry, 0, static_cast<std::uint32_t>(guest_args.size()), argv);
-    setup_pace();
-    apply_patches(true);
     schedule(hw::kEventVblank, frame_cycles(), vblank);
 }
 
@@ -1208,7 +1169,6 @@ void run_vu_thread() {
                 // DMA completed. Never let native UI overtake that pending GIF.
                 out.post(gs::queue::kNativeUi, h.arg0 || !gif::native_ui_transfer_ready(), h.arg1, payload, h.bytes);
                 break;
-            case gs::queue::kNativeText:
             case gs::queue::kAuthoredBand:
                 // Preserve blocked markers too: the render owner must retire
                 // their owned work even when PATH3 is not ready.
@@ -1323,18 +1283,6 @@ bool parse_press(const std::string &spec, Press &press) {
         if (plus == std::string::npos) break;
         start = plus + 1;
     }
-    return true;
-}
-
-bool load_patches(const std::string &path) {
-    std::FILE *f = os::open(path, "r");
-    if (!f) return false;
-    unsigned place = 0, bytes = 0;
-    unsigned long address = 0;
-    unsigned long long value = 0;
-    while (std::fscanf(f, "%u %lx %u %llx", &place, &address, &bytes, &value) == 4)
-        g_options.patches.push_back({static_cast<std::uint8_t>(place), static_cast<std::uint8_t>(bytes), static_cast<std::uint32_t>(address), value});
-    std::fclose(f);
     return true;
 }
 
@@ -1472,8 +1420,6 @@ constexpr ThreadInfo kThreads[] = {
     {"vector unit (VU1)", "ps2 vu1", "vu"},
     {"window and drawing (GPU)", "ps2 gpu", "gpu"},
     {"sound", "ps2 sound", "sound"},
-    {"live compiler (EE code)", "ps2 live-ee", "live-ee"},
-    {"live compiler (VU programs)", "ps2 live-vu", "live-vu"},
     {"log copy", "ps2 log", "tee"},
     {"watchdog", "ps2 watchdog", "watchdog"},
     {"drawing helper (tiles)", "ps2 tiles", "tiles"},
@@ -1483,15 +1429,10 @@ static_assert(sizeof kThreads / sizeof kThreads[0] == static_cast<std::size_t>(T
 thread_local const char *t_name = nullptr;
 void (*g_hook)() = nullptr;
 
-enum class Kind { access, read, stack, divide, illegal, abort, thrown, param, live };
+enum class Kind { access, read, stack, divide, illegal, abort, thrown, param };
 std::uint64_t g_test_frame = 0;
 Kind g_test_kind = Kind::access;
 std::string g_test_here;  // main, emu or tee: PS2_CRASH_TEST's thread when it is one of the fixed places
-
-constexpr int kMaxLive = 1024;
-LiveLibrary g_live[kMaxLive];
-std::atomic<int> g_live_count{0};
-std::mutex g_live_mutex;  // only between two loaders; the report reads without it
 
 [[gnu::noinline]] int recurse(int depth) {
     // A frame this big is probed from the top down, so the overflow is found while most of a page is still left (under Wine the
@@ -1518,17 +1459,6 @@ std::mutex g_live_mutex;  // only between two loaders; the report reads without 
     case Kind::illegal: __builtin_trap();
     case Kind::abort: std::abort();
     case Kind::thrown: throw std::runtime_error("PS2_CRASH_TEST");
-    case Kind::live: {
-        // a fault inside live-compiled code: the newest live library's init function (ps2_ee_live_init / ps2_vu_live_init) is called
-        // with null pointers, which it writes through (test_fire waits until a library is loaded)
-        int count = 0;
-        const LiveLibrary *libraries = live_libraries(count);
-        if (count > 0) {
-            using InitFn = const void *(*)(const void *, std::uint32_t *);
-            std::fprintf(stderr, "%p\n", reinterpret_cast<InitFn>(const_cast<void *>(libraries[count - 1].inside))(nullptr, nullptr));
-        }
-        break;
-    }
     case Kind::param:
 #ifdef _WIN32
         _close(12345);  // the C runtime calls its invalid-parameter handler for a file number that is not open
@@ -1575,24 +1505,6 @@ Where where() {
                  static_cast<std::uint32_t>(call), call != 0};
 }
 
-void note_live_library(Thread kind, const void *inside) {
-    std::lock_guard lock(g_live_mutex);
-    const int n = g_live_count.load(std::memory_order_relaxed);
-    if (n >= kMaxLive) return;
-    std::uint64_t base = 0;
-#ifndef _WIN32
-    Dl_info info{};
-    if (dladdr(inside, &info) && info.dli_fbase) base = reinterpret_cast<std::uint64_t>(info.dli_fbase);
-#endif
-    g_live[n] = LiveLibrary{base, inside, kind};
-    g_live_count.store(n + 1, std::memory_order_release);
-}
-
-const LiveLibrary *live_libraries(int &count) {
-    count = g_live_count.load(std::memory_order_acquire);
-    return g_live;
-}
-
 void test_parse(const char *spec) {
     if (!spec || !*spec) return;
     const char *colon = std::strchr(spec, ':');
@@ -1602,8 +1514,7 @@ void test_parse(const char *spec) {
     g_test_frame = second ? std::strtoull(second + 1, nullptr, 10) : 0;
     static const std::pair<const char *, Kind> kinds[] = {{"access", Kind::access}, {"write", Kind::access}, {"read", Kind::read},
                                                           {"stack", Kind::stack},   {"divide", Kind::divide}, {"illegal", Kind::illegal},
-                                                          {"abort", Kind::abort},   {"throw", Kind::thrown},  {"param", Kind::param},
-                                                          {"live", Kind::live}};
+                                                          {"abort", Kind::abort},   {"throw", Kind::thrown},  {"param", Kind::param}};
     bool known_kind = what.empty();
     for (const auto &[name, kind] : kinds)
         if (what == name) {
@@ -1618,8 +1529,8 @@ void test_parse(const char *spec) {
             if (key == kThreads[i].test) which = static_cast<int>(i);
     if ((which < 0 && g_test_here.empty()) || !known_kind) {
         g_test_here.clear();
-        std::fprintf(stderr, "[crash-test] PS2_CRASH_TEST=%s not understood: <thread>:<kind>[:<frame>], thread main, emu, game, vu, gpu, sound, live-ee, "
-                             "live-vu, tee; kind access, read, stack, divide, illegal, abort, throw, param, live\n", spec);
+        std::fprintf(stderr, "[crash-test] PS2_CRASH_TEST=%s not understood: <thread>:<kind>[:<frame>], thread main, emu, game, vu, gpu, sound, "
+                             "tee; kind access, read, stack, divide, illegal, abort, throw, param\n", spec);
         return;
     }
     g_test_thread = which;
@@ -1630,7 +1541,6 @@ void test_parse(const char *spec) {
 
 void test_fire(Thread thread) {
     if (g_frames < g_test_frame) return;
-    if (g_test_kind == Kind::live && g_live_count.load(std::memory_order_acquire) == 0) return;  // no live library yet
     g_test_thread = -1;  // once
     std::fprintf(stderr, "[crash-test] the %s thread fails on purpose now, frame %llu\n", kThreads[static_cast<std::size_t>(thread)].report,
                  static_cast<unsigned long long>(g_frames));

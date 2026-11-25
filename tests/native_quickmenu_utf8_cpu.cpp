@@ -24,7 +24,7 @@ int main() {
         }
         Values values;values.key_note=broken;
         values.key_rows.push_back({"Действие",mixed});
-        Menu menu;menu.open(true);menu.move(2);assert(menu.choose()==Command::change_keys);
+        Menu menu;menu.open();menu.move(6);assert(menu.choose()==Command::change_keys);
         for(auto size:{std::pair{320,240},std::pair{1280,720}}) {
             Picture picture;menu.draw(size.first,size.second,values,picture);
             assert(picture.width>0 && picture.height>0 && !picture.rgba.empty());

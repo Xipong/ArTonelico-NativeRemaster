@@ -254,7 +254,7 @@ class RetailInstrumentationTests(unittest.TestCase):
         units.add('0008')  # nine-slice meter consumer
         units.add('0085')  # recipe message producer
         units.add(Path(ui.ATTACK_CAPTION_UNIT).stem.removeprefix('unit_'))
-        for pins in (ui.ITEM_NAMES_AOT, ui.DIALOGUE_AOT, ui.HELP_AOT, ui.PICKUP_PINS):
+        for pins in (ui.ITEM_NAMES_AOT, ui.DIALOGUE_AOT, ui.HELP_AOT, ui.PICKUP_PINS, ui.BATTLE_NUMBER_AOT):
             units.update(unit for unit, *_ in pins)
         units.update(f'{(pc - 0x100000) // 0x4000:04X}' for pc in text.HOOKS)
         for name in ['units.hpp', *(f'unit_{unit}.cpp' for unit in sorted(units))]:
@@ -337,10 +337,11 @@ class RetailInstrumentationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'flush/resume AOT dispatch drift'):
                     ui.validate_page_aot(self.profile, {**sources, name: tampered})
 
-    def assert_instrument_refused(self, reason):
+    def assert_instrument_refused(self, reason=None):
         snapshot = ui.snapshot(self.folder, RETAIL_ELF)
         output = self.path / 'refused'
-        with self.assertRaisesRegex(ValueError, reason):
+        rejection = self.assertRaises(ValueError) if reason is None else self.assertRaisesRegex(ValueError, reason)
+        with rejection:
             ui.instrument(self.folder, output, RETAIL_ELF, snapshot)
         self.assertFalse(output.exists())
 
@@ -382,7 +383,9 @@ class RetailInstrumentationTests(unittest.TestCase):
     def test_meter_complete_aot_body_drift_refused(self):
         label = 'L_00116D20:\n'
         self.change_unit('unit_0005.cpp', label, label + '    /* changed meter */\n')
-        self.assert_instrument_refused('System meter source boundary drift 0005:116d20')
+        # A complete unit owner may reject before the narrower meter pin.
+        # Either must refuse the changed body before publishing any output.
+        self.assert_instrument_refused()
 
 
 if __name__ == '__main__':

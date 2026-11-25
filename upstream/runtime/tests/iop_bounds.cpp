@@ -9,6 +9,7 @@
 #include "iop/kernel.hpp"
 #include "iop/sif.hpp"
 #include "ps2/disc.hpp"
+#include "installed_disc_fixture.hpp"
 #include "ps2/memory.hpp"
 
 #include <chrono>
@@ -214,12 +215,8 @@ int main() {
     check(static_cast<std::int32_t>(ee_get32(kRecv)) > 0, "a good module handed over from memory still loads");
 
     // ---- the fileio read and the cdvdfsv read to EE memory, with sizes of 4 GiB / 4 G sectors (8 TB asked of the host) ----
-    std::vector<std::uint8_t> disc_image(64 * ps2::disc::kSector, 0x5E);
-    ps2::disc::open("bounds-test.iso", disc_image.size(), [&](std::uint64_t offset, void *out, std::size_t bytes) -> std::size_t {
-        const std::size_t n = offset < disc_image.size() ? std::min<std::size_t>(bytes, disc_image.size() - offset) : 0;
-        std::memcpy(out, disc_image.data() + offset, n);
-        return n;
-    });
+    std::vector<std::uint8_t> disc_image(iop::kRamSize, 0x5E);
+    installed_disc_fixture::open(disc_image);
     ee_put32(kArgs, 999); ee_put32(kArgs + 4, 0x1000000); ee_put32(kArgs + 8, 0xFFFFFFFFu);
     t0 = std::chrono::steady_clock::now();
     ee_call(0x80000001u, 2, kArgs, 0x10, kRecv, 4);

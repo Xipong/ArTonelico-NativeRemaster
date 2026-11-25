@@ -125,17 +125,10 @@ int read(int fd, std::uint8_t *out, std::uint32_t size) {
     const std::uint32_t n = static_cast<std::uint32_t>(std::min<std::uint64_t>(size, f.entry.size - f.position));
     if (f.in_memory) {
         std::memcpy(out, f.memory.data() + f.position, n);
-    } else if (f.entry.component || disc::is_native_data()) {
+    } else {
         // Host staging belongs to the caller. A short read throws before that
         // staging is published and before the descriptor position advances.
         disc::read_native_file(f.entry, f.position, out, n);
-    } else {
-        const std::uint64_t start = f.position, end = f.position + n;
-        const std::uint32_t first = static_cast<std::uint32_t>(start / disc::kSector);
-        const std::uint32_t last = static_cast<std::uint32_t>((end + disc::kSector - 1) / disc::kSector);
-        std::vector<std::uint8_t> buffer(static_cast<std::size_t>(last - first) * disc::kSector);
-        disc::read(f.entry.sector + first, last - first, buffer.data());
-        std::memcpy(out, buffer.data() + (start - static_cast<std::uint64_t>(first) * disc::kSector), n);
     }
     f.position += n;
     return static_cast<int>(n);
@@ -153,8 +146,7 @@ std::optional<int> read_native(int fd, std::uint32_t size, const disc::ByteSink 
     if (!size || f.position >= f.entry.size) return 0;
     if (f.in_memory) return std::nullopt;
     const auto bytes = static_cast<std::uint32_t>(std::min<std::uint64_t>(size, f.entry.size - f.position));
-    if (!disc::read_native_file(f.entry, f.position, bytes, sink))
-        return std::nullopt;
+    disc::read_native_file(f.entry, f.position, bytes, sink);
     f.position += bytes;
     return static_cast<int>(bytes);
 }
@@ -172,7 +164,7 @@ int read_to_iop(int fd, std::uint32_t dst, std::uint32_t size) {
             })) return *n;
     }
     // The guest may request far more than remains in this file. Stage only
-    // bytes that can actually be read, including on ROM and raw-disc fallback.
+    // bytes that can actually be read, including in-memory ROM responses.
     std::vector<std::uint8_t> buffer(bytes);
     const int n = read(fd, buffer.data(), bytes);
     if (n > 0) publish_read(dst, buffer.data(), static_cast<std::size_t>(n));

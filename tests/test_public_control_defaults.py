@@ -9,7 +9,7 @@ ROOT=Path(__file__).resolve().parents[1]
 HOST=ROOT/'upstream/runtime/host'
 
 
-def test_public_and_debug_controls_share_physical_actions(tmp_path):
+def test_debug_controls_preserve_physical_actions(tmp_path):
     if include := os.environ.get('SDL2_INCLUDE_DIR'):
         flags = ['-I' + include]
         libs = [os.environ.get('SDL2_LIBRARY', '-lSDL2')]
@@ -27,12 +27,12 @@ int main(){
     static_assert(keymap::DpadUp==0&&keymap::Cross==12&&keymap::Circle==13&&keymap::Select==23);
     static_assert(keymap::kChangeableCount==24&&keymap::Help==24&&keymap::Menu==25&&keymap::ActionCount==26);
     const auto expected=keymap::defaults();
-    for(bool public_menu:{true,false}) {
+    {
         auto config=expected;
         for(int a=0;a<keymap::ActionCount;++a)config.inputs[a]={300+a};
         const auto original=config;
-        quickmenu::Menu menu;menu.open(public_menu);menu.set_key_rows(keymap::kChangeableCount);
-        menu.move(public_menu?2:7);assert(menu.choose()==quickmenu::Command::change_keys);
+        quickmenu::Menu menu;menu.open();menu.set_key_rows(keymap::kChangeableCount);
+        menu.move(6);assert(menu.choose()==quickmenu::Command::change_keys);
         menu.move(23);assert(menu.key_row()==keymap::Select&&menu.choose()==quickmenu::Command::key_edit);
         menu.stop_capture();menu.move(1);
         assert(menu.choose()==quickmenu::Command::none&&menu.choose()==quickmenu::Command::key_defaults);

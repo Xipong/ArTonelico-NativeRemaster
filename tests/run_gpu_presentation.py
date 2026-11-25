@@ -47,7 +47,7 @@ def presentation_slice(source):
 '''
     return state + midpoint + modes + terminal_boundary + functions(source, [
         'require_presented', 'original_output_rect', 'midpoint_source_current', 'present', 'suspend_presentation', 'reset_presentation',
-        'set_scheduled_presentation', 'scheduled_picture_available', 'scheduled_picture_needs_present',
+        'set_scheduled_presentation', 'set_scheduled_surface_visible', 'scheduled_picture_available', 'scheduled_picture_needs_present',
         'scheduled_repeat_due', 'capture_source_pending', 'present_again', 'present_scheduled_picture'])
 
 def main():

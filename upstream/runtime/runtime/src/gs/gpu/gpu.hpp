@@ -12,6 +12,7 @@
 
 namespace at1::hd { struct Image; }
 namespace at1::effect_author { struct Group; }
+namespace at1::battle_numbers { struct Draw; }
 
 namespace ps2::gs::gpu {
 
@@ -55,6 +56,7 @@ bool draw_authored_scene(const ::at1::effect_author::Group &);
 bool draw_authored_scene_for_target(const ::at1::effect_author::Group &,std::uint64_t frame,std::uint64_t zbuf);
 // Render owner: atomic admission, owned canvas copy, ordered framebuffer write.
 bool draw_native_ui(const State &, const at1::native_ui::Canvas &, const char **reason = nullptr);
+bool draw_battle_numbers(const State &, const at1::battle_numbers::Draw &, const char **reason = nullptr);
 // Render owner: owned full-window layer, sealed only with its exact source frame.
 bool draw_window_ui(const at1::window_ui::Canvas &, const char **reason = nullptr);
 bool prepend_authored_hud(const at1::window_ui::Canvas &);

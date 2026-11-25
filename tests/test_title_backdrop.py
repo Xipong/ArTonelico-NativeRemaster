@@ -50,7 +50,6 @@ def test_title_source_and_gpu_producer(tmp_path, elf):
     gpu = ROOT / 'upstream/runtime/runtime/src/gs/gpu'
     src = (gpu / 'gpu.cpp').read_text()
 
-    h = (gpu / 'at1_hd_textures.hpp').read_text()
     hw = (gpu / 'hwdraw.hpp').read_text()
     # Feed original descriptor initializer results into production admission.
     # Bytes are synthetic; they are never taken from or written to the media.
@@ -63,16 +62,13 @@ def test_title_source_and_gpu_producer(tmp_path, elf):
         stores.append(f'put({d+80},1);')
     header = r'''
 #include "gpu.hpp"
+#include "at1_hd_textures.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <memory>
 #include <string>
 #include <vector>
-namespace at1::hd {
-struct OverrideSource {};
-'''+ '\n'.join([scope(h, 'enum class ArtProfile') + ';', scope(h, 'struct Image {') + ';']) + r'''
-}
 namespace ps2::gs::gpu {
 namespace hw { '''+scope(hw, 'enum class TitleLayer')+r'''; }
 Mode g_mode=Mode::primary;

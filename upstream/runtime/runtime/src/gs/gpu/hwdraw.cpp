@@ -2,7 +2,6 @@
 #include "hwdraw.hpp"
 #include "scene_bank_copy.hpp"
 #include "scene_feedback_apron.hpp"
-#include "at1_battle_numbers.hpp"
 #include "at1_native_ui_bridge.hpp"
 #include "at1_window_ui.hpp"
 #include "sprite_texture_bounds.hpp"
@@ -2541,8 +2540,17 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
         return std::pair{std::max(floor_sample, scene_edge(std::min(left, logical), physical, logical)),
                          std::min(ceil_sample, scene_edge(std::min(right + 1, logical), physical, logical))};
     };
-    const auto x = std::uint32_t(canvas.x);
-    const auto y = std::uint32_t(canvas.y);
+    auto x = std::uint32_t(canvas.x);
+    auto y = std::uint32_t(canvas.y);
+    // The native producer owns the whole row before formatter/GS dispatch.
+    // Relocation affects only this independent wide scene, never its source
+    // framebuffer coordinates or a later primitive inferred from UVs.
+    if (canvas.wide_origin && SC.widescreen && SC.logical_w==640 && SC.logical_h==448 &&
+        target.left==0 && target.right>=639 && (*canvas.wide_origin)[1]>=int(target.top) &&
+        (*canvas.wide_origin)[1]+int(canvas.height)<=int(target.bottom)+1) {
+        x=std::uint32_t((*canvas.wide_origin)[0]);
+        y=std::uint32_t((*canvas.wide_origin)[1]);
+    }
     const auto source_width = canvas.width;
     const auto xbounds = [&] {
         if (!SC.widescreen) return axis(x,x+source_width,target.left,target.right,SC.logical_w,SC.width);
@@ -2555,13 +2563,13 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
     }();
     const auto [x0,x1] = xbounds;
     const auto [y0, y1] = axis(y, y + canvas.height, target.top, target.bottom, SC.logical_h, SC.height);
-    if (x1 <= x0 || y1 <= y0) return {0, 0, 0, 0, SC.logical_w, SC.logical_h, SC.widescreen};
+    if (x1 <= x0 || y1 <= y0) return {0, 0, 0, 0, SC.logical_w, SC.logical_h, SC.widescreen,x,y};
     const auto width = x1 - x0, height = y1 - y0;
     auto *op = scene_canvas_op(*SC.gen, x0, y0, width, height);
     if (!op) return {};
     op->param = param_offset;
     ++SC.canvases; // only a successfully owned, nonempty native draw qualifies
-    return {x0, y0, width, height, SC.logical_w, SC.logical_h, SC.widescreen};
+    return {x0, y0, width, height, SC.logical_w, SC.logical_h, SC.widescreen,x,y};
 }
 
 void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
@@ -2569,6 +2577,10 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     using namespace live;
     PortraitIntake portraits{b.portraits, 0, b.portrait_ordinals_valid};
     if (!SC.width || !SC.height || !SC.logical_w || !SC.logical_h || !b.prim_count) return;
+    const bool same = SC.valid && b.fbp == SC.fbp && b.fbw == SC.fbw && b.fpsm == SC.fpsm;
+    // The standalone wide apron is an addition to an existing picture, not
+    // evidence of a GS writer or a clear that can open/revoke another target.
+    if (b.wide_only && (!SC.widescreen || !same || !SC.gen)) return;
     Rect view, bounds;
     view.add(0, 0, SC.logical_w - 1, SC.logical_h - 1);
     bounds.add(b.minx, b.miny, b.maxx, b.maxy);
@@ -2581,7 +2593,6 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         fringe->candidate.position == scene_fringe_position(fringe->candidate.current,setup(b.prims));
     const bool fringe_waiting = fringe_position_ok && fringe->candidate.position.awaiting_clear;
     bool fringe_ready = fringe_position_ok && !fringe_waiting && preflight_fringe(b,bounds,fringe_look);
-    const bool same = SC.valid && b.fbp == SC.fbp && b.fbw == SC.fbw && b.fpsm == SC.fpsm;
     const bool visible = b.fbw * 64u == SC.logical_w && b.fpsm <= 1 && inter(bounds, view);
     const bool apron_batch = SC.widescreen && LV.ctx.scale == 1 && visible &&
         !mipmapped && !b.surface_strips && !b.fringe && b.portraits.empty() &&
@@ -2612,7 +2623,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             if (l.ok && !l.skip && full_clear(r, s, l)) break;
         }
     }
-    if ((SC.valid && !same) || SD.owned() || SD2.owned()) {
+    if (!b.wide_only && ((SC.valid && !same) || SD.owned() || SD2.owned())) {
         Pg writes = scene_pages(b.fbp,b.fbw,b.fpsm,bounds);
         if (b.zwrite) writes |= scene_pages(b.zbp,b.fbw,b.zpsm,bounds);
         for (auto *scene : retained_scenes())
@@ -2808,22 +2819,6 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             }
         }
         if (!sc[2] || !sc[3]) { SC.feedback_apron = {}; continue; }
-        const auto *percent=b.battle_percent;
-        const bool move_percent=percent && percent->primitive==i && percent->setup==r[0] &&
-            percent->frame && b.frame!=UINT64_MAX && percent->frame==b.frame+1 &&
-            percent->epoch==at1::hud_packets::epoch.load(std::memory_order_acquire) &&
-            at1::hud_packets::enabled.load(std::memory_order_acquire) &&
-            SC.widescreen && SC.logical_w==640 && SC.logical_h==448 &&
-            (r[1]&255u)==1 && l.scene_rgba8 && rgba8.size()==8 && rgba8[7]==4u &&
-            !snapshot && !bank_copy && !disjoint_effect && !l.zwrite && !l.ztest &&
-            scene_full_x_scissor(s[10]) && percent->height==22*16 &&
-            percent->width>0 && percent->width<=117*16 &&
-            percent->target_x>=0 && percent->target_x<=640*16-percent->width &&
-            percent->target_y>=0 && percent->target_y<=448*16-percent->height &&
-            percent->target_y>=int((s[11]&65535u)*16) &&
-            percent->target_y+percent->height<=int(((s[11]>>16)+1u)*16) &&
-            f(r[4])==percent->x/16.f && f(r[5])==percent->y/16.f &&
-            f(r[6])==percent->width/16.f && f(r[7])==percent->height/16.f;
         const bool projected_strip = b.surface_strips && disjoint_effect;
         // Mixed strips may have left the GS scissor before receiving the
         // upscaled-source flag. Both native sampling paths stay in the same
@@ -2900,8 +2895,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         const bool indexed_cells = atlas_bounds && !full_surface &&
             native_sprite_sampling::indexed_composite_cells(s,r,sprite_bounds,cell_offset);
         std::uint32_t si = base + r[0];
-        if (atlas_bounds || replacement_bounds || feedback || bank_copy || disjoint_effect || unit_sprite) {
-            // Shape-local texture phase and bounds do not belong to the GS setup.
+        if (atlas_bounds || replacement_bounds || snapshot || bank_copy || disjoint_effect || unit_sprite) {
+            // Shape-local texture phase, bounds and source-over output alpha
+            // do not belong to the shared GS setup.
             si = static_cast<std::uint32_t>(LV.setups.size() / kHwSetup);
             LV.setups.resize(LV.setups.size() + kHwSetup, 0);
         }
@@ -2958,14 +2954,6 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         else scene_shape_vertices(r, si | (!feedback && scene_material_af(s,r,rgba8,material_writes) ? 0x80000000u : 0u));
         if (SC.widescreen && !full_surface && !projected_strip) {
             for (auto at=vertex_begin; at<LV.vertices.size(); ++at) LV.vertices[at].x=scene_project_x(LV.vertices[at].x);
-        }
-        if (move_percent && !full_surface && LV.vertices.size()==vertex_begin+6) {
-            const float dx=(percent->target_x-percent->x)*(0.75f/16.f);
-            const float dy=(percent->target_y-percent->y)/16.f;
-            for (auto at=vertex_begin; at<LV.vertices.size(); ++at) {
-                LV.vertices[at].x+=dx;
-                LV.vertices[at].y+=dy;
-            }
         }
         if (feedback || bank_copy) scene_feedback_target_edges(vertex_begin,r,full_surface);
         if ((r[1]&255u)>=2) scene_discrete_target_edges(vertex_begin,SC.width,SC.height,SC.logical_w,SC.logical_h);

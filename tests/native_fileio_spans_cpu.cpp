@@ -1,6 +1,6 @@
 #include "disc_fixture.hpp"
 // Execute the exact registered FILEIO dispatcher in both packet layouts with
-// production io/disc/PAK. Scheduler, EE memory and watch notifications are fixtures.
+// production io/disc/Layout. Scheduler, EE memory and watch notifications are fixtures.
 #include "iop/sif.cpp"
 #include "ps2/os.hpp"
 
@@ -23,8 +23,11 @@ void *operator new(std::size_t size) {
     if (auto *p = std::malloc(size ? size : 1)) return p;
     throw std::bad_alloc();
 }
+void *operator new[](std::size_t size) { return ::operator new(size); }
 [[gnu::noinline]] void operator delete(void *p) noexcept { std::free(p); }
 [[gnu::noinline]] void operator delete(void *p, std::size_t) noexcept { std::free(p); }
+[[gnu::noinline]] void operator delete[](void *p) noexcept { std::free(p); }
+[[gnu::noinline]] void operator delete[](void *p, std::size_t) noexcept { std::free(p); }
 namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize];
 alignas(64) std::uint8_t g_spr[kScratchpadSize];
@@ -59,17 +62,17 @@ std::vector<std::uint8_t> read(const char *path) {
 void run(const std::string &layout, const std::string &mode, const char *path, const char *original) {
     const bool asynchronous = layout == "async", failing = mode == "truncated";
     const auto source = read(original);
-    check(mode == "legacy" ? disc_fixture::open_callback(path) : ps2::disc::open_component_fixture(path), "mount real file source");
+    check(ps2::disc::open(path), "mount installed file source");
     io::reset();
-    const int opened = io::open(mode == "memory" ? "rom0:ROMVER" : "cdrom0:DATA.BIN", 1);
+    const int opened = io::open(mode == "memory" ? "rom0:ROMVER" : "cdrom0:RPK.BIN", 1);
     check(opened == 3, "allocate real fd");
     const int fd = mode == "badfd" ? 63 : opened;
-    const auto entry = ps2::disc::find("DATA.BIN"); check(entry.has_value(), "indexed expected file");
+    const auto entry = ps2::disc::find("RPK.BIN"); check(entry.has_value(), "indexed expected file");
     const std::uint32_t destination = mode == "clipped" ? ps2::kRamSize - 17 : mode == "alias" ? args : 0x180000;
     const std::uint32_t requested = mode == "clipped" ? 0xffffffffu : mode == "empty" ? 0u : 160 * ps2::disc::kSector;
     const auto position = mode == "eof" ? entry->size - 13u : 0u;
     check(io::seek(opened, position, 0) == position, "set original file position");
-    const std::vector<std::uint8_t> memory_file{'0','2','2','0','E','C','2','0','0','6','0','2','1','0','\n'};
+    const std::vector<std::uint8_t> memory_file{'0','2','2','0','J','C','2','0','0','6','0','2','1','0','\n'};
     const auto available = mode == "memory" ? memory_file.size() : entry->size - position;
     const std::int32_t result = mode == "badfd" ? -9 : static_cast<std::int32_t>(
         std::min<std::size_t>({requested, ps2::kRamSize - destination, available}));
@@ -107,7 +110,7 @@ void run(const std::string &layout, const std::string &mode, const char *path, c
         check(std::equal(before.begin(), before.end(), ps2::g_ram), "failure publishes no payload or completed reply");
         check(!fixture::watched && ps2::sif::g_outgoing.empty(), "failed transfer has no notifications or completion packet");
         check(io::seek(opened, 0, 1) == position, "failed read retains fd position");
-        check(disc_fixture::open_callback(original), "explicit retry against equivalent legacy bytes"); invoke();
+        disc_fixture::repair_payload(ps2::os::path(path), source); invoke();
     } else check(!threw, "successful FILEIO read");
     check(std::equal(expected.begin(), expected.end(), ps2::g_ram), "exact payload, reply, alias and untouched memory bytes");
     check(io::seek(opened, 0, 1) == position + (result > 0 ? result : 0), "fd position advances exactly once");
@@ -121,7 +124,6 @@ void run(const std::string &layout, const std::string &mode, const char *path, c
         check(fixture::watches[data_events].at == reply && fixture::watches[data_events + 1].at == reply + 16, "header then body watch order");
     } else check(ps2::sif::g_outgoing.empty(), "synchronous reply sends no async packet");
     if (mode == "native") check(fixture::largest == requested, "component transfer stages one exact request");
-    if (mode == "legacy") check(fixture::largest >= requested, "legacy FILEIO staging remains");
     check(io::close(opened) == 0, "close fd");
     std::cout << "{\"case\":\"" << layout << '-' << mode << "\",\"checks\":" << fixture::checks
               << ",\"largest_allocation\":" << fixture::largest << "}\n";

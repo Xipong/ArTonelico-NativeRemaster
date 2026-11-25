@@ -43,7 +43,10 @@ def slices(folder, namespace):
             body += part
         for pc in (0x100388, 0x1003c0):
             body = body.replace(f'L_{pc:08X}:\n', f'L_{pc:08X}:\n    witness(0x{pc:x});\n')
-        body = body.replace('ps2::at1_native_lzr::decode_tokens(c)', 'observe_native_tokens(c)')
+        body = body.replace('ps2::at1_native_lzr::decode(c,', 'observe_native_tokens(c,')
+        # Keep the actual diagnostic-call instruction/frame boundary. The
+        # fixture records that callback instead of running unrelated printf.
+        body = body.replace('unit_00B5(c, 179u, depth + 1u)', 'report_diagnostic(c)')
         labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
         missing = set(re.findall(r'goto (L_[0-9A-F]+);', body)) - labels
         body += ''.join(f'\n{label}: throw std::runtime_error("unexecuted slice {label}");\n'
@@ -51,6 +54,8 @@ def slices(folder, namespace):
         table = re.search(r'const std::uint16_t entries_' + unit + r'\[4096\] = \{.*?\n\};', source, re.S)[0]
         cases = ''.join(f'case {entry}u: goto {label};\n' for entry, label in
                         re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);', source) if label in labels)
+        if unit == '00B5':
+            cases += 'case 179u: report_diagnostic(c); return;\n'
         refs.update(re.findall(r'\bunit_([0-9A-F]{4})\(c,', body))
         bodies += [table, f'\nvoid unit_{unit}(Cpu &c, unsigned entry, unsigned depth) {{\n'
                    'dispatch_entry:\nswitch(entry) {\n' + cases +
@@ -80,7 +85,7 @@ def test_real_lzr_aot_cpu_ram_allocation_and_continuations(tmp_path):
     receipt = hooks.instrument(generated, transformed, elf, binding)
     actual, original_bindings = slices(generated, 'original')
     native, native_bindings = slices(transformed, 'native')
-    assert actual != native and 'observe_native_tokens(c)' in native
+    assert actual != native and 'observe_native_tokens(c,' in native
     header = tmp_path / 'native_lzr_actual_aot.hpp'
     # These integer-only bodies need the original set32/depth and MMI helpers,
     # not the unrelated Clang-only VU arithmetic header pulled by generated.hpp.
@@ -117,11 +122,14 @@ def test_real_lzr_aot_cpu_ram_allocation_and_continuations(tmp_path):
     results = json.loads(run.stdout)
     assert all(hooks.sha((ROOT / name).read_bytes()) == value for name, value in sources.items())
     assert results['cases'] >= 200 and results['native_tokens'] >= 10000
+    assert results['backreference_combinations'] == 4095 * 16
     assert results['preemption_checkpoints'] >= 100 and results['guard_cases'] >= 20
     assert results['full_cpu_and_ram_equal'] and results['original_allocator_and_free']
+    assert results['routed_cases'] >= 50 and results['diagnostic_cases'] == 36
+    assert results['ordered_memory_and_callbacks_equal'] and results['serialized_continuations_equal']
     assert not results['game_launched']
     # The production transform, not a hand-injected test hook, owns the seam.
-    assert receipt['hooks']['001037F0'].startswith('bounded native LZR')
+    assert receipt['hooks']['001037F0'].startswith('native LZR token engine')
     assert receipt['adapter_sources']['native/at1_native_lzr.cpp'] == hooks.sha((ROOT / 'native/at1_native_lzr.cpp').read_bytes())
     assert receipt['files']['unit_0000.cpp'] == hooks.sha((transformed / 'unit_0000.cpp').read_bytes())
     for old, new in [('c.budget -= 7;', 'c.budget -= 8;'),
@@ -142,10 +150,37 @@ def test_real_lzr_aot_cpu_ram_allocation_and_continuations(tmp_path):
     text = (transformed / 'unit_0000.cpp').read_text()
     assert text.count('at1_native_resources::session().prepare(c)') == 1
     assert text.count('at1_native_resources::session().finish(c)') == 1
-    assert text.count('at1_native_lzr::decode_tokens(c)') == 1
+    assert text.count('at1_native_lzr::decode(c,') == len(hooks.LZR_CONTINUATIONS)
+    for pc in hooks.LZR_CONTINUATIONS:
+        assert text.count(f'L_{pc:08X}:\n') == 1
+    for retired in (0x10382c, 0x103844, 0x1038a4, 0x1038b4, 0x1038e8,
+                    0x10391c, 0x103920, 0x10397c, 0x103990):
+        assert f'L_{retired:08X}:\n' not in text
+    original = files['unit_0000.cpp'].decode()
+    diagnostic = original[original.index('L_0010396C:\n'):original.index('L_0010397C:\n')]
+    assert diagnostic in text  # exact error callback and its post-call resume
     for suffix, mirror in (('.hpp', 'include'), ('.cpp', 'src')):
         assert (ROOT / ('native/at1_native_lzr' + suffix)).read_bytes() == (
             ROOT / 'upstream/runtime/runtime' / mirror / ('at1_native_lzr' + suffix)).read_bytes()
+    # The differential must reject replaying the fill's delay-slot store on
+    # resume, and a wrong charge in the native phase dispatcher. A synthetic
+    # output-only decoder would miss both of these campaign scheduling errors.
+    adapter = ROOT / 'native/at1_native_lzr.cpp'
+    source = adapter.read_text()
+    for label, old, new in (
+        ('fill-resume', 'suspend(c, Continuation::FillStored)', 'suspend(c, Continuation::FillRun)'),
+        ('dispatch-cost', 'Kind::Fill,      12, 1,   1', 'Kind::Fill,      11, 1,   1'),
+    ):
+        assert source.count(old) == 1
+        mutant = tmp_path / (label + '.cpp')
+        mutant.write_text(source.replace(old, new, 1))
+        wrong_binary = tmp_path / label
+        wrong_command = [str(mutant) if item == str(adapter) else str(wrong_binary) if item == str(binary) else item
+                         for item in command]
+        red_build = subprocess.run(wrong_command, capture_output=True, text=True, timeout=180)
+        assert red_build.returncode == 0, red_build.stdout + red_build.stderr
+        red = subprocess.run([str(wrong_binary), str(elf)], capture_output=True, text=True, timeout=240)
+        assert red.returncode == 1 and ('CPU pc=' in red.stderr or 'ordered memory/callback mismatch' in red.stderr), red.stdout + red.stderr
     if report_dir := os.environ.get('AGENT_OUT_DIR'):
         report = {'format': 'at1-native-lzr-checks-v1', 'status': 'passed',
                   'scope': 'Original AOT differential with controlled preempt/interrupt boundaries; no game or GPU',

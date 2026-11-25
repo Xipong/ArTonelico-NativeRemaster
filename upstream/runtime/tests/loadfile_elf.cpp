@@ -8,6 +8,7 @@
 #include "iop/kernel.hpp"
 #include "iop/sif.hpp"
 #include "ps2/disc.hpp"
+#include "installed_disc_fixture.hpp"
 #include "ps2/memory.hpp"
 
 #include <algorithm>
@@ -77,38 +78,9 @@ void make_elf() {
     put32(g_elf, s2, 6); put32(g_elf, s2 + 4, 3); put32(g_elf, s2 + 16, kNames); put32(g_elf, s2 + 20, sizeof names);
 }
 
-constexpr std::uint32_t kSector = 2048;
-std::vector<std::uint8_t> g_img;
-void put(std::size_t at, std::uint32_t v) { std::memcpy(g_img.data() + at, &v, 4); }
-std::size_t record(std::size_t at, std::uint32_t lba, std::uint32_t size, bool dir, const std::string &name) {
-    const std::size_t length = (33 + name.size() + 1) & ~std::size_t{1};
-    g_img[at] = static_cast<std::uint8_t>(length);
-    put(at + 2, lba);
-    put(at + 10, size);
-    g_img[at + 25] = dir ? 2 : 0;
-    g_img[at + 32] = static_cast<std::uint8_t>(name.size());
-    std::memcpy(g_img.data() + at + 33, name.data(), name.size());
-    return at + length;
-}
 void open_disc() {
     make_elf();
-    g_img.assign(40 * kSector, 0);
-    const std::size_t pvd = 16 * kSector;
-    std::memcpy(g_img.data() + pvd, "\x01" "CD001\x01", 7);
-    put(pvd + 80, 40);
-    put(pvd + 156 + 2, 20);
-    put(pvd + 156 + 10, kSector);
-    std::size_t at = 20 * kSector;
-    at = record(at, 20, kSector, true, std::string(1, '\0'));
-    at = record(at, 20, kSector, true, std::string(1, '\1'));
-    record(at, 22, static_cast<std::uint32_t>(g_elf.size()), false, "OVL.ELF;1");
-    std::memcpy(g_img.data() + 22 * kSector, g_elf.data(), g_elf.size());
-    disc::open("loadfile.iso", g_img.size(), [](std::uint64_t offset, void *out, std::size_t bytes) -> std::size_t {
-        if (offset >= g_img.size()) return 0;
-        const std::size_t n = std::min<std::size_t>(bytes, g_img.size() - offset);
-        std::memcpy(out, g_img.data() + offset, n);
-        return n;
-    });
+    installed_disc_fixture::open({}, "BOOT2 = cdrom0:\\SLPS_256.04;1\r\n", g_elf);
 }
 
 bool segment_in_place() {
@@ -125,7 +97,7 @@ int main() {
     // --- the whole program ("all", sceSifLoadElf): the segment's bytes arrive, the answer is the entry point
     check(!segment_in_place(), "the segment's memory starts empty");
     ps2::st32(0x00A30000u, 0x12345678u);
-    auto answer = load_elf("cdrom0:\\OVL.ELF;1", "all");
+    auto answer = load_elf("cdrom0:\\RPK.BIN;1", "all");
     check(answer[0] == kEntry, "\"all\": the answer's first word is the entry point (was 0: the call was not answered)");
     check(answer[1] == 0, "\"all\": the gp is 0");
     check(segment_in_place(), "\"all\": the segment's 12 KiB are in the EE's memory at 0x00A20000");
@@ -135,7 +107,7 @@ int main() {
 
     // --- one section (sceSifLoadElfPart with a name): only that section's bytes, at its address
     std::memset(ps2::g_ram + kSegment, 0, kSegmentSize);
-    answer = load_elf("cdrom0:\\OVL.ELF;1", ".ovl");
+    answer = load_elf("cdrom0:\\RPK.BIN;1", ".ovl");
     check(answer[0] != 0, "section: the answer says loaded");
     bool ovl = true;
     for (std::uint32_t i = 0; i < 16; ++i) ovl = ovl && ps2::g_ram[kSection + i] == 0xA0 + i;
@@ -145,7 +117,7 @@ int main() {
     // --- failures: entry point 0 (the EE library's "load failed") and the IOP's error in the fourth word
     answer = load_elf("cdrom0:\\NOSUCH.ELF;1", "all");
     check(answer[0] == 0 && answer[3] == static_cast<std::uint32_t>(-203), "a missing file: entry point 0, KE_FILEERR");
-    answer = load_elf("cdrom0:\\OVL.ELF;1", ".nosuch");
+    answer = load_elf("cdrom0:\\RPK.BIN;1", ".nosuch");
     check(answer[0] == 0 && answer[3] == static_cast<std::uint32_t>(-201), "a missing section: entry point 0, KE_ILLEGAL_OBJECT");
 
     std::printf("LOADFILE ELF: %d failed\n", failed);

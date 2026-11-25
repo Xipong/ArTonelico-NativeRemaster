@@ -58,16 +58,12 @@ void walk(Path &p, const std::uint8_t *data, std::uint32_t qwc, Sink &sink) {
             // Replacement belongs at the real GIF consumer, AFTER the game has
             // performed packet accounting, DMA and packet-bank rotation. Never
             // reconstruct or retain fragmented packets on the native side.
-            if constexpr (requires { sink.native_packet(data, qwc); }) {
-                if (q.d[0] == 0x8400000000008001ull && q.d[1] == 0xf5353160ull) {
-                    if (qwc - i < 5) {
-                        at1::native_ui::packet_consumer::invalidate();
-                    } else if (sink.native_packet(data + static_cast<std::size_t>(i) * 16, 5)) {
-                        p.active = false;
-                        p.loop = 1;
-                        p.reg = 0;
-                        i += 4;
-                    }
+            if constexpr (requires { sink.native_packet(data,qwc,q); }) {
+                if (const auto n=sink.native_packet(data + static_cast<std::size_t>(i)*16,qwc-i,q)) {
+                    p.active = false;
+                    p.loop = p.nloop;
+                    p.reg = 0;
+                    i += n-1;
                 }
             }
             continue;
@@ -183,18 +179,25 @@ struct GsSink {
         scene_claim=nullptr;if(!scene||remaining<7)return;
         for(unsigned i=0;i<scene->count;++i)if(data==scene->stream.data()+scene->claims[i].offset){scene_claim=&scene->claims[i];return;}
     }
-    bool native_packet(const std::uint8_t *data, std::uint32_t qwc) {
+    unsigned native_packet(const std::uint8_t *data,std::uint32_t remaining,const Reg128 &tag) {
+        const auto qwc=at1::native_packets::packet_qwc(tag.d[0],tag.d[1]);
+        if (!qwc) return 0;
+        if (remaining<qwc) {
+            if(tag.d[1]==at1::native_packets::caption_regs)at1::native_ui::packet_consumer::invalidate();
+            return 0;
+        }
         // Only a sealed claim at this exact real tag boundary may draw. Claims
         // cannot be stolen by identical packets elsewhere in the same batch.
-        if (path != 3 || qwc != 5 || !native_batch) return false;
+        if (path != 3 || !native_batch) return 0;
         const auto consume = at1::native_ui::packet_consumer::consume.load();
-        if (!consume) return false;
-        const auto pair=hud.caption(data);
-        at1::hud_packets::Scope scope(pair?&*pair:nullptr);
+        if (!consume) return 0;
         for(const auto &claim:native_claims)
-            if(data==native_batch+claim.offset)
-                return consume(claim.token,std::span<const std::uint8_t,80>(data,80));
-        return false;
+            if(claim.qwc==qwc && data==native_batch+claim.offset) {
+                const auto pair=tag.d[1]==at1::native_packets::caption_regs ? hud.caption(data) : std::nullopt;
+                at1::hud_packets::Scope scope(pair?&*pair:nullptr);
+                return consume(claim.token,{data,std::size_t(qwc)*16}) ? qwc : 0;
+            }
+        return 0;
     }
     void tag(const Path &p, const Reg128 &q) {
         hud.clear(); // a HUD pair never spans a new tag or an intervening PRE
@@ -671,10 +674,11 @@ void render_atlas(const atlas_dma::Message &m) {
     AtlasSink sink{GsSink{3},m.stream.data(),std::span(m.claims).first(m.count)};
     walk(g_paths[3],m.stream.data(),m.qwc,sink);
 }
-bool native_packet_render_ready() {
+bool native_packet_render_ready(bool sprite) {
     const auto &p=g_paths[3];
-    return !g_paths[1].active && !g_paths[2].active && p.active &&
-        p.flg==1 && p.nloop==1 && p.nreg==8 && p.loop==0 && p.reg==0 && p.regs==0xf5353160ull;
+    if(g_paths[1].active || g_paths[2].active || !p.active || p.flg!=1 || p.loop || p.reg)return false;
+    return sprite ? p.nloop>0 && p.nreg==4 && p.regs==0x5510ull :
+        p.nloop==1 && p.nreg==8 && p.regs==at1::native_packets::caption_regs;
 }
 void render_native(const at1::native_packets::Message &message) {
     if (!at1::native_packets::valid_message(message)) {

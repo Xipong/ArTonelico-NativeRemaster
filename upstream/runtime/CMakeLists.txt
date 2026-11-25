@@ -99,9 +99,6 @@ else()
         runtime/src/dmac.cpp
         runtime/src/vif.cpp
         runtime/src/vu_micro.cpp
-        runtime/src/live_build.cpp
-        runtime/src/vu_live.cpp
-        runtime/src/ee_live.cpp
         runtime/src/ipu/idct.cpp
         runtime/src/ipu/ipu.cpp
         runtime/src/gs/gs.cpp
@@ -121,29 +118,6 @@ else()
         runtime/src/iop/sif.cpp
         runtime/src/iop/cdvdfsv.cpp)
     target_compile_options(ps2runtime PRIVATE -Wall -Wextra)
-    # Vector programs the build does not know are compiled while the game runs (runtime/src/vu_live.cpp, docs/vu-live.md): the
-    # generator is the one of the vurecomp tool, and the headers its output includes are embedded in the runner.
-    target_sources(ps2runtime PRIVATE recomp/vurecomp_gen.cpp)
-    # Main processor code that the build does not know is translated, compiled and loaded while the game runs too
-    # (runtime/src/ee_live.cpp, docs/ee-live.md): the translator is the one of the eerecomp tool, and the headers its output includes
-    # are embedded in the runner as well.
-    target_sources(ps2runtime PRIVATE recomp/eerecomp_gen.cpp recomp/codegen.cpp recomp/analysis.cpp recomp/r5900.cpp recomp/elf.cpp recomp/snr2.cpp)
-    target_include_directories(ps2runtime PRIVATE recomp)
-    foreach(entry "cpu:Cpu" "fpu:Fpu" "vu:Vu" "vu_ops:VuOps" "memory:Memory" "mmi:Mmi" "generated:Generated" "ee_live_abi:EeLiveAbi")
-        string(REPLACE ":" ";" pair "${entry}")
-        list(GET pair 0 hdr)
-        list(GET pair 1 sym)
-        set(live_hdr "${CMAKE_BINARY_DIR}/live_hdr_${hdr}.cpp")
-        add_custom_command(OUTPUT "${live_hdr}"
-            COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/include/ps2/${hdr}.hpp -DOUT=${live_hdr} -DNAME=kLiveHdr${sym} -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
-            DEPENDS runtime/include/ps2/${hdr}.hpp cmake/embed.cmake)
-        target_sources(ps2runtime PRIVATE "${live_hdr}")
-    endforeach()
-    # the compiler this runner was built with is the last place vu_live.cpp looks for one
-    set_property(SOURCE runtime/src/live_build.cpp APPEND PROPERTY COMPILE_DEFINITIONS "PS2_LIVE_DEFAULT_CXX=\"${CMAKE_CXX_COMPILER}\"")
-endif()
-if(NOT WIN32)
-    target_link_libraries(ps2runtime ${PS2_API} ${CMAKE_DL_LIBS})  # vu_live.cpp loads libraries with dlopen
 endif()
 target_include_directories(ps2runtime ${PS2_API} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include")
 if(PS2_GENERATED AND EXISTS "${PS2_GENERATED}/at1-authored-effect-instrumentation.json")
@@ -197,7 +171,9 @@ endif()
 add_executable(ps2bigstacktest EXCLUDE_FROM_ALL tests/big_stack.cpp)
 target_link_libraries(ps2bigstacktest PRIVATE pthread)
 # the memory card file and save state writes, no game needed: ninja ps2savetest
-add_executable(ps2savetest EXCLUDE_FROM_ALL tests/save_files.cpp)
+# Test-local os.cpp satisfies these symbols before the production static library is searched.
+add_executable(ps2savetest EXCLUDE_FROM_ALL tests/save_files.cpp runtime/src/os.cpp)
+target_compile_definitions(ps2savetest PRIVATE PS2_SAVE_FILES_TEST=1)
 target_include_directories(ps2savetest PRIVATE runtime/src)
 target_link_libraries(ps2savetest PRIVATE ps2runtime)
 if(WIN32)
@@ -206,9 +182,6 @@ endif()
 # which graphics chips get the draw program without wgpu's run-time checks by default (no game, no graphics): ninja ps2trustedtest
 add_executable(ps2trustedtest EXCLUDE_FROM_ALL tests/trusted_shader.cpp)
 target_include_directories(ps2trustedtest PRIVATE runtime/src)
-# the picture pace's hold (runtime/include/ps2/pace.hpp) with made-up games, no game and no runtime needed: ninja ps2pacetest
-add_executable(ps2pacetest EXCLUDE_FROM_ALL tests/pace.cpp)
-target_include_directories(ps2pacetest PRIVATE runtime/include)
 # the lines of the picture each video mode shows (480p must not be cut like a TV picture): ninja ps2displaylinestest
 add_executable(ps2displaylinestest EXCLUDE_FROM_ALL tests/display_lines.cpp)
 target_include_directories(ps2displaylinestest PRIVATE runtime/src)
@@ -319,8 +292,8 @@ target_link_libraries(ps2tilelisttest PRIVATE ps2runtime)
 if(WIN32)
     target_link_libraries(ps2tilelisttest PRIVATE synchronization)
 endif()
-# damaged disc images, IOP modules and boot ELFs refused cleanly, no game needed: ninja ps2discinputtest
-add_executable(ps2discinputtest EXCLUDE_FROM_ALL tests/disc_input.cpp)
+# invalid native data mounts, IOP modules and boot ELFs refused cleanly, no game needed: ninja ps2discinputtest
+add_executable(ps2discinputtest EXCLUDE_FROM_ALL tests/disc_input.cpp recomp/elf.cpp)
 target_include_directories(ps2discinputtest PRIVATE runtime/src recomp)
 target_link_libraries(ps2discinputtest PRIVATE ps2runtime)
 if(WIN32)
@@ -416,7 +389,7 @@ target_link_libraries(ps2cdvdsctest PRIVATE ps2runtime)
 if(WIN32)
     target_link_libraries(ps2cdvdsctest PRIVATE synchronization)
 endif()
-# a two-layer disc's plain search reads layer 0, cdvdman sceCdRM (#64), the i.LINK link chip with no cable (issues 57 and 91, no game needed): ninja ps2disclayerstest
+# cdvdman sceCdRM (#64) and the i.LINK link chip with no cable (no game needed): ninja ps2disclayerstest
 add_executable(ps2disclayerstest EXCLUDE_FROM_ALL tests/disc_layers_ilink.cpp)
 target_include_directories(ps2disclayerstest PRIVATE runtime/src)
 target_link_libraries(ps2disclayerstest PRIVATE ps2runtime)
@@ -499,6 +472,10 @@ if(PS2_GENERATED)
 
     add_executable(ps2run host/main.cpp host/crash.cpp)  # crash.cpp: the lines a crash writes to the log
     target_link_libraries(ps2run PRIVATE ps2game ps2runtime)
+    if(NOT WIN32)
+        # Native crash/profiler symbol lookup uses dladdr.
+        target_link_libraries(ps2run PRIVATE ${CMAKE_DL_LIBS})
+    endif()
     if(WIN32)
         set(PS2_EMBEDDED_PLAYER_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../../native/port_launcher.cpp"
             CACHE FILEPATH "Source of the embedded Ar tonelico Windows entry")

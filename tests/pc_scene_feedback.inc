@@ -125,6 +125,34 @@ for(bool aliases_color:{false,true}) {
  else check(SD.gen.get()==bank_b && SD.fbp==64 && SD.boundary==69 && SD.awaiting_source &&
             SD.sprites==1 && LV.ops.back().g!=bank_b);
 }
+// A wider-only draw goes to the already-cleared PC target. A long
+// apron may overlap bank addresses on paper; absent a GS write it cannot
+// retire a different current/retained color. The canonical control still can.
+for (const bool wide : {false,true}) {
+ reset();SC.widescreen=wide;run(1);
+ const auto *current=SC.gen.get();
+ SC.depth=true;SC.zbp=96;SC.zpsm=0x31;SC.depth_pages.set(3);
+ SD.gen=make_gen(SC.width,SC.height,640,448);
+ SD.fbp=96;SD.fbw=10;SD.fpsm=1;SD.boundary=68;SD.color_pages.set(3);
+ const auto *retained=SD.gen.get();
+ auto *p=r.data()+28;
+ p[4]=std::bit_cast<unsigned>(-60.f);p[5]=std::bit_cast<unsigned>(24.f);
+ p[6]=std::bit_cast<unsigned>(40.f);p[7]=std::bit_cast<unsigned>(20.f);
+ s[40]=512|2048;s[41]=96;s[42]=10;s[45]=96;s[46]=0x31;s[47]=1u<<8;s[63]=0xffffff;
+ SceneBatch b{};b.prims=p;b.prim_count=1;b.setups=s.data();b.setup_count=2;
+ b.fbp=96;b.fbw=10;b.fpsm=1;b.zbp=96;b.zpsm=0x31;b.zte=b.zwrite=true;
+ b.maxx=639;b.maxy=447;b.wide_only=true;
+ scene_batch(b,false,~0u,{});
+ check(SC.valid&&SC.gen.get()==current&&SD.owned()&&SD.gen.get()==retained&&LV.ops.size()==1);
+ b.fbp=s[41]=64;
+ scene_batch(b,false,~0u,{});
+ check(SC.valid&&SC.gen.get()==current&&SD.owned()&&SD.gen.get()==retained);
+ check(LV.ops.size()==(wide?2u:1u));
+ if (wide) check(LV.ops.back().g==current&&!LV.ops.back().clear);
+ b.wide_only=false;
+ scene_batch(b,false,~0u,{});
+ check(!SD.owned());
+}
 // AF is gated per shape and the expanded stock footprint may not touch a
 // written page.  The immutable replacement follows its own point policy.
 unsigned material[40]{}, tri[28]{};

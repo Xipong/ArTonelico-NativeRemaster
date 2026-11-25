@@ -67,38 +67,6 @@ def executable(tmp_path_factory):
     return binary
 
 
-def record(name, lba, size, directory=False):
-    data = bytearray((34 + len(name)) & ~1)
-    data[0] = len(data)
-    struct.pack_into('<I', data, 2, lba)
-    struct.pack_into('>I', data, 6, lba)
-    struct.pack_into('<I', data, 10, size)
-    struct.pack_into('>I', data, 14, size)
-    data[25] = 2 if directory else 0
-    data[32] = len(name)
-    data[33:33 + len(name)] = name
-    return data
-
-
-def iso_bytes():
-    image = bytearray((i * 11 + i // 177) & 255 for i in range(80 * SECTOR))
-    for base, file in [(0, 26), (40, 25)]:
-        pvd = (base + 16) * SECTOR
-        image[pvd:pvd + 7] = b'\x01CD001\x01'
-        struct.pack_into('<I', image, pvd + 80, 40)
-        root = record(b'\0', 20, SECTOR, True)
-        image[pvd + 156:pvd + 156 + len(root)] = root
-        directory = root + record(b'\1', 20, SECTOR, True) + record(b'DATA.BIN;1', file, 2501)
-        if not base:
-            config = b'BOOT2 = cdrom0:\\GAME.ELF;1\r\n'
-            image[21 * SECTOR:21 * SECTOR + len(config)] = config
-            image[23 * SECTOR:23 * SECTOR + 7] = b'\x7fELF\x01\x01\x01'
-            directory += record(b'SYSTEM.CNF;1', 21, len(config)) + record(b'GAME.ELF;1', 23, 61)
-        start = (base + 20) * SECTOR
-        image[start:start + SECTOR] = directory.ljust(SECTOR, b'\0')
-    return image
-
-
 def layout_bytes(logical, rows, digest=ZERO_SHA):
     return (f'AT1LAY01\n{logical}\t{digest}\n' + ''.join('\t'.join(map(str, row)) + '\n' for row in rows)).encode('ascii')
 
@@ -107,25 +75,26 @@ def layout_bytes(logical, rows, digest=ZERO_SHA):
 def package(tmp_path):
     root = tmp_path / 'данные с пробелами'
     root.mkdir()
-    raw, layout = tmp_path / 'source.iso', root / 'disc.at1layout'
-    image = iso_bytes()
-    raw.write_bytes(image)
-    rows = []
-    cuts = [0, 16 * SECTOR + 5, 20 * SECTOR + 27, 23 * SECTOR, 23 * SECTOR + 61,
-            27 * SECTOR + 115, 56 * SECTOR + 2, len(image)]
-    paths = ['_disc/gap-0.bin', '_disc/gap-1.bin', 'system/core.bin', 'boot.elf',
-             'assets/RPK.BIN', 'audio/TAIL.AFS', 'movies/layer2.bin']
-    for start, end, name in zip(cuts, cuts[1:], paths):
-        part = root / name
-        part.parent.mkdir(exist_ok=True)
-        payload = image[start:end]
-        part.write_bytes(payload)
-        rows.append([start, len(payload), hashlib.sha256(payload).hexdigest(), name])
-    layout.write_bytes(layout_bytes(len(image), rows, hashlib.sha256(image).hexdigest()))
+    layout, rows = named_package(root)
+    data = bytes((i * 11 + i // 177) & 255 for i in range(2501))
+    (root / 'assets/RPK.BIN').write_bytes(data)
+    rows[-1][1] = len(data)
+    rows[-1][2] = hashlib.sha256(data).hexdigest()
+    offset = 22 * SECTOR + len(data)
+    tail = bytes(80 * SECTOR - offset)
+    (root / '_disc/gap-3.bin').write_bytes(tail)
+    rows.append([offset, len(tail), hashlib.sha256(tail).hexdigest(), '_disc/gap-3.bin'])
+    layout.write_bytes(layout_bytes(80 * SECTOR, rows))
+    raw = tmp_path / 'source.iso'
+    raw.write_bytes(b''.join((root / row[3]).read_bytes() for row in rows))
     return layout, raw, rows
 
 
 def witness(binary, mode, layout, raw, part=None):
+    baseline = raw.parent / 'baseline'
+    if not baseline.exists():
+        baseline.mkdir()
+        named_package(baseline)
     return invoke([binary, mode, native(layout), native(raw), native(part or layout.parent / 'boot.elf')],
                   env=run_win_env(layout.parent.parent) if WIN_CXX else None)
 
@@ -140,19 +109,19 @@ def test_full_disc_reads(executable, package, mode):
 def test_layout_admits_more_directories_than_the_admission_cache(executable, package, truncate_tail):
     layout, raw, rows = package
     root = layout.parent
-    first = (root / rows[0][3]).read_bytes()
-    sliced = []
-    # Fill the Windows admission cache. Revisit both an early and a late
-    # directory; a late directory must use the ordinary uncached path.
+    logical = bytearray(raw.read_bytes())
+    # More supported named directories than the Windows admission cache.
+    # These remain real installed assets, not a bypass for arbitrary fixtures.
     for i, folder in enumerate([*range(40), 0, 39]):
-        start = len(first) * i // 42
-        end = len(first) * (i + 1) // 42
-        part = root / 'many' / f'dir{folder}' / f'{i}.bin'
+        name = f'audio/many/dir{folder}/{i}.bin'
+        part = root / name
         part.parent.mkdir(parents=True, exist_ok=True)
-        payload = first[start:end]
-        part.write_bytes(payload[:-1] if truncate_tail and i == 41 else payload)
-        sliced.append((start, len(payload), hashlib.sha256(payload).hexdigest(), part.relative_to(root).as_posix()))
-    layout.write_bytes(layout_bytes(raw.stat().st_size, sliced + rows[1:]))
+        content = bytes([i]) * SECTOR
+        part.write_bytes(content[:-1] if truncate_tail and i == 41 else content)
+        rows.append([len(logical), len(content), hashlib.sha256(content).hexdigest(), name])
+        logical.extend(content)
+    raw.write_bytes(logical)
+    layout.write_bytes(layout_bytes(len(logical), rows))
     witness(executable, 'reject' if truncate_tail else 'bytes', layout, raw)
 
 
@@ -370,17 +339,15 @@ def test_refuses_filesystem_redirects(executable, package, location):
 
 @pytest.mark.skipif(os.name == 'nt', reason='requires sparse fixture on the WSL or Linux filesystem')
 def test_sparse_component_across_4_gib(executable, tmp_path):
-    layout, part = tmp_path / 'disc.at1layout', tmp_path / 'sparse.bin'
-    size = (1 << 32) + 2 * SECTOR
+    layout, rows = named_package(tmp_path)
+    part = tmp_path / '_disc/gap-3.bin'
+    size, start = (1 << 32) + 2 * SECTOR, 23 * SECTOR
     with part.open('wb') as f:
-        # Reuse the real primary volume descriptor but omit the second layer.
-        image = iso_bytes()
-        struct.pack_into('<I', image, 16 * SECTOR + 80, size // SECTOR)
-        f.write(memoryview(image)[:40 * SECTOR])
-        f.seek((1 << 32) - 3)
+        f.seek((1 << 32) - 3 - start)
         f.write(b'large-LB')
-        f.truncate(size)
-    layout.write_bytes(layout_bytes(size, [(0, size, ZERO_SHA, part.name)]))
+        f.truncate(size - start)
+    rows.append([start, size - start, ZERO_SHA, '_disc/gap-3.bin'])
+    layout.write_bytes(layout_bytes(size, rows))
     witness(executable, 'large', layout, part)
 
 

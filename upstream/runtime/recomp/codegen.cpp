@@ -250,13 +250,9 @@ private:
             const Insn i = at(a);
             const Flow fl = flow(i.op);
             if (fl == Flow::None) {
-                if (const auto t = options_.toggles.find(a); t != options_.toggles.end()) {
-                    toggled(i, t->second);
-                } else {
-                    flags_dead_ = vu0_flags_unseen(i);
-                    simple(i);
-                    flags_dead_ = false;
-                }
+                flags_dead_ = vu0_flags_unseen(i);
+                simple(i);
+                flags_dead_ = false;
                 ++pending_;
                 falls = true;
             } else if (i.op == Eret) {
@@ -302,18 +298,6 @@ private:
                 added = true;
             }
         }
-    }
-
-    // Both versions of a switched instruction, chosen by the game variable when it runs. Only plain instructions can be
-    // switched (no branch, no delay slot).
-    void toggled(const Insn &i, const Toggle &t) {
-        const Insn alt = decode(t.word, i.pc);
-        if (flow(alt.op) != Flow::None || alt.op == Invalid) throw std::runtime_error(std::format("toggle at {:08X}: the other version is not a plain instruction", i.pc));
-        line(std::format("if (ld16({}) == {}u) {{", hex(t.cond_addr), t.value));
-        simple(alt);
-        line("} else {");
-        simple(i);
-        line("}");
     }
 
     void line(const std::string &text) {
@@ -545,10 +529,10 @@ private:
         const std::uint32_t x = i.rt() == 0 ? i.rs() : i.rs() == 0 ? i.rt() : 0u;
         const std::uint32_t t = i.branch_target(), a = i.pc;
         if (x == 0 || t >= a || !in_unit(t) || !have_label(t)) return 0;
-        if (options_.probes.count(a) || options_.toggles.count(a) || options_.probes.count(a + 4) || options_.toggles.count(a + 4)) return 0;
+        if (options_.probes.count(a) || options_.probes.count(a + 4)) return 0;
         int counts = 0;
         for (std::uint32_t p = t; p < a; p += 4) {
-            if (!p_.is_code(p) || (p != t && labels_.count(p)) || options_.probes.count(p) || options_.toggles.count(p)) return 0;
+            if (!p_.is_code(p) || (p != t && labels_.count(p)) || options_.probes.count(p)) return 0;
             const Insn s = at(p);
             if (s.word == 0u) continue;
             if ((s.op != Addiu && s.op != Addi) || s.rs() != x || s.rt() != x || s.simm() != -1) return 0;
@@ -648,12 +632,12 @@ private:
     // True when nothing can see the MAC register and the low status bits that this instruction of the first vector unit
     // sets: on the straight line after it, inside this unit, another instruction sets them again before anything that
     // could read them (recomp::vu0_flags_dead). The line ends at everything the code can be entered at or leaves through,
-    // at a probe and at a switched instruction. Only write_unit asks, for an instruction it writes in its place: a delay
+    // and at a probe. Only write_unit asks, for an instruction it writes in its place: a delay
     // slot keeps its flags, the branch it belongs to comes between it and whatever follows.
     bool vu0_flags_unseen(const Insn &i) {
         if (vu0_old_ || vu0_flag_effect(i) != Vu0Flags::Sets) return false;
         return vu0_flags_dead(i.pc, [&](std::uint32_t a, Insn &next) {
-            if (!in_unit(a) || !p_.is_code(a) || labels_.count(a) || options_.probes.count(a) || options_.toggles.count(a)) return false;
+            if (!in_unit(a) || !p_.is_code(a) || labels_.count(a) || options_.probes.count(a)) return false;
             next = at(a);
             return flow(next.op) == Flow::None;
         });
@@ -1086,12 +1070,8 @@ private:
 
 void generate(const std::vector<Translation> &translations, const CodegenOptions &options) {
     fs::create_directories(ps2::os::path(options.output));
-    std::ostringstream header, table, modules, soft_cases;
-    // A live library (options.live_stamp, runtime/src/ee_live.cpp) is compiled against the live variant of the runtime headers: the
-    // runner's functions are reached through a table (ps2/ee_live_abi.hpp), defined once in table.cpp.
-    const bool live = options.live_stamp != 0;
-    header << "#pragma once\n\n" << (live ? "#define PS2_LIVE_EE 1\n" : "") << "#include \"ps2/generated.hpp\"\n\nnamespace gen {\n";
-    if (live) table << "#define PS2_LIVE_EE 1\n#define PS2_LIVE_EE_DEFINE 1\n#include \"ps2/ee_live_abi.hpp\"\n";
+    std::ostringstream header, table, modules;
+    header << "#pragma once\n\n#include \"ps2/generated.hpp\"\n\nnamespace gen {\n";
     table << "#include \"units.hpp\"\n\nnamespace gen {\n\n";
     std::size_t written = 0, main_units = 0, module_count = 0;
     std::vector<std::string> unit_names;
@@ -1115,38 +1095,13 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
         for (const auto &[at, value] : t.checks) table << std::format("{}, {}, ", hex(at), hex(value));
         table << "};\n\n";
         modules << std::format("    {{\"{}\", {}, {}, {}checks, {}u, {}units, {}u}},\n", t.name, hex(t.fixed_base), hex(t.size), t.prefix, t.checks.size(), t.prefix, rows.size());
-        if (live && !t.soft.empty()) {
-            table << "const std::uint32_t " << t.prefix << "soft[] = {";
-            for (const std::uint32_t word : t.soft) table << hex(word) << ", ";
-            table << "};\n\n";
-            soft_cases << std::format("    case {}u: *count = {}u; return gen::{}soft;\n", module_count, t.soft.size(), t.prefix);
-        }
         ++module_count;
     }
     header << "}\n";
     if (module_count) table << "const ps2::ModuleInfo kModules[] = {\n" << modules.str() << "};\n\n";
-    if (live) {
-        table << "}\n\n";
-        table << "#if defined(_WIN32)\n#define PS2_LIVE_EXPORT extern \"C\" __declspec(dllexport)\n#else\n"
-                 "#define PS2_LIVE_EXPORT extern \"C\" __attribute__((visibility(\"default\")))\n#endif\n\n";
-        table << std::format("PS2_LIVE_EXPORT std::uint64_t ps2_ee_live_stamp() {{ return 0x{:016X}ull; }}\n\n", options.live_stamp);
-        table << "PS2_LIVE_EXPORT const ps2::ModuleInfo *ps2_ee_live_init(const ps2::EeLiveHost *host, std::uint32_t *count) {\n"
-                 "    *count = 0;\n"
-                 "    if (host->layout != (static_cast<std::uint64_t>(sizeof(ps2::Cpu)) | (static_cast<std::uint64_t>(sizeof(ps2::EeLiveHost)) << 32))) return nullptr;\n"
-                 "    ps2::g_ee_host = host;\n"
-                 "    ps2::g_live_ram = host->ram;\n"
-                 "    ps2::g_live_spr = host->spr;\n"
-                 "    ps2::g_watch_on = host->watch_on;\n"
-                 "    ps2::g_watch_base = host->watch_base;\n"
-                 "    ps2::g_watch_end = host->watch_end;\n";
-        table << "    *count = " << module_count << "u;\n    return gen::kModules;\n}\n\n";
-        table << "PS2_LIVE_EXPORT const std::uint32_t *ps2_ee_live_soft(std::uint32_t module, std::uint32_t *count) {\n    *count = 0;\n    switch (module) {\n"
-              << soft_cases.str() << "    default: break;\n    }\n    return nullptr;\n}\n";
-    } else {
-        table << "}\n\nvoid register_generated_code() { ps2::register_units(gen::kUnits, " << main_units << "u);";
-        if (module_count) table << " ps2::register_modules(gen::kModules, " << module_count << "u);";
-        table << " }\n";
-    }
+    table << "}\n\nvoid register_generated_code() { ps2::register_units(gen::kUnits, " << main_units << "u);";
+    if (module_count) table << " ps2::register_modules(gen::kModules, " << module_count << "u);";
+    table << " }\n";
     write_if_changed(ps2::os::path(options.output) / "units.hpp", header.str());
     write_if_changed(ps2::os::path(options.output) / "table.cpp", table.str());
     // Units of an earlier translation that this one no longer has (a module

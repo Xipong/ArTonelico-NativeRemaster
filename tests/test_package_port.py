@@ -357,6 +357,48 @@ class ExportTests(unittest.TestCase):
         (self.project/'native/at1_desktop_pointer.cpp').write_text('changed canonical adapter\n')
         self.refused('canonical native/runtime source mismatch', source=True)
 
+    def test_source_ui_layout_requires_authoring_inputs_and_matching_headers(self):
+        self.call(source=True)
+        helper=port.build_helper().ui_layout_tools()
+        with zipfile.ZipFile(self.destination) as archive:
+            self.assertTrue({helper.PROFILE,'tools/ui_layout.py',*helper.HEADERS} <= set(archive.namelist()))
+            expected=helper.render_header(json.loads(archive.read(helper.PROFILE))).encode()
+            for member in helper.HEADERS:
+                self.assertEqual(archive.read(member),expected)
+        for member in (helper.PROFILE,'tools/ui_layout.py'):
+            with self.subTest(missing=member):
+                replacement=self.rewrite_archive({member:None})
+                with self.assertRaisesRegex(ValueError,'required archive inventory missing') as caught:
+                    port.verify_archive(replacement)
+                self.assertIn(member,str(caught.exception))
+
+    def test_source_ui_layout_rejects_rehashed_profile_or_header_drift(self):
+        self.call(source=True)
+        helper=port.build_helper().ui_layout_tools()
+        profile=json.loads((self.project/helper.PROFILE).read_bytes())
+        profile['placements']['field.encounter']['offset_x']=24
+        # The verifier uses its local trusted helper, not executable bytes from
+        # the archive, even when the archive advertises a different generator.
+        replacement=self.rewrite_archive({helper.PROFILE:json.dumps(profile).encode(),
+            'tools/ui_layout.py':b'raise RuntimeError("archive helper must never execute")\n'})
+        with self.assertRaisesRegex(ValueError,'archive UI layout generated header mismatch'):
+            port.verify_archive(replacement)
+        header=helper.render_header(profile).encode();sha=hashlib.sha256(header).hexdigest()
+        public,member=helper.HEADERS;staged=member.removeprefix('upstream/runtime/')
+        def rebind(manifest):
+            manifest['provenance']['canonical_native_sources'][public]=sha
+            manifest['provenance']['runtime_source']['source_files'][staged]=sha
+            rebind_archive_runtime(manifest)
+        replacement=self.rewrite_archive({public:header,member:header},rebind)
+        with self.assertRaisesRegex(ValueError,'archive UI layout generated header mismatch'):
+            port.verify_archive(replacement)
+        for content in (b'{"format":"at1-ui-layout-v1","format":"at1-ui-layout-v1"}',
+                        b' '*(helper.MAX_BYTES+1)):
+            with self.subTest(invalid_profile_bytes=len(content)):
+                replacement=self.rewrite_archive({helper.PROFILE:content})
+                with self.assertRaisesRegex(ValueError,'archive UI layout profile (?:invalid|size bound)'):
+                    port.verify_archive(replacement)
+
     def test_missing_embedded_player_refused(self):
         (self.nb / 'ArTonelico.exe').unlink()
         self.refused('ArTonelico.exe')
@@ -496,7 +538,8 @@ class ExportTests(unittest.TestCase):
             self.assertFalse(any(Path(n).suffix in port.FORBIDDEN_SUFFIXES for n in names))
             self.assertFalse(any('/shadercache/' in n or n.startswith('private/') for n in names))
             self.assertEqual({n for n in names if n.startswith('localization/')},
-                             {'localization/RU_OPENING.md', 'localization/README.md', port.PC_SETTINGS_TEXT_SAMPLE})
+                             {'localization/RU_OPENING.md', 'localization/README.md', port.PC_SETTINGS_TEXT_SAMPLE,
+                              *port.CAMPAIGN_TARGETS, 'localization/ru-campaign/README.md'})
 
     def test_archive_path_traversal_refused(self):
         with zipfile.ZipFile(self.destination, 'w') as archive:
@@ -1463,7 +1506,9 @@ class ExportTests(unittest.TestCase):
         for name in port.NAME_SOURCE_TOOLS:
             with self.subTest(archive_missing=name):
                 replacement = self.rewrite_archive({name: None})
-                with self.assertRaisesRegex(ValueError, 'required archive inventory missing|archive complete runtime source inventory mismatch'):
+                expected = ('campaign SOURCE requires' if name in port.CAMPAIGN_SOURCE_FILES else
+                            'required archive inventory missing|archive complete runtime source inventory mismatch')
+                with self.assertRaisesRegex(ValueError, expected):
                     port.verify_archive(replacement)
         self.destination.unlink()
         for name in port.NAME_SOURCE_TOOLS:

@@ -6,18 +6,23 @@ from pathlib import Path
 import shlex
 import subprocess
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / 'upstream/runtime/runtime'
 
 
-def test_native_prompt_canvas_producer():
+@pytest.mark.parametrize('retail', [False, True], ids=['pinned-witnesses', 'retail-elf'])
+def test_native_prompt_canvas_producer(retail):
     source = os.environ.get('AT1_PROMPT_ELF') or os.environ.get('AT1_ELF')
-    if not source:
-        import pytest
-        return pytest.skip('requires the original retail ELF (portable --aot or AT1_PROMPT_ELF)')
-    elf = Path(source)
-    assert hashlib.sha256(elf.read_bytes()).hexdigest() == '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
-    binary = Path(os.environ['AGENT_OBJ_DIR']) / 'native-prompt-canvas'
+    if retail and not source:
+        pytest.skip('requires the original retail ELF (AT1_PROMPT_ELF or AT1_ELF)')
+    fixture = '--pinned-witnesses'
+    if retail:
+        elf = Path(source)
+        assert hashlib.sha256(elf.read_bytes()).hexdigest() == '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
+        fixture = str(elf)
+    binary = Path(os.environ['AGENT_OBJ_DIR']) / ('native-prompt-canvas-retail' if retail else 'native-prompt-canvas-witnesses')
     output = Path(os.environ['AGENT_OUT_DIR'])
     command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-g',
                '-Wall', '-Wextra', '-Werror', '-ffunction-sections', '-fdata-sections',
@@ -28,14 +33,15 @@ def test_native_prompt_canvas_producer():
         command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie']
     build = subprocess.run(command, text=True, capture_output=True, timeout=90)
     assert build.returncode == 0, build.stdout + build.stderr
-    run = subprocess.run([str(binary), str(elf), str(output / 'prompt-canvases.bin')],
+    prefix = 'native-prompt-canvas-retail' if retail else 'native-prompt-canvas-witnesses'
+    run = subprocess.run([str(binary), fixture, str(output / (prefix + '.bin'))],
                          text=True, capture_output=True, timeout=30)
     assert run.returncode == 0, run.stdout + run.stderr
     result = json.loads(run.stdout)
     # Eleven retail sources: nine contain confirm and cancel, two only cancel.
     # Each mapped token is exercised on keyboard/mouse, PlayStation and Xbox.
     assert result['checks'] >= 343 and result['source_device_cases'] == (9 * 2 + 2) * 3
-    (output / 'native-prompt-canvas.json').write_text(json.dumps(result) + '\n')
+    (output / (prefix + '.json')).write_text(json.dumps(result) + '\n')
     for canonical, mirror in [('native/at1_input_prompts.cpp', 'src/at1_input_prompts.cpp'),
                               ('native/at1_input_prompts.hpp', 'include/at1_input_prompts.hpp')]:
         assert (ROOT / canonical).read_bytes() == (RUNTIME / mirror).read_bytes()

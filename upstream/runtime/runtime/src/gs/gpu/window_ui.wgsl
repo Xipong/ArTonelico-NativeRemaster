@@ -9,19 +9,22 @@ struct Vertex { @builtin(position) position: vec4<f32>, @location(0) @interpolat
 // firstInstance ABI: 12-bit draw index, 15-bit centered trim, Y-axis flag.
 // Offset/scale are in physical units. Keep the half-open scene's integer
 // asymmetry: any odd pixel removed horizontally comes from the right.
-fn aperture(instance: u32) -> vec3<f32> {
+fn aperture(instance: u32, side: u32) -> vec3<f32> {
     let trim=(instance>>12u)&32767u;
+    // Image-side bits 28..29: right=0 (original ABI), center=1, left=2.
+    // The ordinary glyph/fill words also decode to their original right fit.
+    let anchor=1.0-0.5*f32((side>>28u)&3u);
     if((instance&(1u<<27u))!=0u) {
         let scale=(surface.physical.y-f32(trim))/surface.physical.y;
-        return vec3<f32>(surface.physical.x*(1.0-scale),f32(trim/2u),scale);
+        return vec3<f32>(anchor*surface.physical.x*(1.0-scale),f32(trim/2u),scale);
     }
-    return vec3<f32>(-f32(trim-trim/2u),0.0,1.0);
+    return vec3<f32>(f32(trim/2u)-anchor*f32(trim),0.0,1.0);
 }
 @vertex fn vs(@builtin(vertex_index) vertex: u32,@builtin(instance_index) instance: u32) -> Vertex {
     let corners=array<vec2<f32>,6>(vec2<f32>(0,0),vec2<f32>(1,0),vec2<f32>(0,1),
                                  vec2<f32>(0,1),vec2<f32>(1,0),vec2<f32>(1,1));
     let d=draws[instance&4095u];
-    let fit=aperture(instance);
+    let fit=aperture(instance,d.side);
     let scale=surface.physical/surface.logical*fit.z;
     // Expand only the raster quad. Fragment coverage keeps its original edge;
     // otherwise a partly covered pixel whose centre lies outside is discarded.
@@ -34,7 +37,7 @@ fn aperture(instance: u32) -> vec3<f32> {
 }
 @fragment fn fs(@builtin(position) at: vec4<f32>,@location(0) @interpolate(flat) index: u32) -> @location(0) vec4<f32> {
     let d=draws[index&4095u];
-    let fit=aperture(index);
+    let fit=aperture(index,d.side);
     let step=surface.logical/(surface.physical*fit.z);
     let pixel_lo=(floor(at.xy)-fit.xy)*step;
     let pixel_hi=pixel_lo+step;
@@ -44,7 +47,7 @@ fn aperture(instance: u32) -> vec3<f32> {
     let area=step.x*step.y;
     if(d.side==0u) { return vec4<f32>(color.rgb,color.a*(hi.x-lo.x)*(hi.y-lo.y)/area); }
     let image=(d.side&0x80000000u)!=0u;
-    let size=vec2<f32>(f32(d.side&0x3fffffffu),f32(select(d.side,d.height,image)));
+    let size=vec2<f32>(f32(d.side&0x0fffffffu),f32(select(d.side,d.height,image)));
     let source_scale=(d.uv.zw-d.uv.xy)/(d.bounds.zw-d.bounds.xy);
     if(image && (d.side&0x40000000u)!=0u) {
         // GS-admitted artwork keeps its explicit source-centre/half-texel

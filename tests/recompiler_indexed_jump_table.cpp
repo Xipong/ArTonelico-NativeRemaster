@@ -16,7 +16,6 @@ std::uint32_t g_watch_base, g_watch_end;
 void watch_hit(std::uint32_t, std::uint32_t, const char *) { std::abort(); }
 std::uint32_t slow_ld32(std::uint32_t) { std::abort(); }
 void halt(const std::string &reason) { stop_reason = reason; }
-namespace ee::live { bool translate_missing(std::uint32_t) { return false; } }
 }
 
 int main(int argc, char **argv) {

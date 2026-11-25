@@ -63,7 +63,8 @@ def test_system_bridge_runs_on_host_and_all_load_inputs_invalidate_transaction()
     assert 'if (key == ps2::QuickKey::load && !reset_system_settings()) return;' in source
     assert 'if (!reset_system_settings()) return;' in source.split('void open_menu(', 1)[1].split('void close_menu(', 1)[0]
     command = source.split('void menu_command(', 1)[1].split('bool is_help_key(', 1)[0]
-    assert 'edit_player_setting(c, step)' in command
+    assert 'edit_player_setting' not in command
+    assert 'accepted=edit_player_setting(request.command, request.step);' in source
     assert 'g_settings.draft.fps=' not in command
 
 

@@ -4,7 +4,7 @@ import subprocess
 ROOT=Path(__file__).resolve().parents[1]
 
 
-def test_native_controls_layout_and_fallback(tmp_path):
+def test_debug_controls_use_native_layout_and_fallback(tmp_path):
     source=tmp_path/'layout.cpp'
     source.write_text(r'''
 #include "quickmenu.cpp"
@@ -21,11 +21,11 @@ int main(){
         const std::string long_utf8="Длинное назначение клавиши мыши и клавиатуры";
         for(int width:{0,12,24,40,100,240,700}){
             const auto fitted=fit_control_text(long_utf8,width);
-            at1_player_settings::valid_utf8(fitted);
+            assert(at1::utf8::valid(fitted));
             assert(fitted.empty()||ui_width(fitted)+24<=width);
         }
         for(auto size:{std::pair{320,240},{640,480},{1280,720},{1280,800},{1920,1080},{2560,1440}}){
-            Menu menu;menu.open(true);menu.move(2);assert(menu.choose()==Command::change_keys);
+            Menu menu;menu.open();menu.move(6);assert(menu.choose()==Command::change_keys);
             Picture picture;menu.draw(size.first,size.second,values,picture);
             assert(picture.width>0&&picture.height>0&&picture.x>=0&&picture.y>=0);
             assert(picture.x+picture.width<=size.first&&picture.y+picture.height<=size.second);
@@ -49,7 +49,7 @@ int main(){
                 if(!probe.select_at(picture.x+picture.width/2,y))continue;
                 const auto command=probe.choose();
                 save|=command==Command::key_save;
-                back|=probe.on_root_page();
+                back|=!probe.on_keys_page();
             }
             assert(save&&back);
             menu.draw(0,0,values,picture);assert(picture.rgba.empty()&&!menu.select_at(1,1));

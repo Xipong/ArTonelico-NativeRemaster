@@ -93,18 +93,29 @@ int main() {
         check(draw_native_ui(clip,partial));
         check(rendered==std::vector<Range>{{0,0x2000},{0x14000,0x16000}});
         events.clear(); rendered.clear(); g_arena.clear(); g_commands.clear(); g_param_records.clear();
-        hw::next_scene = {5, 6, 7, 8, 640, 448, true};
+        hw::next_scene = {5, 6, 7, 8, 640, 448, true,62,30};
         auto scene_input = native_ui_samples::grid(1, 3);
         check(draw_native_ui(state, scene_input));
         const auto &scene_params = g_param_records.back();
         check(scene_params[2] == 62 && scene_params[4] == 3 && scene_params[13] == 0 &&
               scene_params[17] == 640 && scene_params[18] == 448 && scene_params[19] == 5 &&
-              scene_params[20] == 6 && scene_params[21] == 7 && scene_params[22] == 8 && scene_params[23] == 1);
+              scene_params[20] == 6 && scene_params[21] == 7 && scene_params[22] == 8 && scene_params[23] == 1 &&
+              scene_params[24] == 0 && scene_params[25] == 62 && scene_params[26] == 30 && scene_params[27] == 1);
         check(events == std::vector<std::string>({"flush", "scene-pos", "scene-canvas", "hd", "rendered", "decode", "hd", "rendered", "decode"}));
+        // Independent source origin only enters the PC scene parameters.
+        // Canonical dispatch and copied pixels retain the original coordinates.
+        scene_input.wide_origin=std::array{100,42};
+        hw::next_scene.source_x=100;hw::next_scene.source_y=42;
+        check(draw_native_ui(state,scene_input));
+        check(g_param_records.back()[2]==62 && g_param_records.back()[3]==30 &&
+              g_param_records.back()[25]==100 && g_param_records.back()[26]==42 && g_param_records.back()[27]==1);
+        check(std::equal(scene_input.rgba.begin(),scene_input.rgba.end(),g_arena.data()+g_param_records.back()[6]));
+        scene_input.wide_origin.reset();
         events.clear();
         hw::next_scene = {};
         check(draw_native_ui(state, scene_input));
-        check(g_param_records.back()[23] == 0);
+        check(g_param_records.back()[23] == 0 && g_param_records.back()[24] == 0 &&
+              g_param_records.back()[25] == 0 && g_param_records.back()[26] == 0 && g_param_records.back()[27] == 0);
         check(events == std::vector<std::string>({"flush", "scene-pos", "scene-canvas", "scene-writer", "scene-writer", "hd", "rendered", "decode", "hd", "rendered", "decode"}));
         g_pc_scene = false;
         g_arena.clear(); g_commands.clear(); g_param_records.clear();
@@ -147,8 +158,8 @@ int main() {
         // Force the real Arena growth path at the admitted maximum, preserving
         // previously published payloads. Never store caller pointers in queue.
         std::vector<unsigned> previous(g_arena.data(), g_arena.data() + g_arena.size());
-        c = {0, 0, 432, 268, std::vector<std::uint32_t>(432 * 268 * 16, 0x80ffffff), 4};
-        state.ctx[0].frame = 10ull << 16; state.ctx[0].scissor = 639ull << 16 | 319ull << 48;
+        c = {0, 0, 640, 448, std::vector<std::uint32_t>(640 * 448 * 16, 0x80ffffff), 4};
+        state.ctx[0].frame = 10ull << 16; state.ctx[0].scissor = 639ull << 16 | 447ull << 48;
         check(draw_native_ui(state, c));
         check(std::equal(previous.begin(), previous.end(), g_arena.data()));
         check(g_arena.size() == previous.size() + c.rgba.size() + 1);

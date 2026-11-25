@@ -15,7 +15,7 @@ def test_hse_dma_hooks(tmp_path):
         s=once(s,original,dma_hooks.transform_body(original,unit))
     for before,after in (('reset_begin','cancel_if_tracking'),('draw_begin','cancel_if_tracking'),('draw_admit','begin_after_admit'),('draw_complete','complete_after_receipt'),('draw_abort','abort_after_wrapper')):
         line=f'    ps2::at1_hse_owner_hooks::{before}(c);\n';s=once(s,line,line+f'    ps2::at1_hse_dma_hooks::{after}(c);\n')
-    s='#include <cstdlib>\nnamespace ps2::ee::live {inline bool has_loaded_libraries(){const char*m=std::getenv("AT1_PRIVATE_HSE_DENY");return m&&m[0]==108;}}\n'+dma_hooks.HEADER+s
+    s='#include <cstdlib>\n'+dma_hooks.HEADER+s
     production=(ROOT/'upstream/runtime/runtime/src/dmac.cpp').read_text()
     observer=[line.strip() for line in production.splitlines() if 'at1_hse_dma_hooks::observe_dma(' in line]
     assert len(observer)==1
@@ -63,6 +63,6 @@ def test_hse_dma_hooks(tmp_path):
         if active:env['AT1_PRIVATE_HSE_HOOKS']='1'
         subprocess.run([str(exe),str(tmp_path/'B01_01INI.hse'),os.environ['AT1_ELF'],str(tmp_path),str(tmp_path)],check=True,env=env)
         assert [(tmp_path/f'hse-{x}.gif').read_bytes() for x in (320,321,322)]==expected
-    for denied in ('chain','live'):
+    for denied in ('chain',):
         env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0','AT1_PRIVATE_HSE_HOOKS':'1','AT1_PRIVATE_HSE_DENY':denied}
         subprocess.run([str(exe),str(tmp_path/'B01_01INI.hse'),os.environ['AT1_ELF'],str(tmp_path),str(tmp_path)],check=True,env=env)
