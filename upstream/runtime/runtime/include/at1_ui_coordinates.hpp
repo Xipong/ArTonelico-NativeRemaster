@@ -78,16 +78,29 @@ inline bool pick_window(CanvasSpace s,Point client,Point &logical) noexcept {
     if(!inside(s,point))return false;
     logical=point;return true;
 }
+namespace detail {
+constexpr double normalized_threshold(double edge) noexcept { return edge*normalized_extent; }
+constexpr double normalized_sample(int index,double span) noexcept { return double(index)*span; }
+inline int first_sample(double edge,double span) noexcept {
+    const auto threshold=normalized_threshold(edge);
+    int index=int(std::ceil(threshold/span));
+    // Correct rounding on either side of an exact sample boundary using
+    // the same predicate as hit testing, including the 65536 sentinel.
+    if(index>0 && normalized_sample(index-1,span)>=threshold) --index;
+    if(index<normalized_extent && normalized_sample(index,span)<threshold) ++index;
+    return index;
+}
+}
 inline bool normalized_hit(CanvasSpace s,int x,int y,RectD bounds) noexcept {
     if(!valid(s) || !valid(bounds) || x<0 || y<0 || x>=normalized_extent || y>=normalized_extent)return false;
-    const double px=double(x)*s.width,py=double(y)*s.height;
-    return px>=bounds.left*normalized_extent && px<bounds.right*normalized_extent &&
-        py>=bounds.top*normalized_extent && py<bounds.bottom*normalized_extent;
+    const auto px=detail::normalized_sample(x,s.width),py=detail::normalized_sample(y,s.height);
+    return px>=detail::normalized_threshold(bounds.left) && px<detail::normalized_threshold(bounds.right) &&
+        py>=detail::normalized_threshold(bounds.top) && py<detail::normalized_threshold(bounds.bottom);
 }
 inline std::array<int,4> normalized_bounds(CanvasSpace s,RectD r) noexcept {
     if(!valid(s) || !valid(r) || r.left<0 || r.top<0 || r.right>s.width || r.bottom>s.height)return {};
-    return {int(std::ceil(r.left/s.width*normalized_extent)),int(std::ceil(r.top/s.height*normalized_extent)),
-            int(std::ceil(r.right/s.width*normalized_extent)),int(std::ceil(r.bottom/s.height*normalized_extent))};
+    return {detail::first_sample(r.left,s.width),detail::first_sample(r.top,s.height),
+            detail::first_sample(r.right,s.width),detail::first_sample(r.bottom,s.height)};
 }
 
 // Authenticated original packets, captured widget bounds and source captions

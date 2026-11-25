@@ -56,6 +56,23 @@ int main() {
             check(ui::normalized_hit(s,x,cy,r)==(x>=n[0]&&x<n[2]));
         for(int y=0;y<65536;++y)
             check(ui::normalized_hit(s,cx,y,r)==(y>=n[1]&&y<n[3]));
+        // At an exact normalized lattice edge, division can round the
+        // quotient to the wrong side. Exercise both adjacent doubles too.
+        for(const int edge : {3,11,21,137,34917,64541}) {
+            const double x=double(edge)*s.width/ui::normalized_extent;
+            const double y=double(edge)*s.height/ui::normalized_extent;
+            for(const auto p : {ui::Point{x,y},ui::Point{std::nextafter(x,0.0),std::nextafter(y,0.0)},
+                                ui::Point{std::nextafter(x,s.width),std::nextafter(y,s.height)}}) {
+                const ui::RectD after{p.x,p.y,s.width,s.height}, before{0,0,p.x,p.y};
+                const auto n=ui::normalized_bounds(s,after), m=ui::normalized_bounds(s,before);
+                for(int i=edge-1;i<=edge+1;++i) {
+                    check(ui::normalized_hit(s,i,65535,after)==(i>=n[0]));
+                    check(ui::normalized_hit(s,65535,i,after)==(i>=n[1]));
+                    check(ui::normalized_hit(s,i,0,before)==(i<m[2]));
+                    check(ui::normalized_hit(s,0,i,before)==(i<m[3]));
+                }
+            }
+        }
         auto corrupt=s;corrupt.width+=1;check(!ui::valid(corrupt));
         corrupt=s;corrupt.height=448;check(!ui::valid(corrupt));
     }
