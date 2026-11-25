@@ -99,6 +99,7 @@ struct SceneBatch {
     bool surface_strips = false;
     NativeEffect native_effect{};
     TitleLayer title_layer{}; // the authenticated title transaction, not an arbitrary replacement material
+    bool wide_only = false; // GS clipped the entire draw; its PC-only work never writes canonical VRAM
 };
 inline constexpr std::uint32_t kSceneStaticTexture = 0x800u; // whole stock texture has no rendered subpixels
 inline constexpr std::uint32_t kSceneStaticSprite = 0x1000u; // authored unit sprite samples are certified host uploads

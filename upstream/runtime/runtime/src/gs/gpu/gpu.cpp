@@ -7127,8 +7127,9 @@ void draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache
     const auto material=plan_hd(1);
     note_clut_setup(b.setups.data()); // native-only off-scissor draw has no canonical raster
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-    const hw::SceneBatch batch{b.prims.data(),1,b.setups.data(),1,b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,b.zte,b.zwrite,
-                               b.minx,b.miny,b.maxx,b.maxy,nullptr,0,frame_count()};
+    hw::SceneBatch batch{b.prims.data(),1,b.setups.data(),1,b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,b.zte,b.zwrite,
+                         b.minx,b.miny,b.maxx,b.maxy,nullptr,0,frame_count()};
+    batch.wide_only = true;
     const bool mip_selection=b.any_mip && scene_requires_mip_selection(b.setups,b.mips);
     hw::scene_batch(batch,mip_selection,material,{g_arena.data(),g_arena.size()});
     reset_batch(); // discard the temporary shape; canonical queue is unchanged

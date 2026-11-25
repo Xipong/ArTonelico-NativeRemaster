@@ -2577,6 +2577,10 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     using namespace live;
     PortraitIntake portraits{b.portraits, 0, b.portrait_ordinals_valid};
     if (!SC.width || !SC.height || !SC.logical_w || !SC.logical_h || !b.prim_count) return;
+    const bool same = SC.valid && b.fbp == SC.fbp && b.fbw == SC.fbw && b.fpsm == SC.fpsm;
+    // The standalone wide apron is an addition to an existing picture, not
+    // evidence of a GS writer or a clear that can open/revoke another target.
+    if (b.wide_only && (!SC.widescreen || !same || !SC.gen)) return;
     Rect view, bounds;
     view.add(0, 0, SC.logical_w - 1, SC.logical_h - 1);
     bounds.add(b.minx, b.miny, b.maxx, b.maxy);
@@ -2589,7 +2593,6 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         fringe->candidate.position == scene_fringe_position(fringe->candidate.current,setup(b.prims));
     const bool fringe_waiting = fringe_position_ok && fringe->candidate.position.awaiting_clear;
     bool fringe_ready = fringe_position_ok && !fringe_waiting && preflight_fringe(b,bounds,fringe_look);
-    const bool same = SC.valid && b.fbp == SC.fbp && b.fbw == SC.fbw && b.fpsm == SC.fpsm;
     const bool visible = b.fbw * 64u == SC.logical_w && b.fpsm <= 1 && inter(bounds, view);
     const bool apron_batch = SC.widescreen && LV.ctx.scale == 1 && visible &&
         !mipmapped && !b.surface_strips && !b.fringe && b.portraits.empty() &&
@@ -2620,7 +2623,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             if (l.ok && !l.skip && full_clear(r, s, l)) break;
         }
     }
-    if ((SC.valid && !same) || SD.owned() || SD2.owned()) {
+    if (!b.wide_only && ((SC.valid && !same) || SD.owned() || SD2.owned())) {
         Pg writes = scene_pages(b.fbp,b.fbw,b.fpsm,bounds);
         if (b.zwrite) writes |= scene_pages(b.zbp,b.fbw,b.zpsm,bounds);
         for (auto *scene : retained_scenes())
