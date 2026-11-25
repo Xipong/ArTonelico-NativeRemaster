@@ -5,7 +5,6 @@
 #include "snr2.hpp"
 
 #include <cstdint>
-#include <map>
 #include <set>
 #include <string>
 #include <utility>
@@ -13,20 +12,10 @@
 
 namespace recomp {
 
-// An instruction the game's patch file (PCSX2 .pnach) switches at run time: the translation holds both versions, and the one
-// that runs depends on a 16-bit game variable (see scripts/pnach.py, "toggle"). `word` is the version used while the
-// variable at `cond_addr` equals `value`; the other version is the instruction in the ELF.
-struct Toggle {
-    std::uint32_t word{};
-    std::uint32_t cond_addr{};
-    std::uint16_t value{};
-};
-
 struct CodegenOptions {
     std::string output;
     std::uint32_t unit_bits = 14;
     std::set<std::uint32_t> probes;
-    std::map<std::uint32_t, Toggle> toggles;
     bool quiet = false;  // no line on stdout
 };
 

@@ -250,13 +250,9 @@ private:
             const Insn i = at(a);
             const Flow fl = flow(i.op);
             if (fl == Flow::None) {
-                if (const auto t = options_.toggles.find(a); t != options_.toggles.end()) {
-                    toggled(i, t->second);
-                } else {
-                    flags_dead_ = vu0_flags_unseen(i);
-                    simple(i);
-                    flags_dead_ = false;
-                }
+                flags_dead_ = vu0_flags_unseen(i);
+                simple(i);
+                flags_dead_ = false;
                 ++pending_;
                 falls = true;
             } else if (i.op == Eret) {
@@ -302,18 +298,6 @@ private:
                 added = true;
             }
         }
-    }
-
-    // Both versions of a switched instruction, chosen by the game variable when it runs. Only plain instructions can be
-    // switched (no branch, no delay slot).
-    void toggled(const Insn &i, const Toggle &t) {
-        const Insn alt = decode(t.word, i.pc);
-        if (flow(alt.op) != Flow::None || alt.op == Invalid) throw std::runtime_error(std::format("toggle at {:08X}: the other version is not a plain instruction", i.pc));
-        line(std::format("if (ld16({}) == {}u) {{", hex(t.cond_addr), t.value));
-        simple(alt);
-        line("} else {");
-        simple(i);
-        line("}");
     }
 
     void line(const std::string &text) {
@@ -545,10 +529,10 @@ private:
         const std::uint32_t x = i.rt() == 0 ? i.rs() : i.rs() == 0 ? i.rt() : 0u;
         const std::uint32_t t = i.branch_target(), a = i.pc;
         if (x == 0 || t >= a || !in_unit(t) || !have_label(t)) return 0;
-        if (options_.probes.count(a) || options_.toggles.count(a) || options_.probes.count(a + 4) || options_.toggles.count(a + 4)) return 0;
+        if (options_.probes.count(a) || options_.probes.count(a + 4)) return 0;
         int counts = 0;
         for (std::uint32_t p = t; p < a; p += 4) {
-            if (!p_.is_code(p) || (p != t && labels_.count(p)) || options_.probes.count(p) || options_.toggles.count(p)) return 0;
+            if (!p_.is_code(p) || (p != t && labels_.count(p)) || options_.probes.count(p)) return 0;
             const Insn s = at(p);
             if (s.word == 0u) continue;
             if ((s.op != Addiu && s.op != Addi) || s.rs() != x || s.rt() != x || s.simm() != -1) return 0;
@@ -648,12 +632,12 @@ private:
     // True when nothing can see the MAC register and the low status bits that this instruction of the first vector unit
     // sets: on the straight line after it, inside this unit, another instruction sets them again before anything that
     // could read them (recomp::vu0_flags_dead). The line ends at everything the code can be entered at or leaves through,
-    // at a probe and at a switched instruction. Only write_unit asks, for an instruction it writes in its place: a delay
+    // and at a probe. Only write_unit asks, for an instruction it writes in its place: a delay
     // slot keeps its flags, the branch it belongs to comes between it and whatever follows.
     bool vu0_flags_unseen(const Insn &i) {
         if (vu0_old_ || vu0_flag_effect(i) != Vu0Flags::Sets) return false;
         return vu0_flags_dead(i.pc, [&](std::uint32_t a, Insn &next) {
-            if (!in_unit(a) || !p_.is_code(a) || labels_.count(a) || options_.probes.count(a) || options_.toggles.count(a)) return false;
+            if (!in_unit(a) || !p_.is_code(a) || labels_.count(a) || options_.probes.count(a)) return false;
             next = at(a);
             return flow(next.op) == Flow::None;
         });

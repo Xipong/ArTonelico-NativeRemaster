@@ -17,7 +17,6 @@
 #include <iterator>
 #include <map>
 #include <set>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -106,23 +105,8 @@ std::vector<Snr2Module> read_overlays(const std::string &dir) {
     return overlays;
 }
 
-// One switched instruction per line: ADDRESS WORD COND_ADDRESS VALUE, all hex; '#' starts a comment.
-std::map<std::uint32_t, Toggle> read_toggles(const std::string &path) {
-    std::ifstream in(ps2::os::path(path));
-    if (!in) throw std::runtime_error("cannot read " + path);
-    std::map<std::uint32_t, Toggle> toggles;
-    for (std::string text; std::getline(in, text);) {
-        text = text.substr(0, text.find('#'));
-        std::istringstream fields(text);
-        std::uint32_t address, word, cond, value;
-        if (!(fields >> std::hex >> address >> word >> cond >> value)) continue;
-        toggles[address] = {word, cond, static_cast<std::uint16_t>(value)};
-    }
-    return toggles;
-}
-
 int usage() {
-    std::fprintf(stderr, "usage: eerecomp <elf> [--entries file] [--indexed-jump-table <jr-hex>]... [--modules dir] [--overlays dir] [--probes file] [--toggles file] [--out dir] [--stats]\n");
+    std::fprintf(stderr, "usage: eerecomp <elf> [--entries file] [--indexed-jump-table <jr-hex>]... [--modules dir] [--overlays dir] [--probes file] [--out dir] [--stats]\n");
     return 2;
 }
 
@@ -144,7 +128,7 @@ int main(int argc, char **argv) {
     }
 #endif
     if (argc < 2) return usage();
-    std::string elf_path = argv[1], entries_path, out, probes_path, toggles_path, modules_dir, overlays_dir;
+    std::string elf_path = argv[1], entries_path, out, probes_path, modules_dir, overlays_dir;
     Search search;
     bool stats = false;
     for (int i = 2; i < argc; ++i) {
@@ -160,7 +144,6 @@ int main(int argc, char **argv) {
         else if (arg == "--stats") stats = true;
         else if (arg == "--out" && i + 1 < argc) out = argv[++i];
         else if (arg == "--probes" && i + 1 < argc) probes_path = argv[++i];
-        else if (arg == "--toggles" && i + 1 < argc) toggles_path = argv[++i];
         else if (arg == "--modules" && i + 1 < argc) modules_dir = argv[++i];
         else if (arg == "--overlays" && i + 1 < argc) overlays_dir = argv[++i];
         else return usage();
@@ -289,7 +272,6 @@ int main(int argc, char **argv) {
             options.output = out;
             if (!probes_path.empty())
                 for (std::uint32_t a : read_entries(probes_path).main) options.probes.insert(a);
-            if (!toggles_path.empty()) options.toggles = read_toggles(toggles_path);
             generate(translations, options);
         }
     } catch (const std::exception &error) {
