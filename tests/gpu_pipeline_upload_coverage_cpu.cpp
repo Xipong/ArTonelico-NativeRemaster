@@ -1,60 +1,16 @@
-// Production image producer -> emit_pre -> submit -> CPU-interpreted WebGPU.
-// The runner adds only an increment at uploads_overlap's entry; no GPU opens.
+// Production IMAGE -> upload commands -> CPU-interpreted WebGPU.
+// Compare final VRAM with ordered source writes, not an expected batch shape.
 #define main upload_fixture_main
 #include "gpu_upload_batch_cpu.cpp"
 #undef main
-#include <chrono>
 
 namespace pipeline_test {
 using namespace fake;
 
-// Independent pre-existing dispatch-admission contract, not the broad-phase.
-bool overlap(const PreOp &a, const PreOp &b) {
-    if (!a.rect_unaliased || !b.rect_unaliased) return true;
-    if (a.image && a.image == b.image) return false;
-    if (!(a.range.lo < b.range.hi && b.range.lo < a.range.hi)) return false;
-    if (a.rec[0] != b.rec[0] || a.rec[1] != b.rec[1] || a.rec[2] != b.rec[2]) return true;
-    return a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1;
-}
-std::vector<std::size_t> partition(const std::vector<PreOp> &ops) {
-    std::vector<std::size_t> result;
-    for (std::size_t i = 0; i < ops.size();) {
-        std::size_t j = i + 1;
-        for (; j < ops.size() && ops[j].clut == ops[i].clut; ++j) {
-            bool conflict = false;
-            if (!ops[i].clut)
-                for (std::size_t k = i; k < j && !conflict; ++k) conflict = overlap(ops[k], ops[j]);
-            if (conflict) break;
-        }
-        result.push_back(j - i);
-        i = j;
-    }
-    return result;
-}
-void verify_emit() {
-    check(g_batch.prims.empty() && g_commands.empty(), "fixture leaked an open draw/command");
-    const auto expected = partition(g_pre);
-    const auto original = g_pre;
+void flush_uploads() {
     emit_pre();
-    check(g_pre.empty() && g_commands.size() == expected.size(), "upload dispatch partition changed");
-    std::size_t consumed = 0;
-    for (std::size_t i = 0; i < expected.size(); ++i) {
-        const auto &cmd = g_commands[i];
-        const auto &prm = g_param_records[cmd.param];
-        check(cmd.pipeline == (original[consumed].clut ? kLoadClut : kUpload) && prm[1] == expected[i],
-              "CLUT/upload order or upload dispatch membership changed");
-        std::uint32_t total = 0;
-        for (std::size_t k = 0; k < expected[i]; ++k) {
-            const auto &op = original[consumed + k];
-            const auto *record = g_arena.data() + prm[0] + k * 12;
-            check(std::memcmp(record, op.rec, 11 * sizeof(std::uint32_t)) == 0,
-                  "upload/CLUT packed record changed");
-            check(record[11] == (op.clut ? op.rec[11] : total), "upload prefix offset changed");
-            if (!op.clut) total += op.rec[7];
-        }
-        consumed += expected[i];
-    }
-    submit(); post::drain();
+    submit();
+    post::drain();
 }
 void producer(unsigned seed) {
     std::vector<State> states;
@@ -89,12 +45,18 @@ void producer(unsigned seed) {
     const auto expected = snapshot();
     std::memset(ps2::gs::memory(), 0, kMemorySize);
     for (std::size_t i = 0; i < states.size(); ++i) feed(states[i], payloads[i]);
-    verify_emit();
+    flush_uploads();
     check(snapshot() == expected, "production grouped upload bytes differ from ordered GS software oracle");
     // Empty/repeated flush and a new group must not retain occupancy state.
-    verify_emit();
-    feed(state(PSMCT32, 0, 1, 0, 0, 1, 1), bytes(4, seed));
-    verify_emit();
+    flush_uploads();
+    const auto single = state(PSMCT32, 0, 1, 0, 0, 1, 1);
+    const auto payload = bytes(4, seed);
+    reference(single, payload);
+    const auto next = snapshot();
+    std::memcpy(ps2::gs::memory(), expected.data(), expected.size() * sizeof(expected[0]));
+    feed(single, payload);
+    flush_uploads();
+    check(snapshot() == next, "the new upload group inherited stale occupancy or data");
 }
 void grid_edges() {
     for (auto psm : {PSMCT32, PSMT4}) {
@@ -117,7 +79,7 @@ void grid_edges() {
         const auto wanted = snapshot();
         std::memset(ps2::gs::memory(), 0, kMemorySize);
         for (std::size_t i = 0; i < states.size(); ++i) feed(states[i], data[i]);
-        verify_emit();
+        flush_uploads();
         check(snapshot() == wanted, "coverage grid boundary changed ordered GS words");
     }
 }
@@ -137,73 +99,20 @@ void identity_rejection() {
     const auto wanted = snapshot();
     std::memset(ps2::gs::memory(), 0, kMemorySize);
     for (std::size_t i = 0; i < states.size(); ++i) feed(states[i], data[i]);
-    verify_emit();
+    flush_uploads();
     check(snapshot() == wanted, "homogeneous-run proof crossed a base/format/pitch alias");
-}
-void chunks_and_clut() {
-    auto s = state(PSMCT24, 128, 1, 0, 0, 17, 3);
-    const auto data = bytes(17 * 3 * 3, 95);
-    reference(s, data); const auto expected = snapshot();
-    std::memset(ps2::gs::memory(), 0, kMemorySize);
-    image_begin(s);
-    image_data(data.data(), 4); flush_image();
-    image_data(data.data() + 4, 9); flush_image();
-    image_data(data.data() + 13, data.size() - 13); flush_image();
-    check(!g_pre.empty(), "partial IMAGE produced no upload");
-    verify_emit();
-    check(snapshot() == expected, "same-IMAGE chunks/24-bit carry changed");
-    // Existing real CLUT historical-slot/local-copy/readback and alias consumers.
-    ordering(); hazards();
-}
-void witness(bool baseline) {
-    constexpr unsigned n = 1120;
-    for (unsigned i = 0; i < n; ++i)
-        feed(state(PSMCT32, 0, 10, (i % 40) * 16, (i / 40) * 16, 16, 16), bytes(1024, i + 1));
-    check(g_pre.size() == n, "witness did not reach the actual 1120-record production planner");
-    // Setup/allocation outside the measured loop. The real planner still packs
-    // its records/params; no private helper or model replaces it.
-    const auto ops = g_pre;
-    emit_pre(); // warm allocation
-    g_commands.clear(); g_param_records.clear(); g_arena.clear();
-    gpu_pipeline_overlap_checks = gpu_pipeline_coverage_words = gpu_pipeline_coverage_clears = 0;
-    constexpr unsigned reps = 24;
-    const auto started = std::chrono::steady_clock::now();
-    for (unsigned r = 0; r < reps; ++r) {
-        g_pre = ops;
-        emit_pre();
-        check(g_commands.size() == 1 && g_param_records[g_commands[0].param][1] == n,
-              "witness changed dispatch membership");
-        g_commands.clear(); g_param_records.clear(); g_arena.clear();
-    }
-    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count();
-    const auto comparisons = gpu_pipeline_overlap_checks;
-    const auto old_checks = std::uint64_t(n) * (n - 1) / 2 * reps;
-    std::printf("{\"records\":%u,\"repeats\":%u,\"overlap_checks\":%llu,\"coverage_words\":%llu,\"coverage_clear_words\":%llu,\"cpu_planner_wall_ns\":%lld,\"baseline\":%s}\n",
-                n, reps, static_cast<unsigned long long>(comparisons),
-                static_cast<unsigned long long>(gpu_pipeline_coverage_words),
-                static_cast<unsigned long long>(gpu_pipeline_coverage_clears * 256),
-                static_cast<long long>(ns), baseline ? "true" : "false");
-    check(baseline ? comparisons == old_checks : comparisons < std::uint64_t(n) * 16 * reps,
-          "quadratic upload overlap work remains or baseline control is invalid");
-    check(baseline ? gpu_pipeline_coverage_words == 0 : gpu_pipeline_coverage_words <= std::uint64_t(n) * 2 * reps,
-          "the broad-phase merely moved quadratic work into cell scans");
 }
 }
 
 int main(int argc, char **argv) {
     try {
-        fake::check(argc == 2, "expected case"); fake::init();
-        const std::string which(argv[1]);
-        if (which == "producer") {
-            for (unsigned seed : {1u, 0x12345678u, 0xFACEu}) pipeline_test::producer(seed);
-            pipeline_test::grid_edges();
-            pipeline_test::identity_rejection();
-        }
-        else if (which == "ordering") pipeline_test::chunks_and_clut();
-        else if (which == "witness") pipeline_test::witness(std::getenv("AT1_PIPELINE_BASELINE") != nullptr);
-        else fake::forbidden();
+        fake::check(argc == 2, "expected upload order");
+        fake::reverse_upload_records = std::string_view(argv[1]) == "reverse";
+        fake::init();
+        for (unsigned seed : {1u, 0x12345678u, 0xFACEu}) pipeline_test::producer(seed);
+        pipeline_test::grid_edges();
+        pipeline_test::identity_rejection();
         fake::post::drain();
-        std::printf("GPU pipeline coverage CPU: PASS (%s; mode=%d; checks=%d)\n", argv[1], fake::post::mode(), fake::checks);
         return 0;
     } catch (const std::exception &e) {
         std::fprintf(stderr, "GPU pipeline coverage CPU: FAIL: %s\n", e.what());

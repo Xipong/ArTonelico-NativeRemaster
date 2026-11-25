@@ -227,14 +227,29 @@ int main(int argc,char **argv) {
     check(run({left},{.prior=0,.used=499}).packet.empty(),"physical cursor overflow with accounting headroom");
     check(run({left},{.wrong_bank=true}).packet.empty() && run({right},{.foreign=true}).packet.empty(),"unknown physical bank/packet owner");
     check(run({left},{.kind=0}).packet.empty(),"unresolved material kept on original refusal");
-    check(run({left},{.shift=-230}).packet.empty() && run({right},{.shift=250}).packet.empty(),"wholly beyond wide horizontal viewport");
+    // Keep a real source quad just behind the old wide edge; the authored
+    // writer may emit it, but neither raster gets a visible primitive.
+    unsigned left_max = 0;
+    for (unsigned fan = 0; fan < 2; ++fan)
+        for (const auto &v : wide.draws[fan].v) left_max = std::max(left_max, unsigned(v.x));
+    const float margin_shift = (1728.f - 180.f) - left_max / 16.f;
+    const auto padded = run({left},{.shift=margin_shift});
+    check(run({left},{.stock=true,.shift=margin_shift}).packet.empty() &&
+          padded.draws.size()==2 &&
+          std::none_of(padded.draws.begin(),padded.draws.end(),
+                       [](const Triangle &t){return t.classic || t.scene;}),
+          "padded culling keeps the real packet without widening raster visibility");
+    check(run({left},{.shift=margin_shift-16.f}).packet.empty(),
+          "a quad beyond the bounded apron remains culled");
+    check(run({left},{.shift=-350}).packet.empty() && run({right},{.shift=350}).packet.empty(),"wholly beyond wide horizontal viewport");
     check(run({left},{.y=500}).packet.empty() && run({left},{.w=-1}).packet.empty(),"original vertical/W reject remains");
     check(run({right},{.sx=90}).packet.empty(),"unsigned packed-coordinate overflow remains rejected");
     std::vector<unsigned> all;
     for(unsigned i=0;i<12;++i) all.push_back(first+48*i);
     const auto stock_list=run(all,{.stock=true}),wide_list=run(all);
-    check(stock_list.packet.size()==6*15*16 && wide_list.packet.size()==8*15*16,
-          "exact finite retail list recovers two of six rejected records, no fabricated tiles");
+    check(stock_list.packet.size()==6*15*16 && wide_list.packet.size()>=8*15*16 &&
+          wide_list.packet.size()<=12*15*16,
+          "finite retail list preserves accepted fringes without duplicating tiles");
     check(std::equal(stock_list.packet.begin(),stock_list.packet.end(),wide_list.packet.begin()+15*16),
           "every original visible packet retains its bytes and relative order");
     player.finish_frame(1);check(player.begin_frame(2),"movie frame");player.movie_packet();

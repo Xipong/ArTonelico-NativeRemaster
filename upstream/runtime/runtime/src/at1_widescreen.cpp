@@ -317,15 +317,16 @@ bool Patch::try_scene_side_clip(Cpu &c, bool (*replay)(Cpu &, SceneClipStage &) 
         }
     }
     if (!reaches_side) return false;
-    // 16:9 Hor+: scale only the horizontal component of each source normal
-    // by 3/4 in the camera basis, then restore a unit normal for source epsilons.
+    // 16:9 Hor+ plus a bounded horizontal apron. Widen the private planes
+    // in camera space, not the visible projection or any original camera data.
     const auto widen = [&] {
         for (unsigned i = 0; i < 2; ++i) {
             const auto &n = i ? right : left, &opposite = i ? left : right;
-            double v[3];
-            for (unsigned k = 0; k < 3; ++k) v[k] = .875*clip_float(n,k) + .125*clip_float(opposite,k);
-            const double len = std::hypot(v[0],v[1],v[2]);
-            for (unsigned k = 0; k < 3; ++k) stage.planes_[4+i].w[k] = std::bit_cast<std::uint32_t>(float(v[k]/len));
+            const auto widened = scene_cull::widened_normal(
+                {clip_float(n,0), clip_float(n,1), clip_float(n,2)},
+                {clip_float(opposite,0), clip_float(opposite,1), clip_float(opposite,2)});
+            for (unsigned k = 0; k < 3; ++k)
+                stage.planes_[4+i].w[k] = std::bit_cast<std::uint32_t>(float(widened[k]));
         }
     };
     const auto reset_stage = [&](bool wide) {
@@ -457,10 +458,11 @@ bool Patch::native_decor_quad_visible(const Cpu &c) noexcept {
         ymin = std::min(ymin, int(y)); ymax = std::max(ymax, int(y));
     }
     // Original aperture stays empty at both ends (including its edge
-    // samples), and the untouched quad has an actual native-wide interval.
+    // samples), and the untouched quad reaches the padded wide aperture.
+    // The native raster still clips to the actual viewport.
     if (xmin >= xmax || ymin >= ymax || ymax <= y_origin || ymin >= y_origin+448*16 ||
         (c.r[8].d[0] ? xmax >= x_origin : xmin < x_origin+640*16) ||
-        3*(xmax-x_origin)+80*64 <= 0 || 3*(xmin-x_origin)+80*64 >= 640*64 ||
+        !scene_cull::overlaps(xmin, xmax) ||
         scene_packet_room(c, c.r[16].d[0], ld16(poly+340), ld8(poly+338), 4) != ScenePacketRoom::ready) return false;
     ++frame_scene_;
     return true;
@@ -736,7 +738,7 @@ bool model_in_wide_fringe(const Cpu &c, unsigned object, unsigned continuation) 
     };
     return !intersects(minimum[0],maximum[0],27648,37888) &&
         intersects(minimum[1],maximum[1],29184,36352) &&
-        intersects(3ll * minimum[0] - 77824, 3ll * maximum[0] - 77824, 0, 640 * 64);
+        scene_cull::overlaps(minimum[0],maximum[0]);
 }
 
 bool model_packet_capacity(unsigned object, unsigned list, unsigned count, unsigned sp,

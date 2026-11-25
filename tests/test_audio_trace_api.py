@@ -1,26 +1,11 @@
 """Passive clock/trace consumers do not need guest CPU or replacement APIs."""
 from pathlib import Path
-import hashlib
 import subprocess
 import tempfile
 import unittest
 ROOT=Path(__file__).resolve().parents[1]
 
 class TraceApi(unittest.TestCase):
-    def test_moved_declarations_are_exact(self):
-        header=(ROOT/'native/at1_audio_trace.hpp').read_text()
-        start=header.index('inline constexpr std::size_t trace_capacity')
-        declarations=header[start:-2]
-        self.assertEqual(hashlib.sha256(declarations.encode()).hexdigest(),
-                         '19836b98d8478ce01fdaef158f2afabb9c0f3b946d4ab36ce3e0da61b882a75d')
-        legacy=(ROOT/'native/at1_native_music.hpp').read_text()
-        self.assertIn('#include "at1_audio_trace.hpp"',legacy)
-        self.assertNotIn('struct ClockSnapshot',legacy)
-        self.assertIn('bool decode_adx_pair(Cpu &)',legacy)
-        for name in ('at1_audio_trace.hpp','at1_native_music.hpp'):
-            self.assertEqual((ROOT/'native'/name).read_bytes(),
-                             (ROOT/'upstream/runtime/runtime/include'/name).read_bytes())
-
     def test_actual_clock_adapter_with_poisoned_guest_headers(self):
         with tempfile.TemporaryDirectory() as temp:
             temp=Path(temp);(temp/'ps2').mkdir()

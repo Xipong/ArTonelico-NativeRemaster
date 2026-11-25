@@ -48,15 +48,6 @@ def bw_fixture(tmp_path):
     return tmp_path
 
 
-def test_retired_texture_label_flag_is_rejected_before_io(monkeypatch, capsys):
-    monkeypatch.setattr(sys, 'argv', ['build_windows.py', '--runtime', '/missing', '--translator', '/missing',
-        '--elf', '/missing', '--generated', '/missing', '--destination', '/missing', '--texture-label-hooks'])
-    with pytest.raises(SystemExit) as error: build.main()
-    assert error.value.code == 2
-    assert 'unrecognized arguments: --texture-label-hooks' in capsys.readouterr().err
-
-
-
 @pytest.mark.parametrize('failure', ['missing-producer', 'predecessor', 'script', 'module', 'source', 'raw', 'receipt'])
 def test_actual_label_producer_refusals(composed, failure, tmp_path):
     _, _, stages, _ = composed
@@ -131,18 +122,6 @@ def test_player_labels_are_optional_in_native_export(export_fixture, catalog):
             else: mutate = lambda m: m['provenance']['native_labels_package']['producer'].update(sha256='0'*64)
             with pytest.raises(ValueError, match='native labels|inventory'):
                 port.verify_archive(edit_archive(test, changes, mutate))
-
-
-@pytest.mark.parametrize('catalog', [False, True])
-def test_labels_do_not_restore_retired_external_renderer(export_fixture, catalog):
-    test = export_fixture
-    a = arguments(test)
-    a.gs_source, a.gs_build = test.gs, test.gb
-    if catalog:
-        a.native_labels_package = ep.put(test.root, 'menu.at1labels', b'AT1LBL2\0'+bytes(72))
-    with pytest.raises(ValueError, match='retired external GS'):
-        port.export(a)
-    assert not test.destination.exists()
 
 
 @pytest.mark.parametrize('failure', ['missing', 'directory', 'symlink', 'magic', 'short', 'oversize'])

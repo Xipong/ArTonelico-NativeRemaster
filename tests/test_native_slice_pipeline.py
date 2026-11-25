@@ -95,6 +95,10 @@ def test_real_selected_receipts_and_strict_generated_tree(composed):
     _, _, stages, report = composed
     native = native_record(stages)
     assert native['native_slices']['format']=='at1-native-slices-v1'
+    stale_parent = copy.deepcopy(native)
+    stale_parent['resource_hooks']['raw_inputs'] = build.game_inputs(stages['name_text'], R)
+    with pytest.raises(ValueError, match='^native slice raw input receipt drift: resource$'):
+        build.validate_slice_receipts(stages['audio'], R, stale_parent)
     # Missing receipt, stale script/adapters and tampered selected payload fail
     # even when no compiler is invoked. Restore only our OWNED generated files.
     for mode,filename in build.SLICE_RECEIPTS.items():

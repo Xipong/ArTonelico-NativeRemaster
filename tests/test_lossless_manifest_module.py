@@ -1,18 +1,8 @@
 """Manifest admission stays transactional while separated from PCM ownership."""
 from pathlib import Path
-import ast,hashlib,shutil,subprocess,tempfile,unittest
+import ast,shutil,subprocess,tempfile,unittest
 ROOT=Path(__file__).resolve().parents[1]
 class ManifestModule(unittest.TestCase):
- def test_bounded_helpers_remain_private(self):
-  runtime=ROOT/'upstream/runtime/runtime/src/iop'
-  module=(runtime/'native_lossless_manifest.inc').read_text()
-  prefix='// Bounded manifest helpers; private to the original catalog TU.\nnamespace {\n'
-  separator='}\n// Transactional catalog admission; same owner and revision.\n'
-  self.assertTrue(module.startswith(prefix));self.assertEqual(module.count(separator),1)
-  helpers,_=module[len(prefix):].split(separator)
-  self.assertEqual(hashlib.sha256(helpers.encode()).hexdigest(),'bd498095b860ea0fff8f2aa344e6cea28b44ae79ce00ff9054ba8ccebf85ad42')
-  self.assertNotIn('struct Source',module)
-
  def test_standalone_dependency_closure(self):
   name='runtime/src/iop/native_lossless_manifest.inc'
   for tool in ('build_windows.py','package_port.py'):

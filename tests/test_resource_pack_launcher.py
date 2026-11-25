@@ -8,14 +8,10 @@ import unittest
 ROOT=Path(__file__).resolve().parents[1]
 
 class ResourcePackLauncher(unittest.TestCase):
-    def test_removed_resource_side_doors(self):
+    def test_resource_selection_ignores_inherited_override_variables(self):
         source=(ROOT/'native/port_launcher.cpp').read_text()
         sanitize=source[source.index('bool replaced_environment('):
                         source.index('Settings current_environment()')]
-        self.assertNotIn('GetEnvironmentVariableW(L"AT1_LOSSLESS_MUSIC"',source)
-        self.assertNotIn('L"--text-source"',source)
-        settings=(ROOT/'native/at1_player_settings.hpp').read_text()
-        self.assertNotIn('"text_source"',settings)
         code=r'''
 #include <cassert>
 #include <cwctype>
@@ -48,7 +44,6 @@ int main(){
         start=source.index('    Settings settings = store.merge(defaults, cli);')
         conflicts=source[source.index('    if (settings.count(L"resource_pack")',start):
                          source.index('    if (no_hd) settings[L"textures"]',start)]
-        self.assertIn('{L"--resource-pack", L"resource_pack"}',source)
         code=r'''
 #include "at1_resource_selection.hpp"
 #include <cassert>

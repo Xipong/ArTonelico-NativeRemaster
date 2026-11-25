@@ -30,6 +30,10 @@ struct WGPURenderPassEncoderImpl {
 };
 
 namespace fake {
+// The GPU is free to schedule independent IMAGE records in a dispatch in any
+// order. The planner scenario exercises a second legal order at this boundary.
+bool reverse_upload_records = false;
+
 using namespace ps2::gs;
 using namespace ps2::gs::gpu;
 int checks = 0, submits = 0, cache_writes = 0, uploads = 0, cluts = 0, copies = 0;
@@ -108,7 +112,8 @@ void compute(WGPUBindGroup group, WGPUComputePipeline pipeline, std::uint32_t of
         raster_palettes.push_back(std::move(raw));
     } else if (kind == kUpload) {
         ++uploads;
-        for (std::uint32_t j = 0; j < prm(1); ++j) {
+        for (std::uint32_t i = 0; i < prm(1); ++i) {
+            const auto j = reverse_upload_records ? prm(1) - 1 - i : i;
             const std::uint32_t r = prm(0) + j * 12;
             const auto rec = [&](std::uint32_t n) { return word(data, r + n); };
             WGPUBuffer source = group->buffers[(rec(10) & 0x80000000u) ? 6 : 3];
@@ -350,6 +355,7 @@ void physical_wrap_shadow() {
     }
 }
 #include "decode_planner_cpu.inc"
+#include "texture_identity_cpu.inc"
 void rendered_page_provenance() {
     // A GS texture base is aligned to 256 bytes, not necessarily to an 8-KiB
     // physical page. Derive the touched pages from actual swizzled texels.
@@ -1474,6 +1480,7 @@ int main(int argc, char **argv) {
         const std::string test(argv[1]);
         if (test == "bulk") fake::bulk();
         else if (test == "decode-planner") fake::decode_planner();
+        else if (test == "texture-identity") fake::texture_identity();
         else if (test == "rendered-image-pages") fake::rendered_page_provenance();
         else if (test == "ring") fake::ring();
         else if (test == "rendered-pages") fake::rendered_pages();

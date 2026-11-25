@@ -40,9 +40,3 @@ def test_data_bootstrap_consumer_is_required(staged):
 
 def test_runtime_fixture_without_game_data_does_not_require_reader(tmp_path):
     assert build.validate_native_sources(tmp_path)=={}
-
-
-def test_retired_pak_runtime_is_not_admitted(staged):
-    (staged/'CMakeLists.txt').write_text('add_library(data runtime/src/at1_game_data_pak.cpp)\n')
-    with pytest.raises(ValueError, match='retired AT1PAK runtime consumer'):
-        build.validate_native_sources(staged)

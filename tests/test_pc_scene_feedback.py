@@ -1,6 +1,6 @@
 """Real scene_batch ordering/rollback and identity admission with inert GPU stubs."""
 from pathlib import Path
-import subprocess,tempfile,os,unittest
+import subprocess,tempfile,os,shlex,unittest
 from test_pc_scene_sprite_owner import RUNTIME_INCLUDE, portrait_state, portrait_types, scope
 ROOT=Path(__file__).resolve().parents[1]
 def source():
@@ -91,7 +91,7 @@ class Test(unittest.TestCase):
   with tempfile.TemporaryDirectory() as d:
    p=Path(d);(p/'t.cpp').write_text(code)
    gpu = ROOT/'upstream/runtime/runtime/src/gs/gpu'
-   subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-no-pie','-I'+str(gpu),'-I'+str(RUNTIME_INCLUDE),str(p/'t.cpp'),'-o',str(p/'t')],check=True)
+   subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-fsanitize=address,undefined','-no-pie','-I'+str(gpu),'-I'+str(RUNTIME_INCLUDE),str(p/'t.cpp'),'-o',str(p/'t')],check=True)
    subprocess.run([str(p/'t')],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
  def test_mixed_source_over_setups(self):
   code=source()+r'''
@@ -284,6 +284,6 @@ int main(){
 """
   with tempfile.TemporaryDirectory() as d:
    p=Path(d);(p/'t.cpp').write_text(code)
-   subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-no-pie','-I'+str(RUNTIME_INCLUDE),str(p/'t.cpp'),'-o',str(p/'t')],check=True)
+   subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-fsanitize=address,undefined','-no-pie','-I'+str(RUNTIME_INCLUDE),str(p/'t.cpp'),'-o',str(p/'t')],check=True)
    subprocess.run([str(p/'t')],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
 if __name__=='__main__':unittest.main()
