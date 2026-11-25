@@ -14,6 +14,15 @@
 - `batch_conflict()` не сбрасывает открытые draws только из-за чтения CLUT при совпадающих базах: сравнивает адреса загрузки с физическими страницами **покрытой** области FRAME и записываемого Z. При пересечении или wrap остаётся упорядоченный путь. Это позволяет записать CLUT перед открытым batch, не меняя порядок полос и их indexed readers: новый slot не присутствует в уже принятых setup, а лимит 512 не даёт ему обойти кольцо.
 - Per-frame DAR передаётся в `present(src, frame, aspect_override)`: `-1` — host preference, `0` — 4:3 по центру, `1` — 16:9. Viewport и blit фиксируются вместе в этой работе; ACK после `wgpuSurfacePresent` относится к точному frame, не к текущей preference. Повторный present не создаёт нового исходного кадра.
 
+### Повторное использование страниц текстуры
+
+Кэш `texture_id` проверяет точные поля base/pitch/format/extent перед
+использованием списка физических страниц. При изменении содержимого с той же
+геометрией identity пересчитывается по всем swizzle-блокам, включая повторы
+из-за alias или wrap, но заново список страниц не сортируется. Другая
+геометрия перестраивает список даже при совпавшем хеше. Новый цвет палитры
+по-прежнему может потребовать нового декодирования без изменения texel ID.
+
 ### Какая работа остаётся от TEX0 при прямом цвете
 
 `gpu.cpp::cover_direct_clut_loads` работает на уже записанном submit, не на входящем запросе. У одиночной загрузки есть особый случай: её slot видели только текстурированные CT16 setups, а следующая загрузка заменяет **тот же диапазон** entries. Тогда даже разные CBP и изменённые байты источника не делают старую запись наблюдаемой. Следующая загрузка наследует исходный slot предшественника и читает VRAM на прежнем месте. Indexed или неизвестный setup (включая native-only draw), другой диапазон, открытый batch, граница submit или последний slot не допускают пропуска. CPU-учёт CLUT, 512-load budget и индексы чередования нативных passes не сдвигаются. Захват/replay и профилировщик сохраняют полные команды. `[gpu] CLUT: … superseded direct-color dispatches omitted` считает снятые физические dispatch, а не запросы игры.
@@ -43,7 +52,7 @@
 Команды ниже выполняются из корня проекта внутри `agent-storage run` с `AGENT_OUT_DIR`; для CPU fixtures пути к checkout runtime и SDK можно задать через `AT1_RUNTIME_ROOT` и `AT1_WGPU_ROOT`.
 
 ```sh
-python -m pytest -q tests/test_vram_coherence.py tests/test_gpu_upload_batch.py tests/test_gpu_present_ack.py
+python -m pytest -q tests/test_vram_coherence.py tests/test_gpu_upload_batch.py tests/test_gpu_pipeline_upload_coverage.py tests/test_gpu_present_ack.py
 AT1_UI_SANITIZE=1 python -m pytest -q tests/test_vram_coherence.py
 AT1_GPU_UPLOAD_SANITIZE=1 CXX=g++ python -m pytest -q tests/test_gpu_upload_batch.py
 python -m pytest -q tests/test_pc_scene_ct24_batch.py tests/test_pc_scene_sprite_owner.py
