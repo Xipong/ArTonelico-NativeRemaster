@@ -12,7 +12,7 @@ constexpr std::int64_t longest_source_interval = 50'000'000;
 
 bool finite(const Point p) noexcept {
     return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.depth) && std::isfinite(p.w) &&
-           p.w > 0 && p.depth >= 0 && p.depth <= p.w;
+           p.w > 0;
 }
 
 bool overlap(std::span<const Point> a, std::span<const Point> b) noexcept {
