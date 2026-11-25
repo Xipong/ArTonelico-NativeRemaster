@@ -106,16 +106,23 @@ bool draw_hud_caption(const State &state,const at1::native_ui::Canvas &canvas,co
     const auto a=point(proof->first.actual),b=point(proof->second.actual);
     const auto oa=point(proof->first.original),ob=point(proof->second.original);
     if(a.x>=b.x || a.y>=b.y || oa.x>=ob.x || oa.y>=ob.y)return fail("window-hud-caption-geometry");
-    const auto mapx=[&](double x){return space.width-1440.0+(oa.x+(x-a.x)*(ob.x-oa.x)/(b.x-a.x))*2.25;};
-    const auto mapy=[&](double y){return (oa.y+(y-a.y)*(ob.y-oa.y)/(b.y-a.y))*(1080.0/448.0);};
+    const auto placement=at1::hud_canvas::placement(proof->first.family);
+    const auto transform=at1::hud_layout::resolve(space,placement);
+    if(!transform.valid())return fail("window-hud-caption-layout");
+    const auto mapx=[&](double x){return transform.tx+(oa.x+(x-a.x)*(ob.x-oa.x)/(b.x-a.x))*transform.sx;};
+    const auto mapy=[&](double y){return transform.ty+(oa.y+(y-a.y)*(ob.y-oa.y)/(b.y-a.y))*transform.sy;};
     const at1::ui_coordinates::RectD bounds{mapx(canvas.x),mapy(canvas.y),
         mapx(canvas.x+canvas.width),mapy(canvas.y+canvas.height)};
     const auto &c=state.ctx[0];
-    at1::ui_coordinates::RectD clipped{std::max({0.0,bounds.left,mapx(unsigned(c.scissor)&2047u)}),
-        std::max({0.0,bounds.top,mapy(unsigned(c.scissor>>32)&2047u)}),
-        std::min({space.width,bounds.right,mapx((unsigned(c.scissor>>16)&2047u)+1.0)}),
-        std::min({space.height,bounds.bottom,mapy((unsigned(c.scissor>>48)&2047u)+1.0)})};
-    if(!at1::window_ui::valid_bounds(space,clipped))return fail("window-hud-caption-clip");
+    const bool aperture_clip=at1::hud_canvas::placement_owned(proof->first.family);
+    at1::ui_coordinates::RectD clipped{std::max(bounds.left,mapx(unsigned(c.scissor)&2047u)),
+        std::max(bounds.top,mapy(unsigned(c.scissor>>32)&2047u)),
+        std::min(bounds.right,mapx((unsigned(c.scissor>>16)&2047u)+1.0)),
+        std::min(bounds.bottom,mapy((unsigned(c.scissor>>48)&2047u)+1.0))};
+    if(!aperture_clip)clipped={std::max(0.0,clipped.left),std::max(0.0,clipped.top),
+        std::min(space.width,clipped.right),std::min(space.height,clipped.bottom)};
+    if(aperture_clip ? !at1::window_ui::valid_hud_bounds(space,clipped)
+                     : !at1::window_ui::valid_bounds(space,clipped))return fail("window-hud-caption-clip");
     try {
         at1::window_ui::ImageQuad image;image.bounds=clipped;
         image.width=canvas.width*canvas.raster_scale;image.height=canvas.height*canvas.raster_scale;
@@ -128,6 +135,8 @@ bool draw_hud_caption(const State &state,const at1::native_ui::Canvas &canvas,co
             (clipped.right-bounds.left)/(bounds.right-bounds.left)*image.width,
             (clipped.bottom-bounds.top)/(bounds.bottom-bounds.top)*image.height};
         image.sampling=at1::window_ui::ImageSampling::area;
+        image.hud_anchor=placement.anchor;
+        image.aperture_clip=aperture_clip;
         if(!g_hud_builder.append(*proof,space,image,stage_hud_canvas))return fail("window-hud-caption-admission");
         g_hud_accepted.fetch_add(1,std::memory_order_relaxed);return true;
     } catch(const std::bad_alloc &){return fail("window-hud-caption-allocation");}

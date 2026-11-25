@@ -7,6 +7,7 @@ Windows linking, playback or gameplay. Production validators run unchanged.
 from pathlib import Path
 import hashlib
 import json
+import sys
 
 
 def runtime_identity(modified_sources=None):
@@ -50,7 +51,25 @@ def install(test, port, project, put, json_put):
     # These are public source dependencies, never an imported game or binary.
     for source in (project / 'tools').glob('*.py'):
         put(test.project, 'tools/' + source.name, source.read_bytes())
-    for name in ('config/native-resource-profile.json', build.UI_PROFILE_SOURCE,
+    # The current SOURCE tool inventory includes the campaign compiler. Give
+    # its real schema validator compact invented inputs, not the full campaign
+    # catalogs copied into every exporter case. These rows certify no retail.
+    search_path = sys.path[:]
+    try:
+        sys.path.insert(0, str(project / 'tools'))
+        import compile_campaign_targets as campaign
+    finally:
+        sys.path[:] = search_path
+    story_targets = dict(format=campaign.STORY_FORMAT, binding=campaign.story.BINDING,
+        targets={'Event/0.evd:dialogue/0': dict(source_sha256='a' * 64, parts={'0': 'Fixture story'})})
+    ui_targets = dict(format=campaign.UI_FORMAT, elf_sha256=campaign.story.BINDING['elf_sha256'],
+        targets={'SLPS_256.04:ui/cstr/00000000': dict(source_sha256='b' * 64, parts=['Fixture UI'])})
+    campaign.validate_authored_targets(story_targets, ui_targets)
+    json_put(test.project, port.CAMPAIGN_TARGETS[0], story_targets)
+    json_put(test.project, port.CAMPAIGN_TARGETS[1], ui_targets)
+    put(test.project, 'localization/ru-campaign/README.md',
+        'Invented authored-target rows for exporter fixtures; not retail-derived text.\n')
+    for name in ('config/native-resource-profile.json', 'config/ui-layout.json', build.UI_PROFILE_SOURCE,
                  build.TEXTURE_LABEL_PROFILE, port.PC_SETTINGS_TEXT_SAMPLE,
                  port.PC_SETTINGS_TEXT_GUIDE, 'localization/README.md'):
         put(test.project, name, (project / name).read_bytes())

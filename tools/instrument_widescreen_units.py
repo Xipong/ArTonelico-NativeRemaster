@@ -199,6 +199,7 @@ GAUGE_PREPARED_SOURCE = (
 )
 GAUGE_FINISH_SOURCE = f'    {SESSION}.finish_prepared_encounter(c);\n'
 ADAPTER_SOURCES = ('native/at1_ui_coordinates.hpp', 'native/at1_widescreen.hpp', 'native/at1_widescreen.cpp',
+                   'native/at1_ui_layout_data.hpp', 'native/at1_hud_layout.hpp',
                    'native/at1_model_visibility.hpp', 'native/at1_model_visibility_sources.hpp',
                    'native/at1_hud_packets.hpp', 'native/at1_window_ui.hpp', 'native/at1_native_ui.hpp',
                    'native/at1_battle_hud.hpp',

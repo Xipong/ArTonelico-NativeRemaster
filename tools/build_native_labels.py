@@ -226,6 +226,10 @@ def compile_labels(recipes_path, source_dir, elf_path, rpk_path, output, binding
     if not output_rows: raise ValueError('no confirmed native labels in recipes')
     font_bytes, font_report = b'', None
     if font:
+        # The shared PC provider and battle captions consume em24 independently
+        # of menu recipe sizes. Editing every menu heading to em22 must not
+        # silently remove their font or disable the battle caption families.
+        sizes.add(24)
         font_bytes,faces,font_report = font_asset(font,sizes)
         for row,(text,values,layout) in zip(report,pending):
             attempts = [outline_a_metrics(text,em,faces[em],values[6],values[7],values[4]) for em in range(values[0],values[1]-1,-1)]

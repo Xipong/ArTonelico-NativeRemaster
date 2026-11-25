@@ -3,6 +3,7 @@
 // Source GS material/scissor admission remains the graphics owner's job.
 #include "at1_hud_packets.hpp"
 #include "at1_window_ui.hpp"
+#include "at1_hud_layout.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -72,9 +73,18 @@ inline bool gs_uv_to_window(const Pair &p,RectD raw_uv,RectD &out) {
 }
 
 struct Mapping {
-    RectD bounds;   // clipped modern logical quad
+    RectD bounds;   // source-scissored modern logical quad
     RectD fraction; // location on the original oriented source pair, for UVs
+    bool aperture_clip=false;
 };
+inline bool placement_owned(hud_packets::Family family) noexcept {
+    return family==hud_packets::Family::encounter || family==hud_packets::Family::dialogue_advance;
+}
+inline ui_layout::Placement placement(hud_packets::Family family) noexcept {
+    if(family==hud_packets::Family::encounter)return ui_layout::field_encounter;
+    if(family==hud_packets::Family::dialogue_advance)return ui_layout::dialogue_advance;
+    return hud_layout::original_right;
+}
 inline bool geometry(const Pair &p,const CanvasSpace &space,Mapping &out,std::optional<RectD> source_clip={}) {
     if(!metadata(p,space) || (source_clip && !rectangle(*source_clip)))return false;
     const auto source_point=[](std::uint64_t xyz) {
@@ -83,22 +93,28 @@ inline bool geometry(const Pair &p,const CanvasSpace &space,Mapping &out,std::op
     };
     const auto a=source_point(p.first.original),b=source_point(p.second.original);
     if(a.x==b.x || a.y==b.y)return false;
-    const double anchor=space.width-1440.0;
-    constexpr double sx=2.25,sy=1080.0/448.0;
+    const auto transform=hud_layout::resolve(space,placement(p.first.family));
+    if(!transform.valid())return false;
     RectD clipped{std::min(a.x,b.x),std::min(a.y,b.y),std::max(a.x,b.x),std::max(a.y,b.y)};
     const auto intersect=[&](RectD r) {
         clipped={std::max(clipped.left,r.left),std::max(clipped.top,r.top),
                  std::min(clipped.right,r.right),std::min(clipped.bottom,r.bottom)};
     };
     if(source_clip)intersect(*source_clip);
-    intersect({-anchor/sx,0,(space.width-anchor)/sx,448});
+    const bool aperture_clip=placement_owned(p.first.family);
+    // The final scene aperture is known only during render encoding. Clipping
+    // an editable group to the full window here would lose pixels that a
+    // later letterbox fit moves back into view. Source scissor stays exact.
+    if(!aperture_clip)intersect(transform.source_viewport(space));
     if(!rectangle(clipped))return false;
     Mapping next;
-    next.bounds={std::clamp(anchor+clipped.left*sx,0.0,space.width),std::clamp(clipped.top*sy,0.0,space.height),
-                 std::clamp(anchor+clipped.right*sx,0.0,space.width),std::clamp(clipped.bottom*sy,0.0,space.height)};
+    const auto mapped=transform.to_canvas(clipped);
+    next.bounds=aperture_clip ? mapped : RectD{std::clamp(mapped.left,0.0,space.width),std::clamp(mapped.top,0.0,space.height),
+                                              std::clamp(mapped.right,0.0,space.width),std::clamp(mapped.bottom,0.0,space.height)};
+    next.aperture_clip=aperture_clip;
     next.fraction={std::clamp((clipped.left-a.x)/(b.x-a.x),0.0,1.0),std::clamp((clipped.top-a.y)/(b.y-a.y),0.0,1.0),
                    std::clamp((clipped.right-a.x)/(b.x-a.x),0.0,1.0),std::clamp((clipped.bottom-a.y)/(b.y-a.y),0.0,1.0)};
-    if(!window_ui::valid_bounds(space,next.bounds))return false;
+    if(aperture_clip ? !window_ui::valid_hud_bounds(space,next.bounds) : !window_ui::valid_bounds(space,next.bounds))return false;
     out=next;return true;
 }
 
@@ -159,6 +175,8 @@ inline bool image(const Pair &p,const CanvasSpace &space,const TextureView &text
         }
         next.source_uv=RectD{uv.left-x0,uv.top-y0,uv.right-x0,uv.bottom-y0};
         next.sampling=window_ui::ImageSampling::nearest;
+        next.hud_anchor=placement(p.first.family).anchor;
+        next.aperture_clip=mapping.aperture_clip;
         out=std::move(next);return true;
     } catch(const std::bad_alloc &) {return false;}
 }
@@ -170,6 +188,8 @@ inline bool solid(const Pair &p,const CanvasSpace &space,std::uint32_t rgba,Imag
     try {
         ImageQuad next;next.bounds=mapping.bounds;next.width=next.height=1;
         next.pixels.push_back(conventional_alpha(rgba));next.sampling=window_ui::ImageSampling::nearest;
+        next.hud_anchor=placement(p.first.family).anchor;
+        next.aperture_clip=mapping.aperture_clip;
         out=std::move(next);return true;
     } catch(const std::bad_alloc &) {return false;}
 }

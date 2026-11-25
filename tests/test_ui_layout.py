@@ -1,0 +1,117 @@
+"""Authoring edits must reach canonical/mirrored consumers or fail before writing."""
+from __future__ import annotations
+
+import copy
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('ui_layout', ROOT / 'tools/ui_layout.py')
+layout = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(layout)
+
+
+class LayoutAuthoring(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        (self.root / 'config').mkdir()
+        (self.root / layout.PROFILE).write_bytes((ROOT / layout.PROFILE).read_bytes())
+        layout.generate(self.root)
+
+    def test_installed_profile_and_both_headers_are_current(self):
+        layout.check_generated(ROOT)
+
+    def test_cli_edits_named_owner_and_build_rejects_stale_output(self):
+        command = [sys.executable, str(ROOT / 'tools/ui_layout.py'), '--root', str(self.root)]
+        subprocess.run([*command, 'set', 'battle.commands', 'font_px=16', 'baseline_px=17.5'],
+                       check=True, capture_output=True, text=True)
+        doc = layout.load(self.root / layout.PROFILE)
+        self.assertEqual(doc['typography']['battle.commands']['font_px'], 16)
+        self.assertEqual(doc['typography']['battle.commands']['baseline_px'], 17.5)
+        layout.check_generated(self.root)
+        before = (self.root / layout.HEADERS[0]).read_bytes()
+        self.assertIn(b'battle_commands{16, 0.5, 17.5}', before)
+        # A direct JSON edit without generation is an actionable failure,
+        # including the same imported gate used by the production builder.
+        doc['typography']['battle.commands']['baseline_px'] = 18
+        (self.root / layout.PROFILE).write_text(json.dumps(doc))
+        build_spec = importlib.util.spec_from_file_location('layout_build', ROOT / 'tools/build_windows.py')
+        build = importlib.util.module_from_spec(build_spec)
+        build_spec.loader.exec_module(build)
+        with self.assertRaisesRegex(ValueError, 'ui_layout.py generate'):
+            build.ui_layout_tools().check_generated(self.root)
+        self.assertEqual((self.root / layout.HEADERS[0]).read_bytes(), before)
+        subprocess.run([*command, 'generate'], check=True, capture_output=True, text=True)
+        layout.check_generated(self.root)
+        # Export/private-runtime use need not mount the runtime below project.
+        alternate = self.root / 'private-runtime'
+        target = alternate / 'runtime/include/at1_ui_layout_data.hpp'
+        target.parent.mkdir(parents=True)
+        target.write_bytes((self.root / layout.HEADERS[0]).read_bytes())
+        layout.check_generated(self.root, alternate)
+        target.write_bytes(before)
+        with self.assertRaisesRegex(ValueError, 'stale UI layout'):
+            layout.check_generated(self.root, alternate)
+
+    def test_rejected_edit_preserves_all_three_files(self):
+        paths = [self.root / name for name in (layout.PROFILE, *layout.HEADERS)]
+        before = [path.read_bytes() for path in paths]
+        for identifier, edits in [
+                ('battle.commands', ['baseline_px=NaN']),
+                ('battle.commands', ['font_px=true']),
+                ('battle.commands', ['font_px=14.0']),
+                ('battle.commands', ['font_px=' + '9' * 500]),
+                ('battle.commands', ['margin_px=0.1']),
+                ('battle.names', ['tracking_px=-1']),
+                ('field.encounter', ['anchor=unknown']),
+                ('field.encounter', ['offset_x=1', 'offset_x=2']),
+                ('battle.headings', ['bottom_y=0']),
+                ('battle.headings', ['bottom_x=20']),
+                ('battle.commands', ['source_slot=120']),
+                ('battle.party', ['offset_x=20'])]:
+            with self.subTest(identifier=identifier, edits=edits), self.assertRaises(ValueError):
+                layout.set_values(self.root, identifier, edits)
+            self.assertEqual([path.read_bytes() for path in paths], before)
+
+    def test_schema_rejects_unknown_and_duplicate_keys(self):
+        doc = layout.load(self.root / layout.PROFILE)
+        doc['placements']['field.encounter']['source_rect'] = [0, 0, 10, 10]
+        with self.assertRaisesRegex(ValueError, 'expected exactly'):
+            layout.validate(doc)
+        path = self.root / layout.PROFILE
+        path.write_text('{"format":"at1-ui-layout-v1","format":"at1-ui-layout-v1"}')
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            layout.load(path)
+
+    def test_name_typography_edit_disables_baked_default_skip(self):
+        layout.set_values(self.root, 'battle.names', ['font_px=13'])
+        header = (self.root / layout.HEADERS[0]).read_text()
+        self.assertIn('default_battle_names = false;', header)
+        layout.set_values(self.root, 'battle.names', ['font_px=14'])
+        self.assertIn('default_battle_names = true;', (self.root / layout.HEADERS[0]).read_text())
+
+    def test_preview_records_aspect_and_authored_geometry(self):
+        doc = layout.load(self.root / layout.PROFILE)
+        for aspect, translation in [('4:3', 0), ('16:10', 288), ('16:9', 480), ('21:9', 1080)]:
+            with self.subTest(aspect=aspect):
+                svg = layout.preview_svg(doc, 'field.encounter', aspect)
+                ET.fromstring(svg)
+                self.assertIn(f'x={translation}+2.25u', svg)
+        edited = copy.deepcopy(doc)
+        edited['placements']['field.encounter'].update(anchor='left', offset_x=24, offset_y=12)
+        self.assertIn('x=24+2.25u; y=12+', layout.preview_svg(edited, 'field.encounter', '16:9'))
+        for identifier in layout.FIELDS:
+            svg = layout.preview_svg(doc, identifier, '16:9')
+            self.assertIn(identifier, ET.fromstring(svg).get('aria-label'))
+
+
+if __name__ == '__main__':
+    unittest.main()

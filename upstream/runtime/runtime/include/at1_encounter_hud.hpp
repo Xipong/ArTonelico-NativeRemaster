@@ -39,7 +39,8 @@ inline bool canvas(const at1_encounter_gauge::PreparedDraw &draw, hud::State sta
         return hud::Type0{draw.sprites[i].descriptor,draw.sprites[i].sprite,slots[slot],atlas.image()};
     };
     const std::array rows{row(0,0),row(1,draw.count==2 ? 2 : 1),row(2,2)};
-    return hud::canvas(std::span(rows).first(draw.count),draw.x,draw.y,state,space,frame,epoch,out);
+    return hud::canvas(std::span(rows).first(draw.count),draw.x,draw.y,state,space,frame,epoch,out,
+                       ::at1::ui_layout::field_encounter);
 }
 
 // Call only at the authenticated 1CAE50 seam, after prepare_fill and before
