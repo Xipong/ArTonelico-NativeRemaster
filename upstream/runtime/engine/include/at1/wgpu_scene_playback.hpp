@@ -56,7 +56,7 @@ class ScenePlayback {
         float x_scale;
         effect_author::ClipTransform clip;
         WGPUColor clear;
-        std::array<std::uint32_t,4> scissor;
+        std::vector<std::array<std::uint32_t,4>> clips;
         std::vector<std::uint32_t> topology;
         bool matches(const AuthoredState &) const noexcept;
         std::optional<Pass> pass_for(const EffectRenderer &, EffectTarget, PoseTarget) const;
@@ -108,7 +108,7 @@ public:
     [[nodiscard]] SourceTicket publish(const NativePose &);
     // On the render owner, after the full target has been authored: one
     // surface, explicit initial Clear{0}, followed by MeshDraw/ImageQuad on
-    // that surface with a common effective scissor. 'complete' certifies
+    // that surface with their ordered scissors. 'complete' certifies
     // no omitted color/depth work (including legacy or feedback). HUD/text
     // may be composed later on a separate presentation layer. An unsupported
     // tick cuts playback; if a tick cannot be offered here, call reset().

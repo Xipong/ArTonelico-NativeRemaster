@@ -114,8 +114,12 @@ private:
     };
     using Pipelines = std::array<std::array<WGPURenderPipeline,2>,static_cast<unsigned>(Paint::count)>;
     bool supports_interpolation() const noexcept { return interpolated_[0][0] != nullptr; }
+    using Clip = std::array<std::uint32_t,4>;
     bool encode_interpolated(WGPUCommandEncoder, const Pass &, WGPUBuffer previous, WGPUBuffer current,
-                             std::uint32_t vertex_count, double fraction, std::span<const Draw>) const;
+                             std::uint32_t vertex_count, double fraction, std::span<const Draw>,
+                             std::span<const Clip>) const;
+    bool encode_clipped(WGPUCommandEncoder, const Pass &, Streams, std::uint32_t vertex_count,
+                        std::span<const Draw>, std::span<const Clip>) const;
     bool encode_passes(WGPUCommandEncoder, Streams, std::uint32_t vertex_count,
                        std::span<const ScenePass>) const;
     // Only EffectRenderer can certify ordered work with owned immutable images
@@ -124,7 +128,7 @@ private:
     bool valid_passes(Streams, std::uint32_t vertex_count, std::span<const ScenePass>) const;
     WGPURenderPassEncoder begin_pass(WGPUCommandEncoder, const Pass &) const;
     void record_draws(WGPURenderPassEncoder, Streams, std::uint64_t vertex_bytes,
-                      std::span<const Draw>, DrawState &) const;
+                      std::span<const Draw>, DrawState &, std::span<const Clip> = {}) const;
     WGPUBindGroupLayout materials_{};
     NearDepth depth_ = NearDepth::small;
     std::array<WGPUSampler,2> samplers_{};

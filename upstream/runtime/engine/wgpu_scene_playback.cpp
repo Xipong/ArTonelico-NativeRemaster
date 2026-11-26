@@ -56,7 +56,7 @@ bool ScenePlayback::AuthoredState::matches(const AuthoredState &other) const noe
         clip.x16==other.clip.x16 && clip.y16==other.clip.y16 &&
         clip.width==other.clip.width && clip.height==other.clip.height &&
         clear.r==other.clear.r && clear.g==other.clear.g && clear.b==other.clear.b && clear.a==other.clear.a &&
-        scissor==other.scissor && topology==other.topology;
+        clips==other.clips && topology==other.topology;
 }
 
 std::optional<Pass> ScenePlayback::AuthoredState::pass_for(const EffectRenderer &effect,
@@ -64,7 +64,7 @@ std::optional<Pass> ScenePlayback::AuthoredState::pass_for(const EffectRenderer 
     const auto owner=renderer.lock();
     if (!owner || owner.get()!=effect.storage_.get() || scene.width!=target.width || scene.height!=target.height ||
         scene.depth_max!=depth_max || scene.x_scale!=x_scale) return {};
-    return Pass{scene.color,scene.depth,WGPULoadOp_Clear,clear,scissor};
+    return Pass{scene.color,scene.depth,WGPULoadOp_Clear,clear};
 }
 
 ScenePlayback::Source::Source(const NativePose &input)
@@ -115,7 +115,7 @@ bool ScenePlayback::Source::record(const EffectRenderer &renderer, WGPUCommandEn
     const auto pass=authored_->pass_for(renderer,scene,target);
     const auto *painter=renderer.painter_on(authored_->device);
     return pass && painter && accepts(target_,target,*pass) &&
-           painter->encode(encoder,*pass,buffer_,static_cast<std::uint32_t>(points_.size()),draws_);
+           painter->encode_clipped(encoder,*pass,{buffer_},static_cast<std::uint32_t>(points_.size()),draws_,authored_->clips);
 }
 
 ScenePlayback::ScenePlayback(WGPUDevice device, std::int64_t playout_delay_ns)
@@ -181,7 +181,7 @@ ScenePlayback::SourceTicket ScenePlayback::publish_authored(const EffectRenderer
         hse_source::Opacity opacity) try {
     const auto cut=[this]() -> SourceTicket { reset(); return {}; };
     if (input.coverage!=TargetCoverage::complete || !renderer.painter_on(device_) ||
-        input.target.width!=scene.width || input.target.height!=scene.height || input.parts.empty() ||
+        input.target.width!=scene.width || input.target.height!=scene.height ||
         input.parts.size()>127 || group.passes.size()!=input.parts.size()+1) return cut();
     for (std::size_t i=0;i<input.parts.size();++i) {
         const auto &p=input.parts[i];
@@ -192,16 +192,16 @@ ScenePlayback::SourceTicket ScenePlayback::publish_authored(const EffectRenderer
     if (!plan) return cut();
 
     AuthoredState state{renderer.storage_,device_,scene.depth_max,scene.x_scale,group.surfaces[0].clip,
-                        plan->pass.clear,plan->pass.scissor,{}};
+                        plan->clear,std::move(plan->clips),{}};
     state.topology.reserve(plan->vertices.size()+plan->parts.size());
     std::vector<PosePart> parts;
     parts.reserve(plan->parts.size());
     for (std::size_t i=0;i<plan->parts.size();++i) {
-        const auto &id=input.parts[i];
         auto &part=plan->parts[i];
+        const auto &id=input.parts[part.author_index-1];
         parts.push_back({{id.part,id.lifetime,part.version,part.draw.first,part.draw.count},
                          std::move(part.material),part.draw.paint,part.draw.policy});
-        const auto *mesh=std::get_if<effect_author::MeshDraw>(&group.passes[i+1]);
+        const auto *mesh=std::get_if<effect_author::MeshDraw>(&group.passes[part.author_index]);
         state.topology.push_back(mesh!=nullptr);
         if (mesh) {
             const auto indices=std::span(mesh->geometry->indices).subspan(mesh->first,mesh->count);
@@ -254,9 +254,11 @@ bool ScenePlayback::record_authored_sample(const EffectRenderer &renderer, WGPUC
 
 bool ScenePlayback::record_sample(scene_motion::Sample sample, const Painter &painter,
                                   WGPUCommandEncoder encoder, PoseTarget target, const Pass &pass) const {
-    return encoder && painter.supports_interpolation() && accepts(current_->target_,target,pass) &&
-        painter.encode_interpolated(encoder,pass,previous_->buffer_,current_->buffer_,
-            static_cast<std::uint32_t>(current_->points_.size()),sample.alpha(),current_->draws_);
+    if (!encoder || !painter.supports_interpolation() || !accepts(current_->target_,target,pass)) return false;
+    std::span<const Painter::Clip> clips;
+    if (current_->authored_) clips=current_->authored_->clips;
+    return painter.encode_interpolated(encoder,pass,previous_->buffer_,current_->buffer_,
+        static_cast<std::uint32_t>(current_->points_.size()),sample.alpha(),current_->draws_,clips);
 }
 
 HeldSceneTarget::HeldSceneTarget(PoseTarget layout, std::uint64_t generation, WGPUTexture color,

@@ -134,9 +134,19 @@ bool EffectPlan::record(const Painter &painter, WGPUCommandEncoder encoder, WGPU
     return painter.encode_ordered(encoder,buffer,static_cast<std::uint32_t>(vertices.size()),passes);
 }
 
+static bool direct_scene_shape(const Group &source) {
+    return !source.passes.empty() && std::holds_alternative<Clear>(source.passes.front()) &&
+        std::ranges::all_of(std::span(source.passes).subspan(1),[](const auto &pass) {
+            return std::holds_alternative<MeshDraw>(pass) || std::holds_alternative<ImageQuad>(pass);
+        });
+}
+
 static std::optional<EffectPlan> compile_effect_impl(const effect_author::Group &source,
         std::span<const EffectTarget> targets, std::span<const EffectImage> images,
-        hse_geometry::Trig trig, bool complete_direct) {
+        hse_geometry::Trig trig, std::span<std::size_t> author_indices={}) {
+    const bool complete_direct=!author_indices.empty();
+    if (complete_direct && (source.passes.size()>author_indices.size()+1 || !direct_scene_shape(source)))
+        return {}; // at most one index per authorized direct author
     if (source.passes.empty() || source.passes.size()>128 ||
         targets.empty() || targets.size()>32 || source.surfaces.size()!=targets.size() ||
         source.images.size()!=images.size() || images.size()>256) return std::nullopt;
@@ -178,6 +188,7 @@ static std::optional<EffectPlan> compile_effect_impl(const effect_author::Group 
         const auto &dest=targets[index];
         return plan.batches.emplace_back(EffectPlan::Batch{{dest.color,dest.depth,load,clear,rect},{}});
     };
+    std::size_t author_index=0, emitted=0;
     const auto emit=[&](unsigned index,Rect rect,WGPUBindGroup material,Paint paint,unsigned first,MaterialPolicy policy,
                         bool samples_surface=false) {
         const unsigned count=plan.vertices.size()-first;
@@ -190,8 +201,10 @@ static std::optional<EffectPlan> compile_effect_impl(const effect_author::Group 
         if (!complete_direct && !b.draws.empty() && b.draws.back().paint==paint && b.draws.back().material==material && b.draws.back().policy==policy &&
             b.draws.back().first+b.draws.back().count==first) b.draws.back().count+=count;
         else b.draws.push_back({material,first,count,paint,policy});
+        if (complete_direct) author_indices[emitted++]=author_index;
     };
-    for (const auto &entry:source.passes) {
+    for (;author_index<source.passes.size();++author_index) {
+        const auto &entry=source.passes[author_index];
         const auto index=std::visit([](const auto &p){return p.target;},entry);
         if (index>=targets.size() || read[index]) return std::nullopt;
         const auto &clip=source.surfaces[index].clip;
@@ -283,14 +296,14 @@ static std::optional<EffectPlan> compile_effect_impl(const effect_author::Group 
             if (!quad.culled && !append_quad(plan,quad.vertices,clip,size,dest,draw.material.tint,true)) return std::nullopt;
         emit(index,*clipped,targets[draw.source].sampled,shading->paint,first,shading->policy,true);
     }
-    if (plan.batches.empty() || plan.vertices.empty()) return std::nullopt;
+    if (plan.batches.empty() || (plan.vertices.empty() && !complete_direct)) return std::nullopt;
     return plan;
 }
 
 std::optional<EffectPlan> compile_effect(const effect_author::Group &source,
         std::span<const EffectTarget> targets, std::span<const EffectImage> images,
         hse_geometry::Trig trig) {
-    return compile_effect_impl(source,targets,images,trig,false);
+    return compile_effect_impl(source,targets,images,trig);
 }
 
 struct EffectRenderer::Storage {
@@ -469,13 +482,9 @@ const Painter *EffectRenderer::painter_on(WGPUDevice device) const noexcept {
 
 std::optional<EffectRenderer::DirectPlan> EffectRenderer::prepare_direct(const Group &source,
         EffectTarget scene, hse_source::Opacity opacity) const {
-    if (!storage_ || source.surfaces.size()!=1 || source.passes.size()<2 || source.passes.size()>128 ||
-        !std::holds_alternative<Clear>(source.passes.front())) return {};
-    // A canonical Group that starts by reconstructing the only attachment.
-    // No external contents, graph reads, or opaque expansions of draw parts.
-    if (!std::ranges::all_of(std::span(source.passes).subspan(1),[](const auto &pass) {
-        return std::holds_alternative<MeshDraw>(pass) || std::holds_alternative<ImageQuad>(pass);
-    })) return {};
+    if (!storage_ || source.surfaces.size()!=1 || source.passes.size()>128 || !direct_scene_shape(source)) return {};
+    // The direct compiler checks the clear and every author before exposing
+    // its exact position. No material matching is used to infer identities.
     auto &s=*storage_;
     auto limits=WGPU_LIMITS_INIT;
     if (wgpuDeviceGetLimits(s.device,&limits)!=WGPUStatus_Success ||
@@ -484,19 +493,32 @@ std::optional<EffectRenderer::DirectPlan> EffectRenderer::prepare_direct(const G
     std::array<std::shared_ptr<ImageMaterial>,64> owned;
     if (!s.own_images(source.images,opacity,limits.maxTextureDimension2D,bindings,owned)) return {};
     const auto images=std::span(bindings).first(source.images.size());
-    auto plan=compile_effect_impl(source,std::span(&scene,1),images,{},true);
-    if (!plan || plan->batches.size()!=1) return {}; // distinct effective scissors
-    const auto &batch=plan->batches.front();
-    if (batch.draws.size()!=source.passes.size()-1 || batch.samples_surface ||
-        batch.target.load!=WGPULoadOp_Clear) return {};
-    DirectPlan direct{std::move(plan->vertices),{},batch.target};
-    direct.parts.reserve(batch.draws.size());
-    for (unsigned i=0;i<batch.draws.size();++i) {
-        const auto &pass=source.passes[i+1];
-        const auto ordinal=std::holds_alternative<MeshDraw>(pass) ? std::get<MeshDraw>(pass).image :
-                                                                  std::get<ImageQuad>(pass).image;
-        const auto m=std::ranges::find(images,ordinal,&EffectImage::ordinal)-images.begin();
-        direct.parts.push_back({owned[m],source.images[m].generation,batch.draws[i]});
+    std::array<std::size_t,127> author_indices{};
+    auto plan=compile_effect_impl(source,std::span(&scene,1),images,{},author_indices);
+    if (!plan || plan->batches.front().target.load!=WGPULoadOp_Clear) return {};
+    // A single target can change scissors throughout alpha/depth composition.
+    // Flatten in author order; use one explicit nonempty rect per draw.
+    DirectPlan direct{std::move(plan->vertices),{},{},plan->batches.front().target.clear};
+    const auto count=source.passes.size()-1;
+    direct.parts.reserve(count);
+    direct.clips.reserve(count);
+    for (const auto &batch:plan->batches) {
+        if (batch.samples_surface || (direct.parts.size() && batch.target.load!=WGPULoadOp_Load)) return {};
+        const auto rect=batch.target.scissor[2] ? batch.target.scissor : Rect{0,0,scene.width,scene.height};
+        for (const auto &item:batch.draws) {
+            const auto i=direct.parts.size();
+            if (i>=count) return {};
+            const auto author=author_indices[i];
+            if (!author || author>=source.passes.size()) return {};
+            const auto &pass=source.passes[author];
+            const auto ordinal=std::holds_alternative<MeshDraw>(pass) ? std::get<MeshDraw>(pass).image :
+                                                                       std::get<ImageQuad>(pass).image;
+            const auto m=std::ranges::find(images,ordinal,&EffectImage::ordinal);
+            if (m==images.end() || m->sampled!=item.material) return {};
+            const auto index=m-images.begin();
+            direct.parts.push_back({owned[index],source.images[index].generation,item,author});
+            direct.clips.push_back(rect);
+        }
     }
     return direct;
 }

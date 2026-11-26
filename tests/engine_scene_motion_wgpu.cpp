@@ -480,7 +480,7 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
     constexpr gpu::PoseTarget layout{7,width,height};
     constexpr std::int64_t t0=20'000'000, span=16'666'667;
     constexpr std::array<std::int64_t,4> offsets{4'166'667,8'333'334,12'500'000,span};
-    constexpr std::array ids{gpu::AuthoredPart{1,1},gpu::AuthoredPart{2,1}};
+    constexpr std::array ids{gpu::AuthoredPart{3,1},gpu::AuthoredPart{1,1},gpu::AuthoredPart{2,1}};
     constexpr at1::hse_source::Opacity opacity{0,255,255};
     gpu::EffectRenderer renderer;
     assert(renderer.init(device,queue,gpu::NearDepth::small,gpu::Interpolation::enabled));
@@ -495,8 +495,12 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
             return author::ImageQuad{0,id,{{{left*16,18*16,z,0,0},{right*16,18*16,z,16,0},
                                             {left*16,48*16,z,0,16},{right*16,48*16,z,16,16}}},opaque,{}};
         };
+        auto hidden=rectangle(2,0,12,100);
+        hidden.scissor=author::Scissor{-24,20,-12,44};
+        auto clipped=rectangle(2,48,56,300);
+        clipped.scissor=author::Scissor{50,20,55,44};
         return author::Group{{{{0,0,width,height}}},{{1,red_image,1,false},{2,green_image,2,false}},
-                             {author::Clear{0,{0,0,128,128}},rectangle(2,48,56,300),rectangle(1,x,x+24,500)}};
+                             {author::Clear{0,{0,0,128,128}},hidden,clipped,rectangle(1,x,x+24,500)}};
     };
     const auto make_color=[&] { return Texture(device,gpu::Painter::color_format,
         WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc); };
@@ -591,7 +595,7 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
         const auto cover=16+16*int(i+1);
         for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
             const bool row=y>=18&&y<48;
-            const auto expected=row&&x>=48&&x<56 ? green : row&&int(x)>=cover&&int(x)<cover+24 ? red : blue;
+            const auto expected=y>=20&&y<=44&&x>=50&&x<56 ? green : row&&int(x)>=cover&&int(x)<cover+24 ? red : blue;
             assert(result[y*width+x]==expected);
         }
         previous=rec;
@@ -674,7 +678,47 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
     wgpuDevicePoll(device,true,&next_fence.index);
     fresh.completed=next_fence;
     assert(motion.take_ready(fresh)==banks[1]);
-    std::cout<<"240 Hz engine gate: three separate ordered color/depth slots on one complete scene pair\n";
+    // Per-pass scissor is part of correspondence, not just admission.
+    // A changed clip still allows both original sources, never a midpoint.
+    gpu::ScenePlayback clipping(device,span);
+    auto changed=r;
+    std::get<author::ImageQuad>(changed.passes[2]).scissor=author::Scissor{51,20,55,44};
+    assert(clipping.configure(240));
+    assert(clipping.publish_authored(renderer,{1,1,t0,layout,ids,gpu::TargetCoverage::complete},
+                                     l,left->views(),opacity));
+    const auto changed_right=clipping.publish_authored(renderer,{2,1,t0+span,layout,ids,gpu::TargetCoverage::complete},
+                                     changed,right->views(),opacity);
+    assert(changed_right);
+    const auto changed_pixels=readback(device,queue,c1,[&](auto enc) {
+        assert(!clipping.record_intermediate(t0+span+offsets[0],renderer,enc,layout,banks[0]->views()));
+        assert(changed_right->record(renderer,enc,layout,right->views()));
+    });
+    assert(changed_pixels[30*width+50]==blue && changed_pixels[30*width+51]==green);
+    // A clipped pass with the same image as its neighbor cannot silently
+    // borrow the neighbor's author identity. Exchanging which draw is visible
+    // leaves the same display pattern on one tick but still breaks the pair.
+    auto exchanged=r;
+    std::swap(exchanged.passes[1],exchanged.passes[2]);
+    clipping.reset();
+    assert(clipping.publish_authored(renderer,{1,1,t0,layout,ids,gpu::TargetCoverage::complete},
+                                     l,left->views(),opacity));
+    assert(clipping.publish_authored(renderer,{2,1,t0+span,layout,ids,gpu::TargetCoverage::complete},
+                                     exchanged,right->views(),opacity));
+    readback(device,queue,c1,[&](auto enc) {
+        assert(!clipping.record_intermediate(t0+span+offsets[0],renderer,enc,layout,banks[0]->views()));
+    });
+
+    auto empty=r;
+    empty.passes.resize(1);
+    empty.images.clear();
+    const auto clear=clipping.publish_authored(renderer,{3,1,t0+2*span,layout,{},gpu::TargetCoverage::complete},
+                                                empty,right->views(),opacity);
+    assert(clear);
+    const auto clear_pixels=readback(device,queue,c1,[&](auto enc) {
+        assert(clear->record(renderer,enc,layout,right->views()));
+    });
+    assert(std::ranges::all_of(clear_pixels,[](auto p) { return p==blue; }));
+    std::cout<<"240 Hz engine gate: ordered scissors, clipped passes and three independent slots\n";
 }
 
 void authored_model_motion(WGPUDevice device,WGPUQueue queue,const char *path) {
@@ -791,7 +835,7 @@ void authored_model_motion(WGPUDevice device,WGPUQueue queue,const char *path) {
     auto multipart=r; multipart.surfaces.push_back(multipart.surfaces[0]);
     seed(); assert(!playback.publish_authored(renderer,third,multipart,src,opacity)); no_draw();
     auto scissors=r; std::get<author::MeshDraw>(scissors.passes.back()).scissor=author::Scissor{1,1,20,20};
-    seed(); assert(!playback.publish_authored(renderer,third,scissors,src,opacity)); no_draw();
+    seed(); assert(playback.publish_authored(renderer,third,scissors,src,opacity)); no_draw();
     auto anonymous=third; const std::array duplicate{ids[0],ids[0],ids[2]}; anonymous.parts=duplicate;
     seed(); assert(!playback.publish_authored(renderer,anonymous,r,src,opacity)); no_draw();
 
