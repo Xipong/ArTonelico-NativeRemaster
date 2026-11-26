@@ -134,5 +134,17 @@ int main() {
     auto invalid=body_tokens;invalid[1].metric=false;
     assert(!flow::description_excerpt(body,invalid,30,2,ellipsis,mark,excerpt));
     assert(flow::description_excerpt(body,body_tokens,30,3,ellipsis,mark,excerpt) && excerpt.lines==3);
+    const Bytes amount{0x84,0x40,0x81,0x40,0x82,0x51,0x82,0x54,0x82,0x4f,
+                       0x81,0x40,0x82,0x4f,0x82,0x4f,0x82,0x4f,0x81,0x40,0x84,0x40,0};
+    std::vector<flow::Token> amount_tokens;
+    for(unsigned i=0;i+1<amount.size();i+=2) {
+        const auto pair=std::uint16_t(amount[i]*256u+amount[i+1]);
+        amount_tokens.push_back(flow::glyph(i,pair,0,pair==0x8140?4u:10u,pair==0x8140?0u:10u));
+    }
+    assert(flow::description_excerpt(amount,amount_tokens,52,1,ellipsis,mark,excerpt));
+    assert((excerpt.bytes==Bytes{0x84,0x40,0x81,0x63,0})); // never present 250 of 250 000
+    assert(flow::description_excerpt(amount,amount_tokens,88,1,ellipsis,mark,excerpt));
+    assert((excerpt.bytes==Bytes{0x84,0x40,0x81,0x40,0x82,0x51,0x82,0x54,0x82,0x4f,
+                                0x81,0x40,0x82,0x4f,0x82,0x4f,0x82,0x4f,0x81,0x63,0}));
     std::cout<<"PASS native text flow: exact words/controls, indexed metrics, atomic bounds, shared role and marked excerpt\n";
 }
