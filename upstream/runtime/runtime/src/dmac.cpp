@@ -173,10 +173,15 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
             else if ((g_ch[2].chcr&0xdu)!=1u || !gif::authored_path3_boundary() ||
                 !at1_battle_particle_ingress::deliver_ordered(address,{data,bytes},
                     [](const std::uint8_t *chunk,std::uint32_t count) { gif::transfer(3,chunk,count); })) {
-                if (atlas_dma::sides::armed()) [[unlikely]] {
-                    atlas_dma::Message sides;
-                    if (atlas_dma::sides::seal(address,{data,bytes},(g_ch[2].chcr&0xdu)==1u,sides)) {
-                        gif::transfer_atlas(sides);
+                if (atlas_dma::sides::armed() || ((address&0x80000000u) && atlas_dma::scratch_cells::has_pending())) [[unlikely]] {
+                    atlas_dma::Message atlas{};
+                    const bool normal=(g_ch[2].chcr&0xdu)==1u;
+                    const bool sides=atlas_dma::sides::seal(address,{data,bytes},normal,atlas);
+                    if(!sides){atlas.side_count=0;atlas.sides.clear();}
+                    const bool cells=atlas_dma::scratch_cells::append(address,{data,bytes},normal,atlas);
+                    if(!cells)atlas.count=0;
+                    if((sides || cells) && atlas_dma::valid(atlas)) {
+                        gif::transfer_atlas(atlas);
                         return;
                     }
                 }
@@ -194,6 +199,9 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
 #ifdef AT1_HSE_SHADOW
         at1_hse_shadow::after_path3(address,{data,bytes},ordinary);
 #endif
+        // Other typed owners can consume the same DMA first. Retire any
+        // remaining SPR cell witness for that bank without a second post.
+        if(address&0x80000000u)atlas_dma::scratch_cells::retire(address,bytes);
         at1_battle_particle_ingress::retire_transfer(address,bytes);
         break;
     }

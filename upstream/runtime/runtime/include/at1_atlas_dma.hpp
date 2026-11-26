@@ -132,13 +132,14 @@ struct SidePosition { std::uint32_t offset; std::uint8_t context; };
 inline bool valid(const Message &m) noexcept {
     if(!m.qwc || m.qwc>bank_bytes/16) return false;
     const auto stream=std::span(m.stream).first(m.qwc*16);
-    if(m.side_count) {
-        return !m.count && m.side_count==m.sides.size() && m.side_count<=max_side_count &&
-            valid_side_records(stream,m.side_count,[&](unsigned i) {
-                return SidePosition{m.sides[i].offset,m.sides[i].context};
-            });
-    }
-    return m.sides.empty() && valid_claim_records(stream,m.count,[&](unsigned i) { return m.claims[i]; });
+    // Both metadata families can belong to one original scratch bank.
+    // They describe different draws at the same ordered GIF frontier.
+    return (m.count || m.side_count) && m.side_count==m.sides.size() &&
+        m.side_count<=max_side_count &&
+        (!m.count || valid_claim_records(stream,m.count,[&](unsigned i) { return m.claims[i]; })) &&
+        (!m.side_count || valid_side_records(stream,m.side_count,[&](unsigned i) {
+            return SidePosition{m.sides[i].offset,m.sides[i].context};
+        }));
 }
 
 // The original stream is the first bounded prefix of every queue item. Even
@@ -164,16 +165,22 @@ inline std::span<const std::uint8_t> encode(const Message &m,WireBuffer &storage
 struct WireView {
     WireHeader header{};
     std::span<const std::uint8_t> stream, records;
+    std::span<const std::uint8_t> claim_bytes() const noexcept {
+        return records.first(std::size_t(header.count)*sizeof(Claim));
+    }
+    std::span<const std::uint8_t> side_bytes() const noexcept {
+        return records.subspan(std::size_t(header.count)*sizeof(Claim));
+    }
     bool valid() const noexcept {
-        if(records.empty()) return false;
-        if(header.side_count)
-            return valid_side_records(stream,header.side_count,[&](unsigned i) {
-                const auto *p=records.data()+std::size_t(i)*sizeof(SideQuad);
-                return SidePosition{word<std::uint32_t>(p+offsetof(SideQuad,offset)),p[offsetof(SideQuad,context)]};
-            });
-        return valid_claim_records(stream,header.count,[&](unsigned i) {
-            return word<Claim>(records.data()+std::size_t(i)*sizeof(Claim));
-        });
+        if(records.empty() || header.count>capacity || header.side_count>max_side_count ||
+           records.size()!=std::size_t(header.count)*sizeof(Claim)+std::size_t(header.side_count)*sizeof(SideQuad))
+            return false;
+        return (!header.count || valid_claim_records(stream,header.count,[&](unsigned i) {
+            return word<Claim>(claim_bytes().data()+std::size_t(i)*sizeof(Claim));
+        })) && (!header.side_count || valid_side_records(stream,header.side_count,[&](unsigned i) {
+            const auto *p=side_bytes().data()+std::size_t(i)*sizeof(SideQuad);
+            return SidePosition{word<std::uint32_t>(p+offsetof(SideQuad,offset)),p[offsetof(SideQuad,context)]};
+        }));
     }
 };
 // Borrow from the queue item only for the duration of its consumer. The next
@@ -185,7 +192,7 @@ inline WireView view_wire(unsigned qwc,std::span<const std::uint8_t> wire) noexc
     if(suffix.size()<sizeof(WireHeader))return {};
     const auto header=word<WireHeader>(suffix.data());
     if(header.count>capacity || header.side_count>max_side_count ||
-       (bool(header.count)==bool(header.side_count))) return {};
+       (!header.count && !header.side_count)) return {};
     const auto records=suffix.subspan(sizeof header);
     const auto bytes=std::size_t(header.count)*sizeof(Claim)+std::size_t(header.side_count)*sizeof(SideQuad);
     if(records.size()!=bytes)return {};
@@ -198,8 +205,8 @@ inline bool decode(unsigned qwc,std::span<const std::uint8_t> wire,Message &m) n
     try { m.sides.resize(header.side_count); } catch(const std::bad_alloc &) { return false; }
     m.epoch=header.epoch;m.qwc=qwc;m.count=header.count;m.side_count=header.side_count;
     std::memcpy(m.stream.data(),view.stream.data(),view.stream.size());
-    if(header.count)std::memcpy(m.claims.data(),view.records.data(),view.records.size());
-    else std::memcpy(m.sides.data(),view.records.data(),view.records.size());
+    if(header.count)std::memcpy(m.claims.data(),view.claim_bytes().data(),view.claim_bytes().size());
+    if(header.side_count)std::memcpy(m.sides.data(),view.side_bytes().data(),view.side_bytes().size());
     return true;
 }
 
@@ -319,6 +326,83 @@ inline bool seal(std::uint32_t address,std::span<const std::uint8_t> bytes,bool 
     std::memcpy(out.stream.data(),bytes.data(),bytes.size());
     return valid(out);
 }
+
+// The retail field writer normally emits the same PACKED quad into SPR,
+// not RAM. Preserve its exact cell ownership across either 8 KiB bank.
+// A three-snapshot cover (0..79,64..143,96..175) authenticates all 11 QW,
+// including identical-byte overwrites after the source owner completes.
+namespace scratch_cells {
+inline constexpr unsigned scratch_base=0x70000000u, dma_base=0x80000000u;
+struct Pending {
+    unsigned offset{};
+    Cell cell{};
+    std::array<std::uint8_t,quad_bytes> packet{};
+    std::array<scratch_revision::Snapshot,3> revisions{};
+};
+inline std::array<std::array<Pending,capacity>,2> banks;
+inline std::array<unsigned,2> used{};
+inline std::uint64_t producer_epoch{};
+inline void sync() noexcept {
+    const auto id=epoch.load(std::memory_order_relaxed);
+    if(id!=producer_epoch){used={};producer_epoch=id;}
+}
+inline bool has_pending() noexcept {sync();return used[0] || used[1];}
+inline void stage(unsigned offset,std::span<const std::uint8_t,quad_bytes> packet,Cell cell) noexcept {
+    sync();
+    if(!producer_epoch || (offset&15u) || offset>=2*bank_bytes ||
+       offset%bank_bytes>bank_bytes-quad_bytes || !quad(packet,cell))return;
+    const auto bank=offset/bank_bytes;
+    auto &list=banks[bank];auto &count=used[bank];
+    // A later source invocation can reuse the same scratch range. Retire
+    // overlapping older claims even if their bytes happen to match.
+    unsigned keep=0;
+    for(unsigned i=0;i<count;++i)
+        if(list[i].offset+quad_bytes<=offset || offset+quad_bytes<=list[i].offset)list[keep++]=list[i];
+    count=keep;
+    if(count==capacity)return;
+    Pending claim;
+    claim.offset=offset;claim.cell=cell;
+    std::memcpy(claim.packet.data(),packet.data(),quad_bytes);
+    claim.revisions={scratch_revision::snapshot80(offset),scratch_revision::snapshot80(offset+64),
+                     scratch_revision::snapshot80(offset+96)};
+    if(std::any_of(claim.revisions.begin(),claim.revisions.end(),[](const auto &s){return !s.epoch;}))return;
+    list[count++]=std::move(claim);
+}
+inline void retire(unsigned address,std::size_t bytes) noexcept {
+    sync();
+    if(!(address&dma_base) || !bytes)return;
+    const auto begin=address&(2*bank_bytes-1u);
+    // A partial/unaligned/wrapping transfer cannot preserve a claim it
+    // touched. Preserve the other bank only when its range is disjoint.
+    if(bytes>2*bank_bytes-begin){used={};return;}
+    for(unsigned bank=0;bank<2;++bank) {
+        if(begin>= (bank+1)*bank_bytes || begin+bytes<=bank*bank_bytes)continue;
+        used[bank]=0;
+    }
+}
+inline bool append(unsigned address,std::span<const std::uint8_t> bytes,bool normal,Message &out) noexcept {
+    sync();
+    if(address!=dma_base && address!=dma_base+bank_bytes){retire(address,bytes.size());return false;}
+    const auto bank=(address-dma_base)/bank_bytes;
+    const auto count=used[bank];used[bank]=0; // single-use even on rejection
+    if(!count || !normal || !current(producer_epoch) || bytes.empty() || bytes.size()>bank_bytes ||
+       (bytes.size()&15u))return false;
+    unsigned accepted=0;
+    for(unsigned i=0;i<count;++i) {
+        const auto &p=banks[bank][i];
+        const auto offset=p.offset-bank*bank_bytes;
+        if(offset>bytes.size() || bytes.size()-offset<quad_bytes ||
+           std::memcmp(bytes.data()+offset,p.packet.data(),quad_bytes) ||
+           !std::all_of(p.revisions.begin(),p.revisions.end(),scratch_revision::matches))continue;
+        out.claims[accepted++]={offset,p.cell};
+    }
+    if(!accepted)return false;
+    std::sort(out.claims.begin(),out.claims.begin()+accepted,[](const auto &x,const auto &y){return x.offset<y.offset;});
+    out.epoch=producer_epoch;out.qwc=unsigned(bytes.size()/16);out.count=accepted;
+    std::memcpy(out.stream.data(),bytes.data(),bytes.size());
+    return valid(out);
+}
+} // namespace scratch_cells
 
 // EE-owner only. An admitted pre-cull quad shares the lifetime of this
 // original bank. The authenticated flush arms only its exact normal channel-2

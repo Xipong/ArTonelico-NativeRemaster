@@ -113,6 +113,38 @@ int main(int argc,char **argv){try{
     if(variant!=5){expected(gs::gpu::triangles[0],0);expected(gs::gpu::triangles[1],1);}
     for(const auto &a:admitted)check(a.left==96&&a.right==136&&a.top==0&&a.bottom==63);
  }
+ // The same ordinary writer also runs in the physical scratch banks.
+ // Its cell receipt and a side record must coexist in one GIF envelope.
+ static unsigned side_calls=0;
+ atlas_dma::side_consumer=[](const gs::State &,std::span<const atlas_dma::SideQuad> q){
+    check(q.size()==1 && q.front().offset==0);++side_calls;
+ };
+ for(unsigned mode=0;mode<3;++mode)for(unsigned bank_index=0;bank_index<2;++bank_index)
+ for(unsigned variant=0;variant<4;++variant) {
+    fresh(mode);atlas_dma::reset_epoch();atlas_dma::sides::discard();
+    gs::g_state.prmodecont=1;gs::gpu::triangles.clear();admitted.clear();side_calls=0;
+    const unsigned scratch=kScratchpadBase+bank_index*8192;
+    auto c=seed();st32(display,scratch);st32(display+4,scratch);st32(display+64,bank_index);st32(display+100,0);
+    writer(c,15,0);
+    check(ld32(display)==scratch+176 && atlas_dma::scratch_cells::has_pending());
+    if(variant==1 || variant==2) {
+        atlas_dma::SideQuad side{};
+        atlas_dma::sides::stage(display,scratch,side);
+        atlas_dma::sides::arm(display,scratch,11);
+    }
+    if(variant==2 || variant==3)
+        scratch_revision::written(bank_index*8192+160,16); // exact same bytes, stale cell ownership
+    ps2::dma_fixture::g_ch[2].chcr=1;
+    ps2::dma_fixture::deliver(2,0x80000000u+bank_index*8192,11);
+    if(mode)std::memset(g_spr+bank_index*8192,0xff,176); // immutable queue copy
+    flush();
+    check(gs::gpu::triangles.size()==2);
+    check(admitted.size()==(variant<2?2u:0u));
+    check(side_calls==((variant==1 || variant==2)?1u:0u));
+    for(const auto &cell:admitted)check(cell.left==96&&cell.right==136&&cell.top==0&&cell.bottom==63);
+    check(!atlas_dma::scratch_cells::has_pending());
+ }
+ std::cout<<"PASS exact scratch atlas-cell claims and mixed side metadata through both banks/queues\n";
  // Exercise both original rejection branches with the bound producer. The
  // original writer and the instrumented writer must leave identical guest state.
  atlas_dma::side_consumer=[](const gs::State &,std::span<const atlas_dma::SideQuad>){};

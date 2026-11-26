@@ -53,12 +53,19 @@ inline void written_quad(const Cpu &c) noexcept {
        word<std::uint16_t>(p+10)!=cell.right-cell.left+1 ||
        word<std::uint16_t>(p+12)!=cell.bottom-cell.top+1)return;
     const auto end=word<std::uint32_t>(ram+display), begin=word<std::uint32_t>(ram+display+4);
-    if((begin&15)||!span(begin,atlas_dma::quad_bytes)||end<begin+atlas_dma::quad_bytes ||
-       end-begin>atlas_dma::bank_bytes || end>kRamSize)return;
+    if((begin&15) || end<begin || end-begin<atlas_dma::quad_bytes ||
+       end-begin>atlas_dma::bank_bytes)return;
     const auto at=end-atlas_dma::quad_bytes;
     // No yields/foreign calls between the original stores and this hook.
-    // Validate the actual packet, not the UV extrema as an ownership guess.
-    atlas_dma::stage(at,std::span<const std::uint8_t,atlas_dma::quad_bytes>(ram+at,atlas_dma::quad_bytes),cell);
+    // The same authentic writer uses RAM and the two SPR banks.
+    if(begin==kScratchpadBase || begin==kScratchpadBase+atlas_dma::bank_bytes) {
+        if(!span(display,68) || word<unsigned>(ram+display+64)!=(begin-kScratchpadBase)/atlas_dma::bank_bytes)return;
+        const auto offset=at-kScratchpadBase;
+        atlas_dma::scratch_cells::stage(offset,
+            std::span<const std::uint8_t,atlas_dma::quad_bytes>(PS2_SPR+offset,atlas_dma::quad_bytes),cell);
+    } else if(span(begin,atlas_dma::quad_bytes) && end<=kRamSize) {
+        atlas_dma::stage(at,std::span<const std::uint8_t,atlas_dma::quad_bytes>(ram+at,atlas_dma::quad_bytes),cell);
+    }
 }
 
 struct Shading {
