@@ -207,7 +207,8 @@ struct MotionSlot {
 
 struct MotionRecording {
     std::uint64_t serial{};
-    explicit operator bool() const noexcept { return serial!=0; }
+    std::uint64_t owner{};
+    explicit operator bool() const noexcept { return serial && owner; }
     bool operator==(const MotionRecording &) const = default;
 };
 
@@ -215,7 +216,7 @@ struct MotionRecording {
 // nonoverlapping interior slots; no submit, surface access, poll, sleep or ACK.
 class AuthoredMotion {
 public:
-    explicit AuthoredMotion(WGPUDevice device) : playback_(device,0) {}
+    explicit AuthoredMotion(WGPUDevice device);
     void reset() noexcept;
     [[nodiscard]] ScenePlayback::SourceTicket publish(const MotionSource &, const EffectRenderer &,
         const AuthoredPose &, const effect_author::Group &, hse_source::Opacity);
@@ -236,6 +237,7 @@ private:
     bool window_valid(const MotionSlot &) const noexcept;
     void retire() noexcept;
     ScenePlayback playback_;
+    const std::uint64_t owner_;
     MotionSource left_, right_;
     // Pin every selected bank until pair retirement, including consumed slots,
     // so later slots cannot accidentally overwrite either of its attachments.

@@ -18,6 +18,16 @@
 #include <string_view>
 #include <vector>
 
+#if defined(AT1_MOTION_TEST_WRAP_NEW)
+#include <new>
+namespace { thread_local bool refuse_next_allocation{}; }
+extern "C" void *__real__Znwm(std::size_t);
+extern "C" void *__wrap__Znwm(std::size_t bytes) {
+    if(refuse_next_allocation) { refuse_next_allocation=false; throw std::bad_alloc(); }
+    return __real__Znwm(bytes);
+}
+#endif
+
 namespace gpu = at1::wgpu_scene;
 using Color = std::array<std::uint8_t,4>;
 
@@ -155,6 +165,12 @@ void exercise(WGPUDevice device, WGPUQueue queue) {
     };
     const auto deadline=[](std::int64_t slot) { return (slot*1'000'000'000+239)/240; };
     const auto record=[&](auto action) { return readback(device,queue,target,action); };
+    auto malformed_pass=pass;malformed_pass.scissor={12,0,0,8};
+    record([&](auto enc) {
+        const std::array<gpu::ScenePass,2> passes{{{pass,{}},{malformed_pass,{}}}};
+        assert(!standard.encode_ordered(enc,nullptr,0,passes));
+        assert(standard.encode(enc,pass,nullptr,0,{})); // default scissor still clears normally
+    });
     gpu::ScenePlayback::SourceTicket left, right;
     const std::weak_ptr<const gpu::ImageMaterial> retained_material=foreground;
     {
@@ -163,6 +179,12 @@ void exercise(WGPUDevice device, WGPUQueue queue) {
         // authored arrays, material revisions and uploaded source vertices.
         left=playback.publish({1,1,0,layout,parts,vertices(16)});
         right=playback.publish({2,1,end,layout,parts,vertices(48)});
+#if defined(AT1_MOTION_TEST_WRAP_NEW)
+        const auto temporary=vertices(16);
+        refuse_next_allocation=true;
+        assert(!playback.publish({3,1,2*end,layout,parts,temporary}));
+        assert(!refuse_next_allocation);
+#endif
         assert(left && right && left->tick()==1 && right->time_ns()==end && right->target()==layout);
         assert(!playback.publish({2,1,2*end,layout,parts,vertices(16)}));
         auto bad_parts=parts;
@@ -170,7 +192,10 @@ void exercise(WGPUDevice device, WGPUQueue queue) {
         assert(!playback.publish({3,1,2*end,layout,bad_parts,vertices(16)}));
         parts[1].material.reset(); foreground.reset();
         assert(!retained_material.expired());
-        pixels_at(record([&](auto enc) { assert(left->record(p,enc,layout,pass)); }),16);
+        pixels_at(record([&](auto enc) {
+            assert(!left->record(p,enc,layout,malformed_pass));
+            assert(left->record(p,enc,layout,pass));
+        }),16);
         pixels_at(record([&](auto enc) {
             assert(right->record(p,enc,layout,pass));
             assert(!playback.record_intermediate(deadline(5),p,enc,layout,pass)); // Off
@@ -188,6 +213,8 @@ void exercise(WGPUDevice device, WGPUQueue queue) {
                 assert(!playback.record_intermediate(now-1,p,enc,layout,pass));
                 assert(!playback.record_intermediate(now,p,enc,replacement,pass));
                 assert(!playback.record_intermediate(now,standard,enc,layout,pass)); // not opted in; no slot consumed
+                auto malformed=pass;malformed.scissor={30,10,0,20};
+                assert(!playback.record_intermediate(now,p,enc,layout,malformed)); // no full-target escape
                 assert(playback.record_intermediate(now,p,enc,layout,pass));
                 assert(!playback.record_intermediate(now,p,enc,layout,pass));
             }),16+8*j);
@@ -495,6 +522,20 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
         assert(rec && rec!=previous && !motion.try_record(slot,renderer,enc,banks[i]));
         const auto fence=submit(enc);
         assert(!motion.submitted(previous,fence));
+        if(i==0) {
+            // Two coordinators on the same GPU queue must not accept each
+            // other's first receipt, even with identical source endpoints.
+            gpu::AuthoredMotion other(device);
+            assert(other.publish(a,renderer,{1,1,t0,layout,ids,gpu::TargetCoverage::complete},l,opacity));
+            assert(other.publish(b,renderer,{2,1,t0+span,layout,ids,gpu::TargetCoverage::complete},r,opacity));
+            const auto enc2=wgpuDeviceCreateCommandEncoder(device,nullptr);assert(enc2);
+            const auto foreign=other.try_record(slot,renderer,enc2,banks[2]);assert(foreign);
+            const auto fence2=submit(enc2);
+            assert(!motion.submitted(foreign,fence2));
+            assert(!other.submitted(rec,fence));
+            assert(other.submitted(foreign,fence2));
+            wgpuDevicePoll(device,true,&fence2.index);
+        }
         assert(motion.submitted(rec,fence) && !motion.submitted(rec,fence));
         assert(!motion.take_ready(slot)); // not before the matching completion
         wgpuDevicePoll(device,true,&fence.index);

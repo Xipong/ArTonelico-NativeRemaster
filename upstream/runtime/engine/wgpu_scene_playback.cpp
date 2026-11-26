@@ -1,6 +1,7 @@
 #include "at1/wgpu_scene_playback.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -11,7 +12,7 @@ namespace at1::wgpu_scene {
 namespace {
 
 bool accepts(PoseTarget expected, PoseTarget actual, const Pass &pass) noexcept {
-    if (actual != expected || !pass.color || !pass.depth ||
+    if (actual != expected || !pass.color || !pass.depth || !pass.valid_scissor() ||
         (pass.load != WGPULoadOp_Clear && pass.load != WGPULoadOp_Load)) return false;
     const auto [x, y, w, h] = pass.scissor;
     return !w || !h || (x < actual.width && w <= actual.width - x &&
@@ -35,6 +36,16 @@ WGPUBuffer upload_vertices(WGPUDevice device, std::span<const Vertex> vertices) 
 bool finite_shading(const Vertex &v) noexcept {
     return std::isfinite(v.u) && std::isfinite(v.v) && std::isfinite(v.r) &&
            std::isfinite(v.g) && std::isfinite(v.b) && std::isfinite(v.a);
+}
+
+std::uint64_t motion_owner_id() noexcept {
+    static std::atomic<std::uint64_t> next{0};
+    auto value=next.load(std::memory_order_relaxed);
+    constexpr auto max=std::numeric_limits<std::uint64_t>::max();
+    while (value!=max) {
+        if (next.compare_exchange_weak(value,value+1,std::memory_order_relaxed)) return value+1;
+    }
+    return 0;
 }
 
 } // namespace
@@ -122,8 +133,10 @@ ScenePlayback::~ScenePlayback() {
     if (device_) wgpuDeviceRelease(device_);
 }
 
-ScenePlayback::SourceTicket ScenePlayback::publish(const NativePose &input) {
+ScenePlayback::SourceTicket ScenePlayback::publish(const NativePose &input) try {
     return publish(input,{});
+} catch (const std::bad_alloc &) {
+    return {}; // no borrowed spans, uploads or history have been committed yet
 }
 
 ScenePlayback::SourceTicket ScenePlayback::publish(const NativePose &input, std::optional<AuthoredState> authored) {
@@ -286,6 +299,8 @@ bool HeldSceneTarget::disjoint(const HeldSceneTarget &other) const noexcept {
     return color_!=other.color_ && depth_!=other.depth_ && generation_!=other.generation_;
 }
 
+AuthoredMotion::AuthoredMotion(WGPUDevice device) : playback_(device,0), owner_(motion_owner_id()) {}
+
 void AuthoredMotion::retire() noexcept {
     banks_={};
     recording_={};
@@ -343,7 +358,7 @@ bool AuthoredMotion::eligible(const MotionSlot &slot) const noexcept {
 
 MotionRecording AuthoredMotion::try_record(const MotionSlot &slot, const EffectRenderer &renderer,
         WGPUCommandEncoder encoder, HeldSceneTarget::Lease output) {
-    if (!window_valid(slot) || slot.ordinal<=ordinal_ || (ordinal_ && slot.deadline_ns<expires_ns_) ||
+    if (!owner_ || !window_valid(slot) || slot.ordinal<=ordinal_ || (ordinal_ && slot.deadline_ns<expires_ns_) ||
         next_serial_==std::numeric_limits<std::uint64_t>::max() ||
         !output || output->layout()!=right_.target->layout() || !output->disjoint(*left_.target) ||
         !output->disjoint(*right_.target) || std::ranges::any_of(banks_,[&](const auto &old) {
@@ -359,7 +374,7 @@ MotionRecording AuthoredMotion::try_record(const MotionSlot &slot, const EffectR
     if (!playback_.record_authored_sample(renderer,encoder,output->layout(),output->views(),
             {slot_ns_-start,right_.deadline_ns-start})) return {};
     banks_[ordinal_-1]=std::move(output);
-    return recording_={++next_serial_};
+    return recording_={++next_serial_,owner_};
 }
 
 bool AuthoredMotion::submitted(MotionRecording recording, MotionFence fence) noexcept {

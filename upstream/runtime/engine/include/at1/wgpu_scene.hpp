@@ -59,7 +59,11 @@ struct Pass {
     WGPUTextureView color{}, depth{};
     WGPULoadOp load = WGPULoadOp_Clear;
     WGPUColor clear{0,0,0,1}; // premultiplied, like the attachment contents
-    std::array<std::uint32_t,4> scissor{}; // x,y,w,h; zero extent means full target
+    std::array<std::uint32_t,4> scissor{}; // x,y,w,h; only four zeros mean full target
+    constexpr bool valid_scissor() const noexcept {
+        const auto [x,y,w,h] = scissor;
+        return (w && h) || !(x || y || w || h);
+    }
 };
 struct ScenePass {
     Pass target;
