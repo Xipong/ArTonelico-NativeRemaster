@@ -15,10 +15,11 @@ from test_native_packet_transport import ROOT, RT
 @pytest.mark.parametrize('unused', [None])
 def test_qmap_atlas_writer(tmp_path, unused):
     private = ROOT.parents[1] / 'builds/ArTonelicoNative/private'
-    raw = Path(os.getenv('AT1_QMAP_AOT', str(private/'generated/retail-2f0a3fe2-text-ascii')))
-    elf = Path(os.getenv('AT1_QMAP_ELF', str(private/'retail-files/SLPS_256.04')))
+    raw = Path(os.getenv('AT1_QMAP_AOT', os.getenv('AT1_GENERATED',
+               str(private/'generated/retail-2f0a3fe2-text-ascii'))))
+    elf = Path(os.getenv('AT1_QMAP_ELF', os.getenv('AT1_ELF', str(ROOT/'game-data/boot.elf'))))
     if not (raw/'unit_0017.cpp').is_file() or not elf.is_file():
-        pytest.skip('exact private retail ELF/AOT unavailable')
+        pytest.skip('exact retail ELF and raw AOT unavailable')
     sys.path.insert(0,str(ROOT/'tools'))
     import resource_profile as profile
     from instrument_scene_units import QMAP_SIDE_GATES, instrument_qmap_atlas
@@ -54,7 +55,8 @@ def test_qmap_atlas_writer(tmp_path, unused):
     unit = tmp_path/'qmap.cpp'
     unit.write_text(cpu.replace('#include "gs/gs.hpp"','#include "gs/gs.hpp"\n#include "at1_qmap_atlas.hpp"')+'\n'+fixture)
     exe = tmp_path/'qmap'
-    subprocess.run(['clang++','-std=c++20','-DPS2_GPU','-O1','-g','-fsanitize=undefined','-fsanitize-trap=undefined',
+    subprocess.run([os.environ.get('CXX','clang++'),'-std=c++20','-DPS2_GPU','-O1','-g',
+                    '-fsanitize=undefined','-fno-sanitize-recover=all',
                     '-I'+str(RT/'include'),'-I'+str(RT/'src'),'-I'+str(RT/'src/gs'),'-I'+str(ROOT/'native'),
                     str(unit),'-o',str(exe)],check=True,timeout=120)
     subprocess.run([str(exe),str(payload)],check=True,timeout=45)

@@ -7585,29 +7585,37 @@ static void draw_atlas_cell_u(const State &st, const Vertex *v, int count, atlas
 
 static void draw_qmap_apron(const State &st, std::span<const atlas_dma::SideQuad> source) {
     if (source.empty() || source.size() > hw::kSceneSideQuadLimit || !g_pc_scene || g_mode != Mode::primary ||
-        g_scale != 1 || g_bench.configured || g_profile_out || g_device_lost.load(std::memory_order_acquire)) return;
+        g_scale != 1 || !(st.prmodecont & 1u) || g_bench.configured || g_profile_out ||
+        g_device_lost.load(std::memory_order_acquire)) return;
     std::array<hw::SceneSideQuad, hw::kSceneSideQuadLimit> quads;
-    std::uint32_t offset = source.front().offset;
+    const std::uint32_t offset = source.front().offset;
+    if (std::any_of(source.begin(),source.end(),[offset](const auto &q) { return q.offset != offset; })) return;
     unsigned count = 0;
     for (const auto &q : source) {
-        if (q.offset != offset || q.context > 1u || q.fog_color > 0x1000000u || !(st.prmodecont & 1u)) return;
+        // Each source quad owns its material and context. An unsupported
+        // neighbour at the same GIF boundary must not erase admitted work.
+        if (q.context > 1u || q.fog_color > 0x1000000u ||
+            std::any_of(q.strip.begin(),q.strip.end(),[](const auto &v) {
+                return v.x16 > 65535u || v.y16 > 65535u;
+            })) continue;
         State state = st;
         if (q.fog_color <= 0xffffffu) state.fogcol = q.fog_color;
         state.prim = 0x174u | (std::uint64_t(q.context)<<9);
         auto &c = state.ctx[q.context];
         c.tex0 = q.tex0; // private material; never call load_clut or update the GS descriptor
-        if (c.tex1 != 0x60u || (c.tex0 >> 51) != (1u<<10)) return; // CSM1, CT32, CSA0, CLD1
+        if (c.tex1 != 0x60u || (c.tex0 >> 51) != (1u<<10)) continue; // CSM1, CT32, CSA0, CLD1
         auto &dst = quads[count++];
         make_setup(state,state.prim,dst.setup.data());
         dst.cbp = (q.tex0 >> 37) & 0x3fffu;
         dst.fog = q.fog;
+        dst.rgba = q.rgba;
         const int ofx = c.xyoffset & 65535u, ofy = (c.xyoffset >> 32) & 65535u;
         for (unsigned i = 0; i < q.strip.size(); ++i) {
             const auto &v = q.strip[i];
-            if (v.x16 > 65535u || v.y16 > 65535u) return;
             dst.strip[i] = {(int(v.x16)-ofx)/16.f,(int(v.y16)-ofy)/16.f,v.z,v.u16,v.v16};
         }
     }
+    if (!count) return;
     // Materialize the original prefix, including transfers, before recording
     // the native read. The next GIF tag cannot enter this batch; subsequent
     // uploads/copies therefore remain after the native op on the command tape.

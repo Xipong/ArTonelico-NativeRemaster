@@ -40,6 +40,7 @@ jobs:
             --suite test_native_text_flow.py --suite test_native_utf8.py \
             --suite test_native_battle_numbers_renderer.py \
             --suite test_native_scene_cull.py --suite test_pc_scene_feedback.py \
+            --suite test_pc_scene_ct24_batch.py \
             --suite test_native_prompt_canvas.py --suite test_native_prompt_icons.py \
             --output "$RUNNER_TEMP/at1-rendering-components"
       - name: Preserve component results
@@ -67,6 +68,7 @@ jobs:
         run: |
           python -B tests/run_portable.py --compiler clang++ \
             --suite test_static_dispatch.py --suite test_native_packet_transport.py \
+            --suite test_qmap_side_transport.py --suite test_qmap_field_scratch_capture.py \
             --suite test_component_disc_reader.py --suite test_native_file_io.py \
             --suite test_native_disc_transfer.py --suite test_native_text_bootstrap.py \
             --suite test_state_stream.py \
@@ -112,7 +114,7 @@ jobs:
             --suite test_native_battle_numbers_source.py --suite test_native_system_page.py \
             --suite test_native_system_menu.py --suite test_native_item_effects.py \
             --suite test_native_slice_pipeline.py --suite test_resource_archive_hook_count.py \
-            --suite test_native_decor_quad.py \
+            --suite test_native_decor_quad.py --suite test_qmap_atlas_transport.py \
             --output "$RUNNER_TEMP/at1-native-aot"
       - name: Preserve source-bound results
         if: always()
