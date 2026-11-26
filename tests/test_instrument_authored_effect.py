@@ -28,12 +28,14 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     dispatch.write_bytes(b'// independent predecessor observer\n'+dispatch.read_bytes())
     binding,files=plan(source,elf,profile=QUALIFICATION)
     assert set(binding['units'])==set(SITES)|set(SCOPES)
-    assert all(before!=after for before,after in files.values())
+    assert all(before!=after for name,(before,after) in files.items() if name!='unit_001E.cpp')
+    assert files['unit_001E.cpp'][0]==files['unit_001E.cpp'][1]
     output=tmp_path/'authored'
     apply(source,elf,output,binding,profile=QUALIFICATION)
     actual={name:(output/name).read_bytes() for name in files}
     assert (output/RESULT).is_file()
     assert actual['unit_001F.cpp'].count(b'::stage_mode17(c)')==1
+    assert actual['unit_001F.cpp'].count(b'::stage_mode5(c)')==1
     assert b'// independent predecessor observer' in actual['unit_001F.cpp']
     assert actual['unit_0016.cpp'].count(b'::projected_wave_tag(')==1
     assert actual['unit_0016.cpp'].count(b'::reuse_projected_vertex(')==1
@@ -87,6 +89,20 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
         assert (published/name).read_bytes() == (source/name).read_bytes()
     for name in production:
         assert b'::at1_hse_pose_cut::' not in production[name][1]
-    for name in WAVE_UNITS - {hse.name}:
+    assert b'::stage_mode5(c)' not in production['unit_001F.cpp'][1]
+    assert files['unit_001F.cpp']!=production['unit_001F.cpp']
+    for name in WAVE_UNITS - {hse.name,'unit_001F.cpp'}:
         assert production[name] == files[name]
     assert production[hse.name][1].count(b'::hse_regs(') == 2
+
+    # A vertical author's implementation is an authenticated input even
+    # though the transform leaves that unit byte-for-byte unchanged.
+    vertical=source/'unit_001E.cpp'
+    original=vertical.read_bytes()
+    anchor=b'L_0017BB2C:\n'
+    assert original.count(anchor)==1
+    vertical.write_bytes(original.replace(anchor,anchor+b'    /* changed author */\n',1))
+    with pytest.raises(ValueError,match='mode-5 AOT body drift'):
+        plan(source,elf,profile=QUALIFICATION)
+    # The unqualified mode is not part of the regular PLAYER's cutover.
+    assert plan(source,elf)[0]==default

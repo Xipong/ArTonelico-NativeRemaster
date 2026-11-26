@@ -51,7 +51,35 @@ void draw(State &s,const Vertex *vertices,int needed) {
                     tmp_path/'mode17-pre-store-cut.gif.bin'], check=True, timeout=20)
 
 
-def add_state_slices(units, body, emit, harness, f, e, hse):
+def replay_mode5_gs(tmp_path):
+    from test_battle_hse_gif import FLAGS, HERE, source
+    text = source().split('#include "gpu/setup.hpp"', 1)[0]
+    text = once(text, 'void draw(State &s,const Vertex *vertices,int needed) {', '''
+unsigned long long effect_draws{},effect_clears{},effect_transfers{};
+std::vector<std::array<std::uint64_t,6>> effect_materials;
+void draw(State &s,const Vertex *vertices,int needed) {
+    ++effect_draws;
+    if ((s.prim&0x17)==6) ++effect_clears;
+    else {
+        const auto &context=s.ctx[(s.prim>>9)&1];
+        const std::array<std::uint64_t,6> value{s.prim,context.frame,context.zbuf,context.test,context.alpha,context.tex0};
+        if (effect_materials.empty() || effect_materials.back()!=value) effect_materials.push_back(value);
+    }
+''')
+    text = once(text, 'void image_begin(State&){} void local_copy(State&){}',
+                'void image_begin(State&){++effect_transfers;} void local_copy(State&){++effect_transfers;}')
+    unit = tmp_path/'mode5_gs.cpp'
+    unit.write_text(text+(HERE/'effect_mode5_gs.inc').read_text())
+    exe = tmp_path/'mode5_gs'
+    subprocess.run(['g++', *FLAGS, '-Wno-unused-function', str(unit), '-o', str(exe)], check=True, timeout=90)
+    subprocess.run([exe, tmp_path/'mode5-original.gif.bin', tmp_path/'mode5-cut.gif.bin'], check=True, timeout=20)
+
+
+def add_mode5_state_slices(units, body, emit, harness, f, e, hse):
+    return add_state_slices(units, body, emit, harness, f, e, hse, mode=5)
+
+
+def add_state_slices(units, body, emit, harness, f, e, hse, *, mode=17):
     def raw(n):
         source = (units/f'unit_{n:04X}.cpp').read_bytes()
         assert sha256(source).hexdigest() == _PINS[n]
@@ -90,36 +118,45 @@ def add_state_slices(units, body, emit, harness, f, e, hse):
         .replace('switch(entry)', 'if (entry==132 || entry==253) { c.pc=c.r[31].w[0]; return; }\nswitch(entry)', 1),
     ])
     pre = body(f, 0x17f0bc, 0x17f15c)
-    # Select only the real mode-17 dispatch-table target. Check the guest
+    # Select only the real dispatch-table target. Check the guest
     # table value before admitting the original internal entry jump.
+    branch_pc, return_pc, branch_slot, return_slot, callee_slot = (
+        (0x17f1a0,0x17f1a8,188,189,169) if mode==5 else (0x17f23c,0x17f24c,196,197,160))
+    branch_end = 0x17f1b0 if mode==5 else 0x17f254
     harness = harness.replace('#include "effect_source_slices.inc"', '''
 static constexpr auto entries_001F=[] {
     std::array<unsigned,4096> entries{};
-    entries[(0x17f23c-0x17c000)/4]=196;
+    entries[(BRANCH_PC-0x17c000)/4]=BRANCH_SLOT;
     return entries;
 }();
-#include "effect_source_slices.inc"''')
-    mode17 = once(body(f, 0x17f23c, 0x17f254),
-                  'if (depth < kMaxDepth) unit_001F(c, 160u, depth + 1u);',
+#include "effect_source_slices.inc"'''.replace('BRANCH_PC',hex(branch_pc)).replace('BRANCH_SLOT',str(branch_slot)))
+    authored = once(body(f, branch_pc, branch_end),
+                  f'if (depth < kMaxDepth) unit_001F(c, {callee_slot}u, depth + 1u);',
                   'if (depth < kMaxDepth) { '
                   'if (fixture_staged) ps2::at1_effect_graph_cut::stage_guest(1,fixture_trace_frame,std::move(fixture_projection)); '
-                  'ps2::at1_effect_graph_cut::Scoped cut(c, fixture_staged, true); unit_001F(c, 160u, depth + 1u); '
-                  'if (c.pc == 0x0017F24Cu) { fixture_projection_proof = ps2::at1_effect_graph_cut::detail::continuation.proof; '
+                  f'ps2::at1_effect_graph_cut::Scoped cut(c, fixture_staged, true); unit_001F(c, {callee_slot}u, depth + 1u); '
+                  f'if (c.pc == 0x{return_pc:08X}u) {{ fixture_projection_proof = ps2::at1_effect_graph_cut::detail::continuation.proof; '
                   'ps2::at1_effect_graph_cut::finish(c); } }')
-    mode17 = once(mode17, 'L_0017F24C:\n', 'L_0017F24C:\n'
+    authored = once(authored, f'L_{return_pc:08X}:\n', f'L_{return_pc:08X}:\n'
                   '    if (ps2::at1_effect_graph_cut::pending()) fixture_projection_proof = ps2::at1_effect_graph_cut::detail::continuation.proof;\n'
                   '    ps2::at1_effect_graph_cut::finish(c);\n')
-    branch = pre+'std::abort();\n'+mode17+body(f, 0x17f270, 0x17f2a4)
+    branch = pre+'std::abort();\n'+authored+body(f, 0x17f270, 0x17f2a4)
     hse_tail = body(hse, 0x126410, 0x126f18)
     op = '    st64((c.r[13].w[0] + 8u), c.r[15].d[0]);\n'
     assert hse_tail.count(op)==2
     hse_tail = hse_tail.replace(op, op.replace('c.r[15].d[0]', 'ps2::at1_effect_graph_cut::hse_regs(c,c.r[15].d[0])'))
-    return extra, harness, branch, [(183, 0x17f0bc), (197, 0x17f24c)], body(e, 0x17995c, 0x1799b0), [(209, 0x17995c)], hse_tail
+    return extra, harness, branch, [(183, 0x17f0bc), (return_slot, return_pc)], body(e, 0x17995c, 0x1799b0), [(209, 0x17995c)], hse_tail
 
 
 def force_projected_yield(text):
     # Take the original branch/return once, without lowering the instruction
     # budget for unrelated calls or fabricating any saved guest registers.
     point = 'if (c.budget < 0 && preempt(c)) { c.pc = 0x0017C128u | kUnwind; return; }'
+    return once(text, point, point.replace('c.budget < 0 && preempt(c)',
+        'std::exchange(fixture_yield_projected,false) || (c.budget < 0 && preempt(c))'))
+
+
+def force_vertical_yield(text):
+    point = 'if (c.budget < 0 && preempt(c)) { c.pc = 0x0017BD10u | kUnwind; return; }'
     return once(text, point, point.replace('c.budget < 0 && preempt(c)',
         'std::exchange(fixture_yield_projected,false) || (c.budget < 0 && preempt(c))'))

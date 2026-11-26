@@ -10,7 +10,7 @@
 #include <utility>
 
 namespace ps2::at1_effect_graph_cut {
-// Private retail mode-17 writer experiment. This is not a renderer admission
+// Source-bound authored-wave writer retirement. This is not a renderer admission
 // or a GIF filter. The caller owns the entire graph and the native stage.
 // Across a yield only an authenticated guest stack may recover ownership.
 inline constexpr std::uint64_t observed_flags=0x6464445444460f80ULL;
@@ -18,15 +18,21 @@ inline constexpr std::uint64_t wave_tag=0x60ab400000008001ULL, wave_regs=0xfffff
 inline constexpr std::uint64_t hse_sprite_regs=0xffffffffff434316ULL, hse_quad_regs=0xffffff4343434316ULL;
 [[nodiscard]] inline bool eligible(const Cpu &c) noexcept {
     const auto effect=c.r[4].w[0];
-    return effect && (effect&7)==0 && effect<=kRamSize-264 &&
-        c.r[4].d[0]==effect && c.r[16].d[0]==effect && c.r[5].d[0]==1 &&
-        ld32(effect+20)==17 && ld64(effect+256)==observed_flags &&
+    if (!effect || (effect&7) || effect>kRamSize-264 ||
+        c.r[4].d[0]!=effect || c.r[16].d[0]!=effect) return false;
+    const auto mode=ld32(effect+20);
+    // Mode 5 can reach this owner only through the private qualification
+    // hook. Its complete typed recipe has already refused unowned consumers.
+    const bool source=mode==17 ? c.r[5].d[0]==1 && ld64(effect+256)==observed_flags :
+        mode==5 && (ld64(effect+256)&0x100)!=0;
+    return source &&
         ld64(0x992a50)==wave_tag && ld64(0x992a58)==wave_regs &&
         ld64(0xa76df0)==0x60bb400000008001ULL && ld64(0xa76df8)==0xa0ba400000008001ULL &&
         ld64(0xa76e00)==hse_quad_regs;
 }
 namespace detail {
 inline thread_local bool armed=false;
+inline thread_local unsigned armed_mode{};
 struct WriterCounts { unsigned clear_xyz{}, hse_tags{}, wave_writes{}, projected_vertices{}, projection_misses{}; };
 inline thread_local WriterCounts writers{};
 struct Continuation {
@@ -42,6 +48,7 @@ struct Continuation {
     bool reported_wave_refusal{};
     ::at1::effect_projection::ProjectionBatch projection{};
     std::size_t projection_wave{};
+    unsigned mode{};
 };
 inline thread_local Continuation continuation{};
 inline thread_local int admitted_guest=-1;
@@ -60,10 +67,15 @@ inline void record(unsigned WriterCounts::*counter) noexcept {
 [[nodiscard]] inline bool resuming(const Cpu &c, unsigned child_bytes, bool middle) noexcept {
     const auto &p=continuation;
     const auto sp=c.r[29].w[0];
-    if ((!armed && !resume_dispatch) || p.cpu!=&c || !sp || (sp&15) || std::uint64_t(sp)+child_bytes+128+1456!=p.root_sp ||
+    const auto owner_bytes=p.mode==5 ? 3248u : 1456u;
+    if ((!armed && !resume_dispatch) || p.cpu!=&c || !sp || (sp&15) || std::uint64_t(sp)+child_bytes+128+owner_bytes!=p.root_sp ||
         p.layout!=gs::authored_scene::layout.load(std::memory_order_acquire)) return false;
     const auto wrap=sp+child_bytes, owner=wrap+128;
     const auto continuation_pc=saved_at(wrap,104);
+    // 0x17ea7c saves the dispatcher's owner in r16 before changing r16 to
+    // owner+44 and r17 to owner. The saved r17 is an unrelated caller value.
+    if (p.mode==5) return !middle && (continuation_pc==0x17ec84 || continuation_pc==0x17f030) &&
+        saved_at(owner,3240)==0x17f1a8 && saved_at(owner,3200)==p.owner && saved_at(p.root_sp,8)==p.caller;
     return (middle ? continuation_pc==0x17e8b4 : (continuation_pc==0x17e7ac || continuation_pc==0x17ea60)) &&
         saved_at(owner,1440)==0x17f24c && saved_at(owner,1408)==p.owner && saved_at(p.root_sp,8)==p.caller;
 }
@@ -123,21 +135,24 @@ inline void finish(const Cpu &c) noexcept {
 }
 class Scoped {
     bool prior_;
+    unsigned prior_mode_;
     detail::WriterCounts prior_writers_;
 public:
-    // Only around the pinned synchronous 0x17f244 -> 0x17e5f0 call.
+    // Only around a pinned mode-17 or qualification mode-5 author call.
     Scoped(const Cpu &c, bool staged, bool retain_across_yield=false) noexcept
-        : prior_(detail::armed), prior_writers_(detail::writers) {
+        : prior_(detail::armed), prior_mode_(detail::armed_mode), prior_writers_(detail::writers) {
         detail::armed=staged && !prior_ && eligible(c);
+        detail::armed_mode=detail::armed ? ld32(c.r[4].w[0]+20) : 0;
         detail::writers={};
         if (detail::armed && retain_across_yield && can_begin(c)) {
             detail::continuation={&c,c.r[29].w[0],c.r[4].w[0],detail::saved(c,8),
                 gs::authored_scene::layout.load(std::memory_order_acquire),std::exchange(detail::admitted_guest,-1)};
             detail::continuation.frame=std::exchange(detail::admitted_frame,0);
             detail::continuation.projection=std::move(detail::admitted_projection);
+            detail::continuation.mode=detail::armed_mode;
         }
     }
-    ~Scoped() { detail::armed=prior_; detail::writers=prior_writers_; }
+    ~Scoped() { detail::armed=prior_; detail::armed_mode=prior_mode_; detail::writers=prior_writers_; }
     [[nodiscard]] detail::WriterCounts counts() const noexcept { return detail::writers; }
     Scoped(const Scoped &)=delete;
     Scoped &operator=(const Scoped &)=delete;
@@ -210,14 +225,23 @@ public:
 
 // At 0x15806c transform the store operand, not the destination. The original
 // SQ still owns alignment and address translation, including scratchpad DMA.
-// Only the acknowledged effect's original 0x17c274 caller owns this tag.
+// Only the acknowledged effect's original wave/surface callers own this tag:
+// mode 17 returns to 0x17c274; mode 5 to 0x17be5c or 0x17b62c.
 // Preserve TEX0/ST/colour state and vertex-assembler updates; the scene's
 // following guest producers can still depend on the inherited registers.
 [[nodiscard]] inline Reg128 projected_wave_tag(const Cpu &c,Reg128 value,std::uint32_t cursor) noexcept {
-    if (detail::saved(c,104)!=0x17c274) return value;
+    const auto caller=detail::saved(c,104);
+    const auto mode=detail::armed ? detail::armed_mode : detail::continuation.mode;
+    if (mode==5 ? (caller!=0x17be5c && caller!=0x17b62c) : caller!=0x17c274) return value;
     if (!detail::armed) {
-        const auto wave=detail::saved(c,112+168);
-        if ((wave!=0x17b0c0 && wave!=0x179d78) || !detail::resuming(c,112+208,wave==0x179d78)) return value;
+        if (mode==5) {
+            const bool wave=caller==0x17be5c;
+            if (detail::saved(c,112+(wave ? 168 : 96))!=(wave ? 0x17b07cu : 0x17af74u) ||
+                !detail::resuming(c,112+(wave ? 208 : 112),false)) return value;
+        } else {
+            const auto wave=detail::saved(c,112+168);
+            if ((wave!=0x17b0c0 && wave!=0x179d78) || !detail::resuming(c,112+208,wave==0x179d78)) return value;
+        }
     }
     const auto header=value.d[0], descriptor=value.d[1];
     if (header==wave_tag && descriptor==wave_regs) {

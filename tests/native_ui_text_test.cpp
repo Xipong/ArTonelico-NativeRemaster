@@ -13,6 +13,7 @@ void baseline(Cpu &c){c={};c.r[28].w[0]=0xa7ea70;c.r[29].w[0]=0x1800000;c.budget
 
 namespace ui = ps2::at1_ui_text;
 unsigned dialogue_budget=5000000, before_refusal_preempts{}, after_refusal_preempts{};
+int dialogue_origin_x=111,dialogue_origin_y=188;
 bool native_refusal_observed=false;
 namespace ps2 {
 std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
@@ -139,7 +140,7 @@ void draw_dialogue_tail(unsigned cap,bool hidden,bool queued,bool yields) {
     st8(slot+19,hidden);st8(text+31,cap);
     st32(packet_context,packets);st32(packet_context+48,queued?4:0);
     baseline(c);c.r[16].d[0]=slot;c.r[17].d[0]=packet_context;
-    st32(stack+32,111);st32(stack+36,188);st64(stack+48,0);st64(stack+56,0);
+    st32(stack+32,dialogue_origin_x);st32(stack+36,dialogue_origin_y);st64(stack+48,0);st64(stack+56,0);
     st64(stack+64,0x13e9c0); // Actual five-slot draw loop return.
     yield_flush=yields;
     c.pc=0x13e864;c.budget=dialogue_budget;
@@ -359,12 +360,143 @@ void native_dialogue_recovery() {
     std::cout<<"DIALOGUE_RECOVERY exact_original_packets=14 fade_once=PASS missing_font=PASS queued_chrome_resume=PASS render_receipt=PASS budget_resume=PASS metric_writer=PASS next_draw=PASS\n";
 }
 
+
+// Full editable-story pipeline, sharing only the controlled mounted EVD/font
+// boundaries with the existing fixture. The file parser, immutable publication,
+// measured layout and retail draw bodies are the production owners.
+Bytes edited_evd;
+std::uint32_t edited_source(std::string_view name,std::size_t limit,Bytes *out) {
+    if(name!="Event/1.evd" || edited_evd.size()>limit)return 0;
+    if(out)*out=edited_evd;
+    return std::uint32_t(edited_evd.size());
+}
+void edited_dialogue_recovery(const Bytes &elf,const char *package,const char *edits,const char *source) {
+    using namespace menu_draw_fixture;
+    constexpr unsigned slot=0xc3fb98,text=slot+64,raw=0x200000,desc=0x180000,records=0x190000;
+    constexpr unsigned stack=0x1800000,heap=0xe00000;
+    edited_evd=read_file(source,1u<<20);
+    SourceReader mounted{edited_evd.size(),[](std::uint64_t,std::span<std::uint8_t>){return false;},edited_source};
+    NativeFontConfig font;font.proportional=true;
+    std::string why;
+    check(configure(package,elf,mounted,Mode::observe_only,font,why,edits),why.c_str());
+    check(config.targets.size()==1 && config.targets[0].replacement.size()>250 &&
+          config.targets[0].virtual_ascii,"long Cyrillic file edit did not reach configured target");
+    const auto &target=config.targets[0];
+    check(target.replacement[0]==(russian_cp932(U'Ё')>>8) && target.replacement[1]==(russian_cp932(U'Ё')&255),
+          "configured dialogue lost edited Cyrillic Yo");
+    // The controlled font/heap boundary is unchanged: this Linux fixture does
+    // not claim GDI rasterization or the game's allocator. Everything consuming
+    // these metrics, source bytes and immutable pool executes production code.
+    config.mode=Mode::present;config.guest_blob=heap;
+    for(auto &metric:config.metrics)metric={14,15};
+    config.metrics[kRussianCount]={4,0};config.blank={4,0};
+    std::copy(config.blob.begin(),config.blob.end(),g_ram+heap);
+    Cpu c{};baseline(c);c.r[4].w[0]=1;c.r[5].w[0]=desc;c.r[6].w[0]=raw;
+    check(!observe(c,0x195d74),"event observer must retain parser ownership");
+    const auto &event=config.events.at(1);
+    std::copy(event.evd.begin(),event.evd.end(),g_ram+raw);
+    const auto &record=event.records[0];
+    st32(desc,1);st32(desc+4,records);st32(desc+8,raw+event.vm[0]);st32(desc+12,raw+event.vm[1]);
+    st16(desc+0x330,0);
+    st16(records,record.h[0]);st32(records+4,record.h[1]);st32(records+8,record.h[2]);
+    st32(records+12,record.h[3]);st16(records+16,record.h[4]);st8(records+18,record.h[4]>>16);
+    st32(records+20,raw+record.offset);
+    c.r[29].w[0]-=304;c.r[18].w[0]=desc;c.r[16].w[0]=raw;
+    check(!observe(c,0x196014) && stats.source_matches==1,"edited dialogue source descriptor was not admitted");
+    const auto publish=[&](unsigned columns) {
+        std::fill_n(g_ram+slot,480,0);st16(slot,1);st16(slot+28,80);
+        st32(text,slot+244);st8(text+4,16);st8(text+5,1);
+        st8(text+16,128);st8(text+17,128);st8(text+18,128);st8(text+19,64);st16(text+20,4);
+        st16(text+22,352);st16(text+24,352);st16(text+28,16);st8(text+30,columns);
+        st16(text+174,100);st16(text+176,100);
+        std::copy(target.original.begin(),target.original.end(),g_ram+slot+244);
+        baseline(c);c.r[4].w[0]=records;
+        check(!observe(c,0x13f444),"edited selection replaced the source caller");
+        c.r[29].w[0]-=144;c.r[17].w[0]=slot;c.r[16].w[0]=slot+244;c.r[30].w[0]=raw+target.offset;
+        c.pc=0x13f2e8;
+        bool measured=false;
+        try { ps2::dispatch(c,0,0); }
+        catch(const std::runtime_error &e) {
+            measured=std::string_view(e.what())=="EXPECTED copied UI measure boundary 13f2f4";
+            if(!measured)throw;
+        }
+        check(measured && ld16(text+48)>0,"retail pointer store/measure did not run");
+    };
+    publish(13);
+    check(slots[0].metric && owns_dialogue_layout(slot,ld32(text)) && ld8(text+30)==255 &&
+          ld16(text+48)>=6 && ld16(text+170)<=13*352,
+          "file edit lost ownership, emergency word wrap or authored newline");
+    const auto &layout=slots[0];
+    check(layout.layout.size()>target.replacement.size(),"long edited word did not add measured CRs");
+    ui::Target cached;cached.target=layout.layout;cached.ordinary=layout.offsets;
+    const auto saved=Bytes(g_ram+text,g_ram+text+180);
+    const auto pool=Bytes(g_ram+heap,g_ram+heap+config.blob.size()+kLayoutStride);
+    const auto capture_path=std::getenv("AT1_DIALOGUE_CANVASES");
+    std::vector<native::Canvas> captured_canvases;
+    struct Result { Bytes packets,object; unsigned count; };
+    const auto draw=[&](bool candidate,bool refusal,int x,int y,bool queued,bool yields) {
+        std::copy(saved.begin(),saved.end(),g_ram+text);
+        prepare_cache(cached);rasterized.clear();
+        native::install(candidate?submit:nullptr,nullptr);ui::label_font=raster;
+        accept=!refusal;dialogue_origin_x=x;dialogue_origin_y=y;
+        const auto before=draws;
+        draw_dialogue_tail(unsigned(layout.offsets.size()),false,queued,yields);
+        if(candidate && !refusal) {
+            const bool visible=x<640 && y<448;
+            check(draws==before+visible && ld32(packet_context)==packets,
+                  "clipped editable dialogue emitted a stock duplicate or lost its native receipt");
+            if(visible)check(presented.x>=0 && presented.y>=0 &&
+                            presented.x+int(presented.width)<=640 && presented.y+int(presented.height)<=448,
+                            "edited glyph ink escaped the authored clipping rectangle");
+        }
+        return Result{{g_ram+packets,g_ram+ld32(packet_context)},
+                      {g_ram+text,g_ram+text+180},ld32(packet_context+48)};
+    };
+    for(auto xy:{std::pair{111,40},std::pair{-12,-9},std::pair{620,430},std::pair{700,500}}) {
+        const auto original=draw(false,false,xy.first,xy.second,false,false);
+        const auto native_draw=draw(true,false,xy.first,xy.second,false,false);
+        check(native_draw.object==original.object,"edited native draw changed typewriter/fade progression");
+        // The fully clipped native row intentionally emits no canvas; its
+        // source writer must not reappear at the original anchor.
+        if(xy.first>=640)continue;
+        if(capture_path)captured_canvases.push_back(presented);
+        const auto fallback=draw(true,true,xy.first,xy.second,true,true);
+        check(fallback.packets==original.packets && fallback.object==original.object && fallback.count==original.count,
+              "edited dialogue refusal changed original packets or advanced fade twice");
+    }
+    if(capture_path) {
+        // Retain the actual dense canvas coordinates and clipping. The Vulkan
+        // consumer must project these onto the live scene, never normalize them.
+        std::ofstream out(capture_path,std::ios::binary);
+        const std::uint32_t count=std::uint32_t(captured_canvases.size());
+        out.write("AT1DIA1\0",8);out.write(reinterpret_cast<const char *>(&count),4);
+        for(const auto &canvas:captured_canvases) {
+            check(!canvas.glyph_mode && native::valid(canvas),"dialogue capture requires a dense native canvas");
+            const std::uint32_t header[]{unsigned(canvas.x),unsigned(canvas.y),canvas.width,canvas.height,canvas.raster_scale};
+            out.write(reinterpret_cast<const char *>(header),sizeof header);
+            out.write(reinterpret_cast<const char *>(canvas.rgba.data()),canvas.rgba.size()*4);
+        }
+        check(count==3 && bool(out),"cannot write original dialogue canvas captures");
+    }
+    check(pool==Bytes(g_ram+heap,g_ram+heap+pool.size()),"render/fallback mutated the edited immutable pool");
+    // A real layout refusal occurs before pointer publication; stock Japanese
+    // bytes and column policy remain intact, and its real AOT measure runs once.
+    const auto before=stats.refusals;
+    publish(1);
+    check(!slots[0].metric && ld32(text)==slot+244 && ld8(text+30)==1 &&
+          equal_guest(slot+244,target.original) && stats.refusals==before+1,
+          "unfit edited layout did not retain the original source reply");
+    dialogue_origin_x=111;dialogue_origin_y=188;accept=true;
+    native::install(nullptr,nullptr);ui::label_font=ui::bundled_label_glyph;
+    std::cout<<"EDITED_DIALOGUE file_to_publication=PASS retail_measure_draw=PASS long_cyrillic_wrap=PASS clipping=PASS exact_fallback=PASS fade_once=PASS original_reply_on_layout_refusal=PASS\n";
+}
+
 int main(int argc,char **argv) {try {
 #ifdef UI_TEST_DIALOGUE_ADMISSION
     native_dialogue_font_admission();
 #else
 #if defined(UI_TEST_DIALOGUE_RECOVERY)
-    check(argc==2,"ELF");
+    check(argc==5,"ELF PACKAGE EDITS EVD");
 #elif defined(UI_TEST_NEMO_LABELS)
     check(argc==4,"ELF PACKAGE_OR_DASH TARGET_HEX");
 #else
@@ -382,6 +514,7 @@ int main(int argc,char **argv) {try {
 #if defined(UI_TEST_DIALOGUE_RECOVERY)
     native_dialogue_transitions();
     native_dialogue_recovery();
+    edited_dialogue_recovery(elf,argv[2],argv[3],argv[4]);
 #elif defined(UI_TEST_CAPACITY)
     // Supply the already configured shared story heap and controlled metrics.
     // Real UI configure reserves its immutable bytes; only heap address and

@@ -71,6 +71,11 @@ static Resources resources() {
     return res;
 }
 
+#ifdef AT1_RECIPE_MODE5
+#include "at1/effect_mode5_recipe.hpp"
+#include "effect_mode5_recipe_cpu.inc"
+#endif
+
 static void cpu_test() {
     Snapshot input;
     auto res=resources();
@@ -139,7 +144,11 @@ static void cpu_test() {
 
 #ifdef AT1_RECIPE_RETAIL
 #ifdef AT1_RECIPE_CONTINUATION
+#ifdef AT1_RECIPE_MODE5
+#include "effect_mode5_continuation_cpu.inc"
+#else
 #include "effect_continuation_cpu.inc"
+#endif
 #endif
 static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts) {
     using namespace ps2;
@@ -166,7 +175,13 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
     for (unsigned i=0;i<3;++i) { st8(table+32+i,1); st32(parts+4*i,start+48+28*i); }
     gen::typed=true;
 #ifdef AT1_RECIPE_CONTINUATION
+#ifdef AT1_RECIPE_MODE5
+    mode5_continuation_test(res,src,artifacts);
+#else
     continuation_test(*src.projection,artifacts);
+#endif
+#elif defined(AT1_RECIPE_MODE5)
+    mode5_retail_test(res,src);
 #else
     for (unsigned flags: {0x500u,0x700u,0x2700u,0x1700u,0xf00u,0x100u,0x4500u}) {
         for (const auto n: {std::int8_t{-1},std::int8_t{0},std::int8_t{3}}) {
@@ -239,6 +254,9 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
 
 int main(int argc,char **argv) {
     cpu_test();
+#ifdef AT1_RECIPE_MODE5
+    mode5_cpu_test();
+#endif
 #ifdef AT1_RECIPE_RETAIL
 #ifdef AT1_RECIPE_CONTINUATION
     assert(argc==3);

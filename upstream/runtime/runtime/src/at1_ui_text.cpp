@@ -979,7 +979,7 @@ bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> 
 }
 
 bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std::uint32_t o,
-                 ui::LabelRole role,coordinates::Rect clip,std::u32string_view edit={}) {
+                 ui::LabelRole role,coordinates::Rect clip,std::u32string_view edit={}) try {
     const auto submit=ui::submitter.load();
     if (!submit || ld16(o+20) || ld16(o+26) || ld16(o+28) || ld8(o+31)!=255 ||
         ld8(o+4)!=(ui::label_style(role).centered?17:16)) return false;
@@ -1021,6 +1021,11 @@ bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std
         decoded[at/2]=ch;
     }
     return paint({decoded.data(),text.size()/2}) && submit(canvas);
+} catch(const std::bad_alloc &) {
+    // No source draw is retired before the synchronous receipt. Preserve that
+    // same fallback when the font, canvas or render owner cannot allocate;
+    // the caller also restores arguments after an already flushed chrome batch.
+    return false;
 }
 }
 

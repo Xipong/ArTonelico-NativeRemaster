@@ -25,9 +25,14 @@ void check(bool ok,const char *message){if(!ok)throw std::runtime_error(message)
 unsigned submitted{};
 ui::Canvas captured;
 std::u32string drawn;
-bool reject_submit=false;
-bool submit(const ui::Canvas &canvas){++submitted;captured=canvas;return !reject_submit && ui::valid(canvas);}
+bool reject_submit=false, allocation_font=false, allocation_submit=false;
+bool submit(const ui::Canvas &canvas){
+    ++submitted;
+    if(allocation_submit)throw std::bad_alloc();
+    captured=canvas;return !reject_submit && ui::valid(canvas);
+}
 bool glyph(char32_t cp,ui::LabelGlyph &out) {
+    if(allocation_font)throw std::bad_alloc();
     if(cp==U'猫') return false; // missing in controlled face, not a parser error
     drawn.push_back(cp);
     auto tile=std::make_shared<ui::HighGlyph>();
@@ -82,6 +87,38 @@ int main() {try {
     reject_submit=true;
     run();check(drawn==U"А試A","renderer refusal retried the edit");
     reject_submit=false;
+    // A real edited file is already loaded. Neither a font/canvas allocation
+    // refusal nor the synchronous submitter throwing may skip stock AOT.
+    // Exercise both the initial draw and the return from its chrome flush,
+    // whose original arguments were clobbered by that call.
+    for(bool resumed:{false,true}) for(bool font_failure:{false,true}) {
+        Cpu c{};c.r[4].d[0]=resumed?0:ctx;c.r[5].d[0]=resumed?0:o;
+        c.r[21].d[0]=w;c.r[23].d[0]=ctx;c.r[28].d[0]=0xa7ea70;c.r[29].d[0]=sp;
+        c.r[31].d[0]=resumed?0x13233c:0x117640;
+        const auto before=submitted;
+        allocation_font=font_failure;allocation_submit=!font_failure;
+        const auto status=labels::draw_menu_label(c,menu,{},{},codec);
+        allocation_font=allocation_submit=false;
+        check(status==0 && submitted==before+!font_failure && c.r[4].d[0]==ctx &&
+              c.r[5].d[0]==o && c.r[31].d[0]==0x117640 &&
+              ld32(ctx)==0x1740000 && !ld32(ctx+48) && ld32(o)==source &&
+              ld32(w+24)==source && ld16(source)==0x4081,
+              "allocation-refused edited label did not restore the original draw ABI");
+    }
+    run();check(drawn==U"А試A","allocation refusal discarded the next edited label");
+    {
+        write("AT1-NATIVE-LABELS-1\nfield.4=Проверка длинной речи\n");
+        labels::prepare_label_font();st8(o+30,21);
+        run();check(drawn==U"Проверка длинной речи" && captured.width>180 && captured.x+int(captured.width)<=640,
+                    "long Cyrillic panel edit did not reach the native painter");
+        st32(o+8,(1728+600)*16);
+        run();check(drawn.ends_with(U"試") && captured.width<10 && captured.x>=600 &&
+                    captured.x+int(captured.width)<=640,
+                    "unfit panel edit painted partial text instead of the intact original label");
+        st32(o+8,(1728+180)*16);st8(o+30,8);
+        write("AT1-NATIVE-LABELS-1\nfield.4=А試A\nactor.0=ライ\n");
+        labels::prepare_label_font();
+    }
     {
         Cpu c{};c.r[4].d[0]=ctx;c.r[5].d[0]=o;c.r[21].d[0]=w;c.r[23].d[0]=ctx;
         c.r[28].d[0]=0xa7ea70;c.r[29].d[0]=sp;c.r[31].d[0]=0x117640;
