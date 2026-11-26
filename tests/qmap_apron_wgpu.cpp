@@ -329,20 +329,21 @@ int apron_run(unsigned aw, unsigned ah) {
     std::vector<std::uint8_t> indices(256*256), old_indices(256*256,27);
     for(unsigned i=0;i<indices.size();++i) indices[i]=i%256>=227?141:27;
     enum Variant {Off, On, BadTexFirst, BadTexLast, WrongFrameFirst, WrongFrameLast,
-                  WrongDepthFirst, WrongDepthLast, Tint, TintFog, TintLowAlpha,
+                  WrongDepthFirst, WrongDepthLast, Tint, TintFog, TintLowAlpha, AlphaKeep,
                   OffBank1, OnBank1, WrongPair, PaletteAlias, DepthAlias,
-                  Left, LeftT8H128, LeftT4HL, LeftT8, LeftT8ColorAlias, Classic, NoOpen};
+                  Left, LeftT8H128, LeftT4HL, LeftT4HH, LeftT8, LeftT8ColorAlias, Classic, NoOpen};
     constexpr unsigned left_fog=120, left_fog_color=0x395e21;
     std::vector<unsigned> canonical(kMemorySize/4), reference(canonical.size());
     for(auto variant:{Off,On,BadTexFirst,BadTexLast,WrongFrameFirst,WrongFrameLast,
-                      WrongDepthFirst,WrongDepthLast,Tint,TintFog,TintLowAlpha,
+                      WrongDepthFirst,WrongDepthLast,Tint,TintFog,TintLowAlpha,AlphaKeep,
                       OffBank1,OnBank1,WrongPair,PaletteAlias,DepthAlias,
-                      Left,LeftT8H128,LeftT4HL,LeftT8,LeftT8ColorAlias,Classic,NoOpen}) {
+                      Left,LeftT8H128,LeftT4HL,LeftT4HH,LeftT8,LeftT8ColorAlias,Classic,NoOpen}) {
         const bool left = variant>=Left && variant<=LeftT8ColorAlias;
         const bool mixed = variant>=BadTexFirst && variant<=WrongDepthLast;
         const bool tinted = variant>=Tint && variant<=TintLowAlpha;
         const unsigned bank=(variant==OffBank1 || variant==OnBank1)?0x8c:0;
-        const bool enabled=variant==On || variant==OnBank1 || mixed || tinted;
+        const bool keep=variant==AlphaKeep;
+        const bool enabled=variant==On || variant==OnBank1 || mixed || tinted || keep;
         const unsigned tint=tinted ? (variant==TintLowAlpha ? 0x20d040b0u : 0x40d040b0u) : 0x80808080u;
         const unsigned fog=variant==TintFog ? left_fog : 255u;
         const unsigned fog_color=variant==TintFog ? left_fog_color : 0u;
@@ -370,6 +371,7 @@ int apron_run(unsigned aw, unsigned ah) {
                 q.fog=fog;
                 q.fog_color=fog_color;
             }
+            if(keep) state.ctx[0].test&=~0x3000u; // AFAIL=KEEP: discard color and depth together
             if(variant==WrongPair) state.ctx[0].zbuf^=1u;
             if(variant==PaletteAlias) q.tex0=(q.tex0&~(0x3fffull<<37))|(std::uint64_t(bank*32)<<37);
             if(variant==DepthAlias) q.tex0=(q.tex0&~0x3fffull)|0x2300u;
@@ -382,14 +384,15 @@ int apron_run(unsigned aw, unsigned ah) {
                 apron_upload(0x1800,2,psm,128,128,samples.data(),samples.size());
                 if(variant==LeftT8ColorAlias) q.tex0&=~0x3fffull;
             }
-            if(variant==LeftT4HL) {
-                q.tex0=(original.tex0 & ~0x3ffffffull)|0x1800u|(4ull<<14)|(std::uint64_t(PSMT4HL)<<20);
+            if(variant==LeftT4HL || variant==LeftT4HH) {
+                const auto fmt=variant==LeftT4HH?PSMT4HH:PSMT4HL;
+                q.tex0=(original.tex0 & ~0x3ffffffull)|0x1800u|(4ull<<14)|(std::uint64_t(fmt)<<20);
                 q.strip[1].y16+=96;
                 q.strip[2].x16+=64;
                 q.fog=left_fog;
                 q.fog_color=left_fog_color;
-                // Poison the high nibble. T4HL takes the low nibble 11.
-                std::vector<unsigned> samples(256*256,0xeb000000u);
+                // Poison the other nibble. Both encodings should select 11.
+                std::vector<unsigned> samples(256*256,variant==LeftT4HH?0xbe000000u:0xeb000000u);
                 apron_upload(0x1800,4,PSMCT32,256,256,samples.data(),samples.size()*4);
                 std::array<unsigned,16> colors{};
                 colors[11]=early_high;
@@ -442,7 +445,7 @@ int apron_run(unsigned aw, unsigned ah) {
         pixel(639,185,bg_rgb,"native apron leaked into the classic aperture");
         if(wide) {
             if(left) {
-                const auto fill = variant==LeftT4HL ? apron_blend(bg_rgb,early_high,left_fog,left_fog_color)
+                const auto fill = (variant==LeftT4HL || variant==LeftT4HH) ? apron_blend(bg_rgb,early_high,left_fog,left_fog_color)
                                                     : apron_blend(bg_rgb,early_high);
                 pixel(-56,185,variant==LeftT8ColorAlias?bg_rgb:fill,"left native draw and source material/fog");
                 pixel(0,185,bg_rgb,"left apron crossed the classic edge");
@@ -451,7 +454,7 @@ int apron_run(unsigned aw, unsigned ah) {
             pixel(655,143,front_rgb,"side draw overtook earlier depth");
             const auto high=apron_modulate(early_high,tint), low=apron_modulate(early_low,tint);
             pixel(655,185,enabled?apron_blend(bg_rgb,high,fog,fog_color):bg_rgb,"source RGBA, latest T8H/CSM1 palette+index and blend");
-            pixel(730,185,enabled?apron_blend(bg_rgb,low,fog,fog_color):bg_rgb,"alpha-test fail must still paint RGB");
+            pixel(730,185,enabled&&!keep?apron_blend(bg_rgb,low,fog,fog_color):bg_rgb,"AFAIL must preserve its own color policy");
             pixel(655,240,enabled && (high>>24)>=64 ? apron_blend(bg_rgb,high,fog,fog_color) : tail_rgb,
                   "following draw must test depth after modulated alpha / FB_ONLY");
             pixel(730,240,tail_rgb,"FB_ONLY incorrectly wrote native Z");
@@ -468,7 +471,8 @@ int apron_run(unsigned aw, unsigned ah) {
                     const auto lo=(early_low>>(8*c))&255u, hi=(early_high>>(8*c))&255u;
                     rgba|=unsigned(std::lround(lo*(1-high)+hi*high))<<(8*c);
                 }
-                pixel(x,185,apron_blend(bg_rgb,apron_modulate(rgba,tint),fog,fog_color),
+                const auto shaded=apron_modulate(rgba,tint);
+                pixel(x,185,keep && (shaded>>24)<64 ? bg_rgb : apron_blend(bg_rgb,shaded,fog,fog_color),
                       "bilinear sample must precede source modulation, fog and blend");
             }
         }
@@ -480,7 +484,7 @@ int apron_run(unsigned aw, unsigned ah) {
         std::array<unsigned,512> actual_clut{};
         need(read_back(g_clut,sizeof actual_clut,actual_clut.data()) && actual_clut==canon_clut,"canonical CLUT bytes changed");
     }
-    std::cout<<"Qmap native apron: both edges, T8/T8H/T4HL, independent mixed-context admission, source RGBA/fog, "
+    std::cout<<"Qmap native apron: both edges, T8/T8H/T4HL/T4HH, alpha KEEP/FB_ONLY, independent mixed-context admission, source RGBA/fog, "
                 "ordered palettes, modulated alpha/depth, source-over and canonical VRAM isolation\n";
     apron_group_regression();
 #ifdef AT1_NATIVE_MODEL_SHADOW

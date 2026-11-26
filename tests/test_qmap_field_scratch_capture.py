@@ -72,8 +72,8 @@ struct Owner {
 
 int main() {
     static_assert(atlas_dma::SideQuad{}.rgba==0x80808080u);
-    static constexpr std::array<std::array<unsigned,3>,4> materials{
-        {{50,0x13,128},{50,0x1b,128},{50,0x1b,256},{51,0x24,256}}};
+    static constexpr std::array<std::array<unsigned,3>,5> materials{
+        {{50,0x13,128},{50,0x1b,128},{50,0x1b,256},{51,0x24,256},{51,0x2c,256}}};
     for (const auto &m : materials) for (bool left : {true,false}) {
         Owner s(m[0],m[1],m[2],left);
         const auto q=field::capture(s.cpu,true);

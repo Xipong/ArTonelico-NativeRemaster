@@ -150,15 +150,15 @@ inline unsigned material_extent(std::uint64_t tex0, unsigned kind) noexcept {
     const auto th = unsigned(tex0 >> 30) & 15u;
     if ((tex0 >> 51) != (1u << 10) || ((tex0 >> 34) & 7u) != 1u || tw != th) return 0;
     // CT32 CSM1, CSA0/CLD1 and MODULATE with texture alpha. The admitted
-    // stock type-51 cells use T4HL; type-50 rectangles use T8/T8H.
-    if (kind == 51 ? psm != 0x24u || tw != 8u :
+    // Type 51 can select either high-byte nibble; type 50 uses T8/T8H.
+    if (kind == 51 ? (psm != 0x24u && psm != 0x2cu) || tw != 8u :
         kind != 50 ||
         (psm == 0x13u ? tw != 7u : psm != 0x1bu || (tw != 7u && tw != 8u))) return 0;
     const unsigned extent = 1u << tw;
     if (((tex0 >> 14) & 63u) != extent / 64u) return 0;
     const unsigned texture = tex0 & 0x3fffu, palette = (tex0 >> 37) & 0x3fffu;
     const unsigned texture_blocks = extent * extent * (psm == 0x13u ? 1u : 4u) / 256u;
-    const unsigned palette_blocks = psm == 0x24u ? 1u : 4u;
+    const unsigned palette_blocks = kind == 51 ? 1u : 4u;
     if (texture + texture_blocks > 0x4000u || palette + palette_blocks > 0x4000u ||
         (texture + texture_blocks > palette && palette + palette_blocks > texture)) return 0;
     return extent;
