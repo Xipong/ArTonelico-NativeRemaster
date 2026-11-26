@@ -7254,6 +7254,9 @@
     "SLPS_256.04:ui/cstr/0097ab28": {"source_sha256": "2fdd66b5b69c083e1b20990c976951cd2e3717a61935111135a970e2b677da36", "parts": ["Броня"]},
     "SLPS_256.04:ui/cstr/00960db8": {"source_sha256": "0db44f967ff4c4c1f74b018b66a7917545586e8d84a773aa3feda110f0003ab5", "parts": ["Аксессуар"]},
     "SLPS_256.04:ui/cstr/00960ea0": {"source_sha256": "d16154912fd3e411ea812de6f1407625b93b13a369c0e9a7b7ed6f99f7a973a9", "parts": ["(пусто)"]},
-    "SLPS_256.04:ui/cstr/00960ec0": {"source_sha256": "d16154912fd3e411ea812de6f1407625b93b13a369c0e9a7b7ed6f99f7a973a9", "parts": ["(пусто)"]}
+    "SLPS_256.04:ui/cstr/00960ec0": {"source_sha256": "d16154912fd3e411ea812de6f1407625b93b13a369c0e9a7b7ed6f99f7a973a9", "parts": ["(пусто)"]},
+    "SLPS_256.04:ui/cstr/009622c0": {"source_sha256": "83468cebb33c54817a95f3d28b6aeb644b7b6e032adc11620f2a7ade467d786c", "parts": ["Автонавык"]},
+    "SLPS_256.04:ui/cstr/009622d0": {"source_sha256": "253651b0c72b73291c6d4f557c197ec5a6daf59ae2f8c9700bc06623bc1b5bf3", "parts": ["Лечение"]},
+    "SLPS_256.04:ui/cstr/009622e0": {"source_sha256": "70a69d953e81b6255e560574dbfa9bdfaa084a9208ad7175d6aa5dacfb4d9d16", "parts": ["Цена HP"]}
   }
 }

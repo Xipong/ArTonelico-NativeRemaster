@@ -10,6 +10,11 @@
 namespace at1::battle_commands {
 // Match the text actually present in the shipped localized AT_RING_MOJI atlas.
 // The recipe's longer descriptions are not the atlas's visible captions.
+// Match the earlier narrow localized lettering more closely, using one
+// contour ratio and rim for all commands, before the fixed vertical size
+// and baseline are applied. This is not an exact reconstruction of its font.
+inline constexpr unsigned ink_width_percent=82;
+inline constexpr int outline_dense=7;
 inline constexpr std::u32string_view captions[]{U"Атака",U"Навык",U"Защита",U"Предмет",U"Петь",U"Сменить",U"Исполнить",U"Отход",U"Отмена",U"Ждать"};
 // Render supplies verified Rodin em24/4x glyphs with the command profile. Reduce
 // the complete upright styled image uniformly using the authored command size.

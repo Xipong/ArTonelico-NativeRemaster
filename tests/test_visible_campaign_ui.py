@@ -92,6 +92,70 @@ def test_visible_source_copies_have_their_own_translations(authored):
         assert authored['targets'][key(offset)]['parts'] == [short]
 
 
+def test_battle_skill_description_and_hp_label_source_rows(authored, retail):
+    expected = {
+        0x8a3600: ('高速で剣を振り下ろし、衝撃波で対象に物理＋風属性の中ダメージ。',
+                   'Резко опускает меч. Ударная волна наносит цели средний физический урон и урон ветром.'),
+        0x84e7a8: ('消費ＨＰ', 'Расход HP'),
+        0x9622c0: ('自動発動スキル', 'Автонавык'),
+        0x9622d0: ('回復スキル', 'Лечение'),
+        0x9622e0: ('消費ＨＰ', 'Цена HP'),
+    }
+    data, segments, read = retail
+    for offset, (original, translated) in expected.items():
+        source = original.encode('cp932') + b'\0'
+        row = authored['targets'][key(offset)]
+        assert data[offset:offset+len(source)] == source
+        assert row['source_sha256'] == hashlib.sha256(source).hexdigest()
+        assert row['parts'] == [translated]
+    selected = {**authored, 'targets': {key(off): authored['targets'][key(off)] for off in expected}}
+    payload, report = ui.compile_package(data, campaign.ui_catalog(data, selected))
+    assert report['count'] == len(expected)
+    pairs = ui.font_pairs(data)
+    cursor = 44
+    for _ in expected:
+        off, ns, nt, flags = ui.ROW.unpack_from(payload, cursor)
+        cursor += ui.ROW.size
+        source, target = payload[cursor:cursor+ns], payload[cursor+ns:cursor+ns+nt]
+        cursor += ns+nt
+        assert not flags and source == expected[off][0].encode('cp932')+b'\0'
+        assert target == ui.lower(expected[off][1], pairs)
+    assert cursor == len(payload)
+    # Three branches of the Skill-card constructor replace the descriptor's
+    # source pointer before the list draw; the HP value lives in the next row.
+    label_slot = 0x435f90 + 11 * 48 + 24
+    assert read(label_slot, '<I') == (ui.guest_address(segments, 0x84e7a8, 1),)
+    for off, pc, store in ((0x9622c0, 0x32a12c, 0x32a138),
+                           (0x9622d0, 0x32a13c, 0x32a148),
+                           (0x9622e0, 0x32a164, 0x32a16c)):
+        high, low = read(pc, '<2I')
+        assert high >> 16 == 0x3c0f and low >> 16 == 0x25ef
+        immediate, = struct.unpack('<h', struct.pack('<H', low & 0xffff))
+        assert ((high & 0xffff) << 16) + immediate == ui.guest_address(segments, off, 1)
+        assert read(store, '<I') == ({0x32a138: 0xadcf0228, 0x32a148: 0xadcf61b8,
+                                      0x32a16c: 0xae0f0228}[store],)
+    assert read(0x32a174, '<I') == (0x0c061042,)  # read cost, not a text renderer
+    assert read(0x32a190, '<2I') == (0x0c046418, 0x24a55f90)  # draw template 0x435f90
+    assert read(0x119074, '<I') == (0x0c0458ec,)  # shared descriptor list
+    # The body uses a different descriptor in the same draw list. Its
+    # initializer sets 9 columns and a 6 px gap, independently of the text.
+    assert read(0x1cf51c, '<I') == (0x0c0ca804,)
+    assert read(0x32a090, '<I') == (0x0c060f8f,) and read(0x183e40, '<I') == (0x8c820014,)
+    assert read(0x32a098, '<I') == (0xae020198,) and 0x435f90 + 0x198 == 0x436110 + 24
+    assert read(0x329fc0, '<3I') == (0x3c0e0043, 0x240f0609, 0xadcf6120)
+    assert read(0x436110 + 4, '<2h') == (13, 83)
+    import re
+    runtime = (PROJECT/'native/at1_ui_text.cpp').read_text(encoding='utf-8')
+    roster = runtime.split('skill_description_offsets[]={', 1)[1].split('};', 1)[0]
+    offsets = [int(value,16) for value in re.findall(r'0x[0-9a-f]+',roster)]
+    assert len(offsets)==35 and offsets==sorted(set(offsets))
+    assert 0x8a3600 in offsets and 0x8a35f0 not in offsets
+    for off in offsets:
+        row=authored['targets'][key(off)]
+        end=data.index(b'\0',off,off+4096)
+        assert row['source_sha256']==hashlib.sha256(data[off:end+1]).hexdigest()
+
+
 def test_retail_producers_and_package_keep_exact_sources_and_back_icon(authored, retail):
     data, segments, read = retail
     selected = {**authored, 'targets': {key(off): authored['targets'][key(off)] for off in VISIBLE}}
@@ -148,16 +212,30 @@ def test_element_labels_leave_room_for_three_digit_values(authored, retail):
         digit_widths.append(u1 - u0 + 1)
     assert digit_widths == [12] * 10
 
-    def ink_right(text):
+    def ink_right(text, face=font):
         # The glyph producer measures separately (no pair kerning), with
         # integral advances and its shared one-texel proportional inset.
         pen = 0
         right = 0
         for char in text:
-            bounds = font.getbbox(char, anchor='ls')
+            bounds = face.getbbox(char, anchor='ls')
             right = max(right, pen + bounds[2] + 1)
-            pen += math.floor(font.getlength(char) + 0.5)
+            pen += math.floor(face.getlength(char) + 0.5)
         return right * cell / 24
+
+    # Skill card uses the same type-15 label and cell size, but has a
+    # separate two-digit type-20 cost. Retain the original number anchor.
+    label, number = 0x4361a0, 0x4361d0
+    assert read(label + 12, '<3I') == (15, 0, 0)
+    assert read(number + 12, '<2I') == (20, 99)
+    available = read(number + 4, '<h')[0] - read(label + 4, '<h')[0] - 2 * max(digit_widths)
+    for candidate in profiles['profiles']:
+        path = PROJECT / candidate['file']
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == candidate['sha256']
+        face = ImageFont.truetype(str(path), candidate['em_height_px'])
+        assert ink_right(authored['targets'][key(0x9622e0)]['parts'][0], face) + 2 <= available
+        if candidate['id'] == 'pt-serif-caption':
+            assert ink_right(authored['targets'][key(0x84e7a8)]['parts'][0], face) > available
 
     source_map = {ui.guest_address(segments, off, 1): off for off in STATS}
     # Status, equipment comparison, and its alternate page share the strings
