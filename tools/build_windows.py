@@ -322,6 +322,7 @@ def native_profile_sources() -> dict:
         **NAME_NATIVE_SOURCES, **HD_NATIVE_SOURCES, **TEXTURE_LABEL_NATIVE_SOURCES,
         **BATTLE_NATIVE_SOURCES, **GAME_DATA_NATIVE_SOURCES, **SLICE_NATIVE_SOURCES,
         **native_mirrors('at1_fmv_subtitles.hpp', 'at1_save_phase_art.hpp'),
+        **native_mirrors('at1_widescreen.cpp', 'at1_widescreen.hpp'),
         **{'native/' + name: 'runtime/include/' + name for name in HOST_SUPPORT_HEADERS},
         'native/at1_player_settings.hpp': 'host/at1_player_settings.hpp',
     }

@@ -726,12 +726,9 @@ def refuse_retired_pak_sources(names, read=None):
 def package_native_sources() -> dict:
     """One source roster for both current PLAYER and SOURCE packages."""
     build = build_helper()
-    sources = {**build.native_profile_sources(), **build.DESKTOP_NATIVE_SOURCES,
-               **build.RECIPE_DESKTOP_NATIVE_SOURCES}
-    for stem in ('at1_widescreen', 'at1_fastboot'):
-        for suffix, folder in (('hpp', 'include'), ('cpp', 'src')):
-            sources[f'native/{stem}.{suffix}'] = f'runtime/{folder}/{stem}.{suffix}'
-    return sources
+    return {**build.native_profile_sources(), **build.DESKTOP_NATIVE_SOURCES,
+            **build.RECIPE_DESKTOP_NATIVE_SOURCES,
+            **build.native_mirrors('at1_fastboot.cpp', 'at1_fastboot.hpp')}
 
 
 def validate_native_sources(args, runtime: dict) -> dict:

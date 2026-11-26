@@ -537,6 +537,20 @@ def stage_complete_native_runtime(runtime):
                     'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'complete native fixture'], check=True)
 
 
+@pytest.mark.parametrize('staged', ['runtime/src/at1_widescreen.cpp', 'runtime/include/at1_widescreen.hpp'])
+def test_windows_profile_rejects_panorama_adapter_drift(fixture_repo, staged):
+    stage_complete_native_runtime(fixture_repo)
+    mirror = fixture_repo / staged
+    profile = dict(ui_text_hooks=True, name_text_hooks=True,
+                   battle_pointer_hooks=True, texture_label_hooks=True)
+    canonical = module.validate_native_sources(fixture_repo, **profile)
+    assert canonical['native/' + mirror.name] == module.digest(mirror)
+    mirror.write_bytes(mirror.read_bytes() + b'\n// wrong staged panorama producer\n')
+    with pytest.raises(ValueError, match='canonical native/runtime source mismatch') as exc:
+        module.validate_native_sources(fixture_repo, **profile)
+    assert str(exc.value).endswith(staged)
+
+
 def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import=False, tamper_on_build=None,
                                   changed=False, fail_delta=False, omit_link=False, ar_tamper=False,
                                   real_transforms=False, translation_source=None, build_cache=False):
