@@ -291,10 +291,42 @@ void field_source_input(){
  check(c.pc==0x1a3b4c,"fresh click refused after source event lockout ended");
  field.cancel();
 }
+// Invalid dispatch keys and drifted source instructions must retire an admitted
+// menu, including its ability to accept a later matching source address.
+void menu_dispatch_refusal() {
+ std::memcpy(ram.data(),image.data(),image.size());
+ for(unsigned pc:keyboard_hook_pcs) {
+  for(bool corrupt:{false,true}) {
+   desktop_input::PointerBridge pointer;
+   ps2::at1_pointer::Runtime choice(pointer);
+   ps2::at1_dialogue_pointer::Bridge dialogue("");
+   ps2::at1_desktop_pointer::Coordinator target(pointer,choice,dialogue);
+   check(target.bind_cold_boot(retail_sha256),"dispatch refusal boot");
+   pointer.publish_environment({true,true,false,1});clock_at(1);mf::fixture();
+   ps2::Cpu c{};c.r[29].w[0]=mf::N+44848;target.before_instruction(c,0x2bf4ec,ram);
+   c.r[4].w[0]=mf::N;c.r[5].w[0]=0;c.r[29].w[0]=mf::N;c.r[31].w[0]=0x2bf544;
+   target.before_instruction(c,0x2bf064,ram);target.before_instruction(c,0x2bf544,ram);
+   check(target.main_menu_binding().active,"dispatch refusal fixture lacks active menu");
+   const auto instruction=ps2::ld32(pc);const auto before=c;
+   if(corrupt)ps2::st32(pc,instruction^1u);
+   target.menu_keyboard_observe(c,corrupt?pc:pc+1,ram);
+   if(corrupt)ps2::st32(pc,instruction);
+   check(std::memcmp(&before,&c,sizeof(c))==0,"dispatch refusal changed CPU");
+   check(!target.main_menu_binding().active&&target.owner()==Owner::none,"invalid keyboard dispatch retained menu");
+   c.r[29].w[0]=mf::N+44848;target.before_instruction(c,0x2bf4ec,ram);
+   c.r[4].w[0]=mf::N;c.r[5].w[0]=0;c.r[29].w[0]=mf::N;c.r[31].w[0]=0x2bf544;
+   target.before_instruction(c,0x2bf064,ram);target.before_instruction(c,0x2bf544,ram);
+   check(!target.main_menu_binding().active,"repaired dispatch source resurrected cancelled session");
+  }
+ }
+}
 int main(int argc,char **argv){try{
  check(argc==2 || argc==3,"image argument");std::ifstream input(argv[1],std::ios::binary);
  image.resize(ps2::kRamSize);input.read(reinterpret_cast<char*>(image.data()),image.size());check(bool(input),"RAM image");
- if(argc==3){check(std::string_view(argv[2])=="field","unknown fixture mode");field_source_input();std::cout<<"source field input PASS\n";return 0;}
+ if(argc==3){
+  if(std::string_view(argv[2])=="dispatch"){menu_dispatch_refusal();std::cout<<"menu dispatch refusal PASS\n";return 0;}
+  check(std::string_view(argv[2])=="field","unknown fixture mode");field_source_input();std::cout<<"source field input PASS\n";return 0;
+ }
  fixture();check(co.bind_cold_boot(retail_sha256),"binding");transport.publish_environment({true,true,false,1});birth();
  // Native draw happens in interval 10; vblank increments BEFORE post header 11.
  // A real ACK queues only: even the host publication waits for the EE flush.
