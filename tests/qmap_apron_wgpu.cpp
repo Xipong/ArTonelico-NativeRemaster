@@ -3,6 +3,23 @@
 #include "native_ct16_consumer_wgpu.cpp"
 #undef main
 
+namespace { unsigned apron_copies{}, apron_draws{}; std::uint64_t apron_copy_pixels{}; }
+extern "C" void __real_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder,
+    const WGPUTexelCopyTextureInfo *,const WGPUTexelCopyTextureInfo *,const WGPUExtent3D *);
+extern "C" void __wrap_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder encoder,
+    const WGPUTexelCopyTextureInfo *from,const WGPUTexelCopyTextureInfo *to,const WGPUExtent3D *size) {
+    ++apron_copies;
+    apron_copy_pixels+=std::uint64_t(size->width)*size->height*size->depthOrArrayLayers;
+    __real_wgpuCommandEncoderCopyTextureToTexture(encoder,from,to,size);
+}
+extern "C" void __real_wgpuRenderPassEncoderDraw(WGPURenderPassEncoder,std::uint32_t,std::uint32_t,
+    std::uint32_t,std::uint32_t);
+extern "C" void __wrap_wgpuRenderPassEncoderDraw(WGPURenderPassEncoder encoder,std::uint32_t vertices,
+    std::uint32_t instances,std::uint32_t first,std::uint32_t instance) {
+    ++apron_draws;
+    __real_wgpuRenderPassEncoderDraw(encoder,vertices,instances,first,instance);
+}
+
 namespace ps2::gs::gpu {
 namespace {
 constexpr unsigned aw=1281, ah=721, apitch=(aw*4+255)&~255u;
@@ -67,6 +84,146 @@ unsigned apron_modulate(unsigned texture,unsigned vertex) {
     }
     return result;
 }
+
+// Test-only read of every native depth sample. Production depth attachments
+// need no CopySrc usage or readback to batch the original ordered draws.
+struct ApronDepthProbe {
+    WGPUComputePipeline pipeline{};
+    WGPUBindGroupLayout layout{};
+    ApronDepthProbe() {
+        constexpr char code[]=R"(
+@group(0) @binding(0) var depth: texture_depth_2d;
+@group(0) @binding(1) var<storage,read_write> words: array<u32>;
+@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size=textureDimensions(depth);
+    if (all(id.xy<size)) {
+        words[id.y*size.x+id.x]=bitcast<u32>(textureLoad(depth,vec2<i32>(id.xy),0));
+    }
+})";
+        auto wgsl=WGPU_SHADER_SOURCE_WGSL_INIT;wgsl.code={code,sizeof code-1};
+        auto shader=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;shader.nextInChain=&wgsl.chain;
+        const auto module=wgpuDeviceCreateShaderModule(g_device,&shader);
+        auto desc=WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+        desc.compute.module=module;desc.compute.entryPoint={"main",4};
+        pipeline=wgpuDeviceCreateComputePipeline(g_device,&desc);
+        wgpuShaderModuleRelease(module);
+        need(pipeline,"depth probe pipeline");
+        layout=wgpuComputePipelineGetBindGroupLayout(pipeline,0);
+    }
+    ~ApronDepthProbe() { wgpuBindGroupLayoutRelease(layout);wgpuComputePipelineRelease(pipeline); }
+    std::vector<unsigned> read(WGPUTextureView depth,unsigned w,unsigned h) const {
+        const auto bytes=std::uint64_t(w)*h*4;
+        const auto output=make_buffer(bytes,WGPUBufferUsage_Storage|WGPUBufferUsage_CopySrc);
+        WGPUBindGroupEntry entries[]{WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT};
+        entries[0].binding=0;entries[0].textureView=depth;
+        entries[1].binding=1;entries[1].buffer=output;entries[1].size=bytes;
+        auto desc=WGPU_BIND_GROUP_DESCRIPTOR_INIT;desc.layout=layout;desc.entries=entries;desc.entryCount=2;
+        const auto group=wgpuDeviceCreateBindGroup(g_device,&desc);
+        const auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        const auto pass=wgpuCommandEncoderBeginComputePass(encoder,nullptr);
+        wgpuComputePassEncoderSetPipeline(pass,pipeline);
+        wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
+        wgpuComputePassEncoderDispatchWorkgroups(pass,(w+7)/8,(h+7)/8,1);
+        wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);
+        const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
+        wgpuQueueSubmit(g_queue,1,&commands);
+        wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(encoder);wgpuBindGroupRelease(group);
+        std::vector<unsigned> result(std::size_t(w)*h);
+        need(read_replay_buffer(output,bytes,result.data()),"native depth readback");
+        wgpuBufferRelease(output);
+        return result;
+    }
+};
+
+void apron_group_regression() {
+    enum Case {Dense,Holes,Overlap,OverlapBoundary,BothSides,PaletteBoundary,DrawBoundary,Reverse,OddExtent};
+    const auto palette=apron_palette(early_high,early_low), late=apron_palette(0x8040d010u,0x205044d0u);
+    const auto alternate=apron_palette(0x8070c040u,0x208030c0u);
+    std::vector<std::uint8_t> indices(256*256);
+    for(unsigned i=0;i<indices.size();++i)indices[i]=i%256>=227?141:27;
+    ApronDepthProbe depth_probe;
+    struct Result {
+        std::vector<unsigned> color,depth;
+        unsigned passes,copies,draws;
+        std::uint64_t pixels;
+    };
+    for(const auto test:{Dense,Holes,Overlap,OverlapBoundary,BothSides,PaletteBoundary,DrawBoundary,Reverse,OddExtent}) {
+        const unsigned w=test==OddExtent?1281:3200,h=test==OddExtent?721:1800;
+        const unsigned pitch=(w*4+255)&~255u;
+        std::array<atlas_dma::SideQuad,16> quads;
+        for(unsigned i=0;i<quads.size();++i) {
+            const auto at=test==Overlap || (test==OverlapBoundary && i==8)?0:i;
+            const int x=test==BothSides && !(i&1) ? -92 : 652+40*(at&1);
+            const unsigned y=56*(at/2), width=test==Holes?32:40, height=test==Holes?48:56;
+            auto &q=quads[i];q=original;
+            if(i&1)q.tex0=(q.tex0&~(0x3fffull<<37))|(std::uint64_t(palbp+32)<<37);
+            q.rgba=i%3==0?0x40d040b0u:i%3==1?0x80808080u:0x20b0d060u;
+            q.fog=i%2?255:120;q.fog_color=0x395e21;
+            for(unsigned v=0;v<4;++v) {
+                q.strip[v].x16=27648+16*(x+int((v&1)*width));
+                q.strip[v].y16=29184+16*(y+((v>>1)*height));
+                q.strip[v].z=i%2?2000:1000;
+            }
+        }
+        if(test==Reverse)std::reverse(quads.begin(),quads.end());
+        const auto render=[&](bool batched) {
+            hw::scene_reset();hw::scene_extent(w,h,640,448,true);
+            const auto live=apron_state(0);
+            apron_upload(texbp,4,PSMT8H,256,256,indices.data(),indices.size());
+            apron_upload(palbp,1,PSMCT32,16,16,palette.data(),sizeof palette);
+            apron_upload(palbp+32,1,PSMCT32,16,16,alternate.data(),sizeof alternate);
+            flush_all();submit();
+            const auto passes=render_passes,copies=apron_copies,draws=apron_draws;
+            const auto pixels=apron_copy_pixels;
+            apron_solid(live,0,0,640,448,0,bg_rgb,true);
+            apron_solid(live,665,70,42,100,3000,front_rgb);
+            const auto section=[&](unsigned first,unsigned count) {
+                if(batched)draw_qmap_apron(live,std::span(quads).subspan(first,count));
+                else for(unsigned i=first;i<first+count;++i)draw_qmap_apron(live,{&quads[i],1});
+            };
+            if(test==PaletteBoundary || test==DrawBoundary) {
+                section(0,8);
+                if(test==PaletteBoundary)apron_upload(palbp,1,PSMCT32,16,16,late.data(),sizeof late);
+                else apron_solid(live,640,0,100,448,2500,front_rgb);
+                section(8,8);
+            } else section(0,16);
+            // Probe both branches of A>=64/FB_ONLY with a later depth reader.
+            apron_solid(live,640,0,100,448,1500,tail_rgb);
+            flush_all();
+            const auto attachment=hw::scene_attachment();need(attachment.depth,"native group depth owner");
+            const auto picture=hw::scene_picture({0,10,1,0,0,640,448,0,false,false,43309,false,true,true},true);
+            need(picture.width==w && picture.height==h,"dense group scene selection");
+            const auto output=make_buffer(std::uint64_t(pitch)*h,WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst);
+            hw::scene_position(static_cast<unsigned>(g_commands.size()));hw::scene_seal(output,pitch);submit();
+            Result result{{},{},render_passes-passes,apron_copies-copies,apron_draws-draws,apron_copy_pixels-pixels};
+            std::vector<unsigned> padded(std::size_t(pitch/4)*h);
+            need(read_replay_buffer(output,padded.size()*4,padded.data()),"dense group color readback");
+            wgpuBufferRelease(output);
+            result.color.reserve(std::size_t(w)*h);
+            for(unsigned y=0;y<h;++y)result.color.insert(result.color.end(),padded.begin()+y*(pitch/4),padded.begin()+y*(pitch/4)+w);
+            result.depth=depth_probe.read(attachment.depth,w,h);
+            return result;
+        };
+        const auto reference=render(false), grouped=render(true);
+        std::cout<<"Qmap group "<<test<<' '<<w<<'x'<<h<<": render passes "<<reference.passes<<"->"<<grouped.passes
+            <<", copies "<<reference.copies<<"->"<<grouped.copies<<", copied pixels "<<reference.pixels<<"->"<<grouped.pixels
+            <<", draw calls "<<reference.draws<<"->"<<grouped.draws<<'\n';
+        need(reference.color==grouped.color,"grouped Qmap full color differs from ordered singleton reference");
+        need(reference.depth==grouped.depth,"grouped Qmap full depth differs from ordered singleton reference");
+        need(reference.draws>=quads.size()*2 && reference.draws==grouped.draws,"grouping lost a color/depth draw");
+        need(reference.pixels==grouped.pixels,"grouping copied pixels outside the exact scissor union");
+        need(reference.copies>=16,"singleton reference did not snapshot each side quad");
+        if(test==Overlap)need(grouped.passes==reference.passes && grouped.copies==reference.copies,"overlap lost its ordered snapshot barrier");
+        else if(test!=OddExtent) {
+            const unsigned groups=test==OverlapBoundary || test==PaletteBoundary || test==DrawBoundary?2:1;
+            need(grouped.passes==reference.passes-16+groups,"disjoint quads did not share their render pass");
+            if(test==Holes)need(grouped.copies==reference.copies,"copy merge filled a hole");
+            else need(grouped.copies<reference.copies,"adjacent exact snapshots did not merge");
+        }
+        std::cout<<"Qmap group "<<test<<": full color/depth identical\n";
+    }
+}
+
 int apron_run() {
     build_tables(); need(init(Mode::primary)&&g_scale==1,"offscreen GPU");
     need(wgpuGetVersion()==0x1d000101,"pinned WGPU");
@@ -231,6 +388,7 @@ int apron_run() {
     }
     std::cout<<"Qmap native apron: both edges, T8/T8H/T4HL, independent mixed-context admission, source RGBA/fog, "
                 "ordered palettes, modulated alpha/depth, source-over and canonical VRAM isolation\n";
+    apron_group_regression();
     return 0;
 }
 }
