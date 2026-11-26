@@ -11,6 +11,8 @@ WGPUInstance instance = reinterpret_cast<WGPUInstance>(1);
 WGPUAdapter adapter = reinterpret_cast<WGPUAdapter>(2);
 WGPUDevice device = reinterpret_cast<WGPUDevice>(3);
 WGPUSurface surface = reinterpret_cast<WGPUSurface>(4);
+WGPUTexture blit_dummy = reinterpret_cast<WGPUTexture>(30);
+WGPUTextureView blit_dummy_view = reinterpret_cast<WGPUTextureView>(31);
 ps2::gs::gpu::SurfaceTarget target{ps2::gs::gpu::SurfaceTarget::X11, reinterpret_cast<void *>(5), 6, nullptr, 1920, 1080};
 std::uint32_t incompatible_mask = 0, empty_caps_mask = 0;
 int surfaces_created = 0, surfaces_released = 0, caps_queried = 0, caps_freed = 0, devices_requested = 0;
@@ -63,6 +65,7 @@ void reset() {
     g_instance = nullptr; g_adapter = nullptr; g_device = nullptr; g_surface = nullptr;
     g_surface_target = {};
     g_blit = nullptr; g_mode = Mode::off;
+    g_blit_dummy = nullptr; g_blit_dummy_view = nullptr;
     incompatible_mask = empty_caps_mask = 0;
     surfaces_created = surfaces_released = caps_queried = caps_freed = devices_requested = 0;
     expect_surface = live_surface = caps_validated = false;
@@ -299,6 +302,16 @@ WGPUBuffer wgpuDeviceCreateBuffer(WGPUDevice, const WGPUBufferDescriptor *d) {
     fake::buffer_sizes.push_back(d->size);
     return fake::init_failure == "buffer" ? nullptr : reinterpret_cast<WGPUBuffer>(fake::buffers_created);
 }
+WGPUTexture wgpuDeviceCreateTexture(WGPUDevice device, const WGPUTextureDescriptor *d) {
+    fake::check(device == fake::device && d->size.width == 1 && d->size.height == 1 &&
+                d->size.depthOrArrayLayers == 1 && d->format == WGPUTextureFormat_RGBA8Unorm &&
+                d->usage == WGPUTextureUsage_TextureBinding, "unexpected startup texture");
+    return fake::blit_dummy;
+}
+WGPUTextureView wgpuTextureCreateView(WGPUTexture texture, const WGPUTextureViewDescriptor *) {
+    fake::check(texture == fake::blit_dummy, "unexpected startup texture view");
+    return fake::blit_dummy_view;
+}
 WGPUBindGroup wgpuDeviceCreateBindGroup(WGPUDevice, const WGPUBindGroupDescriptor *) { return reinterpret_cast<WGPUBindGroup>(15); }
 void wgpuBindGroupLayoutRelease(WGPUBindGroupLayout) {}
 void wgpuBindGroupRelease(WGPUBindGroup) {}
@@ -306,8 +319,8 @@ void wgpuPipelineLayoutRelease(WGPUPipelineLayout) {}
 void wgpuBufferRelease(WGPUBuffer) { std::abort(); }
 // GCC's sanitizer build retains DenseEffectTarget's destructor via shared_ptr
 // metadata even though this startup fixture never allocates one.
-void wgpuTextureViewRelease(WGPUTextureView) { std::abort(); }
-void wgpuTextureRelease(WGPUTexture) { std::abort(); }
+void wgpuTextureViewRelease(WGPUTextureView view) { fake::check(view == fake::blit_dummy_view,"unexpected startup view release"); }
+void wgpuTextureRelease(WGPUTexture texture) { fake::check(texture == fake::blit_dummy,"unexpected startup texture release"); }
 void wgpuDevicePushErrorScope(WGPUDevice, WGPUErrorFilter f) {
     std::lock_guard lock(fake::shader_mutex);
     fake::check(std::this_thread::get_id() == fake::startup_thread && fake::shader_in_flight == 0,

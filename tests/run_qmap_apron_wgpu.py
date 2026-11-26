@@ -43,7 +43,7 @@ def main():
                PS2_GPU_FALLBACK='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', PS2_DECODE_CACHE='0')
     run = subprocess.run([binary, args.resolution], env=env, capture_output=True, text=True, timeout=120)
     if run.returncode or 'Validation Error' in run.stderr:
-        raise RuntimeError(f'offscreen Qmap apron exit {run.returncode}\n{run.stderr}')
+        raise RuntimeError(f'offscreen Qmap apron exit {run.returncode}\n{run.stdout}{run.stderr}')
     print(run.stdout, end='', flush=True)
 
 

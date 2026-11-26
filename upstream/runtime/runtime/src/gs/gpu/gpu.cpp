@@ -93,7 +93,7 @@ namespace {
 // native surface attempt have completed.
 struct RetainedPicture {
     bool available = false, widescreen = false;
-    bool pc_scene = false, source_viewport_matches = true;
+    bool pc_scene = false, texture_scene = false, source_viewport_matches = true;
     std::uint64_t frame = 0;
     std::uint64_t revision = 0;
     std::uint64_t capture_frame = 0; // inline vblank has no queued pointer ACK token
@@ -248,9 +248,20 @@ WGPURenderPipeline g_blit = nullptr;
 WGPUBindGroup g_blit_group = nullptr;
 WGPUBuffer g_blit_params = nullptr;
 constexpr std::uint32_t kBlitScene = 0x40000000u; // previous is the row pitch, not another field
+constexpr std::uint32_t kBlitTexture = 0x20000000u;
 bool g_pc_scene = false;
 WGPUBindGroupLayout g_blit_layout = nullptr;
 WGPUBindGroup g_scene_group = nullptr;
+WGPUTexture g_blit_dummy = nullptr;
+WGPUTextureView g_blit_dummy_view = nullptr;
+struct RetainedSceneTexture {
+    hw::SceneTexture texture;
+    WGPUBindGroup group{};
+} g_scene_texture;
+void retire_scene_texture() {
+    if (g_scene_texture.group) wgpuBindGroupRelease(g_scene_texture.group);
+    g_scene_texture = {};
+}
 struct OwnedMidpointRepeat {
     WGPUBindGroup group{};
     std::uint64_t frame{},serial_floor{};
@@ -630,6 +641,7 @@ struct ResidentTextures {
         // larger replacement could never reach this owner's rollover path.
         std::weak_ptr<const at1::hd::Image> image;
         std::uint64_t generation{}, serial{}, offset{};
+        std::size_t warm_transfer{};
     };
     WGPUBuffer buffer=nullptr;
     std::uint64_t capacity{}, used{};
@@ -656,7 +668,26 @@ struct ResidentTextures {
         const auto bytes=std::uint64_t(image->blocks.size())*4;
         if(bytes<4096 || bytes>capacity)return; // tiny copies cost more in queue bookkeeping
         const auto at=std::uint64_t(arena_word)*4;
+        if(!transfers.empty() && at<transfers.back().arena+transfers.back().bytes) {
+            // Sparse upload requires disjoint appended payloads. If a caller
+            // violates that contract, an earlier copy could overwrite its CPU
+            // bytes or warm the wrong contents. Keep the full ordinary upload.
+            transfers.clear();clear_entries();return;
+        }
         const auto found=entries.find(image->key);
+        // Shared payloads consume no additional GPU range, but their weak key
+        // receipts must stay bounded too (16 MiB / the 4 KiB minimum payload).
+        if(found==entries.end() && entries.size()>=4096) {rollover=true;return;}
+        const auto initialized=[&](const Entry &e) {
+            if(e.serial<serial)return true;
+            if(e.serial!=serial || e.warm_transfer>=transfers.size())return false;
+            const auto &warm=transfers[e.warm_transfer];
+            // This encoder warms the original range before copying aliases.
+            // The original host upload must never be skipped, even when the
+            // same Image is admitted twice or a submit receipt has gone stale.
+            return warm.warming && warm.resident==e.offset && warm.bytes==bytes &&
+                   at>=warm.arena+warm.bytes;
+        };
         if(found!=entries.end()) {
             const auto &e=found->second;
             const auto old=e.image.lock();
@@ -664,9 +695,7 @@ struct ResidentTextures {
                 (old->width==image->width && old->height==image->height && old->format==image->format &&
                  old->art_profile==image->art_profile && old->blocks==image->blocks));
             if(exact) {
-                // Only an earlier encoder can have initialized this range.
-                // Same-submit dedup normally never calls this a second time.
-                if(e.serial!=serial)transfers.push_back({at,e.offset,bytes,false,title_id});
+                if(initialized(e))transfers.push_back({at,e.offset,bytes,false,title_id});
                 return;
             }
         }
@@ -680,11 +709,9 @@ struct ResidentTextures {
                    owner->blocks.size()==image->blocks.size()) {
                     // Copy the lease before replacing a key: each alias still
                     // owns its descriptor, but consumes no additional GPU bytes.
-                    const Entry shared{image,generation,e.serial,e.offset};
+                    const Entry shared{image,generation,e.serial,e.offset,e.warm_transfer};
                     entries.insert_or_assign(image->key,shared);
-                    // A cold alias in this submit keeps its ordinary upload.
-                    // Later submissions can use the initialized resident range.
-                    if(shared.serial!=serial)transfers.push_back({at,shared.offset,bytes,false,title_id});
+                    if(initialized(shared))transfers.push_back({at,shared.offset,bytes,false,title_id});
                     return;
                 }
             }
@@ -693,7 +720,7 @@ struct ResidentTextures {
         // Never publish a cache entry unless its cold copy is also scheduled.
         if(transfers.size()==transfers.capacity())
             transfers.reserve(std::max<std::size_t>(16,transfers.capacity()*2));
-        entries.insert_or_assign(image->key,Entry{image,generation,serial,used});
+        entries.insert_or_assign(image->key,Entry{image,generation,serial,used,transfers.size()});
         transfers.push_back({at,used,bytes,true,title_id});
         used+=bytes;
         // This optional index may allocate. Publish it only after the cold
@@ -892,6 +919,7 @@ struct RasterSeal {
     // flip. Keep its original frame for the certified movie's ownership link,
     // and track token continuity separately while its exact RGB stays intact.
     std::uint64_t last_source_frame = 0;
+    std::uint64_t texture_generation = 0;
 } g_raster_seal;
 
 void fmv_written(const Range &r) {
@@ -4204,6 +4232,17 @@ void bench_capture() {
     }
 }
 
+WGPUBindGroup make_blit_group(WGPUBuffer pixels, std::uint64_t offset = 0,
+                             std::uint64_t bytes = WGPU_WHOLE_SIZE, WGPUTextureView texture = nullptr) {
+    WGPUBindGroupEntry entries[]{WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT};
+    entries[0].binding = 0; entries[0].buffer = pixels; entries[0].offset = offset; entries[0].size = bytes;
+    entries[1].binding = 1; entries[1].buffer = g_blit_params; entries[1].size = 32;
+    entries[2].binding = 2; entries[2].textureView = texture ? texture : g_blit_dummy_view;
+    auto desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    desc.layout = g_blit_layout; desc.entryCount = std::size(entries); desc.entries = entries;
+    return wgpuDeviceCreateBindGroup(g_device,&desc);
+}
+
 void encode_picture(WGPUCommandEncoder enc, WGPUTextureView present_view) {
     wt::Scope s(wt::kRenderPass);
     WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
@@ -4224,7 +4263,7 @@ void encode_picture(WGPUCommandEncoder enc, WGPUTextureView present_view) {
                                     static_cast<float>(rect.width), static_cast<float>(rect.height), 0.0f, 1.0f);
     wgpuRenderPassEncoderSetPipeline(rp, g_blit);
     wgpuRenderPassEncoderSetBindGroup(rp, 0, g_use_owned_midpoint ? g_owned_midpoint.group :
-        g_picture.pc_scene ? g_scene_group : g_blit_group, 0, nullptr);
+        g_picture.texture_scene ? g_scene_texture.group : g_picture.pc_scene ? g_scene_group : g_blit_group, 0, nullptr);
     wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
     g_encoded_window_receipts = encode_window_ui(rp,{rect.x,rect.y,rect.width,rect.height});
     if(g_midpoint_repeat_enabled)g_midpoint_encoded_plain=!g_picture.pc_scene&&!g_overlay.on;
@@ -5358,17 +5397,7 @@ void arm_midpoint_repeat(const MidpointScanout &field) {
     if(field.offset>size||field.bytes>size-field.offset)return;
     // Bind only the validated field, rebased to zero in the shader. The
     // verifier drops the replay writer before the render owner can repeat.
-    WGPUBindGroupEntry entries[2]={WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT};
-    entries[0].binding=0;
-    entries[0].buffer=pixels;
-    entries[0].offset=field.offset;
-    entries[0].size=field.bytes;
-    entries[1].binding=1;
-    entries[1].buffer=g_blit_params;
-    entries[1].size=32;
-    auto bd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-    bd.layout=g_blit_layout;bd.entryCount=2;bd.entries=entries;
-    if(const auto group=wgpuDeviceCreateBindGroup(g_device,&bd)){
+    if(const auto group=make_blit_group(pixels,field.offset,field.bytes)){
         retire_owned_midpoint();
         g_owned_midpoint={group,field.frame,field.serial_floor,g_surface_width,g_surface_height};
         std::fprintf(stderr,"[gpu-motion] verified private progressive scanout armed before pending source\n");
@@ -6682,7 +6711,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         // plan startup; draw admission still verifies live texels and CLUT.
         const auto *title_locale=g_hd.override_source("6a18a63fd2d34991-4d389934a77c9229-00001e24");
         const bool localized_title=title_locale && title_locale->layer==at1::hd::OverrideLayer::localization;
-        hw::Context hc{g_device, g_queue, g_vram, g_tables, g_clut, g_layout, g_scale, kGsShader, vulkan, localized_title};
+        hw::Context hc{g_device, g_queue, g_vram, g_tables, g_clut, g_layout, g_scale, kGsShader, vulkan, localized_title, post::drain};
         g_pc_scene = hw::scene_init(hc);
         if (!g_pc_scene) throw std::runtime_error("native PC scene initialization failed");
         ShaderStartupScopes authored_errors;
@@ -8899,15 +8928,19 @@ bool attach_surface(const SurfaceTarget &target) {
     WGPUShaderModuleDescriptor md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
     md.nextInChain = &source.chain;
     WGPUShaderModule module = wgpuDeviceCreateShaderModule(g_device, &md);
-    WGPUBindGroupLayoutEntry le[2] = {WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    WGPUBindGroupLayoutEntry le[3] = {WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
     le[0].binding = 0;
     le[0].visibility = WGPUShaderStage_Fragment;
     le[0].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
     le[1].binding = 1;
     le[1].visibility = WGPUShaderStage_Fragment;
     le[1].buffer.type = WGPUBufferBindingType_Uniform;
+    le[2].binding = 2;
+    le[2].visibility = WGPUShaderStage_Fragment;
+    le[2].texture.sampleType = WGPUTextureSampleType_UnfilterableFloat;
+    le[2].texture.viewDimension = WGPUTextureViewDimension_2D;
     WGPUBindGroupLayoutDescriptor ld = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-    ld.entryCount = 2;
+    ld.entryCount = 3;
     ld.entries = le;
     WGPUBindGroupLayout layout = wgpuDeviceCreateBindGroupLayout(g_device, &ld);
     WGPUPipelineLayoutDescriptor pld = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
@@ -8931,21 +8964,24 @@ bool attach_surface(const SurfaceTarget &target) {
     wgpuPipelineLayoutRelease(pipeline_layout);
     g_blit_params = make_buffer(32, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
     post::g_blit_valid = false;
-    WGPUBindGroupEntry be[2] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
-    be[0].binding = 0;
-    be[0].buffer = g_scratch;
-    be[0].size = WGPU_WHOLE_SIZE;
-    be[1].binding = 1;
-    be[1].buffer = g_blit_params;
-    be[1].size = 32;
-    WGPUBindGroupDescriptor bd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-    bd.layout = layout;
-    bd.entryCount = 2;
-    bd.entries = be;
-    g_blit_group = wgpuDeviceCreateBindGroup(g_device, &bd);
     if (g_blit_layout) wgpuBindGroupLayoutRelease(g_blit_layout);
     g_blit_layout = layout;
-    if (!g_blit) {
+    // Surface attachment can follow device recreation. Dummy resources are
+    // cheap cold-path objects and must belong to this exact device/layout.
+    if (g_blit_dummy_view) wgpuTextureViewRelease(g_blit_dummy_view);
+    if (g_blit_dummy) wgpuTextureRelease(g_blit_dummy);
+    g_blit_dummy_view = nullptr;
+    g_blit_dummy = nullptr;
+    {
+        auto dummy = WGPU_TEXTURE_DESCRIPTOR_INIT;
+        dummy.dimension = WGPUTextureDimension_2D; dummy.size = {1,1,1};
+        dummy.format = WGPUTextureFormat_RGBA8Unorm; dummy.mipLevelCount = dummy.sampleCount = 1;
+        dummy.usage = WGPUTextureUsage_TextureBinding;
+        g_blit_dummy = wgpuDeviceCreateTexture(g_device,&dummy);
+        if (g_blit_dummy) g_blit_dummy_view = wgpuTextureCreateView(g_blit_dummy,nullptr);
+    }
+    g_blit_group = g_blit_dummy_view ? make_blit_group(g_scratch) : nullptr;
+    if (!g_blit || !g_blit_group) {
         std::fprintf(stderr, "[gpu] surface attach refused: blit pipeline creation failed\n");
         return surface_attach_failed();
     }
@@ -9185,8 +9221,10 @@ static void audit_scene(std::uint64_t frame, bool sealed, bool non_movie_source,
 bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint32_t (&blit)[8],
                    std::uint64_t source_frame, bool non_movie_source, bool &target_wide, bool classic_stamp = false) {
     const auto prior = std::exchange(g_raster_seal,{});
+    g_picture.texture_scene = false;
     const bool audit = capture_scene_audit(source_frame);
     if (!g_pc_scene) {
+        retire_scene_texture();
         if (audit) {
             const std::uint32_t detail[6]{};
             audit_scene(source_frame, false, non_movie_source, blit, "PC scene disabled", detail, rect);
@@ -9210,7 +9248,9 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
     const auto *other_bank=movie_layout ? fmv_bank(src.fbp==0 ? kFmvBankB : 0) : nullptr;
     const bool same_seal = bank_layout && !g_bench.configured &&
         prior.frame && source_frame > prior.last_source_frame && source_frame - prior.last_source_frame == 1 &&
-        src.fbp==prior.bp && src.psm==prior.psm && prior.pixels==g_scene_pixels && g_scene_group && g_blit_layout &&
+        src.fbp==prior.bp && src.psm==prior.psm && g_blit_layout &&
+        (prior.texture_generation ? g_scene_texture.group && prior.texture_generation==g_scene_texture.texture.generation :
+            prior.pixels==g_scene_pixels && g_scene_group) &&
         !g_fmv_seal.group && !g_dense_classic_to_seal &&
         g_surface_width==prior.surface_w && g_surface_height==prior.surface_h &&
         g_render_percent==prior.render_percent;
@@ -9250,30 +9290,34 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
     if ((hold || movie || ordered || same_projection) && scene_extent_fits(produced) && g_blit_layout) {
         const auto pitch=scene_copy_pitch(produced);
         const auto bytes = pitch * produced.height;
-        if (!hold && bytes > g_scene_capacity) {
+        bool texture = hold && prior.texture_generation && g_scene_texture.group;
+        if (!hold && !movie && !ordered && !g_bench.configured && !g_midpoint_repeat_enabled) {
+            hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
+            auto owned = hw::scene_seal_texture();
+            if (owned) {
+                // Per-source bind groups use the renderer's normal error policy.
+                // The packed route remains available if no CPU lease was made.
+                if (auto group = make_blit_group(g_scratch,0,WGPU_WHOLE_SIZE,owned.view)) {
+                    retire_scene_texture();
+                    g_scene_texture = {std::move(owned),group};
+                    texture = true;
+                }
+            }
+        }
+        if (!texture && !hold && bytes > g_scene_capacity) {
             if (g_scene_group) wgpuBindGroupRelease(g_scene_group);
             if (g_scene_pixels) wgpuBufferRelease(g_scene_pixels);
             g_scene_pixels = make_buffer(bytes, WGPUBufferUsage_CopyDst | WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
-            WGPUBindGroupEntry entries[2] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
-            entries[0].buffer = g_scene_pixels;
-            entries[0].size = bytes;
-            entries[1].binding = 1;
-            entries[1].buffer = g_blit_params;
-            entries[1].size = 32;
-            WGPUBindGroupDescriptor desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-            desc.layout = g_blit_layout;
-            desc.entryCount = 2;
-            desc.entries = entries;
-            g_scene_group = g_scene_pixels ? wgpuDeviceCreateBindGroup(g_device, &desc) : nullptr;
+            g_scene_group = g_scene_pixels ? make_blit_group(g_scene_pixels,0,bytes) : nullptr;
             g_scene_capacity = g_scene_group ? bytes : 0;
         }
-        if (g_scene_group && (!movie || queue_fmv_seal(*movie_bank,produced,static_cast<std::uint32_t>(pitch/4)))) {
+        if ((texture || g_scene_group) && (!movie || queue_fmv_seal(*movie_bank,produced,static_cast<std::uint32_t>(pitch/4)))) {
             if (movie_hold) {
                 target_wide = true;
                 blit[5] = static_cast<std::uint32_t>(rect.width);
                 blit[6] = static_cast<std::uint32_t>(rect.height);
             } else if (!hold && !movie && ordered) g_dense_classic_to_seal=classic.target;
-            else if (!hold && !movie) {
+            else if (!hold && !movie && !texture) {
                 hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
                 hw::scene_seal(g_scene_pixels, static_cast<std::uint32_t>(pitch));
             }
@@ -9286,10 +9330,13 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
                 g_raster_seal.last_source_frame = source_frame;
             } else if (bank_layout && !movie && source_frame && !src.movie_observed && !g_bench.configured &&
                 ((target_wide && non_movie_source) || (!target_wide && !g_options.widescreen && !classic_stamp)))
-                g_raster_seal = {source_frame,g_scene_pixels,pages(src.fbp,src.fbw,src.psm,0,0,src.width-1,src.height-1),
-                    src.fbp,src.psm,g_surface_width,g_surface_height,g_render_percent,rect,produced,target_wide,classic_raster,source_frame};
+                g_raster_seal = {source_frame,texture ? nullptr : g_scene_pixels,pages(src.fbp,src.fbw,src.psm,0,0,src.width-1,src.height-1),
+                    src.fbp,src.psm,g_surface_width,g_surface_height,g_render_percent,rect,produced,target_wide,classic_raster,source_frame,
+                    texture ? g_scene_texture.texture.generation : 0};
             blit[0] = produced.width; blit[1] = produced.height; blit[2] = 0;
             blit[3] = static_cast<std::uint32_t>(pitch / 4); blit[4] = 0; blit[7] |= kBlitScene;
+            if (texture) blit[7] |= kBlitTexture;
+            g_picture.texture_scene = texture;
             sealed = true;
             static unsigned budget = 8;
             if (budget) {
@@ -9300,6 +9347,7 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
             }
         }
     }
+    if (!g_picture.texture_scene) retire_scene_texture();
     if (audit) {
         const char *reason = sealed ? (movie_hold ? "exact wide bank before FMV flip" : classic_hold ? "unchanged native 4:3 bank" : movie ? "certified native FMV" : ordered ? "ordered native 4:3" : scene.reason) : movie ? "native FMV seal unavailable" : movie_waiting ? "FMV scanout bank not certified" : !same_projection ? "source projection changed" : !fits ? "PC target exceeds limits" :
                              !scene.width ? scene.reason : "PC seal resources unavailable";
@@ -9346,8 +9394,8 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     const bool adjacent = (!frame && !prior_frame) || (frame > prior_frame && prior_frame && frame - prior_frame == 1);
     const bool blend = src.halved && g_have_previous && adjacent &&
                        g_last_width == src.width && g_last_height == src.height && !weave_off;
-    // An admitted native progressive picture resolves into g_scene_pixels,
-    // not the GS field buffer. Keep the original dispatch for field scanout
+    // An admitted native progressive picture owns a sealed color texture or
+    // the packed scene buffer. Keep the original dispatch for field scanout
     // and explicit replay/benchmark observers; otherwise queue it only if
     // scene admission fails. The fallback still sees the current GS image.
     const bool keep_gs_display = src.halved || g_bench.configured;
@@ -9650,6 +9698,7 @@ void reset_presentation() {
     g_dense_classic_to_seal.reset();
     suspend_presentation();
     g_picture = {};
+    retire_scene_texture();
     g_window_pictures.reset();
     g_hud_builder.reset();
     at1::window_ui::reset_presented();
@@ -9744,7 +9793,7 @@ bool present_again() {
     std::memcpy(post::g_blit, g_picture.blit, sizeof post::g_blit);
     post::g_blit[5] = static_cast<std::uint32_t>(rect.width);
     post::g_blit[6] = static_cast<std::uint32_t>(rect.height);
-    post::g_blit[7] = native_video::presentation_options(ps2::video_options(), g_render_percent != 0) | (g_picture.pc_scene ? kBlitScene : 0u); // live look on enlargement
+    post::g_blit[7] = native_video::presentation_options(ps2::video_options(), g_render_percent != 0) | (g_picture.pc_scene ? kBlitScene : 0u) | (g_picture.texture_scene ? kBlitTexture : 0u); // live look on enlargement
     const bool midpoint=g_owned_midpoint.group&&
         g_owned_midpoint.surface_width==g_surface_width&&g_owned_midpoint.surface_height==g_surface_height&&
         midpoint_source_current(g_owned_midpoint.frame,g_owned_midpoint.serial_floor);

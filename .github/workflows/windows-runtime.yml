@@ -15,6 +15,14 @@ on:
         required: false
         default: false
         type: boolean
+      link_optimization:
+        description: 'Player link-time optimization (same native profile)'
+        required: false
+        default: 'off'
+        type: choice
+        options:
+          - 'off'
+          - 'thin'
 permissions:
   contents: read
 concurrency:
@@ -70,15 +78,18 @@ jobs:
           SOURCE_SHA: ${{ inputs.source_sha }}
           BUILD_JOBS: ${{ inputs.build_jobs }}
           COLD_BUILD: ${{ inputs.cold_build }}
+          LINK_OPTIMIZATION: ${{ inputs.link_optimization }}
         run: |
           $buildArgs = @('--sha', $env:SOURCE_SHA, '--work', "$env:RUNNER_TEMP/at1-build", '--output', "$env:RUNNER_TEMP/at1-artifact", '--cache-dir', "$env:RUNNER_TEMP/at1-cache")
           if ($env:BUILD_JOBS) { $buildArgs += @('--jobs', $env:BUILD_JOBS) }
           if ($env:COLD_BUILD -eq 'true') { $buildArgs += '--no-build-cache' }
+          if ($env:LINK_OPTIMIZATION) { $buildArgs += @('--lto', $env:LINK_OPTIMIZATION) }
           python tools/ci_windows_runtime.py @buildArgs
           if ($LASTEXITCODE) { throw 'Runtime build/validation failed' }
           $receipt = Get-Content "$env:RUNNER_TEMP/at1-artifact/build-receipt.json" -Raw | ConvertFrom-Json
           "### Native build: $($receipt.jobs) compiler jobs" >> $env:GITHUB_STEP_SUMMARY
           "SDK reused: $($receipt.build_cache.sdk_hit); compiler workspace reused: $($receipt.build_cache.workspace_reused)" >> $env:GITHUB_STEP_SUMMARY
+          "LTO: $($receipt.optimization.identity.lto); PGO: $($receipt.optimization.identity.pgo)" >> $env:GITHUB_STEP_SUMMARY
           "| Phase | Seconds |`n| --- | ---: |" >> $env:GITHUB_STEP_SUMMARY
           $receipt.timings_seconds.psobject.Properties | ForEach-Object { "| $($_.Name) | $($_.Value) |" >> $env:GITHUB_STEP_SUMMARY }
       - name: Upload only verified binary bundle

@@ -14,7 +14,7 @@ ENGINE = ROOT / 'upstream/runtime/engine'
 def run_projection(tmp_path, *extra):
     out = tmp_path / 'effect-projection'
     subprocess.run([
-        os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
+        os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
         '-fsanitize=undefined', '-fno-sanitize-recover=all', '-I', ENGINE / 'include', *extra,
         ROOT / 'tests/effect_projection_cpu.cpp', ENGINE / 'effect_projection.cpp', '-o', out,
     ], check=True, timeout=45)

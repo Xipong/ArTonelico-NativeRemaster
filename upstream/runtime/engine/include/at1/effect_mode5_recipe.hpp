@@ -109,7 +109,9 @@ inline std::optional<model::SurfaceDraw> mode5_draw(const Actor &a, const Vertic
     if (a.material.rgba[3]>128 || (!wave && a.material.rgba[3]==128) ||
         !std::isfinite(a.sx) || !std::isfinite(a.sy)) return {};
     const auto material=a.material.resolve();
-    if (!material || !bit(a.flags,5) || !source.projection) return {};
+    if (!material) return {};
+    auto projector=effect_projection::Projector::prepare({a.flags,source.projection});
+    if (!projector) return {};
     std::uint32_t fcr{};
     const auto word=[](float x){return std::bit_cast<std::uint32_t>(x);};
     const auto integer=[](std::int32_t x){return fp::cvt_s_w(std::bit_cast<std::uint32_t>(x));};
@@ -129,8 +131,7 @@ inline std::optional<model::SurfaceDraw> mode5_draw(const Actor &a, const Vertic
     draw.scissor=source.scissor;
     draw.material=*material;
     if (!wave) {
-        const auto p=effect_projection::project({a.flags,source.projection},
-            {{{x0,y0,a.z},{x0+width,y0+height,a.z}}});
+        const auto p=projector->project({{{x0,y0,a.z},{x0+width,y0+height,a.z}}});
         if (!p) return {};
         draw.sprites.push_back({{{{p->diagonal[0].x16,p->diagonal[0].y16,p->diagonal[0].z,8,8},
                                  {p->diagonal[1].x16,p->diagonal[1].y16,p->diagonal[1].z,extent*16+8,extent*16+8}}},p->culled});
@@ -158,8 +159,8 @@ inline std::optional<model::SurfaceDraw> mode5_draw(const Actor &a, const Vertic
         else if (fp::key(angle)<fp::key(word(-pi))) angle=add(angle,word(2*pi));
         const auto offset=trunc(mul(integer(amplitude),word(std::sin(std::bit_cast<float>(angle)))));
         if (offset < -65536 || offset > 65536) return {};
-        const auto p=effect_projection::project({a.flags,source.projection},
-            {{{x0+i,y0+offset,a.z},{x0+i+1,y0+offset+height,a.z}}},states ? &states->emplace_back() : nullptr);
+        const auto p=projector->project({{{x0+i,y0+offset,a.z},{x0+i+1,y0+offset+height,a.z}}},
+                                       states ? &states->emplace_back() : nullptr);
         if (!p) return {};
         const auto u16=i*extent/width*16+8;
         draw.sprites.push_back({{{{p->diagonal[0].x16,p->diagonal[0].y16,p->diagonal[0].z,u16,8},

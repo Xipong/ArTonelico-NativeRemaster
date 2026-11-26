@@ -432,13 +432,15 @@ void resident(const std::filesystem::path &root) {
     };
     const auto a=alias_plan(first,128,64),b=alias_plan(second,64,128);
     check(g_texture_resident.used==g_texture_resident.capacity && !g_texture_resident.rollover &&
-          g_texture_resident.transfers.size()==1 && g_texture_resident.transfers[0].warming,
+          g_texture_resident.transfers.size()==2 && g_texture_resident.transfers[0].warming &&
+          !g_texture_resident.transfers[1].warming && g_texture_resident.transfers[1].arena==b*4 &&
+          g_texture_resident.transfers[1].resident==g_texture_resident.transfers[0].resident,
           "same-submit locale aliases duplicated residency or consumed an uninitialized range");
     auto upload0=fake::arena_upload_bytes, arena_bytes=g_arena.size()*4;
     g_commands.push_back({kDisplay,1,1,push_params({0})});submit();post::drain();
-    check(fake::arena_upload_bytes-upload0==arena_bytes &&
+    check(fake::arena_upload_bytes-upload0==arena_bytes-g_texture_resident.capacity &&
           fake::word(g_data,a)==0x68880080 && fake::word(g_data,b)==0x68880080,
-          "cold aliases lost their ordinary byte-exact uploads");
+          "cold alias failed to follow its warm copy or uploaded its payload twice");
     // This key has never entered the GPU cache: exercise warm payload sharing,
     // rather than the ordinary key hit for the already planned second image.
     const auto next=alias_plan(third,256,32);
@@ -468,7 +470,9 @@ void resident(const std::filesystem::path &root) {
           "stale payload index restored the replacement of its canonical key");
     // The original indexed Image can expire even when an alias keeps its
     // SharedWords alive. A stale weak hint must fall back to cold admission.
-    g_texture_resident.clear_entries();
+    // Discard the preceding diagnostic-only plan too: these independent
+    // offsets start over, and no encoder executed its pending copies.
+    g_texture_resident.transfers.clear();g_texture_resident.clear_entries();
     auto anchor=std::make_shared<at1::hd::Image>(*first_image);anchor->key="weak-anchor";
     auto successor=std::make_shared<at1::hd::Image>(*anchor);successor->key="weak-successor";
     g_texture_resident.admit(0,anchor,generation,serial);
@@ -484,7 +488,7 @@ void resident(const std::filesystem::path &root) {
     // their diagnostic offsets or execute their pending copies.
     g_texture_resident.transfers.clear();g_texture_resident.clear_entries();
     std::printf("NATIVE_HD_RESIDENT PASS: next-submit hits save %zu host bytes/copy; capture data intact\n",data.size()-128);
-    std::puts("NATIVE_HD_RESIDENT_ALIASES PASS: one payload, independent geometry, cold/warm order, stale-key refusal");
+    std::puts("NATIVE_HD_RESIDENT_ALIASES PASS: one cold upload, independent geometry, same-submit/warm order, stale-key refusal");
 }
 void lru(const std::filesystem::path &root) {
     auto first=source(PSMT8,5,4);g_hd.configure(root.string());feed_source(first);const auto k1=expected(first);

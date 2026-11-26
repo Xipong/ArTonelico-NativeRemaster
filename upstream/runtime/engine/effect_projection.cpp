@@ -12,6 +12,13 @@ namespace {
 namespace fp = ps2::fp;
 namespace vu = ps2::vu;
 
+bool outside(const Point &a, const Point &b) noexcept {
+    constexpr auto left=1728*16, right=(1728+640)*16;
+    constexpr auto top=1824*16, bottom=(1824+448)*16;
+    return std::max(a.x16,b.x16)<left || std::min(a.x16,b.x16)>=right ||
+           std::max(a.y16,b.y16)<top || std::min(a.y16,b.y16)>=bottom;
+}
+
 std::optional<Point> project_point(ps2::Vu0Regs &v, const Corner &p, LaneState *state) noexcept {
     // 0x158000 ITOF0, then the uninterruptible VU block in 0x158758.
     const Words local{fp::from_fixed(p.x,0),fp::from_fixed(p.y,0),fp::from_fixed(p.z,0),fp::kOne};
@@ -39,28 +46,50 @@ std::optional<Point> project_point(ps2::Vu0Regs &v, const Corner &p, LaneState *
 
 } // namespace
 
-std::optional<Strip> project(const Source &source, const std::array<Corner, 2> &diagonal, StripState *state) noexcept {
+std::optional<Projector> Projector::prepare(const Source &source) noexcept {
     // 0x17be64 / 0x17c27c take the independent direct 2D branch. Neither
     // M21B live window used this branch; it is deliberately not substituted.
     if (!(source.actor_flags & 0x20) || !source.matrix) return std::nullopt;
-    ps2::Vu0Regs v{};
+    Projector projector;
     for (unsigned i = 0; i != 4; ++i) {
         for (unsigned j = 0; j != 4; ++j) {
             const float coefficient = (*source.matrix)[i][j];
             if (!std::isfinite(coefficient)) return std::nullopt;
-            v.vf[20+i].w[j] = std::bit_cast<std::uint32_t>(coefficient);
+            projector.registers_.vf[20+i].w[j] = std::bit_cast<std::uint32_t>(coefficient);
         }
     }
-    const auto a = project_point(v, diagonal[0],state ? &(*state)[0] : nullptr);
-    const auto b = project_point(v, diagonal[1],state ? &(*state)[1] : nullptr);
+    return projector;
+}
+
+std::optional<Strip> Projector::project(const std::array<Corner,2> &diagonal, StripState *state) noexcept {
+    const auto a=project_point(registers_,diagonal[0],state ? &(*state)[0] : nullptr);
+    const auto b=project_point(registers_,diagonal[1],state ? &(*state)[1] : nullptr);
     if (!a || !b || a->z != b->z) return std::nullopt;
     // 0x1587d8..0x158844: each of the four screen half-planes needs
     // at least one corner inside. Intersecting strips are emitted intact.
-    constexpr auto left = 1728 * 16, right = (1728 + 640) * 16;
-    constexpr auto top = 1824 * 16, bottom = (1824 + 448) * 16;
-    const bool outside = std::max(a->x16, b->x16) < left || std::min(a->x16, b->x16) >= right ||
-                         std::max(a->y16, b->y16) < top || std::min(a->y16, b->y16) >= bottom;
-    return Strip{{*a, *b}, outside};
+    return Strip{{*a,*b},outside(*a,*b)};
+}
+
+std::optional<Quad> Projector::project_quad(const std::array<Corner,4> &corners, QuadState *state) noexcept {
+    Quad result;
+    QuadState completed;
+    for (unsigned i=0;i<corners.size();++i) {
+        const auto point=project_point(registers_,corners[i],state ? &completed.corners[i] : nullptr);
+        if (!point) return {};
+        result.corners[i]=*point;
+        ++completed.completed;
+        if (outside(*point,*point)) {
+            result.culled=true;
+            break;
+        }
+    }
+    if (state) *state=completed;
+    return result;
+}
+
+std::optional<Strip> project(const Source &source, const std::array<Corner,2> &diagonal, StripState *state) noexcept {
+    auto prepared=Projector::prepare(source);
+    return prepared ? prepared->project(diagonal,state) : std::nullopt;
 }
 
 std::array<float, 4> Paint::factors() const noexcept {

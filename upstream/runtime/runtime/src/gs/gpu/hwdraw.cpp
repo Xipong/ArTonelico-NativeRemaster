@@ -215,6 +215,8 @@ Split split_mb() {
 
 namespace {
 constexpr std::uint32_t kPrimWords = 28, kSetupWords = 40, kHwSetup = 48;
+// setup[41]: this is an owned RGBA image, not a direct CLUT read (128u).
+constexpr std::uint32_t kOwnedImageLattice = 2048u;
 bool g_dual = false;
 constexpr float g_round = 0.496f;
 
@@ -531,15 +533,15 @@ bool trace_pipeline_miss() {
 }
 
 static bool pop_pipeline_error_scope(WGPUDevice device, unsigned *polls = nullptr,
-    std::chrono::steady_clock::time_point *pop_end = nullptr) {
-    struct Result { std::atomic<bool> done{false}; bool bad = true; } result;
+    std::chrono::steady_clock::time_point *pop_end = nullptr, const char *reason = "a pipeline did not build") {
+    struct Result { std::atomic<bool> done{false}; bool bad = true; const char *reason; } result{{false},true,reason};
     auto cb = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
     cb.mode = WGPUCallbackMode_AllowProcessEvents;
     cb.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type, WGPUStringView message, void *u1, void *) {
         auto &r = *static_cast<Result *>(u1);
         r.bad = status != WGPUPopErrorScopeStatus_Success || type != WGPUErrorType_NoError;
         if (r.bad && message.data)
-            std::fprintf(stderr, "[hw] a pipeline did not build: %.*s\n", static_cast<int>(message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length), message.data);
+            std::fprintf(stderr, "[hw] %s: %.*s\n", r.reason, static_cast<int>(message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length), message.data);
         r.done.store(true, std::memory_order_release);
     };
     cb.userdata1 = &result;
@@ -551,6 +553,26 @@ static bool pop_pipeline_error_scope(WGPUDevice device, unsigned *polls = nullpt
     }
     return !result.bad;
 }
+
+// The native C ABI returns non-null error handles. Scope only cold optional
+// allocations; the same device's submit worker must not write into our scopes.
+struct SceneAllocationErrors {
+    explicit SceneAllocationErrors(const Context &c) : device(c.device) {
+        if (c.drain_pending_submit) c.drain_pending_submit();
+        wgpuDevicePushErrorScope(device, WGPUErrorFilter_OutOfMemory);
+        wgpuDevicePushErrorScope(device, WGPUErrorFilter_Validation);
+    }
+    ~SceneAllocationErrors() { if (device) finish(); }
+    bool finish() {
+        const auto d = std::exchange(device,nullptr);
+        constexpr auto reason = "optional scene allocation refused";
+        const bool validated = pop_pipeline_error_scope(d,nullptr,nullptr,reason);
+        const bool allocated = pop_pipeline_error_scope(d,nullptr,nullptr,reason);
+        return validated && allocated;
+    }
+private:
+    WGPUDevice device;
+};
 
 WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_only,
                                   std::uint32_t key, const PipelineSite *site, PipelineUse use) {
@@ -746,12 +768,24 @@ Rect unite(Rect a, const Rect &b) {
 
 std::uint64_t g_scene_shadow_bytes = 0;
 
+struct SceneDepth {
+    WGPUTexture texture{};
+    WGPUTextureView view{};
+    ~SceneDepth() {
+        if (view) wgpuTextureViewRelease(view);
+        if (texture) memlog::del_texture(texture);
+    }
+};
+
 struct Gen {
     int w = 0, h = 0;
+    std::uint32_t logical_w = 0, logical_h = 0, scale = 0;
     std::uint64_t scene_shadow_bytes = 0;
     std::uint64_t id = 0;  // never reused, so a cached bind group can name the picture it samples
     WGPUTexture color = nullptr, depth = nullptr;
     WGPUTextureView color_view = nullptr, depth_view = nullptr;
+    std::weak_ptr<const void> sealed_color;
+    std::shared_ptr<SceneDepth> depth_owner;
     WGPUTexture shadow = nullptr;  // a copy of a box of the colour picture, for batches that sample the picture they draw on (made on first use)
     WGPUTextureView shadow_view = nullptr;
     WGPUBuffer view_buf = nullptr;
@@ -771,14 +805,12 @@ struct Gen {
         if (render_group) memlog::del_group(render_group);
         if (view_buf) memlog::del_buffer(view_buf);
         if (color_view) wgpuTextureViewRelease(color_view);
-        if (depth_view) wgpuTextureViewRelease(depth_view);
         if (color) memlog::del_texture(color);
-        if (depth) memlog::del_texture(depth);
     }
 };
 
 struct LOp {
-    enum Kind { Draw, Copy, SceneSeal, SceneCanvas, OwnedImport, OwnedExport, Authored, Absorbed } kind = Draw;
+    enum Kind { Draw, Copy, SceneSeal, SceneFork, SceneCanvas, OwnedImport, OwnedExport, Authored, Absorbed } kind = Draw;
     std::uint32_t after = 0;
     Gen *g = nullptr, *src = nullptr;
     NativeEffect native_effect{}; // independent of feedback/retained-bank source
@@ -786,7 +818,7 @@ struct LOp {
     std::uint32_t param = 0, x = 0, run_first = 0, run_count = 0;
     std::uint32_t rect[4] = {};
     bool clear = false;
-    bool storage_depth = false, strip_mirror = false, native_effect_only = false;
+    bool storage_depth = false, strip_mirror = false, native_effect_only = false, texture_seal = false;
     // Nonzero pitch certifies a full CT16 texture disjoint from this op's
     // associated canonical raster writes. Zero after any prior relocation.
     std::array<std::uint32_t,3> strip_source{}; // TBP, TBW, TW/TH
@@ -801,12 +833,14 @@ constexpr unsigned kSceneCt24MirrorLimit = 32;
 struct SceneWork {
     Context ctx{};
     std::vector<std::unique_ptr<Gen>> retired;
+    std::array<std::unique_ptr<Gen>,4> recycled;
     std::vector<Vtx> vertices;
     std::vector<std::uint32_t> setups;
     std::vector<Run> runs;
     std::vector<LOp> ops;
     std::vector<LOp> strip_ops;
     std::vector<std::pair<std::shared_ptr<const void>, RecordSceneWork>> authored;
+    std::vector<std::shared_ptr<const void>> sealed_colors;
     std::size_t cursor = 0;
     std::uint32_t at = 0;
     std::uint64_t fringe_lifetime = 1;
@@ -1203,22 +1237,27 @@ LOp &push_op(LOp::Kind kind, Gen *g) {
 
 void make_depth(Gen &g) {
     if (g.depth) return;
+    auto owner = std::make_shared<SceneDepth>();
     WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
     td.dimension = WGPUTextureDimension_2D;
     td.size = {static_cast<unsigned>(g.w),static_cast<unsigned>(g.h),1};
     td.mipLevelCount = td.sampleCount = 1;
     td.format = WGPUTextureFormat_Depth32Float;
     td.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
-    g.depth = memlog::new_texture(g_gpu.ctx->device,&td);
-    if (g.depth) g.depth_view = wgpuTextureCreateView(g.depth,nullptr);
+    owner->texture = memlog::new_texture(g_gpu.ctx->device,&td);
+    if (owner->texture) owner->view = wgpuTextureCreateView(owner->texture,nullptr);
+    g.depth = owner->texture;
+    g.depth_view = owner->view;
+    g.depth_owner = std::move(owner);
 }
 
 std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::uint32_t logical_h = 0,
-                              bool depth = true) {
+                              bool depth = true, bool optional_color = false) {
     Context &c = *g_gpu.ctx;
     auto g = std::make_unique<Gen>();
     static std::uint64_t ids = 0;
     g->w = w, g->h = h, g->id = ++ids;
+    g->logical_w = logical_w; g->logical_h = logical_h; g->scale = c.scale;
     WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
     td.dimension = WGPUTextureDimension_2D;
     td.size = {static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h), 1};
@@ -1227,15 +1266,58 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
     td.format = WGPUTextureFormat_RGBA8Unorm;
     td.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_StorageBinding | WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopySrc;
     if (logical_w) td.usage |= WGPUTextureUsage_CopyDst;
-    g->color = memlog::new_texture(c.device, &td);
-    g->color_view = wgpuTextureCreateView(g->color, nullptr);
-    if (depth) make_depth(*g);
-    g->view_buf = make_buffer(c, 16, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+    const auto create = [&] {
+        g->color = memlog::new_texture(c.device, &td);
+        if (g->color) g->color_view = wgpuTextureCreateView(g->color, nullptr);
+        if (!g->color_view) return false;
+        if (depth) make_depth(*g);
+        if (depth && (!g->depth || !g->depth_view)) return false;
+        g->view_buf = make_buffer(c, 16, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+        return g->view_buf != nullptr;
+    };
+    if (optional_color) {
+        SceneAllocationErrors errors(c);
+        const bool ready = create();
+        if (!errors.finish() || !ready) return {};
+    } else if (!create()) return {};
     const float wh[4] = {static_cast<float>(logical_w ? logical_w : w), static_cast<float>(logical_h ? logical_h : h),
                          logical_w ? static_cast<float>(h) : 0.0f, logical_w ? static_cast<float>(c.scale * c.scale) : 0.0f};
     wgpuQueueWriteBuffer(c.queue, g->view_buf, 0, wh, sizeof wh);
     return g;
 }
+
+// A present owns color, not the working depth plane. Preserve color only when
+// a later writer needs its previous contents; a complete opening clear needs
+// no copy. Recorded operations retain the old Gen and their original views.
+Gen *writable_scene(Gen *old, bool discard_color = false) try {
+    if (!old || old->sealed_color.expired()) return old;
+    std::unique_ptr<Gen> *owner = SC.gen.get() == old ? &SC.gen : nullptr;
+    for (auto *bank : retained_scenes())
+        if (bank->gen.get() == old) owner = &bank->gen;
+    if (!owner) return nullptr;
+    LV.retired.reserve(LV.retired.size()+1);
+    if (!discard_color) LV.ops.reserve(LV.ops.size()+1);
+    std::unique_ptr<Gen> next;
+    for (auto &spare : LV.recycled) {
+        if (spare && spare->sealed_color.expired() && spare->w==old->w && spare->h==old->h &&
+            spare->logical_w==old->logical_w && spare->logical_h==old->logical_h && spare->scale==old->scale) {
+            next = std::move(spare);
+            break;
+        }
+    }
+    if (!next) next = make_gen(old->w,old->h,old->logical_w,old->logical_h,false,true);
+    if (!next || !next->color || !next->color_view || !next->view_buf) return nullptr;
+    // Source presentation never samples depth. Sharing this still-working
+    // plane preserves partial writes without another full-frame transfer.
+    next->depth = old->depth;
+    next->depth_view = old->depth_view;
+    next->depth_owner = old->depth_owner;
+    auto *result = next.get();
+    if (!discard_color) push_op(LOp::SceneFork,result).src = old;
+    LV.retired.push_back(std::move(*owner));
+    *owner = std::move(next);
+    return result;
+} catch (const std::bad_alloc &) { return nullptr; }
 
 void make_shadow(Gen &g) {
     if (g.shadow) return;
@@ -1998,7 +2080,7 @@ static bool ensure_owned_target(bool depth) {
     if (!OT.gen) {
         const auto n = LV.ctx.scale;
         auto gen = make_gen(kOwnedSpriteWidth*n, kOwnedSpriteHeight*n, kOwnedSpriteWidth, kOwnedSpriteHeight,depth);
-        if (!gen->color_view || !gen->view_buf) return false;
+        if (!gen || !gen->color_view || !gen->view_buf) return false;
         const auto group = [&](WGPUTextureView src, WGPUTextureView dst) {
             WGPUBindGroupEntry bindings[]{WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT};
             bindings[0].textureView = src;
@@ -2049,7 +2131,7 @@ bool owned_sprites(const SceneBatch &b, std::uint32_t image, std::uint32_t param
     auto *w = LV.setups.data()+std::size_t(si)*kHwSetup;
     std::copy_n(s,kSetupWords,w);
     w[40] = look.alpha_out;
-    w[41] = 128u; // owned list: sample on the compatibility pixel lattice
+    w[41] = look.scene_rgba8 ? kOwnedImageLattice : 0u;
     w[42] = image;
     const auto transfer = [&](LOp::Kind kind) {
         auto &op = push_op(kind,OT.gen.get());
@@ -2385,6 +2467,7 @@ FringePosition scene_fringe_position(const FringeMaterial &material, const std::
         (!SC.valid && !prefix_setup) || !SC.gen->color || !SC.gen->depth || !SC.gen->color_view || !SC.gen->depth_view ||
         LV.fringe_lifetime == UINT64_MAX || LV.fringe_prepared || LV.cursor || SC.selection ||
         (!LV.ops.empty() && LV.ops.back().after > LV.at)) return {};
+    if (!writable_scene(SC.gen.get(),!SC.valid)) return {};
     // Invalid SC owns no picture: only name the kept storage and the exact
     // planes seen in the original batch, not SC's stale framebuffer fields.
     return {material,LV.fringe_lifetime,SC.gen->id,LV.render_gen,
@@ -2644,7 +2727,10 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
 }
 
 namespace live {
-LOp *scene_canvas_op(Gen &g, std::uint32_t x0, std::uint32_t y0, std::uint32_t width, std::uint32_t height) {
+LOp *scene_canvas_op(Gen &original, std::uint32_t x0, std::uint32_t y0, std::uint32_t width, std::uint32_t height) {
+    auto *target = writable_scene(&original);
+    if (!target) return nullptr;
+    auto &g = *target;
     auto &ctx = LV.ctx;
     if (width > SC.canvas_w || height > SC.canvas_h) {
         auto td = WGPU_TEXTURE_DESCRIPTOR_INIT;
@@ -2653,9 +2739,11 @@ LOp *scene_canvas_op(Gen &g, std::uint32_t x0, std::uint32_t y0, std::uint32_t w
         td.mipLevelCount = td.sampleCount = 1;
         td.format = WGPUTextureFormat_RGBA8Unorm;
         td.usage = WGPUTextureUsage_StorageBinding | WGPUTextureUsage_CopySrc;
+        SceneAllocationErrors errors(ctx);
         const auto scratch = memlog::new_texture(ctx.device, &td);
         const auto view = scratch ? wgpuTextureCreateView(scratch, nullptr) : nullptr;
-        if (!view) {
+        if (!errors.finish() || !view) {
+            if (view) wgpuTextureViewRelease(view);
             if (scratch) memlog::del_texture(scratch);
             return nullptr;
         }
@@ -2730,12 +2818,16 @@ void scene_end_uploads() {
     scene_mirrors.active = false;
     for (auto &t : scene_mirrors.targets) {
         if (!t.g) continue;
-        bool owned = SC.valid && SC.gen.get() == t.g;
-        for (auto *scene : retained_scenes()) owned |= scene->owned() && scene->gen.get() == t.g;
-        if (!owned) continue;
+        const bool current = SC.valid && SC.gen.get() == t.g;
+        DeferredScene *bank = nullptr;
+        for (auto *scene : retained_scenes())
+            if (scene->owned() && scene->gen.get() == t.g) bank = scene;
+        if (!current && !bank) continue;
+        // A mirror can detach the pinned color and then fail to allocate
+        // its scratch/binding. Revoke the bank's proof, not the old Gen.
         const auto refuse = [&](const char *reason) {
-            if (SC.gen.get() == t.g) scene_refuse(reason);
-            for (auto *scene : retained_scenes()) if (scene->gen.get() == t.g) scene->invalidate();
+            if (current) scene_refuse(reason);
+            if (bank) bank->invalidate();
         };
         scene_merge_upload_regions(t.regions);
         // Eliminate subpixel patches before budgeting GPU operations.
@@ -2752,6 +2844,7 @@ void scene_end_uploads() {
             const auto y0 = scene_edge(r.y0, SC.height, SC.logical_h), y1 = scene_edge(r.y1 + 1, SC.height, SC.logical_h);
             auto *op = scene_canvas_op(*t.g, x0, y0, x1 - x0, y1 - y0);
             if (!op) { refuse("CT24 mirror allocation"); break; }
+            t.g = op->g;
             // The canonical upload has already written every sample. Read its
             // RGB at this boundary, keeping the native attachment's alpha.
             op->param = t.params({t.bp, t.bw, std::uint32_t(r.x0), std::uint32_t(r.y0),
@@ -2950,6 +3043,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     if (mipmapped) { scene_refuse("mipmaps"); return; }
     if ((SC.color_pages & SC.depth_pages).any()) { scene_refuse("color/depth alias"); return; }
     if (!SC.gen) SC.gen = make_gen(SC.width, SC.height, SC.logical_w, SC.logical_h);
+    if (!writable_scene(SC.gen.get(),opened)) { scene_refuse("sealed color allocation"); return; }
     auto material_writes = SC.color_pages | SC.depth_pages | scene_pages(b.fbp,b.fbw,b.fpsm,bounds);
     if (b.zwrite) material_writes |= scene_pages(b.zbp,b.fbw,b.zpsm,bounds);
 
@@ -3550,12 +3644,38 @@ void scene_seal(WGPUBuffer pixels, std::uint32_t pitch_bytes) {
     op.x = pitch_bytes;
 }
 
+SceneTexture scene_seal_texture() try {
+    using namespace live;
+    auto *selected = SC.selection;
+    if (!selected || !selected->color_view || !selected->color) return {};
+    struct ColorLease {
+        WGPUTexture texture;
+        WGPUTextureView view;
+        ColorLease(WGPUTexture t,WGPUTextureView v) : texture(t),view(v) {
+            wgpuTextureAddRef(texture); wgpuTextureViewAddRef(view);
+        }
+        ~ColorLease() { wgpuTextureViewRelease(view); wgpuTextureRelease(texture); }
+    };
+    auto owner = selected->sealed_color.lock();
+    if (!owner) owner = std::make_shared<ColorLease>(selected->color,selected->color_view);
+    // No partially published party/portrait seal if the tape cannot grow.
+    LV.ops.reserve(LV.ops.size()+1);
+    LV.sealed_colors.reserve(LV.sealed_colors.size()+1);
+    scene_seal(nullptr,0);
+    LV.ops.back().texture_seal = true;
+    LV.sealed_colors.push_back(owner);
+    selected->sealed_color = owner;
+    return {selected->color_view,std::move(owner),selected->id,
+        static_cast<std::uint32_t>(selected->w),static_cast<std::uint32_t>(selected->h),selected->color};
+} catch (const std::bad_alloc &) { return {}; }
+
 void scene_position(std::uint32_t commands) { live::LV.at = commands; }
 
 SceneAttachment scene_attachment() {
     using namespace live;
     if (!SC.on || !SC.valid || !SC.gen || !SC.depth || SC.selection ||
         !SC.gen->color_view || !SC.gen->depth_view || LV.fringe_prepared || LV.cursor) return {};
+    if (!writable_scene(SC.gen.get())) return {};
     return {SC.gen->color_view, SC.gen->depth_view, SC.gen->id,
             SC.width, SC.height, SC.logical_w, SC.logical_h, SC.widescreen ? .75f : 1.f};
 }
@@ -3733,7 +3853,7 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare) {
     struct Clear { PartyRecording &g; ~Clear() { g.discard(); } } clear{g};
     if (!prepare || !g.sealed || !SC.on || g.seal<LV.cursor || g.seal>=LV.ops.size()) return;
     const auto &seal=LV.ops[g.seal];
-    if (seal.kind!=LOp::SceneSeal || !seal.g || seal.g->id!=g.gen || !seal.pixels ||
+    if (seal.kind!=LOp::SceneSeal || !seal.g || seal.g->id!=g.gen || (!seal.pixels && !seal.texture_seal) ||
         unsigned(seal.g->w)!=g.width || unsigned(seal.g->h)!=g.height) return;
     namespace source=at1::ui_coordinates::source;
     std::scoped_lock lock(at1::hud_packets::mutex,at1::window_ui::display_mutex);
@@ -4126,8 +4246,19 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
             wgpuCommandEncoderCopyTextureToTexture(enc, &from, &to, &size);
             break;
         }
+        case LOp::SceneFork: {
+            close();
+            auto from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+            auto to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+            from.texture = op.src->color;
+            to.texture = op.g->color;
+            const WGPUExtent3D size = {static_cast<std::uint32_t>(op.g->w),static_cast<std::uint32_t>(op.g->h),1};
+            wgpuCommandEncoderCopyTextureToTexture(enc,&from,&to,&size);
+            break;
+        }
         case LOp::SceneSeal: {
             close();
+            if (op.texture_seal) break;
             WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
             from.texture = op.g->color;
             WGPUTexelCopyBufferInfo to = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
@@ -4277,6 +4408,7 @@ void scene_submitted() {
     }
     LV.ops.clear();
     LV.authored.clear();
+    LV.sealed_colors.clear();
     LV.cursor = 0;
     LV.ct24_mirrors = 0;
     LV.owned_lists = 0;
@@ -4284,6 +4416,32 @@ void scene_submitted() {
     LV.vertices.clear();
     LV.setups.clear();
     LV.runs.clear();
+    // Reuse detached attachments only after all commands referring to their
+    // Gen have been recorded and every presentation lease has expired. Queue
+    // ordering protects already-submitted draws; no host GPU wait is needed.
+    // Bound the pool independently of resolution and slow presentation.
+    constexpr std::uint64_t pool_limit = 128ull<<20;
+    const auto bytes = [](const Gen &g) { return std::uint64_t(g.w)*g.h*(4u+(g.depth?4u:0u)+(g.shadow?4u:0u)); };
+    for (auto &retired : LV.retired) {
+        if (!retired || bytes(*retired)>pool_limit) continue;
+        auto *slot = &LV.recycled.front();
+        for (auto &spare : LV.recycled)
+            if (!spare) { slot=&spare; break; }
+            else if (spare->sealed_color.expired()) slot=&spare;
+        std::uint64_t total=bytes(*retired);
+        for (const auto &spare : LV.recycled) if (&spare!=slot && spare) total+=bytes(*spare);
+        if (total<=pool_limit) {
+            // Cached groups can retain other generations' sampled views.
+            // Release those hidden owners before charging only our planes.
+            if (retired->render_group) memlog::del_group(retired->render_group);
+            retired->render_group=nullptr; retired->render_gen=0;
+            for (auto &source:retired->src_groups) {
+                if (source.group) memlog::del_group(source.group);
+                source={};
+            }
+            *slot=std::move(retired);
+        }
+    }
     LV.retired.clear();
 }
 

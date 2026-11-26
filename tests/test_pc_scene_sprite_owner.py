@@ -35,10 +35,19 @@ def source():
 #include "at1_hud_packets.hpp"
 #include "scene_feedback_apron.hpp"
 using namespace ps2::gs::gpu::hw;
-using WGPUTexture=void*;using WGPUTextureView=void*;
+using WGPUTexture=void*;using WGPUTextureView=void*;using WGPUBindGroup=void*;
 namespace os {std::string env(const char*){return {};}}
 namespace authored_scene {void invalidate_layout(){}}
-struct Gen {unsigned id;};
+struct Gen {
+ unsigned id;
+ unsigned w=0,h=0;
+ void *depth=nullptr,*shadow=nullptr;
+ std::weak_ptr<const void> sealed_color{};
+ WGPUBindGroup render_group=nullptr;
+ std::uint64_t render_gen=0;
+ struct SrcGroup {std::uint64_t src=0,gen=0;WGPUBindGroup group=nullptr;};
+ SrcGroup src_groups[4]{};
+};
 '''
     prefix+=scope(h,'struct SceneDisplay {')+';\n'+scope(h,'struct ScenePicture {')+';\n'
     prefix+=scope(cpp,'struct Rect {')+';\n'+scope(cpp,'void pages_of(')+'\n'
@@ -53,15 +62,19 @@ struct Gen {unsigned id;};
 struct LOp {enum {SceneCanvas}; unsigned kind; void *canvas_group, *canvas_scratch;};
 struct {
     std::vector<std::unique_ptr<Gen>> retired;
+    std::array<std::unique_ptr<Gen>,4> recycled;
     std::vector<LOp> ops;
     std::vector<std::shared_ptr<const void>> authored;
+    std::vector<std::shared_ptr<const void>> sealed_colors;
     std::vector<unsigned> vertices, setups, runs;
     unsigned cursor=0, ct24_mirrors=0, owned_lists=0;
     std::uint64_t fringe_lifetime=1, strip_samples=0;
     bool fringe_prepared=false;
 } LV;
 struct {bool active=false;void clear(){active=false;}} scene_mirrors;
-namespace memlog { void del_group(void *){std::abort();} }
+unsigned released_groups=0;
+void wgpuBindGroupRelease(WGPUBindGroup group){assert(group);++released_groups;}
+namespace memlog { void del_group(WGPUBindGroup group){wgpuBindGroupRelease(group);} }
 void wgpuTextureRelease(void *){std::abort();}
 '''+scope(cpp,'void scene_refuse(')+'\n'
     for sig in ('Pg scene_pages(', 'Rect scene_ct24_upload(', 'Rect scene_upload_rebase('):
@@ -134,6 +147,6 @@ class Owner(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             p=Path(temp);s=source()+(ROOT/'tests/pc_scene_sprite_owner.inc').read_text()
             (p/'test.cpp').write_text(s)
-            subprocess.run(['g++','-std=c++20','-O1','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(RUNTIME_INCLUDE),'-I'+str(ROOT/'upstream/runtime/runtime/src/gs/gpu'),str(p/'test.cpp'),'-o',str(p/'test')],check=True)
+            subprocess.run(['g++','-std=c++20','-O1','-UNDEBUG','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(RUNTIME_INCLUDE),'-I'+str(ROOT/'upstream/runtime/runtime/src/gs/gpu'),str(p/'test.cpp'),'-o',str(p/'test')],check=True)
             subprocess.run([str(p/'test')],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
 if __name__=='__main__':unittest.main()

@@ -62,19 +62,27 @@ def main():
     for code in [shader,legacy]:
         module=device.create_shader_module(code=code)
         pipelines.append(device.create_render_pipeline(layout='auto',vertex={'module':module,'entry_point':'vs'},fragment={'module':module,'entry_point':'fs','targets':[{'format':'rgba8unorm'}]},primitive={'topology':'triangle-list'}))
-    def render(a,w,h,blend=0,old=False,scissor=None):
+    dummy=device.create_texture(size=(1,1,1),format='rgba8unorm',usage=wgpu.TextureUsage.TEXTURE_BINDING)
+    def render(a,w,h,blend=0,old=False,scissor=None,texture=False):
         # A distinct previous field verifies that field addressing/blending survives.
         prev=a.copy();prev[:,:,:3]=255-prev[:,:,:3]
         storage=device.create_buffer_with_data(data=np.concatenate((a,prev)).tobytes(),usage=wgpu.BufferUsage.STORAGE)
-        uniform=device.create_buffer_with_data(data=struct.pack('<8I',a.shape[1],a.shape[0],0,a.shape[0]*a.shape[1],blend,w,h,0),usage=wgpu.BufferUsage.UNIFORM)
+        uniform=device.create_buffer_with_data(data=struct.pack('<8I',a.shape[1],a.shape[0],0,a.shape[0]*a.shape[1],blend,w,h,0x20000000 if texture else 0),usage=wgpu.BufferUsage.UNIFORM)
+        native=dummy
+        if texture:
+            assert not blend
+            native=device.create_texture(size=(a.shape[1],a.shape[0],1),format='rgba8unorm',usage=wgpu.TextureUsage.TEXTURE_BINDING|wgpu.TextureUsage.COPY_DST)
+            device.queue.write_texture({'texture':native},a.tobytes(),{'bytes_per_row':a.shape[1]*4,'rows_per_image':a.shape[0]},(a.shape[1],a.shape[0],1))
         pipe=pipelines[int(old)]
-        group=device.create_bind_group(layout=pipe.get_bind_group_layout(0),entries=[{'binding':0,'resource':{'buffer':storage}},{'binding':1,'resource':{'buffer':uniform}}])
+        group=device.create_bind_group(layout=pipe.get_bind_group_layout(0),entries=[{'binding':0,'resource':{'buffer':storage}},{'binding':1,'resource':{'buffer':uniform}},{'binding':2,'resource':native.create_view()}])
         tex=device.create_texture(size=(w,h,1),format='rgba8unorm',usage=wgpu.TextureUsage.RENDER_ATTACHMENT|wgpu.TextureUsage.COPY_SRC)
         enc=device.create_command_encoder();rp=enc.begin_render_pass(color_attachments=[{'view':tex.create_view(),'resolve_target':None,'clear_value':(0,0,0,0),'load_op':'clear','store_op':'store'}]);rp.set_pipeline(pipe);rp.set_bind_group(0,group)
         if scissor: rp.set_scissor_rect(*scissor)
         rp.draw(3);rp.end();device.queue.submit([enc.finish()])
         raw=device.queue.read_texture({'texture':tex},{'bytes_per_row':w*4,'rows_per_image':h},(w,h,1))
-        out=np.frombuffer(raw,np.uint8).reshape(h,w,4).copy();storage.destroy();uniform.destroy();tex.destroy();return out
+        out=np.frombuffer(raw,np.uint8).reshape(h,w,4).copy();storage.destroy();uniform.destroy();tex.destroy()
+        if texture: native.destroy()
+        return out
     records=[]
     a=fixture(3840,2688,args.names)
     for w,h in [(2560,1440),(3840,2160)]:
@@ -87,6 +95,7 @@ def main():
             assert np.all(got[:,:,3]==255)
             records.append({'output':[w,h],'blend':blend,'max_error_lsb':float(err.max())})
             if blend==0:
+                assert np.array_equal(got,render(a,w,h,texture=True)), 'direct native source differs from packed seal'
                 old=render(a,w,h,old=True)
                 olderr=np.abs(old[:,:,:3].astype(float)-wanted)
                 assert olderr.max()>10
@@ -105,10 +114,11 @@ def main():
     for sw,sh,w,h,area in [(64,56,8,7,True),(39,33,17,13,True),(81,79,8,7,False),(37,17,19,29,False)]:
         a=rng.integers(0,256,(sh,sw,4),dtype=np.uint8);a[:,:,3]=255
         got=render(a,w,h)
+        assert np.array_equal(got,render(a,w,h,texture=True))
         if area: assert np.max(np.abs(got[:,:,:3]-oracle(a,w,h)))<=1.001
         else: assert np.array_equal(got,render(a,w,h,old=True))
         crop=render(a,w,h,scissor=(1,1,w-2,h-2));assert np.array_equal(crop[1:-1,1:-1],got[1:-1,1:-1]);assert np.all(crop[0]==0) and np.all(crop[-1]==0)
         records.append({'source':[sw,sh],'output':[w,h],'area':area,'scissor':'PASS'})
-    report={'adapter':dict(adapter.info),'shader_sha256':hashlib.sha256(shader.encode()).hexdigest(),'legacy':'same production shader with new exact-area branch removed; not an independently fetched historic file','private_names':bool(args.names),'results':records,'scope':'Offscreen full production vertex/fragment only; not live game'}
+    report={'adapter':dict(adapter.info),'shader_sha256':hashlib.sha256(shader.encode()).hexdigest(),'legacy':'same production shader with new exact-area branch removed; not an independently fetched historic file','private_names':bool(args.names),'results':records,'native_texture':'all pixels equal to the packed source path for each unblended case','scope':'Offscreen full production vertex/fragment only; not live game'}
     (args.out/'report.json').write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2))
 if __name__=='__main__':main()

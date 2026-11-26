@@ -58,6 +58,7 @@ Pg scene_pages(unsigned bp,unsigned,unsigned,const Rect&){Pg p;p.set((bp/32u)%51
 std::unique_ptr<Gen> make_gen(unsigned w,unsigned h,unsigned,unsigned){
     static std::uint64_t next=0; auto g=std::make_unique<Gen>();g->id=++next;g->w=int(w);g->h=int(h);return g;
 }
+Gen *writable_scene(Gen *g,bool=false){return g;}
 void make_shadow(Gen&g,bool=false){g.shadow=g.shadow_view=&g;}
 bool decodable_of(const unsigned*){return true;}
 bool pipelines_ok(const Look&, const PipelineSite&){return true;}
