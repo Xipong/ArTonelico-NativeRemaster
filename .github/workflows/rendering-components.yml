@@ -195,6 +195,7 @@ jobs:
             --suite test_native_slice_pipeline.py --suite test_resource_archive_hook_count.py \
             --suite test_native_decor_quad.py --suite test_native_scene_side_clip.py \
             --suite test_new_game_readback_source.py --suite test_qmap_atlas_transport.py \
+            --suite test_native_help_layout.py \
             --suite test_native_dialogue_recovery.py --suite test_effect_recipe.py --suite test_effect_projection.py \
             --suite test_hse_effect_inventory.py \
             --suite test_instrument_authored_effect.py --suite test_effect_source_trace.py \

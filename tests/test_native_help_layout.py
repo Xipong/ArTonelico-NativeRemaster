@@ -30,7 +30,7 @@ def c_label(pc):
 
 def make_slices(folder, output):
     parts = [ui.ins.HELP_INCLUDE, '#include "at1_ui_text.hpp"\n#include "at1_text_layout.hpp"\n#include "units.hpp"\n#include <stdexcept>\n',
-             'namespace gen { using namespace ps2; void help_text_packet(Cpu &); void help_icon_packet(Cpu &);\n']
+             'namespace gen { using namespace ps2; void help_text_packet(Cpu &); void help_icon_packet(Cpu &); void help_draw_begin(Cpu &);\n']
     refs = set()
     for unit, spans in SPANS.items():
         raw = (folder / f'unit_{unit}.cpp').read_text()
@@ -51,6 +51,7 @@ def make_slices(folder, output):
                 if 'at1_ui_text::observe(' not in (ui.PROJECT / 'native/at1_text_overlay.cpp').read_text():
                     body = body.replace(old, old.replace('at1_text', 'at1_ui_text') + '\n    ' + old, 1)
             body = body.replace('L_00131C90:\n', 'L_00131C90:\n    help_text_packet(c);\n', 1)
+            body = body.replace('L_0013233C:\n', 'L_0013233C:\n    help_draw_begin(c);\n', 1)
             body = body.replace('#include "at1_text_layout.hpp"\n', '', 1)
         if unit == '0005':
             body = body.replace('L_00114E00:\n', 'L_00114E00:\n    help_icon_packet(c);\n', 1)
@@ -96,11 +97,17 @@ def compile_fixture(elf, output):
     }
     if len(art) != 108:
         raise AssertionError('retail illustrated Help page census')
+    pages = {
+        ptr - 0xff000 for rr in range(0x792280, 0x793e50, 80) for n in range(9)
+        for ptr, in [struct.unpack_from('<I', elf, rr + 8 + n * 8)] if ptr
+    }
+    if len(pages) != 201:
+        raise AssertionError('retail complete Help page census')
     targets = json.loads((CAMPAIGN / 'ui.targets.json').read_bytes())
     targets['targets'] = {key: row for key, row in targets['targets'].items()
-                          if int(key.rsplit('/', 1)[1], 16) in art}
-    if len(targets['targets']) != len(art):
-        raise AssertionError('authored illustrated Help page coverage drift')
+                          if int(key.rsplit('/', 1)[1], 16) in pages}
+    if len(targets['targets']) != len(pages):
+        raise AssertionError('authored complete Help page coverage drift')
     # Reconstruct originals from the exact ELF; the public compiler authenticates
     # every target's source hash and protected controls before package assembly.
     catalog = ui_catalog(elf, targets)
@@ -140,10 +147,11 @@ class HelpGeometryTest(unittest.TestCase):
             heap = ['-DUI_TEST_CORE_HAS_SHARED_HEAP'] if 'bool reserve_external_text_blob(' in (ui.PROJECT/'native/at1_text_overlay.cpp').read_text() else []
             ui.command([*shlex.split(os.environ.get('CXX', 'clang++')), '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections', *heap,
                         '-I', ui.PROJECT/'native', '-I', ui.RUNTIME, '-I', generated,
-                        ui.PROJECT/'tests/native_help_layout_cpu.cpp', ui.PROJECT/'native/at1_font_raster.cpp',
+                        ui.PROJECT/'tests/native_help_layout_cpu.cpp',
                         ui.PROJECT/'native/at1_name_text.cpp', ui.PROJECT/'native/at1_story_controls.cpp',
                         ui.PROJECT/'native/at1_input_prompts.cpp', slices, '-Wl,--gc-sections', '-o', executable])
             print(ui.command([executable, ui.ELF, package]).stdout, end='')
+            print(ui.command([executable, ui.ELF, package, 'wide']).stdout, end='')
 
 
 if __name__ == '__main__':
