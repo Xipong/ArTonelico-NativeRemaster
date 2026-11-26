@@ -62,20 +62,100 @@ bool prepare(Cpu &, const Binding &);
 enum class Command : std::uint32_t {
     begin, resolution, fullscreen, fps, cursor, render_percent, apply, cancel, advanced, basic, present_mode, frame_latency, audio_mode, audio, background_audio, audio_buffer, audio_output, display, aspect, language, wall_textures, soundtrack, controls, key_edit, key_page, key_save, controls_back, packs, packs_back, choose_textures, clear_textures, choose_music, clear_music, audio_levels, interpolation_hz=35
 };
-inline constexpr bool navigation_command(Command c) {return c==Command::audio_levels||c==Command::advanced||c==Command::basic||c==Command::audio||c==Command::display||c==Command::controls||c==Command::key_page||c==Command::controls_back||c==Command::packs||c==Command::packs_back;}
-inline constexpr bool adjustment_command(Command c) {
-    return !navigation_command(c) && c!=Command::choose_textures && c!=Command::clear_textures &&
-        c!=Command::choose_music && c!=Command::clear_music && c!=Command::key_edit;
+// One inventory owns host routing and input policy. IDs cross the asynchronous
+// page boundary, so the retired slot stays empty and unknown IDs fail closed.
+enum class CommandRoute : std::uint8_t {
+    unavailable, player, navigation, advanced, audio, language, walls, soundtrack, controls, packs
+};
+enum class CommandInput : std::uint8_t { unavailable, adjustment, activation, navigation };
+struct PageTarget { bool advanced=false, audio=false, audio_levels=false; };
+struct CommandDescriptor {
+    Command command;
+    CommandRoute route;
+    CommandInput input=CommandInput::adjustment;
+    PageTarget target{};
+};
+inline constexpr std::array command_dispatch{
+    CommandDescriptor{Command::begin, CommandRoute::player},
+    CommandDescriptor{Command::resolution, CommandRoute::player},
+    CommandDescriptor{Command::fullscreen, CommandRoute::player},
+    CommandDescriptor{Command::fps, CommandRoute::player},
+    CommandDescriptor{Command::cursor, CommandRoute::player},
+    CommandDescriptor{Command::render_percent, CommandRoute::player},
+    CommandDescriptor{Command::apply, CommandRoute::player},
+    CommandDescriptor{Command::cancel, CommandRoute::player},
+    CommandDescriptor{Command::advanced, CommandRoute::navigation, CommandInput::navigation, {true,false,false}},
+    CommandDescriptor{Command::basic, CommandRoute::navigation, CommandInput::navigation},
+    CommandDescriptor{Command::present_mode, CommandRoute::advanced},
+    CommandDescriptor{Command::frame_latency, CommandRoute::advanced},
+    CommandDescriptor{Command::audio_mode, CommandRoute::audio},
+    CommandDescriptor{Command::audio, CommandRoute::navigation, CommandInput::navigation, {false,true,false}},
+    CommandDescriptor{Command::background_audio, CommandRoute::audio},
+    CommandDescriptor{Command::audio_buffer, CommandRoute::audio},
+    CommandDescriptor{Command::audio_output, CommandRoute::audio},
+    CommandDescriptor{Command::display, CommandRoute::navigation, CommandInput::navigation, {true,true,false}},
+    CommandDescriptor{Command::aspect, CommandRoute::player},
+    CommandDescriptor{Command::language, CommandRoute::language},
+    CommandDescriptor{Command::wall_textures, CommandRoute::walls},
+    CommandDescriptor{Command::soundtrack, CommandRoute::soundtrack},
+    CommandDescriptor{Command::controls, CommandRoute::controls, CommandInput::navigation},
+    CommandDescriptor{Command::key_edit, CommandRoute::controls, CommandInput::activation},
+    CommandDescriptor{Command::key_page, CommandRoute::controls, CommandInput::navigation},
+    CommandDescriptor{Command::key_save, CommandRoute::controls},
+    CommandDescriptor{Command::controls_back, CommandRoute::controls, CommandInput::navigation},
+    CommandDescriptor{Command::packs, CommandRoute::packs, CommandInput::navigation},
+    CommandDescriptor{Command::packs_back, CommandRoute::packs, CommandInput::navigation},
+    CommandDescriptor{Command::choose_textures, CommandRoute::packs, CommandInput::activation},
+    CommandDescriptor{Command::clear_textures, CommandRoute::packs, CommandInput::activation},
+    CommandDescriptor{Command::choose_music, CommandRoute::packs, CommandInput::activation},
+    CommandDescriptor{Command::clear_music, CommandRoute::packs, CommandInput::activation},
+    CommandDescriptor{Command::audio_levels, CommandRoute::navigation, CommandInput::navigation, {false,true,true}},
+    CommandDescriptor{static_cast<Command>(34), CommandRoute::unavailable, CommandInput::unavailable},
+    CommandDescriptor{Command::interpolation_hz, CommandRoute::advanced},
+};
+static_assert(command_dispatch.size()==36);
+static_assert([] {
+    for(std::size_t i=0;i<command_dispatch.size();++i)
+        if(static_cast<std::uint32_t>(command_dispatch[i].command)!=i ||
+           (command_dispatch[i].route==CommandRoute::unavailable)!=(i==34)) return false;
+    return true;
+}(), "PC command IDs must remain unique, ordered and preserve the retired slot");
+inline constexpr const CommandDescriptor *command_descriptor(Command c) {
+    const auto id=static_cast<std::uint32_t>(c);
+    return id<command_dispatch.size() && command_dispatch[id].route!=CommandRoute::unavailable
+        ? &command_dispatch[id] : nullptr;
 }
+inline constexpr CommandRoute command_route(Command c) {
+    const auto *entry=command_descriptor(c);
+    return entry?entry->route:CommandRoute::unavailable;
+}
+inline constexpr bool navigation_command(Command c) {
+    const auto *entry=command_descriptor(c);
+    return entry && entry->input==CommandInput::navigation;
+}
+inline constexpr bool adjustment_command(Command c) {
+    const auto *entry=command_descriptor(c);
+    return entry && entry->input==CommandInput::adjustment;
+}
+enum class CommandPage : std::uint8_t { basic, advanced, audio, display, controls, packs, audio_levels };
+inline constexpr std::array<std::array<Command,5>,7> page_command_dispatch{{
+    {Command::resolution,Command::fullscreen,Command::fps,Command::display,Command::audio},
+    {Command::cursor,Command::interpolation_hz,Command::present_mode,Command::frame_latency,Command::controls},
+    {Command::basic,Command::audio_mode,Command::background_audio,Command::audio_output,Command::audio_levels},
+    {Command::aspect,Command::render_percent,Command::advanced,Command::language,Command::basic},
+    {Command::key_edit,Command::key_edit,Command::key_edit,Command::key_edit,Command::key_page},
+    {Command::choose_textures,Command::clear_textures,Command::choose_music,Command::clear_music,Command::packs_back},
+    {Command::audio_buffer,Command::basic,Command::audio_mode,Command::background_audio,Command::audio},
+}};
 inline constexpr std::array<Command,5> row_commands(bool advanced,bool audio=false,bool walls_available=false,bool soundtrack_available=false,bool controls=false,bool packs=false,bool packs_available=false,bool audio_levels=false) {
-    if(audio_levels)return {Command::audio_buffer,soundtrack_available?Command::soundtrack:Command::basic,Command::audio_mode,Command::background_audio,Command::audio};
-    if(packs)return {Command::choose_textures,Command::clear_textures,Command::choose_music,Command::clear_music,walls_available?Command::wall_textures:Command::packs_back};
-    if(controls)return {Command::key_edit,Command::key_edit,Command::key_edit,Command::key_edit,Command::key_page};
     // The two existing page identity bits also key the presented mouse ticket.
-    if(advanced&&audio)return {Command::aspect,Command::render_percent,Command::advanced,Command::language,packs_available?Command::packs:Command::basic};
-    if(audio)return {Command::basic,Command::audio_mode,Command::background_audio,Command::audio_output,Command::audio_levels};
-    return advanced?std::array{Command::cursor,Command::interpolation_hz,Command::present_mode,Command::frame_latency,Command::controls}
-                   :std::array{Command::resolution,Command::fullscreen,Command::fps,Command::display,Command::audio};
+    const auto page=audio_levels?CommandPage::audio_levels:packs?CommandPage::packs:controls?CommandPage::controls:
+        advanced&&audio?CommandPage::display:audio?CommandPage::audio:advanced?CommandPage::advanced:CommandPage::basic;
+    auto rows=page_command_dispatch[static_cast<std::size_t>(page)];
+    if(page==CommandPage::audio_levels && soundtrack_available)rows[1]=Command::soundtrack;
+    if(page==CommandPage::packs && walls_available)rows[4]=Command::wall_textures;
+    if(page==CommandPage::display && packs_available)rows[4]=Command::packs;
+    return rows;
 }
 struct HostRequest { std::uint64_t id{}; Command command{}; int step = 1; };
 

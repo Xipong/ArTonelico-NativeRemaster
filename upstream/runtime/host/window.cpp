@@ -1022,12 +1022,7 @@ bool set_player_video(const host_settings::Video &target,std::string &error) {
 // host thread; the debug quickmenu never edits this transaction.
 bool edit_player_setting(ps2::at1_system_menu::Command command, int step) {
     using ps2::at1_system_menu::Command;
-    switch (command) {
-    case Command::begin: case Command::resolution: case Command::fullscreen:
-    case Command::fps: case Command::cursor: case Command::aspect:
-    case Command::render_percent: case Command::apply: case Command::cancel: break;
-    default: return false;
-    }
+    if(ps2::at1_system_menu::command_route(command)!=ps2::at1_system_menu::CommandRoute::player)return false;
     try {
         if (command == Command::cancel) return g_settings.cancel(set_player_video);
         if (command == Command::apply) {
@@ -1328,8 +1323,7 @@ void service_system_settings() {
     if (page::host_take(request)) {
         bool accepted = false;
         if (system_settings_view().available) {
-            const bool control_command=request.command==page::Command::controls||request.command==page::Command::controls_back||
-                request.command==page::Command::key_page||request.command==page::Command::key_edit||request.command==page::Command::key_save;
+            const bool control_command=page::command_route(request.command)==page::CommandRoute::controls;
             if(control_command) {
                 if(g_system_settings&&!g_settings.preview&&!g_settings.recovery) {
                     if(request.command==page::Command::controls&&!g_system_controls&&g_system_advanced&&!g_system_audio) {
@@ -1351,9 +1345,7 @@ void service_system_settings() {
                 return;
             }
             if(g_system_controls) {page::host_complete(request,system_settings_view(),false);return;}
-            const bool pack_command=request.command==page::Command::packs||request.command==page::Command::packs_back||
-                request.command==page::Command::choose_textures||request.command==page::Command::clear_textures||
-                request.command==page::Command::choose_music||request.command==page::Command::clear_music;
+            const bool pack_command=page::command_route(request.command)==page::CommandRoute::packs;
             if(pack_command) {
                 if(g_system_settings&&content_packs_available()&&!g_settings.preview&&!g_settings.recovery) {
                     if(g_system_advanced&&g_system_audio&&request.command==page::Command::packs&&!g_system_packs) {
@@ -1371,18 +1363,19 @@ void service_system_settings() {
                 page::host_complete(request,system_settings_view(),false);return;
             }
             const bool page_request=page::navigation_command(request.command);
-            const bool advanced_field=request.command==page::Command::present_mode||request.command==page::Command::frame_latency||
-                request.command==page::Command::interpolation_hz;
-            const bool audio_field=request.command==page::Command::audio_mode||request.command==page::Command::background_audio||request.command==page::Command::audio_buffer||request.command==page::Command::audio_output;
-            const bool language_field=request.command==page::Command::language;
-            const bool walls_field = request.command == page::Command::wall_textures;
-            const bool soundtrack_field = request.command == page::Command::soundtrack;
+            const auto route=page::command_route(request.command);
+            const bool advanced_field=route==page::CommandRoute::advanced;
+            const bool audio_field=route==page::CommandRoute::audio;
+            const bool language_field=route==page::CommandRoute::language;
+            const bool walls_field=route==page::CommandRoute::walls;
+            const bool soundtrack_field=route==page::CommandRoute::soundtrack;
             if((page_request||advanced_field||audio_field||language_field||walls_field||soundtrack_field)&&g_system_settings) {
                 if(g_settings.preview){if(!g_settings.recovery)g_settings.note="Keep or cancel the preview before editing.";}
                 else if(page_request) {
-                    g_system_advanced=request.command==page::Command::advanced||request.command==page::Command::display;
-                    g_system_audio=request.command==page::Command::audio||request.command==page::Command::audio_levels||request.command==page::Command::display;
-                    g_system_audio_levels=request.command==page::Command::audio_levels;
+                    const auto target=page::command_descriptor(request.command)->target;
+                    g_system_advanced=target.advanced;
+                    g_system_audio=target.audio;
+                    g_system_audio_levels=target.audio_levels;
                     accepted=true;g_settings.note.clear();
                 } else if (soundtrack_field) {
                     using Soundtrack = at1_player_settings::Soundtrack;
@@ -1417,20 +1410,31 @@ void service_system_settings() {
                 } else if(advanced_field&&(!g_system_advanced||g_system_audio))g_settings.note="Open Advanced display first.";
                 else if(audio_field&&(!g_system_audio||g_system_advanced))g_settings.note="Open Audio settings first.";
                 else {
-                    if(request.command==page::Command::present_mode)
-                        g_settings.draft.present_mode=host_settings::cycle(std::max(0,g_settings.draft.present_mode),request.step,{0,1,2,3,4});
-                    else if(request.command==page::Command::frame_latency)
-                        g_settings.draft.frame_latency=host_settings::cycle(std::max(0,g_settings.draft.frame_latency),request.step,{0,1,2,3,4,5,6,7,8});
-                    else if(request.command==page::Command::interpolation_hz)
-                        g_settings.draft.interpolation_hz=host_settings::cycle(g_settings.draft.interpolation_hz,request.step,at1_player_settings::interpolation_rates);
-                    else if(request.command==page::Command::audio_mode)
-                        g_settings.draft.audio_mode=host_settings::cycle(g_settings.draft.audio_mode,request.step,{0,1});
-                    else if(request.command==page::Command::background_audio)
-                        g_settings.draft.audio_background=host_settings::cycle(g_settings.draft.audio_background,request.step,{0,1});
-                    else if(request.command==page::Command::audio_buffer)
-                        g_settings.draft.audio_buffer=host_settings::cycle(g_settings.draft.audio_buffer,request.step,at1_player_settings::audio_buffers);
+                    // Homogeneous draft edits share one member/choice dispatch;
+                    // device selection and transactions keep their own owners.
+                    struct Adjustment {
+                        page::Command command;
+                        int host_settings::Video::*field;
+                        std::span<const int> choices;
+                        bool clamp_nonnegative=false;
+                    };
+                    static constexpr int modes[]{0,1,2,3,4},latencies[]{0,1,2,3,4,5,6,7,8},binary[]{0,1};
+                    static const std::array adjustments{
+                        Adjustment{page::Command::present_mode,&host_settings::Video::present_mode,modes,true},
+                        Adjustment{page::Command::frame_latency,&host_settings::Video::frame_latency,latencies,true},
+                        Adjustment{page::Command::interpolation_hz,&host_settings::Video::interpolation_hz,at1_player_settings::interpolation_rates},
+                        Adjustment{page::Command::audio_mode,&host_settings::Video::audio_mode,binary},
+                        Adjustment{page::Command::background_audio,&host_settings::Video::audio_background,binary},
+                        Adjustment{page::Command::audio_buffer,&host_settings::Video::audio_buffer,at1_player_settings::audio_buffers},
+                    };
+                    const auto adjustment=std::find_if(adjustments.begin(),adjustments.end(),
+                        [&](const auto &entry){return entry.command==request.command;});
+                    if(adjustment!=adjustments.end()) {
+                        auto &value=g_settings.draft.*adjustment->field;
+                        value=host_settings::cycle(adjustment->clamp_nonnegative?std::max(0,value):value,request.step,adjustment->choices);
+                        accepted=true;g_settings.note.clear();
+                    }
                     if(request.command==page::Command::audio_output)accepted=select_audio_output(g_settings.draft,request.step,g_settings.note);
-                    else {accepted=true;g_settings.note.clear();}
                 }
             } else if ((request.command==page::Command::aspect||request.command==page::Command::render_percent) &&
                        !(g_system_advanced&&g_system_audio))g_settings.note="Open Display settings first.";
