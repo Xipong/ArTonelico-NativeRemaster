@@ -10,7 +10,7 @@
 #include "gpu/hwdraw.hpp"
 #endif
 #if defined(PS2_GPU) && defined(AT1_NATIVE_MODEL_SHADOW)
-#include "gpu/model_shadow_motion.hpp"
+#include "gpu/model_picture_evidence.hpp"
 #endif
 #include "at1_q38_source.hpp"
 #include "readback_profile.hpp"
@@ -2887,6 +2887,9 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
 #endif
             const auto stamp=(valid_kind && !h.arg0 && (model_shadow || gif::native_ui_render_ready()) && !at1::model_transport::receiver.active()) ?
                 authored_scene::source_stamp(trace::g_frame) : authored_scene::transport::Stamp{};
+#if defined(PS2_GPU) && defined(AT1_NATIVE_MODEL_SHADOW)
+            bool observed_model=false;
+#endif
             [[maybe_unused]] const auto delivery=authored_scene::receive(command,stamp,[&](const authored_scene::transport::Work &work) {
                 if (command.shadow!=authored_scene::Command::Shadow::none) {
 #if defined(PS2_GPU) && defined(AT1_NATIVE_MODEL_SHADOW)
@@ -2894,8 +2897,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
                         command.transfer || !command.invocation || command.invocation!=model.pose.generation ||
                         work.stamp.layout!=model.pose.layout) return false;
                     if (gpu_on() && gpu::hw::model_motion_enabled()) {
-                        if (!gpu::hw::stage_model_motion(work.stamp,model.pose,model.time_ns,work.group))
-                            gpu::hw::reject_model_motion();
+                        observed_model=gpu::hw::stage_model_motion(work.stamp,model.pose,model.time_ns,work.group);
                         return false; // private staging is never a live draw receipt
                     }
                     const bool submitted=gpu_on() && gpu::hw::draw_authored_shadow(work.group,work.stamp.scene,work.stamp.layout);
@@ -2936,7 +2938,10 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
 #endif
             });
 #if defined(PS2_GPU) && defined(AT1_NATIVE_MODEL_SHADOW)
-            if (model_shadow && delivery!=authored_scene::transport::Delivery::delivered && gpu::hw::model_motion_enabled())
+            // WorkPool delivery only means bytes arrived. A malformed
+            // duplicate also cuts the interval, even if the ticket was valid.
+            if ((model_shadow || has_model) && gpu::hw::model_motion_enabled() &&
+                (!observed_model || delivery!=authored_scene::transport::Delivery::delivered))
                 gpu::hw::reject_model_motion();
 #endif
             break;
@@ -2951,11 +2956,9 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         case queue::kVblank:
             tail_trace::source_frame = h.arg0;
 #if defined(PS2_GPU) && defined(AT1_NATIVE_MODEL_SHADOW)
-            if (gpu_on() && gpu::hw::model_motion_enabled()) {
-                if (trace::g_frame<h.arg0 && h.arg0-trace::g_frame==1)
-                    gpu::hw::seal_model_motion(authored_scene::source_stamp(trace::g_frame));
-                else gpu::hw::reset_model_motion();
-            }
+            // kPresent, if any, already chose the scanout. Never allow the
+            // closing interval to supply evidence to the next picture.
+            if (gpu::hw::model_motion_enabled()) gpu::hw::reset_model_motion();
 #endif
             if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
             rb::render_boundary(h.arg0);
@@ -2976,6 +2979,19 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             g_present_movie = (h.arg1 & 4u) != 0;
 #ifdef PS2_GPU
             if (gpu::title_pending) gpu::reset_title();
+#endif
+#if defined(PS2_GPU) && defined(AT1_NATIVE_MODEL_SHADOW)
+            struct ModelPictureScope {
+                bool enabled;
+                ~ModelPictureScope() { if (enabled) gpu::hw::finish_model_picture(); }
+            } model_picture{gpu_on() && gpu::hw::model_motion_enabled()};
+            if (model_picture.enabled) {
+                const bool adjacent=trace::g_frame<h.arg0 && h.arg0-trace::g_frame==1;
+                // Both IDs come from the actual queue boundary. Adjacency
+                // is an extra refusal check, not how the picture ID is made.
+                gpu::hw::seal_model_motion(adjacent && !g_present_movie ?
+                    authored_scene::source_stamp(trace::g_frame) : authored_scene::transport::Stamp{},h.arg0);
+            }
 #endif
             on_present(regs);
             presented = true;

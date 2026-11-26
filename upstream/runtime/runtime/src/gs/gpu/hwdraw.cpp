@@ -3495,6 +3495,9 @@ ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool au
     ScenePicture picture = ready ? ScenePicture{SC.width, SC.height, current ? SC.triangles : deferred->triangles,
                                 current ? SC.rgba8_draws : deferred->rgba8_draws,
                                 current ? SC.sprites : deferred->sprites, current ? SC.canvases : deferred->canvases} : ScenePicture{};
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    if (current && SC.depth && SC.selection && SC.selection==SC.gen.get()) picture.current_bank=SC.selection->id;
+#endif
     if (audit) {
         picture.reason = why();
         if (!ready) std::copy_n(SC.culprit, 6, picture.detail);

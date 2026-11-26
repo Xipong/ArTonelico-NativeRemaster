@@ -1,7 +1,7 @@
 #include "hwdraw.hpp"
 #include "at1/wgpu_effect.hpp"
 #ifdef AT1_NATIVE_MODEL_SHADOW
-#include "model_shadow_motion.hpp"
+#include "model_picture_evidence.hpp"
 #include <cstdlib>
 #include <cstring>
 #endif
@@ -129,12 +129,17 @@ void reset_model_motion() noexcept {
     model_shadow.reset();
 }
 
-void seal_model_motion(::at1::scene_transport::Stamp stamp) noexcept {
-    model_shadow.seal(stamp);
+void seal_model_motion(::at1::scene_transport::Stamp stamp,std::uint64_t picture) noexcept {
+    model_shadow.seal(stamp,picture);
 }
 
-std::optional<SealedModelPose> take_model_motion(::at1::scene_transport::Stamp stamp) noexcept {
-    return model_shadow.take(stamp);
+void finish_model_picture() noexcept {
+    model_shadow.finish_picture();
+}
+
+std::optional<PictureModelPose> take_model_motion(
+        std::uint64_t picture,std::uint64_t layout,std::uint64_t current_bank) noexcept {
+    return model_shadow.take(picture,layout,current_bank);
 }
 #endif
 

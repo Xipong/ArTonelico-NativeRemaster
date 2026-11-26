@@ -9,6 +9,9 @@
 #include "sprite_motion_candidate.hpp"
 #include "sprite_texture_bounds.hpp"
 #include "gpu.hpp"
+#ifdef AT1_NATIVE_MODEL_SHADOW
+#include "model_picture_evidence.hpp"
+#endif
 #include "ps2/at1_tail_trace.hpp"
 #include "../readback_profile.hpp"
 #include "hwdraw.hpp"
@@ -100,6 +103,9 @@ struct RetainedPicture {
     host_presentation::Clock::time_point capture_deadline{};
     host_presentation::Clock::time_point repeat_after{};
     std::uint32_t blit[8] = {};
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    std::optional<hw::PictureModelPose> model_interval;
+#endif
 } g_picture;
 bool g_scheduled_presentation = false;
 bool g_scheduled_window_visible = false;
@@ -9290,6 +9296,17 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
             else if (!hold && !movie) {
                 hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
                 hw::scene_seal(g_scene_pixels, static_cast<std::uint32_t>(pitch));
+#ifdef AT1_NATIVE_MODEL_SHADOW
+                if (scene.current_bank && hw::model_motion_enabled()) {
+                    const auto layout=ps2::gs::authored_scene::layout.load(std::memory_order_acquire);
+                    g_picture.model_interval=hw::take_model_motion(source_frame,layout,scene.current_bank);
+                    if (g_picture.model_interval && tail_trace::includes(source_frame))
+                        std::fprintf(stderr,"[at1-model-picture] picture=%llu interval=%llu bank=%llu coverage=unproven\n",
+                            (unsigned long long)source_frame,
+                            (unsigned long long)g_picture.model_interval->interval.stamp.scene,
+                            (unsigned long long)scene.current_bank);
+                }
+#endif
             }
             if (movie_hold) {
                 // The movie writer owns the other bank. Until scanout really
@@ -9372,6 +9389,9 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
                                   static_cast<std::uint32_t>(rect.width), static_cast<std::uint32_t>(rect.height),
                                   native_video::presentation_options(ps2::video_options(), g_render_percent != 0)};
     bool resolved_wide = requested_wide;
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    g_picture.model_interval.reset();
+#endif
     g_picture.pc_scene = seal_pc_scene(src, rect, blit, frame, aspect_override == 1, resolved_wide, aspect_override == 0);
     const bool gs_display = keep_gs_display || !g_picture.pc_scene;
     if (!keep_gs_display && gs_display) push_display(src, display_params(src, current));

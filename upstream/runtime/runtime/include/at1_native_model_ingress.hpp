@@ -1,6 +1,8 @@
 #pragma once
-#include "ps2/generated.hpp"
 #include <array>
+#include <cstdint>
+
+namespace ps2 { struct Cpu; }
 
 namespace ps2::at1_native_model_ingress {
 struct PoseWitness {
