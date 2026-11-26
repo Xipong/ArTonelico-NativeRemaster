@@ -438,12 +438,75 @@ void center_clip_regression() {
     std::cout<<"Central native scene: fully clipped unknown material leaves all color/depth intact; visible material still refuses\n";
 }
 
-int apron_run(unsigned aw, unsigned ah, bool pipeline_failure_only=false,bool center_clip_only=false) {
+void triangle_alpha_edge() {
+    constexpr unsigned w=1280,h=720,pitch=w*4;
+    constexpr unsigned x=1119,y=144,gs_x=639,gs_y=89;
+    const auto live=apron_state(0);
+    const auto run = [&](unsigned low,unsigned high,unsigned threshold) {
+        hw::scene_reset(); hw::scene_extent(w,h,640,448,true);
+        std::array<unsigned,16> tex;
+        tex.fill(0x80000000|front_rgb);
+        apron_upload(0x3a00,1,0,4,4,tex.data(),sizeof(tex));
+        apron_solid(live,0,0,640,448,0,bg_rgb,true);
+        flush_all();submit();
+        auto state=live;
+        state.prim=3|8|16|256;
+        auto &c=state.ctx[0];
+        c.tex0=0x3a00|(1ull<<14)|(2ull<<26)|(2ull<<30)|(1ull<<34);
+        c.tex1=0; c.clamp=5; c.test=0x5000b|(threshold<<4);
+        Vertex v[3]{};
+        for(unsigned i=0;i<3;++i) {
+            v[i].x=27648+16*(i?640:128);
+            v[i].y=29184+16*(i==2?400:64);
+            v[i].z=1800;v[i].u=v[i].v=8;
+            v[i].r=v[i].g=v[i].b=128;
+            v[i].a=i?high:low;
+        }
+        ++g_setup_generation; draw(state,v,3); flush_all();
+        const auto attachment=hw::scene_attachment();
+        const auto picture=hw::scene_picture({0,10,1,0,0,640,448,0,false,false,43411,false,true,true},true,true);
+        need(picture.width==w&&picture.height==h,"alpha triangle failed to reach the native scene");
+        const auto output=make_buffer(std::uint64_t(pitch)*h,WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst);
+        hw::scene_position(static_cast<unsigned>(g_commands.size()));
+        hw::scene_seal(output,pitch); submit();
+        std::vector<unsigned> color(w*h);
+        need(read_replay_buffer(output,color.size()*4,color.data()),"alpha scene readback");
+        wgpuBufferRelease(output);
+        ApronDepthProbe probe;
+        auto depth=probe.read(attachment.depth,w,h);
+        // Both sample positions are strictly below the exact right vertex
+        // alpha of 64. The last PC column is inside the old 0.001 bias.
+        unsigned cf[5],zf[5];
+        fmt_words(1,0,10,cf);
+        fmt_words(0x3a,0x118*32,10,zf);
+        std::vector<unsigned> vram(kMemorySize/4);
+        need(read_back(g_vram,vram.size()*4,vram.data()),"canonical cutout readback");
+        const auto pc0=color[y*w+x]&0xffffffu, pz0=depth[y*w+x];
+        const auto pc1=color[y*w+x-1]&0xffffffu, pz1=depth[y*w+x-1];
+        const auto g0=vram[word_at(cf,gs_x,gs_y)]&0xffffffu;
+        const auto half = g_swizzle[zf[2]+(gs_y&63u)*64u+(gs_x&63u)] & 2u;
+        const auto gz0=(vram[word_at(zf,gs_x,gs_y)]>>(8u*half))&0xffffu;
+        return std::array<unsigned,6>{pc0,pz0,pc1,pz1,g0,gz0};
+    };
+    const auto at = run(64,64,64);
+    const auto below = run(63,63,64);
+    const auto edge = run(63,64,64);
+    need(at[0]==front_rgb && at[2]==front_rgb && at[1]!=below[1] && at[3]!=below[3] &&
+         below[0]==bg_rgb && below[2]==bg_rgb && at[4]==front_rgb && at[5]==1800 &&
+         below[4]==bg_rgb && below[5]==0, "alpha threshold controls");
+    need(run(65,65,64)==at && run(64,65,64)==at,
+         "alpha at or above the threshold must preserve color and depth writes");
+    need(edge==below,"fragment alpha just below the threshold must not change color or depth");
+    std::cout<<"Central cutout: GS and PC agree on color and depth around the alpha threshold\n";
+}
+
+int apron_run(unsigned aw, unsigned ah, bool pipeline_failure_only=false,bool center_clip_only=false,bool alpha_edge_only=false) {
     build_tables(); need(init(Mode::primary)&&g_scale==1,"offscreen GPU");
     need(wgpuGetVersion()==0x1d000101,"pinned WGPU");
     hw::Context ctx{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kGsShader};
     need(hw::scene_init(ctx),"production scene pipelines"); g_pc_scene=true;
     if (pipeline_failure_only) { apron_pipeline_refusal(aw,ah); return 0; }
+    if (alpha_edge_only) { triangle_alpha_edge(); return 0; }
     if (center_clip_only) { center_clip_regression(); return 0; }
     std::array<unsigned,512> canon_clut; canon_clut.fill(0x807a0d55u);
     wgpuQueueWriteBuffer(g_queue,g_clut,0,canon_clut.data(),sizeof canon_clut);
@@ -651,6 +714,8 @@ int apron_run(unsigned aw, unsigned ah, bool pipeline_failure_only=false,bool ce
 }
 
 int main(int argc,char **argv) try {
+    if(argc==2 && std::string_view(argv[1])=="alpha-edge")
+        return ps2::gs::gpu::apron_run(1280,720,false,false,true);
     if(argc==2 && std::string_view(argv[1])=="center-clip")
         return ps2::gs::gpu::apron_run(1281,721,false,true);
     if(argc==2 && std::string_view(argv[1])=="pipeline-refusal")

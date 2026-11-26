@@ -3279,7 +3279,15 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             scene_discrete_shape_vertices(r, si);
         }
         else if (disjoint_effect) scene_shape_vertices(effect.prim.data(),si);
-        else scene_shape_vertices(r, si | (!feedback && scene_material_af(s,r,rgba8,material_writes) ? 0x80000000u : 0u));
+        else {
+            const auto comparison = s[7] & 7u;
+            const bool varying_test_alpha = triangle && (s[0] & 64u) && comparison > 1 &&
+                (((r[12] ^ r[13]) | (r[12] ^ r[14])) & 0xff000000u);
+            constexpr auto kTruncateTestAlpha = 0x40000000u; // hwdraw.wgsl vertex flag
+            constexpr auto kMaterialAf = 0x80000000u;
+            scene_shape_vertices(r, si | (varying_test_alpha ? kTruncateTestAlpha : 0u) |
+                (!feedback && scene_material_af(s,r,rgba8,material_writes) ? kMaterialAf : 0u));
+        }
         if (SC.widescreen && !full_surface && !projected_strip) {
             for (auto at=vertex_begin; at<LV.vertices.size(); ++at) LV.vertices[at].x=scene_project_x(LV.vertices[at].x);
         }
