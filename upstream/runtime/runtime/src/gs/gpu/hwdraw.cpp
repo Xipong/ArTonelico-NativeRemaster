@@ -2480,6 +2480,20 @@ static bool append_fringe(const FringeCandidate &c, const Look &look) {
     return true;
 }
 
+template<class T>
+static void reserve_apron_tape(std::vector<T> &tape, std::size_t needed) {
+    const auto cap = tape.capacity();
+    if (cap >= needed) return;
+    // Each original GIF boundary must be recorded separately. Keep reserve
+    // atomic for admission, but don't recopy the whole tape for each tag.
+    const auto grown = cap + std::min(cap/2, tape.max_size()-cap);
+    if (grown > needed) {
+        try { tape.reserve(grown); return; }
+        catch (const std::bad_alloc &) { /* retry only the required space */ }
+    }
+    tape.reserve(needed);
+}
+
 unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t command, std::uint64_t frame) {
     using namespace live;
     if (quads.empty() || quads.size() > kSceneSideQuadLimit || !SC.widescreen ||
@@ -2576,10 +2590,10 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
     }
     if (!gen.shadow || !gen.shadow_view) return 0;
     try {
-        LV.setups.reserve(LV.setups.size()+count*kHwSetup);
-        LV.vertices.reserve(LV.vertices.size()+count*6);
-        LV.runs.reserve(LV.runs.size()+count);
-        LV.ops.reserve(LV.ops.size()+count*2);
+        reserve_apron_tape(LV.setups,LV.setups.size()+count*kHwSetup);
+        reserve_apron_tape(LV.vertices,LV.vertices.size()+count*6);
+        reserve_apron_tape(LV.runs,LV.runs.size()+count);
+        reserve_apron_tape(LV.ops,LV.ops.size()+count*2);
     } catch (const std::bad_alloc &) { return 0; }
 
     scene_position(command);

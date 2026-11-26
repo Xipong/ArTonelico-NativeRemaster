@@ -9,10 +9,14 @@ unsigned apron_copies{}, apron_draws{};
 std::uint64_t apron_copy_pixels{};
 thread_local bool count_recording_allocations{};
 thread_local std::size_t byte_allocations{};
+thread_local std::size_t tape_allocations{}, tape_bytes{};
 }
 extern "C" void *__real__Znwm(std::size_t);
 extern "C" void *__wrap__Znwm(std::size_t bytes) {
-    if (count_recording_allocations && bytes==1) ++byte_allocations;
+    if (count_recording_allocations) {
+        if (bytes==1) ++byte_allocations;
+        if (bytes>=4096) { ++tape_allocations; tape_bytes+=bytes; }
+    }
     return __real__Znwm(bytes);
 }
 extern "C" void __real_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder,
@@ -404,6 +408,26 @@ int apron_run(unsigned aw, unsigned ah) {
     std::cout<<"Qmap native apron: both edges, T8/T8H/T4HL, independent mixed-context admission, source RGBA/fog, "
                 "ordered palettes, modulated alpha/depth, source-over and canonical VRAM isolation\n";
     apron_group_regression();
+    // Many separate source tags cannot be coalesced. Amortize the command
+    // tape's capacity without skipping any color/depth work or source fence.
+    hw::scene_reset();
+    hw::scene_extent(1280,720,640,448,true);
+    const auto state=apron_state(0);
+    apron_solid(state,0,0,640,448,0,bg_rgb,true);
+    flush_all();submit();
+    need(hw::scene_attachment().generation!=0,"no live scene for Qmap command tape stress");
+    constexpr unsigned tags=96;
+    const auto prior_draws=apron_draws, prior_copies=apron_copies;
+    tape_allocations=tape_bytes=0;
+    count_recording_allocations=true;
+    for(unsigned i=0;i<tags;++i)draw_qmap_apron(state,{&original,1});
+    count_recording_allocations=false;
+    std::cout<<tags<<" Qmap tags: "<<tape_allocations<<" recording allocations >=4 KiB, "
+             <<tape_bytes<<" bytes requested\n";
+    need(tape_allocations<=32,"Qmap recording reallocated its whole tape at successive GIF boundaries");
+    submit();
+    need(apron_draws-prior_draws==tags*2 && apron_copies-prior_copies==tags,
+         "Qmap tape growth did not keep every source tag's color/depth passes");
     return 0;
 }
 }
