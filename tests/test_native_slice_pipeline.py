@@ -286,7 +286,7 @@ def test_player_optional_native_resource_and_receipt_mutants(export_fixture):
         with pytest.raises(ValueError,match='native PC profile requires producer: '+mode):port.prepare(args)
         test.native_receipt[mode+'_hooks']=saved
     ep.json_put(test.nb,'build-receipt.json',test.native_receipt)
-    for change in ('missing','tampered','provenance','resource-hooks'):
+    for change in ('missing','tampered','provenance','resource-hooks','texture-label-hooks'):
         with zipfile.ZipFile(target) as z:contents={n:z.read(n) for n in z.namelist()}
         m=json.loads(contents['package-manifest.json'])
         if change=='missing':
@@ -294,6 +294,18 @@ def test_player_optional_native_resource_and_receipt_mutants(export_fixture):
         elif change=='tampered':
             contents['game-data/fonts.at1res']+=b'x'
         elif change=='provenance':del m['provenance']['native_resources']
+        elif change=='texture-label-hooks':
+            # A rehashed prior eight-hook receipt must still fail the semantic
+            # gate: the two authenticated empty-QWC frontiers are mandatory.
+            member='diagnostics/build/'+build.TEXTURE_LABEL_RECEIPT
+            receipt=json.loads(contents[member])
+            assert build.valid_texture_label_hooks(receipt)
+            for pc in ('00106A4C','00106BAC'):del receipt['hooks'][pc]
+            contents[member]=json.dumps(receipt).encode()
+            binding={'size':len(contents[member]),'sha256':port.hashlib.sha256(contents[member]).hexdigest()}
+            m['files'][member]=binding
+            m['provenance']['texture_label_hooks']['receipt']=binding
+            m['provenance']['native_pipeline']['texture_label']['receipt']=binding
         else:
             # Keep all outer hashes self-consistent: rejection must come from
             # the actual resource transform contract, not ZIP content hashing.
@@ -311,6 +323,7 @@ def test_player_optional_native_resource_and_receipt_mutants(export_fixture):
         bad=test.root/'player-bad.zip'
         with zipfile.ZipFile(bad,'w') as z:
             for n,b in contents.items():z.writestr(n,b)
-        reason = ('^native slice archive transform receipt mismatch: resource$'
-                  if change=='resource-hooks' else 'resource|game-data|content hash')
+        reason = {'resource-hooks':'^native slice archive transform receipt mismatch: resource$',
+                  'texture-label-hooks':'^texture-label archive transform/profile/chain mismatch$'}.get(
+                      change,'resource|game-data|content hash')
         with pytest.raises(ValueError,match=reason):port.verify_archive(bad)

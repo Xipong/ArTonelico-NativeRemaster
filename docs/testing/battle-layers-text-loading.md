@@ -137,6 +137,22 @@ decoder. Полные EE/VU/GIF очереди проверяются отдел
 деревьев, куба и корней из MP4 этому source-классу ещё требует живой
 трассы; кадровая привязка к recorded PLAYER/HD-pack SHA отсутствует.
 
+### Состав сборки и экспорт
+
+Два новых source seam включены и в точный список `valid_texture_label_hooks`
+сборщика: receipt должен содержать все десять ожидаемых PC и их исходные
+units. SOURCE/PLAYER export использует тот же validator. Старый список
+из восьми hooks, пропущенная точка, чужой unit и дополнительная точка
+отклоняются; проверка не заменена допуском подмножества.
+
+`test_native_slice_pipeline.py` проверяет настоящий producer через fresh
+и patch builder, затем SOURCE/PLAYER export и проверку архива. Отдельный
+архивный mutant удаляет два новых PC и согласованно пересчитывает все
+внешние хеши. Он должен отклоняться именно по semantic contract
+`texture-label archive transform/profile/chain mismatch`. Windows
+compiler/PE execution в этом стенде заменены fixture-границей: это
+проверка сборочного протокола, а не готовая Windows-сборка PLAYER.
+
 ## Русские подписи и проверка шрифта
 
 Добавлены семь точных экземпляров исходных строк карточек и экипировки.
@@ -246,11 +262,24 @@ python -B tests/run_portable.py --compiler clang++ --aot \
   --output /absolute/new/validation-directory
 ```
 
-Финальный прогон с заново построенным AOT дал 51 passed в 12 наборах,
+Целевой прогон с заново построенным AOT дал 51 passed в 12 наборах,
 0 failed/errors/skipped (`evidence/final-integrated-validation`). Два
-боевых набора decor/scene-side затем прошли на том же финальном receipt:
+боевых набора decor/scene-side затем прошли на том же receipt:
 общий результат — 53 passed в 14 наборах, без пропусков. Это число
 pytest-тестов; внутренние матрицы source/transport указаны выше отдельно.
+
+Изменение списка hooks в build driver требует нового AOT receipt.
+Сборочный и упаковочный протокол проверяется отдельным свежим прогоном:
+
+```sh
+python -B tests/run_portable.py --compiler clang++ --aot \
+  --suite test_native_slice_pipeline.py \
+  --output /absolute/new/build-validation-directory
+```
+
+Исторический retained-cache case требует отдельного замороженного
+Windows archive/toolchain. Его отсутствие явно отмечается как skip;
+новый сгенерированный код не выдаётся за исторический архив.
 
 GPU-runner запускается отдельно с настроенными `AT1_LINUX_WGPU_ROOT`
 и `VK_ICD_FILENAMES`, как в workflow, и существующим каталогом объектов:
