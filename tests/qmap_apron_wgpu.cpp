@@ -423,9 +423,11 @@ int apron_run(unsigned aw, unsigned ah) {
     for(unsigned i=0;i<tags;++i)draw_qmap_apron(state,{&original,1});
     count_recording_allocations=false;
     std::cout<<tags<<" Qmap tags: "<<tape_allocations<<" recording allocations >=4 KiB, "
-             <<tape_bytes<<" bytes requested\n";
+             <<tape_bytes<<" bytes requested\n"<<std::flush;
     need(tape_allocations<=32,"Qmap recording reallocated its whole tape at successive GIF boundaries");
     submit();
+    // The tape stress has no readback to wait for its last GPU work.
+    need(wgpuDevicePoll(g_device,true,nullptr),"complete final Qmap tape submission");
     need(apron_draws-prior_draws==tags*2 && apron_copies-prior_copies==tags,
          "Qmap tape growth did not keep every source tag's color/depth passes");
     return 0;
