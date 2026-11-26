@@ -8,6 +8,7 @@ acceptance; the historical platform/retail suites remain available separately.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import importlib.util
 import json
@@ -245,7 +246,8 @@ def generate_aot(directory: Path, compiler: str, elf: Path) -> dict:
     return receipt
 
 
-def run_suite(path: Path, output: Path, compiler: str, aot: dict, elf: Path) -> dict:
+def run_suite(path: Path, output: Path, compiler: str, aot: dict, elf: Path, *,
+              private_stage: bool = False) -> dict:
     name = path.name
     directory = output / path.stem
     driver = 'standalone' if name in STANDALONE else 'pytest'
@@ -275,7 +277,10 @@ def run_suite(path: Path, output: Path, compiler: str, aot: dict, elf: Path) -> 
         env = environment(directory, compiler)
         if aot.get('status') == 'passed':
             env.update(AT1_ELF=str(elf), AT1_GENERATED=str(output / 'aot/generated-raw'),
-                       AT1_PORTABLE_TEXT_STAGE=str(output / 'aot/text-stage'),
+                       # Generated raw units are read-only. Some suites build a
+                       # derived text stage; do not let concurrent writers share it.
+                       AT1_PORTABLE_TEXT_STAGE=str(directory / 'text-stage' if private_stage
+                                                   else output / 'aot/text-stage'),
                        AT1_AOT_RECEIPT=str(output / 'aot/receipt.json'),
                        AT1_SYSTEM_MENU_GENERATED=str(output / 'aot/generated-raw'))
         code, excerpt = run_command(command, env, SUITE_TIMEOUT, log, output, elf, cwd=ROOT)
@@ -340,6 +345,8 @@ def main() -> int:
     parser.add_argument('--output', type=Path, help='new directory for logs/receipts; default is a fresh temporary directory')
     parser.add_argument('--compiler', help='host C++20 compiler executable (default: clang++ or g++)')
     parser.add_argument('--suite', action='append', default=[], help='run one included test module; may repeat')
+    parser.add_argument('--jobs', type=int, choices=range(1, 9), default=1,
+                        help='maximum concurrent suites (default: 1)')
     parser.add_argument('--aot', action='store_true', help='also build the EE translator and regenerate from the exact retail ELF')
     parser.add_argument('--elf', type=Path, default=ROOT / 'game-data/boot.elf')
     parser.add_argument('--list', action='store_true', help='print selection and exclusions without running anything')
@@ -384,15 +391,34 @@ def main() -> int:
         report['aot'] = aot_report
         print('aot: ' + aot_report['status'], flush=True)
         save_summary(output, report)
-    for name, path in selected.items():
+    def timed_suite(path: Path) -> dict:
         began = time.monotonic()
-        entry = run_suite(path, output, compiler, report.get('aot', {}), elf)
+        entry = run_suite(path, output, compiler, report.get('aot', {}), elf,
+                          private_stage=args.jobs > 1)
         entry['elapsed_seconds'] = round(time.monotonic() - began, 3)
-        report['suites'].append(entry)
+        return entry
+
+    completed: dict[str, dict] = {}
+
+    def record(entry: dict) -> None:
+        name = entry['suite']
+        completed[name] = entry
+        # The coordinator owns checkpoints. Keep the report order stable even
+        # if workers finish in a different order or CI interrupts the run.
+        report['suites'] = [completed[name] for name in selected if name in completed]
         save_summary(output, report)
         detail = entry.get('failure_reason') or (f"{entry['tests']} tests, {entry['skipped']} skipped"
                                                if entry['driver'] == 'pytest' else 'standalone')
         print(f"{name}: {entry['status']} ({detail})", flush=True)
+
+    if args.jobs == 1:
+        for path in selected.values():
+            record(timed_suite(path))
+    else:
+        with ThreadPoolExecutor(max_workers=min(args.jobs, len(selected))) as pool:
+            futures = [pool.submit(timed_suite, path) for path in selected.values()]
+            for task in as_completed(futures):
+                record(task.result())
     report['totals'] = {key: sum(s.get(key, 0) for s in report['suites'])
                         for key in ('tests', 'failures', 'errors', 'skipped')}
     report['totals']['passed'] = report['totals']['tests'] - sum(
