@@ -1,6 +1,7 @@
 #pragma once
 // Native DDS image codec. No filesystem, resource identity, VRAM or renderer.
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -28,6 +29,23 @@ struct Layout {
     std::uint32_t width=0, height=0, format=0;
     std::size_t offset=128, bytes=0;
 };
+struct Format {
+    const char *name;
+    std::uint32_t fourcc, dxgi, block_extent, block_bytes, red_mask, blue_mask;
+};
+// Index is the existing native CPU/GPU format ID. One descriptor owns header
+// admission, mip sizing and diagnostics; decoding keeps its inline arithmetic.
+inline constexpr std::array<Format,6> format_dispatch{{
+    {"unsupported",0,0,0,0,0,0},
+    {"BC1",0x31545844,71,4,8,0,0},
+    {"BC2",0x33545844,74,4,16,0,0},
+    {"BC3",0x35545844,77,4,16,0,0},
+    {"RGBA8",0,28,1,4,0xff,0xff0000},
+    {"BGRA8",0,87,1,4,0xff0000,0xff},
+}};
+[[nodiscard]] inline constexpr const Format &format_info(std::uint32_t format) noexcept {
+    return format_dispatch[format<format_dispatch.size() ? format : 0];
+}
 // Both memory and file consumers admit the exact same envelope, including the
 // declared mip chain. Only the base level is consumed by the current renderer.
 inline Layout inspect(std::span<const std::uint8_t> b,std::size_t file_bytes) {
@@ -46,30 +64,35 @@ inline Layout inspect(std::span<const std::uint8_t> b,std::size_t file_bytes) {
     detail::require((!(flags&0x20000) || mips) && mips<=unsigned(std::bit_width(std::max(w,h))),"DDS mip count");
     Layout layout; layout.width=w; layout.height=h;
     const auto fourcc=detail::u32(b,84);
-    if (compressed_flags && fourcc==0x31545844) layout.format=1;
-    else if (compressed_flags && fourcc==0x33545844) layout.format=2;
-    else if (compressed_flags && fourcc==0x35545844) layout.format=3;
-    else if (compressed_flags && fourcc==0x30315844) {
+    const auto select=[&](auto matches) {
+        for (std::uint32_t id=1; id<format_dispatch.size(); ++id)
+            if (matches(format_dispatch[id])) return id;
+        return 0u;
+    };
+    if (compressed_flags && fourcc==0x30315844) {
         detail::require(b.size()>=148 && detail::u32(b,132)==3 && detail::u32(b,136)==0 && detail::u32(b,140)==1 && detail::u32(b,144)<=1,"unsupported DX10 shape/alpha");
         const auto fmt=detail::u32(b,128);
         // Explicit sRGB/premultiplied/typeless input is not silently converted.
-        layout.format=fmt==71 ? 1 : fmt==74 ? 2 : fmt==77 ? 3 : fmt==28 ? 4 : fmt==87 ? 5 : 0; layout.offset=148;
-    }
-    else if (detail::u32(b,80)==0x41 && fourcc==0 && detail::u32(b,88)==32 &&
+        layout.format=select([&](const Format &f){return f.dxgi==fmt;});
+        layout.offset=148;
+    } else if (compressed_flags) {
+        layout.format=select([&](const Format &f){return f.fourcc && f.fourcc==fourcc;});
+    } else if (detail::u32(b,80)==0x41 && fourcc==0 && detail::u32(b,88)==32 &&
              detail::u32(b,96)==0xff00 && detail::u32(b,104)==0xff000000) {
-        if (detail::u32(b,92)==0xff && detail::u32(b,100)==0xff0000) layout.format=4;
-        else if (detail::u32(b,92)==0xff0000 && detail::u32(b,100)==0xff) layout.format=5;
+        const auto red=detail::u32(b,92), blue=detail::u32(b,100);
+        layout.format=select([&](const Format &f){return f.block_extent==1 && f.red_mask==red && f.blue_mask==blue;});
     }
     detail::require(layout.format!=0,"unsupported DDS compression/color space");
-    const bool raw=layout.format>=4;
+    const auto &format=format_info(layout.format);
+    const bool raw=format.block_extent==1;
     // Only tightly packed, explicit 32-bit RGBA/BGRA UNORM. Do not guess row
     // padding, implicit alpha, typeless or sRGB interpretation.
     detail::require(!raw || ((flags&8) && !(flags&0x80000) && detail::u32(b,20)==w*4),"DDS raw row pitch");
-    const auto stride=layout.format==1 ? 8u : 16u;
     std::size_t total=layout.offset;
     std::uint32_t mw=w,mh=h;
     for (std::uint32_t i=0;i<std::max(1u,mips);++i) {
-        const auto n=raw ? std::size_t(mw)*mh*4 : std::size_t((mw+3)/4)*((mh+3)/4)*stride;
+        const auto block=format.block_extent;
+        const auto n=std::size_t((mw+block-1)/block)*((mh+block-1)/block)*format.block_bytes;
         if (!i) layout.bytes=n;
         detail::require(i==0 || mw>1 || mh>1 || i+1==mips,"excess mip levels");
         total+=n; mw=std::max(1u,mw>>1); mh=std::max(1u,mh>>1);

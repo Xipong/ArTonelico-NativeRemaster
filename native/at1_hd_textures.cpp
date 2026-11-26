@@ -986,7 +986,7 @@ bool Consumer::finish_intake(Cached &entry, const OverrideSource &source, Intake
     ++stats_.load;
     if (stats_.load<=16)
         std::fprintf(stderr,"[native-hd] load key=%s size=%ux%u format=%s layer=%s\n",source.key.c_str(),entry.image->width,entry.image->height,
-                     (entry.image->format==1 ? "BC1" : entry.image->format==2 ? "BC2" : entry.image->format==3 ? "BC3" : entry.image->format==4 ? "RGBA8" : "BGRA8"),
+                     dds::format_info(entry.image->format).name,
                      override_layer_name(source.layer));
     return true;
 }
