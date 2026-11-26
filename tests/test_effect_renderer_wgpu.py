@@ -29,9 +29,7 @@ def test_effect_renderer_warmup(tmp_path):
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)
     env = {**os.environ, 'XDG_RUNTIME_DIR': str(runtime), 'XDG_CACHE_HOME': str(tmp_path / 'cache')}
-    env.pop('AT1_EFFECT_VERTEX_STREAM', None)
-    subprocess.run([binary, '1'], check=True, timeout=60, env=env)  # normal PLAYER policy
-    subprocess.run([binary, '0'], check=True, timeout=60, env={**env, 'AT1_EFFECT_VERTEX_STREAM': '0'})
+    subprocess.run([binary], check=True, timeout=60, env=env)
 
 
 def test_mode5_retail_recipe_vulkan(tmp_path):

@@ -695,8 +695,6 @@ bool rasterize_russian(char32_t c,const NativeFontConfig &font,Tile &out,std::st
     if(russian_index(c)<0&&!(c==U' '&&metrics)){out.fill(0);error="not one of the 66 Russian letters";return false;}
     return rasterize_glyph(c,font,out,error,metrics,0);
 }
-bool rasterize_russian(char32_t c,Tile &out,std::string &error){return rasterize_russian(c,NativeFontConfig{{},"Arial",400,22,20},out,error);}
-
 bool configure(const std::filesystem::path &package,std::span<const std::uint8_t> elf,const SourceReader &rpk,Mode mode,
                const NativeFontConfig &font,std::string &error,const std::filesystem::path &edit_path) {
     error.clear();if(attempted){error="configure is cold-boot/process-once; hot toggle refused";return false;}attempted=true;

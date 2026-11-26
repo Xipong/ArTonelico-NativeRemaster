@@ -443,7 +443,7 @@ void exercise_straight_sampling(WGPUDevice device,WGPUQueue queue) {
     wgpuCommandEncoderRelease(darken);
 }
 
-void exercise_vertex_stream(WGPUDevice device,WGPUQueue queue,bool streaming) {
+void exercise_vertex_stream(WGPUDevice device,WGPUQueue queue) {
     gpu::EffectRenderer renderer;
     gpu::Painter clear;
     assert(renderer.init(device,queue,gpu::NearDepth::large));
@@ -479,10 +479,8 @@ void exercise_vertex_stream(WGPUDevice device,WGPUQueue queue,bool streaming) {
     assert(retained && early);
     const auto old=begin(), concurrent=begin();
     assert(renderer.record(old,*early) && renderer.record(concurrent,*early));
-    if (streaming) {
-        assert(writes.size()==2 && bindings.size()==2);
-        assert(bindings[0]==writes[1] && bindings[1]==writes[1] && writes[1].offset==quad_bytes);
-    }
+    assert(writes.size()==2 && bindings.size()==2);
+    assert(bindings[0]==writes[1] && bindings[1]==writes[1] && writes[1].offset==quad_bytes);
     auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
     from.texture=color.texture; to.texture=snapshot.texture;
     const WGPUExtent3D area{side,side,1};
@@ -504,25 +502,23 @@ void exercise_vertex_stream(WGPUDevice device,WGPUQueue queue,bool streaming) {
         if (i==2) later_writes.count_down();
     }
     submitter.join();
-    assert(dedicated==(streaming ? 0u : count) && pages==(streaming ? 2u : 0u));
-    if (streaming) {
-        assert(writes.size()==count);
-        const auto page_size=wgpuBufferGetSize(writes.front().buffer);
-        assert(page_size==64*1024);
-        const auto per_page=page_size/quad_bytes;
-        assert(writes.front().buffer!=writes.back().buffer);
-        for (unsigned i=0;i<count;++i) {
-            const VertexRange expected{i<per_page ? writes.front().buffer : writes.back().buffer,
-                                       (i%per_page)*quad_bytes,quad_bytes};
-            assert(writes[i]==expected);
-        }
-    } else assert(writes.empty());
+    assert(dedicated==0 && pages==2);
+    assert(writes.size()==count);
+    const auto page_size=wgpuBufferGetSize(writes.front().buffer);
+    assert(page_size==64*1024);
+    const auto per_page=page_size/quad_bytes;
+    assert(writes.front().buffer!=writes.back().buffer);
+    for (unsigned i=0;i<count;++i) {
+        const VertexRange expected{i<per_page ? writes.front().buffer : writes.back().buffer,
+                                   (i%per_page)*quad_bytes,quad_bytes};
+        assert(writes[i]==expected);
+    }
     std::cout<<"300 small recordings: "<<pages<<" streaming pages, "<<dedicated<<" dedicated vertex buffers\n";
     const auto batch=begin();
     const std::array ordered{retained.get(),last.get()};
     const auto before=render_passes;
     assert(renderer.record_batch(batch,ordered) && render_passes-before==1);
-    if (streaming) assert(bindings.size()==4 && bindings[2]==writes.front() && bindings[3]==writes.back());
+    assert(bindings.size()==4 && bindings[2]==writes.front() && bindings[3]==writes.back());
 
     // A new generation cannot record old handles, but may coexist with
     // previously encoded work, including after its CPU owners are released.
@@ -532,17 +528,17 @@ void exercise_vertex_stream(WGPUDevice device,WGPUQueue queue,bool streaming) {
     assert(!renderer.record(fresh,*retained) && !renderer.record_batch(fresh,ordered));
     retained.reset();
     last.reset();
-    reject_next_page=streaming;
+    reject_next_page=true;
     const auto fallback=renderer.prepare(left,target,{});
-    assert(fallback && !reject_next_page && dedicated==(streaming ? 1u : count+1));
+    assert(fallback && !reject_next_page && dedicated==1);
     assert(renderer.record(fresh,*fallback));
     const auto next=renderer.prepare(right,target,{});
-    assert(next && pages==(streaming ? 3u : 0u) && renderer.record(fresh,*next));
+    assert(next && pages==3 && renderer.record(fresh,*next));
 
     auto large=left;
     large.passes.assign(35,left.passes.front()); // 8,400 bytes: exceeds the small-recording budget
     const auto oversize=renderer.prepare(large,target,{});
-    assert(oversize && dedicated==(streaming ? 2u : count+3) && pages==(streaming ? 3u : 0u));
+    assert(oversize && dedicated==2 && pages==3);
     const auto large_encoder=begin();
     assert(renderer.record(large_encoder,*oversize));
 
@@ -555,8 +551,7 @@ void exercise_vertex_stream(WGPUDevice device,WGPUQueue queue,bool streaming) {
 }
 } // namespace
 
-int main(int argc,char **argv) {
-    assert(argc==2);
+int main() {
     const auto instance=wgpuCreateInstance(nullptr); assert(instance);
     WGPUAdapter adapter{};
     auto options=WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
@@ -597,7 +592,7 @@ int main(int argc,char **argv) {
     exercise_recording_batch(device,queue);
     exercise_straight_sampling(device,queue);
     exercise_world_aperture(device,queue);
-    exercise_vertex_stream(device,queue,std::string_view(argv[1])=="1");
+    exercise_vertex_stream(device,queue);
     wgpuDevicePoll(device,true,nullptr);
     assert(!errors.load());
     wgpuQueueRelease(queue); wgpuDeviceRelease(device); wgpuAdapterRelease(adapter); wgpuInstanceRelease(instance);

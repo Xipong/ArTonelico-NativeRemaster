@@ -16,12 +16,15 @@ from game_source_bindings import ElfImage
 
 
 def test_native_item_effects(tmp_path, monkeypatch):
-    source = os.environ.get('AT1_SYSTEM_MENU_GENERATED')
+    source = os.environ.get('AT1_SYSTEM_MENU_GENERATED') or os.environ.get('AT1_GENERATED')
     if not source:
-        pytest.skip('set AT1_SYSTEM_MENU_GENERATED to the pinned retail text stage')
+        pytest.skip('set AT1_GENERATED to the pinned retail AOT')
     elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
     monkeypatch.setenv('AT1_ELF', str(elf))
     source = Path(source)
+    monkeypatch.setenv('AT1_SYSTEM_MENU_GENERATED', str(source))
+    assert (ROOT / 'native/at1_item_effects.hpp').read_bytes() == (
+        ROOT / 'upstream/runtime/runtime/include/at1_item_effects.hpp').read_bytes()
     files = {name: (source / name).read_bytes() for name, *_ in hooks.ITEM_EFFECT_BODIES}
     image = ElfImage(elf.read_bytes())
     hooks.validate_item_effects(files, image)

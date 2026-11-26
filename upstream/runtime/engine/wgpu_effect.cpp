@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <cstring>
 
 namespace at1::wgpu_scene {
@@ -317,7 +316,6 @@ struct EffectRenderer::Storage {
     WGPUQueue queue{};
     NearDepth depth{};
     Interpolation interpolation{};
-    bool stream_vertices{};
     WGPUBuffer vertex_page{};
     std::uint64_t vertex_tail{};
     std::array<std::unique_ptr<Surface>,8> surfaces;
@@ -329,7 +327,7 @@ struct EffectRenderer::Storage {
     WGPUBuffer stream(std::span<const Vertex> vertices, std::uint64_t max_buffer_size,
                       std::uint64_t &offset) {
         const auto size=vertices.size_bytes();
-        if (!stream_vertices || size>small_recording_bytes || max_buffer_size<vertex_page_bytes) return {};
+        if (size>small_recording_bytes || max_buffer_size<vertex_page_bytes) return {};
         if (!vertex_page || size>vertex_page_bytes-vertex_tail) {
             auto desc=WGPU_BUFFER_DESCRIPTOR_INIT;
             desc.size=vertex_page_bytes;
@@ -459,11 +457,6 @@ bool EffectRenderer::init(WGPUDevice device,WGPUQueue queue,NearDepth depth,Inte
     next->queue=queue;
     next->depth=depth;
     next->interpolation=interpolation;
-    // Small recordings use a fresh range in an append-only vertex page.
-    // Keep an explicit opt-out for A/B; large or refused allocations still
-    // use a separate mapped buffer without changing the recorded draws.
-    const char *stream=std::getenv("AT1_EFFECT_VERTEX_STREAM");
-    next->stream_vertices=!stream || std::strcmp(stream,"0")!=0;
     storage_=std::move(next);
     return true;
 }

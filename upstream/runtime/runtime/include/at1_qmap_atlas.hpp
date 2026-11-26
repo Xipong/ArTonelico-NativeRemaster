@@ -41,6 +41,24 @@ inline void written_quad(const Cpu &c) noexcept {
     atlas_dma::stage(at,std::span<const std::uint8_t,atlas_dma::quad_bytes>(ram+at,atlas_dma::quad_bytes),cell);
 }
 
+struct FlatShading {
+    std::uint32_t rgba, fog_color;
+    std::uint8_t fog;
+};
+
+// The source writer packs the low byte of each RGBA word at sp+224.
+// Capture those prepared values, including tint and opacity. A later lighting
+// callback can still replace them, so that path retains its original owner.
+inline std::optional<FlatShading> flat_shading(unsigned sp, unsigned data) noexcept {
+    const auto *ram = PS2_RAM;
+    if (atlas_dma::word<std::uint32_t>(ram+0x58eba8) || ram[0xd10de0+19] || ram[0xd10de0+51])
+        return {};
+    std::uint32_t rgba = 0;
+    for (unsigned i=0; i<4; ++i) rgba |= std::uint32_t(ram[sp+224+4*i]) << (8*i);
+    return FlatShading{rgba, std::uint32_t(ram[data+69]) | (std::uint32_t(ram[data+70]) << 8) |
+                      (std::uint32_t(ram[data+71]) << 16), ram[data+72]};
+}
+
 namespace right_panel {
 // Capture only authored geometry and the live material selector. The ordered
 // PC painter, not this producer, owns texture reads and the open color/depth.
@@ -180,20 +198,15 @@ inline std::optional<Capture> capture(const Cpu &c, bool wide16x9) noexcept {
 
     const auto bank_index = get(display+64), bank = get(display+4), cursor = get(display);
     const auto qwc = get(display+48);
+    // A culled first tile owns offset zero without emitting guest bytes.
+    // It remains inert until an authenticated DMA submits this same bank.
     if (bank_index > 1 || bank != kScratchpadBase+bank_index*atlas_dma::bank_bytes ||
-        !qwc || qwc >= atlas_dma::bank_bytes/16 || cursor != bank+qwc*16 ||
+        qwc >= atlas_dma::bank_bytes/16 || cursor != bank+qwc*16 ||
         word<std::int32_t>(ram+display+100) < 0) return {};
 
-    // The original kind-1 writer sources RGBA from these PACKED lanes. Its
-    // fog callback and two dynamic light slots can change the flat fog data.
-    if (get(0x58eba8) || ram[0xd10de0+19] || ram[0xd10de0+51]) return {};
-    for (unsigned i=0; i<4; ++i)
-        if (ram[sp+224+4*i] != 128) return {};
-
-    const auto fog = ram[data+72];
-    const auto rgb = std::uint32_t(ram[data+69]) | (std::uint32_t(ram[data+70]) << 8) |
-                     (std::uint32_t(ram[data+71]) << 16);
-    Capture result{{{},tex0,cursor-bank,context,rgb,fog},display,bank};
+    const auto shading = flat_shading(sp,data);
+    if (!shading) return {};
+    Capture result{{{},tex0,cursor-bank,context,shading->fog_color,shading->fog,shading->rgba},display,bank};
     auto &vertices = result.quad.strip;
     std::uint32_t xmin = 65535, xmax = 0, ymin = 65535, ymax = 0;
     for (unsigned i=0; i<vertices.size(); ++i) {
@@ -236,11 +249,13 @@ inline std::optional<Capture> capture(const Cpu &c, bool wide16x9) noexcept {
 
 inline void stage_side(const Cpu &cpu, bool wide16x9) noexcept {
     if (!atlas_dma::side_consumer) return;
-    if (const auto quad = right_panel::capture(cpu,wide16x9)) {
+    if (const auto field = field_side::capture(cpu,wide16x9)) {
+        atlas_dma::sides::stage(field->display,field->bank,field->quad);
+    } else if (const auto quad = right_panel::capture(cpu,wide16x9)) {
+        // Preserve the live-validated D007 fallback when the generic source
+        // cannot prove its shading. Do not widen this exact-record scope.
         atlas_dma::sides::stage(quad->display,quad->bank,
             {quad->strip,quad->tex0,quad->cursor-quad->bank,quad->context});
-    } else if (const auto field = field_side::capture(cpu,wide16x9)) {
-        atlas_dma::sides::stage(field->display,field->bank,field->quad);
     }
 }
 }

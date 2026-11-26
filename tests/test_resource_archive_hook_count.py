@@ -29,7 +29,8 @@ def producer_hooks():
     context = {
         'model_resource': SimpleNamespace(SITES=literal(tree('instrument_model_resource_units.py'), 'SITES')),
         'SCENE_QUERIES': literal(tree('instrument_scene_units.py'), 'SCENE_QUERIES'),
-        'STRLEN_LOOPS': literal(module, 'STRLEN_LOOPS'),
+        'STRLEN_CONTINUATIONS': literal(module, 'STRLEN_CONTINUATIONS'),
+        'MEMSET_CONTINUATIONS': literal(module, 'MEMSET_CONTINUATIONS'),
         'EVENT_VM_BODIES': literal(module, 'EVENT_VM_BODIES'),
         'ITEM_EFFECT_HOOKS': literal(module, 'ITEM_EFFECT_HOOKS'),
         'LOADER': json.loads((ROOT / 'config/native-resource-profile.json').read_text())['loader'],
@@ -78,7 +79,7 @@ def test_actual_producer_count_matches_player_verifier():
     assert rejects(current, archived_slice_files=())
 
 
-def test_historical_base_roster_requires_absence_of_campaign_slice_headers():
+def test_base_roster_requires_absence_of_optional_campaign_slice_headers():
     archived = receipt()
     for key in ('00195D4C', '00195DA0', '00194FD0', '00195040', '00184FF4', '0031ABE0', '00327DA0', '0015C724', '0015C72C', '0015CAB8'):
         del archived['hooks'][key]

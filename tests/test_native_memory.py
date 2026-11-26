@@ -24,9 +24,17 @@ def test_native_memset_actual_aot_and_production_binding(tmp_path):
     original = (raw / hooks.STRINGS_OWNER).read_text()
     native = (output / hooks.STRINGS_OWNER).read_text()
     inverse = native.removeprefix('#include "at1_native_strings.hpp"\n#include "at1_native_memory.hpp"\n')
-    inverse = inverse.replace('    ps2::at1_native_memory::fill_blocks(c);\n', '')
-    for stride in hooks.STRLEN_LOOPS.values():
-        inverse = inverse.replace(f'    ps2::at1_native_strings::skip_nonzero(c, {stride}u);\n', '')
+    owned = hooks.block(inverse, 0x3d5b7c, 0x3d5c40)
+    assert owned.count('ps2::at1_native_memory::fill(c,') == len(hooks.MEMSET_CONTINUATIONS)
+    assert 'st128(' not in owned and 'st64(' not in owned and 'st8(' not in owned
+    for pc, (_, name) in hooks.MEMSET_CONTINUATIONS.items():
+        assert owned.count(f'L_{pc:08X}:\n') == 1
+        assert f'Continuation::{name}' in owned
+        assert f'{pc:08X}' in receipt['hooks']
+    inverse = inverse.replace(owned, hooks.block(original, 0x3d5b7c, 0x3d5c40))
+    # The string leaf has its own independent native-owner differential.
+    inverse = inverse.replace(hooks.block(inverse, 0x3d7064, 0x3d71a0),
+                              hooks.block(original, 0x3d7064, 0x3d71a0))
     assert inverse == original
     # The unchanged production owners pin this leaf and the staged sources.
     import build_windows as build
@@ -43,7 +51,10 @@ def test_native_memset_actual_aot_and_production_binding(tmp_path):
     files = hooks.read_inputs(raw)
     bad = dict(files)
     bad[hooks.STRINGS_OWNER] = original.replace('L_003D5BB8:\n', 'L_003D5BB8:\n    c.budget -= 1;\n', 1).encode()
-    for candidate in (bad, hooks.read_inputs(output)):
+    wrong_entry = dict(files)
+    wrong_entry[hooks.STRINGS_OWNER] = original.replace(
+        'case 160u: goto L_003D5BDC;', 'case 160u: goto L_003D5BB8;', 1).encode()
+    for candidate in (bad, wrong_entry, hooks.read_inputs(output)):
         try:
             hooks.validate(candidate, elf)
         except ValueError:
@@ -57,7 +68,7 @@ def test_native_memset_actual_aot_and_production_binding(tmp_path):
     header = ''
     for name, text in (('original_aot', original), ('native_aot', native)):
         body = hooks.block(text, 0x3d5b7c, 0x3d5c40)
-        body = body.replace('ps2::at1_native_memory::fill_blocks(c)', 'ps2::fill(c)')
+        body = body.replace('ps2::at1_native_memory::fill(c,', 'ps2::fill(c,')
         header += 'namespace ' + name + '{' + declarations + body + '}}\n'
     (tmp_path / 'native_memory_aot.inc').write_text(header)
     binary = tmp_path / 'native-memory'
@@ -74,7 +85,9 @@ def test_native_memset_actual_aot_and_production_binding(tmp_path):
     run = subprocess.run([str(binary), str(elf)], text=True, capture_output=True, timeout=90)
     assert run.returncode == 0, run.stdout + run.stderr
     result = json.loads(run.stdout)
-    assert result['cases'] == 289 and result['native_chunks'] > 1000
+    assert result['cases'] >= 289 and result['native_entries'] >= result['cases']
+    assert result['routed_cases'] >= 40 and result['ordered_effects_equal']
+    assert result['serialized_continuations_equal']
     # A wrong instruction charge must fail the full CPU differential, not build.
     mutant = tmp_path / 'wrong-cost.cpp'
     mutant.write_text((ROOT / 'native/at1_native_memory.cpp').read_text().replace('chunks*7', 'chunks*6'))
@@ -87,4 +100,5 @@ def test_native_memset_actual_aot_and_production_binding(tmp_path):
     assert red.returncode == 1 and 'memory check' in red.stderr, red.stdout + red.stderr
     result.update(aot_sha256=hooks.MEMSET_AOT_SHA256, elf_leaf_sha256=hooks.MEMSET_ELF_SHA256,
                   production_hook_count=len(receipt['hooks']), red_wrong_cost_exit=red.returncode)
-    Path(os.environ['AGENT_OUT_DIR'], 'native-memory.json').write_text(json.dumps(result) + '\n')
+    if output_dir := os.environ.get('AGENT_OUT_DIR'):
+        Path(output_dir, 'native-memory.json').write_text(json.dumps(result) + '\n')

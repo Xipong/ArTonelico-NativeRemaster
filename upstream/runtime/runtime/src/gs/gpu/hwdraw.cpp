@@ -451,6 +451,8 @@ struct Run {
     Look look;
     bool native_effect = false;
     std::uint32_t scissor[4] = {};
+    // Split fixed-shape draws use vertices / shapes. Only the general
+    // recorder needs a list because it can mix triangles and quads.
     std::vector<std::uint8_t> counts;
 };
 
@@ -1161,27 +1163,33 @@ struct SceneMirrorBatch {
 // Horizontal runs, then matching vertical runs. Each merge is an exact
 // rectangle union; an L shape or a hole must retain the untouched native RGB.
 // Sorting also makes row-major and column-major tile producers equivalent.
-void scene_merge_upload_regions(std::vector<Rect> &regions) {
+std::size_t scene_merge_regions(std::span<Rect> regions) {
+    auto count = regions.size();
     const auto merge = [&](bool vertical) {
         const auto start = [=](const Rect &r) { return vertical ? r.y0 : r.x0; };
         const auto end = [=](const Rect &r) { return vertical ? r.y1 : r.x1; };
         const auto low = [=](const Rect &r) { return vertical ? r.x0 : r.y0; };
         const auto high = [=](const Rect &r) { return vertical ? r.x1 : r.y1; };
-        std::sort(regions.begin(), regions.end(), [&](const Rect &a, const Rect &b) {
+        std::sort(regions.begin(), regions.begin()+count, [&](const Rect &a, const Rect &b) {
             if (low(a) != low(b)) return low(a) < low(b);
             if (high(a) != high(b)) return high(a) < high(b);
             return start(a) < start(b);
         });
         std::size_t out = 0;
-        for (const auto r : regions) {
+        for (const auto r : regions.first(count)) {
             if (out && low(regions[out-1]) == low(r) && high(regions[out-1]) == high(r) &&
                 start(r) <= end(regions[out-1]) + 1) regions[out-1] = unite(regions[out-1], r);
             else regions[out++] = r;
         }
-        regions.resize(out);
+        count = out;
     };
     merge(false);
     merge(true);
+    return count;
+}
+
+void scene_merge_upload_regions(std::vector<Rect> &regions) {
+    regions.resize(scene_merge_regions(regions));
 }
 
 LOp &push_op(LOp::Kind kind, Gen *g) {
@@ -2030,13 +2038,11 @@ bool owned_sprites(const SceneBatch &b, std::uint32_t image, std::uint32_t param
         !pipelines_ok(look, {b.frame,LV.at,0,0,b.fbp}) || !ensure_owned_target(true)) return false;
     // Reserve the entire recording before appending any command. One run,
     // one setup, at most one import and one export for all ordered sprites.
-    Run staged;
     try {
         LV.vertices.reserve(LV.vertices.size()+6u*b.prim_count);
         LV.setups.reserve(LV.setups.size()+kHwSetup);
         LV.runs.reserve(LV.runs.size()+1);
         LV.ops.reserve(LV.ops.size()+3);
-        if (split_draws(look)) staged.counts.assign(b.prim_count,6);
     } catch (const std::bad_alloc &) { return false; }
     const auto si = static_cast<std::uint32_t>(LV.setups.size()/kHwSetup);
     LV.setups.resize(LV.setups.size()+kHwSetup,0);
@@ -2055,7 +2061,7 @@ bool owned_sprites(const SceneBatch &b, std::uint32_t image, std::uint32_t param
     draw.run_first = static_cast<std::uint32_t>(LV.runs.size());
     draw.run_count = 1;
     draw.clear = !load_color;
-    auto &run = LV.runs.emplace_back(std::move(staged));
+    auto &run = LV.runs.emplace_back();
     run.first_vertex = static_cast<std::uint32_t>(LV.vertices.size());
     run.look = look;
     const auto n = LV.ctx.scale;
@@ -2448,7 +2454,6 @@ static bool append_fringe(const FringeCandidate &c, const Look &look) {
         !fringe_pipelines_ready(look)) return false;
     Run run;
     try {
-        run.counts.push_back(6);
         LV.setups.reserve(LV.setups.size()+kHwSetup);
         LV.vertices.reserve(LV.vertices.size()+6);
         LV.runs.reserve(LV.runs.size()+1);
@@ -2475,17 +2480,28 @@ static bool append_fringe(const FringeCandidate &c, const Look &look) {
     return true;
 }
 
+template<class T>
+static void reserve_apron_tape(std::vector<T> &tape, std::size_t needed) {
+    const auto cap = tape.capacity();
+    if (cap >= needed) return;
+    // Each original GIF boundary must be recorded separately. Keep reserve
+    // atomic for admission, but don't recopy the whole tape for each tag.
+    const auto grown = cap + std::min(cap/2, tape.max_size()-cap);
+    if (grown > needed) {
+        try { tape.reserve(grown); return; }
+        catch (const std::bad_alloc &) { /* retry only the required space */ }
+    }
+    tape.reserve(needed);
+}
+
 unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t command, std::uint64_t frame) {
     using namespace live;
     if (quads.empty() || quads.size() > kSceneSideQuadLimit || !SC.widescreen ||
         SC.logical_w != 640 || SC.logical_h != 448 || LV.ctx.scale != 1 ||
-        (!LV.ops.empty() && LV.ops.back().after > command)) return 0;
-    const auto &target = quads.front().setup;
-    if (target[3] != 1u || target[6] != 0x3au ||
-        !scene_attachment_for_buffers({target[1],target[2],target[3]},target[5],target[6]).generation) return 0;
+        (!LV.ops.empty() && LV.ops.back().after > command) || !scene_attachment().generation) return 0;
 
     auto &gen = *SC.gen;
-    struct Paint { const SceneSideQuad *quad; Run run; };
+    struct Paint { const SceneSideQuad *quad; Run run; Rect bounds; };
     std::array<Paint, kSceneSideQuadLimit> paints;
     unsigned count = 0;
     const auto left = scene_x_edge(0.0f);
@@ -2500,7 +2516,11 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
         const bool t8h = s[14] == 0x1bu && (size128 || size256);
         const bool t4hl = s[14] == 0x24u && size256;
         constexpr unsigned flags = 2u|4u|8u|16u|64u|512u|2048u|8192u|16384u|32768u;
-        if (fringe_target_of(s.data()) != fringe_target_of(target.data()) || s[0] != flags || s[4] ||
+        // The open color/depth pair is authoritative, not the first source
+        // record: either GS context may contain an unrelated offscreen draw.
+        if (s[3] != 1u || s[6] != 0x3au ||
+            !scene_attachment_for_buffers({s[1],s[2],s[3]},s[5],s[6]).generation ||
+            s[0] != flags || s[4] ||
             s[7] != (5u | 1u<<4 | 2u<<8 | 0x44u<<12 | 5u<<24) || s[8] != 64u || s[10] != (639u<<16) ||
             s[11] != (447u<<16) || s[12] >= 16384 || !(t8 || t8h || t4hl) ||
             s[16] || s[17] || q.cbp >= 16384u) continue;
@@ -2559,6 +2579,7 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
         p.run.scissor[2] = x1-x0; p.run.scissor[3] = y1-y0;
         p.run.vertices = 6;
         p.run.shapes = 1;
+        p.bounds = {int(x0),int(y0),int(x1)-1,int(y1)-1};
     }
     if (!count || LV.setups.size()/kHwSetup > 0x7fffffffu-count || LV.vertices.size() > UINT32_MAX-6u*count ||
         LV.runs.size() > UINT32_MAX-count) return 0;
@@ -2569,36 +2590,55 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
     }
     if (!gen.shadow || !gen.shadow_view) return 0;
     try {
-        LV.setups.reserve(LV.setups.size()+count*kHwSetup);
-        LV.vertices.reserve(LV.vertices.size()+count*6);
-        LV.runs.reserve(LV.runs.size()+count);
-        LV.ops.reserve(LV.ops.size()+count*2);
-        // The two non-overlapping triangles are one color/depth unit.
-        for (auto &p : std::span(paints).first(count)) p.run.counts.push_back(6);
+        reserve_apron_tape(LV.setups,LV.setups.size()+count*kHwSetup);
+        reserve_apron_tape(LV.vertices,LV.vertices.size()+count*6);
+        reserve_apron_tape(LV.runs,LV.runs.size()+count);
+        reserve_apron_tape(LV.ops,LV.ops.size()+count*2);
     } catch (const std::bad_alloc &) { return 0; }
 
     scene_position(command);
     SC.feedback_apron = {}; // the native draw is a color/depth ordering barrier
-    for (auto &p : std::span(paints).first(count)) {
-        const auto si = static_cast<std::uint32_t>(LV.setups.size()/kHwSetup);
-        LV.setups.resize(LV.setups.size()+kHwSetup,0);
-        auto *w = LV.setups.data()+std::size_t(si)*kHwSetup;
-        std::copy(p.quad->setup.begin(),p.quad->setup.end(),w);
-        w[22] = 0; // the only palette source is the ordered CT32 VRAM view
-        w[41] = 128u;
-        w[44] = p.quad->cbp;
-        p.run.first_vertex = static_cast<std::uint32_t>(LV.vertices.size());
-        for (const auto i : {0u,1u,2u,1u,2u,3u}) {
-            const auto &v = p.quad->strip[i];
-            corner(LV.vertices,scene_project_x(v.x),v.y,v.z,0x80808080u,float(v.u16),float(v.v16),1.f,float(p.quad->fog),si);
+    for (unsigned first=0; first<count;) {
+        unsigned end=first+1;
+        while (end<count && std::none_of(paints.begin()+first,paints.begin()+end,
+                [&](const Paint &p) { return inter(p.bounds,paints[end].bounds); })) ++end;
+
+        // BMODE4 reads only the destination pixel at fragment XY. Disjoint
+        // physical scissors bound both color and depth, so these snapshots
+        // may precede the whole group without borrowing an earlier quad's
+        // writes. Keep every draw/material in order; any overlap starts a
+        // fresh group. Original uploads/commands cannot enter this invocation.
+        std::array<Rect,kSceneSideQuadLimit> regions;
+        const auto run_first = static_cast<std::uint32_t>(LV.runs.size());
+        for (unsigned at=first; at<end; ++at) {
+            auto &p = paints[at];
+            regions[at-first] = p.bounds;
+            const auto si = static_cast<std::uint32_t>(LV.setups.size()/kHwSetup);
+            LV.setups.resize(LV.setups.size()+kHwSetup,0);
+            auto *w = LV.setups.data()+std::size_t(si)*kHwSetup;
+            std::copy(p.quad->setup.begin(),p.quad->setup.end(),w);
+            w[22] = 0; // the only palette source is the ordered CT32 VRAM view
+            w[41] = 128u;
+            w[44] = p.quad->cbp;
+            p.run.first_vertex = static_cast<std::uint32_t>(LV.vertices.size());
+            for (const auto i : {0u,1u,2u,1u,2u,3u}) {
+                const auto &v = p.quad->strip[i];
+                corner(LV.vertices,scene_project_x(v.x),v.y,v.z,p.quad->rgba,float(v.u16),float(v.v16),1.f,float(p.quad->fog),si);
+            }
+            LV.runs.push_back(std::move(p.run));
         }
-        auto &copy = push_op(LOp::Copy,&gen);
-        std::copy_n(p.run.scissor,4,copy.rect);
+        // Exact unions only: fewer copy commands, the same copied pixels.
+        const auto copies = scene_merge_regions(std::span(regions).first(end-first));
+        for (const auto &r : std::span(regions).first(copies)) {
+            auto &copy = push_op(LOp::Copy,&gen);
+            copy.rect[0]=r.x0; copy.rect[1]=r.y0;
+            copy.rect[2]=r.x1-r.x0+1; copy.rect[3]=r.y1-r.y0+1;
+        }
         auto &draw = push_op(LOp::Draw,&gen);
         draw.src = &gen;
-        draw.run_first = static_cast<std::uint32_t>(LV.runs.size());
-        draw.run_count = 1;
-        LV.runs.push_back(std::move(p.run));
+        draw.run_first = run_first;
+        draw.run_count = end-first;
+        first=end;
     }
     return count;
 }
@@ -3196,11 +3236,12 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         if ((r[1]&255u)>=2) scene_discrete_target_edges(vertex_begin,SC.width,SC.height,SC.logical_w,SC.logical_h);
         Run &run = LV.runs.back();
         const auto count = triangle ? 3u : 6u;
+        const bool split = split_draws(run.look);
         // Split discrete cells into ordered six-vertex shapes. The uint8
         // count format and per-shape two-pass blending must not wrap or batch
         // a whole long line into one replay unit.
         for (auto at=vertex_begin; at<LV.vertices.size(); at+=count) {
-            run.counts.push_back(static_cast<std::uint8_t>(count));
+            if (split) run.counts.push_back(static_cast<std::uint8_t>(count));
             run.vertices += count;
             ++run.shapes;
         }
@@ -4166,8 +4207,15 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
                     if (r.look.two_pass) draw(true, false, first, vertices);
                 };
                 if (split_draws(r.look)) {
+                    if (!r.shapes) continue;
+                    const bool fixed = r.counts.empty();
+                    const auto stride = fixed ? r.vertices / r.shapes : 0;
                     std::uint32_t at = r.first_vertex;
-                    for (std::uint32_t sh = 0; sh < r.shapes; ++sh) piece(at, r.counts[sh]), at += r.counts[sh];
+                    for (std::uint32_t sh = 0; sh < r.shapes; ++sh) {
+                        const auto vertices = fixed ? stride : r.counts[sh];
+                        piece(at, vertices);
+                        at += vertices;
+                    }
                 } else {
                     auto vertices = r.vertices;
                     if (cur_op->strip_mirror) {

@@ -2808,9 +2808,8 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             if (h.type == queue::kGif && !(g_title_capture.id && g_title_capture.plan.draw_only))
                 original.bytes = gif::stream_bytes(h.arg0,h.arg1,h.bytes);
             const auto *original_payload=payload;
-            if (h.type==queue::kGifAtlas && h.bytes==sizeof(atlas_dma::Message) && h.arg1<=atlas_dma::bank_bytes/16) {
+            if (h.type==queue::kGifAtlas && !atlas_dma::original_bytes(h.arg1,{payload,h.bytes}).empty()) {
                 original.type=queue::kGif; original.bytes=h.arg1*16;
-                original_payload+=offsetof(atlas_dma::Message,stream);
             }
             if (stage_title_gif(original,original_payload)
 #ifdef PS2_GPU
@@ -2859,7 +2858,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         }
         case queue::kGifAtlas: {
             if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
-            if(h.bytes==sizeof(atlas_dma::Message)){atlas_dma::Message m;std::memcpy(&m,payload,sizeof m);gif::render_atlas(m);}
+            gif::render_atlas_queued(payload,h.arg1,h.bytes);
             break;
         }
         case queue::kGifNative: {

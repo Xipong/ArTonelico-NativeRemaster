@@ -35,12 +35,47 @@ STRLEN_AOT_SHA256 = '5ef2cf891b5f28b518012fd8e29562a154100ebc755ab287a6a22f5a0bb
 STRLEN_ELF_SHA256 = '5caecea699c285ad369bb815bbfcaf3aab9fbc7fccd436b8c3fcaad270a7e97f'
 MEMSET_AOT_SHA256 = 'fd495876d2245a52552e073e941fdec700b585dcc605bcbaa265af979385081a'
 MEMSET_ELF_SHA256 = '09c7829fb0e061976495f53e07fa77cde5f74607c3657deb18319097cf4a51be'
-STRLEN_LOOPS = {0x3d70dc: 16, 0x3d7158: 8, 0x3d7178: 1}
+STRLEN_CONTINUATIONS = {
+    0x3d7064: (254, 'Entry'), 0x3d70dc: (255, 'Vector'),
+    0x3d7158: (256, 'Word'), 0x3d7178: (257, 'Byte'),
+}
 LZR_WRAPPER_SHA256 = 'e602bbd1f1cda6c876d43c5353eb82c106ce127cf76623ad4ee7dc49fc612ea5'
 LZR_CONTINUATIONS = {
     0x1037f0: 'Token', 0x1038c8: 'LiteralRun', 0x103900: 'FillRun',
     0x103904: 'FillStored', 0x10394c: 'ReferenceRun',
 }
+MEMSET_CONTINUATIONS = {
+    0x3d5b7c: (158, 'Entry'), 0x3d5bb8: (159, 'Vectors'),
+    0x3d5bdc: (160, 'WordStored'), 0x3d5c18: (161, 'Bytes'),
+}
+
+
+def instrument_strlen(text):
+    if 'at1_native_strings::' in text:
+        raise ValueError('duplicate native strlen instrumentation')
+    original = block(text, 0x3d7064, 0x3d71a0)
+    if sha(original.encode()) != STRLEN_AOT_SHA256:
+        raise ValueError('native strlen complete body drift')
+    owned = ''.join(f'L_{pc:08X}:\n'
+                    '    ps2::at1_native_strings::length(c, '
+                    f'ps2::at1_native_strings::Continuation::{name});\n'
+                    '    return;\n'
+                    for pc, (_, name) in STRLEN_CONTINUATIONS.items())
+    return text.replace(original, owned, 1)
+
+
+def instrument_memset(text):
+    if 'at1_native_memory::' in text:
+        raise ValueError('duplicate native memset instrumentation')
+    original = block(text, 0x3d5b7c, 0x3d5c40)
+    if sha(original.encode()) != MEMSET_AOT_SHA256:
+        raise ValueError('native memset complete body drift')
+    owned = ''.join(f'L_{pc:08X}:\n'
+                    '    ps2::at1_native_memory::fill(c, '
+                    f'ps2::at1_native_memory::Continuation::{name});\n'
+                    '    return;\n'
+                    for pc, (_, name) in MEMSET_CONTINUATIONS.items())
+    return text.replace(original, owned, 1)
 
 
 from instrument_scene_units import (
@@ -236,7 +271,15 @@ def validate(files, elf):
     for caller in (0x13385c,0x133c30,0x13aba0):
         if image.u32(caller) != 0x0c0f56df:
             raise ValueError('memset UI caller binding drift')
-    for pc in (*STRLEN_LOOPS,0x3d5bb8):
+    for pc, (entry, _) in MEMSET_CONTINUATIONS.items():
+        if strings.count(f'case {entry}u: goto L_{pc:08X};') != 1:
+            raise ValueError('memset direct-entry mapping drift')
+        label = f'L_{pc:08X}:\n'.encode()
+        if sum(data.count(label) for name, data in files.items() if name.endswith('.cpp')) != 1:
+            raise ValueError('duplicate memset continuation across units')
+    for pc, (entry, _) in STRLEN_CONTINUATIONS.items():
+        if strings.count(f'case {entry}u: goto L_{pc:08X};') != 1:
+            raise ValueError('strlen direct-entry mapping drift')
         label=f'L_{pc:08X}:\n'.encode()
         if sum(data.count(label) for name,data in files.items() if name.endswith('.cpp')) != 1:
             raise ValueError('duplicate strlen label across units')
@@ -331,10 +374,8 @@ def instrument(folder, output, elf, binding=None):
     transformed=dict(files)
     transformed[OWNER]=('#include "at1_native_resources.hpp"\n#include "at1_native_lzr.hpp"\n'+text).encode()
     strings=files[STRINGS_OWNER].decode('utf-8')
-    for pc,stride in STRLEN_LOOPS.items():
-        label=f'L_{pc:08X}:\n'
-        strings=strings.replace(label,label+f'    ps2::at1_native_strings::skip_nonzero(c, {stride}u);\n',1)
-    strings=strings.replace('L_003D5BB8:\n','L_003D5BB8:\n    ps2::at1_native_memory::fill_blocks(c);\n',1)
+    strings=instrument_strlen(strings)
+    strings=instrument_memset(strings)
     transformed[STRINGS_OWNER]=('#include "at1_native_strings.hpp"\n#include "at1_native_memory.hpp"\n'+strings).encode()
     transformed[SCENE_OWNER]=instrument_scene_registry(files[SCENE_OWNER].decode()).encode()
     transformed[CAPTURE_OWNER]=instrument_scene_capture(files[CAPTURE_OWNER].decode()).encode()
@@ -380,8 +421,10 @@ def instrument(folder, output, elf, binding=None):
                '001B24B0':'opt-in immutable scene evidence end; no replay/interpolation',
                **{f'{pc:08X}': 'native Event VM '+name for pc, _, _, name, _, _ in EVENT_VM_BODIES},
                **{f'{pc:08X}': 'native campaign item effects: '+call for pc, _, call in ITEM_EFFECT_HOOKS.values()},
-               '003D5BB8':'bounded native memset blocks; original terminal/preemption continuation',
-               **{f'{pc:08X}':'bounded native strlen nonzero chunks; original terminal/preemption continuation' for pc in STRLEN_LOOPS}},
+               **{f'{pc:08X}':'native memset owner, including tails and serialized '+name+' continuation'
+                  for pc, (_, name) in MEMSET_CONTINUATIONS.items()},
+               **{f'{pc:08X}':'complete native strlen, terminal scan and serialized '+name+' continuation'
+                  for pc, (_, name) in STRLEN_CONTINUATIONS.items()}},
         allocator={'pc':f"{LOADER['allocator_start']:08X}",'unit':allocator_unit,
                    'entry':LOADER['allocator_entry'],'continuation':f"{LOADER['continuation']:08X}"},
         scope='manifest-bound logical TIM2, complete native LZR token execution, live scene actor queries, item effect state, event stream preparation and native strlen/memset loops; original allocation, preemption checkpoints, GS and raw .lzr ownership retained')
