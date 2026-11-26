@@ -89,9 +89,12 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
         assert (published/name).read_bytes() == (source/name).read_bytes()
     for name in production:
         assert b'::at1_hse_pose_cut::' not in production[name][1]
-    assert b'::stage_mode5(c)' not in production['unit_001F.cpp'][1]
-    assert files['unit_001F.cpp']!=production['unit_001F.cpp']
-    for name in WAVE_UNITS - {hse.name,'unit_001F.cpp'}:
+    final_dispatch=(published/'unit_001F.cpp').read_bytes()
+    assert final_dispatch.count(b'::stage_mode5(c)')==1
+    assert final_dispatch.count(b'::stage_mode17(c)')==1
+    assert final_dispatch.count(b'L_0017F1A8:\n    ps2::at1_effect_graph_cut::finish(c);\n')==1
+    assert (published/'unit_001E.cpp').read_bytes() == (source/'unit_001E.cpp').read_bytes()
+    for name in WAVE_UNITS - {hse.name}:
         assert production[name] == files[name]
     assert production[hse.name][1].count(b'::hse_regs(') == 2
 
@@ -104,5 +107,8 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     vertical.write_bytes(original.replace(anchor,anchor+b'    /* changed author */\n',1))
     with pytest.raises(ValueError,match='mode-5 AOT body drift'):
         plan(source,elf,profile=QUALIFICATION)
-    # The unqualified mode is not part of the regular PLAYER's cutover.
-    assert plan(source,elf)[0]==default
+    with pytest.raises(ValueError,match='mode-5 AOT body drift'):
+        plan(source,elf)
+    with pytest.raises(ValueError,match='mode-5 AOT body drift'):
+        apply(source,elf,refused,default)
+    assert not refused.exists()
