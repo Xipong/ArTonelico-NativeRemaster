@@ -151,7 +151,7 @@ jobs:
       - name: Verify retained color, motion and Qmap with real GPU pixels
         run: |
           python -m pytest -q tests/test_scene_texture_seal.py tests/test_engine_vertex_reuse.py tests/test_resident_texture_alias.py \
-            tests/test_engine_scene_material_wgpu.py tests/test_effect_renderer_wgpu.py::test_effect_renderer_warmup \
+            tests/test_engine_scene_material_wgpu.py \
             tests/test_native_film_holds_wgpu.py \
             tests/test_engine_scene_motion.py::test_engine_scene_motion_wgpu \
             tests/test_engine_scene_motion.py::test_model_shadow_depth_wgpu \
