@@ -247,7 +247,9 @@ bool authored_scene_init(WGPUDevice device,WGPUQueue queue);
 void authored_scene_device_reset();
 bool append_authored_scene(const SceneAttachment &target,const ::at1::effect_author::Group &group);
 #ifdef AT1_HSE_SHADOW
-bool draw_authored_shadow(const ::at1::effect_author::Group &, std::uint64_t source, std::uint64_t layout);
+enum class ShadowDepth { gs, preview };
+bool draw_authored_shadow(const ::at1::effect_author::Group &, std::uint64_t source, std::uint64_t layout,
+                          ShadowDepth depth=ShadowDepth::gs);
 #endif
 // This is the encoder callback width, not the per-submit admission limit.
 // The consumer hands over only a contiguous run with the same callback,

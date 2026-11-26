@@ -2900,7 +2900,8 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
                         observed_model=gpu::hw::stage_model_motion(work.stamp,model.pose,model.time_ns,work.group);
                         return false; // private staging is never a live draw receipt
                     }
-                    const bool submitted=gpu_on() && gpu::hw::draw_authored_shadow(work.group,work.stamp.scene,work.stamp.layout);
+                    const bool submitted=gpu_on() && gpu::hw::draw_authored_shadow(
+                        work.group,work.stamp.scene,work.stamp.layout,gpu::hw::ShadowDepth::preview);
                     if (tail_trace::includes(work.stamp.scene))
                         std::fprintf(stderr,"[hip-model-shadow] source=%llu layout=%llu generation=%llu submitted=%u\n",
                             (unsigned long long)work.stamp.scene,(unsigned long long)work.stamp.layout,
