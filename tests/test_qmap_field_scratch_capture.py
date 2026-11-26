@@ -118,6 +118,28 @@ int main() {
         reject(s.table+32,(s.tex0&~std::uint64_t{0x3fff})|0x2500); // aliases its CLUT
         reject(s.data+48,std::uint16_t{0x7000});
         reject(s.display+48,s.qwc-1);
+
+        // A legitimate side-only first tile writes no original QW. An
+        // inconsistent cursor still fails, as does submitting an empty bank.
+        put(s.display+48,0u);
+        assert(!field::capture(s.cpu,true));
+        put(s.display,s.bank);
+        const auto first=field::capture(s.cpu,true);
+        assert(first && first->quad.offset==0);
+        sides::discard();
+        at1_qmap_atlas::stage_side(s.cpu,true);
+        at1_qmap_atlas::right_panel::arm(s.display,0);
+        assert(sides::pending.count==1 && !sides::armed());
+        // Arm only after an ordinary tag actually exists in the same bank.
+        constexpr std::array<std::uint64_t,4> original{0x1000000000008001,1,0x1234,0};
+        const auto bytes=std::span(reinterpret_cast<const std::uint8_t *>(original.data()),sizeof original);
+        at1_qmap_atlas::right_panel::arm(s.display,2);
+        atlas_dma::Message m{};
+        assert(sides::seal(0x80000000u+s.bank-kScratchpadBase,bytes,true,m));
+        assert(m.side_count==1 && m.sides[0].offset==0 && m.qwc==2);
+        assert(!std::memcmp(m.stream.data(),bytes.data(),bytes.size()));
+        put(s.display,s.bank+s.qwc*16);
+        put(s.display+48,s.qwc);
         reject(s.sp+160,left?s.x_origin:s.x_origin+10239); // no longer entirely classic-outside
         reject(s.sp+172,0);
         // The original PACKED RGBA lanes consume one low byte apiece. Flat
