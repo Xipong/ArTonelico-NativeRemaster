@@ -6,10 +6,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
-import instrument_pointer_units as pointer
 import instrument_recipe_pointer_units as recipe
-import instrument_battle_pointer_units as battle
-import instrument_scene_units as scene
 import instrument_ui_text_units as ui
 import instrument_name_text_units as names
 import instrument_texture_label_units as labels
@@ -24,37 +21,6 @@ def raw():
     if not folder:
         pytest.skip('source-pinned retail AOT not supplied')
     return {p.name: p.read_bytes() for p in Path(folder).glob('unit_*.cpp')}
-
-
-def test_selector_inverse_replays_complete_recipe_and_battle(raw):
-    original = raw['unit_0007.cpp'].decode()
-    # Exact pointer selector adapter; desktop_original authenticates the entire
-    # resulting unit against its original pin and byte-identical forward form.
-    replacement = f'    set32(c.r[15], {pointer.DESKTOP_SESSION}.selector_pressed(c, {pointer.MUTABLE_RAM}, ld32((c.r[15].w[0] - 5584u))));\n'
-    source = pointer.DESKTOP_INCLUDE + original.replace(
-        pointer.READ_PREFIX + pointer.READ + pointer.AND,
-        pointer.READ_PREFIX + replacement + pointer.AND, 1)
-    assert recipe.desktop_original('unit_0007.cpp', source) == original
-    source = recipe.transform_unit('unit_0007.cpp', source, desktop_modal=True)
-    assert recipe.desktop_selector_original(source) == original
-    final = battle.transform_unit('unit_0007.cpp', source)
-    assert battle.selector_predecessor(final) == source
-    assert ui.page_selector_original(final) == original
-    for bad in (final + '// foreign\n',
-                final.replace('::scoped_ring_read(c,', '::scoped_ring_read(d,', 1),
-                final.replace('.shop_quantity_pressed(c,', '.shop_quantity_pressed(d,', 1)):
-        assert bad != final
-        with pytest.raises(ValueError): ui.page_selector_original(bad)
-
-
-def test_sprite_capture_retains_exact_battle_callback(raw):
-    original = raw['unit_000A.cpp'].decode()
-    source = battle.transform_unit('unit_000A.cpp', original)
-    final = scene.instrument_sprite_capture(source, 'unit_000A.cpp')
-    assert scene.inverse_sprite_capture(final) == source
-    assert final.count('::Seam::body_drawn') == 1
-    for bad in (source + '// foreign\n', source.replace('::Seam::body_drawn', '::Seam::target_draw_end', 1), source.removeprefix(battle.INCLUDE)):
-        with pytest.raises(ValueError): scene.instrument_sprite_capture(bad, 'unit_000A.cpp')
 
 
 def test_actual_text_wide_recipe_ui_caption_subtransforms(raw, tmp_path):

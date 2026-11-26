@@ -22,7 +22,7 @@ Unknown sources, unsupported controls, non-present mode and safe pre-initializat
 
 `draw_menu_label` admits three original callers of `0x13233c`: the fourteen main field menu type-15 labels, the four stock System type-16 choice values, and the Items mode-0 type-15 target name. It verifies the saved caller chain, object and original source bytes. The Items producer still calls `0x185120` with `card+112` and stores its pointer in `card+332`: descriptor `card+308`, source template `0x418230`, list call return `0x2c09b8`. An identical actor string in Formation or another list does not grant access.
 
-The instrumenter decodes the source-bound CP932 character identities once from the ELF; localized glyph codes come from the existing UI package. There is no retail glyph tile, cache key, or width lookup during these draws. Both scripts (including a mixed line) use the default private bundled face from `assets/fonts/profiles.json`. The native label outline provider measures a 96px tile and exact advance from that face, not from a scaled 24px bitmap. The Windows PLAYER prepares the exact private face on the EE owner before the game loop. That session pins the admitted bytes and owns its GDI context until the owner exits; loading the catalog, reading the font, and verifying GDI's selection no longer happen when a menu first needs a glyph. An uncached glyph still computes its original outline and advance, without reopening the TTF. Changes to the bundled label face take effect on the next launch; the separate 24px font API still revalidates mutable font inputs. The shared layout in [at1_native_ui.hpp](../../../native/at1_native_ui.hpp) sets role metrics in logical pixels before rasterization:
+The instrumenter decodes the source-bound CP932 character identities once from the ELF; localized glyph codes come from the existing UI package. There is no retail glyph tile, cache key, or width lookup during these draws. Both scripts (including a mixed line) use the default private bundled face from `assets/fonts/profiles.json`. The native label outline provider measures a 96px tile and exact advance from that face, not from a scaled 24px bitmap. The Windows PLAYER prepares the exact private face on the EE owner before the game loop. That session pins the admitted bytes and owns its GDI context until the owner exits; loading the catalog, reading the font, and verifying GDI's selection no longer happen when a menu first needs a glyph. An uncached glyph still computes its original outline and advance, without reopening the TTF. Changes to the bundled label face take effect on the next launch; the separate 24px font API still revalidates mutable font inputs. The native text renderer in [at1_text_renderer.hpp](../../../native/at1_text_renderer.hpp) owns immutable glyph caching, layout and painting; it applies role metrics in logical pixels before rasterization:
 
 | Role | Cell | Baseline below anchor | Alignment | Scissor |
 | --- | ---: | ---: | --- | --- |
@@ -57,8 +57,9 @@ This receipt is on the critical path in the Windows RU route. In `at1-main-ee-20
 For bound translated dialogue, the 4× body consumes the same selected
 `text_font_profile` (including private font override and metrics) as the
 24px text adapter. This does not change the face for menus, speaker labels, or
-original dialogue. Identical profiles share the label cache; different faces
-are prepared separately on the EE owner before the first draw. A translated
+original dialogue. Identical profiles share the native text renderer’s label
+cache; different faces have separate glyph owners and are prepared separately
+on the EE owner before the first draw. A translated
 run containing a stock glyph, or one whose selected outline cannot be drawn,
 keeps the normal translated tile path. The original glyphs in mixed runs are
 not reconstructed with the Cyrillic typeface. None of this localizes captions

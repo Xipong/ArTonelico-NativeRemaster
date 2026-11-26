@@ -1,6 +1,6 @@
 // Real SDL event structs/window and production desktop/pad policies; no game data.
 #include "at1_host_input.hpp"
-#include "native_action_queue.hpp"
+#include "input_dispatcher.hpp"
 #include <cassert>
 #include <iostream>
 #include <limits>
@@ -153,11 +153,11 @@ int main() {
     state.set_focus(false);assert(!bridge.take(frame,generation,command));
     assert(state.sample(frame).none());
     // Actual SDL desktop producer -> shared action queue -> game timeline.
-    ActionQueue actions;at1::input::Timeline<> game;
+    InputDispatcher actions;at1::input::Timeline<> game;
     keymap::Config stream_keys;stream_keys.inputs[keymap::Circle]={SDL_SCANCODE_A};
     stream_keys.inputs[keymap::Cross]={keymap::kMouseX1};
     desktop_input::State streamed;streamed.bind(window);streamed.set_focus(true);
-    auto &g_action_queue=actions;const auto &g_keys=stream_keys;
+    auto &g_input_dispatcher=actions;const auto &g_keys=stream_keys;
     /*NATIVE_DESKTOP_SINK*/
     SDL_Event edge{};edge.type=SDL_KEYDOWN;edge.key.windowID=SDL_GetWindowID(window);edge.key.keysym.scancode=SDL_SCANCODE_A;
     streamed.handle(edge,true,false,20);edge.type=SDL_KEYUP;streamed.handle(edge,true,false,20);

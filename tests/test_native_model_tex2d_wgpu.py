@@ -122,13 +122,13 @@ def compile_renderer(tmp_path, private=False):
                  '-I', ROOT / 'upstream/runtime/runtime/include',
                  '-I', ROOT / 'upstream/runtime/runtime/src/gs',
                  '-I', ROOT / 'upstream/runtime/runtime/src/gs/gpu',
-                 ENGINE / 'scene_motion.cpp', ENGINE / 'wgpu_scene_playback.cpp',
+                 ENGINE / 'scene_motion.cpp', ENGINE / 'wgpu_scene_playback.cpp', ENGINE / 'motion_presenter.cpp',
                  ROOT / 'upstream/runtime/runtime/src/at1_native_model_ingress.cpp']
     subprocess.run([
         os.environ.get('CXX', 'clang++'), '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror',
         '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
         *extra, '-I', ENGINE / 'include', '-I', sdk / 'include', ROOT / 'tests/native_model_tex2d_wgpu.cpp',
-        ENGINE / 'wgpu_scene.cpp', ENGINE / 'wgpu_effect.cpp', ENGINE / 'effect_wave.cpp',
+        ENGINE / 'wgpu_scene.cpp', ENGINE / 'material_pipeline.cpp', ENGINE / 'texture_resource_manager.cpp', ENGINE / 'wgpu_effect.cpp', ENGINE / 'scene_renderer.cpp', ENGINE / 'effect_wave.cpp',
         ENGINE / 'hse_geometry.cpp', lib, f'-Wl,-rpath,{lib.parent}', '-pthread', '-o', binary,
     ], check=True, timeout=100)
     env = {**os.environ, 'XDG_RUNTIME_DIR': str(runtime), 'XDG_CACHE_HOME': str(tmp_path / 'cache'),

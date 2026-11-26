@@ -1,7 +1,7 @@
 // Render owner only. The immutable source proof comes from real GIF vertices;
 // no stack or EE memory is consulted here, and no GPU pixels are read back.
 namespace {
-at1::hud_canvas::Builder g_hud_builder;
+at1::ui_canvas::Hud g_hud_builder;
 // stats() can sample these on the emulation thread while the renderer
 // owns admission. They do not order any render data.
 std::atomic<std::uint64_t> g_hud_accepted{0},g_hud_refused{0};
@@ -82,7 +82,7 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count) {
         }
         // Allocation/admission succeeds before the caller suppresses its GS
         // primitive. A failed append preserves every earlier accepted image.
-        if(!g_hud_builder.append(pair,draw.space,image,stage_hud_canvas))return refused();
+        if(!at1::hud_canvas::append(g_hud_builder,pair,draw.space,image,stage_hud_canvas))return refused();
         g_hud_accepted.fetch_add(1,std::memory_order_relaxed);return true;
     } catch(const std::bad_alloc &) {return refused();}
 }
@@ -119,12 +119,12 @@ bool draw_hud_caption(const State &state,const at1::native_ui::Canvas &canvas,co
         image.sampling=at1::window_ui::ImageSampling::area;
         image.hud_anchor=at1::hud_canvas::placement(proof->first.family).anchor;
         image.aperture_clip=geometry.aperture_clip;
-        if(!g_hud_builder.append(*proof,space,image,stage_hud_canvas))return fail("window-hud-caption-admission");
+        if(!at1::hud_canvas::append(g_hud_builder,*proof,space,image,stage_hud_canvas))return fail("window-hud-caption-admission");
         g_hud_accepted.fetch_add(1,std::memory_order_relaxed);return true;
     } catch(const std::bad_alloc &){return fail("window-hud-caption-allocation");}
 }
 }
 
 bool prepend_authored_hud(const at1::window_ui::Canvas &canvas) {
-    return g_hud_builder.prepend_authored(canvas,stage_hud_canvas);
+    return at1::hud_canvas::prepend_authored(g_hud_builder,canvas,stage_hud_canvas);
 }

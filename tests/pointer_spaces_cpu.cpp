@@ -1,5 +1,5 @@
 #include "desktop_pointer.hpp"
-#include "native_action_queue.hpp"
+#include "input_dispatcher.hpp"
 #include "ps2/native_video.hpp"
 #include <array>
 #include <cassert>
@@ -111,7 +111,7 @@ int main() {
 
     // The production ordered action envelope retains the space and revision.
     bridge.clear();surface.drag_owner=0;surface.drag_regions={};bridge.publish(surface);
-    at1_host_input::ActionQueue actions;
+    at1_host_input::InputDispatcher actions;
     bridge.set_event_sink([&](const PointerDispatch &value){actions.pointer(value);});
     bridge.click_window(21,100,100,scene,32,false);
     actions.drain([&](const at1_host_input::RoutedAction &action){

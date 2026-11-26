@@ -13,7 +13,7 @@ bool reject=false;
 std::uint64_t source_frame=0;
 constexpr std::uint64_t epoch=91;
 constexpr ::at1::ui_coordinates::DisplayMetrics display{1280,720,1919,1079,8};
-::at1::hud_canvas::Builder composed;
+::at1::ui_canvas::Hud composed;
 
 bool accept(const win::Canvas &c) {
     ++attempts;
@@ -24,7 +24,7 @@ bool accept(const win::Canvas &c) {
     return true;
 }
 
-bool merged(const win::Canvas &c) { return composed.prepend_authored(c,accept); }
+bool merged(const win::Canvas &c) { return ::at1::hud_canvas::prepend_authored(composed,c,accept); }
 
 void other_hud(std::uint32_t pixel) {
     namespace tags=::at1::hud_packets;
@@ -33,7 +33,7 @@ void other_hud(std::uint32_t pixel) {
     proof.epoch=epoch;proof.display=display;
     win::ImageQuad image;
     image.bounds={3,4,5,6};image.width=image.height=1;image.pixels={pixel};
-    check(composed.append({proof,proof},win::space(),image,accept),"other HUD could not append");
+    check(::at1::hud_canvas::append(composed,{proof,proof},win::space(),image,accept),"other HUD could not append");
 }
 
 std::vector<std::uint8_t> file(const char *name) {

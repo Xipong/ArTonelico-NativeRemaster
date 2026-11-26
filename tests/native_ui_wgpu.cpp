@@ -1,3 +1,4 @@
+#include "../native/at1_text_renderer.hpp"
 // Native console-only offscreen consumer of the COMPLETE production gs.wgsl.
 // No SDL, surface, window, game, audio or input. Verbatim gs.cpp swizzle/VRAM
 // leaf avoids pulling unrelated emulator symbols into the offscreen executable.
@@ -249,7 +250,7 @@ int main(int argc, char **argv) {
             const auto opacity = c.glyph_opacity;
             c.glyphs.clear(); c.glyph_mode=false;
             c.rgba.resize(c.width*c.height*density*density);
-            require(at1::native_ui::paint(quads,opacity,c), "dense glyph oracle refused");
+            require(at1::text_renderer::paint(quads,opacity,c), "dense glyph oracle refused");
         }
         unsigned prm[64]{};
         prm[0] = 0; prm[1] = 2; prm[2] = target_x; prm[3] = c.y; prm[4] = target_width; prm[5] = c.height;

@@ -1,3 +1,4 @@
+#include "../native/at1_text_renderer.hpp"
 #include "at1_rodin_pc_font.hpp"
 #include <cassert>
 #include <fstream>
@@ -68,7 +69,7 @@ int main(int argc,char **argv){
         ui::Canvas c{179,52,432,268,{},4};c.glyph_mode=true;
         const std::u32string rows[]={U"Настройки ПК",U"Разрешение: 3840 x 2160",U"Полный экран: Вкл.",
             U"Частота кадров: 240",U"Курсор: Авто",U"Масштаб: 6",U"Применить",U"Назад"};
-        for(unsigned i=0;i<8;++i)assert(ui::line(rows[i],12,6+i*28,catalog_raster,c.glyphs));
+        for(unsigned i=0;i<8;++i)assert(at1::text_renderer::line(rows[i],12,6+i*28,catalog_raster,c.glyphs));
         assert(ui::direct_high_coverage(c));
         c.glyphs[1].x=c.glyphs[0].x;assert(!ui::direct_high_coverage(c));
     }

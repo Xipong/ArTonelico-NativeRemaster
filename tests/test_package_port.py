@@ -1148,7 +1148,7 @@ class ExportTests(unittest.TestCase):
 
     def test_system_modules_are_required_without_bundling_russian_payload(self):
         self.assertEqual(port.SYSTEM_UI_FILES, ('at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp',
-                         'at1_ui_coordinates.hpp', 'at1_window_ui.hpp', 'at1_pc_settings_model.hpp'))
+                         'at1_text_renderer.hpp', 'at1_ui_coordinates.hpp', 'at1_window_ui.hpp', 'at1_pc_settings_model.hpp'))
         self.assertEqual(port.runtime_native_path('at1_native_ui_bridge.hpp'), 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp')
         for source in (False, True):
             with self.subTest(source=source):

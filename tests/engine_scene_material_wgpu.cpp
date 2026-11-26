@@ -55,10 +55,10 @@ void exercise(WGPUDevice device, WGPUQueue queue, NearDepth near, bool perspecti
     scene::Painter painter; assert(painter.init(device,near));
     scene::ImageMaterial back, front, subject, probe;
     const auto upload=[&](scene::ImageMaterial &material, const Color &color) {
-        assert(material.upload(painter,device,queue,1,1,std::as_bytes(std::span(color)),false));
+        assert(material.upload(painter.materials(),device,queue,1,1,std::as_bytes(std::span(color)),false));
     };
     upload(back,blue); upload(front,yellow); upload(probe,green);
-    assert(subject.upload(painter,device,queue,texels.size(),1,std::as_bytes(std::span(texels)),false));
+    assert(subject.upload(painter.materials(),device,queue,texels.size(),1,std::as_bytes(std::span(texels)),false));
     const Target target(device,scene::Painter::color_format,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc);
     const Target depth(device,scene::Painter::depth_format,WGPUTextureUsage_RenderAttachment);
     const auto z=[near](float near_small) { return near==NearDepth::small ? near_small : 1.f-near_small; };

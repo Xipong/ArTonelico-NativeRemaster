@@ -26,4 +26,5 @@ def test_hud_unchanged_source_integration(tmp_path):
         env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
 
 def test_hud_canvas_mirror():
-    assert (ROOT/'native/at1_hud_canvas.hpp').read_bytes()==(ROOT/'upstream/runtime/runtime/include/at1_hud_canvas.hpp').read_bytes()
+    for name in ('at1_hud_canvas.hpp','at1_ui_canvas.hpp'):
+        assert (ROOT/'native'/name).read_bytes()==(ROOT/'upstream/runtime/runtime/include'/name).read_bytes()

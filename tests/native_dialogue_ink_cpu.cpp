@@ -179,6 +179,16 @@ int main(int argc,char **argv) { try {
         labels::dialogue_font_override=nullptr;
         check(!labels::begin_dialogue(cpu,codec) && ld32(frame+2096)==42 && submitted==2,
               "an unavailable selected face substituted the default or retired the stock path");
+        // Preparing the selected profile is independent of the menu face.
+        // Its successful draw must survive an unavailable bundled renderer.
+        labels::label_font=labels::bundled_label_glyph;
+        labels::dialogue_font_override=selected_face;
+        check(!labels::label_font_ready() && labels::begin_dialogue(cpu,codec),
+              "selected dialogue depended on an unavailable menu face");
+        record(0,0,0);
+        check(labels::finish_dialogue(cpu,false,codec)==2 && submitted==3 &&
+              translated_glyphs==4 && menu_glyphs==3,
+              "independently selected dialogue did not reach the native painter");
     } else if(scenario=="refused-receipt" || scenario=="allocation-refusal" ||
               scenario=="submit-allocation-refusal") {
         const bool allocation=scenario=="allocation-refusal";

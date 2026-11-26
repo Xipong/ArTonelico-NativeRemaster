@@ -1,12 +1,59 @@
-#include "native_action_queue.hpp"
+#include "input_dispatcher.hpp"
 #include "desktop_pointer.hpp"
 #include <cassert>
 #include <cstdio>
 #include <vector>
 
 using namespace at1_host_input;
+static void verify_dispatch_ownership() {
+    InputDispatcher dispatcher;
+    keymap::Config keys;
+    keys.inputs[keymap::Circle]={10};
+    at1::input::Timeline<> game;
+    std::vector<char> order;
+    bool accept_pointer=false;
+    InputDispatcher::Sinks sinks{
+        [&](const RoutedAction &) {
+            order.push_back('M');
+            dispatcher.revoke_gameplay(); // opening a menu cancels the pending batch
+        },
+        [&](const desktop_input::PointerDispatch &) {
+            order.push_back('P'); return accept_pointer;
+        },
+        [&](Source source,unsigned port) { order.push_back('R'); game.revoke(source,port); },
+        [&](const at1::input::Event &event) { order.push_back('G'); game.submit(event); },
+        [&](Source,unsigned) { order.push_back('A'); }
+    };
+    dispatcher.desktop(keys,10,true);
+    dispatcher.dispatch(sinks);
+    assert((order==std::vector<char>{'G','A'}));
+    assert(game.latch().buttons(0)==(1u<<13));
+    order.clear();
+    dispatcher.menu(Action::menu,Edge::press);
+    dispatcher.desktop(keys,10,false);
+    dispatcher.controller(1,1u<<14);
+    dispatcher.pointer({});
+    dispatcher.dispatch(sinks);
+    assert(order.front()=='M' && order[1]=='A');
+    assert(std::count(order.begin(),order.end(),'G')==0);
+    assert(std::count(order.begin(),order.end(),'P')==0);
+    const auto released=game.latch();
+    assert(!released.buttons(0) && !released.buttons(1));
+    order.clear();
+    dispatcher.pointer({});dispatcher.dispatch(sinks);
+    assert((order==std::vector<char>{'P'})); // stale/replay pointer cannot take prompt ownership
+    order.clear();accept_pointer=true;
+    dispatcher.pointer({});dispatcher.dispatch(sinks);
+    assert((order==std::vector<char>{'P','A'}));
+    order.clear();
+    dispatcher.controller(1,1u<<13);dispatcher.dispatch(sinks);
+    assert((order==std::vector<char>{'G'})); // second player cannot switch first-player prompts
+    assert(game.latch().buttons(1)==(1u<<13));
+}
+
 int main() {
-    ActionQueue queue;
+    verify_dispatch_ownership();
+    InputDispatcher queue;
     at1::input::Timeline<> game;
     std::vector<RoutedAction> menu;
     const auto drain=[&] {
@@ -108,7 +155,7 @@ int main() {
     queue.drain([&](const RoutedAction &action){assert(!bridge.submit(action.pointer,13));});
     // Space is a keyboard-only edge even when another Confirm key is held.
     static constexpr int space=44;
-    ActionQueue movies(space);
+    InputDispatcher movies(space);
     at1::input::Timeline<> movie_events;
     keys.inputs[keymap::Circle]={10,space,keymap::kMouseMiddle};
     const auto latch_movie = [&] {

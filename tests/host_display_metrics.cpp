@@ -16,7 +16,7 @@ void measured_drawable_size(SDL_Window *,int *width,int *height) {
 #define SDL_GetWindowSizeInPixels measured_drawable_size
 #include "desktop_input.hpp"
 #undef SDL_GetWindowSizeInPixels
-#include "native_action_queue.hpp"
+#include "input_dispatcher.hpp"
 
 bool g_gpu_present=true;
 namespace ps2 {
@@ -53,7 +53,7 @@ int main() {
 
     constexpr std::uint64_t frame=10,generation=77;
     Surface surface{SurfaceKind::menu,generation,frame,true,true,true};
-    at1_host_input::ActionQueue actions;
+    at1_host_input::InputDispatcher actions;
     bridge.set_event_sink([&](const PointerDispatch &dispatch){actions.pointer(dispatch);});
     const auto drain=[&](bool expected=true){
         actions.drain([&](const at1_host_input::RoutedAction &action){assert(bridge.submit(action.pointer,frame)==expected);});

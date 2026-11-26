@@ -10,7 +10,7 @@ void reset_native_input() { desktop_input::pointer_bridge().clear(); desktop_inp
 }
 namespace {
 desktop_input::State g_desktop;
-at1_host_input::ActionQueue g_action_queue;
+at1_host_input::InputDispatcher g_input_dispatcher;
 at1_host_input::PortGate g_port_gate[2];
 at1_host_input::ControllerButtons g_pad_buttons[2];
 SDL_GameController *g_pads[2]{};

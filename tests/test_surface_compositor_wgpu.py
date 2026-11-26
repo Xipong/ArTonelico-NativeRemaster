@@ -19,7 +19,8 @@ def test_native_surface_coverage(tmp_path):
     subprocess.run([
         os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
         '-I', ENGINE / 'include', '-I', sdk / 'include', ROOT / 'tests/surface_compositor_wgpu.cpp',
-        *(ENGINE / name for name in ('wgpu_effect.cpp', 'wgpu_scene.cpp', 'hse_geometry.cpp')),
+        *(ENGINE / name for name in ('wgpu_effect.cpp', 'wgpu_scene.cpp', 'hse_geometry.cpp', 'material_pipeline.cpp',
+                                  'texture_resource_manager.cpp', 'scene_renderer.cpp')),
         '-Wl,--wrap=wgpuDeviceCreateTexture', f'-Wl,-rpath,{library.parent}', library,
         '-pthread', '-o', binary,
     ], check=True, timeout=90)

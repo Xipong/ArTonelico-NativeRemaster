@@ -175,7 +175,7 @@ def test_ordered_particle_through_gif_and_wgpu(tmp_path):
              (RUNTIME, ENGINE/'include', ROOT/'tests', ROOT/'native', sdk/'include', rt/'src', rt/'src/gs')]]
     files = [source, bounds, shaders, *renderer, G/'authored_painter.cpp',
              *(rt/'src'/p for p in ('gs/gif.cpp', 'gs/queue.cpp', 'gs/battle_particle_ingress.cpp', 'at1_native_effect_assets.cpp')),
-             *(ENGINE/p for p in ('wgpu_scene.cpp', 'wgpu_effect.cpp', 'hse_geometry.cpp'))]
+             *(ENGINE/p for p in ('wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'wgpu_effect.cpp', 'scene_renderer.cpp', 'hse_geometry.cpp'))]
 
     def compile_one(src):
         out = tmp_path / (src.stem + '.o')

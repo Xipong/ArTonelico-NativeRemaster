@@ -63,7 +63,9 @@ def test_retail_scene_geometry(tmp_path):
         runtime.mkdir(mode=0o700)
         child_env.update(XDG_RUNTIME_DIR=str(runtime), XDG_CACHE_HOME=str(tmp_path/'cache'))
         flags = ['-DAT1_SCENE_GEOMETRY_WGPU', '-I'+str(sdk/'include'), '-I'+str(engine/'include')]
-        sources = [*(str(engine/(name+'.cpp')) for name in ('wgpu_scene','wgpu_effect','effect_wave','hse_geometry')),
+        sources = [*(str(engine/(name+'.cpp')) for name in (
+                       'wgpu_scene','material_pipeline','texture_resource_manager',
+                       'wgpu_effect','scene_renderer','effect_wave','hse_geometry')),
                    str(RT/'src/gs/gpu/authored_painter.cpp'),
                    str(lib), f'-Wl,-rpath,{lib.parent}', '-pthread']
     subprocess.run([*cxx, '-std=c++20', '-mavx2', '-O1', '-g', '-DPS2_GPU',

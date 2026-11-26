@@ -2,7 +2,7 @@
 // Authenticated original HUD sprites -> owned modern window primitives.
 // Source GS material/scissor admission remains the graphics owner's job.
 #include "at1_hud_packets.hpp"
-#include "at1_window_ui.hpp"
+#include "at1_ui_canvas.hpp"
 #include "at1_hud_layout.hpp"
 #include <algorithm>
 #include <cmath>
@@ -214,54 +214,15 @@ inline bool solid(const Pair &p,const CanvasSpace &space,std::uint32_t rgba,Imag
     } catch(const std::bad_alloc &) {return false;}
 }
 
-class Builder {
-    window_ui::Canvas pending_;
-public:
-    const window_ui::Canvas &pending() const noexcept {return pending_;}
-    void reset() noexcept {pending_={};} // renderer reset owns the displayed slot
-    bool prepend_authored(const window_ui::Canvas &base,Submit submit) {
-        if(!submit || !base.authored_hud_base || !window_ui::valid(base) ||
-           base.owner_epoch!=hud_packets::epoch.load(std::memory_order_acquire) ||
-           base.space.display!=window_ui::display())return false;
-        const bool same=pending_.frame==base.frame && pending_.owner_epoch==base.owner_epoch;
-        if((same && (pending_.space!=base.space || pending_.authored_hud_base)) ||
-           (pending_.owner_epoch==base.owner_epoch && pending_.frame>base.frame))return false;
-        try {
-            // Fixed composition: field base beneath every overlay, including
-            // overlays already admitted for this frame.
-            auto next=base;
-            if(same)next.images.insert(next.images.end(),pending_.images.begin(),pending_.images.end());
-            if(!window_ui::valid(next) || !submit(next))return false;
-            pending_=std::move(next);return true;
-        } catch(const std::bad_alloc &) {return false;}
-    }
-    bool append(const Pair &p,const CanvasSpace &space,const ImageQuad &image,Submit submit) {
-        if(!submit || !metadata(p,space) || !hud_packets::current(p) ||
-           space.display!=window_ui::display())return false;
-        if(pending_.frame && p.first.epoch==pending_.owner_epoch && p.first.frame<pending_.frame)return false;
-        if(pending_.authored_hud_base && pending_.frame==p.first.frame &&
-           pending_.owner_epoch==p.first.epoch && pending_.space!=space)return false;
-        const bool continuation=pending_.frame==p.first.frame && pending_.owner_epoch==p.first.epoch && pending_.space==space;
-        if(continuation && pending_.images.size()>=256)return false;
-        try {
-            if(!continuation) {
-                window_ui::Canvas next;
-                next.space=space;next.frame=p.first.frame;next.owner_epoch=p.first.epoch;next.layer=window_ui::Layer::hud;
-                next.images.push_back(image);
-                if(!window_ui::valid(next) || !submit(next))return false;
-                pending_=std::move(next);return true;
-            }
-            // The render-owner submission is synchronous. Append one owned
-            // image without deep-copying all earlier accepted source images.
-            pending_.images.push_back(image);
-            try {
-                if(window_ui::valid(pending_) && submit(pending_))return true;
-            } catch (...) {
-                pending_.images.pop_back();
-                throw;
-            }
-            pending_.images.pop_back();return false;
-        } catch(const std::bad_alloc &) {return false;}
-    }
-};
+// Authenticate source lifetimes before transferring values to the UI canvas.
+// Composition, retention and rollback belong exclusively to that owner.
+inline bool append(ui_canvas::Hud &canvas,const Pair &p,const CanvasSpace &space,
+                   const ImageQuad &image,Submit submit) {
+    return metadata(p,space) && hud_packets::current(p) &&
+        canvas.append({space,p.first.frame,p.first.epoch},image,submit);
+}
+inline bool prepend_authored(ui_canvas::Hud &canvas,const window_ui::Canvas &base,Submit submit) {
+    return base.owner_epoch==hud_packets::epoch.load(std::memory_order_acquire) &&
+        canvas.prepend_authored(base,submit);
+}
 } // namespace at1::hud_canvas

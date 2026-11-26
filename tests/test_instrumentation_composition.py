@@ -23,6 +23,24 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def copy_verified_raw(aot, root, destination, command):
+    """Consume the exact authenticated raw translation, not an existing cache."""
+    old_command = aot['commands'][1]
+    seed_name = 'bootstrap-entries.txt'
+    expected_command = [*command[:-1], str(root)]
+    expected_command[expected_command.index('--entries')+1] = str(root / seed_name)
+    assert old_command == expected_command, 'raw AOT command drift'
+    expected = aot['generated_sha256']
+    assert sha(destination / seed_name) == expected[seed_name], 'raw AOT seed drift'
+    actual = {p.name for p in root.iterdir() if p.is_file()}
+    assert actual == expected.keys(), 'raw AOT inventory drift'
+    for name, pinned in expected.items():
+        source = root / name
+        target = destination / name
+        shutil.copy2(source, target)
+        assert sha(target) == pinned, 'raw AOT content drift: ' + name
+
+
 @pytest.fixture(scope='session')
 def composed():
     if not os.environ.get('AGENT_OBJ_DIR') or not os.environ.get('AGENT_OUT_DIR'):
@@ -80,10 +98,16 @@ def composed():
     # portable translator must exercise the current production profile.
     aot_args = build.retail_aot_args(report['elf_sha256']) if portable else ()
     command = [str(translator), str(elf), '--entries', str(entries), *aot_args, '--out', str(stage)]
-    p = subprocess.run(command, capture_output=True, text=True, timeout=120)
-    assert p.returncode == 0, p.stdout+p.stderr
-    report['translation'] = {'status': 'PASS', 'command': command,
-                             'stdout': p.stdout, 'stderr': p.stderr}
+    if portable:
+        raw = receipt_path.parent / 'generated-raw'
+        copy_verified_raw(aot, raw, stage, command)
+        report['translation'] = {'status': 'PASS', 'command': aot['commands'][1],
+                                 'source': 'verified portable AOT'}
+    else:
+        p = subprocess.run(command, capture_output=True, text=True, timeout=120)
+        assert p.returncode == 0, p.stdout+p.stderr
+        report['translation'] = {'status': 'PASS', 'command': command,
+                                 'stdout': p.stdout, 'stderr': p.stderr}
     receipts, stages = {}, {'raw': stage}
     try:
         for mode, module in modules.items():
@@ -261,6 +285,7 @@ def test_current_pipeline_preserves_real_callbacks(composed):
         'native/at1_ui_text.cpp', 'native/at1_ui_text.hpp',
         'native/at1_input_prompts.cpp', 'native/at1_input_prompts.hpp',
         'native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp',
+        'native/at1_text_renderer.hpp',
         'native/at1_text_layout.hpp', 'native/at1_pc_settings_model.hpp',
         'native/at1_window_ui.hpp', 'native/at1_ui_coordinates.hpp', 'native/at1_help_layout.hpp',
         'native/at1_battle_numbers_source.hpp'}
@@ -536,7 +561,11 @@ def test_selector_inverse_requires_complete_recipe_and_battle_replay(composed):
     operand = 'ld32((c.r[15].w[0] - 5584u))'
     ring = f'ps2::at1_battle_pointer::scoped_ring_read(c, {operand}, 0x11edf4u)'
     assert battled.count(ring) == 1
-    for bad in (battled.replace(ring, operand), battled.replace(ring, ring.replace('0x11edf4u', '0x11edf8u'))):
+    for bad in (battled.replace(ring, operand), battled.replace(ring, ring.replace('0x11edf4u', '0x11edf8u')),
+                battled.replace('::scoped_ring_read(c,', '::scoped_ring_read(d,', 1),
+                battled.replace('.shop_quantity_pressed(c,', '.shop_quantity_pressed(d,', 1),
+                battled+'// foreign\n'):
+        assert bad != battled
         with pytest.raises(ValueError, match='drift'):
             ui.page_selector_original(bad)
     assert (stages['recipe_pointer']/name).read_text() == current
@@ -565,7 +594,9 @@ def test_scene_sprite_preserves_the_authenticated_battle_observer(composed):
     for bad in (predecessor.replace(observer, '', 1),
                 predecessor.replace(observer, observer+observer, 1),
                 predecessor.replace(observer, observer.replace('body_drawn', 'primitive_drawn'), 1),
-                predecessor+'// foreign battle predecessor edit\n'):
+                predecessor+'// foreign battle predecessor edit\n',
+                predecessor.replace(battle.INCLUDE, '', 1)):
+        assert bad != predecessor
         with pytest.raises(ValueError, match='drift'):
             resource.instrument_sprite_capture(bad, name)
     assert (stages['name_text']/name).read_text() == predecessor

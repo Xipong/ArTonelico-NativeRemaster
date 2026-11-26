@@ -1,3 +1,4 @@
+#include "../native/at1_text_renderer.hpp"
 // Native geometry/alpha and exact hardware-boundary admission, no game/GPU.
 #include "at1_native_ui.hpp"
 #include "gs/gpu/at1_native_ui_bridge.hpp"
@@ -19,14 +20,14 @@ bool glyph(char32_t c, Glyph &out) {
 int main() {
   try {
     std::vector<Quad> quads;
-    check(line(U"ПК W", 12, 6, glyph, quads));
+    check(at1::text_renderer::line(U"ПК W", 12, 6, glyph, quads));
     const auto old = quads.size();
-    check(!line(U"!", 0, 0, glyph, quads) && old == quads.size());
-    check(!line(U"WWWW", 400, 0, glyph, quads) && old == quads.size());
-    check(!line(U"W", 0, 255, glyph, quads));
+    check(!at1::text_renderer::line(U"!", 0, 0, glyph, quads) && old == quads.size());
+    check(!at1::text_renderer::line(U"WWWW", 400, 0, glyph, quads) && old == quads.size());
+    check(!at1::text_renderer::line(U"W", 0, 255, glyph, quads));
     for (int extreme : {std::numeric_limits<int>::min(), std::numeric_limits<int>::max()}) {
-        check(!line(U"W", extreme, 0, glyph, quads) && old == quads.size());
-        check(!line(U"W", 0, extreme, glyph, quads) && old == quads.size());
+        check(!at1::text_renderer::line(U"W", extreme, 0, glyph, quads) && old == quads.size());
+        check(!at1::text_renderer::line(U"W", 0, extreme, glyph, quads) && old == quads.size());
     }
     // Reference positions are in font metric units; no per-glyph rounding is
     // allowed before the raster consumer sees the complete proportional line.
@@ -34,22 +35,22 @@ int main() {
     const auto proportional=+[](char32_t c,Glyph &g){g.advance=int(c);return true;};
     std::u32string metrics;
     for(int i=0;i<48;++i)metrics+=char32_t(1+i%13);
-    check(line(metrics,3,6,proportional,fractional));
+    check(at1::text_renderer::line(metrics,3,6,proportional,fractional));
     int expected=3*24;
     for(unsigned i=0;i<metrics.size();++i) {
         check(origin24(fractional[i])==expected && fractional[i].fraction24<24);
         expected+=std::max(24,int(metrics[i])*14);
     }
     const auto count=fractional.size();
-    check(!line(std::u32string(2,char32_t(2)),417,6,proportional,fractional) && fractional.size()==count);
+    check(!at1::text_renderer::line(std::u32string(2,char32_t(2)),417,6,proportional,fractional) && fractional.size()==count);
     Canvas canvas{179, 52, 432, 268, std::vector<std::uint32_t>(432 * 268)};
     check(canvas.raster_scale == 1); // existing aggregate layout/default unchanged
-    check(valid(canvas) && paint(quads, 128, canvas));
+    check(valid(canvas) && at1::text_renderer::paint(quads, 128, canvas));
     check(canvas.rgba[6 * 432 + 12] == 0);
     check(canvas.rgba[6 * 432 + 13] == 0x80ffffff);
-    check(paint(quads, 0, canvas));
+    check(at1::text_renderer::paint(quads, 0, canvas));
     check(std::all_of(canvas.rgba.begin(), canvas.rgba.end(), [](auto p) { return p == 0; }));
-    check(paint(quads, 64, canvas));
+    check(at1::text_renderer::paint(quads, 64, canvas));
     check(canvas.rgba[6 * 432 + 13] == 0x40ffffff);
     const auto snapshot = canvas.rgba;
     // Whole-canvas byte oracle for the pre-density 24px -> 14px path.
@@ -62,13 +63,13 @@ int main() {
     }
     check(snapshot == legacy);
     auto invalid = quads; invalid[0].size = 25;
-    check(!paint(invalid, 128, canvas) && canvas.rgba == snapshot);
-    check(!paint(quads, 129, canvas) && canvas.rgba == snapshot);
+    check(!at1::text_renderer::paint(invalid, 128, canvas) && canvas.rgba == snapshot);
+    check(!at1::text_renderer::paint(quads, 129, canvas) && canvas.rgba == snapshot);
     for (int extreme : {std::numeric_limits<int>::min(), std::numeric_limits<int>::max()}) {
         invalid = quads; invalid[0].x = extreme;
-        check(!paint(invalid, 64, canvas) && canvas.rgba == snapshot);
+        check(!at1::text_renderer::paint(invalid, 64, canvas) && canvas.rgba == snapshot);
         invalid = quads; invalid[0].y = extreme;
-        check(!paint(invalid, 64, canvas) && canvas.rgba == snapshot);
+        check(!at1::text_renderer::paint(invalid, 64, canvas) && canvas.rgba == snapshot);
     }
     check(blend(0, 0xdeadbeef) == 0xdeadbeef);
     check(blend(0x80ffffff, 0x12408020) == 0x80ffffff);
@@ -119,10 +120,10 @@ int main() {
         Canvas dense{0, 0, 432, 268, std::vector<std::uint32_t>(432 * 268 * density * density), density};
         check(valid(dense)); // PC page keeps its existing logical area/density
         check(ps2::gs::gpu::native_ui_bridge::admit(state, dense, target));
-        check(paint(quads, 64, dense));
+        check(at1::text_renderer::paint(quads, 64, dense));
         check(dense.rgba[(6 * density) * (432 * density) + 13 * density] == 0x40ffffff);
         const auto saved = dense.rgba;
-        check(!paint(invalid, 64, dense) && dense.rgba == saved);
+        check(!at1::text_renderer::paint(invalid, 64, dense) && dense.rgba == saved);
         dense.rgba.back() = 0x81000000;
         check(!ps2::gs::gpu::native_ui_bridge::admit(state, dense, target));
         dense.rgba.back() = 0;
@@ -133,7 +134,7 @@ int main() {
         auto bad = canvas; bad.raster_scale = density;
         const auto pixels = bad.rgba;
         check(!valid(bad));
-        check(!paint(quads, 128, bad) && bad.rgba == pixels);
+        check(!at1::text_renderer::paint(quads, 128, bad) && bad.rgba == pixels);
         check(!ps2::gs::gpu::native_ui_bridge::admit(state, bad, target));
     }
     for (unsigned axis = 0; axis < 4; ++axis) {

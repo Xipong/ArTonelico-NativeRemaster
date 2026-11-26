@@ -161,8 +161,8 @@ static void unchanged_source_provenance() {
             check(near(image.bounds.left,480+400.125*2.25) && near(image.bounds.right,480+420.875*2.25) &&
                   near(image.bounds.top,20.25*1080/448) && near(image.bounds.bottom,40.75*1080/448),
                   "source fractions are right anchored exactly once in native HUD");
-            hud::Builder builder;
-            check(builder.append(*owned,s,image,submit) && admitted.layer==ui::Layer::hud &&
+            at1::ui_canvas::Hud builder;
+            check(hud::append(builder,*owned,s,image,submit) && admitted.layer==ui::Layer::hud &&
                   admitted.frame==61 && admitted.owner_epoch==owned->first.epoch && admitted.images.size()==1,
                   "authenticated identity endpoints publish an independent native HUD canvas");
         }
@@ -380,39 +380,39 @@ int main(int argc,char **argv) {
         // speculative pixels. Failed attempts leave both source order and old
         // builder state unchanged, including failure at a new source frame.
         packets::enabled.store(true);packets::epoch.store(7);ui::publish_display(s.display);
-        hud::Builder builder;ui::ImageQuad one,two;
+        at1::ui_canvas::Hud builder;ui::ImageQuad one,two;
         check(hud::solid(p,s,0x80010203,one) && hud::solid(p,s,0x40040506,two),"builder source images constructed");
-        check(builder.append(p,s,one,submit),"first accepted candidate");
+        check(hud::append(builder,p,s,one,submit),"first accepted candidate");
         check(admitted.layer==ui::Layer::hud && admitted.frame==61 && admitted.owner_epoch==7 && admitted.space==s && admitted.images.size()==1,"exact layer frame epoch display captured");
         const auto *first_pixels=builder.pending().images[0].pixels.data();
         auto other=p;other.first.owner=other.second.owner=0x9999;other.first.family=other.second.family=packets::Family::encounter;
-        check(builder.append(other,s,two,submit) && admitted.images.size()==2 && same(admitted.images[0],one) && same(admitted.images[1],two),"different HUD owners keep original source order in one frame");
+        check(hud::append(builder,other,s,two,submit) && admitted.images.size()==2 && same(admitted.images[0],one) && same(admitted.images[1],two),"different HUD owners keep original source order in one frame");
         check(builder.pending().images[0].pixels.data()==first_pixels,"accepted append does not deep-copy the earlier image");
         const auto retained=builder.pending();const auto previous_submit=submits;
-        allow=false;check(!builder.append(p,s,one,submit) && same(builder.pending(),retained) && same(admitted,retained) && submits==previous_submit+1,"rejected same-frame GPU candidate is atomic");
+        allow=false;check(!hud::append(builder,p,s,one,submit) && same(builder.pending(),retained) && same(admitted,retained) && submits==previous_submit+1,"rejected same-frame GPU candidate is atomic");
         const auto no_storage=[](const ui::Canvas &)->bool {throw std::bad_alloc{};};
-        check(!builder.append(p,s,one,no_storage) && same(builder.pending(),retained) &&
+        check(!hud::append(builder,p,s,one,no_storage) && same(builder.pending(),retained) &&
               builder.pending().images[0].pixels.data()==first_pixels,"allocation failure rolls back in-place append");
         auto next=p;next.first.frame=next.second.frame=62;
-        check(!builder.append(next,s,one,submit) && same(builder.pending(),retained),"rejected next frame retains previous builder state");
-        allow=true;check(builder.append(next,s,two,submit) && builder.pending().images.size()==1 && builder.pending().frame==62,"new source starts complete new canvas");
-        check(!builder.append(p,s,one,submit),"older source of same epoch cannot supersede pending");
+        check(!hud::append(builder,next,s,one,submit) && same(builder.pending(),retained),"rejected next frame retains previous builder state");
+        allow=true;check(hud::append(builder,next,s,two,submit) && builder.pending().images.size()==1 && builder.pending().frame==62,"new source starts complete new canvas");
+        check(!hud::append(builder,p,s,one,submit),"older source of same epoch cannot supersede pending");
         auto invalid=one;invalid.pixels.clear();const auto before_invalid=builder.pending();const auto before_calls=submits;
-        check(!builder.append(next,s,invalid,submit) && same(builder.pending(),before_invalid) && submits==before_calls,"invalid image never reaches renderer");
-        check(!builder.append(next,s,one,nullptr),"missing submitter does not authorize source suppression");
+        check(!hud::append(builder,next,s,invalid,submit) && same(builder.pending(),before_invalid) && submits==before_calls,"invalid image never reaches renderer");
+        check(!hud::append(builder,next,s,one,nullptr),"missing submitter does not authorize source suppression");
         auto changed=s.display;++changed.revision;ui::publish_display(changed);
-        check(!builder.append(next,s,one,submit),"stale display rejected even if source pair matches old space");
+        check(!hud::append(builder,next,s,one,submit),"stale display rejected even if source pair matches old space");
         ui::publish_display(s.display);packets::enabled.store(false);
-        check(!builder.append(next,s,one,submit),"disabled provenance rejected");packets::enabled.store(true);
-        packets::epoch.store(8);check(!builder.append(next,s,one,submit),"stale source lifetime epoch rejected");
+        check(!hud::append(builder,next,s,one,submit),"disabled provenance rejected");packets::enabled.store(true);
+        packets::epoch.store(8);check(!hud::append(builder,next,s,one,submit),"stale source lifetime epoch rejected");
         next.first.epoch=next.second.epoch=8;next.first.frame=next.second.frame=1;
-        check(builder.append(next,s,one,submit) && builder.pending().frame==1 && builder.pending().owner_epoch==8,"new lifetime allows restarted source counter");
+        check(hud::append(builder,next,s,one,submit) && builder.pending().frame==1 && builder.pending().owner_epoch==8,"new lifetime allows restarted source counter");
         ui::record_presented({1,s.display.revision,8,ui::Layer::hud},true);
         builder.reset();check(builder.pending().frame==0 && builder.pending().images.empty(),"builder reset clears only its accumulator");
         check(ui::presented(1,s.display.revision,8,ui::Layer::hud),"builder reset cannot forge or clear renderer receipts");
-        for(unsigned i=0;i<256;++i)check(builder.append(next,s,one,submit),"bounded complete HUD candidate admitted");
+        for(unsigned i=0;i<256;++i)check(hud::append(builder,next,s,one,submit),"bounded complete HUD candidate admitted");
         const auto at_limit=builder.pending();const auto calls_at_limit=submits;
-        check(!builder.append(next,s,two,submit) && submits==calls_at_limit && same(builder.pending(),at_limit),"257th image refused before submit and without mutation");
+        check(!hud::append(builder,next,s,two,submit) && submits==calls_at_limit && same(builder.pending(),at_limit),"257th image refused before submit and without mutation");
         std::cout<<"HUD canvas CPU PASS: "<<checks<<" checks\n";
     } catch(const std::exception &error) {std::cerr<<"HUD canvas CPU FAIL: "<<error.what()<<'\n';return 1;}
 }

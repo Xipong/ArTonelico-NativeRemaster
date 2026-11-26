@@ -21,14 +21,14 @@ def test_actual_win32_action_dependencies(tmp_path):
             for name in ('native_action_state.hpp','source_pad_projection.hpp','sdl_input_events.hpp'):(runtime/'host'/name).write_bytes((HOST/name).read_bytes())
         (project/'tests').mkdir();(project/'tests/run_desktop_input.py').write_bytes((ROOT/'tests/run_desktop_input.py').read_bytes());(project/'tests/desktop_input_win32.cpp').write_text('// no executable compilation in this metadata test\n')
         (project/'native').mkdir();(project/'native/at1_input_prompts.hpp').write_text('// receipt fixture\n')
-        queue_dependencies=(runtime/'host/native_action_queue.hpp',runtime/'runtime/include/at1_input_events.hpp',project/'native/at1_input_events.hpp')
+        queue_dependencies=(runtime/'host/input_dispatcher.hpp',runtime/'runtime/include/at1_input_events.hpp',project/'native/at1_input_events.hpp')
         window_dependencies=tuple(path for name in ('at1_window_ui.hpp','at1_native_ui.hpp','at1_ui_coordinates.hpp')
                                   for path in (project/'native'/name,runtime/'runtime/include'/name))
         if current:
-            (runtime/'host/window.cpp').write_text('#include "native_action_queue.hpp"\n')
+            (runtime/'host/window.cpp').write_text('#include "input_dispatcher.hpp"\n')
             for path in queue_dependencies:
                 path.parent.mkdir(parents=True,exist_ok=True)
-                source=HOST/path.name if path.name=='native_action_queue.hpp' else ROOT/'native'/path.name
+                source=HOST/path.name if path.name=='input_dispatcher.hpp' else ROOT/'native'/path.name
                 path.write_bytes(source.read_bytes())
             for path in window_dependencies:
                 path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes((ROOT/'native'/path.name).read_bytes())
@@ -71,7 +71,7 @@ def test_real_source_producer_and_package_header_closure(tmp_path):
     builder=package.build_helper();source=builder.source_tree_binding()
     common=('keymap.hpp','desktop_pointer.hpp','native_input_protocol.hpp',
             'native_input_coordinates.hpp','native_button_state.hpp')
-    additions=('native_action_state.hpp','source_pad_projection.hpp','sdl_input_events.hpp','native_action_queue.hpp')
+    additions=('native_action_state.hpp','source_pad_projection.hpp','sdl_input_events.hpp','input_dispatcher.hpp')
     for current in (False,True):
         root=tmp_path/str(current)/'runtime';(root/'host').mkdir(parents=True)
         for name in (*common,*(additions if current else ())):

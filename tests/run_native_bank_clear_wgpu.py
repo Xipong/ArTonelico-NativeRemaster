@@ -76,7 +76,7 @@ def main():
     (obj/'gpu.cpp').write_text(gpu_source.replace(startup,
         'if (vulkan && (window_scene || std::getenv("AT1_TEST_DENSE_FEEDBACK"))) jobs[job_count++] = native_entry;'))
     sources = [ROOT/'tests/native_bank_clear_wgpu.cpp', *painter_sources(obj)[1:], G/'authored_painter.cpp',
-               *(engine/name for name in ('wgpu_scene.cpp', 'wgpu_effect.cpp', 'hse_geometry.cpp'))]
+               *(engine/name for name in ('wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'wgpu_effect.cpp', 'scene_renderer.cpp', 'hse_geometry.cpp'))]
     cxx = os.environ.get('CXX', 'clang++')
     flags = ['-std=c++20', '-O1', '-ffp-contract=off', '-DPS2_GPU', '-ffunction-sections', '-fdata-sections', '-pthread',
              *['-I'+str(p) for p in (obj, G, R/'src', R/'include', R.parent/'engine/include', ROOT/'native', sdk/'include')]]

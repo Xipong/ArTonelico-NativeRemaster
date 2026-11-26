@@ -1,5 +1,5 @@
 // The runner inserts the actual common PC-menu consumer from window.cpp.
-#include "native_action_queue.hpp"
+#include "input_dispatcher.hpp"
 #include <cassert>
 #include <cstdio>
 
@@ -27,7 +27,7 @@ void close_menu(const char*){if(g_settings.allow)g_menu.opened=false;}
 /*NATIVE_MENU_CONSUMER*/
 int main(){
     using namespace at1_host_input;
-    ActionQueue queue;
+    InputDispatcher queue;
     auto deliver=[&](Action action,Source source,bool repeat=false){
         queue.menu(action,Edge::press,0,repeat,source);
         queue.menu(action,Edge::release,0,false,source);

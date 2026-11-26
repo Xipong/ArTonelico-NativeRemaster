@@ -223,7 +223,7 @@ int main(int argc,char **argv){
         library = (sdk / 'lib/libwgpu_native.so').resolve(strict=True)
         env.update(XDG_RUNTIME_DIR=str(tmp_path), XDG_CACHE_HOME=str(tmp_path / 'cache'))
         extra = ['-DAT1_QUAD_WGPU', '-I', sdk / 'include', '-I', ROOT / 'tests',
-                 *(ENGINE / f for f in ('wgpu_effect.cpp', 'wgpu_scene.cpp', 'hse_geometry.cpp')),
+                 *(ENGINE / f for f in ('wgpu_effect.cpp', 'scene_renderer.cpp', 'wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'hse_geometry.cpp')),
                  library, f'-Wl,-rpath,{library.parent}', '-pthread']
         env['ASAN_OPTIONS'] = 'detect_leaks=0'  # native Vulkan driver's process caches
     subprocess.run([os.environ.get('AT1_EFFECT_TRACE_CXX', 'clang++'), '-std=c++20', '-O1',

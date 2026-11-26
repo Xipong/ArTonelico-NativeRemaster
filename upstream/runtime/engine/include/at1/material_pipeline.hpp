@@ -1,0 +1,91 @@
+#pragma once
+
+#include "at1/effect_author.hpp"
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <webgpu/webgpu.h>
+
+namespace at1::wgpu_scene {
+
+enum class Paint : unsigned { solid, source_over, additive, modulated_add_rgb, subtractive_rgb,
+    coverage_source_over_rgb, source_over_replace_alpha, nonzero_source_over_rgb,
+    surface_source_over, surface_additive, count };
+constexpr bool samples_straight(Paint paint) noexcept {
+    return paint==Paint::modulated_add_rgb || paint==Paint::subtractive_rgb;
+}
+constexpr bool reads_backdrop(Paint paint) noexcept {
+    return paint==Paint::coverage_source_over_rgb || paint==Paint::nonzero_source_over_rgb;
+}
+constexpr bool samples_surface(Paint paint) noexcept {
+    return reads_backdrop(paint) || paint==Paint::surface_source_over || paint==Paint::surface_additive;
+}
+enum class NearDepth { small, large };
+enum class Interpolation { disabled, enabled };
+// Values shared with the Painter's fragment shader.
+enum class AlphaCompare : std::uint8_t {
+    always=0, never=1, less=2, less_equal=3, equal=4, greater_equal=5, greater=6, not_equal=7,
+};
+struct AlphaTest {
+    AlphaCompare compare = AlphaCompare::always;
+    // Compare round-to-nearest UNORM8 shaded alpha (sampled alpha * tint alpha).
+    // A failed comparison writes neither color nor depth.
+    std::uint8_t reference{};
+    bool operator==(const AlphaTest &) const = default;
+};
+enum class DepthWrite : std::uint8_t { paint_default, disabled, enabled };
+struct MaterialPolicy {
+    AlphaTest alpha{};
+    // Does not change the depth comparison or the blend equation. The default
+    // writes depth for solid draws only, preserving the original Painter behavior.
+    DepthWrite depth_write = DepthWrite::paint_default;
+    // Strength of the RGB-only blend on straight color, in 1/256 units.
+    // 256 is neutral. It does not change alpha or the destination write mask.
+    std::uint16_t rgb_weight = 256;
+    constexpr bool valid() const noexcept {
+        return alpha.compare <= AlphaCompare::not_equal && depth_write <= DepthWrite::enabled && rgb_weight<=256;
+    }
+    bool operator==(const MaterialPolicy &) const = default;
+};
+struct ResolvedMaterial {
+    Paint paint;
+    MaterialPolicy policy;
+};
+
+// Native authors describe a material, not a shader key. This owner is the
+// only translation from that contract to GPU alpha/depth/blend policy.
+std::optional<ResolvedMaterial> resolve_material(const effect_author::Material &) noexcept;
+
+// Owns all material GPU state for one renderer generation. Geometry consumers
+// borrow a pipeline and binding; they do not choose blend equations, depth
+// writes, alpha packing, sampler state or shader entry points themselves.
+class MaterialPipeline {
+public:
+    MaterialPipeline() = default;
+    ~MaterialPipeline();
+    MaterialPipeline(const MaterialPipeline &) = delete;
+    MaterialPipeline &operator=(const MaterialPipeline &) = delete;
+    bool init(WGPUDevice, NearDepth, Interpolation);
+    void reset();
+    bool ready() const noexcept { return materials_ != nullptr; }
+    bool supports_interpolation() const noexcept { return interpolated_[0][0] != nullptr; }
+    WGPUBindGroup create_material(WGPUDevice, WGPUTextureView, bool linear) const;
+    WGPURenderPipeline select(Paint, const MaterialPolicy &, bool interpolated) const noexcept;
+    double clear_depth() const noexcept { return depth_ == NearDepth::large ? 0.0 : 1.0; }
+    static constexpr std::uint32_t packed_policy(const MaterialPolicy &policy) noexcept {
+        return (std::uint32_t(policy.rgb_weight) << 11u) |
+            (std::uint32_t(policy.alpha.compare) << 8u) | policy.alpha.reference;
+    }
+    static constexpr auto color_format = WGPUTextureFormat_RGBA8Unorm;
+    static constexpr auto depth_format = WGPUTextureFormat_Depth32Float;
+
+private:
+    using Pipelines = std::array<std::array<WGPURenderPipeline,2>,static_cast<unsigned>(Paint::count)>;
+    WGPUBindGroupLayout materials_{};
+    NearDepth depth_ = NearDepth::small;
+    std::array<WGPUSampler,2> samplers_{};
+    Pipelines pipelines_{}, interpolated_{};
+};
+
+} // namespace at1::wgpu_scene

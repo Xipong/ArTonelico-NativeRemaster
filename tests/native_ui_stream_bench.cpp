@@ -1,3 +1,4 @@
+#include "../native/at1_text_renderer.hpp"
 // Warm-input component cost of the production encoder, including its temporary
 // allocation/free. This is neither a GPU benchmark nor a game-frame benchmark.
 #include "at1_native_ui.hpp"
@@ -50,9 +51,9 @@ int main(int argc, char **argv) {
         };
         std::vector<Quad> quads;
         for (unsigned i = 0; i < std::size(lines); ++i)
-            if (!line(lines[i], 12, i == 0 ? 6 : i == 8 ? 250 : 14 + i * 28, raster, quads))
+            if (!at1::text_renderer::line(lines[i], 12, i == 0 ? 6 : i == 8 ? 250 : 14 + i * 28, raster, quads))
                 throw std::runtime_error("production PC line did not fit");
-        if (!paint(quads, 128, c)) throw std::runtime_error("production PC paint refused");
+        if (!at1::text_renderer::paint(quads, 128, c)) throw std::runtime_error("production PC paint refused");
     } else if (std::string(argv[1]) == "rgba") {
         for (auto &p : c.rgba) p = word(f);
     } else throw std::runtime_error("unknown input format");

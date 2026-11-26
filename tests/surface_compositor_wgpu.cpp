@@ -64,9 +64,10 @@ struct Context {
 struct Target {
     WGPUTexture color{},depth{};
     WGPUTextureView cv{},dv{};
-    Target(WGPUDevice device) {
+    unsigned w{}, h{};
+    Target(WGPUDevice device,unsigned w=width,unsigned h=height) : w(w), h(h) {
         auto d=WGPU_TEXTURE_DESCRIPTOR_INIT;
-        d.size={width,height,1}; d.format=gpu::Painter::color_format;
+        d.size={w,h,1}; d.format=gpu::Painter::color_format;
         d.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc|WGPUTextureUsage_TextureBinding;
         color=wgpuDeviceCreateTexture(device,&d); assert(color);
         d.format=gpu::Painter::depth_format;
@@ -78,7 +79,7 @@ struct Target {
         wgpuTextureViewRelease(cv); wgpuTextureViewRelease(dv);
         wgpuTextureRelease(color); wgpuTextureRelease(depth);
     }
-    gpu::EffectTarget view() const { return {cv,dv,nullptr,width,height,255}; }
+    gpu::EffectTarget view() const { return {cv,dv,nullptr,w,h,255}; }
 };
 struct Pixels { std::vector<Pixel> color; std::vector<float> depth; };
 Pixels read(Context &c,const Target &t,WGPUCommandEncoder encoder) {
@@ -146,7 +147,7 @@ Pixel blended(Pixel destination,Pixel source,unsigned alpha) {
     return destination;
 }
 Pixels run(Context &c,gpu::EffectRenderer &renderer,const author::Group &g,Pixel base,
-           unsigned repeats=1,bool refuse_snapshot=false,float aperture=1.f) {
+           unsigned repeats=1,bool refuse_snapshot=false,float aperture=1.f,bool replace_cached=false) {
     const Target target(c.device);
     gpu::Painter clear; assert(clear.init(c.device,gpu::NearDepth::large));
     const auto initialize=[&](WGPUCommandEncoder encoder) {
@@ -170,6 +171,14 @@ Pixels run(Context &c,gpu::EffectRenderer &renderer,const author::Group &g,Pixel
         auto recording=renderer.prepare(g,view,{0,255,255});
         if (refuse_snapshot) { assert(!recording && textures==refuse_texture); break; }
         assert(recording); ordered.push_back(recording.get()); owned.push_back(std::move(recording));
+    }
+    if (replace_cached) {
+        // Replace both cache slots while the earlier recording is still live.
+        // The older pass and both of its bindings must survive this prepare.
+        const Target other(c.device,width*2,height*2);
+        const auto allocations=textures;
+        const auto replacement=renderer.prepare(g,other.view(),{0,255,255});
+        assert(replacement && textures>=allocations+4);
     }
     refuse_texture=0;
     const auto encoder=wgpuDeviceCreateCommandEncoder(c.device,nullptr); assert(encoder);
@@ -204,6 +213,7 @@ void exercise_composition(Context &c) {
     draw.quads.push_back(draw.quads.front());
     const auto twice=blended(blended(base,color,64),color,64);
     expect(run(c,renderer,overlapping,base),twice,twice);
+    expect(run(c,renderer,overlapping,base,1,false,1.f,true),twice,twice);
     // Prepared groups reuse scratch attachments but must snapshot destination
     // only at execution, after the immediately preceding group has finished.
     expect(run(c,renderer,mask(64,color),base,2),twice,twice);

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "model_picture_evidence.hpp"
-#include "at1/wgpu_scene_playback.hpp"
+#include "at1/motion_presenter.hpp"
 
 namespace ps2::gs::gpu::hw {
 // The scene owner must identify the matching draw interval and exact model
@@ -11,7 +11,7 @@ class OrderedModelMotion {
     using Stamp=::at1::scene_transport::Stamp;
 public:
     explicit OrderedModelMotion(WGPUDevice device) : admission_(device) {}
-    ::at1::wgpu_scene::AuthoredMotion &admission() noexcept { return admission_; }
+    ::at1::wgpu_scene::MotionPresenter &admission() noexcept { return admission_; }
     void reset() noexcept { admission_.reset(); previous_={}; witness_={}; }
 
     [[nodiscard]] ::at1::wgpu_scene::ScenePlayback::SourceTicket publish(const SealedModelPose &model,
@@ -45,7 +45,7 @@ public:
     }
 
 private:
-    ::at1::wgpu_scene::AuthoredMotion admission_;
+    ::at1::wgpu_scene::MotionPresenter admission_;
     Stamp previous_{};
     at1_native_model_ingress::PoseWitness witness_{};
 };

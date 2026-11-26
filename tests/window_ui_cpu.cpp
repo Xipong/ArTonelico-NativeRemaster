@@ -1,3 +1,4 @@
+#include "../native/at1_text_renderer.hpp"
 #include "at1_window_ui.hpp"
 #include <cassert>
 #include <iostream>
@@ -20,24 +21,24 @@ static void title_label_layout() {
     const at1::ui_coordinates::source::Rect slot{30,20,180,80};
     constexpr int pen=80*16+4, y=35*16+8;
     LabelLayout centered;
-    assert(layout_label(U"Л Л",LabelRole::setting_value,pen,y,slot,caption_font,centered));
+    assert(at1::text_renderer::layout_label(U"Л Л",LabelRole::setting_value,pen,y,slot,caption_font,centered));
     assert(centered.count==2 && centered.cell==16);
     assert(centered.glyphs[1].x-centered.glyphs[0].x==2*48*16);
     assert(centered.bounds.left==68 && centered.bounds.right==92);
     Canvas freshly_painted;
-    assert(paint_label(U"Л Л",LabelRole::setting_value,pen,y,slot,0x203040,128,caption_font,freshly_painted));
+    assert(at1::text_renderer::paint_label(U"Л Л",LabelRole::setting_value,pen,y,slot,0x203040,128,caption_font,freshly_painted));
     assert(freshly_painted.x==centered.bounds.left && freshly_painted.y==centered.bounds.top);
     assert(freshly_painted.width==unsigned(centered.bounds.right-centered.bounds.left));
     assert(freshly_painted.raster_scale==4 &&
            std::count(freshly_painted.rgba.begin(),freshly_painted.rgba.end(),0x80203040u)>0);
     const auto pixels=freshly_painted.rgba;
-    assert(!paint_label(U"Л ?",LabelRole::setting_value,pen,y,slot,0x203040,128,caption_font,freshly_painted));
+    assert(!at1::text_renderer::paint_label(U"Л ?",LabelRole::setting_value,pen,y,slot,0x203040,128,caption_font,freshly_painted));
     assert(freshly_painted.rgba==pixels); // a refused translation doesn't claim the old draw
-    assert(!layout_label(U"Л Л",LabelRole::setting_value,pen,y,{70,20,180,80},caption_font,centered));
+    assert(!at1::text_renderer::layout_label(U"Л Л",LabelRole::setting_value,pen,y,{70,20,180,80},caption_font,centered));
     assert(centered.count==2 && centered.bounds.left==68);
-    assert(paint_label(U"Л",LabelRole::speaker_name,pen,y,slot,0x203040,128,caption_font,freshly_painted,24*16));
+    assert(at1::text_renderer::paint_label(U"Л",LabelRole::speaker_name,pen,y,slot,0x203040,128,caption_font,freshly_painted,24*16));
     assert(freshly_painted.x==75 && freshly_painted.width==11 && freshly_painted.y==39);
-    assert(paint_label(U" ",LabelRole::setting_value,pen,y,slot,0x203040,128,caption_font,freshly_painted));
+    assert(at1::text_renderer::paint_label(U" ",LabelRole::setting_value,pen,y,slot,0x203040,128,caption_font,freshly_painted));
     assert(freshly_painted.rgba.empty());
 }
 int main() {

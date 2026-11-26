@@ -38,7 +38,9 @@ def main():
     compiler = os.environ.get('CXX', 'c++')
     sources = [ROOT / 'tests/new_game_transition_wgpu.cpp', bounds, shaders, R / 'src/gs/gif.cpp', R / 'src/os.cpp']
     sources += [G / (name+'.cpp') for name in ('hwdraw', 'hwstat', 'tiles', 'at1_hd_textures', 'authored_painter')]
-    sources += [ENGINE / (name+'.cpp') for name in ('wgpu_scene', 'wgpu_effect', 'effect_wave', 'hse_geometry')]
+    sources += [ENGINE / (name+'.cpp') for name in (
+        'wgpu_scene', 'material_pipeline', 'texture_resource_manager',
+        'wgpu_effect', 'scene_renderer', 'effect_wave', 'hse_geometry')]
     flags = [compiler, '-DPS2_GPU', '-std=c++20', '-O0', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections',
              *['-I'+str(p) for p in (R/'src', R/'include', ENGINE/'include', ROOT/'native',
                                     ROOT/'tests/vendor/wgpu-native/include')]]

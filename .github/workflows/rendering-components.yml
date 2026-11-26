@@ -36,7 +36,7 @@ jobs:
       - name: Check texture evidence and native text
         run: |
           python -B tests/run_portable.py --compiler g++ \
-            --suite test_gpu_upload_batch.py --suite test_native_ui.py \
+            --suite test_gpu_upload_batch.py --suite test_native_ui.py --suite test_native_ui_owners.py \
             --suite test_engine_scene_motion.py --suite test_gpu_idle_present.py \
             --suite test_model_picture_evidence.py \
             --suite test_native_dialogue_ink.py --suite test_native_label_edits.py \
@@ -82,6 +82,7 @@ jobs:
             --suite test_state_stream.py \
             --suite test_native_clock_compat.py --suite test_simulation_clock.py \
             --suite test_native_source_presentation.py \
+            --suite test_native_action_queue.py --suite test_native_action_state_receipts.py \
             --suite test_system_settings_host.py \
             --suite test_system_advanced_settings.py --suite test_system_audio_settings.py \
             --suite test_content_pack_settings.py --suite test_settings_recovery.py \
@@ -150,6 +151,7 @@ jobs:
       - name: Verify retained color, motion and Qmap with real GPU pixels
         run: |
           python -m pytest -q tests/test_scene_texture_seal.py tests/test_engine_vertex_reuse.py tests/test_resident_texture_alias.py \
+            tests/test_engine_scene_material_wgpu.py \
             tests/test_native_film_holds_wgpu.py \
             tests/test_engine_scene_motion.py::test_engine_scene_motion_wgpu \
             tests/test_engine_scene_motion.py::test_model_shadow_depth_wgpu \
@@ -203,7 +205,7 @@ jobs:
 
   native-aot:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -215,7 +217,7 @@ jobs:
         run: python -m pip install 'pytest==8.4.2'
       - name: Compare native owners with fresh source-bound AOT
         run: |
-          python -B tests/run_portable.py --compiler clang++-18 --aot \
+          python -B tests/run_portable.py --compiler clang++-18 --aot --jobs 2 \
             --suite test_game_source_bindings.py --suite test_instrumentation_composition.py \
             --suite test_pr2_resource_composition.py \
             --suite test_alternate_caption_flush.py \

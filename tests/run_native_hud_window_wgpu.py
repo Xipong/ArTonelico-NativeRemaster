@@ -55,7 +55,8 @@ def main():
     shader = gpu / 'window_ui.wgsl'
     paths = [gpu / 'at1_hud_gpu.inc', gpu / 'at1_hd_textures.cpp', gpu / 'at1_hd_textures.hpp',
              source / 'native/at1_hud_bridge.hpp', source / 'native/at1_hud_canvas.hpp',
-             source / 'native/at1_window_ui.hpp', shader, ROOT / 'tests/native_hud_gpu_cpu.cpp',
+             source / 'native/at1_ui_canvas.hpp', source / 'native/at1_window_ui.hpp',
+             shader, ROOT / 'tests/native_hud_gpu_cpu.cpp',
              ROOT / 'tests/native_hud_window_wgpu.cpp', Path(__file__)]
     hashes = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
     library = work / 'native-hud-window.so'

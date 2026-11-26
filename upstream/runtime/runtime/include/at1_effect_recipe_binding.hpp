@@ -1,8 +1,6 @@
 #pragma once
 
-#include "../../engine/include/at1/effect_recipe.hpp"
-#include "../../engine/include/at1/effect_mode5_recipe.hpp"
-#include "../../engine/include/at1/effect_plain_recipe.hpp"
+#include "../../engine/include/at1/effect_recipe_compiler.hpp"
 #include "at1_native_effect_assets.hpp"
 #include "ps2/memory.hpp"
 
@@ -260,12 +258,7 @@ template<Author Kind> inline auto bind_author(const Cpu &c, SceneClip scene, con
             projection.sprites=detail::read<std::uint32_t>(context+1156)!=0;
             source.hse_projection=projection;
         }
-        auto group=[&] {
-            if constexpr (Kind==Author::mode5) return recipe::compile_mode5(*input,source,replay);
-            else if constexpr (Kind==Author::plain) return recipe::compile_plain(*input,source,replay);
-            else if constexpr (Kind==Author::layered) return recipe::compile_layered(*input,source,replay);
-            else return recipe::compile_wave(*input,source,replay);
-        }();
+        auto group=recipe::Compiler::compile(*plan,source,replay);
         if (!group) return reject(res.refusal==Refusal::none ? Refusal::recipe : res.refusal);
         return Output{BoundInput<Input>{std::move(*group),*input,matrix,effect,le<std::uint16_t>(actor_bytes,120),resource_id},Refusal::none};
     } catch (...) {

@@ -1,0 +1,105 @@
+#pragma once
+
+#include "at1/effect_author.hpp"
+#include "at1/wgpu_hse.hpp"
+
+namespace at1::wgpu_scene {
+
+// All views/materials remain owned by the session or the scene generation.
+// The main scene (index 0) is already populated; effect surfaces must be
+// explicitly cleared by their author before the first draw or sample.
+struct EffectTarget {
+    WGPUTextureView color{}, depth{};
+    WGPUBindGroup sampled{};
+    std::uint32_t width{}, height{};
+    std::uint32_t depth_max{};
+    // Horizontal camera aperture. A wider view keeps the original pixel
+    // aspect and vertical framing; the original design interval is centered.
+    float x_scale{1};
+};
+struct EffectImage {
+    std::uint16_t ordinal{};
+    WGPUBindGroup sampled{};
+};
+struct EffectSnapshot {
+    WGPUTextureView color{}, depth{};
+    WGPUBindGroup sampled{}, original{};
+};
+struct EffectPlan {
+    struct Batch {
+        Pass target;
+        std::vector<Draw> draws;
+        bool samples_surface{};
+    };
+    std::vector<Vertex> vertices;
+    std::vector<Batch> batches;
+
+    // Call before publishing the output. The caller supplies a uniquely
+    // owned vertex upload range/buffer and the ordered scene encoder.
+    bool record(const Painter &painter, WGPUCommandEncoder encoder, WGPUBuffer buffer) const;
+};
+
+// Owns geometry validation, homogeneous projection, scissor conversion,
+// triangulation, immutable vertex residency and ordered render-pass construction
+// for every native scene author. Source adapters supply values; they neither upload vertices nor
+// interpret device materials. Resource and material owners supply their
+// already validated bindings and policies here.
+class SceneRenderer {
+public:
+    // The device/queue are borrowed for this generation. Resetting the outer
+    // render session destroys this owner; published recordings keep their own
+    // references to the immutable ranges they already received.
+    SceneRenderer(WGPUDevice device,WGPUQueue queue) noexcept;
+    ~SceneRenderer();
+    SceneRenderer(const SceneRenderer &) = delete;
+    SceneRenderer &operator=(const SceneRenderer &) = delete;
+
+    // Upload a compiled vertex stream, returning one owned GPU buffer reference
+    // and its immutable byte offset.
+    // Exact repeat streams reuse their original range; small new streams append
+    // to a bounded page, otherwise an independent mapped buffer is uploaded.
+    // A successful cache insertion may take the vector's storage. This method
+    // never chooses materials, targets, ordering or motion identities.
+    WGPUBuffer upload(std::vector<Vertex> &vertices,std::uint64_t max_buffer_size,
+                      std::uint64_t &offset);
+
+    // Preparation has no device side effects. A refused group cannot publish
+    // partial geometry, retire an original author or mutate a render target.
+    static std::optional<EffectPlan> compile(const effect_author::Group &source,
+        std::span<const EffectTarget> targets, std::span<const EffectImage> images,
+        hse_geometry::Trig trig = {}, std::span<const EffectSnapshot> snapshots = {});
+
+    // A complete direct scene begins with its own clear and contains only
+    // mesh/quad authors. Retain each emitted author's exact index for motion
+    // tracking instead of inferring identities from material coincidences.
+    static bool accepts_direct(const effect_author::Group &source);
+    static std::optional<EffectPlan> compile_direct(const effect_author::Group &source,
+        std::span<const EffectTarget> targets, std::span<const EffectImage> images,
+        std::span<std::size_t> author_indices, hse_geometry::Trig trig = {});
+
+private:
+    static constexpr std::size_t vertex_cache_slots=8;
+    struct CachedVertices {
+        std::vector<Vertex> data;
+        WGPUBuffer buffer{};
+        std::uint64_t offset{}, last{};
+        std::size_t hash{};
+    };
+    static bool cacheable(const std::vector<Vertex> &) noexcept;
+    bool probe_vertices(const std::vector<Vertex> &) noexcept;
+    static std::size_t vertex_hash(std::span<const Vertex>) noexcept;
+    WGPUBuffer reuse(std::span<const Vertex>,std::size_t &hash,std::uint64_t &offset) noexcept;
+    void remember(std::vector<Vertex> &,std::size_t hash,WGPUBuffer,std::uint64_t offset) noexcept;
+    WGPUBuffer stream(std::span<const Vertex>,std::uint64_t max_buffer_size,std::uint64_t &offset);
+
+    WGPUDevice device_{};
+    WGPUQueue queue_{};
+    WGPUBuffer vertex_page{};
+    std::uint64_t vertex_tail{};
+    std::array<CachedVertices,vertex_cache_slots> vertex_cache;
+    CachedVertices *recent_vertices{};
+    std::uint64_t vertex_age{};
+    unsigned vertex_misses{}, vertex_skip{};
+};
+
+} // namespace at1::wgpu_scene

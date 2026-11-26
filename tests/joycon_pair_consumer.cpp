@@ -1,6 +1,6 @@
 #include "at1_host_input.hpp"
 #include "controller_button_state.hpp"
-#include "native_action_queue.hpp"
+#include "input_dispatcher.hpp"
 #include "../native/at1_input_prompts.cpp"
 #include <cassert>
 #include <iostream>
@@ -21,7 +21,7 @@ void slow_st16(std::uint32_t,std::uint16_t){throw std::runtime_error("slow");}
 void slow_st32(std::uint32_t,std::uint32_t){throw std::runtime_error("slow");}
 void slow_st64(std::uint32_t,std::uint64_t){throw std::runtime_error("slow");}
 }
-at1_host_input::ActionQueue g_action_queue;
+at1_host_input::InputDispatcher g_input_dispatcher;
 at1_host_input::ControllerButtons g_pad_buttons[2];
 at1_host_input::PortGate g_port_gate[2],g_connection_gate[2];
 std::uint16_t g_pad_triggers[2]{};

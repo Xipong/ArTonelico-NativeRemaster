@@ -20,7 +20,10 @@ def test_real_pace_boundary():
     assert pace.count('wait_until(g_simulation_clock.deadline(now, period));') == 2
     assert 'g_last' not in '\n'.join(line.split('//')[0] for line in pace.splitlines())
     assert 'presentation' not in pace
-    assert 'ps2::g_options.pal ? 50' in pace
+    assert 'host_simulation::Clock::steered_period(' in pace
+    assert 'host_simulation::Clock::period(frequency, ps2::g_options.pal)' in pace
+    assert 'g_simulation_clock.pacing(' in pace
+    assert 'ps2::g_options.pal ? 50' not in pace
     assert text.count('g_simulation_clock.reset();') == 2
 
 

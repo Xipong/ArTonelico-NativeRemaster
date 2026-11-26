@@ -86,5 +86,5 @@ def test_edited_artwork_and_caption_render_consumers(tmp_path):
 
 def test_hud_layout_mirrors():
     for name in ('at1_hud_layout.hpp','at1_authored_hud.hpp','at1_encounter_hud.hpp',
-                 'at1_hud_canvas.hpp','at1_window_ui.hpp'):
+                 'at1_hud_canvas.hpp','at1_ui_canvas.hpp','at1_window_ui.hpp'):
         assert (ROOT/'native'/name).read_bytes()==(ROOT/'upstream/runtime/runtime/include'/name).read_bytes()

@@ -45,7 +45,7 @@ void measured_scene_prepare(WGPUBuffer, SceneCommandAt = nullptr);
     (obj/'mixed_stripes_offscreen_gpu.cpp').write_text(code)
     engine = R.parent/'engine'
     sources = [ROOT/'tests/ct16_mixed_stripes_wgpu.cpp', *painter_sources(obj)[1:], G/'authored_painter.cpp',
-               *(engine/name for name in ('wgpu_scene.cpp', 'wgpu_effect.cpp', 'hse_geometry.cpp'))]
+               *(engine/name for name in ('wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'wgpu_effect.cpp', 'scene_renderer.cpp', 'hse_geometry.cpp'))]
     cxx = os.environ.get('CXX', 'clang++')
     flags = ['-std=c++20', '-O1', '-ffp-contract=off', '-DPS2_GPU', '-ffunction-sections', '-fdata-sections', '-pthread',
              *['-I'+str(p) for p in (obj,G,R/'src',R/'include',engine/'include',ROOT/'native',sdk/'include')]]

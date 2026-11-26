@@ -87,7 +87,7 @@ void exercise(WGPUDevice device,WGPUQueue queue) {
     native::Painter painter;
     native::ImageMaterial material;
     assert(painter.init(device));
-    assert(material.upload(painter,device,queue,1,1,std::as_bytes(std::span(probe)),false));
+    assert(material.upload(painter.materials(),device,queue,1,1,std::as_bytes(std::span(probe)),false));
     constexpr auto rect=[](float z) {
         return std::array<native::Vertex,6>{{
             {-1,-1,z,0,0,1,1,1,1},{1,-1,z,0,0,1,1,1,1},{-1,1,z,0,0,1,1,1,1},

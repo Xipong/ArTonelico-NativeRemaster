@@ -1,3 +1,4 @@
+#include "../native/at1_text_renderer.hpp"
 // Actual native PC-page producer, with controlled admitted RAM/font/sink.
 // No generated AOT, GDI, game or GPU is exercised by this component fixture.
 #include "../native/at1_system_menu.cpp"
@@ -133,7 +134,7 @@ int main() {
     auto rasterize_capture = [&] {
         auto q = captured.glyphs; auto opacity = captured.glyph_opacity;
         captured.glyph_mode=false; captured.glyphs.clear(); captured.rgba.resize(864*536);
-        if (!ui::paint(q,opacity,captured)) throw std::runtime_error("glyph oracle");
+        if (!at1::text_renderer::paint(q,opacity,captured)) throw std::runtime_error("glyph oracle");
     };
     rasterize_capture();
     check(std::any_of(captured.rgba.begin(), captured.rgba.end(), [](auto p) { return p >> 24; }));
@@ -147,9 +148,9 @@ int main() {
             if (captured.rgba[y * captured.width * 2 + x] >> 24) original_bounds &= row && x >= 24;
     }
     check(original_bounds);
-    std::vector<ui::Quad> q; check(ui::line(U"A", 12, 6, raster, q));
+    std::vector<ui::Quad> q; check(at1::text_renderer::line(U"A", 12, 6, raster, q));
     ui::Canvas old{179, 52, 432, 268, std::vector<std::uint32_t>(432 * 268)};
-    check(ui::paint(q, 128, old));
+    check(at1::text_renderer::paint(q, 128, old));
     check(std::none_of(old.rgba.begin(), old.rgba.end(), [](auto p) { return p >> 24; }));
     accept = false; c.r[4].d[0] = 0xbad;
     check(page::draw_native_list(c, b) == 0 && c.r[4].d[0] == context);
