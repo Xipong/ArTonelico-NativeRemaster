@@ -23,7 +23,7 @@ def test_qmap_atlas_writer(tmp_path, unused):
         pytest.skip('exact retail ELF and raw AOT unavailable')
     sys.path.insert(0,str(ROOT/'tools'))
     import resource_profile as profile
-    from instrument_scene_units import QMAP_SIDE_GATES, instrument_qmap_atlas
+    from instrument_scene_units import QMAP_SIDE_GATES, QMAP_SHADING_ELF, instrument_qmap_atlas
     import instrument_texture_label_units as labels
     retail = elf.read_bytes()
     image = profile.validate_elf(retail, profile.load_profile())
@@ -35,6 +35,21 @@ def test_qmap_atlas_writer(tmp_path, unused):
         assert new.count(hook + gate) == 1
     with pytest.raises(ValueError, match='Qmap atlas AOT/ELF drift'):
         instrument_qmap_atlas(old.replace('c.budget -= 68;\nL_0015CAB8:', 'c.budget -= 69;\nL_0015CAB8:', 1),image)
+    # A native light/color policy must never silently outlive its retail
+    # helper, no-op position hook, callback table or numeric constants.
+    class ChangedShading:
+        def __init__(self, address):
+            self.address = address
+
+        def read(self, address, size):
+            data = bytearray(image.read(address, size))
+            if address == self.address:
+                data[0] ^= 1
+            return bytes(data)
+
+    for address, _, _ in QMAP_SHADING_ELF:
+        with pytest.raises(ValueError, match='Qmap native shading ELF drift'):
+            instrument_qmap_atlas(old, ChangedShading(address))
     writer = part(new,0x15c33c,0x15cad0)
     writer = re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)', r'test_callee(c,0x\1,\2)',writer)
     cpu = source().rsplit('\nint main(',1)[0]

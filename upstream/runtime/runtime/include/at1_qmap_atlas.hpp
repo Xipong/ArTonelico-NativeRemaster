@@ -3,10 +3,38 @@
 #include "at1_qmap_material.hpp"
 #include "at1_atlas_dma.hpp"
 #include "ps2/memory.hpp"
+#include "ps2/fpu.hpp"
+#include "at1_native_fog.hpp"
 #include <algorithm>
 #include <optional>
 
 namespace ps2::at1_qmap_atlas {
+// The original type-50/51 descriptor owns the flattened quad's resource and
+// UV record. Resolve it once for both emitted cells and culled native quads;
+// a map address, a texture handle or one captured record is never an owner.
+struct Source {
+    const std::uint8_t *row;
+    unsigned kind, handle;
+};
+inline std::optional<Source> source(unsigned slot, unsigned data) noexcept {
+    using atlas_dma::word;
+    const auto *ram=PS2_RAM;
+    const auto span=[](unsigned p,unsigned n){return p && p<=kRamSize-n;};
+    if (!span(slot,40) || !span(data,80) || ram[slot+32]!=1 || word<unsigned>(ram+slot+36)!=data)
+        return {};
+    const auto descriptor=word<unsigned>(ram+slot);
+    if (!span(descriptor,16)) return {};
+    const auto kind=word<unsigned>(ram+descriptor+12);
+    if (kind!=50 && kind!=51) return {};
+    const auto index=word<std::int16_t>(ram+descriptor+8);
+    const auto record=std::int64_t(word<unsigned>(ram+descriptor))+std::int64_t(index)*20;
+    if (index<0 || record<=0 || record>kRamSize-20) return {};
+    const auto *row=ram+record;
+    const auto handle=word<std::uint16_t>(ram+data+64);
+    if (handle>0x7fffu || handle!=word<std::uint16_t>(row)) return {};
+    return Source{row,kind,handle};
+}
+
 // Only invoked after the last original store of the authenticated 15c33c
 // PACKED writer, not on its common (also reachable by culling) epilogue label.
 inline void written_quad(const Cpu &c) noexcept {
@@ -15,20 +43,10 @@ inline void written_quad(const Cpu &c) noexcept {
     using atlas_dma::word;
     const auto span=[](std::uint32_t p,unsigned n){return p && p<=kRamSize-n;};
     const auto sp=c.r[29].w[0], display=c.r[17].w[0], data=c.r[16].w[0];
-    if(!span(sp,288)||!span(display,52)||!span(data,68)||
-       word<std::uint32_t>(ram+sp+280)!=0x15f7b0u) return;
-    // Saved s0 is the real 15f730 owner slot, not the flattened quad data.
-    const auto slot=word<std::uint32_t>(ram+sp+256);
-    if(!span(slot,40)||ram[slot+32]!=1||word<std::uint32_t>(ram+slot+36)!=data)return;
-    const auto descriptor=word<std::uint32_t>(ram+slot);
-    if(!span(descriptor,16)||word<std::uint32_t>(ram+descriptor+12)!=50)return;
-    const auto index=word<std::int16_t>(ram+descriptor+8);
-    const auto record=std::int64_t(word<std::uint32_t>(ram+descriptor))+std::int64_t(index)*20;
-    if(index<0 || record<=0 || record>kRamSize-20)return;
-    const auto *p=ram+record;
-    // The resolved texture handle in the flattened quad must still be the
-    // handle copied by the original type-50 initializer (161470 body).
-    if(word<std::uint16_t>(p)!=word<std::uint16_t>(ram+data+64))return;
+    if(!span(sp,288)||!span(display,52)||word<std::uint32_t>(ram+sp+280)!=0x15f7b0u) return;
+    const auto owner=source(word<unsigned>(ram+sp+256),data);
+    if (!owner || owner->kind!=50) return;
+    const auto *p=owner->row;
     const atlas_dma::Cell cell{word<std::uint16_t>(p+2),word<std::uint16_t>(p+4),
                                word<std::uint16_t>(p+6),word<std::uint16_t>(p+8)};
     if(cell.left>cell.right || cell.top>cell.bottom ||
@@ -43,102 +61,65 @@ inline void written_quad(const Cpu &c) noexcept {
     atlas_dma::stage(at,std::span<const std::uint8_t,atlas_dma::quad_bytes>(ram+at,atlas_dma::quad_bytes),cell);
 }
 
-struct FlatShading {
+struct Shading {
     std::uint32_t rgba, fog_color;
     std::uint8_t fog;
 };
 
-// The source writer packs the low byte of each RGBA word at sp+224.
-// Capture those prepared values, including tint and opacity. A later lighting
-// callback can still replace them, so that path retains its original owner.
-inline std::optional<FlatShading> flat_shading(unsigned sp, unsigned data) noexcept {
-    const auto *ram = PS2_RAM;
-    if (atlas_dma::word<std::uint32_t>(ram+0x58eba8) || ram[0xd10de0+19] || ram[0xd10de0+51])
-        return {};
-    std::uint32_t rgba = 0;
-    for (unsigned i=0; i<4; ++i) rgba |= std::uint32_t(ram[sp+224+4*i]) << (8*i);
-    return FlatShading{rgba, std::uint32_t(ram[data+69]) | (std::uint32_t(ram[data+70]) << 8) |
-                      (std::uint32_t(ram[data+71]) << 16), ram[data+72]};
-}
-
-namespace right_panel {
-// Capture only authored geometry and the live material selector. The ordered
-// PC painter, not this producer, owns texture reads and the open color/depth.
-inline constexpr std::uint32_t descriptor = 0x51d710, record = 0x51b444;
-inline constexpr unsigned handle = 0x08e5, extent = 256;
-inline constexpr std::array<std::uint8_t,20> retail_record{
-    0xe5,8, 255,0, 0,0, 190,0, 171,0, 0xbf,0xff, 172,0, 0,0, 0xbf,0xff, 0x5a,0xff};
-
-inline bool valid_material(std::uint64_t tex0) noexcept {
-    // Allow relocation only. Full 256-entry CT32 CSM1 load (CSA=0, CLD=1),
-    // 256x256 T8H at TBW=4, MODULATE and texture alpha. Refuse alias/wrap.
-    constexpr std::uint64_t bases = 0x3fffull | (0x3fffull << 37);
-    if ((tex0 & ~bases) != (0x20058a0621b11000ull & ~bases)) return false;
-    const auto texture=unsigned(tex0 & 0x3fff), palette=unsigned((tex0 >> 37) & 0x3fff);
-    constexpr unsigned texture_blocks = extent * extent * 4 / 256, palette_blocks = 4;
-    return texture+texture_blocks<=0x4000 && palette+palette_blocks<=0x4000 &&
-        (texture+texture_blocks<=palette || palette+palette_blocks<=texture);
-}
-
-using Vertex=atlas_dma::SideQuad::Vertex; // untouched source coordinate basis and strip order
-struct Quad {
-    std::array<Vertex,4> strip;
-    std::uint32_t slot, data, display, bank, cursor, qwc;
-    std::uint64_t tex0;
-    std::uint8_t context;
-};
-
-// Invoke immediately before the stock r10 rejection (15C72C), on the pinned
-// writer seam only. An admitted quad stays inert until transport proves its
-// exact ordering and the PC bank/material are independently admitted.
-inline std::optional<Quad> capture(const Cpu &c, bool wide16x9) noexcept {
-    if (!wide16x9 || c.r[10].d[0] || c.r[11].d[0]!=1 || c.r[9].d[0]!=1 || c.r[8].d[0]!=1) return {};
-    const auto *ram=PS2_RAM;
+// Resolve the two authored fog lights as 19DF70 does. Its position helper
+// 1C26E8 is an authenticated no-op, so both lights use the live reference
+// position, not a guessed quad centre. Read-only evaluation lets a culled
+// quad keep the same shading without running its old GIF/material writer.
+inline std::optional<std::array<std::uint8_t,4>> light_fog(unsigned data) noexcept {
     using atlas_dma::word;
-    const auto span=[](std::uint32_t p,unsigned n){return p && p<=kRamSize-n;};
-    const auto get=[ram](auto addr){return word<std::uint32_t>(ram+addr);};
-    const auto sp=c.r[29].w[0], display=c.r[17].w[0], data=c.r[16].w[0];
-    if (!span(sp,288) || get(sp+280)!=0x15f7b0 || !span(display,104) || !span(data,80)) return {};
-    const auto slot=get(sp+256);
-    if (!span(slot,40) || get(slot)!=descriptor || ram[slot+32]!=1 || get(slot+36)!=data ||
-        get(descriptor)!=record || word<std::int16_t>(ram+descriptor+8)!=0 || get(descriptor+12)!=50 ||
-        std::memcmp(ram+record,retail_record.data(),retail_record.size()) ||
-        word<std::uint16_t>(ram+data+64)!=handle) return {};
-    // Use only this flattened record's texture row, before any material call.
-    // Its candidate value is not permission to read stale or pending VRAM.
-    constexpr auto table=0xadeae0+handle*320;
-    const auto tex0=word<std::uint64_t>(ram+table+32);
-    const auto ctx=ram[data+67];
-    if (!valid_material(tex0) || ctx>1 || word<std::uint16_t>(ram+table+16)!=1 ||
-        get(0xa77cfc)!=0x44200000 || get(0xa77d00)!=0x43e00000) return {};
-    Quad q{{},slot,data,display,get(display+4),get(display),get(display+48),tex0,ctx};
-    const auto bank_index=get(display+64);
-    if (bank_index>1 || q.bank!=kScratchpadBase+bank_index*atlas_dma::bank_bytes ||
-        word<std::int32_t>(ram+display+100)<0 || (q.cursor&15u) || q.cursor<q.bank ||
-        q.cursor-q.bank>atlas_dma::bank_bytes || q.qwc>=atlas_dma::bank_bytes/16) return {};
-    for (unsigned i=0;i<4;++i) {
-        const auto at=sp+160+16*i;
-        const auto u=word<std::uint16_t>(ram+data+48+4*i), v=word<std::uint16_t>(ram+data+50+4*i);
-        q.strip[i]={get(at),get(at+4),get(at+8),u,v};
-        const auto &p=q.strip[i];
-        if (p.x16>65535 || p.y16>65535 || p.z>0xffffff || word<std::int32_t>(ram+at+12)<=0 ||
-            p.u16!=(i&1 ? 191u : 255u)*16 || p.v16!=(i&2 ? 172u : 0u)*16) return {};
+    const auto *ram=PS2_RAM;
+    std::array<std::uint8_t,4> fog{ram[data+69],ram[data+70],ram[data+71],ram[data+72]};
+    for (unsigned i=0;i<2;++i) {
+        const auto light=0xd10de0u+32*i;
+        if (!ram[light+19]) continue;
+        const auto object=word<unsigned>(ram+0xd10dd0u);
+        if (!object || object>kRamSize-80 || (object&15u)) return {};
+        std::array<std::uint32_t,3> squared{};
+        for (unsigned axis=0;axis<3;++axis) {
+            const auto delta=fp::sub(word<unsigned>(ram+light+4*axis),word<unsigned>(ram+object+64+4*axis));
+            squared[axis]=fp::mul(delta,delta);
+        }
+        const auto distance=fp::add(fp::add(squared[0],squared[1]),squared[2]);
+        const unsigned radius=unsigned(ram[light+18])*100;
+        if (fp::key(fp::cvt_s_w(radius*radius))<fp::key(distance)) continue;
+        std::uint32_t flags=0;
+        const auto span=fp::cvt_s_w(radius);
+        const auto weight=fp::ee::div(flags,fp::ee::sub(flags,span,fp::ee::sqrt(flags,distance)),span);
+        const auto delta=fp::cvt_s_w(unsigned(int(ram[light+16])-int(fog[3])));
+        const auto value=fp::ee::add(flags,fp::cvt_s_w(fog[3]),fp::ee::mul(flags,delta,weight));
+        fog={ram[data+73],ram[data+74],ram[data+75],std::uint8_t(fp::cvt_w_s(value))};
+        break; // source order: the first in-range light owns the result
     }
-    const auto &a=q.strip[0], &b=q.strip[1], &d=q.strip[2], &e=q.strip[3];
-    if (a.x16!=d.x16 || b.x16!=e.x16 || a.y16!=b.y16 || d.y16!=e.y16 ||
-        a.x16>=b.x16 || a.y16>=d.y16) return {};
-    const auto x=std::int32_t(a.x16)-1728*16;
-    // The wide aperture ends at 640 * 7/6; do not snap its fractional edge.
-    if (x<640*16 || x*6>=640*7*16 || d.y16<=1824*16 || a.y16>=(1824+448)*16) return {};
-    return q;
+    return fog;
 }
 
+inline std::optional<Shading> source_shading(unsigned sp,unsigned data,unsigned gp) noexcept {
+    const auto fog=light_fog(data);
+    if (!fog) return {};
+    // The authenticated gamma callback preserves intensity. Both material
+    // equations multiply its RGB by (255-fog), so at 255 its color has no
+    // contribution. Unknown callbacks could change intensity and still fail.
+    const auto callback=atlas_dma::word<unsigned>(PS2_RAM+0x58eba8u);
+    const auto shaded=(*fog)[3]==255 && callback==0x135bdcu ? fog :
+        at1_native_fog::shade(callback,*fog,gp);
+    if (!shaded) return {};
+    std::uint32_t rgba=0;
+    for (unsigned i=0;i<4;++i) rgba|=std::uint32_t(PS2_RAM[sp+224+4*i])<<(8*i);
+    return Shading{rgba,std::uint32_t((*shaded)[0])|(std::uint32_t((*shaded)[1])<<8)|
+                       (std::uint32_t((*shaded)[2])<<16),(*shaded)[3]};
+}
+
+// A side-only first tile has no guest bytes until an ordinary tag submits
+// the same scratch bank. The generic transport owns that ordering boundary.
 inline void arm(std::uint32_t display,std::uint32_t dma_qwc) noexcept {
     if(atlas_dma::sides::pending.count && display && display<=kRamSize-8)
         atlas_dma::sides::arm(display,atlas_dma::word<std::uint32_t>(PS2_RAM+display+4),dma_qwc);
 }
-
-} // namespace right_panel
 
 namespace field_side {
 struct Capture {
@@ -170,20 +151,12 @@ inline std::optional<Capture> capture(const Cpu &c, bool wide16x9) noexcept {
     const auto sp = c.r[29].w[0], display = c.r[17].w[0], data = c.r[16].w[0];
     if ((sp & 15u) || !span(sp,288) || get(sp+280) != 0x15f7b0u ||
         !span(display,104) || !span(data,80)) return {};
-    const auto slot = get(sp+256);
-    if (!span(slot,40) || ram[slot+32] != 1 || get(slot+36) != data) return {};
-    const auto descriptor = get(slot);
-    if (!span(descriptor,16)) return {};
-    const auto kind = get(descriptor+12);
-    if (kind != 50 && kind != 51) return {};
-    const auto index = word<std::int16_t>(ram+descriptor+8);
-    const auto record = std::int64_t(get(descriptor)) + std::int64_t(index) * 20;
-    if (index < 0 || record <= 0 || record > kRamSize-20) return {};
-    const auto *row = ram+record;
-    const auto handle = word<std::uint16_t>(ram+data+64);
-    const auto table = 0xadeae0u + handle*320u;
-    if (handle > 0x7fffu || handle != word<std::uint16_t>(row) || !span(table,320) ||
-        word<std::uint16_t>(ram+table+16) != 1) return {};
+    const auto owner=source(get(sp+256),data);
+    if (!owner) return {};
+    const auto kind=owner->kind;
+    const auto *row=owner->row;
+    const auto table=0xadeae0u+owner->handle*320u;
+    if (!span(table,320) || word<std::uint16_t>(ram+table+16)!=1) return {};
     const auto tex0 = word<std::uint64_t>(ram+table+32);
     const auto extent = material_extent(tex0,kind);
     const auto context = ram[data+67];
@@ -199,7 +172,7 @@ inline std::optional<Capture> capture(const Cpu &c, bool wide16x9) noexcept {
         qwc >= atlas_dma::bank_bytes/16 || cursor != bank+qwc*16 ||
         word<std::int32_t>(ram+display+100) < 0) return {};
 
-    const auto shading = flat_shading(sp,data);
+    const auto shading = source_shading(sp,data,c.r[28].w[0]);
     if (!shading) return {};
     Capture result{{{},tex0,cursor-bank,context,shading->fog_color,shading->fog,shading->rgba},display,bank};
     // The original 15c8f4/15c934 material branches would upload when either
@@ -255,15 +228,6 @@ inline void stage_side(const Cpu &cpu, bool wide16x9) noexcept {
     if (const auto field = field_side::capture(cpu,wide16x9)) {
         atlas_dma::sides::stage(field->display,field->bank,field->quad);
         if (!field->empty_material_ready) atlas_dma::sides::invalidate_empty_frontier();
-    } else if (const auto quad = right_panel::capture(cpu,wide16x9)) {
-        // Preserve the live-validated D007 fallback when the generic source
-        // cannot prove its shading. Do not widen this exact-record scope.
-        atlas_dma::sides::stage(quad->display,quad->bank,
-            {quad->strip,quad->tex0,quad->cursor-quad->bank,quad->context});
-        // This live-validated fallback has less shading/material provenance
-        // than the generic producer. Its existing original-DMA route remains
-        // available; it cannot authorize the new native-only publication.
-        atlas_dma::sides::invalidate_empty_frontier();
     }
 }
 

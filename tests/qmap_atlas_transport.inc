@@ -118,7 +118,7 @@ int main(int argc,char **argv){try{
  atlas_dma::side_consumer=[](const gs::State &,std::span<const atlas_dma::SideQuad>){};
  for (bool wide : {false,true}) for (bool left : {false,true})
  for (const unsigned rgba : {0x80808080u,0x6090c040u,0x20ff0080u})
- for (const unsigned qwc : {0u,4u}) {
+ for (const unsigned qwc : {0u,4u}) for (unsigned lighting : {0u,1u,2u}) {
     g_options.widescreen=wide;
     constexpr unsigned texture_row=0xadeae0+2025*320;
     const unsigned scratch=kScratchpadBase+unsigned(!left)*8192;
@@ -130,6 +130,15 @@ int main(int argc,char **argv){try{
         st32(display+64,unsigned(!left));st32(display+100,0);
         st16(texture_row+16,1);st64(texture_row+32,0x20058a0621b11000ull);
         st8(data+69,0x21);st8(data+70,0x32);st8(data+71,0x43);st8(data+72,119);
+        st8(data+73,0x50);st8(data+74,0x60);st8(data+75,0x70);st8(data+76,17);
+        constexpr unsigned reference=0x1040000, lights=0xd10de0;
+        st32(0xd10dd0,reference);
+        for(unsigned axis=0;axis<3;++axis) {
+            st32(reference+64+4*axis,0);st32(lights+4*axis,0);st32(lights+32+4*axis,0);
+        }
+        st8(lights+19,lighting==1);st8(lights+51,lighting==2);
+        st8(lights+18,10);st8(lights+50,10);st8(lights+16,80);st8(lights+48,96);
+        st32(0x58eba8,lighting==2 ? 0x13584c : 0);
         for (unsigned i=0;i<4;++i)
             st32(data+12*i,std::bit_cast<unsigned>((int(xs[i])+delta)/16.f));
         return c;
@@ -144,7 +153,10 @@ int main(int argc,char **argv){try{
     check(atlas_dma::sides::pending.count==unsigned(wide));
     if (wide) {
         const auto &q=atlas_dma::sides::pending.quads[0];
-        check(q.offset==qwc*16 && q.fog_color==0x433221 && q.fog==119 && q.rgba==rgba);
+        const unsigned fog_color=lighting==0 ? 0x433221 : lighting==1 ? 0x706050 : 0x8f9faf;
+        const unsigned fog=lighting==0 ? 119 : lighting==1 ? 80 : 96;
+        check(q.offset==qwc*16 && q.fog_color==fog_color && q.fog==fog && q.rgba==rgba);
+        check(ld8(data+76)==17); // native evaluation never runs the mutating light writer
         for (unsigned i=0;i<4;++i) {
             check(q.strip[i].x16==unsigned(int(xs[i])+delta));
             check(q.strip[i].y16==ys[i] && q.strip[i].z==zs[i]);
@@ -258,6 +270,7 @@ int main(int argc,char **argv){try{
  }
  std::cout<<"PASS "<<empty_cases<<" real empty-tail final flushes; identical CPU/RAM/SDK trace, benign yields retained, foreign GIF yields refused\n";
  g_options.widescreen=false;
+ st32(0x58eba8,0);st8(0xd10de0+19,0);st8(0xd10de0+51,0);
  atlas_dma::sides::discard();
  // Two original tags. Three native side-quads share the frontier of the
  // second, and none may enter the delayed payload or original GS register tape.

@@ -13,11 +13,14 @@ adding a fix, another source or a UI consumer.
 | `native_music::LosslessStream` | `native_lossless_stream.cpp` reads `PcmSource` into the qualified CRI session. | Borrowed session/source; one serialized producer. Each `pump()` prepares/submits at most 256 frames. Queue refusal and pause retain the pending block; revision change or lost ownership revokes it. The caller supplies the clock; no file reads belong in a device callback. |
 | `at1::input::PortGate` | `upstream/runtime/host/window.cpp`, through `at1_host_input.hpp`, gates controller delivery. | One state per port. The host supplies physical Select, neutral controls, focus/menu permission and wrapping milliseconds. Suspension discards pending taps and requires physical release; detach resets Select state without releasing suspension. |
 | `source_ui::observe_music_rows`, `observe_movie_rows`, `observe_gallery_rows` | `native/at1_desktop_pointer.cpp` captures initializer observations and checks later snapshots. | Read-only bounded RAM views; capacities 99/23/60. Returned labels are guest addresses. Media IDs participate in identity; the coordinator still owns source lifetime, presentation acknowledgement and input admission. |
+| `source_ui::item_list` | `native/at1_items_pointer.cpp` and `native/at1_recipe_pointer.cpp` decode the same source list format. | One bounded decoder, highlight/subframe witness and row geometry for both menus. Each adapter retains its own source binding, item-ID checks, action setter and lifecycle. A changed highlight subframe revokes stale clickable rows. |
 | `at1::text_flow::plan` | `plan_layout` in `native/at1_text_overlay.cpp` supplies decoded, measured tokens. | Owned result, atomic refusal, complete source bytes plus inserted `CR`. Limits: 20 lines, 255 ordinary operations, 254 columns/line, 4096 bytes. Adapter retains heap, typewriter, geometry and publication ownership. |
 | `at1::utf8::next`, `decode`, `sanitize` | `native/at1_texture_labels.cpp` and `upstream/runtime/host/quickmenu.cpp`. | Scalar boundaries; `next` consumes one byte on malformed input. `decode` has an explicit scalar limit and atomic output. Captions retain their 120-scalar/font-domain admission; decoding a scalar does not supply a glyph. |
 | `at1::dds::Layout`, `View`, `File` | `at1::hd::parse_dds`, CPU `decode_texel` and `Consumer::lookup` in `native/at1_hd_textures.cpp`. | `View` borrows base-level words; `File` reads into caller-owned storage after budget admission. DDS admission checks BC1/2/3 or RGBA8/BGRA8 UNORM, header dimensions at most 8192 and declared mip extent; file intake is at most 128 MiB. Cache leases, LRU and publication remain in the HD consumer. |
+| `at1::hd::Consumer` payload ownership | Localization preparation, synchronous intake and background completion in `native/at1_hd_textures.cpp`. | Equal immutable base bytes share one CPU budget charge across selected layers. Hash lookup is followed by full byte equality; image key/source/format/geometry/style remain independent. All aliases must release their leases before the shared payload can be evicted; GPU residency does not pin it. |
 | `at1::pc_settings::View`, `Page`, `build`, `russian_line` | `decorate_page` and `pc_line` in `native/at1_system_menu.cpp`. | CPU-free strings from the unchanged `HostView` transport. Seven rows and 30 source glyphs; host errors/countdown override help. The host settings session owns preview, save and restore; font/fallback and input owners remain in the adapter. |
 | `tools/instrument_scene_units.py` transforms/inverses | `tools/instrument_resource_units.py` composes scene registry, actor capture and sprite hooks. | Exact original AOT bodies/entries are pinned; the resource stage also validates ELF bindings. Original fallthrough/resume code remains. Native runtime guards own acceptance, CPU/cycle retirement and source lifetime. |
+| `at1_qmap_atlas::source`, `source_shading`; `at1_native_fog::shade` | `field_side::capture` in runtime `at1_qmap_atlas.hpp` serves both sides and Qmap types 50/51. | Resolve the actual descriptor/record owner and evaluate authenticated light/color policy read-only. Preserve source light order and EE arithmetic. Eight RGB callbacks are native; unsupported callbacks refuse capture. The authenticated ninth gamma callback is admissible only at fog 255, where its RGB cannot contribute. No map-specific descriptor, handle or fixed-color fallback. |
 
 ## Source locations and mirrors
 
@@ -65,10 +68,12 @@ These tests exercise boundaries and consumers with explicitly bounded inputs.
 | PCM source/game adapter | `test_native_music_source.py`, `test_native_music_source_block.py` |
 | CRI stream scheduling | `test_native_lossless_stream.py` |
 | Input and source media rows | `test_input_lifecycle_cpu.py`, `test_host_input_lifecycle.py`, `test_source_media_rows.py` |
+| Shared Items/Recipe rows | `test_native_items_pointer.py`, `test_native_recipe_pointer.py`, `test_items_desktop_pointer.py`, `test_recipe_desktop_pointer.py`, `test_input_source_profiles.py` |
 | Text layout/Unicode consumers | `test_native_text_flow.py`, `test_native_utf8.py` |
 | DDS parsing and real intake | `test_native_dds_codec.py`, `test_lossless_dds.py`, `test_texture_overrides.py` |
 | PC settings model/host session | `test_native_pc_settings_model.py`, `test_system_settings_host.py` |
 | Scene hooks and source delivery | `test_native_scene_registry.py`, `test_scene_capture.py`, `test_scene_delivery.py` |
+| Qmap source ownership and shading | `test_native_fog_callbacks.py`, `test_qmap_native_shading.py`, `test_qmap_atlas_transport.py`, `test_qmap_field_scratch_capture.py`; `run_qmap_apron_wgpu.py` for actual GPU pixels |
 
 For scene AOT differential tests, supply `AT1_GENERATED` with the original units
 and `AT1_ELF` with the accepted ELF. A skipped source/device-dependent test is
@@ -94,3 +99,4 @@ observations; a registry query preserves its original allocation/lifecycle owner
 - [Native DDS codec and intake](../content/textures/hd-textures.md)
 - [Native PC settings view model](../ui/settings/native-pc-settings-model.md)
 - [Native live scene actor queries](../rendering/scene/native-scene-capture.md)
+- [Native Qmap side geometry and shading](../rendering/widescreen/native-scene-side-clip.md#панорама-d007-и-люк-после-боя)

@@ -47,6 +47,7 @@ jobs:
             --suite test_pc_scene_sprite_owner.py \
             --suite test_pc_scene_ct24_batch.py --suite test_moe_encounter_atlas.py \
             --suite test_native_prompt_canvas.py --suite test_native_prompt_icons.py \
+            --suite test_texture_overrides.py \
             --output "$RUNNER_TEMP/at1-rendering-components"
       - name: Preserve component results
         if: always()
@@ -199,6 +200,8 @@ jobs:
             --suite test_native_decor_quad.py --suite test_native_scene_side_clip.py \
             --suite test_new_game_readback_source.py --suite test_qmap_atlas_transport.py \
             --suite test_native_help_layout.py \
+            --suite test_native_fog_callbacks.py --suite test_qmap_native_shading.py \
+            --suite test_native_items_pointer.py --suite test_native_recipe_pointer.py \
             --suite test_native_dialogue_recovery.py --suite test_effect_recipe.py --suite test_effect_projection.py \
             --suite test_hse_effect_inventory.py \
             --suite test_instrument_authored_effect.py --suite test_effect_source_trace.py \
