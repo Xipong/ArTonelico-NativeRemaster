@@ -129,6 +129,8 @@ int main(int argc,char **argv){try{
         st32(display,scratch+qwc*16);st32(display+4,scratch);st32(display+48,qwc);
         st32(display+64,unsigned(!left));st32(display+100,0);
         st16(texture_row+16,1);st64(texture_row+32,0x20058a0621b11000ull);
+        st32(texture_row,0x1000);st32(texture_row+4,unsigned((0x20058a0621b11000ull>>37)&0x3fff));
+        st16(texture_row+304,1);st16(texture_row+306,1);
         st8(data+69,0x21);st8(data+70,0x32);st8(data+71,0x43);st8(data+72,119);
         st8(data+73,0x50);st8(data+74,0x60);st8(data+75,0x70);st8(data+76,17);
         constexpr unsigned reference=0x1040000, lights=0xd10de0;
@@ -163,6 +165,34 @@ int main(int argc,char **argv){try{
         }
     }
  }
+ // The ordinary writer must still receive the side quad if the private
+ // material is unavailable. Run the actual two culling continuations with
+ // the same retail descriptor and material inputs as the ordinary witness.
+ for(bool left:{false,true}) {
+    g_options.widescreen=true;
+    atlas_dma::sides::discard();
+    constexpr unsigned scratch=kScratchpadBase;
+    auto ordinary=[&](int delta) {
+        auto c=seed();st32(display,scratch);st32(display+4,scratch);st32(display+48,0);
+        st32(display+64,0);st32(display+100,0);
+        st32(0x58eba8,0);st8(0xd10de0+19,0);st8(0xd10de0+51,0);
+        for(unsigned i=0;i<4;++i) {
+            st32(data+12*i,std::bit_cast<unsigned>((int(xs[i])+delta)/16.f));
+            st32(0xc265d0+4*i,128u);
+        }
+        std::memset(g_spr,0x75,kScratchpadSize);
+        return c;
+    };
+    auto center=ordinary(0);writer_original(center,15,0);
+    const auto bytes_written=ld32(display)-scratch;
+    check(bytes_written>=176 && bytes_written<=8192);
+    auto rejected=ordinary(left?-8500:4000);writer_original(rejected,15,0);
+    check(ld32(display)==scratch);
+    auto recovered=ordinary(left?-8500:4000);writer(recovered,15,0);
+    check(ld32(display)==scratch+bytes_written && !atlas_dma::sides::pending.count);
+    check(recovered.pc==center.pc);
+ }
+ std::cout<<"PASS exact side writer continuations retain non-private material geometry\n";
  // An entirely classic-culled final tail has no GIF tag at all. Execute both
  // real final-flush callers, including every SDK wait and the zero-count
  // branch, after the real projected writer above has retained its geometry.

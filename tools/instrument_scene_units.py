@@ -159,8 +159,12 @@ def instrument_qmap_atlas(source, image=None):
     for reg, gate in QMAP_SIDE_GATES.items():
         if writer.count(gate) != 1 or source.count(gate) != 1:
             raise ValueError('Qmap atlas side gate drift')
-        hook = f'    if (!c.r[{reg}].d[0]) ps2::at1_qmap_atlas::stage_side(c, ps2::g_options.widescreen);\n'
-        source = source.replace(gate, hook + gate, 1)
+        # The original branch's delay-slot restore still executes on every
+        # rejection. Only a proven side quad with no usable native material
+        # continues through the unchanged ordinary writer.
+        routed = gate.replace(f'c.r[{reg}].d[0] == 0ull)',
+            f'c.r[{reg}].d[0] == 0ull && !ps2::at1_qmap_atlas::route_side(c, ps2::g_options.widescreen))')
+        source = source.replace(gate, routed, 1)
     return '#include "at1_qmap_atlas.hpp"\n#include "ps2/system.hpp"\n' + source.replace(
         '    c.budget -= 68;\nL_0015CAB8:\n',
         '    ps2::at1_qmap_atlas::written_quad(c);\n    c.budget -= 68;\nL_0015CAB8:\n', 1)

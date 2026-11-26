@@ -348,23 +348,24 @@ inline void invalidate_empty_frontier() noexcept {
     if(pending.count)pending.empty_frontier=false;
 }
 
-inline void stage(std::uint32_t display,std::uint32_t bank,const SideQuad &q) noexcept {
+inline bool stage(std::uint32_t display,std::uint32_t bank,const SideQuad &q) noexcept {
     const auto id=epoch.load(std::memory_order_relaxed);
     if(id!=pending.epoch) { discard(); pending.epoch=id; }
     if(!id || pending.refused || (bank!=scratch_base && bank!=scratch_base+bank_bytes) ||
-       q.offset>bank_bytes || (q.offset&15u)) return;
+       q.offset>bank_bytes || (q.offset&15u)) return false;
     if(!pending.count) { pending.display=display; pending.bank=bank; pending.empty_frontier=true; }
     if(display!=pending.display || bank!=pending.bank || pending.count==max_side_count || pending.transfer_bytes ||
        (pending.count && q.offset<pending.quads[pending.count-1].offset)) {
-        discard(); pending.refused=true; return;
+        discard(); pending.refused=true; return false;
     }
     try {
         if(pending.count==pending.quads.size())pending.quads.push_back(q);
         if(pending.count==pending.prefix.size())pending.prefix.emplace_back();
-    } catch(const std::bad_alloc &) { discard();pending.refused=true;return; }
+    } catch(const std::bad_alloc &) { discard();pending.refused=true;return false; }
     pending.quads[pending.count]=q;
     if(q.offset) pending.prefix[pending.count]=scratch_revision::snapshot64(bank-scratch_base+q.offset-8);
     ++pending.count;
+    return true;
 }
 
 inline void arm(std::uint32_t display,std::uint32_t bank,std::uint32_t dma_qwc) noexcept {
