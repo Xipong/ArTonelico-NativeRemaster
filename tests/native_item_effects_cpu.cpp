@@ -2,6 +2,7 @@
 
 using AotEntry = void (*)(Cpu&, unsigned, unsigned);
 unsigned cases = 0;
+unsigned refusals = 0;
 std::vector<std::uint8_t> input(kRamSize), expected(kRamSize);
 
 Cpu entry(unsigned a0, unsigned a1 = 0, unsigned a2 = 0) {
@@ -50,6 +51,16 @@ void compare(Cpu before, AotEntry original, AotEntry transformed, const char* ef
           retail::animation_requests == native::animation_requests, "source-visible events");
 }
 
+template<class Owner>
+void refuses_unchanged(Cpu cpu, Owner owner, const char* reason) {
+    ++refusals;
+    const auto before = cpu;
+    std::memcpy(input.data(), g_ram, kRamSize);
+    check(!owner(cpu), reason);
+    check(std::memcmp(&before, &cpu, sizeof(Cpu)) == 0, "refusal changed CPU");
+    check(std::memcmp(input.data(), g_ram, kRamSize) == 0, "refusal changed RAM");
+}
+
 int main(int argc, char **argv) try {
     check(argc == 2, "retail ELF argument");
     std::ifstream file(argv[1], std::ios::binary);
@@ -78,28 +89,87 @@ int main(int argc, char **argv) try {
     }
     check(range_hits == 64, "all retail item ranges handled");
 
+    unsigned bounded_vital_cases = 0, bounded_vital_hits = 0;
+    unsigned bounded_inventory_cases = 0, bounded_inventory_hits = 0;
     for (unsigned actor : {0u, 1u, 2u, 7u, 8u, 196u}) {
         for (unsigned stat : {0u, 1u}) {
             const auto address = ACTORS + actor * 228 + stat * 2;
             for (int delta : {-32768, -200, 0, 140, 9980, 32767}) {
-                st16(address + 2, 240);
-                st16(address + 44, 300);
-                const auto old_hits = vital_hits;
-                compare(entry(actor, stat, static_cast<unsigned>(delta)),
-                        retail::original_184fc4, native::original_184fc4, "direct actor vital");
-                check(vital_hits == old_hits + 1, "direct vitality used native code");
+                for (int budget : {1000000, -512, -1, 0, 65, 66, 100, 160}) {
+                    st16(address + 2, 240);
+                    st16(address + 44, 300);
+                    const auto old_hits = vital_hits;
+                    auto cpu = entry(actor, stat, static_cast<unsigned>(delta));
+                    cpu.budget = budget;
+                    compare(cpu, retail::original_184fc4, native::original_184fc4, "direct actor vital");
+                    if (budget == 1000000) {
+                        check(vital_hits == old_hits + 1, "direct vitality used native code");
+                    } else {
+                        ++bounded_vital_cases;
+                        bounded_vital_hits += vital_hits - old_hits;
+                    }
+                }
             }
         }
     }
 
     for (unsigned count : {0u, 1u, 4u, 99u, 100u, 127u, 128u, 255u}) {
         for (int delta : {-128, -1, 0}) {
-            st8(INVENTORY + 120 * 3, count);
-            const auto old_hits = inventory_hits;
-            compare(entry(120, static_cast<unsigned>(delta)), retail::original_31aba0,
-                    native::original_31aba0, "direct inventory delta");
-            check(inventory_hits == old_hits + 1, "inventory adjustment used native code");
+            for (int budget : {1000000, -512, -1, 0, 23, 24, 29, 32, 64, 96}) {
+                // Item 0 reaches the hook through the first lookup category;
+                // later categories can yield before this owner is entered.
+                const unsigned item = budget == 1000000 ? 120 : 0;
+                st8(INVENTORY + item * 3, count);
+                const auto old_hits = inventory_hits;
+                auto cpu = entry(item, static_cast<unsigned>(delta));
+                cpu.budget = budget;
+                compare(cpu, retail::original_31aba0, native::original_31aba0, "direct inventory delta");
+                if (budget == 1000000) {
+                    check(inventory_hits == old_hits + 1, "inventory adjustment used native code");
+                } else {
+                    ++bounded_inventory_cases;
+                    bounded_inventory_hits += inventory_hits - old_hits;
+                }
+            }
         }
+    }
+
+    // The getters do not yield for budget exhaustion, but reaching their AOT
+    // call-depth limit still returns an unfinished continuation to dispatch.
+    for (unsigned actor : {0u, 8u}) {
+        for (unsigned stat : {0u, 1u}) {
+            for (unsigned depth : {kMaxDepth - 2, kMaxDepth - 1, kMaxDepth}) {
+                auto cpu = entry(actor, stat, 5);
+                cpu.budget = -1;
+                const auto old_hits = vital_hits;
+                compare(cpu, retail::original_184fc4, native::original_184fc4, "vital depth limit", depth);
+                if (depth < kMaxDepth - 1) {
+                    ++bounded_vital_cases;
+                    bounded_vital_hits += vital_hits - old_hits;
+                } else {
+                    check(vital_hits == old_hits, "depth limit preserves original continuation");
+                }
+            }
+        }
+    }
+
+    for (unsigned stack : {at1_item_effects::detail::stack_floor + 80, kRamSize}) {
+        auto cpu = entry(1, 1, 5);
+        cpu.budget = 0;
+        set32(cpu.r[29], stack);
+        const auto old_hits = vital_hits;
+        compare(cpu, retail::original_184fc4, native::original_184fc4, "vital stack bounds");
+        ++bounded_vital_cases;
+        bounded_vital_hits += vital_hits - old_hits;
+    }
+    for (unsigned stack : {at1_item_effects::detail::stack_floor + 48, kRamSize}) {
+        auto cpu = entry(0, static_cast<unsigned>(-1));
+        cpu.budget = 0;
+        set32(cpu.r[29], stack);
+        const auto old_hits = inventory_hits;
+        compare(cpu, retail::original_31aba0, native::original_31aba0, "inventory stack bounds");
+        ++bounded_inventory_cases;
+        bounded_inventory_hits += inventory_hits - old_hits;
     }
 
     const auto native_before = vital_hits;
@@ -115,16 +185,72 @@ int main(int argc, char **argv) try {
     st32(0x184ff4u, code);
     check(vital_hits == native_before, "unrecognized code retains original branch");
 
-    Cpu short_budget = entry(1, 0, 5);
-    short_budget.budget = 24;
-    check(!at1_item_effects::apply_vital_delta(short_budget, 0), "insufficient vitality budget");
-    check(!at1_item_effects::healing_range(short_budget), "out-of-range item effect pointer");
-    short_budget.r[17].d[0] = 119;
-    short_budget.r[19].d[0] = 1;
-    check(!at1_item_effects::consume_inventory_delta(short_budget), "acquisition retains original event handling");
+    // Start from valid hook frames with exhausted budgets so each real refusal
+    // is tested independently of the removed budget admission checks.
+    Cpu vital = entry(1, 0, 5);
+    vital.budget = 0;
+    vital.r[2].d[0] = ACTORS + 228;
+    vital.r[16].d[0] = 5;
+    vital.r[17].d[0] = 0;
+    vital.r[18].d[0] = 1;
+    set32(vital.r[29], SP - 64);
+    const auto apply = [](Cpu& cpu) { return at1_item_effects::apply_vital_delta(cpu, 0); };
+    for (unsigned stack : {at1_item_effects::detail::stack_floor + 8, kRamSize - 56, SP - 63}) {
+        auto cpu = vital;
+        set32(cpu.r[29], stack);
+        refuses_unchanged(cpu, apply, "vital frame bounds");
+    }
+    auto invalid = vital;
+    invalid.r[18].d[0] = 197;
+    invalid.r[2].d[0] = ACTORS + 197 * 228;
+    refuses_unchanged(invalid, apply, "unrecognized actor");
+    invalid = vital;
+    invalid.r[17].d[0] = 2;
+    refuses_unchanged(invalid, apply, "non-vital stat");
+    invalid = vital;
+    invalid.r[2].d[0] += 228;
+    refuses_unchanged(invalid, apply, "actor lookup mismatch");
+    for (unsigned address : {0x184ff4u, 0x184e40u, 0x18496cu, 0x1849d4u}) {
+        const auto original = ld32(address);
+        st32(address, 0);
+        refuses_unchanged(vital, apply, "vital code identity");
+        st32(address, original);
+    }
+
+    Cpu inventory = entry(120, static_cast<unsigned>(-1));
+    inventory.budget = 0;
+    inventory.r[17].d[0] = 120;
+    inventory.r[19].sd[0] = -1;
+    set32(inventory.r[29], SP - 48);
+    const auto consume = at1_item_effects::consume_inventory_delta;
+    for (unsigned stack : {at1_item_effects::detail::stack_floor - 8, kRamSize - 40, SP - 47}) {
+        auto cpu = inventory;
+        set32(cpu.r[29], stack);
+        refuses_unchanged(cpu, consume, "inventory frame bounds");
+    }
+    invalid = inventory;
+    invalid.r[17].d[0] = at1_item_effects::detail::item_count;
+    refuses_unchanged(invalid, consume, "unrecognized item");
+    invalid = inventory;
+    invalid.r[19].d[0] = 1;
+    refuses_unchanged(invalid, consume, "acquisition retains original event handling");
+    const auto inventory_code = ld32(0x31abe0u);
+    st32(0x31abe0u, 0);
+    refuses_unchanged(inventory, consume, "inventory code identity");
+    st32(0x31abe0u, inventory_code);
+    g_watch_on = true;
+    refuses_unchanged(vital, apply, "watched vital preserves intermediate writes");
+    refuses_unchanged(inventory, consume, "watched inventory preserves intermediate writes");
+    g_watch_on = false;
+    refuses_unchanged(entry(1, 0, 5), at1_item_effects::healing_range, "out-of-range item effect pointer");
+
+    std::cout << "Bounded-budget native hits: vitality " << bounded_vital_hits << '/' << bounded_vital_cases
+              << ", inventory " << bounded_inventory_hits << '/' << bounded_inventory_cases << '\n';
+    check(bounded_vital_hits == bounded_vital_cases && bounded_inventory_hits == bounded_inventory_cases,
+          "bounded owners must remain native at low and negative budgets");
     std::cout << cases << " AOT parity cases, " << range_hits << " native ranges, "
               << vital_hits << " native vitality changes, " << inventory_hits
-              << " native inventory adjustments\n";
+              << " native inventory adjustments, " << refusals << " unchanged refusals\n";
     return 0;
 } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';

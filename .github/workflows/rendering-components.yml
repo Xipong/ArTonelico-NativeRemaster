@@ -110,7 +110,7 @@ jobs:
             --suite test_native_lzr.py --suite test_hse_native_bulk_revisions.py \
             --suite test_native_memory.py --suite test_native_strings.py \
             --suite test_native_battle_numbers_source.py --suite test_native_system_page.py \
-            --suite test_native_system_menu.py \
+            --suite test_native_system_menu.py --suite test_native_item_effects.py \
             --suite test_native_slice_pipeline.py --suite test_resource_archive_hook_count.py \
             --suite test_native_decor_quad.py \
             --output "$RUNNER_TEMP/at1-native-aot"
