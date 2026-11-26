@@ -6,8 +6,6 @@
 #ifdef _WIN32
 #include "at1_font_profiles.hpp"
 #include "at1_font_raster.hpp"
-#include <map>
-#include <memory>
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -26,6 +24,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <stdexcept>
