@@ -666,6 +666,12 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
                                        imported=importing and not ignore_import, archive=archive)
                 if omit_link and importing:
                     (cwd / 'build.ninja').write_text('build ps2run.exe: CXX_EXECUTABLE_LINKER__Release main.obj\n\n')
+            if ' -E copy compile_commands.json build.ninja ' in shell:
+                capture = Path(shell.split(' -E copy compile_commands.json build.ninja ', 1)[1].split(' && ', 1)[0])
+                assert capture != cwd and ' -S ' in shell and '--build' in shell
+                assert shell.index(' -S ') < shell.index(' -E copy ') < shell.index('--build')
+                for name in ('compile_commands.json', 'build.ninja'):
+                    shutil.copy2(cwd / name, capture / name)
             if '--build' in shell:
                 if cwd.name == 'delta':
                     events.append('delta-build')
@@ -781,7 +787,7 @@ def test_persistent_workspace_survives_agent_cleanup_and_retains_objects(game_ca
     assert objects.read_bytes() == b'compiled object retained across agent runs'
     assert ninja_log.read_bytes() == b'prior Ninja build history'
     native_commands = [command[-1] for command in second['commands'] if command[0].endswith('/cmd.exe')]
-    assert len([command for command in native_commands if '--build' in command]) == 1
+    assert len(native_commands) == 1
     assert any('-E rm -f CMakeCache.txt' in command and ' -S ' in command and '--parallel 5' in command
                for command in native_commands)
 
@@ -844,8 +850,8 @@ def test_main_producer_to_cmake_consumer_and_successive_cache_reuse(game_cache, 
     assert receipt['game_compile'] == cache['compile']
     assert '-DCMAKE_OBJECT_PATH_MAX=160' in receipt['mapped_configure']
     assert receipt['game_inputs'] == cache['receipt']['game_inputs']
-    assert events == ['translate', *expected_transform_events(), 'configure-full', *(['configure-import'] if reuse else []),
-                      'configure-import' if reuse else 'configure-full', 'build']
+    expected_configures = ['configure-full', 'configure-import', 'configure-import'] if reuse else ['configure-full']
+    assert events == ['translate', *expected_transform_events(), *expected_configures, 'build']
     assert receipt['game_cache']['mode'] == ('reused' if reuse else 'compiled')
     archive_bytes = (destination / 'build-cache/libps2game.a').read_bytes()
     assert archive_bytes == (b'!<arch>\ncompiled game' if reuse else b'newly compiled generated game')
@@ -904,6 +910,24 @@ def test_main_refuses_changed_inputs_during_execution(game_cache, tmp_path, monk
         module.main()
     assert not destination.exists()
     assert json.loads((out / 'build-receipt.json').read_text())['status'] == 'failed'
+
+
+def test_normal_build_rejects_compile_plan_changed_after_configure(game_cache, tmp_path, monkeypatch):
+    def regenerate(build, generated):
+        database = build / 'compile_commands.json'
+        entries = json.loads(database.read_text())
+        next(entry for entry in entries if entry['file'] == str(generated / 'unit.cpp'))['command'] += ' -DFLAG_DRIFT'
+        database.write_text(json.dumps(entries))
+
+    _, events, destination, out = install_fake_windows_boundary(
+        game_cache, tmp_path, monkeypatch, tamper_on_build=regenerate)
+    with pytest.raises(RuntimeError, match='generated game compile contract changed'):
+        module.main()
+    assert events.count('configure-full') == 1
+    assert not destination.exists()
+    receipt = json.loads((out / 'build-receipt.json').read_text())
+    assert receipt['game_compile'] == game_cache['compile']
+    assert receipt['status'] == 'failed'
 
 
 def test_real_cmake_import_consumes_game_archive_without_compiling_generated_units(game_cache, tmp_path):

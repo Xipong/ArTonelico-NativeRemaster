@@ -496,15 +496,25 @@ class Payload:
         self.inventory = {}
         self.folded = set()
 
-    def add(self, name: str, value: Path | bytes | ComponentSlice):
+    def add(self, name: str, value: Path | bytes | ComponentSlice, *, component_binding: dict | None = None):
         safe_name(name)
         if name.casefold() in self.folded:
             fail('duplicate/case-colliding payload member: ' + name)
+        if component_binding is not None:
+            if not isinstance(value, Path) or not valid_positive_binding(component_binding):
+                fail('invalid verified game-data payload record: ' + name)
+            if value.stat().st_size != component_binding['size']:
+                fail('game-data payload changed after producer validation: ' + name)
+            inventory = dict(component_binding)
+        elif isinstance(value, ComponentSlice):
+            inventory = {'size': value.size, 'sha256': value.sha256}
+        elif isinstance(value, Path):
+            inventory = binding(value)
+        else:
+            inventory = {'size': len(value), 'sha256': hashlib.sha256(value).hexdigest()}
         self.folded.add(name.casefold())
         self.files[name] = value
-        self.inventory[name] = ({'size': value.size, 'sha256': value.sha256} if isinstance(value, ComponentSlice)
-                                else binding(value) if isinstance(value, Path)
-                                else {'size': len(value), 'sha256': hashlib.sha256(value).hexdigest()})
+        self.inventory[name] = inventory
 
     def file(self, root: Path, name: str, target: str | None = None):
         self.add(target or name, contained(root, name))
@@ -1132,7 +1142,12 @@ def add_component_data(payload: Payload, provenance: dict, root: Path, project: 
         if name in slices:
             payload.add(target, slices[name])
         else:
-            payload.file(root, name, target)
+            # This prepare pass already hashed every byte in the bound importer,
+            # including physical split members. Adopt its binding instead of
+            # re-reading the same file immediately. ZIP verification hashes
+            # the actual output; the final prepare independently revalidates
+            # the input tree.
+            payload.add(target, contained(root, name), component_binding=sources[name])
         if payload.inventory[target] != sources[name]:
             fail('game-data payload changed after producer validation: ' + name)
     provenance['game_data'] = {'format': COMPONENT_FORMAT, 'logical_bytes': logical,
