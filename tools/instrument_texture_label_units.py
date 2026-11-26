@@ -241,7 +241,7 @@ LIFETIME_HASHES[0x106320] = '7923e8d68db8698b49898f395863ef76f7d767c145f174f9491
 FLUSH_PREFIX = '#include "at1_native_packets.hpp"\n#include "at1_qmap_atlas.hpp"\n'
 FLUSH_INSERTION = ('    at1::native_packets::discard_pending();\n'
                    '    ps2::atlas_dma::sides::discard();\n')
-QMAP_DMA_ARM = '    ps2::at1_qmap_atlas::right_panel::arm(c.r[16].w[0], c.r[6].w[0]);\n'
+QMAP_DMA_ARM = '    ps2::at1_qmap_atlas::arm(c.r[16].w[0], c.r[6].w[0]);\n'
 QMAP_DMA_RETURNS = (0x1069cc, 0x106a90, 0x106bf0)
 
 def qmap_dma_call(return_pc):

@@ -129,12 +129,12 @@ int main() {
         assert(first && first->quad.offset==0);
         sides::discard();
         at1_qmap_atlas::stage_side(s.cpu,true);
-        at1_qmap_atlas::right_panel::arm(s.display,0);
+        at1_qmap_atlas::arm(s.display,0);
         assert(sides::pending.count==1 && !sides::armed());
         // Arm only after an ordinary tag actually exists in the same bank.
         constexpr std::array<std::uint64_t,4> original{0x1000000000008001,1,0x1234,0};
         const auto bytes=std::span(reinterpret_cast<const std::uint8_t *>(original.data()),sizeof original);
-        at1_qmap_atlas::right_panel::arm(s.display,2);
+        at1_qmap_atlas::arm(s.display,2);
         atlas_dma::Message m{};
         assert(sides::seal(0x80000000u+s.bank-kScratchpadBase,bytes,true,m));
         assert(m.side_count==1 && m.sides[0].offset==0 && m.qwc==2);
@@ -199,47 +199,47 @@ int main() {
         put(s.sp+160+16*i,s.x_origin-3300+(i&1)*100); // past the wide left edge
     assert(!field::capture(s.cpu,true));
 
-    // Synthetic overlap of the generic owner and the pinned D007 descriptor;
-    // this checks dispatch priority/fallback, not a recorded gameplay state.
-    namespace panel = at1_qmap_atlas::right_panel;
-    Owner d(50,0x1b,256,false);
-    put(d.slot,panel::descriptor);
-    put(panel::descriptor,panel::record);
-    put(panel::descriptor+8,std::int16_t{0});
-    put(panel::descriptor+12,50u);
-    std::memcpy(g_ram+panel::record,panel::retail_record.data(),panel::retail_record.size());
-    put(d.data+64,std::uint16_t{panel::handle});
-    constexpr auto panel_table=0xadeae0u+panel::handle*320u;
-    put(panel_table+16,std::uint16_t{1});
-    put(panel_table+32,d.tex0);
-    constexpr unsigned tint=0x40d040b0u;
-    for (unsigned i=0;i<4;++i) {
-        put(d.data+48+4*i,std::uint16_t((i&1?191:255)*16));
-        put(d.data+50+4*i,std::uint16_t((i&2?172:0)*16));
-        put(d.rgba+4*i,(tint>>(8*i))&255u);
-    }
-    assert(panel::capture(d.cpu,true));
-    const auto generic=field::capture(d.cpu,true);
-    assert(generic && generic->quad.rgba==tint);
-    sides::discard();
-    at1_qmap_atlas::stage_side(d.cpu,true);
-    assert(sides::pending.count==1 && sides::pending.quads[0].rgba==tint);
-    assert(sides::pending.quads[0].fog==0x78 && sides::pending.quads[0].fog_color==0x123456);
-
-    for (const auto at : {d.fog_callback,d.lights+19,d.lights+51}) {
-        put(at,std::uint8_t{1});
-        assert(!field::capture(d.cpu,true) && panel::capture(d.cpu,true));
+    // The same native owner works after descriptor, record and handle
+    // relocation. There is no scene-address or exact-record admission path.
+    for (bool left : {false,true}) for (unsigned handle : {41u,2277u,4096u}) {
+        Owner d(50,0x1b,256,left);
+        constexpr unsigned descriptor=0xc000, row=0xd000, reference=0xe000;
+        std::memcpy(g_ram+descriptor,g_ram+d.descriptor,16);
+        std::memcpy(g_ram+row,g_ram+d.row,20);
+        put(d.slot,descriptor); put(descriptor,row); put(descriptor+8,std::int16_t{0});
+        const auto table=0xadeae0u+handle*320u;
+        std::memcpy(g_ram+table,g_ram+d.table,320);
+        put(row,std::uint16_t(handle)); put(d.data+64,std::uint16_t(handle));
+        put(d.data+73,0x80402010u); // the light's RGB, independent of base fog
+        put(0xd10dd0,reference);
+        for (unsigned i=0;i<3;++i) put(reference+64+4*i,0u);
+        put(d.lights,std::bit_cast<unsigned>(300.f));
+        put(d.lights+4,0u); put(d.lights+8,0u);
+        put(d.lights+16,std::uint8_t{20}); put(d.lights+18,std::uint8_t{10});
+        put(d.lights+19,std::uint8_t{1});
+        const auto shaded=field::capture(d.cpu,true);
+        assert(shaded && shaded->quad.fog_color==0x402010 && shaded->quad.fog!=0x78);
         sides::discard();
         at1_qmap_atlas::stage_side(d.cpu,true);
-        assert(sides::pending.count==1);
-        const auto &fallback=sides::pending.quads[0];
-        const atlas_dma::SideQuad defaults{};
-        assert(fallback.rgba==defaults.rgba && fallback.fog==defaults.fog && fallback.fog_color==defaults.fog_color);
-        assert(std::memcmp(fallback.strip.data(),generic->quad.strip.data(),sizeof fallback.strip)==0);
-        assert(fallback.tex0==d.tex0 && fallback.offset==64 && fallback.context==1);
-        put(at,std::uint8_t{0});
-        assert(field::capture(d.cpu,true));
+        assert(sides::pending.count==1 && sides::pending.quads[0].fog==shaded->quad.fog);
+        assert(sides::pending.quads[0].fog_color==shaded->quad.fog_color);
+        assert(sides::pending.quads[0].rgba==0x80808080u);
+        // Unknown callbacks cannot be replaced by white/no-fog defaults,
+        // even on the former exact D007 handle.
+        put(d.fog_callback,4u);
+        sides::discard(); at1_qmap_atlas::stage_side(d.cpu,true);
+        assert(!field::capture(d.cpu,true) && sides::pending.count==0);
+        put(d.lights+19,std::uint8_t{0});
+        put(d.data+72,std::uint8_t{255});
+        assert(!field::capture(d.cpu,true)); // an unknown callback could change intensity
+        put(d.fog_callback,0x135bdcu);
+        const auto no_contribution=field::capture(d.cpu,true);
+        assert(no_contribution && no_contribution->quad.fog==255);
+        put(d.data+72,std::uint8_t{0x78}); put(d.fog_callback,0u);
+        const auto unlit=field::capture(d.cpu,true);
+        assert(unlit && unlit->quad.fog==0x78 && unlit->quad.fog_color==0x123456);
     }
+
 }
 '''
 
