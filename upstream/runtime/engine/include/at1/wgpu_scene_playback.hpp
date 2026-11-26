@@ -203,6 +203,8 @@ struct MotionSlot {
     // attempt due, capture, menu, transition, or absence of a spare GPU/surface slot.
     bool spare{};
     unsigned ordinal{1}; // owner-assigned interior slot, 1..3 within a source pair
+    // Optional recording lead only. It never advances the presentation window.
+    std::int64_t lead_ns{};
 };
 
 struct MotionRecording {
@@ -234,21 +236,26 @@ public:
     bool eligible(const MotionSlot &) const noexcept;
 
 private:
-    bool window_valid(const MotionSlot &) const noexcept;
+    struct PendingSlot {
+        HeldSceneTarget::Lease bank;
+        MotionRecording recording;
+        MotionFence submitted;
+        std::int64_t deadline_ns{}, expires_ns{};
+        bool expired{};
+        bool matches(const MotionSlot &slot) const noexcept {
+            return bank && slot.deadline_ns==deadline_ns && slot.expires_ns==expires_ns;
+        }
+    };
+    bool window_valid(const MotionSlot &, bool prepare) const noexcept;
     void retire() noexcept;
     ScenePlayback playback_;
     const std::uint64_t owner_;
     MotionSource left_, right_;
-    // Pin every selected bank until pair retirement, including consumed slots,
-    // so later slots cannot accidentally overwrite either of its attachments.
-    std::array<HeldSceneTarget::Lease,3> banks_{};
-    MotionRecording recording_;
-    MotionFence submitted_;
+    // Preparation of the next slot may overlap presentation of the previous
+    // one. Pin their independent receipts and both attachments until retirement.
+    std::array<PendingSlot,3> slots_{};
     std::uint64_t next_serial_{}; // not reset; a late worker receipt cannot tag a newer recording
-    std::uint64_t last_submission_index_{};
-    std::int64_t slot_ns_{}, expires_ns_{};
-    unsigned ordinal_{};
-    bool claimed_{};
+    unsigned last_recorded_{}, last_claimed_{};
 };
 
 } // namespace at1::wgpu_scene

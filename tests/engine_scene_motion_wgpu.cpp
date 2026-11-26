@@ -557,6 +557,57 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
     }
     motion.reset();
     assert(!motion.submitted(previous,completed));
+    // At 240/60 the next slot needs GPU work *before* its deadline, without
+    // invalidating the previous slot, finishing inline, or presenting early.
+    assert(motion.publish(a,renderer,{1,1,t0,layout,ids,gpu::TargetCoverage::complete},l,opacity));
+    assert(motion.publish(b,renderer,{2,1,t0+span,layout,ids,gpu::TargetCoverage::complete},r,opacity));
+    constexpr std::int64_t lead=1'000'000;
+    gpu::MotionSlot early1{&b,completed,1,t0,t0+offsets[0]-lead,t0+offsets[0],t0+offsets[1],true,1,lead};
+    gpu::MotionSlot early2{&b,completed,1,t0,t0+offsets[1]-lead,t0+offsets[1],t0+offsets[2],true,2,lead};
+    const auto enc1=wgpuDeviceCreateCommandEncoder(device,nullptr); assert(enc1);
+    auto probe=early1; --probe.now_ns;
+    assert(!motion.try_record(probe,renderer,enc1,banks[0]));
+    probe=early1; probe.lead_ns=0;
+    assert(!motion.try_record(probe,renderer,enc1,banks[0]));
+    probe=early1; ++probe.now_ns; probe.shown_ns=probe.now_ns+1;
+    assert(!motion.try_record(probe,renderer,enc1,banks[0]));
+    assert(!motion.try_record(early1,renderer,nullptr,banks[0]));
+    const auto r1=motion.try_record(early1,renderer,enc1,banks[0]); assert(r1);
+    const auto f1=submit(enc1);
+    const auto enc2=wgpuDeviceCreateCommandEncoder(device,nullptr); assert(enc2);
+    assert(!motion.try_record(early2,renderer,enc2,shared_depth));
+    const auto r2=motion.try_record(early2,renderer,enc2,banks[1]); assert(r2);
+    const auto f2=submit(enc2);
+    wgpuDevicePoll(device,true,&f2.index);
+    early1.completed=early2.completed=f2;
+    // Delivery order of worker receipts does not change queue index order.
+    assert(motion.submitted(r2,f2));
+    assert(!motion.submitted(r1,f2));
+    assert(motion.submitted(r1,f1));
+    assert(!motion.eligible(early2) && !motion.take_ready(early2));
+    early1.now_ns=early2.now_ns;
+    assert(motion.take_ready(early1)==banks[0] && motion.eligible(early1));
+    early2.now_ns=early2.deadline_ns;
+    early1.now_ns=early2.now_ns;
+    assert(!motion.eligible(early1) && !motion.take_ready(early1));
+    assert(motion.take_ready(early2)==banks[1] && motion.eligible(early2));
+    assert(!motion.take_ready(early2));
+    const auto p1=readback(device,queue,ca,[](auto){});
+    const auto p2=readback(device,queue,cb,[](auto){});
+    assert(p1[30*width+40]==red && p2[30*width+40]==blue);
+    assert(p1[30*width+67]==blue && p2[30*width+67]==red);
+    assert(p1[30*width+52]==green && p2[30*width+52]==green);
+    auto early3=early2;
+    early3.ordinal=3; early3.deadline_ns=t0+offsets[2]; early3.expires_ns=b.deadline_ns;
+    early3.now_ns=early3.deadline_ns-lead;
+    const auto enc3=wgpuDeviceCreateCommandEncoder(device,nullptr); assert(enc3);
+    const auto r3=motion.try_record(early3,renderer,enc3,banks[2]); assert(r3);
+    assert(!motion.submitted(r3,{})); // worker did not submit its encoder
+    wgpuCommandEncoderRelease(enc3);
+    early3.now_ns=early3.deadline_ns;
+    assert(!motion.eligible(early3) && !motion.take_ready(early3));
+    completed=f2;
+    motion.reset();
     // A late worker receipt for the retired pair cannot eat or replace the
     // next source. Keep the old output bank owned here independently.
     assert(motion.publish(a,renderer,{1,1,t0,layout,ids,gpu::TargetCoverage::complete},l,opacity));
