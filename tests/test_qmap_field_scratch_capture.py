@@ -43,6 +43,7 @@ struct Owner {
         put(slot,descriptor); put(slot+32,std::uint8_t{1}); put(slot+36,data);
         put(descriptor,records); put(descriptor+8,std::int16_t{1}); put(descriptor+12,kind);
         put(row,std::uint16_t{handle}); put(data+64,std::uint16_t{handle});
+        put(table,unsigned(tex0&0x3fffu));put(table+4,unsigned((tex0>>37)&0x3fffu));
         put(table+16,std::uint16_t{1}); put(table+32,tex0);
         put(display,bank+qwc*16); put(display+4,bank); put(display+48,qwc);
         put(display+64,unsigned(!left)); put(display+100,std::int32_t{0});
@@ -121,7 +122,8 @@ int main() {
         reject(s.display+48,s.qwc-1);
 
         // A legitimate side-only first tile writes no original QW. An
-        // inconsistent cursor still fails, as does submitting an empty bank.
+        // inconsistent cursor still fails. An empty bank is never a DMA send;
+        // only the separately authenticated final frontier may publish it.
         put(s.display+48,0u);
         assert(!field::capture(s.cpu,true));
         put(s.display,s.bank);
@@ -139,6 +141,62 @@ int main() {
         assert(sides::seal(0x80000000u+s.bank-kScratchpadBase,bytes,true,m));
         assert(m.side_count==1 && m.sides[0].offset==0 && m.qwc==2);
         assert(!std::memcmp(m.stream.data(),bytes.data(),bytes.size()));
+        static unsigned empty_publications=0;
+        atlas_dma::side_only_publisher=[](std::uint64_t epoch,std::span<const atlas_dma::SideQuad> quads) noexcept {
+            assert(atlas_dma::current(epoch) && quads.size()==1 && quads[0].offset==0);
+            ++empty_publications;return true;
+        };
+        for(const auto pc:{0x106a4cu,0x106bacu}) {
+            sides::discard();at1_qmap_atlas::stage_side(s.cpu,true);
+            auto flush=s.cpu;flush.r[16].d[0]=s.display;flush.r[17].d[0]=0xade670;
+            flush.r[31].d[0]=pc;
+            const auto before=empty_publications;
+            const auto refuse=[&](const Cpu &cpu,unsigned source,bool wide) {
+                assert(!at1_qmap_atlas::finish_empty(cpu,source,wide));
+                assert(sides::pending.count==1 && empty_publications==before);
+            };
+            refuse(flush,pc,false);refuse(flush,pc+4,true);
+            for(const auto reg:{16u,17u,29u,31u}) {
+                auto bad=flush;bad.r[reg].d[0]+=4;refuse(bad,pc,true);
+            }
+            const auto invalid=[&](unsigned at,unsigned value) {
+                const auto saved=atlas_dma::word<unsigned>(g_ram+at);
+                put(at,value);refuse(flush,pc,true);put(at,saved);
+            };
+            invalid(s.display,s.bank+16);
+            invalid(s.display+4,s.bank^8192u);
+            invalid(s.display+48,1);
+            invalid(s.display+64,2);
+            invalid(s.display+100,0xffffffffu);
+            const auto cpu_before=flush;
+            assert(at1_qmap_atlas::finish_empty(flush,pc,true));
+            assert(!std::memcmp(&flush,&cpu_before,sizeof flush));
+            assert(empty_publications==before+1 && !sides::pending.count && !sides::armed());
+            assert(!at1_qmap_atlas::finish_empty(flush,pc,true));
+            assert(empty_publications==before+1);
+        }
+        // The culled source never reaches the original material uploads.
+        // Pending/relocated texture or CLUT state therefore cannot authorize
+        // a native-only empty tail. The established nonempty DMA stays intact.
+        for(const auto [at,bad]:{
+            std::pair{s.table,0xffffffffu},std::pair{s.table,unsigned(s.tex0&0x3fff)+1},
+            std::pair{s.table+4,0xffffffffu},std::pair{s.table+4,unsigned((s.tex0>>37)&0x3fff)+1},
+            std::pair{s.table+304,1u}}) {
+            const auto saved=atlas_dma::word<unsigned>(g_ram+at);put(at,bad);
+            const auto captured=field::capture(s.cpu,true);
+            assert(captured && !captured->empty_material_ready);
+            sides::discard();at1_qmap_atlas::stage_side(s.cpu,true);
+            auto flush=s.cpu;flush.r[16].d[0]=s.display;flush.r[17].d[0]=0xade670;flush.r[31].d[0]=0x106a4c;
+            const auto before=empty_publications;
+            assert(!at1_qmap_atlas::finish_empty(flush,0x106a4c,true));
+            assert(empty_publications==before && !sides::pending.count);
+            at1_qmap_atlas::stage_side(s.cpu,true);
+            at1_qmap_atlas::right_panel::arm(s.display,2);
+            atlas_dma::Message normal{};
+            assert(sides::seal(0x80000000u+s.bank-kScratchpadBase,bytes,true,normal));
+            assert(normal.side_count==1 && normal.qwc==2);
+            put(at,saved);
+        }
         put(s.display,s.bank+s.qwc*16);
         put(s.display+48,s.qwc);
         reject(s.sp+160,left?s.x_origin:s.x_origin+10239); // no longer entirely classic-outside

@@ -66,6 +66,32 @@ class SceneAuditTest(unittest.TestCase):
                     self.assertEqual(AUDIT.main([str(log), '--frames', '1,2',
                                                 '--require-native-wide', '3198x1799->2558x1439+0,0']), status)
 
+    def test_join_bank_to_presented_source_not_nearest_audit_line(self):
+        def bank(n, owner, candidate):
+            return (f"[at1-scene-bank] frame={n} owner={owner} fbp=1180 fbw=10 psm=01 "
+                    f"candidate={candidate} triangles=90 rgba8=7 sprites=40 canvases=1")
+
+        lines = [line(3), bank(3, "texture", 9), line(1), bank(1, "packed", 8),
+                 "[present-capture] frame 2: native present rejected; nothing saved",
+                 line(2, "gs", "allocation refused"), bank(2, "gs", 8),
+                 "[present-capture] frame 1: saved (2560x1440 drawable, 2560x1440 GS)",
+                 "[present-capture] frame 4: saved (2560x1440 drawable, 640x448 GS)",
+                 "[present-capture] frame 5: saved (2560x1440 drawable, 640x448 GS)"]
+        report = AUDIT.summarize(lines, (1, 4))
+        self.assertEqual(report["bank_audit"], {"recorded": 3, "owners": {"gs": 1, "packed": 1, "texture": 1},
+                                               "missing": [[4, 4]]})
+        self.assertEqual(report["fallbacks"][0]["examples"][0]["bank"]["candidate"], 8)
+        found, uncorrelated = report["saved_drawables"]
+        self.assertEqual((found["frame"], found["drawable"], found["selection"]["route"], found["bank"]["owner"]),
+                         (1, "2560x1440", "pc", "packed"))
+        self.assertEqual(found["bank"]["fbp"], "1180")
+        self.assertEqual(uncorrelated, {"frame": 4, "drawable": "2560x1440", "selection": None, "bank": None})
+        for extra in (bank(1, "packed", 8), lines[-3], "[at1-scene-bank] not a record"):
+            with self.assertRaises(ValueError):
+                AUDIT.summarize(lines + [extra], (1, 4))
+        with self.assertRaisesRegex(ValueError, "disagree"):
+            AUDIT.summarize([line(1), bank(1, "gs", 9)], (1, 1))
+
     def test_invalid_duplicate_utf16(self):
         with self.assertRaises(ValueError):
             AUDIT.summarize([line(3), line(3)], (1, 8))

@@ -20,9 +20,9 @@ import instrument_hse_dma_units as dma
 
 @pytest.fixture(scope='module')
 def raw():
-    folder = os.environ.get('AT1_COMPOSITION_RAW')
+    folder = os.environ.get('AT1_COMPOSITION_RAW') or os.environ.get('AT1_GENERATED')
     if not folder:
-        pytest.skip('private pinned retail AOT not supplied')
+        pytest.skip('source-pinned retail AOT not supplied')
     return {p.name: p.read_bytes() for p in Path(folder).glob('unit_*.cpp')}
 
 
@@ -65,7 +65,7 @@ def test_actual_text_wide_recipe_ui_caption_subtransforms(raw, tmp_path):
     for name, data in raw.items():
         if name in wide.COMPOSITION_UNITS or any(f'L_{pc:08X}:'.encode() in data for pc in text.HOOKS):
             (source / name).write_bytes(data)
-    raw_root = Path(os.environ['AT1_COMPOSITION_RAW'])
+    raw_root = Path(os.environ.get('AT1_COMPOSITION_RAW') or os.environ['AT1_GENERATED'])
     (source / 'units.hpp').write_bytes((raw_root / 'units.hpp').read_bytes())
     text.instrument(source, output, Path(elf), text.snapshot(source, Path(elf)))
     transformed, _ = wide.composition_transform({p.name: p.read_bytes() for p in output.glob('*.cpp')}, True)
@@ -86,12 +86,11 @@ def test_actual_text_wide_recipe_ui_caption_subtransforms(raw, tmp_path):
 def test_caption_flush_preserves_current_hse_dma(raw):
     source = dma.instrument(raw['unit_0001.cpp'].decode(), 'unit_0001.cpp')
     final = labels.instrument_flush(source)
-    restored = final.removeprefix('#include "at1_native_packets.hpp"\n')
+    restored = final
     for pc in (0x106320, 0x1068c0, 0x1069d0, 0x106a90, 0x106bf4):
         anchor = f'L_{pc:08X}:\n'
         assert restored.count(anchor + labels.FLUSH_INSERTION) == 1
-        restored = restored.replace(anchor + labels.FLUSH_INSERTION, anchor, 1)
-    assert restored == source
+    assert labels.inverse_flush(restored) == source
     assert final.count('::flush_begin(c);') == final.count('::flush_complete(c);') == 1
     with pytest.raises(ValueError):
         labels.instrument_flush(source.replace('::flush_complete(c);', '::flush_begin(c);', 1))
