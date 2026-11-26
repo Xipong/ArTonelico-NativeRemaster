@@ -2,10 +2,10 @@
 #define main ct16_fixture_main
 #include "native_ct16_consumer_wgpu.cpp"
 #undef main
+#include <string_view>
 
 namespace ps2::gs::gpu {
 namespace {
-constexpr unsigned aw=1281, ah=721, apitch=(aw*4+255)&~255u;
 constexpr unsigned texbp=0x1000, palbp=0x2c50, bg_rgb=0x603040, front_rgb=0x2797d7, tail_rgb=0x7d3282;
 constexpr unsigned early_high=0xbe755028, early_low=0x207bbcda;
 constexpr atlas_dma::SideQuad original{{{{37825,30919,1984,4080,0}, {39905,30919,2103,3056,0},
@@ -71,7 +71,8 @@ unsigned apron_modulate(unsigned texture,unsigned vertex) {
 // original feedback copy and pass per quad. Include a late quad overlapping
 // the first (not second) one so checking only the previous rect cannot pass.
 void apron_feedback_batches(const std::vector<std::uint8_t> &indices,
-                            const std::array<unsigned,256> &palette) {
+                            const std::array<unsigned,256> &palette, unsigned aw, unsigned ah) {
+    const auto apitch=(aw*4+255)&~255u;
     constexpr std::array<std::array<unsigned,3>,3> tops{{{128,202,262},{128,202,152},{128,140,152}}};
     constexpr std::array<unsigned,3> pass_savings{2,1,0};
     constexpr std::array<unsigned,3> tints{0x4080a0c0u,0x2080c060u,0x6070a050u};
@@ -106,7 +107,7 @@ void apron_feedback_batches(const std::vector<std::uint8_t> &indices,
             submit();
             const auto passes=render_passes-before;
             std::vector<unsigned> rgba(apitch*ah/4);
-            need(read_back(out,rgba.size()*4,rgba.data()),"feedback batch readback");
+            need(read_replay_buffer(out,rgba.size()*4,rgba.data()),"feedback batch readback");
             wgpuBufferRelease(out);
             // Readback pitch padding is not part of the rendered image.
             for(unsigned y=0;y<ah;++y) std::fill_n(rgba.data()+y*apitch/4+aw,apitch/4-aw,0u);
@@ -131,7 +132,7 @@ void apron_feedback_batches(const std::vector<std::uint8_t> &indices,
         }
     }
 }
-int apron_run() {
+int apron_run(unsigned aw, unsigned ah) {
     build_tables(); need(init(Mode::primary)&&g_scale==1,"offscreen GPU");
     need(wgpuGetVersion()==0x1d000101,"pinned WGPU");
     hw::Context ctx{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kGsShader};
@@ -160,7 +161,7 @@ int apron_run() {
         const unsigned fog=variant==TintFog ? left_fog : 255u;
         const unsigned fog_color=variant==TintFog ? left_fog_color : 0u;
         const bool wide=variant!=Classic;
-        const unsigned width=wide?aw:960u;
+        const unsigned width=wide?aw:(ah/3u)*4u;
         const unsigned pitch=(width*4+255)&~255u;
         hw::scene_reset(); hw::scene_extent(width,ah,640,448,wide);
         const auto live=apron_state(bank);
@@ -241,7 +242,7 @@ int apron_run() {
         hw::scene_position(static_cast<unsigned>(g_commands.size())); hw::scene_seal(out,pitch);
         submit();
         std::vector<unsigned> rgba(pitch*ah/4);
-        need(read_back(out,rgba.size()*4,rgba.data()),"native color readback");
+        need(read_replay_buffer(out,rgba.size()*4,rgba.data()),"native color readback");
         wgpuBufferRelease(out);
         const auto at=[&](float x,float y) {
             const auto px=unsigned((wide?0.75f*x+80.f:x)*width/640.f), py=unsigned(y*ah/448.f);
@@ -293,7 +294,7 @@ int apron_run() {
         std::array<unsigned,512> actual_clut{};
         need(read_back(g_clut,sizeof actual_clut,actual_clut.data()) && actual_clut==canon_clut,"canonical CLUT bytes changed");
     }
-    apron_feedback_batches(indices,early);
+    apron_feedback_batches(indices,early,aw,ah);
     std::cout<<"Qmap native apron: both edges, T8/T8H/T4HL, independent mixed-context admission, source RGBA/fog, "
                 "ordered palettes, modulated alpha/depth, source-over and canonical VRAM isolation\n";
     return 0;
@@ -301,5 +302,13 @@ int apron_run() {
 }
 }
 
-int main() try { return ps2::gs::gpu::apron_run(); }
+int main(int argc,char **argv) try {
+    if(argc==1 || (argc==2 && std::string_view(argv[1])=="1281x721"))
+        return ps2::gs::gpu::apron_run(1281,721);
+    if(argc==2 && std::string_view(argv[1])=="1280x720")
+        return ps2::gs::gpu::apron_run(1280,720);
+    if(argc==2 && std::string_view(argv[1])=="2560x1440")
+        return ps2::gs::gpu::apron_run(2560,1440);
+    throw std::runtime_error("expected one of: 1280x720, 1281x721, 2560x1440");
+}
 catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }
