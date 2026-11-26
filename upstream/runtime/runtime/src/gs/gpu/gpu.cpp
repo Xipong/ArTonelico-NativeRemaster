@@ -6711,7 +6711,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         // plan startup; draw admission still verifies live texels and CLUT.
         const auto *title_locale=g_hd.override_source("6a18a63fd2d34991-4d389934a77c9229-00001e24");
         const bool localized_title=title_locale && title_locale->layer==at1::hd::OverrideLayer::localization;
-        hw::Context hc{g_device, g_queue, g_vram, g_tables, g_clut, g_layout, g_scale, kGsShader, vulkan, localized_title};
+        hw::Context hc{g_device, g_queue, g_vram, g_tables, g_clut, g_layout, g_scale, kGsShader, vulkan, localized_title, post::drain};
         g_pc_scene = hw::scene_init(hc);
         if (!g_pc_scene) throw std::runtime_error("native PC scene initialization failed");
         ShaderStartupScopes authored_errors;
@@ -9295,6 +9295,8 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
             hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
             auto owned = hw::scene_seal_texture();
             if (owned) {
+                // Per-source bind groups use the renderer's normal error policy.
+                // The packed route remains available if no CPU lease was made.
                 if (auto group = make_blit_group(g_scratch,0,WGPU_WHOLE_SIZE,owned.view)) {
                     retire_scene_texture();
                     g_scene_texture = {std::move(owned),group};

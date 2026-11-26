@@ -143,8 +143,10 @@ def test_archive_flags_bind_profile_bytes_without_binding_a_temporary_staging_ro
 def compiler_tools():
     cmake = os.environ.get('CMAKE') or shutil.which('cmake')
     compiler = shlex.split(os.environ.get('CXX', 'clang++'))
-    if not cmake or len(compiler) != 1 or not shutil.which(compiler[0]):
-        pytest.skip('CMake and a directly invokable Clang compiler are required')
+    if not cmake:
+        pytest.skip('CMake is required')
+    if len(compiler) != 1 or not shutil.which(compiler[0]):
+        pytest.skip('A directly invokable Clang compiler is required')
     version = subprocess.check_output([compiler[0], '--version'], text=True)
     if 'clang' not in version.lower():
         pytest.skip('The ordinary runtime and ThinLTO require Clang')
@@ -282,3 +284,17 @@ def test_pgo_training_and_use_with_matching_llvm_tools(tmp_path):
     commands_after = (optimized / 'compile_commands.json').read_text()
     assert 'AT1_PGO_PROFILE_SHA256=' + after in commands_after
     assert 'AT1_PGO_PROFILE_SHA256=' + before not in commands_after
+
+    # Keep the function name but change the instrumented CFG. The compiler
+    # must reject the real, indexed-but-stale training data, not silently
+    # discard the counter and release a mislabeled optimized build.
+    (relocated / 'game.cpp').write_text('''extern "C" int native_value(int);
+extern "C" int game_value(int x) {
+    if (x < 0) return 0;
+    return native_value(x) + 4;
+}
+''')
+    stale = subprocess.run([cmake, '--build', str(optimized), '--parallel', '2'],
+                           capture_output=True, text=True, timeout=180)
+    assert stale.returncode != 0, stale.stdout + stale.stderr
+    assert 'hash mismatch' in (stale.stdout + stale.stderr), stale.stdout + stale.stderr

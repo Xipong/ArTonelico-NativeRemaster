@@ -49,8 +49,10 @@ elseif(AT1_PGO_USE)
     # Direct CMake users also get a rebuild if a profile changes in place:
     # reconfigure observes it and this harmless definition changes object flags.
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${AT1_PGO_USE}")
+    # IR PGO (our -fprofile-generate) reports CFG hash mismatches through
+    # Clang's backend diagnostic group, not the frontend PGO warning groups.
     list(APPEND _at1_opt_compile "-fprofile-use=${AT1_PGO_USE}"
-         -Werror=profile-instr-out-of-date -Werror=profile-instr-unprofiled
+         -Werror=backend-plugin -Werror=profile-instr-out-of-date -Werror=profile-instr-unprofiled
          "-DAT1_PGO_PROFILE_SHA256=${_at1_profile_hash}")
     list(APPEND _at1_opt_link "-fprofile-use=${AT1_PGO_USE}")
 endif()
@@ -66,7 +68,8 @@ if(_at1_opt_compile)
         set(_at1_probe_source "extern \"C\" int __llvm_profile_write_file();\nint main() { return __llvm_profile_write_file(); }")
     endif()
     set(_at1_probe_flags ${_at1_opt_compile})
-    list(REMOVE_ITEM _at1_probe_flags -Werror=profile-instr-out-of-date -Werror=profile-instr-unprofiled)
+    list(REMOVE_ITEM _at1_probe_flags
+         -Werror=backend-plugin -Werror=profile-instr-out-of-date -Werror=profile-instr-unprofiled)
     set(CMAKE_REQUIRED_FLAGS "")
     foreach(_at1_flag IN LISTS _at1_probe_flags)
         string(APPEND CMAKE_REQUIRED_FLAGS " \"${_at1_flag}\"")

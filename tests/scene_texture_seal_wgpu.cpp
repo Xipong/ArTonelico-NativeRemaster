@@ -4,7 +4,7 @@
 #undef main
 
 namespace {
-bool count_seal_work{}, fail_color_allocation{};
+bool count_seal_work{}, fail_color_allocation{}, fail_fork_validation{}, fail_mirror_validation{};
 unsigned seal_buffer_copies{}, seal_texture_copies{}, seal_color_allocations{};
 std::uint64_t seal_buffer_bytes{};
 }
@@ -20,9 +20,17 @@ extern "C" void __wrap_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder
 }
 extern "C" WGPUTexture __real_wgpuDeviceCreateTexture(WGPUDevice,const WGPUTextureDescriptor *);
 extern "C" WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice d,const WGPUTextureDescriptor *desc) {
-    if (count_seal_work && desc->format==WGPUTextureFormat_RGBA8Unorm && (desc->usage&WGPUTextureUsage_RenderAttachment)) {
+    const bool rgba=desc->format==WGPUTextureFormat_RGBA8Unorm;
+    const bool color=rgba && (desc->usage&WGPUTextureUsage_RenderAttachment);
+    const bool canvas=rgba && desc->usage==(WGPUTextureUsage_StorageBinding|WGPUTextureUsage_CopySrc);
+    if (count_seal_work && color) {
         ++seal_color_allocations;
         if (std::exchange(fail_color_allocation,false)) return nullptr;
+    }
+    if ((color && std::exchange(fail_fork_validation,false)) || (canvas && std::exchange(fail_mirror_validation,false))) {
+        auto invalid=*desc;
+        invalid.size.width=0; // the actual SDK reports a scoped error and returns an error handle
+        return __real_wgpuDeviceCreateTexture(d,&invalid);
     }
     return __real_wgpuDeviceCreateTexture(d,desc);
 }
@@ -150,8 +158,55 @@ int seal_run() {
     hw::scene_extent(pw,ph,width,height);
     seal_solid(0,0,width,height,0,red,true);
     auto recovered=seal_selected(203); seal_submit(); seal_expect(recovered,red);
+
+    // A fresh retained-color fork may get an error handle, not nullptr.
+    // Use an extent with no recyclable color and fail only the next create.
+    hw::scene_extent(pw+37,ph+41,width,height);
+    seal_solid(0,0,width,height,0,red,true);
+    const auto pinned=hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,204},true);
+    need(pinned.width==pw+37,"fresh extent for fork fault");
+    const auto held_fork=hw::scene_seal_texture();
+    need(bool(held_fork),"pinned color for fork fault");
+    seal_submit();
+    fail_fork_validation=true;
+    seal_solid(0,0,width/2,height,200,blue);
+    need(!fail_fork_validation && !hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,205},true).width,
+         "failed native fork published a scene");
+    seal_submit(); seal_expect(held_fork,red);
+
+    // The previous scanout owns a deferred wide bank. A canonical CT24
+    // upload changes it after that seal. Refusing the native mirror *after*
+    // detachment must revoke the bank, not publish its stale native pixels.
+    hw::scene_reset(); hw::scene_extent(pw,ph,width,height,true);
+    seal_solid(0,0,width,height,0,red,true);
+    const auto held=seal_selected(206);
+    hw::scene_extent(pw,ph,width,height,true); // production source boundary retains this bank
+    seal_submit();
+    need(hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,207},true).width==pw,
+         "deferred bank is eligible before CT24 edit");
+    const auto copies_before=seal_texture_copies;
+    g_pc_scene=true;
+    State transfer{};
+    transfer.bitbltbuf=std::uint64_t(1)<<48 | std::uint64_t(PSMCT24)<<56;
+    transfer.trxreg=width | std::uint64_t(height)<<32;
+    std::vector<std::uint8_t> rgb(width*height*3);
+    for (unsigned i=0;i<rgb.size();++i) rgb[i]=green>>((i%3)*8);
+    image_begin(transfer);
+    image_data(rgb.data(),rgb.size());
+    fail_mirror_validation=count_seal_work=true;
+    emit_pre();
+    need(!fail_mirror_validation && !g_commands.empty(),"canonical CT24 edit did not reach mirror allocation");
+    const auto edited=hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,208},true);
+    need(!edited.width && !hw::scene_seal_texture(),"failed CT24 mirror published stale deferred bank");
+    submit();
+    count_seal_work=false;
+    need(seal_texture_copies==copies_before+1,"mirror refusal did not follow a retained-color detach");
+    seal_expect(held,red);
+    unsigned packed_rgb{};
+    need(read_replay_buffer(g_vram,sizeof packed_rgb,&packed_rgb) && (packed_rgb&0xffffffu)==green,
+         "mirror refusal lost the canonical CT24 upload");
     std::cout<<"PASS immutable native color: no source copy; partial-write fork, depth, resize, delayed capture; 120 clears / "
-             <<warm_allocations<<" color allocations; queued sources and allocation refusal\n";
+             <<warm_allocations<<" color allocations; queued sources, allocation refusal and deferred CT24 invalidation\n";
     return 0;
 }
 }

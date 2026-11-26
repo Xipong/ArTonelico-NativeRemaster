@@ -1,10 +1,10 @@
 # Native film seals and bank holds
 
-`tests/test_native_film_holds_wgpu.py` is an asset-free integration gate for
-native source retention. It reuses the existing whole-frame fixture build
-and independent native pixel oracle. Inputs are deterministic, non-neutral
-YUV plus descriptors satisfying the checked-in record-35 contract. They
-are not a retail movie, ELF/AOT witness or proof of game playback.
+`tests/test_native_film_holds_wgpu.py` checks both canonical film output and
+native source retention. It reuses the whole-frame fixture build and independent
+native pixel oracle. Inputs are deterministic, non-neutral YUV plus descriptors
+satisfying the checked-in record-35 contract. They are not a retail movie,
+ELF/AOT witness or proof of game playback.
 
 The executable uses real production capture/replay, GS ordering,
 `seal_pc_scene`, source-bank selection and the final blit. Non-film native
@@ -14,6 +14,8 @@ composition continues to use its packed native source.
 
 The targeted gate verifies:
 
+- Byte-for-byte RGBA parity of the ordered whole-image draw and the original
+  point-sampled strips, in canonical scanout and after the packed 4:3 blit.
 - All eight native pixel outputs at 100% and 125%, with point and linear
   sampling, both movie banks and holds of the previous bank.
 - Exact retained wide RGBA across repeated movie-entry sources, until the
@@ -43,13 +45,16 @@ linear target error was at most one RGB level, and final resolve error was
 zero. The existing atomic portrait and indexed-cell Vulkan fixtures also
 passed, including ordered wide/classic bank handoff and original 4:3 RGBA.
 
-A broader check of the initial headless canonical whole-image path found
-black/background output where the legacy strip path drew the synthetic
-image. This discrepancy reproduced with the exact original fixture and
-source from main `1d14e52005ab5dca01cbc75725ea3b28665548a6`: all 28 RGBA
-files were byte-identical between main and this branch on the same input
-and driver. It is therefore not introduced by the retained-texture change,
-but its underlying cause remains unresolved. This targeted gate does not
-claim that canonical comparison or the full retail whole-frame suite
-passed. Retail movie, trace and artwork validation still requires their
-authenticated private inputs.
+The original canonical whole-image path drew black over a clear, or left
+the background unchanged when blending. The owned RGBA8 sampler and a
+direct CLUT reader used the same setup bit, so native draw bytes were looked
+up as palette indexes from canonical VRAM. The owned-image lattice now has
+its own bit; the CLUT reader and the separate native film seal are unchanged.
+
+An authenticated replay of retail `AT_OP01.SFD` (decoded frame 84) on
+Vulkan llvmpipe matched the original strips in all RGBA pixels, for both
+point sampling and the tinted/blended control, before and after the final
+blit. The 320×224 retail `OP_roll1.SFD` (decoded frame 84) also matched
+the original strips and the independent 2× point-upscale oracle. These
+replays cover canonical publication and its consumer, not the whole retail
+FMV suite or live gameplay.

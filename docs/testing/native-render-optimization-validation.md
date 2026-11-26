@@ -39,8 +39,11 @@ bind groups, которые могли бы скрыто удерживать ч
 цели и ресурсы, удерживаемые уже записанными GPU-командами, не входят в этот
 лимит; он не является пределом всей памяти renderer.
 
-При отказе дополнительного выделения остаётся обычный маршрут отказа
-native admission. FMV, ordered classic, benchmark/replay и private midpoint
+При отказе выделения нового color target или роста scratch WebGPU scopes
+отбрасывают ошибочные handles; при отказе зеркала снимается допуск самого
+банка, даже если его цвет уже отделён. Ошибки bind group подчиняются обычной
+политике renderer; на каждый показ кадра scope не открывается.
+FMV, ordered classic, benchmark/replay и private midpoint
 сохраняют packed-путь. Удержание wide-банка до переключения на фильм и
 обычного 4:3-банка проверяет поколение исходной texture, непрерывность
 токенов, геометрию вывода и физические записи RGB/Z.
@@ -100,7 +103,7 @@ CPU или устранения игрового hitch из этих измер�
 | Проверка | Что она доказывает |
 |---|---|
 | `test_scene_texture_seal.py` | Реальные GPU pixels и счётчики copies/allocations: partial-write fork, depth, resize, поздний capture, два ещё не отправленных источника, 120 clear, отказ allocation и восстановление. |
-| `test_native_film_holds_wgpu.py` | Восемь native pixel oracles и production seal: удержание wide/4:3 до film bank flip, точный texture-backed source и отзыв допуска при RGB/Z/token/layout/scale изменениях. Вход синтетический, без retail assets. |
+| `test_native_film_holds_wgpu.py` | Точная RGBA-сверка цельного point-sampled вывода с исходными полосами через игровую VRAM; восемь native pixel oracles, удержание wide/4:3 и отзыв допуска при RGB/Z/token/layout/scale изменениях. Вход синтетический, без retail assets. |
 | `run_native_blit_linux.py` | Полное побайтное равенство packed/direct final blit при QHD, 4K, нечётных размерах, уменьшении, смешанном масштабе осей и scissor. |
 | `test_engine_vertex_reuse.py` | Независимость записей, точность всех полей вершин, eviction/reset, границы памяти и adaptive miss policy. |
 | `test_resident_texture_alias.py` | Production planner/upload/encode на WGPU: 18 полных побайтных readbacks arena, семь allocation refusals, stale serial/identity, перекрытие и лимит ключей. |
@@ -142,11 +145,10 @@ Assertions включены. Полный immutable-color WGPU fixture прош�
 captures локально явно пропускаются; они не считаются успешно пройденными.
 `native-aot` CI использует настоящий `game-data/boot.elf` и генерирует oracle.
 Подробности HSE — в [отдельном отчёте](native-effect-projection-validation.md).
-Предел проверки film holds и воспроизведённое на исходном `main`
-расхождение более широкого headless canonical теста описаны в
-[отчёте film/hold](native-film-hold-validation.md); все 28 его изображений
-до и после изменения побайтно одинаковы. Полный retail suite не объявляется
-пройденным на основании синтетического входа.
+Исправление конфликтующих флагов RGBA8/CLUT и границы film/hold-проверки
+описаны в [отчёте film/hold](native-film-hold-validation.md). В отдельном
+replay японского `AT_OP01.SFD` совпали все каналы point и blend — в
+каноническом scanout и после blit. Это не проверка всех retail-роликов.
 
 ## Что ещё необходимо перед приёмкой
 
