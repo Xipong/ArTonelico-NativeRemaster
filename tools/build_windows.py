@@ -910,6 +910,29 @@ def validate_transform_inputs(receipt: dict, runtime: Path) -> None:
             raise RuntimeError(f'{mode} transform inputs changed during native compilation: {error}') from error
 
 
+# Each fresh generation stage preserves most large C++ units. Reuse only
+# the scan result keyed by its current SHA, never a path/mtime or a cached
+# file binding. Receipts still rehash each input on every validation pass.
+_DIRECTIVE_CACHE: dict[str, tuple[str, ...]] = {}
+_DIRECTIVE_CACHE_LIMIT = 4096
+
+
+def _scan_include_directives(data: bytes) -> tuple[str, ...]:
+    text = data.decode('utf-8').replace('\\\n', '')
+    text = re.sub(r'/\*.*?\*/|//[^\n]*', '', text, flags=re.S)
+    return tuple(re.findall(r'^\s*#\s*include\s+([^\n]+)', text, flags=re.M))
+
+
+def _include_directives(data: bytes, sha256: str) -> tuple[str, ...]:
+    found = _DIRECTIVE_CACHE.get(sha256)
+    if found is None:
+        found = _scan_include_directives(data)
+        if len(_DIRECTIVE_CACHE) >= _DIRECTIVE_CACHE_LIMIT:
+            _DIRECTIVE_CACHE.pop(next(iter(_DIRECTIVE_CACHE)))
+        _DIRECTIVE_CACHE[sha256] = found
+    return found
+
+
 def game_inputs(generated: Path, runtime: Path, original_source: dict | None = None) -> dict:
     """Bind generated files and only their local transitive include closure.
 
@@ -923,10 +946,11 @@ def game_inputs(generated: Path, runtime: Path, original_source: dict | None = N
              if p.is_file() and p.suffix in CPP_SUFFIXES}
     if not any('/' not in name and name.endswith('.cpp') for name in files):
         raise ValueError('missing generated C++ sources: ' + str(generated))
+    generated_root = generated.resolve()
     for name, path in files.items():
-        if path.is_symlink() or not path.resolve().is_relative_to(generated.resolve()):
+        if path.is_symlink() or not path.resolve().is_relative_to(generated_root):
             raise ValueError('generated input escapes its directory: ' + name)
-    generated_binding = {name: file_binding(path) for name, path in sorted(files.items())}
+    generated_binding = {}
     revision, modified, prefix = None, {}, ''
     if original_source is not None:
         prefix = original_source.get('root_prefix', '')
@@ -969,13 +993,12 @@ def game_inputs(generated: Path, runtime: Path, original_source: dict | None = N
             continue
         visited.add((kind, name))
         data = files[name].read_bytes() if kind == 'generated' else read_runtime(name)
-        if kind == 'runtime':
-            headers[name] = {'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
+        sha256 = hashlib.sha256(data).hexdigest()
+        binding = {'size': len(data), 'sha256': sha256}
+        (headers if kind == 'runtime' else generated_binding)[name] = binding
         # Conservative across #if branches. Macro includes cannot be proven by
         # this quoted-include binding, so fail closed rather than guess.
-        text = data.decode('utf-8').replace('\\\n', '')
-        text = re.sub(r'/\*.*?\*/|//[^\n]*', '', text, flags=re.S)
-        for directive in re.findall(r'^\s*#\s*include\s+([^\n]+)', text, flags=re.M):
+        for directive in _include_directives(data, sha256):
             match = re.fullmatch(r'"([^"\n]+)"\s*', directive)
             if not match:
                 if directive.lstrip().startswith('<'):
@@ -997,7 +1020,8 @@ def game_inputs(generated: Path, runtime: Path, original_source: dict | None = N
                     break
             else:
                 raise ValueError('missing quoted header ' + quoted + ' included by ' + name)
-    return {'generated_files': generated_binding, 'runtime_headers': dict(sorted(headers.items()))}
+    return {'generated_files': dict(sorted(generated_binding.items())),
+            'runtime_headers': dict(sorted(headers.items()))}
 
 
 def game_compile_commands(build: Path, generated_windows: str, include_windows: str,

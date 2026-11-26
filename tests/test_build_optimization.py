@@ -29,6 +29,45 @@ workspaces = load('build_workspace')
 builder = load('build_windows')
 
 
+def test_aot_scan_reuses_only_identical_bytes(tmp_path, monkeypatch):
+    stages = [tmp_path / 'raw', tmp_path / 'next']
+    runtime = tmp_path / 'runtime'
+    includes = runtime / 'runtime/include'
+    includes.mkdir(parents=True)
+    for name in ('one.hpp', 'two.hpp'):
+        (includes / name).write_bytes(b'// header was read and hashed\n')
+    relative = b'#include "one.hpp"\n// stable generated unit\n'
+    for stage in stages:
+        stage.mkdir()
+        (stage / 'unit.cpp').write_bytes(relative)
+    monkeypatch.setattr(builder, '_DIRECTIVE_CACHE', {})
+    calls = []
+    scan = builder._scan_include_directives
+    def observe(data):
+        calls.append(data)
+        return scan(data)
+    monkeypatch.setattr(builder, '_scan_include_directives', observe)
+    original = builder.game_inputs(stages[0], runtime)
+    assert builder.game_inputs(stages[1], runtime) == original
+    assert calls.count(relative) == 1
+
+    # Same size and timestamp do not imply identical contents. Check both the
+    # reported generated binding and its recomputed runtime dependency edge.
+    second = stages[1] / 'unit.cpp'
+    stat = second.stat()
+    changed = relative.replace(b'one.hpp', b'two.hpp')
+    second.write_bytes(changed)
+    os.utime(second, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    result = builder.game_inputs(stages[1], runtime)
+    assert result['generated_files'] != original['generated_files']
+    assert list(result['runtime_headers']) == ['runtime/include/two.hpp']
+    assert calls.count(changed) == 1
+
+    (includes / 'two.hpp').unlink()
+    with pytest.raises(ValueError, match='missing quoted header two.hpp'):
+        builder.game_inputs(stages[1], runtime)
+
+
 def options(*arguments):
     parser = argparse.ArgumentParser()
     policy.add_arguments(parser)
