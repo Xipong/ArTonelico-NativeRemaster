@@ -1161,27 +1161,33 @@ struct SceneMirrorBatch {
 // Horizontal runs, then matching vertical runs. Each merge is an exact
 // rectangle union; an L shape or a hole must retain the untouched native RGB.
 // Sorting also makes row-major and column-major tile producers equivalent.
-void scene_merge_upload_regions(std::vector<Rect> &regions) {
+std::size_t scene_merge_regions(std::span<Rect> regions) {
+    auto count = regions.size();
     const auto merge = [&](bool vertical) {
         const auto start = [=](const Rect &r) { return vertical ? r.y0 : r.x0; };
         const auto end = [=](const Rect &r) { return vertical ? r.y1 : r.x1; };
         const auto low = [=](const Rect &r) { return vertical ? r.x0 : r.y0; };
         const auto high = [=](const Rect &r) { return vertical ? r.x1 : r.y1; };
-        std::sort(regions.begin(), regions.end(), [&](const Rect &a, const Rect &b) {
+        std::sort(regions.begin(), regions.begin()+count, [&](const Rect &a, const Rect &b) {
             if (low(a) != low(b)) return low(a) < low(b);
             if (high(a) != high(b)) return high(a) < high(b);
             return start(a) < start(b);
         });
         std::size_t out = 0;
-        for (const auto r : regions) {
+        for (const auto r : regions.first(count)) {
             if (out && low(regions[out-1]) == low(r) && high(regions[out-1]) == high(r) &&
                 start(r) <= end(regions[out-1]) + 1) regions[out-1] = unite(regions[out-1], r);
             else regions[out++] = r;
         }
-        regions.resize(out);
+        count = out;
     };
     merge(false);
     merge(true);
+    return count;
+}
+
+void scene_merge_upload_regions(std::vector<Rect> &regions) {
+    regions.resize(scene_merge_regions(regions));
 }
 
 LOp &push_op(LOp::Kind kind, Gen *g) {
@@ -2482,7 +2488,7 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
         (!LV.ops.empty() && LV.ops.back().after > command) || !scene_attachment().generation) return 0;
 
     auto &gen = *SC.gen;
-    struct Paint { const SceneSideQuad *quad; Run run; };
+    struct Paint { const SceneSideQuad *quad; Run run; Rect bounds; };
     std::array<Paint, kSceneSideQuadLimit> paints;
     unsigned count = 0;
     const auto left = scene_x_edge(0.0f);
@@ -2560,6 +2566,7 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
         p.run.scissor[2] = x1-x0; p.run.scissor[3] = y1-y0;
         p.run.vertices = 6;
         p.run.shapes = 1;
+        p.bounds = {int(x0),int(y0),int(x1)-1,int(y1)-1};
     }
     if (!count || LV.setups.size()/kHwSetup > 0x7fffffffu-count || LV.vertices.size() > UINT32_MAX-6u*count ||
         LV.runs.size() > UINT32_MAX-count) return 0;
@@ -2580,30 +2587,21 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
 
     scene_position(command);
     SC.feedback_apron = {}; // the native draw is a color/depth ordering barrier
-    const auto overlaps = [](const Run &a, const Run &b) {
-        const auto &x = a.scissor, &y = b.scissor;
-        return x[0] < y[0]+y[2] && y[0] < x[0]+x[2] &&
-               x[1] < y[1]+y[3] && y[1] < x[1]+x[3];
-    };
-    // Each source-over draw reads its own destination pixel. For disjoint
-    // physical scissors, copy those regions before one render pass; no draw
-    // in that pass can change a later draw's shadow sample or depth. End the
-    // group at the first overlap, never reorder across it or a GIF boundary.
     for (unsigned first=0; first<count;) {
-        unsigned end=first;
-        do {
-            auto &copy = push_op(LOp::Copy,&gen);
-            std::copy_n(paints[end].run.scissor,4,copy.rect);
-            ++end;
-        } while (end<count && std::none_of(paints.begin()+first,paints.begin()+end,[&](const Paint &p) {
-            return overlaps(p.run,paints[end].run);
-        }));
-        auto &draw = push_op(LOp::Draw,&gen);
-        draw.src = &gen;
-        draw.run_first = static_cast<std::uint32_t>(LV.runs.size());
-        draw.run_count = end-first;
-        for (; first<end; ++first) {
-            auto &p = paints[first];
+        unsigned end=first+1;
+        while (end<count && std::none_of(paints.begin()+first,paints.begin()+end,
+                [&](const Paint &p) { return inter(p.bounds,paints[end].bounds); })) ++end;
+
+        // BMODE4 reads only the destination pixel at fragment XY. Disjoint
+        // physical scissors bound both color and depth, so these snapshots
+        // may precede the whole group without borrowing an earlier quad's
+        // writes. Keep every draw/material in order; any overlap starts a
+        // fresh group. Original uploads/commands cannot enter this invocation.
+        std::array<Rect,kSceneSideQuadLimit> regions;
+        const auto run_first = static_cast<std::uint32_t>(LV.runs.size());
+        for (unsigned at=first; at<end; ++at) {
+            auto &p = paints[at];
+            regions[at-first] = p.bounds;
             const auto si = static_cast<std::uint32_t>(LV.setups.size()/kHwSetup);
             LV.setups.resize(LV.setups.size()+kHwSetup,0);
             auto *w = LV.setups.data()+std::size_t(si)*kHwSetup;
@@ -2618,6 +2616,18 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
             }
             LV.runs.push_back(std::move(p.run));
         }
+        // Exact unions only: fewer copy commands, the same copied pixels.
+        const auto copies = scene_merge_regions(std::span(regions).first(end-first));
+        for (const auto &r : std::span(regions).first(copies)) {
+            auto &copy = push_op(LOp::Copy,&gen);
+            copy.rect[0]=r.x0; copy.rect[1]=r.y0;
+            copy.rect[2]=r.x1-r.x0+1; copy.rect[3]=r.y1-r.y0+1;
+        }
+        auto &draw = push_op(LOp::Draw,&gen);
+        draw.src = &gen;
+        draw.run_first = run_first;
+        draw.run_count = end-first;
+        first=end;
     }
     return count;
 }

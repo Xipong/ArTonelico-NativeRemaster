@@ -12,7 +12,7 @@ from run_pc_scene_wgpu import G, R, ROOT, painter_sources
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--resolution', choices=('1280x720', '1281x721', '2560x1440'), default='1281x721',
-                        help='physical render extent; default exercises odd fractional edges')
+                        help='physical render extent for the material tests; default exercises odd fractional edges')
     args = parser.parse_args()
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     sdk = Path(os.environ.get('AT1_LINUX_WGPU_ROOT', str(
@@ -34,7 +34,8 @@ def main():
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'qmap-apron'
     subprocess.run([cxx, *objects, '-Wl,--gc-sections,--wrap=wgpuCommandEncoderBeginRenderPass',
-                    '-Wl,--wrap=wgpuQueueSubmit,--wrap=wgpuQueueSubmitForIndex', '-pthread',
+                    '-Wl,--wrap=wgpuQueueSubmit,--wrap=wgpuQueueSubmitForIndex',
+                    '-Wl,--wrap=wgpuCommandEncoderCopyTextureToTexture,--wrap=wgpuRenderPassEncoderDraw', '-pthread',
                     str(lib), '-Wl,-rpath,' + str(lib.parent), '-o', binary], check=True, timeout=120)
     env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj/'cache'), PS2_GPU_BACKEND='vulkan',

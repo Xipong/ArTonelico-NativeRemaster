@@ -40,6 +40,7 @@ jobs:
             --suite test_native_text_flow.py --suite test_native_utf8.py \
             --suite test_native_battle_numbers_renderer.py \
             --suite test_native_scene_cull.py --suite test_pc_scene_feedback.py \
+            --suite test_pc_scene_ct24_batch.py \
             --suite test_native_prompt_canvas.py --suite test_native_prompt_icons.py \
             --output "$RUNNER_TEMP/at1-rendering-components"
       - name: Preserve component results
