@@ -1,6 +1,7 @@
 """Actual original AOT vs native System widget preparation; no boot/GPU claim.
 
-AT1_SYSTEM_MENU_GENERATED points to raw/text AOT from this repository's translator.
+AT1_SYSTEM_MENU_GENERATED or the portable runner's AT1_GENERATED points to
+raw/text AOT from this repository's translator.
 The full original body must match the exact retail profile, not a synthetic
 semantic reimplementation. No generated game code or extracted resources are
 added to the repository.
@@ -26,9 +27,9 @@ import instrument_ui_text_units as instrumenter
 class NativeSystemMenuTests(unittest.TestCase):
     def test_actual_aot_differential_and_atomic_fallback(self):
         elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
-        generated = os.environ.get('AT1_SYSTEM_MENU_GENERATED')
+        generated = os.environ.get('AT1_SYSTEM_MENU_GENERATED') or os.environ.get('AT1_GENERATED')
         if not generated or not elf.is_file():
-            self.skipTest('exact ELF and AT1_SYSTEM_MENU_GENERATED required for real AOT differential')
+            self.skipTest('exact ELF and generated AOT required for real AOT differential')
         profile = instrumenter.load_profile()
         image = profile.validate(elf.read_bytes())
         binding = instrumenter.system_widget_binding(profile, image)
@@ -71,10 +72,12 @@ class NativeSystemMenuTests(unittest.TestCase):
             run = subprocess.run([str(executable), str(elf)], text=True, capture_output=True, timeout=120)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             report = json.loads(run.stdout)
-            self.assertEqual(report['cases'], 6 * 8 * 3 * 101 * 101 + 5)
-            self.assertEqual(report['minimum_budget_cases'], 5)
+            self.assertEqual(report['cases'], 6 * 8 * 3 * 101 * 101 + 5 * 8 * 3 * 3 * 3 + 10)
+            self.assertEqual(report['unselected_cases'], 5 * 8 * 3 * 3 * 3 + 5)
+            self.assertEqual(report['minimum_budget_cases'], 10)
             self.assertEqual(report['preemption_and_resume_cases'], 3)
-            self.assertEqual(report['minimum_admitted_budget'], binding['instruction_budget'])
+            self.assertEqual(report['minimum_selected_budget'], binding['instruction_budget'])
+            self.assertEqual(report['minimum_unselected_budget'], binding['instruction_budget'] - 1)
             self.assertTrue(report['full_cpu_and_widgets_equal'])
             self.assertFalse(report['game_launched'])
             self.assertEqual(len(report['component_samples_ns']['aot']), 9)

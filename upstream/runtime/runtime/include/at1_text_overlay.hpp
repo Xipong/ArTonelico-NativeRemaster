@@ -59,7 +59,5 @@ struct ChoiceLiteral {
 };
 ChoiceLiteral choice_literal(std::span<const std::uint8_t> source);
 bool rasterize_russian(char32_t scalar, const NativeFontConfig &font, Tile &out, std::string &error, NativeGlyphMetrics *metrics = nullptr);
-// Explicit legacy technical-test-only rasterizer. configure(V2) never calls it.
-bool rasterize_russian(char32_t scalar, Tile &out, std::string &error);
 std::uint16_t russian_cp932(char32_t scalar);
 }

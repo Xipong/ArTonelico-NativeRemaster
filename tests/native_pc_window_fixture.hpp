@@ -93,11 +93,10 @@ struct Fixture {
         host.width=320;host.height=240; // draft settings must never size the live UI
         page::host_publish(host);page::create_child(header,binding);
         page::decorate_child_chrome(header,binding,host,0,false);
-        const char *lines[]{"PC SETTINGS","> Resolution: 1920 x 1080","  Fullscreen: OFF",
-            "  Present FPS: 60","  Display settings","  Audio settings","  Apply / preview","  Back / cancel",
-            "Sets the window size"};
-        for(unsigned i=0;i<8;++i) page::string(header,i,lines[i]);
-        page::string(header,page::help_index,lines[8]);
+        const auto captions=at1::pc_settings::build({.width=1920,.height=1080},0);
+        page::string(header,0,"PC SETTINGS");
+        for(unsigned i=0;i<captions.rows.size();++i) page::string(header,i+1,captions.rows[i]);
+        page::string(header,page::help_index,captions.note);
         cpu.budget=1000;cpu.r[16].d[0]=list;cpu.r[19].d[0]=context;cpu.r[29].d[0]=sp;
         cpu.r[28].d[0]=binding.global_pointer;cpu.r[31].d[0]=binding.native_list_resume;
         cpu.r[18].sd[0]=(1728+179)*16;cpu.r[17].sd[0]=(1824+52)*16;

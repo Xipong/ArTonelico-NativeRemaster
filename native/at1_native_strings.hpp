@@ -1,7 +1,8 @@
 #pragma once
 #include "ps2/cpu.hpp"
 namespace ps2::at1_native_strings {
-// Exact retail strlen nonzero-loop batches. Terminal chunks and all refused
-// states retain original AOT. No memory writes, allocation or retained state.
-unsigned skip_nonzero(Cpu &, unsigned stride);
+// All serialized entries of the retail strlen leaf. The native owner completes
+// the scan or yields at the original backedge, without a second AOT body.
+enum class Continuation { Entry, Vector, Word, Byte };
+void length(Cpu &, Continuation);
 }

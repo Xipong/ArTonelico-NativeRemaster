@@ -1,6 +1,7 @@
 #include "at1_native_strings.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/mmi.hpp"
+#include "ps2/system.hpp"
 #include <algorithm>
 #include <cstring>
 
@@ -14,7 +15,7 @@ bool instructions(unsigned pc, const unsigned *words, unsigned count) {
 constexpr unsigned byte_words[]{0x80820000,0,0,0,0,0x5440fffa,0x24840001};
 constexpr unsigned word_words[]{0xdca20000,0x00021827,0x0046102f,0x00431024,0x00441024,0x5040fffa,0x24a50008};
 constexpr unsigned vector_words[]{0x78a20000,0x70021ce9,0x70481248,0x70431489,0x70492489,0x70861ba9,0x00641825,0x5060fff8,0x24a50010};
-}
+constexpr unsigned vector_cost = 9;
 unsigned skip_nonzero(Cpu &c,unsigned stride) {
     if(g_watch_on || c.budget<7 || (stride!=1 && stride!=8 && stride!=16))return 0;
     const auto pointer=c.r[stride==1?4:5].d[0];
@@ -25,7 +26,7 @@ unsigned skip_nonzero(Cpu &c,unsigned stride) {
     if(stride==16 && (c.r[0].d[0] || c.r[0].d[1] ||
         c.r[8].d[0]!=ones || c.r[8].d[1]!=ones || c.r[9].d[0]!=high || c.r[9].d[1]!=high ||
         !instructions(0x3d70dc,vector_words,9)))return 0;
-    const unsigned cost=stride==16?9:7;
+    const unsigned cost=stride==16?vector_cost:7;
     const auto limit=std::min({256u,unsigned(c.budget)/cost,unsigned(kRamSize-pointer)/stride});
     if(!limit)return 0;
     const auto *start=g_ram+pointer;
@@ -52,5 +53,116 @@ unsigned skip_nonzero(Cpu &c,unsigned stride) {
     }
     c.budget-=static_cast<int>(chunks*cost);
     return chunks;
+}
+
+bool pause(Cpu &c, unsigned pc) {
+    if (c.budget < 0 && preempt(c)) {
+        c.pc = pc | kUnwind;
+        return true;
+    }
+    return false;
+}
+}
+
+void length(Cpu &c, Continuation continuation) {
+    switch (continuation) {
+    case Continuation::Entry: break;
+    case Continuation::Vector: goto vector_loop;
+    case Continuation::Word: goto word_loop;
+    case Continuation::Byte: goto byte_loop;
+    }
+
+    c.r[2].d[0] = c.r[4].d[0] & 7u;
+    c.budget -= 3;
+    c.r[7].d[0] = c.r[4].d[0];
+    if (c.r[2].d[0]) goto byte_loop;
+    c.r[3].d[0] = c.r[4].d[0] & 15u;
+    c.r[2].d[0] = ones;
+    c.budget -= 9;
+    c.r[5].d[0] = c.r[4].d[0];
+    if (c.r[3].d[0]) goto word_setup;
+
+    ld128(c.r[5].w[0] & ~15u, c.r[3]);
+    mmi::pcpyld(c.r[8], c.r[2], c.r[2]);
+    c.r[4].d[0] = high;
+    mmi::psubb(c.r[2], c.r[3], c.r[8]);
+    mmi::pnor(c.r[3], c.r[0], c.r[3]);
+    mmi::pcpyld(c.r[9], c.r[4], c.r[4]);
+    mmi::pand(c.r[2], c.r[2], c.r[3]);
+    mmi::pand(c.r[2], c.r[2], c.r[9]);
+    mmi::pcpyud(c.r[3], c.r[2], c.r[8]);
+    c.r[6].d[0] = c.r[3].d[0] | c.r[2].d[0];
+    c.budget -= 17;
+    if (c.r[6].d[0]) {
+        c.r[4].d[0] = c.r[5].d[0];
+        goto byte_loop;
+    }
+    c.r[5].sd[0] = static_cast<std::int32_t>(c.r[5].w[0] + 16u);
+    c.budget -= 1;
+
+vector_loop:
+    for (;;) {
+        skip_nonzero(c, 16);
+        ld128(c.r[5].w[0] & ~15u, c.r[2]);
+        mmi::pnor(c.r[3], c.r[0], c.r[2]);
+        mmi::psubb(c.r[2], c.r[2], c.r[8]);
+        mmi::pand(c.r[2], c.r[2], c.r[3]);
+        mmi::pand(c.r[4], c.r[2], c.r[9]);
+        mmi::pcpyud(c.r[3], c.r[4], c.r[6]);
+        c.r[3].d[0] |= c.r[4].d[0];
+        c.budget -= vector_cost;
+        if (c.r[3].d[0]) break;
+        c.r[5].sd[0] = static_cast<std::int32_t>(c.r[5].w[0] + 16u);
+        if (pause(c, 0x3d70dc)) return;
+    }
+    c.budget -= 2;
+    c.r[4].d[0] = c.r[5].d[0];
+    goto byte_loop;
+
+word_setup:
+    c.r[3].d[0] = ld64(c.r[5].w[0]);
+    c.r[4].d[0] = high;
+    c.r[2].d[0] = c.r[3].d[0] - c.r[2].d[0];
+    c.r[3].d[0] = ~c.r[3].d[0];
+    c.r[2].d[0] &= c.r[3].d[0];
+    c.r[2].d[0] &= c.r[4].d[0];
+    c.budget -= 13;
+    if (c.r[2].d[0]) {
+        c.r[4].d[0] = c.r[5].d[0];
+        goto byte_loop;
+    }
+    c.r[6].d[0] = ones;
+    c.r[5].sd[0] = static_cast<std::int32_t>(c.r[5].w[0] + 8u);
+    c.budget -= 7;
+
+word_loop:
+    for (;;) {
+        skip_nonzero(c, 8);
+        c.r[2].d[0] = ld64(c.r[5].w[0]);
+        c.r[3].d[0] = ~c.r[2].d[0];
+        c.r[2].d[0] -= c.r[6].d[0];
+        c.r[2].d[0] &= c.r[3].d[0];
+        c.r[2].d[0] &= c.r[4].d[0];
+        c.budget -= 7;
+        if (c.r[2].d[0]) break;
+        c.r[5].sd[0] = static_cast<std::int32_t>(c.r[5].w[0] + 8u);
+        if (pause(c, 0x3d7158)) return;
+    }
+    c.r[4].d[0] = c.r[5].d[0];
+    c.budget -= 1;
+
+byte_loop:
+    for (;;) {
+        skip_nonzero(c, 1);
+        c.r[2].sd[0] = static_cast<std::int8_t>(ld8(c.r[4].w[0]));
+        c.budget -= 7;
+        if (!c.r[2].d[0]) break;
+        c.r[4].sd[0] = static_cast<std::int32_t>(c.r[4].w[0] + 1u);
+        if (pause(c, 0x3d7178)) return;
+    }
+    c.budget -= 2;
+    const auto caller = c.r[31].w[0];
+    c.r[2].sd[0] = static_cast<std::int32_t>(c.r[4].w[0] - c.r[7].w[0]);
+    c.pc = caller;
 }
 }
