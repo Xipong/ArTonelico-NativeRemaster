@@ -451,6 +451,8 @@ struct Run {
     Look look;
     bool native_effect = false;
     std::uint32_t scissor[4] = {};
+    // Split fixed-shape draws use vertices / shapes. Only the general
+    // recorder needs a list because it can mix triangles and quads.
     std::vector<std::uint8_t> counts;
 };
 
@@ -2036,13 +2038,11 @@ bool owned_sprites(const SceneBatch &b, std::uint32_t image, std::uint32_t param
         !pipelines_ok(look, {b.frame,LV.at,0,0,b.fbp}) || !ensure_owned_target(true)) return false;
     // Reserve the entire recording before appending any command. One run,
     // one setup, at most one import and one export for all ordered sprites.
-    Run staged;
     try {
         LV.vertices.reserve(LV.vertices.size()+6u*b.prim_count);
         LV.setups.reserve(LV.setups.size()+kHwSetup);
         LV.runs.reserve(LV.runs.size()+1);
         LV.ops.reserve(LV.ops.size()+3);
-        if (split_draws(look)) staged.counts.assign(b.prim_count,6);
     } catch (const std::bad_alloc &) { return false; }
     const auto si = static_cast<std::uint32_t>(LV.setups.size()/kHwSetup);
     LV.setups.resize(LV.setups.size()+kHwSetup,0);
@@ -2061,7 +2061,7 @@ bool owned_sprites(const SceneBatch &b, std::uint32_t image, std::uint32_t param
     draw.run_first = static_cast<std::uint32_t>(LV.runs.size());
     draw.run_count = 1;
     draw.clear = !load_color;
-    auto &run = LV.runs.emplace_back(std::move(staged));
+    auto &run = LV.runs.emplace_back();
     run.first_vertex = static_cast<std::uint32_t>(LV.vertices.size());
     run.look = look;
     const auto n = LV.ctx.scale;
@@ -2454,7 +2454,6 @@ static bool append_fringe(const FringeCandidate &c, const Look &look) {
         !fringe_pipelines_ready(look)) return false;
     Run run;
     try {
-        run.counts.push_back(6);
         LV.setups.reserve(LV.setups.size()+kHwSetup);
         LV.vertices.reserve(LV.vertices.size()+6);
         LV.runs.reserve(LV.runs.size()+1);
@@ -2581,8 +2580,6 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
         LV.vertices.reserve(LV.vertices.size()+count*6);
         LV.runs.reserve(LV.runs.size()+count);
         LV.ops.reserve(LV.ops.size()+count*2);
-        // The two non-overlapping triangles are one color/depth unit.
-        for (auto &p : std::span(paints).first(count)) p.run.counts.push_back(6);
     } catch (const std::bad_alloc &) { return 0; }
 
     scene_position(command);
@@ -3225,11 +3222,12 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         if ((r[1]&255u)>=2) scene_discrete_target_edges(vertex_begin,SC.width,SC.height,SC.logical_w,SC.logical_h);
         Run &run = LV.runs.back();
         const auto count = triangle ? 3u : 6u;
+        const bool split = split_draws(run.look);
         // Split discrete cells into ordered six-vertex shapes. The uint8
         // count format and per-shape two-pass blending must not wrap or batch
         // a whole long line into one replay unit.
         for (auto at=vertex_begin; at<LV.vertices.size(); at+=count) {
-            run.counts.push_back(static_cast<std::uint8_t>(count));
+            if (split) run.counts.push_back(static_cast<std::uint8_t>(count));
             run.vertices += count;
             ++run.shapes;
         }
@@ -4195,8 +4193,15 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
                     if (r.look.two_pass) draw(true, false, first, vertices);
                 };
                 if (split_draws(r.look)) {
+                    if (!r.shapes) continue;
+                    const bool fixed = r.counts.empty();
+                    const auto stride = fixed ? r.vertices / r.shapes : 0;
                     std::uint32_t at = r.first_vertex;
-                    for (std::uint32_t sh = 0; sh < r.shapes; ++sh) piece(at, r.counts[sh]), at += r.counts[sh];
+                    for (std::uint32_t sh = 0; sh < r.shapes; ++sh) {
+                        const auto vertices = fixed ? stride : r.counts[sh];
+                        piece(at, vertices);
+                        at += vertices;
+                    }
                 } else {
                     auto vertices = r.vertices;
                     if (cur_op->strip_mirror) {

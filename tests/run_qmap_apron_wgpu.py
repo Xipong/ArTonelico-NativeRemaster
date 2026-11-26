@@ -35,7 +35,8 @@ def main():
     binary = obj / 'qmap-apron'
     subprocess.run([cxx, *objects, '-Wl,--gc-sections,--wrap=wgpuCommandEncoderBeginRenderPass',
                     '-Wl,--wrap=wgpuQueueSubmit,--wrap=wgpuQueueSubmitForIndex',
-                    '-Wl,--wrap=wgpuCommandEncoderCopyTextureToTexture,--wrap=wgpuRenderPassEncoderDraw', '-pthread',
+                    '-Wl,--wrap=wgpuCommandEncoderCopyTextureToTexture,--wrap=wgpuRenderPassEncoderDraw,--wrap=_Znwm',
+                    '-pthread',
                     str(lib), '-Wl,-rpath,' + str(lib.parent), '-o', binary], check=True, timeout=120)
     env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj/'cache'), PS2_GPU_BACKEND='vulkan',

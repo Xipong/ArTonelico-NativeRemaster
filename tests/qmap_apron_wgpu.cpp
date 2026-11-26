@@ -4,7 +4,17 @@
 #undef main
 #include <string_view>
 
-namespace { unsigned apron_copies{}, apron_draws{}; std::uint64_t apron_copy_pixels{}; }
+namespace {
+unsigned apron_copies{}, apron_draws{};
+std::uint64_t apron_copy_pixels{};
+thread_local bool count_recording_allocations{};
+thread_local std::size_t byte_allocations{};
+}
+extern "C" void *__real__Znwm(std::size_t);
+extern "C" void *__wrap__Znwm(std::size_t bytes) {
+    if (count_recording_allocations && bytes==1) ++byte_allocations;
+    return __real__Znwm(bytes);
+}
 extern "C" void __real_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder,
     const WGPUTexelCopyTextureInfo *,const WGPUTexelCopyTextureInfo *,const WGPUExtent3D *);
 extern "C" void __wrap_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder encoder,
@@ -178,8 +188,13 @@ void apron_group_regression() {
             apron_solid(live,0,0,640,448,0,bg_rgb,true);
             apron_solid(live,665,70,42,100,3000,front_rgb);
             const auto section=[&](unsigned first,unsigned count) {
-                if(batched)draw_qmap_apron(live,std::span(quads).subspan(first,count));
-                else for(unsigned i=first;i<first+count;++i)draw_qmap_apron(live,{&quads[i],1});
+                if(batched) {
+                    byte_allocations=0;
+                    count_recording_allocations=true;
+                    draw_qmap_apron(live,std::span(quads).subspan(first,count));
+                    count_recording_allocations=false;
+                    need(byte_allocations==0,"fixed Qmap draw allocated per-quad shape counts");
+                } else for(unsigned i=first;i<first+count;++i)draw_qmap_apron(live,{&quads[i],1});
             };
             if(test==PaletteBoundary || test==DrawBoundary) {
                 section(0,8);
