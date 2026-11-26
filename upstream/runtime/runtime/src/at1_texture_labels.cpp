@@ -397,8 +397,7 @@ bool prepare_command_family(const at1::battle_text::Table &words,std::array<Labe
 // preparation is one-shot, but material publication must not be lost when
 // the catalog or GPU becomes ready after the font.
 void publish_battle_materials() {
-    if(!material::active || !std::atomic_load(&material::sources) ||
-       std::atomic_load(&material::materials))return;
+    if(!material::active || std::atomic_load(&material::materials))return;
     try {
         auto ready = std::make_shared<material::Materials>();
         for (unsigned i=0;i<battle.commands.size();++i)
@@ -813,6 +812,7 @@ static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
     // Keep the original GIF sprite when its native texture material is owned
     // by the compatibility and PC-scene rasterizers.
     if (material::active && material::battle_resource_served &&
+        std::atomic_load(&material::sources) &&
         (widget==0x4a39a8 || widget==0x4a2da8 || widget==0x4a2f58 ||
          widget==battle_heading_widget || widget==0x4a2dd8 || widget==0x4a2f88 || widget==0x4a30a8) &&
         std::atomic_load(&material::materials)) return 0;

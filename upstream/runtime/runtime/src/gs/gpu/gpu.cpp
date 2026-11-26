@@ -7481,7 +7481,9 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
     const std::size_t setups = b.setups.size() / kSetupWords;
     const bool track_texture = hd_material_tracking();
     const auto request = track_texture ? hd_request(st, attr) : at1::hd::Request{};
-    const bool track_battle = battle::active && g_battle_probe.tracking();
+    // A selected, exact locale DDS can also consume the native command
+    // material when the optional loose retail source catalog is unavailable.
+    const bool track_battle = battle::active && track_texture;
     // A newly served battle resource can arm this observer while a prior
     // unrelated draw is still queued. Existing setups have no typed material.
     if (track_battle && b.battle_caption.empty()) b.battle_caption.resize(setups,battle::no_caption);

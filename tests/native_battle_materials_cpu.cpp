@@ -15,6 +15,20 @@ int main() {
     assert(bm::requested("catalog","","1","","",""));
     assert(bm::requested("catalog","","","","1",""));
     assert(bm::requested("catalog","","","","","1"));
+    constexpr std::string_view locale_keys[]{
+        "dac1a02e5ffabe03-4514c7b761160214-000021d4",
+        "3de99bceacf70448-4514c7b761160214-000021e4",
+        "3de99bceacf70448-4514c7b761160214-000021ec"
+    };
+    for(auto key:locale_keys) {
+        for(unsigned i=0;i<10;++i)assert(bm::localized_command_slot(i,key,128,256));
+        assert(!bm::localized_command_slot(bm::names,key,128,256));
+        assert(!bm::localized_command_slot(bm::no_caption,key,128,256));
+        assert(!bm::localized_command_slot(0,key,64,256));
+        assert(!bm::localized_command_slot(0,key,128,128));
+    }
+    assert(!bm::localized_command_slot(0,"asset-fake",128,256));
+    assert(!bm::localized_command_slot(0,"dac1a02e5ffabe03-0000000000000000-000021d4",128,256));
 
     bm::Materials jpn, russian;
     for (unsigned i = 0; i < bm::slots.size(); ++i) {
