@@ -36,7 +36,7 @@ def test_real_decor_quad_packets(composed, tmp_path):
     retail, player = src(raw,'0015'), src(final,'0015')
     old = body(retail, 0x157394, 0x157614)
     assert body(player, 0x157394, 0x157614).replace(
-        wide.DECOR_QUAD_ADMISSION, '') == old
+        wide.DECOR_QUAD_ADMISSION, '').replace(wide.BACKDROP_TAG_SOURCE, 'c.r[15]') == old
     selector = src(final, '0016')
     entries = re.search(r'const std::uint16_t entries_0016\[4096\] = \{.*?\n\};', selector, re.S)
     assert entries
@@ -55,7 +55,7 @@ def test_real_decor_quad_packets(composed, tmp_path):
         compile_slice(retail, '0015', [(0x157394, 0x157614)], name='original_unit_0015'),
         compile_slice(selector.replace('unit_0015(c, 208u, depth + 1u)', 'unit_0015(c, use_original?0x10000u:208u, depth + 1u)'), '0016', [
             (0x15873c,0x15884c), (0x159e0c,0x159fb4), (0x15aaa8,0x15ac68),
-            (0x15b4dc,0x15b550), (0x15b550,0x15b640), (0x15bb44,0x15bb90)]),
+            (0x15b480,0x15b550), (0x15b550,0x15b640), (0x15bb44,0x15bb90)]),
         compile_slice(src(final, '0037'), '0037', [(0x1dd750,0x1ddb68),(0x1ddcd4,0x1ddd04)], stop=0x1ddb68),
         compile_slice(src(raw,'0003'), '0003', [(0x10d908,0x10d980),(0x10e194,0x10e264)],
                       cases='case 227u: case 229u: case 231u: case 233u: return stage_state_setup(c);'),

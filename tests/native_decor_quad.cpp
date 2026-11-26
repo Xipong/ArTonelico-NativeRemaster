@@ -1,6 +1,7 @@
 #include "ps2/generated.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_effect_graph_cut.hpp"
+#include "at1_backdrop.hpp"
 #include "gs/gif.hpp"
 #include "gs/gs.hpp"
 #include "gs/gpu/gpu.hpp"
@@ -134,6 +135,7 @@ struct Options {
     unsigned prior=0, used=0, bank=0, kind=1;
     float shift=0, y=172, w=1, sx=.877f;
     int budget=100000;
+    unsigned group=5;
 };
 void set_record(unsigned at,unsigned record) {
     const unsigned material=ld32(record), slot=ld16(material);
@@ -162,14 +164,14 @@ Result run(std::vector<unsigned> records,Options o={}) {
     st32(camera+656,1);st32(camera+660,1); // same active GS blending/test target
     st16(stage+0x88000+25764,61);st32(stage+0x88000+25760,6);
     identity(camera+16);identity(camera+80);identity(camera+144);
-    identity(stage+5*47216+47280);
-    st32(stage+5*47216+47336,bits(800)); // also the Z translation in this group's matrix
+    identity(stage+o.group*47216+47280);
+    st32(stage+o.group*47216+47336,bits(800)); // also the Z translation in this group's matrix
     // The actual stage caller forms the projection at +208 from +336..384.
     // It replaces the last column (+384) from the group's offset via +80.
     st128(camera+336,vec(o.sx,0,0,0));st128(camera+352,vec(0,.60f,0,0));
     st128(camera+368,vec(0,0,1,0));st128(camera+112,vec(0,0,0,0));
     st128(camera+128,vec(1728-351+o.shift,1824+o.y,0,o.w));
-    unsigned at=list;
+    unsigned at=stage+o.group*47216+160;
     for (const auto record:records) {
         set_record(at,record);at+=368;
         const unsigned texture=texture_table+320u*ld16(ld32(record));
@@ -184,6 +186,7 @@ Result run(std::vector<unsigned> records,Options o={}) {
         if (i<start-kScratchpadBase || i>=end-kScratchpadBase) check(g_spr[i]==0x5a,"untouched bank/prefix/tail");
     triangles.clear();gif::render_reset();gs::g_state={};gs::g_state.prmodecont=1;
     gs::write(0x40,std::uint64_t(clip_y)<<32|clip_x);gs::write(0x18,1728ull*16|(1824ull*16<<32));
+    gs::write(0x4c,10ull<<16);
     const auto *packet=g_spr+(start-kScratchpadBase);
     if(size)gif::render(3,packet,size/16);
     return {{packet,packet+size},triangles,ld32(d+48)};
@@ -307,6 +310,34 @@ int main(int argc,char **argv) {
     }
     check(stock_list.packet==ordered_stock && wide_list.packet==ordered_wide,
           "every accepted packet retains its bytes and source-list order without duplication");
+    const auto sky=ld32(0x887bf0+13*352+0x1c);
+    for (const float shift : {306.f, 320.f, 334.f}) {
+        const auto classic=run({sky,sky+48},{.stock=true,.shift=shift,.group=0});
+        auto panorama=run({sky,sky+48},{.shift=shift,.group=0});
+        const auto decor=run({sky,sky+48},{.shift=shift});
+        check(classic.draws.size()==4 && decor.draws.size()==4 && panorama.draws.size()==6,
+              "only the first far-panorama fan produces a side extension");
+        check(panorama.qwc==classic.qwc && panorama.packet.size()==classic.packet.size(),
+              "panorama preserves original fan sizing and bank ownership");
+        std::uint64_t tag;
+        std::memcpy(&tag,panorama.packet.data()+32,8);
+        check(tag==(at1_backdrop::fan_tag | at1_backdrop::extend_left),"policy on the original tag");
+        tag=at1_backdrop::fan_tag;
+        std::memcpy(panorama.packet.data()+32,&tag,8);
+        check(panorama.packet==classic.packet && decor.packet==classic.packet,
+              "source extension changes no original register or vertex bytes");
+        const auto edge=classic.draws[0].v[0].x;
+        for (unsigned t=0;t<2;++t) {
+            const auto &reflection=panorama.draws[t+2];
+            check(!reflection.classic && reflection.scene,"reflected triangle only reaches wide target");
+            for (const auto &v:reflection.v) {
+                bool found=false;
+                for (const auto &s:classic.draws[t].v)
+                    found |= v.x+s.x==2u*edge && v.y==s.y && v.z==s.z && v.s==s.s && v.t==s.t && v.q==s.q;
+                check(found,"side artwork keeps the original projected sample scale and depth");
+            }
+        }
+    }
     player.finish_frame(1);check(player.begin_frame(2),"movie frame");player.movie_packet();
     check(run({left,right}).packet.empty(),"movie fallback untouched");
     std::cout<<"retail decorative quad: original/PLAYER 15/45 QW; ordered center and both authored fringes, classic SCISSOR, UV, refusal controls PASS\n";

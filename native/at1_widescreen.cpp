@@ -13,6 +13,7 @@
 #include "at1_model_visibility.hpp"
 #include "at1_model_visibility_sources.hpp"
 #include "at1_q38_source.hpp"
+#include "at1_backdrop.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -476,6 +477,24 @@ bool Patch::native_decor_quad_visible(const Cpu &c) noexcept {
         scene_packet_room(c, c.r[16].d[0], ld16(poly+340), ld8(poly+338), 4) != ScenePacketRoom::ready) return false;
     ++frame_scene_;
     return true;
+}
+
+Reg128 Patch::native_backdrop_tag(const Cpu &c, Reg128 tag) noexcept {
+    if (!compose_ui() || g_watch_on || tag.d[0] != at1_backdrop::fan_tag ||
+        tag.d[1] != at1_backdrop::fan_regs) return tag;
+    // The stage loader starts the +0x1c panorama at group zero's first item.
+    // At tag storage the direct writer has already projected and reserved its
+    // ordinary four-vertex fan; no new guest draw or bank reservation is needed.
+    const auto sp = c.r[29].w[0];
+    if (sp < 0x100000u || sp > kRamSize - 656u || (sp & 15u) ||
+        ld64(sp+216) != 0x15ab60u || ld64(sp+608) != 0x15aad4u ||
+        ld64(sp+224+400) != 0 ||
+        ld64(sp+224+400+16) != 0x1ddaacu) return tag;
+    const auto stage = ld64(sp+224+400+8);
+    if (stage < 0x100000u || stage > kRamSize - (160u+368u) ||
+        c.r[18].d[0] != stage+176u || ld16(stage+164u) != 1u) return tag;
+    tag.d[0] |= at1_backdrop::extend_left;
+    return tag;
 }
 
 namespace {

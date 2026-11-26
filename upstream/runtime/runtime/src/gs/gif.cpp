@@ -5,6 +5,7 @@
 #include "battle_particle_ordered.hpp"
 
 #include "gs.hpp"
+#include "at1_backdrop.hpp"
 #include "queue.hpp"
 #include "../vif.hpp"
 #include "../vu_micro.hpp"
@@ -181,6 +182,19 @@ struct GsSink {
     }
     unsigned native_packet(const std::uint8_t *data,std::uint32_t remaining,const Reg128 &tag) {
         hud.begin_tag(data,remaining,tag.d[0],tag.d[1]);
+        const unsigned fan = 1 + at1_backdrop::fan_payload;
+        if (path == 3 && remaining >= fan && tag.d[1] == at1_backdrop::fan_regs &&
+            tag.d[0] == (at1_backdrop::fan_tag | at1_backdrop::extend_left)) {
+            // Validate all four draw kicks before committing the side policy.
+            // A malformed or split fan goes through the stock parser.
+            for (unsigned i = 0; i < 4; ++i) {
+                std::uint32_t xyz_high;
+                std::memcpy(&xyz_high, data + (3u+i*3u)*16u+12u, sizeof(xyz_high));
+                if (xyz_high & 0x8000u) return 0;
+            }
+            gs::write_backdrop_fan(data+16u);
+            return fan;
+        }
         const auto qwc=at1::native_packets::packet_qwc(tag.d[0],tag.d[1]);
         if (!qwc) return 0;
         if (remaining<qwc) {

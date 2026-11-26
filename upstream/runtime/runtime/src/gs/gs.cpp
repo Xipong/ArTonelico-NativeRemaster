@@ -41,8 +41,10 @@
 #include "ps2/system.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 #include <sstream>
@@ -2218,6 +2220,42 @@ void write_packed_run(const std::uint8_t *data, std::uint32_t count, std::uint64
         else packed_one(r, q);
         if (++reg >= nreg) reg = 0;
     }
+}
+
+// Called only for a complete, source-marked fan. Take the attributes from
+// the real GS vertex assembler (including STQ, tint and fog), not a second
+// material decoder. The compatibility raster gets the four original vertices.
+void write_backdrop_fan(const std::uint8_t *data) {
+#ifdef PS2_GPU
+    const auto &s = g_state;
+    const auto attr = s.prmodecont & 1u ? s.prim : (s.prim & 7u) | (s.prmode & ~7ull);
+    const auto &ctx = s.ctx[(attr >> 9) & 1u];
+    const unsigned origin = ctx.xyoffset & 0xffffu;
+    if (gpu_on() && !s.count && (attr & 0x117u) == 0x15u &&
+        (ctx.scissor & 0xffffffffu) == (639u << 16) && ((ctx.frame >> 16) & 63u) == 10u) {
+        std::array<Vertex, 4> v;
+        for (unsigned i = 0; i < v.size(); ++i) {
+            write_packed_run(data + i*48, 3, 0x512, 3, 0);
+            v[i] = s.queue[i != 0];
+        }
+        const auto edge = v[0].x, right = v[1].x;
+        // Only a non-degenerate rectangle with a left edge in the added
+        // aperture. The reflected triangles are strictly outside the fixed
+        // SCISSOR, so draw() can only route them to the owned wide PC target.
+        if (edge >= origin || origin - edge >= (640u*16u+5u)/6u ||
+            right <= origin || 2u*edge < right || v[2].x != right || v[3].x != edge ||
+            v[0].y != v[1].y || v[2].y != v[3].y || v[0].y >= v[3].y) return;
+        for (auto &p : v) {
+            if (!std::isfinite(p.q) || p.q <= 0.f || !std::isfinite(p.s) || !std::isfinite(p.t)) return;
+            p.x = 2u*edge - p.x;
+        }
+        const Vertex first[]{v[0], v[1], v[2]}, second[]{v[0], v[2], v[3]};
+        gpu::draw(s, first, 3);
+        gpu::draw(s, second, 3);
+        return;
+    }
+#endif
+    write_packed_run(data, 12, 0x512, 3, 0);
 }
 
 static void write_packed_generic(std::uint32_t reg, const Reg128 &q) {

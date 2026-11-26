@@ -19,6 +19,7 @@ texture_fixes original
 music "music/manifest.txt"
 labels "text/menu.at1labels"
 battle_text "text/battle.at1text"
+movie_subtitles "text/movie.at1fmv"
 save_backgrounds "save/save-bg-ru.at1savebg"
 ```
 
@@ -27,6 +28,12 @@ save_backgrounds "save/save-bg-ru.at1savebg"
 Windows-лаунчер не берёт музыку из унаследованной среды даже без манифеста: используйте выбор в игре, `--music-pack` или манифест. Для текста всегда используется ELF и RPK из установленного `game-data`; отдельный `--text-source` удалён. Файл только с заголовком выбирает
 исходные ресурсы всех этих групп. `language` продолжает выбирать язык ПК-меню;
 при активном `resource_pack` он не подставляет другой комплект игровых ресурсов.
+
+Для двух вариантов запуска используй один `ArTonelico.exe` и два полных
+манифеста: японский с общим артом и музыкой; русский с теми же общими путями
+и собственными `text`, `ui_text`, `texture_locale` и субтитрами. Укажи нужные
+`--language` и `--resource-pack` в ярлыке. Оба запуска по умолчанию используют
+одни и те же настройки и карту памяти из `user-data` рядом с `ArTonelico.exe`.
 
 | Ключ | Что выбирает |
 |---|---|
@@ -39,6 +46,7 @@ Windows-лаунчер не берёт музыку из унаследован�
 | `music` | Существующий манифест `AT1_LOSSLESS_MUSIC_V3` с WAV/FLAC |
 | `labels` | Нативный каталог подписей `.at1labels` |
 | `battle_text` | Редактируемые подписи боя `.at1text`; требует `labels` |
+| `movie_subtitles` | Субтитры для видеороликов `.at1fmv` |
 | `save_backgrounds` | RGB-правки трёх фонов списка Save/Load `.at1savebg`; не DDS и не субтитры |
 
 Слой выбора отвечает только за **оригинал или указанный источник**. Парсер
