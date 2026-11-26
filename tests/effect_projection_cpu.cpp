@@ -34,6 +34,63 @@ void project_original(Cpu &c) {
 
 using namespace at1::effect_projection;
 
+static void prepared_projection() {
+    const Matrix matrix{{{2.f,0.f,0.f,0.f},{0.f,2.f,0.f,0.f},
+                         {0.f,0.f,2.f,0.f},{4096.f,4096.f,12.f,2.f}}};
+    auto prepared=Projector::prepare({0x20,matrix});
+    assert(prepared);
+    // Compare a reused workspace with a new source binding after successful,
+    // culled and unsupported strips. In particular, an overflowing Z cannot
+    // leak arithmetic status or stale output into the next ordinary strip.
+    for (int n=0;n<2048;++n) {
+        const int x=(n*47)%1400-700, y=(n*31)%1100-550;
+        const int z=n%5 ? n : 100000;
+        const std::array<Corner,2> corners{{{x,y,z},{x+1,y+256,z}}};
+        StripState expected{},actual{};
+        const auto fresh=project({0x20,matrix},corners,&expected);
+        const auto reused=prepared->project(corners,&actual);
+        assert(bool(fresh)==bool(reused));
+        if (fresh) assert(fresh->diagonal==reused->diagonal && fresh->culled==reused->culled);
+        assert(expected==actual);
+    }
+    for (unsigned col=0;col<4;++col) for (unsigned row=0;row<4;++row) {
+        auto invalid=matrix;
+        invalid[col][row]=std::numeric_limits<float>::quiet_NaN();
+        assert(!Projector::prepare({0x20,invalid}));
+    }
+    assert(!Projector::prepare({0,matrix}) && !Projector::prepare({0x20,{}}));
+
+    const std::array<Corner,4> quad{{{-20,-20,11},{20,-20,12},{-20,20,13},{20,20,14}}};
+    QuadState state;
+    const auto result=prepared->project_quad(quad,&state);
+    assert(result && !result->culled && state.completed==4);
+    for (unsigned i=0;i<4;++i) {
+        StripState one{};
+        const auto point=project({0x20,matrix},{{quad[i],quad[i]}},&one);
+        assert(point && !point->culled && result->corners[i]==point->diagonal[0]);
+        assert(state.corners[i]==one[0]);
+    }
+    // Each original count=1 invocation rejects independently. A bad later
+    // corner would refuse arithmetic if evaluated; a clipped earlier corner
+    // must finish first and never inspect that later input.
+    for (unsigned clipped=0;clipped<4;++clipped) {
+        auto corners=quad;
+        corners[clipped].x=-400;
+        if (clipped+1<4) corners[clipped+1].z=100000;
+        const auto culled=prepared->project_quad(corners,&state);
+        assert(culled && culled->culled && state.completed==clipped+1);
+        for (unsigned i=clipped+1;i<4;++i) assert(state.corners[i]==LaneState{});
+    }
+    auto invalid=quad;
+    invalid[1].z=100000;
+    state.completed=99;
+    const auto before=state;
+    assert(!prepared->project_quad(invalid,&state));
+    assert(state.completed==before.completed && state.corners==before.corners);
+    const auto after=prepared->project_quad(quad,&state);
+    assert(after && after->corners==result->corners && state.completed==4);
+}
+
 #ifdef AT1_EFFECT_PROJECTION_ORACLE
 void compare_original() {
     using namespace ps2;
@@ -80,6 +137,7 @@ void compare_original() {
 #endif
 
 int main() {
+    prepared_projection();
 #ifdef AT1_EFFECT_PROJECTION_ORACLE
     compare_original();
 #endif

@@ -183,11 +183,16 @@ public:
 [[nodiscard]] inline bool reuse_projected_vertex(Cpu &c) noexcept {
     auto &p=detail::continuation;
     const auto &batch=p.projection;
-    if (p.route!=detail::Route::horizontal && p.route!=detail::Route::vertical) return false;
-    const auto calls=detail::wave_calls(p.route==detail::Route::vertical);
+    if (p.route!=detail::Route::horizontal && p.route!=detail::Route::vertical &&
+        p.route!=detail::Route::mode5) return false;
+    const bool composite=p.route==detail::Route::mode5;
+    const auto calls=detail::wave_calls(p.route!=detail::Route::horizontal);
     if (batch.waves.empty() || c.r[31].d[0]!=0x158038 || detail::saved(c,104)!=calls.projected_return) return false;
     const auto wave=detail::saved(c,112+168);
-    if ((wave!=calls.wrapper_return && wave!=calls.middle_return) ||
+    // Mode 5 owns the same vertical-band leaf through its own 3248-byte
+    // composite frame. Its separate plain surface sprite (0x17b62c) has no
+    // retained band result and must execute the original arithmetic.
+    if ((wave!=calls.wrapper_return && (composite || wave!=calls.middle_return)) ||
         !detail::resuming(c,112+208,wave==calls.middle_return)) return false;
     const auto band=detail::saved(c,calls.saved_band); // author's band, not the projector's lane counter
     const auto lane=c.r[12].d[0];

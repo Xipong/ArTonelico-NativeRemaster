@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
+#include <string_view>
 
 namespace at1::wgpu_scene {
 namespace {
@@ -13,6 +15,10 @@ constexpr auto image_budget=32ull<<20;
 // Bound the extra retention of a small recording. Storage keeps only the
 // active page; retired pages survive only through their actual consumers.
 constexpr std::uint64_t vertex_page_bytes=64*1024, small_recording_bytes=8*1024;
+// Each retained stream owns at most one page (or an equally bounded dedicated
+// buffer). The eight entries cost at most 512 KiB each of CPU and GPU storage;
+// old Recordings independently retain whatever they still need.
+constexpr std::size_t vertex_cache_slots=8, vertex_cache_entry_bytes=64*1024;
 static_assert(sizeof(Vertex)%4==0); // required for queue writes and vertex binding offsets
 constexpr unsigned triangles[]{0,1,2,1,3,2};
 using Rect = std::array<std::uint32_t,4>;
@@ -324,6 +330,12 @@ struct EffectRenderer::Storage {
         hse_source::Opacity opacity{};
         std::uint64_t bytes{}, last{};
     };
+    struct CachedVertices {
+        std::vector<Vertex> data;
+        WGPUBuffer buffer{};
+        std::uint64_t offset{}, last{};
+        std::size_t hash{};
+    };
     Painter painter;
     WGPUDevice device{};
     WGPUQueue queue{};
@@ -334,8 +346,79 @@ struct EffectRenderer::Storage {
     std::array<std::unique_ptr<Surface>,8> surfaces;
     std::array<CachedImage,64> cache;
     std::uint64_t cached_bytes{}, age{};
+    std::array<CachedVertices,vertex_cache_slots> vertex_cache;
+    CachedVertices *recent_vertices{};
+    std::uint64_t vertex_age{};
+    unsigned vertex_misses{}, vertex_skip{};
 
-    ~Storage() { if (vertex_page) wgpuBufferRelease(vertex_page); }
+    ~Storage() {
+        for (auto &entry:vertex_cache) if (entry.buffer) wgpuBufferRelease(entry.buffer);
+        if (vertex_page) wgpuBufferRelease(vertex_page);
+    }
+
+    static bool cacheable(const std::vector<Vertex> &vertices) noexcept {
+        // Fully clipped passes can leave a tiny live range in a much larger
+        // compiler allocation. Bound the allocation we retain, not just size.
+        return !vertices.empty() && vertices.capacity()<=vertex_cache_entry_bytes/sizeof(Vertex);
+    }
+
+    bool probe_vertices(const std::vector<Vertex> &vertices) noexcept {
+        if (!cacheable(vertices)) return false;
+        if (vertex_skip) { --vertex_skip; return false; }
+        return true;
+    }
+
+    static std::size_t vertex_hash(std::span<const Vertex> vertices) noexcept {
+        return std::hash<std::string_view>{}({reinterpret_cast<const char *>(vertices.data()),vertices.size_bytes()});
+    }
+
+    WGPUBuffer reuse(std::span<const Vertex> vertices,std::size_t &hash,std::uint64_t &offset) noexcept {
+        const auto matches=[&](const CachedVertices &entry) {
+            return entry.buffer && entry.data.size()==vertices.size() &&
+                !std::memcmp(entry.data.data(),vertices.data(),vertices.size_bytes());
+        };
+        const auto share=[&](CachedVertices &entry) {
+            entry.last=++vertex_age;
+            vertex_misses=vertex_skip=0;
+            recent_vertices=&entry;
+            offset=entry.offset;
+            wgpuBufferAddRef(entry.buffer);
+            return entry.buffer;
+        };
+        // A consecutive repeated stream needs one exact comparison, avoiding
+        // an additional full hash pass over a large unchanged geometry array.
+        if (recent_vertices && matches(*recent_vertices)) return share(*recent_vertices);
+        hash=vertex_hash(vertices);
+        for (auto &entry:vertex_cache) {
+            if (&entry==recent_vertices || entry.hash!=hash || !matches(entry)) continue;
+            // A hash hit never establishes geometry identity. Compare every
+            // byte including clip W, UV and tint, then share only the immutable
+            // vertex range. Materials, scissors, targets and order stay local.
+            return share(entry);
+        }
+        return {};
+    }
+
+    void remember(std::vector<Vertex> &vertices,std::size_t hash,WGPUBuffer buffer,
+                  std::uint64_t offset) noexcept {
+        auto &entry=*std::ranges::min_element(vertex_cache,{},&CachedVertices::last);
+        // The compiler already owns this exact byte stream. Retain it without
+        // a second allocation/copy, so a cache miss adds no upload or copy and
+        // cannot turn valid prepared work into an allocation failure.
+        entry.data=std::move(vertices);
+        wgpuBufferAddRef(buffer);
+        if (entry.buffer) wgpuBufferRelease(entry.buffer);
+        entry.buffer=buffer;
+        entry.offset=offset;
+        entry.hash=hash;
+        entry.last=++vertex_age;
+        recent_vertices=&entry;
+        // Animated streams with no recurrence should pay the original upload
+        // cost, not hash and retain every transient mesh. Probe occasionally
+        // so a stable scene automatically resumes reuse without a mode switch.
+        if (vertex_misses<vertex_cache_slots) ++vertex_misses;
+        if (vertex_misses==vertex_cache_slots) vertex_skip=31;
+    }
 
     WGPUBuffer stream(std::span<const Vertex> vertices, std::uint64_t max_buffer_size,
                       std::uint64_t &offset) {
@@ -588,7 +671,11 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
     out->vertex_count_=static_cast<std::uint32_t>(plan->vertices.size());
     out->batches_=std::move(plan->batches);
     out->passes_.reserve(out->batches_.size());
-    out->vertices_=s.stream(plan->vertices,limits.maxBufferSize,out->vertex_offset_);
+    const bool probe=s.probe_vertices(plan->vertices);
+    std::size_t hash{};
+    if (probe) out->vertices_=s.reuse(plan->vertices,hash,out->vertex_offset_);
+    const bool reused=out->vertices_;
+    if (!reused) out->vertices_=s.stream(plan->vertices,limits.maxBufferSize,out->vertex_offset_);
     if (!out->vertices_) {
         auto desc=WGPU_BUFFER_DESCRIPTOR_INIT;
         desc.size=plan->vertices.size()*sizeof(Vertex);
@@ -601,6 +688,7 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
         wgpuBufferUnmap(buffer);
         if (!dst) return {};
     }
+    if (probe && !reused) s.remember(plan->vertices,hash,out->vertices_,out->vertex_offset_);
     for (const auto &batch:out->batches_) {
         wgpuTextureViewAddRef(batch.target.color);
         wgpuTextureViewAddRef(batch.target.depth);

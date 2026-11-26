@@ -17,10 +17,12 @@ from run_pc_scene_wgpu import painter_sources, G, R, ROOT
 def build(obj):
     sdk = Path(os.environ.get('AT1_LINUX_WGPU_ROOT', '/home/xipong/agent-work-main/toolchains/ps2-native-deps/linux-x64/wgpu-native-v29.0.1.1'))
     lib = (sdk/'lib/libwgpu_native.so').resolve(strict=True)
-    sources = [ROOT/'tests/scene_sprite_list_wgpu.cpp', *painter_sources(obj)[1:]]
+    engine = R.parent/'engine'
+    sources = [ROOT/'tests/scene_sprite_list_wgpu.cpp', *painter_sources(obj)[1:], G/'authored_painter.cpp',
+               *(engine/name for name in ('wgpu_scene.cpp', 'wgpu_effect.cpp', 'hse_geometry.cpp'))]
     cxx = os.environ.get('CXX','clang++')
-    flags = ['-std=c++20','-O1','-ffp-contract=off','-DPS2_GPU','-ffunction-sections','-fdata-sections','-pthread',
-             *['-I'+str(p) for p in (R/'src',R/'include',ROOT/'native',sdk/'include')]]
+    flags = ['-std=c++20', '-O1', '-ffp-contract=off', '-DPS2_GPU', '-ffunction-sections', '-fdata-sections', '-pthread',
+             *['-I'+str(p) for p in (R/'src',R/'include',ROOT/'native',engine/'include',sdk/'include')]]
     def compile_one(src):
         target = obj/(src.name+'.o'); subprocess.run([cxx,*flags,'-c',src,'-o',target],check=True); return target
     with ThreadPoolExecutor(3) as pool:

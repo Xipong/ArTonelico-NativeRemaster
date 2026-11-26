@@ -49,6 +49,7 @@ const F_BILINEAR: u32 = 16384u;
 const F_AEM: u32 = 32768u;
 const F_FBA: u32 = 4096u;
 const CLUT_ENTRIES: u32 = 512u;
+const OWNED_IMAGE_LATTICE: u32 = 2048u; // setup[41], matches kOwnedImageLattice
 // The host opts in per primitive, not per GS setup (which sprites can share).
 const MATERIAL_AF: u32 = 0x80000000u;
 const TRUNCATE_TEST_ALPHA: u32 = 0x40000000u;
@@ -759,7 +760,7 @@ fn shade(in: VOut) -> Shaded {
             }
         } else if (PC_SCENE_RGBA8) {
             let image = setups[b + 42u];
-            if ((source & 128u) != 0u) {
+            if ((source & OWNED_IMAGE_LATTICE) != 0u) {
                 // Positions are integer-aligned. Convert hardware pixel
                 // centres to the source sprite's compatibility phase. For
                 // 1:1 direct color the original sampler snaps whole cells.

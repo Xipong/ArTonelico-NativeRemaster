@@ -50,6 +50,47 @@ void solid(State s,U x,U y,U w,U h,U rgba,U z=0) {
     draw(s,v,2);
 }
 
+// These headless fixtures bypass attach_surface, which normally creates the
+// unused texture binding required by the packed-pixel blit path.
+void fixture_blit_texture() {
+    if (g_blit_dummy_view) return;
+    auto d=WGPU_TEXTURE_DESCRIPTOR_INIT;
+    d.size={1,1,1}; d.format=WGPUTextureFormat_RGBA8Unorm;
+    d.usage=WGPUTextureUsage_TextureBinding;
+    g_blit_dummy=wgpuDeviceCreateTexture(g_device,&d);
+    require(g_blit_dummy!=nullptr,"dummy blit texture");
+    g_blit_dummy_view=wgpuTextureCreateView(g_blit_dummy,nullptr);
+    require(g_blit_dummy_view!=nullptr,"dummy blit view");
+}
+
+std::vector<U> read_native_pixels(native_video::SceneExtent extent) {
+    const auto row=scene_copy_pitch(extent);
+    const auto bytes=std::uint64_t(row)*extent.height;
+    struct Temporary {
+        WGPUBuffer buffer{};
+        ~Temporary() { if (buffer) wgpuBufferRelease(buffer); }
+    } copy;
+    WGPUBuffer source=g_scene_pixels;
+    if (g_picture.texture_scene) {
+        const auto &texture=g_scene_texture.texture;
+        require(texture.color && texture.width==extent.width && texture.height==extent.height,"retained scene extent");
+        source=copy.buffer=make_buffer(bytes,WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst);
+        auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture=texture.color;
+        auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer=source; to.layout.bytesPerRow=row;
+        const WGPUExtent3D size{extent.width,extent.height,1};
+        wgpuCommandEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+        auto command=wgpuCommandEncoderFinish(encoder,nullptr);
+        wgpuQueueSubmit(g_queue,1,&command);
+        wgpuCommandBufferRelease(command); wgpuCommandEncoderRelease(encoder);
+    }
+    std::vector<U> result(bytes/4);
+    constexpr std::size_t chunk=kMemorySize/4u;
+    for (std::size_t at=0;at<result.size();at+=chunk)
+        require(read_back(source,std::min(chunk,result.size()-at)*4,result.data()+at,at*4),"retained scene readback");
+    return result;
+}
+
 // Production compute gs::gpu::display populated g_scratch at base 0. Use the
 // shipping blit entry points with an offscreen view rather than an OS surface.
 void blit_4_3(const std::string &name,U w,U h, const U *sealed=nullptr) {
@@ -68,11 +109,14 @@ void blit_4_3(const std::string &name,U w,U h, const U *sealed=nullptr) {
     pd.vertex.module=module; pd.vertex.entryPoint=view("vs"); pd.fragment=&fs;
     auto pipeline=wgpuDeviceCreateRenderPipeline(g_device,&pd);
     auto layout=wgpuRenderPipelineGetBindGroupLayout(pipeline,0);
-    WGPUBindGroupEntry bindings[2]={WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT};
-    bindings[0].binding=0; bindings[0].buffer=sealed ? g_scene_pixels : g_scratch; bindings[0].size=WGPU_WHOLE_SIZE;
+    fixture_blit_texture();
+    const bool texture_source=sealed && (sealed[7]&kBlitTexture);
+    WGPUBindGroupEntry bindings[]={WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT};
+    bindings[0].binding=0; bindings[0].buffer=sealed && !texture_source ? g_scene_pixels : g_scratch; bindings[0].size=WGPU_WHOLE_SIZE;
     bindings[1].binding=1; bindings[1].buffer=uniform; bindings[1].size=sizeof blit;
+    bindings[2].binding=2; bindings[2].textureView=texture_source ? g_scene_texture.texture.view : g_blit_dummy_view;
     WGPUBindGroupDescriptor gd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-    gd.layout=layout; gd.entryCount=2; gd.entries=bindings;
+    gd.layout=layout; gd.entryCount=std::size(bindings); gd.entries=bindings;
     auto group=wgpuDeviceCreateBindGroup(g_device,&gd);
     WGPUTextureDescriptor td=WGPU_TEXTURE_DESCRIPTOR_INIT;
     td.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc;
@@ -226,11 +270,14 @@ int run(const std::string &dir,unsigned scale) {
     require((g_pc_scene=hw::scene_init(ctx)),"native scene fixture");
     g_surface_width=out_w; g_surface_height=out_h;
     g_blit_params=make_buffer(32,WGPUBufferUsage_Uniform|WGPUBufferUsage_CopyDst);
-    WGPUBindGroupLayoutEntry entries[]{WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    WGPUBindGroupLayoutEntry entries[]{WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
     entries[0].visibility=WGPUShaderStage_Fragment;
     entries[0].buffer.type=WGPUBufferBindingType_ReadOnlyStorage;
     entries[1].binding=1; entries[1].visibility=WGPUShaderStage_Fragment;
     entries[1].buffer.type=WGPUBufferBindingType_Uniform;
+    entries[2].binding=2; entries[2].visibility=WGPUShaderStage_Fragment;
+    entries[2].texture.sampleType=WGPUTextureSampleType_UnfilterableFloat;
+    entries[2].texture.viewDimension=WGPUTextureViewDimension_2D;
     auto layout=WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
     layout.entryCount=std::size(entries); layout.entries=entries;
     g_blit_layout=wgpuDeviceCreateBindGroupLayout(g_device,&layout);
@@ -248,10 +295,7 @@ int run(const std::string &dir,unsigned scale) {
         const auto extent=native_video::scene_extent(fit.width,fit.height,g_render_percent);
         require(blit[0]==extent.width && blit[1]==extent.height && (blit[7]&kBlitScene) &&
                 blit[5]==U(fit.width) && blit[6]==U(fit.height),"native FMV target/viewport");
-        std::vector<U> rgba(std::size_t(blit[3])*blit[1]);
-        constexpr std::size_t chunk=kMemorySize/4u;
-        for (std::size_t at=0;at<rgba.size();at+=chunk)
-            require(read_back(g_scene_pixels,std::min(chunk,rgba.size()-at)*4,rgba.data()+at,at*4),"read native FMV target");
+        const auto rgba=read_native_pixels(extent);
         write_pixels(dir+"/"+name+".rgba",rgba.data(),rgba.size());
         blit_4_3(dir+"/"+name+"-blit.rgba",blit[0],blit[1],blit);
     };
@@ -337,16 +381,13 @@ int run(const std::string &dir,unsigned scale) {
             require(seal_pc_scene(d,rect,words,++frame,non_movie,wide,classic_stamp)==expect_native,
                     "exact FMV entry hold admission");
             require(wide==expect_wide && bool(g_fmv_seal.group)==movie,"FMV entry selected the wrong projection or producer");
+            require(g_picture.texture_scene==(expect_native && !movie),"native bank hold did not retain its texture source");
             const auto &actual=wide ? wide_rect : fit;
             require(words[5]==U(actual.width) && words[6]==U(actual.height),"FMV entry viewport");
             submit();
         };
         const auto native_pixels=[&](native_video::SceneExtent extent) {
-            const auto bytes=scene_copy_pitch(extent)*extent.height;
-            std::vector<U> result(bytes/4);
-            constexpr std::size_t chunk=kMemorySize/4u;
-            for (std::size_t at=0;at<result.size();at+=chunk)
-                require(read_back(g_scene_pixels,std::min(chunk,result.size()-at)*4,result.data()+at,at*4),"wide bank readback");
+            const auto result=read_native_pixels(extent);
             require((result.front()&0xffffffu)==(background&0xffffffu),"wide bank lost its distinct prior color");
             return result;
         };

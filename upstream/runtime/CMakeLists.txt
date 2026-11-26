@@ -17,6 +17,8 @@ set(PS2_GENERATED "" CACHE PATH "Folder with the C++ generated for a game")
 set(PS2_GAME_LIB "" CACHE FILEPATH "Source-bound libps2game.a already compiled for PS2_GENERATED (validated by caller)")
 set(PS2_RUNTIME_LIB "" CACHE FILEPATH "libps2runtime.a built earlier from this source tree; a game links it instead of compiling the runtime again")
 
+include(cmake/optimization.cmake)
+
 if(WIN32)
     add_link_options(-static-libgcc -static-libstdc++)
 endif()
@@ -118,6 +120,7 @@ else()
         runtime/src/iop/sif.cpp
         runtime/src/iop/cdvdfsv.cpp)
     target_compile_options(ps2runtime PRIVATE -Wall -Wextra)
+    at1_apply_player_optimization(ps2runtime)
 endif()
 target_include_directories(ps2runtime ${PS2_API} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include")
 if(PS2_GENERATED AND EXISTS "${PS2_GENERATED}/at1-authored-effect-instrumentation.json")
@@ -469,9 +472,11 @@ if(PS2_GENERATED)
         target_include_directories(ps2game PRIVATE "${PS2_GENERATED}")
         target_link_libraries(ps2game PUBLIC ps2runtime)
         target_compile_options(ps2game PRIVATE -Wno-unused-label -Wno-unused-variable)
+        at1_apply_player_optimization(ps2game)
     endif()
 
     add_executable(ps2run host/main.cpp host/crash.cpp)  # crash.cpp: the lines a crash writes to the log
+    at1_apply_player_optimization(ps2run)
     target_link_libraries(ps2run PRIVATE ps2game ps2runtime)
     if(NOT WIN32)
         # Native crash/profiler symbol lookup uses dladdr.

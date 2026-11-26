@@ -263,8 +263,26 @@ void apron_group_regression() {
 void author_suffix_regression() {
     namespace a=::at1::effect_author;
     using Pixel=::at1::hse_source::Pixel;
-    constexpr unsigned w=640,h=448,pitch=2560;
+    constexpr unsigned w=640,h=448;
     const auto state=apron_state(0);
+    g_surface_width=1280;
+    g_surface_height=720;
+    const auto prior_widescreen=std::exchange(g_options.widescreen,true);
+    g_blit_params=make_buffer(32,WGPUBufferUsage_Uniform);
+    WGPUBindGroupLayoutEntry entries[]{WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    entries[0].visibility=entries[1].visibility=entries[2].visibility=WGPUShaderStage_Fragment;
+    entries[0].buffer.type=WGPUBufferBindingType_ReadOnlyStorage;
+    entries[1].binding=1; entries[1].buffer.type=WGPUBufferBindingType_Uniform;
+    entries[2].binding=2; entries[2].texture.sampleType=WGPUTextureSampleType_UnfilterableFloat;
+    entries[2].texture.viewDimension=WGPUTextureViewDimension_2D;
+    auto layout_desc=WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    layout_desc.entryCount=std::size(entries); layout_desc.entries=entries;
+    g_blit_layout=wgpuDeviceCreateBindGroupLayout(g_device,&layout_desc);
+    auto dummy=WGPU_TEXTURE_DESCRIPTOR_INIT;
+    dummy.size={1,1,1}; dummy.format=WGPUTextureFormat_RGBA8Unorm;
+    dummy.usage=WGPUTextureUsage_TextureBinding; dummy.mipLevelCount=dummy.sampleCount=1;
+    const auto dummy_texture=wgpuDeviceCreateTexture(g_device,&dummy);
+    g_blit_dummy_view=wgpuTextureCreateView(dummy_texture,nullptr);
     auto group=[](unsigned version) {
         const auto image=std::make_shared<const a::RgbaImage>(a::RgbaImage{1,1,{Pixel{255,0,0,255}}});
         const a::ImageQuad quad{0,1,{{{16,16,400,0,0},{160,16,400,16,0},
@@ -278,33 +296,42 @@ void author_suffix_regression() {
         submit();
     };
     const auto background=[&] {
-        hw::scene_reset(); hw::scene_extent(w,h,w,h,false);
+        hw::scene_reset(); native_scene_extent(1280,720,w,h,true);
         apron_solid(state,0,0,w,h,0,bg_rgb,true);
         apron_solid(state,20,20,10,10,200,front_rgb);
         flush_all();submit();
         need(hw::scene_attachment().generation!=0,"source suffix needs live color/depth bank");
     };
-    const auto seal=[&](std::uint64_t token,bool via_present=false) {
-        const auto attachment=hw::scene_attachment();
-        const auto picture=hw::scene_picture({0,10,1,0,0,w,h,0,false,false,token,false,true,true},true,true);
-        need(picture.width==w&&picture.current_bank==attachment.generation,"wrong selected source bank");
-        const auto output=make_buffer(std::uint64_t(pitch)*h,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
-        hw::scene_position(static_cast<unsigned>(g_commands.size()));
+    const auto seal=[&](std::uint64_t token,bool texture) {
+        const auto bank=hw::scene_attachment().generation;
         const auto layout=authored_scene::layout.load();
-        hw::scene_seal(output,pitch);
-        if (via_present) {
-            g_picture.pc_scene=true;
-            g_picture.frame=token;
-            g_picture.author_layout=layout;
-        }
+        const ::at1::scene_transport::Stamp stamp{token-1,layout};
+        const at1_native_model_ingress::PoseWitness witness{17,3,layout,{}};
+        auto model=group(17);
+        const auto mesh=std::make_shared<const a::MeshGeometry>(a::MeshGeometry{{{},{},{}},{0,1,2}});
+        a::Material material;
+        material.depth_write=true;
+        model.passes={a::MeshDraw{0,1,mesh,0,3,material,{}}};
+        hw::reset_model_motion();
+        need(bank && hw::stage_model_motion(stamp,witness,100,model),"stage a model witness on the live bank");
+        hw::seal_model_motion(stamp,token); // the same boundary used by kPresent, before source selection
+        g_midpoint_repeat_enabled=!texture; // the renderer's existing packed-control path
+        bool wide=true;
+        std::uint32_t blit[8]{};
+        g_picture.pc_scene=seal_pc_scene({0,10,1,0,0,w,h,false,{}},native_video::fit(1280,720,true),blit,token,true,wide);
+        need(g_picture.pc_scene && g_picture.texture_scene==texture && bool(blit[7]&kBlitTexture)==texture,
+             "wrong seal route for model and authored receipts");
+        const auto &interval=g_picture.model_interval;
+        need(interval && interval->picture==token && interval->bank==bank && interval->interval.stamp==stamp &&
+             interval->interval.witness==witness,"present lost the model interval on this scene seal route");
+        need(!hw::take_model_motion(token,layout,bank),"model interval was consumed twice");
+        g_picture.frame=token;
+        g_picture.author_layout=layout;
         submit();
-        wgpuBufferRelease(output);
-        need(!hw::take_scene_authored_suffix(token+1,layout).count,"wrong source borrowed an authored suffix");
-        need(!hw::take_scene_authored_suffix(token,layout+1).count,"wrong layout borrowed an authored suffix");
-        auto suffix=via_present ? std::exchange(g_picture.author_suffix,{})
-                                : hw::take_scene_authored_suffix(token,layout);
-        if (via_present) g_picture={};
-        need(suffix.picture==token&&suffix.bank==picture.current_bank&&suffix.layout==layout,
+        auto suffix=std::exchange(g_picture.author_suffix,{});
+        g_picture={};
+        g_midpoint_repeat_enabled=false;
+        need(suffix.picture==token&&suffix.bank==bank&&suffix.layout==layout,
              "wrong source token, bank or layout");
         need(!hw::take_scene_authored_suffix(token,layout).count,"receipt was consumed twice");
         return suffix;
@@ -313,7 +340,7 @@ void author_suffix_regression() {
     need(hw::authored_scene_init(g_device,g_queue),"author painter");
     background();
     append(7); append(8);
-    auto both=seal(52401);
+    auto both=seal(52401,true);
     need(both.count==2&&both.first_submit<both.last_submit,"lost authored prefix on an intermediate submit");
     need(both.suffix[0].group->images[0].generation==7&&both.suffix[1].group->images[0].generation==8,
          "authored groups lost immutable order or version");
@@ -321,13 +348,22 @@ void author_suffix_regression() {
     append(9);
     apron_solid(state,20,20,10,10,200,front_rgb);flush_all();submit();
     append(10);
-    const auto partial=seal(52402,true);
+    const auto partial=seal(52402,false);
     need(partial.count==1&&partial.suffix[0].group->images[0].generation==10,
          "opaque raster writer didn't cut the authored suffix");
     background();
     for (unsigned i=0;i<hw::SceneAuthoredHistory::limit+1;++i) append(20+i);
-    need(!seal(52403).count,"overflow advertised a truncated suffix as an ordered sequence");
-    std::cout<<"Scene authored suffix: exact bank and token, stable across two real submissions, cut on opaque write\n";
+    need(!seal(52403,true).count,"overflow advertised a truncated suffix as an ordered sequence");
+    retire_scene_texture();
+    wgpuBindGroupRelease(std::exchange(g_scene_group,nullptr));
+    wgpuBufferRelease(std::exchange(g_scene_pixels,nullptr));
+    g_scene_capacity=0;
+    wgpuTextureViewRelease(std::exchange(g_blit_dummy_view,nullptr));
+    wgpuTextureRelease(dummy_texture);
+    wgpuBindGroupLayoutRelease(std::exchange(g_blit_layout,nullptr));
+    wgpuBufferRelease(std::exchange(g_blit_params,nullptr));
+    g_options.widescreen=prior_widescreen;
+    std::cout<<"Scene motion and authored suffix: exact bank and token on texture and packed seals; two real submissions, cut on opaque write\n";
 }
 #endif
 
@@ -703,9 +739,11 @@ int apron_run(unsigned aw, unsigned ah, bool pipeline_failure_only=false,bool ce
     for(unsigned i=0;i<tags;++i)draw_qmap_apron(state,{&original,1});
     count_recording_allocations=false;
     std::cout<<tags<<" Qmap tags: "<<tape_allocations<<" recording allocations >=4 KiB, "
-             <<tape_bytes<<" bytes requested\n";
+             <<tape_bytes<<" bytes requested\n"<<std::flush;
     need(tape_allocations<=32,"Qmap recording reallocated its whole tape at successive GIF boundaries");
     submit();
+    // The tape stress has no readback to wait for its last GPU work.
+    need(wgpuDevicePoll(g_device,true,nullptr),"complete final Qmap tape submission");
     need(apron_draws-prior_draws==tags*2 && apron_copies-prior_copies==tags,
          "Qmap tape growth did not keep every source tag's color/depth passes");
     return 0;

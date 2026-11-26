@@ -7,7 +7,6 @@ from pathlib import Path
 import subprocess
 
 import numpy as np
-from PIL import Image
 
 from gs_date24_native import COMPILER, WGPU, POWERSHELL, function, winpath
 
@@ -32,6 +31,8 @@ def reduce_axis(pixels, n, axis):
 
 
 def main():
+    from PIL import Image
+
     out, obj = (Path(os.environ[k]) for k in ('AGENT_OUT_DIR', 'AGENT_OBJ_DIR'))
     gs = RUNTIME / 'src/gs/gs.cpp'
     renderer = RUNTIME / 'src/gs/gpu'

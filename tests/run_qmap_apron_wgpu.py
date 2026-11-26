@@ -53,7 +53,7 @@ def main():
     for case in (args.resolution, 'pipeline-refusal', 'center-clip', 'alpha-edge'):
         run = subprocess.run([binary, case], env=env, capture_output=True, text=True, timeout=120)
         if run.returncode or 'Validation Error' in run.stderr:
-            raise RuntimeError(f'offscreen Qmap apron {case} exit {run.returncode}\n{run.stderr}')
+            raise RuntimeError(f'offscreen Qmap apron {case} exit {run.returncode}\n{run.stdout}{run.stderr}')
         print(run.stdout, end='', flush=True)
 
 
