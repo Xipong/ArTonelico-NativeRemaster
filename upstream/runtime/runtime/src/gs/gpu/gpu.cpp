@@ -3841,6 +3841,14 @@ struct LiveSubmissions {
             waits.fetch_add(1, std::memory_order_relaxed);
         }
     }
+    // Render owner only after a nonblocking CPU handoff check. Reserve one
+    // credit for canonical work; a repeat never waits on an indexed fence.
+    bool try_spare() {
+        if (g_present_capture.armed()) return false;
+        if (size >= limit-1) poll();
+        return size < limit-1;
+    }
+
     void submit(WGPUCommandBuffer cmd, const char *route = "gpu", std::uint64_t frame = 0, std::uint64_t commands = 0) {
         // Pinned wgpu-native aborts inside either submit API on queue-submit
         // errors. Do not try to catch/retry after commands may have run.
@@ -3989,6 +3997,12 @@ void loop() {
         g_state->busy = false;
         g_state->cv.notify_all();
     }
+}
+
+bool try_idle() {
+    if (!g_state) return true;
+    std::unique_lock lock(g_state->mutex,std::try_to_lock);
+    return lock.owns_lock() && !g_state->busy;
 }
 
 void drain() {
@@ -9701,11 +9715,24 @@ bool scheduled_repeat_due() {
 bool present_scheduled_picture(bool allow_idle_repeat, bool redraw) {
     if (!scheduled_picture_available() ||
         (g_scheduled_surface_visible && g_present_inflight.load(std::memory_order_acquire))) return false;
-    post::drain();
-    // Window admission is a hint. A worker can finish the source after the
-    // host saw it as urgent but before this call owns the swapchain. Recheck
-    // after handoff, before spending a slot on an immediately stale repeat.
-    if (!redraw && !scheduled_picture_needs_present() && !(allow_idle_repeat && scheduled_repeat_due())) return false;
+    if (redraw || scheduled_picture_needs_present()) {
+        post::drain();
+        // A worker can finish the source while the window is waiting for
+        // ownership. Reclassify it before spending a slot on old pixels.
+        if (redraw || scheduled_picture_needs_present()) return present_again();
+    }
+    if (!allow_idle_repeat || !scheduled_repeat_due()) return false;
+    // CPU handoff is separate from GPU completion. Do not inspect the GPU
+    // tracker until the post worker has stopped using it.
+    if (!post::try_idle() || g_pending_present_frame.load(std::memory_order_acquire) ||
+        !g_live_submissions.try_spare()) {
+        // Let the host sleep on source work rather than spinning on an
+        // already-due cap. Canonical attempts/redraws ignore this retry time.
+        g_picture.repeat_after=host_presentation::Clock::now()+std::chrono::milliseconds(1);
+        return false;
+    }
+    // The sole window/render owner hasn't handed off new work: the ordinary
+    // path's drain and fence admission have nothing to wait for.
     return present_again();
 }
 
