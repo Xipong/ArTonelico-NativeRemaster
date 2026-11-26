@@ -1637,28 +1637,31 @@ def main() -> int:
         if optimization.lto == 'thin':
             configure.extend(('-DCMAKE_AR=' + winpath(ar), '-DCMAKE_RANLIB=' + winpath(ranlib)))
         compile_command = [winpath(cmake), '--build', '.', '--parallel', str(args.jobs), '--target', 'ps2run']
-        # Configure the normal target first, without compiling it: compare the
-        # real current flags, not a guessed policy or an imported target's void
-        # compile options. This configure costs seconds, not the game compile.
         receipt['mapped_configure'] = configure
-        # Preflight has its own disposable tree. Its released drive mapping must
-        # never become the real build's cached absolute binary directory.
         plan = Path(os.environ['AGENT_OBJ_DIR']) / ('delta' if args.game_cache_patch is not None else 'plan')
         plan.mkdir()
-        windows_run(configure, workdir=plan)
-        compile_binding = game_compile_commands(plan, winpath(compile_generated), winpath(compile_runtime / 'runtime/include'),
-                                                winpath(compiler), target, profile_windows)
+        compile_inputs = (winpath(compile_generated), winpath(compile_runtime / 'runtime/include'),
+                          winpath(compiler), target, profile_windows)
         expected_units = {name for name in receipt['game_inputs']['generated_files']
                           if '/' not in name and name.endswith('.cpp')}
-        if set(compile_binding['units']) != expected_units:
-            raise ValueError('CMake generated compile source set drift')
-        receipt['game_compile'] = compile_binding
-        receipt['game_compile_plan'] = {name: file_binding(plan / name)
-                                        for name in ['compile_commands.json', 'build.ninja']}
+        plan_files = ('compile_commands.json', 'build.ninja')
+
+        def bind_compile_plan():
+            binding = game_compile_commands(plan, *compile_inputs)
+            if set(binding['units']) != expected_units:
+                raise ValueError('CMake generated compile source set drift')
+            receipt['game_compile'] = binding
+            receipt['game_compile_plan'] = {name: file_binding(plan / name) for name in plan_files}
+            return binding
+
         game_archive = build / 'libps2game.a'
         receipt['game_cache'] = {'mode': 'incremental' if persistent else 'compiled'}
         prior = args.game_cache if args.game_cache is not None else args.game_cache_patch
         if prior is not None:
+            # Only archive admission needs a separately configured full target:
+            # use its real CMake flags before importing any object bytes.
+            windows_run(configure, workdir=plan)
+            compile_binding = bind_compile_plan()
             # An explicit reuse/patch request is a checked build contract. A
             # fresh source build remains available by omitting both options.
             admitted = validate_game_cache(prior.resolve(), runtime, elf, generated, compiler, compile_binding,
@@ -1707,17 +1710,24 @@ def main() -> int:
             configure = imported
         receipt['timings']['planning_seconds'] = round(time.monotonic() - planning_started, 3)
         compile_started = time.monotonic()
+        build_commands = []
         if persistent:
             # pushd may assign a different drive on the next invocation. Renew
             # CMake's absolute binary-directory mapping in this CMD lifetime,
             # keeping the Ninja log, dependency database and compiled objects.
-            windows_run([winpath(cmake), '-E', 'rm', '-f', 'CMakeCache.txt'], configure, compile_command)
-        else:
-            windows_run(configure, compile_command)
+            build_commands.append([winpath(cmake), '-E', 'rm', '-f', 'CMakeCache.txt'])
+        build_commands.append(configure)
+        if prior is None:
+            # One configure in the actual build tree. Snapshot its inputs to
+            # validation before Ninja can regenerate them, without releasing
+            # this CMD lifetime's drive mapping.
+            build_commands.append([winpath(cmake), '-E', 'copy', *plan_files, winpath(plan)])
+        windows_run(*build_commands, compile_command)
         receipt['timings']['configure_build_seconds'] = round(time.monotonic() - compile_started, 3)
         validation_started = time.monotonic()
-        final_compile = game_compile_commands(build, winpath(compile_generated), winpath(compile_runtime / 'runtime/include'),
-                                             winpath(compiler), target, profile_windows)
+        if prior is None:
+            compile_binding = bind_compile_plan()
+        final_compile = game_compile_commands(build, *compile_inputs)
         if ((prior is None and final_compile != compile_binding)
                 or (prior is not None and final_compile['units'])):
             raise RuntimeError('generated game compile contract changed during native compilation')
