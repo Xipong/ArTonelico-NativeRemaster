@@ -90,13 +90,16 @@ int main(int argc,char **argv){try{
  // Exercise both original rejection branches with the bound producer. The
  // original writer and the instrumented writer must leave identical guest state.
  atlas_dma::side_consumer=[](const gs::State &,std::span<const atlas_dma::SideQuad>){};
- for (bool wide : {false,true}) for (bool left : {false,true}) {
+ for (bool wide : {false,true}) for (bool left : {false,true})
+ for (const unsigned rgba : {0x80808080u,0x6090c040u,0x20ff0080u})
+ for (const unsigned qwc : {0u,4u}) {
     g_options.widescreen=wide;
-    constexpr unsigned qwc=4, texture_row=0xadeae0+2025*320;
+    constexpr unsigned texture_row=0xadeae0+2025*320;
     const unsigned scratch=kScratchpadBase+unsigned(!left)*8192;
     const int delta=left?-8500:4000;
     auto side_seed=[&] {
         auto c=seed();
+        for (unsigned i=0;i<4;++i) st32(0xc265d0+4*i,(rgba>>(8*i))&255u);
         st32(display,scratch+qwc*16);st32(display+4,scratch);st32(display+48,qwc);
         st32(display+64,unsigned(!left));st32(display+100,0);
         st16(texture_row+16,1);st64(texture_row+32,0x20058a0621b11000ull);
@@ -115,7 +118,7 @@ int main(int argc,char **argv){try{
     check(atlas_dma::sides::pending.count==unsigned(wide));
     if (wide) {
         const auto &q=atlas_dma::sides::pending.quads[0];
-        check(q.offset==qwc*16 && q.fog_color==0x433221 && q.fog==119);
+        check(q.offset==qwc*16 && q.fog_color==0x433221 && q.fog==119 && q.rgba==rgba);
         for (unsigned i=0;i<4;++i) {
             check(q.strip[i].x16==unsigned(int(xs[i])+delta));
             check(q.strip[i].y16==ys[i] && q.strip[i].z==zs[i]);

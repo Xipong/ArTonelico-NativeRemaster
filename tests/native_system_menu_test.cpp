@@ -47,6 +47,7 @@ std::uint64_t cases = 0;
 std::uint64_t refusals = 0;
 std::uint64_t minimum_budget_cases = 0;
 std::uint64_t preemption_and_resume_cases = 0;
+std::uint64_t unselected_cases = 0;
 
 Cpu fresh() {
     Cpu c = initial;
@@ -91,10 +92,11 @@ void compare(int selected, int choices, int first, int second, int mode, int bud
     }
     check(std::equal(pixels.begin(), pixels.end(), g_ram + b.widgets - 32), "widget/guard byte mismatch");
     check(std::equal(expected_settings.begin(), expected_settings.end(), g_ram + b.settings), "source settings changed");
-    if (budget == int(b.instruction_budget)) {
+    if (budget == int(b.instruction_budget) - (selected >= 6 ? 1 : 0)) {
         check(actual.budget == 0, "minimum budget did not finish exactly at boundary");
         ++minimum_budget_cases;
     }
+    if (selected >= 6) ++unselected_cases;
     ++cases;
 }
 
@@ -176,6 +178,17 @@ int main(int argc, char **argv) {
                     for (int first = 0; first <= 100; ++first)
                         for (int second = 0; second <= 100; ++second)
                             compare(selected, choices, first, second, mode);
+        // The source compares the selected halfword against each of its six
+        // rows; it never uses it as a table index. The native PC seventh entry
+        // and signed-halfword boundaries therefore hide all original markers.
+        for (int selected : {6, 7, 32767, 32768, 65535})
+            for (int choices = 0; choices < 8; ++choices)
+                for (int mode = 0; mode < 3; ++mode)
+                    for (int first : {0, 37, 100})
+                        for (int second : {0, 81, 100})
+                            compare(selected, choices, first, second, mode);
+        for (int selected : {6, 7, 32767, 32768, 65535})
+            compare(selected, 7, 100, 99, 2, int(b.instruction_budget) - 1);
         // Both u16 knob coordinates wrap exactly as original stores do.
         for (auto origin : {0u, 4u, 5u, 32767u, 65535u}) {
             for (const auto &meter : b.layout.meters) {
@@ -193,12 +206,14 @@ int main(int argc, char **argv) {
             if (!allowed) check(g_ram[i] == initial_ram[i], "write escaped original fields");
         }
         auto c = fresh(); c.budget = int(b.instruction_budget) - 1; refusal(c, "low budget admitted");
+        st16(owner + b.selected_offset, 6);
+        c = fresh(); c.budget = int(b.instruction_budget) - 2; refusal(c, "no-selection low budget admitted");
+        st16(owner + b.selected_offset, 5);
         g_watch_on = true; refusal(fresh(), "memory watch bypassed"); g_watch_on = false;
         c = fresh(); ++c.r[31].d[0]; refusal(c, "unknown caller admitted");
         c = fresh(); ++c.r[28].d[0]; refusal(c, "unknown global pointer admitted");
         c = fresh(); --c.r[29].d[0]; refusal(c, "wrong owner lifetime admitted");
         c = fresh(); c.r[4].d[0] = kRamSize - 16; refusal(c, "owner overflow admitted");
-        st16(owner + b.selected_offset, 6); refusal(fresh(), "seventh row assumed");
         st16(owner + b.selected_offset, 5);
         for (auto value : {101u, 128u, 255u}) {
             g_ram[b.settings + 4] = value; refusal(fresh(), "out-of-range volume admitted");
@@ -235,7 +250,9 @@ int main(int argc, char **argv) {
         std::sort(sorted_reference.begin(), sorted_reference.end());
         std::sort(sorted_native.begin(), sorted_native.end());
         std::cout << "{\"cases\":" << cases << ",\"full_cpu_and_widgets_equal\":true,\"refusal_checks\":" << refusals << ','
-                  << "\"minimum_budget_cases\":" << minimum_budget_cases << ",\"minimum_admitted_budget\":" << b.instruction_budget << ','
+                  << "\"minimum_budget_cases\":" << minimum_budget_cases << ",\"minimum_selected_budget\":" << b.instruction_budget << ','
+                  << "\"minimum_unselected_budget\":" << b.instruction_budget-1 << ','
+                  << "\"unselected_cases\":" << unselected_cases << ','
                   << "\"preemption_and_resume_cases\":" << preemption_and_resume_cases << ','
                   << "\"game_launched\":false,\"component_median_ns\":{\"aot\":" << sorted_reference[4]
                   << ",\"native\":" << sorted_native[4] << "},\"component_samples_ns\":{\"aot\":[";

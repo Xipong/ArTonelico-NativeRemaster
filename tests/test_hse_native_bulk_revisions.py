@@ -13,6 +13,8 @@ def test_native_bulk(tmp_path):
     cpp=tmp_path/'test.cpp';cpp.write_text(r'''
 #include "at1_hse_write_revisions.hpp"
 #include "at1_native_lzr.hpp"
+#include "at1_native_memory.hpp"
+#include "ps2/mmi.hpp"
 #include <array>
 #include <cassert>
 #include <cstring>
@@ -25,6 +27,8 @@ bool preempt(Cpu &){return false;}
 std::uint8_t ld8(unsigned a){return g_ram[a];}
 std::uint32_t ld32(unsigned a){std::uint32_t v;std::memcpy(&v,g_ram+a,4);return v;}
 void st8(unsigned a,std::uint8_t v){scene_registry_revision::written(a,1);g_ram[a]=v;}
+void st64(unsigned a,std::uint64_t v){scene_registry_revision::written(a,8);std::memcpy(g_ram+a,&v,8);}
+void st128(unsigned a,const Reg128 &v){scene_registry_revision::written(a,16);std::memcpy(g_ram+a,&v,16);}
 }
 '''+ '\n'.join(parts)+r'''
 int main(){using namespace ps2;using at1::hse_write_revisions::Stamp;Stamp stamp;constexpr unsigned dst=0x1800000,src=0x10000,sp=0x20000,out=0x30000;

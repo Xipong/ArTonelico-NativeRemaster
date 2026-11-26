@@ -2,6 +2,7 @@
 #include "ps2/memory.hpp"
 #include "ps2/mmi.hpp"
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -11,14 +12,31 @@
 namespace ps2 {
 std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 bool g_watch_on=false;std::uint32_t g_watch_base=0,g_watch_end=0;
-unsigned polls=0,native_chunks=0;
-bool preempt(Cpu&){++polls;return true;}
-void watch_hit(unsigned,unsigned,const char*){throw std::runtime_error("unexpected watch");}
-void slow_st8(unsigned,std::uint8_t){throw std::runtime_error("unexpected device byte");}
-void slow_st64(unsigned,std::uint64_t){throw std::runtime_error("unexpected device word");}
-void slow_st128(unsigned,const Reg128&){throw std::runtime_error("unexpected device vector");}
+unsigned polls=0,native_entries=0;
+struct Effect {
+ char kind{};unsigned address{},bytes{},previous{};
+ std::array<std::uint64_t,2> value{};
+ std::array<std::uint8_t,sizeof(Cpu)> cpu{};
+ bool operator==(const Effect&)const=default;
+};
+std::vector<Effect> effects;
+Cpu *observed=nullptr;
+bool routed=false,answer=true;
+unsigned throw_effect=0,refill_polls=0;
+void observe(char kind,unsigned address,unsigned bytes,std::uint64_t lo=0,std::uint64_t hi=0) {
+ if(!observed)return;
+ Effect e{};e.kind=kind;e.address=address;e.bytes=bytes;e.value={lo,hi};
+ if(address<kRamSize)e.previous=g_ram[address];
+ std::memcpy(e.cpu.data(),observed,sizeof(Cpu));effects.push_back(e);
+ if(throw_effect&&effects.size()==throw_effect)throw std::runtime_error("injected memory callback");
+}
+bool preempt(Cpu&c){++polls;observe('P',c.pc,0);if(refill_polls){--refill_polls;c.budget=23;return false;}return answer;}
+void watch_hit(unsigned a,unsigned v,const char*){observe('W',a,0,v);}
+void slow_st8(unsigned a,std::uint8_t v){if(!routed)throw std::runtime_error("unexpected device byte");observe('S',a,1,v);}
+void slow_st64(unsigned a,std::uint64_t v){if(!routed)throw std::runtime_error("unexpected device word");observe('S',a,8,v);}
+void slow_st128(unsigned a,const Reg128&v){if(!routed)throw std::runtime_error("unexpected device vector");observe('S',a,16,v.d[0],v.d[1]);}
 inline void set32(Reg128&r,std::uint32_t v){r.sd[0]=static_cast<std::int32_t>(v);}
-unsigned fill(Cpu &c){auto n=at1_native_memory::fill_blocks(c);native_chunks+=n;return n;}
+void fill(Cpu &c,at1_native_memory::Continuation from){++native_entries;at1_native_memory::fill(c,from);}
 }
 #include "native_memory_aot.inc"
 int main(int argc,char**argv){try{
@@ -49,7 +67,7 @@ int main(int argc,char**argv){try{
  for(unsigned offset=0;offset<16;++offset)for(auto length:lengths)run(0x1a00000+offset,length,budgets[random()%std::size(budgets)],random());
  for(auto budget:budgets)for(unsigned length:{64u,256u,8192u})run(0x1a00000,length,budget,random());
  for(unsigned length:{0u,1u,31u,32u,64u,256u})run(kRamSize-length,length,100000,random());
- check(native_chunks>1000);
+ check(native_entries>=cases);
  Cpu c{};c.budget=100;c.r[7].d[0]=0x1a00000;c.r[6].d[0]=1024;std::memset(&c.r[8],0xa5,16);
  auto valid=c;check(at1_native_memory::fill_blocks(c)>0);
  for(unsigned fault=0;fault<9;++fault){c=valid;auto code=g_ram[0x3d5bb8];
@@ -64,5 +82,54 @@ int main(int argc,char**argv){try{
   if(fault==8)g_ram[0x3d5bb8]^=1;
   auto saved=c;std::memcpy(before.data(),g_ram,kRamSize);check(!at1_native_memory::fill_blocks(c));check(!std::memcmp(&c,&saved,sizeof c));check(!std::memcmp(before.data(),g_ram,kRamSize));g_watch_on=false;g_ram[0x3d5bb8]=code;
  }
- std::cout<<"{\"checks\":"<<checks<<",\"cases\":"<<cases<<",\"native_chunks\":"<<native_chunks<<",\"game_launched\":false}\n";
+ unsigned routed_cases=0,continuations=0;
+ const auto run_routed=[&](Cpu initial,bool watch,bool preempt_result,unsigned refill,unsigned fail_at){
+  ++routed_cases;Cpu original=initial,native=initial;unsigned turns=0;
+  g_watch_on=watch;g_watch_base=0;g_watch_end=0xffffffffu;routed=true;answer=preempt_result;throw_effect=fail_at;
+  do {
+   std::array<std::uint8_t,kScratchpadSize> spr_before{},spr_expected{};
+   std::memcpy(before.data(),g_ram,kRamSize);std::memcpy(spr_before.data(),g_spr,kScratchpadSize);
+   observed=&original;effects.clear();refill_polls=refill;bool old_threw=false;
+   try{original_aot::run(original);}catch(const std::runtime_error&e){check(std::string(e.what())=="injected memory callback");old_threw=true;}
+   const auto expected_effects=effects;const auto expected_refill=refill_polls;
+   std::memcpy(expected.data(),g_ram,kRamSize);std::memcpy(spr_expected.data(),g_spr,kScratchpadSize);
+   std::memcpy(g_ram,before.data(),kRamSize);std::memcpy(g_spr,spr_before.data(),kScratchpadSize);
+   observed=&native;effects.clear();refill_polls=refill;bool native_threw=false;
+   try{native_aot::run(native);}catch(const std::runtime_error&e){check(std::string(e.what())=="injected memory callback");native_threw=true;}
+   check(old_threw==native_threw);check(effects==expected_effects);check(refill_polls==expected_refill);
+   check(!std::memcmp(&original,&native,sizeof(Cpu)));check(!std::memcmp(g_ram,expected.data(),kRamSize));
+   check(!std::memcmp(g_spr,spr_expected.data(),kScratchpadSize));
+   if(old_threw||original.pc==0xdead0000u)break;
+   check(original.pc&kUnwind);++continuations;
+   // A serialized CPU image is the whole resume state; no native session is
+   // carried over. Resume before its remaining stores with a fresh budget.
+   Cpu restored;std::memcpy(&restored,&native,sizeof(Cpu));native=restored;
+   original.pc&=~kUnwind;native.pc&=~kUnwind;original.budget=native.budget=41;
+   check(++turns<1000);
+  }while(true);
+  observed=nullptr;g_watch_on=false;routed=false;throw_effect=refill_polls=0;
+ };
+ const auto entry=[&](unsigned address,unsigned length,int budget){
+  Cpu c{};auto *p=reinterpret_cast<std::uint8_t*>(&c);for(unsigned i=0;i<sizeof c;++i)p[i]=std::uint8_t(random());
+  c.r[0]={};c.r[4].d[0]=address;c.r[5].d[0]=0x1a5;c.r[6].d[0]=length;c.r[31].d[0]=0xdead0000u;
+  c.pc=0x3d5b7c;c.budget=budget;return c;
+ };
+ for(unsigned address:{0x1800000u,0x1800001u,0x70000100u,0x10008000u})
+  for(unsigned length:{0u,1u,7u,8u,16u,31u,32u,33u,63u,64u,95u,257u})
+   run_routed(entry(address,length,0),true,true,0,0);
+ for(unsigned address:{0x1800000u,0x1800001u,0x70000100u,0x10008000u})
+  for(bool returns:{false,true})run_routed(entry(address,95,-1),true,returns,returns?2u:0u,0);
+ for(unsigned fail_at:{1u,2u,3u,4u})
+  for(unsigned address:{0x1800000u,0x10008000u})run_routed(entry(address,65,0),true,true,0,fail_at);
+ // Resume the original 8-byte tail AFTER its previous delay-slot write.
+ // Distinct input and current cursors prevent an accidental fresh restart
+ // from passing just because both happen to point at the same destination.
+ for(unsigned address:{0x1800000u,0x70000100u,0x10008000u})
+  for(unsigned remaining:{8u,16u,24u}){
+   auto c=entry(0x1400010,remaining,0);c.pc=0x3d5bdc;c.r[7].d[0]=address;c.r[3].d[0]=0x0123456789abcdefull;
+   run_routed(c,true,true,0,0);
+  }
+ check(continuations>40);
+ std::cout<<"{\"checks\":"<<checks<<",\"cases\":"<<cases<<",\"native_entries\":"<<native_entries
+          <<",\"routed_cases\":"<<routed_cases<<",\"ordered_effects_equal\":true,\"serialized_continuations_equal\":true,\"game_launched\":false}\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

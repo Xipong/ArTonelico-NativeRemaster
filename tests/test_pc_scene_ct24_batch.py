@@ -27,6 +27,7 @@ def source():
 #include <initializer_list>
 #include <memory>
 #include <random>
+#include <span>
 #include <string>
 #include <vector>
 #include "at1_hud_packets.hpp"
@@ -58,7 +59,7 @@ LOp *scene_canvas_op(Gen &g,unsigned x,unsigned y,unsigned w,unsigned h){
  LV.ops.push_back({0,LV.at,&g,{x,y,w,h}});return &LV.ops.back();
 }
 '''
-    for sig in ('Rect unite(', 'void scene_merge_upload_regions(', 'void scene_refuse(', 'Pg scene_pages(',
+    for sig in ('Rect unite(', 'std::size_t scene_merge_regions(', 'void scene_merge_upload_regions(', 'void scene_refuse(', 'Pg scene_pages(',
                 'Rect scene_ct24_upload(', 'Rect scene_upload_rebase(', 'float scene_project_x(',
                 'std::uint32_t scene_projected_edge(', 'std::uint32_t scene_x_edge(',
                 'std::uint32_t scene_edge('):

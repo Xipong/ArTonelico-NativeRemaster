@@ -362,14 +362,40 @@ struct AtlasSink : GsSink {
 struct SideAtlasSink : GsSink {
     const std::uint8_t *base;
     std::span<const atlas_dma::SideQuad> remaining;
+    std::span<const std::uint8_t> wire{};
+
+    void replay(Path &path,std::uint32_t qwc) {
+        walk(path,base,qwc,*this);
+        // Rollover may send the side draws at the exact end of its old bank.
+        if(!path.active) scene_tag(base+qwc*16,0);
+    }
+
+    void wire_tag(std::size_t offset) {
+        // The queue owns untyped bytes, which may not be aligned. Copy only
+        // the current callback batch, never an entire bank or quad list.
+        std::array<atlas_dma::SideQuad,atlas_dma::side_batch_size> batch;
+        constexpr auto stride=sizeof(atlas_dma::SideQuad);
+        while (!wire.empty()) {
+            unsigned n=0;
+            while(n<batch.size() && n<wire.size()/stride &&
+                  atlas_dma::word<std::uint32_t>(wire.data()+n*stride+offsetof(atlas_dma::SideQuad,offset))==offset) ++n;
+            if (!n) break;
+            std::memcpy(batch.data(),wire.data(),n*stride);
+            atlas_dma::side_consumer(gs::g_state,std::span(batch).first(n));
+            wire=wire.subspan(n*stride);
+        }
+    }
 
     void scene_tag(const std::uint8_t *at,std::uint32_t) {
         const auto offset=static_cast<std::size_t>(at-base);
+        if (!wire.empty()) { wire_tag(offset); return; }
         unsigned n=0;
         while(n<remaining.size() && remaining[n].offset==offset) ++n;
-        if(n) {
-            atlas_dma::side_consumer(gs::g_state,remaining.first(n));
-            remaining=remaining.subspan(n);
+        while(n) {
+            const auto batch=std::min(n,atlas_dma::side_batch_size);
+            atlas_dma::side_consumer(gs::g_state,remaining.first(batch));
+            remaining=remaining.subspan(batch);
+            n-=batch;
         }
     }
 };
@@ -669,19 +695,52 @@ void render_scene(const at1_scene_provenance::Message &m) {
     }
     GsSink sink{3};sink.scene=&m;walk(g_paths[3],m.stream.data(),m.qwc,sink);
 }
+static void atlas_account_held(const std::uint8_t *data,std::uint32_t qwc) {
+    std::uint32_t done=0;
+    while(done<qwc)done+=packet_length(data+std::size_t(done)*16,qwc-done);
+}
 void transfer_atlas(const atlas_dma::Message &m) {
     if(m.qwc>atlas_dma::bank_bytes/16)return;
-    if(!atlas_dma::current(m.epoch) || !atlas_dma::valid(m) || (hold_here()&&!native_ui_transfer_ready()) ||
-       (m.side_count && !hold_here() && g_scan[3].active)) {
-        transfer(3,m.stream.data(),m.qwc);return;
+    const auto *data=m.stream.data();
+    const bool hold=hold_here();
+    if(!atlas_dma::current(m.epoch) || !atlas_dma::valid(m) || (hold&&!native_ui_transfer_ready()) ||
+       (m.side_count && !hold && g_scan[3].active)) {
+        transfer(3,data,m.qwc);return;
     }
-    if(hold_here()) {
-        std::uint32_t done=0;
-        while(done<m.qwc)done+=packet_length(m.stream.data()+std::size_t(done)*16,m.qwc-done);
-        if(!gs::queue::active()){render_atlas(m);return;}
+    if(hold && !gs::queue::active()) {
+        atlas_account_held(data,m.qwc);
+        render_atlas(m);
+        return;
     }
-    if(gs::queue::role()!=gs::queue::Role::Vu)scan(g_scan[3],m.stream.data(),m.qwc);
-    gs::queue::post(gs::queue::kGifAtlas,3,m.qwc,&m,sizeof m);
+    // Serialize before advancing either scanner: an allocation refusal must
+    // fall back through the original transfer owner without scanning twice.
+    atlas_dma::WireBuffer storage;
+    const auto wire=atlas_dma::encode(m,storage);
+    if(wire.empty()){transfer(3,data,m.qwc);return;}
+    if(hold)atlas_account_held(data,m.qwc);
+    if(gs::queue::role()!=gs::queue::Role::Vu)scan(g_scan[3],data,m.qwc);
+    gs::queue::post(gs::queue::kGifAtlas,3,m.qwc,wire.data(),static_cast<std::uint32_t>(wire.size()));
+}
+void transfer_atlas_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uint32_t bytes) {
+    const std::span<const std::uint8_t> wire(payload,bytes);
+    if(atlas_dma::original_bytes(qwc,wire).empty())return;
+    // The VU owns PATH3 hold accounting, not the side quads. Validate the
+    // bounded wire in place and forward it; render is the first typed consumer.
+    if(gs::queue::active() && gs::queue::role()==gs::queue::Role::Vu) {
+        const auto view=atlas_dma::view_wire(qwc,wire);
+        if(native_ui_transfer_ready() && atlas_dma::current(view.header.epoch) && view.valid()) {
+            atlas_account_held(payload,qwc);
+            gs::queue::post(gs::queue::kGifAtlas,3,qwc,payload,bytes);
+            return;
+        }
+    } else {
+        atlas_dma::Message m;
+        if(atlas_dma::decode(qwc,wire,m)) {
+            transfer_atlas(m);
+            return;
+        }
+    }
+    transfer(3,payload,qwc);
 }
 void render_atlas(const atlas_dma::Message &m) {
     if(m.qwc>atlas_dma::bank_bytes/16)return;
@@ -691,13 +750,28 @@ void render_atlas(const atlas_dma::Message &m) {
     if(m.side_count) {
         if(!atlas_dma::side_consumer) { render(3,m.stream.data(),m.qwc); return; }
         SideAtlasSink sink{GsSink{3},m.stream.data(),std::span(m.sides).first(m.side_count)};
-        walk(g_paths[3],m.stream.data(),m.qwc,sink);
-        // Rollover may send the side draws at the exact end of its old bank.
-        if(!g_paths[3].active) sink.scene_tag(m.stream.data()+m.qwc*16,0);
+        sink.replay(g_paths[3],m.qwc);
         return;
     }
     AtlasSink sink{GsSink{3},m.stream.data(),std::span(m.claims).first(m.count)};
     walk(g_paths[3],m.stream.data(),m.qwc,sink);
+}
+void render_atlas_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uint32_t bytes) {
+    const std::span<const std::uint8_t> wire(payload,bytes);
+    const auto view=atlas_dma::view_wire(qwc,wire);
+    if(view.header.side_count) {
+        // Authenticate the whole envelope before the first callback. The
+        // borrowed payload remains owned by the front item until walk ends.
+        if(atlas_dma::side_consumer && native_ui_render_ready() &&
+           atlas_dma::current(view.header.epoch) && view.valid()) {
+            SideAtlasSink sink{GsSink{3},payload,{},view.records};
+            sink.replay(g_paths[3],qwc);
+        } else render(3,payload,qwc);
+        return;
+    }
+    atlas_dma::Message m;
+    if(atlas_dma::decode(qwc,wire,m))render_atlas(m);
+    else if(!atlas_dma::original_bytes(qwc,wire).empty())render(3,payload,qwc);
 }
 bool native_packet_render_ready(bool sprite) {
     const auto &p=g_paths[3];

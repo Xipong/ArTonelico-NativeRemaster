@@ -59,8 +59,7 @@ bool prepare(Cpu &c, const Binding &binding) {
     const auto owner = c.r[4].w[0];
     // The original function can yield inside its six-row loop. Do not steal
     // that scheduling boundary, or bypass a debugger's watched stores.
-    if (g_watch_on || c.budget < 0 ||
-        std::uint32_t(c.budget) < binding.instruction_budget ||
+    if (g_watch_on || c.budget < 0 || !binding.instruction_budget ||
         c.r[4].d[0] != owner || (owner & 15u) ||
         c.r[31].d[0] != binding.continuation ||
         c.r[28].d[0] != binding.global_pointer ||
@@ -76,7 +75,12 @@ bool prepare(Cpu &c, const Binding &binding) {
         return false;
 
     const auto selected = read<std::uint16_t>(owner + binding.selected_offset);
-    if (selected >= layout.selection.size()) return false;
+    // The source compares this value with each row; it does not index a table.
+    // The appended PC entry (6) hides all six retail highlights and arrows.
+    // Its no-match loop takes one fewer instruction than a selected retail row.
+    const auto instruction_budget = binding.instruction_budget -
+        (selected >= layout.selection.size() ? 1u : 0u);
+    if (std::uint32_t(c.budget) < instruction_budget) return false;
     at1::system_menu::Values values{};
     values.selected = selected;
     // These tables belong to the original menu. A modified table is a different
@@ -141,7 +145,7 @@ bool prepare(Cpu &c, const Binding &binding) {
     c.r[15].sd[0] = result.mode;
     c.lo.sd[0] = result.fills.back();
     c.hi.sd[0] = values.levels.back() * layout.extent % layout.divisor;
-    c.budget -= static_cast<std::int32_t>(binding.instruction_budget);
+    c.budget -= static_cast<std::int32_t>(instruction_budget);
     c.pc = binding.continuation;
     return true;
 }
@@ -786,7 +790,7 @@ bool prepare_page(Cpu &c, const Binding &original, const PageBinding &b) {
     navigation_renew(owner,h,b);
     if (phase == 1 && read<std::uint32_t>(owner) == h + root_offset) {
         auto clone = original; clone.widgets = h + root_offset;
-        return prepare(c, clone); // seventh row / small budget: original AOT
+        return prepare(c, clone);
     }
     if (phase != 2 || read<std::uint32_t>(owner) != h + child_offset) return false;
     // New child semantics: do not run the six-row values loop over text widgets.

@@ -302,11 +302,20 @@ def test_current_pipeline_preserves_real_callbacks(composed):
         '00125C00', '00126790', '00127F08', '00128728', '0014EFE4',
         '0014F0D4', '0014F4A0', '0014FDA8', '001AF104', '001AF14C',
         '001B248C', '001B24B0', '001DB6E8', '002DBAF0', '002DBB60',
-        '002DBB7C', '002DD488', '002DD6C0', '003D5BB8', '003D70DC',
-        '003D7158', '003D7178'}
+        '002DBB7C', '002DD488', '002DD6C0', '003D5B7C', '003D5BB8',
+        '003D5BDC', '003D5C18', '003D7064', '003D70DC', '003D7158', '003D7178'}
     expected_resource_hooks.update(f'{pc:08X}' for pc, _, _ in modules['resource'].ITEM_EFFECT_HOOKS.values())
     expected_resource_hooks.update(('0015C724', '0015C72C', '0015CAB8', '00195D4C', '00195DA0', '00194FD0', '00195040'))
     assert set(receipts['resource']['hooks']) == expected_resource_hooks
+    # The final production graph retains saved entry identities, but never
+    # reintroduces either replaced instruction body after later transforms.
+    for begin, end, owner, continuations in (
+        (0x3d5b7c, 0x3d5c40, 'at1_native_memory::fill', modules['resource'].MEMSET_CONTINUATIONS),
+        (0x3d7064, 0x3d71a0, 'at1_native_strings::length', modules['resource'].STRLEN_CONTINUATIONS),
+    ):
+        body = modules['resource'].block(final['unit_00B5.cpp'], begin, end)
+        assert body.count(f'ps2::{owner}(c,') == len(continuations)
+        assert all(token not in body for token in ('ld8(', 'ld64(', 'ld128(', 'st8(', 'st64(', 'st128('))
     assert final['unit_0017.cpp'].count(
         '    ps2::at1_qmap_atlas::written_quad(c);\n'
         '    c.budget -= 68;\nL_0015CAB8:\n') == 1

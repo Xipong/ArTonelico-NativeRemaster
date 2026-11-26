@@ -4,7 +4,6 @@ AT1-PC-SETTINGS-LANG 1
 # Delete entries you do not need. For value rows, keep the colon and one space.
 # Each named field in the sample must occur exactly once in an edited value.
 
-action.apply_preview = Применить / проверить
 action.back_cancel = Назад / отмена
 action.back_retry = Назад / повторить отмену
 action.cancel_restore = Отменить / восстановить
@@ -37,8 +36,6 @@ controls.back = Назад к экрану
 controls.page = Кнопки: {value}
 cursor.auto_hint = Авто: размер окна и DPI
 cursor.dpi = Размер с поправкой на DPI
-cursor.legacy.auto = Курсор: авто
-cursor.legacy.percent = Курсор: {percent}%
 cursor.size.auto = Размер курсора: авто
 cursor.size.percent = Размер курсора: {percent}%
 display.aspect.classic = Формат: 4:3 (классика){pending}
@@ -50,7 +47,6 @@ display.detail_hint = Четкость; после перезапуска
 display.fps.cap = Лимит вывода: {fps} FPS
 display.fps.hint_capped = Скорость игры не меняется
 display.fps.hint_unlimited = Вывод без лимита; темп прежний
-display.fps.old = Частота показа: {fps}
 display.fps.unlimited = Лимит вывода: без лимита
 display.fullscreen.hint_borderless = Полный экран без рамки окна
 display.fullscreen.hint_windowed = Размер окна можно менять
@@ -101,10 +97,8 @@ menu.audio = Настройки звука
 menu.audio_hint = Воспроизведение и вывод звука
 menu.basic = Основные настройки
 menu.cursor_detail_hint = Курсор, четкость, вывод кадров
-menu.display = Настройки изображения
 menu.game_display = Настройки игры и экрана
 menu.game_display_hint = Настройки экрана и языка
-menu.more = Дополнительные настройки
 menu.return_to_basic = К основным настройкам
 menu.return_to_display = К параметрам изображения
 packs.texture_choose = Выбрать текстуры...{pending}

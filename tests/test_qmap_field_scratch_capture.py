@@ -71,6 +71,7 @@ struct Owner {
 };
 
 int main() {
+    static_assert(atlas_dma::SideQuad{}.rgba==0x80808080u);
     static constexpr std::array<std::array<unsigned,3>,4> materials{
         {{50,0x13,128},{50,0x1b,128},{50,0x1b,256},{51,0x24,256}}};
     for (const auto &m : materials) for (bool left : {true,false}) {
@@ -79,6 +80,7 @@ int main() {
         assert(q && q->display==s.display && q->bank==s.bank);
         assert(q->quad.offset==64 && q->quad.tex0==s.tex0 && q->quad.context==!left);
         assert(q->quad.fog_color==0x123456 && q->quad.fog==0x78);
+        assert(q->quad.rgba==0x80808080u);
         for (unsigned i=0;i<4;++i) {
             using atlas_dma::word;
             const auto &p=q->quad.strip[i];
@@ -116,9 +118,45 @@ int main() {
         reject(s.table+32,(s.tex0&~std::uint64_t{0x3fff})|0x2500); // aliases its CLUT
         reject(s.data+48,std::uint16_t{0x7000});
         reject(s.display+48,s.qwc-1);
+
+        // A legitimate side-only first tile writes no original QW. An
+        // inconsistent cursor still fails, as does submitting an empty bank.
+        put(s.display+48,0u);
+        assert(!field::capture(s.cpu,true));
+        put(s.display,s.bank);
+        const auto first=field::capture(s.cpu,true);
+        assert(first && first->quad.offset==0);
+        sides::discard();
+        at1_qmap_atlas::stage_side(s.cpu,true);
+        at1_qmap_atlas::right_panel::arm(s.display,0);
+        assert(sides::pending.count==1 && !sides::armed());
+        // Arm only after an ordinary tag actually exists in the same bank.
+        constexpr std::array<std::uint64_t,4> original{0x1000000000008001,1,0x1234,0};
+        const auto bytes=std::span(reinterpret_cast<const std::uint8_t *>(original.data()),sizeof original);
+        at1_qmap_atlas::right_panel::arm(s.display,2);
+        atlas_dma::Message m{};
+        assert(sides::seal(0x80000000u+s.bank-kScratchpadBase,bytes,true,m));
+        assert(m.side_count==1 && m.sides[0].offset==0 && m.qwc==2);
+        assert(!std::memcmp(m.stream.data(),bytes.data(),bytes.size()));
+        put(s.display,s.bank+s.qwc*16);
+        put(s.display+48,s.qwc);
         reject(s.sp+160,left?s.x_origin:s.x_origin+10239); // no longer entirely classic-outside
         reject(s.sp+172,0);
-        reject(s.rgba+4,127u);
+        // The original PACKED RGBA lanes consume one low byte apiece. Flat
+        // tint and translucency are valid source data, not a reason to lose
+        // the side quad; unrelated high bytes must never change the color.
+        for (const auto rgba : {0x00000000u,0x40d040b0u,0x80ab7f01u,0xff0100c1u,0xffffffffu,0x80808080u}) {
+            for (const auto upper : {0u,0xa5fffe00u}) {
+                for (unsigned i=0;i<4;++i) put(s.rgba+4*i,upper|((rgba>>(8*i))&255u));
+                const auto tinted=field::capture(s.cpu,true);
+                assert(tinted && tinted->quad.rgba==rgba);
+                assert(tinted->quad.fog==q->quad.fog && tinted->quad.fog_color==q->quad.fog_color);
+                sides::discard();
+                at1_qmap_atlas::stage_side(s.cpu,true);
+                assert(sides::pending.count==1 && sides::pending.quads[0].rgba==rgba);
+            }
+        }
+        for (unsigned i=0;i<4;++i) put(s.rgba+4*i,128u);
         reject(s.fog_callback,4u);
         reject(s.lights+19,std::uint8_t{1});
         reject(s.lights+51,std::uint8_t{1});
@@ -137,6 +175,48 @@ int main() {
     for (unsigned i=0;i<4;++i)
         put(s.sp+160+16*i,s.x_origin-3300+(i&1)*100); // past the wide left edge
     assert(!field::capture(s.cpu,true));
+
+    // Synthetic overlap of the generic owner and the pinned D007 descriptor;
+    // this checks dispatch priority/fallback, not a recorded gameplay state.
+    namespace panel = at1_qmap_atlas::right_panel;
+    Owner d(50,0x1b,256,false);
+    put(d.slot,panel::descriptor);
+    put(panel::descriptor,panel::record);
+    put(panel::descriptor+8,std::int16_t{0});
+    put(panel::descriptor+12,50u);
+    std::memcpy(g_ram+panel::record,panel::retail_record.data(),panel::retail_record.size());
+    put(d.data+64,std::uint16_t{panel::handle});
+    constexpr auto panel_table=0xadeae0u+panel::handle*320u;
+    put(panel_table+16,std::uint16_t{1});
+    put(panel_table+32,d.tex0);
+    constexpr unsigned tint=0x40d040b0u;
+    for (unsigned i=0;i<4;++i) {
+        put(d.data+48+4*i,std::uint16_t((i&1?191:255)*16));
+        put(d.data+50+4*i,std::uint16_t((i&2?172:0)*16));
+        put(d.rgba+4*i,(tint>>(8*i))&255u);
+    }
+    assert(panel::capture(d.cpu,true));
+    const auto generic=field::capture(d.cpu,true);
+    assert(generic && generic->quad.rgba==tint);
+    sides::discard();
+    at1_qmap_atlas::stage_side(d.cpu,true);
+    assert(sides::pending.count==1 && sides::pending.quads[0].rgba==tint);
+    assert(sides::pending.quads[0].fog==0x78 && sides::pending.quads[0].fog_color==0x123456);
+
+    for (const auto at : {d.fog_callback,d.lights+19,d.lights+51}) {
+        put(at,std::uint8_t{1});
+        assert(!field::capture(d.cpu,true) && panel::capture(d.cpu,true));
+        sides::discard();
+        at1_qmap_atlas::stage_side(d.cpu,true);
+        assert(sides::pending.count==1);
+        const auto &fallback=sides::pending.quads[0];
+        const atlas_dma::SideQuad defaults{};
+        assert(fallback.rgba==defaults.rgba && fallback.fog==defaults.fog && fallback.fog_color==defaults.fog_color);
+        assert(std::memcmp(fallback.strip.data(),generic->quad.strip.data(),sizeof fallback.strip)==0);
+        assert(fallback.tex0==d.tex0 && fallback.offset==64 && fallback.context==1);
+        put(at,std::uint8_t{0});
+        assert(field::capture(d.cpu,true));
+    }
 }
 '''
 

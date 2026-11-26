@@ -133,6 +133,44 @@ int main() {
     const auto before=std::vector<std::uint8_t>(g_ram+h,g_ram+h+menu::extra_bytes);
     c.r[31].d[0]^=4;menu::decorate_page(c,binding);assert(std::equal(before.begin(),before.end(),g_ram+h));
 
+    // Selecting the appended PC entry still prepares the six retail rows.
+    // None is selected: hide every original highlight and arrow natively,
+    // while updating the original labels/meters and preserving the PC entry.
+    menu::Binding values{};
+    values.continuation=binding.prepare_continuation;values.global_pointer=binding.global_pointer;
+    values.owner_bytes=bytes;values.caller_stack_bytes=32;values.selected_offset=binding.selected_offset;
+    values.widgets=0x4000;values.widget_bytes=47*48;values.settings=0x5000;
+    values.selection_table=0x5100;values.arrow_table=0x5200;values.instruction_budget=205;
+    values.layout.selection={0,1,2,3,4,5};values.layout.arrows={6,8,10,12,14,16};
+    values.layout.choices={18*48,19*48,20*48};
+    values.layout.meters={{{4,21*48,7,21*48+4,21*48+8,21*48+10,21*48+12},
+                          {3,22*48,9,22*48+4,22*48+8,22*48+10,22*48+12}}};
+    values.layout.modes={23*48,24*48};values.layout.stride=48;
+    values.layout.visibility_offset=8;values.layout.extent=250;values.layout.divisor=100;
+    values.layout.knob_bias=-5;
+    for(unsigned i=0;i<6;++i){st32(values.selection_table+4*i,values.layout.selection[i]);st32(values.arrow_table+4*i,values.layout.arrows[i]);}
+    for(unsigned i=0;i<3;++i){
+        values.choice_tables[i]=0x5300+8*i;values.choice_sources[i]={0x6000+8*i,0x6004+8*i};
+        for(unsigned n=0;n<2;++n)st32(values.choice_tables[i]+4*n,values.choice_sources[i][n]);
+        st8(values.settings+i,i&1);
+    }
+    st8(values.settings+3,75);st8(values.settings+4,50);st8(values.settings+5,2);
+    put32(owner,h+menu::root_offset);
+    const auto entry=h+menu::root_offset+49*48;
+    const auto entry_before=std::vector(g_ram+entry,g_ram+entry+48);
+    const auto template_before=std::vector(g_ram+values.widgets,g_ram+values.widgets+values.widget_bytes);
+    Cpu prep{};prep.r[4].d[0]=owner;prep.r[29].d[0]=owner-32;
+    prep.r[31].d[0]=values.continuation;prep.r[28].d[0]=values.global_pointer;
+    prep.budget=values.instruction_budget-1;
+    assert(menu::prepare_page(prep,values,binding));
+    assert(prep.pc==values.continuation && prep.budget==0);
+    for(unsigned i=0;i<18;++i)assert(ld16(h+menu::root_offset+i*48+8)==0xffff);
+    for(unsigned i=0;i<3;++i)assert(ld32(h+menu::root_offset+values.layout.choices[i])==values.choice_sources[i][i&1]);
+    assert(ld32(h+menu::root_offset+values.layout.meters[0].fill_offset)==125);
+    assert(ld32(h+menu::root_offset+values.layout.meters[1].fill_offset)==187);
+    assert(std::equal(entry_before.begin(),entry_before.end(),g_ram+entry));
+    assert(std::equal(template_before.begin(),template_before.end(),g_ram+values.widgets));
+
     // Run the real page update and pointer mailbox against a controlled
     // acknowledged child surface. Holding an original navigation direction
     // has repeat state even on frames with no newly pressed button. It must

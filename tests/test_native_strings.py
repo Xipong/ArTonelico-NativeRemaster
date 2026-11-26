@@ -23,14 +23,17 @@ def test_native_strlen_actual_aot_and_production_binding(tmp_path):
     receipt = hooks.instrument(raw, output, elf)
     original = (raw / hooks.STRINGS_OWNER).read_text()
     native = (output / hooks.STRINGS_OWNER).read_text()
-    inverse = native.removeprefix('#include "at1_native_strings.hpp"\n')
-    inverse = inverse.removeprefix('#include "at1_native_memory.hpp"\n')
-    inverse = inverse.replace('    ps2::at1_native_memory::fill_blocks(c);\n', '')
-    for pc, stride in hooks.STRLEN_LOOPS.items():
-        guard = f'    ps2::at1_native_strings::skip_nonzero(c, {stride}u);\n'
-        assert inverse.count(guard) == 1
-        inverse = inverse.replace(guard, '')
+    inverse = native.removeprefix('#include "at1_native_strings.hpp"\n#include "at1_native_memory.hpp"\n')
+    owned = hooks.block(inverse, 0x3d7064, 0x3d71a0)
+    assert owned.count('ps2::at1_native_strings::length(c,') == len(hooks.STRLEN_CONTINUATIONS)
+    assert 'ld8(' not in owned and 'ld64(' not in owned and 'ld128(' not in owned
+    for pc, (_, name) in hooks.STRLEN_CONTINUATIONS.items():
+        assert owned.count(f'L_{pc:08X}:\n') == 1
+        assert f'Continuation::{name}' in owned
         assert f'{pc:08X}' in receipt['hooks']
+    inverse = inverse.replace(owned, hooks.block(original, 0x3d7064, 0x3d71a0))
+    inverse = inverse.replace(hooks.block(inverse, 0x3d5b7c, 0x3d5c40),
+                              hooks.block(original, 0x3d5b7c, 0x3d5c40))
     assert inverse == original
     # The unchanged production owners pin this leaf and the staged sources.
     import build_windows as build
@@ -47,7 +50,10 @@ def test_native_strlen_actual_aot_and_production_binding(tmp_path):
     files = hooks.read_inputs(raw)
     bad = dict(files)
     bad[hooks.STRINGS_OWNER] = original.replace('L_003D7178:\n', 'L_003D7178:\n    c.budget -= 1;\n', 1).encode()
-    for candidate in (bad, hooks.read_inputs(output)):
+    wrong_entry = dict(files)
+    wrong_entry[hooks.STRINGS_OWNER] = original.replace(
+        'case 256u: goto L_003D7158;', 'case 256u: goto L_003D70DC;', 1).encode()
+    for candidate in (bad, wrong_entry, hooks.read_inputs(output)):
         try:
             hooks.validate(candidate, elf)
         except ValueError:
@@ -56,12 +62,12 @@ def test_native_strlen_actual_aot_and_production_binding(tmp_path):
             raise AssertionError('changed or already-instrumented strlen admitted')
     declarations = 'using namespace ps2;\nvoid run(Cpu &c) { switch(c.pc) {'
     declarations += ''.join(f'case 0x{pc:x}:goto L_{pc:08X};' for pc in
-                            (0x3d7064, 0x3d70dc, 0x3d7108, 0x3d7158, 0x3d7178))
+                            hooks.STRLEN_CONTINUATIONS)
     declarations += 'default:throw std::runtime_error("unexpected strlen continuation");}\n'
     header = ''
     for name, text in (('original_aot', original), ('native_aot', native)):
         body = hooks.block(text, 0x3d7064, 0x3d71a0)
-        body = body.replace('ps2::at1_native_strings::skip_nonzero(c,', 'ps2::skip(c,')
+        body = body.replace('ps2::at1_native_strings::length(c,', 'ps2::length(c,')
         header += 'namespace ' + name + '{' + declarations + body + '}}\n'
     (tmp_path / 'native_strings_aot.inc').write_text(header)
     binary = tmp_path / 'native-strings'
@@ -78,10 +84,13 @@ def test_native_strlen_actual_aot_and_production_binding(tmp_path):
     run = subprocess.run([str(binary), str(elf)], text=True, capture_output=True, timeout=90)
     assert run.returncode == 0, run.stdout + run.stderr
     result = json.loads(run.stdout)
-    assert result['cases'] == 480 and result['native_chunks'] > 1000
+    assert result['cases'] >= 480 and result['native_entries'] >= result['cases']
+    assert result['routed_cases'] >= 50 and result['ordered_reads_equal']
+    assert result['serialized_continuations_equal']
     # A wrong instruction charge must fail the full CPU differential, not build.
     mutant = tmp_path / 'wrong-cost.cpp'
-    mutant.write_text((ROOT / 'native/at1_native_strings.cpp').read_text().replace('stride==16?9:7', 'stride==16?8:7'))
+    mutant.write_text((ROOT / 'native/at1_native_strings.cpp').read_text().replace(
+        'constexpr unsigned vector_cost = 9;', 'constexpr unsigned vector_cost = 8;'))
     wrong = list(command)
     wrong[wrong.index(str(ROOT / 'native/at1_native_strings.cpp'))] = str(mutant)
     wrong[wrong.index(str(binary))] = str(tmp_path / 'wrong-cost')
@@ -91,4 +100,5 @@ def test_native_strlen_actual_aot_and_production_binding(tmp_path):
     assert red.returncode == 1 and 'strings check' in red.stderr, red.stdout + red.stderr
     result.update(aot_sha256=hooks.STRLEN_AOT_SHA256, elf_leaf_sha256=hooks.STRLEN_ELF_SHA256,
                   production_hook_count=len(receipt['hooks']), red_wrong_cost_exit=red.returncode)
-    Path(os.environ['AGENT_OUT_DIR'], 'native-strings.json').write_text(json.dumps(result) + '\n')
+    if output_dir := os.environ.get('AGENT_OUT_DIR'):
+        Path(output_dir, 'native-strings.json').write_text(json.dumps(result) + '\n')
