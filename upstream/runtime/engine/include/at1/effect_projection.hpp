@@ -61,6 +61,9 @@ class Projector {
     Projector() = default;
 public:
     static std::optional<Projector> prepare(const Source &source) noexcept;
+    // Procedural triangle authors project each point without the sprite or
+    // HSE part's coarse screen rejection. Clipping belongs to the renderer.
+    std::optional<Point> project_unclipped(const Corner &point) noexcept;
     std::optional<Strip> project(const std::array<Corner,2> &diagonal,
                                 StripState *state=nullptr) noexcept;
     // The rotated source author invokes its projector separately for each

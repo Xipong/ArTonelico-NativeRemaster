@@ -568,7 +568,7 @@ def qualify_authored_transition(generated: Path, native: dict, previous: dict, p
     hooks = native.get(mode+'_hooks')
     path = generated / result
     if (not isinstance(hooks, dict) or (not private and
-            (mode != 'authored_effect' or native.get('build_profile') != 'at1-native-pc-v1'))):
+            (mode not in ('authored_effect','native_model_author') or native.get('build_profile') != 'at1-native-pc-v1'))):
         raise ValueError('authored effect missing producer or invalid build profile')
     script = project / ('tools/instrument_'+mode+'_units.py')
     for p, key in ((script, 'script'), (path, 'receipt')):
@@ -663,9 +663,10 @@ def validate_slice_receipts(generated: Path, runtime: Path, native: dict, projec
         previous, result['authored_effect'] = qualify_authored_transition(generated,native,previous,project)
     model_present = ('native_model_author_hooks' in native or
                      (generated/'at1-native_model_author-instrumentation.json').exists())
-    if model_present or native.get('qualify_native_models'):
-        if previous is None or 'authored_effect' not in result or native.get('qualify_native_models') is not True:
-            raise ValueError('HiP author requires the explicit private Shadow profile and predecessor')
+    production_model = native.get('build_profile')=='at1-native-pc-v1'
+    if model_present or native.get('qualify_native_models') or production_model:
+        if previous is None or 'authored_effect' not in result or (not production_model and native.get('qualify_native_models') is not True):
+            raise ValueError('HiP author requires the authenticated native predecessor or explicit private Shadow profile')
         previous, result['native_model_author'] = qualify_authored_transition(
             generated,native,previous,project,mode='native_model_author')
     if ('scene_geometry_hooks' in native or (generated/'at1-scene_geometry-instrumentation.json').exists()
@@ -1284,6 +1285,7 @@ NATIVE_TRANSFORMS = (
     ('resource', 'at1-resource-instrumentation.json'),
     ('audio', 'at1-audio-instrumentation.json'),
     ('authored_effect', 'at1-authored-effect-instrumentation.json'),
+    ('native_model_author', 'at1-native_model_author-instrumentation.json'),
     ('texture_label', 'at1-texture-label-instrumentation.json'),
 )
 
@@ -1405,9 +1407,9 @@ def main() -> int:
     # such as language, opening skip and display aspect ratio.
     transform_order = list(NATIVE_TRANSFORMS)
     if args.qualify_native_models:
-        from instrument_native_model_author_units import RESULT
-        transform_order.insert(-1, ('native_model_author', RESULT))
         receipt['qualify_native_models'] = True
+    elif args.qualify_authored_effects:
+        transform_order = [item for item in transform_order if item[0]!='native_model_author']
     if args.qualify_scene_geometry:
         from instrument_scene_geometry_units import RESULT
         transform_order.insert(-1, ('scene_geometry', RESULT))

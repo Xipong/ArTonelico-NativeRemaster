@@ -690,6 +690,11 @@ bool stalled(int unit) {
     return u.stalled && u.pending.size() > kFifoWords[unit];
 }
 
+bool native_model_boundary() {
+    const Unit &u=state(1);
+    return !u.vu_pending && !u.stalled && u.pending.empty();
+}
+
 std::uint32_t read(int unit, std::uint32_t reg) {
     const Unit &u = state(unit);
     switch (reg) {

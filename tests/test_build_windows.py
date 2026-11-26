@@ -605,7 +605,7 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
                 'instrument_text_units.py', 'instrument_widescreen_units.py', 'instrument_fmv_units.py',
                 'instrument_ui_text_units.py', 'instrument_name_text_units.py',
                 'instrument_resource_units.py', 'instrument_audio_units.py', 'instrument_authored_effect_units.py',
-                'instrument_texture_label_units.py']:
+                'instrument_native_model_author_units.py', 'instrument_texture_label_units.py']:
             mode = Path(command[1]).stem.removeprefix('instrument_').removesuffix('_units')
             events.append(mode + '-' + command[2])
             if real_transforms:

@@ -10,6 +10,9 @@ namespace at1::effect_recipe {
     return mode==0 || mode==6 || mode==7;
 }
 
+[[nodiscard]] constexpr bool external_mode(std::uint32_t mode) noexcept { return mode==36; }
+[[nodiscard]] constexpr bool offset_mode(std::uint32_t mode) noexcept { return mode==37; }
+
 [[nodiscard]] constexpr bool layered_mode(std::uint32_t mode,std::uint32_t subtype) noexcept {
     switch (mode) {
     case 1: case 2: case 8: case 9: case 11: case 13: case 14: case 15:

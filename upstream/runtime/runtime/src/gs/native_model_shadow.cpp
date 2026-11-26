@@ -8,6 +8,7 @@ namespace ps2::at1_native_model_ingress {
 std::uint64_t lifetime() noexcept {
     return gs::authored_scene::layout.load(std::memory_order_acquire);
 }
+#ifdef AT1_NATIVE_MODEL_SHADOW
 void publish(const PoseWitness &pose, ::at1::effect_author::Group &&group) noexcept {
     const auto stamp=gs::authored_scene::source_stamp(frame_count());
     const auto now=std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -18,4 +19,5 @@ void publish(const PoseWitness &pose, ::at1::effect_author::Group &&group) noexc
             (unsigned long long)stamp.scene,(unsigned long long)stamp.layout,
             (unsigned long long)pose.generation,unsigned(offered));
 }
+#endif
 }

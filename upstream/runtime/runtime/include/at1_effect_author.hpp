@@ -126,6 +126,7 @@ struct Capture {
             // The original scratch paint blends RGB and stores each part's
             // alpha, including zero, independently of the RGB equation.
             pass.material.blend=model::Material::Blend::source_over_replace_alpha;
+            pass.material.depth_compare=model::Material::DepthCompare::always;
         }
         if (projection) {
             if (bytes(projection,272).empty()) { failed=true; return; }
@@ -138,7 +139,18 @@ struct Capture {
             if (!image || image->indices.size()!=hse::IndexedImage::width*hse::IndexedImage::height) {
                 failed=true; return;
             }
-            group.images.push_back({part.image,std::move(image)});
+            model::Image resource{part.image,std::move(image)};
+            if (plain_family()) {
+                // Read the source's sampler shadow after its dispatcher
+                // bracket, independently of the native recipe's flags.
+                const auto filter=read<std::uint32_t>(0xc26520+40);
+                if (filter>1) { failed=true; return; }
+                resource.linear=filter!=0;
+                resource.address=model::Image::Address::repeat;
+                resource.sampling=model::Image::Sampling::straight_coverage;
+                resource.precision=model::Image::Precision::rgb5;
+            }
+            group.images.push_back(std::move(resource));
         }
         group.passes.emplace_back(std::move(pass));
     }
@@ -198,7 +210,18 @@ inline void branch_begin(const Cpu &c, unsigned mode) noexcept {
     s->branch_end_pc=wave ? 0x17f24c : mode==5 ? 0x17f1a8 : layered ? 0x17f234 :
         mode==0 ? 0x17f190 : 0x17f214;
     s->branch_sp=c.r[29].w[0];
-    detail::record([](auto &d) { d.group.surfaces.push_back({d.feed.scene}); });
+    detail::record([](auto &d) {
+        model::Surface surface{d.feed.scene};
+        if (d.plain_family()) {
+            switch (detail::read<std::int16_t>(0xade9c0+60)) {
+            case 0: surface.encoding=model::Surface::Encoding::rgba8_alpha128; break;
+            case 1: surface.encoding=model::Surface::Encoding::rgb8; break;
+            case 2: case 10: surface.encoding=model::Surface::Encoding::rgb5a1; break;
+            default: d.failed=true; return;
+            }
+        }
+        d.group.surfaces.push_back(surface);
+    });
 }
 // The source-bound call at 0x17f244 is shared by several initialized modes.
 // Keep the real mode identity; the diagnostic mode-17 callback remains strict.
@@ -260,6 +283,7 @@ inline void clear_surface(const Cpu &c) noexcept {
         s.allocation=c.r[5].w[0];
         s.current_surface=static_cast<model::SurfaceId>(s.group.surfaces.size());
         s.group.surfaces.push_back({{(2048-w/2)*16,(2048-h/2)*16,std::uint16_t(w),std::uint16_t(h)}});
+        if (s.plain_family()) s.group.surfaces.back().encoding=model::Surface::Encoding::rgb5a1;
         s.group.passes.emplace_back(model::Clear{s.current_surface,{}});
     });
 }
@@ -286,9 +310,16 @@ inline void scissor(const Cpu &c) noexcept {
     detail::record([&](auto &s) {
         if (c.r[29].w[0]!=s.author_sp) { s.failed=true; return; }
         const auto gp=c.r[28].w[0];
-        if (detail::read<std::int16_t>(gp-26608))
-            s.scissor=model::Scissor{detail::read<std::int16_t>(gp-26606),detail::read<std::int16_t>(gp-26604),
-                                    detail::read<std::int16_t>(gp-26602),detail::read<std::int16_t>(gp-26600)};
+        if (detail::read<std::int16_t>(gp-26608)) {
+            const auto left=std::max<int>(detail::read<std::int16_t>(gp-26606),detail::read<std::int32_t>(gp-32076));
+            const auto top=std::max<int>(detail::read<std::int16_t>(gp-26604),detail::read<std::int32_t>(gp-32072));
+            const auto right=std::min<int>(detail::read<std::int16_t>(gp-26602),detail::read<std::int32_t>(gp-32068));
+            const auto bottom=std::min<int>(detail::read<std::int16_t>(gp-26600),detail::read<std::int32_t>(gp-32064));
+            if (left<0 || top<0 || right<left || bottom<top || right>32767 || bottom>32767) {
+                s.failed=true; return;
+            }
+            s.scissor=model::Scissor{std::int16_t(left),std::int16_t(top),std::int16_t(right),std::int16_t(bottom)};
+        }
     });
 }
 
@@ -304,6 +335,10 @@ inline void draw_begin(const Cpu &c, int axis) noexcept {
         draw.stage=sp-(axis<0 ? 112 : 208);
         draw.return_pc=c.r[31].w[0];
         draw.value.source=s.current_surface;
+        if (s.plain_family()) {
+            draw.value.linear=detail::read<std::uint32_t>(0xc26520+40)!=0;
+            draw.value.address=model::Image::Address::repeat;
+        }
         draw.material=detail::material(actor).resolve();
         if (s.texture_alpha_override) {
             // 0x17ae6c saves this actor's original alpha in s7 before
@@ -312,8 +347,12 @@ inline void draw_begin(const Cpu &c, int axis) noexcept {
             draw.material=model::Material{{1,1,1,c.r[23].w[0]/128.f},
                 model::Material::Blend::coverage_source_over_rgb};
         }
-        if (draw.material && s.plain_family())
+        if (draw.material && s.plain_family()) {
             draw.material->coverage=model::Material::Coverage::nonzero_color_or_alpha;
+            if (!s.texture_alpha_override) draw.material->blend=
+                draw.material->blend==model::Material::Blend::additive ?
+                model::Material::Blend::additive_replace_alpha : model::Material::Blend::source_over_replace_alpha;
+        }
         draw.value.scissor=s.scissor;
         if (axis<0) { draw.count=1; return; }
         draw.value.wave=model::SurfaceDraw::Wave{
@@ -371,14 +410,22 @@ inline void quad_begin(const Cpu &c) noexcept {
         draw.return_pc=detail::read<std::uint32_t>(sp+184);
         draw.quad=true;
         draw.value.source=s.current_surface;
+        if (s.plain_family()) {
+            draw.value.linear=detail::read<std::uint32_t>(0xc26520+40)!=0;
+            draw.value.address=model::Image::Address::repeat;
+        }
         draw.material=detail::material(actor).resolve();
         if (s.texture_alpha_override) {
             if (c.r[23].d[0]>255) { s.failed=true; return; }
             draw.material=model::Material{{1,1,1,c.r[23].w[0]/128.f},
                 model::Material::Blend::coverage_source_over_rgb};
         }
-        if (draw.material && s.plain_family())
+        if (draw.material && s.plain_family()) {
             draw.material->coverage=model::Material::Coverage::nonzero_color_or_alpha;
+            if (!s.texture_alpha_override) draw.material->blend=
+                draw.material->blend==model::Material::Blend::additive ?
+                model::Material::Blend::additive_replace_alpha : model::Material::Blend::source_over_replace_alpha;
+        }
         draw.value.scissor=s.scissor;
     });
 }

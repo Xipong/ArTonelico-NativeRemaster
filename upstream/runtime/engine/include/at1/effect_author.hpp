@@ -37,6 +37,7 @@ struct Material {
         // sample, including zero. Its output may retain RGB with zero alpha;
         // consumers must select the corresponding surface coverage policy.
         source_over_replace_alpha,
+        additive_replace_alpha,
     };
     enum class Coverage : std::uint8_t {
         alpha,
@@ -47,6 +48,8 @@ struct Material {
     enum class AlphaCompare : std::uint8_t {
         always, never, less, less_equal, equal, greater_equal, greater, not_equal,
     };
+    enum class DestinationAlpha : std::uint8_t { always, zero, one };
+    enum class DepthCompare : std::uint8_t { near_equal, always, never, near };
     struct AlphaTest {
         AlphaCompare compare = AlphaCompare::always;
         std::uint8_t reference{}; // round-to-nearest UNORM8 after texture and tint modulation
@@ -60,6 +63,8 @@ struct Material {
     // Surface consumers may derive binary opacity from a producer that keeps
     // RGB history while replacing alpha. Immutable image/HSE draws use alpha.
     Coverage coverage = Coverage::alpha;
+    DestinationAlpha destination_alpha = DestinationAlpha::always;
+    DepthCompare depth_compare = DepthCompare::near_equal;
 
     constexpr bool uses_straight_sampling() const noexcept {
         return blend==Blend::modulated_add_rgb || blend==Blend::subtractive_rgb;
@@ -69,9 +74,12 @@ struct Material {
     }
 
     constexpr bool valid() const noexcept {
-        if (blend>Blend::source_over_replace_alpha || alpha.compare>AlphaCompare::not_equal ||
+        if (blend>Blend::additive_replace_alpha || alpha.compare>AlphaCompare::not_equal ||
+            destination_alpha>DestinationAlpha::one ||
+            depth_compare>DepthCompare::near ||
             coverage>Coverage::nonzero_color_or_alpha ||
-            (coverage!=Coverage::alpha && !uses_surface_coverage() && blend!=Blend::source_over && blend!=Blend::additive)) return false;
+            (coverage!=Coverage::alpha && !uses_surface_coverage() && blend!=Blend::source_over && blend!=Blend::additive &&
+             blend!=Blend::source_over_replace_alpha && blend!=Blend::additive_replace_alpha)) return false;
         for (auto c:tint) if (!(c>=0 && c<=4)) return false;
         if (uses_surface_coverage()) return tint[0]<=1 && tint[1]<=1 && tint[2]<=1 &&
             tint[3]<=255.f/128 && rgb_weight==256;
@@ -99,11 +107,24 @@ struct Image {
     bool linear{};
     // The latter keeps the unscaled source alpha byte (128 = unity), and
     // requires filtering RGB and alpha independently before modulation.
-    enum class Sampling { premultiplied, straight_alpha128 };
+    enum class Sampling { premultiplied, straight_alpha128, straight_coverage };
     Sampling sampling{};
+    enum class Address : std::uint8_t { clamp, repeat };
+    Address address = Address::clamp;
+    // Original five-bit palette components have zero-filled low bits. Keep
+    // this resource interpretation explicit and separate from full-range
+    // display expansion; it must happen before any texture filtering.
+    enum class Precision : std::uint8_t { full, rgb5 };
+    Precision precision = Precision::full;
 };
 struct Surface {
     ClipTransform clip;
+    // A typed transient color result, independent of physical memory layout.
+    // rgb5a1 retains five color bits and the high bit of authored alpha128;
+    // rgb8 masks alpha writes; rgba8_alpha128 stores the authored alpha byte.
+    // Ordinary rgba8 keeps the engine's normalized coverage representation.
+    enum class Encoding : std::uint8_t { rgba8, rgb5a1, rgb8, rgba8_alpha128 };
+    Encoding encoding = Encoding::rgba8;
 };
 // IDs are indices in Group::surfaces. Every clear/paint has a distinct ID,
 // even when the original author reuses a physical allocation. Main scene = 0.
@@ -159,6 +180,17 @@ struct MeshDraw {
     Material material;
     std::optional<Scissor> scissor;
 };
+// Ordered triangle geometry sampling an explicitly produced surface. No
+// resource ordinal or reconstructed framebuffer state identifies its input.
+struct SurfaceMesh {
+    SurfaceId target{}, source{};
+    std::shared_ptr<const MeshGeometry> geometry;
+    std::uint32_t first{}, count{};
+    Material material;
+    std::optional<Scissor> scissor;
+    Image::Address address = Image::Address::clamp;
+    bool linear{};
+};
 struct Sprite {
     // The author writes the two diagonal corners of an axis-aligned sprite.
     std::array<SpriteVertex,2> vertices;
@@ -185,8 +217,10 @@ struct SurfaceDraw {
         bool projected{};
     };
     std::optional<Wave> wave;
+    Image::Address address = Image::Address::clamp;
+    bool linear{};
 };
-using Pass = std::variant<Clear,HseDraw,SurfaceDraw,ImageQuad,MeshDraw>;
+using Pass = std::variant<Clear,HseDraw,SurfaceDraw,ImageQuad,MeshDraw,SurfaceMesh>;
 struct Group {
     std::vector<Surface> surfaces;
     std::vector<Image> images;

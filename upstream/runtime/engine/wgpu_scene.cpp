@@ -47,9 +47,33 @@ fn passes_alpha(test: u32, alpha: f32) -> bool {
     if (!passes_alpha(in.alpha_test, alpha)) { discard; }
     return vec4f(texel.rgb * in.tint.rgb * in.tint.a, alpha);
 }
+fn image_tap(position: vec2i, repeat: bool, binary: bool) -> vec4f {
+    let size = vec2i(textureDimensions(image));
+    var pixel = clamp(position, vec2i(0), size - vec2i(1));
+    if (repeat) { pixel = ((position % size) + size) % size; }
+    let texel = textureLoad(image, pixel, 0);
+    if (!binary) { return texel; }
+    return vec4f(texel.rgb, select(0.0, 1.0, any(texel != vec4f(0.0))));
+}
+fn sampled_image(in: VertexOut, binary: bool) -> vec4f {
+    let flags = in.alpha_test >> 11u;
+    let repeat = (flags & 256u) != 0u;
+    let position = in.uv * vec2f(textureDimensions(image));
+    if ((flags & 128u) == 0u) { return image_tap(vec2i(floor(position)), repeat, binary); }
+    // Derive the mask per source texel, before bilinear filtering. Testing
+    // the interpolated color instead would make every edge fully covered.
+    let base = floor(position - vec2f(0.5));
+    let fraction = position - vec2f(0.5) - base;
+    let pixel = vec2i(base);
+    return mix(mix(image_tap(pixel, repeat, binary), image_tap(pixel + vec2i(1,0), repeat, binary), fraction.x),
+               mix(image_tap(pixel + vec2i(0,1), repeat, binary), image_tap(pixel + vec2i(1,1), repeat, binary), fraction.x), fraction.y);
+}
+fn covered_surface(in: VertexOut) -> vec4f {
+    return sampled_image(in, true);
+}
 @fragment fn fs_surface(in: VertexOut) -> @location(0) vec4f {
-    let texel = textureSample(image, scene_sampler, in.uv);
-    let coverage = select(0.0, 1.0, any(texel != vec4f(0.0)));
+    let texel = covered_surface(in);
+    let coverage = texel.a;
     let alpha = coverage * in.tint.a;
     if (!passes_alpha(in.alpha_test, alpha)) { discard; }
     // This producer keeps straight RGB history, even after a transparent
@@ -80,13 +104,18 @@ fn compose_coverage(in: VertexOut, coverage: f32) -> vec4f {
     let alpha = u32(clamp(round(coverage * in.tint.a * 128.0), 0.0, 255.0));
     if (!passes_alpha(in.alpha_test, f32(alpha) / 255.0)) { discard; }
     let previous = textureLoad(backdrop_image, vec2i(in.position.xy), 0);
+    let flags = in.alpha_test >> 11u;
+    let test = (flags >> 2u) & 3u;
+    let high_alpha = previous.a >= 0.5;
+    if ((test == 1u && high_alpha) || (test == 2u && !high_alpha)) { discard; }
     let destination = round(previous.rgb * 255.0);
     let source = round(clamp(in.tint.rgb, vec3f(0.0), vec3f(1.0)) * 255.0);
     // Keep the signed product until its final clamp. Factors above one can
     // darken one channel while brightening another; ordinary UNORM blend
     // factors cannot express that operation without losing information.
-    let rgb = clamp(floor((source - destination) * f32(alpha) / 128.0) + destination,
+    var rgb = clamp(floor((source - destination) * f32(alpha) / 128.0) + destination,
                     vec3f(0.0), vec3f(255.0));
+    if ((flags & 16u) != 0u) { rgb = floor(rgb / 8.0) * 8.0; }
     return vec4f(rgb / 255.0, previous.a);
 }
 @fragment fn fs_coverage_source_over_rgb(in: VertexOut) -> @location(0) vec4f {
@@ -96,8 +125,59 @@ fn compose_coverage(in: VertexOut, coverage: f32) -> vec4f {
 @fragment fn fs_nonzero_source_over_rgb(in: VertexOut) -> @location(0) vec4f {
     // An alpha-replacing producer retains blended color history. A transparent
     // draw can erase covered black, while nonzero retained RGB stays covered.
-    let texel = textureSample(image, scene_sampler, in.uv);
-    return compose_coverage(in, select(0.0, 1.0, any(texel != vec4f(0.0))));
+    return compose_coverage(in, covered_surface(in).a);
+}
+fn compose_ordered(in: VertexOut, source: vec3f, coverage: f32, raw_alpha: bool) -> vec4f {
+    let flags = in.alpha_test >> 11u;
+    let blend = flags & 3u;
+    let test = (flags >> 2u) & 3u;
+    let compact = (flags & 16u) != 0u;
+    let previous = textureLoad(backdrop_image, vec2i(in.position.xy), 0);
+    let high_alpha = previous.a >= 0.5;
+    if ((test == 1u && high_alpha) || (test == 2u && !high_alpha)) { discard; }
+    // Materials use an authored alpha byte with 128 as unity. Preserve the
+    // signed product through the blend; only the completed write is packed.
+    let texture_alpha = floor(coverage * 128.0 + 0.5001);
+    let a = clamp(floor(texture_alpha * in.tint.a + 0.0001), 0.0, 255.0);
+    if (!passes_alpha(in.alpha_test, a / 128.0)) { discard; }
+    let texture_rgb = floor(source * 255.0 + vec3f(0.5001));
+    let s = clamp(floor(texture_rgb * in.tint.rgb + vec3f(0.0001)), vec3f(0.0), vec3f(255.0));
+    let d = round(previous.rgb * 255.0);
+    var rgb = floor((s - d) * a / 128.0) + d;
+    if ((blend & 1u) != 0u) { rgb = floor(s * a / 128.0) + d; }
+    rgb = clamp(rgb, vec3f(0.0), vec3f(255.0));
+    var alpha = a / 128.0;
+    if ((blend & 2u) == 0u) { alpha += previous.a * select(1.0, 255.0 / 128.0, raw_alpha) * (1.0 - alpha); }
+    if (compact) {
+        rgb = floor(rgb / 8.0) * 8.0;
+        alpha = select(0.0, 1.0, alpha >= 1.0);
+    }
+    return vec4f(rgb / 255.0, clamp(alpha * select(1.0, 128.0 / 255.0, raw_alpha), 0.0, 1.0));
+}
+fn ordered_image_color(in: VertexOut, raw_alpha: bool) -> vec4f {
+    let texel = sampled_image(in, false);
+    let straight = ((in.alpha_test >> 11u) & 64u) != 0u;
+    let color = select(texel.rgb / max(texel.a, 0.000001), texel.rgb, straight);
+    return compose_ordered(in, color, texel.a, raw_alpha);
+}
+fn ordered_surface_color(in: VertexOut, raw_alpha: bool) -> vec4f {
+    let binary = ((in.alpha_test >> 11u) & 32u) != 0u;
+    let texel = sampled_image(in, binary);
+    let coverage = texel.a;
+    let color = select(texel.rgb / max(texel.a, 0.000001), texel.rgb, binary);
+    return compose_ordered(in, color, coverage, raw_alpha);
+}
+@fragment fn fs_ordered_image(in: VertexOut) -> @location(0) vec4f {
+    return ordered_image_color(in, false);
+}
+@fragment fn fs_ordered_surface(in: VertexOut) -> @location(0) vec4f {
+    return ordered_surface_color(in, false);
+}
+@fragment fn fs_ordered_image_alpha128(in: VertexOut) -> @location(0) vec4f {
+    return ordered_image_color(in, true);
+}
+@fragment fn fs_ordered_surface_alpha128(in: VertexOut) -> @location(0) vec4f {
+    return ordered_surface_color(in, true);
 }
 )";
 // Opt-in vertex entry point only. Share the unchanged material shaders and
@@ -147,28 +227,42 @@ bool finite_atlas(const Vertex &v) noexcept {
 
 WGPURenderPipeline pipeline(WGPUDevice device, WGPUShaderModule module,
                             WGPUPipelineLayout layout, Paint paint, NearDepth near_depth, bool depth_write,
-                            bool interpolate) {
+                            bool interpolate,DepthCompare comparison) {
     const bool solid = paint == Paint::solid;
-    const bool coverage = reads_backdrop(paint);
-    const bool rgb_only = samples_straight(paint) || coverage;
+    const bool coverage = paint==Paint::coverage_source_over_rgb || paint==Paint::nonzero_source_over_rgb;
+    const bool ordered = ordered_composition(paint);
+    const bool rgb_only = samples_straight(paint) || coverage ||
+        paint==Paint::ordered_image_rgb || paint==Paint::ordered_surface_rgb;
     const bool subtractive = paint == Paint::subtractive_rgb;
     constexpr auto one = WGPUBlendFactor_One;
     constexpr auto inverse = WGPUBlendFactor_OneMinusSrcAlpha;
     const WGPUBlendState alpha{subtractive ? WGPUBlendComponent{WGPUBlendOperation_ReverseSubtract,one,one} :
-        blend(one, (paint==Paint::additive || paint==Paint::surface_additive || rgb_only) ? one : inverse),
-        blend(one,paint==Paint::source_over_replace_alpha ? WGPUBlendFactor_Zero : inverse)};
+        blend(one, (paint==Paint::additive || paint==Paint::surface_additive ||
+                    paint==Paint::additive_replace_alpha || paint==Paint::surface_additive_replace_alpha || rgb_only) ? one : inverse),
+        blend(one,(paint==Paint::source_over_replace_alpha || paint==Paint::additive_replace_alpha ||
+                   paint==Paint::surface_source_over_replace_alpha || paint==Paint::surface_additive_replace_alpha) ?
+                   WGPUBlendFactor_Zero : inverse)};
     auto color = WGPU_COLOR_TARGET_STATE_INIT;
     color.format = Painter::color_format;
-    color.blend = solid || coverage ? nullptr : &alpha;
+    color.blend = solid || coverage || ordered ? nullptr : &alpha;
     if (rgb_only) color.writeMask = WGPUColorWriteMask_Red | WGPUColorWriteMask_Green | WGPUColorWriteMask_Blue;
     auto depth = WGPU_DEPTH_STENCIL_STATE_INIT;
     depth.format = Painter::depth_format;
-    depth.depthCompare = near_depth==NearDepth::large ? WGPUCompareFunction_GreaterEqual : WGPUCompareFunction_LessEqual;
+    depth.depthCompare = comparison==DepthCompare::always ? WGPUCompareFunction_Always :
+        comparison==DepthCompare::never ? WGPUCompareFunction_Never :
+        comparison==DepthCompare::near ?
+            (near_depth==NearDepth::large ? WGPUCompareFunction_Greater : WGPUCompareFunction_Less) :
+            (near_depth==NearDepth::large ? WGPUCompareFunction_GreaterEqual : WGPUCompareFunction_LessEqual);
     depth.depthWriteEnabled = depth_write ? WGPUOptionalBool_True : WGPUOptionalBool_False;
 
     auto fragment = WGPU_FRAGMENT_STATE_INIT;
     fragment.module = module;
-    fragment.entryPoint = name(paint==Paint::surface_source_over || paint==Paint::surface_additive ? "fs_surface" :
+    fragment.entryPoint = name(paint==Paint::ordered_image_alpha128 ? "fs_ordered_image_alpha128" :
+                              paint==Paint::ordered_surface_alpha128 ? "fs_ordered_surface_alpha128" :
+                              paint==Paint::ordered_image || paint==Paint::ordered_image_rgb ? "fs_ordered_image" :
+                              paint==Paint::ordered_surface || paint==Paint::ordered_surface_rgb ? "fs_ordered_surface" :
+                              paint==Paint::surface_source_over || paint==Paint::surface_additive ||
+                              paint==Paint::surface_source_over_replace_alpha || paint==Paint::surface_additive_replace_alpha ? "fs_surface" :
                               paint==Paint::nonzero_source_over_rgb ? "fs_nonzero_source_over_rgb" :
                               coverage ? "fs_coverage_source_over_rgb" : subtractive ? "fs_subtractive_rgb" :
                               rgb_only ? "fs_modulated_add_rgb" : "fs");
@@ -246,7 +340,8 @@ bool Painter::init(WGPUDevice device, NearDepth depth, Interpolation interpolati
     if (!materials_) return false;
     for (unsigned i = 0; i < samplers_.size(); ++i) {
         auto sampler = WGPU_SAMPLER_DESCRIPTOR_INIT;
-        sampler.magFilter = sampler.minFilter = i ? WGPUFilterMode_Linear : WGPUFilterMode_Nearest;
+        sampler.magFilter = sampler.minFilter = (i&1u) ? WGPUFilterMode_Linear : WGPUFilterMode_Nearest;
+        sampler.addressModeU = sampler.addressModeV = (i&2u) ? WGPUAddressMode_Repeat : WGPUAddressMode_ClampToEdge;
         samplers_[i] = wgpuDeviceCreateSampler(device, &sampler);
         if (!samplers_[i]) { reset(); return false; }
     }
@@ -272,7 +367,7 @@ bool Painter::init(WGPUDevice device, NearDepth depth, Interpolation interpolati
                     auto &variant = set[i][write];
                     const auto paint=static_cast<Paint>(i);
                     variant = pipeline(device, module, reads_backdrop(paint) ? coverage_layout : layout,
-                                       paint, depth_, write != 0, interpolate);
+                                       paint, depth_, (write&1u)!=0, interpolate,static_cast<DepthCompare>(write>>1u));
                     ready = variant != nullptr;
                 }
             }
@@ -292,12 +387,12 @@ bool Painter::init(WGPUDevice device, NearDepth depth, Interpolation interpolati
     return ready;
 }
 
-WGPUBindGroup Painter::create_material(WGPUDevice device,WGPUTextureView texture,bool linear) const {
+WGPUBindGroup Painter::create_material(WGPUDevice device,WGPUTextureView texture,bool linear,bool repeat) const {
     if (!materials_ || !device || !texture) return nullptr;
     WGPUBindGroupEntry entries[] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
     entries[0].textureView = texture;
     entries[1].binding = 1;
-    entries[1].sampler = samplers_[linear];
+    entries[1].sampler = samplers_[unsigned(linear)+2u*unsigned(repeat)];
     auto desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
     desc.layout = materials_;
     desc.entryCount = 2;
@@ -312,9 +407,9 @@ ImageMaterial::~ImageMaterial() {
 
 bool ImageMaterial::upload(const Painter &painter, WGPUDevice device, WGPUQueue queue,
                            std::uint32_t width, std::uint32_t height,
-                           std::span<const std::byte> rgba, bool linear,Encoding encoding) {
+                           std::span<const std::byte> rgba, bool linear,Encoding encoding,bool repeat) {
     if (texture_ || !device || !queue || !width || !height ||
-        (encoding!=Encoding::premultiply && encoding!=Encoding::preserve_straight)) return false;
+        (encoding!=Encoding::premultiply && encoding!=Encoding::preserve_straight && encoding!=Encoding::preserve_coverage)) return false;
     auto limits=WGPU_LIMITS_INIT;
     if (wgpuDeviceGetLimits(device,&limits)!=WGPUStatus_Success ||
         width>limits.maxTextureDimension2D || height>limits.maxTextureDimension2D ||
@@ -339,7 +434,7 @@ bool ImageMaterial::upload(const Painter &painter, WGPUDevice device, WGPUQueue 
     const auto texture=wgpuDeviceCreateTexture(device,&desc);
     if (!texture) return false;
     const auto view=wgpuTextureCreateView(texture,nullptr);
-    const auto group=painter.create_material(device,view,linear);
+    const auto group=painter.create_material(device,view,linear,repeat);
     if (view) wgpuTextureViewRelease(view);
     if (!group) { wgpuTextureRelease(texture); return false; }
 
@@ -509,7 +604,7 @@ void Painter::record_draws(WGPURenderPassEncoder render, Streams streams, std::u
         }
         const auto write = draw.policy.depth_write;
         const bool depth_write = write==DepthWrite::enabled || (write==DepthWrite::paint_default && draw.paint==Paint::solid);
-        const auto p = pipelines[static_cast<unsigned>(draw.paint)][depth_write];
+        const auto p = pipelines[static_cast<unsigned>(draw.paint)][unsigned(depth_write)+2u*unsigned(draw.policy.depth_compare)];
         if (state.pipeline != p) wgpuRenderPassEncoderSetPipeline(render, state.pipeline = p);
         if (state.material != draw.material) wgpuRenderPassEncoderSetBindGroup(render, 0, state.material = draw.material, 0, nullptr);
         if (draw.backdrop && state.backdrop!=draw.backdrop)
@@ -517,7 +612,19 @@ void Painter::record_draws(WGPURenderPassEncoder render, Streams streams, std::u
         // Each draw has one instance and no instance-rate buffers. Use its
         // firstInstance to carry the material policy and optional sample
         // fraction without uploads or device extensions.
-        const auto alpha_test = (std::uint32_t(draw.policy.rgb_weight)<<11u) |
+        // Ordered compositors use the same nine material bits for their
+        // explicit blend/encoding/test policy. Interpolation's upper bits
+        // remain independent, and ordinary RGB weights retain their ABI.
+        const auto policy = (ordered_composition(draw.paint) || surface_composition(draw.paint) ||
+                             draw.paint==Paint::coverage_source_over_rgb || draw.paint==Paint::nonzero_source_over_rgb) ?
+            std::uint32_t(draw.policy.composite_blend) |
+            (std::uint32_t(draw.policy.destination_alpha)<<2u) |
+            (std::uint32_t(draw.policy.encoding)<<4u) |
+            (std::uint32_t(draw.policy.binary_coverage)<<5u) |
+            (std::uint32_t(draw.policy.straight_coverage)<<6u) |
+            (std::uint32_t(draw.policy.linear)<<7u) |
+            (std::uint32_t(draw.policy.repeat)<<8u) : draw.policy.rgb_weight;
+        const auto alpha_test = (policy<<11u) |
             (std::uint32_t(draw.policy.alpha.compare)<<8u) | draw.policy.alpha.reference;
         wgpuRenderPassEncoderDraw(render, draw.count, 1, draw.first, alpha_test | streams.fraction_bits);
     }

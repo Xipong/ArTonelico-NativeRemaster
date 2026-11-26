@@ -65,6 +65,10 @@ std::optional<Projector> Projector::prepare(const Source &source) noexcept {
     return projector;
 }
 
+std::optional<Point> Projector::project_unclipped(const Corner &point) noexcept {
+    return project_point(registers_,point,nullptr);
+}
+
 std::optional<Strip> Projector::project(const std::array<Corner,2> &diagonal, StripState *state) noexcept {
     const auto a=project_point(registers_,diagonal[0],state ? &(*state)[0] : nullptr);
     const auto b=project_point(registers_,diagonal[1],state ? &(*state)[1] : nullptr);

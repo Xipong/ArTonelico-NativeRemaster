@@ -198,6 +198,20 @@ def prepare_mode17_retail(tmp_path, state_slices=None, *, family=False, mode=17,
             wave = force_projected_yield(wave)
             dispatch_entries += [(3,0x17c128),(163,0x17e7ac)]
             e_dispatch_entries += [(332,0x17b0c0)]
+    elif plain:
+        # Retain the real sampler setter so the read-only observer sees its
+        # shadow and the original TEX1 writes, including the bracket reset.
+        from effect_continuation_slices import _PINS, once
+        shadow = (units/'unit_0003.cpp').read_bytes()
+        assert sha256(shadow).hexdigest() == _PINS[3]
+        shadow = shadow.decode('ascii')
+        harness = once(harness,
+            'void unit_0003(Cpu& c, unsigned, unsigned) { assert(typed); c.pc=c.r[31].w[0]; }',
+            'void unit_0003(Cpu&, unsigned, unsigned);')
+        extra += emit(3,shadow,[(227,0x10e5ec),(247,0x10ecbc),(249,0x10ecdc),(251,0x10ed04)],
+            [body(shadow,0x10e5ec,0x10e6b8),body(shadow,0x10ecbc,0x10ed3c)]).replace(
+            'switch(entry)',
+            'if (entry!=227 && entry!=247 && entry!=249 && entry!=251) { assert(typed); c.pc=c.r[31].w[0]; return; } switch(entry)',1)
     (tmp_path/'effect_recipe_retail_harness.inc').write_text(harness, encoding='ascii')
     (tmp_path/'effect_source_slices.inc').write_text(extra+''.join([
         emit(4, writer, [(127,0x1119f0)]+([(145,0x111f58)] if plain else []),

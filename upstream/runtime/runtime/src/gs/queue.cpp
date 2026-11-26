@@ -97,7 +97,7 @@ static bool graphics_submission(std::uint32_t type) {
     switch(type & ~Ring::kSpilled) {
     case kGif: case kGifNative: case kGifScene: case kGifAtlas:
     case kVif1: case kVif1Write: case kNativeUi: case kAuthoredScene: case kAuthoredBand:
-    case kModelOwnership: case kPresent: case kReset: case kSoftReset: case kGifReset:
+    case kModelOwnership: case kNativeModel: case kPresent: case kReset: case kSoftReset: case kGifReset:
     case kVuReset: case kState: return true;
     default: return false; // no work from side-only metadata, waits or fences
     }

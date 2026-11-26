@@ -226,6 +226,9 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
                     read.operator()<std::uint32_t>(at+16));
     }
     constexpr unsigned owner=0x18000, actor=0x13000, gp=0x40000, sp=0x1000000;
+    // The original scissor setter intersects requested bounds with the
+    // source scene's global clip. Initialize that owner, not a zero table.
+    st32(gp-32076,0); st32(gp-32072,0); st32(gp-32068,639); st32(gp-32064,447);
     // Vertical half-layout strips need more packet storage than horizontal ones.
     // Keep the complete observed output clear of the gp-relative globals.
     constexpr unsigned table=0x14000, start=0x15000, parts=0x16000, buffer=0x200000;

@@ -55,6 +55,13 @@ def native_record(stages, labels=False, runtime=R):
             'raw_inputs': build.game_inputs(stages['audio'], R),
             'receipt': build.file_binding(final/authored.RESULT),
             'binding': {'path': str(binding), **build.file_binding(binding)}}
+        model = build.authored_instrumenter('native_model_author')
+        model_binding = final/'native_model_author-hooks-binding.json'
+        native['native_model_author_hooks'] = {
+            'script': build.file_binding(build.hook_script('native_model_author')),
+            'raw_inputs': build.game_inputs(stages['authored_effect'], R),
+            'receipt': build.file_binding(final/model.RESULT),
+            'binding': {'path': str(model_binding), **build.file_binding(model_binding)}}
         native['canonical_native_sources'].update({n: build.digest(ROOT/n) for n in
             (*build.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp')})
         native.update({key+'_hooks': {} for key in ('text', 'ui_text', 'name_text')})
@@ -62,7 +69,7 @@ def native_record(stages, labels=False, runtime=R):
         native['texture_label_hooks'] = {
             'script': build.file_binding(ROOT/'tools/instrument_texture_label_units.py'),
             'receipt': build.file_binding(stages['texture_label']/build.TEXTURE_LABEL_RECEIPT),
-            'raw_inputs': build.game_inputs(stages['authored_effect'],R),
+            'raw_inputs': build.game_inputs(stages['native_model_author'],R),
             'source_files': build.texture_label_source_files(ROOT),
             'staged_module_sources': {mirror: build.digest(ROOT/name) for name, mirror in mappings.items()}}
     native['native_slices'] = build.validate_slice_receipts(Path(native['generated']),runtime,native)
@@ -231,7 +238,7 @@ def export_fixture(composed):
                 script={'path':str(script),**build.file_binding(script)},
                 raw_inputs=build.game_inputs(prior,test.runtime),
                 receipt={'path':str(final/filename),**build.file_binding(final/filename)})
-            if mode == 'authored_effect':
+            if mode in ('authored_effect', 'native_model_author'):
                 sidecar = final/(mode+'-hooks-binding.json')
                 native[mode+'_hooks']['binding'] = {'path':str(sidecar), **build.file_binding(sidecar)}
             prior=stages[mode]
@@ -280,13 +287,15 @@ def test_player_optional_native_resource_and_receipt_mutants(export_fixture):
     target=test.root/'player-native.zip';write_zip(target,payload,manifest)
     assert port.verify_archive(target)['kind']=='player'
     assert manifest['files']['game-data/fonts.at1res']==port.RESOURCE_BLOB
-    for mode,filename in port.SLICE_RECEIPTS.items():
+    model = build.authored_instrumenter('native_model_author')
+    for mode in (*port.SLICE_RECEIPTS, 'native_model_author'):
         saved=test.native_receipt.pop(mode+'_hooks')
         ep.json_put(test.nb,'build-receipt.json',test.native_receipt)
         with pytest.raises(ValueError,match='native PC profile requires producer: '+mode):port.prepare(args)
         test.native_receipt[mode+'_hooks']=saved
     ep.json_put(test.nb,'build-receipt.json',test.native_receipt)
-    for change in ('missing','tampered','provenance','resource-hooks','texture-label-hooks'):
+    for change in ('missing','tampered','provenance','resource-hooks','texture-label-hooks',
+                   'model-provenance','model-units','model-before','model-after'):
         with zipfile.ZipFile(target) as z:contents={n:z.read(n) for n in z.namelist()}
         m=json.loads(contents['package-manifest.json'])
         if change=='missing':
@@ -294,6 +303,7 @@ def test_player_optional_native_resource_and_receipt_mutants(export_fixture):
         elif change=='tampered':
             contents['game-data/fonts.at1res']+=b'x'
         elif change=='provenance':del m['provenance']['native_resources']
+        elif change=='model-provenance':del m['provenance']['native_slices']['native_model_author']
         elif change=='texture-label-hooks':
             # A rehashed prior eight-hook receipt must still fail the semantic
             # gate: the two authenticated empty-QWC frontiers are mandatory.
@@ -308,22 +318,33 @@ def test_player_optional_native_resource_and_receipt_mutants(export_fixture):
             m['provenance']['native_pipeline']['texture_label']['receipt']=binding
         else:
             # Keep all outer hashes self-consistent: rejection must come from
-            # the actual resource transform contract, not ZIP content hashing.
-            member='diagnostics/build/'+port.SLICE_RECEIPTS['resource']
+            # the actual transform and ordered chain, not ZIP content hashing.
+            mode = 'resource' if change=='resource-hooks' else 'native_model_author'
+            member='diagnostics/build/'+(port.SLICE_RECEIPTS[mode] if mode=='resource' else model.RESULT)
             receipt=json.loads(contents[member])
-            owners = port.slice_hook_owners(port.verified_source_files(m['provenance']['runtime_source']))
-            assert port.resource_hook_roster(receipt['hooks'], owners)
-            del receipt['hooks']['00102298']
+            if mode=='resource':
+                owners = port.slice_hook_owners(port.verified_source_files(m['provenance']['runtime_source']))
+                assert port.resource_hook_roster(receipt['hooks'], owners)
+                del receipt['hooks']['00102298']
+            else:
+                if change=='model-units':del receipt['units']['unit_008D.cpp']
+                else:receipt['units']['unit_008D.cpp'][change.removeprefix('model-')]='0'*64
+                m['provenance']['native_slices'][mode]['units']=receipt['units']
             contents[member]=json.dumps(receipt).encode()
             binding={'size':len(contents[member]),'sha256':port.hashlib.sha256(contents[member]).hexdigest()}
             m['files'][member]=binding
-            m['provenance']['native_slices']['resource']['receipt']=binding
-            m['provenance']['native_pipeline']['resource']['receipt']=binding
+            m['provenance']['native_slices'][mode]['receipt']=binding
+            m['provenance']['native_pipeline'][mode]['receipt']=binding
         contents['package-manifest.json']=json.dumps(m).encode()
         bad=test.root/'player-bad.zip'
         with zipfile.ZipFile(bad,'w') as z:
             for n,b in contents.items():z.writestr(n,b)
-        reason = {'resource-hooks':'^native slice archive transform receipt mismatch: resource$',
-                  'texture-label-hooks':'^texture-label archive transform/profile/chain mismatch$'}.get(
-                      change,'resource|game-data|content hash')
+        reason = {
+            'resource-hooks': '^native slice archive transform receipt mismatch: resource$',
+            'texture-label-hooks': '^texture-label archive transform/profile/chain mismatch$',
+            'model-provenance': '^archive native producer provenance mismatch: native_model_author$',
+            'model-units': '^native model author archive transform receipt mismatch$',
+            'model-before': '^authored effect predecessor unit drift: unit_008D.cpp$',
+            'model-after': 'texture-label.*chain|texture-label.*transform|texture.label.*predecessor',
+        }.get(change, 'resource|game-data|content hash')
         with pytest.raises(ValueError,match=reason):port.verify_archive(bad)

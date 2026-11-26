@@ -247,6 +247,9 @@ struct Source {
     };
     std::optional<HseProjection> hse_projection{};
     std::optional<model::Scissor> inherited_scissor{}; // direct HSE bypasses the helper's scissor setup
+    bool linear{}; // authenticated source sampler shadow at the author boundary
+    model::Surface::Encoding scene_encoding = model::Surface::Encoding::rgba8;
+    model::Material::DestinationAlpha destination_alpha = model::Material::DestinationAlpha::always;
 };
 
 using effect_projection::ProjectionBatch;

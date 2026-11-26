@@ -334,11 +334,127 @@ void exercise_replaced_alpha(Context &c) {
     for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x)
         assert(previous.color[y*width+x]==((lower[x] || upper[x]) ? blended(base,white,64) : base));
 }
+
+Pixel packed_pixel(std::uint16_t word) {
+    return {std::uint8_t((word&31)<<3),std::uint8_t(((word>>5)&31)<<3),
+            std::uint8_t(((word>>10)&31)<<3),std::uint8_t(word&0x8000 ? 255 : 0)};
+}
+std::uint16_t packed_write(std::uint16_t destination,std::uint16_t source,unsigned alpha) {
+    // Independent packed-word producer. A zero texture word clears source
+    // alpha, while either nonzero palette-alpha class uses TEXA=128. Every
+    // write truncates the blended RGB to five bits, even when alpha is zero.
+    if (!source) alpha=0;
+    const auto color=blended(packed_pixel(destination),packed_pixel(source),alpha);
+    return std::uint16_t((color[0]>>3)|((color[1]>>3)<<5)|((color[2]>>3)<<10)|
+                         (alpha>=128 ? 0x8000 : 0));
+}
+void exercise_faded_packed_parts(Context &c) {
+    gpu::EffectRenderer renderer; assert(renderer.init(c.device,c.queue,gpu::NearDepth::large));
+    auto image=std::make_shared<at1::hse_source::IndexedImage>();
+    image->indices.resize(256*256);
+    image->palette[1]=0x8000; image->palette[2]=0x801f; image->palette[3]=0x03e0;
+    image->palette[4]=0x8001; image->palette[5]=0x7c00; image->palette[6]=0x8421;
+    constexpr std::array<std::array<unsigned,width>,3> rows{{
+        {{4,1,2,3,4,6,5,2}},{{4,0,0,1,4,2,6,3}},{{4,0,0,0,4,0,0,4}}}};
+    constexpr std::array<std::array<unsigned,width>,3> flags{{
+        {{512,0,0,256,1016,512,8,0}},{{512,0,0,512,1016,1016,512,0}},{{512,0,0,0,1016,0,0,1016}}}};
+    for (unsigned layer=0;layer<rows.size();++layer)
+        for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x)
+            image->indices[y*256+layer*width+x]=rows[layer][x];
+    for (const unsigned actor_alpha:{83u,128u}) {
+        author::Group g;
+        g.surfaces={{{0,0,width,height},author::Surface::Encoding::rgb5a1}};
+        author::Image atlas{1,author::Image::Indexed{image}};
+        atlas.sampling=author::Image::Sampling::straight_coverage;
+        atlas.precision=author::Image::Precision::rgb5;
+        g.images.push_back(atlas);
+        std::array<std::uint16_t,width> packed{};
+        std::array<Pixel,width> unquantized{};
+        for (unsigned layer=0;layer<rows.size();++layer) {
+            author::HseDraw draw{0,{},{{0,-8}},100,{},0,{}};
+            draw.material.blend=author::Material::Blend::source_over_replace_alpha;
+            draw.material.tint[3]=actor_alpha/128.f;
+            for (unsigned x=0;x<width;++x) {
+                draw.pose.parts.push_back({.flags=flags[layer][x],.image=1,
+                    .u=std::uint16_t(layer*width+x),.width=1,.height=height,
+                    .x=std::int16_t(128+x),.y=128,.x_scale=4096,.y_scale=4096});
+                const unsigned alpha=actor_alpha*(128-((flags[layer][x]&1023)/8))/128;
+                const auto word=image->palette[rows[layer][x]];
+                packed[x]=packed_write(packed[x],word,alpha);
+                unquantized[x]=blended(unquantized[x],packed_pixel(word),word ? alpha : 0);
+                unquantized[x][3]=word && alpha>=128 ? 255 : 0;
+            }
+            g.passes.emplace_back(std::move(draw));
+        }
+        const auto produced=run(c,renderer,g,{});
+        for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+            assert(produced.color[y*width+x]==packed_pixel(packed[x]));
+            assert(produced.depth[y*width+x]==0);
+        }
+        assert(packed[0]==0 && unquantized[0]!=Pixel{}); // accumulated fractional color is false coverage
+        assert(packed[1]==0 && packed[2]!=0 && !(packed[2]&0x8000)); // black erased, colored history retained
+
+        // Exercise the native consumer too: derive its mask from the packed
+        // result, including color that survived a zero-alpha replacement.
+        g.surfaces.insert(g.surfaces.begin(),author::Surface{{0,0,width,height}});
+        for (auto &pass:g.passes) std::get<author::HseDraw>(pass).target=1;
+        g.passes.insert(g.passes.begin(),author::Clear{1,{}});
+        auto consumer=std::get<author::SurfaceDraw>(mask(64).passes.back());
+        consumer.material.coverage=author::Material::Coverage::nonzero_color_or_alpha;
+        g.passes.emplace_back(consumer);
+        constexpr Pixel base{30,80,120,93},white{255,255,255,255};
+        const auto consumed=run(c,renderer,g,base);
+        for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+            assert(consumed.color[y*width+x]==(packed[x] ? blended(base,white,64) : base));
+            assert(consumed.depth[y*width+x]==0);
+        }
+    }
+}
+void exercise_rgb_target(Context &c) {
+    gpu::EffectRenderer renderer; assert(renderer.init(c.device,c.queue,gpu::NearDepth::large));
+    auto image=std::make_shared<author::RgbaImage>(author::RgbaImage{1,1,{{248,8,24,255}}});
+    author::Group g;
+    g.surfaces={{{0,0,width,height},author::Surface::Encoding::rgb8}};
+    g.images.push_back({1,author::Image::Rgba{image}});
+    author::ImageQuad draw{0,1,corners(),{}, {}};
+    draw.material.blend=author::Material::Blend::source_over_replace_alpha;
+    draw.material.tint[3]=83/128.f;
+    g.passes.emplace_back(draw);
+    constexpr Pixel base{40,64,88,93},source{248,8,24,255};
+    const auto expected=blended(base,source,83);
+    expect(run(c,renderer,g,base),expected,expected);
+    for (const auto date:{author::Material::DestinationAlpha::zero,author::Material::DestinationAlpha::one}) {
+        std::get<author::ImageQuad>(g.passes.back()).material.destination_alpha=date;
+        expect(run(c,renderer,g,base),base,base); // no alpha bit exists in an RGB-only target
+    }
+    g.surfaces[0].encoding=author::Surface::Encoding::rgba8_alpha128;
+    auto &first=std::get<author::ImageQuad>(g.passes.front());
+    first.material.destination_alpha=author::Material::DestinationAlpha::always;
+    auto raw_expected=expected; raw_expected[3]=83;
+    expect(run(c,renderer,g,base),raw_expected,raw_expected);
+    const auto blue=std::make_shared<author::RgbaImage>(author::RgbaImage{1,1,{{8,24,248,255}}});
+    g.images.push_back({2,author::Image::Rgba{blue}});
+    author::ImageQuad second{0,2,corners(),{}, {}};
+    second.material.blend=author::Material::Blend::source_over_replace_alpha;
+    g.passes.emplace_back(second);
+    for (const unsigned alpha:{83u,128u}) {
+        std::get<author::ImageQuad>(g.passes.front()).material.tint[3]=alpha/128.f;
+        auto previous=blended(base,source,alpha); previous[3]=alpha;
+        for (const auto date:{author::Material::DestinationAlpha::zero,author::Material::DestinationAlpha::one}) {
+            std::get<author::ImageQuad>(g.passes.back()).material.destination_alpha=date;
+            const auto selected=(alpha>=128)==(date==author::Material::DestinationAlpha::one);
+            const auto wanted=selected ? Pixel{8,24,248,128} : previous;
+            expect(run(c,renderer,g,base),wanted,wanted);
+        }
+    }
+}
 } // namespace
 int main() {
     Context context;
     exercise_composition(context);
     exercise_part_alpha(context);
     exercise_replaced_alpha(context);
-    std::cout<<"native coverage composition: black coverage, signed opacity, order, scissor, depth, refusal; HSE part alpha and overlapping alpha replacement: PASS\n";
+    exercise_faded_packed_parts(context);
+    exercise_rgb_target(context);
+    std::cout<<"native coverage composition: black coverage, signed opacity, order, scissor, depth, refusal; HSE fades, packed overlapping writes, RGB-only target and alpha replacement: PASS\n";
 }

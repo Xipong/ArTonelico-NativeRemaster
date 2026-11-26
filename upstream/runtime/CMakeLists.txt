@@ -139,14 +139,22 @@ if(PS2_GENERATED AND EXISTS "${PS2_GENERATED}/at1-authored-effect-instrumentatio
     endif()
 endif()
 if(PS2_GENERATED AND EXISTS "${PS2_GENERATED}/at1-native_model_author-instrumentation.json")
-    if(PS2_PREBUILT OR NOT authored_effect_slice STREQUAL "qualification")
-        message(FATAL_ERROR "Native HiP qualification requires the source-bound private shadow runtime")
+    if(PS2_PREBUILT)
+        message(FATAL_ERROR "Native HiP requires the source-bound runtime")
     endif()
     # Only the runtime owners branch on this marker. Generated units call the
     # bound ingress ABI directly; enabling it must not rebuild every AOT unit.
-    set_property(SOURCE runtime/src/system.cpp runtime/src/gs/gs.cpp runtime/src/gs/native_model_shadow.cpp
-                 runtime/src/gs/gpu/authored_painter.cpp
-                 APPEND PROPERTY COMPILE_DEFINITIONS AT1_NATIVE_MODEL_SHADOW=1)
+    if(authored_effect_slice STREQUAL "qualification")
+        set_property(SOURCE runtime/src/system.cpp runtime/src/gs/gs.cpp runtime/src/gs/native_model_shadow.cpp
+                     runtime/src/at1_native_model_ingress.cpp runtime/src/gs/gpu/authored_painter.cpp
+                     APPEND PROPERTY COMPILE_DEFINITIONS AT1_NATIVE_MODEL_SHADOW=1)
+    elseif(authored_effect_slice STREQUAL "effect-families")
+        set_property(SOURCE runtime/src/system.cpp runtime/src/dmac.cpp runtime/src/gs/gs.cpp
+                     runtime/src/at1_native_model_ingress.cpp
+                     APPEND PROPERTY COMPILE_DEFINITIONS AT1_NATIVE_MODEL_CUTOVER=1)
+    else()
+        message(FATAL_ERROR "Native HiP has no authenticated native-effect predecessor")
+    endif()
     target_sources(ps2runtime PRIVATE runtime/src/at1_native_model_ingress.cpp runtime/src/gs/native_model_shadow.cpp)
 endif()
 if(PS2_GENERATED AND EXISTS "${PS2_GENERATED}/at1-scene_geometry-instrumentation.json")

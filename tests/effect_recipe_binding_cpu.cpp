@@ -160,12 +160,27 @@ int main(int argc,char **argv) {
     assert(bind(c).refusal==surface_layout);
     store<std::uint16_t>(gp-26614,256);
     store<std::uint16_t>(gp-26608,1);
+    store<std::int32_t>(gp-32076,0);
+    store<std::int32_t>(gp-32072,0);
+    store<std::int32_t>(gp-32068,639);
+    store<std::int32_t>(gp-32064,447);
     store<std::int16_t>(gp-26606,41);
     store<std::int16_t>(gp-26604,29);
     store<std::int16_t>(gp-26602,600);
     store<std::int16_t>(gp-26600,401);
     const auto override=bind(c);
     assert(override.value && std::get<model::SurfaceDraw>(override.value->group.passes[2]).scissor->left==41);
+    store<std::int32_t>(gp-32076,50);
+    store<std::int32_t>(gp-32072,60);
+    store<std::int32_t>(gp-32068,590);
+    store<std::int32_t>(gp-32064,390);
+    const auto clipped=bind(c);
+    assert(clipped.value);
+    assert((std::get<model::SurfaceDraw>(clipped.value->group.passes[2]).scissor==model::Scissor{50,60,590,390}));
+    store<std::int32_t>(gp-32076,601);
+    assert(!bind(c).value); // empty source intersection cannot become a full native draw
+    store<std::int32_t>(gp-32076,0); store<std::int32_t>(gp-32072,0);
+    store<std::int32_t>(gp-32068,639); store<std::int32_t>(gp-32064,447);
 
     const auto table=read<std::uint32_t>(sprite+8), desc=table+4*20;
     const auto counts=read<std::uint32_t>(desc+12), parts=read<std::uint32_t>(desc+16);

@@ -93,7 +93,7 @@ SLICE_NATIVE_FILES = ('at1_native_resources.hpp', 'at1_native_resources.cpp', 'a
                       'at1_resource_manifest.hpp', 'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_resource_package.hpp', 'at1_resource_package.cpp', 'at1_resource_file.hpp', 'at1_resource_file.cpp', 'at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp','at1_audio_codec.hpp', 'at1_audio_trace.hpp','at1_audio_loop_contract.hpp',
                       'at1_audio_guest_read.inc', 'at1_audio_trace.inc', 'at1_audio_replacement.inc', 'at1_audio_loop.inc', 'at1_audio_adx.inc',
                       *(name for group in SLICE_OPTIONAL_GROUPS for name in group))
-SLICE_TOOLS = ('tools/instrument_model_resource_units.py', 'tools/instrument_hse_owner_units.py', 'tools/instrument_hse_dma_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_audio_units.py', 'tools/instrument_effect_asset_units.py', 'tools/build_native_resources.py',
+SLICE_TOOLS = ('tools/instrument_model_resource_units.py', 'tools/instrument_native_model_author.py', 'tools/instrument_hse_owner_units.py', 'tools/instrument_hse_dma_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_audio_units.py', 'tools/instrument_effect_asset_units.py', 'tools/build_native_resources.py',
                'tools/build_windows.py', 'tools/verify_ru_source_build.py', 'tools/instrument_fastboot_units.py',
                'tools/instrument_text_units.py', 'tools/artonelico_resources.py',
                'tools/resource_profile.py', 'tools/asset_registry.py', 'tools/game_source_bindings.py',
@@ -1752,7 +1752,7 @@ def verify_native_profile(archive, manifest, names, required):
             fail('archive native producer receipt binding mismatch: ' + mode)
         # Specialized producer records below must bind the very same script
         # and receipt; deleting them cannot turn a current build into a partial one.
-        if mode in ('resource', 'audio', 'authored_effect'):
+        if mode in ('resource', 'audio', 'authored_effect', 'native_model_author'):
             record = provenance.get('native_slices', {}).get(mode, {})
         elif mode == 'texture_label':
             record = provenance.get('texture_label_hooks', {})
@@ -2411,7 +2411,9 @@ def verify_archive(path: Path) -> dict:
                     fail('native slice CMake consumer missing')
             else:
                 record = provenance.get('native_slices')
-                if not isinstance(record,dict) or set(record)!={'format','resource','audio','authored_effect','decoder_sources'} or record['format']!='at1-native-slices-v1':
+                if (not isinstance(record,dict) or
+                        set(record)!={'format','resource','audio','authored_effect','native_model_author','decoder_sources'} or
+                        record['format']!='at1-native-slices-v1'):
                     fail('native slice producer inventory missing')
                 if set(record.get('decoder_sources',{}))!=set(ADX_SOURCES) or any(
                     record['decoder_sources'][n].get('sha256')!=bound[n] for n in ADX_SOURCES):
@@ -2453,6 +2455,18 @@ def verify_archive(path: Path) -> dict:
                         fail('native authored effect archive transform receipt mismatch')
                     previous = {**builder.authored_transition_units(previous, units),
                                 authored.RESULT: manifest['files'][member]['sha256']}
+                model = builder.authored_instrumenter('native_model_author')
+                member = 'diagnostics/build/' + model.RESULT
+                if previous is not None and member in names:
+                    transform = decode_json(archive.read(member), 'native model author receipt')
+                    units = transform.get('units')
+                    if (transform.get('format') != model.FORMAT
+                            or transform.get('elf_sha256') != provenance.get('accepted_elf_sha256')
+                            or not isinstance(units, dict) or set(units) != set(model.PINS)
+                            or record['native_model_author'].get('units') != units):
+                        fail('native model author archive transform receipt mismatch')
+                    previous = {**builder.authored_transition_units(previous, units),
+                                model.RESULT: manifest['files'][member]['sha256']}
         verify_texture_labels(archive, manifest, names, required, previous)
         hd = 'native_hd' in provenance or HD_SAMPLING_SOURCE in canonical or any(
             public in canonical or public in names or staged in bound

@@ -80,7 +80,10 @@ static void continuation_test(const at1::effect_projection::Matrix &matrix, cons
     assert(ld32(gp-17204)==page+16);
     assert(ld16(stamps+2*reference_page)==35 && ld16(stamps+2*(reference_page+1))==35);
     assert(ld32(gp-17172)==37);
-    for (const unsigned offset : {20,24,28,32,36,52}) assert(ld32(shadow+offset)==0);
+    for (const unsigned offset : {20,24,28,52}) assert(ld32(shadow+offset)==0);
+    // The final source setter restores the full scene box, intersected
+    // with the initialized global clip, rather than a zero-sized fixture.
+    assert(ld32(shadow+32)==639 && ld32(shadow+36)==447);
     assert(ld32(shadow+44)==0x55555555 && ld32(shadow+48)==0x55555555); // blend 1 does not rewrite TEXA
     assert(ld32(shadow+40)==0x55555555); // dispatcher bracket is off
 

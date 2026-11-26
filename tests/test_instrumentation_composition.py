@@ -88,7 +88,7 @@ def composed():
     try:
         for mode, module in modules.items():
             destination = obj/('composition-'+mode)
-            if mode in ('fmv', 'authored_effect'):
+            if mode in ('fmv', 'authored_effect', 'native_model_author'):
                 # Exercise the real snapshot/apply entrypoint shared by Windows
                 # build and CI; retain the receipt as the successor will see it.
                 binding_path = obj/(mode+'-hooks-binding.json')
@@ -120,8 +120,9 @@ def composed():
             print(mode+' PASS', flush=True)
             stage = destination
         after = {name: sha(ROOT/name) for name in before}
-        authored_binding = 'authored_effect-hooks-binding.json'
-        shutil.copy2(obj/authored_binding, stage/authored_binding)
+        for mode in ('authored_effect', 'native_model_author'):
+            binding_name = mode+'-hooks-binding.json'
+            shutil.copy2(obj/binding_name, stage/binding_name)
         report['source_unchanged'] = before == after
         assert before == after, 'canonical source changed during composition; source-only snapshot must be rerun'
         yield modules, receipts, stages, report
@@ -335,7 +336,7 @@ def test_current_pipeline_preserves_real_callbacks(composed):
     assert receipts['texture_label']['module_sources'] == {
         name: sha(ROOT/name) for name in (*label_sources, 'native/at1_native_ui.hpp')}
     assert receipts['texture_label']['input']['files'] == {
-        p.name: sha(p) for p in stages['authored_effect'].iterdir()}
+        p.name: sha(p) for p in stages['native_model_author'].iterdir()}
     # The default build includes both bounded wave owners; authenticated
     # code generation and late texture-label instrumentation must not drop one.
     for stage in (stages['authored_effect'], stages['texture_label']):
@@ -351,6 +352,36 @@ def test_current_pipeline_preserves_real_callbacks(composed):
     text = modules['text']
     assert final['unit_0006.cpp'].count(text.HYMMNOS_BATCH + text.HYMMNOS_SPLIT) == 1
     report['status'] = 'PASS'
+
+
+def test_native_model_author_receipt_and_hooks_survive_texture_labels(composed):
+    modules, receipts, stages, report = composed
+    model = modules['native_model_author']
+    receipt = receipts['native_model_author']
+    assert set(receipt) == {'format', 'elf_sha256', 'units'}
+    assert receipt['format'] == model.FORMAT
+    assert receipt['elf_sha256'] == report['elf_sha256']
+    assert set(receipt['units']) == set(model.PINS)
+    final = stages['texture_label']
+    assert (final/model.RESULT).read_bytes() == (stages['native_model_author']/model.RESULT).read_bytes()
+    assert json.loads((final/'native_model_author-hooks-binding.json').read_text()) == receipt
+    assert receipts['texture_label']['input']['files'][model.RESULT] == sha(final/model.RESULT)
+    for name, transition in receipt['units'].items():
+        assert set(transition) == {'before', 'after'}
+        before = (stages['authored_effect']/name).read_bytes()
+        after = (stages['native_model_author']/name).read_bytes()
+        assert transition == {'before': hashlib.sha256(before).hexdigest(),
+                              'after': hashlib.sha256(after).hexdigest()}
+        assert model.transform(name, before) == after
+        assert (final/name).read_bytes() == after
+        text = after.decode('ascii')
+        assert text.count(model.INCLUDE) == 1
+        for pc, call in model.SITES[name].items():
+            hook = f'    ps2::at1_native_model_ingress::{call}(c);\n'
+            anchor = model.ANCHOR if pc is None else model.label(pc)
+            expected = hook+anchor if pc is None else anchor+hook
+            assert text.count(expected) == 1
+    report['native_model_author_successor_preservation'] = 'PASS'
 
 
 def test_fmv_stage_authenticates_and_preserves_the_complete_production_unit(composed):
@@ -380,9 +411,17 @@ def test_fmv_stage_authenticates_and_preserves_the_complete_production_unit(comp
         stripped = stripped.replace(label + call, label, 1)
     assert stripped == prior
     assert final.count('L_0014D554:\n    ps2::gs::at1_fmv::ready(c);\n' + wide.MOVIE_CALL) == 1
-    assert model.inverse(final, unit) == fmv_source
+    # The later native model author adds source ingress ahead of the retained
+    # lifetime hooks. Check that exact transition before undoing resource hooks.
+    native_model = modules['native_model_author']
+    before_native = (stages['authored_effect']/unit).read_text()
+    assert native_model.transform(unit, before_native.encode('ascii')).decode('ascii') == final
+    assert model.inverse(before_native, unit) == fmv_source
     for pc, hook in model.SITES[unit].items():
-        assert final.count(f'L_{pc:08X}:\n    ps2::at1_model_resource_hooks::{hook}(c);\n') == 1
+        ingress = native_model.SITES[unit][pc]
+        assert final.count(f'L_{pc:08X}:\n'
+                           f'    ps2::at1_native_model_ingress::{ingress}(c);\n'
+                           f'    ps2::at1_model_resource_hooks::{hook}(c);\n') == 1
     runtime = ROOT/'upstream/runtime'
     headers = importlib.import_module('build_windows').game_inputs(stages['texture_label'], runtime)['runtime_headers']
     for name in ('runtime/include/at1_fmv_hooks.hpp', 'runtime/include/at1_fmv_frame.hpp'):

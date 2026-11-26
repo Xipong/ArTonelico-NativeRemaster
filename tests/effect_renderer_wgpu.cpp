@@ -84,7 +84,9 @@ void __wrap_wgpuQueueWriteTexture(WGPUQueue q, const WGPUTexelCopyTextureInfo *d
 
 namespace {
 constexpr unsigned side=8;
-constexpr auto pipeline_count=2*static_cast<unsigned>(gpu::Paint::count); // each blend with and without depth writes
+// Every supported comparison/write policy is warmed before the first draw.
+constexpr auto pipeline_count=2*(1+static_cast<unsigned>(gpu::DepthCompare::near))*
+    static_cast<unsigned>(gpu::Paint::count);
 using Pixel = at1::hse_source::Pixel;
 constexpr Pixel red{255,0,0,255};
 struct Texture {

@@ -173,6 +173,97 @@ def compile_contract(native, runtime, generated):
             'cmake_cache': bound(native / 'CMakeCache.txt'), 'ninja_plan': bound(native / 'build.ninja')}
 
 
+def instrument_sources(build, source, runtime, raw, elf, obj, out, native, *, completed=None):
+    """Rebuild the mandatory producer chain and retain its authenticated inputs.
+
+    Snapshot bindings are published only after the last transform. Inserting
+    them into an intermediate tree changes the next producer's input identity.
+    The final tree and its hooks use the same receipt/sidecar contract as the
+    ordinary Windows builder, including the authored effect and HiP stages.
+    """
+    if native.get('build_profile') != 'at1-native-pc-v1' or native.get('elf_sha256') != sha(elf):
+        raise ValueError('SOURCE transforms require the bound native PC profile')
+    api_stages = {'fastboot', 'dialogue_pointer', 'pointer', 'recipe_pointer',
+                  'menu_keyboard', 'battle_pointer', 'save_backgrounds'}
+    prior, sidecars = raw, {}
+    for mode, receipt_name in build.NATIVE_TRANSFORMS:
+        script = source / ('tools/instrument_' + mode + '_units.py')
+        destination = obj / ('generated-' + mode)
+        hooks = {'script': {'path': str(script), **bound(script)},
+                 'interpreter': {'path': sys.executable, **bound(sys.executable)},
+                 'raw_generated': str(prior), 'raw_inputs': build.game_inputs(prior, runtime)}
+        log = None
+        if mode in api_stages:
+            options = {'desktop_modal': True} if mode in ('pointer', 'recipe_pointer') else {}
+            receipt = build.apply_api_transform(script, prior, destination, elf, **options)
+            (out / (mode + '-transform.json')).write_text(json.dumps(receipt, indent=2) + '\n')
+            target = destination / receipt_name
+            if target.exists():
+                if json.loads(target.read_text()) != receipt:
+                    raise ValueError(mode + ' instrumenter receipt/return mismatch')
+            else:
+                with target.open('x', encoding='utf-8') as stream:
+                    json.dump(receipt, stream, indent=2)
+                    stream.write('\n')
+            hooks['execution'] = ('instrument(source, destination, elf, desktop_modal=True)'
+                                  if options else 'instrument(source, destination, elf)')
+            if mode in ('pointer', 'recipe_pointer', 'menu_keyboard'):
+                build.validate_pointer_sources(runtime, receipt, mode=mode)
+        else:
+            binding = out / (mode + '-hooks-binding.json')
+            log = out / ('transform-' + mode + '.log')
+            with log.open('wb') as stream:
+                for operation in ('snapshot', 'apply'):
+                    command = [sys.executable, str(script), operation, '--input', str(prior),
+                               '--elf', str(elf), '--binding', str(binding)]
+                    if operation == 'apply':
+                        command += ['--output', str(destination)]
+                    subprocess.run(command, cwd=source, stdout=stream, stderr=subprocess.STDOUT, check=True)
+            sidecars[mode] = binding
+            hooks['binding'] = {'path': str(binding), **bound(binding)}
+            hooks['execution'] = 'snapshot/apply --input --elf --binding'
+        receipt_path = destination / receipt_name
+        hooks['receipt'] = {'path': str(receipt_path), **bound(receipt_path)}
+        with receipt_path.open('rb') as src, (out / receipt_name).open('xb') as dst:
+            shutil.copyfileobj(src, dst)
+        if mode == 'authored_effect':
+            hooks['asset_instrumenter'] = bound(source / 'tools/instrument_effect_asset_units.py')
+        if mode == 'ui_text':
+            hooks['source_profile'] = build.ui_source_profile(source)
+        if mode == 'texture_label':
+            mappings = {**build.TEXTURE_LABEL_NATIVE_SOURCES,
+                        'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp'}
+            hooks['source_files'] = build.texture_label_source_files(source)
+            hooks['staged_module_sources'] = {
+                mirror: native['canonical_native_sources'][name] for name, mirror in mappings.items()}
+        native[mode + '_hooks'] = hooks
+        prior = destination
+        if completed:
+            completed(mode, hooks, log)
+    # Recheck the retained binding before copying it. The destination is fresh;
+    # an existing sidecar is a conflicting producer inventory, never reusable.
+    for mode, binding in sidecars.items():
+        hooks = native[mode + '_hooks']
+        expected = {key: value for key, value in hooks['binding'].items() if key != 'path'}
+        if bound(binding) != expected:
+            raise ValueError(mode + ' snapshot binding changed during composition')
+        selected = prior / binding.name
+        with binding.open('rb') as src, selected.open('xb') as dst:
+            shutil.copyfileobj(src, dst)
+        if bound(selected) != expected:
+            raise ValueError(mode + ' selected binding copy drift')
+        hooks['binding']['path'] = str(selected)
+    for mode, receipt_name in build.NATIVE_TRANSFORMS:
+        hooks = native[mode + '_hooks']
+        selected = prior / receipt_name
+        expected = {key: value for key, value in hooks['receipt'].items() if key != 'path'}
+        if bound(selected) != expected:
+            raise ValueError(mode + ' producer receipt changed in a successor')
+        hooks['receipt']['path'] = str(selected)
+    build.validate_transform_inputs(native, runtime)
+    return prior
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source-archive', type=Path, required=True, help='current SOURCE ZIP to verify and rebuild without Git')
@@ -295,58 +386,24 @@ def main():
         if count != args.expected_units:
             raise ValueError(f'generated unit count {count}, expected {args.expected_units}')
         report['fresh_generated_cpp'] = count
-        prior = raw
         report['instrumentation_stages'] = [mode for mode, _ in build.NATIVE_TRANSFORMS]
         slice_native = {'canonical_native_sources': report['validated_native_sources'],
                         'resource_manifest': build.resource_manifest_binding(source),
-                        'elf_sha256': sha(args.elf)}
-        for mode, receipt_name in build.NATIVE_TRANSFORMS:
-            script = source / ('tools/instrument_' + mode + '_units.py')
-            destination = obj / ('generated-' + mode)
-            raw_inputs = build.game_inputs(prior, runtime)
-            if mode in ('text', 'widescreen', 'ui_text', 'name_text', 'resource', 'audio', 'texture_label'):
-                binding = out / (mode + '-input.json')
-                log = out / ('transform-' + mode + '.log')
+                        'elf_sha256': sha(args.elf), 'build_profile': 'at1-native-pc-v1'}
+
+        def completed_transform(mode, hooks, log):
+            if log is not None:
                 logs.append(log)
-                with log.open('wb') as stream:
-                    for operation in ('snapshot', 'apply'):
-                        command = [sys.executable, str(script), operation, '--input', str(prior),
-                                   '--elf', str(args.elf), '--binding', str(binding)]
-                        if operation == 'apply':
-                            command += ['--output', str(destination)]
-                        subprocess.run(command, cwd=source, stdout=stream, stderr=subprocess.STDOUT, check=True)
-            else:
-                receipt = build.apply_api_transform(script, prior, destination, args.elf,
-                          **({'desktop_modal': True} if mode in ('pointer', 'recipe_pointer') else {}))
-                (out / (mode + '-transform.json')).write_text(json.dumps(receipt, indent=2) + '\n')
-                target = destination / receipt_name
-                if target.exists():
-                    if json.loads(target.read_text()) != receipt:
-                        raise ValueError(mode + ' instrumenter receipt/return mismatch')
-                else:
-                    with target.open('x', encoding='utf-8') as stream:
-                        json.dump(receipt, stream, indent=2)
-                        stream.write('\n')
-                if mode in ('pointer', 'recipe_pointer', 'menu_keyboard'):
-                    build.validate_pointer_sources(runtime, receipt, mode=mode)
-            if mode in build.SLICE_RECEIPTS:
-                slice_native[mode+'_hooks'] = {'script': bound(script), 'raw_inputs': raw_inputs,
-                    'receipt': bound(destination/build.SLICE_RECEIPTS[mode])}
-            if mode in ('text', 'ui_text', 'name_text'):
-                slice_native[mode+'_hooks'] = {}
-            if mode == 'texture_label':
-                mappings = {**build.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp'}
-                slice_native['texture_label_hooks'] = {
-                    'script': bound(script), 'raw_inputs': raw_inputs,
-                    'receipt': bound(destination/build.TEXTURE_LABEL_RECEIPT),
-                    'source_files': build.texture_label_source_files(source),
-                    'staged_module_sources': {mirror: slice_native['canonical_native_sources'][name]
-                                              for name, mirror in mappings.items()}}
-            report['stages'].append({'name': 'transform-' + mode, 'status': 'passed', 'script': bound(script)})
+            report[mode + '_hooks'] = hooks
+            report['stages'].append({'name': 'transform-' + mode, 'status': 'passed',
+                                     'script': hooks['script'], 'receipt': hooks['receipt']})
             save()
             print('PASS transform-' + mode, flush=True)
-            prior = destination
-        report['texture_label_hooks'] = build.validate_texture_label_receipt(prior, runtime, slice_native, source)
+
+        prior = instrument_sources(build, source, runtime, raw, args.elf, obj, out, slice_native,
+                                   completed=completed_transform)
+        report['ui_source_profile'] = build.validate_ui_profile_receipt(prior, slice_native, source)
+        report['texture_label_validation'] = build.validate_texture_label_receipt(prior, runtime, slice_native, source)
         report['native_slices'] = build.validate_slice_receipts(prior, runtime, slice_native, source)
         native = obj / 'n'
         report['compiled_game_inputs'] = build.game_inputs(prior, runtime)
@@ -355,6 +412,7 @@ def main():
         report['compile_contract'] = compile_contract(native, runtime, prior)
         if build.game_inputs(prior, runtime) != report['compiled_game_inputs']:
             raise ValueError('generated/header compile inputs changed during build')
+        build.validate_transform_inputs(slice_native, runtime)
         if inventory(source) != frozen_inputs or sha(args.elf) != ELF_SHA:
             raise ValueError('source/ELF changed during build')
         for path, wanted in report['toolchain'].items():
@@ -378,7 +436,7 @@ def main():
         if native_lock is not None:
             native_lock.close()
         report['elapsed_seconds'] = round(time.monotonic() - started, 3)
-        for log in logs:
+        for log in sorted(set(logs) | set(out.glob('transform-*.log'))):
             if log.exists():
                 # Keep evidence bounded even when compiler diagnostics are large.
                 with log.open('rb') as stream:
@@ -386,9 +444,14 @@ def main():
                     tail = stream.read()
                 log.with_suffix('.tail.txt').write_bytes(tail)
         save()
+        producer_evidence = {
+            Path(record[field]['path']).name: {k: v for k, v in record[field].items() if k != 'path'}
+            for key, record in report.items() if key.endswith('_hooks') and isinstance(record, dict)
+            for field in ('receipt', 'binding') if isinstance(record.get(field), dict) and 'path' in record[field]}
         with zipfile.ZipFile(out / 'source-verification.zip', 'w', zipfile.ZIP_DEFLATED) as evidence:
             selected = [out / 'source-verification.json', out / 'frozen-source-hashes.json',
-                        *out.glob('*.tail.txt'), *out.glob('*-input.json'), *out.glob('*-transform.json')]
+                        *out.glob('*.tail.txt'), *out.glob('*-input.json'), *out.glob('*-transform.json'),
+                        *(out / name for name in producer_evidence)]
             if (out / 'fresh-native').exists():
                 selected += list((out / 'fresh-native').iterdir())
             for path in selected:
@@ -399,6 +462,10 @@ def main():
                 raise RuntimeError('evidence ZIP CRC mismatch')
             if json.loads(evidence.read('source-verification.json')) != report:
                 raise RuntimeError('evidence receipt readback mismatch')
+            for name, wanted in producer_evidence.items():
+                data = evidence.read(name)
+                if {'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()} != wanted:
+                    raise RuntimeError('evidence producer readback mismatch: ' + name)
             for name, wanted in report.get('fresh_payload', {}).items():
                 data = evidence.read('fresh-native/' + name)
                 if {'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()} != wanted:

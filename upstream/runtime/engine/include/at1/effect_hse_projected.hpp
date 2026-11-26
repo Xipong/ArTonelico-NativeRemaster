@@ -38,7 +38,7 @@ inline std::optional<HsePartGeometry> projected_hse_part(const hse_source::Pose 
     const auto uv=[](unsigned first,unsigned size,bool flip) {
         // The projected writer adds one complete atlas period to both
         // reverse endpoints. Remove that common period before passing the
-        // authored interval to the native clamped atlas sampler.
+        // authored interval to the native repeating atlas sampler.
         return flip ? std::array<std::int32_t,2>{int((first+size-1)*16),int(first*16)} :
                       std::array<std::int32_t,2>{int(first*16),int((first+size)*16)};
     };
@@ -120,9 +120,16 @@ inline bool append_projected_hse(model::Group &group,const Actor &actor,Source &
             auto image=source.image(source.resources,part.image);
             if (!image || image->indices.size()!=hse_source::IndexedImage::width*hse_source::IndexedImage::height)
                 return false;
-            group.images.push_back({part.image,std::move(image)});
+            model::Image resource{part.image,std::move(image)};
+            resource.linear=source.linear;
+            resource.address=model::Image::Address::repeat;
+            resource.sampling=model::Image::Sampling::straight_coverage;
+            resource.precision=model::Image::Precision::rgb5;
+            group.images.push_back(std::move(resource));
         }
         auto paint=*material;
+        paint.blend=paint.blend==model::Material::Blend::additive ?
+            model::Material::Blend::additive_replace_alpha : model::Material::Blend::source_over_replace_alpha;
         paint.tint[3]=(unsigned(actor.material.rgba[3])*(128-((part.flags&1023)>>3))/128)/128.f;
         if (!paint.valid()) return false;
         model::ImageQuad draw{0,part.image,{},paint,scissor};

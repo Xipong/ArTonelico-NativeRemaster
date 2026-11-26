@@ -20,15 +20,30 @@ struct Vertex {
 
 enum class Paint : unsigned { solid, source_over, additive, modulated_add_rgb, subtractive_rgb,
     coverage_source_over_rgb, source_over_replace_alpha, nonzero_source_over_rgb,
-    surface_source_over, surface_additive, count };
+    surface_source_over, surface_additive, additive_replace_alpha,
+    surface_source_over_replace_alpha, surface_additive_replace_alpha,
+    ordered_image, ordered_surface, ordered_image_rgb, ordered_surface_rgb,
+    ordered_image_alpha128, ordered_surface_alpha128, count };
+constexpr bool ordered_composition(Paint paint) noexcept {
+    return paint==Paint::ordered_image || paint==Paint::ordered_surface ||
+        paint==Paint::ordered_image_rgb || paint==Paint::ordered_surface_rgb ||
+        paint==Paint::ordered_image_alpha128 || paint==Paint::ordered_surface_alpha128;
+}
+constexpr bool surface_composition(Paint paint) noexcept {
+    return paint==Paint::surface_source_over || paint==Paint::surface_additive ||
+        paint==Paint::surface_source_over_replace_alpha || paint==Paint::surface_additive_replace_alpha;
+}
 constexpr bool samples_straight(Paint paint) noexcept {
     return paint==Paint::modulated_add_rgb || paint==Paint::subtractive_rgb;
 }
 constexpr bool reads_backdrop(Paint paint) noexcept {
-    return paint==Paint::coverage_source_over_rgb || paint==Paint::nonzero_source_over_rgb;
+    return paint==Paint::coverage_source_over_rgb || paint==Paint::nonzero_source_over_rgb || ordered_composition(paint);
 }
 constexpr bool samples_surface(Paint paint) noexcept {
-    return reads_backdrop(paint) || paint==Paint::surface_source_over || paint==Paint::surface_additive;
+    return paint==Paint::coverage_source_over_rgb || paint==Paint::nonzero_source_over_rgb ||
+        paint==Paint::surface_source_over || paint==Paint::surface_additive ||
+        paint==Paint::surface_source_over_replace_alpha || paint==Paint::surface_additive_replace_alpha ||
+        paint==Paint::ordered_surface || paint==Paint::ordered_surface_rgb || paint==Paint::ordered_surface_alpha128;
 }
 enum class NearDepth { small, large };
 enum class Interpolation { disabled, enabled };
@@ -44,6 +59,10 @@ struct AlphaTest {
     bool operator==(const AlphaTest &) const = default;
 };
 enum class DepthWrite : std::uint8_t { paint_default, disabled, enabled };
+enum class DestinationAlpha : std::uint8_t { always, zero, one };
+enum class ColorEncoding : std::uint8_t { rgba8, rgb5a1 };
+enum class CompositeBlend : std::uint8_t { source_over, additive, source_over_replace_alpha, additive_replace_alpha };
+enum class DepthCompare : std::uint8_t { near_equal, always, never, near };
 struct MaterialPolicy {
     AlphaTest alpha{};
     // Does not change the depth comparison or the blend equation. The default
@@ -52,8 +71,17 @@ struct MaterialPolicy {
     // Strength of the RGB-only blend on straight color, in 1/256 units.
     // 256 is neutral. It does not change alpha or the destination write mask.
     std::uint16_t rgb_weight = 256;
+    DestinationAlpha destination_alpha{};
+    ColorEncoding encoding{};
+    CompositeBlend composite_blend{};
+    bool binary_coverage{};
+    bool straight_coverage{};
+    bool linear{},repeat{};
+    DepthCompare depth_compare{};
     constexpr bool valid() const noexcept {
-        return alpha.compare <= AlphaCompare::not_equal && depth_write <= DepthWrite::enabled && rgb_weight<=256;
+        return alpha.compare <= AlphaCompare::not_equal && depth_write <= DepthWrite::enabled && rgb_weight<=256 &&
+            destination_alpha<=DestinationAlpha::one && encoding<=ColorEncoding::rgb5a1 &&
+            composite_blend<=CompositeBlend::additive_replace_alpha && depth_compare<=DepthCompare::near;
     }
     bool operator==(const MaterialPolicy &) const = default;
 };
@@ -95,7 +123,7 @@ public:
     bool init(WGPUDevice device, NearDepth depth = NearDepth::small,
               Interpolation interpolation = Interpolation::disabled);
     void reset();
-    WGPUBindGroup create_material(WGPUDevice device,WGPUTextureView texture,bool linear) const;
+    WGPUBindGroup create_material(WGPUDevice device,WGPUTextureView texture,bool linear,bool repeat=false) const;
     bool encode(WGPUCommandEncoder encoder, const Pass &pass, WGPUBuffer vertices,
                 std::uint32_t vertex_count, std::span<const Draw> ordered_draws) const;
     // Compose transient surfaces and their consumers in one command encoder.
@@ -124,7 +152,7 @@ private:
         WGPUBindGroup material{};
         WGPUBindGroup backdrop{};
     };
-    using Pipelines = std::array<std::array<WGPURenderPipeline,2>,static_cast<unsigned>(Paint::count)>;
+    using Pipelines = std::array<std::array<WGPURenderPipeline,8>,static_cast<unsigned>(Paint::count)>;
     bool supports_interpolation() const noexcept { return interpolated_[0][0] != nullptr; }
     using Clip = std::array<std::uint32_t,4>;
     bool encode_interpolated(WGPUCommandEncoder, const Pass &, WGPUBuffer previous, WGPUBuffer current,
@@ -143,7 +171,7 @@ private:
                       std::span<const Draw>, DrawState &, std::span<const Clip> = {}) const;
     WGPUBindGroupLayout materials_{};
     NearDepth depth_ = NearDepth::small;
-    std::array<WGPUSampler,2> samplers_{};
+    std::array<WGPUSampler,4> samplers_{};
     Pipelines pipelines_{}, interpolated_{};
 };
 
@@ -153,16 +181,19 @@ private:
 // object, never a write to a texture referenced by prior queued work.
 class ImageMaterial {
 public:
-    enum class Encoding { premultiply, preserve_straight };
+    enum class Encoding { premultiply, preserve_straight, preserve_coverage };
     ImageMaterial() = default;
     ~ImageMaterial();
     ImageMaterial(const ImageMaterial &) = delete;
     ImageMaterial &operator=(const ImageMaterial &) = delete;
     bool upload(const Painter &painter, WGPUDevice device, WGPUQueue queue,
                 std::uint32_t width, std::uint32_t height,
-                std::span<const std::byte> rgba, bool linear,Encoding encoding=Encoding::premultiply);
+                std::span<const std::byte> rgba, bool linear,Encoding encoding=Encoding::premultiply,bool repeat=false);
     WGPUBindGroup group() const noexcept { return group_; }
     bool supports(Paint paint) const noexcept {
+        if (encoding_==Encoding::preserve_coverage)
+            return group_ && (paint==Paint::ordered_image || paint==Paint::ordered_image_rgb ||
+                              paint==Paint::ordered_image_alpha128);
         return group_ && paint<Paint::count && !samples_surface(paint) &&
             (encoding_==Encoding::preserve_straight)==samples_straight(paint);
     }

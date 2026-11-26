@@ -167,6 +167,9 @@ inline std::optional<model::SurfaceDraw> projected_plain(const PlainDraw &entry,
         // alpha byte is supplied by the scratch coverage, not vertex tint.
         material=model::Material{{1,1,1,a.material.rgba[3]/128.f},
             model::Material::Blend::coverage_source_over_rgb};
+    } else if (material) {
+        material->blend=material->blend==model::Material::Blend::additive ?
+            model::Material::Blend::additive_replace_alpha : model::Material::Blend::source_over_replace_alpha;
     }
     auto projector=effect_projection::Projector::prepare({a.flags,source.projection});
     if (!material || !projector) return {};
@@ -192,6 +195,8 @@ inline std::optional<model::SurfaceDraw> projected_plain(const PlainDraw &entry,
     draw.source=surface;
     draw.scissor=source.scissor;
     draw.material=*material;
+    draw.linear=source.linear;
+    draw.address=model::Image::Address::repeat;
     // The source adds 360 in a 32-bit register before signed remainder.
     const auto phase=std::bit_cast<std::int32_t>(std::bit_cast<std::uint32_t>(entry.phase)+360u)%360;
     if (!phase) {
@@ -233,11 +238,6 @@ inline bool append_hse(model::Group &group,const Actor &actor,const Source &sour
     if (actor.cel<0 || actor.material.alpha_test || !material || !source.pose || !source.image) return false;
     auto pose=source.pose(source.resources,actor);
     if (!pose) return false;
-    // Coverage composition is equivalent to the cleared CT16 surface only
-    // when every painted texel is opaque. Faded parts can quantize to clear
-    // in CT16 even while a native RGBA surface retains fractional coverage.
-    if (std::ranges::any_of(pose->parts,
-        [](const auto &part){ return ((part.flags&1023)>>3)!=0; })) return false;
     const auto origin=bit(actor.flags,4) ? hse_geometry::Origin{actor.x,actor.y} :
         hse_geometry::origin_2d(actor.x,actor.y);
     const hse_geometry::Transform transform{origin,actor.sx,actor.sy,actor.rotation,
@@ -246,9 +246,15 @@ inline bool append_hse(model::Group &group,const Actor &actor,const Source &sour
         if (std::ranges::find(group.images,part.image,&model::Image::ordinal)!=group.images.end()) continue;
         auto image=source.image(source.resources,part.image);
         if (!image || image->indices.size()!=hse_source::IndexedImage::width*hse_source::IndexedImage::height) return false;
-        group.images.push_back({part.image,std::move(image)});
+        model::Image resource{part.image,std::move(image)};
+        resource.linear=source.linear;
+        resource.address=model::Image::Address::repeat;
+        resource.sampling=model::Image::Sampling::straight_coverage;
+        resource.precision=model::Image::Precision::rgb5;
+        group.images.push_back(std::move(resource));
     }
     material->blend=model::Material::Blend::source_over_replace_alpha;
+    material->depth_compare=model::Material::DepthCompare::always;
     group.passes.emplace_back(model::HseDraw{target,std::move(*pose),
         transform,
         actor.z,*material,actor.color_mask,{}});
@@ -259,13 +265,14 @@ inline std::optional<model::Group> compile_plain_plan(const PlainRecipe &plan,co
                                                       ProjectionBatch *replay) {
     if (!source.scene_output || !source.scene.width || !source.scene.height) return {};
     model::Group group;
-    group.surfaces.push_back({source.scene});
+    group.surfaces.push_back({source.scene,source.scene_encoding});
     auto cursor=source;
+    cursor.linear=source.linear || plan.dispatcher_bracket;
     for (const auto *gen:{&plan.leading,&plan.middle,&plan.trailing}) {
         model::SurfaceId id{};
         if (gen->paint) {
             id=static_cast<model::SurfaceId>(group.surfaces.size());
-            group.surfaces.push_back({{1920*16,1920*16,256,256}});
+            group.surfaces.push_back({{1920*16,1920*16,256,256},model::Surface::Encoding::rgb5a1});
             group.passes.emplace_back(model::Clear{id,{}});
             if (!append_hse(group,*gen->paint,cursor,id)) return {};
         }

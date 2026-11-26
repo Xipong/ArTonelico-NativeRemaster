@@ -12,6 +12,10 @@
 #include "at1_scene_provenance.hpp"
 #include "at1_scene_capture.hpp"
 #include "at1_model_transport.hpp"
+#ifdef AT1_NATIVE_MODEL_CUTOVER
+#include "gs/native_model_ordered.hpp"
+#include "gs/authored_scene.hpp"
+#endif
 #include "at1_new_game_transition.hpp"
 #include "at1_hse_dma_hooks.hpp"
 #include "gs/hse_pose_shadow.hpp"
@@ -99,6 +103,13 @@ std::uint8_t *target(std::uint32_t address) {
 }
 
 void model_marker(std::optional<at1::model_transport::Marker> m);
+#ifdef AT1_NATIVE_MODEL_CUTOVER
+void native_model_marker(std::optional<gs::native_model_ordered::Marker> m) {
+    if (!m) return;
+    if (!gs::queue::vu_active() && (!vif::native_model_boundary() || !gif::native_ui_transfer_ready())) m->blocked=1;
+    gs::queue::post(gs::queue::kNativeModel,0,0,&*m,sizeof *m);
+}
+#endif
 
 void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     if (!qwc) return;
@@ -115,6 +126,9 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     switch (ch) {
     case 0: vif::transfer(0, data, qwc); break;
     case 1:
+#ifdef AT1_NATIVE_MODEL_CUTOVER
+        native_model_marker(gs::native_model_ordered::sender.payload(address,{data,bytes}));
+#endif
         if(at1::model_transport::sender.running()) model_marker(at1::model_transport::sender.payload(address,{data,bytes}));
         if (qwc == 7 && (g_ch[1].chcr & 0xdu) == 1u) {
             const auto slice = gs::at1_new_game_transition::SetupDma::current({data,bytes});
@@ -242,6 +256,9 @@ void finish(int ch) {
     c.chcr &= ~0x100u;
     if (ch == 1) {
         gif::vif1_idle(); // Worker flushes deferred MSCAL before the following end.
+#ifdef AT1_NATIVE_MODEL_CUTOVER
+        native_model_marker(gs::native_model_ordered::sender.cancel());
+#endif
         if(at1::model_transport::sender.pending()) model_marker(at1::model_transport::sender.finish());
     }
     hw::dmac_raise(static_cast<unsigned>(ch));
@@ -378,6 +395,18 @@ void run_chain(int ch) {
             return;
         }
         const std::uint8_t *tagp = source(c.tadr);
+#ifdef AT1_NATIVE_MODEL_CUTOVER
+        if (ch==1) {
+            gs::native_model_ordered::Tag actual{c.tadr,{}};
+            std::memcpy(actual.words.data(),tagp,16);
+            native_model_marker(gs::native_model_ordered::sender.tag(actual,c.chcr,mfifo,
+                gs::authored_scene::source_stamp(frame_count()),[](gs::native_model_ordered::Marker m) noexcept {
+                    if (!gs::queue::active()) return false;
+                    if (!gs::queue::vu_active() && (!vif::native_model_boundary() || !gif::native_ui_transfer_ready())) m.blocked=1;
+                    return gs::queue::outbox().try_post(gs::queue::kNativeModel,0,0,&m,sizeof m);
+                }));
+        }
+#endif
         if (ch==1 && at1::model_transport::sender.running()) {
             at1::model_transport::Tag owned{}; owned.address=c.tadr;
             std::memcpy(owned.words.data(),tagp,16);
@@ -458,6 +487,9 @@ void run_chain(int ch) {
             deliver(ch, data, qwc);
             c.madr = data + qwc * 16;
         }
+#ifdef AT1_NATIVE_MODEL_CUTOVER
+        if (ch==1) native_model_marker(gs::native_model_ordered::sender.after_tag());
+#endif
         if (vif_stalled(ch)) {
             pause(ch, end || (tie && irq));
             return;
@@ -584,6 +616,9 @@ std::size_t ipu_push_many(const std::uint8_t *qwords, std::size_t count) {
 }
 
 void reset() {
+#ifdef AT1_NATIVE_MODEL_CUTOVER
+    native_model_marker(gs::native_model_ordered::sender.reset());
+#endif
     model_marker(at1::model_transport::sender.cancel());
     scratch_revision::invalidate();
     atlas_dma::reset_epoch();
@@ -670,6 +705,9 @@ void write(std::uint32_t a, std::uint32_t v) {
             const bool was = c.chcr & 0x100u;
             c.chcr = v;
             if (!(v & 0x100u)) {
+#ifdef AT1_NATIVE_MODEL_CUTOVER
+                if(ch==1) native_model_marker(gs::native_model_ordered::sender.cancel());
+#endif
                 if(ch==1) model_marker(at1::model_transport::sender.cancel());
                 c.paused = false;
                 g_start_pending &= ~(1u << ch);
@@ -709,6 +747,9 @@ void state(ps2::state::Stream &s) {
     s.pod(g_stadr);
     s.pod(g_enable);
     if (s.loading()) {
+#ifdef AT1_NATIVE_MODEL_CUTOVER
+        native_model_marker(gs::native_model_ordered::sender.reset());
+#endif
         model_marker(at1::model_transport::sender.cancel());
         const Channel &v = g_ch[1];
         g_mfifo_waiting = mfifo_vif1() && (v.chcr & 0x100u) && !v.paused && !v.qwc && ring(v.tadr) == ring(g_ch[8].madr);

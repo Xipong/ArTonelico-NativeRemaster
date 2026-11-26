@@ -25,6 +25,9 @@
 #include "queue.hpp"
 #include "authored_scene.hpp"
 #include "battle_particle_ordered.hpp"
+#ifdef AT1_NATIVE_MODEL_CUTOVER
+#include "native_model_ordered.hpp"
+#endif
 #include "../hw.hpp"
 #include "../kernel.hpp"
 #ifdef PS2_GPU
@@ -1230,6 +1233,9 @@ void init() { init_for_window(nullptr); }
 
 bool qmap_side_only_ready() {
     return native_sprite_ready() && !g_title_capture.id && !at1::model_transport::receiver.active()
+#ifdef AT1_NATIVE_MODEL_CUTOVER
+        && !native_model_ordered::capture.active()
+#endif
 #ifdef PS2_GPU
         && !g_new_game_scratch.image && !g_new_game_band.id && !g_new_game_pair_capture &&
         !g_new_game_capture.id && !g_fmv_capture.id
@@ -2785,6 +2791,44 @@ static void render_battle_particle_gif(battle_particle_ordered::Trailer trailer,
     });
 }
 
+#ifdef AT1_NATIVE_MODEL_CUTOVER
+static void replay_native_model_packet(const native_model_ordered::Packet &packet) {
+    gif::render(packet.path,packet.bytes.data(),static_cast<unsigned>(packet.bytes.size()/16));
+}
+static bool native_model_boundary() {
+    return native_sprite_ready() && gif::native_ui_render_ready() && !g_state.count &&
+        !g_title_capture.id && !at1::model_transport::receiver.active()
+#ifdef PS2_GPU
+        && !g_new_game_band.id && !g_new_game_pair_capture && !g_new_game_capture.id && !g_fmv_capture.id &&
+        !g_new_game_scratch.image
+#endif
+        ;
+}
+static bool draw_native_model(const at1_native_model_direct::Draw &draw) {
+#ifdef PS2_GPU
+    if (!gpu_on() || !native_model_boundary() || draw.group.surfaces.size()!=1 ||
+        draw.group.images.size()!=1 || draw.group.passes.empty()) return false;
+    const auto &ctx=g_state.ctx[0];
+    const auto &clip=draw.group.surfaces[0].clip;
+    // This family has source alpha 128 and no texture/fog/DATE. CT24 has
+    // no destination-alpha channel. Z16S and near-equal match MeshDraw's
+    // exact raw-Z/65536 contract; ZMSK and all RGB lanes must be writable.
+    if ((ctx.frame>>24&63)!=PSMCT24 || (ctx.frame>>32&0xffffff) ||
+        (ctx.zbuf>>24&15)!=10 || (ctx.zbuf&(1ull<<32)) ||
+        (ctx.test&0x7c000)!=0x50000 || ((ctx.test&1) && (ctx.test>>1&7)!=1) ||
+        ((draw.mode&64) && (ctx.alpha&255)!=0x44) || (g_state.pabe&1) ||
+        !(g_state.colclamp&1) || (g_state.scanmsk&3) || (ctx.fba&1) ||
+        (ctx.scissor&0x07ff07ff07ff07ffull)!=
+            ((std::uint64_t(clip.width-1)<<16)|(std::uint64_t(clip.height-1)<<48)) ||
+        (ctx.xyoffset&0x0000ffff0000ffffull)!=
+            (std::uint64_t(clip.x16)|(std::uint64_t(clip.y16)<<32))) return false;
+    return gpu::draw_authored_scene_for_target(draw.group,ctx.frame,ctx.zbuf);
+#else
+    (void)draw; return false;
+#endif
+}
+#endif
+
 Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_present, double budget_ms) {
     queue::role() = queue::Role::Render;
 #ifdef PS2_GPU
@@ -2826,6 +2870,24 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             queue::render().pop(h);
             continue;
         }
+#ifdef AT1_NATIVE_MODEL_CUTOVER
+        if (h.type==queue::kNativeModel) {
+            native_model_ordered::Marker marker{};
+            if (h.bytes==sizeof marker) std::memcpy(&marker,payload,sizeof marker);
+            else marker.blocked=1;
+            native_model_ordered::capture.marker(marker,authored_scene::source_stamp(trace::g_frame),
+                native_model_boundary(),draw_native_model,replay_native_model_packet);
+            queue::render().pop(h);
+            continue;
+        }
+        if (native_model_ordered::capture.active()) {
+            if (h.type==queue::kGif && native_model_ordered::capture.packet(h.arg0,payload,h.arg1,h.bytes,
+                    replay_native_model_packet)) {
+                queue::render().pop(h); continue;
+            }
+            native_model_ordered::capture.cancel(replay_native_model_packet);
+        }
+#endif
 #ifdef PS2_GPU
         if (g_new_game_scratch.image && stage_new_game_scratch(h, payload)) {
             queue::render().pop(h);

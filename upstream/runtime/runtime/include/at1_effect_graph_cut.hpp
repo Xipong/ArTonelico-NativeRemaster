@@ -14,19 +14,21 @@ namespace ps2::at1_effect_graph_cut {
 // Source-bound authored-effect writer retirement. This is not a renderer admission
 // or a GIF filter. The caller owns the entire graph and the native stage.
 // Across a yield only an authenticated guest stack may recover ownership.
-enum class Author { wave, mode5, plain, layered };
+enum class Author { wave, mode5, plain, layered, external, offset };
 inline constexpr std::uint64_t observed_flags=0x6464445444460f80ULL;
 inline constexpr std::uint64_t wave_tag=0x60ab400000008001ULL, wave_regs=0xffffffffff535361ULL;
 inline constexpr std::uint64_t hse_sprite_regs=0xffffffffff434316ULL, hse_quad_regs=0xffffff4343434316ULL;
 inline constexpr std::uint64_t projected_hse_sprite_regs=0xffffffffff535316ULL;
 inline constexpr std::uint64_t projected_hse_quad_regs=0xffffff5353535316ULL;
 namespace detail {
-enum class Route { none, horizontal, vertical, mode5, plain, layered };
+enum class Route { none, horizontal, vertical, mode5, plain, layered, external, offset };
 [[nodiscard]] constexpr Author source_author(Route route) noexcept {
     switch (route) {
     case Route::mode5: return Author::mode5;
     case Route::plain: return Author::plain;
     case Route::layered: return Author::layered;
+    case Route::external: return Author::external;
+    case Route::offset: return Author::offset;
     default: return Author::wave;
     }
 }
@@ -54,6 +56,12 @@ enum class Route { none, horizontal, vertical, mode5, plain, layered };
     } else if (author==Author::layered) {
         if (::at1::effect_recipe::layered_mode(mode,ld32(effect+24)) && c.r[31].d[0]==0x17f234)
             route=Route::layered;
+    } else if (author==Author::external) {
+        if (::at1::effect_recipe::external_mode(mode) && (flags&0x100) && c.r[31].d[0]==0x17f26c)
+            route=Route::external;
+    } else if (author==Author::offset) {
+        if (::at1::effect_recipe::offset_mode(mode) && (flags&0x100) && c.r[31].d[0]==0x17f25c &&
+            ld64(0x94b530)==wave_tag && ld64(0x94b538)==wave_regs) route=Route::offset;
     } else if (::at1::effect_recipe::wave_mode(mode,ld32(effect+24)) && flags==observed_flags) {
         const bool vertical=::at1::effect_recipe::vertical_wave_mode(mode);
         if (c.r[5].d[0]==(vertical ? 0u : 1u)) route=vertical ? Route::vertical : Route::horizontal;
@@ -61,6 +69,8 @@ enum class Route { none, horizontal, vertical, mode5, plain, layered };
     if ((route==Route::plain || route==Route::layered) &&
         (ld64(0xa76e28)!=wave_tag || ld64(0xa76e30)!=0xa0aa400000008001ULL ||
          ld64(0xa76e38)!=projected_hse_quad_regs)) return Route::none;
+    if ((route==Route::external || route==Route::offset) &&
+        (ld64(0x94b540)!=wave_tag || ld64(0x94b548)!=wave_regs)) return Route::none;
     return route!=Route::none && ld64(0x992a50)==wave_tag && ld64(0x992a58)==wave_regs &&
         ld64(0xa76df0)==0x60bb400000008001ULL && ld64(0xa76df8)==0xa0ba400000008001ULL &&
         ld64(0xa76e00)==hse_quad_regs ? route : Route::none;
@@ -77,7 +87,9 @@ struct WaveCalls {
                     : WaveCalls{0x17c274,0x17b0c0,0x179d78,96};
 }
 
-struct WriterCounts { unsigned clear_xyz{}, hse_tags{}, wave_writes{}, projected_vertices{}, projection_misses{}; };
+struct WriterCounts {
+    unsigned clear_xyz{}, hse_tags{}, wave_writes{}, projected_vertices{}, projection_misses{}, fan_tags{}, overlay_tags{};
+};
 inline thread_local WriterCounts writers{};
 struct Continuation {
     const Cpu *cpu{};
@@ -109,6 +121,27 @@ inline void record(unsigned WriterCounts::*counter) noexcept {
     return ld64(sp+offset);
 }
 [[nodiscard]] inline std::uint64_t saved(const Cpu &c, unsigned offset) noexcept { return saved_at(c.r[29].w[0],offset); }
+[[nodiscard]] inline Route route() noexcept { return synchronous() ? armed : continuation.route; }
+
+// The two remaining HSE wrappers have distinct frames, allocations and
+// consumers. Require their complete source stack even without a yield: a
+// common painter or sprite writer called by another author cannot borrow
+// this native admission. No packet contents establish this ownership.
+[[nodiscard]] inline bool special_frame(const Cpu &c,unsigned child_bytes,Route expected) noexcept {
+    const auto &p=continuation;
+    const auto sp=c.r[29].w[0];
+    const bool external=expected==Route::external;
+    const auto bytes=external ? 64u : 224u;
+    if ((expected!=Route::external && expected!=Route::offset) || route()!=expected ||
+        (!synchronous() && !resume_dispatch) || p.cpu!=&c || p.route!=expected || !sp || (sp&15) ||
+        std::uint64_t(sp)+child_bytes+bytes+16!=p.root_sp ||
+        p.layout!=gs::authored_scene::layout.load(std::memory_order_acquire)) return false;
+    const auto wrapper=sp+child_bytes;
+    return saved_at(wrapper,external ? 48u : 200u)==(external ? 0x17f0b0u : 0x17f078u) &&
+        saved_at(wrapper,external ? 0u : 128u)==p.owner &&
+        saved_at(wrapper+bytes,0)==(external ? 0x17f26cu : 0x17f25cu) &&
+        saved_at(p.root_sp,8)==p.caller;
+}
 [[nodiscard]] inline bool resuming(const Cpu &c, unsigned child_bytes, bool middle) noexcept {
     const auto &p=continuation;
     const auto sp=c.r[29].w[0];
@@ -179,9 +212,9 @@ inline void finish(const Cpu &c, Author author=Author::wave) noexcept {
     auto &p=detail::continuation;
     if ((detail::synchronous() || detail::resume_dispatch) && p.cpu==&c && detail::source_author(p.route)==author && c.r[29].w[0]==p.root_sp &&
         c.r[16].d[0]==p.owner && detail::saved(c,8)==p.caller) {
-        if (p.frame) std::fprintf(stderr,"[authored-writer-complete] frame=%llu clear=%u hse=%u wave=%u resumes=%u projected_vertices=%u projection_misses=%u\n",
+        if (p.frame) std::fprintf(stderr,"[authored-writer-complete] frame=%llu clear=%u hse=%u wave=%u resumes=%u projected_vertices=%u projection_misses=%u fan=%u overlay=%u\n",
             static_cast<unsigned long long>(p.frame),p.proof.clear_xyz,p.proof.hse_tags,p.proof.wave_writes,p.resumes,
-            p.proof.projected_vertices,p.proof.projection_misses);
+            p.proof.projected_vertices,p.proof.projection_misses,p.proof.fan_tags,p.proof.overlay_tags);
         p={};
         detail::resume_dispatch=false;
     }
@@ -264,9 +297,23 @@ public:
 // The first clear tag (FRAME/ZBUF/TEST/SCISSOR) and the geometry tag's
 // PRIM and TEST stores stay identical; XYZ3 still updates the assembler.
 [[nodiscard]] inline std::uint64_t clear_address(const Cpu &c, std::uint64_t reg) noexcept {
-    if (c.r[31].d[0]!=0x17b324 || reg!=5) return reg;
+    if (reg!=5) return reg;
+    const auto route=detail::route();
+    if (route==detail::Route::external) {
+        const bool outer=c.r[31].d[0]==0x17b324 && detail::saved(c,88)==0x17aa60 &&
+            detail::special_frame(c,96,route);
+        const bool inner=c.r[31].d[0]==0x182fcc && detail::saved(c,88)==0x306f60 &&
+            detail::saved(c,96+32)==0x3066dc && detail::saved(c,96+48+136)==0x17aa6c &&
+            detail::special_frame(c,96+48+144,route);
+        if (!outer && !inner) return reg;
+    } else if (route==detail::Route::offset) {
+        if (c.r[31].d[0]!=0x17b324 || detail::saved(c,88)!=0x179fcc ||
+            !detail::special_frame(c,96,route)) return reg;
+    } else {
+    if (c.r[31].d[0]!=0x17b324) return reg;
     const auto paint=detail::saved(c,88);
     if (!detail::synchronous() && !((paint==0x17ad00 || paint==0x179b38) && detail::resuming(c,96,paint==0x179b38))) return reg;
+    }
     detail::record(&detail::WriterCounts::clear_xyz);
     return 13;
 }
@@ -276,8 +323,16 @@ public:
 // queue accounting, geometry and TEXA/TEST state. No projected HSE owner.
 [[nodiscard]] inline std::uint64_t hse_regs(const Cpu &c,std::uint64_t regs) noexcept {
     const auto caller=detail::saved(c,120);
+    const auto route=detail::route();
+    if (route==detail::Route::external) {
+        if (caller!=0x306f68 || detail::saved(c,144+32)!=0x3066dc ||
+            detail::saved(c,144+48+136)!=0x17aa6c || !detail::special_frame(c,144+48+144,route)) return regs;
+    } else if (route==detail::Route::offset) {
+        if (caller!=0x17a058 || !detail::special_frame(c,144,route)) return regs;
+    } else {
     if (caller!=0x17ad90 && caller!=0x179bc4 && caller!=0x17b00c && caller!=0x179a90) return regs;
     if (!detail::synchronous() && !detail::resuming(c,144,caller==0x179a90 || caller==0x179bc4)) return regs;
+    }
     if (regs==hse_sprite_regs) { detail::record(&detail::WriterCounts::hse_tags); return detail::no_kick(regs,6); }
     if (regs==hse_quad_regs) { detail::record(&detail::WriterCounts::hse_tags); return detail::no_kick(regs,10); }
     return regs;
@@ -316,7 +371,10 @@ public:
     const auto caller=detail::saved(c,104);
     const auto route=detail::synchronous() ? detail::armed : detail::continuation.route;
     if (route==detail::Route::none) return value;
-    if (route==detail::Route::plain || route==detail::Route::layered) {
+    if (route==detail::Route::external || route==detail::Route::offset) {
+        if (caller!=0x17b62c || detail::saved(c,112+96)!=(route==detail::Route::external ? 0x17ab14u : 0x17a2bcu) ||
+            !detail::special_frame(c,112+112,route)) return value;
+    } else if (route==detail::Route::plain || route==detail::Route::layered) {
         if (caller!=0x17b62c) return value;
         const auto paint=detail::saved(c,112+96);
         // Both the direct branch and the layered middle select plain sprite
@@ -349,6 +407,39 @@ public:
             static_cast<unsigned long long>(p.frame),cursor,static_cast<unsigned long long>(header),
             static_cast<unsigned long long>(descriptor));
     }
+    return value;
+}
+
+// 0x3068b4's UV/XYZ2 fan descriptor. The original projected vertex loop,
+// ordered radial updates, frame restores and point/context releases remain.
+[[nodiscard]] inline std::uint64_t external_regs(const Cpu &c,std::uint64_t regs) noexcept {
+    if (regs!=0x53 || detail::saved(c,136)!=0x17aa6c ||
+        c.r[21].d[0]!=std::uint64_t(detail::continuation.owner)+192 ||
+        !detail::special_frame(c,144,detail::Route::external)) return regs;
+    detail::record(&detail::WriterCounts::fan_tags);
+    return 0xd3;
+}
+
+// 0x111928 is shared by ordinary textured sprites. Only the offset owner's
+// DATE overlay has this caller, helper frame and dispatcher completion.
+[[nodiscard]] inline Reg128 offset_sprite_tag(const Cpu &c,Reg128 value) noexcept {
+    if (detail::saved(c,32)!=0x17a148 || !detail::special_frame(c,48,detail::Route::offset) ||
+        value.d[0]!=wave_tag || value.d[1]!=wave_regs) return value;
+    value.d[1]=detail::no_kick(wave_regs,6);
+    detail::record(&detail::WriterCounts::overlay_tags);
+    return value;
+}
+
+// The final surface consumer also has a screen-coordinate branch at
+// 0x111a4c. It retains its original payload and source helper epilogue.
+[[nodiscard]] inline Reg128 special_surface_tag(const Cpu &c,Reg128 value) noexcept {
+    const auto route=detail::route();
+    if ((route!=detail::Route::external && route!=detail::Route::offset) ||
+        detail::saved(c,40)!=0x17b6c0 ||
+        detail::saved(c,48+96)!=(route==detail::Route::external ? 0x17ab14u : 0x17a2bcu) ||
+        !detail::special_frame(c,48+112,route) || value.d[0]!=wave_tag || value.d[1]!=wave_regs) return value;
+    value.d[1]=detail::no_kick(wave_regs,6);
+    detail::record(&detail::WriterCounts::wave_writes);
     return value;
 }
 

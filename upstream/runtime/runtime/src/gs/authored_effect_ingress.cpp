@@ -27,6 +27,8 @@ template<Author SourceAuthor> bool stage(const Cpu &cpu) noexcept {
         if constexpr (SourceAuthor==Author::mode5) return bind_mode5(cpu,chart,assets::session(),&projection);
         else if constexpr (SourceAuthor==Author::plain) return bind_plain(cpu,chart,assets::session(),&projection);
         else if constexpr (SourceAuthor==Author::layered) return bind_layered(cpu,chart,assets::session(),&projection);
+        else if constexpr (SourceAuthor==Author::external) return bind_external(cpu,chart,assets::session(),&projection);
+        else if constexpr (SourceAuthor==Author::offset) return bind_offset(cpu,chart,assets::session(),&projection);
         else return bind_wave(cpu,chart,assets::session(),&projection);
     }();
     if (!bound.value) return false;
@@ -40,5 +42,7 @@ bool stage_wave(const Cpu &cpu) noexcept { return stage<Author::wave>(cpu); }
 bool stage_mode5(const Cpu &cpu) noexcept { return stage<Author::mode5>(cpu); }
 bool stage_plain(const Cpu &cpu) noexcept { return stage<Author::plain>(cpu); }
 bool stage_layered(const Cpu &cpu) noexcept { return stage<Author::layered>(cpu); }
+bool stage_external(const Cpu &cpu) noexcept { return stage<Author::external>(cpu); }
+bool stage_offset(const Cpu &cpu) noexcept { return stage<Author::offset>(cpu); }
 
 } // namespace ps2::at1_authored_effect_ingress

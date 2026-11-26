@@ -15,7 +15,7 @@ def add_plain_state_slices(units, body, emit, harness, f, e, hse):
     for author in ('plain','layered'):
         observed=observed.replace(f'ps2::at1_authored_effect_ingress::stage_{author}(c)',
             '(fixture_staged && (ps2::at1_effect_graph_cut::stage_guest(1),true))')
-    for author in ('wave','mode5'):
+    for author in ('wave','mode5','external','offset'):
         observed=observed.replace(f'ps2::at1_authored_effect_ingress::stage_{author}(c)','false')
     dispatcher=body(observed,0x17e110,0x17e5f0)+body(observed,0x17f0bc,0x17f2a4)
     entries=[(183,0x17f0bc),(150,0x17e110)]

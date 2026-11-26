@@ -1,4 +1,4 @@
-"""Bind the private HiP model observer to existing loader/relocator and Shape calls."""
+"""Bind native HiP ownership to the original loader and completed Shape CALL."""
 from argparse import ArgumentParser
 from hashlib import sha256
 import json
@@ -8,7 +8,7 @@ import shutil
 from instrument_native_model_author import ANCHOR, ELF_SHA
 
 RESULT = 'at1-native_model_author-instrumentation.json'
-FORMAT = 'at1-private-hip-author-v1'
+FORMAT = 'at1-source-hip-author-v2'
 INCLUDE = '#include "at1_native_model_ingress.hpp"\n'
 PINS = {
     'unit_0000.cpp': ((0x1003c0,0x1003f8,'676f4cdcb5cd6571c9d0129131e4e4f800c5fcd78eb09c4ca01a6f3af4a06cbd'),),
@@ -19,13 +19,17 @@ PINS = {
         (0x14fcac,0x14fccc,'cacc77592c6a501099d5588298e952189f7f5b49b71011269f87884f3d5d6ba6'),
         (0x14fda8,0x14fdd4,'249e2b96cbbf52e373bbd56dd45c37fcf1a775ebca408927c54be1cdd04d6c96'),
     ),
-    'unit_008D.cpp': ((0x337e84,0x337e98,'ba7546894efc70360c61e8448eb00b9c213ce8c3db69dab9a6c2153c058b477a'),),
+    'unit_008D.cpp': (
+        (0x337da0,0x337dc4,'4d666445972de5246ccfab7db0b27c25362f5b3cb37b5d219b6273eca59170f6'),
+        (0x337e84,0x337e98,'ba7546894efc70360c61e8448eb00b9c213ce8c3db69dab9a6c2153c058b477a'),
+        (0x337f2c,0x337f60,'3c507895b01bd1eb8f10d43a587ed5c7b72643aee4f6ff834746c8d43a2090ca'),
+    ),
 }
 SITES = {
     'unit_0000.cpp': {0x1003c0:'freed'},
     'unit_0013.cpp': {0x14efe4:'retire',0x14f0d4:'loaded',0x14f0e0:'relocated',0x14f4a0:'ready',
                       0x14fcac:'begin',0x14fcb4:'end',0x14fda8:'retire'},
-    'unit_008D.cpp': {None:'pre_vif'},
+    'unit_008D.cpp': {0x337da0:'shape_begin',None:'pre_vif',0x337f40:'shape_end'},
 }
 PRIOR = {0x14efe4:'reset_begin',0x14f0d4:'loaded',0x14f4a0:'ready',0x14fda8:'retire',0x1003c0:'freed'}
 

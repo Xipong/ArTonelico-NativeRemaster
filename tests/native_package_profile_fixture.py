@@ -101,9 +101,11 @@ def install(test, port, project, put, json_put):
     test.native_receipt['native_hd'] = test.hd_stamp()
     generated = test.root / 'synthetic native generated'
     authored = build.authored_instrumenter()
+    model = build.authored_instrumenter('native_model_author')
     wave_units = authored.units_for(authored.PRODUCTION)
     authored_binding = 'authored_effect-hooks-binding.json'
-    for name in sorted({'unit_0000.cpp', 'unit_0001.cpp', 'unit_0005.cpp', 'unit_0006.cpp'} | wave_units):
+    model_binding = 'native_model_author-hooks-binding.json'
+    for name in sorted({'unit_0000.cpp', 'unit_0001.cpp', 'unit_0005.cpp', 'unit_0006.cpp'} | wave_units | set(model.PINS)):
         put(generated, name, '// invented AOT; package integrity fixture only\n')
     test.native_receipt['generated'] = str(generated)
     canonical = test.native_receipt['canonical_native_sources']
@@ -160,6 +162,13 @@ def install(test, port, project, put, json_put):
                       'elf_sha256': port.RESOURCE_ELF_SHA, 'units': units}
             hooks['asset_instrumenter'] = port.binding(test.project / 'tools/instrument_effect_asset_units.py')
             hooks['binding'] = {'path': authored_binding, **port.binding(json_put(test.root, authored_binding, record))}
+        elif mode == 'native_model_author':
+            units = {}
+            for name in sorted(model.PINS):
+                path = put(generated, name, '// invented native model transform\n')
+                units[name] = {'before': inputs[name], 'after': port.digest(path)}
+            record = {'format': model.FORMAT, 'elf_sha256': port.RESOURCE_ELF_SHA, 'units': units}
+            hooks['binding'] = {'path': model_binding, **port.binding(json_put(test.root, model_binding, record))}
         elif mode == 'texture_label':
             modules = {**build.TEXTURE_LABEL_NATIVE_SOURCES,
                        'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp'}
@@ -177,7 +186,8 @@ def install(test, port, project, put, json_put):
         hooks['receipt'] = {'path': str(receipt), **port.binding(receipt)}
         test.native_receipt[mode + '_hooks'] = hooks
     # Sidecars follow the complete producer chain, never a successor's input.
-    (generated / authored_binding).write_bytes((test.root / authored_binding).read_bytes())
+    for name in (authored_binding, model_binding):
+        (generated / name).write_bytes((test.root / name).read_bytes())
     test.native_receipt['ui_source_profile'] = build.validate_ui_profile_receipt(generated, test.native_receipt, test.project)
     test.native_receipt['native_slices'] = build.validate_slice_receipts(generated, test.runtime, test.native_receipt, test.project)
     test.rebind_runtime_receipt()
@@ -200,13 +210,17 @@ def bind_invented_elf(test, port, elf_sha256, json_put):
     sources = build.texture_label_source_files(test.project)
     test.native_receipt['texture_label_hooks']['source_files'] = sources
     inputs = {p.name: port.digest(p) for p in generated.iterdir() if p.suffix in build.CPP_SUFFIXES}
-    authored = build.authored_instrumenter()
-    original = json.loads((generated / authored.RESULT).read_text())
-    inputs.update({name: change['before'] for name, change in original['units'].items()})
+    authors = ('authored_effect', 'native_model_author')
+    # Recover the input tree in reverse order before rebuilding each exact
+    # transition. A later source owner may change a unit already owned earlier.
+    for mode in reversed(authors):
+        author = build.authored_instrumenter(mode)
+        original = json.loads((generated / author.RESULT).read_text())
+        inputs.update({name: change['before'] for name, change in original['units'].items()})
     for mode, filename in build.NATIVE_TRANSFORMS:
         path = generated / filename
         record = json.loads(path.read_text())
-        if mode == 'authored_effect':
+        if mode in authors:
             record['elf_sha256'] = elf_sha256
         else:
             record['input'].update(elf_sha256=elf_sha256, files=dict(inputs))
@@ -219,7 +233,7 @@ def bind_invented_elf(test, port, elf_sha256, json_put):
         hooks['receipt'] = {'path': str(path), **port.binding(path)}
         hooks['raw_inputs'] = {'generated_files': {name: {'sha256': value} for name, value in inputs.items()
                                                  if Path(name).suffix in build.CPP_SUFFIXES}}
-        if mode == 'authored_effect':
+        if mode in authors:
             label = mode + '-hooks-binding.json'
             hooks['binding'] = {'path': label, **port.binding(json_put(generated, label, record))}
             inputs = build.authored_transition_units(inputs, record['units'])

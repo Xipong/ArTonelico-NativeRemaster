@@ -3,16 +3,27 @@
 // the candidate starts with the effect and actor snapshots before that work.
 static void equal_plain_group(const model::Group &candidate,const model::Group &reference) {
     assert(candidate.surfaces.size()==reference.surfaces.size());
-    for (std::size_t i=0;i<candidate.surfaces.size();++i)
+    for (std::size_t i=0;i<candidate.surfaces.size();++i) {
         assert(candidate.surfaces[i].clip==reference.surfaces[i].clip);
+        assert(candidate.surfaces[i].encoding==reference.surfaces[i].encoding);
+    }
     assert(candidate.images.size()==reference.images.size());
     for (std::size_t i=0;i<candidate.images.size();++i) {
         assert(candidate.images[i].ordinal==reference.images[i].ordinal);
         const auto &a=std::get<model::Image::Indexed>(candidate.images[i].pixels);
         const auto &b=std::get<model::Image::Indexed>(reference.images[i].pixels);
         assert(a && b && a->palette==b->palette && a->indices==b->indices);
-        assert(candidate.images[i].sampling==reference.images[i].sampling &&
-               candidate.images[i].linear==reference.images[i].linear);
+        if (candidate.images[i].sampling!=reference.images[i].sampling ||
+            candidate.images[i].linear!=reference.images[i].linear ||
+            candidate.images[i].address!=reference.images[i].address ||
+            candidate.images[i].precision!=reference.images[i].precision) {
+            const auto &a=candidate.images[i],&b=reference.images[i];
+            std::fprintf(stderr,"image policy mode=%u flags=%llx candidate=%u/%u/%u/%u reference=%u/%u/%u/%u\n",
+                ps2::ld32(0x18000+20),static_cast<unsigned long long>(ps2::ld64(0x18000+256)),
+                unsigned(a.sampling),unsigned(a.linear),unsigned(a.address),unsigned(a.precision),
+                unsigned(b.sampling),unsigned(b.linear),unsigned(b.address),unsigned(b.precision));
+            std::abort();
+        }
     }
     assert(candidate.passes.size()==reference.passes.size());
     const auto vertex=[](const model::SpriteVertex &a,const model::SpriteVertex &b,bool culled) {
@@ -47,6 +58,7 @@ static void equal_plain_group(const model::Group &candidate,const model::Group &
             const auto &draw=std::get<model::SurfaceDraw>(a), &other=std::get<model::SurfaceDraw>(b);
             assert(draw.source==other.source && draw.target==other.target);
             assert(draw.material==other.material && draw.scissor==other.scissor);
+            assert(draw.linear==other.linear && draw.address==other.address);
             assert(!draw.wave && !other.wave);
             assert(draw.sprites.size()==other.sprites.size() && draw.quads.size()==other.quads.size());
             for (std::size_t j=0;j<draw.sprites.size();++j) {
@@ -70,6 +82,8 @@ static void plain_retail_test(Resources &res,recipe::Source src,
     // The real source opacity shadow is a required binding input. The
     // declared TIM policy (clear=0, all nonzero texels=opaque) matches it.
     st32(0xc26520,128); st32(0xc26524,128); st32(0xc26528,1);
+    st32(0xc26520+40,0); st16(gen::queue+60,0);
+    src.scene_encoding=model::Surface::Encoding::rgba8_alpha128;
     unsigned cases=0, visible=0, empty=0, culled=0;
     for (const std::uint32_t mode:{0u,6u,7u})
     for (const unsigned flags:{0x100u,0x500u,0x700u,0x1700u,0x4500u})
@@ -271,7 +285,7 @@ static void plain_retail_test(Resources &res,recipe::Source src,
 
     // Admission must distinguish the wrapper's whole-word texture function
     // from the low actor blend byte, and preserve unsupported palette rows
-    // or fractional scratch coverage for the original source owner.
+    // while faded scratch parts use the explicit five-bit surface contract.
     Snapshot guarded;
     put(guarded.effect,20,1u); put(guarded.effect,40,1u);
     src.scene_output=true;
@@ -286,7 +300,10 @@ static void plain_retail_test(Resources &res,recipe::Source src,
     assert(!recipe::compile_layered(bad,src));
     const auto original_resource=res.bytes;
     put(res.bytes,48+28+20,8u); // the selected cel's first part has a source fade
-    assert(!recipe::compile_layered(*guarded_input,src));
+    const auto faded=recipe::compile_layered(*guarded_input,src);
+    assert(faded && faded->surfaces[1].encoding==model::Surface::Encoding::rgb5a1);
+    assert(faded->images[0].precision==model::Image::Precision::rgb5 &&
+           faded->images[0].sampling==model::Image::Sampling::straight_coverage);
     res.bytes=original_resource;
     // The produced mask owns overlapping parts; a conservative geometric
     // overlap refusal would reject an ordinary valid HSE composition.

@@ -34,8 +34,9 @@
 #include "at1_fastboot.hpp"
 #include "at1_native_resources.hpp"
 #include "at1_native_effect_assets.hpp"
-#ifdef AT1_NATIVE_MODEL_SHADOW
+#if defined(AT1_NATIVE_MODEL_SHADOW) || defined(AT1_NATIVE_MODEL_CUTOVER)
 #include "at1_native_model_ingress.hpp"
+#include "gs/native_model_ordered.hpp"
 #endif
 #include "at1_native_music.hpp"
 #include "at1_desktop_pointer.hpp"
@@ -698,7 +699,7 @@ bool save_state(const std::string &path) {
 bool load_state(const std::uint8_t *data, std::size_t size) {
     reset_native_input(); // pending edges and the published frame belong to the old timeline
     at1_native_effect_assets::session().reset(); // an old authored image cannot survive a timeline change
-#ifdef AT1_NATIVE_MODEL_SHADOW
+#if defined(AT1_NATIVE_MODEL_SHADOW) || defined(AT1_NATIVE_MODEL_CUTOVER)
     at1_native_model_ingress::reset();
 #endif
     iop::spu2::output_discontinuity(); // revoke prior host PCM even when parsing fails before the SPU section
@@ -855,7 +856,7 @@ void boot(std::uint32_t entry, const std::vector<std::string> &args) {
     boot_started = true;
     at1_native_resources::session().reset();
     at1_native_effect_assets::session().reset();
-#ifdef AT1_NATIVE_MODEL_SHADOW
+#if defined(AT1_NATIVE_MODEL_SHADOW) || defined(AT1_NATIVE_MODEL_CUTOVER)
     at1_native_model_ingress::reset();
 #endif
     at1_native_music::invalidate_replacement_bindings();
@@ -1138,6 +1139,15 @@ void run_vu_thread() {
             // only once this present and its preceding GIF data are published.
             const tail_trace::Scope handoff("vu-present-publish", h.type == gs::queue::kPresent ? h.arg0 : 0);
             switch (h.type) {
+#ifdef AT1_NATIVE_MODEL_CUTOVER
+            case gs::queue::kNativeModel: {
+                gs::native_model_ordered::Marker marker{};
+                if (h.bytes==sizeof marker) std::memcpy(&marker,payload,sizeof marker);
+                if (!vif::native_model_boundary() || !gif::native_ui_transfer_ready()) marker.blocked=1;
+                out.post(gs::queue::kNativeModel,0,0,&marker,sizeof marker);
+                break;
+            }
+#endif
             case gs::queue::kModelOwnership: {
                 at1::model_transport::Marker m{};
                 if(h.bytes==sizeof m) std::memcpy(&m,payload,sizeof m);

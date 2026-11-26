@@ -16,6 +16,8 @@ struct EffectTarget {
     // Horizontal camera aperture. A wider view keeps the original pixel
     // aspect and vertical framing; the original design interval is centered.
     float x_scale{1};
+    WGPUBindGroup repeated{};
+    WGPUBindGroup sampled_linear{},repeated_linear{};
 };
 struct EffectImage {
     std::uint16_t ordinal{};

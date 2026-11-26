@@ -11,7 +11,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
 from build_windows import authored_transition_units
-from instrument_authored_effect_units import EFFECT_UNITS, MODE5_READ_ONLY, QUALIFICATION, RESULT, SCOPES, SITES, SOURCE_HELPERS, apply, plan
+from instrument_authored_effect_units import EFFECT_UNITS, MODE5_READ_ONLY, READ_ONLY, QUALIFICATION, RESULT, SCOPES, SITES, SOURCE_HELPERS, SPECIAL_ABI, apply, plan
 
 
 def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_path):
@@ -21,7 +21,7 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     elf,generated=Path(elf),Path(generated)
     source=tmp_path/'predecessor'
     source.mkdir()
-    for name in sorted(set(SITES)|set(SCOPES)|set(SOURCE_HELPERS)|{MODE5_READ_ONLY}):
+    for name in sorted(set(SITES)|set(SCOPES)|READ_ONLY):
         shutil.copyfile(generated/name,source/name)
     unrelated=source/'unit_00A0.cpp'
     unrelated.write_text('// unrelated producer must stay intact\n',encoding='ascii')
@@ -42,6 +42,8 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     assert actual['unit_001F.cpp'].count(b'::stage_mode5(c)')==1
     assert actual['unit_001F.cpp'].count(b'::stage_plain(c)')==2
     assert actual['unit_001F.cpp'].count(b'::stage_layered(c)')==1
+    assert actual['unit_001F.cpp'].count(b'::stage_external(c)')==1
+    assert actual['unit_001F.cpp'].count(b'::stage_offset(c)')==1
     assert b'// independent predecessor observer' in actual['unit_001F.cpp']
     assert actual['unit_0016.cpp'].count(b'::projected_wave_tag(')==1
     assert actual['unit_0016.cpp'].count(b'::reuse_projected_vertex(')==1
@@ -50,6 +52,9 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     assert actual['unit_0009.cpp'].count(b'::projected_hse_regs(')==1
     assert actual['unit_000A.cpp'].count(b'::projected_hse_regs(')==2
     assert actual['unit_008F.cpp'].count(b'::clear_address(')==2
+    assert actual['unit_0081.cpp'].count(b'::external_regs(')==1
+    assert actual['unit_0004.cpp'].count(b'::offset_sprite_tag(')==1
+    assert actual['unit_0004.cpp'].count(b'::special_surface_tag(')==1
     assert b'::suppress_projected_wave(' not in actual['unit_0016.cpp']
     assert (output/unrelated.name).read_bytes()==unrelated.read_bytes()
     for name,(before,after) in files.items():
@@ -155,7 +160,10 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     assert final_dispatch.count(b'::stage_wave(c)')==1
     assert final_dispatch.count(b'::stage_plain(c)')==2
     assert final_dispatch.count(b'::stage_layered(c)')==1
-    for pc,author in (('0017F190','plain'),('0017F214','plain'),('0017F234','layered')):
+    assert final_dispatch.count(b'::stage_external(c)')==1
+    assert final_dispatch.count(b'::stage_offset(c)')==1
+    for pc,author in (('0017F190','plain'),('0017F214','plain'),('0017F234','layered'),
+                      ('0017F26C','external'),('0017F25C','offset')):
         assert final_dispatch.count((f'L_{pc}:\n    ps2::at1_effect_graph_cut::finish(c, '
             f'ps2::at1_effect_graph_cut::Author::{author});\n').encode())==1
     assert final_dispatch.count(b'L_0017F1A8:\n    ps2::at1_effect_graph_cut::finish(c, ps2::at1_effect_graph_cut::Author::mode5);\n')==1
@@ -183,6 +191,20 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
             anchor=f'L_{lo:08X}:\n'.encode()
             helper.write_bytes(original_helper.replace(anchor,anchor+b'    /* changed arithmetic helper */\n',1))
             with pytest.raises(ValueError,match='helper AOT body drift'):
+                plan(source,elf)
+        helper.write_bytes(original_helper)
+
+    # Radial/offset admission also owns their full helper/lifetime ABI and
+    # the typed scene initializer. A still-identical tag store is insufficient
+    # when any one of those source bodies has changed.
+    for name,spans in SPECIAL_ABI.items():
+        helper=source/name
+        original_helper=helper.read_bytes()
+        for lo,_,_ in spans:
+            anchor=f'L_{lo:08X}:\n'.encode()
+            assert original_helper.count(anchor)==1
+            helper.write_bytes(original_helper.replace(anchor,anchor+b'    /* changed external/offset helper */\n',1))
+            with pytest.raises(ValueError,match='AOT body drift'):
                 plan(source,elf)
         helper.write_bytes(original_helper)
 

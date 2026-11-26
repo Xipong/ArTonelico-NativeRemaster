@@ -96,7 +96,7 @@ int main() {
     // Present/foreign work revokes a pending empty bank; waits and already
     // queued VU/render processing leave it alone. Neither changes wire epoch.
     const std::array barriers{kGif,kGifNative,kGifScene,kGifAtlas,kVif1,kVif1Write,kNativeUi,
-        kAuthoredScene,kAuthoredBand,kModelOwnership,kPresent,kReset,kSoftReset,kGifReset,kVuReset,kState};
+        kAuthoredScene,kAuthoredBand,kModelOwnership,kNativeModel,kPresent,kReset,kSoftReset,kGifReset,kVuReset,kState};
     const std::array benign{kQmapSides,kPath3Idle,kVuFence,kVblank};
     const auto stage=[&]{atlas::sides::discard();atlas::SideQuad q{};atlas::sides::stage(0x1000000,atlas::sides::scratch_base,q);assert(atlas::sides::pending.empty_frontier);};
     const auto consume=[&]{assert(ring.peek(h,payload));ring.pop(h);assert(ring.empty());};
@@ -112,12 +112,16 @@ int main() {
         }
         for(const auto type:benign){stage();ring.post(type,0,0,original.data(),original.size());assert(atlas::sides::pending.empty_frontier);consume();}
     }
-    role()=Role::Emulation;atlas::sides::discard();
+    role()=Role::Emulation;
+    stage();assert(ring.try_post(kNativeModel,0,0,original.data(),original.size()));
+    assert(!atlas::sides::pending.empty_frontier);consume();atlas::sides::discard();
 
     // Optional means allocation may refuse; ordinary backpressure must still
     // wait and preserve order instead of silently dropping a full-ring item.
     Ring full;full.start(1024);
     for(unsigned i=0;i<32;++i)full.post(kGif,3,i,original.data(),original.size());
+    stage();assert(!full.try_post(kNativeModel,0,0,original.data(),original.size()));
+    assert(atlas::sides::pending.empty_frontier);atlas::sides::discard();
     assert(!full.try_post(kQmapSides,0,0,original.data(),original.size()));
     std::atomic<bool> entered{},finished{};bool accepted=false;
     std::thread producer([&]{entered.store(true);accepted=full.post_optional(kQmapSides,0,0,original.data(),original.size());finished.store(true);});

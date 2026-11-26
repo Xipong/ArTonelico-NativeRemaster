@@ -358,8 +358,9 @@ public:
             for (auto &pass:reblended.passes) if (auto *draw=std::get_if<model::SurfaceDraw>(&pass))
 #ifdef AT1_PLAIN_FAMILY_WGPU
                 if (draw->target==0) draw->material.blend=
-                    draw->material.blend==model::Material::Blend::source_over ?
-                    model::Material::Blend::additive : model::Material::Blend::source_over;
+                    (draw->material.blend==model::Material::Blend::source_over ||
+                     draw->material.blend==model::Material::Blend::source_over_replace_alpha) ?
+                    model::Material::Blend::additive_replace_alpha : model::Material::Blend::source_over_replace_alpha;
 #else
                 if (draw->target==0 && draw->material.blend==model::Material::Blend::additive)
                     draw->material.blend=model::Material::Blend::source_over;
