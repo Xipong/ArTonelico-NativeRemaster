@@ -73,7 +73,46 @@ int main(int argc,char **argv) try {
     require(!configure_trace("wrong ELF", probe),"wrong ELF accepted");
     emit(0x3AA378); require(trace_stats().observed==0 && clock_calls==0,"disabled observer ran");
     require(configure_trace(retail_sha256, probe),"retail binding refused");
-    if(mode=="flood") {
+    if(mode=="dispatch") {
+        // Exercise the real observer at every source-bound entry/result with
+        // different valid handles in a0/s0 and different time output pointers.
+        struct Expected { std::uint32_t pc; unsigned handle; bool poll; };
+        constexpr Expected points[] = {
+            {0x1482D0,0,false}, {0x148348,0,false}, {0x148628,0,false},
+            {0x3AA378,4,false}, {0x3AA3AC,16,false}, {0x3AA4A8,16,false},
+            {0x3A7968,4,false}, {0x3A7984,16,false},
+            {0x3A7A58,4,true}, {0x3A7A74,16,true},
+            {0x3A8770,4,false}, {0x3A8798,16,false},
+            {0x3A9428,4,false}, {0x3A9450,16,false},
+            {0x3A96B0,4,false}, {0x3A96D8,16,false},
+            {0x3A7DD8,4,true}, {0x3A7E0C,16,true},
+            {0x3A81A8,4,true}, {0x3A81C4,16,true},
+            {0x3A9120,4,true}, {0x3A913C,16,true},
+            {0x3A93C0,4,true}, {0x3A93DC,16,true},
+        };
+        c.r[4].w[0]=h1; c.r[16].w[0]=h2;
+        c.r[5].w[0]=ptr; c.r[6].w[0]=ptr+4;
+        c.r[17].w[0]=ptr+8; c.r[18].w[0]=ptr+12;
+        put(ptr,123); put(ptr+4,44100); put(ptr+8,456); put(ptr+12,48000);
+        for (const auto &point:points) {
+            const auto observed=trace_stats().observed, clocks=clock_calls;
+            for (const auto unknown:{0u,point.pc-4,point.pc+4,0xFFFFFFFFu}) emit(unknown);
+            require(trace_stats().observed==observed && clock_calls==clocks,"unknown trace point admitted");
+            const auto retained=trace_events().size();
+            emit(point.pc); emit(point.pc);
+            require(trace_stats().observed==observed+2,"source trace point missing");
+            require(trace_events().size()==retained+(point.poll?1:2),"trace poll/control routing");
+            const auto &event=trace_events()[retained];
+            const auto expected=point.handle?c.r[point.handle].w[0]:0;
+            require(event.argument_handle.address==expected,"trace phase handle register");
+            require(event.argument_handle.valid==bool(point.handle),"trace phase handle snapshot");
+            const bool time_result=point.pc==0x3A7E0C;
+            require(event.time_output_valid[0]==time_result && event.time_output_valid[1]==time_result,
+                    "trace time result routing");
+            if(time_result) require(event.time_outputs[0]==456 && event.time_outputs[1]==48000,
+                                    "trace time result registers");
+        }
+    } else if(mode=="flood") {
         for(unsigned i=0;i<6000;++i) { c.budget=-int(i); put(0x8D4B00,i); stat(h1,0); }
         start(17); start(18);
         control(0x3A96B0,0x3A96D8,1); control(0x3A96B0,0x3A96D8,0);
