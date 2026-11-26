@@ -54,9 +54,12 @@ enum class Route { none, horizontal, vertical, mode5, plain, layered };
     } else if (author==Author::layered) {
         if (::at1::effect_recipe::layered_mode(mode,ld32(effect+24)) && c.r[31].d[0]==0x17f234)
             route=Route::layered;
-    } else if (::at1::effect_recipe::wave_mode(mode,ld32(effect+24)) && flags==observed_flags) {
-        const bool vertical=::at1::effect_recipe::vertical_wave_mode(mode);
-        if (c.r[5].d[0]==(vertical ? 0u : 1u)) route=vertical ? Route::vertical : Route::horizontal;
+    } else if (flags==observed_flags) {
+        const auto wave=::at1::effect_recipe::wave_route(mode,ld32(effect+24));
+        if (wave!=::at1::effect_recipe::WaveRoute::none) {
+            const bool vertical=wave==::at1::effect_recipe::WaveRoute::vertical;
+            if (c.r[5].d[0]==(vertical ? 0u : 1u)) route=vertical ? Route::vertical : Route::horizontal;
+        }
     }
     if ((route==Route::plain || route==Route::layered) &&
         (ld64(0xa76e28)!=wave_tag || ld64(0xa76e30)!=0xa0aa400000008001ULL ||

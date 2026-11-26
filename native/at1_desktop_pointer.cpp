@@ -865,33 +865,130 @@ void Coordinator::save_observe(Cpu &c, std::uint32_t pc, std::span<const std::ui
 }
 void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, std::span<const std::uint8_t> ram) {
     if(!enabled_)return;
-    constexpr std::uint32_t sites[][2]={{0x2d5984,0x27bde400},{0x2d5a60,0x3a0202d},{0x2d5a74,0xdfbf1bf0},{0x2d4928,0x27bdffc0},{0x2d4b60,0xdfb00010},{0x2d5044,0x862e0e06},{0x2d5658,0xdfb00000},{0x2d56ac,0xdfb00000},{0x2d685c,0x27bd92f0},{0x2d68c0,0x3a0202d},{0x2d68d4,0xdfbf6d00},{0x2d663c,0x27bdffe0},{0x2d66a0,0xdfb00000},{0x2d75f4,0x27bdefc0},{0x2d7658,0x8faf102c},{0x2d7674,0xdfbf1030},{0x2d7414,0xdfb00000},{0x2d7340,0x27bdffe0},{0x2d73cc,0xdfb00000},{0x2d73d0,0xdfb10008},{0x1345e8,0x27bdffb0},{0x1348a4,0xdfb10008},{0x2d7034,0x27bdf060},{0x2d7098,0x3a0202d},{0x2d70ac,0xdfbf0f90},{0x2d6f00,0xdfb00000},{0x2d6d64,0x27bdffe0},{0x2d6db0,0xdfb00000},{0x2d6f30,0x240f0002},{0x2d7018,0x1c0102d},{0x2d6bdc,0x27bded60},{0x2d6c40,0x3a0202d},{0x2d6c54,0xdfbf1290},{0x2d6b44,0xdfb00000},{0x2d699c,0x27bdffe0},{0x2d69f0,0xdfb00000},{0x2d3db0,0x27bdf660},{0x2d3e54,0x3a0202d},{0x2d3e60,0xc04f36e},{0x2d3c18,0x240f0001},{0x2d3d9c,0xdfb00000},{0x2d3504,0x27bdffe0},{0x2d358c,0x8e0f0970},{0x310588,0x3c0c0001},{0x3105ec,0x3c0f0001},
-        {0x310604,0x3c0c0001},{0x13cc38,0x27bdffd0},{0x13cd68,0x25efffff},
-        {0x30dafc,0x27bdffe0},{0x30dc90,0xdfb00000},
-        {0x2c3d34,0x3c0c0001},{0x2c3d98,0x03a0202d},{0x2c3e24,0x3c0c0001},
-        {0x2c2784,0x27bdffc0},{0x2c2a5c,0xdfb00000},
-        {0x30c3e0,0x27bdffe0},{0x30c4d4,0xdfb00000},{0x30c4e8,0x27bdfff0},{0x30c0f0,0x8f8fafc0},{0x30c314,0x0c0c2fec},
-        {0x30c334,0x0c041ad4},{0x30c34c,0x0c042162},{0x30c578,0xdfb00000},
-        {0x312400,0x3c0c0002},{0x31246c,0x03a0202d},{0x312480,0x3c0c0002},{0x310a8c,0x27bdffe0},{0x310bb0,0xdfb00000},
-        {0x2cd268,0x27bdfff0},{0x2cd280,0x0040802d},{0x2cd2fc,0x0200202d},{0x2cd308,0x0c0400f0},{0x2ccc08,0x27bdffe0},{0x2ccdfc,0xdfb00000},
-        {0x2cada8,0x27bdc360},{0x2cad84,0x0200202d},{0x2cadc0,0xdfbf3c90},{0x2ca7ec,0x27bdffe0},{0x2ca870,0xdfb00000},
-        {0x2c8aa0,0x3c0c0001},{0x2c8b00,0x03a0202d},{0x2c8b74,0x3c0c0001},
-        {0x2c82d8,0x27bdffe0},{0x2c8380,0xdfb00000},{0x2c6c6c,0x27bd8040},{0x2c6cbc,0x03a0202d},{0x2c6d48,0xdfbf7fb0},
-        {0x2c6500,0x27bdffe0},{0x2c65ac,0xdfb00000},{0x2dd488,0x3c0c0001},{0x2dd4f8,0x0c06616a},{0x2dd6c0,0x3c0c0001},
-        {0x2dbba8,0x27bdffe0},{0x2dbd68,0xdfb10008},{0x2d438c,0x27bdf5d0},{0x2d43e8,0x3a0202d},{0x2d43fc,0xdfbf0a20},{0x2d42b4,0x240f0002},{0x2d4378,0x1c0102d},{0x2d4168,0x27bdffe0},{0x2d41b4,0xdfb00000}};
-    const auto site=std::find_if(std::begin(sites),std::end(sites),[&](const auto &s){return s[0]==pc;});
-    if(site==std::end(sites) || u32(ram,pc)!=(*site)[1]){cancel();return;}
-    if(pc==0x2d5984||pc==0x2d5a60||pc==0x2d5a74||pc==0x2d4928||pc==0x2d4b60||pc==0x2d5044||pc==0x2d5658||pc==0x2d56ac){reyvateil_observe(c,pc,ram);return;}
-    if((pc==0x1345e8||pc==0x1348a4)&&owner_==Owner::reyvateil){reyvateil_observe(c,pc,ram);return;}
-    if(pc==0x2d685c||pc==0x2d68c0||pc==0x2d68d4||pc==0x2d663c||pc==0x2d66a0){grathnode_observe(c,pc,ram);return;}
-    if(pc==0x2d75f4||pc==0x2d7658||pc==0x2d7674||pc==0x2d7414||pc==0x2d7340||pc==0x2d73cc||pc==0x2d73d0||pc==0x1345e8||pc==0x1348a4){gallery_observe(c,pc,ram);return;}
-    if(pc==0x2d7034||pc==0x2d7098||pc==0x2d70ac||pc==0x2d6f00||pc==0x2d6d64||pc==0x2d6db0||pc==0x2d6f30||pc==0x2d7018){movie_observe(c,pc,ram);return;}
-    if(pc==0x2d6bdc||pc==0x2d6c40||pc==0x2d6c54||pc==0x2d6b44||pc==0x2d699c||pc==0x2d69f0){music_observe(c,pc,ram);return;}
-    if(pc==0x2d438c || pc==0x2d43e8 || pc==0x2d43fc || pc==0x2d42b4 || pc==0x2d4378 || pc==0x2d4168 || pc==0x2d41b4){extra_observe(c,pc,ram);return;}
-    if(pc==0x2d3db0 || pc==0x2d3e54 || pc==0x2d3e60 || pc==0x2d3c18 || pc==0x2d3d9c || pc==0x2d3504 || pc==0x2d358c) {title_observe(c,pc,ram);return;}
-    if(pc==0x30c3e0 || pc==0x30c4d4 || pc==0x30c4e8 || pc==0x30c0f0 || pc==0x30c314 || pc==0x30c334 || pc==0x30c34c || pc==0x30c578) {
-        save_observe(c,pc,ram);return;
-    }
+    using Observer=void (Coordinator::*)(Cpu &,std::uint32_t,std::span<const std::uint8_t>);
+    struct Site { std::uint32_t pc, word; Observer observer; };
+    // One source entry owns both instruction admission and the native observer.
+    // Sorted PCs keep lookup bounded without dynamic registration or allocation.
+    static constexpr Site sites[] = {
+        {0x1345e8,0x27bdffb0,&Coordinator::menu_window_observe},
+        {0x1348a4,0xdfb10008,&Coordinator::menu_window_observe},
+        {0x13cc38,0x27bdffd0,&Coordinator::framework_menu_observe},
+        {0x13cd68,0x25efffff,&Coordinator::framework_menu_observe},
+        {0x2c2784,0x27bdffc0,&Coordinator::framework_menu_observe},
+        {0x2c2a5c,0xdfb00000,&Coordinator::framework_menu_observe},
+        {0x2c3d34,0x3c0c0001,&Coordinator::framework_menu_observe},
+        {0x2c3d98,0x03a0202d,&Coordinator::framework_menu_observe},
+        {0x2c3e24,0x3c0c0001,&Coordinator::framework_menu_observe},
+        {0x2c6500,0x27bdffe0,&Coordinator::framework_menu_observe},
+        {0x2c65ac,0xdfb00000,&Coordinator::framework_menu_observe},
+        {0x2c6c6c,0x27bd8040,&Coordinator::framework_menu_observe},
+        {0x2c6cbc,0x03a0202d,&Coordinator::framework_menu_observe},
+        {0x2c6d48,0xdfbf7fb0,&Coordinator::framework_menu_observe},
+        {0x2c82d8,0x27bdffe0,&Coordinator::framework_menu_observe},
+        {0x2c8380,0xdfb00000,&Coordinator::framework_menu_observe},
+        {0x2c8aa0,0x3c0c0001,&Coordinator::framework_menu_observe},
+        {0x2c8b00,0x03a0202d,&Coordinator::framework_menu_observe},
+        {0x2c8b74,0x3c0c0001,&Coordinator::framework_menu_observe},
+        {0x2ca7ec,0x27bdffe0,&Coordinator::framework_menu_observe},
+        {0x2ca870,0xdfb00000,&Coordinator::framework_menu_observe},
+        {0x2cad84,0x0200202d,&Coordinator::framework_menu_observe},
+        {0x2cada8,0x27bdc360,&Coordinator::framework_menu_observe},
+        {0x2cadc0,0xdfbf3c90,&Coordinator::framework_menu_observe},
+        {0x2ccc08,0x27bdffe0,&Coordinator::framework_menu_observe},
+        {0x2ccdfc,0xdfb00000,&Coordinator::framework_menu_observe},
+        {0x2cd268,0x27bdfff0,&Coordinator::framework_menu_observe},
+        {0x2cd280,0x0040802d,&Coordinator::framework_menu_observe},
+        {0x2cd2fc,0x0200202d,&Coordinator::framework_menu_observe},
+        {0x2cd308,0x0c0400f0,&Coordinator::framework_menu_observe},
+        {0x2d3504,0x27bdffe0,&Coordinator::title_observe},
+        {0x2d358c,0x8e0f0970,&Coordinator::title_observe},
+        {0x2d3c18,0x240f0001,&Coordinator::title_observe},
+        {0x2d3d9c,0xdfb00000,&Coordinator::title_observe},
+        {0x2d3db0,0x27bdf660,&Coordinator::title_observe},
+        {0x2d3e54,0x3a0202d,&Coordinator::title_observe},
+        {0x2d3e60,0xc04f36e,&Coordinator::title_observe},
+        {0x2d4168,0x27bdffe0,&Coordinator::extra_observe},
+        {0x2d41b4,0xdfb00000,&Coordinator::extra_observe},
+        {0x2d42b4,0x240f0002,&Coordinator::extra_observe},
+        {0x2d4378,0x1c0102d,&Coordinator::extra_observe},
+        {0x2d438c,0x27bdf5d0,&Coordinator::extra_observe},
+        {0x2d43e8,0x3a0202d,&Coordinator::extra_observe},
+        {0x2d43fc,0xdfbf0a20,&Coordinator::extra_observe},
+        {0x2d4928,0x27bdffc0,&Coordinator::reyvateil_observe},
+        {0x2d4b60,0xdfb00010,&Coordinator::reyvateil_observe},
+        {0x2d5044,0x862e0e06,&Coordinator::reyvateil_observe},
+        {0x2d5658,0xdfb00000,&Coordinator::reyvateil_observe},
+        {0x2d56ac,0xdfb00000,&Coordinator::reyvateil_observe},
+        {0x2d5984,0x27bde400,&Coordinator::reyvateil_observe},
+        {0x2d5a60,0x3a0202d,&Coordinator::reyvateil_observe},
+        {0x2d5a74,0xdfbf1bf0,&Coordinator::reyvateil_observe},
+        {0x2d663c,0x27bdffe0,&Coordinator::grathnode_observe},
+        {0x2d66a0,0xdfb00000,&Coordinator::grathnode_observe},
+        {0x2d685c,0x27bd92f0,&Coordinator::grathnode_observe},
+        {0x2d68c0,0x3a0202d,&Coordinator::grathnode_observe},
+        {0x2d68d4,0xdfbf6d00,&Coordinator::grathnode_observe},
+        {0x2d699c,0x27bdffe0,&Coordinator::music_observe},
+        {0x2d69f0,0xdfb00000,&Coordinator::music_observe},
+        {0x2d6b44,0xdfb00000,&Coordinator::music_observe},
+        {0x2d6bdc,0x27bded60,&Coordinator::music_observe},
+        {0x2d6c40,0x3a0202d,&Coordinator::music_observe},
+        {0x2d6c54,0xdfbf1290,&Coordinator::music_observe},
+        {0x2d6d64,0x27bdffe0,&Coordinator::movie_observe},
+        {0x2d6db0,0xdfb00000,&Coordinator::movie_observe},
+        {0x2d6f00,0xdfb00000,&Coordinator::movie_observe},
+        {0x2d6f30,0x240f0002,&Coordinator::movie_observe},
+        {0x2d7018,0x1c0102d,&Coordinator::movie_observe},
+        {0x2d7034,0x27bdf060,&Coordinator::movie_observe},
+        {0x2d7098,0x3a0202d,&Coordinator::movie_observe},
+        {0x2d70ac,0xdfbf0f90,&Coordinator::movie_observe},
+        {0x2d7340,0x27bdffe0,&Coordinator::gallery_observe},
+        {0x2d73cc,0xdfb00000,&Coordinator::gallery_observe},
+        {0x2d73d0,0xdfb10008,&Coordinator::gallery_observe},
+        {0x2d7414,0xdfb00000,&Coordinator::gallery_observe},
+        {0x2d75f4,0x27bdefc0,&Coordinator::gallery_observe},
+        {0x2d7658,0x8faf102c,&Coordinator::gallery_observe},
+        {0x2d7674,0xdfbf1030,&Coordinator::gallery_observe},
+        {0x2dbba8,0x27bdffe0,&Coordinator::framework_menu_observe},
+        {0x2dbd68,0xdfb10008,&Coordinator::framework_menu_observe},
+        {0x2dd488,0x3c0c0001,&Coordinator::framework_menu_observe},
+        {0x2dd4f8,0x0c06616a,&Coordinator::framework_menu_observe},
+        {0x2dd6c0,0x3c0c0001,&Coordinator::framework_menu_observe},
+        {0x30c0f0,0x8f8fafc0,&Coordinator::save_observe},
+        {0x30c314,0x0c0c2fec,&Coordinator::save_observe},
+        {0x30c334,0x0c041ad4,&Coordinator::save_observe},
+        {0x30c34c,0x0c042162,&Coordinator::save_observe},
+        {0x30c3e0,0x27bdffe0,&Coordinator::save_observe},
+        {0x30c4d4,0xdfb00000,&Coordinator::save_observe},
+        {0x30c4e8,0x27bdfff0,&Coordinator::save_observe},
+        {0x30c578,0xdfb00000,&Coordinator::save_observe},
+        {0x30dafc,0x27bdffe0,&Coordinator::framework_menu_observe},
+        {0x30dc90,0xdfb00000,&Coordinator::framework_menu_observe},
+        {0x310588,0x3c0c0001,&Coordinator::framework_menu_observe},
+        {0x3105ec,0x3c0f0001,&Coordinator::framework_menu_observe},
+        {0x310604,0x3c0c0001,&Coordinator::framework_menu_observe},
+        {0x310a8c,0x27bdffe0,&Coordinator::framework_menu_observe},
+        {0x310bb0,0xdfb00000,&Coordinator::framework_menu_observe},
+        {0x312400,0x3c0c0002,&Coordinator::framework_menu_observe},
+        {0x31246c,0x03a0202d,&Coordinator::framework_menu_observe},
+        {0x312480,0x3c0c0002,&Coordinator::framework_menu_observe},
+    };
+    static_assert([] {
+        for(std::size_t i=0;i<std::size(sites);++i)
+            if(!sites[i].observer || !sites[i].word || (i && sites[i-1].pc>=sites[i].pc)) return false;
+        return true;
+    }(), "menu keyboard sites must be unique, sorted and complete");
+    const auto site=std::lower_bound(std::begin(sites),std::end(sites),pc,
+        [](const Site &s,std::uint32_t key){return s.pc<key;});
+    if(site==std::end(sites) || site->pc!=pc || u32(ram,pc)!=site->word){cancel();return;}
+    (this->*site->observer)(c,pc,ram);
+}
+void Coordinator::menu_window_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
+    // These two original window hooks are shared. Preserve the current owner
+    // before either observer can refresh it; every other owner uses Gallery.
+    if(owner_==Owner::reyvateil)reyvateil_observe(c,pc,ram);
+    else gallery_observe(c,pc,ram);
+}
+void Coordinator::framework_menu_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
     const auto sp=c.r[29].w[0];
     if(pc==0x2c6c6c) {
         equipment_ready_=false;equipment_object_=equipment_entry_stack_=0;keyboard_menu_owner_=Owner::cards;cards_extra_scope_=0;
@@ -1007,19 +1104,21 @@ void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, std::span<cons
         }
     }
     frame_boundary(ram);
-    if(pc==0x30dafc || pc==0x2c2784 || pc==0x2dbba8 || pc==0x2c6500 || pc==0x2c82d8 || pc==0x2ca7ec || pc==0x2ccc08 || pc==0x310a8c) {
+    const auto *draw=::at1::source_ui::native_menu_draw_spec(pc);
+    if(!draw)return;
+    const auto binding=keyboard_menu_binding(ram);
+    if(pc==draw->callbacks[3]) {
         equipment_draw_scope_=0;equipment_draw_binding_={};
-        const auto binding=keyboard_menu_binding(ram);
-        if((pc==0x310a8c || pc==0x310bb0)==(keyboard_menu_owner_==Owner::install) && (pc==0x2ccc08 || pc==0x2ccdfc)==(keyboard_menu_owner_==Owner::help) && (pc==0x2ca7ec || pc==0x2ca870)==(keyboard_menu_owner_==Owner::song_magic) && (pc==0x2c82d8 || pc==0x2c8380)==(keyboard_menu_owner_==Owner::formation) && (pc==0x2c6500 || pc==0x2c65ac)==(keyboard_menu_owner_==Owner::cards) && (pc==0x2dbba8 || pc==0x2dbd68)==(keyboard_menu_owner_==Owner::shop) && (pc==0x2c2784 || pc==0x2c2a5c)==(keyboard_menu_owner_==Owner::status) && owner_==keyboard_menu_owner_ && (native_menu_spec(owner_)!=nullptr) && binding.object && c.r[5].w[0]==binding.object &&
+        if(keyboard_menu_owner_==draw->owner && owner_==keyboard_menu_owner_ && binding.object && c.r[5].w[0]==binding.object &&
            c.r[31].w[0]==0x13cd50 && std::uint64_t(sp)+48==framework_[framework_depth_-1].stack) {
             equipment_draw_scope_=binding.scope;equipment_draw_binding_=binding;equipment_draw_stack_=sp;
         }
-    } else if(pc==0x30dc90 || pc==0x2c2a5c || pc==0x2dbd68 || pc==0x2c65ac || pc==0x2c8380 || pc==0x2ca870 || pc==0x2ccdfc || pc==0x310bb0) {
-        const bool status=pc==0x2c2a5c, shop=pc==0x2dbd68, indexed=pc==0x2c65ac, formation=pc==0x2c8380, song=pc==0x2ca870, help=pc==0x2ccdfc, install=pc==0x310bb0;
-        const auto binding=keyboard_menu_binding(ram);
-        if((pc==0x310a8c || pc==0x310bb0)==(keyboard_menu_owner_==Owner::install) && (pc==0x2ccc08 || pc==0x2ccdfc)==(keyboard_menu_owner_==Owner::help) && (pc==0x2ca7ec || pc==0x2ca870)==(keyboard_menu_owner_==Owner::song_magic) && (pc==0x2c82d8 || pc==0x2c8380)==(keyboard_menu_owner_==Owner::formation) && (pc==0x2c6500 || pc==0x2c65ac)==(keyboard_menu_owner_==Owner::cards) && (pc==0x2dbba8 || pc==0x2dbd68)==(keyboard_menu_owner_==Owner::shop) && (pc==0x2c2784 || pc==0x2c2a5c)==(keyboard_menu_owner_==Owner::status) && owner_==keyboard_menu_owner_ && (native_menu_spec(owner_)!=nullptr) && binding.object && equipment_draw_binding_==binding && equipment_draw_scope_==binding.scope &&
-           (shop?c.r[17].w[0]==0xade9c0:c.r[(indexed||formation||help)?16:status?18:17].w[0]==binding.object) && std::uint64_t(sp)+(status?64:32)==equipment_draw_stack_ &&
-           u32(ram,sp+((shop||indexed||formation||song||help||install)?16:status?40:24))==0x13cd50) {
+    } else {
+        const auto &completion=draw->draw;
+        const auto reference=completion.fixed_reference ? completion.fixed_reference : binding.object;
+        if(keyboard_menu_owner_==draw->owner && owner_==keyboard_menu_owner_ && binding.object && equipment_draw_binding_==binding && equipment_draw_scope_==binding.scope &&
+           c.r[completion.reference_register].w[0]==reference && std::uint64_t(sp)+completion.stack_bytes==equipment_draw_stack_ &&
+           u32(ram,sp+completion.saved_return)==0x13cd50) {
             equipment_collected_=binding;equipment_collected_frame_=collection_token_;
         }
         equipment_draw_scope_=0;equipment_draw_binding_={};

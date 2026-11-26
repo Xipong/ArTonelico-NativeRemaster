@@ -22,6 +22,33 @@ adding a fix, another source or a UI consumer.
 | `tools/instrument_scene_units.py` transforms/inverses | `tools/instrument_resource_units.py` composes scene registry, actor capture and sprite hooks. | Exact original AOT bodies/entries are pinned; the resource stage also validates ELF bindings. Original fallthrough/resume code remains. Native runtime guards own acceptance, CPU/cycle retirement and source lifetime. |
 | `at1_qmap_atlas::source`, `source_shading`; `at1_native_fog::shade` | `field_side::capture` in runtime `at1_qmap_atlas.hpp` serves both sides and Qmap types 50/51. | Resolve the actual descriptor/record owner and evaluate authenticated light/color policy read-only. Preserve source light order and EE arithmetic. Eight RGB callbacks are native; unsupported callbacks refuse capture. The authenticated ninth gamma callback is admissible only at fog 255, where its RGB cannot contribute. No map-specific descriptor, handle or fixed-color fallback. |
 
+## Subsystem dispatch tables
+
+Finite command and format inventories live beside their native consumers. Each
+table owns one domain; adding an entry does not grant a source lifetime, a new
+rendering admission or permission to bypass a source-instruction check.
+
+| Domain | Table and owner | Consumers and preserved contract |
+| --- | --- | --- |
+| Desktop menu hooks | `Coordinator::menu_keyboard_observe::sites` in `native/at1_desktop_pointer.cpp` | 101 sorted PC/instruction/observer entries. One binary lookup authenticates the source word before dispatch. Shared Gallery/Reyvateil window hooks select the current owner; unknown or changed instructions still cancel the session. |
+| Framework menu drawing | `native_menu_specs` in `native/at1_source_menu_registry.hpp` | Eight owners share callback/stage and draw-completion metadata. The coordinator still validates the live object, registers, stack, parent scope and acknowledged frame. |
+| PC settings | `command_dispatch`, `page_command_dispatch` in `native/at1_system_menu.hpp`; `adjustments` in host `window.cpp` | Stable transport IDs select command category, input policy and navigation target; seven pages select rows; six numeric edits select a `Video` member and its choices. ID 34 stays retired. Preview, rollback, persistence and page availability retain their existing owners. |
+| Audio observations | `trace_points` and `loop_capture_points` in the corresponding `native/at1_audio_*.inc` fragments | 24 trace points own call/result ABI and poll policy; eight capture points own the handle/register and boundary flags. The ordered loop mapper and PCM replacement lifecycle are unchanged. |
+| HSE wave author | `wave_dispatch` in engine `effect_modes.hpp` | Nine source modes select horizontal/vertical bands and unsigned subtype admission through one bounded lookup. Mode 10 admits subtypes 0/1; mode 5 retains its separate composite author and continuation ABI. Recipe planning and graph-cut admission use the same route. |
+| DDS intake | `format_dispatch` in `native/at1_dds.hpp` | The five existing format IDs own FourCC/DXGI/mask admission, mip block sizes and diagnostic names. Scalar texel decoding retains the existing raw alpha and channel arithmetic. |
+
+Dense IDs use checked array indexing; sparse PC inventories use sorted lookup
+with compile-time uniqueness checks. Source hook inventories in the Python
+instrumenters retain their ELF/AOT authentication purpose. The dispatch tests
+cross-check those independent inventories and execute the actual consumers.
+Small arithmetic branches, priority/lifetime state machines, the existing AOT
+dispatch and event width tables keep their current implementations.
+
+CI runs DDS checks in `components`, settings/audio/registry checks in
+`native-boundaries`, and the source-bound HSE and desktop hook checks in
+`native-aot`. These establish CPU/source behavior; Windows PLAYER gameplay
+acceptance remains the separate project gate.
+
 ## Source locations and mirrors
 
 Most project adapters are canonical under `native/`; their byte-identical
@@ -71,7 +98,10 @@ These tests exercise boundaries and consumers with explicitly bounded inputs.
 | Shared Items/Recipe rows | `test_native_items_pointer.py`, `test_native_recipe_pointer.py`, `test_items_desktop_pointer.py`, `test_recipe_desktop_pointer.py`, `test_input_source_profiles.py` |
 | Text layout/Unicode consumers | `test_native_text_flow.py`, `test_native_utf8.py` |
 | DDS parsing and real intake | `test_native_dds_codec.py`, `test_lossless_dds.py`, `test_texture_overrides.py` |
-| PC settings model/host session | `test_native_pc_settings_model.py`, `test_system_settings_host.py` |
+| PC settings model/host session | `test_native_pc_settings_model.py`, `test_system_settings_host.py`, `test_system_advanced_settings.py`, `test_system_audio_settings.py`, `test_content_pack_settings.py`, `test_settings_recovery.py` |
+| Menu hook dispatch and draw contracts | `test_menu_registry_components.py`, `test_menu_keyboard_instrumentation.py`, `test_desktop_pointer_coordinator.py` |
+| Audio observation dispatch | `test_audio_trace_modules.py`, `test_native_music_loop_capture.py` |
+| HSE wave mode dispatch | `test_hse_effect_inventory.py`, `test_effect_recipe.py` |
 | Scene hooks and source delivery | `test_native_scene_registry.py`, `test_scene_capture.py`, `test_scene_delivery.py` |
 | Qmap source ownership and shading | `test_native_fog_callbacks.py`, `test_qmap_native_shading.py`, `test_qmap_atlas_transport.py`, `test_qmap_field_scratch_capture.py`; `run_qmap_apron_wgpu.py` for actual GPU pixels |
 

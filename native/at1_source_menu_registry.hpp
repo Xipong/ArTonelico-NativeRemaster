@@ -10,11 +10,17 @@
 namespace at1::source_ui {
 using ps2::at1_desktop_pointer::Owner;
 struct NativeMenuStage { std::uint32_t initialize, update; };
+struct NativeMenuDraw {
+    std::uint32_t complete_pc;
+    unsigned reference_register, stack_bytes, saved_return;
+    std::uint32_t fixed_reference{}; // zero selects the live source object
+};
 struct NativeMenuSpec {
     Owner owner;
     unsigned object_bytes;
     std::array<std::uint32_t,4> callbacks; // initialize, destroy, tick, draw
     std::span<const NativeMenuStage> stages;
+    NativeMenuDraw draw;
 };
 inline constexpr NativeMenuStage equipment_stages[] = {
     {0x30dde8,0x30e0b4}, {0x30e284,0x30e668}, {0x30e9b8,0x30ebd8}, {0x30f188,0x30f31c},
@@ -43,19 +49,39 @@ inline constexpr NativeMenuStage song_magic_stages[] = {{0x2ca980,0x2caaa0}};
 inline constexpr NativeMenuStage help_stages[] = {{0x2cce10,0x2ccecc},{0x2ccf7c,0x2cd160}};
 inline constexpr NativeMenuStage install_stages[] = {{0x310cc4,0x310e6c},{0x311290,0x3113c4},{0x31164c,0x3116f8},{0x311a08,0x311c18},{0x311fe0,0x3120a4},{0x312138,0x312290}};
 inline constexpr NativeMenuSpec native_menu_specs[] = {
-    {Owner::install,171248,{0x310754,0x3109f8,0x310a70,0x310a8c},install_stages},
-    {Owner::help,9840,{0x2ccad0,0x2ccbec,0x2ccc00,0x2ccc08},help_stages},
-    {Owner::song_magic,15520,{0x2ca6f8,0x2ca7a8,0,0x2ca7ec},song_magic_stages},
-    {Owner::formation,89984,{0x2c81e4,0x2c82b0,0,0x2c82d8},formation_stages},
-    {Owner::equipment,100368,{0x30d89c,0x30daa8,0x30daf4,0x30dafc},equipment_stages},
-    {Owner::status,87152,{0x2c24d8,0x2c2714,0x2c2730,0x2c2784},status_stages},
-    {Owner::cards,32704,{0x2c63d0,0x2c64d8,0,0x2c6500},cards_stages},
-    {Owner::shop,73584,{0x2dbaf0,0x2dbb7c,0x2dbba0,0x2dbba8},shop_stages},
+    {Owner::install,171248,{0x310754,0x3109f8,0x310a70,0x310a8c},install_stages,{0x310bb0,17,32,16}},
+    {Owner::help,9840,{0x2ccad0,0x2ccbec,0x2ccc00,0x2ccc08},help_stages,{0x2ccdfc,16,32,16}},
+    {Owner::song_magic,15520,{0x2ca6f8,0x2ca7a8,0,0x2ca7ec},song_magic_stages,{0x2ca870,17,32,16}},
+    {Owner::formation,89984,{0x2c81e4,0x2c82b0,0,0x2c82d8},formation_stages,{0x2c8380,16,32,16}},
+    {Owner::equipment,100368,{0x30d89c,0x30daa8,0x30daf4,0x30dafc},equipment_stages,{0x30dc90,17,32,24}},
+    {Owner::status,87152,{0x2c24d8,0x2c2714,0x2c2730,0x2c2784},status_stages,{0x2c2a5c,18,64,40}},
+    {Owner::cards,32704,{0x2c63d0,0x2c64d8,0,0x2c6500},cards_stages,{0x2c65ac,16,32,16}},
+    {Owner::shop,73584,{0x2dbaf0,0x2dbb7c,0x2dbba0,0x2dbba8},shop_stages,{0x2dbd68,17,32,16,0xade9c0}},
 };
-inline const NativeMenuSpec *native_menu_spec(Owner owner) {
+inline constexpr const NativeMenuSpec *native_menu_spec(Owner owner) {
     const auto found=std::find_if(std::begin(native_menu_specs),std::end(native_menu_specs),
         [owner](const auto &spec){return spec.owner==owner;});
     return found==std::end(native_menu_specs)?nullptr:found;
 }
+// Draw begin is the registered source callback, so it cannot drift from the
+// callback-table check in keyboard_menu_binding. Completion carries the source
+// epilogue's register/stack layout; neither row grants an input lease by itself.
+inline constexpr const NativeMenuSpec *native_menu_draw_spec(std::uint32_t pc) {
+    for(const auto &spec:native_menu_specs)
+        if(pc==spec.callbacks[3] || pc==spec.draw.complete_pc)return &spec;
+    return nullptr;
+}
+static_assert([] {
+    for(std::size_t i=0;i<std::size(native_menu_specs);++i) {
+        const auto &a=native_menu_specs[i];
+        if(!a.callbacks[3] || !a.draw.complete_pc || a.callbacks[3]==a.draw.complete_pc || a.draw.reference_register>=32)return false;
+        for(std::size_t j=0;j<i;++j) {
+            const auto &b=native_menu_specs[j];
+            if(a.owner==b.owner || a.callbacks[3]==b.callbacks[3] || a.draw.complete_pc==b.draw.complete_pc ||
+               a.callbacks[3]==b.draw.complete_pc || a.draw.complete_pc==b.callbacks[3])return false;
+        }
+    }
+    return true;
+}(), "native menu owners and draw sites must be unique");
 
 }

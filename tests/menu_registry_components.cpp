@@ -14,7 +14,6 @@ using ps2::at1_desktop_pointer::Owner;
 static_assert(sizeof(Owner)==sizeof(original_identity::Owner));
 static_assert(alignof(Owner)==alignof(original_identity::Owner));
 static_assert(std::is_same_v<std::underlying_type_t<Owner>, std::underlying_type_t<original_identity::Owner>>);
-static_assert(sizeof(at1::source_ui::NativeMenuSpec)==sizeof(legacy::NativeMenuSpec));
 static_assert(alignof(at1::source_ui::NativeMenuSpec)==alignof(legacy::NativeMenuSpec));
 static_assert(sizeof(at1::source_ui::NativeMenuStage)==sizeof(legacy::NativeMenuStage));
 static_assert(static_cast<int>(Owner::none)==static_cast<int>(original_identity::Owner::none));

@@ -1,6 +1,7 @@
 #pragma once
 #include "at1_player_settings.hpp"
 #include <functional>
+#include <span>
 #include <utility>
 namespace host_settings {
 using Video=at1_player_settings::Video;
@@ -94,10 +95,13 @@ public:
     }
     int remaining(std::uint32_t now) const {return preview?std::max(0,int(static_cast<std::int32_t>(deadline-now)+999)/1000):0;}
 };
-inline int cycle(int current,int step,const std::vector<int> &options) {
+inline int cycle(int current,int step,std::span<const int> options) {
     auto it=std::find(options.begin(),options.end(),current);
     if(it==options.end())return step<0?options.back():options.front();
     const auto index=int(it-options.begin()),n=int(options.size());return options[(index+(step<0?-1:1)+n)%n];
+}
+inline int cycle(int current,int step,const std::vector<int> &options) {
+    return cycle(current,step,std::span<const int>(options));
 }
 // The native renderer has one resolution setting: percentage of the output.
 inline void step_render(Video &draft,int step) {

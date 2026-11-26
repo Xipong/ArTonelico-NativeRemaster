@@ -20,6 +20,19 @@ Adjust BGM and sound effects in the original Options/System rows. They take effe
 
 Cold start and live Apply use the same extent check for the configured scene and original 4:3 output, including the aligned scene copy buffer. An unsupported target is refused before renderer setup or before the live change; the game does not silently lower quality. With a 128 MiB storage binding the production initialization fixture rejects 4096×2304 at 200% (144 MiB) and accepts 3840×2160 at 200% (126.56 MiB). This is a limit check, not a frame-rate estimate.
 
+## Command ownership
+
+`native/at1_system_menu.hpp::command_dispatch` owns each transport command's
+route, pointer adjustment policy and navigation target. The host bridge and
+native page use the same descriptor; command IDs retain their numeric values,
+including the unusable retired slot 34. `page_command_dispatch` owns the five
+content rows for each page, with optional content choices selected from the
+published availability flags. The host's numeric adjustment table associates
+each homogeneous draft edit with its `Video` member and existing choice list.
+Preview, Keep, Cancel, content selection and device ownership remain explicit
+operations in the existing transaction. Unknown IDs cannot select a row, edit
+a field or write settings.
+
 ## Editable text
 
 Copy [the sample](../../../localization/pc-settings.lang) to `user-data/pc-settings.lang`, or place it beside your profile's `player-settings.ini`. Restart to load it. A missing file uses the cold-start locale: Japanese on a Japanese launch, the Russian-opening face and captions on that route. Changing Language in the menu does not change the current page's locale until restart.

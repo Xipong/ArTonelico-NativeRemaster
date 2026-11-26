@@ -450,6 +450,7 @@ void unit_00B4(Cpu&c,std::uint32_t entry,std::uint32_t){
         constants=('constexpr unsigned N=0x1800000,DS=N-96,IS=N-16,T=0x417c30;' if name=='mf' else
                    'constexpr unsigned D=0x1200000,M=D+0x53f0,SP=0x1d00000,T=0x73b2e0;')
         harness+='namespace '+name+'{'+constants+'\nvoid w16(unsigned a,unsigned v){ps2::st16(a,v);}\nvoid w32(unsigned a,unsigned v){ps2::st32(a,v);}\n'+body+'}\n'
+    harness+='constexpr unsigned keyboard_hook_pcs[] = {'+','.join(hex(pc) for sites in menu_keyboard.SITES.values() for pc in sites)+'};\n'
     harness+=(ROOT/'tests/desktop_pointer_fixture.cpp').read_text()
     cpp=tmp_path/'coordinator.cpp';cpp.write_text(harness)
     image=bytearray(32*1024*1024);image[0x100000:0x100000+9938616]=data[0x1000:0x1000+9938616]
@@ -460,6 +461,7 @@ void unit_00B4(Cpu&c,std::uint32_t entry,std::uint32_t){
              cpp,slices,'-o',binary])
     assert 'unified desktop coordinator PASS' in checked([binary,ramfile])
     assert 'source field input PASS' in checked([binary,ramfile,'field'])
+    assert 'menu dispatch refusal PASS' in checked([binary,ramfile,'dispatch'])
 
 
 
