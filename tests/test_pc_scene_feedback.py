@@ -28,11 +28,12 @@ using namespace ps2::gs::gpu::hw;
 constexpr unsigned kPrimWords=28,kSetupWords=40,kHwSetup=48;
 using WGPUTexture=void*;using WGPUTextureView=void*;using WGPUBuffer=void*;using WGPUBindGroup=void*;
 float f(unsigned v){return std::bit_cast<float>(v);}float g_round=.496f;
+constexpr bool g_dual=false;
 '''
  for sig in ['enum Factor {','struct Look {','struct Rect {']:
   c+=scope(s,sig)+';\n'
  c+=scope(s,'struct PipelineSite {')+';\n'
- for sig in ['bool scene_ct24_dest_alpha(','bool blend_of(','Look classify(','bool scene_overbright_source_over(','void use_gs_source_over(']:
+ for sig in ['bool scene_ct24_dest_alpha(','bool blend_of(','Look classify(','bool scene_overbright_source_over(','void use_gs_source_over(','bool split_draws(']:
   if sig in s:c+=scope(s,sig)+'\n'
  c+=portrait_types(h)+scope(h,'struct SceneBatch {')+';\n'
  c+='namespace hw {\n'+'\n'.join(x.split(' //')[0] for x in h.splitlines() if any(
@@ -139,6 +140,7 @@ int main(int argc,char **argv) {
    return first>=r.first_vertex&&first<r.first_vertex+r.vertices;
   });
   assert(run!=LV.runs.end()&&run->look.gs_source_over==overbright);
+  assert(run->counts.empty()!=split_draws(run->look));
   snapshots+=overbright;
  }
  assert(std::count_if(LV.ops.begin(),LV.ops.end(),[](const LOp &op){return op.kind==LOp::Copy;})==snapshots);

@@ -91,9 +91,10 @@ int main(int argc,char **argv){try{
  // original writer and the instrumented writer must leave identical guest state.
  atlas_dma::side_consumer=[](const gs::State &,std::span<const atlas_dma::SideQuad>){};
  for (bool wide : {false,true}) for (bool left : {false,true})
- for (const unsigned rgba : {0x80808080u,0x6090c040u,0x20ff0080u}) {
+ for (const unsigned rgba : {0x80808080u,0x6090c040u,0x20ff0080u})
+ for (const unsigned qwc : {0u,4u}) {
     g_options.widescreen=wide;
-    constexpr unsigned qwc=4, texture_row=0xadeae0+2025*320;
+    constexpr unsigned texture_row=0xadeae0+2025*320;
     const unsigned scratch=kScratchpadBase+unsigned(!left)*8192;
     const int delta=left?-8500:4000;
     auto side_seed=[&] {

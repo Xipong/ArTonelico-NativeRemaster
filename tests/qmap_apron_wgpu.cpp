@@ -2,8 +2,23 @@
 #define main ct16_fixture_main
 #include "native_ct16_consumer_wgpu.cpp"
 #undef main
+#include <string_view>
 
-namespace { unsigned apron_copies{}, apron_draws{}; std::uint64_t apron_copy_pixels{}; }
+namespace {
+unsigned apron_copies{}, apron_draws{};
+std::uint64_t apron_copy_pixels{};
+thread_local bool count_recording_allocations{};
+thread_local std::size_t byte_allocations{};
+thread_local std::size_t tape_allocations{}, tape_bytes{};
+}
+extern "C" void *__real__Znwm(std::size_t);
+extern "C" void *__wrap__Znwm(std::size_t bytes) {
+    if (count_recording_allocations) {
+        if (bytes==1) ++byte_allocations;
+        if (bytes>=4096) { ++tape_allocations; tape_bytes+=bytes; }
+    }
+    return __real__Znwm(bytes);
+}
 extern "C" void __real_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder,
     const WGPUTexelCopyTextureInfo *,const WGPUTexelCopyTextureInfo *,const WGPUExtent3D *);
 extern "C" void __wrap_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder encoder,
@@ -22,7 +37,6 @@ extern "C" void __wrap_wgpuRenderPassEncoderDraw(WGPURenderPassEncoder encoder,s
 
 namespace ps2::gs::gpu {
 namespace {
-constexpr unsigned aw=1281, ah=721, apitch=(aw*4+255)&~255u;
 constexpr unsigned texbp=0x1000, palbp=0x2c50, bg_rgb=0x603040, front_rgb=0x2797d7, tail_rgb=0x7d3282;
 constexpr unsigned early_high=0xbe755028, early_low=0x207bbcda;
 constexpr atlas_dma::SideQuad original{{{{37825,30919,1984,4080,0}, {39905,30919,2103,3056,0},
@@ -178,8 +192,13 @@ void apron_group_regression() {
             apron_solid(live,0,0,640,448,0,bg_rgb,true);
             apron_solid(live,665,70,42,100,3000,front_rgb);
             const auto section=[&](unsigned first,unsigned count) {
-                if(batched)draw_qmap_apron(live,std::span(quads).subspan(first,count));
-                else for(unsigned i=first;i<first+count;++i)draw_qmap_apron(live,{&quads[i],1});
+                if(batched) {
+                    byte_allocations=0;
+                    count_recording_allocations=true;
+                    draw_qmap_apron(live,std::span(quads).subspan(first,count));
+                    count_recording_allocations=false;
+                    need(byte_allocations==0,"fixed Qmap draw allocated per-quad shape counts");
+                } else for(unsigned i=first;i<first+count;++i)draw_qmap_apron(live,{&quads[i],1});
             };
             if(test==PaletteBoundary || test==DrawBoundary) {
                 section(0,8);
@@ -224,7 +243,7 @@ void apron_group_regression() {
     }
 }
 
-int apron_run() {
+int apron_run(unsigned aw, unsigned ah) {
     build_tables(); need(init(Mode::primary)&&g_scale==1,"offscreen GPU");
     need(wgpuGetVersion()==0x1d000101,"pinned WGPU");
     hw::Context ctx{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kGsShader};
@@ -253,7 +272,7 @@ int apron_run() {
         const unsigned fog=variant==TintFog ? left_fog : 255u;
         const unsigned fog_color=variant==TintFog ? left_fog_color : 0u;
         const bool wide=variant!=Classic;
-        const unsigned width=wide?aw:960u;
+        const unsigned width=wide?aw:(ah/3u)*4u;
         const unsigned pitch=(width*4+255)&~255u;
         hw::scene_reset(); hw::scene_extent(width,ah,640,448,wide);
         const auto live=apron_state(bank);
@@ -334,7 +353,7 @@ int apron_run() {
         hw::scene_position(static_cast<unsigned>(g_commands.size())); hw::scene_seal(out,pitch);
         submit();
         std::vector<unsigned> rgba(pitch*ah/4);
-        need(read_back(out,rgba.size()*4,rgba.data()),"native color readback");
+        need(read_replay_buffer(out,rgba.size()*4,rgba.data()),"native color readback");
         wgpuBufferRelease(out);
         const auto at=[&](float x,float y) {
             const auto px=unsigned((wide?0.75f*x+80.f:x)*width/640.f), py=unsigned(y*ah/448.f);
@@ -389,10 +408,38 @@ int apron_run() {
     std::cout<<"Qmap native apron: both edges, T8/T8H/T4HL, independent mixed-context admission, source RGBA/fog, "
                 "ordered palettes, modulated alpha/depth, source-over and canonical VRAM isolation\n";
     apron_group_regression();
+    // Many separate source tags cannot be coalesced. Amortize the command
+    // tape's capacity without skipping any color/depth work or source fence.
+    hw::scene_reset();
+    hw::scene_extent(1280,720,640,448,true);
+    const auto state=apron_state(0);
+    apron_solid(state,0,0,640,448,0,bg_rgb,true);
+    flush_all();submit();
+    need(hw::scene_attachment().generation!=0,"no live scene for Qmap command tape stress");
+    constexpr unsigned tags=96;
+    const auto prior_draws=apron_draws, prior_copies=apron_copies;
+    tape_allocations=tape_bytes=0;
+    count_recording_allocations=true;
+    for(unsigned i=0;i<tags;++i)draw_qmap_apron(state,{&original,1});
+    count_recording_allocations=false;
+    std::cout<<tags<<" Qmap tags: "<<tape_allocations<<" recording allocations >=4 KiB, "
+             <<tape_bytes<<" bytes requested\n";
+    need(tape_allocations<=32,"Qmap recording reallocated its whole tape at successive GIF boundaries");
+    submit();
+    need(apron_draws-prior_draws==tags*2 && apron_copies-prior_copies==tags,
+         "Qmap tape growth did not keep every source tag's color/depth passes");
     return 0;
 }
 }
 }
 
-int main() try { return ps2::gs::gpu::apron_run(); }
+int main(int argc,char **argv) try {
+    if(argc==1 || (argc==2 && std::string_view(argv[1])=="1281x721"))
+        return ps2::gs::gpu::apron_run(1281,721);
+    if(argc==2 && std::string_view(argv[1])=="1280x720")
+        return ps2::gs::gpu::apron_run(1280,720);
+    if(argc==2 && std::string_view(argv[1])=="2560x1440")
+        return ps2::gs::gpu::apron_run(2560,1440);
+    throw std::runtime_error("expected one of: 1280x720, 1281x721, 2560x1440");
+}
 catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }

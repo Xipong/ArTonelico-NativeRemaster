@@ -198,8 +198,10 @@ inline std::optional<Capture> capture(const Cpu &c, bool wide16x9) noexcept {
 
     const auto bank_index = get(display+64), bank = get(display+4), cursor = get(display);
     const auto qwc = get(display+48);
+    // A culled first tile owns offset zero without emitting guest bytes.
+    // It remains inert until an authenticated DMA submits this same bank.
     if (bank_index > 1 || bank != kScratchpadBase+bank_index*atlas_dma::bank_bytes ||
-        !qwc || qwc >= atlas_dma::bank_bytes/16 || cursor != bank+qwc*16 ||
+        qwc >= atlas_dma::bank_bytes/16 || cursor != bank+qwc*16 ||
         word<std::int32_t>(ram+display+100) < 0) return {};
 
     const auto shading = flat_shading(sp,data);
