@@ -3,9 +3,14 @@
 #include "native_ct16_consumer_wgpu.cpp"
 #undef main
 #include <string_view>
+#ifdef AT1_NATIVE_MODEL_SHADOW
+#include "../upstream/runtime/runtime/src/gs/gpu/model_picture_evidence.hpp"
+#endif
 
 namespace {
 unsigned apron_copies{}, apron_draws{};
+bool refuse_depth_pipeline{};
+unsigned refused_depth_pipelines{};
 std::uint64_t apron_copy_pixels{};
 thread_local bool count_recording_allocations{};
 thread_local std::size_t byte_allocations{};
@@ -33,6 +38,17 @@ extern "C" void __wrap_wgpuRenderPassEncoderDraw(WGPURenderPassEncoder encoder,s
     std::uint32_t instances,std::uint32_t first,std::uint32_t instance) {
     ++apron_draws;
     __real_wgpuRenderPassEncoderDraw(encoder,vertices,instances,first,instance);
+}
+
+extern "C" WGPURenderPipeline __real_wgpuDeviceCreateRenderPipeline(WGPUDevice,const WGPURenderPipelineDescriptor *);
+extern "C" WGPURenderPipeline __wrap_wgpuDeviceCreateRenderPipeline(WGPUDevice device,
+        const WGPURenderPipelineDescriptor *desc) {
+    if (refuse_depth_pipeline && desc && desc->fragment && desc->fragment->targetCount==1 &&
+        !desc->fragment->targets[0].writeMask) {
+        ++refused_depth_pipelines;
+        return nullptr;
+    }
+    return __real_wgpuDeviceCreateRenderPipeline(device,desc);
 }
 
 namespace ps2::gs::gpu {
@@ -243,31 +259,312 @@ void apron_group_regression() {
     }
 }
 
-int apron_run(unsigned aw, unsigned ah) {
+#ifdef AT1_NATIVE_MODEL_SHADOW
+void author_suffix_regression() {
+    namespace a=::at1::effect_author;
+    using Pixel=::at1::hse_source::Pixel;
+    constexpr unsigned w=640,h=448;
+    const auto state=apron_state(0);
+    g_surface_width=1280;
+    g_surface_height=720;
+    const auto prior_widescreen=std::exchange(g_options.widescreen,true);
+    g_blit_params=make_buffer(32,WGPUBufferUsage_Uniform);
+    WGPUBindGroupLayoutEntry entries[]{WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    entries[0].visibility=entries[1].visibility=entries[2].visibility=WGPUShaderStage_Fragment;
+    entries[0].buffer.type=WGPUBufferBindingType_ReadOnlyStorage;
+    entries[1].binding=1; entries[1].buffer.type=WGPUBufferBindingType_Uniform;
+    entries[2].binding=2; entries[2].texture.sampleType=WGPUTextureSampleType_UnfilterableFloat;
+    entries[2].texture.viewDimension=WGPUTextureViewDimension_2D;
+    auto layout_desc=WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    layout_desc.entryCount=std::size(entries); layout_desc.entries=entries;
+    g_blit_layout=wgpuDeviceCreateBindGroupLayout(g_device,&layout_desc);
+    auto dummy=WGPU_TEXTURE_DESCRIPTOR_INIT;
+    dummy.size={1,1,1}; dummy.format=WGPUTextureFormat_RGBA8Unorm;
+    dummy.usage=WGPUTextureUsage_TextureBinding; dummy.mipLevelCount=dummy.sampleCount=1;
+    const auto dummy_texture=wgpuDeviceCreateTexture(g_device,&dummy);
+    g_blit_dummy_view=wgpuTextureCreateView(dummy_texture,nullptr);
+    auto group=[](unsigned version) {
+        const auto image=std::make_shared<const a::RgbaImage>(a::RgbaImage{1,1,{Pixel{255,0,0,255}}});
+        const a::ImageQuad quad{0,1,{{{16,16,400,0,0},{160,16,400,16,0},
+                                   {16,160,400,0,16},{160,160,400,16,16}}}};
+        return a::Group{{{{0,0,w,h}}},{{1,image,version,false}},{quad}};
+    };
+    const auto append=[&](unsigned version) {
+        auto working=group(version);
+        need(draw_authored_scene(working),"direct authored group not recorded");
+        working.images[0].generation=999; // the immutable receipt must own its value
+        submit();
+    };
+    const auto background=[&] {
+        hw::scene_reset(); native_scene_extent(1280,720,w,h,true);
+        apron_solid(state,0,0,w,h,0,bg_rgb,true);
+        apron_solid(state,20,20,10,10,200,front_rgb);
+        flush_all();submit();
+        need(hw::scene_attachment().generation!=0,"source suffix needs live color/depth bank");
+    };
+    const auto seal=[&](std::uint64_t token,bool texture) {
+        const auto bank=hw::scene_attachment().generation;
+        const auto layout=authored_scene::layout.load();
+        const ::at1::scene_transport::Stamp stamp{token-1,layout};
+        const at1_native_model_ingress::PoseWitness witness{17,3,layout,{}};
+        auto model=group(17);
+        const auto mesh=std::make_shared<const a::MeshGeometry>(a::MeshGeometry{{{},{},{}},{0,1,2}});
+        a::Material material;
+        material.depth_write=true;
+        model.passes={a::MeshDraw{0,1,mesh,0,3,material,{}}};
+        hw::reset_model_motion();
+        need(bank && hw::stage_model_motion(stamp,witness,100,model),"stage a model witness on the live bank");
+        hw::seal_model_motion(stamp,token); // the same boundary used by kPresent, before source selection
+        g_midpoint_repeat_enabled=!texture; // the renderer's existing packed-control path
+        bool wide=true;
+        std::uint32_t blit[8]{};
+        g_picture.pc_scene=seal_pc_scene({0,10,1,0,0,w,h,false,{}},native_video::fit(1280,720,true),blit,token,true,wide);
+        need(g_picture.pc_scene && g_picture.texture_scene==texture && bool(blit[7]&kBlitTexture)==texture,
+             "wrong seal route for model and authored receipts");
+        const auto &interval=g_picture.model_interval;
+        need(interval && interval->picture==token && interval->bank==bank && interval->interval.stamp==stamp &&
+             interval->interval.witness==witness,"present lost the model interval on this scene seal route");
+        need(!hw::take_model_motion(token,layout,bank),"model interval was consumed twice");
+        g_picture.frame=token;
+        g_picture.author_layout=layout;
+        submit();
+        auto suffix=std::exchange(g_picture.author_suffix,{});
+        g_picture={};
+        g_midpoint_repeat_enabled=false;
+        need(suffix.picture==token&&suffix.bank==bank&&suffix.layout==layout,
+             "wrong source token, bank or layout");
+        need(!hw::take_scene_authored_suffix(token,layout).count,"receipt was consumed twice");
+        return suffix;
+    };
+
+    need(hw::authored_scene_init(g_device,g_queue),"author painter");
+    background();
+    append(7); append(8);
+    auto both=seal(52401,true);
+    need(both.count==2&&both.first_submit<both.last_submit,"lost authored prefix on an intermediate submit");
+    need(both.suffix[0].group->images[0].generation==7&&both.suffix[1].group->images[0].generation==8,
+         "authored groups lost immutable order or version");
+    background();
+    append(9);
+    apron_solid(state,20,20,10,10,200,front_rgb);flush_all();submit();
+    append(10);
+    const auto partial=seal(52402,false);
+    need(partial.count==1&&partial.suffix[0].group->images[0].generation==10,
+         "opaque raster writer didn't cut the authored suffix");
+    background();
+    for (unsigned i=0;i<hw::SceneAuthoredHistory::limit+1;++i) append(20+i);
+    need(!seal(52403,true).count,"overflow advertised a truncated suffix as an ordered sequence");
+    retire_scene_texture();
+    wgpuBindGroupRelease(std::exchange(g_scene_group,nullptr));
+    wgpuBufferRelease(std::exchange(g_scene_pixels,nullptr));
+    g_scene_capacity=0;
+    wgpuTextureViewRelease(std::exchange(g_blit_dummy_view,nullptr));
+    wgpuTextureRelease(dummy_texture);
+    wgpuBindGroupLayoutRelease(std::exchange(g_blit_layout,nullptr));
+    wgpuBufferRelease(std::exchange(g_blit_params,nullptr));
+    g_options.widescreen=prior_widescreen;
+    std::cout<<"Scene motion and authored suffix: exact bank and token on texture and packed seals; two real submissions, cut on opaque write\n";
+}
+#endif
+
+void apron_pipeline_refusal(unsigned w,unsigned h) {
+    const unsigned pitch=(w*4+255)&~255u;
+    const std::vector<std::uint8_t> indices(256*256,141);
+    const auto palette=apron_palette(early_high,early_low);
+    for (bool failed_first:{true,false}) {
+        hw::scene_reset();hw::scene_extent(w,h,640,448,true);
+        const auto state=apron_state(0);
+        apron_upload(texbp,4,PSMT8H,256,256,indices.data(),indices.size());
+        apron_upload(palbp,1,PSMCT32,16,16,palette.data(),sizeof palette);
+        apron_solid(state,0,0,640,448,0,bg_rgb,true);
+        apron_solid(state,10,10,30,30,2000,front_rgb);
+        flush_all();submit();
+        auto contexts=state;
+        contexts.ctx[1]=contexts.ctx[0];
+        contexts.ctx[1].test&=~0x3000u; // KEEP does not need the failed depth-only pipeline.
+        auto keep=original;
+        keep.context=1;
+        const auto quads=failed_first?std::array{original,keep}:std::array{keep,original};
+        refuse_depth_pipeline=true;
+        draw_qmap_apron(contexts,quads);
+        refuse_depth_pipeline=false;
+        need(refused_depth_pipelines==1,"fault injection did not hit the Qmap split pipeline");
+        const auto picture=hw::scene_picture({0,10,1,0,0,640,448,0,false,false,43401,false,true,true},true);
+        need(picture.width==w,"no qmap scanout during pipeline refusal");
+        const auto output=make_buffer(std::uint64_t(pitch)*h,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
+        hw::scene_position(static_cast<unsigned>(g_commands.size()));
+        hw::scene_seal(output,pitch);submit();
+        std::vector<unsigned> pixels(std::size_t(pitch/4)*h);
+        need(read_replay_buffer(output,pixels.size()*4,pixels.data()),"pipeline failure fixture readback");
+        wgpuBufferRelease(output);
+        const auto x=unsigned((0.75f*655.f+80.f)*w/640.f),y=unsigned(185.f*h/448.f);
+        need((pixels[y*pitch/4+x]&0xffffffu)==apron_blend(bg_rgb,early_high),
+             "pipeline refusal discarded the valid neighboring layer");
+    }
+    std::cout<<"Qmap: failed split pipeline didn't drop a valid neighboring cutout in either order\n";
+}
+
+void center_clip_regression() {
+    constexpr unsigned w=1281,h=721,pitch=(w*4+255)&~255u,token=43402;
+    const auto live=apron_state(0);
+    const auto draw=[&](bool unrepresentable,bool empty,bool width_clipped,
+                        bool mipmapped=false,bool both_clipped=false,bool bad_table=false) -> std::vector<unsigned> {
+        hw::scene_reset();hw::scene_extent(w,h,640,448,true);
+        apron_solid(live,0,0,640,448,0,bg_rgb,true);
+        apron_solid(live,20,20,10,10,200,front_rgb);
+        flush_all();submit();
+        // Use the actual GS geometry/setup producer; override precisely the
+        // rendering state under test before the ordinary PC batch admission.
+        std::array<std::uint32_t,2*kPrimWords> prims;
+        std::array<std::uint32_t,2*kSetupWords> setups;
+        const auto capture=[&](unsigned index) {
+            const auto &batch=g_batch;
+            need(batch.prims.size()==kPrimWords && batch.setups.size()==kSetupWords,"center fixture setup");
+            std::copy_n(batch.prims.data(),kPrimWords,prims.begin()+index*kPrimWords);
+            std::copy_n(batch.setups.data(),kSetupWords,setups.begin()+index*kSetupWords);
+            prims[index*kPrimWords]=index;
+        };
+        apron_solid(live,100,100,30,30,1800,tail_rgb);
+        capture(0);
+        reset_batch();
+        apron_solid(live,200,160,80,80,1800,tail_rgb);
+        capture(1);
+        const auto &b=g_batch;
+        auto *candidate=setups.data()+kSetupWords;
+        if (unrepresentable) candidate[4]=1; // GS can write a sub-byte FBMSK, hardware painter cannot.
+        if (empty) candidate[width_clipped?10:11]=(1023u<<16)|900u;
+        if (both_clipped) setups[11]=(1023u<<16)|900u;
+        hw::scene_position(static_cast<unsigned>(g_commands.size()));
+        hw::scene_batch({prims.data(),2,setups.data(),2,b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,b.zte,b.zwrite,
+                         100,100,b.maxx,b.maxy,nullptr,0,1,false,{},true},mipmapped,bad_table?0u:~0u);
+        reset_batch(); // this consumer fixture does not also execute the packed GS commands
+        const auto attachment=hw::scene_attachment();
+        const auto picture=hw::scene_picture({0,10,1,0,0,640,448,0,false,false,token,false,true,true},true,true);
+        if ((unrepresentable && !empty) || ((mipmapped || bad_table) && !both_clipped)) {
+            const std::string_view why=bad_table ? "replacement table bounds" : mipmapped ? "mipmaps" : "partial frame mask";
+            if (picture.width || std::string_view(picture.reason)!=why)
+                std::cerr<<"visible unsupported: "<<picture.width<<'x'<<picture.height<<" "<<picture.reason<<'\n';
+            need(!picture.width&&std::string_view(picture.reason)==why,
+                 "visible unsupported writer must still refuse the incomplete native source");
+            return {};
+        }
+        need(picture.width==w&&picture.height==h,"invisible draw revoked a valid native source");
+        const auto output=make_buffer(std::uint64_t(pitch)*h,WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst);
+        hw::scene_position(static_cast<unsigned>(g_commands.size()));
+        hw::scene_seal(output,pitch);submit();
+        std::vector<unsigned> color(std::size_t(pitch/4)*h);
+        need(read_replay_buffer(output,color.size()*4,color.data()),"center native scene readback");
+        const auto x=unsigned((0.75f*115.f+80.f)*w/640.f),y=unsigned(115.f*h/448.f);
+        need((color[y*pitch/4+x]&0xffffffu)==(both_clipped?bg_rgb:tail_rgb),"preceding draw coverage changed");
+        wgpuBufferRelease(output);
+        ApronDepthProbe probe;
+        const auto depth=probe.read(attachment.depth,w,h);
+        color.insert(color.end(),depth.begin(),depth.end());
+        return color;
+    };
+    const auto control=draw(false,true,false);
+    need(draw(true,true,false)==control,"vertically empty source changed native color/depth");
+    need(draw(true,true,true)==control,"horizontally empty source changed native color/depth");
+    draw(true,false,false);
+    const auto no_draw=draw(false,true,false,false,true);
+    need(draw(false,true,false,true,true)==no_draw,"invisible mipmapped batch revoked native scene");
+    draw(false,false,false,true);
+    need(draw(false,true,false,false,true,true)==no_draw,"invisible unaddressable replacement revoked native scene");
+    draw(false,false,false,false,false,true);
+    std::cout<<"Central native scene: fully clipped unknown material leaves all color/depth intact; visible material still refuses\n";
+}
+
+void triangle_alpha_edge() {
+    constexpr unsigned w=1280,h=720,pitch=w*4;
+    constexpr unsigned x=1119,y=144,gs_x=639,gs_y=89;
+    const auto live=apron_state(0);
+    const auto run = [&](unsigned low,unsigned high,unsigned threshold) {
+        hw::scene_reset(); hw::scene_extent(w,h,640,448,true);
+        std::array<unsigned,16> tex;
+        tex.fill(0x80000000|front_rgb);
+        apron_upload(0x3a00,1,0,4,4,tex.data(),sizeof(tex));
+        apron_solid(live,0,0,640,448,0,bg_rgb,true);
+        flush_all();submit();
+        auto state=live;
+        state.prim=3|8|16|256;
+        auto &c=state.ctx[0];
+        c.tex0=0x3a00|(1ull<<14)|(2ull<<26)|(2ull<<30)|(1ull<<34);
+        c.tex1=0; c.clamp=5; c.test=0x5000b|(threshold<<4);
+        Vertex v[3]{};
+        for(unsigned i=0;i<3;++i) {
+            v[i].x=27648+16*(i?640:128);
+            v[i].y=29184+16*(i==2?400:64);
+            v[i].z=1800;v[i].u=v[i].v=8;
+            v[i].r=v[i].g=v[i].b=128;
+            v[i].a=i?high:low;
+        }
+        ++g_setup_generation; draw(state,v,3); flush_all();
+        const auto attachment=hw::scene_attachment();
+        const auto picture=hw::scene_picture({0,10,1,0,0,640,448,0,false,false,43411,false,true,true},true,true);
+        need(picture.width==w&&picture.height==h,"alpha triangle failed to reach the native scene");
+        const auto output=make_buffer(std::uint64_t(pitch)*h,WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst);
+        hw::scene_position(static_cast<unsigned>(g_commands.size()));
+        hw::scene_seal(output,pitch); submit();
+        std::vector<unsigned> color(w*h);
+        need(read_replay_buffer(output,color.size()*4,color.data()),"alpha scene readback");
+        wgpuBufferRelease(output);
+        ApronDepthProbe probe;
+        auto depth=probe.read(attachment.depth,w,h);
+        // Both sample positions are strictly below the exact right vertex
+        // alpha of 64. The last PC column is inside the old 0.001 bias.
+        unsigned cf[5],zf[5];
+        fmt_words(1,0,10,cf);
+        fmt_words(0x3a,0x118*32,10,zf);
+        std::vector<unsigned> vram(kMemorySize/4);
+        need(read_back(g_vram,vram.size()*4,vram.data()),"canonical cutout readback");
+        const auto pc0=color[y*w+x]&0xffffffu, pz0=depth[y*w+x];
+        const auto pc1=color[y*w+x-1]&0xffffffu, pz1=depth[y*w+x-1];
+        const auto g0=vram[word_at(cf,gs_x,gs_y)]&0xffffffu;
+        const auto half = g_swizzle[zf[2]+(gs_y&63u)*64u+(gs_x&63u)] & 2u;
+        const auto gz0=(vram[word_at(zf,gs_x,gs_y)]>>(8u*half))&0xffffu;
+        return std::array<unsigned,6>{pc0,pz0,pc1,pz1,g0,gz0};
+    };
+    const auto at = run(64,64,64);
+    const auto below = run(63,63,64);
+    const auto edge = run(63,64,64);
+    need(at[0]==front_rgb && at[2]==front_rgb && at[1]!=below[1] && at[3]!=below[3] &&
+         below[0]==bg_rgb && below[2]==bg_rgb && at[4]==front_rgb && at[5]==1800 &&
+         below[4]==bg_rgb && below[5]==0, "alpha threshold controls");
+    need(run(65,65,64)==at && run(64,65,64)==at,
+         "alpha at or above the threshold must preserve color and depth writes");
+    need(edge==below,"fragment alpha just below the threshold must not change color or depth");
+    std::cout<<"Central cutout: GS and PC agree on color and depth around the alpha threshold\n";
+}
+
+int apron_run(unsigned aw, unsigned ah, bool pipeline_failure_only=false,bool center_clip_only=false,bool alpha_edge_only=false) {
     build_tables(); need(init(Mode::primary)&&g_scale==1,"offscreen GPU");
     need(wgpuGetVersion()==0x1d000101,"pinned WGPU");
     hw::Context ctx{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kGsShader};
     need(hw::scene_init(ctx),"production scene pipelines"); g_pc_scene=true;
+    if (pipeline_failure_only) { apron_pipeline_refusal(aw,ah); return 0; }
+    if (alpha_edge_only) { triangle_alpha_edge(); return 0; }
+    if (center_clip_only) { center_clip_regression(); return 0; }
     std::array<unsigned,512> canon_clut; canon_clut.fill(0x807a0d55u);
     wgpuQueueWriteBuffer(g_queue,g_clut,0,canon_clut.data(),sizeof canon_clut);
     const auto late=apron_palette(0x800060feu,0x80e03008u), early=apron_palette(early_high,early_low);
     std::vector<std::uint8_t> indices(256*256), old_indices(256*256,27);
     for(unsigned i=0;i<indices.size();++i) indices[i]=i%256>=227?141:27;
     enum Variant {Off, On, BadTexFirst, BadTexLast, WrongFrameFirst, WrongFrameLast,
-                  WrongDepthFirst, WrongDepthLast, Tint, TintFog, TintLowAlpha,
+                  WrongDepthFirst, WrongDepthLast, Tint, TintFog, TintLowAlpha, AlphaKeep,
                   OffBank1, OnBank1, WrongPair, PaletteAlias, DepthAlias,
-                  Left, LeftT8H128, LeftT4HL, LeftT8, LeftT8ColorAlias, Classic, NoOpen};
+                  Left, LeftT8H128, LeftT4HL, LeftT4HH, LeftTallT8H, LeftWideT8H, LeftWrongStride, LeftT8, LeftT8ColorAlias, Classic, NoOpen};
     constexpr unsigned left_fog=120, left_fog_color=0x395e21;
     std::vector<unsigned> canonical(kMemorySize/4), reference(canonical.size());
     for(auto variant:{Off,On,BadTexFirst,BadTexLast,WrongFrameFirst,WrongFrameLast,
-                      WrongDepthFirst,WrongDepthLast,Tint,TintFog,TintLowAlpha,
+                      WrongDepthFirst,WrongDepthLast,Tint,TintFog,TintLowAlpha,AlphaKeep,
                       OffBank1,OnBank1,WrongPair,PaletteAlias,DepthAlias,
-                      Left,LeftT8H128,LeftT4HL,LeftT8,LeftT8ColorAlias,Classic,NoOpen}) {
+                      Left,LeftT8H128,LeftT4HL,LeftT4HH,LeftTallT8H,LeftWideT8H,LeftWrongStride,LeftT8,LeftT8ColorAlias,Classic,NoOpen}) {
         const bool left = variant>=Left && variant<=LeftT8ColorAlias;
         const bool mixed = variant>=BadTexFirst && variant<=WrongDepthLast;
         const bool tinted = variant>=Tint && variant<=TintLowAlpha;
         const unsigned bank=(variant==OffBank1 || variant==OnBank1)?0x8c:0;
-        const bool enabled=variant==On || variant==OnBank1 || mixed || tinted;
+        const bool keep=variant==AlphaKeep;
+        const bool enabled=variant==On || variant==OnBank1 || mixed || tinted || keep;
         const unsigned tint=tinted ? (variant==TintLowAlpha ? 0x20d040b0u : 0x40d040b0u) : 0x80808080u;
         const unsigned fog=variant==TintFog ? left_fog : 255u;
         const unsigned fog_color=variant==TintFog ? left_fog_color : 0u;
@@ -295,6 +592,7 @@ int apron_run(unsigned aw, unsigned ah) {
                 q.fog=fog;
                 q.fog_color=fog_color;
             }
+            if(keep) state.ctx[0].test&=~0x3000u; // AFAIL=KEEP: discard color and depth together
             if(variant==WrongPair) state.ctx[0].zbuf^=1u;
             if(variant==PaletteAlias) q.tex0=(q.tex0&~(0x3fffull<<37))|(std::uint64_t(bank*32)<<37);
             if(variant==DepthAlias) q.tex0=(q.tex0&~0x3fffull)|0x2300u;
@@ -307,14 +605,28 @@ int apron_run(unsigned aw, unsigned ah) {
                 apron_upload(0x1800,2,psm,128,128,samples.data(),samples.size());
                 if(variant==LeftT8ColorAlias) q.tex0&=~0x3fffull;
             }
-            if(variant==LeftT4HL) {
-                q.tex0=(original.tex0 & ~0x3ffffffull)|0x1800u|(4ull<<14)|(std::uint64_t(PSMT4HL)<<20);
+            if(variant>=LeftTallT8H && variant<=LeftWrongStride) {
+                const bool tall=variant!=LeftWideT8H;
+                const unsigned w=tall?128:256, h=tall?256:128;
+                const unsigned u=tall?112:202, v=tall?202:112;
+                q.tex0=(original.tex0&~0x3ffffffffull)|0x1800u|(std::uint64_t(w/64)<<14)|
+                    (std::uint64_t(PSMT8H)<<20)|(std::uint64_t(tall?7:8)<<26)|(std::uint64_t(tall?8:7)<<30);
+                if(variant==LeftWrongStride) q.tex0^=1ull<<14;
+                std::vector<std::uint8_t> samples(std::size_t(w)*h,27);
+                for(unsigned y=v-2;y<=v+2;++y)
+                    std::fill_n(samples.begin()+y*w+u-2,5,141);
+                apron_upload(0x1800,w/64,PSMT8H,w,h,samples.data(),samples.size());
+                for(auto &corner:q.strip) {corner.u16=u*16+8; corner.v16=v*16+8;}
+            }
+            if(variant==LeftT4HL || variant==LeftT4HH) {
+                const auto fmt=variant==LeftT4HH?PSMT4HH:PSMT4HL;
+                q.tex0=(original.tex0 & ~0x3ffffffull)|0x1800u|(4ull<<14)|(std::uint64_t(fmt)<<20);
                 q.strip[1].y16+=96;
                 q.strip[2].x16+=64;
                 q.fog=left_fog;
                 q.fog_color=left_fog_color;
-                // Poison the high nibble. T4HL takes the low nibble 11.
-                std::vector<unsigned> samples(256*256,0xeb000000u);
+                // Poison the other nibble. Both encodings should select 11.
+                std::vector<unsigned> samples(256*256,variant==LeftT4HH?0xbe000000u:0xeb000000u);
                 apron_upload(0x1800,4,PSMCT32,256,256,samples.data(),samples.size()*4);
                 std::array<unsigned,16> colors{};
                 colors[11]=early_high;
@@ -367,16 +679,16 @@ int apron_run(unsigned aw, unsigned ah) {
         pixel(639,185,bg_rgb,"native apron leaked into the classic aperture");
         if(wide) {
             if(left) {
-                const auto fill = variant==LeftT4HL ? apron_blend(bg_rgb,early_high,left_fog,left_fog_color)
+                const auto fill = (variant==LeftT4HL || variant==LeftT4HH) ? apron_blend(bg_rgb,early_high,left_fog,left_fog_color)
                                                     : apron_blend(bg_rgb,early_high);
-                pixel(-56,185,variant==LeftT8ColorAlias?bg_rgb:fill,"left native draw and source material/fog");
+                pixel(-56,185,variant==LeftT8ColorAlias || variant==LeftWrongStride ? bg_rgb : fill,"left native draw and source material/fog");
                 pixel(0,185,bg_rgb,"left apron crossed the classic edge");
                 pixel(-96,185,bg_rgb,"left apron painted outside its geometry");
             }
             pixel(655,143,front_rgb,"side draw overtook earlier depth");
             const auto high=apron_modulate(early_high,tint), low=apron_modulate(early_low,tint);
             pixel(655,185,enabled?apron_blend(bg_rgb,high,fog,fog_color):bg_rgb,"source RGBA, latest T8H/CSM1 palette+index and blend");
-            pixel(730,185,enabled?apron_blend(bg_rgb,low,fog,fog_color):bg_rgb,"alpha-test fail must still paint RGB");
+            pixel(730,185,enabled&&!keep?apron_blend(bg_rgb,low,fog,fog_color):bg_rgb,"AFAIL must preserve its own color policy");
             pixel(655,240,enabled && (high>>24)>=64 ? apron_blend(bg_rgb,high,fog,fog_color) : tail_rgb,
                   "following draw must test depth after modulated alpha / FB_ONLY");
             pixel(730,240,tail_rgb,"FB_ONLY incorrectly wrote native Z");
@@ -393,7 +705,8 @@ int apron_run(unsigned aw, unsigned ah) {
                     const auto lo=(early_low>>(8*c))&255u, hi=(early_high>>(8*c))&255u;
                     rgba|=unsigned(std::lround(lo*(1-high)+hi*high))<<(8*c);
                 }
-                pixel(x,185,apron_blend(bg_rgb,apron_modulate(rgba,tint),fog,fog_color),
+                const auto shaded=apron_modulate(rgba,tint);
+                pixel(x,185,keep && (shaded>>24)<64 ? bg_rgb : apron_blend(bg_rgb,shaded,fog,fog_color),
                       "bilinear sample must precede source modulation, fog and blend");
             }
         }
@@ -405,9 +718,12 @@ int apron_run(unsigned aw, unsigned ah) {
         std::array<unsigned,512> actual_clut{};
         need(read_back(g_clut,sizeof actual_clut,actual_clut.data()) && actual_clut==canon_clut,"canonical CLUT bytes changed");
     }
-    std::cout<<"Qmap native apron: both edges, T8/T8H/T4HL, independent mixed-context admission, source RGBA/fog, "
+    std::cout<<"Qmap native apron: both edges, T8/T8H/T4HL/T4HH, alpha KEEP/FB_ONLY, independent mixed-context admission, source RGBA/fog, "
                 "ordered palettes, modulated alpha/depth, source-over and canonical VRAM isolation\n";
     apron_group_regression();
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    if (hw::model_motion_enabled()) author_suffix_regression();
+#endif
     // Many separate source tags cannot be coalesced. Amortize the command
     // tape's capacity without skipping any color/depth work or source fence.
     hw::scene_reset();
@@ -436,6 +752,12 @@ int apron_run(unsigned aw, unsigned ah) {
 }
 
 int main(int argc,char **argv) try {
+    if(argc==2 && std::string_view(argv[1])=="alpha-edge")
+        return ps2::gs::gpu::apron_run(1280,720,false,false,true);
+    if(argc==2 && std::string_view(argv[1])=="center-clip")
+        return ps2::gs::gpu::apron_run(1281,721,false,true);
+    if(argc==2 && std::string_view(argv[1])=="pipeline-refusal")
+        return ps2::gs::gpu::apron_run(1281,721,true);
     if(argc==1 || (argc==2 && std::string_view(argv[1])=="1281x721"))
         return ps2::gs::gpu::apron_run(1281,721);
     if(argc==2 && std::string_view(argv[1])=="1280x720")

@@ -1,5 +1,9 @@
 // Native PC scene rendering, ordered with canonical GPU graphics commands.
 #include "hwdraw.hpp"
+#include "at1_qmap_material.hpp"
+#ifdef AT1_NATIVE_MODEL_SHADOW
+#include "model_picture_evidence.hpp"
+#endif
 #include "scene_bank_copy.hpp"
 #include "scene_feedback_apron.hpp"
 #include "at1_native_ui_bridge.hpp"
@@ -778,6 +782,9 @@ struct SceneDepth {
 };
 
 struct Gen {
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    SceneAuthoredHistory authors;
+#endif
     int w = 0, h = 0;
     std::uint32_t logical_w = 0, logical_h = 0, scale = 0;
     std::uint64_t scene_shadow_bytes = 0;
@@ -813,6 +820,9 @@ struct LOp {
     enum Kind { Draw, Copy, SceneSeal, SceneFork, SceneCanvas, OwnedImport, OwnedExport, Authored, Absorbed } kind = Draw;
     std::uint32_t after = 0;
     Gen *g = nullptr, *src = nullptr;
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    std::uint64_t picture{}, picture_layout{}; // only SceneSeal, before scene_extent
+#endif
     NativeEffect native_effect{}; // independent of feedback/retained-bank source
     std::uint64_t native_effect_frame = 0;
     std::uint32_t param = 0, x = 0, run_first = 0, run_count = 0;
@@ -839,7 +849,19 @@ struct SceneWork {
     std::vector<Run> runs;
     std::vector<LOp> ops;
     std::vector<LOp> strip_ops;
-    std::vector<std::pair<std::shared_ptr<const void>, RecordSceneWork>> authored;
+    struct AuthoredWork {
+        std::shared_ptr<const void> owned;
+        RecordSceneWork record;
+#ifdef AT1_NATIVE_MODEL_SHADOW
+        SceneAuthoredHistory::Batch recipe;
+        std::uint64_t recipe_layout{};
+#endif
+    };
+    std::vector<AuthoredWork> authored;
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    SceneAuthoredHistory::SealedSuffix sealed_authors{};
+    std::uint64_t author_submit=1;
+#endif
     std::vector<std::shared_ptr<const void>> sealed_colors;
     std::size_t cursor = 0;
     std::uint32_t at = 0;
@@ -2255,6 +2277,12 @@ static void scene_reset_work() {
 
 void scene_reset() {
     authored_scene::invalidate_layout();
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    live::LV.sealed_authors={};
+    if (live::SC.gen) live::SC.gen->authors.barrier();
+    for (auto *scene : live::retained_scenes())
+        if (scene->gen) scene->gen->authors.barrier();
+#endif
     live::scene_party.discard();
     live::scene_portrait_discard(live::PortraitDiscard::All);
     live::scene_mirrors.clear();
@@ -2591,30 +2619,31 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
     const auto right = scene_x_edge(float(SC.logical_w));
     for (const auto &q : quads) {
         const auto &s = q.setup;
-        // Bilinear FST MODULATE/RGBA, fog, A>=64/FB_ONLY, GEQUAL + Z write,
+        // Bilinear FST MODULATE/RGBA, fog, A>=64 with KEEP/FB_ONLY, GEQUAL + Z write,
         // (Cs-Cd)*As+Cd and COLCLAMP, with a private base-level CLUT.
-        const bool size128 = s[13] == 2u && s[15] == (7u|7u<<8);
-        const bool size256 = s[13] == 4u && s[15] == (8u|8u<<8);
-        const bool t8 = s[14] == 0x13u && size128;
-        const bool t8h = s[14] == 0x1bu && (size128 || size256);
-        const bool t4hl = s[14] == 0x24u && size256;
+        const auto tex=::at1::qmap_material::texture_view(s[14],s[13],s[15]&255u,s[15]>>8);
+        const bool t8=s[14]==0x13u;
+        const unsigned alpha_fail=(s[7]>>4)&3u;
         constexpr unsigned flags = 2u|4u|8u|16u|64u|512u|2048u|8192u|16384u|32768u;
         // The open color/depth pair is authoritative, not the first source
         // record: either GS context may contain an unrelated offscreen draw.
         if (s[3] != 1u || s[6] != 0x3au ||
             !scene_attachment_for_buffers({s[1],s[2],s[3]},s[5],s[6]).generation ||
             s[0] != flags || s[4] ||
-            s[7] != (5u | 1u<<4 | 2u<<8 | 0x44u<<12 | 5u<<24) || s[8] != 64u || s[10] != (639u<<16) ||
-            s[11] != (447u<<16) || s[12] >= 16384 || !(t8 || t8h || t4hl) ||
-            s[16] || s[17] || q.cbp >= 16384u) continue;
+            // KEEP is a cutout: a failed alpha sample must affect neither
+            // color nor depth. FB_ONLY needs the original split passes.
+            alpha_fail>1 || (s[7]&~(3u<<4)) != (5u | 2u<<8 | 0x44u<<12 | 5u<<24) ||
+            s[8] != 64u || s[10] != (639u<<16) ||
+            s[11] != (447u<<16) || !tex.disjoint_vram(s[12],q.cbp) ||
+            s[16] || s[17]) continue;
 
         // The high-lane formats can share CT24 color. Ordinary T8 and every
         // CT32 palette need separate pages. Depth is excluded for all reads.
         // Other writes are ordered by gpu.cpp.
         Rect texture, palette;
-        const auto extent = size128 ? 127u : 255u;
-        texture.add(0,0,extent,extent);
-        palette.add(0,0,t4hl ? 7u : 15u,t4hl ? 1u : 15u);
+        texture.add(0,0,tex.width-1,tex.height-1);
+        const bool small_palette=tex.palette_blocks==1;
+        palette.add(0,0,small_palette ? 7u : 15u,small_palette ? 1u : 15u);
         const auto texture_pages = scene_pages(s[12],s[13],s[14],texture);
         if ((texture_pages & SC.depth_pages).any() || (t8 && (texture_pages & SC.color_pages).any()) ||
             (scene_pages(q.cbp,1,0,palette) & (SC.color_pages|SC.depth_pages)).any()) continue;
@@ -2650,11 +2679,14 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
         if (x0 >= x1 || y0 >= y1) continue;
 
         auto look = classify(s.data(),decodable_of(s.data()));
-        if (!look.ok || !look.blend || !look.zwrite || look.ztest != 1 || !look.two_pass) continue;
+        if (!look.ok || !look.blend || !look.zwrite || look.ztest != 1 ||
+            look.two_pass!=(alpha_fail==1)) continue;
         // A live CT32 palette can contain alpha > 0x80. Do not assume the
         // archive's alpha bound or clamp the native GS blend to UNORM factors.
         use_gs_source_over(look);
-        if (!pipelines_ok(look,{frame,command,count,0,s[1]})) return 0;
+        // Admission owns the whole shape (including both passes for
+        // FB_ONLY), not other materials in this same source-order batch.
+        if (!pipelines_ok(look,{frame,command,count,0,s[1]})) continue;
         auto &p = paints[count++];
         p.quad = &q;
         p.run.look = look;
@@ -2952,6 +2984,21 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     view.add(0, 0, SC.logical_w - 1, SC.logical_h - 1);
     bounds.add(b.minx, b.miny, b.maxx, b.maxy);
     const auto setup = [&](const std::uint32_t *r) { return b.setups + r[0] * kSetupWords; };
+    const auto physical_scissor = [&](const std::uint32_t *s,std::uint32_t (&sc)[4]) {
+        const auto axis = [&](std::uint32_t a, std::uint32_t n, std::uint32_t target, std::uint32_t *xy, std::uint32_t *wh) {
+            *xy = scene_edge(std::min(a & 65535u, n), target, n);
+            const auto end = scene_edge(std::min((a >> 16) + 1, n), target, n);
+            *wh = end > *xy ? end - *xy : 0;
+        };
+        if (!SC.widescreen) axis(s[10],SC.logical_w,SC.width,sc,sc+2);
+        else if (scene_full_x_scissor(s[10])) { sc[0]=0; sc[2]=SC.width; }
+        else {
+            sc[0]=scene_x_edge(float(s[10]&65535u));
+            const auto end=scene_x_edge(float((s[10]>>16)+1));
+            sc[2]=end>sc[0] ? end-sc[0] : 0;
+        }
+        axis(s[11], SC.logical_h, SC.height, sc + 1, sc + 3);
+    };
     Look fringe_look;
     const auto *fringe = b.fringe;
     const bool fringe_position_ok = fringe && !mipmapped && hd_table == ~0u && !b.frozen_snapshot &&
@@ -3021,6 +3068,18 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         }
     }
     if (!visible) return;
+    // These admission failures apply to a whole batch. A batch that only
+    // clips away on the current bank requires neither palette/texture
+    // lookup nor any draw there; don't discard an already valid picture.
+    if (same && (!table_fits || mipmapped)) {
+        bool any_samples=false;
+        for (std::uint32_t i=0;i<b.prim_count && !any_samples;++i) {
+            std::uint32_t sc[4];
+            physical_scissor(setup(b.prims+i*kPrimWords),sc);
+            any_samples=sc[2] && sc[3];
+        }
+        if (!any_samples) { SC.feedback_apron={}; return; }
+    }
     if (!table_fits) { scene_refuse("replacement table bounds"); return; }
     if (!same) {
         if (first == b.prim_count) return;
@@ -3096,6 +3155,12 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         const auto *part = party.at(i);
         const auto *r = b.prims + i * kPrimWords;
         const auto *s = setup(r);
+        // A draw with no physical samples cannot read or write the native
+        // attachments. Refuse only a material that could affect the picture.
+        // Canonical GS/CLUT work is still submitted by the separate owner.
+        std::uint32_t sc[4];
+        physical_scissor(s,sc);
+        if (!sc[2] || !sc[3]) { SC.feedback_apron = {}; continue; }
         SC.culprit[0] = r[1]; SC.culprit[1] = s[0]; SC.culprit[2] = s[7];
         SC.culprit[3] = s[12]; SC.culprit[4] = s[14]; SC.culprit[5] = b.prim_count;
         Look l = classify(s, decodable_of(s));
@@ -3164,20 +3229,6 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         // as a packed native source; all other materials keep their sampler.
         const bool native_effect = disjoint_effect && !snapshot && scene_native_effect_matches(b.native_effect,s);
         if (!pipelines_ok(l, {b.frame, LV.at, i, r[0], b.fbp})) return fail("pipeline unavailable");
-        const auto axis = [&](std::uint32_t a, std::uint32_t n, std::uint32_t target, std::uint32_t *xy, std::uint32_t *wh) {
-            *xy = scene_edge(std::min(a & 65535u, n), target, n);
-            const auto end = scene_edge(std::min((a >> 16) + 1, n), target, n);
-            *wh = end > *xy ? end - *xy : 0;
-        };
-        std::uint32_t sc[4];
-        if (!SC.widescreen) axis(s[10],SC.logical_w,SC.width,sc,sc+2);
-        else if (scene_full_x_scissor(s[10])) { sc[0]=0; sc[2]=SC.width; }
-        else {
-            sc[0]=scene_x_edge(float(s[10]&65535u));
-            const auto end=scene_x_edge(float((s[10]>>16)+1));
-            sc[2]=end>sc[0] ? end-sc[0] : 0;
-        }
-        axis(s[11], SC.logical_h, SC.height, sc + 1, sc + 3);
         if (disjoint_effect) {
             const std::uint32_t logical[]{SC.logical_w,SC.logical_h}, physical[]{SC.width,SC.height};
             for (unsigned i=0; i<2; ++i) {
@@ -3322,7 +3373,15 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             scene_discrete_shape_vertices(r, si);
         }
         else if (disjoint_effect) scene_shape_vertices(effect.prim.data(),si);
-        else scene_shape_vertices(r, si | (!feedback && scene_material_af(s,r,rgba8,material_writes) ? 0x80000000u : 0u));
+        else {
+            const auto comparison = s[7] & 7u;
+            const bool varying_test_alpha = triangle && (s[0] & 64u) && comparison > 1 &&
+                (((r[12] ^ r[13]) | (r[12] ^ r[14])) & 0xff000000u);
+            constexpr auto kTruncateTestAlpha = 0x40000000u; // hwdraw.wgsl vertex flag
+            constexpr auto kMaterialAf = 0x80000000u;
+            scene_shape_vertices(r, si | (varying_test_alpha ? kTruncateTestAlpha : 0u) |
+                (!feedback && scene_material_af(s,r,rgba8,material_writes) ? kMaterialAf : 0u));
+        }
         if (SC.widescreen && !full_surface && !projected_strip) {
             for (auto at=vertex_begin; at<LV.vertices.size(); ++at) LV.vertices[at].x=scene_project_x(LV.vertices[at].x);
         }
@@ -3589,6 +3648,9 @@ ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool au
     ScenePicture picture = ready ? ScenePicture{SC.width, SC.height, current ? SC.triangles : deferred->triangles,
                                 current ? SC.rgba8_draws : deferred->rgba8_draws,
                                 current ? SC.sprites : deferred->sprites, current ? SC.canvases : deferred->canvases} : ScenePicture{};
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    if (current && SC.depth && SC.selection && SC.selection==SC.gen.get()) picture.current_bank=SC.selection->id;
+#endif
     if (audit) {
         picture.reason = why();
         if (!ready) std::copy_n(SC.culprit, 6, picture.detail);
@@ -3640,6 +3702,10 @@ void scene_seal(WGPUBuffer pixels, std::uint32_t pitch_bytes) {
         }
     }
     LOp &op = push_op(LOp::SceneSeal, SC.selection);
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    op.picture=SC.boundary;
+    op.picture_layout=authored_scene::layout.load(std::memory_order_acquire);
+#endif
     op.pixels = pixels;
     op.x = pitch_bytes;
 }
@@ -3769,7 +3835,19 @@ bool scene_authored_room() {
     return live::LV.authored.size()<capacity;
 }
 
-bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record) {
+#ifdef AT1_NATIVE_MODEL_SHADOW
+SceneAuthoredHistory::SealedSuffix take_scene_authored_suffix(std::uint64_t picture,std::uint64_t layout) noexcept {
+    auto &sealed=live::LV.sealed_authors;
+    if (!picture || sealed.picture!=picture || !layout || sealed.layout!=layout) return {};
+    return std::exchange(sealed,{});
+}
+#endif
+
+bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record
+#ifdef AT1_NATIVE_MODEL_SHADOW
+                  , const ::at1::effect_author::Group *recipe
+#endif
+) {
     using namespace live;
     if (!owned || !record || !generation || scene_attachment().generation!=generation ||
         !scene_authored_room() || (!LV.ops.empty() && LV.ops.back().after>LV.at)) return false;
@@ -3777,8 +3855,20 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
     // every append can repeatedly copy the full tape. Commit both entries
     // or undo the owned entry if tape insertion fails.
     const auto index=LV.authored.size();
+    SceneWork::AuthoredWork entry{std::move(owned),record
+#ifdef AT1_NATIVE_MODEL_SHADOW
+        ,{}
+#endif
+    };
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    // Optional evidence must not change canonical admission under pressure.
+    if (recipe && model_motion_enabled()) try {
+        entry.recipe=SceneAuthoredHistory::retain(*recipe);
+        entry.recipe_layout=authored_scene::layout.load(std::memory_order_acquire);
+    } catch (const std::bad_alloc &) {}
+#endif
     try {
-        LV.authored.emplace_back(std::move(owned),record);
+        LV.authored.push_back(std::move(entry));
         push_op(LOp::Authored,SC.gen.get()).param=static_cast<std::uint32_t>(index);
     } catch (const std::bad_alloc &) {
         if (LV.authored.size()!=index) LV.authored.pop_back();
@@ -3830,7 +3920,11 @@ bool scene_replace_rgb24_pair(SceneColorTarget target,std::span<const SceneRGB24
     auto work=prepare(context,attachment);
     if (!work) return false;
     const auto index=static_cast<unsigned>(LV.authored.size());
-    LV.authored.emplace_back(std::move(work),record); // last potentially fallible step
+    LV.authored.push_back({std::move(work),record
+#ifdef AT1_NATIVE_MODEL_SHADOW
+        ,{}
+#endif
+    }); // last potentially fallible step
     const auto terminal=kicks.back().command+1;
     // Preserve indices already retained by unrelated scene receipts; an
     // absorbed entry opens no pass. Move only through the verified mirrors.
@@ -4183,22 +4277,36 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
     };
     if (scene_before(upto)) scene_portrait_close(false); // direct encode cannot admit an unprepared edit
     if (scene_before(upto)) scene_commit_party(false);
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    const bool keep_authored_suffix=model_motion_enabled();
+#endif
     while (LV.cursor < LV.ops.size() && LV.ops[LV.cursor].after <= upto) {
         const LOp &op = LV.ops[LV.cursor++];
+#ifdef AT1_NATIVE_MODEL_SHADOW
+        if (keep_authored_suffix && op.g && op.kind!=LOp::Authored && op.kind!=LOp::SceneSeal && op.kind!=LOp::Absorbed)
+            op.g->authors.barrier(); // native/legacy writes not in our typed suffix
+#endif
         switch (op.kind) {
         case LOp::Absorbed: break;
         case LOp::Authored: {
             close();
-            const auto &[owned, record]=LV.authored[op.param];
+            const auto &work=LV.authored[op.param];
+            const auto record=work.record;
             std::array<const void *,kSceneAuthoredLimit> ordered;
-            ordered[0]=owned.get();
+            ordered[0]=work.owned.get();
+#ifdef AT1_NATIVE_MODEL_SHADOW
+            if (keep_authored_suffix) op.g->authors.append(work.recipe,LV.author_submit,work.recipe_layout);
+#endif
             std::size_t count=1;
             while (count<ordered.size() && LV.cursor<LV.ops.size()) {
                 const auto &next=LV.ops[LV.cursor];
                 if (next.kind!=LOp::Authored || next.after!=op.after || next.g!=op.g) break;
-                const auto &[next_owned,next_record]=LV.authored[next.param];
-                if (next_record!=record) break;
-                ordered[count++]=next_owned.get();
+                const auto &next_work=LV.authored[next.param];
+                if (next_work.record!=record) break;
+#ifdef AT1_NATIVE_MODEL_SHADOW
+                if (keep_authored_suffix) op.g->authors.append(next_work.recipe,LV.author_submit,next_work.recipe_layout);
+#endif
+                ordered[count++]=next_work.owned.get();
                 ++LV.cursor;
             }
             record(enc,std::span(ordered).first(count));
@@ -4258,6 +4366,10 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
         }
         case LOp::SceneSeal: {
             close();
+#ifdef AT1_NATIVE_MODEL_SHADOW
+            if (keep_authored_suffix)
+                LV.sealed_authors=op.g->authors.take(op.picture,op.g->id,op.picture_layout);
+#endif
             if (op.texture_seal) break;
             WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
             from.texture = op.g->color;
@@ -4408,6 +4520,10 @@ void scene_submitted() {
     }
     LV.ops.clear();
     LV.authored.clear();
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    if (LV.author_submit)
+        LV.author_submit=LV.author_submit==UINT64_MAX ? 0 : LV.author_submit+1;
+#endif
     LV.sealed_colors.clear();
     LV.cursor = 0;
     LV.ct24_mirrors = 0;

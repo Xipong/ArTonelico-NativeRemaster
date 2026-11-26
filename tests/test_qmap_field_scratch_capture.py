@@ -29,12 +29,13 @@ struct Owner {
     unsigned bank;
     std::uint64_t tex0;
 
-    Owner(unsigned kind,unsigned psm,unsigned extent,bool left)
+    Owner(unsigned kind,unsigned psm,unsigned extent,bool left,unsigned height=0)
         : bank(kScratchpadBase+unsigned(!left)*atlas_dma::bank_bytes),
           tex0(std::uint64_t{1} << 61 | std::uint64_t{0x2500} << 37 |
-               std::uint64_t{1} << 34 | std::uint64_t(std::bit_width(extent)-1) << 30 |
+               std::uint64_t{1} << 34 | std::uint64_t(std::bit_width(height?height:extent)-1) << 30 |
                std::uint64_t(std::bit_width(extent)-1) << 26 | std::uint64_t(psm) << 20 |
                std::uint64_t(extent/64) << 14 | 0x600) {
+        if (!height) height=extent;
         cpu.r[29].w[0]=sp; cpu.r[17].w[0]=display; cpu.r[16].w[0]=data;
         cpu.r[11].d[0]=!left; cpu.r[10].d[0]=left;
         cpu.r[9].d[0]=1; cpu.r[8].d[0]=1;
@@ -52,10 +53,10 @@ struct Owner {
         constexpr std::array<unsigned,4> u_bytes{3,2,7,6}, v_bytes{5,4,9,8};
         constexpr std::array<unsigned,4> polygon_u{34,74,38,81}, polygon_v{19,24,71,68};
         put(row+2,std::int16_t{98}); put(row+4,std::int16_t{0});
-        put(row+6,std::int16_t{0}); put(row+8,std::int16_t(extent-1));
+        put(row+6,std::int16_t{0}); put(row+8,std::int16_t(height-1));
         for (unsigned i=0;i<4;++i) {
             const auto u = kind==51 ? polygon_u[i] : i&1 ? 1u : 98u;
-            const auto v = kind==51 ? polygon_v[i] : i&2 ? extent : 0u;
+            const auto v = kind==51 ? polygon_v[i] : i&2 ? height : 0u;
             if (kind==51) {
                 put(row+u_bytes[i],std::uint8_t(u));
                 put(row+v_bytes[i],std::uint8_t(v));
@@ -72,8 +73,8 @@ struct Owner {
 
 int main() {
     static_assert(atlas_dma::SideQuad{}.rgba==0x80808080u);
-    static constexpr std::array<std::array<unsigned,3>,4> materials{
-        {{50,0x13,128},{50,0x1b,128},{50,0x1b,256},{51,0x24,256}}};
+    static constexpr std::array<std::array<unsigned,3>,5> materials{
+        {{50,0x13,128},{50,0x1b,128},{50,0x1b,256},{51,0x24,256},{51,0x2c,256}}};
     for (const auto &m : materials) for (bool left : {true,false}) {
         Owner s(m[0],m[1],m[2],left);
         const auto q=field::capture(s.cpu,true);
@@ -166,6 +167,28 @@ int main() {
         s.cpu.r[10].d[0]=1;
         s.cpu.r[11].d[0]=1;
         assert(!field::capture(s.cpu,true));
+    }
+
+    // Width and height are independent. Touch the long edge on both
+    // orientations, including the exact inclusive terminal writer corner.
+    for (bool left : {false,true}) for (bool tall : {false,true}) {
+        const unsigned w=tall?128:256, h=tall?256:128;
+        Owner rect(50,0x1b,w,left,h);
+        put(rect.row+6,std::int16_t(w-1));
+        for (unsigned i : {1u,3u}) put(rect.data+48+4*i,std::uint16_t(w*16));
+        const auto admitted=field::capture(rect.cpu,true);
+        assert(admitted && admitted->quad.strip[3].u16==w*16 && admitted->quad.strip[3].v16==h*16);
+        // Using width as height (or vice versa) used to accept the wrong UV
+        // boundary once the square-only admission was relaxed.
+        put(rect.row+8,std::int16_t(h));
+        for (unsigned i : {2u,3u}) put(rect.data+50+4*i,std::uint16_t((h+1)*16));
+        assert(!field::capture(rect.cpu,true));
+        put(rect.row+8,std::int16_t(h-1));
+        for (unsigned i : {2u,3u}) put(rect.data+50+4*i,std::uint16_t(h*16));
+        put(rect.table+32,(rect.tex0&~std::uint64_t{0x3fff})|0x3f00);
+        assert(!field::capture(rect.cpu,true)); // wraps VRAM
+        put(rect.table+32,rect.tex0 ^ (std::uint64_t{1}<<14));
+        assert(!field::capture(rect.cpu,true)); // mismatched stride
     }
 
     Owner s(50,0x1b,128,true);

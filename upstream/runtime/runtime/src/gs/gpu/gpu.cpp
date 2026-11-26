@@ -9,6 +9,9 @@
 #include "sprite_motion_candidate.hpp"
 #include "sprite_texture_bounds.hpp"
 #include "gpu.hpp"
+#ifdef AT1_NATIVE_MODEL_SHADOW
+#include "model_picture_evidence.hpp"
+#endif
 #include "ps2/at1_tail_trace.hpp"
 #include "../readback_profile.hpp"
 #include "hwdraw.hpp"
@@ -100,6 +103,11 @@ struct RetainedPicture {
     host_presentation::Clock::time_point capture_deadline{};
     host_presentation::Clock::time_point repeat_after{};
     std::uint32_t blit[8] = {};
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    std::optional<hw::PictureModelPose> model_interval;
+    std::uint64_t author_layout{};
+    hw::SceneAuthoredHistory::SealedSuffix author_suffix; // deliberately not full scene coverage
+#endif
 } g_picture;
 bool g_scheduled_presentation = false;
 bool g_scheduled_window_visible = false;
@@ -3869,6 +3877,14 @@ struct LiveSubmissions {
             waits.fetch_add(1, std::memory_order_relaxed);
         }
     }
+    // Render owner only after a nonblocking CPU handoff check. Reserve one
+    // credit for canonical work; a repeat never waits on an indexed fence.
+    bool try_spare() {
+        if (g_present_capture.armed()) return false;
+        if (size >= limit-1) poll();
+        return size < limit-1;
+    }
+
     void submit(WGPUCommandBuffer cmd, const char *route = "gpu", std::uint64_t frame = 0, std::uint64_t commands = 0) {
         // Pinned wgpu-native aborts inside either submit API on queue-submit
         // errors. Do not try to catch/retry after commands may have run.
@@ -4017,6 +4033,12 @@ void loop() {
         g_state->busy = false;
         g_state->cv.notify_all();
     }
+}
+
+bool try_idle() {
+    if (!g_state) return true;
+    std::unique_lock lock(g_state->mutex,std::try_to_lock);
+    return lock.owns_lock() && !g_state->busy;
 }
 
 void drain() {
@@ -4894,6 +4916,18 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     }
     publish_dense();
     if (card_work) pass = hw::scene_encode(enc, ~0u, pass, g_group);
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    if (card_work && g_picture.pc_scene && g_picture.frame && hw::model_motion_enabled()) {
+        auto suffix=hw::take_scene_authored_suffix(g_picture.frame,g_picture.author_layout);
+        if (suffix.picture) {
+            if (tail_trace::includes(suffix.picture))
+                std::fprintf(stderr,"[at1-author-suffix] picture=%llu bank=%llu groups=%zu first=%llu last=%llu coverage=partial\n",
+                    (unsigned long long)suffix.picture,(unsigned long long)suffix.bank,suffix.count,
+                    (unsigned long long)suffix.first_submit,(unsigned long long)suffix.last_submit);
+            g_picture.author_suffix=std::move(suffix);
+        }
+    }
+#endif
     record_rgb24();
     if (next_rgb24 != g_ordered_rgb24.size) {
         std::fputs("[gpu] committed native RGB24 work missed its command frontier\n",stderr);
@@ -9317,9 +9351,22 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
                 blit[5] = static_cast<std::uint32_t>(rect.width);
                 blit[6] = static_cast<std::uint32_t>(rect.height);
             } else if (!hold && !movie && ordered) g_dense_classic_to_seal=classic.target;
-            else if (!hold && !movie && !texture) {
-                hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-                hw::scene_seal(g_scene_pixels, static_cast<std::uint32_t>(pitch));
+            else if (!hold && !movie) {
+                if (!texture) {
+                    hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
+                    hw::scene_seal(g_scene_pixels, static_cast<std::uint32_t>(pitch));
+                }
+#ifdef AT1_NATIVE_MODEL_SHADOW
+                if (scene.current_bank && hw::model_motion_enabled()) {
+                    const auto layout=ps2::gs::authored_scene::layout.load(std::memory_order_acquire);
+                    g_picture.model_interval=hw::take_model_motion(source_frame,layout,scene.current_bank);
+                    if (g_picture.model_interval && tail_trace::includes(source_frame))
+                        std::fprintf(stderr,"[at1-model-picture] picture=%llu interval=%llu bank=%llu coverage=unproven\n",
+                            (unsigned long long)source_frame,
+                            (unsigned long long)g_picture.model_interval->interval.stamp.scene,
+                            (unsigned long long)scene.current_bank);
+                }
+#endif
             }
             if (movie_hold) {
                 // The movie writer owns the other bank. Until scanout really
@@ -9406,6 +9453,11 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
                                   static_cast<std::uint32_t>(rect.width), static_cast<std::uint32_t>(rect.height),
                                   native_video::presentation_options(ps2::video_options(), g_render_percent != 0)};
     bool resolved_wide = requested_wide;
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    g_picture.model_interval.reset();
+    g_picture.author_suffix={};
+    g_picture.author_layout=ps2::gs::authored_scene::layout.load(std::memory_order_acquire);
+#endif
     g_picture.pc_scene = seal_pc_scene(src, rect, blit, frame, aspect_override == 1, resolved_wide, aspect_override == 0);
     const bool gs_display = keep_gs_display || !g_picture.pc_scene;
     if (!keep_gs_display && gs_display) push_display(src, display_params(src, current));
@@ -9750,11 +9802,24 @@ bool scheduled_repeat_due() {
 bool present_scheduled_picture(bool allow_idle_repeat, bool redraw) {
     if (!scheduled_picture_available() ||
         (g_scheduled_surface_visible && g_present_inflight.load(std::memory_order_acquire))) return false;
-    post::drain();
-    // Window admission is a hint. A worker can finish the source after the
-    // host saw it as urgent but before this call owns the swapchain. Recheck
-    // after handoff, before spending a slot on an immediately stale repeat.
-    if (!redraw && !scheduled_picture_needs_present() && !(allow_idle_repeat && scheduled_repeat_due())) return false;
+    if (redraw || scheduled_picture_needs_present()) {
+        post::drain();
+        // A worker can finish the source while the window is waiting for
+        // ownership. Reclassify it before spending a slot on old pixels.
+        if (redraw || scheduled_picture_needs_present()) return present_again();
+    }
+    if (!allow_idle_repeat || !scheduled_repeat_due()) return false;
+    // CPU handoff is separate from GPU completion. Do not inspect the GPU
+    // tracker until the post worker has stopped using it.
+    if (!post::try_idle() || g_pending_present_frame.load(std::memory_order_acquire) ||
+        !g_live_submissions.try_spare()) {
+        // Let the host sleep on source work rather than spinning on an
+        // already-due cap. Canonical attempts/redraws ignore this retry time.
+        g_picture.repeat_after=host_presentation::Clock::now()+std::chrono::milliseconds(1);
+        return false;
+    }
+    // The sole window/render owner hasn't handed off new work: the ordinary
+    // path's drain and fence admission have nothing to wait for.
     return present_again();
 }
 

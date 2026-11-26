@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -38,6 +39,20 @@ struct Sample {
 };
 
 bool supported_rate(int hz) noexcept;
+struct DeadlineWindow {
+    std::int64_t deadline_ns{}, expires_ns{};
+    unsigned ordinal{}; // zero means the slot is unused; never a source endpoint
+};
+using DeadlinePlan = std::array<DeadlineWindow,3>;
+
+// Immutable proposal for two already-qualified source deadlines in the host's
+// monotonic domain. Keep phase fixed across pairs, including fractional rates.
+// If an unusually long pair contains extra refresh opportunities, only admit
+// the first three and expire the last at the next refresh, not at the source.
+// This does not reserve a swap, issue an ACK, or change simulation pacing.
+[[nodiscard]] DeadlinePlan plan_deadlines(int hz, std::int64_t phase_ns,
+                                         std::int64_t left_ns, std::int64_t right_ns) noexcept;
+
 // A clear-only pose is a valid source, but it cannot form a moving pair.
 bool valid_pose(const ScenePose &pose) noexcept;
 

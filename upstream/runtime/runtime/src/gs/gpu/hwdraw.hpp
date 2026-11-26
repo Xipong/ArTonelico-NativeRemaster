@@ -1,4 +1,7 @@
 #pragma once
+#ifdef AT1_NATIVE_MODEL_SHADOW
+#include "scene_authored_history.hpp"
+#endif
 // Native PC scene resources and ordered submission into the GPU command stream.
 #include <webgpu/webgpu.h>
 #include <array>
@@ -214,6 +217,9 @@ struct ScenePicture {
     const char *reason = "no eligible scene content";
     std::uint32_t detail[6]{};
     std::uint32_t ct16_effects = 0;
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    std::uint64_t current_bank = 0; // zero for a deferred/reused bank; not scene coverage
+#endif
 };
 // Sprite-only promotion requires a wide-source decision, an authenticated
 // classic title, or a complete clear-owned raster for actual 4:3 scanout.
@@ -256,7 +262,9 @@ bool authored_scene_init(WGPUDevice device,WGPUQueue queue);
 void authored_scene_device_reset();
 bool append_authored_scene(const SceneAttachment &target,const ::at1::effect_author::Group &group);
 #ifdef AT1_HSE_SHADOW
-bool draw_authored_shadow(const ::at1::effect_author::Group &, std::uint64_t source, std::uint64_t layout);
+enum class ShadowDepth { gs, preview };
+bool draw_authored_shadow(const ::at1::effect_author::Group &, std::uint64_t source, std::uint64_t layout,
+                          ShadowDepth depth=ShadowDepth::gs);
 #endif
 // This is the encoder callback width, not the per-submit admission limit.
 // The consumer hands over only a contiguous run with the same callback,
@@ -275,7 +283,14 @@ bool scene_replace_rgb24_pair(SceneColorTarget, std::span<const SceneRGB24Kick>,
 // Optional authored work must not force a flush just to find a free slot.
 // This is a render-owner preflight only; scene_append still authorizes the target.
 bool scene_authored_room();
-bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record);
+bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record
+#ifdef AT1_NATIVE_MODEL_SHADOW
+                  , const ::at1::effect_author::Group *recipe=nullptr
+#endif
+);
+#ifdef AT1_NATIVE_MODEL_SHADOW
+[[nodiscard]] SceneAuthoredHistory::SealedSuffix take_scene_authored_suffix(std::uint64_t picture,std::uint64_t layout) noexcept;
+#endif
 bool scene_pending();
 bool scene_before(std::uint32_t command);
 // Post-planning canonical command classification. An uncovered ordinary

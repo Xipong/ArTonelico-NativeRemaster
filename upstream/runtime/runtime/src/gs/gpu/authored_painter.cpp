@@ -1,7 +1,7 @@
 #include "hwdraw.hpp"
 #include "at1/wgpu_effect.hpp"
 #ifdef AT1_NATIVE_MODEL_SHADOW
-#include "model_shadow_motion.hpp"
+#include "model_picture_evidence.hpp"
 #include <cstdlib>
 #include <cstring>
 #endif
@@ -14,6 +14,7 @@ namespace {
 ::at1::wgpu_scene::EffectRenderer authored_renderer;
 #ifdef AT1_HSE_SHADOW
 struct ShadowTarget {
+    ::at1::wgpu_scene::EffectRenderer renderer;
     WGPUDevice device{};
     WGPUQueue queue{};
     WGPUTexture color{},depth{};
@@ -42,7 +43,7 @@ struct ShadowTarget {
         w=width; h=height;
         return cv && dv;
     }
-} shadow;
+} gs_shadow, model_preview; // private targets never share depth or color
 #endif
 #ifdef AT1_NATIVE_MODEL_SHADOW
 ModelShadowMotion model_shadow;
@@ -50,8 +51,10 @@ ModelShadowMotion model_shadow;
 }
 bool authored_scene_init(WGPUDevice device,WGPUQueue queue) {
 #ifdef AT1_HSE_SHADOW
-    shadow.device=device;
-    shadow.queue=queue;
+    for (auto *shadow : {&gs_shadow,&model_preview}) {
+        shadow->device=device;
+        shadow->queue=queue;
+    }
 #endif
     return authored_renderer.init(device,queue,::at1::wgpu_scene::NearDepth::large);
 }
@@ -60,23 +63,35 @@ void authored_scene_device_reset() {
     model_shadow.reset();
 #endif
 #ifdef AT1_HSE_SHADOW
-    shadow.release();
-    shadow.device=nullptr;
-    shadow.queue=nullptr;
+    for (auto *shadow : {&gs_shadow,&model_preview}) {
+        shadow->release();
+        shadow->renderer.reset();
+        shadow->device=nullptr;
+        shadow->queue=nullptr;
+    }
 #endif
     authored_renderer.reset();
 }
 
 #ifdef AT1_HSE_SHADOW
-bool draw_authored_shadow(const ::at1::effect_author::Group &group,std::uint64_t source,std::uint64_t layout) {
-    if (!shadow.device || !shadow.queue || group.surfaces.size()!=1 || group.passes.empty()) return false;
+bool draw_authored_shadow(const ::at1::effect_author::Group &group,std::uint64_t source,std::uint64_t layout,
+                          ShadowDepth convention) {
+    using ::at1::wgpu_scene::NearDepth;
+    const bool near_small=convention==ShadowDepth::preview;
+    auto &shadow=near_small ? model_preview : gs_shadow;
+    auto &renderer=near_small ? shadow.renderer : authored_renderer;
+    if (!source || !layout || !shadow.device || !shadow.queue ||
+        group.surfaces.size()!=1 || group.passes.empty()) return false;
     const auto &clip=group.surfaces.front().clip;
     if (!clip.width || !clip.height || clip.width>2048 || clip.height>2048 || !shadow.ensure(clip.width,clip.height)) return false;
     try {
         // The private attachment has no scanout, VRAM alias, upload mirror,
         // or GS reader. Native groups accumulate in author order until the
         // next source/layout boundary. Do not flush or borrow the main scene.
-        const auto work=authored_renderer.prepare(group,{shadow.cv,shadow.dv,nullptr,shadow.w,shadow.h,0xffffffu,1.f},{0,255,255});
+        // The diagnostic model uses small-near clip Z, unlike the GS target.
+        // Initialize that pipeline lazily and never reinterpret live depth.
+        if (!renderer.init(shadow.device,shadow.queue,near_small ? NearDepth::small : NearDepth::large)) return false;
+        const auto work=renderer.prepare(group,{shadow.cv,shadow.dv,nullptr,shadow.w,shadow.h,0xffffffu,1.f},{0,255,255});
         if (!work) return false;
         const auto encoder=wgpuDeviceCreateCommandEncoder(shadow.device,nullptr);
         if (!encoder) return false;
@@ -87,7 +102,7 @@ bool draw_authored_shadow(const ::at1::effect_author::Group &group,std::uint64_t
             color.view=shadow.cv; color.loadOp=WGPULoadOp_Clear; color.storeOp=WGPUStoreOp_Store;
             auto depth=WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
             depth.view=shadow.dv; depth.depthLoadOp=WGPULoadOp_Clear; depth.depthStoreOp=WGPUStoreOp_Store;
-            depth.depthClearValue=0.f;
+            depth.depthClearValue=near_small ? 1.f : 0.f;
             auto desc=WGPU_RENDER_PASS_DESCRIPTOR_INIT;
             desc.colorAttachmentCount=1; desc.colorAttachments=&color; desc.depthStencilAttachment=&depth;
             const auto clear=wgpuCommandEncoderBeginRenderPass(encoder,&desc);
@@ -95,7 +110,7 @@ bool draw_authored_shadow(const ::at1::effect_author::Group &group,std::uint64_t
             wgpuRenderPassEncoderEnd(clear);
             wgpuRenderPassEncoderRelease(clear);
         }
-        const auto recorded=authored_renderer.record(encoder,*work);
+        const auto recorded=renderer.record(encoder,*work);
         const auto cmd=recorded ? wgpuCommandEncoderFinish(encoder,nullptr) : nullptr;
         wgpuCommandEncoderRelease(encoder);
         if (!cmd) return false;
@@ -129,12 +144,17 @@ void reset_model_motion() noexcept {
     model_shadow.reset();
 }
 
-void seal_model_motion(::at1::scene_transport::Stamp stamp) noexcept {
-    model_shadow.seal(stamp);
+void seal_model_motion(::at1::scene_transport::Stamp stamp,std::uint64_t picture) noexcept {
+    model_shadow.seal(stamp,picture);
 }
 
-std::optional<SealedModelPose> take_model_motion(::at1::scene_transport::Stamp stamp) noexcept {
-    return model_shadow.take(stamp);
+void finish_model_picture() noexcept {
+    model_shadow.finish_picture();
+}
+
+std::optional<PictureModelPose> take_model_motion(
+        std::uint64_t picture,std::uint64_t layout,std::uint64_t current_bank) noexcept {
+    return model_shadow.take(picture,layout,current_bank);
 }
 #endif
 
@@ -158,7 +178,11 @@ bool append_authored_scene(const SceneAttachment &target,const ::at1::effect_aut
             std::array<const Recording *,kSceneAuthoredLimit> recordings;
             for (std::size_t i=0;i<ordered.size();++i) recordings[i]=static_cast<const Recording *>(ordered[i]);
             if (!authored_renderer.record_batch(enc,std::span(recordings).first(ordered.size()))) std::terminate();
-        });
+        }
+#ifdef AT1_NATIVE_MODEL_SHADOW
+        ,&group
+#endif
+        );
     } catch (const std::bad_alloc &) { return false; }
 }
 } // namespace ps2::gs::gpu::hw

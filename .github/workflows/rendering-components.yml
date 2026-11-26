@@ -36,6 +36,8 @@ jobs:
         run: |
           python -B tests/run_portable.py --compiler g++ \
             --suite test_gpu_upload_batch.py --suite test_native_ui.py \
+            --suite test_engine_scene_motion.py --suite test_gpu_idle_present.py \
+            --suite test_model_picture_evidence.py \
             --suite test_native_dialogue_ink.py --suite test_native_label_edits.py \
             --suite test_native_text_flow.py --suite test_native_utf8.py \
             --suite test_native_battle_numbers_renderer.py \
@@ -136,11 +138,15 @@ jobs:
                   output.write(name+'='+os.environ[name]+'\n')
               output.write('VK_ICD_FILENAMES='+str(drivers[0])+'\n')
           PY
-      - name: Verify retained color and effect geometry with real GPU pixels
+      - name: Verify retained color, motion and Qmap with real GPU pixels
         run: |
           python -m pytest -q tests/test_scene_texture_seal.py tests/test_engine_vertex_reuse.py tests/test_resident_texture_alias.py \
             tests/test_native_film_holds_wgpu.py \
+            tests/test_engine_scene_motion.py::test_engine_scene_motion_wgpu \
+            tests/test_engine_scene_motion.py::test_model_shadow_depth_wgpu \
             --junitxml="$RUNNER_TEMP/native-gpu.xml"
+          mkdir -p "$RUNNER_TEMP/at1-qmap"
+          AGENT_OBJ_DIR="$RUNNER_TEMP/at1-qmap" python -B tests/run_qmap_apron_wgpu.py --authored-suffix
           mkdir -p "$RUNNER_TEMP/at1-hd-alias"
           AGENT_OUT_DIR="$RUNNER_TEMP/at1-hd-alias" python -m pytest -q \
             tests/test_native_hd.py::NativeHD::test_resident_dds_reuse_across_submits \

@@ -324,16 +324,33 @@ bool Painter::encode_ordered(WGPUCommandEncoder encoder, WGPUBuffer vertices,
 
 bool Painter::encode_interpolated(WGPUCommandEncoder encoder, const Pass &pass, WGPUBuffer previous,
                                   WGPUBuffer current, std::uint32_t vertex_count, double fraction,
-                                  std::span<const Draw> draws) const {
+                                  std::span<const Draw> draws, std::span<const Clip> clips) const {
     if (!previous || !current || !(fraction > 0 && fraction < 1)) return false;
     // Twelve bits of unsigned Q0.12: ordinary roundoff <= 1/8192. Clamp
     // near the endpoints to strictly interior fractions; error < 1/4096.
     // Real endpoints always go through the unquantized single-stream path.
     const auto step = std::clamp(static_cast<unsigned>(fraction * fraction_scale + 0.5),
                                  1u, fraction_scale - 1);
-    const ScenePass entry{pass, draws};
-    return encode_passes(encoder, {current, previous, step << fraction_shift}, vertex_count,
-                         std::span(&entry, 1));
+    return encode_clipped(encoder,pass,{current,previous,step << fraction_shift},vertex_count,draws,clips);
+}
+
+bool Painter::encode_clipped(WGPUCommandEncoder encoder, const Pass &pass, Streams streams,
+                             std::uint32_t vertex_count, std::span<const Draw> draws,
+                             std::span<const Clip> clips) const {
+    const ScenePass entry{pass,draws};
+    if (clips.empty()) return encode_passes(encoder,streams,vertex_count,std::span(&entry,1));
+    // Only trusted authored plans use this path: every rect has already been
+    // resolved against the exact attachment extent, including the full rect.
+    if (!encoder || !materials_ || clips.size()!=draws.size() ||
+        !std::ranges::all_of(clips,[](const auto &rect) { return rect[2] && rect[3]; }) ||
+        !valid_passes(streams,vertex_count,std::span(&entry,1))) return false;
+    const auto render=begin_pass(encoder,pass);
+    if (!render) return false;
+    DrawState state;
+    record_draws(render,streams,std::uint64_t{vertex_count}*sizeof(Vertex),draws,state,clips);
+    wgpuRenderPassEncoderEnd(render);
+    wgpuRenderPassEncoderRelease(render);
+    return true;
 }
 
 bool Painter::encode_passes(WGPUCommandEncoder encoder, Streams streams,
@@ -364,7 +381,7 @@ bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::spa
     bool has_draws=false;
     for (const auto &entry:passes) {
         const auto &target=entry.target;
-        if (!target.color || !target.depth ||
+        if (!target.color || !target.depth || !target.valid_scissor() ||
             (target.load!=WGPULoadOp_Clear && target.load!=WGPULoadOp_Load)) return false;
         has_draws |= !entry.draws.empty();
         for (const auto &draw:entry.draws) {
@@ -433,11 +450,18 @@ WGPURenderPassEncoder Painter::begin_pass(WGPUCommandEncoder encoder, const Pass
 }
 
 void Painter::record_draws(WGPURenderPassEncoder render, Streams streams, std::uint64_t size,
-                           std::span<const Draw> ordered_draws, DrawState &state) const {
+                           std::span<const Draw> ordered_draws, DrawState &state,
+                           std::span<const Clip> clips) const {
     if (!ordered_draws.empty()) wgpuRenderPassEncoderSetVertexBuffer(render, 0, streams.vertices, streams.vertex_offset, size);
     if (streams.previous) wgpuRenderPassEncoderSetVertexBuffer(render, 1, streams.previous, 0, size);
     const auto &pipelines = streams.previous ? interpolated_ : pipelines_;
-    for (const auto &draw : ordered_draws) {
+    Clip active{};
+    for (std::size_t i=0;i<ordered_draws.size();++i) {
+        const auto &draw=ordered_draws[i];
+        if (!clips.empty() && clips[i]!=active) {
+            active=clips[i];
+            wgpuRenderPassEncoderSetScissorRect(render,active[0],active[1],active[2],active[3]);
+        }
         const auto write = draw.policy.depth_write;
         const bool depth_write = write==DepthWrite::enabled || (write==DepthWrite::paint_default && draw.paint==Paint::solid);
         const auto p = pipelines[static_cast<unsigned>(draw.paint)][depth_write];

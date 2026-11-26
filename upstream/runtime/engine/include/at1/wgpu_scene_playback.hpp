@@ -2,6 +2,7 @@
 
 #include "at1/scene_motion.hpp"
 #include "at1/wgpu_effect.hpp"
+#include <array>
 #include <memory>
 #include <vector>
 
@@ -55,7 +56,7 @@ class ScenePlayback {
         float x_scale;
         effect_author::ClipTransform clip;
         WGPUColor clear;
-        std::array<std::uint32_t,4> scissor;
+        std::vector<std::array<std::uint32_t,4>> clips;
         std::vector<std::uint32_t> topology;
         bool matches(const AuthoredState &) const noexcept;
         std::optional<Pass> pass_for(const EffectRenderer &, EffectTarget, PoseTarget) const;
@@ -84,8 +85,10 @@ public:
         std::uint64_t tick_, continuity_;
         std::int64_t time_ns_;
         PoseTarget target_;
-        std::vector<Vertex> vertices_;
+        // Only the two CPU comparisons survive upload; the interleaved
+        // rendering stream is retained by WGPU, not copied on the CPU.
         std::vector<scene_motion::Point> points_;
+        std::vector<std::array<float,6>> shading_; // UV + RGBA, exact comparison
         std::vector<scene_motion::Draw> identities_;
         std::vector<std::shared_ptr<const ImageMaterial>> materials_;
         std::vector<Draw> draws_;
@@ -105,7 +108,7 @@ public:
     [[nodiscard]] SourceTicket publish(const NativePose &);
     // On the render owner, after the full target has been authored: one
     // surface, explicit initial Clear{0}, followed by MeshDraw/ImageQuad on
-    // that surface with a common effective scissor. 'complete' certifies
+    // that surface with their ordered scissors. 'complete' certifies
     // no omitted color/depth work (including legacy or feedback). HUD/text
     // may be composed later on a separate presentation layer. An unsupported
     // tick cuts playback; if a tick cannot be offered here, call reset().
@@ -201,23 +204,31 @@ struct MotionSlot {
     // Positive authority from the render owner. False for any source work or
     // attempt due, capture, menu, transition, or absence of a spare GPU/surface slot.
     bool spare{};
+    unsigned ordinal{1}; // owner-assigned interior slot, 1..3 within a source pair
+    // Optional recording lead only. It never advances the presentation window.
+    std::int64_t lead_ns{};
 };
 
 struct MotionRecording {
     std::uint64_t serial{};
-    explicit operator bool() const noexcept { return serial!=0; }
+    std::uint64_t owner{};
+    explicit operator bool() const noexcept { return serial && owner; }
     bool operator==(const MotionRecording &) const = default;
 };
 
-// Render-only admission for a completely authored scene. One optional attempt
-// per adjacent pair; no surface access, queue submission, poll, sleep or ACK.
+// Render-only admission for a completely authored scene. Up to three ordered,
+// nonoverlapping interior slots; no submit, surface access, poll, sleep or ACK.
 class AuthoredMotion {
 public:
-    explicit AuthoredMotion(WGPUDevice device) : playback_(device,0) {}
+    explicit AuthoredMotion(WGPUDevice device);
     void reset() noexcept;
     [[nodiscard]] ScenePlayback::SourceTicket publish(const MotionSource &, const EffectRenderer &,
         const AuthoredPose &, const effect_author::Group &, hse_source::Opacity);
 
+    // Presenter's clock proposes windows on the sealed pair's host deadlines.
+    // A plan is not a reservation; the owner still supplies live MotionSlots
+    // and must fall back to the canonical source when an opportunity is lost.
+    [[nodiscard]] scene_motion::DeadlinePlan plan_deadlines(int hz, std::int64_t phase_ns) const noexcept;
     // Caller owns a disjoint optional encoder and an exclusive, preallocated
     // output bank. Keep that bank exclusive through the optional submission
     // and any downstream consumer, even if the qualification is retired.
@@ -231,15 +242,26 @@ public:
     bool eligible(const MotionSlot &) const noexcept;
 
 private:
+    struct PendingSlot {
+        HeldSceneTarget::Lease bank;
+        MotionRecording recording;
+        MotionFence submitted;
+        std::int64_t deadline_ns{}, expires_ns{};
+        bool expired{};
+        bool matches(const MotionSlot &slot) const noexcept {
+            return bank && slot.deadline_ns==deadline_ns && slot.expires_ns==expires_ns;
+        }
+    };
+    bool window_valid(const MotionSlot &, bool prepare) const noexcept;
     void retire() noexcept;
     ScenePlayback playback_;
+    const std::uint64_t owner_;
     MotionSource left_, right_;
-    HeldSceneTarget::Lease output_;
-    MotionRecording recording_;
-    MotionFence submitted_;
+    // Preparation of the next slot may overlap presentation of the previous
+    // one. Pin their independent receipts and both attachments until retirement.
+    std::array<PendingSlot,3> slots_{};
     std::uint64_t next_serial_{}; // not reset; a late worker receipt cannot tag a newer recording
-    std::int64_t slot_ns_{}, expires_ns_{};
-    bool attempted_{};
+    unsigned last_recorded_{}, last_claimed_{};
 };
 
 } // namespace at1::wgpu_scene

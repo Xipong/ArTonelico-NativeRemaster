@@ -79,7 +79,13 @@ std::atomic<bool> g_device_lost{false};
 namespace at1_scene_provenance { std::atomic<std::uint64_t> minimum_serial{50}; }
 struct { bool on=false; } g_overlay;
 struct { void reset() {} } g_hud_builder;
-struct { unsigned size=0; void admit(const char *, std::uint64_t) {} } g_live_submissions; // actual fence owner exercised by test_gpu_upload_batch.py
+// The GPU fence owner and exact nonblocking admission are exercised by
+// test_gpu_upload_batch.py and test_gpu_idle_present.py, respectively.
+struct {
+    unsigned size=0;
+    void admit(const char *, std::uint64_t) {}
+    bool try_spare() const {return size==0;}
+} g_live_submissions;
 struct LiveStep { enum Phase { acquire, present }; Phase phase; const char *route; std::uint64_t frame, commands; unsigned queued; ~LiveStep() {} };
 std::uint32_t g_surface_width=1920,g_surface_height=1080,g_scale=1;
 int g_render_percent=0;
@@ -94,6 +100,7 @@ std::uint32_t display_params(const DisplaySource&,std::uint32_t){return 0;}
 void push_display(const DisplaySource&,std::uint32_t){++computes;}
 void report_raster(const DisplaySource&,native_video::Rect){}
 constexpr std::uint32_t kBlitScene=0x40000000u;
+constexpr std::uint32_t kBlitTexture=0x20000000u;
 bool g_pc_scene=false;
 int g_dense_effect=0, g_dense_classic=0;
 struct { void reset() {} } g_dense_effect_pool, g_dense_classic_to_seal;
@@ -101,6 +108,7 @@ struct { void clear() {} } g_native_effect_paints;
 std::array<int,2> g_fmv_banks{};
 struct { WGPUBindGroup group=nullptr; } g_fmv_seal;
 int g_raster_seal=0; // production color proof is exercised by the FMV GPU fixture
+void retire_scene_texture() {} // this fixture controls the seal; native ownership is covered on Vulkan
 namespace hw { void scene_reset(){} }
 bool scene_ready=false, scene_requires_non_movie=false;
 bool seal_pc_scene(const DisplaySource&,native_video::Rect,std::uint32_t (&blit)[8],std::uint64_t,bool non_movie_source,bool &target_wide,bool){
@@ -138,6 +146,7 @@ int mode(){return worker_mode;}
 std::uint32_t g_blit[8]={};bool g_blit_pending=false,g_presented_async=false;
 WGPUTexture g_present_texture=nullptr;
 struct {bool busy=false;std::uint64_t frame=0;std::array<std::uint32_t,8> blit{};bool source_viewport_matches=true;} job;
+bool try_idle() {return !job.busy;}
 void drain();
 }
 void submit(WGPUTextureView view=nullptr,std::uint64_t frame=0);
