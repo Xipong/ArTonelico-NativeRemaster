@@ -217,6 +217,7 @@ struct ScenePicture {
     const char *reason = "no eligible scene content";
     std::uint32_t detail[6]{};
     std::uint32_t ct16_effects = 0;
+    std::uint64_t audit_bank = 0; // render attachment generation, not source frame
 #ifdef AT1_NATIVE_MODEL_SHADOW
     std::uint64_t current_bank = 0; // zero for a deferred/reused bank; not scene coverage
 #endif
@@ -235,7 +236,9 @@ struct SceneTexture {
     WGPUTexture color{}; // same pinned image, for explicit ordered capture
     explicit operator bool() const { return view && owner && generation; }
 };
-SceneTexture scene_seal_texture();
+// A refused destination must not publish a seal or consume one-shot layers.
+using SceneTextureDestination = bool (*)(WGPUTextureView, void *);
+SceneTexture scene_seal_texture(SceneTextureDestination destination = nullptr, void *context = nullptr);
 void scene_reset();
 
 void scene_position(std::uint32_t commands);

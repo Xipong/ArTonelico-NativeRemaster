@@ -4,29 +4,38 @@
 #include "ps2/at1_tail_trace.hpp"
 #include "at1_scene_epoch.hpp"
 #include "../../engine/include/at1/effect_projection.hpp"
-#include "../../engine/include/at1/effect_wave_modes.hpp"
+#include "../../engine/include/at1/effect_modes.hpp"
 #include <bit>
 #include <cstdint>
 #include <cstring>
 #include <utility>
 
 namespace ps2::at1_effect_graph_cut {
-// Source-bound authored-wave writer retirement. This is not a renderer admission
+// Source-bound authored-effect writer retirement. This is not a renderer admission
 // or a GIF filter. The caller owns the entire graph and the native stage.
 // Across a yield only an authenticated guest stack may recover ownership.
-enum class Author { wave, mode5 };
+enum class Author { wave, mode5, plain, layered };
 inline constexpr std::uint64_t observed_flags=0x6464445444460f80ULL;
 inline constexpr std::uint64_t wave_tag=0x60ab400000008001ULL, wave_regs=0xffffffffff535361ULL;
 inline constexpr std::uint64_t hse_sprite_regs=0xffffffffff434316ULL, hse_quad_regs=0xffffff4343434316ULL;
+inline constexpr std::uint64_t projected_hse_sprite_regs=0xffffffffff535316ULL;
+inline constexpr std::uint64_t projected_hse_quad_regs=0xffffff5353535316ULL;
 namespace detail {
-enum class Route { none, horizontal, vertical, mode5 };
+enum class Route { none, horizontal, vertical, mode5, plain, layered };
 [[nodiscard]] constexpr Author source_author(Route route) noexcept {
-    return route==Route::mode5 ? Author::mode5 : Author::wave;
+    switch (route) {
+    case Route::mode5: return Author::mode5;
+    case Route::plain: return Author::plain;
+    case Route::layered: return Author::layered;
+    default: return Author::wave;
+    }
 }
 [[nodiscard]] inline Route eligible_route(const Cpu &c, Author author) noexcept {
-    const auto effect=c.r[4].w[0];
+    // Direct calls pass actor in a0; the dispatcher retains the effect in s0.
+    // The compound authors pass the effect in both registers.
+    const auto effect=c.r[16].w[0];
     if (!effect || (effect&7) || effect>kRamSize-264 ||
-        c.r[4].d[0]!=effect || c.r[16].d[0]!=effect) return Route::none;
+        c.r[16].d[0]!=effect || (author!=Author::plain && c.r[4].d[0]!=effect)) return Route::none;
     const auto mode=ld32(effect+20);
     const auto flags=ld64(effect+256);
     Route route=Route::none;
@@ -34,6 +43,17 @@ enum class Route { none, horizontal, vertical, mode5 };
         // The 0x17f1a0 composite has no axis argument. Sharing the vertical
         // strip writer does not give it the shared wave's continuation ABI.
         if (mode==5 && (flags&0x100)!=0) route=Route::mode5;
+    } else if (author==Author::plain) {
+        const auto actor=ld32(effect+8);
+        const auto return_pc=mode==0 ? 0x17f190u : 0x17f214u;
+        if (::at1::effect_recipe::plain_mode(mode) && (flags&0x400) && actor &&
+            actor<=kRamSize-160 && c.r[4].d[0]==actor && c.r[5].d[0]==1 &&
+            !c.r[6].d[0] && !c.r[8].d[0] && !c.r[9].d[0] &&
+            c.r[7].w[0]==ld32(effect+36) && c.r[31].d[0]==return_pc)
+            route=Route::plain;
+    } else if (author==Author::layered) {
+        if (::at1::effect_recipe::layered_mode(mode,ld32(effect+24)) && c.r[31].d[0]==0x17f234)
+            route=Route::layered;
     } else if (flags==observed_flags) {
         const auto wave=::at1::effect_recipe::wave_route(mode,ld32(effect+24));
         if (wave!=::at1::effect_recipe::WaveRoute::none) {
@@ -41,6 +61,9 @@ enum class Route { none, horizontal, vertical, mode5 };
             if (c.r[5].d[0]==(vertical ? 0u : 1u)) route=vertical ? Route::vertical : Route::horizontal;
         }
     }
+    if ((route==Route::plain || route==Route::layered) &&
+        (ld64(0xa76e28)!=wave_tag || ld64(0xa76e30)!=0xa0aa400000008001ULL ||
+         ld64(0xa76e38)!=projected_hse_quad_regs)) return Route::none;
     return route!=Route::none && ld64(0x992a50)==wave_tag && ld64(0x992a58)==wave_regs &&
         ld64(0xa76df0)==0x60bb400000008001ULL && ld64(0xa76df8)==0xa0ba400000008001ULL &&
         ld64(0xa76e00)==hse_quad_regs ? route : Route::none;
@@ -73,6 +96,7 @@ struct Continuation {
     ::at1::effect_projection::ProjectionBatch projection{};
     std::size_t projection_wave{};
     Route route{};
+    std::uint32_t return_pc{};
 };
 inline thread_local Continuation continuation{};
 inline thread_local int admitted_guest=-1;
@@ -91,11 +115,19 @@ inline void record(unsigned WriterCounts::*counter) noexcept {
 [[nodiscard]] inline bool resuming(const Cpu &c, unsigned child_bytes, bool middle) noexcept {
     const auto &p=continuation;
     const auto sp=c.r[29].w[0];
-    const auto owner_bytes=p.route==Route::mode5 ? 3248u : 1456u;
+    const auto owner_bytes=p.route==Route::plain ? 0u : p.route==Route::layered ? 1376u :
+        p.route==Route::mode5 ? 3248u : 1456u;
     if ((!synchronous() && !resume_dispatch) || p.cpu!=&c || !sp || (sp&15) || std::uint64_t(sp)+child_bytes+128+owner_bytes!=p.root_sp ||
         p.layout!=gs::authored_scene::layout.load(std::memory_order_acquire)) return false;
     const auto wrap=sp+child_bytes, owner=wrap+128;
     const auto continuation_pc=saved_at(wrap,104);
+    if (p.route==Route::plain) return middle && continuation_pc==p.return_pc &&
+        (p.return_pc==0x17f190 || p.return_pc==0x17f214) &&
+        saved_at(wrap,32)==p.owner && saved_at(p.root_sp,8)==p.caller;
+    if (p.route==Route::layered) return
+        (middle ? continuation_pc==0x17e41c : (continuation_pc==0x17e2d4 || continuation_pc==0x17e5dc)) &&
+        saved_at(owner,1360)==0x17f234 && saved_at(owner,1344)==p.owner &&
+        saved_at(p.root_sp,8)==p.caller;
     // 0x17ea7c saves the dispatcher's owner in r16 before changing r16 to
     // owner+44 and r17 to owner. The saved r17 is an unrelated caller value.
     if (p.route==Route::mode5) return !middle && (continuation_pc==0x17ec84 || continuation_pc==0x17f030) &&
@@ -167,11 +199,12 @@ public:
         detail::armed=staged && prior_==detail::Route::none ? detail::eligible_route(c,author) : detail::Route::none;
         detail::writers={};
         if (detail::synchronous() && retain_across_yield && can_begin(c,author)) {
-            detail::continuation={&c,c.r[29].w[0],c.r[4].w[0],detail::saved(c,8),
+            detail::continuation={&c,c.r[29].w[0],c.r[16].w[0],detail::saved(c,8),
                 gs::authored_scene::layout.load(std::memory_order_acquire),std::exchange(detail::admitted_guest,-1)};
             detail::continuation.frame=std::exchange(detail::admitted_frame,0);
             detail::continuation.projection=std::move(detail::admitted_projection);
             detail::continuation.route=detail::armed;
+            detail::continuation.return_pc=c.r[31].w[0];
         }
     }
     ~Scoped() { detail::armed=prior_; detail::writers=prior_writers_; }
@@ -253,6 +286,29 @@ public:
     return regs;
 }
 
+// The opaque direct branch has no scratch paint/composite. Its 0x127a0c
+// wrapper and 352-byte projected-HSE frame still own matrix changes, texture
+// residency and source arithmetic. Retire only their three descriptor stores;
+// another user of the common HSE writer cannot borrow the native receipt.
+[[nodiscard]] inline std::uint64_t projected_hse_regs(const Cpu &c,std::uint64_t regs) noexcept {
+    const auto route=detail::synchronous() ? detail::armed : detail::continuation.route;
+    if ((route!=detail::Route::plain && route!=detail::Route::layered) ||
+        detail::saved(c,296)!=0x127a58) return regs;
+    const auto caller=detail::saved(c,352+72);
+    const bool middle=caller==0x179a80;
+    if ((!middle && (route!=detail::Route::layered || caller!=0x17aff8)) ||
+        !detail::resuming(c,352+80,middle)) return regs;
+    if (regs==projected_hse_sprite_regs) {
+        detail::record(&detail::WriterCounts::hse_tags);
+        return detail::no_kick(regs,6);
+    }
+    if (regs==projected_hse_quad_regs) {
+        detail::record(&detail::WriterCounts::hse_tags);
+        return detail::no_kick(regs,10);
+    }
+    return regs;
+}
+
 // At 0x15806c transform the store operand, not the destination. The original
 // SQ still owns alignment and address translation, including scratchpad DMA.
 // Only the acknowledged author/axis's original callers own this tag.
@@ -263,7 +319,14 @@ public:
     const auto caller=detail::saved(c,104);
     const auto route=detail::synchronous() ? detail::armed : detail::continuation.route;
     if (route==detail::Route::none) return value;
-    if (route==detail::Route::mode5) {
+    if (route==detail::Route::plain || route==detail::Route::layered) {
+        if (caller!=0x17b62c) return value;
+        const auto paint=detail::saved(c,112+96);
+        // Both the direct branch and the layered middle select plain sprite
+        // 0x17b454; the wrappers use its own distinct continuation.
+        if (paint!=0x179d14 && (route==detail::Route::plain || paint!=0x17af74)) return value;
+        if (!detail::synchronous() && !detail::resuming(c,112+112,paint==0x179d14)) return value;
+    } else if (route==detail::Route::mode5) {
         if (caller!=0x17be5c && caller!=0x17b62c) return value;
         if (!detail::synchronous()) {
             const bool wave=caller==0x17be5c;

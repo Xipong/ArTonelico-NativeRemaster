@@ -85,7 +85,7 @@ void scene_feedback_target_edges(std::size_t,const unsigned*,bool){}
 bool preflight_fringe(const SceneBatch&,const Rect&,Look&){std::abort();}
 bool append_fringe(const FringeCandidate&,const Look&){std::abort();} // covered by the real fringe WGPU fixture
 '''
- c+='\n'.join(scope(s,sig) for sig in ('static bool scene_has_content()', 'static void scene_retain_work(', 'void scene_batch('))+'\n'
+ c+='\n'.join(scope(s,sig) for sig in ('static bool scene_has_content()', 'static void scene_retain_work(', 'static bool scene_no_attachment_write(', 'void scene_batch('))+'\n'
  return c
 class Test(unittest.TestCase):
  def test_batch(self):

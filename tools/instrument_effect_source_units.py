@@ -51,6 +51,9 @@ AUTHOR_SITES = {
                      (0x17bb2c, 'draw_begin(c, 0)'), (0x17bc88, 'wave_count(c, 0)'), (0x17bf00, 'draw_end(c)'),
                      (0x17bf44, 'draw_begin(c, 1)')),
     'unit_001F.cpp': ((0x17f1a0, 'branch_begin(c, 5)'), (0x17f1a8, 'branch_end(c, 0x17f1a8)'),
+                     (0x17f15c, 'plain_begin(c)'), (0x17f190, 'branch_end(c, 0x17f190)'),
+                     (0x17f1bc, 'plain_begin(c)'), (0x17f214, 'branch_end(c, 0x17f214)'),
+                     (0x17f22c, 'plain_begin(c)'), (0x17f234, 'branch_end(c, 0x17f234)'),
                      (0x17f244, 'wave_begin(c)'), (0x17f24c, 'branch_end(c, 0x17f24c)'),
                      (0x17c0a0, 'wave_count(c, 1)'), (0x17c318, 'draw_end(c)'), (0x17c35c, 'unsupported(c)')),
 }
@@ -68,6 +71,8 @@ ELF_WORDS = {
     0x17b6c4: 0x03e00008, 0x17b724: 0x4680a520, 0x17bc88: 0x46800020, 0x17bf00: 0xdfb00060,
     0x17c0a0: 0x46800020, 0x17c318: 0xdfb00060, 0x17c35c: 0x27bdff00,
     0x17f1a0: 0x0c05fa9f, 0x17f1a8: 0x10000031, 0x17f244: 0x0c05f97c, 0x17f24c: 0x10000008,
+    0x17f15c: 0xde0f0100, 0x17f190: 0x8e0f0008, 0x17f1bc: 0xde0f0100,
+    0x17f214: 0x10000016, 0x17f22c: 0x0c05f844, 0x17f234: 0x1000000e,
 }
 
 

@@ -21,6 +21,9 @@ struct Source {
 struct Corner {
     std::int32_t x{}, y{}, z{}; // author's signed local XYZ before 0x157fc8, implicit W=1
 };
+struct FloatCorner {
+    float x{}, y{}, z{}; // 0x127abc's local float coordinates, implicit W=1
+};
 struct Point {
     std::uint16_t x16{}, y16{}, z{}; // GS coordinate chart, Z16S, not clip space
     bool operator==(const Point &) const = default;
@@ -65,7 +68,16 @@ public:
     // Unsupported arithmetic refuses the result without publishing state.
     std::optional<Quad> project_quad(const std::array<Corner,4> &corners,
                                     QuadState *state=nullptr) noexcept;
+    // 0x128f2c projects one complete HSE part and then tests its aggregate
+    // screen bounds. With two corners the writer emits a screen sprite;
+    // with four it emits the projected strip. This is not four count=1
+    // rotated-surface calls and must not cull on the first outside point.
+    std::optional<Quad> project_hse(const std::array<FloatCorner,4> &corners,
+                                   unsigned count) noexcept;
 };
+// 0x127b4c composes the context matrix with an authored scale matrix using
+// VU operations, then leaves both the context and active camera changed.
+std::optional<Matrix> scale_hse_matrix(const Matrix &,float x,float y) noexcept;
 struct ProjectionBatch {
     Matrix matrix{};
     std::vector<std::vector<StripState>> waves;

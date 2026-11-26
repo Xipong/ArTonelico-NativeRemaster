@@ -132,6 +132,17 @@ QMAP_SPANS = (
 )
 
 
+# Native side shading also reads the source fog-light policy. Its helper
+# is a no-op in this ELF; retain that identity guard when bypassing the GIF writer.
+QMAP_SHADING_ELF = (
+    (0x135bdc, 0x135d78, 'adf7732ecbe49a724be7bb1ebd2e67615705514a51de349fd96f4bd0b644b26b'),
+    (0x135644, 0x135bdc, 'd08642a1ee32891a5885a71e5fdfbef7c67bf7a6333066e3eee3df903712d47f'),
+    (0x58ebb8, 0x58ebdc, '9d15774151214da06169a694d902b93204e39a1044d1c94282363cfa8f02e7af'),
+    (0xa770a0, 0xa770b4, 'eaed9744f3ac23a628f9394d033c8c5d11e5f7bacdc04157afbb2632be7a5eab'),
+    (0x19df70, 0x19e0c8, '1e5f918098af0261f042d378e058efd41435ad15bf3b7a2e35ff710a3da1b9f0'),
+    (0x1c26e8, 0x1c26f0, '6d64edf91449c1b17746c1ef18afa2eb25c70bdf1322ab3df5a2630993b7e2f1'),
+)
+
 def instrument_qmap_atlas(source, image=None):
     if 'at1_qmap_atlas' in source:
         raise ValueError('already Qmap atlas instrumented')
@@ -140,6 +151,10 @@ def instrument_qmap_atlas(source, image=None):
                 (image is not None and sha(image.read(lo, hi-lo)) != elf) or
                 source.count(f'case {entry}u: goto L_{lo:08X};') != 1):
             raise ValueError(f'Qmap atlas AOT/ELF drift at {lo:08X}')
+    if image is not None:
+        for lo, hi, digest in QMAP_SHADING_ELF:
+            if sha(image.read(lo, hi-lo)) != digest:
+                raise ValueError(f'Qmap native shading ELF drift at {lo:08X}')
     writer = block(source, 0x15c33c, 0x15cad0)
     for reg, gate in QMAP_SIDE_GATES.items():
         if writer.count(gate) != 1 or source.count(gate) != 1:

@@ -83,6 +83,7 @@ struct Capture {
     std::uint32_t branch_sp{}, branch_end_pc{}, author_sp{}, author_exit{}, allocation{};
     model::SurfaceId current_surface{};
     bool failed{};
+    bool texture_alpha_override{};
     std::uint32_t paint_actor{};
     struct Draw {
         std::uint32_t stage{}, return_pc{};
@@ -96,7 +97,11 @@ struct Capture {
 
     void reset() noexcept {
         group={}; branch_sp=branch_end_pc=author_sp=author_exit=allocation=0;
-        current_surface=0; paint_actor=0; failed=false; draw.reset(); scissor.reset();
+        current_surface=0; paint_actor=0; failed=false; texture_alpha_override=false; draw.reset(); scissor.reset();
+    }
+
+    bool plain_family() const noexcept {
+        return branch_end_pc==0x17f190 || branch_end_pc==0x17f214 || branch_end_pc==0x17f234;
     }
 
     void hse_draw(std::uint32_t actor, std::uint32_t projection=0) {
@@ -117,6 +122,11 @@ struct Capture {
         model::HseDraw pass{offscreen ? current_surface : 0,std::move(*source),
             {origin,x_scale,y_scale,read<std::int16_t>(actor+132),bool(flags&2),bool(flags&4)},
             read<std::int32_t>(actor+16),*mat,read<std::uint8_t>(actor+122),{}};
+        if (offscreen && plain_family()) {
+            // The original scratch paint blends RGB and stores each part's
+            // alpha, including zero, independently of the RGB equation.
+            pass.material.blend=model::Material::Blend::source_over_replace_alpha;
+        }
         if (projection) {
             if (bytes(projection,272).empty()) { failed=true; return; }
             pass.projection=model::HseDraw::Projection{read<std::array<float,16>>(projection+208),
@@ -174,14 +184,19 @@ inline void branch_begin(const Cpu &c, unsigned mode) noexcept {
         return;
     }
     const bool wave=::at1::effect_recipe::wave_mode(mode,detail::read<std::uint32_t>(owner+24));
-    if (!wave && mode!=5) {
+    const bool plain=mode==0 || mode==6 || mode==7;
+    const bool layered=mode==1 || mode==2 || mode==8 || mode==9 || mode==11 ||
+        (mode>=13 && mode<=16) || (mode>=33 && mode<=35) ||
+        (mode==10 && detail::read<std::uint32_t>(owner+24)>=2);
+    if (!wave && !plain && !layered && mode!=5) {
         if (s->feed.refuse) s->feed.refuse(s->feed.context,"branch-owner",0);
         return;
     }
     if (mode==17 && s->feed.before_mode17) s->feed.before_mode17(s->feed.context,c);
     if (mode==5 && s->feed.before_mode5) s->feed.before_mode5(s->feed.context,c);
     if (!s->feed.image || !s->feed.publish) return;
-    s->branch_end_pc=wave ? 0x17f24c : 0x17f1a8;
+    s->branch_end_pc=wave ? 0x17f24c : mode==5 ? 0x17f1a8 : layered ? 0x17f234 :
+        mode==0 ? 0x17f190 : 0x17f214;
     s->branch_sp=c.r[29].w[0];
     detail::record([](auto &d) { d.group.surfaces.push_back({d.feed.scene}); });
 }
@@ -197,6 +212,13 @@ inline void wave_begin(const Cpu &c) noexcept {
     const auto subtype=detail::read<std::uint32_t>(owner+24);
     branch_begin(c,::at1::effect_recipe::wave_mode(mode,subtype) ? mode : ~0u);
 }
+// Read-only capture of the direct and layered dispatch branches. These
+// boundaries observe the actual source calls, including live alpha changes;
+// they never admit native work or suppress an original writer.
+inline void plain_begin(const Cpu &c) noexcept {
+    const auto owner=c.r[16].w[0];
+    branch_begin(c,detail::bytes(owner,264).empty() ? ~0u : detail::read<std::uint32_t>(owner+20));
+}
 inline void branch_end(const Cpu &c, unsigned pc) noexcept {
     auto *s=detail::active;
     if (!s || s->branch_end_pc!=pc || s->branch_sp!=c.r[29].w[0]) return;
@@ -211,17 +233,21 @@ inline void author_begin(const Cpu &c, bool wrapper) noexcept {
     detail::record([&](auto &s) {
         if (s.author_sp || c.r[29].w[0]<128) { s.failed=true; return; }
         const auto ra=c.r[31].w[0];
-        if (wrapper ? (ra!=0x17e7ac && ra!=0x17ea60 && ra!=0x17ec84 && ra!=0x17f030) : ra!=0x17e8b4) {
+        if (wrapper ? (ra!=0x17e7ac && ra!=0x17ea60 && ra!=0x17ec84 && ra!=0x17f030 &&
+                       ra!=0x17e2d4 && ra!=0x17e5dc) :
+                      (ra!=0x17e8b4 && ra!=0x17f190 && ra!=0x17f214 && ra!=0x17e41c)) {
             s.failed=true; return;
         }
         s.author_sp=c.r[29].w[0]-128;
         s.author_exit=wrapper ? 0x17b1a4 : 0x179e6c;
+        s.texture_alpha_override=wrapper && c.r[7].sd[0]==-1;
     });
 }
 inline void author_end(const Cpu &c, unsigned pc) noexcept {
     detail::record([&](auto &s) {
         if (s.author_exit!=pc || s.author_sp!=c.r[29].w[0] || s.draw || s.paint_actor) { s.failed=true; return; }
         s.author_sp=s.author_exit=s.allocation=s.current_surface=0;
+        s.texture_alpha_override=false;
         s.scissor.reset();
     });
 }
@@ -279,6 +305,15 @@ inline void draw_begin(const Cpu &c, int axis) noexcept {
         draw.return_pc=c.r[31].w[0];
         draw.value.source=s.current_surface;
         draw.material=detail::material(actor).resolve();
+        if (s.texture_alpha_override) {
+            // 0x17ae6c saves this actor's original alpha in s7 before
+            // writing RGBA(128,128,128,255) and supplying the alpha to TEXA.
+            if (c.r[23].d[0]>255) { s.failed=true; return; }
+            draw.material=model::Material{{1,1,1,c.r[23].w[0]/128.f},
+                model::Material::Blend::coverage_source_over_rgb};
+        }
+        if (draw.material && s.plain_family())
+            draw.material->coverage=model::Material::Coverage::nonzero_color_or_alpha;
         draw.value.scissor=s.scissor;
         if (axis<0) { draw.count=1; return; }
         draw.value.wave=model::SurfaceDraw::Wave{
@@ -337,6 +372,13 @@ inline void quad_begin(const Cpu &c) noexcept {
         draw.quad=true;
         draw.value.source=s.current_surface;
         draw.material=detail::material(actor).resolve();
+        if (s.texture_alpha_override) {
+            if (c.r[23].d[0]>255) { s.failed=true; return; }
+            draw.material=model::Material{{1,1,1,c.r[23].w[0]/128.f},
+                model::Material::Blend::coverage_source_over_rgb};
+        }
+        if (draw.material && s.plain_family())
+            draw.material->coverage=model::Material::Coverage::nonzero_color_or_alpha;
         draw.value.scissor=s.scissor;
     });
 }

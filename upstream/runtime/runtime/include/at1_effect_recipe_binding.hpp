@@ -2,6 +2,7 @@
 
 #include "../../engine/include/at1/effect_recipe.hpp"
 #include "../../engine/include/at1/effect_mode5_recipe.hpp"
+#include "../../engine/include/at1/effect_plain_recipe.hpp"
 #include "at1_native_effect_assets.hpp"
 #include "ps2/memory.hpp"
 
@@ -22,7 +23,7 @@ struct SceneClip {
 
 enum class Refusal {
     none, call, actor, wave, scene, surface_layout, projection, hse_owner,
-    hse_payload, image, recipe, allocation, mode5, horizontal_wave=wave, mode17=wave
+    hse_payload, image, recipe, allocation, mode5, plain, layered, opacity, horizontal_wave=wave, mode17=wave
 };
 
 template<class Input> struct BoundInput {
@@ -49,6 +50,8 @@ template<class Input> struct BoundResult {
 using Bound = BoundInput<recipe::WaveInput>;
 using Result = BoundResult<recipe::WaveInput>;
 using Mode5Result = BoundResult<recipe::Mode5Input>;
+using PlainResult = BoundResult<recipe::PlainInput>;
+using LayeredResult = BoundResult<recipe::LayeredInput>;
 
 namespace detail {
 inline std::span<const std::uint8_t> ram(std::uint64_t address, std::size_t size) noexcept {
@@ -142,22 +145,25 @@ struct Resources {
         return {};
     }
 };
-// Only at the executable-pinned wave (0x17f244) or mode-5 (0x17f1a0) hook. There
+// Only at the executable-pinned dispatcher hooks. There
 // must be no yielding, guest mutation or deferred RAM lookup while binding.
 // c.pc is not authoritative for an AOT label; use the hook, call ABI and
 // stack-saved caller. These retail callers explicitly loaded VF20-23 before
 // dispatch (0x1db8b8 / 0x130414); other paths have not established their source.
-template<bool Mode5> inline auto bind_author(const Cpu &c, SceneClip scene, const assets::Session &session,
+enum class Author { wave, mode5, plain, layered };
+template<Author Kind> inline auto bind_author(const Cpu &c, SceneClip scene, const assets::Session &session,
                                              recipe::ProjectionBatch *replay) noexcept {
-    using Input = std::conditional_t<Mode5,recipe::Mode5Input,recipe::WaveInput>;
+    using Input = std::conditional_t<Kind==Author::mode5,recipe::Mode5Input,
+        std::conditional_t<Kind==Author::plain,recipe::PlainInput,
+        std::conditional_t<Kind==Author::layered,recipe::LayeredInput,recipe::WaveInput>>>;
     using Output = BoundResult<Input>;
     using recipe::detail::le;
     const auto reject=[](Refusal reason) -> Output { return {{},reason}; };
-    // Mode 5's a0=s0 is the JAL delay slot. Its observational pre-call
-    // hook therefore owns s0 even before a0 is written; the shared call loads a0/a1
-    // before its hook. Runtime cut admission separately verifies the delay.
-    const auto effect=c.r[Mode5 ? 16 : 4].w[0], gp=c.r[28].w[0], sp=c.r[29].w[0];
-    if ((!Mode5 && (c.r[4].d[0]!=effect || c.r[5].d[0]>1)) || c.r[16].d[0]!=effect ||
+    // Mode 5/layered set a0=s0 in their JAL delay slot. The direct call's
+    // a0 is the actor, while s0 still owns the effect. Only the wave hook
+    // arrives with a0/a1 prepared as effect/axis.
+    const auto effect=c.r[Kind==Author::wave ? 4 : 16].w[0], gp=c.r[28].w[0], sp=c.r[29].w[0];
+    if ((Kind==Author::wave && (c.r[4].d[0]!=effect || c.r[5].d[0]>1)) || c.r[16].d[0]!=effect ||
         c.r[28].d[0]!=gp || c.r[29].d[0]!=sp || (effect&7) || (sp&15)) return reject(Refusal::call);
     const auto caller=detail::read<std::uint64_t>(std::uint64_t(sp)+8);
     if (caller!=0x1db8e8 && caller!=0x130448) return reject(Refusal::call);
@@ -168,12 +174,29 @@ template<bool Mode5> inline auto bind_author(const Cpu &c, SceneClip scene, cons
     const auto actor=le<std::uint32_t>(effect_bytes,8);
     if ((actor&7) || !detail::copy(actor,actor_bytes)) return reject(Refusal::actor);
     auto input=[&] {
-        if constexpr (Mode5) return recipe::read_mode5(effect_bytes,actor_bytes);
+        if constexpr (Kind==Author::mode5) return recipe::read_mode5(effect_bytes,actor_bytes);
+        else if constexpr (Kind==Author::plain) return recipe::read_plain(effect_bytes,actor_bytes);
+        else if constexpr (Kind==Author::layered) return recipe::read_layered(effect_bytes,actor_bytes);
         else return recipe::read_wave(effect_bytes,actor_bytes);
     }();
-    if (!input) return reject(Mode5 ? Refusal::mode5 : Refusal::wave);
-    if constexpr (!Mode5) {
+    if (!input) return reject(Kind==Author::mode5 ? Refusal::mode5 : Kind==Author::plain ? Refusal::plain :
+        Kind==Author::layered ? Refusal::layered : Refusal::wave);
+    if constexpr (Kind==Author::plain || Kind==Author::layered) {
+        // The source owner at 0x10df5c publishes its palette alpha policy
+        // here. The ordinary surface and direct-HSE shortcuts inherit it;
+        // they do not configure TEXA themselves. This is game-authored
+        // state, never reconstructed from a GIF stream or GS register.
+        constexpr auto opacity=0x00c26520u;
+        if (detail::read<std::uint32_t>(opacity)!=128 || detail::read<std::uint32_t>(opacity+4)!=128 ||
+            detail::read<std::uint32_t>(opacity+8)!=1) return reject(Refusal::opacity);
+    }
+    if constexpr (Kind==Author::wave) {
         if (c.r[5].d[0]!=unsigned(recipe::horizontal_wave_mode(input->mode,input->subtype)))
+            return reject(Refusal::call);
+    } else if constexpr (Kind==Author::plain) {
+        if (!recipe::detail::bit(input->flags,10) || c.r[4].d[0]!=actor || c.r[5].d[0]!=1 ||
+            c.r[6].d[0] || c.r[8].d[0] || c.r[7].sd[0]!=input->rotation_phase ||
+            (input->mode!=0 && recipe::detail::bit(input->flags,13) && input->actor.material.rgba[3]!=128))
             return reject(Refusal::call);
     }
 
@@ -198,23 +221,49 @@ template<bool Mode5> inline auto bind_author(const Cpu &c, SceneClip scene, cons
     }
     try {
         const auto plan=[&] {
-            if constexpr (Mode5) return recipe::plan_mode5(*input,true);
+            if constexpr (Kind==Author::mode5) return recipe::plan_mode5(*input,true);
+            else if constexpr (Kind==Author::plain) return recipe::plan_plain(*input,true);
+            else if constexpr (Kind==Author::layered) return recipe::plan_layered(*input,true);
             else return recipe::plan_wave(*input,true);
         }();
         if (!plan) return reject(Refusal::recipe);
         const auto resource_id=le<std::uint16_t>(actor_bytes,122);
         detail::Resources res{session,input->actor.animation_table,input->actor.animation,
                               resource_id,{},Refusal::hse_owner};
+        const bool direct_hse=[&] {
+            if constexpr (Kind==Author::plain || Kind==Author::layered) {
+                for (const auto *gen:{&plan->leading,&plan->middle,&plan->trailing})
+                    if (std::ranges::any_of(gen->draws,[](const auto &draw){return draw.direct_hse;})) return true;
+            }
+            return false;
+        }();
         const bool painted=[&] {
-            if constexpr (Mode5) return plan->leading.paint || plan->trailing.paint;
+            if constexpr (Kind==Author::mode5) return plan->leading.paint || plan->trailing.paint;
             else return plan->leading.paint || plan->middle.paint || plan->trailing.paint;
         }();
-        if (painted &&
+        if ((painted || direct_hse) &&
             input->actor.animation>=0 && !res.snapshot_hse()) return reject(res.refusal);
         res.refusal=Refusal::none;
-        const recipe::Source source{scene.chart,true,clip,matrix,&res,detail::Resources::pose,detail::Resources::image};
+        recipe::Source source{scene.chart,true,clip,matrix,&res,detail::Resources::pose,detail::Resources::image};
+        source.inherited_scissor=scene.inherited;
+        if (direct_hse) {
+            constexpr auto context=0x00d01850u;
+            std::array<std::uint8_t,64> stored{};
+            if (!detail::copy(context+208,stored) || detail::ram(context+1156,4).empty())
+                return reject(Refusal::projection);
+            recipe::Source::HseProjection projection{};
+            for (unsigned col=0;col<4;++col) for (unsigned row=0;row<4;++row) {
+                const auto coefficient=le<float>(stored,16*col+4*row);
+                if (!std::isfinite(coefficient)) return reject(Refusal::projection);
+                projection.matrix[col][row]=coefficient;
+            }
+            projection.sprites=detail::read<std::uint32_t>(context+1156)!=0;
+            source.hse_projection=projection;
+        }
         auto group=[&] {
-            if constexpr (Mode5) return recipe::compile_mode5(*input,source,replay);
+            if constexpr (Kind==Author::mode5) return recipe::compile_mode5(*input,source,replay);
+            else if constexpr (Kind==Author::plain) return recipe::compile_plain(*input,source,replay);
+            else if constexpr (Kind==Author::layered) return recipe::compile_layered(*input,source,replay);
             else return recipe::compile_wave(*input,source,replay);
         }();
         if (!group) return reject(res.refusal==Refusal::none ? Refusal::recipe : res.refusal);
@@ -227,7 +276,7 @@ template<bool Mode5> inline auto bind_author(const Cpu &c, SceneClip scene, cons
 
 inline Result bind_wave(const Cpu &c, SceneClip scene, const assets::Session &session,
                         recipe::ProjectionBatch *replay=nullptr) noexcept {
-    return detail::bind_author<false>(c,scene,session,replay);
+    return detail::bind_author<detail::Author::wave>(c,scene,session,replay);
 }
 
 inline Result bind_horizontal_wave(const Cpu &c, SceneClip scene, const assets::Session &session,
@@ -248,6 +297,15 @@ inline Result bind_mode17(const Cpu &c, SceneClip scene, const assets::Session &
 
 inline Mode5Result bind_mode5(const Cpu &c, SceneClip scene, const assets::Session &session,
                              recipe::ProjectionBatch *replay=nullptr) noexcept {
-    return detail::bind_author<true>(c,scene,session,replay);
+    return detail::bind_author<detail::Author::mode5>(c,scene,session,replay);
+}
+
+inline PlainResult bind_plain(const Cpu &c, SceneClip scene, const assets::Session &session,
+                             recipe::ProjectionBatch *replay=nullptr) noexcept {
+    return detail::bind_author<detail::Author::plain>(c,scene,session,replay);
+}
+inline LayeredResult bind_layered(const Cpu &c, SceneClip scene, const assets::Session &session,
+                                 recipe::ProjectionBatch *replay=nullptr) noexcept {
+    return detail::bind_author<detail::Author::layered>(c,scene,session,replay);
 }
 } // namespace ps2::at1_effect_recipe_binding

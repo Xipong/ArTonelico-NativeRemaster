@@ -37,7 +37,12 @@ void slow_st16(unsigned, std::uint16_t) { unexpected(); }
 void slow_st32(unsigned, std::uint32_t) { unexpected(); }
 void slow_st64(unsigned, std::uint64_t) { unexpected(); }
 void slow_st128(unsigned, const Reg128&) { unexpected(); }
-bool preempt(Cpu&) { unexpected(); }
+bool refill_in_place{};
+unsigned refills{};
+bool preempt(Cpu &c) {
+    if (!refill_in_place) unexpected();
+    ++refills;c.budget=9007;return false;
+}
 std::uint64_t now() { return 0; }
 std::uint64_t frame_count() { return 0; }
 std::uint64_t scheduled_at(int) { unexpected(); }
@@ -109,7 +114,7 @@ void original_unit_0015(Cpu&,unsigned,unsigned);
 void unit_0016(Cpu&,unsigned,unsigned);
 void unit_0037(Cpu&,unsigned,unsigned);
 void unit_0003(Cpu&,unsigned,unsigned);
-void unit_0001(Cpu&,unsigned,unsigned) { unexpected(); } // any extra bank rotation is forbidden
+void unit_0001(Cpu&,unsigned,unsigned);
 void unit_0004(Cpu& c,unsigned e,unsigned) {check(e==254 && c.pc==0,"stage common colour boundary");c.pc=c.r[31].w[0];}
 void unit_0005(Cpu&,unsigned,unsigned) { unexpected(); }
 void unit_000B(Cpu& c,unsigned e,unsigned) {
@@ -121,6 +126,39 @@ void stage_state_setup(Cpu &c) {
     check(c.r[4].w[0]==display || c.r[4].w[0]==display+0x400, "controlled stage GS state setup");
     c.pc=c.r[31].w[0];
 }
+bool allow_rollover{};
+unsigned flush_steps{}, flushed_qwc{}, material_calls{};
+void unit_008F(Cpu &c,unsigned entry,unsigned) {
+    check(allow_rollover,"unexpected source bank rotation");
+    if (entry==253u) check(flush_steps++==0 && c.r[31].w[0]==0x106980u,"original DMA sync");
+    else if (entry==132u) check(flush_steps++==1 && c.r[31].w[0]==0x10698cu,"original GS sync");
+    else {
+        check(entry==239u && flush_steps++==3 && c.r[31].w[0]==0x1069ccu,"one original DMA submit");
+        const auto index=ld32(display+64);
+        flushed_qwc=c.r[6].w[0];
+        check(c.r[5].w[0]==0x80000000u+8192u*index &&
+              flushed_qwc==(ld32(display)-ld32(display+4))/16u,"original DMA address and count");
+    }
+    c.pc=c.r[31].w[0];
+}
+void unit_008B(Cpu &c,unsigned entry,unsigned) {
+    check(allow_rollover && entry==123u && flush_steps++==2 && c.r[31].w[0]==0x106994u,
+          "original finish sync before DMA submit");
+    c.pc=c.r[31].w[0];
+}
+void resolve_material(Cpu &c,unsigned entry) {
+    check(c.r[4].w[0]==display && c.r[5].w[0]<0x8000u,"original material selector");
+    const auto texture=texture_table+320u*c.r[5].w[0];
+    ++material_calls;
+    if(entry==92u) {
+        check(ld32(texture)&0x80000000u,"original pending texture call");
+        st32(texture,32);
+    } else {
+        check(entry==108u && ld16(texture+304)!=ld16(texture+306),"original pending palette call");
+        st16(texture+304,ld16(texture+306));
+    }
+    c.pc=c.r[31].w[0];
+}
 #include "native_decor_aot.inc"
 }
 
@@ -129,6 +167,7 @@ struct Result {
     std::vector<std::uint8_t> packet;
     std::vector<Triangle> draws;
     unsigned qwc;
+    unsigned flush_steps,flushed_qwc,final_bank,material_calls,refills;
 };
 struct Options {
     bool stock=false, foreign=false, wrong_bank=false;
@@ -136,6 +175,8 @@ struct Options {
     float shift=0, y=172, w=1, sx=.877f;
     int budget=100000;
     unsigned group=5;
+    bool rollover=false,refill=false;
+    unsigned unresolved=0;
 };
 void set_record(unsigned at,unsigned record) {
     const unsigned material=ld32(record), slot=ld16(material);
@@ -153,6 +194,9 @@ void set_record(unsigned at,unsigned record) {
 }
 Result run(std::vector<unsigned> records,Options o={}) {
     Cpu c{};gen::use_original=o.stock;
+    gen::allow_rollover=o.rollover;
+    gen::flush_steps=gen::flushed_qwc=gen::material_calls=0;
+    refill_in_place=o.refill;refills=0;
     c.r[4].w[0]=camera;c.r[5].w[0]=stage;c.r[29].w[0]=sp;c.r[28].w[0]=gp;c.r[31].w[0]=0x100000;
     c.budget=o.budget;c.vu0.vf[0]=vec(0,0,0,1);
     std::memset(g_spr,0x5a,kScratchpadSize);std::memset(g_ram+sp-1200,0x5a,1200);
@@ -175,21 +219,28 @@ Result run(std::vector<unsigned> records,Options o={}) {
     for (const auto record:records) {
         set_record(at,record);at+=368;
         const unsigned texture=texture_table+320u*ld16(ld32(record));
-        st32(texture,32);st32(texture+4,16);st16(texture+16,o.kind);st16(texture+26,64);
-        st64(texture+32,tex0);st16(texture+304,0);st16(texture+306,0);
+        st32(texture,o.unresolved==1 ? 0x80000000u : 32u);st32(texture+4,16);st16(texture+16,o.kind);st16(texture+26,64);
+        st64(texture+32,tex0);st16(texture+304,0);st16(texture+306,o.unresolved==2 ? 1 : 0);
     }
     gen::unit_0037(c,51,0);
     check(c.pc==0x100000 && c.r[29].w[0]==sp,"real stage and item call chain unwinds");
-    const unsigned end=ld32(d),size=end-start;
-    check(end>=start && end<=bank+8192 && size%16==0,"packet writes stay in active bank");
+    const unsigned final_bank=ld32(d+4), packet_start=o.rollover ? final_bank : start;
+    const unsigned end=ld32(d),size=end-packet_start;
+    check(end>=packet_start && end<=final_bank+8192 && size%16==0,"packet writes stay in active bank");
+    check(o.rollover ? gen::flush_steps==4 && final_bank==(bank^8192u) :
+          !gen::flush_steps && (o.wrong_bank || final_bank==bank),
+          "original source owns the selected scratch bank");
     for(unsigned i=0;i<kScratchpadSize;++i)
-        if (i<start-kScratchpadBase || i>=end-kScratchpadBase) check(g_spr[i]==0x5a,"untouched bank/prefix/tail");
+        if ((i<packet_start-kScratchpadBase || i>=end-kScratchpadBase) &&
+            !(o.rollover && o.kind>=2 && i>=start-kScratchpadBase && i<start-kScratchpadBase+32))
+            check(g_spr[i]==0x5a,"untouched bank/prefix/tail");
     triangles.clear();gif::render_reset();gs::g_state={};gs::g_state.prmodecont=1;
     gs::write(0x40,std::uint64_t(clip_y)<<32|clip_x);gs::write(0x18,1728ull*16|(1824ull*16<<32));
     gs::write(0x4c,10ull<<16);
-    const auto *packet=g_spr+(start-kScratchpadBase);
+    const auto *packet=g_spr+(packet_start-kScratchpadBase);
     if(size)gif::render(3,packet,size/16);
-    return {{packet,packet+size},triangles,ld32(d+48)};
+    return {{packet,packet+size},triangles,ld32(d+48),gen::flush_steps,gen::flushed_qwc,
+            final_bank,gen::material_calls,refills};
 }
 }
 
@@ -222,14 +273,35 @@ int main(int argc,char **argv) {
         }
     }
     check(run({left},{.prior=496,.used=496,.bank=1}).qwc==511,"near-capacity exact accounting");
-    check(run({left},{.prior=497,.used=497}).packet.empty(),"charge overflow rejected before rollover");
+    const auto left_rotated=run({left},{.prior=497,.used=497,.rollover=true});
+    check(left_rotated.qwc==15 && left_rotated.draws.size()==2 && left_rotated.flushed_qwc==497,
+          "side-only decoration survives original scratch rollover");
     const auto prefixed=run({right},{.prior=493,.used=493,.bank=1,.kind=2});
     check(prefixed.qwc==511 && prefixed.packet.size()==17*16 && prefixed.draws.size()==2,
           "original resident prefix charges 18 QW together with fan and stores 17");
-    check(run({right},{.prior=494,.used=494,.bank=1,.kind=2}).qwc==494,"material prefix accounting also rejects rollover");
+    const auto right_rotated=run({right},{.prior=494,.used=494,.bank=1,.kind=2,.rollover=true});
+    check(right_rotated.qwc==15 && right_rotated.draws.size()==2 && right_rotated.flushed_qwc==496,
+          "source material prefix is flushed before the side fan rotates banks");
     check(run({left},{.prior=0,.used=499}).packet.empty(),"physical cursor overflow with accounting headroom");
     check(run({left},{.wrong_bank=true}).packet.empty() && run({right},{.foreign=true}).packet.empty(),"unknown physical bank/packet owner");
     check(run({left},{.kind=0}).packet.empty(),"unresolved material kept on original refusal");
+    for(unsigned cycle=0;cycle<2;++cycle)for(const auto record:{left,right})
+    for(unsigned bank=0;bank<2;++bank)for(unsigned kind:{1u,2u}) {
+        const auto normal=run({record},{.bank=bank,.kind=kind});
+        const auto rotated=run({record},{.prior=500,.used=500,.bank=bank,.kind=kind,
+                                         .budget=cycle ? 190 : 100000,.rollover=true,.refill=cycle!=0});
+        const auto prefix=kind>=2 ? 32u : 0u;
+        check(rotated.packet.size()+prefix==normal.packet.size() && rotated.draws.size()==2 &&
+              std::equal(rotated.packet.begin(),rotated.packet.end(),normal.packet.begin()+prefix),
+              "both side decorations keep original geometry/material after either bank rolls over");
+        for(unsigned pending:{1u,2u}) {
+            const auto actual=run({record},{.bank=bank,.kind=kind,.budget=cycle ? 190 : 100000,
+                                           .refill=cycle!=0,.unresolved=pending});
+            check(actual.packet==normal.packet && actual.draws.size()==2 && actual.material_calls==1 &&
+                  (!cycle || actual.refills),
+                  "side-only decoration retains the source texture/CLUT continuation and scheduler refill");
+        }
+    }
     // Keep a real source quad just behind the old wide edge; the authored
     // writer may emit it, but neither raster gets a visible primitive.
     unsigned left_max = 0;

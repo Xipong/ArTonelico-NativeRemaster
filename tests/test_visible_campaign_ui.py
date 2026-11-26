@@ -1,0 +1,185 @@
+"""Recorded Cards/Status regressions, bound to the retail sources and columns.
+
+FreeType gives a portable width guard for the bundled face. It is not a
+Windows GDI draw or visual PLAYER acceptance.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import struct
+import sys
+
+import pytest
+
+PROJECT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT / 'tools'))
+import compile_campaign_targets as campaign
+import compile_native_ui_text as ui
+
+GUIDE = 'Какую карточку открыть?' + '\u3000' * 18 + 'Назад'
+# Each copy is a separate consumer identity, even when the original spelling
+# and its hash match an already translated string elsewhere in the ELF.
+VISIBLE = {
+    0x92e280: ('どのカードを見ますか？' + '\u3000' * 18 + '戻るIM01', [GUIDE, '']),
+    0x92e2c8: ('（なし）', ['(пусто)']),
+    0x97ab20: ('武器', ['Оружие']),
+    0x97ab28: ('防具', ['Броня']),
+    0x960db8: ('アクセサリ', ['Аксессуар']),
+    0x960ea0: ('（なし）', ['(пусто)']),
+    0x960ec0: ('（なし）', ['(пусто)']),
+}
+# LUI and ADDIU sites in the actual Cards/Status constructors. Some low halves
+# are branch/call delay slots; a different same-spelling source is not enough.
+PRODUCERS = {
+    0x92e280: (0x2c6650, 0x2c6658),
+    0x92e2c8: (0x2c6e10, 0x2c6e14),
+    0x97ab20: (0x319cc8, 0x319cd0),
+    0x97ab28: (0x319cec, 0x319cf0),
+    0x960db8: (0x319cfc, 0x319d00),
+    0x960ea0: (0x31c3d8, 0x31c3dc),
+    0x960ec0: (0x31c8f4, 0x31c8f8),
+}
+STATS = {
+    0x84e330: ('Атк. огн.', 'Урон огнём'),
+    0x84e338: ('Атк. лёд', 'Урон льдом'),
+    0x84e340: ('Атк. эл.', 'Урон молнией'),
+    0x84e348: ('Атк. вет.', 'Урон ветром'),
+    0x84e358: ('Защ. огн.', 'Защита от огня'),
+    0x84e360: ('Защ. лёд', 'Защита от льда'),
+    0x84e368: ('Защ. эл.', 'Защита от молний'),
+    0x84e370: ('Защ. вет.', 'Защита от ветра'),
+}
+
+
+def key(offset):
+    return f'SLPS_256.04:ui/cstr/{offset:08x}'
+
+
+@pytest.fixture(scope='module')
+def authored():
+    return json.loads((PROJECT / 'localization/ru-campaign/ui.targets.json').read_bytes())
+
+
+@pytest.fixture(scope='module')
+def retail():
+    path = Path(os.environ.get('AT1_ELF', PROJECT / 'game-data/boot.elf'))
+    if not path.is_file():
+        pytest.skip('requires the pinned Japanese retail ELF')
+    data = path.read_bytes()
+    assert hashlib.sha256(data).hexdigest() == ui.BINDING['elf_sha256']
+    segments = ui.load_segments(data)
+
+    def read(address, fmt):
+        size = struct.calcsize(fmt)
+        offsets = [off + address - va for off, va, n, _ in segments
+                   if va <= address and address + size <= va + n]
+        assert len(offsets) == 1
+        return struct.unpack_from(fmt, data, offsets[0])
+
+    return data, segments, read
+
+
+def test_visible_source_copies_have_their_own_translations(authored):
+    for offset, (original, parts) in VISIBLE.items():
+        row = authored['targets'][key(offset)]
+        assert row['parts'] == parts
+        assert row['source_sha256'] == hashlib.sha256(original.encode('cp932') + b'\0').hexdigest()
+    for offset, (short, _) in STATS.items():
+        assert authored['targets'][key(offset)]['parts'] == [short]
+
+
+def test_retail_producers_and_package_keep_exact_sources_and_back_icon(authored, retail):
+    data, segments, read = retail
+    selected = {**authored, 'targets': {key(off): authored['targets'][key(off)] for off in VISIBLE}}
+    catalog = campaign.ui_catalog(data, selected)
+    payload, report = ui.compile_package(data, catalog)
+    assert report['count'] == len(VISIBLE)
+    pairs = ui.font_pairs(data)
+    cursor = 44
+    emitted = set()
+    for _ in range(report['count']):
+        off, ns, nt, flags = ui.ROW.unpack_from(payload, cursor)
+        cursor += ui.ROW.size
+        original, target = payload[cursor:cursor + ns], payload[cursor + ns:cursor + ns + nt]
+        cursor += ns + nt
+        assert flags == 0
+        assert original == VISIBLE[off][0].encode('cp932') + b'\0'
+        translation = GUIDE + 'IM01' if off == 0x92e280 else VISIBLE[off][1][0]
+        assert target == ui.lower(translation, pairs)
+        if off == 0x92e280:
+            # 戻る belongs to this same guide, before its protected button token.
+            assert target.endswith(ui.lower('Назад', pairs)[:-1] + b'IM01\0')
+            assert target.count(b'IM01') == 1
+        upper_pc, lower_pc = PRODUCERS[off]
+        high, = read(upper_pc, '<I')
+        low, = read(lower_pc, '<I')
+        assert high >> 26 == 15 and low >> 26 == 9  # LUI; ADDIU
+        register = (high >> 16) & 31
+        assert (low >> 21) & 31 == register == (low >> 16) & 31
+        signed_low, = struct.unpack('<h', struct.pack('<H', low & 0xffff))
+        pointer = ((high & 0xffff) << 16) + signed_low
+        assert pointer == ui.guest_address(segments, off, ns)
+        emitted.add(off)
+    assert emitted == VISIBLE.keys() and cursor == len(payload)
+
+
+def test_element_labels_leave_room_for_three_digit_values(authored, retail):
+    ImageFont = pytest.importorskip('PIL.ImageFont')
+    _, segments, read = retail
+    profiles = json.loads((PROJECT / 'assets/fonts/profiles.json').read_bytes())
+    profile = next(p for p in profiles['profiles'] if p['id'] == profiles['default_profile'])
+    font_path = PROJECT / profile['file']
+    if not font_path.is_file():
+        pytest.skip('requires the bundled default TTF')
+    assert hashlib.sha256(font_path.read_bytes()).hexdigest() == profile['sha256']
+    font = ImageFont.truetype(str(font_path), profile['em_height_px'])
+    # Type-15 defaults to 18px when widget +20 is zero. Both source scale
+    # constants are 1; preserve this source geometry and the profile's em.
+    assert read(0x117178, '<I') == (0x240f0012,)
+    assert read(0x56e288, '<2f') == (1.0, 1.0)
+    cell = 18
+    digit_widths = []
+    for n in range(10):
+        u0, u1 = read(0x40ce90 + n * 20 + 2, '<h2xh')
+        digit_widths.append(u1 - u0 + 1)
+    assert digit_widths == [12] * 10
+
+    def ink_right(text):
+        # The glyph producer measures separately (no pair kerning), with
+        # integral advances and its shared one-texel proportional inset.
+        pen = 0
+        right = 0
+        for char in text:
+            bounds = font.getbbox(char, anchor='ls')
+            right = max(right, pen + bounds[2] + 1)
+            pen += math.floor(font.getlength(char) + 0.5)
+        return right * cell / 24
+
+    source_map = {ui.guest_address(segments, off, 1): off for off in STATS}
+    # Status, equipment comparison, and its alternate page share the strings
+    # but have different widget spacing and element order.
+    for begin, end in ((0x41a240, 0x41a9c0), (0x423360, 0x423a20), (0x423f00, 0x424560)):
+        seen = set()
+        for widget in range(begin, end, 48):
+            source, = read(widget + 24, '<I')
+            if source not in source_map:
+                continue
+            off = source_map[source]
+            assert read(widget, '<I') == (0xc265b0,)
+            assert read(widget + 12, '<3I') == (15, 0, 0)
+            assert read(widget + 48, '<I') == (0x40ce90,)
+            kind, maximum = read(widget + 48 + 12, '<2I')
+            assert kind in (20, 28) and maximum == 999
+            x, = read(widget + 4, '<h')
+            number_x, = read(widget + 48 + 4, '<h')
+            available = number_x - x - len(str(maximum)) * max(digit_widths)
+            short = authored['targets'][key(off)]['parts'][0]
+            assert ink_right(short) + 2 <= available, (key(off), short, available)
+            # The recorded longer wording must trip this same guard.
+            assert ink_right(STATS[off][1]) > available
+            seen.add(off)
+        assert seen == STATS.keys()

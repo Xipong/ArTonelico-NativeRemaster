@@ -58,17 +58,25 @@ void write_backdrop_fan(const std::uint8_t*){throw std::runtime_error("unexpecte
 void write_image(const std::uint8_t*,unsigned n){image_qwords+=n;}
 void signal(unsigned,std::uint64_t){}void note_transfer(unsigned,std::uint64_t){}
 namespace queue {
-enum Type {kGif,kGifNative,kGifReset,kGifScene,kGifAtlas};enum class Role {Emulation,Vu,Render};
+/* ACTUAL_QUEUE_TYPES */
+enum class Role {Emulation,Vu,Render};
+struct Ring {static constexpr std::uint32_t kSpilled=0x80000000u;};
 struct Item {Type type;unsigned arg0,arg1;std::vector<std::uint8_t> bytes;};
 std::deque<Item> vu_messages,render_messages;bool on=false,vu_on=false;Role who=Role::Emulation;
 bool active(){return on;}bool vu_active(){return vu_on;}Role &role(){return who;}
+/* ACTUAL_SOURCE_GRAPHICS_SUBMISSION */
+/* ACTUAL_GRAPHICS_SUBMISSION */
 void post(Type type,unsigned a,unsigned b,const void*data,unsigned bytes){
  const auto*p=static_cast<const std::uint8_t*>(data);Item item{type,a,b,{}};
  if(bytes)item.bytes.assign(p,p+bytes);
  (who==Role::Emulation&&vu_on?vu_messages:render_messages).push_back(std::move(item));
+ if(graphics_submission(type))source_graphics_submission();
  }
  struct Outbox {
  void post(Type type,unsigned a,unsigned b,const void *data,unsigned bytes) { queue::post(type,a,b,data,bytes); }
+ bool post_optional(Type type,unsigned a,unsigned b,const void *data,unsigned bytes) noexcept {
+  try { post(type,a,b,data,bytes);return true; } catch(const std::bad_alloc &) { return false; }
+ }
  bool try_post(Type type,unsigned a,unsigned b,const void *data,unsigned bytes) { post(type,a,b,data,bytes); return true; }
  void post_with_trailer(Type type,unsigned a,unsigned b,const void *data,unsigned bytes,const void *trailer,unsigned n) {
   const auto *suffix=static_cast<const std::uint8_t*>(trailer);
@@ -80,6 +88,10 @@ void post(Type type,unsigned a,unsigned b,const void*data,unsigned bytes){
  Outbox outbox(){return {};}
  }
 bool native_sprite_ready(){return !trace;}
+struct CaptureFlag {unsigned id{};bool image{};};
+CaptureFlag g_title_capture,g_new_game_scratch,g_new_game_band,g_new_game_capture,g_fmv_capture;
+bool g_new_game_pair_capture{};
+/* ACTUAL_QMAP_READY */
 namespace gpu {bool draw_native_ui(State&,const at1::native_ui::Canvas&c,const char ** = nullptr){if(reject_gpu||!at1::native_ui::valid(c))return false;if(at1::hud_packets::active)caption_hud.push_back(*at1::hud_packets::active);native_positions.push_back(writes.size());++native_draws;return true;}}
 void retire_native_texture(const at1::native_ui::Canvas&c){
  // Production retires with XYZ3 (draw=false), then accounts these as the two
@@ -132,6 +144,9 @@ auto held_state(){
 void fresh(unsigned mode){
  ++cases;at1::native_packets::reset();ps2::scratch_revision::invalidate();
  ps2::gs::writes.clear();ps2::gs::native_positions.clear();ps2::gs::hud_writes.clear();ps2::gs::caption_hud.clear();ps2::gs::g_state={};ps2::gs::native_draws=0;ps2::gs::image_qwords=0;ps2::gs::reject_gpu=false;ps2::gs::trace=false;
+ ps2::gs::g_title_capture={};ps2::gs::g_new_game_scratch={};ps2::gs::g_new_game_band={};
+ ps2::gs::g_new_game_capture={};ps2::gs::g_fmv_capture={};ps2::gs::g_new_game_pair_capture=false;
+ at1::model_transport::receiver={};
  ps2::gs::queue::on=mode!=0;ps2::gs::queue::vu_on=mode==2;ps2::gs::queue::who=ps2::gs::queue::Role::Emulation;
  ps2::gs::queue::vu_messages.clear();ps2::gs::queue::render_messages.clear();
  for(auto&p:ps2::gif::g_paths)p={};

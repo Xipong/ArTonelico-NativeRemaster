@@ -7,7 +7,7 @@
 
 namespace ps2::gs::queue {
 
-enum Type : std::uint32_t { kWrap, kGif, kGifReset, kReset, kSoftReset, kVblank, kPresent, kDownload, kVif1, kVif1Write, kVuReset, kState, kVuFence, kDownloadAsync, kPath3Idle, kNativeUi, kGifNative, kGifScene, kModelOwnership, kGifAtlas, kAuthoredScene, kAuthoredBand };
+enum Type : std::uint32_t { kWrap, kGif, kGifReset, kReset, kSoftReset, kVblank, kPresent, kDownload, kVif1, kVif1Write, kVuReset, kState, kVuFence, kDownloadAsync, kPath3Idle, kNativeUi, kGifNative, kGifScene, kModelOwnership, kGifAtlas, kAuthoredScene, kAuthoredBand, kQmapSides };
 
 enum class Role { Emulation, Vu, Render };
 
@@ -27,6 +27,10 @@ public:
     bool active() const { return capacity_ != 0; }
     bool empty() const { return head_.load(std::memory_order_acquire) == tail_.load(std::memory_order_acquire); }  // everything published is done (a message is popped after its work)
     void post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes);
+    // Ordered optional metadata: wait for ordinary ring space, but refuse a
+    // failed heap spill before publishing. Never use for original guest work.
+    [[nodiscard]] bool post_optional(Type type, std::uint32_t arg0, std::uint32_t arg1,
+                                     const void *data, std::uint32_t bytes) noexcept;
     // Optional inline work: never spill or wait for space. Refusal leaves the
     // current batch unpublished and does not reserve a message.
     [[nodiscard]] bool try_post(Type type, std::uint32_t arg0, std::uint32_t arg1,
@@ -87,6 +91,9 @@ Ring &render();
 Ring &vu();
 Role &role();
 Ring &outbox();
+// EE-only source lifetime barrier. Deferred VU/render processing must never
+// invalidate a newer source capture still owned by the EE.
+void source_graphics_submission() noexcept;
 
 bool active();
 bool vu_active();

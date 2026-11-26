@@ -493,7 +493,10 @@ void resident(const std::filesystem::path &root) {
 void lru(const std::filesystem::path &root) {
     auto first=source(PSMT8,5,4);g_hd.configure(root.string());feed_source(first);const auto k1=expected(first);
     auto second=first;second.bytes[0]^=7;feed_source(second);const auto k2=expected(second);
-    save(root/(k1+".dds"),dds(128,64));save(root/(k2+".dds"),dds(128,64));
+    // Distinct source keys can select identical DDS bytes and now share one
+    // resident payload. LRU pressure needs two genuinely different payloads.
+    auto other=dds(128,64);other.back()^=1;
+    save(root/(k1+".dds"),dds(128,64));save(root/(k2+".dds"),other);
     at1::hd::Consumer c(hd_locate,8192);c.configure(root.string());
     const auto publish=[&](Source &s){
         const std::uint32_t rec[11]={256,2,PSMT8,0,0,32,0,512,0,0,8};c.upload(rec,s.bytes);

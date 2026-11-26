@@ -1,10 +1,12 @@
 #include "at1_recipe_pointer.hpp"
+#include "at1_source_item_list.hpp"
 #include <algorithm>
 #include <cmath>
 
 namespace ps2::at1_recipe_pointer {
 namespace {
 using Ram = std::span<const std::uint8_t>;
+namespace list = ::at1::source_ui::item_list;
 bool fits(Ram r, std::uint32_t p, std::uint32_t n) { return p <= r.size() && n <= r.size()-p; }
 unsigned u16(Ram r, unsigned p) { return r[p] | (unsigned(r[p+1])<<8); }
 int s16(Ram r, unsigned p) { return static_cast<std::int16_t>(u16(r,p)); }
@@ -15,54 +17,11 @@ bool same_view(Viewport a, Viewport b) {
 }
 bool state(Ram ram, Binding b, Snapshot &s) {
     if (!b.active || !b.generation || (b.owner&15) || !b.owner || !fits(ram,b.owner,0x2f630)) return false;
-    const auto l=b.owner+2400, g=l+16;
-    s.binding=b;s.mode=s16(ram,l+4);s.count=s16(ram,l+21550);
-    if ((s.mode!=3 && s.mode!=4) || s.count<1 || s.count>566) return false;
-    const unsigned t=s.mode==3?0x4207b0:0x41f070;
-    const unsigned stride=s.mode==3?4:5, hi=s.mode==3?46:56;
-    if (!fits(ram,t,(hi+10)*48) || u32(ram,g)!=t || u32(ram,g+12)!=10 ||
-        u32(ram,g+16)!=4 || u32(ram,g+20)!=stride || u32(ram,g+24)!=unsigned(s.count) ||
-        u32(ram,g+28)!=unsigned(s16(ram,l+6)) || u32(ram,g+28)<1 ||
-        u32(ram,g+28)>unsigned((20416-2304)/(s.count*8)) || u32(ram,g+32)!=unsigned(s.mode) ||
-        u32(ram,g+36)!=l+2304 || u32(ram,g+40)!=6 || u32(ram,g+44)!=hi ||
-        s16(ram,g+1082)!=s.count || s16(ram,g+1084)!=1 || s16(ram,g+1086)!=0 ||
-        s16(ram,g+1090)!=std::min(s.count,10)) return false;
-    s.scroll=s16(ram,g+1092);s.selected=s16(ram,g+1088);
-    if (s.scroll<0 || s.scroll>std::max(0,s.count-10) || u32(ram,g+2144)!=unsigned(s.scroll) ||
-        s.selected<s.scroll || s.selected>=std::min(s.count,s.scroll+10)) return false;
-    s.visible=std::min(10,s.count-s.scroll);
-    s.selector_flags=u16(ram,g+1094);
-    // Settled, fully opaque native list only. No interpolation or guessed clipping.
-    if (!(s.selector_flags&0x100) || s16(ram,g+2172)!=0 || ram[g+2185]!=1 ||
-        ram[g+2212]!=128 || ram[g+2214]!=0 || s16(ram,g+2252)!=0 ||
-        s16(ram,g+2260)!=0 || s16(ram,g+2262)!=0) return false;
-    const unsigned x=u32(ram,g+2228), y=u32(ram,g+2232);
-    if ((x&15) || (y&15) || x<1728*16 || x>(1728+640)*16 ||
-        y<1824*16 || y>(1824+448)*16) return false;
-    s.layout={t,x,y,unsigned(u16(ram,l)),unsigned(u16(ram,l+2)),unsigned(u16(ram,l+6)),hi};
-    for (int i=0;i<s.visible;++i) {
-        const auto a=t+(hi+i)*48, atlas=u32(ram,a);
-        // 0x142338 marks each native highlight either hidden (-1) or subframe 0.
-        // Any other index changes the atlas record used by the type25 renderer.
-        const int subframe=s16(ram,a+8);
-        if ((subframe!=-1 && subframe!=0) || s16(ram,a+12)!=25 || s16(ram,a+4)!=-7 || s16(ram,a+6)!=18+24*i ||
-            u32(ram,a+16)!=273 || u32(ram,a+20)!=20 ||
-            (atlas!=0x411480 && atlas!=0x4114d0 && atlas!=0x411520) || !fits(ram,atlas,60) ||
-            s16(ram,atlas+12)!=20 || s16(ram,atlas+16)!=0 || s16(ram,atlas+18)!=0) return false;
-    }
-    std::copy_n(ram.begin()+l+2304, s.count*8*u32(ram,g+28), s.customization.begin());
-    for (int i=0;i<s.count;++i) {
-        s.ids[i]=s16(ram,l+20416+2*i);s.eligibility[i]=s16(ram,l+21552+2*i);s.flags[i]=ram[g+58+i];
-        // Sentinel 566 is not an ordinary recipe; don't reinterpret it as one.
-        if (s.ids[i]<0 || s.ids[i]>=566 || s.flags[i]!=(s.eligibility[i]?3:1)) return false;
-    }
-    return true;
+    s.binding=b;
+    return list::read(ram,b.owner+2400,s);
 }
 bool same_state(const Snapshot &a,const Snapshot &b) {
-    return a.binding==b.binding && a.mode==b.mode && a.count==b.count && a.scroll==b.scroll &&
-        a.visible==b.visible && a.selector_flags==b.selector_flags && a.ids==b.ids &&
-        a.eligibility==b.eligibility && a.flags==b.flags && a.layout==b.layout &&
-        a.customization==b.customization;
+    return a.binding==b.binding && list::same_state(a,b);
 }
 bool same_rows(const Snapshot &a,const Snapshot &b) {
     for (int i=0;i<a.visible;++i) {
@@ -102,29 +61,15 @@ bool Bridge::row_draw(Ram ram,RowDraw d) {
     if (!drawing_ || draw_failed_) return false;
     auto fail=[&] { draw_failed_=true;return false; };
     Snapshot s{};
-    if (d.pc!=0x117e68 || !fits(ram,d.stack,2288) || !state(ram,live_,s)) return fail();
-    const auto g=live_.owner+2416;
-    if (u32(ram,d.stack+2216)!=0x1163f4 || u32(ram,d.stack+2232)!=g ||
-        u32(ram,d.stack+2256)!=0x1425fc) return fail();
-    const unsigned t=s.layout[0], hi=s.layout[6];
-    if (d.sprite<t+hi*48 || (d.sprite-t-hi*48)%48) return fail();
-    const unsigned i=(d.sprite-t-hi*48)/48;
-    if (i>=unsigned(s.visible) || seen_[i] || s16(ram,d.sprite+8)!=0) return fail();
-    const auto primitive=d.stack+1696;
-    if (u32(ram,primitive+24)!=u32(ram,d.sprite) ||
-        u32(ram,primitive+8)!=273*16 || (u32(ram,primitive+28)&7)!=5 ||
-        s16(ram,primitive+20)!=0) return fail();
-    const int x=static_cast<std::int32_t>(u32(ram,primitive));
-    const int y=static_cast<std::int32_t>(u32(ram,primitive+4));
-    if (x!=int(s.layout[1])-7*16 || y!=int(s.layout[2])+(18+24*int(i))*16) return fail();
-    const int left=x/16-1728, top=y/16-1824;
-    if (left<0 || top<0 || left+273>640 || top+20>448) return fail();
+    unsigned i=0; Rect rect{};
+    if (!state(ram,live_,s) ||
+        !list::rendered_row(ram,s,live_.owner+2416,d.pc,d.stack,d.sprite,i,rect) || seen_[i]) return fail();
     if (std::any_of(seen_.begin(),seen_.end(),[](bool v){return v;})) {
         if (!same_state(staged_,s)) return fail();
     } else {
         s.frame=staged_.frame;s.viewport=staged_.viewport;staged_=s;
     }
-    staged_.rows[i]={{left,top,left+273,top+20},s.scroll+int(i),s.ids[s.scroll+i]};
+    staged_.rows[i]={rect,s.scroll+int(i),s.ids[s.scroll+i]};
     seen_[i]=true;return true;
 }
 bool Bridge::finish_draw(Ram ram,FinishDraw d,Snapshot &out) {
@@ -138,11 +83,9 @@ bool Bridge::finish_draw(Ram ram,FinishDraw d,Snapshot &out) {
     // and the actually rendered reference origin, not from a screenshot/grid.
     if (!seen_[s.selected-s.scroll]) return false;
     for (int i=0;i<s.visible;++i) {
-        const unsigned a=s.layout[0]+(s.layout[6]+i)*48;
-        const int x=int(s.layout[1]/16)-1728+s16(ram,a+4);
-        const int y=int(s.layout[2]/16)-1824+s16(ram,a+6);
-        if (x<0 || y<0 || x+273>640 || y+20>448) return false;
-        staged_.rows[i]={{x,y,x+273,y+20},s.scroll+i,s.ids[s.scroll+i]};
+        Rect rect{};
+        if (!list::rectangle(ram,s,i,rect)) return false;
+        staged_.rows[i]={rect,s.scroll+i,s.ids[s.scroll+i]};
     }
     out=staged_;return true;
 }

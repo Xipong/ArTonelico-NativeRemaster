@@ -86,7 +86,7 @@ def test_native_wave_dispatch_matches_retail_modes_and_unsigned_subtypes(retail,
     elf, generated = retail
     rows = {row['mode']: row for row in inventory(elf, generated)['modes']}
     source = tmp_path / 'wave_dispatch.cpp'
-    source.write_text('''#include "at1/effect_wave_modes.hpp"
+    source.write_text('''#include "at1/effect_modes.hpp"
 #include <cstdint>
 #include <iostream>
 int main() {

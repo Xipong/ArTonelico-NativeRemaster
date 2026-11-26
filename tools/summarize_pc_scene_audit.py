@@ -15,6 +15,16 @@ RECORD = re.compile(
     r"wide_source=(?P<wide>[01]) detail=(?P<detail>[0-9a-f]+(?:,[0-9a-f]+){5}) "
     r"reason=(?P<reason>[^\r\n]+)"
 )
+BANK_PREFIX = "[at1-scene-bank] "
+BANK_RECORD = re.compile(
+    r"frame=(?P<frame>[1-9][0-9]*) "
+    r"owner=(?P<owner>gs|texture|packed|fmv-hold|classic-hold|fmv|classic-copy) "
+    r"fbp=(?P<fbp>[0-9a-f]+) fbw=(?P<fbw>[0-9]+) psm=(?P<psm>[0-9a-f]+) "
+    r"candidate=(?P<candidate>[0-9]+) triangles=(?P<triangles>[0-9]+) "
+    r"rgba8=(?P<rgba8>[0-9]+) sprites=(?P<sprites>[0-9]+) canvases=(?P<canvases>[0-9]+)"
+)
+CAPTURE_PREFIX = "[present-capture] "
+CAPTURE_SAVED = re.compile(r"frame ([1-9][0-9]*): saved \(([0-9]+x[0-9]+) drawable, [0-9]+x[0-9]+ GS\)")
 LIMIT = 4096
 U64_MAX = (1 << 64) - 1
 
@@ -42,20 +52,42 @@ def missing_intervals(first, last, frames):
 
 def summarize(lines, expected, native_wide=None):
     first, last = expected
-    frames = {}
+    frames, banks, captures = {}, {}, {}
     for number, line in enumerate(lines, 1):
-        if PREFIX not in line:
+        if CAPTURE_PREFIX in line:
+            m = CAPTURE_SAVED.fullmatch(line.split(CAPTURE_PREFIX, 1)[1].strip())
+            if m:
+                frame = int(m[1])
+                if first <= frame <= last:
+                    if frame in captures:
+                        raise ValueError(f"duplicate saved drawable for frame {frame}; give the log from one run")
+                    captures[frame] = m[2]
             continue
-        m = RECORD.fullmatch(line.split(PREFIX, 1)[1].strip())
+        if PREFIX in line:
+            prefix, pattern, records, kind = PREFIX, RECORD, frames, "audit"
+        elif BANK_PREFIX in line:
+            prefix, pattern, records, kind = BANK_PREFIX, BANK_RECORD, banks, "bank"
+        else:
+            continue
+        m = pattern.fullmatch(line.split(prefix, 1)[1].strip())
         if not m:
-            raise ValueError(f"malformed audit record at line {number}")
+            raise ValueError(f"malformed {kind} record at line {number}")
         data = m.groupdict()
         frame = int(data.pop("frame"))
         if not first <= frame <= last:
             continue
-        if frame in frames:
-            raise ValueError(f"duplicate frame {frame}; give the log from one run")
-        frames[frame] = data
+        if frame in records:
+            raise ValueError(f"duplicate {kind} frame {frame}; give the log from one run")
+        records[frame] = data
+
+    # The scene route proves selection, not presentation. Keep both even if
+    # a queued source was superseded, and don't infer that a missing log means GS.
+    for frame, bank in banks.items():
+        route = frames.get(frame)
+        if route and (bank["owner"] == "gs") != (route["route"] == "gs"):
+            raise ValueError(f"scene route and bank owner disagree at frame {frame}")
+        for key in ("fbw", "candidate", "triangles", "rgba8", "sprites", "canvases"):
+            bank[key] = int(bank[key])
     routes = Counter(data["route"] for data in frames.values())
     reason_groups = {}
     for frame, data in sorted(frames.items()):
@@ -103,6 +135,21 @@ def summarize(lines, expected, native_wide=None):
             for (wide, reason), group in sorted(reason_groups.items(), key=lambda item: (-item[1]["count"], item[0]))
         ],
     }
+    if banks:
+        report["bank_audit"] = {
+            "recorded": len(banks),
+            "owners": dict(sorted(Counter(d["owner"] for d in banks.values()).items())),
+            "missing": missing_intervals(first, last, banks),
+        }
+        for group in report["fallbacks"]:
+            for example in group["examples"]:
+                if example["frame"] in banks:
+                    example["bank"] = banks[example["frame"]]
+    if captures:
+        report["saved_drawables"] = [
+            {"frame": frame, "drawable": drawable, "selection": frames.get(frame), "bank": banks.get(frame)}
+            for frame, drawable in sorted(captures.items())
+        ]
     if native_wide is not None:
         raster, fitted = native_wide
         refused = [frame for frame, data in frames.items()

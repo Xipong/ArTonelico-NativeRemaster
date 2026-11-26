@@ -102,6 +102,7 @@ void model_marker(std::optional<at1::model_transport::Marker> m);
 
 void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     if (!qwc) return;
+    if(ch>=0 && ch<=2)gs::queue::source_graphics_submission();
     static std::vector<std::uint8_t> buffer;
     const std::size_t bytes = static_cast<std::size_t>(qwc) * 16;
     const std::size_t room = (address & 0x80000000u) ? kScratchpadSize - (address & (kScratchpadSize - 1)) : kRamSize - (address & (kRamSize - 16));
