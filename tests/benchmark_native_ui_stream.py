@@ -47,6 +47,7 @@ def main():
     subprocess.run(command, check=True, capture_output=True, text=True, timeout=90)
     sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
     bound = {str(p): sha(p) for p in (mplus, caption, ROOT / 'native/at1_native_ui.hpp',
+             ROOT / 'native/at1_text_renderer.hpp',
              ROOT / 'tests/native_ui_stream_bench.cpp', Path(__file__))}
     report = {'scope': __doc__, 'pillow': pillow_version, 'freetype': ImageFont.core.freetype2_version,
               'sources': bound, 'compiler': command, 'measurements': []}

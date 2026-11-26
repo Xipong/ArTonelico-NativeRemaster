@@ -46,6 +46,7 @@ def test_native_ui_refuses_held_or_partial_gif_streams():
 
 def test_native_ui_canonical_headers_match_runtime():
     for canonical, runtime in [('native/at1_native_ui.hpp', 'runtime/include/at1_native_ui.hpp'),
+                               ('native/at1_text_renderer.hpp', 'runtime/include/at1_text_renderer.hpp'),
                                ('native/at1_native_ui_bridge.hpp', 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp')]:
         assert (ROOT / canonical).read_bytes() == (RUNTIME / runtime).read_bytes()
 

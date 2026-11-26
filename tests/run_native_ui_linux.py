@@ -73,7 +73,8 @@ def main():
         gs = RUNTIME / 'src/gs/gs.cpp'
         sources = [shader, gs, RUNTIME / 'src/gs/gs.hpp',
                    RUNTIME / 'include/ps2/cpu.hpp', RUNTIME / 'include/ps2/system.hpp',
-                   ROOT / 'native/at1_native_ui.hpp', ROOT / 'tests/native_ui_samples.hpp',
+                   ROOT / 'native/at1_native_ui.hpp', ROOT / 'native/at1_text_renderer.hpp',
+                   ROOT / 'tests/native_ui_samples.hpp',
                    ROOT / 'tests/native_ui_wgpu.cpp', ROOT / 'tests/test_gpu_present_ack.py', Path(__file__),
                    headers / 'webgpu.h', headers / 'wgpu.h', library]
         sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()

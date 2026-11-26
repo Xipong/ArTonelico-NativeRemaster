@@ -170,6 +170,7 @@ class NativeSystemPageTests(unittest.TestCase):
             self.assertFalse(result['game_launched'])
             if destination := os.environ.get('AGENT_OUT_DIR'):
                 paths = ('native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp',
+                         'native/at1_text_renderer.hpp',
                          'native/at1_battle_numbers_source.hpp', 'native/at1_widescreen.cpp',
                          'native/at1_pc_settings_model.hpp', 'native/at1_pc_settings_text.hpp',
                          'tests/native_system_page_test.cpp', 'tests/test_native_system_page.py',

@@ -145,6 +145,8 @@ def test_builder_exporter_share_clean_scoped_identity_and_ignore_parent_dirt(sou
     assert 'runtime/include/at1_resource_manifest.hpp' in explicit['source_files']
     assert 'runtime/include/at1_resource_identity.hpp' in explicit['source_files']
     assert 'runtime/include/at1_native_ui.hpp' in explicit['source_files']
+    assert 'runtime/include/at1_text_renderer.hpp' in explicit['source_files']
+    assert 'runtime/include/at1_ui_canvas.hpp' in explicit['source_files']
     assert 'runtime/include/at1_texture_labels.hpp' in explicit['source_files']
     assert 'runtime/src/at1_texture_labels.cpp' in explicit['source_files']
     assert 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp' in explicit['source_files']
@@ -195,6 +197,7 @@ def test_source_export_handles_existing_generated_docs_and_committed_modules(sou
     'config/game-bindings/slps-25604-ui.json', 'tools/game_source_bindings.py',
     'config/native-resource-profile.json', 'native/at1_resource_manifest.hpp', 'native/at1_resource_identity.hpp',
     'native/at1_native_ui.hpp', 'native/at1_native_ui_bridge.hpp',
+    'native/at1_text_renderer.hpp', 'native/at1_ui_canvas.hpp',
 ])
 def test_source_export_refuses_missing_profile_header_or_validator(source_export, member):
     test = source_export
@@ -242,6 +245,7 @@ def test_source_archive_strictly_parses_ui_profile_even_with_rehashed_provenance
     'config/game-bindings/slps-25604-ui.json', 'tools/game_source_bindings.py',
     'config/native-resource-profile.json', 'native/at1_resource_manifest.hpp', 'native/at1_resource_identity.hpp',
     'native/at1_native_ui.hpp', 'native/at1_native_ui_bridge.hpp',
+    'native/at1_text_renderer.hpp', 'native/at1_ui_canvas.hpp',
 ])
 def test_source_archive_refuses_missing_dependency_with_consistent_member_hashes(source_export, member):
     test = source_export

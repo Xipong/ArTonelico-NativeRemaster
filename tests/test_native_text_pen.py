@@ -19,8 +19,10 @@ class NativeTextPen(unittest.TestCase):
             subprocess.run([binary], check=True, timeout=10)
 
     def test_runtime_mirror(self):
-        self.assertEqual((ROOT / "native/at1_native_ui.hpp").read_bytes(),
-                         (ROOT / "upstream/runtime/runtime/include/at1_native_ui.hpp").read_bytes())
+        for name in ("at1_native_ui.hpp", "at1_text_renderer.hpp"):
+            with self.subTest(name=name):
+                self.assertEqual((ROOT / "native" / name).read_bytes(),
+                                 (ROOT / "upstream/runtime/runtime/include" / name).read_bytes())
 
 
 if __name__ == "__main__":

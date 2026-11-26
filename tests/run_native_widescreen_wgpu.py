@@ -173,7 +173,8 @@ def main():
     # Startup initializes the shipping authored painter. Link that owner and
     # its engine dependencies instead of replacing it with a success stub.
     sources += [R.parent/'engine'/(name+'.cpp') for name in (
-        'wgpu_scene','wgpu_effect','wgpu_scene_playback','scene_motion',
+        'wgpu_scene','material_pipeline','texture_resource_manager','wgpu_effect','scene_renderer',
+        'wgpu_scene_playback','motion_presenter','scene_motion',
         'effect_wave','effect_projection','hse_geometry')]
     flags=[args.compiler,'-std=c++20','-DPS2_GPU','-O0','-ffp-contract=off','-ffunction-sections','-fdata-sections',
            *['-I'+str(p) for p in (R/'src',R/'include',R.parent/'engine/include',ROOT/'native',ROOT/'tests/vendor/wgpu-native/include')]]
@@ -200,6 +201,7 @@ def main():
             'source_sha256':{str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()
                              for p in (G/'gpu.cpp',G/'hwdraw.cpp',G/'hwdraw.wgsl',G/'gs.wgsl',G/'window_ui.wgsl',
                                        G/'at1_hud_gpu.inc',ROOT/'native/at1_native_ui.hpp',
+                                       ROOT/'native/at1_hud_canvas.hpp',ROOT/'native/at1_ui_canvas.hpp',
                                        ROOT/'native/at1_hud_packets.hpp',ROOT/'native/at1_hud_bridge.hpp',
                                        ROOT/'tests/native_widescreen_wgpu.cpp',Path(__file__),
                                        G/'authored_painter.cpp',*(p for p in sources if p.parent==R.parent/'engine'))}}

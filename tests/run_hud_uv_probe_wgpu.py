@@ -55,7 +55,8 @@ def main():
     boundary='    plot(s, x, y, k, at);'
     if source.count(boundary)!=1:raise RuntimeError('production plot boundary changed; inspect sampling contract')
     captured=source.replace(boundary,'    hud_probe_capture(s, x, y, k, at);')+WRAPPER
-    paths=[GPU/'gs.wgsl',ROOT/'native/at1_hud_canvas.hpp',ROOT/'tests/hud_uv_probe.cpp',Path(__file__)]
+    paths=[GPU/'gs.wgsl',ROOT/'native/at1_hud_canvas.hpp',ROOT/'native/at1_ui_canvas.hpp',
+           ROOT/'tests/hud_uv_probe.cpp',Path(__file__)]
     hashes={str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
     executable=work/'hud-uv-probe'
     subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O2',

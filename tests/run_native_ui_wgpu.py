@@ -24,7 +24,7 @@ def main():
     obj, out = Path(os.environ['AGENT_OBJ_DIR']), Path(os.environ['AGENT_OUT_DIR'])
     shader = RUNTIME / 'runtime/src/gs/gpu/gs.wgsl'
     gs = RUNTIME / 'runtime/src/gs/gs.cpp'
-    files = [shader, gs, PROJECT / 'native/at1_native_ui.hpp',
+    files = [shader, gs, PROJECT / 'native/at1_native_ui.hpp', PROJECT / 'native/at1_text_renderer.hpp',
              PROJECT / 'tests/native_ui_samples.hpp', PROJECT / 'tests/native_ui_wgpu.cpp',
              PROJECT / 'tests/gs_date24_native.py', Path(__file__),
              WGPU / 'lib/wgpu_native.dll', WGPU / 'include/webgpu/webgpu.h', WGPU / 'include/webgpu/wgpu.h']
