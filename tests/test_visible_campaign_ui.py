@@ -137,6 +137,13 @@ def test_battle_skill_description_and_hp_label_source_rows(authored, retail):
     assert read(0x32a174, '<I') == (0x0c061042,)  # read cost, not a text renderer
     assert read(0x32a190, '<2I') == (0x0c046418, 0x24a55f90)  # draw template 0x435f90
     assert read(0x119074, '<I') == (0x0c0458ec,)  # shared descriptor list
+    # The body uses a different descriptor in the same draw list. Its
+    # initializer sets 9 columns and a 6 px gap, independently of the text.
+    assert read(0x1cf51c, '<I') == (0x0c0ca804,)
+    assert read(0x32a090, '<I') == (0x0c060f8f,) and read(0x183e40, '<I') == (0x8c820014,)
+    assert read(0x32a098, '<I') == (0xae020198,) and 0x435f90 + 0x198 == 0x436110 + 24
+    assert read(0x329fc0, '<3I') == (0x3c0e0043, 0x240f0609, 0xadcf6120)
+    assert read(0x436110 + 4, '<2h') == (13, 83)
     import re
     runtime = (PROJECT/'native/at1_ui_text.cpp').read_text(encoding='utf-8')
     roster = runtime.split('skill_description_offsets[]={', 1)[1].split('};', 1)[0]

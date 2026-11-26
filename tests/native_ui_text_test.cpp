@@ -1292,6 +1292,37 @@ int main(int argc,char **argv) {try {
               ld32(object_address)==entry.source && ld16(object_address+22)==352 &&
               ld16(object_address+24)==352 && ui::state.scopes.empty(),"skill role draw diverged from measure");
         std::cout<<"SKILL_DESCRIPTION_FLOW real_source=PASS full_russian=PASS common_profile=PASS marked_excerpt=PASS\n";
+        // The real card owns four rows even if the Japanese description
+        // happened to occupy fewer. Do not apply that capacity elsewhere.
+        const auto short_row=add(0x1753000,0x1773000,U"Резко опускает меч. Ударная волна наносит цели средний физический урон и урон ветром.");
+        auto &short_text=ui::state.targets[short_row];
+        short_text.original.resize(35);
+        short_text.original.back()=0;
+        std::copy(short_text.original.begin(),short_text.original.end(),g_ram+short_text.source);
+        fresh(c,short_text.source,9);
+        st16(object_address+22,18*16);st16(object_address+24,18*16);st16(object_address+28,6*16);
+        c.r[29].w[0]=object_address-464;
+        const auto sp=c.r[29].w[0];
+        c.r[31].w[0]=0x117640;c.r[21].w[0]=0x436110;
+        c.r[22].w[0]=1728*16;c.r[30].w[0]=1824*16;
+        st32(object_address+8,c.r[22].w[0]+13*16);st32(object_address+12,c.r[30].w[0]+83*16);
+        st32(sp+2216,0x1163f4);st32(sp+2256,0x11907c);st32(sp+2272,0x32a198);
+        st32(sp+2328,0x1cf528);
+        st32(0x436120,0x609);st32(0x436128,short_text.source);
+        const auto stock=ui::direct_flow_box(short_text,object_address);
+        check(stock && stock->height==2*24*16 && !ui::skill_card_draw(c,object_address),
+              "foreign caller acquired extra Skill-card rows");
+        st32(sp+2328,0x1cf524);
+        check(ui::skill_card_draw(c,object_address),"authenticated Skill-card writer not admitted");
+        prepare_cache(short_text);c.r[4].w[0]=packet_context;c.r[5].w[0]=object_address;
+        const auto draws=ui::stats.draws;
+        c.pc=0x13233c;c.budget=5000000;
+        for(unsigned turn=0;c.pc!=0x117640 && turn<10000;++turn)ps2::dispatch(c,0,0);
+        const auto &card=ui::state.flow_cache.at({unsigned(short_row),9*18*16,4*24*16,18*16,18*16,6*16,2});
+        check(card && !card->excerpt && c.pc==0x117640 && ui::stats.draws==draws+1 &&
+              ld32(packet_context)>packets && ld32(object_address)==short_text.source && ui::state.scopes.empty(),
+              "Skill card should draw the whole translation within four rows and restore the guest widget");
+        std::cout<<"SKILL_CARD_APERTURE owner=PASS foreign_caller=PASS full_draw=PASS\n";
     }
     ui::report();std::cout<<"PASS admitted=264 measured="<<measured<<" drawn_cache_hit="<<drawn<<" packet_bytes="<<draw_packets<<" menu_labels=14 name_selector=8 IM_measure=6; controlled font/cache/heap, NOT game/GDI/GS\n";
 #endif
