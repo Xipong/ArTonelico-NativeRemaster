@@ -1,4 +1,7 @@
 #pragma once
+#ifdef AT1_NATIVE_MODEL_SHADOW
+#include "scene_authored_history.hpp"
+#endif
 // Native PC scene resources and ordered submission into the GPU command stream.
 #include <webgpu/webgpu.h>
 #include <array>
@@ -268,7 +271,14 @@ bool scene_replace_rgb24_pair(SceneColorTarget, std::span<const SceneRGB24Kick>,
 // Optional authored work must not force a flush just to find a free slot.
 // This is a render-owner preflight only; scene_append still authorizes the target.
 bool scene_authored_room();
-bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record);
+bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record
+#ifdef AT1_NATIVE_MODEL_SHADOW
+                  , const ::at1::effect_author::Group *recipe=nullptr
+#endif
+);
+#ifdef AT1_NATIVE_MODEL_SHADOW
+[[nodiscard]] SceneAuthoredHistory::SealedSuffix take_scene_authored_suffix(std::uint64_t picture,std::uint64_t layout) noexcept;
+#endif
 bool scene_pending();
 bool scene_before(std::uint32_t command);
 // Post-planning canonical command classification. An uncovered ordinary

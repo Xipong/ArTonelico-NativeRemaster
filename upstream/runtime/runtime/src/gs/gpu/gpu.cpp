@@ -105,6 +105,8 @@ struct RetainedPicture {
     std::uint32_t blit[8] = {};
 #ifdef AT1_NATIVE_MODEL_SHADOW
     std::optional<hw::PictureModelPose> model_interval;
+    std::uint64_t author_layout{};
+    hw::SceneAuthoredHistory::SealedSuffix author_suffix; // deliberately not full scene coverage
 #endif
 } g_picture;
 bool g_scheduled_presentation = false;
@@ -4875,6 +4877,18 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     }
     publish_dense();
     if (card_work) pass = hw::scene_encode(enc, ~0u, pass, g_group);
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    if (card_work && g_picture.pc_scene && g_picture.frame && hw::model_motion_enabled()) {
+        auto suffix=hw::take_scene_authored_suffix(g_picture.frame,g_picture.author_layout);
+        if (suffix.picture) {
+            if (tail_trace::includes(suffix.picture))
+                std::fprintf(stderr,"[at1-author-suffix] picture=%llu bank=%llu groups=%zu first=%llu last=%llu coverage=partial\n",
+                    (unsigned long long)suffix.picture,(unsigned long long)suffix.bank,suffix.count,
+                    (unsigned long long)suffix.first_submit,(unsigned long long)suffix.last_submit);
+            g_picture.author_suffix=std::move(suffix);
+        }
+    }
+#endif
     record_rgb24();
     if (next_rgb24 != g_ordered_rgb24.size) {
         std::fputs("[gpu] committed native RGB24 work missed its command frontier\n",stderr);
@@ -9391,6 +9405,8 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     bool resolved_wide = requested_wide;
 #ifdef AT1_NATIVE_MODEL_SHADOW
     g_picture.model_interval.reset();
+    g_picture.author_suffix={};
+    g_picture.author_layout=ps2::gs::authored_scene::layout.load(std::memory_order_acquire);
 #endif
     g_picture.pc_scene = seal_pc_scene(src, rect, blit, frame, aspect_override == 1, resolved_wide, aspect_override == 0);
     const bool gs_display = keep_gs_display || !g_picture.pc_scene;

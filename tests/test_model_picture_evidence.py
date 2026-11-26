@@ -146,3 +146,56 @@ int main() {
                     '-I', RUNTIME / 'engine' / 'include', source, '-o', target],
                    check=True, timeout=30)
     subprocess.run([target], check=True, timeout=10)
+
+
+def test_authored_suffix_budget_and_layout(tmp_path):
+    source = tmp_path / 'suffix.cpp'
+    target = tmp_path / 'suffix'
+    source.write_text(r'''
+#include "scene_authored_history.hpp"
+#include <cassert>
+
+using History=ps2::gs::gpu::hw::SceneAuthoredHistory;
+namespace author=at1::effect_author;
+
+int main() {
+    History history;
+    author::Group group{{{{0,0,16,16}}},{{1,std::make_shared<const author::RgbaImage>(
+        author::RgbaImage{1,1,{{0,0,0,255}}}),4,false}},{author::ImageQuad{}}};
+    const auto first=History::retain(group);
+    assert(first.group);
+    group.images[0].generation=5;
+    const auto second=History::retain(group);
+    history.append(first,12,7);
+    history.append(second,13,7);
+    const auto same=history.take(45,2,7);
+    assert(same.picture==45 && same.bank==2 && same.layout==7 && same.count==2);
+    assert(same.first_submit==12 && same.last_submit==13);
+    assert(same.suffix[0].group->images[0].generation==4 && same.suffix[1].group->images[0].generation==5);
+    assert(!history.take(45,2,7).count);
+    history.append(first,12,7);
+    assert(!history.take(46,2,8).count); // a layout change cannot inherit a suffix
+    history.append(first,14,7);
+    history.append({},14,7); // untyped author is a barrier, not a no-op
+    history.append(second,14,7);
+    const auto after_opaque=history.take(47,2,7);
+    assert(after_opaque.count==1 && after_opaque.suffix[0].group==second.group);
+
+    auto big=std::make_shared<author::RgbaImage>();
+    big->pixels.resize(History::budget*3/16); // ~1.5 MiB in four-byte pixels
+    group.images[0].pixels=author::Image::Rgba(big);
+    const auto large=History::retain(group);
+    assert(large.group && large.bytes<History::budget && large.bytes>History::budget/2);
+    history.append(large,20,7);
+    history.append(large,21,7);
+    history.append(second,22,7);
+    assert(!history.take(48,2,7).count); // no partial admission after overflow
+    group.passes[0]=author::SurfaceDraw{};
+    assert(!History::retain(group).group); // feedback never becomes direct data
+}
+''')
+    subprocess.run([os.environ.get('CXX', 'g++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                    '-Werror', '-I', RT / 'src' / 'gs' / 'gpu',
+                    '-I', RUNTIME / 'engine' / 'include', source, '-o', target],
+                   check=True, timeout=30)
+    subprocess.run([target], check=True, timeout=10)

@@ -178,7 +178,11 @@ bool append_authored_scene(const SceneAttachment &target,const ::at1::effect_aut
             std::array<const Recording *,kSceneAuthoredLimit> recordings;
             for (std::size_t i=0;i<ordered.size();++i) recordings[i]=static_cast<const Recording *>(ordered[i]);
             if (!authored_renderer.record_batch(enc,std::span(recordings).first(ordered.size()))) std::terminate();
-        });
+        }
+#ifdef AT1_NATIVE_MODEL_SHADOW
+        ,&group
+#endif
+        );
     } catch (const std::bad_alloc &) { return false; }
 }
 } // namespace ps2::gs::gpu::hw
