@@ -3653,6 +3653,7 @@ ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool au
 #endif
     if (audit) {
         picture.reason = why();
+        picture.audit_bank = ready ? SC.selection->id : 0;
         if (!ready) std::copy_n(SC.culprit, 6, picture.detail);
         picture.ct16_effects = current ? SC.ct16_effects : deferred ? deferred->ct16_effects : 0u;
     }
@@ -3710,7 +3711,7 @@ void scene_seal(WGPUBuffer pixels, std::uint32_t pitch_bytes) {
     op.x = pitch_bytes;
 }
 
-SceneTexture scene_seal_texture() try {
+SceneTexture scene_seal_texture(SceneTextureDestination destination, void *context) try {
     using namespace live;
     auto *selected = SC.selection;
     if (!selected || !selected->color_view || !selected->color) return {};
@@ -3727,6 +3728,7 @@ SceneTexture scene_seal_texture() try {
     // No partially published party/portrait seal if the tape cannot grow.
     LV.ops.reserve(LV.ops.size()+1);
     LV.sealed_colors.reserve(LV.sealed_colors.size()+1);
+    if (destination && !destination(selected->color_view, context)) return {};
     scene_seal(nullptr,0);
     LV.ops.back().texture_seal = true;
     LV.sealed_colors.push_back(owner);
