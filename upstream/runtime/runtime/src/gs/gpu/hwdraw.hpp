@@ -158,6 +158,9 @@ struct SceneSideQuad {
     std::uint32_t cbp;
     std::uint8_t fog{255};
     std::uint32_t rgba{0x80808080u};
+    // Fully validated setup[7],setup[18] for the same exact atlas-cell
+    // sampling policy as ordinary Qmap triangles; zero means unchanged.
+    std::array<std::uint32_t,2> atlas_u{};
 };
 inline constexpr unsigned kSceneSideQuadLimit = 16;
 // Append only to the currently open wide color/depth pair at this command

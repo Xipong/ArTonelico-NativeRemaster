@@ -7245,6 +7245,10 @@ static std::optional<hw::ScenePartySprite> scene_party_sprite(const Vertex *v,un
         source.reserved,packets::scene_party_card(source.family)}};
 }
 
+static bool atlas_cell_sampling_enabled() {
+    return !g_hd.source_keys() && (!g_hd.enabled() || g_hd.locale_only_palette_tracking());
+}
+
 static void draw_impl(const State &st, const Vertex *v, int count, const atlas_dma::Cell *cell) {
     const auto *q38_neighbour=q38_source::neighbour(st,v,count);
     auto fringe_proof = q38_neighbour ? std::exchange(g_fringe_at_tag,{}) : std::nullopt;
@@ -7280,8 +7284,7 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
     const std::uint32_t *setup = cache.setup;
     std::array<std::uint32_t,kSetupWords> cell_setup;
     const bool clamp_cell = [&] {
-        if (!cell || prim!=4 || count!=3 || cache.mip[0] || g_hd.source_keys() ||
-            (g_hd.enabled() && !g_hd.locale_only_palette_tracking())) return false;
+        if (!cell || prim!=4 || count!=3 || cache.mip[0] || !atlas_cell_sampling_enabled()) return false;
         std::array<std::uint32_t,2> bounds;
         if (!native_sprite_sampling::atlas_cell_u(setup,*cell,v,bounds)) return false;
         // Immutable per-material setup for both rasterizers. Hazard tracking
@@ -7678,6 +7681,18 @@ static void draw_qmap_apron(const State &st, std::span<const atlas_dma::SideQuad
         dst.cbp = (q.tex0 >> 37) & 0x3fffu;
         dst.fog = q.fog;
         dst.rgba = q.rgba;
+        dst.atlas_u={};
+        if(atlas_cell_sampling_enabled() && q.cell.left<=q.cell.right && q.cell.top<=q.cell.bottom) {
+            // Both strip triangles must own the same complete source cell.
+            // Use the normal triangle sampler validator, not an independent
+            // side-only heuristic or UV extrema guessed from a texture ID.
+            std::array<Vertex,4> uv{};
+            for(unsigned i=0;i<uv.size();++i){uv[i].u=q.strip[i].u16;uv[i].v=q.strip[i].v16;}
+            std::array<std::uint32_t,2> first{},last{};
+            if(native_sprite_sampling::atlas_cell_u(dst.setup.data(),q.cell,uv.data(),first) &&
+               native_sprite_sampling::atlas_cell_u(dst.setup.data(),q.cell,uv.data()+1,last) && first==last)
+                dst.atlas_u=first;
+        }
         const int ofx = c.xyoffset & 65535u, ofy = (c.xyoffset >> 32) & 65535u;
         for (unsigned i = 0; i < q.strip.size(); ++i) {
             const auto &v = q.strip[i];

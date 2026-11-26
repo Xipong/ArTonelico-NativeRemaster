@@ -783,13 +783,17 @@ void render_atlas_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uint
     if(view.header.side_count) {
         // Authenticate the whole envelope before the first callback. The
         // borrowed payload remains owned by the front item until walk ends.
-        if(atlas_dma::side_consumer && native_ui_render_ready() &&
-           atlas_dma::current(view.header.epoch) && view.valid()) {
+        if(native_ui_render_ready() && atlas_dma::current(view.header.epoch) && view.valid()) {
             std::array<atlas_dma::Claim,atlas_dma::capacity> claims;
             if(view.header.count)std::memcpy(claims.data(),view.claim_bytes().data(),view.claim_bytes().size());
-            SideAtlasSink sink{AtlasSink{GsSink{3},payload,std::span(claims).first(view.header.count)},
-                               {},view.side_bytes()};
-            sink.replay(g_paths[3],qwc);
+            const auto owned=std::span(claims).first(view.header.count);
+            if(atlas_dma::side_consumer) {
+                SideAtlasSink sink{AtlasSink{GsSink{3},payload,owned},{},view.side_bytes()};
+                sink.replay(g_paths[3],qwc);
+            } else {
+                AtlasSink sink{GsSink{3},payload,owned};
+                walk(g_paths[3],payload,qwc,sink);
+            }
         } else render(3,payload,qwc);
         return;
     }

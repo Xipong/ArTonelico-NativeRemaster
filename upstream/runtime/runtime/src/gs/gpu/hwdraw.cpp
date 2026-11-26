@@ -2739,6 +2739,11 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
             w[22] = 0; // the only palette source is the ordered CT32 VRAM view
             w[41] = 128u;
             w[44] = p.quad->cbp;
+            if(p.quad->atlas_u[0]) {
+                // The adapter authenticated the source rectangle and both
+                // triangles. Do not change the canonical state or CLUT.
+                w[7]=p.quad->atlas_u[0];w[18]=p.quad->atlas_u[1];
+            }
             p.run.first_vertex = static_cast<std::uint32_t>(LV.vertices.size());
             for (const auto i : {0u,1u,2u,1u,2u,3u}) {
                 const auto &v = p.quad->strip[i];

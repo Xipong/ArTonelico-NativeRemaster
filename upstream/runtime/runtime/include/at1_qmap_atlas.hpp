@@ -35,6 +35,21 @@ inline std::optional<Source> source(unsigned slot, unsigned data) noexcept {
     return Source{row,kind,handle};
 }
 
+// The same source cell is used by the emitted and native-only paths.
+// Type 51 arbitrary UV and mirrored/non-rectangular records do not get
+// inferred atlas limits.
+inline std::optional<atlas_dma::Cell> source_cell(const Source &owner) noexcept {
+    using atlas_dma::word;
+    if(owner.kind!=50)return {};
+    const auto *p=owner.row;
+    const atlas_dma::Cell cell{word<std::uint16_t>(p+2),word<std::uint16_t>(p+4),
+                               word<std::uint16_t>(p+6),word<std::uint16_t>(p+8)};
+    if(cell.left>cell.right || cell.top>cell.bottom ||
+       word<std::uint16_t>(p+10)!=cell.right-cell.left+1 ||
+       word<std::uint16_t>(p+12)!=cell.bottom-cell.top+1)return {};
+    return cell;
+}
+
 // Only invoked after the last original store of the authenticated 15c33c
 // PACKED writer, not on its common (also reachable by culling) epilogue label.
 inline void written_quad(const Cpu &c) noexcept {
@@ -45,13 +60,9 @@ inline void written_quad(const Cpu &c) noexcept {
     const auto sp=c.r[29].w[0], display=c.r[17].w[0], data=c.r[16].w[0];
     if(!span(sp,288)||!span(display,52)||word<std::uint32_t>(ram+sp+280)!=0x15f7b0u) return;
     const auto owner=source(word<unsigned>(ram+sp+256),data);
-    if (!owner || owner->kind!=50) return;
-    const auto *p=owner->row;
-    const atlas_dma::Cell cell{word<std::uint16_t>(p+2),word<std::uint16_t>(p+4),
-                               word<std::uint16_t>(p+6),word<std::uint16_t>(p+8)};
-    if(cell.left>cell.right || cell.top>cell.bottom ||
-       word<std::uint16_t>(p+10)!=cell.right-cell.left+1 ||
-       word<std::uint16_t>(p+12)!=cell.bottom-cell.top+1)return;
+    if(!owner)return;
+    const auto cell=source_cell(*owner);
+    if(!cell)return;
     const auto end=word<std::uint32_t>(ram+display), begin=word<std::uint32_t>(ram+display+4);
     if((begin&15) || end<begin || end-begin<atlas_dma::quad_bytes ||
        end-begin>atlas_dma::bank_bytes)return;
@@ -62,9 +73,9 @@ inline void written_quad(const Cpu &c) noexcept {
         if(!span(display,68) || word<unsigned>(ram+display+64)!=(begin-kScratchpadBase)/atlas_dma::bank_bytes)return;
         const auto offset=at-kScratchpadBase;
         atlas_dma::scratch_cells::stage(offset,
-            std::span<const std::uint8_t,atlas_dma::quad_bytes>(PS2_SPR+offset,atlas_dma::quad_bytes),cell);
+            std::span<const std::uint8_t,atlas_dma::quad_bytes>(PS2_SPR+offset,atlas_dma::quad_bytes),*cell);
     } else if(span(begin,atlas_dma::quad_bytes) && end<=kRamSize) {
-        atlas_dma::stage(at,std::span<const std::uint8_t,atlas_dma::quad_bytes>(ram+at,atlas_dma::quad_bytes),cell);
+        atlas_dma::stage(at,std::span<const std::uint8_t,atlas_dma::quad_bytes>(ram+at,atlas_dma::quad_bytes),*cell);
     }
 }
 
@@ -238,6 +249,8 @@ inline std::optional<Capture> capture(const Cpu &c, const Geometry &g) noexcept 
     result.quad.rgba=shading->rgba;
     result.quad.fog_color=shading->fog_color;
     result.quad.fog=shading->fog;
+    if(((tex0>>20)&63u)==0x13u)
+        if(const auto cell=source_cell(g.owner))result.quad.cell=*cell;
     // +16 is palette mode, not residency. Neither an empty bank nor a
     // nonempty bank proves that this *culled* source ran its material writer.
     // Its cached TEX0 can point at an earlier occupant of the allocation.

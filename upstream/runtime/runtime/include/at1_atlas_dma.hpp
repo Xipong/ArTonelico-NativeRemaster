@@ -36,6 +36,9 @@ struct SideQuad {
     std::uint32_t fog_color{0x1000000u}; // sentinel preserves the inherited GS fog color
     std::uint8_t fog{255};
     std::uint32_t rgba{0x80808080u};
+    // Optional exact type-50 cell. Reversed bounds mean no cell ownership.
+    // Keep plain integer fields: queued bytes never decode to a C++ bool.
+    Cell cell{1,1,0,0};
 };
 inline void (*side_consumer)(const gs::State &,std::span<const SideQuad>){};
 // The source's final empty flush has no guest DMA to carry its admitted
