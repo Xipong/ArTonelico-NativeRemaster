@@ -31,11 +31,14 @@ def production_transport_source():
         scope(gif,'void render_native('),scope(gif,'void render_native_queued('),scope(gif,'void transfer_scene('),scope(gif,'void render_scene('),
         scope(gif,'static void atlas_account_held('),scope(gif,'void transfer_atlas('),
         scope(gif,'void transfer_atlas_queued('),scope(gif,'void render_atlas('),scope(gif,'void render_atlas_queued('),
+        scope(gif,'bool publish_side_only('),scope(gif,'void transfer_side_only_queued('),
+        scope(gif,'void render_side_only_queued('),
         scope(gif,'static void transfer_impl('),scope(gif,'void transfer(int path,'),scope(gif,'void transfer_hse('),
         scope(gif,'void transfer_q38('),scope(gif,'static bool q38_trailer('),scope(gif,'static unsigned trailer_count('),scope(gif,'std::uint32_t stream_bytes('),
         scope(gif,'[[gnu::noinline]] static void handle_trailer('),scope(gif,'void transfer_queued('),scope(gif,'void render_queued('),
         scope(gif,'void set_path3_masked(')]
     gs=(RT/'src/gs/gs.cpp').read_text()
+    queue=(RT/'src/gs/queue.cpp').read_text()
     system=(RT/'src/system.cpp').read_text()
     source=(ROOT/'tests/native_packet_transport_cpu.cpp').read_text()
     # No pending battle-author records in this generic transport fixture.
@@ -51,6 +54,10 @@ def production_transport_source():
             +source.replace('/* ACTUAL_GIF */','\n'.join(pieces)))
     source=source.replace('/* ACTUAL_SPRITE_RETIRE */',scope(gs,'void retire_native_sprite(const at1::native_ui::Canvas &canvas) {'))
     source=source.replace('/* ACTUAL_CONSUME */',scope(gs,'bool consume_native_packet('))
+    source=source.replace('/* ACTUAL_QMAP_READY */',scope(gs,'bool qmap_side_only_ready() {'))
+    source=source.replace('/* ACTUAL_SOURCE_GRAPHICS_SUBMISSION */',scope(queue,'void source_graphics_submission() noexcept {'))
+    source=source.replace('/* ACTUAL_GRAPHICS_SUBMISSION */',scope(queue,'static bool graphics_submission('))
+    source=source.replace('/* ACTUAL_QUEUE_TYPES */',scope((RT/'src/gs/queue.hpp').read_text(),'enum Type : std::uint32_t {')+';')
     for owner, code, arm in (('VU',system,'case gs::queue::kGifNative: {'),
                              ('GS',gs,'case queue::kGifNative: {')):
         body=scope(code,arm).split('{',1)[1].rsplit('break;',1)[0]

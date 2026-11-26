@@ -1,4 +1,4 @@
-"""Source-owned capture setup: the pinned New Game path, not a global VRAM readback override."""
+"""Pinned common capture/SDK path, including event and scene-transition callers."""
 from pathlib import Path
 import os
 import re
@@ -14,8 +14,8 @@ import instrument_menu_keyboard_units as menu
 
 @pytest.fixture
 def raw_dir():
-    path = Path(os.environ.get('AT1_TITLE_AOT', (
-        ROOT / '../../builds/ArTonelicoNative/private/generated/retail-2f0a3fe2-text-ascii').resolve()))
+    path = Path(os.environ.get('AT1_TITLE_AOT', os.environ.get('AT1_GENERATED', str((
+        ROOT / '../../builds/ArTonelicoNative/private/generated/retail-2f0a3fe2-text-ascii').resolve()))))
     if not (path / 'unit_008F.cpp').is_file():
         pytest.skip('pinned retail AOT unavailable (AT1_TITLE_AOT)')
     return path
@@ -60,10 +60,12 @@ def test_retail_aot_new_game_capture(raw_dir, tmp_path):
         return (f'void unit_{name}(Cpu &c, unsigned entry, unsigned depth) {{\n{edges}'
                 f'switch(entry) {{ {" ".join(cases)} {peripheral} default: check(false,"unexpected entry in {name}"); }}\n{body}\n}}\n')
 
-    all_units = {n:(raw_dir / f'unit_{n}.cpp').read_text() for n in ('0074', '0073', '000D', '008F')}
+    all_units = {n:(raw_dir / f'unit_{n}.cpp').read_text() for n in ('0074', '0073', '000D', '008F', '0024', '006F')}
     for n in ('0074', '0073', '000D'):
         menu.original_unit(f'unit_{n}.cpp', all_units[n])
     assert menu.sha(all_units['008F'].encode()) == '52d759c7dbeb77d99a95ad003109abb681addca819c889e8a5f6b2cea12a9c53'
+    assert menu.sha(all_units['0024'].encode()) == 'c7acfe2f57b3e97e305aac15b1fa7e17bd2880e81c068264f8cdbcdda51aa5d7'
+    assert menu.sha(all_units['006F'].encode()) == '5e76b8bcfd347ef916f0d7d109cac5f134508285d05dc43959caa5068d33d58e'
     elf = (ROOT / 'game-data/boot.elf').read_bytes()
     assert menu.sha(elf) == menu.ELF_SHA256
     assert int.from_bytes(elf[0xa63f64-0xff000:0xa63f68-0xff000], 'little') == 0x33e594
@@ -78,6 +80,14 @@ def test_retail_aot_new_game_capture(raw_dir, tmp_path):
         src = source['0073']
         slices += ['void unit_0073(Cpu &c, unsigned entry, unsigned depth) { check(entry==230,"entry");'
                    + bounds(src,'002CDCD4','002CDCF8') + 'check(false,"transition returned without forced yield");}']
+        # Execute the two other original callsites into the same capture. We
+        # stop at its deliberate scheduler yield; caller continuations are not
+        # replaced or run by this component test.
+        for n, first, last in [('0024', '001917D0', '001917D8'),
+                               ('006F', '002BEF7C', '002BEF84')]:
+            slices += [f'void unit_{n}(Cpu &c, unsigned, unsigned depth) {{'
+                       + bounds(source[n], first, last)
+                       + 'check(false,"capture returned without forced yield");}']
         slices += [wrapper('000D', source['000D'], [('00134420','00134590'), ('001348D0','001349F8')],
                            ('00134420','001344AC','001348D0')),
                    wrapper('008F', source['008F'], [('0033E200','0033E340'), ('0033E4C0','0033EB50')],
@@ -98,9 +108,9 @@ def test_retail_aot_new_game_capture(raw_dir, tmp_path):
 
     red = run(original, 1120)
     assert red.returncode == 1 and 'qualified DMA count' in red.stderr, red.stderr
-    control = run(original, 0)
-    assert control.returncode == 0, control.stderr
-    for setup, mode in [(1120,'normal'), (1120,'hold'), (0,'foreign')]:
-        accepted = run(marked, setup, mode)
+    for mode in ('normal', 'hold', 'alternate', 'event', 'transition'):
+        control = run(original, 0, mode)
+        assert control.returncode == 0, control.stderr
+        accepted = run(marked, 1120, mode)
         assert accepted.returncode == 0, accepted.stderr
         assert accepted.stdout.partition('; ')[2] == control.stdout.partition('; ')[2]

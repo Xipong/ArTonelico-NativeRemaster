@@ -75,11 +75,16 @@ inline StoreImage capture_owner(const Cpu &c, std::span<const std::uint8_t> memo
     const Source ram(memory);
     const auto sp = c.r[29].w[0];
     if (c.r[2].w[0] != 0x10009000 || c.r[4].w[0] != 0x101 || c.r[18].w[0] != image_qwc ||
-        (sp & 15) || ram.bytes(sp, 144 + 176 + 80).empty()) return {};
-    // SDK frame (144 bytes) -> capture frame (176) -> transition (80).
+        (sp & 15) || ram.bytes(sp, 144 + 176).empty()) return {};
+    // The source owner is the common 0x134420 tiled capture, reached through
+    // its exact SDK StoreImage return. Event and menu/scene transitions call
+    // the same capture as New Game. Requiring New Game's outer stack here
+    // left those callers doing hundreds of physical page readbacks.
+    // SDK frame (144 bytes) -> capture frame (176); no outer caller state is
+    // consumed. The New Game snapshot/fade owners below remain independently
+    // bound to their own call chains.
     const auto packet = sp + 144;
-    if (c.r[20].w[0] != packet || ram.word(sp + 128) != 0x134538 ||
-        ram.word(packet + 168) != 0x2cdcf8 || ram.word(packet + 176 + 64) != 0x2d3c7c) return {};
+    if (c.r[20].w[0] != packet || ram.word(sp + 128) != 0x134538) return {};
 
     const auto src = ram.qword_half(packet + 32);
     const auto pos = ram.qword_half(packet + 48);

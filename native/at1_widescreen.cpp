@@ -238,11 +238,10 @@ ScenePacketRoom scene_packet_room(const Cpu &c, std::uint64_t owner, unsigned sl
     const unsigned slots = (ld16(texture+26) + 31u) >> 5;
     if (!kind || slots > 512u || (!(page & 0x80000000u) &&
         ((page & 0xffffu) >> 5) + slots > 512u)) return ScenePacketRoom::invalid;
-    // Pending texture/CLUT work can flush or refill the original writer.
-    // Its authenticated 157AFC..157BC0 preparation depends on the material
-    // and display, not on projected XYZ or ST. Only the equal-count stock
-    // continuation may change operands; immediate/growing draws still need
-    // the resolved-material packet/budget proof (including the 10E194 prefix).
+    // Pending texture/CLUT work and a full scratch bank are ordinary source
+    // writer continuations. They must not decide whether a visible side
+    // layer exists. The original preparation/reservation still runs after
+    // accepting the bounded native clip, using its actual vertex count.
     if ((page & 0x80000000u) || (ld32(texture+4) & 0x80000000u) ||
         ld16(texture+304) != ld16(texture+306)) return ScenePacketRoom::limited;
     // Keep the room proof live until all writes finish. The retained path
@@ -262,7 +261,8 @@ ScenePacketRoom scene_packet_room(const Cpu &c, unsigned vertices) noexcept {
     return scene_packet_room(c, c.r[21].d[0], ld16(poly+340), ld8(poly+338), vertices);
 }
 // A low-budget caller continues through the original EE clipping path. This
-// holds only alternative operands, never a guest continuation or extra cycles.
+// holds only alternative operands; material work, packet reservation and
+// suspension remain owned by the original projection/emission continuation.
 struct DeferredSceneClip {
     const Patch *owner{};
     const Cpu *cpu{};
@@ -278,7 +278,7 @@ thread_local DeferredSceneClip deferred_clip;
 
 bool Patch::try_scene_side_clip(Cpu &c, bool (*replay)(Cpu &, SceneClipStage &) noexcept) noexcept {
     deferred_clip.owner = nullptr;
-    if (!compose_ui() || g_watch_on || c.budget < 0 || c.r[31].d[0] != 0x15b7d4u) return false;
+    if (!compose_ui() || g_watch_on || c.r[31].d[0] != 0x15b7d4u) return false;
     const unsigned sp = c.r[29].w[0], camera = c.r[4].w[0], poly = c.r[22].w[0];
     if (sp < 0x100000u+176u || sp > kRamSize-928u || (sp & 15u) ||
         camera < 0x100000u || camera > kRamSize-1156u || (camera & 15u) ||
@@ -423,11 +423,11 @@ void Patch::finish_scene_side_clip(Cpu &c) noexcept {
         std::memcmp(d.stock_pos.data(), PS2_RAM+d.sp+32, 16u*d.stock_n) ||
         std::memcmp(d.stock_st.data(), PS2_RAM+d.sp+352, 16u*d.stock_n)) return;
     const auto room = scene_packet_room(c, d.wide_n);
-    // Equal counts follow the same stock budget, packet charge and rollover:
-    // projection and emission use the new operands, not a new reservation.
-    // Any count change still needs the immediate writer/packet proof.
-    if (room == ScenePacketRoom::invalid ||
-        (room != ScenePacketRoom::ready && d.stock_n != d.wide_n)) return;
+    // The retained writer computes its packet charge from this count, then
+    // resolves the material and rotates the scratch bank when required. A
+    // larger fan is therefore just as resumable as an equal-size fan; asking
+    // for immediate room here made clipping depend on unrelated prior draws.
+    if (room == ScenePacketRoom::invalid) return;
     // The actual original clip has completed and any normal budget refill /
     // dispatch has already happened. Only the live projection operands change.
     std::memcpy(PS2_RAM+d.sp+32, d.wide_pos.data(), 16u*d.wide_n);
@@ -474,7 +474,7 @@ bool Patch::native_decor_quad_visible(const Cpu &c) noexcept {
         c.r[9].d[0] != reaches_bottom || c.r[10].d[0] != reaches_left ||
         (reaches_left && reaches_right && reaches_top && reaches_bottom) ||
         xmin >= xmax || ymin >= ymax || !scene_cull::overlaps(xmin, xmax, ymin, ymax) ||
-        scene_packet_room(c, c.r[16].d[0], ld16(poly+340), ld8(poly+338), 4) != ScenePacketRoom::ready) return false;
+        scene_packet_room(c, c.r[16].d[0], ld16(poly+340), ld8(poly+338), 4) == ScenePacketRoom::invalid) return false;
     ++frame_scene_;
     return true;
 }

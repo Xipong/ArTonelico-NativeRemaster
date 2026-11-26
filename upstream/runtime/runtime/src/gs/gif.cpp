@@ -654,6 +654,7 @@ static void post_native(const at1::native_packets::Message &message, std::span<c
     gs::queue::post(gs::queue::kGifNative, 3, message.qwc, encoded.data(), encoded.size());
 }
 static void transfer_native_impl(const at1::native_packets::Message &message, std::span<const std::uint8_t> wire) {
+    if(message.qwc)gs::queue::source_graphics_submission();
     if (!at1::native_packets::valid_message(message)) {
         at1::native_packets::drop_message(message);
         if(message.qwc<=at1::native_packets::kBankBytes/16) transfer(3,message.packet.data(),message.qwc);
@@ -691,6 +692,7 @@ void transfer_native_queued(const std::uint8_t *payload,std::uint32_t qwc,std::u
 // Separate diagnostic envelope, never held or reconstructed. Unsupported
 // ownership falls back to the unchanged ordinary GIF bytes.
 void transfer_scene(const at1_scene_provenance::Message &m) {
+    if(m.qwc)gs::queue::source_graphics_submission();
     if(!at1_scene_provenance::valid_message(m)) {if(m.qwc<=512)transfer(3,m.stream.data(),m.qwc);return;}
     if(!hold_here()) {
         scan(g_scan[3],m.stream.data(),m.qwc);
@@ -714,6 +716,7 @@ static void atlas_account_held(const std::uint8_t *data,std::uint32_t qwc) {
     while(done<qwc)done+=packet_length(data+std::size_t(done)*16,qwc-done);
 }
 void transfer_atlas(const atlas_dma::Message &m) {
+    if(m.qwc)gs::queue::source_graphics_submission();
     if(m.qwc>atlas_dma::bank_bytes/16)return;
     const auto *data=m.stream.data();
     const bool hold=hold_here();
@@ -787,6 +790,31 @@ void render_atlas_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uint
     if(atlas_dma::decode(qwc,wire,m))render_atlas(m);
     else if(!atlas_dma::original_bytes(qwc,wire).empty())render(3,payload,qwc);
 }
+bool publish_side_only(std::uint64_t epoch,std::span<const atlas_dma::SideQuad> sides) {
+    // The EE may inspect only its scanner when VU owns PATH3. The VU and
+    // render readers repeat their own admission after preceding queue work.
+    if(!atlas_dma::side_consumer || !authored_path3_boundary())return false;
+    atlas_dma::WireBuffer storage;
+    const auto wire=atlas_dma::side_only::encode(epoch,sides,storage);
+    if(wire.empty())return false;
+    if(gs::queue::active())
+        return gs::queue::outbox().post_optional(gs::queue::kQmapSides,0,0,wire.data(),static_cast<std::uint32_t>(wire.size()));
+    render_side_only_queued(wire.data(),static_cast<std::uint32_t>(wire.size()));
+    // No GS command was created or scanned. In the synchronous mode the
+    // same render owner still applies its ordinary existing-bank guards.
+    return true;
+}
+void transfer_side_only_queued(const std::uint8_t *payload,std::uint32_t bytes) {
+    if(!gs::queue::active() || gs::queue::role()!=gs::queue::Role::Vu || !native_ui_transfer_ready())return;
+    if(!atlas_dma::side_only::view_wire({payload,bytes}).valid())return;
+    (void)gs::queue::outbox().post_optional(gs::queue::kQmapSides,0,0,payload,bytes);
+}
+void render_side_only_queued(const std::uint8_t *payload,std::uint32_t bytes) {
+    if(!atlas_dma::side_consumer || !gs::qmap_side_only_ready() || !native_ui_render_ready())return;
+    atlas_dma::side_only::consume({payload,bytes},[](std::span<const atlas_dma::SideQuad> sides) {
+        atlas_dma::side_consumer(gs::g_state,sides);
+    });
+}
 bool native_packet_render_ready(bool sprite) {
     const auto &p=g_paths[3];
     if(g_paths[1].active || g_paths[2].active || !p.active || p.flg!=1 || p.loop || p.reg)return false;
@@ -830,6 +858,7 @@ void end_runaway_kick(std::uint32_t address) {
 
 static void transfer_impl(int path,const std::uint8_t *data,std::uint32_t qwc,std::span<const hse::Claim> claims,
                           const q38::Receipt *fringe=nullptr) {
+    if(qwc)gs::queue::source_graphics_submission();
     if (path & kEndPacket) [[unlikely]] {  // the message above, should it come through the vector thread's queue
         end_runaway_kick(qwc);
         return;
@@ -951,6 +980,7 @@ void transfer(int path,const std::uint8_t *data,std::uint32_t qwc) {
 }
 void transfer_native_capture(const std::uint8_t *data, std::uint32_t qwc,
                              const gs::at1_new_game_transition::ReadbackSlice &slice) {
+    if(qwc)gs::queue::source_graphics_submission();
     // Match the ordinary Path2 handoff; an in-progress Path3 stream must go
     // through the normal release path before any new native capture can own it.
     // MSKPATH3 is set by this very VIF1 transfer; an empty masked path

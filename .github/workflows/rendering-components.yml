@@ -7,6 +7,7 @@ on:
       - 'native/**'
       - 'src/**'
       - 'config/**'
+      - 'localization/**'
       - 'tools/**'
       - 'upstream/runtime/**'
       - 'tests/**'
@@ -31,7 +32,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install test runner
-        run: python -m pip install 'pytest==8.4.2'
+        run: python -m pip install 'pytest==8.4.2' 'Pillow==13.0.0'
       - name: Check texture evidence and native text
         run: |
           python -B tests/run_portable.py --compiler g++ \
@@ -40,6 +41,7 @@ jobs:
             --suite test_model_picture_evidence.py \
             --suite test_native_dialogue_ink.py --suite test_native_label_edits.py \
             --suite test_native_text_flow.py --suite test_native_utf8.py \
+            --suite test_text_font_validation.py --suite test_visible_campaign_ui.py \
             --suite test_native_battle_numbers_renderer.py \
             --suite test_native_scene_cull.py --suite test_pc_scene_feedback.py \
             --suite test_pc_scene_sprite_owner.py \
@@ -77,6 +79,7 @@ jobs:
             --suite test_native_disc_transfer.py --suite test_native_text_bootstrap.py \
             --suite test_state_stream.py \
             --suite test_native_clock_compat.py --suite test_simulation_clock.py \
+            --suite test_native_source_presentation.py \
             --suite test_system_settings_host.py \
             --suite test_native_pc_settings_model.py --suite test_pc_settings_text.py \
             --output "$RUNNER_TEMP/at1-native-boundaries"
@@ -145,6 +148,10 @@ jobs:
             tests/test_engine_scene_motion.py::test_engine_scene_motion_wgpu \
             tests/test_engine_scene_motion.py::test_model_shadow_depth_wgpu \
             --junitxml="$RUNNER_TEMP/native-gpu.xml"
+          mkdir -p "$RUNNER_TEMP/at1-capture-cache"
+          AGENT_OUT_DIR="$RUNNER_TEMP/at1-capture-cache" python -m pytest -q \
+            tests/test_gpu_page_cache.py::GPUPageCacheCPU::test_native_capture_preserves_original_tiles_and_replaces_physical_maps \
+            --junitxml="$RUNNER_TEMP/native-capture-cache.xml"
           mkdir -p "$RUNNER_TEMP/at1-qmap"
           AGENT_OBJ_DIR="$RUNNER_TEMP/at1-qmap" python -B tests/run_qmap_apron_wgpu.py --authored-suffix
           mkdir -p "$RUNNER_TEMP/at1-hd-alias"
@@ -160,6 +167,7 @@ jobs:
           name: native-gpu-${{ github.sha }}
           path: |
             ${{ runner.temp }}/native-gpu.xml
+            ${{ runner.temp }}/native-capture-cache.xml
             ${{ runner.temp }}/native-hd-alias.xml
             ${{ runner.temp }}/native-blit/report.json
           if-no-files-found: warn
@@ -181,12 +189,16 @@ jobs:
         run: |
           python -B tests/run_portable.py --compiler clang++-18 --aot \
             --suite test_game_source_bindings.py --suite test_instrumentation_composition.py \
+            --suite test_pr2_resource_composition.py \
+            --suite test_alternate_caption_flush.py \
             --suite test_native_lzr.py --suite test_hse_native_bulk_revisions.py \
             --suite test_native_memory.py --suite test_native_strings.py \
             --suite test_native_battle_numbers_source.py --suite test_native_system_page.py \
             --suite test_native_system_menu.py --suite test_native_item_effects.py \
             --suite test_native_slice_pipeline.py --suite test_resource_archive_hook_count.py \
-            --suite test_native_decor_quad.py --suite test_qmap_atlas_transport.py \
+            --suite test_native_decor_quad.py --suite test_native_scene_side_clip.py \
+            --suite test_new_game_readback_source.py --suite test_qmap_atlas_transport.py \
+            --suite test_native_help_layout.py \
             --suite test_native_dialogue_recovery.py --suite test_effect_recipe.py --suite test_effect_projection.py \
             --suite test_hse_effect_inventory.py \
             --suite test_instrument_authored_effect.py --suite test_effect_source_trace.py \
