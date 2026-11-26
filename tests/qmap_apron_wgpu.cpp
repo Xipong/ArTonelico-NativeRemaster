@@ -3,6 +3,9 @@
 #include "native_ct16_consumer_wgpu.cpp"
 #undef main
 #include <string_view>
+#ifdef AT1_NATIVE_MODEL_SHADOW
+#include "../upstream/runtime/runtime/src/gs/gpu/model_picture_evidence.hpp"
+#endif
 
 namespace {
 unsigned apron_copies{}, apron_draws{};
@@ -243,6 +246,78 @@ void apron_group_regression() {
     }
 }
 
+#ifdef AT1_NATIVE_MODEL_SHADOW
+void author_suffix_regression() {
+    namespace a=::at1::effect_author;
+    using Pixel=::at1::hse_source::Pixel;
+    constexpr unsigned w=640,h=448,pitch=2560;
+    const auto state=apron_state(0);
+    auto group=[](unsigned version) {
+        const auto image=std::make_shared<const a::RgbaImage>(a::RgbaImage{1,1,{Pixel{255,0,0,255}}});
+        const a::ImageQuad quad{0,1,{{{16,16,400,0,0},{160,16,400,16,0},
+                                   {16,160,400,0,16},{160,160,400,16,16}}}};
+        return a::Group{{{{0,0,w,h}}},{{1,image,version,false}},{quad}};
+    };
+    const auto append=[&](unsigned version) {
+        auto working=group(version);
+        need(draw_authored_scene(working),"direct authored group not recorded");
+        working.images[0].generation=999; // the immutable receipt must own its value
+        submit();
+    };
+    const auto background=[&] {
+        hw::scene_reset(); hw::scene_extent(w,h,w,h,false);
+        apron_solid(state,0,0,w,h,0,bg_rgb,true);
+        apron_solid(state,20,20,10,10,200,front_rgb);
+        flush_all();submit();
+        need(hw::scene_attachment().generation!=0,"source suffix needs live color/depth bank");
+    };
+    const auto seal=[&](std::uint64_t token,bool via_present=false) {
+        const auto attachment=hw::scene_attachment();
+        const auto picture=hw::scene_picture({0,10,1,0,0,w,h,0,false,false,token,false,true,true},true);
+        need(picture.width==w&&picture.current_bank==attachment.generation,"wrong selected source bank");
+        const auto output=make_buffer(std::uint64_t(pitch)*h,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
+        hw::scene_position(static_cast<unsigned>(g_commands.size()));
+        const auto layout=authored_scene::layout.load();
+        hw::scene_seal(output,pitch);
+        if (via_present) {
+            g_picture.pc_scene=true;
+            g_picture.frame=token;
+            g_picture.author_layout=layout;
+        }
+        submit();
+        wgpuBufferRelease(output);
+        need(!hw::take_scene_authored_suffix(token+1,layout).count,"wrong source borrowed an authored suffix");
+        need(!hw::take_scene_authored_suffix(token,layout+1).count,"wrong layout borrowed an authored suffix");
+        auto suffix=via_present ? std::exchange(g_picture.author_suffix,{})
+                                : hw::take_scene_authored_suffix(token,layout);
+        if (via_present) g_picture={};
+        need(suffix.picture==token&&suffix.bank==picture.current_bank&&suffix.layout==layout,
+             "wrong source token, bank or layout");
+        need(!hw::take_scene_authored_suffix(token,layout).count,"receipt was consumed twice");
+        return suffix;
+    };
+
+    need(hw::authored_scene_init(g_device,g_queue),"author painter");
+    background();
+    append(7); append(8);
+    auto both=seal(52401);
+    need(both.count==2&&both.first_submit<both.last_submit,"lost authored prefix on an intermediate submit");
+    need(both.suffix[0].group->images[0].generation==7&&both.suffix[1].group->images[0].generation==8,
+         "authored groups lost immutable order or version");
+    background();
+    append(9);
+    apron_solid(state,20,20,10,10,200,front_rgb);flush_all();submit();
+    append(10);
+    const auto partial=seal(52402,true);
+    need(partial.count==1&&partial.suffix[0].group->images[0].generation==10,
+         "opaque raster writer didn't cut the authored suffix");
+    background();
+    for (unsigned i=0;i<hw::SceneAuthoredHistory::limit+1;++i) append(20+i);
+    need(!seal(52403).count,"overflow advertised a truncated suffix as an ordered sequence");
+    std::cout<<"Scene authored suffix: exact bank and token, stable across two real submissions, cut on opaque write\n";
+}
+#endif
+
 int apron_run(unsigned aw, unsigned ah) {
     build_tables(); need(init(Mode::primary)&&g_scale==1,"offscreen GPU");
     need(wgpuGetVersion()==0x1d000101,"pinned WGPU");
@@ -408,6 +483,9 @@ int apron_run(unsigned aw, unsigned ah) {
     std::cout<<"Qmap native apron: both edges, T8/T8H/T4HL, independent mixed-context admission, source RGBA/fog, "
                 "ordered palettes, modulated alpha/depth, source-over and canonical VRAM isolation\n";
     apron_group_regression();
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    if (hw::model_motion_enabled()) author_suffix_regression();
+#endif
     // Many separate source tags cannot be coalesced. Amortize the command
     // tape's capacity without skipping any color/depth work or source fence.
     hw::scene_reset();

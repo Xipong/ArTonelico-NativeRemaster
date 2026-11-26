@@ -1,0 +1,112 @@
+"""Run the actual PLAYER idle-repeat admission with instrumented host/queue APIs."""
+import os
+from pathlib import Path
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+GPU = ROOT / 'upstream/runtime/runtime/src/gs/gpu/gpu.cpp'
+
+
+def test_idle_repeat_does_not_wait_or_take_canonical_credit(tmp_path):
+    gpu = GPU.read_text()
+    admit = gpu[gpu.index('bool scheduled_repeat_due('):gpu.index('bool capture_source_pending(')]
+    tracker = gpu[gpu.index('struct LiveSubmissions {'):gpu.index('// Register only after the exact command buffer')]
+    handoff_begin = gpu.find('bool try_idle()', gpu.index('namespace post {', gpu.index('struct LiveSubmissions')))
+    handoff = gpu[handoff_begin:gpu.index('void drain()', handoff_begin)] if handoff_begin >= 0 else ''
+    cpp = r'''
+#include <array>
+#include <atomic>
+#include <cassert>
+#include <chrono>
+#include <cstdint>
+#include <mutex>
+using WGPUSubmissionIndex=std::uint64_t;
+using WGPUCommandBuffer=int;
+int g_device=1,g_queue=1;
+int polls=0,blocking_polls=0,drains=0,presents=0;
+WGPUSubmissionIndex sequence=0;
+bool empty=false;
+bool wgpuDevicePoll(int,bool wait,const WGPUSubmissionIndex *) {
+    ++polls; blocking_polls+=wait; return empty;
+}
+std::uint64_t wgpuQueueSubmitForIndex(int,int,const WGPUCommandBuffer *) {return ++sequence;}
+void require_live_device() {}
+struct LiveStep {
+    enum Kind { fence, queue };
+    LiveStep(Kind,const char *,std::uint64_t,std::uint64_t,unsigned) {}
+};
+struct Capture { bool pending{}; bool armed() const {return pending;} } g_present_capture;
+bool available=true,needed=false,finish_on_drain=false;
+namespace host_presentation {
+struct Clock {
+    using time_point=std::chrono::steady_clock::time_point;
+    static inline time_point time=time_point{}+std::chrono::milliseconds(100);
+    static time_point now() {return time;}
+};
+}
+struct { host_presentation::Clock::time_point repeat_after{}; } g_picture;
+void retry() {host_presentation::Clock::time+=std::chrono::milliseconds(1);}
+bool g_scheduled_surface_visible=false;
+std::atomic<bool> g_present_inflight{false};
+std::atomic<std::uint64_t> g_pending_present_frame{0};
+bool scheduled_picture_available(){return available;}
+bool scheduled_picture_needs_present(){return needed;}
+bool present_again(){++presents;return true;}
+'''
+    cpp += tracker + r'''
+namespace post {
+struct State { std::mutex mutex; bool busy{}; } state, *g_state=&state;
+'''
+    cpp += handoff + r'''
+void drain() {
+    ++drains;
+    state.busy=false;
+    if(finish_on_drain) needed=false;
+}
+}
+'''
+    cpp += admit + r'''
+int main() {
+    post::state.busy=true;
+    assert(!present_scheduled_picture(true,false));
+    assert(!drains && !presents && !polls); // don't wait for an optional CPU handoff
+    post::state.busy=false;
+    assert(!scheduled_repeat_due());
+    assert(!present_scheduled_picture(true,false) && !polls);
+    retry();
+    g_live_submissions.submit(1);
+    assert(!present_scheduled_picture(true,false));
+    assert(polls==1 && !blocking_polls && !presents && !drains); // preserve a source credit
+    empty=true;
+    retry();
+    assert(present_scheduled_picture(true,false));
+    assert(polls==2 && !blocking_polls && presents==1 && !drains);
+    assert(present_scheduled_picture(true,false)); // empty queue: no extra poll
+    assert(polls==2 && presents==2);
+    g_present_capture.pending=true;
+    assert(!present_scheduled_picture(true,false));
+    retry();
+    g_pending_present_frame=15;
+    g_present_capture.pending=false;
+    assert(!present_scheduled_picture(true,false));
+    assert(g_pending_present_frame==15);
+    // Never shed canonical first attempts, acquire retries or forced redraw.
+    needed=true;
+    post::state.busy=true;
+    assert(present_scheduled_picture(false,false) && drains==1 && presents==3);
+    needed=false;
+    assert(present_scheduled_picture(false,true) && drains==2 && presents==4);
+    // Source became redundant while waiting: reclassify without claiming
+    // spare credit or the exact pending token.
+    needed=true; finish_on_drain=true;
+    assert(!present_scheduled_picture(true,false) && drains==3 && presents==4);
+    assert(!present_scheduled_picture(false,false) && drains==3 && presents==4);
+    assert(!blocking_polls);
+}
+'''
+    source = tmp_path / 'present.cpp'
+    target = tmp_path / 'present'
+    source.write_text(cpp)
+    subprocess.run([os.environ.get('CXX', 'g++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                    '-Werror', '-pthread', source, '-o', target], check=True, timeout=30)
+    subprocess.run([target], check=True, timeout=10)

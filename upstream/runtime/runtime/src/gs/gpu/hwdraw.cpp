@@ -1,5 +1,8 @@
 // Native PC scene rendering, ordered with canonical GPU graphics commands.
 #include "hwdraw.hpp"
+#ifdef AT1_NATIVE_MODEL_SHADOW
+#include "model_picture_evidence.hpp"
+#endif
 #include "scene_bank_copy.hpp"
 #include "scene_feedback_apron.hpp"
 #include "at1_native_ui_bridge.hpp"
@@ -747,6 +750,9 @@ Rect unite(Rect a, const Rect &b) {
 std::uint64_t g_scene_shadow_bytes = 0;
 
 struct Gen {
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    SceneAuthoredHistory authors;
+#endif
     int w = 0, h = 0;
     std::uint64_t scene_shadow_bytes = 0;
     std::uint64_t id = 0;  // never reused, so a cached bind group can name the picture it samples
@@ -781,6 +787,9 @@ struct LOp {
     enum Kind { Draw, Copy, SceneSeal, SceneCanvas, OwnedImport, OwnedExport, Authored, Absorbed } kind = Draw;
     std::uint32_t after = 0;
     Gen *g = nullptr, *src = nullptr;
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    std::uint64_t picture{}, picture_layout{}; // only SceneSeal, before scene_extent
+#endif
     NativeEffect native_effect{}; // independent of feedback/retained-bank source
     std::uint64_t native_effect_frame = 0;
     std::uint32_t param = 0, x = 0, run_first = 0, run_count = 0;
@@ -806,7 +815,19 @@ struct SceneWork {
     std::vector<Run> runs;
     std::vector<LOp> ops;
     std::vector<LOp> strip_ops;
-    std::vector<std::pair<std::shared_ptr<const void>, RecordSceneWork>> authored;
+    struct AuthoredWork {
+        std::shared_ptr<const void> owned;
+        RecordSceneWork record;
+#ifdef AT1_NATIVE_MODEL_SHADOW
+        SceneAuthoredHistory::Batch recipe;
+        std::uint64_t recipe_layout{};
+#endif
+    };
+    std::vector<AuthoredWork> authored;
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    SceneAuthoredHistory::SealedSuffix sealed_authors{};
+    std::uint64_t author_submit=1;
+#endif
     std::size_t cursor = 0;
     std::uint32_t at = 0;
     std::uint64_t fringe_lifetime = 1;
@@ -2173,6 +2194,12 @@ static void scene_reset_work() {
 
 void scene_reset() {
     authored_scene::invalidate_layout();
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    live::LV.sealed_authors={};
+    if (live::SC.gen) live::SC.gen->authors.barrier();
+    for (auto *scene : live::retained_scenes())
+        if (scene->gen) scene->gen->authors.barrier();
+#endif
     live::scene_party.discard();
     live::scene_portrait_discard(live::PortraitDiscard::All);
     live::scene_mirrors.clear();
@@ -3495,6 +3522,9 @@ ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool au
     ScenePicture picture = ready ? ScenePicture{SC.width, SC.height, current ? SC.triangles : deferred->triangles,
                                 current ? SC.rgba8_draws : deferred->rgba8_draws,
                                 current ? SC.sprites : deferred->sprites, current ? SC.canvases : deferred->canvases} : ScenePicture{};
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    if (current && SC.depth && SC.selection && SC.selection==SC.gen.get()) picture.current_bank=SC.selection->id;
+#endif
     if (audit) {
         picture.reason = why();
         if (!ready) std::copy_n(SC.culprit, 6, picture.detail);
@@ -3546,6 +3576,10 @@ void scene_seal(WGPUBuffer pixels, std::uint32_t pitch_bytes) {
         }
     }
     LOp &op = push_op(LOp::SceneSeal, SC.selection);
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    op.picture=SC.boundary;
+    op.picture_layout=authored_scene::layout.load(std::memory_order_acquire);
+#endif
     op.pixels = pixels;
     op.x = pitch_bytes;
 }
@@ -3649,7 +3683,19 @@ bool scene_authored_room() {
     return live::LV.authored.size()<capacity;
 }
 
-bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record) {
+#ifdef AT1_NATIVE_MODEL_SHADOW
+SceneAuthoredHistory::SealedSuffix take_scene_authored_suffix(std::uint64_t picture,std::uint64_t layout) noexcept {
+    auto &sealed=live::LV.sealed_authors;
+    if (!picture || sealed.picture!=picture || !layout || sealed.layout!=layout) return {};
+    return std::exchange(sealed,{});
+}
+#endif
+
+bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record
+#ifdef AT1_NATIVE_MODEL_SHADOW
+                  , const ::at1::effect_author::Group *recipe
+#endif
+) {
     using namespace live;
     if (!owned || !record || !generation || scene_attachment().generation!=generation ||
         !scene_authored_room() || (!LV.ops.empty() && LV.ops.back().after>LV.at)) return false;
@@ -3657,8 +3703,20 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
     // every append can repeatedly copy the full tape. Commit both entries
     // or undo the owned entry if tape insertion fails.
     const auto index=LV.authored.size();
+    SceneWork::AuthoredWork entry{std::move(owned),record
+#ifdef AT1_NATIVE_MODEL_SHADOW
+        ,{}
+#endif
+    };
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    // Optional evidence must not change canonical admission under pressure.
+    if (recipe && model_motion_enabled()) try {
+        entry.recipe=SceneAuthoredHistory::retain(*recipe);
+        entry.recipe_layout=authored_scene::layout.load(std::memory_order_acquire);
+    } catch (const std::bad_alloc &) {}
+#endif
     try {
-        LV.authored.emplace_back(std::move(owned),record);
+        LV.authored.push_back(std::move(entry));
         push_op(LOp::Authored,SC.gen.get()).param=static_cast<std::uint32_t>(index);
     } catch (const std::bad_alloc &) {
         if (LV.authored.size()!=index) LV.authored.pop_back();
@@ -3710,7 +3768,11 @@ bool scene_replace_rgb24_pair(SceneColorTarget target,std::span<const SceneRGB24
     auto work=prepare(context,attachment);
     if (!work) return false;
     const auto index=static_cast<unsigned>(LV.authored.size());
-    LV.authored.emplace_back(std::move(work),record); // last potentially fallible step
+    LV.authored.push_back({std::move(work),record
+#ifdef AT1_NATIVE_MODEL_SHADOW
+        ,{}
+#endif
+    }); // last potentially fallible step
     const auto terminal=kicks.back().command+1;
     // Preserve indices already retained by unrelated scene receipts; an
     // absorbed entry opens no pass. Move only through the verified mirrors.
@@ -4063,22 +4125,36 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
     };
     if (scene_before(upto)) scene_portrait_close(false); // direct encode cannot admit an unprepared edit
     if (scene_before(upto)) scene_commit_party(false);
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    const bool keep_authored_suffix=model_motion_enabled();
+#endif
     while (LV.cursor < LV.ops.size() && LV.ops[LV.cursor].after <= upto) {
         const LOp &op = LV.ops[LV.cursor++];
+#ifdef AT1_NATIVE_MODEL_SHADOW
+        if (keep_authored_suffix && op.g && op.kind!=LOp::Authored && op.kind!=LOp::SceneSeal && op.kind!=LOp::Absorbed)
+            op.g->authors.barrier(); // native/legacy writes not in our typed suffix
+#endif
         switch (op.kind) {
         case LOp::Absorbed: break;
         case LOp::Authored: {
             close();
-            const auto &[owned, record]=LV.authored[op.param];
+            const auto &work=LV.authored[op.param];
+            const auto record=work.record;
             std::array<const void *,kSceneAuthoredLimit> ordered;
-            ordered[0]=owned.get();
+            ordered[0]=work.owned.get();
+#ifdef AT1_NATIVE_MODEL_SHADOW
+            if (keep_authored_suffix) op.g->authors.append(work.recipe,LV.author_submit,work.recipe_layout);
+#endif
             std::size_t count=1;
             while (count<ordered.size() && LV.cursor<LV.ops.size()) {
                 const auto &next=LV.ops[LV.cursor];
                 if (next.kind!=LOp::Authored || next.after!=op.after || next.g!=op.g) break;
-                const auto &[next_owned,next_record]=LV.authored[next.param];
-                if (next_record!=record) break;
-                ordered[count++]=next_owned.get();
+                const auto &next_work=LV.authored[next.param];
+                if (next_work.record!=record) break;
+#ifdef AT1_NATIVE_MODEL_SHADOW
+                if (keep_authored_suffix) op.g->authors.append(next_work.recipe,LV.author_submit,next_work.recipe_layout);
+#endif
+                ordered[count++]=next_work.owned.get();
                 ++LV.cursor;
             }
             record(enc,std::span(ordered).first(count));
@@ -4128,6 +4204,10 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
         }
         case LOp::SceneSeal: {
             close();
+#ifdef AT1_NATIVE_MODEL_SHADOW
+            if (keep_authored_suffix)
+                LV.sealed_authors=op.g->authors.take(op.picture,op.g->id,op.picture_layout);
+#endif
             WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
             from.texture = op.g->color;
             WGPUTexelCopyBufferInfo to = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
@@ -4277,6 +4357,10 @@ void scene_submitted() {
     }
     LV.ops.clear();
     LV.authored.clear();
+#ifdef AT1_NATIVE_MODEL_SHADOW
+    if (LV.author_submit)
+        LV.author_submit=LV.author_submit==UINT64_MAX ? 0 : LV.author_submit+1;
+#endif
     LV.cursor = 0;
     LV.ct24_mirrors = 0;
     LV.owned_lists = 0;

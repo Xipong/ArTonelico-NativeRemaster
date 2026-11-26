@@ -3,12 +3,28 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 
 namespace at1::scene_motion {
 namespace {
 constexpr std::int64_t second = 1'000'000'000;
 // Do not draw a slow-motion tween across a hitch or suspended simulation.
 constexpr std::int64_t longest_source_interval = 50'000'000;
+
+// Decompose both products instead of multiplying an absolute monotonic time
+// by Hz. Quantize each slot once, so neither 144 nor 240 drifts over a run.
+std::int64_t slot_at(std::int64_t elapsed, int hz) noexcept {
+    return (elapsed / second) * hz + (elapsed % second) * hz / second;
+}
+
+std::optional<std::int64_t> deadline_at(std::int64_t phase, std::int64_t index, int hz) noexcept {
+    const auto integral = index / hz;
+    const auto fraction = ((index % hz) * second + hz - 1) / hz;
+    const auto remaining = std::numeric_limits<std::int64_t>::max() - phase;
+    if (fraction > remaining || integral > (remaining - fraction) / second) return {};
+    return phase + integral * second + fraction;
+}
+
 
 bool finite(const Point p) noexcept {
     return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.depth) && std::isfinite(p.w) &&
@@ -34,6 +50,20 @@ bool valid_layout(const ScenePose &pose) noexcept {
 
 bool supported_rate(int hz) noexcept {
     return hz == 0 || hz == 120 || hz == 144 || hz == 165 || hz == 200 || hz == 240;
+}
+
+DeadlinePlan plan_deadlines(int hz, std::int64_t phase, std::int64_t left, std::int64_t right) noexcept {
+    DeadlinePlan plan{};
+    if (!supported_rate(hz) || !hz || phase < 0 || left < phase || right <= left ||
+        right - left > longest_source_interval) return plan;
+    auto index = slot_at(left - phase,hz) + 1;
+    auto due = deadline_at(phase,index,hz);
+    for (unsigned i = 0; i < plan.size() && due && *due < right; ++i) {
+        const auto next = deadline_at(phase,++index,hz);
+        plan[i] = {*due, next ? std::min(*next,right) : right, i+1};
+        due = next;
+    }
+    return plan;
 }
 
 bool valid_pose(const ScenePose &pose) noexcept {
@@ -85,14 +115,10 @@ std::optional<Sample> Cadence::next(const Pair &pair, std::int64_t now_ns,
                                     std::int64_t delay_ns) noexcept {
     if (!hz_ || anchor_ns_ < 0 || now_ns < anchor_ns_ || now_ns < latest_query_ns_ || delay_ns < 0) return {};
     latest_query_ns_ = now_ns;
-    const auto elapsed = now_ns - anchor_ns_;
-    // Split quotient and remainder: elapsed*Hz (and, below, index*1e9)
-    // would overflow on an ordinary long-lived monotonic clock.
-    const auto index = (elapsed / second) * hz_ + (elapsed % second) * hz_ / second;
-    const auto due = anchor_ns_ + (index / hz_) * second + ((index % hz_) * second + hz_ - 1) / hz_;
+    const auto due = deadline_at(anchor_ns_,slot_at(now_ns - anchor_ns_,hz_),hz_);
     // A different grid must not replay a deadline before an already served poll.
-    if (due <= emitted_at_ns_ || delay_ns > due) return {};
-    const auto t = due - delay_ns;
+    if (!due || *due <= emitted_at_ns_ || delay_ns > *due) return {};
+    const auto t = *due - delay_ns;
     if (t <= pair.left_ns() || t >= pair.right_ns()) return {};
     emitted_at_ns_ = now_ns;
     return Sample{t - pair.left_ns(), pair.right_ns() - pair.left_ns()};

@@ -92,11 +92,13 @@ private:
         std::shared_ptr<const ImageMaterial> material;
         std::uint64_t version;
         Draw draw;
+        std::size_t author_index;
     };
     struct DirectPlan {
         std::vector<Vertex> vertices;
         std::vector<DirectPart> parts;
-        Pass pass;
+        std::vector<std::array<std::uint32_t,4>> clips;
+        WGPUColor clear;
     };
     std::optional<DirectPlan> prepare_direct(const effect_author::Group &, EffectTarget,
                                              hse_source::Opacity) const;
