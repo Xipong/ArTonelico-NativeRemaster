@@ -95,6 +95,39 @@ LoopMapping LoopMapper::consume(const LoopCapture &e) {
 
 namespace {
 struct LoopOwner {std::uint32_t h{},t{},d{},j{},archive{},member{};std::uint64_t generation{};bool pending{};std::uint32_t boundary_budget{};LoopMapper mapper{};};
+enum LoopCaptureFlags : unsigned {
+ capture_sample=1, capture_preserve_tail=2, capture_arm_boundary=4, capture_read_header=8,
+};
+struct LoopCapturePoint {
+ std::uint32_t pc;
+ std::uint32_t LoopOwner::*owner;
+ unsigned reg,flags;
+};
+// Only capture routing belongs here. Start/stop ownership and the ordered
+// LoopMapper transitions remain with their existing lifecycle owners.
+constexpr LoopCapturePoint loop_capture_points[] = {
+ {lm_pre,        &LoopOwner::d,16,capture_sample},
+ {lm_header,     &LoopOwner::t,19,capture_read_header|capture_arm_boundary},
+ {lm_post,       &LoopOwner::t,18,capture_sample},
+ {lm_intro,      &LoopOwner::h, 4,capture_preserve_tail},
+ {lm_intro_done, &LoopOwner::h,18,capture_arm_boundary},
+ {lm_repeat,     &LoopOwner::h, 4,capture_preserve_tail},
+ {lm_restored,   &LoopOwner::h,17,0},
+ {lm_wrapped,    &LoopOwner::h,17,capture_arm_boundary},
+};
+static_assert([] {
+ for(std::size_t i=0;i<std::size(loop_capture_points);++i) {
+  if(i&&loop_capture_points[i-1].pc>=loop_capture_points[i].pc)return false;
+  if(!loop_capture_points[i].owner||loop_capture_points[i].reg>=32)return false;
+ }
+ return true;
+}());
+const LoopCapturePoint *loop_capture_point(std::uint32_t pc) {
+ const auto *end=std::end(loop_capture_points);
+ const auto *point=std::lower_bound(std::begin(loop_capture_points),end,pc,
+  [](const LoopCapturePoint &entry,std::uint32_t address){return entry.pc<address;});
+ return point!=end&&point->pc==pc?point:nullptr;
+}
 std::array<LoopOwner,4> loop_owners{};
 std::array<LoopCapture,256> loop_records{};
 LoopCaptureStats loop_stats{};
@@ -115,7 +148,10 @@ bool loop_chain(LoopOwner &o,bool initial=false){
  for(const auto &other:loop_owners)if(&other!=&o&&other.h&&(other.t==t||other.d==d||other.j==j))return false;
  o.t=t;o.d=d;o.j=j;return true;
 }
-bool loop_sample(std::uint32_t pc,std::uint32_t reason=0){return (pc==0x399688||pc==0x3a1d44)&&reason!=5;}
+bool loop_sample(std::uint32_t pc,std::uint32_t reason=0){
+ const auto *point=loop_capture_point(pc);
+ return point&&(point->flags&capture_sample)&&reason!=5;
+}
 void loop_push(LoopCapture e){e.sequence=++loop_stats.observed;
  if(loop_sample(e.pc,e.reason)){
   if(loop_sample_count==128){
@@ -200,14 +236,14 @@ void loop_capture_observe(const Cpu&c,std::uint32_t pc){
   }
   return;
  }
- std::uint32_t h=0,t=0,d=0;
- switch(pc){case 0x3a1608:t=c.r[19].w[0];break;case 0x399688:d=c.r[16].w[0];break;
- case 0x3a1d44:t=c.r[18].w[0];break;case 0x3aa980:case 0x3aaa38:h=c.r[4].w[0];break;
- case 0x3aaa08:h=c.r[18].w[0];break;case 0x3aaba0:case 0x3aabb0:h=c.r[17].w[0];break;default:return;}
- for(auto &o:loop_owners){if(!o.h||o.pending||!((h&&h==o.h)||(t&&t==o.t)||(d&&d==o.d)))continue;
+ const auto *point=loop_capture_point(pc);
+ if(!point)return;
+ const auto owner=c.r[point->reg].w[0];
+ if(!owner)return;
+ for(auto &o:loop_owners){if(!o.h||o.pending||owner!=o.*(point->owner))continue;
   LoopCapture e{};e.pc=pc;e.h=o.h;e.t=o.t;e.d=o.d;e.j=o.j;e.generation=o.generation;e.archive=o.archive;e.member=o.member;
   if(!loop_chain(o)||loop_u32(o.d+124)!=o.t){e.reason=1;loop_push(e);o={};return;}
-  if(pc==0x3a1608 && loop_range(c.r[29].w[0],8)) {
+  if((point->flags&capture_read_header) && loop_range(c.r[29].w[0],8)) {
    const auto sp=c.r[29].w[0],n=c.r[17].w[0],p=loop_u32(sp);
    if(n>=24&&n<=4096&&n<=loop_u32(sp+4)&&p&&p<=kRamSize-n) {
     e.header_bytes=n;e.header_version=PS2_RAM[p+18];e.header_hash=14695981039346656037ull;
@@ -224,9 +260,9 @@ void loop_capture_observe(const Cpu&c,std::uint32_t pc){
   for(unsigned i=0;i<6;++i)e.j_values[i]=loop_u32(o.j+jo[i]);
   e.saved_history_hash=history_hash({loop_u16(o.d+166),loop_u16(o.d+168),loop_u16(o.d+170),loop_u16(o.d+172),loop_u16(o.d+174),loop_u16(o.d+176),loop_u16(o.d+178)});
   e.current_history_hash=history_hash({loop_u16(o.j+52),loop_u16(o.j+54),loop_u16(o.j+56),loop_u16(o.j+40),loop_u16(o.j+44),loop_u16(o.j+42),loop_u16(o.j+46)});
-  if(pc==0x3aa980||pc==0x3aaa38)loop_preserve_boundary_tail(o.generation);
-  if(loop_sample(pc)&&o.boundary_budget){e.reason=5;--o.boundary_budget;}
-  if(pc==0x3a1608||pc==0x3aaa08||pc==0x3aabb0)o.boundary_budget=4;
+  if(point->flags&capture_preserve_tail)loop_preserve_boundary_tail(o.generation);
+  if((point->flags&capture_sample)&&o.boundary_budget){e.reason=5;--o.boundary_budget;}
+  if(point->flags&capture_arm_boundary)o.boundary_budget=4;
   const auto mapped=o.mapper.consume(e);e.mapping_state=static_cast<std::uint32_t>(o.mapper.phase);
   if(mapped.candidate){e.mapping_frame=mapped.source_frame;e.mapping_frames=mapped.frames;}
   loop_push(e);return;

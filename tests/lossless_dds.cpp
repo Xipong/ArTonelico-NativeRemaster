@@ -29,5 +29,17 @@ int main(){
   else{bad=b;put(bad,80,0x40);reject(bad);bad=b;put(bad,88,24);reject(bad);bad=b;put(bad,104,0);reject(bad);bad=b;put(bad,96,255);reject(bad);}
  }
  // Existing BC1/2/3 still accepted and decoded with their original raw alpha.
- for(unsigned fmt=1;fmt<=3;++fmt){Bytes b(128+(fmt==1?8:16));put(b,0,0x20534444);put(b,4,124);put(b,8,0x1007);put(b,12,4);put(b,16,4);put(b,76,32);put(b,80,4);put(b,84,fmt==1?0x31545844:fmt==2?0x33545844:0x35545844);put(b,108,0x1000);auto im=parse_dds(b);assert(im.format==fmt);(void)decode_texel(im,3,3);}
+ for(unsigned fmt=1;fmt<=3;++fmt){
+  Bytes b(128+(fmt==1?8:16));put(b,0,0x20534444);put(b,4,124);put(b,8,0x1007);put(b,12,4);put(b,16,4);put(b,76,32);put(b,80,4);put(b,84,fmt==1?0x31545844:fmt==2?0x33545844:0x35545844);put(b,108,0x1000);
+  auto im=parse_dds(b);assert(im.format==fmt);(void)decode_texel(im,3,3);
+  // The same payload and mip layout must dispatch identically through DX10.
+  Bytes dx=b;dx.insert(dx.begin()+128,20,0);put(dx,84,0x30315844);put(dx,132,3);put(dx,140,1);
+  put(dx,128,fmt==1?71:fmt==2?74:77);auto extended=parse_dds(dx);assert(extended.format==fmt&&extended.blocks==im.blocks);
+  put(dx,28,3);dx.resize(148+(fmt==1?8:16)*3);assert(parse_dds(dx).blocks==im.blocks);
+  dx.pop_back();reject(dx);
+  for(unsigned invalid:{0u,70u,72u,73u,75u,76u,78u,0xffffffffu}){
+   auto bad=b;bad.insert(bad.begin()+128,20,0);put(bad,84,0x30315844);put(bad,132,3);put(bad,140,1);put(bad,128,invalid);reject(bad);
+  }
+  for(unsigned invalid:{0u,0x32545844u,0x34545844u,0xffffffffu}){auto bad=b;put(bad,84,invalid);reject(bad);}
+ }
 }

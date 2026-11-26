@@ -2,6 +2,20 @@
 #define main unrelated_ui_fixture_main
 #include "native_ui_text_test.cpp"
 #undef main
+#include <functional>
+
+// Controlled raster boundary only: production configure still prewarms every
+// glyph, plans Help rows, reserves the shared immutable pool and publishes it.
+// This fixture observes retail CPU packets, not Windows GDI or GS pixels.
+namespace ps2::at1_text::font_backend {
+unsigned controlled_advance=10;
+bool rasterize(char32_t scalar,const NativeFontConfig &,Tile &out,
+               std::string &error,NativeGlyphMetrics *metrics,int) {
+    out.fill(0);error.clear();
+    if(metrics)*metrics={scalar==U' '?5:int(controlled_advance),scalar==U' '?0:int(controlled_advance)};
+    return true;
+}
+}
 
 namespace {
 struct Rect {
@@ -17,8 +31,19 @@ std::vector<Packet> text_packets;
 std::vector<unsigned> icon_packets;
 constexpr unsigned owner=0x1900000, illustrated=0x4357b0, plain=0x435390;
 constexpr unsigned x=1728*16, y=1824*16;
+Cpu help_entry;
+std::array<std::uint8_t,180> help_object;
+std::function<void(Cpu &)> alter_help;
+unsigned help_yields{};
 }
 namespace gen {
+void help_draw_begin(Cpu &c) {
+    if(c.r[21].w[0]!=plain+864 || c.r[31].w[0]!=0x117640 ||
+       ui::find_source(ld32(c.r[5].w[0]))==ui::state.targets.size())return;
+    help_entry=c;
+    std::copy_n(g_ram+c.r[5].w[0],help_object.size(),help_object.begin());
+    if(alter_help)alter_help(c);
+}
 void help_text_packet(Cpu &c) {text_packets.push_back({c.r[8].w[0],ld32(c.r[16].w[0]+2096)});}
 void help_icon_packet(Cpu &c) {icon_packets.push_back(ld32(c.r[16].w[0]));}
 void help_flush(Cpu &c,unsigned e) {
@@ -28,7 +53,9 @@ void help_flush(Cpu &c,unsigned e) {
 }
 
 int main(int argc,char **argv) {try {
-    check(argc==3,"ELF AT1UI01");
+    check(argc==3 || (argc==4 && std::string_view(argv[3])=="wide"),"ELF AT1UI01 [wide]");
+    const bool wide=argc==4;
+    if(wide)at1_text::font_backend::controlled_advance=24;
     auto elf=at1_text::read_file(argv[1],16u<<20);
     auto ph=at1_text::word(elf,28);auto ph_count=elf[44]|(unsigned(elf[45])<<8);
     for(unsigned i=0;i<ph_count;++i) {
@@ -37,12 +64,38 @@ int main(int argc,char **argv) {try {
         check(addr+len<=kRamSize&&off+len<=elf.size(),"ELF PT_LOAD");
         std::copy_n(elf.data()+off,len,g_ram+addr);
     }
-    std::string why;at1_text::NativeFontConfig font;
-    check(ui::configure(argv[2],elf,at1_text::Mode::observe_only,font,why),why.c_str());
-    check(ui::state.targets.size()==108,"illustrated source-bound package");
-    ui::state.mode=at1_text::Mode::present;
+    std::string why;at1_text::NativeFontConfig font;font.proportional=true;
+    at1_text::attempted=true;at1_text::config.mode=at1_text::Mode::present;
+    at1_text::config.targets.emplace_back(); // already configured parent story pool
+    check(ui::configure(argv[2],elf,at1_text::Mode::present,font,why),why.c_str());
+    check(ui::state.targets.size()==201,"complete source-bound Help package");
+    check(!ui::state.help_pages.empty() && at1_text::config.external_ranges.size()==1 &&
+          at1_text::config.external_ranges[0]==std::pair{ui::state.pool_offset,unsigned(ui::state.blob.size())} &&
+          std::equal(ui::state.blob.begin(),ui::state.blob.end(),at1_text::config.blob.begin()+ui::state.pool_offset),
+          "derived Help pages were not cold-reserved in the shared immutable pool");
     std::copy(ui::state.blob.begin(),ui::state.blob.end(),g_ram+0xe00000);
     check(ui::publish(0xe00000,why),why.c_str());
+    std::cout<<"cold plain Help layouts="<<ui::state.help_pages.size()<<"/90 ordinary+CR pages"
+             <<" (controlled "<<at1_text::font_backend::controlled_advance<<"/24 advance)\n";
+    for(const auto &t:ui::state.targets)if(t.help_page<ui::state.help_pages.size()) {
+        const auto &p=ui::state.help_pages[t.help_page];
+        check(p.layout.lines<=14 && p.layout.offsets.size()==t.ordinary.size() &&
+              p.layout.offsets.size()<=255 && p.layout.bytes.size()<=4096 && ui::equal(p.pointer,p.layout.bytes),
+              "cold Help row/operation/byte bound");
+        for(unsigned i=0;i<t.ordinary.size();++i)
+            check(std::equal(t.target.begin()+t.ordinary[i],t.target.begin()+t.ordinary[i]+2,
+                             p.layout.bytes.begin()+p.layout.offsets[i]),"Help changed ordinary glyph order/identity");
+        unsigned source_at=0,derived_at=0;
+        while(source_at+1<t.target.size()) {
+            if(t.target[source_at]!='C')while(p.layout.bytes.at(derived_at)=='C') {
+                check(p.layout.bytes.at(derived_at+1)=='R',"Help inserted non-CR control");derived_at+=2;
+            }
+            check(t.target[source_at]==p.layout.bytes.at(derived_at) &&
+                  t.target[source_at+1]==p.layout.bytes.at(derived_at+1),"Help moved/deleted authored controls or bytes");
+            source_at+=2;derived_at+=2;
+        }
+        check(!p.layout.bytes.at(derived_at),"Help changed terminal control placement");
+    }
     st32(0xc265dc,128);
     const auto select=[](Cpu &c,unsigned topic,unsigned page,unsigned table) {
         baseline(c);c.r[16].w[0]=owner;
@@ -51,7 +104,7 @@ int main(int argc,char **argv) {try {
         return ld32(owner+7424);
     };
     const auto render=[](Cpu &c,unsigned w,unsigned pc,bool help=false) {
-        baseline(c);auto sp=c.r[29].w[0];st64(sp+2216,0x1fff000);
+        baseline(c);c.budget=dialogue_budget;auto sp=c.r[29].w[0];st64(sp+2216,0x1fff000);
         if(help) {
             st64(sp+2216,0x1163f4);st64(sp+2256,0x11907c);st64(sp+2272,0x11e4e8);
             st64(sp+2304,0x11e430);st64(sp+2336,0x2ccdf0);st64(sp+2320,owner);
@@ -59,21 +112,34 @@ int main(int argc,char **argv) {try {
         c.r[21].w[0]=w;c.r[22].w[0]=x;c.r[30].w[0]=y;c.r[23].w[0]=packet_context;
         if(help) {
             c.r[31].w[0]=0x1163f4;c.pc=pc;
-            for(unsigned i=0;i<4 && c.pc!=0x1163f4;++i)ps2::dispatch(c,0,0);
+            for(unsigned i=0;i<10000 && c.pc!=0x1163f4;++i) {
+                c.pc&=~kUnwind;ps2::dispatch(c,0,0);
+                for(const auto &scope:ui::state.scopes)if(scope.help_page!=~0u) {
+                    ++help_yields;
+                    check(ld32(scope.object)==ui::state.help_pages.at(scope.help_page).pointer && ld8(scope.object+30)==255,
+                          "yielded Help scope lost its immutable pointer/columns");
+                }
+            }
             check(c.pc==0x1163f4,"Help did not reach exact widget continuation");
         } else call_native(c,pc);
         check(c.r[29].w[0]==sp+2224,"actual widget return/stack");
     };
-    const auto draw=[&](Cpu &c,const ui::Target &t,bool russian,unsigned w,bool help=false) {
+    const auto draw=[&](Cpu &c,const ui::Target &t,bool russian,unsigned w,bool help=false,bool fallback=false) {
         ui::Target cache=t;
         if(!russian) {cache.target=t.original;cache.ordinary.clear();ui::parse(cache,true);}
         prepare_cache(cache);text_packets.clear();icon_packets.clear();
-        ui::state.mode=russian?at1_text::Mode::present:at1_text::Mode::observe_only;
+        ui::state.mode=russian||fallback?at1_text::Mode::present:at1_text::Mode::observe_only;
         const auto before=ui::stats.draws, measured=ui::stats.measurements;
         render(c,w,0x117164,help);
         check(ui::stats.draws==before+unsigned(russian),"Help draw unexpectedly fell back to Japanese");
-        check((ui::stats.measurements!=measured)==(help && russian),"scoped Help measure called for wrong owner or language");
+        check((ui::stats.measurements!=measured)==(help && russian && w==illustrated+480),"scoped Help measure called for wrong owner or language");
         check(ui::state.scopes.empty() && ld32(w+24)==t.source,"Help draw scope/source restoration");
+        if(russian && help && w==plain+864 && ui::state.proportional) {
+            const auto object=help_entry.r[5].w[0];
+            check(ld32(object)==t.source && ld8(object+30)==help_object[30] &&
+                  std::equal(help_object.begin()+48,help_object.begin()+174,g_ram+object+48),
+                  "Help did not restore original pointer, N and all 126 layout bytes");
+        }
         unsigned count=0;Rect rect;std::set<unsigned> rows;
         for(auto p:text_packets) for(unsigned g=0;g<p.count;++g) {
             const auto a=ld32(p.begin+72+32*g),b=ld32(p.begin+88+32*g);
@@ -96,6 +162,20 @@ int main(int argc,char **argv) {try {
         render(c,widget,0x118b58);
         check(ld32(packet_context)==packets+80,"illustration did not emit one native sprite packet");
     };
+    if(wide) {
+        Cpu c;
+        for(const auto [topic,source]:{std::pair{1u,0xa306f8u},std::pair{6u,0xa312e8u}}) {
+            check(select(c,topic,0,0x891780)==plain,"wide-font Help owner");
+            const auto &t=ui::state.targets.at(ui::find_source(source));
+            check(t.help_page==~0u,"oversize Help page bypassed vertical panel bound");
+            const auto baseline=draw(c,t,false,plain+864,true);
+            check(draw(c,t,false,plain+864,true,true)==baseline,"oversize Help fallback changed Japanese geometry");
+        }
+        std::cout<<"oversize metrics: two recorded long pages retained exact Japanese fallback\n";
+        return 0;
+    }
+    check(ui::state.help_pages.size()==90,"ordinary+CR plain Help cold-plan census");
+    ui::state.proportional=false; // retain the existing fixed-advance illustrated census
     Cpu c{};unsigned tested=0,oversize=0,compacted=0,inline_icons=0;
     for(auto [table,topics] : {std::pair{0x891280u,16u},std::pair{0x891780u,73u}})
         for(unsigned topic=0;topic<topics;++topic)for(unsigned page=0;page<9;++page) {
@@ -147,5 +227,68 @@ int main(int argc,char **argv) {try {
     check(tested==108 && oversize==95 && compacted>=oversize && inline_icons==5,"Help geometry census");
     std::cout<<"stock_overlap="<<oversize<<'/'<<tested<<" fitted_overlap=0/"<<tested<<" rearranged="<<compacted
              <<" authored_inline_icons="<<inline_icons<<" (CPU packet rectangles, fixed advance)\n";
+    ui::state.proportional=true;
+    for(auto [topic,page,source] : {std::array{1u,0u,0xa306f8u},std::array{6u,0u,0xa312e8u},std::array{7u,1u,0xa314c8u}}) {
+        check(select(c,topic,page,0x891780)==plain && ld32(plain+888)==source,"recorded plain Help source drift");
+        const auto at=ui::find_source(source);check(at<ui::state.targets.size(),"recorded plain Help translation missing");
+        const auto &t=ui::state.targets[at];
+        std::cout<<"plain Help source="<<std::hex<<source<<std::dec<<" glyphs="<<t.ordinary.size()<<'\n';
+        const auto [rect,rows]=draw(c,t,true,plain+864,true);
+        unsigned previous_y=0, index=0;Rect visible;
+        for(auto packet:text_packets)for(unsigned glyph=0;glyph<packet.count;++glyph) {
+            const auto row=ld32(packet.begin+72+32*glyph)>>16;
+            const auto ordinary=t.ordinary.at(index);
+            if(std::uint16_t(t.target[ordinary]*256+t.target[ordinary+1])!=at1_text::translated_glyph_cp932(U' '))
+                visible.add(ld32(packet.begin+72+32*glyph),ld32(packet.begin+88+32*glyph));
+            if(index && row!=previous_y) {
+                const auto before=t.ordinary[index-1],current=t.ordinary[index];
+                const auto space=at1_text::translated_glyph_cp932(U' ');
+                const auto pair=[&](unsigned p){return std::uint16_t(t.target[p]*256+t.target[p+1]);};
+                check(pair(before)==space || pair(current)==space || current>before+2,
+                      "plain Help automatic wrap split a Russian word");
+            }
+            previous_y=row;++index;
+        }
+        std::cout<<"derived lines="<<rows<<" right="<<(rect.x1-int(x))/16.0
+                 <<" bottom="<<(rect.y1-int(y))/16.0<<" count="<<index<<'\n';
+        check(index==t.ordinary.size() && visible.x1<=int(x)+(24+252)*16 && visible.y1<=int(y)+(39+314)*16,
+              "plain Help text width, height or glyph count");
+        check(ld16(0x1800000+486)==18*16 && ld16(0x1800000+492)==4*16,
+              "plain Help changed original font size or row gap");
+    }
+    check(select(c,1,0,0x891780)==plain,"long Help lifecycle owner");
+    const auto &long_page=ui::state.targets.at(ui::find_source(0xa306f8));
+    const auto uninterrupted=draw(c,long_page,true,plain+864,true);
+    const auto object=help_entry.r[5].w[0];
+    check(ui::plain_help_owner(help_entry,object) && !ui::admission(long_page,object),
+          "recorded long Help does not isolate scoped admission from generic rejection");
+    const auto object_bytes=help_object;
+    for(const auto [address,value]:{
+        std::pair{plain+4,1u},std::pair{plain+4,0x10000u},std::pair{plain+16,300u},std::pair{plain+20,400u},
+        std::pair{0x56e288u,0x40000000u},std::pair{0x56e28cu,0x40000000u},
+        std::pair{owner+9824,0x891280u},std::pair{owner+9816,6u},
+        std::pair{0x891780u+80+12,0u},std::pair{plain+864+16,0x040eu}}) {
+        const auto original=ld32(address);st32(address,value);
+        Cpu rejected=help_entry;const auto refusals=ui::stats.refusals;
+        check(!ui::plain_help_owner(rejected,object),"Help accepted a foreign source/rectangle/scale/column layout");
+        check(!ui::observe(rejected,0x13233c) && ui::stats.refusals==refusals+1 && ui::state.scopes.empty() &&
+              std::equal(object_bytes.begin(),object_bytes.end(),g_ram+object),
+              "unrecognized Help owner altered text state instead of rejecting");
+        st32(address,original);
+    }
+    // A real retail fallback draw follows a changed paper origin. Warm only
+    // its original Japanese cache; no translated packets may appear.
+    alter_help=[](Cpu &){st32(plain+4,1);};
+    const auto rejected=draw(c,long_page,false,plain+864,true,true);
+    alter_help={};st32(plain+4,0);
+    check(rejected==draw(c,long_page,false,plain+864,true),"foreign Help owner changed original fallback geometry");
+    ui::state.proportional=false;
+    check(rejected==draw(c,long_page,false,plain+864,true,true),"fixed font mode incorrectly used proportional Help plan");
+    ui::state.proportional=true;
+    dialogue_budget=37;
+    check(draw(c,long_page,true,plain+864,true)==uninterrupted,"yielded Help changed completed native packet rectangles");
+    dialogue_budget=5000000;
+    std::cout<<"source/geometry refusals=10, scoped draw yields="<<help_yields<<'\n';
+    check(help_yields,"Help test did not yield inside the derived draw");
     return 0;
 } catch(const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}}

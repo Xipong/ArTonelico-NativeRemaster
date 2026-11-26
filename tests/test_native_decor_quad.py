@@ -58,7 +58,9 @@ def test_real_decor_quad_packets(composed, tmp_path):
             (0x15b480,0x15b550), (0x15b550,0x15b640), (0x15bb44,0x15bb90)]),
         compile_slice(src(final, '0037'), '0037', [(0x1dd750,0x1ddb68),(0x1ddcd4,0x1ddd04)], stop=0x1ddb68),
         compile_slice(src(raw,'0003'), '0003', [(0x10d908,0x10d980),(0x10e194,0x10e264)],
-                      cases='case 227u: case 229u: case 231u: case 233u: return stage_state_setup(c);'),
+                      cases=('case 227u: case 229u: case 231u: case 233u: return stage_state_setup(c);'
+                             'case 92u: case 108u: return resolve_material(c,entry);')),
+        compile_slice(src(raw,'0001'), '0001', [(0x10694c,0x106a0c)]),
     ]))
     bin = tmp_path/'decor-quad'
     cxx = shlex.split(os.environ.get('AT1_VISIBILITY_CXX', os.environ.get('CXX', 'g++')))

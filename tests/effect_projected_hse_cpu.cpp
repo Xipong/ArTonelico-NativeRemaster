@@ -1,0 +1,211 @@
+#include "at1/effect_plain_recipe.hpp"
+#include "at1/effect_trig.hpp"
+#include "effect_projected_hse_retail.inc"
+
+#include <iostream>
+
+namespace {
+using namespace ps2;
+namespace recipe=at1::effect_recipe;
+namespace model=at1::effect_author;
+namespace hse=at1::hse_source;
+namespace geom=at1::hse_geometry;
+using Matrix=at1::effect_projection::Matrix;
+constexpr unsigned actor_address=0x13000,descriptor=0x10000,asset=0x200000,groups=0x10080;
+constexpr unsigned context=0xd01850,writer=0xae0000-5696,sink=0x1800000,stack=0x1f00000,returned=0xdeadbeef;
+
+auto trig(void *,float radians) noexcept -> std::optional<geom::SinCos> {
+    Cpu c{};
+    set32(c.r[29],stack-0x10000);
+    c.budget=100000;
+    const auto call=[&](unsigned entry) {
+        set32(c.r[31],returned);
+        c.f[12]=std::bit_cast<std::uint32_t>(radians);
+        gen::unit_00B2(c,entry,0);
+        assert(c.pc==returned && c.r[29].w[0]==stack-0x10000);
+        return std::bit_cast<float>(c.f[0]);
+    };
+    return geom::SinCos{call(287),call(278)};
+}
+
+struct Resources {
+    hse::Pose pose;
+    std::shared_ptr<hse::IndexedImage> image=std::make_shared<hse::IndexedImage>();
+    Resources() { image->indices.resize(65536); }
+    static auto get_pose(void *p,const recipe::Actor &) -> std::optional<hse::Pose> {
+        return static_cast<Resources *>(p)->pose;
+    }
+    static auto get_image(void *p,std::uint16_t) -> std::shared_ptr<const hse::IndexedImage> {
+        return static_cast<Resources *>(p)->image;
+    }
+};
+
+void install(const recipe::Actor &a,const hse::Pose &pose,bool sprites) {
+    std::fill(ram.begin()+actor_address,ram.begin()+actor_address+160,0);
+    st32(actor_address+8,descriptor);
+    st32(descriptor+4,asset+12);
+    st32(descriptor+12,asset+24);
+    st32(descriptor+16,groups);
+    st32(groups,asset+28);
+    st16(asset+12,0);
+    st16(asset+18,pose.x);
+    st16(asset+20,pose.y);
+    st8(asset+24,pose.parts.size());
+    for (unsigned i=0;i<32;++i) st16(actor_address+52+2*i,a.image_slots[i]);
+    st16(actor_address+12,a.x); st16(actor_address+14,a.y); st32(actor_address+16,a.z);
+    for (unsigned i=0;i<4;++i) st8(actor_address+116+i,a.material.rgba[i]);
+    st16(actor_address+124,a.animation); st16(actor_address+126,a.cel);
+    st8(actor_address+130,a.material.alpha_test); st8(actor_address+131,a.material.blend);
+    st16(actor_address+132,a.rotation); st16(actor_address+134,a.pivot_x); st16(actor_address+136,a.pivot_y);
+    st32(actor_address+140,std::bit_cast<std::uint32_t>(a.sx));
+    st32(actor_address+144,std::bit_cast<std::uint32_t>(a.sy));
+    st32(actor_address+148,a.flags);
+    for (unsigned i=0;i<pose.parts.size();++i) {
+        const auto &p=pose.parts[i];
+        const unsigned at=asset+28+28*i;
+        st16(at,p.u); st16(at+2,p.v); st16(at+4,p.x); st16(at+6,p.y);
+        st32(at+8,p.size_flags); st16(at+12,p.width); st16(at+14,p.height);
+        st16(at+16,p.rotation); st32(at+20,p.flags);
+        st16(at+24,p.x_scale); st16(at+26,p.y_scale);
+        const auto slot=0xae0000-5408+320*p.image;
+        st32(slot,0xffffffff); st16(slot+16,0); st64(slot+32,0x2000000400200000ull);
+    }
+    st32(context,writer); st32(context+1156,sprites);
+    st32(writer,sink); st32(writer+48,0);
+}
+
+void matrix_to_memory(const Matrix &m) {
+    for (unsigned col=0;col<4;++col) for (unsigned row=0;row<4;++row)
+        st32(context+208+16*col+4*row,std::bit_cast<std::uint32_t>(m[col][row]));
+}
+
+unsigned compare(const recipe::Actor &actor,const hse::Pose &pose,bool sprites,Matrix context_matrix,Matrix active) {
+    install(actor,pose,sprites);
+    matrix_to_memory(context_matrix);
+    Cpu c{};
+    c.vu0.vf[0].w[3]=0x3f800000;
+    for (unsigned col=0;col<4;++col) for (unsigned row=0;row<4;++row)
+        c.vu0.vf[20+col].w[row]=std::bit_cast<std::uint32_t>(active[col][row]);
+    set32(c.r[4],context); set32(c.r[5],actor_address); set32(c.r[6],0);
+    set32(c.r[29],stack); set32(c.r[31],returned);
+    c.budget=1000000;
+    gen::locals.clear(); gen::packets.clear();
+    gen::unit_0009(c,200,0);
+    assert(c.pc==returned && c.r[29].w[0]==stack && gen::locals.size()==pose.parts.size());
+    Resources resources; resources.pose=pose;
+    recipe::Source source{{1728*16,1824*16,640,448},true,{},active,&resources,
+                          Resources::get_pose,Resources::get_image};
+    source.hse_projection=recipe::Source::HseProjection{context_matrix,sprites};
+    const auto initial=source;
+    model::Group group;
+    group.surfaces.push_back({source.scene});
+    assert(recipe::detail::append_projected_hse(group,actor,source,{}, {nullptr,trig}));
+    assert(group.passes.size()==gen::packets.size());
+    recipe::PlainInput input;
+    input.mode=0; input.flags=(1u<<8)|(1u<<10); input.actor=actor;
+    const auto compiled=recipe::compile_plain(input,initial);
+    assert(compiled && compiled->passes.size()==group.passes.size() && compiled->surfaces.size()==1);
+    for (unsigned col=0;col<4;++col) for (unsigned row=0;row<4;++row) {
+        assert(std::bit_cast<std::uint32_t>((*source.projection)[col][row])==c.vu0.vf[20+col].w[row]);
+        assert(std::bit_cast<std::uint32_t>(source.hse_projection->matrix[col][row])==ld32(context+208+16*col+4*row));
+    }
+    for (unsigned i=0;i<pose.parts.size();++i) {
+        const auto local=recipe::detail::projected_hse_part(pose,pose.parts[i],actor,sprites,{nullptr,trig});
+        assert(local && local->count==gen::locals[i].count);
+        for (unsigned j=0;j<local->count;++j) {
+            const auto &p=local->corners[j];
+            assert(std::bit_cast<std::uint32_t>(p.x)==gen::locals[i].corners[j].w[0]);
+            assert(std::bit_cast<std::uint32_t>(p.y)==gen::locals[i].corners[j].w[1]);
+            assert(std::bit_cast<std::uint32_t>(p.z)==gen::locals[i].corners[j].w[2]);
+        }
+    }
+    for (unsigned i=0;i<group.passes.size();++i) {
+        const auto &draw=std::get<model::ImageQuad>(group.passes[i]);
+        const auto &production=std::get<model::ImageQuad>(compiled->passes[i]);
+        assert(production.material==draw.material && production.image==draw.image);
+        const auto [packet,count]=gen::packets[i];
+        assert(draw.material.tint[3]==ld32(packet+44)/128.f);
+        for (unsigned j=0;j<4;++j) {
+            const unsigned x=count==2 ? j&1 : j,y=count==2 ? (j>>1)&1 : j;
+            const auto &vertex=draw.vertices[j];
+            const auto &authored=production.vertices[j];
+            assert(authored.x16==vertex.x16 && authored.y16==vertex.y16 && authored.z==vertex.z &&
+                   authored.u16==vertex.u16 && authored.v16==vertex.v16);
+            assert(vertex.x16==static_cast<int>(ld32(packet+64+32*x)));
+            assert(vertex.y16==static_cast<int>(ld32(packet+68+32*y)));
+            assert(vertex.z==static_cast<int>(ld32(packet+72+32*(count==2 ? 1 : j))));
+            auto u0=ld32(packet+48),v0=ld32(packet+52);
+            auto u=ld32(packet+48+32*x),v=ld32(packet+52+32*y);
+            // A reverse interval's common repeat period applies to both
+            // endpoints, including the exactly-4096 endpoint at atlas zero.
+            if (u0>4096) u-=4096;
+            if (v0>4096) v-=4096;
+            assert(draw.vertices[j].u16==static_cast<int>(u));
+            assert(draw.vertices[j].v16==static_cast<int>(v));
+        }
+    }
+    return group.passes.size();
+}
+}
+
+int main(int argc,char **argv) {
+    assert(argc==2);
+    std::ifstream f(argv[1],std::ios::binary);
+    std::vector<unsigned char> elf{std::istreambuf_iterator<char>(f),{}};
+    assert(elf.size()>=0x1000+9938616);
+    std::copy_n(elf.begin()+0x1000,9938616,ram.begin()+0x100000);
+    // Exhaust the entire source integer-angle domain, including the actor
+    // pivot rotation and mirrored part rotation plus quarter-turn bias.
+    for (int units=-100000;units<=100000;++units) {
+        std::uint32_t status{};
+        const auto angle=std::bit_cast<float>(fp::ee::mul(status,fp::cvt_s_w(
+            std::bit_cast<std::uint32_t>(units)),0x3ac90fd8));
+        const auto native=at1::effect_trig::sample(nullptr,angle),original=trig(nullptr,angle);
+        assert(native && original);
+        if (std::bit_cast<std::uint32_t>(native->sin)!=std::bit_cast<std::uint32_t>(original->sin) ||
+            std::bit_cast<std::uint32_t>(native->cos)!=std::bit_cast<std::uint32_t>(original->cos)) {
+            std::cerr<<"trig mismatch units="<<units<<" native="<<std::hex
+                <<std::bit_cast<std::uint32_t>(native->sin)<<','<<std::bit_cast<std::uint32_t>(native->cos)
+                <<" source="<<std::bit_cast<std::uint32_t>(original->sin)<<','
+                <<std::bit_cast<std::uint32_t>(original->cos)<<'\n';
+            std::abort();
+        }
+    }
+    assert(!at1::effect_trig::sample(nullptr,std::bit_cast<float>(0x43490f81u)));
+    assert(!at1::effect_trig::sample(nullptr,std::bit_cast<float>(0x7fc00000u)));
+    recipe::Actor actor;
+    actor.animation_table=descriptor; actor.animation=0; actor.cel=0;
+    actor.x=321; actor.y=217; actor.z=900; actor.sx=actor.sy=1;
+    actor.image_slots.fill(17); actor.material={{103,128,149,128},1,0}; actor.flags=32;
+    actor.pivot_x=5; actor.pivot_y=-9;
+    hse::Pose pose{1,0,1,3,-5,{{28,0,0,17,7,11,91,73,0,67,91,4096,4096}}};
+    Matrix base{{{1,0,0.125f,0},{0,1,-0.25f,0},{0,0,1,0},{2048,2048,32000,1}}};
+    Matrix camera=base;
+    camera[0][0]=.75f; camera[1][1]=1.25f;
+    unsigned cases=0,quads=0;
+    for (bool sprites:{false,true}) for (unsigned actor_flip=0;actor_flip<4;++actor_flip)
+    for (unsigned part_flip=0;part_flip<4;++part_flip) for (unsigned fade:{0u,8u,511u,1016u})
+    for (auto scale:std::array<std::array<float,2>,4>{{{1,1},{.625f,1.25f},{-1,.75f},{1.5f,-.5f}}})
+    for (int rotation:{0,4095,327,-213}) {
+        actor.flags=32|actor_flip*2; actor.sx=scale[0]; actor.sy=scale[1]; actor.rotation=rotation;
+        pose.parts[0].flags=part_flip|fade; pose.parts[0].rotation=0;
+        quads+=compare(actor,pose,sprites,base,camera); ++cases;
+    }
+    // A scaled direct part leaves a new camera for following direct calls.
+    // Validate the source's cumulative context composition, not a reset for
+    // each actor or an implicit restoration of the original dispatcher VU.
+    auto evolving=base;
+    for (auto scale:std::array<std::array<float,2>,3>{{{.75f,1.25f},{1,1},{1.5f,.625f}}}) {
+        actor.sx=scale[0]; actor.sy=scale[1]; actor.flags=32; actor.rotation=0;
+        pose.parts[0].flags=0;
+        quads+=compare(actor,pose,false,evolving,evolving); ++cases;
+        if (actor.sx!=1 || actor.sy!=1) evolving=*at1::effect_projection::scale_hse_matrix(evolving,actor.sx,actor.sy);
+    }
+    // The low-level geometry API still requires an explicit exact feed;
+    // production compilation supplies the verified value-only implementation.
+    pose.parts[0].rotation=327;
+    assert(!recipe::detail::projected_hse_part(pose,pose.parts[0],actor,false));
+    std::cout<<"projected HSE retail: "<<cases<<" source calls, "<<quads
+             <<" matching float corners/XYZ/UV/fades and active/context matrices; "
+             <<"200001 native sin/cos pairs match retail bits\n";
+}

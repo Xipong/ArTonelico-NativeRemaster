@@ -26,6 +26,9 @@ struct Draw {
     std::uint32_t first{}, count{};
     Paint paint{};
     MaterialPolicy policy{};
+    // Required only for coverage paints. This is an immutable
+    // snapshot of this draw's destination, supplied by the ordered owner.
+    WGPUBindGroup backdrop{};
 };
 struct Pass {
     WGPUTextureView color{}, depth{};
@@ -85,6 +88,7 @@ private:
     struct DrawState {
         WGPURenderPipeline pipeline{};
         WGPUBindGroup material{};
+        WGPUBindGroup backdrop{};
     };
     bool supports_interpolation() const noexcept { return materials_.supports_interpolation(); }
     using Clip = std::array<std::uint32_t,4>;

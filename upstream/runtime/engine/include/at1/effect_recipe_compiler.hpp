@@ -1,6 +1,7 @@
 #pragma once
 
 #include "effect_mode5_recipe.hpp"
+#include "effect_plain_recipe.hpp"
 
 namespace at1::effect_recipe {
 
@@ -165,6 +166,11 @@ public:
     // Bindings already need the plan to identify which source assets to
     // snapshot. Consume that exact plan instead of recomputing it after the
     // resources were admitted; no source state is reread here.
+    static std::optional<model::Group> compile(const PlainRecipe &recipe, const Source &source,
+                                               ProjectionBatch *replay=nullptr) {
+        return detail::compile_plain_plan(recipe,source,replay);
+    }
+
     static std::optional<model::Group> compile(const WaveRecipe &recipe, const Source &source,
                                                ProjectionBatch *replay=nullptr) {
         if (!usable(source)) return {};

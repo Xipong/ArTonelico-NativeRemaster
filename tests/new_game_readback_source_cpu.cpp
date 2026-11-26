@@ -1,5 +1,6 @@
-// Runs the authenticated New Game call chain, capture, old-copy and SDK store-image
-// code. Only MMIO/library leaves and the GPU byte provider are test boundaries.
+// Runs the authenticated New Game, event and scene-transition callsites, common
+// capture, old-copy and SDK StoreImage. Only MMIO/library leaves and the GPU byte
+// provider are test boundaries; each source retains its original continuation.
 #include "at1_new_game_transition.hpp"
 #include "ps2/generated.hpp"
 
@@ -83,6 +84,23 @@ void slow_st32(std::uint32_t a, std::uint32_t v) {
         if (ng::SetupDma::current()) check(bool(source),"SDK forward packet rejected");
         if (source) {
             if (!reads) {
+                // Another StoreImage call must not gain this capture's lease
+                // from similar packet bytes. Nested refusal restores the
+                // original scope before its actual forward DMA is delivered.
+                {
+                    Cpu unrelated = *running;
+                    unrelated.r[20].w[0] += 16;
+                    const auto rejected = ng::capture_setup(unrelated, {g_ram, kRamSize});
+                    check(!ng::SetupDma::current(), "foreign SDK packet owner admitted");
+                }
+                const auto saved_return = ld32(running->r[29].w[0] + 128);
+                st32(running->r[29].w[0] + 128, saved_return ^ 4);
+                {
+                    const auto rejected = ng::capture_setup(*running, {g_ram, kRamSize});
+                    check(!ng::SetupDma::current(), "foreign capture return admitted");
+                }
+                st32(running->r[29].w[0] + 128, saved_return);
+                check(bool(ng::SetupDma::current()), "nested refusal lost source scope");
                 std::array<std::uint8_t, 112> tampered;
                 std::memcpy(tampered.data(),g_ram+madr,tampered.size());
                 check(source->matches(buf,pos,reg,direction,0),"bad render-owner transfer identity");
@@ -107,6 +125,8 @@ void slow_st32(std::uint32_t a, std::uint32_t v) {
 
 namespace gen {
 void unit_000D(Cpu &,unsigned,unsigned);
+void unit_0024(Cpu &,unsigned,unsigned);
+void unit_006F(Cpu &,unsigned,unsigned);
 void unit_0073(Cpu &,unsigned,unsigned);
 void unit_0074(Cpu &,unsigned,unsigned);
 void unit_008F(Cpu &,unsigned,unsigned);
@@ -125,10 +145,10 @@ inline std::uint16_t entries_008F[4096]{};
 }
 
 int main(int argc,char **argv) {
-    check(argc==3,"ARGS: SETUP normal|hold|foreign");
+    check(argc==3,"ARGS: SETUP normal|hold|alternate|event|transition");
     const auto expected_setup=unsigned(std::strtoul(argv[1],nullptr,10));
     const std::string_view mode(argv[2]);
-    const bool foreign=mode=="foreign";
+    const bool alternate=mode=="alternate";
     hold=mode=="hold";
     st32(saved,base);
     st64(0xade670+96,0x140000ull); // FRAME table, display bank 0 in bit 0..8
@@ -140,13 +160,16 @@ int main(int argc,char **argv) {
     c.r[29].w[0]=sp0;
     c.budget=1'000'000;
     running=&c;
-    if (foreign) { c.r[31].w[0]=0x2d3c94; gen::unit_0073(c,230,0); }
+    const auto capture_return = mode=="event" ? 0x1917d8u : mode=="transition" ? 0x2bef84u : 0x2cdcf8u;
+    if (mode=="event") gen::unit_0024(c,0,0);
+    else if (mode=="transition") gen::unit_006F(c,0,0);
+    else if (alternate) { c.r[31].w[0]=0x2d3c94; gen::unit_0073(c,230,0); }
     else gen::unit_0074(c,0,0);
     check(flips==1 && reads==560 && c.pc==(0x1344ac|kUnwind),"real AOT preemption at bank-switch boundary");
     st32(0xade9e0,1);
     c.budget=1'000'000;
     gen::unit_000D(c,36,0);
-    check(c.pc==0x2cdcf8 && reads==1120 && finishes==1120 && !fdr && !busdir,"continued capture and original DMA cleanup");
+    check(c.pc==capture_return && reads==1120 && finishes==1120 && !fdr && !busdir,"continued capture and original DMA cleanup");
     check(ld32(0xc3ee20)==4096 && ld32(0xc3ee24)==4096,"original capture side effects");
     check(setup_tags==expected_setup,"qualified DMA count");
     check(!ng::SetupDma::current(),"scope leaked after CHCR");

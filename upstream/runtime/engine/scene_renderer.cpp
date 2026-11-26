@@ -1,5 +1,6 @@
 #include "at1/scene_renderer.hpp"
 #include "at1/material_pipeline.hpp"
+#include "at1/hse_pose_2d.hpp"
 #include "at1/texture_resource_manager.hpp"
 
 #include <algorithm>
@@ -241,7 +242,8 @@ bool SceneRenderer::accepts_direct(const Group &source) {
 
 static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &source,
         std::span<const EffectTarget> targets, std::span<const EffectImage> images,
-        hse_geometry::Trig trig, std::span<std::size_t> author_indices={}) {
+        hse_geometry::Trig trig, std::span<std::size_t> author_indices={},
+        std::span<const EffectSnapshot> snapshots={}) {
     const bool complete_direct=!author_indices.empty();
     if (complete_direct && (source.passes.size()>author_indices.size()+1 || !SceneRenderer::accepts_direct(source)))
         return {}; // at most one index per authorized direct author
@@ -269,7 +271,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
             count=6*draw->pose.parts.size();
         } else if (const auto *draw=std::get_if<SurfaceDraw>(&entry)) {
             if (draw->sprites.size()>max_vertices/6 || draw->quads.size()>max_vertices/6) return std::nullopt;
-            count=6*(draw->sprites.size()+draw->quads.size());
+            count=(draw->material.uses_surface_coverage()?12:6)*(draw->sprites.size()+draw->quads.size());
         } else if (std::holds_alternative<ImageQuad>(entry)) count=6;
         else if (const auto *draw=std::get_if<MeshDraw>(&entry)) count=draw->count;
         if (count>max_vertices-vertices) return std::nullopt;
@@ -288,7 +290,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
     };
     std::size_t author_index=0, emitted=0;
     const auto emit=[&](unsigned index,Rect rect,WGPUBindGroup material,Paint paint,unsigned first,MaterialPolicy policy,
-                        bool samples_surface=false) {
+                        bool samples_surface=false,WGPUBindGroup backdrop=nullptr) {
         const unsigned count=plan.vertices.size()-first;
         if (!count) return;
         if (previous!=index || (plan.batches.back().target.scissor!=rect && !plan.batches.back().draws.empty()))
@@ -297,8 +299,9 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
         if (b.draws.empty()) b.target.scissor=rect;
         b.samples_surface |= samples_surface;
         if (!complete_direct && !b.draws.empty() && b.draws.back().paint==paint && b.draws.back().material==material && b.draws.back().policy==policy &&
+            b.draws.back().backdrop==backdrop &&
             b.draws.back().first+b.draws.back().count==first) b.draws.back().count+=count;
-        else b.draws.push_back({material,first,count,paint,policy});
+        else b.draws.push_back({material,first,count,paint,policy,backdrop});
         if (complete_direct) author_indices[emitted++]=author_index;
     };
     for (;author_index<source.passes.size();++author_index) {
@@ -320,7 +323,8 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
         if (const auto *draw=std::get_if<HseDraw>(&entry)) {
             const auto shading=resolve_material(draw->material);
             const auto z=depth(draw->depth,dest);
-            if (draw->projection || !shading || samples_straight(shading->paint) || !z) return std::nullopt;
+            if (draw->projection || !shading || samples_straight(shading->paint) ||
+                samples_surface(shading->paint) || !z) return std::nullopt;
             const PlaneTransform plane{(-1.f-float(double(clip.x16)/(8*clip.width)))*dest.x_scale,
                 1.f+float(double(clip.y16)/(8*clip.height)),2.f*dest.x_scale/clip.width,0,0,-2.f/clip.height,*z};
             std::array<hse_geometry::Quad,127> quads;
@@ -334,7 +338,13 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
                     return std::nullopt;
                 const unsigned first=plan.vertices.size();
                 plan.vertices.resize(first+6);
-                if (!project_hse_quad(q,plane,draw->material.tint,std::span<Vertex,6>(plan.vertices.data()+first,6)))
+                auto tint=draw->material.tint;
+                // HSE tint alpha is an authored byte in 1/128 units. The
+                // part's low flag bits attenuate that byte before texturing,
+                // with integer truncation; atlas opacity is a separate input.
+                const auto alpha=static_cast<std::uint8_t>(std::lround(tint[3]*128.f));
+                tint[3]=hse_pose_2d::part_alpha(alpha,draw->pose.parts[&q-selected.data()].flags)/128.f;
+                if (!project_hse_quad(q,plane,tint,std::span<Vertex,6>(plan.vertices.data()+first,6)))
                     return std::nullopt;
                 emit(index,{},image->sampled,shading->paint,first,shading->policy);
             }
@@ -343,7 +353,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
         if (const auto *draw=std::get_if<ImageQuad>(&entry)) {
             const auto image=std::ranges::find(images,draw->image,&EffectImage::ordinal);
             const auto shading=resolve_material(draw->material);
-            if (image==images.end() || !shading) return std::nullopt;
+            if (image==images.end() || !shading || samples_surface(shading->paint)) return std::nullopt;
             const auto &source_image=source.images[image-images.begin()];
             if (samples_straight(shading->paint)!=(source_image.sampling==Image::Sampling::straight_alpha128))
                 return std::nullopt;
@@ -359,7 +369,7 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
         if (const auto *draw=std::get_if<MeshDraw>(&entry)) {
             const auto image=std::ranges::find(images,draw->image,&EffectImage::ordinal);
             const auto shading=resolve_material(draw->material);
-            if (image==images.end() || !shading) return std::nullopt;
+            if (image==images.end() || !shading || samples_surface(shading->paint)) return std::nullopt;
             const auto &source_image=source.images[image-images.begin()];
             if (samples_straight(shading->paint)!=(source_image.sampling==Image::Sampling::straight_alpha128))
                 return std::nullopt;
@@ -382,6 +392,60 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
         if (!clipped) continue;
         const auto &tex=source.surfaces[draw.source].clip;
         const TextureExtent size{tex.width,tex.height};
+        if (draw.material.uses_surface_coverage()) {
+            if (snapshots.size()!=targets.size()) return std::nullopt;
+            const auto &snapshot=snapshots[index];
+            if (!snapshot.color || !snapshot.depth || !snapshot.sampled || !snapshot.original)
+                return std::nullopt;
+            for (const auto &t:targets)
+                if (snapshot.color==t.color || snapshot.depth==t.depth) return std::nullopt;
+            const auto compose=[&](const std::array<SpriteVertex,4> &quad) {
+                // One snapshot per authored quad preserves accumulation when
+                // two consumers overlap. Its two triangles share one copy.
+                const auto copy_first=static_cast<unsigned>(plan.vertices.size());
+                if (copy_first>max_vertices-12) return false;
+                constexpr std::array<Vertex,4> full{{
+                    {-1,1,0,0,0,1,1,1,1},{1,1,0,1,0,1,1,1,1},
+                    {-1,-1,0,0,1,1,1,1,1},{1,-1,0,1,1,1,1,1,1}}};
+                for (const auto i:triangles) plan.vertices.push_back(full[i]);
+                const auto first=static_cast<unsigned>(plan.vertices.size());
+                if (!append_quad(plan,quad,clip,size,dest,draw.material.tint,true)) return false;
+                // Use the actual submitted clip vertices, including the
+                // target's aperture, to bound the copy. One pixel of padding
+                // covers viewport rounding; the effective scissor is exact.
+                double left=dest.width, top=dest.height, right=0, bottom=0;
+                for (const auto &v:std::span(plan.vertices).subspan(first,6)) {
+                    const auto x=(double(v.x)+1)*dest.width/2, y=(1-double(v.y))*dest.height/2;
+                    left=std::min(left,x); right=std::max(right,x);
+                    top=std::min(top,y); bottom=std::max(bottom,y);
+                }
+                const auto edge=[](double value,unsigned extent) {
+                    return static_cast<unsigned>(std::clamp(value,0.0,double(extent)));
+                };
+                auto l=edge(std::floor(left)-1,dest.width), r=edge(std::ceil(right)+1,dest.width);
+                auto t=edge(std::floor(top)-1,dest.height), b=edge(std::ceil(bottom)+1,dest.height);
+                if ((*clipped)[2] && (*clipped)[3]) {
+                    l=std::max(l,(*clipped)[0]); r=std::min(r,(*clipped)[0]+(*clipped)[2]);
+                    t=std::max(t,(*clipped)[1]); b=std::min(b,(*clipped)[1]+(*clipped)[3]);
+                }
+                if (l>=r || t>=b) { plan.vertices.resize(copy_first); return true; }
+                plan.batches.push_back({{snapshot.color,snapshot.depth,WGPULoadOp_Clear,{},{l,t,r-l,b-t}},
+                    {{snapshot.original,copy_first,6,Paint::solid,{{},DepthWrite::disabled}}},true});
+                previous=targets.size();
+                emit(index,*clipped,targets[draw.source].sampled,shading->paint,first,shading->policy,
+                     true,snapshot.sampled);
+                return true;
+            };
+            for (const auto &sprite:draw.sprites) {
+                if (sprite.culled) continue;
+                const auto &[a,b]=sprite.vertices;
+                if (a.z!=b.z || !compose({a,{b.x16,a.y16,a.z,b.u16,a.v16},
+                                          {a.x16,b.y16,a.z,a.u16,b.v16},b})) return std::nullopt;
+            }
+            for (const auto &quad:draw.quads)
+                if (!quad.culled && !compose(quad.vertices)) return std::nullopt;
+            continue;
+        }
         const unsigned first=plan.vertices.size();
         for (const auto &sprite:draw.sprites) {
             if (sprite.culled) continue;
@@ -400,8 +464,8 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
 
 std::optional<EffectPlan> SceneRenderer::compile(const effect_author::Group &source,
         std::span<const EffectTarget> targets, std::span<const EffectImage> images,
-        hse_geometry::Trig trig) {
-    return compile_scene_impl(source,targets,images,trig);
+        hse_geometry::Trig trig,std::span<const EffectSnapshot> snapshots) {
+    return compile_scene_impl(source,targets,images,trig,{},snapshots);
 }
 
 std::optional<EffectPlan> SceneRenderer::compile_direct(const effect_author::Group &source,

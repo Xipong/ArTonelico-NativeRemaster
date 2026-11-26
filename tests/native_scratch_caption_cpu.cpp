@@ -3,8 +3,10 @@
 #include "dma_fixture_boundaries.hpp"
 #include "at1_q38_source.hpp"
 #include "at1_atlas_dma.hpp"
+#include "at1_qmap_atlas.hpp"
 #include "at1_system_menu.hpp"
 #include "ps2/mmi.hpp"
+#include "ps2/system.hpp"
 #include "at1_model_transport.hpp"
 #include "at1_scene_capture.hpp"
 // Localize existing formatting warnings in the real dormant HSE observer;
@@ -18,6 +20,7 @@
 #include <cstring>
 #include <stdexcept>
 namespace ps2 {
+Options g_options{};
 alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};bool g_watch_on=false;
 unsigned g_watch_base=0,g_watch_end=0,polls=0;
 bool preempt(Cpu&){++polls;return false;}

@@ -241,14 +241,25 @@ LIFETIME_HASHES[0x106320] = '7923e8d68db8698b49898f395863ef76f7d767c145f174f9491
 FLUSH_PREFIX = '#include "at1_native_packets.hpp"\n#include "at1_qmap_atlas.hpp"\n'
 FLUSH_INSERTION = ('    at1::native_packets::discard_pending();\n'
                    '    ps2::atlas_dma::sides::discard();\n')
-QMAP_DMA_ARM = '    ps2::at1_qmap_atlas::right_panel::arm(c.r[16].w[0], c.r[6].w[0]);\n'
+QMAP_DMA_ARM = '    ps2::at1_qmap_atlas::arm(c.r[16].w[0], c.r[6].w[0]);\n'
 QMAP_DMA_RETURNS = (0x1069cc, 0x106a90, 0x106bf0)
+QMAP_EMPTY_FRONTIERS = (0x106a4c, 0x106bac)
+
+def qmap_empty_call(pc):
+    return f'    ps2::at1_qmap_atlas::finish_empty(c, 0x{pc:08X}u, ps2::g_options.widescreen);\n'
 
 def qmap_dma_call(return_pc):
     return f'    {{ c.r[31].sd[0] = static_cast<std::int32_t>(0x{return_pc:08X}u); set32(c.r[5], ld32((c.r[14].w[0])));'
 
 def inverse_flush(source):
-    return source.removeprefix(FLUSH_PREFIX).replace(FLUSH_INSERTION, '').replace(QMAP_DMA_ARM, '')
+    source = source.removeprefix(FLUSH_PREFIX).replace(FLUSH_INSERTION, '').replace(QMAP_DMA_ARM, '')
+    for pc in QMAP_EMPTY_FRONTIERS:
+        call = qmap_empty_call(pc)
+        seam = f'L_{pc:08X}:\n' + call
+        if source.count(call)!=1 or source.count(seam)!=1:
+            raise ValueError('Qmap empty-flush inverse seam drift')
+        source = source.replace(seam, f'L_{pc:08X}:\n', 1)
+    return source
 
 def instrument_flush(source):
     begin,end='L_0010694C:\n','L_00106A0C:\n'
@@ -275,6 +286,14 @@ def instrument_flush(source):
         if source.count(seam)!=1:
             raise ValueError('Qmap scratch DMA call drift')
         source=source.replace(seam,QMAP_DMA_ARM+seam,1)
+    # Empty final tails take no SDK DMA branch. Publish their already captured
+    # native geometry after all original waits, before the count check and the
+    # unchanged terminal discard. This creates no stock tag or guest write.
+    for pc in QMAP_EMPTY_FRONTIERS:
+        label=f'L_{pc:08X}:\n'
+        if source.count(label)!=1:
+            raise ValueError('Qmap empty-flush frontier drift')
+        source=source.replace(label,label+qmap_empty_call(pc),1)
     return FLUSH_PREFIX+source
 
 def instrument(folder, output, elf, binding, binding_path=PROFILE):
@@ -307,7 +326,7 @@ def instrument(folder, output, elf, binding, binding_path=PROFILE):
     receipt = {'format': 'at1-texture-label-unit-output-v2', 'input': current,
         'instrumenter_sha256': sha(Path(__file__).read_bytes()), 'profile_sha256': digest,
         'module_sources': {n: sha((root / n).read_bytes()) for n in ('native/at1_texture_labels.cpp','native/at1_texture_labels.hpp','native/at1_native_ui.hpp','native/at1_ui_coordinates.hpp','native/at1_ui_layout_data.hpp','native/at1_native_packets.hpp','native/at1_hud_packets.hpp','native/at1_caption_transport.hpp','native/at1_battle_names.hpp','native/at1_battle_commands.hpp','native/at1_rodin_pc_font.hpp','native/at1_utf8.hpp')},
-        'hooks': {'00118B58': UNIT, '00116690': 'unit_0005.cpp', '00114A04': 'unit_0005.cpp', '001069D0': 'unit_0001.cpp', '001068C0': 'unit_0001.cpp', '00106A90': 'unit_0001.cpp', '00106BF4': 'unit_0001.cpp', '00106320': 'unit_0001.cpp'}, 'source_sprites': [s['sprite'] for s in p['labels']],
+        'hooks': {'00118B58': UNIT, '00116690': 'unit_0005.cpp', '00114A04': 'unit_0005.cpp', '001069D0': 'unit_0001.cpp', '001068C0': 'unit_0001.cpp', '00106A90': 'unit_0001.cpp', '00106BF4': 'unit_0001.cpp', '00106320': 'unit_0001.cpp', '00106A4C': 'unit_0001.cpp', '00106BAC': 'unit_0001.cpp'}, 'source_sprites': [s['sprite'] for s in p['labels']],
         'files': {n: sha(b) for n,b in files.items()}}
     output.parent.mkdir(parents=True, exist_ok=True); output.mkdir()
     try:

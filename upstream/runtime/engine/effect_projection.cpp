@@ -19,9 +19,7 @@ bool outside(const Point &a, const Point &b) noexcept {
            std::max(a.y16,b.y16)<top || std::min(a.y16,b.y16)>=bottom;
 }
 
-std::optional<Point> project_point(ps2::Vu0Regs &v, const Corner &p, LaneState *state) noexcept {
-    // 0x158000 ITOF0, then the uninterruptible VU block in 0x158758.
-    const Words local{fp::from_fixed(p.x,0),fp::from_fixed(p.y,0),fp::from_fixed(p.z,0),fp::kOne};
+std::optional<Point> project_words(ps2::Vu0Regs &v, const Words &local, LaneState *state) noexcept {
     v.vf[4]=std::bit_cast<ps2::Reg128>(local);
     v.status=0;
     vu::mulabc4<0>(v,15,20,local[0]);
@@ -42,6 +40,12 @@ std::optional<Point> project_point(ps2::Vu0Regs &v, const Corner &p, LaneState *
     if (state) *state={local,std::bit_cast<Words>(v.acc),std::bit_cast<Words>(v.vf[5]),
                       std::bit_cast<Words>(v.vf[6]),v.q,v.mac,v.status};
     return Point{static_cast<std::uint16_t>(sx), static_cast<std::uint16_t>(sy), static_cast<std::uint16_t>(sz)};
+}
+
+std::optional<Point> project_point(ps2::Vu0Regs &v, const Corner &p, LaneState *state) noexcept {
+    // 0x158000 ITOF0, then the uninterruptible VU block in 0x158758.
+    return project_words(v,{fp::from_fixed(p.x,0),fp::from_fixed(p.y,0),
+                           fp::from_fixed(p.z,0),fp::kOne},state);
 }
 
 } // namespace
@@ -84,6 +88,61 @@ std::optional<Quad> Projector::project_quad(const std::array<Corner,4> &corners,
         }
     }
     if (state) *state=completed;
+    return result;
+}
+
+std::optional<Quad> Projector::project_hse(const std::array<FloatCorner,4> &corners,unsigned count) noexcept {
+    if (count!=2 && count!=4) return {};
+    Quad result;
+    for (unsigned i=0;i<count;++i) {
+        const auto &p=corners[i];
+        if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) return {};
+        const auto point=project_words(registers_,{std::bit_cast<std::uint32_t>(p.x),
+            std::bit_cast<std::uint32_t>(p.y),std::bit_cast<std::uint32_t>(p.z),fp::kOne},nullptr);
+        if (!point) return {};
+        result.corners[i]=*point;
+    }
+    auto bounds=result.corners[0];
+    auto far=bounds;
+    for (unsigned i=1;i<count;++i) {
+        bounds.x16=std::min(bounds.x16,result.corners[i].x16);
+        bounds.y16=std::min(bounds.y16,result.corners[i].y16);
+        far.x16=std::max(far.x16,result.corners[i].x16);
+        far.y16=std::max(far.y16,result.corners[i].y16);
+    }
+    result.culled=outside(bounds,far);
+    if (count==2) {
+        const auto a=result.corners[0],b=result.corners[1];
+        // GS sprites take constant Z from the second vertex. The source's
+        // two-point projection can have different depths at its diagonals.
+        result.corners={{{a.x16,a.y16,b.z},{b.x16,a.y16,b.z},
+                         {a.x16,b.y16,b.z},{b.x16,b.y16,b.z}}};
+    }
+    return result;
+}
+
+std::optional<Matrix> scale_hse_matrix(const Matrix &matrix,float x,float y) noexcept {
+    if (!std::isfinite(x) || !std::isfinite(y)) return {};
+    ps2::Vu0Regs v{};
+    for (unsigned col=0;col<4;++col) for (unsigned row=0;row<4;++row) {
+        if (!std::isfinite(matrix[col][row])) return {};
+        v.vf[4+col].w[row]=std::bit_cast<std::uint32_t>(matrix[col][row]);
+    }
+    const std::array<Words,4> scale{{{std::bit_cast<std::uint32_t>(x),0,0,0},
+        {0,std::bit_cast<std::uint32_t>(y),0,0},{0,0,fp::kOne,0},{0,0,0,fp::kOne}}};
+    Matrix result;
+    for (unsigned col=0;col<4;++col) {
+        const auto &s=scale[col];
+        vu::mulabc4<0>(v,15,4,s[0]);
+        vu::maddabc4<0>(v,15,5,s[1]);
+        vu::maddabc4<0>(v,15,6,s[2]);
+        vu::maddbc4<1>(v,15,9,7,s[3]);
+        for (unsigned row=0;row<4;++row) {
+            const auto value=std::bit_cast<float>(v.vf[9].w[row]);
+            if (!std::isfinite(value)) return {};
+            result[col][row]=value;
+        }
+    }
     return result;
 }
 

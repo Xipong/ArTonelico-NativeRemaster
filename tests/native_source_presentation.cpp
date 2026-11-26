@@ -2,6 +2,7 @@
 // Source stamps and the queue endpoint are controlled; no patched camera or
 // retail executable is needed to exercise the actual presentation lifecycle.
 #include "at1_widescreen.hpp"
+#include "at1_atlas_dma.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/native_pointer.hpp"
 #include <atomic>
@@ -48,6 +49,10 @@ int g_present_aspect=-1;
 bool g_present_movie=false;
 std::atomic<std::uint32_t> g_presented{0};
 namespace queue {
+enum class Role {Emulation,Vu,Render};
+Role current_role=Role::Emulation;
+Role &role(){return current_role;}
+/*PRODUCTION_SOURCE_GRAPHICS_SUBMISSION*/
 constexpr unsigned kPresent=7;
 bool vu_active() { return false; }  // controlled immediate publish; tracing must not change ownership
 struct Message {unsigned kind,frame,aspect;DisplayRegs regs;};
@@ -149,6 +154,24 @@ int main(int argc,char **argv) {
         assert(ps2::gs::g_present_frame==31 && ps2::gs::g_present_aspect==1 && !ps2::gs::g_present_movie);
         assert(ps2::gs::queue::messages.empty());
         assert(source::seals==2 && source::begins==2);
+    } else if(scenario=="empty-side-present" || scenario=="empty-side-direct") {
+        bind();stamp(1,DisplayAspect::hor_plus_16_9,0,0,1);ps2::current_frame=1;
+        namespace atlas=ps2::atlas_dma;
+        atlas::SideQuad q{};atlas::WireBuffer queued;
+        assert(!atlas::side_only::encode(atlas::epoch.load(),{&q,1},queued).empty());
+        atlas::side_consumer=+[](const ps2::gs::State &,std::span<const atlas::SideQuad>){};
+        atlas::side_only_publisher=+[](std::uint64_t,std::span<const atlas::SideQuad>){return true;};
+        atlas::sides::stage(0x1000000,atlas::sides::scratch_base,q);
+        assert(atlas::sides::pending.empty_frontier);
+        if(scenario=="empty-side-present")ps2::gs::post_present();else ps2::gs::stamp_direct_present();
+        assert(!atlas::sides::pending.empty_frontier && atlas::sides::pending.count==1);
+        atlas::sides::stage(0x1000000,atlas::sides::scratch_base,q);
+        assert(!atlas::sides::pending.empty_frontier && atlas::sides::pending.count==2);
+        assert(!atlas::sides::finish_empty(0x1000000,atlas::sides::scratch_base));
+        unsigned delivered=0;
+        assert(atlas::side_only::consume(queued,[&](auto batch){delivered+=batch.size();}) && delivered==1);
+        atlas::sides::stage(0x1000000,atlas::sides::scratch_base,q);
+        assert(atlas::sides::finish_empty(0x1000000,atlas::sides::scratch_base));
     } else if(scenario=="missing-frame") {
         bind();
         stamp(1,DisplayAspect::hor_plus_16_9,0,0,1);submit(1,2,true);

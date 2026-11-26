@@ -261,6 +261,25 @@ struct Consumer::Intake {
         input.read_base(words);
         return BlockPayload(std::move(words));
     }
+    // A full cache can still admit another name for resident bytes. Compare
+    // same-size candidates in one bounded read, without allocating a second
+    // base level or guessing identity from the filename/header. The file
+    // reader has already validated the complete DDS extent, including mips.
+    static BlockPayload share_blocks(dds::File &input, const PayloadIndex &payloads) {
+        std::vector<std::shared_ptr<Payload>> candidates;
+        for (const auto &[digest, weak] : payloads) {
+            (void)digest;
+            if (auto payload=weak.lock(); payload && payload->blocks.size()*4==input.layout().bytes)
+                candidates.push_back(std::move(payload));
+        }
+        if (candidates.empty() || !input.visit_base([&](std::size_t offset, std::span<const char> chunk) {
+            std::erase_if(candidates, [&](const auto &candidate) {
+                return std::memcmp(chunk.data(), candidate->blocks.data()+offset/4, chunk.size())!=0;
+            });
+            return !candidates.empty();
+        })) return {};
+        return candidates.front()->blocks;
+    }
     template<class Load>
     static Intake read_with(const OverrideSource &source, const Load &load) {
         Intake result;
@@ -285,6 +304,46 @@ struct Consumer::Intake {
         return result;
     }
 };
+
+void Consumer::Payload::reserve_user() {
+    if (users.size()==users.capacity()) users.reserve(std::max<std::size_t>(1,users.size()*2));
+}
+bool Consumer::Payload::evictable(std::uint64_t used_through) const {
+    return !users.empty() && std::all_of(users.begin(),users.end(),[&](const Cached *entry) {
+        return entry->image && !entry->startup_resident && entry->image.use_count()==1 &&
+               entry->used<=used_through;
+    });
+}
+std::uint64_t Consumer::Payload::last_used() const {
+    std::uint64_t result=0;
+    for (const auto *entry:users) result=std::max(result,entry->used);
+    return result;
+}
+std::shared_ptr<Consumer::Payload> Consumer::matching_payload(const PayloadIndex &payloads, const BlockPayload &blocks,
+                                                            std::uint64_t digest) {
+    const auto [first,last]=payloads.equal_range(digest);
+    for (auto it=first;it!=last;++it)
+        if (auto payload=it->second.lock(); payload && payload->blocks==blocks) return payload;
+    return {};
+}
+std::shared_ptr<Consumer::Payload> Consumer::retain_payload(PayloadIndex &payloads, const BlockPayload &blocks,
+                                                          std::uint64_t digest) {
+    if (auto payload=matching_payload(payloads,blocks,digest)) return payload;
+    auto payload=std::make_shared<Payload>();
+    payload->blocks=blocks;
+    // Retired groups cannot pin source images, and their weak index entries
+    // must not accumulate across a long campaign's sequence of textures.
+    std::erase_if(payloads,[](const auto &entry) {return entry.second.expired();});
+    payloads.emplace(digest,payload);
+    return payload;
+}
+void Consumer::attach_payload(Cached &entry, std::shared_ptr<Payload> payload, std::shared_ptr<Image> image) {
+    // Callers reserve membership before any eviction or byte accounting.
+    payload->users.push_back(&entry);
+    image->blocks=payload->blocks;
+    entry.payload=std::move(payload);
+    entry.image=std::move(image);
+}
 
 // The worker receives resolved file identities only. The render owner alone
 // touches VRAM evidence, the replacement cache, and frame batch data.
@@ -388,7 +447,8 @@ Consumer::~Consumer() = default;
 void Consumer::configure(const std::string &root, const std::string &locale_root,
                          const std::string &native_fixes_root, UserHdLoading user_hd_loading) {
     worker_.reset();
-    enabled_=false; ++generation_; overrides_={}; cache_.clear(); memo_.clear(); stats_={}; locale_extra_=0;
+    enabled_=false; ++generation_; overrides_={}; cache_.clear(); payloads_.clear(); ++payload_revision_;
+    memo_.clear(); stats_={}; locale_extra_=0;
     previous_frame_clock_=frame_clock_=clock_;
     frame_requested_=false;
     // Changing an art selection does not write GS memory. Keep original HUD
@@ -425,37 +485,14 @@ void Consumer::prepare_localization() {
     }
     const auto start = std::chrono::steady_clock::now();
     decltype(cache_) staged;
-    struct Payload { std::uint64_t digest; BlockPayload blocks; };
-    std::vector<Payload> unique;
+    PayloadIndex payloads;
     std::size_t bytes = 0;
     std::uint64_t reads = 0;
     try {
-        unique.reserve(count);
         for (const auto *source : overrides_.localization_sources()) {
             auto intake = Intake::read_with(*source, [&](dds::File &input) -> BlockPayload {
                 const auto n = input.layout().bytes;
-                if (n <= cap - bytes) {
-                    auto blocks = Intake::read_blocks(input);
-                    const auto digest = XXH3_64bits(blocks.data(), n);
-                    for (const auto &candidate : unique)
-                        if (candidate.digest == digest && candidate.blocks == blocks) return candidate.blocks;
-                    unique.push_back({digest, blocks});
-                    bytes += n;
-                    return blocks;
-                }
-                // No room for another payload. Compare against same-size
-                // residents in one bounded pass, dropping candidates as soon
-                // as a byte differs. Headers and styles still belong to source.
-                std::vector<const BlockPayload *> candidates;
-                for (const auto &candidate : unique)
-                    if (candidate.blocks.size()*4 == n) candidates.push_back(&candidate.blocks);
-                if (candidates.empty() || !input.visit_base([&](std::size_t offset, std::span<const char> chunk) {
-                    std::erase_if(candidates, [&](const BlockPayload *candidate) {
-                        return std::memcmp(chunk.data(), candidate->data()+offset/4, chunk.size()) != 0;
-                    });
-                    return !candidates.empty();
-                })) return {};
-                return *candidates.front();
+                return n<=cap-bytes ? Intake::read_blocks(input) : Intake::share_blocks(input,payloads);
             });
             reads += intake.read_bytes;
             if (intake.error || !intake.image) {
@@ -465,8 +502,14 @@ void Consumer::prepare_localization() {
                 std::fprintf(stderr,"[native-hd-locale] startup set refused at %s; using demand intake\n",source->key.c_str());
                 return;
             }
-            auto &cached = staged.try_emplace(source->key).first->second;
-            cached.image = std::move(intake.image);
+            const auto it=staged.try_emplace(source->key).first;
+            auto &cached=it->second;
+            cached.key=&it->first;
+            const auto &blocks=intake.image->blocks;
+            auto payload=retain_payload(payloads,blocks,XXH3_64bits(blocks.data(),blocks.size()*4));
+            payload->reserve_user();
+            if (payload->users.empty()) bytes+=intake.bytes;
+            attach_payload(cached,std::move(payload),std::move(intake.image));
             cached.startup_resident = true;
         }
     } catch (const std::bad_alloc &) {
@@ -475,6 +518,8 @@ void Consumer::prepare_localization() {
         return;
     }
     cache_.swap(staged);
+    payloads_.swap(payloads);
+    ++payload_revision_;
     locale_extra_ = bytes - std::min(bytes, shared);
     stats_.load += cache_.size();
     stats_.cachebytes = bytes;
@@ -893,7 +938,8 @@ std::shared_ptr<const Image> Consumer::lookup_selected(const Request &r,std::str
     auto it=cache_.find(cache_key);
     if (it!=cache_.end() && it->second.waiting_for_bytes) {
         const auto used_through=worker_ && file->layer==OverrideLayer::user_hd ? previous_frame_clock_ : ~std::uint64_t{};
-        if (!can_fit(it->second.waiting_for_bytes,used_through)) {
+        if (it->second.waiting_payload_revision==payload_revision_ &&
+            !can_fit(it->second.waiting_for_bytes,used_through)) {
             if (refused && worker_ && file->layer==OverrideLayer::user_hd) *refused=false;
             ++stats_.cache_pressure; ++stats_.reject;
             return {}; // no repeated disk read/decode while the same pins block admission
@@ -907,6 +953,7 @@ std::shared_ptr<const Image> Consumer::lookup_selected(const Request &r,std::str
             // refusal states: can_fit and eviction ignore their absent payload.
             it=cache_.try_emplace(cache_key).first;
             auto &c=it->second;
+            c.key=&it->first;
             if (worker_ && file->layer==OverrideLayer::user_hd) {
                 if (!worker_->enqueue(*file)) {
                     cache_.erase(it);
@@ -916,7 +963,11 @@ std::shared_ptr<const Image> Consumer::lookup_selected(const Request &r,std::str
                 }
                 c.pending=true;
             } else {
-                auto intake=Intake::read(*file, [this](std::size_t bytes) { return can_fit(bytes); });
+                auto intake=Intake::read_with(*file,[this](dds::File &input) {
+                    const auto bytes=input.layout().bytes;
+                    if (bytes>budget_) return BlockPayload{};
+                    return can_fit(bytes) ? Intake::read_blocks(input) : Intake::share_blocks(input,payloads_);
+                });
                 if (!finish_intake(c, *file, std::move(intake))) {
                     cache_.erase(it);
                     return {};
@@ -962,31 +1013,49 @@ bool Consumer::finish_intake(Cached &entry, const OverrideSource &source, Intake
             std::fprintf(stderr,"[native-hd] budget refusal key=%s bytes=%zu budget=%zu\n",source.key.c_str(),n,budget_);
         return true;
     }
-    if (!intake.image || !can_fit(n,used_through)) {
+    std::shared_ptr<Payload> payload;
+    const auto digest=intake.image ? XXH3_64bits(intake.image->blocks.data(),n) : 0;
+    if (intake.image) payload=matching_payload(payloads_,intake.image->blocks,digest);
+    if (!intake.image || (!payload && !can_fit(n,used_through))) {
         entry.waiting_for_bytes=n;
+        entry.waiting_payload_revision=payload_revision_;
         ++stats_.cache_pressure; ++stats_.reject;
         return true;
+    }
+    const bool fresh=!payload;
+    try {
+        if (!payload) payload=retain_payload(payloads_,intake.image->blocks,digest);
+        payload->reserve_user();
+    } catch (const std::bad_alloc &) {
+        ++stats_.cache_pressure; ++stats_.reject;
+        return false;
     }
     // Publish only a fully validated image. The worker cannot evict anything,
     // and arrivals cannot displace the source frame's visible working set
     // merely because its payload has already been copied into a GPU arena.
-    while (stats_.cachebytes-locale_extra_ > budget_-n) {
-        auto victim=cache_.end();
-        for (auto v=cache_.begin();v!=cache_.end();++v)
-            if (evictable(v->second,used_through) &&
-                (victim==cache_.end() || v->second.used<victim->second.used)) victim=v;
-        require(victim!=cache_.end(),"HD cache ownership changed during admission");
-        stats_.cachebytes-=victim->second.image->blocks.size()*4;
-        cache_.erase(victim);
-        ++stats_.evict;
+    while (fresh && stats_.cachebytes-locale_extra_ > budget_-n) {
+        std::shared_ptr<Payload> victim;
+        for (const auto &[digest,weak]:payloads_) {
+            (void)digest;
+            if (auto candidate=weak.lock(); candidate && candidate->evictable(used_through) &&
+                (!victim || candidate->last_used()<victim->last_used())) victim=std::move(candidate);
+        }
+        require(bool(victim),"HD cache ownership changed during admission");
+        stats_.cachebytes-=victim->blocks.size()*4;
+        while (!victim->users.empty()) {
+            const auto it=cache_.find(*victim->users.back()->key);
+            cache_.erase(it);
+            ++stats_.evict;
+        }
+        ++payload_revision_;
     }
-    stats_.cachebytes+=n;
-    entry.image=std::move(intake.image);
+    if (fresh) { stats_.cachebytes+=n; ++payload_revision_; }
+    attach_payload(entry,std::move(payload),std::move(intake.image));
     entry.used=++clock_;
     ++stats_.load;
     if (stats_.load<=16)
         std::fprintf(stderr,"[native-hd] load key=%s size=%ux%u format=%s layer=%s\n",source.key.c_str(),entry.image->width,entry.image->height,
-                     (entry.image->format==1 ? "BC1" : entry.image->format==2 ? "BC2" : entry.image->format==3 ? "BC3" : entry.image->format==4 ? "RGBA8" : "BGRA8"),
+                     dds::format_info(entry.image->format).name,
                      override_layer_name(source.layer));
     return true;
 }
@@ -1190,17 +1259,14 @@ SourceMatch Consumer::source_match(const Request &r) {
     } catch (const std::bad_alloc &) {} // diagnostic memo is never a draw requirement
     return result;
 }
-bool Consumer::evictable(const Cached &entry,std::uint64_t used_through) const {
-    return entry.image && !entry.startup_resident && entry.image.use_count()==1 &&
-           entry.used<=used_through;
-}
 bool Consumer::can_fit(std::size_t bytes,std::uint64_t used_through) const {
     if (bytes>budget_) return false;
     if (stats_.cachebytes-locale_extra_<=budget_-bytes) return true;
     auto pinned=stats_.cachebytes;
-    for (const auto &[key,c]:cache_) {
-        (void)key;
-        if (evictable(c,used_through)) pinned-=c.image->blocks.size()*4;
+    for (const auto &[digest,weak]:payloads_) {
+        (void)digest;
+        if (auto payload=weak.lock(); payload && payload->evictable(used_through))
+            pinned-=payload->blocks.size()*4;
     }
     return pinned-locale_extra_<=budget_-bytes;
 }

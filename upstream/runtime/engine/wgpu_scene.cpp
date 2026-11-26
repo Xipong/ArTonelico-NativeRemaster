@@ -118,7 +118,8 @@ bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::spa
         for (const auto &draw:entry.draws) {
             if (!draw.material || !draw.count || draw.count%3 || draw.first>vertex_count ||
                 draw.count>vertex_count-draw.first || draw.paint>=Paint::count ||
-                !draw.policy.valid()) return false;
+                !draw.policy.valid() ||
+                bool(draw.backdrop)!=reads_backdrop(draw.paint)) return false;
         }
     }
     return !has_draws || has_vertex_range(streams.vertices,streams.vertex_offset);
@@ -195,6 +196,8 @@ void Painter::record_draws(WGPURenderPassEncoder render, Streams streams, std::u
         const auto p = materials_.select(draw.paint, draw.policy, streams.previous != nullptr);
         if (state.pipeline != p) wgpuRenderPassEncoderSetPipeline(render, state.pipeline = p);
         if (state.material != draw.material) wgpuRenderPassEncoderSetBindGroup(render, 0, state.material = draw.material, 0, nullptr);
+        if (draw.backdrop && state.backdrop!=draw.backdrop)
+            wgpuRenderPassEncoderSetBindGroup(render,1,state.backdrop=draw.backdrop,0,nullptr);
         // Each draw has one instance and no instance-rate buffers. Use its
         // firstInstance to carry the material policy and optional sample
         // fraction without uploads or device extensions.

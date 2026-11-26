@@ -134,6 +134,8 @@ private:
     KeyboardMenuBinding extra_binding(std::span<const std::uint8_t>,ExtraChild child=ExtraChild::none) const;
     KeyboardMenuBinding music_binding(std::span<const std::uint8_t>,bool require_map=true) const;
     void music_observe(Cpu &,std::uint32_t,std::span<const std::uint8_t>);
+    void menu_window_observe(Cpu &,std::uint32_t,std::span<const std::uint8_t>);
+    void framework_menu_observe(Cpu &,std::uint32_t,std::span<const std::uint8_t>);
     ReyvateilBinding reyvateil_binding(std::span<const std::uint8_t>) const;
     void reyvateil_observe(Cpu &,std::uint32_t,std::span<const std::uint8_t>);
     GrathnodeBinding grathnode_binding(std::span<const std::uint8_t>) const;

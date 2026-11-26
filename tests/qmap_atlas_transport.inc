@@ -1,11 +1,20 @@
 #include "ps2/generated.hpp"
 #include "ps2/system.hpp"
+static unsigned flush_helper_count=0,flush_yield=0,flush_dma_count=0;
+static std::vector<std::pair<unsigned,unsigned>> flush_helpers;
 static void test_callee(ps2::Cpu &c,unsigned unit,unsigned entry) {
     // Texture/CLUT upload and the world lighting helper are already represented
     // by the saved GS state. Only the original writer and projection run here.
-    if(!((unit==0x27&&entry==157)||(unit==3&&(entry==92||entry==205))))
+    const bool flush=(unit==0x8f&&(entry==253||entry==132||entry==239)) ||
+                     (unit==0x8b&&entry==123) || (unit==0x11&&entry==69) || (unit==0xe&&entry==163);
+    if(!flush && !((unit==0x27&&entry==157)||(unit==3&&(entry==92||entry==205))))
         throw std::runtime_error("unexpected original writer callee "+std::to_string(unit)+":"+std::to_string(entry));
     c.pc=c.r[31].w[0];
+    if(flush) {
+        flush_helpers.emplace_back(unit,entry);++flush_helper_count;
+        if(unit==0x8f&&entry==239)++flush_dma_count;
+        if(flush_helper_count==flush_yield)c.pc=0xfeed0000;
+    }
 }
 namespace ps2 {
 Options g_options{};
@@ -19,17 +28,21 @@ void slow_ld128(std::uint32_t,Reg128&){std::abort();}
 void slow_st128(std::uint32_t,const Reg128&){std::abort();}
 bool preempt(Cpu&){throw std::runtime_error("unexpected writer preempt");}
 void call(Cpu&,std::uint32_t,unsigned){throw std::runtime_error("unexpected indirect writer callee");}
+void dispatch(Cpu&,std::uint32_t,unsigned){throw std::runtime_error("unexpected cached setup dispatch");}
 }
 using namespace ps2;
 // ACTUAL WRITER
 // ACTUAL ORIGINAL WRITER
+// ACTUAL EMPTY FLUSHES
+// ACTUAL CACHED SETUP
 
 int main(int argc,char **argv){try{
  check(argc==2);
  std::ifstream file(argv[1],std::ios::binary);
  file.read(reinterpret_cast<char*>(g_ram+0x992c78),32);
  file.read(reinterpret_cast<char*>(g_ram+0x4f56e0),20);
- file.read(reinterpret_cast<char*>(g_ram+0x4f4ffc),20);check(bool(file));
+ file.read(reinterpret_cast<char*>(g_ram+0x4f4ffc),20);
+ file.read(reinterpret_cast<char*>(g_ram+0x992a80),48);check(bool(file));
  constexpr unsigned display=0x1000000, bank=0x1010000, data=0x1020000, slot=0x1030000, sp=0x1f00000;
  constexpr auto tex0=0x2005800621312fc0ull;
  constexpr unsigned xs[]={34342,35391,34342,35391}, ys[]={32383,32383,34022,34022}, zs[]={3940,3940,3911,3911};
@@ -52,6 +65,19 @@ int main(int argc,char **argv){try{
     for(unsigned i=0;i<4;++i)c.vu0.vf[20+i].w[i]=0x3f800000;
     return c;
  };
+ for(const auto kind:{50u,51u}) {
+    auto c=seed();
+    constexpr unsigned root=display+128;
+    st32(root+656,1);st32(root+660,1);
+    c.r[5].w[0]=kind;c.r[31].w[0]=0x15f758;
+    std::memset(g_spr,0x75,kScratchpadSize);
+    cached_setup(c,67,0);
+    check(c.pc==0x15f758 && c.r[29].w[0]==sp);
+    check(ld32(display)==bank && !ld32(display+48));
+    check(ld32(root+656)==1 && ld32(root+660)==1);
+    for(const auto b:g_spr)check(b==0x75);
+ }
+ std::cout<<"PASS real cached Qmap type-50/51 setup emits no mandatory GIF prefix\n";
  std::vector<atlas_dma::Cell> admitted;
  static auto *report=&admitted;
  atlas_dma::consumer=[](const gs::State &s,const gs::Vertex *v,int n,atlas_dma::Cell cell){
@@ -92,7 +118,7 @@ int main(int argc,char **argv){try{
  atlas_dma::side_consumer=[](const gs::State &,std::span<const atlas_dma::SideQuad>){};
  for (bool wide : {false,true}) for (bool left : {false,true})
  for (const unsigned rgba : {0x80808080u,0x6090c040u,0x20ff0080u})
- for (const unsigned qwc : {0u,4u}) {
+ for (const unsigned qwc : {0u,4u}) for (unsigned lighting : {0u,1u,2u}) {
     g_options.widescreen=wide;
     constexpr unsigned texture_row=0xadeae0+2025*320;
     const unsigned scratch=kScratchpadBase+unsigned(!left)*8192;
@@ -104,6 +130,15 @@ int main(int argc,char **argv){try{
         st32(display+64,unsigned(!left));st32(display+100,0);
         st16(texture_row+16,1);st64(texture_row+32,0x20058a0621b11000ull);
         st8(data+69,0x21);st8(data+70,0x32);st8(data+71,0x43);st8(data+72,119);
+        st8(data+73,0x50);st8(data+74,0x60);st8(data+75,0x70);st8(data+76,17);
+        constexpr unsigned reference=0x1040000, lights=0xd10de0;
+        st32(0xd10dd0,reference);
+        for(unsigned axis=0;axis<3;++axis) {
+            st32(reference+64+4*axis,0);st32(lights+4*axis,0);st32(lights+32+4*axis,0);
+        }
+        st8(lights+19,lighting==1);st8(lights+51,lighting==2);
+        st8(lights+18,10);st8(lights+50,10);st8(lights+16,80);st8(lights+48,96);
+        st32(0x58eba8,lighting==2 ? 0x13584c : 0);
         for (unsigned i=0;i<4;++i)
             st32(data+12*i,std::bit_cast<unsigned>((int(xs[i])+delta)/16.f));
         return c;
@@ -118,14 +153,124 @@ int main(int argc,char **argv){try{
     check(atlas_dma::sides::pending.count==unsigned(wide));
     if (wide) {
         const auto &q=atlas_dma::sides::pending.quads[0];
-        check(q.offset==qwc*16 && q.fog_color==0x433221 && q.fog==119 && q.rgba==rgba);
+        const unsigned fog_color=lighting==0 ? 0x433221 : lighting==1 ? 0x706050 : 0x8f9faf;
+        const unsigned fog=lighting==0 ? 119 : lighting==1 ? 80 : 96;
+        check(q.offset==qwc*16 && q.fog_color==fog_color && q.fog==fog && q.rgba==rgba);
+        check(ld8(data+76)==17); // native evaluation never runs the mutating light writer
         for (unsigned i=0;i<4;++i) {
             check(q.strip[i].x16==unsigned(int(xs[i])+delta));
             check(q.strip[i].y16==ys[i] && q.strip[i].z==zs[i]);
         }
     }
  }
+ // An entirely classic-culled final tail has no GIF tag at all. Execute both
+ // real final-flush callers, including every SDK wait and the zero-count
+ // branch, after the real projected writer above has retained its geometry.
+ // The old CPU/RAM/call trace remains exact; only an ordered native side list
+ // is added. The controlled renderer boundary observes metadata, not pixels.
+ std::vector<atlas_dma::SideQuad> empty_received;
+ static auto *empty_report=&empty_received;
+ atlas_dma::side_consumer=[](const gs::State &,std::span<const atlas_dma::SideQuad> q){
+    empty_report->insert(empty_report->end(),q.begin(),q.end());
+ };
+ using Flush=void(*)(Cpu &,unsigned,unsigned);
+ const std::array<Flush,2> stock_flushes{flush_original_0,flush_original_1};
+ const std::array<Flush,2> native_flushes{flush_native_0,flush_native_1};
+ unsigned empty_cases=0;
+ for(unsigned mode=0;mode<3;++mode)for(unsigned route=0;route<2;++route)
+ for(unsigned bank_index=0;bank_index<2;++bank_index)for(bool left:{false,true})
+ for(unsigned stop=0;stop<=4;++stop)for(unsigned variant=0;variant<5;++variant) {
+    if(variant==4 && (!stop || stop==4))continue;
+    ++empty_cases;
+    fresh(mode);atlas_dma::reset_epoch();atlas_dma::sides::discard();empty_received.clear();
+    atlas_dma::side_only_publisher=gif::publish_side_only;
+    g_options.widescreen=true;
+    constexpr unsigned texture_row=0xadeae0+2025*320;
+    const unsigned scratch=kScratchpadBase+bank_index*8192;
+    auto c=seed();
+    st32(display,scratch);st32(display+4,scratch);st32(display+48,0);
+    st32(display+64,bank_index);st32(display+100,0);
+    st16(texture_row+16,1);st64(texture_row+32,0x20058a0621b11000ull);
+    st32(texture_row,0x1000);st32(texture_row+4,unsigned((0x20058a0621b11000ull>>37)&0x3fff));
+    st16(texture_row+304,1);st16(texture_row+306,1);
+    for(unsigned i=0;i<4;++i) {
+        st32(data+12*i,std::bit_cast<unsigned>((int(xs[i])+(left?-8500:4000))/16.f));
+        st32(0xc265d0+4*i,(0x4090c0d0u>>(8*i))&255u);
+    }
+    std::memset(g_spr,0x75,kScratchpadSize);
+    writer(c,15,0);
+    check(atlas_dma::sides::pending.count==1 && atlas_dma::sides::pending.quads[0].offset==0);
+    check(ld32(display)==scratch && ld32(display+48)==0);
+    for(const auto b:g_spr)check(b==0x75);
+    const auto expected_quad=atlas_dma::sides::pending.quads[0];
+    const auto source_pending=atlas_dma::sides::pending;
+    check(source_pending.empty_frontier);
+    atlas_dma::sides::discard();
+    if(variant==1)g_options.widescreen=false;
+    if(variant==2)st32(display+100,0xffffffffu);
+    if(variant==3)st32(display,scratch+16); // no longer a coherent empty bank
+    c={};c.r[4].w[0]=display;c.r[28].w[0]=0xa7ea70;c.r[29].w[0]=sp;
+    c.r[31].w[0]=0x123456;c.budget=100000;
+    const auto initial=c;
+    std::array<std::uint8_t,104> initial_display;
+    std::copy_n(g_ram+display,initial_display.size(),initial_display.begin());
+    std::array<std::uint8_t,32> initial_stack;
+    std::copy_n(g_ram+sp-32,initial_stack.size(),initial_stack.begin());
+    constexpr unsigned timer=0xa7ea70-32392;
+    st32(timer,0);
+    const auto run=[&](Flush f) {
+        Cpu current=initial;flush_helper_count=flush_dma_count=0;flush_yield=stop;flush_helpers.clear();
+        std::copy(initial_display.begin(),initial_display.end(),g_ram+display);
+        std::copy(initial_stack.begin(),initial_stack.end(),g_ram+sp-32);
+        unsigned entry=route?0x106b6c:0x106a0c;
+        for(unsigned resumes=0;resumes<3;++resumes) {
+            f(current,entry,0);
+            if(current.pc!=0xfeed0000)break;
+            entry=current.r[31].w[0];flush_yield=0;
+            if(variant==4) {
+                // A real foreign EE GIF state command while the source task
+                // is suspended invalidates only its native-only receipt.
+                const std::array<std::uint64_t,4> foreign{0x1000000000008001,0xe,0x80706050,1};
+                gif::transfer(3,reinterpret_cast<const std::uint8_t*>(foreign.data()),2);
+            }
+            if(entry==0x106a98)break; // the next frame operation is outside this exact slice
+        }
+        return current;
+    };
+    auto original=run(stock_flushes[route]);
+    std::array<std::uint8_t,104> stock_display;
+    std::copy_n(g_ram+display,stock_display.size(),stock_display.begin());
+    std::array<std::uint8_t,32> stock_stack;
+    std::copy_n(g_ram+sp-32,stock_stack.size(),stock_stack.begin());
+    const auto stock_helpers=flush_helpers;
+    check(!flush_dma_count && empty_received.empty());
+    flush(); // settle the original branch's controlled foreign command too
+    atlas_dma::sides::pending=source_pending; // exact producer-state fork for the native branch
+    const auto gs_before=gs::g_state;
+    auto observed=run(native_flushes[route]);
+    check(!std::memcmp(&original,&observed,sizeof observed));
+    check(!std::memcmp(g_ram+display,stock_display.data(),stock_display.size()));
+    check(!std::memcmp(g_ram+sp-32,stock_stack.data(),stock_stack.size()));
+    check(flush_helpers==stock_helpers && !flush_dma_count && !atlas_dma::sides::pending.count);
+    for(const auto b:g_spr)check(b==0x75);
+    flush();
+    check(!std::memcmp(&gs_before,&gs::g_state,sizeof gs_before));
+    if(empty_received.size()!=unsigned(variant==0))
+        throw std::runtime_error("empty final Qmap tail missing/replayed at route="+std::to_string(route)+
+            " queue="+std::to_string(mode)+" bank="+std::to_string(bank_index)+" variant="+std::to_string(variant));
+    if(variant==0) {
+        const auto &q=empty_received[0];
+        check(!std::memcmp(q.strip.data(),expected_quad.strip.data(),sizeof q.strip) &&
+              q.tex0==expected_quad.tex0 && q.offset==0);
+        check(q.rgba==0x4090c0d0u && q.fog_color==expected_quad.fog_color && q.fog==expected_quad.fog);
+    }
+    // Re-entering the same terminal frontier cannot replay a consumed list.
+    run(native_flushes[route]);flush();
+    check(empty_received.size()==unsigned(variant==0));
+ }
+ std::cout<<"PASS "<<empty_cases<<" real empty-tail final flushes; identical CPU/RAM/SDK trace, benign yields retained, foreign GIF yields refused\n";
  g_options.widescreen=false;
+ st32(0x58eba8,0);st8(0xd10de0+19,0);st8(0xd10de0+51,0);
  atlas_dma::sides::discard();
  // Two original tags. Three native side-quads share the frontier of the
  // second, and none may enter the delayed payload or original GS register tape.

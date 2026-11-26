@@ -243,6 +243,28 @@ int main(int argc,char **argv){
     assert(send(page::Command::cancel));g_menu.open=true;service_system_settings();
     assert(!page::snapshot.available && !send(page::Command::begin));g_menu.open=false;
     g_window=nullptr;service_system_settings();assert(!page::snapshot.available);g_window=&window_token;
+    // A restored retired command or a damaged transport ID must not acquire a
+    // new meaning through table indexing, on any ordinary settings page.
+    assert(send(page::Command::begin));
+    for(const auto destination:{page::Command::basic,page::Command::display,page::Command::advanced,
+                               page::Command::audio,page::Command::audio_levels}) {
+        assert(send(destination));
+        const auto draft=g_settings.draft,current=g_settings.current,live=g_live_video;
+        const auto saved=at1_player_settings::read_player(g_settings.path);
+        const auto note=g_settings.note;
+        const int calls=setter_calls;
+        const auto page_bits=std::array{g_system_advanced,g_system_audio,g_system_audio_levels};
+        for(const std::uint32_t id:{34u,36u,0xffffffffu}) {
+            const auto command=static_cast<page::Command>(id);
+            assert(!page::navigation_command(command) && !page::adjustment_command(command));
+            assert(!edit_player_setting(command,1) && !send(command));
+            assert(g_settings.draft==draft && g_settings.current==current && g_live_video==live);
+            assert(at1_player_settings::read_player(g_settings.path)==saved && setter_calls==calls);
+            assert(g_settings.note==note && !g_settings.preview && !g_settings.recovery);
+            assert((std::array{g_system_advanced,g_system_audio,g_system_audio_levels}==page_bits));
+        }
+    }
+    assert(send(page::Command::cancel));
     g_settings.path.clear();assert(send(page::Command::begin));assert(send(page::Command::fps));
     assert(!send(page::Command::apply) && !g_settings.preview && g_live_video.fps==fps_before_close);
     assert(send(page::Command::display));assert(!send(page::Command::render_percent));assert(send(page::Command::cancel));

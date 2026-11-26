@@ -9,9 +9,17 @@
 
 namespace at1::wgpu_scene {
 
-enum class Paint : unsigned { solid, source_over, additive, modulated_add_rgb, subtractive_rgb, count };
+enum class Paint : unsigned { solid, source_over, additive, modulated_add_rgb, subtractive_rgb,
+    coverage_source_over_rgb, source_over_replace_alpha, nonzero_source_over_rgb,
+    surface_source_over, surface_additive, count };
 constexpr bool samples_straight(Paint paint) noexcept {
     return paint==Paint::modulated_add_rgb || paint==Paint::subtractive_rgb;
+}
+constexpr bool reads_backdrop(Paint paint) noexcept {
+    return paint==Paint::coverage_source_over_rgb || paint==Paint::nonzero_source_over_rgb;
+}
+constexpr bool samples_surface(Paint paint) noexcept {
+    return reads_backdrop(paint) || paint==Paint::surface_source_over || paint==Paint::surface_additive;
 }
 enum class NearDepth { small, large };
 enum class Interpolation { disabled, enabled };

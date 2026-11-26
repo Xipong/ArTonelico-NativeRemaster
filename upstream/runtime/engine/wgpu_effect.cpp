@@ -34,7 +34,10 @@ EffectRenderer::~EffectRenderer()=default;
 
 EffectRenderer::Recording::~Recording() {
     for (const auto &p:passes_) {
-        for (const auto &d:p.draws) wgpuBindGroupRelease(d.material);
+        for (const auto &d:p.draws) {
+            wgpuBindGroupRelease(d.material);
+            if (d.backdrop) wgpuBindGroupRelease(d.backdrop);
+        }
         wgpuTextureViewRelease(p.target.depth);
         wgpuTextureViewRelease(p.target.color);
     }
@@ -133,11 +136,19 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
         sizes[i-1]={static_cast<std::uint32_t>(w),static_cast<std::uint32_t>(h)};
     }
     const auto surface_sizes=std::span(sizes).first(source.surfaces.size()-1);
-    if (!s.textures->accepts_surfaces(surface_sizes)) return {};
+    std::array<TextureExtent,TextureResourceManager::max_surfaces+1> snapshot_extents{};
+    for (const auto &pass:source.passes) {
+        const auto *draw=std::get_if<SurfaceDraw>(&pass);
+        if (!draw || !draw->material.uses_surface_coverage()) continue;
+        if (draw->target>=source.surfaces.size()) return {};
+        snapshot_extents[draw->target]=draw->target ? sizes[draw->target-1] : TextureExtent{scene.width,scene.height};
+    }
+    const auto snapshot_sizes=std::span(snapshot_extents).first(source.surfaces.size());
+    if (!s.textures->accepts_surfaces(surface_sizes,snapshot_sizes)) return {};
     std::array<EffectImage,64> materials;
     std::array<std::shared_ptr<ImageMaterial>,64> owned;
     if (!s.own_images(source.images,opacity,materials,owned)) return {};
-    if (!s.textures->prepare_surfaces(surface_sizes)) return {};
+    if (!s.textures->prepare_surfaces(surface_sizes,snapshot_sizes)) return {};
     std::array<EffectTarget,TextureResourceManager::max_surfaces+1> targets;
     targets[0]=scene;
     for (unsigned i=1;i<source.surfaces.size();++i) {
@@ -146,8 +157,21 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
                     surface.extent.height,scene.depth_max};
     }
 
+    std::array<EffectSnapshot,TextureResourceManager::max_surfaces+1> snapshots{};
+    struct Bindings {
+        std::array<WGPUBindGroup,TextureResourceManager::max_surfaces+1> source{};
+        ~Bindings() { for (const auto group:source) if (group) wgpuBindGroupRelease(group); }
+    } bindings;
+    for (std::size_t i=0;i<snapshot_sizes.size();++i) {
+        if (!snapshot_sizes[i].width) continue;
+        const auto *snapshot=s.textures->snapshot(i);
+        if (!snapshot) return {};
+        const auto original=bindings.source[i]=s.painter.create_material(s.device,targets[i].color,false);
+        if (!original) return {};
+        snapshots[i]={snapshot->color,snapshot->depth,snapshot->sampled,original};
+    }
     auto plan=SceneRenderer::compile(source,std::span(targets).first(source.surfaces.size()),
-        std::span(materials).first(source.images.size()),trig);
+        std::span(materials).first(source.images.size()),trig,std::span(snapshots).first(source.surfaces.size()));
     if (!plan) return {};
 
     auto out=std::unique_ptr<Recording>(new Recording);
@@ -160,7 +184,10 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
     for (const auto &batch:out->batches_) {
         wgpuTextureViewAddRef(batch.target.color);
         wgpuTextureViewAddRef(batch.target.depth);
-        for (const auto &d:batch.draws) wgpuBindGroupAddRef(d.material);
+        for (const auto &d:batch.draws) {
+            wgpuBindGroupAddRef(d.material);
+            if (d.backdrop) wgpuBindGroupAddRef(d.backdrop);
+        }
         out->passes_.push_back({batch.target,batch.draws,batch.samples_surface});
     }
     return out;

@@ -84,6 +84,7 @@ TextureResourceManager::TextureResourceManager(const MaterialPipeline &materials
 void TextureResourceManager::reset() noexcept {
     for (auto &entry : cache_) entry = {};
     for (auto &surface : surfaces_) surface.reset();
+    for (auto &snapshot : snapshots_) snapshot.reset();
     cached_bytes_ = age_ = 0;
 }
 
@@ -118,36 +119,50 @@ std::unique_ptr<TextureSurface> TextureResourceManager::make_surface(TextureExte
 }
 
 std::optional<std::uint64_t> TextureResourceManager::surface_bytes(
-        std::span<const TextureExtent> sizes) const noexcept {
-    if (!ready() || sizes.size() > max_surfaces) return {};
-    std::uint64_t bytes = 0;
-    for (const auto &size : sizes) {
-        if (!size.width || !size.height || size.width > max_extent_ || size.height > max_extent_ ||
-            std::uint64_t(size.width)*size.height > (surface_budget-bytes)/8) return {};
-        bytes += 8ull*size.width*size.height;
-    }
+        std::span<const TextureExtent> sizes,std::span<const TextureExtent> snapshots) const noexcept {
+    if (!ready() || sizes.size()>max_surfaces || snapshots.size()>max_surfaces+1) return {};
+    std::uint64_t bytes=0;
+    const auto reserve=[&](TextureExtent size) {
+        const auto pixels=std::uint64_t(size.width)*size.height;
+        if (!size.width || !size.height || size.width>max_extent_ || size.height>max_extent_ ||
+            pixels>(surface_budget-bytes)/8) return false;
+        bytes+=8*pixels;
+        return true;
+    };
+    for (const auto size:sizes) if (!reserve(size)) return {};
+    for (const auto size:snapshots)
+        if ((size.width || size.height) && !reserve(size)) return {};
     return bytes;
 }
 
-bool TextureResourceManager::prepare_surfaces(std::span<const TextureExtent> sizes) {
-    const auto bytes = surface_bytes(sizes);
+bool TextureResourceManager::prepare_surfaces(std::span<const TextureExtent> sizes,
+                                               std::span<const TextureExtent> snapshots) {
+    const auto bytes=surface_bytes(sizes,snapshots);
     if (!bytes) return false;
-    auto spare_bytes = surface_budget-*bytes;
-    for (std::size_t i = sizes.size(); i < surfaces_.size(); ++i) {
-        auto &surface = surfaces_[i];
-        if (!surface) continue;
-        const auto bytes = 8ull*surface->extent.width*surface->extent.height;
-        if (bytes > spare_bytes) surface.reset();
-        else spare_bytes -= bytes;
-    }
-    for (std::size_t i = 0; i < sizes.size(); ++i) {
-        auto &surface = surfaces_[i];
-        const auto size = sizes[i];
-        if (!surface || surface->extent.width != size.width || surface->extent.height != size.height)
-            surface = make_surface(size);
-        if (!surface) return false;
-    }
-    return true;
+    auto spare_bytes=surface_budget-*bytes;
+    const auto trim=[&](auto &cache,std::span<const TextureExtent> active) {
+        for (std::size_t i=0;i<cache.size();++i) {
+            auto &surface=cache[i];
+            if (!surface || (i<active.size() && active[i].width)) continue;
+            const auto footprint=8ull*surface->extent.width*surface->extent.height;
+            if (footprint>spare_bytes) surface.reset();
+            else spare_bytes-=footprint;
+        }
+    };
+    trim(surfaces_,sizes);
+    trim(snapshots_,snapshots);
+    const auto prepare=[&](auto &cache,std::span<const TextureExtent> active) {
+        for (std::size_t i=0;i<active.size();++i) {
+            const auto size=active[i];
+            if (!size.width) continue;
+            auto &surface=cache[i];
+            if (!surface || surface->extent.width!=size.width || surface->extent.height!=size.height)
+                surface=make_surface(size);
+            if (!surface) return false;
+        }
+        return true;
+    };
+    return prepare(surfaces_,sizes) && prepare(snapshots_,snapshots);
 }
 
 std::shared_ptr<ImageMaterial> TextureResourceManager::material(const Image &image,

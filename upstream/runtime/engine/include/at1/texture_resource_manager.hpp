@@ -80,12 +80,17 @@ public:
     // Reserve the whole active attachment set before allocation. Inactive
     // surfaces stay warm only within the remaining budget. Callers retain
     // WGPU views when publishing work beyond the next resource transaction.
-    bool accepts_surfaces(std::span<const TextureExtent> sizes) const noexcept {
-        return surface_bytes(sizes).has_value();
+    bool accepts_surfaces(std::span<const TextureExtent> sizes,
+                          std::span<const TextureExtent> snapshots = {}) const noexcept {
+        return surface_bytes(sizes,snapshots).has_value();
     }
-    bool prepare_surfaces(std::span<const TextureExtent>);
+    bool prepare_surfaces(std::span<const TextureExtent>, std::span<const TextureExtent> snapshots = {});
     const TextureSurface *surface(std::size_t slot) const noexcept {
         return slot < surfaces_.size() ? surfaces_[slot].get() : nullptr;
+    }
+    // A zero extent reserves no snapshot for that destination slot.
+    const TextureSurface *snapshot(std::size_t slot) const noexcept {
+        return slot < snapshots_.size() ? snapshots_[slot].get() : nullptr;
     }
     void reset() noexcept;
 
@@ -98,7 +103,8 @@ private:
     };
     std::shared_ptr<ImageMaterial> material(const effect_author::Image &, TextureExtent,
                                            hse_source::Opacity);
-    std::optional<std::uint64_t> surface_bytes(std::span<const TextureExtent>) const noexcept;
+    std::optional<std::uint64_t> surface_bytes(std::span<const TextureExtent>,
+                                               std::span<const TextureExtent>) const noexcept;
     std::unique_ptr<TextureSurface> make_surface(TextureExtent) const;
     const MaterialPipeline &materials_;
     WGPUDevice device_{};
@@ -106,6 +112,7 @@ private:
     std::uint32_t max_extent_{};
     std::array<CachedImage,max_images> cache_;
     std::array<std::unique_ptr<TextureSurface>,max_surfaces> surfaces_;
+    std::array<std::unique_ptr<TextureSurface>,max_surfaces+1> snapshots_;
     std::uint64_t cached_bytes_{}, age_{};
 };
 

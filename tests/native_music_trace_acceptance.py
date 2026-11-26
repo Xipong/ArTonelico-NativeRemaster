@@ -6,6 +6,7 @@ The fixture supplies controlled CPU/RAM at the already source-bound hook sites.
 """
 from __future__ import annotations
 import argparse
+import ast
 import hashlib
 import json
 import os
@@ -16,7 +17,7 @@ import zipfile
 P = Path(__file__).resolve().parents[1]
 W = P.parents[1]
 R = P / 'upstream/runtime'
-MODES = ('flood', 'variants', 'clock', 'poll-pressure', 'reclaim', 'invalid', 'reset', 'disabled', 'max-json')
+MODES = ('flood', 'variants', 'clock', 'poll-pressure', 'reclaim', 'invalid', 'reset', 'disabled', 'max-json', 'dispatch')
 POLL_PCS = {0x3A7A58, 0x3A7A74, 0x3A7DD8, 0x3A7E0C, 0x3A81A8, 0x3A81C4,
             0x3A9120, 0x3A913C, 0x3A93C0, 0x3A93DC}
 ELF_SHA = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
@@ -67,7 +68,19 @@ def consume(mode, raw):
         assert len(e['time_outputs']) == 2
         for h in e['game_handles'] + [e['argument_handle']]:
             assert len(h['raw_hex']) == (400 if h['readable'] else 0)
-    if mode == 'flood':
+    if mode == 'dispatch':
+        # The guarded instrumentation owns the hook inventory independently
+        # of the C++ observer. Every hooked PC must reach the public trace.
+        source = ast.parse((P / 'tools/instrument_audio_units.py').read_text())
+        hooks = next(ast.literal_eval(node.value) for node in source.body
+                     if isinstance(node, ast.Assign) and any(
+                         isinstance(target, ast.Name) and target.id == 'HOOKS' for target in node.targets))
+        assert {e['pc'] for e in es} == set(hooks)
+        assert t['observed'] == 2 * len(hooks) and t['dropped'] == len(POLL_PCS)
+        assert loss['poll_coalesced'] == len(POLL_PCS)
+        for pc in hooks:
+            assert len(select(t, pc)) == (1 if pc in POLL_PCS else 2)
+    elif mode == 'flood':
         expected = [0x3AA378, 0x3AA4A8, 0x3AA3AC] * 2
         for a, b in [(0x3A96B0, 0x3A96D8), (0x3A8770, 0x3A8798), (0x3A9428, 0x3A9450)]:
             expected += [a, b] * 2

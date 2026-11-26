@@ -60,6 +60,15 @@ class TextureOverrides(unittest.TestCase):
     def test_localization_aliases_share_payload_at_full_cap_without_sharing_identity(self):
         self.run_case('localization-aliases')
 
+    def test_all_override_layers_share_bytes_without_sharing_selected_metadata(self):
+        self.run_case('payload-layers')
+
+    def test_background_arrivals_reuse_pinned_payloads_at_full_budget(self):
+        self.run_case('payload-background')
+
+    def test_payload_eviction_waits_for_every_alias_and_reloads_current_bytes(self):
+        self.run_case('payload-eviction')
+
     def test_corrupt_high_priority_replacement_never_falls_through(self):
         self.run_case('corrupt')
 

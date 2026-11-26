@@ -266,8 +266,22 @@ public:
     void report() const;
 private:
     struct Palette { std::array<std::uint32_t,512> value{}, valid{}; };
+    struct Cached;
+    // Cache residency belongs to immutable bytes, not a filename or layer.
+    // Entry addresses are stable in unordered_map; Cached removes its own
+    // membership before destruction. This index never retains a GPU source.
+    struct Payload {
+        BlockPayload blocks;
+        std::vector<Cached *> users;
+        void reserve_user();
+        bool evictable(std::uint64_t used_through) const;
+        std::uint64_t last_used() const;
+    };
+    using PayloadIndex = std::unordered_multimap<std::uint64_t,std::weak_ptr<Payload>>;
     struct Cached {
         std::shared_ptr<Image> image;
+        std::shared_ptr<Payload> payload;
+        const std::string *key = nullptr;
         std::uint64_t used = 0;
         bool pending = false;
         bool startup_resident = false;
@@ -275,6 +289,13 @@ private:
         // pin pressure, retried when ownership permits admission, without I/O
         // while pressure persists. Neither state certifies GPU residency.
         std::size_t waiting_for_bytes = 0;
+        std::uint64_t waiting_payload_revision = 0;
+        Cached() = default;
+        Cached(const Cached &) = delete;
+        Cached &operator=(const Cached &) = delete;
+        Cached(Cached &&) = delete;
+        Cached &operator=(Cached &&) = delete;
+        ~Cached() { if (payload) std::erase(payload->users,this); }
     };
     struct Intake;
     class Worker;
@@ -315,6 +336,8 @@ private:
     std::vector<Palette> palettes_;
     OverrideResolver overrides_;
     std::unordered_map<std::string,Cached> cache_;
+    PayloadIndex payloads_;
+    std::uint64_t payload_revision_ = 0;
     std::unique_ptr<Worker> worker_;
     std::unordered_map<Request,Memo,RequestHash> memo_;
     std::shared_ptr<const at1::resources::SourceCatalog> source_catalog_;
@@ -334,7 +357,9 @@ private:
     void clear_tracking();
     std::shared_ptr<const Image> lookup_selected(const Request &, std::string *, bool *refused);
     std::shared_ptr<const TextureSnapshot> snapshot_region(const Request &, const TextureRect *, SnapshotStatus *);
-    bool evictable(const Cached &, std::uint64_t used_through) const;
+    static std::shared_ptr<Payload> matching_payload(const PayloadIndex &, const BlockPayload &, std::uint64_t digest);
+    static std::shared_ptr<Payload> retain_payload(PayloadIndex &, const BlockPayload &, std::uint64_t digest);
+    static void attach_payload(Cached &, std::shared_ptr<Payload>, std::shared_ptr<Image>);
     bool can_fit(std::size_t bytes, std::uint64_t used_through = ~std::uint64_t{}) const;
     bool finish_intake(Cached &, const OverrideSource &, Intake);
 };

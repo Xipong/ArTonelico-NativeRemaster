@@ -22,7 +22,11 @@ namespace ps2 {
 std::uint8_t g_ram[kRamSize], g_spr[kScratchpadSize];
 }
 using namespace ps2;
-namespace panel = at1_qmap_atlas::right_panel;
+namespace panel {
+// Historical capture coordinates, never runtime admission constants.
+constexpr unsigned descriptor=0x51d710, record=0x51b444, handle=0x08e5;
+}
+namespace field = at1_qmap_atlas::field_side;
 
 struct Record {
     std::uint32_t sp, display, slot, data, bank, cursor, qwc, xlim, ylim, mask;
@@ -55,31 +59,35 @@ int main(int argc, char **argv) {
         put(0xa77cfc,r.xlim); put(0xa77d00,r.ylim);
         put(r.display,r.cursor); put(r.display+4,r.bank); put(r.display+48,r.qwc);
         put(r.display+64,unsigned(r.bank!=kScratchpadBase));
-        auto p=panel::capture(c,true);
+        // This archived fixture records geometry/material, not the light
+        // globals or PACKED color. Validate its geometry through the shared
+        // source path with neutral shading; dynamic shading has its own oracle.
+        for (unsigned i=0;i<4;++i) put(r.sp+224+4*i,128u);
+        auto p=field::capture(c,true);
         assert(p && "live EE scratch bank must not be tested as main RAM");
-        assert(p->slot==r.slot && p->data==r.data && p->display==r.display && p->qwc==265);
+        assert(p->display==r.display && r.qwc==265);
         constexpr std::uint64_t tex0=0x20058a0621b11000ull;
-        assert(p->bank==r.bank && p->cursor-p->bank==0x1090 && p->tex0==tex0 && p->context==0);
+        assert(p->bank==r.bank && p->quad.offset==0x1090 && p->quad.tex0==tex0 && p->quad.context==0);
         for (unsigned i=0;i<4;++i) {
             const auto *v=r.xyz.data()+i*16;
             const auto *uv=r.flat.data()+48+i*4;
             using atlas_dma::word;
-            assert(p->strip[i].x16==word<unsigned>(v) && p->strip[i].y16==word<unsigned>(v+4) &&
-                   p->strip[i].z==word<unsigned>(v+8) && p->strip[i].u16==word<std::uint16_t>(uv) &&
-                   p->strip[i].v16==word<std::uint16_t>(uv+2));
+            assert(p->quad.strip[i].x16==word<unsigned>(v) && p->quad.strip[i].y16==word<unsigned>(v+4) &&
+                   p->quad.strip[i].z==word<unsigned>(v+8) && p->quad.strip[i].u16==word<std::uint16_t>(uv) &&
+                   p->quad.strip[i].v16==word<std::uint16_t>(uv+2));
         }
-        assert(!panel::capture(c,false));
-        c.r[10].d[0]=1; assert(!panel::capture(c,true)); c.r[10].d[0]=0;
-        c.r[8].d[0]=0; assert(!panel::capture(c,true)); c.r[8].d[0]=1;
+        assert(!field::capture(c,false));
+        c.r[10].d[0]=1; assert(!field::capture(c,true)); c.r[10].d[0]=0;
+        c.r[8].d[0]=0; assert(!field::capture(c,true)); c.r[8].d[0]=1;
         constexpr unsigned row=0xadeae0+panel::handle*320;
-        put(row+32,tex0^(8ull<<20)); assert(!panel::capture(c,true)); // wrong texture lane
-        put(row+32,tex0); assert(panel::capture(c,true));
-        put(r.slot,panel::descriptor+48); assert(!panel::capture(c,true));
+        put(row+32,tex0^(8ull<<20)); assert(!field::capture(c,true)); // wrong texture lane
+        put(row+32,tex0); assert(field::capture(c,true));
+        put(r.slot,panel::descriptor+48); assert(!field::capture(c,true));
         put(r.slot,panel::descriptor);
-        put(r.display,r.cursor+1); assert(!panel::capture(c,true));
-        put(r.display,r.bank-16); assert(!panel::capture(c,true));
-        put(r.display,r.bank+8192+16); assert(!panel::capture(c,true));
-        put(r.display,r.cursor); assert(panel::capture(c,true));
+        put(r.display,r.cursor+1); assert(!field::capture(c,true));
+        put(r.display,r.bank-16); assert(!field::capture(c,true));
+        put(r.display,r.bank+8192+16); assert(!field::capture(c,true));
+        put(r.display,r.cursor); assert(field::capture(c,true));
         assert(atlas_dma::word<unsigned>(g_ram+r.display)==r.cursor &&
                atlas_dma::word<unsigned>(g_ram+r.display+48)==r.qwc);
         for (const auto b:g_spr) assert(b==0xa5);

@@ -22,6 +22,9 @@ SCOPES = {
     'unit_001F.cpp': (
         (0x17f244,0x17f24c,'dab810980ad223bdc886d125042cbe44f0d3c0e233819f05341e9820b91abba4'),
         (0x17f1a0,0x17f1a8,'0730db8a7c495e1765d5d21cde94788fa087eb2d83ba13352a6a5baf29985bf4'),
+        (0x17f15c,0x17f1a0,'b195c9d54b9c7130b298aef3ee133919f01c985ec9fe5955b41f0fa2bf1a2067'),
+        (0x17f1bc,0x17f21c,'dfea571d966c57625fcdbf49bb54f3f47006208f6d2e049d305425b52b0915f2'),
+        (0x17f22c,0x17f23c,'e21d6e1fe24585b45bb7e1bcdde7a1aa0fea2da4732d874f22e219e87f17f9c8'),
     ),
     'unit_0016.cpp': (
         (0x15806c,0x158080,'ad1af958e34aab161e15a493c867d98a4b2c870b347878cf9ecf8fb0d8a4eb50'),
@@ -31,6 +34,11 @@ SCOPES = {
     'unit_0009.cpp': (
         (0x126790,0x126abc,'bda0236474674d590f7e5a086b15211ced4061f95f57ca16814bdfd981027c6d'),
         (0x126abc,0x126edc,'c8b5dfe7acbcf1b760121d96b63689610124c230b7db771de338d0dff973aad4'),
+        (0x127f08,0x127fc8,'12828b748070f657e24d5084f0ba225a6afb77fd95fd5baa07cdeca474f3d1c2'),
+    ),
+    'unit_000A.cpp': (
+        (0x128210,0x1282c0,'e2c94e726bfcb21ed54b111e884a98d6e334501299e47608719d9cb678682f4c'),
+        (0x1285c0,0x128670,'f0169c6cd915babcd8c139e6a3749c43d0c2f76210e03907e42744a8779312ac'),
     ),
     'unit_008F.cpp': ((0x33d8c8,0x33d9d0,'a18bb331d419920c6225b129d1485284c00f1de18aba46e5c51c0587c317cac5'),),
 }
@@ -40,6 +48,22 @@ MODE5_ABI = {
         (0x17abd8,0x17b1dc,'872fadc01dd872a0bee63357f08afc5bc64db8b368b5e6c0731728d6ab6e9c08'),
         (0x17bb2c,0x17bf44,'adb10bfa06c416c275ac36f921dcabda688d61b004ec031f5bfeefcbc5026780'),
         (0x17b454,0x17b6cc,'c404328d012dcf3a5b4bdb2be4b3837a4890140b13954498a82f288441e2f1c7'),
+    ),
+}
+# These read-only author bodies determine the plain/layered call ABI and
+# every source-side write retained after native admission. A matching call
+# site alone cannot authorize retirement after a changed helper.
+PLAIN_ABI = {
+    'unit_001F.cpp': ((0x17e110,0x17e5f0,'d234c8947863c8a61dc67881adaf7323e6d5de849857892311806237e35b36fa'),),
+    'unit_001E.cpp': ((0x1799b0,0x179ea0,'3b7299689779685dbb4f5c4faa74ff783a94a7ccdb19c418844c948878ca7185'),),
+}
+SOURCE_HELPERS = {
+    'unit_0090.cpp': ((0x341f68,0x341f90,'e9ce926a9773f0e8b1129de8af006178aacf51d2309ab6f4b04881bea620a395'),),
+    'unit_00B2.cpp': ((0x3cae98,0x3cb018,'dcbacf097e97fb52f2211cbcd77d1ffaf64bb8d24fb1cff0ca69c394f7710914'),),
+    'unit_00B3.cpp': (
+        (0x3cdec0,0x3ce258,'53e469ff7d547146901c5ec12757b04c88f71a015aad0d8b3af454ed0ed15d03'),
+        (0x3cf198,0x3cf2e8,'04a4c781a4ff9aba349f1a422048bcd23abd71ad8c9a86f0399c06310d0fb25b'),
+        (0x3cfb08,0x3cfc00,'d2e97228b26c993a681e1d71769d418114ad0d39f9b4ac63bc84c8cc1753e28e'),
     ),
 }
 PARTICLE_ABI = (
@@ -62,16 +86,16 @@ INGRESS = '#include "at1_authored_effect_ingress.hpp"\n'
 PARTICLE_INGRESS = '#include "at1_battle_particle_ingress.hpp"\n'
 RESULT = 'at1-authored-effect-instrumentation.json'
 FORMAT = 'at1-authored-effect-source-v1'
-PRODUCTION = 'wave-family'
+PRODUCTION = 'effect-families'
 QUALIFICATION = 'qualification'
 # Shadow and battle particles have independent (unqualified) consumers.
-WAVE_UNITS = {'unit_001F.cpp', 'unit_0016.cpp', 'unit_0009.cpp', 'unit_008F.cpp'}
+EFFECT_UNITS = {'unit_001F.cpp', 'unit_0016.cpp', 'unit_0009.cpp', 'unit_000A.cpp', 'unit_008F.cpp'}
 MODE5_READ_ONLY = 'unit_001E.cpp'
 
 
 def units_for(profile):
     if profile == PRODUCTION:
-        return set(SITES) | WAVE_UNITS
+        return set(SITES) | EFFECT_UNITS
     if profile == QUALIFICATION:
         return set(SITES) | set(SCOPES)
     raise ValueError('unknown authored effect slice: '+str(profile))
@@ -106,10 +130,69 @@ def original_hse(block):
     return block
 
 
+def original_projected_hse(block):
+    # Invert only the established read-only observations at their exact
+    # source labels. Keep them in the emitted code and reject duplicates,
+    # moved hooks, changed arguments or any other predecessor edits.
+    hooks=(
+        (0x127f08,'ps2::at1_scene_capture::sprite_begin(c);'),
+        (0x12820c,'ps2::at1_battle_pointer::notify(c, ps2::at1_battle_pointer::Seam::hse_reserve_a);'),
+        (0x1285c0,'ps2::at1_battle_pointer::notify(c, ps2::at1_battle_pointer::Seam::hse_reserve_b);'),
+        (0x128728,'ps2::at1_scene_capture::sprite_end(c);'),
+        (0x128728,'ps2::at1_battle_pointer::notify(c, ps2::at1_battle_pointer::Seam::body_drawn);'),
+    )
+    for pc,hook in hooks:
+        label=f'\nL_{pc:08X}:\n'
+        block=known_optional(block,label+'    '+hook+'\n',label)
+    for pc in (0x127e40,0x128144,0x1284f8):
+        label=f'\nL_{pc:08X}:\n'
+        if label not in block:
+            continue
+        if block.count(label)!=1:
+            raise ValueError('authored projected-HSE AOT body drift: duplicate source label')
+        prefix,_,tail=block.partition(label)
+        site,next_label,rest=tail.partition('\nL_')
+        # A known PC argument at another branch is still changed source.
+        # Normalize only this label's basic block, leaving misplaced calls
+        # visible to the full-author SHA check below.
+        site=known_optional(site,
+            f'const bool t = c.r[2].d[0] != 0ull && !ps2::at1_widescreen::session().native_sprite_visible(c, 0x{pc:08X}u);',
+            'const bool t = c.r[2].d[0] != 0ull;')
+        block=prefix+label+site+next_label+rest
+    return block
+
+
+def authenticate_projected_hse(name, text):
+    # The author crosses an AOT unit boundary. Bind the whole helper, not
+    # merely the three tag stores. Known source observations and the
+    # widescreen predicate preserve their hooks; original bytes still bind.
+    if name == 'unit_0009.cpp':
+        block=text[text.index('\nL_00127A0C:\n'):text.rindex('\n}\n\n}')+1]
+        pin='3e89529a6d388cf86162deaeefe6efc73be56bb243bf3346a647b7ed6c8da60a'
+    elif name == 'unit_000A.cpp':
+        block=body(text,0x128000,0x1287d8)
+        pin='a54d330419b98c1e575f7972a0767b1c034830ac739de44e8d860c640ab1501a'
+        if digest(body(text,0x128f2c,0x12903c).encode('ascii'))!='abf751b04bfc9b8b3d1da51f0be1152c5d532352430bbe0d6adc8337d4743dc4':
+            raise ValueError('authored projected-HSE AOT body drift: projector')
+    else:
+        return
+    if digest(original_projected_hse(block).encode('ascii'))!=pin:
+        raise ValueError('authored projected-HSE AOT body drift: '+name)
+
+
 def graph_unit(name, text, profile=PRODUCTION):
+    if name in SOURCE_HELPERS:
+        for lo,hi,pin in SOURCE_HELPERS[name]:
+            if digest(body(text,lo,hi).encode('ascii'))!=pin:
+                raise ValueError(f'authored projected-HSE helper AOT body drift at {lo:#x}')
+        return text
+    authenticate_projected_hse(name,text)
     for lo,hi,pin in MODE5_ABI.get(name,()):
         if digest(body(text,lo,hi).encode('ascii'))!=pin:
             raise ValueError(f'authored mode-5 AOT body drift at {lo:#x}')
+    for lo,hi,pin in PLAIN_ABI.get(name,()):
+        if digest(body(text,lo,hi).encode('ascii'))!=pin:
+            raise ValueError(f'authored plain-effect AOT body drift at {lo:#x}')
     if name==MODE5_READ_ONLY:
         return text
     if name=='unit_0001.cpp':
@@ -125,10 +208,13 @@ def graph_unit(name, text, profile=PRODUCTION):
     for lo, hi, pin in SCOPES[name]:
         block = body(text,lo,hi)
         verified = {pin}
-        if name=='unit_0009.cpp':
+        if name=='unit_0009.cpp' and lo in HSE_COMPOSED:
             verified.add(HSE_COMPOSED[lo])
+        original=original_hse(block) if name=='unit_0009.cpp' else block
+        if name in ('unit_0009.cpp','unit_000A.cpp'):
+            original=original_projected_hse(original)
         if digest(block.encode('ascii')) not in verified and not (
-                name=='unit_0009.cpp' and digest(original_hse(block).encode('ascii'))==pin):
+                digest(original.encode('ascii'))==pin):
             raise ValueError(f'authored effect AOT body drift: {name}:{lo:08x}')
         if lo == 0x17f244:
             changed = exact(block,'if (depth < kMaxDepth) unit_001F(c, 160u, depth + 1u);',
@@ -141,6 +227,21 @@ def graph_unit(name, text, profile=PRODUCTION):
                 'ps2::at1_authored_effect_ingress::stage_mode5(c), true, ps2::at1_effect_graph_cut::Author::mode5); '
                 'unit_001F(c, 169u, depth + 1u); '
                 'if (c.pc == 0x0017F1A8u) ps2::at1_effect_graph_cut::finish(c, ps2::at1_effect_graph_cut::Author::mode5); }')
+        elif lo in (0x17f15c,0x17f1bc,0x17f22c):
+            layered=lo==0x17f22c
+            author='layered' if layered else 'plain'
+            unit,slot=('001F',150) if layered else ('001E',210)
+            return_pc=0x17f234 if layered else 0x17f190 if lo==0x17f15c else 0x17f214
+            changed=exact(block,f'if (depth < kMaxDepth) unit_{unit}(c, {slot}u, depth + 1u);',
+                'if (depth < kMaxDepth) { ps2::at1_effect_graph_cut::Scoped effect_cut(c, '
+                f'ps2::at1_authored_effect_ingress::stage_{author}(c), true, ps2::at1_effect_graph_cut::Author::{author}); '
+                f'unit_{unit}(c, {slot}u, depth + 1u); '
+                f'if (c.pc == 0x{return_pc:08X}u) ps2::at1_effect_graph_cut::finish(c, ps2::at1_effect_graph_cut::Author::{author}); }}')
+            # Both recursive execution and return through the central AOT
+            # dispatcher reach the same authenticated completion boundary.
+            anchor=f'\nL_{return_pc:08X}:\n'
+            changed=exact(changed,anchor,anchor+
+                f'    ps2::at1_effect_graph_cut::finish(c, ps2::at1_effect_graph_cut::Author::{author});\n')
         elif lo == 0x15806c:
             store='    st128((c.r[14].w[0]) & ~15u, c.r[15]);\n'
             changed=exact(block,store,store.replace('c.r[15]',
@@ -156,6 +257,10 @@ def graph_unit(name, text, profile=PRODUCTION):
         elif lo == 0x1626e8:
             label='\nL_001626E8:\n'
             changed=exact(block,label,label+'    ps2::at1_battle_particle_ingress::record_rotated(c);\n')
+        elif lo in (0x127f08,0x128210,0x1285c0):
+            store='st64((c.r[13].w[0] + 8u), c.r[15].d[0]);'
+            changed=exact(block,store,store.replace('c.r[15].d[0]',
+                'ps2::at1_effect_graph_cut::projected_hse_regs(c,c.r[15].d[0])'))
         elif lo == 0x33d8c8:
             changed=block
             for offset in (56,72):
@@ -192,12 +297,14 @@ def plan(source, elf, *, profile=PRODUCTION):
         for pc, word in PARTICLE_ELF_WORDS.items():
             if unpack('<I',image.read(pc,4))[0] != word:
                 raise ValueError(f'authored particle ELF word drift at {pc:#x}')
-    # Authenticate the vertical authors, but do not advertise an unchanged
-    # file as an AOT transition. The predecessor inventory binds its bytes.
-    readonly = source / MODE5_READ_ONLY
-    if readonly.is_symlink() or not readonly.is_file():
-        raise ValueError('authored effect AOT unit missing or symlinked: '+MODE5_READ_ONLY)
-    graph_unit(MODE5_READ_ONLY, readonly.read_bytes().decode('ascii'), profile)
+    # Authenticate the source authors and arithmetic helpers without
+    # advertising unchanged files as transitions. The predecessor inventory
+    # retains their complete content identities.
+    for name in (MODE5_READ_ONLY,*SOURCE_HELPERS):
+        readonly=source/name
+        if readonly.is_symlink() or not readonly.is_file():
+            raise ValueError('authored effect AOT unit missing or symlinked: '+name)
+        graph_unit(name,readonly.read_bytes().decode('ascii'),profile)
     files = {}
     for name in sorted(units_for(profile)):
         path=source/name

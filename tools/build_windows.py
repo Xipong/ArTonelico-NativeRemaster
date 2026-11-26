@@ -729,6 +729,7 @@ def valid_texture_label_hooks(record):
         '00118B58': 'unit_0006.cpp', '00116690': 'unit_0005.cpp', '00114A04': 'unit_0005.cpp',
         '001069D0': 'unit_0001.cpp', '001068C0': 'unit_0001.cpp', '00106A90': 'unit_0001.cpp',
         '00106BF4': 'unit_0001.cpp', '00106320': 'unit_0001.cpp',
+        '00106A4C': 'unit_0001.cpp', '00106BAC': 'unit_0001.cpp',
     }
 
 

@@ -2,6 +2,7 @@
 #include "at1_native_ui.hpp"
 #include "at1_text_renderer.hpp"
 #include "at1_story_controls.hpp"
+#include "at1_text_flow.hpp"
 #include "at1_utf8.hpp"
 #ifdef _WIN32
 #include "at1_font_profiles.hpp"
@@ -18,6 +19,7 @@
 #include "ps2/memory.hpp"
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <charconv>
 #include <cstdio>
 #include <cstdlib>
@@ -55,6 +57,11 @@ struct Target {
     std::uint32_t source{},pointer{},blob_offset{};Bytes original,target;
     std::vector<std::uint32_t> ordinary;std::vector<std::string> controls;
     std::uint64_t generation{};unsigned format{};bool external{},live=true,seen{},copy_refusal_logged{};
+    unsigned help_page=~0u;
+};
+struct HelpPage {
+    ::at1::text_flow::Layout layout;
+    std::uint32_t blob_offset{},pointer{};
 };
 struct Scope {
     std::uint32_t sp,object,original,pointer,frame;
@@ -63,6 +70,9 @@ struct Scope {
     bool recipe_heading{};
     std::uint32_t caption_anchor{};
     std::uint16_t caption_cell{};
+    unsigned help_page=~0u;
+    std::uint8_t help_columns{};
+    std::array<std::uint8_t,126> help_layout{};
 };
 // These are native dialogue slots, not a second guest allocation or aliases for
 // their mutable +244 copies. Only the exact producer below may publish a layout.
@@ -85,11 +95,13 @@ struct PickupMessage {
 struct State {
     at1_text::Mode mode=at1_text::Mode::observe_only;bool attempted{},configured{},proportional{};
     std::uint32_t base{},pool_offset{},elf_end{};Bytes blob,font;std::vector<Target> targets;
+    std::bitset<65536> original_glyphs;
     // The AT1UI01 prefix is immutable and keeps its wire order/row indices.
     // External generations reuse slots only in the independent suffix.
     std::vector<IndexedRow> static_sources,static_blob_offsets;
     std::vector<Segment> segments;std::vector<char32_t> glyphs;
     std::vector<std::pair<std::uint16_t,at1_text::NativeGlyphMetrics>> metrics;
+    std::vector<HelpPage> help_pages;
     std::vector<Scope> scopes;
     std::array<CopyBinding,copy_count> copies{};std::uint64_t copy_generation{};
     RecipeMessage recipe,heading;
@@ -103,8 +115,15 @@ char32_t scalar(std::uint16_t pair) {
     return at1_text::translated_glyph_scalar(pair);
 }
 bool original_pair(std::uint16_t p) {
-    for(std::size_t i=0;i+1<state.font.size();i+=2)if(state.font[i]*256u+state.font[i+1]==p)return true;
-    return false;
+    return state.original_glyphs.test(p);
+}
+void index_original_font() {
+    state.original_glyphs.reset();
+    for(std::size_t i=0;i+1<state.font.size();i+=2) {
+        const auto pair=std::uint16_t(state.font[i]*256+state.font[i+1]);
+        require(!scalar(pair),"UI owned/original glyph collision");
+        state.original_glyphs.set(pair);
+    }
 }
 bool hex(std::uint8_t c) { return (c>='0'&&c<='9')||(c>='a'&&c<='f')||(c>='A'&&c<='F'); }
 std::size_t retail_item_literal(std::uint32_t source,std::span<const std::uint8_t> b,std::size_t i) {
@@ -560,6 +579,89 @@ void copied_dialogue(Cpu &c) {
 auto glyph_metric(std::uint16_t pair) {
     return std::find_if(state.metrics.begin(),state.metrics.end(),[=](const auto &m){return m.first==pair;});
 }
+namespace plain_help {
+constexpr unsigned widgets=0x435390, box=widgets+864;
+constexpr unsigned cell=18, gap=4, columns=13;
+// The real type-13 paper is 288x365. Its type-15 text starts at (24,39).
+// Keep twelve pixels inside the paper's right and bottom edges.
+constexpr unsigned width=252*16, height=314*16;
+}
+
+void prepare_help_pages(std::span<const std::uint8_t> elf) {
+    if(!state.proportional)return;
+    require(!state.base && state.help_pages.empty(),"Help layout requires cold immutable UI pool");
+    const auto read=[&](unsigned va) {
+        for(const auto &s:state.segments)
+            if(va>=s.va && std::uint64_t(va)+4<=std::uint64_t(s.va)+s.size)
+                return word(elf,s.off+va-s.va);
+        throw std::runtime_error("Help catalog outside bound ELF segment");
+    };
+    for(const auto [table,topics]:{std::pair{0x891280u,16u},std::pair{0x891780u,73u}})
+    for(unsigned topic=0;topic<topics;++topic)for(unsigned page=0;page<9;++page) {
+        const auto row=table+80*topic+8+8*page,source=read(row);
+        if(!source)break;
+        if((read(row+4)&65535u)!=65535u)continue; // illustrated pages keep their existing owner
+        const auto index=indexed_row(state.static_sources,source);
+        if(index==state.targets.size())continue;
+        auto &t=state.targets[index];
+        if(t.help_page!=~0u || t.format || t.external ||
+           std::any_of(t.controls.begin(),t.controls.end(),[](const auto &tag){return tag!="CR";}))continue;
+        // Only ordinary glyphs and authored CR enter this adapter. Alternate
+        // fonts, inline images and spacing retain the original direct path.
+        std::vector<::at1::text_flow::Token> tokens;
+        bool valid=true;
+        constexpr unsigned d=plain_help::cell*16;
+        for(std::size_t at=0;at+1<t.target.size();) {
+            if(t.target[at]=='C' && t.target[at+1]=='R') {
+                tokens.push_back({unsigned(at),2,0,0,0,0,false,false,true});at+=2;continue;
+            }
+            if(t.target[at]<128){valid=false;break;}
+            const auto pair=std::uint16_t(t.target[at]*256u+t.target[at+1]);
+            const auto ch=scalar(pair);
+            const auto m=glyph_metric(pair);
+            if(ch && m==state.metrics.end()){valid=false;break;}
+            const unsigned advance=m==state.metrics.end()?d:unsigned(m->second.advance)*d/24;
+            const bool space=ch==U' ' || pair==0x8140;
+            const bool close=ch && std::u32string_view(U",.!?:;%)]}>»").find(ch)!=std::u32string_view::npos;
+            const bool open=ch && std::u32string_view(U"([{<«").find(ch)!=std::u32string_view::npos;
+            // Reserve the complete final glyph quad, not just its current ink.
+            tokens.push_back({unsigned(at),2,advance,space?0u:d,1,1,true,space,false,space,close,open});
+            at+=2;
+        }
+        if(!valid)continue;
+        HelpPage result;
+        if(::at1::text_flow::plan(t.target,tokens,plain_help::width,result.layout)!=::at1::text_flow::Error::none ||
+           result.layout.lines*(plain_help::cell+plain_help::gap)*16>plain_help::height)continue;
+        result.blob_offset=unsigned(state.blob.size());
+        state.blob.insert(state.blob.end(),result.layout.bytes.begin(),result.layout.bytes.end());
+        state.blob.resize((state.blob.size()+31)&~std::size_t(15),0);
+        t.help_page=unsigned(state.help_pages.size());state.help_pages.push_back(std::move(result));
+    }
+}
+
+bool plain_help_owner(const Cpu &c,unsigned object) {
+    using namespace plain_help;
+    const auto sp=c.r[29].w[0];
+    if(c.r[31].w[0]!=0x117640 || c.r[21].w[0]!=box || object!=sp+464 || (sp&15u) || !span(sp,2352) ||
+       ld32(sp+2216)!=0x1163f4 || ld32(sp+2256)!=0x11907c || ld32(sp+2272)!=0x11e4e8 ||
+       ld32(sp+2304)!=0x11e430 || ld32(sp+2336)!=0x2ccdf0)return false;
+    const auto owner=ld32(sp+2320);
+    if((owner&3) || !span(owner,9828) || ld32(owner+7424)!=widgets)return false;
+    const unsigned table=ld32(owner+9824),topic=ld16(owner+9816),page=ld16(owner+9818);
+    const auto topics=table==0x891280?16u:table==0x891780?73u:0u;
+    if(topic>=topics || page>=9)return false;
+    const auto row=table+80*topic+8+page*8;
+    return ld16(row+4)==65535 && ld32(row)==ld32(object) && ld32(box+24)==ld32(object) &&
+        ld32(widgets)==0x4111e0 && !ld32(widgets+4) && ld32(widgets+12)==13 && ld32(widgets+16)==288 && ld32(widgets+20)==365 &&
+        ld32(0x56e288)==0x3f800000 && ld32(0x56e28c)==0x3f800000 &&
+        ld32(box)==0xc265b0 && ld16(box+4)==24 && ld16(box+6)==39 && ld32(box+12)==15 &&
+        ld32(box+16)==0x040d && !ld32(box+20) &&
+        ld8(object+4)==16 && !ld16(object+20) && ld16(object+22)==cell*16 && ld16(object+24)==cell*16 &&
+        !ld16(object+26) && ld16(object+28)==gap*16 && ld8(object+30)==columns && ld8(object+31)==255 &&
+        !ld16(object+48) && ld16(object+174)==100 && ld16(object+176)==100 &&
+        ld32(object+8)==c.r[22].w[0]+24*16 && ld32(object+12)==c.r[30].w[0]+39*16;
+}
+
 unsigned proportional_advance(unsigned cell,unsigned scale,unsigned advance) {
     return cell*scale*advance/2400;
 }
@@ -654,6 +756,19 @@ void metric(Cpu &c,std::uint32_t pc) {
         return;
     }
     auto start=ld32(text),current=ld32(context+36);
+    for(const auto &scope:state.scopes)if(scope.object==text && scope.help_page!=~0u) {
+        const auto &page=state.help_pages.at(scope.help_page);
+        require(pc!=0x132c0c && start==page.pointer && equal(start,page.layout.bytes) &&
+                ld16(text+22)==plain_help::cell*16 && ld16(text+24)==plain_help::cell*16 && !ld16(text+26) &&
+                ld16(text+28)==plain_help::gap*16 && ld8(text+30)==255 &&
+                ld16(text+174)==100 && ld16(text+176)==100 && ld16(context+60)==100 &&
+                c.r[15].w[0]==plain_help::cell*16,"Help derived metric scope/geometry drift; terminate session");
+        const auto offset=current-start;
+        const auto at=std::lower_bound(page.layout.offsets.begin(),page.layout.offsets.end(),offset);
+        require(current>=start && at!=page.layout.offsets.end() && *at==offset,
+                "Help derived metric token drift; terminate session");
+        c.r[15].sd[0]=page.layout.advances[at-page.layout.offsets.begin()];++stats.metric_advances;return;
+    }
     const auto apply=[&](const Target &t) {
         require(equal(start,t.target),"published UI/choice buffer drift; terminate session");
         require(current>=start && std::binary_search(t.ordinary.begin(),t.ordinary.end(),current-start),"UI metric token provenance drift; terminate session");
@@ -687,7 +802,13 @@ void end(Cpu &c,std::uint32_t pc) {
     for(std::size_t i=state.scopes.size();i-- > 0;) {
         auto s=state.scopes[i];if(s.frame!=frame || s.sp!=c.r[29].w[0]+frame)continue;
         require(c.r[16].w[0]==s.object && ld32(s.object)==s.pointer,"UI scope object/pointer drift; terminate session");
-        if(s.copy_generation) {
+        if(s.help_page!=~0u) {
+            const auto &page=state.help_pages.at(s.help_page);
+            require(equal(s.pointer,page.layout.bytes) && equal(s.original,state.targets[s.target].original) &&
+                    ld8(s.object+30)==255,"Help derived scope buffer drift; terminate session");
+            st32(s.object,s.original);st8(s.object+30,s.help_columns);
+            for(unsigned at=0;at<s.help_layout.size();++at)st8(s.object+48+at,s.help_layout[at]);
+        } else if(s.copy_generation) {
             auto *b=find_copy(s.object);
             require(b && b->generation==s.copy_generation,"UI copied-dialogue scope generation drift; terminate session");
         } else if(s.recipe_heading) {
@@ -1399,7 +1520,7 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
             auto at=s.off+0x644ef0-s.va;state.font.assign(elf.begin()+at,elf.begin()+at+4558);
         }
         require(state.font.size()==4558,"UI FontList mapping");
-        for(std::size_t i=0;i<state.font.size();i+=2)require(!scalar(std::uint16_t(state.font[i]*256+state.font[i+1])),"UI owned/original glyph collision");
+        index_original_font();
         auto bytes=read(package,package_max_bytes);std::size_t pos=0;
         auto take=[&](std::size_t n) {require(pos<=bytes.size()&&n<=bytes.size()-pos,"truncated UI package");Bytes b(bytes.begin()+pos,bytes.begin()+pos+n);pos+=n;return b;};
         auto u32=[&]() {auto w=word(bytes,pos);pos+=4;return w;};
@@ -1443,12 +1564,13 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
             state.metrics.emplace_back(pair,m);
         }
         if(mode==at1_text::Mode::present) {
+            prepare_help_pages(elf);
             std::string why;
             require(at1_text::reserve_external_text_blob(state.blob,state.pool_offset,why),why.c_str());
         }
         state.configured=true;return true;
     } catch(const std::exception &e) {
-        error=e.what();state.configured=false;state.targets.clear();state.blob.clear();
+        error=e.what();state.configured=false;state.targets.clear();state.blob.clear();state.help_pages.clear();
         state.static_sources.clear();state.static_blob_offsets.clear();return false;
     }
 }
@@ -1466,6 +1588,7 @@ bool publish(std::uint32_t base,std::string &error) {
     }
     state.base=base;
     for(const auto &[offset,row]:state.static_blob_offsets)state.targets[row].pointer=base+offset;
+    for(auto &page:state.help_pages)page.pointer=base+page.blob_offset;
     return true;
 }
 bool wants_buffer(const Cpu &c,std::uint32_t pc) {
@@ -1517,9 +1640,10 @@ bool observe(Cpu &c,std::uint32_t pc) {
     auto i=find_source(ld32(o));if(i==state.targets.size())return false;auto &t=state.targets[i];
     ++stats.matched;t.seen=true;
     if(state.mode!=at1_text::Mode::present || t.format)return false;
-    // Preserve all native styles, N, counters, alignment, CR/IM/SP and outcomes.
-    // Conservative line-array bound; do not authorize an unknown larger domain.
-    if(!binding() || c.r[28].w[0]!=0xa7ea70 || !admission(t,o) || state.scopes.size()>=64) {++stats.refusals;return false;}
+    const bool help=state.proportional && pc==0x13233c && t.help_page<state.help_pages.size() && plain_help_owner(c,o);
+    // Only the authenticated plain Help owner uses its separately bounded
+    // word layout. Other UI keeps the original conservative admission.
+    if(!binding() || c.r[28].w[0]!=0xa7ea70 || (!help && !admission(t,o)) || state.scopes.size()>=64) {++stats.refusals;return false;}
     if(!t.pointer && !t.external) {
         std::string why;
         if(!at1_text::ensure_external_text_blob(c,pc,why)) {++stats.refusals;return false;}
@@ -1529,9 +1653,16 @@ bool observe(Cpu &c,std::uint32_t pc) {
     if(!t.pointer){++stats.refusals;return false;}
     require(equal(t.pointer,t.target),"published UI translation drift; terminate session");
     Scope scope{c.r[29].w[0],o,t.source,t.pointer,pc==0x132af0?2176u:2160u,i};
+    if(help) {
+        const auto &page=state.help_pages[t.help_page];
+        require(page.pointer && equal(page.pointer,page.layout.bytes),"published Help layout drift; terminate session");
+        scope.pointer=page.pointer;scope.help_page=t.help_page;scope.help_columns=ld8(o+30);
+        for(unsigned at=0;at<scope.help_layout.size();++at)scope.help_layout[at]=ld8(o+48+at);
+    }
     if(pc==0x13233c && attack_caption_pass(c,o) && !fit_attack_caption(c,t,scope)) {++stats.refusals;return false;}
     state.scopes.push_back(scope);
-    st32(o,t.pointer);if(pc==0x132af0)++stats.measurements;else ++stats.draws;
+    if(help)st8(o+30,255); // explicit derived CR owns every row boundary
+    st32(o,scope.pointer);if(pc==0x132af0)++stats.measurements;else ++stats.draws;
     return false;
 }
 bool bind_external(std::uint64_t generation,std::uint32_t source,std::span<const std::uint8_t> original,
