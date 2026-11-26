@@ -19,7 +19,10 @@ from instrument_hse_dma_units import shadow_flush
 
 SCOPES = {
     'unit_0001.cpp': (), # terminal ordinary HSE writer DMA (see shadow_flush)
-    'unit_001F.cpp': ((0x17f244,0x17f24c,'dab810980ad223bdc886d125042cbe44f0d3c0e233819f05341e9820b91abba4'),),
+    'unit_001F.cpp': (
+        (0x17f244,0x17f24c,'dab810980ad223bdc886d125042cbe44f0d3c0e233819f05341e9820b91abba4'),
+        (0x17f1a0,0x17f1a8,'0730db8a7c495e1765d5d21cde94788fa087eb2d83ba13352a6a5baf29985bf4'),
+    ),
     'unit_0016.cpp': (
         (0x15806c,0x158080,'ad1af958e34aab161e15a493c867d98a4b2c870b347878cf9ecf8fb0d8a4eb50'),
         (0x15873c,0x15884c,'72e9588c40fd86a0d32ddf895abea2d9e7295eaa2eec2287085a80f7b4d3345b'),
@@ -30,6 +33,14 @@ SCOPES = {
         (0x126abc,0x126edc,'c8b5dfe7acbcf1b760121d96b63689610124c230b7db771de338d0dff973aad4'),
     ),
     'unit_008F.cpp': ((0x33d8c8,0x33d9d0,'a18bb331d419920c6225b129d1485284c00f1de18aba46e5c51c0587c317cac5'),),
+}
+MODE5_ABI = {
+    'unit_001F.cpp': ((0x17ea7c,0x17f050,'ea87191a395b7ecdc1a7844acc4c24e862e5c7fb9c4eabc14c0b7a428204c1d4'),),
+    'unit_001E.cpp': (
+        (0x17abd8,0x17b1dc,'872fadc01dd872a0bee63357f08afc5bc64db8b368b5e6c0731728d6ab6e9c08'),
+        (0x17bb2c,0x17bf44,'adb10bfa06c416c275ac36f921dcabda688d61b004ec031f5bfeefcbc5026780'),
+        (0x17b454,0x17b6cc,'c404328d012dcf3a5b4bdb2be4b3837a4890140b13954498a82f288441e2f1c7'),
+    ),
 }
 PARTICLE_ABI = (
     (0x1622bc,0x162878,'37f4c9f9d6aed9be71fbb271a0693ab5728c7706a3364f5682e15b49e92f0f22'),
@@ -51,10 +62,13 @@ INGRESS = '#include "at1_authored_effect_ingress.hpp"\n'
 PARTICLE_INGRESS = '#include "at1_battle_particle_ingress.hpp"\n'
 RESULT = 'at1-authored-effect-instrumentation.json'
 FORMAT = 'at1-authored-effect-source-v1'
+# Keep the existing receipt selector; the authenticated production wave set
+# now includes vertical mode 5 as well as horizontal mode 17.
 PRODUCTION = 'mode17-wave'
 QUALIFICATION = 'qualification'
 # Shadow and battle particles have independent (unqualified) consumers.
 WAVE_UNITS = {'unit_001F.cpp', 'unit_0016.cpp', 'unit_0009.cpp', 'unit_008F.cpp'}
+MODE5_READ_ONLY = 'unit_001E.cpp'
 
 
 def units_for(profile):
@@ -95,6 +109,11 @@ def original_hse(block):
 
 
 def graph_unit(name, text, profile=PRODUCTION):
+    for lo,hi,pin in MODE5_ABI.get(name,()):
+        if digest(body(text,lo,hi).encode('ascii'))!=pin:
+            raise ValueError(f'authored mode-5 AOT body drift at {lo:#x}')
+    if name==MODE5_READ_ONLY:
+        return text
     if name=='unit_0001.cpp':
         return shadow_flush(text)
     if name=='unit_0018.cpp':
@@ -118,6 +137,11 @@ def graph_unit(name, text, profile=PRODUCTION):
                 'if (depth < kMaxDepth) { ps2::at1_effect_graph_cut::Scoped effect_cut(c, '
                 'ps2::at1_authored_effect_ingress::stage_mode17(c), true); unit_001F(c, 160u, depth + 1u); '
                 'if (c.pc == 0x0017F24Cu) ps2::at1_effect_graph_cut::finish(c); }')
+        elif lo == 0x17f1a0:
+            changed = exact(block,'if (depth < kMaxDepth) unit_001F(c, 169u, depth + 1u);',
+                'if (depth < kMaxDepth) { ps2::at1_effect_graph_cut::Scoped effect_cut(c, '
+                'ps2::at1_authored_effect_ingress::stage_mode5(c), true); unit_001F(c, 169u, depth + 1u); '
+                'if (c.pc == 0x0017F1A8u) ps2::at1_effect_graph_cut::finish(c); }')
         elif lo == 0x15806c:
             store='    st128((c.r[14].w[0]) & ~15u, c.r[15]);\n'
             changed=exact(block,store,store.replace('c.r[15]',
@@ -150,6 +174,8 @@ def graph_unit(name, text, profile=PRODUCTION):
     if name=='unit_001F.cpp':
         text=exact(text,'\nL_0017F24C:\n    c.budget -= 2;\n',
                    '\nL_0017F24C:\n    ps2::at1_effect_graph_cut::finish(c);\n    c.budget -= 2;\n')
+        text=exact(text,'\nL_0017F1A8:\n    c.budget -= 2;\n',
+                   '\nL_0017F1A8:\n    ps2::at1_effect_graph_cut::finish(c);\n    c.budget -= 2;\n')
     if name=='unit_0018.cpp':
         return PARTICLE_INGRESS+text
     if name=='unit_0009.cpp' and profile==QUALIFICATION:
@@ -167,6 +193,12 @@ def plan(source, elf, *, profile=PRODUCTION):
         for pc, word in PARTICLE_ELF_WORDS.items():
             if unpack('<I',image.read(pc,4))[0] != word:
                 raise ValueError(f'authored particle ELF word drift at {pc:#x}')
+    # Authenticate the vertical authors, but do not advertise an unchanged
+    # file as an AOT transition. The predecessor inventory binds its bytes.
+    readonly = source / MODE5_READ_ONLY
+    if readonly.is_symlink() or not readonly.is_file():
+        raise ValueError('authored effect AOT unit missing or symlinked: '+MODE5_READ_ONLY)
+    graph_unit(MODE5_READ_ONLY, readonly.read_bytes().decode('ascii'), profile)
     files = {}
     for name in sorted(units_for(profile)):
         path=source/name

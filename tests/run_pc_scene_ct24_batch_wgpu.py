@@ -4,6 +4,8 @@
 Runs complete gs.wgsl upload/canvas shaders and hwdraw.cpp, using synthetic RGB
 and an independently patterned native attachment. No retail assets or window.
 Missing Vulkan/WGPU or mismatched SDK versions are failures, never skipped.
+With --dialogue-canvases, consume actual edited-dialogue AOT captures instead,
+preserving source positions and checking full 4:3/16:9 scene pixels.
 """
 import argparse
 import ctypes
@@ -27,6 +29,8 @@ def main():
     parser.add_argument('--source-root', type=Path, default=ROOT,
                         help='Production checkout to test; fixtures remain from this checkout.')
     parser.add_argument('--wgpu-library', type=Path, help='Pinned standalone Linux wgpu-native shared library.')
+    parser.add_argument('--dialogue-canvases', type=Path,
+                        help='AT1_DIALOGUE_CANVASES output from test_native_dialogue_recovery.py.')
     args = parser.parse_args()
     source = args.source_root.resolve()
     runtime = source / 'upstream/runtime/runtime'
@@ -52,6 +56,10 @@ def main():
         raise RuntimeError(f'WGPU SDK mismatch: {actual} != {pin}')
     inputs = [gpu / name for name in ('hwdraw.cpp', 'hwdraw.hpp', 'hwdraw.wgsl', 'gs.wgsl')]
     inputs += [runtime / 'src/gs/gs.cpp', ROOT / 'tests/pc_scene_ct24_batch_wgpu.cpp', Path(__file__)]
+    inputs += [ROOT / 'tests/native_dialogue_canvas_wgpu.inc']
+    captures = args.dialogue_canvases.resolve(strict=True) if args.dialogue_canvases else None
+    if captures:
+        inputs.append(captures)
     hashes = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in inputs}
     gs = (runtime / 'src/gs/gs.cpp').read_text()
     tables = gs[gs.index('std::uint32_t g_off32['):gs.index('void raise(std::uint32_t bit)')]
@@ -64,24 +72,33 @@ def main():
     command = [os.environ.get('CXX', 'g++'), '-std=c++20', '-DPS2_GPU', '-O1', '-ffp-contract=off',
                '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-pthread',
                *['-I' + str(p) for p in (work, gpu, runtime / 'src', runtime / 'include',
+                                         source / 'upstream/runtime/engine/include',
                                          source / 'native', source / 'tests/vendor/wgpu-native/include')],
                str(ROOT / 'tests/pc_scene_ct24_batch_wgpu.cpp'), str(library),
                '-Wl,-rpath,' + str(library.parent), '-o', str(binary)]
     report = {'scope': 'Synthetic offscreen production CT24 upload, exact dirty-region batching and native canvas readback; no game/window acceptance.',
               'wgpu_native': pin, 'sha256': hashes, 'cases': [], 'status': 'building', 'command': command}
-    receipt = work / 'ct24-batch-report.json'
+    if captures:
+        report['scope'] = ('Real edited-dialogue AOT canvas captures, production bridge/scene mapping and full shader on Vulkan; '
+                           'controlled EVD/font/target, no GDI or gameplay visual acceptance.')
+    receipt = work / ('dialogue-canvas-report.json' if captures else 'ct24-batch-report.json')
     try:
         subprocess.run(command, check=True, timeout=180)
         env = {key: value for key, value in os.environ.items() if not key.startswith('PS2_')}
         env.setdefault('XDG_RUNTIME_DIR', str(work))
-        for scale, width, height, wide in CASES:
-            proc = subprocess.run([str(binary), str(scale), str(width), str(height), str(int(wide))],
+        cases = ((1, 1280, 960, False), (1, 1920, 1080, True), (1, 1365, 767, True)) if captures else CASES
+        for scale, width, height, wide in cases:
+            command = [str(binary), str(scale), str(width), str(height), str(int(wide))]
+            if captures:
+                command.append(str(captures))
+            proc = subprocess.run(command,
                                   env=env, text=True, capture_output=True, timeout=120)
             print(proc.stdout + proc.stderr, end='', flush=True)
             report['cases'].append({'scale': scale, 'width': width, 'height': height, 'wide': wide,
                                     'exit': proc.returncode, 'stdout': proc.stdout, 'stderr': proc.stderr})
-            if proc.returncode or proc.stdout.count('PASS CT24 batch ') != 10 or 'Validation Error' in proc.stderr:
-                raise RuntimeError('CT24 batch pixel/operation-count regression; see receipt')
+            marker, count = ('PASS editable dialogue ', 3) if captures else ('PASS CT24 batch ', 10)
+            if proc.returncode or proc.stdout.count(marker) != count or 'Validation Error' in proc.stderr:
+                raise RuntimeError('Native canvas pixel/operation-count regression; see receipt')
         if any(hashlib.sha256(Path(path).read_bytes()).hexdigest() != digest for path, digest in hashes.items()):
             raise RuntimeError('A bound source changed during the GPU check; repeat against stable inputs')
         report['status'] = 'passed'

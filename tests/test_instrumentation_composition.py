@@ -336,6 +336,14 @@ def test_current_pipeline_preserves_real_callbacks(composed):
         name: sha(ROOT/name) for name in (*label_sources, 'native/at1_native_ui.hpp')}
     assert receipts['texture_label']['input']['files'] == {
         p.name: sha(p) for p in stages['authored_effect'].iterdir()}
+    # The default build includes both bounded wave owners; authenticated
+    # code generation and late texture-label instrumentation must not drop one.
+    for stage in (stages['authored_effect'], stages['texture_label']):
+        dispatch = (stage/'unit_001F.cpp').read_text()
+        assert dispatch.count('::stage_mode5(c)') == 1
+        assert dispatch.count('::stage_mode17(c)') == 1
+        assert dispatch.count('L_0017F1A8:\n    ps2::at1_effect_graph_cut::finish(c);\n') == 1
+        assert '::at1_hse_pose_cut::' not in (stage/'unit_0009.cpp').read_text()
 
     assert final['unit_0005.cpp'].count('L_00116690:\n' + labels.CENTER_INSERTION) == 1
     assert final['unit_0006.cpp'].count(labels.ENTRY + labels.INSERTION) == 1

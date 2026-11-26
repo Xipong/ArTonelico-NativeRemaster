@@ -1,6 +1,7 @@
-"""Device warmup and first typed recording against native Vulkan (no game assets)."""
+"""Vulkan renderer lifetime and source-bound mode-5 color/depth readbacks."""
 import os
 from pathlib import Path
+import re
 import subprocess
 
 import pytest  # pyright: ignore[reportMissingImports]
@@ -29,3 +30,36 @@ def test_effect_renderer_warmup(tmp_path):
     runtime.mkdir(mode=0o700)
     env = {**os.environ, 'XDG_RUNTIME_DIR': str(runtime), 'XDG_CACHE_HOME': str(tmp_path / 'cache')}
     subprocess.run([binary], check=True, timeout=60, env=env)
+
+
+def test_mode5_retail_recipe_vulkan(tmp_path):
+    """Original AOT author and native HSE/TIM recipe reach real color/depth targets."""
+    sdk_root = os.environ.get('AT1_LINUX_WGPU_ROOT')
+    if not sdk_root:
+        pytest.skip('set AT1_LINUX_WGPU_ROOT for the retail mode-5 Vulkan comparison')
+    from test_effect_recipe import prepare_mode5_retail
+    elf = prepare_mode5_retail(tmp_path)
+    sdk = Path(sdk_root).resolve()
+    library = (sdk / 'lib' / 'libwgpu_native.so').resolve(strict=True)
+    binary = tmp_path / 'mode5-retail-vulkan'
+    subprocess.run([
+        os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')),
+        '-std=c++20', '-O1', '-ffp-contract=off',
+        '-DAT1_RECIPE_RETAIL', '-DAT1_RECIPE_MODE5', '-DAT1_MODE5_WGPU',
+        '-I', ENGINE / 'include', '-I', ENGINE.parent / 'runtime/include',
+        '-I', ROOT / 'tests', '-I', tmp_path, '-I', sdk / 'include',
+        ROOT / 'tests/effect_recipe_cpu.cpp', ROOT / 'tests/effect_mode5_wgpu.cpp',
+        ENGINE.parent / 'runtime/src/at1_native_effect_assets.cpp',
+        *(ENGINE / name for name in ('effect_projection.cpp', 'effect_wave.cpp',
+                                     'wgpu_effect.cpp', 'wgpu_scene.cpp', 'hse_geometry.cpp')),
+        '-Wl,--wrap=wgpuDeviceCreateTexture', '-Wl,--wrap=wgpuDeviceCreateBuffer',
+        f'-Wl,-rpath,{library.parent}', library, '-pthread', '-o', binary,
+    ], check=True, timeout=180)
+    runtime = tmp_path / 'runtime'
+    runtime.mkdir(mode=0o700)
+    env = {**os.environ, 'XDG_RUNTIME_DIR': str(runtime), 'XDG_CACHE_HOME': str(tmp_path / 'cache')}
+    result = subprocess.run([binary, elf], text=True, capture_output=True, timeout=180, env=env)
+    print(result.stdout + result.stderr)
+    assert result.returncode == 0, result.stdout + result.stderr
+    proof = re.search(r'MODE5_VULKAN cases=(\d+) visible=(\d+) rgba_depth_mismatches=0 api_errors=0', result.stdout)
+    assert proof and int(proof[1]) > 0 and int(proof[2]) > 0, result.stdout

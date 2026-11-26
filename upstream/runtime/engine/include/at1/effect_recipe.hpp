@@ -47,13 +47,14 @@ struct Layer {
     float sx{}, sy{};
     std::uint8_t alpha{};
 };
-struct Mode17Input {
+struct WaveInput {
     Actor actor;
     std::int8_t count{};
     std::uint64_t flags{};
     std::uint8_t blend{};
     std::array<Layer,mode17_slots> layers{};
 };
+using Mode17Input = WaveInput;
 
 namespace detail {
 namespace fp = ps2::fp;
@@ -75,12 +76,13 @@ inline float scaled(float a, float b) noexcept {
 // The binding owner has already read and validated the source pointer A+8;
 // actor_bytes is the owned snapshot of that 160-byte HSE template. It must
 // not be a pointer into a deferred packet, nor a copy seized from an AOT stack.
-inline std::optional<Mode17Input> read_mode17(std::span<const std::uint8_t> effect_bytes,
-                                              std::span<const std::uint8_t> actor_bytes) noexcept {
+namespace detail {
+inline std::optional<WaveInput> read_wave(std::span<const std::uint8_t> effect_bytes,
+                                        std::span<const std::uint8_t> actor_bytes, unsigned mode) noexcept {
     using detail::le;
     if (effect_bytes.size()<264 || actor_bytes.size()<160 || !le<std::uint32_t>(effect_bytes,8) ||
-        le<std::uint32_t>(effect_bytes,20)!=17 || !detail::bit(le<std::uint64_t>(effect_bytes,256),8)) return {};
-    Mode17Input in;
+        le<std::uint32_t>(effect_bytes,20)!=mode || !detail::bit(le<std::uint64_t>(effect_bytes,256),8)) return {};
+    WaveInput in;
     in.count=le<std::int8_t>(effect_bytes,44);
     if (in.count>static_cast<int>(mode17_slots)) return {};
     in.flags=le<std::uint64_t>(effect_bytes,256);
@@ -106,6 +108,12 @@ inline std::optional<Mode17Input> read_mode17(std::span<const std::uint8_t> effe
             le<float>(effect_bytes,120+4*i),le<float>(effect_bytes,152+4*i),le<std::uint8_t>(effect_bytes,45+i)};
     }
     return in;
+}
+}
+
+inline std::optional<Mode17Input> read_mode17(std::span<const std::uint8_t> effect_bytes,
+                                            std::span<const std::uint8_t> actor_bytes) noexcept {
+    return detail::read_wave(effect_bytes,actor_bytes,17);
 }
 
 struct HorizontalWave {

@@ -278,9 +278,12 @@ struct Fixture {
     }
 };
 
+#include "native_dialogue_canvas_wgpu.inc"
+
 int run(int argc, char **argv) {
-    check(argc == 5, "usage: ct24-batch SCALE WIDTH HEIGHT WIDE");
+    check(argc == 5 || argc == 6, "usage: ct24-batch SCALE WIDTH HEIGHT WIDE [DIALOGUE_CANVASES]");
     Fixture fixture(std::stoul(argv[1]), std::stoul(argv[2]), std::stoul(argv[3]), std::stoul(argv[4]));
+    if(argc==6) {dialogue_canvases(fixture,argv[5]);return 0;}
     std::vector<Tile> row, column;
     for (unsigned y = 0; y < 448; y += 16) for (unsigned x = 0; x < 640; x += 16) row.push_back({x,y,16,16});
     for (unsigned x = 0; x < 640; x += 16) for (unsigned y = 0; y < 448; y += 16) column.push_back({x,y,16,16});
