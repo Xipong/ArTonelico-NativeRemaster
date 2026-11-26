@@ -2580,26 +2580,44 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
 
     scene_position(command);
     SC.feedback_apron = {}; // the native draw is a color/depth ordering barrier
-    for (auto &p : std::span(paints).first(count)) {
-        const auto si = static_cast<std::uint32_t>(LV.setups.size()/kHwSetup);
-        LV.setups.resize(LV.setups.size()+kHwSetup,0);
-        auto *w = LV.setups.data()+std::size_t(si)*kHwSetup;
-        std::copy(p.quad->setup.begin(),p.quad->setup.end(),w);
-        w[22] = 0; // the only palette source is the ordered CT32 VRAM view
-        w[41] = 128u;
-        w[44] = p.quad->cbp;
-        p.run.first_vertex = static_cast<std::uint32_t>(LV.vertices.size());
-        for (const auto i : {0u,1u,2u,1u,2u,3u}) {
-            const auto &v = p.quad->strip[i];
-            corner(LV.vertices,scene_project_x(v.x),v.y,v.z,p.quad->rgba,float(v.u16),float(v.v16),1.f,float(p.quad->fog),si);
-        }
-        auto &copy = push_op(LOp::Copy,&gen);
-        std::copy_n(p.run.scissor,4,copy.rect);
+    const auto overlaps = [](const Run &a, const Run &b) {
+        const auto &x = a.scissor, &y = b.scissor;
+        return x[0] < y[0]+y[2] && y[0] < x[0]+x[2] &&
+               x[1] < y[1]+y[3] && y[1] < x[1]+x[3];
+    };
+    // Each source-over draw reads its own destination pixel. For disjoint
+    // physical scissors, copy those regions before one render pass; no draw
+    // in that pass can change a later draw's shadow sample or depth. End the
+    // group at the first overlap, never reorder across it or a GIF boundary.
+    for (unsigned first=0; first<count;) {
+        unsigned end=first;
+        do {
+            auto &copy = push_op(LOp::Copy,&gen);
+            std::copy_n(paints[end].run.scissor,4,copy.rect);
+            ++end;
+        } while (end<count && std::none_of(paints.begin()+first,paints.begin()+end,[&](const Paint &p) {
+            return overlaps(p.run,paints[end].run);
+        }));
         auto &draw = push_op(LOp::Draw,&gen);
         draw.src = &gen;
         draw.run_first = static_cast<std::uint32_t>(LV.runs.size());
-        draw.run_count = 1;
-        LV.runs.push_back(std::move(p.run));
+        draw.run_count = end-first;
+        for (; first<end; ++first) {
+            auto &p = paints[first];
+            const auto si = static_cast<std::uint32_t>(LV.setups.size()/kHwSetup);
+            LV.setups.resize(LV.setups.size()+kHwSetup,0);
+            auto *w = LV.setups.data()+std::size_t(si)*kHwSetup;
+            std::copy(p.quad->setup.begin(),p.quad->setup.end(),w);
+            w[22] = 0; // the only palette source is the ordered CT32 VRAM view
+            w[41] = 128u;
+            w[44] = p.quad->cbp;
+            p.run.first_vertex = static_cast<std::uint32_t>(LV.vertices.size());
+            for (const auto i : {0u,1u,2u,1u,2u,3u}) {
+                const auto &v = p.quad->strip[i];
+                corner(LV.vertices,scene_project_x(v.x),v.y,v.z,p.quad->rgba,float(v.u16),float(v.v16),1.f,float(p.quad->fog),si);
+            }
+            LV.runs.push_back(std::move(p.run));
+        }
     }
     return count;
 }

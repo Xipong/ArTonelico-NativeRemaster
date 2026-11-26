@@ -67,6 +67,70 @@ unsigned apron_modulate(unsigned texture,unsigned vertex) {
     }
     return result;
 }
+// Same GPU, same source and target, exact pixel comparison against one
+// original feedback copy and pass per quad. Include a late quad overlapping
+// the first (not second) one so checking only the previous rect cannot pass.
+void apron_feedback_batches(const std::vector<std::uint8_t> &indices,
+                            const std::array<unsigned,256> &palette) {
+    constexpr std::array<std::array<unsigned,3>,3> tops{{{128,202,262},{128,202,152},{128,140,152}}};
+    constexpr std::array<unsigned,3> pass_savings{2,1,0};
+    constexpr std::array<unsigned,3> tints{0x4080a0c0u,0x2080c060u,0x6070a050u};
+    for(unsigned scenario=0;scenario<tops.size();++scenario) {
+        std::vector<unsigned> expected;
+        unsigned baseline_passes=0;
+        for(bool batch:{false,true}) {
+            hw::scene_reset(); hw::scene_extent(aw,ah,640,448,true);
+            const auto live=apron_state(0);
+            apron_solid(live,0,0,640,448,0,bg_rgb,true);
+            apron_solid(live,630,120,92,20,3000,front_rgb);
+            apron_upload(texbp,4,PSMT8H,256,256,indices.data(),indices.size());
+            apron_upload(palbp,1,PSMCT32,16,16,palette.data(),sizeof palette);
+            auto quads=std::array{original,original,original};
+            for(unsigned i=0;i<quads.size();++i) {
+                auto &q=quads[i];
+                q.rgba=tints[i];
+                for(unsigned v=0;v<4;++v) {
+                    q.strip[v].y16=29184+16*(tops[scenario][i]+(v>=2?49:0));
+                    q.strip[v].z=2048;
+                }
+            }
+            const auto before=render_passes;
+            if(batch) draw_qmap_apron(live,quads);
+            else for(const auto &q:quads) draw_qmap_apron(live,{&q,1});
+            apron_solid(live,630,215,115,50,1200,tail_rgb);
+            flush_all();
+            const auto pic=hw::scene_picture({0,10,1,0,0,640,448,0,false,false,43309,false,true,true},true);
+            need(pic.width==aw && pic.height==ah,"feedback batch lost scene selection");
+            auto out=make_buffer(apitch*ah,WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst);
+            hw::scene_position(static_cast<unsigned>(g_commands.size())); hw::scene_seal(out,apitch);
+            submit();
+            const auto passes=render_passes-before;
+            std::vector<unsigned> rgba(apitch*ah/4);
+            need(read_back(out,rgba.size()*4,rgba.data()),"feedback batch readback");
+            wgpuBufferRelease(out);
+            // Readback pitch padding is not part of the rendered image.
+            for(unsigned y=0;y<ah;++y) std::fill_n(rgba.data()+y*apitch/4+aw,apitch/4-aw,0u);
+            if(!batch) {
+                baseline_passes=passes; expected=std::move(rgba);
+                const auto x=unsigned((0.75*655+80)*aw/640), y=unsigned(160.*ah/448);
+                auto color=bg_rgb;
+                for(unsigned i=0;i<quads.size();++i)
+                    if(tops[scenario][i]<160 && 160<tops[scenario][i]+49)
+                        color=apron_blend(color,apron_modulate(early_high,tints[i]));
+                const auto actual=expected[y*apitch/4+x]&0xffffffu;
+                need(color!=bg_rgb && actual==color,"sequential reference did not exercise destination RGB feedback");
+            } else {
+                need(rgba==expected,"grouped feedback changed pixels or source order");
+                if(passes+pass_savings[scenario]!=baseline_passes)
+                    std::cerr<<"scenario="<<scenario<<" passes="<<baseline_passes<<" -> "<<passes
+                             <<" expected savings="<<pass_savings[scenario]<<'\n';
+                need(passes+pass_savings[scenario]==baseline_passes,"disjoint Qmap draws did not share a render pass");
+                std::cout<<"Qmap feedback scenario "<<scenario<<": "<<baseline_passes<<" -> "<<passes
+                         <<" render passes; identical RGBA\n";
+            }
+        }
+    }
+}
 int apron_run() {
     build_tables(); need(init(Mode::primary)&&g_scale==1,"offscreen GPU");
     need(wgpuGetVersion()==0x1d000101,"pinned WGPU");
@@ -229,6 +293,7 @@ int apron_run() {
         std::array<unsigned,512> actual_clut{};
         need(read_back(g_clut,sizeof actual_clut,actual_clut.data()) && actual_clut==canon_clut,"canonical CLUT bytes changed");
     }
+    apron_feedback_batches(indices,early);
     std::cout<<"Qmap native apron: both edges, T8/T8H/T4HL, independent mixed-context admission, source RGBA/fog, "
                 "ordered palettes, modulated alpha/depth, source-over and canonical VRAM isolation\n";
     return 0;
