@@ -466,7 +466,7 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
     const auto make_depth=[&] { return Texture(device,gpu::Painter::depth_format,WGPUTextureUsage_RenderAttachment); };
     const auto c0=make_color(),c1=make_color(),ca=make_color(),cb=make_color(),cc=make_color();
     const auto z0=make_depth(),z1=make_depth(),za=make_depth(),zb=make_depth(),zc=make_depth();
-    const auto bank=[](unsigned generation,const Texture &color,const Texture &depth) {
+    const auto bank=[layout](unsigned generation,const Texture &color,const Texture &depth) {
         return gpu::HeldSceneTarget::retain(layout,generation,color.image,depth.image,999);
     };
     const auto left=bank(1,c0,z0),right=bank(2,c1,z1);
