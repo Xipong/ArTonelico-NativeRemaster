@@ -1,5 +1,6 @@
 // Native PC scene rendering, ordered with canonical GPU graphics commands.
 #include "hwdraw.hpp"
+#include "at1_qmap_material.hpp"
 #ifdef AT1_NATIVE_MODEL_SHADOW
 #include "model_picture_evidence.hpp"
 #endif
@@ -2535,13 +2536,10 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
     const auto right = scene_x_edge(float(SC.logical_w));
     for (const auto &q : quads) {
         const auto &s = q.setup;
-        // Bilinear FST MODULATE/RGBA, fog, A>=64/FB_ONLY, GEQUAL + Z write,
+        // Bilinear FST MODULATE/RGBA, fog, A>=64 with KEEP/FB_ONLY, GEQUAL + Z write,
         // (Cs-Cd)*As+Cd and COLCLAMP, with a private base-level CLUT.
-        const bool size128 = s[13] == 2u && s[15] == (7u|7u<<8);
-        const bool size256 = s[13] == 4u && s[15] == (8u|8u<<8);
-        const bool t8 = s[14] == 0x13u && size128;
-        const bool t8h = s[14] == 0x1bu && (size128 || size256);
-        const bool t4_high = (s[14] == 0x24u || s[14] == 0x2cu) && size256;
+        const auto tex=::at1::qmap_material::texture_view(s[14],s[13],s[15]&255u,s[15]>>8);
+        const bool t8=s[14]==0x13u;
         const unsigned alpha_fail=(s[7]>>4)&3u;
         constexpr unsigned flags = 2u|4u|8u|16u|64u|512u|2048u|8192u|16384u|32768u;
         // The open color/depth pair is authoritative, not the first source
@@ -2553,16 +2551,16 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
             // color nor depth. FB_ONLY needs the original split passes.
             alpha_fail>1 || (s[7]&~(3u<<4)) != (5u | 2u<<8 | 0x44u<<12 | 5u<<24) ||
             s[8] != 64u || s[10] != (639u<<16) ||
-            s[11] != (447u<<16) || s[12] >= 16384 || !(t8 || t8h || t4_high) ||
-            s[16] || s[17] || q.cbp >= 16384u) continue;
+            s[11] != (447u<<16) || !tex.disjoint_vram(s[12],q.cbp) ||
+            s[16] || s[17]) continue;
 
         // The high-lane formats can share CT24 color. Ordinary T8 and every
         // CT32 palette need separate pages. Depth is excluded for all reads.
         // Other writes are ordered by gpu.cpp.
         Rect texture, palette;
-        const auto extent = size128 ? 127u : 255u;
-        texture.add(0,0,extent,extent);
-        palette.add(0,0,t4_high ? 7u : 15u,t4_high ? 1u : 15u);
+        texture.add(0,0,tex.width-1,tex.height-1);
+        const bool small_palette=tex.palette_blocks==1;
+        palette.add(0,0,small_palette ? 7u : 15u,small_palette ? 1u : 15u);
         const auto texture_pages = scene_pages(s[12],s[13],s[14],texture);
         if ((texture_pages & SC.depth_pages).any() || (t8 && (texture_pages & SC.color_pages).any()) ||
             (scene_pages(q.cbp,1,0,palette) & (SC.color_pages|SC.depth_pages)).any()) continue;
@@ -2603,7 +2601,9 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
         // A live CT32 palette can contain alpha > 0x80. Do not assume the
         // archive's alpha bound or clamp the native GS blend to UNORM factors.
         use_gs_source_over(look);
-        if (!pipelines_ok(look,{frame,command,count,0,s[1]})) return 0;
+        // Admission owns the whole shape (including both passes for
+        // FB_ONLY), not other materials in this same source-order batch.
+        if (!pipelines_ok(look,{frame,command,count,0,s[1]})) continue;
         auto &p = paints[count++];
         p.quad = &q;
         p.run.look = look;

@@ -41,6 +41,7 @@ def main():
     subprocess.run([cxx, *objects, '-Wl,--gc-sections,--wrap=wgpuCommandEncoderBeginRenderPass',
                     '-Wl,--wrap=wgpuQueueSubmit,--wrap=wgpuQueueSubmitForIndex',
                     '-Wl,--wrap=wgpuCommandEncoderCopyTextureToTexture,--wrap=wgpuRenderPassEncoderDraw,--wrap=_Znwm',
+                    '-Wl,--wrap=wgpuDeviceCreateRenderPipeline',
                     '-pthread',
                     str(lib), '-Wl,-rpath,' + str(lib.parent), '-o', binary], check=True, timeout=120)
     env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
@@ -49,10 +50,11 @@ def main():
     env.pop('AT1_MODEL_MOTION_SHADOW', None)
     if args.authored_suffix:
         env['AT1_MODEL_MOTION_SHADOW'] = '1'
-    run = subprocess.run([binary, args.resolution], env=env, capture_output=True, text=True, timeout=120)
-    if run.returncode or 'Validation Error' in run.stderr:
-        raise RuntimeError(f'offscreen Qmap apron exit {run.returncode}\n{run.stderr}')
-    print(run.stdout, end='', flush=True)
+    for case in (args.resolution, 'pipeline-refusal'):
+        run = subprocess.run([binary, case], env=env, capture_output=True, text=True, timeout=120)
+        if run.returncode or 'Validation Error' in run.stderr:
+            raise RuntimeError(f'offscreen Qmap apron {case} exit {run.returncode}\n{run.stderr}')
+        print(run.stdout, end='', flush=True)
 
 
 if __name__ == '__main__':

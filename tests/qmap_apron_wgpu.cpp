@@ -9,6 +9,8 @@
 
 namespace {
 unsigned apron_copies{}, apron_draws{};
+bool refuse_depth_pipeline{};
+unsigned refused_depth_pipelines{};
 std::uint64_t apron_copy_pixels{};
 thread_local bool count_recording_allocations{};
 thread_local std::size_t byte_allocations{};
@@ -36,6 +38,17 @@ extern "C" void __wrap_wgpuRenderPassEncoderDraw(WGPURenderPassEncoder encoder,s
     std::uint32_t instances,std::uint32_t first,std::uint32_t instance) {
     ++apron_draws;
     __real_wgpuRenderPassEncoderDraw(encoder,vertices,instances,first,instance);
+}
+
+extern "C" WGPURenderPipeline __real_wgpuDeviceCreateRenderPipeline(WGPUDevice,const WGPURenderPipelineDescriptor *);
+extern "C" WGPURenderPipeline __wrap_wgpuDeviceCreateRenderPipeline(WGPUDevice device,
+        const WGPURenderPipelineDescriptor *desc) {
+    if (refuse_depth_pipeline && desc && desc->fragment && desc->fragment->targetCount==1 &&
+        !desc->fragment->targets[0].writeMask) {
+        ++refused_depth_pipelines;
+        return nullptr;
+    }
+    return __real_wgpuDeviceCreateRenderPipeline(device,desc);
 }
 
 namespace ps2::gs::gpu {
@@ -318,11 +331,49 @@ void author_suffix_regression() {
 }
 #endif
 
-int apron_run(unsigned aw, unsigned ah) {
+void apron_pipeline_refusal(unsigned w,unsigned h) {
+    const unsigned pitch=(w*4+255)&~255u;
+    const std::vector<std::uint8_t> indices(256*256,141);
+    const auto palette=apron_palette(early_high,early_low);
+    for (bool failed_first:{true,false}) {
+        hw::scene_reset();hw::scene_extent(w,h,640,448,true);
+        const auto state=apron_state(0);
+        apron_upload(texbp,4,PSMT8H,256,256,indices.data(),indices.size());
+        apron_upload(palbp,1,PSMCT32,16,16,palette.data(),sizeof palette);
+        apron_solid(state,0,0,640,448,0,bg_rgb,true);
+        apron_solid(state,10,10,30,30,2000,front_rgb);
+        flush_all();submit();
+        auto contexts=state;
+        contexts.ctx[1]=contexts.ctx[0];
+        contexts.ctx[1].test&=~0x3000u; // KEEP does not need the failed depth-only pipeline.
+        auto keep=original;
+        keep.context=1;
+        const auto quads=failed_first?std::array{original,keep}:std::array{keep,original};
+        refuse_depth_pipeline=true;
+        draw_qmap_apron(contexts,quads);
+        refuse_depth_pipeline=false;
+        need(refused_depth_pipelines==1,"fault injection did not hit the Qmap split pipeline");
+        const auto picture=hw::scene_picture({0,10,1,0,0,640,448,0,false,false,43401,false,true,true},true);
+        need(picture.width==w,"no qmap scanout during pipeline refusal");
+        const auto output=make_buffer(std::uint64_t(pitch)*h,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
+        hw::scene_position(static_cast<unsigned>(g_commands.size()));
+        hw::scene_seal(output,pitch);submit();
+        std::vector<unsigned> pixels(std::size_t(pitch/4)*h);
+        need(read_replay_buffer(output,pixels.size()*4,pixels.data()),"pipeline failure fixture readback");
+        wgpuBufferRelease(output);
+        const auto x=unsigned((0.75f*655.f+80.f)*w/640.f),y=unsigned(185.f*h/448.f);
+        need((pixels[y*pitch/4+x]&0xffffffu)==apron_blend(bg_rgb,early_high),
+             "pipeline refusal discarded the valid neighboring layer");
+    }
+    std::cout<<"Qmap: failed split pipeline didn't drop a valid neighboring cutout in either order\n";
+}
+
+int apron_run(unsigned aw, unsigned ah, bool pipeline_failure_only=false) {
     build_tables(); need(init(Mode::primary)&&g_scale==1,"offscreen GPU");
     need(wgpuGetVersion()==0x1d000101,"pinned WGPU");
     hw::Context ctx{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kGsShader};
     need(hw::scene_init(ctx),"production scene pipelines"); g_pc_scene=true;
+    if (pipeline_failure_only) { apron_pipeline_refusal(aw,ah); return 0; }
     std::array<unsigned,512> canon_clut; canon_clut.fill(0x807a0d55u);
     wgpuQueueWriteBuffer(g_queue,g_clut,0,canon_clut.data(),sizeof canon_clut);
     const auto late=apron_palette(0x800060feu,0x80e03008u), early=apron_palette(early_high,early_low);
@@ -331,13 +382,13 @@ int apron_run(unsigned aw, unsigned ah) {
     enum Variant {Off, On, BadTexFirst, BadTexLast, WrongFrameFirst, WrongFrameLast,
                   WrongDepthFirst, WrongDepthLast, Tint, TintFog, TintLowAlpha, AlphaKeep,
                   OffBank1, OnBank1, WrongPair, PaletteAlias, DepthAlias,
-                  Left, LeftT8H128, LeftT4HL, LeftT4HH, LeftT8, LeftT8ColorAlias, Classic, NoOpen};
+                  Left, LeftT8H128, LeftT4HL, LeftT4HH, LeftTallT8H, LeftWideT8H, LeftWrongStride, LeftT8, LeftT8ColorAlias, Classic, NoOpen};
     constexpr unsigned left_fog=120, left_fog_color=0x395e21;
     std::vector<unsigned> canonical(kMemorySize/4), reference(canonical.size());
     for(auto variant:{Off,On,BadTexFirst,BadTexLast,WrongFrameFirst,WrongFrameLast,
                       WrongDepthFirst,WrongDepthLast,Tint,TintFog,TintLowAlpha,AlphaKeep,
                       OffBank1,OnBank1,WrongPair,PaletteAlias,DepthAlias,
-                      Left,LeftT8H128,LeftT4HL,LeftT4HH,LeftT8,LeftT8ColorAlias,Classic,NoOpen}) {
+                      Left,LeftT8H128,LeftT4HL,LeftT4HH,LeftTallT8H,LeftWideT8H,LeftWrongStride,LeftT8,LeftT8ColorAlias,Classic,NoOpen}) {
         const bool left = variant>=Left && variant<=LeftT8ColorAlias;
         const bool mixed = variant>=BadTexFirst && variant<=WrongDepthLast;
         const bool tinted = variant>=Tint && variant<=TintLowAlpha;
@@ -383,6 +434,19 @@ int apron_run(unsigned aw, unsigned ah) {
                 std::vector<std::uint8_t> samples(128*128,141);
                 apron_upload(0x1800,2,psm,128,128,samples.data(),samples.size());
                 if(variant==LeftT8ColorAlias) q.tex0&=~0x3fffull;
+            }
+            if(variant>=LeftTallT8H && variant<=LeftWrongStride) {
+                const bool tall=variant!=LeftWideT8H;
+                const unsigned w=tall?128:256, h=tall?256:128;
+                const unsigned u=tall?112:202, v=tall?202:112;
+                q.tex0=(original.tex0&~0x3ffffffffull)|0x1800u|(std::uint64_t(w/64)<<14)|
+                    (std::uint64_t(PSMT8H)<<20)|(std::uint64_t(tall?7:8)<<26)|(std::uint64_t(tall?8:7)<<30);
+                if(variant==LeftWrongStride) q.tex0^=1ull<<14;
+                std::vector<std::uint8_t> samples(std::size_t(w)*h,27);
+                for(unsigned y=v-2;y<=v+2;++y)
+                    std::fill_n(samples.begin()+y*w+u-2,5,141);
+                apron_upload(0x1800,w/64,PSMT8H,w,h,samples.data(),samples.size());
+                for(auto &corner:q.strip) {corner.u16=u*16+8; corner.v16=v*16+8;}
             }
             if(variant==LeftT4HL || variant==LeftT4HH) {
                 const auto fmt=variant==LeftT4HH?PSMT4HH:PSMT4HL;
@@ -447,7 +511,7 @@ int apron_run(unsigned aw, unsigned ah) {
             if(left) {
                 const auto fill = (variant==LeftT4HL || variant==LeftT4HH) ? apron_blend(bg_rgb,early_high,left_fog,left_fog_color)
                                                     : apron_blend(bg_rgb,early_high);
-                pixel(-56,185,variant==LeftT8ColorAlias?bg_rgb:fill,"left native draw and source material/fog");
+                pixel(-56,185,variant==LeftT8ColorAlias || variant==LeftWrongStride ? bg_rgb : fill,"left native draw and source material/fog");
                 pixel(0,185,bg_rgb,"left apron crossed the classic edge");
                 pixel(-96,185,bg_rgb,"left apron painted outside its geometry");
             }
@@ -516,6 +580,8 @@ int apron_run(unsigned aw, unsigned ah) {
 }
 
 int main(int argc,char **argv) try {
+    if(argc==2 && std::string_view(argv[1])=="pipeline-refusal")
+        return ps2::gs::gpu::apron_run(1281,721,true);
     if(argc==1 || (argc==2 && std::string_view(argv[1])=="1281x721"))
         return ps2::gs::gpu::apron_run(1281,721);
     if(argc==2 && std::string_view(argv[1])=="1280x720")
