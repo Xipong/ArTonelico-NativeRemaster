@@ -2,7 +2,7 @@
 
 #include "effect_author.hpp"
 #include "effect_projection.hpp"
-#include "effect_wave_modes.hpp"
+#include "effect_modes.hpp"
 #include "../../../runtime/include/ps2/fpu.hpp" // pure EE arithmetic; no guest state
 
 #include <algorithm>
@@ -42,6 +42,7 @@ struct Actor {
     std::uint32_t flags{};
     SourceMaterial material;
     std::uint8_t color_mask{};
+    std::int16_t pivot_x{},pivot_y{}; // projected HSE rotation pivot, actor +134/+136
 };
 struct Layer {
     std::int32_t phase{}, amplitude{};
@@ -82,7 +83,8 @@ inline float scaled(float a, float b) noexcept {
 namespace detail {
 inline std::optional<WaveInput> read_wave(std::span<const std::uint8_t> effect_bytes,
                                           std::span<const std::uint8_t> actor_bytes,
-                                          std::uint32_t expected_mode) noexcept {
+                                          std::uint32_t expected_mode,
+                                          bool bounded_layers=true) noexcept {
     using detail::le;
     if (effect_bytes.size()<264 || actor_bytes.size()<160 || !le<std::uint32_t>(effect_bytes,8) ||
         le<std::uint32_t>(effect_bytes,20)!=expected_mode ||
@@ -91,7 +93,7 @@ inline std::optional<WaveInput> read_wave(std::span<const std::uint8_t> effect_b
     in.mode=le<std::uint32_t>(effect_bytes,20);
     in.subtype=le<std::uint32_t>(effect_bytes,24);
     in.count=le<std::int8_t>(effect_bytes,44);
-    if (in.count>static_cast<int>(mode17_slots)) return {};
+    if (bounded_layers && in.count>static_cast<int>(mode17_slots)) return {};
     in.flags=le<std::uint64_t>(effect_bytes,256);
     in.blend=le<std::uint8_t>(effect_bytes,40);
     auto &a=in.actor;
@@ -107,6 +109,8 @@ inline std::optional<WaveInput> read_wave(std::span<const std::uint8_t> effect_b
     a.material.alpha_test=le<std::uint8_t>(actor_bytes,130);
     a.material.blend=le<std::uint8_t>(actor_bytes,131);
     a.rotation=le<std::int16_t>(actor_bytes,132);
+    a.pivot_x=le<std::int16_t>(actor_bytes,134);
+    a.pivot_y=le<std::int16_t>(actor_bytes,136);
     a.sx=le<float>(actor_bytes,140);
     a.sy=le<float>(actor_bytes,144);
     a.flags=le<std::uint32_t>(actor_bytes,148);
@@ -237,6 +241,12 @@ struct Source {
     void *resources{};
     std::optional<hse_source::Pose> (*pose)(void *, const Actor &){};
     std::shared_ptr<const hse_source::IndexedImage> (*image)(void *, std::uint16_t){};
+    struct HseProjection {
+        effect_projection::Matrix matrix; // source context +208, before per-actor scale
+        bool sprites{}; // context +1156 selects two-corner axis parts
+    };
+    std::optional<HseProjection> hse_projection{};
+    std::optional<model::Scissor> inherited_scissor{}; // direct HSE bypasses the helper's scissor setup
 };
 
 using effect_projection::ProjectionBatch;

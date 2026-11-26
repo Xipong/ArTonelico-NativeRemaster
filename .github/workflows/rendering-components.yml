@@ -153,6 +153,27 @@ jobs:
             tests/test_native_hd.py::NativeHD::test_gpu_residency_does_not_pin_cpu_cache_or_reuse_expired_identity \
             --junitxml="$RUNNER_TEMP/native-hd-alias.xml"
           python tests/run_native_blit_linux.py --out "$RUNNER_TEMP/native-blit"
+      - name: Generate authenticated source for effect pixel comparisons
+        run: |
+          python -B - <<'PY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, 'tests')
+          from run_portable import ROOT, generate_aot
+          output = Path(os.environ['RUNNER_TEMP']) / 'at1-effect-source'
+          result = generate_aot(output, '/usr/bin/clang++-18', ROOT / 'game-data/boot.elf')
+          assert result['status'] == 'passed', result
+          with open(os.environ['GITHUB_ENV'], 'a') as stream:
+              stream.write('AT1_ELF=' + str(ROOT / 'game-data/boot.elf') + '\n')
+              stream.write('AT1_SYSTEM_MENU_GENERATED=' + str(output / 'generated-raw') + '\n')
+              stream.write('AT1_EFFECT_TRACE_CXX=/usr/bin/clang++-18\n')
+          PY
+      - name: Compare native effects and coverage with source and pixel oracles
+        run: |
+          python -m pytest -q tests/test_effect_renderer_wgpu.py \
+            tests/test_surface_compositor_wgpu.py \
+            tests/test_effect_wave_family_wgpu.py tests/test_effect_plain_family_wgpu.py \
+            --junitxml="$RUNNER_TEMP/native-effect-gpu.xml"
       - name: Preserve native GPU results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -160,6 +181,7 @@ jobs:
           name: native-gpu-${{ github.sha }}
           path: |
             ${{ runner.temp }}/native-gpu.xml
+            ${{ runner.temp }}/native-effect-gpu.xml
             ${{ runner.temp }}/native-hd-alias.xml
             ${{ runner.temp }}/native-blit/report.json
           if-no-files-found: warn
@@ -188,6 +210,7 @@ jobs:
             --suite test_native_slice_pipeline.py --suite test_resource_archive_hook_count.py \
             --suite test_native_decor_quad.py --suite test_qmap_atlas_transport.py \
             --suite test_native_dialogue_recovery.py --suite test_effect_recipe.py --suite test_effect_projection.py \
+            --suite test_effect_plain_plan.py --suite test_effect_projected_hse.py \
             --suite test_hse_effect_inventory.py \
             --suite test_instrument_authored_effect.py --suite test_effect_source_trace.py \
             --output "$RUNNER_TEMP/at1-native-aot"
