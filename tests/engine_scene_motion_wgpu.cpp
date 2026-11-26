@@ -442,7 +442,7 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
     namespace author=at1::effect_author;
     constexpr gpu::PoseTarget layout{7,width,height};
     constexpr std::int64_t t0=20'000'000, span=16'666'667;
-    constexpr std::array<std::int64_t,4> offsets{4'166'667,8'333'333,12'500'000,span};
+    constexpr std::array<std::int64_t,4> offsets{4'166'667,8'333'334,12'500'000,span};
     constexpr std::array ids{gpu::AuthoredPart{1,1},gpu::AuthoredPart{2,1}};
     constexpr at1::hse_source::Opacity opacity{0,255,255};
     gpu::EffectRenderer renderer;
@@ -494,14 +494,18 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
     const gpu::MotionSource a{1,t0,record_source(left,l),left};
     const gpu::MotionSource b{2,t0+span,record_source(right,r),right};
     gpu::AuthoredMotion motion(device);
+    assert(!motion.plan_deadlines(240,t0).front().ordinal);
     assert(motion.publish(a,renderer,{1,1,t0,layout,ids,gpu::TargetCoverage::complete},l,opacity));
+    assert(!motion.plan_deadlines(240,t0).front().ordinal);
     assert(motion.publish(b,renderer,{2,1,t0+span,layout,ids,gpu::TargetCoverage::complete},r,opacity));
     wgpuDevicePoll(device,true,&b.sealed.index);
     auto completed=b.sealed;
     gpu::MotionRecording previous;
-    for (unsigned i=0;i<3;++i) {
-        const auto deadline=t0+offsets[i], expires=t0+offsets[i+1];
-        gpu::MotionSlot slot{&b,completed,1,t0,deadline,deadline,expires,true,i+1};
+    const auto plan=motion.plan_deadlines(240,t0);
+    for (unsigned i=0;i<plan.size();++i) {
+        const auto [deadline,expires,ordinal]=plan[i];
+        assert(deadline==t0+offsets[i] && expires==t0+offsets[i+1] && ordinal==i+1);
+        gpu::MotionSlot slot{&b,completed,1,t0,deadline,deadline,expires,true,ordinal};
         const auto enc=wgpuDeviceCreateCommandEncoder(device,nullptr);assert(enc);
         auto bad=slot; bad.spare=false;
         assert(!motion.try_record(bad,renderer,enc,banks[i]));

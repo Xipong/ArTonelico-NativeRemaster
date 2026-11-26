@@ -338,6 +338,11 @@ ScenePlayback::SourceTicket AuthoredMotion::publish(const MotionSource &source, 
     return ticket;
 }
 
+scene_motion::DeadlinePlan AuthoredMotion::plan_deadlines(int hz, std::int64_t phase_ns) const noexcept {
+    if (!playback_.pair_ || !left_.target || !right_.target) return {};
+    return scene_motion::plan_deadlines(hz,phase_ns,left_.deadline_ns,right_.deadline_ns);
+}
+
 bool AuthoredMotion::window_valid(const MotionSlot &slot, bool prepare) const noexcept {
     if (!slot.ordinal || slot.ordinal>slots_.size() || !slot.spare ||
         !playback_.pair_ || !left_.target || !slot.held || *slot.held!=right_ ||

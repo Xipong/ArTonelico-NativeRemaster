@@ -223,6 +223,10 @@ public:
     [[nodiscard]] ScenePlayback::SourceTicket publish(const MotionSource &, const EffectRenderer &,
         const AuthoredPose &, const effect_author::Group &, hse_source::Opacity);
 
+    // Presenter's clock proposes windows on the sealed pair's host deadlines.
+    // A plan is not a reservation; the owner still supplies live MotionSlots
+    // and must fall back to the canonical source when an opportunity is lost.
+    [[nodiscard]] scene_motion::DeadlinePlan plan_deadlines(int hz, std::int64_t phase_ns) const noexcept;
     // Caller owns a disjoint optional encoder and an exclusive, preallocated
     // output bank. Keep that bank exclusive through the optional submission
     // and any downstream consumer, even if the qualification is retired.
