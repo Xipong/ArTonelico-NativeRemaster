@@ -22,7 +22,7 @@ bool opened = true, missing = false, fail_read = false, fail_core = false;
 bool fail_ui = false, fail_name = false, ui_ready = false;
 int searches = 0, reads = 0, supports_calls = 0, source_calls = 0;
 int ui_calls = 0;
-int name_calls = 0;
+int name_calls = 0, dialogue_font_calls = 0;
 std::vector<std::string> stages;
 const std::uint8_t *actual_elf = nullptr;
 std::filesystem::path expected_font;
@@ -127,6 +127,12 @@ bool configure(const std::filesystem::path &package, std::span<const std::uint8_
 }
 
 namespace ps2::at1_ui_text {
+void set_dialogue_font(const at1_text::NativeFontConfig &font) {
+    ++dialogue_font_calls;
+    stages.push_back("dialogue-font");
+    check(expected_mode == Mode::present, "observe-only session changed the dialogue font");
+    check_common(ps2::os::path("/fixture/перевод/opening.at1ru"), expected_mode, font);
+}
 bool configure(const std::filesystem::path &package, std::span<const std::uint8_t> elf,
                at1_text::Mode mode, const at1_text::NativeFontConfig &font, std::string &error) {
     ++ui_calls; stages.push_back("ui"); check_ui_profile(package, mode, font);
@@ -233,11 +239,14 @@ int main(int argc, char **argv) {
         const bool reached_names = reached_ui && !fail_ui;
         check(ui_calls == reached_ui, "UI opt-in dispatch not isolated");
         check(name_calls == reached_names, "name opt-in dispatch not isolated");
+        const bool reached_dialogue = name != "inert" && expected && expected_mode == Mode::present;
+        check(dialogue_font_calls == reached_dialogue, "dialogue profile not installed exactly once after successful present bootstrap");
         std::vector<std::string> expected_stages;
         if (source_calls) expected_stages.push_back("core");
         if (reached_ui) expected_stages.push_back("ui");
         if (reached_names) expected_stages.push_back("names");
-        check(stages == expected_stages, "core/UI/name order changed or retried");
+        if (reached_dialogue) expected_stages.push_back("dialogue-font");
+        check(stages == expected_stages, "core/UI/name/dialogue font order changed or retried");
         std::cout << name << " PASS\n";
         return 0;
     } catch (const std::exception &e) {

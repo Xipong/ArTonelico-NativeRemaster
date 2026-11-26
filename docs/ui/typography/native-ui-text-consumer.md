@@ -22,7 +22,7 @@ Unknown sources, unsupported controls, non-present mode and safe pre-initializat
 
 `draw_menu_label` admits three original callers of `0x13233c`: the fourteen main field menu type-15 labels, the four stock System type-16 choice values, and the Items mode-0 type-15 target name. It verifies the saved caller chain, object and original source bytes. The Items producer still calls `0x185120` with `card+112` and stores its pointer in `card+332`: descriptor `card+308`, source template `0x418230`, list call return `0x2c09b8`. An identical actor string in Formation or another list does not grant access.
 
-The instrumenter decodes the source-bound CP932 character identities once from the ELF; localized glyph codes come from the existing UI package. There is no retail glyph tile, cache key, or width lookup during these draws. Both scripts (including a mixed line) use the default private bundled face from `assets/fonts/profiles.json`. The native label outline provider measures a 96px tile and exact advance from that face, not from a scaled 24px bitmap. The Windows PLAYER prepares the exact private face on the EE owner before the game loop. That session pins the admitted bytes and owns its GDI context until the owner exits; loading the catalog, reading the font, and verifying GDI's selection no longer happen when a menu or dialogue first needs a glyph. An uncached glyph still computes its original outline and advance, without reopening the TTF. Changes to the bundled label face take effect on the next launch; the separate 24px font API still revalidates mutable font inputs. The shared layout in [at1_native_ui.hpp](../../../native/at1_native_ui.hpp) sets role metrics in logical pixels before rasterization:
+The instrumenter decodes the source-bound CP932 character identities once from the ELF; localized glyph codes come from the existing UI package. There is no retail glyph tile, cache key, or width lookup during these draws. Both scripts (including a mixed line) use the default private bundled face from `assets/fonts/profiles.json`. The native label outline provider measures a 96px tile and exact advance from that face, not from a scaled 24px bitmap. The Windows PLAYER prepares the exact private face on the EE owner before the game loop. That session pins the admitted bytes and owns its GDI context until the owner exits; loading the catalog, reading the font, and verifying GDI's selection no longer happen when a menu first needs a glyph. An uncached glyph still computes its original outline and advance, without reopening the TTF. Changes to the bundled label face take effect on the next launch; the separate 24px font API still revalidates mutable font inputs. The shared layout in [at1_native_ui.hpp](../../../native/at1_native_ui.hpp) sets role metrics in logical pixels before rasterization:
 
 | Role | Cell | Baseline below anchor | Alignment | Scissor |
 | --- | ---: | ---: | --- | --- |
@@ -44,7 +44,7 @@ For EVD choices the source owner binds a generation plus exact original and tran
 
 ## Balloon speaker names
 
-The ordinary style-0 speaker uses the live name record at `0x417810`, selected TIM descriptor and dialogue-slot ID, not the party getter or a string match. For translated IDs 1–10 and 49, `at1_name_text::draw_high` intercepts `0x116588` before entering the old widget. It flushes preceding chrome via `0x10694c` (including budget resumption), then submits one 4× canvas through the same 96px outline face used by the field labels and dialogue body. Both the native raster and the translated refusal path center the **whole ink run** within the original 116×24 slot via the shared UI dock math. All eleven JP masks have centers within half a source pixel of that slot center. Keep the left/right slot selected by the balloon, the TIM-derived fill, one logical pixel of white outline and live fade; do not set the balloon width or move its tail.
+The ordinary style-0 speaker uses the live name record at `0x417810`, selected TIM descriptor and dialogue-slot ID, not the party getter or a string match. For translated IDs 1–10 and 49, `at1_name_text::draw_high` intercepts `0x116588` before entering the old widget. It flushes preceding chrome via `0x10694c` (including budget resumption), then submits one 4× canvas through the same 96px outline face used by the field labels. Both the native raster and the translated refusal path center the **whole ink run** within the original 116×24 slot via the shared UI dock math. All eleven JP masks have centers within half a source pixel of that slot center. Keep the left/right slot selected by the balloon, the TIM-derived fill, one logical pixel of white outline and live fade; do not set the balloon width or move its tail.
 
 Only a synchronous renderer receipt suppresses the translated name's previous eight outline batches plus fill. A refusal resumes the previous translated path; a foreign caller or absent translation keeps the original image. The AOT regression runs both paths with the real producer and compares the surrounding chrome/tail packets; Linux controls the outline source and final receipt. In a Windows PLAYER, follow the same left/right speaker through the field/Items card and the balloon, including fade, dialogue advance and slot reuse, in 4:3 and 16:9. Compare 1:1 PNG crops against the Japanese composition at matching presented sources. Check that `[at1-name]` reports native receipts and no compatibility layers for the admitted invocations; match actual displayed sources, not app present counts.
 
@@ -53,6 +53,16 @@ This receipt is on the critical path in the Windows RU route. In `at1-main-ee-20
 ## Layout and control grammar
 
 ### Common dialogue text body
+
+For bound translated dialogue, the 4× body consumes the same selected
+`text_font_profile` (including private font override and metrics) as the
+24px text adapter. This does not change the face for menus, speaker labels, or
+original dialogue. Identical profiles share the label cache; different faces
+are prepared separately on the EE owner before the first draw. A translated
+run containing a stock glyph, or one whose selected outline cannot be drawn,
+keeps the normal translated tile path. The original glyphs in mixed runs are
+not reconstructed with the Cyrillic typeface. None of this localizes captions
+that never reach the translated dialogue owner.
 
 The five-slot balloon draw loop (`0x13e9c0 → 0x13e8c0 → 0x13233c`) has a native glyph pass for bounded bank-0, left-aligned, unit-scale bodies. The text is the live slot copy, or the exact owned derived layout already published by the text overlay. The original draw loop still owns the reveal threshold, measured rows, `CR`, tint controls and the `1X` reset; admission excludes inline sprites, legacy ASCII and other controls that need a separate producer. Balloon chrome and speaker art are not part of the glyph pass.
 
