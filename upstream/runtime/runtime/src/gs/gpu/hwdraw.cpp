@@ -2297,7 +2297,7 @@ void scene_reset() {
 
 static bool scene_has_content() {
     using namespace live;
-    return SC.triangles || SC.prepared_color() || SC.wide_clear || (SC.classic_raster_source && SC.classic_overwrite) ||
+    return SC.triangles || SC.prepared_color() || (SC.classic_raster_source && SC.classic_overwrite) ||
         ((SC.non_movie_source || SC.classic_title) && (SC.sprites || SC.canvases));
 }
 
@@ -2386,7 +2386,11 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
                 SC.selection = nullptr;
                 return;
             }
-            if (scene_has_content()) scene_retain_work(reusable, false, working_classic_bank && SC.triangles);
+            // A solid clear can be presented or retained as known color, but
+            // is not detail evidence that the *other*, still-working bank is
+            // finished. Leave it out of the handoff decision above.
+            if (scene_has_content() || (SC.wide_scanout && SC.wide_clear))
+                scene_retain_work(reusable, false, working_classic_bank && SC.triangles);
         }
     }
     scene_reset_work();
