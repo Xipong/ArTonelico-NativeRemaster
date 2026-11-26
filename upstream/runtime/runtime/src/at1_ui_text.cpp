@@ -18,6 +18,7 @@
 #include "ps2/memory.hpp"
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <charconv>
 #include <cstdio>
 #include <cstdlib>
@@ -84,6 +85,7 @@ struct PickupMessage {
 struct State {
     at1_text::Mode mode=at1_text::Mode::observe_only;bool attempted{},configured{},proportional{};
     std::uint32_t base{},pool_offset{},elf_end{};Bytes blob,font;std::vector<Target> targets;
+    std::bitset<65536> original_glyphs;
     // The AT1UI01 prefix is immutable and keeps its wire order/row indices.
     // External generations reuse slots only in the independent suffix.
     std::vector<IndexedRow> static_sources,static_blob_offsets;
@@ -102,8 +104,15 @@ char32_t scalar(std::uint16_t pair) {
     return at1_text::translated_glyph_scalar(pair);
 }
 bool original_pair(std::uint16_t p) {
-    for(std::size_t i=0;i+1<state.font.size();i+=2)if(state.font[i]*256u+state.font[i+1]==p)return true;
-    return false;
+    return state.original_glyphs.test(p);
+}
+void index_original_font() {
+    state.original_glyphs.reset();
+    for(std::size_t i=0;i+1<state.font.size();i+=2) {
+        const auto pair=std::uint16_t(state.font[i]*256+state.font[i+1]);
+        require(!scalar(pair),"UI owned/original glyph collision");
+        state.original_glyphs.set(pair);
+    }
 }
 bool hex(std::uint8_t c) { return (c>='0'&&c<='9')||(c>='a'&&c<='f')||(c>='A'&&c<='F'); }
 std::size_t retail_item_literal(std::uint32_t source,std::span<const std::uint8_t> b,std::size_t i) {
@@ -1415,7 +1424,7 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
             auto at=s.off+0x644ef0-s.va;state.font.assign(elf.begin()+at,elf.begin()+at+4558);
         }
         require(state.font.size()==4558,"UI FontList mapping");
-        for(std::size_t i=0;i<state.font.size();i+=2)require(!scalar(std::uint16_t(state.font[i]*256+state.font[i+1])),"UI owned/original glyph collision");
+        index_original_font();
         auto bytes=read(package,package_max_bytes);std::size_t pos=0;
         auto take=[&](std::size_t n) {require(pos<=bytes.size()&&n<=bytes.size()-pos,"truncated UI package");Bytes b(bytes.begin()+pos,bytes.begin()+pos+n);pos+=n;return b;};
         auto u32=[&]() {auto w=word(bytes,pos);pos+=4;return w;};

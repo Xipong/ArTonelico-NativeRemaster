@@ -11,6 +11,7 @@
 #include "ps2/system.hpp"
 #include "ps2/text_guest_heap.hpp"
 #include <algorithm>
+#include <bitset>
 #include <charconv>
 #include <cstring>
 #include <fstream>
@@ -276,9 +277,20 @@ void validate_rpk_event(std::uint32_t event,const EventSource &t,std::span<const
     auto actual=read_source(rpk,std::uint64_t(word(elf,matched+4))*2048,t.evd.size());
     require(actual==t.evd,"actual RPK EVD source drift");
 }
-void validate_target(Target &c,const Bytes &font) {
-    for(std::size_t k=0;k+1<font.size();k+=2)
-        require(!virtual_pair(std::uint16_t(font[k]*256+font[k+1])),"virtual ASCII collision with bound main FontList (including punctuation)");
+// One exact membership table for the authenticated FontList. A campaign can
+// contain tens of thousands of targets; rescanning all 2279 original pairs for
+// every translated glyph made cold admission proportional to their product.
+struct FontIndex {
+    std::bitset<65536> pairs;
+    explicit FontIndex(const Bytes &font) {
+        for(std::size_t k=0;k+1<font.size();k+=2) {
+            const auto pair=std::uint16_t(font[k]*256+font[k+1]);
+            require(!virtual_pair(pair),"virtual ASCII collision with bound main FontList (including punctuation)");
+            pairs.set(pair);
+        }
+    }
+};
+void validate_target(Target &c,const FontIndex &font) {
     c.virtual_ascii=false;
     preflight(c.replacement,13,c.version);
     c.literal=c.is_choice()?choice_literal(c.original):ChoiceLiteral{};
@@ -290,12 +302,12 @@ void validate_target(Target &c,const Bytes &font) {
     for(std::size_t i=0;i+1<c.replacement.size();){
         if(c.replacement[i]<128){i+=control(c.replacement,i,c.version);continue;}
         std::uint16_t pair=std::uint16_t(c.replacement[i]*256+c.replacement[i+1]);
-        const auto owned=glyph_index(pair);bool found=false;
+        const auto owned=glyph_index(pair);
         c.virtual_ascii=c.virtual_ascii||owned>=kRussianCount;
-        for(std::size_t k=0;k+1<font.size();k+=2)if(font[k]==c.replacement[i]&&font[k+1]==c.replacement[i+1])found=true;
-        require(owned>=0||found,"unsupported target glyph");i+=2;
+        require(owned>=0||font.pairs.test(pair),"unsupported target glyph");i+=2;
     }
 }
+void validate_target(Target &c,const Bytes &font) { validate_target(c,FontIndex(font)); }
 
 // A loose UTF-8 file may replace text runs in the authenticated binary
 // package. Commands and any glyphs outside the editing alphabet are anchors.
@@ -381,7 +393,7 @@ StoryEdits read_edits(const std::filesystem::path &path,const Hash &package_hash
     }
     return result;
 }
-unsigned apply_edits(Target &target,const RecordEdits &edits,const Bytes &font) {
+unsigned apply_edits(Target &target,const RecordEdits &edits,const FontIndex &font) {
     const auto &original=target.replacement;
     const auto begin=target.literal.wire_prefix(),end=original.size()-1-target.literal.wire_suffix();
     Bytes edited(original.begin(),original.begin()+begin);
@@ -724,6 +736,7 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
         constexpr std::size_t font_start = 0x545ef0, font_size = 4558;
         require(elf.size() >= font_start + font_size, "retail font source bound");
         next.font=Bytes(elf.begin()+font_start,elf.begin()+font_start+font_size);
+        const FontIndex font_index(next.font);
         if(compact){
             // V4 factors complete original EVDs out of the per-target rows.
             // Still authenticate each against the independently bound RPK.
@@ -775,9 +788,9 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
                 if(first)validate_rpk_event(t.event,source,elf,rpk);
                 slot=static_cast<std::uint16_t>(ti);
                 if(t.is_choice())source.choice_targets.push_back(slot);
-                validate_target(t,next.font);
+                validate_target(t,font_index);
                 if(auto edit=edits.find(t.id());edit!=edits.end()) {
-                    const auto changed=apply_edits(t,edit->second,next.font);
+                    const auto changed=apply_edits(t,edit->second,font_index);
                     edited_parts+=changed;
                     edited_records+=changed!=0;
                     edits.erase(edit);

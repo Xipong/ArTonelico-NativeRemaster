@@ -418,10 +418,15 @@ int main(int argc,char **argv) {
               wide.qwc==stock.qwc && wide.end.budget==stock.end.budget &&
               extents(stock)!=extents(wide) && wide.scratch==resolved.scratch,
               "unresolved material preserves original call and equal-count footprint, while widening the fan");
-        same(pending(grows,true,unresolved),pending(grows,false,unresolved));
+        const auto grow_stock=pending(grows,true,unresolved), grow_wide=pending(grows,false,unresolved);
+        const auto grow_resolved=pending(grows,false,0);
+        check(grow_stock.count==4 && grow_wide.count==5 && grow_wide.material_calls==1 &&
+              grow_wide.scratch==grow_resolved.scratch &&
+              grow_stock.end.budget-grow_wide.end.budget==45,
+              "pending texture or palette retains a growing wide fan through the original material call");
     }
     const auto reserved=100000-classic.end.budget-141+1;
-    for (const auto budget : {190, reserved}) {
+    for (const auto budget : {-1, 190, reserved}) {
         const auto bounded=[&](bool stock) {
             return draw(crossing,stock,0,0,0,1,grass,false,false,1.f,false,false,true,false,budget);
         };
@@ -430,14 +435,45 @@ int main(int argc,char **argv) {
               stock.end.budget==repaired.end.budget && !repaired.flush_steps,
               "entry or downstream budget limit changes positions/ST, not original cycle accounting");
     }
-    same(bank_limited(grows,true,0,grass,1),bank_limited(grows,false,0,grass,1));
+    // Both source battle lists must keep their two fringes when the bank,
+    // scheduler or live material changes between consecutive invocations.
+    // This trapezoid clips to six classic vertices but four wide vertices;
+    // refusing the changed count removed both sides while retaining center.
+    const Quad shrinks{vec(-400,-40,1024,1),vec(400,-40,1024,1),
+                       vec(200,40,1024,1),vec(-200,40,1024,1)};
+    const auto shrink_stock=draw(shrinks,true), shrink_wide=draw(shrinks);
+    check(shrink_stock.count==6 && shrink_wide.count==4 &&
+          extents(shrink_wide).first<0 && extents(shrink_wide).second>640*16,
+          "two-sided layer fixture preserves center while changing the clipped fan count");
+    for (unsigned cycle=0; cycle<2; ++cycle) for (const auto slot : {floor_slot,unsigned(grass)})
+    for (unsigned bank=0; bank<2; ++bank) for (unsigned kind : {1u,2u})
+    for (const auto &p : {grows,shrinks}) {
+        const auto roomy=draw(p,false,0,0,0,kind,slot);
+        const auto rotated=bank_limited(p,false,bank,slot,kind,cycle ? 190 : 0);
+        const auto next=8192u*(bank^1u), prefix=kind>=2 ? 32u : 0u;
+        check(rotated.count==roomy.count && extents(rotated)==extents(roomy) &&
+              rotated.final_bank==kScratchpadBase+next && rotated.flush_steps==4 &&
+              !std::memcmp(rotated.scratch.data()+next,roomy.scratch.data()+prefix,rotated.size),
+              "both battle lists retain changed-count side layers across both original scratch banks");
+        for (unsigned unresolved : {1u,2u}) {
+            const auto expected=draw(p,false,0,19,19,kind,slot);
+            const auto actual=draw(p,false,0,19,19,kind,slot,false,false,1.f,false,false,
+                                   cycle!=0,false,cycle ? 190 : 0,unresolved);
+            check(actual.count==expected.count && actual.material_calls==1 &&
+                  actual.scratch==expected.scratch && extents(actual)==extents(expected),
+                  "both battle lists retain changed-count side layers across material work and budget refill");
+        }
+    }
     // 10E194 charges 3 but stores 2; the original 5-vertex fan adds 18
     // QW to both. The accounting must cover the physical cursor, and the
     // original four-vertex fallback still fits in each negative control.
     auto edge=draw(grows,false,0,490,490,2);
     check(edge.count==5 && edge.size==20*16 && edge.qwc==511,"exact reservation includes material prefix");
     same(draw(grows,true,0,493,490,2),draw(grows,false,0,493,490,2));
-    same(draw(grows,true,1,490,491,2),draw(grows,false,1,490,491,2));
+    const auto charged_grow=draw(grows,false,1,490,491,2,floor_slot,false,false,1.f,false,false,false,true);
+    check(charged_grow.count==5 && charged_grow.qwc==18 && charged_grow.flushed_qwc==492 &&
+          charged_grow.final_bank==kScratchpadBase && charged_grow.flush_steps==4,
+          "expanded fan uses the original rollover when its actual charge reaches the bank boundary");
     same(draw(grows,true,0,0,0,0),draw(grows,false,0,0,0,0));
     // Twisted/nonconvex inputs can exceed the convex growth bound. The first
     // fills ten slots on the wide path; the second would need an eleventh and
