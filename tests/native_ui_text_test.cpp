@@ -1178,6 +1178,55 @@ int main(int argc,char **argv) {try {
     fresh(c,0x1750000);check(!ui::wants_buffer(c,0x132af0),"expired external generation reused");
     std::size_t at=0;for(auto &t:ui::state.targets)if(!t.external){check(equal_guest(t.source,t.original),"source ELF C-string was written");at+=t.original.size();}
     check(at==originals.size(),"source totals");
+    // Direct multiline UI: exercise the actual observe / measure / draw /
+    // unwind owners with a controlled source-bound row and proportional
+    // glyphs. The stock Japanese source occupies three eight-cell rows.
+    {
+        constexpr unsigned source=0x1750000,target=0x1770000;
+        ui::Target body;body.source=source;body.pointer=target;
+        for(unsigned i=0;i<24;++i)body.original.insert(body.original.end(),{0x82,0xa0});
+        body.original.push_back(0);
+        for(char32_t ch:std::u32string(U"Резко опускает меч. Ударная волна наносит урон цели.")){
+            auto pair=translated_glyph_cp932(ch);body.ordinary.push_back(unsigned(body.target.size()));
+            body.target.insert(body.target.end(),{std::uint8_t(pair>>8),std::uint8_t(pair)});
+        }
+        body.target.push_back(0);
+        std::copy(body.original.begin(),body.original.end(),g_ram+source);
+        std::copy(body.target.begin(),body.target.end(),g_ram+target);
+        // Insert before the retired external suffix, preserving the static
+        // roster and index invariant; this is the final fixture in the suite.
+        const auto row=ui::state.static_sources.size();
+        ui::state.targets.insert(ui::state.targets.begin()+row,body);
+        ui::state.static_sources.emplace_back(source,row);
+        std::sort(ui::state.static_sources.begin(),ui::state.static_sources.end());
+        ui::state.flow_offset=unsigned(ui::state.blob.size());
+        ui::state.blob.resize(ui::state.blob.size()+ui::flow_slots*ui::flow_stride,0);
+        const auto scratch=ui::state.base+ui::state.flow_offset;
+        std::fill_n(g_ram+scratch,ui::flow_slots*ui::flow_stride,0);
+        fresh(c,source,8);st16(object_address+28,48);
+        auto box=ui::direct_flow_box(body,object_address);
+        check(box && box->width==8*352 && box->height==3*400,"direct multiline source envelope");
+        auto before_measure=ui::stats.measurements;
+        c.r[4].w[0]=object_address;call_native(c,0x132af0);
+        check(ui::stats.measurements==before_measure+1 && ld32(object_address)==source &&
+              ld8(object_address+30)==8 && ld16(object_address+22)==352 &&
+              ld16(object_address+48)<=3 && ld16(object_address+48)>0 && ui::state.scopes.empty(),
+              "direct multiline measure did not fit or restore stock geometry");
+        Bytes saved(g_ram+object_address+48,g_ram+object_address+174);
+        prepare_cache(body);
+        c.r[4].w[0]=packet_context;c.r[5].w[0]=object_address;
+        const auto before_draw=ui::stats.draws;
+        call_native(c,0x13233c);
+        check(ui::stats.draws==before_draw+1 && ld32(packet_context)>packets &&
+              ld32(object_address)==source && ld8(object_address+30)==8 &&
+              std::equal(saved.begin(),saved.end(),g_ram+object_address+48) &&
+              ui::state.scopes.empty() && std::all_of(g_ram+scratch,g_ram+scratch+ui::flow_stride,[](auto b){return !b;}),
+              "direct multiline draw/measure plan or scoped restoration drift");
+        check(ui::state.flow_cache.size()==1,"measure/draw did not share cached plan");
+        // The width cannot be inferred from a foreign centered style.
+        st8(object_address+4,1);check(!ui::direct_flow_box(body,object_address),"foreign centered style admitted");
+        std::cout<<"DIRECT_UI_FLOW measure_draw=PASS source_envelope=PASS scratch_retirement=PASS\n";
+    }
     ui::report();std::cout<<"PASS admitted=264 measured="<<measured<<" drawn_cache_hit="<<drawn<<" packet_bytes="<<draw_packets<<" menu_labels=14 name_selector=8 IM_measure=6; controlled font/cache/heap, NOT game/GDI/GS\n";
 #endif
 #endif
