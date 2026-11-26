@@ -51,7 +51,7 @@ INGRESS = '#include "at1_authored_effect_ingress.hpp"\n'
 PARTICLE_INGRESS = '#include "at1_battle_particle_ingress.hpp"\n'
 RESULT = 'at1-authored-effect-instrumentation.json'
 FORMAT = 'at1-authored-effect-source-v1'
-PRODUCTION = 'mode17-wave'
+PRODUCTION = 'wave-family'
 QUALIFICATION = 'qualification'
 # Shadow and battle particles have independent (unqualified) consumers.
 WAVE_UNITS = {'unit_001F.cpp', 'unit_0016.cpp', 'unit_0009.cpp', 'unit_008F.cpp'}
@@ -116,7 +116,7 @@ def graph_unit(name, text, profile=PRODUCTION):
         if lo == 0x17f244:
             changed = exact(block,'if (depth < kMaxDepth) unit_001F(c, 160u, depth + 1u);',
                 'if (depth < kMaxDepth) { ps2::at1_effect_graph_cut::Scoped effect_cut(c, '
-                'ps2::at1_authored_effect_ingress::stage_mode17(c), true); unit_001F(c, 160u, depth + 1u); '
+                'ps2::at1_authored_effect_ingress::stage_wave(c), true); unit_001F(c, 160u, depth + 1u); '
                 'if (c.pc == 0x0017F24Cu) ps2::at1_effect_graph_cut::finish(c); }')
         elif lo == 0x15806c:
             store='    st128((c.r[14].w[0]) & ~15u, c.r[15]);\n'

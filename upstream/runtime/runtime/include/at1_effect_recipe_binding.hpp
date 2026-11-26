@@ -19,13 +19,13 @@ struct SceneClip {
 };
 
 enum class Refusal {
-    none, call, actor, mode17, scene, surface_layout, projection, hse_owner,
-    hse_payload, image, recipe, allocation
+    none, call, actor, wave, scene, surface_layout, projection, hse_owner,
+    hse_payload, image, recipe, allocation, horizontal_wave=wave, mode17=wave
 };
 
 struct Bound {
     model::Group group;
-    recipe::Mode17Input input;
+    recipe::WaveInput input;
     ::at1::effect_projection::Matrix projection;
     // For a later owner of the ordered EE writes, not a lifetime handle.
     std::uint32_t effect_address;
@@ -139,17 +139,17 @@ struct Resources {
 };
 } // namespace detail
 
-// Only at the executable-pinned at1_effect_author mode-17 call hook. There
+// Only at the executable-pinned wave-family call hook at 0x17f244. There
 // must be no yielding, guest mutation or deferred RAM lookup while binding.
 // c.pc is not authoritative for an AOT label; use the hook, call ABI and
 // stack-saved caller. These retail callers explicitly loaded VF20-23 before
 // dispatch (0x1db8b8 / 0x130414); other paths have not established their source.
-inline Result bind_mode17(const Cpu &c, SceneClip scene, const assets::Session &session,
+inline Result bind_wave(const Cpu &c, SceneClip scene, const assets::Session &session,
                           recipe::ProjectionBatch *replay=nullptr) noexcept {
     using recipe::detail::le;
     const auto reject=[](Refusal reason) -> Result { return {{},reason}; };
     const auto effect=c.r[4].w[0], gp=c.r[28].w[0], sp=c.r[29].w[0];
-    if (c.r[4].d[0]!=effect || c.r[16].d[0]!=effect || c.r[5].d[0]!=1 ||
+    if (c.r[4].d[0]!=effect || c.r[16].d[0]!=effect || c.r[5].d[0]>1 ||
         c.r[28].d[0]!=gp || c.r[29].d[0]!=sp || (effect&7) || (sp&15)) return reject(Refusal::call);
     const auto caller=detail::read<std::uint64_t>(std::uint64_t(sp)+8);
     if (caller!=0x1db8e8 && caller!=0x130448) return reject(Refusal::call);
@@ -159,8 +159,9 @@ inline Result bind_mode17(const Cpu &c, SceneClip scene, const assets::Session &
     if (!detail::copy(effect,effect_bytes)) return reject(Refusal::call);
     const auto actor=le<std::uint32_t>(effect_bytes,8);
     if ((actor&7) || !detail::copy(actor,actor_bytes)) return reject(Refusal::actor);
-    auto input=recipe::read_mode17(effect_bytes,actor_bytes);
-    if (!input) return reject(Refusal::mode17);
+    auto input=recipe::read_wave(effect_bytes,actor_bytes);
+    if (!input) return reject(Refusal::wave);
+    if (c.r[5].d[0]!=unsigned(recipe::horizontal_wave_mode(input->mode,input->subtype))) return reject(Refusal::call);
 
     std::array<std::uint8_t,18> globals{};
     if (gp<=26616 || !detail::copy(gp-26616,globals) ||
@@ -182,7 +183,7 @@ inline Result bind_mode17(const Cpu &c, SceneClip scene, const assets::Session &
         if (!std::isfinite(matrix[col][row])) return reject(Refusal::projection);
     }
     try {
-        const auto plan=recipe::plan_mode17(*input,true);
+        const auto plan=recipe::plan_wave(*input,true);
         if (!plan) return reject(Refusal::recipe);
         const auto resource_id=le<std::uint16_t>(actor_bytes,122);
         detail::Resources res{session,input->actor.animation_table,input->actor.animation,
@@ -191,11 +192,27 @@ inline Result bind_mode17(const Cpu &c, SceneClip scene, const assets::Session &
             input->actor.animation>=0 && !res.snapshot_hse()) return reject(res.refusal);
         res.refusal=Refusal::none;
         const recipe::Source source{scene.chart,true,clip,matrix,&res,detail::Resources::pose,detail::Resources::image};
-        auto group=recipe::compile_mode17(*input,source,replay);
+        auto group=recipe::compile_wave(*input,source,replay);
         if (!group) return reject(res.refusal==Refusal::none ? Refusal::recipe : res.refusal);
         return {Bound{std::move(*group),*input,matrix,effect,le<std::uint16_t>(actor_bytes,120),resource_id},Refusal::none};
     } catch (...) {
         return reject(Refusal::allocation);
     }
 }
+inline Result bind_horizontal_wave(const Cpu &c, SceneClip scene, const assets::Session &session,
+                                   recipe::ProjectionBatch *replay=nullptr) noexcept {
+    const auto effect=std::uint64_t(c.r[4].w[0]);
+    if (!recipe::horizontal_wave_mode(detail::read<std::uint32_t>(effect+20),detail::read<std::uint32_t>(effect+24)))
+        return {{},Refusal::horizontal_wave};
+    return bind_wave(c,std::move(scene),session,replay);
+}
+
+// Compatibility for the existing single-mode diagnostic consumer.
+inline Result bind_mode17(const Cpu &c, SceneClip scene, const assets::Session &session,
+                          recipe::ProjectionBatch *replay=nullptr) noexcept {
+    if (detail::read<std::uint32_t>(std::uint64_t(c.r[4].w[0])+20)!=17)
+        return {{},Refusal::mode17};
+    return bind_horizontal_wave(c,std::move(scene),session,replay);
+}
+
 } // namespace ps2::at1_effect_recipe_binding

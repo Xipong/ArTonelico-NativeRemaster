@@ -1,4 +1,4 @@
-"""Packet-free mode 17 recipe and private retail AOT comparison."""
+"""Packet-free wave recipes and private retail AOT comparison."""
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -14,12 +14,14 @@ RUNTIME = ENGINE.parent / 'runtime/include'
 
 def run(tmp_path, *flags, args=()):
     binary = tmp_path / 'effect_recipe'
-    subprocess.run([os.environ.get('AT1_EFFECT_TRACE_CXX', 'clang++'), '-std=c++20', '-O1',
+    binding = [ENGINE.parent/'runtime/src/at1_native_effect_assets.cpp'] if '-DAT1_RECIPE_WAVE_FAMILY' in flags else []
+    subprocess.run([os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')), '-std=c++20', '-O1',
                     '-ffp-contract=off', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                     '-I', ENGINE/'include', '-I', RUNTIME, '-I', ROOT/'tests', '-I', tmp_path, *flags,
                     ROOT/'tests/effect_recipe_cpu.cpp', ENGINE/'effect_projection.cpp',
-                    ENGINE/'effect_wave.cpp', '-o', binary], check=True, timeout=90)
-    subprocess.run([binary, *args], check=True, timeout=20)
+                    ENGINE/'effect_wave.cpp', *binding, '-o', binary], check=True, timeout=90)
+    subprocess.run([binary, *args], check=True,
+                   timeout=60 if '-DAT1_RECIPE_CONTINUATION' in flags else 20)
 
 
 def test_mode17_recipe(tmp_path):
@@ -31,6 +33,11 @@ def test_mode17_recipe_retail(tmp_path):
     run(tmp_path, '-DAT1_RECIPE_RETAIL', args=(elf,))
 
 
+def test_wave_family_retail(tmp_path):
+    elf = prepare_mode17_retail(tmp_path, family=True)
+    run(tmp_path, '-DAT1_RECIPE_RETAIL', '-DAT1_RECIPE_WAVE_FAMILY', args=(elf,))
+
+
 def test_mode17_continuation_retail(tmp_path):
     from effect_continuation_slices import add_state_slices, replay_gs
     elf = prepare_mode17_retail(tmp_path, add_state_slices)
@@ -38,7 +45,7 @@ def test_mode17_continuation_retail(tmp_path):
     replay_gs(tmp_path)
 
 
-def prepare_mode17_retail(tmp_path, state_slices=None):
+def prepare_mode17_retail(tmp_path, state_slices=None, *, family=False):
     elf, units = os.environ.get('AT1_ELF'), os.environ.get('AT1_SYSTEM_MENU_GENERATED')
     if not elf or not units:
         pytest.skip('requires private pinned JP ELF and original generated units')
@@ -81,6 +88,19 @@ def prepare_mode17_retail(tmp_path, state_slices=None):
                 'set32(c.r[29],c.r[29].w[0]+144); c.pc=c.r[31].w[0]; return;\n')
     extra, dispatcher, dispatch_entries = '', body(f,0x17f23c,0x17f254)+'L_0017F270:\nc.pc=0x17f270; return;\n', []
     e_dispatch, e_dispatch_entries = '', []
+    if family:
+        assert state_slices is None
+        # Use the retail bounds check, jump-table lookup, unsigned subtype
+        # branch, layout setter and dispatcher bracket; never select the
+        # author's axis from the native classifier inside this oracle.
+        dispatcher = body(f,0x17f0bc,0x17f2a4)
+        dispatch_entries += [(183,0x17f0bc),(190,0x17f1b0),(193,0x17f21c)]
+        e_dispatch = body(e,0x17995c,0x1799b0)
+        e_dispatch_entries += [(209,0x17995c),(227,0x179d38)]
+        extra = f[f.index('const std::uint16_t entries_001F'):f.index('\n};')+4]
+        start = harness.index('static constexpr auto entries_001E=')
+        end = harness.index('}();',start)+4
+        harness = (harness[:start] + e[e.index('const std::uint16_t entries_001E'):e.index('\n};')+4] + harness[end:])
     wave = body(f,0x17c000,0x17c35c)
     if state_slices:
         from effect_continuation_slices import cut_projected_writer, force_projected_yield
@@ -88,6 +108,7 @@ def prepare_mode17_retail(tmp_path, state_slices=None):
          hse_tail) = state_slices(units, body, emit, harness, f, e, hse_writer)
         projected = cut_projected_writer(projected)
         wave = force_projected_yield(wave)
+        e = force_projected_yield(e)
         dispatch_entries += [(3,0x17c128),(163,0x17e7ac)]
         e_dispatch_entries += [(332,0x17b0c0)]
     (tmp_path/'effect_recipe_retail_harness.inc').write_text(harness, encoding='ascii')

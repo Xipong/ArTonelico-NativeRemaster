@@ -7,7 +7,7 @@
 
 namespace ps2::at1_authored_effect_ingress {
 
-bool stage_mode17(const Cpu &cpu) noexcept {
+bool stage_wave(const Cpu &cpu) noexcept {
     using namespace at1_effect_recipe_binding;
     if (!at1_effect_graph_cut::can_begin(cpu)) return false;
     const int guest=kernel::current_thread();
@@ -20,7 +20,7 @@ bool stage_mode17(const Cpu &cpu) noexcept {
     // raster dimensions independently. Never infer them from GS VRAM.
     const SceneClip chart{{1728*16,1824*16,640,448},model::Scissor{0,0,639,447}};
     recipe::ProjectionBatch projection{};
-    auto bound=bind_mode17(cpu,chart,assets::session(),&projection);
+    auto bound=bind_wave(cpu,chart,assets::session(),&projection);
     if (!bound.value) return false;
     if (!gs::authored_scene::stage_for_cutover(stamp,std::move(bound.value->group))) return false;
     at1_effect_graph_cut::stage_guest(guest,frame,std::move(projection));

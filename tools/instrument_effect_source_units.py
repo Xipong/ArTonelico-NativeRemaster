@@ -51,7 +51,7 @@ AUTHOR_SITES = {
                      (0x17bb2c, 'draw_begin(c, 0)'), (0x17bc88, 'wave_count(c, 0)'), (0x17bf00, 'draw_end(c)'),
                      (0x17bf44, 'draw_begin(c, 1)')),
     'unit_001F.cpp': ((0x17f1a0, 'branch_begin(c, 5)'), (0x17f1a8, 'branch_end(c, 0x17f1a8)'),
-                     (0x17f244, 'branch_begin(c, 17)'), (0x17f24c, 'branch_end(c, 0x17f24c)'),
+                     (0x17f244, 'wave_begin(c)'), (0x17f24c, 'branch_end(c, 0x17f24c)'),
                      (0x17c0a0, 'wave_count(c, 1)'), (0x17c318, 'draw_end(c)'), (0x17c35c, 'unsupported(c)')),
 }
 ELF_WORDS = {

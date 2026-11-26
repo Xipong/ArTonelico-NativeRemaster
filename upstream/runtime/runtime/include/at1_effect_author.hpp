@@ -167,15 +167,32 @@ inline void branch_begin(const Cpu &c, unsigned mode) noexcept {
     if (!s) return;
     s->reset();
     const auto owner=c.r[16].w[0];
-    if ((mode!=17 && mode!=5) || detail::bytes(owner,264).empty() || detail::read<std::uint32_t>(owner+20)!=mode) {
+    if (detail::bytes(owner,264).empty() || detail::read<std::uint32_t>(owner+20)!=mode) {
+        if (s->feed.refuse) s->feed.refuse(s->feed.context,"branch-owner",0);
+        return;
+    }
+    const bool wave=::at1::effect_recipe::wave_mode(mode,detail::read<std::uint32_t>(owner+24));
+    if (!wave && mode!=5) {
         if (s->feed.refuse) s->feed.refuse(s->feed.context,"branch-owner",0);
         return;
     }
     if (mode==17 && s->feed.before_mode17) s->feed.before_mode17(s->feed.context,c);
     if (!s->feed.image || !s->feed.publish) return;
-    s->branch_end_pc=mode==17 ? 0x17f24c : 0x17f1a8;
+    s->branch_end_pc=wave ? 0x17f24c : 0x17f1a8;
     s->branch_sp=c.r[29].w[0];
     detail::record([](auto &d) { d.group.surfaces.push_back({d.feed.scene}); });
+}
+// The source-bound call at 0x17f244 is shared by several initialized modes.
+// Keep the real mode identity; the diagnostic mode-17 callback remains strict.
+inline void wave_begin(const Cpu &c) noexcept {
+    const auto owner=c.r[16].w[0];
+    if (detail::bytes(owner,264).empty()) {
+        branch_begin(c,~0u);
+        return;
+    }
+    const auto mode=detail::read<std::uint32_t>(owner+20);
+    const auto subtype=detail::read<std::uint32_t>(owner+24);
+    branch_begin(c,::at1::effect_recipe::wave_mode(mode,subtype) ? mode : ~0u);
 }
 inline void branch_end(const Cpu &c, unsigned pc) noexcept {
     auto *s=detail::active;

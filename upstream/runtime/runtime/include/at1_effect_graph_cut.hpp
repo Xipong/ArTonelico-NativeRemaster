@@ -4,14 +4,17 @@
 #include "ps2/at1_tail_trace.hpp"
 #include "at1_scene_epoch.hpp"
 #include "../../engine/include/at1/effect_projection.hpp"
+#include "../../engine/include/at1/effect_wave_modes.hpp"
 #include <bit>
 #include <cstdint>
 #include <cstring>
 #include <utility>
 
 namespace ps2::at1_effect_graph_cut {
-// Private retail mode-17 writer experiment. This is not a renderer admission
-// or a GIF filter. The caller owns the entire graph and the native stage.
+// Source-bound wave writer ownership. Both band axes share the 0x17f244
+// author call; their typed mode/subtype selects the original a1 argument.
+// This is not a renderer admission or a GIF filter. The caller owns the
+// entire graph and the native stage.
 // Across a yield only an authenticated guest stack may recover ownership.
 inline constexpr std::uint64_t observed_flags=0x6464445444460f80ULL;
 inline constexpr std::uint64_t wave_tag=0x60ab400000008001ULL, wave_regs=0xffffffffff535361ULL;
@@ -19,14 +22,26 @@ inline constexpr std::uint64_t hse_sprite_regs=0xffffffffff434316ULL, hse_quad_r
 [[nodiscard]] inline bool eligible(const Cpu &c) noexcept {
     const auto effect=c.r[4].w[0];
     return effect && (effect&7)==0 && effect<=kRamSize-264 &&
-        c.r[4].d[0]==effect && c.r[16].d[0]==effect && c.r[5].d[0]==1 &&
-        ld32(effect+20)==17 && ld64(effect+256)==observed_flags &&
+        c.r[4].d[0]==effect && c.r[16].d[0]==effect &&
+        ::at1::effect_recipe::wave_mode(ld32(effect+20),ld32(effect+24)) &&
+        c.r[5].d[0]==(::at1::effect_recipe::vertical_wave_mode(ld32(effect+20)) ? 0u : 1u) &&
+        ld64(effect+256)==observed_flags &&
         ld64(0x992a50)==wave_tag && ld64(0x992a58)==wave_regs &&
         ld64(0xa76df0)==0x60bb400000008001ULL && ld64(0xa76df8)==0xa0ba400000008001ULL &&
         ld64(0xa76e00)==hse_quad_regs;
 }
 namespace detail {
 inline thread_local bool armed=false;
+inline thread_local bool armed_vertical=false;
+struct WaveCalls {
+    std::uint32_t projected_return, wrapper_return, middle_return, saved_band;
+};
+[[nodiscard]] constexpr WaveCalls wave_calls(bool vertical) noexcept {
+    // The two 208-byte strip builders use different loop registers. Their
+    // common 112-byte projector saves r17 at +88 and r18 at +96.
+    return vertical ? WaveCalls{0x17be5c,0x17b07c,0x179d54,88}
+                    : WaveCalls{0x17c274,0x17b0c0,0x179d78,96};
+}
 struct WriterCounts { unsigned clear_xyz{}, hse_tags{}, wave_writes{}, projected_vertices{}, projection_misses{}; };
 inline thread_local WriterCounts writers{};
 struct Continuation {
@@ -42,6 +57,7 @@ struct Continuation {
     bool reported_wave_refusal{};
     ::at1::effect_projection::ProjectionBatch projection{};
     std::size_t projection_wave{};
+    bool vertical{};
 };
 inline thread_local Continuation continuation{};
 inline thread_local int admitted_guest=-1;
@@ -123,21 +139,24 @@ inline void finish(const Cpu &c) noexcept {
 }
 class Scoped {
     bool prior_;
+    bool prior_vertical_;
     detail::WriterCounts prior_writers_;
 public:
     // Only around the pinned synchronous 0x17f244 -> 0x17e5f0 call.
     Scoped(const Cpu &c, bool staged, bool retain_across_yield=false) noexcept
-        : prior_(detail::armed), prior_writers_(detail::writers) {
+        : prior_(detail::armed), prior_vertical_(detail::armed_vertical), prior_writers_(detail::writers) {
         detail::armed=staged && !prior_ && eligible(c);
+        detail::armed_vertical=detail::armed && c.r[5].d[0]==0;
         detail::writers={};
         if (detail::armed && retain_across_yield && can_begin(c)) {
             detail::continuation={&c,c.r[29].w[0],c.r[4].w[0],detail::saved(c,8),
                 gs::authored_scene::layout.load(std::memory_order_acquire),std::exchange(detail::admitted_guest,-1)};
             detail::continuation.frame=std::exchange(detail::admitted_frame,0);
             detail::continuation.projection=std::move(detail::admitted_projection);
+            detail::continuation.vertical=detail::armed_vertical;
         }
     }
-    ~Scoped() { detail::armed=prior_; detail::writers=prior_writers_; }
+    ~Scoped() { detail::armed=prior_; detail::armed_vertical=prior_vertical_; detail::writers=prior_writers_; }
     [[nodiscard]] detail::WriterCounts counts() const noexcept { return detail::writers; }
     Scoped(const Scoped &)=delete;
     Scoped &operator=(const Scoped &)=delete;
@@ -149,10 +168,12 @@ public:
 [[nodiscard]] inline bool reuse_projected_vertex(Cpu &c) noexcept {
     auto &p=detail::continuation;
     const auto &batch=p.projection;
-    if (batch.waves.empty() || c.r[31].d[0]!=0x158038 || detail::saved(c,104)!=0x17c274) return false;
+    const auto calls=detail::wave_calls(p.vertical);
+    if (batch.waves.empty() || c.r[31].d[0]!=0x158038 || detail::saved(c,104)!=calls.projected_return) return false;
     const auto wave=detail::saved(c,112+168);
-    if ((wave!=0x17b0c0 && wave!=0x179d78) || !detail::resuming(c,112+208,wave==0x179d78)) return false;
-    const auto band=detail::saved(c,96); // author's saved r18, not the projector's lane counter
+    if ((wave!=calls.wrapper_return && wave!=calls.middle_return) ||
+        !detail::resuming(c,112+208,wave==calls.middle_return)) return false;
+    const auto band=detail::saved(c,calls.saved_band); // author's band, not the projector's lane counter
     const auto lane=c.r[12].d[0];
     auto &v=c.vu0;
     if (lane<2 && band<8192 && c.r[6].d[0]==2 && v.vf[0].w[3]==0x3f800000 &&
@@ -210,14 +231,16 @@ public:
 
 // At 0x15806c transform the store operand, not the destination. The original
 // SQ still owns alignment and address translation, including scratchpad DMA.
-// Only the acknowledged effect's original 0x17c274 caller owns this tag.
+// Only the acknowledged axis's original projected-strip caller owns this tag.
 // Preserve TEX0/ST/colour state and vertex-assembler updates; the scene's
 // following guest producers can still depend on the inherited registers.
 [[nodiscard]] inline Reg128 projected_wave_tag(const Cpu &c,Reg128 value,std::uint32_t cursor) noexcept {
-    if (detail::saved(c,104)!=0x17c274) return value;
+    const auto calls=detail::wave_calls(detail::armed ? detail::armed_vertical : detail::continuation.vertical);
+    if (detail::saved(c,104)!=calls.projected_return) return value;
     if (!detail::armed) {
         const auto wave=detail::saved(c,112+168);
-        if ((wave!=0x17b0c0 && wave!=0x179d78) || !detail::resuming(c,112+208,wave==0x179d78)) return value;
+        if ((wave!=calls.wrapper_return && wave!=calls.middle_return) ||
+            !detail::resuming(c,112+208,wave==calls.middle_return)) return value;
     }
     const auto header=value.d[0], descriptor=value.d[1];
     if (header==wave_tag && descriptor==wave_regs) {
@@ -234,10 +257,10 @@ public:
 
 // Live-proved at the effective projected writer's conditional branch, before
 // its first packet store. Only this retail wave builder invokes the leaf with
-// return address 0x17c274 in the admitted synchronous scope. State writers,
+// its axis-specific return address in the admitted synchronous scope. State writers,
 // unrelated projector callers and the original common epilogue are unchanged.
 [[nodiscard]] inline bool suppress_projected_wave(const Cpu &c) noexcept {
-    if (!detail::armed || detail::saved(c,104)!=0x17c274) return false;
+    if (!detail::armed || detail::saved(c,104)!=detail::wave_calls(detail::armed_vertical).projected_return) return false;
     detail::record(&detail::WriterCounts::wave_writes);
     return true;
 }

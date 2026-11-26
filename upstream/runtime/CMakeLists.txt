@@ -131,7 +131,7 @@ if(PS2_GENERATED AND EXISTS "${PS2_GENERATED}/at1-authored-effect-instrumentatio
     if(authored_effect_slice STREQUAL "qualification")
         target_compile_definitions(ps2runtime ${PS2_API} AT1_HSE_SHADOW=1)
         target_sources(ps2runtime PRIVATE runtime/src/gs/hse_pose_shadow.cpp)
-    elseif(NOT authored_effect_slice STREQUAL "mode17-wave")
+    elseif(NOT authored_effect_slice STREQUAL "wave-family")
         message(FATAL_ERROR "Unknown authored effects slice: ${authored_effect_slice}")
     endif()
 endif()

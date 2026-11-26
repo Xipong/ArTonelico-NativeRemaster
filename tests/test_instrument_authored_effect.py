@@ -33,7 +33,7 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     apply(source,elf,output,binding,profile=QUALIFICATION)
     actual={name:(output/name).read_bytes() for name in files}
     assert (output/RESULT).is_file()
-    assert actual['unit_001F.cpp'].count(b'::stage_mode17(c)')==1
+    assert actual['unit_001F.cpp'].count(b'::stage_wave(c)')==1
     assert b'// independent predecessor observer' in actual['unit_001F.cpp']
     assert actual['unit_0016.cpp'].count(b'::projected_wave_tag(')==1
     assert actual['unit_0016.cpp'].count(b'::reuse_projected_vertex(')==1
