@@ -26,6 +26,8 @@ struct Feed {
     // At the pinned 0x17f244 JAL, before entering the retail author. Separate
     // from post-author diagnostics; a callback cannot acknowledge a skip.
     void (*before_mode17)(void *, const Cpu &) noexcept{};
+    // The vertical dispatcher has its own pinned 0x17f1a0 call boundary.
+    void (*before_mode5)(void *, const Cpu &) noexcept{};
 };
 
 namespace detail {
@@ -152,7 +154,7 @@ class ScopedCapture {
 public:
     explicit ScopedCapture(Feed feed) : capture_{}, previous_(detail::active) {
         capture_.feed=feed;
-        detail::active=feed.before_mode17 || (feed.image && feed.publish) ? &capture_ : nullptr;
+        detail::active=feed.before_mode17 || feed.before_mode5 || (feed.image && feed.publish) ? &capture_ : nullptr;
     }
     ~ScopedCapture() { detail::active=previous_; }
     ScopedCapture(const ScopedCapture &)=delete;
@@ -177,6 +179,7 @@ inline void branch_begin(const Cpu &c, unsigned mode) noexcept {
         return;
     }
     if (mode==17 && s->feed.before_mode17) s->feed.before_mode17(s->feed.context,c);
+    if (mode==5 && s->feed.before_mode5) s->feed.before_mode5(s->feed.context,c);
     if (!s->feed.image || !s->feed.publish) return;
     s->branch_end_pc=wave ? 0x17f24c : 0x17f1a8;
     s->branch_sp=c.r[29].w[0];

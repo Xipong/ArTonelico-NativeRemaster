@@ -1,10 +1,12 @@
 #pragma once
 
 #include "../../engine/include/at1/effect_recipe.hpp"
+#include "../../engine/include/at1/effect_mode5_recipe.hpp"
 #include "at1_native_effect_assets.hpp"
 #include "ps2/memory.hpp"
 
 #include <cstring>
+#include <type_traits>
 
 namespace ps2::at1_effect_recipe_binding {
 namespace recipe = ::at1::effect_recipe;
@@ -20,12 +22,12 @@ struct SceneClip {
 
 enum class Refusal {
     none, call, actor, wave, scene, surface_layout, projection, hse_owner,
-    hse_payload, image, recipe, allocation, horizontal_wave=wave, mode17=wave
+    hse_payload, image, recipe, allocation, mode5, horizontal_wave=wave, mode17=wave
 };
 
-struct Bound {
+template<class Input> struct BoundInput {
     model::Group group;
-    recipe::WaveInput input;
+    Input input;
     ::at1::effect_projection::Matrix projection;
     // For a later owner of the ordered EE writes, not a lifetime handle.
     std::uint32_t effect_address;
@@ -40,10 +42,13 @@ struct Bound {
     // materials describe native draw policy, not exact retail TEST state.
 };
 
-struct Result {
-    std::optional<Bound> value;
+template<class Input> struct BoundResult {
+    std::optional<BoundInput<Input>> value;
     Refusal refusal{};
 };
+using Bound = BoundInput<recipe::WaveInput>;
+using Result = BoundResult<recipe::WaveInput>;
+using Mode5Result = BoundResult<recipe::Mode5Input>;
 
 namespace detail {
 inline std::span<const std::uint8_t> ram(std::uint64_t address, std::size_t size) noexcept {
@@ -137,19 +142,22 @@ struct Resources {
         return {};
     }
 };
-} // namespace detail
-
-// Only at the executable-pinned wave-family call hook at 0x17f244. There
+// Only at the executable-pinned wave (0x17f244) or mode-5 (0x17f1a0) hook. There
 // must be no yielding, guest mutation or deferred RAM lookup while binding.
 // c.pc is not authoritative for an AOT label; use the hook, call ABI and
 // stack-saved caller. These retail callers explicitly loaded VF20-23 before
 // dispatch (0x1db8b8 / 0x130414); other paths have not established their source.
-inline Result bind_wave(const Cpu &c, SceneClip scene, const assets::Session &session,
-                          recipe::ProjectionBatch *replay=nullptr) noexcept {
+template<bool Mode5> inline auto bind_author(const Cpu &c, SceneClip scene, const assets::Session &session,
+                                             recipe::ProjectionBatch *replay) noexcept {
+    using Input = std::conditional_t<Mode5,recipe::Mode5Input,recipe::WaveInput>;
+    using Output = BoundResult<Input>;
     using recipe::detail::le;
-    const auto reject=[](Refusal reason) -> Result { return {{},reason}; };
-    const auto effect=c.r[4].w[0], gp=c.r[28].w[0], sp=c.r[29].w[0];
-    if (c.r[4].d[0]!=effect || c.r[16].d[0]!=effect || c.r[5].d[0]>1 ||
+    const auto reject=[](Refusal reason) -> Output { return {{},reason}; };
+    // Mode 5's a0=s0 is the JAL delay slot. Its observational pre-call
+    // hook therefore owns s0 even before a0 is written; the shared call loads a0/a1
+    // before its hook. Runtime cut admission separately verifies the delay.
+    const auto effect=c.r[Mode5 ? 16 : 4].w[0], gp=c.r[28].w[0], sp=c.r[29].w[0];
+    if ((!Mode5 && (c.r[4].d[0]!=effect || c.r[5].d[0]>1)) || c.r[16].d[0]!=effect ||
         c.r[28].d[0]!=gp || c.r[29].d[0]!=sp || (effect&7) || (sp&15)) return reject(Refusal::call);
     const auto caller=detail::read<std::uint64_t>(std::uint64_t(sp)+8);
     if (caller!=0x1db8e8 && caller!=0x130448) return reject(Refusal::call);
@@ -159,9 +167,15 @@ inline Result bind_wave(const Cpu &c, SceneClip scene, const assets::Session &se
     if (!detail::copy(effect,effect_bytes)) return reject(Refusal::call);
     const auto actor=le<std::uint32_t>(effect_bytes,8);
     if ((actor&7) || !detail::copy(actor,actor_bytes)) return reject(Refusal::actor);
-    auto input=recipe::read_wave(effect_bytes,actor_bytes);
-    if (!input) return reject(Refusal::wave);
-    if (c.r[5].d[0]!=unsigned(recipe::horizontal_wave_mode(input->mode,input->subtype))) return reject(Refusal::call);
+    auto input=[&] {
+        if constexpr (Mode5) return recipe::read_mode5(effect_bytes,actor_bytes);
+        else return recipe::read_wave(effect_bytes,actor_bytes);
+    }();
+    if (!input) return reject(Mode5 ? Refusal::mode5 : Refusal::wave);
+    if constexpr (!Mode5) {
+        if (c.r[5].d[0]!=unsigned(recipe::horizontal_wave_mode(input->mode,input->subtype)))
+            return reject(Refusal::call);
+    }
 
     std::array<std::uint8_t,18> globals{};
     if (gp<=26616 || !detail::copy(gp-26616,globals) ||
@@ -183,22 +197,39 @@ inline Result bind_wave(const Cpu &c, SceneClip scene, const assets::Session &se
         if (!std::isfinite(matrix[col][row])) return reject(Refusal::projection);
     }
     try {
-        const auto plan=recipe::plan_wave(*input,true);
+        const auto plan=[&] {
+            if constexpr (Mode5) return recipe::plan_mode5(*input,true);
+            else return recipe::plan_wave(*input,true);
+        }();
         if (!plan) return reject(Refusal::recipe);
         const auto resource_id=le<std::uint16_t>(actor_bytes,122);
         detail::Resources res{session,input->actor.animation_table,input->actor.animation,
                               resource_id,{},Refusal::hse_owner};
-        if ((plan->leading.paint || plan->middle.paint || plan->trailing.paint) &&
+        const bool painted=[&] {
+            if constexpr (Mode5) return plan->leading.paint || plan->trailing.paint;
+            else return plan->leading.paint || plan->middle.paint || plan->trailing.paint;
+        }();
+        if (painted &&
             input->actor.animation>=0 && !res.snapshot_hse()) return reject(res.refusal);
         res.refusal=Refusal::none;
         const recipe::Source source{scene.chart,true,clip,matrix,&res,detail::Resources::pose,detail::Resources::image};
-        auto group=recipe::compile_wave(*input,source,replay);
+        auto group=[&] {
+            if constexpr (Mode5) return recipe::compile_mode5(*input,source,replay);
+            else return recipe::compile_wave(*input,source,replay);
+        }();
         if (!group) return reject(res.refusal==Refusal::none ? Refusal::recipe : res.refusal);
-        return {Bound{std::move(*group),*input,matrix,effect,le<std::uint16_t>(actor_bytes,120),resource_id},Refusal::none};
+        return Output{BoundInput<Input>{std::move(*group),*input,matrix,effect,le<std::uint16_t>(actor_bytes,120),resource_id},Refusal::none};
     } catch (...) {
         return reject(Refusal::allocation);
     }
 }
+} // namespace detail
+
+inline Result bind_wave(const Cpu &c, SceneClip scene, const assets::Session &session,
+                        recipe::ProjectionBatch *replay=nullptr) noexcept {
+    return detail::bind_author<false>(c,scene,session,replay);
+}
+
 inline Result bind_horizontal_wave(const Cpu &c, SceneClip scene, const assets::Session &session,
                                    recipe::ProjectionBatch *replay=nullptr) noexcept {
     const auto effect=std::uint64_t(c.r[4].w[0]);
@@ -215,4 +246,8 @@ inline Result bind_mode17(const Cpu &c, SceneClip scene, const assets::Session &
     return bind_horizontal_wave(c,std::move(scene),session,replay);
 }
 
+inline Mode5Result bind_mode5(const Cpu &c, SceneClip scene, const assets::Session &session,
+                             recipe::ProjectionBatch *replay=nullptr) noexcept {
+    return detail::bind_author<true>(c,scene,session,replay);
+}
 } // namespace ps2::at1_effect_recipe_binding

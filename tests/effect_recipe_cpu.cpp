@@ -89,6 +89,11 @@ static Resources resources() {
     return res;
 }
 
+#ifdef AT1_RECIPE_MODE5
+#include "at1/effect_mode5_recipe.hpp"
+#include "effect_mode5_recipe_cpu.inc"
+#endif
+
 static void cpu_test() {
     Snapshot input;
     auto res=resources();
@@ -191,7 +196,11 @@ static void family_test() {
 
 #ifdef AT1_RECIPE_RETAIL
 #ifdef AT1_RECIPE_CONTINUATION
+#ifdef AT1_RECIPE_MODE5
+#include "effect_mode5_continuation_cpu.inc"
+#else
 #include "effect_continuation_cpu.inc"
+#endif
 #endif
 static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts) {
     using namespace ps2;
@@ -240,7 +249,13 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
     for (unsigned i=0;i<3;++i) { st8(arena+516+i,1); st32(arena+4+4*i,start+48+28*i); }
 #endif
 #ifdef AT1_RECIPE_CONTINUATION
+#ifdef AT1_RECIPE_MODE5
+    mode5_continuation_test(res,src,artifacts);
+#else
     wave_family_continuation_test(*src.projection,artifacts);
+#endif
+#elif defined(AT1_RECIPE_MODE5)
+    mode5_retail_test(res,src);
 #else
 #ifdef AT1_RECIPE_WAVE_FAMILY
     constexpr std::pair<std::uint32_t,std::uint32_t> modes[]={{3,0},{4,0},{12,19},{17,0},{18,0xffffffffu},{19,8},{20,3},{21,4},{10,0},{10,1}};
@@ -360,6 +375,9 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
 int main(int argc,char **argv) {
     cpu_test();
     family_test();
+#ifdef AT1_RECIPE_MODE5
+    mode5_cpu_test();
+#endif
 #ifdef AT1_RECIPE_RETAIL
 #ifdef AT1_RECIPE_CONTINUATION
     assert(argc==3);

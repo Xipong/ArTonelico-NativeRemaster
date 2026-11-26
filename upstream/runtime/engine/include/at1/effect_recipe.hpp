@@ -116,7 +116,6 @@ inline std::optional<WaveInput> read_wave(std::span<const std::uint8_t> effect_b
     }
     return in;
 }
-
 } // namespace detail
 
 inline std::optional<WaveInput> read_wave(std::span<const std::uint8_t> effect_bytes,
@@ -133,8 +132,7 @@ inline std::optional<HorizontalWaveInput> read_horizontal_wave(std::span<const s
     return input && horizontal_wave_mode(input->mode,input->subtype) ? input : std::nullopt;
 }
 
-// Retain the established single-mode entry for existing diagnostics and the
-// separately qualified mode-5 consumer. Its source identity remains strict.
+// Retain the established single-mode entry for existing diagnostics.
 inline std::optional<Mode17Input> read_mode17(std::span<const std::uint8_t> effect_bytes,
                                            std::span<const std::uint8_t> actor_bytes) noexcept {
     return detail::read_wave(effect_bytes,actor_bytes,17);

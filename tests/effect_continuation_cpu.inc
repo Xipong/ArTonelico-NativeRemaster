@@ -257,6 +257,7 @@ static void continuation_test(const at1::effect_projection::Matrix &matrix, cons
         auto [live,_input]=setup(observed_flags,83,3);
         set32(live.r[5],vertical ? 0 : 1); // source axis argument at 0x17f244
         assert(graph::can_begin(live));
+        assert(!graph::can_begin(live,graph::Author::mode5));
         set32(live.r[5],vertical ? 1 : 0);
         assert(!graph::can_begin(live)); // a staged mode may not borrow the other axis
         set32(live.r[5],vertical ? 0 : 1);
@@ -299,6 +300,9 @@ static void continuation_test(const at1::effect_projection::Matrix &matrix, cons
         st64(projected+104,graph::detail::wave_calls(!vertical).projected_return);
         emit_tag(live,packet+7,graph::wave_regs);
         assert(ld64(packet+8)==graph::wave_regs); // opposite axis cannot inherit this receipt
+        st64(projected+104,0x17b62c);
+        emit_tag(live,packet+7,graph::wave_regs);
+        assert(ld64(packet+8)==graph::wave_regs); // mode-5-only projected surface
         st64(projected+104,calls.projected_return);
         emit_tag(live,packet+7,graph::wave_regs);
         assert(ld64(packet+8)==graph::detail::no_kick(graph::wave_regs,6));
@@ -306,7 +310,10 @@ static void continuation_test(const at1::effect_projection::Matrix &matrix, cons
         assert(graph::hse_regs(live,graph::hse_quad_regs)!=graph::hse_quad_regs);
         set32(live.r[29],wrapper-96); st64(wrapper-96+88,0x17ad00); set32(live.r[31],0x17b324);
         assert(graph::clear_address(live,5)==13);
-        set32(live.r[29],sp); graph::finish(live);
+        set32(live.r[29],sp);
+        graph::finish(live,graph::Author::mode5);
+        assert(graph::pending());
+        graph::finish(live);
         assert(graph::can_begin(live));
         { graph::Scoped new_layout(live,true,true); }
         gs::authored_scene::invalidate_layout();

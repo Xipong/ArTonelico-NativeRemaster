@@ -14,14 +14,14 @@ RUNTIME = ENGINE.parent / 'runtime/include'
 
 def run(tmp_path, *flags, args=()):
     binary = tmp_path / 'effect_recipe'
-    binding = [ENGINE.parent/'runtime/src/at1_native_effect_assets.cpp'] if '-DAT1_RECIPE_WAVE_FAMILY' in flags else []
+    sources = [ROOT/'tests/effect_recipe_cpu.cpp', ENGINE/'effect_projection.cpp', ENGINE/'effect_wave.cpp']
+    if '-DAT1_RECIPE_RETAIL' in flags and {'-DAT1_RECIPE_MODE5', '-DAT1_RECIPE_WAVE_FAMILY'}.intersection(flags):
+        sources.append(ENGINE.parent/'runtime/src/at1_native_effect_assets.cpp')
     subprocess.run([os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')), '-std=c++20', '-O1',
                     '-ffp-contract=off', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                     '-I', ENGINE/'include', '-I', RUNTIME, '-I', ROOT/'tests', '-I', tmp_path, *flags,
-                    ROOT/'tests/effect_recipe_cpu.cpp', ENGINE/'effect_projection.cpp',
-                    ENGINE/'effect_wave.cpp', *binding, '-o', binary], check=True, timeout=90)
-    subprocess.run([binary, *args], check=True,
-                   timeout=60 if '-DAT1_RECIPE_CONTINUATION' in flags else 20)
+                    *sources, '-o', binary], check=True, timeout=90)
+    subprocess.run([binary, *args], check=True, timeout=60 if '-DAT1_RECIPE_CONTINUATION' in flags else 20)
 
 
 def test_mode17_recipe(tmp_path):
@@ -38,6 +38,15 @@ def test_wave_family_retail(tmp_path):
     run(tmp_path, '-DAT1_RECIPE_RETAIL', '-DAT1_RECIPE_WAVE_FAMILY', args=(elf,))
 
 
+def test_mode5_recipe(tmp_path):
+    run(tmp_path, '-Wall', '-Wextra', '-Werror', '-DAT1_RECIPE_MODE5')
+
+
+def test_mode5_recipe_retail(tmp_path):
+    elf = prepare_mode5_retail(tmp_path)
+    run(tmp_path, '-DAT1_RECIPE_RETAIL', '-DAT1_RECIPE_MODE5', args=(elf,))
+
+
 def test_mode17_continuation_retail(tmp_path):
     from effect_continuation_slices import add_state_slices, replay_gs
     elf = prepare_mode17_retail(tmp_path, add_state_slices)
@@ -45,9 +54,22 @@ def test_mode17_continuation_retail(tmp_path):
     replay_gs(tmp_path)
 
 
-def prepare_mode17_retail(tmp_path, state_slices=None, *, family=False):
+def test_mode5_continuation_retail(tmp_path):
+    from effect_continuation_slices import add_mode5_state_slices, replay_mode5_gs
+    elf = prepare_mode5_retail(tmp_path, add_mode5_state_slices)
+    run(tmp_path, '-O0', '-DAT1_RECIPE_RETAIL', '-DAT1_RECIPE_MODE5', '-DAT1_RECIPE_CONTINUATION', args=(elf,tmp_path))
+    replay_mode5_gs(tmp_path)
+
+
+def prepare_mode5_retail(tmp_path, state_slices=None):
+    return prepare_mode17_retail(tmp_path, state_slices, mode=5)
+
+
+def prepare_mode17_retail(tmp_path, state_slices=None, *, family=False, mode=17):
     elf, units = os.environ.get('AT1_ELF'), os.environ.get('AT1_SYSTEM_MENU_GENERATED')
     if not elf or not units:
+        if os.getenv('GITHUB_ACTIONS') or os.getenv('AT1_REQUIRE_AOT'):
+            pytest.fail('wave source comparison requires fresh retail AOT in CI')
         pytest.skip('requires private pinned JP ELF and original generated units')
         return
     sys.path.insert(0, str(ROOT/'tools'))
@@ -86,10 +108,11 @@ def prepare_mode17_retail(tmp_path, state_slices=None, *, family=False):
                 'for (unsigned i=16;i<=23;++i) c.r[i].d[0]=ld64(c.r[29].w[0]+48+8*(i-16));\n'
                 'c.r[30].d[0]=ld64(c.r[29].w[0]+112); c.r[31].d[0]=ld64(c.r[29].w[0]+120);\n'
                 'set32(c.r[29],c.r[29].w[0]+144); c.pc=c.r[31].w[0]; return;\n')
-    extra, dispatcher, dispatch_entries = '', body(f,0x17f23c,0x17f254)+'L_0017F270:\nc.pc=0x17f270; return;\n', []
+    dispatch_start, dispatch_end = (0x17f1a0,0x17f1b0) if mode==5 else (0x17f23c,0x17f254)
+    extra, dispatcher, dispatch_entries = '', body(f,dispatch_start,dispatch_end)+'L_0017F270:\nc.pc=0x17f270; return;\n', []
     e_dispatch, e_dispatch_entries = '', []
     if family:
-        assert state_slices is None
+        assert state_slices is None and mode==17
         # Use the retail bounds check, jump-table lookup, unsigned subtype
         # branch, layout setter and dispatcher bracket; never select the
         # author's axis from the native classifier inside this oracle.
@@ -107,15 +130,19 @@ def prepare_mode17_retail(tmp_path, state_slices=None, *, family=False):
         (extra, harness, dispatcher, dispatch_entries, e_dispatch, e_dispatch_entries,
          hse_tail) = state_slices(units, body, emit, harness, f, e, hse_writer)
         projected = cut_projected_writer(projected)
-        wave = force_projected_yield(wave)
         e = force_projected_yield(e)
-        dispatch_entries += [(3,0x17c128),(163,0x17e7ac)]
-        e_dispatch_entries += [(332,0x17b0c0)]
+        if mode==5:
+            dispatch_entries += [(172,0x17ec84)]
+        else:
+            wave = force_projected_yield(wave)
+            dispatch_entries += [(3,0x17c128),(163,0x17e7ac)]
+            e_dispatch_entries += [(332,0x17b0c0)]
     (tmp_path/'effect_recipe_retail_harness.inc').write_text(harness, encoding='ascii')
     (tmp_path/'effect_source_slices.inc').write_text(extra+''.join([
         emit(4, writer, [(127,0x1119f0)], [body(writer,0x1119f0,0x111b00)]),
-        emit(0x1f, f, [(1,0x17c000),(2,0x17c044),(160,0x17e5f0),(196,0x17f23c)]+dispatch_entries,
-             [wave, body(f,0x17e5f0,0x17ea7c),
+        emit(0x1f, f, [(1,0x17c000),(2,0x17c044)]+
+             ([(169,0x17ea7c),(188,0x17f1a0)] if mode==5 else [(160,0x17e5f0),(196,0x17f23c)])+dispatch_entries,
+             [wave, body(f,0x17ea7c,0x17f050) if mode==5 else body(f,0x17e5f0,0x17ea7c),
               dispatcher]),
         emit(0x1e, e, [(210,0x1799b0),(229,0x179d5c),(315,0x17abd8),(342,0x17b1dc),(347,0x17b348),
                        (351,0x17b454),(354,0x17b6cc),(365,0x17bb2c),(374,0x17bf44)]+e_dispatch_entries,
