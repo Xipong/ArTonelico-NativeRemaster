@@ -65,7 +65,8 @@ struct Layout {
 };
 // All dimensions are in the caller's common fixed-point units. Fitting
 // cannot change the aperture, row pitch, source bytes or reveal operation
-// count. It tries the authored size first and never shrinks below 75%.
+// count. Font size and line pitch belong to the widget's typography role,
+// not the contents of an individual string.
 struct Box { std::uint32_t width{},height{},cell_x{},cell_y{},gap{}; };
 struct Fit { Layout layout; std::uint32_t cell_x{},cell_y{},gap{}; };
 enum class Error { none, input, width, lines, glyphs, bytes };
@@ -200,29 +201,18 @@ inline Error plan(std::span<const std::uint8_t> source, std::span<const Token> t
     out = std::move(next);
     return Error::none;
 }
-// The adapter supplies measurement at a candidate cell size. One successful
-// plan is used for both measurement and painting; a failed fit is atomic.
-// Preserve the stock line pitch even if uniform glyph scaling is necessary,
-// e.g. when a description is drawn over pre-authored horizontal rules.
+// The same authored font, baseline and pitch are used for every string in
+// the role. Refuse an overflowing run instead of shrinking just that run.
 template<class Measure>
 bool fit_box(const Box &box,Measure measure,Fit &out) {
     const auto pitch=std::uint64_t(box.cell_y)+box.gap;
     if(!box.width || box.width>65535 || !box.height || box.height>65535 ||
        !box.cell_x || box.cell_x>65535 || !box.cell_y || pitch>65535 || pitch>box.height)
         return false;
-    const auto minimum=(box.cell_x*3u+3u)/4u;
-    for(auto cell=box.cell_x;;) {
-        Layout candidate;
-        const auto error=measure(cell,candidate);
-        if(error==Error::none && std::uint64_t(candidate.lines)*pitch<=box.height) {
-            const auto h=std::uint32_t((std::uint64_t(box.cell_y)*cell+box.cell_x-1)/box.cell_x);
-            out={std::move(candidate),cell,h,std::uint32_t(pitch)-h};
-            return true;
-        }
-        if(error==Error::input || error==Error::glyphs || cell==minimum)return false;
-        // Whole logical-pixel steps when using fixed16; include the exact
-        // authored and minimum sizes even when either has a fractional part.
-        cell=cell-minimum>16?cell-16:minimum;
-    }
+    Layout candidate;
+    if(measure(box.cell_x,candidate)!=Error::none ||
+       std::uint64_t(candidate.lines)*pitch>box.height)return false;
+    out={std::move(candidate),box.cell_x,box.cell_y,box.gap};
+    return true;
 }
 }

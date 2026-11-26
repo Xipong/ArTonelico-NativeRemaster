@@ -8,6 +8,13 @@ int main() {
     namespace bm = battle_materials;
     assert(!bm::active);
     assert(!std::atomic_load(&bm::materials));
+    assert(!bm::requested("","table","1","1","1","1"));
+    assert(!bm::requested("catalog","","0","0","0","0"));
+    assert(bm::requested("catalog","table","","","",""));
+    assert(bm::requested("catalog","","","1","",""));
+    assert(bm::requested("catalog","","1","","",""));
+    assert(bm::requested("catalog","","","","1",""));
+    assert(bm::requested("catalog","","","","","1"));
 
     bm::Materials jpn, russian;
     for (unsigned i = 0; i < bm::slots.size(); ++i) {

@@ -99,17 +99,18 @@ int main() {
     };
     assert(flow::fit_box({576,320,128,128,32},measure,fitted));
     assert(fitted.cell_x==128 && fitted.cell_y==128 && fitted.gap==32 && fitted.layout.lines==2);
-    // Single-row overflow fits only at reduced size; the vertical rules do
-    // not move, and an impossible aperture leaves the accepted plan intact.
+    // Two strings in the same style must not cause an independent font
+    // resize: a longer run wraps at the authored size or is refused.
     auto short_measure=[&](unsigned cell,flow::Layout &layout){
         const Bytes b{'A','B','C','D',0};std::vector<flow::Token> ts;
         for(unsigned i=0;i<4;++i)ts.push_back({i,1,cell,cell,1,1,true});
         return flow::plan(b,ts,400,layout);
     };
-    assert(flow::fit_box({400,160,128,128,32},short_measure,fitted));
-    assert(fitted.cell_x==96 && fitted.cell_y==96 && fitted.gap==64 && fitted.layout.lines==1);
     const auto accepted=fitted;
-    assert(!flow::fit_box({400,159,128,128,32},short_measure,fitted));
+    assert(!flow::fit_box({400,160,128,128,32},short_measure,fitted));
     assert(fitted.layout.bytes==accepted.layout.bytes && fitted.cell_x==accepted.cell_x);
+    assert(flow::fit_box({400,320,128,128,32},short_measure,fitted));
+    assert(fitted.cell_x==128 && fitted.cell_y==128 && fitted.gap==32 && fitted.layout.lines==2);
+    assert(!flow::fit_box({400,159,128,128,32},short_measure,fitted));
     std::cout<<"PASS native text flow: exact words/controls, indexed metrics, atomic bounds\n";
 }

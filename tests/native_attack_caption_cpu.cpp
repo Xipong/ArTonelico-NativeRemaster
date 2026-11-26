@@ -215,7 +215,7 @@ void prove_original_chain() {
     const auto short_name=run(U"Щит уз",true,false);
     const auto long_name=run(U"Сокрушающий клинок",true,false);
     check(short_name<shot && shot<long_name && long_name>stock.width,"plate width did not follow varying RU names");
-    check(run(std::u32string(32,U'Ш'),true,true)==640,"viewport-long caption should remain RU and shrink to fit");
+    check(run(std::u32string(32,U'Ш'),false,false)==stock.width,"viewport-long caption must not squeeze its font independently");
     check(run(std::u32string(60,U'Ш'),false,false)==stock.width,"pathological caption should preserve original plate");
     std::cout<<"PASS retail AOT plate widths "<<short_name<<'/'<<shot<<'/'<<long_name<<" vs. JP "<<stock.width
              <<", 640 px cap and "<<stock.chrome.size()<<" original visible animation ticks\n";

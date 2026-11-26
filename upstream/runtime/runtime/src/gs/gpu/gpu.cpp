@@ -6635,7 +6635,11 @@ bool init(Mode m, const SurfaceTarget *target) {
             if(g_texture_resident.buffer)g_texture_resident.capacity=resident.size;
         }
     }
-    battle::active = !os::env("PS2_AT1_BATTLE_TEXT").empty() && !os::env("PS2_AT1_NATIVE_LABELS").empty();
+    // Explicit caption groups also work without an editable text table.
+    // Compile the material lane when any such group can publish a canvas.
+    battle::active = battle::requested(os::env("PS2_AT1_NATIVE_LABELS"),os::env("PS2_AT1_BATTLE_TEXT"),
+        os::env("PS2_AT1_NATIVE_BATTLE_NAMES"),os::env("PS2_AT1_NATIVE_BATTLE_COMMANDS"),
+        os::env("PS2_AT1_NATIVE_BATTLE_HEADINGS"),os::env("PS2_AT1_NATIVE_BATTLE_STATS"));
     // make_mip() already suppresses every mip draw with PS2_MIPMAP=0. Do not
     // compile its unused variant anyway (tens of seconds on FXC).
     const char *mipmap = std::getenv("PS2_MIPMAP");

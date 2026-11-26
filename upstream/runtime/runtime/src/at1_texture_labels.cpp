@@ -362,8 +362,58 @@ bool baked_battle_names_installed() {
     };
     return has_pair(locale/"textures") || has_pair(locale);
 }
+// Build the complete command family before publishing any of it. A too-wide
+// edit reuses its canonical word at the SAME profile; the other edited rows
+// remain effective. If the canonical face/profile cannot render all ten,
+// leave the whole family unprepared instead of mixing native and baked rows.
+bool prepare_command_family(const at1::battle_text::Table &words,std::array<Label,10> &out) {
+    std::array<Label,10> next;
+    const auto render_word=[](std::u32string_view text,ui::Canvas &result) {
+        Label l;l.text=text;l.preferred=l.minimum=at1::ui_layout::battle_source_em;
+        l.width=256;l.height=40;l.align=1;
+        ui::Canvas source;int baseline=-1;
+        if(!outline_a(l,state.faces,source,&baseline,CaptionStyle::command) || baseline<0)return false;
+        const auto render=[&](std::u32string_view,ui::Canvas &canvas){canvas=std::move(source);return true;};
+        return at1::battle_commands::prepare(text,render,result,baseline);
+    };
+    for(unsigned i=0;i<next.size();++i) {
+        const auto canonical=at1::battle_commands::captions[i];
+        const auto text=at1::battle_text::text_or(words.commands[i],canonical);
+        if(!render_word(text,next[i].prepared)) {
+            if(text==canonical || !render_word(canonical,next[i].prepared)) {
+                std::fprintf(stderr,"[at1-battle-text] command family refused: %.*s; original atlas retained for all commands\n",
+                    int(at1::battle_text::command_ids[i].size()),at1::battle_text::command_ids[i].data());
+                return false;
+            }
+            std::fprintf(stderr,"[at1-battle-text] %.*s edit does not fit; canonical command at shared font size retained\n",
+                int(at1::battle_text::command_ids[i].size()),at1::battle_text::command_ids[i].data());
+        }
+        next[i].preset=1;
+    }
+    out=std::move(next);
+    return true;
+}
+// EE and render owners may finish initialization in either order. Font
+// preparation is one-shot, but material publication must not be lost when
+// the catalog or GPU becomes ready after the font.
+void publish_battle_materials() {
+    if(!material::active || !std::atomic_load(&material::sources) ||
+       std::atomic_load(&material::materials))return;
+    try {
+        auto ready = std::make_shared<material::Materials>();
+        for (unsigned i=0;i<battle.commands.size();++i)
+            ready->rows[material::commands+i]=battle.commands[i].prepared;
+        for (unsigned i=0;i<battle.names.size();++i)
+            ready->rows[material::names+i]=battle.names[i].prepared;
+        ready->rows[material::headings]=battle.headings.prepared;
+        for (unsigned i=0;i<battle.stats.size();++i)
+            ready->rows[material::stats+i]=battle.stats[i].prepared;
+        std::atomic_store(&material::materials,std::shared_ptr<const material::Materials>(std::move(ready)));
+    } catch (const std::bad_alloc &) { /* Retry publication on the next admitted owner. */ }
+}
 void prepare_battle_captions() {
-    if(battle.attempted || !state.ready) return;
+    if(!state.ready)return;
+    if(battle.attempted){publish_battle_materials();return;}
     battle.attempted=true;
     const auto face=std::find_if(state.faces.begin(),state.faces.end(),[](const auto &f){return f.em==at1::ui_layout::battle_source_em;});
     if(face==state.faces.end())return;
@@ -427,31 +477,9 @@ void prepare_battle_captions() {
             else warn_fit(at1::battle_text::stat_ids[i]);
         }
     }
-    if (os::env("PS2_AT1_NATIVE_BATTLE_COMMANDS")=="1") {
-        for (unsigned i=0; i<10; ++i) {
-            Label l;l.text=at1::battle_text::text_or(battle_words.commands[i],at1::battle_commands::captions[i]);
-            l.preferred=l.minimum=at1::ui_layout::battle_source_em;
-            l.width=256;l.height=40;l.align=1;
-            ui::Canvas source;int baseline=-1;
-            const auto render=[&](std::u32string_view,ui::Canvas &canvas){canvas=std::move(source);return true;};
-            if(!outline_a(l,state.faces,source,&baseline,CaptionStyle::command) || baseline<0 ||
-               !at1::battle_commands::prepare(l.text,render,battle.commands[i].prepared,baseline))
-                warn_fit(at1::battle_text::command_ids[i]);
-        }
-        for(auto &l:battle.commands)l.preset=1;
-        battle.commands_ready=true;
-    }
-    if (material::active && std::atomic_load(&material::sources)) try {
-        auto ready = std::make_shared<material::Materials>();
-        for (unsigned i=0; i<battle.commands.size(); ++i)
-            ready->rows[material::commands+i] = battle.commands[i].prepared;
-        for (unsigned i=0; i<battle.names.size(); ++i)
-            ready->rows[material::names+i] = battle.names[i].prepared;
-        ready->rows[material::headings] = battle.headings.prepared;
-        for (unsigned i=0; i<battle.stats.size(); ++i)
-            ready->rows[material::stats+i] = battle.stats[i].prepared;
-        std::atomic_store(&material::materials, std::shared_ptr<const material::Materials>(std::move(ready)));
-    } catch (const std::bad_alloc &) { /* Prior qualified caption route remains available. */ }
+    if(os::env("PS2_AT1_NATIVE_BATTLE_COMMANDS")=="1")
+        battle.commands_ready=prepare_command_family(battle_words,battle.commands);
+    publish_battle_materials();
 }
 bool battle_command_source(std::uint32_t widget,std::uint32_t sp,std::uint32_t seam) {
     if(!battle.commands_ready || seam!=0x118b58 || widget!=0x4a39a8 || !span(sp,2320))return false;
@@ -784,9 +812,10 @@ static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
     const auto widget = c.r[21].w[0], context = c.r[23].w[0], sp = c.r[29].w[0];
     // Keep the original GIF sprite when its native texture material is owned
     // by the compatibility and PC-scene rasterizers.
-    if (std::atomic_load(&material::materials) &&
+    if (material::active && material::battle_resource_served &&
         (widget==0x4a39a8 || widget==0x4a2da8 || widget==0x4a2f58 ||
-         widget==battle_heading_widget || widget==0x4a2dd8 || widget==0x4a2f88 || widget==0x4a30a8)) return 0;
+         widget==battle_heading_widget || widget==0x4a2dd8 || widget==0x4a2f88 || widget==0x4a30a8) &&
+        std::atomic_load(&material::materials)) return 0;
     const bool command=battle_command_source(widget,sp,seam);
     const bool name=battle_name_source(widget,sp,seam);
     const bool heading=battle_heading_source(widget,sp,seam);

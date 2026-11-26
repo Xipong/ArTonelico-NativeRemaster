@@ -72,6 +72,12 @@ struct Materials {
 };
 // Each process may opt in at cold boot. Resource delivery arms the graphics
 // observer before the first battle TIM2 image is passed to its retail consumer.
+inline bool requested(std::string_view catalog,std::string_view table,
+                      std::string_view names,std::string_view commands,
+                      std::string_view headings,std::string_view stats) {
+    return !catalog.empty() && (!table.empty() || names=="1" || commands=="1" ||
+                                headings=="1" || stats=="1");
+}
 inline std::atomic_bool active{false}, battle_resource_served{false};
 #if defined(__cpp_lib_atomic_shared_ptr) && __cpp_lib_atomic_shared_ptr >= 201711L
 inline std::atomic<std::shared_ptr<const resources::SourceCatalog>> sources;

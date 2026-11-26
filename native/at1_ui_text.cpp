@@ -601,7 +601,8 @@ constexpr unsigned width=252*16, height=314*16;
 // Same ordinary-glyph adapter for all plain measured UI runs. Preserve
 // authored CR and every pair, reserve the last complete glyph quad, and
 // leave inline images, alternate fonts and other controls to their owners.
-flow::Error plain_plan(const Target &t,unsigned cell,unsigned width,flow::Layout &out) {
+flow::Error plain_plan(const Target &t,unsigned cell,unsigned width,flow::Layout &out,
+                       bool reserve_cell=false) {
     std::vector<flow::Token> tokens;
     for(std::size_t at=0;at+1<t.target.size();) {
         if(t.target[at]=='C' && t.target[at+1]=='R') {
@@ -615,7 +616,9 @@ flow::Error plain_plan(const Target &t,unsigned cell,unsigned width,flow::Layout
         const unsigned advance=m==state.metrics.end()?cell:unsigned(m->second.advance)*cell/24;
         if(!advance)return flow::Error::input;
         const bool space=ch==U' ' || pair==0x8140;
-        tokens.push_back(flow::glyph(unsigned(at),pair,ch,advance,space?0u:cell));
+        const unsigned ink=space?0u:reserve_cell || m==state.metrics.end()?cell:
+            unsigned((std::uint64_t(m->second.ink_right)*cell+23)/24);
+        tokens.push_back(flow::glyph(unsigned(at),pair,ch,advance,ink));
         at+=2;
     }
     return flow::plan(t.target,tokens,width,out);
@@ -641,7 +644,7 @@ void prepare_help_pages(std::span<const std::uint8_t> elf) {
         if(t.help_page!=~0u || t.format || t.external ||
            std::any_of(t.controls.begin(),t.controls.end(),[](const auto &tag){return tag!="CR";}))continue;
         HelpPage result;
-        if(plain_plan(t,plain_help::cell*16,plain_help::width,result.layout)!=flow::Error::none ||
+        if(plain_plan(t,plain_help::cell*16,plain_help::width,result.layout,true)!=flow::Error::none ||
            result.layout.lines*(plain_help::cell+plain_help::gap)*16>plain_help::height)continue;
         result.blob_offset=unsigned(state.blob.size());
         state.blob.insert(state.blob.end(),result.layout.bytes.begin(),result.layout.bytes.end());
@@ -761,18 +764,12 @@ AttackCaptionLayout attack_caption_layout(const Target &t) {
         // equidistant from the original anchor at every stage of the fade.
         return (((ink+31)/32)*2)+2*(attack_inset+attack_shadow_x);
     };
-    auto cell=attack_cell;
-    if(plate_width(ink_width(cell))>attack_max_width) {
-        unsigned lo=15*16, hi=cell;
-        if(plate_width(ink_width(lo))>attack_max_width)return {};
-        while(lo+1<hi) {
-            const auto mid=(lo+hi)/2;
-            if(plate_width(ink_width(mid))<=attack_max_width)lo=mid;else hi=mid;
-        }
-        cell=lo;
-    }
-    const auto ink=ink_width(cell);
-    return {plate_width(ink),cell,ink};
+    // The banner's plate may grow with the caption, but its font is a
+    // property of the attack-title role. Do not horizontally squash an
+    // individual long name (height remained at the stock cell before).
+    const auto ink=ink_width(attack_cell),plate=plate_width(ink);
+    if(plate>attack_max_width)return {};
+    return {plate,attack_cell,ink};
 }
 
 bool attack_caption_pass(const Cpu &c,std::uint32_t o) {
