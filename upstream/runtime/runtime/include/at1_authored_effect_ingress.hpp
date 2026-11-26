@@ -7,5 +7,7 @@ namespace at1_authored_effect_ingress {
 // its pinned raster writers. A refused stage leaves the original call intact.
 [[nodiscard]] bool stage_wave(const Cpu &) noexcept;
 [[nodiscard]] bool stage_mode5(const Cpu &) noexcept;
+[[nodiscard]] bool stage_plain(const Cpu &) noexcept;
+[[nodiscard]] bool stage_layered(const Cpu &) noexcept;
 }
 }

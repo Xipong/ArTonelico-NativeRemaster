@@ -20,6 +20,7 @@ struct VertexOut {
 }
 @group(0) @binding(0) var image: texture_2d<f32>;
 @group(0) @binding(1) var scene_sampler: sampler;
+@group(1) @binding(0) var backdrop_image: texture_2d<f32>;
 @vertex fn vs(@location(0) xyz: vec3f, @location(1) uv: vec2f,
               @location(2) tint: vec4f, @location(3) w: f32,
               @builtin(instance_index) alpha_test: u32) -> VertexOut {
@@ -46,6 +47,15 @@ fn passes_alpha(test: u32, alpha: f32) -> bool {
     if (!passes_alpha(in.alpha_test, alpha)) { discard; }
     return vec4f(texel.rgb * in.tint.rgb * in.tint.a, alpha);
 }
+@fragment fn fs_surface(in: VertexOut) -> @location(0) vec4f {
+    let texel = textureSample(image, scene_sampler, in.uv);
+    let coverage = select(0.0, 1.0, any(texel != vec4f(0.0)));
+    let alpha = coverage * in.tint.a;
+    if (!passes_alpha(in.alpha_test, alpha)) { discard; }
+    // This producer keeps straight RGB history, even after a transparent
+    // sample replaces its alpha. Resolve its mask before premultiplication.
+    return vec4f(clamp(texel.rgb * in.tint.rgb, vec3f(0.0), vec3f(1.0)) * alpha, alpha);
+}
 fn straight_modulated(in: VertexOut) -> vec4u {
     // Filter straight color and opacity separately. Target alpha is masked out.
     let texel = textureSample(image, scene_sampler, in.uv);
@@ -65,6 +75,29 @@ fn straight_modulated(in: VertexOut) -> vec4u {
     if (!passes_alpha(in.alpha_test, f32(c.a) / 255.0)) { discard; }
     let weight = in.alpha_test >> 11u;
     return vec4f(vec3f((c.rgb * weight) >> vec3u(8u)) / 255.0, 0.0);
+}
+fn compose_coverage(in: VertexOut, coverage: f32) -> vec4f {
+    let alpha = u32(clamp(round(coverage * in.tint.a * 128.0), 0.0, 255.0));
+    if (!passes_alpha(in.alpha_test, f32(alpha) / 255.0)) { discard; }
+    let previous = textureLoad(backdrop_image, vec2i(in.position.xy), 0);
+    let destination = round(previous.rgb * 255.0);
+    let source = round(clamp(in.tint.rgb, vec3f(0.0), vec3f(1.0)) * 255.0);
+    // Keep the signed product until its final clamp. Factors above one can
+    // darken one channel while brightening another; ordinary UNORM blend
+    // factors cannot express that operation without losing information.
+    let rgb = clamp(floor((source - destination) * f32(alpha) / 128.0) + destination,
+                    vec3f(0.0), vec3f(255.0));
+    return vec4f(rgb / 255.0, previous.a);
+}
+@fragment fn fs_coverage_source_over_rgb(in: VertexOut) -> @location(0) vec4f {
+    // The ordinary surface contract carries coverage in its alpha channel.
+    return compose_coverage(in, textureSample(image, scene_sampler, in.uv).a);
+}
+@fragment fn fs_nonzero_source_over_rgb(in: VertexOut) -> @location(0) vec4f {
+    // An alpha-replacing producer retains blended color history. A transparent
+    // draw can erase covered black, while nonzero retained RGB stays covered.
+    let texel = textureSample(image, scene_sampler, in.uv);
+    return compose_coverage(in, select(0.0, 1.0, any(texel != vec4f(0.0))));
 }
 )";
 // Opt-in vertex entry point only. Share the unchanged material shaders and
@@ -116,16 +149,17 @@ WGPURenderPipeline pipeline(WGPUDevice device, WGPUShaderModule module,
                             WGPUPipelineLayout layout, Paint paint, NearDepth near_depth, bool depth_write,
                             bool interpolate) {
     const bool solid = paint == Paint::solid;
-    const bool rgb_only = samples_straight(paint);
+    const bool coverage = reads_backdrop(paint);
+    const bool rgb_only = samples_straight(paint) || coverage;
     const bool subtractive = paint == Paint::subtractive_rgb;
     constexpr auto one = WGPUBlendFactor_One;
     constexpr auto inverse = WGPUBlendFactor_OneMinusSrcAlpha;
     const WGPUBlendState alpha{subtractive ? WGPUBlendComponent{WGPUBlendOperation_ReverseSubtract,one,one} :
-        blend(one, (paint == Paint::additive || rgb_only) ? one : inverse),
-                               blend(one, inverse)};
+        blend(one, (paint==Paint::additive || paint==Paint::surface_additive || rgb_only) ? one : inverse),
+        blend(one,paint==Paint::source_over_replace_alpha ? WGPUBlendFactor_Zero : inverse)};
     auto color = WGPU_COLOR_TARGET_STATE_INIT;
     color.format = Painter::color_format;
-    color.blend = solid ? nullptr : &alpha;
+    color.blend = solid || coverage ? nullptr : &alpha;
     if (rgb_only) color.writeMask = WGPUColorWriteMask_Red | WGPUColorWriteMask_Green | WGPUColorWriteMask_Blue;
     auto depth = WGPU_DEPTH_STENCIL_STATE_INIT;
     depth.format = Painter::depth_format;
@@ -134,7 +168,10 @@ WGPURenderPipeline pipeline(WGPUDevice device, WGPUShaderModule module,
 
     auto fragment = WGPU_FRAGMENT_STATE_INIT;
     fragment.module = module;
-    fragment.entryPoint = name(subtractive ? "fs_subtractive_rgb" : rgb_only ? "fs_modulated_add_rgb" : "fs");
+    fragment.entryPoint = name(paint==Paint::surface_source_over || paint==Paint::surface_additive ? "fs_surface" :
+                              paint==Paint::nonzero_source_over_rgb ? "fs_nonzero_source_over_rgb" :
+                              coverage ? "fs_coverage_source_over_rgb" : subtractive ? "fs_subtractive_rgb" :
+                              rgb_only ? "fs_modulated_add_rgb" : "fs");
     fragment.targetCount = 1;
     fragment.targets = &color;
 
@@ -214,10 +251,14 @@ bool Painter::init(WGPUDevice device, NearDepth depth, Interpolation interpolati
         if (!samplers_[i]) { reset(); return false; }
     }
     auto layout_desc = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    const WGPUBindGroupLayout groups[]{materials_,materials_};
     layout_desc.bindGroupLayoutCount = 1;
-    layout_desc.bindGroupLayouts = &materials_;
+    layout_desc.bindGroupLayouts = groups;
     const auto layout = wgpuDeviceCreatePipelineLayout(device, &layout_desc);
     if (!layout) { reset(); return false; }
+    layout_desc.bindGroupLayoutCount = 2;
+    const auto coverage_layout=wgpuDeviceCreatePipelineLayout(device,&layout_desc);
+    if (!coverage_layout) { wgpuPipelineLayoutRelease(layout); reset(); return false; }
     const auto create = [&](Pipelines &set, std::string_view code, bool interpolate) {
         auto wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
         wgsl.code = name(code);
@@ -229,7 +270,9 @@ bool Painter::init(WGPUDevice device, NearDepth depth, Interpolation interpolati
             for (unsigned i = 0; ready && i < set.size(); ++i) {
                 for (unsigned write = 0; ready && write < set[i].size(); ++write) {
                     auto &variant = set[i][write];
-                    variant = pipeline(device, module, layout, static_cast<Paint>(i), depth_, write != 0, interpolate);
+                    const auto paint=static_cast<Paint>(i);
+                    variant = pipeline(device, module, reads_backdrop(paint) ? coverage_layout : layout,
+                                       paint, depth_, write != 0, interpolate);
                     ready = variant != nullptr;
                 }
             }
@@ -244,6 +287,7 @@ bool Painter::init(WGPUDevice device, NearDepth depth, Interpolation interpolati
         ready = create(interpolated_, motion, true);
     }
     wgpuPipelineLayoutRelease(layout);
+    wgpuPipelineLayoutRelease(coverage_layout);
     if (!ready) reset();
     return ready;
 }
@@ -387,7 +431,8 @@ bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::spa
         for (const auto &draw:entry.draws) {
             if (!draw.material || !draw.count || draw.count%3 || draw.first>vertex_count ||
                 draw.count>vertex_count-draw.first || static_cast<unsigned>(draw.paint)>=pipelines_.size() ||
-                !draw.policy.valid()) return false;
+                !draw.policy.valid() ||
+                bool(draw.backdrop)!=reads_backdrop(draw.paint)) return false;
         }
     }
     return !has_draws || has_vertex_range(streams.vertices,streams.vertex_offset);
@@ -467,6 +512,8 @@ void Painter::record_draws(WGPURenderPassEncoder render, Streams streams, std::u
         const auto p = pipelines[static_cast<unsigned>(draw.paint)][depth_write];
         if (state.pipeline != p) wgpuRenderPassEncoderSetPipeline(render, state.pipeline = p);
         if (state.material != draw.material) wgpuRenderPassEncoderSetBindGroup(render, 0, state.material = draw.material, 0, nullptr);
+        if (draw.backdrop && state.backdrop!=draw.backdrop)
+            wgpuRenderPassEncoderSetBindGroup(render,1,state.backdrop=draw.backdrop,0,nullptr);
         // Each draw has one instance and no instance-rate buffers. Use its
         // firstInstance to carry the material policy and optional sample
         // fraction without uploads or device extensions.

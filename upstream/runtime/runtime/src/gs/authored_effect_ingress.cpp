@@ -25,6 +25,8 @@ template<Author SourceAuthor> bool stage(const Cpu &cpu) noexcept {
     recipe::ProjectionBatch projection{};
     auto bound=[&] {
         if constexpr (SourceAuthor==Author::mode5) return bind_mode5(cpu,chart,assets::session(),&projection);
+        else if constexpr (SourceAuthor==Author::plain) return bind_plain(cpu,chart,assets::session(),&projection);
+        else if constexpr (SourceAuthor==Author::layered) return bind_layered(cpu,chart,assets::session(),&projection);
         else return bind_wave(cpu,chart,assets::session(),&projection);
     }();
     if (!bound.value) return false;
@@ -36,5 +38,7 @@ template<Author SourceAuthor> bool stage(const Cpu &cpu) noexcept {
 
 bool stage_wave(const Cpu &cpu) noexcept { return stage<Author::wave>(cpu); }
 bool stage_mode5(const Cpu &cpu) noexcept { return stage<Author::mode5>(cpu); }
+bool stage_plain(const Cpu &cpu) noexcept { return stage<Author::plain>(cpu); }
+bool stage_layered(const Cpu &cpu) noexcept { return stage<Author::layered>(cpu); }
 
 } // namespace ps2::at1_authored_effect_ingress

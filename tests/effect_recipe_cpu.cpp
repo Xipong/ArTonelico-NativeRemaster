@@ -3,7 +3,7 @@
 #ifdef AT1_RECIPE_RETAIL
 #include "effect_recipe_retail_harness.inc"
 #endif
-#ifdef AT1_RECIPE_WAVE_FAMILY
+#if defined(AT1_RECIPE_WAVE_FAMILY) || defined(AT1_RECIPE_PLAIN)
 #include "at1_effect_recipe_binding.hpp"
 #endif
 
@@ -92,6 +92,11 @@ static Resources resources() {
 #ifdef AT1_RECIPE_MODE5
 #include "at1/effect_mode5_recipe.hpp"
 #include "effect_mode5_recipe_cpu.inc"
+#endif
+
+#ifdef AT1_RECIPE_PLAIN
+#include "at1/effect_plain_recipe.hpp"
+#include "effect_plain_recipe_cpu.inc"
 #endif
 
 static void cpu_test() {
@@ -196,7 +201,9 @@ static void family_test() {
 
 #ifdef AT1_RECIPE_RETAIL
 #ifdef AT1_RECIPE_CONTINUATION
-#ifdef AT1_RECIPE_MODE5
+#ifdef AT1_RECIPE_PLAIN
+#include "effect_plain_continuation_cpu.inc"
+#elif defined(AT1_RECIPE_MODE5)
 #include "effect_mode5_continuation_cpu.inc"
 #else
 #include "effect_continuation_cpu.inc"
@@ -228,7 +235,7 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
     st8(table,3); st32(table+4,start+12); st32(table+12,table+32); st32(table+16,parts);
     for (unsigned i=0;i<3;++i) { st8(table+32+i,1); st32(parts+4*i,start+48+28*i); }
     gen::typed=true;
-#ifdef AT1_RECIPE_WAVE_FAMILY
+#if defined(AT1_RECIPE_WAVE_FAMILY) || defined(AT1_RECIPE_PLAIN)
     namespace binding=at1_effect_recipe_binding;
     namespace assets=at1_native_effect_assets;
     assets::Session session;
@@ -249,11 +256,15 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
     for (unsigned i=0;i<3;++i) { st8(arena+516+i,1); st32(arena+4+4*i,start+48+28*i); }
 #endif
 #ifdef AT1_RECIPE_CONTINUATION
-#ifdef AT1_RECIPE_MODE5
+#ifdef AT1_RECIPE_PLAIN
+    plain_continuation_test(res,src,artifacts);
+#elif defined(AT1_RECIPE_MODE5)
     mode5_continuation_test(res,src,artifacts);
 #else
     wave_family_continuation_test(*src.projection,artifacts);
 #endif
+#elif defined(AT1_RECIPE_PLAIN)
+    plain_retail_test(res,src,session);
 #elif defined(AT1_RECIPE_MODE5)
     mode5_retail_test(res,src);
 #else

@@ -18,9 +18,17 @@ struct Vertex {
     float w = 1.f;
 };
 
-enum class Paint : unsigned { solid, source_over, additive, modulated_add_rgb, subtractive_rgb, count };
+enum class Paint : unsigned { solid, source_over, additive, modulated_add_rgb, subtractive_rgb,
+    coverage_source_over_rgb, source_over_replace_alpha, nonzero_source_over_rgb,
+    surface_source_over, surface_additive, count };
 constexpr bool samples_straight(Paint paint) noexcept {
     return paint==Paint::modulated_add_rgb || paint==Paint::subtractive_rgb;
+}
+constexpr bool reads_backdrop(Paint paint) noexcept {
+    return paint==Paint::coverage_source_over_rgb || paint==Paint::nonzero_source_over_rgb;
+}
+constexpr bool samples_surface(Paint paint) noexcept {
+    return reads_backdrop(paint) || paint==Paint::surface_source_over || paint==Paint::surface_additive;
 }
 enum class NearDepth { small, large };
 enum class Interpolation { disabled, enabled };
@@ -54,6 +62,9 @@ struct Draw {
     std::uint32_t first{}, count{};
     Paint paint{};
     MaterialPolicy policy{};
+    // Required only for coverage paints. This is an immutable
+    // snapshot of this draw's destination, supplied by the ordered owner.
+    WGPUBindGroup backdrop{};
 };
 struct Pass {
     WGPUTextureView color{}, depth{};
@@ -111,6 +122,7 @@ private:
     struct DrawState {
         WGPURenderPipeline pipeline{};
         WGPUBindGroup material{};
+        WGPUBindGroup backdrop{};
     };
     using Pipelines = std::array<std::array<WGPURenderPipeline,2>,static_cast<unsigned>(Paint::count)>;
     bool supports_interpolation() const noexcept { return interpolated_[0][0] != nullptr; }
@@ -151,7 +163,7 @@ public:
                 std::span<const std::byte> rgba, bool linear,Encoding encoding=Encoding::premultiply);
     WGPUBindGroup group() const noexcept { return group_; }
     bool supports(Paint paint) const noexcept {
-        return group_ && paint<Paint::count &&
+        return group_ && paint<Paint::count && !samples_surface(paint) &&
             (encoding_==Encoding::preserve_straight)==samples_straight(paint);
     }
 

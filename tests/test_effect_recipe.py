@@ -2,6 +2,7 @@
 from hashlib import sha256
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -14,8 +15,9 @@ RUNTIME = ENGINE.parent / 'runtime/include'
 
 def run(tmp_path, *flags, args=()):
     binary = tmp_path / 'effect_recipe'
-    sources = [ROOT/'tests/effect_recipe_cpu.cpp', ENGINE/'effect_projection.cpp', ENGINE/'effect_wave.cpp']
-    if '-DAT1_RECIPE_RETAIL' in flags and {'-DAT1_RECIPE_MODE5', '-DAT1_RECIPE_WAVE_FAMILY'}.intersection(flags):
+    sources = [ROOT/'tests/effect_recipe_cpu.cpp', ENGINE/'effect_projection.cpp', ENGINE/'effect_wave.cpp',
+               ENGINE/'hse_geometry.cpp']
+    if '-DAT1_RECIPE_RETAIL' in flags and {'-DAT1_RECIPE_MODE5', '-DAT1_RECIPE_WAVE_FAMILY', '-DAT1_RECIPE_PLAIN'}.intersection(flags):
         sources.append(ENGINE.parent/'runtime/src/at1_native_effect_assets.cpp')
     subprocess.run([os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')), '-std=c++20', '-O1', '-UNDEBUG',
                     '-ffp-contract=off', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
@@ -59,6 +61,28 @@ def test_mode5_recipe_retail(tmp_path):
     run(tmp_path, '-DAT1_RECIPE_RETAIL', '-DAT1_RECIPE_MODE5', args=(elf,))
 
 
+def test_plain_recipe_retail(tmp_path):
+    elf = prepare_mode17_retail(tmp_path, plain=True)
+    run(tmp_path, '-DAT1_RECIPE_RETAIL', '-DAT1_RECIPE_PLAIN', args=(elf,))
+
+
+def test_plain_cut_ownership(tmp_path):
+    binary = tmp_path/'plain-cut-ownership'
+    subprocess.run([
+        os.getenv('AT1_EFFECT_TRACE_CXX', os.getenv('CXX', 'clang++')), '-std=c++20', '-O1', '-UNDEBUG',
+        '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+        '-I', RUNTIME, '-I', ENGINE/'include', ROOT/'tests/effect_plain_cut_cpu.cpp', '-o', binary,
+    ], check=True, timeout=90)
+    subprocess.run([binary], check=True, timeout=20)
+
+
+def test_plain_continuation_retail(tmp_path):
+    from effect_plain_continuation_slices import add_plain_state_slices, replay_plain_gs
+    elf = prepare_mode17_retail(tmp_path, add_plain_state_slices, plain=True, plain_continuation=True)
+    run(tmp_path, '-O0', '-DAT1_RECIPE_RETAIL', '-DAT1_RECIPE_PLAIN', '-DAT1_RECIPE_CONTINUATION', args=(elf,tmp_path))
+    replay_plain_gs(tmp_path)
+
+
 def test_mode17_continuation_retail(tmp_path):
     from effect_continuation_slices import add_state_slices, replay_gs
     elf = prepare_mode17_retail(tmp_path, add_state_slices)
@@ -77,7 +101,8 @@ def prepare_mode5_retail(tmp_path, state_slices=None):
     return prepare_mode17_retail(tmp_path, state_slices, mode=5)
 
 
-def prepare_mode17_retail(tmp_path, state_slices=None, *, family=False, mode=17):
+def prepare_mode17_retail(tmp_path, state_slices=None, *, family=False, mode=17, plain=False,
+                         plain_continuation=False):
     elf, units = os.environ.get('AT1_ELF'), os.environ.get('AT1_SYSTEM_MENU_GENERATED')
     if not elf or not units:
         if os.getenv('GITHUB_ACTIONS') or os.getenv('AT1_REQUIRE_AOT'):
@@ -100,8 +125,15 @@ def prepare_mode17_retail(tmp_path, state_slices=None, *, family=False, mode=17)
         return source[first:last]
 
     def emit(n, source, entries, blocks):
+        if plain:
+            # These source helpers select their internal entries through the
+            # actual retail jump table. Include every reachable sliced label,
+            # rather than a hand-picked subset of the prior wave branches.
+            labels=set(re.findall(r'^L_([0-9A-F]+):', ''.join(blocks), re.M))
+            entries += [(int(slot),int(pc,16)) for slot,pc in
+                        re.findall(r'case (\d+)u: goto L_([0-9A-F]+);',source) if pc in labels]
         cases = ''
-        for slot, pc in entries:
+        for slot, pc in dict(entries).items():
             assert f'case {slot}u: goto L_{pc:08X};' in source
             cases += f'case {slot}: goto L_{pc:08X};'
         dispatch = 'dispatch_entry:' if any('goto dispatch_entry;' in b for b in blocks) else ''
@@ -123,8 +155,8 @@ def prepare_mode17_retail(tmp_path, state_slices=None, *, family=False, mode=17)
     dispatch_start, dispatch_end = (0x17f1a0,0x17f1b0) if mode==5 else (0x17f23c,0x17f254)
     extra, dispatcher, dispatch_entries = '', body(f,dispatch_start,dispatch_end)+'L_0017F270:\nc.pc=0x17f270; return;\n', []
     e_dispatch, e_dispatch_entries = '', []
-    if family:
-        assert state_slices is None and mode==17
+    if family or plain:
+        assert (state_slices is None or plain_continuation) and mode==17
         # Use the retail bounds check, jump-table lookup, unsigned subtype
         # branch, layout setter and dispatcher bracket; never select the
         # author's axis from the native classifier inside this oracle.
@@ -132,26 +164,44 @@ def prepare_mode17_retail(tmp_path, state_slices=None, *, family=False, mode=17)
         dispatch_entries += [(183,0x17f0bc),(190,0x17f1b0),(193,0x17f21c)]
         e_dispatch = body(e,0x17995c,0x1799b0)
         e_dispatch_entries += [(209,0x17995c),(227,0x179d38)]
-        extra = f[f.index('const std::uint16_t entries_001F'):f.index('\n};')+4]
-        start = harness.index('static constexpr auto entries_001E=')
-        end = harness.index('}();',start)+4
-        harness = (harness[:start] + e[e.index('const std::uint16_t entries_001E'):e.index('\n};')+4] + harness[end:])
+        if not plain_continuation:
+            extra = f[f.index('const std::uint16_t entries_001F'):f.index('\n};')+4]
+            start = harness.index('static constexpr auto entries_001E=')
+            end = harness.index('}();',start)+4
+            harness = (harness[:start] + e[e.index('const std::uint16_t entries_001E'):e.index('\n};')+4] + harness[end:])
+    if plain:
+        # Keep the actual dispatcher and layered author, including their
+        # writes and branch decisions. Source hooks only observe these calls.
+        dispatch_entries += [(int(slot), int(pc, 16)) for slot, pc in
+                             re.findall(r'case (\d+)u: goto L_([0-9A-F]+);', f)
+                             if 0x17f0bc <= int(pc, 16) < 0x17f2a4]
+        dispatch_entries.append((150, 0x17e110))
+        dispatcher = body(f, 0x17e110, 0x17e5f0) + dispatcher
     wave = body(f,0x17c000,0x17c35c)
     if state_slices:
         from effect_continuation_slices import cut_projected_writer, force_projected_yield
         (extra, harness, dispatcher, dispatch_entries, e_dispatch, e_dispatch_entries,
          hse_tail) = state_slices(units, body, emit, harness, f, e, hse_writer)
         projected = cut_projected_writer(projected)
-        e = force_projected_yield(e)
+        if plain_continuation:
+            # Stop at an original dispatchable projector label before the
+            # write. Resume the real continuation without fabricated frames.
+            anchor='\nL_00158040:\n'
+            assert projected.count(anchor)==1
+            projected=projected.replace(anchor,anchor+
+                '    if (std::exchange(fixture_yield_projected,false)) { c.pc=0x00158040u | kUnwind; return; }\n',1)
+        else:
+            e = force_projected_yield(e)
         if mode==5:
             dispatch_entries += [(172,0x17ec84)]
-        else:
+        elif not plain_continuation:
             wave = force_projected_yield(wave)
             dispatch_entries += [(3,0x17c128),(163,0x17e7ac)]
             e_dispatch_entries += [(332,0x17b0c0)]
     (tmp_path/'effect_recipe_retail_harness.inc').write_text(harness, encoding='ascii')
     (tmp_path/'effect_source_slices.inc').write_text(extra+''.join([
-        emit(4, writer, [(127,0x1119f0)], [body(writer,0x1119f0,0x111b00)]),
+        emit(4, writer, [(127,0x1119f0)]+([(145,0x111f58)] if plain else []),
+             [body(writer,0x1119f0,0x111b00)]+([body(writer,0x111f58,0x1120b8)] if plain else [])),
         emit(0x1f, f, [(1,0x17c000),(2,0x17c044)]+
              ([(169,0x17ea7c),(188,0x17f1a0)] if mode==5 else [(160,0x17e5f0),(196,0x17f23c)])+dispatch_entries,
              [wave, body(f,0x17ea7c,0x17f050) if mode==5 else body(f,0x17e5f0,0x17ea7c),
@@ -160,8 +210,8 @@ def prepare_mode17_retail(tmp_path, state_slices=None, *, family=False, mode=17)
                        (351,0x17b454),(354,0x17b6cc),(365,0x17bb2c),(374,0x17bf44)]+e_dispatch_entries,
              [e_dispatch+body(e,0x1799b0,0x179ea0),body(e,0x17abd8)]),
         emit(0x15, producer, [(258,0x157fc8)], [projection_entry]),
-        emit(0x16, projected, [(1,0x158000),(25,0x15873c)],
-             [body(projected,0x158000,0x15811c),body(projected,0x15873c,0x15884c)]),
+        emit(0x16, projected, [(1,0x158000),(25,0x15873c)]+([(8,0x15811c)] if plain else []),
+             [body(projected,0x158000,0x1582e4 if plain else 0x15811c),body(projected,0x15873c,0x15884c)]),
         emit(9, hse_writer, [(146,0x126328)], [body(hse_writer,0x126328,0x126410)+hse_tail]),
     ]), encoding='ascii')
     return elf

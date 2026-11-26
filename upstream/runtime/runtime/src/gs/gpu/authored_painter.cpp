@@ -1,12 +1,12 @@
 #include "hwdraw.hpp"
 #include "at1/wgpu_effect.hpp"
+#include "at1/effect_trig.hpp"
 #ifdef AT1_NATIVE_MODEL_SHADOW
 #include "model_picture_evidence.hpp"
 #include <cstdlib>
 #include <cstring>
 #endif
 
-#include <cmath>
 #include <exception>
 
 namespace ps2::gs::gpu::hw {
@@ -167,11 +167,9 @@ bool append_authored_scene(const SceneAttachment &target,const ::at1::effect_aut
     using Recording = painter::EffectRenderer::Recording;
     try {
 
-        const auto trig=::at1::hse_geometry::Trig{nullptr,[](void *,float angle) noexcept -> std::optional<::at1::hse_geometry::SinCos> {
-            return ::at1::hse_geometry::SinCos{std::sin(angle),std::cos(angle)};
-        }};
         std::shared_ptr<Recording> work=authored_renderer.prepare(group,
-            {target.color,target.depth,nullptr,target.width,target.height,0xffffffu,target.x_scale},{0,255,255},trig);
+            {target.color,target.depth,nullptr,target.width,target.height,0xffffffu,target.x_scale},{0,255,255},
+            ::at1::effect_trig::source);
         if (!work) return false;
         return scene_append(target.generation,std::move(work),[](WGPUCommandEncoder enc,std::span<const void *const> ordered) noexcept {
             static_assert(kSceneAuthoredLimit<=painter::EffectRenderer::max_recordings);

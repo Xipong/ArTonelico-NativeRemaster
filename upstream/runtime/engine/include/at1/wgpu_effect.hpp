@@ -21,6 +21,15 @@ struct EffectImage {
     std::uint16_t ordinal{};
     WGPUBindGroup sampled{};
 };
+// One reusable snapshot attachment per destination needing programmable
+// composition. The renderer owns the views and both sampling bindings.
+// Every use records a fresh copy covering its consuming quad and scissor.
+// Such a destination color view must support TextureBinding as well as
+// RenderAttachment, like the live native scene and transient surfaces.
+struct EffectSnapshot {
+    WGPUTextureView color{}, depth{};
+    WGPUBindGroup sampled{}, original{};
+};
 struct EffectPlan {
     struct Batch {
         Pass target;
@@ -40,7 +49,7 @@ struct EffectPlan {
 // generated path may retire original work based on this preparation alone.
 std::optional<EffectPlan> compile_effect(const effect_author::Group &source,
     std::span<const EffectTarget> targets, std::span<const EffectImage> images,
-    hse_geometry::Trig trig = {});
+    hse_geometry::Trig trig = {}, std::span<const EffectSnapshot> snapshots = {});
 
 // Render-owner resource cache. Paint policy comes from the scene's materials,
 // not a battle name or scene number. Reused attachments are cleared in queue
