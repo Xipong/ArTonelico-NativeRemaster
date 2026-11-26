@@ -104,6 +104,9 @@ DECOR_QUAD_BRANCH = ('L_001573E8:\n    c.budget -= 2;\n'
 FASTBOOT_0013_SHA256 = '959f371e560fb8feb4b1bbd700c65dcc567cef3686c0b1ce259551d5ac5467bb'
 SESSION = 'ps2::at1_widescreen::session()'
 DECOR_QUAD_ADMISSION = f' && (depth > kMaxDepth - 2u || !{SESSION}.native_decor_quad_visible(c))'
+BACKDROP_TAG_STORE = ('    ld128((c.r[15].w[0] - 18048u) & ~15u, c.r[15]);\n'
+                      '    st128((c.r[14].w[0] + 8u) & ~15u, c.r[15]);\n')
+BACKDROP_TAG_SOURCE = f'{SESSION}.native_backdrop_tag(c, c.r[15])'
 PORTRAIT_UNIT_PINS = {
     'unit_0004.cpp': 'a599c27afd01a5eabc99716e2e11cf49e3d927c10f35266489c8acfcec498909',
     'unit_0022.cpp': 'a764467ae2c984cc1df9c307f988659a8adb01e2fabd93575d1dd4673d8b0b88',
@@ -218,7 +221,8 @@ ADAPTER_SOURCES = ('native/at1_ui_coordinates.hpp', 'native/at1_widescreen.hpp',
                    'native/at1_encounter_gauge.hpp', 'native/at1_encounter_gauge.cpp',
                    'native/at1_authored_hud.hpp', 'native/at1_encounter_hud.hpp', 'native/at1_encounter_hud_assets.hpp',
                    'native/at1_encounter_hud_qa.hpp',
-                   'upstream/runtime/runtime/include/at1_q38_source.hpp')
+                   'upstream/runtime/runtime/include/at1_q38_source.hpp',
+                   'upstream/runtime/runtime/include/at1_backdrop.hpp')
 
 INCLUDE = '#include "at1_widescreen.hpp"\n'
 CALL_3D = '    ps2::at1_widescreen::session().observe_projection_3d(c);\n'
@@ -416,7 +420,17 @@ def decor_quad_transform(files, emit=None):
     if source.count(DECOR_QUAD_BRANCH) != 1:
         raise ValueError('scene decor quad branch drift')
     replacement = DECOR_QUAD_BRANCH.replace('!= 0ull;', '!= 0ull' + DECOR_QUAD_ADMISSION + ';')
+    lo, hi = (source.index(f'L_{pc:08X}:\n') for pc in (0x157500, 0x157584))
+    writer = source[lo:hi]
+    if writer.count(BACKDROP_TAG_STORE) != 1:
+        raise ValueError('scene backdrop fan tag store drift')
+    decorated = BACKDROP_TAG_STORE.replace(
+        'st128((c.r[14].w[0] + 8u) & ~15u, c.r[15]);',
+        f'st128((c.r[14].w[0] + 8u) & ~15u, {BACKDROP_TAG_SOURCE});')
+    source = source[:lo] + writer.replace(BACKDROP_TAG_STORE, decorated, 1) + source[hi:]
     return source.replace(DECOR_QUAD_BRANCH, replacement, 1).encode(), {
+        '00157500': {'unit': SCENE_CLIP_OWNER, 'kind': 'wide panorama fan side policy',
+                     'units': DECOR_QUAD_UNITS, 'original_packet_length_preserved': True},
         '001573E8': {'unit': SCENE_CLIP_OWNER, 'kind': 'native decorative quad horizontal visibility',
                      'units': DECOR_QUAD_UNITS, 'source_projector_unchanged': True,
                      'original_packet_writer': '001573F0'}}

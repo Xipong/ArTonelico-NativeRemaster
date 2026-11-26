@@ -130,6 +130,7 @@ public:
     // 157394 has already projected the four original vertices. Only its
     // decorative-list aperture rejection may proceed to the unchanged GIF writer.
     bool native_decor_quad_visible(const Cpu &) noexcept;
+    Reg128 native_backdrop_tag(const Cpu &, Reg128) noexcept;
     std::uint64_t observation_3d_hits() const noexcept { return hits_3d_; }
     std::uint64_t observation_2d_hits() const noexcept { return hits_2d_; }
 

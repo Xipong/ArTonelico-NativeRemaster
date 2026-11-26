@@ -3,6 +3,7 @@
 #include "at1_scene_capture.hpp"
 #include "at1_model_transport.hpp"
 #include "at1_q38_source.hpp"
+#include "at1_backdrop.hpp"
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #pragma GCC diagnostic ignored "-Wmisleading-indentation"
@@ -53,6 +54,7 @@ void write_packed(unsigned reg,const Reg128&q){write(reg,q.d[0]);}
 void write_packed_run(const std::uint8_t *p,unsigned n,std::uint64_t regs,unsigned nreg,unsigned reg){
  for(unsigned i=0;i<n;++i){Reg128 q;std::memcpy(&q,p+i*16,16);write_packed(unsigned(regs>>(reg*4))&15,q);reg=(reg+1)%nreg;}
 }
+void write_backdrop_fan(const std::uint8_t*){throw std::runtime_error("unexpected marked panorama fan");}
 void write_image(const std::uint8_t*,unsigned n){image_qwords+=n;}
 void signal(unsigned,std::uint64_t){}void note_transfer(unsigned,std::uint64_t){}
 namespace queue {
