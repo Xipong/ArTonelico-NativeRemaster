@@ -287,16 +287,18 @@ bool HeldSceneTarget::disjoint(const HeldSceneTarget &other) const noexcept {
 }
 
 void AuthoredMotion::retire() noexcept {
-    output_.reset();
+    banks_={};
     recording_={};
     submitted_={};
+    last_submission_index_=0;
+    ordinal_=0;
+    claimed_=false;
 }
 
 void AuthoredMotion::reset() noexcept {
     retire();
     left_=right_={};
     playback_.reset();
-    attempted_=false;
 }
 
 ScenePlayback::SourceTicket AuthoredMotion::publish(const MotionSource &source, const EffectRenderer &renderer,
@@ -320,50 +322,65 @@ ScenePlayback::SourceTicket AuthoredMotion::publish(const MotionSource &source, 
         return {};
     }
     retire();
-    attempted_=false;
     left_=std::move(right_);
     right_=source;
     return ticket;
 }
 
-bool AuthoredMotion::eligible(const MotionSlot &slot) const noexcept {
-    return slot.spare && playback_.pair_ && left_.target && slot.held && *slot.held==right_ &&
+bool AuthoredMotion::window_valid(const MotionSlot &slot) const noexcept {
+    return slot.ordinal && slot.ordinal<=banks_.size() &&
+        slot.spare && playback_.pair_ && left_.target && slot.held && *slot.held==right_ &&
         left_.sealed.reached_by(slot.completed) && right_.sealed.reached_by(slot.completed) &&
         slot.shown_token==left_.token && slot.shown_ns>=left_.deadline_ns && slot.shown_ns<slot.deadline_ns &&
-        slot.deadline_ns<=slot.now_ns && slot.now_ns<slot.expires_ns && slot.expires_ns<=right_.deadline_ns &&
-        (!attempted_ || (slot.deadline_ns==slot_ns_ && slot.expires_ns==expires_ns_));
+        slot.deadline_ns<=slot.now_ns && slot.now_ns<slot.expires_ns && slot.expires_ns<=right_.deadline_ns;
+}
+
+bool AuthoredMotion::eligible(const MotionSlot &slot) const noexcept {
+    return window_valid(slot) &&
+        (!ordinal_ || (recording_ && slot.ordinal==ordinal_ &&
+                      slot.deadline_ns==slot_ns_ && slot.expires_ns==expires_ns_));
 }
 
 MotionRecording AuthoredMotion::try_record(const MotionSlot &slot, const EffectRenderer &renderer,
         WGPUCommandEncoder encoder, HeldSceneTarget::Lease output) {
-    if (attempted_ || next_serial_==std::numeric_limits<std::uint64_t>::max() || !eligible(slot) ||
+    if (!window_valid(slot) || slot.ordinal<=ordinal_ || (ordinal_ && slot.deadline_ns<expires_ns_) ||
+        next_serial_==std::numeric_limits<std::uint64_t>::max() ||
         !output || output->layout()!=right_.target->layout() || !output->disjoint(*left_.target) ||
-        !output->disjoint(*right_.target)) return {};
-    attempted_=true;
+        !output->disjoint(*right_.target) || std::ranges::any_of(banks_,[&](const auto &old) {
+            return old && !output->disjoint(*old);
+        })) return {};
+    ordinal_=slot.ordinal;
+    recording_={};
+    submitted_={};
+    claimed_=false;
     slot_ns_=slot.deadline_ns;
     expires_ns_=slot.expires_ns;
     const auto start=left_.deadline_ns;
     if (!playback_.record_authored_sample(renderer,encoder,output->layout(),output->views(),
             {slot_ns_-start,right_.deadline_ns-start})) return {};
-    output_=std::move(output);
+    banks_[ordinal_-1]=std::move(output);
     return recording_={++next_serial_};
 }
 
 bool AuthoredMotion::submitted(MotionRecording recording, MotionFence fence) noexcept {
-    if (!recording || recording!=recording_ || !output_ || submitted_.index) return false;
-    if (fence.epoch!=right_.sealed.epoch || fence.index<=right_.sealed.index) {
-        retire();
+    if (!recording || recording!=recording_ || !ordinal_ || !banks_[ordinal_-1] || submitted_.index) return false;
+    if (fence.epoch!=right_.sealed.epoch || fence.index<=std::max(right_.sealed.index,last_submission_index_)) {
+        recording_={};
         return false;
     }
     submitted_=fence;
+    last_submission_index_=fence.index;
     return true;
 }
 
 HeldSceneTarget::Lease AuthoredMotion::take_ready(const MotionSlot &slot) noexcept {
-    if (!output_) return {};
-    if (!slot.held || *slot.held!=right_ || slot.now_ns>=expires_ns_) retire();
-    if (!eligible(slot) || !submitted_.reached_by(slot.completed)) return {};
-    return std::exchange(output_,{});
+    if (!ordinal_ || slot.ordinal!=ordinal_ || slot.deadline_ns!=slot_ns_ || slot.expires_ns!=expires_ns_) return {};
+    // Forget a missed receipt, not the bank. A delayed worker can no longer
+    // authorize a presentation or let the next slot reuse the attachments.
+    if (!slot.held || *slot.held!=right_ || slot.now_ns>=expires_ns_) recording_={};
+    if (claimed_ || !eligible(slot) || !submitted_.reached_by(slot.completed)) return {};
+    claimed_=true;
+    return banks_[ordinal_-1];
 }
 
 } // namespace at1::wgpu_scene

@@ -2,6 +2,7 @@
 
 #include "at1/scene_motion.hpp"
 #include "at1/wgpu_effect.hpp"
+#include <array>
 #include <memory>
 #include <vector>
 
@@ -201,6 +202,7 @@ struct MotionSlot {
     // Positive authority from the render owner. False for any source work or
     // attempt due, capture, menu, transition, or absence of a spare GPU/surface slot.
     bool spare{};
+    unsigned ordinal{1}; // owner-assigned interior slot, 1..3 within a source pair
 };
 
 struct MotionRecording {
@@ -209,8 +211,8 @@ struct MotionRecording {
     bool operator==(const MotionRecording &) const = default;
 };
 
-// Render-only admission for a completely authored scene. One optional attempt
-// per adjacent pair; no surface access, queue submission, poll, sleep or ACK.
+// Render-only admission for a completely authored scene. Up to three ordered,
+// nonoverlapping interior slots; no submit, surface access, poll, sleep or ACK.
 class AuthoredMotion {
 public:
     explicit AuthoredMotion(WGPUDevice device) : playback_(device,0) {}
@@ -231,15 +233,20 @@ public:
     bool eligible(const MotionSlot &) const noexcept;
 
 private:
+    bool window_valid(const MotionSlot &) const noexcept;
     void retire() noexcept;
     ScenePlayback playback_;
     MotionSource left_, right_;
-    HeldSceneTarget::Lease output_;
+    // Pin every selected bank until pair retirement, including consumed slots,
+    // so later slots cannot accidentally overwrite either of its attachments.
+    std::array<HeldSceneTarget::Lease,3> banks_{};
     MotionRecording recording_;
     MotionFence submitted_;
     std::uint64_t next_serial_{}; // not reset; a late worker receipt cannot tag a newer recording
+    std::uint64_t last_submission_index_{};
     std::int64_t slot_ns_{}, expires_ns_{};
-    bool attempted_{};
+    unsigned ordinal_{};
+    bool claimed_{};
 };
 
 } // namespace at1::wgpu_scene

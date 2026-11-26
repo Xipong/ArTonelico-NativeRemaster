@@ -411,6 +411,114 @@ void exercise(WGPUDevice device, WGPUQueue queue) {
     wgpuBindGroupRelease(retained);
 }
 
+void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
+    namespace author=at1::effect_author;
+    constexpr gpu::PoseTarget layout{7,width,height};
+    constexpr std::int64_t t0=20'000'000, span=16'666'667;
+    constexpr std::array<std::int64_t,4> offsets{4'166'667,8'333'333,12'500'000,span};
+    constexpr std::array ids{gpu::AuthoredPart{1,1},gpu::AuthoredPart{2,1}};
+    constexpr at1::hse_source::Opacity opacity{0,255,255};
+    gpu::EffectRenderer renderer;
+    assert(renderer.init(device,queue,gpu::NearDepth::small,gpu::Interpolation::enabled));
+    const auto rgba=[](Color c) {
+        return std::make_shared<const author::RgbaImage>(author::RgbaImage{1,1,{c}});
+    };
+    const auto red_image=rgba(red), green_image=rgba(green);
+    const auto make=[&](int x) {
+        author::Material opaque;
+        opaque.depth_write=true;
+        const auto rectangle=[&](std::uint16_t id,int left,int right,int z) {
+            return author::ImageQuad{0,id,{{{left*16,18*16,z,0,0},{right*16,18*16,z,16,0},
+                                            {left*16,48*16,z,0,16},{right*16,48*16,z,16,16}}},opaque,{}};
+        };
+        return author::Group{{{{0,0,width,height}}},{{1,red_image,1,false},{2,green_image,2,false}},
+                             {author::Clear{0,{0,0,128,128}},rectangle(2,48,56,300),rectangle(1,x,x+24,500)}};
+    };
+    const auto make_color=[&] { return Texture(device,gpu::Painter::color_format,
+        WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc); };
+    const auto make_depth=[&] { return Texture(device,gpu::Painter::depth_format,WGPUTextureUsage_RenderAttachment); };
+    const auto c0=make_color(),c1=make_color(),ca=make_color(),cb=make_color(),cc=make_color();
+    const auto z0=make_depth(),z1=make_depth(),za=make_depth(),zb=make_depth(),zc=make_depth();
+    const auto bank=[](unsigned generation,const Texture &color,const Texture &depth) {
+        return gpu::HeldSceneTarget::retain(layout,generation,color.image,depth.image,999);
+    };
+    const auto left=bank(1,c0,z0),right=bank(2,c1,z1);
+    const std::array banks{bank(3,ca,za),bank(4,cb,zb),bank(5,cc,zc)};
+    const auto shared_depth=bank(6,cb,za);
+    const std::array<const Texture *,3> pixels{&ca,&cb,&cc};
+    assert(left && right && banks[0] && banks[1] && banks[2] && shared_depth);
+    const auto submit=[&](WGPUCommandEncoder enc) {
+        const auto buffer=wgpuCommandEncoderFinish(enc,nullptr);assert(buffer);
+        const auto index=wgpuQueueSubmitForIndex(queue,1,&buffer);assert(index);
+        wgpuCommandBufferRelease(buffer);
+        wgpuCommandEncoderRelease(enc);
+        return gpu::MotionFence{1,index};
+    };
+    gpu::Painter painter;assert(painter.init(device));
+    const auto record_source=[&](const gpu::HeldSceneTarget::Lease &target,author::Group scene) {
+        auto enc=wgpuDeviceCreateCommandEncoder(device,nullptr);assert(enc);
+        const auto views=target->views();
+        assert(painter.encode(enc,{views.color,views.depth,WGPULoadOp_Clear,{0,0,1,1}},nullptr,0,{}));
+        scene.passes.erase(scene.passes.begin());
+        assert(renderer.record(enc,scene,target->views(),opacity));
+        return submit(enc);
+    };
+    const auto l=make(16),r=make(80);
+    const gpu::MotionSource a{1,t0,record_source(left,l),left};
+    const gpu::MotionSource b{2,t0+span,record_source(right,r),right};
+    gpu::AuthoredMotion motion(device);
+    assert(motion.publish(a,renderer,{1,1,t0,layout,ids,gpu::TargetCoverage::complete},l,opacity));
+    assert(motion.publish(b,renderer,{2,1,t0+span,layout,ids,gpu::TargetCoverage::complete},r,opacity));
+    wgpuDevicePoll(device,true,&b.sealed.index);
+    auto completed=b.sealed;
+    gpu::MotionRecording previous;
+    for (unsigned i=0;i<3;++i) {
+        const auto deadline=t0+offsets[i], expires=t0+offsets[i+1];
+        gpu::MotionSlot slot{&b,completed,1,t0,deadline,deadline,expires,true,i+1};
+        const auto enc=wgpuDeviceCreateCommandEncoder(device,nullptr);assert(enc);
+        auto bad=slot; bad.spare=false;
+        assert(!motion.try_record(bad,renderer,enc,banks[i]));
+        bad=slot; bad.completed=a.sealed;
+        assert(!motion.try_record(bad,renderer,enc,banks[i]));
+        bad=slot; bad.ordinal=4;
+        assert(!motion.try_record(bad,renderer,enc,banks[i]));
+        assert(!motion.try_record(slot,renderer,enc,right));
+        if(i) {
+            assert(!motion.try_record(slot,renderer,enc,banks[i-1])); // consumed, still pinned
+            bad=slot; --bad.deadline_ns; // would overlap the previous window
+            assert(!motion.try_record(bad,renderer,enc,banks[i]));
+            bad=slot; --bad.ordinal;
+            assert(!motion.try_record(bad,renderer,enc,banks[i]));
+        }
+        if(i==1)assert(!motion.try_record(slot,renderer,enc,shared_depth));
+        const auto rec=motion.try_record(slot,renderer,enc,banks[i]);
+        assert(rec && rec!=previous && !motion.try_record(slot,renderer,enc,banks[i]));
+        const auto fence=submit(enc);
+        assert(!motion.submitted(previous,fence));
+        assert(motion.submitted(rec,fence) && !motion.submitted(rec,fence));
+        assert(!motion.take_ready(slot)); // not before the matching completion
+        wgpuDevicePoll(device,true,&fence.index);
+        slot.completed=completed=fence;
+        bad=slot;bad.deadline_ns--;
+        assert(!motion.take_ready(bad));
+        assert(motion.take_ready(slot)==banks[i] && !motion.take_ready(slot));
+        assert(motion.eligible(slot)); // recheck allowed after surface acquisition
+        bad=slot;bad.now_ns=expires;
+        assert(!motion.take_ready(bad) && !motion.eligible(slot));
+        const auto result=readback(device,queue,*pixels[i],[](auto){});
+        const auto cover=16+16*int(i+1);
+        for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
+            const bool row=y>=18&&y<48;
+            const auto expected=row&&x>=48&&x<56 ? green : row&&int(x)>=cover&&int(x)<cover+24 ? red : blue;
+            assert(result[y*width+x]==expected);
+        }
+        previous=rec;
+    }
+    motion.reset();
+    assert(!motion.submitted(previous,completed));
+    std::cout<<"240 Hz engine gate: three separate ordered color/depth slots on one complete scene pair\n";
+}
+
 void authored_model_motion(WGPUDevice device,WGPUQueue queue,const char *path) {
     namespace author=at1::effect_author;
     namespace model=at1::native_model;
@@ -769,6 +877,7 @@ int main(int argc,char **argv) {
     if (argc==2) authored_model_motion(device,q,argv[1]);
     else {
         exercise(device,q);
+        authored_motion_slots(device,q);
         if (argc==7) retail_effect(device,q,argv+1);
     }
     wgpuDevicePoll(device,true,nullptr);
