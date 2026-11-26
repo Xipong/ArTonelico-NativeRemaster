@@ -555,6 +555,11 @@ int apron_run(unsigned aw, unsigned ah, bool pipeline_failure_only=false,bool ce
                   Left, LeftT8H128, LeftT4HL, LeftT4HH, LeftTallT8H, LeftWideT8H, LeftWrongStride, LeftT8, LeftT8ColorAlias, Classic, NoOpen};
     constexpr unsigned left_fog=120, left_fog_color=0x395e21;
     std::vector<unsigned> canonical(kMemorySize/4), reference(canonical.size());
+    // The standalone source flush carries no original GIF bytes. Replay the
+    // same material/attachment oracle through its production value-owned wire
+    // decoder as well as the existing direct consumer. Queue ordering and
+    // PATH3 refusal are covered by the production transport fixture.
+    for(const bool side_only:{false,true})
     for(auto variant:{Off,On,BadTexFirst,BadTexLast,WrongFrameFirst,WrongFrameLast,
                       WrongDepthFirst,WrongDepthLast,Tint,TintFog,TintLowAlpha,AlphaKeep,
                       OffBank1,OnBank1,WrongPair,PaletteAlias,DepthAlias,
@@ -571,6 +576,20 @@ int apron_run(unsigned aw, unsigned ah, bool pipeline_failure_only=false,bool ce
         const bool wide=variant!=Classic;
         const unsigned width=wide?aw:(ah/3u)*4u;
         const unsigned pitch=(width*4+255)&~255u;
+        const auto deliver=[side_only](const State &state,std::span<const atlas_dma::SideQuad> batch) {
+            if(!side_only) { draw_qmap_apron(state,batch);return; }
+            std::vector<atlas_dma::SideQuad> source(batch.begin(),batch.end());
+            for(auto &q:source)q.offset=0;
+            atlas_dma::WireBuffer storage;
+            const auto wire=atlas_dma::side_only::encode(atlas_dma::epoch.load(),source,storage);
+            need(!wire.empty(),"side-only source envelope was not encoded");
+            unsigned delivered=0;
+            need(atlas_dma::side_only::consume(wire,[&](std::span<const atlas_dma::SideQuad> values) {
+                delivered+=unsigned(values.size());
+                draw_qmap_apron(state,values);
+            }),"side-only source envelope was not consumed");
+            need(delivered==source.size(),"side-only source geometry was lost or repeated");
+        };
         hw::scene_reset(); hw::scene_extent(width,ah,640,448,wide);
         const auto live=apron_state(bank);
         // Before the callback: pending palette and index writes with old values
@@ -645,8 +664,8 @@ int apron_run(unsigned aw, unsigned ah, bool pipeline_failure_only=false,bool ce
                 neighbor.context=1;
                 const bool first=variant==BadTexFirst || variant==WrongFrameFirst || variant==WrongDepthFirst;
                 const std::array batch=first ? std::array{neighbor,q} : std::array{q,neighbor};
-                draw_qmap_apron(state,batch);
-            } else draw_qmap_apron(state,{&q,1});
+                deliver(state,batch);
+            } else deliver(state,{&q,1});
             need(state.ctx[0].tex0==live.ctx[0].tex0 && state.prim==live.prim,"callback rewrote live GS state");
             need(g_clut_slot==cslot && g_clut_loads==cload,"side draw changed canonical palette latch");
         }
@@ -719,7 +738,8 @@ int apron_run(unsigned aw, unsigned ah, bool pipeline_failure_only=false,bool ce
         need(read_back(g_clut,sizeof actual_clut,actual_clut.data()) && actual_clut==canon_clut,"canonical CLUT bytes changed");
     }
     std::cout<<"Qmap native apron: both edges, T8/T8H/T4HL/T4HH, alpha KEEP/FB_ONLY, independent mixed-context admission, source RGBA/fog, "
-                "ordered palettes, modulated alpha/depth, source-over and canonical VRAM isolation\n";
+                "ordered palettes, modulated alpha/depth, source-over and canonical VRAM isolation; "
+                "direct and zero-byte source envelopes\n";
     apron_group_regression();
 #ifdef AT1_NATIVE_MODEL_SHADOW
     if (hw::model_motion_enabled()) author_suffix_regression();

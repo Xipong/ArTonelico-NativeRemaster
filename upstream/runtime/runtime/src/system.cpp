@@ -1159,6 +1159,10 @@ void run_vu_thread() {
                 gif::transfer_atlas_queued(payload,h.arg1,h.bytes);
                 break;
             }
+            case gs::queue::kQmapSides: {
+                if(!h.arg0 && !h.arg1) gif::transfer_side_only_queued(payload,h.bytes);
+                break;
+            }
             case gs::queue::kGifNative: {
                 gif::transfer_native_queued(payload,h.arg1,h.bytes); break;
             }

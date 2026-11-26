@@ -144,6 +144,7 @@ namespace field_side {
 struct Capture {
     atlas_dma::SideQuad quad;
     std::uint32_t display, bank;
+    bool empty_material_ready{};
 };
 
 inline ::at1::qmap_material::Texture material_extent(std::uint64_t tex0, unsigned kind) noexcept {
@@ -192,7 +193,8 @@ inline std::optional<Capture> capture(const Cpu &c, bool wide16x9) noexcept {
     const auto bank_index = get(display+64), bank = get(display+4), cursor = get(display);
     const auto qwc = get(display+48);
     // A culled first tile owns offset zero without emitting guest bytes.
-    // It remains inert until an authenticated DMA submits this same bank.
+    // It remains inert until an authenticated DMA or empty final frontier
+    // submits this same bank.
     if (bank_index > 1 || bank != kScratchpadBase+bank_index*atlas_dma::bank_bytes ||
         qwc >= atlas_dma::bank_bytes/16 || cursor != bank+qwc*16 ||
         word<std::int32_t>(ram+display+100) < 0) return {};
@@ -200,6 +202,14 @@ inline std::optional<Capture> capture(const Cpu &c, bool wide16x9) noexcept {
     const auto shading = flat_shading(sp,data);
     if (!shading) return {};
     Capture result{{{},tex0,cursor-bank,context,shading->fog_color,shading->fog,shading->rgba},display,bank};
+    // The original 15c8f4/15c934 material branches would upload when either
+    // allocation is negative or the CLUT generation differs. +16==1 alone
+    // describes palette mode, not residency. An empty native-only tail has no
+    // original material call to repair this; permit it only when both live
+    // allocations already match its captured TEX0 and the palette is current.
+    result.empty_material_ready = get(table)==(tex0&0x3fffu) &&
+        get(table+4)==((tex0>>37)&0x3fffu) &&
+        word<std::uint16_t>(ram+table+304)==word<std::uint16_t>(ram+table+306);
     auto &vertices = result.quad.strip;
     std::uint32_t xmin = 65535, xmax = 0, ymin = 65535, ymax = 0;
     for (unsigned i=0; i<vertices.size(); ++i) {
@@ -244,11 +254,38 @@ inline void stage_side(const Cpu &cpu, bool wide16x9) noexcept {
     if (!atlas_dma::side_consumer) return;
     if (const auto field = field_side::capture(cpu,wide16x9)) {
         atlas_dma::sides::stage(field->display,field->bank,field->quad);
+        if (!field->empty_material_ready) atlas_dma::sides::invalidate_empty_frontier();
     } else if (const auto quad = right_panel::capture(cpu,wide16x9)) {
         // Preserve the live-validated D007 fallback when the generic source
         // cannot prove its shading. Do not widen this exact-record scope.
         atlas_dma::sides::stage(quad->display,quad->bank,
             {quad->strip,quad->tex0,quad->cursor-quad->bank,quad->context});
+        // This live-validated fallback has less shading/material provenance
+        // than the generic producer. Its existing original-DMA route remains
+        // available; it cannot authorize the new native-only publication.
+        atlas_dma::sides::invalidate_empty_frontier();
     }
+}
+
+// These two final flushes have completed the original SDK waits and are about
+// to test the stock QW count. A wholly classic-culled tail can contain authored
+// side quads without a single GIF word; its zero-count branch never calls DMA.
+// Publish that tail at this exact frontier, before the existing terminal
+// discard and any next upload/present. The transport owns ordering and the
+// renderer independently requires an already open matching color/depth bank.
+inline bool finish_empty(const Cpu &cpu, std::uint32_t pc, bool wide16x9) {
+    if (!wide16x9 || !atlas_dma::side_consumer || !atlas_dma::sides::pending.count ||
+        (pc!=0x106a4cu && pc!=0x106bacu) || cpu.r[31].d[0]!=pc ||
+        cpu.r[17].d[0]!=0xade670u) return false;
+    const auto sp=cpu.r[29].w[0], display=cpu.r[16].w[0];
+    if ((sp&15u) || !sp || sp>kRamSize-32 || !display || display>kRamSize-104) return false;
+    using atlas_dma::word;
+    const auto *ram=PS2_RAM;
+    const auto bank=word<std::uint32_t>(ram+display+4);
+    const auto index=word<std::uint32_t>(ram+display+64);
+    if (index>1 || bank!=kScratchpadBase+index*atlas_dma::bank_bytes ||
+        word<std::uint32_t>(ram+display)!=bank || word<std::uint32_t>(ram+display+48) ||
+        word<std::int32_t>(ram+display+100)<0) return false;
+    return atlas_dma::sides::finish_empty(display,bank);
 }
 }

@@ -1,6 +1,7 @@
 #pragma once
 // Value-owned metadata for the original Qmap PACKED quad. No guest memory
 // crosses the DMA boundary; unsupported streams still deliver original bytes.
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -37,6 +38,10 @@ struct SideQuad {
     std::uint32_t rgba{0x80808080u};
 };
 inline void (*side_consumer)(const gs::State &,std::span<const SideQuad>){};
+// The source's final empty flush has no guest DMA to carry its admitted
+// side draws. Bind its publisher to the ordinary ordered GIF transport,
+// never directly to the render-thread consumer above.
+inline bool (*side_only_publisher)(std::uint64_t,std::span<const SideQuad>){};
 // A render working set, not a limit on geometry in an original bank. Culled
 // side quads consume no guest QW, so one tag boundary can own any list length.
 inline constexpr unsigned side_batch_size=16;
@@ -198,6 +203,66 @@ inline bool decode(unsigned qwc,std::span<const std::uint8_t> wire,Message &m) n
     return true;
 }
 
+// A separate envelope for a proven final zero-QWC frontier. It contains no
+// original GIF prefix and has no legacy replay path: malformed or stale
+// metadata is discarded, never reinterpreted as a guest packet.
+namespace side_only {
+inline constexpr std::uint32_t signature=0x31534d51u; // QMS1
+struct Header {
+    std::uint64_t epoch;
+    std::uint32_t count, format;
+};
+static_assert(sizeof(Header)==16 && std::is_trivially_copyable_v<Header>);
+
+inline bool valid_quads(std::span<const SideQuad> quads) noexcept {
+    if(quads.empty() || quads.size()>max_side_count)return false;
+    for(const auto &q:quads)if(q.offset || q.context>1)return false;
+    return true;
+}
+struct View {
+    Header header{};
+    std::span<const std::uint8_t> records;
+    bool valid() const noexcept {
+        if(!current(header.epoch) || header.format!=signature || !header.count ||
+           header.count>max_side_count || records.size()!=std::size_t(header.count)*sizeof(SideQuad))return false;
+        // Authenticate every record before delivering even the first batch.
+        for(unsigned i=0;i<header.count;++i) {
+            const auto *p=records.data()+std::size_t(i)*sizeof(SideQuad);
+            if(word<std::uint32_t>(p+offsetof(SideQuad,offset)) || p[offsetof(SideQuad,context)]>1)return false;
+        }
+        return true;
+    }
+};
+inline View view_wire(std::span<const std::uint8_t> wire) noexcept {
+    if(wire.size()<sizeof(Header) || wire.size()>UINT32_MAX)return {};
+    return {word<Header>(wire.data()),wire.subspan(sizeof(Header))};
+}
+inline std::span<const std::uint8_t> encode(std::uint64_t id,std::span<const SideQuad> quads,
+                                          WireBuffer &storage) noexcept {
+    if(!current(id) || !valid_quads(quads))return {};
+    const Header header{id,static_cast<std::uint32_t>(quads.size()),signature};
+    const auto bytes=sizeof header+quads.size_bytes();
+    if(bytes>UINT32_MAX)return {};
+    try { storage.resize(bytes); } catch(const std::bad_alloc &) { return {}; }
+    std::memcpy(storage.data(),&header,sizeof header);
+    std::memcpy(storage.data()+sizeof header,quads.data(),quads.size_bytes());
+    return storage;
+}
+template<class Consumer>
+inline bool consume(std::span<const std::uint8_t> wire,Consumer &&emit) {
+    const auto view=view_wire(wire);
+    if(!view.valid())return false;
+    std::array<SideQuad,side_batch_size> batch;
+    for(unsigned first=0;first<view.header.count;) {
+        const auto count=std::min(side_batch_size,view.header.count-first);
+        std::memcpy(batch.data(),view.records.data()+std::size_t(first)*sizeof(SideQuad),count*sizeof(SideQuad));
+        emit(std::span<const SideQuad>(batch).first(count));
+        first+=count;
+    }
+    return true; // transport delivery, not a claim of successful rasterization
+}
+} // namespace side_only
+
 // EE thread only. Observe physical RAM writes after reservation, even if they
 // restore the same bytes. Two display banks may be alive before DMA. The cheap
 // union-envelope test avoids traversing pending records for ordinary stores.
@@ -265,7 +330,7 @@ struct Pending {
     std::vector<scratch_revision::LaneSnapshot> prefix;
     std::uint64_t epoch{};
     std::uint32_t display{}, bank{}, count{}, transfer_bytes{};
-    bool refused{};
+    bool refused{}, empty_frontier{};
 };
 inline Pending pending;
 
@@ -273,6 +338,14 @@ inline void discard() noexcept {
     pending.count=0;
     pending.transfer_bytes=0;
     pending.refused=false;
+    pending.empty_frontier=false;
+}
+
+// Only the EE calls this, when later graphics or a present is submitted.
+// It revokes an unpublished zero-prefix interpretation, not the ordinary
+// bank/DMA proof or an envelope already owned by the ordered queues.
+inline void invalidate_empty_frontier() noexcept {
+    if(pending.count)pending.empty_frontier=false;
 }
 
 inline void stage(std::uint32_t display,std::uint32_t bank,const SideQuad &q) noexcept {
@@ -280,7 +353,7 @@ inline void stage(std::uint32_t display,std::uint32_t bank,const SideQuad &q) no
     if(id!=pending.epoch) { discard(); pending.epoch=id; }
     if(!id || pending.refused || (bank!=scratch_base && bank!=scratch_base+bank_bytes) ||
        q.offset>bank_bytes || (q.offset&15u)) return;
-    if(!pending.count) { pending.display=display; pending.bank=bank; }
+    if(!pending.count) { pending.display=display; pending.bank=bank; pending.empty_frontier=true; }
     if(display!=pending.display || bank!=pending.bank || pending.count==max_side_count || pending.transfer_bytes ||
        (pending.count && q.offset<pending.quads[pending.count-1].offset)) {
         discard(); pending.refused=true; return;
@@ -319,6 +392,23 @@ inline bool seal(std::uint32_t address,std::span<const std::uint8_t> bytes,bool 
     out.epoch=pending.epoch; out.count=0; out.side_count=count; out.qwc=size/16;
     std::memcpy(out.stream.data(),bytes.data(),size);
     return valid(out);
+}
+
+// Called only by the authenticated final empty-flush source wrapper. It
+// retires this bank once even if a boundary, allocation or consumer refuses.
+// The vector remains owned here until the publisher has copied the envelope.
+inline bool finish_empty(std::uint32_t display,std::uint32_t bank) {
+    const auto count=pending.count;
+    const auto id=pending.epoch;
+    const bool admissible=current(id) && !pending.refused && pending.empty_frontier && !pending.transfer_bytes &&
+        pending.display==display && pending.bank==bank &&
+        (bank==scratch_base || bank==scratch_base+bank_bytes) &&
+        count && count<=pending.quads.size() && side_only_publisher && side_consumer;
+    discard();
+    if(!admissible)return false;
+    const auto quads=std::span<const SideQuad>(pending.quads).first(count);
+    if(!side_only::valid_quads(quads))return false;
+    return side_only_publisher(id,quads);
 }
 }
 
