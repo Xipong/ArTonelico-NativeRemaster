@@ -76,7 +76,7 @@ python3 tools/package_port.py --player \
 
 | Параметр | Результат |
 |---|---|
-| `--bundled-art DIR` | Копирование указанного manifest и его DDS в `HD-Art/` |
+| `--bundled-art DIR` | Явное включение собственного пака: копирование указанного manifest и его DDS в `HD-Art/` |
 | `--textures PATH` | Только запись внешнего пути в INI; сам пак не копируется |
 | `--ru-opening-package FILE --ru-ui-package FILE` | Явное включение обоих source-bound RU пакетов |
 | `--ru-opening-edits FILE` | Редактируемый UTF-8 текст, привязанный к RU пакету |
