@@ -1,3 +1,4 @@
+#include "../native/at1_text_renderer.hpp"
 // CPU-only native observer: actual generated instruction slices, controlled
 // memory/font/cache/packet state. No game launch, fake native success or GS ack.
 #include "../native/at1_text_overlay.cpp"
@@ -1006,12 +1007,12 @@ int main(int argc,char **argv) {try {
             std::cout<<"INVENTORY_ROW factory=PASS retail_crystal=PASS scrolled_source=PASS native_accept_and_guest_refusal=PASS stock_native_18px_pen=PASS source_bound_ru=PASS\n";
         }
         auto label=mixed;
-        check(!native::paint_label(U"アЖ A",native::LabelRole::menu_item,180*16,52*16,
+        check(!at1::text_renderer::paint_label(U"アЖ A",native::LabelRole::menu_item,180*16,52*16,
                                    {0,0,181,448},0,96,raster,label) && label.rgba==mixed.rgba,
               "native scissor clipped a run or published partial ink");
-        check(!native::paint_label(U"",native::LabelRole::menu_item,180*16,52*16,
+        check(!at1::text_renderer::paint_label(U"",native::LabelRole::menu_item,180*16,52*16,
                                    {0,0,640,448},0,96,raster,label),"empty source admitted");
-        check(native::paint_label(U" ",native::LabelRole::menu_item,180*16,52*16,
+        check(at1::text_renderer::paint_label(U" ",native::LabelRole::menu_item,180*16,52*16,
                                   {0,0,640,448},0,96,raster,label) && label.rgba.empty(),"blank produced ink");
         native::install(nullptr,nullptr);ui::label_font=ui::bundled_label_glyph;ui::state.mode=at1_text::Mode::present;
     }

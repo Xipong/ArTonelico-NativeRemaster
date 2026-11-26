@@ -217,9 +217,9 @@ if(EXISTS "${PS2_WGPU_DIR}/lib/libwgpu_native.a")
     add_custom_command(OUTPUT "${PS2_HW_WGSL}"
         COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/hwdraw.wgsl -DOUT=${PS2_HW_WGSL} -DNAME=kHwShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
         DEPENDS runtime/src/gs/gpu/hwdraw.wgsl cmake/embed.cmake)
-    list(APPEND PS2_HW_SOURCES "${PS2_HW_WGSL}" engine/wgpu_scene_playback.cpp)
+    list(APPEND PS2_HW_SOURCES "${PS2_HW_WGSL}" engine/wgpu_scene_playback.cpp engine/motion_presenter.cpp)
     if(NOT PS2_PREBUILT)
-        target_sources(ps2runtime PRIVATE engine/wgpu_scene.cpp engine/wgpu_effect.cpp runtime/src/gs/gpu/authored_painter.cpp runtime/src/gs/gpu/at1_hd_textures.cpp runtime/src/gs/gpu/gpu.cpp runtime/src/gs/gpu/tiles.cpp "${PS2_GS_WGSL}" "${PS2_BLIT_WGSL}" "${PS2_WINDOW_UI_WGSL}" ${PS2_HW_SOURCES})
+        target_sources(ps2runtime PRIVATE engine/wgpu_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp engine/scene_renderer.cpp engine/wgpu_effect.cpp runtime/src/gs/gpu/authored_painter.cpp runtime/src/gs/gpu/at1_hd_textures.cpp runtime/src/gs/gpu/gpu.cpp runtime/src/gs/gpu/tiles.cpp "${PS2_GS_WGSL}" "${PS2_BLIT_WGSL}" "${PS2_WINDOW_UI_WGSL}" ${PS2_HW_SOURCES})
     endif()
     target_compile_definitions(ps2runtime ${PS2_API} PS2_GPU)
     if(NOT PS2_PREBUILT)

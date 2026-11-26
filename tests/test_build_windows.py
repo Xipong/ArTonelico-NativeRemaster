@@ -191,12 +191,16 @@ def stage_ru_sources(runtime):
         target = runtime / staged
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / public, target)
-    support = module.host_support_sources(runtime)
-    for public, staged in support.items():
-        target = runtime / staged
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / public, target)
-    return {public: module.digest(ROOT / public) for public in sources | support}
+    # A shared owner can require another shared header. Stage the actual
+    # include closure (text renderer -> native UI -> source coordinates),
+    # without staging unrelated optional modules from the full runtime.
+    while support := module.host_support_sources(runtime).items() - sources.items():
+        for public, staged in support:
+            target = runtime / staged
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / public, target)
+            sources[public] = staged
+    return {public: module.digest(ROOT / public) for public in sources}
 
 
 def stage_name_sources(runtime):
@@ -247,8 +251,10 @@ def test_system_native_sources_do_not_require_russian_text_modules(fixture_repo)
     # transport on the public runtime include path, independently of RU text.
     for header in ('at1_system_menu.hpp', 'at1_battle_numbers_source.hpp', 'at1_native_ui.hpp'):
         assert (fixture_repo / 'runtime/include' / header).read_bytes() == (ROOT / 'native' / header).read_bytes()
-    assert not (module.SYSTEM_NATIVE_SOURCES.keys() & module.RU_NATIVE_SOURCES.keys())
-    assert not any((fixture_repo / staged).exists() for staged in module.RU_NATIVE_SOURCES.values())
+    shared = module.SYSTEM_NATIVE_SOURCES.keys() & module.RU_NATIVE_SOURCES.keys()
+    assert shared <= {'native/' + name for name in module.HOST_SUPPORT_HEADERS}
+    assert not any((fixture_repo / staged).exists() for staged in module.RU_NATIVE_SOURCES.values()
+                   if Path(staged).name not in module.HOST_SUPPORT_HEADERS)
     assert module.validate_native_sources(fixture_repo) == expected
 
 

@@ -53,7 +53,7 @@ static void mode5_continuation_test(Resources &res,recipe::Source src,const char
         const auto entry=setup(half);
         const auto input=recipe::read_mode5({g_ram+effect,264},{g_ram+actor,160});
         recipe::ProjectionBatch projection;
-        assert(input && recipe::compile_mode5(*input,src,&projection));
+        assert(input && recipe::Compiler::compile(*input,src,&projection));
         assert(!projection.waves.empty() && projection.retained_strips);
         assert(graph::can_begin(entry,graph::Author::mode5));
         auto axisless=entry;

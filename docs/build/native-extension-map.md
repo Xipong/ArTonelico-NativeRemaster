@@ -5,6 +5,11 @@ The table identifies concrete consumers in the current source tree; their values
 can also feed project-owned native code. Keep admission, lifetime and publication rules when
 adding a fix, another source or a UI consumer.
 
+The [native subsystem ownership map](native-subsystem-owners.md) defines the
+shared resource, geometry, material, recipe, text, canvas, input, presentation
+and simulation owners. Put reusable behavior there; source adapters retain
+authentication, guest-state continuation and publication receipts.
+
 ## API, consumer and ownership
 
 | API | Real consumer | Ownership and limits |

@@ -1,7 +1,6 @@
 #pragma once
 
-#include "../../engine/include/at1/effect_recipe.hpp"
-#include "../../engine/include/at1/effect_mode5_recipe.hpp"
+#include "../../engine/include/at1/effect_recipe_compiler.hpp"
 #include "at1_native_effect_assets.hpp"
 #include "ps2/memory.hpp"
 
@@ -213,10 +212,7 @@ template<bool Mode5> inline auto bind_author(const Cpu &c, SceneClip scene, cons
             input->actor.animation>=0 && !res.snapshot_hse()) return reject(res.refusal);
         res.refusal=Refusal::none;
         const recipe::Source source{scene.chart,true,clip,matrix,&res,detail::Resources::pose,detail::Resources::image};
-        auto group=[&] {
-            if constexpr (Mode5) return recipe::compile_mode5(*input,source,replay);
-            else return recipe::compile_wave(*input,source,replay);
-        }();
+        auto group=recipe::Compiler::compile(*plan,source,replay);
         if (!group) return reject(res.refusal==Refusal::none ? Refusal::recipe : res.refusal);
         return Output{BoundInput<Input>{std::move(*group),*input,matrix,effect,le<std::uint16_t>(actor_bytes,120),resource_id},Refusal::none};
     } catch (...) {

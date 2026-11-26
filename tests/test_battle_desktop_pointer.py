@@ -625,7 +625,7 @@ void unit_0003(Cpu &c,unsigned e,unsigned){
     decls += '\nvoid sword_packet_native(Cpu&,unsigned,unsigned);\n'
     decls += '\nvoid init_native(Cpu&,unsigned,unsigned);void dimensions_native(Cpu&,unsigned,unsigned);void clear_native(Cpu&,unsigned,unsigned);\nvoid identity_native(Cpu&,unsigned,unsigned);void sincos_native(Cpu&,unsigned,unsigned);void rotate_native(Cpu&,unsigned,unsigned);\n'
     source = tmp_path/'battle-desktop.cpp'
-    sdl_headers = ('#include "at1_host_input.hpp"\n#include "native_action_queue.hpp"\n' if sdl else '')
+    sdl_headers = ('#include "at1_host_input.hpp"\n#include "input_dispatcher.hpp"\n' if sdl else '')
     harness = HARNESS.replace('/* SDL BATTLE HOST */', sdl_host_fixture()) if sdl else HARNESS
     source.write_text(sdl_headers+'#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+prefix+
                       '\nnamespace ps2{'+extras+'}\nusing namespace ps2;namespace bp=ps2::at1_battle_pointer;\nvoid check(bool b,const char*m){if(!b)throw std::runtime_error(m);}\n'+

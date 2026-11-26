@@ -107,7 +107,7 @@ def build(args):
                  G.parent/'at1_fmv_whole_frame.hpp',G.parent/'at1_fmv_transaction.hpp']
     native_sources=[G/(name+'.cpp') for name in ('hwdraw','hwstat','tiles','at1_hd_textures','authored_painter')]
     engine=R.parent/'engine'
-    native_sources += [engine/name for name in ('wgpu_scene.cpp','wgpu_effect.cpp','hse_geometry.cpp')]
+    native_sources += [engine/name for name in ('wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp','wgpu_effect.cpp', 'scene_renderer.cpp','hse_geometry.cpp')]
     shaders=(('kHwShader','hwdraw.wgsl'),('kGsShader','gs.wgsl'),('kBlitShader','blit.wgsl'),('kWindowUiShader','window_ui.wgsl'))
     headers=[G/'gpu.hpp',G/'hwdraw.hpp',R/'include/at1_title_backdrop.hpp',R/'include/ps2/fpu.hpp']
     paths=[*own_sources,*native_sources,*headers,G/'gpu.cpp',G.parent/'gs.cpp',R/'src/ipu/ipu.cpp',

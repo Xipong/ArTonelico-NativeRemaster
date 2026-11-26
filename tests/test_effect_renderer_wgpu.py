@@ -20,7 +20,7 @@ def test_effect_renderer_warmup(tmp_path):
     subprocess.run([
         os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
         '-I', ENGINE / 'include', '-I', sdk / 'include', ROOT / 'tests' / 'effect_renderer_wgpu.cpp',
-        *(ENGINE / name for name in ('wgpu_effect.cpp', 'wgpu_scene.cpp', 'hse_geometry.cpp')),
+        *(ENGINE / name for name in ('wgpu_effect.cpp', 'scene_renderer.cpp', 'wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'hse_geometry.cpp')),
         *(f'-Wl,--wrap=wgpu{name}' for name in ('DeviceCreateRenderPipeline', 'DeviceCreateTexture', 'QueueWriteTexture',
                                                'CommandEncoderBeginRenderPass', 'DeviceCreateBuffer',
                                                'QueueWriteBuffer', 'RenderPassEncoderSetVertexBuffer')),
@@ -51,7 +51,7 @@ def test_mode5_retail_recipe_vulkan(tmp_path):
         ROOT / 'tests/effect_recipe_cpu.cpp', ROOT / 'tests/effect_mode5_wgpu.cpp',
         ENGINE.parent / 'runtime/src/at1_native_effect_assets.cpp',
         *(ENGINE / name for name in ('effect_projection.cpp', 'effect_wave.cpp',
-                                     'wgpu_effect.cpp', 'wgpu_scene.cpp', 'hse_geometry.cpp')),
+                                     'wgpu_effect.cpp', 'scene_renderer.cpp', 'wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'hse_geometry.cpp')),
         '-Wl,--wrap=wgpuDeviceCreateTexture', '-Wl,--wrap=wgpuDeviceCreateBuffer',
         f'-Wl,-rpath,{library.parent}', library, '-pthread', '-o', binary,
     ], check=True, timeout=180)

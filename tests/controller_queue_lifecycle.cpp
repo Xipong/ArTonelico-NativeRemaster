@@ -3,7 +3,7 @@
 // host drains them, so its GetButton snapshot is already neutral at dispatch.
 #include "at1_host_input.hpp"
 #include "controller_button_state.hpp"
-#include "native_action_queue.hpp"
+#include "input_dispatcher.hpp"
 #include <cassert>
 #include <cstdio>
 #include <string>
@@ -34,7 +34,7 @@ namespace at1_input_prompts { Device selected=Device::keyboard_mouse;void accept
 namespace quickmenu { enum class Command {}; }
 at1_host_input::ControllerButtons g_pad_buttons[2];
 std::uint16_t g_pad_triggers[2]{};
-at1_host_input::ActionQueue g_action_queue;
+at1_host_input::InputDispatcher g_input_dispatcher;
 at1_host_input::PortGate g_port_gate[2],g_connection_gate[2];
 at1_host_input::Activity g_input_activity;
 SDL_GameController *g_pads[2]{};
@@ -62,8 +62,8 @@ bool refuse_open = false;
 // pending display rollback. Input ownership must survive that refusal.
 void open_menu(const char *, bool = false) {
     ++open_attempts;
-    g_action_queue.revoke(at1::input::Source::desktop,0);
-    g_action_queue.revoke(at1::input::Source::controller,0);
+    g_input_dispatcher.revoke(at1::input::Source::desktop,0);
+    g_input_dispatcher.revoke(at1::input::Source::controller,0);
     ps2::reset_native_input();
     if (!refuse_open) g_menu.open = true;
 }
@@ -120,7 +120,7 @@ void neutral() {
     for (int port=0; port<2; ++port) {
         g_pad_buttons[port].reset();
         g_pad_triggers[port]=0;
-        g_action_queue.revoke(at1::input::Source::controller,unsigned(port));
+        g_input_dispatcher.revoke(at1::input::Source::controller,unsigned(port));
         g_port_gate[port] = {};
         poll_port(port);
         assert(ps2::delivered[port] == 0);
@@ -190,11 +190,11 @@ int main() {
     // republish the pad after a newer keyboard action in the same host pass.
     neutral();edge(0,SDL_CONTROLLER_BUTTON_BACK,true);edge(0,SDL_CONTROLLER_BUTTON_BACK,false);drain();
     keymap::Config keys;keys.inputs[keymap::Circle]={4};
-    g_action_queue.desktop(keys,4,true);drain_native_actions();
+    g_input_dispatcher.desktop(keys,4,true);drain_native_actions();
     assert(ps2::at1_input_prompts::selected==ps2::at1_input_prompts::Device::keyboard_mouse);
     poll_port(0);
     assert(ps2::at1_input_prompts::selected==ps2::at1_input_prompts::Device::keyboard_mouse);
-    g_action_queue.desktop(keys,4,false);drain_native_actions();
+    g_input_dispatcher.desktop(keys,4,false);drain_native_actions();
 
     // Only the first port owns the PC shortcut; inactive input cannot open it.
     neutral(); chord(1); assert(open_attempts == 0);
@@ -232,7 +232,7 @@ int main() {
         assert(SDL_JoystickSetVirtualAxis(physical,SDL_CONTROLLER_AXIS_TRIGGERLEFT,32767)==0);
         SDL_JoystickUpdate();open_pad(device);assert(g_pads[port]);drain();
         keymap::Config desktop_keys;desktop_keys.inputs[keymap::Square]={4};
-        keyboard_lx=255;g_action_queue.desktop(desktop_keys,4,true);drain_native_actions();
+        keyboard_lx=255;g_input_dispatcher.desktop(desktop_keys,4,true);drain_native_actions();
         advance();
         assert(ps2::delivered[0]==kSquare && ps2::delivered[1]==0);
         assert(ps2::axes[port][0]==128 && ps2::axes[0][2]==255);
@@ -258,7 +258,7 @@ int main() {
         assert(g_stick_step[port]==0 && step_menu_stick(24000,g_stick_step[port])==1);
         sync_menu_stick(port); // an initial held stick cannot swallow the first fresh menu step
         g_controls_capture=0;assert(!system_controls_event(capture));g_controls_capture=-1;
-        keyboard_lx=128;g_action_queue.desktop(desktop_keys,4,false);drain_native_actions();
+        keyboard_lx=128;g_input_dispatcher.desktop(desktop_keys,4,false);drain_native_actions();
         edge(port,SDL_CONTROLLER_BUTTON_A,true);edge(port,SDL_CONTROLLER_BUTTON_A,false);drain();advance();
         assert(ps2::delivered[port]==kCircle && ps2::delivered[1-port]==0);
         assert(open_attempts==0);SDL_JoystickClose(physical);

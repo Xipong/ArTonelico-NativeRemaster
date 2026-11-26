@@ -1,4 +1,4 @@
-#include "at1/effect_recipe.hpp"
+#include "at1/effect_recipe_compiler.hpp"
 
 #ifdef AT1_RECIPE_RETAIL
 #include "effect_recipe_retail_harness.inc"
@@ -115,7 +115,7 @@ static void cpu_test() {
     assert(plan->leading.waves[1].actor.cel==0 && plan->leading.waves[1].phase==43);
     assert(b.actor.material.blend==1 && b.actor.sx==1.f && b.actor.sy==0.5f);
     assert(plan->trailing.waves[0].actor.material.rgba[3]==40);
-    auto group=recipe::compile_mode17(*in,src);
+    auto group=recipe::Compiler::compile(*in,src);
     assert(group && group->surfaces.size()==4 && group->passes.size()==10 && group->images.size()==1);
     for (const auto [start,n]: {std::pair{0u,1u},std::pair{4u,2u},std::pair{7u,3u}}) {
         assert(std::get<model::Clear>(group->passes[start]).target==n);
@@ -132,16 +132,16 @@ static void cpu_test() {
     }
     auto unsupported=*in;
     unsupported.blend=2;
-    assert(!recipe::compile_mode17(unsupported,src));
+    assert(!recipe::Compiler::compile(unsupported,src));
     auto moved=src;
     (*moved.projection)[3][0]+=20.f;
-    auto shifted=recipe::compile_mode17(*in,moved);
+    auto shifted=recipe::Compiler::compile(*in,moved);
     assert(shifted && std::get<model::SurfaceDraw>(shifted->passes[2]).sprites[0].vertices[0].x16==
         std::get<model::SurfaceDraw>(group->passes[2]).sprites[0].vertices[0].x16+20*16);
     moved.projection.reset();
-    assert(!recipe::compile_mode17(*in,moved));
+    assert(!recipe::Compiler::compile(*in,moved));
     res.atlas->indices.clear();
-    assert(!recipe::compile_mode17(*in,src));
+    assert(!recipe::Compiler::compile(*in,src));
     put(input.effect,256,std::uint64_t{0x7500}); // bit 13 forces 128; bit 12 suppresses wrappers
     put(input.effect,44,std::int8_t{0});
     in=read(); plan=recipe::plan_mode17(*in,true);
@@ -176,13 +176,11 @@ static void family_test() {
         if (!state) continue;
         assert(state->mode==mode && state->subtype==subtype);
         const auto plan=recipe::plan_wave(*state,true);
-        const auto group=recipe::compile_wave(*state,src);
+        const auto group=recipe::Compiler::compile(*state,src);
         assert(plan && group && group->passes.size()==10);
         assert(plan->leading.waves[0].axis==(vertical ? at1::effect_wave::Axis::vertical_bands : at1::effect_wave::Axis::horizontal_bands));
         assert(bool(recipe::plan_horizontal_wave(*state,true))==horizontal);
-        assert(bool(recipe::compile_horizontal_wave(*state,src))==horizontal);
         assert(bool(recipe::plan_mode17(*state,true))==(mode==17));
-        assert(bool(recipe::compile_mode17(*state,src))==(mode==17));
         const auto &draw=std::get<model::SurfaceDraw>(group->passes[2]);
         assert(draw.sprites.size()==(vertical ? 128u : 32u));
         assert(draw.sprites[0].vertices[1].u16==(vertical ? 24 : 4104));
@@ -191,7 +189,7 @@ static void family_test() {
     Snapshot input;
     auto state=*recipe::read_wave(input.effect,input.actor);
     state.mode=10; state.subtype=2;
-    assert(!recipe::plan_wave(state,true) && !recipe::compile_wave(state,src));
+    assert(!recipe::plan_wave(state,true) && !recipe::Compiler::compile(state,src));
 }
 
 #ifdef AT1_RECIPE_RETAIL
@@ -283,7 +281,7 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
             auto state=recipe::read_wave(input.effect,input.actor);
             assert(state);
             const auto plan=recipe::plan_wave(*state,src.scene_output);
-            auto compiled=recipe::compile_wave(*state,src);
+            auto compiled=recipe::Compiler::compile(*state,src);
             assert(compiled && ld32(owner+88)==17 && ld8(owner+256)==0x17);
             st32(gen::queue,buffer); st32(gen::queue+48,0);
             st32(0xd01850,gen::queue);

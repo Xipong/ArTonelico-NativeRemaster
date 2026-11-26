@@ -154,11 +154,11 @@ static void offscreen_authored() {
         check(r.left>=space.width || r.right<=0 || r.top>=space.height || r.bottom<=0,
               "offscreen fixture still visible before fit");
         check(canvas.images.front().source_uv==coords::RectD{0,0,16,14},"invisible sprite lost its complete material proof");
-        canvas.authored_hud_base=true;hud::Builder builder;
-        check(builder.prepend_authored(canvas,accept) && accepted.images.size()==1,
+        canvas.authored_hud_base=true;at1::ui_canvas::Hud builder;
+        check(hud::prepend_authored(builder,canvas,accept) && accepted.images.size()==1,
               "invisible authored group could not retire the source draw atomically");
         auto next=canvas;++next.frame;submit_allowed=false;
-        check(!builder.prepend_authored(next,accept) && builder.pending().frame==8,
+        check(!hud::prepend_authored(builder,next,accept) && builder.pending().frame==8,
               "rejected invisible next frame damaged accepted source ownership");
         submit_allowed=true;
         auto bad=source;put16(bad.sprite,14,1);const std::array broken{source.row(),bad.row()};

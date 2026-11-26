@@ -117,7 +117,7 @@ inline bool neutral(std::uint16_t pressed, std::uint8_t lx, std::uint8_t ly,
 }
 class Activity {
 public:
-    // Digital device activity belongs to the ordered ActionQueue consumer.
+    // Digital device activity belongs to the ordered InputDispatcher consumer.
     // Only continuous motion, which has no digital edge, is observed here.
     void motion(const SDL_Event &e,SDL_JoystickID port0,
                 prompts::Device kind,bool allowed) {

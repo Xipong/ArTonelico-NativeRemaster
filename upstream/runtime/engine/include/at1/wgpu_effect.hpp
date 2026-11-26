@@ -1,46 +1,8 @@
 #pragma once
 
-#include "at1/effect_author.hpp"
-#include "at1/wgpu_hse.hpp"
+#include "at1/scene_renderer.hpp"
 
 namespace at1::wgpu_scene {
-
-// All views/materials remain owned by the session or the scene generation.
-// The main scene (index 0) is already populated; effect surfaces must be
-// explicitly cleared by their author before the first draw or sample.
-struct EffectTarget {
-    WGPUTextureView color{}, depth{};
-    WGPUBindGroup sampled{};
-    std::uint32_t width{}, height{};
-    std::uint32_t depth_max{};
-    // Horizontal camera aperture. A wider view keeps the original pixel
-    // aspect and vertical framing; the original design interval is centered.
-    float x_scale{1};
-};
-struct EffectImage {
-    std::uint16_t ordinal{};
-    WGPUBindGroup sampled{};
-};
-struct EffectPlan {
-    struct Batch {
-        Pass target;
-        std::vector<Draw> draws;
-        bool samples_surface{};
-    };
-    std::vector<Vertex> vertices;
-    std::vector<Batch> batches;
-
-    // Call before publishing the output. The caller supplies a uniquely
-    // owned vertex upload range/buffer and the ordered scene encoder.
-    bool record(const Painter &painter, WGPUCommandEncoder encoder, WGPUBuffer buffer) const;
-};
-
-// Validation is side-effect free. Missing/malformed images, unsupported
-// effective materials and unowned surface reads reject the transaction. No
-// generated path may retire original work based on this preparation alone.
-std::optional<EffectPlan> compile_effect(const effect_author::Group &source,
-    std::span<const EffectTarget> targets, std::span<const EffectImage> images,
-    hse_geometry::Trig trig = {});
 
 // Render-owner resource cache. Paint policy comes from the scene's materials,
 // not a battle name or scene number. Reused attachments are cleared in queue

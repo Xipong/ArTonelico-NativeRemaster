@@ -1,12 +1,18 @@
 # Карта Ar tonelico Native Remaster
 
-[Направление проекта](../PROJECT_DIRECTION.md) · [Scope публичного релиза](RELEASE_SCOPE.md) · [Сборка](../SOURCE-BUILD.md) · [Запуск](../README-launcher.md) · [Проверки](testing/portable-validation.md)
+[Направление проекта](../PROJECT_DIRECTION.md) · [Владельцы подсистем](build/native-subsystem-owners.md) · [Scope публичного релиза](RELEASE_SCOPE.md) · [Сборка](../SOURCE-BUILD.md) · [Запуск](../README-launcher.md) · [Проверки](testing/portable-validation.md)
 
 ## Что исполняется
 
 `ArTonelico.exe` → встроенный лаунчер → SDL2/host → статически перекомпилированный EE-код и нативные игровые операции → собственный WGPU-рендерер. Лаунчер принимает установленный `game-data` и отдельный пользовательский каталог. ISO и AT1PAK нужны для офлайн-импорта, не для запуска. PLAYER читает установленный Layout, а не монтирует образ. EE/VU JIT удалён; AOT и интерпретатор для оставшихся VU-программ не являются сменными графическими режимами. Поддержанные сценовые слои рисуются на нативной цели; остальные используют оставшиеся операции GS этого же рендерера, а не внешний эмулятор. Владелец симуляции отделён от планировщика показа.
 
 ## Куда идти за изменением
+
+Общие обязанности нативного пути закреплены за texture resource manager,
+scene renderer, material pipeline, HSE recipe compiler, text renderer,
+UI canvas, input dispatcher, motion presenter и simulation clock.
+[Таблица владельцев](build/native-subsystem-owners.md) перечисляет реальные
+потребители, границы исходных адаптеров и время жизни результатов.
 
 | Если сломано… | Точка входа и владелец | Контракт / ближайшая проверка |
 |---|---|---|
@@ -16,7 +22,7 @@
 | Диалог пропадает или смещается при 16:9/DPI | `native/at1_ui_text.cpp`, общий профиль `config/ui-layout.json`, `native/at1_hud_canvas.hpp` | [Редактирование UI](ui/ui-authoring.md), `tests/test_native_dialogue_ink.py`: отказ нативного вывода сохраняет исходную реплику в том же кадре и не продвигает затухание дважды. |
 | PC Settings, шрифт, диалог | `native/at1_system_menu.*`, `at1_pc_settings_model.hpp`, `at1_text_overlay.*`, `at1_font_raster.*`; транзакции в `upstream/runtime/host/` | [Модель настроек](ui/settings/native-pc-settings-model.md), [типографика](localization/native-russian-adapter.md), `tests/run_in_game_settings.py`, `tests/test_native_text_overlay.py` |
 | Пол, края 16:9, декорации, HUD, VFX | `native/at1_widescreen.*` / `tools/instrument_widescreen_units.py` до отправки геометрии; `upstream/runtime/runtime/src/gs/gs.cpp` → `hwdraw.cpp::scene_picture` → `gpu.cpp::present` | [Ранний клип](rendering/widescreen/native-scene-side-clip.md), [портрет и камень](rendering/widescreen/native-portrait-panel.md), [покадровый аудит](rendering/presentation/native-target-resolution.md). Сравнивать отдельно геометрию, текстурный стык и `fitted` у финального кадра |
-| Режимы HSE-эффекта, волны и их перенос | `tools/hse_effect_inventory.py` → `engine/include/at1/effect_recipe.hpp` и `runtime/include/at1_effect_recipe_binding.hpp` внутри `upstream/runtime`; `at1_effect_graph_cut.hpp` владеет границей заменённых raster kicks | [Все 38 режимов и команды](rendering/hse/effect-mode-inventory.md), `tests/test_effect_recipe.py`: настоящий dispatcher, обе оси, ресурсы и continuation; `tests/test_effect_wave_family_wgpu.py`: порядок, color/depth и отказ на Vulkan |
+| Режимы HSE-эффекта, волны и их перенос | `tools/hse_effect_inventory.py` → `engine/include/at1/effect_recipe_compiler.hpp` и `runtime/include/at1_effect_recipe_binding.hpp` внутри `upstream/runtime`; `at1_effect_graph_cut.hpp` владеет границей заменённых raster kicks | [Все 38 режимов и команды](rendering/hse/effect-mode-inventory.md), `tests/test_effect_recipe.py`: настоящий dispatcher, обе оси, ресурсы и continuation; `tests/test_effect_wave_family_wgpu.py`: порядок, color/depth и отказ на Vulkan |
 | Фризы, мерцание, потеря устройства, частота вывода | `upstream/runtime/runtime/src/gs/gpu/gpu.cpp` — запись, очередь и изображение; `upstream/runtime/host/presentation.hpp` / `window.cpp` — дедлайн и окно | [Тайминг](rendering/presentation/presentation-timing.md), `tests/test_gpu_upload_batch.py`, `tests/run_gpu_presentation.py`. Игровые тики, уникальные изображения, app presents и физическая развёртка — разные метрики |
 | Титул/ролики, декодирование или выбор текстур | `tools/instrument_menu_keyboard_units.py` для титула; `upstream/runtime/runtime/include/at1_fmv_frame.hpp` и `upstream/runtime/runtime/src/gs/` для роликов; `native/at1_hd_textures.*` и `src/pcsx2_replacement_key.hpp` для ключей совместимости паков | [Полосовые фоны](rendering/scene/native-title-backdrop.md), [замена текстур](content/textures/hd-textures.md), `tests/test_fmv_aot_gif.py`. Ключ формата не вводит внешний GS |
 | Ошибка исполнения исходной игры, события, загрузка | `upstream/runtime/recomp/`, `tools/instrument_*_units.py`; `upstream/runtime/engine/` для нативных ресурсов и событий; `upstream/runtime/runtime/src/system.cpp` для жизненного цикла | [Единый граф](build/native-only-pipeline.md), `tests/test_instrumentation_composition.py`, `tests/test_native_event_vm.py`, `tests/test_native_state_layout.py` |

@@ -142,7 +142,7 @@ static void continuation_test(const at1::effect_projection::Matrix &matrix, cons
     auto model=recipe::read_wave(observed_input.effect,observed_input.actor);
     assert(model);
     recipe::ProjectionBatch projection;
-    auto group=recipe::compile_wave(*model,src,&projection);
+    auto group=recipe::Compiler::compile(*model,src,&projection);
     assert(group && !projection.waves.empty());
     gen::fixture_trace_frame=17;
     const auto check_state=[&](const Cpu &actual) {

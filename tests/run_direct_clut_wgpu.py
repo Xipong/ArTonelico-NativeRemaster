@@ -33,7 +33,7 @@ def main():
     exe = obj / 'direct-clut'
     engine = R.parent / 'engine'
     sources = [*painter_sources(obj), G/'authored_painter.cpp',
-               *(engine/name for name in ('wgpu_scene.cpp', 'wgpu_effect.cpp', 'hse_geometry.cpp'))]
+               *(engine/name for name in ('wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'wgpu_effect.cpp', 'scene_renderer.cpp', 'hse_geometry.cpp'))]
     command = [os.environ.get('CXX','clang++'), '-std=c++20','-O1','-ffp-contract=off','-DPS2_GPU',
                '-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-pthread',
                *['-I'+str(p) for p in (R/'src',R/'include',engine/'include',ROOT/'native',sdk/'include')],

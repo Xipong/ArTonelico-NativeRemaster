@@ -1,0 +1,112 @@
+#pragma once
+
+#include "at1/material_pipeline.hpp"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <span>
+
+namespace at1::wgpu_scene {
+
+struct TextureExtent { std::uint32_t width{}, height{}; };
+
+// Validate immutable authored pixels and their sampling contract before
+// allocating or compiling geometry that may retire the original producer.
+std::optional<TextureExtent> texture_extent(const effect_author::Image &) noexcept;
+
+// Owns one decoded, immutable image on the device. Upload takes straight
+// RGBA8; the encoding determines what the fragment shader samples.
+// Share group() between passes and poses. A new image revision gets a new
+// object, never a write to a texture referenced by prior queued work.
+class ImageMaterial {
+public:
+    enum class Encoding { premultiply, preserve_straight };
+    ImageMaterial() = default;
+    ~ImageMaterial();
+    ImageMaterial(const ImageMaterial &) = delete;
+    ImageMaterial &operator=(const ImageMaterial &) = delete;
+    bool upload(const MaterialPipeline &materials, WGPUDevice device, WGPUQueue queue,
+                std::uint32_t width, std::uint32_t height,
+                std::span<const std::byte> rgba, bool linear,Encoding encoding=Encoding::premultiply);
+    WGPUBindGroup group() const noexcept { return group_; }
+    bool supports(Paint paint) const noexcept {
+        return group_ && paint<Paint::count &&
+            (encoding_==Encoding::preserve_straight)==samples_straight(paint);
+    }
+
+private:
+    WGPUTexture texture_{};
+    WGPUBindGroup group_{};
+    Encoding encoding_=Encoding::premultiply;
+};
+
+// A sampled color/depth attachment pair, owned by the resource manager.
+// The scene owner supplies clear/order/depth interpretation separately.
+struct TextureSurface {
+    WGPUTextureView color{}, depth{};
+    WGPUBindGroup sampled{};
+    TextureExtent extent{};
+    TextureSurface() = default;
+    ~TextureSurface();
+    TextureSurface(const TextureSurface &) = delete;
+    TextureSurface &operator=(const TextureSurface &) = delete;
+private:
+    friend class TextureResourceManager;
+    WGPUTexture image_{}, depth_image_{};
+};
+
+// Owns immutable image upload, decoding, cache identity and eviction for a
+// device/material generation. Render plans retain returned images (or WGPU
+// bindings), so eviction never rewrites a texture referenced by queued work.
+// The device, queue and material pipeline must outlive this owner.
+class TextureResourceManager {
+public:
+    static constexpr std::size_t max_images = 64;
+    static constexpr std::uint64_t image_budget = 32ull << 20;
+    static constexpr std::size_t max_surfaces = 8;
+    static constexpr std::uint64_t surface_budget = 96ull << 20;
+
+    TextureResourceManager(const MaterialPipeline &, WGPUDevice, WGPUQueue);
+    TextureResourceManager(const TextureResourceManager &) = delete;
+    TextureResourceManager &operator=(const TextureResourceManager &) = delete;
+    bool ready() const noexcept { return max_extent_ != 0; }
+    // Validate the whole active set first. Failure leaves caller output
+    // untouched, while any completed uploads remain reusable cache entries.
+    bool acquire(std::span<const effect_author::Image>, hse_source::Opacity,
+                 std::span<std::shared_ptr<ImageMaterial>>);
+    // Reserve the whole active attachment set before allocation. Inactive
+    // surfaces stay warm only within the remaining budget. Callers retain
+    // WGPU views when publishing work beyond the next resource transaction.
+    bool accepts_surfaces(std::span<const TextureExtent> sizes) const noexcept {
+        return surface_bytes(sizes).has_value();
+    }
+    bool prepare_surfaces(std::span<const TextureExtent>);
+    const TextureSurface *surface(std::size_t slot) const noexcept {
+        return slot < surfaces_.size() ? surfaces_[slot].get() : nullptr;
+    }
+    void reset() noexcept;
+
+private:
+    struct CachedImage {
+        effect_author::Image source;
+        std::shared_ptr<ImageMaterial> gpu;
+        hse_source::Opacity opacity{};
+        std::uint64_t bytes{}, last{};
+    };
+    std::shared_ptr<ImageMaterial> material(const effect_author::Image &, TextureExtent,
+                                           hse_source::Opacity);
+    std::optional<std::uint64_t> surface_bytes(std::span<const TextureExtent>) const noexcept;
+    std::unique_ptr<TextureSurface> make_surface(TextureExtent) const;
+    const MaterialPipeline &materials_;
+    WGPUDevice device_{};
+    WGPUQueue queue_{};
+    std::uint32_t max_extent_{};
+    std::array<CachedImage,max_images> cache_;
+    std::array<std::unique_ptr<TextureSurface>,max_surfaces> surfaces_;
+    std::uint64_t cached_bytes_{}, age_{};
+};
+
+} // namespace at1::wgpu_scene

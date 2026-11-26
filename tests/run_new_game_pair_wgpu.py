@@ -72,7 +72,7 @@ def main():
     _, bounds, shaders, _, *renderer = painter_sources(obj)
     bounds.write_text('\n'.join(line for line in bounds.read_text().splitlines() if not line.startswith('namespace ps2::gif {')))
     sources = [ROOT/'tests/new_game_pair_wgpu.cpp', bounds, shaders, *renderer, R/'src/gs/gif.cpp', G/'authored_painter.cpp',
-               *(engine/n for n in ('wgpu_scene.cpp','wgpu_effect.cpp','hse_geometry.cpp'))]
+               *(engine/n for n in ('wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp','wgpu_effect.cpp', 'scene_renderer.cpp','hse_geometry.cpp'))]
     env = {k:v for k,v in os.environ.items() if not k.startswith('PS2_')}
     env.update(PS2_GPU_SUBMIT_THREAD='0',PS2_TILE_THREAD='0')
     if args.windows_dx12:

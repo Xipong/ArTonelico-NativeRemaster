@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <functional>
 
 namespace at1_host_input {
 using Action=at1::input::Action;
@@ -19,13 +20,59 @@ struct RoutedAction {
     bool device_activity{true};
 };
 
-// SDL adapters resolve physical controls exactly when their edges arrive.
-// Both PC menus and the game consume this one ordered action queue. The game
-// sink transfers accepted events to its frame-boundary timeline.
-class ActionQueue {
+// Owns physical-to-semantic resolution, the ordered action stream, revocation
+// barriers and final target dispatch. SDL adapters publish edges; consumers
+// implement effects only. The game sink transfers accepted events to its
+// frame-boundary timeline, independently of the presentation rate.
+class InputDispatcher {
 public:
+    struct Sinks {
+        std::function<void(const RoutedAction &)> menu;
+        std::function<bool(const desktop_input::PointerDispatch &)> pointer;
+        std::function<void(Source, unsigned)> reset;
+        std::function<void(const at1::input::Event &)> game;
+        std::function<void(Source, unsigned)> activity;
+    };
+
+    // A menu callback can revoke the remainder of the batch. Pop-before-call
+    // preserves that barrier for every target, including pointer commands.
+    void dispatch(const Sinks &sinks) {
+        drain([&](const RoutedAction &action) {
+            const auto &event=action.event;
+            switch(action.target) {
+            case Target::menu:
+                if(!sinks.menu)return;
+                sinks.menu(action);
+                break;
+            case Target::pointer:
+                if(!sinks.pointer || !sinks.pointer(action.pointer))return;
+                break;
+            case Target::game:
+                if(event.edge==Edge::reset) {
+                    if(!sinks.reset)return;
+                    sinks.reset(event.source,event.port);
+                } else {
+                    if(!sinks.game)return;
+                    sinks.game(event);
+                }
+                break;
+            }
+            if(action.device_activity && event.edge==Edge::press && event.port==0 && sinks.activity)
+                sinks.activity(event.source,event.port);
+        });
+    }
+
+    void revoke_gameplay(std::uint32_t time=0) {
+        for(unsigned port=0;port<2;++port) {
+            revoke(Source::desktop,port,time);
+            revoke(Source::pointer,port,time);
+            revoke(Source::navigation,port,time);
+            revoke(Source::controller,port,time);
+        }
+    }
+
     static_assert(unsigned(Action::skip_movie)==keymap::ActionCount);
-    explicit ActionQueue(int movie_skip_key=0):movie_skip_key_(movie_skip_key){}
+    explicit InputDispatcher(int movie_skip_key=0):movie_skip_key_(movie_skip_key){}
     void desktop(const keymap::Config &config,int input,bool down,std::uint32_t time=0) {
         if(input<=0 || input>=desktop_input::kInputCount) return;
         if(input==desktop_input::kPointerConfirm || input==desktop_input::kPointerCancel) {

@@ -134,13 +134,13 @@ TEXT_NATIVE_SOURCES = native_mirrors(
 )
 
 RU_NATIVE_SOURCES = native_mirrors(
-    'at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp',
+    'at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp', 'at1_text_renderer.hpp',
     'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_help_layout.hpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
     'at1_input_prompts.hpp', 'at1_input_prompts.cpp', 'at1_text_layout.hpp',
 )
 
 SYSTEM_NATIVE_SOURCES = native_mirrors(
-    'at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_ui_coordinates.hpp',
+    'at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_text_renderer.hpp', 'at1_ui_coordinates.hpp',
     'at1_window_ui.hpp', 'at1_pc_settings_model.hpp', 'at1_battle_numbers_source.hpp',
 )
 SYSTEM_NATIVE_SOURCES['native/at1_native_ui_bridge.hpp'] = 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp'
@@ -290,15 +290,17 @@ HOST_SUPPORT_HEADERS = {
                           'runtime/src/gs/gpu/at1_hud_gpu.inc'),
     'at1_window_ui.hpp': ('host/desktop_input.hpp', 'runtime/src/gs/gs.cpp', 'runtime/src/gs/gpu/gpu.hpp',
                           'runtime/include/at1_hud_canvas.hpp'),
-    'at1_ui_coordinates.hpp': ('host/desktop_input.hpp', 'runtime/include/at1_window_ui.hpp',
+    'at1_ui_coordinates.hpp': ('host/desktop_input.hpp', 'runtime/include/at1_window_ui.hpp', 'runtime/include/at1_native_ui.hpp',
                                'runtime/include/at1_hud_packets.hpp'),
-    'at1_native_ui.hpp': ('host/desktop_input.hpp', 'runtime/include/at1_window_ui.hpp'),
+    'at1_native_ui.hpp': ('host/desktop_input.hpp', 'runtime/include/at1_window_ui.hpp', 'runtime/include/at1_text_renderer.hpp'),
+    'at1_text_renderer.hpp': ('runtime/src/at1_ui_text.cpp', 'runtime/src/at1_system_menu.cpp'),
     'at1_hud_packets.hpp': ('runtime/include/at1_native_packets.hpp', 'runtime/src/at1_widescreen.cpp'),
     'at1_hud_canvas.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
+    'at1_ui_canvas.hpp': ('runtime/include/at1_hud_canvas.hpp', 'runtime/src/gs/gpu/at1_hud_gpu.inc'),
     'at1_hud_bridge.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
     'at1_resource_selection.hpp': ('runtime/src/at1_text_bootstrap.cpp', 'runtime/src/gs/gpu/at1_hd_textures.cpp', 'runtime/src/iop/native_lossless_game.cpp'),
     'at1_font_profiles.hpp': ('runtime/src/at1_text_bootstrap.cpp', 'runtime/src/at1_system_menu.cpp', 'host/window.cpp'),
-    'at1_input_events.hpp': ('host/native_action_queue.hpp', 'runtime/include/ps2/system.hpp'),
+    'at1_input_events.hpp': ('host/input_dispatcher.hpp', 'runtime/include/ps2/system.hpp'),
     'at1_input_lifecycle.hpp': ('host/at1_host_input.hpp',),
     'at1_utf8.hpp': ('host/quickmenu.cpp', 'runtime/src/at1_texture_labels.cpp', 'runtime/src/at1_text_overlay.cpp', 'runtime/include/at1_resource_selection.hpp'),
     'at1_battle_text.hpp': ('runtime/src/at1_texture_labels.cpp',),
@@ -352,7 +354,8 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
     names = name_text_hooks or any((runtime / name).exists() or (runtime / name).is_symlink()
                                    for name in NAME_NATIVE_SOURCES.values())
     ru = ui_text_hooks or names or any((runtime / name).exists() or (runtime / name).is_symlink()
-                                      for name in RU_NATIVE_SOURCES.values())
+                                      for name in RU_NATIVE_SOURCES.values()
+                                      if Path(name).name not in HOST_SUPPORT_HEADERS)
     labels = texture_label_hooks or any((runtime / name).exists() or (runtime / name).is_symlink()
                                         for name in TEXTURE_LABEL_NATIVE_SOURCES.values()
                                         if Path(name).name not in HOST_SUPPORT_HEADERS)

@@ -1,3 +1,4 @@
+#include "at1_text_renderer.hpp"
 #include "at1_system_menu.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/memory.hpp"
@@ -857,7 +858,7 @@ bool draw_pc_help(std::u32string_view text, int x, int y, int width, at1::native
                   std::vector<at1::native_ui::Quad> &out) {
     namespace ui = at1::native_ui;
     std::vector<ui::Quad> line;
-    if (!ui::line(text,0,y,raster,line)) return false;
+    if (!::at1::text_renderer::line(text,0,y,raster,line)) return false;
     if (line.empty()) return true;
     const auto right = run_right24(line), fit = std::int64_t(width) * 24;
     std::size_t end = line.size(), next = end;
@@ -895,10 +896,10 @@ bool draw_pc_row(std::u32string_view text,int left,int right,int y,at1::native_u
     text.remove_prefix(2); // validated by pc_line
     const auto split = text.find(U": ");
     std::vector<ui::Quad> name, value;
-    if (!ui::line(text.substr(0,split),0,y,raster,name)) return false;
+    if (!::at1::text_renderer::line(text.substr(0,split),0,y,raster,name)) return false;
     const auto name_width = run_right24(name);
     if (!name_width) return false;
-    if (split != text.npos && !ui::line(text.substr(split+2),0,y,raster,value)) return false;
+    if (split != text.npos && !::at1::text_renderer::line(text.substr(split+2),0,y,raster,value)) return false;
     const auto value_width = run_right24(value);
     if (split != text.npos && !value_width) return false;
     if (name_width + (value_width ? 10*24 + value_width : 0) > (right-left)*24) return false;
@@ -1225,7 +1226,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
                 return draw_pc_help(text,x,y,int(b.pc_help[1]-2*b.pc_help[2]),raster,quads);
             case TextRole::entry:
             case TextRole::heading:
-                return ui::line(text,x,y,raster,quads);
+                return ::at1::text_renderer::line(text,x,y,raster,quads);
             case TextRole::row: {
                 const auto plate = child_plate(i - 1, wide_child);
                 return draw_pc_row(text, x, plate.x + plate.width - 10, y, raster, quads);

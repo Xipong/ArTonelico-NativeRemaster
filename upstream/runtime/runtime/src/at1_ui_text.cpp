@@ -1,11 +1,11 @@
 #include "at1_ui_text.hpp"
 #include "at1_native_ui.hpp"
+#include "at1_text_renderer.hpp"
 #include "at1_story_controls.hpp"
 #include "at1_utf8.hpp"
 #ifdef _WIN32
 #include "at1_font_profiles.hpp"
 #include "at1_font_raster.hpp"
-#include <map>
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -710,34 +710,20 @@ void end(Cpu &c,std::uint32_t pc) {
 namespace ui = ::at1::native_ui;
 namespace coordinates = ::at1::ui_coordinates::source;
 
-thread_local int label_baseline = -1;
+thread_local ::at1::text_renderer::GlyphCache label_renderer;
 #ifdef _WIN32
-// Negative entries prevent repeated GDI calls for missing outlines.
-thread_local std::map<char32_t,ui::LabelGlyph> label_cache;
-#endif
-
-bool bundled_label_glyph(char32_t ch,ui::LabelGlyph &out) {
-#ifdef _WIN32
-    if (label_baseline < 0) return false;
-    auto it=label_cache.find(ch);
-    if (it==label_cache.end()) {
-        // Complete retail FontList plus owned ASCII/Russian scalar domain.
-        if (label_cache.size()>=2440) return false;
-        auto tile=std::make_shared<ui::HighGlyph>();
-        at1_text::NativeGlyphMetrics metrics;
-        std::string why;
-        ui::LabelGlyph prepared;
-        if (at1_text::font_backend::rasterize_label(ch,*tile,why,metrics))
-            prepared={tile,ui::high_ink_bounds(*tile),metrics.advance,label_baseline};
-        else std::fprintf(stderr,"[at1-ui] bundled label glyph U+%04X refused: %s\n",unsigned(ch),why.c_str());
-        // Constructing a cache entry can throw; never leave an empty entry behind.
-        it=label_cache.emplace(ch,std::move(prepared)).first;
+bool bundled_label_outline(char32_t ch,ui::HighGlyph &tile,int &advance) {
+    at1_text::NativeGlyphMetrics metrics;
+    std::string why;
+    if(!at1_text::font_backend::rasterize_label(ch,tile,why,metrics)) {
+        std::fprintf(stderr,"[at1-ui] bundled label glyph U+%04X refused: %s\n",unsigned(ch),why.c_str());
+        return false;
     }
-    out=it->second;
-    return bool(out.tile);
-#else
-    (void)ch; (void)out; return false;
+    advance=metrics.advance;return true;
+}
 #endif
+bool bundled_label_glyph(char32_t ch,ui::LabelGlyph &out) {
+    return label_renderer.glyph(ch,out);
 }
 // Controlled font seam for the AOT producer/consumer fixture. It never sees
 // the source pointers or decides how to lay out, paint or retire the label.
@@ -897,85 +883,26 @@ bool dialogue_tokens(std::span<const std::uint8_t> bytes,std::span<const MenuCod
     return false;
 }
 
-struct DialogueInk { ui::LabelGlyph glyph; int x,y; std::uint32_t rgba; };
 bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> pairs) {
     const auto submit=ui::submitter.load();
-    if(!submit) return false;
-    constexpr int density=4, unit=96, sample=unit/density;
-    constexpr int width=coordinates::width*unit,height=coordinates::height*unit;
-    int left=width,top=height,right=0,bottom=0;
-    const auto w=int(ld16(text+22))*6,h=int(ld16(text+24))*6;
-    std::vector<DialogueInk> ink;
+    if(!submit)return false;
+    std::vector<::at1::text_renderer::PlacedGlyph> ink;
     for(unsigned i=0;i<ld32(frame+dialogue_count);++i) {
         const auto entry=frame+64+i*10;
         const auto rgba=std::uint32_t(ld16(entry))|(std::uint32_t(ld16(entry+2))<<16);
-        if(!(rgba>>24)) continue;
+        if(!(rgba>>24))continue;
         ui::LabelGlyph glyph;
-        if(!label_font(dialogue_scalar(ld16(entry+8),pairs),glyph) || !glyph.tile) return false;
-        const auto &b=glyph.ink;
-        if(b.x0>=b.x1 || b.y0>=b.y1) continue;
-        if(b.x0<0 || b.x1>unit || b.y0<0 || b.y1>unit) return false;
-        const int x=(int(ld16(entry+4))-coordinates::gs_origin_x*16)*6;
-        const int y=(int(ld16(entry+6))-coordinates::gs_origin_y*16)*6;
-        left=std::max(0,std::min(left,x+b.x0*w/unit)); top=std::max(0,std::min(top,y+b.y0*h/unit));
-        right=std::min(width,std::max(right,x+int(coordinates::ceil_div(b.x1*w,unit))));
-        bottom=std::min(height,std::max(bottom,y+int(coordinates::ceil_div(b.y1*h,unit))));
-        ink.push_back({std::move(glyph),x,y,rgba});
+        if(!label_font(dialogue_scalar(ld16(entry+8),pairs),glyph) || !glyph.tile)return false;
+        const int x16=int(ld16(entry+4))-coordinates::gs_origin_x*16;
+        const int y16=int(ld16(entry+6))-coordinates::gs_origin_y*16;
+        ink.push_back({std::move(glyph),x16,y16,rgba});
     }
-    if(ink.empty() || left>=right || top>=bottom) return true;
-    ui::Canvas next{left/unit,top/unit,unsigned(coordinates::ceil_div(right,unit)-left/unit),
-        unsigned(coordinates::ceil_div(bottom,unit)-top/unit),{},density};
-    const int stride=int(next.width)*density, rows=int(next.height)*density;
-    next.rgba.resize(std::size_t(stride)*rows);
-    if(!ui::valid(next)) return false;
-    // Integrate each outline texel in the authored fixed16 cell. At the usual
-    // 22px cell, 96 outline texels become 88 samples: centre sampling drops
-    // whole rows/columns and can break thin strokes as the pen phase changes.
-    // In units of 1/(16*96) logical pixels a destination sample spans 384,
-    // while one outline texel spans exactly the live cell's fixed16 size.
-    constexpr int step=sample*16, area=step*step;
-    const int cell_x=w/6,cell_y=h/6;
-    struct TexelSpan {int lo,hi,begin,end;};
-    const auto footprint=[](int origin,int index,int cell,int limit) {
-        const auto lo=origin+index*cell,hi=lo+cell;
-        return TexelSpan{lo,hi,std::clamp(int(coordinates::floor_div(lo,step)),0,limit),
-                                 std::clamp(int(coordinates::ceil_div(hi,step)),0,limit)};
-    };
-    const auto weight=[](const TexelSpan &texel,int sample_index) {
-        return std::min(texel.hi,(sample_index+1)*step)-std::max(texel.lo,sample_index*step);
-    };
-    std::vector<unsigned> coverage;
-    for(const auto &placed:ink) {
-        const auto &b=placed.glyph.ink;
-        const int x=(placed.x-next.x*unit)*16,y=(placed.y-next.y*unit)*16;
-        std::array<TexelSpan,unit> xs{};
-        for(int i=b.x0;i<b.x1;++i) xs[i]=footprint(x,i,cell_x,stride);
-        const auto left=xs[b.x0].begin,right=xs[b.x1-1].end;
-        const auto top=footprint(y,b.y0,cell_y,rows).begin,bottom=footprint(y,b.y1-1,cell_y,rows).end;
-        const auto sw=right-left,sh=bottom-top;
-        if(!sw || !sh) continue;
-        coverage.assign(std::size_t(sw)*sh,0);
-        for(int sy=b.y0;sy<b.y1;++sy) {
-            const auto ys=footprint(y,sy,cell_y,rows);
-            for(int sx=b.x0;sx<b.x1;++sx) {
-                const auto a=((*placed.glyph.tile)[sy*48+sx/2]>>(4*(sx&1)))&15u;
-                if(!a) continue;
-                for(int r=ys.begin;r<ys.end;++r) {
-                    const auto ay=a*weight(ys,r);
-                    for(int c=xs[sx].begin;c<xs[sx].end;++c)
-                        coverage[(r-top)*sw+c-left]+=ay*weight(xs[sx],c);
-                }
-            }
-        }
-        for(int r=top;r<bottom;++r) for(int c=left;c<right;++c) {
-            const auto opacity=(coverage[(r-top)*sw+c-left]*(placed.rgba>>24)+15*area/2)/(15*area);
-            auto &pixel=next.rgba[r*stride+c];
-            if(opacity && opacity>=pixel>>24) pixel=(placed.rgba&0xffffffu)|(opacity<<24);
-        }
-    }
-    // The original glyph writer is still recoverable. A queue ticket cannot
-    // retire it: the render owner may refuse this canvas's target later.
-    return submit(next);
+    ui::Canvas canvas;
+    if(!::at1::text_renderer::paint_placed(ink,ld16(text+22),ld16(text+24),
+            {0,0,coordinates::width,coordinates::height},canvas))return false;
+    // Only the renderer's synchronous receipt may retire the source glyphs.
+    // Empty ink deliberately draws nothing and needs no output allocation.
+    return !canvas.width || submit(canvas);
 }
 
 bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std::uint32_t o,
@@ -997,7 +924,7 @@ bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std
     const auto color=rgb(ld8(o+16))|(rgb(ld8(o+17))<<8)|(rgb(ld8(o+18))<<16);
     ui::Canvas canvas;
     const auto paint=[&](std::u32string_view value) {
-        return ui::paint_label(value,role,int(x-ox),int(y-oy),clip,color,opacity,label_font,canvas) &&
+        return ::at1::text_renderer::paint_label(value,role,int(x-ox),int(y-oy),clip,color,opacity,label_font,canvas) &&
             std::any_of(canvas.rgba.begin(),canvas.rgba.end(),[](std::uint32_t pixel){return pixel>>24;});
     };
     // A rejected edit gets a chance with the stock native text; an actual
@@ -1031,9 +958,8 @@ bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std
 
 void prepare_label_font() {
     load_label_edits();
+    label_renderer.reset();
 #ifdef _WIN32
-    label_cache.clear();
-    label_baseline = -1;
     try {
         std::wstring exe(32768, L'\0');
         const auto n = GetModuleFileNameW(nullptr, exe.data(), DWORD(exe.size()));
@@ -1045,7 +971,8 @@ void prepare_label_font() {
         font.proportional = true;
         std::string error;
         if (!at1_text::font_backend::prepare_label(font, error)) throw std::runtime_error(error);
-        label_baseline = font.baseline * 4;
+        if(!label_renderer.bind(bundled_label_outline,font.baseline*4))
+            throw std::runtime_error("invalid native label renderer configuration");
         ui::LabelGlyph period;
         (void)bundled_label_glyph(U'.', period); // Realize the outline path before frame 1.
     } catch (const std::exception &e) {
@@ -1055,7 +982,7 @@ void prepare_label_font() {
 }
 
 bool label_font_ready() {
-    return label_font && (label_font!=bundled_label_glyph || label_baseline>=0);
+    return label_font && (label_font!=bundled_label_glyph || label_renderer.ready());
 }
 
 bool paint_speaker_name(unsigned id,std::u32string_view translated,int x16,int y16,
@@ -1068,8 +995,8 @@ bool paint_speaker_name(unsigned id,std::u32string_view translated,int x16,int y
     const coordinates::Rect clip{left,top+7,left+width,top+31};
     const auto paint=[&](std::u32string_view value) {
         ui::Canvas next;
-        if(!ui::paint_label(value,ui::LabelRole::speaker_name,x16+width*8,y16+6*16,clip,rgb,128,label_font,next) ||
-           !ui::outline_name(next,clip,opacity) ||
+        if(!::at1::text_renderer::paint_label(value,ui::LabelRole::speaker_name,x16+width*8,y16+6*16,clip,rgb,128,label_font,next) ||
+           !::at1::text_renderer::outline_name(next,clip,opacity) ||
            std::none_of(next.rgba.begin(),next.rgba.end(),[](auto pixel){return pixel>>24;})) return false;
         out=std::move(next);
         return true;
@@ -1278,7 +1205,7 @@ int draw_inventory_name(Cpu &c,std::span<const MenuCodepoint> pairs,
     ui::Canvas canvas;
     const auto rgb=[](unsigned v){return std::min(255u,(v*255u+64u)/128u);};
     const auto color=rgb(ld8(object+16))|(rgb(ld8(object+17))<<8)|(rgb(ld8(object+18))<<16);
-    if(!ui::paint_label({text.data(),n},localized?ru_role:stock_role,int(x-ox),int(y-oy),
+    if(!::at1::text_renderer::paint_label({text.data(),n},localized?ru_role:stock_role,int(x-ox),int(y-oy),
                        {left,top,right,bottom},color,ld8(object+19),label_font,canvas,localized?0:cell16) ||
        std::none_of(canvas.rgba.begin(),canvas.rgba.end(),[](auto rgba){return rgba>>24;}))
         return refuse("name-ink-or-fit");

@@ -36,7 +36,7 @@ def _run_scene_wgpu(tmp_path, assets=()):
         '-I', ENGINE / 'include', '-I', sdk / 'include',
         '-DAT1_MOTION_TEST_WRAP_NEW', '-Wl,--wrap=_Znwm',
         ROOT / 'tests' / 'engine_scene_motion_wgpu.cpp', ENGINE / 'scene_motion.cpp',
-        ENGINE / 'wgpu_scene.cpp', ENGINE / 'wgpu_scene_playback.cpp', ENGINE / 'wgpu_effect.cpp',
+        ENGINE / 'wgpu_scene.cpp', ENGINE / 'material_pipeline.cpp', ENGINE / 'texture_resource_manager.cpp', ENGINE / 'wgpu_scene_playback.cpp', ENGINE / 'motion_presenter.cpp', ENGINE / 'wgpu_effect.cpp', ENGINE / 'scene_renderer.cpp',
         ENGINE / 'effect_wave.cpp', ENGINE / 'hse_geometry.cpp', library,
         f'-Wl,-rpath,{library.parent}', '-pthread', '-o', binary,
     ], check=True, timeout=90)
@@ -79,7 +79,7 @@ def test_model_shadow_depth_wgpu(tmp_path):
         '-I', ENGINE / 'include', '-I', sdk / 'include', '-I', rt / 'include', '-I', rt / 'src',
         '-I', ROOT / 'native',
         ROOT / 'tests' / 'gpu_shadow_depth_wgpu.cpp',
-        ENGINE / 'wgpu_scene.cpp', ENGINE / 'wgpu_effect.cpp', ENGINE / 'effect_wave.cpp',
+        ENGINE / 'wgpu_scene.cpp', ENGINE / 'material_pipeline.cpp', ENGINE / 'texture_resource_manager.cpp', ENGINE / 'wgpu_effect.cpp', ENGINE / 'scene_renderer.cpp', ENGINE / 'effect_wave.cpp',
         ENGINE / 'hse_geometry.cpp', library, f'-Wl,-rpath,{library.parent}',
         '-Wl,--gc-sections,--wrap=wgpuDeviceCreateTexture', '-pthread', '-o', binary,
     ], check=True, timeout=90)

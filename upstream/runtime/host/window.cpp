@@ -64,7 +64,7 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include "desktop_input.hpp"
 #include "at1_host_input.hpp"
 #include "controller_button_state.hpp"
-#include "native_action_queue.hpp"
+#include "input_dispatcher.hpp"
 #include "at1_cursor.hpp"
 #include "presentation.hpp"
 #include "ps2/at1_tail_trace.hpp"
@@ -102,16 +102,10 @@ enum Button : std::uint16_t {
 };
 
 at1_host_input::Activity g_input_activity;
-at1_host_input::ActionQueue g_action_queue(SDL_SCANCODE_SPACE);
+at1_host_input::InputDispatcher g_input_dispatcher(SDL_SCANCODE_SPACE);
 void drain_native_actions();
 void revoke_gameplay_actions() {
-    using at1::input::Source;
-    for(unsigned port=0;port<2;++port) {
-        g_action_queue.revoke(Source::desktop,port);
-        g_action_queue.revoke(Source::pointer,port);
-        g_action_queue.revoke(Source::navigation,port);
-        g_action_queue.revoke(Source::controller,port);
-    }
+    g_input_dispatcher.revoke_gameplay();
     // Invalidate already transferred taps before a paused/menu frame can run.
     ps2::reset_native_input();
 }
@@ -375,7 +369,7 @@ void close_pad(SDL_JoystickID id) {
         g_pad_triggers[port]=0;
         g_stick_step[port] = 0;
         g_port_gate[port].reset_select();
-        g_action_queue.revoke(at1::input::Source::controller,unsigned(port));
+        g_input_dispatcher.revoke(at1::input::Source::controller,unsigned(port));
         ps2::revoke_native_input(at1::input::Source::controller,port);
         if (port == 0) g_input_activity.disconnected();
     }
@@ -403,7 +397,7 @@ void controller_button_event(const SDL_Event &event, bool allowed) {
         const bool select=g_port_gate[port].select((held&kSelect)!=0,(held&kStart)!=0,
             event.common.timestamp,allowed);
         if(allowed && !g_port_gate[port].blocked())
-            g_action_queue.controller(unsigned(port),std::uint16_t((held&~kSelect)|g_pad_triggers[port]|(select?kSelect:0)),event.common.timestamp);
+            g_input_dispatcher.controller(unsigned(port),std::uint16_t((held&~kSelect)|g_pad_triggers[port]|(select?kSelect:0)),event.common.timestamp);
         return;
     }
 }
@@ -788,7 +782,7 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
         return desktop_input::action_down(g_keys, state, action);
     };
     const bool native_menu=desktop_input::keyboard_navigation().active(ps2::frames_run(),desktop_input::pointer_bridge().environment());
-    g_action_queue.set_menu_navigation(g_keys,native_menu,SDL_GetTicks());
+    g_input_dispatcher.set_menu_navigation(g_keys,native_menu,SDL_GetTicks());
     pressed |= native_menu ? at1_host_input::menu_keyboard_buttons(g_keys,state) : desktop_input::buttons(g_keys, state);
     // two opposite keys together cancel each other
     const int ldx = (any(keymap::LeftRight) ? 1 : 0) - (any(keymap::LeftLeft) ? 1 : 0);
@@ -877,9 +871,9 @@ void poll_port(int port) {
     const bool admitted=game_allowed && !g_port_gate[port].blocked();
     if(pad_ready && admitted) {
         g_pad_triggers[port]=controller_buttons&(kL2|kR2);
-        g_action_queue.controller(unsigned(port),controller_buttons,SDL_GetTicks());
+        g_input_dispatcher.controller(unsigned(port),controller_buttons,SDL_GetTicks());
     } else if(!pad_ready || !admitted) {
-        g_action_queue.revoke(at1::input::Source::controller,unsigned(port),SDL_GetTicks());
+        g_input_dispatcher.revoke(at1::input::Source::controller,unsigned(port),SDL_GetTicks());
     }
     if (state == last[port]) return;
     last[port] = state;
@@ -1824,24 +1818,21 @@ void native_menu_action(const at1_host_input::RoutedAction &action) {
 }
 
 void drain_native_actions() {
-    g_action_queue.drain([](const at1_host_input::RoutedAction &action) {
-        const auto &event=action.event;
-        if(action.target==at1_host_input::Target::menu) {
-            native_menu_action(action);
-        } else if(action.target==at1_host_input::Target::pointer) {
-            if(ps2::native_input_replaying())return;
-            if(!desktop_input::pointer_bridge().submit(action.pointer,ps2::frames_run()))return;
-        } else if(event.edge==at1::input::Edge::reset) {
-            ps2::revoke_native_input(event.source,event.port);
-        } else {
-            ps2::submit_native_input(event);
-        }
-        if(!action.device_activity || event.edge!=at1::input::Edge::press || event.port!=0)return;
-        if(event.source==at1::input::Source::controller) {
-            if(g_pads[0])ps2::at1_input_prompts::accepted_input(at1_host_input::family(
-                SDL_GameControllerGetType(g_pads[0]),SDL_GetHintBoolean(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS,SDL_TRUE)));
-        } else if(event.source==at1::input::Source::desktop || event.source==at1::input::Source::pointer || event.source==at1::input::Source::navigation) {
-            ps2::at1_input_prompts::accepted_input(ps2::at1_input_prompts::Device::keyboard_mouse);
+    g_input_dispatcher.dispatch({
+        native_menu_action,
+        [](const desktop_input::PointerDispatch &command) {
+            return !ps2::native_input_replaying() &&
+                desktop_input::pointer_bridge().submit(command,ps2::frames_run());
+        },
+        [](at1::input::Source source,unsigned port) { ps2::revoke_native_input(source,port); },
+        [](const at1::input::Event &event) { ps2::submit_native_input(event); },
+        [](at1::input::Source source,unsigned) {
+            if(source==at1::input::Source::controller) {
+                if(g_pads[0])ps2::at1_input_prompts::accepted_input(at1_host_input::family(
+                    SDL_GameControllerGetType(g_pads[0]),SDL_GetHintBoolean(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS,SDL_TRUE)));
+            } else if(source==at1::input::Source::desktop || source==at1::input::Source::pointer || source==at1::input::Source::navigation) {
+                ps2::at1_input_prompts::accepted_input(ps2::at1_input_prompts::Device::keyboard_mouse);
+            }
         }
     });
 }
@@ -1854,7 +1845,7 @@ bool menu_event(const SDL_Event &e) {
     const auto source=(e.type==SDL_CONTROLLERBUTTONDOWN||e.type==SDL_CONTROLLERBUTTONUP||e.type==SDL_CONTROLLERAXISMOTION)
         ? at1::input::Source::controller : at1::input::Source::desktop;
     const auto queue=[&](A action,E edge=E::press,bool repeat=false) {
-        g_action_queue.menu(action,edge,e.common.timestamp,repeat,source);
+        g_input_dispatcher.menu(action,edge,e.common.timestamp,repeat,source);
     };
     if(desktop_input::desktop_event(e) && !g_desktop.owns(e))return false;
     const bool input=e.type==SDL_KEYDOWN||e.type==SDL_KEYUP||e.type==SDL_MOUSEMOTION||e.type==SDL_MOUSEBUTTONDOWN||e.type==SDL_MOUSEBUTTONUP||e.type==SDL_MOUSEWHEEL||e.type==SDL_CONTROLLERBUTTONDOWN||e.type==SDL_CONTROLLERBUTTONUP||e.type==SDL_CONTROLLERAXISMOTION;
@@ -1879,7 +1870,7 @@ bool menu_event(const SDL_Event &e) {
                     // refuses to open the menu; retained Start is not gameplay.
                     g_pad_buttons[0].suppress();
                     g_port_gate[0].suspend();
-                    g_action_queue.revoke(at1::input::Source::controller,0);
+                    g_input_dispatcher.revoke(at1::input::Source::controller,0);
                     ps2::revoke_native_input(at1::input::Source::controller,0);
                 }
                 queue(A::menu);
@@ -2048,16 +2039,16 @@ void poll() {
         if(g_gpu_present)ps2::resize_window(static_cast<std::uint32_t>(width),static_cast<std::uint32_t>(height));
     });
     desktop_input::pointer_bridge().set_event_sink([](const desktop_input::PointerDispatch &command) {
-        g_action_queue.pointer(command,SDL_GetTicks());
+        g_input_dispatcher.pointer(command,SDL_GetTicks());
     });
     g_desktop.set_event_sink([](int input,bool down) {
         // The EE owner can grant the lease between polls. Resolve a complete
         // DOWN/UP batch against that lease before either edge is translated.
         const bool navigation=desktop_input::keyboard_navigation().active(ps2::frames_run(),
             desktop_input::pointer_bridge().environment());
-        g_action_queue.set_menu_navigation(g_keys,navigation,SDL_GetTicks());
-        g_action_queue.desktop(g_keys,input,down,SDL_GetTicks());
-    },[] { g_action_queue.revoke(at1::input::Source::pointer,0); });
+        g_input_dispatcher.set_menu_navigation(g_keys,navigation,SDL_GetTicks());
+        g_input_dispatcher.desktop(g_keys,input,down,SDL_GetTicks());
+    },[] { g_input_dispatcher.revoke(at1::input::Source::pointer,0); });
     const bool focused=g_window && SDL_GetKeyboardFocus()==g_window;
     if(g_desktop.focused() && !focused) {
         g_desktop.set_focus(false);
@@ -2200,14 +2191,12 @@ bool no_limit() {
 // that takes its sound in large blocks (wireless headsets over WASAPI) then makes the frames uneven: seven of 20 ms, one of 30 ms, one
 // of 3 ms, about six times a second (measured with Urban Reign and a Corsair HS80), which shows as judder in every camera pan even
 // at a steady 50 fps. By default the clock paces the game instead, one frame every 1/50 or 1/60 s, and the sound only steers that
-// clock: frames up to 1% longer while more sound than kSteerMs is waiting, up to 1% shorter while less. The sound stretcher still
+// clock: frames up to 1% longer while more sound than the clock target is waiting, up to 1% shorter while less. The sound stretcher still
 // covers a game that runs slow.
 bool audio_paced() {
     static const bool on = ps2::os::env("PS2_PACE") == "audio";
     return on;
 }
-
-constexpr double kSteerMs = 90.0;  // the sound the clock-paced game keeps waiting for the device: enough that a device taking large blocks does not dip it under the stretcher's gap guard (~45 ms with a 20 ms frame), which would stretch the sound for no reason
 
 // Keep the SDL performance-counter deadline; avoid the coarse Windows sleep
 // quantum on the long part of the wait when a high-resolution timer is available.
@@ -2222,42 +2211,42 @@ void wait_until(std::uint64_t target) {
 
 void pace() {
     if (no_limit()) return;
-    static bool stuck = false;  // the device took no sound for a second; the clock paces the game until it takes some again
-    if (g_audio.id() && !audio_paced() && !stuck) {
+    const auto pacing=g_simulation_clock.pacing(g_audio.id()!=0, audio_paced(), g_pipe && g_pipe->full());
+    using Pacing=host_simulation::Clock::Pacing;
+    if (pacing==Pacing::steered_clock) {
         g_pipe->frame(audio_seconds());
         const double started = audio_seconds();
-        const double frequency = static_cast<double>(SDL_GetPerformanceFrequency());
-        const double steer = std::clamp((g_pipe->queued_ms() - kSteerMs) / kSteerMs * 0.02, -0.01, 0.01);
-        const auto period = static_cast<std::uint64_t>(frequency / (ps2::g_options.pal ? 50.0 : 60.0) * (1.0 + steer));
+        const auto period = host_simulation::Clock::steered_period(
+            SDL_GetPerformanceFrequency(), ps2::g_options.pal, g_pipe->queued_ms());
         const std::uint64_t now = SDL_GetPerformanceCounter();
         wait_until(g_simulation_clock.deadline(now, period));
         // a device that takes far less than the game makes (or none at all) must still hold the game: the old wait, as a ceiling
         const double hold = audio_seconds();
-        while (g_audio.id() && g_pipe->queued_ms() > 3.0 * kSteerMs && audio_seconds() - hold < 1.0) SDL_Delay(1);
+        while (g_audio.id() && g_pipe->queued_ms() > host_simulation::Clock::audio_ceiling_ms &&
+               audio_seconds() - hold < host_simulation::Clock::audio_timeout_seconds) SDL_Delay(1);
         const double waited = audio_seconds() - started;
         g_pipe->note_wait(waited);
         note_audio();
-        if (audio_seconds() - hold >= 1.0) {
+        if (g_simulation_clock.audio_wait_finished(audio_seconds() - hold)) {
             std::fprintf(stderr, "[audio] the sound device took no sound for a second (unplugged?); the clock paces the game until it does\n");
-            stuck = true;
         }
         return;
     }
-    if (g_audio.id() && !(stuck && g_pipe->full())) {
+    if (pacing==Pacing::audio_device) {
         // The audio device clock paces emulation: wait while more than ~80 ms of sound is waiting. The pipe times the game between
         // the frames (how much it slows down decides how much the sound is stretched) and does not count this wait as slowness.
         g_pipe->frame(audio_seconds());
         const double started = audio_seconds();
-        while (g_audio.id() && g_pipe->full() && audio_seconds() - started < 1.0) SDL_Delay(1);  // at most a second: a stopped device must not hold the game
+        while (g_audio.id() && g_pipe->full() &&
+               audio_seconds() - started < host_simulation::Clock::audio_timeout_seconds) SDL_Delay(1);  // at most a second: a stopped device must not hold the game
         const double waited = audio_seconds() - started;
         g_pipe->note_wait(waited);
         note_audio();
-        if (!stuck && waited >= 1.0) std::fprintf(stderr, "[audio] the sound device took no sound for a second (unplugged?); the clock paces the game until it does\n");
-        stuck = waited >= 1.0;
+        if (g_simulation_clock.audio_wait_finished(waited)) std::fprintf(stderr, "[audio] the sound device took no sound for a second (unplugged?); the clock paces the game until it does\n");
         return;
     }
     const std::uint64_t frequency = SDL_GetPerformanceFrequency();
-    const std::uint64_t period = frequency / (ps2::g_options.pal ? 50 : 60);
+    const std::uint64_t period = host_simulation::Clock::period(frequency, ps2::g_options.pal);
     const std::uint64_t now = SDL_GetPerformanceCounter();
     // Use the same exact deadline wait without an audio device. SDL_Delay's
     // integer-ms floor previously returned early, left g_last in the future,

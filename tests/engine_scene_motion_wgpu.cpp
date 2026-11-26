@@ -1,7 +1,7 @@
 #include "at1/native_model_tex2d.hpp"
 #include "at1/wgpu_effect.hpp"
 #include "at1/wgpu_hse.hpp"
-#include "at1/wgpu_scene_playback.hpp"
+#include "at1/motion_presenter.hpp"
 #include "at1/wgpu_wave.hpp"
 #include <webgpu/wgpu.h>
 
@@ -140,12 +140,12 @@ void exercise(WGPUDevice device, WGPUQueue queue) {
     auto foreground=std::make_shared<gpu::ImageMaterial>();
     auto &actor=*actor_material;
     const auto bytes=[](const Color &color) { return std::as_bytes(std::span(color)); };
-    assert(!actor.upload(p,device,queue,2,1,bytes(red),false) && !actor.group());
-    assert(background->upload(p,device,queue,1,1,bytes(blue),false));
-    assert(actor.upload(p,device,queue,1,1,bytes(red),false));
+    assert(!actor.upload(p.materials(),device,queue,2,1,bytes(red),false) && !actor.group());
+    assert(background->upload(p.materials(),device,queue,1,1,bytes(blue),false));
+    assert(actor.upload(p.materials(),device,queue,1,1,bytes(red),false));
     const auto original=actor.group();
-    assert(!actor.upload(p,device,queue,1,1,bytes(blue),false) && actor.group()==original);
-    assert(foreground->upload(p,device,queue,1,1,bytes(green),false));
+    assert(!actor.upload(p.materials(),device,queue,1,1,bytes(blue),false) && actor.group()==original);
+    assert(foreground->upload(p.materials(),device,queue,1,1,bytes(green),false));
     const Texture target(device,gpu::Painter::color_format,WGPUTextureUsage_RenderAttachment|
                          WGPUTextureUsage_CopySrc|WGPUTextureUsage_TextureBinding);
     const Texture target2(device,gpu::Painter::color_format,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc);
@@ -402,7 +402,7 @@ void exercise(WGPUDevice device, WGPUQueue queue) {
     {
         const std::array<Color,2> pattern{{{255,128,16,128},{255,128,16,0}}};
         auto light=std::make_shared<gpu::ImageMaterial>();
-        assert(light->upload(p,device,queue,2,1,std::as_bytes(std::span(pattern)),false,
+        assert(light->upload(p.materials(),device,queue,2,1,std::as_bytes(std::span(pattern)),false,
                              gpu::ImageMaterial::Encoding::preserve_straight));
         const std::array<gpu::PosePart,2> layers{{
             {{1,1,1,0,6},light,gpu::Paint::modulated_add_rgb,
@@ -456,7 +456,7 @@ void exercise(WGPUDevice device, WGPUQueue queue) {
     // second time. Invisible RGB from the atlas must not bleed into edges.
     const std::array<Color,2> texels{{Color{255,0,0,128},Color{0,255,0,0}}};
     gpu::ImageMaterial translucent;
-    assert(translucent.upload(p,device,queue,2,1,std::as_bytes(std::span(texels)),false));
+    assert(translucent.upload(p.materials(),device,queue,2,1,std::as_bytes(std::span(texels)),false));
     std::vector<gpu::Vertex> rectangle;
     quad(rectangle,0,0,width,height,0.5f);
     const std::array<gpu::Draw,1> layer{{{translucent.group(),0,6,gpu::Paint::source_over}}};
@@ -534,7 +534,7 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
     const auto l=make(16),r=make(80);
     const gpu::MotionSource a{1,t0,record_source(left,l),left};
     const gpu::MotionSource b{2,t0+span,record_source(right,r),right};
-    gpu::AuthoredMotion motion(device);
+    gpu::MotionPresenter motion(device);
     assert(!motion.plan_deadlines(240,t0).front().ordinal);
     assert(motion.publish(a,renderer,{1,1,t0,layout,ids,gpu::TargetCoverage::complete},l,opacity));
     assert(!motion.plan_deadlines(240,t0).front().ordinal);
@@ -570,7 +570,7 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
         if(i==0) {
             // Two coordinators on the same GPU queue must not accept each
             // other's first receipt, even with identical source endpoints.
-            gpu::AuthoredMotion other(device);
+            gpu::MotionPresenter other(device);
             assert(other.publish(a,renderer,{1,1,t0,layout,ids,gpu::TargetCoverage::complete},l,opacity));
             assert(other.publish(b,renderer,{2,1,t0+span,layout,ids,gpu::TargetCoverage::complete},r,opacity));
             const auto enc2=wgpuDeviceCreateCommandEncoder(device,nullptr);assert(enc2);
@@ -890,13 +890,13 @@ void retail_effect(WGPUDevice device,WGPUQueue queue,char **paths) {
         slots[i]=static_cast<std::int16_t>(slot_data[2*i]|(unsigned(slot_data[2*i+1])<<8));
     gpu::Painter p; assert(p.init(device,gpu::NearDepth::large));
     gpu::ImageMaterial occluder;
-    assert(occluder.upload(p,device,queue,1,1,std::as_bytes(std::span(green)),false));
+    assert(occluder.upload(p.materials(),device,queue,1,1,std::as_bytes(std::span(green)),false));
     std::array<gpu::ImageMaterial,3> material;
     for (unsigned i=0;i<material.size();++i) {
         const auto indexed=source::tim8(read(paths[3+i])); assert(indexed);
         std::vector<source::Pixel> rgba(indexed->indices.size());
         assert(source::expand(*indexed,{0,255,255},rgba));
-        assert(material[i].upload(p,device,queue,256,256,std::as_bytes(std::span(rgba)),false));
+        assert(material[i].upload(p.materials(),device,queue,256,256,std::as_bytes(std::span(rgba)),false));
     }
     const Texture field(device,gpu::Painter::color_format,
                         WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopySrc);
@@ -969,7 +969,7 @@ void retail_effect(WGPUDevice device,WGPUQueue queue,char **paths) {
             wave.sprites.push_back({{point(s.x0,s.y0,s.u0,s.v0),point(s.x1,s.y1,s.u1,s.v1)},false});
         }
         group.passes.emplace_back(wave);
-        const auto prepared=gpu::compile_effect(group,targets,images,trig);
+        const auto prepared=gpu::SceneRenderer::compile(group,targets,images,trig);
         assert(prepared && prepared->batches.size()==2 && prepared->batches.back().draws.size()==1);
         const gpu::ScenePass clear{{screen.view,depth.view,WGPULoadOp_Clear,{0,0,0,0}}, {}};
         const auto from_group=render_scene(device,queue,p,screen,prepared->vertices,std::span(&clear,1),&*prepared);
@@ -978,7 +978,7 @@ void retail_effect(WGPUDevice device,WGPUQueue queue,char **paths) {
         for (unsigned x=0;x<width;++x) assert(from_group[x][3]==0 && from_group[(height-1)*width+x][3]==0);
         auto wide_targets=targets;
         wide_targets[0].x_scale=.75f;
-        const auto wide=gpu::compile_effect(group,wide_targets,images,trig);
+        const auto wide=gpu::SceneRenderer::compile(group,wide_targets,images,trig);
         assert(wide && wide->vertices.size()==prepared->vertices.size());
         const auto start=wide->batches.back().draws[0].first;
         for (unsigned v=start;v<wide->vertices.size();++v) {
@@ -1015,7 +1015,7 @@ void retail_effect(WGPUDevice device,WGPUQueue queue,char **paths) {
         assert(std::ranges::all_of(hidden,[](Color c){return c[3]==0;}));
         assert(draw_effect({0,255,255})==owned);
         std::swap(group.passes.front(),group.passes.back());
-        assert(!gpu::compile_effect(group,targets,images,trig)); // read before producer
+        assert(!gpu::SceneRenderer::compile(group,targets,images,trig)); // read before producer
 
         // Borrow an existing scene's color/depth without clearing either of
         // them. Deliberately draw the occluding geometry before the effect.

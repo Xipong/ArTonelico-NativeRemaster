@@ -115,7 +115,7 @@ def test_render_census_keeps_real_decode_and_raster(tmp_path):
                     '-ffunction-sections','-fdata-sections','-pthread',
                     *['-I'+str(p) for p in (G,R/'src',R/'include',ROOT/'native',engine/'include',sdk/'include')],
                     fixture, bounds, *renderer, G/'authored_painter.cpp',
-                    *(engine/name for name in ('wgpu_scene.cpp','wgpu_effect.cpp','hse_geometry.cpp')),
+                    *(engine/name for name in ('wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp','wgpu_effect.cpp', 'scene_renderer.cpp','hse_geometry.cpp')),
                     '-Wl,--gc-sections',str(lib),'-Wl,-rpath,'+str(lib.parent),'-o',exe],check=True,timeout=240)
     e = {k:v for k,v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
     e.update(XDG_RUNTIME_DIR=str(tmp_path), XDG_CACHE_HOME=str(tmp_path/'cache'), PS2_GPU_BACKEND='vulkan',

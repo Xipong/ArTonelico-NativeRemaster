@@ -58,6 +58,29 @@ static void verify_deadline_wait() {
 
 int main() {
     verify_deadline_wait();
+    // The simulation owner, not a host/presentation branch, selects all
+    // source periods and audio recovery transitions.
+    using Pacing=Clock::Pacing;
+    Clock policy;
+    assert(policy.pacing(false,false,false)==Pacing::source_clock);
+    assert(policy.pacing(true,false,true)==Pacing::steered_clock);
+    assert(policy.pacing(true,true,false)==Pacing::audio_device);
+    for (const bool pal : {false,true}) {
+        const auto period=3'000'000u/(pal?50u:60u);
+        assert(Clock::period(3'000'000,pal)==period);
+        assert(Clock::steered_period(3'000'000,pal,90)==period);
+        assert(Clock::steered_period(3'000'000,pal,0)==period*99/100);
+        assert(Clock::steered_period(3'000'000,pal,270)==period*101/100);
+    }
+    assert(!policy.audio_wait_finished(0.5));
+    assert(policy.audio_wait_finished(1.0));
+    assert(policy.pacing(true,false,true)==Pacing::source_clock);
+    policy.reset(); // opening/closing a menu does not revive a stopped device
+    assert(policy.pacing(true,false,true)==Pacing::source_clock);
+    assert(!policy.audio_wait_finished(1.0));
+    assert(policy.pacing(true,false,false)==Pacing::audio_device);
+    assert(!policy.audio_wait_finished(0.0));
+    assert(policy.pacing(true,false,true)==Pacing::steered_clock);
     Clock c;
     assert(c.deadline(0, 20000) == 0); // zero is a valid counter value
     assert(c.deadline(4000, 20000) == 20000);

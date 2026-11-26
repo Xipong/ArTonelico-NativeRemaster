@@ -59,7 +59,7 @@ static void mode5_cpu_test() {
     assert(in && in->count==3 && in->actor.image_slots[0]==11);
     auto plan=recipe::plan_mode5(*in,true);
     assert(plan);
-    auto group=recipe::compile_mode5(*in,src);
+    auto group=recipe::Compiler::compile(*in,src);
     assert(group && group->surfaces.size()==3 && group->images.size()==1);
     unsigned clears=0,paints=0,waves=0,sprites=0;
     for (const auto &pass:group->passes) {
@@ -75,17 +75,17 @@ static void mode5_cpu_test() {
     }
     assert(clears==2 && paints==2 && waves==4 && sprites==2);
     auto missing=src; missing.projection.reset();
-    assert(!recipe::compile_mode5(*in,missing));
+    assert(!recipe::Compiler::compile(*in,missing));
     auto invalid=*in; invalid.actor.material.rgba[3]=128;
-    assert(!recipe::compile_mode5(invalid,src)); // direct projected HSE is not owned
+    assert(!recipe::Compiler::compile(invalid,src)); // direct projected HSE is not owned
     invalid=*in; invalid.flags|=std::uint64_t{1}<<13;
-    assert(!recipe::compile_mode5(invalid,src));
+    assert(!recipe::Compiler::compile(invalid,src));
     invalid=*in; invalid.layers[0].alpha=65;
-    assert(!recipe::compile_mode5(invalid,src)); // doubled alpha exceeds native material
+    assert(!recipe::Compiler::compile(invalid,src)); // doubled alpha exceeds native material
     invalid=*in; invalid.actor.flags&=~32u;
-    assert(!recipe::compile_mode5(invalid,src));
+    assert(!recipe::Compiler::compile(invalid,src));
     res.atlas.reset();
-    assert(!recipe::compile_mode5(*in,src));
+    assert(!recipe::Compiler::compile(*in,src));
     put(input.effect,20,17u);
     assert(!recipe::read_mode5(input.effect,input.actor));
 }
@@ -175,7 +175,7 @@ static void mode5_retail_test(Resources &res,recipe::Source src) {
         auto state=recipe::read_mode5(input.effect,input.actor);
         assert(state);
         const auto before=std::vector<std::uint8_t>(g_ram+owner,g_ram+owner+264);
-        auto compiled=recipe::compile_mode5(*state,src);
+        auto compiled=recipe::Compiler::compile(*state,src);
         assert(std::memcmp(before.data(),g_ram+owner,before.size())==0);
         st32(gen::queue,buffer);st32(gen::queue+48,0);st32(0xd01850,gen::queue);
         st8(gp-26616,1);st8(gp-26615,flags&0x200 ? 1 : 0);

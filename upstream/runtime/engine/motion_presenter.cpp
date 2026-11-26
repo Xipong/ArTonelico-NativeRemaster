@@ -1,0 +1,176 @@
+#include "at1/motion_presenter.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <limits>
+#include <new>
+#include <utility>
+
+namespace at1::wgpu_scene {
+namespace {
+std::uint64_t motion_owner_id() noexcept {
+    static std::atomic<std::uint64_t> next{0};
+    auto value=next.load(std::memory_order_relaxed);
+    constexpr auto max=std::numeric_limits<std::uint64_t>::max();
+    while (value!=max) {
+        if (next.compare_exchange_weak(value,value+1,std::memory_order_relaxed)) return value+1;
+    }
+    return 0;
+}
+
+} // namespace
+
+HeldSceneTarget::HeldSceneTarget(PoseTarget layout, std::uint64_t generation, WGPUTexture color,
+        WGPUTexture depth, std::uint32_t depth_max, float x_scale)
+    : layout_(layout), generation_(generation), color_(color), depth_(depth), views_{
+        nullptr,nullptr,nullptr,layout.width,layout.height,depth_max,x_scale} {
+    wgpuTextureAddRef(color_);
+    wgpuTextureAddRef(depth_);
+    views_.color=wgpuTextureCreateView(color_,nullptr);
+    views_.depth=wgpuTextureCreateView(depth_,nullptr);
+}
+
+HeldSceneTarget::~HeldSceneTarget() {
+    if (views_.color) wgpuTextureViewRelease(views_.color);
+    if (views_.depth) wgpuTextureViewRelease(views_.depth);
+    wgpuTextureRelease(color_);
+    wgpuTextureRelease(depth_);
+}
+
+HeldSceneTarget::Lease HeldSceneTarget::retain(PoseTarget layout, std::uint64_t generation,
+        WGPUTexture color, WGPUTexture depth, std::uint32_t depth_max, float x_scale) try {
+    const auto matches=[&](WGPUTexture tex,WGPUTextureFormat format) {
+        if (!tex) return false;
+        // wgpu-native reports the descriptor's sentinel for default 2D.
+        const auto dimension=wgpuTextureGetDimension(tex);
+        return wgpuTextureGetFormat(tex)==format && wgpuTextureGetWidth(tex)==layout.width &&
+            wgpuTextureGetHeight(tex)==layout.height &&
+            (dimension==WGPUTextureDimension_2D || dimension==WGPUTextureDimension_Undefined) &&
+            wgpuTextureGetDepthOrArrayLayers(tex)==1 && wgpuTextureGetMipLevelCount(tex)==1 &&
+            wgpuTextureGetSampleCount(tex)==1 && (wgpuTextureGetUsage(tex)&WGPUTextureUsage_RenderAttachment);
+    };
+    if (!layout.generation || !layout.width || !layout.height || !generation || !depth_max ||
+        !std::isfinite(x_scale) || x_scale<=0 || !matches(color,Painter::color_format) ||
+        !matches(depth,Painter::depth_format)) return {};
+    auto lease=Lease(new HeldSceneTarget(layout,generation,color,depth,depth_max,x_scale));
+    return lease->views_.color && lease->views_.depth ? lease : Lease{};
+} catch (const std::bad_alloc &) { return {}; }
+
+bool HeldSceneTarget::disjoint(const HeldSceneTarget &other) const noexcept {
+    // Formats differ, so there is no possible color↔depth alias.
+    return color_!=other.color_ && depth_!=other.depth_ && generation_!=other.generation_;
+}
+
+MotionPresenter::MotionPresenter(WGPUDevice device) : playback_(device,0), owner_(motion_owner_id()) {}
+
+void MotionPresenter::retire() noexcept {
+    slots_={};
+    last_recorded_=last_claimed_=0;
+}
+
+void MotionPresenter::reset() noexcept {
+    retire();
+    left_=right_={};
+    playback_.reset();
+}
+
+ScenePlayback::SourceTicket MotionPresenter::publish(const MotionSource &source, const EffectRenderer &renderer,
+        const AuthoredPose &pose, const effect_author::Group &group, hse_source::Opacity opacity) {
+    if (!source.target || !source.token || !source.sealed.epoch || !source.sealed.index ||
+        source.token!=pose.tick || source.target->layout()!=pose.target || source.deadline_ns<0) {
+        reset();
+        return {};
+    }
+    if (right_.target && (source.token<=right_.token || source.deadline_ns<=right_.deadline_ns)) {
+        // A duplicate/rewound receipt cannot arm even one side of a pair.
+        reset();
+        return {};
+    }
+    if (right_.target && (source.token-right_.token!=1 || source.deadline_ns-right_.deadline_ns>50'000'000 ||
+        source.sealed.epoch!=right_.sealed.epoch || source.sealed.index<=right_.sealed.index ||
+        !source.target->disjoint(*right_.target))) reset();
+    const auto ticket=playback_.publish_authored(renderer,pose,group,source.target->views(),opacity);
+    if (!ticket) {
+        reset();
+        return {};
+    }
+    retire();
+    left_=std::move(right_);
+    right_=source;
+    return ticket;
+}
+
+scene_motion::DeadlinePlan MotionPresenter::plan_deadlines(int hz, std::int64_t phase_ns) const noexcept {
+    if (!playback_.pair_ || !left_.target || !right_.target) return {};
+    return scene_motion::plan_deadlines(hz,phase_ns,left_.deadline_ns,right_.deadline_ns);
+}
+
+bool MotionPresenter::window_valid(const MotionSlot &slot, bool prepare) const noexcept {
+    if (!slot.ordinal || slot.ordinal>slots_.size() || !slot.spare ||
+        !playback_.pair_ || !left_.target || !slot.held || *slot.held!=right_ ||
+        !left_.sealed.reached_by(slot.completed) || !right_.sealed.reached_by(slot.completed) ||
+        slot.shown_token!=left_.token || slot.shown_ns<left_.deadline_ns ||
+        slot.shown_ns>=slot.deadline_ns || slot.now_ns<slot.shown_ns ||
+        slot.deadline_ns>=slot.expires_ns || slot.now_ns>=slot.expires_ns ||
+        slot.expires_ns>right_.deadline_ns) return false;
+    if (slot.now_ns>=slot.deadline_ns) return true;
+    // Reserve no more than one window of lead, and only after the real source
+    // presentation succeeded. Both subtractions are on nonnegative times.
+    return prepare && slot.deadline_ns-slot.now_ns<=std::min(slot.lead_ns,
+                                                          slot.expires_ns-slot.deadline_ns);
+}
+
+bool MotionPresenter::eligible(const MotionSlot &slot) const noexcept {
+    if (!window_valid(slot,false) || slot.ordinal<last_claimed_) return false;
+    const auto &entry=slots_[slot.ordinal-1];
+    return !entry.expired && (!last_recorded_ || entry.matches(slot));
+}
+
+MotionRecording MotionPresenter::try_record(const MotionSlot &slot, const EffectRenderer &renderer,
+        WGPUCommandEncoder encoder, HeldSceneTarget::Lease output) {
+    if (!owner_ || !window_valid(slot,true) || slot.ordinal<=last_recorded_ ||
+        (last_recorded_ && slot.deadline_ns<slots_[last_recorded_-1].expires_ns) ||
+        next_serial_==std::numeric_limits<std::uint64_t>::max() ||
+        !output || output->layout()!=right_.target->layout() || !output->disjoint(*left_.target) ||
+        !output->disjoint(*right_.target) || std::ranges::any_of(slots_,[&](const auto &old) {
+            return old.bank && !output->disjoint(*old.bank);
+        })) return {};
+    const auto start=left_.deadline_ns;
+    if (!playback_.record_authored_sample(renderer,encoder,output->layout(),output->views(),
+            {slot.deadline_ns-start,right_.deadline_ns-start})) return {};
+    last_recorded_=slot.ordinal;
+    const MotionRecording recording{++next_serial_,owner_};
+    slots_[last_recorded_-1]={std::move(output),recording,{},slot.deadline_ns,slot.expires_ns};
+    return recording;
+}
+
+bool MotionPresenter::submitted(MotionRecording recording, MotionFence fence) noexcept {
+    if (!recording || recording.owner!=owner_) return false;
+    const auto it=std::ranges::find(slots_,recording,&PendingSlot::recording);
+    if (it==slots_.end() || it->expired || it->submitted.index) return false;
+    if (fence==MotionFence{}) { it->expired=true; return false; } // worker explicitly canceled
+    if (fence.epoch!=right_.sealed.epoch || fence.index<=right_.sealed.index) return false;
+    // Callbacks may arrive out of order. Validate against the actual queue
+    // indices of neighbors, not against the order in which receipts arrive.
+    for (auto other=slots_.begin(); other!=slots_.end(); ++other) {
+        if (!other->submitted.index || other==it) continue;
+        if (other<it ? other->submitted.index>=fence.index : other->submitted.index<=fence.index)
+            return false;
+    }
+    it->submitted=fence;
+    return true;
+}
+
+HeldSceneTarget::Lease MotionPresenter::take_ready(const MotionSlot &slot) noexcept {
+    if (!slot.ordinal || slot.ordinal>slots_.size() || !slot.held || *slot.held!=right_) return {};
+    auto &entry=slots_[slot.ordinal-1];
+    if (!entry.matches(slot)) return {};
+    // Expiry retires only this receipt, not its bank or the next slot.
+    if (slot.now_ns>=entry.expires_ns) entry.expired=true;
+    if (slot.ordinal<=last_claimed_ || !eligible(slot) || !entry.submitted.reached_by(slot.completed)) return {};
+    last_claimed_=slot.ordinal;
+    return entry.bank;
+}
+
+} // namespace at1::wgpu_scene
