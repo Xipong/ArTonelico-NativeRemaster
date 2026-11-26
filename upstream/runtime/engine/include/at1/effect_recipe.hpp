@@ -2,6 +2,7 @@
 
 #include "effect_author.hpp"
 #include "effect_projection.hpp"
+#include "effect_wave_modes.hpp"
 #include "../../../runtime/include/ps2/fpu.hpp" // pure EE arithmetic; no guest state
 
 #include <algorithm>
@@ -12,8 +13,8 @@
 
 namespace at1::effect_recipe {
 
-// Retail 2f0a3fe2, mode 17 only. This describes the call at 0x17f244
-// (a1=1), not dispatcher setup/teardown, guest scheduling or permission to
+// Retail 2f0a3fe2, the shared wave author. This describes 0x17f244
+// (a1 selects the band axis), not dispatcher setup/teardown, guest scheduling or permission to
 // skip the call. It reads no live memory and emits no packets.
 namespace model = effect_author;
 constexpr unsigned mode17_slots = 8; // four eight-word arrays in the callee frame
@@ -53,7 +54,9 @@ struct WaveInput {
     std::uint64_t flags{};
     std::uint8_t blend{};
     std::array<Layer,mode17_slots> layers{};
+    std::uint32_t mode{17}, subtype{};
 };
+using HorizontalWaveInput = WaveInput;
 using Mode17Input = WaveInput;
 
 namespace detail {
@@ -78,11 +81,15 @@ inline float scaled(float a, float b) noexcept {
 // not be a pointer into a deferred packet, nor a copy seized from an AOT stack.
 namespace detail {
 inline std::optional<WaveInput> read_wave(std::span<const std::uint8_t> effect_bytes,
-                                        std::span<const std::uint8_t> actor_bytes, unsigned mode) noexcept {
+                                          std::span<const std::uint8_t> actor_bytes,
+                                          std::uint32_t expected_mode) noexcept {
     using detail::le;
     if (effect_bytes.size()<264 || actor_bytes.size()<160 || !le<std::uint32_t>(effect_bytes,8) ||
-        le<std::uint32_t>(effect_bytes,20)!=mode || !detail::bit(le<std::uint64_t>(effect_bytes,256),8)) return {};
+        le<std::uint32_t>(effect_bytes,20)!=expected_mode ||
+        !detail::bit(le<std::uint64_t>(effect_bytes,256),8)) return {};
     WaveInput in;
+    in.mode=le<std::uint32_t>(effect_bytes,20);
+    in.subtype=le<std::uint32_t>(effect_bytes,24);
     in.count=le<std::int8_t>(effect_bytes,44);
     if (in.count>static_cast<int>(mode17_slots)) return {};
     in.flags=le<std::uint64_t>(effect_bytes,256);
@@ -109,23 +116,40 @@ inline std::optional<WaveInput> read_wave(std::span<const std::uint8_t> effect_b
     }
     return in;
 }
+} // namespace detail
+
+inline std::optional<WaveInput> read_wave(std::span<const std::uint8_t> effect_bytes,
+                                         std::span<const std::uint8_t> actor_bytes) noexcept {
+    if (effect_bytes.size()<28) return {};
+    const auto mode=detail::le<std::uint32_t>(effect_bytes,20);
+    if (!wave_mode(mode,detail::le<std::uint32_t>(effect_bytes,24))) return {};
+    return detail::read_wave(effect_bytes,actor_bytes,mode);
 }
 
+inline std::optional<HorizontalWaveInput> read_horizontal_wave(std::span<const std::uint8_t> effect_bytes,
+                                                               std::span<const std::uint8_t> actor_bytes) noexcept {
+    auto input=read_wave(effect_bytes,actor_bytes);
+    return input && horizontal_wave_mode(input->mode,input->subtype) ? input : std::nullopt;
+}
+
+// Retain the established single-mode entry for existing diagnostics.
 inline std::optional<Mode17Input> read_mode17(std::span<const std::uint8_t> effect_bytes,
-                                            std::span<const std::uint8_t> actor_bytes) noexcept {
+                                           std::span<const std::uint8_t> actor_bytes) noexcept {
     return detail::read_wave(effect_bytes,actor_bytes,17);
 }
 
-struct HorizontalWave {
+struct LayerWave {
     Actor actor;
     std::int32_t phase{}, amplitude{};
     static constexpr std::int32_t half_period=32;
+    effect_wave::Axis axis{effect_wave::Axis::horizontal_bands};
 };
+using HorizontalWave = LayerWave;
 struct Generation {
     std::optional<Actor> paint; // present iff this call clears its own surface
-    std::vector<HorizontalWave> waves; // same surface, in holder order
+    std::vector<LayerWave> waves; // same surface, in holder order
 };
-struct Mode17Recipe {
+struct WaveRecipe {
     Generation leading, middle, trailing;
     enum class SurfaceLayout { full, half_scale } layout{};
     // Ordered writes to the live effect object, NOT its HSE template.
@@ -136,17 +160,21 @@ struct Mode17Recipe {
     // The dispatcher has separate 0x17f128/0x17f28c packet/state calls.
     bool dispatcher_bracket{};
 };
+using HorizontalWaveRecipe = WaveRecipe;
+using Mode17Recipe = WaveRecipe;
 
 // scene_output is the caller's byte gp-26616; the normal 0x1db8e0 route
 // sets it before dispatch. It gates the middle consumer, not wrapper strips.
-inline std::optional<Mode17Recipe> plan_mode17(const Mode17Input &in, bool scene_output) {
+inline std::optional<WaveRecipe> plan_wave(const WaveInput &in, bool scene_output) {
     using detail::bit;
-    if (!bit(in.flags,8) || in.count>static_cast<int>(mode17_slots)) return {};
-    Mode17Recipe out;
-    out.layout=bit(in.flags,9) ? Mode17Recipe::SurfaceLayout::half_scale : Mode17Recipe::SurfaceLayout::full;
+    if (!wave_mode(in.mode,in.subtype) || !bit(in.flags,8) ||
+        in.count>static_cast<int>(mode17_slots)) return {};
+    WaveRecipe out;
+    const auto axis=vertical_wave_mode(in.mode) ? effect_wave::Axis::vertical_bands : effect_wave::Axis::horizontal_bands;
+    out.layout=bit(in.flags,9) ? WaveRecipe::SurfaceLayout::half_scale : WaveRecipe::SurfaceLayout::full;
     out.dispatcher_bracket=bit(in.flags,14);
     const auto paint=[&](Actor a) {
-        const bool half=out.layout==Mode17Recipe::SurfaceLayout::half_scale;
+        const bool half=out.layout==WaveRecipe::SurfaceLayout::half_scale;
         a.x=320; a.y=half ? 224 : 320; // 192 + 256/2 in full layout
         a.sx=a.sy=half ? 0.5f : 1.f;
         a.material.rgba={128,128,128,128};
@@ -167,7 +195,7 @@ inline std::optional<Mode17Recipe> plan_mode17(const Mode17Input &in, bool scene
             if (i==0) gen.paint=paint(a); // paint even when every wave alpha is zero
             if (!a.material.rgba[3]) continue;
             if (!std::isfinite(a.sx) || !std::isfinite(a.sy)) return false;
-            gen.waves.push_back({a,layer.phase,layer.amplitude});
+            gen.waves.push_back({a,layer.phase,layer.amplitude,axis});
         }
         return true;
     };
@@ -182,12 +210,20 @@ inline std::optional<Mode17Recipe> plan_mode17(const Mode17Input &in, bool scene
             if (scene_output) {
                 if (!std::isfinite(a.sx) || !std::isfinite(a.sy)) return {};
                 out.middle.waves.push_back({a,out.reset_first_wave ? 0 : in.layers[0].phase,
-                    out.reset_first_wave ? 0 : in.layers[0].amplitude});
+                    out.reset_first_wave ? 0 : in.layers[0].amplitude,axis});
             }
         }
     }
     if (!wrapper(out.trailing,true)) return {};
     return out;
+}
+
+inline std::optional<HorizontalWaveRecipe> plan_horizontal_wave(const HorizontalWaveInput &in, bool scene_output) {
+    return horizontal_wave_mode(in.mode,in.subtype) ? plan_wave(in,scene_output) : std::nullopt;
+}
+
+inline std::optional<Mode17Recipe> plan_mode17(const Mode17Input &in, bool scene_output) {
+    return in.mode==17 ? plan_horizontal_wave(in,scene_output) : std::nullopt;
 }
 
 struct Source {
@@ -206,10 +242,10 @@ struct Source {
 using effect_projection::ProjectionBatch;
 
 namespace detail {
-inline std::optional<model::SurfaceDraw> projected_wave(const HorizontalWave &wave, bool half,
+inline std::optional<model::SurfaceDraw> projected_wave(const LayerWave &wave, bool half,
         const Source &source, model::SurfaceId surface, ProjectionBatch *batch) {
     const auto &a=wave.actor;
-    // 0x17bf44..0x17c318. Keep the original strip count and integer UV
+    // 0x17bb2c/0x17bf44. Keep the original axis, strip count and integer UV
     // phase. Host sine replaces the retail libm only; EE multiplication,
     // division, quantization and the normal source projector are retained.
     std::uint32_t fcr{};
@@ -224,21 +260,23 @@ inline std::optional<model::SurfaceDraw> projected_wave(const HorizontalWave &wa
     model::SurfaceDraw draw;
     draw.source=surface;
     draw.scissor=source.scissor;
-    if (h<=0) return draw;
+    const bool horizontal=wave.axis==effect_wave::Axis::horizontal_bands;
+    if ((horizontal ? h : w)<=0) return draw;
     const auto material=a.material.resolve();
     if (!material) return {};
     draw.material=*material;
-    if (!bit(a.flags,5) || !source.projection || w<=0 || w>4096 || h>4096) return {};
-    const int width=half ? w*2 : w, count=half ? h*2 : h;
+    if (!bit(a.flags,5) || !source.projection || w<=0 || h<=0 || w>4096 || h>4096) return {};
+    const int width=half ? w*2 : w, height=half ? h*2 : h;
+    const int count=horizontal ? height : width;
     const int x0=-width/2;
-    const int y0=half ? -count/2 : trunc(add(integer(-h/2-96),mul(integer(96),sub(word(1.f),word(a.sy)))));
-    const int half_period=trunc(mul(integer(wave.half_period),word(a.sy)));
+    const int y0=half ? -height/2 : trunc(add(integer(-h/2-96),mul(integer(96),sub(word(1.f),word(a.sy)))));
+    const int half_period=trunc(mul(integer(wave.half_period),word(horizontal ? a.sy : a.sx)));
     if (half_period<=0) return {};
-    const int amplitude=trunc(mul(integer(wave.amplitude),word(a.sx)));
+    const int amplitude=trunc(mul(integer(wave.amplitude),word(horizontal ? a.sx : a.sy)));
     constexpr auto pi=3.141592025756836f, degrees=0.017453288659453392f;
     const auto phase=mul(integer(wave.phase),word(degrees));
     const auto step=fp::ee::div(fcr,word(pi),integer(half_period));
-    draw.wave=model::SurfaceDraw::Wave{effect_wave::Axis::horizontal_bands,wave.phase,wave.half_period,
+    draw.wave=model::SurfaceDraw::Wave{wave.axis,wave.phase,wave.half_period,
         wave.amplitude,a.x,a.y,a.z,a.sx,a.sy,true};
     draw.sprites.reserve(count);
     std::vector<effect_projection::StripState> *states=nullptr;
@@ -254,13 +292,17 @@ inline std::optional<model::SurfaceDraw> projected_wave(const HorizontalWave &wa
         else if (fp::key(angle)<fp::key(word(-pi))) angle=add(angle,word(2*pi));
         const auto offset=trunc(mul(integer(amplitude),word(std::sin(std::bit_cast<float>(angle)))));
         if (offset < -65536 || offset > 65536) return {};
+        const auto local=horizontal
+            ? std::array<effect_projection::Corner,2>{{{x0+offset,y0+i,a.z},{x0+offset+width,y0+i+1,a.z}}}
+            : std::array<effect_projection::Corner,2>{{{x0+i,y0+offset,a.z},{x0+i+1,y0+offset+height,a.z}}};
         const auto projected=effect_projection::project({a.flags,source.projection},
-            {{{x0+offset,y0+i,a.z},{x0+offset+width,y0+i+1,a.z}}},states ? &states->emplace_back() : nullptr);
+            local,states ? &states->emplace_back() : nullptr);
         if (!projected) return {};
         const auto &p=projected->diagonal;
-        const auto v16=i*extent/count*16+8;
-        draw.sprites.push_back({{{{p[0].x16,p[0].y16,p[0].z,8,v16},
-                                 {p[1].x16,p[1].y16,p[1].z,extent*16+8,v16+16}}},projected->culled});
+        const auto uv16=i*extent/count*16+8;
+        draw.sprites.push_back({{{{p[0].x16,p[0].y16,p[0].z,horizontal ? 8 : uv16,horizontal ? uv16 : 8},
+                                 {p[1].x16,p[1].y16,p[1].z,horizontal ? extent*16+8 : uv16+16,
+                                     horizontal ? uv16+16 : extent*16+8}}},projected->culled});
     }
     return draw;
 }
@@ -269,10 +311,10 @@ inline std::optional<model::SurfaceDraw> projected_wave(const HorizontalWave &wa
 // Materialize the projected branch before the original writer. This is a
 // value-owned Group, not a skip/commit receipt. Nonprojected horizontal
 // depth, absent source state and unowned resources cannot be guessed.
-inline std::optional<model::Group> compile_mode17(const Mode17Input &in, const Source &source,
+inline std::optional<model::Group> compile_wave(const WaveInput &in, const Source &source,
                                                 ProjectionBatch *replay=nullptr) {
     if (!source.scene_output || !source.scene.width || !source.scene.height) return {};
-    const auto recipe=plan_mode17(in,source.scene_output);
+    const auto recipe=plan_wave(in,source.scene_output);
     if (!recipe) return {};
     ProjectionBatch batch{};
     if (replay && source.projection) batch.matrix=*source.projection;
@@ -301,7 +343,7 @@ inline std::optional<model::Group> compile_mode17(const Mode17Input &in, const S
                 p.z,*material,p.color_mask,{}});
         }
         for (const auto &wave:gen->waves) {
-            auto draw=detail::projected_wave(wave,recipe->layout==Mode17Recipe::SurfaceLayout::half_scale,source,id,
+            auto draw=detail::projected_wave(wave,recipe->layout==WaveRecipe::SurfaceLayout::half_scale,source,id,
                                              replay ? &batch : nullptr);
             if (!draw) return {};
             if (!draw->sprites.empty()) result.passes.emplace_back(std::move(*draw));
@@ -309,6 +351,16 @@ inline std::optional<model::Group> compile_mode17(const Mode17Input &in, const S
     }
     if (replay) *replay=std::move(batch);
     return result;
+}
+
+inline std::optional<model::Group> compile_horizontal_wave(const HorizontalWaveInput &in, const Source &source,
+                                                       ProjectionBatch *replay=nullptr) {
+    return horizontal_wave_mode(in.mode,in.subtype) ? compile_wave(in,source,replay) : std::nullopt;
+}
+
+inline std::optional<model::Group> compile_mode17(const Mode17Input &in, const Source &source,
+                                              ProjectionBatch *replay=nullptr) {
+    return in.mode==17 ? compile_horizontal_wave(in,source,replay) : std::nullopt;
 }
 
 } // namespace at1::effect_recipe

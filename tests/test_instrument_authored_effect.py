@@ -38,7 +38,7 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     apply(source,elf,output,binding,profile=QUALIFICATION)
     actual={name:(output/name).read_bytes() for name in files}
     assert (output/RESULT).is_file()
-    assert actual['unit_001F.cpp'].count(b'::stage_mode17(c)')==1
+    assert actual['unit_001F.cpp'].count(b'::stage_wave(c)')==1
     assert actual['unit_001F.cpp'].count(b'::stage_mode5(c)')==1
     assert b'// independent predecessor observer' in actual['unit_001F.cpp']
     assert actual['unit_0016.cpp'].count(b'::projected_wave_tag(')==1
@@ -95,8 +95,9 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
         assert b'::at1_hse_pose_cut::' not in production[name][1]
     final_dispatch=(published/'unit_001F.cpp').read_bytes()
     assert final_dispatch.count(b'::stage_mode5(c)')==1
-    assert final_dispatch.count(b'::stage_mode17(c)')==1
-    assert final_dispatch.count(b'L_0017F1A8:\n    ps2::at1_effect_graph_cut::finish(c);\n')==1
+    assert final_dispatch.count(b'::stage_wave(c)')==1
+    assert final_dispatch.count(b'L_0017F1A8:\n    ps2::at1_effect_graph_cut::finish(c, ps2::at1_effect_graph_cut::Author::mode5);\n')==1
+    assert final_dispatch.count(b'L_0017F24C:\n    ps2::at1_effect_graph_cut::finish(c);\n')==1
     assert (published/'unit_001E.cpp').read_bytes() == (source/'unit_001E.cpp').read_bytes()
     for name in WAVE_UNITS - {hse.name}:
         assert production[name] == files[name]

@@ -51,6 +51,11 @@ static void mode5_continuation_test(Resources &res,recipe::Source src,const char
     };
     for (const bool half:{false,true}) {
         const auto entry=setup(half);
+        assert(graph::can_begin(entry,graph::Author::mode5));
+        auto axisless=entry;
+        set32(axisless.r[5],0); // Mode 5 must not become a shared wave even with a1=0.
+        assert(!graph::can_begin(axisless));
+        assert(graph::can_begin(axisless,graph::Author::mode5));
         auto original=entry;
         const auto before=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);
         gen::unit_001F(original,188,0);

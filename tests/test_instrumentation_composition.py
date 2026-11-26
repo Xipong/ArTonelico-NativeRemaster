@@ -341,8 +341,9 @@ def test_current_pipeline_preserves_real_callbacks(composed):
     for stage in (stages['authored_effect'], stages['texture_label']):
         dispatch = (stage/'unit_001F.cpp').read_text()
         assert dispatch.count('::stage_mode5(c)') == 1
-        assert dispatch.count('::stage_mode17(c)') == 1
-        assert dispatch.count('L_0017F1A8:\n    ps2::at1_effect_graph_cut::finish(c);\n') == 1
+        assert dispatch.count('::stage_wave(c)') == 1
+        assert dispatch.count('L_0017F1A8:\n    ps2::at1_effect_graph_cut::finish(c, ps2::at1_effect_graph_cut::Author::mode5);\n') == 1
+        assert dispatch.count('L_0017F24C:\n    ps2::at1_effect_graph_cut::finish(c);\n') == 1
         assert '::at1_hse_pose_cut::' not in (stage/'unit_0009.cpp').read_text()
 
     assert final['unit_0005.cpp'].count('L_00116690:\n' + labels.CENTER_INSERTION) == 1

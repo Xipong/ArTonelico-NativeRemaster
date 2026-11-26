@@ -1,17 +1,26 @@
-// Existing recipe geometry fixture, extended at the 17f23c continuation.
+// Existing recipe fixture, exercised through every shared wave dispatch route.
 // Hardware DMA and the host heap allocation itself are bounded in the harness;
 // the AOT maintains the real page/arena records and context shadows.
-static void continuation_test(const at1::effect_projection::Matrix &matrix, const char *artifacts) {
+static void continuation_test(const at1::effect_projection::Matrix &matrix, const char *artifacts,
+                              unsigned source_mode, unsigned subtype=0) {
     using namespace ps2;
     assert(setenv("AT1_RENDER_TAIL_TRACE","17:17",1)==0);
     constexpr unsigned effect=0x18000, actor=0x13000, gp=0x40000, sp=0x1000000;
-    constexpr unsigned buffer=0x80000, capacity=0x20000, dispatch_table=0x9a0cb8, caller=0x1db8e8;
+    // Vertical bands emit more packets for this deliberately nonsquare
+    // fixture. Keep their scratch stream away from globals and source data.
+    constexpr unsigned buffer=0x200000, capacity=0x80000, dispatch_table=0x9a0cb8, caller=0x1db8e8;
     constexpr unsigned shadow=0xc26520, page=gen::target>>5;
     constexpr unsigned page_counts=0xacd010, page_owner=0xacc810, arena_records=0xa7ca50;
     constexpr unsigned image=0xadf8a0, reference_page=80, stamps=0xc26120;
-    assert(ld32(dispatch_table+17*4)==0x17f23c);
+    const bool vertical=recipe::vertical_wave_mode(source_mode);
+    assert(recipe::wave_mode(source_mode,subtype));
+    assert(ld32(dispatch_table+source_mode*4)==(vertical ? 0x17f1b0u : source_mode==10 ? 0x17f21cu : 0x17f23cu));
+    const unsigned branch_entry=vertical ? 190 : source_mode==10 ? 193 : 196;
+    const auto calls=at1_effect_graph_cut::detail::wave_calls(vertical);
+    const auto stem=std::string("mode")+std::to_string(source_mode)+(source_mode==10 ? "-subtype"+std::to_string(subtype) : "");
     auto setup=[&](std::uint64_t flags, std::uint8_t alpha, std::int8_t count=0) {
         Snapshot input;
+        put(input.effect,20,source_mode); put(input.effect,24,subtype);
         put(input.effect,44,count);
         put(input.effect,256,flags);
         put(input.actor,119,alpha);
@@ -59,7 +68,7 @@ static void continuation_test(const at1::effect_projection::Matrix &matrix, cons
     // leaves genuine allocator and guest render-shadow state different.
     auto [original,input]=setup(upper|0x1517,83);
     const auto original_entry=original;
-    gen::unit_001F(original,196,0);
+    gen::unit_001F(original,branch_entry,0);
     exit(original,original_entry,sp+16);
     assert(ld32(effect+88)==0 && ld32(effect+56)==0 && ld64(effect+256)==(upper|0x1553));
     assert(std::memcmp(g_ram+actor,input.actor.data(),input.actor.size())==0);
@@ -93,7 +102,7 @@ static void continuation_test(const at1::effect_projection::Matrix &matrix, cons
     auto [observed,observed_input]=setup(observed_flags,83,3);
     const auto before=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);
     const auto observed_entry=observed;
-    gen::unit_001F(observed,196,0);
+    gen::unit_001F(observed,branch_entry,0);
     exit(observed,observed_entry,sp+16);
     assert(ld64(effect+256)==observed_flags && ld32(effect+88)==17 && ld32(effect+56)==7);
     assert(std::memcmp(g_ram+actor,observed_input.actor.data(),observed_input.actor.size())==0);
@@ -107,7 +116,7 @@ static void continuation_test(const at1::effect_projection::Matrix &matrix, cons
     std::memcpy(g_ram,before.data(),before.size());
     gen::heap_allocations=gen::heap_releases=0;
     gen::fixture_staged=true;
-    gen::unit_001F(cut,196,0);
+    gen::unit_001F(cut,branch_entry,0);
     gen::fixture_staged=false;
     exit(cut,observed_entry,sp+16);
     assert(cut.pc==observed.pc && cut.budget==observed.budget);
@@ -120,20 +129,20 @@ static void continuation_test(const at1::effect_projection::Matrix &matrix, cons
     assert(std::memcmp(g_ram+end,after.data()+end,kRamSize-end)==0);
     assert(std::memcmp(g_ram+buffer,after.data()+buffer,end-buffer)!=0);
     auto write=[&](const char *name,const std::uint8_t *bytes) {
-        std::ofstream out(std::string(artifacts)+"/"+name,std::ios::binary);
+        std::ofstream out(std::string(artifacts)+"/"+stem+"-"+name,std::ios::binary);
         assert(out.write(reinterpret_cast<const char*>(bytes+buffer),end-buffer));
     };
-    write("mode17-original.gif.bin",after.data());
+    write("original.gif.bin",after.data());
     const auto synchronous_packets=std::vector<std::uint8_t>(g_ram+buffer,g_ram+end);
     // The native SurfaceDraw and the reusable architectural result have
     // the same source inputs as the original EE branch.
     auto res=resources();
     auto src=source(res);
     src.projection=matrix;
-    auto model=recipe::read_mode17(observed_input.effect,observed_input.actor);
+    auto model=recipe::read_wave(observed_input.effect,observed_input.actor);
     assert(model);
     recipe::ProjectionBatch projection;
-    auto group=recipe::compile_mode17(*model,src,&projection);
+    auto group=recipe::compile_wave(*model,src,&projection);
     assert(group && !projection.waves.empty());
     gen::fixture_trace_frame=17;
     const auto check_state=[&](const Cpu &actual) {
@@ -158,14 +167,14 @@ static void continuation_test(const at1::effect_projection::Matrix &matrix, cons
         if (refusal==Refusal::vertex) for (auto &wave:gen::fixture_projection.waves)
             for (auto &strip:wave) for (auto &vertex:strip) vertex.local[3]=0;
         gen::fixture_staged=true;
-        gen::unit_001F(candidate,196,0);
+        gen::unit_001F(candidate,branch_entry,0);
         gen::fixture_staged=false;
         check_state(candidate);
         const auto &proof=gen::fixture_projection_proof;
         if (refusal==Refusal::none) {
             reused=proof.projected_vertices;
             assert(reused==2*proof.wave_writes && reused>0 && !proof.projection_misses);
-            write("mode17-projection-reuse.gif.bin",g_ram);
+            write("projection-reuse.gif.bin",g_ram);
         } else {
             assert(!proof.projected_vertices && proof.projection_misses==reused);
         }
@@ -175,10 +184,10 @@ static void continuation_test(const at1::effect_projection::Matrix &matrix, cons
     gen::heap_allocations=gen::heap_releases=0;
     gen::fixture_projection=projection;
     gen::fixture_staged=gen::fixture_yield_projected=true;
-    gen::unit_001F(yielded,196,0);
+    gen::unit_001F(yielded,branch_entry,0);
     gen::fixture_staged=false;
     namespace graph=at1_effect_graph_cut;
-    assert(!gen::fixture_yield_projected && yielded.pc==(0x17c128|kUnwind) && graph::pending());
+    assert(!gen::fixture_yield_projected && yielded.pc==((vertical ? 0x17bd10u : 0x17c128u)|kUnwind) && graph::pending());
     const auto resume=[&](unsigned pc,unsigned slot,unsigned stack,bool unit_e=false) {
         assert((yielded.pc&~kUnwind)==pc && yielded.r[29].w[0]==stack);
         graph::after_dispatch(yielded,1,false);
@@ -187,8 +196,8 @@ static void continuation_test(const at1::effect_projection::Matrix &matrix, cons
         if (unit_e) gen::unit_001E(yielded,slot,0);
         else gen::unit_001F(yielded,slot,0);
     };
-    resume(0x17c128,3,sp-1792);
-    resume(0x17b0c0,332,sp-1584,true);
+    resume(vertical ? 0x17bd10 : 0x17c128,vertical ? 370 : 3,sp-1792,vertical);
+    resume(calls.wrapper_return,vertical ? 331 : 332,sp-1584,true);
     resume(0x17e7ac,163,sp-1456);
     resume(0x17f24c,197,sp);
     exit(yielded,observed_entry,sp+16);
@@ -200,7 +209,7 @@ static void continuation_test(const at1::effect_projection::Matrix &matrix, cons
     std::memcpy(g_ram,before.data(),before.size());
     gen::heap_allocations=gen::heap_releases=0;
     gen::fixture_staged=gen::fixture_skip_projector=true;
-    gen::unit_001F(pre_store,196,0);
+    gen::unit_001F(pre_store,branch_entry,0);
     gen::fixture_staged=gen::fixture_skip_projector=false;
     exit(pre_store,observed_entry,sp+16);
     const auto pre_end=ld32(gen::queue);
@@ -211,7 +220,7 @@ static void continuation_test(const at1::effect_projection::Matrix &matrix, cons
     assert(std::memcmp(g_ram+actor,after.data()+actor,observed_input.actor.size())==0);
     assert(std::memcmp(g_ram+shadow,after.data()+shadow,120)==0);
     {
-        std::ofstream out(std::string(artifacts)+"/mode17-pre-store-cut.gif.bin",std::ios::binary);
+        std::ofstream out(std::string(artifacts)+"/"+stem+"-pre-store-cut.gif.bin",std::ios::binary);
         assert(out.write(reinterpret_cast<const char*>(g_ram+buffer),pre_end-buffer));
     }
     // The same supported call with no staged decision is the uncut baseline.
@@ -224,7 +233,7 @@ static void continuation_test(const at1::effect_projection::Matrix &matrix, cons
         gen::heap_allocations=gen::heap_releases=0;
         gen::fixture_skip_projector=true;
         gen::fixture_staged=foreign;
-        gen::unit_001F(refusal,196,0);
+        gen::unit_001F(refusal,branch_entry,0);
         gen::fixture_staged=gen::fixture_skip_projector=false;
         assert(ld32(gen::queue)==end);
         assert(std::memcmp(g_ram+buffer,after.data()+buffer,end-buffer)==0);
@@ -246,15 +255,19 @@ static void continuation_test(const at1::effect_projection::Matrix &matrix, cons
     {
         namespace graph=at1_effect_graph_cut;
         auto [live,_input]=setup(observed_flags,83,3);
-        set32(live.r[5],1); // delay-slot argument already executed at 0x17f244
+        set32(live.r[5],vertical ? 0 : 1); // source axis argument at 0x17f244
         assert(graph::can_begin(live));
+        assert(!graph::can_begin(live,graph::Author::mode5));
+        set32(live.r[5],vertical ? 1 : 0);
+        assert(!graph::can_begin(live)); // a staged mode may not borrow the other axis
+        set32(live.r[5],vertical ? 0 : 1);
         graph::stage_guest(1);
         { graph::Scoped pending(live,true,true); }
         assert(!graph::can_begin(live));
         constexpr auto main=sp-1456, wrapper=main-128, projected=wrapper-208-112;
         st64(main+1440,0x17f24c); st64(main+1408,effect);
         st64(wrapper+104,0x17e7ac);
-        st64(projected+104,0x17c274); st64(projected+112+168,0x17b0c0);
+        st64(projected+104,calls.projected_return); st64(projected+112+168,calls.wrapper_return);
         const auto packet=kScratchpadBase+0x210;
         const auto emit_tag=[](const Cpu& cpu,std::uint32_t cursor,std::uint64_t regs) {
             Reg128 source{};
@@ -264,7 +277,7 @@ static void continuation_test(const at1::effect_projection::Matrix &matrix, cons
             assert(ld64(cursor&~15u)==graph::wave_tag && source.d[1]==regs);
         };
         set32(live.r[29],projected);
-        set32(live.r[31],0x17c274);
+        set32(live.r[31],calls.projected_return);
         live.pc=0x15806c|kUnwind;
         graph::after_dispatch(live,1,false);
         live.pc&=~kUnwind;
@@ -284,13 +297,23 @@ static void continuation_test(const at1::effect_projection::Matrix &matrix, cons
         st64(main+1408,effect);
         emit_tag(live,packet+7,graph::wave_regs^1u);
         assert(ld64(packet+8)==(graph::wave_regs^1u));
+        st64(projected+104,graph::detail::wave_calls(!vertical).projected_return);
+        emit_tag(live,packet+7,graph::wave_regs);
+        assert(ld64(packet+8)==graph::wave_regs); // opposite axis cannot inherit this receipt
+        st64(projected+104,0x17b62c);
+        emit_tag(live,packet+7,graph::wave_regs);
+        assert(ld64(packet+8)==graph::wave_regs); // mode-5-only projected surface
+        st64(projected+104,calls.projected_return);
         emit_tag(live,packet+7,graph::wave_regs);
         assert(ld64(packet+8)==graph::detail::no_kick(graph::wave_regs,6));
         set32(live.r[29],wrapper-144); st64(wrapper-144+120,0x17ad90);
         assert(graph::hse_regs(live,graph::hse_quad_regs)!=graph::hse_quad_regs);
         set32(live.r[29],wrapper-96); st64(wrapper-96+88,0x17ad00); set32(live.r[31],0x17b324);
         assert(graph::clear_address(live,5)==13);
-        set32(live.r[29],sp); graph::finish(live);
+        set32(live.r[29],sp);
+        graph::finish(live,graph::Author::mode5);
+        assert(graph::pending());
+        graph::finish(live);
         assert(graph::can_begin(live));
         { graph::Scoped new_layout(live,true,true); }
         gs::authored_scene::invalidate_layout();
@@ -318,4 +341,12 @@ static void continuation_test(const at1::effect_projection::Matrix &matrix, cons
         if (bracket) assert(ld32(gen::queue)==buffer+64 && ld32(shadow+40)==0);
         else assert(ld32(gen::queue)==buffer && ld32(shadow+40)==0x55555555);
     }
+}
+
+static void wave_family_continuation_test(const at1::effect_projection::Matrix &matrix, const char *artifacts) {
+    for (const auto mode : {3u,4u,10u,12u,17u,18u,19u,20u,21u}) {
+        continuation_test(matrix,artifacts,mode);
+        if (mode==10) continuation_test(matrix,artifacts,mode,1);
+    }
+    std::puts("wave family: 10 source dispatches preserve CPU, RAM, allocator, state and resumed projection");
 }

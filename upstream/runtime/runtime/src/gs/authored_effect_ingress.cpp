@@ -8,9 +8,11 @@
 namespace ps2::at1_authored_effect_ingress {
 
 namespace {
-template<unsigned Mode> bool stage(const Cpu &cpu) noexcept {
+using at1_effect_graph_cut::Author;
+
+template<Author SourceAuthor> bool stage(const Cpu &cpu) noexcept {
     using namespace at1_effect_recipe_binding;
-    if (!at1_effect_graph_cut::can_begin(cpu)) return false;
+    if (!at1_effect_graph_cut::can_begin(cpu,SourceAuthor)) return false;
     const int guest=kernel::current_thread();
     if (guest<0 || kernel::in_handler()) return false;
     const auto frame=frame_count();
@@ -22,8 +24,8 @@ template<unsigned Mode> bool stage(const Cpu &cpu) noexcept {
     const SceneClip chart{{1728*16,1824*16,640,448},model::Scissor{0,0,639,447}};
     recipe::ProjectionBatch projection{};
     auto bound=[&] {
-        if constexpr (Mode==5) return bind_mode5(cpu,chart,assets::session(),&projection);
-        else return bind_mode17(cpu,chart,assets::session(),&projection);
+        if constexpr (SourceAuthor==Author::mode5) return bind_mode5(cpu,chart,assets::session());
+        else return bind_wave(cpu,chart,assets::session(),&projection);
     }();
     if (!bound.value) return false;
     if (!gs::authored_scene::stage_for_cutover(stamp,std::move(bound.value->group))) return false;
@@ -32,7 +34,7 @@ template<unsigned Mode> bool stage(const Cpu &cpu) noexcept {
 }
 }
 
-bool stage_mode17(const Cpu &cpu) noexcept { return stage<17>(cpu); }
-bool stage_mode5(const Cpu &cpu) noexcept { return stage<5>(cpu); }
+bool stage_wave(const Cpu &cpu) noexcept { return stage<Author::wave>(cpu); }
+bool stage_mode5(const Cpu &cpu) noexcept { return stage<Author::mode5>(cpu); }
 
 } // namespace ps2::at1_authored_effect_ingress

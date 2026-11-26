@@ -47,8 +47,12 @@ void draw(State &s,const Vertex *vertices,int needed) {
     unit.write_text(text+(HERE/'effect_continuation_gs.inc').read_text())
     exe = tmp_path/'mode17_gs'
     subprocess.run(['g++', *FLAGS, '-Wno-unused-function', str(unit), '-o', str(exe)], check=True, timeout=90)
-    subprocess.run([exe, tmp_path/'mode17-original.gif.bin', tmp_path/'mode17-projection-reuse.gif.bin',
-                    tmp_path/'mode17-pre-store-cut.gif.bin'], check=True, timeout=20)
+    originals = sorted(tmp_path.glob('mode*-original.gif.bin'))
+    assert len(originals) == 10  # both band axes and both wave subtypes of mode 10
+    for original in originals:
+        stem = original.name.removesuffix('-original.gif.bin')
+        subprocess.run([exe, original, tmp_path/f'{stem}-projection-reuse.gif.bin',
+                        tmp_path/f'{stem}-pre-store-cut.gif.bin'], check=True, timeout=20)
 
 
 def replay_mode5_gs(tmp_path):
@@ -118,45 +122,50 @@ def add_state_slices(units, body, emit, harness, f, e, hse, *, mode=17):
         .replace('switch(entry)', 'if (entry==132 || entry==253) { c.pc=c.r[31].w[0]; return; }\nswitch(entry)', 1),
     ])
     pre = body(f, 0x17f0bc, 0x17f15c)
-    # Select only the real dispatch-table target. Check the guest
-    # table value before admitting the original internal entry jump.
+    # Retain the actual internal AOT tables as well as the ELF dispatch table.
+    # The oracle chooses the axis via retail instructions, never the native
+    # classifier used by the candidate. Any unsupported route still aborts.
+    def entries(source, suffix):
+        start = source.index(f'const std::uint16_t entries_{suffix}')
+        return source[start:source.index('\n};', start)+4]
+    old_start = harness.index('static constexpr auto entries_001E=')
+    old_end = harness.index('}();',old_start)+4
+    harness = harness[:old_start]+entries(e,'001E')+harness[old_end:]
+    harness = harness.replace('#include "effect_source_slices.inc"',
+                              entries(f,'001F')+'\n#include "effect_source_slices.inc"')
     branch_pc, return_pc, branch_slot, return_slot, callee_slot = (
         (0x17f1a0,0x17f1a8,188,189,169) if mode==5 else (0x17f23c,0x17f24c,196,197,160))
     branch_end = 0x17f1b0 if mode==5 else 0x17f254
-    harness = harness.replace('#include "effect_source_slices.inc"', '''
-static constexpr auto entries_001F=[] {
-    std::array<unsigned,4096> entries{};
-    entries[(BRANCH_PC-0x17c000)/4]=BRANCH_SLOT;
-    return entries;
-}();
-#include "effect_source_slices.inc"'''.replace('BRANCH_PC',hex(branch_pc)).replace('BRANCH_SLOT',str(branch_slot)))
+    author = ', ps2::at1_effect_graph_cut::Author::mode5' if mode==5 else ''
     authored = once(body(f, branch_pc, branch_end),
                   f'if (depth < kMaxDepth) unit_001F(c, {callee_slot}u, depth + 1u);',
                   'if (depth < kMaxDepth) { '
                   'if (fixture_staged) ps2::at1_effect_graph_cut::stage_guest(1,fixture_trace_frame,std::move(fixture_projection)); '
-                  f'ps2::at1_effect_graph_cut::Scoped cut(c, fixture_staged, true); unit_001F(c, {callee_slot}u, depth + 1u); '
+                  f'ps2::at1_effect_graph_cut::Scoped cut(c, fixture_staged, true{author}); unit_001F(c, {callee_slot}u, depth + 1u); '
                   f'if (c.pc == 0x{return_pc:08X}u) {{ fixture_projection_proof = ps2::at1_effect_graph_cut::detail::continuation.proof; '
-                  'ps2::at1_effect_graph_cut::finish(c); } }')
+                  f'ps2::at1_effect_graph_cut::finish(c{author}); }} }}')
     authored = once(authored, f'L_{return_pc:08X}:\n', f'L_{return_pc:08X}:\n'
                   '    if (ps2::at1_effect_graph_cut::pending()) fixture_projection_proof = ps2::at1_effect_graph_cut::detail::continuation.proof;\n'
-                  '    ps2::at1_effect_graph_cut::finish(c);\n')
-    branch = pre+'std::abort();\n'+authored+body(f, 0x17f270, 0x17f2a4)
+                  f'    ps2::at1_effect_graph_cut::finish(c{author});\n')
+    branch = pre+'std::abort();\n'
+    dispatch = [(183,0x17f0bc),(return_slot,return_pc)]
+    wrappers = [(209,0x17995c),(331,0x17b07c),(370,0x17bd10)]
+    if mode!=5:
+        branch += body(f,0x17f1b0,0x17f1bc)+body(f,0x17f21c,0x17f22c)+'std::abort();\n'
+        dispatch += [(190,0x17f1b0),(193,0x17f21c)]
+        wrappers += [(227,0x179d38)]
+    branch += authored+body(f,0x17f270,0x17f2a4)
     hse_tail = body(hse, 0x126410, 0x126f18)
     op = '    st64((c.r[13].w[0] + 8u), c.r[15].d[0]);\n'
     assert hse_tail.count(op)==2
     hse_tail = hse_tail.replace(op, op.replace('c.r[15].d[0]', 'ps2::at1_effect_graph_cut::hse_regs(c,c.r[15].d[0])'))
-    return extra, harness, branch, [(183, 0x17f0bc), (return_slot, return_pc)], body(e, 0x17995c, 0x1799b0), [(209, 0x17995c)], hse_tail
+    return extra, harness, branch, dispatch, body(e,0x17995c,0x1799b0), wrappers, hse_tail
 
 
 def force_projected_yield(text):
     # Take the original branch/return once, without lowering the instruction
     # budget for unrelated calls or fabricating any saved guest registers.
-    point = 'if (c.budget < 0 && preempt(c)) { c.pc = 0x0017C128u | kUnwind; return; }'
-    return once(text, point, point.replace('c.budget < 0 && preempt(c)',
-        'std::exchange(fixture_yield_projected,false) || (c.budget < 0 && preempt(c))'))
-
-
-def force_vertical_yield(text):
-    point = 'if (c.budget < 0 && preempt(c)) { c.pc = 0x0017BD10u | kUnwind; return; }'
+    pc = '0017BD10' if 'L_0017BB2C:' in text else '0017C128'
+    point = f'if (c.budget < 0 && preempt(c)) {{ c.pc = 0x{pc}u | kUnwind; return; }}'
     return once(text, point, point.replace('c.budget < 0 && preempt(c)',
         'std::exchange(fixture_yield_projected,false) || (c.budget < 0 && preempt(c))'))

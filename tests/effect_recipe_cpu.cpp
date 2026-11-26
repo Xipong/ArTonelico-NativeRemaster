@@ -3,6 +3,9 @@
 #ifdef AT1_RECIPE_RETAIL
 #include "effect_recipe_retail_harness.inc"
 #endif
+#ifdef AT1_RECIPE_WAVE_FAMILY
+#include "at1_effect_recipe_binding.hpp"
+#endif
 
 #include <cassert>
 #include <cstring>
@@ -10,6 +13,11 @@
 namespace recipe=at1::effect_recipe;
 namespace model=at1::effect_author;
 namespace hse=at1::hse_source;
+
+#ifdef AT1_WAVE_FAMILY_WGPU
+void at1_wave_family_wgpu_compare(const model::Group &, const model::Group &,
+                                   std::uint32_t mode, std::uint32_t subtype);
+#endif
 
 struct Resources {
     // Three authored cels; the distinct selected indices test selection
@@ -68,6 +76,16 @@ static Resources resources() {
         put(b,48+28*i+24,std::int16_t{4096}); put(b,48+28*i+26,std::int16_t{4096});
     }
     res.atlas->indices.resize(65536,7);
+#ifdef AT1_WAVE_FAMILY_WGPU
+    res.atlas->palette[7]=0x83ff;
+    res.atlas->palette[8]=0xfc10;
+    for (unsigned y=0;y<256;++y) for (unsigned x=0;x<256;++x)
+        res.atlas->indices[y*256+x]=7+((x/2+y/2)&1);
+    for (unsigned i=0;i<3;++i) {
+        put(b,48+28*i+12,std::uint16_t{32});
+        put(b,48+28*i+14,std::uint16_t{32});
+    }
+#endif
     return res;
 }
 
@@ -142,6 +160,40 @@ static void cpu_test() {
     put(input.effect,20,5u); assert(!read());
 }
 
+
+static void family_test() {
+    auto res=resources();
+    auto src=source(res);
+    for (std::uint32_t mode=0;mode<40;++mode) for (const auto subtype:{0u,1u,2u,0xffffffffu}) {
+        Snapshot input;
+        put(input.effect,20,mode); put(input.effect,24,subtype);
+        const bool horizontal=mode==3 || mode==12 || mode==17 || mode==18 || mode==21 || (mode==10 && subtype<2);
+        const bool vertical=mode==4 || mode==19 || mode==20;
+        const auto state=recipe::read_wave(input.effect,input.actor);
+        assert(bool(state)==(horizontal || vertical));
+        assert(bool(recipe::read_horizontal_wave(input.effect,input.actor))==horizontal);
+        assert(bool(recipe::read_mode17(input.effect,input.actor))==(mode==17));
+        if (!state) continue;
+        assert(state->mode==mode && state->subtype==subtype);
+        const auto plan=recipe::plan_wave(*state,true);
+        const auto group=recipe::compile_wave(*state,src);
+        assert(plan && group && group->passes.size()==10);
+        assert(plan->leading.waves[0].axis==(vertical ? at1::effect_wave::Axis::vertical_bands : at1::effect_wave::Axis::horizontal_bands));
+        assert(bool(recipe::plan_horizontal_wave(*state,true))==horizontal);
+        assert(bool(recipe::compile_horizontal_wave(*state,src))==horizontal);
+        assert(bool(recipe::plan_mode17(*state,true))==(mode==17));
+        assert(bool(recipe::compile_mode17(*state,src))==(mode==17));
+        const auto &draw=std::get<model::SurfaceDraw>(group->passes[2]);
+        assert(draw.sprites.size()==(vertical ? 128u : 32u));
+        assert(draw.sprites[0].vertices[1].u16==(vertical ? 24 : 4104));
+        assert(draw.sprites[0].vertices[1].v16==(vertical ? 4104 : 24));
+    }
+    Snapshot input;
+    auto state=*recipe::read_wave(input.effect,input.actor);
+    state.mode=10; state.subtype=2;
+    assert(!recipe::plan_wave(state,true) && !recipe::compile_wave(state,src));
+}
+
 #ifdef AT1_RECIPE_RETAIL
 #ifdef AT1_RECIPE_CONTINUATION
 #ifdef AT1_RECIPE_MODE5
@@ -167,33 +219,71 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
                     read.operator()<std::uint32_t>(at+16));
     }
     constexpr unsigned owner=0x18000, actor=0x13000, gp=0x40000, sp=0x1000000;
-    constexpr unsigned table=0x14000, start=0x15000, parts=0x16000, buffer=0x20000;
+    // Vertical half-layout strips need more packet storage than horizontal ones.
+    // Keep the complete observed output clear of the gp-relative globals.
+    constexpr unsigned table=0x14000, start=0x15000, parts=0x16000, buffer=0x200000;
     auto res=resources();
     auto src=source(res);
     std::memcpy(g_ram+start,res.bytes.data(),res.bytes.size());
     st8(table,3); st32(table+4,start+12); st32(table+12,table+32); st32(table+16,parts);
     for (unsigned i=0;i<3;++i) { st8(table+32+i,1); st32(parts+4*i,start+48+28*i); }
     gen::typed=true;
+#ifdef AT1_RECIPE_WAVE_FAMILY
+    namespace binding=at1_effect_recipe_binding;
+    namespace assets=at1_native_effect_assets;
+    assets::Session session;
+    std::array<std::uint8_t,66080> tim{};
+    constexpr std::array<std::uint8_t,20> header{16,0,0,0,9,0,0,0,12,2,0,0,0,0,0,0,0,1,1,0};
+    constexpr std::array<std::uint8_t,12> image{12,0,1,0,0,0,0,0,128,0,0,1};
+    std::copy(header.begin(),header.end(),tim.begin());
+    std::copy(image.begin(),image.end(),tim.begin()+532);
+    for (unsigned i=0;i<256;++i) put(tim,20+2*i,res.atlas->palette[i]);
+    std::copy(res.atlas->indices.begin(),res.atlas->indices.end(),tim.begin()+544);
+    assert(session.acquire(assets::ImageId{11},tim));
+    // Relocations published by the retail HSE loader, with one owned
+    // animation, three independently selected cels and an immutable TIM lease.
+    constexpr unsigned arena=0x17000, allocations=0x19000, registry=0xc265e0;
+    st16(registry,2); st32(registry+4,table); st32(registry+8,arena);
+    st32(registry+12,allocations); st16(registry+16,1); st32(allocations,start);
+    st8(table+8,3); st32(table+12,arena+516); st32(table+16,arena+4);
+    for (unsigned i=0;i<3;++i) { st8(arena+516+i,1); st32(arena+4+4*i,start+48+28*i); }
+#endif
 #ifdef AT1_RECIPE_CONTINUATION
 #ifdef AT1_RECIPE_MODE5
     mode5_continuation_test(res,src,artifacts);
 #else
-    continuation_test(*src.projection,artifacts);
+    wave_family_continuation_test(*src.projection,artifacts);
 #endif
 #elif defined(AT1_RECIPE_MODE5)
     mode5_retail_test(res,src);
 #else
+#ifdef AT1_RECIPE_WAVE_FAMILY
+    constexpr std::pair<std::uint32_t,std::uint32_t> modes[]={{3,0},{4,0},{12,19},{17,0},{18,0xffffffffu},{19,8},{20,3},{21,4},{10,0},{10,1}};
+#else
+    constexpr std::pair<std::uint32_t,std::uint32_t> modes[]={{17,0}};
+#endif
+    unsigned cases=0;
+    for (const auto [mode,subtype]:modes)
     for (unsigned flags: {0x500u,0x700u,0x2700u,0x1700u,0xf00u,0x100u,0x4500u}) {
         for (const auto n: {std::int8_t{-1},std::int8_t{0},std::int8_t{3}}) {
+            ++cases;
             Snapshot input;
+            put(input.effect,20,mode); put(input.effect,24,subtype);
+#ifdef AT1_WAVE_FAMILY_WGPU
+            for (unsigned i=0;i<3;++i) {
+                put(input.effect,120+4*i,1.f);
+                put(input.effect,152+4*i,1.f);
+            }
+#endif
             put(input.effect,44,n); put(input.effect,256,std::uint64_t{0x1000000000000017}|flags);
             if (flags==0x4500) put(input.actor,119,std::uint8_t{0});
             (*src.projection)[3][0]= flags==0x2700 ? 1000.f : 2048.f;
             std::memcpy(g_ram+owner,input.effect.data(),input.effect.size());
             std::memcpy(g_ram+actor,input.actor.data(),input.actor.size());
-            auto state=recipe::read_mode17(input.effect,input.actor);
-            const auto plan=recipe::plan_mode17(*state,src.scene_output);
-            auto compiled=recipe::compile_mode17(*state,src);
+            auto state=recipe::read_wave(input.effect,input.actor);
+            assert(state);
+            const auto plan=recipe::plan_wave(*state,src.scene_output);
+            auto compiled=recipe::compile_wave(*state,src);
             assert(compiled && ld32(owner+88)==17 && ld8(owner+256)==0x17);
             st32(gen::queue,buffer); st32(gen::queue+48,0);
             st32(0xd01850,gen::queue);
@@ -204,6 +294,23 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
             std::memcpy(c.vu0.vf+20,&*src.projection,sizeof(*src.projection));
             c.vu0.vf[0].w[3]=std::bit_cast<std::uint32_t>(1.f);
             set32(c.r[16],owner); set32(c.r[29],sp); set32(c.r[28],gp);
+#ifdef AT1_RECIPE_WAVE_FAMILY
+            // The source caller reaches the hook after the dispatcher has
+            // pushed its 16-byte frame. Binding runs before the first original
+            // author instruction and cannot borrow its future stack copies.
+            auto bind_cpu=c;
+            set32(bind_cpu.r[4],owner); set32(bind_cpu.r[29],sp-16);
+            set32(bind_cpu.r[5],recipe::horizontal_wave_mode(mode,subtype) ? 1 : 0);
+            st64(sp-8,0x130448);
+            auto bound=binding::bind_wave(bind_cpu,{src.scene,src.scissor},session);
+            assert(bound.value && bound.value->input.mode==mode && bound.value->input.subtype==subtype);
+            assert(std::memcmp(g_ram+owner,input.effect.data(),input.effect.size())==0);
+            assert(std::memcmp(g_ram+actor,input.actor.data(),input.actor.size())==0);
+            if (mode!=17) assert(binding::bind_mode17(bind_cpu,{src.scene,src.scissor},session).refusal==binding::Refusal::mode17);
+            auto wrong_axis=bind_cpu; wrong_axis.r[5].d[0]^=1;
+            assert(binding::bind_wave(wrong_axis,{src.scene,src.scissor},session).refusal==binding::Refusal::call);
+            compiled=std::move(bound.value->group);
+#endif
             struct Output { Resources *resources; std::optional<model::Group> group; } observed{&res,{}};
             {
                 at1_effect_author::ScopedCapture witness({&observed,
@@ -211,13 +318,22 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
                         assert(ordinal==11); return static_cast<Output*>(p)->resources->atlas;
                     },
                     [](void *p,model::Group &&group) noexcept { static_cast<Output*>(p)->group=std::move(group); }});
+#ifdef AT1_RECIPE_WAVE_FAMILY
+                set32(c.r[4],owner); set32(c.r[31],0x130448);
+                gen::unit_001F(c,183,0); // actual dispatcher and ELF jump table
+                assert(c.pc==0x130448 && c.r[29].w[0]==sp);
+#else
                 gen::unit_001F(c,196,0); // retail slot for L_0017F23C (mode 17)
                 assert(c.pc==0x17f270 && c.r[29].w[0]==sp);
+#endif
             }
             assert(ld32(owner+88)==(plan->reset_first_wave ? 0u : 17u));
             assert(ld32(owner+56)==(plan->reset_first_wave ? 0u : 7u));
             assert(ld64(owner+256)==((state->flags&~0xffULL)|static_cast<unsigned>(plan->publish_middle_alpha.value_or(0x17))));
             if (compiled->passes.empty()) { assert(!observed.group); continue; }
+            if (!observed.group || observed.group->passes.size()!=compiled->passes.size() || ld32(gen::queue)<=buffer)
+                std::fprintf(stderr,"recipe mismatch mode=%u subtype=%u flags=%x count=%d observed=%zu compiled=%zu cursor=%x\n",
+                    mode,subtype,flags,int(n),observed.group ? observed.group->passes.size() : 0,compiled->passes.size(),ld32(gen::queue));
             assert(observed.group && observed.group->passes.size()==compiled->passes.size() && ld32(gen::queue)>buffer);
             for (unsigned i=0;i<compiled->passes.size();++i) {
                 const auto &x=compiled->passes[i], &y=observed.group->passes[i];
@@ -232,7 +348,7 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
                     const auto &a=std::get<model::SurfaceDraw>(x), &b=std::get<model::SurfaceDraw>(y);
                     assert(a.source==b.source && a.material==b.material);
                     assert(a.scissor && b.scissor && a.scissor->top==b.scissor->top);
-                    assert(a.wave->phase_degrees==b.wave->phase_degrees && a.wave->amplitude==b.wave->amplitude);
+                    assert(a.wave->axis==b.wave->axis && a.wave->phase_degrees==b.wave->phase_degrees && a.wave->amplitude==b.wave->amplitude);
                     assert(a.sprites.size()==b.sprites.size());
                     for (unsigned j=0;j<a.sprites.size();++j) {
                         assert(a.sprites[j].culled==b.sprites[j].culled);
@@ -246,14 +362,19 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
                     }
                 }
             }
+#ifdef AT1_WAVE_FAMILY_WGPU
+            at1_wave_family_wgpu_compare(*observed.group,*compiled,state->mode,state->subtype);
+#endif
         }
     }
+    std::printf("wave recipe retail differential: %u cases, %zu source mode/subtype identities\n",cases,std::size(modes));
 #endif
 }
 #endif
 
 int main(int argc,char **argv) {
     cpu_test();
+    family_test();
 #ifdef AT1_RECIPE_MODE5
     mode5_cpu_test();
 #endif
