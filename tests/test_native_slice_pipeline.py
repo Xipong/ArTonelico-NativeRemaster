@@ -69,24 +69,33 @@ def native_record(stages, labels=False, runtime=R):
     return native
 
 
-@pytest.mark.parametrize('failure',['missing','tampered','symlink','cmake','decoder'])
-@pytest.mark.parametrize('member', ['native/at1_native_music.hpp', 'native/at1_resource_identity.hpp',
-                                    'native/at1_native_lzr.cpp', 'native/at1_native_lzr.hpp',
-                                    'native/at1_native_strings.cpp', 'native/at1_native_strings.hpp',
-                                    'native/at1_native_memory.cpp', 'native/at1_native_memory.hpp',
-                                    'native/at1_scene_registry.hpp'])
+SLICE_MEMBERS = ('native/at1_native_music.hpp', 'native/at1_resource_identity.hpp',
+                 'native/at1_native_lzr.cpp', 'native/at1_native_lzr.hpp',
+                 'native/at1_native_strings.cpp', 'native/at1_native_strings.hpp',
+                 'native/at1_native_memory.cpp', 'native/at1_native_memory.hpp',
+                 'native/at1_scene_registry.hpp')
+
+
+@pytest.mark.parametrize('failure,member', [
+    *(pytest.param(failure, member, id=f'{failure}-{Path(member).name}')
+      for failure in ('missing', 'tampered', 'symlink') for member in SLICE_MEMBERS),
+    pytest.param('cmake', None, id='cmake'),
+    pytest.param('decoder', None, id='decoder'),
+])
 def test_atomic_canonical_slice_source_maps(fixture_repo,failure,member):
     bw.stage_complete_native_runtime(fixture_repo)
-    cmake=fixture_repo/'CMakeLists.txt'
     profile=dict(ui_text_hooks=True,name_text_hooks=True,battle_pointer_hooks=True,texture_label_hooks=True)
     expected={n:build.digest(ROOT/n) for n in (*build.native_profile_sources(),build.HD_SAMPLING_SOURCE)}
     assert build.validate_native_sources(fixture_repo,**profile)==expected
-    path=fixture_repo/build.SLICE_NATIVE_SOURCES[member]
-    if failure=='missing':path.unlink()
-    elif failure=='tampered':path.write_bytes(path.read_bytes()+b'// drift')
-    elif failure=='symlink':path.unlink();path.symlink_to(ROOT/member)
-    elif failure=='cmake':cmake.write_text('')
-    else:(fixture_repo/build.ADX_SOURCES[0]).unlink()
+    if failure=='cmake':
+        (fixture_repo/'CMakeLists.txt').write_text('')
+    elif failure=='decoder':
+        (fixture_repo/build.ADX_SOURCES[0]).unlink()
+    else:
+        path=fixture_repo/build.SLICE_NATIVE_SOURCES[member]
+        if failure=='missing':path.unlink()
+        elif failure=='tampered':path.write_bytes(path.read_bytes()+b'// drift')
+        elif failure=='symlink':path.unlink();path.symlink_to(ROOT/member)
     with pytest.raises(ValueError,match='canonical|CMake|runtime source missing'):
         build.validate_native_sources(fixture_repo,**profile)
 
@@ -255,10 +264,12 @@ def test_source_payload_and_archive_mutants(export_fixture):
     target=test.root/'source-native.zip'
     write_zip(target,payload,manifest)
     assert port.verify_archive(target)['kind']=='source'
+    with zipfile.ZipFile(target) as z:
+        original={n:z.read(n) for n in z.namelist()}
     for name in (*port.SLICE_TOOLS,*('native/'+n for n in port.SLICE_NATIVE_FILES),
                  *('upstream/runtime/'+n for n in port.ADX_SOURCES)):
         bad=test.root/'source-bad.zip'
-        with zipfile.ZipFile(target) as z: contents={n:z.read(n) for n in z.namelist()}
+        contents=original.copy()
         del contents[name]
         m=json.loads(contents['package-manifest.json']);del m['files'][name]
         contents['package-manifest.json']=json.dumps(m).encode()
@@ -286,8 +297,10 @@ def test_player_optional_native_resource_and_receipt_mutants(export_fixture):
         with pytest.raises(ValueError,match='native PC profile requires producer: '+mode):port.prepare(args)
         test.native_receipt[mode+'_hooks']=saved
     ep.json_put(test.nb,'build-receipt.json',test.native_receipt)
+    with zipfile.ZipFile(target) as z:
+        original={n:z.read(n) for n in z.namelist()}
     for change in ('missing','tampered','provenance','resource-hooks','texture-label-hooks'):
-        with zipfile.ZipFile(target) as z:contents={n:z.read(n) for n in z.namelist()}
+        contents=original.copy()
         m=json.loads(contents['package-manifest.json'])
         if change=='missing':
             del contents['game-data/fonts.at1res'];del m['files']['game-data/fonts.at1res']
