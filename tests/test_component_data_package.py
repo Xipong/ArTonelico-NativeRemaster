@@ -103,10 +103,15 @@ def export_data(case, data, *extra, **kwargs):
     return case.call('--game-data', str(data), *extra, **kwargs)
 
 
-def test_player_exports_exact_component_inventory_and_native_defaults(component):
+def test_player_exports_exact_component_inventory_and_native_defaults(component, monkeypatch):
     case, data, files = component
     base.put(data, 'fonts.at1res', b'separately gated, must not leak into this PLAYER')
     base.put(data, 'fonts.at1res.d/private.bin', b'not implicitly exported')
+    bind = port.binding
+    def no_second_input_hash(path):
+        assert not path.is_relative_to(data), f'importer already hashed {path}'
+        return bind(path)
+    monkeypatch.setattr(port, 'binding', no_second_input_hash)
     result = export_data(case, data)
     assert result['membership_crc_sha256_verified'] and not result['game_launched']
     record = result['provenance']['game_data']
@@ -120,6 +125,25 @@ def test_player_exports_exact_component_inventory_and_native_defaults(component)
         assert 'renderer' not in cfg['launcher']
         assert 'iso' not in cfg['launcher']
     assert port.verify_archive(case.destination)['provenance']['game_data'] == record
+
+
+@pytest.mark.parametrize('when', ['after-input-validation', 'after-zip-verification'])
+def test_player_does_not_publish_if_verified_component_changes(component, monkeypatch, when):
+    case, data, _ = component
+    path = data / 'assets/RPK.BIN'
+    def mutate():
+        content = path.read_bytes()
+        path.write_bytes(bytes((content[0] ^ 1,)) + content[1:])
+    method = 'validate_component_data_dir' if when == 'after-input-validation' else 'verify_archive'
+    original = getattr(port, method)
+    def mutate_after(*args):
+        result = original(*args)
+        mutate()
+        return result
+    monkeypatch.setattr(port, method, mutate_after)
+    result = export_data(case, data, success=False)
+    assert ('archive content hash mismatch' if when == 'after-input-validation' else 'SHA-256 differs from index') in result['error']
+    assert not case.destination.exists()
 
 
 def test_retail_sized_members_need_one_inflate_and_keep_crc(component, monkeypatch):
