@@ -14,7 +14,13 @@ def add_plain_state_slices(units, body, emit, harness, f, e, hse):
     observed=graph_unit('unit_001F.cpp',raw)
     for author in ('plain','layered'):
         observed=observed.replace(f'ps2::at1_authored_effect_ingress::stage_{author}(c)',
-            '(fixture_staged && (ps2::at1_effect_graph_cut::stage_guest(1),true))')
+            '(fixture_staged && (ps2::at1_effect_graph_cut::stage_guest('
+            '1,fixture_trace_frame,std::move(fixture_projection)),true))')
+        finish=f'ps2::at1_effect_graph_cut::finish(c, ps2::at1_effect_graph_cut::Author::{author});'
+        assert finish in observed
+        observed=observed.replace(finish,
+            '{ if (ps2::at1_effect_graph_cut::pending()) fixture_projection_proof = '
+            'ps2::at1_effect_graph_cut::detail::continuation.proof; '+finish+' }')
     for author in ('wave','mode5'):
         observed=observed.replace(f'ps2::at1_authored_effect_ingress::stage_{author}(c)','false')
     dispatcher=body(observed,0x17e110,0x17e5f0)+body(observed,0x17f0bc,0x17f2a4)

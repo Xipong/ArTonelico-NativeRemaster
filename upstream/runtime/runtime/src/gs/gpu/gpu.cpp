@@ -4673,6 +4673,13 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         ++gif_work->submits;
         gif_work->clut_loads += g_clut_loads;
     }
+    { // Finish current CPU records while the previous encoder may still be
+        // finishing/presenting. Mode 1 owns its swapped CPU payload; mode 2
+        // already uploaded it. Shared GPU resources stay behind drain().
+        const GifWork::Scope sample(GifWork::tiles);
+        finish_tiles(true);
+    }
+    place_shapes();
     {
         const GifWork::Scope sample(GifWork::drain);
         rb::Scope draining(profile, rb::submit_drain_ns);
@@ -4684,11 +4691,6 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     }
     page_cache_admit(); // owner admission, before profile diversion or post handoff
     cache_flush_writes();
-    { // the helper's lists go into the arena before it is measured, copied or uploaded
-        const GifWork::Scope sample(GifWork::tiles);
-        finish_tiles(true);
-    }
-    place_shapes();
     const auto prepare_hse = [](bool profile_only) {
         return hse::raster_count && hse::raster_prepare(g_serial,g_commands,g_param_records,
             {g_arena.data(),g_arena.size()},{g_shapes.words.data(),g_shapes.begin},g_shapes.size(),

@@ -24,6 +24,8 @@ struct VertexRange {
 bool observe_vertices{}, reject_next_page{};
 unsigned pages{}, dedicated{};
 std::vector<VertexRange> writes, bindings;
+bool observe_texels{};
+std::vector<std::byte> uploaded_texels;
 }
 
 // Observe real C API calls, with one explicit page-admission failure control.
@@ -78,6 +80,10 @@ void __wrap_wgpuQueueWriteTexture(WGPUQueue q, const WGPUTexelCopyTextureInfo *d
                                  std::size_t size, const WGPUTexelCopyBufferLayout *layout,
                                  const WGPUExtent3D *extent) {
     ++uploads;
+    if (observe_texels) {
+        const auto *bytes=static_cast<const std::byte *>(data);
+        uploaded_texels.assign(bytes,bytes+size);
+    }
     __real_wgpuQueueWriteTexture(q,dst,data,size,layout,extent);
 }
 }
@@ -299,6 +305,91 @@ void exercise_typed_material(WGPUDevice device,WGPUQueue queue) {
     hse_material.blend=Material::Blend::source_over;
     hse_material.alpha.compare=static_cast<Material::AlphaCompare>(255);
     assert(!renderer.prepare(source,target,{0,255,255}));
+}
+
+void exercise_indexed_upload(WGPUDevice device,WGPUQueue queue) {
+    namespace src=at1::hse_source;
+    gpu::Painter painter;
+    assert(painter.init(device,gpu::NearDepth::large));
+    gpu::TextureResourceManager resources(painter.materials(),device,queue);
+    auto atlas=std::make_shared<src::IndexedImage>();
+    for (unsigned i=0;i<atlas->palette.size();++i)
+        atlas->palette[i]=(i&31)|(((i*7)&31)<<5)|(((i*13)&31)<<10)|((i&32)?0x8000:0);
+    atlas->palette[0]=0;
+    atlas->palette[1]=0x8000;
+    atlas->indices.resize(atlas->width*atlas->height);
+    for (unsigned i=0;i<atlas->indices.size();++i) atlas->indices[i]=i%256;
+    std::array<author::Image,1> images{{{7,author::Image::Indexed{atlas},1,false}}};
+    std::array<std::shared_ptr<gpu::ImageMaterial>,1> output;
+    std::vector<Pixel> straight(atlas->indices.size());
+    std::shared_ptr<gpu::ImageMaterial> previous;
+    for (const src::Opacity opacity: {src::Opacity{0,255,255},{9,141,73},{255,0,1},{0,128,254}}) {
+        for (const bool linear:{false,true}) {
+            images[0].linear=linear;
+            observe_texels=true;
+            const auto before=uploads;
+            assert(resources.acquire(images,opacity,output));
+            assert(uploads==before+1 && output[0]!=previous);
+            const auto fused=uploaded_texels;
+            // Real upload via the previous straight-RGBA conversion path is
+            // the oracle, including rounding and transparent colored texels.
+            assert(src::expand(*atlas,opacity,straight));
+            gpu::ImageMaterial reference;
+            assert(reference.upload(painter.materials(),device,queue,atlas->width,atlas->height,
+                                    std::as_bytes(std::span(straight)),linear));
+            assert(uploaded_texels==fused);
+            observe_texels=false;
+            for (unsigned i=0;i<static_cast<unsigned>(gpu::Paint::count);++i)
+                assert(output[0]->supports(static_cast<gpu::Paint>(i))==reference.supports(static_cast<gpu::Paint>(i)));
+            previous=output[0];
+            const auto cached=uploads;
+            assert(resources.acquire(images,opacity,output));
+            assert(output[0]==previous && uploads==cached);
+        }
+    }
+    ++images[0].generation;
+    assert(resources.acquire(images,{0,128,254},output) && output[0]!=previous);
+    resources.reset();
+    assert(previous->supports(gpu::Paint::solid));
+    assert(resources.acquire(images,{0,128,254},output) && output[0]!=previous);
+    gpu::ImageMaterial invalid;
+    const auto before=uploads;
+    assert(!invalid.upload(painter.materials(),device,queue,atlas->width,atlas->height,
+                           std::as_bytes(std::span(straight)),false,static_cast<gpu::ImageMaterial::Encoding>(255)));
+    assert(uploads==before && !invalid.group());
+
+    // Exercise the actual EffectRenderer consumer and an older Recording
+    // after another opacity is cached. Double premultiplication changes RGB;
+    // retained material ownership must also preserve each recording's alpha.
+    atlas=std::make_shared<src::IndexedImage>();
+    atlas->palette[1]=0xffff; atlas->palette[2]=0x03e0;
+    atlas->indices.resize(atlas->width*atlas->height);
+    for (unsigned i=0;i<atlas->indices.size();++i) atlas->indices[i]=i%atlas->width<128?1:2;
+    auto source=group();
+    source.images[0].pixels=author::Image::Indexed{atlas};
+    auto draw=std::get<author::ImageQuad>(source.passes[1]);
+    draw.target=0;
+    draw.material.blend=author::Material::Blend::source_over;
+    for (auto &v:draw.vertices) { v.u16*=atlas->width; v.v16*=atlas->height; }
+    source.passes={draw};
+    gpu::EffectRenderer renderer;
+    assert(renderer.init(device,queue,gpu::NearDepth::large));
+    const Texture color(device,gpu::Painter::color_format,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc);
+    const Texture depth(device,gpu::Painter::depth_format,WGPUTextureUsage_RenderAttachment);
+    const gpu::EffectTarget target{color.view,depth.view,nullptr,side,side,255};
+    const auto first=renderer.prepare(source,target,{0,141,73}); assert(first);
+    source.images[0].linear=true;
+    const auto second=renderer.prepare(source,target,{0,127,191}); assert(second);
+    const auto render=[&](const auto &work,Pixel left,Pixel right) {
+        const auto encoder=wgpuDeviceCreateCommandEncoder(device,nullptr); assert(encoder);
+        assert(painter.encode(encoder,{color.view,depth.view,WGPULoadOp_Clear,{0,0,0,0}},nullptr,0,{}));
+        assert(renderer.record(encoder,*work));
+        read_pixels(device,queue,color,encoder,left,right);
+        wgpuCommandEncoderRelease(encoder);
+    };
+    render(second,{191,191,191,191},{0,127,0,127});
+    render(first,{73,73,73,73},{0,141,0,141});
+    std::cout<<"TIM8 upload: exact previous bytes, opacity/filter/revision cache identity, retained recordings and Vulkan pixels passed\n";
 }
 
 void exercise_recording_batch(WGPUDevice device,WGPUQueue queue) {
@@ -591,6 +682,7 @@ int main() {
     const auto queue=wgpuDeviceGetQueue(device); assert(queue);
     exercise(device,queue);
     exercise_typed_material(device,queue);
+    exercise_indexed_upload(device,queue);
     exercise_recording_batch(device,queue);
     exercise_straight_sampling(device,queue);
     exercise_world_aperture(device,queue);

@@ -46,8 +46,7 @@ inline std::optional<model::SurfaceDraw> projected_wave(const LayerWave &wave, b
         wave.amplitude,a.x,a.y,a.z,a.sx,a.sy,true};
     draw.sprites.reserve(count);
     std::vector<effect_projection::StripState> *states=nullptr;
-    constexpr std::size_t max_retained_strips=8192;
-    if (batch && std::size_t(count)<=max_retained_strips-batch->retained_strips) {
+    if (batch && std::size_t(count)<=ProjectionBatch::max_retained_strips-batch->retained_strips) {
         batch->retained_strips+=count;
         states=&batch->waves.emplace_back();
         states->reserve(count);
@@ -105,7 +104,8 @@ inline std::optional<model::SurfaceDraw> mode5_draw(const Actor &a, const Vertic
     draw.scissor=source.scissor;
     draw.material=*material;
     if (!wave) {
-        const auto p=projector->project({{{x0,y0,a.z},{x0+width,y0+height,a.z}}});
+        const auto p=projector->project({{{x0,y0,a.z},{x0+width,y0+height,a.z}}},
+            batch ? batch->retain_surface(*source.projection) : nullptr);
         if (!p) return {};
         draw.sprites.push_back({{{{p->diagonal[0].x16,p->diagonal[0].y16,p->diagonal[0].z,8,8},
                                  {p->diagonal[1].x16,p->diagonal[1].y16,p->diagonal[1].z,extent*16+8,extent*16+8}}},p->culled});
@@ -121,8 +121,7 @@ inline std::optional<model::SurfaceDraw> mode5_draw(const Actor &a, const Vertic
         wave->amplitude,a.x,a.y,a.z,a.sx,a.sy,true};
     draw.sprites.reserve(width);
     std::vector<effect_projection::StripState> *states=nullptr;
-    constexpr std::size_t max_retained_strips=8192;
-    if (batch && std::size_t(width)<=max_retained_strips-batch->retained_strips) {
+    if (batch && std::size_t(width)<=ProjectionBatch::max_retained_strips-batch->retained_strips) {
         batch->retained_strips+=width;
         states=&batch->waves.emplace_back();
         states->reserve(width);

@@ -1,6 +1,7 @@
 // Run each actual retail dispatcher route twice: original packets and the
 // production source cut with an accepted native-render boundary. The allocator,
-// HSE references, context writes and projection still execute as retail AOT.
+// HSE references and context writes still execute as retail AOT. The surface
+// projector reuses only the exact inputs already compiled by the native owner.
 static void plain_continuation_test(Resources &res,recipe::Source src,const char *artifacts) {
     using namespace ps2;
     namespace graph=at1_effect_graph_cut;
@@ -9,6 +10,7 @@ static void plain_continuation_test(Resources &res,recipe::Source src,const char
     constexpr unsigned shadow=0xc26520,page=gen::target>>5;
     constexpr unsigned page_counts=0xacd010,page_owner=0xacc810,arena_records=0xa7ca50;
     constexpr unsigned image=0xadf8a0,reference_page=80,stamps=0xc26120;
+    assert(setenv("AT1_RENDER_TAIL_TRACE","17:17",1)==0);
     unsigned checked=0;
     for (unsigned variant=0;variant<4;++variant)
     for (const unsigned mode:{0u,6u,7u,1u,2u,8u,9u,10u,11u,13u,14u,15u,16u,33u,34u,35u}) {
@@ -43,9 +45,11 @@ static void plain_continuation_test(Resources &res,recipe::Source src,const char
         entry.vu0.vf[0].w[3]=std::bit_cast<std::uint32_t>(1.f);entry.vu0.status=0x620;
         set32(entry.r[4],effect);set32(entry.r[16],effect);set32(entry.r[28],gp);
         set32(entry.r[29],sp);set32(entry.r[31],caller);
-        const auto group=direct ? recipe::compile_plain(*recipe::read_plain(input.effect,input.actor),src) :
-            recipe::compile_layered(*recipe::read_layered(input.effect,input.actor),src);
+        recipe::ProjectionBatch projection;
+        const auto group=direct ? recipe::compile_plain(*recipe::read_plain(input.effect,input.actor),src,&projection) :
+            recipe::compile_layered(*recipe::read_layered(input.effect,input.actor),src,&projection);
         assert(group && !group->passes.empty());
+        assert(projection.waves.empty() && projection.retained_strips==projection.surfaces.size());
         const unsigned allocations=group->surfaces.size()-1;
         const bool has_direct=std::ranges::any_of(group->passes,[](const auto &pass) {
             return std::holds_alternative<model::ImageQuad>(pass);
@@ -56,6 +60,7 @@ static void plain_continuation_test(Resources &res,recipe::Source src,const char
             gen::heap_live=false;gen::heap_allocations=gen::heap_releases=0;
             gen::fixture_staged=gen::fixture_yield_projected=false;
             gen::fixture_yield_hse=false;
+            gen::fixture_projection={};gen::fixture_projection_proof={};gen::fixture_trace_frame=17;
         };
         reset();auto original=entry;gen::unit_001F(original,183,0);
         assert(original.pc==caller && original.r[29].w[0]==sp);
@@ -69,7 +74,8 @@ static void plain_continuation_test(Resources &res,recipe::Source src,const char
             assert(file.write(reinterpret_cast<const char*>(bytes+buffer),end-buffer));
         };
         write("-original.gif.bin",after.data());
-        reset();auto cut=entry;gen::fixture_staged=true;gen::unit_001F(cut,183,0);gen::fixture_staged=false;
+        reset();auto cut=entry;gen::fixture_staged=true;gen::fixture_projection=projection;
+        gen::unit_001F(cut,183,0);gen::fixture_staged=false;
         const auto equal_state=[&](const Cpu &actual) {
             assert(actual.pc==original.pc && actual.budget==original.budget);
             assert(std::memcmp(actual.r,original.r,sizeof actual.r)==0);
@@ -85,12 +91,31 @@ static void plain_continuation_test(Resources &res,recipe::Source src,const char
             assert(!graph::pending());
         };
         equal_state(cut);assert(std::memcmp(g_ram+buffer,after.data()+buffer,end-buffer)!=0);
+        assert(gen::fixture_projection_proof.projected_vertices==2*projection.retained_strips);
+        assert(!gen::fixture_projection_proof.projection_misses);
         const auto native_packets=std::vector<std::uint8_t>(g_ram+buffer,g_ram+end);
         write("-cut.gif.bin",g_ram);
+
+        // Check both a plain source and a layered source whose direct HSE
+        // changes the active matrix. Refused cached inputs must execute the
+        // original arithmetic with identical final CPU/RAM and packet bytes.
+        if ((mode==0 && variant==0) || (mode==1 && variant==1)) for (unsigned mismatch=0;mismatch<2;++mismatch) {
+            reset();auto refused_projection=entry;gen::fixture_staged=true;gen::fixture_projection=projection;
+            for (auto &surface:gen::fixture_projection.surfaces) {
+                if (!mismatch) surface.matrix[0][0]+=1.f;
+                else for (auto &lane:surface.corners) ++lane.local[0];
+            }
+            gen::unit_001F(refused_projection,183,0);gen::fixture_staged=false;
+            equal_state(refused_projection);
+            assert(std::memcmp(g_ram+buffer,native_packets.data(),native_packets.size())==0);
+            assert(!gen::fixture_projection_proof.projected_vertices);
+            assert(gen::fixture_projection_proof.projection_misses==2*projection.retained_strips);
+        }
 
         // Unwind after the native receipt but before the first composite
         // packet, then resume through real generated entry tables.
         reset();auto yielded=entry;gen::fixture_staged=true;
+        gen::fixture_projection=projection;
         gen::fixture_yield_hse=has_direct;gen::fixture_yield_projected=!has_direct;
         gen::unit_001F(yielded,183,0);gen::fixture_staged=false;
         const auto yield_pc=has_direct ? (variant==3 ? 0x1284f8u : variant==2 ? 0x127e40u : 0x128144u) : 0x158040u;
@@ -108,6 +133,8 @@ static void plain_continuation_test(Resources &res,recipe::Source src,const char
             else { std::fprintf(stderr,"unexpected plain continuation %08x\n",pc);std::abort(); }
         }
         equal_state(yielded);
+        assert(gen::fixture_projection_proof.projected_vertices==2*projection.retained_strips);
+        assert(!gen::fixture_projection_proof.projection_misses);
         assert(std::memcmp(g_ram+buffer,native_packets.data(),native_packets.size())==0);
         // No receipt means the exact old packet stream, not a lost effect.
         reset();auto refused=entry;gen::unit_001F(refused,183,0);equal_state(refused);

@@ -82,15 +82,19 @@ inline std::optional<IndexedImage> tim8(std::span<const std::uint8_t> src) {
 
 // Opacity is authored by the material, not inferred from the sprite or the
 // atlas. In particular, a palette entry with RGB=0 and bit 15 set is not a
-// clear texel. The renderer receives ordinary straight RGBA8.
+// clear texel. Expansion defaults to straight RGBA8; an immutable upload may
+// instead premultiply the palette before looking up the image's pixels.
 struct Opacity {
     std::uint8_t zero, unflagged, flagged;
 };
 using Pixel = std::array<std::uint8_t,4>;
+enum class AlphaEncoding { straight, premultiplied };
 
-inline bool expand(const IndexedImage &source, Opacity opacity, std::span<Pixel> pixels) noexcept {
+inline bool expand(const IndexedImage &source, Opacity opacity, std::span<Pixel> pixels,
+                   AlphaEncoding encoding=AlphaEncoding::straight) noexcept {
     constexpr auto count = IndexedImage::width * IndexedImage::height;
-    if (source.indices.size()!=count || pixels.size()!=count) return false;
+    if (source.indices.size()!=count || pixels.size()!=count ||
+        (encoding!=AlphaEncoding::straight && encoding!=AlphaEncoding::premultiplied)) return false;
     std::array<Pixel,256> colors;
     const auto expand5=[](unsigned value) {
         value &= 31;
@@ -100,6 +104,9 @@ inline bool expand(const IndexedImage &source, Opacity opacity, std::span<Pixel>
         const auto value=source.palette[i];
         colors[i]={expand5(value),expand5(value>>5),expand5(value>>10),
             value&0x8000 ? opacity.flagged : value ? opacity.unflagged : opacity.zero};
+        if (encoding==AlphaEncoding::premultiplied)
+            for (unsigned channel=0;channel<3;++channel)
+                colors[i][channel]=static_cast<std::uint8_t>((unsigned(colors[i][channel])*colors[i][3]+127)/255);
     }
     for (unsigned i=0;i<count;++i) pixels[i]=colors[source.indices[i]];
     return true;

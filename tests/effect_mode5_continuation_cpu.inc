@@ -54,7 +54,7 @@ static void mode5_continuation_test(Resources &res,recipe::Source src,const char
         const auto input=recipe::read_mode5({g_ram+effect,264},{g_ram+actor,160});
         recipe::ProjectionBatch projection;
         assert(input && recipe::Compiler::compile(*input,src,&projection));
-        assert(!projection.waves.empty() && projection.retained_strips);
+        assert(!projection.waves.empty() && projection.surfaces.size()==2 && projection.retained_strips);
         assert(graph::can_begin(entry,graph::Author::mode5));
         auto axisless=entry;
         set32(axisless.r[5],0); // Mode 5 must not become a shared wave even with a1=0.
@@ -95,9 +95,16 @@ static void mode5_continuation_test(Resources &res,recipe::Source src,const char
         for (unsigned variant=0;variant<3;++variant) {
             restore();auto reused=entry;gen::fixture_staged=true;
             gen::fixture_projection=projection;
-            if (variant==1) gen::fixture_projection.matrix[0][0]+=1.f;
-            if (variant==2) for (auto &wave:gen::fixture_projection.waves)
-                for (auto &strip:wave) for (auto &lane:strip) ++lane.local[0];
+            if (variant==1) {
+                gen::fixture_projection.matrix[0][0]+=1.f;
+                for (auto &surface:gen::fixture_projection.surfaces) surface.matrix[0][0]+=1.f;
+            }
+            if (variant==2) {
+                for (auto &wave:gen::fixture_projection.waves)
+                    for (auto &strip:wave) for (auto &lane:strip) ++lane.local[0];
+                for (auto &surface:gen::fixture_projection.surfaces)
+                    for (auto &lane:surface.corners) ++lane.local[0];
+            }
             gen::unit_001F(reused,188,0);gen::fixture_staged=false;
             state_equal(reused);
             assert(std::memcmp(g_ram+buffer,cut_bytes.data(),cut_bytes.size())==0);
