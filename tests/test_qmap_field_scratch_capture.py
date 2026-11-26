@@ -11,6 +11,7 @@ CPU = r'''
 
 namespace ps2 {
 std::uint8_t g_ram[kRamSize], g_spr[kScratchpadSize];
+bool g_watch_on=false;
 }
 using namespace ps2;
 namespace field = at1_qmap_atlas::field_side;
@@ -74,8 +75,10 @@ struct Owner {
 
 int main() {
     static_assert(atlas_dma::SideQuad{}.rgba==0x80808080u);
-    static constexpr std::array<std::array<unsigned,3>,5> materials{
-        {{50,0x13,128},{50,0x1b,128},{50,0x1b,256},{51,0x24,256},{51,0x2c,256}}};
+    static constexpr std::array<std::array<unsigned,3>,12> materials{
+        {{50,0x13,128},{50,0x1b,128},{50,0x1b,256},{51,0x24,256},{51,0x2c,256},
+         {50,0x13,256},{50,0x14,128},{50,0x24,128},{50,0x2c,256},
+         {51,0x13,128},{51,0x1b,256},{51,0x14,128}}};
     for (const auto &m : materials) for (bool left : {true,false}) {
         Owner s(m[0],m[1],m[2],left);
         const auto q=field::capture(s.cpu,true);
@@ -93,10 +96,10 @@ int main() {
 
         sides::discard();
         atlas_dma::side_consumer=nullptr;
-        at1_qmap_atlas::stage_side(s.cpu,true);
+        at1_qmap_atlas::route_side(s.cpu,true);
         assert(sides::pending.count==0);
         atlas_dma::side_consumer=[](const gs::State &,std::span<const atlas_dma::SideQuad>){};
-        at1_qmap_atlas::stage_side(s.cpu,true);
+        at1_qmap_atlas::route_side(s.cpu,true);
         assert(sides::pending.count==1 && sides::pending.quads[0].fog==0x78);
         assert(atlas_dma::word<unsigned>(g_ram+s.display)==s.bank+64);
         assert(atlas_dma::word<unsigned>(g_ram+s.display+48)==s.qwc);
@@ -112,6 +115,9 @@ int main() {
         reject(s.sp+280,0x15f7b4u);
         reject(s.slot+32,std::uint8_t{2});
         reject(s.slot+36,s.data+16);
+        // A small positive index cannot turn a null base into a valid row.
+        std::memcpy(g_ram+20,g_ram+s.row,20);
+        reject(s.descriptor,0u);
         reject(s.descriptor+8,std::int16_t{-1});
         reject(s.row,std::uint16_t{s.handle+1});
         reject(s.descriptor+12,40u);
@@ -130,7 +136,7 @@ int main() {
         const auto first=field::capture(s.cpu,true);
         assert(first && first->quad.offset==0);
         sides::discard();
-        at1_qmap_atlas::stage_side(s.cpu,true);
+        at1_qmap_atlas::route_side(s.cpu,true);
         at1_qmap_atlas::arm(s.display,0);
         assert(sides::pending.count==1 && !sides::armed());
         // Arm only after an ordinary tag actually exists in the same bank.
@@ -147,7 +153,7 @@ int main() {
             ++empty_publications;return true;
         };
         for(const auto pc:{0x106a4cu,0x106bacu}) {
-            sides::discard();at1_qmap_atlas::stage_side(s.cpu,true);
+            sides::discard();at1_qmap_atlas::route_side(s.cpu,true);
             auto flush=s.cpu;flush.r[16].d[0]=s.display;flush.r[17].d[0]=0xade670;
             flush.r[31].d[0]=pc;
             const auto before=empty_publications;
@@ -175,26 +181,26 @@ int main() {
             assert(!at1_qmap_atlas::finish_empty(flush,pc,true));
             assert(empty_publications==before+1);
         }
-        // The culled source never reaches the original material uploads.
-        // Pending/relocated texture or CLUT state therefore cannot authorize
-        // a native-only empty tail. The established nonempty DMA stays intact.
+        // Neither a nonempty prefix nor a zero-byte tail proves this
+        // culled material resident. A miss must continue the ordinary
+        // source writer, never publish a stale TEX0/CLUT side record.
         for(const auto &[at,bad]:{
             std::pair{s.table,0xffffffffu},std::pair{s.table,unsigned(s.tex0&0x3fff)+1},
             std::pair{s.table+4,0xffffffffu},std::pair{s.table+4,unsigned((s.tex0>>37)&0x3fff)+1},
             std::pair{s.table+304,1u}}) {
             const auto saved=atlas_dma::word<unsigned>(g_ram+at);put(at,bad);
             const auto captured=field::capture(s.cpu,true);
-            assert(captured && !captured->empty_material_ready);
-            sides::discard();at1_qmap_atlas::stage_side(s.cpu,true);
-            auto flush=s.cpu;flush.r[16].d[0]=s.display;flush.r[17].d[0]=0xade670;flush.r[31].d[0]=0x106a4c;
-            const auto before=empty_publications;
-            assert(!at1_qmap_atlas::finish_empty(flush,0x106a4c,true));
-            assert(empty_publications==before && !sides::pending.count);
-            at1_qmap_atlas::stage_side(s.cpu,true);
-            at1_qmap_atlas::arm(s.display,2);
-            atlas_dma::Message normal{};
-            assert(sides::seal(0x80000000u+s.bank-kScratchpadBase,bytes,true,normal));
-            assert(normal.side_count==1 && normal.qwc==2);
+            assert(captured && !captured->material_ready);
+            for(unsigned qwc:{0u,2u}) {
+                put(s.display,s.bank+qwc*16);put(s.display+48,qwc);
+                sides::discard();
+                const auto before=s.cpu;
+                assert(at1_qmap_atlas::route_side(s.cpu,true));
+                assert(!std::memcmp(&s.cpu,&before,sizeof before));
+                assert(!sides::pending.count && !sides::armed());
+                assert(atlas_dma::word<unsigned>(g_ram+s.display)==s.bank+qwc*16);
+            }
+            put(s.display,s.bank);put(s.display+48,0u);
             put(at,saved);
         }
         put(s.display,s.bank+s.qwc*16);
@@ -211,20 +217,34 @@ int main() {
                 assert(tinted && tinted->quad.rgba==rgba);
                 assert(tinted->quad.fog==q->quad.fog && tinted->quad.fog_color==q->quad.fog_color);
                 sides::discard();
-                at1_qmap_atlas::stage_side(s.cpu,true);
+                at1_qmap_atlas::route_side(s.cpu,true);
                 assert(sides::pending.count==1 && sides::pending.quads[0].rgba==rgba);
             }
         }
         for (unsigned i=0;i<4;++i) put(s.rgba+4*i,128u);
         reject(s.fog_callback,4u);
+        // An unsupported private shading/texture contract does not make
+        // the source geometry invisible. The stock writer owns it.
+        sides::discard();
+        put(s.fog_callback,4u);
+        assert(at1_qmap_atlas::route_side(s.cpu,true) && !sides::pending.count);
+        put(s.fog_callback,0u);
+        const auto saved_tex0=atlas_dma::word<std::uint64_t>(g_ram+s.table+32);
+        put(s.table+32,saved_tex0^(std::uint64_t{1}<<34));
+        assert(at1_qmap_atlas::route_side(s.cpu,true) && !sides::pending.count);
+        put(s.table+32,saved_tex0);
+        g_watch_on=true;assert(!at1_qmap_atlas::route_side(s.cpu,true) && !sides::pending.count);g_watch_on=false;
+        assert(!at1_qmap_atlas::route_side(s.cpu,false) && !sides::pending.count);
         reject(s.lights+19,std::uint8_t{1});
         reject(s.lights+51,std::uint8_t{1});
         s.cpu.r[9].d[0]=0;
         assert(!field::capture(s.cpu,true));
+        assert(!at1_qmap_atlas::route_side(s.cpu,true));
         s.cpu.r[9].d[0]=1;
         s.cpu.r[10].d[0]=1;
         s.cpu.r[11].d[0]=1;
         assert(!field::capture(s.cpu,true));
+        assert(!at1_qmap_atlas::route_side(s.cpu,true));
     }
 
     // Width and height are independent. Touch the long edge on both
@@ -247,6 +267,17 @@ int main() {
         assert(!field::capture(rect.cpu,true)); // wraps VRAM
         put(rect.table+32,rect.tex0 ^ (std::uint64_t{1}<<14));
         assert(!field::capture(rect.cpu,true)); // mismatched stride
+    }
+
+    for(bool left:{false,true}) {
+        Owner folded(50,0x1b,128,left);
+        const unsigned x=folded.x_origin+(left?-1280:10560), y=folded.y_origin;
+        const std::array<unsigned,4> xs{x,x+100,x,x-100}, ys{y,y,y+100,y+300};
+        for(unsigned i=0;i<4;++i) {
+            put(folded.sp+160+16*i,xs[i]);put(folded.sp+164+16*i,ys[i]);
+        }
+        assert(!field::geometry(folded.cpu,true)); // same-winding triangles, concave perimeter
+        assert(!at1_qmap_atlas::route_side(folded.cpu,true));
     }
 
     Owner s(50,0x1b,128,true);
@@ -278,14 +309,14 @@ int main() {
         const auto shaded=field::capture(d.cpu,true);
         assert(shaded && shaded->quad.fog_color==0x402010 && shaded->quad.fog!=0x78);
         sides::discard();
-        at1_qmap_atlas::stage_side(d.cpu,true);
+        at1_qmap_atlas::route_side(d.cpu,true);
         assert(sides::pending.count==1 && sides::pending.quads[0].fog==shaded->quad.fog);
         assert(sides::pending.quads[0].fog_color==shaded->quad.fog_color);
         assert(sides::pending.quads[0].rgba==0x80808080u);
         // Unknown callbacks cannot be replaced by white/no-fog defaults,
         // even on the former exact D007 handle.
         put(d.fog_callback,4u);
-        sides::discard(); at1_qmap_atlas::stage_side(d.cpu,true);
+        sides::discard(); at1_qmap_atlas::route_side(d.cpu,true);
         assert(!field::capture(d.cpu,true) && sides::pending.count==0);
         put(d.lights+19,std::uint8_t{0});
         put(d.data+72,std::uint8_t{255});

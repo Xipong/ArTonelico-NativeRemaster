@@ -238,9 +238,11 @@ def instrument_packet(source, elf=None):
 LIFETIME_HASHES = {1075392: '6c7448e7e5a6727f009d2df2b70a54d28125825fe27cb7ea3bad0e64f0e1838f', 1075724: '0e570172c8f8db47394c32bf9d88f8fca2e16eaeb04285d2bc6c56fa38f1f2ed'}
 LIFETIME_HASHES[0x106b6c] = 'e35630aa404768c4971702582e706d3f874a589986bc98e0040e43dc7276f391'
 LIFETIME_HASHES[0x106320] = '7923e8d68db8698b49898f395863ef76f7d767c145f174f94911c131db510d0a'
-FLUSH_PREFIX = '#include "at1_native_packets.hpp"\n#include "at1_qmap_atlas.hpp"\n'
+FLUSH_PREFIX = ('#include "at1_native_packets.hpp"\n'
+                 '#include "at1_qmap_atlas.hpp"\n'
+                 '#include "ps2/system.hpp"\n')
 FLUSH_INSERTION = ('    at1::native_packets::discard_pending();\n'
-                   '    ps2::atlas_dma::sides::discard();\n')
+                   '    ps2::at1_qmap_atlas::discard_pending();\n')
 QMAP_DMA_ARM = '    ps2::at1_qmap_atlas::arm(c.r[16].w[0], c.r[6].w[0]);\n'
 QMAP_DMA_RETURNS = (0x1069cc, 0x106a90, 0x106bf0)
 QMAP_EMPTY_FRONTIERS = (0x106a4c, 0x106bac)

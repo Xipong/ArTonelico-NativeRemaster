@@ -80,7 +80,10 @@ int main(int argc, char **argv) {
         c.r[10].d[0]=1; assert(!field::capture(c,true)); c.r[10].d[0]=0;
         c.r[8].d[0]=0; assert(!field::capture(c,true)); c.r[8].d[0]=1;
         constexpr unsigned row=0xadeae0+panel::handle*320;
-        put(row+32,tex0^(8ull<<20)); assert(!field::capture(c,true)); // wrong texture lane
+        put(row+32,tex0^(8ull<<20));
+        const auto packed=field::capture(c,true);
+        assert(packed && packed->quad.tex0==(tex0^(8ull<<20))); // packed T8 shares this UV contract
+        put(row+32,tex0^(0x10ull<<20)); assert(!field::capture(c,true)); // unsupported PSM
         put(row+32,tex0); assert(field::capture(c,true));
         put(r.slot,panel::descriptor+48); assert(!field::capture(c,true));
         put(r.slot,panel::descriptor);

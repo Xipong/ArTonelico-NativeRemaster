@@ -2627,7 +2627,6 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
         // Bilinear FST MODULATE/RGBA, fog, A>=64 with KEEP/FB_ONLY, GEQUAL + Z write,
         // (Cs-Cd)*As+Cd and COLCLAMP, with a private base-level CLUT.
         const auto tex=::at1::qmap_material::texture_view(s[14],s[13],s[15]&255u,s[15]>>8);
-        const bool t8=s[14]==0x13u;
         const unsigned alpha_fail=(s[7]>>4)&3u;
         constexpr unsigned flags = 2u|4u|8u|16u|64u|512u|2048u|8192u|16384u|32768u;
         // The open color/depth pair is authoritative, not the first source
@@ -2642,7 +2641,7 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
             s[11] != (447u<<16) || !tex.disjoint_vram(s[12],q.cbp) ||
             s[16] || s[17]) continue;
 
-        // The high-lane formats can share CT24 color. Ordinary T8 and every
+        // The high-lane formats can share CT24 color. Packed T8/T4 and every
         // CT32 palette need separate pages. Depth is excluded for all reads.
         // Other writes are ordered by gpu.cpp.
         Rect texture, palette;
@@ -2650,7 +2649,7 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
         const bool small_palette=tex.palette_blocks==1;
         palette.add(0,0,small_palette ? 7u : 15u,small_palette ? 1u : 15u);
         const auto texture_pages = scene_pages(s[12],s[13],s[14],texture);
-        if ((texture_pages & SC.depth_pages).any() || (t8 && (texture_pages & SC.color_pages).any()) ||
+        if ((texture_pages & SC.depth_pages).any() || (!tex.shares_color_high_lane && (texture_pages & SC.color_pages).any()) ||
             (scene_pages(q.cbp,1,0,palette) & (SC.color_pages|SC.depth_pages)).any()) continue;
 
         const auto &v = q.strip;
@@ -2740,6 +2739,11 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
             w[22] = 0; // the only palette source is the ordered CT32 VRAM view
             w[41] = 128u;
             w[44] = p.quad->cbp;
+            if(p.quad->atlas_u[0]) {
+                // The adapter authenticated the source rectangle and both
+                // triangles. Do not change the canonical state or CLUT.
+                w[7]=p.quad->atlas_u[0];w[18]=p.quad->atlas_u[1];
+            }
             p.run.first_vertex = static_cast<std::uint32_t>(LV.vertices.size());
             for (const auto i : {0u,1u,2u,1u,2u,3u}) {
                 const auto &v = p.quad->strip[i];

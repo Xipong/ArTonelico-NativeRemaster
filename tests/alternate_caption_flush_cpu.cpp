@@ -20,6 +20,7 @@ void set32(Reg128&r,unsigned v){r.sd[0]=static_cast<std::int32_t>(v);}
 namespace at1::native_packets {void discard_pending(){pending=false;++drops;}}
 namespace ps2::at1_qmap_atlas {
 void arm(unsigned display,unsigned qwc) { atlas_dma::sides::arm(display,::ld32(display+4),qwc); }
+void discard_pending() { check(!atlas_dma::sides::pending.count); }
 }
 namespace ps2 { Options g_options{}; }
 namespace ps2::at1_qmap_atlas {

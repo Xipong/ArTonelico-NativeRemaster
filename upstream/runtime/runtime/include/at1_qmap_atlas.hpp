@@ -26,13 +26,30 @@ inline std::optional<Source> source(unsigned slot, unsigned data) noexcept {
     if (!span(descriptor,16)) return {};
     const auto kind=word<unsigned>(ram+descriptor+12);
     if (kind!=50 && kind!=51) return {};
+    const auto records=word<unsigned>(ram+descriptor);
     const auto index=word<std::int16_t>(ram+descriptor+8);
-    const auto record=std::int64_t(word<unsigned>(ram+descriptor))+std::int64_t(index)*20;
-    if (index<0 || record<=0 || record>kRamSize-20) return {};
+    if(!span(records,20) || index<0) return {};
+    const auto record=records+unsigned(index)*20;
+    if (!span(record,20)) return {};
     const auto *row=ram+record;
     const auto handle=word<std::uint16_t>(ram+data+64);
     if (handle>0x7fffu || handle!=word<std::uint16_t>(row)) return {};
     return Source{row,kind,handle};
+}
+
+// The same source cell is used by the emitted and native-only paths.
+// Type 51 arbitrary UV and mirrored/non-rectangular records do not get
+// inferred atlas limits.
+inline std::optional<atlas_dma::Cell> source_cell(const Source &owner) noexcept {
+    using atlas_dma::word;
+    if(owner.kind!=50)return {};
+    const auto *p=owner.row;
+    const atlas_dma::Cell cell{word<std::uint16_t>(p+2),word<std::uint16_t>(p+4),
+                               word<std::uint16_t>(p+6),word<std::uint16_t>(p+8)};
+    if(cell.left>cell.right || cell.top>cell.bottom ||
+       word<std::uint16_t>(p+10)!=cell.right-cell.left+1 ||
+       word<std::uint16_t>(p+12)!=cell.bottom-cell.top+1)return {};
+    return cell;
 }
 
 // Only invoked after the last original store of the authenticated 15c33c
@@ -45,20 +62,23 @@ inline void written_quad(const Cpu &c) noexcept {
     const auto sp=c.r[29].w[0], display=c.r[17].w[0], data=c.r[16].w[0];
     if(!span(sp,288)||!span(display,52)||word<std::uint32_t>(ram+sp+280)!=0x15f7b0u) return;
     const auto owner=source(word<unsigned>(ram+sp+256),data);
-    if (!owner || owner->kind!=50) return;
-    const auto *p=owner->row;
-    const atlas_dma::Cell cell{word<std::uint16_t>(p+2),word<std::uint16_t>(p+4),
-                               word<std::uint16_t>(p+6),word<std::uint16_t>(p+8)};
-    if(cell.left>cell.right || cell.top>cell.bottom ||
-       word<std::uint16_t>(p+10)!=cell.right-cell.left+1 ||
-       word<std::uint16_t>(p+12)!=cell.bottom-cell.top+1)return;
+    if(!owner)return;
+    const auto cell=source_cell(*owner);
+    if(!cell)return;
     const auto end=word<std::uint32_t>(ram+display), begin=word<std::uint32_t>(ram+display+4);
-    if((begin&15)||!span(begin,atlas_dma::quad_bytes)||end<begin+atlas_dma::quad_bytes ||
-       end-begin>atlas_dma::bank_bytes || end>kRamSize)return;
+    if((begin&15) || end<begin || end-begin<atlas_dma::quad_bytes ||
+       end-begin>atlas_dma::bank_bytes)return;
     const auto at=end-atlas_dma::quad_bytes;
     // No yields/foreign calls between the original stores and this hook.
-    // Validate the actual packet, not the UV extrema as an ownership guess.
-    atlas_dma::stage(at,std::span<const std::uint8_t,atlas_dma::quad_bytes>(ram+at,atlas_dma::quad_bytes),cell);
+    // The same authentic writer uses RAM and the two SPR banks.
+    if(begin==kScratchpadBase || begin==kScratchpadBase+atlas_dma::bank_bytes) {
+        if(!span(display,68) || word<unsigned>(ram+display+64)!=(begin-kScratchpadBase)/atlas_dma::bank_bytes)return;
+        const auto offset=at-kScratchpadBase;
+        atlas_dma::scratch_cells::stage(display,offset,
+            std::span<const std::uint8_t,atlas_dma::quad_bytes>(PS2_SPR+offset,atlas_dma::quad_bytes),*cell);
+    } else if(span(begin,atlas_dma::quad_bytes) && end<=kRamSize) {
+        atlas_dma::stage(at,std::span<const std::uint8_t,atlas_dma::quad_bytes>(ram+at,atlas_dma::quad_bytes),*cell);
+    }
 }
 
 struct Shading {
@@ -117,29 +137,56 @@ inline std::optional<Shading> source_shading(unsigned sp,unsigned data,unsigned 
 // A side-only first tile has no guest bytes until an ordinary tag submits
 // the same scratch bank. The generic transport owns that ordering boundary.
 inline void arm(std::uint32_t display,std::uint32_t dma_qwc) noexcept {
-    if(atlas_dma::sides::pending.count && display && display<=kRamSize-8)
-        atlas_dma::sides::arm(display,atlas_dma::word<std::uint32_t>(PS2_RAM+display+4),dma_qwc);
+    if(!display || display>kRamSize-8 ||
+       (!atlas_dma::sides::pending.count && !atlas_dma::scratch_cells::has_pending())) return;
+    const auto bank=atlas_dma::word<std::uint32_t>(PS2_RAM+display+4);
+    atlas_dma::sides::arm(display,bank,dma_qwc);
+    atlas_dma::scratch_cells::arm(display,bank,dma_qwc);
+}
+
+inline void discard_pending() noexcept {
+    atlas_dma::sides::discard();
+    atlas_dma::scratch_cells::discard();
+}
+
+// An upload on an empty bank has no original GIF prefix to flush. Submit
+// its source-owned side records before the next material can reuse VRAM.
+// With a nonempty bank the original uploader flushes that bank itself.
+inline void before_material_upload(const Cpu &c) {
+    const auto display=c.r[17].w[0];
+    const auto &p=atlas_dma::sides::pending;
+    if(!p.count || p.display!=display || !display || display>kRamSize-104) return;
+    const auto *d=PS2_RAM+display;
+    const auto bank=atlas_dma::word<unsigned>(d+4), index=atlas_dma::word<unsigned>(d+64);
+    if(!atlas_dma::word<unsigned>(d+48) && atlas_dma::word<unsigned>(d)==bank &&
+       index<2 && bank==kScratchpadBase+index*atlas_dma::bank_bytes &&
+       atlas_dma::word<std::int32_t>(d+100)>=0)
+        (void)atlas_dma::sides::finish_empty(display,bank);
 }
 
 namespace field_side {
+struct Geometry {
+    Source owner;
+    atlas_dma::SideQuad quad;
+    std::uint32_t display, bank, table;
+};
 struct Capture {
     atlas_dma::SideQuad quad;
     std::uint32_t display, bank;
-    bool empty_material_ready{};
+    bool material_ready{};
 };
 
 inline ::at1::qmap_material::Texture material_extent(std::uint64_t tex0, unsigned kind) noexcept {
     const auto psm=unsigned(tex0>>20)&63u;
     if ((tex0>>51)!=(1u<<10) || ((tex0>>34)&7u)!=1u) return {};
-    // CT32 CSM1, CSA0/CLD1 and MODULATE with texture alpha. Preserve
-    // distinct source writer layouts for type 50 vs the packed UV type 51.
-    if (kind==51 ? (psm!=0x24u && psm!=0x2cu) :
-        kind!=50 || (psm!=0x13u && psm!=0x1bu)) return {};
+    // The descriptor kind determines UV encoding, not the indexed material
+    // format. The same GS texture and private palette sampler serve both.
+    if (kind!=50 && kind!=51) return {};
     const auto extent=::at1::qmap_material::texture_view(psm,(tex0>>14)&63u,(tex0>>26)&15u,(tex0>>30)&15u);
     return extent.disjoint_vram(tex0&0x3fffu,(tex0>>37)&0x3fffu) ? extent : ::at1::qmap_material::Texture{};
 }
 
-inline std::optional<Capture> capture(const Cpu &c, bool wide16x9) noexcept {
+inline std::optional<Geometry> geometry(const Cpu &c, bool wide16x9) noexcept {
     const auto left = c.r[11].d[0], right = c.r[10].d[0];
     if (!wide16x9 || left > 1 || right > 1 || left == right ||
         c.r[9].d[0] != 1 || c.r[8].d[0] != 1) return {};
@@ -156,11 +203,9 @@ inline std::optional<Capture> capture(const Cpu &c, bool wide16x9) noexcept {
     const auto kind=owner->kind;
     const auto *row=owner->row;
     const auto table=0xadeae0u+owner->handle*320u;
-    if (!span(table,320) || word<std::uint16_t>(ram+table+16)!=1) return {};
-    const auto tex0 = word<std::uint64_t>(ram+table+32);
-    const auto extent = material_extent(tex0,kind);
+    if (!span(table,320)) return {};
     const auto context = ram[data+67];
-    if (!extent || context > 1 || get(0xa77cfc) != 0x44200000 || get(0xa77d00) != 0x43e00000)
+    if (context > 1 || get(0xa77cfc) != 0x44200000 || get(0xa77d00) != 0x43e00000)
         return {};
 
     const auto bank_index = get(display+64), bank = get(display+4), cursor = get(display);
@@ -172,17 +217,7 @@ inline std::optional<Capture> capture(const Cpu &c, bool wide16x9) noexcept {
         qwc >= atlas_dma::bank_bytes/16 || cursor != bank+qwc*16 ||
         word<std::int32_t>(ram+display+100) < 0) return {};
 
-    const auto shading = source_shading(sp,data,c.r[28].w[0]);
-    if (!shading) return {};
-    Capture result{{{},tex0,cursor-bank,context,shading->fog_color,shading->fog,shading->rgba},display,bank};
-    // The original 15c8f4/15c934 material branches would upload when either
-    // allocation is negative or the CLUT generation differs. +16==1 alone
-    // describes palette mode, not residency. An empty native-only tail has no
-    // original material call to repair this; permit it only when both live
-    // allocations already match its captured TEX0 and the palette is current.
-    result.empty_material_ready = get(table)==(tex0&0x3fffu) &&
-        get(table+4)==((tex0>>37)&0x3fffu) &&
-        word<std::uint16_t>(ram+table+304)==word<std::uint16_t>(ram+table+306);
+    Geometry result{*owner,{{},0,cursor-bank,context},display,bank,table};
     auto &vertices = result.quad.strip;
     std::uint32_t xmin = 65535, xmax = 0, ymin = 65535, ymax = 0;
     for (unsigned i=0; i<vertices.size(); ++i) {
@@ -199,7 +234,7 @@ inline std::optional<Capture> capture(const Cpu &c, bool wide16x9) noexcept {
         // shifts it back. Keep the already clamped pre-rejection Z.
         if (point.x16 > 65535 || point.y16 > 65535 || point.z > 0xffffff ||
             word<std::int32_t>(ram+at+12) <= 0 || u < 0 || v < 0 ||
-            u > int(extent.width) || v > int(extent.height) ||
+            u > 1023 || v > 1023 ||
             point.u16 != unsigned(u)*16 || point.v16 != unsigned(v)*16) return {};
         xmin = std::min(xmin,point.x16);
         xmax = std::max(xmax,point.x16);
@@ -216,19 +251,65 @@ inline std::optional<Capture> capture(const Cpu &c, bool wide16x9) noexcept {
         return (std::int64_t(b.x16)-a.x16)*(std::int64_t(v.y16)-a.y16) -
                (std::int64_t(b.y16)-a.y16)*(std::int64_t(v.x16)-a.x16);
     };
-    const auto a = cross(vertices[0],vertices[1],vertices[2]);
-    const auto b = cross(vertices[1],vertices[3],vertices[2]);
-    if (!a || !b || (a > 0) != (b > 0)) return {};
+    // Adjacent strip triangles may have equal winding while the outer
+    // perimeter still has a reflex corner. Validate all four turns.
+    constexpr std::array<unsigned,4> perimeter{0,1,3,2};
+    const auto first=cross(vertices[0],vertices[1],vertices[3]);
+    if(!first) return {};
+    for(unsigned i=1;i<perimeter.size();++i) {
+        const auto turn=cross(vertices[perimeter[i]],vertices[perimeter[(i+1)%4]],vertices[perimeter[(i+2)%4]]);
+        if(!turn || (turn>0)!=(first>0))return {};
+    }
     return result;
+}
+
+inline std::optional<Capture> capture(const Cpu &c, const Geometry &g) noexcept {
+    using atlas_dma::word;
+    const auto *ram=PS2_RAM;
+    const auto table=g.table;
+    if (word<std::uint16_t>(ram+table+16)!=1) return {};
+    const auto tex0=word<std::uint64_t>(ram+table+32);
+    const auto extent=material_extent(tex0,g.owner.kind);
+    if (!extent || std::any_of(g.quad.strip.begin(),g.quad.strip.end(),[&](const auto &v) {
+        return v.u16>extent.width*16u || v.v16>extent.height*16u;
+    })) return {};
+    const auto shading=source_shading(c.r[29].w[0],c.r[16].w[0],c.r[28].w[0]);
+    if (!shading) return {};
+    Capture result{g.quad,g.display,g.bank};
+    result.quad.tex0=tex0;
+    result.quad.rgba=shading->rgba;
+    result.quad.fog_color=shading->fog_color;
+    result.quad.fog=shading->fog;
+    if(((tex0>>20)&63u)==0x13u)
+        if(const auto cell=source_cell(g.owner))result.quad.cell=*cell;
+    // +16 is palette mode, not residency. Neither an empty bank nor a
+    // nonempty bank proves that this *culled* source ran its material writer.
+    // Its cached TEX0 can point at an earlier occupant of the allocation.
+    result.material_ready=word<unsigned>(ram+table)==(tex0&0x3fffu) &&
+        word<unsigned>(ram+table+4)==((tex0>>37)&0x3fffu) &&
+        word<std::uint16_t>(ram+table+304)==word<std::uint16_t>(ram+table+306);
+    return result;
+}
+inline std::optional<Capture> capture(const Cpu &c,bool wide16x9) noexcept {
+    const auto g=geometry(c,wide16x9);
+    return g?capture(c,*g):std::nullopt;
 }
 } // namespace field_side
 
-inline void stage_side(const Cpu &cpu, bool wide16x9) noexcept {
-    if (!atlas_dma::side_consumer) return;
-    if (const auto field = field_side::capture(cpu,wide16x9)) {
-        atlas_dma::sides::stage(field->display,field->bank,field->quad);
-        if (!field->empty_material_ready) atlas_dma::sides::invalidate_empty_frontier();
+// Return true only to continue the *existing* source writer after an exact
+// horizontal-only cull. Native side metadata is used when the material and
+// shading are already proved ready. Otherwise the ordinary writer must own
+// allocation, upload, CLUT, lighting, budget and scratch-bank rollover, and
+// the same PC scene consumer accepts the emitted off-scissor geometry.
+// No broad bypass of the guest visibility tests or source material guards.
+inline bool route_side(const Cpu &cpu,bool wide16x9) noexcept {
+    if(!atlas_dma::side_consumer || g_watch_on)return false;
+    const auto g=field_side::geometry(cpu,wide16x9);
+    if(!g)return false;
+    if(const auto field=field_side::capture(cpu,*g);field && field->material_ready) {
+        if(atlas_dma::sides::stage(field->display,field->bank,field->quad))return false;
     }
+    return true;
 }
 
 // These two final flushes have completed the original SDK waits and are about

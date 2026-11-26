@@ -484,6 +484,31 @@ int main(){try{
     auto decoded=side_message();check(atlas::decode(ram.qwc,wire,decoded));
     check(decoded.count==1 && !decoded.side_count && decoded.sides.empty() && decoded.claims[0].cell.right==1);
     check(!std::memcmp(decoded.stream.data(),ram.stream.data(),ram.qwc*16));
+    // Asset-free mixed envelope regression, independent of retail AOT.
+    // The ordinary PACKED tag and side records share a single DMA, including
+    // an identical-byte overwrite that revokes only the cell receipt.
+    for(unsigned mode=0;mode<3;++mode)for(unsigned bank:{0u,8192u})for(unsigned variant=0;variant<3;++variant) {
+        fresh_sides(mode);
+        ps2::scratch_revision::written(bank,atlas::quad_bytes);
+        std::memcpy(ps2::g_spr+bank,ram.stream.data(),atlas::quad_bytes);
+        atlas::scratch_cells::stage(display,bank,std::span<const std::uint8_t,atlas::quad_bytes>(ps2::g_spr+bank,atlas::quad_bytes),ram.claims[0].cell);
+        check(atlas::scratch_cells::has_pending());
+        stage_sides(bank,0,1);
+        atlas::sides::arm(display,atlas::sides::scratch_base+bank,atlas::quad_words);
+        atlas::scratch_cells::arm(display,atlas::sides::scratch_base+bank,atlas::quad_words);
+        if(variant==1)ps2::scratch_revision::written(bank+160,16);
+        ps2::dma_fixture::deliver(2,atlas::sides::dma_base+bank,atlas::quad_words);
+        if(mode) {
+            auto &messages=side_outbox(mode);check(messages.size()==1 && messages.front().type==ps2::gs::queue::kGifAtlas);
+            const auto view=atlas::view_wire(atlas::quad_words,messages.front().bytes);
+            check(view.valid() && view.header.count==unsigned(variant!=1) && view.header.side_count==1);
+            if(variant==2)atlas::side_consumer=nullptr;
+            std::memset(ps2::g_spr+bank,0xff,atlas::quad_bytes);
+        }
+        flush();check(!atlas::scratch_cells::has_pending());
+        check(side_events.size()==unsigned(!mode || variant!=2));
+        check(ps2::gif::g_tags[3][0]==1 && !ps2::gif::g_paths[3].active);
+    }
     std::cout<<"PASS dense Qmap side lists, owned queues, ordered chunks and fallback: "<<cases<<" cases, "<<checks<<" checks\n";
     return 0;
 }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

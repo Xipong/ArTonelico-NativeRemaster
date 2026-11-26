@@ -609,9 +609,12 @@ int apron_run(unsigned aw, unsigned ah, bool pipeline_failure_only=false,bool ce
     enum Variant {Off, On, BadTexFirst, BadTexLast, WrongFrameFirst, WrongFrameLast,
                   WrongDepthFirst, WrongDepthLast, Tint, TintFog, TintLowAlpha, AlphaKeep,
                   OffBank1, OnBank1, WrongPair, PaletteAlias, DepthAlias,
-                  Left, LeftT8H128, LeftT4HL, LeftT4HH, LeftTallT8H, LeftWideT8H, LeftWrongStride, LeftT8, LeftT8ColorAlias, Classic, NoOpen};
+                  Left, LeftT8H128, LeftT4HL, LeftT4HH, LeftTallT8H, LeftWideT8H, LeftWrongStride, LeftT8, LeftT8ColorAlias,
+                  LeftTallT8, LeftWideT8, LeftT4HL128, LeftTallT4HH, LeftPackedT4, LeftPackedT4ColorAlias,
+                  LeftCellT8, LeftCellT8Poison, Classic, NoOpen};
     constexpr unsigned left_fog=120, left_fog_color=0x395e21;
     std::vector<unsigned> canonical(kMemorySize/4), reference(canonical.size());
+    std::vector<unsigned> cell_reference;
     // The standalone source flush carries no original GIF bytes. Replay the
     // same material/attachment oracle through its production value-owned wire
     // decoder as well as the existing direct consumer. Queue ordering and
@@ -620,8 +623,10 @@ int apron_run(unsigned aw, unsigned ah, bool pipeline_failure_only=false,bool ce
     for(auto variant:{Off,On,BadTexFirst,BadTexLast,WrongFrameFirst,WrongFrameLast,
                       WrongDepthFirst,WrongDepthLast,Tint,TintFog,TintLowAlpha,AlphaKeep,
                       OffBank1,OnBank1,WrongPair,PaletteAlias,DepthAlias,
-                      Left,LeftT8H128,LeftT4HL,LeftT4HH,LeftTallT8H,LeftWideT8H,LeftWrongStride,LeftT8,LeftT8ColorAlias,Classic,NoOpen}) {
-        const bool left = variant>=Left && variant<=LeftT8ColorAlias;
+                      Left,LeftT8H128,LeftT4HL,LeftT4HH,LeftTallT8H,LeftWideT8H,LeftWrongStride,LeftT8,LeftT8ColorAlias,
+                      LeftTallT8,LeftWideT8,LeftT4HL128,LeftTallT4HH,LeftPackedT4,LeftPackedT4ColorAlias,
+                      LeftCellT8,LeftCellT8Poison,Classic,NoOpen}) {
+        const bool left = variant>=Left && variant<=LeftCellT8Poison;
         const bool mixed = variant>=BadTexFirst && variant<=WrongDepthLast;
         const bool tinted = variant>=Tint && variant<=TintLowAlpha;
         const unsigned bank=(variant==OffBank1 || variant==OnBank1)?0x8c:0;
@@ -681,32 +686,64 @@ int apron_run(unsigned aw, unsigned ah, bool pipeline_failure_only=false,bool ce
                 apron_upload(0x1800,2,psm,128,128,samples.data(),samples.size());
                 if(variant==LeftT8ColorAlias) q.tex0&=~0x3fffull;
             }
-            if(variant>=LeftTallT8H && variant<=LeftWrongStride) {
-                const bool tall=variant!=LeftWideT8H;
+            if((variant>=LeftTallT8H && variant<=LeftWrongStride) || variant==LeftTallT8 || variant==LeftWideT8) {
+                const bool tall=variant!=LeftWideT8H && variant!=LeftWideT8;
+                const auto fmt=(variant==LeftTallT8 || variant==LeftWideT8)?PSMT8:PSMT8H;
                 const unsigned w=tall?128:256, h=tall?256:128;
                 const unsigned u=tall?112:202, v=tall?202:112;
                 q.tex0=(original.tex0&~0x3ffffffffull)|0x1800u|(std::uint64_t(w/64)<<14)|
-                    (std::uint64_t(PSMT8H)<<20)|(std::uint64_t(tall?7:8)<<26)|(std::uint64_t(tall?8:7)<<30);
+                    (std::uint64_t(fmt)<<20)|(std::uint64_t(tall?7:8)<<26)|(std::uint64_t(tall?8:7)<<30);
                 if(variant==LeftWrongStride) q.tex0^=1ull<<14;
                 std::vector<std::uint8_t> samples(std::size_t(w)*h,27);
                 for(unsigned y=v-2;y<=v+2;++y)
                     std::fill_n(samples.begin()+y*w+u-2,5,141);
-                apron_upload(0x1800,w/64,PSMT8H,w,h,samples.data(),samples.size());
+                apron_upload(0x1800,w/64,fmt,w,h,samples.data(),samples.size());
                 for(auto &corner:q.strip) {corner.u16=u*16+8; corner.v16=v*16+8;}
             }
-            if(variant==LeftT4HL || variant==LeftT4HH) {
-                const auto fmt=variant==LeftT4HH?PSMT4HH:PSMT4HL;
-                q.tex0=(original.tex0 & ~0x3ffffffull)|0x1800u|(4ull<<14)|(std::uint64_t(fmt)<<20);
+            const bool high4=variant==LeftT4HL || variant==LeftT4HH || variant==LeftT4HL128 || variant==LeftTallT4HH;
+            const bool packed4=variant==LeftPackedT4 || variant==LeftPackedT4ColorAlias;
+            if(high4 || packed4) {
+                const bool upper=variant==LeftT4HH || variant==LeftTallT4HH;
+                const unsigned w=variant==LeftT4HL128 || variant==LeftTallT4HH || packed4?128:256;
+                const unsigned h=variant==LeftT4HL128 || packed4?128:256;
+                const auto fmt=packed4?PSMT4:upper?PSMT4HH:PSMT4HL;
+                q.tex0=(original.tex0 & ~0x3ffffffffull)|0x1800u|(std::uint64_t(w/64)<<14)|
+                    (std::uint64_t(fmt)<<20)|(std::uint64_t(w==128?7:8)<<26)|(std::uint64_t(h==128?7:8)<<30);
                 q.strip[1].y16+=96;
                 q.strip[2].x16+=64;
                 q.fog=left_fog;
                 q.fog_color=left_fog_color;
                 // Poison the other nibble. Both encodings should select 11.
-                std::vector<unsigned> samples(256*256,variant==LeftT4HH?0xbe000000u:0xeb000000u);
-                apron_upload(0x1800,4,PSMCT32,256,256,samples.data(),samples.size()*4);
+                if(packed4) {
+                    std::vector<std::uint8_t> samples(std::size_t(w)*h/2,0xbb);
+                    apron_upload(0x1800,w/64,PSMT4,w,h,samples.data(),samples.size());
+                    if(variant==LeftPackedT4ColorAlias)q.tex0&=~0x3fffull;
+                } else {
+                    std::vector<unsigned> samples(std::size_t(w)*h,upper?0xbe000000u:0xeb000000u);
+                    apron_upload(0x1800,w/64,PSMCT32,w,h,samples.data(),samples.size()*4);
+                }
+                // The smaller source owns its own texel extent; do not read
+                // the old 256px row as a substitute for the new material.
+                if(w==128 || h==128)
+                    for(auto &corner:q.strip){corner.u16=96*16+8;corner.v16=96*16+8;}
                 std::array<unsigned,16> colors{};
                 colors[11]=early_high;
                 apron_upload(palbp,1,PSMCT32,8,2,colors.data(),sizeof colors);
+            }
+            if(variant==LeftCellT8 || variant==LeftCellT8Poison) {
+                q.tex0=(original.tex0&~0x3ffffffffull)|0x1800u|(2ull<<14)|
+                    (std::uint64_t(PSMT8)<<20)|(7ull<<26)|(7ull<<30);
+                // The neighbor is poisoned on both sides of the source cell.
+                // Every sample in the admitted U interval must remain the
+                // same as the atlas with uniform contents.
+                std::vector<std::uint8_t> samples(128*128,variant==LeftCellT8?141:27);
+                for(unsigned y=0;y<128;++y)std::fill_n(samples.begin()+y*128+32,8,141);
+                apron_upload(0x1800,2,PSMT8,128,128,samples.data(),samples.size());
+                q.cell={32,0,39,127};
+                for(unsigned i=0;i<4;++i) {
+                    q.strip[i].u16=(i&1?40u:32u)*16;
+                    q.strip[i].v16=(i&2?128u:0u)*16;
+                }
             }
             const auto cslot=g_clut_slot, cload=g_clut_loads;
             if(mixed) {
@@ -752,12 +789,16 @@ int apron_run(unsigned aw, unsigned ah, bool pipeline_failure_only=false,bool ce
             if (actual!=expected) std::cerr<<"variant="<<variant<<" logical="<<x<<','<<y<<" got="<<std::hex<<actual<<" want="<<expected<<std::dec<<'\n';
             need(actual==expected,msg);
         };
+        if(variant==LeftCellT8)cell_reference=rgba;
+        if(variant==LeftCellT8Poison)need(rgba==cell_reference,"side Qmap sampling crossed the owned atlas cell");
         pixel(639,185,bg_rgb,"native apron leaked into the classic aperture");
         if(wide) {
             if(left) {
-                const auto fill = (variant==LeftT4HL || variant==LeftT4HH) ? apron_blend(bg_rgb,early_high,left_fog,left_fog_color)
-                                                    : apron_blend(bg_rgb,early_high);
-                pixel(-56,185,variant==LeftT8ColorAlias || variant==LeftWrongStride ? bg_rgb : fill,"left native draw and source material/fog");
+                const bool four=variant==LeftT4HL || variant==LeftT4HH || variant==LeftT4HL128 ||
+                    variant==LeftTallT4HH || variant==LeftPackedT4 || variant==LeftPackedT4ColorAlias;
+                const auto fill = four ? apron_blend(bg_rgb,early_high,left_fog,left_fog_color)
+                                       : apron_blend(bg_rgb,early_high);
+                pixel(-56,185,variant==LeftT8ColorAlias || variant==LeftPackedT4ColorAlias || variant==LeftWrongStride ? bg_rgb : fill,"left native draw and source material/fog");
                 pixel(0,185,bg_rgb,"left apron crossed the classic edge");
                 pixel(-96,185,bg_rgb,"left apron painted outside its geometry");
             }
@@ -794,7 +835,7 @@ int apron_run(unsigned aw, unsigned ah, bool pipeline_failure_only=false,bool ce
         std::array<unsigned,512> actual_clut{};
         need(read_back(g_clut,sizeof actual_clut,actual_clut.data()) && actual_clut==canon_clut,"canonical CLUT bytes changed");
     }
-    std::cout<<"Qmap native apron: both edges, T8/T8H/T4HL/T4HH, alpha KEEP/FB_ONLY, independent mixed-context admission, source RGBA/fog, "
+    std::cout<<"Qmap native apron: both edges, packed T4/T8 and high-lane T8H/T4HL/T4HH, rectangular extents, alpha KEEP/FB_ONLY, independent mixed-context admission, source RGBA/fog, "
                 "ordered palettes, modulated alpha/depth, source-over and canonical VRAM isolation; "
                 "direct and zero-byte source envelopes\n";
     apron_group_regression();
