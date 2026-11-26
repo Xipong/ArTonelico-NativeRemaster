@@ -16,14 +16,20 @@
 #include <iostream>
 #include <iterator>
 #include <string_view>
+#include <limits>
 #include <vector>
 
 #if defined(AT1_MOTION_TEST_WRAP_NEW)
 #include <new>
-namespace { thread_local bool refuse_next_allocation{}; }
+namespace {
+thread_local bool refuse_next_allocation{};
+thread_local bool measure_source_allocations{};
+thread_local std::size_t source_allocated{};
+}
 extern "C" void *__real__Znwm(std::size_t);
 extern "C" void *__wrap__Znwm(std::size_t bytes) {
     if(refuse_next_allocation) { refuse_next_allocation=false; throw std::bad_alloc(); }
+    if (measure_source_allocations && bytes>=4096) source_allocated+=bytes;
     return __real__Znwm(bytes);
 }
 #endif
@@ -171,6 +177,23 @@ void exercise(WGPUDevice device, WGPUQueue queue) {
         assert(!standard.encode_ordered(enc,nullptr,0,passes));
         assert(standard.encode(enc,pass,nullptr,0,{})); // default scissor still clears normally
     });
+#if defined(AT1_MOTION_TEST_WRAP_NEW)
+    {
+        // The immutable GPU vertex stream is not also a third CPU copy of
+        // the position data. CPU retains 16 B clip + 24 B shading per vertex.
+        std::vector<gpu::Vertex> large;
+        for (unsigned i=0;i<1000;++i) quad(large,16,18,36,48,0.4f);
+        auto part=parts.back();
+        part.identity.first=0;
+        part.identity.count=large.size();
+        gpu::ScenePlayback snapshots(device,end);
+        measure_source_allocations=true;
+        const auto ticket=snapshots.publish({1,1,0,layout,std::span(&part,1),large});
+        measure_source_allocations=false;
+        std::cout<<"CPU snapshot of "<<large.size()<<" vertices: "<<source_allocated<<" B"<<std::endl;
+        assert(ticket && source_allocated==large.size()*40);
+    }
+#endif
     gpu::ScenePlayback::SourceTicket left, right;
     const std::weak_ptr<const gpu::ImageMaterial> retained_material=foreground;
     {
@@ -270,6 +293,20 @@ void exercise(WGPUDevice device, WGPUQueue queue) {
             assert(discarded->record(p,enc,layout,pass));
         });
         assert(result[35*width+52]==blue && result[35*width+40]==green);
+
+        playback.reset();
+        auto new_uv=vertices(48);
+        new_uv.back().u=0.375f;
+        auto invalid_uv=new_uv;
+        invalid_uv.back().u=std::numeric_limits<float>::quiet_NaN();
+        assert(playback.publish({1,1,0,layout,parts,vertices(16)}));
+        assert(!playback.publish({2,1,end,layout,parts,invalid_uv}));
+        const auto changed_uv=playback.publish({2,1,end,layout,parts,new_uv});
+        assert(changed_uv);
+        pixels_at(record([&](auto enc) {
+            assert(!playback.record_intermediate(deadline(5),p,enc,layout,pass));
+            assert(changed_uv->record(p,enc,layout,pass)); // changing UV only cuts interpolation
+        }),48);
 
         playback.reset();
         auto distant=vertices(48);

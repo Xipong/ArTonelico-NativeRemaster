@@ -69,9 +69,12 @@ std::optional<Pass> ScenePlayback::AuthoredState::pass_for(const EffectRenderer 
 
 ScenePlayback::Source::Source(const NativePose &input)
     : tick_(input.tick), continuity_(input.continuity), time_ns_(input.time_ns), target_(input.target) {
-    if (!input.vertices.empty()) vertices_.assign(input.vertices.begin(), input.vertices.end());
-    points_.reserve(vertices_.size());
-    for (const auto &v : vertices_) points_.push_back({v.x, v.y, v.z, v.w});
+    points_.reserve(input.vertices.size());
+    shading_.reserve(input.vertices.size());
+    for (const auto &v : input.vertices) {
+        points_.push_back({v.x, v.y, v.z, v.w});
+        shading_.push_back({v.u, v.v, v.r, v.g, v.b, v.a});
+    }
     identities_.reserve(input.parts.size());
     draws_.reserve(input.parts.size());
     materials_.reserve(input.parts.size());
@@ -97,15 +100,13 @@ bool ScenePlayback::Source::same_shading(const Source &other) const noexcept {
     return bool(authored_)==bool(other.authored_) && (!authored_ || authored_->matches(*other.authored_)) &&
         std::ranges::equal(draws_, other.draws_, [](const Draw &a, const Draw &b) {
         return a.material == b.material && a.paint == b.paint && a.policy == b.policy;
-    }) && std::ranges::equal(vertices_, other.vertices_, [](const Vertex &a, const Vertex &b) {
-        return a.u == b.u && a.v == b.v && a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
-    });
+    }) && std::ranges::equal(shading_,other.shading_);
 }
 
 bool ScenePlayback::Source::record(const Painter &painter, WGPUCommandEncoder encoder,
                                    PoseTarget target, const Pass &pass) const {
     return !authored_ && accepts(target_, target, pass) &&
-           painter.encode(encoder, pass, buffer_, static_cast<std::uint32_t>(vertices_.size()), draws_);
+           painter.encode(encoder, pass, buffer_, static_cast<std::uint32_t>(points_.size()), draws_);
 }
 
 bool ScenePlayback::Source::record(const EffectRenderer &renderer, WGPUCommandEncoder encoder,
@@ -114,7 +115,7 @@ bool ScenePlayback::Source::record(const EffectRenderer &renderer, WGPUCommandEn
     const auto pass=authored_->pass_for(renderer,scene,target);
     const auto *painter=renderer.painter_on(authored_->device);
     return pass && painter && accepts(target_,target,*pass) &&
-           painter->encode(encoder,*pass,buffer_,static_cast<std::uint32_t>(vertices_.size()),draws_);
+           painter->encode(encoder,*pass,buffer_,static_cast<std::uint32_t>(points_.size()),draws_);
 }
 
 ScenePlayback::ScenePlayback(WGPUDevice device, std::int64_t playout_delay_ns)
@@ -151,12 +152,12 @@ ScenePlayback::SourceTicket ScenePlayback::publish(const NativePose &input, std:
     if (!std::ranges::all_of(input.parts, [](const PosePart &part) {
         return part.material && part.material->supports(part.paint) && part.policy.valid();
     })) return {};
+    if (!std::ranges::all_of(input.vertices,finite_shading)) return {};
     auto source = std::shared_ptr<Source>(new Source(input));
     source->authored_=std::move(authored);
-    if (!scene_motion::valid_pose(source->pose()) ||
-        !std::ranges::all_of(source->vertices_, finite_shading)) return {};
-    if (!source->vertices_.empty()) {
-        source->buffer_ = upload_vertices(device_, source->vertices_);
+    if (!scene_motion::valid_pose(source->pose())) return {};
+    if (!input.vertices.empty()) {
+        source->buffer_ = upload_vertices(device_, input.vertices);
         if (!source->buffer_) return {};
     }
 
@@ -255,7 +256,7 @@ bool ScenePlayback::record_sample(scene_motion::Sample sample, const Painter &pa
                                   WGPUCommandEncoder encoder, PoseTarget target, const Pass &pass) const {
     return encoder && painter.supports_interpolation() && accepts(current_->target_,target,pass) &&
         painter.encode_interpolated(encoder,pass,previous_->buffer_,current_->buffer_,
-            static_cast<std::uint32_t>(current_->vertices_.size()),sample.alpha(),current_->draws_);
+            static_cast<std::uint32_t>(current_->points_.size()),sample.alpha(),current_->draws_);
 }
 
 HeldSceneTarget::HeldSceneTarget(PoseTarget layout, std::uint64_t generation, WGPUTexture color,

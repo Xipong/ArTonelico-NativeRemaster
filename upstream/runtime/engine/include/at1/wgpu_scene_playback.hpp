@@ -85,8 +85,10 @@ public:
         std::uint64_t tick_, continuity_;
         std::int64_t time_ns_;
         PoseTarget target_;
-        std::vector<Vertex> vertices_;
+        // Only the two CPU comparisons survive upload; the interleaved
+        // rendering stream is retained by WGPU, not copied on the CPU.
         std::vector<scene_motion::Point> points_;
+        std::vector<std::array<float,6>> shading_; // UV + RGBA, exact comparison
         std::vector<scene_motion::Draw> identities_;
         std::vector<std::shared_ptr<const ImageMaterial>> materials_;
         std::vector<Draw> draws_;
