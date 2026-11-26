@@ -179,7 +179,7 @@ bool equal_guest(std::uint32_t p,std::span<const std::uint8_t> b){
     // words instead of repeating guest address decoding for each font byte.
     return span(p,b.size()) && std::equal(b.begin(),b.end(),PS2_RAM+p);
 }
-constexpr std::uint16_t kKinsoku[] = {0x8141,0x8142,0x8166,0x8168,0x816a,0x816c,0x816e,0x8170,0x8172,0x8174,0x8176,0x8178,0x817a,0x8148,0x8149};
+constexpr auto &kKinsoku=::at1::text_flow::stock_closing_pairs;
 auto story_alternate(std::span<const std::uint8_t> b,std::size_t p,unsigned version) {
     using at1_story_controls::AlternateFontToken;
     if(version!=3||b[p]!='#')return AlternateFontToken{};
@@ -533,14 +533,11 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
         auto advance=std::uint32_t(std::uint64_t(metric.advance)*cell_width/24);
         auto ink=std::uint32_t((std::uint64_t(metric.ink_right)*cell_width+23)/24);
         require(advance>0,"proportional quantized advance is zero");
-        const bool space=pair==ascii_pair(0)||pair==0x8140;
         const auto ch=owned<0?char32_t{}:glyph_scalar(owned);
-        const bool close=std::find(std::begin(kKinsoku),std::end(kKinsoku),pair)!=std::end(kKinsoku) ||
-            (ch && std::u32string_view(U",.!?:;%)]}>").find(ch)!=std::u32string_view::npos);
-        constexpr std::uint16_t openings[]={0x8165,0x8167,0x8169,0x816b,0x816d,0x816f,0x8171,0x8173,0x8175,0x8177,0x8179};
-        const bool open=std::find(std::begin(openings),std::end(openings),pair)!=std::end(openings) ||
-            (ch && std::u32string_view(U"([{<").find(ch)!=std::u32string_view::npos);
-        measured.push_back({std::uint32_t(i),2,advance,ink,1,1,true,space,false,space,close,open});++ordinary;i+=2;
+        auto glyph=::at1::text_flow::glyph(std::uint32_t(i),std::uint16_t(pair),ch,advance,ink);
+        // The virtual ASCII blank is part of the original story grammar.
+        if(pair==ascii_pair(0))glyph.space=glyph.break_after=true;
+        measured.push_back(glyph);++ordinary;i+=2;
     }
     ::at1::text_flow::Layout planned;
     const auto error=::at1::text_flow::plan(b,measured,std::uint32_t(width),planned);

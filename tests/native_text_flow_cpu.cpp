@@ -71,5 +71,45 @@ int main() {
     // Ink-bearing spaces cannot be hidden by trimming their advance.
     word.back().ink=8;
     assert(flow::plan(trailing,word,24,out)==flow::Error::none && out.lines==2 && out.advances.back()==8);
+    // Stock envelope: exact final-cell fit, closing punctuation overhang,
+    // explicit CR, refusal of a compound control and invalid half-pair.
+    const Bytes jp{0x82,0xa0,0x82,0xa2,0x81,0x42,0x82,0xa4,0};
+    assert(flow::stock_plain_rows(jp,2)==2);
+    assert(flow::stock_plain_rows(Bytes{0x82,0xa0,0x82,0xa2,0},2)==1);
+    assert(flow::stock_plain_rows(Bytes{0x82,0xa0,'C','R',0x82,0xa2,0},2)==2);
+    assert(!flow::stock_plain_rows(Bytes{0x82,0xa0,'I','M','0','1',0},2));
+    assert(!flow::stock_plain_rows(Bytes{0x82,0},2));
+    assert(flow::glyph(0,0x8142,0,16,16).glue_left);
+    assert(flow::glyph(0,0xf040,U'«',16,16).glue_right);
+    assert(flow::glyph(0,0xf041,U'»',16,16).glue_left);
+    // A proportional description must use its measured pixel width rather
+    // than the old 8-character grid. Four words fit on two authored rows,
+    // without changing the line pitch or cutting a word.
+    Bytes desc;std::vector<flow::Token> desc_tokens;
+    for(char c:std::string("ABCD EFGH IJKL MNOP")) {
+        const bool blank=c==' ';auto at=unsigned(desc.size());desc.push_back(c);
+        desc_tokens.push_back({at,1,blank?32u:64u,blank?0u:64u,1,1,true,blank,false,blank});
+    }
+    desc.push_back(0);
+    flow::Fit fitted;
+    auto measure=[&](unsigned cell,flow::Layout &layout){
+        auto scaled=desc_tokens;
+        for(auto &token:scaled){token.advance=token.advance*cell/128;token.ink=token.ink*cell/128;}
+        return flow::plan(desc,scaled,576,layout);
+    };
+    assert(flow::fit_box({576,320,128,128,32},measure,fitted));
+    assert(fitted.cell_x==128 && fitted.cell_y==128 && fitted.gap==32 && fitted.layout.lines==2);
+    // Single-row overflow fits only at reduced size; the vertical rules do
+    // not move, and an impossible aperture leaves the accepted plan intact.
+    auto short_measure=[&](unsigned cell,flow::Layout &layout){
+        const Bytes b{'A','B','C','D',0};std::vector<flow::Token> ts;
+        for(unsigned i=0;i<4;++i)ts.push_back({i,1,cell,cell,1,1,true});
+        return flow::plan(b,ts,400,layout);
+    };
+    assert(flow::fit_box({400,160,128,128,32},short_measure,fitted));
+    assert(fitted.cell_x==96 && fitted.cell_y==96 && fitted.gap==64 && fitted.layout.lines==1);
+    const auto accepted=fitted;
+    assert(!flow::fit_box({400,159,128,128,32},short_measure,fitted));
+    assert(fitted.layout.bytes==accepted.layout.bytes && fitted.cell_x==accepted.cell_x);
     std::cout<<"PASS native text flow: exact words/controls, indexed metrics, atomic bounds\n";
 }
