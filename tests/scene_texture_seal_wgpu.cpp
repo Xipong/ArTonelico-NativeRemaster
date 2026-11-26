@@ -97,6 +97,42 @@ int seal_run() {
     need(!seal_buffer_copies && !seal_texture_copies,"native seal copied a full frame");
     seal_expect(first,red);
 
+    // A destination can refuse after the source has already been selected.
+    // It must not pin the selected bank or cause a later writer to detach.
+    hw::scene_reset(); hw::scene_extent(pw,ph,width,height);
+    seal_solid(0,0,width,height,0,red,true);
+    const auto preview=hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,1},true,true);
+    unsigned destination_attempts=0;
+    const auto refused_destination=hw::scene_seal_texture([](WGPUTextureView view,void *count) {
+        need(view!=nullptr,"destination did not receive the selected view");
+        ++*static_cast<unsigned *>(count);
+        return false;
+    }, &destination_attempts);
+    need(!refused_destination && destination_attempts==1 && preview.audit_bank,
+         "refused destination must leave a reversible source selection");
+    // Submit the ordinary packed fallback, then continue in the same bank.
+    auto packed=make_buffer(std::uint64_t(pitch)*ph,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
+    const auto before_buffer=seal_buffer_copies, before_texture=seal_texture_copies;
+    count_seal_work=true;
+    hw::scene_seal(packed,pitch);
+    seal_solid(0,0,width/2,height,200,blue);
+    auto continued=seal_selected(2);
+    seal_submit(); count_seal_work=false;
+    std::vector<unsigned> packed_pixels(std::size_t(pitch/4)*ph);
+    need(read_replay_buffer(packed,packed_pixels.size()*sizeof(unsigned),packed_pixels.data()),"packed fallback readback");
+    wgpuBufferRelease(packed);
+    for (unsigned y=0;y<ph;++y) for (unsigned x=0;x<pw;++x)
+        need((packed_pixels[y*pitch/4+x]&0xffffffu)==red,"packed fallback lost the pre-write color");
+    need(continued.generation==preview.audit_bank && seal_texture_copies==before_texture &&
+         seal_buffer_copies==before_buffer+1,"refused destination pinned color or duplicated the fallback seal");
+    const auto retained=seal_read(continued);
+    for (unsigned y=0;y<ph;++y) for (unsigned x=0;x<pw;++x)
+        need((retained[y*pitch/4+x]&0xffffffu)==(x<pw/2?blue:red),"packed fallback disturbed the next source");
+    hw::scene_reset(); hw::scene_extent(pw,ph,width,height);
+    seal_buffer_copies=seal_texture_copies=seal_color_allocations=0;
+    seal_solid(0,0,width,height,0,red,true);
+    first=seal_selected(1); seal_submit();
+
     // A partial write after selection must preserve the immutable source and
     // previous working color/depth, even before either source is presented.
     count_seal_work=true;
@@ -206,7 +242,7 @@ int seal_run() {
     need(read_replay_buffer(g_vram,sizeof packed_rgb,&packed_rgb) && (packed_rgb&0xffffffu)==green,
          "mirror refusal lost the canonical CT24 upload");
     std::cout<<"PASS immutable native color: no source copy; partial-write fork, depth, resize, delayed capture; 120 clears / "
-             <<warm_allocations<<" color allocations; queued sources, allocation refusal and deferred CT24 invalidation\n";
+             <<warm_allocations<<" color allocations; queued sources, refused destination, allocation refusal and deferred CT24 invalidation\n";
     return 0;
 }
 }

@@ -1630,11 +1630,25 @@ def test_portable_raw_reuse_rejects_identity_drift(tmp_path, monkeypatch, mutati
 
 
 def test_only_current_battle_flush_receipts_are_accepted():
-    hooks = {pc: 'unit_0001.cpp' for pc in ('001069D0', '001068C0', '00106A90', '00106320')}
+    hooks = {pc: 'unit_0001.cpp' for pc in
+             ('001069D0', '001068C0', '00106A90', '00106320', '00106A4C', '00106BAC')}
     hooks.update({'00118B58': 'unit_0006.cpp', '00116690': 'unit_0005.cpp', '00114A04': 'unit_0005.cpp'})
     current = {'format': 'at1-texture-label-unit-output-v2',
                'hooks': {**hooks, '00106BF4': 'unit_0001.cpp'}}
     assert module.valid_texture_label_hooks(current)
+    # The new empty-QWC source frontiers are mandatory too. Reject the prior
+    # eight-hook receipt, an omitted owner, a wrong unit and any extra hook;
+    # matching only a subset would hide drift in a freshly generated build.
+    legacy = {pc: unit for pc, unit in current['hooks'].items()
+              if pc not in ('00106A4C', '00106BAC')}
+    assert not module.valid_texture_label_hooks({**current, 'hooks': legacy})
+    for pc in current['hooks']:
+        missing = dict(current['hooks']); del missing[pc]
+        assert not module.valid_texture_label_hooks({**current, 'hooks': missing})
+        wrong_unit = {**current['hooks'], pc: 'unit_FFFF.cpp'}
+        assert not module.valid_texture_label_hooks({**current, 'hooks': wrong_unit})
+    assert not module.valid_texture_label_hooks({**current,
+        'hooks': {**current['hooks'], '00106B6C': 'unit_0001.cpp'}})
     for fmt, flush in [('at1-texture-label-unit-output-v1', '00106B6C'),
                        ('at1-texture-label-unit-output-v2', '00106B6C'),
                        ('unknown', '00106BF4')]:

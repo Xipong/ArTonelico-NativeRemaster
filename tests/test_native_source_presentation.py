@@ -23,6 +23,9 @@ class NativeSourcePresentation(unittest.TestCase):
             "void post_present() {",
         ))
         fixture = (ROOT / "tests/native_source_presentation.cpp").read_text()
+        queue = (ROOT / "upstream/runtime/runtime/src/gs/queue.cpp").read_text()
+        fixture = fixture.replace("/*PRODUCTION_SOURCE_GRAPHICS_SUBMISSION*/",
+                                  production_function(queue, "void source_graphics_submission() noexcept {"))
         wide = (ROOT / "native/at1_widescreen.cpp").read_text()
         fixture = fixture.replace("/*PRODUCTION_MOVIE_OBSERVATION*/", production_function(wide, "void Patch::movie_packet()"))
         with tempfile.TemporaryDirectory() as directory:
@@ -39,7 +42,7 @@ class NativeSourcePresentation(unittest.TestCase):
                 str(source), "-o", str(executable),
             ], check=True, timeout=90)
             for scenario in ("movie-scene", "disabled", "source-queue", "direct-present",
-                             "missing-frame", "frame-open-failure"):
+                             "missing-frame", "frame-open-failure", "empty-side-present", "empty-side-direct"):
                 with self.subTest(scenario=scenario):
                     subprocess.run([str(executable), scenario], check=True, timeout=15,
                                    env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})

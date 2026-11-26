@@ -83,6 +83,7 @@ bool configure_from_environment(std::span<const std::uint8_t> boot_elf, std::str
             // Names extend the same immutable UI pool before any guest allocation.
             if (!at1_name_text::configure(ui_package, boot_elf, mode, font, error)) return false;
         }
+        if (mode == Mode::present) at1_ui_text::set_dialogue_font(font);
         std::fprintf(stderr, "[at1-text] configured source-bound mode=%s proportional=%d font=%s; original EVD/VM remain unchanged\n",
                      mode_name.c_str(), font.proportional, font.face.c_str());
         return true;

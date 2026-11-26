@@ -247,7 +247,10 @@ struct Session {
         return true;
     }
 };
-thread_local std::unique_ptr<Session> label_session;
+std::unique_ptr<Session> &label_session(LabelFont role) {
+    thread_local std::unique_ptr<Session> menu, dialogue;
+    return role == LabelFont::translated_dialogue ? dialogue : menu;
+}
 #endif
 } // namespace
 
@@ -292,10 +295,11 @@ bool rasterize(char32_t c, const NativeFontConfig &font, Tile &out, std::string 
 #endif
 }
 
-bool prepare_label(const NativeFontConfig &font, std::string &error) {
+bool prepare_label(const NativeFontConfig &font, std::string &error, LabelFont role) {
     error.clear();
 #ifdef _WIN32
-    label_session.reset();
+    auto &session = label_session(role);
+    session.reset();
     try {
         if (font.file.empty()) { error = "private label face required"; return false; }
         std::wstring face;
@@ -307,32 +311,33 @@ bool prepare_label(const NativeFontConfig &font, std::string &error) {
         next->config.baseline *= 4;
         next->source = std::make_unique<SourceFile>();
         if (!next->source->open(next->config.file, error) || !next->initialize(face, error)) return false;
-        label_session = std::move(next);
+        session = std::move(next);
         return true;
     } catch (const std::exception &e) {
         error = e.what(); return false;
     }
 #else
-    (void)font;
+    (void)font; (void)role;
     error = "actual Windows GDI required"; return false;
 #endif
 }
 
 bool rasterize_label(char32_t c, LabelTile &out,
-                     std::string &error, NativeGlyphMetrics &metrics) {
+                     std::string &error, NativeGlyphMetrics &metrics, LabelFont role) {
     out.fill(0);
     error.clear();
 #ifdef _WIN32
-    if (!label_session || c < 0x20 || c > 0xffff || (c >= 0xd800 && c <= 0xdfff)) {
+    const auto &session = label_session(role);
+    if (!session || c < 0x20 || c > 0xffff || (c >= 0xd800 && c <= 0xdfff)) {
         error = "prepared private label face and BMP scalar required"; return false;
     }
     try {
-        return label_session->glyph<4>(c, out, error, &metrics, 4);
+        return session->glyph<4>(c, out, error, &metrics, 4);
     } catch (const std::exception &e) {
         error = e.what(); return false;
     }
 #else
-    (void)c; (void)metrics;
+    (void)c; (void)metrics; (void)role;
     error = "actual Windows GDI required"; return false;
 #endif
 }

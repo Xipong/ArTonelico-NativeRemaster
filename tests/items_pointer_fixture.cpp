@@ -100,6 +100,24 @@ int main(int argc,char **argv){try{
  fixture();draw();auto refuse=[&]{check(handle(event(rp::EventKind::primary_down)).kind==rp::ActionKind::none,"reject stale/foreign state");};
  st16(R,1);refuse();st16(R,0);st32(R+1032,2);refuse();st32(R+1032,1);
  st32(R+29432,1);refuse();st32(R+29432,0);st16(L+20416+2,104);refuse();
+ // Items and Recipe use the same source list writer: hidden highlights have
+ // subframe -1, the selected highlight has 0. A different subframe changes the
+ // type25 atlas record, so the old presented rows cannot authorize input.
+ for(int mode:{3,4}) {
+  fixture(mode);draw();const auto row=ld32(G)+(ld32(G+44)+1)*48;
+  check(static_cast<std::int16_t>(ld16(row+8))==-1,"retail hid the unselected Items highlight");
+  st16(row+8,3);
+  check(handle(event(rp::EventKind::move)).kind==rp::ActionKind::none,"changed Items subframe allowed stale focus");
+  check(!bridge.cancel_input(event(rp::EventKind::cancel),snapshot,bridge.binding(),ram(),{0x2c4ca8,R}),
+        "changed Items subframe allowed stale cancel");
+  fixture(mode);draw();handle(event(rp::EventKind::primary_down));auto click=handle(event(rp::EventKind::primary_up));
+  setter(click);mapping();st16(row+8,3);
+  check(read()==0,"changed Items subframe allowed stale confirm");
+  fixture(mode);draw();st8(G+2212,64);
+  check(handle(event(rp::EventKind::move)).kind==rp::ActionKind::none &&
+        !bridge.cancel_input(event(rp::EventKind::cancel),snapshot,bridge.binding(),ram(),{0x2c4ca8,R}),
+        "transient Items list retained settled input");
+ }
  fixture();draw();handle(event(rp::EventKind::primary_down));auto a=handle(event(rp::EventKind::primary_up));setter(a);check(read()==0,"confirm waits for original ID consumer");
  fixture();draw();handle(event(rp::EventKind::primary_down));a=handle(event(rp::EventKind::primary_up));setter(a);mapping();st16(R,1);check(read()==0,"nested Item use dialog cannot consume parent pulse");
  fixture();st16(L+21554,0);st8(SEL+1,1);draw();handle(event(rp::EventKind::primary_down));check(handle(event(rp::EventKind::primary_up)).kind==rp::ActionKind::none,"ineligible item cannot confirm");

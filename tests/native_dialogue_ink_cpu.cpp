@@ -18,8 +18,8 @@ void slow_st16(std::uint32_t,std::uint16_t) { throw std::runtime_error("MMIO st1
 void slow_st32(std::uint32_t,std::uint32_t) { throw std::runtime_error("MMIO st32"); }
 void slow_st64(std::uint32_t,std::uint64_t) { throw std::runtime_error("MMIO st64"); }
 namespace at1_text {
-char32_t translated_glyph_scalar(std::uint16_t) { return 0; }
-bool owns_dialogue_layout(std::uint32_t,std::uint32_t) { return false; }
+char32_t translated_glyph_scalar(std::uint16_t pair) { return pair==0x8446 ? U'Ё' : 0; }
+bool owns_dialogue_layout(std::uint32_t slot,std::uint32_t ptr) { return slot==0xc3fb98 && ptr==0x1740000; }
 }
 }
 
@@ -57,6 +57,17 @@ bool fine_cross(char32_t,ui::LabelGlyph &out) {
     out={tile,ui::high_ink_bounds(*tile),96,96};return true;
 }
 bool allocation_refusal(char32_t,ui::LabelGlyph &) { throw std::bad_alloc(); }
+unsigned menu_glyphs{}, translated_glyphs{};
+bool menu_face(char32_t c, ui::LabelGlyph &out) {
+    ++menu_glyphs;
+    check(c==U'ア' || c==U'イ',"translated character used the menu face");
+    return glyph(c,out);
+}
+bool selected_face(char32_t c, ui::LabelGlyph &out) {
+    ++translated_glyphs;
+    check(c==U'Ё',"original character used the Cyrillic face");
+    return fine_cross(c,out);
+}
 Cpu prepare() {
     std::fill_n(g_ram+frame,2240,0);std::fill_n(g_ram+slot,480,0);
     st16(slot,1);st32(text,source);st8(text+4,16);st8(text+31,255);
@@ -70,7 +81,7 @@ void record(unsigned index,unsigned x,unsigned y) {
     Cpu leaf{};leaf.r[6].w[0]=frame;leaf.r[5].w[0]=text;
     leaf.r[29].w[0]=frame-32;leaf.r[31].w[0]=0x13214c;
     for(unsigned at=0;at<16;at+=4) st32(frame+at,128);
-    st32(frame+16,(1728+x)*16);st32(frame+20,(1824+y)*16);st32(frame+36,source+index*2);
+    st32(frame+16,(1728+x)*16);st32(frame+20,(1824+y)*16);st32(frame+36,ld32(text)+index*2);
     check(labels::dialogue_glyph(leaf) && leaf.pc==0x13214c &&
           ld32(frame+labels::dialogue_count)==index+1,"admitted glyph did not retire into the journal");
 }
@@ -143,6 +154,31 @@ int main(int argc,char **argv) { try {
               captured.x==first.x && captured.y==first.y && captured.width==first.width &&
               captured.height==first.height && captured.rgba==first.rgba,
               "restored dialogue journal lost its glyphs, placement or continuation");
+    } else if(scenario=="selected-dialogue-profile") {
+        constexpr unsigned translated=0x1740000;
+        labels::set_dialogue_font(at1_text::NativeFontConfig{});
+        labels::label_font=menu_face;
+        labels::dialogue_font_override=selected_face;
+        check(labels::begin_dialogue(cpu,codec),"stock dialogue lost its existing face");
+        record(0,0,0);
+        check(labels::finish_dialogue(cpu,false,codec)==2 && translated_glyphs==0 && menu_glyphs==3,
+              "stock body switched to the Cyrillic profile");
+        const auto stock=captured.rgba;
+        cpu=prepare();st32(text,translated);st8(translated,0x84);st8(translated+1,0x46);
+        check(labels::begin_dialogue(cpu,codec),"bound translated dialogue did not use the selected face");
+        record(0,0,0);
+        check(labels::finish_dialogue(cpu,false,codec)==2 && translated_glyphs==2 && menu_glyphs==3 &&
+              captured.rgba!=stock,"dialogue drew the menu's outline instead of the selected profile");
+        // The selected face must not change the shape of any original glyph
+        // that shares a line with localized text; no glyphs were retired yet.
+        st8(translated,0x83);st8(translated+1,0x41);st8(translated+2,0x84);st8(translated+3,0x46);
+        st32(frame+2096,42);
+        check(!labels::begin_dialogue(cpu,codec) && ld32(frame+2096)==42 &&
+              translated_glyphs==2 && menu_glyphs==3,"mixed line did not preserve the guest glyph path");
+        st8(translated,0x84);st8(translated+1,0x46);st8(translated+2,0);
+        labels::dialogue_font_override=nullptr;
+        check(!labels::begin_dialogue(cpu,codec) && ld32(frame+2096)==42 && submitted==2,
+              "an unavailable selected face substituted the default or retired the stock path");
     } else if(scenario=="refused-receipt" || scenario=="allocation-refusal" ||
               scenario=="submit-allocation-refusal") {
         const bool allocation=scenario=="allocation-refusal";

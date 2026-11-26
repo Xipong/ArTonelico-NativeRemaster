@@ -348,6 +348,125 @@ void localization_aliases(const Path &root) {
     check(!c.stats().load && !c.stats().cachebytes && !lookup(f.b) && c.stats().bad_dds==1,
           "corrupt alias style warmed the pack or fell through to HD");
 }
+void payload_layers(const Path &root, bool background) {
+    using namespace std::chrono_literals;
+    Fixture f(root);
+    constexpr unsigned side=64;
+    constexpr std::size_t base=side*side;
+    const auto original=dds(0x31,side);
+    auto correction=original;
+    put(correction,12,32);put(correction,16,128);put(correction,84,0x33545844);
+    save(f.ru/(f.ka+".dds"),original);
+    save(f.fix/(f.kb+".dds"),correction);
+    save(f.hd/(f.kc+".dds"),original);
+    const auto digest=at1::model_resource::detail::sha256({correction.data()+128,base});
+    std::string hex;
+    for (auto byte:digest) {hex+="0123456789abcdef"[byte>>4];hex+="0123456789abcdef"[byte&15];}
+    const auto style="AT1STYLE1 "+f.kb+" 128 32 2 "+hex+" painted2d\n";
+    save(Path((f.fix/(f.kb+".dds")).string()+".at1style"),Bytes(style.begin(),style.end()));
+    // This fourth source has exactly the same bytes but invalid own metadata.
+    // A resident alias must never bypass its selected file's validation.
+    Source invalid{211};
+    Consumer keys(locate);keys.configure(f.hd.string());
+    const auto invalid_key=invalid.key(keys);
+    save(f.fix/(invalid_key+".dds"),original);
+    save(Path((f.fix/(invalid_key+".dds")).string()+".at1style"),Bytes{'b','a','d'});
+    for (bool warm:{false,true}) {
+        Consumer c(locate,base,base);
+        c.configure(f.hd.string(),f.ru.string(),f.fix.string(),
+                    background?Consumer::UserHdLoading::background:Consumer::UserHdLoading::immediate);
+        if (warm) c.prepare_localization();
+        const auto lookup=[&](const Source &source) {source.feed(c);return c.lookup(source.request);};
+        const auto a=lookup(f.a),b=lookup(f.b);
+        check(a && b,"full budget rejected a native-fix alias of localized bytes");
+        auto hd=lookup(f.c);
+        if (background) {
+            check(!hd,"optional HD did not retain frame-boundary publication");
+            const auto deadline=std::chrono::steady_clock::now()+3s;
+            while (!c.stats().streamed && std::chrono::steady_clock::now()<deadline) {
+                c.publish_ready();std::this_thread::sleep_for(1ms);
+            }
+            hd=lookup(f.c);
+        }
+        check(hd && a!=b && b!=hd && a!=hd && a->blocks.data()==b->blocks.data() &&
+              a->blocks.data()==hd->blocks.data(),"override layers did not share only immutable bytes");
+        check(a->key==f.ka && b->key==f.kb && hd->key==f.kc &&
+              a->source.layer==OverrideLayer::localization && b->source.layer==OverrideLayer::native_fix &&
+              hd->source.layer==OverrideLayer::user_hd && a->source.path==f.ru/(f.ka+".dds") &&
+              b->source.path==f.fix/(f.kb+".dds") && hd->source.path==f.hd/(f.kc+".dds") &&
+              a->width==64 && a->height==64 && b->width==128 && b->height==32 &&
+              a->format==3 && b->format==2 && hd->format==3 &&
+              a->art_profile==ArtProfile::original_filter && b->art_profile==ArtProfile::painted2d &&
+              hd->art_profile==ArtProfile::original_filter,"payload sharing changed selected metadata");
+        check(c.stats().load==3 && c.stats().cachebytes==base && !c.stats().evict && !c.stats().reject,
+              "same payload was charged repeatedly or displaced a live alias");
+        const auto reads=c.stats().dds_read_bytes;
+        c.reset();
+        check(!c.lookup(f.c.request) && lookup(f.a)==a && lookup(f.b)==b && lookup(f.c)==hd &&
+              c.stats().dds_read_bytes==reads,"reset broke alias lifetime or repeated file intake");
+        check(!lookup(invalid) && c.stats().bad_dds==1 && c.stats().cachebytes==base,
+              "payload alias bypassed selected style validation");
+        // Reconfiguration may drop the cache, but returned immutable images
+        // still own their bytes and keep independent interpretation.
+        c.configure({});
+        check(a->blocks==parse_dds(original).blocks && b->blocks==parse_dds(correction).blocks &&
+              decode_texel(*a,0,0)==decode_texel(parse_dds(original),0,0) &&
+              decode_texel(*b,0,0)==decode_texel(parse_dds(correction),0,0),
+              "cache retirement changed returned alias data or format");
+    }
+    const auto unchanged=[&](const Path &path,const Bytes &expected) {
+        std::ifstream input(path,std::ios::binary);
+        return Bytes(std::istreambuf_iterator<char>(input),{})==expected;
+    };
+    check(unchanged(f.ru/(f.ka+".dds"),original) && unchanged(f.fix/(f.kb+".dds"),correction) &&
+          unchanged(f.hd/(f.kc+".dds"),original),"runtime modified a source DDS");
+}
+void payload_eviction(const Path &root) {
+    Fixture f(root);
+    constexpr std::size_t base=16;
+    for (const auto &key:{f.ka,f.kb,f.kc}) save(f.hd/(key+".dds"),dds(0x51));
+    Source next{211};
+    Consumer keys(locate);keys.configure(f.hd.string());
+    const auto next_key=next.key(keys);
+    save(f.hd/(next_key+".dds"),dds(0x61));
+    Consumer c(locate,base);c.configure(f.hd.string());
+    const auto lookup=[&](const Source &source) {source.feed(c);return c.lookup(source.request);};
+    auto a=lookup(f.a),b=lookup(f.b),alias=lookup(f.c);
+    check(a && b && alias && c.stats().cachebytes==base && c.stats().load==3,
+          "demand aliases consumed separate cache budgets");
+    const std::weak_ptr<const Image> old_a=a,old_b=b,old_c=alias;
+    a.reset();alias.reset();
+    check(!lookup(next) && !c.stats().evict && c.stats().cachebytes==base &&
+          !old_a.expired() && !old_c.expired(),"a pinned alias allowed partial payload eviction");
+    const auto reads=c.stats().dds_read_bytes;
+    check(!lookup(next) && c.stats().dds_read_bytes==reads,"unchanged alias pressure repeated disk intake");
+    b.reset();
+    auto replacement=lookup(next);
+    check(replacement && replacement->blocks[0]==0x61 && c.stats().cachebytes==base &&
+          c.stats().load==4 && c.stats().evict==3 && old_a.expired() && old_b.expired() && old_c.expired(),
+          "payload retirement did not release all logical aliases and charge the bytes once");
+    replacement.reset();save(f.hd/(f.ka+".dds"),dds(0x71));
+    const auto reloaded=lookup(f.a);
+    check(reloaded && reloaded->blocks[0]==0x71 && c.stats().cachebytes==base && c.stats().evict==4,
+          "retired payload index reused outdated bytes on reload");
+
+    // C was refused while X filled the cache. B subsequently brings in Y,
+    // then pins it: C must retry as Y's alias even though no free bytes exist.
+    save(f.hd/(f.kb+".dds"),dds(0x81));save(f.hd/(f.kc+".dds"),dds(0x81));
+    Consumer pending(locate,base);pending.configure(f.hd.string());
+    const auto get=[&](const Source &source) {source.feed(pending);return pending.lookup(source.request);};
+    auto x=get(f.a);
+    check(x && !get(f.c),"waiting alias fixture did not encounter real pin pressure");
+    x.reset();
+    const auto y=get(f.b),retry=get(f.c);
+    check(y && retry && y->blocks.data()==retry->blocks.data() && pending.stats().cachebytes==base &&
+          pending.stats().load==3 && pending.stats().evict==1,
+          "new resident bytes did not unblock a previously refused alias");
+    check(!get(next),"different payload bypassed the shared group's live pins");
+    const auto blocked_reads=pending.stats().dds_read_bytes;
+    check(get(f.c)==retry && !get(next) && pending.stats().dds_read_bytes==blocked_reads,
+          "unchanged payload membership repeatedly retried an unrelated refused file");
+}
 void background(const Path &root) {
     using namespace std::chrono_literals;
     const auto loading=Consumer::UserHdLoading::background;
@@ -957,6 +1076,9 @@ int main(int argc,char **argv) {
         if (mode=="precedence") precedence(root);
         else if (mode=="localization-startup") localization_startup(root);
         else if (mode=="localization-aliases") localization_aliases(root);
+        else if (mode=="payload-layers") payload_layers(root,false);
+        else if (mode=="payload-background") payload_layers(root,true);
+        else if (mode=="payload-eviction") payload_eviction(root);
         else if (mode=="background") background(root);
         else if (mode=="background-pressure") background_pressure(root);
         else if (mode=="corrupt") corrupt(root);

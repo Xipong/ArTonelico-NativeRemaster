@@ -139,9 +139,15 @@ int main(int argc,char **argv) {try {
   check(static_cast<std::int16_t>(ld16(row+8))==-1,"retail hid the unselected highlight");
   st16(row+8,3);
   check(handle(event(rp::EventKind::move)).kind==rp::ActionKind::none,"changed recipe subframe allowed stale focus");
+  check(!bridge.cancel_input(event(rp::EventKind::cancel),snapshot,bridge.binding(),ram(),{0x3132e8,R}),
+        "changed recipe subframe allowed stale cancel");
   fixture(mode);draw();handle(event(rp::EventKind::primary_down));auto click=handle(event(rp::EventKind::primary_up));
   setter(click);mapping();st16(row+8,3);
   check(read()==0,"changed recipe subframe allowed stale confirm");
+  fixture(mode);draw();st8(G+2212,64);
+  check(handle(event(rp::EventKind::move)).kind==rp::ActionKind::none &&
+        !bridge.cancel_input(event(rp::EventKind::cancel),snapshot,bridge.binding(),ram(),{0x3132e8,R}),
+        "transient recipe list retained settled input");
  }
  fixture();draw();st32(G+2228,0xffffffff);refusal(event(rp::EventKind::move));
  fixture();draw();st32(G+2144,1);refusal(event(rp::EventKind::move));

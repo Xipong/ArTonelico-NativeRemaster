@@ -9327,16 +9327,17 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
         bool texture = hold && prior.texture_generation && g_scene_texture.group;
         if (!hold && !movie && !ordered && !g_bench.configured && !g_midpoint_repeat_enabled) {
             hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-            auto owned = hw::scene_seal_texture();
+            WGPUBindGroup group = nullptr;
+            auto owned = hw::scene_seal_texture([](WGPUTextureView view, void *out) {
+                auto &result = *static_cast<WGPUBindGroup *>(out);
+                result = make_blit_group(g_scratch,0,WGPU_WHOLE_SIZE,view);
+                return result != nullptr;
+            }, &group);
             if (owned) {
-                // Per-source bind groups use the renderer's normal error policy.
-                // The packed route remains available if no CPU lease was made.
-                if (auto group = make_blit_group(g_scratch,0,WGPU_WHOLE_SIZE,owned.view)) {
-                    retire_scene_texture();
-                    g_scene_texture = {std::move(owned),group};
-                    texture = true;
-                }
-            }
+                retire_scene_texture();
+                g_scene_texture = {std::move(owned),group};
+                texture = true;
+            } else if (group) wgpuBindGroupRelease(group);
         }
         if (!texture && !hold && bytes > g_scene_capacity) {
             if (g_scene_group) wgpuBindGroupRelease(g_scene_group);
@@ -9399,6 +9400,12 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
         const char *reason = sealed ? (movie_hold ? "exact wide bank before FMV flip" : classic_hold ? "unchanged native 4:3 bank" : movie ? "certified native FMV" : ordered ? "ordered native 4:3" : scene.reason) : movie ? "native FMV seal unavailable" : movie_waiting ? "FMV scanout bank not certified" : !same_projection ? "source projection changed" : !fits ? "PC target exceeds limits" :
                              !scene.width ? scene.reason : "PC seal resources unavailable";
         audit_scene(source_frame, sealed, non_movie_source || (movie_hold && sealed), blit, reason, scene.detail, rect);
+        const char *owner = !sealed ? "gs" : movie_hold ? "fmv-hold" : classic_hold ? "classic-hold" :
+                            movie ? "fmv" : ordered ? "classic-copy" : g_picture.texture_scene ? "texture" : "packed";
+        std::fprintf(stderr, "[at1-scene-bank] frame=%llu owner=%s fbp=%x fbw=%u psm=%02x candidate=%llu triangles=%u rgba8=%u sprites=%u canvases=%u\n",
+                     static_cast<unsigned long long>(source_frame), owner, src.fbp, src.fbw, src.psm,
+                     static_cast<unsigned long long>(scene.audit_bank), scene.triangles,
+                     scene.rgba8_draws, scene.sprites, scene.canvases);
         if (sealed && scene.ct16_effects)
             std::fprintf(stderr, "[at1-scene-ct16] frame=%llu draws=%u\n",
                          static_cast<unsigned long long>(source_frame), scene.ct16_effects);

@@ -124,21 +124,24 @@ void dispatch_linear(int kind,unsigned,unsigned){assert(kind==kCopyRead || kind=
     # Run the exact production full-clear test and post-admission bookkeeping.
     # GPU pipelines/resources and draw acceptance are NOT modeled here.
     batch=scope(cpp,'void scene_batch(')
+    full_surface=batch.index('        const bool full_surface =')
     overwrite=batch.index('        const bool overwrite = full_clear(r, s, l);')
     geometry=batch.index('        auto dx =',overwrite)
     accounting=batch.index('        if (overwrite) {',geometry)
     end=batch.index('        rgba8_draws +=',accounting)
     prefix+='''using namespace live;
+'''+scope(cpp,'bool scene_full_x_scissor(')+'''
 struct Look{unsigned ztest=0,mask=7;};
 float f(std::uint32_t v){return std::bit_cast<float>(v);}
 void account(const std::uint32_t *r,const std::uint32_t *s,Look l={}) {
- struct {unsigned fpsm=1;} b;
+ struct {unsigned fpsm=1; TitleLayer title_layer=TitleLayer::none;} b;
+ const bool feedback=false, bank_copy=false;
  const bool triangle=(r[1]&3u)==0;
  unsigned rgba8_draws=0, ct16_effects=0;
  [[maybe_unused]] bool color_initialized=false;
  // This fixture does not supply an authenticated whole-image descriptor.
  const auto title_direct=[](const std::uint32_t *,const std::uint32_t *){return false;};
-'''+scope(batch,'const auto full_clear =')+';\n'+batch[overwrite:geometry]+batch[accounting:end]+'''(void)rgba8_draws; (void)ct16_effects;
+'''+scope(batch,'const auto full_clear =')+';\n'+batch[full_surface:geometry]+batch[accounting:end]+'''(void)rgba8_draws; (void)ct16_effects;
 }
 '''
     return prefix
