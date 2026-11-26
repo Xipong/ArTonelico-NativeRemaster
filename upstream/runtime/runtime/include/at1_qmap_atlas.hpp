@@ -1,4 +1,6 @@
 #pragma once
+
+#include "at1_qmap_material.hpp"
 #include "at1_atlas_dma.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
@@ -144,24 +146,15 @@ struct Capture {
     std::uint32_t display, bank;
 };
 
-inline unsigned material_extent(std::uint64_t tex0, unsigned kind) noexcept {
-    const auto psm = unsigned(tex0 >> 20) & 63u;
-    const auto tw = unsigned(tex0 >> 26) & 15u;
-    const auto th = unsigned(tex0 >> 30) & 15u;
-    if ((tex0 >> 51) != (1u << 10) || ((tex0 >> 34) & 7u) != 1u || tw != th) return 0;
-    // CT32 CSM1, CSA0/CLD1 and MODULATE with texture alpha. The admitted
-    // Type 51 can select either high-byte nibble; type 50 uses T8/T8H.
-    if (kind == 51 ? (psm != 0x24u && psm != 0x2cu) || tw != 8u :
-        kind != 50 ||
-        (psm == 0x13u ? tw != 7u : psm != 0x1bu || (tw != 7u && tw != 8u))) return 0;
-    const unsigned extent = 1u << tw;
-    if (((tex0 >> 14) & 63u) != extent / 64u) return 0;
-    const unsigned texture = tex0 & 0x3fffu, palette = (tex0 >> 37) & 0x3fffu;
-    const unsigned texture_blocks = extent * extent * (psm == 0x13u ? 1u : 4u) / 256u;
-    const unsigned palette_blocks = kind == 51 ? 1u : 4u;
-    if (texture + texture_blocks > 0x4000u || palette + palette_blocks > 0x4000u ||
-        (texture + texture_blocks > palette && palette + palette_blocks > texture)) return 0;
-    return extent;
+inline ::at1::qmap_material::Texture material_extent(std::uint64_t tex0, unsigned kind) noexcept {
+    const auto psm=unsigned(tex0>>20)&63u;
+    if ((tex0>>51)!=(1u<<10) || ((tex0>>34)&7u)!=1u) return {};
+    // CT32 CSM1, CSA0/CLD1 and MODULATE with texture alpha. Preserve
+    // distinct source writer layouts for type 50 vs the packed UV type 51.
+    if (kind==51 ? (psm!=0x24u && psm!=0x2cu) :
+        kind!=50 || (psm!=0x13u && psm!=0x1bu)) return {};
+    const auto extent=::at1::qmap_material::texture_view(psm,(tex0>>14)&63u,(tex0>>26)&15u,(tex0>>30)&15u);
+    return extent.disjoint_vram(tex0&0x3fffu,(tex0>>37)&0x3fffu) ? extent : ::at1::qmap_material::Texture{};
 }
 
 inline std::optional<Capture> capture(const Cpu &c, bool wide16x9) noexcept {
@@ -223,7 +216,7 @@ inline std::optional<Capture> capture(const Cpu &c, bool wide16x9) noexcept {
         // shifts it back. Keep the already clamped pre-rejection Z.
         if (point.x16 > 65535 || point.y16 > 65535 || point.z > 0xffffff ||
             word<std::int32_t>(ram+at+12) <= 0 || u < 0 || v < 0 ||
-            u > int(extent) || v > int(extent) ||
+            u > int(extent.width) || v > int(extent.height) ||
             point.u16 != unsigned(u)*16 || point.v16 != unsigned(v)*16) return {};
         xmin = std::min(xmin,point.x16);
         xmax = std::max(xmax,point.x16);
