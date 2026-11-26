@@ -907,7 +907,7 @@ struct Scene {
     std::uint64_t last_classic_title = 0;
     std::uint64_t last_classic_gameplay = 0;
     bool title_open = false, classic_title = false, title_fresh = false, title_unshown = false;
-    bool classic_overwrite = false, classic_raster_source = false;
+    bool classic_overwrite = false, classic_raster_source = false, wide_clear = false;
     bool classic_scanout = false;
     bool scanning_current = false;
     bool wide_scanout = false;
@@ -937,11 +937,11 @@ struct DeferredScene {
     bool awaiting_source = false; // ordered bank switch preceded the next source token
     bool classic_title = false, title_fresh = false, title_unshown = false;
     bool classic_gameplay = false, classic_overwrite = false;
-    bool prepared_color = false;
+    bool prepared_color = false, wide_clear = false;
     bool owned() const { return boundary || awaiting_source; }
     void invalidate() {
         boundary = 0;
-        awaiting_source = classic_title = title_fresh = title_unshown = classic_gameplay = classic_overwrite = prepared_color = false;
+        awaiting_source = classic_title = title_fresh = title_unshown = classic_gameplay = classic_overwrite = prepared_color = wide_clear = false;
     }
 } SD, SD2;
 auto retained_scenes() { return std::array{&SD, &SD2}; }
@@ -1421,7 +1421,7 @@ void scene_refuse(const char *reason) {
     scene_portrait_discard(PortraitDiscard::Current); // separately owned pictures survive a current-target refusal
     SC.valid = false;
     SC.title_open = SC.classic_title = SC.title_fresh = SC.title_unshown = false;
-    SC.classic_overwrite = false;
+    SC.classic_overwrite = SC.wide_clear = false;
     SC.reason = reason;
 }
 
@@ -2344,6 +2344,7 @@ static void scene_retain_work(bool reusable, bool awaiting_source = false, bool 
     slot->classic_gameplay = classic_gameplay;
     slot->classic_overwrite = SC.classic_raster_source && SC.classic_overwrite;
     slot->prepared_color = SC.prepared_color();
+    slot->wide_clear = SC.wide_clear;
 }
 
 void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h, bool widescreen) {
@@ -2385,7 +2386,11 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
                 SC.selection = nullptr;
                 return;
             }
-            if (scene_has_content()) scene_retain_work(reusable, false, working_classic_bank && SC.triangles);
+            // A solid clear can be presented or retained as known color, but
+            // is not detail evidence that the *other*, still-working bank is
+            // finished. Leave it out of the handoff decision above.
+            if (scene_has_content() || (SC.wide_scanout && SC.wide_clear))
+                scene_retain_work(reusable, false, working_classic_bank && SC.triangles);
         }
     }
     scene_reset_work();
@@ -2970,6 +2975,19 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
     return {x0, y0, width, height, SC.logical_w, SC.logical_h, SC.widescreen,x,y};
 }
 
+// Tests that reject every fragment, or mask both attachments, do not
+// require a native material. The canonical owner still processes registers,
+// texture residency, CLUT and command order as usual.
+static bool scene_no_attachment_write(const std::uint32_t *s) {
+    const auto flags=s[0], modes=s[7];
+    if (s[3] > 1) return false;
+    if ((flags & 128u) && s[3] == 1) return true; // CT24 DATE
+    if ((flags & 512u) && !(modes & (3u << 8))) return true; // ZTST NEVER
+    if ((flags & 64u) && !(modes & 7u) && !(modes & (3u << 4))) return true; // ATST NEVER + KEEP
+    const auto mask=s[3] ? 0xffffffu : ~0u;
+    return (flags & (512u | 32u)) != 512u && (s[4] & mask) == mask;
+}
+
 void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                  std::span<const std::uint32_t> arena) {
     using namespace live;
@@ -3021,6 +3039,14 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         const auto h = arena.subspan(hd_table + r[0]*hd_words, hd_words);
         return h[7] == 0x204u && scene_replacement_payload(h, hd_table);
     };
+    const bool ordinary = !b.fringe && b.portraits.empty() && b.party.empty() &&
+        b.title_layer == TitleLayer::none;
+    if (ordinary && (!table_fits || mipmapped)) {
+        bool has_writer=false;
+        for (std::uint32_t i=0; i<b.prim_count && !has_writer; ++i)
+            has_writer=!scene_no_attachment_write(setup(b.prims+i*kPrimWords));
+        if (!has_writer) return;
+    }
     const auto full_clear = [&](const std::uint32_t *r, const std::uint32_t *s, const Look &l) {
         return (r[1] & 3u) == 1 && (!(s[0] & (2u | 4u | 8u | 64u)) || title_direct(r,s)) && l.ztest == 0 &&
                !(s[7] & (2u << 28)) && l.mask == (b.fpsm ? 7u : 15u) && !(s[10] & 65535u) && !(s[11] & 65535u) &&
@@ -3055,7 +3081,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             const bool gameplay_flip = classic_flip && SC.last_classic_gameplay && SC.triangles;
             const bool raster_flip = classic_flip && SC.classic_raster_source && SC.classic_overwrite;
             if ((SC.widescreen || title_flip || gameplay_flip || raster_flip) && SC.gen &&
-                (SC.triangles || SC.sprites || SC.canvases || raster_flip || SC.prepared_color()) &&
+                (SC.triangles || SC.sprites || SC.canvases || raster_flip || SC.prepared_color() || SC.wide_clear) &&
                 visible && table_fits && first < b.prim_count &&
                 !(SC.color_pages & (writes | scene_pages(b.fbp,b.fbw,b.fpsm,view))).any()) {
                 scene_retain_work(true, true, gameplay_flip);
@@ -3068,17 +3094,18 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         }
     }
     if (!visible) return;
-    // These admission failures apply to a whole batch. A batch that only
-    // clips away on the current bank requires neither palette/texture
-    // lookup nor any draw there; don't discard an already valid picture.
+    // An empty *native* scissor is not a proof against canonical aliases.
+    // Keep cross-bank writer invalidation above this existing same-bank check.
     if (same && (!table_fits || mipmapped)) {
         bool any_samples=false;
         for (std::uint32_t i=0;i<b.prim_count && !any_samples;++i) {
             std::uint32_t sc[4];
-            physical_scissor(setup(b.prims+i*kPrimWords),sc);
+            const auto *s=setup(b.prims+i*kPrimWords);
+            if (ordinary && scene_no_attachment_write(s)) continue;
+            physical_scissor(s,sc);
             any_samples=sc[2] && sc[3];
         }
-        if (!any_samples) { SC.feedback_apron={}; return; }
+        if (!any_samples) { SC.feedback_apron = {}; return; }
     }
     if (!table_fits) { scene_refuse("replacement table bounds"); return; }
     if (!same) {
@@ -3092,7 +3119,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         SC.triangles = SC.rgba8_draws = SC.sprites = SC.canvases = SC.ct16_effects = 0;
         SC.non_movie_source = false;
         SC.title_open = SC.classic_title = SC.title_fresh = SC.title_unshown = false;
-        SC.classic_overwrite = false;
+        SC.classic_overwrite = SC.wide_clear = false;
         SC.boundary = 0;
         // The new bank may still be in flight when scanout claims the other
         // color. Its working depth must survive that boundary if it does.
@@ -3164,6 +3191,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         SC.culprit[0] = r[1]; SC.culprit[1] = s[0]; SC.culprit[2] = s[7];
         SC.culprit[3] = s[12]; SC.culprit[4] = s[14]; SC.culprit[5] = b.prim_count;
         Look l = classify(s, decodable_of(s));
+        if (!l.ok && ordinary && scene_no_attachment_write(s)) { SC.feedback_apron = {}; continue; }
         if (!l.ok) return fail(l.why);
         if (l.skip) { SC.feedback_apron = {}; continue; }
         std::span<const std::uint32_t> rgba8;
@@ -3412,7 +3440,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                 bound == scene_fringe_position(fringe->candidate.current) && preflight_fringe(b,bounds,fringe_look);
         }
         // Every full overwrite retires prior detail evidence. The opening
-        // clear itself is a sprite, but a clear-only frame is not a PC scene.
+        // clear itself is a sprite, but only an exact solid overwrite can
+        // independently qualify a classified wide scene with no other draws.
         if (overwrite && b.title_layer == TitleLayer::none)
             SC.title_open = SC.classic_title = SC.title_fresh = SC.title_unshown = false;
         if (overwrite) {
@@ -3420,6 +3449,10 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             // The untextured full overwrite is the bank's seed, not its
             // sprite count, asset address or a tag guessed from 4:3 DAR.
             SC.classic_overwrite = !(s[0] & 2u) && SC.classic_bank(SC.fbp,SC.fbw,SC.fpsm);
+            // Certify actual recorded solid color, not a background texture,
+            // a planned clear that got refused, or merely the 16:9 setting.
+            SC.wide_clear = SC.widescreen && full_surface && !(s[0] & 2u) &&
+                b.title_layer == TitleLayer::none;
             SC.triangles = SC.sprites = SC.canvases = SC.rgba8_draws = SC.ct16_effects = 0;
             rgba8_draws = ct16_effects = 0;
             SC.sprites += title_direct(r,s);
@@ -3534,6 +3567,7 @@ ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool au
     const bool matches = layout && d.fbp == SC.fbp && d.fbw == SC.fbw;
     non_movie_source = non_movie_source && d.source_frame != 0;
     const bool reusable = SC.widescreen && non_movie_source && layout;
+    const bool can_show_wide_clear = reusable && !d.movie_observed;
     const bool title_activity = (SC.valid && SC.title_fresh) || (SD.owned() && SD.title_fresh) || (SD2.owned() && SD2.title_fresh);
     const bool classic_layout = !SC.widescreen && !d.movie_observed && layout && d.fbw == 10 && d.psm == 1 &&
         (d.fbp == 0 || d.fbp == 0x1180) && d.source_frame > SC.last_classic_title;
@@ -3588,14 +3622,14 @@ ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool au
         if ((!SC.widescreen || non_movie_source) && layout && scene->gen && scene->boundary && d.source_frame >= scene->boundary &&
             (title || triangle_bank || raster_bank || (reusable && scene->non_movie_source) || d.source_frame - scene->boundary == 1) &&
             d.fbp == scene->fbp && d.fbw == scene->fbw &&
-            (scene->triangles || raster_bank || prepared_color || ((title || (non_movie_source && scene->non_movie_source)) && (scene->sprites || scene->canvases))) &&
+            (scene->triangles || raster_bank || prepared_color || (can_show_wide_clear && scene->wide_clear) || ((title || (non_movie_source && scene->non_movie_source)) && (scene->sprites || scene->canvases))) &&
             (!deferred || deferred->boundary < scene->boundary)) deferred = scene;
     }
     // Without an explicit source classification the sprite-only default
     // stays closed. Both 4:3 admissions require the actual selected bank.
     const bool current_prepared_color = reusable && SC.prepared_color();
     const bool current = (!SC.widescreen || non_movie_source) && SC.valid &&
-        (SC.triangles || (raster && SC.classic_overwrite) || current_prepared_color ||
+        (SC.triangles || (raster && SC.classic_overwrite) || current_prepared_color || (can_show_wide_clear && SC.wide_clear) ||
                          ((non_movie_source || (classic && SC.classic_title && (title_activity || SC.title_unshown))) &&
                          (SC.sprites || SC.canvases))) && matches;
     if (current) SC.title_unshown = false;
@@ -3616,6 +3650,9 @@ ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool au
     static unsigned budget = 8, window_budget = 96;
     const bool ready = SC.selection != nullptr;
     const auto why = [&] {
+        if (can_show_wide_clear && (current ? SC.wide_clear && !(SC.triangles || SC.sprites || SC.canvases) :
+            deferred && deferred->wide_clear && !(deferred->triangles || deferred->sprites || deferred->canvases)))
+            return current ? "native wide clear" : "native wide clear bank handoff";
         if (current ? current_prepared_color : deferred && deferred->prepared_color)
             return current ? "prepared color current" : "prepared color bank handoff";
         if (classic && (current ? SC.classic_title : deferred && deferred->classic_title))
@@ -3653,6 +3690,7 @@ ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool au
 #endif
     if (audit) {
         picture.reason = why();
+        picture.audit_bank = ready ? SC.selection->id : 0;
         if (!ready) std::copy_n(SC.culprit, 6, picture.detail);
         picture.ct16_effects = current ? SC.ct16_effects : deferred ? deferred->ct16_effects : 0u;
     }
@@ -3710,7 +3748,7 @@ void scene_seal(WGPUBuffer pixels, std::uint32_t pitch_bytes) {
     op.x = pitch_bytes;
 }
 
-SceneTexture scene_seal_texture() try {
+SceneTexture scene_seal_texture(SceneTextureDestination destination, void *context) try {
     using namespace live;
     auto *selected = SC.selection;
     if (!selected || !selected->color_view || !selected->color) return {};
@@ -3727,6 +3765,7 @@ SceneTexture scene_seal_texture() try {
     // No partially published party/portrait seal if the tape cannot grow.
     LV.ops.reserve(LV.ops.size()+1);
     LV.sealed_colors.reserve(LV.sealed_colors.size()+1);
+    if (destination && !destination(selected->color_view, context)) return {};
     scene_seal(nullptr,0);
     LV.ops.back().texture_seal = true;
     LV.sealed_colors.push_back(owner);
