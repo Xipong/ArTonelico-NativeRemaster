@@ -96,7 +96,18 @@ int main(){try{
                 check(ps2::gs::queue::render_messages.size()==1 && ps2::gs::queue::render_messages.front().bytes==wire);
             }
         }
-        flush();check_original();check(side_events.size()==count);
+        // The render owner should reuse the validated GIF bytes and decode
+        // only the bounded batch needed at each tag, not allocate every quad.
+        if(mode) {
+            allocation_failure::watched_size=count*sizeof(atlas::SideQuad);
+            allocation_failure::watched_calls=0;
+        }
+        flush();
+        if(mode) {
+            allocation_failure::watched_size=0;
+            check(allocation_failure::watched_calls==0);
+        }
+        check_original();check(side_events.size()==count);
         check(side_batches.size()==(count+atlas::side_batch_size-1)/atlas::side_batch_size);
         for(unsigned i=0;i<count;++i)check(side_events[i]==SideEvent{i+1,rgba(i+1),32,1});
         const auto held_after=held_state();const auto scan_after=scan_state(ps2::gif::g_scan[3]);
@@ -157,6 +168,19 @@ int main(){try{
         fresh_sides(mode);write_side_stream(0);stage_sides(0,32,33);submit_sides(0);
         atlas::reset_epoch();flush();check_original();check(side_events.empty());
     }
+    // A queue is byte storage, not an aligned array of C++ objects.
+    fresh_sides(0);
+    {
+        auto m=side_message();
+        atlas::WireBuffer storage;
+        const auto wire=atlas::encode(m,storage);
+        check(!wire.empty());
+        std::vector<std::uint8_t> odd(wire.size()+1);
+        std::memcpy(odd.data()+1,wire.data(),wire.size());
+        ps2::gif::render_atlas_queued(odd.data()+1,m.qwc,unsigned(wire.size()));
+        check_original();check(side_batches==std::vector<std::size_t>{16,1});
+        for(unsigned i=0;i<17;++i)check(side_events.at(i)==SideEvent{i+1,rgba(i+1),32,1});
+    }
     // No complete original prefix means there is nothing bounded to replay.
     for(unsigned qwc:{0u,side_qwc,513u}) {
         fresh_sides(0);const auto *data=reinterpret_cast<const std::uint8_t*>(side_stream.data());
@@ -194,20 +218,15 @@ int main(){try{
         atlas::sides::discard();stage_sides(0,32,17);submit_sides(0);
         check(side_events.size()==17 && ps2::gs::writes.size()==4);
     }
-    // Failed seal, encode and decode allocations all preserve the original tape.
+    // Failed seal and encode allocations preserve the original tape.
     for(unsigned mode=0;mode<3;++mode) {
         fresh_sides(mode);write_side_stream(0);stage_sides(0,32,33);
         allocation_failure::after=0;submit_sides(0);check(allocation_failure::after==-1);
         flush();check_original();check(side_events.empty() && !atlas::sides::armed());
     }
-    for(unsigned mode=1;mode<3;++mode)for(unsigned fail=0;fail<2;++fail) {
+    for(unsigned mode=1;mode<3;++mode) {
         fresh_sides(mode);auto m=side_message();
-        if(fail==0) { allocation_failure::after=0;ps2::gif::transfer_atlas(m); }
-        else {
-            ps2::gif::transfer_atlas(m);
-            if(mode==2)drain(true); // The render owner performs the typed decode.
-            allocation_failure::after=0;
-        }
+        allocation_failure::after=0;ps2::gif::transfer_atlas(m);
         flush();check(allocation_failure::after==-1);check_original();check(side_events.empty());
     }
     // Normal RAM atlas claims share the wire format and remain value-owned.
