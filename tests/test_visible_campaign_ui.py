@@ -92,6 +92,44 @@ def test_visible_source_copies_have_their_own_translations(authored):
         assert authored['targets'][key(offset)]['parts'] == [short]
 
 
+def test_battle_skill_description_and_hp_label_source_rows(authored, retail):
+    expected = {
+        0x8a3600: ('高速で剣を振り下ろし、衝撃波で対象に物理＋風属性の中ダメージ。',
+                   'Резко опускает меч. Ударная волна наносит цели средний физический урон и урон ветром.'),
+        0x84e7a8: ('消費ＨＰ', 'Расход HP'),
+    }
+    data, _, _ = retail
+    for offset, (original, translated) in expected.items():
+        source = original.encode('cp932') + b'\0'
+        row = authored['targets'][key(offset)]
+        assert data[offset:offset+len(source)] == source
+        assert row['source_sha256'] == hashlib.sha256(source).hexdigest()
+        assert row['parts'] == [translated]
+    selected = {**authored, 'targets': {key(off): authored['targets'][key(off)] for off in expected}}
+    payload, report = ui.compile_package(data, campaign.ui_catalog(data, selected))
+    assert report['count'] == len(expected)
+    pairs = ui.font_pairs(data)
+    cursor = 44
+    for _ in expected:
+        off, ns, nt, flags = ui.ROW.unpack_from(payload, cursor)
+        cursor += ui.ROW.size
+        source, target = payload[cursor:cursor+ns], payload[cursor+ns:cursor+ns+nt]
+        cursor += ns+nt
+        assert not flags and source == expected[off][0].encode('cp932')+b'\0'
+        assert target == ui.lower(expected[off][1], pairs)
+    assert cursor == len(payload)
+    import re
+    runtime = (PROJECT/'native/at1_ui_text.cpp').read_text(encoding='utf-8')
+    roster = runtime.split('skill_description_offsets[]={', 1)[1].split('};', 1)[0]
+    offsets = [int(value,16) for value in re.findall(r'0x[0-9a-f]+',roster)]
+    assert len(offsets)==35 and offsets==sorted(set(offsets))
+    assert 0x8a3600 in offsets and 0x8a35f0 not in offsets
+    for off in offsets:
+        row=authored['targets'][key(off)]
+        end=data.index(b'\0',off,off+4096)
+        assert row['source_sha256']==hashlib.sha256(data[off:end+1]).hexdigest()
+
+
 def test_retail_producers_and_package_keep_exact_sources_and_back_icon(authored, retail):
     data, segments, read = retail
     selected = {**authored, 'targets': {key(off): authored['targets'][key(off)] for off in VISIBLE}}

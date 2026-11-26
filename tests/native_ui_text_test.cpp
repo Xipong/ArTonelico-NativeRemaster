@@ -1228,6 +1228,71 @@ int main(int argc,char **argv) {try {
         st8(object_address+4,1);check(!ui::direct_flow_box(body,object_address),"foreign centered style admitted");
         std::cout<<"DIRECT_UI_FLOW measure_draw=PASS source_envelope=PASS scratch_retirement=PASS\n";
     }
+    // Exact Impulse source from the authenticated ELF, full canonical RU
+    // translation and an oversized edit at the same nine-column widget.
+    {
+        check(ui::skill_description_offset(0x8a3600) && !ui::skill_description_offset(0x8a35f0),
+              "skill description roster must exclude its title");
+        const auto retail=ui::address(0x8a3600,63);
+        const Bytes original(g_ram+retail,g_ram+retail+63);
+        check(original.back()==0 && ui::flow::stock_plain_rows(original,9)==4,"retail Impulse source envelope");
+        const auto add=[&](unsigned source,unsigned target,std::u32string_view text) {
+            ui::Target t;t.source=source;t.pointer=target;t.original=original;t.skill_description=true;
+            for(char32_t ch:text) {
+                const auto pair=translated_glyph_cp932(ch);
+                t.ordinary.push_back(unsigned(t.target.size()));
+                t.target.insert(t.target.end(),{std::uint8_t(pair>>8),std::uint8_t(pair)});
+            }
+            t.target.push_back(0);
+            std::copy(t.original.begin(),t.original.end(),g_ram+source);
+            std::copy(t.target.begin(),t.target.end(),g_ram+target);
+            const auto index=ui::state.static_sources.size();
+            ui::state.targets.insert(ui::state.targets.begin()+index,std::move(t));
+            ui::state.static_sources.emplace_back(source,index);
+            std::sort(ui::state.static_sources.begin(),ui::state.static_sources.end());
+            return index;
+        };
+        const auto first=add(0x1751000,0x1771000,U"Резко опускает меч. Ударная волна наносит цели средний физический урон и урон ветром.");
+        std::u32string excessive;
+        for(unsigned i=0;i<36;++i)excessive+=U"Слово ";
+        const auto second=add(0x1752000,0x1772000,excessive);
+        ui::state.flow_cache.clear();ui::state.skill_flow_profiles.clear();
+        const auto measure=[&](std::size_t row) {
+            const auto &entry=ui::state.targets[row];
+            fresh(c,entry.source,9);st8(object_address+31,255);st16(object_address+28,48);
+            const auto before=ui::stats.measurements;
+            c.r[4].w[0]=object_address;call_native(c,0x132af0);
+            check(ui::stats.measurements==before+1 && ld16(object_address+48)>0 && ld16(object_address+48)<=4 &&
+                  ld32(object_address)==entry.source && ld16(object_address+22)==352 && ld16(object_address+24)==352 &&
+                  ld16(object_address+28)==48 && ld8(object_address+30)==9 && ui::state.scopes.empty(),
+                  "skill role lost localized measure or original geometry");
+            const auto &plan=ui::state.flow_cache.at({unsigned(row),9*352,4*400,352,352,48,1});
+            check(bool(plan) && plan->cell_y==352 && plan->gap==48,"skill role changed vertical pitch");
+            return plan;
+        };
+        const auto overflow=measure(second);
+        const auto impulse=measure(first);
+        check(overflow->excerpt && !impulse->excerpt && overflow->cell_x==impulse->cell_x &&
+              ui::state.skill_flow_profiles.size()==1,"skill family did not retain one profile/full Impulse");
+        Bytes unwrapped;
+        for(std::size_t at=0;at+1<impulse->layout.bytes.size();at+=2)
+            if(impulse->layout.bytes[at]!='C' || impulse->layout.bytes[at+1]!='R')
+                unwrapped.insert(unwrapped.end(),impulse->layout.bytes.begin()+at,impulse->layout.bytes.begin()+at+2);
+        unwrapped.push_back(0);
+        check(unwrapped==ui::state.targets[first].target,"Impulse lost translated content");
+        const auto pair=translated_glyph_cp932(U'…');
+        const auto &bytes=overflow->layout.bytes;
+        check(bytes.size()>=3 && bytes[bytes.size()-3]==std::uint8_t(pair>>8) &&
+              bytes[bytes.size()-2]==std::uint8_t(pair),"unfittable edit lacks visible excerpt mark");
+        const auto &entry=ui::state.targets[first];
+        prepare_cache(entry);c.r[4].w[0]=packet_context;c.r[5].w[0]=object_address;
+        const auto before=ui::stats.draws;
+        call_native(c,0x13233c);
+        check(ui::stats.draws==before+1 && ld32(packet_context)>packets &&
+              ld32(object_address)==entry.source && ld16(object_address+22)==352 &&
+              ld16(object_address+24)==352 && ui::state.scopes.empty(),"skill role draw diverged from measure");
+        std::cout<<"SKILL_DESCRIPTION_FLOW real_source=PASS full_russian=PASS common_profile=PASS marked_excerpt=PASS\n";
+    }
     ui::report();std::cout<<"PASS admitted=264 measured="<<measured<<" drawn_cache_hit="<<drawn<<" packet_bytes="<<draw_packets<<" menu_labels=14 name_selector=8 IM_measure=6; controlled font/cache/heap, NOT game/GDI/GS\n";
 #endif
 #endif

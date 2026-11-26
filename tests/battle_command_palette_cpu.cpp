@@ -19,6 +19,21 @@ int main(int argc,char **argv) {
    body+=p==0x80785151u;rim+=p==0x58ffffffu;
   }
   assert(body>0&&rim>0);
+  const auto face=std::find_if(state.faces.begin(),state.faces.end(),[](const auto &f){return f.em==24;});
+  assert(face!=state.faces.end());
+  int raw_width=0,raw_top=100000,raw_bottom=-100000;
+  for(char32_t ch:l.text)if(ch!=U' ') {
+   const auto *g=glyph(*face,ch);assert(g);
+   raw_width+=int(g->width)+3;
+   raw_top=std::min(raw_top,g->y);raw_bottom=std::max(raw_bottom,g->y+int(g->height));
+  }
+  raw_width-=3;
+  int left=int(source.width*4),right=-1,top=int(source.height*4),bottom=-1;
+  for(int y=0;y<int(source.height*4);++y)for(int x=0;x<int(source.width*4);++x)
+   if(source.rgba[std::size_t(y)*source.width*4+x]>>24){left=std::min(left,x);right=std::max(right,x);top=std::min(top,y);bottom=std::max(bottom,y);}
+  assert(right-left+1<=(raw_width*int(at1::battle_commands::ink_width_percent)+99)/100+2*at1::battle_commands::outline_dense);
+  assert(bottom-top+1<=raw_bottom-raw_top+2*at1::battle_commands::outline_dense);
+  assert(at1::battle_commands::ink_width_percent<100 && at1::battle_commands::outline_dense<11);
   for(auto p:battle.commands[i].prepared.rgba)if(p>>24) {
    assert((p&255)==(p>>8&255));assert((p>>16&255)>=(p&255));
   }

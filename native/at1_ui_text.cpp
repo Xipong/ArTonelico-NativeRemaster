@@ -60,8 +60,21 @@ struct Target {
     std::vector<std::uint32_t> ordinary;std::vector<std::string> controls;
     std::uint64_t generation{};unsigned format{};bool external{},live=true,seen{},copy_refusal_logged{};
     unsigned help_page=~0u;
-    bool help_source{};
+    bool help_source{},skill_description{},flow_refusal_logged{};
 };
+// Exact file offsets of the 35 description rows of the five physical-skill
+// families in the authenticated retail catalogue. Titles and all other
+// sources are excluded. Role membership is data, not per-word geometry.
+constexpr unsigned skill_description_offsets[]={
+    0x8a3568,0x8a35b0,0x8a3600,0x8a3650,0x8a36b0,0x8a3700,0x8a3758,
+    0x8a37b8,0x8a3808,0x8a3850,0x8a38a8,0x8a3900,0x8a3958,0x8a3998,
+    0x8a39d8,0x8a3a30,0x8a3a88,0x8a3ad8,0x8a3b30,0x8a3b98,0x8a3bf8,
+    0x8a3c50,0x8a3ca8,0x8a3cf8,0x8a3d50,0x8a3da8,0x8a3e00,0x8a3e50,
+    0x8a3e98,0x8a3ed0,0x8a3f18,0x8a3f58,0x8a3fb0,0x8a4008,0x8a4058
+};
+bool skill_description_offset(unsigned offset) {
+    return std::binary_search(std::begin(skill_description_offsets),std::end(skill_description_offsets),offset);
+}
 struct HelpPage {
     ::at1::text_flow::Layout layout;
     std::uint32_t blob_offset{},pointer{};
@@ -113,7 +126,8 @@ struct State {
     std::vector<std::pair<std::uint16_t,at1_text::NativeGlyphMetrics>> metrics;
     std::vector<HelpPage> help_pages;
     unsigned flow_offset{};
-    std::map<std::array<unsigned,6>,std::shared_ptr<const flow::Fit>> flow_cache;
+    std::map<std::array<unsigned,7>,std::shared_ptr<const flow::Fit>> flow_cache;
+    std::map<std::array<unsigned,4>,unsigned> skill_flow_profiles;
     std::vector<Scope> scopes;
     std::array<CopyBinding,copy_count> copies{};std::uint64_t copy_generation{};
     RecipeMessage recipe,heading;
@@ -602,27 +616,33 @@ constexpr unsigned width=252*16, height=314*16;
 // Same ordinary-glyph adapter for all plain measured UI runs. Preserve
 // authored CR and every pair, reserve the last complete glyph quad, and
 // leave inline images, alternate fonts and other controls to their owners.
-flow::Error plain_plan(const Target &t,unsigned cell,unsigned width,flow::Layout &out,
-                       bool reserve_cell=false) {
+std::optional<std::vector<flow::Token>> plain_tokens(const Target &t,unsigned cell,
+                                                    bool reserve_cell=false) {
     std::vector<flow::Token> tokens;
     for(std::size_t at=0;at+1<t.target.size();) {
         if(t.target[at]=='C' && t.target[at+1]=='R') {
             tokens.push_back({unsigned(at),2,0,0,0,0,false,false,true});at+=2;continue;
         }
-        if(t.target[at]<128 || at+2>=t.target.size())return flow::Error::input;
+        if(t.target[at]<128 || at+2>=t.target.size())return {};
         const auto pair=std::uint16_t(t.target[at]*256u+t.target[at+1]);
         const auto ch=scalar(pair);
         const auto m=glyph_metric(pair);
-        if(ch && m==state.metrics.end())return flow::Error::input;
+        if(ch && m==state.metrics.end())return {};
         const unsigned advance=m==state.metrics.end()?cell:unsigned(m->second.advance)*cell/24;
-        if(!advance)return flow::Error::input;
+        if(!advance)return {};
         const bool space=ch==U' ' || pair==0x8140;
         const unsigned ink=space?0u:reserve_cell || m==state.metrics.end()?cell:
             unsigned((std::uint64_t(m->second.ink_right)*cell+23)/24);
         tokens.push_back(flow::glyph(unsigned(at),pair,ch,advance,ink));
         at+=2;
     }
-    return flow::plan(t.target,tokens,width,out);
+    return tokens;
+}
+
+flow::Error plain_plan(const Target &t,unsigned cell,unsigned width,flow::Layout &out,
+                       bool reserve_cell=false) {
+    const auto tokens=plain_tokens(t,cell,reserve_cell);
+    return tokens?flow::plan(t.target,*tokens,width,out):flow::Error::input;
 }
 
 void prepare_help_pages(std::span<const std::uint8_t> elf) {
@@ -677,6 +697,15 @@ bool plain_help_owner(const Cpu &c,unsigned object) {
         ld32(object+8)==c.r[22].w[0]+24*16 && ld32(object+12)==c.r[30].w[0]+39*16;
 }
 
+// The recorded Skill panel is full-reveal, left-aligned, nine-column.
+// Keep this role scoped to its authenticated source rows and geometry.
+bool skill_panel(const Target &t,unsigned object) {
+    return t.skill_description && !t.external && ld8(object+30)==9 && ld8(object+31)==255;
+}
+bool plain_controls(const Target &t) {
+    return std::none_of(t.controls.begin(),t.controls.end(),[](const auto &tag){return tag!="CR";});
+}
+
 // A stock plain multiline text object supplies a conservative aperture:
 // nominal column width and the occupied source row envelope. No source
 // string IDs, screen-resolution constants or skill-specific fixes. Owners
@@ -685,25 +714,70 @@ bool plain_help_owner(const Cpu &c,unsigned object) {
 std::optional<flow::Box> direct_flow_box(const Target &t,unsigned o) {
     if(!state.proportional || !state.flow_offset || t.external || t.format || t.help_source ||
        (ld8(o+4)&15) || ld16(o+26) || ld16(o+174)!=100 || ld16(o+176)!=100 ||
-       std::any_of(t.controls.begin(),t.controls.end(),[](const auto &tag){return tag!="CR";}))
+       !plain_controls(t))
         return {};
     const unsigned d=ld16(o+22),h=ld16(o+24),gap=ld16(o+28),n=ld8(o+30);
     const auto rows=flow::stock_plain_rows(t.original,n);
-    if(d<16 || h<16 || n<2 || rows<2 || std::uint64_t(d)*n>640*16 ||
+    if(d<16 || h<16 || n<2 || rows<(skill_panel(t,o)?1u:2u) || std::uint64_t(d)*n>640*16 ||
        std::uint64_t(h+gap)*rows>448*16)return {};
     return flow::Box{d*n,(h+gap)*rows,d,h,gap};
 }
 
+// Derive one common condensed width from every installed member, without
+// enlarging any member's proved occupied-row envelope or changing height,
+// baseline or pitch. Cache by the widget's geometry, not selected text.
+unsigned skill_flow_width(const flow::Box &box,unsigned columns) {
+    const std::array<unsigned,4> key{box.cell_x,box.cell_y,box.gap,columns};
+    if(const auto it=state.skill_flow_profiles.find(key);it!=state.skill_flow_profiles.end())return it->second;
+    if(state.skill_flow_profiles.size()>=16)state.skill_flow_profiles.clear();
+    const auto score=[&](unsigned cell) {
+        unsigned complete=0;
+        for(const auto &member:state.targets) {
+            if(!member.live || member.external || member.format || !member.skill_description || !plain_controls(member))continue;
+            const auto rows=flow::stock_plain_rows(member.original,columns);
+            const auto height=std::uint64_t(rows)*(box.cell_y+box.gap);
+            if(!rows || height>448*16)continue;
+            flow::Fit fit;
+            const flow::Box candidate{box.width,unsigned(height),cell,box.cell_y,box.gap};
+            if(flow::fit_box(candidate,[&](unsigned d,flow::Layout &out){return plain_plan(member,d,box.width,out);},fit))
+                ++complete;
+        }
+        return complete;
+    };
+    const auto cell=flow::choose_role_width(box.cell_x,score);
+    state.skill_flow_profiles.emplace(key,cell);
+    return cell;
+}
+bool skill_excerpt(const Target &t,const flow::Box &box,flow::Fit &out) {
+    const auto tokens=plain_tokens(t,box.cell_x);
+    const auto pair=at1_text::translated_glyph_cp932(U'…');
+    const auto metric=glyph_metric(pair);
+    if(!tokens || !pair || metric==state.metrics.end())return false;
+    const std::array<std::uint8_t,2> bytes{std::uint8_t(pair>>8),std::uint8_t(pair)};
+    const auto mark=flow::glyph(0,pair,U'…',unsigned(metric->second.advance)*box.cell_x/24,
+        unsigned((std::uint64_t(metric->second.ink_right)*box.cell_x+23)/24));
+    flow::Layout layout;
+    if(!flow::description_excerpt(t.target,*tokens,box.width,box.height/(box.cell_y+box.gap),bytes,mark,layout))return false;
+    out={std::move(layout),box.cell_x,box.cell_y,box.gap,true};
+    return true;
+}
+
 bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope) {
     const auto o=scope.object;
-    const std::array<unsigned,6> key{unsigned(scope.target),box.width,box.height,box.cell_x,box.cell_y,box.gap};
+    const bool skill=skill_panel(t,o);
+    const std::array<unsigned,7> key{unsigned(scope.target),box.width,box.height,box.cell_x,box.cell_y,box.gap,unsigned(skill)};
     auto it=state.flow_cache.find(key);
     if(it==state.flow_cache.end()) {
         if(state.flow_cache.size()>=128)state.flow_cache.clear();
         flow::Fit fit;
+        auto profile=box;
+        if(skill)profile.cell_x=skill_flow_width(box,ld8(o+30));
         const auto measured=[&](unsigned cell,flow::Layout &layout){return plain_plan(t,cell,box.width,layout);};
         std::shared_ptr<const flow::Fit> result;
-        if(flow::fit_box(box,measured,fit))result=std::make_shared<const flow::Fit>(std::move(fit));
+        if(flow::fit_box(profile,measured,fit) || (skill && skill_excerpt(t,profile,fit))) {
+            if(fit.excerpt)std::fprintf(stderr,"[at1-ui] skill description %08x exceeds shared profile; bounded Russian excerpt\n",t.source);
+            result=std::make_shared<const flow::Fit>(std::move(fit));
+        }
         it=state.flow_cache.emplace(key,std::move(result)).first;
     }
     if(!it->second)return false;
@@ -1625,6 +1699,7 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
             auto off=u32(),ns=u32(),nt=u32(),flags=u32();
             require(offsets.insert(off).second && ns>0 && ns<=package_max_row_bytes && nt>0 && nt<=package_max_row_bytes,"UI row identity/bounds");
             Target t;t.source=address(off,ns);t.original=take(ns);t.target=take(nt);t.format=flags;
+            t.skill_description=skill_description_offset(off);
             const auto slots=t.source==pickup_plural?2u:t.source==pickup_single?1u:recipe_slots(t.source);
             require(slots?flags==slots:flags<=1,"UI unbound printf template slots");
             require(std::equal(t.original.begin(),t.original.end(),elf.begin()+off),"UI actual ELF C-string drift");
@@ -1677,7 +1752,7 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
         state.configured=true;return true;
     } catch(const std::exception &e) {
         error=e.what();state.configured=false;state.targets.clear();state.blob.clear();state.help_pages.clear();
-        state.static_sources.clear();state.static_blob_offsets.clear();state.flow_offset=0;state.flow_cache.clear();return false;
+        state.static_sources.clear();state.static_blob_offsets.clear();state.flow_offset=0;state.flow_cache.clear();state.skill_flow_profiles.clear();return false;
     }
 }
 bool configure(const std::filesystem::path &package,const std::filesystem::path &elf,
@@ -1764,7 +1839,14 @@ bool observe(Cpu &c,std::uint32_t pc) {
         scope.pointer=page.pointer;scope.help_page=t.help_page;scope.help_columns=ld8(o+30);
         for(unsigned at=0;at<scope.help_layout.size();++at)scope.help_layout[at]=ld8(o+48+at);
     }
-    if(box && !prepare_flow_scope(t,*box,scope)) {++stats.refusals;return false;}
+    if(box && !prepare_flow_scope(t,*box,scope)) {
+        if(!t.flow_refusal_logged) {
+            t.flow_refusal_logged=true;
+            std::fprintf(stderr,"[at1-ui] bounded flow refused source=%08x cols=%u width16=%u height16=%u cell16=%u/%u gap16=%u glyphs=%zu\n",
+                t.source,unsigned(ld8(o+30)),box->width,box->height,box->cell_x,box->cell_y,box->gap,t.ordinary.size());
+        }
+        ++stats.refusals;return false;
+    }
     if(pc==0x13233c && attack_caption_pass(c,o) && !fit_attack_caption(c,t,scope)) {++stats.refusals;return false;}
     state.scopes.push_back(scope);
     if(help)st8(o+30,255); // explicit derived CR owns every row boundary

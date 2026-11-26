@@ -1,4 +1,5 @@
 #include "../native/at1_text_flow.hpp"
+#include <array>
 #include <cassert>
 #include <iostream>
 #include <string>
@@ -112,5 +113,26 @@ int main() {
     assert(flow::fit_box({400,320,128,128,32},short_measure,fitted));
     assert(fitted.cell_x==128 && fitted.cell_y==128 && fitted.gap==32 && fitted.layout.lines==2);
     assert(!flow::fit_box({400,159,128,128,32},short_measure,fitted));
-    std::cout<<"PASS native text flow: exact words/controls, indexed metrics, atomic bounds\n";
+    assert(flow::choose_role_width(320,[](unsigned){return 4;})==320);
+    assert(flow::choose_role_width(320,[](unsigned d){return d<=272?3u:d<=304?2u:1u;})==272);
+    assert(flow::choose_role_width(320,[](unsigned d){return d<=240?4u:3u;})==240);
+    const Bytes body{'A','a','B','b',' ',' ', 'C','c','D','d',' ',' ', 'E','e','F','f',0};
+    std::vector<flow::Token> body_tokens;
+    for(unsigned i=0;i+1<body.size();i+=2) {
+        const bool blank=body[i]==' ';
+        body_tokens.push_back({i,2,blank?4u:10u,blank?0u:10u,1,1,true,blank,false,blank});
+    }
+    const std::array<std::uint8_t,2> ellipsis{0x81,0x63};
+    const flow::Token mark{0,2,8,8,1,1,true,false,false,false,true};
+    flow::Layout excerpt;
+    assert(flow::description_excerpt(body,body_tokens,30,2,ellipsis,mark,excerpt));
+    assert((excerpt.bytes==Bytes{'A','a','B','b',' ',' ','C','R','C','c','D','d',0x81,0x63,0}));
+    assert(excerpt.lines==2 && body.back()==0 && body.size()==17);
+    const auto prior=excerpt;
+    assert(!flow::description_excerpt(body,body_tokens,7,1,ellipsis,mark,excerpt));
+    assert(excerpt.bytes==prior.bytes);
+    auto invalid=body_tokens;invalid[1].metric=false;
+    assert(!flow::description_excerpt(body,invalid,30,2,ellipsis,mark,excerpt));
+    assert(flow::description_excerpt(body,body_tokens,30,3,ellipsis,mark,excerpt) && excerpt.lines==3);
+    std::cout<<"PASS native text flow: exact words/controls, indexed metrics, atomic bounds, shared role and marked excerpt\n";
 }

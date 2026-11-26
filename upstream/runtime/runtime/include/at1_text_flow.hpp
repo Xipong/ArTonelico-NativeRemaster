@@ -68,7 +68,7 @@ struct Layout {
 // count. Font size and line pitch belong to the widget's typography role,
 // not the contents of an individual string.
 struct Box { std::uint32_t width{},height{},cell_x{},cell_y{},gap{}; };
-struct Fit { Layout layout; std::uint32_t cell_x{},cell_y{},gap{}; };
+struct Fit { Layout layout; std::uint32_t cell_x{},cell_y{},gap{}; bool excerpt{}; };
 enum class Error { none, input, width, lines, glyphs, bytes };
 inline const char *message(Error error) noexcept {
     switch (error) {
@@ -201,6 +201,59 @@ inline Error plan(std::span<const std::uint8_t> source, std::span<const Token> t
     out = std::move(next);
     return Error::none;
 }
+// Choose one horizontal style for the entire static description family.
+// Equal coverage keeps the widest profile. An impossible outlier must not
+// shrink other entries without improving the number of complete runs.
+template<class Score>
+std::uint32_t choose_role_width(std::uint32_t authored,Score score) {
+    if(!authored || authored>65535)return 0;
+    auto best=authored;auto coverage=score(best);
+    for(unsigned percent:{95u,90u,85u,80u,75u}) {
+        const auto candidate=std::max(1u,(authored*percent+99u)/100u);
+        const auto count=score(candidate);
+        if(count>coverage){best=candidate;coverage=count;}
+    }
+    return best;
+}
+
+// Explicitly opt-in for full-reveal static descriptions only. The source
+// remains immutable; use the longest fitting complete word prefix and a
+// visible ellipsis. Never hide malformed tokens or alter stateful controls.
+inline bool description_excerpt(std::span<const std::uint8_t> source,
+                                std::span<const Token> tokens,std::uint32_t width,
+                                unsigned rows,std::span<const std::uint8_t> mark_bytes,
+                                Token mark,Layout &out) {
+    if(!rows || rows>20 || mark_bytes.size()!=2 || mark.size!=2 ||
+       !mark.metric || mark.operations!=1 || mark.columns!=1 || mark.space ||
+       mark.newline || !mark.advance || !mark.ink ||
+       std::any_of(tokens.begin(),tokens.end(),[](const Token &t) {
+           return !t.newline && (!t.metric || t.size!=2 || t.operations!=1 || t.columns!=1);
+       }))return false;
+    Layout complete;
+    const auto error=plan(source,tokens,width,complete);
+    if(error==Error::none && complete.lines<=rows){out=std::move(complete);return true;}
+    if(error==Error::input || error==Error::glyphs || error==Error::bytes)return false;
+    for(auto end=tokens.size();end>1;) {
+        --end;
+        if(!tokens[end].space && !tokens[end].newline)continue;
+        auto cut=end;
+        while(cut && (tokens[cut-1].space || tokens[cut-1].newline))--cut;
+        if(!cut || tokens[cut-1].glue_right)continue;
+        const auto bytes=tokens[cut-1].offset+tokens[cut-1].size;
+        if(bytes>=source.size() || bytes+mark_bytes.size()+1>4096)continue;
+        std::vector<std::uint8_t> prefix(source.begin(),source.begin()+bytes);
+        prefix.insert(prefix.end(),mark_bytes.begin(),mark_bytes.end());prefix.push_back(0);
+        std::vector<Token> measured(tokens.begin(),tokens.begin()+cut);
+        mark.offset=bytes;mark.glue_left=true;mark.break_after=false;
+        measured.push_back(mark);
+        Layout candidate;
+        if(plan(prefix,measured,width,candidate)==Error::none && candidate.lines<=rows) {
+            out=std::move(candidate);return true;
+        }
+    }
+    return false;
+}
+
 // The same authored font, baseline and pitch are used for every string in
 // the role. Refuse an overflowing run instead of shrinking just that run.
 template<class Measure>

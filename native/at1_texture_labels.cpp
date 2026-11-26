@@ -174,18 +174,31 @@ bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canva
             if (pen25>8192*25) return false;
         }
         if (placed.empty()) return false;
-        const int bw=right-left,bh=bottom-top,extra=int(std::ceil(bh*shear));
+        const int source_width=right-left,bh=bottom-top,extra=int(std::ceil(bh*shear));
+        constexpr auto command_percent=at1::battle_commands::ink_width_percent;
+        const int bw=style==CaptionStyle::command ? (source_width*int(command_percent)+99)/100 : source_width;
         const int w=bw+extra+32,h=bh+32, cw=l.width*4,ch=l.height*4;
         if (w+8*l.padding>cw || h+8*l.padding>ch) continue;
-        Mask body(std::size_t(bw)*bh),ink(std::size_t(w)*h);
+        Mask body(std::size_t(source_width)*bh),ink(std::size_t(w)*h);
         for (const auto &p:placed) for (unsigned y=0;y<p.g->height;++y) for (unsigned x=0;x<p.g->width;++x) {
-            auto &a=body[std::size_t(p.g->y-top+int(y))*bw+p.x-left+x];
+            auto &a=body[std::size_t(p.g->y-top+int(y))*source_width+p.x-left+x];
             a=std::max(a,p.g->alpha[std::size_t(y)*p.g->width+x]);
         }
         // Only menu titles use the original run-global italic effect. The
         // source battle labels have upright contours.
-        const auto sample=[&](int x,int y){return double(body[std::size_t(y)*bw+std::clamp(x,0,bw-1)]);};
+        const auto sample=[&](int x,int y){return double(body[std::size_t(y)*source_width+std::clamp(x,0,source_width-1)]);};
         for (int y=0;y<bh;++y) for (int x=0;x<bw+extra;++x) {
+            if(style==CaptionStyle::command) {
+                // Area coverage at one fixed aspect ratio; the final
+                // fractional sample sees transparent ink.
+                constexpr double step=100.0/command_percent;
+                const double x0=x*step,x1=(x+1)*step;
+                double a=0;
+                for(int sx=int(x0);sx<int(std::ceil(x1)) && sx<source_width;++sx)
+                    a+=sample(sx,y)*(std::min(x1,double(sx+1))-std::max(x0,double(sx)));
+                ink[std::size_t(y+16)*w+x+16]=std::uint8_t(std::clamp(std::lround(a/step),0l,255l));
+                continue;
+            }
             const double sx=x+shear*(y+.5)-extra;
             if (sx<-.5 || sx>=bw-.5) continue;
             const int ix=int(std::floor(sx)); const double f=sx-ix;
@@ -193,9 +206,9 @@ bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canva
             const double value=b+.5*f*(c-a+f*(2*a-5*b+4*c-d+f*(3*(b-c)+d-a)));
             ink[std::size_t(y+16)*w+x+16]=std::uint8_t(std::clamp(std::lround(value),0l,255l));
         }
-        // Eleven dense Rodin samples become about two logical pixels at
-        // the battle-command reduction. Retail has a broad white rim.
-        const int radius = style == CaptionStyle::command ? 11 : style == CaptionStyle::stat ? 8 : 4;
+        // Apply a thinner circular rim after condensing the ink; keep
+        // the common vertical bearing and original command palette.
+        const int radius = style == CaptionStyle::command ? at1::battle_commands::outline_dense : style == CaptionStyle::stat ? 8 : 4;
         const auto rim=dilate(ink,w,h,radius);
         const auto dark=style == CaptionStyle::menu ? dilate(ink,w,h,5) : Mask{};
         const auto shade=style == CaptionStyle::menu || style == CaptionStyle::heading ? shadow(rim,w,h) : Mask{};
