@@ -2541,15 +2541,19 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
         const bool size256 = s[13] == 4u && s[15] == (8u|8u<<8);
         const bool t8 = s[14] == 0x13u && size128;
         const bool t8h = s[14] == 0x1bu && (size128 || size256);
-        const bool t4hl = s[14] == 0x24u && size256;
+        const bool t4_high = (s[14] == 0x24u || s[14] == 0x2cu) && size256;
+        const unsigned alpha_fail=(s[7]>>4)&3u;
         constexpr unsigned flags = 2u|4u|8u|16u|64u|512u|2048u|8192u|16384u|32768u;
         // The open color/depth pair is authoritative, not the first source
         // record: either GS context may contain an unrelated offscreen draw.
         if (s[3] != 1u || s[6] != 0x3au ||
             !scene_attachment_for_buffers({s[1],s[2],s[3]},s[5],s[6]).generation ||
             s[0] != flags || s[4] ||
-            s[7] != (5u | 1u<<4 | 2u<<8 | 0x44u<<12 | 5u<<24) || s[8] != 64u || s[10] != (639u<<16) ||
-            s[11] != (447u<<16) || s[12] >= 16384 || !(t8 || t8h || t4hl) ||
+            // KEEP is a cutout: a failed alpha sample must affect neither
+            // color nor depth. FB_ONLY needs the original split passes.
+            alpha_fail>1 || (s[7]&~(3u<<4)) != (5u | 2u<<8 | 0x44u<<12 | 5u<<24) ||
+            s[8] != 64u || s[10] != (639u<<16) ||
+            s[11] != (447u<<16) || s[12] >= 16384 || !(t8 || t8h || t4_high) ||
             s[16] || s[17] || q.cbp >= 16384u) continue;
 
         // The high-lane formats can share CT24 color. Ordinary T8 and every
@@ -2558,7 +2562,7 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
         Rect texture, palette;
         const auto extent = size128 ? 127u : 255u;
         texture.add(0,0,extent,extent);
-        palette.add(0,0,t4hl ? 7u : 15u,t4hl ? 1u : 15u);
+        palette.add(0,0,t4_high ? 7u : 15u,t4_high ? 1u : 15u);
         const auto texture_pages = scene_pages(s[12],s[13],s[14],texture);
         if ((texture_pages & SC.depth_pages).any() || (t8 && (texture_pages & SC.color_pages).any()) ||
             (scene_pages(q.cbp,1,0,palette) & (SC.color_pages|SC.depth_pages)).any()) continue;
@@ -2594,7 +2598,8 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
         if (x0 >= x1 || y0 >= y1) continue;
 
         auto look = classify(s.data(),decodable_of(s.data()));
-        if (!look.ok || !look.blend || !look.zwrite || look.ztest != 1 || !look.two_pass) continue;
+        if (!look.ok || !look.blend || !look.zwrite || look.ztest != 1 ||
+            look.two_pass!=(alpha_fail==1)) continue;
         // A live CT32 palette can contain alpha > 0x80. Do not assume the
         // archive's alpha bound or clamp the native GS blend to UNORM factors.
         use_gs_source_over(look);
