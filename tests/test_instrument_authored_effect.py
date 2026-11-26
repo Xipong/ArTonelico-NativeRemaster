@@ -1,5 +1,6 @@
 """Exercise the exact pre-GIF instrumentation against the pinned retail AOT."""
 from copy import deepcopy
+from hashlib import sha256
 import os
 from pathlib import Path
 import shutil
@@ -9,7 +10,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
-from instrument_authored_effect_units import QUALIFICATION, RESULT, SCOPES, SITES, WAVE_UNITS, apply, plan
+from build_windows import authored_transition_units
+from instrument_authored_effect_units import MODE5_READ_ONLY, QUALIFICATION, RESULT, SCOPES, SITES, WAVE_UNITS, apply, plan
 
 
 def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_path):
@@ -19,7 +21,7 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     elf,generated=Path(elf),Path(generated)
     source=tmp_path/'predecessor'
     source.mkdir()
-    for name in sorted(set(SITES)|set(SCOPES)):
+    for name in sorted(set(SITES)|set(SCOPES)|{MODE5_READ_ONLY}):
         shutil.copyfile(generated/name,source/name)
     unrelated=source/'unit_00A0.cpp'
     unrelated.write_text('// unrelated producer must stay intact\n',encoding='ascii')
@@ -28,8 +30,10 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     dispatch.write_bytes(b'// independent predecessor observer\n'+dispatch.read_bytes())
     binding,files=plan(source,elf,profile=QUALIFICATION)
     assert set(binding['units'])==set(SITES)|set(SCOPES)
-    assert all(before!=after for name,(before,after) in files.items() if name!='unit_001E.cpp')
-    assert files['unit_001E.cpp'][0]==files['unit_001E.cpp'][1]
+    assert all(before!=after for before,after in files.values())
+    assert 'unit_001E.cpp' not in files
+    before = {name: sha256((source/name).read_bytes()).hexdigest() for name in {*files, MODE5_READ_ONLY}}
+    assert authored_transition_units(before, binding['units'])['unit_001E.cpp'] == before['unit_001E.cpp']
     output=tmp_path/'authored'
     apply(source,elf,output,binding,profile=QUALIFICATION)
     actual={name:(output/name).read_bytes() for name in files}
