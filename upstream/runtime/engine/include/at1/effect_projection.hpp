@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <vector>
+#include "../../../runtime/include/ps2/cpu.hpp" // value-only local arithmetic workspace
 
 namespace at1::effect_projection {
 
@@ -22,6 +23,7 @@ struct Corner {
 };
 struct Point {
     std::uint16_t x16{}, y16{}, z{}; // GS coordinate chart, Z16S, not clip space
+    bool operator==(const Point &) const = default;
 };
 struct Strip {
     std::array<Point, 2> diagonal; // 00, 11, with UV from the wave composer
@@ -35,8 +37,35 @@ using Words = std::array<std::uint32_t, 4>;
 struct LaneState {
     Words local, acc, divided, fixed;
     std::uint32_t q{}, mac{}, status{};
+    bool operator==(const LaneState &) const = default;
 };
 using StripState = std::array<LaneState,2>;
+struct Quad {
+    std::array<Point,4> corners{};
+    bool culled{};
+};
+struct QuadState {
+    std::array<LaneState,4> corners{};
+    unsigned completed{}; // original count=1 calls stop on the first clipped corner
+};
+
+// One immutable source matrix, validated once for an authored wave. The
+// arithmetic workspace is local to this value; it never aliases live guest
+// state. Every point overwrites the arithmetic inputs and status it reads,
+// so a rejected point cannot contaminate the next strip.
+class Projector {
+    ps2::Vu0Regs registers_{};
+    Projector() = default;
+public:
+    static std::optional<Projector> prepare(const Source &source) noexcept;
+    std::optional<Strip> project(const std::array<Corner,2> &diagonal,
+                                StripState *state=nullptr) noexcept;
+    // The rotated source author invokes its projector separately for each
+    // corner. This deliberately does not use the two-diagonal strip rule.
+    // Unsupported arithmetic refuses the result without publishing state.
+    std::optional<Quad> project_quad(const std::array<Corner,4> &corners,
+                                    QuadState *state=nullptr) noexcept;
+};
 struct ProjectionBatch {
     Matrix matrix{};
     std::vector<std::vector<StripState>> waves;

@@ -60,6 +60,22 @@ def build_workspace_tools():
     return sys.modules[name]
 
 
+def build_optimization_tools():
+    """Keep the optimization policy usable by absolute-path driver imports."""
+    script = Path(__file__).resolve().with_name('build_optimization.py')
+    name = '_at1_build_optimization_' + hashlib.sha256(str(script).encode()).hexdigest()[:12]
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, script)
+        helper = importlib.util.module_from_spec(spec)
+        sys.modules[name] = helper
+        try:
+            spec.loader.exec_module(helper)
+        except Exception:
+            sys.modules.pop(name, None)
+            raise
+    return sys.modules[name]
+
+
 def digest(path: Path) -> str:
     h = hashlib.sha256()
     with path.open('rb') as stream:
@@ -981,8 +997,8 @@ def game_inputs(generated: Path, runtime: Path, original_source: dict | None = N
 
 
 def game_compile_commands(build: Path, generated_windows: str, include_windows: str,
-                          compiler_windows: str, target: str) -> dict:
-    """Capture CMake's actual per-unit flags, omitting only source/output paths."""
+                          compiler_windows: str, target: str, profile_windows: str | None = None) -> dict:
+    """Capture actual flags, normalizing bound source/profile staging paths."""
     units = {}
     prefix = generated_windows.replace('\\', '/').rstrip('/') + '/'
     for entry in json.loads((build / 'compile_commands.json').read_text()):
@@ -1008,6 +1024,13 @@ def game_compile_commands(build: Path, generated_windows: str, include_windows: 
                 index += 2
                 continue
             item = item.replace(generated_windows, '$GENERATED').replace(include_windows, '$RUNTIME_INCLUDE')
+            if profile_windows:
+                profile = profile_windows.replace('\\', '/')
+                if item.casefold() == ('-fprofile-use=' + profile).casefold():
+                    # A compatible explicit archive may come from another
+                    # workspace. Keep the content-addressed profile filename;
+                    # omit only the staging root, never the profile digest.
+                    item = '-fprofile-use=$PGO_INPUT/' + posixpath.basename(profile)
             flags.append(item)
             index += 1
         if name in units:
@@ -1017,7 +1040,8 @@ def game_compile_commands(build: Path, generated_windows: str, include_windows: 
 
 
 def validate_game_cache(prior: Path, runtime: Path, elf: Path, generated: Path,
-                        compiler: Path, compile_binding: dict, *, allow_cpp_delta: bool = False) -> dict:
+                        compiler: Path, compile_binding: dict, *, allow_cpp_delta: bool = False,
+                        optimization: dict | None = None) -> dict:
     """Read-only cache admission. The build caller may compile current source on a miss."""
     try:
         receipt_path = prior / 'build-receipt.json'
@@ -1027,6 +1051,9 @@ def validate_game_cache(prior: Path, runtime: Path, elf: Path, generated: Path,
         receipt_hash = digest(receipt_path)
         if prior_receipt.get('status') != 'built' or prior_receipt.get('platform') != 'windows-x64':
             raise ValueError('prior build must have status=built and platform=windows-x64')
+        standard = build_optimization_tools().Optimization().identity()
+        if prior_receipt.get('optimization', {}).get('identity', standard) != (optimization or standard):
+            raise ValueError('player optimization/profile binding drift')
         if prior_receipt.get('elf_sha256') != digest(elf):
             raise ValueError('ELF binding drift')
         seeds = {k: hex(v) for k, v in bootstrap_entries(elf).items()}
@@ -1269,6 +1296,8 @@ def main() -> int:
     parser.add_argument('--destination', type=Path, required=True)
     parser.add_argument('--sdk-root', type=Path, default=Path('/home/xipong/agent-work-main/toolchains'))
     parser.add_argument('--jobs', type=int, help='compiler workers (default: available CPU/memory budget)')
+    optimization_tools = build_optimization_tools()
+    optimization_tools.add_arguments(parser)
     parser.add_argument('--cache-dir', type=Path,
                         help='persistent build cache (default: SDK_ROOT/at1-build-cache)')
     parser.add_argument('--no-build-cache', action='store_true',
@@ -1293,7 +1322,8 @@ def main() -> int:
     try:
         workspace_tools = build_workspace_tools()
         args.jobs = workspace_tools.default_jobs(args.jobs)
-    except ValueError as error:
+        optimization = optimization_tools.Optimization.from_arguments(args)
+    except (ValueError, OSError) as error:
         parser.error(str(error))
     if not os.environ.get('AGENT_OBJ_DIR'):
         parser.error('run through agent-storage')
@@ -1315,6 +1345,7 @@ def main() -> int:
     compiler_dir = sdk / 'llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin'
     compiler = compiler_dir / 'clang++.exe'
     ar = compiler_dir / 'llvm-ar.exe'
+    ranlib = compiler_dir / 'llvm-ranlib.exe'
     cmake = sdk / 'cmake-windows/cmake-3.31.8-windows-x86_64/bin/cmake.exe'
     ninja = sdk / 'ninja-windows/ninja.exe'
     deps = sdk / 'ps2-native-deps/windows-x64'
@@ -1323,6 +1354,10 @@ def main() -> int:
             parser.error('missing shared dependency: ' + str(path))
     if args.game_cache_patch is not None and not ar.is_file():
         parser.error('missing shared archiver: ' + str(ar))
+    if optimization.lto == 'thin':
+        for path in (ar, ranlib):
+            if not path.is_file():
+                parser.error('ThinLTO requires the matching LLVM archive tool: ' + str(path))
     out = Path(os.environ['AGENT_OUT_DIR'])
     build = Path(os.environ['AGENT_OBJ_DIR']) / 'w'
     build.mkdir(parents=True)
@@ -1337,6 +1372,7 @@ def main() -> int:
                'canonical_native_sources': canonical_sources,
                'elf_sha256': source_hash, 'elf': str(elf), 'bootstrap_entries': {k: hex(v) for k, v in seeds.items()},
                'generated': str(generated), 'compiler': str(compiler), 'compiler_sha256': digest(compiler),
+               'optimization': optimization.receipt(),
                'commands': [], 'status': 'started'}
     project = Path(__file__).resolve().parents[1]
     entrypoint_files = (
@@ -1535,6 +1571,7 @@ def main() -> int:
                     'compiler_sha256': receipt['compiler_sha256'], 'target': target,
                     'cmake': file_binding(cmake), 'ninja': file_binding(ninja),
                     'compile_policy': 'Release;C++20;-ffp-contract=off;at1-native-pc-v1',
+                    **optimization.cache_identity(),
                 }))
             compile_project = workspace.source
             compile_runtime = workspace.source / 'upstream/runtime'
@@ -1553,6 +1590,10 @@ def main() -> int:
             print(f'[build-cache] {workspace.root} ({"warm" if workspace.reused else "cold"}), jobs={args.jobs}', flush=True)
         else:
             receipt['build_workspace'] = {'mode': 'disabled' if args.no_build_cache else 'explicit-game-archive'}
+        profile_snapshot = optimization.stage_profile(build.parent / 'pgo-inputs')
+        profile_windows = winpath(profile_snapshot) if profile_snapshot else None
+        if optimization.generate is not None:
+            optimization.generate.mkdir(parents=True, exist_ok=True)
         planning_started = time.monotonic()
         # Keep Ninja-generated object/depfile paths short on the UNC-backed
         # native Windows build route, including temporary output names.
@@ -1564,6 +1605,9 @@ def main() -> int:
                      '-DPS2_WGPU_DIR=' + winpath(deps / 'wgpu-native'),
                      '-DSDL2_DIR=' + winpath(deps / 'sdl2/lib/cmake/SDL2')]
         configure.append('-DPS2_EMBEDDED_PLAYER_SOURCE=' + winpath(compile_project / entrypoint_files[0]))
+        configure.extend(optimization.cmake_options(profile_snapshot, winpath))
+        if optimization.lto == 'thin':
+            configure.extend(('-DCMAKE_AR=' + winpath(ar), '-DCMAKE_RANLIB=' + winpath(ranlib)))
         compile_command = [winpath(cmake), '--build', '.', '--parallel', str(args.jobs), '--target', 'ps2run']
         # Configure the normal target first, without compiling it: compare the
         # real current flags, not a guessed policy or an imported target's void
@@ -1575,7 +1619,7 @@ def main() -> int:
         plan.mkdir()
         windows_run(configure, workdir=plan)
         compile_binding = game_compile_commands(plan, winpath(compile_generated), winpath(compile_runtime / 'runtime/include'),
-                                                winpath(compiler), target)
+                                                winpath(compiler), target, profile_windows)
         expected_units = {name for name in receipt['game_inputs']['generated_files']
                           if '/' not in name and name.endswith('.cpp')}
         if set(compile_binding['units']) != expected_units:
@@ -1590,7 +1634,8 @@ def main() -> int:
             # An explicit reuse/patch request is a checked build contract. A
             # fresh source build remains available by omitting both options.
             admitted = validate_game_cache(prior.resolve(), runtime, elf, generated, compiler, compile_binding,
-                                           allow_cpp_delta=args.game_cache_patch is not None)
+                                           allow_cpp_delta=args.game_cache_patch is not None,
+                                           optimization=optimization.identity())
         if prior is not None:
             game_archive = build / 'validated-libps2game.a'
             receipt['game_cache'] = admitted['provenance']
@@ -1608,7 +1653,7 @@ def main() -> int:
                                 configure, [winpath(cmake), '--build', '.', '--parallel', str(args.jobs),
                                             '--target', *changed_targets], workdir=delta)
                     if (game_compile_commands(delta, winpath(generated), winpath(runtime / 'runtime/include'),
-                                              winpath(compiler), target) != compile_binding
+                                              winpath(compiler), target, profile_windows) != compile_binding
                             or game_object_targets(delta, winpath(generated), compile_binding['units']) != objects):
                         raise RuntimeError('delta generated compile contract changed during native compilation')
                     actual_objects = {p.relative_to(delta).as_posix() for p in (delta / 'CMakeFiles/ps2game.dir').rglob('*')
@@ -1628,7 +1673,7 @@ def main() -> int:
             imported_plan.mkdir()
             windows_run(imported, workdir=imported_plan)
             if game_compile_commands(imported_plan, winpath(generated), winpath(runtime / 'runtime/include'),
-                                     winpath(compiler), target)['units']:
+                                     winpath(compiler), target, profile_windows)['units']:
                 raise ValueError('CMake did not consume PS2_GAME_LIB; generated game would be recompiled')
             verify_game_import(imported_plan, winpath(game_archive))
             configure = imported
@@ -1644,7 +1689,7 @@ def main() -> int:
         receipt['timings']['configure_build_seconds'] = round(time.monotonic() - compile_started, 3)
         validation_started = time.monotonic()
         final_compile = game_compile_commands(build, winpath(compile_generated), winpath(compile_runtime / 'runtime/include'),
-                                             winpath(compiler), target)
+                                             winpath(compiler), target, profile_windows)
         if ((prior is None and final_compile != compile_binding)
                 or (prior is not None and final_compile['units'])):
             raise RuntimeError('generated game compile contract changed during native compilation')
@@ -1654,6 +1699,7 @@ def main() -> int:
             raise RuntimeError('ELF changed during native compilation')
         if digest(compiler) != receipt['compiler_sha256']:
             raise RuntimeError('compiler changed during native compilation')
+        optimization.verify(profile_snapshot)
         if file_binding(translator) != {k: v for k, v in receipt['translator'].items() if k != 'path'}:
             raise RuntimeError('translator changed during native compilation')
         validate_transform_inputs(receipt, runtime)

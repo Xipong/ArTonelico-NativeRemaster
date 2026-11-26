@@ -49,8 +49,11 @@ const F_BILINEAR: u32 = 16384u;
 const F_AEM: u32 = 32768u;
 const F_FBA: u32 = 4096u;
 const CLUT_ENTRIES: u32 = 512u;
+const OWNED_IMAGE_LATTICE: u32 = 2048u; // setup[41], matches kOwnedImageLattice
 // The host opts in per primitive, not per GS setup (which sprites can share).
 const MATERIAL_AF: u32 = 0x80000000u;
+const TRUNCATE_TEST_ALPHA: u32 = 0x40000000u;
+const VERTEX_SETUP_FLAGS: u32 = MATERIAL_AF | TRUNCATE_TEST_ALPHA;
 const AF_MAX_TAPS: u32 = 8u;
 
 @vertex
@@ -633,7 +636,7 @@ fn shade(in: VOut) -> Shaded {
     // Take them before setup-dependent branches and all discard paths.
     let dsx = dpdxFine(in.st);
     let dsy = dpdyFine(in.st);
-    let b = (in.si & ~MATERIAL_AF) * STRIDE;
+    let b = (in.si & ~VERTEX_SETUP_FLAGS) * STRIDE;
     let flags = setups[b];
     let modes = setups[b + 7u];
     if (STORAGE_DEPTH) {
@@ -656,7 +659,10 @@ fn shade(in: VOut) -> Shaded {
     var r = i32(in.col.x + 0.001);
     var g = i32(in.col.y + 0.001);
     var bl = i32(in.col.z + 0.001);
-    var a = i32(in.col.w + 0.001);
+    // The flat-channel interpolation guard must not push a genuinely
+    // fractional vertex alpha across a GS material's coverage threshold.
+    let alpha_bias = select(0.001, 0.0, (in.si & TRUNCATE_TEST_ALPHA) != 0u);
+    var a = i32(in.col.w + alpha_bias);
     if ((flags & F_TME) != 0u) {
         let tw = setups[b + 15u] & 0xFFu;
         let th = setups[b + 15u] >> 8u;
@@ -754,7 +760,7 @@ fn shade(in: VOut) -> Shaded {
             }
         } else if (PC_SCENE_RGBA8) {
             let image = setups[b + 42u];
-            if ((source & 128u) != 0u) {
+            if ((source & OWNED_IMAGE_LATTICE) != 0u) {
                 // Positions are integer-aligned. Convert hardware pixel
                 // centres to the source sprite's compatibility phase. For
                 // 1:1 direct color the original sampler snaps whole cells.
@@ -940,7 +946,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     // the output alpha: the card's blend factor when the draw blends with the shape's alpha (the chip counts 0x80 as 1.0), else the alpha itself
     let s = shade(in);
     var out_a = s.alpha;
-    if ((setups[(in.si & ~MATERIAL_AF) * STRIDE + 40u] & 1u) != 0u && !ALPHA_ONLY) {
+    if ((setups[(in.si & ~VERTEX_SETUP_FLAGS) * STRIDE + 40u] & 1u) != 0u && !ALPHA_ONLY) {
         out_a = s.factor;
     }
     return vec4<f32>(s.rgb, out_a);

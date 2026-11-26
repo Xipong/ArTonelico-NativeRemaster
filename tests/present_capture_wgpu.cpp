@@ -124,13 +124,19 @@ int main(int argc, char **argv) {
         auto bd = WGPU_BUFFER_DESCRIPTOR_INIT; bd.size = pixels.size() * 4; bd.usage = WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst;
         auto source = wgpuDeviceCreateBuffer(device, &bd);
         wgpuQueueWriteBuffer(queue, source, 0, pixels.data(), bd.size);
+        auto dummy_desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
+        dummy_desc.size = {1, 1, 1}; dummy_desc.format = WGPUTextureFormat_RGBA8Unorm;
+        dummy_desc.usage = WGPUTextureUsage_TextureBinding;
+        auto dummy = wgpuDeviceCreateTexture(device, &dummy_desc);
+        auto dummy_view = wgpuTextureCreateView(dummy, nullptr);
         auto make_group = [&](const U (&words)[8]) {
             bd.size = sizeof words; bd.usage = WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst;
             auto uniform = wgpuDeviceCreateBuffer(device, &bd);
             wgpuQueueWriteBuffer(queue, uniform, 0, words, sizeof words);
-            WGPUBindGroupEntry be[] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
+            WGPUBindGroupEntry be[] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
             be[0].buffer = source; be[1].binding = 1; be[1].buffer = uniform;
-            auto gd = WGPU_BIND_GROUP_DESCRIPTOR_INIT; gd.layout = layout; gd.entryCount = 2; gd.entries = be;
+            be[2].binding = 2; be[2].textureView = dummy_view;
+            auto gd = WGPU_BIND_GROUP_DESCRIPTOR_INIT; gd.layout = layout; gd.entryCount = std::size(be); gd.entries = be;
             auto group = wgpuDeviceCreateBindGroup(device, &gd);
             wgpuBufferRelease(uniform);
             return group;
@@ -170,6 +176,8 @@ int main(int argc, char **argv) {
         }
         wgpuDevicePoll(device, true, nullptr);
         require(!errors, "WGPU validation errors");
+        wgpuBindGroupRelease(scene_group); wgpuBindGroupRelease(marker_group);
+        wgpuTextureViewRelease(dummy_view); wgpuTextureRelease(dummy);
         wgpuSurfaceUnconfigure(surface); wgpuSurfaceRelease(surface);
         DestroyWindow(hwnd);
         std::cout << "PASS " << argv[1] << " drawable=" << width << 'x' << height << " api_errors=" << errors << '\n';

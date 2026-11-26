@@ -147,15 +147,20 @@ def validate(backend: str, require_dual_source: bool, scope: str = 'all') -> dic
                 depth_stencil={'format': 'depth32float', 'depth_write_enabled': True, 'depth_compare': 'greater-equal'}))
 
     if scope == 'all':
-        present_group = device.create_bind_group_layout(entries=[
+        present_entries = [
             {'binding': 0, 'visibility': wgpu.ShaderStage.FRAGMENT, 'buffer': {'type': 'read-only-storage'}},
             {'binding': 1, 'visibility': wgpu.ShaderStage.FRAGMENT, 'buffer': {'type': 'uniform'}},
-        ])
-        present_layout = device.create_pipeline_layout(bind_group_layouts=[present_group])
+        ]
         overlay = re.search(r'kOverlayShader\s*=\s*R"\((.*?)\)";', source, re.S)
         if not overlay:
             raise RuntimeError('cannot read the complete production overlay shader')
         for label, code in [('blit', (GPU / 'blit.wgsl').read_text()), ('overlay', overlay[1])]:
+            entries = list(present_entries)
+            if label == 'blit':
+                entries.append({'binding': 2, 'visibility': wgpu.ShaderStage.FRAGMENT,
+                                'texture': {'sample_type': 'unfilterable-float', 'view_dimension': '2d'}})
+            present_group = device.create_bind_group_layout(entries=entries)
+            present_layout = device.create_pipeline_layout(bind_group_layouts=[present_group])
             module = check('module/' + label, lambda code=code: device.create_shader_module(code=code))
             for fmt in ('bgra8unorm', 'rgba8unorm'):
                 check(label + '/' + fmt, lambda: device.create_render_pipeline(

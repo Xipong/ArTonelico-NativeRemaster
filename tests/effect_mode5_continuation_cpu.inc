@@ -51,6 +51,10 @@ static void mode5_continuation_test(Resources &res,recipe::Source src,const char
     };
     for (const bool half:{false,true}) {
         const auto entry=setup(half);
+        const auto input=recipe::read_mode5({g_ram+effect,264},{g_ram+actor,160});
+        recipe::ProjectionBatch projection;
+        assert(input && recipe::compile_mode5(*input,src,&projection));
+        assert(!projection.waves.empty() && projection.retained_strips);
         assert(graph::can_begin(entry,graph::Author::mode5));
         auto axisless=entry;
         set32(axisless.r[5],0); // Mode 5 must not become a shared wave even with a1=0.
@@ -85,6 +89,22 @@ static void mode5_continuation_test(Resources &res,recipe::Source src,const char
         assert(gen::fixture_projection_proof.clear_xyz==4 && gen::fixture_projection_proof.hse_tags==2);
         assert(gen::fixture_projection_proof.wave_writes>0);
         const auto cut_bytes=std::vector<std::uint8_t>(g_ram+buffer,g_ram+end);
+        // The same native producer now supplies its cached arithmetic to the
+        // real mode-5 source continuation. A mismatched matrix or vertex must
+        // execute the original VU block with unchanged state and packet bytes.
+        for (unsigned variant=0;variant<3;++variant) {
+            restore();auto reused=entry;gen::fixture_staged=true;
+            gen::fixture_projection=projection;
+            if (variant==1) gen::fixture_projection.matrix[0][0]+=1.f;
+            if (variant==2) for (auto &wave:gen::fixture_projection.waves)
+                for (auto &strip:wave) for (auto &lane:strip) ++lane.local[0];
+            gen::unit_001F(reused,188,0);gen::fixture_staged=false;
+            state_equal(reused);
+            assert(std::memcmp(g_ram+buffer,cut_bytes.data(),cut_bytes.size())==0);
+            const auto &proof=gen::fixture_projection_proof;
+            assert(proof.projected_vertices==(variant ? 0 : 2*projection.retained_strips));
+            assert(bool(proof.projection_misses)==bool(variant));
+        }
         if (!half) {
             const std::array<std::pair<const char*,const std::uint8_t*>,2> files{{
                 {"mode5-original.gif.bin",after.data()+buffer},{"mode5-cut.gif.bin",g_ram+buffer}}};
@@ -101,6 +121,7 @@ static void mode5_continuation_test(Resources &res,recipe::Source src,const char
         // Resume after the first vertical band using only the real guest
         // stack. The original saved r17 is deliberately not the owner.
         restore();auto resumed=entry;gen::fixture_staged=gen::fixture_yield_projected=true;
+        gen::fixture_projection=projection;
         gen::unit_001F(resumed,188,0);gen::fixture_staged=false;
         assert(!gen::fixture_yield_projected && resumed.pc==(0x17bd10|kUnwind) && graph::pending());
         const auto resume=[&](unsigned pc,unsigned slot,unsigned stack,bool unit_e) {
@@ -116,6 +137,10 @@ static void mode5_continuation_test(Resources &res,recipe::Source src,const char
         state_equal(resumed);
         assert(std::memcmp(g_ram+buffer,cut_bytes.data(),cut_bytes.size())==0);
         assert(gen::fixture_projection_proof.clear_xyz==4 && gen::fixture_projection_proof.hse_tags==2);
-        std::printf("mode5 continuation half=%u original_bytes=%u native_kicks_retired=%u\n",unsigned(half),end-buffer,gen::fixture_projection_proof.wave_writes);
+        assert(gen::fixture_projection_proof.projected_vertices==2*projection.retained_strips);
+        assert(!gen::fixture_projection_proof.projection_misses);
+        std::printf("mode5 continuation half=%u original_bytes=%u native_kicks_retired=%u reused_vertices=%u\n",
+            unsigned(half),end-buffer,gen::fixture_projection_proof.wave_writes,
+            gen::fixture_projection_proof.projected_vertices);
     }
 }

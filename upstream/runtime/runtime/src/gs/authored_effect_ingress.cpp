@@ -24,7 +24,7 @@ template<Author SourceAuthor> bool stage(const Cpu &cpu) noexcept {
     const SceneClip chart{{1728*16,1824*16,640,448},model::Scissor{0,0,639,447}};
     recipe::ProjectionBatch projection{};
     auto bound=[&] {
-        if constexpr (SourceAuthor==Author::mode5) return bind_mode5(cpu,chart,assets::session());
+        if constexpr (SourceAuthor==Author::mode5) return bind_mode5(cpu,chart,assets::session(),&projection);
         else return bind_wave(cpu,chart,assets::session(),&projection);
     }();
     if (!bound.value) return false;

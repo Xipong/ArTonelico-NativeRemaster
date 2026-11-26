@@ -1,0 +1,217 @@
+// Real scene recorder and production final blit. No retail or window needed.
+#define main ct16_fixture_main
+#include "native_ct16_consumer_wgpu.cpp"
+#undef main
+
+namespace {
+bool count_seal_work{}, fail_color_allocation{}, fail_fork_validation{}, fail_mirror_validation{};
+unsigned seal_buffer_copies{}, seal_texture_copies{}, seal_color_allocations{};
+std::uint64_t seal_buffer_bytes{};
+}
+extern "C" void __real_wgpuCommandEncoderCopyTextureToBuffer(WGPUCommandEncoder,const WGPUTexelCopyTextureInfo *,const WGPUTexelCopyBufferInfo *,const WGPUExtent3D *);
+extern "C" void __wrap_wgpuCommandEncoderCopyTextureToBuffer(WGPUCommandEncoder e,const WGPUTexelCopyTextureInfo *a,const WGPUTexelCopyBufferInfo *b,const WGPUExtent3D *n) {
+    if (count_seal_work) { ++seal_buffer_copies; seal_buffer_bytes+=std::uint64_t(n->width)*n->height*4; }
+    __real_wgpuCommandEncoderCopyTextureToBuffer(e,a,b,n);
+}
+extern "C" void __real_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder,const WGPUTexelCopyTextureInfo *,const WGPUTexelCopyTextureInfo *,const WGPUExtent3D *);
+extern "C" void __wrap_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder e,const WGPUTexelCopyTextureInfo *a,const WGPUTexelCopyTextureInfo *b,const WGPUExtent3D *n) {
+    if (count_seal_work) ++seal_texture_copies;
+    __real_wgpuCommandEncoderCopyTextureToTexture(e,a,b,n);
+}
+extern "C" WGPUTexture __real_wgpuDeviceCreateTexture(WGPUDevice,const WGPUTextureDescriptor *);
+extern "C" WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice d,const WGPUTextureDescriptor *desc) {
+    const bool rgba=desc->format==WGPUTextureFormat_RGBA8Unorm;
+    const bool color=rgba && (desc->usage&WGPUTextureUsage_RenderAttachment);
+    const bool canvas=rgba && desc->usage==(WGPUTextureUsage_StorageBinding|WGPUTextureUsage_CopySrc);
+    if (count_seal_work && color) {
+        ++seal_color_allocations;
+        if (std::exchange(fail_color_allocation,false)) return nullptr;
+    }
+    if ((color && std::exchange(fail_fork_validation,false)) || (canvas && std::exchange(fail_mirror_validation,false))) {
+        auto invalid=*desc;
+        invalid.size.width=0; // the actual SDK reports a scoped error and returns an error handle
+        return __real_wgpuDeviceCreateTexture(d,&invalid);
+    }
+    return __real_wgpuDeviceCreateTexture(d,desc);
+}
+
+namespace ps2::gs::gpu {
+namespace {
+constexpr unsigned red=0x1734e7, blue=0xe96521, green=0x39d45b;
+void seal_solid(unsigned x,unsigned y,unsigned w,unsigned h,unsigned z,unsigned color,bool clear=false) {
+    auto s=state(0,PSMCT24);
+    s.ctx[0].zbuf=0x01000180; // separate Z24 plane, writes enabled
+    s.ctx[0].test=clear?0x30000:0x50000;
+    auto vertices=make_sprite({double(x),double(y),double(w),double(h),0,0,0,0},color);
+    for (auto &v:vertices) v.z=z;
+    queue_state(s,vertices,0);
+    if (clear) seal_solid(0,0,1,1,z,color);
+}
+hw::SceneTexture seal_selected(unsigned frame) {
+    const auto pic=hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,frame},true,true);
+    need(pic.width==pw && pic.height==ph,"complete source selection");
+    auto result=hw::scene_seal_texture();
+    need(bool(result),"immutable native seal");
+    return result;
+}
+void seal_submit() {
+    hw::scene_prepare(nullptr);
+    auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    auto pass=hw::scene_encode(encoder,UINT32_MAX,nullptr,nullptr);
+    need(!pass,"unexpected open compute pass");
+    auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
+    wgpuQueueSubmitForIndex(g_queue,1,&commands);
+    wgpuCommandBufferRelease(commands); wgpuCommandEncoderRelease(encoder);
+    hw::scene_submitted();
+}
+std::vector<unsigned> seal_read(const hw::SceneTexture &image) {
+    const auto row=(image.width*4+255)&~255u;
+    const auto bytes=std::uint64_t(row)*image.height;
+    auto output=make_buffer(bytes,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
+    auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    auto source=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT; source.texture=image.color;
+    auto target=WGPU_TEXEL_COPY_BUFFER_INFO_INIT; target.buffer=output;
+    target.layout.bytesPerRow=row; target.layout.rowsPerImage=image.height;
+    const WGPUExtent3D size{image.width,image.height,1};
+    wgpuCommandEncoderCopyTextureToBuffer(encoder,&source,&target,&size);
+    auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
+    wgpuQueueSubmitForIndex(g_queue,1,&commands);
+    wgpuCommandBufferRelease(commands); wgpuCommandEncoderRelease(encoder);
+    std::vector<unsigned> result(std::size_t(row/4)*image.height);
+    need(read_replay_buffer(output,bytes,result.data()),"pinned image readback");
+    wgpuBufferRelease(output); return result;
+}
+void seal_expect(const hw::SceneTexture &image,unsigned expected) {
+    const auto actual=seal_read(image); const auto stride=(image.width+63)&~63u;
+    for (unsigned y=0;y<image.height;++y) for (unsigned x=0;x<image.width;++x)
+        need((actual[y*stride+x]&0xffffffu)==expected,"immutable source pixels changed");
+}
+int seal_run() {
+    build_tables(); need(init(Mode::primary)&&g_scale==1,"headless initialization");
+    hw::Context ctx{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kGsShader};
+    need(hw::scene_init(ctx),"scene initialization");
+    hw::scene_extent(pw,ph,width,height);
+    seal_solid(0,0,width,height,0,red,true);
+    auto first=seal_selected(1);
+    count_seal_work=true; seal_submit(); count_seal_work=false;
+    need(!seal_buffer_copies && !seal_texture_copies,"native seal copied a full frame");
+    seal_expect(first,red);
+
+    // A partial write after selection must preserve the immutable source and
+    // previous working color/depth, even before either source is presented.
+    count_seal_work=true;
+    seal_solid(0,0,width/2,height,200,blue);
+    auto second=seal_selected(2);
+    seal_submit(); count_seal_work=false;
+    need(first.color!=second.color && first.generation!=second.generation,"write reused pinned storage");
+    need(seal_texture_copies==1 && !seal_buffer_copies,"partial writer must detach exactly once");
+    seal_expect(first,red);
+    auto actual=seal_read(second);
+    for (unsigned y=0;y<ph;++y) for (unsigned x=0;x<pw;++x)
+        need((actual[y*pitch/4+x]&0xffffffu)==(x<pw/2?blue:red),"partial writer lost source color");
+
+    // A later low-Z draw must still fail under the shared working depth.
+    seal_solid(0,0,width/2,height,100,green);
+    auto third=seal_selected(3); seal_submit();
+    need(seal_read(second)==seal_read(third),"detachment lost depth occlusion");
+    seal_expect(first,red);
+
+    // Layout/reset retires Gen ownership, not the exact captured image.
+    hw::scene_extent(pw+17,ph+11,width,height);
+    seal_solid(0,0,width,height,0,green,true); seal_submit();
+    seal_expect(first,red);
+    first={}; second={}; third={};
+    hw::scene_reset(); hw::scene_extent(pw,ph,width,height);
+    seal_buffer_copies=seal_texture_copies=seal_color_allocations=0;
+    hw::SceneTexture latest;
+    count_seal_work=true;
+    for (unsigned i=0;i<120;++i) {
+        hw::scene_reset();
+        seal_solid(0,0,width,height,0,i&1?blue:red,true);
+        latest=seal_selected(10+i); seal_submit();
+    }
+    count_seal_work=false;
+    need(!seal_buffer_copies && !seal_texture_copies,"complete clear copied retained color");
+    need(seal_color_allocations<=2,"same-bank sources allocate a color texture each frame");
+    seal_expect(latest,blue);
+    const auto warm_allocations=seal_color_allocations;
+
+    // First and next source can both remain unsubmitted during recording.
+    hw::scene_reset();
+    seal_solid(0,0,width,height,0,red,true);
+    auto queued=seal_selected(200);
+    seal_solid(0,0,width,height,0,green,true);
+    auto following=seal_selected(201);
+    seal_submit();
+    seal_expect(queued,red); seal_expect(following,green); seal_expect(latest,blue);
+
+    // Refusing a new allocation must preserve the held source and must not
+    // pass a null texture into WGPU's view creation. A later clear recovers.
+    hw::scene_extent(pw+29,ph+23,width,height);
+    count_seal_work=fail_color_allocation=true;
+    seal_solid(0,0,width,height,0,red,true);
+    count_seal_work=false;
+    need(!fail_color_allocation,"allocation fault was not exercised");
+    const auto refused=hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,202},true);
+    need(!refused.width && !hw::scene_seal_texture(),"failed allocation published a source");
+    seal_submit(); seal_expect(latest,blue);
+    hw::scene_extent(pw,ph,width,height);
+    seal_solid(0,0,width,height,0,red,true);
+    auto recovered=seal_selected(203); seal_submit(); seal_expect(recovered,red);
+
+    // A fresh retained-color fork may get an error handle, not nullptr.
+    // Use an extent with no recyclable color and fail only the next create.
+    hw::scene_extent(pw+37,ph+41,width,height);
+    seal_solid(0,0,width,height,0,red,true);
+    const auto pinned=hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,204},true);
+    need(pinned.width==pw+37,"fresh extent for fork fault");
+    const auto held_fork=hw::scene_seal_texture();
+    need(bool(held_fork),"pinned color for fork fault");
+    seal_submit();
+    fail_fork_validation=true;
+    seal_solid(0,0,width/2,height,200,blue);
+    need(!fail_fork_validation && !hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,205},true).width,
+         "failed native fork published a scene");
+    seal_submit(); seal_expect(held_fork,red);
+
+    // The previous scanout owns a deferred wide bank. A canonical CT24
+    // upload changes it after that seal. Refusing the native mirror *after*
+    // detachment must revoke the bank, not publish its stale native pixels.
+    hw::scene_reset(); hw::scene_extent(pw,ph,width,height,true);
+    seal_solid(0,0,width,height,0,red,true);
+    const auto held=seal_selected(206);
+    hw::scene_extent(pw,ph,width,height,true); // production source boundary retains this bank
+    seal_submit();
+    need(hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,207},true).width==pw,
+         "deferred bank is eligible before CT24 edit");
+    const auto copies_before=seal_texture_copies;
+    g_pc_scene=true;
+    State transfer{};
+    transfer.bitbltbuf=std::uint64_t(1)<<48 | std::uint64_t(PSMCT24)<<56;
+    transfer.trxreg=width | std::uint64_t(height)<<32;
+    std::vector<std::uint8_t> rgb(width*height*3);
+    for (unsigned i=0;i<rgb.size();++i) rgb[i]=green>>((i%3)*8);
+    image_begin(transfer);
+    image_data(rgb.data(),rgb.size());
+    fail_mirror_validation=count_seal_work=true;
+    emit_pre();
+    need(!fail_mirror_validation && !g_commands.empty(),"canonical CT24 edit did not reach mirror allocation");
+    const auto edited=hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,208},true);
+    need(!edited.width && !hw::scene_seal_texture(),"failed CT24 mirror published stale deferred bank");
+    submit();
+    count_seal_work=false;
+    need(seal_texture_copies==copies_before+1,"mirror refusal did not follow a retained-color detach");
+    seal_expect(held,red);
+    unsigned packed_rgb{};
+    need(read_replay_buffer(g_vram,sizeof packed_rgb,&packed_rgb) && (packed_rgb&0xffffffu)==green,
+         "mirror refusal lost the canonical CT24 upload");
+    std::cout<<"PASS immutable native color: no source copy; partial-write fork, depth, resize, delayed capture; 120 clears / "
+             <<warm_allocations<<" color allocations; queued sources, allocation refusal and deferred CT24 invalidation\n";
+    return 0;
+}
+}
+}
+int main() {
+    try { return ps2::gs::gpu::seal_run(); }
+    catch (const std::exception &e) { std::cerr<<"FAIL "<<e.what()<<'\n'; return 1; }
+}
