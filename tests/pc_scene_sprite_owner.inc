@@ -201,5 +201,24 @@ int main(){
  SC.fbp=0x1180;SC.color_pages.reset();SC.color_pages.set(140);
  scene_writer(140*8192,141*8192,1,ct24,params);
  check(SC.valid && mirrored.size()==1);
+ // Pool accounting covers the retained attachment, so cached groups must
+ // release their otherwise hidden ownership of other generations' views.
+ scene_submitted();LV.retired.clear();
+ for(auto &spare:LV.recycled)spare.reset();
+ unsigned handles[3]{};
+ auto pooled=std::make_unique<Gen>(Gen{777});
+ pooled->w=64;pooled->h=48;
+ pooled->render_group=&handles[0];pooled->render_gen=9;
+ pooled->src_groups[0]={123,9,&handles[1]};
+ pooled->src_groups[3]={456,9,&handles[2]};
+ LV.retired.push_back(std::move(pooled));
+ const auto releases=released_groups;
+ scene_submitted();
+ check(released_groups==releases+3 && LV.retired.empty());
+ check(LV.recycled[0] && LV.recycled[0]->id==777);
+ check(!LV.recycled[0]->render_group && !LV.recycled[0]->render_gen);
+ for(const auto &source:LV.recycled[0]->src_groups)
+  check(!source.group && !source.src && !source.gen);
+ scene_submitted();check(released_groups==releases+3);
  std::printf("PASS scene sprite ownership %u checks\n",checks);
 }

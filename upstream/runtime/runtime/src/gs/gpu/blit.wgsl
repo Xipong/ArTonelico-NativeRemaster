@@ -16,6 +16,7 @@ struct Blit {
 
 @group(0) @binding(0) var<storage, read> pixels: array<u32>;
 @group(0) @binding(1) var<uniform> blit: Blit;
+@group(0) @binding(2) var native_scene: texture_2d<f32>;
 
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
@@ -34,6 +35,11 @@ fn vs(@builtin(vertex_index) i: u32) -> VertexOut {
 fn texel(base: u32, x: i32, y: i32) -> vec4<f32> {
     let cx = u32(clamp(x, 0, i32(blit.width) - 1));
     let cy = u32(clamp(y, 0, i32(blit.height) - 1));
+    if ((blit.options & 0x20000000u) != 0u) {
+        // Normalize through the same byte conversion as the packed path:
+        // native UNORM sampling may use a different last-bit reciprocal.
+        return unpack4x8unorm(pack4x8unorm(textureLoad(native_scene, vec2<i32>(i32(cx), i32(cy)), 0)));
+    }
     // A sealed PC attachment uses the aligned copy pitch; ordinary GS fields
     // remain tightly packed and use previous for deinterlacing as before.
     let stride = select(blit.width, blit.previous, (blit.options & 0x40000000u) != 0u);

@@ -17,7 +17,7 @@ def run(tmp_path, *flags, args=()):
     sources = [ROOT/'tests/effect_recipe_cpu.cpp', ENGINE/'effect_projection.cpp', ENGINE/'effect_wave.cpp']
     if '-DAT1_RECIPE_RETAIL' in flags and {'-DAT1_RECIPE_MODE5', '-DAT1_RECIPE_WAVE_FAMILY'}.intersection(flags):
         sources.append(ENGINE.parent/'runtime/src/at1_native_effect_assets.cpp')
-    subprocess.run([os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')), '-std=c++20', '-O1',
+    subprocess.run([os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')), '-std=c++20', '-O1', '-UNDEBUG',
                     '-ffp-contract=off', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                     '-I', ENGINE/'include', '-I', RUNTIME, '-I', ROOT/'tests', '-I', tmp_path, *flags,
                     *sources, '-o', binary], check=True, timeout=90)
@@ -40,6 +40,18 @@ def test_wave_family_retail(tmp_path):
 
 def test_mode5_recipe(tmp_path):
     run(tmp_path, '-Wall', '-Wextra', '-Werror', '-DAT1_RECIPE_MODE5')
+
+
+def test_mode5_projection_reuse_boundary(tmp_path):
+    """Only the authenticated vertical-band frame may reuse native arithmetic."""
+    binary = tmp_path / 'effect-projection-reuse'
+    subprocess.run([os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')),
+                    '-std=c++20', '-O2', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
+                    '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                    '-I', RUNTIME, '-I', ENGINE/'include',
+                    ROOT/'tests/effect_projection_reuse_cpu.cpp', ENGINE/'effect_projection.cpp',
+                    '-o', binary], check=True, timeout=90)
+    subprocess.run([binary], check=True, timeout=20)
 
 
 def test_mode5_recipe_retail(tmp_path):

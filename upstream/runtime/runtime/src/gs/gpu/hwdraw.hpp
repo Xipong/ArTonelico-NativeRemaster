@@ -218,6 +218,17 @@ struct ScenePicture {
 // classic title, or a complete clear-owned raster for actual 4:3 scanout.
 ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source = false, bool audit = false);
 void scene_seal(WGPUBuffer pixels, std::uint32_t pitch_bytes);
+// Immutable color of the exact selected picture. The lease keeps its view
+// alive through delayed presents; later writers detach before changing it.
+struct SceneTexture {
+    WGPUTextureView view{};
+    std::shared_ptr<const void> owner;
+    std::uint64_t generation{};
+    std::uint32_t width{}, height{};
+    WGPUTexture color{}; // same pinned image, for explicit ordered capture
+    explicit operator bool() const { return view && owner && generation; }
+};
+SceneTexture scene_seal_texture();
 void scene_reset();
 
 void scene_position(std::uint32_t commands);

@@ -196,7 +196,13 @@ int main(int argc, char **argv) {
         auto bl = wgpuRenderPipelineGetBindGroupLayout(pipe, 0);
         bindings[0].buffer = buffers[5]; bindings[0].size = sizes[5];
         bindings[1].buffer = uniform; bindings[1].size = 32;
-        bd.layout = bl; bd.entryCount = 2;
+        auto dummy_desc = WGPU_TEXTURE_DESCRIPTOR_INIT;
+        dummy_desc.dimension = WGPUTextureDimension_2D; dummy_desc.size = {1,1,1};
+        dummy_desc.format = WGPUTextureFormat_RGBA8Unorm; dummy_desc.usage = WGPUTextureUsage_TextureBinding;
+        auto dummy = wgpuDeviceCreateTexture(gpu.device,&dummy_desc);
+        bindings[2] = WGPU_BIND_GROUP_ENTRY_INIT;
+        bindings[2].binding = 2; bindings[2].textureView = wgpuTextureCreateView(dummy,nullptr);
+        bd.layout = bl; bd.entryCount = 3;
         auto bg = wgpuDeviceCreateBindGroup(gpu.device, &bd);
         auto td = WGPU_TEXTURE_DESCRIPTOR_INIT;
         td.size = {out_w, out_h, 1}; td.dimension = WGPUTextureDimension_2D; td.format = color.format;

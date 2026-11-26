@@ -265,7 +265,9 @@ inline std::optional<model::SurfaceDraw> projected_wave(const LayerWave &wave, b
     const auto material=a.material.resolve();
     if (!material) return {};
     draw.material=*material;
-    if (!bit(a.flags,5) || !source.projection || w<=0 || h<=0 || w>4096 || h>4096) return {};
+    if (w<=0 || h<=0 || w>4096 || h>4096) return {};
+    auto projector=effect_projection::Projector::prepare({a.flags,source.projection});
+    if (!projector) return {};
     const int width=half ? w*2 : w, height=half ? h*2 : h;
     const int count=horizontal ? height : width;
     const int x0=-width/2;
@@ -295,8 +297,7 @@ inline std::optional<model::SurfaceDraw> projected_wave(const LayerWave &wave, b
         const auto local=horizontal
             ? std::array<effect_projection::Corner,2>{{{x0+offset,y0+i,a.z},{x0+offset+width,y0+i+1,a.z}}}
             : std::array<effect_projection::Corner,2>{{{x0+i,y0+offset,a.z},{x0+i+1,y0+offset+height,a.z}}};
-        const auto projected=effect_projection::project({a.flags,source.projection},
-            local,states ? &states->emplace_back() : nullptr);
+        const auto projected=projector->project(local,states ? &states->emplace_back() : nullptr);
         if (!projected) return {};
         const auto &p=projected->diagonal;
         const auto uv16=i*extent/count*16+8;

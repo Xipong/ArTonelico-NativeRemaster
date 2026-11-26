@@ -1281,6 +1281,7 @@ bool scene_unclipped_visible(const std::uint32_t *, const std::uint32_t *, int) 
 ScenePicture scene_picture(const SceneDisplay &, bool, bool) { fake::forbidden(); return {}; }
 void scene_party_finish_source(std::uint64_t,bool) {}
 void scene_seal(WGPUBuffer, std::uint32_t) { fake::forbidden(); }
+SceneTexture scene_seal_texture() { fake::forbidden(); return {}; }
 void scene_reset() { fake::forbidden(); }
 void scene_position(std::uint32_t) { fake::forbidden(); }
 bool scene_replace_rgb24_pair(SceneColorTarget,std::span<const SceneRGB24Kick>,void *,PrepareSceneWork,RecordSceneWork) {

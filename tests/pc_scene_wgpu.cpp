@@ -316,6 +316,11 @@ int replay(char **argv) {
     g_blit=wgpuDeviceCreateRenderPipeline(g_device,&rp);
     g_blit_layout=wgpuRenderPipelineGetBindGroupLayout(g_blit,0);
     g_blit_params=make_buffer(32,WGPUBufferUsage_Uniform|WGPUBufferUsage_CopyDst);
+    auto dummy=WGPU_TEXTURE_DESCRIPTOR_INIT;
+    dummy.size={1,1,1}; dummy.format=WGPUTextureFormat_RGBA8Unorm;
+    dummy.usage=WGPUTextureUsage_TextureBinding;
+    g_blit_dummy=wgpuDeviceCreateTexture(g_device,&dummy);
+    g_blit_dummy_view=wgpuTextureCreateView(g_blit_dummy,nullptr);
     g_surface_width=ow; g_surface_height=oh;
     U words[8]={width*g_scale,height*g_scale,at,0,0,ow,oh,native_video::presentation_options(0,true)};
     bool target_wide=true;
@@ -331,7 +336,17 @@ int replay(char **argv) {
     auto raw=make_buffer(bytes,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst);
     auto screen=make_buffer(ow*oh*4,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst);
     auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
-    wgpuCommandEncoderCopyBufferToBuffer(enc,g_scene_pixels,0,raw,0,bytes);
+    if (g_picture.texture_scene) {
+        const auto &sealed=g_scene_texture.texture;
+        require(sealed.color && sealed.width==size.width && sealed.height==size.height,"retained native texture");
+        auto source=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT; source.texture=sealed.color;
+        auto destination=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+        destination.buffer=raw; destination.layout.bytesPerRow=pitch;
+        const WGPUExtent3D extent{size.width,size.height,1};
+        wgpuCommandEncoderCopyTextureToBuffer(enc,&source,&destination,&extent);
+    } else {
+        wgpuCommandEncoderCopyBufferToBuffer(enc,g_scene_pixels,0,raw,0,bytes);
+    }
     auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture=surface;
     auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer=screen; to.layout.bytesPerRow=ow*4; to.layout.rowsPerImage=oh;
     wgpuCommandEncoderCopyTextureToBuffer(enc,&from,&to,&td.size);

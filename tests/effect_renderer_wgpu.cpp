@@ -497,7 +497,9 @@ void exercise_vertex_stream(WGPUDevice device,WGPUQueue queue) {
     // submitter, then keep preparing while it finishes and submits work.
     std::unique_ptr<gpu::EffectRenderer::Recording> last;
     for (unsigned i=2;i<count;++i) {
-        last=renderer.prepare(i==count-1 ? right : left,target,{});
+        auto changing=i==count-1 ? right : left;
+        if (i!=count-1) std::get<author::ImageQuad>(changing.passes.front()).material.tint[2]=float(i)/count;
+        last=renderer.prepare(changing,target,{});
         assert(last);
         if (i==2) later_writes.count_down();
     }

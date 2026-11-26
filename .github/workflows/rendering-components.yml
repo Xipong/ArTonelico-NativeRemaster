@@ -40,6 +40,7 @@ jobs:
             --suite test_native_text_flow.py --suite test_native_utf8.py \
             --suite test_native_battle_numbers_renderer.py \
             --suite test_native_scene_cull.py --suite test_pc_scene_feedback.py \
+            --suite test_pc_scene_sprite_owner.py \
             --suite test_pc_scene_ct24_batch.py \
             --suite test_native_prompt_canvas.py --suite test_native_prompt_icons.py \
             --output "$RUNNER_TEMP/at1-rendering-components"
@@ -68,6 +69,7 @@ jobs:
         run: |
           python -B tests/run_portable.py --compiler clang++ \
             --suite test_static_dispatch.py --suite test_native_packet_transport.py \
+            --suite test_build_optimization.py \
             --suite test_qmap_side_transport.py --suite test_qmap_field_scratch_capture.py \
             --suite test_component_disc_reader.py --suite test_native_file_io.py \
             --suite test_native_disc_transfer.py --suite test_native_text_bootstrap.py \
@@ -93,6 +95,68 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  native-gpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CXX: clang++-18
+      AT1_LINUX_WGPU_ROOT: ${{ runner.temp }}/at1-wgpu
+      XDG_RUNTIME_DIR: ${{ runner.temp }}/at1-vulkan
+      LP_NUM_THREADS: 2
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Prepare pinned native WGPU and software Vulkan
+        run: |
+          python -m pip install 'pytest==8.4.2' 'pytest-subtests==0.14.2' 'numpy==2.2.6' 'wgpu==0.33.0'
+          sudo apt-get update -qq
+          sudo apt-get install -y mesa-vulkan-drivers
+          mkdir -p "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          python - <<'PY'
+          import ctypes, importlib.resources, os
+          from pathlib import Path
+          source = Path(str(importlib.resources.files('wgpu.resources')))
+          sdk = Path(os.environ['AT1_LINUX_WGPU_ROOT'])
+          (sdk/'include/webgpu').mkdir(parents=True)
+          (sdk/'lib').mkdir()
+          for name in ('webgpu.h', 'wgpu.h'):
+              (sdk/'include/webgpu'/name).symlink_to(source/name)
+          lib = source/'libwgpu_native-release.so'
+          assert ctypes.CDLL(str(lib)).wgpuGetVersion() == 0x1d000101
+          (sdk/'lib/libwgpu_native.so').symlink_to(lib)
+          drivers = sorted(p for p in Path('/usr/share/vulkan/icd.d').glob('lvp_icd*.json') if 'i686' not in p.name)
+          assert len(drivers) == 1, drivers
+          with open(os.environ['GITHUB_ENV'], 'a') as output:
+              output.write('VK_ICD_FILENAMES='+str(drivers[0])+'\n')
+          PY
+      - name: Verify retained color and effect geometry with real GPU pixels
+        run: |
+          python -m pytest -q tests/test_scene_texture_seal.py tests/test_engine_vertex_reuse.py tests/test_resident_texture_alias.py \
+            tests/test_native_film_holds_wgpu.py \
+            --junitxml="$RUNNER_TEMP/native-gpu.xml"
+          mkdir -p "$RUNNER_TEMP/at1-hd-alias"
+          AGENT_OUT_DIR="$RUNNER_TEMP/at1-hd-alias" python -m pytest -q \
+            tests/test_native_hd.py::NativeHD::test_resident_dds_reuse_across_submits \
+            tests/test_native_hd.py::NativeHD::test_gpu_residency_does_not_pin_cpu_cache_or_reuse_expired_identity \
+            --junitxml="$RUNNER_TEMP/native-hd-alias.xml"
+          python tests/run_native_blit_linux.py --out "$RUNNER_TEMP/native-blit"
+      - name: Preserve native GPU results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-gpu-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/native-gpu.xml
+            ${{ runner.temp }}/native-hd-alias.xml
+            ${{ runner.temp }}/native-blit/report.json
+          if-no-files-found: warn
+          retention-days: 7
+
   native-aot:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -115,7 +179,7 @@ jobs:
             --suite test_native_system_menu.py --suite test_native_item_effects.py \
             --suite test_native_slice_pipeline.py --suite test_resource_archive_hook_count.py \
             --suite test_native_decor_quad.py --suite test_qmap_atlas_transport.py \
-            --suite test_native_dialogue_recovery.py --suite test_effect_recipe.py \
+            --suite test_native_dialogue_recovery.py --suite test_effect_recipe.py --suite test_effect_projection.py \
             --suite test_hse_effect_inventory.py \
             --suite test_instrument_authored_effect.py --suite test_effect_source_trace.py \
             --output "$RUNNER_TEMP/at1-native-aot"

@@ -11,7 +11,6 @@ import subprocess
 import sys
 
 import numpy as np
-from PIL import Image, ImageDraw
 
 from gs_date24_native import function
 
@@ -225,6 +224,8 @@ def verify_native(work, decoded):
 
 
 def verify(work, out, proof, planes, scale=1):
+    from PIL import Image, ImageDraw
+
     scan_w, scan_h = W*scale, H*scale
     def read(name, blit=False):
         if blit:
