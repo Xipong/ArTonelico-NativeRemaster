@@ -120,7 +120,7 @@ DMA, записей в scratch-банк и изменений его счётч�
 | `test_qmap_side_transport.py`, production GIF/queue paths | 343 сценария, 14599 проверок: собственные копии payload, порядок, границы parser/PATH, epoch/reset, protected capture, отказ и terminal retirement. Это CPU-стенд transport; его renderer-наблюдатель не растеризует пиксели. |
 | `qmap_side_ring_cpu.cpp`, настоящий `Ring` | 8525 декодированных quad в списках по 1/17/257, wrap/spill и сохранение данных после изменения исходного буфера. Отдельно проверены отказ `malloc`, отсутствие частичной публикации и ожидание освобождения заполненной очереди без потери порядка. |
 | `test_native_source_presentation.py` | Восемь сценариев с настоящими `post_present`/`stamp_direct_present`, включая отзыв pending empty tail, невозможность восстановить его append-ом, сохранность ранее опубликованного сообщения и допуск новой партии. |
-| `qmap_apron_wgpu.cpp`, настоящий WebGPU | 28 условий через direct consumer и через production `side_only::encode → consume`. Проверены оба края/банка, смешанные допустимые и чужие соседние quad, порядок palette/depth, RGBA/fog/alpha, сохранность канонических VRAM/CLUT и отказы NoOpen/WrongPair/Classic. Четыре запуска runner с `--authored-suffix` завершились успешно под software Vulkan/Lavapipe. |
+| `qmap_apron_wgpu.cpp`, настоящий WebGPU | 28 условий через direct consumer и через production `side_only::encode → consume`. Проверены оба края/банка, смешанные допустимые и чужие соседние quad, порядок palette/depth, RGBA/fog/alpha, сохранность канонических VRAM/CLUT и отказы NoOpen/WrongPair/Classic. Четыре сценария runner с `--authored-suffix` завершились успешно под software Vulkan/Lavapipe. |
 
 Контроль RED использует тот же AOT-стенд с удалёнными только двумя новыми
 вызовами source publication. Он останавливается на первой пустой конечной
@@ -252,11 +252,19 @@ python -B tests/run_portable.py --compiler clang++ --aot \
 общий результат — 53 passed в 14 наборах, без пропусков. Это число
 pytest-тестов; внутренние матрицы source/transport указаны выше отдельно.
 
-GPU-runner запускается отдельно командой
-`python -B tests/run_qmap_apron_wgpu.py --authored-suffix` с настроенным
-WebGPU SDK и Vulkan ICD. Его успешный результат не входит в portable
-CPU total. В этой среде использован Lavapipe; Windows PLAYER и аппаратный
-Windows GPU этим прогоном не проверялись.
+GPU-runner запускается отдельно с настроенными `AT1_LINUX_WGPU_ROOT`
+и `VK_ICD_FILENAMES`, как в workflow, и существующим каталогом объектов:
+
+```sh
+mkdir -p /absolute/new/qmap-validation-directory
+chmod 700 /absolute/new/qmap-validation-directory
+AGENT_OBJ_DIR=/absolute/new/qmap-validation-directory \
+  python -B tests/run_qmap_apron_wgpu.py --authored-suffix
+```
+
+Его успешный результат не входит в portable CPU total. В этой среде
+использован Lavapipe; Windows PLAYER и аппаратный Windows GPU этим
+прогоном не проверялись.
 
 `rendering-components.yml` запускает новые тесты, включая отдельный
 capture-cache control-flow test. Изменение переводов также запускает
