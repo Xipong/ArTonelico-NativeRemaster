@@ -101,7 +101,8 @@ def test_scene_capture_delivery():
     import instrument_model_resource_units as model
     base = {'00102298', '0010243C', '001037F0', '001AF104', '001AF14C',
               '00127F08', '00128728', '001B248C', '001B24B0',
-              '003D5BB8', '003D70DC', '003D7158', '003D7178'}
+              '003D5B7C', '003D5BB8', '003D5BDC', '003D5C18',
+              '003D7064', '003D70DC', '003D7158', '003D7178'}
     current = base | {'0010694C', '00126790', '00125C00', '001DB6E8'} | {
         f'{pc:08X}' for rows in model.SITES.values() for pc in rows}
     assert package.RESOURCE_CURRENT_HOOK_PCS == current

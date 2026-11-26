@@ -81,11 +81,13 @@ inline bool healing_range(Cpu &cpu) {
 
 // Actor lookup and the outer frame are already complete. HP and MP use a
 // signed halfword addition, form-specific limits, then the actor's live max.
+// Within the admitted call depth, the original getters return without checking
+// the budget. An exhausted slice must still complete and charge their cost.
 inline bool apply_vital_delta(Cpu &cpu, unsigned depth) {
     const auto actor = cpu.r[18].d[0];
     const auto vital = cpu.r[17].d[0];
     const auto actor_record = detail::actors + actor * detail::actor_stride;
-    if (g_watch_on || cpu.budget < 66 || depth >= kMaxDepth - 1 ||
+    if (g_watch_on || depth >= kMaxDepth - 1 ||
         actor >= 197 || vital > 1 || cpu.r[2].d[0] != actor_record ||
         !detail::stack_frame(cpu, 64, 16) ||
         !detail::code_at(0x184ff4, 0x2e2f0028u) ||
@@ -110,8 +112,6 @@ inline bool apply_vital_delta(Cpu &cpu, unsigned depth) {
     const bool capped = value > live_max;
     const int limit_cost = actor >= 8 ? 11 : actor == 7 ? 33 : alternate ? 30 : 31;
     const int cost = (below ? 22 : 28) + (above ? 3 : 2) * limit_cost + 44 + (capped ? 20 : 0);
-    if (cpu.budget < cost)
-        return false;
 
     const auto stack = cpu.r[29].w[0];
     const auto cap_return = vital == 0 ? (capped ? 0x1850b8u : 0x18509cu)
@@ -133,10 +133,12 @@ inline bool apply_vital_delta(Cpu &cpu, unsigned depth) {
 
 // Item acquisition triggers game events in the original positive path.
 // Consumption owns the quantity byte and the original saturation status.
+// The nonpositive suffix has no calls or preemption checks, so it also completes
+// with an exhausted budget and leaves the charged balance to its caller.
 inline bool consume_inventory_delta(Cpu &cpu) {
     const auto item = cpu.r[17].d[0];
     const auto delta = cpu.r[19].sd[0];
-    if (g_watch_on || cpu.budget < 24 || delta > 0 || item >= detail::item_count ||
+    if (g_watch_on || delta > 0 || item >= detail::item_count ||
         !detail::stack_frame(cpu, 48) || !detail::code_at(0x31abe0, 0x1a60000eu))
         return false;
 
@@ -144,8 +146,6 @@ inline bool consume_inventory_delta(Cpu &cpu) {
     const auto raw = static_cast<std::uint8_t>(ld8(address) + cpu.r[19].w[0]);
     const auto quantity = std::bit_cast<std::int8_t>(raw);
     const int cost = quantity < 0 ? 24 : quantity < 100 ? 29 : 32;
-    if (cpu.budget < cost)
-        return false;
 
     st8(address, static_cast<std::uint8_t>(std::clamp<int>(quantity, 0, 99)));
     cpu.r[14].d[0] = address;

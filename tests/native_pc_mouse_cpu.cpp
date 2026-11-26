@@ -67,8 +67,10 @@ int main() {
     page::write(owner, h+page::child_offset); page::write<std::uint64_t>(sp + 32, b.native_list_caller);
     page::write(context, ps2::kScratchpadBase); page::write(context + 4, ps2::kScratchpadBase + 0x2000);
     page::write<std::uint8_t>(b.fade, 128);
-    const char *lines[]{"PC SETTINGS", "> Resolution: 1920 x 1080", "  Fullscreen: OFF",
-        "  Present FPS: 60", "  Display settings", "  Audio settings", "  Apply / preview", "  Back / cancel", ""};
+    const auto source_page=at1::pc_settings::build({.width=1920,.height=1080},0);
+    std::array<std::string,9> lines;
+    lines[0]="PC SETTINGS";std::copy(source_page.rows.begin(),source_page.rows.end(),lines.begin()+1);
+    lines[8]=source_page.note;
     page::create_child(h,b);
     for (unsigned i = 0; i < 9; ++i) page::string(h, i, lines[i]);
     ps2::Cpu c{}; c.budget = 1000;

@@ -310,8 +310,6 @@ inline constexpr Message settings_labels[]{
     {"Audio: Adaptive", "audio.mode.adaptive", U"Звук: адаптивный", U"音声方式: 自動補正"},
     {"Audio: Direct", "audio.mode.direct", U"Звук: прямой", U"音声方式: 補正なし"},
     {"Audio: Unknown", "audio.mode.unknown", U"Звук: неизвестно", U"音声方式: 不明"},
-    {"More settings", "menu.more", U"Дополнительные настройки", U"追加設定"},
-    {"Display settings", "menu.display", U"Настройки изображения", U"画面設定"},
     {"Content packs","packs.entry",U"Пакеты ресурсов", U"追加データ"},
     {"Use original textures","packs.texture_reset",U"Исходные текстуры", U"元の絵柄に戻す"},
     {"Use original soundtrack","packs.music_reset",U"Исходная музыка", U"元の曲に戻す"},
@@ -327,7 +325,6 @@ inline constexpr Message settings_labels[]{
     {"Mode: INVALID", "display.mode.invalid", U"Вывод: INVALID", U"画面出力: 無効"},
     {"Interpolation: OFF", "display.interpolation.off", U"Интерполяция: выкл.", U"動き補間: オフ"},
     {"Queue: Auto", "display.queue.auto", U"Очередь: авто", U"待ち画像数: 自動"},
-    {"Cursor: Auto", "cursor.legacy.auto", U"Курсор: авто", U"カーソル: 自動"},
     {"Fullscreen: ON", "display.fullscreen.on", U"Полный экран: вкл.", U"全画面: ON"},
     {"Fullscreen: OFF", "display.fullscreen.off", U"Полный экран: выкл.", U"全画面: OFF"},
     {"Present cap: Unlimited", "display.fps.unlimited", U"Лимит вывода: без лимита", U"表示上限: なし"},
@@ -337,7 +334,6 @@ inline constexpr Message settings_labels[]{
     {"Preview for 15 s", "action.preview", U"Проверить на 15 секунд", U"15秒間試す"},
     {"Save for restart", "action.save_restart", U"Сохранить для перезапуска", U"保存して次回適用"},
     {"No changes to save", "action.unchanged", U"Нет изменений", U"変更なし"},
-    {"Apply / preview", "action.apply_preview", U"Применить / проверить", U"設定を試す"},
     {"Back / retry restore", "action.back_retry", U"Назад / повторить отмену", U"元に戻して終了"},
     {"Cancel / restore", "action.cancel_restore", U"Отменить / восстановить", U"取消して元に戻す"},
     {"Back / cancel", "action.back_cancel", U"Назад / отмена", U"戻る／取消"},
@@ -367,10 +363,10 @@ inline std::optional<at1::pc_settings_text::Fields> text_fields(std::string_view
         key == "language.japanese" || key == "language.russian" || key == "language.no_package" ||
         key == "walls.original" || key == "walls.installed" ||
         key == "soundtrack.original" || key == "soundtrack.installed" || key == "packs.texture_choose" || key == "packs.music_choose") return Fields(pending_fields);
-    if (key == "display.fps.cap" || key == "display.fps.old") return Fields(fps_fields);
+    if (key == "display.fps.cap") return Fields(fps_fields);
     if (key == "display.interpolation.hz") return Fields(hz_fields);
     if (key == "audio.buffer.frames" || key == "display.queue.frames") return Fields(frames_fields);
-    if (key == "cursor.size.percent" || key == "cursor.legacy.percent") return Fields(percent_fields);
+    if (key == "cursor.size.percent") return Fields(percent_fields);
     if (key == "preview.countdown") return Fields(seconds_fields);
     if (key == "display.mode.value" || key == "display.queue.value")
         return Fields(value_fields);
@@ -494,7 +490,6 @@ inline bool localized_line(unsigned index, std::string_view source, std::u32stri
         const auto fps = ascii(body.substr(13, body.size() - 17));
         return append("display.fps.cap", U"Лимит вывода: " + fps + U" FPS", U"表示上限: " + fps + U" FPS", {fps});
     }
-    if (index == 3 && value("Present FPS: ", "display.fps.old", U"Частота показа: ", U"表示頻度: ")) return true;
     constexpr auto interpolation_prefix = "Interpolation: "sv, interpolation_units = " Hz"sv;
     if (body.starts_with(interpolation_prefix) && body.ends_with(interpolation_units) &&
         body.size() > interpolation_prefix.size() + interpolation_units.size()) {
@@ -506,7 +501,7 @@ inline bool localized_line(unsigned index, std::string_view source, std::u32stri
         const auto frames = ascii(body.substr(queue_prefix.size(), body.size() - queue_prefix.size() - queue_units.size()));
         return append("display.queue.frames", U"Очередь: " + frames + U" кадр.", U"待ち画像数: " + frames + U"枚", {frames});
     }
-    constexpr auto cursor_prefix = "Cursor size: "sv, old_cursor_prefix = "Cursor: "sv;
+    constexpr auto cursor_prefix = "Cursor size: "sv;
     const auto cursor_value = [&](std::string_view prefix, std::string_view key, std::u32string_view label, std::u32string_view jp_label) {
         if (!body.starts_with(prefix)) return false;
         const auto suffix = body.substr(prefix.size());
@@ -515,7 +510,6 @@ inline bool localized_line(unsigned index, std::string_view source, std::u32stri
         return append(key, std::u32string(label) + original, std::u32string(jp_label) + original, {percent});
     };
     return cursor_value(cursor_prefix, "cursor.size.percent", U"Размер курсора: ", U"カーソルの大きさ: ") ||
-           cursor_value(old_cursor_prefix, "cursor.legacy.percent", U"Курсор: ", U"カーソル: ") ||
            value("Buffer (restart): ", "audio.buffer.frames", U"Буфер (перезапуск): ", U"バッファ（要再起動）: ") ||
            value("Mode: ", "display.mode.value", U"Вывод: ", U"画面出力: ") ||
            value("Queue: ", "display.queue.value", U"Очередь: ", U"待ち画像数: ");

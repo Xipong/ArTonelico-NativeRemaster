@@ -128,7 +128,7 @@ int main(int argc,char **argv){try{
         if(argc>=8)font={std::filesystem::u8path(argv[3]),argv[4],std::stoi(argv[5]),std::stoi(argv[6]),std::stoi(argv[7])};
         font.proportional=argc==9;
         for(int i=0;i<66;++i){std::string error;if(!rasterize_russian(scalar(i),font,tiles[i],error))throw std::runtime_error(error);check(hashes.insert(hash(tiles[i].data(),tiles[i].size())).second,"distinct glyph tiles required");}
-        Tile rejected;std::string error;check(!rasterize_russian(U'Ж'+0x1000,rejected,error),"unsupported scalar admitted");
+        Tile rejected;std::string error;check(!rasterize_russian(U'Ж'+0x1000,font,rejected,error),"unsupported scalar admitted");
         std::filesystem::path out(reinterpret_cast<const char8_t*>(argv[2]));std::ofstream rawtiles(out/"russian-66.tiles",std::ios::binary);
         for(auto &tile:tiles)rawtiles.write(reinterpret_cast<char*>(tile.data()),tile.size());
         constexpr unsigned w=11*28,h=6*28;Bytes pixels(w*h);

@@ -74,6 +74,7 @@ jobs:
             --suite test_state_stream.py \
             --suite test_native_clock_compat.py --suite test_simulation_clock.py \
             --suite test_system_settings_host.py \
+            --suite test_native_pc_settings_model.py --suite test_pc_settings_text.py \
             --output "$RUNNER_TEMP/at1-native-boundaries"
       - name: Exercise native save publication and offline disc import
         run: |
@@ -109,7 +110,10 @@ jobs:
           python -B tests/run_portable.py --compiler clang++-18 --aot \
             --suite test_game_source_bindings.py --suite test_instrumentation_composition.py \
             --suite test_native_lzr.py --suite test_hse_native_bulk_revisions.py \
+            --suite test_native_memory.py --suite test_native_strings.py \
             --suite test_native_battle_numbers_source.py --suite test_native_system_page.py \
+            --suite test_native_system_menu.py --suite test_native_item_effects.py \
+            --suite test_native_slice_pipeline.py --suite test_resource_archive_hook_count.py \
             --suite test_native_decor_quad.py --suite test_qmap_atlas_transport.py \
             --output "$RUNNER_TEMP/at1-native-aot"
       - name: Preserve source-bound results
