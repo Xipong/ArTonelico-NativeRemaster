@@ -557,6 +557,31 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
     }
     motion.reset();
     assert(!motion.submitted(previous,completed));
+    // A late worker receipt for the retired pair cannot eat or replace the
+    // next source. Keep the old output bank owned here independently.
+    assert(motion.publish(a,renderer,{1,1,t0,layout,ids,gpu::TargetCoverage::complete},l,opacity));
+    const auto original_b=motion.publish(b,renderer,{2,1,t0+span,layout,ids,gpu::TargetCoverage::complete},r,opacity);
+    assert(original_b);
+    gpu::MotionSlot retired{&b,completed,1,t0,t0+offsets[0],t0+offsets[0],t0+offsets[1],true,1};
+    const auto late_enc=wgpuDeviceCreateCommandEncoder(device,nullptr);assert(late_enc);
+    assert(!motion.try_record(retired,renderer,late_enc,{})); // no spare bank; leave source available
+    const auto late=motion.try_record(retired,renderer,late_enc,banks[0]);assert(late);
+    const auto late_fence=submit(late_enc);
+    const gpu::MotionSource c{3,t0+2*span,record_source(left,l),left};
+    assert(motion.publish(c,renderer,{3,1,t0+2*span,layout,ids,gpu::TargetCoverage::complete},l,opacity));
+    wgpuDevicePoll(device,true,&c.sealed.index);
+    retired.completed=c.sealed;
+    assert(!motion.submitted(late,late_fence) && !motion.take_ready(retired));
+    const auto shown=readback(device,queue,c1,[&](auto enc) { assert(original_b->record(renderer,enc,layout,right->views())); });
+    assert(shown[30*width+90]==red && shown[30*width+52]==green);
+    gpu::MotionSlot fresh{&c,c.sealed,2,t0+span,t0+span+offsets[0],t0+span+offsets[0],t0+span+offsets[1],true,1};
+    const auto fresh_enc=wgpuDeviceCreateCommandEncoder(device,nullptr);assert(fresh_enc);
+    const auto next=motion.try_record(fresh,renderer,fresh_enc,banks[1]);assert(next && next!=late);
+    const auto next_fence=submit(fresh_enc);
+    assert(!motion.submitted(late,next_fence) && motion.submitted(next,next_fence));
+    wgpuDevicePoll(device,true,&next_fence.index);
+    fresh.completed=next_fence;
+    assert(motion.take_ready(fresh)==banks[1]);
     std::cout<<"240 Hz engine gate: three separate ordered color/depth slots on one complete scene pair\n";
 }
 
