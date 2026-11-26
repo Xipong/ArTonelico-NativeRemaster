@@ -34,6 +34,7 @@ def _run_scene_wgpu(tmp_path, assets=()):
     subprocess.run([
         os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
         '-I', ENGINE / 'include', '-I', sdk / 'include',
+        '-DAT1_MOTION_TEST_WRAP_NEW', '-Wl,--wrap=_Znwm',
         ROOT / 'tests' / 'engine_scene_motion_wgpu.cpp', ENGINE / 'scene_motion.cpp',
         ENGINE / 'wgpu_scene.cpp', ENGINE / 'wgpu_scene_playback.cpp', ENGINE / 'wgpu_effect.cpp',
         ENGINE / 'effect_wave.cpp', ENGINE / 'hse_geometry.cpp', library,

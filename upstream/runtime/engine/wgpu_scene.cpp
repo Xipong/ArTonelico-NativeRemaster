@@ -364,7 +364,7 @@ bool Painter::valid_passes(Streams streams, std::uint32_t vertex_count, std::spa
     bool has_draws=false;
     for (const auto &entry:passes) {
         const auto &target=entry.target;
-        if (!target.color || !target.depth ||
+        if (!target.color || !target.depth || !target.valid_scissor() ||
             (target.load!=WGPULoadOp_Clear && target.load!=WGPULoadOp_Load)) return false;
         has_draws |= !entry.draws.empty();
         for (const auto &draw:entry.draws) {
