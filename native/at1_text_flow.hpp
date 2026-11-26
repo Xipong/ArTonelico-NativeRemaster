@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -17,11 +18,57 @@ struct Token {
     // its bytes, glyph operation and metric slot are still retained.
     bool space{}, glue_left{}, glue_right{};
 };
+// The stock column counter admits closing punctuation at the edge. Keep its
+// exact table shared with the source-bound story adapter, and extend only
+// the measured policy to the owned proportional alphabet.
+inline constexpr std::uint16_t stock_closing_pairs[] = {
+    0x8141,0x8142,0x8166,0x8168,0x816a,0x816c,0x816e,0x8170,0x8172,
+    0x8174,0x8176,0x8178,0x817a,0x8148,0x8149
+};
+inline bool stock_closing(std::uint16_t pair) {
+    return std::find(std::begin(stock_closing_pairs),std::end(stock_closing_pairs),pair)!=std::end(stock_closing_pairs);
+}
+inline Token glyph(std::uint32_t offset,std::uint16_t pair,char32_t scalar,
+                   std::uint32_t advance,std::uint32_t ink) {
+    constexpr std::uint16_t openings[]={0x8165,0x8167,0x8169,0x816b,0x816d,0x816f,0x8171,0x8173,0x8175,0x8177,0x8179};
+    const bool space=scalar==U' ' || pair==0x8140;
+    const bool close=stock_closing(pair) ||
+        (scalar && std::u32string_view(U",.!?:;%)]}>»").find(scalar)!=std::u32string_view::npos);
+    const bool open=std::find(std::begin(openings),std::end(openings),pair)!=std::end(openings) ||
+        (scalar && std::u32string_view(U"([{<«").find(scalar)!=std::u32string_view::npos);
+    return {offset,2,advance,ink,1,1,true,space,false,space,close,open};
+}
+// Conservative occupied row envelope of a plain, stock full-cell run.
+// Only ordinary CP932 pairs and authored CR are accepted. The final
+// automatic advance past the last occupied row is not a visible row.
+inline unsigned stock_plain_rows(std::span<const std::uint8_t> bytes,unsigned columns) {
+    if(!columns || columns>=255 || bytes.empty() || bytes.size()>4096 ||
+       bytes.back() || (bytes.size()-1)%2) return 0;
+    unsigned rows=1,col=0,glyphs=0;
+    for(std::size_t at=0;at+1<bytes.size();at+=2) {
+        const auto lead=bytes[at],trail=bytes[at+1];
+        if(lead=='C' && trail=='R'){++rows;col=0;}
+        else {
+            if(!((lead>=0x81 && lead<=0x9f)||(lead>=0xe0 && lead<=0xfc)) ||
+               trail<0x40 || trail>0xfc || trail==0x7f || ++glyphs>255)return 0;
+            if(col>=columns && !stock_closing(std::uint16_t(lead*256u+trail))){++rows;col=0;}
+            ++col;
+        }
+        if(rows>20)return 0;
+    }
+    return glyphs?rows:0;
+}
 struct Layout {
     std::vector<std::uint8_t> bytes;
     std::vector<std::uint32_t> offsets, advances;
     unsigned lines = 1;
 };
+// All dimensions are in the caller's common fixed-point units. Fitting
+// cannot change the aperture, row pitch, source bytes or reveal operation
+// count. Font size and line pitch belong to the widget's typography role,
+// not the contents of an individual string.
+struct Box { std::uint32_t width{},height{},cell_x{},cell_y{},gap{}; };
+struct Fit { Layout layout; std::uint32_t cell_x{},cell_y{},gap{}; };
 enum class Error { none, input, width, lines, glyphs, bytes };
 inline const char *message(Error error) noexcept {
     switch (error) {
@@ -153,5 +200,19 @@ inline Error plan(std::span<const std::uint8_t> source, std::span<const Token> t
     next.bytes.push_back(0);
     out = std::move(next);
     return Error::none;
+}
+// The same authored font, baseline and pitch are used for every string in
+// the role. Refuse an overflowing run instead of shrinking just that run.
+template<class Measure>
+bool fit_box(const Box &box,Measure measure,Fit &out) {
+    const auto pitch=std::uint64_t(box.cell_y)+box.gap;
+    if(!box.width || box.width>65535 || !box.height || box.height>65535 ||
+       !box.cell_x || box.cell_x>65535 || !box.cell_y || pitch>65535 || pitch>box.height)
+        return false;
+    Layout candidate;
+    if(measure(box.cell_x,candidate)!=Error::none ||
+       std::uint64_t(candidate.lines)*pitch>box.height)return false;
+    out={std::move(candidate),box.cell_x,box.cell_y,box.gap};
+    return true;
 }
 }

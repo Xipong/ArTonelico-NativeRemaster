@@ -21,7 +21,38 @@ int main(int argc,char**argv){
    g.alpha.assign(g.width*g.height,255);f.glyphs.push_back(std::move(g));}
   state.faces.push_back(std::move(f));state.ready=true;
  }
+ // A single overlong command edit must not make that command switch to a
+ // different atlas. Keep its canonical word at the exact shared profile.
+ {
+  at1::battle_text::Table words;
+  std::array<Label,10> defaults,edited;
+  assert(prepare_command_family(words,defaults));
+  words.commands[0]=std::u32string(40,U'Ш');
+  words.commands[1]=U"Удар";
+  assert(prepare_command_family(words,edited));
+  for(unsigned i=0;i<10;++i)
+   assert((defaults[i].prepared.rgba!=edited[i].prepared.rgba)==(i==1));
+  auto saved=edited[0].prepared.rgba;
+  auto faces=std::move(state.faces);
+  assert(!prepare_command_family(words,edited) && edited[0].prepared.rgba==saved);
+  state.faces=std::move(faces);
+ }
  prepare_battle_captions();assert(battle.commands_ready);
+ // The GPU/material source may become ready after the font was prepared.
+ // Re-enter the real owner; no second raster pass, and all ten rows publish.
+ {
+  namespace bm=at1::battle_materials;
+  assert(!std::atomic_load(&bm::materials));
+  bm::active=true;
+  std::atomic_store(&bm::sources,std::make_shared<const at1::resources::SourceCatalog>());
+  prepare_battle_captions();
+  const auto published=std::atomic_load(&bm::materials);
+  assert(published);
+  for(unsigned i=0;i<10;++i)assert(published->find(i) && published->find(i)->rgba==battle.commands[i].prepared.rgba);
+  bm::active=false;
+  std::atomic_store(&bm::materials,std::shared_ptr<const bm::Materials>{});
+  std::atomic_store(&bm::sources,std::shared_ptr<const at1::resources::SourceCatalog>{});
+ }
  for(unsigned i=0;i<10;++i){
   Label l;l.text=at1::battle_commands::captions[i];l.preferred=l.minimum=24;l.width=256;l.height=40;l.align=1;
   Canvas source;int baseline=-1;assert(outline_a(l,state.faces,source,&baseline,CaptionStyle::command));

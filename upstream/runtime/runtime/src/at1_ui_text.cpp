@@ -25,6 +25,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -58,10 +60,17 @@ struct Target {
     std::vector<std::uint32_t> ordinary;std::vector<std::string> controls;
     std::uint64_t generation{};unsigned format{};bool external{},live=true,seen{},copy_refusal_logged{};
     unsigned help_page=~0u;
+    bool help_source{};
 };
 struct HelpPage {
     ::at1::text_flow::Layout layout;
     std::uint32_t blob_offset{},pointer{};
+};
+namespace flow=::at1::text_flow;
+constexpr unsigned flow_slots=8,flow_stride=4096;
+struct FlowScope {
+    std::shared_ptr<const flow::Fit> fit;
+    unsigned slot{},d{},h{},gap{},columns{};
 };
 struct Scope {
     std::uint32_t sp,object,original,pointer,frame;
@@ -73,6 +82,7 @@ struct Scope {
     unsigned help_page=~0u;
     std::uint8_t help_columns{};
     std::array<std::uint8_t,126> help_layout{};
+    std::optional<FlowScope> flow;
 };
 // These are native dialogue slots, not a second guest allocation or aliases for
 // their mutable +244 copies. Only the exact producer below may publish a layout.
@@ -102,6 +112,8 @@ struct State {
     std::vector<Segment> segments;std::vector<char32_t> glyphs;
     std::vector<std::pair<std::uint16_t,at1_text::NativeGlyphMetrics>> metrics;
     std::vector<HelpPage> help_pages;
+    unsigned flow_offset{};
+    std::map<std::array<unsigned,6>,std::shared_ptr<const flow::Fit>> flow_cache;
     std::vector<Scope> scopes;
     std::array<CopyBinding,copy_count> copies{};std::uint64_t copy_generation{};
     RecipeMessage recipe,heading;
@@ -587,6 +599,32 @@ constexpr unsigned cell=18, gap=4, columns=13;
 constexpr unsigned width=252*16, height=314*16;
 }
 
+// Same ordinary-glyph adapter for all plain measured UI runs. Preserve
+// authored CR and every pair, reserve the last complete glyph quad, and
+// leave inline images, alternate fonts and other controls to their owners.
+flow::Error plain_plan(const Target &t,unsigned cell,unsigned width,flow::Layout &out,
+                       bool reserve_cell=false) {
+    std::vector<flow::Token> tokens;
+    for(std::size_t at=0;at+1<t.target.size();) {
+        if(t.target[at]=='C' && t.target[at+1]=='R') {
+            tokens.push_back({unsigned(at),2,0,0,0,0,false,false,true});at+=2;continue;
+        }
+        if(t.target[at]<128 || at+2>=t.target.size())return flow::Error::input;
+        const auto pair=std::uint16_t(t.target[at]*256u+t.target[at+1]);
+        const auto ch=scalar(pair);
+        const auto m=glyph_metric(pair);
+        if(ch && m==state.metrics.end())return flow::Error::input;
+        const unsigned advance=m==state.metrics.end()?cell:unsigned(m->second.advance)*cell/24;
+        if(!advance)return flow::Error::input;
+        const bool space=ch==U' ' || pair==0x8140;
+        const unsigned ink=space?0u:reserve_cell || m==state.metrics.end()?cell:
+            unsigned((std::uint64_t(m->second.ink_right)*cell+23)/24);
+        tokens.push_back(flow::glyph(unsigned(at),pair,ch,advance,ink));
+        at+=2;
+    }
+    return flow::plan(t.target,tokens,width,out);
+}
+
 void prepare_help_pages(std::span<const std::uint8_t> elf) {
     if(!state.proportional)return;
     require(!state.base && state.help_pages.empty(),"Help layout requires cold immutable UI pool");
@@ -600,37 +638,14 @@ void prepare_help_pages(std::span<const std::uint8_t> elf) {
     for(unsigned topic=0;topic<topics;++topic)for(unsigned page=0;page<9;++page) {
         const auto row=table+80*topic+8+8*page,source=read(row);
         if(!source)break;
-        if((read(row+4)&65535u)!=65535u)continue; // illustrated pages keep their existing owner
         const auto index=indexed_row(state.static_sources,source);
         if(index==state.targets.size())continue;
-        auto &t=state.targets[index];
+        auto &t=state.targets[index];t.help_source=true;
+        if((read(row+4)&65535u)!=65535u)continue; // illustrated pages keep their existing owner
         if(t.help_page!=~0u || t.format || t.external ||
            std::any_of(t.controls.begin(),t.controls.end(),[](const auto &tag){return tag!="CR";}))continue;
-        // Only ordinary glyphs and authored CR enter this adapter. Alternate
-        // fonts, inline images and spacing retain the original direct path.
-        std::vector<::at1::text_flow::Token> tokens;
-        bool valid=true;
-        constexpr unsigned d=plain_help::cell*16;
-        for(std::size_t at=0;at+1<t.target.size();) {
-            if(t.target[at]=='C' && t.target[at+1]=='R') {
-                tokens.push_back({unsigned(at),2,0,0,0,0,false,false,true});at+=2;continue;
-            }
-            if(t.target[at]<128){valid=false;break;}
-            const auto pair=std::uint16_t(t.target[at]*256u+t.target[at+1]);
-            const auto ch=scalar(pair);
-            const auto m=glyph_metric(pair);
-            if(ch && m==state.metrics.end()){valid=false;break;}
-            const unsigned advance=m==state.metrics.end()?d:unsigned(m->second.advance)*d/24;
-            const bool space=ch==U' ' || pair==0x8140;
-            const bool close=ch && std::u32string_view(U",.!?:;%)]}>»").find(ch)!=std::u32string_view::npos;
-            const bool open=ch && std::u32string_view(U"([{<«").find(ch)!=std::u32string_view::npos;
-            // Reserve the complete final glyph quad, not just its current ink.
-            tokens.push_back({unsigned(at),2,advance,space?0u:d,1,1,true,space,false,space,close,open});
-            at+=2;
-        }
-        if(!valid)continue;
         HelpPage result;
-        if(::at1::text_flow::plan(t.target,tokens,plain_help::width,result.layout)!=::at1::text_flow::Error::none ||
+        if(plain_plan(t,plain_help::cell*16,plain_help::width,result.layout,true)!=flow::Error::none ||
            result.layout.lines*(plain_help::cell+plain_help::gap)*16>plain_help::height)continue;
         result.blob_offset=unsigned(state.blob.size());
         state.blob.insert(state.blob.end(),result.layout.bytes.begin(),result.layout.bytes.end());
@@ -660,6 +675,62 @@ bool plain_help_owner(const Cpu &c,unsigned object) {
         !ld16(object+26) && ld16(object+28)==gap*16 && ld8(object+30)==columns && ld8(object+31)==255 &&
         !ld16(object+48) && ld16(object+174)==100 && ld16(object+176)==100 &&
         ld32(object+8)==c.r[22].w[0]+24*16 && ld32(object+12)==c.r[30].w[0]+39*16;
+}
+
+// A stock plain multiline text object supplies a conservative aperture:
+// nominal column width and the occupied source row envelope. No source
+// string IDs, screen-resolution constants or skill-specific fixes. Owners
+// with a proven panel rectangle (Help), dynamic choices, other controls,
+// centered text and unverified style contracts stay with their own adapters.
+std::optional<flow::Box> direct_flow_box(const Target &t,unsigned o) {
+    if(!state.proportional || !state.flow_offset || t.external || t.format || t.help_source ||
+       (ld8(o+4)&15) || ld16(o+26) || ld16(o+174)!=100 || ld16(o+176)!=100 ||
+       std::any_of(t.controls.begin(),t.controls.end(),[](const auto &tag){return tag!="CR";}))
+        return {};
+    const unsigned d=ld16(o+22),h=ld16(o+24),gap=ld16(o+28),n=ld8(o+30);
+    const auto rows=flow::stock_plain_rows(t.original,n);
+    if(d<16 || h<16 || n<2 || rows<2 || std::uint64_t(d)*n>640*16 ||
+       std::uint64_t(h+gap)*rows>448*16)return {};
+    return flow::Box{d*n,(h+gap)*rows,d,h,gap};
+}
+
+bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope) {
+    const auto o=scope.object;
+    const std::array<unsigned,6> key{unsigned(scope.target),box.width,box.height,box.cell_x,box.cell_y,box.gap};
+    auto it=state.flow_cache.find(key);
+    if(it==state.flow_cache.end()) {
+        if(state.flow_cache.size()>=128)state.flow_cache.clear();
+        flow::Fit fit;
+        const auto measured=[&](unsigned cell,flow::Layout &layout){return plain_plan(t,cell,box.width,layout);};
+        std::shared_ptr<const flow::Fit> result;
+        if(flow::fit_box(box,measured,fit))result=std::make_shared<const flow::Fit>(std::move(fit));
+        it=state.flow_cache.emplace(key,std::move(result)).first;
+    }
+    if(!it->second)return false;
+    unsigned slot=0;
+    for(;slot<flow_slots;++slot)
+        if(std::none_of(state.scopes.begin(),state.scopes.end(),[&](const auto &s){return s.flow && s.flow->slot==slot;}))break;
+    if(slot==flow_slots)return false;
+    const auto pointer=state.base+state.flow_offset+slot*flow_stride;
+    const auto &bytes=it->second->layout.bytes;
+    require(bytes.size()<=flow_stride && span(pointer,flow_stride) &&
+            std::all_of(g_ram+pointer,g_ram+pointer+bytes.size(),[](auto b){return b==0;}),
+            "UI derived flow scratch drift; terminate session");
+    scope.pointer=pointer;
+    scope.flow=FlowScope{it->second,slot,box.cell_x,box.cell_y,box.gap,ld8(o+30)};
+    if(scope.frame==2160)
+        for(unsigned at=0;at<scope.help_layout.size();++at)scope.help_layout[at]=ld8(o+48+at);
+    return true;
+}
+void begin_flow_scope(const Scope &scope) {
+    const auto &fit=*scope.flow->fit;
+    const auto o=scope.object;
+    for(unsigned i=0;i<fit.layout.bytes.size();++i)st8(scope.pointer+i,fit.layout.bytes[i]);
+    st16(o+22,fit.cell_x);st16(o+24,fit.cell_y);st16(o+28,fit.gap);
+    st8(o+30,255); // the measured plan, never the guest column count, owns CR
+    // Left-aligned direct draw: never use stale arrays from another source,
+    // scale or plan. The scoped draw restores every original layout byte.
+    if(scope.frame==2160)st16(o+48,0);
 }
 
 unsigned proportional_advance(unsigned cell,unsigned scale,unsigned advance) {
@@ -694,18 +765,12 @@ AttackCaptionLayout attack_caption_layout(const Target &t) {
         // equidistant from the original anchor at every stage of the fade.
         return (((ink+31)/32)*2)+2*(attack_inset+attack_shadow_x);
     };
-    auto cell=attack_cell;
-    if(plate_width(ink_width(cell))>attack_max_width) {
-        unsigned lo=15*16, hi=cell;
-        if(plate_width(ink_width(lo))>attack_max_width)return {};
-        while(lo+1<hi) {
-            const auto mid=(lo+hi)/2;
-            if(plate_width(ink_width(mid))<=attack_max_width)lo=mid;else hi=mid;
-        }
-        cell=lo;
-    }
-    const auto ink=ink_width(cell);
-    return {plate_width(ink),cell,ink};
+    // The banner's plate may grow with the caption, but its font is a
+    // property of the attack-title role. Do not horizontally squash an
+    // individual long name (height remained at the stock cell before).
+    const auto ink=ink_width(attack_cell),plate=plate_width(ink);
+    if(plate>attack_max_width)return {};
+    return {plate,attack_cell,ink};
 }
 
 bool attack_caption_pass(const Cpu &c,std::uint32_t o) {
@@ -756,6 +821,22 @@ void metric(Cpu &c,std::uint32_t pc) {
         return;
     }
     auto start=ld32(text),current=ld32(context+36);
+    for(const auto &scope:state.scopes)if(scope.object==text && scope.flow) {
+        const auto &fit=*scope.flow->fit;
+        const auto &layout=fit.layout;
+        require(start==scope.pointer && equal(start,layout.bytes) &&
+                ld16(text+22)==fit.cell_x && ld16(text+24)==fit.cell_y && !ld16(text+26) &&
+                ld16(text+28)==fit.gap && ld8(text+30)==255 &&
+                ld16(text+174)==100 && ld16(text+176)==100 && ld16(context+60)==100 &&
+                c.r[15].w[0]==fit.cell_x && current>=start,
+                "UI derived flow scope/geometry drift; terminate session");
+        const auto at=std::lower_bound(layout.offsets.begin(),layout.offsets.end(),current-start);
+        require(at!=layout.offsets.end() && *at==current-start,
+                "UI derived flow metric token drift; terminate session");
+        c.r[15].sd[0]=layout.advances[at-layout.offsets.begin()];
+        if(scalar(std::uint16_t(ld8(current)*256u+ld8(current+1))))++stats.metric_advances;
+        return;
+    }
     for(const auto &scope:state.scopes)if(scope.object==text && scope.help_page!=~0u) {
         const auto &page=state.help_pages.at(scope.help_page);
         require(pc!=0x132c0c && start==page.pointer && equal(start,page.layout.bytes) &&
@@ -800,9 +881,20 @@ void metric(Cpu &c,std::uint32_t pc) {
 void end(Cpu &c,std::uint32_t pc) {
     const auto frame=pc==0x132e34?2176u:2160u;
     for(std::size_t i=state.scopes.size();i-- > 0;) {
-        auto s=state.scopes[i];if(s.frame!=frame || s.sp!=c.r[29].w[0]+frame)continue;
+        const auto &s=state.scopes[i];if(s.frame!=frame || s.sp!=c.r[29].w[0]+frame)continue;
         require(c.r[16].w[0]==s.object && ld32(s.object)==s.pointer,"UI scope object/pointer drift; terminate session");
-        if(s.help_page!=~0u) {
+        if(s.flow) {
+            const auto &run=*s.flow;const auto &fit=*run.fit;
+            require(equal(s.pointer,fit.layout.bytes) && equal(s.original,state.targets[s.target].original) &&
+                    ld16(s.object+22)==fit.cell_x && ld16(s.object+24)==fit.cell_y &&
+                    ld16(s.object+28)==fit.gap && ld8(s.object+30)==255,
+                    "UI derived flow end drift; terminate session");
+            st32(s.object,s.original);st16(s.object+22,run.d);st16(s.object+24,run.h);
+            st16(s.object+28,run.gap);st8(s.object+30,run.columns);
+            if(frame==2160)
+                for(unsigned at=0;at<s.help_layout.size();++at)st8(s.object+48+at,s.help_layout[at]);
+            for(unsigned at=0;at<fit.layout.bytes.size();++at)st8(s.pointer+at,0);
+        } else if(s.help_page!=~0u) {
             const auto &page=state.help_pages.at(s.help_page);
             require(equal(s.pointer,page.layout.bytes) && equal(s.original,state.targets[s.target].original) &&
                     ld8(s.object+30)==255,"Help derived scope buffer drift; terminate session");
@@ -1566,12 +1658,26 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
         if(mode==at1_text::Mode::present) {
             prepare_help_pages(elf);
             std::string why;
-            require(at1_text::reserve_external_text_blob(state.blob,state.pool_offset,why),why.c_str());
+            // One shared checked guest allocation. The tail is explicitly
+            // owned, zeroed scoped scratch; static targets and Help pages
+            // remain immutable. No allocation or guest pointer escape on draw.
+            const auto old_size=state.blob.size();
+            if(state.proportional) {
+                state.flow_offset=unsigned(old_size);
+                state.blob.resize(old_size+flow_slots*flow_stride,0);
+            }
+            if(!at1_text::reserve_external_text_blob(state.blob,state.pool_offset,why)) {
+                if(!state.flow_offset || why!="shared immutable text pool capacity exceeded")
+                    throw std::runtime_error(why);
+                state.blob.resize(old_size);state.flow_offset=0;
+                std::fprintf(stderr,"[at1-ui] bounded multiline flow scratch unavailable: %s\n",why.c_str());
+                require(at1_text::reserve_external_text_blob(state.blob,state.pool_offset,why),why.c_str());
+            }
         }
         state.configured=true;return true;
     } catch(const std::exception &e) {
         error=e.what();state.configured=false;state.targets.clear();state.blob.clear();state.help_pages.clear();
-        state.static_sources.clear();state.static_blob_offsets.clear();return false;
+        state.static_sources.clear();state.static_blob_offsets.clear();state.flow_offset=0;state.flow_cache.clear();return false;
     }
 }
 bool configure(const std::filesystem::path &package,const std::filesystem::path &elf,
@@ -1641,9 +1747,8 @@ bool observe(Cpu &c,std::uint32_t pc) {
     ++stats.matched;t.seen=true;
     if(state.mode!=at1_text::Mode::present || t.format)return false;
     const bool help=state.proportional && pc==0x13233c && t.help_page<state.help_pages.size() && plain_help_owner(c,o);
-    // Only the authenticated plain Help owner uses its separately bounded
-    // word layout. Other UI keeps the original conservative admission.
-    if(!binding() || c.r[28].w[0]!=0xa7ea70 || (!help && !admission(t,o)) || state.scopes.size()>=64) {++stats.refusals;return false;}
+    const auto box=help?std::optional<flow::Box>{}:direct_flow_box(t,o);
+    if(!binding() || c.r[28].w[0]!=0xa7ea70 || (!help && !box && !admission(t,o)) || state.scopes.size()>=64) {++stats.refusals;return false;}
     if(!t.pointer && !t.external) {
         std::string why;
         if(!at1_text::ensure_external_text_blob(c,pc,why)) {++stats.refusals;return false;}
@@ -1659,9 +1764,11 @@ bool observe(Cpu &c,std::uint32_t pc) {
         scope.pointer=page.pointer;scope.help_page=t.help_page;scope.help_columns=ld8(o+30);
         for(unsigned at=0;at<scope.help_layout.size();++at)scope.help_layout[at]=ld8(o+48+at);
     }
+    if(box && !prepare_flow_scope(t,*box,scope)) {++stats.refusals;return false;}
     if(pc==0x13233c && attack_caption_pass(c,o) && !fit_attack_caption(c,t,scope)) {++stats.refusals;return false;}
     state.scopes.push_back(scope);
     if(help)st8(o+30,255); // explicit derived CR owns every row boundary
+    if(scope.flow)begin_flow_scope(state.scopes.back());
     st32(o,scope.pointer);if(pc==0x132af0)++stats.measurements;else ++stats.draws;
     return false;
 }

@@ -206,8 +206,8 @@ def test_actual_builder_executes_complete_native_profile(game_cache,tmp_path,mon
         assert receipt['game_cache']['rebuilt_units'] and receipt['game_cache']['reused_units']
 
 
-@pytest.fixture
-def export_fixture(composed):
+@pytest.fixture(scope='module')
+def export_baseline(composed):
     _,_,stages,_=composed
     test=ep.ExportTests();test.setUp()
     try:
@@ -256,6 +256,18 @@ def export_fixture(composed):
         ep.json_put(test.nb,'build-receipt.json',test.native_receipt)
         yield test
     finally:test.doCleanups()
+
+
+@pytest.fixture
+def export_fixture(export_baseline):
+    # Both archive branches start from the same built tree. Receipt mutations
+    # are test-local even when a refusal assertion aborts the PLAYER case.
+    original = copy.deepcopy(export_baseline.native_receipt)
+    try:
+        yield export_baseline
+    finally:
+        export_baseline.native_receipt = original
+        ep.json_put(export_baseline.nb, 'build-receipt.json', original)
 
 
 def test_source_payload_and_archive_mutants(export_fixture):

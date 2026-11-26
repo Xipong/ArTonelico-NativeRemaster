@@ -6635,7 +6635,11 @@ bool init(Mode m, const SurfaceTarget *target) {
             if(g_texture_resident.buffer)g_texture_resident.capacity=resident.size;
         }
     }
-    battle::active = !os::env("PS2_AT1_BATTLE_TEXT").empty() && !os::env("PS2_AT1_NATIVE_LABELS").empty();
+    // Explicit caption groups also work without an editable text table.
+    // Compile the material lane when any such group can publish a canvas.
+    battle::active = battle::requested(os::env("PS2_AT1_NATIVE_LABELS"),os::env("PS2_AT1_BATTLE_TEXT"),
+        os::env("PS2_AT1_NATIVE_BATTLE_NAMES"),os::env("PS2_AT1_NATIVE_BATTLE_COMMANDS"),
+        os::env("PS2_AT1_NATIVE_BATTLE_HEADINGS"),os::env("PS2_AT1_NATIVE_BATTLE_STATS"));
     // make_mip() already suppresses every mip draw with PS2_MIPMAP=0. Do not
     // compile its unused variant anyway (tens of seconds on FXC).
     const char *mipmap = std::getenv("PS2_MIPMAP");
@@ -7477,7 +7481,9 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
     const std::size_t setups = b.setups.size() / kSetupWords;
     const bool track_texture = hd_material_tracking();
     const auto request = track_texture ? hd_request(st, attr) : at1::hd::Request{};
-    const bool track_battle = battle::active && g_battle_probe.tracking();
+    // A selected, exact locale DDS can also consume the native command
+    // material when the optional loose retail source catalog is unavailable.
+    const bool track_battle = battle::active && track_texture;
     // A newly served battle resource can arm this observer while a prior
     // unrelated draw is still queued. Existing setups have no typed material.
     if (track_battle && b.battle_caption.empty()) b.battle_caption.resize(setups,battle::no_caption);
