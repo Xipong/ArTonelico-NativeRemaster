@@ -404,11 +404,54 @@ void apron_pipeline_refusal(unsigned w,unsigned h) {
     std::cout<<"Qmap: failed split pipeline didn't drop a valid neighboring cutout in either order\n";
 }
 
+void wide_clear_scanout() {
+    constexpr unsigned w=1281,h=721,pitch=(w*4+255)&~255u;
+    const auto source=[](unsigned bp,unsigned token,bool movie=false) {
+        return hw::SceneDisplay{bp,10,1,0,0,640,448,0,false,false,token,movie};
+    };
+    const auto reset=[] {
+        hw::scene_reset(); hw::scene_extent(w,h,640,448,true);
+    };
+    const auto draw=[](unsigned bank,unsigned pixel,unsigned columns=640) {
+        apron_solid(apron_state(bank),0,0,columns,448,0,pixel,true); flush_all();
+    };
+    const auto read=[&](unsigned bp,unsigned token,unsigned pixel) {
+        const auto scene=hw::scene_picture(source(bp,token),true,true);
+        need(scene.width==w && scene.height==h && !scene.sprites && !scene.triangles && scene.audit_bank,
+             "a fully initialized wide clear fell back to GS");
+        auto buffer=make_buffer(std::uint64_t(pitch)*h,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
+        hw::scene_position(static_cast<unsigned>(g_commands.size()));
+        hw::scene_seal(buffer,pitch); submit();
+        std::vector<unsigned> pixels(std::size_t(pitch/4)*h);
+        need(read_replay_buffer(buffer,pixels.size()*4,pixels.data()),"native clear readback");
+        wgpuBufferRelease(buffer);
+        for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x)
+            need((pixels[y*pitch/4+x]&0xffffffu)==pixel,"wide clear used stale color or missed an outer column");
+    };
+    reset(); draw(0,front_rgb,639);
+    need(!hw::scene_picture(source(0,1),true).width,"partial clear selected a native source"); submit();
+
+    reset(); draw(0,front_rgb);
+    need(!hw::scene_picture(source(0,2),false).width,"unknown source admitted based on the clear alone");
+    need(!hw::scene_picture(source(0,3,true),true).width,"film source admitted based on the clear alone");
+    read(0,4,front_rgb);
+
+    reset(); draw(0,tail_rgb); draw(0x8c,bg_rgb);
+    read(0,5,tail_rgb); // held bank A still owns this source
+    hw::scene_extent(w,h,640,448,true);
+    read(0x1180,6,bg_rgb); // bank B was built before the scanout handed off
+    hw::scene_extent(w,h,640,448,true);
+    hw::scene_writer(0,8192,1);
+    need(!hw::scene_picture(source(0,7),true).width,"physical GS write did not revoke the previous clear");
+    std::cout<<"Wide clear: partial, unknown and film sources refused; both banks and wide edges verified\n";
+}
+
 void center_clip_regression() {
     constexpr unsigned w=1281,h=721,pitch=(w*4+255)&~255u,token=43402;
     const auto live=apron_state(0);
     const auto draw=[&](bool unrepresentable,bool empty,bool width_clipped,
-                        bool mipmapped=false,bool both_clipped=false,bool bad_table=false) -> std::vector<unsigned> {
+                        bool mipmapped=false,bool both_clipped=false,bool bad_table=false,
+                        unsigned no_write=0) -> std::vector<unsigned> {
         hw::scene_reset();hw::scene_extent(w,h,640,448,true);
         apron_solid(live,0,0,640,448,0,bg_rgb,true);
         apron_solid(live,20,20,10,10,200,front_rgb);
@@ -434,13 +477,22 @@ void center_clip_regression() {
         if (unrepresentable) candidate[4]=1; // GS can write a sub-byte FBMSK, hardware painter cannot.
         if (empty) candidate[width_clipped?10:11]=(1023u<<16)|900u;
         if (both_clipped) setups[11]=(1023u<<16)|900u;
+        const auto mask_no_write=[](std::uint32_t *s,unsigned kind) {
+            if (kind==1) { s[0]|=64u; s[7]&=~0x37u; } // ATST NEVER + KEEP, even with unsupported FBMSK
+            if (kind==2) { s[0]|=512u; s[7]&=~0x300u; } // ZTST NEVER
+            if (kind==3) { s[4]=0xffffffu; s[0]|=32u; } // all RGB bits masked and ZMSK
+        };
+        if (no_write) {
+            mask_no_write(candidate,no_write);
+            if (mipmapped || bad_table) mask_no_write(setups.data(),no_write);
+        }
         hw::scene_position(static_cast<unsigned>(g_commands.size()));
         hw::scene_batch({prims.data(),2,setups.data(),2,b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,b.zte,b.zwrite,
                          100,100,b.maxx,b.maxy,nullptr,0,1,false,{},true},mipmapped,bad_table?0u:~0u);
         reset_batch(); // this consumer fixture does not also execute the packed GS commands
         const auto attachment=hw::scene_attachment();
         const auto picture=hw::scene_picture({0,10,1,0,0,640,448,0,false,false,token,false,true,true},true,true);
-        if ((unrepresentable && !empty) || ((mipmapped || bad_table) && !both_clipped)) {
+        if (!no_write && ((unrepresentable && !empty) || ((mipmapped || bad_table) && !both_clipped))) {
             const std::string_view why=bad_table ? "replacement table bounds" : mipmapped ? "mipmaps" : "partial frame mask";
             if (picture.width || std::string_view(picture.reason)!=why)
                 std::cerr<<"visible unsupported: "<<picture.width<<'x'<<picture.height<<" "<<picture.reason<<'\n';
@@ -455,7 +507,7 @@ void center_clip_regression() {
         std::vector<unsigned> color(std::size_t(pitch/4)*h);
         need(read_replay_buffer(output,color.size()*4,color.data()),"center native scene readback");
         const auto x=unsigned((0.75f*115.f+80.f)*w/640.f),y=unsigned(115.f*h/448.f);
-        need((color[y*pitch/4+x]&0xffffffu)==(both_clipped?bg_rgb:tail_rgb),"preceding draw coverage changed");
+        need((color[y*pitch/4+x]&0xffffffu)==(both_clipped || (no_write && (mipmapped || bad_table))?bg_rgb:tail_rgb),"preceding draw coverage changed");
         wgpuBufferRelease(output);
         ApronDepthProbe probe;
         const auto depth=probe.read(attachment.depth,w,h);
@@ -471,6 +523,11 @@ void center_clip_regression() {
     draw(false,false,false,true);
     need(draw(false,true,false,false,true,true)==no_draw,"invisible unaddressable replacement revoked native scene");
     draw(false,false,false,false,false,true);
+    for (unsigned rule=1; rule<=3; ++rule) {
+        need(draw(true,false,false,false,false,false,rule)==control,"provably dead writer changed native color/depth");
+        need(draw(false,false,false,true,false,false,rule)==no_draw,"no-op mip batch fell back to GS");
+        need(draw(false,false,false,false,false,true,rule)==no_draw,"no-op invalid table fell back to GS");
+    }
     std::cout<<"Central native scene: fully clipped unknown material leaves all color/depth intact; visible material still refuses\n";
 }
 
@@ -543,7 +600,7 @@ int apron_run(unsigned aw, unsigned ah, bool pipeline_failure_only=false,bool ce
     need(hw::scene_init(ctx),"production scene pipelines"); g_pc_scene=true;
     if (pipeline_failure_only) { apron_pipeline_refusal(aw,ah); return 0; }
     if (alpha_edge_only) { triangle_alpha_edge(); return 0; }
-    if (center_clip_only) { center_clip_regression(); return 0; }
+    if (center_clip_only) { center_clip_regression(); wide_clear_scanout(); return 0; }
     std::array<unsigned,512> canon_clut; canon_clut.fill(0x807a0d55u);
     wgpuQueueWriteBuffer(g_queue,g_clut,0,canon_clut.data(),sizeof canon_clut);
     const auto late=apron_palette(0x800060feu,0x80e03008u), early=apron_palette(early_high,early_low);

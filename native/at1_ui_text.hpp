@@ -15,6 +15,8 @@ inline constexpr std::size_t package_max_bytes=32u<<20;
 // Initialize the label face on the EE owner before entering the game loop.
 // A missing bundled face leaves the original text renderer in place.
 void prepare_label_font();
+// Cold bootstrap supplies the same selected face used by the text adapter.
+void set_dialogue_font(const at1_text::NativeFontConfig &font);
 // The producer authenticates the speaker, translated row, authored box and
 // fade. This uses the same outline face and sample lattice as menu text.
 bool label_font_ready();

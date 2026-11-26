@@ -43,6 +43,10 @@ class NativeDialogueInk(unittest.TestCase):
                        env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
 
 
+    def test_selected_dialogue_profile_does_not_leak_into_stock_labels(self):
+        subprocess.run([str(self.executable), "selected-dialogue-profile"], check=True, timeout=30,
+                       env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+
     def test_refused_receipt_restores_the_stock_writer_once(self):
         for scenario in ("refused-receipt", "allocation-refusal", "submit-allocation-refusal"):
             with self.subTest(scenario=scenario):

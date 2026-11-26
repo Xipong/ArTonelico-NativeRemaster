@@ -23,6 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <optional>
 #include <set>
 #include <stdexcept>
 
@@ -710,24 +711,42 @@ void end(Cpu &c,std::uint32_t pc) {
 namespace ui = ::at1::native_ui;
 namespace coordinates = ::at1::ui_coordinates::source;
 
-thread_local ::at1::text_renderer::GlyphCache label_renderer;
+thread_local ::at1::text_renderer::GlyphCache label_renderer, dialogue_renderer;
+std::optional<at1_text::NativeFontConfig> translated_dialogue_font;
 #ifdef _WIN32
-bool bundled_label_outline(char32_t ch,ui::HighGlyph &tile,int &advance) {
+namespace fonts = at1_text::font_backend;
+bool label_outline(char32_t ch,ui::HighGlyph &tile,int &advance,fonts::LabelFont role) {
     at1_text::NativeGlyphMetrics metrics;
     std::string why;
-    if(!at1_text::font_backend::rasterize_label(ch,tile,why,metrics)) {
-        std::fprintf(stderr,"[at1-ui] bundled label glyph U+%04X refused: %s\n",unsigned(ch),why.c_str());
+    if(!fonts::rasterize_label(ch,tile,why,metrics,role)) {
+        std::fprintf(stderr,"[at1-ui] outline glyph U+%04X refused: %s\n",unsigned(ch),why.c_str());
         return false;
     }
     advance=metrics.advance;return true;
+}
+bool bundled_label_outline(char32_t ch,ui::HighGlyph &tile,int &advance) {
+    return label_outline(ch,tile,advance,fonts::LabelFont::menu);
+}
+bool selected_dialogue_outline(char32_t ch,ui::HighGlyph &tile,int &advance) {
+    return label_outline(ch,tile,advance,fonts::LabelFont::translated_dialogue);
 }
 #endif
 bool bundled_label_glyph(char32_t ch,ui::LabelGlyph &out) {
     return label_renderer.glyph(ch,out);
 }
-// Controlled font seam for the AOT producer/consumer fixture. It never sees
-// the source pointers or decides how to lay out, paint or retire the label.
+#ifdef _WIN32
+bool selected_dialogue_glyph(char32_t ch,ui::LabelGlyph &out) {
+    return dialogue_renderer.glyph(ch,out);
+}
+#endif
+// Controlled font seam for the AOT producer/consumer fixture.
 ui::LabelRaster label_font=bundled_label_glyph;
+thread_local ui::LabelRaster dialogue_font_override{};
+ui::LabelRaster dialogue_raster(unsigned text) {
+    if (ld32(text) != text-64+244 && translated_dialogue_font)
+        return dialogue_font_override; // A refused face retains the normal translated tiles.
+    return label_font;
+}
 
 // Edited labels are owned UTF-8 data, not alternate guest source pointers.
 // The EE owner loads once at startup; all successful native draws stay on it.
@@ -850,14 +869,19 @@ char32_t dialogue_scalar(std::uint16_t pair,std::span<const MenuCodepoint> pairs
         [](const auto &v,std::uint16_t code){return v.pair<code;});
     return row!=pairs.end()&&row->pair==pair ? row->scalar : 0;
 }
-bool dialogue_tokens(std::span<const std::uint8_t> bytes,std::span<const MenuCodepoint> pairs,bool translated) {
+bool dialogue_tokens(std::span<const std::uint8_t> bytes,std::span<const MenuCodepoint> pairs,bool translated, ui::LabelRaster raster) {
     unsigned glyphs=0;
     for(std::size_t i=0;i<bytes.size();) {
         if(!bytes[i]) return true;
         if(bytes.size()-i<2) return false;
         if(bytes[i]>=0x80) {
             const auto pair=std::uint16_t(bytes[i]*256u+bytes[i+1]);
-            const auto ch=dialogue_scalar(pair,pairs);
+            const auto owned=scalar(pair);
+            // A selected Cyrillic face owns only injected glyph codes. Mixed
+            // stock/owned runs use the existing tile writer, not a substitute
+            // face for the original Japanese glyphs.
+            if(translated && translated_dialogue_font && !owned) return false;
+            const auto ch=owned ? owned : dialogue_scalar(pair,pairs);
             if(!bytes[i+1] || (!translated&&scalar(pair)) || !ch ||
                ++glyphs>max_dialogue_glyphs) return false;
             // A retail codepoint does not prove that the selected bundled face
@@ -866,7 +890,7 @@ bool dialogue_tokens(std::span<const std::uint8_t> bytes,std::span<const MenuCod
             // font cache retains immutable tiles and negative lookups, so this
             // token scan never rerasterizes an already encountered character.
             ui::LabelGlyph glyph;
-            if(!label_font(ch,glyph) || !glyph.tile) return false;
+            if(!raster(ch,glyph) || !glyph.tile) return false;
             const auto &b=glyph.ink;
             if(b.x0<b.x1 && b.y0<b.y1 && (b.x0<0 || b.x1>96 || b.y0<0 || b.y1>96)) return false;
             i+=2;continue;
@@ -885,14 +909,15 @@ bool dialogue_tokens(std::span<const std::uint8_t> bytes,std::span<const MenuCod
 
 bool paint_dialogue(unsigned frame,unsigned text,std::span<const MenuCodepoint> pairs) {
     const auto submit=ui::submitter.load();
-    if(!submit)return false;
+    const auto raster=dialogue_raster(text);
+    if(!submit || !raster) return false;
     std::vector<::at1::text_renderer::PlacedGlyph> ink;
     for(unsigned i=0;i<ld32(frame+dialogue_count);++i) {
         const auto entry=frame+64+i*10;
         const auto rgba=std::uint32_t(ld16(entry))|(std::uint32_t(ld16(entry+2))<<16);
         if(!(rgba>>24))continue;
         ui::LabelGlyph glyph;
-        if(!label_font(dialogue_scalar(ld16(entry+8),pairs),glyph) || !glyph.tile)return false;
+        if(!raster(dialogue_scalar(ld16(entry+8),pairs),glyph) || !glyph.tile)return false;
         const int x16=int(ld16(entry+4))-coordinates::gs_origin_x*16;
         const int y16=int(ld16(entry+6))-coordinates::gs_origin_y*16;
         ink.push_back({std::move(glyph),x16,y16,rgba});
@@ -956,10 +981,16 @@ bool menu_canvas(const MenuLabel &label,std::span<const MenuCodepoint> pairs,std
 }
 }
 
+void set_dialogue_font(const at1_text::NativeFontConfig &font) {
+    translated_dialogue_font = font;
+}
+
 void prepare_label_font() {
     load_label_edits();
     label_renderer.reset();
+    dialogue_renderer.reset();
 #ifdef _WIN32
+    dialogue_font_override = nullptr;
     try {
         std::wstring exe(32768, L'\0');
         const auto n = GetModuleFileNameW(nullptr, exe.data(), DWORD(exe.size()));
@@ -970,13 +1001,36 @@ void prepare_label_font() {
         auto font = catalog.find({})->config<at1_text::NativeFontConfig>(root);
         font.proportional = true;
         std::string error;
-        if (!at1_text::font_backend::prepare_label(font, error)) throw std::runtime_error(error);
-        if(!label_renderer.bind(bundled_label_outline,font.baseline*4))
-            throw std::runtime_error("invalid native label renderer configuration");
-        ui::LabelGlyph period;
-        (void)bundled_label_glyph(U'.', period); // Realize the outline path before frame 1.
+        if (fonts::prepare_label(font, error)) {
+            if(!label_renderer.bind(bundled_label_outline,font.baseline*4))
+                throw std::runtime_error("invalid native label renderer configuration");
+            ui::LabelGlyph period;
+            (void)bundled_label_glyph(U'.', period); // Realize the outline path before frame 1.
+        } else {
+            std::fprintf(stderr,"[at1-ui] bundled label font refused: %s\n",error.c_str());
+        }
+        if (translated_dialogue_font && label_renderer.ready()) {
+            const auto &picked = *translated_dialogue_font;
+            if (picked.file == font.file && picked.face == font.face && picked.weight == font.weight &&
+                picked.em == font.em && picked.baseline == font.baseline && picked.registration == font.registration)
+                dialogue_font_override = bundled_label_glyph;
+        }
     } catch (const std::exception &e) {
         std::fprintf(stderr,"[at1-ui] bundled label font refused: %s\n",e.what());
+    }
+    if (translated_dialogue_font && !dialogue_font_override) try {
+        const auto &font = *translated_dialogue_font;
+        std::string error;
+        if (!fonts::prepare_label(font, error, fonts::LabelFont::translated_dialogue))
+            throw std::runtime_error(error);
+        if(!dialogue_renderer.bind(selected_dialogue_outline,font.baseline*4))
+            throw std::runtime_error("invalid native dialogue renderer configuration");
+        ui::LabelGlyph period;
+        (void)selected_dialogue_glyph(U'.', period);
+        dialogue_font_override = selected_dialogue_glyph;
+    } catch (const std::exception &e) {
+        dialogue_renderer.reset();
+        std::fprintf(stderr,"[at1-ui] selected dialogue face refused: %s\n",e.what());
     }
 #endif
 }
@@ -1014,7 +1068,7 @@ bool begin_dialogue(Cpu &c,std::span<const MenuCodepoint> pairs) {
     const bool replay=ld32(frame+dialogue_mark)==dialogue_replay;
     st32(frame+dialogue_mark,0);
     if(replay) return false; // One stock retry inside the same original frame.
-    if(!dialogue_owner(frame,text) || c.r[28].w[0]!=0xa7ea70 || !ui::submitter.load() || !label_font_ready() ||
+    if(!dialogue_owner(frame,text) || c.r[28].w[0]!=0xa7ea70 || !ui::submitter.load() ||
        !span(ctx,104) || (ctx&15) || ld32(ctx+48)>=512 || g_watch_on ||
        static_cast<std::int32_t>(ld32(ctx+100))<0 || ld8(text+4)!=16 ||
        !ld16(text+22) || ld16(text+22)>512 || !ld16(text+24) || ld16(text+24)>512 ||
@@ -1025,10 +1079,13 @@ bool begin_dialogue(Cpu &c,std::span<const MenuCodepoint> pairs) {
     const auto slot=text-64,ptr=ld32(text);
     const bool original=ptr==slot+244;
     if(!original && !at1_text::owns_dialogue_layout(slot,ptr)) return false;
+    if((original || !translated_dialogue_font) && !label_font_ready()) return false;
+    const auto raster=dialogue_raster(text);
+    if(!raster) return false;
     const auto bound=original?234u:4096u;
     if(!span(ptr,bound)) return false;
     try {
-        if(!dialogue_tokens({g_ram+ptr,bound},pairs,!original)) return false;
+        if(!dialogue_tokens({g_ram+ptr,bound},pairs,!original,raster)) return false;
     } catch(const std::bad_alloc &) {
         return false; // Original batch and continuation still own this line.
     }

@@ -16,6 +16,14 @@ bool outline(char32_t ch,at1::native_ui::HighGlyph &tile,int &advance) {
     if(missing || ch==U'?' )return false;
     tile.fill(0xff);advance=88;return true;
 }
+unsigned selected_outlines{};
+bool selected_outline(char32_t,at1::native_ui::HighGlyph &tile,int &advance) {
+    ++selected_outlines;
+    tile.fill(0);
+    for(unsigned y=24;y<72;++y)
+        for(unsigned x=12;x<36;++x)tile[y*48+x]=0xff;
+    advance=52;return true;
+}
 ui::Canvas accepted;
 bool reject=false;
 bool receive(const ui::Canvas &value) {
@@ -44,6 +52,28 @@ void font_lifetime() {
     check(renderer.bind(outline,72) && renderer.glyph(U'A',again) && again.baseline==72 &&
           again.tile!=first.tile && outlines==4,"rebind retained stale refusal or metrics");
     check((*first.tile)[0]==0xff,"rebinding invalidated an already owned glyph");
+}
+void independent_font_owners() {
+    text::GlyphCache menu,dialogue;
+    check(menu.bind(outline,80) && dialogue.bind(selected_outline,64),"independent font bind");
+    at1::native_ui::LabelGlyph stock,selected,again;
+    check(menu.glyph(U'A',stock) && dialogue.glyph(U'A',selected) &&
+          stock.tile!=selected.tile && stock.advance==88 && selected.advance==52 &&
+          stock.baseline==80 && selected.baseline==64,"same scalar shared different face metrics/ink");
+    const auto render=[](const at1::native_ui::LabelGlyph &glyph,at1::native_ui::Canvas &out) {
+        const std::array<text::PlacedGlyph,1> ink{{{glyph,10*16,20*16,0x80ffffff}}};
+        return text::paint_placed(ink,24*16,24*16,{0,0,640,448},out);
+    };
+    at1::native_ui::Canvas menu_canvas,dialogue_canvas,retained;
+    check(render(stock,menu_canvas) && render(selected,dialogue_canvas) &&
+          menu_canvas.x==10 && menu_canvas.width==24 && dialogue_canvas.x==16 && dialogue_canvas.width==12,
+          "selected face did not reach the native painter independently");
+    const auto menu_calls=outlines;
+    check(!dialogue.bind(nullptr,64) && !dialogue.glyph(U'A',again) &&
+          menu.glyph(U'A',again) && again.tile==stock.tile && outlines==menu_calls && selected_outlines==1,
+          "selected-face refusal invalidated or rerasterized the menu face");
+    check(render(selected,retained) && retained.rgba==dialogue_canvas.rgba,
+          "face retirement changed already published native ink");
 }
 void native_glyph_draw() {
     text::GlyphCache renderer;check(renderer.bind(outline,80),"font bind");
@@ -94,6 +124,6 @@ void native_hud_draw() {
 }
 }
 int main() try {
-    font_lifetime();native_glyph_draw();native_hud_draw();
+    font_lifetime();independent_font_owners();native_glyph_draw();native_hud_draw();
     std::cout<<"native text and UI canvas ownership PASS\n";
 } catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}
