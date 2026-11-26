@@ -34,9 +34,12 @@ enum class Route { none, horizontal, vertical, mode5 };
         // The 0x17f1a0 composite has no axis argument. Sharing the vertical
         // strip writer does not give it the shared wave's continuation ABI.
         if (mode==5 && (flags&0x100)!=0) route=Route::mode5;
-    } else if (::at1::effect_recipe::wave_mode(mode,ld32(effect+24)) && flags==observed_flags) {
-        const bool vertical=::at1::effect_recipe::vertical_wave_mode(mode);
-        if (c.r[5].d[0]==(vertical ? 0u : 1u)) route=vertical ? Route::vertical : Route::horizontal;
+    } else if (flags==observed_flags) {
+        const auto wave=::at1::effect_recipe::wave_route(mode,ld32(effect+24));
+        if (wave!=::at1::effect_recipe::WaveRoute::none) {
+            const bool vertical=wave==::at1::effect_recipe::WaveRoute::vertical;
+            if (c.r[5].d[0]==(vertical ? 0u : 1u)) route=vertical ? Route::vertical : Route::horizontal;
+        }
     }
     return route!=Route::none && ld64(0x992a50)==wave_tag && ld64(0x992a58)==wave_regs &&
         ld64(0xa76df0)==0x60bb400000008001ULL && ld64(0xa76df8)==0xa0ba400000008001ULL &&

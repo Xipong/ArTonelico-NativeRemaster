@@ -167,10 +167,11 @@ using Mode17Recipe = WaveRecipe;
 // sets it before dispatch. It gates the middle consumer, not wrapper strips.
 inline std::optional<WaveRecipe> plan_wave(const WaveInput &in, bool scene_output) {
     using detail::bit;
-    if (!wave_mode(in.mode,in.subtype) || !bit(in.flags,8) ||
+    const auto route=wave_route(in.mode,in.subtype);
+    if (route==WaveRoute::none || !bit(in.flags,8) ||
         in.count>static_cast<int>(mode17_slots)) return {};
     WaveRecipe out;
-    const auto axis=vertical_wave_mode(in.mode) ? effect_wave::Axis::vertical_bands : effect_wave::Axis::horizontal_bands;
+    const auto axis=route==WaveRoute::vertical ? effect_wave::Axis::vertical_bands : effect_wave::Axis::horizontal_bands;
     out.layout=bit(in.flags,9) ? WaveRecipe::SurfaceLayout::half_scale : WaveRecipe::SurfaceLayout::full;
     out.dispatcher_bracket=bit(in.flags,14);
     const auto paint=[&](Actor a) {

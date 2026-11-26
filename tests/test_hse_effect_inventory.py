@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 
 import pytest
@@ -78,3 +79,40 @@ def test_inventory_refuses_source_and_table_drift(retail, tmp_path):
         inventory(elf, source)
     dispatch.write_bytes(before)
     assert inventory(elf, source) == inventory(elf, generated)
+
+
+def test_native_wave_dispatch_matches_retail_modes_and_unsigned_subtypes(retail, tmp_path):
+    """Compare the native selector with decoded source routes, not a copied table."""
+    elf, generated = retail
+    rows = {row['mode']: row for row in inventory(elf, generated)['modes']}
+    source = tmp_path / 'wave_dispatch.cpp'
+    source.write_text('''#include "at1/effect_wave_modes.hpp"
+#include <cstdint>
+#include <iostream>
+int main() {
+    using namespace at1::effect_recipe;
+    std::uint32_t mode{}, subtype{};
+    while (std::cin >> mode >> subtype) {
+        const auto route=wave_route(mode,subtype);
+        std::cout << (route==WaveRoute::horizontal ? 1 : route==WaveRoute::vertical ? 0 : -1) << '\\n';
+    }
+}
+''', encoding='ascii')
+    binary = tmp_path / 'wave_dispatch'
+    subprocess.run([os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2',
+                    '-Wall', '-Wextra', '-Werror',
+                    '-I', ROOT / 'upstream/runtime/engine/include', source, '-o', binary],
+                   check=True, timeout=60)
+    modes = [*rows, 38, 255, 0x7fffffff, 0xffffffff]
+    cases = [(mode, subtype) for mode in modes for subtype in (0, 1, 2, 0x7fffffff, 0xffffffff)]
+    result = subprocess.run([binary], input=''.join(f'{m} {s}\n' for m, s in cases),
+                            text=True, capture_output=True, check=True, timeout=10)
+    actual = list(map(int, result.stdout.splitlines()))
+    expected = []
+    for mode, subtype in cases:
+        row = rows.get(mode, {})
+        axis = row.get('wave_axis_argument', -1)
+        if row.get('wave_condition') and subtype >= 2:
+            axis = -1
+        expected.append(axis)
+    assert actual == expected
