@@ -286,7 +286,7 @@ void author_suffix_regression() {
     };
     const auto seal=[&](std::uint64_t token,bool via_present=false) {
         const auto attachment=hw::scene_attachment();
-        const auto picture=hw::scene_picture({0,10,1,0,0,w,h,0,false,false,token,false,true,true},true);
+        const auto picture=hw::scene_picture({0,10,1,0,0,w,h,0,false,false,token,false,true,true},true,true);
         need(picture.width==w&&picture.current_bank==attachment.generation,"wrong selected source bank");
         const auto output=make_buffer(std::uint64_t(pitch)*h,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
         hw::scene_position(static_cast<unsigned>(g_commands.size()));
@@ -368,12 +368,83 @@ void apron_pipeline_refusal(unsigned w,unsigned h) {
     std::cout<<"Qmap: failed split pipeline didn't drop a valid neighboring cutout in either order\n";
 }
 
-int apron_run(unsigned aw, unsigned ah, bool pipeline_failure_only=false) {
+void center_clip_regression() {
+    constexpr unsigned w=1281,h=721,pitch=(w*4+255)&~255u,token=43402;
+    const auto live=apron_state(0);
+    const auto draw=[&](bool unrepresentable,bool empty,bool width_clipped,
+                        bool mipmapped=false,bool both_clipped=false,bool bad_table=false) -> std::vector<unsigned> {
+        hw::scene_reset();hw::scene_extent(w,h,640,448,true);
+        apron_solid(live,0,0,640,448,0,bg_rgb,true);
+        apron_solid(live,20,20,10,10,200,front_rgb);
+        flush_all();submit();
+        // Use the actual GS geometry/setup producer; override precisely the
+        // rendering state under test before the ordinary PC batch admission.
+        std::array<std::uint32_t,2*kPrimWords> prims;
+        std::array<std::uint32_t,2*kSetupWords> setups;
+        const auto capture=[&](unsigned index) {
+            const auto &batch=g_batch;
+            need(batch.prims.size()==kPrimWords && batch.setups.size()==kSetupWords,"center fixture setup");
+            std::copy_n(batch.prims.data(),kPrimWords,prims.begin()+index*kPrimWords);
+            std::copy_n(batch.setups.data(),kSetupWords,setups.begin()+index*kSetupWords);
+            prims[index*kPrimWords]=index;
+        };
+        apron_solid(live,100,100,30,30,1800,tail_rgb);
+        capture(0);
+        reset_batch();
+        apron_solid(live,200,160,80,80,1800,tail_rgb);
+        capture(1);
+        const auto &b=g_batch;
+        auto *candidate=setups.data()+kSetupWords;
+        if (unrepresentable) candidate[4]=1; // GS can write a sub-byte FBMSK, hardware painter cannot.
+        if (empty) candidate[width_clipped?10:11]=(1023u<<16)|900u;
+        if (both_clipped) setups[11]=(1023u<<16)|900u;
+        hw::scene_position(static_cast<unsigned>(g_commands.size()));
+        hw::scene_batch({prims.data(),2,setups.data(),2,b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,b.zte,b.zwrite,
+                         100,100,b.maxx,b.maxy,nullptr,0,1,false,{},true},mipmapped,bad_table?0u:~0u);
+        reset_batch(); // this consumer fixture does not also execute the packed GS commands
+        const auto attachment=hw::scene_attachment();
+        const auto picture=hw::scene_picture({0,10,1,0,0,640,448,0,false,false,token,false,true,true},true,true);
+        if ((unrepresentable && !empty) || ((mipmapped || bad_table) && !both_clipped)) {
+            const std::string_view why=bad_table ? "replacement table bounds" : mipmapped ? "mipmaps" : "partial frame mask";
+            if (picture.width || std::string_view(picture.reason)!=why)
+                std::cerr<<"visible unsupported: "<<picture.width<<'x'<<picture.height<<" "<<picture.reason<<'\n';
+            need(!picture.width&&std::string_view(picture.reason)==why,
+                 "visible unsupported writer must still refuse the incomplete native source");
+            return {};
+        }
+        need(picture.width==w&&picture.height==h,"invisible draw revoked a valid native source");
+        const auto output=make_buffer(std::uint64_t(pitch)*h,WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst);
+        hw::scene_position(static_cast<unsigned>(g_commands.size()));
+        hw::scene_seal(output,pitch);submit();
+        std::vector<unsigned> color(std::size_t(pitch/4)*h);
+        need(read_replay_buffer(output,color.size()*4,color.data()),"center native scene readback");
+        const auto x=unsigned((0.75f*115.f+80.f)*w/640.f),y=unsigned(115.f*h/448.f);
+        need((color[y*pitch/4+x]&0xffffffu)==(both_clipped?bg_rgb:tail_rgb),"preceding draw coverage changed");
+        wgpuBufferRelease(output);
+        ApronDepthProbe probe;
+        const auto depth=probe.read(attachment.depth,w,h);
+        color.insert(color.end(),depth.begin(),depth.end());
+        return color;
+    };
+    const auto control=draw(false,true,false);
+    need(draw(true,true,false)==control,"vertically empty source changed native color/depth");
+    need(draw(true,true,true)==control,"horizontally empty source changed native color/depth");
+    draw(true,false,false);
+    const auto no_draw=draw(false,true,false,false,true);
+    need(draw(false,true,false,true,true)==no_draw,"invisible mipmapped batch revoked native scene");
+    draw(false,false,false,true);
+    need(draw(false,true,false,false,true,true)==no_draw,"invisible unaddressable replacement revoked native scene");
+    draw(false,false,false,false,false,true);
+    std::cout<<"Central native scene: fully clipped unknown material leaves all color/depth intact; visible material still refuses\n";
+}
+
+int apron_run(unsigned aw, unsigned ah, bool pipeline_failure_only=false,bool center_clip_only=false) {
     build_tables(); need(init(Mode::primary)&&g_scale==1,"offscreen GPU");
     need(wgpuGetVersion()==0x1d000101,"pinned WGPU");
     hw::Context ctx{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kGsShader};
     need(hw::scene_init(ctx),"production scene pipelines"); g_pc_scene=true;
     if (pipeline_failure_only) { apron_pipeline_refusal(aw,ah); return 0; }
+    if (center_clip_only) { center_clip_regression(); return 0; }
     std::array<unsigned,512> canon_clut; canon_clut.fill(0x807a0d55u);
     wgpuQueueWriteBuffer(g_queue,g_clut,0,canon_clut.data(),sizeof canon_clut);
     const auto late=apron_palette(0x800060feu,0x80e03008u), early=apron_palette(early_high,early_low);
@@ -580,6 +651,8 @@ int apron_run(unsigned aw, unsigned ah, bool pipeline_failure_only=false) {
 }
 
 int main(int argc,char **argv) try {
+    if(argc==2 && std::string_view(argv[1])=="center-clip")
+        return ps2::gs::gpu::apron_run(1281,721,false,true);
     if(argc==2 && std::string_view(argv[1])=="pipeline-refusal")
         return ps2::gs::gpu::apron_run(1281,721,true);
     if(argc==1 || (argc==2 && std::string_view(argv[1])=="1281x721"))

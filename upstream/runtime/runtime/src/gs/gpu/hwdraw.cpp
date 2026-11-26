@@ -2891,6 +2891,21 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     view.add(0, 0, SC.logical_w - 1, SC.logical_h - 1);
     bounds.add(b.minx, b.miny, b.maxx, b.maxy);
     const auto setup = [&](const std::uint32_t *r) { return b.setups + r[0] * kSetupWords; };
+    const auto physical_scissor = [&](const std::uint32_t *s,std::uint32_t (&sc)[4]) {
+        const auto axis = [&](std::uint32_t a, std::uint32_t n, std::uint32_t target, std::uint32_t *xy, std::uint32_t *wh) {
+            *xy = scene_edge(std::min(a & 65535u, n), target, n);
+            const auto end = scene_edge(std::min((a >> 16) + 1, n), target, n);
+            *wh = end > *xy ? end - *xy : 0;
+        };
+        if (!SC.widescreen) axis(s[10],SC.logical_w,SC.width,sc,sc+2);
+        else if (scene_full_x_scissor(s[10])) { sc[0]=0; sc[2]=SC.width; }
+        else {
+            sc[0]=scene_x_edge(float(s[10]&65535u));
+            const auto end=scene_x_edge(float((s[10]>>16)+1));
+            sc[2]=end>sc[0] ? end-sc[0] : 0;
+        }
+        axis(s[11], SC.logical_h, SC.height, sc + 1, sc + 3);
+    };
     Look fringe_look;
     const auto *fringe = b.fringe;
     const bool fringe_position_ok = fringe && !mipmapped && hd_table == ~0u && !b.frozen_snapshot &&
@@ -2960,6 +2975,18 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         }
     }
     if (!visible) return;
+    // These admission failures apply to a whole batch. A batch that only
+    // clips away on the current bank requires neither palette/texture
+    // lookup nor any draw there; don't discard an already valid picture.
+    if (same && (!table_fits || mipmapped)) {
+        bool any_samples=false;
+        for (std::uint32_t i=0;i<b.prim_count && !any_samples;++i) {
+            std::uint32_t sc[4];
+            physical_scissor(setup(b.prims+i*kPrimWords),sc);
+            any_samples=sc[2] && sc[3];
+        }
+        if (!any_samples) { SC.feedback_apron={}; return; }
+    }
     if (!table_fits) { scene_refuse("replacement table bounds"); return; }
     if (!same) {
         if (first == b.prim_count) return;
@@ -3034,6 +3061,12 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         const auto *part = party.at(i);
         const auto *r = b.prims + i * kPrimWords;
         const auto *s = setup(r);
+        // A draw with no physical samples cannot read or write the native
+        // attachments. Refuse only a material that could affect the picture.
+        // Canonical GS/CLUT work is still submitted by the separate owner.
+        std::uint32_t sc[4];
+        physical_scissor(s,sc);
+        if (!sc[2] || !sc[3]) { SC.feedback_apron = {}; continue; }
         SC.culprit[0] = r[1]; SC.culprit[1] = s[0]; SC.culprit[2] = s[7];
         SC.culprit[3] = s[12]; SC.culprit[4] = s[14]; SC.culprit[5] = b.prim_count;
         Look l = classify(s, decodable_of(s));
@@ -3102,20 +3135,6 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         // as a packed native source; all other materials keep their sampler.
         const bool native_effect = disjoint_effect && !snapshot && scene_native_effect_matches(b.native_effect,s);
         if (!pipelines_ok(l, {b.frame, LV.at, i, r[0], b.fbp})) return fail("pipeline unavailable");
-        const auto axis = [&](std::uint32_t a, std::uint32_t n, std::uint32_t target, std::uint32_t *xy, std::uint32_t *wh) {
-            *xy = scene_edge(std::min(a & 65535u, n), target, n);
-            const auto end = scene_edge(std::min((a >> 16) + 1, n), target, n);
-            *wh = end > *xy ? end - *xy : 0;
-        };
-        std::uint32_t sc[4];
-        if (!SC.widescreen) axis(s[10],SC.logical_w,SC.width,sc,sc+2);
-        else if (scene_full_x_scissor(s[10])) { sc[0]=0; sc[2]=SC.width; }
-        else {
-            sc[0]=scene_x_edge(float(s[10]&65535u));
-            const auto end=scene_x_edge(float((s[10]>>16)+1));
-            sc[2]=end>sc[0] ? end-sc[0] : 0;
-        }
-        axis(s[11], SC.logical_h, SC.height, sc + 1, sc + 3);
         if (disjoint_effect) {
             const std::uint32_t logical[]{SC.logical_w,SC.logical_h}, physical[]{SC.width,SC.height};
             for (unsigned i=0; i<2; ++i) {
