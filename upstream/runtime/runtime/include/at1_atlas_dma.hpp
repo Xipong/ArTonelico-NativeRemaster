@@ -11,6 +11,7 @@
 #include <new>
 #include <span>
 #include <type_traits>
+#include <utility>
 #include <vector>
 #include "ps2/scratch_revision.hpp"
 
@@ -343,19 +344,23 @@ struct Pending {
     std::array<scratch_revision::Snapshot,3> revisions{};
 };
 inline std::array<std::array<Pending,capacity>,2> banks;
-inline std::array<unsigned,2> used{};
+struct Batch { unsigned display{}, count{}, transfer_bytes{}; };
+inline std::array<Batch,2> batches{};
 inline std::uint64_t producer_epoch{};
+inline void discard() noexcept {batches={};}
 inline void sync() noexcept {
     const auto id=epoch.load(std::memory_order_relaxed);
-    if(id!=producer_epoch){used={};producer_epoch=id;}
+    if(id!=producer_epoch){discard();producer_epoch=id;}
 }
-inline bool has_pending() noexcept {sync();return used[0] || used[1];}
-inline void stage(unsigned offset,std::span<const std::uint8_t,quad_bytes> packet,Cell cell) noexcept {
+inline bool has_pending() noexcept {sync();return batches[0].count || batches[1].count;}
+inline void stage(unsigned display,unsigned offset,std::span<const std::uint8_t,quad_bytes> packet,Cell cell) noexcept {
     sync();
     if(!producer_epoch || (offset&15u) || offset>=2*bank_bytes ||
        offset%bank_bytes>bank_bytes-quad_bytes || !quad(packet,cell))return;
     const auto bank=offset/bank_bytes;
-    auto &list=banks[bank];auto &count=used[bank];
+    auto &list=banks[bank];auto &batch=batches[bank];
+    if(batch.display!=display || batch.transfer_bytes)batch={display};
+    auto &count=batch.count;
     // A later source invocation can reuse the same scratch range. Retire
     // overlapping older claims even if their bytes happen to match.
     unsigned keep=0;
@@ -371,27 +376,34 @@ inline void stage(unsigned offset,std::span<const std::uint8_t,quad_bytes> packe
     if(std::any_of(claim.revisions.begin(),claim.revisions.end(),[](const auto &s){return !s.epoch;}))return;
     list[count++]=std::move(claim);
 }
+inline void arm(unsigned display,unsigned bank,unsigned qwc) noexcept {
+    sync();
+    if(bank!=scratch_base && bank!=scratch_base+bank_bytes)return;
+    auto &batch=batches[(bank-scratch_base)/bank_bytes];
+    if(batch.display!=display || !qwc || qwc>bank_bytes/16){batch={};return;}
+    if(batch.count)batch.transfer_bytes=qwc*16;
+}
 inline void retire(unsigned address,std::size_t bytes) noexcept {
     sync();
     if(!(address&dma_base) || !bytes)return;
     const auto begin=address&(2*bank_bytes-1u);
     // A partial/unaligned/wrapping transfer cannot preserve a claim it
     // touched. Preserve the other bank only when its range is disjoint.
-    if(bytes>2*bank_bytes-begin){used={};return;}
+    if(bytes>2*bank_bytes-begin){discard();return;}
     for(unsigned bank=0;bank<2;++bank) {
         if(begin>= (bank+1)*bank_bytes || begin+bytes<=bank*bank_bytes)continue;
-        used[bank]=0;
+        batches[bank]={};
     }
 }
 inline bool append(unsigned address,std::span<const std::uint8_t> bytes,bool normal,Message &out) noexcept {
     sync();
     if(address!=dma_base && address!=dma_base+bank_bytes){retire(address,bytes.size());return false;}
     const auto bank=(address-dma_base)/bank_bytes;
-    const auto count=used[bank];used[bank]=0; // single-use even on rejection
-    if(!count || !normal || !current(producer_epoch) || bytes.empty() || bytes.size()>bank_bytes ||
-       (bytes.size()&15u))return false;
+    const auto batch=std::exchange(batches[bank],Batch{}); // single-use even on rejection
+    if(!batch.count || !normal || !current(producer_epoch) || !batch.transfer_bytes ||
+       bytes.size()!=batch.transfer_bytes)return false;
     unsigned accepted=0;
-    for(unsigned i=0;i<count;++i) {
+    for(unsigned i=0;i<batch.count;++i) {
         const auto &p=banks[bank][i];
         const auto offset=p.offset-bank*bank_bytes;
         if(offset>bytes.size() || bytes.size()-offset<quad_bytes ||

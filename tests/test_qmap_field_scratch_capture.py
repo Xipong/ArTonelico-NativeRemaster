@@ -115,6 +115,9 @@ int main() {
         reject(s.sp+280,0x15f7b4u);
         reject(s.slot+32,std::uint8_t{2});
         reject(s.slot+36,s.data+16);
+        // A small positive index cannot turn a null base into a valid row.
+        std::memcpy(g_ram+20,g_ram+s.row,20);
+        reject(s.descriptor,0u);
         reject(s.descriptor+8,std::int16_t{-1});
         reject(s.row,std::uint16_t{s.handle+1});
         reject(s.descriptor+12,40u);
@@ -264,6 +267,17 @@ int main() {
         assert(!field::capture(rect.cpu,true)); // wraps VRAM
         put(rect.table+32,rect.tex0 ^ (std::uint64_t{1}<<14));
         assert(!field::capture(rect.cpu,true)); // mismatched stride
+    }
+
+    for(bool left:{false,true}) {
+        Owner folded(50,0x1b,128,left);
+        const unsigned x=folded.x_origin+(left?-1280:10560), y=folded.y_origin;
+        const std::array<unsigned,4> xs{x,x+100,x,x-100}, ys{y,y,y+100,y+300};
+        for(unsigned i=0;i<4;++i) {
+            put(folded.sp+160+16*i,xs[i]);put(folded.sp+164+16*i,ys[i]);
+        }
+        assert(!field::geometry(folded.cpu,true)); // same-winding triangles, concave perimeter
+        assert(!at1_qmap_atlas::route_side(folded.cpu,true));
     }
 
     Owner s(50,0x1b,128,true);

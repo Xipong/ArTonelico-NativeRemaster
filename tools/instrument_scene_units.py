@@ -165,6 +165,15 @@ def instrument_qmap_atlas(source, image=None):
         routed = gate.replace(f'c.r[{reg}].d[0] == 0ull)',
             f'c.r[{reg}].d[0] == 0ull && !ps2::at1_qmap_atlas::route_side(c, ps2::g_options.widescreen))')
         source = source.replace(gate, routed, 1)
+    # The real texture/CLUT loaders skip the stock bank flush if QWC is
+    # zero. Commit older native-only draws before those uploads can reuse
+    # their texture or palette allocation. Both call sites are part of
+    # the authenticated writer above.
+    hook = '    ps2::at1_qmap_atlas::before_material_upload(c);\n'
+    for seam in ('L_0015C928:\n', 'L_0015C974:\n'):
+        if writer.count(seam)!=1 or source.count(seam)!=1:
+            raise ValueError('Qmap material upload seam drift')
+        source = source.replace(seam, seam+hook, 1)
     return '#include "at1_qmap_atlas.hpp"\n#include "ps2/system.hpp"\n' + source.replace(
         '    c.budget -= 68;\nL_0015CAB8:\n',
         '    ps2::at1_qmap_atlas::written_quad(c);\n    c.budget -= 68;\nL_0015CAB8:\n', 1)

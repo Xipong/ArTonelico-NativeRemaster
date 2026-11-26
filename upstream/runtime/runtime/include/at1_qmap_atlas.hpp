@@ -26,9 +26,11 @@ inline std::optional<Source> source(unsigned slot, unsigned data) noexcept {
     if (!span(descriptor,16)) return {};
     const auto kind=word<unsigned>(ram+descriptor+12);
     if (kind!=50 && kind!=51) return {};
+    const auto records=word<unsigned>(ram+descriptor);
     const auto index=word<std::int16_t>(ram+descriptor+8);
-    const auto record=std::int64_t(word<unsigned>(ram+descriptor))+std::int64_t(index)*20;
-    if (index<0 || record<=0 || record>kRamSize-20) return {};
+    if(!span(records,20) || index<0) return {};
+    const auto record=records+unsigned(index)*20;
+    if (!span(record,20)) return {};
     const auto *row=ram+record;
     const auto handle=word<std::uint16_t>(ram+data+64);
     if (handle>0x7fffu || handle!=word<std::uint16_t>(row)) return {};
@@ -72,7 +74,7 @@ inline void written_quad(const Cpu &c) noexcept {
     if(begin==kScratchpadBase || begin==kScratchpadBase+atlas_dma::bank_bytes) {
         if(!span(display,68) || word<unsigned>(ram+display+64)!=(begin-kScratchpadBase)/atlas_dma::bank_bytes)return;
         const auto offset=at-kScratchpadBase;
-        atlas_dma::scratch_cells::stage(offset,
+        atlas_dma::scratch_cells::stage(display,offset,
             std::span<const std::uint8_t,atlas_dma::quad_bytes>(PS2_SPR+offset,atlas_dma::quad_bytes),*cell);
     } else if(span(begin,atlas_dma::quad_bytes) && end<=kRamSize) {
         atlas_dma::stage(at,std::span<const std::uint8_t,atlas_dma::quad_bytes>(ram+at,atlas_dma::quad_bytes),*cell);
@@ -135,8 +137,31 @@ inline std::optional<Shading> source_shading(unsigned sp,unsigned data,unsigned 
 // A side-only first tile has no guest bytes until an ordinary tag submits
 // the same scratch bank. The generic transport owns that ordering boundary.
 inline void arm(std::uint32_t display,std::uint32_t dma_qwc) noexcept {
-    if(atlas_dma::sides::pending.count && display && display<=kRamSize-8)
-        atlas_dma::sides::arm(display,atlas_dma::word<std::uint32_t>(PS2_RAM+display+4),dma_qwc);
+    if(!display || display>kRamSize-8 ||
+       (!atlas_dma::sides::pending.count && !atlas_dma::scratch_cells::has_pending())) return;
+    const auto bank=atlas_dma::word<std::uint32_t>(PS2_RAM+display+4);
+    atlas_dma::sides::arm(display,bank,dma_qwc);
+    atlas_dma::scratch_cells::arm(display,bank,dma_qwc);
+}
+
+inline void discard_pending() noexcept {
+    atlas_dma::sides::discard();
+    atlas_dma::scratch_cells::discard();
+}
+
+// An upload on an empty bank has no original GIF prefix to flush. Submit
+// its source-owned side records before the next material can reuse VRAM.
+// With a nonempty bank the original uploader flushes that bank itself.
+inline void before_material_upload(const Cpu &c) {
+    const auto display=c.r[17].w[0];
+    const auto &p=atlas_dma::sides::pending;
+    if(!p.count || p.display!=display || !display || display>kRamSize-104) return;
+    const auto *d=PS2_RAM+display;
+    const auto bank=atlas_dma::word<unsigned>(d+4), index=atlas_dma::word<unsigned>(d+64);
+    if(!atlas_dma::word<unsigned>(d+48) && atlas_dma::word<unsigned>(d)==bank &&
+       index<2 && bank==kScratchpadBase+index*atlas_dma::bank_bytes &&
+       atlas_dma::word<std::int32_t>(d+100)>=0)
+        (void)atlas_dma::sides::finish_empty(display,bank);
 }
 
 namespace field_side {
@@ -226,9 +251,15 @@ inline std::optional<Geometry> geometry(const Cpu &c, bool wide16x9) noexcept {
         return (std::int64_t(b.x16)-a.x16)*(std::int64_t(v.y16)-a.y16) -
                (std::int64_t(b.y16)-a.y16)*(std::int64_t(v.x16)-a.x16);
     };
-    const auto a = cross(vertices[0],vertices[1],vertices[2]);
-    const auto b = cross(vertices[1],vertices[3],vertices[2]);
-    if (!a || !b || (a > 0) != (b > 0)) return {};
+    // Adjacent strip triangles may have equal winding while the outer
+    // perimeter still has a reflex corner. Validate all four turns.
+    constexpr std::array<unsigned,4> perimeter{0,1,3,2};
+    const auto first=cross(vertices[0],vertices[1],vertices[3]);
+    if(!first) return {};
+    for(unsigned i=1;i<perimeter.size();++i) {
+        const auto turn=cross(vertices[perimeter[i]],vertices[perimeter[(i+1)%4]],vertices[perimeter[(i+2)%4]]);
+        if(!turn || (turn>0)!=(first>0))return {};
+    }
     return result;
 }
 

@@ -1,14 +1,22 @@
 #include "ps2/generated.hpp"
 #include "ps2/system.hpp"
 static unsigned flush_helper_count=0,flush_yield=0,flush_dma_count=0;
+static bool emulate_palette_upload=false;
 static std::vector<std::pair<unsigned,unsigned>> flush_helpers;
 static void test_callee(ps2::Cpu &c,unsigned unit,unsigned entry) {
     // Texture/CLUT upload and the world lighting helper are already represented
     // by the saved GS state. Only the original writer and projection run here.
     const bool flush=(unit==0x8f&&(entry==253||entry==132||entry==239)) ||
                      (unit==0x8b&&entry==123) || (unit==0x11&&entry==69) || (unit==0xe&&entry==163);
-    if(!flush && !((unit==0x27&&entry==157)||(unit==3&&(entry==92||entry==205))))
+    if(!flush && !((unit==0x27&&entry==157)||(unit==3&&(entry==92||entry==108||entry==175||entry==205))))
         throw std::runtime_error("unexpected original writer callee "+std::to_string(unit)+":"+std::to_string(entry));
+    if(unit==3 && entry==108 && emulate_palette_upload) {
+        // The real palette uploader submits a separate GIF DMA when the
+        // source bank is empty. Use a distinguishable GS write as the
+        // observation of that upload, not a fake side-only callback.
+        const std::array<std::uint64_t,4> change{0x1000000000008001,0xe,0x102030c9,1};
+        ps2::gif::transfer(3,reinterpret_cast<const std::uint8_t*>(change.data()),2);
+    }
     c.pc=c.r[31].w[0];
     if(flush) {
         flush_helpers.emplace_back(unit,entry);++flush_helper_count;
@@ -120,7 +128,7 @@ int main(int argc,char **argv){try{
     check(q.size()==1 && q.front().offset==0);++side_calls;
  };
  for(unsigned mode=0;mode<3;++mode)for(unsigned bank_index=0;bank_index<2;++bank_index)
- for(unsigned variant=0;variant<4;++variant) {
+ for(unsigned variant=0;variant<7;++variant) {
     fresh(mode);atlas_dma::reset_epoch();atlas_dma::sides::discard();
     gs::g_state.prmodecont=1;gs::gpu::triangles.clear();admitted.clear();side_calls=0;
     const unsigned scratch=kScratchpadBase+bank_index*8192;
@@ -130,7 +138,18 @@ int main(int argc,char **argv){try{
     if(variant==1 || variant==2) {
         atlas_dma::SideQuad side{};
         atlas_dma::sides::stage(display,scratch,side);
-        atlas_dma::sides::arm(display,scratch,11);
+    }
+    if(variant<4)at1_qmap_atlas::arm(display,11);
+    if(variant==5)at1_qmap_atlas::arm(display,12); // exact QWC is part of ownership
+    if(variant==6) {
+        // The original final flush may end without issuing DMA. Its terminal
+        // hook must retire this completed packet even if the SPR bytes stay.
+        st32(display,scratch);st32(display+48,0);
+        Cpu tail{};tail.r[4].w[0]=display;tail.r[28].w[0]=0xa7ea70;
+        tail.r[29].w[0]=sp;tail.r[31].w[0]=0x123456;tail.budget=100000;
+        flush_dma_count=0;flush_native_0(tail,0x106a0c,0);
+        check(!flush_dma_count && !atlas_dma::scratch_cells::has_pending());
+        at1_qmap_atlas::arm(display,11);
     }
     if(variant==2 || variant==3)
         scratch_revision::written(bank_index*8192+160,16); // exact same bytes, stale cell ownership
@@ -225,6 +244,38 @@ int main(int argc,char **argv){try{
     check(recovered.pc==center.pc);
  }
  std::cout<<"PASS exact side writer continuations retain non-private material geometry\n";
+ // A resident side-only quad A has no guest packet yet. When the next
+ // real writer B sees a changed CLUT generation, it takes the stock upload
+ // branch. A must observe the earlier material state in all queue modes.
+ static std::vector<unsigned> upload_order;
+ atlas_dma::side_consumer=[](const gs::State &s,std::span<const atlas_dma::SideQuad> q){
+    check(q.size()==1 && !q[0].offset);upload_order.push_back(s.rgbaq&255);
+ };
+ for(unsigned mode=0;mode<3;++mode) {
+    fresh(mode);atlas_dma::reset_epoch();atlas_dma::sides::discard();upload_order.clear();
+    atlas_dma::side_only_publisher=gif::publish_side_only;
+    g_options.widescreen=true;
+    constexpr unsigned texture_row=0xadeae0+2025*320, scratch=kScratchpadBase;
+    auto source_quad=[&](unsigned generation) {
+        auto c=seed();st32(display,scratch);st32(display+4,scratch);st32(display+48,0);
+        st32(display+64,0);st32(display+100,0);
+        st16(texture_row+16,1);st64(texture_row+32,tex0);
+        st32(texture_row,tex0&0x3fff);st32(texture_row+4,(tex0>>37)&0x3fff);
+        st16(texture_row+304,1);st16(texture_row+306,generation);
+        st32(0x58eba8,0);st8(0xd10de0+19,0);st8(0xd10de0+51,0);
+        for(unsigned i=0;i<4;++i)st32(data+12*i,std::bit_cast<unsigned>((int(xs[i])+4000)/16.f));
+        return c;
+    };
+    gs::g_state.rgbaq=0x69;
+    auto a=source_quad(1);writer(a,15,0);
+    check(atlas_dma::sides::pending.count==1 && !ld32(display+48));
+    auto b=source_quad(2);emulate_palette_upload=true;writer(b,15,0);emulate_palette_upload=false;
+    check(ld32(display+48)==11 && !atlas_dma::sides::pending.count);
+    at1_qmap_atlas::arm(display,11);
+    flush();
+    check(upload_order==std::vector<unsigned>{0x69} && (gs::g_state.rgbaq&255)==0xc9);
+ }
+ std::cout<<"PASS empty scratch side order before stock palette upload\n";
  // An entirely classic-culled final tail has no GIF tag at all. Execute both
  // real final-flush callers, including every SDK wait and the zero-count
  // branch, after the real projected writer above has retained its geometry.

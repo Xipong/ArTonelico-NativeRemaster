@@ -491,10 +491,11 @@ int main(){try{
         fresh_sides(mode);
         ps2::scratch_revision::written(bank,atlas::quad_bytes);
         std::memcpy(ps2::g_spr+bank,ram.stream.data(),atlas::quad_bytes);
-        atlas::scratch_cells::stage(bank,std::span<const std::uint8_t,atlas::quad_bytes>(ps2::g_spr+bank,atlas::quad_bytes),ram.claims[0].cell);
+        atlas::scratch_cells::stage(display,bank,std::span<const std::uint8_t,atlas::quad_bytes>(ps2::g_spr+bank,atlas::quad_bytes),ram.claims[0].cell);
         check(atlas::scratch_cells::has_pending());
         stage_sides(bank,0,1);
         atlas::sides::arm(display,atlas::sides::scratch_base+bank,atlas::quad_words);
+        atlas::scratch_cells::arm(display,atlas::sides::scratch_base+bank,atlas::quad_words);
         if(variant==1)ps2::scratch_revision::written(bank+160,16);
         ps2::dma_fixture::deliver(2,atlas::sides::dma_base+bank,atlas::quad_words);
         if(mode) {

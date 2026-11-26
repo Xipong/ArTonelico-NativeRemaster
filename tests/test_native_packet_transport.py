@@ -18,7 +18,7 @@ def production_transport_source():
         scope(gif,'struct GsSink {')+';', scope(gif,'struct HseSink : GsSink {')+';',
         scope(gif,'void render_hse('), scope(gif,'struct Q38Sink : GsSink {')+';',scope(gif,'void render_q38('),
         scope(gif,'struct AtlasSink : GsSink {')+';',
-        scope(gif,'struct SideAtlasSink : GsSink {')+';',
+        scope(gif,'struct SideAtlasSink :')+';',
         scope(gif,'void scan(Path &p,'),scope(gif,'struct Held {')+' g_held;',
         scope(gif,'bool hold_here() {'),scope(gif,'void out(int path,'),scope(gif,'[[gnu::noinline]] void out_range('),
         scope(gif,'void out_q38('),scope(gif,'std::uint32_t packet_length('),scope(gif,'void release(bool only_one)'),
