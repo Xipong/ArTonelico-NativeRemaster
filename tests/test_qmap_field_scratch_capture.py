@@ -178,7 +178,7 @@ int main() {
         // The culled source never reaches the original material uploads.
         // Pending/relocated texture or CLUT state therefore cannot authorize
         // a native-only empty tail. The established nonempty DMA stays intact.
-        for(const auto [at,bad]:{
+        for(const auto &[at,bad]:{
             std::pair{s.table,0xffffffffu},std::pair{s.table,unsigned(s.tex0&0x3fff)+1},
             std::pair{s.table+4,0xffffffffu},std::pair{s.table+4,unsigned((s.tex0>>37)&0x3fff)+1},
             std::pair{s.table+304,1u}}) {
@@ -191,7 +191,7 @@ int main() {
             assert(!at1_qmap_atlas::finish_empty(flush,0x106a4c,true));
             assert(empty_publications==before && !sides::pending.count);
             at1_qmap_atlas::stage_side(s.cpu,true);
-            at1_qmap_atlas::right_panel::arm(s.display,2);
+            at1_qmap_atlas::arm(s.display,2);
             atlas_dma::Message normal{};
             assert(sides::seal(0x80000000u+s.bank-kScratchpadBase,bytes,true,normal));
             assert(normal.side_count==1 && normal.qwc==2);
