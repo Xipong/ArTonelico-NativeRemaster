@@ -29,6 +29,8 @@ void transfer_hse(const std::uint8_t *data, std::uint32_t qwc, std::span<const a
 void transfer_q38(const std::uint8_t *data, std::uint32_t qwc, const q38_source::Receipt &);
 void transfer_atlas(const atlas_dma::Message &message);
 void render_atlas(const atlas_dma::Message &message);
+void transfer_atlas_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uint32_t bytes);
+void render_atlas_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uint32_t bytes);
 void transfer_queued(int path, const std::uint8_t *data, std::uint32_t qwc, std::uint32_t bytes);
 void render_queued(int path, const std::uint8_t *data, std::uint32_t qwc, std::uint32_t bytes);
 // Title/FMV see only the original bytes. If either stages this item, HSE metadata is retired.
