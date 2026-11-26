@@ -793,7 +793,7 @@ bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsign
         if(skill)profile.cell_x=skill_flow_width(box,ld8(o+30),fixed_rows);
         const auto measured=[&](unsigned cell,flow::Layout &layout){return plain_plan(t,cell,box.width,layout);};
         std::shared_ptr<const flow::Fit> result;
-        if(flow::fit_box(profile,measured,fit) || (skill && skill_excerpt(t,profile,fit))) {
+        if(flow::fit_box(profile,measured,fit) || (fixed_rows && skill_excerpt(t,profile,fit))) {
             if(fit.excerpt)std::fprintf(stderr,"[at1-ui] skill description %08x exceeds shared profile; bounded Russian excerpt\n",t.source);
             result=std::make_shared<const flow::Fit>(std::move(fit));
         }

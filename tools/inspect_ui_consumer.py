@@ -55,11 +55,21 @@ def register_write(word):
     return rt
 
 
+def transfer_boundary(word):
+    op = word >> 26
+    rs, rt = (word >> 21) & 31, (word >> 16) & 31
+    return (op in (2, 3) or (op == 0 and (word & 63) in (8, 9)) or
+            (op in (4, 0x14) and rs == rt))
+
+
 def address_references(words, start, targets):
     """Bounded linear candidates; branch paths and indirect calls need review."""
     high = {v >> 16 for v in targets} | {((v + 0x8000) >> 16) & 0xffff for v in targets}
     for i, ins in enumerate(words):
         if ins >> 26 != 15 or (ins & 0xffff) not in high:
+            continue
+        if i and transfer_boundary(words[i-1]):
+            # No linear continuation after a LUI in the transfer's delay slot.
             continue
         reg = (ins >> 16) & 31
         if not reg:
@@ -76,10 +86,8 @@ def address_references(words, start, targets):
                 break
             # Follow the delay slot of a call or unconditional transfer.
             # Do not treat registers as surviving an arbitrary callee.
-            if j > i + 1:
-                prev = words[j-1]
-                if prev >> 26 in (2, 3) or (prev >> 26 == 0 and (prev & 63) in (8, 9)):
-                    break
+            if transfer_boundary(words[j-1]):
+                break
 
 
 def pointer_slots(image, targets, code_ranges):
@@ -163,8 +171,14 @@ def self_test():
     target=0x0094d7a8
     lui=(15<<26)|(5<<16)|0x95
     addiu=(9<<26)|(5<<21)|(6<<16)|0xd7a8
+    jump=2<<26
     jal=3<<26
     assert list(address_references([lui,jal,addiu],0,{target}))==[(0,2,target)]
+    assert list(address_references([lui,jump,addiu],0,{target}))==[(0,2,target)]
+    assert not list(address_references([jump,lui,addiu],0,{target}))
+    assert not list(address_references([jal,lui,addiu],0,{target}))
+    assert not list(address_references([lui,jump,0,addiu],0,{target}))
+    assert not list(address_references([4<<26,lui,addiu],0,{target}))
     assert not list(address_references([lui, (9<<26)|(5<<16)|1,addiu],0,{target}))
     ori=(13<<26)|(5<<21)|(6<<16)|0xd7a8
     assert list(address_references([(15<<26)|(5<<16)|0x94,ori],0,{target}))==[(0,1,target)]

@@ -16,7 +16,7 @@ struct Token {
     bool metric{}, break_after{}, newline{};
     // Blank ink may lose its advance only at an automatic right-edge wrap;
     // its bytes, glyph operation and metric slot are still retained.
-    bool space{}, glue_left{}, glue_right{};
+    bool space{}, glue_left{}, glue_right{}, decimal{};
 };
 // The stock column counter admits closing punctuation at the edge. Keep its
 // exact table shared with the source-bound story adapter, and extend only
@@ -36,7 +36,8 @@ inline Token glyph(std::uint32_t offset,std::uint16_t pair,char32_t scalar,
         (scalar && std::u32string_view(U",.!?:;%)]}>»").find(scalar)!=std::u32string_view::npos);
     const bool open=std::find(std::begin(openings),std::end(openings),pair)!=std::end(openings) ||
         (scalar && std::u32string_view(U"([{<«").find(scalar)!=std::u32string_view::npos);
-    return {offset,2,advance,ink,1,1,true,space,false,space,close,open};
+    const bool decimal=(scalar>=U'0' && scalar<=U'9') || (pair>=0x824f && pair<=0x8258);
+    return {offset,2,advance,ink,1,1,true,space,false,space,close,open,decimal};
 }
 // Conservative occupied row envelope of a plain, stock full-cell run.
 // Only ordinary CP932 pairs and authored CR are accepted. The final
@@ -239,6 +240,11 @@ inline bool description_excerpt(std::span<const std::uint8_t> source,
         auto cut=end;
         while(cut && (tokens[cut-1].space || tokens[cut-1].newline))--cut;
         if(!cut || tokens[cut-1].glue_right)continue;
+        if(tokens[cut-1].decimal && tokens[cut].space) {
+            auto next=cut;
+            while(next<tokens.size() && tokens[next].space)++next;
+            if(next<tokens.size() && tokens[next].decimal)continue; // e.g. 250 000 is one quantity
+        }
         const auto bytes=tokens[cut-1].offset+tokens[cut-1].size;
         if(bytes>=source.size() || bytes+mark_bytes.size()+1>4096)continue;
         std::vector<std::uint8_t> prefix(source.begin(),source.begin()+bytes);
