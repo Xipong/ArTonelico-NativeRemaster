@@ -1034,12 +1034,27 @@ struct DeferredScene {
     }
 } SD, SD2;
 std::map<std::array<std::uint32_t,3>,DeferredScene> native_targets;
-auto retained_scenes() {
-    std::vector<DeferredScene *> owners{&SD,&SD2};
-    owners.reserve(native_targets.size()+2);
-    for(auto &[key,target]:native_targets) owners.push_back(&target);
-    return owners;
-}
+// Borrow the retained owners in the original order. Callers may update a
+// bank, but do not insert or erase targets during the traversal.
+struct RetainedScenes {
+    struct Sentinel {};
+    struct Iterator {
+        decltype(native_targets)::iterator target;
+        unsigned primary{};
+        DeferredScene *operator*() const {
+            return primary == 0 ? &SD : primary == 1 ? &SD2 : &target->second;
+        }
+        Iterator &operator++() {
+            if (primary < 2) ++primary;
+            else ++target;
+            return *this;
+        }
+        bool operator!=(Sentinel) const { return primary < 2 || target != native_targets.end(); }
+    };
+    Iterator begin() const { return {native_targets.begin()}; }
+    Sentinel end() const { return {}; }
+};
+RetainedScenes retained_scenes() { return {}; }
 bool any_retained_scene() {
     for(const auto *bank:retained_scenes()) if(bank->owned()) return true;
     return false;
@@ -1435,8 +1450,8 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
 Gen *writable_scene(Gen *old, bool discard_color = false) try {
     if (!old || old->sealed_color.expired()) return old;
     std::unique_ptr<Gen> *owner = SC.gen.get() == old ? &SC.gen : nullptr;
-    for (auto *bank : retained_scenes())
-        if (bank->gen.get() == old) owner = &bank->gen;
+    if (!owner) for (auto *bank : retained_scenes())
+        if (bank->gen.get() == old) { owner = &bank->gen; break; }
     if (!owner) return nullptr;
     LV.retired.reserve(LV.retired.size()+1);
     if (!discard_color) LV.ops.reserve(LV.ops.size()+1);
@@ -3186,24 +3201,28 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             fringe_added=append_fringe(fringe->candidate,fringe_look);
             pending=LV.runs.size();
         }
-        std::size_t destination_copy=std::size_t(-1);
+        const auto destination_snapshot_failure = [&]() -> const char * {
+            if (!SC.gen->shadow) {
+                const auto bytes = std::uint64_t(SC.width) * SC.height * 4;
+                if (g_scene_shadow_bytes > LV.cap_bytes ||
+                    bytes > LV.cap_bytes - g_scene_shadow_bytes) return "scene snapshot memory budget";
+                make_shadow(*SC.gen);
+            }
+            return SC.gen->shadow && SC.gen->shadow_view ? nullptr : "scene snapshot allocation";
+        };
         if (snapshot) {
             std::uint32_t destination[4];
-            if(l.native_compose) std::copy_n(sc,4,destination);
-            else if (!scene_primitive_destination(r,full_surface,sc,destination)) { SC.feedback_apron = {}; continue; }
+            if (!l.native_compose && !scene_primitive_destination(r,full_surface,sc,destination)) {
+                SC.feedback_apron = {};
+                continue;
+            }
             if (dx) {
                 std::uint32_t moved[4];
                 if (f(r[6]) <= 0 || f(r[7]) <= 0 || !scene_sprite_destination(r,false,sc,moved,dx)) dx = 0;
                 else std::copy_n(moved, 4, shifted.copy_rect.begin());
             }
-            if (copy_destination && !SC.gen->shadow) {
-                const auto bytes = std::uint64_t(SC.width) * SC.height * 4;
-                if (g_scene_shadow_bytes > LV.cap_bytes ||
-                    bytes > LV.cap_bytes - g_scene_shadow_bytes)
-                    return fail("scene snapshot memory budget");
-                make_shadow(*SC.gen);
-            }
-            if (copy_destination && (!SC.gen->shadow || !SC.gen->shadow_view)) return fail("scene snapshot allocation");
+            if (copy_destination && !l.native_compose)
+                if (const auto why = destination_snapshot_failure()) return fail(why);
             emit(false); // all earlier draws must execute before the snapshot
             if(feedback && (!b.frozen_snapshot || !frozen_source_copied)) {
                 make_source_snapshot(*SC.gen);
@@ -3213,11 +3232,10 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                 source_copy.rect[2]=SC.width;source_copy.rect[3]=SC.height;
                 frozen_source_copied=true;
             }
-            if (copy_destination) {
+            if (copy_destination && !l.native_compose) {
                 shifted.copy = LV.ops.size();
                 LOp &copy = push_op(LOp::Copy, SC.gen.get());
                 copy.copy_exact_depth = scene_copy_exact_depth(l);
-                if(l.native_compose) destination_copy=LV.ops.size()-1;
                 std::memcpy(copy.rect,destination,sizeof destination);
             }
             // Pure feedback binds the frozen source and reads live hardware Z;
@@ -3338,25 +3356,73 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         }
         if ((feedback || bank_copy) && primitive_kind==1) scene_feedback_target_edges(vertex_begin,r,full_surface);
         if ((r[1]&255u)>=2) scene_discrete_target_edges(vertex_begin,SC.width,SC.height,SC.logical_w,SC.logical_h);
-        if(destination_copy!=std::size_t(-1)) {
-            // Snapshot the final native coverage after every projection and
-            // cell adjustment. Source feedback owns its separate full image.
-            std::uint32_t rect[4];
-            bool bounded=true;
-            for(unsigned axis=0;axis<2;++axis) {
-                double lo=1e30,hi=-1e30;
-                const auto scale=axis ? double(SC.height)/SC.logical_h : double(SC.width)/SC.logical_w;
-                for(auto v=vertex_begin;v<LV.vertices.size();++v) {
-                    const auto p=(axis ? LV.vertices[v].y : LV.vertices[v].x)*scale;
-                    if(!std::isfinite(p)) {bounded=false;break;}
-                    lo=std::min(lo,p);hi=std::max(hi,p);
-                }
-                lo=std::max(double(sc[axis]),std::floor(lo)-1.0);
-                hi=std::min(double(sc[axis])+sc[axis+2],std::ceil(hi)+1.0);
-                if(!bounded || hi<=lo) {bounded=false;break;}
-                rect[axis]=std::uint32_t(lo);rect[axis+2]=std::uint32_t(hi-lo);
+        if (l.native_compose) {
+            // These are the vertices the shader actually consumes: display
+            // projection and GS-cell edge adjustments have already run.
+            // Compute both axes in one walk, scaling just the extrema.
+            float lo[]{LV.vertices[vertex_begin].x, LV.vertices[vertex_begin].y};
+            float hi[]{lo[0], lo[1]};
+            bool finite = true;
+            for (auto v = vertex_begin; v < LV.vertices.size(); ++v) {
+                const auto &p = LV.vertices[v];
+                if (!std::isfinite(p.x) || !std::isfinite(p.y)) { finite = false; break; }
+                lo[0] = std::min(lo[0], p.x); hi[0] = std::max(hi[0], p.x);
+                lo[1] = std::min(lo[1], p.y); hi[1] = std::max(hi[1], p.y);
             }
-            if(bounded) std::copy_n(rect,4,LV.ops[destination_copy].rect);
+            std::uint32_t rect[4]{sc[0], sc[1], sc[2], sc[3]};
+            bool empty = false, clipped = false;
+            const double scale[]{double(SC.width)/SC.logical_w, double(SC.height)/SC.logical_h};
+            if (finite) {
+                for (unsigned axis = 0; axis < 2; ++axis) {
+                    // Keep one physical pixel for GPU transform and raster
+                    // rounding. Empty with that padding means no shader reads.
+                    const auto lo_px = std::floor(lo[axis]*scale[axis])-1.0;
+                    const auto hi_px = std::ceil(hi[axis]*scale[axis])+1.0;
+                    const auto start = std::max(double(sc[axis]), lo_px);
+                    const auto end = std::min(double(sc[axis])+sc[axis+2], hi_px);
+                    clipped |= start != lo_px || end != hi_px;
+                    if (end <= start) { empty = true; break; }
+                    rect[axis] = std::uint32_t(start);
+                    rect[axis+2] = std::uint32_t(end-start);
+                }
+            }
+            // The boxes can overlap even when a triangle misses a scissor
+            // corner. Test SAT's triangle-edge axes only for clipped
+            // triangles: the rectangle axes were checked above.
+            if (clipped && !empty && finite && LV.vertices.size()-vertex_begin == 3) {
+                const auto *v = LV.vertices.data()+vertex_begin;
+                const auto cross = [](const Vtx &a, const Vtx &b, double x, double y) {
+                    return (double(b.x)-a.x)*(y-a.y) - (double(b.y)-a.y)*(x-a.x);
+                };
+                const auto winding = cross(v[0],v[1],v[2].x,v[2].y);
+                if (winding != 0) {
+                    // Expand the scissor rather than shrink the triangle;
+                    // preserve the same physical raster rounding allowance.
+                    const double left = (double(sc[0])-1.0)/scale[0], right = (double(sc[0])+sc[2]+1.0)/scale[0];
+                    const double top = (double(sc[1])-1.0)/scale[1], bottom = (double(sc[1])+sc[3]+1.0)/scale[1];
+                    for (unsigned i = 0; i < 3; ++i) {
+                        const auto &a = v[i], &z = v[(i+1)%3];
+                        const double x = ((z.y > a.y) == (winding > 0)) ? left : right;
+                        const double y = ((z.x > a.x) == (winding > 0)) ? bottom : top;
+                        const auto farthest = cross(a,z,x,y);
+                        if (winding > 0 ? farthest < 0 : farthest > 0) { empty = true; break; }
+                    }
+                }
+            }
+            if (empty) {
+                LV.vertices.resize(vertex_begin);
+                LV.runs.pop_back();
+                LV.setups.resize(std::size_t(si)*kHwSetup);
+                SC.feedback_apron={};
+                continue;
+            }
+            // Publication follows the preceding ordered draws and optional
+            // frozen source, but precedes this draw. RGB and exact Z use the
+            // same physical rectangle at the unchanged destination origin.
+            if (const auto why = destination_snapshot_failure()) return fail(why);
+            auto &copy = push_op(LOp::Copy, SC.gen.get());
+            copy.copy_exact_depth = scene_copy_exact_depth(l);
+            std::copy_n(rect,4,copy.rect);
         }
         Run &run = LV.runs.back();
         const auto count = triangle ? 3u : 6u;
@@ -4171,10 +4237,14 @@ bool has_dirty_surfaces() { return live::native_memory_bridge.has_dirty_planes()
 void export_dirty_surfaces(WGPUCommandEncoder enc) {
     using namespace live;
     if(!LV.ctx.device || !enc) return;
-    if(native_memory_bridge.export_dirty(enc,LV.ctx.queue,LV.ctx.vram,LV.ctx.tables)) texture_import::invalidate();
+    Pg writes;
+    if(native_memory_bridge.export_dirty(enc,LV.ctx.queue,LV.ctx.vram,LV.ctx.tables,{},&writes))
+        source_memory_written(writes);
 }
 
 void source_memory_written() { texture_import::invalidate(); }
+void source_memory_written(const std::bitset<512> &pages) { texture_import::versions.write(pages); }
+void source_palette_written(unsigned slot) { texture_import::versions.latch(slot); }
 
 static std::pair<unsigned,unsigned> source_texture_extent(const std::uint32_t *s) {
     const auto dimension=[](unsigned exponent,unsigned mode,std::uint32_t region) {
@@ -4276,18 +4346,30 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
     const auto trace_frame = tail_trace::source_frame;
     const bool trace_copies = tail_trace::includes(trace_frame);
     const auto trace_start = trace_copies ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
-    std::uint64_t copy_count[5]{}, copy_bytes[5]{};
+    std::uint64_t copy_count[6]{}, copy_bytes[6]{};
     std::uint64_t binding_creates=0, binding_hits=0, render_passes=0, batched_ops=0;
-    std::uint64_t import_hits=0, import_misses=0;
+    std::uint64_t import_hits=0, import_misses=0, partial_z_passes=0, partial_z_pixels=0;
     LastSceneBinding last_binding;
     const auto decode_source=[&](const std::uint32_t *setup,const Pg *known=nullptr) {
-        const auto planes=native_texture_sources(setup,known);
+        // Reuse the same full import footprint used to select native
+        // overlays; a UV/sprite bound would miss decoded mip or palette data.
+        Pg measured;
+        if (!known) {
+            if (const auto footprint=native_texture_pages(setup)) measured=*footprint;
+            else measured.set(); // unknown contract: depend on all packed pages
+        }
+        const auto &reads=known ? *known : measured;
+        const auto planes=native_texture_sources(setup,&reads);
+        const auto psm=setup[14];
+        const bool latched=!(setup[41]&128u) &&
+            (psm==0x13u || psm==0x14u || psm==0x1bu || psm==0x24u || psm==0x2cu);
+        const auto revision=texture_import::versions.revision(reads,latched ? setup[22] : texture_import::clut_slots);
         bool miss = false;
         auto texture=native_texture_decoder.decode(enc,setup,texture_import::epoch,planes,[&](std::uint64_t steps) {
             // Only a real miss can trigger an indexed-fence wait.
             miss = true;
             charge(steps);
-        });
+        },revision);
         if (trace_copies) { import_hits+=!miss; import_misses+=miss; }
         return texture;
     };
@@ -4328,38 +4410,50 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             close();
             const auto &layout=op.memory_layout;
             const auto *coverage=op.memory_coverage.get();
-            const auto rect=coverage ? coverage->import_rect(layout) :
-                native_memory::ImportRect{0,0,layout.width,layout.height};
+            using native_memory::ImportRect;
+            const ImportRect full{0,0,layout.width,layout.height};
+            auto color_layout=layout,z_layout=layout;
+            color_layout.depth=false;z_layout.color=false;
+            const auto color_rect=layout.color?(coverage?coverage->import_rect(color_layout):full):ImportRect{};
+            const auto depth_rect=layout.depth?(coverage?coverage->import_rect(z_layout):full):ImportRect{};
+            const auto area=[](ImportRect r) {return std::uint64_t(r.width)*r.height;};
+            if(!area(color_rect) && !area(depth_rect)) break;
+            auto rect=area(color_rect)?color_rect:depth_rect;
+            if(area(color_rect) && area(depth_rect)) {
+                const auto right=std::max(color_rect.x+color_rect.width,depth_rect.x+depth_rect.width);
+                const auto bottom=std::max(color_rect.y+color_rect.height,depth_rect.y+depth_rect.height);
+                rect.x=std::min(color_rect.x,depth_rect.x);rect.y=std::min(color_rect.y,depth_rect.y);
+                rect.width=right-rect.x;rect.height=bottom-rect.y;
+            }
             // Full packed words supply every color lane. Sub-word Z formats
             // still preserve the upper bits of the exact native depth plane.
-            const bool covered=coverage && rect.width && rect.height;
-            const bool copy_color=covered && layout.color && coverage->partial_words();
-            const bool copy_depth=covered && layout.depth && (coverage->partial_words() || layout.zpsm!=0x30u);
-            charge(2+unsigned(layout.depth)+unsigned(copy_color)+unsigned(copy_depth));
+            const bool copy_color=coverage && area(color_rect) && coverage->partial_words();
+            const bool copy_depth=coverage && area(depth_rect) && (coverage->partial_words() || layout.zpsm!=0x30u);
+            charge(2+unsigned(area(depth_rect)!=0)+unsigned(copy_color)+unsigned(copy_depth));
             export_dirty_surfaces(enc);
             const auto &z=*op.g->depth_owner;
-            if(copy_color) make_shadow(*op.g);
-            if(copy_color || copy_depth) {
+            const auto copy=[&](WGPUTexture src,WGPUTexture dst,ImportRect box) {
                 auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT,to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-                from.origin=to.origin={rect.x,rect.y,0};
-                const WGPUExtent3D size{rect.width,rect.height,1};
-                if(trace_copies) {
-                    const unsigned planes=unsigned(copy_color)+unsigned(copy_depth);
-                    copy_count[3]+=planes;
-                    copy_bytes[3]+=std::uint64_t(rect.width)*rect.height*4*planes;
-                }
-                if(copy_color) {
-                    from.texture=op.g->color;to.texture=op.g->shadow;
-                    wgpuCommandEncoderCopyTextureToTexture(enc,&from,&to,&size);
-                }
-                if(copy_depth) {
-                    from.texture=z.integer;to.texture=z.snapshot;
-                    wgpuCommandEncoderCopyTextureToTexture(enc,&from,&to,&size);
-                }
+                from.texture=src;to.texture=dst;from.origin=to.origin={box.x,box.y,0};
+                const WGPUExtent3D size{box.width,box.height,1};
+                wgpuCommandEncoderCopyTextureToTexture(enc,&from,&to,&size);
+                if(trace_copies) {++copy_count[3];copy_bytes[3]+=4*area(box);}
+            };
+            if(copy_color) {
+                make_shadow(*op.g);
+                copy(op.g->color,op.g->shadow,color_rect);
             }
+            if(copy_depth)copy(z.integer,z.snapshot,depth_rect);
             native_memory_bridge.import_surface(enc,LV.ctx.queue,LV.ctx.vram,LV.ctx.tables,
                 op.memory_layout,op.g->color_view,z.integer_view,copy_color ? op.g->shadow_view : LV.dummy_view,z.snapshot_view,coverage,rect);
-            if(op.memory_layout.depth) native_memory_bridge.import_float_depth(enc,z.integer_view,op.g->depth_view);
+            if(area(depth_rect)) {
+                native_memory_bridge.import_float_depth(enc,LV.ctx.queue,LV.ctx.tables,
+                    z_layout,z.integer_view,op.g->depth_view,coverage,depth_rect);
+                if (trace_copies && coverage) {
+                    ++partial_z_passes;
+                    partial_z_pixels+=area(depth_rect);
+                }
+            }
             native_memory_bridge.record(op.memory_layout,op.g->color,op.g->color_view,z.integer,z.integer_view,false);
             break;
         }
@@ -4473,6 +4567,10 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             to.texture = op.g->color;
             const WGPUExtent3D size = {static_cast<std::uint32_t>(op.g->w),static_cast<std::uint32_t>(op.g->h),1};
             wgpuCommandEncoderCopyTextureToTexture(enc,&from,&to,&size);
+            if (trace_copies) {
+                ++copy_count[5];
+                copy_bytes[5] += std::uint64_t(size.width) * size.height * 4;
+            }
             break;
         }
         case LOp::SceneSeal: {
@@ -4720,17 +4818,25 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
     }
     if (upto==~0u && LV.cursor==LV.ops.size()) {
         constexpr std::uint64_t alias_limit=192ull<<20;
-        if (native_memory_bridge.retained_bytes()>alias_limit) {
-            close();
-            charge(2);
+        const auto retained_bytes=native_memory_bridge.retained_bytes();
+        if (retained_bytes>alias_limit) {
+            const auto dirty_planes=native_memory_bridge.dirty_plane_count();
+            const tail_trace::Scope reclaim("scene-alias-reclaim",trace_frame,retained_bytes,dirty_planes);
+            // Clean aliases do not encode an export. Do not split an
+            // encoder or consume a queue credit for a CPU-only eviction.
+            if (dirty_planes) {
+                close();
+                charge(2);
+                export_dirty_surfaces(enc);
+            }
             // Aliased reads use the first source-grid sample, matching this
             // export. Fold dirty planes in order before dropping the overlay
             // epoch: an older retained alias could otherwise override newer
             // packed bits. Live dense attachments and presentation leases
             // are independent and keep their exact pixels, including Hor+.
-            export_dirty_surfaces(enc);
+            // A dropped alias changes the source list in the decode key;
+            // exported pages already carry their packed-memory revision.
             native_memory_bridge.forget_sources();
-            texture_import::invalidate();
         }
     }
     // The caller resets its GS pipeline/bindings before dispatching again,
@@ -4738,7 +4844,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
     if (trace_copies) {
         const auto end=tail_trace::Clock::now();
         constexpr const char *names[]{"scene-source-copy","scene-destination-copy","scene-exact-z-copy",
-                                      "scene-masked-import-copy","scene-authored-z-copy"};
+                                      "scene-masked-import-copy","scene-authored-z-copy","scene-fork-copy"};
         for (unsigned i=0;i<std::size(names);++i)
             if (copy_count[i]) tail_trace::event(names[i],trace_frame,copy_count[i],copy_bytes[i],trace_start,end);
         if (render_passes)
@@ -4747,6 +4853,8 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             tail_trace::event("scene-bind-groups",trace_frame,binding_creates,binding_hits,trace_start,end);
         if (import_misses || import_hits)
             tail_trace::event("scene-texture-import",trace_frame,import_misses,import_hits,trace_start,end);
+        if (partial_z_passes)
+            tail_trace::event("scene-masked-import-z",trace_frame,partial_z_passes,partial_z_pixels,trace_start,end);
     }
     return cp;
 }

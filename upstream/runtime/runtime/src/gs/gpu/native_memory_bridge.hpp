@@ -13,6 +13,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <unordered_set>
 #include <vector>
@@ -222,6 +223,19 @@ struct NativePlane {
     std::uint64_t order{};
 };
 
+inline constexpr char source_projection[] = R"WGSL(
+fn projected_source(pixel:vec2<f32>)->vec2<f32> {
+    let chart=vec2<f32>(f32(p(5u)),f32(p(6u)));
+    var source=pixel*chart/vec2<f32>(f32(p(7u)),f32(p(8u)));
+    let projection=p(10u);
+    if(projection!=0u) {
+        let xs=select(bitcast<f32>(projection),0.75,projection==1u);
+        source.x=(source.x-0.5*(1.0-xs)*chart.x)/xs;
+    }
+    return source;
+}
+)WGSL";
+
 inline constexpr char shader[] = R"WGSL(
 struct Params { a: array<vec4<u32>, 4>, }
 @group(0) @binding(0) var<storage,read_write> memory: array<atomic<u32>>;
@@ -397,6 +411,7 @@ public:
         };
         replace("var color: texture_2d<f32>","var color: texture_storage_2d<rgba8unorm,write>");
         replace("var depth: texture_2d<u32>","var depth: texture_storage_2d<r32uint,write>");
+        import_code+=source_projection;
         import_code+=R"WGSL(
 @group(0) @binding(5) var<storage,read> coverage:array<u32>;
 @group(0) @binding(6) var before_color:texture_2d<f32>;
@@ -420,12 +435,7 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
     let id=local+vec3<u32>(origin,0u);
     let size=vec2<u32>(p(7u),p(8u));if(any(id.xy>=size)) {return;}
     let logical=vec2<f32>(f32(p(5u)),f32(p(6u)));
-    var source=(vec2<f32>(id.xy)+vec2<f32>(0.5))*logical/vec2<f32>(size);
-    let projection=p(10u);
-    if(projection!=0u) {
-        let xs=select(bitcast<f32>(projection),0.75,projection==1u);
-        source.x=(source.x-0.5*(1.0-xs)*logical.x)/xs;
-    }
+    let source=projected_source(vec2<f32>(id.xy)+vec2<f32>(0.5));
     var rgba=vec4<u32>(0u);var z=0u;
     var write_color=p(11u)!=0u;var write_depth=p(12u)!=0u;
     if(all(source>=vec2<f32>(0.0)) && all(source<logical)) {
@@ -536,6 +546,7 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
     }
     bool empty() const noexcept {return surfaces_.empty();}
     bool has_dirty_planes() const noexcept {return dirty_planes_!=0;}
+    std::size_t dirty_plane_count() const noexcept { return dirty_planes_; }
     void forget_sources() {surfaces_.clear();dirty_planes_=0;}
     std::uint64_t retained_bytes() const {
         std::unordered_set<WGPUTexture> unique;
@@ -578,7 +589,8 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
         return result;
     }
     bool export_dirty(WGPUCommandEncoder encoder,WGPUQueue queue,WGPUBuffer memory,WGPUBuffer tables,
-                      const std::function<bool(const Layout &)> &select = {}) {
+                      const std::function<bool(const Layout &)> &select = {},
+                      std::bitset<512> *written_pages = nullptr) {
         if(!pipeline_ || !has_dirty_planes()) return false;
         struct Export { Surface *surface; Layout layout; std::uint64_t order; };
         std::vector<Export> ordered;
@@ -620,6 +632,10 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
             wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
             wgpuComputePassEncoderDispatchWorkgroups(pass,(l.logical_w*l.scale+7)/8,(l.logical_h*l.scale+7)/8,1);
             wgpuBindGroupRelease(group);
+            if(written_pages) {
+                if(l.color) *written_pages |= s.color_pages;
+                if(l.depth) *written_pages |= s.depth_pages;
+            }
             if(l.color) set_dirty(s.color_dirty,false);
             if(l.depth) set_dirty(s.depth_dirty,false);
         }
@@ -645,24 +661,58 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
         wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);
         wgpuBindGroupRelease(group);
     }
-    void import_float_depth(WGPUCommandEncoder encoder,WGPUTextureView integer,WGPUTextureView target) {
+    void import_float_depth(WGPUCommandEncoder encoder,WGPUQueue queue,WGPUBuffer tables,
+                            const Layout &l,WGPUTextureView integer,WGPUTextureView target,
+                            const Coverage *coverage,ImportRect region) {
+        if(!region.width || !region.height)return;
         if(!depth_import_pipeline_) {
-            constexpr char source[]=R"WGSL(
+            std::string source=R"WGSL(
+struct Params { a: array<vec4<u32>, 4>, }
 @group(0) @binding(0) var source:texture_2d<u32>;
+@group(0) @binding(1) var<storage,read> tables:array<u32>;
+@group(0) @binding(2) var<storage,read> coverage:array<u32>;
+@group(0) @binding(3) var<uniform> params:Params;
+)WGSL";
+            const std::string_view common=shader;
+            const auto start=common.find("fn p(");
+            source+=common.substr(start,common.find("fn store(")-start);
+            source+=source_projection;
+            source+=R"WGSL(
 @vertex fn vertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32> {
     let x=f32((i<<1u)&2u);let y=f32(i&2u);return vec4<f32>(x*2.0-1.0,1.0-y*2.0,0.0,1.0);
 }
-@fragment fn fragment(@builtin(position) p:vec4<f32>)->@builtin(frag_depth) f32 {
-    return f32(min(textureLoad(source,vec2<i32>(p.xy),0).x,0xffffffu))/16777216.0;
+@fragment fn fragment(@builtin(position) pxy:vec4<f32>)->@builtin(frag_depth) f32 {
+    if(p(15u)!=0u) {
+        let source_cell=projected_source(pxy.xy);
+        let chart=vec2<f32>(f32(p(5u)),f32(p(6u)));
+        if(any(source_cell<vec2<f32>(0.0)) || any(source_cell>=chart)) {discard;}
+        let cell=vec2<u32>(source_cell*f32(p(9u)))/p(9u);
+        let a=address(p(4u),p(3u),p(1u),cell.x,cell.y);
+        if(p(15u)==2u) {
+            let offset=coverage[a.word/2048u];
+            if(offset==0xffffffffu || ((coverage[offset+a.word%2048u]>>a.shift)&a.mask)==0u) {discard;}
+        } else {
+            let za=a.word*4u+a.shift/8u;
+            let zb=select(4u,2u,a.mask==65535u);
+            if(za>=p(14u) || za+zb<=p(13u)) {discard;}
+        }
+    }
+    return f32(min(textureLoad(source,vec2<i32>(pxy.xy),0).x,0xffffffu))/16777216.0;
 }
 )WGSL";
-            auto e=WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;e.binding=0;e.visibility=WGPUShaderStage_Fragment;
-            e.texture.sampleType=WGPUTextureSampleType_Uint;e.texture.viewDimension=WGPUTextureViewDimension_2D;
-            auto ld=WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;ld.entryCount=1;ld.entries=&e;
+            std::array<WGPUBindGroupLayoutEntry,4> entries{};
+            for(unsigned i=0;i<entries.size();++i) {
+                entries[i]=WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;entries[i].binding=i;entries[i].visibility=WGPUShaderStage_Fragment;
+            }
+            entries[0].texture.sampleType=WGPUTextureSampleType_Uint;
+            entries[0].texture.viewDimension=WGPUTextureViewDimension_2D;
+            entries[1].buffer.type=entries[2].buffer.type=WGPUBufferBindingType_ReadOnlyStorage;
+            entries[3].buffer.type=WGPUBufferBindingType_Uniform;
+            auto ld=WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;ld.entryCount=entries.size();ld.entries=entries.data();
             depth_import_layout_=wgpuDeviceCreateBindGroupLayout(device_,&ld);
             auto pd=WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pd.bindGroupLayoutCount=1;pd.bindGroupLayouts=&depth_import_layout_;
             const auto layout=wgpuDeviceCreatePipelineLayout(device_,&pd);
-            auto code=WGPU_SHADER_SOURCE_WGSL_INIT;code.code={source,sizeof(source)-1};
+            auto code=WGPU_SHADER_SOURCE_WGSL_INIT;code.code={source.data(),source.size()};
             auto md=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;md.nextInChain=&code.chain;
             const auto module=wgpuDeviceCreateShaderModule(device_,&md);
             auto rd=WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;rd.layout=layout;
@@ -673,13 +723,24 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
             depth_import_pipeline_=wgpuDeviceCreateRenderPipeline(device_,&rd);
             wgpuShaderModuleRelease(module);wgpuPipelineLayoutRelease(layout);
         }
-        auto e=WGPU_BIND_GROUP_ENTRY_INIT;e.binding=0;e.textureView=integer;
-        auto gd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=depth_import_layout_;gd.entryCount=1;gd.entries=&e;
+        std::array<WGPUBindGroupEntry,4> entries{};
+        for(unsigned i=0;i<entries.size();++i) {
+            entries[i]=WGPU_BIND_GROUP_ENTRY_INIT;entries[i].binding=i;entries[i].size=WGPU_WHOLE_SIZE;
+        }
+        entries[0].textureView=integer;entries[1].buffer=tables;
+        entries[2].buffer=coverage?coverage->buffer(device_,queue):empty_coverage_;
+        const std::array<std::uint32_t,16> values{l.fbp,l.fbw,l.fpsm,l.zbp,l.zpsm,l.logical_w,l.logical_h,
+            l.width,l.height,l.scale,l.x_projection,unsigned(l.color),unsigned(l.depth),l.first_byte,l.last_byte,
+            coverage?2u:unsigned(l.partial)};
+        params_.upload(device_,queue,values).bind(entries[3]);
+        auto gd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=depth_import_layout_;gd.entryCount=entries.size();gd.entries=entries.data();
         const auto group=wgpuDeviceCreateBindGroup(device_,&gd);
         auto d=WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;d.view=target;
-        d.depthLoadOp=WGPULoadOp_Clear;d.depthClearValue=0;d.depthStoreOp=WGPUStoreOp_Store;
+        d.depthLoadOp=(coverage || l.partial)?WGPULoadOp_Load:WGPULoadOp_Clear;
+        d.depthClearValue=0;d.depthStoreOp=WGPUStoreOp_Store;
         auto rd=WGPU_RENDER_PASS_DESCRIPTOR_INIT;rd.depthStencilAttachment=&d;
         const auto pass=wgpuCommandEncoderBeginRenderPass(encoder,&rd);
+        wgpuRenderPassEncoderSetScissorRect(pass,region.x,region.y,region.width,region.height);
         wgpuRenderPassEncoderSetPipeline(pass,depth_import_pipeline_);wgpuRenderPassEncoderSetBindGroup(pass,0,group,0,nullptr);
         wgpuRenderPassEncoderDraw(pass,3,1,0,0);wgpuRenderPassEncoderEnd(pass);wgpuRenderPassEncoderRelease(pass);
         wgpuBindGroupRelease(group);

@@ -90,15 +90,16 @@ def native_runtime(tmp_path_factory):
                                  'wide-after-offscreen', 'classic-after-offscreen',
                                  'wide-textured-after-offscreen', 'classic-textured-after-offscreen',
                                  'fitted-16x10-after-offscreen', 'wide-qhd-after-offscreen', 'custom-after-offscreen',
-                                 'packed-texture-import', 'partial-alias-import', 'sparse-import', 'authored-mixed-depth', 'binding-reuse',
-                                 'render-pass-materials', 'render-pass-alias', 'exact-blend'))
+                                 'packed-texture-import', 'scoped-texture-reuse', 'partial-alias-import', 'bounded-dma-import', 'sparse-import', 'authored-mixed-depth', 'binding-reuse',
+                                 'render-pass-materials', 'render-pass-alias', 'exact-blend',
+                                 'exact-blend-clipped', 'exact-blend-depth'))
 def test_public_source_memory(native_runtime, tmp_path, scale, case):
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
     env.update(PS2_GPU_BACKEND='vulkan', PS2_GPU_FALLBACK='1', PS2_SCALE=str(scale),
                PS2_GPU_SUBMIT_THREAD='0', PS2_TILE_THREAD='0', XDG_RUNTIME_DIR=str(runtime),
-               XDG_CACHE_HOME=str(tmp_path / 'cache'), AT1_RENDER_TAIL_TRACE='1:2')
+               XDG_CACHE_HOME=str(tmp_path / 'cache'), AT1_RENDER_TAIL_TRACE='1:3' if case == 'exact-blend-clipped' else '1:2')
     result = subprocess.run([native_runtime, case], env=env, capture_output=True, text=True, timeout=120)
     log = result.stdout + result.stderr
     assert result.returncode == 0, log
@@ -119,3 +120,13 @@ def test_public_source_memory(native_runtime, tmp_path, scale, case):
         assert not events('scene-destination-copy', 1), log
         copies = events('scene-destination-copy', 2)
         assert len(copies) == 1 and copies[0][0] == 2 and 0 < copies[0][1] <= 192, log
+    if case == 'exact-blend-clipped':
+        assert not events('scene-destination-copy', 2), log
+        assert not events('scene-render-passes', 2), log
+        assert events('scene-render-passes', 3) == [(1, 1)], log
+        (copy,) = events('scene-destination-copy', 3)
+        assert copy[0] == 1 and 0 < copy[1] < 4096, log
+    if case == 'exact-blend-depth':
+        copies = events('scene-destination-copy', 2)
+        assert len(copies) == 2 and all(n == 1 and 0 < size <= 96 for n, size in copies), log
+        assert events('scene-exact-z-copy', 2) == copies, log
