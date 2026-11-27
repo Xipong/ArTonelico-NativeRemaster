@@ -226,8 +226,9 @@ int main(){
     service_gpu_presentation(true);
     assert(calls==4 && interior_attempts==0 && !g_menu_redraw);
     needs_present=false;
-    service_gpu_presentation(false); // source queue busy, no optional GPU work
+    service_gpu_presentation(false); // busy queue, already available source: never redraw it
     assert(calls==4 && interior_attempts==0);
+    available=false; // the original right endpoint exists, but is still held for its edge
     // Run one live-clock attempt. If preempted long enough for the 60-Hz pair
     // to expire, construct a fresh pair; no assertion depends on a sleep.
     for (int retry=0; retry<8 && !interior_attempts; ++retry) {
@@ -235,7 +236,7 @@ int main(){
         hp::source_edge.time_motion_source(epoch,left,anchor-16ms,16ms);
         hp::source_edge.time_motion_source(epoch,right,anchor,16ms);
         gpu::pair={left,right,anchor,anchor+16ms,anchor+100us};
-        service_gpu_presentation(true);
+        service_gpu_presentation(false); // continuous source work, never an idle/repeat turn
     }
     assert(calls==4 && interior_attempts==1);
     service_gpu_presentation(true);
@@ -536,8 +537,9 @@ int main(int argc,char **argv){
                         worker.index('acknowledge_present(j.present_frame, true, j.window_receipts, j.source_viewport_matches);'))
         self.assertIn('fail_lost_presentation();', source)
         from run_isolated_replay_linux import scope
-        viewport = scope(source, 'void encode_picture(')
-        self.assertIn('words[5]', viewport)  # viewport follows the selected immutable words
+        viewport = scope(source, 'WindowReceipts encode_picture(')
+        self.assertIn('picture_viewport(words)', viewport)
+        self.assertIn('words[5]', scope(source, 'FittedViewport picture_viewport('))  # immutable picture words
         self.assertIn('g_picture.widescreen', source)
 
     def test_native_settings_share_refresh_aware_preset_owner(self):

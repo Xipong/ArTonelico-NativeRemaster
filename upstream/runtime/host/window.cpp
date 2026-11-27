@@ -1591,7 +1591,10 @@ void service_gpu_presentation([[maybe_unused]] bool allow_repeat = true, [[maybe
             else observe(WindowDecision::capped);
             return;
         }
-        if (allow_repeat && !pre && !g_menu_redraw) {
+        // A busy source queue suppresses idle repeats, not an already sealed
+        // pose with a held successor. The GPU owner still checks both fences,
+        // spare capacity and the endpoint deadline before doing any work.
+        if (!pre && !g_menu_redraw && (allow_repeat || (!available && host_presentation::source_edge.motion_hz()))) {
             const auto now = host_presentation::Clock::now();
             const auto next_source = ps2::gs::gpu::scheduled_source_deadline();
             if (next_source != host_presentation::Clock::time_point{} && now >= next_source) {
@@ -3440,10 +3443,9 @@ int run_window(const std::function<int()> &emulate) {
 #ifdef PS2_GPU
         if (g_scheduled_gpu) {
             const bool visible = g_window && !(SDL_GetWindowFlags(g_window)&(SDL_WINDOW_MINIMIZED|SDL_WINDOW_HIDDEN));
-            const auto hz = host_presentation::interpolation_hz();
+            const auto hz = host_presentation::boundary.effective_motion_rate(host_presentation::interpolation_hz());
             const bool timing = motion_session && visible && !g_menu.is_open() && !g_overlay_on &&
-                                !g_menu_redraw && ps2::gs::gpu::has_surface() &&
-                                host_presentation::boundary.allows_motion_rate(hz);
+                                !g_menu_redraw && ps2::gs::gpu::has_surface();
             host_presentation::source_edge.configure_motion(timing ? hz : 0);
             ps2::gs::gpu::set_scheduled_surface_visible(visible);
         }
@@ -3457,6 +3459,14 @@ int run_window(const std::function<int()> &emulate) {
         if (g_scheduled_gpu && (g_menu_redraw || (ps2::gs::gpu::scheduled_picture_available() &&
                                                   ps2::gs::gpu::scheduled_picture_needs_present())))
             budget = host_presentation::boundary.work_budget_ms(8.0);
+        else if (g_scheduled_gpu && host_presentation::source_edge.motion_hz()) {
+            const auto now = host_presentation::Clock::now();
+            const auto work = next_motion_work(now);
+            // Don't spend an 8-ms queue slice across two 240 Hz slots. Yield
+            // only for an actual sealed pose; ordinary frames keep the budget.
+            if (work.slot.ordinal)
+                budget = std::clamp(std::chrono::duration<double,std::milli>(work.wake-now).count(),0.25,budget);
+        }
 #endif
         const bool capture_held = capture_holds_source();
         const auto render_begin = trace_window ? WaitLog::Clock::now() : WaitLog::Clock::time_point{};

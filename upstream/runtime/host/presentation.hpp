@@ -77,15 +77,28 @@ public:
         std::lock_guard lock(mutex_);
         return !period_.count() || !armed_ || now >= next_;
     }
+    // Predict begin() without spending the slot: an optional present must
+    // leave the exact succeeding original an open slot at its own deadline.
+    bool spare_before(Clock::time_point now,Clock::time_point original) const {
+        std::lock_guard lock(mutex_);
+        if(now>=original || (armed_ && period_.count() && now<next_)) return false;
+        const auto phase=armed_ && now-next_<period_ ? next_ : now;
+        return !period_.count() || period_<=original-phase;
+    }
     // Optional trace of the existing cap; does not reserve a slot.
     Clock::time_point deadline() const {
         std::lock_guard lock(mutex_);
         return period_.count() && armed_ ? next_ : Clock::time_point{};
     }
-    bool allows_motion_rate(int hz) const {
-        if (hz != 120 && hz != 144 && hz != 165 && hz != 200 && hz != 240) return false;
+    int effective_motion_rate(int requested) const {
+        if (requested != 120 && requested != 144 && requested != 165 && requested != 200 && requested != 240) return 0;
         std::lock_guard lock(mutex_);
-        return period_.count() <= (1'000'000'000ll + hz - 1) / hz;
+        if (!period_.count()) return requested;
+        // A lower output cap limits the grid, not the user's motion setting.
+        // The inverse rounding recovers the integral cap for all rates below
+        // the request. No interior can fit a <=20Hz grid inside the 50ms guard.
+        const auto hz=std::min<std::int64_t>(requested,(1'000'000'000ll+period_.count()-1)/period_.count());
+        return hz>20 ? int(hz) : 0;
     }
     // Only a faster presenter can spend a recovery slot without competing
     // with the next nominal simulation picture. This does not reserve it.
@@ -276,7 +289,7 @@ struct MotionWindow {
 inline MotionWindow motion_window(int hz, Clock::time_point first, Clock::time_point next,
                                   Clock::time_point shown, Clock::time_point now,
                                   unsigned consumed = 0) {
-    if (hz != 120 && hz != 144 && hz != 165 && hz != 200 && hz != 240) return {};
+    if (hz <= 0 || hz > 240) return {};
     if (first <= Clock::time_point{} || next <= first || next - first > std::chrono::milliseconds(50) ||
         shown < first || shown > now || now >= next || consumed >= 3) return {};
     const auto offset = [hz](unsigned step) {

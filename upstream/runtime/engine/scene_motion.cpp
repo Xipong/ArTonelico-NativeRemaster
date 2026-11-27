@@ -54,7 +54,9 @@ bool supported_rate(int hz) noexcept {
 
 DeadlinePlan plan_deadlines(int hz, std::int64_t phase, std::int64_t left, std::int64_t right) noexcept {
     DeadlinePlan plan{};
-    if (!supported_rate(hz) || !hz || phase < 0 || left < phase || right <= left ||
+    // The saved setting has a fixed menu of rates; the host may present on
+    // a slower (including custom) output grid without disabling interpolation.
+    if (hz <= 0 || hz > 240 || phase < 0 || left < phase || right <= left ||
         right - left > longest_source_interval) return plan;
     auto index = slot_at(left - phase,hz) + 1;
     auto due = deadline_at(phase,index,hz);
