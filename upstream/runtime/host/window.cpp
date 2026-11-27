@@ -1496,6 +1496,10 @@ void menu_paint(bool show_again = true) {
     const quickmenu::Picture &p = g_menu_picture;
 #ifdef PS2_GPU
     if (g_gpu_present) {
+        if (!p.width || !p.height || p.rgba.empty()) {
+            ps2::gs::gpu::set_overlay(nullptr,0,0,0,0);
+            return;
+        }
         ps2::gs::gpu::set_overlay(p.rgba.data(), static_cast<std::uint32_t>(p.width), static_cast<std::uint32_t>(p.height), static_cast<std::uint32_t>(p.x),
                                   static_cast<std::uint32_t>(p.y));
         return;
@@ -1537,11 +1541,18 @@ void service_gpu_presentation([[maybe_unused]] bool allow_repeat = true, [[maybe
             observe(WindowDecision::no_work);
         } else if (!host_presentation::boundary.ready()) {
             observe(WindowDecision::capped);
-        } else if (ps2::gs::gpu::present_scheduled_picture(allow_repeat,g_menu_redraw)) {
-            g_menu_redraw = false;
-            observe(WindowDecision::submitted);
         } else {
-            observe(WindowDecision::rejected);
+            using ps2::gs::gpu::PictureAdmission;
+            switch (ps2::gs::gpu::present_scheduled_picture(allow_repeat,g_menu_redraw)) {
+            case PictureAdmission::no_work: observe(WindowDecision::no_work); break;
+            case PictureAdmission::deferred: observe(WindowDecision::deferred); break;
+            case PictureAdmission::pending: observe(WindowDecision::pending); break;
+            case PictureAdmission::completed:
+                g_menu_redraw = false;
+                observe(WindowDecision::submitted);
+                break;
+            case PictureAdmission::rejected: observe(WindowDecision::rejected); break;
+            }
         }
     }
 #endif

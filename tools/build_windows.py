@@ -283,6 +283,8 @@ CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for siz
 
 
 HOST_SUPPORT_HEADERS = {
+    'at1_sha256.hpp': ('runtime/include/at1_model_sha256.hpp', 'runtime/src/at1_resource_package.cpp',
+                       'runtime/src/at1_text_overlay.cpp', 'runtime/src/at1_widescreen.cpp'),
     'at1_ui_layout_data.hpp': ('runtime/include/at1_hud_layout.hpp', 'runtime/include/at1_window_ui.hpp',
                               'runtime/include/at1_battle_commands.hpp', 'runtime/include/at1_battle_names.hpp',
                               'runtime/src/at1_texture_labels.cpp'),

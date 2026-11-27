@@ -16,7 +16,6 @@ import tempfile
 import unittest
 
 PROJECT = Path(__file__).resolve().parents[1]
-WORK = Path('/home/xipong/agent-work-main')
 RUNTIME = Path(os.environ.get('AT1_RUNTIME_ROOT', PROJECT / 'upstream/runtime'))
 WGPU = Path(os.environ.get('AT1_WGPU_ROOT', PROJECT / 'tests/vendor/wgpu-native'))
 
@@ -36,6 +35,7 @@ class GPUUploadBatchCPU(unittest.TestCase):
             flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
         cmd = [*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
                '-I' + str(RUNTIME / 'runtime/src'), '-I' + str(RUNTIME / 'runtime/include'),
+               '-I' + str(RUNTIME / 'engine/include'), '-I' + str(PROJECT / 'native'),
                '-I' + str(WGPU / 'include'), str(PROJECT / 'tests/gpu_upload_batch_cpu.cpp'),
                str(RUNTIME / 'runtime/src/gs/gpu/at1_hd_textures.cpp'),
                '-o', str(cls.binary)]
@@ -217,6 +217,16 @@ class GPUUploadBatchCPU(unittest.TestCase):
         self.assertNotIn('[gpu-live]', proc.stderr)
         self.assertRegex(proc.stderr, r'\[route-step\] phase=finish route=source-post frame=1 commands=1 queued=0 begin=\d+ end=\d+')
         self.assertRegex(proc.stderr, r'\[route-steps\] records=[1-9]\d* dropped=0')
+
+    def test_live_trace_observes_native_prefix_finish_in_all_modes(self):
+        base = {k: v for k, v in os.environ.items() if not k.startswith('PS2_') and k != 'AT1_SOURCE_ACK_ROUTE'}
+        for mode, route in ((0, 'source'), (1, 'source-scene-post'), (2, 'source-scene-post')):
+            with self.subTest(submit_thread=mode):
+                proc = subprocess.run([str(self.binary), 'scene-chunk-trace'], text=True, capture_output=True,
+                                      env=base | {'AT1_GPU_LIVE_TRACE_MS': '1', 'PS2_GPU_SUBMIT_THREAD': str(mode)}, timeout=40)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertRegex(proc.stderr, r'\[gpu-live\] phase=finish route=native-scene-chunk context_frame=1 commands=3 indexed_before=0 ms=')
+                self.assertRegex(proc.stderr, rf'\[gpu-live\] phase=finish route={route} context_frame=1 commands=3 ')
 
 
 if __name__ == '__main__':

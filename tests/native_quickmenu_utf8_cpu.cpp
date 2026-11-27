@@ -31,5 +31,40 @@ int main() {
             assert(picture.x>=0 && picture.y>=0 && picture.x+picture.width<=size.first && picture.y+picture.height<=size.second);
         }
     }
+    const auto fits=[](const Picture &p,int w,int h) {
+        return p.width>0 && p.height>0 && p.x>=0 && p.y>=0 &&
+            p.width+p.x<=w && p.height+p.y<=h &&
+            p.rgba.size()==std::size_t(p.width)*p.height;
+    };
+    const auto empty=[](const Picture &p) {return !p.width && !p.height && p.rgba.empty();};
+    Menu menu; menu.open();
+    Values values; Picture ui;
+    values.key_rows.push_back({"Action","Key"});
+    for(bool keys:{false,true}) {
+        if(keys) {
+            menu.open();menu.move(6);
+            assert(menu.choose()==Command::change_keys);
+        }
+        menu.draw(1280,720,values,ui);
+        assert(fits(ui,1280,720));
+        for(auto size:{std::pair{0,0},std::pair{1,1},std::pair{1280,10},
+                       std::pair{25,720},std::pair{-1,720}}) {
+            menu.draw(size.first,size.second,values,ui);
+            assert(empty(ui));
+            assert(!menu.select_at(640,360) && !menu.select_at(0,0));
+        }
+        menu.draw(1280,720,values,ui);
+        assert(fits(ui,1280,720));
+        const int x=ui.x+ui.width/2;
+        bool clickable=false;
+        for(int y=ui.y;y<ui.y+ui.height && !clickable;++y) clickable=menu.select_at(x,y);
+        assert(clickable);
+    }
+    for(auto size:{std::pair{0,0},std::pair{25,720},std::pair{1000,10}}) {
+        Menu::draw_note(size.first,size.second,"Saved",ui);
+        assert(empty(ui));
+    }
+    Menu::draw_note(800,480,"Saved",ui);
+    assert(fits(ui,800,480));
     std::cout<<"PASS actual native quickmenu: malformed UTF-8 recovery, exact fitted boundaries, bilingual controls page\n";
 }

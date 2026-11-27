@@ -223,6 +223,7 @@ bool pointer_collect(std::uint64_t frame, std::uint64_t viewport, PointerSnapsho
 bool pointer_present(const PointerSnapshot &, std::uint64_t surface, bool source_classic = false);
 void pointer_revoke();
 void navigation_revoke(); // EE owner loss/reset, unlike an ordinary consumed click
+void reset_pointer_timeline(); // EE: retire staged geometry, adjustments and navigation, not host settings
 // Checked AOT calls are explicit control-flow edges, never c.pc-only observers.
 void reserve_page(Cpu &, const PageBinding &); // before original wrapper prologue
 void initialize_page(Cpu &, const PageBinding &); // after real selector initializer

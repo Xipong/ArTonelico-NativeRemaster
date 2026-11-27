@@ -51,6 +51,17 @@ void Runtime::cancel() {
     std::lock_guard lock(mutex_);
     owns_ = false; // delayed present callbacks can no longer clear another owner
 }
+void Runtime::reset_timeline(std::uint32_t timeline) {
+    live_={}; collected_={}; collected_valid_=false; bridge_.cancel();
+    std::lock_guard lock(mutex_);
+    revoke_locked();
+    owns_=false;
+    last_submitted_=last_presented_=0;
+    timeline_=timeline;
+    // Keep the verified ELF and lifetime serial; an old command cannot
+    // become valid merely because its guest address and frame are reused.
+    if (!rotate_locked()) enabled_=false;
+}
 void Runtime::set_modal_owner(bool own) {
     own = own && enabled_;
     std::lock_guard lock(mutex_);
@@ -111,11 +122,11 @@ void Runtime::on_frame_submitted(std::uint64_t frame) {
                                 collected_.binding.generation != consumed_generation_};
     collected_ = {}; collected_valid_ = false;
 }
-bool Runtime::on_frame_presented(std::uint64_t frame, bool success) {
+bool Runtime::on_frame_presented(std::uint64_t frame, bool success, std::uint32_t timeline) {
     std::lock_guard lock(mutex_);
     // FIFO GS queue supplies monotonic IDs. A duplicate/out-of-order completion
     // cannot resurrect or revoke a newer successful surface.
-    if (frame <= last_presented_) return false;
+    if (timeline != timeline_ || frame <= last_presented_) return false;
     last_presented_ = frame;
     Submitted *slot = nullptr;
     for (auto &candidate : submitted_) if (candidate.frame == frame) { slot = &candidate; break; }

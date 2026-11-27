@@ -351,11 +351,18 @@ bool Menu::select_at(int x, int y) {
     return true;
 }
 
+namespace {
+int fit_panel(int width,int height,int units_w,int units_h,int max_scale) noexcept {
+    if (width <= 0 || height <= 0 || units_w <= 0 || units_h <= 0) return 0;
+    return std::min({width / units_w,height / units_h,max_scale});
+}
+} // namespace
+
 void Menu::draw_keys(int window_width,int window_height,const Values &v,Picture &out) {
     if(window_width<=0||window_height<=0){out={};entry_h_=0;return;}
     key_rows_=int(v.key_rows.size());
     constexpr int pad=8,row=30,preferred_width=720;
-    const int available_w=std::max(1,window_width*94/100),available_h=std::max(1,window_height*94/100);
+    const int available_w=int(std::int64_t(window_width)*94/100),available_h=int(std::int64_t(window_height)*94/100);
     const int scale=std::clamp(std::min(available_w/preferred_width,available_h/560),1,4);
     const int width=std::min(preferred_width,available_w/scale),height=available_h/scale;
     const bool hint=height>=260,reserved=height>=350;
@@ -364,7 +371,7 @@ void Menu::draw_keys(int window_width,int window_height,const Values &v,Picture 
     fit();
     const int units_h=fixed+keys_shown_*row;
     // Tiny/minimized surfaces must never leave stale interactive geometry.
-    if(width<160||units_h>height){out={};entry_h_=0;return;}
+    if(width<160 || !fit_panel(available_w,available_h,width,units_h,scale) || units_h>height){out={};entry_h_=0;return;}
     out.width=width*scale;out.height=units_h*scale;
     out.x=(window_width-out.width)/2;out.y=(window_height-out.height)/2;
     out.rgba.assign(std::size_t(out.width)*out.height,kPanel);Canvas c{out};
@@ -405,6 +412,8 @@ void Menu::draw_keys(int window_width,int window_height,const Values &v,Picture 
 }
 
 void Menu::draw(int window_width, int window_height, const Values &values, Picture &out) {
+    entry_x_=entry_y_=entry_w_=entry_h_=rows_y_=footer_y_=0;
+    if (window_width <= 0 || window_height <= 0) { out={}; return; }
     if (page_ == Page::keys) {
         draw_keys(window_width, window_height, values, out);
         return;
@@ -418,9 +427,12 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
     }
     // everything in font pixels first; one font pixel is `s` window pixels, as big as fits in about 80 % of the window
     const int pad = 8, bar_h = 14, bar_pad = 5;
+    if (chars > unsigned((std::numeric_limits<int>::max()-2*pad-2*bar_pad)/6)) {out={};return;}
     const int units_w = 2 * pad + 2 * bar_pad + static_cast<int>(chars) * 6;
     const int units_h = pad + 8 + 12 + kEntries * bar_h + 11 + 8 + pad;
-    const int s = std::clamp(std::min(window_height * 4 / 5 / units_h, window_width * 23 / 25 / units_w), 1, 6);
+    if (!fit_panel(window_width,window_height,units_w,units_h,6)) {out={};return;}
+    const int s = std::max(1,fit_panel(int(std::int64_t(window_width)*23/25),
+                                      int(std::int64_t(window_height)*4/5),units_w,units_h,6));
     out.width = units_w * s;
     out.height = units_h * s;
     out.x = std::max(0, (window_width - out.width) / 2);
@@ -457,8 +469,13 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
 
 void Menu::draw_note(int window_width, int window_height, const std::string &text, Picture &out) {
     const int pad = 5;
+    if (window_width <= 0 || window_height <= 0 ||
+        text.size() > unsigned((std::numeric_limits<int>::max()-2*pad)/6)) {out={};return;}
     const int units_w = 2 * pad + static_cast<int>(text.size()) * 6, units_h = 2 * pad + 8;
-    const int s = std::clamp(std::min(window_height / 240, window_width * 9 / 10 / units_w), 1, 6);
+    const int y=window_height/20;
+    if (!fit_panel(window_width,window_height-y,units_w,units_h,6)) {out={};return;}
+    const int s = std::max(1,std::min(window_height/240,
+        fit_panel(int(std::int64_t(window_width)*9/10),window_height-y,units_w,units_h,6)));
     out.width = units_w * s;
     out.height = units_h * s;
     out.x = std::max(0, (window_width - out.width) / 2);

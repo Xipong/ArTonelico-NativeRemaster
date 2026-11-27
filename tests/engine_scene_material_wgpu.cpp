@@ -168,6 +168,41 @@ void exercise(WGPUDevice device, WGPUQueue queue, NearDepth near, bool perspecti
     run(Paint::solid,{{AlphaCompare::greater,0}},0b1110,true,true);
     wgpuBufferRelease(rb); wgpuBufferRelease(vb);
 }
+void exercise_image_identity(WGPUDevice device,WGPUQueue queue) {
+    namespace author=at1::effect_author;
+    namespace source=at1::hse_source;
+    scene::Painter painter;
+    assert(painter.init(device,NearDepth::small));
+    scene::TextureResourceManager manager(painter.materials(),device,queue);
+    assert(manager.ready());
+    const auto rgba=std::make_shared<author::RgbaImage>(author::RgbaImage{1,1,{{128,96,64,128}}});
+    author::Image image{1,author::Image::Rgba{rgba},1,false};
+    const auto acquire=[&](const author::Image &candidate,source::Opacity opacity={}) {
+        std::array<std::shared_ptr<scene::ImageMaterial>,1> result{};
+        assert(manager.acquire(std::span(&candidate,1),opacity,result));
+        return result[0];
+    };
+    const auto first=acquire(image);
+    assert(acquire(image,{1,2,3})==first); // RGBA owns its alpha
+    auto changed=image;changed.linear=true;
+    assert(acquire(changed)!=first);
+    changed=image;changed.sampling=author::Image::Sampling::straight_alpha128;
+    assert(acquire(changed)!=first);
+    manager.reset();
+    const auto oldest=acquire(image);
+    changed=image;++changed.generation;
+    const auto second=acquire(changed);
+    for(std::size_t i=2;i<manager.max_images;++i) {
+        changed.generation=i+1;
+        assert(acquire(changed)!=oldest);
+    }
+    assert(acquire(image)==oldest); // refresh older entry
+    changed.generation=manager.max_images+1;
+    assert(acquire(changed)!=second);
+    assert(acquire(image)==oldest);
+    changed.generation=2;
+    assert(acquire(changed)!=second); // retained external reference is valid but evicted
+}
 } // namespace
 
 int main() {
@@ -203,6 +238,7 @@ int main() {
     auto queue=wgpuDeviceGetQueue(device); assert(queue);
     for (const auto near:{NearDepth::small,NearDepth::large})
         for (const bool perspective:{false,true}) exercise(device,queue,near,perspective);
+    exercise_image_identity(device,queue);
     wgpuDevicePoll(device,true,nullptr);
     assert(!errors.load());
     wgpuQueueRelease(queue); wgpuDeviceRelease(device); wgpuAdapterRelease(adapter); wgpuInstanceRelease(instance);

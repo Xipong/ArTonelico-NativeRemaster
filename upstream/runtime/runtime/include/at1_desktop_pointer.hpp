@@ -28,7 +28,8 @@ public:
     Coordinator(desktop_input::PointerBridge &, at1_pointer::Runtime &,
                 at1_dialogue_pointer::Bridge &);
     bool bind_cold_boot(std::string_view actual_loaded_elf_sha256);
-    void cancel(); // BEFORE state-load/reset/replay/ELF replacement; no rebind
+    void cancel(); // unsupported session or ELF replacement; no rebind
+    void reset_timeline(std::uint32_t timeline); // same authenticated executable, no inherited owners
 
     // Clock contract: system::vblank does ++g_frames BEFORE on_vblank. During
     // interval N the AOT wrappers capture with immutable present token N+1.
@@ -64,10 +65,11 @@ public:
                             bool viewport_matches = true);
     // Render AFTER checked actual surface present; success=false for skip/failure.
     bool on_frame_presented(std::uint64_t frame, bool success,
-                            bool source_viewport_matches = true);
+                            bool source_viewport_matches = true, std::uint32_t timeline = 0);
     Owner owner() const noexcept { return owner_; } // EE diagnostics only
     at1_crafting_pointer::Binding main_menu_binding() const noexcept;
 private:
+    void reset_lifetimes();
     void set_environment(bool focused, bool widescreen, std::uint64_t viewport_revision);
     std::uint32_t selector_operand(Cpu &,std::span<std::uint8_t>,std::uint32_t,bool,std::uint32_t navigation_pc=0);
     struct MenuFrame { std::uint32_t stack{}; at1_crafting_pointer::Binding binding{}; };

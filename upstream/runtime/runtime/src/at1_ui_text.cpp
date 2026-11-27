@@ -99,7 +99,7 @@ struct Scope {
     std::uint8_t help_columns{};
     std::uint16_t help_cell{},help_gap{};
     std::array<std::uint8_t,126> help_layout{};
-    std::optional<FlowScope> flow;
+    std::optional<FlowScope> flow{};
 };
 // These are native dialogue slots, not a second guest allocation or aliases for
 // their mutable +244 copies. Only the exact producer below may publish a layout.
@@ -126,6 +126,7 @@ struct State {
     // The AT1UI01 prefix is immutable and keeps its wire order/row indices.
     // External generations reuse slots only in the independent suffix.
     std::vector<IndexedRow> static_sources,static_blob_offsets;
+    std::map<std::uint32_t,std::size_t> dynamic_sources,dynamic_pointers;
     std::vector<Segment> segments;std::vector<char32_t> glyphs;
     std::vector<std::pair<std::uint16_t,at1_text::NativeGlyphMetrics>> metrics;
     std::vector<HelpPage> help_pages;
@@ -234,8 +235,9 @@ std::size_t find_source(std::uint32_t p) {
         const auto &t=state.targets[row];
         if(t.live && equal(p,t.original))return row;
     }
-    for(auto i=state.static_sources.size();i<state.targets.size();++i) {
-        const auto &t=state.targets[i];if(t.live && t.source==p && equal(p,t.original))return i;
+    if(const auto it=state.dynamic_sources.find(p);it!=state.dynamic_sources.end()) {
+        const auto &t=state.targets[it->second];
+        if(t.live && t.source==p && equal(p,t.original))return it->second;
     }
     return state.targets.size();
 }
@@ -618,7 +620,9 @@ void copied_dialogue(Cpu &c) {
     state.copies[(slot-copy_base)/copy_stride]={++state.copy_generation,pointer,ld16(slot),ld32(slot+4),i,std::move(layout)};
 }
 auto glyph_metric(std::uint16_t pair) {
-    return std::find_if(state.metrics.begin(),state.metrics.end(),[=](const auto &m){return m.first==pair;});
+    const auto it=std::lower_bound(state.metrics.begin(),state.metrics.end(),pair,
+        [](const auto &m,std::uint16_t key){return m.first<key;});
+    return it!=state.metrics.end() && it->first==pair?it:state.metrics.end();
 }
 namespace plain_help {
 constexpr unsigned widgets=0x435390, box=widgets+864;
@@ -1110,9 +1114,9 @@ void metric(Cpu &c,std::uint32_t pc) {
             if(t.live && t.pointer==start){apply(t);return;}
         }
     }
-    for(auto i=state.static_sources.size();i<state.targets.size();++i) {
-        const auto &t=state.targets[i];
-        if(t.live && t.pointer && t.pointer==start && !t.format){apply(t);return;}
+    if(const auto it=state.dynamic_pointers.find(start);it!=state.dynamic_pointers.end()) {
+        const auto &t=state.targets[it->second];
+        if(t.live && t.pointer && t.pointer==start && !t.format)apply(t);
     }
 }
 void end(Cpu &c,std::uint32_t pc) {
@@ -1895,6 +1899,10 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
             auto pair=at1_text::translated_glyph_cp932(ch);
             state.metrics.emplace_back(pair,m);
         }
+        // Pairs are wire-order keys, not monotonically related to Unicode.
+        // Keep tie order identical to the original first-match scan.
+        std::stable_sort(state.metrics.begin(),state.metrics.end(),
+            [](const auto &a,const auto &b){return a.first<b.first;});
         if(mode==at1_text::Mode::present) {
             prepare_help_pages(elf);
             std::string why;
@@ -2051,17 +2059,36 @@ bool bind_external(std::uint64_t generation,std::uint32_t source,std::span<const
         parse(t,false,literal);t.format=std::find(t.controls.begin(),t.controls.end(),"%s")!=t.controls.end();parse(t,true,literal);
         require(!t.format,"UI external printf templates unsupported");
         for(auto at:t.ordinary)if(auto ch=scalar(std::uint16_t(t.target[at]*256+t.target[at+1]))) {
-            require(!state.proportional || std::any_of(state.metrics.begin(),state.metrics.end(),[&](auto &m){return m.first==std::uint16_t(t.target[at]*256+t.target[at+1]);}),"external glyph metrics not prewarmed");
+            require(!state.proportional || glyph_metric(std::uint16_t(t.target[at]*256+t.target[at+1]))!=state.metrics.end(),"external glyph metrics not prewarmed");
             require(std::find(state.glyphs.begin(),state.glyphs.end(),ch)!=state.glyphs.end(),"external glyph provider not admitted by UI configuration");
         }
-        if(reusable==state.targets.end())state.targets.push_back(std::move(t));else *reusable=std::move(t);
+        const auto row=std::size_t(reusable-state.targets.begin());
+        const auto [source_it,source_added]=state.dynamic_sources.emplace(source,row);
+        require(source_added,"duplicate UI dynamic source key");
+        try {
+            const auto [pointer_it,pointer_added]=state.dynamic_pointers.emplace(translated,row);
+            require(pointer_added,"duplicate UI dynamic pointer key");
+            try {
+                if(reusable==state.targets.end())state.targets.push_back(std::move(t));else *reusable=std::move(t);
+            } catch(...) {
+                state.dynamic_pointers.erase(pointer_it);
+                throw;
+            }
+        } catch(...) {
+            state.dynamic_sources.erase(source_it);
+            throw;
+        }
         ++stats.external_bindings;return true;
     } catch(const std::exception &e){error=e.what();return false;}
 }
 void unbind_external(std::uint64_t generation) {
     for(auto &s:state.scopes)require(!state.targets[s.target].external || state.targets[s.target].generation!=generation,"revoke active UI choice scope; terminate session");
     for(auto i=state.static_sources.size();i<state.targets.size();++i) {
-        auto &t=state.targets[i];if(t.external && t.generation==generation)t.live=false;
+        auto &t=state.targets[i];
+        if(t.external && t.live && t.generation==generation) {
+            state.dynamic_sources.erase(t.source);state.dynamic_pointers.erase(t.pointer);
+            t.live=false;
+        }
     }
 }
 at1_input_prompts::SourceIdentity prompt_source_identity(const Cpu &c,std::uint32_t pc) {

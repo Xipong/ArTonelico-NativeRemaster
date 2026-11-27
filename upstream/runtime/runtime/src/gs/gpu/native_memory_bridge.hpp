@@ -1,5 +1,6 @@
 #pragma once
 
+#include "native_parameter_arena.hpp"
 #include <webgpu/webgpu.h>
 #include <algorithm>
 #include <array>
@@ -239,15 +240,23 @@ class Bridge {
     WGPUComputePipeline pipeline_{}, import_pipeline_{}, depth_sync_pipeline_{};
     WGPURenderPipeline depth_import_pipeline_{};
     WGPUBuffer empty_coverage_{};
+    NativeParameterArena<16,WGPUBufferUsage_Uniform> params_;
     std::map<std::array<std::uint32_t,5>,Surface> surfaces_;
     std::uint64_t serial_{};
+    std::size_t dirty_planes_{};
+    void set_dirty(bool &slot,bool value) {
+        if(slot==value)return;
+        if(value)++dirty_planes_;else --dirty_planes_;
+        slot=value;
+    }
 public:
     Bridge() = default;
     Bridge(const Bridge &) = delete;
     Bridge &operator=(const Bridge &) = delete;
     ~Bridge() { reset(); }
     void reset() {
-        surfaces_.clear();
+        forget_sources();
+        params_.reset();
         if(pipeline_) wgpuComputePipelineRelease(pipeline_);
         if(import_pipeline_) wgpuComputePipelineRelease(import_pipeline_);
         if(depth_sync_pipeline_) wgpuComputePipelineRelease(depth_sync_pipeline_);
@@ -392,8 +401,8 @@ fn import_surface(@builtin(global_invocation_id) id:vec3<u32>) {
             wgpuTextureAddRef(color);wgpuTextureViewAddRef(color_view);
             wgpuTextureAddRef(depth);wgpuTextureViewAddRef(depth_view);
         }
-        if(layout.color) {s.color_dirty|=written;s.color_revision=s.color_order=++serial_;s.color_excluded.reset();}
-        if(layout.depth) {s.depth_dirty|=written;s.depth_revision=s.depth_order=++serial_;s.depth_excluded.reset();}
+        if(layout.color) {if(written)set_dirty(s.color_dirty,true);s.color_revision=s.color_order=++serial_;s.color_excluded.reset();}
+        if(layout.depth) {if(written)set_dirty(s.depth_dirty,true);s.depth_revision=s.depth_order=++serial_;s.depth_excluded.reset();}
         if(s.layout.logical_w!=layout.logical_w || s.layout.logical_h!=layout.logical_h) {
             s.color_pages=plane_pages(layout,false);
             s.depth_pages=plane_pages(layout,true);
@@ -405,16 +414,19 @@ fn import_surface(@builtin(global_invocation_id) id:vec3<u32>) {
             const auto &a=old.layout;
             if(layout.logical_w<a.logical_w || layout.logical_h<a.logical_h) continue;
             if(layout.color && a.color && layout.fbp==a.fbp && layout.fbw==a.fbw && layout.fpsm==a.fpsm) {
-                s.color_dirty|=old.color_dirty;old.color_dirty=false;old.layout.color=false;
+                if(old.color_dirty)set_dirty(s.color_dirty,true);
+                set_dirty(old.color_dirty,false);old.layout.color=false;
             }
             if(layout.depth && a.depth && layout.zbp==a.zbp && layout.fbw==a.fbw && layout.zpsm==a.zpsm) {
-                s.depth_dirty|=old.depth_dirty;old.depth_dirty=false;old.layout.depth=false;
+                if(old.depth_dirty)set_dirty(s.depth_dirty,true);
+                set_dirty(old.depth_dirty,false);old.layout.depth=false;
             }
         }
         std::erase_if(surfaces_,[](const auto &entry){return !entry.second.layout.color && !entry.second.layout.depth;});
     }
     bool empty() const noexcept {return surfaces_.empty();}
-    void forget_sources() {surfaces_.clear();}
+    bool has_dirty_planes() const noexcept {return dirty_planes_!=0;}
+    void forget_sources() {surfaces_.clear();dirty_planes_=0;}
     std::uint64_t retained_bytes() const {
         std::unordered_set<WGPUTexture> unique;
         std::uint64_t bytes=0;
@@ -457,7 +469,7 @@ fn import_surface(@builtin(global_invocation_id) id:vec3<u32>) {
     }
     bool export_dirty(WGPUCommandEncoder encoder,WGPUQueue queue,WGPUBuffer memory,WGPUBuffer tables,
                       const std::function<bool(const Layout &)> &select = {}) {
-        if(!pipeline_) return false;
+        if(!pipeline_ || !has_dirty_planes()) return false;
         struct Export { Surface *surface; Layout layout; std::uint64_t order; };
         std::vector<Export> ordered;
         for(auto &[key,s]:surfaces_) {
@@ -473,30 +485,27 @@ fn import_surface(@builtin(global_invocation_id) id:vec3<u32>) {
         // Publishing a pair at its latest member's order replays its older
         // member after intervening writers; each plane has its own frontier.
         std::sort(ordered.begin(),ordered.end(),[](const Export &a,const Export &b){return a.order<b.order;});
+        if(ordered.empty())return false;
+        const auto pass=wgpuCommandEncoderBeginComputePass(encoder,nullptr);
+        wgpuComputePassEncoderSetPipeline(pass,pipeline_);
         for(auto &item:ordered) {
             auto &s=*item.surface;
             const auto &l=item.layout;
             const std::array<std::uint32_t,16> values{l.fbp,l.fbw,l.fpsm,l.zbp,l.zpsm,
                 l.logical_w,l.logical_h,l.width,l.height,l.scale,unsigned(l.widescreen),unsigned(l.color),unsigned(l.depth)};
-            auto bd=WGPU_BUFFER_DESCRIPTOR_INIT;
-            bd.size=sizeof(values);bd.usage=WGPUBufferUsage_Uniform|WGPUBufferUsage_CopyDst;
-            const auto uniform=wgpuDeviceCreateBuffer(device_,&bd);
-            wgpuQueueWriteBuffer(queue,uniform,0,values.data(),sizeof(values));
             WGPUBindGroupEntry e[5];
             for(unsigned i=0;i<5;++i) {e[i]=WGPU_BIND_GROUP_ENTRY_INIT;e[i].binding=i;e[i].size=WGPU_WHOLE_SIZE;}
             e[0].buffer=memory;e[1].buffer=tables;e[2].textureView=s.color_view;
-            e[3].textureView=s.depth_view;e[4].buffer=uniform;e[4].size=sizeof(values);
+            e[3].textureView=s.depth_view;params_.upload(device_,queue,values).bind(e[4]);
             auto gd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=layout_;gd.entryCount=5;gd.entries=e;
             const auto group=wgpuDeviceCreateBindGroup(device_,&gd);
-            const auto pass=wgpuCommandEncoderBeginComputePass(encoder,nullptr);
-            wgpuComputePassEncoderSetPipeline(pass,pipeline_);
             wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
             wgpuComputePassEncoderDispatchWorkgroups(pass,(l.logical_w*l.scale+7)/8,(l.logical_h*l.scale+7)/8,1);
-            wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);
-            wgpuBindGroupRelease(group);wgpuBufferRelease(uniform);
-            (l.depth ? s.depth_dirty : s.color_dirty)=false;
+            wgpuBindGroupRelease(group);
+            set_dirty(l.depth ? s.depth_dirty : s.color_dirty,false);
         }
-        return !ordered.empty();
+        wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);
+        return true;
     }
     void import_surface(WGPUCommandEncoder encoder,WGPUQueue queue,WGPUBuffer memory,WGPUBuffer tables,
                         const Layout &l,WGPUTextureView color,WGPUTextureView depth,
@@ -505,11 +514,9 @@ fn import_surface(@builtin(global_invocation_id) id:vec3<u32>) {
         const std::array<std::uint32_t,16> values{l.fbp,l.fbw,l.fpsm,l.zbp,l.zpsm,l.logical_w,l.logical_h,
             l.width,l.height,l.scale,unsigned(l.widescreen),unsigned(l.color),unsigned(l.depth),l.first_byte,l.last_byte,
             coverage?2u:unsigned(l.partial)};
-        auto bd=WGPU_BUFFER_DESCRIPTOR_INIT;bd.size=sizeof(values);bd.usage=WGPUBufferUsage_Uniform|WGPUBufferUsage_CopyDst;
-        const auto uniform=wgpuDeviceCreateBuffer(device_,&bd);wgpuQueueWriteBuffer(queue,uniform,0,values.data(),sizeof(values));
         WGPUBindGroupEntry e[8];
         for(unsigned i=0;i<8;++i){e[i]=WGPU_BIND_GROUP_ENTRY_INIT;e[i].binding=i;e[i].size=WGPU_WHOLE_SIZE;}
-        e[0].buffer=memory;e[1].buffer=tables;e[2].textureView=color;e[3].textureView=depth;e[4].buffer=uniform;e[4].size=sizeof(values);
+        e[0].buffer=memory;e[1].buffer=tables;e[2].textureView=color;e[3].textureView=depth;params_.upload(device_,queue,values).bind(e[4]);
         e[5].buffer=coverage?coverage->buffer(device_,queue):empty_coverage_;e[6].textureView=before_color;e[7].textureView=before_depth;
         auto gd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=import_layout_;gd.entryCount=8;gd.entries=e;
         const auto group=wgpuDeviceCreateBindGroup(device_,&gd);
@@ -517,7 +524,7 @@ fn import_surface(@builtin(global_invocation_id) id:vec3<u32>) {
         wgpuComputePassEncoderSetPipeline(pass,import_pipeline_);wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
         wgpuComputePassEncoderDispatchWorkgroups(pass,(l.width+7)/8,(l.height+7)/8,1);
         wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);
-        wgpuBindGroupRelease(group);wgpuBufferRelease(uniform);
+        wgpuBindGroupRelease(group);
     }
     void import_float_depth(WGPUCommandEncoder encoder,WGPUTextureView integer,WGPUTextureView target) {
         if(!depth_import_pipeline_) {

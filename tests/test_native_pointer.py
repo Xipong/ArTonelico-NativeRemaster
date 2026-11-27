@@ -215,6 +215,71 @@ class PointerTests(unittest.TestCase):
         self.compile_run('pointer-desktop', ['-DAT1_DESKTOP', '-I'+str(RUNTIME/'host'),
                          PROJECT/'native/at1_pointer_desktop.cpp'])
 
+    def test_choice_runtime_timeline_rewind(self):
+        source = self.out / 'pointer-timeline.cpp'
+        exe = self.out / 'pointer-timeline'
+        source.write_text(HARNESS.split('int main()',1)[0] + r'''
+#include "at1_pointer_runtime.hpp"
+#include "desktop_pointer.hpp"
+#include "ps2/cpu.hpp"
+namespace ps2 { std::uint64_t clock{}; std::uint64_t frame_count(){return clock;} }
+int main() { try {
+ desktop_input::PointerBridge transport;
+ transport.publish_environment({true,true,false,1});
+ Runtime runtime(transport);
+ check(runtime.bind_cold_boot(retail_sha256),"exact cold binding");
+ ps2::Cpu cpu{};
+ auto draw_at=[&](std::uint64_t frame) {
+  ps2::clock=frame;
+  fixture();
+  ram[D+1110]=0;
+  cpu.r[4].w[0]=D;cpu.r[5].w[0]=0;
+  runtime.before_instruction(cpu,0x18bdd0,ram);
+  ram[D+1110]=1;
+  runtime.set_modal_owner(true);
+  cpu.r[16].w[0]=M;cpu.r[29].w[0]=SP;
+  runtime.before_instruction(cpu,0x2bee10,ram);
+  runtime.on_frame_submitted(frame);
+ };
+ auto click=[&](std::uint64_t frame) {
+  return transport.click(frame,110*65536/640,297*65536/448,false);
+ };
+ auto selector=[&] {
+  cpu.r[4].w[0]=M+28;
+  return runtime.selector_pressed(cpu,ram,0);
+ };
+ draw_at(40);
+ check(runtime.on_frame_presented(40,true),"pre-rewind pointer publication");
+ check(click(40).owned,"pre-rewind click");
+ draw_at(41); // leave an in-flight completion and a queued action in the old generation
+ const auto lifetime=runtime.binding().generation;
+ runtime.reset_timeline(1);
+ draw_at(3);
+ check(runtime.binding().generation>lifetime,"rewind reused source lifetime");
+ check(!runtime.on_frame_presented(41,true,0),"old future ACK admitted");
+ check(!runtime.on_frame_presented(3,true,0),"old same-ID ACK admitted");
+ check(!click(3).owned && selector()==0,"abandoned click or unpresented geometry survived");
+ check(runtime.on_frame_presented(3,true,1),"rewind failed to publish fresh frame");
+ check(click(3).owned && selector()==0x2000,"rewound native choice failed");
+ runtime.reset_timeline(2); // rollback/repeated load can use this exact frame again
+ draw_at(3);
+ check(!runtime.on_frame_presented(3,false,1),"old failure retired current source");
+ check(runtime.on_frame_presented(3,true,2),"repeated load could not redraw");
+ runtime.cancel();
+ runtime.reset_timeline(3);
+ draw_at(3);
+ check(!runtime.on_frame_presented(3,true,3) && !click(3).owned,"reset bypassed permanent refusal");
+ std::cout<<"pointer lifetime, rewind, repeated load and stale ACK PASS\n";
+ return 0;
+ } catch(const std::exception &error) { std::cerr<<error.what()<<'\n'; return 1; }
+ }
+''')
+        checked([self.cxx, '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-pthread',
+                 '-I'+str(PROJECT/'native'), '-I'+str(RUNTIME/'host'),
+                 '-I'+str(RUNTIME/'runtime/include'), PROJECT/'native/at1_pointer.cpp',
+                 PROJECT/'native/at1_pointer_runtime.cpp', source, '-o', exe])
+        print(checked([exe]), end='')
+
     def test_exact_native_consumers(self):
         if not ELF.exists() or not GENERATED.exists():
             self.skipTest('private exact-retail ELF/AOT unavailable')

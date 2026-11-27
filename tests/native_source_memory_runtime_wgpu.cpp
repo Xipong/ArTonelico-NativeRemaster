@@ -12,6 +12,16 @@
 
 namespace ps2::gs { void fixture_build_tables(); }
 
+namespace { unsigned compute_passes; } // headless fixture submits synchronously
+
+extern "C" WGPUComputePassEncoder __real_wgpuCommandEncoderBeginComputePass(
+    WGPUCommandEncoder, const WGPUComputePassDescriptor *);
+extern "C" WGPUComputePassEncoder __wrap_wgpuCommandEncoderBeginComputePass(
+    WGPUCommandEncoder encoder, const WGPUComputePassDescriptor *desc) {
+    ++compute_passes;
+    return __real_wgpuCommandEncoderBeginComputePass(encoder, desc);
+}
+
 namespace ps2::gs::gpu {
 void fixture_bridge_plane_order() {
     using namespace hw::native_memory;
@@ -47,7 +57,7 @@ void fixture_bridge_plane_order() {
         throw std::runtime_error("native decoder init failed");
     auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
     unsigned admitted_imports=0;
-    const auto before_import=[&] {
+    const auto before_import=[&](std::uint64_t) {
         ++admitted_imports;
         const auto done=wgpuCommandEncoderFinish(encoder,nullptr);
         wgpuQueueSubmit(g_queue,1,&done);
@@ -60,6 +70,7 @@ void fixture_bridge_plane_order() {
         fmt_words(psm,base,1,setup.data()+25);
         return decoder.decode(encoder,setup.data(),epoch,bridge.sources(),before_import);
     };
+    const auto aliases_begin=compute_passes;
     const auto color=decode(bp,PSMCT32), depth=decode(zbp,PSMZ32);
     if (admitted_imports != 2 || decode(bp,PSMCT32) != color || decode(zbp,PSMZ32) != depth ||
         admitted_imports != 2)
@@ -68,15 +79,31 @@ void fixture_bridge_plane_order() {
     if (admitted_imports != 3 || next == color || decode(bp,PSMCT32,hw::texture_import::epoch+1) != next ||
         admitted_imports != 3)
         throw std::runtime_error("importer epoch did not cause exactly one replacement");
+    if(compute_passes-aliases_begin!=3 || color->levels!=depth->levels || next->levels!=color->levels)
+        throw std::runtime_error("aliased imports failed to batch or share identical mip metadata");
+
+    constexpr auto palette_source=325u*32u;
+    const std::array<std::uint32_t,4> packed{0x00543210u,0,0,0}; // palette entry 0
+    wgpuQueueWriteBuffer(g_queue,g_vram,palette_source*256u*g_scale*g_scale,packed.data(),g_scale*g_scale*4u);
+    std::array<std::uint32_t,60> indexed_setup{};
+    indexed_setup[12]=palette_source;indexed_setup[13]=1;indexed_setup[14]=PSMT8H;
+    indexed_setup[41]=128u;indexed_setup[44]=bp;
+    fmt_words(PSMT8H,palette_source,1,indexed_setup.data()+25);
+    const auto palette_begin=compute_passes;
+    const auto indexed=decoder.decode(encoder,indexed_setup.data(),hw::texture_import::epoch+1,bridge.sources());
+    if(compute_passes-palette_begin!=1)
+        throw std::runtime_error("texture and unlatched alias palette should run in one ordered compute pass");
+
     // Record texture reads first; no packed framebuffer publication can
     // supply these values. Export must agree with that independent consumer.
-    if(!bridge.export_dirty(encoder,g_queue,g_vram,g_tables) ||
-        bridge.export_dirty(encoder,g_queue,g_vram,g_tables))
+    const auto export_begin=compute_passes;
+    if(!bridge.has_dirty_planes() || !bridge.export_dirty(encoder,g_queue,g_vram,g_tables) ||
+        bridge.has_dirty_planes() || bridge.export_dirty(encoder,g_queue,g_vram,g_tables) ||
+        compute_passes-export_begin!=1)
         throw std::runtime_error("bridge dirty planes exported an unexpected number of times");
     const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
     wgpuQueueSubmit(g_queue,1,&commands);
     wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(encoder);
-    for(const auto &tex:{a,b,z}) {wgpuTextureViewRelease(tex.second);wgpuTextureRelease(tex.first);}
     const auto check=[&](WGPUBuffer buffer,std::uint64_t offset,std::uint32_t want,const char *label) {
         std::uint32_t got{};
         if(!read_back(buffer,4,&got,offset) || got!=want) {
@@ -87,10 +114,76 @@ void fixture_bridge_plane_order() {
     check(color->pixels,0,new_rgba,"texture alias missed later CT32 owner");
     check(next->pixels,0,new_rgba,"after split, replacement encoder lost later CT32 owner");
     check(depth->pixels,0,exact_z,"texture alias lost exact Z32 bits");
+    check(indexed->pixels,0,new_rgba,"unlatched palette missed the newest native color owner");
     for(unsigned i=0;i<g_scale*g_scale;++i) {
         check(g_vram,(bp*256u)*g_scale*g_scale+i*4u,new_rgba,"older CT24 dirt overwrote newer CT32 RGB");
         check(g_vram,(zbp*256u+tables[2048])*g_scale*g_scale+i*4u,exact_z,"packed Z32 lost exact bits");
     }
+
+    // Reuse these views across enough independent dispatches to roll the
+    // aligned parameter page before any of this work is submitted.
+    const auto rollover=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    l.fpsm=PSMCT32;l.color=true;l.depth=false;
+    for(unsigned i=0;i<130;++i) {
+        l.fbp=(100+i)*32;
+        bridge.record(l,b.first,b.second,z.first,z.second);
+    }
+    if(!bridge.export_dirty(rollover,g_queue,g_vram,g_tables) || bridge.has_dirty_planes())
+        throw std::runtime_error("bridge parameter rollover lost pending transfers");
+    const auto rolled=wgpuCommandEncoderFinish(rollover,nullptr);
+    wgpuQueueSubmit(g_queue,1,&rolled);
+    wgpuCommandBufferRelease(rolled);wgpuCommandEncoderRelease(rollover);
+    for(const unsigned i:{0u,126u,127u,128u,129u})
+        check(g_vram,(100u+i)*8192u*g_scale*g_scale,new_rgba,"parameter page rollover lost an unsubmitted binding");
+    for(const auto &tex:{a,b,z}) {wgpuTextureViewRelease(tex.second);wgpuTextureRelease(tex.first);}
+    std::puts("ordered aliases use one pass per import/export; 130 live parameter slices cross arena pages");
+}
+
+void fixture_packed_texture_import() {
+    constexpr unsigned base=320*32, mip=base+32;
+    constexpr unsigned data=0xa3019b6eu, smaller=0x87313824u;
+    constexpr unsigned palette_bias=0x9fbc7031u;
+    const auto write=[&](unsigned bp,unsigned value) {
+        const std::array<std::uint32_t,4> samples{value,~value,~value,~value};
+        wgpuQueueWriteBuffer(g_queue,g_vram,bp*256u*g_scale*g_scale,samples.data(),g_scale*g_scale*4u);
+    };
+    write(base,data);write(mip,smaller);write(base+64,0);
+    std::vector<std::uint32_t> tables;
+    swizzle_tables(tables);
+    hw::TextureDecoder decoder;
+    if(!decoder.init(g_device,g_vram,g_tables,g_clut,g_scale,tables))
+        throw std::runtime_error("packed texture decoder init failed");
+    auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    const auto first_pass=compute_passes;
+    const auto decode=[&](unsigned psm,unsigned bp,bool levels=false) {
+        std::array<std::uint32_t,60> s{};
+        s[0]=32768u; // AEM
+        s[12]=bp;s[13]=1;s[14]=psm;s[15]=levels?0x101u:0;
+        s[17]=2; // CSA only for 4-bit index formats
+        s[20]=0x721bu;s[22]=g_clut_slot;
+        if(levels) {s[52]=3;s[53]=mip|(1u<<14);}
+        fmt_words(psm,bp,1,s.data()+25);
+        return decoder.decode(enc,s.data(),hw::texture_import::epoch);
+    };
+    const auto ct32=decode(PSMCT32,base,true), ct24=decode(PSMCT24,base), aem=decode(PSMCT24,base+64);
+    const auto indexed=decode(PSMT8H,base), low=decode(PSMT4HL,base), high=decode(PSMT4HH,base);
+    const auto passes=compute_passes-first_pass;
+    const auto commands=wgpuCommandEncoderFinish(enc,nullptr);
+    wgpuQueueSubmit(g_queue,1,&commands);wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(enc);
+    const auto check=[](WGPUBuffer pixels,unsigned at,std::uint32_t want) {
+        std::uint32_t got{};
+        if(!read_back(pixels,4,&got,at*4u) || got!=want) {
+            std::fprintf(stderr,"native texture texel %u: got %#010x, expected %#010x\n",at,got,want);
+            throw std::runtime_error("packed native texture value changed");
+        }
+    };
+    check(ct32->pixels,0,data);check(ct32->pixels,4,smaller);
+    check(ct24->pixels,0,0x1b019b6eu);check(aem->pixels,0,0);
+    check(indexed->pixels,0,palette_bias+0xa3u*0x10203u);
+    check(low->pixels,0,palette_bias+(32+3)*0x10203u);
+    check(high->pixels,0,palette_bias+(32+10)*0x10203u);
+    std::printf("six packed texture imports used %u compute passes\n",passes);
+    if(passes!=6) throw std::runtime_error("packed texture import performed a separate RGBA conversion pass");
 }
 } // namespace ps2::gs::gpu
 
@@ -145,20 +238,26 @@ std::vector<U> palette(U bias) {
     return colors;
 }
 
-void sprite(U color, U psm = PSMCT32, U fbmsk = 0, bool open_depth = false) {
+void sprite(U color, U psm = PSMCT32, U fbmsk = 0, bool open_depth = false,
+            U blend = 0, U fix = 0, U x = 0, U tex_page = 0, U tex_format = PSMCT32) {
     State s{};
-    s.prim = 6; // untextured sprite
+    s.prim = 6u | (blend ? 0x40u : 0u) | (tex_page ? 0x110u : 0u);
     s.prmodecont = s.colclamp = 1;
     auto &c = s.ctx[0];
     c.frame = (target / page) | (1ull << 16) | (std::uint64_t(psm) << 24) | (std::uint64_t(fbmsk) << 32);
     c.zbuf = open_depth ? (0x01000000u | 350u) : 1ull << 32;
+    c.alpha = (blend & 255u) | (std::uint64_t(fix) << 32);
+    if (tex_page)
+        c.tex0=tex_page*32u | (1ull<<14) | (std::uint64_t(tex_format)<<20) | (1ull<<26) | (1ull<<34) | (1ull<<35);
     c.test = open_depth ? 0x30000 : 0; // Z test ALWAYS, seed a real authored depth target
     c.scissor = (63ull << 16) | (31ull << 48);
     std::array<Vertex, 2> v{};
     for (auto &p : v) {
         p.r = color; p.g = color >> 8; p.b = color >> 16; p.a = color >> 24; p.q = 1;
+        p.u = p.v = 8;
     }
-    v[1].x = 2 * 16;
+    v[0].x = x * 16;
+    v[1].x = (x+2) * 16;
     v[1].y = 1 * 16;
     ++g_setup_generation;
     draw(s, v.data(), v.size());
@@ -167,12 +266,14 @@ void sprite(U color, U psm = PSMCT32, U fbmsk = 0, bool open_depth = false) {
 
 void upload(U address, U color, U width);
 
-void side_after_offscreen(bool wide, bool textured=false) {
+void side_after_offscreen(bool wide, bool textured=false, unsigned client_w=0, unsigned client_h=0) {
     constexpr U display_w=640, display_h=448, other_page=420;
     constexpr U background=0xff180c04, marker_l=0xff887f19, marker_r=0xff427ce1;
     constexpr U tex_left=421, tex_right=422;
-    const U physical_h=wide?360:480;
-    native_scene_extent(display_w,physical_h,display_w,display_h,wide);
+    const auto fitted=ps2::native_video::fit(client_w,client_h,wide);
+    const U physical_w=client_w ? fitted.width : display_w;
+    const U physical_h=client_h ? fitted.height : wide ? 360 : 480;
+    native_scene_extent(physical_w,physical_h,display_w,display_h,wide);
     if (textured) {
         upload(tex_left*page,marker_l,2);
         upload(tex_right*page,marker_r,2);
@@ -212,7 +313,7 @@ void side_after_offscreen(bool wide, bool textured=false) {
     primitive(0,10,640,448,6,textured?0xffffffffu:marker_r,std::array{std::array{704,40},std::array{736,72}},textured?tex_right:0);
     flush();
     const auto picture=hw::scene_picture({0,10,PSMCT32,0,0,640,448,0,false,false});
-    need(picture.width==display_w && picture.height==physical_h,"display owner unavailable");
+    need(picture.width==physical_w && picture.height==physical_h,"display owner unavailable");
     const auto seal=hw::scene_seal_texture();
     need(bool(seal),"could not seal the native display");
     flush();
@@ -230,7 +331,7 @@ void side_after_offscreen(bool wide, bool textured=false) {
         const WGPUExtent3D one{1,1,1};
         wgpuCommandEncoderCopyTextureToBuffer(encoder,&source,&destination,&one);
     };
-    pixel(20,0);pixel(620,256);pixel(320,512);
+    pixel(physical_w/32,0);pixel(physical_w-physical_w/32,256);pixel(physical_w/2,512);
     const auto command=wgpuCommandEncoderFinish(encoder,nullptr);
     wgpuQueueSubmit(g_queue,1,&command);wgpuCommandBufferRelease(command);wgpuCommandEncoderRelease(encoder);
     const auto check=[&](U offset,U expected,const char *label) {
@@ -330,10 +431,17 @@ void cache_after_native_author(bool async) {
 
 void upload_copy() {
     Mirror mirror;
+    const auto passes_before=compute_passes;
+    const auto uploads_before=g_dispatches[kUpload];
+    const auto reads_before=g_dispatches[kCopyRead], writes_before=g_dispatches[kCopyWrite];
     upload(target, first);
     copy(target, dest);
     upload(target, second);
     download(mirror.bytes.data(), dest, 8);
+    const auto transfer_passes=compute_passes-passes_before;
+    need(g_dispatches[kUpload]-uploads_before==2 && g_dispatches[kCopyRead]-reads_before==1 &&
+         g_dispatches[kCopyWrite]-writes_before==1,"ordered transfer dispatches changed");
+    need(transfer_passes==1,"clean packed-memory transfers should share one compute pass");
     mirror.check(dest, first, "local copy must see older upload, not the later overwrite");
     mirror.check_range(dest, 8);
     download(mirror.bytes.data(), target, 8);
@@ -342,16 +450,18 @@ void upload_copy() {
 
 void native_copy_upload() {
     Mirror mirror;
-    sprite(ink);
+    constexpr U green_mask=0xff00;
+    constexpr U drawn=(sentinel & (0xff000000u|green_mask)) | (ink & (0x00ffffffu&~green_mask));
+    sprite(ink,PSMCT24,green_mask);
     copy(target, dest);
     // Update just one of the two cells in the same native attachment. The
     // sibling and the earlier local copy must still have the render's value.
     upload(target, second, 1);
     download(mirror.bytes.data(), dest, 8);
-    mirror.check(dest, ink, "local copy failed to export earlier native draw");
+    mirror.check(dest, drawn, "local copy failed to export earlier native draw");
     download(mirror.bytes.data(), target, 8);
     equal(mirror.word(target), second, "one-cell host write was lost");
-    equal(mirror.word(target + 4), ink, "one-cell host write damaged sibling");
+    equal(mirror.word(target + 4), drawn, "one-cell host write damaged sibling");
 }
 
 void binding_reuse() {
@@ -362,6 +472,54 @@ void binding_reuse() {
     Mirror mirror;
     download(mirror.bytes.data(),target,8);
     mirror.check(target,0x8040aa40u,"reused binding changed the ordered color write");
+}
+
+void render_pass_materials() {
+    constexpr U slot_a=410,slot_b=411, tex_a=0xf7315c80,tex_b=0x827e395a;
+    upload(slot_a*page,tex_a,2);
+    upload(slot_b*page,tex_b,2);
+    ps2::tail_trace::source_frame=1;
+    // Distinct immutable decoded groups across LOp boundaries. The second
+    // primitive covers the same pixels; using the first binding is visible.
+    for (unsigned i=0;i<8;++i)
+        sprite(0,PSMCT32,0,false,0,0,0,(i%2) ? slot_b : slot_a);
+    Mirror mirror;
+    download(mirror.bytes.data(),target,8);
+    mirror.check(target,tex_b,"fused run used the wrong decoded source or order");
+}
+
+void render_pass_alias() {
+    ps2::tail_trace::source_frame=1;
+    constexpr U draw_color=0xa5d47038u;
+    sprite(draw_color); // dirty CT32 attachment, not packed memory
+    sprite(0,PSMCT32,0,false,0,0,2,target/page,PSMCT24);
+    Mirror mirror;
+    download(mirror.bytes.data(),target,16);
+    mirror.check(target,draw_color,"native writer changed its own pixels");
+    // The source command freezes aliased memory at its batch boundary.
+    equal(mirror.word(target+8)&0xffffff,sentinel&0xffffff,
+          "an aliased CT24 read lost its frozen pre-write source");
+}
+
+void exact_blend() {
+    ps2::tail_trace::source_frame=1;
+    sprite(0x80404040);
+    sprite(0x40c08020,PSMCT32,0,false,0x68,128); // (Cs - 0) * FIX + Cd, exact add
+    Mirror mirror;
+    download(mirror.bytes.data(),target,8);
+    mirror.check(target,0x40ffc060u,"unit FIX blend differs from exact GS add/alpha");
+    ps2::tail_trace::source_frame=2;
+    // Same equation with fractional FIX keeps ordered integer composition.
+    sprite(0xff28c864,PSMCT32,0,false,0x68,64);
+    // Negative signed difference and source alpha above one must still be
+    // composed against the immediately preceding overlapping write.
+    sprite(0xff141464,PSMCT32,0,false,0x44);
+    download(mirror.bytes.data(),target,8);
+    mirror.check(target,0xff000036u,"fractional/overbright composition lost ordered integer blend");
+    ps2::tail_trace::source_frame=3;
+    sprite(0x12345678,PSMCT32,0,false,0x40); // A=B, D=Cd: preserve RGB, write alpha
+    download(mirror.bytes.data(),target,8);
+    mirror.check(target,0x12000036u,"cancelled source factor changed the destination RGB or alpha");
 }
 
 void restore_state() {
@@ -416,11 +574,17 @@ int main(int argc, char **argv) {
         else if (name == "native-copy-upload") native_copy_upload();
         else if (name == "restore") restore_state();
         else if (name == "binding-reuse") binding_reuse();
+        else if (name == "render-pass-materials") render_pass_materials();
+        else if (name == "render-pass-alias") render_pass_alias();
+        else if (name == "exact-blend") exact_blend();
+        else if (name == "packed-texture-import") fixture_packed_texture_import();
         else if (name == "bridge-plane-order") fixture_bridge_plane_order();
         else if (name == "wide-after-offscreen") side_after_offscreen(true);
         else if (name == "classic-after-offscreen") side_after_offscreen(false);
         else if (name == "wide-textured-after-offscreen") side_after_offscreen(true,true);
         else if (name == "classic-textured-after-offscreen") side_after_offscreen(false,true);
+        else if (name == "fitted-16x10-after-offscreen") side_after_offscreen(true,true,768,480);
+        else if (name == "wide-qhd-after-offscreen") side_after_offscreen(true,true,2560,1440);
         else need(false, "unknown case");
         wait_idle();
         std::printf("PASS %s\n", argv[1]);

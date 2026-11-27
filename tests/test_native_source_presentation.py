@@ -24,8 +24,13 @@ class NativeSourcePresentation(unittest.TestCase):
             "void write_privileged(std::uint32_t address, std::uint64_t value)",
         ))
         fixture = (ROOT / "tests/native_source_presentation.cpp").read_text()
+        source_state = gs[gs.index("std::uint32_t g_present_frame = 0;"):
+                          gs.index("static std::uint32_t submit_source_aspect(")]
+        fixture = fixture.replace("/*PRODUCTION_SOURCE_STATE*/", source_state)
         wide = (ROOT / "native/at1_widescreen.cpp").read_text()
-        fixture = fixture.replace("/*PRODUCTION_MOVIE_OBSERVATION*/", production_function(wide, "void Patch::movie_packet()"))
+        fixture = fixture.replace("/*PRODUCTION_MOVIE_OBSERVATION*/", "\n\n".join(
+            production_function(wide, sig) for sig in ("void Patch::movie_packet()",
+                                                       "void Patch::reset_presentation_timeline()")))
         with tempfile.TemporaryDirectory() as directory:
             temporary = Path(directory)
             source = temporary / "source-presentation.cpp"
@@ -40,7 +45,7 @@ class NativeSourcePresentation(unittest.TestCase):
                 str(source), "-o", str(executable),
             ], check=True, timeout=90)
             for scenario in ("movie-scene", "disabled", "source-queue", "direct-present",
-                             "missing-frame", "frame-open-failure", "register-writes"):
+                             "missing-frame", "frame-open-failure", "register-writes", "timeline-rewind"):
                 with self.subTest(scenario=scenario):
                     subprocess.run([str(executable), scenario], check=True, timeout=15,
                                    env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})

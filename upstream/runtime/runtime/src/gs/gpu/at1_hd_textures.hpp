@@ -341,6 +341,12 @@ private:
     std::unique_ptr<Worker> worker_;
     std::unordered_map<Request,Memo,RequestHash> memo_;
     std::shared_ptr<const at1::resources::SourceCatalog> source_catalog_;
+    struct Tim2Candidate {
+        const at1::resources::SourceAsset *asset;
+        std::span<const std::uint8_t> image, clut;
+    };
+    using Tim2Shortlist=std::unordered_map<std::uint64_t,std::vector<Tim2Candidate>>;
+    std::unordered_map<std::uint32_t,Tim2Shortlist> source_shapes_;
     std::unordered_map<Request,MatchMemo,RequestHash> matches_;
     // At most 2048 source descriptors, each with at most 512 physical pages.
     // Palette/TEXA/TCC/slot/file availability do not own source byte lifetime.

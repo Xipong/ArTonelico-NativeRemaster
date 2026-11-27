@@ -9,18 +9,32 @@ import argparse
 from pathlib import Path
 import hashlib,json,os,shutil,struct,subprocess,zipfile
 from PIL import Image,ImageChops,ImageDraw,ImageFont
-W=Path('/home/xipong/agent-work-main');P=Path(__file__).resolve().parents[1]
+from windows_toolchain import DEFAULT_CXX, windows_env, winpath as win
+
+P=Path(__file__).resolve().parents[1]
 def sha(data):return hashlib.sha256(data).hexdigest()
-def win(p):return subprocess.check_output(['wslpath','-w',str(p.resolve())],text=True).strip()
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--current',action='store_true',help='exercise the current source harness, not historical archive parity')
+    parser.add_argument('--sdl-root',type=Path,required='AT1_SDL_SDK_ROOT' not in os.environ,
+                        default=os.environ.get('AT1_SDL_SDK_ROOT'),help='Windows SDL2 SDK directory')
+    parser.add_argument('--cxx',type=Path,default=DEFAULT_CXX,help='Windows llvm-mingw clang++ executable')
+    parser.add_argument('--baseline-source',type=Path,help='historical v15 SOURCE ZIP')
+    parser.add_argument('--source-archive',type=Path,help='historical v16.3 SOURCE ZIP')
+    parser.add_argument('--player-archive',type=Path,help='historical v16.3 PLAYER ZIP')
     args=parser.parse_args()
+    archives=(args.baseline_source,args.source_archive,args.player_archive)
+    if not args.current and not all(p and p.is_file() for p in archives):
+        parser.error('supply all three archive arguments, or use --current')
+    if not args.cxx.is_file():
+        parser.error('Windows compiler not found; supply --cxx or AT1_WINDOWS_CXX')
+    if not (args.sdl_root/'bin/SDL2.dll').is_file():
+        parser.error('SDL2.dll not found under --sdl-root/bin')
+    if not all(k in os.environ for k in ('AGENT_OUT_DIR','AGENT_OBJ_DIR')):
+        parser.error('run through agent-storage (AGENT_OUT_DIR and AGENT_OBJ_DIR are required)')
     out=Path(os.environ['AGENT_OUT_DIR']);obj=Path(os.environ['AGENT_OBJ_DIR'])
     runtime=Path(os.environ.get('AT1_RUNTIME_ROOT',P/'upstream/runtime')).resolve()
-    sdk=W/'toolchains/ps2-native-deps/windows-x64/sdl2';compiler=W/'toolchains/llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'
-    old=W/'builds/ArTonelicoNative/releases/desktop-ru-native-ux-v15/ArTonelico-DESKTOP-RU-NATIVE-UX-v15-SOURCE.zip'
-    release=W/'builds/ArTonelicoNative/releases/native-remaster-v16.3'
+    sdk,compiler=args.sdl_root,args.cxx
     report={'scope':'NO GAME; real native cursor resources from selected sources, not physical cursor/input-desktop capture','status':'started','assets':{},'input_desktop_switched':False,'production_changes':False}
     report['mode']='current_sources' if args.current else 'legacy_v15_v16_3_archives'
     report['archive_binding']='not_requested' if args.current else 'unverified'
@@ -33,7 +47,7 @@ def main():
                 ('at1-crystal.svg','at1-crystal-32.rgba','at1-crystal-48.rgba','at1-crystal-64.rgba')}
         for name,b in assets.items():report['assets'][name]={'sha256':sha(b),'bytes':len(b)}
         if not args.current:
-            with zipfile.ZipFile(old) as baseline,zipfile.ZipFile(release/'ArTonelico-NativeRemaster-v16.3-SOURCE.zip') as source,zipfile.ZipFile(release/'ArTonelico-NativeRemaster-v16.3-PLAYER.zip') as player:
+            with zipfile.ZipFile(archives[0]) as baseline,zipfile.ZipFile(archives[1]) as source,zipfile.ZipFile(archives[2]) as player:
                 if source.read('upstream/runtime/host/at1_cursor.hpp')!=sources[2].read_bytes():
                     raise ValueError('runtime cursor header is not shipped SOURCE')
                 if player.read('SDL2.dll')!=sources[3].read_bytes():
@@ -47,8 +61,7 @@ def main():
                         item['v16_3_player_byte_equal']=True
             report['archive_binding']='passed'
         shutil.copytree(P/'assets/cursors',out/'assets/cursors');shutil.copy2(sdk/'bin/SDL2.dll',obj/'SDL2.dll')
-        exe=obj/'cursor-resource.exe';env=os.environ.copy();env['TEMP']=env['TMP']=win(obj)
-        env['WSLENV']=':'.join([v for v in env.get('WSLENV','').split(':') if v and v.split('/')[0] not in ('TEMP','TMP')]+['TEMP','TMP'])
+        exe=obj/'cursor-resource.exe';env=windows_env(obj)
         command=[str(compiler),'-std=c++20','-O2','-static','-municode','-DSDL_MAIN_HANDLED','-Wall','-Wextra','-Werror','-I'+win(runtime/'host'),'-I'+win(runtime/'runtime/include'),'-I'+win(sdk/'include/SDL2'),win(P/'tests/native_cursor_resource_win32.cpp'),'-L'+win(sdk/'lib'),'-lSDL2.dll','-luser32','-lgdi32','-o',win(exe)]
         q=subprocess.run(command,env=env,capture_output=True,text=True,timeout=180);(out/'compile.log').write_text(q.stdout+q.stderr);assert q.returncode==0,'native compiler failed; see compile.log'
         exe.chmod(0o755);q=subprocess.run([str(exe),win(out)],env=env,capture_output=True,text=True,timeout=45);(out/'native-driver.log').write_text(q.stdout+q.stderr)

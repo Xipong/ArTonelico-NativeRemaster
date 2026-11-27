@@ -588,12 +588,79 @@ void Consumer::enable_original_tracking(bool enabled) {
     if (original_tracking_) ensure_tracking();
     else if (!enabled_ && !source_catalog_) clear_tracking();
 }
+namespace {
+unsigned tim2_psm_class(unsigned psm) {
+    switch (psm) {
+    case 0x13: case 0x1b: return 0x13;
+    case 0x14: case 0x24: case 0x2c: return 0x14;
+    case 2: case 10: return 2;
+    default: return psm;
+    }
+}
+unsigned tim2_shape(unsigned psm,unsigned tw,unsigned th) {
+    return (psm<<8)|(th<<4)|tw;
+}
+// A cheap content shortlist at distributed logical texels. Collisions
+// still enter the exact proof below; this hash never establishes identity.
+std::uint32_t tim2_pixel(std::span<const std::uint8_t> bytes,unsigned pixel,unsigned bits) {
+    const auto at=std::size_t(pixel)*bits/8;
+    if (bits==4) return (bytes[at]>>((pixel&1)*4))&15u;
+    std::uint32_t value=0;
+    for (unsigned k=0;k<bits/8;++k) value|=std::uint32_t(bytes[at+k])<<(k*8);
+    return value;
+}
+template<class Read>
+std::uint64_t tim2_probe(unsigned pixels,Read read) {
+    std::uint64_t key=14695981039346656037ull;
+    for (unsigned k=0;k<4;++k) key=(key^read(k*(pixels-1)/3))*1099511628211ull;
+    return key;
+}
+}
 void Consumer::bind_sources(std::shared_ptr<const at1::resources::SourceCatalog> catalog) {
     if (source_catalog_==catalog) return;
     ++source_binding_;
+    source_shapes_.clear();
     source_catalog_=std::move(catalog); matches_.clear();
     if (!source_catalog_ && !enabled_ && !original_tracking_) clear_tracking();
     else ensure_tracking();
+    if (!source_catalog_) return;
+    try {
+        for (const auto &asset:source_catalog_->assets) {
+            const auto b=std::span<const std::uint8_t>(asset.tim2);
+            if (asset.asset_id.empty() || b.size()<16 || std::memcmp(b.data(),"TIM2",4) ||
+                (b[4]!=3 && b[4]!=4) || b[5]>1) continue;
+            const auto short_at=[&](std::size_t p) { return std::uint32_t(b[p])|(std::uint32_t(b[p+1])<<8); };
+            const std::size_t at=b[5]?128u:16u;
+            if (short_at(6)!=1 || at>b.size() || b.size()-at<48) continue;
+            const auto total=u32(b,at), clut=u32(b,at+4), image=u32(b,at+8);
+            const auto header=short_at(at+12), colors=short_at(at+14);
+            if (header<48 || total>b.size()-at || total!=std::uint64_t(header)+image+clut) continue;
+            const auto tex0=std::uint64_t(u32(b,at+24))|(std::uint64_t(u32(b,at+28))<<32);
+            const unsigned original=(tex0>>20)&63, psm=tim2_psm_class(original);
+            const unsigned tw=(tex0>>26)&15, th=(tex0>>30)&15;
+            // Indexed source assets must be canonical T4/T8, irrespective of
+            // the request's native lanes. CT16(S) keeps its existing alias.
+            if ((psm!=0 && psm!=1 && psm!=2 && psm!=0x13 && psm!=0x14) ||
+                ((psm==0x13 || psm==0x14) && original!=psm) || tw>10 || th>10) continue;
+            const unsigned width=1u<<tw,height=1u<<th;
+            const unsigned bits=psm==0x14?4u:psm==0x13?8u:psm==2?16u:psm==1?24u:32u;
+            const unsigned count=psm==0x14?16u:psm==0x13?256u:0u;
+            if (b[at+16]!=0 || b[at+17]!=1 || b[at+19]!=(psm==0x14?4u:psm==0x13?5u:psm==2?1u:psm==1?2u:3u) ||
+                short_at(at+20)!=width || short_at(at+22)!=height ||
+                !image || image!=std::uint64_t(width)*height*bits/8 ||
+                (count ? b[at+18]!=3 || colors!=count || clut!=count*4 || ((tex0>>51)&0x3ff)!=0 :
+                         clut!=0 || colors!=0)) continue;
+            const auto pixels=b.subspan(at+header,image);
+            const auto probe=tim2_probe(width*height,
+                [&](unsigned pixel){ return tim2_pixel(pixels,pixel,bits); });
+            source_shapes_[tim2_shape(psm,tw,th)][probe].push_back(
+                {&asset,pixels,b.subspan(at+header+image,clut)});
+        }
+    } catch (const std::bad_alloc &) {
+        // A partial index cannot certify uniqueness. Leave the optional
+        // source-identity result unresolved without changing any draw.
+        source_shapes_.clear();
+    }
 }
 void Consumer::advance_revision() {
     // Preserve the other consumers' revision behavior. A fringe observation
@@ -1197,60 +1264,40 @@ SourceMatch Consumer::source_match(const Request &r) {
     SourceMatch result;
     const auto width=1u<<tw, height=1u<<th, bits=four?4u:eight?8u:color16?16u:psm==1?24u:32u;
     const auto bp=std::uint32_t(r.tex0&16383), bw=std::uint32_t((r.tex0>>14)&63);
-    // Compare all logical image bits and the latched (not current VRAM) CLUT.
-    // A hash/key can shortlist candidates, but never establishes this evidence.
-    for (const auto &asset:source_catalog_->assets) {
-        const auto b=std::span<const std::uint8_t>(asset.tim2);
-        if (asset.asset_id.empty() || b.size()<16 || std::memcmp(b.data(),"TIM2",4) ||
-            (b[4]!=3 && b[4]!=4) || b[5]>1) continue;
-        const auto short_at=[&](std::size_t p) { return std::uint32_t(b[p])|(std::uint32_t(b[p+1])<<8); };
-        const auto alignment=b[5]?128u:16u;
-        std::size_t cursor=alignment;
-        const auto pictures=short_at(6);
-        if (pictures!=1 || pictures>(b.size()-16)/48) continue; // no multi-picture aliases
-        for (std::uint32_t picture=0;picture<pictures;++picture) {
-            if (cursor>b.size() || b.size()-cursor<48) break;
-            const auto total=u32(b,cursor), clut=u32(b,cursor+4), image=u32(b,cursor+8);
-            const auto header=short_at(cursor+12), colors=short_at(cursor+14);
-            if (header<48 || total>b.size()-cursor || total!=std::uint64_t(header)+image+clut) break;
-            const auto next=(cursor+total+alignment-1)/alignment*alignment;
-            const auto tex0=std::uint64_t(u32(b,cursor+24))|(std::uint64_t(u32(b,cursor+28))<<32);
-            const auto original_psm=std::uint32_t((tex0>>20)&63);
-            const bool layout=four?original_psm==0x14:eight?original_psm==0x13:
-                color16?(original_psm==2 || original_psm==10):original_psm==psm;
-            const auto count=four?16u:eight?256u:0u;
-            const bool supported=b[cursor+16]==0 && b[cursor+17]==1 &&
-                b[cursor+19]==(four?4u:eight?5u:color16?1u:psm==1?2u:3u) &&
-                short_at(cursor+20)==width && short_at(cursor+22)==height &&
-                layout && ((tex0>>26)&15)==tw && ((tex0>>30)&15)==th &&
-                image==std::uint64_t(width)*height*bits/8 &&
-                (count ? b[cursor+18]==3 && colors==count && clut==count*4 &&
-                         ((tex0>>51)&0x3ff)==0 : !clut && !colors);
-            bool same=supported;
-            for (std::uint32_t y=0;same && y<height;++y) for (std::uint32_t x=0;same && x<width;++x) {
-                const auto pixel=y*width+x;
-                const auto at=cursor+header+std::size_t(pixel)*bits/8;
-                // Compare native logical bits, not palette-expanded RGBA or
-                // TEXA-dependent display colours. CT24 never owns high8 VRAM.
-                std::uint32_t expected=four?(b[at]>>((pixel&1)*4))&15u:0u;
-                if (!four) for (unsigned k=0;k<bits/8;++k) expected|=std::uint32_t(b[at+k])<<(k*8);
-                bool known=true;
-                same=read(locate_(psm,bp,bw,x,y),known)==expected && known;
+    const auto bucket=source_shapes_.find(tim2_shape(tim2_psm_class(psm),tw,th));
+    // Shape and a handful of texels only shortlist candidates. Full bytes
+    // and the latched CLUT remain the proof at the same shadow revision.
+    const std::vector<Tim2Candidate> *candidates=nullptr;
+    if (bucket!=source_shapes_.end()) {
+        bool known=true;
+        const auto probe=tim2_probe(width*height,[&](unsigned pixel) {
+            return read(locate_(psm,bp,bw,pixel%width,pixel/width),known);
+        });
+        const auto content=known?bucket->second.find(probe):bucket->second.end();
+        if (content!=bucket->second.end()) candidates=&content->second;
+    }
+    if (candidates) for (const auto &candidate:*candidates) {
+        bool same=true;
+        for (std::uint32_t y=0;same && y<height;++y) for (std::uint32_t x=0;same && x<width;++x) {
+            const auto pixel=y*width+x;
+            // CT24 never owns the high byte and indexed identity is not
+            // palette-expanded RGBA or TEXA-dependent display colour.
+            const auto expected=tim2_pixel(candidate.image,pixel,bits);
+            bool known=true;
+            same=read(locate_(psm,bp,bw,x,y),known)==expected && known;
+        }
+        const auto &palette=palettes_[r.slot%slots];
+        const unsigned csa=(r.tex0>>56)&15u;
+        for (unsigned k=0;same && k<(four?16u:eight?256u:0u);++k) {
+            const auto logical=four?csa*16+k:k;
+            const auto stored=eight?(k&~24u)|((k&8u)<<1)|((k&16u)>>1):k;
+            same=palette.valid[logical] && palette.value[logical]==u32(candidate.clut,stored*4);
+        }
+        if (same) {
+            if (result.status!=SourceMatch::Status::unresolved) {
+                result={SourceMatch::Status::ambiguous,nullptr,0}; break;
             }
-            const auto csa=std::uint32_t((r.tex0>>56)&15);
-            const auto &palette=palettes_[r.slot%slots];
-            for (std::uint32_t k=0;same && k<count;++k) {
-                const auto logical=four?csa*16+k:k;
-                const auto stored=eight?(k&~24u)|((k&8u)<<1)|((k&16u)>>1):k;
-                same=palette.valid[logical] && palette.value[logical]==u32(b,cursor+header+image+stored*4);
-            }
-            if (same) {
-                if (result.status!=SourceMatch::Status::unresolved) {
-                    result={SourceMatch::Status::ambiguous,nullptr,0}; break;
-                }
-                result={SourceMatch::Status::unique_package_content,&asset,picture};
-            }
-            cursor=next;
+            result={SourceMatch::Status::unique_package_content,candidate.asset,0};
         }
     }
     try {

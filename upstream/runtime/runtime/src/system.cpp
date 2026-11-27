@@ -77,11 +77,12 @@ void native_pointer_submitted(std::uint64_t frame, bool viewport_matches) {
     pointer.on_frame_submitted({g_ram, kRamSize}, frame, viewport_matches);
     pointer.frame_boundary({g_ram, kRamSize});
 }
-void native_pointer_presented(std::uint64_t frame, bool success) {
-    native_pointer_presented(frame,success,true);
+void native_pointer_presented(std::uint64_t source, bool success) {
+    native_pointer_presented(source,success,true);
 }
-void native_pointer_presented(std::uint64_t frame, bool success, bool source_viewport_matches) {
-    at1_desktop_pointer::session().on_frame_presented(frame, success, source_viewport_matches);
+void native_pointer_presented(std::uint64_t source, bool success, bool source_viewport_matches) {
+    if (source) at1_desktop_pointer::session().on_frame_presented(native_pointer_source_frame(source),
+        success, source_viewport_matches, native_pointer_source_timeline(source));
 }
 
 bool frame_capture_requested(std::uint64_t frame) {
@@ -590,7 +591,7 @@ std::uint32_t video_options() { return g_video_options.load(std::memory_order_re
 namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
-constexpr std::uint32_t kStateVersion = 12;
+constexpr std::uint32_t kStateVersion = 13;
 
 std::function<void()> event_action(int id, std::uint64_t at) {
     if (id == hw::kEventVblank) return vblank;
@@ -612,14 +613,6 @@ void sync_vu_thread() {
 void machine_state(state::Stream &s) {
     if (native_labels_cold_boot())
         throw std::runtime_error("native labels require process cold boot; memory cards unchanged");
-    scratch_revision::invalidate();
-    atlas_dma::reset_epoch();
-    at1_scene_capture::retire_for_guest_reset();
-    at1::native_packets::reset();
-    if (s.loading()) {
-        at1_desktop_pointer::session().cancel();
-        at1_fastboot::session().cancel(); // passive alias never survives a state load
-    }
     if (at1_fastboot::session().state_requires_cold_boot()) {
         at1_fastboot::session().cancel();
         throw std::runtime_error("title-opening skip requires process cold boot; memory cards unchanged");
@@ -639,12 +632,25 @@ void machine_state(state::Stream &s) {
     // 10 adds the retired picture-hold wire slots (kernel.cpp still consumes them).
     // 11 adds a resumable asynchronous IPU IDEC event; older readers must reject it.
     // 12 adds source-bound native resource activity and pending guest allocator frames.
-    if (version != kStateVersion && !(s.loading() && (version >= 4 && version <= 11))) throw std::runtime_error("state file from another version");
+    // 13 saves the GS CLUT's two load-comparison registers.
+    if (version != kStateVersion && !(s.loading() && (version >= 4 && version < kStateVersion))) throw std::runtime_error("state file from another version");
     s.set_version(version);
     // Authenticate the optional package / pending allocator continuations BEFORE
     // restoring CPU, RAM and kernel threads. All quick/replay/file paths use this.
     at1_native_resources::session().state(s);
     s.tag("ee");
+    scratch_revision::invalidate();
+    atlas_dma::reset_epoch();
+    at1_scene_capture::retire_for_guest_reset();
+    at1::native_packets::reset();
+    if (s.loading()) {
+        reset_native_input();
+        // A successful restore or a rollback after partial mutation both need
+        // a new host generation. Keep the already verified boot ELF, not the
+        // previous owners, and never use restored guest time to identify an ACK.
+        at1_desktop_pointer::session().reset_timeline(gs::reset_source_timeline(0));
+        at1_fastboot::session().cancel(); // passive alias never survives a state load
+    }
     // A hot load replaces instruction RAM without the guest executing a cache
     // syscall. Cached window matches can otherwise point at the future image
     // when its entry word is unchanged. Discard matches before any EE mutation,
@@ -697,7 +703,6 @@ bool save_state(const std::string &path) {
 }
 
 bool load_state(const std::uint8_t *data, std::size_t size) {
-    reset_native_input(); // pending edges and the published frame belong to the old timeline
     at1_native_effect_assets::session().reset(); // an old authored image cannot survive a timeline change
 #ifdef AT1_NATIVE_MODEL_SHADOW
     at1_native_model_ingress::reset();
@@ -1260,7 +1265,7 @@ Rendered render_pending(bool surface, const std::function<void(const std::uint32
         const bool copied = copy && (g_options.sync_pictures ? gs::display(regs, frame, width, height) : gs::copy_frame(regs, frame, width, height));
         if (copied) copy(frame.data(), width, height);
         else if (!surface && copy) {
-            if (const auto queued_frame = gs::present_frame()) native_pointer_presented(queued_frame, false);
+            if (const auto source = gs::present_pointer_source()) native_pointer_presented(source, false);
         }
     }, budget_ms);
 }

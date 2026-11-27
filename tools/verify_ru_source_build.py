@@ -26,7 +26,6 @@ import traceback
 import zipfile
 
 ELF_SHA = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
-WORKSPACE = Path('/home/xipong/agent-work-main')
 
 def sha(path):
     h = hashlib.sha256()
@@ -66,6 +65,8 @@ def module(path, name):
 
 
 def win(path):
+    if os.name == 'nt':
+        return str(Path(path).resolve())
     return subprocess.check_output(['wslpath', '-w', str(Path(path).resolve())], text=True).strip()
 
 
@@ -178,11 +179,18 @@ def main():
     parser.add_argument('--source-archive', type=Path, required=True, help='current SOURCE ZIP to verify and rebuild without Git')
     parser.add_argument('--project', type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument('--elf', type=Path, required=True)
-    parser.add_argument('--sdk-root', type=Path, default=WORKSPACE / 'toolchains')
+    parser.add_argument('--sdk-root', type=Path, default=os.environ.get('AT1_SDK_ROOT'),
+                        help='Windows toolchain SDK root (or AT1_SDK_ROOT)')
+    parser.add_argument('--cmd', default=os.environ.get('AT1_WINDOWS_CMD') or shutil.which('cmd.exe'),
+                        help='Windows command interpreter (or AT1_WINDOWS_CMD)')
     parser.add_argument('--jobs', type=int, help='compiler workers (default: available CPU/memory budget)')
     parser.add_argument('--expected-units', type=int, default=178)
     parser.add_argument('--baseline-receipt', type=Path, help='metadata-only comparison of frozen tool hashes; no old artifacts reused')
     args = parser.parse_args()
+    if not args.sdk_root or not args.sdk_root.is_dir():
+        parser.error('Windows SDK root is unavailable; supply --sdk-root or AT1_SDK_ROOT')
+    if not args.cmd or not (Path(args.cmd).is_file() or shutil.which(args.cmd)):
+        parser.error('cmd.exe is unavailable; supply --cmd or AT1_WINDOWS_CMD')
     try:
         helpers = module(Path(__file__).with_name('build_workspace.py'), '_at1_source_build_workspace')
         args.jobs = helpers.default_jobs(args.jobs)
@@ -216,7 +224,7 @@ def main():
         save()
         print('START ' + name, flush=True)
         with log.open('wb') as stream:
-            result = subprocess.run(['/mnt/c/Windows/System32/cmd.exe', '/d', '/v:on', '/c', win(path)],
+            result = subprocess.run([args.cmd, '/d', '/v:on', '/c', win(path)],
                                     stdout=stream, stderr=subprocess.STDOUT, timeout=timeout, check=False)
         report['stages'][-1].update({'status': 'passed' if result.returncode == 0 else 'failed', 'exit_code': result.returncode})
         save()

@@ -121,6 +121,9 @@ public:
     // EE owner ONLY, once around the packets belonging to one host frame.
     // No active frame => all NEW composition hooks are inert. IDs are positive
     // and strictly increasing; a bad begin retires the previous open frame.
+    // Drop old content/capture stamps before beginning a new guest timeline.
+    // This does not authorize restoring the other native projection owners.
+    void reset_presentation_timeline() noexcept;
     bool begin_frame(std::uint64_t frame_id) noexcept;
     FramePresentation finish_frame(std::uint64_t frame_id) noexcept;
 

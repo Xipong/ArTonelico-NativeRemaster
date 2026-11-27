@@ -25,9 +25,10 @@ public:
     // A pointer record can additionally lose source viewport compatibility
     // without turning a successfully presented native UI/keyboard frame into
     // a failed picture. Render completion can revoke, never grant, this proof.
-    bool acknowledge(std::uint64_t frame,bool success,bool source_viewport_matches=true) {
+    bool acknowledge(std::uint64_t frame,bool success,bool source_viewport_matches=true,
+                     std::uint32_t timeline=0) {
         std::lock_guard lock(mutex_);
-        if(frame<=last_ack_)return false;
+        if(timeline!=timeline_ || frame<=last_ack_)return false;
         for(auto &slot:submitted_) if(slot.frame==frame){
             if constexpr(requires { slot.viewport_matches; })
                 slot.viewport_matches=slot.viewport_matches && source_viewport_matches;
@@ -48,7 +49,16 @@ public:
         std::lock_guard lock(mutex_);
         submitted_={};
     }
+    // A machine restore may reuse the same guest frame number. Changing
+    // the host timeline atomically fences already queued render callbacks.
+    void reset_timeline(std::uint32_t timeline) {
+        std::lock_guard lock(mutex_);
+        submitted_={};
+        last_ack_=0;
+        timeline_=timeline;
+    }
 private:
+    std::uint32_t timeline_{};
     std::mutex mutex_;
     std::array<Record,Capacity> submitted_{};
     std::uint64_t last_ack_{};

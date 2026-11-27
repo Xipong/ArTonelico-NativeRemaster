@@ -1,3 +1,4 @@
+#include "at1_sha256.hpp"
 #include "at1_text_overlay.hpp"
 #include "at1_text_source.hpp"
 #include "at1_text_heap.hpp"
@@ -26,7 +27,8 @@
 namespace ps2::at1_text {
 namespace {
 using Bytes = std::vector<std::uint8_t>;
-using Hash = std::array<std::uint8_t, 32>;
+using ::at1::identity::Hash;
+using ::at1::identity::sha256;
 constexpr char kElf[] = "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15";
 constexpr char kRpk[] = "d8de9ee3f846e7e5db2561a25f355742c118916fe08815731a21be607e3c7784";
 constexpr char kIndex[] = "d48a70e04ab8020748684f547d0bfe8f1b8307d4f6c4ca9690221479e41a353c";
@@ -55,45 +57,7 @@ int glyph_index(std::uint16_t pair){
     auto i=ascii_index(pair);return i<0?-1:kRussianCount+i;
 }
 char32_t glyph_scalar(int i){return i==kNumeroIndex?U'№':i==kEllipsisIndex?U'…':i<kRussianCount?scalar(i):char32_t(0x20+i-kRussianCount);}
-// Small streaming SHA-256: no platform provider/SDK dependency. Inputs remain private.
-struct Sha {
-    std::uint32_t h[8] = {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
-    std::uint8_t tail[64]{}; std::size_t used{}; std::uint64_t size{};
-    static std::uint32_t ro(std::uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
-    void block(const std::uint8_t *p) {
-        static constexpr std::uint32_t k[] = {
-            0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
-            0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
-            0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
-            0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
-            0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
-            0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
-            0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
-            0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2};
-        std::uint32_t w[64];
-        for (int i=0;i<16;++i) w[i]=(std::uint32_t(p[4*i])<<24)|(std::uint32_t(p[4*i+1])<<16)|(std::uint32_t(p[4*i+2])<<8)|p[4*i+3];
-        for (int i=16;i<64;++i) w[i]=w[i-16]+(ro(w[i-15],7)^ro(w[i-15],18)^(w[i-15]>>3))+w[i-7]+(ro(w[i-2],17)^ro(w[i-2],19)^(w[i-2]>>10));
-        auto a=h[0],b=h[1],c=h[2],d=h[3],e=h[4],f=h[5],g=h[6],v=h[7];
-        for(int i=0;i<64;++i) {
-            auto t=v+(ro(e,6)^ro(e,11)^ro(e,25))+((e&f)^(~e&g))+k[i]+w[i];
-            auto u=(ro(a,2)^ro(a,13)^ro(a,22))+((a&b)^(a&c)^(b&c));
-            v=g;g=f;f=e;e=d+t;d=c;c=b;b=a;a=t+u;
-        }
-        h[0]+=a;h[1]+=b;h[2]+=c;h[3]+=d;h[4]+=e;h[5]+=f;h[6]+=g;h[7]+=v;
-    }
-    void add(const std::uint8_t *p, std::size_t n) {
-        size+=n;
-        while(n) { auto take=std::min(n,64-used);std::memcpy(tail+used,p,take);used+=take;p+=take;n-=take;
-            if(used==64){block(tail);used=0;} }
-    }
-    Hash finish() {
-        const auto bits=size*8; const std::uint8_t one=0x80,zero=0; add(&one,1);
-        while(used!=56) add(&zero,1);
-        std::uint8_t b[8];for(int i=0;i<8;++i)b[7-i]=std::uint8_t(bits>>(i*8));add(b,8);
-        Hash out{};for(int i=0;i<32;++i)out[i]=std::uint8_t(h[i/4]>>(24-8*(i%4)));return out;
-    }
-};
-Hash hash(const std::uint8_t *p,std::size_t n){Sha s;s.add(p,n);return s.finish();}
+Hash hash(const std::uint8_t *p,std::size_t n){return sha256({p,n});}
 Hash unhex(const char *s) {
     Hash h{};for(int i=0;i<32;++i){auto v=[](char c){return c<='9'?c-'0':c-'a'+10;};h[i]=std::uint8_t(v(s[2*i])*16+v(s[2*i+1]));}return h;
 }

@@ -5,6 +5,7 @@
 #include "at1_fmv_hooks.hpp"
 #include "at1_ordered_gif_capture.hpp"
 #include "gs.hpp"
+#include "clut_comparators.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #if defined(PS2_GPU) && defined(AT1_HSE_SHADOW)
 #include "gpu/hwdraw.hpp"
@@ -79,6 +80,7 @@ alignas(64) std::uint8_t g_memory[kMemorySize];
 std::uint64_t g_pmode, g_smode1, g_smode2, g_srfsh, g_synch1, g_synch2, g_syncv;
 std::uint64_t g_dispfb[2], g_display[2], g_extbuf, g_extdata, g_extwrite, g_bgcolor;
 std::uint64_t g_csr = 0x551B4000ull, g_imr = 0x7F00ull, g_busdir, g_siglblid;
+ClutComparators g_clut_comparators;
 std::uint32_t g_finish_pending = 0;  // FINISH events that arrived while CSR.FINISH was still set; raised as the game clears the bit
 std::uint32_t g_finish_queued = 0;   // FINISH writes that came while an earlier one was still on its way; each gets its own event (not in a state)
 std::uint64_t g_primitives = 0;
@@ -1061,19 +1063,9 @@ void feed_image(const std::uint8_t *data, std::size_t bytes) {
 
 void load_clut(std::uint64_t tex0) {
     const std::uint32_t cld = static_cast<std::uint32_t>(tex0 >> 61) & 7u;
-    static std::uint32_t cbp0 = ~0u, cbp1 = ~0u;
     const std::uint32_t cbp = static_cast<std::uint32_t>(tex0 >> 37) & 0x3FFFu;
-    const std::uint32_t before0 = cbp0, before1 = cbp1;
-    bool skipped = false;
-    switch (cld) {
-    case 0: skipped = true; break;
-    case 1: break;
-    case 2: cbp0 = cbp; break;
-    case 3: cbp1 = cbp; break;
-    case 4: if (cbp0 == cbp) skipped = true; cbp0 = cbp; break;
-    case 5: if (cbp1 == cbp) skipped = true; cbp1 = cbp; break;
-    default: skipped = true; break;
-    }
+    const std::uint32_t before0 = g_clut_comparators.cbp[0], before1 = g_clut_comparators.cbp[1];
+    const bool skipped = !g_clut_comparators.load(cld, cbp);
     if (trace::traced(trace::g_frame))
         std::fprintf(stderr, "[gs-clut] f%llu after #%llu tex0 %016llX cld %u cbp %X csa %llu csm %llu cpsm %llX psm %llX | cbp0 %X cbp1 %X | %s\n", static_cast<unsigned long long>(trace::g_frame),
                      static_cast<unsigned long long>(trace::g_number), static_cast<unsigned long long>(tex0), cld, cbp, static_cast<unsigned long long>((tex0 >> 56) & 0x1Fu),
@@ -1242,6 +1234,7 @@ void render_reset() {
 #endif
     init();
     std::memset(&g_state, 0, sizeof g_state);
+    g_clut_comparators={};
     std::memset(g_memory, 0, sizeof g_memory);
     ++g_setup_generation;
     g_transfer = Transfer{};
@@ -1264,6 +1257,7 @@ void soft_reset() {
     std::uint32_t clut[512];
     std::memcpy(clut, g_state.clut, sizeof clut);
     std::memset(&g_state, 0, sizeof g_state);
+    g_clut_comparators={};
     std::memcpy(g_state.clut, clut, sizeof clut);
     ++g_setup_generation;
 }
@@ -2567,7 +2561,7 @@ bool present(const DisplayRegs &r) {
     const gpu::DisplaySource src{(static_cast<std::uint32_t>(fb) & 0x1FFu) * 32, static_cast<std::uint32_t>(fb >> 9) & 0x3Fu, static_cast<std::uint32_t>(fb >> 15) & 0x1Fu,
                                  static_cast<std::uint32_t>(fb >> 32) & 0x7FFu, static_cast<std::uint32_t>(fb >> 43) & 0x7FFu, width, height,
                                  (r.smode2 & 3u) == 3u, display_overlay(r.pmode, r.smode2, r.dispfb[0], r.display[0], r.display[1]), g_present_movie, true};
-    return gpu::present(src, present_frame(), present_aspect()); // exact queued content and DAR
+    return gpu::present(src, present_pointer_source(), present_aspect()); // exact queued content and DAR
 #else
     return false;
 #endif
@@ -2652,14 +2646,43 @@ void start_thread() {
 }
 
 std::uint32_t g_present_frame = 0;
+std::uint64_t g_present_pointer_source = 0;
 int g_present_aspect = -1;
 
+namespace {
+struct QueuedPicture {
+    DisplayRegs regs;
+    std::uint32_t timeline;
+};
+// EE only. Guest clocks are serialized; this host generation never is.
+struct SourceAspectTimeline {
+    std::uint64_t sealed_frame{};
+    std::uint32_t queued_aspect{}; // 0 inherit, 1 source4:3, 2 source16:9
+    std::uint32_t generation{};
+} g_source_aspect;
+}
+
+std::uint32_t reset_source_timeline(std::uint64_t next_frame) {
+    if (g_source_aspect.generation == UINT32_MAX)
+        throw std::runtime_error("native presentation timeline exhausted");
+    auto &wide = at1_widescreen::session();
+    if (wide.enabled() && (!next_frame || next_frame == UINT64_MAX))
+        throw std::runtime_error("invalid native presentation timeline start");
+    wide.reset_presentation_timeline();
+    if (wide.enabled() && !wide.begin_frame(next_frame))
+        throw std::runtime_error("invalid native presentation timeline start");
+    g_source_aspect.sealed_frame=0;
+    g_source_aspect.queued_aspect=0;
+    return ++g_source_aspect.generation;
+}
+
 std::uint32_t present_frame() { return g_present_frame; }
+std::uint64_t present_pointer_source() { return g_present_pointer_source; }
 int present_aspect() { return g_present_aspect; }
 
 static std::uint32_t submit_source_aspect(std::uint64_t frame) {
-    static std::uint64_t sealed_frame = 0;
-    static std::uint32_t queued_aspect = 0; // 0 inherit, 1 source4:3, 2 source16:9
+    auto &sealed_frame = g_source_aspect.sealed_frame;
+    auto &queued_aspect = g_source_aspect.queued_aspect;
     auto &wide = at1_widescreen::session();
     if (wide.enabled() && frame > sealed_frame) {
         const auto stamp = wide.finish_frame(frame);
@@ -2704,18 +2727,19 @@ static void stamp_direct_present() {
     const auto frame = frame_count();
     const auto aspect = submit_source_aspect(frame);
     g_present_frame = static_cast<std::uint32_t>(frame);
+    g_present_pointer_source = native_pointer_source(g_source_aspect.generation, g_present_frame);
     g_present_aspect = aspect == 1 ? 0 : aspect == 2 ? 1 : -1;
     g_present_movie = at1_widescreen::session().take_movie_packet();
 }
 
 void post_present() {
-    const DisplayRegs regs = display_regs();
+    const QueuedPicture picture{display_regs(), g_source_aspect.generation};
     const auto frame = frame_count();
     const auto queued_aspect = submit_source_aspect(frame);
     const auto movie = at1_widescreen::session().take_movie_packet();
     {
         const tail_trace::Scope enqueue("ee-present-enqueue", frame, queue::vu_active());
-        queue::post(queue::kPresent, static_cast<std::uint32_t>(frame), queued_aspect | (movie ? 4u : 0u), &regs, sizeof regs);
+        queue::post(queue::kPresent, static_cast<std::uint32_t>(frame), queued_aspect | (movie ? 4u : 0u), &picture, sizeof picture);
     }
     ++g_posted_presents;
     for (std::uint32_t done = g_presented.load(); g_posted_presents - done > 2; done = g_presented.load()) {
@@ -3010,9 +3034,10 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             tail_trace::source_frame = h.arg0;
             const tail_trace::Scope seal("gs-seal", h.arg0, g_presented.load(std::memory_order_relaxed)+1);
             at1::model_transport::receiver.present(h.arg0);
-            DisplayRegs regs;
-            std::memcpy(&regs, payload, sizeof regs);
+            QueuedPicture picture;
+            std::memcpy(&picture, payload, sizeof picture);
             g_present_frame = h.arg0;
+            g_present_pointer_source = native_pointer_source(picture.timeline, h.arg0);
             const auto aspect = h.arg1 & 3u;
             g_present_aspect = aspect == 1 ? 0 : aspect == 2 ? 1 : -1;
             g_present_movie = (h.arg1 & 4u) != 0;
@@ -3032,7 +3057,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
                     authored_scene::source_stamp(trace::g_frame) : authored_scene::transport::Stamp{},h.arg0);
             }
 #endif
-            on_present(regs);
+            on_present(picture.regs);
             presented = true;
             break;
         }
@@ -3258,6 +3283,7 @@ void render_state(ps2::state::Stream &s) {
 #endif
     }
     s.pod(g_state);
+    g_clut_comparators.state(s);
     ++g_setup_generation;
     s.pod(g_pmode);
     s.pod(g_smode1);

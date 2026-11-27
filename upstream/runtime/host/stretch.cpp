@@ -205,8 +205,6 @@ bool Stretcher::step(double tempo) {
 
     // The output: the natural continuation fades out while the chosen stretch fades in. When they are the same sound (correlation
     // 1) the weights add to 1; when they are unrelated (0) the squares do, so noise does not dip in loudness in the middle.
-    float *const unused = nullptr;
-    (void)unused;
     if (best == cont_) {
         for (int n = 0; n < kHop; ++n) {
             pend_[n * 2] = at(cont_ + n, 0);

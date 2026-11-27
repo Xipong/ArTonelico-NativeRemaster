@@ -2,6 +2,7 @@
 // Later subsystems and unrelated cold-boot policies are controlled boundaries.
 // No game boot, AOT, graphics, device, input, original saves, or package writes.
 #include "at1_native_resources.hpp"
+#include "gs/clut_comparators.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/state.hpp"
 #include <cstddef>
@@ -19,14 +20,25 @@ bool g_watch_on=false; std::uint32_t g_watch_base{}, g_watch_end{};
 void watch_hit(std::uint32_t,std::uint32_t,const char*) { throw std::runtime_error("unexpected watch"); }
 std::uint8_t slow_ld8(std::uint32_t) { throw std::runtime_error("unexpected slow byte read"); }
 void slow_st8(std::uint32_t,std::uint8_t) { throw std::runtime_error("unexpected slow byte write"); }
+std::uint64_t slow_ld64(std::uint32_t) { throw std::runtime_error("unexpected slow doubleword read"); }
+void slow_ld128(std::uint32_t,Reg128 &) { throw std::runtime_error("unexpected slow quadword read"); }
 std::uint32_t slow_ld32(std::uint32_t) { throw std::runtime_error("unexpected slow read"); }
 void slow_st32(std::uint32_t,std::uint32_t) { throw std::runtime_error("unexpected slow write"); }
 bool preempt(Cpu &) { throw std::runtime_error("unexpected decoder preemption"); }
-struct Policy { void cancel() {} bool state_requires_cold_boot() { return false; } bool enabled() { return false; } };
+struct Policy {
+    std::uint32_t timeline{};
+    bool active{};
+    void cancel() { active=false; }
+    bool state_requires_cold_boot() { return active; }
+    bool enabled() { return active; }
+    void reset_timeline(std::uint32_t generation) { check(generation>timeline,"timeline reused"); timeline=generation; }
+};
 namespace at1_desktop_pointer { Policy &session() { static Policy s; return s; } }
 namespace at1_fastboot { Policy &session() { static Policy s; return s; } }
 namespace at1_widescreen { Policy &session() { static Policy s; return s; } }
-namespace at1_text { bool state_requires_cold_boot() { return false; } }
+namespace at1_text { bool cold_boot_required{}; bool state_requires_cold_boot() { return cold_boot_required; } }
+unsigned input_resets{};
+void reset_native_input() { ++input_resets; }
 // Capture and packet lifetimes need no renderer here. The dispatch invalidation
 // is observable: a load must discard any matched code window before replacing RAM.
 namespace at1_scene_capture { void retire_for_guest_reset() {} }
@@ -47,7 +59,14 @@ std::string env(const char *name) {
     return labels_environment;
 }
 }
-namespace gs { namespace external { bool selected() { return false; } } void state(state::Stream &) {} }
+namespace gs {
+namespace external { bool selected() { return false; } }
+std::uint32_t timeline{};
+std::uint32_t reset_source_timeline(std::uint64_t) { return ++timeline; }
+ClutComparators comparators;
+std::uint32_t palette{};
+void state(state::Stream &s) { s.pod(palette); comparators.state(s); }
+}
 #define BOUNDARY(N) namespace N { void state(state::Stream &) {} }
 BOUNDARY(kernel) BOUNDARY(hw) BOUNDARY(dmac) BOUNDARY(vif) BOUNDARY(vu)
 BOUNDARY(ipu) BOUNDARY(gif) BOUNDARY(iop) BOUNDARY(sif)
@@ -79,7 +98,7 @@ int main(int argc,char **argv) { try {
     check(argc==4,"MODE BLOB OUT_OR_STATE");
     const std::string mode=argv[1]; const auto blob=std::filesystem::path(argv[2]);
     std::string why;
-    if (mode!="prefix-missing") check(at1_native_resources::session().configure(blob,at1_native_resources::kElfSha256,why),why.c_str());
+    if (mode!="prefix-missing" && mode!="timeline") check(at1_native_resources::session().configure(blob,at1_native_resources::kElfSha256,why),why.c_str());
     if (mode=="prefix" || mode=="prefix-missing") {
         std::ifstream f(argv[3],std::ios::binary);
         std::vector<std::uint8_t> b(12+8+4+64+64*24); f.read(reinterpret_cast<char*>(b.data()),b.size()); b.resize(f.gcount());
@@ -87,6 +106,56 @@ int main(int argc,char **argv) { try {
             state::Reader r(b.data(),b.size()); char magic[8]; r.bytes(magic,8); std::uint32_t v{}; r.pod(v); r.set_version(v);
             at1_native_resources::session().state(r); std::cout<<"accepted\n";
         } catch(const std::exception &) { std::cout<<"refused\n"; }
+        return 0;
+    }
+    if (mode=="timeline") {
+        auto select = [](std::uint32_t cld, std::uint32_t cbp, std::uint32_t palette) {
+            if (gs::comparators.load(cld,cbp)) gs::palette=palette;
+        };
+        auto load = [](const auto &bytes) {
+            state::Reader reader(bytes.data(),bytes.size()); machine_state(reader);
+        };
+        g_frames=10;select(2,11,0x1111);select(3,21,0x2211);
+        Capture past;machine_state(past);
+        g_frames=99;select(4,12,0x1212);select(5,22,0x2222);
+        Capture future;machine_state(future);
+        // The first restore reuses old guest time but does not serialize host generation.
+        auto &pointer=at1_desktop_pointer::session();
+        load(past.out);
+        check(g_frames==10 && gs::palette==0x2211 && pointer.timeline==1,"rewind");
+        select(4,11,0xbad);select(5,21,0xbad);
+        check(gs::palette==0x2211,"CLD4/5 equal comparator changed the restored palette");
+        select(4,12,0x3333);check(gs::palette==0x3333,"future CBP0 suppressed needed CLD4");
+        select(5,22,0x4444);check(gs::palette==0x4444,"future CBP1 suppressed needed CLD5");
+        // Same sequencing as quick F8: a tail short read mutates EE/GS, then
+        // backup import must create a second timeline and restore both banks.
+        load(future.out);
+        auto partial=past.out;partial.resize(partial.size()-2);
+        bool failed=false;
+        try { load(partial); } catch(const std::runtime_error &) { failed=true; }
+        check(failed && g_frames==10 && pointer.timeline==3,"partial restore did not retire pointer epoch");
+        load(future.out);
+        check(g_frames==99 && pointer.timeline==4 && gs::palette==0x2222,"rollback");
+        select(4,12,0xbad);select(5,22,0xbad);
+        check(gs::palette==0x2222,"rollback did not restore both comparators");
+        load(future.out);
+        check(pointer.timeline==5 && input_resets==5,"repeated load must not reuse host generation");
+        const auto guarded=[&]{try{load(past.out);}catch(const std::runtime_error &){return true;}return false;};
+        at1_widescreen::session().active=true;
+        check(guarded(),"wide state guards removed");
+        at1_widescreen::session().active=false;
+        at1_text::cold_boot_required=true;
+        check(guarded(),"native text state guards removed");
+        at1_text::cold_boot_required=false;
+        check(pointer.timeline==5 && input_resets==5,"refused load changed live pointer timeline");
+        // Old bytes contain an exact palette but no CBP comparator evidence.
+        auto legacy=future.out;legacy.erase(legacy.end()-16,legacy.end()-8);
+        const std::uint32_t version=12;std::memcpy(legacy.data()+8,&version,4);
+        load(legacy);
+        check(gs::palette==0x2222 && pointer.timeline==6,"legacy palette/timeline");
+        select(4,12,0x5555);check(gs::palette==0x5555,"legacy CBP0 inherited future state");
+        select(5,22,0x6666);check(gs::palette==0x6666,"legacy CBP1 inherited future state");
+        std::cout<<"state timeline, CLD4/5 and recovery PASS\n";
         return 0;
     }
     if (mode=="cold-boot-policy") {
@@ -150,14 +219,17 @@ int main(int argc,char **argv) { try {
         const auto invalidations = window_invalidations;
         machine_state(w);
         check(window_invalidations == invalidations, "writer invalidated compiled window matches");
-        const auto name="v12-"+std::to_string(count==65?0:count)+(count==65?"-inactive":"")+".state";
+        const auto name="v13-"+std::to_string(count==65?0:count)+(count==65?"-inactive":"")+".state";
         write(out/name,w.out);
         std::cout<<(count?",":"")<<"{\"file\":\""<<name<<"\",\"cpu_offset\":"<<w.cpu<<",\"ram_offset\":"<<w.ram<<",\"frame_offset\":"<<w.frame<<",\"frame\":"<<g_frames<<",\"pc\":"<<g_cpu.pc<<",\"pending\":"<<(count==65?0:count)<<",\"active\":"<<(count!=65)<<"}";
         if(count==65) {
-            // Historical v11 envelope: strip only the v12 prefix/version. Then
-            // require the ACTUAL machine reader to consume it at the v11 branch.
+            // v12 lacks the comparators; v11 additionally lacks the resource prefix.
             const auto prefix=w.cpu-20;
-            auto legacy=w.out; legacy.erase(legacy.begin()+12,legacy.begin()+12+prefix);
+            auto legacy=w.out;legacy.erase(legacy.end()-16,legacy.end()-8);
+            const std::uint32_t v12=12;std::memcpy(legacy.data()+8,&v12,4);
+            write(out/"v12.state",legacy);
+            std::cout<<",{\"file\":\"v12.state\",\"cpu_offset\":"<<w.cpu<<",\"ram_offset\":"<<w.ram<<",\"frame_offset\":"<<w.frame<<",\"frame\":"<<g_frames<<",\"pc\":"<<g_cpu.pc<<",\"pending\":0,\"active\":0}";
+            legacy.erase(legacy.begin()+12,legacy.begin()+12+prefix);
             const std::uint32_t version=11; std::memcpy(legacy.data()+8,&version,4);
             // Even a partial load that reaches the CPU but cannot restore RAM
             // must invalidate old window matches. A subsequent valid load does

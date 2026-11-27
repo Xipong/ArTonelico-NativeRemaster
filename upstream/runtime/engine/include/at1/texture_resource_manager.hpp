@@ -5,9 +5,13 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <list>
 #include <memory>
 #include <optional>
 #include <span>
+#include <unordered_map>
+#include <vector>
 
 namespace at1::wgpu_scene {
 
@@ -39,6 +43,10 @@ public:
     }
 
 private:
+    friend class TextureResourceManager;
+    bool upload_reusing(const MaterialPipeline &, WGPUDevice, WGPUQueue,
+                        std::uint32_t, std::uint32_t, std::span<const std::byte>,
+                        bool, Encoding, std::vector<std::byte> &scratch);
     WGPUTexture texture_{};
     WGPUBindGroup group_{};
     Encoding encoding_=Encoding::premultiply;
@@ -96,11 +104,27 @@ public:
     void reset() noexcept;
 
 private:
+    struct ImageKey {
+        const void *pixels{};
+        std::uint64_t generation{};
+        std::uint32_t mode{}, alpha{};
+        bool operator==(const ImageKey &) const = default;
+    };
+    struct ImageHash {
+        std::size_t operator()(const ImageKey &key) const noexcept {
+            auto hash=std::hash<const void *>{}(key.pixels);
+            const auto mix=[&](auto part) {
+                hash ^= std::hash<decltype(part)>{}(part)+0x9e3779b9u+(hash<<6)+(hash>>2);
+            };
+            mix(key.generation);mix(key.mode);mix(key.alpha);
+            return hash;
+        }
+    };
     struct CachedImage {
-        effect_author::Image source;
+        ImageKey key;
+        effect_author::Image source; // pins pointer identity until eviction
         std::shared_ptr<ImageMaterial> gpu;
-        hse_source::Opacity opacity{};
-        std::uint64_t bytes{}, last{};
+        std::uint64_t bytes{};
     };
     std::shared_ptr<ImageMaterial> material(const effect_author::Image &, TextureExtent,
                                            hse_source::Opacity);
@@ -111,10 +135,13 @@ private:
     WGPUDevice device_{};
     WGPUQueue queue_{};
     std::uint32_t max_extent_{};
-    std::array<CachedImage,max_images> cache_;
+    std::list<CachedImage> cache_; // newest first
+    std::unordered_map<ImageKey,decltype(cache_)::iterator,ImageHash> image_index_;
+    std::vector<hse_source::Pixel> expanded_scratch_;
+    std::vector<std::byte> premultiply_scratch_;
     std::array<std::unique_ptr<TextureSurface>,max_surfaces> surfaces_;
     std::array<std::unique_ptr<TextureSurface>,max_surfaces+1> snapshots_;
-    std::uint64_t cached_bytes_{}, age_{};
+    std::uint64_t cached_bytes_{};
 };
 
 } // namespace at1::wgpu_scene
