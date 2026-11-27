@@ -2842,14 +2842,35 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
 // Tests that reject every fragment, or mask both attachments, do not
 // require a native material. The canonical owner still processes registers,
 // texture residency, CLUT and command order as usual.
-static bool scene_no_attachment_write(const std::uint32_t *s) {
+static bool scene_no_attachment_write(const std::uint32_t *s) noexcept {
     const auto flags=s[0], modes=s[7];
-    if (s[3] > 1) return false;
+    if (s[3] > 1) return false; // only the proven CT32/CT24 contract
     if ((flags & 128u) && s[3] == 1) return true; // CT24 DATE
     if ((flags & 512u) && !(modes & (3u << 8))) return true; // ZTST NEVER
-    if ((flags & 64u) && !(modes & 7u) && !(modes & (3u << 4))) return true; // ATST NEVER + KEEP
-    const auto mask=s[3] ? 0xffffffu : ~0u;
-    return (flags & (512u | 32u)) != 512u && (s[4] & mask) == mask;
+    bool color=true;
+    bool depth=(flags & (512u | 32u)) == 512u;
+    std::uint32_t mask=s[3] ? 0xffffffu : ~0u;
+    if ((flags & 64u) && !(modes & 7u)) { // ATST NEVER
+        switch ((modes >> 4) & 3u) {
+        case 0: return true; // KEEP
+        case 1: depth=false; break; // FB_ONLY
+        case 2: color=false; break; // ZB_ONLY
+        case 3: depth=false; mask=0xffffffu; break; // RGB_ONLY, alpha preserved
+        }
+    }
+    return !depth && (!color || (s[4] & mask)==mask);
+}
+
+// Return before target selection or material planning if the whole ordinary
+// batch is provably a non-writer. A no-op on bank A must not invalidate an
+// already prepared A merely because the working bank is B.
+static bool scene_batch_has_writer(const SceneBatch &b) noexcept {
+    for (std::uint32_t i=0;i<b.prim_count;++i) {
+        const auto *r=b.prims+i*kPrimWords;
+        if (r[0]>=b.setup_count || !scene_no_attachment_write(b.setups+r[0]*kSetupWords))
+            return true;
+    }
+    return false;
 }
 
 void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
@@ -2858,6 +2879,12 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     PortraitIntake portraits{b.portraits, 0, b.portrait_ordinals_valid};
     PartyIntake party{b.party,b.party_ordinals_valid};
     if (!SC.width || !SC.height || !SC.logical_w || !SC.logical_h || !b.prim_count) return;
+    const bool ordinary = !b.fringe && b.portraits.empty() && b.party.empty() &&
+        b.title_layer == TitleLayer::none;
+    if (ordinary && !scene_batch_has_writer(b)) {
+        SC.feedback_apron = {}; // conservative boundary for optional neighbor pairing
+        return;
+    }
     const bool same = SC.valid && b.fbp == SC.fbp && b.fbw == SC.fbw && b.fpsm == SC.fpsm;
     // The standalone wide apron is an addition to an existing picture, not
     // evidence of a GS writer or a clear that can open/revoke another target.
@@ -2914,14 +2941,6 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         const auto h = arena.subspan(hd_table + r[0]*hd_words, hd_words);
         return h[7] == 0x204u && scene_replacement_payload(h, hd_table);
     };
-    const bool ordinary = !b.fringe && b.portraits.empty() && b.party.empty() &&
-        b.title_layer == TitleLayer::none;
-    if (ordinary && (!table_fits || mipmapped)) {
-        bool has_writer=false;
-        for (std::uint32_t i=0; i<b.prim_count && !has_writer; ++i)
-            has_writer=!scene_no_attachment_write(setup(b.prims+i*kPrimWords));
-        if (!has_writer) return;
-    }
     const auto full_clear = [&](const std::uint32_t *r, const std::uint32_t *s, const Look &l) {
         return (r[1] & 3u) == 1 && (!(s[0] & (2u | 4u | 8u | 64u)) || title_direct(r,s)) && l.ztest == 0 &&
                !(s[7] & (2u << 28)) && l.mask == (b.fpsm ? 7u : 15u) && !(s[10] & 65535u) && !(s[11] & 65535u) &&
@@ -3065,8 +3084,10 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         if (!sc[2] || !sc[3]) { SC.feedback_apron = {}; continue; }
         SC.culprit[0] = r[1]; SC.culprit[1] = s[0]; SC.culprit[2] = s[7];
         SC.culprit[3] = s[12]; SC.culprit[4] = s[14]; SC.culprit[5] = b.prim_count;
+        // A proven non-writer needs no texture, depth attachment, pipeline or
+        // replacement table even when its effective material is supported.
+        if (ordinary && scene_no_attachment_write(s)) { SC.feedback_apron = {}; continue; }
         Look l = classify(s, decodable_of(s));
-        if (!l.ok && ordinary && scene_no_attachment_write(s)) { SC.feedback_apron = {}; continue; }
         if (!l.ok) return fail(l.why);
         if (l.skip) { SC.feedback_apron = {}; continue; }
         std::span<const std::uint32_t> rgba8;

@@ -3145,6 +3145,19 @@ static native_bank_clear::Fill plan_bank_clear(const Batch &b, unsigned prims, b
 
 std::uint64_t g_native_bank_clears = 0, g_native_bank_raster_omitted = 0;
 
+static hw::SceneBatch scene_input(const Batch &b,const std::uint32_t *shapes,std::uint32_t count) {
+    hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
+    return {shapes,count,b.setups.data(),static_cast<std::uint32_t>(b.setups.size()/kSetupWords),
+        b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,b.zte,b.zwrite,
+        b.minx,b.miny,b.maxx,b.maxy,nullptr,0,frame_count()};
+}
+
+static void record_scene_input(const Batch &b,hw::SceneBatch batch,std::uint32_t material) {
+    batch.audit_wide=batch.wide_only && scene_audit_includes(batch.frame);
+    const bool mip_selection=b.any_mip && scene_requires_mip_selection(b.setups,b.mips);
+    hw::scene_batch(batch,mip_selection,material,{g_arena.data(),g_arena.size()});
+}
+
 void flush_batch() {
     Batch &b = g_batch;
     if (b.prims.empty()) {
@@ -3204,7 +3217,6 @@ void flush_batch() {
     const DenseEffectOwner &producer = classic.target ? classic : dense;
     if (g_pc_scene && !no_wave) {
         const GifWork::Scope sample(GifWork::scene);
-        hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
         const auto *scene_prims=b.prims.data();
         auto scene_count=prims;
         if (!b.scene_only.empty()) {
@@ -3223,15 +3235,18 @@ void flush_batch() {
             scene_prims=merged.data();
             scene_count+=static_cast<std::uint32_t>(b.scene_only.size());
         }
-        const hw::SceneBatch lb{scene_prims, scene_count, b.setups.data(), static_cast<std::uint32_t>(b.setups.size() / kSetupWords), b.fbp, b.fbw, b.fpsm, b.zbp, b.zpsm, b.zte, b.zwrite,
-                               b.minx, b.miny, b.maxx, b.maxy, nullptr, 0, frame_count(), snapshot_hi > snapshot_lo,
-                               {b.portraits.data(), b.portrait_count}, !b.portrait_overflow && prims==original_prims && b.setups.size()==original_setup_words,
-                               planned_batch_fringe(b,original_prims,original_setup_words,prims,hd_offset), strips,dense_input,
-                               g_title_backdrop.batch_layer, false, {b.party.data(),b.party_count},
-                               !b.party_overflow && b.scene_only.empty() && prims==original_prims && b.setups.size()==original_setup_words};
-        const bool mip_selection = b.any_mip && scene_requires_mip_selection(
-            {b.setups.data(), b.setups.size()}, {b.mips.data(), b.mips.size()});
-        hw::scene_batch(lb, mip_selection, hd_offset, {g_arena.data(), g_arena.size()});
+        auto lb=scene_input(b,scene_prims,scene_count);
+        lb.frozen_snapshot=snapshot_hi>snapshot_lo;
+        const bool same_ordinals=b.scene_only.empty() && prims==original_prims && b.setups.size()==original_setup_words;
+        lb.portraits={b.portraits.data(),b.portrait_count};
+        lb.portrait_ordinals_valid=!b.portrait_overflow && same_ordinals;
+        lb.fringe=same_ordinals ? planned_batch_fringe(b,original_prims,original_setup_words,prims,hd_offset) : nullptr;
+        lb.surface_strips=strips;
+        lb.native_effect=dense_input;
+        lb.title_layer=g_title_backdrop.batch_layer;
+        lb.party={b.party.data(),b.party_count};
+        lb.party_ordinals_valid=!b.party_overflow && same_ordinals;
+        record_scene_input(b,lb,hd_offset);
     }
     const auto *target = producer.target.get();
     const auto bank_clear = plan_bank_clear(b,prims,simple_dense && b.scene_only.empty() && !g_title_backdrop.batch);
@@ -7151,15 +7166,55 @@ struct Window {
 }
 // end rt_trace
 
+// Material provenance is a property of the real primitive and its
+// effective setup, not whether the canonical tile raster has any samples.
+// Call after prior conflicting uploads/draws have been ordered in either route.
+static void mark_scene_static_material(const std::uint32_t *setup,std::uint32_t *rec,
+                                       const Vertex *v,int count) {
+    if (!g_pc_scene) return;
+    const auto flags=setup[0];
+    // AF can leave the original texel footprint. Prove the entire stock
+    // texture has no rendered subpixels; scene_batch checks final write pages.
+    if ((rec[1]&255u)==0 && (flags&(2u|8u|64u|512u|16384u))==(2u|512u|16384u) &&
+        ((setup[7]>>8)&2u) && (setup[14]<=2 || setup[14]==0x0au)) {
+        const auto source=pages(setup[12],setup[13],setup[14],0,0,
+                                (1u<<(setup[15]&255u))-1,(1u<<(setup[15]>>8))-1);
+        if (source.lo<source.hi && source.hi<=kMemorySize && !rendered(source)) rec[1]|=hw::kSceneStaticTexture;
+    }
+    if (count>=2 && scene_static_sprite_texture(setup,rec)) {
+        // Bounded QA negative control: discard only the old title-strip
+        // mitigation. Leave certified sampling for all other sprite shapes.
+        bool unclamped_strip = false;
+        if (setup[14] == PSMCT24 && setup[15] == (10u | 5u<<8) &&
+            v[0].u == 8 && v[0].v == 8 && v[1].u == 640*16+8 && v[1].v == 32*16+8) {
+            static const bool unclamped = [] {
+                const auto *mode = std::getenv("PS2_AT1_TITLE_ORIGINAL");
+                if (!mode || std::strcmp(mode,"unclamped")) return false;
+                std::fputs("[native-title] QA restored unmitigated 640x32 CT24 sampling\n",stderr);
+                return true;
+            }();
+            unclamped_strip = unclamped;
+        }
+        if (!unclamped_strip) rec[1]|=hw::kSceneStaticSprite;
+    }
+}
+
+static unsigned scene_battle_caption(const at1::hd::Request &request,
+                                     const std::uint32_t *setup,const Vertex *v,int count,
+                                     unsigned primitive) {
+    return primitive==6 && (setup[0]&(2u|16u))==(2u|16u) && count>=2
+        ? battle::caption(request.tex0,v[0].u,v[0].v,v[1].u,v[1].v) : battle::no_caption;
+}
+
 // Preserve real source geometry before the fixed GS scissor discards it.
 // It shares the existing material resolver and immutable command ordering,
 // but never dispatches a GS raster or marks canonical VRAM as written.
 void draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache &cache,
                            std::uint32_t (&record)[kPrimWords],const hse::RasterKey *hse_key,
-                           const std::uint32_t *s) {
+                           const std::uint32_t *s,const Vertex *vertices,int vertex_count) {
     if (!g_pc_scene) return;
     const char *refusal = nullptr;
-    if (!hw::scene_unclipped_visible(cache.setup,record,0,&refusal)) {
+    if (!hw::scene_unclipped_visible(s,record,0,&refusal)) {
         const auto frame = frame_count();
         if (scene_audit_includes(frame))
             hw::scene_audit_wide_refusal(hw::WideRefusal::visibility,refusal,frame,
@@ -7197,19 +7252,21 @@ void draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache
     b.minx=b.miny=0; b.maxx=int(b.fbw*64u)-1; b.maxy=native_video::kAt1RasterHeight-1;
     b.setups.assign(s,s+kSetupWords);
     b.mips.assign(cache.mip,cache.mip+kMipWords); b.any_mip=cache.mip[0]!=0;
-    if (hd_material_tracking()) b.hd.push_back(hd_request(st,attr));
+    if (hd_material_tracking()) {
+        const auto request=hd_request(st,attr);
+        b.hd.push_back(request);
+        if (battle::active)
+            b.battle_caption.push_back(scene_battle_caption(request,s,vertices,vertex_count,unsigned(st.prim&7u)));
+    }
+    mark_scene_static_material(s,record,vertices,vertex_count);
     record[0]=0; record[2]=0; record[3]=std::uint32_t(b.maxx)|(std::uint32_t(b.maxy)<<16);
     b.prims.append(record,kPrimWords);
 
     const auto material=plan_hd(1);
     note_clut_setup(b.setups.data()); // native-only off-scissor draw has no canonical raster
-    hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-    hw::SceneBatch batch{b.prims.data(),1,b.setups.data(),1,b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,b.zte,b.zwrite,
-                         b.minx,b.miny,b.maxx,b.maxy,nullptr,0,frame_count()};
-    batch.wide_only = true;
-    batch.audit_wide = scene_audit_includes(batch.frame);
-    const bool mip_selection=b.any_mip && scene_requires_mip_selection(b.setups,b.mips);
-    hw::scene_batch(batch,mip_selection,material,{g_arena.data(),g_arena.size()});
+    auto batch=scene_input(b,b.prims.data(),1);
+    batch.wide_only=true;
+    record_scene_input(b,batch,material);
     reset_batch(); // discard the temporary shape; canonical queue is unchanged
 }
 
@@ -7388,7 +7445,7 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
     maxx = std::min(maxx, 2047);
     maxy = std::min(maxy, 2047);
     if (minx > maxx || miny > maxy) {
-        draw_native_unclipped(st,attr,cache,rec,hse_key,setup);
+        draw_native_unclipped(st,attr,cache,rec,hse_key,setup,v,count);
         hse::raster_decline(hse_key,hse::RasterStage::culled);
         return;
     }
@@ -7503,9 +7560,7 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
     // unrelated draw is still queued. Existing setups have no typed material.
     if (track_battle && b.battle_caption.empty()) b.battle_caption.resize(setups,battle::no_caption);
     if (track_texture && b.hd.empty()) b.hd.resize(setups);
-    const auto caption = track_battle && prim == 6 && fst && (flags & 2u) && count >= 2
-        ? battle::caption(request.tex0, v[0].u, v[0].v, v[1].u, v[1].v)
-        : battle::no_caption;
+    const auto caption = track_battle ? scene_battle_caption(request,setup,v,count,prim) : battle::no_caption;
     const bool same_caption = !track_battle || (!b.battle_caption.empty() && b.battle_caption.back()==caption);
     std::uint32_t setup_index;
     if (setups && !clamp_cell && b.setup_serial == cache.serial && same_caption) {
@@ -7591,30 +7646,7 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
             }
         }
     }
-    // AF can leave the original texel footprint. Prove the entire stock
-    // texture has no rendered subpixels; scene_batch checks final write pages.
-    if (g_pc_scene && (rec[1]&255u)==0 && (flags&(2u|8u|64u|512u|16384u))==(2u|512u|16384u) &&
-        ((setup[7]>>8)&2u) && (setup[14]<=2 || setup[14]==0x0au)) {
-        const auto source=pages(setup[12],setup[13],setup[14],0,0,
-                                (1u<<(setup[15]&255u))-1,(1u<<(setup[15]>>8))-1);
-        if (source.lo<source.hi && source.hi<=kMemorySize && !rendered(source)) rec[1]|=hw::kSceneStaticTexture;
-    }
-    if (g_pc_scene && scene_static_sprite_texture(setup,rec)) {
-        // Bounded QA negative control: discard only the old title-strip
-        // mitigation. Leave certified sampling for all other sprite shapes.
-        bool unclamped_strip = false;
-        if (setup[14] == PSMCT24 && setup[15] == (10u | 5u<<8) &&
-            v[0].u == 8 && v[0].v == 8 && v[1].u == 640*16+8 && v[1].v == 32*16+8) {
-            static const bool unclamped = [] {
-                const auto *mode = std::getenv("PS2_AT1_TITLE_ORIGINAL");
-                if (!mode || std::strcmp(mode,"unclamped")) return false;
-                std::fputs("[native-title] QA restored unmitigated 640x32 CT24 sampling\n",stderr);
-                return true;
-            }();
-            unclamped_strip = unclamped;
-        }
-        if (!unclamped_strip) rec[1]|=hw::kSceneStaticSprite;
-    }
+    mark_scene_static_material(setup,rec,v,count);
     rec[0] = setup_index;
     rec[2] = static_cast<std::uint32_t>(minx) | (static_cast<std::uint32_t>(miny) << 16);
     rec[3] = static_cast<std::uint32_t>(maxx) | (static_cast<std::uint32_t>(maxy) << 16);

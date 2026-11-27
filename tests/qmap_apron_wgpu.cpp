@@ -238,7 +238,14 @@ void wide_clear_scanout() {
     read(0,4,front_rgb);
 
     reset(); draw(0,tail_rgb); draw(0x8c,bg_rgb);
-    read(0,5,tail_rgb); // held bank A still owns this source
+    // A real GS packet to the retained bank writes neither RGB nor Z.
+    // It must not revoke A while B owns the working color/depth pair.
+    auto noop=apron_state(0);
+    noop.ctx[0].frame|=0xffffffull<<32;
+    noop.ctx[0].zbuf|=1ull<<32;
+    apron_solid(noop,0,0,640,448,0,front_rgb);
+    flush_all();
+    read(0,5,tail_rgb); // retained A remains the exact color owner
     hw::scene_extent(w,h,640,448,true);
     read(0x1180,6,bg_rgb); // bank B was built before the scanout handed off
     hw::scene_extent(w,h,640,448,true);
@@ -282,6 +289,9 @@ void center_clip_regression() {
             if (kind==1) { s[0]|=64u; s[7]&=~0x37u; } // ATST NEVER + KEEP, even with unsupported FBMSK
             if (kind==2) { s[0]|=512u; s[7]&=~0x300u; } // ZTST NEVER
             if (kind==3) { s[4]=0xffffffu; s[0]|=32u; } // all RGB bits masked and ZMSK
+            if (kind==4) { s[0]|=64u; s[7]=(s[7]&~0x37u)|0x10u; s[4]=0xffffffu; } // NEVER + FB_ONLY + masked RGB
+            if (kind==5) { s[0]|=64u|32u; s[7]=(s[7]&~0x37u)|0x20u; } // NEVER + ZB_ONLY + ZMSK
+            if (kind==6) { s[0]|=64u; s[7]=(s[7]&~0x37u)|0x30u; s[4]=0xffffffu; } // NEVER + RGB_ONLY + masked RGB
         };
         if (no_write) {
             mask_no_write(candidate,no_write);
@@ -324,7 +334,7 @@ void center_clip_regression() {
     draw(false,false,false,true);
     need(draw(false,true,false,false,true,true)==no_draw,"invisible unaddressable replacement revoked native scene");
     draw(false,false,false,false,false,true);
-    for (unsigned rule=1; rule<=3; ++rule) {
+    for (unsigned rule=1; rule<=6; ++rule) {
         need(draw(true,false,false,false,false,false,rule)==control,"provably dead writer changed native color/depth");
         need(draw(false,false,false,true,false,false,rule)==no_draw,"no-op mip batch fell back to GS");
         need(draw(false,false,false,false,false,true,rule)==no_draw,"no-op invalid table fell back to GS");
@@ -461,6 +471,62 @@ void projected_field_strips() {
     std::cout<<"Ordinary field strips: both wide edges match center color and depth for concave, collapsed and overlapping triangles\n";
 }
 
+// A direct-color material must retain the same static-texture provenance
+// when its original primitive moves outside the classic scissor.
+void static_material_at_native_edge() {
+    constexpr unsigned w=1280,h=720;
+    hw::scene_reset(); hw::scene_extent(w,h,640,448,true);
+    auto s=apron_state(0);
+    apron_solid(s,0,0,640,448,0,bg_rgb,true);
+    flush_all();
+    std::array<unsigned,128*64> tex{};
+    for (unsigned y=0;y<64;++y) for (unsigned x=0;x<128;++x)
+        tex[y*128+x]=0x80000000u|((x^y)&1u ? 0xe0c020u : 0x1040d0u);
+    apron_upload(0x3a00,2,PSMCT32,128,64,tex.data(),sizeof tex);
+    s.prim=3|16|256;
+    auto &c=s.ctx[0];
+    c.tex0=0x3a00|(2ull<<14)|(7ull<<26)|(6ull<<30)|(1ull<<34);
+    c.tex1=0x60; c.clamp=5; c.test=0x50000;
+    for (int origin : {128,-64,672}) {
+        Vertex v[3]{};
+        for(unsigned i=0;i<3;++i) {
+            v[i].x=27648+16*(origin+(i==1?40:0));
+            v[i].y=29184+16*(64+(i==2?48:0));
+            v[i].z=1800; v[i].r=v[i].g=v[i].b=v[i].a=128; v[i].f=255;
+            v[i].u=8+(i==1?120*16:0); v[i].v=8+(i==2?4*16:0);
+        }
+        ++g_setup_generation; draw(s,v,3);
+        if(origin==128)
+            need(g_batch.prims.size()==kPrimWords && (g_batch.prims[1]&hw::kSceneStaticTexture),
+                 "central material must be certified by the production producer");
+    }
+    flush_all();
+    const auto attachment=hw::scene_attachment();
+    const auto pic=hw::scene_picture({0,10,1,0,0,640,448,0,false,false,43413,false,true,true},true,true);
+    need(pic.width==w && pic.height==h,"static material edge lost native attachment");
+    const auto output=make_buffer(std::uint64_t(w)*h*4,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
+    hw::scene_position(static_cast<unsigned>(g_commands.size())); hw::scene_seal(output,w*4); submit();
+    std::vector<unsigned> color(w*h);
+    need(read_replay_buffer(output,color.size()*4,color.data()),"static material RGB");
+    wgpuBufferRelease(output);
+    ApronDepthProbe probe;
+    const auto depth=probe.read(attachment.depth,w,h);
+    unsigned samples=0;
+    for(unsigned y=104;y<180;++y) for(unsigned x=354;x<409;++x) {
+        const auto center=y*w+x;
+        for(unsigned edge:{center-288,center+816}) {
+            need(depth[edge]==depth[center],"native material edge depth differs from center");
+            if(depth[center]) for(unsigned shift:{0u,8u,16u,24u}) {
+                const int a=(color[edge]>>shift)&255u,b=(color[center]>>shift)&255u;
+                need(std::abs(a-b)<=1,"native material edge sampler differs from center");
+            }
+        }
+        samples+=depth[center]!=0;
+    }
+    need(samples>100,"static material comparison must contain real shaded samples");
+    std::cout<<"Static material: matching color/depth at center and both native edges\n";
+}
+
 // A one-unit Z slope stays in the same integer bin as the flat layer.
 // Probe well inside the triangle, away from coverage and rounding boundaries.
 void triangle_depth_layers() {
@@ -509,7 +575,7 @@ int field_regression(std::string_view test) {
     need(wgpuGetVersion()==0x1d000101,"pinned WGPU");
     hw::Context ctx{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kGsShader};
     need(hw::scene_init(ctx),"production scene pipelines"); g_pc_scene=true;
-    if (test=="depth-layers") { triangle_depth_layers(); projected_field_strips(); return 0; }
+    if (test=="depth-layers") { triangle_depth_layers(); projected_field_strips(); static_material_at_native_edge(); return 0; }
     if (test=="alpha-edge") { triangle_alpha_edge(); return 0; }
     if (test=="center-clip") { center_clip_regression(); wide_clear_scanout(); return 0; }
 #ifdef AT1_NATIVE_MODEL_SHADOW
