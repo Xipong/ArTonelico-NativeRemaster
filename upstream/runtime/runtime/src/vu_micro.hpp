@@ -24,7 +24,8 @@ constexpr std::uint32_t code_page_mask(std::uint32_t offset, std::uint32_t size)
     const auto first = offset / 512u, last = (offset + size - 1) / 512u;
     return (UINT32_MAX >> (31u - last)) & (UINT32_MAX << first);
 }
-void code_changed(int unit, std::uint32_t pages = UINT32_MAX);
+void code_changed(int unit);
+void code_changed(int unit, std::uint32_t pages);
 Vu0Regs &regs(int unit);
 std::uint64_t interpreted_calls();
 // XGKICK packets that did not end within VU1's data memory (see gif::end_runaway_kick), and the end-of-run line of which program sent them.

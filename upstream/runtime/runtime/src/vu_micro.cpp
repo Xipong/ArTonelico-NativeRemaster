@@ -985,6 +985,8 @@ std::int64_t *g_capture = nullptr;
 
 EntryCache g_entries[2048];
 
+void code_changed(int unit) { code_changed(unit, UINT32_MAX); }
+
 void code_changed(int unit, std::uint32_t pages) {
     if (!pages) return;
     unit &= 1;
