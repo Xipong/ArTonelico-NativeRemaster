@@ -6,7 +6,7 @@
 namespace {
 bool count_seal_work{}, fail_color_allocation{}, fail_fork_validation{};
 unsigned seal_buffer_copies{}, seal_texture_copies{}, seal_color_allocations{};
-std::uint64_t seal_buffer_bytes{};
+std::uint64_t seal_buffer_bytes{}, seal_texture_copy_bytes{};
 }
 extern "C" void __real_wgpuCommandEncoderCopyTextureToBuffer(WGPUCommandEncoder,const WGPUTexelCopyTextureInfo *,const WGPUTexelCopyBufferInfo *,const WGPUExtent3D *);
 extern "C" void __wrap_wgpuCommandEncoderCopyTextureToBuffer(WGPUCommandEncoder e,const WGPUTexelCopyTextureInfo *a,const WGPUTexelCopyBufferInfo *b,const WGPUExtent3D *n) {
@@ -15,7 +15,10 @@ extern "C" void __wrap_wgpuCommandEncoderCopyTextureToBuffer(WGPUCommandEncoder 
 }
 extern "C" void __real_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder,const WGPUTexelCopyTextureInfo *,const WGPUTexelCopyTextureInfo *,const WGPUExtent3D *);
 extern "C" void __wrap_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder e,const WGPUTexelCopyTextureInfo *a,const WGPUTexelCopyTextureInfo *b,const WGPUExtent3D *n) {
-    if (count_seal_work) ++seal_texture_copies;
+    if (count_seal_work) {
+        ++seal_texture_copies;
+        seal_texture_copy_bytes+=std::uint64_t(n->width)*n->height*4;
+    }
     __real_wgpuCommandEncoderCopyTextureToTexture(e,a,b,n);
 }
 extern "C" WGPUTexture __real_wgpuDeviceCreateTexture(WGPUDevice,const WGPUTextureDescriptor *);
@@ -89,6 +92,7 @@ void seal_expect(const hw::SceneTexture &image,unsigned expected) {
 }
 }
 #include "native_draw_join_wgpu.inc"
+#include "native_backdrop_wgpu.inc"
 namespace ps2::gs::gpu {
 namespace {
 void chunked_scene_order() {
@@ -375,6 +379,7 @@ int seal_run() {
     chunked_scene_order();
     cached_texture_uses_no_import_budget();
     native_draw_join_order();
+    native_backdrop_no_copies();
     return 0;
 }
 }

@@ -18,3 +18,4 @@ def test_immutable_scene_texture(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'PASS immutable native color' in result.stdout
     assert 'PASS ordered QHD draw join: dense calls 32 -> 1' in result.stdout
+    assert 'PASS QHD backdrop: copies 2 -> 0, 29491200 bytes skipped' in result.stdout
