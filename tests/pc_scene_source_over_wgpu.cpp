@@ -75,6 +75,81 @@ struct Device {
     }
 };
 
+// Synthetic destination-dependent states, submitted through the real native
+// encoder. No pre-composited image or mock material function is used.
+void exact_materials(const Device &gpu, const std::string &work, unsigned width,
+                     unsigned height, bool wide, unsigned pitch) {
+    scene_extent(width,height,640,448,wide);
+    std::array<unsigned,200> setups{};
+    std::array<unsigned,140> prim{};
+    ps2::gs::State st{};
+    auto &c=st.ctx[0];
+    st.colclamp=1;
+    c.frame=0x0a0000; c.scissor=639ull<<16 | 447ull<<48;
+    c.zbuf=1ull<<32;
+    make_setup(st,6,setups.data());
+    for (unsigned i=1;i<5;++i) std::copy_n(setups.data(),40,setups.data()+40*i);
+    auto *blend=setups.data()+40;
+    blend[0]|=8; blend[7]=0x54u<<12; // (Cs-Cd)*Ad+Cd, destination alpha
+    auto *masked=setups.data()+80;
+    masked[0]|=128|256; masked[4]=0x0f; // DATE high bit, preserve low red nibble
+    auto *date=setups.data()+120;
+    date[0]|=128|256; // now rejects, preceding alpha was 0x20
+    auto *wrap=setups.data()+160;
+    wrap[0]=(wrap[0]|8)&~2048u; wrap[7]=0x68u<<12; wrap[9]=255;
+    for (unsigned i=1;i<5;++i) {
+        const auto *s=setups.data()+i*40;
+        check(!classify(s,true).ok && classify_scene(s,true).ok && classify_scene(s,true).exact_material,
+              "native exact classification");
+    }
+    const auto sprite=[&](unsigned slot,float x,float y,float w,float h,unsigned rgba) {
+        auto *r=prim.data()+slot*28; r[0]=slot; r[1]=1; r[11]=0xff00; r[13]=rgba;
+        r[4]=std::bit_cast<unsigned>(x);r[5]=std::bit_cast<unsigned>(y);
+        r[6]=std::bit_cast<unsigned>(w);r[7]=std::bit_cast<unsigned>(h);
+    };
+    sprite(0,0,0,640,448,0x40906020u);
+    auto *triangle=prim.data()+28; triangle[0]=1; triangle[1]=0; triangle[11]=0xffffff;
+    triangle[12]=triangle[13]=triangle[14]=0xc02080c0u;
+    const float xy[]{100,100,500,100,320,400};
+    for (unsigned i=0;i<6;++i) triangle[4+i]=std::bit_cast<unsigned>(xy[i]);
+    sprite(2,270,190,110,80,0x2045a7dbu);
+    sprite(3,270,190,110,80,0xff112233u);
+    sprite(4,300,210,40,40,0x80808080u);
+    SceneBatch batch{};
+    batch.prims=prim.data();batch.prim_count=5;
+    batch.setups=setups.data();batch.setup_count=5;
+    batch.fbw=10;batch.fpsm=0;batch.maxx=639;batch.maxy=447;
+    scene_batch(batch,false);
+    const auto picture=scene_picture({0,10,0,0,0,640,448,0,false,false,8001},true,true);
+    check(picture.width==width,picture.reason);
+    unsigned copies=0;
+    for (const auto &op:live::LV.ops) if (op.kind==live::LOp::Copy) ++copies;
+    check(copies==4,"one destination snapshot per dependent primitive");
+    const auto bytes=std::size_t(pitch)*height;
+    auto readback=gpu.buffer(bytes,WGPUBufferUsage_CopyDst|WGPUBufferUsage_MapRead);
+    scene_seal(readback,pitch);scene_prepare(nullptr);
+    auto encoder=wgpuDeviceCreateCommandEncoder(gpu.device,nullptr);
+    check(!scene_encode(encoder,0,nullptr,nullptr),"exact material pending compute");
+    auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
+    wgpuQueueSubmit(gpu.queue,1,&commands);
+    const auto file=work+"/native-material.rgba";
+    gpu.save(readback,bytes,file);
+    std::ifstream input(file,std::ios::binary);
+    const auto sample=[&](unsigned x,unsigned y,unsigned expected) {
+        const auto px=unsigned((wide ? 0.75*x+80.0 : double(x))*width/640.0);
+        const auto py=unsigned(double(y)*height/448.0);
+        unsigned value=0;
+        input.seekg(std::size_t(py)*pitch+px*4);input.read(reinterpret_cast<char*>(&value),4);
+        check(bool(input)&&value==expected,"native exact material readback");
+    };
+    sample(30,30,0x40906020u);
+    sample(220,140,0xc0587070u);
+    sample(280,200,0x2045a7d0u);
+    sample(320,230,0x8044a6cfu);
+    scene_submitted();
+    wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(encoder);wgpuBufferRelease(readback);
+}
+
 int run(int argc, char **argv) {
     check(argc == 7, "usage: fixture WORK WIDTH HEIGHT WIDE CLIP ALPHA");
     Device gpu;
@@ -160,6 +235,7 @@ int run(int argc, char **argv) {
         scene_submitted();
         wgpuCommandBufferRelease(commands); wgpuCommandEncoderRelease(encoder); wgpuBufferRelease(readback);
     }
+    exact_materials(gpu,argv[1],width,height,wide,pitch);
     check(!gpu.errors, "uncaptured GPU validation error");
     return 0;
 }

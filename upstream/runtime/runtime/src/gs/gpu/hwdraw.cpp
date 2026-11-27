@@ -266,11 +266,12 @@ struct Look {
     float constant = 0;
     bool scene_rgba8 = false;
     bool gs_source_over = false;
+    bool exact_material = false; // ordered destination read; independent of texture source
     bool storage_depth = false;
     bool sloped_depth = false;
     unsigned pabe_pass = 0; // 1: blended alpha-bit7, 2: unblended complement; exact scene only
     bool operator==(const Look &o) const {
-        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant && scene_rgba8 == o.scene_rgba8 && pabe_pass == o.pabe_pass && gs_source_over == o.gs_source_over && storage_depth == o.storage_depth && sloped_depth == o.sloped_depth;
+        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant && scene_rgba8 == o.scene_rgba8 && pabe_pass == o.pabe_pass && gs_source_over == o.gs_source_over && exact_material == o.exact_material && storage_depth == o.storage_depth && sloped_depth == o.sloped_depth;
     }
 };
 
@@ -425,6 +426,42 @@ Look classify(const std::uint32_t *s, bool decodable) {
     return l;
 }
 
+// All CT32/CT24 color equations can run in the native attachment shader.
+// This is the general material path, not a second geometry/raster owner.
+// Keep the established fast pipelines for their already admitted materials;
+// unrepresentable state is evaluated against an ordered destination snapshot.
+Look classify_scene(const std::uint32_t *s, bool decodable) {
+    auto fast = classify(s, decodable);
+    if (fast.ok || s[3] > 1 || ((s[0] & 2u) && !decodable)) return fast;
+    const auto flags = s[0], modes = s[7];
+    const bool zte = (flags & 512u) != 0;
+    if (zte && s[6] != 0x31 && s[6] != 0x32 && s[6] != 0x3a) return fast;
+    Look l;
+    l.ok = l.exact_material = true;
+    const unsigned ztst = (modes >> 8) & 3u;
+    if ((zte && !ztst) || ((flags & 128u) && s[3] == 1)) {
+        l.skip = true; return l;
+    }
+    l.mask = 0;
+    for (unsigned i=0; i<(s[3] ? 3u : 4u); ++i)
+        if (((s[4] >> (8*i)) & 255u) != 255u) l.mask |= 1u << i;
+    l.zwrite = zte && !(flags & 32u);
+    l.ztest = !zte || ztst == 1 ? 0u : ztst == 2 ? 1u : 2u;
+    if (flags & 64u) {
+        const auto atst = modes & 7u, afail = (modes >> 4) & 3u;
+        if (!atst) {
+            if (!afail) { l.skip=true; return l; }
+            if (afail == 1 || afail == 3) l.zwrite=false;
+            if (afail == 2) l.mask=0;
+            if (afail == 3) l.mask &= 7u;
+        } else if (atst != 1 && afail && l.zwrite) {
+            l.two_pass=true; // exact shader keeps failed alpha in RGB_ONLY
+        }
+    }
+    l.skip = !l.mask && !l.zwrite;
+    return l;
+}
+
 // AT1's field marker uses bilinear T8/CT16 with TEXA and MODULATE/RGBA.
 // In this family TEXA provides a bound even without reading the palette.
 // Only pay for a destination read when the shaded alpha can exceed 0x80;
@@ -506,7 +543,7 @@ WGPUBlendFactor factor_of(std::uint32_t f) {
 
 std::uint32_t pipe_key(const Look &l, bool depth_only, bool alpha_only) {
     const bool dual = g_dual && l.alpha_two && !depth_only && !alpha_only;
-    return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | ((dual ? 1u : 0u) << 19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22) | ((l.scene_rgba8 ? 1u : 0u) << 23) | (l.pabe_pass << 24) | ((l.gs_source_over ? 1u : 0u) << 26) | (std::uint32_t(l.storage_depth) << 27) | (std::uint32_t(l.sloped_depth) << 28);
+    return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | ((dual ? 1u : 0u) << 19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22) | ((l.scene_rgba8 ? 1u : 0u) << 23) | (l.pabe_pass << 24) | ((l.gs_source_over ? 1u : 0u) << 26) | (std::uint32_t(l.storage_depth) << 27) | (std::uint32_t(l.sloped_depth) << 28) | (std::uint32_t(l.exact_material) << 29);
 }
 
 void use_gs_source_over(Look &l) {
@@ -633,7 +670,7 @@ WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_onl
     const bool colour_draw = !depth_only && !alpha_only && g_round > 0.0f;
     const bool shifted = colour_draw && l.blend && !l.premul && l.src >= kSrcA;
     k[2].key = sv("BMODE");
-    k[2].value = !colour_draw ? 0.0 : l.gs_source_over ? 4.0 : l.premul == 1 ? 2.0 : l.premul == 2 ? 3.0 : shifted ? 1.0 : 0.0;
+    k[2].value = l.exact_material ? 5.0 : !colour_draw ? 0.0 : l.gs_source_over ? 4.0 : l.premul == 1 ? 2.0 : l.premul == 2 ? 3.0 : shifted ? 1.0 : 0.0;
     k[3].key = sv("BFAC");
     k[3].value = l.fix ? 1.0 : 0.0;
     k[4].key = sv("BINV");
@@ -723,8 +760,8 @@ WGPUBindGroupLayout make_layout(Context &c, std::initializer_list<WGPUBindGroupL
 bool build_layouts(Context &c) {
     Gpu &G = g_gpu;
     // layouts and pipelines
-    WGPUBindGroupLayoutEntry rl[7];
-    for (int i = 0; i < 7; ++i) {
+    WGPUBindGroupLayoutEntry rl[8];
+    for (int i = 0; i < 8; ++i) {
         rl[i] = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
         rl[i].binding = static_cast<std::uint32_t>(i);
     }
@@ -739,7 +776,8 @@ bool build_layouts(Context &c) {
     rl[6].visibility = WGPUShaderStage_Fragment;  // the picture of another target, sampled directly
     rl[6].texture.sampleType = WGPUTextureSampleType_UnfilterableFloat;
     rl[6].texture.viewDimension = WGPUTextureViewDimension_2D;
-    G.render_layout = make_layout(c, {rl[0], rl[1], rl[2], rl[3], rl[4], rl[5], rl[6]});
+    rl[7] = rl[6]; rl[7].binding = 7; // independent ordered destination snapshot
+    G.render_layout = make_layout(c, {rl[0], rl[1], rl[2], rl[3], rl[4], rl[5], rl[6], rl[7]});
     const auto pipeline_layout = [&](std::initializer_list<WGPUBindGroupLayout> ls) {
         std::vector<WGPUBindGroupLayout> v(ls);
         WGPUPipelineLayoutDescriptor d = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
@@ -832,6 +870,7 @@ struct LOp {
     std::uint32_t rect[4] = {};
     bool clear = false;
     bool storage_depth = false, strip_mirror = false, native_effect_only = false, texture_seal = false;
+    bool destination_snapshot = false;
     // Nonzero pitch certifies a full CT16 texture disjoint from this op's
     // associated canonical raster writes. Zero after any prior relocation.
     std::array<std::uint32_t,3> strip_source{}; // TBP, TBW, TW/TH
@@ -3074,7 +3113,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         return h[7] == 0x204u && scene_replacement_payload(h, hd_table);
     };
     const auto full_clear = [&](const std::uint32_t *r, const std::uint32_t *s, const Look &l) {
-        return (r[1] & 3u) == 1 && (!(s[0] & (2u | 4u | 8u | 64u)) || title_direct(r,s)) && l.ztest == 0 &&
+        return !l.exact_material && (r[1] & 3u) == 1 && (!(s[0] & (2u | 4u | 8u | 64u)) || title_direct(r,s)) && l.ztest == 0 &&
                !(s[7] & (2u << 28)) && l.mask == (b.fpsm ? 7u : 15u) && !(s[10] & 65535u) && !(s[11] & 65535u) &&
                (s[10] >> 16) >= SC.logical_w - 1 && (s[11] >> 16) >= SC.logical_h - 1 &&
                f(r[4]) <= 0 && f(r[5]) <= 0 && f(r[4]) + f(r[6]) >= SC.logical_w && f(r[5]) + f(r[7]) >= SC.logical_h;
@@ -3278,19 +3317,20 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     };
     std::size_t pending = r0;
     bool pending_native_effect = false;
-    const auto emit = [&](bool snapshot, Gen *bank = nullptr) {
+    const auto emit = [&](bool source_snapshot, Gen *bank = nullptr, bool destination_snapshot = false) {
         if (pending == LV.runs.size()) return;
         LOp &o = push_op(LOp::Draw, SC.gen.get());
-        o.strip_mirror = b.surface_strips && !snapshot;
+        o.destination_snapshot = destination_snapshot;
+        o.strip_mirror = b.surface_strips && !source_snapshot && !destination_snapshot;
         if (o.strip_mirror && !opened) o.strip_source = strip_source;
         o.clear = opened;
-        o.src = snapshot ? SC.gen.get() : bank;
-        if (pending_native_effect && !snapshot) {
+        o.src = source_snapshot ? SC.gen.get() : bank;
+        if (pending_native_effect && !source_snapshot) {
             o.native_effect = b.native_effect;
             o.native_effect_frame = b.frame;
             // Merely binding a native view does not prove all of this op's
             // runs use it. Another run can still sample VRAM or a CLUT slot.
-            o.native_effect_only = !opened && !o.strip_mirror &&
+            o.native_effect_only = !opened && !o.strip_mirror && !destination_snapshot &&
                 std::all_of(LV.runs.begin()+pending, LV.runs.end(),
                     [](const Run &r) { return r.native_effect; });
         }
@@ -3318,7 +3358,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         // A proven non-writer needs no texture, depth attachment, pipeline or
         // replacement table even when its effective material is supported.
         if (ordinary && scene_no_attachment_write(s)) { SC.feedback_apron = {}; continue; }
-        Look l = classify(s, decodable_of(s));
+        Look l = classify_scene(s, decodable_of(s));
         if (!l.ok) return fail(l.why);
         if (l.skip) { SC.feedback_apron = {}; continue; }
         std::span<const std::uint32_t> rgba8;
@@ -3355,7 +3395,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                     retained->color_pages != scene_pages(s[12],s[13],s[14],view)) continue;
                 const scene_bank_copy::Source owned{retained->fbp, retained->fbw, retained->fpsm, chart, true,
                     !(retained->color_pages & material_writes).any()};
-                if (!scene_bank_copy::plan(r,s,chart,owned,color_initialized,mipmapped,!rgba8.empty(),LV.ctx.scale,hw::kSceneRenderedTexture).admit) continue;
+                if (!scene_bank_copy::plan(r,s,chart,owned,color_initialized,mipmapped,!rgba8.empty(),LV.ctx.scale,hw::kSceneRenderedTexture,l.exact_material).admit) continue;
                 if (!best || retained->boundary > best->boundary) best = retained;
             }
             // This exact source is read at LV.at, before any later reuse of
@@ -3376,14 +3416,15 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             return fail(effect_refusal ? effect_refusal : "render-target feedback or unknown texture bounds");
         const bool title_blend = !rgba8.empty() && rgba8[7] == 0x204u && l.blend && l.mask &&
                                  s[3] == 1 && !l.pabe_pass && ((s[7] >> 12) & 0x3ffu) == 0x44u;
-        if (title_blend || scene_overbright_source_over(s, r, l)) use_gs_source_over(l);
-        const bool snapshot = feedback || l.gs_source_over;
+        if (!l.exact_material && (title_blend || scene_overbright_source_over(s, r, l))) use_gs_source_over(l);
+        const bool source_snapshot = feedback || l.gs_source_over;
+        const bool snapshot = source_snapshot || l.exact_material;
         if (bank_copy) emit(false); // unlike self feedback, no copy needed
 
         // Binding 6 is the feedback/overbright destination snapshot when
         // that path needs it. Only a proven, disjoint CT16 read can use it
         // as a packed native source; all other materials keep their sampler.
-        const bool native_effect = disjoint_effect && !snapshot && scene_native_effect_matches(b.native_effect,s);
+        const bool native_effect = disjoint_effect && !source_snapshot && scene_native_effect_matches(b.native_effect,s);
         if (!pipelines_ok(l, {b.frame, LV.at, i, r[0], b.fbp})) return fail("pipeline unavailable");
         if (disjoint_effect) {
             const std::uint32_t logical[]{SC.logical_w,SC.logical_h}, physical[]{SC.width,SC.height};
@@ -3428,14 +3469,18 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             (feedback || bank_copy || !(s[0]&(2u|4u)) || title_direct(r,s));
         const bool overwrite = full_clear(r, s, l);
         if (overwrite) { scene_portrait_discard(PortraitDiscard::Current); scene_party.discard_unsealed_picture(); }
-        auto dx = portrait && SC.widescreen && SC.logical_w==640 && !feedback && !disjoint_effect && !full_surface &&
+        auto dx = !l.exact_material && portrait && SC.widescreen && SC.logical_w==640 && !feedback && !disjoint_effect && !full_surface &&
             scene_full_x_scissor(s[10]) && (r[1]&255u)==1 ? at1::hud_packets::portrait_dx(portrait->source.family) : 0;
         PortraitPiece shifted;
         const bool fringe_added = fringe_ready && i == fringe->neighbour && fringe_neighbour_sprite(r[1],s[14]) &&
             !snapshot && !disjoint_effect && !full_surface && append_fringe(fringe->candidate,fringe_look);
+        std::size_t exact_copy = std::size_t(-1);
         if (snapshot) {
             std::uint32_t destination[4], source_copy[4];
-            if (!scene_sprite_destination(r,full_surface,sc,destination,0)) { SC.feedback_apron = {}; continue; }
+            // Start with a conservative complete scissor. The exact material
+            // copy is narrowed using the actual final native vertices below.
+            if (l.exact_material && !feedback) std::copy_n(sc,4,destination);
+            else if (!scene_sprite_destination(r,full_surface,sc,destination,0)) { SC.feedback_apron = {}; continue; }
             if (dx) {
                 std::uint32_t moved[4];
                 if (f(r[6]) <= 0 || f(r[7]) <= 0 || !scene_sprite_destination(r,false,sc,moved,dx)) dx = 0;
@@ -3457,6 +3502,18 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             // Feedback reads the shifted source including bilinear taps;
             // source-over reads the original destination sample itself.
             std::memcpy(copy.rect, feedback ? source_copy : destination, sizeof destination);
+            if (l.exact_material) {
+                exact_copy = LV.ops.size()-1;
+                if (feedback) {
+                    // Both texture reads and destination reads use the same
+                    // pre-primitive image for self feedback. Include both.
+                    for (unsigned axis=0;axis<2;++axis) {
+                        const auto lo=std::min(copy.rect[axis],destination[axis]);
+                        const auto hi=std::max(copy.rect[axis]+copy.rect[axis+2],destination[axis]+destination[axis+2]);
+                        copy.rect[axis]=lo; copy.rect[axis+2]=hi-lo;
+                    }
+                }
+            }
         }
         const bool indexed_sprite = scene_indexed_point_sprite(s, r, false);
         const bool atlas_bounds = indexed_sprite && !l.scene_rgba8;
@@ -3551,6 +3608,27 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         }
         if (feedback || bank_copy) scene_feedback_target_edges(vertex_begin,r,full_surface);
         if ((r[1]&255u)>=2) scene_discrete_target_edges(vertex_begin,SC.width,SC.height,SC.logical_w,SC.logical_h);
+        if (exact_copy != std::size_t(-1) && !feedback && vertex_begin < LV.vertices.size()) {
+            // Derive the destination copy footprint from the exact vertices
+            // that will be submitted, after all projection/cell transforms.
+            // One pixel of slack covers the hardware subpixel grid.
+            std::uint32_t rect[4];
+            bool bounded=true;
+            for (unsigned axis=0;axis<2;++axis) {
+                double lo=1e30,hi=-1e30;
+                const double scale=axis ? double(SC.height)/SC.logical_h : double(SC.width)/SC.logical_w;
+                for (auto v=vertex_begin;v<LV.vertices.size();++v) {
+                    const double p=(axis ? LV.vertices[v].y : LV.vertices[v].x)*scale;
+                    if (!std::isfinite(p)) { bounded=false; break; }
+                    lo=std::min(lo,p); hi=std::max(hi,p);
+                }
+                lo=std::max(double(sc[axis]),std::floor(lo)-1.0);
+                hi=std::min(double(sc[axis])+sc[axis+2],std::ceil(hi)+1.0);
+                if (!bounded || hi<=lo) { bounded=false; break; }
+                rect[axis]=std::uint32_t(lo); rect[axis+2]=std::uint32_t(hi-lo);
+            }
+            if (bounded) std::copy_n(rect,4,LV.ops[exact_copy].rect);
+        }
         Run &run = LV.runs.back();
         const auto count = triangle ? 3u : 6u;
         const bool split = split_draws(run.look);
@@ -3621,7 +3699,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                 portraits.admit(shifted);
             }
         }
-        if (part && !portrait && !fringe_added && !feedback && !bank_copy && !disjoint_effect && !full_surface &&
+        if (part && !l.exact_material && !portrait && !fringe_added && !feedback && !bank_copy && !disjoint_effect && !full_surface &&
             (r[1]&255u)==1 && !b.wide_only && !b.surface_strips && !l.zwrite &&
             scene_full_x_scissor(s[10]) && LV.vertices.size()-vertex_begin==6) {
             const auto fixed = [](float a) -> std::optional<int> {
@@ -3638,13 +3716,13 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                 party.admit(piece);
             }
         }
-        if (snapshot) emit(true); // next self-read needs the newly written color
+        if (snapshot) emit(source_snapshot,bank_copy,l.exact_material); // next read needs the newly written color
         else if (bank_copy) emit(false,bank_copy);
         if (apron_batch) {
             namespace apron = scene_feedback_apron;
             auto &pair = SC.feedback_apron;
             const apron::Target target{b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm};
-            if (bank_copy && !pair.generation && full_surface && !fringe_added && rgba8.empty() &&
+            if (bank_copy && !snapshot && !pair.generation && full_surface && !fringe_added && rgba8.empty() &&
                 apron::copy(s,r,target,SC.logical_w,SC.logical_h)) {
                 pair.generation = SC.gen->id;
                 pair.target = target;
@@ -3658,7 +3736,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                 const bool ordered = LV.ops.size() == pair.next_op ||
                     (pair.matched == 1 && LV.ops.size() == pair.next_op+1 &&
                      LV.ops.back().kind == LOp::Draw && LV.ops.back().g == SC.gen.get() &&
-                     !LV.ops.back().clear && !LV.ops.back().src);
+                     !LV.ops.back().clear && !LV.ops.back().src && !LV.ops.back().destination_snapshot);
                 Rect texture;
                 texture.add(0,0,511,255);
                 if (pair.generation != SC.gen->id || target != pair.target || pair.next_vertex != vertex_begin ||
@@ -4088,7 +4166,7 @@ bool scene_replace_rgb24_pair(SceneColorTarget target,std::span<const SceneRGB24
         const auto &kick=kicks[i];
         const auto &op=first[i];
         if (op.after!=kick.command || op.kind!=LOp::Draw || op.g!=SC.gen.get() || op.src || op.clear ||
-            op.strip_mirror || op.storage_depth || op.native_effect.view || op.run_count!=1) return false;
+            op.strip_mirror || op.storage_depth || op.destination_snapshot || op.native_effect.view || op.run_count!=1) return false;
         const auto &run=LV.runs[op.run_first];
         const auto expected=classify(kick.setup,true);
         if (!expected.ok || run.vertices!=6 || run.shapes!=1 || run.native_effect || !(run.look==expected) ||
@@ -4201,7 +4279,7 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare) {
             e.width=std::uint32_t(std::ceil(right))-e.x;
             if (e.width>wgpuTextureGetWidth(op.canvas_scratch)) return;
         } else {
-            if (!owns(op,LOp::Draw) || (op.src && op.src!=op.g) ||
+            if (!owns(op,LOp::Draw) || op.destination_snapshot || (op.src && op.src!=op.g) ||
                 member.run<op.run_first || member.run-op.run_first>=op.run_count || member.run>=LV.runs.size() ||
                 member.vertex<last_vertex || member.vertex+6>LV.vertices.size()) return;
             const auto &run=LV.runs[member.run];
@@ -4393,12 +4471,13 @@ void audit_native_effect(const LOp &op) {
         op.after, static_cast<unsigned long long>(s.generation), s.tbp, s.tbw, s.psm, s.width, s.height);
 }
 
-WGPUBindGroup render_group_of(Gen &g, WGPUBuffer view_buf, WGPUTextureView source = nullptr) {
+WGPUBindGroup render_group_of(Gen &g, WGPUBuffer view_buf, WGPUTextureView source = nullptr,
+                              WGPUTextureView destination = nullptr) {
     Context &c = *g_gpu.ctx;
-    const bool transient = view_buf || source;
+    const bool transient = view_buf || source || destination;
     if (!transient && g.render_group && g.render_gen == LV.render_gen) return g.render_group;
-    WGPUBindGroupEntry re[7] = {};
-    for (int i = 0; i < 7; ++i) re[i] = WGPU_BIND_GROUP_ENTRY_INIT, re[i].binding = static_cast<std::uint32_t>(i), re[i].size = WGPU_WHOLE_SIZE;
+    WGPUBindGroupEntry re[8] = {};
+    for (int i = 0; i < 8; ++i) re[i] = WGPU_BIND_GROUP_ENTRY_INIT, re[i].binding = static_cast<std::uint32_t>(i), re[i].size = WGPU_WHOLE_SIZE;
     re[0].buffer = LV.sbuf;
     re[1].buffer = LV.scene_arena ? LV.scene_arena : LV.dummy_buf;
     re[2].buffer = view_buf ? view_buf : g.view_buf;
@@ -4406,9 +4485,10 @@ WGPUBindGroup render_group_of(Gen &g, WGPUBuffer view_buf, WGPUTextureView sourc
     re[4].buffer = c.tables;
     re[5].buffer = c.clut;
     re[6].textureView = source ? source : LV.dummy_view;
+    re[7].textureView = destination ? destination : LV.dummy_view;
     WGPUBindGroupDescriptor d = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
     d.layout = g_gpu.render_layout;
-    d.entryCount = 7;
+    d.entryCount = 8;
     d.entries = re;
     WGPUBindGroup grp = memlog::new_group(c.device, &d);
     if (transient) return grp; // caller owns a group that borrows its extra source/view
@@ -4429,8 +4509,8 @@ WGPUBindGroup src_group_of(Gen &g, Gen &src) {
         }
     }
     Context &c = *g_gpu.ctx;
-    WGPUBindGroupEntry re[7] = {};
-    for (int i = 0; i < 7; ++i) re[i] = WGPU_BIND_GROUP_ENTRY_INIT, re[i].binding = static_cast<std::uint32_t>(i), re[i].size = WGPU_WHOLE_SIZE;
+    WGPUBindGroupEntry re[8] = {};
+    for (int i = 0; i < 8; ++i) re[i] = WGPU_BIND_GROUP_ENTRY_INIT, re[i].binding = static_cast<std::uint32_t>(i), re[i].size = WGPU_WHOLE_SIZE;
     re[0].buffer = LV.sbuf;
     // Exact source-over can read both its destination snapshot and an
     // immutable source material (the whole retail title layer).
@@ -4440,9 +4520,10 @@ WGPUBindGroup src_group_of(Gen &g, Gen &src) {
     re[4].buffer = c.tables;
     re[5].buffer = c.clut;
     re[6].textureView = &src == &g ? g.shadow_view : src.color_view;
+    re[7].textureView = LV.dummy_view;
     WGPUBindGroupDescriptor d = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
     d.layout = g_gpu.render_layout;
-    d.entryCount = 7;
+    d.entryCount = 8;
     d.entries = re;
     WGPUBindGroup grp = memlog::new_group(c.device, &d);
     if (slots[3].group) memlog::del_group(slots[3].group);
@@ -4591,11 +4672,14 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
             rd.depthStencilAttachment = op.storage_depth ? nullptr : &depth;
             WGPURenderPassEncoder rp = memlog::begin_render(enc, &rd);
             wgpuRenderPassEncoderSetVertexBuffer(rp, 0, LV.vbuf, 0, WGPU_WHOLE_SIZE);
-            const auto group = op.src ? src_group_of(g, *op.src) : render_group_of(g, nullptr, op.native_effect.view);
+            const auto source = op.src ? (op.src==&g ? g.shadow_view : op.src->color_view) : op.native_effect.view;
+            const auto group = op.destination_snapshot ? render_group_of(g,nullptr,source,g.shadow_view) :
+                op.src ? src_group_of(g, *op.src) : render_group_of(g, nullptr, op.native_effect.view);
             wgpuRenderPassEncoderSetBindGroup(rp, 0, group, 0, nullptr);
             const auto shares_pass = [&](const LOp &next, const LOp &previous) {
                 return next.kind == LOp::Draw && !next.clear && next.g == op.g && next.src == op.src &&
                     next.after == previous.after && next.storage_depth == op.storage_depth &&
+                    next.destination_snapshot == op.destination_snapshot &&
                     next.native_effect == op.native_effect && next.native_effect_frame == op.native_effect_frame;
             };
             // card batches that follow one another on one picture (nothing between them that writes back or loads) are drawn in one render pass
@@ -4683,7 +4767,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
             }
             wgpuRenderPassEncoderEnd(rp);
             wgpuRenderPassEncoderRelease(rp);
-            if (op.native_effect.view) memlog::del_group(group);
+            if (op.native_effect.view || op.destination_snapshot) memlog::del_group(group);
             break;
         }
         }

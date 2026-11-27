@@ -27,12 +27,13 @@ struct VOut {
 @group(0) @binding(3) var<storage, read> vram: array<u32>;  // read-only GS texture inputs
 @group(0) @binding(4) var<storage, read> tables: array<u32>;  // the swizzle tables of gs.wgsl
 @group(0) @binding(5) var<storage, read> clut: array<u32>;  // the palettes, 512 entries per slot
-@group(0) @binding(6) var src_tex: texture_2d<f32>;  // owned snapshot for feedback/exact blending, or packed native CT16
+@group(0) @binding(6) var src_tex: texture_2d<f32>;  // source feedback, retained bank, or native CT16
+@group(0) @binding(7) var dst_tex: texture_2d<f32>;  // independent ordered RGBA destination snapshot
 
 override ALPHA_ONLY: bool = false;  // the draw that writes only the alpha channel (raw alpha), for shapes that blend with their alpha as the factor
 override PABE_PASS: u32 = 0u; // 0 unchanged, 1 alpha bit7 set, 2 clear
 override PC_SCENE_RGBA8: bool = false; // on this pipeline binding 1 is the current submit arena
-override BMODE: u32 = 0u;  // 0 fixed function, 1 rounding offset, 2/3 floor/ceil(Cs * C), 4 exact GS source-over
+override BMODE: u32 = 0u;  // 0 fixed function, 1 rounding offset, 2/3 floor/ceil(Cs * C), 4 exact GS source-over, 5 general exact material
 override BFAC: u32 = 0u;  // the chip's factor C: 0 the shape's alpha, 1 FIX (setup word 9); both count 0x80 as 1.0 and may be larger
 override BINV: bool = false;  // BMODE 1: the card's factor for the colour is one minus the blend factor
 override RND: f32 = 0.0;  // BMODE 1: the exact blend rounding offset, in channel levels
@@ -49,6 +50,11 @@ const F_TCC: u32 = 8192u;
 const F_BILINEAR: u32 = 16384u;
 const F_AEM: u32 = 32768u;
 const F_FBA: u32 = 4096u;
+const F_ABE: u32 = 8u;
+const F_DATE: u32 = 128u;
+const F_DATM: u32 = 256u;
+const F_PABE: u32 = 1024u;
+const F_COLCLAMP: u32 = 2048u;
 const CLUT_ENTRIES: u32 = 512u;
 const OWNED_IMAGE_LATTICE: u32 = 2048u; // setup[41], matches kOwnedImageLattice
 // The host opts in per primitive, not per GS setup (which sprites can share).
@@ -638,6 +644,37 @@ fn pc_owned_sample(tex: Tex, at: u32, size: vec2<u32>, uv: vec2<f32>, linear: bo
     return pc_round_sample(top + (bottom-top)*f.y);
 }
 
+// Same signed integer equation as the canonical material semantics. The
+// native attachment is authoritative: no conversion through packed VRAM.
+fn material_operand(selector: u32, cs: vec3<i32>, cd: vec3<i32>) -> vec3<i32> {
+    if (selector == 0u) { return cs; }
+    if (selector == 1u) { return cd; }
+    return vec3<i32>(0);
+}
+fn material_color(src: vec4<i32>, dst: vec4<i32>, flags: u32, modes: u32,
+                  fix: u32, mask: u32, keep_alpha: bool, ct24: bool) -> vec4<f32> {
+    var rgb = src.rgb;
+    if ((flags & F_ABE) != 0u && ((flags & F_PABE) == 0u || (src.a & 128) != 0)) {
+        let factor = (modes >> 16u) & 3u;
+        var c = i32(fix);
+        if (factor == 0u) { c = src.a; }
+        if (factor == 1u) { c = select(dst.a, 128, ct24); }
+        let a = material_operand((modes >> 12u) & 3u,src.rgb,dst.rgb);
+        let b = material_operand((modes >> 14u) & 3u,src.rgb,dst.rgb);
+        let d = material_operand((modes >> 18u) & 3u,src.rgb,dst.rgb);
+        rgb = (((a-b)*c) >> vec3<u32>(7u)) + d;
+        if ((flags & F_COLCLAMP) != 0u) {
+            rgb = clamp(rgb,vec3<i32>(0),vec3<i32>(255));
+        }
+    }
+    let alpha = (src.a & 255) | select(0,128,(flags & F_FBA) != 0u);
+    let preserve = mask | select(0u,0xff000000u,keep_alpha || ct24);
+    let lanes = (vec4<u32>(preserve) >> vec4<u32>(0u,8u,16u,24u)) & vec4<u32>(255u);
+    let incoming = vec4<u32>(vec4<i32>(rgb,alpha) & vec4<i32>(255));
+    let packed_color = (incoming & ~lanes) | (vec4<u32>(dst) & lanes);
+    return vec4<f32>(packed_color) / 255.0;
+}
+
 fn shade(in: VOut) -> Shaded {
     // WGSL derivatives need uniform control flow, including on helper lanes.
     // Take them before setup-dependent branches and all discard paths.
@@ -646,6 +683,12 @@ fn shade(in: VOut) -> Shaded {
     let b = (in.si & ~VERTEX_SETUP_FLAGS) * STRIDE;
     let flags = setups[b];
     let modes = setups[b + 7u];
+    var material_dst = vec4<i32>(0);
+    if (BMODE == 5u) {
+        material_dst = vec4<i32>(round(textureLoad(dst_tex,vec2<i32>(in.pos.xy),0)*255.0));
+        if ((flags & F_DATE) != 0u &&
+            (setups[b+3u] == 1u || ((material_dst.a & 128) != 0) != ((flags & F_DATM) != 0u))) { discard; }
+    }
     if (STORAGE_DEPTH) {
         // The target has no native depth ownership. These strips only
         // test it; source and destination survive the shared raster pass.
@@ -919,7 +962,14 @@ fn shade(in: VOut) -> Shaded {
     var s: Shaded;
     var levels = vec3<f32>(f32(r & 255), f32(g & 255), f32(bl & 255));
     s.factor = f32(min(a, 128)) / 128.0;
-    if (BMODE == 4u) {
+    if (BMODE == 5u) {
+        let color = material_color(vec4<i32>(r,g,bl,a),material_dst,flags,modes,
+            setups[b+9u],setups[b+4u],keep_alpha,setups[b+3u] == 1u);
+        s.rgb = color.rgb;
+        s.alpha = color.a;
+        s.awrite = 1.0;
+        return s;
+    } else if (BMODE == 4u) {
         let dst = vec3<i32>(round(textureLoad(src_tex, vec2<i32>(in.pos.xy), 0).rgb * 255.0));
         let src = vec3<i32>(r, g, bl);
         // As is the shaded GS value, not the clamped WebGPU blend factor.
