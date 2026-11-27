@@ -9522,6 +9522,14 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     g_picture.repeat_after = delay_repeats && g_scheduled_window_visible && !g_midpoint_repeat_enabled
         ? host_presentation::Clock::now() + std::chrono::milliseconds(34) : host_presentation::Clock::time_point{};
     g_window_pictures.seal(frame);
+    if (!same_picture && scene_audit_includes(frame)) {
+        const auto hud=g_window_pictures.shown(at1::window_ui::display())[0];
+        std::fprintf(stderr,"[at1-native-hud-seal] frame=%llu scanout=%x/%u/%u scene=%u wide=%u hud_frame=%llu hud_epoch=%llu\n",
+            static_cast<unsigned long long>(frame),src.fbp,src.fbw,src.psm,
+            unsigned(g_picture.pc_scene),unsigned(widescreen),
+            static_cast<unsigned long long>(hud?hud->packet.frame:0),
+            static_cast<unsigned long long>(hud?hud->packet.owner_epoch:0));
+    }
     // Seal diagnostic provenance at ingest. Never sample the EE clock in a
     // scheduled repeat or from the submit worker. Inline vblank owns the EE.
     g_picture.capture_frame = g_present_capture.armed() ? (frame ? frame : (g_scheduled_presentation ? 0 : frame_count())) : 0;

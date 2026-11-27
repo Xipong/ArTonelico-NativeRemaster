@@ -263,7 +263,9 @@ struct GsSink {
             reglist(reg,value); // ordinary XYZ3; diagnostics don't change it
             if(pair && !gs::g_state.count && at1::hud_packets::current(*pair)) {
                 const auto &v=pair->second;
-                ::at1::encounter_hud_qa::retired(v.frame,v.epoch,v.owner,v.reserved);
+                const auto attrs=(gs::g_state.prmodecont&1u)?gs::g_state.prim:gs::g_state.prmode;
+                ::at1::encounter_hud_qa::retired(v.frame,v.epoch,v.owner,v.reserved,
+                                               gs::g_state.ctx[(attrs>>9)&1u].frame);
             }
             return;
         }

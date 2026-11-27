@@ -50,8 +50,11 @@ inline void admitted(std::uint64_t frame,std::uint64_t epoch,unsigned owner,unsi
     std::fprintf(stderr,"[native-hud-encounter] frame=%llu epoch=%llu owner=%08x submitted=1 expected_kicks=%u marked=%u\n",
                  static_cast<unsigned long long>(frame),static_cast<unsigned long long>(epoch),owner,count,marked);
 }
-inline void retired(std::uint64_t frame,std::uint64_t epoch,unsigned owner,unsigned part) noexcept {
-    std::fprintf(stderr,"[native-hud-encounter] frame=%llu epoch=%llu owner=%08x part=%u retired_kicks=1\n",
-                 static_cast<unsigned long long>(frame),static_cast<unsigned long long>(epoch),owner,part);
+inline void retired(std::uint64_t frame,std::uint64_t epoch,unsigned owner,unsigned part,
+                    std::uint64_t target) noexcept {
+    if(!armed(frame))return;
+    std::fprintf(stderr,"[native-hud-encounter] frame=%llu epoch=%llu owner=%08x part=%u retired_kicks=1 gs_frame=%llx\n",
+                 static_cast<unsigned long long>(frame),static_cast<unsigned long long>(epoch),owner,part,
+                 static_cast<unsigned long long>(target));
 }
 } // namespace at1::encounter_hud_qa
