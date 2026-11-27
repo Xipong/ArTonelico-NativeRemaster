@@ -404,6 +404,60 @@ void fixture_bounded_dma_import() {
         ((region.width+7)/8)*((region.height+7)/8),(w/8)*(h/8));
 }
 
+void fixture_complete_import() {
+    using namespace hw::native_memory;
+    constexpr unsigned width=192,height=77,count=width*height;
+    const unsigned samples=g_scale*g_scale;
+    std::vector<std::uint32_t> memory(kMemorySize/4*samples);
+    for(unsigned i=0;i<memory.size();++i) memory[i]=i*2654435761u+(i>>4u);
+    wgpuQueueWriteBuffer(g_queue,g_vram,0,memory.data(),memory.size()*4);
+
+    Bridge bridge;
+    if(!bridge.initialize(g_device)) throw std::runtime_error("complete import init failed");
+    std::array<WGPUTexture,6> textures;
+    std::array<WGPUTextureView,6> views;
+    std::array<WGPUBuffer,6> buffers;
+    auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;td.dimension=WGPUTextureDimension_2D;td.size={width,height,1};
+    td.sampleCount=td.mipLevelCount=1;
+    auto bd=WGPU_BUFFER_DESCRIPTOR_INIT;bd.size=count*4;bd.usage=WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst;
+    for(unsigned i=0;i<6;++i) {
+        constexpr WGPUTextureFormat formats[]{WGPUTextureFormat_RGBA8Unorm,WGPUTextureFormat_R32Uint,WGPUTextureFormat_Depth32Float};
+        td.format=formats[i%3];td.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopySrc;
+        if(i%3!=2) td.usage|=WGPUTextureUsage_StorageBinding;
+        textures[i]=wgpuDeviceCreateTexture(g_device,&td);
+        views[i]=wgpuTextureCreateView(textures[i],nullptr);buffers[i]=wgpuDeviceCreateBuffer(g_device,&bd);
+    }
+    for(const auto color:{PSMCT32,PSMCT24,PSMCT16,PSMCT16S}) {
+        for(const auto z:{PSMZ32,PSMZ24,PSMZ16,PSMZ16S}) {
+            const float chart=(color==PSMCT32 ? 1.f : color==PSMCT24 ? .75f : .625f);
+            const Layout l{511u*32u+27u,2,color,130u*32u+9u,z,101,67,width,height,g_scale,
+                           hw::scene_x_projection(chart),true,true};
+            auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+            const ImportRect full{0,0,width,height};
+            bridge.import_complete(enc,g_queue,g_vram,g_tables,l,views[0],views[1],views[2]);
+            bridge.import_surface(enc,g_queue,g_vram,g_tables,l,views[3],views[4],views[0],views[1],nullptr,full);
+            bridge.import_float_depth(enc,g_queue,g_tables,l,views[4],views[5],nullptr,full);
+            for(unsigned i=0;i<6;++i) {
+                auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=textures[i];
+                if(i%3==2) from.aspect=WGPUTextureAspect_DepthOnly;
+                auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffers[i];to.layout.bytesPerRow=width*4;
+                wgpuCommandEncoderCopyTextureToBuffer(enc,&from,&to,&td.size);
+            }
+            auto cmd=wgpuCommandEncoderFinish(enc,nullptr);wgpuQueueSubmit(g_queue,1,&cmd);
+            wgpuCommandBufferRelease(cmd);wgpuCommandEncoderRelease(enc);
+            std::vector<std::uint32_t> fused(count),reference(count);
+            for(unsigned plane=0;plane<3;++plane) {
+                if(!read_back(buffers[plane],count*4,fused.data()) || !read_back(buffers[3+plane],count*4,reference.data()) ||
+                   fused!=reference || std::none_of(fused.begin(),fused.end(),[](auto v){return v!=0;}))
+                    throw std::runtime_error("full render import differs from compute plus depth restore");
+            }
+        }
+    }
+    for(unsigned i=0;i<6;++i) {
+        wgpuBufferRelease(buffers[i]);wgpuTextureViewRelease(views[i]);wgpuTextureRelease(textures[i]);
+    }
+}
+
 void fixture_mip_chain() {
     constexpr unsigned width=137,height=67,bw=3,base=0x100,palette_base=0x1800,overlay_level=3;
     const unsigned samples=g_scale*g_scale;
@@ -1024,6 +1078,7 @@ int main(int argc, char **argv) {
         else if (name == "exact-blend") exact_blend();
         else if (name == "exact-blend-clipped") exact_blend_clipped();
         else if (name == "exact-blend-depth") exact_blend_depth();
+        else if (name == "complete-import") fixture_complete_import();
         else if (name == "mip-chain") fixture_mip_chain();
         else if (name == "sparse-import") fixture_sparse_import();
         else if (name == "authored-mixed-depth") cache_after_native_author(false,true);

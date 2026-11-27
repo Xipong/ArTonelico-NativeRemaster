@@ -4405,6 +4405,15 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             close();
             const auto &layout=op.memory_layout;
             const auto *coverage=op.memory_coverage.get();
+            if(!coverage && !layout.partial && layout.valid() && layout.color && layout.depth) {
+                charge(2);
+                export_dirty_surfaces(enc);
+                const auto &z=*op.g->depth_owner;
+                native_memory_bridge.import_complete(enc,LV.ctx.queue,LV.ctx.vram,LV.ctx.tables,
+                    layout,op.g->color_view,z.integer_view,z.view);
+                native_memory_bridge.record(layout,op.g->color,op.g->color_view,z.integer,z.integer_view,false);
+                break;
+            }
             using native_memory::ImportRect;
             const ImportRect full{0,0,layout.width,layout.height};
             auto color_layout=layout,z_layout=layout;
