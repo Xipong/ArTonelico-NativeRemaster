@@ -218,5 +218,22 @@ int main() {
     constexpr auto linked=U"слово и удар";
     assert(readable(linked,65,balanced)==flow::Error::none);
     assert((decode(linked,balanced)==std::vector<std::u32string>{U"слово",U"и удар"}));
+    // Author-supplied semantic grouping is stronger than visual balance.
+    const Bytes phrase{'A','a',' ',' ','B','b',' ',' ','C','c',0};
+    std::vector<flow::Token> grouped;
+    for(unsigned i=0;i+1<phrase.size();i+=2) {
+        const bool blank=phrase[i]==' ';
+        auto token=flow::glyph(i,0x8440,blank?U' ':U'А',blank?5u:20u,blank?0u:20u);
+        token.join_space=i==2;
+        grouped.push_back(token);
+    }
+    assert(flow::plan(phrase,grouped,45,balanced,flow::Wrap::readable)==flow::Error::none);
+    assert((balanced.bytes==Bytes{'A','a',' ',' ','B','b',' ',' ','C','R','C','c',0}));
+    const auto full_group=balanced;
+    assert(flow::plan(phrase,grouped,40,balanced,flow::Wrap::readable)==flow::Error::width);
+    assert(balanced.bytes==full_group.bytes);
+    assert(!flow::description_excerpt(phrase,grouped,40,1,ellipsis,mark,balanced,flow::Wrap::readable));
+    assert(flow::description_excerpt(phrase,grouped,53,1,ellipsis,mark,balanced,flow::Wrap::readable));
+    assert((balanced.bytes==Bytes{'A','a',' ',' ','B','b',0x81,0x63,0}));
     std::cout<<"PASS native text flow: exact words/controls, indexed metrics, atomic bounds, shared role, readable paragraphs and marked excerpt\n";
 }

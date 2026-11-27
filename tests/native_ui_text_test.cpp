@@ -1238,6 +1238,20 @@ int main(int argc,char **argv) {try {
         const auto retail=ui::address(0x8a3600,63);
         const Bytes original(g_ram+retail,g_ram+retail+63);
         check(original.back()==0 && ui::flow::stock_plain_rows(original,9)==4,"retail Impulse source envelope");
+        // The authoring hint must be normalized before any guest/font
+        // publication, without inventing a glyph or changing its advance.
+        {
+            ui::Target marked;marked.original=original;
+            const auto a=translated_glyph_cp932(U'А'),b=translated_glyph_cp932(U'Б');
+            marked.target={std::uint8_t(a>>8),std::uint8_t(a),0xf0,0xa2,
+                           std::uint8_t(b>>8),std::uint8_t(b),0};
+            ui::parse(marked,false);ui::parse(marked,true);
+            check(marked.join_offsets==std::vector<std::uint32_t>{2} &&
+                  marked.target[2]==0xf0 && marked.target[3]==0x40,"UI semantic hint leaked into guest glyph bytes");
+            const auto measured=ui::plain_tokens(marked,288,false,ui::flow::Wrap::readable);
+            check(measured && measured->size()==3 && (*measured)[1].space && (*measured)[1].join_space &&
+                  (*measured)[1].advance>0 && !(*measured)[1].ink,"UI semantic hint lost during tokenization");
+        }
         const auto add=[&](unsigned source,unsigned target,std::u32string_view text) {
             ui::Target t;t.source=source;t.pointer=target;t.original=original;t.skill_description=true;
             for(char32_t ch:text) {

@@ -61,6 +61,7 @@ struct Target {
     std::uint64_t generation{};unsigned format{};bool external{},live=true,seen{},copy_refusal_logged{};
     unsigned help_page=~0u;
     bool help_source{},skill_description{},flow_refusal_logged{};
+    std::vector<std::uint32_t> join_offsets; // normalized spaces, sorted by input position
 };
 // Exact file offsets of the 35 description rows of the five physical-skill
 // families in the authenticated retail catalogue. Titles and all other
@@ -147,7 +148,7 @@ void index_original_font() {
     state.original_glyphs.reset();
     for(std::size_t i=0;i+1<state.font.size();i+=2) {
         const auto pair=std::uint16_t(state.font[i]*256+state.font[i+1]);
-        require(!scalar(pair),"UI owned/original glyph collision");
+        require(!scalar(pair) && pair!=flow::ui_join_space,"UI owned/original glyph collision");
         state.original_glyphs.set(pair);
     }
 }
@@ -166,7 +167,7 @@ std::size_t retail_item_literal(std::uint32_t source,std::span<const std::uint8_
     return 0;
 }
 void parse(Target &t, bool translated, at1_text::ChoiceLiteral literal={}) {
-    const auto &b=translated?t.target:t.original;
+    auto &b=translated?t.target:t.original;
     require(!b.empty() && b.size()<=4096 && b.back()==0 && std::find(b.begin(),b.end()-1,0)==b.end()-1,"UI C-string NUL/bounds");
     // Only the authenticated external choice bridge supplies a literal.
     // Its source edge is not a control; the target edge is counted as glyphs.
@@ -176,6 +177,17 @@ void parse(Target &t, bool translated, at1_text::ChoiceLiteral literal={}) {
     for(std::size_t i=translated?0:literal.prefix;i<payload_end;) {
         if(b[i]>=0x80) {
             require(i+1<payload_end,"UI dangling ordinary byte");auto pair=std::uint16_t(b[i]*256+b[i+1]);
+            if(pair==flow::ui_join_space) {
+                const auto blank=[](unsigned p){return p==flow::ui_plain_space || p==flow::ui_join_space || p==0x8140;};
+                require(translated && !t.external && !t.format &&
+                        std::all_of(t.controls.begin(),t.controls.end(),[](const auto &tag){return tag=="CR";}) &&
+                        !ordinary.empty() && ordinary.back()+2==i && i+3<payload_end &&
+                        b[i+2]>=0x80 && !blank(unsigned(b[i-2])*256+b[i-1]) &&
+                        !blank(unsigned(b[i+2])*256+b[i+3]),"UI nonbreaking space must join two plain text tokens");
+                t.join_offsets.push_back(unsigned(i));
+                pair=flow::ui_plain_space;
+                b[i]=std::uint8_t(pair>>8);b[i+1]=std::uint8_t(pair);
+            }
             require((translated && scalar(pair)) || original_pair(pair),"UI glyph absent from owned/original FontList");
             ordinary.push_back(std::uint32_t(i));i+=2;
         } else if(b[i]=='#') {
@@ -633,7 +645,9 @@ std::optional<std::vector<flow::Token>> plain_tokens(const Target &t,unsigned ce
         const bool space=ch==U' ' || pair==0x8140;
         const unsigned ink=space?0u:reserve_cell || m==state.metrics.end()?cell:
             unsigned((std::uint64_t(m->second.ink_right)*cell+23)/24);
-        tokens.push_back(flow::glyph(unsigned(at),pair,ch,advance,ink));
+        auto token=flow::glyph(unsigned(at),pair,ch,advance,ink);
+        token.join_space=std::binary_search(t.join_offsets.begin(),t.join_offsets.end(),unsigned(at));
+        tokens.push_back(token);
         at+=2;
     }
     if(wrap==flow::Wrap::readable) {

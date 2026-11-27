@@ -17,8 +17,13 @@ struct Token {
     // Blank ink may lose its advance only at an automatic right-edge wrap;
     // its bytes, glyph operation and metric slot are still retained.
     bool space{}, glue_left{}, glue_right{}, decimal{};
-    bool sentence_end{}, hyphen{};
+    bool sentence_end{}, hyphen{}, join_space{};
 };
+// Authored U+00A0 in AT1UI01. The static UI loader strips the private wire
+// hint into an ordinary blank plus a token boundary constraint. It never
+// enters a font atlas, guest memory, story package or retail command stream.
+inline constexpr std::uint16_t ui_join_space=0xf0a2;
+inline constexpr std::uint16_t ui_plain_space=0xf040;
 // The stock column counter admits closing punctuation at the edge. Keep its
 // exact table shared with the source-bound story adapter, and extend only
 // the measured policy to the owned proportional alphabet.
@@ -99,6 +104,7 @@ inline Error plan(std::span<const std::uint8_t> source, std::span<const Token> t
     for (const auto &t : tokens) {
         if (!t.size || t.offset != consumed || t.size > source.size()-1-consumed)
             return Error::input;
+        if(t.join_space && (!t.space || t.ink || t.newline || !t.metric))return Error::input;
         if (t.newline && (t.size != 2 || source[t.offset] != 'C' || source[t.offset+1] != 'R' ||
                          t.advance || t.ink || t.columns || t.operations || t.metric || t.break_after ||
                          t.space || t.glue_left || t.glue_right))
@@ -112,14 +118,16 @@ inline Error plan(std::span<const std::uint8_t> source, std::span<const Token> t
     // Authored CR remains an explicit break, even beside glued punctuation.
     std::vector<bool> breakable(tokens.size()+1,true);
     std::size_t previous=tokens.size();
+    bool joined=false;
     for(std::size_t i=0;i<tokens.size();++i) {
         const auto &t=tokens[i];
-        if(t.newline){previous=tokens.size();continue;}
-        if(t.space || !(t.metric || t.advance || t.ink || t.columns))continue;
-        if(previous!=tokens.size() && (tokens[previous].glue_right || t.glue_left ||
+        if(t.newline){previous=tokens.size();joined=false;continue;}
+        if(t.space){joined|=t.join_space;continue;}
+        if(!(t.metric || t.advance || t.ink || t.columns))continue;
+        if(previous!=tokens.size() && (joined || tokens[previous].glue_right || t.glue_left ||
             (wrap==Wrap::readable && tokens[previous].decimal && t.decimal)))
             std::fill(breakable.begin()+previous+1,breakable.begin()+i+1,false);
-        previous=i;
+        previous=i;joined=false;
     }
     Layout next;
     std::uint64_t x = 0, columns = 0, total = 0;
@@ -213,7 +221,9 @@ inline Error plan(std::span<const std::uint8_t> source, std::span<const Token> t
                     if(!allowed[end] || (!words && end!=n) || best[end].lines==~0u)continue;
                     const auto slack=std::uint64_t(width)-used;
                     auto cost=slack*slack+best[end].cost;
-                    if(end!=n && !sentence)cost+=unit/16;
+                    // Grammatical hints are hard constraints; among their
+                    // legal boundaries favor a sentence end over even rows.
+                    if(end!=n && !sentence)cost+=unit/4;
                     if(end!=n && t.hyphen)cost+=unit/4;
                     if(words==1 && used*2<width && (i || end!=n))cost+=unit/2;
                     const auto lines=best[end].lines+1;
@@ -351,6 +361,7 @@ inline bool description_excerpt(std::span<const std::uint8_t> source,
         if(tokens[cut].space) {
             auto next=cut;
             while(next<tokens.size() && tokens[next].space)++next;
+            if(std::any_of(tokens.begin()+cut,tokens.begin()+next,[](const auto &t){return t.join_space;}))continue;
             if(next<tokens.size() && ((tokens[cut-1].decimal && tokens[next].decimal) ||
                 (wrap==Wrap::readable && tokens[next].glue_left)))continue;
         }
