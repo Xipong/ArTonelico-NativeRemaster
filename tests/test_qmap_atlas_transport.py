@@ -38,9 +38,13 @@ def test_qmap_atlas_writer(tmp_path, unused):
         assert 'route_side(c,' not in new
     with pytest.raises(ValueError, match='Qmap atlas AOT/ELF drift'):
         instrument_qmap_atlas(old.replace('c.budget -= 68;\nL_0015CAB8:', 'c.budget -= 69;\nL_0015CAB8:', 1),image)
+    with pytest.raises(ValueError, match='Qmap atlas AOT/ELF drift at 0015C000'):
+        instrument_qmap_atlas(old.replace('L_0015C000:\n    c.budget -= 2;', 'L_0015C000:\n    c.budget -= 3;', 1),image)
     writer = part(new,0x15c33c,0x15cad0)
     writer = re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)', r'test_callee(c,0x\1,\2)',writer)
     cpu = source().rsplit('\nint main(',1)[0]
+    cpu = cpu.replace('if((s.prim&7u)!=4 || needed!=3)return;\n    Triangle t;',
+                      'if(!((s.prim&7u)==4 && needed==3) && !((s.prim&7u)==6 && needed==2))return;\n    Triangle t{};')
     # Execute the production render/VU queue arms; queue pumping remains under
     # test control as in the existing actual GS assembly fixture.
     gs = (RT/'src/gs/gs.cpp').read_text()
@@ -56,6 +60,10 @@ def test_qmap_atlas_writer(tmp_path, unused):
     fixture = Path(__file__).with_name('qmap_atlas_transport.inc').read_text().replace('// ACTUAL WRITER',wrap('writer',writer))
     fixture = fixture.replace('// ACTUAL ORIGINAL WRITER',wrap('writer_original',re.sub(
         r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)',r'test_callee(c,0x\1,\2)',part(old,0x15c33c,0x15cad0))))
+    for name, text in (('sprite_original', old), ('sprite_wide', new)):
+        sprite = re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)', r'test_callee(c,0x\1,\2)',
+                        part(text,0x15c000,0x15c33c))
+        fixture = fixture.replace(f'// {name}', wrap(name,sprite))
     flush_original = (raw/'unit_0001.cpp').read_text()
     production_flush = labels.instrument_flush(flush_original)
     assert labels.inverse_flush(production_flush) == flush_original
@@ -85,7 +93,8 @@ def test_qmap_atlas_writer(tmp_path, unused):
     assert setup_table
     fixture = fixture.replace('// ACTUAL CACHED SETUP',setup_table.group()+'\n'+wrap('cached_setup',setup_dispatch+setup))
     payload = tmp_path/'source.bin'
-    payload.write_bytes(image.read(0x992c78,32) + image.read(0x4f56e0,20) + image.read(0x4f4ffc,20) + image.read(0x992a80,48))
+    payload.write_bytes(image.read(0x992c78,32) + image.read(0x4f56e0,20) + image.read(0x4f4ffc,20) + image.read(0x992a80,48)
+                        + image.read(0x992c58,32) + image.read(0x562740,16) + image.read(0x561ac0,20))
     unit = tmp_path/'qmap.cpp'
     unit.write_text(cpu.replace('#include "gs/gs.hpp"','#include "gs/gs.hpp"\n#include "at1_qmap_atlas.hpp"')+'\n'+fixture)
     exe = tmp_path/'qmap'

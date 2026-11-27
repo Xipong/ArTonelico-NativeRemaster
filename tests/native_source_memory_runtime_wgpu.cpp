@@ -12,6 +12,16 @@
 
 namespace ps2::gs { void fixture_build_tables(); }
 
+namespace { unsigned compute_passes; } // headless fixture submits synchronously
+
+extern "C" WGPUComputePassEncoder __real_wgpuCommandEncoderBeginComputePass(
+    WGPUCommandEncoder, const WGPUComputePassDescriptor *);
+extern "C" WGPUComputePassEncoder __wrap_wgpuCommandEncoderBeginComputePass(
+    WGPUCommandEncoder encoder, const WGPUComputePassDescriptor *desc) {
+    ++compute_passes;
+    return __real_wgpuCommandEncoderBeginComputePass(encoder, desc);
+}
+
 namespace ps2::gs::gpu {
 void fixture_bridge_plane_order() {
     using namespace hw::native_memory;
@@ -75,6 +85,124 @@ void fixture_bridge_plane_order() {
         check(g_vram,(bp*256u)*g_scale*g_scale+i*4u,new_rgba,"older CT24 dirt overwrote newer CT32 RGB");
         check(g_vram,(zbp*256u+tables[2048])*g_scale*g_scale+i*4u,exact_z,"packed Z32 lost exact bits");
     }
+}
+
+void fixture_partial_alias_import() {
+    using namespace hw::native_memory;
+    constexpr unsigned bp=44*32u, zbp=350*32u;
+    constexpr std::array<std::uint32_t,2> old{0x00765432,0x00abcdef};
+    constexpr std::array<std::uint32_t,2> later{0xb9123456,0xe9654321};
+    constexpr std::uint32_t updated=0xb9fecda8;
+    auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;
+    td.dimension=WGPUTextureDimension_2D;td.size={2,1,1};td.mipLevelCount=td.sampleCount=1;
+    td.usage=WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst|WGPUTextureUsage_StorageBinding;
+    const auto make=[&](WGPUTextureFormat format,const auto &data) {
+        td.format=format;
+        const auto t=wgpuDeviceCreateTexture(g_device,&td);
+        auto dest=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;dest.texture=t;
+        auto bytes=WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;bytes.bytesPerRow=sizeof(data);bytes.rowsPerImage=1;
+        wgpuQueueWriteTexture(g_queue,&dest,data.data(),sizeof(data),&bytes,&td.size);
+        return std::pair{t,wgpuTextureCreateView(t,nullptr)};
+    };
+    const auto a=make(WGPUTextureFormat_RGBA8Unorm,old);
+    const auto b=make(WGPUTextureFormat_RGBA8Unorm,later);
+    const auto refreshed=make(WGPUTextureFormat_RGBA8Unorm,old);
+    const auto z=make(WGPUTextureFormat_R32Uint,old);
+    const auto before_z=make(WGPUTextureFormat_R32Uint,old);
+    Bridge bridge;
+    if(!bridge.initialize(g_device)) throw std::runtime_error("native bridge init failed");
+    Layout l{bp,1,PSMCT24,zbp,PSMZ32,2,1,2,1,g_scale,false,true,false};
+    bridge.record(l,a.first,a.second,z.first,z.second);
+    l.fpsm=PSMCT32;
+    bridge.record(l,b.first,b.second,z.first,z.second);
+
+    const auto submit=[](WGPUCommandEncoder enc) {
+        const auto commands=wgpuCommandEncoderFinish(enc,nullptr);
+        wgpuQueueSubmit(g_queue,1,&commands);
+        wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(enc);
+    };
+    auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    if(!bridge.export_dirty(enc,g_queue,g_vram,g_tables))
+        throw std::runtime_error("missing native export before packed transfer");
+    submit(enc);
+    // Transfer updates only the first RGB, leaving its high byte and the
+    // adjacent texel to the later CT32 view. CT24's physical view is refreshed
+    // by the same masked import as a retained native target after a transfer.
+    const std::array<std::uint32_t,4> samples{updated,updated,updated,updated};
+    wgpuQueueWriteBuffer(g_queue,g_vram,bp*256u*g_scale*g_scale,samples.data(),g_scale*g_scale*4u);
+    Coverage coverage;
+    coverage.mark(bp*64u,0x00ffffffu);
+    bridge.source_write(coverage);
+    enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    l.fpsm=PSMCT24;l.partial=true;
+    bridge.import_surface(enc,g_queue,g_vram,g_tables,l,refreshed.second,z.second,a.second,before_z.second,&coverage);
+    bridge.record(l,refreshed.first,refreshed.second,z.first,z.second,false);
+    std::vector<std::uint32_t> tables;
+    swizzle_tables(tables);
+    hw::TextureDecoder decoder;
+    if(!decoder.init(g_device,g_vram,g_tables,g_clut,g_scale,tables))
+        throw std::runtime_error("native decoder init failed");
+    std::array<std::uint32_t,60> setup{};
+    setup[12]=bp;setup[13]=1;setup[14]=PSMCT32;setup[15]=1;
+    fmt_words(PSMCT32,bp,1,setup.data()+25);
+    const auto decoded=decoder.decode(enc,setup.data(),hw::texture_import::epoch,bridge.sources());
+    submit(enc);
+    for(const auto &tex:{a,b,refreshed,z,before_z}) {wgpuTextureViewRelease(tex.second);wgpuTextureRelease(tex.first);}
+    for(unsigned x=0;x<2;++x) {
+        std::uint32_t got{};
+        const auto want=x ? later[x] : updated;
+        if(!read_back(decoded->pixels,4,&got,x*4u) || got!=want) {
+            std::fprintf(stderr,"CT32 texel %u: got %#010x, expected %#010x\n",x,got,want);
+            throw std::runtime_error("partial import republished stale alias bits");
+        }
+    }
+}
+
+void fixture_packed_texture_import() {
+    constexpr unsigned base=320*32, mip=base+32;
+    constexpr unsigned data=0xa3019b6eu, smaller=0x87313824u;
+    constexpr unsigned palette_bias=0x9fbc7031u;
+    const auto write=[&](unsigned bp,unsigned value) {
+        const std::array<std::uint32_t,4> samples{value,~value,~value,~value};
+        wgpuQueueWriteBuffer(g_queue,g_vram,bp*256u*g_scale*g_scale,samples.data(),g_scale*g_scale*4u);
+    };
+    write(base,data);write(mip,smaller);write(base+64,0);
+    std::vector<std::uint32_t> tables;
+    swizzle_tables(tables);
+    hw::TextureDecoder decoder;
+    if(!decoder.init(g_device,g_vram,g_tables,g_clut,g_scale,tables))
+        throw std::runtime_error("packed texture decoder init failed");
+    auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    const auto first_pass=compute_passes;
+    const auto decode=[&](unsigned psm,unsigned bp,bool levels=false) {
+        std::array<std::uint32_t,60> s{};
+        s[0]=32768u; // AEM
+        s[12]=bp;s[13]=1;s[14]=psm;s[15]=levels?0x101u:0;
+        s[17]=2; // CSA only for 4-bit index formats
+        s[20]=0x721bu;s[22]=g_clut_slot;
+        if(levels) {s[52]=3;s[53]=mip|(1u<<14);}
+        fmt_words(psm,bp,1,s.data()+25);
+        return decoder.decode(enc,s.data(),hw::texture_import::epoch);
+    };
+    const auto ct32=decode(PSMCT32,base,true), ct24=decode(PSMCT24,base), aem=decode(PSMCT24,base+64);
+    const auto indexed=decode(PSMT8H,base), low=decode(PSMT4HL,base), high=decode(PSMT4HH,base);
+    const auto passes=compute_passes-first_pass;
+    const auto commands=wgpuCommandEncoderFinish(enc,nullptr);
+    wgpuQueueSubmit(g_queue,1,&commands);wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(enc);
+    const auto check=[](WGPUBuffer pixels,unsigned at,std::uint32_t want) {
+        std::uint32_t got{};
+        if(!read_back(pixels,4,&got,at*4u) || got!=want) {
+            std::fprintf(stderr,"native texture texel %u: got %#010x, expected %#010x\n",at,got,want);
+            throw std::runtime_error("packed native texture value changed");
+        }
+    };
+    check(ct32->pixels,0,data);check(ct32->pixels,4,smaller);
+    check(ct24->pixels,0,0x1b019b6eu);check(aem->pixels,0,0);
+    check(indexed->pixels,0,palette_bias+0xa3u*0x10203u);
+    check(low->pixels,0,palette_bias+(32+3)*0x10203u);
+    check(high->pixels,0,palette_bias+(32+10)*0x10203u);
+    std::printf("six packed texture imports used %u compute passes\n",passes);
+    if(passes!=6) throw std::runtime_error("packed texture import performed a separate RGBA conversion pass");
 }
 } // namespace ps2::gs::gpu
 
@@ -234,28 +362,38 @@ void cache_after_native_author(bool async) {
 
 void upload_copy() {
     Mirror mirror;
+    const auto passes_before = compute_passes;
+    const auto uploads_before = g_dispatches[kUpload];
+    const auto reads_before = g_dispatches[kCopyRead], writes_before = g_dispatches[kCopyWrite];
     upload(target, first);
     copy(target, dest);
     upload(target, second);
     download(mirror.bytes.data(), dest, 8);
+    const auto transfer_passes = compute_passes - passes_before;
     mirror.check(dest, first, "local copy must see older upload, not the later overwrite");
     mirror.check_range(dest, 8);
     download(mirror.bytes.data(), target, 8);
     mirror.check(target, second, "source must contain the later upload");
+    need(g_dispatches[kUpload] - uploads_before == 2 && g_dispatches[kCopyRead] - reads_before == 1 &&
+         g_dispatches[kCopyWrite] - writes_before == 1, "ordered transfer dispatches changed");
+    std::printf("four ordered transfer dispatches used %u compute pass(es)\n", transfer_passes);
+    need(transfer_passes == 1, "clean packed-memory transfers should share one compute pass");
 }
 
 void native_copy_upload() {
     Mirror mirror;
-    sprite(ink);
+    constexpr U green_mask = 0x0000ff00;
+    constexpr U drawn = (sentinel & (0xff000000u | green_mask)) | (ink & (0x00ffffffu & ~green_mask));
+    sprite(ink, PSMCT24, green_mask);
     copy(target, dest);
     // Update just one of the two cells in the same native attachment. The
     // sibling and the earlier local copy must still have the render's value.
     upload(target, second, 1);
     download(mirror.bytes.data(), dest, 8);
-    mirror.check(dest, ink, "local copy failed to export earlier native draw");
+    mirror.check(dest, drawn, "local copy missed the dirty native draw or lost masked channels");
     download(mirror.bytes.data(), target, 8);
     equal(mirror.word(target), second, "one-cell host write was lost");
-    equal(mirror.word(target + 4), ink, "one-cell host write damaged sibling");
+    equal(mirror.word(target + 4), drawn, "one-cell host write damaged sibling");
 }
 
 void restore_state() {
@@ -310,6 +448,8 @@ int main(int argc, char **argv) {
         else if (name == "native-copy-upload") native_copy_upload();
         else if (name == "restore") restore_state();
         else if (name == "bridge-plane-order") fixture_bridge_plane_order();
+        else if (name == "partial-alias-import") fixture_partial_alias_import();
+        else if (name == "packed-texture-import") fixture_packed_texture_import();
         else need(false, "unknown case");
         wait_idle();
         std::printf("PASS %s\n", argv[1]);

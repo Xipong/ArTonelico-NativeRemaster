@@ -7,7 +7,7 @@ static void test_callee(ps2::Cpu &c,unsigned unit,unsigned entry) {
     // by the saved GS state. Only the original writer and projection run here.
     const bool flush=(unit==0x8f&&(entry==253||entry==132||entry==239)) ||
                      (unit==0x8b&&entry==123) || (unit==0x11&&entry==69) || (unit==0xe&&entry==163);
-    if(!flush && !((unit==0x27&&entry==157)||(unit==3&&(entry==92||entry==108||entry==175||entry==205))))
+    if(!flush && !((unit==0x27&&(entry==155||entry==157))||(unit==3&&(entry==92||entry==108||entry==175||entry==205))))
         throw std::runtime_error("unexpected original writer callee "+std::to_string(unit)+":"+std::to_string(entry));
     c.pc=c.r[31].w[0];
     if(flush) {
@@ -33,6 +33,8 @@ void dispatch(Cpu&,std::uint32_t,unsigned){throw std::runtime_error("unexpected 
 using namespace ps2;
 // ACTUAL WRITER
 // ACTUAL ORIGINAL WRITER
+// sprite_original
+// sprite_wide
 // ACTUAL EMPTY FLUSHES
 // ACTUAL CACHED SETUP
 
@@ -43,6 +45,10 @@ int main(int argc,char **argv){try{
  file.read(reinterpret_cast<char*>(g_ram+0x4f56e0),20);
  file.read(reinterpret_cast<char*>(g_ram+0x4f4ffc),20);
  file.read(reinterpret_cast<char*>(g_ram+0x992a80),48);check(bool(file));
+ std::array<std::uint8_t,32> sprite_headers;
+ file.read(reinterpret_cast<char*>(sprite_headers.data()),sprite_headers.size());
+ file.read(reinterpret_cast<char*>(g_ram+0x562740),16);
+ file.read(reinterpret_cast<char*>(g_ram+0x561ac0),20);check(bool(file));
  constexpr unsigned display=0x1000000, bank=0x1010000, data=0x1020000, slot=0x1030000, sp=0x1f00000;
  constexpr auto tex0=0x2005800621312fc0ull;
  constexpr unsigned xs[]={34342,35391,34342,35391}, ys[]={32383,32383,34022,34022}, zs[]={3940,3940,3911,3911};
@@ -157,7 +163,7 @@ int main(int argc,char **argv){try{
     g_options.widescreen=true;
     constexpr unsigned texture_row=0xadeae0+2025*320;
     const unsigned destination=ram?bank:kScratchpadBase+8192*bank_index;
-    auto *packet=ram?g_ram+destination:g_spr+destination-kScratchpadBase;
+    auto *packet=ram ? g_ram+destination : g_spr+(destination-kScratchpadBase);
     const unsigned charge=qwc?1u:0u;
     const int delta=left?-8500:4000;
     auto ordinary=[&](int dx) {
@@ -210,6 +216,57 @@ int main(int argc,char **argv){try{
     check(gs::gpu::triangles==reference);
  }
  std::cout<<"PASS production wide Qmap writer retains ordered source triangles in all queue and bank modes\n";
+ // The split 15bcb0→15c000 writer of Viola's two-vertex type-50 cell.
+ // The left case uses the final projected values of a retained stock reject;
+ // the centre reference moves the same sprite, with its state and UVs intact.
+ constexpr auto sprite_tex0=0x20058c0621b11b00ull;
+ constexpr unsigned sprite_handle=0x0a29;
+ for(unsigned bank_index:{0u,1u})for(bool right:{false,true}) {
+    const unsigned dest=kScratchpadBase+bank_index*8192;
+    auto *packet=g_spr+bank_index*8192;
+    const auto run=[&](auto writer,int dx,bool wide,bool vertical=true,bool owner=true,unsigned caller=0x15f79c) {
+        auto c=seed();st32(display,dest);st32(display+4,dest);st32(display+64,bank_index);st32(display+100,0);
+        st32(slot,0x562740);st8(slot+32,0);st16(data+32,sprite_handle);st8(data+35,0);st8(data+40,255);
+        constexpr auto material=0xadeae0+sprite_handle*320;
+        st32(material,0xffffffff);st16(material+16,0);st64(material+32,sprite_tex0);
+        st32(0x58eba8,0);
+        c.r[29].w[0]=sp-192;c.r[16].w[0]=data;c.r[17].w[0]=display+128;c.r[18].w[0]=display;
+        std::memcpy(g_ram+sp-192,sprite_headers.data(),sprite_headers.size());
+        st64(sp-32,slot);st64(sp-24,0);st64(sp-16,0);st64(sp-8,caller);
+        st128(sp-64,Reg128{});
+        for(unsigned i=0;i<2;++i){
+            st32(sp-96+i*16,unsigned((i?25966:22350)+dx));st32(sp-92+i*16,i?29693:26397);
+            st32(sp-88+i*16,i?1832:1890);
+            st32(sp-128+i*16,i?4096:2288);st32(sp-124+i*16,i?1648:0);
+        }
+        c.r[11].d[0]=25966+dx>=1728*16;c.r[10].d[0]=22350+dx<(1728+640)*16;
+        c.r[9].d[0]=vertical;c.r[8].d[0]=1;
+        g_options.widescreen=wide;gs::authored_scene::wide_geometry_owner.store(owner);
+        std::memset(packet,0x75,8192);
+        writer(c,1,0);
+        check(c.pc==caller && c.r[29].w[0]==sp);
+        return ld32(display)-dest;
+    };
+    constexpr int center=6300;
+    const int side=right?16000:0;
+    check(run(sprite_original,center,false)==112 && ld32(display+48)==7);
+    std::array<std::uint8_t,112> expected;
+    std::memcpy(expected.data(),packet,expected.size());
+    check(run(sprite_wide,center,true)==112 && std::memcmp(packet,expected.data(),expected.size())==0);
+    check(run(sprite_original,side,false)==0 && !ld32(display+48));
+    check(run(sprite_wide,side,true)==112 && ld32(display+48)==7);
+    gs::gpu::triangles.clear();gs::g_state.prmodecont=1;
+    gif::render(3,packet,7);
+    check(gs::gpu::triangles.size()==1);
+    const auto &rect=gs::gpu::triangles.front();
+    check(rect[0][0]==unsigned(22350+side) && rect[1][0]==unsigned(25966+side));
+    check(rect[0][1]==26397 && rect[1][1]==29693 && rect[0][2]==1890 && rect[1][2]==1832);
+    check(rect[0][3]==2288 && rect[1][3]==4096 && rect[0][4]==0 && rect[1][4]==1648);
+    check(run(sprite_wide,side,false)==0 && run(sprite_wide,side,true,false)==0 &&
+          run(sprite_wide,side,true,true,false)==0 && run(sprite_wide,side,true,true,true,0x15f7b0)==0);
+    check(run(sprite_wide,right?19000:-100,true)==0);
+ }
+ std::cout<<"PASS retail two-vertex Qmap sprite emits ordered GIF in the native side aperture\n";
  // Compare original and production alternate empty flush continuations.
  using Flush=void(*)(Cpu &,unsigned,unsigned);
  const std::array<Flush,2> stock_flushes{flush_original_0,flush_original_1};

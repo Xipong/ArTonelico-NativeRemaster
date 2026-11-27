@@ -358,6 +358,29 @@ def battle_burst_original(current):
     return raw
 
 
+def q38_step_call(step):
+    return f'    {SESSION}.observe_q38(c, ps2::at1_widescreen::Patch::Q38Step::{step});\n'
+
+
+def q38_sprite_original(source):
+    """Authentication only: recover the exact 0017 predecessor of Q38 observations."""
+    owner = 'unit_0017.cpp'
+    if sha(source.encode()) == Q38_UNIT_PINS[owner]:
+        return source
+    if not source.startswith(INCLUDE):
+        raise ValueError('Q38 sprite include drift')
+    original = source[len(INCLUDE):]
+    for pc, step in Q38_STEPS[owner]:
+        label = f'L_{pc:08X}:\n'
+        expected = label + q38_step_call(step)
+        if original.count(expected) != 1 or original.count(q38_step_call(step)) != 1:
+            raise ValueError('Q38 sprite observation drift: ' + label)
+        original = original.replace(expected, label, 1)
+    if sha(original.encode()) != Q38_UNIT_PINS[owner]:
+        raise ValueError('Q38 sprite complete AOT drift')
+    return original
+
+
 def q38_transform(files):
     """Bind native field owners and retain the kind0 projection observations."""
     transformed, hooks = {}, {}
@@ -377,7 +400,7 @@ def q38_transform(files):
                 if body.count(divide) != 1:
                     raise ValueError('Q38 original W divide drift')
                 at += body.index(divide)
-            emit = f'    {SESSION}.observe_q38(c, ps2::at1_widescreen::Patch::Q38Step::{step});\n'
+            emit = q38_step_call(step)
             source = source[:at] + emit + source[at:]
             hooks[f'{pc:08X}'] = {'unit': owner, 'kind': 'read-only Q38 source ' + step,
                                   'original_instructions_preserved': True}

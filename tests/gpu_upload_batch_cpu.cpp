@@ -1193,7 +1193,7 @@ void repeat_pending_work() {
           word(g_blit_params, 7) == ps2::native_video::presentation_options(look, g_render_percent != 0),
           "live target/host look did not invalidate the identical-blit certificate");
 }
-void scene_post(bool chunk = false) {
+void scene_post(bool chunk = false, bool trace = false) {
     g_pc_scene = true;
     constexpr auto before_pixel = 0x32547698u, after_pixel = 0x76543210u;
     const auto image = state(PSMCT32, 128, 1, 0, 0, 1, 1);
@@ -1222,6 +1222,7 @@ void scene_post(bool chunk = false) {
         const bool worker = posting && (!chunk || submits != 0);
         check((std::this_thread::get_id() != owner) == worker, "mixed scene used the wrong submit owner");
         check(scene_closed == worker, "native scene recording lifetime crossed handoff");
+        if (trace) std::this_thread::sleep_for(std::chrono::milliseconds(4));
     };
     submit(); post::drain();
     check(scene_closed && scene_draws == 1 && uploads == 2 && submits == (chunk ? 2 : 1),
@@ -1333,6 +1334,7 @@ void scene_submitted() {
     fake::scene_ops.clear();
     fake::scene_cursor = 0;
 }
+bool has_dirty_surfaces() { return false; } // This fixture doesn't produce native color/depth planes.
 void export_dirty_surfaces(WGPUCommandEncoder enc) {
     fake::check(!enc->compute_open, "native memory export was encoded inside a transfer pass");
 }
@@ -1557,6 +1559,7 @@ int main(int argc, char **argv) {
         else if (test == "repeat-pending-work") fake::repeat_pending_work();
         else if (test == "scene-post") fake::scene_post();
         else if (test == "scene-chunk") fake::scene_post(true);
+        else if (test == "scene-chunk-trace") fake::scene_post(true, true);
         else if (test == "live-trace") {
             fake::finish_hook = [] { std::this_thread::sleep_for(std::chrono::milliseconds(4)); };
             fake::feed(fake::state(ps2::gs::PSMCT32, 128, 1, 0, 0, 1, 1), fake::bytes(4, 1));

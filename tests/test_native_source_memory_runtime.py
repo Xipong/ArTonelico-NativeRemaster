@@ -76,14 +76,16 @@ def native_runtime(tmp_path_factory):
     with ThreadPoolExecutor(4) as pool:
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'source-memory-runtime'
-    subprocess.run([cxx, *objects, '-Wl,--gc-sections', '-pthread', lib, '-Wl,-rpath,' + str(lib.parent), '-o', binary],
+    subprocess.run([cxx, *objects, '-Wl,--gc-sections', '-Wl,--wrap=wgpuCommandEncoderBeginComputePass',
+                    '-pthread', lib, '-Wl,-rpath,' + str(lib.parent), '-o', binary],
                    check=True, timeout=90)
     return binary
 
 
 @pytest.mark.parametrize('scale', (1, 2))
 @pytest.mark.parametrize('case', ('sync', 'async', 'authored-sync', 'authored-async',
-                                 'upload-copy', 'native-copy-upload', 'restore', 'bridge-plane-order'))
+                                 'upload-copy', 'native-copy-upload', 'restore', 'bridge-plane-order',
+                                 'packed-texture-import', 'partial-alias-import'))
 def test_public_source_memory(native_runtime, tmp_path, scale, case):
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)

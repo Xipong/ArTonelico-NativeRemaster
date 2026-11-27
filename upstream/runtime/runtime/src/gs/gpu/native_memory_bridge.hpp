@@ -386,6 +386,11 @@ fn import_surface(@builtin(global_invocation_id) id:vec3<u32>) {
     void record(Layout layout,WGPUTexture color,WGPUTextureView color_view,
                 WGPUTexture depth,WGPUTextureView depth_view,bool written=true) {
         if(!layout.valid() || !color || !color_view || !depth || !depth_view) return;
+        // A masked refresh updates the render attachment, not packed-memory
+        // ownership. source_write() already made the transferred bits come
+        // from packed memory. Promoting the refreshed view would let its
+        // untouched lanes shadow a newer aliased native plane.
+        if(!written && layout.partial) return;
         auto &s=surfaces_[layout.key()];
         if(s.color!=color || s.depth!=depth) {
             s.release();s.color=color;s.color_view=color_view;s.depth=depth;s.depth_view=depth_view;
@@ -414,6 +419,11 @@ fn import_surface(@builtin(global_invocation_id) id:vec3<u32>) {
         std::erase_if(surfaces_,[](const auto &entry){return !entry.second.layout.color && !entry.second.layout.depth;});
     }
     bool empty() const noexcept {return surfaces_.empty();}
+    bool has_dirty_planes() const noexcept {
+        return std::any_of(surfaces_.begin(),surfaces_.end(),[](const auto &entry) {
+            return entry.second.color_dirty || entry.second.depth_dirty;
+        });
+    }
     void forget_sources() {surfaces_.clear();}
     std::uint64_t retained_bytes() const {
         std::unordered_set<WGPUTexture> unique;

@@ -44,7 +44,7 @@ bool g_memlog = false;
 // Retained redraws query the hardware owner even with the PC scene off.
 // The fixture only supplies sealed pictures; it queues no native scene work.
 bool scene_pending() { return false; }
-void scene_reset() {} // no native scene state in this presentation-only fixture
+void scene_reset(bool) {} // no native scene state in this presentation-only fixture
 void scene_submitted() { std::abort(); }
 void memlog_report(void *, void *, std::uint64_t) { std::abort(); }
 }
@@ -368,15 +368,15 @@ int main(int argc, char **argv) {
             check(g_picture.blit[4] == i && fake::display_calls == count + 1 && g_have_previous,
                   "field scanout blended a skipped scratch field or failed to weave a valid next field");
         }
-        // Diagnostic capture/replay retains the original dispatch even if the
-        // same source is also presented through the native progressive image.
-        g_bench.configured = fake::scene_promoted = true;
-        const auto diagnostic_count = fake::display_calls;
-        check(present(src,1050,0), "diagnostic native scene not handled");
+        // Progressive native scanout must not inherit the old interlaced
+        // scratch history or issue another packed-memory display dispatch.
+        fake::scene_promoted = true;
+        const auto progressive_count = fake::display_calls;
+        check(present(src,1050,0), "native progressive scene not handled");
         post::drain();fake::expect_ack(++expected,1050,true);
-        check(fake::display_calls == diagnostic_count + 1 && !g_have_previous,
-              "diagnostic scene lost its original GS display record");
-        g_bench.configured = fake::scene_promoted = false;
+        check(fake::display_calls == progressive_count && !g_have_previous,
+              "native progressive scene issued packed display or retained field history");
+        fake::scene_promoted = false;
         ui::publish_display({1280,720,1280,720,10});
         check(!ui::presented(900,9,77),"viewport change retained native proof");
         g_surface = nullptr;
