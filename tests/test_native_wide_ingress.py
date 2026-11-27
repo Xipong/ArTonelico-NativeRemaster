@@ -14,6 +14,7 @@ def test_side_geometry_survives_a_narrow_working_target(tmp_path):
     admit = draw[draw.index("bool scene_unclipped_visible("):draw.index("static std::array<std::uint32_t,5> fringe_target_of(")]
     source = tmp_path / "wide-ingress.cpp"
     source.write_text(r'''
+#include "at1_camera_projection.hpp"
 #include "at1_scene_visibility.hpp"
 #include <algorithm>
 #include <bit>
@@ -27,6 +28,7 @@ namespace live {
 struct WorkingTarget {
     std::uint32_t width,height,logical_w,logical_h;
     bool widescreen;
+    float x_scale = 1.f;
     bool on = true;
 } SC;
 ''' + chart + project + scissor + r'''
@@ -36,8 +38,8 @@ float f(std::uint32_t u) { return std::bit_cast<float>(u); }
 void witness() {
     using namespace live;
     const auto bits=[](float v) { return std::bit_cast<std::uint32_t>(v); };
-    scene_output={2560,1440,640,448,true};
-    SC={2560,1440,640,448,true};
+    scene_output={2560,1440,640,448,true,.75f};
+    SC={2560,1440,640,448,true,.75f};
     std::uint32_t s[40]{}, triangle[28]{}, sprite[28]{};
     s[2]=10; s[3]=1; s[10]=639u<<16; s[11]=447u<<16;
     triangle[4]=bits(-96); triangle[6]=bits(-64); triangle[8]=bits(-96);
@@ -62,6 +64,13 @@ void witness() {
     rejected(triangle,"outside native aperture");
     sprite[4]=bits(747);
     rejected(sprite,"outside native aperture");
+    // The same records are inside a wider drawable's chart, even while the
+    // offscreen attachment remains classic. The exact new edge is exclusive.
+    scene_output.x_scale=.625f;
+    assert(scene_unclipped_visible(s,triangle,0,&reason));
+    assert(scene_unclipped_visible(s,sprite,0,&reason));
+    sprite[4]=bits(832);
+    rejected(sprite,"outside native aperture");
     sprite[4]=bits(704);
     s[10]=1u | (638u<<16);
     rejected(sprite,"non-full horizontal scissor");
@@ -75,8 +84,11 @@ void witness() {
     s[3]=2;
     rejected(sprite,"target layout");
     s[3]=1;
-    scene_output.widescreen=false;
-    SC={2560,1440,640,448,true}; // stale wide target cannot override 4:3
+    scene_output.x_scale=1.f;
+    SC={2560,1440,640,448,true,.75f}; // stale wide target cannot override 4:3
+    rejected(sprite,"no wide extent");
+    scene_output.x_scale=.625f;
+    scene_output.widescreen=false; // projection cannot grant source authority
     rejected(sprite,"no wide extent");
 }
 }

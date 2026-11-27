@@ -787,7 +787,7 @@ std::string source_json(const Plan &p, const CheckedSource &s) {
 }
 std::string plan_json(const Plan &p, const CheckedSource &s) {
     std::string out = "{\"ok\":true,\"launched\":false," + source_json(p, s) + ",\"profile\":" + json(p.profile) +
-        ",\"renderer\":" + json(std::string("native")) + ",\"language\":" + json(p.language) + ",\"aspect\":" + json(std::string(p.widescreen ? "16:9 source-bound projection core (experimental)" : "4:3 (bars; original geometry)")) + ",\"cwd\":" + json(p.data) + ",\"user_data\":" + json(p.data) + ",\"command_line\":" + json(p.command) + ",\"argv\":[";
+        ",\"renderer\":" + json(std::string("native")) + ",\"language\":" + json(p.language) + ",\"aspect\":" + json(std::string(p.widescreen ? "auto (follows drawable)" : "4:3 (bars; original geometry)")) + ",\"cwd\":" + json(p.data) + ",\"user_data\":" + json(p.data) + ",\"command_line\":" + json(p.command) + ",\"argv\":[";
     bool first = true;
     for (auto &a : p.args) { if (!first) out += ','; first = false; out += json(a); }
     out += "],\"interpolation_hz\":" + std::to_string(p.interpolation_hz) + ",\"environment\":{"; first = true;
@@ -990,7 +990,7 @@ const char *help = "ArTonelico (Windows x64 native player)\n"
     "--profile auto|desktop-fhd|desktop-qhd|desktop-4k|steam-deck|custom\n"
     "--no-hd : use original artwork for this run, overriding optional walls and INI textures; Russian bitmap UI stays enabled\n"
     "--no-limit : remove the overall speed limiter for this run; may accelerate gameplay/audio, NOT visual-only FPS interpolation\n"
-    "--widescreen 0|1 (source-bound projection core, experimental) --skip-opening 0|1 (title opening only)\n"
+    "--widescreen 0|1 (original 4:3 or follow drawable) --skip-opening 0|1 (title opening only)\n"
     "--width 1..2147483647 --height 1..2147483647 (custom only) --fullscreen 0|1\n"
     "--render-percent 50|75|100|125|150|200 (default 100; exact output raster)\n"
     "--present-mode auto|fifo|mailbox|immediate|relaxed --frame-latency 0..8 (0=auto); native only\n"

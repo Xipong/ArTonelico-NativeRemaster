@@ -48,7 +48,7 @@ class NativeTextureOverlay {
         const std::array<std::uint32_t,16> values{
             plane.depth ? l.zbp : l.fbp,l.fbw,format,half ? 64u : 32u,
             l.logical_w,l.logical_h,l.width,l.height,
-            std::uint32_t(l.widescreen),std::uint32_t(plane.depth),type*4096u,std::uint32_t(palette),
+            l.x_projection,std::uint32_t(plane.depth),type*4096u,std::uint32_t(palette),
             l.scale,0u,0u,0u};
         const auto excluded=plane.excluded ? plane.excluded->buffer(device_,queue_) : empty_;
         const std::array<WGPUBuffer,9> buffers{nullptr,levels,forward_,inverse_,raw,nullptr,nullptr,nullptr,excluded};
@@ -187,7 +187,11 @@ fn native_raw(cell:vec2<u32>)->u32 {
     // Aliased views use the source grid's first sample, matching source
     // upload semantics. Compatible views sample native charts directly.
     var position=vec2<f32>(cell)+vec2<f32>(0.5/f32(max(p(12u),1u)));
-    if(p(8u)!=0u) {position.x=0.75*position.x+0.125*logical.x;}
+    let projection=p(8u);
+    if(projection!=0u) {
+        let xs=select(bitcast<f32>(projection),0.75,projection==1u);
+        position.x=xs*position.x+0.5*(1.0-xs)*logical.x;
+    }
     let extent=vec2<u32>(p(6u),p(7u));
     let pixel=vec2<i32>(min(vec2<u32>(position*vec2<f32>(extent)/logical),extent-vec2<u32>(1u)));
     if(p(9u)!=0u) {return textureLoad(native_depth,pixel,0).r;}

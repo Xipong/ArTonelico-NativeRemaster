@@ -11,6 +11,7 @@ namespace ps2::gs::gpu::hw::scene_bank_copy {
 struct Chart {
     std::uint32_t logical_w{}, logical_h{}, raster_w{}, raster_h{};
     bool widescreen{};
+    float x_scale = widescreen ? 0.75f : 1.0f;
     bool operator==(const Chart &) const = default;
 };
 struct Source {

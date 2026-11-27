@@ -157,10 +157,16 @@ int main() {
     // so use that hit map and actual fit, not the requested widescreen map.
     for(const auto d:{displays[2],displays[3]}) {
         CoordinatedPage h(d,true);
+        at1::camera::publish_x_scale(.8f); // non-binary scale is not exactly reversible in fixed96
         const auto wide=h.submit();assert(h.ack(wide));h.drain();
         const auto old_click=h.click_row(wide,0);
         const auto p=h.submit();assert(p.bounds==wide.bounds);
-        assert(h.ack(p,true,false));h.drain();assert(h.keys());
+        assert(p.bounds[0][0]!=222*page::pointer_units);
+        assert(h.ack(p,true,false));
+        at1::camera::publish_x_scale(.5f); // a newer source chart before fallback ACK is processed
+        h.drain();assert(h.keys());
+        constexpr auto units=page::pointer_units;
+        assert((page::pointer_shown.bounds[0]==std::array{222*units,79*units,544*units,105*units}));
         for(unsigned i=0;i<2;++i) {
             const auto widget=h.f.widget(page::arrow_slot+i);
             const int x=179+page::read<std::uint16_t>(widget+4);
@@ -171,6 +177,7 @@ int main() {
         }
         assert(!h.bridge.submit(old_click,ps2::pc_frame));
         h.activate(p,0,page::Command::resolution,CoordinatedPage::Space::source_classic);
+        at1::camera::publish_x_scale(.75f);
     }
     // Unproved submissions and unexpected fallback from a classic layout do
     // not grant a pointer. A successful source ACK can still admit the keys.

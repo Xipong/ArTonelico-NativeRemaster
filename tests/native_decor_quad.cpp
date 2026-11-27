@@ -1,5 +1,6 @@
 #include "ps2/generated.hpp"
 #include "at1_widescreen.hpp"
+#include "at1_scene_lists.hpp"
 #include "at1_effect_graph_cut.hpp"
 #include "at1_backdrop.hpp"
 #include "gs/gif.hpp"
@@ -48,9 +49,7 @@ std::uint64_t frame_count() { return 0; }
 std::uint64_t scheduled_at(int) { unexpected(); }
 void schedule(int,std::uint64_t,std::function<void()>) { unexpected(); }
 void breakpoint(Cpu&,std::uint32_t) { unexpected(); }
-void dispatch(Cpu &c,std::uint32_t,std::uint32_t) {
-    std::cerr<<"unexpected generated dispatch "<<std::hex<<c.pc<<'\n';unexpected();
-}
+void bad_entry(Cpu&,std::uint32_t) { unexpected(); }
 }
 namespace ps2::hw { void intc_raise(unsigned) { unexpected(); } }
 namespace ps2::vu { unsigned g_trace_vu1_pc; void trace_dump(const char *) { unexpected(); } }
@@ -64,6 +63,7 @@ constexpr unsigned clip_x=639u<<16, clip_y=447u<<16;
 constexpr std::uint64_t tex0=0x7755;
 struct Triangle { std::array<gs::Vertex,3> v; bool classic, scene; };
 std::vector<Triangle> triangles;
+float output_x_scale=.75f;
 void check(bool result, const char *msg) { if (!result) throw std::runtime_error(msg); }
 unsigned bits(float v) { return std::bit_cast<unsigned>(v); }
 Reg128 vec(float x,float y,float z,float w) { Reg128 r{};r.w[0]=bits(x);r.w[1]=bits(y);r.w[2]=bits(z);r.w[3]=bits(w);return r; }
@@ -81,12 +81,12 @@ void draw(const State &s,const Vertex *v,int count) {
     std::uint32_t rec[28]{};int box[4]{};
     check(prim_setup::triangle(rec,box,v,1728*16,1824*16,1,clip_x,clip_y,false,false), "nondegenerate projected triangle");
     std::uint32_t setup[12]{};setup[2]=10;setup[3]=1;setup[10]=clip_x;setup[11]=clip_y;
-    auto &view=scene_witness::live::SC;
-    view={true,true,1920,1080,640,448};
+    auto &view=scene_witness::live::scene_output;
+    view={1920,1080,640,448,true,output_x_scale};
     const bool wide=scene_witness::scene_unclipped_visible(setup,rec,0,nullptr);
-    view.widescreen=false;
+    view.x_scale=1.f;
     check(!scene_witness::scene_unclipped_visible(setup,rec,0,nullptr),"native SC off in 4:3 fallback");
-    view.widescreen=true;
+    view.x_scale=0.625f;
     setup[10]|=1;
     check(!scene_witness::scene_unclipped_visible(setup,rec,0,nullptr),"explicit scissor ownership retained");
     triangles.push_back({{v[0],v[1],v[2]},box[0]<=box[2] && box[1]<=box[3],wide});
@@ -164,6 +164,16 @@ void resolve_material(Cpu &c,unsigned entry) {
     c.pc=c.r[31].w[0];
 }
 #include "native_decor_aot.inc"
+}
+
+void ps2::dispatch(Cpu &c,std::uint32_t,std::uint32_t depth) {
+    // The native decor list dispatches to the same original per-item setup
+    // in both legs. The fixture switches only the original vs. hooked writer.
+    if (c.pc==at1_scene_lists::decor.callback) {
+        gen::unit_0016(c,gen::decor_callback_entry,depth);
+        return;
+    }
+    std::cerr<<"unexpected generated dispatch "<<std::hex<<c.pc<<'\n';unexpected();
 }
 
 namespace {
@@ -321,6 +331,16 @@ int main(int argc,char **argv) {
           "padded culling keeps the real packet without widening raster visibility");
     check(run({left},{.shift=margin_shift-16.f}).packet.empty(),
           "a quad beyond the bounded apron remains culled");
+    ::at1::camera::publish_x_scale(.5f);
+    output_x_scale=.5f;
+    const auto expanded=run({left},{.shift=margin_shift-16.f});
+    check(expanded.draws.size()==2 && std::all_of(expanded.draws.begin(),expanded.draws.end(),
+          [](const Triangle &t){return !t.classic && t.scene;}),
+          "the same authenticated fan reaches both the expanded producer and the wider visible chart");
+    ::at1::camera::publish_x_scale(1.f);
+    check(run({left}).packet.empty(),"identity chart retains the source cull in an authenticated frame");
+    ::at1::camera::publish_x_scale(.75f);
+    output_x_scale=.75f;
     check(run({left},{.source_result=0}).packet==run({left}).packet &&
           run({center},{.source_result=-1}).packet==run({center}).packet,
           "completed native aperture does not depend on either legacy return");

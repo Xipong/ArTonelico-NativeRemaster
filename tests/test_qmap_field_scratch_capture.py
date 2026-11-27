@@ -242,6 +242,21 @@ int main() {
         put(row,std::uint16_t(handle));put(s.data+64,std::uint16_t(handle));
         assert(at1_qmap_atlas::visibility(s.cpu,true)==Decision::visible);
     }
+    // The same authenticated source candidate at x=-160 or x=800 is
+    // outside 16:9, inside 8:3, and stock-owned on the identity chart.
+    for (bool left : {false,true}) {
+        Owner s(50,0x1b,128,left);
+        for (unsigned i=0;i<4;++i) put(s.sp+160+16*i,s.x_origin+(left?-176:800)*16+(i&1)*256);
+        assert(at1_qmap_atlas::visibility(s.cpu,true)==Decision::outside);
+        ::at1::camera::publish_x_scale(.5f);
+        assert(at1_qmap_atlas::visibility(s.cpu,true)==Decision::visible);
+        put(s.sp+172,0u); // invalid W still belongs to stock
+        assert(at1_qmap_atlas::visibility(s.cpu,true)==Decision::unavailable);
+        put(s.sp+172,1u);
+        ::at1::camera::publish_x_scale(1.f);
+        assert(at1_qmap_atlas::visibility(s.cpu,true)==Decision::unavailable);
+        ::at1::camera::publish_x_scale(.75f);
+    }
     gs::authored_scene::wide_geometry_owner.store(false);
     Owner disabled(50,0x1b,128,true);
     assert(at1_qmap_atlas::visibility(disabled.cpu,true)==Decision::unavailable);

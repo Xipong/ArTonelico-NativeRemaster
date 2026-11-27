@@ -116,7 +116,11 @@ inline void project_model(Cpu &c,unsigned pc,unsigned depth) {
     }
     if(pc!=0x14f574) { bad_entry(c,pc); return; }
 
-    const bool wide=at1_widescreen::session().native_ui_active();
+    const auto x_scale=::at1::camera::active_x_scale();
+    // The open, authenticated source frame enables the override. Its shape
+    // comes from the configured chart; identity keeps the original tests.
+    const bool use_apron=x_scale!=::at1::camera::classic_x_scale &&
+                         at1_widescreen::session().native_ui_active();
     const auto sp=c.r[29].w[0],object=c.r[17].w[0];
     while(c.r[13].w[0]<8) {
         const auto vertex=sp+16*c.r[13].w[0];
@@ -135,8 +139,8 @@ inline void project_model(Cpu &c,unsigned pc,unsigned depth) {
         st128(vertex&~15u,c.vu0.vf[6]);
         const auto x=c.vu0.vf[6].sw[0],y=c.vu0.vf[6].sw[1];
         const auto custom=ld32(object+304);
-        const bool point_inside=wide ? at1_scene_visibility::overlaps_apron(x,x,y,y)
-                                     : (cfc2(c,16)&192u)==0;
+        const bool point_inside=use_apron ? at1_scene_visibility::overlaps_apron(x,x,y,y,x_scale)
+                                          : (cfc2(c,16)&192u)==0;
         c.budget-=32;
         if(point_inside) {
             c.budget-=3;
@@ -181,7 +185,7 @@ inline void project_model(Cpu &c,unsigned pc,unsigned depth) {
     st128(sp+128,lo); st128(sp+144,hi);
     c.budget-=104;
     bool visible;
-    if(wide) visible=at1_scene_visibility::overlaps_apron(lo.sw[0],hi.sw[0],lo.sw[1],hi.sw[1]);
+    if(use_apron) visible=at1_scene_visibility::overlaps_apron(lo.sw[0],hi.sw[0],lo.sw[1],hi.sw[1],x_scale);
     else {
         visible=true;
         for(unsigned lane=0;lane<2;++lane)
@@ -936,7 +940,7 @@ inline void clip_current(Cpu &c) {
     ld128((c.r[23].w[0]+16*in)&~15u,c.r[6]);st128((ld32(sp+68)+16*out)&~15u,c.r[6]);
     set32(c.r[22],out+1);c.budget-=12;
 }
-inline void clip_normal(Cpu &c,unsigned mode,unsigned plane,unsigned normal) {
+inline void clip_normal(Cpu &c,unsigned mode,unsigned plane,unsigned normal,unsigned parent_sp) {
     Reg128 n;ld128(normal&~15u,n);
     const auto xyz=[](const Reg128 &v) {
         return std::array<double,3>{std::bit_cast<float>(v.w[0]),std::bit_cast<float>(v.w[1]),std::bit_cast<float>(v.w[2])};
@@ -944,7 +948,8 @@ inline void clip_normal(Cpu &c,unsigned mode,unsigned plane,unsigned normal) {
     std::array<double,3> result;
     if((mode&1u) && plane<2) {
         Reg128 opposite;ld128((plane ? normal-16 : normal+16)&~15u,opposite);
-        result=at1_widescreen::scene_cull::widened_normal(xyz(n),xyz(opposite));
+        const auto x_scale=std::bit_cast<float>(ld32(parent_sp+844));
+        result=at1_widescreen::scene_cull::widened_normal(xyz(n),xyz(opposite),x_scale);
     } else if((mode&2u) && plane==3) {
         Reg128 near;ld128((normal-16)&~15u,near);
         result=at1_widescreen::scene_cull::widened_bottom_normal(xyz(n),xyz(near));
@@ -974,7 +979,7 @@ inline void clip_field_plane(Cpu &c,unsigned pc,unsigned /*depth*/) {
         set32(c.r[16],c.r[9].w[0]+16*c.r[8].w[0]-16);
         set32(c.r[17],c.r[10].w[0]+16*c.r[8].w[0]-16);
         c.r[20].d[0]=c.r[22].d[0]=0;
-        detail::clip_normal(c,mode,plane,normal);c.budget-=27;
+        detail::clip_normal(c,mode,plane,normal,parent_sp);c.budget-=27;
         if(c.r[30].sd[0]<=0) {pc=0x158b20;continue;}
         if(c.r[30].w[0]>10) throw std::runtime_error("Native field polygon has invalid source vertex count");
         c.budget-=1;pc=0x1588bc;continue;
@@ -1070,12 +1075,17 @@ inline void render_field_polygon(Cpu &c,unsigned pc,unsigned depth) {
         if(c.r[16].sd[0]<c.r[13].sd[0]) {if(detail::pause(c,0x1579e4)) return;continue;}
         pc=0x157a30;continue;
     }
-    case 0x157a30:
+    case 0x157a30: {
         set32(c.r[18],c.r[29].w[0]+32);set32(c.r[19],c.r[29].w[0]+192);
         set32(c.r[17],c.r[29].w[0]+352);set32(c.r[23],c.r[29].w[0]+512);
         c.r[20].sd[0]=static_cast<std::int8_t>(ld8(c.r[22].w[0]+336));c.r[16].d[0]=0;
-        st32(c.r[29].w[0]+840,at1_widescreen::session().scene_clip_aperture(c));
+        const auto x_scale=::at1::camera::active_x_scale();
+        const auto aperture=at1_widescreen::session().scene_clip_aperture(c,x_scale);
+        st32(c.r[29].w[0]+840,aperture);
+        // Retain the same chart for both side planes across budget preemption.
+        if(aperture&1u) st32(c.r[29].w[0]+844,std::bit_cast<std::uint32_t>(x_scale));
         c.budget-=6;pc=0x157a48;continue;
+    }
     case 0x157a48:
         set32(c.r[6],ld32(c.r[29].w[0]+832)+16*c.r[16].w[0]);set32(c.r[7],c.r[30].w[0]+16*c.r[16].w[0]);
         c.r[4].d[0]=c.r[19].d[0];c.r[5].d[0]=c.r[23].d[0];c.r[8].d[0]=c.r[20].d[0];

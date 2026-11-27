@@ -76,7 +76,7 @@ int main() {
     view.audio=true;view.audio_mode=1;view.audio_background=1;view.audio_output_default=false;
     view.next_widescreen=true;view.aspect_pending=true;view.render_percent=150;
     const auto display=model::build(view,1);
-    assert(display.rows[0]=="  Aspect: 16:9 (partial) *");
+    assert(display.rows[0]=="  Aspect: Match window *");
     assert(display.rows[1]=="> Render: 150% (SS target)" && display.note=="Larger image, scaled down");
     auto low_render = view;
     low_render.render_percent = 75;
@@ -91,7 +91,7 @@ int main() {
     const auto language=model::build(view,3);
     assert(language.rows[3]=="> Language: Russian opening *" && language.note=="Language: next launch");
     assert(model::russian_line(4,language.rows[3],ru) && ru==U"> Язык: русский пролог *");
-    assert(model::russian_line(1,display.rows[0],ru) && ru==U"  Формат: 16:9 (частично) *");
+    assert(model::russian_line(1,display.rows[0],ru) && ru==U"  Формат: по окну *");
     assert(model::russian_line(2,display.rows[1],ru) && ru==U"> Рендер: 150% (суперсэмпл.)");
     view.save_for_restart=true;page=model::build(view,5);
     assert(page.rows[5]=="> Save for restart" && page.note=="Applies on next launch");

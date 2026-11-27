@@ -1,11 +1,13 @@
 #pragma once
 // Window-native layout uses a 1080-high, aspect-responsive logical canvas.
 // Original GS geometry is confined to the explicit source adapter below.
+#include "at1_camera_projection.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <optional>
+#include <type_traits>
 
 namespace at1::ui_coordinates {
 inline constexpr double reference_height = 1080.0;
@@ -199,16 +201,28 @@ inline bool contains(Rect r, Point p) noexcept {
     return p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
 }
 enum class Anchor : int { center = width / 2, right = width };
-// x' = anchor + 3/4 * (x-anchor). Units are selected by the consumer:
-// logical pixels, quarter-pixels for UI bounds, or 12.4 for original GS stores.
-constexpr std::int64_t wide_numerator(std::int64_t x, std::int64_t anchor) noexcept {
-    return 3 * x + anchor;
+// Retain the legacy constexpr helpers for source fixtures; live authoring
+// uses the configured chart (or a supplied chart for queued rendering).
+constexpr float source_x_scale() noexcept {
+    return std::is_constant_evaluated() ? camera::wide_x_scale : camera::active_x_scale();
 }
-constexpr double wide_x(double x, Anchor anchor = Anchor::center) noexcept {
-    return (3.0 * x + int(anchor)) / 4.0;
+constexpr std::int64_t floor_fixed(double x) noexcept {
+    const auto truncated=static_cast<std::int64_t>(x);
+    return truncated-(double(truncated)>x);
 }
-constexpr double original_x(double x, Anchor anchor = Anchor::center) noexcept {
-    return (4.0 * x - int(anchor)) / 3.0;
+// The legacy pointer maps use quarter units of their input lattice (fixed64
+// or fixed96). Quantize the mapped endpoint only at that transport boundary.
+constexpr std::int64_t wide_numerator(std::int64_t x, std::int64_t anchor,
+                                      float x_scale = source_x_scale()) noexcept {
+    return floor_fixed(camera::project_x(4.0*x,8.0*anchor,x_scale));
+}
+constexpr double wide_x(double x, Anchor anchor = Anchor::center,
+                        float x_scale = source_x_scale()) noexcept {
+    return camera::project_x(x,2.0*int(anchor),x_scale);
+}
+constexpr double original_x(double x, Anchor anchor = Anchor::center,
+                            float x_scale = source_x_scale()) noexcept {
+    return camera::unproject_x(x,2.0*int(anchor),x_scale);
 }
 constexpr std::int64_t floor_div(std::int64_t value, std::int64_t divisor) noexcept {
     const auto quotient = value / divisor, remainder = value % divisor;
@@ -220,22 +234,24 @@ constexpr std::int64_t ceil_div(std::int64_t value, std::int64_t divisor) noexce
 }
 // Quantize only an actual raster/store boundary, never a layout intermediate.
 constexpr int wide_floor(int x, Anchor anchor = Anchor::center) noexcept {
-    return int(floor_div(wide_numerator(x, int(anchor)), 4));
+    return int(floor_fixed(wide_x(x,anchor)));
 }
 constexpr int wide_ceil(int x, Anchor anchor = Anchor::center) noexcept {
-    return int(ceil_div(wide_numerator(x, int(anchor)), 4));
+    return int(-floor_fixed(-wide_x(x,anchor)));
 }
-constexpr std::uint64_t wide_gs_xyz(std::uint64_t xyz, Anchor anchor = Anchor::center) noexcept {
+constexpr std::uint64_t wide_gs_xyz(std::uint64_t xyz, Anchor anchor = Anchor::center,
+                                    float x_scale = source_x_scale()) noexcept {
     const auto x = xyz & 0xffffu;
-    const auto origin = (gs_origin_x + int(anchor)) * gs_units;
+    const auto pivot = (gs_origin_x + int(anchor)) * gs_units;
     return (xyz & ~std::uint64_t{0xffff}) |
-        std::uint64_t(floor_div(wide_numerator(std::int64_t(x), origin), 4));
+        std::uint64_t(floor_fixed(camera::project_x(double(x),2.0*pivot,x_scale)));
 }
 // The normalized transport remains [0,65536), including its last fractional
 // sample. A safe-area UI uses the same affine as its visible HUD/text packets.
 constexpr Viewport normalized_viewport(bool wide, std::uint64_t revision) noexcept {
-    return {wide ? normalized_extent / 8.0 : 0.0, 0.0,
-            wide ? normalized_extent * 3.0 / 4.0 : double(normalized_extent),
+    const auto x_scale=wide ? source_x_scale() : camera::classic_x_scale;
+    return {camera::project_x(0.0,normalized_extent,x_scale), 0.0,
+            double(normalized_extent)*x_scale,
             double(normalized_extent), revision};
 }
 constexpr bool normalized_point(int x, int y) noexcept {

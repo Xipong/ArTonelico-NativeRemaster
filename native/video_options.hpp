@@ -1,5 +1,6 @@
 #pragma once
 // Native presentation sizing shared by the launcher and runtime.
+#include "at1_camera_projection.hpp"
 #include <cstdint>
 #include <string_view>
 
@@ -52,9 +53,9 @@ inline const char *initial(const char *width, const char *height, const char *fu
 }
 struct Rect { int x, y, width, height; };
 // Integer pixel fit, centered, no crop. At most one pixel of rounding asymmetry.
-inline Rect fit(int width, int height, bool widescreen) {
-    if (width <= 0 || height <= 0) return {0, 0, 0, 0};
-    const std::int64_t n = widescreen ? 16 : 4, d = widescreen ? 9 : 3;
+constexpr Rect fit(int width, int height, at1::camera::AspectRatio aspect) {
+    if (width <= 0 || height <= 0 || aspect.width <= 0 || aspect.height <= 0) return {0, 0, 0, 0};
+    const std::int64_t n = aspect.width, d = aspect.height;
     int w = width, h = height;
     if (static_cast<std::int64_t>(width) * d > static_cast<std::int64_t>(height) * n)
         w = static_cast<int>(static_cast<std::int64_t>(height) * n / d);
@@ -64,6 +65,20 @@ inline Rect fit(int width, int height, bool widescreen) {
     if (w < 1) w = 1;
     if (h < 1) h = 1;
     return {(width - w) / 2, (height - h) / 2, w, h};
+}
+inline Rect fit(int width, int height, bool widescreen) {
+    return fit(width, height, widescreen ? at1::camera::wide_aspect : at1::camera::classic_aspect);
+}
+// Convert the actual pixel viewport, rather than fitting the SDL client again
+// and possibly disagreeing at odd DPI-adjusted edges.
+constexpr Rect client_viewport(Rect pixels, int pixel_w, int pixel_h, int client_w, int client_h) {
+    if (pixel_w <= 0 || pixel_h <= 0 || client_w <= 0 || client_h <= 0) return {};
+    const auto edge = [](int x, int client, int drawable) {
+        return int((std::int64_t(x) * client + drawable - 1) / drawable);
+    };
+    const auto x = edge(pixels.x, client_w, pixel_w), y = edge(pixels.y, client_h, pixel_h);
+    return {x, y, edge(pixels.x + pixels.width, client_w, pixel_w) - x,
+                  edge(pixels.y + pixels.height, client_h, pixel_h) - y};
 }
 // Before the first GS packet, only the title's ordinary raster domain is known.
 // Presentation uses the real DISPLAY rectangle once the guest supplies it.

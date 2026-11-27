@@ -117,8 +117,8 @@ inline bool writer_context(unsigned display) noexcept {
 // Authenticate the completed projection independently
 // of the *result* of the original horizontal tests. Vertical/W/Z and
 // source/packet ownership remain unchanged for this source family.
-inline std::optional<at1_scene_visibility::Bounds> projected_bounds(const Cpu &c, bool wide16x9) noexcept {
-    if (!wide16x9 || c.r[11].d[0]>1 || c.r[10].d[0]>1 ||
+inline std::optional<at1_scene_visibility::Bounds> projected_bounds(const Cpu &c) noexcept {
+    if (c.r[11].d[0]>1 || c.r[10].d[0]>1 ||
         c.r[9].d[0] != 1 || c.r[8].d[0] != 1) return {};
     using atlas_dma::word;
     const auto *ram = PS2_RAM;
@@ -173,24 +173,29 @@ inline std::optional<at1_scene_visibility::Bounds> projected_bounds(const Cpu &c
 // authenticate is not a cull: preserve the original decision (including
 // state-bearing degenerate packets). No material residency, private
 // transport, or later GPU acknowledgement participates in this decision.
-inline at1_scene_visibility::Decision visibility(const Cpu &cpu,bool wide16x9) noexcept {
+inline at1_scene_visibility::Decision visibility(const Cpu &cpu,bool authored_source) noexcept {
     using at1_scene_visibility::Decision;
-    if(!wide16x9 || g_watch_on ||
+    const auto x_scale=::at1::camera::active_x_scale();
+    // Source opt-in and native scene capability authenticate the connection
+    // to the writer. Geometry comes from the source chart, not a GPU target.
+    if(!authored_source || x_scale==::at1::camera::classic_x_scale || g_watch_on ||
        !gs::authored_scene::wide_geometry_owner.load(std::memory_order_acquire))
         return Decision::unavailable;
-    const auto bounds=field_visibility::projected_bounds(cpu,wide16x9);
+    const auto bounds=field_visibility::projected_bounds(cpu);
     if(!bounds || !field_visibility::writer_context(cpu.r[17].w[0]))return Decision::unavailable;
-    return bounds->visible()?Decision::visible:Decision::outside;
+    return bounds->visible(x_scale)?Decision::visible:Decision::outside;
 }
-inline bool reject_visibility(const Cpu &cpu,bool wide16x9,unsigned reg) noexcept {
-    return at1_scene_visibility::reject(visibility(cpu,wide16x9),cpu.r[reg].d[0]==0);
+inline bool reject_visibility(const Cpu &cpu,bool authored_source,unsigned reg) noexcept {
+    return at1_scene_visibility::reject(visibility(cpu,authored_source),cpu.r[reg].d[0]==0);
 }
 
 // 15bcb0's two-vertex writer continues at 15c000 with projected positions
 // already rounded. Rescue horizontal rejects only; the original UVs, Z,
 // vertical gates, material calls, packet reservation and rollover stay live.
-inline bool sprite_visible(const Cpu &c,bool wide16x9) noexcept {
-    if(!wide16x9 || g_watch_on || c.r[9].d[0]!=1 || c.r[8].d[0]!=1 ||
+inline bool sprite_visible(const Cpu &c,bool authored_source) noexcept {
+    const auto x_scale=::at1::camera::active_x_scale();
+    if(!authored_source || x_scale==::at1::camera::classic_x_scale || g_watch_on ||
+       c.r[9].d[0]!=1 || c.r[8].d[0]!=1 ||
        !gs::authored_scene::wide_geometry_owner.load(std::memory_order_acquire)) return false;
     using atlas_dma::word;
     const auto *ram=PS2_RAM;
@@ -205,7 +210,7 @@ inline bool sprite_visible(const Cpu &c,bool wide16x9) noexcept {
     const auto x0=get(sp+96),y0=get(sp+100),x1=get(sp+112),y1=get(sp+116);
     if(std::max({x0,y0,x1,y1})>65535u) return false;
     return at1_scene_visibility::Bounds{int(std::min(x0,x1)),int(std::max(x0,x1)),
-        int(std::min(y0,y1)),int(std::max(y0,y1))}.visible();
+        int(std::min(y0,y1)),int(std::max(y0,y1))}.visible(x_scale);
 }
 
 }

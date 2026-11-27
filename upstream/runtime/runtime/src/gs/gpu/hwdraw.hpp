@@ -5,6 +5,7 @@
 // Native PC scene resources and ordered submission into the GPU command stream.
 #include <webgpu/webgpu.h>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -144,10 +145,17 @@ struct SceneDisplay {
 // Sole raster owner, also used offscreen. Source-memory conversion keeps its
 // separate transfer/scanout ABI and never draws a primitive.
 bool scene_init(Context &ctx);
-// The GS storage extent is unchanged. A wide native view covers source X
-// [-width/6, 7*width/6], retaining vertical FOV and the original pixel aspect.
+// Keep source capability separate from the requested centered X projection.
+// The legacy overload retains the exact 4:3 and 16:9 charts.
 void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h,
                   bool widescreen = false);
+void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h,
+                  bool widescreen, float x_scale);
+// Shader parameter ABI: 0 and 1 retain the classic and 16:9 integer paths;
+// other values carry the exact positive IEEE-754 projection scale.
+constexpr std::uint32_t scene_x_projection(float x_scale) noexcept {
+    return x_scale == 1.0f ? 0u : x_scale == 0.75f ? 1u : std::bit_cast<std::uint32_t>(x_scale);
+}
 // Raw projected geometry may be visible in the native view even when the
 // canonical GS scissor rejects it. No GS command or guest state is modified.
 bool scene_unclipped_visible(const std::uint32_t *setup, const std::uint32_t *primitive, int portrait_dx = 0,
@@ -176,6 +184,7 @@ struct SceneCanvas {
     std::uint32_t x = 0, y = 0, width = 0, height = 0, logical_w = 0, logical_h = 0;
     bool widescreen = false;
     std::uint32_t source_x = 0, source_y = 0;
+    float x_scale = 1.0f;
 };
 SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
                          std::uint32_t param_offset);

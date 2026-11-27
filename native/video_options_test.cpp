@@ -2,12 +2,33 @@
 #include "video_options.hpp"
 #include <cassert>
 #include <climits>
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <string>
 
 int main(int argc, char **argv) {
     namespace v = ps2::native_video;
+    namespace camera = at1::camera;
+    if (argc == 4 && std::string(argv[1]) == "drawable") {
+        const int w = std::stoi(argv[2]), h = std::stoi(argv[3]);
+        const auto aspect = camera::drawable_aspect(w,h,true);
+        camera::request_aspect(aspect);
+        assert(camera::active_x_scale()==camera::wide_x_scale); // request is not a source change
+        const auto latched = camera::latch_aspect();
+        const auto scale = camera::active_x_scale();
+        const auto r = v::fit(w,h,latched);
+        const auto rendered = v::scene_extent(r.width,r.height,100);
+        assert(rendered.width==unsigned(r.width) && rendered.height==unsigned(r.height));
+        assert(camera::project_x(320,640,scale)==320);
+        const auto x = camera::unproject_x(0,640,scale);
+        assert(std::abs(camera::project_x(x,640,scale))<1e-8);
+        assert(std::abs(double(scale)*r.width - (4.0/3.0)*r.height)<=1.0); // same horizontal pixel density at fixed height
+        camera::request_aspect(camera::classic_aspect);
+        assert(latched==aspect && camera::active_x_scale()==scale);
+        std::cout << r.x << ' ' << r.y << ' ' << r.width << ' ' << r.height << '\n';
+        return 0;
+    }
     if (argc == 5 && std::string(argv[1]) == "fit") {
         const auto rect = v::fit(std::stoi(argv[2]), std::stoi(argv[3]), std::stoi(argv[4]) != 0);
         std::cout << rect.x << ' ' << rect.y << ' ' << rect.width << ' ' << rect.height << '\n';
@@ -68,6 +89,8 @@ int main(int argc, char **argv) {
     }
     static_assert(v::scene_extent(INT_MAX, INT_MAX, 200).width == 4294967294u);
     static_assert(v::scene_extent(1, 1, 50).width == 1);
+    constexpr auto client=v::client_viewport({137,0,1065,799},1339,799,1071,639);
+    static_assert(client.x==110 && client.width==852 && client.height==639);
     assert(v::presentation_options(7, false) == 7 && v::presentation_options(7, true) == 0x80000007u);
     std::cout << "native video contracts PASS\n";
 }

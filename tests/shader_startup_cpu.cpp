@@ -127,6 +127,9 @@ bool authored_scene_init(WGPUDevice device,WGPUQueue queue) {
 }
 void authored_scene_device_reset() { ++fake::authored_resets; }
 void scene_extent(std::uint32_t w, std::uint32_t h, std::uint32_t, std::uint32_t, bool) { fake::scene_target = {w, h}; }
+void scene_extent(std::uint32_t w, std::uint32_t h, std::uint32_t lw, std::uint32_t lh, bool wide, float) {
+    scene_extent(w,h,lw,lh,wide);
+}
 bool scene_unclipped_visible(const std::uint32_t *, const std::uint32_t *, int, const char **reason) {
     if (reason) *reason = "fixture";
     return false;

@@ -13,6 +13,8 @@ def test_model_picture_evidence(tmp_path):
     target = tmp_path / 'evidence'
     cpp = r'''
 #include "model_picture_evidence.hpp"
+#include "at1_camera_projection.hpp"
+#include "ps2/native_pointer.hpp"
 #include <cassert>
 #include <cstring>
 
@@ -23,6 +25,10 @@ using at1::scene_transport::Stamp;
 
 namespace queue { enum Kind { kVblank, kPresent }; }
 struct DisplayRegs { int unused{}; };
+struct QueuedPicture { DisplayRegs regs; std::uint32_t timeline; at1::camera::AspectRatio next_scene_aspect; };
+using ps2::native_pointer_source;
+std::uint64_t g_present_pointer_source{};
+at1::camera::AspectRatio g_next_scene_aspect = at1::camera::classic_aspect;
 namespace tail_trace {
 std::uint64_t source_frame=0;
 struct Scope { Scope(const char*,std::uint64_t,std::uint64_t) {} };
@@ -63,7 +69,7 @@ bool g_present_movie{};
 bool saw_model{};
 void dispatch(queue::Kind kind,unsigned frame,unsigned flags,bool bank_current) {
     const struct Header {queue::Kind type; unsigned arg0,arg1;} h{kind,frame,flags};
-    DisplayRegs original;
+    QueuedPicture original{{}, 2, {1280, 800}};
     const auto *payload=&original;
     bool presented=false;
     const auto on_present=[&](const DisplayRegs &) {
@@ -73,6 +79,10 @@ void dispatch(queue::Kind kind,unsigned frame,unsigned flags,bool bank_current) 
         RUNTIME_DISPATCH
     }
     assert(presented==(kind==queue::kPresent));
+    if (presented) {
+        assert(g_next_scene_aspect==original.next_scene_aspect);
+        assert(g_present_pointer_source==native_pointer_source(original.timeline,frame));
+    }
 }
 
 int main() {

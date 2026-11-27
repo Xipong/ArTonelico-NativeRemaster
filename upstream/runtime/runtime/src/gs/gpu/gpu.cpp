@@ -92,6 +92,7 @@ namespace {
 // native surface attempt have completed.
 struct RetainedPicture {
     bool available = false, widescreen = false;
+    ::at1::camera::AspectRatio aspect = ::at1::camera::classic_aspect;
     bool pc_scene = false, texture_scene = false, source_viewport_matches = true;
     std::uint64_t frame = 0;
     std::uint64_t revision = 0;
@@ -819,6 +820,7 @@ struct RasterSeal {
     // and track token continuity separately while its exact RGB stays intact.
     std::uint64_t last_source_frame = 0;
     std::uint64_t texture_generation = 0;
+    ::at1::camera::AspectRatio aspect = ::at1::camera::classic_aspect;
 } g_raster_seal;
 
 void fmv_written(const Range &r) {
@@ -834,9 +836,11 @@ void fmv_written(const Range &r) {
 std::uint32_t g_dense_scene_w = 0, g_dense_scene_h = 0, g_dense_logical_w = 0, g_dense_logical_h = 0;
 bool g_scene_target_wide = false;
 bool g_hardware_scene_wide = false;
+::at1::camera::AspectRatio g_hardware_scene_aspect = ::at1::camera::classic_aspect;
 
 void native_scene_extent(std::uint32_t w, std::uint32_t h, std::uint32_t sw, std::uint32_t sh, bool wide,
-                         std::optional<native_video::SceneExtent> hardware = {}, bool hardware_wide = false) {
+                         std::optional<native_video::SceneExtent> hardware = {}, bool hardware_wide = false,
+                         std::optional<::at1::camera::AspectRatio> aspect = {}) {
     if (g_dense_scene_w != w || g_dense_scene_h != h || g_dense_logical_w != sw || g_dense_logical_h != sh ||
         g_scene_target_wide != wide) {
         g_dense_scene_w = w;
@@ -847,7 +851,8 @@ void native_scene_extent(std::uint32_t w, std::uint32_t h, std::uint32_t sw, std
     }
     const auto projected=hardware.value_or(native_video::SceneExtent{w,h});
     g_hardware_scene_wide=hardware?hardware_wide:wide;
-    hw::scene_extent(projected.width,projected.height,sw,sh,g_hardware_scene_wide);
+    g_hardware_scene_aspect=aspect.value_or(g_hardware_scene_wide ? ::at1::camera::wide_aspect : ::at1::camera::classic_aspect);
+    hw::scene_extent(projected.width,projected.height,sw,sh,g_hardware_scene_wide,::at1::camera::x_scale(g_hardware_scene_aspect));
 }
 
 using native_storage::Words;
@@ -4775,9 +4780,12 @@ bool init(Mode m, const SurfaceTarget *target) {
             // warming must not poison the ordinary retry or original raster.
             (void)prepare_rgb24_band_pipelines(true);
         }
-        const auto rect=native_video::fit(target ? static_cast<int>(target->width) : 640,target ? static_cast<int>(target->height) : 448,g_options.widescreen);
+        const auto aspect = ::at1::camera::drawable_aspect(target ? int(target->width) : 0, target ? int(target->height) : 0, g_options.widescreen);
+        ::at1::camera::request_aspect(aspect);
+        ::at1::camera::latch_aspect(); // no EE producer is running during cold init
+        const auto rect=native_video::fit(target ? int(target->width) : 640,target ? int(target->height) : 448,aspect);
         const auto size = native_video::scene_extent(rect.width, rect.height, g_render_percent);
-        native_scene_extent(size.width, size.height, native_video::kAt1RasterWidth, native_video::kAt1RasterHeight, g_options.widescreen);
+        native_scene_extent(size.width, size.height, native_video::kAt1RasterWidth, native_video::kAt1RasterHeight, g_options.widescreen, {}, false, aspect);
         std::fprintf(stderr, "[video] native PC scene: render %d%%, fitted %dx%d, raster target %ux%u\n",
                      g_render_percent, rect.width, rect.height, size.width, size.height);
     }
@@ -4873,7 +4881,7 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     const auto param = push_params({target.bp, target.bw, std::uint32_t(x), std::uint32_t(canvas.y),
         width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.psm,
         canvas.raster_scale, direct_high ? 6u : at1::native_ui::high_glyphs(canvas) ? 4u : canvas.glyph_mode ? 2u : std::uint32_t(compact), count, canvas.width, std::uint32_t(canvas.x),
-        scene.logical_w, scene.logical_h, scene.x, scene.y, scene.width, scene.height, std::uint32_t(scene.widescreen),
+        scene.logical_w, scene.logical_h, scene.x, scene.y, scene.width, scene.height, hw::scene_x_projection(scene.x_scale),
         0,scene.source_x,scene.source_y,std::uint32_t(scene.logical_w!=0)});
     dispatch_linear(kNativeUi, count * g_scale * g_scale, param);
     native_ui_bridge::for_each_write_page_run(target,writes,[&](auto lo,auto hi) {
@@ -4970,11 +4978,12 @@ bool draw_authored_rgb24_band(const State &s, const Vertex *v, std::span<const s
     if (!scene.generation || scene.logical_w!=w || scene.logical_h<h ||
         c.scissor!=((w-1ull)<<16 | (scene.logical_h-1ull)<<48) ||
         !hw::scene_color_write_isolated(target,written.lo,written.hi)) return false;
-    auto viewport=scene.width;
-    if (scene.x_scale!=1.f) {
-        if (scene.x_scale!=.75f || scene.width%8) return false;
-        viewport=scene.width*3/4;
-    }
+    // This shortcut's integer destination chart can represent only integral
+    // aperture edges. Other sample phases use the ordinary native material.
+    const double inset = ::at1::camera::project_x(0, scene.width, scene.x_scale);
+    const auto left = std::lround(inset);
+    if (left < 0 || 2*left >= scene.width || std::abs(inset-left) > 1e-6) return false;
+    const auto viewport = scene.width - 2*static_cast<std::uint32_t>(left);
     try {
         auto &painter=g_ordered_rgb24.painter;
         if (!prepare_rgb24_band_pipelines(false)) return false;
@@ -4984,7 +4993,7 @@ bool draw_authored_rgb24_band(const State &s, const Vertex *v, std::span<const s
         if (!map) return false;
         auto job=painter.prepare_band_publication(*source,{0x80808080u,0x80000044u,unsigned(c.test),
             unsigned(c.frame>>32),128,false,bool(s.colclamp),bool(s.pabe)},g_vram,map,scene.color,
-            {scene.width,scene.height,w,scene.logical_h,0,0,(scene.width-viewport)/2,viewport});
+            {scene.width,scene.height,w,scene.logical_h,0,0,static_cast<std::uint32_t>(left),viewport});
         if (!g_ordered_rgb24.append_band(frontier,std::move(job))) return false;
     } catch (const std::bad_alloc &) { return false; }
     hd_written(written,psm);
@@ -6590,8 +6599,10 @@ void configure_surface() {
                      g_surface_width, g_surface_height, g_video_limits.maxTextureDimension2D);
         std::exit(EXIT_FAILURE);
     }
-    std::fprintf(stderr, "[video] GPU drawable %ux%u; preferred aspect %s with centered black bars; guest grid %ux\n",
-                 g_surface_width, g_surface_height, g_options.widescreen ? "16:9" : "4:3", g_scale);
+    const auto aspect = ::at1::camera::drawable_aspect(int(g_surface_width), int(g_surface_height), g_options.widescreen);
+    ::at1::camera::request_aspect(aspect);
+    std::fprintf(stderr, "[video] GPU drawable %ux%u; scene aspect %d:%d; guest grid %ux\n",
+                 g_surface_width, g_surface_height, aspect.width, aspect.height, g_scale);
     WGPUSurfaceConfiguration config = WGPU_SURFACE_CONFIGURATION_INIT;
     config.device = g_device;
     config.format = g_surface_format;
@@ -6652,8 +6663,8 @@ static bool scene_extent_fits(native_video::SceneExtent extent) {
 
 static bool window_scene_extents_fit(std::uint32_t width, std::uint32_t height, int percent) {
     // Admit both the original 4:3 movie source and the configured scene aspect.
-    for (const bool wide : {false, g_options.widescreen}) {
-        const auto view = native_video::fit(int(width), int(height), wide);
+    for (const auto aspect : {::at1::camera::classic_aspect, ::at1::camera::drawable_aspect(int(width),int(height),g_options.widescreen)}) {
+        const auto view = native_video::fit(int(width), int(height), aspect);
         if (!scene_extent_fits(native_video::scene_extent(view.width, view.height, percent))) return false;
     }
     return true;
@@ -6893,7 +6904,7 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
         configure_surface();
     }
     g_render_percent=checked;
-    const auto view=native_video::fit(int(width),int(height),g_options.widescreen);
+    const auto view=native_video::fit(int(width),int(height),::at1::camera::drawable_aspect(int(width),int(height),g_options.widescreen));
     const auto goal=native_video::scene_extent(view.width,view.height,checked);
     std::fprintf(stderr,"[video-live] render_percent=%d target=%ux%u mode=%s latency=%u swapchain=%s\n",
         checked,goal.width,goal.height,present_mode_name(mode),latency,reconfigure?"reconfigured":"unchanged");
@@ -7067,8 +7078,20 @@ static void audit_scene(std::uint64_t frame, bool sealed, bool non_movie_source,
 }
 
 
+void advance_blank_source(::at1::camera::AspectRatio next_aspect) {
+    if (!g_pc_scene || g_hardware_scene_aspect == next_aspect) return;
+    // Finish preceding work in its old chart even if a blank scanout has no
+    // picture to seal. The next source must agree with the EE producer.
+    flush_all();
+    const auto view = native_video::fit(int(g_surface_width),int(g_surface_height),next_aspect);
+    auto hardware = native_video::scene_extent(view.width,view.height,g_render_percent);
+    if (!scene_extent_fits(hardware)) hardware = {};
+    native_scene_extent(0,0,g_dense_logical_w,g_dense_logical_h,g_scene_target_wide,hardware,g_options.widescreen,next_aspect);
+}
+
 bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint32_t (&blit)[8],
-                   std::uint64_t source_frame, bool non_movie_source, bool &target_wide, bool classic_stamp = false) {
+                   std::uint64_t source_frame, bool non_movie_source, bool &target_wide, bool classic_stamp = false,
+                   std::optional<::at1::camera::AspectRatio> next_scene_aspect = std::nullopt) {
     const auto prior = std::exchange(g_raster_seal,{});
     g_picture.texture_scene = false;
     const bool audit = capture_scene_audit(source_frame);
@@ -7159,6 +7182,7 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
         }
         if ((texture || g_scene_group) && (!movie || queue_fmv_seal(*movie_bank,produced,static_cast<std::uint32_t>(pitch/4)))) {
             if (movie_hold) {
+                g_picture.aspect = prior.aspect;
                 target_wide = true;
                 blit[5] = static_cast<std::uint32_t>(rect.width);
                 blit[6] = static_cast<std::uint32_t>(rect.height);
@@ -7190,7 +7214,7 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
                 ((target_wide && non_movie_source) || (!target_wide && !g_options.widescreen && !classic_stamp)))
                 g_raster_seal = {source_frame,texture ? nullptr : g_scene_pixels,pages(src.fbp,src.fbw,src.psm,0,0,src.width-1,src.height-1),
                     src.fbp,src.psm,g_surface_width,g_surface_height,g_render_percent,rect,produced,target_wide,classic_raster,source_frame,
-                    texture ? g_scene_texture.texture.generation : 0};
+                    texture ? g_scene_texture.texture.generation : 0,g_picture.aspect};
             blit[0] = produced.width; blit[1] = produced.height; blit[2] = 0;
             blit[3] = static_cast<std::uint32_t>(pitch / 4); blit[4] = 0; blit[7] |= kBlitScene;
             if (texture) blit[7] |= kBlitTexture;
@@ -7226,16 +7250,17 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
     // Widescreen owners keep drawing at their configured projection during a
     // classic source. A movie cannot select that attachment, but the first
     // complete wide source after it doesn't inherit the movie's projection.
-    const auto hardware_rect=native_video::fit(static_cast<int>(g_surface_width),static_cast<int>(g_surface_height),g_options.widescreen);
+    const auto next_aspect = next_scene_aspect.value_or(g_options.widescreen ? ::at1::camera::wide_aspect : ::at1::camera::classic_aspect);
+    const auto hardware_rect=native_video::fit(int(g_surface_width),int(g_surface_height),next_aspect);
     auto hardware=native_video::scene_extent(hardware_rect.width,hardware_rect.height,g_render_percent);
     if (!scene_extent_fits(hardware)) hardware={};
     native_scene_extent(fits ? size.width : 0, fits ? size.height : 0,
                      logical ? src.width : native_video::kAt1RasterWidth, logical ? src.height : native_video::kAt1RasterHeight,
-                     target_wide,hardware,g_options.widescreen);
+                     target_wide,hardware,g_options.widescreen,next_aspect);
     return sealed;
 }
 
-bool present(const DisplaySource &src, std::uint64_t source, int aspect_override) {
+bool present(const DisplaySource &src, std::uint64_t source, int aspect_override, std::optional<::at1::camera::AspectRatio> next_scene_aspect) {
     const auto frame=std::uint64_t(native_pointer_source_frame(source));
     require_live_device();
     if (!g_surface) return false; // unhandled: the fallback caller still owns this source token
@@ -7266,23 +7291,30 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
     const bool keep_gs_display = src.halved;
     if (keep_gs_display) push_display(src, display_params(src, current));
     const bool requested_wide = aspect_override < 0 ? g_options.widescreen : aspect_override != 0;
-    auto rect = native_video::fit(static_cast<int>(g_surface_width), static_cast<int>(g_surface_height), requested_wide);
+    // The current scene was already recorded in this chart. Resizes fit it
+    // without changing its projection; only the next scene takes the new chart.
+    const auto world_aspect = g_hardware_scene_wide ? g_hardware_scene_aspect : ::at1::camera::wide_aspect;
+    const auto source_aspect = requested_wide ? world_aspect : ::at1::camera::classic_aspect;
+    auto rect = native_video::fit(int(g_surface_width), int(g_surface_height), source_aspect);
     std::uint32_t blit[8] = {src.width * g_scale, src.height * g_scale, current, previous, blend ? 1u : 0u,
                                   static_cast<std::uint32_t>(rect.width), static_cast<std::uint32_t>(rect.height),
                                   native_video::presentation_options(ps2::video_options(), g_render_percent != 0)};
     bool resolved_wide = requested_wide;
+    g_picture.aspect = source_aspect;
 #ifdef AT1_NATIVE_MODEL_SHADOW
     g_picture.model_interval.reset();
     g_picture.author_suffix={};
     g_picture.author_layout=ps2::gs::authored_scene::layout.load(std::memory_order_acquire);
 #endif
-    g_picture.pc_scene = seal_pc_scene(src, rect, blit, frame, aspect_override == 1, resolved_wide, aspect_override == 0);
+    g_picture.pc_scene = seal_pc_scene(src, rect, blit, frame, aspect_override == 1, resolved_wide, aspect_override == 0, next_scene_aspect);
     const bool gs_display = keep_gs_display || !g_picture.pc_scene;
     if (!keep_gs_display && gs_display) push_display(src, display_params(src, current));
     // The canonical source is still original 4:3. Only a complete native
     // scene may fill the wide view; a refused/unsupported frame is pillarboxed.
     const bool widescreen = resolved_wide && g_picture.pc_scene;
-    g_picture.source_viewport_matches = requested_wide == widescreen;
+    if (!widescreen) g_picture.aspect = ::at1::camera::classic_aspect;
+    g_picture.source_viewport_matches = requested_wide == widescreen &&
+        (!widescreen || !next_scene_aspect || g_picture.aspect == ::at1::camera::requested_aspect());
     if (!g_picture.pc_scene) {
         rect = original_output_rect();
         blit[5] = static_cast<std::uint32_t>(rect.width);
@@ -7717,7 +7749,9 @@ PictureAdmission present_retained() {
     g_live_submissions.admit("retained", g_picture.frame); // before taking a source token or surface image
     // Fields, deinterlace selection and resolved DAR belong to the source.
     // Destination dimensions and host-only postfilter follow live settings.
-    const auto rect = native_video::fit(static_cast<int>(g_surface_width), static_cast<int>(g_surface_height), g_picture.widescreen);
+    const auto rect = native_video::fit(int(g_surface_width), int(g_surface_height), g_picture.aspect);
+    if (g_picture.widescreen && !(g_picture.aspect == ::at1::camera::requested_aspect()))
+        g_picture.source_viewport_matches = false;
     std::memcpy(post::g_blit, g_picture.blit, sizeof post::g_blit);
     post::g_blit[5] = static_cast<std::uint32_t>(rect.width);
     post::g_blit[6] = static_cast<std::uint32_t>(rect.height);
