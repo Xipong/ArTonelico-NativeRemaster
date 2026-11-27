@@ -464,6 +464,18 @@ int main(int argc, char **argv) {
         fake::acquire=WGPUSurfaceGetCurrentTextureStatus_Timeout;
         check(present_scheduled_picture(false,false)==PictureAdmission::rejected &&
               scheduled_picture_needs_present(),"failed admission retired dirty overlay");
+        set_scheduled_presentation(false);
+        fake::acquire=WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
+        check(present(src,1201),"legacy source not staged");
+        post::drain();
+        fake::expect_ack(++expected,1201,true);
+        set_overlay(panel.data(),16,16,0,0);
+        const auto legacy_presents_before=fake::presents;
+        const bool settled=present_overlay_change();
+        check(settled==!post::enabled(),"legacy menu confused async handoff with overlay completion");
+        post::drain();
+        check(present_overlay_change() && fake::presents==legacy_presents_before+1,
+              "legacy menu submitted the same overlay again after completion");
         check(fake::texture_releases >= fake::view_releases, "surface texture ownership mismatch");
         std::printf("GPU presentation acknowledgement CPU: PASS (mode=%d; %d assertions; %zu acks)\n", post::mode(), fake::checks, expected);
         return 0;

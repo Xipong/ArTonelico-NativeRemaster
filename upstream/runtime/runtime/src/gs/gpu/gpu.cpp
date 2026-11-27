@@ -7776,6 +7776,20 @@ PictureAdmission present_retained() {
 }
 } // namespace
 
+bool present_overlay_change() {
+    // An asynchronous present can finish after the caller returns. Check
+    // its exact overlay revision instead of submitting the same redraw again.
+    const auto target=g_overlay_revision;
+    const auto displayed=[target] {
+        return g_presented_overlay_revision.load(std::memory_order_acquire)==target;
+    };
+    if (displayed()) return true;
+    if (g_present_inflight.load(std::memory_order_acquire)) return false;
+    post::drain();
+    if (displayed()) return true;
+    return present_retained()==PictureAdmission::completed && displayed();
+}
+
 bool present_again() {
     // Legacy callers ask whether this invocation saw native success, not
     // whether a worker acquired the picture.

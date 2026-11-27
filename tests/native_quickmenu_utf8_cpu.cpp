@@ -4,6 +4,7 @@
 int main() {
     using namespace quickmenu;
     const std::string broken=std::string("\xe2(\xa1")+"ABCЯ";
+    const auto unicode=[](std::string_view text) { std::u32string out;visit_text(text,[&](char32_t ch){out+=ch;});return out; };
     assert(unicode(broken)==U"?(?ABCЯ");
     assert(unicode("\xc2!")==U"?!");
     assert(unicode(std::string("\xe2")+"Ж")==U"?Ж");
@@ -66,5 +67,18 @@ int main() {
     }
     Menu::draw_note(800,480,"Saved",ui);
     assert(fits(ui,800,480));
+    assert(entry_text(1,values,false,true)=="Быстрое сохранение");
+    Menu compact;compact.open();
+    compact.draw(500,240,values,ui);
+    assert(fits(ui,500,240));
+    Picture cyrillic,unknown;
+    Menu::draw_note(800,480,"Ж",cyrillic);
+    Menu::draw_note(800,480,"😀",unknown);
+    assert(fits(cyrillic,800,480) && fits(unknown,800,480));
+    assert(cyrillic.width!=unknown.width || cyrillic.rgba!=unknown.rgba);
+    assert(!configure_font([](char32_t,Glyph &){return false;}));
+    Menu::draw_note(800,480,"Ж",cyrillic);
+    Menu::draw_note(800,480,"?",unknown);
+    assert(cyrillic.rgba==unknown.rgba);
     std::cout<<"PASS actual native quickmenu: malformed UTF-8 recovery, exact fitted boundaries, bilingual controls page\n";
 }

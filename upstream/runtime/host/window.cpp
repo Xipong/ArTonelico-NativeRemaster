@@ -1512,7 +1512,7 @@ void menu_show_again() {
 #ifdef PS2_GPU
     if (g_gpu_present) {
         if (g_scheduled_gpu) return;
-        g_menu_redraw = !ps2::gs::gpu::present_again();
+        g_menu_redraw = !ps2::gs::gpu::present_overlay_change();
         return;
     }
 #endif

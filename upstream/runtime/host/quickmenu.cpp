@@ -116,21 +116,25 @@ constexpr Command kCommands[kEntries] = {Command::resume, Command::save, Command
 constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F2", "", "", "", ""};
 std::map<char32_t,Glyph> g_glyphs;
 bool g_russian = false;
-std::u32string unicode(const std::string &s) {
-    std::u32string result;
-    for(std::size_t at=0;at<s.size();) {
-        const auto scalar=at1::utf8::next(s,at);
-        result+=scalar.valid?scalar.value:U'?';at+=scalar.bytes;
+template<class Visit> void visit_text(std::string_view text,Visit &&visit) {
+    for(std::size_t at=0;at<text.size();) {
+        const auto scalar=at1::utf8::next(text,at);
+        visit(scalar.valid?scalar.value:U'?');
+        at+=scalar.bytes;
     }
-    return result;
 }
-int ui_width(const std::string &s) {
+int ui_width(std::string_view text) {
     int width=0;
-    for(auto ch:unicode(s)) {
-        const auto it=g_glyphs.find(ch);const int advance=it==g_glyphs.end()?12:it->second.advance;
-        if(advance>std::numeric_limits<int>::max()-width)return std::numeric_limits<int>::max();
-        width+=advance;
-    }
+    visit_text(text,[&](char32_t ch) {
+        const auto it=g_glyphs.find(ch);
+        const int advance=it==g_glyphs.end()?12:it->second.advance;
+        width+=std::min(advance,std::numeric_limits<int>::max()-width);
+    });
+    return width;
+}
+int bitmap_width(std::string_view text) {
+    int width=0;
+    visit_text(text,[&](char32_t) { width+=std::min(6,std::numeric_limits<int>::max()-width); });
     return width;
 }
 const char *ui(const char *ru,const char *en){return g_russian?ru:en;}
@@ -170,9 +174,9 @@ constexpr std::uint32_t kPanel = rgba(12, 14, 20, 215), kFrame = rgba(96, 104, 1
 struct Canvas {
     Picture &p;
     void ui_text(int x,int y,int s,const std::string &line,std::uint32_t color) {
-        for(const auto ch:unicode(line)) {
+        visit_text(line,[&](char32_t ch) {
             const auto it=g_glyphs.find(ch);
-            if(it==g_glyphs.end()) { text(x,y+4*s,s*2,std::string(1,ch>=32&&ch<=126?char(ch):'?'),color);x+=12*s;continue; }
+            if(it==g_glyphs.end()) { bitmap_letter(x,y+4*s,s*2,ch,color);x+=12*s;return; }
             const auto &g=it->second;
             for(int row=0;row<24;++row)for(int col=0;col<24;++col){
                 const int byte=g.tile[row*12+col/2];const int alpha=((col&1)?byte>>4:byte&15)*17;
@@ -188,7 +192,7 @@ struct Canvas {
                 }
             }
             x+=g.advance*s;
-        }
+        });
     }
 
     void fill(int x, int y, int w, int h, std::uint32_t color) {
@@ -196,33 +200,38 @@ struct Canvas {
         for (int j = y0; j < y1; ++j) std::fill(p.rgba.begin() + j * p.width + x0, p.rgba.begin() + j * p.width + x1, color);
     }
     // one letter is 5 x 8 pixels of the font, each `s` x `s` screen pixels; a letter is 6 font pixels wide with its gap
-    void text(int x, int y, int s, const std::string &line, std::uint32_t color) {
-        for (unsigned char c : line) {
-            const char *glyph = kFont[(c >= 32 && c <= 126 ? c : '?') - 32];
-            for (int row = 0; row < 8; ++row)
-                for (int col = 0; col < 5; ++col)
-                    if (glyph[row * 6 + col] == '#') fill(x + col * s, y + row * s, s, s, color);
-            x += 6 * s;
-        }
+    void bitmap_letter(int x,int y,int s,char32_t ch,std::uint32_t color) {
+        const char *glyph=kFont[(ch>=32 && ch<=126 ? ch : U'?')-32];
+        for (int row=0;row<8;++row)
+            for (int col=0;col<5;++col)
+                if (glyph[row*6+col]=='#') fill(x+col*s,y+row*s,s,s,color);
+    }
+    void text(int x,int y,int s,std::string_view line,std::uint32_t color) {
+        visit_text(line,[&](char32_t ch) {bitmap_letter(x,y,s,ch,color);x+=6*s;});
+    }
+    void menu_text(bool configured,int x,int y,int s,const std::string &line,std::uint32_t color) {
+        if (configured) ui_text(x,y,s,line,color);
+        else text(x,y,s,line,color);
     }
 };
 
-std::string entry_text(int i, const Values &v, bool quit_armed) {
+std::string entry_text(int i,const Values &v,bool quit_armed,bool localized) {
+    const auto label=[localized](const char *ru,const char *en){ return localized ? ru : en; };
     switch (kCommands[i]) {
-    case Command::resume: return "Resume";
-    case Command::save: return "Quick save";
-    case Command::load: return "Quick load";
-    case Command::look: return "Picture look:  < " + v.look + " >";
+    case Command::resume: return label("Продолжить","Resume");
+    case Command::save: return label("Быстрое сохранение","Quick save");
+    case Command::load: return label("Быстрая загрузка","Quick load");
+    case Command::look: return std::string(label("Вид изображения:  < ","Picture look:  < ")) + v.look + " >";
 
     case Command::sharp_2d: {
-        static const char *const kNames[] = {"soft", "sharp", "sharpest"};
-        const auto name = [](int n) { return kNames[n >= 0 && n <= 2 ? n : 1]; };
-        if (v.sharp_locked) return std::string("Text and menus: ") + name(v.sharp_now) + " (set by PS2_SHARP_2D)";
-        return std::string("Text and menus:  < ") + name(v.sharp_next) + " >" + (v.sharp_next != v.sharp_now ? "  at the next start" : "");
+        const char *const kNames[] = {label("мягко","soft"),label("чётко","sharp"),label("очень чётко","sharpest")};
+        const auto name = [&](int n) { return kNames[n >= 0 && n <= 2 ? n : 1]; };
+        if (v.sharp_locked) return std::string(label("Текст и меню: ","Text and menus: ")) + name(v.sharp_now) + label(" (PS2_SHARP_2D)"," (set by PS2_SHARP_2D)");
+        return std::string(label("Текст и меню:  < ","Text and menus:  < ")) + name(v.sharp_next) + " >" + (v.sharp_next != v.sharp_now ? label("  после перезапуска","  at the next start") : "");
     }
-    case Command::keys: return "Show keys";
-    case Command::change_keys: return "Change keys";
-    case Command::quit: return quit_armed ? "Really quit?  " + v.confirm_key + " / pad confirm again" : "Quit the game";
+    case Command::keys: return label("Показать кнопки","Show keys");
+    case Command::change_keys: return label("Настроить кнопки","Change keys");
+    case Command::quit: return quit_armed ? std::string(label("Выйти?  ","Really quit?  ")) + v.confirm_key + label(" / кнопка подтверждения ещё раз"," / pad confirm again") : label("Выйти из игры","Quit the game");
     default: return "";
     }
 }
@@ -418,19 +427,37 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
         draw_keys(window_width, window_height, values, out);
         return;
     }
-    const std::string kTitleText = "Quick menu - the game waits", kHint = values.confirm_key+": OK    F1 / Esc / "+values.cancel_key+": back";
-    std::string lines[kEntries];
-    std::size_t chars = std::max(kTitleText.size(), kHint.size());
-    for (int i = 0; i < kEntries; ++i) {
-        lines[i] = entry_text(i, values, quit_armed_);
-        chars = std::max(chars, lines[i].size() + 5);  // room for the dim key at the right end
+    const int pad=8,bar_pad=5;
+    bool configured=g_russian;
+    auto width=configured ? ui_width : bitmap_width;
+    int ink_height=8,overhang=0,bar_h=14,units_w=0,units_h=0;
+    std::string lines[kEntries],title,hint;
+    const auto layout=[&] {
+        const auto label=[&](const char *ru,const char *en){return configured ? ru : en;};
+        width=configured ? ui_width : bitmap_width;
+        ink_height=configured ? 24 : 8;
+        overhang=configured ? 24 : 0;
+        bar_h=ink_height+6;
+        title=label("Быстрое меню: игра на паузе","Quick menu - the game waits");
+        hint=values.confirm_key+": OK    F1 / Esc / "+values.cancel_key+label(": назад",": back");
+        std::int64_t line_width=std::max(width(title),width(hint));
+        for (int i=0;i<kEntries;++i) {
+            lines[i]=entry_text(i,values,quit_armed_,configured);
+            const int key_width=width(kKeys[i]);
+            line_width=std::max(line_width,std::int64_t(width(lines[i]))+
+                (configured ? (key_width ? key_width+24+overhang : 0) : 30));
+        }
+        if (line_width>std::numeric_limits<int>::max()-2*pad-2*bar_pad-overhang) return false;
+        units_w=2*pad+2*bar_pad+static_cast<int>(line_width)+overhang;
+        units_h=pad+ink_height+12+kEntries*bar_h+11+ink_height+pad;
+        return fit_panel(window_width,window_height,units_w,units_h,6)>0;
+    };
+    // Keep the original compact menu available if the larger font cannot fit.
+    if (!layout()) {
+        if (!configured) {out={};return;}
+        configured=false;
+        if (!layout()) {out={};return;}
     }
-    // everything in font pixels first; one font pixel is `s` window pixels, as big as fits in about 80 % of the window
-    const int pad = 8, bar_h = 14, bar_pad = 5;
-    if (chars > unsigned((std::numeric_limits<int>::max()-2*pad-2*bar_pad)/6)) {out={};return;}
-    const int units_w = 2 * pad + 2 * bar_pad + static_cast<int>(chars) * 6;
-    const int units_h = pad + 8 + 12 + kEntries * bar_h + 11 + 8 + pad;
-    if (!fit_panel(window_width,window_height,units_w,units_h,6)) {out={};return;}
     const int s = std::max(1,fit_panel(int(std::int64_t(window_width)*23/25),
                                       int(std::int64_t(window_height)*4/5),units_w,units_h,6));
     out.width = units_w * s;
@@ -445,8 +472,8 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
     c.fill(0, 0, frame, out.height, kFrame);
     c.fill(out.width - frame, 0, frame, out.height, kFrame);
     int y = pad * s;
-    c.text((pad + bar_pad) * s, y, s, kTitleText, kTitle);
-    y += 8 * s + 6 * s;
+    c.menu_text(configured,(pad+bar_pad)*s,y,s,title,kTitle);
+    y += (ink_height+6)*s;
     c.fill(pad * s, y, out.width - 2 * pad * s, std::max(1, s / 2), kFrame);
     y += 6 * s;
     entry_x_ = out.x + pad * s;
@@ -456,22 +483,26 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
     for (int i = 0; i < kEntries; ++i) {
         const bool lit = i == selected_;
         if (lit) c.fill(pad * s, y, out.width - 2 * pad * s, bar_h * s, kBar);
-        c.text((pad + bar_pad) * s, y + 3 * s, s, lines[i], lit ? kBarText : kText);
+        c.menu_text(configured,(pad+bar_pad)*s,y+3*s,s,lines[i],lit?kBarText:kText);
         const std::string key = kKeys[i];
-        c.text(out.width - (pad + bar_pad) * s - static_cast<int>(key.size()) * 6 * s + s, y + 3 * s, s, key, lit ? kBarDim : kDim);
+        c.menu_text(configured,out.width-(pad+bar_pad+width(key)+overhang-1)*s,y+3*s,s,key,lit?kBarDim:kDim);
         y += bar_h * s;
     }
     y += 5 * s;
     c.fill(pad * s, y, out.width - 2 * pad * s, std::max(1, s / 2), kFrame);
     y += 6 * s;
-    c.text((pad + bar_pad) * s, y, s, kHint, kDim);
+    c.menu_text(configured,(pad+bar_pad)*s,y,s,hint,kDim);
 }
 
 void Menu::draw_note(int window_width, int window_height, const std::string &text, Picture &out) {
     const int pad = 5;
-    if (window_width <= 0 || window_height <= 0 ||
-        text.size() > unsigned((std::numeric_limits<int>::max()-2*pad)/6)) {out={};return;}
-    const int units_w = 2 * pad + static_cast<int>(text.size()) * 6, units_h = 2 * pad + 8;
+    const bool configured=g_russian && std::any_of(text.begin(),text.end(),[](unsigned char c){return c>=128;});
+    const int ink_height=configured ? 24 : 8;
+    const int overhang=configured ? 24 : 0;
+    const int width=configured ? ui_width(text) : bitmap_width(text);
+    if (window_width<=0 || window_height<=0 ||
+        width>std::numeric_limits<int>::max()-2*pad-overhang) {out={};return;}
+    const int units_w=2*pad+width+overhang,units_h=2*pad+ink_height;
     const int y=window_height/20;
     if (!fit_panel(window_width,window_height-y,units_w,units_h,6)) {out={};return;}
     const int s = std::max(1,std::min(window_height/240,
@@ -487,7 +518,7 @@ void Menu::draw_note(int window_width, int window_height, const std::string &tex
     c.fill(0, out.height - frame, out.width, frame, kFrame);
     c.fill(0, 0, frame, out.height, kFrame);
     c.fill(out.width - frame, 0, frame, out.height, kFrame);
-    c.text(pad * s, pad * s, s, text, kTitle);
+    c.menu_text(configured,pad*s,pad*s,s,text,kTitle);
 }
 
 }  // namespace quickmenu
