@@ -749,18 +749,49 @@ void Consumer::upload(const std::uint32_t *r, std::span<const std::uint8_t> byte
     }
     const auto bpp=r[10]&255u;
     require(bpp && bpp<=32 && std::uint64_t(r[9])+std::uint64_t(r[7])*bpp<=bytes.size()*8,"HD upload input bounds");
+    if (!r[7]) return;
     bool changed=false;
-    for (std::uint32_t i=0;i<r[7];++i) {
-        const auto bit=std::uint64_t(r[9])+std::uint64_t(i)*bpp;
-        const auto value=upload_value(bytes,bit,bpp);
-        const auto p=r[6]+i;
-        auto l=locate_(r[2],r[0],r[1],(r[3]+p%r[5])&2047u,(r[4]+p/r[5])&2047u);
-        l.word&=memory_words-1; const auto mask=l.mask<<l.shift, v=(value&l.mask)<<l.shift;
-        const auto delta=((memory_[l.word]^v)|~valid_[l.word])&mask;
-        if (delta) { touch_page(l.word/page_words,delta); changed=true; }
-        if (!valid_[l.word] && mask) ++known_words_[l.word/page_words];
-        known_bits_[l.word/page_words]|=mask;
-        memory_[l.word]=(memory_[l.word]&~mask)|v; valid_[l.word]|=mask;
+    const auto upload_rows=[&](auto value_at) {
+        for (std::uint32_t i=0;i<r[7];) {
+            const auto p=r[6]+i, column=p%r[5], y=(r[4]+p/r[5])&2047u;
+            // The original cursor is uint32_t. A packet crossing its wrap
+            // starts again at row/column zero, even at an odd stride.
+            const auto count=std::min<std::uint64_t>(std::min(r[7]-i,r[5]-column),(1ull<<32)-p);
+            const auto end=i+std::uint32_t(count);
+            auto x=r[3]+column;
+            for (;i<end;++i,++x) {
+                const auto value=value_at(i);
+                auto l=locate_(r[2],r[0],r[1],x&2047u,y);
+                l.word&=memory_words-1;
+                const auto mask=l.mask<<l.shift, v=(value&l.mask)<<l.shift;
+                const auto old=memory_[l.word], valid=valid_[l.word];
+                const auto delta=((old^v)|~valid)&mask;
+                if (!delta) continue; // known identical lanes need neither stores nor stamps
+                const auto page=l.word/page_words;
+                touch_page(page,delta);
+                if (!valid) ++known_words_[page];
+                known_bits_[page]|=mask;
+                memory_[l.word]=(old&~mask)|v; valid_[l.word]=valid|mask;
+                changed=true;
+            }
+        }
+    };
+    // Dispatch once per packet. The normal byte-aligned transfers don't need
+    // the variable-width, up-to-five-byte unpacker in every texel.
+    if ((r[9]&7u)==0) {
+        const auto *data=bytes.data()+r[9]/8;
+        switch (bpp) {
+        case 8: upload_rows([&](std::size_t i){ return data[i]; }); break;
+        case 16: upload_rows([&](std::size_t i){ std::uint16_t v; std::memcpy(&v,data+2*i,2); return v; }); break;
+        case 24: upload_rows([&](std::size_t i){
+            const auto *p=data+3*i; // no fourth-byte read at the exact packet tail
+            return p[0] | (std::uint32_t(p[1])<<8) | (std::uint32_t(p[2])<<16);
+        }); break;
+        case 32: upload_rows([&](std::size_t i){ std::uint32_t v; std::memcpy(&v,data+4*i,4); return v; }); break;
+        default: upload_rows([&](auto i){ return upload_value(bytes,std::uint64_t(r[9])+std::uint64_t(i)*bpp,bpp); }); break;
+        }
+    } else {
+        upload_rows([&](auto i){ return upload_value(bytes,std::uint64_t(r[9])+std::uint64_t(i)*bpp,bpp); });
     }
     if (changed) advance_revision();
 }
@@ -934,21 +965,26 @@ std::string Consumer::hash(const Request &r) {
     if (!count) {
         return artonelico::hd::ReplacementKey::from_compatible_hashes(texture_hash,0,r.tex0,r.texa,region.width,region.height).lookup_name();
     }
-    std::array<std::uint32_t,256> pal{};
-    const auto csa=std::uint32_t((r.tex0>>56)&31), ta0=std::uint32_t(r.texa&255),ta1=std::uint32_t((r.texa>>32)&255);
     const auto &slot=palettes_[r.slot%slots];
-    for (unsigned i=0;i<count;++i) {
-        const auto j=count==256?i:((csa&15)*16+i)&511u; ok=ok && slot.valid[j]; auto v=slot.value[j];
-        if (cpsm==2 || cpsm==10) {
+    const auto start=count==256?0u:std::uint32_t((r.tex0>>56)&15)*16;
+    const auto *valid=slot.valid.data()+start;
+    if (std::find(valid,valid+count,0u)!=valid+count) { ++stats_.incoherent; return {}; }
+    const auto *values=slot.value.data()+start;
+    std::uint64_t palette_hash;
+    // stream_palette serializes contiguous logical entries as little-endian
+    // words (asserted for this TU). CT32/24 need no intermediate copies;
+    // CT16(S) still applies the request's TEXA/AEM before hashing.
+    if (cpsm==2 || cpsm==10) {
+        const auto ta0=std::uint32_t(r.texa&255),ta1=std::uint32_t((r.texa>>32)&255);
+        std::array<std::uint32_t,256> expanded;
+        for (unsigned i=0;i<count;++i) {
+            const auto v=values[i];
             const auto a=(v&0x8000)?ta1:((r.texa&0x8000) && !(v&0x7fff))?0:ta0;
-            v=((v&31)<<3)|(((v>>5)&31)<<11)|(((v>>10)&31)<<19)|(a<<24);
+            expanded[i]=((v&31)<<3)|(((v>>5)&31)<<11)|(((v>>10)&31)<<19)|(a<<24);
         }
-        pal[i]=v;
-    }
-    if (!ok) { ++stats_.incoherent; return {}; }
-    XXH3_state_t palette; XXH3_64bits_reset(&palette);
-    stream::stream_palette(psm,std::span<const std::uint32_t>(pal.data(),count),[&](auto b){XXH3_64bits_update(&palette,b.data(),b.size());});
-    return artonelico::hd::ReplacementKey::from_compatible_hashes(texture_hash,XXH3_64bits_digest(&palette),r.tex0,r.texa,region.width,region.height).lookup_name();
+        palette_hash=XXH3_64bits(expanded.data(),count*sizeof(std::uint32_t));
+    } else palette_hash=XXH3_64bits(values,count*sizeof(std::uint32_t));
+    return artonelico::hd::ReplacementKey::from_compatible_hashes(texture_hash,palette_hash,r.tex0,r.texa,region.width,region.height).lookup_name();
 }
 const std::string &Consumer::compatible_key(const Request &r) {
     auto found=memo_.find(r);

@@ -45,47 +45,76 @@ struct ImportRect {
 
 // Exact source bits changed by one ordered DMA/local-transfer batch. A page
 // directory keeps small edits small, while a whole-frame tile producer shares
-// one coverage buffer and one import per native target. Holes, CT24 alpha and
-// halfword/nibble aliases retain the native samples they did not overwrite.
+// one coverage buffer and one import per native target. Each directory word
+// is zero, a payload offset, or an inline mask for a uniform page. Offsets
+// are at most 512 + 511*2048, smaller than every uniform transfer-format mask.
 class Coverage {
-    std::vector<std::uint32_t> words_=std::vector<std::uint32_t>(512,~0u);
+    static constexpr std::uint32_t inline_mask_min=0x00800000u;
+    std::vector<std::uint32_t> words_=std::vector<std::uint32_t>(512,0);
     mutable WGPUBuffer buffer_{};
     std::bitset<512> pages_;
     bool partial_words_{}; // conservative across overlapping writes
 
     std::uint32_t *page_words(unsigned page) {
-        if(words_[page]==~0u) {
+        const auto old=words_[page];
+        if(!old || old>=inline_mask_min) {
             const auto offset=static_cast<std::uint32_t>(words_.size());
-            words_.resize(words_.size()+2048,0);
+            words_.resize(words_.size()+2048,old);
             words_[page]=offset;
             pages_.set(page);
         }
         return words_.data()+words_[page];
+    }
+    void mark_word(unsigned word,std::uint32_t bits) {
+        const auto page=(word>>11)&511u;
+        const auto entry=words_[page];
+        // Existing sparse pages are the hot path for a fragmented upload.
+        if(entry-512u<inline_mask_min-512u) words_[entry+(word&2047u)]|=bits;
+        else if(bits&~entry) page_words(page)[word&2047u]|=bits;
+    }
+    void cover_page(unsigned page,std::uint32_t bits) {
+        const auto entry=words_[page];
+        if(bits>=inline_mask_min && (!entry || entry>=inline_mask_min)) {
+            words_[page]=entry|bits;
+            pages_.set(page);
+            return;
+        }
+        auto *dst=page_words(page);
+        if(bits==~0u) std::fill_n(dst,2048,bits);
+        else for(unsigned i=0;i<2048;++i) dst[i]|=bits;
+    }
+    void discard_buffer() {
+        if(buffer_) {wgpuBufferRelease(buffer_);buffer_=nullptr;}
     }
 public:
     Coverage()=default;
     Coverage(const Coverage &)=delete;
     Coverage &operator=(const Coverage &)=delete;
     ~Coverage() {if(buffer_) wgpuBufferRelease(buffer_);}
-    bool empty() const noexcept {return words_.size()==512;}
+    bool empty() const noexcept {return pages_.none();}
     const std::bitset<512> &pages() const noexcept {return pages_;}
     bool partial_words() const noexcept {return partial_words_;}
     bool page(unsigned page) const noexcept {return page<512 && pages_[page];}
     std::uint64_t bytes() const { return words_.size()*sizeof(std::uint32_t); }
     void merge(const Coverage &other,const std::bitset<512> &pages) {
-        if(buffer_) {wgpuBufferRelease(buffer_);buffer_=nullptr;}
+        if(&other==this) return;
+        discard_buffer();
         partial_words_|=other.partial_words_;
         const auto shared=pages & other.pages_;
         for(unsigned page=0;page<512;++page) if(shared[page]) {
-            const auto *src=other.words_.data()+other.words_[page];
+            const auto entry=other.words_[page];
+            if(entry>=inline_mask_min) {cover_page(page,entry);continue;}
+            if(words_[page]==~0u) continue;
+            const auto *src=other.words_.data()+entry;
             auto *dst=page_words(page);
             for(unsigned i=0;i<2048;++i) dst[i]|=src[i];
         }
     }
     void mark(std::uint32_t word,std::uint32_t bits) {
         if(!bits) return;
+        discard_buffer();
         partial_words_|=bits!=~0u;
-        page_words((word>>11)&511u)[word&2047u]|=bits;
+        mark_word(word,bits);
     }
     // Bound the inverse mapping used by import_surface. An unaligned GS
     // base can straddle two physical pages, including page 511 -> 0.
@@ -120,6 +149,7 @@ public:
     }
     void upload(const std::uint32_t *u,std::span<const std::uint32_t> tables) {
         if(!u || !u[5] || !u[7]) return;
+        discard_buffer();
         unsigned pw=64,ph=32,table=0,mask=~0u,high=0;
         bool nibble=false;
         switch(u[2]) {
@@ -172,7 +202,7 @@ public:
                     const auto shift=high ? high : mask==65535u ? (a&2u)*8u :
                         mask==255u ? (a&3u)*8u : nibble ? (a&3u)*8u+(n&1u)*4u : 0u;
                     const auto word=(a&0x3fffffu)/4u;
-                    page_words(word/2048u)[word&2047u]|=mask<<shift;
+                    mark_word(word,mask<<shift);
                 }
                 x=(x+count)&2047u;left-=count;
             }
@@ -182,12 +212,9 @@ public:
     void range(std::uint64_t first,std::uint64_t last,std::uint32_t psm) {
         last=std::min(last,std::uint64_t(4u<<20));
         if(first>=last) return;
+        discard_buffer();
         const std::uint32_t bits=psm==1 || psm==49 ? 0xffffffu : psm==27 ? 0xff000000u :
             psm==36 ? 0x0f000000u : psm==44 ? 0xf0000000u : ~0u;
-        if(empty() && last-first>=8192u) {
-            const auto pages=(last-1)/8192u-first/8192u+1;
-            words_.reserve(words_.size()+pages*2048u);
-        }
         while(first<last && (first&3u)) {
             mark(first/4,bits&(255u<<((first&3u)*8)));++first;
         }
@@ -196,9 +223,13 @@ public:
         if(word<end) partial_words_|=bits!=~0u;
         while(word<end) {
             const auto offset=word&2047u,count=std::min(end-word,2048u-offset);
-            auto *dst=page_words(word/2048)+offset;
-            if(bits==~0u) std::fill_n(dst,count,bits);
-            else for(unsigned i=0;i<count;++i) dst[i]|=bits;
+            const auto page=word/2048u,entry=words_[page];
+            if(count==2048u) cover_page(page,bits);
+            else if(entry<inline_mask_min || (bits&~entry)) {
+                auto *dst=page_words(page)+offset;
+                if(bits==~0u) std::fill_n(dst,count,bits);
+                else for(unsigned i=0;i<count;++i) dst[i]|=bits;
+            }
             word+=count;
         }
         if(first<last && (last&3u)) mark(end,bits&((1u<<((last&3u)*8))-1u));
@@ -213,6 +244,16 @@ public:
         return buffer_;
     }
 };
+
+// Shared by both import passes and by the aliased texture reader. Keep the
+// directory contract identical across the three independent pipelines.
+inline constexpr char coverage_lookup[]=R"WGSL(
+fn covered_word(word:u32)->u32 {
+    let entry=coverage[word/2048u];
+    if(entry==0u || entry>=0x00800000u) {return entry;}
+    return coverage[entry+word%2048u];
+}
+)WGSL";
 
 struct NativePlane {
     Layout layout{};
@@ -425,6 +466,7 @@ public:
         replace("var depth: texture_2d<u32>","var depth: texture_storage_2d<r32uint,write>");
         import_code+=source_projection;
         import_code+=attachment_raster;
+        import_code+=coverage_lookup;
         import_code+=R"WGSL(
 @group(0) @binding(5) var<storage,read> coverage:array<u32>;
 @group(0) @binding(6) var before_color:texture_2d<f32>;
@@ -432,9 +474,7 @@ public:
 fn load_source(a:Address,sample:u32)->u32 { return (memory[a.word*p(9u)*p(9u)+sample]>>a.shift)&a.mask; }
 fn coverage_bits(a:Address)->u32 {
     if(p(15u)!=2u) {return a.mask;}
-    let offset=coverage[a.word/2048u];
-    if(offset==0xffffffffu) {return 0u;}
-    return (coverage[offset+a.word%2048u]>>a.shift)&a.mask;
+    return (covered_word(a.word)>>a.shift)&a.mask;
 }
 fn packed_color(rgba:vec4<u32>)->u32 {
     if((p(2u)&15u)==2u || (p(2u)&15u)==10u) {
@@ -765,6 +805,7 @@ struct Params { a: array<vec4<u32>, 4>, }
             source+=common.substr(start,common.find("fn store(")-start);
             source+=source_projection;
             source+=attachment_raster;
+            source+=coverage_lookup;
             source+=R"WGSL(
 @fragment fn fragment(@builtin(position) pxy:vec4<f32>)->@builtin(frag_depth) f32 {
     if(p(15u)!=0u) {
@@ -774,8 +815,7 @@ struct Params { a: array<vec4<u32>, 4>, }
         let cell=vec2<u32>(source_cell*f32(p(9u)))/p(9u);
         let a=address(p(4u),p(3u),p(1u),cell.x,cell.y);
         if(p(15u)==2u) {
-            let offset=coverage[a.word/2048u];
-            if(offset==0xffffffffu || ((coverage[offset+a.word%2048u]>>a.shift)&a.mask)==0u) {discard;}
+            if(((covered_word(a.word)>>a.shift)&a.mask)==0u) {discard;}
         } else {
             let za=a.word*4u+a.shift/8u;
             let zb=select(4u,2u,a.mask==65535u);

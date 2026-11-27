@@ -155,15 +155,31 @@ std::uint32_t plan_hd(std::uint32_t prims) try {
     // A configure/disable/reconfigure cycle can choose new bytes for the SAME
     // exact key. Keep prior arena allocations alive but never alias their payload.
     if (g_hd_generation!=g_hd.generation()) { g_hd_generation=g_hd.generation(); g_hd_payload.clear(); }
-    std::vector<std::array<std::uint32_t,8>> table(b.hd.size());
-    std::vector<std::uint8_t> provenance(b.hd.size());
+    const auto captions = !b.battle_caption.empty() ? std::atomic_load(&battle::materials) : nullptr;
+    const bool other_textures = g_hd.tracking() && (g_hd.enabled() || source_material_trace());
+    if (!captions && !other_textures) return ~0u;
+
+    // GPU descriptor rows still have exactly eight words. The small-batch
+    // path needs neither a heap allocation nor persistent planner scratch.
+    using Descriptor = std::array<std::uint32_t,8>;
+    constexpr std::size_t inline_setups=8;
+    const auto setups=b.hd.size();
+    std::array<Descriptor,inline_setups> local_table{};
+    std::array<std::uint8_t,inline_setups> local_provenance{};
+    std::span<Descriptor> table(local_table);
+    std::span<std::uint8_t> provenance(local_provenance);
+    std::vector<Descriptor> large_table;
+    std::vector<std::uint8_t> large_provenance;
+    if (setups>inline_setups) {
+        large_table.resize(setups); large_provenance.resize(setups);
+        table=large_table; provenance=large_provenance;
+    } else {
+        table=table.first(setups); provenance=provenance.first(setups);
+    }
     for (auto &t:table) t[0]=~0u;
     const auto fb=pages(b.fbp,b.fbw,b.fpsm,b.minx,b.miny,b.maxx,b.maxy);
     const auto z=pages(b.zbp,b.fbw,b.zpsm,b.minx,b.miny,b.maxx,b.maxy);
     bool any=false;
-    const auto captions = !b.battle_caption.empty() ? std::atomic_load(&battle::materials) : nullptr;
-    const bool other_textures = g_hd.tracking() && (g_hd.enabled() || source_material_trace());
-    if (!captions && !other_textures) return ~0u;
     for (std::size_t i=0;i<b.hd.size();++i) {
         const auto *w=b.setups.data()+i*kSetupWords;
         if (!(w[0]&2u)) continue;
@@ -253,11 +269,13 @@ std::uint32_t plan_hd(std::uint32_t prims) try {
         table[i]={at,im->width,im->height,sr.x,sr.y,sw,sh,at1::hd::art_descriptor_format(im->art_profile,im->format)}; any=true;
         provenance[i] |= 4u;
     }
-    for (std::uint32_t i=0;i<prims;++i) ++g_source_draws[provenance[b.prims[i*kPrimWords]] & 3u];
-    if (!any) return ~0u;
     std::uint64_t draws=0;
-    for (std::uint32_t i=0;i<prims;++i) if (provenance[b.prims[i*kPrimWords]] & 4u) ++draws;
-    const auto at=arena_append(table.data(),table.size()*sizeof(table[0]));
+    for (std::uint32_t i=0;i<prims;++i) {
+        const auto flags=provenance[b.prims[i*kPrimWords]];
+        ++g_source_draws[flags&3u]; draws+=(flags>>2)&1u;
+    }
+    if (!any) return ~0u;
+    const auto at=arena_append(table.data(),table.size_bytes());
     g_hd.count_draw(draws); // dispatched replacement primitives, not pixel coverage/GPU completion
     return at;
 } catch (const std::bad_alloc &) {

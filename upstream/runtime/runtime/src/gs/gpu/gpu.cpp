@@ -3118,14 +3118,14 @@ void drain() {
     g_state->cv.wait(lock, [] { return !g_state->busy; });
 }
 
-// The job to fill: the last one is done, the thread exists.
+// Sole render owner only, after drain() or a successful try_idle(). Nothing
+// else can hand off a job between that ownership proof and go().
 Job &slot() {
     if (!g_state) {
         g_state = new State;
         std::thread(loop).detach();
         std::atexit([] { drain(); });  // the last picture is submitted before the library is torn down
     }
-    drain();
     return g_state->job;
 }
 
@@ -3288,7 +3288,7 @@ void write_blit() {
 // to the next source. Do not stage it or make it share the swapchain command
 // buffer, or retire its arena, CLUT or decode epoch here.
 void submit_retained_picture(WGPUTextureView view, std::uint64_t frame) {
-    // present_again() drained the last handoff and admitted this slot before
+    // The caller owns the last handoff and admitted this slot before
     // acquire. Never wait on a GPU submission while holding its surface image.
     require_live_device();
     // This job writes the swapchain/UI (and optionally the host capture),
@@ -4876,8 +4876,6 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     // Preserve acceptance (and the caller's original register retirement),
     // but an entirely clipped canvas cannot write either framebuffer bank.
     if (!writes) return true;
-    at1::native_ui::PixelStream stream;
-    bool compact = false;
     std::vector<std::uint32_t> glyph_words;
     bool direct_high=false;
     if (canvas.glyph_mode) {
@@ -4887,30 +4885,36 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
             direct_high=at1::native_ui::direct_high_coverage(canvas);
         }
         catch (const std::bad_alloc &) { return refuse("native-ui-allocation"); }
+    } else {
+        // Source-over with zero alpha changes no lane, including CT32 alpha
+        // and CT24's physical high byte. Admission already checked opacity.
+        if (std::none_of(canvas.rgba.begin(), canvas.rgba.end(),
+                        [](auto pixel) { return pixel >> 24; })) return true;
     }
-    if (!canvas.glyph_mode) {
-        // Build owned native records before touching render state. Missing
-        // memory refuses the native draw while the original guest path is live.
-        try { compact = at1::native_ui::make_pixel_stream(canvas, stream); }
-        catch (const std::bad_alloc &) { return refuse("native-ui-allocation"); }
-    }
-    // Source-over with zero alpha is a true no-op, including CT32 alpha and
-    // CT24's physical high byte. Never clear the previous framebuffer here.
-    if (compact && !stream.count) return true;
     const auto x = at1::native_ui::target_x(canvas);
     const auto width = at1::native_ui::target_width(canvas);
     flush_all(); // retire preceding uploads/batch BEFORE our independent canvas
-    hw::SceneCanvas scene;
-    if (g_pc_scene) {
-        hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
-        scene = hw::scene_canvas(target, canvas, static_cast<std::uint32_t>(g_param_records.size() * kParamStride));
-        if (!scene.logical_w) return refuse("native-canvas-target-unavailable");
-        // Direct access to dense pixels for native output-area sampling.
-        if (scene.width) compact = false;
+    hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
+    const auto scene = hw::scene_canvas(target, canvas, static_cast<std::uint32_t>(g_param_records.size() * kParamStride));
+    if (!scene.logical_w) return refuse("native-canvas-target-unavailable");
+
+    auto count = width * canvas.height;
+    bool compact = false;
+    auto pixels = static_cast<std::uint32_t>(g_arena.size());
+    // Only an empty native projection can use packed source-memory records.
+    // Encode those straight into the existing arena; no late staging
+    // allocation that would need to refuse a canvas after scene publication.
+    if (!canvas.glyph_mode && !scene.width) {
+        std::uint32_t *out = nullptr;
+        const auto sparse = at1::native_ui::encode_pixel_stream(canvas,
+            [&](std::size_t words) { out = g_arena.grow(words + 1); out[words] = 0; },
+            [&](std::span<const std::uint32_t> words) { out = std::copy(words.begin(), words.end(), out); });
+        if (sparse) { count = *sparse; compact = true; }
     }
-    const auto &payload = canvas.glyph_mode ? glyph_words : compact ? stream.words : canvas.rgba;
-    const auto count = compact ? stream.count : width * canvas.height;
-    const auto pixels = arena_append(reinterpret_cast<const std::uint8_t *>(payload.data()), payload.size() * 4);
+    if (!compact) {
+        const auto &payload = canvas.glyph_mode ? glyph_words : canvas.rgba;
+        pixels = arena_append(payload.data(), payload.size() * 4);
+    }
     const auto param = push_params({target.bp, target.bw, std::uint32_t(x), std::uint32_t(canvas.y),
         width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.psm,
         canvas.raster_scale, direct_high ? 6u : at1::native_ui::high_glyphs(canvas) ? 4u : canvas.glyph_mode ? 2u : std::uint32_t(compact), count, canvas.width, std::uint32_t(canvas.x),
@@ -5020,7 +5024,7 @@ bool draw_authored_rgb24_band(const State &s, const Vertex *v, std::span<const s
     try {
         auto &painter=g_ordered_rgb24.painter;
         if (!prepare_rgb24_band_pipelines(false)) return false;
-        auto source=painter.prepare_source({rgb,rgb},w,h);
+        auto source=painter.prepare_band_source(rgb,w,h);
         if (!source) return false;
         const auto map=g_ordered_rgb24.band_map(target,w,h);
         if (!map) return false;
@@ -7724,7 +7728,7 @@ bool scheduled_repeat_due() {
 }
 
 namespace {
-PictureAdmission present_retained();
+PictureAdmission present_retained(bool handoff_idle = false);
 }
 PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw) {
     if (!scheduled_picture_available()) return PictureAdmission::no_work;
@@ -7733,7 +7737,7 @@ PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw) 
         post::drain();
         // A worker can finish the source while the window is waiting for
         // ownership. Reclassify it before spending a slot on old pixels.
-        if (redraw || scheduled_picture_needs_present()) return present_retained();
+        if (redraw || scheduled_picture_needs_present()) return present_retained(true);
     }
     if (!allow_idle_repeat || !scheduled_repeat_due()) return PictureAdmission::no_work;
     // CPU handoff is separate from GPU completion. Do not inspect the GPU
@@ -7745,9 +7749,9 @@ PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw) 
         g_picture.repeat_after=host_presentation::Clock::now()+std::chrono::milliseconds(1);
         return PictureAdmission::deferred;
     }
-    // The sole window/render owner hasn't handed off new work: the ordinary
-    // path's drain and fence admission have nothing to wait for.
-    return present_retained();
+    // try_idle() acquired the worker mutex and observed completion. No other
+    // render producer can replace that handoff before the next submission.
+    return present_retained(true);
 }
 
 bool capture_source_pending() {
@@ -7769,12 +7773,12 @@ bool capture_source_pending() {
 }
 
 namespace {
-PictureAdmission present_retained() {
+PictureAdmission present_retained(bool handoff_idle) {
     require_live_device();
     if (!g_surface || !g_picture.available || !g_surface_width || !g_surface_height) return PictureAdmission::no_work;
     if (g_scheduled_presentation && !host_presentation::source_edge.eligible(g_picture.frame)) return PictureAdmission::deferred;
     if (g_scheduled_presentation && g_present_inflight.load(std::memory_order_acquire)) return PictureAdmission::pending;
-    post::drain();
+    if (!handoff_idle) post::drain();
     // Admission is before acquire (a capped acquired DX12 image would be stranded).
     if (!host_presentation::begin()) return PictureAdmission::deferred;
     // A timer may arrive between GS packets. Pending guest recording is not
@@ -7854,7 +7858,7 @@ bool present_overlay_change() {
     if (g_present_inflight.load(std::memory_order_acquire)) return false;
     post::drain();
     if (displayed()) return true;
-    return present_retained()==PictureAdmission::completed && displayed();
+    return present_retained(true)==PictureAdmission::completed && displayed();
 }
 
 bool present_again() {

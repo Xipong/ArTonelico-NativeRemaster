@@ -4,6 +4,7 @@
 #include "dispatch_cache.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cstdio>
 #include <fstream>
 #include <set>
@@ -14,10 +15,13 @@ namespace ps2 {
 
 namespace {
 
-std::vector<UnitInfo> g_units;
-std::vector<const UnitInfo *> g_index;
+// Keep the main executable's dense slot directory separate from mutable
+// overlay lookup. A slot owns its hot metadata instead of pointing to a row.
+std::vector<UnitInfo> g_index;
+std::size_t g_slot_count = 0;
 std::uint32_t g_origin = 0;
-std::uint32_t g_unit_size = 1;
+unsigned g_unit_shift = 0;
+std::uint32_t g_unit_divisor = 0; // only for non-power-of-two inventories
 std::set<std::uint32_t> g_misses;
 std::set<std::string> g_module_misses;
 
@@ -119,9 +123,11 @@ const Instance *instance_for(std::uint32_t pc, bool needs_entry = false) {
 }
 
 const UnitInfo *unit_for(std::uint32_t pc) {
-    const std::uint32_t slot = (pc - g_origin) / g_unit_size;
-    if (pc < g_origin || slot >= g_index.size()) return nullptr;
-    return g_index[slot];
+    if (pc < g_origin) return nullptr;
+    const std::uint32_t offset = pc - g_origin;
+    std::uint32_t slot = offset >> g_unit_shift;
+    if (g_unit_divisor) [[unlikely]] slot = offset / g_unit_divisor;
+    return slot < g_slot_count ? &g_index[slot] : nullptr;
 }
 
 void record_miss(std::uint32_t pc) {
@@ -137,16 +143,44 @@ void record_miss(std::uint32_t pc) {
     out << std::hex << pc << "\n";
 }
 
+[[gnu::cold, gnu::noinline]] void dispatch_non_main(Cpu &c, std::uint32_t pc, std::uint32_t depth) {
+    if (const Instance *m = instance_for(pc, true)) {
+        const std::uint32_t base = m->base;
+        const UnitInfo *mu = nullptr;
+        const std::uint16_t entry = module_entry(*m, pc, mu);
+        c.base = base;
+        mu->function(c, entry, depth);
+        return;
+    }
+    record_miss(pc);
+    char reason[64];
+    std::snprintf(reason, sizeof reason, "missing code at 0x%08X (ra 0x%08X)", pc, c.r[31].w[0]);
+    std::fprintf(stderr, "[ee] no translated code at 0x%08X (ra 0x%08X)\n", pc, c.r[31].w[0]);
+    for (int i = 1; i < 32; i += 4)
+        std::fprintf(stderr, "[ee]   r%-2d %08X %08X %08X %08X\n", i, c.r[i].w[0], c.r[i + 1].w[0], c.r[i + 2].w[0], i + 3 < 32 ? c.r[i + 3].w[0] : 0u);
+    halt(reason);
+    c.pc = pc | kUnwind;
+}
+
 }
 
 void register_units(const UnitInfo *units, std::uint32_t count) {
-    g_units.assign(units, units + count);
-    if (g_units.empty()) return;
-    std::sort(g_units.begin(), g_units.end(), [](const UnitInfo &a, const UnitInfo &b) { return a.base < b.base; });
-    g_origin = g_units.front().base;
-    g_unit_size = g_units.front().size;
-    g_index.assign((g_units.back().base - g_origin) / g_unit_size + 1, nullptr);
-    for (const UnitInfo &u : g_units) g_index[(u.base - g_origin) / g_unit_size] = &u;
+    if (!count) {
+        g_index.clear();
+        g_slot_count = 0;
+        return;
+    }
+    std::vector<UnitInfo> sorted(units, units + count);
+    std::sort(sorted.begin(), sorted.end(), [](const UnitInfo &a, const UnitInfo &b) { return a.base < b.base; });
+    g_origin = sorted.front().base;
+    const std::uint32_t stride = sorted.front().size;
+    // The AOT generator's Layout uses 1u << unit_bits. Resolve that stride
+    // only at registration, without locking the runtime to a specific build.
+    g_unit_shift = std::has_single_bit(stride) ? std::countr_zero(stride) : 0;
+    g_unit_divisor = std::has_single_bit(stride) ? 0 : stride;
+    g_slot_count = (sorted.back().base - g_origin) / stride + std::size_t{1};
+    g_index.assign(g_slot_count, {});
+    for (const UnitInfo &u : sorted) g_index[(u.base - g_origin) / stride] = u;
 }
 
 void register_modules(const ModuleInfo *modules, std::uint32_t count) {
@@ -162,7 +196,7 @@ bool window_module_in_place(std::uint32_t pc) { return instance_for(pc) != nullp
 
 bool has_code(std::uint32_t pc) {
     const UnitInfo *u = unit_for(pc);
-    if (u && u->entries[(pc - u->base) >> 2] != 0) return true;
+    if (u && u->entries && u->entries[(pc - u->base) >> 2] != 0) return true;
     return instance_for(pc, true) != nullptr;
 }
 
@@ -171,27 +205,13 @@ void dispatch(Cpu &c, std::uint32_t, std::uint32_t depth) {
     if (pc & kUnwind) return;
     if (pc == kHandlerReturn || pc == kIdle) return;
     const UnitInfo *u = unit_for(pc);
-    const std::uint16_t id = u ? u->entries[(pc - u->base) >> 2] : 0;
-    if (!id) {
-        if (const Instance *m = instance_for(pc, true)) {
-            const std::uint32_t base = m->base;
-            const UnitInfo *mu = nullptr;
-            const std::uint16_t entry = module_entry(*m, pc, mu);
-            c.base = base;
-            mu->function(c, entry, depth);
+    if (u && u->entries) {
+        if (const std::uint16_t id = u->entries[(pc - u->base) >> 2]) {
+            u->function(c, id, depth);
             return;
         }
-        record_miss(pc);
-        char reason[64];
-        std::snprintf(reason, sizeof reason, "missing code at 0x%08X (ra 0x%08X)", pc, c.r[31].w[0]);
-        std::fprintf(stderr, "[ee] no translated code at 0x%08X (ra 0x%08X)\n", pc, c.r[31].w[0]);
-        for (int i = 1; i < 32; i += 4)
-            std::fprintf(stderr, "[ee]   r%-2d %08X %08X %08X %08X\n", i, c.r[i].w[0], c.r[i + 1].w[0], c.r[i + 2].w[0], i + 3 < 32 ? c.r[i + 3].w[0] : 0u);
-        halt(reason);
-        c.pc = pc | kUnwind;
-        return;
     }
-    u->function(c, id, depth);
+    dispatch_non_main(c, pc, depth);
 }
 
 void call(Cpu &c, std::uint32_t target, std::uint32_t depth) {

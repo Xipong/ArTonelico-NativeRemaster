@@ -4342,7 +4342,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
     const bool trace_copies = tail_trace::includes(trace_frame);
     const auto trace_start = trace_copies ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     std::uint64_t copy_count[6]{}, copy_bytes[6]{};
-    std::uint64_t binding_creates=0, binding_hits=0, render_passes=0, batched_ops=0;
+    std::uint64_t binding_creates=0, binding_hits=0, render_passes=0, batched_ops=0, draw_calls=0, joined_runs=0;
     std::uint64_t import_hits=0, import_misses=0, partial_z_passes=0, partial_z_pixels=0;
     LastSceneBinding last_binding;
     const auto decode_source=[&](const std::uint32_t *setup,const Pg *known=nullptr) {
@@ -4650,20 +4650,22 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                     ++LV.cursor;
                 }
             }
-            struct Binding {
+            struct DrawItem {
+                const LOp *op{};
+                const Run *run{};
                 WGPUBindGroup group{};
                 bool owned{};
-                ~Binding() {
+                ~DrawItem() {
                     if (owned) memlog::del_group(group);
                     else if (group) wgpuBindGroupRelease(group);
                 }
             };
-            std::array<Binding,max_group_ops> inline_materials{};
-            std::vector<Binding> extra_materials;
-            auto *materials=inline_materials.data();
-            if (run_count>inline_materials.size()) {
-                extra_materials=std::vector<Binding>(run_count);
-                materials=extra_materials.data();
+            std::array<DrawItem,max_group_ops> inline_items{};
+            std::vector<DrawItem> extra_items;
+            auto *items=inline_items.data();
+            if (run_count>inline_items.size()) {
+                extra_items=std::vector<DrawItem>(run_count);
+                items=extra_items.data();
             }
             unsigned prepared=0;
             for (unsigned oi=0;oi<op_count;++oi) {
@@ -4690,7 +4692,9 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                     const bool destination_read=run.look.native_compose || run.look.gs_source_over;
                     if (destination_read) make_shadow(g);
                     const auto create=[&] { return render_group_of(g,g.view_buf,source,texture.get(),destination_read); };
-                    auto &binding=materials[prepared++];
+                    auto &binding=items[prepared++];
+                    binding.op=&draw;
+                    binding.run=&run;
                     bool hit=false;
                     if (texture && texture->bytes>(1ull<<20)) {
                         binding.group=create();
@@ -4733,77 +4737,69 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             WGPUBindGroup bound_group = nullptr;
             std::uint32_t cur_sc[4] = {~0u, ~0u, ~0u, ~0u};
             double cur_bc = -1.0;
-            unsigned material_index=0;
-            for (unsigned oi=0;oi<op_count;++oi) {
-                const auto *cur_op=ordered[oi];
-                bool report_native_effect=bool(cur_op->native_effect.view);
-                for (std::uint32_t ri=cur_op->run_first;ri<cur_op->run_first+cur_op->run_count;++ri,++material_index) {
-                    Run &r = LV.runs[ri];
-                    const auto group=materials[material_index].group;
-                    if (bound_group!=group) {
-                        wgpuRenderPassEncoderSetBindGroup(rp,0,group,0,nullptr);
-                        bound_group=group;
-                    }
-                    if (std::memcmp(cur_sc, r.scissor, sizeof cur_sc) != 0) {
-                        wgpuRenderPassEncoderSetScissorRect(rp, r.scissor[0], r.scissor[1], r.scissor[2], r.scissor[3]);
-                        std::memcpy(cur_sc, r.scissor, sizeof cur_sc);
-                    }
-                    if (r.look.blend && (r.look.src == kConst || r.look.src == kInvConst || r.look.dst == kConst || r.look.dst == kInvConst) && cur_bc != r.look.constant) {
-                        const WGPUColor bc = {r.look.constant, r.look.constant, r.look.constant, r.look.constant};
-                        wgpuRenderPassEncoderSetBlendConstant(rp, &bc);
-                        cur_bc = r.look.constant;
-                    }
-                    const auto draw = [&](bool depth_only, bool alpha_only, std::uint32_t first, std::uint32_t vertices) {
-                        if (WGPURenderPipeline p = pipeline_for(r.look, depth_only, alpha_only)) {
-                            if (p != cur_pipe) wgpuRenderPassEncoderSetPipeline(rp, p), cur_pipe = p;
-                            wgpuRenderPassEncoderDraw(rp, vertices, 1, first, 0);
-                            if (report_native_effect && r.native_effect) {
-                                audit_native_effect(*cur_op);
-                                report_native_effect = false;
-                            }
-                        }
-                    };
-                    const auto piece = [&](std::uint32_t first, std::uint32_t vertices) {
-                        if (r.look.alpha_two) draw(false, true, first, vertices);  // the alpha channel first (it only tests depth), then colour (which writes it)
-                        draw(false, false, first, vertices);
-                        if (r.look.pabe_pass == 1) {
-                            // Complete both mutually exclusive alpha gates for this
-                            // shape before the next shape can observe its color/Z.
-                            const auto plain = pabe_unblended(r.look);
-                            if (auto p = pipeline_for(plain, false, false)) {
-                                if (p != cur_pipe) wgpuRenderPassEncoderSetPipeline(rp, p), cur_pipe = p;
-                                wgpuRenderPassEncoderDraw(rp, vertices, 1, first, 0);
-                            }
-                        }
-                        if (r.look.two_pass) draw(true, false, first, vertices);
-                    };
-                    if (split_draws(r.look)) {
-                        if (!r.shapes) continue;
-                        const bool fixed = r.counts.empty();
-                        const auto stride = fixed ? r.vertices / r.shapes : 0;
-                        std::uint32_t at = r.first_vertex;
-                        for (std::uint32_t sh = 0; sh < r.shapes; ++sh) {
-                            const auto vertices = fixed ? stride : r.counts[sh];
-                            piece(at, vertices);
-                            at += vertices;
-                        }
-                    } else {
-                        auto vertices = r.vertices;
-                        if (cur_op->strip_mirror) {
-                            const auto compatible = [&](const Run &next) {
-                                return next.look == r.look && next.native_effect == r.native_effect &&
-                                    next.first_vertex == r.first_vertex+vertices &&
-                                    !std::memcmp(next.scissor,r.scissor,sizeof r.scissor);
-                            };
-                            while (ri+1<cur_op->run_first+cur_op->run_count &&
-                                   materials[material_index+1].group==group && compatible(LV.runs[ri+1])) {
-                                vertices+=LV.runs[++ri].vertices;
-                                ++material_index;
-                            }
-                        }
-                        piece(r.first_vertex,vertices);
-                    }
+            const LOp *audited_effect = nullptr;
+            for (unsigned i=0;i<run_count;++i) {
+                const auto &item=items[i];
+                const auto &r=*item.run;
+                const auto group=item.group;
+                if (bound_group!=group) {
+                    wgpuRenderPassEncoderSetBindGroup(rp,0,group,0,nullptr);
+                    bound_group=group;
                 }
+                if (std::memcmp(cur_sc, r.scissor, sizeof cur_sc) != 0) {
+                    wgpuRenderPassEncoderSetScissorRect(rp, r.scissor[0], r.scissor[1], r.scissor[2], r.scissor[3]);
+                    std::memcpy(cur_sc, r.scissor, sizeof cur_sc);
+                }
+                if (r.look.blend && (r.look.src == kConst || r.look.src == kInvConst || r.look.dst == kConst || r.look.dst == kInvConst) && cur_bc != r.look.constant) {
+                    const WGPUColor bc = {r.look.constant, r.look.constant, r.look.constant, r.look.constant};
+                    wgpuRenderPassEncoderSetBlendConstant(rp, &bc);
+                    cur_bc = r.look.constant;
+                }
+                const auto draw = [&](const Look &look, bool depth_only, bool alpha_only,
+                                      std::uint32_t first, std::uint32_t vertices) {
+                    if (WGPURenderPipeline p = pipeline_for(look, depth_only, alpha_only)) {
+                        if (p != cur_pipe) wgpuRenderPassEncoderSetPipeline(rp, p), cur_pipe = p;
+                        wgpuRenderPassEncoderDraw(rp, vertices, 1, first, 0);
+                        if (trace_copies) ++draw_calls;
+                        if (r.native_effect && item.op->native_effect.view && audited_effect!=item.op) {
+                            audit_native_effect(*item.op);
+                            audited_effect=item.op;
+                        }
+                    }
+                };
+                if (split_draws(r.look)) {
+                    if (!r.shapes) continue;
+                    const bool fixed = r.counts.empty();
+                    const auto stride = fixed ? r.vertices / r.shapes : 0;
+                    std::uint32_t at = r.first_vertex;
+                    for (std::uint32_t sh = 0; sh < r.shapes; ++sh) {
+                        const auto vertices = fixed ? stride : r.counts[sh];
+                        if (r.look.alpha_two) draw(r.look, false, true, at, vertices);
+                        draw(r.look, false, false, at, vertices);
+                        // Finish this shape's gates before the next sees its color/Z.
+                        if (r.look.pabe_pass == 1) draw(pabe_unblended(r.look), false, false, at, vertices);
+                        if (r.look.two_pass) draw(r.look, true, false, at, vertices);
+                        at += vertices;
+                    }
+                    continue;
+                }
+                // A unique, flat setup index belongs to each triangle, not
+                // to the draw call. Consecutive triangles with identical GPU
+                // state keep their raster order in one draw. Legal render-pass
+                // groups already protect texture reads against earlier writes.
+                auto vertices=r.vertices;
+                const bool join_ordinary=ordinary(*item.op) && !r.look.gs_source_over && !r.look.native_compose;
+                while (group && (join_ordinary || item.op->strip_mirror) && i+1<run_count) {
+                    const auto &next=items[i+1];
+                    const auto &s=*next.run;
+                    if ((item.op!=next.op && (!join_ordinary || !ordinary(*next.op))) || next.group!=group ||
+                        !(s.look==r.look) || s.native_effect!=r.native_effect ||
+                        s.first_vertex!=r.first_vertex+vertices || std::memcmp(s.scissor,r.scissor,sizeof r.scissor)) break;
+                    vertices+=s.vertices;
+                    ++i;
+                    if (trace_copies) ++joined_runs;
+                }
+                draw(r.look, false, false, r.first_vertex, vertices);
             }
             wgpuRenderPassEncoderEnd(rp);
             wgpuRenderPassEncoderRelease(rp);
@@ -4853,6 +4849,8 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             if (copy_count[i]) tail_trace::event(names[i],trace_frame,copy_count[i],copy_bytes[i],trace_start,end);
         if (render_passes)
             tail_trace::event("scene-render-passes",trace_frame,render_passes,batched_ops,trace_start,end);
+        if (draw_calls)
+            tail_trace::event("scene-draw-calls",trace_frame,draw_calls,joined_runs,trace_start,end);
         if (binding_creates || binding_hits)
             tail_trace::event("scene-bind-groups",trace_frame,binding_creates,binding_hits,trace_start,end);
         if (import_misses || import_hits)

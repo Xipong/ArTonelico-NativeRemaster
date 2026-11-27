@@ -73,6 +73,7 @@ ScenePlayback::Source::Source(const NativePose &input)
         draws_.push_back({part.material ? part.material->group() : nullptr,
                           part.identity.first, part.identity.count, part.paint,part.policy});
         materials_.push_back(part.material);
+        needs_backdrop_ |= reads_backdrop(part.paint);
     }
 }
 
@@ -180,6 +181,12 @@ ScenePlayback::SourceTicket ScenePlayback::publish_authored(const EffectRenderer
     }
     auto plan=renderer.prepare_direct(group,scene,opacity);
     if (!plan) return cut();
+    const auto valid_clip=[&](const auto &rect) {
+        const auto [x,y,w,h]=rect;
+        return w && h && x<input.target.width && w<=input.target.width-x &&
+                         y<input.target.height && h<=input.target.height-y;
+    };
+    if (plan->parts.size()!=plan->clips.size() || !std::ranges::all_of(plan->clips,valid_clip)) return cut();
 
     AuthoredState state{renderer.storage_,device_,scene.depth_max,scene.x_scale,group.surfaces[0].clip,
                         plan->clear,std::move(plan->clips),{}};
@@ -244,7 +251,10 @@ bool ScenePlayback::record_authored_sample(const EffectRenderer &renderer, WGPUC
 
 bool ScenePlayback::record_sample(scene_motion::Sample sample, const Painter &painter,
                                   WGPUCommandEncoder encoder, PoseTarget target, const Pass &pass) const {
-    if (!encoder || !painter.supports_interpolation() || !accepts(current_->target_,target,pass)) return false;
+    // A native pose may name a coverage paint, but has no ordered backdrop
+    // binding to supply it. Preserve the recording refusal, not a partial pass.
+    if (!encoder || !painter.supports_interpolation() || !accepts(current_->target_,target,pass) ||
+        current_->needs_backdrop_) return false;
     std::span<const Painter::Clip> clips;
     if (current_->authored_) clips=current_->authored_->clips;
     return painter.encode_interpolated(encoder,pass,previous_->buffer_,current_->buffer_,

@@ -198,7 +198,10 @@ public:
         const bool direct_palette=(setup[41]&128u)!=0;
         const bool finish_inline=native_sources.empty();
         const bool overlay_palette=direct_palette && !finish_inline;
-        before_import(finish_inline ? 1u : 2u+unsigned(direct_palette)+
+        // CT32 and Z32 already have their final word representation even
+        // after ordered alias overlays. Other formats still need conversion.
+        const bool finish_after=!finish_inline && (direct_palette || (setup[14]!=0u && setup[14]!=0x30u));
+        before_import(1u+unsigned(finish_after)+unsigned(overlay_palette)+
             std::uint64_t(native_sources.size())*(direct_palette ? 2u : 1u));
         std::array<std::uint32_t,64> state{};std::copy_n(setup,60,state.data());state[60]=samples_;
         const auto mip=state[52];
@@ -253,14 +256,13 @@ public:
             wgpuComputePassEncoderSetPipeline(pass,palette_pipeline_);
             wgpuComputePassEncoderDispatchWorkgroups(pass,4,1,1);
         }
-        if(!finish_inline) {
-            // Every phase binds the imported buffers as storage and reads a
-            // fixed source generation. WGPU orders dependent compute dispatches
-            // inside a pass; no draw/transfer may interleave with this import.
-            for(const auto &plane:native_sources) {
-                overlay_.overlay(pass,descriptor,value->levels,value->pixels,plane,grid);
-                if(direct_palette)overlay_.overlay_palette(pass,descriptor,value->palette,plane);
-            }
+        // Every phase binds the imported buffers as storage and reads a fixed
+        // source generation. No draw/transfer interleaves with the overlays.
+        for(const auto &plane:native_sources) {
+            overlay_.overlay(pass,descriptor,value->levels,value->pixels,plane,grid);
+            if(overlay_palette)overlay_.overlay_palette(pass,descriptor,value->palette,plane);
+        }
+        if(finish_after) {
             wgpuComputePassEncoderSetPipeline(pass,finish_pipeline_);
             wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
             wgpuComputePassEncoderDispatchWorkgroups(pass,grid.width,grid.height,1);

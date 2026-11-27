@@ -96,6 +96,10 @@ fn composite(@builtin(global_invocation_id) id: vec3<u32>) {
     let at = address[n];
     let coats = job[4];
     var dst = output_words[at];
+    if (coats == 4u) { // Certified neutral CT24 overwrite; preserve the physical high byte.
+        output_words[at] = (dst & 0xff000000u) | source[n];
+        return;
+    }
     if ((coats & 1u) != 0u) { dst = layer(source[n], dst, 6u); }
     if ((coats & 2u) != 0u) { dst = layer(source[w * h + n], dst, 11u); }
     output_words[at] = dst;
@@ -116,8 +120,8 @@ fn scene_fragment(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let uv = ((at * 2u + 1u) * logical + physical) / (2u * physical) - origin;
     let tap = min(uv, dims - 1u);
     let n = tap.y * dims.x + tap.x;
-    let old = layer(source[n], 0u, 6u); // CPU admits only a complete RGB overwrite
-    return vec4<f32>(vec3<f32>(rgb(old)) / 255.0, 0.0); // pipeline writes RGB only
+    // prepare_scene_band admits only a neutral, unconditional RGB overwrite.
+    return vec4<f32>(vec3<f32>(rgb(source[n])) / 255.0, 0.0); // pipeline writes RGB only
 }
 
 struct PairVertex {
@@ -165,7 +169,7 @@ public:
         Source() = default;
         std::weak_ptr<const bool> epoch_;
         WGPUBuffer images_{};
-        std::uint32_t width_{}, height_{};
+        std::uint32_t width_{}, height_{}, planes_{};
     public:
         Source(const Source &) = delete;
         Source &operator=(const Source &) = delete;
@@ -274,38 +278,48 @@ public:
     // Complete row bands, alternating old/current. Read directly from the
     // caller's sealed upload sources into the immutable GPU allocation.
     std::unique_ptr<Source> prepare_source_bands(std::span<const std::span<const std::uint8_t>> bands,
-        std::uint32_t w,std::uint32_t h) const try {
-        if (!pipeline_ || !w || !h || w>2048 || h>2048 || bands.empty() || bands.size()%2 || h%(bands.size()/2)) return {};
-        const std::size_t pixels=std::size_t(w)*h, band_pixels=pixels/(bands.size()/2);
+        std::uint32_t w,std::uint32_t h) const {
+        return upload(bands,w,h,2);
+    }
+    std::unique_ptr<Source> prepare_band_source(std::span<const std::uint8_t> rgb,
+        std::uint32_t w,std::uint32_t h) const {
+        return upload(std::span(&rgb,1),w,h,1);
+    }
+private:
+    std::unique_ptr<Source> upload(std::span<const std::span<const std::uint8_t>> bands,
+        std::uint32_t w,std::uint32_t h,unsigned planes) const try {
+        if (!pipeline_ || !w || !h || w>2048 || h>2048 || bands.empty() || bands.size()%planes || h%(bands.size()/planes)) return {};
+        const std::size_t pixels=std::size_t(w)*h, band_pixels=pixels/(bands.size()/planes);
         for (const auto band:bands) if (band.size()!=3*band_pixels) return {};
         std::unique_ptr<Source> source(new Source);
         auto bd=WGPU_BUFFER_DESCRIPTOR_INIT;
         bd.usage=WGPUBufferUsage_Storage;
-        bd.size=2*pixels*sizeof(std::uint32_t);
+        bd.size=planes*pixels*sizeof(std::uint32_t);
         bd.mappedAtCreation=true;
         source->images_=wgpuDeviceCreateBuffer(device_, &bd);
         if (!source->images_) return {};
         auto *p=static_cast<std::uint32_t *>(wgpuBufferGetMappedRange(source->images_,0,bd.size));
         if (!p) return {};
         for (std::size_t i=0; i<bands.size(); ++i) {
-            auto *dst=p+(i%2)*pixels+(i/2)*band_pixels;
+            auto *dst=p+(i%planes)*pixels+(i/planes)*band_pixels;
             for (std::size_t n=0; n<band_pixels; ++n) {
                 const auto *rgb=bands[i].data()+3*n;
                 dst[n]=rgb[0]|(unsigned(rgb[1])<<8)|(unsigned(rgb[2])<<16);
             }
         }
         wgpuBufferUnmap(source->images_);
-        source->width_=w; source->height_=h; source->epoch_=epoch_;
+        source->width_=w; source->height_=h; source->planes_=planes; source->epoch_=epoch_;
         return source;
     } catch (const std::bad_alloc &) { return {}; }
 
+public:
     // layout must be an immutable, injective u32 destination-word map of
     // width*height in-bounds elements, certified by the attachment owner.
     std::unique_ptr<Recording> prepare(const Source &source, std::array<RGB24Coat, 2> material,
         WGPUBuffer target, WGPUBuffer layout, unsigned first, unsigned rows, unsigned layers = 3) const try {
         const auto w=source.width_, h=source.height_;
         if (!pipeline_ || source.epoch_.lock()!=epoch_ || !target || !layout || target==layout ||
-            !rows || first>=h || rows>h-first || !layers || layers>3 ||
+            !rows || first>=h || rows>h-first || !layers || layers>3 || ((layers&2u) && source.planes_<2) ||
             !material[0].supported() || !material[1].supported()) return {};
         const std::size_t pixels=std::size_t(w)*h;
         if (wgpuBufferGetSize(layout)<pixels*sizeof(std::uint32_t)) return {};
@@ -318,7 +332,7 @@ public:
         if (!r->parameters_) return {};
         auto *p=static_cast<std::uint32_t *>(wgpuBufferGetMappedRange(r->parameters_,0,bd.size));
         if (!p) return {};
-        p[0]=w; p[1]=h; p[2]=first; p[3]=rows; p[4]=layers; p[5]=0;
+        p[0]=w; p[1]=h; p[2]=first; p[3]=rows; p[4]=layers==1 && opaque_old(material[0]) ? 4u : layers; p[5]=0;
         for (unsigned i=0; i<2; ++i) {
             const auto &m=material[i];
             auto *row=p+6+i*5;
@@ -330,7 +344,7 @@ public:
         for (auto &entry:e) entry=WGPU_BIND_GROUP_ENTRY_INIT;
         // The bind group keeps the immutable images alive for recorded work.
         const auto layout_bytes=pixels*sizeof(std::uint32_t);
-        e[0].buffer=source.images_; e[0].size=2*layout_bytes;
+        e[0].buffer=source.images_; e[0].size=source.planes_*layout_bytes;
         e[1].binding=1; e[1].buffer=target; e[1].size=WGPU_WHOLE_SIZE;
         e[2].binding=2; e[2].buffer=layout; e[2].size=layout_bytes;
         e[3].binding=3; e[3].buffer=r->parameters_; e[3].size=bd.size;
@@ -412,7 +426,7 @@ public:
     std::unique_ptr<SceneRecording> prepare_scene(const Source &source, std::array<RGB24Coat,2> material,
         WGPUTextureView target, RGB24SceneProjection p, unsigned strips=14) const try {
         constexpr unsigned width=640, height=448;
-        if (!strips || strips>14 || !pair_pipeline_ || source.epoch_.lock()!=epoch_ || !target || source.width_!=width || source.height_!=height ||
+        if (!strips || strips>14 || !pair_pipeline_ || source.epoch_.lock()!=epoch_ || !target || source.planes_!=2 || source.width_!=width || source.height_!=height ||
             !p.width || !p.height || p.width>16384 || p.height>16384 || p.top8 || p.bottom8!=8*p.height ||
             !opaque_old(material[0]) || !pc_source_over(material[0]) || !pc_source_over(material[1])) return {};
         const bool wide=p.left8==p.width && p.right8==7*p.width;
