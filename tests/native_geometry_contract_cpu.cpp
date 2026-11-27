@@ -1,0 +1,46 @@
+#include "at1_geometry.hpp"
+#include "native_viewport_clip.hpp"
+#include <cassert>
+#include <limits>
+#include <vector>
+using namespace ps2::at1_geometry;
+int main(){
+    Draw d{};d.header={0x0c,0x12345000000999ull,.75f,world|atlas_cell,4,unsigned(Family::qmap),{0,0,15,15}};
+    d.vertices[0]={-2000,-1900,100,0x80604020,0,0,1,255};
+    d.vertices[1]={1000,-1900,101,0x80604020,256,0,1,255};
+    d.vertices[2]={-2000,900,102,0x80604020,0,256,1,63};
+    d.vertices[3]={1000,900,103,0x80604020,256,256,1,63};
+    Wire wire{};const auto n=encode(d,wire);assert(n==qwords(4));
+    assert(envelope(std::uint64_t(get(wire,0))|(std::uint64_t(get(wire,1))<<32),
+        std::uint64_t(get(wire,2))|(std::uint64_t(get(wire,3))<<32)));
+    assert(!envelope(tag_base|4,tag_regs));assert(!envelope(tag_base|5,tag_regs^16));
+    Pending p{};
+    for(unsigned i=0;i<n-1;++i){
+        assert(append(p,i,n-1,std::span(wire).subspan((i+1)*16,16))==(i==n-2));
+        if(i==2){Pending saved=p;p={};p=saved;} // owned fragment state survives a copy
+    }
+    assert(p.draw.vertices[0].x==-2000 && p.draw.vertices[3].z==103);
+    assert(p.draw.header.cell.right==15 && p.draw.header.tex0==d.header.tex0);
+    std::vector<Shape> list;assert(shapes(p.draw,[&](Shape s){list.push_back(s);}));
+    assert(list.size()==2 && list[1].vertices[0].z==102 && list[1].vertices[1].z==101 && list[1].vertices[2].z==103);
+    assert(!append(p,1,n-1,std::span(wire).subspan(32,16)) && !p.complete);
+    // Invalid count and non-finite attributes must not publish partial work.
+    put(wire,4+5,max_vertices+1);
+    for(unsigned i=0;i<n-1;++i)assert(!append(p,i,n-1,std::span(wire).subspan((i+1)*16,16)));
+    d.vertices[0].x=std::numeric_limits<float>::infinity();assert(!encode(d,wire));
+    for(double scale:{1.,5./6,.75,4./7}){
+        auto r=viewport::aperture(640,448,scale);
+        Shape s{3,3,{{{-3.8e11f,440,12345,0x800000ff,0,0,1,255},
+            {5.4e9f,440,12345,0x800000ff,1,0,1,255},{320,421,12345,0x800000ff,0,1,1,255}}}};
+        auto poly=viewport::triangle(s,r);assert(poly.count>=3);
+        double lo=1e20,hi=-1e20;
+        for(unsigned i=0;i<poly.count;++i){
+            auto v=poly.vertices[i];assert(v.x>=r.left && v.x<=r.right && v.y>=r.top && v.y<=r.bottom);
+            assert(v.z==12345 && v.r==255);lo=std::min(lo,v.x);hi=std::max(hi,v.x);
+        }
+        assert(lo==r.left && hi==r.right);
+    }
+    Shape s{3,3,{{{-1,1,1,0,0,0,1,0},{1,1,3,0,2,0,3,2},{1,3,5,0xff123456,2,2,5,4}}}};
+    auto p2=viewport::triangle(s,{0,0,2,4});assert(p2.count==4);
+    for(unsigned i=0;i<p2.count;++i)assert(p2.vertices[i].r==0x56 && p2.vertices[i].a==255);
+}
