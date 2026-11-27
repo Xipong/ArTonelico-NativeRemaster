@@ -105,11 +105,13 @@ def build(args):
     shadow=obj/'bound'
     own_sources=[TEST/'fmv_whole_frame_wgpu.cpp',R/'include/at1_fmv_frame.hpp',
                  G.parent/'at1_fmv_whole_frame.hpp',G.parent/'at1_fmv_transaction.hpp']
-    native_sources=[G/(name+'.cpp') for name in ('hwdraw','hwstat','tiles','at1_hd_textures','authored_painter')]
+    native_sources=[G/(name+'.cpp') for name in ('hwdraw','hwstat','at1_hd_textures','authored_painter')]
     engine=R.parent/'engine'
     native_sources += [engine/name for name in ('wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp','wgpu_effect.cpp', 'scene_renderer.cpp','hse_geometry.cpp')]
-    shaders=(('kHwShader','hwdraw.wgsl'),('kGsShader','gs.wgsl'),('kBlitShader','blit.wgsl'),('kWindowUiShader','window_ui.wgsl'))
-    headers=[G/'gpu.hpp',G/'hwdraw.hpp',R/'include/at1_title_backdrop.hpp',R/'include/ps2/fpu.hpp']
+    shaders=(('kHwShader','hwdraw.wgsl'),('kSourceMemoryShader','source_memory.wgsl'),('kBlitShader','blit.wgsl'),('kWindowUiShader','window_ui.wgsl'))
+    headers=[G/name for name in ('gpu.hpp','hwdraw.hpp','sprite_texture_bounds.hpp','native_memory_bridge.hpp',
+                                'native_texture_cache.hpp','native_texture_overlay.hpp')]
+    headers += [R/'include/at1_title_backdrop.hpp',R/'include/ps2/fpu.hpp']
     paths=[*own_sources,*native_sources,*headers,G/'gpu.cpp',G.parent/'gs.cpp',R/'src/ipu/ipu.cpp',
            *(G/name for _,name in shaders)]
     bound={p:p.read_bytes() for p in paths}

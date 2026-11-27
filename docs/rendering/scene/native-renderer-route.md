@@ -1,6 +1,6 @@
-# Нативный GS: где менять выборку
+# Нативный рендерер: где менять выборку
 
-PLAYER использует встроенный WGPU. Дробный масштаб или широкое окно не дают права растягивать готовую картинку, менять темп игры или отключать эффекты. В `upstream/runtime/runtime/src/gs/gpu/` ищите автора данных: `gpu.cpp` собирает команды и состояния, `gs.wgsl` исполняет совместимый GS raster, `hwdraw.cpp` / `hwdraw.wgsl` рисуют поддержанные примитивы в PC scene. Если состояние не поддержано, сохраняйте исходный draw в его порядке. Внешняя DLL не нужна. Старт устройства — [выбор backend](shader-startup.md); загрузки, палитра и проверки порядка — [VRAM](vram-coherence.md).
+PLAYER использует один встроенный WGPU-рендерер. В `upstream/runtime/runtime/src/gs/gpu/` `gpu.cpp` сохраняет порядок исходных данных и передаёт draw в `hwdraw.cpp` / `hwdraw.wgsl`; `source_memory.wgsl` только обслуживает переносы, палитру, нативный canvas и импорт готового изображения на показ. Дробный масштаб и широкое окно не меняют темп игры и не отключают эффекты. См. [графическое владение](../native-render-ownership.md), [старт устройства](shader-startup.md) и [когерентность памяти](vram-coherence.md).
 
 ## Из каких байтов получается ключ HD
 
@@ -8,18 +8,16 @@ PLAYER использует встроенный WGPU. Дробный масшт
 
 - Origin и extent вычисляются по **текущему** TEX0/CLAMP, не по имени файла `-r…`. Нулевая extent означает полную ось. Для PSMT8/4 нормального размера хешируйте сырые блоки по 256 байт в координатном порядке; для малых, masked (8H/4HL/4HH) и region — полезные строки однобайтовых индексов. Y-only от нуля может остаться на raw-block пути, X-region — нет. TW/TH > 10 отвергаются.
 - У CT32 полный блок тоже сырой; на узкой/region ветке `rect.left - block_rect.left` — сдвиг **в байтах**, не в пикселях ×4. CT24/16/depth не являются заменой CT32. Для indexed CLUT передайте активные 16/256 развёрнутых entries в порядке индексов, little-endian с исходной alpha (CPSM/CSA/CSM/TEXA именно этого slot).
-- Каждый применимый игровой mip со своим TBP/TBW/region дописывается в **тот же** XXH3 state. Нет mip в DDS ≠ нет mip в ключе. `texture_id`/`palette_id` отслеживают изменения, не заменяют digest. Lookup по полному ключу, чтение DDS и реальный replacement draw — три разных события. Сэмплируйте дробные HD-координаты до округления, не прогоняйте готовый RGBA через CLUT. Неизвестное содержимое остаётся на GS-пути.
+- Каждый применимый игровой mip со своим TBP/TBW/region дописывается в **тот же** XXH3 state. Нет mip в DDS ≠ нет mip в ключе. `texture_id`/`palette_id` отслеживают изменения, не заменяют digest. Lookup по полному ключу, чтение DDS и реальный replacement draw — три разных события. Сэмплируйте дробные HD-координаты до округления, не прогоняйте готовый RGBA через CLUT. Если замена не найдена, нативный материал использует декодированный исходник.
 
 ## Nearest по ранее отрисованному источнику
 
-При SCALE > 1 у логического текселя несколько samples. Обычный nearest выбирает внутренний sample по индексу назначения; bilinear для rendered source работает в координатах источника. В `gpu.cpp` ветка `exact_candidate` допускает узкий случай: primary compute, два конца FST sprite, nearest CT32→CT32, без HD и mip, выровненный адрес, все читаемые страницы отрисованы, нет пересечения с framebuffer. Коэффициенты из fixed16 XY/UV сокращаются по НОД, signed i32 арифметика и границы чтения проверяются до установки `kExactRtNearest`; WGSL использует целочисленное округление вниз. Это не глобальная поправка на полпикселя. `HAS_EXACT_RT` устанавливает сам raster pipeline без mip; старой переменной `PS2_NATIVE_RT_NEAREST=1` в исполняемом пути нет.
-
-`PS2_GPU_RT_TRACE=1200,1259` только наблюдает nearest: положительный десятичный FROM,TO включительно, не более 600 кадров, 4096 проверок и 32 записей за процесс. Пересечение страниц — кандидат, не доказательство видимого дефекта. `tests/probe_native_rt_nearest.py` проверяет координаты; `tests/run_native_rt_linux.py --work-dir DIR` — растеризацию 2× zoom на SCALE 1..6 с отказами CT24/bilinear/STQ. В `tiles.cpp` допустимые коэффициенты определяют включительные `-DBL_MAX <= x` и `x <= DBL_MAX`: ±0 и subnormal допустимы, ±∞ и NaN — нет. `tests/test_tiles_finite_portability.py` сравнивает маски с `std::isfinite`, не проверяет FP exception flags.
+Проверяйте производителя исходной текстуры и версию native color/depth attachments, которую импортёр видит на границе чтения. Отдельно сверяйте фазу UV, CLAMP и выбор nearest/bilinear в материале. Старые тесты `exact_candidate` и tilebin из истории относятся к удалённому вычислительному raster path, а не к текущей геометрии.
 
 ## FMV: что действительно установлено
 
 Для видимого шва сравните одинаковую фазу и кроп на 1× и повышенном масштабе, отдельно — пиксели до GS и после выборки. Одна решётка на скриншоте не отличает ошибку IPU/VRAM от coverage, границ sprite/UV или фильтра. Учитывайте XYZ/XYOFFSET, UV/STQ, TEX0/TEX1, CLAMP, FRAME и alpha-test. Не лечите отдельный фон глобальным сдвигом. Для воспроизводимого сравнения полос и цельного слоя см. [титульный фон](native-title-backdrop.md).
 
-Для разбора задержки отделите время WGPU (`PS2_GPU_WGPU_TIME=300`), readback (`PS2_READBACK_LOG`), decode cache (`PS2_DECODE_CACHE_STAT=1`) и hitch (`PS2_HITCH_LOG=<ms>`). `PS2_PRESENT_LOG` меняет режим submit thread; для окончательного сравнения оставьте одинаковые окно, поток и capture policy без лишнего лога.
+Для разбора задержки отделите время WGPU (`PS2_GPU_WGPU_TIME=300`), readback (`PS2_READBACK_LOG`) и hitch (`PS2_HITCH_LOG=<ms>`). `PS2_PRESENT_LOG` меняет режим submit thread; для окончательного сравнения оставьте одинаковые окно, поток и capture policy без лишнего лога.
 
 История: [исследование native/внешнего GS и его замеры](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/981e2b3b28deb74fbc76b3248c32665a2d144fdf/docs/native-renderer-route.md); [первый эксперимент nearest](https://github.com/Xipong/ArTonelico-NativeRemaster/blob/981e2b3b28deb74fbc76b3248c32665a2d144fdf/docs/native-render-target-sampling.md). Их конфигурации и результаты не описывают текущий PLAYER.

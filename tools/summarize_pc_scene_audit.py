@@ -9,7 +9,7 @@ import sys
 
 PREFIX = "[at1-scene-audit] "
 RECORD = re.compile(
-    r"frame=(?P<frame>[1-9][0-9]*) route=(?P<route>pc|gs) "
+    r"frame=(?P<frame>[1-9][0-9]*) route=(?P<route>native|source-import|pc|gs) "
     r"raster=(?P<raster>[0-9]+x[0-9]+) viewport=(?P<viewport>[0-9]+x[0-9]+) "
     r"(?:fitted=(?P<fitted>[0-9]+x[0-9]+\+[0-9]+,[0-9]+) )?"
     r"wide_source=(?P<wide>[01]) detail=(?P<detail>[0-9a-f]+(?:,[0-9a-f]+){5}) "
@@ -18,7 +18,7 @@ RECORD = re.compile(
 BANK_PREFIX = "[at1-scene-bank] "
 BANK_RECORD = re.compile(
     r"frame=(?P<frame>[1-9][0-9]*) "
-    r"owner=(?P<owner>gs|texture|packed|fmv-hold|classic-hold|fmv|classic-copy) "
+    r"owner=(?P<owner>source-import|gs|texture|packed|fmv-hold|classic-hold|fmv|classic-copy) "
     r"fbp=(?P<fbp>[0-9a-f]+) fbw=(?P<fbw>[0-9]+) psm=(?P<psm>[0-9a-f]+) "
     r"candidate=(?P<candidate>[0-9]+) triangles=(?P<triangles>[0-9]+) "
     r"rgba8=(?P<rgba8>[0-9]+) sprites=(?P<sprites>[0-9]+) canvases=(?P<canvases>[0-9]+)"
@@ -27,6 +27,8 @@ CAPTURE_PREFIX = "[present-capture] "
 CAPTURE_SAVED = re.compile(r"frame ([1-9][0-9]*): saved \(([0-9]+x[0-9]+) drawable, [0-9]+x[0-9]+ GS\)")
 LIMIT = 4096
 U64_MAX = (1 << 64) - 1
+NATIVE_SCANOUT = frozenset(('pc', 'native'))
+IMPORT_OR_LEGACY = frozenset(('source-import', 'gs'))
 
 
 def interval(value):
@@ -84,17 +86,19 @@ def summarize(lines, expected, native_wide=None):
     # a queued source was superseded, and don't infer that a missing log means GS.
     for frame, bank in banks.items():
         route = frames.get(frame)
-        if route and (bank["owner"] == "gs") != (route["route"] == "gs"):
-            raise ValueError(f"scene route and bank owner disagree at frame {frame}")
+        if route:
+            selected, owner = route["route"], bank["owner"]
+            if (selected in IMPORT_OR_LEGACY or owner in IMPORT_OR_LEGACY) and selected != owner:
+                raise ValueError(f"scene route and bank owner disagree at frame {frame}")
         for key in ("fbw", "candidate", "triangles", "rgba8", "sprites", "canvases"):
             bank[key] = int(bank[key])
     routes = Counter(data["route"] for data in frames.values())
     reason_groups = {}
     for frame, data in sorted(frames.items()):
-        if data["route"] != "gs":
+        if data["route"] not in IMPORT_OR_LEGACY:
             continue
         # A non-wide source is not proof of FMV: it can also be 4:3 or unknown.
-        group = reason_groups.setdefault((data["wide"], data["reason"]), {"count": 0, "examples": []})
+        group = reason_groups.setdefault((data["route"], data["wide"], data["reason"]), {"count": 0, "examples": []})
         group["count"] += 1
         if len(group["examples"]) < 3:
             example = {"frame": frame, "detail": data["detail"]}
@@ -108,31 +112,39 @@ def summarize(lines, expected, native_wide=None):
     head = None
     for frame in range(first, last + 1):
         cur = frames.get(frame)
-        if cur and cur["wide"] == "1" and cur["route"] == "gs":
+        if cur and cur["wide"] == "1" and cur["route"] in IMPORT_OR_LEGACY:
             if head is None:
                 head = frame
             continue
         if head is not None:
             prev = frames.get(head - 1)
-            if prev and cur and prev["wide"] == cur["wide"] == "1" and prev["route"] == cur["route"] == "pc":
+            if (prev and cur and prev["wide"] == cur["wide"] == "1" and
+                prev["route"] in NATIVE_SCANOUT and cur["route"] in NATIVE_SCANOUT):
                 wide_refusals.append({"first": head, "last": frame - 1,
                                       "reasons": sorted({frames[n]["reason"] for n in range(head, frame)})})
             head = None
     report = {
         "expected": [first, last], "recorded": len(frames),
         "pc": routes["pc"], "gs": routes["gs"],
+        "native": routes["native"], "source_import": routes["source-import"],
         "pc_rasters": dict(sorted(Counter(f'{d["raster"]}->{d["viewport"]}'
-                                         for d in frames.values() if d["route"] == "pc").items())),
+                                         for d in frames.values() if d["route"] in NATIVE_SCANOUT).items())),
         "fitted_rects": {route: dict(sorted(Counter(d["fitted"] for d in frames.values()
                                                    if d["route"] == route and d["fitted"]).items()))
-                         for route in ("pc", "gs")},
+                         for route in dict.fromkeys(("pc", "gs", *sorted(routes)))},
         "missing": missing_intervals(first, last, frames),
         "wide_route_interruptions": {"count": len(wide_refusals),
                                      "single_frame": sum(x["first"] == x["last"] for x in wide_refusals),
                                      "examples": wide_refusals[:24]},
         "fallbacks": [
             {"wide_source": wide == "1", "reason": reason, **group}
-            for (wide, reason), group in sorted(reason_groups.items(), key=lambda item: (-item[1]["count"], item[0]))
+            for (route, wide, reason), group in sorted(reason_groups.items(), key=lambda item: (-item[1]["count"], item[0]))
+            if route == "gs"
+        ],
+        "source_imports": [
+            {"wide_source": wide == "1", "reason": reason, **group}
+            for (route, wide, reason), group in sorted(reason_groups.items(), key=lambda item: (-item[1]["count"], item[0]))
+            if route == "source-import"
         ],
     }
     if banks:
@@ -141,7 +153,7 @@ def summarize(lines, expected, native_wide=None):
             "owners": dict(sorted(Counter(d["owner"] for d in banks.values()).items())),
             "missing": missing_intervals(first, last, banks),
         }
-        for group in report["fallbacks"]:
+        for group in (*report["fallbacks"], *report["source_imports"]):
             for example in group["examples"]:
                 if example["frame"] in banks:
                     example["bank"] = banks[example["frame"]]
@@ -153,7 +165,7 @@ def summarize(lines, expected, native_wide=None):
     if native_wide is not None:
         raster, fitted = native_wide
         refused = [frame for frame, data in frames.items()
-                   if data['route'] != 'pc' or data['wide'] != '1'
+                   if data['route'] not in NATIVE_SCANOUT or data['wide'] != '1'
                    or data['raster'] != raster or data['fitted'] != fitted]
         report['native_wide_check'] = {
             'raster': raster, 'fitted': fitted, 'mismatching': len(refused),

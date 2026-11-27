@@ -1,9 +1,8 @@
-"""PLAYER widescreen transform -> original retail list/clip/emitter -> native GIF/GS.
+"""PLAYER widescreen transform -> native scene geometry -> production GIF parser.
 
 No game launch, GPU or generated retail code in the checkout. Geometry and
-resident texture metadata are controlled before the original list draw.
+resident texture metadata are controlled before the floor list draw.
 """
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -28,104 +27,17 @@ def body(text, lo, hi):
 
 def generate_slice(number, text, ranges, stubs=(), name=None):
     entries = dict(re.findall(r'^    case (\d+u): goto (L_[0-9A-F]+);$', text, re.M))
-    source = '\nstd::abort();\n'.join(body(text, lo, hi) for lo, hi in ranges)
+    source = ''.join(body(text, lo, hi) +
+                     f'\nthrow std::runtime_error("omitted fallthrough {hi:08X}");\n' for lo, hi in ranges)
     labels = set(re.findall(r'^(L_[0-9A-F]+):', source, re.M))
     switches = ''.join(f'case {i}: goto {label};\n' for i, label in entries.items() if label in labels)
     outgoing = set(re.findall(r'goto (L_[0-9A-F]+);', source)) - labels
     assert not outgoing, (number, outgoing)
-    return (f'void {name or "unit_" + number}(Cpu &c, unsigned entry, unsigned depth) {{\nswitch (entry) {{\n'
-            + switches + ''.join(stubs) + 'default: std::abort();}\n' + source + '\nstd::abort();\n}\n')
-
-
-def test_budget_projection_resume_registration_is_exact():
-    # Generated table fixture: authentic existing labels, direct case IDs,
-    # one unserviced projection continuation. No retail data required.
-    base = 0x154000
-    pc = wide.SCENE_CLIP_PROJECTION_PC
-    idx = (pc - base) // 4
-    values = [0] * 4096
-    values[0] = 1
-    values[0x123] = 2
-    def fixture(values, existing=False):
-        return ('const std::uint16_t entries_0015[4096] = {\n    ' + ','.join(map(str, values)) + ',\n};\n'
-                'void unit_0015(Cpu &c, std::uint32_t entry, std::uint32_t depth) {\n'
-                'dispatch_entry:\n    switch (entry) {\n'
-                '    case 1u: goto L_00154000;\n'
-                '    case 2u: goto L_0015448C;\n' +
-                ('    case 3u: goto L_00157AA8;\n' if existing else '') +
-                '    default: bad_entry(c, 0x00154000u); return;\n    }\n'
-                'L_00154000:\nL_0015448C:\nL_00157AA8:\n}')
-    original = fixture(values)
-    with pytest.raises(ValueError, match='entry absent'):
-        wide.scene_clip_projection_entry(original)
-    bound, entry = wide.scene_clip_projection_entry(original, register=True)
-    values[idx] = 3
-    assert entry == 3 and bound == fixture(values, True)
-    assert wide.scene_clip_projection_entry(bound, register=True) == (bound, 3)
-    with pytest.raises(ValueError, match='dispatch drift'):
-        wide.scene_clip_projection_entry(bound.replace('case 3u: goto L_00157AA8;',
-                                                        'case 3u: goto L_0015448C;'), register=True)
-    with pytest.raises(ValueError, match='dispatch drift'):
-        wide.scene_clip_projection_entry(bound.replace('L_00157AA8:\n', ''), register=True)
-    with pytest.raises(ValueError, match='dispatch drift'):
-        wide.scene_clip_projection_entry(bound.replace('L_0015448C','L_0015448D'), register=True)
-
-
-def test_budget_projection_hook_services_scheduler_before_writer(tmp_path):
-    # Compile the exact generated yield expression, not a rewritten branch.
-    # Its caller has already completed the memory-isolated clip and charged
-    # the real Cpu. No packet may precede the scheduler; ordinary dispatch
-    # at the newly bound projection label must not charge the clip twice.
-    code = r"""
-#include <cassert>
-#include <cstdint>
-#include "at1_widescreen.hpp"
-using namespace ps2;
-unsigned writes=0, preempts=0;
-bool unwind=false;
-bool preempt(Cpu &c) {
-    assert(c.budget<0 && writes==0);
-    ++preempts;
-    if(unwind)return true;
-    c.budget=200;
-    return false;
-}
-void execute(Cpu &c, unsigned pc) {
-    if(pc!=0x00157AA8u) {
-        // Charge an already completed private replay once.
-        std::int32_t charged=0;
-        namespace sc=at1_widescreen::scene_cull;
-        assert(sc::charged_clip_budget(c.budget,sc::clip_replay_cycle_limit-64,charged));
-        c.budget=charged;
-""" + wide.SCENE_CLIP_BUDGET_YIELD + r"""
-    }
-    ++writes; c.budget-=8;
-}
-int main() {
-    for(int initial:{-1,0,1,63,64,65}) for(bool suspend:{false,true}) {
-        Cpu c{}; c.budget=initial; unwind=suspend; writes=preempts=0;
-        execute(c,0x00157A30u);
-        if(initial<64 && suspend) {
-            assert(writes==0 && preempts==1 && c.budget==initial-64 &&
-                   c.pc==(0x00157AA8u|kUnwind));
-            c.budget=200; // scheduler refill; real dispatcher consumes kUnwind
-            execute(c,c.pc&~kUnwind);
-            assert(writes==1 && preempts==1 && c.budget==192);
-        } else if(initial<64) {
-            assert(writes==1 && preempts==1 && c.budget==192);
-        } else {
-            assert(writes==1 && !preempts && c.budget==initial-72);
-        }
-    }
-}
-"""
-    source=tmp_path/'projection-budget.cpp'
-    binary=tmp_path/'projection-budget'
-    source.write_text(code)
-    subprocess.run([*shlex.split(os.environ.get('CXX','g++')), '-std=c++20', '-mavx2',
-                    '-Wall', '-Wextra', '-Werror', '-fsanitize=undefined', '-fno-sanitize-recover=all',
-                    '-I'+str(RT/'include'), str(source), '-o', str(binary)],check=True,timeout=45)
-    subprocess.run([str(binary)],check=True,timeout=5)
+    owner = name or 'unit_' + number
+    return (f'void {owner}(Cpu &c, unsigned entry, unsigned depth) {{\nswitch (entry) {{\n'
+            + switches + ''.join(stubs) +
+            f'default: throw std::runtime_error("omitted {owner} entry " + std::to_string(entry));}}\n'
+            + source + '}\n')
 
 
 def test_retail_scene_polygon_side_clip(tmp_path):
@@ -152,57 +64,67 @@ def test_retail_scene_polygon_side_clip(tmp_path):
     bound = wide.snapshot(prepared, elf)
     result = tmp_path / 'wide'
     emitted = wide.instrument(prepared, result, elf, bound)
-    assert emitted['hooks']['00157A30']['resume_on_accept'] == '00157AA8'
+    assert emitted['hooks']['00157960']['legacy_body_executable'] is False
+    assert emitted['hooks']['0015884C']['legacy_body_executable'] is False
     for unit in wide.SCENE_CLIP_UNITS:
-        with pytest.raises(ValueError, match='pinned scene side clip unit drift'):
+        with pytest.raises(ValueError, match='pinned native field polygon unit drift'):
             wide.scene_clip_transform({**selected, unit: selected[unit] + b'// not the exact predecessor\n'})
 
-    base = selected[wide.SCENE_CLIP_OWNER].decode()
-    native = (result / wide.SCENE_CLIP_OWNER).read_text()
-    assert emitted['files'][wide.SCENE_CLIP_OWNER] == wide.sha(native.encode())
-    assert 'finish_scene_side_clip' not in native
-    assert native.count(wide.SCENE_CLIP_BUDGET_YIELD) == 1
-    _, projection_entry = wide.scene_clip_projection_entry(native)
-    assert emitted['hooks']['00157A30']['budget_resume_entry'] == projection_entry
-    projection = body(native, 0x157aa8, 0x157d28)
-    assert (body(base, 0x154e90, 0x155170) == body(native, 0x154e90, 0x155170) and
-            body(base, 0x157aa8, 0x157d28) == projection)
-    assert hashlib.sha256(body(base, 0x157960, 0x157d28).encode()).hexdigest() == (
-        '75a724496b5181b7e7747e9c075497d9c2c77b3732c5064d9bb5883f02858fa5')
-    starts = native.index('// Bounded scene replay,')
-    helpers = native[starts:native.index('void unit_0015(Cpu &', starts)]
-    # Do not mistake the emitted private replay labels for original labels
-    # when extracting the unchanged dispatcher and original emitter.
-    native = native[:starts] + native[starts+len(helpers):]
-    out = [f'constexpr unsigned scene_projection_entry = {projection_entry}u;\n', helpers]
-    out += [generate_slice('0015', native, [(0x154e90,0x155170), (0x157960,0x157d28)],
-                           stubs=['case 0x10000u: return original_unit_0015(c,230u,depth);\n'])]
-    out += [generate_slice('0015', base, [(0x157960,0x157d28)], name='original_unit_0015')]
-    clip = selected['unit_0016.cpp'].decode()
-    # Adapt the harness's choice of control vs PLAYER at the one direct call;
-    # the generated retail dispatch entry, all arguments and delays stay live.
-    anchor = 'unit_0015(c, 230u, depth + 1u)'
-    assert clip.count(anchor) == 1
-    clip = clip.replace(anchor, 'unit_0015(c, use_original ? 0x10000u : 230u, depth + 1u)')
-    out += [generate_slice('0016', clip, [(0x15884c,0x158b58), (0x15b730,0x15b7f8)], stubs=[
-        'case 67u: case 115u: case 151u: return finish_list_setup(c,entry);\n'])]
+    floor, plane = 'unit_0015.cpp', 'unit_0016.cpp'
+    authored = {name: (result / name).read_text() for name in (floor, plane)}
+    base = {name: selected[name].decode() for name in authored}
+    assert wide.scene_clip_original(authored[floor]) == base[floor]
+    for name in authored:
+        assert emitted['files'][name] == wide.sha(authored[name].encode())
+        assert wide.SCENE_LIST_INCLUDE in authored[name]
+        assert 'try_scene_side_clip' not in authored[name]
+    with pytest.raises(ValueError, match='native scene owner inverse body drift'):
+        wide.scene_clip_original(authored[floor].replace('render_field_polygon(c,', 'foreign(c,', 1))
+    out = [generate_slice('0015', authored[floor], [(0x154e90,0x155170), (0x157960,0x157d28)]),
+           generate_slice('0016', authored[plane], [(0x15884c,0x158b58), (0x15b730,0x15b7f8)],
+                          stubs=['case 67u: case 115u: case 151u: return finish_list_setup(c,entry);\n']),
+           generate_slice('0015', base[floor].replace('unit_0016(c,', 'original_unit_0016(c,'),
+                          [(0x157960,0x157d28)], name='original_unit_0015'),
+           generate_slice('0016', re.sub(r'\bunit_(001[56])\(c,', r'original_unit_\1(c,', base[plane]),
+                          [(0x15884c,0x158b58), (0x15b730,0x15b7f8)],
+                          stubs=['case 67u: case 115u: case 151u: return finish_list_setup(c,entry);\n'],
+                          name='original_unit_0016')]
     out += [generate_slice('0090', selected['unit_0090.cpp'].decode(), [(0x341cd8,0x341d00)])]
     out += [generate_slice('0001', initial['unit_0001.cpp'].decode(), [(0x10694c,0x106a0c)])]
     assert wide.sha(initial['unit_0003.cpp']) == wide.COMPOSITION_UNITS['unit_0003.cpp']
     out += [generate_slice('0003', initial['unit_0003.cpp'].decode(), [(0x10d908,0x10d980), (0x10e194,0x10e264)],
                            stubs=['case 92u: case 108u: return resolve_material(c,entry);\n'])]
-    (tmp_path / 'scene_side_clip.inc').write_text(''.join(out))
+    # Use the actual dense slots and table registry for dispatch, not a second
+    # handwritten map of resume PCs (which could hide missing AOT entries).
+    table = (result / 'table.cpp').read_text()
+    roster = []
+    for number in ('0001', '0003', '0015', '0016'):
+        name = 'unit_' + number + '.cpp'
+        source = (result / name).read_text()
+        entries = re.search(rf'const std::uint16_t entries_{number}\[\d+\] = \{{.*?\n\}};', source, re.S)
+        row = re.search(rf'^\s*\{{0x[0-9A-F]+u, \d+u, &unit_{number}, entries_{number}\}},$', table, re.M)
+        assert entries and row
+        assert entries[0] in selected[name].decode()
+        out.append(entries[0].replace('const std::uint16_t', 'static const std::uint16_t'))
+        roster.append(row[0])
+    out.append('const UnitInfo native_units[] = {\n' + '\n'.join(roster) + '\n};\n')
+    out.append('const UnitInfo original_units[] = {\n' + '\n'.join(
+        row.replace('&unit_001', '&original_unit_001') for row in roster) + '\n};\n')
+    (tmp_path / 'scene_side_clip.inc').write_text('\n'.join(out))
     binary = tmp_path / 'scene-side-clip'
     cxx = shlex.split(os.environ.get('AT1_VISIBILITY_CXX', 'g++'))
-    subprocess.run([*cxx, '-std=c++20', '-mavx2', '-O1', '-g', '-DPS2_GPU',
+    subprocess.run([*cxx, '-std=c++20', '-mavx2', '-O0', '-g', '-DPS2_GPU',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
                     '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                     *['-I'+str(p) for p in (tmp_path, RT/'include', RT/'src', ROOT/'native')],
                     str(ROOT/'tests/native_scene_side_clip.cpp'), str(RT/'src/gs/gs.cpp'),
-                    str(RT/'src/gs/gif.cpp'), str(RT/'src/at1_widescreen.cpp'), '-o', str(binary)],
+                    str(RT/'src/gs/gif.cpp'), str(RT/'src/at1_widescreen.cpp'),
+                    str(RT/'src/dispatch.cpp'), str(RT/'src/os.cpp'), '-o', str(binary)],
                    check=True, timeout=120)
-    subprocess.run([str(binary), str(elf)], check=True, timeout=30,
-                   env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+    run = subprocess.run([str(binary), str(elf)], capture_output=True, text=True, timeout=30,
+                         env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+    assert run.returncode == 0, run.stdout + run.stderr
+    print(run.stdout, end='')
 
 
 def test_wide_refusal_audit_keeps_ingress_and_target_distinct(tmp_path):

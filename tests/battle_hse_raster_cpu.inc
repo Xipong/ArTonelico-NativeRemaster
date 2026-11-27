@@ -48,7 +48,6 @@ int main(int argc,char **argv) {
         frame=prefix[0];address=prefix[1];qwc=prefix[2];offset=prefix[3];
         assert(in.peek()==EOF);
     }
-    gs::build_tables();
     gs::trace::frame_start(frame);
     gs::gpu::fixture_init();
     gs::write(0x1a,1);

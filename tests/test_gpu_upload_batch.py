@@ -2,7 +2,7 @@
 
 No GPU library, game, shader compiler or window is linked/launched. The fixture
 includes the production software GS address/pixel helpers for the VRAM oracle;
-only unrelated hardware routes and tile-worker completion are controlled. Run via
+the native scene and source-memory GPU boundaries are observed, not rendered. Run via
 scripts/agent-storage; AT1_RUNTIME_ROOT/AT1_WGPU_ROOT override shared discovery.
 """
 from __future__ import annotations
@@ -84,12 +84,6 @@ class GPUUploadBatchCPU(unittest.TestCase):
     def test_unaligned_copy_and_texture_footprints_include_the_last_physical_page(self):
         self.run_case('rendered-pages')
 
-    def test_decode_assignments_preserve_exact_keys_order_and_per_setup_admission(self):
-        self.run_case('decode-planner')
-
-    def test_texture_identity_tracks_physical_writes_collisions_and_palettes(self):
-        self.run_case('texture-identity')
-
     def test_rendered_texture_pages_follow_unaligned_bases_and_vram_wrap(self):
         self.run_case('rendered-image-pages')
 
@@ -161,11 +155,6 @@ class GPUUploadBatchCPU(unittest.TestCase):
             with self.subTest(submit_thread=mode):
                 self.run_case('scene-post', mode)
 
-    def test_cpu_tiles_overlap_previous_post_but_gpu_state_keeps_order(self):
-        for mode in (0, 1, 2):
-            with self.subTest(submit_thread=mode):
-                self.run_case('tile-submit-overlap', mode)
-
     def test_alias_clut_partial_image_copy_and_readback_order(self):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):
@@ -176,7 +165,7 @@ class GPUUploadBatchCPU(unittest.TestCase):
             with self.subTest(submit_thread=mode):
                 self.run_case('wrapped-reader-order', mode)
 
-    def test_feedback_snapshot_covers_wrapped_texture_color_and_depth(self):
+    def test_native_feedback_classifies_wrapped_texture_color_and_depth(self):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):
                 self.run_case('wrapped-feedback', mode)

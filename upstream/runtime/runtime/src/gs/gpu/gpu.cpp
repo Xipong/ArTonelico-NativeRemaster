@@ -4,7 +4,6 @@
 #include "at1_scene_epoch.hpp"
 #include "at1_atlas_dma.hpp"
 #include "at1_q38_source.hpp"
-#include "sprite_motion_candidate.hpp"
 #include "sprite_texture_bounds.hpp"
 #include "gpu.hpp"
 #ifdef AT1_NATIVE_MODEL_SHADOW
@@ -629,7 +628,6 @@ struct ResidentTextures {
 
 // Private whole-image material: content ownership is unrelated to guest
 // pointers, VRAM page stamps, DDS lookup, and playhead/tint/opacity changes.
-constexpr std::uint32_t kOwnedRgba = 0x204u;
 struct TitleIoCounters {
     std::atomic<std::uint64_t> host{}, fills{}, reads{};
 };
@@ -650,6 +648,7 @@ struct TitleBackdrop {
     std::array<std::shared_ptr<const at1::hd::Image>, 2> images;
     std::shared_ptr<const at1::hd::Image> batch;
     hw::TitleLayer batch_layer{};
+    std::uint32_t batch_material = hw::kOwnedRgba;
     bool title_lease = false; // excludes the generic strip producer, which uses the same material path
     std::uint64_t payload_serial{};
     std::vector<std::pair<std::shared_ptr<const at1::hd::Image>, std::uint32_t>> payloads;
@@ -698,7 +697,7 @@ std::uint32_t title_material(std::uint64_t serial) {
         g_texture_resident.admit(at, image, 0, serial, id);
     }
     if (is_title) title.layers.fetch_add(1, std::memory_order_relaxed);
-    const std::uint32_t table[] = {at, image->width, image->height, 0, 0, image->width, image->height, kOwnedRgba};
+    const std::uint32_t table[] = {at, image->width, image->height, 0, 0, image->width, image->height, title.batch_material};
     const auto offset = static_cast<std::uint32_t>(g_arena.size());
     std::memcpy(g_arena.grow(std::size(table)), table, sizeof table);
     return offset;
@@ -1918,7 +1917,8 @@ bool scene_requires_mip_selection(std::span<const std::uint32_t> setups,
 
 bool scene_static_sprite_texture(const std::uint32_t *setup, const std::uint32_t *rec) {
     std::array<std::uint32_t,2> bounds;
-    if (!native_sprite_sampling::unit_texel_centers(setup,rec,bounds)) return false;
+    if (!native_sprite_sampling::unit_texel_centers(setup,rec,bounds) &&
+        !native_sprite_sampling::doubled_point_texel_centers(setup,rec,bounds)) return false;
     // Title strips upload 640x32 pixels into a nominal 1024x32 texture. The
     // unused allocation tail is not sampled, and may belong to another target.
     const auto source=pages(setup[12],setup[13],setup[14],bounds[0]&65535u,bounds[1]&65535u,
@@ -1926,9 +1926,16 @@ bool scene_static_sprite_texture(const std::uint32_t *setup, const std::uint32_t
     if (source.lo>=source.hi || source.hi>kMemorySize) return false;
     // Positive upload provenance is stronger than the legacy page heuristic:
     // partial uploads may clear g_rendered, while CT24 preserves native alpha.
-    // The certificate checks every physical 256-byte block, including the
-    // final straddled page of an unaligned TBP. CT32 must also prove alpha.
-    return g_scene_rgb_uploads.covers(source.lo,source.hi,setup[14]==PSMCT32);
+    // Check the sampled blocks, not all padding in their swizzled pages.
+    // A 16-texel film strip in a 64-texel-pitch allocation never writes
+    // the other 48 columns. CT32 must prove all lanes of the sampled words.
+    bool uploaded=true;
+    for_cells(setup+25,bounds[0]&65535u,bounds[1]&65535u,bounds[0]>>16,bounds[1]>>16,
+              [&](std::uint32_t block,auto...) {
+        const auto at=std::uint64_t(block)*256;
+        uploaded &= g_scene_rgb_uploads.covers(at,at+256,setup[14]==PSMCT32);
+    });
+    return uploaded;
 }
 
 std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32_t &hi) {
@@ -2798,7 +2805,7 @@ bool page_cache_scope(std::uint32_t offset, std::uint32_t bytes) {
         static_cast<std::uint64_t>(offset) + bytes <= kMemorySize;
 }
 bool page_cache_empty_work() {
-    return g_commands.empty() && g_pre.empty() && g_batch.prims.empty() &&
+    return !hw::scene_pending() && g_commands.empty() && g_pre.empty() && g_batch.prims.empty() &&
         g_image.pending.empty() && !g_image.lead_bits &&
         !post::g_blit_pending;
 }
@@ -4698,7 +4705,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         throw std::runtime_error("Required source conversion shader compilation failed");
 
     for (int i = 0; i < kPipelines; ++i) g_pipelines[i] = std::exchange(pending.handles[i], nullptr);
-    std::fprintf(stderr, "[gpu] %d shaders compiled in %.0f ms\n", kPipelines, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_start).count());
+    std::fprintf(stderr, "[gpu] %d source-memory pipelines compiled in %.0f ms\n", job_count, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_start).count());
     ensure_capacity();
 
     if (window_scene) {
@@ -4816,8 +4823,7 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
         hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
         scene = hw::scene_canvas(target, canvas, static_cast<std::uint32_t>(g_param_records.size() * kParamStride));
         if (!scene.logical_w) return refuse("native-canvas-target-unavailable");
-        // Direct access to dense pixels for output-area sampling. Both
-        // renderers share this one source payload and parameter record.
+        // Direct access to dense pixels for native output-area sampling.
         if (scene.width) compact = false;
     }
     const auto &payload = canvas.glyph_mode ? glyph_words : compact ? stream.words : canvas.rgba;
@@ -5641,16 +5647,18 @@ using SpritePair = std::array<Vertex,2>;
 // later alternate-list replay. The render owner inserts the typed transfer
 // and the existing hardware draw at the next canonical command boundary.
 void emit_title(const State &s, const Vertex (&v)[2], std::shared_ptr<const at1::hd::Image> image,
-                hw::TitleLayer layer = hw::TitleLayer::none) {
+                hw::TitleLayer layer = hw::TitleLayer::none, std::uint32_t material = hw::kOwnedRgba) {
     emit_all();
     g_title_backdrop.batch = std::move(image);
     g_title_backdrop.batch_layer = layer;
+    g_title_backdrop.batch_material = material;
     ++g_setup_generation;
     draw(s, v, 2);
     emit_all();
     ++g_setup_generation;
     g_title_backdrop.batch.reset();
     g_title_backdrop.batch_layer = hw::TitleLayer::none;
+    g_title_backdrop.batch_material = hw::kOwnedRgba;
 }
 
 FmvPicture certify_fmv_picture(const State &s, const Vertex (&v)[2],
@@ -5796,7 +5804,7 @@ bool can_draw_fmv() {
 }
 
 void draw_fmv(const State &s, const Vertex (&v)[2], std::shared_ptr<const ::at1::hd::Image> image) {
-    emit_title(s,v,image);
+    emit_title(s,v,image,hw::TitleLayer::none,hw::kOwnedFmvRgba);
     const auto &c=s.ctx[0];
     const auto bp=(c.frame&511u)*32u;
     if(auto *bank=fmv_bank(bp);bank && g_pc_scene) {

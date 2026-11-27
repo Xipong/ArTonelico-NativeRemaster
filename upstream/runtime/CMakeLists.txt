@@ -288,14 +288,7 @@ target_link_libraries(ps2decodecachetest PRIVATE ps2runtime)
 # no game needed: ninja ps2drawsetuptest
 add_executable(ps2drawsetuptest EXCLUDE_FROM_ALL tests/draw_setup.cpp)
 target_include_directories(ps2drawsetuptest PRIVATE runtime/include runtime/src)
-# the tile lists of a drawing batch (runtime/src/gs/gpu/tiles.cpp) against the way they were built before, word for word; also times
-# batches recorded from a game. No game needed: ninja ps2tilelisttest
-add_executable(ps2tilelisttest EXCLUDE_FROM_ALL tests/tile_lists.cpp)
-target_include_directories(ps2tilelisttest PRIVATE runtime/include runtime/src)
-target_link_libraries(ps2tilelisttest PRIVATE ps2runtime)
-if(WIN32)
-    target_link_libraries(ps2tilelisttest PRIVATE synchronization)
-endif()
+
 # invalid native data mounts, IOP modules and boot ELFs refused cleanly, no game needed: ninja ps2discinputtest
 add_executable(ps2discinputtest EXCLUDE_FROM_ALL tests/disc_input.cpp recomp/elf.cpp)
 target_include_directories(ps2discinputtest PRIVATE runtime/src recomp)

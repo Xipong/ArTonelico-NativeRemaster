@@ -135,6 +135,55 @@ def test_skill_editorial_groups_are_short_and_mechanics_read_naturally(authored)
     assert len(rows[key(0x8a3b30)]['parts']) == 2
 
 
+def test_pr56_equipment_formation_and_enemy_text_has_explicit_retail_rows(authored, retail):
+    data, segments, read = retail
+    footers = {0x92de00: 0x2c2b68, 0x92e508: 0x2c8440, 0x92e598: 0x2c880c,
+               0x942580: 0x30deb0, 0x9425b0: 0x30e644, 0x9426d0: 0x30f2c0,
+               0x942720: 0x30fa64, 0x942758: 0x30fca0, 0x9616b8: 0x328000}
+    names = {0x8a8a50: 0x6ebac0, 0x8b47f0: 0x6f3de0}
+    expected = {
+        0x9425e8: ('装備変更', 'Сменить экипировку'),
+        0x942628: ('選択IM04　キャラ切替IM05　決定IM00　戻るIM01',
+                   'ВыборIM04　Смена герояIM05　ПодтвердитьIM00　НазадIM01'),
+        0x942658: ('キャラ切替IM05　決定IM00　戻るIM01',
+                   'Смена герояIM05　ПодтвердитьIM00　НазадIM01'),
+        0x9426f8: ('レベル選択IM04　決定IM00　戻るIM01', 'УровеньIM04　ПодтвердитьIM00　НазадIM01'),
+        0x960dc8: ('装備を外す', 'Снять снаряжение'),
+        0x960dd8: ('装備を外す', 'Снять снаряжение'),
+        0x960de8: ('グラスノ結晶を外す', 'Извлечь кристалл грасно'),
+    }
+    for off, pc in footers.items():
+        high, setter, low = read(pc, '<3I')
+        assert high >> 16 == 0x3c05 and setter == 0x0c0b1555 and low >> 16 == 0x24a5
+        addr = ((high & 0xffff) << 16) + (low & 0x7fff) - (low & 0x8000)
+        assert addr == ui.guest_address(segments, off, 1)
+        source = data[off:data.index(b'\0', off)].decode('cp932')
+        controls = ui.tokens(source)
+        assert controls[-2:] == ['IM00', 'IM01']
+        parts = authored['targets'][key(off)]['parts']
+        assert parts[-3:] == ['　Подтвердить', '　Назад', '']
+        expected[off] = source, ''.join(p+t for p, t in zip(parts, [*controls, ''], strict=True))
+    for off, field in names.items():
+        assert read(field, '<I') == (ui.guest_address(segments, off, 7),)
+        expected[off] = 'にょ？', 'Нё?'
+    selected = {**authored, 'targets': {key(off): authored['targets'][key(off)] for off in expected}}
+    payload, report = ui.compile_package(data, campaign.ui_catalog(data, selected))
+    assert report['count'] == len(expected)
+    pairs = ui.font_pairs(data)
+    cursor = 44
+    seen = set()
+    for _ in expected:
+        off, ns, nt, flags = ui.ROW.unpack_from(payload, cursor)
+        cursor += ui.ROW.size
+        source, target = expected[off]
+        assert flags == 0 and payload[cursor:cursor+ns] == source.encode('cp932') + b'\0'
+        cursor += ns
+        assert payload[cursor:cursor+nt] == ui.lower(target, pairs)
+        cursor += nt
+        seen.add(off)
+    assert seen == expected.keys() and cursor == len(payload)
+
+
 def test_battle_skill_description_and_hp_label_source_rows(authored, retail):
     expected = {
         0x8a3600: ('高速で剣を振り下ろし、衝撃波で対象に物理＋風属性の中ダメージ。',
@@ -217,7 +266,16 @@ def test_skill_semantic_groups(authored, retail, tmp_path):
     selected = {**authored, 'targets': {key(off): authored['targets'][key(off)] for off in offsets}}
     compiled, report = ui.compile_package(data, campaign.ui_catalog(data, selected))
     assert report['count'] == 35
-    assert compiled.count(ui.JOIN_SPACE_PAIR) >= 30
+    cursor = 44
+    for _ in offsets:
+        off, ns, nt, flags = ui.ROW.unpack_from(compiled, cursor)
+        cursor += ui.ROW.size + ns
+        target = compiled[cursor:cursor+nt]
+        cursor += nt
+        assert flags == 0
+        assert target.count(ui.JOIN_SPACE_PAIR) == sum(
+            part.count('\u00a0') for part in selected['targets'][key(off)]['parts'])
+    assert cursor == len(compiled)
     assert '\u00a0' not in authored['targets'][key(0x8a35f0)]['parts'][0]
     assert len(authored['targets'][key(0x8a3b30)]['parts']) == 2  # preserve stock CR/control partition
 

@@ -139,16 +139,19 @@ def test_retail_authored_type0_hud(tmp_path):
     cpp.write_text(consumer+'\n'+(ROOT/'tests/authored_encounter_hud_consumer.inc').read_text())
     reader=tmp_path/'retail-consumer'
     subprocess.run([*cxx,*TRANSPORT_FLAGS,'-Wno-unused-function',str(cpp),'-o',str(reader)],check=True,timeout=120)
+    # Both independent processes must arm the bounded diagnostic. The GIF
+    # observer still receives receipts without logging in an ordinary run.
+    qa_env = dict(os.environ, AT1_QA_ENCOUNTER_KICKS='1:120')
     for aspect in ('4:3','16:9'):
         emitted=tmp_path/'retail-paired-streams.bin'
         author=subprocess.run([exe,elf,layout,tmp_path/'retail-atlas.rgba128',tmp_path/'retail-atlas.tm2',emitted,aspect],
-                              env=dict(os.environ,AT1_QA_ENCOUNTER_KICKS='1:120'),
+                              env=qa_env,
                               capture_output=True,text=True,check=True,timeout=30)
         print(author.stdout,end='')
         assert re.findall(r'submitted=1 expected_kicks=(\d+) marked=(\d+)',author.stderr)==[('2','2'),('3','3')]
         if aspect=='4:3':
             assert author.stderr.count('stage=bind refusal=hud_transport_disabled')==2
             assert author.stderr.count('stage=bind refusal=movie')==2
-        gpu=subprocess.run([reader,emitted],capture_output=True,text=True,check=True,timeout=30)
+        gpu=subprocess.run([reader,emitted],env=qa_env,capture_output=True,text=True,check=True,timeout=30)
         print(gpu.stdout,end='')
         assert re.findall(r'part=(\d+) retired_kicks=1',gpu.stderr)==['1','2']*3+['1','2','3']*3

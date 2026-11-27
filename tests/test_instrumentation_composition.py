@@ -415,6 +415,25 @@ def test_fmv_stage_authenticates_and_preserves_the_complete_production_unit(comp
     report['fmv_exact_composition'] = 'PASS'
 
 
+def test_scene_list_boundary_preserves_pinned_model_lifecycle(composed):
+    modules, _, stages, _ = composed
+    wide, model = modules['widescreen'], modules['resource'].model_resource
+    name = 'unit_0013.cpp'
+    transformed = (stages['widescreen']/name).read_text()
+    fastboot = (stages['fastboot']/name).read_text()
+    predecessor = transformed.removeprefix(wide.INCLUDE)
+    movie = 'L_0014D554:\n'
+    assert wide.model_visibility_stage(predecessor, inverse=True) == fastboot.replace(
+        movie, movie+wide.MOVIE_CALL, 1)
+    # Two original lifecycle blocks end at the new native entries. A marker
+    # before either label would change a downstream hash on untouched code.
+    for lo, hi, _, _ in model.SPANS[name]:
+        assert model.block(transformed, lo, hi) == model.block(fastboot, lo, hi)
+    model.validate((stages['fmv']/name).read_text(), name)
+    with pytest.raises(ValueError, match='native scene owner inverse body drift'):
+        wide.model_visibility_stage(predecessor.replace('::project_model(c,', '::foreign(c,', 1), inverse=True)
+
+
 def test_fmv_stage_refuses_foreign_elf_unit_and_stage_order(composed, tmp_path):
     modules, _, stages, report = composed
     fmv = modules['fmv']

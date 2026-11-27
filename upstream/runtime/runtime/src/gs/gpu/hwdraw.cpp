@@ -222,7 +222,6 @@ Split split_mb() {
 
 namespace {
 constexpr std::uint32_t kPrimWords = 28, kSetupWords = 40, kHwSetup = 60;
-// setup[41]: this is an owned RGBA image, not a direct CLUT read (128u).
 constexpr float g_round = 0.496f;
 
 float f(std::uint32_t u) {
@@ -1493,13 +1492,15 @@ bool scene_indexed_point_sprite(const std::uint32_t *s, const std::uint32_t *r, 
     }
 }
 
-bool scene_static_sprite_bounds(const std::uint32_t *s, const std::uint32_t *r, bool replacement,
-                                const Pg &writes, std::array<std::uint32_t,2> &bounds) {
-    if (replacement || !(r[1]&hw::kSceneStaticSprite) ||
-        !native_sprite_sampling::unit_texel_centers(s,r,bounds)) return false;
+unsigned scene_static_sprite_scale(const std::uint32_t *s, const std::uint32_t *r, bool replacement,
+                                   const Pg &writes, std::array<std::uint32_t,2> &bounds) {
+    if (replacement || !(r[1]&hw::kSceneStaticSprite)) return 0;
+    const unsigned scale=native_sprite_sampling::unit_texel_centers(s,r,bounds) ? 1u :
+        native_sprite_sampling::doubled_point_texel_centers(s,r,bounds) ? 2u : 0u;
+    if (!scale) return 0;
     Rect footprint;
     footprint.add(bounds[0]&65535u,bounds[1]&65535u,bounds[0]>>16,bounds[1]>>16);
-    return !(scene_pages(s[12],s[13],s[14],footprint)&writes).any();
+    return (scene_pages(s[12],s[13],s[14],footprint)&writes).any() ? 0u : scale;
 }
 
 std::uint32_t scene_point_span(float origin, float size, float uv0, float uv1) {
@@ -1603,9 +1604,12 @@ void scene_shape_vertices(const std::uint32_t *r, std::uint32_t si, bool raw_dep
 
 bool scene_replacement_payload(std::span<const std::uint32_t> h, std::uint32_t end) {
     if (h.size() != 8) return false;
-    if (h[7] == 0x204u)
-        return h[1] == 640 && h[2] == 448 && !h[3] && !h[4] && h[5] == 640 && h[6] == 448 &&
-               h[0] <= end && 640u*448 <= end-h[0];
+    if (h[7] == kOwnedRgba || h[7] == kOwnedFmvRgba) {
+        const bool full=h[1]==640 && h[2]==448;
+        const bool half=h[7]==kOwnedFmvRgba && h[1]==320 && h[2]==224;
+        return (full || half) && !h[3] && !h[4] && h[5]==h[1] && h[6]==h[2] &&
+               h[0]<=end && h[1]*h[2]<=end-h[0];
+    }
     const auto format = h[7] & ~256u;
     if (format < 1 || format > 5 || !h[1] || !h[2] ||
         h[1]>8192 || h[2]>8192 || !h[5] || !h[6] ||
@@ -2590,7 +2594,7 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
             if (scene->owned() && (writes & scene->color_pages).any()) scene->invalidate();
     }
     // Pages below the owned color extent can alias depth or another target.
-    if (!SC.valid || !SC.gen || !g_gpu.scene_canvas || SC.width < SC.logical_w || SC.height < SC.logical_h ||
+    if (!SC.valid || !SC.gen || !g_gpu.scene_canvas ||
         std::uint32_t(canvas.y) + canvas.height > SC.logical_h ||
         target.bp != SC.fbp || target.bw != SC.fbw || target.psm != SC.fpsm) return {};
 
@@ -2823,7 +2827,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         if(hd_table==~0u || s[14]!=1 || (s[0]&(2u|4u|8u|16u|64u|8192u))!=(2u|16u) ||
            ((s[7]>>20)&3u)!=1u) return false;
         const auto h=arena.subspan(hd_table+r[0]*hd_words,hd_words);
-        return h[7]==0x204u && scene_replacement_payload(h,hd_table);
+        return h[7]==kOwnedRgba && scene_replacement_payload(h,hd_table);
     };
     const auto full_clear=[&](const std::uint32_t *r,const std::uint32_t *s,const Look &l) {
         const auto color_mask=b.fpsm==1 ? 7u : 15u;
@@ -2954,8 +2958,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         }
         const bool disjoint_effect = !feedback && !bank_copy && scene_disjoint_effect(s,r,!rgba8.empty(),b.frozen_snapshot,material_writes,effect,&effect_refusal);
         std::array<std::uint32_t,2> sprite_bounds{};
-        const bool unit_sprite = !feedback && !disjoint_effect &&
-            scene_static_sprite_bounds(s,r,l.scene_rgba8,material_writes,sprite_bounds);
+        const unsigned static_sprite_scale = feedback || disjoint_effect ? 0u :
+            scene_static_sprite_scale(s,r,l.scene_rgba8,material_writes,sprite_bounds);
         // Canonical non-identity reads snapshot at the batch boundary. Small
         // cached self-reads may deliberately share that snapshot, so a fresh
         // per-primitive copy is only equivalent for a single-primitive batch.
@@ -2964,7 +2968,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         // The resource importer resolves arbitrary physical aliases into an
         // immutable decoded image before this draw. Texture provenance no
         // longer decides whether valid geometry is allowed to be rendered.
-        const bool title_blend = !rgba8.empty() && rgba8[7] == 0x204u && l.blend && l.mask &&
+        const bool title_blend = !rgba8.empty() && rgba8[7] == kOwnedRgba && l.blend && l.mask &&
                                  s[3] == 1 && !l.pabe_pass && ((s[7] >> 12) & 0x3ffu) == 0x44u;
         if (title_blend || scene_overbright_source_over(s, r, l)) use_gs_source_over(l);
         const bool snapshot = feedback || l.gs_source_over || l.native_compose;
@@ -3115,10 +3119,26 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                 w[42] = scene_point_span(f(r[4]), f(r[6]), f(r[15]), f(r[18]));
                 w[43] = scene_point_span(f(r[5]), f(r[7]), f(r[16]), f(r[19]));
             }
-        } else if (unit_sprite) {
-            w[41] = 32u; // authored direct-color texel centers, before original wrapping/filtering
+        } else if (static_sprite_scale && (static_sprite_scale==1 || !mipmapped)) {
+            // Linear art retains the continuous phase between bounded
+            // centers. Point art selects the texel of the owning source
+            // cell, not the next half-texel (e.g. the 16-wide film strips).
+            w[41] = 32u;
             w[42] = sprite_bounds[0];
             w[43] = sprite_bounds[1];
+            if (!(s[0]&16384u) && !mipmapped) {
+                w[41] = 4u | 64u | (static_sprite_scale==2 ? 16384u : 0u);
+                for (unsigned axis=0;axis<2;++axis) {
+                    const auto start=f(r[4+axis]),end=start+f(r[6+axis]);
+                    const bool reverse=(f(r[18+axis])<f(r[15+axis]))!=(end<start);
+                    if (reverse) w[41] |= axis==0 ? native_sprite_sampling::kSceneIndexedMirrorU : 8192u;
+                    const auto origin=static_cast<std::int32_t>(std::min(start,end));
+                    const auto bound=static_cast<std::int32_t>((reverse ? sprite_bounds[axis]>>16 : sprite_bounds[axis]&65535u)*static_sprite_scale);
+                    w[44+axis]=std::bit_cast<std::uint32_t>(reverse ? bound+origin : bound-origin);
+                }
+                w[46]=SC.width;
+                w[47]=std::uint32_t(SC.widescreen);
+            }
         } else if (replacement_bounds) {
             w[41] = 4u;
             w[42] = record;

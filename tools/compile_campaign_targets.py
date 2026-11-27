@@ -205,11 +205,8 @@ def ui_catalog(elf, authored, *, observed_report=None):
     if authored['format'] != UI_FORMAT or authored['elf_sha256'] != elf_hash or elf_hash != story.BINDING['elf_sha256']:
         raise ValueError('UI target format or retail ELF binding drift')
     targets = authored['targets']
-    # Narrow tests may compile only selected authored offsets. The full
-    # campaign compile requests the observation report, including any labels
-    # still requiring author inspection on this exact ELF.
-    if observed_report is not None and authored.get('observed_literals'):
-        labels = authored['observed_literals']
+    # Optional diagnostics must not affect which authored rows compile.
+    if labels := authored.get('observed_literals', {}):
         sections = list(static_string_sections(elf))
         if sections:
             additions, resolved = discover_observed_literals(elf, sections, labels, targets)
@@ -218,7 +215,8 @@ def ui_catalog(elf, authored, *, observed_report=None):
             additions = {}
             resolved = [{'id': name, 'found': [], 'status': 'unavailable'} for name in labels]
         targets = {**targets, **additions}
-        observed_report.extend(resolved)
+        if observed_report is not None:
+            observed_report.extend(resolved)
         if len(targets) > ui.MAX_STATIC_ROWS:
             raise ValueError('observed literal/UI target map count bound')
     records = []

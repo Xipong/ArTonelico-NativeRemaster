@@ -87,7 +87,7 @@ def install(test, port, project, put, json_put):
         '\n'.join(sorted({n for n in (*mappings.values(), *build.ADX_SOURCES) if n.endswith('.cpp')})) + '\n')
     shader = (project / port.HD_SAMPLING_SOURCE).read_bytes()
     put(test.project, port.HD_SAMPLING_SOURCE, shader)
-    put(test.runtime, 'runtime/src/gs/gpu/gs.wgsl', b'// invented shader consumer\n' + shader + b'\n')
+    put(test.runtime, 'runtime/src/gs/gpu/hwdraw.wgsl', b'// invented shader consumer\n' + shader + b'\n')
     test.native_receipt['canonical_native_sources'] = {name: port.digest(test.project / name) for name in mappings}
     test.native_receipt['canonical_native_sources'][port.HD_SAMPLING_SOURCE] = port.digest(test.project / port.HD_SAMPLING_SOURCE)
     test.native_receipt['entrypoint_source_files'] = {name: port.digest(test.project / name) for name in port.EMBEDDED_ENTRY_SOURCES}

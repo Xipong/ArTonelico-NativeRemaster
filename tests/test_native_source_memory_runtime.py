@@ -1,0 +1,97 @@
+"""Public GS GPU producer/consumer contract on real headless Linux WGPU.
+
+Set AT1_LINUX_WGPU_ROOT to the pinned SDK; run pytest via agent-storage.
+"""
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNTIME = Path('upstream/runtime')
+GPU = RUNTIME / 'runtime/src/gs/gpu'
+SHADERS = {
+    'kSourceMemoryShader': 'source_memory.wgsl',
+    'kHwShader': 'hwdraw.wgsl',
+    'kBlitShader': 'blit.wgsl',
+    'kWindowUiShader': 'window_ui.wgsl',
+}
+
+
+@pytest.fixture(scope='module')
+def native_runtime(tmp_path_factory):
+    sdk = os.environ.get('AT1_LINUX_WGPU_ROOT')
+    if sys.platform != 'linux' or not sdk:
+        pytest.skip('set AT1_LINUX_WGPU_ROOT to the pinned Linux WGPU SDK')
+    sdk = Path(os.environ['AT1_LINUX_WGPU_ROOT']).resolve(strict=True)
+    lib = (sdk / 'lib/libwgpu_native.so').resolve(strict=True)
+    obj = tmp_path_factory.mktemp('source-memory-runtime')
+    bound = obj / 'bound'
+    test_dir = Path('tests')
+    inputs = [test_dir / 'native_source_memory_runtime_wgpu.cpp', test_dir / 'tim1_gs_gpu_boundaries.cpp']
+    for directory in (RUNTIME / 'runtime/src', RUNTIME / 'runtime/include', RUNTIME / 'engine', RUNTIME / 'host', Path('native')):
+        inputs.extend(p.relative_to(ROOT) for p in (ROOT / directory).rglob('*')
+                      if p.suffix in ('.cpp', '.h', '.hpp', '.inc', '.wgsl') and p.is_file())
+    snapshot = {p: (ROOT / p).read_bytes() for p in sorted(inputs)}
+    assert all((ROOT / p).read_bytes() == data for p, data in snapshot.items()), 'sources changed during snapshot'
+    for path, data in snapshot.items():
+        local = bound / path
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_bytes(data)
+    key_sources = ('gpu.cpp', 'hwdraw.cpp', 'native_memory_bridge.hpp', 'source_memory.wgsl')
+    print('offscreen source SHA256:', *(f'{name}={hashlib.sha256(snapshot[GPU / name]).hexdigest()}'
+          for name in key_sources), flush=True)
+
+    # Same shader symbols as the CMake embed. Only the unrelated host/EE
+    # boundaries are stubbed; the renderer and GS address tables compile whole.
+    shaders = obj / 'shaders.cpp'
+    shaders.write_text('\n'.join(f'extern const char {symbol}[]=R"AT1({snapshot[GPU / name].decode()})AT1";'
+                                 for symbol, name in SHADERS.items()))
+    bounds = obj / 'boundaries.cpp'
+    bounds.write_text(snapshot[test_dir / 'tim1_gs_gpu_boundaries.cpp'].decode().split('// Experimental hardware raster route')[0]
+                      + '\nnamespace ps2 { unsigned video_options(){return 0;} namespace hitch { double thread_cpu_ms(){return 0;} } }\n')
+    # The table builder is internal to gs.cpp. Run it, but don't start the
+    # unrelated EE/GS scheduler or initialize the renderer twice through gs::init.
+    memory = obj / 'memory.cpp'
+    memory.write_text('#include "gs/gs.cpp"\nnamespace ps2::gs { void fixture_build_tables() { build_tables(); } }\n')
+    engine = bound / RUNTIME / 'engine'
+    runtime = bound / RUNTIME / 'runtime'
+    sources = [bound / inputs[0], bounds, shaders, memory,
+               *(bound / GPU / f'{name}.cpp' for name in ('hwdraw', 'hwstat', 'at1_hd_textures', 'authored_painter')),
+               *(engine / f'{name}.cpp' for name in ('wgpu_scene', 'material_pipeline', 'texture_resource_manager',
+                                                     'wgpu_effect', 'scene_renderer', 'hse_geometry'))]
+    cxx = os.environ.get('CXX', 'clang++')
+    flags = ['-std=c++20', '-DPS2_GPU', '-O0', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections', '-pthread',
+             *['-I' + str(p) for p in (runtime / 'src', runtime / 'include', engine / 'include', bound / 'native', sdk / 'include')]]
+
+    def compile_one(src):
+        target = obj / (src.stem + '.o')
+        subprocess.run([cxx, *flags, '-c', src, '-o', target], check=True, timeout=150)
+        return target
+
+    with ThreadPoolExecutor(4) as pool:
+        objects = list(pool.map(compile_one, sources))
+    binary = obj / 'source-memory-runtime'
+    subprocess.run([cxx, *objects, '-Wl,--gc-sections', '-pthread', lib, '-Wl,-rpath,' + str(lib.parent), '-o', binary],
+                   check=True, timeout=90)
+    return binary
+
+
+@pytest.mark.parametrize('scale', (1, 2))
+@pytest.mark.parametrize('case', ('sync', 'async', 'authored-sync', 'authored-async',
+                                 'upload-copy', 'native-copy-upload', 'restore', 'bridge-plane-order'))
+def test_public_source_memory(native_runtime, tmp_path, scale, case):
+    runtime = tmp_path / 'runtime'
+    runtime.mkdir(mode=0o700)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
+    env.update(PS2_GPU_BACKEND='vulkan', PS2_GPU_FALLBACK='1', PS2_SCALE=str(scale),
+               PS2_GPU_SUBMIT_THREAD='0', PS2_TILE_THREAD='0', XDG_RUNTIME_DIR=str(runtime),
+               XDG_CACHE_HOME=str(tmp_path / 'cache'))
+    result = subprocess.run([native_runtime, case], env=env, capture_output=True, text=True, timeout=120)
+    log = result.stdout + result.stderr
+    assert result.returncode == 0, log
+    assert 'on Vulkan' in log and f'PASS {case}' in log and 'Validation Error' not in log, log

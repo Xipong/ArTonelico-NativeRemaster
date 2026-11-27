@@ -56,7 +56,7 @@ const F_DATM: u32 = 256u;
 const F_PABE: u32 = 1024u;
 const F_COLCLAMP: u32 = 2048u;
 const F_DTHE: u32 = 65536u;
-const OWNED_IMAGE_LATTICE: u32 = 2048u; // setup[41], matches kOwnedImageLattice
+
 // The host opts in per primitive, not per GS setup (which sprites can share).
 const MATERIAL_AF: u32 = 0x80000000u;
 const TRUNCATE_TEST_ALPHA: u32 = 0x40000000u;
@@ -113,8 +113,11 @@ fn indexed_composite_cell(pos: vec2<f32>, setup: u32) -> vec2<i32> {
     let y = p.y * i32(view.y) / (2 * i32(view.z));
     // Reflect the integer source cell after undoing projection/placement.
     // Reflecting the continuous UV would still read the next V row too soon.
-    let mirror_u = (setups[setup + 41u] & 1024u) != 0u;
-    return vec2<i32>(select(x, -x, mirror_u), y) + vec2<i32>(bitcast<i32>(setups[setup + 44u]), bitcast<i32>(setups[setup + 45u]));
+    let sampling = setups[setup + 41u];
+    let mirror_u = (sampling & 1024u) != 0u;
+    let mirror_v = (sampling & 8192u) != 0u;
+    let cell=vec2<i32>(select(x, -x, mirror_u), select(y,-y,mirror_v)) + vec2<i32>(bitcast<i32>(setups[setup + 44u]), bitcast<i32>(setups[setup + 45u]));
+    return cell/select(1,2,(sampling&16384u)!=0u);
 }
 
 fn unpack(c: u32) -> vec4<f32> {
@@ -772,17 +775,14 @@ fn shade(in: VOut) -> Shaded {
             }
         } else if (PC_SCENE_RGBA8) {
             let image = setups[b + 42u];
-            if ((source & OWNED_IMAGE_LATTICE) != 0u) {
-                // Positions are integer-aligned. Convert hardware pixel
-                // centres to the source sprite's compatibility phase. For
-                // 1:1 direct color the original sampler snaps whole cells.
-                let n = sqrt(view.w);
-                let slope = vec2<f32>(dsx.x,dsy.y) * (n/16.0);
-                let phase = select(vec2<f32>(0.5),fract(in.pos.xy/n),abs(slope)>=vec2<f32>(0.999));
-                let uv = vec2<f32>(u,vv)-slope*phase;
-                t = pc_owned_sample(tex,scene_arena[image],vec2<u32>(scene_arena[image+1u],scene_arena[image+2u]),uv,linear);
-            } else if (scene_arena[image + 7u] == 0x204u) {
-                t = pc_owned_sample(tex,scene_arena[image],vec2<u32>(640,448),vec2<f32>(u,vv),linear);
+            let format = scene_arena[image+7u];
+            if (format == 0x204u || format == 0x404u) {
+                let size=vec2<u32>(scene_arena[image+1u],scene_arena[image+2u]);
+                // The film source's authored bias is half a destination
+                // pixel (UV .5 for 1x, .25 for 2x). Hardware already
+                // samples at pixel centres. Title UVs have their own phase.
+                let bias=select(vec2<f32>(0.0),vec2<f32>(size)/vec2<f32>(1280.0,896.0),format==0x404u);
+                t = pc_owned_sample(tex,scene_arena[image],size,vec2<f32>(u,vv)-bias,linear);
             } else if (material && (scene_arena[image + 7u] & 256u) == 0u) {
                 t = pc_hd_material(b, vec2<f32>(u,vv), dx, dy);
             } else {

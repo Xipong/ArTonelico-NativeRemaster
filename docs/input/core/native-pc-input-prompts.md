@@ -6,7 +6,7 @@ A prompt answers “which binding performs this action?” The cursor answers �
 
 [at1_host_input.hpp](../../../upstream/runtime/host/at1_host_input.hpp) resolves the active binding. The first configured keyboard/mouse binding determines the pictured key, not a hardcoded Enter/Esc. Mapped key presses, accepted pointer actions and delivered port-0 controller input choose a family in event order. Connection, hover, reserved hotkeys and held stick drift are not a device switch; stick activation is above 16000 and re-arms below 8000. Port-0 disconnect restores keyboard/mouse. SDL A/B map to native Circle (confirm)/Cross (back): Xbox displays A/B; PlayStation displays Cross/Circle. Nintendo Switch Pro and paired Joy-Cons use printed A/B when `SDL_GAMECONTROLLER_USE_BUTTON_LABELS=1`, B/A in positional mode. Unknown pad families retain the original sprite.
 
-[at1_input_prompts.cpp](../../../native/at1_input_prompts.cpp) owns `sources[]`: **eleven** pinned retail string identities with producer instructions, NUL-inclusive bytes and token sequences. These are not global replacements for IM tokens.
+[at1_input_prompts.cpp](../../../native/at1_input_prompts.cpp) owns `sources[]`: **17** pinned retail string identities with producer instructions, NUL-inclusive bytes and token sequences. They also work without a Russian text package. These are not global replacements for IM tokens.
 
 For other campaign UI footers, the AT1UI01 owner can provide a static, exact ELF
 row with its original bytes. Only a complete inline-glyph/IM layout is eligible:
@@ -16,14 +16,16 @@ control order are refused. Other IM tokens (selection, page, direction) stay
 stock. The proof and actual bindings are frozen for the invocation; the original
 interpreter/descriptors and source bytes are checked again at the glyph leaf.
 This covers newly translated menus as a class without a per-location icon patch.
-The eleven producer-pinned contexts still have their original stricter contract.
+The producer-pinned contexts retain the stricter instruction and byte checks.
 
 
 | Game screen | Eligible source VA(s) | Meaning |
 | --- | --- | --- |
 | Help and System | `a368e0`, `a36928`, `a36970` | First has confirm/back; the other two have back/exit only. |
-| Shop buy / sell and Equipment | `a3c810`, `a3c868`, `a41608` | Confirm/back in their selection footers. |
-| Formation | `a2d550` | Swap selection, confirm/back; leave IM06 intact. |
+| Shop buy / sell | `a3c810`, `a3c868` | Confirm/back in the selection footers. |
+| Equipment | `a41580`, `a415b0`, `a41608`, `a416d0` | Character, slot and item selection; confirm/back. |
+| Formation | `a2d508`, `a2d550`, `a2d598` | Character, swap and Reyvateil selection; confirm/back. |
+| Install | `a606b8` | Character selection; confirm/back. Same bytes as `a41580`, distinct producer. |
 | Album music / movie | `a3b620`, `a3b8d0` | Play/back; leave IM04 intact. |
 | Crafting recipe / quantity | `a5f980`, `a5fa18` | Confirm/back; leave IM06/IM05 intact. |
 
@@ -35,7 +37,7 @@ Trace the original producer through setter `0x2c5554`, widget publish `0x2c55a8`
 
 Production emits GIF REGLIST **PRIM, RGBAQ, XYZ2, XYZ2** (PRE is ignored for REGLIST). The original packet flush at `0x10694c` owns overflow of the 512-qword batch. For an exact scratch-bank range, the producer also stages a PC canvas. Normal DMA seals it against every original write lane and carries it in order to the matching PATH3 tag. The renderer draws the canvas once and retires the original GS state without redrawing the individual spans. RAM batches, masked/incomplete transfers, stale claims or unsupported targets use the unchanged REGLIST. There is no submission before DMA. Preserve the [fallback boundary](../../ui/typography/battle-typography-source-boundaries.md#packet-replacement-and-fallback) and original continuation when changing [instrumentation](../../../tools/instrument_ui_text_units.py).
 
-Use [source-to-draw tests](../../../tests/test_native_input_prompts.py) for the eleven identities, original producer/measurement/draw, refused token sequences and per-invocation snapshot; [icon tests](../../../tests/test_native_prompt_icons.py) decode the emitted packets at their native size. In a disposable PLAYER profile, test unlocked Formation, Shop/Equipment, Crafting recipe/quantity, and Album lists. For example set `circle=PgDn,Space`, `cross=Caps,Backspace`, `start=F4`: expect `PGDN` and `CAPS`, both confirm aliases functional, no original Enter/P action, directional glyphs unchanged. Complete a swap, craft or playback and return to its actual menu; a CPU witness of the prompt producer does not execute those effects.
+Use [AOT source-to-draw tests](../../../tests/test_native_input_prompts.py) for the original producer/measurement/draw, refused token sequences and per-invocation snapshot. The [retail packet tests](../../../tests/test_native_prompt_canvas.py) exercise the added direct JP contexts without a Russian package; [icon tests](../../../tests/test_native_prompt_icons.py) decode the emitted packets at native size. These checks do not launch the game. In a disposable PLAYER profile, test unlocked Formation, Shop/Equipment, Crafting recipe/quantity, and Album lists. For example set `circle=PgDn,Space`, `cross=Caps,Backspace`, `start=F4`: expect `PGDN` and `CAPS`, both confirm aliases functional, no original Enter/P action, directional glyphs unchanged. Complete a swap, craft or playback and return to its actual menu.
 
 ## Confirm at the title opening
 

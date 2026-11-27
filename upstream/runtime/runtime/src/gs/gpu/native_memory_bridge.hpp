@@ -421,16 +421,26 @@ fn import_surface(@builtin(global_invocation_id) id:vec3<u32>) {
     bool export_dirty(WGPUCommandEncoder encoder,WGPUQueue queue,WGPUBuffer memory,WGPUBuffer tables,
                       const std::function<bool(const Layout &)> &select = {}) {
         if(!pipeline_) return false;
-        bool wrote=false;
-        std::vector<Surface *> ordered;
-        for(auto &[key,s]:surfaces_) if((s.color_dirty||s.depth_dirty) && (!select || select(s.layout))) ordered.push_back(&s);
-        std::sort(ordered.begin(),ordered.end(),[](const Surface *a,const Surface *b){
-            return std::max(a->color_order,a->depth_order)<std::max(b->color_order,b->depth_order);});
-        for(auto *surface:ordered) {
-            auto &s=*surface;
-            const auto &l=s.layout;
+        struct Export { Surface *surface; Layout layout; std::uint64_t order; };
+        std::vector<Export> ordered;
+        for(auto &[key,s]:surfaces_) {
+            const auto append=[&](bool depth,std::uint64_t order) {
+                auto layout=s.layout;
+                layout.color=!depth;layout.depth=depth;
+                if(!select || select(layout)) ordered.push_back({&s,layout,order});
+            };
+            if(s.color_dirty) append(false,s.color_order);
+            if(s.depth_dirty) append(true,s.depth_order);
+        }
+        // Different formats and color/depth layouts may alias packed words.
+        // Publishing a pair at its latest member's order replays its older
+        // member after intervening writers; each plane has its own frontier.
+        std::sort(ordered.begin(),ordered.end(),[](const Export &a,const Export &b){return a.order<b.order;});
+        for(auto &item:ordered) {
+            auto &s=*item.surface;
+            const auto &l=item.layout;
             const std::array<std::uint32_t,16> values{l.fbp,l.fbw,l.fpsm,l.zbp,l.zpsm,
-                l.logical_w,l.logical_h,l.width,l.height,l.scale,unsigned(l.widescreen),unsigned(s.color_dirty),unsigned(s.depth_dirty)};
+                l.logical_w,l.logical_h,l.width,l.height,l.scale,unsigned(l.widescreen),unsigned(l.color),unsigned(l.depth)};
             auto bd=WGPU_BUFFER_DESCRIPTOR_INIT;
             bd.size=sizeof(values);bd.usage=WGPUBufferUsage_Uniform|WGPUBufferUsage_CopyDst;
             const auto uniform=wgpuDeviceCreateBuffer(device_,&bd);
@@ -447,10 +457,9 @@ fn import_surface(@builtin(global_invocation_id) id:vec3<u32>) {
             wgpuComputePassEncoderDispatchWorkgroups(pass,(l.logical_w*l.scale+7)/8,(l.logical_h*l.scale+7)/8,1);
             wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);
             wgpuBindGroupRelease(group);wgpuBufferRelease(uniform);
-            s.color_dirty=s.depth_dirty=false;
-            wrote=true;
+            (l.depth ? s.depth_dirty : s.color_dirty)=false;
         }
-        return wrote;
+        return !ordered.empty();
     }
     void import_surface(WGPUCommandEncoder encoder,WGPUQueue queue,WGPUBuffer memory,WGPUBuffer tables,
                         const Layout &l,WGPUTextureView color,WGPUTextureView depth,

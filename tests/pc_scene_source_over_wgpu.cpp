@@ -16,6 +16,7 @@ struct Device {
     std::atomic<unsigned> errors{};
 
     Device() {
+        check(wgpuGetVersion() == 0x1d000101u, "expected pinned wgpu-native v29.0.1.1");
         instance = wgpuCreateInstance(nullptr);
         WGPURequestAdapterOptions options = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
         options.backendType = WGPUBackendType_Vulkan;
@@ -99,8 +100,7 @@ void exact_materials(const Device &gpu, const std::string &work, unsigned width,
     wrap[0]=(wrap[0]|8)&~2048u; wrap[7]=0x68u<<12; wrap[9]=255;
     for (unsigned i=1;i<5;++i) {
         const auto *s=setups.data()+i*40;
-        check(!classify(s,true).ok && classify_scene(s,true).ok && classify_scene(s,true).exact_material,
-              "native exact classification");
+        check(classify(s,true).ok && classify(s,true).native_compose, "native exact classification");
     }
     const auto sprite=[&](unsigned slot,float x,float y,float w,float h,unsigned rgba) {
         auto *r=prim.data()+slot*28; r[0]=slot; r[1]=1; r[11]=0xff00; r[13]=rgba;
@@ -140,7 +140,11 @@ void exact_materials(const Device &gpu, const std::string &work, unsigned width,
         const auto py=unsigned(double(y)*height/448.0);
         unsigned value=0;
         input.seekg(std::size_t(py)*pitch+px*4);input.read(reinterpret_cast<char*>(&value),4);
-        check(bool(input)&&value==expected,"native exact material readback");
+        if (!input || value != expected) {
+            std::cerr << "native material (" << x << ',' << y << ") read 0x" << std::hex
+                      << value << ", expected 0x" << expected << '\n';
+            check(false,"native exact material readback");
+        }
     };
     sample(30,30,0x40906020u);
     sample(220,140,0xc0587070u);
@@ -160,7 +164,7 @@ int run(int argc, char **argv) {
     // Art and palette entries here are deterministic fixture data, not retail.
     for (unsigned y = 0; y < 128; ++y) for (unsigned x = 0; x < 128; ++x)
         ps2::gs::g_memory[0x2fc000 + y / 64 * 8192 + ps2::gs::g_off8[y % 64][x]] = (x / 4 + y / 4 * 9) & 255;
-    std::array<unsigned, 512> clut{};
+    std::array<unsigned, 1024> clut{};
     for (unsigned i = 1; i < 256; ++i)
         if (i % 7) clut[i] = (i & 1 ? 0x8000u : 0u) | ((i * 3 & 31) << 10) | ((i * 7 & 31) << 5) | (i * 11 & 31);
     // Group 0 is used by the unchanged canvas startup pipeline, not by the test draws.
@@ -174,7 +178,7 @@ int run(int argc, char **argv) {
     desc.entries = entries.data(); desc.entryCount = entries.size();
     Context ctx{gpu.device, gpu.queue, gpu.upload(ps2::gs::g_memory, sizeof ps2::gs::g_memory),
         gpu.upload(tables.data(), tables.size() * 4), gpu.upload(clut.data(), sizeof clut),
-        wgpuDeviceCreateBindGroupLayout(gpu.device, &desc), 1, kFixtureGsShader};
+        wgpuDeviceCreateBindGroupLayout(gpu.device, &desc), 1, kFixtureSourceMemoryShader};
     check(scene_init(ctx), "production PC scene init");
     const unsigned width = std::stoul(argv[2]), height = std::stoul(argv[3]), pitch = (width * 4 + 255) & ~255u;
     const bool wide = std::stoul(argv[4]), clip = std::stoul(argv[5]);

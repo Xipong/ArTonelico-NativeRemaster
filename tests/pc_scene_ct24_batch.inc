@@ -1,71 +1,125 @@
-using namespace live;
-int main() {
- unsigned checks=0;
- const auto check=[&](bool ok){assert(ok);++checks;};
- const auto begin=[&](unsigned w=2560,unsigned h=1440,bool wide=false){
-  scene_mirrors.clear();LV.ops.clear();LV.ct24_mirrors=0;LV.at=7;parameters.clear();allocate_ok=true;
-  SC=Scene{};SD=DeferredScene{};SC.width=w;SC.height=h;SC.logical_w=640;SC.logical_h=448;SC.widescreen=wide;
-  SC.valid=true;SC.fbp=0;SC.fbw=10;SC.fpsm=1;SC.gen=std::make_unique<Gen>(Gen{1});
-  Rect r;r.add(0,0,639,447);SC.color_pages=scene_pages(0,10,1,r);
-  SD.boundary=11;SD.fbp=0x1180;SD.fbw=10;SD.fpsm=1;SD.gen=std::make_unique<Gen>(Gen{2});
-  SD.color_pages=scene_pages(SD.fbp,10,1,r);
- };
- const auto tile=[](unsigned x,unsigned y,unsigned width=16,unsigned height=16){
-  unsigned u[11]={0,10,1,x,y,width,0,width*height,0,0,24};
-  scene_writer(0,0x230000,1,u,params);
- };
- for(const bool column:{false,true})for(const bool wide:{false,true})for(unsigned bank:{0u,1u}){
-  begin(2557,1439,wide);scene_begin_uploads();
-  for(unsigned i=0;i<1120;++i)tile(column?i/28*16:i%40*16,(column?i%28*16:i/40*16)+bank*448);
-  check(LV.ops.empty());scene_end_uploads();
-  check(SC.valid&&SD.boundary==11&&LV.ops.size()==1&&LV.ct24_mirrors==1);
-  const auto &op=LV.ops.front();const auto &p=parameters.at(op.param);
-  check(op.after==7&&op.g->id==bank+1&&p[0]==bank*0x1180&&p[1]==10&&p[24]==2);
-  check(p[2]==0&&p[3]==0&&p[4]==640&&p[5]==448&&p[23]==unsigned(wide));
- }
- // Every byte in a gap must retain the native image, never be rebuilt from
- // a bounding box in lower-resolution VRAM. Compare exact logical coverage.
- const auto coverage=[](const std::vector<Rect> &regions){
-  std::array<bool,64*64> mask{};
-  for(const auto &r:regions)for(int y=r.y0;y<=r.y1;++y)for(int x=r.x0;x<=r.x1;++x)mask[y*64+x]=true;
-  return mask;
- };
- std::mt19937 rng(0x43543234u);
- for(unsigned trial=0;trial<250;++trial){
-  std::vector<Rect> r;
-  for(unsigned n=0;n<100;++n){const unsigned x=rng()%64,y=rng()%64;Rect p;p.add(x,y,std::min(x+unsigned(rng()%12),63u),std::min(y+unsigned(rng()%12),63u));r.push_back(p);}
-  const auto expected=coverage(r);scene_merge_upload_regions(r);check(coverage(r)==expected);
- }
- begin();scene_begin_uploads();tile(0,0);tile(16,0);tile(0,16);scene_end_uploads();
- check(SC.valid&&LV.ops.size()==2);
- std::vector<Rect> lshape;for(const auto &p:parameters){Rect r;r.add(p[2],p[3],p[2]+p[4]-1,p[3]+p[5]-1);lshape.push_back(r);}
- const auto mask=coverage(lshape);check(mask[0]&&mask[31]&&mask[31*64]&&!mask[31*64+31]);
- // Distinct command boundaries stay distinct, including repeated coordinates.
- begin();scene_begin_uploads();tile(0,0);scene_end_uploads();
- LV.at=9;scene_begin_uploads();tile(0,0);scene_end_uploads();
- check(LV.ops.size()==2&&LV.ops[0].after==7&&LV.ops[1].after==9);
- // Both banks use one operation each, after rebasing their swizzled addresses.
- begin();scene_begin_uploads();for(unsigned y:{0u,448u}){tile(0,y);tile(16,y);}scene_end_uploads();
- check(SC.valid&&SD.boundary==11&&LV.ops.size()==2&&LV.ops[0].g!=LV.ops[1].g);
- // A later unsupported write invalidates only its target; don't allocate
- // speculative work for the now unusable scene while the other bank is valid.
- begin();scene_begin_uploads();tile(0,0);tile(0,448);scene_writer(0,1,0,nullptr,nullptr);scene_end_uploads();
- check(!SC.valid&&SD.boundary==11&&LV.ops.size()==1&&LV.ops[0].g==SD.gen.get());
- begin();SC.depth_pages.set(0);scene_begin_uploads();tile(0,0);scene_end_uploads();check(!SC.valid&&LV.ops.empty());
- begin();scene_begin_uploads();tile(0,0);unsigned partial[11]={0,10,1,0,0,16,1,16,0,0,24};
- scene_writer(0,1,1,partial,params);scene_end_uploads();check(!SC.valid&&LV.ops.empty());
- // Budget final disjoint regions; a full tiled screen above only costs one.
- begin();scene_begin_uploads();for(unsigned i=0;i<33;++i)tile((i%20)*32,(i/20)*32);scene_end_uploads();
- check(!SC.valid&&LV.ops.empty()&&std::string(SC.reason)=="CT24 mirror budget");
- // The submit budget is shared across batches and both buffers.
- begin();LV.ct24_mirrors=kSceneCt24MirrorLimit;scene_begin_uploads();tile(0,0);tile(0,448);scene_end_uploads();
- check(!SC.valid&&!SD.boundary&&LV.ops.empty());
- begin();allocate_ok=false;scene_begin_uploads();tile(0,0);scene_end_uploads();check(!SC.valid&&LV.ops.empty());
- // A downscaled patch that owns no sample needs no operation or budget.
- begin(32,22);LV.ct24_mirrors=kSceneCt24MirrorLimit;scene_begin_uploads();tile(0,0,1,1);scene_end_uploads();
- check(SC.valid&&LV.ops.empty());
- // Bound collection independently of GPU budget; no unbounded tile backlog.
- begin();scene_begin_uploads();for(unsigned i=0;i<=SceneMirrorBatch::capacity;++i)tile(0,0);scene_end_uploads();
- check(!SC.valid&&LV.ops.empty()&&!scene_mirrors.active);
- std::printf("PASS CT24 mirror batches: %u checks, 1120 tiles -> 1 operation; exact coverage and ordered banks\n",checks);
+#include "gs/gpu/native_memory_bridge.hpp"
+// Use the runtime's real swizzle tables and CPU address32 oracle. Section GC
+// discards the unrelated GS scheduler and game code; neither is initialized.
+#include "gs/gs.cpp"
+
+#include <algorithm>
+#include <cassert>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <span>
+#include <string_view>
+#include <vector>
+
+struct WGPUBufferImpl {
+    std::vector<std::uint32_t> words;
+};
+
+extern "C" WGPUBuffer wgpuDeviceCreateBuffer(WGPUDevice, const WGPUBufferDescriptor *d) {
+    assert(d->size % sizeof(std::uint32_t) == 0);
+    return new WGPUBufferImpl{std::vector<std::uint32_t>(d->size / sizeof(std::uint32_t))};
+}
+
+extern "C" void wgpuQueueWriteBuffer(WGPUQueue, WGPUBuffer buffer, std::uint64_t offset,
+                                    const void *data, std::size_t size) {
+    assert(offset == 0 && size == buffer->words.size() * sizeof(std::uint32_t));
+    std::memcpy(buffer->words.data(), data, size);
+}
+
+extern "C" void wgpuBufferRelease(WGPUBuffer buffer) { delete buffer; }
+
+namespace {
+namespace gs = ps2::gs;
+using gs::gpu::hw::native_memory::Coverage;
+constexpr unsigned kPitch = 10, kWidth = 640, kHeight = 448, kSecondBank = 0x1180;
+constexpr unsigned kPages = 512, kWordsPerPage = 2048;
+constexpr std::uint32_t kRgb = 0x00ffffffu, kAlpha = 0xff000000u;
+
+void upload(Coverage &coverage, std::span<const std::uint32_t> tables,
+            unsigned bp, unsigned x, unsigned y, unsigned width, unsigned start, unsigned count,
+            std::uint32_t psm = gs::PSMCT24) {
+    // Same operand record passed by gpu.cpp to scene_writer after an upload.
+    const std::uint32_t record[] = {bp, kPitch, psm, x, y, width, start, count, 0, 0,
+                                  psm == gs::PSMCT24 ? 24u : 8u, 0};
+    coverage.upload(record, tables);
+}
+
+void expect_rect(std::span<std::uint32_t> expected, unsigned bp, unsigned x, unsigned y,
+                 unsigned width, unsigned height, std::uint32_t bits = kRgb) {
+    for (unsigned row = y; row < y + height; ++row)
+        for (unsigned col = x; col < x + width; ++col)
+            expected[gs::address32(bp, kPitch, col, row) / 4] |= bits;
+}
+
+void verify(const Coverage &coverage, std::span<const std::uint32_t> expected) {
+    assert(!coverage.empty());
+    const auto &words = coverage.buffer(nullptr, nullptr)->words;
+    assert(words.size() >= kPages);
+    // Decode the actual buffer ABI used by the shader without requiring any
+    // particular order of page payloads. Check every word, including gaps and
+    // unrelated banks, not just the touched page directory entries.
+    for (unsigned page = 0; page < kPages; ++page) {
+        const auto want = expected.subspan(page * kWordsPerPage, kWordsPerPage);
+        const bool present = std::any_of(want.begin(), want.end(), [](auto bits) { return bits != 0; });
+        const auto offset = words[page];
+        assert(coverage.page(page) == present);
+        assert((offset != 0xffffffffu) == present);
+        if (!present) continue;
+        assert(offset >= kPages && std::size_t(offset) + kWordsPerPage <= words.size());
+        for (unsigned word = 0; word < kWordsPerPage; ++word) {
+            if (words[offset + word] == want[word]) continue;
+            std::fprintf(stderr, "coverage page %u word %u: got %08x, expected %08x\n",
+                         page, word, words[offset + word], want[word]);
+            std::abort();
+        }
+    }
+}
+
+void tiled_banks(Coverage &coverage, std::span<const std::uint32_t> tables,
+                 std::span<std::uint32_t> expected) {
+    // 1120 tiles per framebuffer; record both through base 0, with the second
+    // bank at Y=448. The oracle addresses that bank via its actual base.
+    for (unsigned y = 0; y < kHeight; y += 16)
+        for (unsigned x = 0; x < kWidth; x += 16)
+            upload(coverage, tables, 0, x, y, 16, 0, 256);
+    for (unsigned x = 0; x < kWidth; x += 16)
+        for (unsigned y = kHeight; y < 2 * kHeight; y += 16)
+            upload(coverage, tables, 0, x, y, 16, 0, 256);
+    expect_rect(expected, 0, 0, 0, kWidth, kHeight);
+    expect_rect(expected, kSecondBank, 0, 0, kWidth, kHeight);
+}
+
+void sparse_partial(Coverage &coverage, std::span<const std::uint32_t> tables,
+                    std::span<std::uint32_t> expected) {
+    // An L crossing both swizzle page axes, with an unmodified hole inside its
+    // bounding box. A packet for the second bank covers only part of its tile.
+    upload(coverage, tables, 0, 60, 29, 12, 0, 60);
+    upload(coverage, tables, 0, 60, 34, 4, 0, 16);
+    upload(coverage, tables, kSecondBank, 62, 31, 4, 3, 7);
+    expect_rect(expected, 0, 60, 29, 12, 5);
+    expect_rect(expected, 0, 60, 34, 4, 4);
+    expect_rect(expected, kSecondBank, 65, 31, 1, 1);
+    expect_rect(expected, kSecondBank, 62, 32, 4, 1);
+    expect_rect(expected, kSecondBank, 62, 33, 2, 1);
+
+    // The high-byte alias covers both RGB-written and untouched words. CT24
+    // alone must leave alpha unclaimed.
+    upload(coverage, tables, kSecondBank, 63, 31, 3, 0, 3, gs::PSMT8H);
+    expect_rect(expected, kSecondBank, 63, 31, 3, 1, kAlpha);
+}
+}  // namespace
+
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    gs::build_tables();
+    std::vector<std::uint32_t> tables;
+    gs::swizzle_tables(tables);
+    std::vector<std::uint32_t> expected(gs::kMemorySize / 4);
+    Coverage coverage;
+    const std::string_view scenario = argv[1];
+    if (scenario == "tiled-banks") tiled_banks(coverage, tables, expected);
+    else if (scenario == "sparse-partial") sparse_partial(coverage, tables, expected);
+    else return 2;
+    verify(coverage, expected);
 }

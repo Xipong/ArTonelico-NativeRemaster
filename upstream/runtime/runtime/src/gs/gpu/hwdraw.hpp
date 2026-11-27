@@ -103,6 +103,9 @@ struct NativeEffect {
 };
 
 enum class TitleLayer { none, begin, end, whole };
+// Private scene-arena material tags. They are not DDS format codes.
+inline constexpr std::uint32_t kOwnedRgba = 0x204u;
+inline constexpr std::uint32_t kOwnedFmvRgba = 0x404u;
 struct SceneBatch {
     const std::uint32_t *prims;    // 28 words per shape (gpu.cpp's record)
     std::uint32_t prim_count;
@@ -138,8 +141,8 @@ struct SceneDisplay {
     bool classic_gameplay = false; // ordinary 4:3 source, not an aspect override or a certified FMV
     bool classic_raster = false; // eligible actual scanout; the exact bank must still prove its raster
 };
-// Presentation-only raster: the canonical painter still executes every GS
-// command. Only a complete, clear-owned sequence may replace scanout.
+// Sole raster owner, also used offscreen. Source-memory conversion keeps its
+// separate transfer/scanout ABI and never draws a primitive.
 bool scene_init(Context &ctx);
 // The GS storage extent is unchanged. A wide native view covers source X
 // [-width/6, 7*width/6], retaining vertical FOV and the original pixel aspect.

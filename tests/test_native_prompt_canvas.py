@@ -38,9 +38,9 @@ def test_native_prompt_canvas_producer(retail):
                          text=True, capture_output=True, timeout=30)
     assert run.returncode == 0, run.stdout + run.stderr
     result = json.loads(run.stdout)
-    # Eleven retail sources: nine contain confirm and cancel, two only cancel.
+    # Seventeen retail sources: fifteen contain confirm and cancel, two only cancel.
     # Each mapped token is exercised on keyboard/mouse, PlayStation and Xbox.
-    assert result['checks'] >= 343 and result['source_device_cases'] == (9 * 2 + 2) * 3
+    assert result['checks'] >= 343 and result['source_device_cases'] == (15 * 2 + 2) * 3
     (output / (prefix + '.json')).write_text(json.dumps(result) + '\n')
     for canonical, mirror in [('native/at1_input_prompts.cpp', 'src/at1_input_prompts.cpp'),
                               ('native/at1_input_prompts.hpp', 'include/at1_input_prompts.hpp')]:

@@ -16,6 +16,7 @@ from struct import unpack
 
 from instrument_effect_asset_units import SITES, authenticate_elf, body, instrument_unit
 from instrument_hse_dma_units import shadow_flush
+from instrument_widescreen_units import VISIBILITY_SITES, sprite_visibility_rejection
 
 SCOPES = {
     'unit_0001.cpp': (), # terminal ordinary HSE writer DMA (see shadow_flush)
@@ -144,7 +145,7 @@ def original_projected_hse(block):
     for pc,hook in hooks:
         label=f'\nL_{pc:08X}:\n'
         block=known_optional(block,label+'    '+hook+'\n',label)
-    for pc in (0x127e40,0x128144,0x1284f8):
+    for pc,_ in VISIBILITY_SITES:
         label=f'\nL_{pc:08X}:\n'
         if label not in block:
             continue
@@ -155,9 +156,7 @@ def original_projected_hse(block):
         # A known PC argument at another branch is still changed source.
         # Normalize only this label's basic block, leaving misplaced calls
         # visible to the full-author SHA check below.
-        site=known_optional(site,
-            f'const bool t = c.r[2].d[0] != 0ull && !ps2::at1_widescreen::session().native_sprite_visible(c, 0x{pc:08X}u);',
-            'const bool t = c.r[2].d[0] != 0ull;')
+        site=known_optional(site,sprite_visibility_rejection(pc),'const bool t = c.r[2].d[0] != 0ull;')
         block=prefix+label+site+next_label+rest
     return block
 
