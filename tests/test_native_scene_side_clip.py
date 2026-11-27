@@ -81,7 +81,7 @@ def test_retail_scene_polygon_side_clip(tmp_path):
     with pytest.raises(ValueError, match='native scene owner inverse body drift'):
         wide.scene_clip_original(authored[floor].replace('render_field_polygon(c,', 'foreign(c,', 1))
     out = [generate_slice('0015', authored[floor], [(0x154e90,0x155170), (0x157960,0x157d28)]),
-           generate_slice('0016', authored[plane], [(0x15884c,0x158b58), (0x15b730,0x15b7f8)],
+           generate_slice('0016', authored[plane], [(0x15884c,0x158b58), (0x15b730,0x15bb08)],
                           stubs=['case 67u: case 115u: case 151u: return finish_list_setup(c,entry);\n']),
            generate_slice('0015', base[floor].replace('unit_0016(c,', 'original_unit_0016(c,'),
                           [(0x157960,0x157d28)], name='original_unit_0015'),
@@ -93,7 +93,8 @@ def test_retail_scene_polygon_side_clip(tmp_path):
     out += [generate_slice('0001', initial['unit_0001.cpp'].decode(), [(0x10694c,0x106a0c)])]
     assert wide.sha(initial['unit_0003.cpp']) == wide.COMPOSITION_UNITS['unit_0003.cpp']
     out += [generate_slice('0003', initial['unit_0003.cpp'].decode(), [(0x10d908,0x10d980), (0x10e194,0x10e264)],
-                           stubs=['case 92u: case 108u: return resolve_material(c,entry);\n'])]
+                           stubs=['case 86u: c.pc=c.r[31].w[0];return;\n',
+                                  'case 92u: case 108u: return resolve_material(c,entry);\n'])]
     # Use the actual dense slots and table registry for dispatch, not a second
     # handwritten map of resume PCs (which could hide missing AOT entries).
     table = (result / 'table.cpp').read_text()

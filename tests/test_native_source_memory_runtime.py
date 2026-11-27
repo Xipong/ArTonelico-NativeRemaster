@@ -90,7 +90,7 @@ def native_runtime(tmp_path_factory):
                                  'wide-after-offscreen', 'classic-after-offscreen',
                                  'wide-textured-after-offscreen', 'classic-textured-after-offscreen',
                                  'fitted-16x10-after-offscreen', 'wide-qhd-after-offscreen', 'custom-after-offscreen',
-                                 'packed-texture-import', 'mip-chain', 'complete-import', 'scoped-texture-reuse', 'partial-alias-import', 'bounded-dma-import', 'sparse-import', 'authored-mixed-depth', 'binding-reuse',
+                                 'packed-texture-import', 'mip-chain', 'complete-import', 'scoped-texture-reuse', 'latched-palette-reuse', 'partial-alias-import', 'bounded-dma-import', 'sparse-import', 'authored-mixed-depth', 'binding-reuse',
                                  'render-pass-materials', 'render-pass-alias', 'exact-blend',
                                  'exact-blend-clipped', 'exact-blend-depth'))
 def test_public_source_memory(native_runtime, tmp_path, scale, case):
@@ -111,6 +111,9 @@ def test_public_source_memory(native_runtime, tmp_path, scale, case):
     if case == 'binding-reuse':
         assert events('scene-render-passes', 1) == [(1, 32)], log
         assert events('scene-bind-groups', 1) == [(1, 31)], log
+    if case == 'latched-palette-reuse':
+        imports = events('scene-texture-import', 1)
+        assert (sum(m for m, _ in imports), sum(h for _, h in imports)) == (4, 1), log
     if case == 'render-pass-materials':
         assert events('scene-render-passes', 1) == [(1, 8)], log
     if case == 'render-pass-alias':

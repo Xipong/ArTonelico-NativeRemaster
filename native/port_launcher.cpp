@@ -986,7 +986,7 @@ const char *help = "ArTonelico (Windows x64 native player)\n"
     "--resource-pack FILE : one source manifest for text, DDS and music; omitted sources use original data\n"
     "--music-pack FILE : optional lossless manifest; separate read-only pack directory; unsupported tracks use original audio\n"
     "--cursor-scale auto|100|150|200 --fps-limit 0..2147483647 (maximum output FPS, default 60; 0 unlimited)\n"
-    "In PC Settings (interpolation_hz): 0 (off), 120, 144, 165, 200, 240 Hz where motion data is available.\n"
+    "--interpolation-hz 0 (off), 120, 144, 165, 200, 240 : one-run PC Settings override.\n"
     "--profile auto|desktop-fhd|desktop-qhd|desktop-4k|steam-deck|custom\n"
     "--no-hd : use original artwork for this run, overriding optional walls and INI textures; Russian bitmap UI stays enabled\n"
     "--no-limit : remove the overall speed limiter for this run; may accelerate gameplay/audio, NOT visual-only FPS interpolation\n"
@@ -1027,7 +1027,7 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
     Settings cli; Diagnostics diagnostics; bool validate = false, dry = false, show_help = false, no_hd = false;
     W root = executable_dir(), config;
     std::set<W> seen;
-    const Settings keys{{L"--game-data", L"game_data"}, {L"--cursor-scale", L"cursor_scale"}, {L"--fps-limit", L"fps_limit"}, {L"--present-mode", L"present_mode"}, {L"--frame-latency", L"frame_latency"},
+    const Settings keys{{L"--game-data", L"game_data"}, {L"--cursor-scale", L"cursor_scale"}, {L"--fps-limit", L"fps_limit"}, {L"--interpolation-hz", L"interpolation_hz"}, {L"--present-mode", L"present_mode"}, {L"--frame-latency", L"frame_latency"},
         {L"--gpu-backend", L"gpu_backend"},
         {L"--textures", L"textures"}, {L"--music-pack", L"music_pack"}, {L"--resource-pack", L"resource_pack"}, {L"--master-volume", L"master_volume"}, {L"--audio-mode", L"audio_mode"}, {L"--audio-device", L"audio_device"}, {L"--background-audio", L"background_audio"}, {L"--audio-buffer", L"audio_buffer"}, {L"--profile", L"profile"},
         {L"--user-data", L"user_data"}, {L"--width", L"width"}, {L"--height", L"height"}, {L"--render-percent", L"render_percent"}, {L"--fullscreen", L"fullscreen"},

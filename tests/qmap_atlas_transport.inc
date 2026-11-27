@@ -1,5 +1,6 @@
 #include "ps2/generated.hpp"
 #include "ps2/system.hpp"
+#include <tuple>
 static unsigned flush_helper_count=0,flush_yield=0,flush_dma_count=0;
 static std::vector<std::pair<unsigned,unsigned>> flush_helpers;
 static void test_callee(ps2::Cpu &c,unsigned unit,unsigned entry) {
@@ -224,13 +225,19 @@ int main(int argc,char **argv){try{
  for(unsigned bank_index:{0u,1u})for(bool right:{false,true}) {
     const unsigned dest=kScratchpadBase+bank_index*8192;
     auto *packet=g_spr+bank_index*8192;
-    const auto run=[&](auto writer,int dx,bool wide,bool vertical=true,bool owner=true,unsigned caller=0x15f79c) {
-        auto c=seed();st32(display,dest);st32(display+4,dest);st32(display+64,bank_index);st32(display+100,0);
-        st32(slot,0x562740);st8(slot+32,0);st16(data+32,sprite_handle);st8(data+35,0);st8(data+40,255);
+    const auto run=[&](auto writer,int dx,bool wide,bool vertical=true,bool owner=true,unsigned caller=0x15f79c,
+                       bool rebind=true,unsigned ctx=0) {
+        Cpu c{};
+        if(rebind) {
+            c=seed();
+            st32(slot,0x562740);st8(slot+32,0);
+        }
+        st32(display,dest);st32(display+4,dest);st32(display+48,0);st32(display+64,bank_index);st32(display+100,0);
+        st16(data+32,sprite_handle);st8(data+35,ctx);st8(data+40,255);
         constexpr auto material=0xadeae0+sprite_handle*320;
         st32(material,0xffffffff);st16(material+16,0);st64(material+32,sprite_tex0);
         st32(0x58eba8,0);
-        c.r[29].w[0]=sp-192;c.r[16].w[0]=data;c.r[17].w[0]=display+128;c.r[18].w[0]=display;
+        c.budget=100000;c.r[29].w[0]=sp-192;c.r[16].w[0]=data;c.r[17].w[0]=display+128;c.r[18].w[0]=display;
         std::memcpy(g_ram+sp-192,sprite_headers.data(),sprite_headers.size());
         st64(sp-32,slot);st64(sp-24,0);st64(sp-16,0);st64(sp-8,caller);
         st128(sp-64,Reg128{});
@@ -238,6 +245,7 @@ int main(int argc,char **argv){try{
             st32(sp-96+i*16,unsigned((i?25966:22350)+dx));st32(sp-92+i*16,i?29693:26397);
             st32(sp-88+i*16,i?1832:1890);
             st32(sp-128+i*16,i?4096:2288);st32(sp-124+i*16,i?1648:0);
+            st64(sp-120+i*16,0); // actual 15BCB0 zeroes both UV spare lanes before copying
         }
         c.r[11].d[0]=25966+dx>=1728*16;c.r[10].d[0]=22350+dx<(1728+640)*16;
         c.r[9].d[0]=vertical;c.r[8].d[0]=1;
@@ -272,8 +280,93 @@ int main(int argc,char **argv){try{
     ::at1::camera::publish_x_scale(1.f);
     check(run(sprite_wide,side,true)==0);
     ::at1::camera::publish_x_scale(.75f);
+    // Same retail writer, same display role and descriptor, independently
+    // projected source position. Bind without relying on equal packet hashes.
+    static std::vector<at1_geometry::Draw> captured;
+    static bool allow_native;
+    const auto reset_frame=[] {
+        gs::g_state={}; gs::g_state.prmodecont=1; gs::gpu::triangles.clear(); captured.clear();
+    };
+    const auto post_state=[] {
+        const auto &s=gs::g_state;
+        return std::tuple{s.prim,s.rgbaq,s.uv,s.q,s.count,s.ctx[0].tex0,s.ctx[1].tex0,
+                          s.queue[0].x,s.queue[1].x,s.queue[0].f,s.queue[1].f};
+    };
+    for(unsigned mode=0;mode<3;++mode) {
+        fresh(mode);
+        at1_geometry::consumer=[](const gs::State &,const at1_geometry::Draw &d) {
+            captured.push_back(d); return allow_native;
+        };
+        const auto submit=[&] {
+            ps2::dma_fixture::g_ch[2].chcr=1;
+            ps2::dma_fixture::deliver(2,0x80000000u+bank_index*8192,7);
+            flush();
+        };
+        const auto context=unsigned(right);
+        reset_frame();
+        check(run(sprite_original,center,true,true,true,0x15f79c,true,context)==112);
+        std::array<std::uint8_t,112> stock;
+        std::memcpy(stock.data(),packet,stock.size());
+        submit();
+        check(captured.empty() && gs::gpu::triangles.size()==1);
+        const auto stock_state=post_state();
+        const auto stock_pixels=gs::gpu::triangles;
+
+        reset_frame();allow_native=false;
+        check(run(sprite_wide,center,true,true,true,0x15f79c,false,context)==112 && ld32(display+48)==7);
+        std::array<std::uint8_t,112> tagged;
+        std::memcpy(tagged.data(),packet,tagged.size());
+        check(tagged!=stock && at1_qmap_atlas::sprite_draw(tagged.data()+16,context).has_value());
+        for(auto tail:{40u,56u,88u})std::memcpy(tagged.data()+tail,stock.data()+tail,8);
+        check(tagged==stock);
+        submit();
+        check(captured.size()==1);
+        check(gs::gpu::triangles==stock_pixels);
+        check(post_state()==stock_state);
+        const auto start=captured.front();
+        check(start.motion_part && start.motion_lifetime && start.header.tex0==sprite_tex0 &&
+              start.header.x_scale==.75f && start.header.family==unsigned(at1_geometry::Family::qmap));
+        check(start.vertices[0].x==float(22350+center)/16 && start.vertices[1].x==float(25966+center)/16 &&
+              start.vertices[0].u==2288 && start.vertices[1].v==1648 && start.vertices[1].z==1832 &&
+              start.vertices[0].fog==255);
+
+        reset_frame();allow_native=true;
+        check(run(sprite_wide,center+16,true,true,true,0x15f79c,false,context)==112);
+        submit();
+        check(captured.size()==1 && gs::gpu::triangles.empty() && gs::g_state.count==0);
+        const auto &moved=captured.front();
+        check(moved.motion_part==start.motion_part && moved.motion_lifetime==start.motion_lifetime &&
+              moved.vertices[0].x==start.vertices[0].x+1 && moved.vertices[1].x==start.vertices[1].x+1 &&
+              moved.vertices[0].u==start.vertices[0].u && moved.header.tex0==start.header.tex0);
+
+        reset_frame();
+        st32(slot,ld32(slot)); // even a same-value descriptor rebind changes owner lifetime
+        check(run(sprite_wide,center,true,true,true,0x15f79c,false,context)==112);
+        submit();
+        check(captured.size()==1 && captured.front().motion_part==start.motion_part &&
+              captured.front().motion_lifetime!=start.motion_lifetime);
+
+        reset_frame();
+        check(run(sprite_wide,center,true,true,true,0x15f79c,false,context)==112);
+        atlas_dma::reset_epoch();
+        submit();
+        check(captured.empty() && gs::gpu::triangles==stock_pixels && post_state()==stock_state);
+
+        reset_frame();
+        check(run(sprite_wide,center,true,true,true,0x15f79c,false,context)==112);
+        // Actual split inside the run: no optional typed kick, and the stock
+        // TEX0, assembly and continuation still agree after the second half.
+        gif::render(3,packet,4);gif::render(3,packet+4*16,3);
+        check(captured.empty() && gs::gpu::triangles==stock_pixels && post_state()==stock_state);
+
+        reset_frame();gs::g_state.prmodecont=0;
+        check(run(sprite_wide,center,true,true,true,0x15f79c,false,context)==112);
+        submit();
+        check(captured.empty() && gs::gpu::triangles.size()==1); // incompatible PRMODE retains stock draw
+        at1_geometry::consumer=nullptr;
+    }
  }
- std::cout<<"PASS retail two-vertex Qmap sprite emits ordered GIF in the native side aperture\n";
+ std::cout<<"PASS Viola Qmap sprite owns typed motion with exact ordinary state on refusal, reset and split\n";
  // Compare original and production alternate empty flush continuations.
  using Flush=void(*)(Cpu &,unsigned,unsigned);
  const std::array<Flush,2> stock_flushes{flush_original_0,flush_original_1};

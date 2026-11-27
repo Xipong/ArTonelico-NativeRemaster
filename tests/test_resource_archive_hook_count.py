@@ -38,7 +38,7 @@ def producer_hooks():
     return eval(compile(ast.Expression(producer.value), '<actual producer hook expression>', 'eval'), context)
 
 
-SLICE_HEADERS = ('at1_event_script.hpp', 'at1_event_vm.hpp', 'at1_item_effects.hpp', 'at1_qmap_atlas.hpp')
+SLICE_HEADERS = ('at1_event_script.hpp', 'at1_event_vm.hpp', 'at1_item_effects.hpp', 'at1_qmap_atlas.hpp', 'at1_qmap_motion.hpp')
 
 
 def rejects(transform, mode='resource', archived_slice_files=SLICE_HEADERS):
@@ -82,11 +82,20 @@ def test_actual_producer_count_matches_player_verifier():
 def test_base_roster_requires_absence_of_optional_campaign_slice_headers():
     archived = receipt()
     for key in ('00195D4C', '00195DA0', '00194FD0', '00195040', '00184FF4', '0031ABE0', '00327DA0',
-                '0015C000', '0015C008', '0015C724', '0015C72C', '0015CAB8'):
+                '0015C000', '0015C008', '0015C324', '0015C724', '0015C72C', '0015CAB8'):
         del archived['hooks'][key]
     assert not rejects(archived, archived_slice_files=())
     for header in SLICE_HEADERS:
         assert rejects(archived, archived_slice_files=(header,))
+
+
+def test_historical_qmap_atlas_does_not_imply_native_motion():
+    archived = receipt()
+    headers = tuple(name for name in SLICE_HEADERS if name != 'at1_qmap_motion.hpp')
+    assert rejects(archived, archived_slice_files=headers)
+    del archived['hooks']['0015C324']
+    assert not rejects(archived, archived_slice_files=headers)
+    assert rejects(archived)
 
 
 def test_each_missing_hook_is_refused():

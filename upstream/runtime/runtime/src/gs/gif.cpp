@@ -1,6 +1,7 @@
 #include "at1_new_game_transition.hpp"
 #include "gif.hpp"
 #include "at1_geometry.hpp"
+#include "at1_qmap_motion.hpp"
 #include <stdexcept>
 #include "at1_q38_source.hpp"
 #include "at1_encounter_hud_qa.hpp"
@@ -186,18 +187,59 @@ struct GsSink {
     }
     unsigned native_packet(const std::uint8_t *data,std::uint32_t remaining,const Reg128 &tag) {
         hud.begin_tag(data,remaining,tag.d[0],tag.d[1]);
-        const unsigned fan = 1 + at1_backdrop::fan_payload;
-        if (path == 3 && remaining >= fan && tag.d[1] == at1_backdrop::fan_regs &&
-            tag.d[0] == (at1_backdrop::fan_tag | at1_backdrop::extend_left)) {
-            // Validate all four draw kicks before committing the side policy.
-            // A malformed or split fan goes through the stock parser.
-            for (unsigned i = 0; i < 4; ++i) {
-                std::uint32_t xyz_high;
-                std::memcpy(&xyz_high, data + (3u+i*3u)*16u+12u, sizeof(xyz_high));
-                if (xyz_high & 0x8000u) return 0;
+        // A field actor stamp can be read only at this real, complete PATH3
+        // tag. Split/unmarked packets remain stock; their stamped bits are
+        // already ignored by PACKED RGBAQ and UV. PRE has executed once in
+        // tag(); the ordinary run still owns TEX0/CLUT, UV and vertex queues.
+        namespace actor=at1_scene_capture::actor_motion;
+        const auto actor_qwc=tag.d[0]==actor::sprite_tag && tag.d[1]==actor::sprite_regs ? 7u :
+            tag.d[0]==actor::strip_tag && tag.d[1]==actor::strip_regs ? 11u : 0u;
+        if(path==3 && !scene_claim && actor_qwc && remaining>=actor_qwc &&
+           (load<unsigned>(data+32)>>8)==actor::magic) {
+            at1_geometry::Draw draw;
+            if(actor::decode({data,actor_qwc*16u},draw)) {
+                hud.clear();
+                const auto fog=static_cast<std::uint8_t>(gs::g_state.fog>>56);
+                for(unsigned i=0;i<draw.header.count;++i) draw.vertices[i].fog=fog;
+                const auto *payload=data+16;
+                if(actor_qwc==7) {
+                    const at1_geometry::KickScope scope(draw);
+                    gs::write_packed_run(payload,6,tag.d[1],6,0);
+                } else {
+                    // Exact triangle-strip queue order: no raster for the
+                    // first two vertices, then one owned draw at each kick.
+                    gs::write_packed_run(payload,6,tag.d[1],10,0);
+                    for(unsigned i=0;i<2;++i) {
+                        const auto triangle=actor::triangle(draw,i);
+                        const at1_geometry::KickScope scope(triangle,4u);
+                        gs::write_packed_run(payload+(6+i*2)*16,2,tag.d[1],10,6+i*2);
+                    }
+                }
+                return actor_qwc; // shared kick performs stock fallback if native admission fails
             }
-            gs::write_backdrop_fan(data+16u);
-            return fan;
+        }
+        namespace field=at1_backdrop::field_motion;
+        if (path==3 && tag.d[1]==at1_backdrop::fan_regs) {
+            const unsigned corners=unsigned(tag.d[0]&0x7fffu), qwc=1+3*corners;
+            const auto stock=(at1_backdrop::fan_tag&~0x7fffull)|corners;
+            const auto original=tag.d[0]&~field::flag;
+            const bool reflect=corners==4 && original==(stock|at1_backdrop::extend_left);
+            const bool motion=(tag.d[0]&field::flag)==field::flag && !scene_claim && (reflect || original==stock);
+            if ((reflect || motion) && corners>=3 && corners<=field::max_corners && remaining>=qwc) {
+                // Validate the entire fan before offering any triangle. Split
+                // packets and ADC changes keep their ordinary GS assembler.
+                for (unsigned i=0; i<corners; ++i)
+                    if (load<std::uint32_t>(data+(3u+i*3u)*16u+12u)&0x8000u) return 0;
+                if(motion) {
+                    const auto id=field::decode({data,qwc*16u});
+                    if(id.life && (id.layer==field::Layer::floor || corners==4) &&
+                       (!reflect || id.layer==field::Layer::backdrop)) {
+                        gs::write_field_fan(data+16u,corners,reflect,id);
+                        return qwc;
+                    }
+                }
+                if(reflect) { gs::write_backdrop_fan(data+16u); return qwc; }
+            }
         }
         const auto qwc=at1::native_packets::packet_qwc(tag.d[0],tag.d[1]);
         if (!qwc) return 0;
@@ -274,6 +316,18 @@ struct GsSink {
                     throw std::runtime_error("invalid native geometry payload");
             }
             return;
+        }
+        if(path==3 && reg==0 && nreg==6 && count==6 && at1_geometry::consumer) [[unlikely]] {
+            namespace qmap=at1_qmap_atlas;
+            const auto tag=g_last_tag[3][0];
+            const auto ctx=unsigned((tag>>56)&1u);
+            if(tag==qmap::sprite_header(ctx) && regs==qmap::sprite_registers(ctx)) {
+                if(const auto d=qmap::sprite_draw(data,ctx)) {
+                    const at1_geometry::KickScope scope(*d);
+                    gs::write_packed_run(data,count,regs,nreg,reg);
+                    return;
+                }
+            }
         }
         if(!scene||!scene_claim){gs::write_packed_run(data,count,regs,nreg,reg);return;}
         const auto *claim=scene_claim;
@@ -1134,7 +1188,7 @@ void state(ps2::state::Stream &s) {
             if(path!=3 || !p.active || p.flg!=0 || p.nreg!=1 || p.reg || !p.eop ||
                p.regs!=at1_geometry::tag_regs || p.nloop!=geometry.total ||
                p.loop!=geometry.next || geometry.total>at1_geometry::max_payload ||
-               geometry.total<5 || !(geometry.total&1) || geometry.next>=geometry.total)
+               geometry.total<5 || geometry.next>=geometry.total)
                 throw std::runtime_error("invalid native geometry continuation in state");
             s.bytes(geometry.bytes.data(),geometry.next*16);
         } else if(geometry.next)throw std::runtime_error("invalid empty native geometry continuation");

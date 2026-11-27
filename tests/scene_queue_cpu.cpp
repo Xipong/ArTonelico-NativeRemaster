@@ -1,8 +1,11 @@
 #include "at1_scene_capture.hpp"
 #include "at1_model_transport.hpp"
 #include "at1_native_ui.hpp"
+#include "at1_native_packets.hpp"
 #include "at1_hud_packets.hpp"
 #include "at1_new_game_transition.hpp"
+#include "at1_backdrop.hpp"
+#include "at1_qmap_atlas.hpp"
 #include "gs/gs.hpp"
 #include "gs/queue.hpp"
 #include <cassert>
@@ -11,6 +14,14 @@
 #include <vector>
 namespace p=ps2::at1_scene_provenance;
 using ps2::Reg128;
+using ps2::load;
+namespace at1_geometry=ps2::at1_geometry;
+namespace at1_scene_capture=ps2::at1_scene_capture;
+namespace at1_backdrop=ps2::at1_backdrop;
+namespace at1_qmap_atlas=ps2::at1_qmap_atlas;
+namespace gs=ps2::gs;
+at1_geometry::Pending g_native_geometry[4];
+std::uint64_t g_last_tag[4][2]{};
 namespace ps2::gs {
 State g_state{};unsigned g_writes[128]{};unsigned g_primitives{};const char *g_gsseq=nullptr;
 std::vector<std::array<Vertex,2>> draws;
@@ -31,17 +42,22 @@ bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std
 void write(std::uint32_t reg,std::uint64_t value){if(reg==0){g_state.prim=value;g_state.count=0;}else if(reg==6)g_state.ctx[0].tex0=value;}
 void write_packed_generic(std::uint32_t reg,const Reg128&q){write(reg,q.d[0]);}
 /* ACTUAL_GS */
+void write_backdrop_fan(const std::uint8_t *){std::abort();}
+void write_field_fan(const std::uint8_t *,unsigned,bool,const at1_backdrop::field_motion::Tag &){std::abort();}
 }
 /* ACTUAL_WALK */
 struct Sink {
  int path=3;const p::Message *scene=nullptr;const p::Claim *scene_claim=nullptr;
+ const std::uint8_t *native_batch=nullptr;
+ std::span<const at1::native_packets::Claim> native_claims{};
  at1::hud_packets::Walker hud{};
  /* ACTUAL_TAG */
- void tag(const Path&p,const Reg128&q){ps2::gs::g_state.q=1.0f;if(((q.d[0]>>46)&1)&&p.flg==0)ps2::gs::write(0,(q.d[0]>>47)&0x7ff);}
+ void tag(const Path&p,const Reg128&q){g_last_tag[path][0]=q.d[0];ps2::gs::g_state.q=1.0f;if(((q.d[0]>>46)&1)&&p.flg==0)ps2::gs::write(0,(q.d[0]>>47)&0x7ff);}
  static bool runs(std::uint64_t,unsigned){return true;}
  void packed(unsigned reg,const Reg128&q){ps2::gs::packed_one(reg,q);}
  void reglist(unsigned reg,std::uint64_t value){ps2::gs::write(reg,value);}
  void image(const std::uint8_t*,unsigned){}
+ /* ACTUAL_NATIVE_PACKET */
  /* ACTUAL_RUN */
 };
 namespace transport {
@@ -109,5 +125,35 @@ int main(){
  gs::queue::role()=gs::queue::Role::Vu;transport::transfer_scene(vu_message);assert(gs::queue::render().peek(h,bytes)&&h.type==gs::queue::kGifScene);
  p::Message render_message;std::memcpy(&render_message,bytes,sizeof render_message);gs::queue::render().pop(h);
  gs::queue::role()=gs::queue::Role::Render;transport::render_scene(render_message);assert(p::primitive_count==count+1&&transport::scans==1);
+ // Exact actual GIF path and GS kick with renderer admission/refusal. Only
+ // documentary data vary: the original state/vertices must retire the same.
+ namespace actor=at1_scene_capture::actor_motion;
+ const auto mark=[&](unsigned w,unsigned keep,unsigned data) {packet[w]|=data<<keep;};
+ mark(8,8,actor::magic);mark(10,8,0x3fu|(actor::max_parts<<8)); // scale bits = 1.f
+ mark(9,8,0x800000u);mark(11,8,1u);mark(21,14,actor::guard);
+ static unsigned candidate_count{};
+ static bool accepted{};
+ at1_geometry::consumer=+[](const gs::State &s,const at1_geometry::Draw &draw) {
+  ++candidate_count;
+  assert(s.ctx[0].tex0==0x1234&&draw.header.tex0==0x1234&&draw.header.x_scale==1.f);
+  assert(draw.motion_part==(actor::actor_namespace|(std::uint64_t(actor::max_parts)<<2))&&draw.motion_lifetime==1);
+  assert(draw.vertices[0].u==16.f&&draw.vertices[1].z==17&&draw.vertices[1].fog==79);
+  return accepted;
+ };
+ gs::g_state={};gs::g_state.fog=79ull<<56;gs::g_state.prmodecont=1;
+ const auto initial=gs::g_state;
+ const auto *stamped=reinterpret_cast<const std::uint8_t *>(packet.data());
+ gs::draws.clear();Sink typed;Path typed_path{};accepted=true;
+ walk(typed_path,stamped,7,typed);assert(candidate_count==1&&gs::draws.empty());
+ const auto typed_end=gs::g_state;
+ gs::g_state=initial;Sink refused;Path refused_path{};accepted=false;
+ walk(refused_path,stamped,7,refused);assert(candidate_count==2&&gs::draws.size()==1);
+ assert(!std::memcmp(&typed_end,&gs::g_state,sizeof typed_end));
+ for(unsigned cut=1;cut<7;++cut) {
+  gs::g_state=initial;gs::draws.clear();Sink split;Path split_path{};
+  walk(split_path,stamped,cut,split);walk(split_path,stamped+cut*16,7-cut,split);
+  assert(candidate_count==2&&gs::draws.size()==1&&!std::memcmp(&typed_end,&gs::g_state,sizeof typed_end));
+ }
+ at1_geometry::consumer=nullptr;
  std::cout<<"PASS actual two-ring owned transport, GIF walker/packed GS vertex/kick, exact primitive binding, identical state/draws, fragments and duplicate envelope; NOT interpolation\n";
 }

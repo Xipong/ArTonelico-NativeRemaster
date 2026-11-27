@@ -1,4 +1,5 @@
-#pragma once
+#ifndef PS2_AT1_GEOMETRY_HPP
+#define PS2_AT1_GEOMETRY_HPP
 // Ordered native geometry command. This is a new wire ABI, reconstructed from
 // the recovered producer tests; it is not an alias for the GS vertex format.
 #include <array>
@@ -27,15 +28,40 @@ struct Vertex {
     float u{},v{},q=1;
     unsigned fog=255;
 };
-struct Draw { Header header{}; std::array<Vertex,max_vertices> vertices{}; };
+struct Draw {
+    Header header{};
+    std::array<Vertex,max_vertices> vertices{};
+    // Namespaced part and owning lifetime. Zero/zero is an ordinary draw,
+    // not a candidate for matching across pictures.
+    std::uint64_t motion_part{}, motion_lifetime{};
+};
 // Bound only by the native render owner during initialization. No source
 // author may publish commands without a consumer that understands this ABI.
 using Consumer=bool (*)(const gs::State &,const Draw &);
 inline Consumer consumer=nullptr;
+struct KickClaim {
+    const Draw &draw;
+    unsigned assembled_kind;
+    bool consumed{};
+};
+inline thread_local KickClaim *active_kick{};
+// Scoped by the ordered parser to the exact run or kick. Not persisted.
+class KickScope {
+    KickClaim claim_;
+    KickClaim *prior_;
+public:
+    explicit KickScope(const Draw &d, unsigned assembled_kind=8) noexcept
+        :claim_{d,assembled_kind==8 ? d.header.prim&7u : assembled_kind},prior_(active_kick) {
+        active_kick=prior_?nullptr:&claim_;
+    }
+    ~KickScope() { active_kick=prior_; }
+    KickScope(const KickScope &)=delete;
+    KickScope &operator=(const KickScope &)=delete;
+};
 
-constexpr unsigned payload_qwords(unsigned n) noexcept {return 3+2*n;}
-constexpr unsigned qwords(unsigned n) noexcept {return 1+payload_qwords(n);}
-constexpr unsigned max_payload=payload_qwords(max_vertices);
+constexpr unsigned payload_qwords(unsigned n,bool motion=false) noexcept {return 3+2*n+unsigned(motion);}
+constexpr unsigned qwords(unsigned n,bool motion=false) noexcept {return 1+payload_qwords(n,motion);}
+constexpr unsigned max_payload=payload_qwords(max_vertices,true);
 // PACKED NOP with one register. The ignored register nibbles hold a versioned
 // discriminator. Old scanners can count payload words without interpreting
 // any of the command as A+D or image data.
@@ -44,11 +70,12 @@ inline constexpr std::uint64_t tag_regs=0x41543147454f4d0full;
 constexpr bool envelope(std::uint64_t lo,std::uint64_t hi) noexcept {
     const unsigned n=unsigned(lo&0x7fff);
     return hi==tag_regs && (lo&~0x7fffull)==tag_base &&
-        n>=5 && n<=max_payload && (n&1);
+        n>=5 && n<=max_payload;
 }
 inline bool valid(const Draw &d) noexcept {
     const auto &h=d.header;
-    if(h.prim>0x7ff || h.family>unsigned(Family::offscreen) ||
+    if(bool(d.motion_part)!=bool(d.motion_lifetime) ||
+       h.prim>0x7ff || h.family>unsigned(Family::offscreen) ||
        (h.flags&~(world|texture_write|source_plane|atlas_cell)) ||
        !std::isfinite(h.x_scale) || h.x_scale<=0 || h.x_scale>1 ||
        !h.count || h.count>max_vertices) return false;
@@ -70,7 +97,7 @@ inline bool valid(const Draw &d) noexcept {
     }
     return true;
 }
-using Wire=std::array<std::uint8_t,qwords(max_vertices)*16>;
+using Wire=std::array<std::uint8_t,qwords(max_vertices,true)*16>;
 inline void put(std::span<std::uint8_t> b,unsigned word,std::uint32_t v) noexcept {
     for(unsigned i=0;i<4;++i)b[4*word+i]=std::uint8_t(v>>(8*i));
 }
@@ -80,12 +107,13 @@ inline std::uint32_t get(std::span<const std::uint8_t> b,unsigned word) noexcept
 inline unsigned encode(const Draw &d,Wire &out) noexcept {
     if(!valid(d))return 0;
     const auto &h=d.header;
-    put(out,0,std::uint32_t(tag_base|payload_qwords(h.count)));put(out,1,std::uint32_t(tag_base>>32));
+    const bool motion=d.motion_part!=0;
+    put(out,0,std::uint32_t(tag_base|payload_qwords(h.count,motion)));put(out,1,std::uint32_t(tag_base>>32));
     put(out,2,std::uint32_t(tag_regs));put(out,3,std::uint32_t(tag_regs>>32));
     const std::uint32_t words[]={h.prim,std::uint32_t(h.tex0),std::uint32_t(h.tex0>>32),
         std::bit_cast<std::uint32_t>(h.x_scale),h.flags,h.count,h.family,
         std::bit_cast<std::uint32_t>(h.cell.left),std::bit_cast<std::uint32_t>(h.cell.top),
-        std::bit_cast<std::uint32_t>(h.cell.right),std::bit_cast<std::uint32_t>(h.cell.bottom),0};
+        std::bit_cast<std::uint32_t>(h.cell.right),std::bit_cast<std::uint32_t>(h.cell.bottom),unsigned(motion)};
     for(unsigned i=0;i<header_words;++i)put(out,4+i,words[i]);
     for(unsigned i=0;i<h.count;++i){
         const auto &v=d.vertices[i];
@@ -94,7 +122,12 @@ inline unsigned encode(const Draw &d,Wire &out) noexcept {
             std::bit_cast<std::uint32_t>(v.q),v.fog};
         for(unsigned j=0;j<vertex_words;++j)put(out,4+header_words+i*vertex_words+j,w[j]);
     }
-    return qwords(h.count);
+    if(motion) {
+        const unsigned k=4+header_words+h.count*vertex_words;
+        put(out,k,std::uint32_t(d.motion_part));put(out,k+1,std::uint32_t(d.motion_part>>32));
+        put(out,k+2,std::uint32_t(d.motion_lifetime));put(out,k+3,std::uint32_t(d.motion_lifetime>>32));
+    }
+    return qwords(h.count,motion);
 }
 // The pending state belongs to one ordered stream/path, never a global
 // producer pointer. It contains only owned bytes and can be serialized.
@@ -107,7 +140,7 @@ struct Pending {
 };
 inline bool append(Pending &p,unsigned index,unsigned total,std::span<const std::uint8_t> word) noexcept {
     if(index==0){p.reset();p.total=total;}
-    if(word.size()!=16 || total<5 || total>max_payload || !(total&1) ||
+    if(word.size()!=16 || total<5 || total>max_payload ||
        total!=p.total || index!=p.next || index>=total || p.complete){
         p.reset();return false;
     }
@@ -119,12 +152,19 @@ inline bool append(Pending &p,unsigned index,unsigned total,std::span<const std:
     Draw d{};
     d.header={get(b,0),std::uint64_t(get(b,1))|(std::uint64_t(get(b,2))<<32),
         f(3),get(b,4),get(b,5),get(b,6),{s(7),s(8),s(9),s(10)}};
-    if(get(b,11)!=0 || d.header.count>max_vertices || payload_qwords(d.header.count)!=total){
+    const auto version=get(b,11);
+    if(version>1 || d.header.count>max_vertices || payload_qwords(d.header.count,version!=0)!=total){
         p.reset();return false;
     }
     for(unsigned i=0;i<d.header.count;++i){
         const unsigned k=header_words+i*vertex_words;
         d.vertices[i]={f(k),f(k+1),get(b,k+2),get(b,k+3),f(k+4),f(k+5),f(k+6),get(b,k+7)};
+    }
+    if(version) {
+        const unsigned k=header_words+d.header.count*vertex_words;
+        d.motion_part=get(b,k)|(std::uint64_t(get(b,k+1))<<32);
+        d.motion_lifetime=get(b,k+2)|(std::uint64_t(get(b,k+3))<<32);
+        if(!d.motion_part || !d.motion_lifetime){p.reset();return false;}
     }
     if(!valid(d)){p.reset();return false;}
     p.draw=d;p.complete=true;return true;
@@ -147,3 +187,4 @@ template<class Emit> bool shapes(const Draw &d,Emit &&emit) {
     return true;
 }
 } // namespace ps2::at1_geometry
+#endif // PS2_AT1_GEOMETRY_HPP

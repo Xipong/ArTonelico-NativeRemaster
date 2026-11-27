@@ -13,7 +13,7 @@ struct VIn {
 }
 
 struct VOut {
-    @builtin(position) pos: vec4<f32>,
+    @invariant @builtin(position) pos: vec4<f32>, // shared raster edges across material/Z pipelines
     @location(0) col: vec4<f32>,
     @location(1) st: vec3<f32>,
     @location(2) fog: f32,
@@ -39,6 +39,7 @@ override BINV: bool = false;  // BMODE 1: the card's factor for the colour is on
 override RND: f32 = 0.0;  // BMODE 1: the exact blend rounding offset, in channel levels
 override DEPTH_ONLY: bool = false;  // the second draw of a shape whose depth write depends on its alpha test: depth only, discards what failed
 override STORAGE_DEPTH: bool = false; // ordered read-only depth for authoritative sprite lists
+override FUSED_AFAIL: bool = false; // one native MRT draw, with previous planes at this primitive's frontier
 
 const STRIDE: u32 = 60u;
 const F_TME: u32 = 2u;
@@ -236,6 +237,7 @@ struct Shaded {
     alpha: f32,
     factor: f32,
     awrite: f32,
+    keep_depth: bool,
 }
 
 // Native DDS sampling owns RGBA8/BGRA8 and BC1/2/3 through one immutable
@@ -916,6 +918,7 @@ fn shade(in: VOut) -> Shaded {
     if (!DEPTH_ONLY && ((PABE_PASS == 1u && (a & 128) == 0) ||
                         (PABE_PASS == 2u && (a & 128) != 0))) { discard; }
     var keep_alpha = false;
+    var keep_depth = false;
     if ((flags & F_ATE) != 0u) {
         let av = u32(a);
         let aref = setups[b + 8u]&255u;
@@ -953,7 +956,13 @@ fn shade(in: VOut) -> Shaded {
             keep_alpha = true;
         }
         if (!ok) {
-            if (DEPTH_ONLY) {
+            if (FUSED_AFAIL && fail == 2u) {
+                // Return the raw previous RGBA8; do not re-pack it under
+                // the current frame format, apply FBMSK, blend, dither or FBA.
+                return Shaded(vec3f(previous.rgb)/255.0,f32(previous.a)/255.0,0.0,1.0,false);
+            } else if (FUSED_AFAIL && (fail == 1u || fail == 3u)) {
+                keep_depth = true;
+            } else if (DEPTH_ONLY) {
                 if (fail != 2u) {
                     discard;
                 }
@@ -967,6 +976,7 @@ fn shade(in: VOut) -> Shaded {
         }
     }
     var s: Shaded;
+    s.keep_depth = keep_depth;
     var levels = vec3<f32>(f32(r & 255), f32(g & 255), f32(bl & 255));
     s.factor = f32(min(a, 128)) / 128.0;
     if (BMODE == 5u) {
@@ -1025,9 +1035,9 @@ fn shade(in: VOut) -> Shaded {
     return s;
 }
 
-fn color(in: VOut) -> vec4<f32> {
+fn color(in: VOut, s: Shaded) -> vec4<f32> {
     // the output alpha: the card's blend factor when the draw blends with the shape's alpha (the chip counts 0x80 as 1.0), else the alpha itself
-    let s = shade(in);
+
     var out_a = s.alpha;
     if ((setups[(in.si & ~VERTEX_SETUP_FLAGS) * STRIDE + 40u] & 1u) != 0u && !ALPHA_ONLY) {
         out_a = s.factor;
@@ -1041,13 +1051,13 @@ struct NativeOut {
 }
 
 @fragment
-fn fs(in: VOut) -> NativeOut { return NativeOut(color(in),source_depth(in)); }
+fn fs(in: VOut) -> NativeOut { return NativeOut(color(in,shade(in)),source_depth(in)); }
 
-fn sample_depth(in: VOut) -> f32 {
+fn sample_depth(z: u32) -> f32 {
     // Float depth is only the hardware specialization and authored-effect
     // interoperability view. Its 24-bit contract matches native memory
     // import and authored-depth reconciliation even when integer Z is Z32.
-    return f32(min(source_depth(in),0xffffffu))/16777216.0;
+    return f32(min(z,0xffffffu))/16777216.0;
 }
 
 struct DepthOut {
@@ -1057,4 +1067,12 @@ struct DepthOut {
 }
 
 @fragment
-fn fs_depth(in: VOut) -> DepthOut { return DepthOut(color(in), source_depth(in), sample_depth(in)); }
+fn fs_depth(in: VOut) -> DepthOut {
+    let s = shade(in);
+    var z = source_depth(in);
+    if (FUSED_AFAIL && s.keep_depth) {
+        // Re-emit all 32 previous bits, not the mask used for comparison.
+        z = textureLoad(dst_depth,vec2i(in.pos.xy),0).r;
+    }
+    return DepthOut(color(in,s),z,sample_depth(z));
+}

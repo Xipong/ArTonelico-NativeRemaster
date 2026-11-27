@@ -57,8 +57,7 @@ def presentation_scopes(source: str) -> str:
     const std::uint64_t motion_seal = 0; // no ordered native seal in this stand-in
     const std::uint64_t trace_frame = 0;
     WGPUCommandEncoder enc = reinterpret_cast<WGPUCommandEncoder>(11);
-    g_encoded_window_receipts={};
-    if(present_view) encode_picture(enc, present_view);
+    g_encoded_window_receipts=present_view ? encode_picture(enc,present_view,g_picture,post::g_blit) : WindowReceipts{};
     ''' + handover + ''' else {
         WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
         g_live_submissions.submit(cmd);
@@ -83,15 +82,6 @@ def presentation_scopes(source: str) -> str:
     for marker, body in [
         ('void drain() {', '{ ++fake::drain_calls; ' + scope(source, 'void drain() {').split('{', 1)[1]),
         ('void flush_all() {', '{}'),
-        ('void encode_picture(WGPUCommandEncoder enc, WGPUTextureView present_view,', '''{
-            (void)enc; (void)present_view; (void)retained_group; (void)words;
-            g_encoded_window_receipts={};
-            if(!scene_only && fake::window_layer_encoded) {
-                const auto layers=g_window_pictures.shown(at1::window_ui::display());
-                for(unsigned i=0;i<layers.size();++i)if(layers[i])
-                    g_encoded_window_receipts[i]={layers[i]->packet.frame,layers[i]->packet.space.display.revision,layers[i]->packet.owner_epoch,layers[i]->packet.layer};
-            }
-        }'''),
         ('bool seal_pc_scene(', '''{
             (void)src; (void)rect; (void)blit; (void)source_frame; (void)non_movie_source; (void)target_wide; (void)classic_stamp; (void)next_scene_aspect;
             // Scene resources are consumed only by the recording bodies omitted here.

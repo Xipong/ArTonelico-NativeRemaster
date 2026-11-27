@@ -330,7 +330,7 @@ def test_current_pipeline_preserves_real_callbacks(composed):
         '002DBB7C', '002DD488', '002DD6C0', '003D5B7C', '003D5BB8',
         '003D5BDC', '003D5C18', '003D7064', '003D70DC', '003D7158', '003D7178'}
     expected_resource_hooks.update(f'{pc:08X}' for pc, _, _ in modules['resource'].ITEM_EFFECT_HOOKS.values())
-    expected_resource_hooks.update(('0015C000', '0015C008', '0015C724', '0015C72C', '0015CAB8',
+    expected_resource_hooks.update(('0015C000', '0015C008', '0015C324', '0015C724', '0015C72C', '0015CAB8',
                                     '00195D4C', '00195DA0', '00194FD0', '00195040'))
     assert set(receipts['resource']['hooks']) == expected_resource_hooks
     # The final production graph retains saved entry identities, but never

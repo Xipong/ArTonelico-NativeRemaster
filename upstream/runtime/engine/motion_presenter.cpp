@@ -19,6 +19,11 @@ std::uint64_t motion_owner_id() noexcept {
     return 0;
 }
 
+bool same_layout(const HeldSceneTarget &a, const HeldSceneTarget &b) noexcept {
+    return a.layout()==b.layout() && a.views().depth_max==b.views().depth_max &&
+        a.views().x_scale==b.views().x_scale;
+}
+
 } // namespace
 
 HeldSceneTarget::HeldSceneTarget(PoseTarget layout, std::uint64_t generation, WGPUTexture color,
@@ -72,43 +77,75 @@ void MotionPresenter::retire() noexcept {
 void MotionPresenter::reset() noexcept {
     retire();
     left_=right_={};
+    left_replay_.reset();
+    right_replay_.reset();
     playback_.reset();
 }
 
-ScenePlayback::SourceTicket MotionPresenter::publish(const MotionSource &source, const EffectRenderer &renderer,
-        const AuthoredPose &pose, const effect_author::Group &group, hse_source::Opacity opacity) {
-    if (!source.target || !source.token || !source.sealed.epoch || !source.sealed.index ||
-        source.token!=pose.tick || source.target->layout()!=pose.target || source.deadline_ns<0) {
+bool MotionPresenter::admit_source(const MotionSource &source, bool replay) noexcept {
+    if (!owner_ || !source.target || !source.token || !source.sealed.epoch || !source.sealed.index ||
+        source.deadline_ns<0) {
         reset();
-        return {};
+        return false;
     }
     if (right_.target && (source.token<=right_.token || source.deadline_ns<=right_.deadline_ns)) {
         // A duplicate/rewound receipt cannot arm even one side of a pair.
         reset();
-        return {};
+        return false;
     }
     if (right_.target && (source.token-right_.token!=1 || source.deadline_ns-right_.deadline_ns>50'000'000 ||
         source.sealed.epoch!=right_.sealed.epoch || source.sealed.index<=right_.sealed.index ||
-        !source.target->disjoint(*right_.target))) reset();
+        !source.target->disjoint(*right_.target) || bool(right_replay_)!=replay)) reset();
+    return true;
+}
+
+void MotionPresenter::advance_source(const MotionSource &source) noexcept {
+    retire();
+    left_=std::move(right_);
+    right_=source;
+}
+
+ScenePlayback::SourceTicket MotionPresenter::publish(const MotionSource &source, const EffectRenderer &renderer,
+        const AuthoredPose &pose, const effect_author::Group &group, hse_source::Opacity opacity) {
+    if (!admit_source(source,false)) return {};
+    if (source.token!=pose.tick || source.target->layout()!=pose.target) {
+        reset();
+        return {};
+    }
     const auto ticket=playback_.publish_authored(renderer,pose,group,source.target->views(),opacity);
     if (!ticket) {
         reset();
         return {};
     }
-    retire();
-    left_=std::move(right_);
-    right_=source;
+    advance_source(source);
     return ticket;
 }
 
+bool MotionPresenter::publish(const MotionSource &source, MotionReplay::Lease replay) {
+    if (!replay) {
+        reset();
+        return false;
+    }
+    if (!admit_source(source,true)) return false;
+    const bool moves=right_replay_ && same_layout(*right_.target,*source.target) && right_replay_->moves_to(*replay);
+    advance_source(source);
+    left_replay_=moves ? std::move(right_replay_) : MotionReplay::Lease{};
+    right_replay_=std::move(replay);
+    return true;
+}
+
+bool MotionPresenter::paired() const noexcept {
+    return left_.target && right_.target && (left_replay_ || playback_.pair_);
+}
+
 scene_motion::DeadlinePlan MotionPresenter::plan_deadlines(int hz, std::int64_t phase_ns) const noexcept {
-    if (!playback_.pair_ || !left_.target || !right_.target) return {};
+    if (!paired()) return {};
     return scene_motion::plan_deadlines(hz,phase_ns,left_.deadline_ns,right_.deadline_ns);
 }
 
 bool MotionPresenter::window_valid(const MotionSlot &slot, bool prepare) const noexcept {
     if (!slot.ordinal || slot.ordinal>slots_.size() || !slot.spare ||
-        !playback_.pair_ || !left_.target || !slot.held || *slot.held!=right_ ||
+        !paired() || !slot.held || *slot.held!=right_ ||
         !left_.sealed.reached_by(slot.completed) || !right_.sealed.reached_by(slot.completed) ||
         slot.shown_token!=left_.token || slot.shown_ns<left_.deadline_ns ||
         slot.shown_ns>=slot.deadline_ns || slot.now_ns<slot.shown_ns ||
@@ -129,16 +166,30 @@ bool MotionPresenter::eligible(const MotionSlot &slot) const noexcept {
 
 MotionRecording MotionPresenter::try_record(const MotionSlot &slot, const EffectRenderer &renderer,
         WGPUCommandEncoder encoder, HeldSceneTarget::Lease output) {
-    if (!owner_ || !window_valid(slot,true) || slot.ordinal<=last_recorded_ ||
+    return try_record(slot,&renderer,encoder,std::move(output));
+}
+
+MotionRecording MotionPresenter::try_record(const MotionSlot &slot, WGPUCommandEncoder encoder,
+        HeldSceneTarget::Lease output) {
+    return try_record(slot,nullptr,encoder,std::move(output));
+}
+
+MotionRecording MotionPresenter::try_record(const MotionSlot &slot, const EffectRenderer *renderer,
+        WGPUCommandEncoder encoder, HeldSceneTarget::Lease output) {
+    if (!encoder || !window_valid(slot,true) || slot.ordinal<=last_recorded_ ||
         (last_recorded_ && slot.deadline_ns<slots_[last_recorded_-1].expires_ns) ||
         next_serial_==std::numeric_limits<std::uint64_t>::max() ||
-        !output || output->layout()!=right_.target->layout() || !output->disjoint(*left_.target) ||
+        !output || !same_layout(*output,*right_.target) || !output->disjoint(*left_.target) ||
         !output->disjoint(*right_.target) || std::ranges::any_of(slots_,[&](const auto &old) {
             return old.bank && !output->disjoint(*old.bank);
         })) return {};
     const auto start=left_.deadline_ns;
-    if (!playback_.record_authored_sample(renderer,encoder,output->layout(),output->views(),
-            {slot.deadline_ns-start,right_.deadline_ns-start})) return {};
+    const scene_motion::Sample sample{slot.deadline_ns-start,right_.deadline_ns-start};
+    if (sample.offset_ns<=0 || sample.offset_ns>=sample.span_ns) return {};
+    if (left_replay_) {
+        if (!left_replay_->record_to(*right_replay_,sample,encoder,*output)) return {};
+    } else if (!renderer || !playback_.record_authored_sample(*renderer,encoder,output->layout(),output->views(),
+                                                             sample)) return {};
     last_recorded_=slot.ordinal;
     const MotionRecording recording{++next_serial_,owner_};
     slots_[last_recorded_-1]={std::move(output),recording,{},slot.deadline_ns,slot.expires_ns};

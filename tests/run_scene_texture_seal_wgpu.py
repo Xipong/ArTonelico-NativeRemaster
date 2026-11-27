@@ -29,7 +29,8 @@ def main():
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'scene-texture-seal'
     wraps = ('wgpuCommandEncoderBeginRenderPass', 'wgpuRenderPassEncoderDraw', 'wgpuQueueSubmit', 'wgpuQueueSubmitForIndex',
-             'wgpuCommandEncoderCopyTextureToTexture', 'wgpuCommandEncoderCopyTextureToBuffer', 'wgpuDeviceCreateTexture')
+             'wgpuCommandEncoderCopyTextureToTexture', 'wgpuCommandEncoderCopyTextureToBuffer', 'wgpuDeviceCreateTexture',
+             'wgpuCommandEncoderBeginComputePass')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap='+name for name in wraps],
                     '-pthread', str(library), '-Wl,-rpath,'+str(library.parent), '-o', binary], check=True, timeout=120)
     env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
@@ -40,6 +41,12 @@ def main():
     if result.returncode or result.stderr.count(expected) != 1 or 'Validation Error' in result.stderr.replace(expected, ''):
         raise RuntimeError(f'WGPU native source exit {result.returncode}\n{result.stderr}')
     print(result.stdout, end='', flush=True)
+    for eager in ('0', '1'):
+        result = subprocess.run([binary, '--packed-export'], env=env | {'AT1_PACKED_EXPORT_EAGER_QA': eager},
+                                capture_output=True, text=True, timeout=120)
+        if result.returncode or 'Validation Error' in result.stderr:
+            raise RuntimeError(f'packed export witness ({eager}) exit {result.returncode}\n{result.stdout}{result.stderr}')
+        print(result.stdout, end='', flush=True)
 
 
 if __name__ == '__main__':

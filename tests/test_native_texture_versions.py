@@ -44,6 +44,37 @@ int main() {
     tracking.clear();
     assert(tracking.epoch() != epoch);
 
+    // CSM1/CT32/8-bit always overwrites the lower slots, regardless of the
+    // antecedent slot. Provenance is captured when physical encoding occurs.
+    Versions palettes;
+    std::uint32_t full[]{0,1,0x3ffe,0,0,31,1,63,63,1023,256u<<16,0};
+    palettes.latch(full);
+    const auto old=palettes.palette(1,true);
+    assert((old==PaletteIdentity{0,0x3ffe,true}));
+    full[0]=1;full[1]=2;
+    palettes.latch(full);
+    assert(palettes.palette(2,true)==old && palettes.palette(2,false)!=palettes.palette(1,false));
+    Pages wrapped;wrapped.set(0);
+    palettes.write(wrapped);
+    assert(palettes.palette(2,true)==old); // old physical latch still owns old colors
+    full[0]=2;full[1]=3;
+    palettes.latch(full);
+    const auto reloaded=palettes.palette(3,true);
+    assert((reloaded==PaletteIdentity{palettes.revision(wrapped),0x3ffe,true}));
+    assert(reloaded!=old);
+    full[1]=4;full[2]=0x3ffd;
+    palettes.latch(full);
+    assert(palettes.palette(4,true).revision==reloaded.revision && palettes.palette(4,true)!=reloaded);
+    full[10]=16u<<16; // a physical write to the same slot loses the source proof
+    palettes.latch(full);
+    assert(!palettes.palette(4,true).canonical);
+    const auto partial=palettes.palette(4,true);
+    full[10]=256u<<16;full[4]=1; // CSM2 isn't the fixed lower-half layout
+    palettes.latch(full);
+    assert(!palettes.palette(4,true).canonical && palettes.palette(4,true)!=partial);
+    palettes.clear();
+    assert(!palettes.palette(3,true).canonical && palettes.palette(3,true)==palettes.palette(3,false));
+
     // Compare every physical page present in the actual wrapped texel
     // domain against the fast rectangle and leading/trailing chunk bounds.
     std::minstd_rand rng(9407);

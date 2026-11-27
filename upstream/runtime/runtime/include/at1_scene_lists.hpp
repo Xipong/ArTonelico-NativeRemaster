@@ -1,12 +1,16 @@
 #pragma once
 
 #include "at1_scene_visibility.hpp"
+#include "at1_backdrop.hpp"
+#include "at1_camera_projection.hpp"
 #include "at1_widescreen.hpp"
 #include "ps2/generated.hpp"
+#include "ps2/scratch_revision.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <map>
 #include <stdexcept>
 
 // Native owners of the retail scene collections. The guest frame is the
@@ -587,11 +591,129 @@ inline void collect_models(Cpu &c,unsigned pc,unsigned depth) {
     bad_entry(c,pc);
 }
 
+namespace field_motion {
+using namespace at1_backdrop::field_motion;
+using Topology=std::array<unsigned,4>;
+struct Birth {
+    unsigned source{}, image{}, slot{};
+    std::uint64_t life{}, floor_life{};
+    Topology topology{};
+};
+inline std::map<unsigned,Birth> births;
+inline std::uint64_t epoch{}, next_life{};
+struct Clip {
+    const Cpu *cpu{};
+    unsigned stack{}, record{}, planes{}, mode{}, active{}, finished{};
+    std::uint64_t life{};
+    float scale{};
+    Topology topology{};
+};
+inline Clip clip;
+
+inline bool ram(unsigned a,unsigned bytes) noexcept { return a>=0x100000u && a<=kRamSize-bytes; }
+inline bool current() {
+    const auto now=scratch_revision::snapshot64(0).epoch;
+    if(epoch!=now) { births.clear(); clip={}; epoch=now; }
+    return epoch && !g_watch_on;
+}
+inline std::uint64_t new_life() noexcept { return next_life==UINT64_MAX ? 0 : ++next_life; }
+inline Birth *find(unsigned record) {
+    if(!current()) return nullptr;
+    auto it=births.find(record);
+    return it!=births.end() && it->second.life && ld32(record)==it->second.source &&
+        ld16(record+4)==1 && ld8(record+352)==4 && ld16(record+356)==it->second.slot ? &it->second : nullptr;
+}
+inline void begin_birth(unsigned record,unsigned source,unsigned image) {
+    if(!current() || !ram(record,368) || (record&15u) || !ram(source,48) || !ram(image,20) ||
+       ld16(record+4)!=1 || ld16(image)>=0x1055) return;
+    // Bound non-serialized EE storage. Exhaustion cannot make a new lifetime
+    // look like a recycled one; untracked records retain their ordinary path.
+    if(births.size()<16384) births.insert_or_assign(record,Birth{source,image,ld16(image)});
+}
+inline void finish_birth(unsigned record,unsigned image,unsigned caller) {
+    if(caller!=0x15a5dc && caller!=0x15a398 && caller!=0x15a680 &&
+       caller!=0x15a198 && caller!=0x15a9e0) return;
+    if(!current()) return;
+    auto it=births.find(record);
+    if(it!=births.end() && it->second.image==image && it->second.slot==ld16(image) && !it->second.life)
+        it->second.life=new_life();
+}
+
+inline void begin_clip(const Cpu &c,unsigned stack,unsigned mode,unsigned planes,unsigned record,float scale) {
+    clip={};
+    if(ld64(stack+920)!=0x15b7d4 || !planes || planes>Topology{}.size()) return;
+    if(const auto *birth=find(record)) clip={&c,stack,record,planes,mode,0,0,birth->life,scale};
+}
+inline bool owns_clip(const Cpu &c,unsigned stack) noexcept { return clip.cpu==&c && clip.stack==stack; }
+inline void clip_edge(const Cpu &c,bool intersection) noexcept {
+    const unsigned sp=c.r[29].w[0], edge=c.r[20].w[0];
+    if(owns_clip(c,sp+176) && ld64(sp+152)==0x157a70 && clip.active<clip.planes && edge<max_corners)
+        clip.topology[clip.active]|=1u<<(edge+(intersection?max_corners:0));
+}
+
+inline void mark(unsigned display,unsigned record,unsigned corners,Layer layer,std::uint64_t life,float scale) {
+    if(!life || corners<3 || corners>max_corners || !std::isfinite(scale) || scale<=0 || scale>1) return;
+    const auto end=ld32(display),bank=ld32(display+4), bytes=tag_bytes+corners*corner_bytes;
+    if((bank!=kScratchpadBase && bank!=kScratchpadBase+8192) || (end&15u) ||
+       end<bank+32+bytes || end>bank+8192) return;
+    const auto fan=end-bytes;
+    const auto lo=ld64(fan);
+    const auto stock=(at1_backdrop::fan_tag&~0x7fffull)|corners;
+    if(ld64(fan+8)!=at1_backdrop::fan_regs ||
+       (lo!=stock && !(layer==Layer::backdrop && corners==4 && lo==(stock|at1_backdrop::extend_left)))) return;
+    const auto tex0=ld64(fan-16);
+    const auto descriptor=0xadeae0u+320u*ld16(record+356);
+    if(tex0!=ld64(descriptor+32)) return;
+    const auto payload=encode({record,layer,life,tex0,scale});
+    for(unsigned i=0;i<2;++i) {
+        const auto at=fan+tag_bytes+16+i*corner_bytes;
+        Reg128 rgba;
+        ld128(at,rgba);
+        for(unsigned byte=0;byte<12;++byte) {
+            const unsigned j=i*12+byte, shift=8*(1+byte%3);
+            const auto lane=(payload[j/4]>>(8*(j%4)))&255u;
+            rgba.w[byte/3]=(rgba.w[byte/3]&~(255u<<shift))|(lane<<shift);
+        }
+        st128(at,rgba);
+    }
+    st64(fan,lo|flag);
+}
+inline void finish_floor(const Cpu &c) {
+    const unsigned sp=c.r[29].w[0];
+    if(!owns_clip(c,sp) || clip.finished!=clip.planes) return;
+    const auto ended=clip;
+    clip={};
+    auto *birth=find(ended.record);
+    if(!birth || birth->life!=ended.life || c.r[22].w[0]!=ended.record+16 ||
+       !ram(c.r[21].w[0],52) || ::at1::camera::active_x_scale()!=ended.scale) return;
+    auto topology=ended.topology;
+    topology[0]|=(ended.planes<<20)|(ended.mode<<24)|(c.r[20].w[0]<<28);
+    // Equal vertex count does not establish correspondence: prove the same
+    // ordered keep/intersect operation at every input edge of each plane.
+    if(!birth->floor_life || birth->topology!=topology) {
+        birth->topology=topology;
+        birth->floor_life=new_life();
+    }
+    mark(c.r[21].w[0],ended.record,c.r[20].w[0],Layer::floor,birth->floor_life,ended.scale);
+}
+inline void finish_direct(const Cpu &c,unsigned writer) {
+    const bool backdrop=writer==0x157614;
+    const unsigned sp=c.r[29].w[0], poly=c.r[backdrop?16:18].w[0],display=c.r[backdrop?17:16].w[0];
+    if(!ram(sp,656) || !ram(poly-16,368) || !ram(display,52) ||
+       ld64(sp+216)!=(backdrop?0x15b6f8u:0x15ab60u) || ld64(sp+608)!=(backdrop?0x15b66cu:0x15aad4u)) return;
+    const bool panorama=!backdrop && ld64(sp+640)==0x1ddaacu && ld64(sp+624)==0;
+    if(const auto *birth=find(poly-16))
+        mark(display,poly-16,4,backdrop || panorama ? Layer::backdrop : Layer::decor,
+             birth->life,::at1::camera::active_x_scale());
+}
+} // namespace field_motion
+
 namespace detail {
 inline std::uint32_t signed_half(unsigned address) {
     return static_cast<std::uint32_t>(static_cast<std::int16_t>(ld16(address)));
 }
 inline void init_field(unsigned record,unsigned kind) {
+    field_motion::births.erase(record);
     st16(record+4,static_cast<std::uint16_t>(kind));
     st8(record+6,0); st8(record+7,0);
 }
@@ -603,6 +725,7 @@ inline unsigned field_source(const Cpu &c) {
 }
 inline void field_args(Cpu &c,unsigned record,unsigned image,unsigned source,
                        unsigned x,unsigned y,unsigned width,unsigned height) {
+    field_motion::begin_birth(record,source,image);
     set32(c.r[4],record); c.r[5].d[0]=0; set32(c.r[6],image);
     c.f[12]=fp::cvt_s_w(x); c.f[13]=fp::cvt_s_w(y); c.f[14]=0;
     c.f[15]=fp::cvt_s_w(width); c.f[16]=fp::cvt_s_w(height);
@@ -852,6 +975,7 @@ inline void field_quad(Cpu &c,unsigned pc,unsigned depth) {
                 st32(base+24+16*i,c.f[20]); st32(base+28+16*i,0);
             }
             st8(base+336,4); st16(base+340,ld16(image)); st8(base+337,ld8(image+14)); st8(base+338,c.r[20].w[0]);
+            field_motion::finish_birth(base-16,image,ld32(c.r[29].w[0]+40));
             c.budget-=51;
         } else {
             const auto left=fp::cvt_w_s(c.f[21])<<4,right=(fp::cvt_w_s(c.f[23])<<4)+16;
@@ -921,6 +1045,7 @@ inline void clip_capacity(const Cpu &c) {
 }
 inline void clip_intersection(Cpu &c) {
     clip_capacity(c);
+    field_motion::clip_edge(c,true);
     const auto sp=c.r[29].w[0],index=c.r[22].w[0];
     // Keep the original two rounded VU operations and W lane: delta*t,
     // then +previous. A host FMA changes the exact source intersection.
@@ -935,6 +1060,7 @@ inline void clip_intersection(Cpu &c) {
 }
 inline void clip_current(Cpu &c) {
     clip_capacity(c);
+    field_motion::clip_edge(c,false);
     const auto sp=c.r[29].w[0],out=c.r[22].w[0],in=c.r[20].w[0];
     ld128((c.r[21].w[0]+16*in)&~15u,c.r[6]);st128((ld32(sp+64)+16*out)&~15u,c.r[6]);
     ld128((c.r[23].w[0]+16*in)&~15u,c.r[6]);st128((ld32(sp+68)+16*out)&~15u,c.r[6]);
@@ -1082,11 +1208,13 @@ inline void render_field_polygon(Cpu &c,unsigned pc,unsigned depth) {
         const auto x_scale=::at1::camera::active_x_scale();
         const auto aperture=at1_widescreen::session().scene_clip_aperture(c,x_scale);
         st32(c.r[29].w[0]+840,aperture);
+        field_motion::begin_clip(c,c.r[29].w[0],aperture,ld32(c.r[29].w[0]+836),c.r[22].w[0]-16,x_scale);
         // Retain the same chart for both side planes across budget preemption.
         if(aperture&1u) st32(c.r[29].w[0]+844,std::bit_cast<std::uint32_t>(x_scale));
         c.budget-=6;pc=0x157a48;continue;
     }
     case 0x157a48:
+        if(field_motion::owns_clip(c,c.r[29].w[0])) field_motion::clip.active=c.r[16].w[0];
         set32(c.r[6],ld32(c.r[29].w[0]+832)+16*c.r[16].w[0]);set32(c.r[7],c.r[30].w[0]+16*c.r[16].w[0]);
         c.r[4].d[0]=c.r[19].d[0];c.r[5].d[0]=c.r[23].d[0];c.r[8].d[0]=c.r[20].d[0];
         c.r[9].d[0]=c.r[18].d[0];c.r[10].d[0]=c.r[17].d[0];c.budget-=10;
@@ -1094,6 +1222,7 @@ inline void render_field_polygon(Cpu &c,unsigned pc,unsigned depth) {
         if(c.pc!=0x157a70) return;
         pc=0x157a70;continue;
     case 0x157a70:
+        if(field_motion::owns_clip(c,c.r[29].w[0])) ++field_motion::clip.finished;
         c.r[20].d[0]=c.r[2].d[0];c.budget-=3;
         if(c.r[2].sd[0]<3) {pc=0x157cf8;continue;}
         set32(c.r[16],c.r[16].w[0]+1);c.budget-=5;
@@ -1188,6 +1317,7 @@ inline void render_field_polygon(Cpu &c,unsigned pc,unsigned depth) {
         if(c.r[16].sd[0]<c.r[20].sd[0]) {
             set32(c.r[14],ld32(c.r[21].w[0]));if(detail::pause(c,0x157c88)) return;continue;
         }
+        field_motion::finish_floor(c);
         pc=0x157cf8;continue;
     }
     case 0x157cf8:

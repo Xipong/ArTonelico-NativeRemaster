@@ -6,7 +6,7 @@ namespace at1::wgpu_scene {
 
 // Presentation ownership: immutable source leases, interior deadlines,
 // queue receipts and exclusive intermediate targets. Geometry evaluation
-// stays with ScenePlayback; no simulation clock is visible to this owner.
+// stays with the scene renderer; no simulation clock is visible to this owner.
 // Pin actual color AND depth allocations, not just the working target's
 // extent. The bank owner must not write/destroy either texture while leased.
 // Construct off the optional presentation path (this creates two views).
@@ -31,6 +31,22 @@ private:
     std::uint64_t generation_;
     WGPUTexture color_, depth_;
     EffectTarget views_;
+};
+
+// An immutable, complete recording recipe for one sealed renderer picture.
+// The renderer owns operation order, draw identity and resource lifetimes.
+// Replay keeps all left-side operations (including untracked static draws)
+// and interpolates only the exact corresponding tagged draws toward right.
+class MotionReplay {
+public:
+    using Lease = std::shared_ptr<const MotionReplay>;
+    // True only for a compatible successor with actual tracked motion.
+    virtual bool moves_to(const MotionReplay &right) const noexcept = 0;
+    // Called on the left with a strict interior sample and a disjoint output.
+    // Only encode, never submit. On refusal the caller discards the encoder.
+    virtual bool record_to(const MotionReplay &right, scene_motion::Sample,
+                           WGPUCommandEncoder, const HeldSceneTarget &) const = 0;
+    virtual ~MotionReplay() = default;
 };
 
 // Indexed queue completion from the existing render owner, on a non-reused
@@ -73,7 +89,7 @@ struct MotionRecording {
     bool operator==(const MotionRecording &) const = default;
 };
 
-// Render-only admission for a completely authored scene. Up to three ordered,
+// Render-only admission for a complete scene. Up to three ordered,
 // nonoverlapping interior slots; no submit, surface access, poll, sleep or ACK.
 class MotionPresenter {
 public:
@@ -81,6 +97,9 @@ public:
     void reset() noexcept;
     [[nodiscard]] ScenePlayback::SourceTicket publish(const MotionSource &, const EffectRenderer &,
         const AuthoredPose &, const effect_author::Group &, hse_source::Opacity);
+    // Admits a source, not necessarily a moving pair. A cut may seed a new
+    // pair; authored tickets and renderer replays never pair with each other.
+    [[nodiscard]] bool publish(const MotionSource &, MotionReplay::Lease);
 
     // Presenter's clock proposes windows on the sealed pair's host deadlines.
     // A plan is not a reservation; the owner still supplies live MotionSlots
@@ -90,6 +109,8 @@ public:
     // output bank. Keep that bank exclusive through the optional submission
     // and any downstream consumer, even if the qualification is retired.
     [[nodiscard]] MotionRecording try_record(const MotionSlot &, const EffectRenderer &, WGPUCommandEncoder,
+                                             HeldSceneTarget::Lease output);
+    [[nodiscard]] MotionRecording try_record(const MotionSlot &, WGPUCommandEncoder,
                                              HeldSceneTarget::Lease output);
     // Report the actual queue index for that recording (or {} on failure),
     // transferring a worker receipt back to the render owner if needed.
@@ -109,11 +130,17 @@ private:
             return bank && slot.deadline_ns==deadline_ns && slot.expires_ns==expires_ns;
         }
     };
+    bool admit_source(const MotionSource &, bool replay) noexcept;
+    void advance_source(const MotionSource &) noexcept;
+    bool paired() const noexcept;
     bool window_valid(const MotionSlot &, bool prepare) const noexcept;
+    MotionRecording try_record(const MotionSlot &, const EffectRenderer *, WGPUCommandEncoder,
+                               HeldSceneTarget::Lease);
     void retire() noexcept;
     ScenePlayback playback_;
     const std::uint64_t owner_;
     MotionSource left_, right_;
+    MotionReplay::Lease left_replay_, right_replay_; // left exists only for a qualified replay pair
     // Preparation of the next slot may overlap presentation of the previous
     // one. Pin their independent receipts and both attachments until retirement.
     std::array<PendingSlot,3> slots_{};

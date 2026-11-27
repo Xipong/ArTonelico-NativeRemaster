@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -487,6 +488,177 @@ void exercise(WGPUDevice device, WGPUQueue queue) {
     assert((composed[at(12,11)]==Color{128,0,127,255}));
     assert(composed[at(112,11)]==blue);
     wgpuBindGroupRelease(retained);
+}
+
+// A complete four-draw test scene, rendered using the real Painter. This
+// fixture exercises the opaque seam, not the PLAYER's renderer capture.
+class OrderedQuadReplay final : public gpu::MotionReplay {
+    struct Op {
+        unsigned tag;
+        int left, top, right, bottom;
+        float depth;
+        Color tint;
+    };
+public:
+    OrderedQuadReplay(WGPUDevice device, const gpu::Painter &painter,
+                     std::shared_ptr<const gpu::ImageMaterial> white, unsigned picture, int x, int overlay_x)
+        : device_(device), painter_(painter), white_(std::move(white)), picture_(picture), ops_{{
+            {0,2,0,width,height,0.8f,blue},
+            {0,52,20,56,44,0.1f,green},
+            {17,x,18,x+24,48,0.4f,red},
+            {0,overlay_x,26,overlay_x+4,42,0.4f,{255,255,0,255}},
+        }} {}
+
+    bool moves_to(const MotionReplay &right) const noexcept override {
+        const auto *next=dynamic_cast<const OrderedQuadReplay *>(&right);
+        return next && next->picture_==picture_+1 && white_==next->white_ &&
+            ops_[2].tag==next->ops_[2].tag && ops_[2].left!=next->ops_[2].left;
+    }
+
+    bool record_to(const MotionReplay &right, at1::scene_motion::Sample sample,
+                   WGPUCommandEncoder enc, const gpu::HeldSceneTarget &output) const override {
+        assert(sample.offset_ns>0 && sample.offset_ns<sample.span_ns);
+        const auto &next=dynamic_cast<const OrderedQuadReplay &>(right);
+        assert(moves_to(next));
+        return record(enc,output,&next,sample.alpha());
+    }
+
+    bool record(WGPUCommandEncoder enc, const gpu::HeldSceneTarget &output,
+                const OrderedQuadReplay *next=nullptr, double alpha=0) const {
+        std::vector<gpu::Vertex> vertices;
+        std::array<gpu::Draw,4> draws;
+        std::array<gpu::ScenePass,4> passes;
+        const auto views=output.views();
+        for (std::size_t i=0;i<ops_.size();++i) {
+            const auto &op=ops_[i];
+            const auto base=vertices.size();
+            quad(vertices,op.left,op.top,op.right,op.bottom,op.depth);
+            for (auto &v:std::span(vertices).subspan(base)) {
+                if (next && op.tag) v.x+=float(2.0*(next->ops_[i].left-op.left)*alpha/width);
+                v.r=op.tint[0]/255.f; v.g=op.tint[1]/255.f; v.b=op.tint[2]/255.f;
+            }
+            draws[i]={white_->group(),static_cast<std::uint32_t>(base),6,gpu::Paint::solid};
+            passes[i]={{views.color,views.depth,i ? WGPULoadOp_Load : WGPULoadOp_Clear,{0,0,0,1}},
+                       std::span(&draws[i],1)};
+        }
+        auto upload=WGPU_BUFFER_DESCRIPTOR_INIT;
+        upload.size=vertices.size()*sizeof(gpu::Vertex);
+        upload.usage=WGPUBufferUsage_Vertex;
+        upload.mappedAtCreation=true;
+        const auto vb=wgpuDeviceCreateBuffer(device_,&upload); assert(vb);
+        const auto data=wgpuBufferGetMappedRange(vb,0,upload.size); assert(data);
+        std::memcpy(data,vertices.data(),upload.size);
+        wgpuBufferUnmap(vb);
+        const bool recorded=painter_.encode_ordered(enc,vb,vertices.size(),passes);
+        wgpuBufferRelease(vb);
+        return recorded;
+    }
+
+private:
+    WGPUDevice device_;
+    const gpu::Painter &painter_;
+    std::shared_ptr<const gpu::ImageMaterial> white_;
+    unsigned picture_;
+    std::array<Op,4> ops_;
+};
+
+void ordered_replay_slots(WGPUDevice device, WGPUQueue queue) {
+    constexpr gpu::PoseTarget layout{7,width,height};
+    constexpr std::int64_t t0=20'000'000, span=16'666'667;
+    const auto make_color=[&] { return Texture(device,gpu::Painter::color_format,
+        WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc); };
+    const auto make_depth=[&] { return Texture(device,gpu::Painter::depth_format,WGPUTextureUsage_RenderAttachment); };
+    const auto lc=make_color(),rc=make_color(),oc=make_color(),pc=make_color();
+    const auto lz=make_depth(),rz=make_depth(),oz=make_depth(),pz=make_depth();
+    const auto l=gpu::HeldSceneTarget::retain(layout,1,lc.image,lz.image,999);
+    const auto r=gpu::HeldSceneTarget::retain(layout,2,rc.image,rz.image,999);
+    const auto out=gpu::HeldSceneTarget::retain(layout,3,oc.image,oz.image,999);
+    const auto spare=gpu::HeldSceneTarget::retain(layout,4,pc.image,pz.image,999);
+    const auto alias=gpu::HeldSceneTarget::retain(layout,5,pc.image,lz.image,999);
+    const auto wrong_source=gpu::HeldSceneTarget::retain(layout,2,rc.image,rz.image,999,0.5f);
+    const auto wrong_scale=gpu::HeldSceneTarget::retain(layout,6,pc.image,pz.image,999,0.5f);
+    assert(l && r && out && spare && alias && wrong_source && wrong_scale);
+    const auto encoder=[&] { auto enc=wgpuDeviceCreateCommandEncoder(device,nullptr); assert(enc); return enc; };
+    const auto submit=[&](WGPUCommandEncoder enc) {
+        const auto cmd=wgpuCommandEncoderFinish(enc,nullptr); assert(cmd);
+        const auto index=wgpuQueueSubmitForIndex(queue,1,&cmd); assert(index);
+        wgpuCommandBufferRelease(cmd); wgpuCommandEncoderRelease(enc);
+        return gpu::MotionFence{1,index};
+    };
+    gpu::Painter painter; assert(painter.init(device));
+    auto white=std::make_shared<gpu::ImageMaterial>();
+    constexpr Color white_pixel{255,255,255,255}, black{0,0,0,255}, yellow{255,255,0,255};
+    assert(white->upload(painter.materials(),device,queue,1,1,std::as_bytes(std::span(white_pixel)),false));
+    const auto make=[&](unsigned picture,int x,int overlay_x) {
+        return std::make_shared<const OrderedQuadReplay>(device,painter,white,picture,x,overlay_x);
+    };
+    const auto seal=[&](const auto &recipe,const auto &target,unsigned token) {
+        const auto enc=encoder(); assert(recipe.record(enc,*target));
+        return gpu::MotionSource{token,t0+(token-1)*span,submit(enc),target};
+    };
+    auto first=make(1,16,49), second=make(2,80,100);
+    const auto a=seal(*first,l,1), b=seal(*second,r,2);
+    wgpuDevicePoll(device,true,&b.sealed.index);
+    gpu::MotionPresenter motion(device);
+    const auto paired=[&] { return bool(motion.plan_deadlines(240,t0).front().ordinal); };
+    assert(motion.publish(a,first) && !paired());
+    auto bad=b; bad.target=wrong_source;
+    assert(motion.publish(bad,second) && !paired());
+    motion.reset();
+    assert(motion.publish(a,first));
+    bad=b; bad.sealed=a.sealed;
+    assert(motion.publish(bad,second) && !paired());
+    motion.reset();
+    assert(motion.publish(a,first) && motion.publish(b,second) && paired());
+    assert(!motion.publish(b,second) && !paired()); // duplicate receipt cannot seed a pair
+    assert(motion.publish(a,first) && motion.publish(b,second) && paired());
+    const std::weak_ptr<const gpu::MotionReplay> pinned_left=first, pinned_right=second;
+    first.reset(); second.reset();
+    assert(!pinned_left.expired() && !pinned_right.expired());
+    const auto plan=motion.plan_deadlines(240,t0);
+    auto done=b.sealed;
+    gpu::MotionRecording last;
+    for (unsigned i=0;i<2;++i) {
+        const auto [deadline,expires,ordinal]=plan[i];
+        assert(ordinal==i+1 && deadline==t0+(i+1)*4'166'667);
+        gpu::MotionSlot slot{&b,done,1,t0,deadline-1,deadline,expires,true,ordinal,1};
+        const auto enc=encoder();
+        const auto &output=i ? spare : out;
+        auto invalid=slot; invalid.completed=a.sealed;
+        assert(!motion.try_record(invalid,enc,output));
+        invalid=slot; invalid.shown_token=0;
+        assert(!motion.try_record(invalid,enc,output));
+        invalid=slot; invalid.deadline_ns=a.deadline_ns;
+        assert(!motion.try_record(invalid,enc,output));
+        assert(!motion.try_record(slot,nullptr,output));
+        assert(!motion.try_record(slot,enc,wrong_scale) && !motion.try_record(slot,enc,alias));
+        if (i) assert(!motion.try_record(slot,enc,out)); // the first bank is still pinned
+        last=motion.try_record(slot,enc,output); assert(last);
+        const auto fence=submit(enc);
+        assert(!motion.submitted(last,b.sealed) && motion.submitted(last,fence));
+        assert(!motion.take_ready(slot));
+        wgpuDevicePoll(device,true,&fence.index);
+        slot.now_ns=deadline;
+        assert(!motion.take_ready(slot)); // caller still only certifies older work
+        slot.completed=done=fence;
+        assert(motion.take_ready(slot)==output && !motion.take_ready(slot));
+        const auto image=readback(device,queue,i ? pc : oc,[](auto){});
+        const auto x0=32+i*16;
+        for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+            const auto expected=x<2 ? black : x>=52&&x<56&&y>=20&&y<44 ? green :
+                x>=49&&x<53&&y>=26&&y<42 ? yellow : x>=x0&&x<x0+24&&y>=18&&y<48 ? red : blue;
+            assert(image[y*width+x]==expected);
+        }
+        slot.now_ns=expires;
+        assert(!motion.eligible(slot));
+    }
+    motion.reset();
+    assert(pinned_left.expired() && pinned_right.expired() && !motion.submitted(last,done));
+    const auto still=make(2,16,49); // a real full picture, but no tagged draw moved
+    const auto stationary_right=seal(*still,r,2);
+    assert(motion.publish(a,make(1,16,49)) && motion.publish(stationary_right,still) && !paired());
+    motion.reset();
+    assert(!motion.publish(a,gpu::MotionReplay::Lease{}) && !paired());
 }
 
 void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
@@ -1188,6 +1360,7 @@ int main(int argc,char **argv) {
     else {
         exercise(device,q);
         authored_motion_slots(device,q);
+        ordered_replay_slots(device,q);
         if (argc==7) retail_effect(device,q,argv+1);
     }
     wgpuDevicePoll(device,true,nullptr);

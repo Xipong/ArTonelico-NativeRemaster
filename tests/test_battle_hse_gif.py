@@ -23,8 +23,9 @@ def source():
     cpu = production_transport_source()
     gs = (RT/'src/gs/gs.cpp').read_text()
     system = (RT/'src/system.cpp').read_text()
-    gs_slice = gs[gs.index('[[gnu::always_inline]] static inline void kick(bool draw) {'):]
-    signatures = ('static inline void kick(', 'static inline void vertex(', 'void write(std::uint32_t reg,',
+    gs_slice = gs[gs.index('static bool try_source_geometry('):]
+    signatures = ('static bool try_source_geometry(', 'static inline void kick(', 'static inline void vertex(',
+                  'void write(std::uint32_t reg,',
                   'static inline void packed_one(', 'void write_packed(std::uint32_t reg,',
                   'void write_packed_run(const std::uint8_t *data,',
                   'static void write_packed_generic(std::uint32_t reg, const Reg128 &q) {')

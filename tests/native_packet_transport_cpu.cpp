@@ -15,6 +15,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <tuple>
+#include <source_location>
 namespace ps2 {
 alignas(64) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 bool g_watch_on=false;
@@ -26,7 +27,7 @@ void render_reset();bool native_packet_render_ready(bool);bool native_ui_render_
 void end_runaway_kick(unsigned){throw std::runtime_error("unexpected runaway");}
 }
 namespace gs {
-struct State {float q=0;std::uint64_t prim=0,prmode=0,prmodecont=0;int count=0; struct Context {std::uint64_t frame{},test{},alpha{},zbuf{};} ctx[2];}g_state;
+struct State {float q=0;std::uint64_t prim=0,prmode=0,prmodecont=0,fog=0;int count=0; struct Context {std::uint64_t frame{},test{},alpha{},zbuf{};} ctx[2];}g_state;
 unsigned native_draws=0,image_qwords=0;bool reject_gpu=false,trace=false;
 std::vector<std::pair<unsigned,std::uint64_t>> writes;
 std::vector<std::size_t> native_positions;
@@ -55,6 +56,9 @@ void write_packed_run(const std::uint8_t *p,unsigned n,std::uint64_t regs,unsign
  for(unsigned i=0;i<n;++i){Reg128 q;std::memcpy(&q,p+i*16,16);write_packed(unsigned(regs>>(reg*4))&15,q);reg=(reg+1)%nreg;}
 }
 void write_backdrop_fan(const std::uint8_t*){throw std::runtime_error("unexpected marked panorama fan");}
+void write_field_fan(const std::uint8_t*,unsigned,bool,const at1_backdrop::field_motion::Tag&){
+    throw std::runtime_error("unexpected source field fan");
+}
 void write_image(const std::uint8_t*,unsigned n){image_qwords+=n;}
 void signal(unsigned,std::uint64_t){}void note_transfer(unsigned,std::uint64_t){}
 namespace queue {
@@ -113,8 +117,9 @@ const std::uint8_t*source(unsigned a){return(a&0x80000000)?g_spr+(a&16383):g_ram
 }
 namespace {
 unsigned checks=0,cases=0;
-void check(bool b){++checks;
- if(!b)throw std::runtime_error("check "+std::to_string(checks)+" case "+std::to_string(cases));}
+void check(bool b,std::source_location at=std::source_location::current()){++checks;
+ if(!b)throw std::runtime_error("check "+std::to_string(checks)+" case "+std::to_string(cases)+
+                              " at "+at.file_name()+":"+std::to_string(at.line()));}
 using Message=at1::native_packets::Message;
 std::array<std::uint8_t,80> packet(unsigned seed=0){
  const std::array<std::uint64_t,10> q{0x8400000000008001ull,0xf5353160ull,0x156,0x123400,

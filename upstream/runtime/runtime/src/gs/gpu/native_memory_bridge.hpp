@@ -651,6 +651,12 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
     }
     bool empty() const noexcept {return surfaces_.empty();}
     bool has_dirty_planes() const noexcept {return dirty_planes_!=0;}
+    bool dirty_planes_touch(const std::bitset<512> &pages) const noexcept {
+        for (const auto &[key,s] : surfaces_)
+            if ((s.color_dirty && (s.color_pages & pages).any()) ||
+                (s.depth_dirty && (s.depth_pages & pages).any())) return true;
+        return false;
+    }
     std::size_t dirty_plane_count() const noexcept { return dirty_planes_; }
     void forget_sources() {surfaces_.clear();dirty_planes_=0;}
     std::uint64_t retained_bytes() const {
@@ -713,7 +719,9 @@ fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
         // member after intervening writers; each plane has its own frontier.
         std::sort(ordered.begin(),ordered.end(),[](const Export &a,const Export &b){return a.order<b.order;});
         if(ordered.empty())return false;
-        const auto pass=wgpuCommandEncoderBeginComputePass(encoder,nullptr);
+        auto dispatch=WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
+        dispatch.label={"native packed memory export",27};
+        const auto pass=wgpuCommandEncoderBeginComputePass(encoder,&dispatch);
         wgpuComputePassEncoderSetPipeline(pass,pipeline_);
         for(std::size_t i=0;i<ordered.size();++i) {
             const auto &item=ordered[i];

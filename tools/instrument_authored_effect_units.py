@@ -195,6 +195,8 @@ def original_projected_hse(block):
     # moved hooks, changed arguments or any other predecessor edits.
     hooks=(
         (0x127f08,'ps2::at1_scene_capture::sprite_begin(c);'),
+        (0x12820c,'ps2::at1_scene_capture::actor_motion::reserve(c, 4);'),
+        (0x1285c0,'ps2::at1_scene_capture::actor_motion::reserve(c, 4);'),
         (0x12820c,'ps2::at1_battle_pointer::notify(c, ps2::at1_battle_pointer::Seam::hse_reserve_a);'),
         (0x1285c0,'ps2::at1_battle_pointer::notify(c, ps2::at1_battle_pointer::Seam::hse_reserve_b);'),
         (0x128728,'ps2::at1_scene_capture::sprite_end(c);'),

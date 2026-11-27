@@ -47,6 +47,46 @@ inline void reset_epoch() noexcept {
     while(id && !epoch.compare_exchange_weak(id,id==UINT64_MAX?0:id+1,std::memory_order_relaxed)) {}
 }
 
+// EE-only revisions for the live type-50 Qmap slot, not the transient
+// packet/bank. A slot rebinding (even to identical values) starts a new
+// incarnation. Ordinary animation modifies the separately owned data record.
+namespace sprite_lifetimes {
+struct Owner {
+    std::uint32_t slot, descriptor, row, data, chart;
+    bool operator==(const Owner &) const = default;
+};
+struct Lease { Owner owner{}; std::uint32_t birth{}; };
+inline std::array<Lease,128> leases{};
+inline unsigned next{};
+inline std::uint32_t serial{}, low=ram_bytes, high{};
+inline std::uint64_t producer_epoch{};
+inline void written(std::uint32_t begin,std::uint64_t end) noexcept {
+    if(begin>=high || end<=low)return;
+    for(auto &lease:leases) if(lease.birth) {
+        const auto slot=lease.owner.slot;
+        if ((begin<slot+4u && end>slot) || (begin<slot+33u && end>slot+32u) ||
+            (begin<slot+40u && end>slot+36u)) lease.birth=0;
+    }
+}
+inline std::uint64_t bind(Owner owner) noexcept {
+    const auto id=epoch.load(std::memory_order_relaxed);
+    if (!id || id>UINT32_MAX) return 0;
+    if (producer_epoch!=id) {
+        producer_epoch=id; leases={}; next=serial=high=0; low=ram_bytes;
+    }
+    Lease *free=nullptr;
+    for(auto &lease:leases) {
+        if(lease.birth && lease.owner==owner) return (id<<32)|lease.birth;
+        if(lease.owner.slot==owner.slot) lease.birth=0;
+        if(!free && !lease.birth) free=&lease;
+    }
+    if(serial==UINT32_MAX)return 0;
+    auto &lease=free ? *free : leases[next++%leases.size()];
+    lease={owner,++serial}; low=std::min(low,owner.slot); high=std::max(high,owner.slot+40u);
+    return (id<<32)|lease.birth;
+}
+} // namespace sprite_lifetimes
+
 template<class T> inline T word(const std::uint8_t *p) noexcept {
     T result;
     std::memcpy(&result,p,sizeof result);
@@ -161,7 +201,9 @@ inline bool overlaps(std::uint64_t lo,std::uint64_t hi,const Pending &p) noexcep
 inline void written(std::uint32_t address,unsigned size) noexcept {
     const auto at=address&0x1fffffffu;
     const auto end=std::uint64_t(at)+size;
-    if(at>=high || end<=low || !size)return;
+    if(!size)return;
+    sprite_lifetimes::written(at,end);
+    if(at>=high || end<=low)return;
     unsigned keep=0;
     for(unsigned i=0;i<used;++i)if(!overlaps(at,end,pending[i]))pending[keep++]=pending[i];
     if(keep!=used){used=keep;rebind();}

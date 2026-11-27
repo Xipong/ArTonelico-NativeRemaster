@@ -17,6 +17,18 @@
 
 namespace ps2::gs::gpu::hw {
 
+inline std::pair<unsigned,unsigned> source_texture_extent(const std::uint32_t *s) {
+    const auto dimension=[](unsigned exponent,unsigned mode,std::uint32_t region) {
+        auto size=1u<<std::min(exponent,11u);
+        if(mode>=2u) {
+            const auto lo=region&1023u,hi=(region>>16)&1023u;
+            size=std::max(size,(mode==3u ? (lo|hi) : std::max(lo,hi))+1u);
+        }
+        return size;
+    };
+    return {dimension(s[15]&255u,(s[7]>>24)&3u,s[18]),dimension(s[15]>>8,(s[7]>>26)&3u,s[19])};
+}
+
 struct DecodedTexture {
     WGPUBuffer pixels{},levels{},palette{};
     std::uint64_t bytes{};
@@ -54,7 +66,7 @@ class TextureDecoder {
     struct Entry {
         std::shared_ptr<DecodedTexture> texture;
         std::list<Key>::iterator recent;
-        std::uint64_t packed_revision;
+        std::uint64_t packed_revision, palette_revision;
     };
     std::list<Key> recent_;
     std::unordered_map<Key,Entry,Hash> cache_;
@@ -169,21 +181,37 @@ public:
     template<class BeforeImport>
     std::shared_ptr<DecodedTexture> decode(WGPUCommandEncoder &enc,const std::uint32_t *setup,std::uint64_t epoch,
                                          std::span<const native_memory::NativePlane> native_sources,BeforeImport before_import,
-                                         std::uint64_t packed_revision=0) {
+                                         std::uint64_t packed_revision=0,texture_import::PaletteIdentity palette={}) {
         if(!pipeline_ || !setup)throw std::runtime_error("Native texture importer is not initialized");
         if(epoch_!=epoch) {clear_cache();epoch_=epoch;}
+        // Key the immutable RGBA import, not the material which draws it. In
+        // particular each tile of an atlas can have a different CLAMP window
+        // and still import exactly the same contiguous texels, in every mip.
+        const auto [width,height]=source_texture_extent(setup);
+        const auto level_count=std::min(7u,1u+((setup[52]>>1)&7u));
+        const auto psm=setup[14];
+        const bool direct_palette=(setup[41]&128u)!=0;
+        const bool four=psm==0x14u || psm==0x24u || psm==0x2cu;
+        const bool latched=!direct_palette && (four || psm==0x13u || psm==0x1bu);
+        if(!latched) palette={};
+        const bool texa=!direct_palette && (psm==1 || psm==0x31 || psm==2 || psm==10 || psm==0x32 || psm==0x3a || (latched && setup[16]>1));
         Key key;unsigned next=0;
-        key.words[next++]=(setup[0]&32768u)|(setup[7]&0x0f000000u);
-        for(unsigned i=12;i<=22;++i)key.words[next++]=setup[i];
-        key.words[next++]=setup[41]&128u;
-        key.words[next++]=(setup[41]&128u)?setup[44]:0;
-        for(unsigned i=52;i<60;++i)key.words[next++]=setup[i];
-        key.words[next++]=samples_;
+        for(unsigned i=25;i<30;++i)key.words[next++]=setup[i]; // exact packed texel address layout
+        key.words[next++]=psm;key.words[next++]=width;key.words[next++]=height;
+        key.words[next++]=level_count;
+        for(unsigned i=1;i<level_count;++i)key.words[next++]=setup[52+i];
+        key.words[15]=direct_palette;key.words[16]=direct_palette ? setup[44] : 0;
+        key.words[17]=palette.canonical ? palette.cbp : latched ? setup[22] : 0;
+        key.words[18]=latched ? setup[16] : 0;
+        key.words[19]=latched && four ? (setup[17]&15u) : 0;
+        key.words[20]=texa ? setup[20] : 0;key.words[21]=texa ? (setup[0]&32768u) : 0;
+        next=22;
         std::uint64_t version=1469598103934665603ull;
         for(const auto &plane:native_sources) {version^=plane.revision;version*=1099511628211ull;}
         key.words[next++]=std::uint32_t(version);key.words[next++]=std::uint32_t(version>>32u);
+        key.words[24]=palette.canonical; // CBP domain must not alias the physical-slot domain
         if(auto found=cache_.find(key);found!=cache_.end()) {
-            if(found->second.packed_revision==packed_revision) {
+            if(found->second.packed_revision==packed_revision && found->second.palette_revision==palette.revision) {
                 recent_.splice(recent_.begin(),recent_,found->second.recent);
                 return found->second.texture;
             }
@@ -195,7 +223,6 @@ public:
         }
         // Charge only new dispatches. The caller may submit a closed prefix
         // and replace the encoder before this miss records any new work.
-        const bool direct_palette=(setup[41]&128u)!=0;
         const bool finish_inline=native_sources.empty();
         const bool overlay_palette=direct_palette && !finish_inline;
         // CT32 and Z32 already have their final word representation even
@@ -204,19 +231,8 @@ public:
         before_import(1u+unsigned(finish_after)+unsigned(overlay_palette)+
             std::uint64_t(native_sources.size())*(direct_palette ? 2u : 1u));
         std::array<std::uint32_t,64> state{};std::copy_n(setup,60,state.data());state[60]=samples_;
-        const auto mip=state[52];
-        state[61]=mip?std::min(7u,1u+((mip>>1)&7u)):1u;
+        state[61]=level_count;
         state[62]=finish_inline;
-        const auto dimension=[&](unsigned exponent,unsigned mode,std::uint32_t region) {
-            auto size=1u<<std::min(exponent,11u);
-            if(mode>=2u) {
-                const auto lo=region&1023u,hi=(region>>16)&1023u;
-                size=std::max(size,(mode==3u?(lo|hi):std::max(lo,hi))+1u);
-            }
-            return size;
-        };
-        const auto width=dimension(state[15]&255u,(state[7]>>24)&3u,state[18]);
-        const auto height=dimension(state[15]>>8,(state[7]>>26)&3u,state[19]);
         std::array<std::uint32_t,32> levels{};
         std::uint32_t words=0,tiles=0;
         for(unsigned level=0;level<8;++level) {
@@ -269,7 +285,7 @@ public:
         }
         wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);wgpuBindGroupRelease(group);
         const auto recent=recent_.insert(recent_.begin(),key);
-        try {cache_.emplace(key,Entry{value,recent,packed_revision});}
+        try {cache_.emplace(key,Entry{value,recent,packed_revision,palette.revision});}
         catch(...) {recent_.erase(recent);throw;}
         bytes_+=bytes;return value;
     }

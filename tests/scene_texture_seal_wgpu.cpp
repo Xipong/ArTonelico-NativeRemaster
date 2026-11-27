@@ -6,9 +6,16 @@
 namespace {
 bool count_seal_work{}, fail_color_allocation{}, fail_fork_validation{};
 unsigned seal_buffer_copies{}, seal_texture_copies{}, seal_color_allocations{};
+unsigned packed_export_passes{};
 std::uint64_t seal_buffer_bytes{}, seal_texture_copy_bytes{};
 std::array<unsigned,2> seal_copy_planes{}; // RGBA8, exact R32Uint Z
 std::array<std::uint64_t,2> seal_copy_plane_bytes{};
+}
+extern "C" WGPUComputePassEncoder __real_wgpuCommandEncoderBeginComputePass(WGPUCommandEncoder,const WGPUComputePassDescriptor *);
+extern "C" WGPUComputePassEncoder __wrap_wgpuCommandEncoderBeginComputePass(WGPUCommandEncoder e,const WGPUComputePassDescriptor *d) {
+    if (d && d->label.data && d->label.length==27 &&
+        std::string_view(d->label.data,d->label.length)=="native packed memory export") ++packed_export_passes;
+    return __real_wgpuCommandEncoderBeginComputePass(e,d);
 }
 extern "C" void __real_wgpuCommandEncoderCopyTextureToBuffer(WGPUCommandEncoder,const WGPUTexelCopyTextureInfo *,const WGPUTexelCopyBufferInfo *,const WGPUExtent3D *);
 extern "C" void __wrap_wgpuCommandEncoderCopyTextureToBuffer(WGPUCommandEncoder e,const WGPUTexelCopyTextureInfo *a,const WGPUTexelCopyBufferInfo *b,const WGPUExtent3D *n) {
@@ -103,6 +110,8 @@ void seal_expect(const hw::SceneTexture &image,unsigned expected) {
 #include "native_draw_join_wgpu.inc"
 #include "native_backdrop_wgpu.inc"
 #include "native_z_snapshot_planes_wgpu.inc"
+#include "native_snapshot_batch_wgpu.inc"
+#include "native_packed_export_wgpu.inc"
 namespace ps2::gs::gpu {
 namespace {
 void chunked_scene_order() {
@@ -391,11 +400,21 @@ int seal_run() {
     native_draw_join_order();
     native_backdrop_no_copies();
     native_z_only_snapshot_order();
+    native_snapshot_batch_order();
     return 0;
 }
 }
 }
-int main() {
-    try { return ps2::gs::gpu::seal_run(); }
+int main(int argc,char **argv) {
+    try {
+        if (argc==2 && (std::string_view(argv[1])=="--packed-export" || std::string_view(argv[1])=="--bench-packed-export")) {
+            using namespace ps2::gs;
+            using namespace ps2::gs::gpu;
+            build_tables(); need(init(Mode::primary) && g_scale==1 && g_pc_scene,"headless native init");
+            native_packed_export_order(std::string_view(argv[1])=="--bench-packed-export");
+            return 0;
+        }
+        return ps2::gs::gpu::seal_run();
+    }
     catch (const std::exception &e) { std::cerr<<"FAIL "<<e.what()<<'\n'; return 1; }
 }

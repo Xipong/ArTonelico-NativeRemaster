@@ -33,6 +33,8 @@ SPRITE_SPANS = (
     ('unit_0009.cpp', 0x127abc, 0x128000, '1ef380b7a1d06ed70a9f33e50dde52c8f699585fc4e897eef41b673a01c12ca9', 'a0810ada8c2eda8b915ad280122e6bc41b216a2260a855db85225c28ee344712'),
     ('unit_000A.cpp', 0x128000, 0x1287d8, 'be8eca87ec05fd91eb4f2baf8f07b30a745033641a21af9fb8e4e01cedaca189', 'feaf570485c273297a4094d0c6c1a54a4d70282091295cc43efa075143919695'),
 )
+ACTOR_QUAD_RESERVES = (0x12820c, 0x1285c0)
+ACTOR_QUAD_HOOK = '    ps2::at1_scene_capture::actor_motion::reserve(c, 4);\n'
 
 
 def sprite_block(source,lo,hi):
@@ -61,12 +63,20 @@ def instrument_sprite_capture(source,owner):
     pc,call=(0x127f08,'sprite_begin') if owner=='unit_0009.cpp' else (0x128728,'sprite_end')
     label=f'L_{pc:08X}:\n'
     if source.count(label)!=1:raise ValueError('sprite hook seam drift')
+    if owner == 'unit_000A.cpp':
+        for reserve in ACTOR_QUAD_RESERVES:
+            anchor=f'L_{reserve:08X}:\n'
+            if source.count(anchor)!=1:raise ValueError('actor quad reserve seam drift')
+            source=source.replace(anchor,anchor+ACTOR_QUAD_HOOK,1)
     return '#include "at1_scene_capture.hpp"\n'+source.replace(label,label+f'    ps2::at1_scene_capture::{call}(c);\n',1)
 
 
 def inverse_sprite_capture(source):
     source=source.removeprefix('#include "at1_scene_capture.hpp"\n')
     for call in ('sprite_begin','sprite_end'):source=source.replace(f'    ps2::at1_scene_capture::{call}(c);\n','',1)
+    for reserve in ACTOR_QUAD_RESERVES:
+        anchor=f'L_{reserve:08X}:\n'
+        source=source.replace(anchor+ACTOR_QUAD_HOOK,anchor,1)
     return source
 
 
@@ -167,6 +177,10 @@ def instrument_qmap_atlas(source, image=None):
         routed = gate.replace(f'c.r[{reg}].d[0] == 0ull)',
                               f'c.r[{reg}].d[0] == 0ull && !ps2::at1_qmap_atlas::sprite_visible(c, ps2::g_options.widescreen))')
         source = source.replace(gate, routed, 1)
-    return '#include "at1_qmap_atlas.hpp"\n#include "ps2/system.hpp"\n' + source.replace(
+    tail = '    c.budget -= 48;\nL_0015C324:\n'
+    if sprite.count(tail)!=1 or source.count(tail)!=1:
+        raise ValueError('Qmap sprite emission seam drift')
+    source = source.replace(tail, '    ps2::at1_qmap_atlas::written_sprite(c);\n'+tail, 1)
+    return '#include "at1_qmap_motion.hpp"\n#include "ps2/system.hpp"\n' + source.replace(
         '    c.budget -= 68;\nL_0015CAB8:\n',
         '    ps2::at1_qmap_atlas::written_quad(c);\n    c.budget -= 68;\nL_0015CAB8:\n', 1)

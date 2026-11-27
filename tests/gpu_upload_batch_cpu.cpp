@@ -81,6 +81,10 @@ void check(bool ok, const char *why) {
     if (!ok) throw std::runtime_error(why);
 }
 void forbidden() { throw std::runtime_error("unrelated hardware/worker route was executed"); }
+[[noreturn]] void unexpected_motion() noexcept {
+    std::fputs("GPU upload batching CPU: unexpected native motion rendering\n", stderr);
+    std::abort();
+}
 void gpu_boundary() { if (gpu_boundary_hook) gpu_boundary_hook(); }
 WGPUBuffer buffer(std::size_t bytes) {
     auto b = std::make_unique<WGPUBufferImpl>(); b->bytes.resize(bytes);
@@ -1354,6 +1358,22 @@ void batch(std::uint32_t, const char *) { fake::forbidden(); }
 void clut_load() { fake::forbidden(); }
 }
 
+// These tests pass canonical retained pictures through the real submit owner,
+// but never construct a native color/depth pair. Keep the optional replay
+// owner unreachable instead of faking a successful recording or receipt.
+namespace at1::wgpu_scene {
+ScenePlayback::ScenePlayback(WGPUDevice,std::int64_t delay) : delay_ns_(delay) { fake::unexpected_motion(); }
+ScenePlayback::~ScenePlayback() = default;
+MotionPresenter::MotionPresenter(WGPUDevice device) : playback_(device,0), owner_(0) { fake::unexpected_motion(); }
+void MotionPresenter::reset() noexcept { fake::unexpected_motion(); }
+bool MotionPresenter::publish(const MotionSource &, MotionReplay::Lease) { fake::unexpected_motion(); }
+ScenePlayback::SourceTicket MotionPresenter::publish(const MotionSource &, const EffectRenderer &, const AuthoredPose &,
+    const effect_author::Group &, hse_source::Opacity) { fake::unexpected_motion(); }
+HeldSceneTarget::Lease HeldSceneTarget::retain(PoseTarget,std::uint64_t,WGPUTexture,WGPUTexture,std::uint32_t,float) {
+    fake::unexpected_motion();
+}
+}
+
 namespace ps2::gs::gpu::hw {
 bool g_memlog = false;
 bool scene_pending() { return fake::scene_cursor < fake::scene_ops.size(); }
@@ -1387,6 +1407,11 @@ ScenePicture scene_picture(const SceneDisplay &, bool, bool) {
     return {};
 }
 void scene_party_finish_source(std::uint64_t,bool) {}
+void scene_motion_capture(bool enabled) noexcept { if (enabled) fake::unexpected_motion(); }
+bool scene_motion_capturing() noexcept { return false; }
+void scene_motion_audit(std::uint64_t) noexcept {} // no native scene to inspect
+std::optional<SceneMotionFrame> take_scene_motion(std::uint64_t,std::uint64_t) noexcept { fake::unexpected_motion(); }
+::at1::wgpu_scene::EffectRenderer &scene_motion_renderer() noexcept { fake::unexpected_motion(); }
 void scene_seal(WGPUBuffer, std::uint32_t) { fake::forbidden(); }
 SceneTexture scene_seal_texture() { fake::forbidden(); return {}; }
 void scene_reset(bool) { fake::forbidden(); }
@@ -1413,12 +1438,13 @@ void scene_submitted() {
     fake::scene_cursor = 0;
 }
 bool has_dirty_surfaces() { return false; } // This fixture doesn't produce native color/depth planes.
+bool dirty_surfaces_touch(const std::bitset<512> &) { fake::forbidden(); return false; }
 void export_dirty_surfaces(WGPUCommandEncoder enc) {
     fake::check(!enc->compute_open, "native memory export was encoded inside a transfer pass");
 }
 void source_memory_written() { texture_import::invalidate(); }
 void source_memory_written(const std::bitset<512> &pages) { texture_import::versions.write(pages); }
-void source_palette_written(unsigned slot) { texture_import::versions.latch(slot); }
+void source_palette_written(const std::uint32_t *record) { texture_import::versions.latch(record); }
 WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t after, WGPUComputePassEncoder pass,
                                    WGPUBindGroup, SceneEncodeChunks *chunks) {
     fake::check(fake::scene_prepared, "native scene work encoded before preparation");
@@ -1462,6 +1488,7 @@ WGPUBindGroup wgpuDeviceCreateBindGroup(WGPUDevice, const WGPUBindGroupDescripto
     fake::owned_groups.push_back(std::move(owner));
     return g;
 }
+void wgpuBindGroupAddRef(WGPUBindGroup) { fake::unexpected_motion(); }
 void wgpuBindGroupRelease(WGPUBindGroup) { fake::gpu_boundary(); }
 void wgpuBindGroupLayoutRelease(WGPUBindGroupLayout) { fake::forbidden(); }
 void wgpuComputePipelineRelease(WGPUComputePipeline) { fake::forbidden(); }
@@ -1581,6 +1608,7 @@ void wgpuSurfaceGetCurrentTexture(WGPUSurface, WGPUSurfaceTexture *s) {
     s->status = WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal; s->texture = reinterpret_cast<WGPUTexture>(2);
 }
 WGPUTextureView wgpuTextureCreateView(WGPUTexture, const WGPUTextureViewDescriptor *) { return reinterpret_cast<WGPUTextureView>(3); }
+WGPUTexture wgpuDeviceCreateTexture(WGPUDevice,const WGPUTextureDescriptor *) { fake::unexpected_motion(); }
 void wgpuSurfaceConfigure(WGPUSurface, const WGPUSurfaceConfiguration *) {}
 void wgpuTextureViewRelease(WGPUTextureView) {}
 void wgpuTextureRelease(WGPUTexture) {}

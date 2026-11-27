@@ -1,6 +1,7 @@
 #include "ps2/generated.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_scene_lists.hpp"
+#include "at1_geometry.hpp"
 #include "ps2/system.hpp"
 #include "gs/gif.hpp"
 #include "gs/gs.hpp"
@@ -69,6 +70,11 @@ constexpr unsigned camera=0x1900000, display=0xade9c0, list=0x1920000, poly=list
 constexpr std::uint64_t tex0=0x7755;
 using Triangle = std::array<gs::Vertex,3>;
 std::vector<Triangle> triangles;
+std::vector<at1_geometry::Draw> field_draws;
+bool observe_floor(const gs::State &s,const at1_geometry::Draw &d) {
+    if(d.header.tex0!=s.ctx[(d.header.prim>>9)&1].tex0) throw std::runtime_error("wrong ordered floor texture");
+    field_draws.push_back(d);return false;
+}
 void check(bool result, const char *msg) { if (!result) throw std::runtime_error(msg); }
 unsigned bits(float v) { return std::bit_cast<unsigned>(v); }
 Reg128 vec(float x,float y,float z,float w) { Reg128 r{}; r.w[0]=bits(x);r.w[1]=bits(y);r.w[2]=bits(z);r.w[3]=bits(w);return r; }
@@ -176,7 +182,7 @@ Result draw(std::span<const Reg128> pos, bool use_original=false, unsigned bank_
             unsigned written_qwc=0, unsigned kind=1, unsigned slot=floor_slot, bool yield=false,
             bool wrong_owner=false, float projection_scale=1.f, bool refill=false, bool drift=false,
             bool in_place=false, bool rotate=false, int entry_budget=0, unsigned unresolved=0,
-            bool explicit_entry_budget=false) {
+            bool explicit_entry_budget=false, const float *author_pan=nullptr) {
     auto c=cpu();
     register_units(use_original ? gen::original_units : gen::native_units, std::size(gen::native_units));
     allow_yield=yield || refill;
@@ -194,20 +200,22 @@ Result draw(std::span<const Reg128> pos, bool use_original=false, unsigned bank_
     st32(camera,display);st32(display,start);st32(display+4,bank);st32(display+48,written_qwc);
     st32(display+64,bank_index);st32(display+100,0);
     st32(gp-17172,1);
-    st32(list,0x1940000);st32(list+368,0);
-    st8(poly+336,std::uint8_t(pos.size()));st8(poly+338,0);st16(poly+340,slot);
-    for (unsigned i=0;i<pos.size();++i) {
-        st128(poly+176+i*16,pos[i]);
-        const float x=std::bit_cast<float>(pos[i].w[0]), y=std::bit_cast<float>(pos[i].w[1]);
-        st128(poly+16+i*16,vec((x+700)/1400.f,(y+40)/80.f,1,0));
+    if(!author_pan) {
+        st32(list,0x1940000);st32(list+368,0);
+        st8(poly+336,std::uint8_t(pos.size()));st8(poly+338,0);st16(poly+340,slot);
+        for (unsigned i=0;i<pos.size();++i) {
+            st128(poly+176+i*16,pos[i]);
+            const float x=std::bit_cast<float>(pos[i].w[0]), y=std::bit_cast<float>(pos[i].w[1]);
+            st128(poly+16+i*16,vec((x+700)/1400.f,(y+40)/80.f,1,0));
+        }
     }
     const unsigned texture=textures+320*slot;
     st32(texture,unresolved==1 ? 0x80000000u : 32u);
     st32(texture+4,16);st16(texture+16,kind);st16(texture+26,64);st64(texture+32,tex0);
     st16(texture+304,0);st16(texture+306,unresolved==2 ? 1 : 0);
     c.r[4].w[0]=camera;c.r[5].w[0]=list;
-    c.vu0.vf[16]=vec(1,0,0,0);c.vu0.vf[17]=vec(0,1,0,0);
-    c.vu0.vf[18]=vec(0,0,1,0);c.vu0.vf[19]=vec(0,0,0,1);
+    c.vu0.vf[16]=vec(author_pan?.0625f:1.f,0,0,0);c.vu0.vf[17]=vec(0,author_pan?.125f:1.f,0,0);
+    c.vu0.vf[18]=vec(0,0,1,0);c.vu0.vf[19]=author_pan?vec(*author_pan,-128,1024,1):vec(0,0,0,1);
     // Preserve XY and projected Z while choosing the precision of the source
     // writer's integer W (157AB8/157C88), which is independent of those lanes.
     const float k=projection_scale;
@@ -601,6 +609,42 @@ int main(int argc,char **argv) {
     }
     check(capacity_refused && std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0x5a;}),
           "workspace overflow cannot fall back or reach the packet writer");
+    const unsigned viola=viola_list+96, grass_descriptor=textures+320*grass;
+    check(viola==0x4ba2b0 && ld16(ld32(viola))==grass,"retail Viola field floor descriptor");
+    register_units(gen::native_units,std::size(gen::native_units));
+    auto author=cpu();author.r[4].w[0]=list;author.r[5].w[0]=1;author.r[6].w[0]=1;author.r[7].w[0]=viola;
+    st16(grass_descriptor+18,7);st16(grass_descriptor+20,7);
+    at1_scene_lists::author_fields(author,0x159fc4,0);
+    check(author.pc==0x100000 && ld32(list)==viola && !ld32(list+368),"production field_quad generated the source record");
+    at1_geometry::consumer=observe_floor;
+    auto pose=[&](float pan,bool stock=false) {
+        field_draws.clear();
+        return draw({},stock,0,0,0,1,grass,false,false,1.f,false,false,false,false,0,0,false,&pan);
+    };
+    const auto lhs=pose(0);
+    if(lhs.count!=4 || field_draws.size()!=2)
+        std::cerr<<"Viola floor fixture fan="<<lhs.count<<" accepted="<<field_draws.size()
+                 <<" Birth="<<bool(at1_scene_lists::field_motion::find(list))
+                 <<" record="<<std::hex<<ld32(list)<<" size="<<ld32(poly+336)<<" slot="<<ld16(poly+340)
+                 <<" tag="<<ld64(kScratchpadBase+32)<<std::dec<<'\n';
+    check(lhs.count==4 && field_draws.size()==2 && field_draws[0].header.family==unsigned(at1_geometry::Family::floor),
+          "normal Viola floor yields exactly two typed ordered sources");
+    const auto a=field_draws[0];
+    const auto rhs=pose(1);
+    check(rhs.count==4 && field_draws.size()==2 && field_draws[0].motion_lifetime==a.motion_lifetime &&
+          field_draws[0].motion_part==a.motion_part && field_draws[0].vertices[0].x!=a.vertices[0].x,
+          "adjacent authored Viola floor poses preserve lifetime and move their actual positions");
+    const auto original=pose(1,true);
+    check(field_draws.empty() && original.count==rhs.count && original.draws[0][0].x==rhs.draws[0][0].x,
+          "original stock geometry/texture comparison, no motion source");
+    const auto left_clip=pose(-550);
+    check(left_clip.count==4 && field_draws.size()==2,"left clip still produces four vertices");
+    const auto before=field_draws[0];
+    const auto right_clip=pose(450);
+    check(right_clip.count==4 && field_draws.size()==2 && field_draws[0].motion_part==before.motion_part &&
+          field_draws[0].motion_lifetime!=before.motion_lifetime,
+          "equal vertex counts with different clipped edges cannot pair");
+    at1_geometry::consumer=nullptr;
     player.movie_packet();
     same(classic,draw(crossing));
     same(bank_limited(crossing,true,0,grass,1),bank_limited(crossing,false,0,grass,1));

@@ -109,6 +109,25 @@ DECOR_QUAD_ADMISSION = f'(depth > kMaxDepth - 2u ? c.r[2].d[0] != 0ull : !{SESSI
 BACKDROP_TAG_STORE = ('    ld128((c.r[15].w[0] - 18048u) & ~15u, c.r[15]);\n'
                       '    st128((c.r[14].w[0] + 8u) & ~15u, c.r[15]);\n')
 BACKDROP_TAG_SOURCE = f'{SESSION}.native_backdrop_tag(c, c.r[15])'
+FIELD_FAN_ENDS = ((0x157394, 0x1575fc, 0x157584), (0x157614, 0x157948, 0x1578d0))
+
+
+def field_fan_call(writer):
+    return f'    ps2::at1_scene_lists::field_motion::finish_direct(c, 0x{writer:08X}u);\n'
+
+
+def field_fan_stage(source, inverse=False):
+    # After the last XYZ store, on the fallthrough only (a culled fan jumps
+    # straight to the epilogue label). The full retail unit is hash-pinned.
+    for writer, end, loop in FIELD_FAN_ENDS:
+        label = f'L_{end:08X}:\n'
+        anchor = f'goto L_{loop:08X}; }}\n'
+        old, new = anchor+label, anchor+field_fan_call(writer)+label
+        before, after = (new, old) if inverse else (old, new)
+        if source.count(before)!=1:
+            raise ValueError(f'field fan tail drift: {writer:08X}')
+        source = source.replace(before, after, 1)
+    return source
 PORTRAIT_UNIT_PINS = {
     'unit_0004.cpp': 'a599c27afd01a5eabc99716e2e11cf49e3d927c10f35266489c8acfcec498909',
     'unit_0022.cpp': 'a764467ae2c984cc1df9c307f988659a8adb01e2fabd93575d1dd4673d8b0b88',
@@ -431,7 +450,10 @@ def decor_quad_transform(files, emit=None):
         'st128((c.r[14].w[0] + 8u) & ~15u, c.r[15]);',
         f'st128((c.r[14].w[0] + 8u) & ~15u, {BACKDROP_TAG_SOURCE});')
     source = source[:lo] + writer.replace(BACKDROP_TAG_STORE, decorated, 1) + source[hi:]
-    return source.replace(DECOR_QUAD_BRANCH, replacement, 1).encode(), {
+    source = field_fan_stage(source.replace(DECOR_QUAD_BRANCH, replacement, 1))
+    return source.encode(), {
+        '001575FC': {'unit': SCENE_CLIP_OWNER, 'kind': 'completed original decor fan motion birth'},
+        '00157948': {'unit': SCENE_CLIP_OWNER, 'kind': 'completed original backdrop fan motion birth'},
         '00157500': {'unit': SCENE_CLIP_OWNER, 'kind': 'wide panorama fan side policy',
                      'units': DECOR_QUAD_UNITS, 'original_packet_length_preserved': True},
         '001573E8': {'unit': SCENE_CLIP_OWNER, 'kind': 'native decorative quad horizontal visibility',
@@ -463,6 +485,7 @@ def scene_clip_original(source):
     if not source.startswith(INCLUDE):
         raise ValueError('native field polygon owner prefix drift')
     source = scene_list_stage(source[len(INCLUDE):], SCENE_CLIP_OWNER, inverse=True)
+    source = field_fan_stage(source, inverse=True)
     branch = DECOR_QUAD_BRANCH.replace('c.r[2].d[0] != 0ull;', DECOR_QUAD_ADMISSION + ';')
     store = BACKDROP_TAG_STORE.replace(
         'st128((c.r[14].w[0] + 8u) & ~15u, c.r[15]);',

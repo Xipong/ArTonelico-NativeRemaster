@@ -817,6 +817,56 @@ void copy(U source, U destination) {
     local_copy(s);
 }
 
+void latched_palette_reuse() {
+    // Start across the physical VRAM wrap. Texels select the first and last
+    // lower-half entries; side effects in the upper half must not be sampled.
+    constexpr U indices=320u*32u, a=0x3ffeu, b=323u*32u;
+    constexpr U a0=0x822e5411u,a255=0x81a75bc3u,b0=0x8471db23u,changed=0x878c0ae4u;
+    auto state=state_words(sentinel);
+    const auto word=[&](U bp,U x,U y)->U& {return state[(address32(bp,1,x,y)&0x3fffffu)/4];};
+    word(indices,0,0)=0;word(indices,1,0)=255u<<24;
+    word(a,0,0)=a0;word(a,15,15)=a255;word(b,0,0)=b0;
+    write_state(state,1,palette(0x99abcd12u));
+    const auto tex0=[&](U bp,U psm,U csm=0,U csa=0) {
+        return std::uint64_t(indices)|(1ull<<14)|(std::uint64_t(psm)<<20)|(1ull<<26)|(1ull<<34)|(1ull<<35)|
+            (std::uint64_t(bp)<<37)|(std::uint64_t(csm)<<55)|(std::uint64_t(csa)<<56);
+    };
+    const auto full=[&] {load_clut(tex0(a,PSMT8H),0);};
+    const auto draw_indices=[&](U x) {
+        State s{};s.prim=0x116;s.prmodecont=s.colclamp=1;
+        auto &c=s.ctx[0];c.frame=(target/page)|(1ull<<16);c.zbuf=1ull<<32;
+        c.scissor=(63ull<<16)|(31ull<<48);c.tex0=tex0(a,PSMT8H);
+        Vertex v[2]{};
+        for(auto &p:v) {p.r=p.g=p.b=p.a=128;p.q=1.f;}
+        v[0].x=x*16;v[1].x=(x+2)*16;v[1].y=16;v[1].u=32;v[1].v=16;
+        ++g_setup_generation;
+        draw(s,v,2);wait_idle();
+    };
+    const auto before=g_dispatches[kLoadClut];
+    ps2::tail_trace::source_frame=1;
+    full();const auto first_slot=g_clut_slot;
+    draw_indices(0);
+    // CSM2 writes the upper half only, between two otherwise equal latches.
+    load_clut(tex0(b,PSMT4HL,1,16),1);wait_idle();
+    full();need(g_clut_slot!=first_slot,"equal load did not reach a different physical slot");
+    draw_indices(2);
+    // Rewrite the last entry on the *other* physical page of the same CBP.
+    State writer{};writer.bitbltbuf=(std::uint64_t(a)<<32)|(1ull<<48);
+    writer.trxpos=(15ull<<32)|(15ull<<48);writer.trxreg=1|(1ull<<32);
+    image_begin(writer);image_data(reinterpret_cast<const std::uint8_t *>(&changed),4);
+    full();draw_indices(4);
+    load_clut(tex0(b,PSMT4HL),0);draw_indices(6);
+    need(g_dispatches[kLoadClut]==before+5,"all five physical CLUT loads must still execute in order");
+    // A packed texel write may be newer than every palette load; it must not
+    // hide the partial palette's identity or make aliases in the cache.
+    upload(indices*256u,255u<<24,1);draw_indices(8);
+    Mirror mirror;
+    download(mirror.bytes.data(),target,page);
+    constexpr U expected[]{a0,a255,a0,a255,a0,changed,b0,changed,changed,changed};
+    for(U x=0;x<std::size(expected);++x)
+        equal(mirror.word(address32(target/256,1,x,0))&0xffffffu,expected[x]&0xffffffu,"latched indexed texel");
+}
+
 void scoped_texture_reuse() {
     constexpr U tex = 320 * page, mip = 323 * page;
     upload(tex,first);upload(mip,second);wait_idle();
@@ -841,6 +891,18 @@ void scoped_texture_reuse() {
         return texture;
     };
     const auto a=decode();
+    // An atlas cell can change its clamp window, fog, sampler state and active
+    // palette without changing any of the imported CT32 texels or mip levels.
+    for(U i=1;i<=32;++i) {
+        setup[7]=2u<<24; setup[18]=(1u<<16)|(i&1u);
+        setup[16]=2;setup[17]=i&15;setup[20]=i*257;setup[21]=i;setup[22]=i;
+        setup[52]=3u|(i<<16);setup[54]=i;
+        need(decode()==a,"draw-only atlas/fog/palette/LOD state decoded identical texels again");
+    }
+    setup[18]=4u<<16;
+    const auto wider=decode();
+    need(wider!=a && wider->width==5,"extended region must decode its extra texels");
+    setup[18]=1u<<16;
     upload(dest,ink);wait_idle();
     need(decode()==a,"unrelated upload forced decoded texture eviction");
     copy(dest,mip);wait_idle();
@@ -851,7 +913,7 @@ void scoped_texture_reuse() {
     equal(got,ink,"decoded mip did not observe local copy");
     need(read_back(a->pixels,4,&got,4*4),"read previous decoded mip");
     equal(got,second,"a live draw's previous decoded mip changed");
-    need(imports==2,"unexpected scoped import count");
+    need(imports==3,"expected only original, expanded extent and changed mip imports");
 }
 
 void sync_download() {
@@ -1147,6 +1209,7 @@ int main(int argc, char **argv) {
         else if (name == "authored-mixed-depth") cache_after_native_author(false,true);
         else if (name == "packed-texture-import") fixture_packed_texture_import();
         else if (name == "scoped-texture-reuse") scoped_texture_reuse();
+        else if (name == "latched-palette-reuse") latched_palette_reuse();
         else if (name == "bridge-plane-order") fixture_bridge_plane_order();
         else if (name == "bridge-custom-chart") fixture_bridge_plane_order(true);
         else if (name == "bounded-dma-import") fixture_bounded_dma_import();

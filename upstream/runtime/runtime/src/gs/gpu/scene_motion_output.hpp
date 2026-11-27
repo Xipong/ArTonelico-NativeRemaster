@@ -17,6 +17,13 @@ class SceneMotionOutput {
     using Renderer = ::at1::wgpu_scene::EffectRenderer;
 public:
     explicit SceneMotionOutput(WGPUDevice device) : device_(device), presenter_(device) {}
+    bool publish(const Source &source, ::at1::wgpu_scene::MotionReplay::Lease replay) {
+        if (!presenter_.publish(source,std::move(replay))) { reset(); return false; }
+        left_=std::move(right_);
+        right_=source;
+        attempted_={};
+        return true;
+    }
     bool publish(const Source &source, const Renderer &renderer,
                  const ::at1::wgpu_scene::AuthoredPose &pose, const ::at1::effect_author::Group &group,
                  ::at1::hse_source::Opacity opacity) {
@@ -55,7 +62,7 @@ public:
             desc.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopySrc;
             const auto color=wgpuDeviceCreateTexture(device_,&desc);
             desc.format=::at1::wgpu_scene::Painter::depth_format;
-            desc.usage=WGPUTextureUsage_RenderAttachment;
+            desc.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding;
             const auto depth=wgpuDeviceCreateTexture(device_,&desc);
             if (color && depth && next_generation_) {
                 bank.target=Target::retain(layout,next_generation_--,color,depth,views.depth_max,views.x_scale);

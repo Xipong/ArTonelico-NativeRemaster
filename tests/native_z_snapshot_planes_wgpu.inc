@@ -34,6 +34,7 @@ void native_z_only_snapshot_order() {
         text.prim=0x113; // textured triangle, fixed UV
         text.ctx[0].test=0x50000; // Z32 GEQUAL and depth write
         text.dthe=control; // CT32 ignores DIMX; this refuses only the optimization's proof
+        unsigned position=0; // isolate plane skipping from adjacent snapshot batching
         const auto emit=[&](State s,unsigned x,unsigned y,unsigned z,unsigned bank) {
             s.ctx[0].tex0=(bank?tex_b:tex_a)|(1ull<<14)|(1ull<<34)|(1ull<<35); // CT32 1x1, DECAL RGBA
             std::array<Vertex,3> v{};
@@ -45,7 +46,7 @@ void native_z_only_snapshot_order() {
             draw(s,v.data(),v.size());
             auto &b=g_batch;
             need(b.prims.size()==kPrimWords && b.setups.size()==kSetupWords,"one source triangle expected");
-            hw::scene_position(1);
+            hw::scene_position(++position);
             hw::scene_batch({b.prims.data(),1,b.setups.data(),1,b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,b.zte,b.zwrite,
                 b.minx,b.miny,b.maxx,b.maxy,nullptr,0,1},false);
             reset_batch();
@@ -69,7 +70,7 @@ void native_z_only_snapshot_order() {
         blend.ctx[0].alpha=0x68u|(64ull<<32); // Cd + floor(Cs/2)
         emit(blend,24,2,base+1,0);
 
-        hw::scene_position(2);
+        hw::scene_position(position+1);
         need(hw::scene_picture({0,1,PSMCT32,0,0,width,height,0,false,false,651},true).width==w,
              "ordered triangles must reach the QHD attachment");
         const auto image=hw::scene_seal_texture();

@@ -416,6 +416,7 @@ def instrument(folder, output, elf, binding=None):
                '00128728':'opt-in owned sprite packet/transform evidence; not GPU identity',
                '0015C000':'left-side Qmap sprite admission at the original two-vertex writer',
                '0015C008':'right-side Qmap sprite admission at the original two-vertex writer',
+               '0015C324':'source identity on emitting fallthrough in Qmap sprite PACKED ignored lanes; unchanged QWC',
                '0015C724':'left-side Qmap viewport admission; proven visible quad continues original writer',
                '0015C72C':'right-side Qmap viewport admission; proven visible quad continues original writer',
                '0015CAB8':'after last Qmap PACKED write on emitting fallthrough only; no guest mutation',

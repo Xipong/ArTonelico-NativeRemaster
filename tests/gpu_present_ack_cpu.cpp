@@ -1,6 +1,6 @@
 // CPU fake C API; draw recording alone is stubbed by test_gpu_present_ack.py.
 // Real present(), post job/worker/drain and async capture block are compiled.
-namespace fake { int display_calls = 0,drain_calls = 0; bool window_layer_encoded=false,scene_promoted=false,native_texture_without_motion=false; }
+namespace fake { int display_calls = 0,drain_calls = 0; bool scene_promoted=false,native_texture_without_motion=false; }
 #include "gpu_present_scopes.cpp"
 #include <stdexcept>
 
@@ -31,6 +31,14 @@ bool missing_texture = false, missing_view = false;
 bool lose_on_submit = false, lose_on_present = false;
 bool lose_on_acquire = false, lose_on_view = false;
 std::uint64_t expected_window_frame=0;bool expected_window_receipt=false,window_ack_valid=true;
+at1::window_ui::Layer expected_window_layer=at1::window_ui::Layer::modal;
+struct Draw {
+    WGPUBindGroup group{};
+    std::array<unsigned,4> viewport{},scissor{};
+    unsigned vertices{},instances{},first_instance{};
+};
+Draw current_draw;
+std::vector<Draw> encoded_draws;
 std::uint64_t latest_ee_frame = 0;
 WGPUTexture texture = reinterpret_cast<WGPUTexture>(2);
 WGPUTextureView target = reinterpret_cast<WGPUTextureView>(3);
@@ -66,7 +74,7 @@ void native_pointer_presented(std::uint64_t frame, bool success, bool source_vie
     std::lock_guard lock(fake::mutex);
     if (fake::inside_present) std::abort(); // an ack before surfacePresent returns is invalid
     if(frame==fake::expected_window_frame)
-        fake::window_ack_valid=at1::window_ui::presented(frame,9,77)==fake::expected_window_receipt;
+        fake::window_ack_valid=at1::window_ui::presented(frame,at1::window_ui::display().revision,77,fake::expected_window_layer)==fake::expected_window_receipt;
     fake::acks.push_back({frame, success,source_viewport_matches});
     if (fake::lose_on_submit || fake::lose_on_present || fake::lose_on_acquire || fake::lose_on_view || fake::present_status==WGPUStatus_Error)
         std::fprintf(stderr, "terminal source ACK %llu %d\n", static_cast<unsigned long long>(frame), int(success));
@@ -128,6 +136,34 @@ WGPUCommandEncoder wgpuDeviceCreateCommandEncoder(WGPUDevice, const WGPUCommandE
 WGPUCommandBuffer wgpuCommandEncoderFinish(WGPUCommandEncoder, const WGPUCommandBufferDescriptor *) {
     return reinterpret_cast<WGPUCommandBuffer>(12);
 }
+WGPURenderPassEncoder wgpuCommandEncoderBeginRenderPass(WGPUCommandEncoder,const WGPURenderPassDescriptor *) {
+    using namespace fake;
+    current_draw={};encoded_draws.clear();
+    current_draw.scissor={0,0,ps2::gs::gpu::g_surface_width,ps2::gs::gpu::g_surface_height};
+    return reinterpret_cast<WGPURenderPassEncoder>(13);
+}
+void wgpuRenderPassEncoderSetViewport(WGPURenderPassEncoder,float x,float y,float w,float h,float,float) {
+    fake::current_draw.viewport={unsigned(x),unsigned(y),unsigned(w),unsigned(h)};
+}
+void wgpuRenderPassEncoderSetScissorRect(WGPURenderPassEncoder,std::uint32_t x,std::uint32_t y,std::uint32_t w,std::uint32_t h) {
+    fake::current_draw.scissor={x,y,w,h};
+}
+void wgpuRenderPassEncoderSetPipeline(WGPURenderPassEncoder,WGPURenderPipeline) {}
+void wgpuRenderPassEncoderSetBindGroup(WGPURenderPassEncoder,std::uint32_t,WGPUBindGroup group,std::size_t,const std::uint32_t *) {
+    fake::current_draw.group=group;
+}
+void wgpuRenderPassEncoderDraw(WGPURenderPassEncoder,std::uint32_t n,std::uint32_t count,std::uint32_t,std::uint32_t first_instance) {
+    auto &draw=fake::current_draw;draw.vertices=n;draw.instances=count;draw.first_instance=first_instance;
+    fake::encoded_draws.push_back(draw);
+}
+void wgpuRenderPassEncoderEnd(WGPURenderPassEncoder) {}
+void wgpuRenderPassEncoderRelease(WGPURenderPassEncoder) {}
+std::uint32_t wgpuTextureGetWidth(WGPUTexture) { std::abort(); }
+std::uint32_t wgpuTextureGetHeight(WGPUTexture) { std::abort(); }
+WGPUTextureFormat wgpuTextureGetFormat(WGPUTexture) { std::abort(); }
+WGPUTextureUsage wgpuTextureGetUsage(WGPUTexture) { std::abort(); }
+void wgpuCommandEncoderCopyTextureToBuffer(WGPUCommandEncoder,const WGPUTexelCopyTextureInfo *,
+                                           const WGPUTexelCopyBufferInfo *,const WGPUExtent3D *) { std::abort(); }
 void wgpuQueueSubmit(WGPUQueue, std::size_t, const WGPUCommandBuffer *) { ++fake::submissions; }
 WGPUSubmissionIndex wgpuQueueSubmitForIndex(WGPUQueue queue, std::size_t count, const WGPUCommandBuffer *commands) {
     wgpuQueueSubmit(queue, count, commands);
@@ -187,6 +223,8 @@ int main(int argc, char **argv) {
         check(busy.size == LiveSubmissions::limit, "in-flight queue was not bounded");
         check(fake::waited == std::vector<WGPUSubmissionIndex>{unsigned(start+1),unsigned(start+2),unsigned(start+3)},
               "queue throttling must wait for the oldest indexed submit only");
+        check(busy.completed==fake::waited.back() && busy.completed<busy.last,
+              "an indexed blocking wait completes that fence, not a later pending source");
         fake::queue_empty = true;
         busy.poll(); busy.admit();
         check(!busy.size && fake::waited.size()==3,"empty poll must retire the window without a blocking wait");
@@ -362,13 +400,19 @@ int main(int argc, char **argv) {
         // Successful presentation of the game image alone is insufficient.
         namespace ui=at1::window_ui;
         ui::publish_display({1280,720,1280,720,9});
+        g_window_pipeline=reinterpret_cast<WGPURenderPipeline>(82);
+        const auto stage_layer=[](std::uint64_t frame,ui::Layer kind,unsigned binding,unsigned count,std::uint64_t epoch=77) {
+            auto layer=std::make_shared<WindowLayer>();layer->packet.space=ui::space();
+            layer->packet.frame=frame;layer->packet.owner_epoch=epoch;layer->packet.layer=kind;
+            layer->packet.draws.resize(count);
+            auto gpu=std::make_shared<WindowLayer::Payload>();gpu->group=reinterpret_cast<WGPUBindGroup>(std::uintptr_t(binding));
+            layer->gpu=std::move(gpu);
+            check(g_window_pictures.stage(layer),"window layer source staging");
+        };
         for(unsigned kind=0;kind<3;++kind) {
             const std::uint64_t frame=900+kind;
-            auto layer=std::make_shared<WindowLayer>();layer->packet.space=ui::space();
-            layer->packet.frame=frame;layer->packet.owner_epoch=77;
-            check(g_window_pictures.stage(layer),"window layer source staging");
+            stage_layer(frame,ui::Layer::modal,kind==1?0:83,1);
             check(!ui::presented(frame,9,77),"submission invented a native receipt");
-            fake::window_layer_encoded=kind!=1;
             fake::expected_window_frame=frame;fake::expected_window_receipt=kind==0;
             fake::acquire=kind==2?WGPUSurfaceGetCurrentTextureStatus_Outdated:WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
             check(present(src,frame),"window layer source not handled");post::drain();
@@ -384,10 +428,9 @@ int main(int argc, char **argv) {
         ps2::g_options.widescreen=true;
         for(bool promoted:{false,true}) {
             const std::uint64_t frame=1000+unsigned(promoted);
-            auto layer=std::make_shared<WindowLayer>();layer->packet.space=ui::space();
-            layer->packet.frame=frame;layer->packet.owner_epoch=77;
-            check(g_window_pictures.stage(layer),"wide-source modal staging");
-            fake::scene_promoted=promoted;fake::window_layer_encoded=true;
+            stage_layer(frame,ui::Layer::hud,84,2);
+            stage_layer(frame,ui::Layer::modal,83,1);
+            fake::scene_promoted=promoted;
             fake::expected_window_frame=frame;fake::expected_window_receipt=true;
             const auto display_count = fake::display_calls;
             if(post::enabled()) {
@@ -413,9 +456,15 @@ int main(int argc, char **argv) {
             fake::expect_ack(++expected,frame,true,promoted);
             check(fake::window_ack_valid && ui::presented(frame,9,77),
                   "source 4:3 fallback revoked independently presented native modal");
+            check(fake::encoded_draws.size()==3 && fake::encoded_draws[0].vertices==3 &&
+                  fake::encoded_draws[1].group==reinterpret_cast<WGPUBindGroup>(84) &&
+                  fake::encoded_draws[2].group==reinterpret_cast<WGPUBindGroup>(83) &&
+                  fake::encoded_draws[1].scissor==fake::encoded_draws[0].viewport &&
+                  fake::encoded_draws[2].scissor==std::array<unsigned,4>{0,0,1280,720},
+                  "canonical compositor lost scene -> fitted HUD -> full-window modal order");
             {std::lock_guard lock(fake::mutex);fake::block=false;}
         }
-        fake::window_layer_encoded=false;fake::expected_window_frame=0;
+        fake::expected_window_frame=0;
         fake::scene_promoted=true;
         const ::at1::camera::AspectRatio deck{1280,800}, odd{1601,991};
         g_hardware_scene_wide=true;g_hardware_scene_aspect=deck;
@@ -490,6 +539,8 @@ int main(int argc, char **argv) {
         set_scheduled_surface_visible(true);
         const auto stamp=PresentationClock::now()+std::chrono::seconds(1);
         edge.time_motion_source(edge.motion_epoch(),1080,stamp,std::chrono::milliseconds(16));
+        g_surface_width=1280; g_surface_height=720;
+        stage_layer(1080,ui::Layer::hud,84,1);
         check(present(src,1080),"motion endpoint A not ingested");
         post::drain();
         g_picture.motion_deadline=edge.motion_deadline(1080);
@@ -497,19 +548,79 @@ int main(int argc, char **argv) {
         g_scene_texture.group=reinterpret_cast<WGPUBindGroup>(81);
         check(!scheduled_picture_available() && fake::events().size()==expected,"qualified A escaped before its presentation edge");
         edge.defer(1081);
+        stage_layer(1081,ui::Layer::hud,85,2);
         check(present(src,1081),"motion endpoint B not ingested");
         post::drain();
         check(g_older_present_source.load()==1080 && g_pending_present_source.load()==1081 && fake::events().size()==expected,
               "staging B retired or acknowledged original A");
+        const auto display=ui::display();
+        const auto &left=g_older_picture;
+        const auto right=g_picture;
+        check(motion_window_pair(left,right,display),"same HUD owner with changed payload should allow sample-and-hold");
+        auto changed=right;
+        changed.window.layers[0].reset();
+        auto bare_left=left;bare_left.window.layers[0].reset();
+        check(motion_window_pair(bare_left,changed,display),"sources without window UI lost motion admission");
+        check(!motion_window_pair(left,changed,display) && !motion_window_pair(changed,right,display),
+              "HUD disappearance or appearance admitted a motion pair");
+        changed=right;
+        const auto new_owner=std::make_shared<WindowLayer>(*right.window.layers[0]);
+        ++new_owner->packet.owner_epoch;
+        changed.window.layers[0]=new_owner;
+        check(!motion_window_pair(left,changed,display),"HUD owner epoch change admitted a motion pair");
+        changed=right;
+        const auto modal=std::make_shared<WindowLayer>(*right.window.layers[0]);
+        modal->packet.layer=ui::Layer::modal;
+        changed.window.layers[1]=modal;
+        check(!motion_window_pair(left,changed,display) && !motion_window_pair(changed,right,display),
+              "a modal source admitted a motion pair");
+        changed=right;changed.blit[5]+=2;
+        check(!motion_window_pair(left,changed,display),"different scene viewport admitted a motion pair");
+        const auto enc=reinterpret_cast<WGPUCommandEncoder>(11);
+        const auto interior=reinterpret_cast<WGPUBindGroup>(86);
+        const auto original=g_older_texture.group;
+        const auto tickets=encode_picture(enc,fake::target,left,left.blit,interior,false);
+        check(tickets==WindowReceipts{},"motion blit invented a window receipt");
+        const auto test_motion_blit=[&](WGPUBindGroup available,bool fresh) {
+            check(encode_motion_picture(enc,fake::target,left,right,original,available)==fresh,
+                  "post-acquire motion admitted the wrong scene");
+            check(fake::encoded_draws.size()==2 && fake::encoded_draws[0].group==(fresh?interior:original) &&
+                  fake::encoded_draws[1].group==reinterpret_cast<WGPUBindGroup>(84) &&
+                  fake::encoded_draws[1].instances==1 && fake::encoded_draws[1].scissor==fake::encoded_draws[0].viewport &&
+                  fake::encoded_draws[1].first_instance==((1280u-left.blit[5])<<ui::draw_index_bits),
+                  "motion composition must draw exact left HUD at the scene viewport without any ticket");
+        };
+        test_motion_blit(interior,true);
+        test_motion_blit(nullptr,false); // slot expired during acquire
+        auto revised=display;++revised.revision;
+        ui::publish_display(revised);
+        test_motion_blit(interior,false); // drop interior after display revision changed during acquire
+        ui::publish_display(display);
         edge.configure_motion(0); // normal disable removes A's playout delay, not the original
+        fake::expected_window_frame=1080;fake::expected_window_layer=ui::Layer::hud;
+        const auto overlay=g_overlay;
+        g_overlay.on=true;g_overlay.group=reinterpret_cast<WGPUBindGroup>(87);g_overlay.width=g_overlay.height=16;
         scheduled(false);
         post::drain();
+        g_overlay=overlay;
         fake::expect_ack(++expected,1080,true);
+        check(fake::window_ack_valid && ui::presented(1080,10,77,ui::Layer::hud) && !ui::presented(1081,10,77,ui::Layer::hud),
+              "older canonical source lost its own HUD ticket or acknowledged the successor's ticket");
+        check(fake::encoded_draws.size()==3 && fake::encoded_draws[1].group==reinterpret_cast<WGPUBindGroup>(84) &&
+              fake::encoded_draws[1].vertices==6 && fake::encoded_draws[1].instances==1,
+              "older canonical source did not draw its exact HUD after blit");
+        check(fake::encoded_draws[2].group==reinterpret_cast<WGPUBindGroup>(87) &&
+              fake::encoded_draws[2].scissor==std::array<unsigned,4>{0,0,1280,720},
+              "older source HUD clipped the independent window overlay");
         check(g_pending_present_source.load()==1081 && !scheduled_picture_available(),"A's present stole the held B token");
         check(edge.release(1081),"B's natural edge was modified by presentation");
         scheduled(false);
         post::drain();
         fake::expect_ack(++expected,1081,true);
+        check(ui::presented(1081,10,77,ui::Layer::hud) && fake::encoded_draws.size()==2 &&
+              fake::encoded_draws[1].group==reinterpret_cast<WGPUBindGroup>(85) && fake::encoded_draws[1].instances==2,
+              "canonical successor did not switch to its own HUD");
+        fake::expected_window_frame=0;
         set_scheduled_presentation(false);
         g_surface = nullptr;
         check(!present(src, 600), "no-surface must preserve handled=false");

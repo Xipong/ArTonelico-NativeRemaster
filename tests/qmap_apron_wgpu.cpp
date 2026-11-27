@@ -870,7 +870,7 @@ void complete_motion_regression() {
 #endif
         need(hw::append_authored_scene(hw::scene_attachment(),group),"canonical authored mesh");
 #ifndef AT1_NATIVE_MODEL_SHADOW
-        need(geom.use_count()-held==int(valid),"identity-less mesh retained a motion Group copy");
+        need(geom.use_count()-held==1,"canonical mesh was not retained for the ordered replay");
 #endif
         if (flush) submit();
 
@@ -975,8 +975,6 @@ void complete_motion_regression() {
                  <<" expected="<<expected(x,y)<<std::dec<<'\n';
         throw std::runtime_error("midpoint pixels differ from independent geometry, clear or foreground occlusion");
     }
-    wgpuTextureRelease(depth); wgpuTextureRelease(out);
-
     // Ordinary valid canonical raster after the clear still paints, but an
     // authored suffix cannot claim it or revive that expired proof.
     seed(); queue_state(gs,make_sprite({40,4,6,6},0x20a0c0),0); submit();
@@ -986,10 +984,57 @@ void complete_motion_regression() {
     seed(); append(12); const auto restarted=seal(first+5,true);
     need(restarted->continuity!=left->continuity,"producer paired across refused sources");
     seal(first+6,false); // repeat bank without a new clear
+
+    // Use the production typed geometry intake and material planner, with
+    // an ordinary GS background and a native authored foreground at real Z.
+    // The control paints independently, directly at the intermediate input.
+    const auto native_frame=[&](std::uint64_t token, int x, bool mark, std::uint64_t life=77) {
+        namespace geometry=::ps2::at1_geometry;
+        seed();
+        auto state=gs;
+        state.ctx[0].test=0x50000; // GEQUAL
+        auto background=make_sprite({0,0,w,10},0xa09870);
+        queue_state(state,background,0);
+        geometry::Draw draw;
+        draw.header={6,0,1,geometry::world,2,unsigned(geometry::Family::qmap)};
+        draw.vertices[0]={float(x),12.f,3456,0x805060f0};
+        draw.vertices[1]={float(x+8),24.f,3456,0x805060f0};
+        if (mark) { draw.motion_part=0x5100000000000001ull; draw.motion_lifetime=life; }
+        need(draw_native_geometry(state,draw),"production native sprite intake");
+        flush_all(); submit();
+        const auto V=[](int x,int y,int u,int v) { return a::SpriteVertex{16*x,16*y,8388608,u,v}; };
+        a::Material depth; depth.depth_write=true;
+        const a::ImageQuad foreground{0,1,{V(0,0,0,0),V(w,0,16,0),V(0,h,0,16),V(w,h,16,16)},
+            depth,a::Scissor{28,16,33,21}};
+        need(hw::append_authored_scene(hw::scene_attachment(),{{{{0,0,w,h}}},{{1,blue,12,false}},{foreground}}),
+            "ordered foreground over native sprite");
+        hw::scene_picture({0,1,PSMCT32,0,0,w,h,0,false,false,token},true,true);
+        auto texture=hw::scene_seal_texture();
+        need(bool(texture) && texture.motion_candidate==(mark ? token : 0),"wrong production native candidate");
+        submit();
+        auto motion=hw::take_scene_motion(token,layout);
+        need(bool(motion)==mark && (!motion || motion->replay),"incorrect mixed ordered tape certification");
+        hw::scene_extent(w,h,w,h);
+        return std::pair{std::move(texture),std::move(motion)};
+    };
+    const auto [original_a,a_pose]=native_frame(first+7,12,true);
+    const auto [original_b,b_pose]=native_frame(first+8,36,true);
+    need(a_pose->replay->moves_to(*b_pose->replay),"exact native scene pair refused");
+    const auto [control,no_motion]=native_frame(first+9,24,false);
+    const auto before=read_color(original_a.color), after=read_color(original_b.color), reference=read_color(control.color);
+    need(before[14*w+13]!=reference[14*w+13] && after[14*w+39]!=reference[14*w+39] &&
+         reference[14*w+25]!=before[14*w+25] && reference[14*w+25]!=after[14*w+25],
+         "control does not exercise vacated and newly covered pixels");
+    encode([&](auto encoder){return a_pose->replay->record_to(*b_pose->replay,{1,2},encoder,*target);});
+    need(read_color(out)==reference,"production mixed native midpoint did not equal the independent raster");
+    need(read_color(original_a.color)==before && read_color(original_b.color)==after,"midpoint mutated the endpoint colors");
+    const auto [rebound,rebound_pose]=native_frame(first+10,36,true,78);
+    need(!b_pose->replay->moves_to(*rebound_pose->replay),"sprite rebound despite its changed lifetime");
+    wgpuTextureRelease(depth); wgpuTextureRelease(out);
     hw::scene_motion_capture(false);
     wgpuDevicePoll(g_device,true,nullptr);
-    std::cout<<"Complete mixed-source motion: ordered CT32 clear, native mesh and HUD across submits; "
-        "exact held endpoints, midpoint pixels and four refusal controls\n";
+    std::cout<<"Complete mixed-source motion: ordered CT32 clear, production marked sprite and authored Z foreground; "
+        "exact held endpoint colors and independent midpoint raster across submits\n";
 }
 
 int field_regression(std::string_view test) {
