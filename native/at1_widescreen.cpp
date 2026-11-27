@@ -464,12 +464,13 @@ void Patch::finish_scene_side_clip(Cpu &c) noexcept {
 }
 
 bool Patch::native_decor_quad_visible(const Cpu &c) noexcept {
-    // At 158820 all four vertices passed the source projection checks.
-    // A completed aperture rejection leaves the original GS XY available.
-    // Do not change r2 or rerun projection (especially not for an ordinary
-    // accepted/translucent quad, whose packet must still be emitted once).
+    // Only the completed original projector supplies authoritative XY.
+    // Native chooses the early aperture on either outcome; the source
+    // projection, delay slot and ordered writer are untouched.
+    const bool source_visible=c.r[2].d[0]==0;
     if (!compose_ui() || g_watch_on || c.pc != 0x1573e8u || c.r[31].d[0] != 0x1573e8u ||
-        c.r[2].sd[0] != -1 || c.r[6].d[0] != 4 || c.r[12].d[0] != 4) return false;
+        (!source_visible && c.r[2].sd[0] != -1) || c.r[6].d[0] != 4 || c.r[12].d[0] != 4)
+        return source_visible;
 
     // Stack ownership (writer 224, list item 400, iterator 32); authenticate
     // the specific stage-caller path, never a texture, stage ID or list address.
@@ -480,7 +481,7 @@ bool Patch::native_decor_quad_visible(const Cpu &c) noexcept {
         c.r[4].d[0] != sp+32u || c.r[5].d[0] != poly+176u ||
         ld64(sp+216) != 0x15ab60u || ld64(sp+224+384) != 0x15aad4u ||
         ld64(sp+224+400+16) != 0x1ddaacu || ld32(camera) != c.r[16].d[0] ||
-        ld8(poly+336) != 4u) return false;
+        ld8(poly+336) != 4u) return source_visible;
 
     constexpr int x_origin = scene_cull::source_origin_x16;
     constexpr int y_origin = scene_cull::source_origin_y16;
@@ -488,10 +489,10 @@ bool Patch::native_decor_quad_visible(const Cpu &c) noexcept {
     for (unsigned i = 0; i < 4; ++i) {
         Reg128 p;
         ld128(poly+176+16*i, p);
-        if (!scene_projection_ok(c.vu0, p, false)) return false;
+        if (!scene_projection_ok(c.vu0, p, false)) return source_visible;
         const unsigned out = sp+32+16*i;
         const auto x = ld32(out), y = ld32(out+4);
-        if (x > 65535u || y > 65535u || (ld32(out+12) & 0x80000000u)) return false;
+        if (x > 65535u || y > 65535u || (ld32(out+12) & 0x80000000u)) return source_visible;
         xmin = std::min(xmin, int(x)); xmax = std::max(xmax, int(x));
         ymin = std::min(ymin, int(y)); ymax = std::max(ymax, int(y));
     }
@@ -499,11 +500,17 @@ bool Patch::native_decor_quad_visible(const Cpu &c) noexcept {
     const bool reaches_top = ymax >= y_origin, reaches_bottom = ymin < y_origin + scene_cull::logical_height*16;
     if (c.r[7].d[0] != reaches_top || c.r[8].d[0] != reaches_right ||
         c.r[9].d[0] != reaches_bottom || c.r[10].d[0] != reaches_left ||
-        (reaches_left && reaches_right && reaches_top && reaches_bottom) ||
-        xmin >= xmax || ymin >= ymax || !scene_cull::overlaps(xmin, xmax, ymin, ymax) ||
-        scene_packet_room(c, c.r[16].d[0], ld16(poly+340), ld8(poly+338), 4) == ScenePacketRoom::invalid) return false;
-    ++frame_scene_;
-    return true;
+        xmin >= xmax || ymin >= ymax) return source_visible;
+    const at1_scene_visibility::Bounds bounds{xmin,xmax,ymin,ymax};
+    const bool visible=!at1_scene_visibility::reject(bounds.early_decision(),!source_visible);
+    // Expensive writer checks are required only if the decision changes.
+    // In particular a stock-accepted state-bearing/unknown packet is not
+    // suppressed by a failed safety witness.
+    if (visible==source_visible) return visible;
+    if (scene_packet_room(c, c.r[16].d[0], ld16(poly+340), ld8(poly+338), 4) ==
+        ScenePacketRoom::invalid) return source_visible;
+    if (visible) ++frame_scene_;
+    return visible;
 }
 
 Reg128 Patch::native_backdrop_tag(const Cpu &c, Reg128 tag) noexcept {
@@ -745,37 +752,42 @@ bool finite_model_float(std::uint32_t value) noexcept {
     return (value & 0x7f800000u) != 0x7f800000u;
 }
 
-bool completed_model_reject(const Cpu &c, unsigned continuation) noexcept {
+bool completed_model_projection(const Cpu &c, unsigned continuation) noexcept {
     return c.pc == continuation && c.r[31].w[0] == continuation &&
-        c.r[2].d[0] == 1 && c.r[13].d[0] == 2 && c.r[11].d[0] < 2;
+        c.r[2].d[0] <= 1 && c.r[13].d[0] == 2 && c.r[11].d[0] <= 2;
 }
 
-bool model_in_wide_fringe(const Cpu &c, unsigned object, unsigned continuation) noexcept {
+bool completed_model_reject(const Cpu &c, unsigned continuation) noexcept {
+    return completed_model_projection(c,continuation) && c.r[2].d[0] == 1 && c.r[11].d[0] < 2;
+}
+
+at1_scene_visibility::Decision model_aperture(const Cpu &c, unsigned object, unsigned continuation) noexcept {
+    using at1_scene_visibility::Decision;
     const auto sp = c.r[29].w[0];
-    if (sp < 0x100000 + 208 || (sp & 15) || sp > kRamSize - 16) return false;
+    if (sp < 0x100000 + 208 || (sp & 15) || sp > kRamSize - 16) return Decision::unavailable;
     const auto local = sp - 208;
     if (ld32(local + 192) != continuation || ld32(local + 160) != c.r[16].w[0] ||
         c.r[7].w[0] != local + 128 || c.r[9].w[0] != 0x592da0 || c.r[10].w[0] != 0x592da0)
-        return false;
+        return Decision::unavailable;
     // A completed axis loop is distinct from the all-far/all-behind exits.
     // Custom clip records and billboard matrices retain their original path.
     constexpr std::uint32_t viewport[8] = {27648,29184,1,0,37888,36352,65000,0};
     if (std::memcmp(PS2_RAM + 0x592da0, viewport, sizeof viewport) ||
         !match_model_source(0x14f4bc,0x308,0x4443d8d3) ||
-        !match_model_source(0x151898,0x1a4,0xb868a1b5)) return false;
+        !match_model_source(0x151898,0x1a4,0xb868a1b5)) return Decision::unavailable;
     for (const auto address : {0xc26930u, object + 320})
         for (unsigned i = 0; i < 16; ++i)
-            if (!finite_model_float(ld32(address + 4 * i))) return false;
+            if (!finite_model_float(ld32(address + 4 * i))) return Decision::unavailable;
     for (unsigned i = 0; i < 32; ++i)
-        if (!finite_model_float(ld32(object + 144 + 4 * i))) return false;
+        if (!finite_model_float(ld32(object + 144 + 4 * i))) return Decision::unavailable;
     const auto far = ld32(0xc26870 + 456);
-    if (!finite_model_float(far) || (far & 0x80000000u) || !(far & 0x7fffffff)) return false;
+    if (!finite_model_float(far) || (far & 0x80000000u) || !(far & 0x7fffffff)) return Decision::unavailable;
     std::array<std::int32_t,4> minimum{}, maximum{};
     bool before_far = false;
     for (unsigned i = 0; i < 8; ++i) {
         const auto vertex = local + 16 * i;
         const auto x = ld32(vertex), y = ld32(vertex + 4), w = ld32(vertex + 12);
-        if (x > 65535 || y > 65535 || !w || (w & 0x80000000u)) return false;
+        if (x > 65535 || y > 65535 || !w || (w & 0x80000000u)) return Decision::unavailable;
         before_far |= fp::key(fp::cvt_s_w(w)) <= fp::key(far);
         for (unsigned lane = 0; lane < 4; ++lane) {
             const auto value = std::bit_cast<std::int32_t>(ld32(vertex + 4 * lane));
@@ -784,7 +796,7 @@ bool model_in_wide_fringe(const Cpu &c, unsigned object, unsigned continuation) 
         }
     }
     if (!before_far || std::memcmp(PS2_RAM + local + 128, minimum.data(), 16) ||
-        std::memcmp(PS2_RAM + local + 144, maximum.data(), 16)) return false;
+        std::memcmp(PS2_RAM + local + 144, maximum.data(), 16)) return Decision::unavailable;
     const auto intersects = [](std::int64_t lo, std::int64_t hi, std::int64_t first, std::int64_t last) {
         if (lo < first) return first < hi;
         if (last < hi) return lo < last;
@@ -792,8 +804,8 @@ bool model_in_wide_fringe(const Cpu &c, unsigned object, unsigned continuation) 
     };
     const unsigned axes = unsigned(intersects(minimum[0],maximum[0],viewport[0],viewport[4])) +
                           unsigned(intersects(minimum[1],maximum[1],viewport[1],viewport[5]));
-    return axes == c.r[11].d[0] &&
-        scene_cull::overlaps(minimum[0],maximum[0],minimum[1],maximum[1]);
+    if (axes != c.r[11].d[0]) return Decision::unavailable;
+    return at1_scene_visibility::Bounds{minimum[0],maximum[0],minimum[1],maximum[1]}.early_decision();
 }
 
 bool model_packet_capacity(unsigned object, unsigned list, unsigned count, unsigned sp,
@@ -807,22 +819,27 @@ constexpr unsigned sorted_parent_return = 0x150084;
 } // namespace
 
 bool Patch::native_model_visible(const Cpu &c, std::uint32_t continuation) noexcept {
-    if (!compose_ui() || continuation != 0x14fcec || !completed_model_reject(c,continuation))
-        return false;
+    const bool source_visible=c.r[2].d[0]==0;
+    if (!compose_ui() || continuation != 0x14fcec || !completed_model_projection(c,continuation))
+        return source_visible;
     const auto sp = c.r[29].w[0], object = c.r[16].w[0];
-    if (sp < 0x100000 + 208 || (sp & 15) || sp > kRamSize - 16) return false;
+    if (sp < 0x100000 + 208 || (sp & 15) || sp > kRamSize - 16) return source_visible;
     const auto list = c.r[17].w[0], count = c.r[18].w[0];
     const auto index = ld32(sp), parent = ld32(sp + 8);
     if (!count || count > 4096 || index >= count || list < 0x100000 ||
         (list & 3) || list > kRamSize - 4 * count || ld32(list + 4 * index) != object ||
-        (parent != 0x14ff18 && parent != 0x150018)) return false;
+        (parent != 0x14ff18 && parent != 0x150018)) return source_visible;
     if (!model_ready(object, parent == 0x14ff18 ? 5u : 0u) ||
         !match_model_source(0x14fccc,0x60,0x826fe48a) ||
-        !match_model_source(0x14fe1c,0x29c,0x1d83ab9c) ||
-        !model_in_wide_fringe(c,object,continuation) ||
-        !model_packet_capacity(object,list,count,sp)) return false;
-    ++frame_scene_;
-    return true;
+        !match_model_source(0x14fe1c,0x29c,0x1d83ab9c)) return source_visible;
+    const auto aperture=model_aperture(c,object,continuation);
+    const bool visible=!at1_scene_visibility::reject(aperture,!source_visible);
+    if (visible==source_visible) return visible;
+    // The full bounded render graph is necessary only to alter the original
+    // decision; unknown callbacks and unsafe allocators retain that decision.
+    if (!model_packet_capacity(object,list,count,sp)) return source_visible;
+    if (visible) ++frame_scene_;
+    return visible;
 }
 
 void Patch::begin_sorted_models(const Cpu &c) noexcept {
@@ -854,7 +871,7 @@ void Patch::observe_sorted_model(const Cpu &c) noexcept {
     const auto slot = sorted_models_.list + 4 * index;
     const auto object = ld32(slot);
     if (c.r[16].w[0] != slot || !model_ready(object,3) ||
-        !model_in_wide_fringe(c,object,0x150194)) return;
+        model_aperture(c,object,0x150194)!=at1_scene_visibility::Decision::visible) return;
 
     // Evaluate the W lane of the original sort transform with the same
     // PS2 arithmetic as the VU helpers, preserving registers and object data.

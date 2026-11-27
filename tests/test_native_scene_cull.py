@@ -27,6 +27,21 @@ int main() {
     static_assert(!visibility::horizontal(origin-1800,origin-1707));
     static_assert(visibility::horizontal(right+1706,right+1800));
     static_assert(!visibility::horizontal(right+1707,right+1800));
+    constexpr auto y0=visibility::source_origin_y16;
+    constexpr visibility::Bounds core{origin,origin+32,y0,y0+32};
+    constexpr visibility::Bounds fringe{origin-3000,origin-2800,y0,y0+32};
+    constexpr visibility::Bounds outside{origin-3600,origin-3200,y0,y0+32};
+    constexpr visibility::Bounds inverted{origin+1,origin,y0,y0+32};
+    static_assert(core.visible() && core.early_decision()==visibility::Decision::visible);
+    static_assert(!fringe.visible() && fringe.early_decision()==visibility::Decision::visible);
+    static_assert(outside.early_decision()==visibility::Decision::outside);
+    static_assert(inverted.early_decision()==visibility::Decision::unavailable);
+    for (bool source_reject:{false,true}) {
+        assert(!visibility::reject(core.early_decision(),source_reject));
+        assert(!visibility::reject(fringe.early_decision(),source_reject));
+        assert(visibility::reject(outside.early_decision(),source_reject));
+        assert(visibility::reject(inverted.early_decision(),source_reject)==source_reject);
+    }
     std::int32_t charged = 123;
     const auto cap = cull::clip_replay_cycle_limit;
     for (std::int32_t initial : {-7,0,1,29,30,31,1000}) {
