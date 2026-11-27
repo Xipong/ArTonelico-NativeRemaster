@@ -127,10 +127,11 @@ def painter_sources(obj):
                       + function(gs,'std::uint32_t bits_per_pixel(') + function(gs,'void swizzle_tables(')
                       + function(gs,'std::uint32_t address32(') + function(gs,'void mip_levels(') + '}\n')
     shaders = obj/'shaders.cpp'
-    symbols = [('kHwShader','hwdraw.wgsl'), ('kGsShader','gs.wgsl'), ('kBlitShader','blit.wgsl'), ('kWindowUiShader','window_ui.wgsl')]
+    symbols = [('kHwShader','hwdraw.wgsl'), ('kSourceMemoryShader','source_memory.wgsl'),
+               ('kBlitShader','blit.wgsl'), ('kWindowUiShader','window_ui.wgsl')]
     shaders.write_text('\n'.join(f'extern const char {sym}[]=R"PCSCENE({(G/name).read_text()})PCSCENE";' for sym,name in symbols))
     sources = [ROOT/'tests/pc_scene_wgpu.cpp', bounds, shaders, memory]
-    sources += [G/(name+'.cpp') for name in ('hwdraw','hwstat','tiles','at1_hd_textures')]
+    sources += [G/(name+'.cpp') for name in ('hwdraw','hwstat','at1_hd_textures')]
     return sources
 
 

@@ -7,6 +7,18 @@
 #include "../upstream/runtime/runtime/src/gs/gpu/model_picture_evidence.hpp"
 #endif
 
+#ifdef AT1_NATIVE_MODEL_SHADOW
+namespace { WGPUBindGroupLayout decline_seal_layout{}; }
+extern "C" WGPUBindGroup __real_wgpuDeviceCreateBindGroup(WGPUDevice,const WGPUBindGroupDescriptor *);
+extern "C" WGPUBindGroup __wrap_wgpuDeviceCreateBindGroup(WGPUDevice device,const WGPUBindGroupDescriptor *desc) {
+    if (desc && decline_seal_layout && desc->layout==decline_seal_layout) {
+        decline_seal_layout=nullptr;
+        return nullptr; // first attempt binds the native texture; let the subsequent packed seal run
+    }
+    return __real_wgpuDeviceCreateBindGroup(device,desc);
+}
+#endif
+
 namespace ps2::gs::gpu {
 namespace {
 constexpr unsigned texbp=0x1000, palbp=0x2c50, bg_rgb=0x603040, front_rgb=0x2797d7, tail_rgb=0x7d3282;
@@ -153,10 +165,11 @@ void author_suffix_regression() {
         hw::reset_model_motion();
         need(bank && hw::stage_model_motion(stamp,witness,100,model),"stage a model witness on the live bank");
         hw::seal_model_motion(stamp,token); // the same boundary used by kPresent, before source selection
-        g_midpoint_repeat_enabled=!texture; // the renderer's existing packed-control path
+        if (!texture) decline_seal_layout=g_blit_layout;
         bool wide=true;
         std::uint32_t blit[8]{};
         g_picture.pc_scene=seal_pc_scene({0,10,1,0,0,w,h,false,{}},native_video::fit(1280,720,true),blit,token,true,wide);
+        need(!decline_seal_layout,"packed seal control did not exercise the texture admission boundary");
         need(g_picture.pc_scene && g_picture.texture_scene==texture && bool(blit[7]&kBlitTexture)==texture,
              "wrong seal route for model and authored receipts");
         const auto &interval=g_picture.model_interval;
@@ -168,7 +181,7 @@ void author_suffix_regression() {
         submit();
         auto suffix=std::exchange(g_picture.author_suffix,{});
         g_picture={};
-        g_midpoint_repeat_enabled=false;
+
         need(suffix.picture==token&&suffix.bank==bank&&suffix.layout==layout,
              "wrong source token, bank or layout");
         need(!hw::take_scene_authored_suffix(token,layout).count,"receipt was consumed twice");
@@ -216,25 +229,38 @@ void wide_clear_scanout() {
     const auto draw=[](unsigned bank,unsigned pixel,unsigned columns=640) {
         apron_solid(apron_state(bank),0,0,columns,448,0,pixel,true); flush_all();
     };
-    const auto read=[&](unsigned bp,unsigned token,unsigned pixel) {
+    const auto capture=[&](unsigned bp,unsigned token) {
         const auto scene=hw::scene_picture(source(bp,token),true,true);
-        need(scene.width==w && scene.height==h && !scene.sprites && !scene.triangles && scene.audit_bank,
-             "a fully initialized wide clear fell back to GS");
+        need(scene.width==w && scene.height==h && scene.audit_bank,"wide source not published");
         auto buffer=make_buffer(std::uint64_t(pitch)*h,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
         hw::scene_position(static_cast<unsigned>(g_commands.size()));
         hw::scene_seal(buffer,pitch); submit();
         std::vector<unsigned> pixels(std::size_t(pitch/4)*h);
         need(read_replay_buffer(buffer,pixels.size()*4,pixels.data()),"native clear readback");
         wgpuBufferRelease(buffer);
+        return pixels;
+    };
+    const auto read=[&](unsigned bp,unsigned token,unsigned pixel) {
+        const auto pixels=capture(bp,token);
         for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x)
             need((pixels[y*pitch/4+x]&0xffffffu)==pixel,"wide clear used stale color or missed an outer column");
     };
-    reset(); draw(0,front_rgb,639);
-    need(!hw::scene_picture(source(0,1),true).width,"partial clear selected a native source"); submit();
+    const auto at=[](unsigned x,unsigned y) {
+        return std::size_t(y*h/448)*pitch/4+std::size_t((.75*x+80)*w/640);
+    };
+    std::vector<std::uint8_t> seed(640*448*3);
+    for (unsigned i=0;i<seed.size();++i) seed[i]=bg_rgb>>((i%3)*8);
+    reset(); apron_upload(0,10,PSMCT24,640,448,seed.data(),seed.size()); flush_all(); submit();
+    draw(0,front_rgb,608);
+    const auto partial=capture(0,1);
+    need((partial[at(120,90)]&0xffffffu)==front_rgb && (partial[at(624,90)]&0xffffffu)==bg_rgb,
+         "partial first writer dropped the untouched imported color");
 
     reset(); draw(0,front_rgb);
-    need(!hw::scene_picture(source(0,2),false).width,"unknown source admitted based on the clear alone");
-    need(!hw::scene_picture(source(0,3,true),true).width,"film source admitted based on the clear alone");
+    auto outside=source(0,2); outside.dbx=1; --outside.width;
+    need(!hw::scene_picture(outside,true).width,"cropped source selected a whole native image");
+    auto overlay=source(0,3); overlay.overlay=true;
+    need(!hw::scene_picture(overlay,true).width,"overlay source selected a single native image");
     read(0,4,front_rgb);
 
     reset(); draw(0,tail_rgb); draw(0x8c,bg_rgb);
@@ -249,9 +275,13 @@ void wide_clear_scanout() {
     hw::scene_extent(w,h,640,448,true);
     read(0x1180,6,bg_rgb); // bank B was built before the scanout handed off
     hw::scene_extent(w,h,640,448,true);
-    hw::scene_writer(0,8192,1);
-    need(!hw::scene_picture(source(0,7),true).width,"physical GS write did not revoke the previous clear");
-    std::cout<<"Wide clear: partial, unknown and film sources refused; both banks and wide edges verified\n";
+    std::array<std::uint8_t,3*16*16> edit;
+    for (unsigned i=0;i<edit.size();++i) edit[i]=front_rgb>>((i%3)*8);
+    apron_upload(0,10,PSMCT24,16,16,edit.data(),edit.size()); flush_all();
+    const auto imported=capture(0,7);
+    need((imported[at(8,8)]&0xffffffu)==front_rgb && (imported[at(32,8)]&0xffffffu)==tail_rgb,
+         "physical CT24 upload did not update the retained native bank exactly");
+    std::cout<<"Wide clear: partial import and retained upload pixels; cropped/overlay selection refused; wide edges exact\n";
 }
 
 void retained_bank_writes() {
@@ -314,28 +344,28 @@ void retained_bank_writes() {
 void depth_reseed_keeps_rgb() {
     constexpr unsigned w=1280,h=720;
     const auto target=apron_state(0);
-    constexpr unsigned zpage=0x2300u*256;
-    for(bool reseed:{false,true}) {
+    for(bool authored_depth:{false,true}) {
         hw::scene_reset();hw::scene_extent(w,h,640,448,true);
         apron_solid(target,0,0,640,448,0,bg_rgb,true);
         apron_solid(target,16,16,32,32,1000,front_rgb);
         flush_all();
         const auto before=hw::scene_attachment();
         need(before.generation,"depth reseed needs an initial full clear");
-        // Exercise the real invalidation boundary (actual packed upload
-        // order is tested separately). An unknown Z update cannot change RGB.
-        hw::scene_writer(zpage,zpage+8192,0x3a);
-        need(!hw::scene_attachment().generation,"old depth proof survived a foreign write");
-        if(reseed) {
+        if(authored_depth) {
             auto masked=target;
             masked.ctx[0].frame|=0xffffffull<<32;
             apron_solid(masked,0,0,640,448,1500,tail_rgb,true);
-            flush_all();
-            need(hw::scene_attachment().generation==before.generation,"complete depth-only seed lost RGB owner");
-            apron_solid(target,64,64,32,32,1000,tail_rgb); // rejects
-            apron_solid(target,128,64,32,32,2000,tail_rgb); // passes
-            flush_all();
+        } else {
+            // Exercise the actual native import, not a made-up page update
+            // with no uploaded source values.
+            std::vector<std::uint16_t> z(640*448,1500);
+            apron_upload(0x2300,10,PSMZ16S,640,448,z.data(),z.size()*sizeof(z[0]));
         }
+        flush_all();
+        need(hw::scene_attachment().generation==before.generation,"depth-only write lost the RGB owner");
+        apron_solid(target,64,64,32,32,1000,tail_rgb); // rejects
+        apron_solid(target,128,64,32,32,2000,tail_rgb); // passes
+        flush_all();
         const auto attachment=hw::scene_attachment();
         const auto pic=hw::scene_picture({0,10,1,0,0,640,448,0,false,false,43422,false,true,true},true,true);
         need(pic.width==w && pic.height==h,"depth-only write dropped valid RGB");
@@ -347,15 +377,15 @@ void depth_reseed_keeps_rgb() {
         const auto at=[](unsigned x,unsigned y){return unsigned(y*h/448.f)*w+unsigned(160+1.5f*x);};
         need((color[at(32,32)]&0xffffffu)==front_rgb,"depth-only seed changed previous RGB");
         need((color[at(80,80)]&0xffffffu)==bg_rgb,"depth test read unowned or stale Z");
-        need((color[at(144,80)]&0xffffffu)==(reseed?tail_rgb:bg_rgb),"later color draw did not read reseeded depth");
-        if(reseed) {
+        need((color[at(144,80)]&0xffffffu)==tail_rgb,"later color draw did not read reseeded depth");
+        if(authored_depth) {
             ApronDepthProbe probe;
             const auto depth=probe.read(attachment.depth,w,h);
             need(depth[10]==std::bit_cast<unsigned>(1500.f/16777216.f) &&
                  depth[w-11]==depth[10],"depth-only seed did not initialize both side apertures");
         }
     }
-    std::cout<<"Depth-only writes: keep RGB, revoke/reseed the exact Z plane\n";
+    std::cout<<"Depth-only native draws and source DMA preserve RGB and update exact Z/Near-Far occlusion\n";
 }
 
 void center_clip_regression() {
@@ -386,7 +416,7 @@ void center_clip_regression() {
         capture(1);
         const auto &b=g_batch;
         auto *candidate=setups.data()+kSetupWords;
-        if (unrepresentable) candidate[4]=1; // GS can write a sub-byte FBMSK, hardware painter cannot.
+        if (unrepresentable) candidate[4]=2; // preserve a red bit set in tail_rgb but clear in bg_rgb
         if (empty) candidate[width_clipped?10:11]=(1023u<<16)|900u;
         if (both_clipped) setups[11]=(1023u<<16)|900u;
         const auto mask_no_write=[](std::uint32_t *s,unsigned kind) {
@@ -402,17 +432,21 @@ void center_clip_regression() {
             if (mipmapped || bad_table) mask_no_write(setups.data(),no_write);
         }
         hw::scene_position(static_cast<unsigned>(g_commands.size()));
-        hw::scene_batch({prims.data(),2,setups.data(),2,b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,b.zte,b.zwrite,
-                         100,100,b.maxx,b.maxy,nullptr,0,1,false,{},true},mipmapped,bad_table?0u:~0u);
+        const bool malformed_writer=bad_table && !no_write;
+        bool rejected=false;
+        try {
+            hw::scene_batch({prims.data(),2,setups.data(),2,b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,b.zte,b.zwrite,
+                             100,100,b.maxx,b.maxy,nullptr,0,1,false,{},true},mipmapped,bad_table?0u:~0u);
+        } catch (const std::runtime_error &error) {
+            if (!malformed_writer || std::string_view(error.what()).find("replacement table bounds")==std::string_view::npos) throw;
+            rejected=true;
+        }
         reset_batch(); // this consumer fixture does not also execute the packed GS commands
+        need(rejected==malformed_writer,"malformed active replacement was not refused");
         const auto attachment=hw::scene_attachment();
         const auto picture=hw::scene_picture({0,10,1,0,0,640,448,0,false,false,token,false,true,true},true,true);
-        if (!no_write && ((unrepresentable && !empty) || ((mipmapped || bad_table) && !both_clipped))) {
-            const std::string_view why=bad_table ? "replacement table bounds" : mipmapped ? "mipmaps" : "partial frame mask";
-            if (picture.width || std::string_view(picture.reason)!=why)
-                std::cerr<<"visible unsupported: "<<picture.width<<'x'<<picture.height<<" "<<picture.reason<<'\n';
-            need(!picture.width&&std::string_view(picture.reason)==why,
-                 "visible unsupported writer must still refuse the incomplete native source");
+        if (rejected) {
+            need(!picture.width,"malformed replacement published a scene");
             return {};
         }
         need(picture.width==w&&picture.height==h,"invisible draw revoked a valid native source");
@@ -423,6 +457,10 @@ void center_clip_regression() {
         need(read_replay_buffer(output,color.size()*4,color.data()),"center native scene readback");
         const auto x=unsigned((0.75f*115.f+80.f)*w/640.f),y=unsigned(115.f*h/448.f);
         need((color[y*pitch/4+x]&0xffffffu)==(both_clipped || (no_write && (mipmapped || bad_table))?bg_rgb:tail_rgb),"preceding draw coverage changed");
+        const auto probe_x=unsigned((0.75f*235.f+80.f)*w/640.f),probe_y=unsigned(195.f*h/448.f);
+        const auto written=(tail_rgb&~2u)|(bg_rgb&2u);
+        need((color[probe_y*pitch/4+probe_x]&0xffffffu)==(empty || no_write ? bg_rgb : unrepresentable ? written : tail_rgb),
+             "candidate draw did not apply exact partial mask, clipping or attachment test");
         wgpuBufferRelease(output);
         ApronDepthProbe probe;
         const auto depth=probe.read(attachment.depth,w,h);
@@ -436,14 +474,14 @@ void center_clip_regression() {
     const auto no_draw=draw(false,true,false,false,true);
     need(draw(false,true,false,true,true)==no_draw,"invisible mipmapped batch revoked native scene");
     draw(false,false,false,true);
-    need(draw(false,true,false,false,true,true)==no_draw,"invisible unaddressable replacement revoked native scene");
+    draw(false,true,false,false,true,true); // invalid replacement metadata on active writers must fail closed
     draw(false,false,false,false,false,true);
     for (unsigned rule=1; rule<=6; ++rule) {
         need(draw(true,false,false,false,false,false,rule)==control,"provably dead writer changed native color/depth");
         need(draw(false,false,false,true,false,false,rule)==no_draw,"no-op mip batch fell back to GS");
         need(draw(false,false,false,false,false,true,rule)==no_draw,"no-op invalid table fell back to GS");
     }
-    std::cout<<"Central native scene: fully clipped unknown material leaves all color/depth intact; visible material still refuses\n";
+    std::cout<<"Central native scene: exact partial mask, clipped and dead writers; malformed active descriptors refused\n";
 }
 
 void triangle_alpha_edge() {
@@ -677,8 +715,7 @@ void triangle_depth_layers() {
 int field_regression(std::string_view test) {
     build_tables(); need(init(Mode::primary)&&g_scale==1,"offscreen GPU");
     need(wgpuGetVersion()==0x1d000101,"pinned WGPU");
-    hw::Context ctx{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kGsShader};
-    need(hw::scene_init(ctx),"production scene pipelines"); g_pc_scene=true;
+    need(g_pc_scene,"production headless scene pipelines");
     if (test=="depth-layers") { triangle_depth_layers(); projected_field_strips(); static_material_at_native_edge(); return 0; }
     if (test=="alpha-edge") { triangle_alpha_edge(); return 0; }
     if (test=="center-clip") { center_clip_regression(); wide_clear_scanout(); retained_bank_writes(); depth_reseed_keeps_rgb(); return 0; }

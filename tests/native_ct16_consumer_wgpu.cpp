@@ -1,6 +1,7 @@
 // Ordered offscreen handoff to the production scene painter. The fixture
 // owns packed producer bytes; legacy VRAM deliberately holds another color.
 #include "gs/gpu/gpu.cpp"
+#include "gs/gpu/bounded_readback.hpp"
 #include "at1/effect_author.hpp"
 #include <iostream>
 #include <stdexcept>
@@ -31,6 +32,12 @@ constexpr unsigned bg=0x302010, compat=0xe01898;
 constexpr unsigned alpha0=27, alpha1=133, alpha_ref=62;
 using Sprite=std::array<Vertex,2>;
 void need(bool ok,const char *why) { if (!ok) throw std::runtime_error(why); }
+bool read_replay_buffer(WGPUBuffer source,std::uint64_t bytes,void *out) {
+    return source && g_readback && bounded_readback::copy(wgpuBufferGetSize(source),wgpuBufferGetSize(g_readback),bytes,out,
+        [&](std::uint64_t offset,std::uint64_t count,void *destination) {
+            return read_back(source,count,destination,offset);
+        });
+}
 
 struct Quad {
     double x,y,w,h,u,v,du,dv;
@@ -162,8 +169,7 @@ bool covers(const Quad &q,double x,double y) {
 
 int cold_states() {
     build_tables(); need(init(Mode::primary),"headless initialization");
-    hw::Context ctx{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kGsShader};
-    need(hw::scene_init(ctx),"scene init");
+    need(g_pc_scene,"production headless scene init");
     hw::scene_extent(pw,ph,width,height);
     auto clear=state(0,PSMCT24);
     clear.ctx[0].zbuf=0x01000080u; // Z24, disjoint base 0x1000
@@ -212,8 +218,7 @@ int cold_states() {
 int authored_batch() {
     namespace author=::at1::effect_author;
     build_tables(); need(init(Mode::primary),"headless initialization");
-    hw::Context ctx{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kGsShader};
-    need(hw::scene_init(ctx) && hw::authored_scene_init(g_device,g_queue),"authored scene init");
+    need(g_pc_scene,"production headless authored scene init");
     hw::scene_extent(pw,ph,width,height);
     auto seed=state(0,PSMCT24);
     seed.ctx[0].zbuf=0x01000080u;
@@ -281,8 +286,7 @@ int authored_batch() {
 int authored_capacity(unsigned limit) {
     namespace author=::at1::effect_author;
     build_tables(); need(init(Mode::primary),"headless initialization");
-    hw::Context ctx{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kGsShader};
-    need(hw::scene_init(ctx) && hw::authored_scene_init(g_device,g_queue),"authored scene init");
+    need(g_pc_scene,"production headless authored scene init");
     const auto submits=queue_submits;
     auto seed=state(0,PSMCT24);
     seed.ctx[0].zbuf=0x01000080u; seed.ctx[0].test=0x30000;
@@ -399,10 +403,9 @@ int run() {
     auto cpu=state(source,PSMCT16);
     auto sprite=make_sprite({0,0,tw,th,0,0,0,0},compat);
     ++g_setup_generation; draw(cpu,sprite.data(),2);
-    flush_all(); submit(); need(wait_gpu(),"compatibility source");
+    flush_all(); submit(); need(wgpuDevicePoll(g_device,true,nullptr),"compatibility source completion");
 
-    hw::Context ctx{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kGsShader};
-    need(hw::scene_init(ctx),"scene init");
+    need(g_pc_scene,"production headless scene init");
     hw::scene_extent(pw,ph,width,height);
     queue_batch({0,0,width,height,0,0,0,0},0,bg,{},false);
     auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;

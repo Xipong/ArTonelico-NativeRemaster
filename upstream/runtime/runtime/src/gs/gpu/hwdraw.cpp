@@ -1313,6 +1313,33 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
     static std::uint64_t ids = 0;
     g->w = w, g->h = h, g->id = ++ids;
     g->logical_w = logical_w; g->logical_h = logical_h; g->scale = c.scale;
+    // The pool contains only generations whose commands were encoded and
+    // handed off. Even then, a detached plane may still supply source imports
+    // or texture aliases through the bridge (including after a readback).
+    // Transfer only unleased backing storage; all picture IDs, cached groups,
+    // attachment layout and author history belong to the old generation.
+    std::optional<std::vector<native_memory::NativePlane>> sources;
+    for (auto &entry : LV.recycled) {
+        if (!entry || !entry->sealed_color.expired() || entry->w != w || entry->h != h ||
+            entry->logical_w != logical_w || entry->logical_h != logical_h || entry->scale != c.scale) continue;
+        if (!sources) sources = native_memory_bridge.sources();
+        if (std::any_of(sources->begin(), sources->end(), [&](const auto &source) {
+            return source.color_view == entry->color_view;
+        })) continue;
+        auto spare = std::move(entry);
+        g->color = std::exchange(spare->color, nullptr);
+        g->color_view = std::exchange(spare->color_view, nullptr);
+        g->view_buf = std::exchange(spare->view_buf, nullptr);
+        if (depth && spare->depth_owner && spare->depth_owner.use_count() == 1 &&
+            std::none_of(sources->begin(), sources->end(), [&](const auto &source) {
+                return source.depth_view == spare->depth_owner->integer_view;
+            })) {
+            g->depth_owner = std::move(spare->depth_owner);
+            g->depth = g->depth_owner->texture;
+            g->depth_view = g->depth_owner->view;
+        }
+        break;
+    }
     WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
     td.dimension = WGPUTextureDimension_2D;
     td.size = {static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h), 1};
@@ -1322,12 +1349,21 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
     td.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_StorageBinding | WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopySrc;
     if (logical_w) td.usage |= WGPUTextureUsage_CopyDst;
     const auto create = [&] {
-        g->color = memlog::new_texture(c.device, &td);
-        if (g->color) g->color_view = wgpuTextureCreateView(g->color, nullptr);
+        if (!g->color) {
+            g->color = memlog::new_texture(c.device, &td);
+            if (g->color) g->color_view = wgpuTextureCreateView(g->color, nullptr);
+        }
         if (!g->color_view) return false;
-        if (depth) make_depth(*g);
+        if (depth && !g->depth_owner) make_depth(*g);
         if (depth && (!g->depth || !g->depth_view)) return false;
-        g->view_buf = make_buffer(c, 16, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+        if (!g->view_buf) {
+            g->view_buf = make_buffer(c, 16, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+            if (g->view_buf) {
+                const float wh[4] = {static_cast<float>(logical_w ? logical_w : w), static_cast<float>(logical_h ? logical_h : h),
+                                     logical_w ? static_cast<float>(h) : 0.0f, logical_w ? static_cast<float>(c.scale * c.scale) : 0.0f};
+                wgpuQueueWriteBuffer(c.queue, g->view_buf, 0, wh, sizeof wh);
+            }
+        }
         return g->view_buf != nullptr;
     };
     if (optional_color) {
@@ -1335,9 +1371,6 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
         const bool ready = create();
         if (!errors.finish() || !ready) return {};
     } else if (!create()) return {};
-    const float wh[4] = {static_cast<float>(logical_w ? logical_w : w), static_cast<float>(logical_h ? logical_h : h),
-                         logical_w ? static_cast<float>(h) : 0.0f, logical_w ? static_cast<float>(c.scale * c.scale) : 0.0f};
-    wgpuQueueWriteBuffer(c.queue, g->view_buf, 0, wh, sizeof wh);
     return g;
 }
 
@@ -1352,15 +1385,7 @@ Gen *writable_scene(Gen *old, bool discard_color = false) try {
     if (!owner) return nullptr;
     LV.retired.reserve(LV.retired.size()+1);
     if (!discard_color) LV.ops.reserve(LV.ops.size()+1);
-    std::unique_ptr<Gen> next;
-    for (auto &spare : LV.recycled) {
-        if (spare && spare->sealed_color.expired() && spare->w==old->w && spare->h==old->h &&
-            spare->logical_w==old->logical_w && spare->logical_h==old->logical_h && spare->scale==old->scale) {
-            next = std::move(spare);
-            break;
-        }
-    }
-    if (!next) next = make_gen(old->w,old->h,old->logical_w,old->logical_h,false,true);
+    auto next = make_gen(old->w,old->h,old->logical_w,old->logical_h,false,true);
     if (!next || !next->color || !next->color_view || !next->view_buf) return nullptr;
     // Source presentation never samples depth. Sharing this still-working
     // plane preserves partial writes without another full-frame transfer.
