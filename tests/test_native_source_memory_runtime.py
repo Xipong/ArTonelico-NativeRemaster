@@ -84,7 +84,9 @@ def native_runtime(tmp_path_factory):
 @pytest.mark.parametrize('scale', (1, 2))
 @pytest.mark.parametrize('case', ('sync', 'async', 'authored-sync', 'authored-async',
                                  'upload-copy', 'native-copy-upload', 'restore', 'bridge-plane-order',
-                                 'wide-after-offscreen', 'classic-after-offscreen', 'binding-reuse'))
+                                 'wide-after-offscreen', 'classic-after-offscreen',
+                                 'wide-textured-after-offscreen', 'classic-textured-after-offscreen',
+                                 'binding-reuse'))
 def test_public_source_memory(native_runtime, tmp_path, scale, case):
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)

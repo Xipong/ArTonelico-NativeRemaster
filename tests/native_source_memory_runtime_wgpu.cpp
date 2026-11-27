@@ -165,15 +165,25 @@ void sprite(U color, U psm = PSMCT32, U fbmsk = 0, bool open_depth = false) {
 }
 
 
-void side_after_offscreen(bool wide) {
+void upload(U address, U color, U width);
+
+void side_after_offscreen(bool wide, bool textured=false) {
     constexpr U display_w=640, display_h=448, other_page=420;
     constexpr U background=0xff180c04, marker_l=0xff887f19, marker_r=0xff427ce1;
+    constexpr U tex_left=421, tex_right=422;
     const U physical_h=wide?360:480;
     native_scene_extent(display_w,physical_h,display_w,display_h,wide);
-    const auto primitive=[](U fbp,U bw,U width,U height,U kind,U rgba,auto points) {
+    if (textured) {
+        upload(tex_left*page,marker_l,2);
+        upload(tex_right*page,marker_r,2);
+    }
+    const auto primitive=[](U fbp,U bw,U width,U height,U kind,U rgba,auto points,U texture=0) {
         State s{};
-        s.prim=kind; s.prmodecont=s.colclamp=1;
+        s.prim=kind | (texture ? 0x110u : 0u); // TME | FST
+        s.prmodecont=s.colclamp=1;
         auto &c=s.ctx[0];
+        if (texture) c.tex0=texture*32u | (1ull<<14) | (1ull<<26) |
+            (1ull<<34) | (1ull<<35); // CT32, 2x1, RGBA DECAL
         c.frame=fbp | (std::uint64_t(bw)<<16);
         c.zbuf=1ull<<32;
         constexpr int origin_x=1728, origin_y=1824;
@@ -184,6 +194,7 @@ void side_after_offscreen(bool wide) {
             v[i].x=(origin_x+points[i][0])*16;
             v[i].y=(origin_y+points[i][1])*16;
             v[i].r=rgba; v[i].g=rgba>>8; v[i].b=rgba>>16; v[i].a=rgba>>24; v[i].q=1;
+            v[i].u=8;v[i].v=8;
         }
         ++g_setup_generation;
         draw(s,v.data(),points.size());
@@ -195,8 +206,10 @@ void side_after_offscreen(bool wide) {
     const auto narrow=hw::scene_picture({32*other_page,1,PSMCT32,0,0,64,32,0,false,false});
     need(narrow.width && narrow.height && narrow.width!=display_w,"offscreen draw did not switch the working chart");
 
-    primitive(0,10,640,448,3,marker_l,std::array{std::array{-96,40},std::array{-64,40},std::array{-96,72}});
-    primitive(0,10,640,448,6,marker_r,std::array{std::array{704,40},std::array{736,72}});
+    // The side markers must come from their native texture resources,
+    // not from vertex color or a late overlay after the scene is sealed.
+    primitive(0,10,640,448,3,textured?0xffffffffu:marker_l,std::array{std::array{-96,40},std::array{-64,40},std::array{-96,72}},textured?tex_left:0);
+    primitive(0,10,640,448,6,textured?0xffffffffu:marker_r,std::array{std::array{704,40},std::array{736,72}},textured?tex_right:0);
     flush();
     const auto picture=hw::scene_picture({0,10,PSMCT32,0,0,640,448,0,false,false});
     need(picture.width==display_w && picture.height==physical_h,"display owner unavailable");
@@ -406,6 +419,8 @@ int main(int argc, char **argv) {
         else if (name == "bridge-plane-order") fixture_bridge_plane_order();
         else if (name == "wide-after-offscreen") side_after_offscreen(true);
         else if (name == "classic-after-offscreen") side_after_offscreen(false);
+        else if (name == "wide-textured-after-offscreen") side_after_offscreen(true,true);
+        else if (name == "classic-textured-after-offscreen") side_after_offscreen(false,true);
         else need(false, "unknown case");
         wait_idle();
         std::printf("PASS %s\n", argv[1]);

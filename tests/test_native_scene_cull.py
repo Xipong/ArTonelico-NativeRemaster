@@ -117,3 +117,84 @@ int main() {
         '-o', str(binary),
     ], check=True, timeout=45)
     subprocess.run([str(binary)], check=True, timeout=5)
+
+
+def test_floor_camera_aperture_accepts_triangles_without_reading_a_fourth_vertex(tmp_path):
+    """The production floor camera gate treats supported 3/4-vertex fans alike."""
+    root = Path(__file__).resolve().parents[1]
+    path = root / 'upstream/runtime/runtime/src/at1_widescreen.cpp'
+    text = path.read_text()
+    assert text == (root / 'native/at1_widescreen.cpp').read_text()
+    helper = text[text.index('float clip_float('):text.index('// Check a vertex')]
+    proof = text[text.index('std::uint32_t Patch::scene_clip_aperture('):
+                 text.index('bool Patch::native_decor_quad_visible(')]
+    code = r'''
+#include <array>
+#include <bit>
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+constexpr unsigned kRamSize=0x140000;
+static std::uint8_t ram[kRamSize]{};
+auto *PS2_RAM=ram;
+struct Reg128 { union { std::uint64_t d[2]; std::uint32_t w[4]; }; };
+struct Cpu { Reg128 r[32]{}; };
+struct Patch {
+    bool wide=true;
+    unsigned frame_scene_{};
+    bool compose_ui() const { return wide; }
+    std::uint32_t scene_clip_aperture(const Cpu &) noexcept;
+};
+static bool g_watch_on=false, writer_ok=true;
+bool scene_writer_context(const Cpu &){ return writer_ok; }
+unsigned ld8(unsigned at){return ram[at];}
+unsigned ld32(unsigned at){unsigned v;std::memcpy(&v,ram+at,4);return v;}
+void ld128(unsigned at,Reg128 &v){std::memcpy(&v,ram+at,16);}
+void store(unsigned at,unsigned value){std::memcpy(ram+at,&value,4);}
+void vector(unsigned at,float x,float y,float z,float w) {
+    const std::array<float,4> v{x,y,z,w};std::memcpy(ram+at,v.data(),16);
+}
+''' + helper + proof + r'''
+int main(){
+    constexpr unsigned sp=0x100000, camera=0x110000, poly=0x120000;
+    Cpu c; Patch patch;
+    c.r[29].w[0]=sp;c.r[4].w[0]=camera;c.r[22].w[0]=poly;
+    c.r[30].d[0]=camera+1088;c.r[31].d[0]=0x15b7d4;
+    store(sp+832,camera+1024);store(sp+836,4);
+    const float half=0.3125f, length=std::hypot(1.f,half);
+    vector(camera+1088,1.f/length,0,half/length,0);
+    vector(camera+1104,-1.f/length,0,half/length,0);
+    vector(camera+1120,0,0,1,0);
+    const float v=224.f/1024, vlen=std::hypot(1.f,v);
+    vector(camera+1136,0,1.f/vlen,v/vlen,0);
+    for(unsigned i=0;i<3;++i) vector(sp+32+16*i,float(345+i),float(i),1024,1);
+    vector(sp+80,std::numeric_limits<float>::infinity(),0,0,1);
+    ram[poly+336]=3;
+    const auto triangle=patch.scene_clip_aperture(c);
+    assert(triangle==3 && patch.frame_scene_==1);
+    ram[poly+336]=4;
+    assert(patch.scene_clip_aperture(c)==0);
+    vector(sp+80,351,2,1024,1);
+    assert(patch.scene_clip_aperture(c)==triangle);
+    for(unsigned count:{0u,2u,5u,10u,255u}){
+        ram[poly+336]=count;assert(patch.scene_clip_aperture(c)==0);
+    }
+    ram[poly+336]=3;
+    patch.wide=false;assert(patch.scene_clip_aperture(c)==0);
+    patch.wide=true;
+    writer_ok=false;assert(patch.scene_clip_aperture(c)==0);
+    writer_ok=true;
+    g_watch_on=true;assert(patch.scene_clip_aperture(c)==0);
+    g_watch_on=false;
+    store(sp+836,5);assert(patch.scene_clip_aperture(c)==0);
+    assert(patch.frame_scene_==2);
+}
+'''
+    source = tmp_path / 'floor-aperture.cpp'
+    source.write_text(code)
+    binary = tmp_path / 'floor-aperture'
+    subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-Wall', '-Wextra',
+                    '-Werror', str(source), '-o', str(binary)], check=True, timeout=45)
+    subprocess.run([str(binary)], check=True, timeout=10)

@@ -228,7 +228,12 @@ std::uint32_t Patch::scene_clip_aperture(const Cpu &c) noexcept {
        camera<0x100000u || camera>kRamSize-1156u || (camera&15u) ||
        poly<0x100000u || poly>kRamSize-352u || (poly&15u) ||
        ld32(sp+832)!=camera+1024 || c.r[30].d[0]!=camera+1088 ||
-       ld32(sp+836)!=4 || ld8(poly+336)!=4 || !scene_writer_context(c)) return 0;
+       ld32(sp+836)!=4) return 0;
+    // The common source clipper visits the same four planes for triangles
+    // and quads. A triangle remains convex after each plane and grows by at
+    // most one vertex per cut, within the ten-vertex source workspace.
+    const unsigned vertices=ld8(poly+336);
+    if ((vertices!=3 && vertices!=4) || !scene_writer_context(c)) return 0;
     std::array<Reg128,8> planes;
     std::memcpy(planes.data(),PS2_RAM+camera+1024,sizeof(planes));
     if(std::memcmp(&planes[0],&planes[1],sizeof(Reg128))) return 0;
@@ -240,7 +245,7 @@ std::uint32_t Patch::scene_clip_aperture(const Cpu &c) noexcept {
     const auto &left=planes[4],&right=planes[5],&depth=planes[6],&bottom=planes[7];
     const auto lr=dot(left,right);
     if(!unit(left) || !unit(right) || !(lr>-.84 && lr<-.80)) return 0;
-    for(unsigned i=0;i<4;++i) {
+    for(unsigned i=0;i<vertices;++i) {
         Reg128 point;ld128(sp+32+16*i,point);
         if(!scene_position_finite(point)) return 0;
     }
