@@ -5177,6 +5177,81 @@ static live::Pg native_attachment_pages(const native_memory::Layout &l) {
 }
 
 
+namespace {
+// Diagnostic only. Aggregate effective scene setups, not individual pixels,
+// packet payloads, UVs or vertex coordinates. Rect bytes are attributable
+// before unioning disjoint copy boxes; at1-tail retains physical copy totals.
+struct SnapshotCensus {
+    struct Key {
+        unsigned fbp, fbw, fpsm, zbp, zpsm, zmask, fbmask, flags, modes, aref, fix;
+        unsigned tbp, tbw, tpsm, texture, source, state, flat, span_x, span_y, planes;
+        auto operator<=>(const Key &) const = default;
+    };
+    struct Row {
+        unsigned count{}, z_min=~0u, z_max{}, width{}, height{};
+        std::uint64_t rgb{}, depth{};
+    };
+    static constexpr std::size_t max_rows=512;
+    std::map<Key,Row> rows;
+    std::uint64_t frame{}, dropped{}, unpaired{}, rgb{}, depth{};
+
+    static bool enabled() {
+        static const bool on=[] {
+            const auto *v=std::getenv("AT1_RENDER_SNAPSHOT_CENSUS");
+            const auto &r=tail_trace::range();
+            return v && std::string_view(v)=="1" && r.first && r.last-r.first<8;
+        }();
+        return on;
+    }
+    static SnapshotCensus *for_frame(std::uint64_t frame) {
+        if (!tail_trace::includes(frame) || !enabled()) return nullptr;
+        static thread_local SnapshotCensus census;
+        if (census.frame!=frame) { census.finish(); census.frame=frame; }
+        return &census;
+    }
+    void add(const live::LOp &copy,const live::LOp &draw,const Run &run,const unsigned *s,
+             bool flat,unsigned planes,unsigned compare) {
+        const auto w=copy.rect[2],h=copy.rect[3];
+        const auto bytes=std::uint64_t(w)*h*4;
+        const auto color_bytes=planes&1u ? bytes : 0u, z_bytes=planes&2u ? bytes : 0u;
+        rgb+=color_bytes; depth+=z_bytes;
+        const unsigned source=(draw.src ? (draw.src_frozen ? 2u : 1u) : draw.native_effect.view ? 3u : 0u) |
+            (unsigned(run.look.scene_rgba8)<<2);
+        const unsigned state=run.look.mask | (unsigned(run.look.zwrite)<<4) | (unsigned(run.look.two_pass)<<5) |
+            (unsigned(run.look.sloped_depth)<<6) | (unsigned(run.look.native_compose)<<7) |
+            (run.snapshot_afail<<8) | (compare<<10) | (unsigned(draw.g->depth_owner->exact_float_view)<<12) |
+            (unsigned(draw.g->depth_owner->z16_range)<<13);
+        const Key key{s[1],s[2],s[3],s[5],s[6],s[23],s[4],s[0],s[7],s[8]&255u,s[9]&255u,
+            s[12],s[13],s[14],s[41],source,state,flat,unsigned(std::bit_width(w)),unsigned(std::bit_width(h)),planes};
+        auto at=rows.lower_bound(key);
+        if (at==rows.end() || at->first!=key) {
+            if (rows.size()>=max_rows) { ++dropped; return; }
+            // The observer may be refused under pressure without refusing a draw.
+            try { at=rows.emplace_hint(at,key,Row{}); } catch (const std::bad_alloc &) { ++dropped; return; }
+        }
+        auto &row=at->second;
+        ++row.count;
+        row.z_min=std::min(row.z_min,s[48]); row.z_max=std::max(row.z_max,s[48]);
+        row.width=std::max(row.width,w); row.height=std::max(row.height,h);
+        row.rgb+=color_bytes; row.depth+=z_bytes;
+    }
+    void finish() {
+        if (rows.empty() && !dropped && !unpaired) return;
+        const auto u64=[](auto v) { return static_cast<unsigned long long>(v); };
+        for (const auto &[k,r]:rows) std::fprintf(stderr,
+            "[at1-snapshot-census] frame=%llu target=%x/%u/%02x z=%x/%02x zmask=%08x fbmask=%08x "
+            "flags=%08x modes=%08x aref=%u fix=%u tex=%x/%u/%02x texmode=%x source=%x state=%x flat=%u "
+            "zorigin=%08x:%08x spanclass=%ux%u span=%ux%u planes=%u draws=%u rgb_rect_bytes=%llu z_rect_bytes=%llu\n",
+            u64(frame),k.fbp,k.fbw,k.fpsm,k.zbp,k.zpsm,k.zmask,k.fbmask,k.flags,k.modes,k.aref,k.fix,
+            k.tbp,k.tbw,k.tpsm,k.texture,k.source,k.state,k.flat,r.z_min,r.z_max,k.span_x,k.span_y,r.width,r.height,
+            k.planes,r.count,u64(r.rgb),u64(r.depth));
+        std::fprintf(stderr,"[at1-snapshot-census-summary] frame=%llu rows=%zu dropped=%llu unpaired=%llu "
+            "rgb_rect_bytes=%llu z_rect_bytes=%llu\n",u64(frame),rows.size(),u64(dropped),u64(unpaired),u64(rgb),u64(depth));
+        rows.clear(); dropped=unpaired=rgb=depth=0;
+    }
+};
+} // namespace
+
 WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, WGPUComputePassEncoder pass,
                                        WGPUBindGroup scene_data) {
     return scene_encode(enc,upto,pass,scene_data,nullptr);
@@ -5217,6 +5292,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
     std::uint32_t frozen_boundary=~0u;
     const auto trace_frame = tail_trace::source_frame;
     const bool trace_copies = tail_trace::includes(trace_frame);
+    auto *snapshot_census=trace_copies ? SnapshotCensus::for_frame(trace_frame) : nullptr;
     const auto trace_start = trace_copies ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     std::uint64_t copy_count[6]{}, copy_bytes[6]{};
     std::uint64_t binding_creates=0, binding_hits=0, render_passes=0, batched_ops=0, draw_calls=0, joined_runs=0;
@@ -5550,6 +5626,22 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                 const auto &copy=LV.ops[at];
                 return plane==1 ? copy.copy_color : copy.copy_exact_depth && z_compare[(at-begin)/2]==ZCompare::snapshot;
             };
+            if (snapshot_census && op.kind==LOp::Copy) for (unsigned i=0;i<count;++i) {
+                const auto at=begin+2*i;
+                const auto &copy=LV.ops[at];
+                const unsigned planes=unsigned(needed(at,1)) | (unsigned(needed(at,2))<<1);
+                if (at+1==LV.ops.size()) { ++snapshot_census->unpaired; continue; }
+                const auto &draw=LV.ops[at+1];
+                if (draw.kind!=LOp::Draw || draw.g!=copy.g || draw.after!=copy.after || draw.run_count!=1) {
+                    ++snapshot_census->unpaired; continue;
+                }
+                const auto &run=LV.runs[draw.run_first];
+                const auto *s=texture_setup(run).second;
+                const auto vertices=std::span(LV.vertices).subspan(run.first_vertex,run.vertices);
+                const bool flat=!vertices.empty() && std::ranges::all_of(vertices,
+                    [&](const auto &v) { return v.z==vertices.front().z; });
+                snapshot_census->add(copy,draw,run,s,flat,planes,unsigned(z_compare[i]));
+            }
             if (count>1) {
                 if (trace_copies) { ++snapshot_groups; snapshot_triangles+=count; }
                 snapshot_group_end=begin+2*count;
@@ -6012,6 +6104,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
         if (partial_z_passes)
             tail_trace::event("scene-masked-import-z",trace_frame,partial_z_passes,partial_z_pixels,trace_start,end);
     }
+    if (snapshot_census && upto==~0u) snapshot_census->finish();
     return cp;
 }
 
