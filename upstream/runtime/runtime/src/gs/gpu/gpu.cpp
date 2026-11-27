@@ -8361,9 +8361,9 @@ bool draw_authored_scene_for_target(const ::at1::effect_author::Group &group,std
     // it. Refuse an impossible target before splitting unrelated GS work.
     const auto &b=g_batch;
     const bool may_open=!b.prims.empty() && color==hw::SceneColorTarget{b.fbp,b.fbw,b.fpsm};
-    if (!may_open && !hw::scene_attachment_for_buffers(color,zbp,zpsm).generation) return false;
+    if (!may_open && !hw::scene_has_attachment_for_buffers(color,zbp,zpsm)) return false;
     if (!authored_scene_frontier()) return false;
-    const auto target=hw::scene_attachment_for_buffers(color,zbp,zpsm);
+    const auto target=hw::scene_resume_attachment_for_buffers(color,zbp,zpsm);
     return target.generation && hw::append_authored_scene(target,group);
 }
 

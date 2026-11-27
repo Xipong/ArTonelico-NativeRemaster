@@ -207,8 +207,11 @@ def test_retail_scene_polygon_side_clip(tmp_path):
 
 def test_wide_refusal_audit_keeps_ingress_and_target_distinct(tmp_path):
     hw = (RT / 'src/gs/gpu/hwdraw.cpp').read_text()
-    ingress = hw[hw.index('const bool same = SC.valid', hw.index('void scene_batch(')):
-                 hw.index('    Rect view, bounds;', hw.index('void scene_batch('))]
+    batch = hw[hw.index('void scene_batch('):hw.index('ScenePicture scene_picture(')]
+    ingress = batch[batch.index('    bool same = SC.valid'):batch.index('    Rect view, bounds;')]
+    owner = batch[batch.index('    if (b.wide_only && (!SC.widescreen || !same || !SC.gen))'):
+                  batch.index('    Look fringe_look;')]
+    ingress += owner
     reporter = hw[hw.index('void scene_audit_wide_refusal('):
                   hw.index('static std::array<std::uint32_t,5> fringe_target_of(')]
     source = tmp_path / 'wide-audit.cpp'
@@ -345,5 +348,108 @@ int main() {
                     '-fno-sanitize-recover=all',str(source),'-o',str(binary)],check=True,timeout=45)
     subprocess.run([str(binary)],check=True,timeout=5)
     body=hw[hw.index('void scene_batch('):hw.index('ScenePicture scene_picture(')]
-    assert body.index('!scene_batch_has_writer(b)') < body.index('const bool same = SC.valid')
+    assert body.index('!scene_batch_has_writer(b)') < body.index('bool same = SC.valid')
     assert body.index('ordinary && scene_no_attachment_write(s)') < body.index('Look l = classify(s, decodable_of(s))')
+
+
+def test_retained_bank_depth_authority(tmp_path):
+    """Compile the real native bank eligibility/depth publication policy."""
+    hw = (RT / 'src/gs/gpu/hwdraw.cpp').read_text()
+    depth = hw[hw.index('template<class Owner>\nbool same_depth_layout('):
+               hw.index('// Handles index the still-mutable scene recording')]
+    target = hw[hw.index('static live::DeferredScene *scene_retained_target('):
+                hw.index('static bool scene_resume_retained(')]
+    code = r'''
+#include <cassert>
+#include <cstdint>
+#include <array>
+#include <bitset>
+#include <memory>
+using Pg=std::bitset<512>;
+struct SceneColorTarget {
+    std::uint32_t bp,bw,psm;
+    bool operator==(const SceneColorTarget &) const=default;
+};
+namespace live {
+struct Gen {
+    int w=1280,h=720;
+    unsigned logical_w=640,logical_h=448,scale=1;
+    std::shared_ptr<int> depth_owner;
+    void *depth_view=reinterpret_cast<void *>(1);
+};
+struct DeferredScene {
+    std::unique_ptr<Gen> gen;
+    Pg color_pages,depth_pages;
+    bool depth=false,awaiting_source=false;
+    std::uint64_t boundary=0;
+    unsigned fbp=0,fbw=10,fpsm=1,zbp=0x2300,zpsm=0x3a;
+    bool owned() const { return boundary||awaiting_source; }
+} SD,SD2;
+struct Scene {
+    std::unique_ptr<Gen> gen;
+    Pg color_pages,depth_pages;
+    bool valid=true,depth=true,widescreen=true;
+    unsigned width=1280,height=720,logical_w=640,logical_h=448;
+    unsigned fbp=0x1180,fbw=10,fpsm=1,zbp=0x2300,zpsm=0x3a;
+    Gen *selection=nullptr;
+} SC;
+struct {
+    struct { unsigned scale=1; } ctx;
+    bool fringe_prepared=false;
+    unsigned cursor=0;
+} LV;
+auto retained_scenes(){return std::array{&SD,&SD2};}
+''' + depth + '\n} // namespace live\n' + target + r'''
+int main(){
+    using namespace live;
+    auto z=std::make_shared<int>(1);
+    SC.gen=std::make_unique<Gen>();SC.gen->depth_owner=z;
+    SC.color_pages.set(100);SC.depth_pages.set(280);
+    SD.gen=std::make_unique<Gen>();SD.gen->depth_owner=z;
+    SD.color_pages.set(0);SD.depth_pages=SC.depth_pages;
+    SD.awaiting_source=true;
+    const SceneColorTarget a{0,10,1};
+    assert(scene_retained_target(a,0x2300,0x3a,false)==&SD);
+    assert(!scene_retained_target(a,0x2300,0x3a,true));
+    publish_shared_depth();
+    assert(SD.depth && scene_retained_target(a,0x2300,0x3a,true)==&SD);
+    Pg write;write.set(280);invalidate_retained_depth(write);
+    assert(!SD.depth && SD.owned());
+    assert(!scene_retained_target(a,0x2300,0x3a,true));
+    assert(scene_retained_target(a,0x2300,0x3a,false)==&SD);
+    SC.valid=false;publish_shared_depth();assert(!SD.depth);
+    SC.valid=true;SC.depth=false;publish_shared_depth();assert(!SD.depth);
+    SC.depth=true;
+    SD.gen->depth_owner=std::make_shared<int>(1);
+    publish_shared_depth();assert(!SD.depth);
+    SD.gen->depth_owner=z;SD.zbp=0x2400;
+    publish_shared_depth();assert(!SD.depth);
+    SD.zbp=0x2300;SD.depth_pages.set(281);
+    publish_shared_depth();assert(!SD.depth);
+    SD.depth_pages=SC.depth_pages;publish_shared_depth();
+    assert(SD.depth);
+    assert(!scene_retained_target(a,0x2400,0x3a,true));
+    assert(!scene_retained_target(a,0x2300,0x31,true));
+    assert(!scene_retained_target({0,9,1},0x2300,0x3a,true));
+    assert(!scene_retained_target({0,10,0},0x2300,0x3a,true));
+    SD.gen->w=1281;assert(!scene_retained_target(a,0x2300,0x3a,true));SD.gen->w=1280;
+    LV.ctx.scale=2;assert(!scene_retained_target(a,0x2300,0x3a,true));LV.ctx.scale=1;
+    SD.color_pages.set(100);assert(!scene_retained_target(a,0x2300,0x3a,true));SD.color_pages.reset(100);
+    SC.color_pages.set(280);assert(!scene_retained_target(a,0x2300,0x3a,true));SC.color_pages.reset(280);
+    SC.selection=SC.gen.get();assert(!scene_retained_target(a,0x2300,0x3a,true));SC.selection=nullptr;
+    LV.cursor=1;assert(!scene_retained_target(a,0x2300,0x3a,true));LV.cursor=0;
+    LV.fringe_prepared=true;assert(!scene_retained_target(a,0x2300,0x3a,true));LV.fringe_prepared=false;
+    SC.widescreen=false;assert(!scene_retained_target(a,0x2300,0x3a,true));SC.widescreen=true;
+    SD.awaiting_source=false;assert(!scene_retained_target(a,0x2300,0x3a,true));
+    SD.boundary=7;assert(scene_retained_target(a,0x2300,0x3a,true)==&SD);
+    write.reset();write.set(1);invalidate_retained_depth(write);assert(SD.depth);
+    write.set(280);invalidate_retained_depth(write);assert(!SD.depth&&SD.owned());
+}
+'''
+    source=tmp_path/'retained-bank.cpp'
+    binary=tmp_path/'retained-bank'
+    source.write_text(code)
+    subprocess.run([*shlex.split(os.environ.get('CXX','g++')), '-std=c++20',
+                    '-Wall','-Wextra','-Werror','-fsanitize=undefined',
+                    '-fno-sanitize-recover=all',str(source),'-o',str(binary)],check=True,timeout=45)
+    subprocess.run([str(binary)],check=True,timeout=5)

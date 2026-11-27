@@ -250,6 +250,9 @@ struct SceneColorTarget {
 // attachment of the expected size. This does not authorize any write.
 SceneAttachment scene_attachment_for_color(SceneColorTarget);
 SceneAttachment scene_attachment_for_buffers(SceneColorTarget, std::uint32_t zbp, std::uint32_t zpsm);
+// Render owner only, after pending raster and uploads are ordered.
+SceneAttachment scene_resume_attachment_for_buffers(SceneColorTarget, std::uint32_t zbp, std::uint32_t zpsm);
+bool scene_has_attachment_for_buffers(SceneColorTarget,std::uint32_t zbp,std::uint32_t zpsm);
 bool scene_color_write_isolated(SceneColorTarget, std::uint64_t lo, std::uint64_t hi);
 bool scene_scratch_write_isolated(std::uint64_t lo, std::uint64_t hi);
 bool authored_scene_init(WGPUDevice device,WGPUQueue queue);

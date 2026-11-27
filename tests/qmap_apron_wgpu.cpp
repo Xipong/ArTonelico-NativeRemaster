@@ -254,6 +254,63 @@ void wide_clear_scanout() {
     std::cout<<"Wide clear: partial, unknown and film sources refused; both banks and wide edges verified\n";
 }
 
+void retained_bank_writes() {
+    constexpr unsigned w=1280,h=720;
+    const auto seed=[](unsigned bank,unsigned rgb,unsigned z) {
+        apron_solid(apron_state(bank),0,0,640,448,z,rgb,true);
+        flush_all();
+    };
+    const auto draw_edge=[](unsigned bank,int x,unsigned z,unsigned rgb) {
+        auto s=apron_state(bank); s.ctx[0].test=0x50000;
+        Vertex v[2]{};
+        for(unsigned i=0;i<2;++i) {
+            v[i].x=27648+16*(x+int(i)*48); v[i].y=29184+16*(64+i*64);
+            v[i].z=z; v[i].r=rgb; v[i].g=rgb>>8; v[i].b=rgb>>16; v[i].a=128;
+        }
+        ++g_setup_generation; draw(s,v,2); flush_all();
+    };
+    for(bool submit_between:{false,true}) {
+        hw::scene_reset(); hw::scene_extent(w,h,640,448,true);
+        seed(0,bg_rgb,0);
+        const auto a=hw::scene_attachment();
+        seed(0x8c,front_rgb,1500); // same physical Z address, different RGB
+        const auto b=hw::scene_attachment();
+        need(a.generation && b.generation && a.generation!=b.generation && a.depth==b.depth,
+             "color banks must share the exact same physical native depth owner");
+        if(submit_between) submit();
+        // Return to A without another clear. The first draw is entirely
+        // outside GS scissor and must see B's Z, not A's old zero.
+        draw_edge(0,-100,1000,tail_rgb);
+        need(hw::scene_attachment().generation==a.generation,"native-only writer did not resume A");
+        draw_edge(0,-70,2000,tail_rgb);
+        draw_edge(0,64,2000,tail_rgb);
+        // B is still a valid RGB bank. Resume it and compare with the
+        // depth written by A, then select A and B in normal source order.
+        draw_edge(0x8c,-70,1800,tail_rgb);
+        need(hw::scene_attachment().generation==b.generation,"writer did not resume B");
+        auto select=[&](unsigned bp,unsigned token) {
+            const auto pic=hw::scene_picture({bp,10,1,0,0,640,448,0,false,false,token,false,true,true},true,true);
+            need(pic.width==w && pic.height==h,"resumed bank is not a complete native source");
+            const auto buffer=make_buffer(std::uint64_t(w)*h*4,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
+            hw::scene_position(static_cast<unsigned>(g_commands.size())); hw::scene_seal(buffer,w*4);
+            submit();
+            std::vector<unsigned> pixels(w*h);
+            need(read_replay_buffer(buffer,pixels.size()*4,pixels.data()),"resumed bank readback");
+            wgpuBufferRelease(buffer);
+            hw::scene_extent(w,h,640,448,true);
+            return pixels;
+        };
+        const auto aa=select(0,43420),bb=select(0x1180,43421);
+        const auto row=unsigned(96.f*h/448.f)*w;
+        const auto edge=row+80, middle=row+280, rejected=row+22;
+        need((aa[rejected]&0xffffffu)==bg_rgb,"A read stale depth instead of B's clear");
+        need((aa[edge]&0xffffffu)==tail_rgb && (aa[middle]&0xffffffu)==tail_rgb,
+             "resumed A lost side or center draw");
+        need((bb[edge]&0xffffffu)==front_rgb,"B did not see A's newer shared Z");
+    }
+    std::cout<<"Retained native banks: ordered A/B/A/B partial draws and shared depth with or without submit\n";
+}
+
 void center_clip_regression() {
     constexpr unsigned w=1281,h=721,pitch=(w*4+255)&~255u,token=43402;
     const auto live=apron_state(0);
@@ -577,7 +634,7 @@ int field_regression(std::string_view test) {
     need(hw::scene_init(ctx),"production scene pipelines"); g_pc_scene=true;
     if (test=="depth-layers") { triangle_depth_layers(); projected_field_strips(); static_material_at_native_edge(); return 0; }
     if (test=="alpha-edge") { triangle_alpha_edge(); return 0; }
-    if (test=="center-clip") { center_clip_regression(); wide_clear_scanout(); return 0; }
+    if (test=="center-clip") { center_clip_regression(); wide_clear_scanout(); retained_bank_writes(); return 0; }
 #ifdef AT1_NATIVE_MODEL_SHADOW
     if (test=="authored-suffix") {
         need(hw::model_motion_enabled(),"authored-suffix requires model motion");
