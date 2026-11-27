@@ -62,6 +62,7 @@ struct Target {
     std::uint64_t generation{};unsigned format{};bool external{},live=true,seen{},copy_refusal_logged{};
     unsigned help_page=~0u;
     bool help_source{},skill_description{},flow_refusal_logged{};
+    std::vector<std::uint32_t> join_offsets; // normalized spaces, sorted by input position
 };
 // Exact file offsets of the 35 description rows of the five physical-skill
 // families in the authenticated retail catalogue. Titles and all other
@@ -85,7 +86,7 @@ namespace flow=::at1::text_flow;
 constexpr unsigned flow_slots=8,flow_stride=4096;
 struct FlowScope {
     std::shared_ptr<const flow::Fit> fit;
-    unsigned slot{},d{},h{},gap{},columns{};
+    unsigned slot{},d{},h{},gap{},columns{},y{};
 };
 struct Scope {
     std::uint32_t sp,object,original,pointer,frame;
@@ -149,7 +150,7 @@ void index_original_font() {
     state.original_glyphs.reset();
     for(std::size_t i=0;i+1<state.font.size();i+=2) {
         const auto pair=std::uint16_t(state.font[i]*256+state.font[i+1]);
-        require(!scalar(pair),"UI owned/original glyph collision");
+        require(!scalar(pair) && pair!=flow::ui_join_space,"UI owned/original glyph collision");
         state.original_glyphs.set(pair);
     }
 }
@@ -168,7 +169,7 @@ std::size_t retail_item_literal(std::uint32_t source,std::span<const std::uint8_
     return 0;
 }
 void parse(Target &t, bool translated, at1_text::ChoiceLiteral literal={}) {
-    const auto &b=translated?t.target:t.original;
+    auto &b=translated?t.target:t.original;
     require(!b.empty() && b.size()<=4096 && b.back()==0 && std::find(b.begin(),b.end()-1,0)==b.end()-1,"UI C-string NUL/bounds");
     // Only the authenticated external choice bridge supplies a literal.
     // Its source edge is not a control; the target edge is counted as glyphs.
@@ -178,6 +179,17 @@ void parse(Target &t, bool translated, at1_text::ChoiceLiteral literal={}) {
     for(std::size_t i=translated?0:literal.prefix;i<payload_end;) {
         if(b[i]>=0x80) {
             require(i+1<payload_end,"UI dangling ordinary byte");auto pair=std::uint16_t(b[i]*256+b[i+1]);
+            if(pair==flow::ui_join_space) {
+                const auto blank=[](unsigned p){return p==flow::ui_plain_space || p==flow::ui_join_space || p==0x8140;};
+                require(translated && !t.external && !t.format &&
+                        std::all_of(t.controls.begin(),t.controls.end(),[](const auto &tag){return tag=="CR";}) &&
+                        !ordinary.empty() && ordinary.back()+2==i && i+3<payload_end &&
+                        b[i+2]>=0x80 && !blank(unsigned(b[i-2])*256+b[i-1]) &&
+                        !blank(unsigned(b[i+2])*256+b[i+3]),"UI nonbreaking space must join two plain text tokens");
+                t.join_offsets.push_back(unsigned(i));
+                pair=flow::ui_plain_space;
+                b[i]=std::uint8_t(pair>>8);b[i+1]=std::uint8_t(pair);
+            }
             require((translated && scalar(pair)) || original_pair(pair),"UI glyph absent from owned/original FontList");
             ordinary.push_back(std::uint32_t(i));i+=2;
         } else if(b[i]=='#') {
@@ -621,7 +633,7 @@ constexpr unsigned illustrated_height=(178-39-3)*16;
 // authored CR and every pair, reserve the last complete glyph quad, and
 // leave inline images, alternate fonts and other controls to their owners.
 std::optional<std::vector<flow::Token>> plain_tokens(const Target &t,unsigned cell,
-                                                    bool reserve_cell=false) {
+                                                    bool reserve_cell=false,flow::Wrap wrap=flow::Wrap::greedy) {
     std::vector<flow::Token> tokens;
     for(std::size_t at=0;at+1<t.target.size();) {
         if(t.target[at]=='C' && t.target[at+1]=='R') {
@@ -637,16 +649,29 @@ std::optional<std::vector<flow::Token>> plain_tokens(const Target &t,unsigned ce
         const bool space=ch==U' ' || pair==0x8140;
         const unsigned ink=space?0u:reserve_cell || m==state.metrics.end()?cell:
             unsigned((std::uint64_t(m->second.ink_right)*cell+23)/24);
-        tokens.push_back(flow::glyph(unsigned(at),pair,ch,advance,ink));
+        auto token=flow::glyph(unsigned(at),pair,ch,advance,ink);
+        token.join_space=std::binary_search(t.join_offsets.begin(),t.join_offsets.end(),unsigned(at));
+        tokens.push_back(token);
         at+=2;
     }
+    if(flow::readable_wrap(wrap))
+        flow::mark_russian_links(tokens,[&](unsigned at){return scalar(std::uint16_t(t.target[at]*256u+t.target[at+1]));});
     return tokens;
 }
 
 flow::Error plain_plan(const Target &t,unsigned cell,unsigned width,flow::Layout &out,
-                       bool reserve_cell=false,flow::Wrap wrap=flow::Wrap::greedy) {
-    const auto tokens=plain_tokens(t,cell,reserve_cell);
-    return tokens?flow::plan(t.target,*tokens,width,out,wrap):flow::Error::input;
+                       bool reserve_cell=false,flow::Wrap wrap=flow::Wrap::greedy,unsigned rows=20) {
+    const auto tokens=plain_tokens(t,cell,reserve_cell,wrap);
+    return tokens?flow::plan(t.target,*tokens,width,out,wrap,rows):flow::Error::input;
+}
+// All bounded static descriptions share the same strict/flexible phrase
+// policy, including explicit NBSP hints, linking words and atomic quantities.
+flow::Error readable_plan(const Target &t,unsigned cell,unsigned width,flow::Layout &out,
+                          bool reserve_cell,unsigned rows) {
+    const auto error=plain_plan(t,cell,width,out,reserve_cell,flow::Wrap::readable,rows);
+    if(error!=flow::Error::none && !t.join_offsets.empty())
+        return plain_plan(t,cell,width,out,reserve_cell,flow::Wrap::readable_flexible,rows);
+    return error;
 }
 
 void prepare_help_pages(std::span<const std::uint8_t> elf) {
@@ -672,9 +697,10 @@ void prepare_help_pages(std::span<const std::uint8_t> elf) {
         const auto try_style=[&](unsigned cell,unsigned gap) {
             const auto height=illustrated?plain_help::illustrated_height:plain_help::height;
             flow::Layout layout;
-            if(plain_plan(t,cell*16,plain_help::width,layout,true,
-                          illustrated?flow::Wrap::balanced_words:flow::Wrap::greedy)!=flow::Error::none ||
-               layout.lines*(cell+gap)*16>height)return false;
+            const unsigned rows=height/((cell+gap)*16);
+            const auto error=illustrated?readable_plan(t,cell*16,plain_help::width,layout,true,rows):
+                plain_plan(t,cell*16,plain_help::width,layout,true,flow::Wrap::greedy,rows);
+            if(error!=flow::Error::none || layout.lines*(cell+gap)*16>height)return false;
             result.cell=cell;result.gap=gap;result.layout=std::move(layout);return true;
         };
         if(illustrated) {
@@ -766,33 +792,50 @@ std::optional<flow::Box> direct_flow_box(const Target &t,unsigned o,unsigned fix
     return flow::Box{d*n,(h+gap)*rows,d,h,gap};
 }
 
-// Derive one common condensed width from every installed member, without
-// enlarging any member's proved occupied-row envelope or changing height,
-// baseline or pitch. Cache by the widget's geometry, not selected text.
+// The strict phrase layout always gets the first attempt. If no complete
+// layout fits the actual card, soften ONLY author-supplied group joins,
+// not words, punctuation, linking words or grouped decimal numbers.
+// Prefer this complete text to a truncated description. Do not change size
+// per selection or discard all semantic information in the fallback.
+bool fit_skill_description(const Target &t,const flow::Box &box,flow::Fit &fit) {
+    const auto pitch=std::uint64_t(box.cell_y)+box.gap;
+    if(!pitch)return false;
+    const auto rows=unsigned(std::min<std::uint64_t>(20,box.height/pitch));
+    return flow::fit_box(box,[&](unsigned cell,flow::Layout &out){
+        return readable_plan(t,cell,box.width,out,false,rows);
+    },fit);
+}
+
+// Derive one isotropic glyph scale for the entire installed family.
+// Preserve the proved occupied-row envelope and the row pitch. The
+// selected description must not distort its glyphs or move other rows.
 unsigned skill_flow_width(const flow::Box &box,unsigned columns,unsigned fixed_rows) {
     const std::array<unsigned,5> key{box.cell_x,box.cell_y,box.gap,columns,fixed_rows};
     if(const auto it=state.skill_flow_profiles.find(key);it!=state.skill_flow_profiles.end())return it->second;
     if(state.skill_flow_profiles.size()>=16)state.skill_flow_profiles.clear();
     const auto score=[&](unsigned cell) {
-        unsigned complete=0;
+        unsigned complete=0,strict=0;
         for(const auto &member:state.targets) {
             if(!member.live || member.external || member.format || !member.skill_description || !plain_controls(member))continue;
             const auto stock_rows=flow::stock_plain_rows(member.original,columns);
             const auto height=std::uint64_t(fixed_rows?fixed_rows:stock_rows)*(box.cell_y+box.gap);
             if(!stock_rows || height>448*16)continue;
             flow::Fit fit;
-            const flow::Box candidate{box.width,unsigned(height),cell,box.cell_y,box.gap};
-            if(flow::fit_box(candidate,[&](unsigned d,flow::Layout &out){return plain_plan(member,d,box.width,out,false,flow::Wrap::balanced_words);},fit))
+            auto candidate=flow::scale_role_cell(box,cell);
+            candidate.height=unsigned(height);
+            if(fit_skill_description(member,candidate,fit)) {
                 ++complete;
+                strict+=fit.layout.semantic_breaks==0;
+            }
         }
-        return complete;
+        return std::pair{complete,strict};
     };
     const auto cell=flow::choose_role_width(box.cell_x,score);
     state.skill_flow_profiles.emplace(key,cell);
     return cell;
 }
 bool skill_excerpt(const Target &t,const flow::Box &box,flow::Fit &out) {
-    const auto tokens=plain_tokens(t,box.cell_x);
+    const auto tokens=plain_tokens(t,box.cell_x,false,flow::Wrap::readable);
     const auto pair=at1_text::translated_glyph_cp932(U'…');
     const auto metric=glyph_metric(pair);
     if(!tokens || !pair || metric==state.metrics.end())return false;
@@ -800,7 +843,8 @@ bool skill_excerpt(const Target &t,const flow::Box &box,flow::Fit &out) {
     const auto mark=flow::glyph(0,pair,U'…',unsigned(metric->second.advance)*box.cell_x/24,
         unsigned((std::uint64_t(metric->second.ink_right)*box.cell_x+23)/24));
     flow::Layout layout;
-    if(!flow::description_excerpt(t.target,*tokens,box.width,box.height/(box.cell_y+box.gap),bytes,mark,layout,flow::Wrap::balanced_words))return false;
+    if(!flow::description_excerpt(t.target,*tokens,box.width,box.height/(box.cell_y+box.gap),bytes,mark,layout,
+                                  flow::Wrap::readable))return false;
     out={std::move(layout),box.cell_x,box.cell_y,box.gap,true};
     return true;
 }
@@ -816,18 +860,15 @@ bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsign
         if(state.flow_cache.size()>=128)state.flow_cache.clear();
         flow::Fit fit;
         auto profile=box;
-        if(skill)profile.cell_x=skill_flow_width(box,ld8(o+30),fixed_rows);
-        if(fixed_rows) {
-            // Preserve the etched 24px rows and the common font's aspect ratio.
-            // Compressing only X produces the tall narrow glyphs in the video.
-            profile.cell_y=profile.cell_x;profile.gap=box.cell_y+box.gap-profile.cell_y;
-        }
+        if(skill)profile=flow::scale_role_cell(box,skill_flow_width(box,ld8(o+30),fixed_rows));
+        const auto rows=unsigned(std::min<std::uint64_t>(20,box.height/(std::uint64_t(box.cell_y)+box.gap)));
         const auto measured=[&](unsigned cell,flow::Layout &layout){
-            return plain_plan(t,cell,box.width,layout,false,(skill || static_plain)?flow::Wrap::balanced_words:flow::Wrap::greedy);
+            return static_plain?readable_plan(t,cell,box.width,layout,false,rows):plain_plan(t,cell,box.width,layout);
         };
         std::shared_ptr<const flow::Fit> result;
-        const auto fitted=static_plain?flow::fit_static_panel(profile,measured,12*16,fit):flow::fit_box(profile,measured,fit);
-        if(fitted || (fixed_rows && skill_excerpt(t,profile,fit))) {
+        const bool complete=skill?fit_skill_description(t,profile,fit):static_plain?
+            flow::fit_static_panel(profile,measured,12*16,fit):flow::fit_box(profile,measured,fit);
+        if(complete || (fixed_rows && skill_excerpt(t,profile,fit))) {
             if(fit.excerpt)std::fprintf(stderr,"[at1-ui] skill description %08x exceeds shared profile; bounded Russian excerpt\n",t.source);
             result=std::make_shared<const flow::Fit>(std::move(fit));
         }
@@ -843,8 +884,11 @@ bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsign
     require(bytes.size()<=flow_stride && span(pointer,flow_stride) &&
             std::all_of(g_ram+pointer,g_ram+pointer+bytes.size(),[](auto b){return b==0;}),
             "UI derived flow scratch drift; terminate session");
+    const auto y=ld32(o+12);
+    const auto inset=(box.cell_y-it->second->cell_y)/2;
+    if(scope.frame==2160 && y>UINT32_MAX-inset)return false;
     scope.pointer=pointer;
-    scope.flow=FlowScope{it->second,slot,box.cell_x,box.cell_y,box.gap,ld8(o+30)};
+    scope.flow=FlowScope{it->second,slot,box.cell_x,box.cell_y,box.gap,ld8(o+30),y};
     if(scope.frame==2160)
         for(unsigned at=0;at<scope.help_layout.size();++at)scope.help_layout[at]=ld8(o+48+at);
     return true;
@@ -854,6 +898,10 @@ void begin_flow_scope(const Scope &scope) {
     const auto o=scope.object;
     for(unsigned i=0;i<fit.layout.bytes.size();++i)st8(scope.pointer+i,fit.layout.bytes[i]);
     st16(o+22,fit.cell_x);st16(o+24,fit.cell_y);st16(o+28,fit.gap);
+    // The four horizontal rules still own their original row spacing.
+    // Center the uniformly scaled glyph cell within each authored row.
+    if(scope.frame==2160 && fit.cell_y!=scope.flow->h)
+        st32(o+12,scope.flow->y+(scope.flow->h-fit.cell_y)/2);
     st8(o+30,255); // the measured plan, never the guest column count, owns CR
     // Left-aligned direct draw: never use stale arrays from another source,
     // scale or plan. The scoped draw restores every original layout byte.
@@ -1018,6 +1066,7 @@ void end(Cpu &c,std::uint32_t pc) {
                     "UI derived flow end drift; terminate session");
             st32(s.object,s.original);st16(s.object+22,run.d);st16(s.object+24,run.h);
             st16(s.object+28,run.gap);st8(s.object+30,run.columns);
+            if(frame==2160 && fit.cell_y!=run.h)st32(s.object+12,run.y);
             if(frame==2160)
                 for(unsigned at=0;at<s.help_layout.size();++at)st8(s.object+48+at,s.help_layout[at]);
             for(unsigned at=0;at<fit.layout.bytes.size();++at)st8(s.pointer+at,0);

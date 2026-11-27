@@ -169,7 +169,7 @@ struct Geometry {
     Source owner;
     atlas_dma::SideQuad quad;
     std::uint32_t display, bank, table;
-    bool private_strip{};
+    bool convex_strip{};
 };
 struct Capture {
     atlas_dma::SideQuad quad;
@@ -215,8 +215,14 @@ inline std::optional<Geometry> geometry(const Cpu &c, bool wide16x9) noexcept {
     // It remains inert until an authenticated DMA or empty final frontier
     // submits this same bank.
     if (bank_index > 1 || bank != kScratchpadBase+bank_index*atlas_dma::bank_bytes ||
-        qwc >= atlas_dma::bank_bytes/16 || cursor != bank+qwc*16 ||
-        word<std::int32_t>(ram+display+100) < 0) return {};
+        qwc >= atlas_dma::bank_bytes/16 || cursor<bank || cursor-bank>atlas_dma::bank_bytes ||
+        (cursor&15u) || word<std::int32_t>(ram+display+100)<0) return {};
+    const auto used=(cursor-bank)/16;
+    // The original 10E194 material prefix charges three QW but stores
+    // two. A preceding material can leave a legitimate charge surplus.
+    // The actual byte cursor owns the side-tag position; arm/seal and
+    // the GIF walker still authenticate the real submitted packet.
+    if(used>qwc || (!used)!=(!qwc))return {};
 
     Geometry result{*owner,{{},0,cursor-bank,context},display,bank,table};
     auto &vertices = result.quad.strip;
@@ -256,28 +262,22 @@ inline std::optional<Geometry> geometry(const Cpu &c, bool wide16x9) noexcept {
         return (std::int64_t(b.x16)-a.x16)*(std::int64_t(v.y16)-a.y16) -
                (std::int64_t(b.y16)-a.y16)*(std::int64_t(v.x16)-a.x16);
     };
-    // The original strip writer emits two independently rasterized
-    // triangles. Even a reflex or folded perimeter is not an aperture
-    // rejection: it can contain real texture coverage. The private painter
-    // reads one destination snapshot for the quad, so it requires convexity.
-    // Keep this stricter proof on its own path, not on source visibility.
-    if (!cross(vertices[0],vertices[1],vertices[2]) &&
-        !cross(vertices[1],vertices[3],vertices[2])) return {};
-    constexpr std::array<unsigned,4> perimeter{0,1,3,2};
-    const auto first=cross(vertices[0],vertices[1],vertices[3]);
-    result.private_strip=first!=0;
-    for(unsigned i=1;i<perimeter.size() && result.private_strip;++i) {
-        const auto turn=cross(vertices[perimeter[i]],vertices[perimeter[(i+1)%4]],vertices[perimeter[(i+2)%4]]);
-        result.private_strip=turn && (turn>0)==(first>0);
-    }
+    // The source emits (0,1,2) and (1,3,2). Either can cover pixels
+    // independently. Only the private single-snapshot draw needs a convex quad.
+    const auto a=cross(vertices[0],vertices[1],vertices[2]);
+    const auto b=cross(vertices[1],vertices[3],vertices[2]);
+    if (!a && !b) return {};
+    const auto c0=cross(vertices[0],vertices[1],vertices[3]);
+    const auto c2=cross(vertices[3],vertices[2],vertices[0]);
+    result.convex_strip=(a>0 && b>0 && c0>0 && c2>0) || (a<0 && b<0 && c0<0 && c2<0);
     return result;
 }
 
 inline std::optional<Capture> capture(const Cpu &c, const Geometry &g) noexcept {
     using atlas_dma::word;
     const auto *ram=PS2_RAM;
+    if (!g.convex_strip) return {};
     const auto table=g.table;
-    if (!g.private_strip) return {};
     if (word<std::uint16_t>(ram+table+16)!=1) return {};
     const auto tex0=word<std::uint64_t>(ram+table+32);
     const auto extent=material_extent(tex0,g.owner.kind);
@@ -312,8 +312,6 @@ inline std::optional<Capture> capture(const Cpu &c,bool wide16x9) noexcept {
 // shading are already proved ready. Otherwise the ordinary writer must own
 // allocation, upload, CLUT, lighting, budget and scratch-bank rollover, and
 // the same PC scene consumer accepts the emitted off-scissor geometry.
-// A non-convex but valid strip also takes that path, preserving the original
-// triangle order instead of reading one stale native destination snapshot.
 // No broad bypass of the guest visibility tests or source material guards.
 inline bool route_side(const Cpu &cpu,bool wide16x9) noexcept {
     if(!atlas_dma::side_consumer || g_watch_on)return false;

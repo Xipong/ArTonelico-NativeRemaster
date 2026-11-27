@@ -32,7 +32,8 @@ bool ImageMaterial::upload(const MaterialPipeline &materials, WGPUDevice device,
                            std::uint32_t width, std::uint32_t height,
                            std::span<const std::byte> rgba, bool linear,Encoding encoding) {
     if (texture_ || !device || !queue || !width || !height ||
-        (encoding!=Encoding::premultiply && encoding!=Encoding::preserve_straight)) return false;
+        (encoding!=Encoding::premultiply && encoding!=Encoding::preserve_straight &&
+         encoding!=Encoding::already_premultiplied)) return false;
     auto limits=WGPU_LIMITS_INIT;
     if (wgpuDeviceGetLimits(device,&limits)!=WGPUStatus_Success ||
         width>limits.maxTextureDimension2D || height>limits.maxTextureDimension2D ||
@@ -184,10 +185,13 @@ std::shared_ptr<ImageMaterial> TextureResourceManager::material(const Image &ima
     std::span<const hse_source::Pixel> rgba;
     if (indexed) {
         expanded.resize(std::size_t(size.width)*size.height);
-        if (!hse_source::expand(**indexed, alpha, expanded)) return {};
+        // The palette has 256 colors; expanding straight pixels and then
+        // premultiplying in upload repeats that work for all 65536 pixels.
+        if (!hse_source::expand(**indexed, alpha, expanded,hse_source::AlphaEncoding::premultiplied)) return {};
         rgba = expanded;
     } else rgba = std::get<Image::Rgba>(image.pixels)->pixels;
-    const auto encoding = image.sampling == Image::Sampling::straight_alpha128 ?
+    const auto encoding = indexed ? ImageMaterial::Encoding::already_premultiplied :
+        image.sampling == Image::Sampling::straight_alpha128 ?
         ImageMaterial::Encoding::preserve_straight : ImageMaterial::Encoding::premultiply;
     if (!replacement->upload(materials_, device_, queue_, size.width, size.height,
                              std::as_bytes(rgba), image.linear, encoding)) return {};

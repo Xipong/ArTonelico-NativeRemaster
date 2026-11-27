@@ -4673,6 +4673,13 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         ++gif_work->submits;
         gif_work->clut_loads += g_clut_loads;
     }
+    { // Finish current CPU records while the previous encoder may still be
+        // finishing/presenting. Mode 1 owns its swapped CPU payload; mode 2
+        // already uploaded it. Shared GPU resources stay behind drain().
+        const GifWork::Scope sample(GifWork::tiles);
+        finish_tiles(true);
+    }
+    place_shapes();
     {
         const GifWork::Scope sample(GifWork::drain);
         rb::Scope draining(profile, rb::submit_drain_ns);
@@ -4684,11 +4691,6 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     }
     page_cache_admit(); // owner admission, before profile diversion or post handoff
     cache_flush_writes();
-    { // the helper's lists go into the arena before it is measured, copied or uploaded
-        const GifWork::Scope sample(GifWork::tiles);
-        finish_tiles(true);
-    }
-    place_shapes();
     const auto prepare_hse = [](bool profile_only) {
         return hse::raster_count && hse::raster_prepare(g_serial,g_commands,g_param_records,
             {g_arena.data(),g_arena.size()},{g_shapes.words.data(),g_shapes.begin},g_shapes.size(),
@@ -7679,7 +7681,9 @@ static void draw_qmap_apron(const State &st, std::span<const atlas_dma::SideQuad
         state.prim = 0x174u | (std::uint64_t(q.context)<<9);
         auto &c = state.ctx[q.context];
         c.tex0 = q.tex0; // private material; never call load_clut or update the GS descriptor
-        if (c.tex1 != 0x60u || (c.tex0 >> 51) != (1u<<10)) continue; // CSM1, CT32, CSA0, CLD1
+        // MXL=0 and bilinear MMAG/MMIN use only TEX0. MTBA describes
+        // later mip addresses, and the LOD controls cannot select them.
+        if ((c.tex1 & 0x1fcu) != 0x60u || (c.tex0 >> 51) != (1u<<10)) continue; // CSM1, CT32, CSA0, CLD1
         auto &dst = quads[count++];
         make_setup(state,state.prim,dst.setup.data());
         dst.cbp = (q.tex0 >> 37) & 0x3fffu;

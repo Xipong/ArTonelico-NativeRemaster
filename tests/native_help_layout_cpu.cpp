@@ -251,8 +251,8 @@ int main(int argc,char **argv) {try {
             const auto [rect,rows]=draw(c,t,true,illustrated+480,true);
             check(rows<=plan.layout.lines && rect.x1<=int(x)+(24+252)*16 && rect.y1<=int(y)+(178-3)*16,
                   "illustrated measured Help crossed paper or art boundary");
-            // Each inserted CR follows a blank or authored CR rather than
-            // an interior Russian letter. The cold byte provenance test
+            // Each inserted CR follows a blank or an existing compound
+            // hyphen rather than an interior Russian letter. The cold byte provenance test
             // above separately proves no glyph or authored control was lost.
             const auto blank=at1_text::translated_glyph_cp932(U' ');
             unsigned source_at=0;
@@ -260,7 +260,10 @@ int main(int argc,char **argv) {try {
                 const auto pair=std::uint16_t(plan.layout.bytes[at]*256u+plan.layout.bytes[at+1]);
                 const auto expected=std::uint16_t(t.target[source_at]*256u+t.target[source_at+1]);
                 if(pair==0x4352 && pair!=expected) {
-                    check(at>=2 && std::uint16_t(plan.layout.bytes[at-2]*256u+plan.layout.bytes[at-1])==blank,
+                    check(at>=2,"unexpected leading Help line break");
+                    const auto previous=std::uint16_t(plan.layout.bytes[at-2]*256u+plan.layout.bytes[at-1]);
+                    const auto scalar=ui::scalar(previous);
+                    check(previous==blank || previous==0x8140 || scalar==U'-' || scalar==U'‐',
                           "illustrated Help automatic wrap split a word");
                 } else {check(pair==expected,"illustrated Help changed authored bytes");source_at+=2;}
             }

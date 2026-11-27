@@ -197,6 +197,53 @@ static void family_test() {
     assert(!recipe::plan_wave(state,true) && !recipe::Compiler::compile(state,src));
 }
 
+static void surface_replay_test() {
+    auto res=resources();
+    auto src=source(res);
+    for (const unsigned mode:{0u,6u,7u,1u,2u,8u,9u,10u,11u,13u,14u,15u,16u,33u,34u,35u}) {
+        Snapshot input;
+        put(input.effect,20,mode);put(input.effect,24,mode==10 ? 2u : 0u);
+        recipe::ProjectionBatch batch;
+        const auto group=recipe::plain_mode(mode) ?
+            recipe::compile_plain(*recipe::read_plain(input.effect,input.actor),src,&batch) :
+            recipe::compile_layered(*recipe::read_layered(input.effect,input.actor),src,&batch);
+        assert(group && batch.waves.empty() && !batch.surfaces.empty());
+        std::size_t consumers=0;
+        for (const auto &pass:group->passes) if (const auto *draw=std::get_if<model::SurfaceDraw>(&pass))
+            consumers+=draw->sprites.size();
+        assert(batch.surfaces.size()==consumers && batch.retained_strips==consumers);
+        for (const auto &surface:batch.surfaces) assert(surface.matrix==*src.projection);
+    }
+
+    Snapshot input;put(input.effect,20,1u);put(input.actor,119,std::uint8_t{128});
+    src.hse_projection=recipe::Source::HseProjection{*src.projection,false};
+    auto plan=recipe::plan_layered(*recipe::read_layered(input.effect,input.actor),true);
+    assert(plan && plan->middle.draws[0].direct_hse);
+    recipe::ProjectionBatch batch;
+    assert(recipe::Compiler::compile(*plan,src,&batch));
+    assert(batch.surfaces.size()==3 && batch.retained_strips==3);
+    assert(batch.surfaces.front().matrix==*src.projection);
+    assert(batch.surfaces.back().matrix!=*src.projection);
+    assert((*src.projection)[1][1]==1.f && src.hse_projection->matrix==*src.projection);
+
+    // A late refusal must not replace the previously published replay with
+    // a partial batch, including a matrix changed by the intervening HSE.
+    const auto accepted=batch;
+    plan->trailing.draws.push_back(plan->trailing.draws.back());
+    plan->trailing.draws.back().actor.flags&=~32u;
+    assert(!recipe::Compiler::compile(*plan,src,&batch));
+    assert(batch.matrix==accepted.matrix && batch.waves==accepted.waves &&
+           batch.surfaces==accepted.surfaces && batch.retained_strips==accepted.retained_strips);
+
+    // Surface replay shares the wave budget. A full cache does not refuse
+    // the native draw; its source continuation simply computes that result.
+    recipe::ProjectionBatch limited;
+    limited.retained_strips=recipe::ProjectionBatch::max_retained_strips-1;
+    for (unsigned i=0;i<2;++i)
+        assert(recipe::detail::projected_plain(plan->leading.draws.front(),false,src,1,&limited));
+    assert(limited.surfaces.size()==1 && limited.retained_strips==recipe::ProjectionBatch::max_retained_strips);
+}
+
 #ifdef AT1_RECIPE_RETAIL
 #ifdef AT1_RECIPE_CONTINUATION
 #ifdef AT1_RECIPE_PLAIN
@@ -384,6 +431,7 @@ static void retail_test(const char *elf, [[maybe_unused]] const char *artifacts)
 int main(int argc,char **argv) {
     cpu_test();
     family_test();
+    surface_replay_test();
 #ifdef AT1_RECIPE_MODE5
     mode5_cpu_test();
 #endif

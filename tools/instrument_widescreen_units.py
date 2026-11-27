@@ -467,8 +467,8 @@ def scene_clip_transform(files):
         source = source.replace('c.pc = t; return;', 'c.pc = t; return true;')
         if any(item in source for item in ('depth', 'preempt', 'return;', 'unit_')):
             raise ValueError('scene clip replay escapes bounded original statements')
-        # Only internal gotos survive. Reject the original early-out instead
-        # of taking it in the replay; the untouched original decides it.
+        # Only internal gotos survive. Record the original early-out as a
+        # distinct replay outcome, never as permission to emit a polygon.
         labels = set(re.findall(r'^(L_[0-9A-F]+):', source, re.M))
         if set(re.findall(r'goto (L_[0-9A-F]+);', source)) - labels:
             raise ValueError('scene clip replay escaped original body')
@@ -476,7 +476,7 @@ def scene_clip_transform(files):
                 '(Cpu &c, ps2::at1_widescreen::SceneClipStage &stage) noexcept {\n' + source + '}\n')
 
     lo, hi = 0x157a30, 0x157aa8
-    loop = (body(emit, lo, hi).replace('goto L_00157CF8;', 'return stage.discard_clipped_polygon();')
+    loop = (body(emit, lo, hi).replace('goto L_00157CF8;', 'return stage.mark_culled();')
             .replace('goto L_00157AA8;', 'return true;'))
     clip_body = body(clip, 0x15884c, 0x158b58)
     # One gate before each physical append path, including the second store

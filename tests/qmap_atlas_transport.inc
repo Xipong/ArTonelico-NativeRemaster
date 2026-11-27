@@ -169,7 +169,8 @@ int main(int argc,char **argv){try{
  atlas_dma::side_consumer=[](const gs::State &,std::span<const atlas_dma::SideQuad>){};
  for (bool wide : {false,true}) for (bool left : {false,true})
  for (const unsigned rgba : {0x80808080u,0x6090c040u,0x20ff0080u})
- for (const unsigned qwc : {0u,4u}) for (unsigned lighting : {0u,1u,2u}) {
+ for (const unsigned qwc : {0u,4u}) for (unsigned charge_pad : {0u,1u}) for (unsigned lighting : {0u,1u,2u}) {
+    if(!qwc && charge_pad)continue;
     g_options.widescreen=wide;
     constexpr unsigned texture_row=0xadeae0+2025*320;
     const unsigned scratch=kScratchpadBase+unsigned(!left)*8192;
@@ -177,7 +178,7 @@ int main(int argc,char **argv){try{
     auto side_seed=[&] {
         auto c=seed();
         for (unsigned i=0;i<4;++i) st32(0xc265d0+4*i,(rgba>>(8*i))&255u);
-        st32(display,scratch+qwc*16);st32(display+4,scratch);st32(display+48,qwc);
+        st32(display,scratch+qwc*16);st32(display+4,scratch);st32(display+48,qwc+charge_pad);
         st32(display+64,unsigned(!left));st32(display+100,0);
         st16(texture_row+16,1);st64(texture_row+32,0x20058a0621b11000ull);
         st32(texture_row,0x1000);st32(texture_row+4,unsigned((0x20058a0621b11000ull>>37)&0x3fff));
@@ -201,7 +202,7 @@ int main(int argc,char **argv){try{
     auto expected=side_seed();writer_original(expected,15,0);
     auto observed=side_seed();atlas_dma::sides::discard();writer(observed,15,0);
     check(std::memcmp(&expected,&observed,sizeof observed)==0);
-    check(ld32(display)==scratch+qwc*16 && ld32(display+48)==qwc);
+    check(ld32(display)==scratch+qwc*16 && ld32(display+48)==qwc+charge_pad);
     for (const auto b:g_spr) check(b==fill);
     check(atlas_dma::sides::pending.count==unsigned(wide));
     if (wide) {

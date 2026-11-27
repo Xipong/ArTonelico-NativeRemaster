@@ -345,7 +345,7 @@ bool Patch::try_scene_side_clip(Cpu &c, bool (*replay)(Cpu &, SceneClipStage &) 
         std::memcpy(stage.planes_.data(), PS2_RAM+stage.origin_, sizeof(stage.planes_));
         std::memcpy(stage.workspace_.data(), PS2_RAM+stage.base_, stage.workspace_.size());
         stage.valid_ = true;
-        stage.fully_clipped_ = false;
+        stage.culled_ = false;
         if (wide) widen();
     };
     const auto count = [&](const Cpu &result) {
@@ -353,7 +353,7 @@ bool Patch::try_scene_side_clip(Cpu &c, bool (*replay)(Cpu &, SceneClipStage &) 
         return n >= 3 && n <= SceneClipStage::capacity && result.r[2].d[0] == n &&
                result.r[19].d[0] == sp+32 && result.r[23].d[0] == sp+352 ? n : 0u;
     };
-    const auto commit = [&](const Cpu &candidate, unsigned n) {
+    const auto adopt = [&](Cpu &candidate,unsigned n) {
         for (unsigned i = 0; i < n; ++i) {
             Reg128 p;
             stage.ld128(sp+32+16*i, p);
@@ -373,20 +373,25 @@ bool Patch::try_scene_side_clip(Cpu &c, bool (*replay)(Cpu &, SceneClipStage &) 
         if (!stage.valid_) return false;
         if (candidate.budget >= 0) {
             const unsigned n = count(candidate);
-            if (!replayed || !n) return false;
+            if (!replayed || stage.culled_ || !n) return false;
             const auto room = scene_packet_room(candidate, n);
             if (room == ScenePacketRoom::invalid) return false;
-            if (room == ScenePacketRoom::ready) return commit(candidate, n);
+            if (room == ScenePacketRoom::ready) return adopt(candidate,n);
         }
     }
     // Bounds for the fast path are not a reason to change the stock clip,
     // scheduler or bank rollover. Keep alternate operands for its projection
     // continuation. The extra counter bounds private work only.
+    bool stock_culled=false;
     const auto read_stage = [&](bool wide, auto &pos, auto &st) {
         reset_stage(wide);
         Cpu local = c;
         local.budget = 16384;
         if (!replay(local, stage) || !stage.valid_ || local.budget < 0) return 0u;
+        if(stage.culled_) {
+            if(!wide)stock_culled=true;
+            return 0u;
+        }
         const unsigned n = count(local);
         for (unsigned i = 0; i < n; ++i) {
             stage.ld128(sp+32+16*i, pos[i]);
@@ -397,19 +402,20 @@ bool Patch::try_scene_side_clip(Cpu &c, bool (*replay)(Cpu &, SceneClipStage &) 
     };
     auto &d = deferred_clip;
     d.stock_n = read_stage(false, d.stock_pos, d.stock_st);
-    if (!d.stock_n && stage.valid_ && stage.fully_clipped_) {
-        // A completely classic-culled polygon never reaches the stock
-        // projection continuation. Deferring this case used to erase the
-        // wide-only layer whenever texture/CLUT work or a bank refill was
-        // pending. Re-run the widened clip against the actual EE budget and
-        // only accept a finished replay; the original writer still owns
-        // material preparation, bank rotation and any subsequent suspension.
+    // A wholly classic-culled fan never reaches the ordinary projection
+    // continuation used by finish_scene_side_clip. Material residency and
+    // space in the current bank must not determine its visibility.
+    // Adopt a complete widened replay only within the actual current EE
+    // budget. The original writer handles pending uploads/CLUT/rotation.
+    // If the clip itself needs a yield, retain the original early-out;
+    // do not mint cycles or jump over an SDK wait.
+    if(stock_culled) {
         reset_stage(true);
-        Cpu candidate = c;
-        if (!replay(candidate, stage) || !stage.valid_ || candidate.budget < 0) return false;
-        const auto n = count(candidate);
-        if (!n || scene_packet_room(candidate, n) == ScenePacketRoom::invalid) return false;
-        return commit(candidate, n);
+        Cpu candidate=c;
+        if(!replay(candidate,stage) || !stage.valid_ || stage.culled_ || candidate.budget<0)return false;
+        const unsigned n=count(candidate);
+        if(!n || scene_packet_room(candidate,n)==ScenePacketRoom::invalid)return false;
+        return adopt(candidate,n);
     }
     d.wide_n = d.stock_n ? read_stage(true, d.wide_pos, d.wide_st) : 0;
     if (d.wide_n) {

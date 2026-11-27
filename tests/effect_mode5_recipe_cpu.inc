@@ -59,9 +59,10 @@ static void mode5_cpu_test() {
     assert(in && in->count==3 && in->actor.image_slots[0]==11);
     auto plan=recipe::plan_mode5(*in,true);
     assert(plan);
-    auto group=recipe::Compiler::compile(*in,src);
+    recipe::ProjectionBatch batch;
+    auto group=recipe::Compiler::compile(*in,src,&batch);
     assert(group && group->surfaces.size()==3 && group->images.size()==1);
-    unsigned clears=0,paints=0,waves=0,sprites=0;
+    unsigned clears=0,paints=0,waves=0,sprites=0,projected=0;
     for (const auto &pass:group->passes) {
         if (std::holds_alternative<model::Clear>(pass)) ++clears;
         if (const auto *paint=std::get_if<model::HseDraw>(&pass)) {
@@ -69,11 +70,13 @@ static void mode5_cpu_test() {
         }
         if (const auto *draw=std::get_if<model::SurfaceDraw>(&pass)) {
             assert(draw->target==0 && draw->source>0 && draw->source<3);
+            projected+=draw->sprites.size();
             if (draw->wave) { ++waves; assert(draw->wave->axis==at1::effect_wave::Axis::vertical_bands); }
             else ++sprites;
         }
     }
     assert(clears==2 && paints==2 && waves==4 && sprites==2);
+    assert(batch.waves.size()==waves && batch.surfaces.size()==sprites && batch.retained_strips==projected);
     auto missing=src; missing.projection.reset();
     assert(!recipe::Compiler::compile(*in,missing));
     auto invalid=*in; invalid.actor.material.rgba[3]=128;

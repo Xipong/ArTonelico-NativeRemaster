@@ -113,6 +113,17 @@ int main() {
     assert(flow::fit_box({400,320,128,128,32},short_measure,fitted));
     assert(fitted.cell_x==128 && fitted.cell_y==128 && fitted.gap==32 && fitted.layout.lines==2);
     assert(!flow::fit_box({400,159,128,128,32},short_measure,fitted));
+    // 18px square glyphs at 24px pitch: a 75% fit stays square,
+    // and does not change either the available width or the next rule.
+    const auto normal=flow::Box{9*288,4*384,288,288,96};
+    const auto compact=flow::scale_role_cell(normal,216);
+    assert(compact.width==normal.width && compact.height==normal.height &&
+           compact.cell_x==216 && compact.cell_y==216 && compact.gap==168);
+    const auto nonsquare=flow::scale_role_cell({640,512,320,288,32},256);
+    assert(nonsquare.cell_x==256 && nonsquare.cell_y==230 &&
+           nonsquare.cell_y+nonsquare.gap==320);
+    assert(!flow::scale_role_cell(normal,289).cell_x);
+    assert(!flow::scale_role_cell(normal,0).cell_x);
     // An authored static body otherwise fell back to its Japanese source
     // despite having a complete compact Russian fit in the same aperture.
     assert(flow::fit_static_panel({400,160,128,128,32},short_measure,96,fitted));
@@ -153,39 +164,95 @@ int main() {
     assert(flow::description_excerpt(amount,amount_tokens,88,1,ellipsis,mark,excerpt));
     assert((excerpt.bytes==Bytes{0x84,0x40,0x81,0x40,0x82,0x51,0x82,0x54,0x82,0x4f,
                                 0x81,0x40,0x82,0x4f,0x82,0x4f,0x82,0x4f,0x81,0x63,0}));
-    // The Skill card had three packed lines followed by a lone short word.
-    // Full-reveal panels balance word boundaries without increasing row
-    // count, dropping bytes or modifying authored CR.
-    Bytes paragraph;std::vector<flow::Token> words;
-    auto add=[&](std::string_view phrase) {
-        for(const auto ch:phrase) {
-            const auto at=unsigned(paragraph.size());
-            if(ch=='\n') {
-                paragraph.insert(paragraph.end(),{'C','R'});
-                words.push_back({at,2,0,0,0,0,false,false,true});
-            } else {
-                paragraph.push_back(ch);paragraph.push_back(ch);
-                const auto blank=ch==' ';
-                words.push_back({at,2,blank?3u:10u,blank?0u:10u,1,1,true,blank,false,blank});
+    // Static descriptions are balanced over all occupied rows rather than
+    // greedily filled, including the exact reported Impulse translation.
+    // These are controlled 10-unit glyphs, not Windows font measurements.
+    const auto readable=[&](std::u32string_view value,unsigned width,flow::Layout &result,
+                            flow::Wrap wrap=flow::Wrap::readable) {
+        Bytes bytes;std::vector<flow::Token> measured;
+        for(unsigned i=0;i<value.size();++i) {
+            const auto offset=unsigned(bytes.size());
+            if(value[i]==U'\n') {
+                bytes.insert(bytes.end(),{'C','R'});
+                measured.push_back({offset,2,0,0,0,0,false,false,true});continue;
             }
+            const auto ch=value[i];
+            const bool blank=ch==U' ';
+            bytes.insert(bytes.end(),{0x84,std::uint8_t(0x40+i)});
+            auto token=flow::glyph(offset,0x8440,ch,blank?5u:10u,blank?0u:10u);
+            if(ch==U'и' && i && i+1<value.size() && value[i-1]==U' ' && value[i+1]==U' ')
+                token.glue_right=true;
+            measured.push_back(token);
         }
+        bytes.push_back(0);
+        return flow::plan(bytes,measured,width,result,wrap);
     };
-    add("aa bb cc dd ee\nff gg");paragraph.push_back(0);
-    auto balanced=flow::Wrap::balanced_words;
-    flow::Layout greedy,organically;
-    assert(flow::plan(paragraph,words,70,greedy)==flow::Error::none);
-    assert(flow::plan(paragraph,words,70,organically,balanced)==flow::Error::none);
-    assert(organically.lines==greedy.lines && organically.lines==3);
-    const Bytes balanced_bytes{'a','a','a','a',' ',' ','b','b','b','b',' ',' ','C','R',
-        'c','c','c','c',' ',' ','d','d','d','d',' ',' ','e','e','e','e','C','R','f','f','f','f',' ',' ','g','g','g','g',0};
-    assert(organically.bytes==balanced_bytes);
-    const auto old=organically;
-    assert(flow::plan(paragraph,words,19,organically,balanced)==flow::Error::width);
-    assert(organically.bytes==old.bytes);
-    // Quantities remain atomic at both automatic wrapping and excerpts.
-    assert(flow::plan(amount,amount_tokens,66,organically,balanced)==flow::Error::none);
-    const Bytes quantity{0x82,0x51,0x82,0x54,0x82,0x4f,0x81,0x40,0x82,0x4f,0x82,0x4f,0x82,0x4f};
-    assert(std::search(organically.bytes.begin(),organically.bytes.end(),quantity.begin(),quantity.end())!=organically.bytes.end());
-    assert(flow::plan(amount,amount_tokens,63,organically,balanced)==flow::Error::width);
-    std::cout<<"PASS native text flow: exact words/controls, indexed metrics, atomic bounds, shared role, balanced words and marked excerpt\n";
+    const auto decode=[](std::u32string_view value,const flow::Layout &layout) {
+        std::vector<std::u32string> lines(1);
+        for(std::size_t at=0;at+1<layout.bytes.size();at+=2) {
+            if(layout.bytes[at]=='C' && layout.bytes[at+1]=='R') {
+                while(!lines.back().empty() && lines.back().back()==U' ')lines.back().pop_back();
+                lines.emplace_back();
+            } else lines.back().push_back(value[layout.bytes[at+1]-0x40]);
+        }
+        while(!lines.back().empty() && lines.back().back()==U' ')lines.back().pop_back();
+        return lines;
+    };
+    constexpr std::u32string_view impulse=U"Резко опускает меч. Ударная волна наносит цели средний физический урон и урон ветром.";
+    flow::Layout balanced;
+    assert(readable(impulse,260,balanced)==flow::Error::none && balanced.lines==4);
+    assert((decode(impulse,balanced)==std::vector<std::u32string>{U"Резко опускает меч.",
+        U"Ударная волна наносит",U"цели средний физический",U"урон и урон ветром."}));
+    assert(balanced.offsets.size()==impulse.size());
+    for(std::size_t i=0;i<balanced.offsets.size();++i) {
+        const auto offset=balanced.offsets[i];
+        assert(balanced.bytes[offset]==0x84 && balanced.bytes[offset+1]==0x40+i);
+        if(impulse[i]==U' ' && offset+3<balanced.bytes.size() &&
+           balanced.bytes[offset+2]=='C' && balanced.bytes[offset+3]=='R')
+            assert(balanced.advances[i]==0);
+    }
+    constexpr std::u32string_view quantity=U"А 250 000 Б";
+    assert(readable(quantity,65,balanced)==flow::Error::none);
+    const auto numeric=decode(quantity,balanced);
+    assert(numeric.size()==3 && numeric[1]==U"250 000");
+    const auto preserved=balanced;
+    assert(readable(quantity,60,balanced)==flow::Error::width && balanced.bytes==preserved.bytes);
+    assert(readable(U"альфа-бета",60,balanced)==flow::Error::none);
+    assert((decode(U"альфа-бета",balanced)==std::vector<std::u32string>{U"альфа-",U"бета"}));
+    assert(readable(U"альфабета",60,balanced)==flow::Error::width);
+    assert(readable(U"тест\n\nстрока",120,balanced)==flow::Error::none && balanced.lines==3);
+    assert((decode(U"тест\n\nстрока",balanced)==std::vector<std::u32string>{U"тест",U"",U"строка"}));
+    constexpr auto linked=U"слово и удар";
+    assert(readable(linked,65,balanced)==flow::Error::none);
+    assert((decode(linked,balanced)==std::vector<std::u32string>{U"слово",U"и удар"}));
+    // Author-supplied semantic grouping is stronger than visual balance.
+    const Bytes phrase{'A','a',' ',' ','B','b',' ',' ','C','c',0};
+    std::vector<flow::Token> grouped;
+    for(unsigned i=0;i+1<phrase.size();i+=2) {
+        const bool blank=phrase[i]==' ';
+        auto token=flow::glyph(i,0x8440,blank?U' ':U'А',blank?5u:20u,blank?0u:20u);
+        token.join_space=i==2;
+        grouped.push_back(token);
+    }
+    assert(flow::plan(phrase,grouped,45,balanced,flow::Wrap::readable)==flow::Error::none);
+    assert((balanced.bytes==Bytes{'A','a',' ',' ','B','b',' ',' ','C','R','C','c',0}));
+    const auto full_group=balanced;
+    assert(flow::plan(phrase,grouped,40,balanced,flow::Wrap::readable)==flow::Error::width);
+    assert(balanced.bytes==full_group.bytes);
+    // A narrow static card may prefer to break one optional phrase group
+    // rather than lose the full description. Numeric/link glue remains hard.
+    assert(flow::plan(phrase,grouped,40,balanced,flow::Wrap::readable_flexible,3)==flow::Error::none);
+    assert(balanced.semantic_breaks==1 && balanced.lines==3);
+    assert(flow::plan(phrase,grouped,40,balanced,flow::Wrap::readable_flexible,2)==flow::Error::lines);
+    assert(flow::plan(phrase,grouped,45,balanced,flow::Wrap::readable_flexible,3)==flow::Error::none);
+    assert(balanced.semantic_breaks==0 && balanced.lines==2);
+    const Bytes authored_tail{'A','a','C','R','C','R',0};
+    const std::vector<flow::Token> authored_tokens{{0,2,10,10,1,1,true},{2,2,0,0,0,0,false,false,true},{4,2,0,0,0,0,false,false,true}};
+    assert(flow::plan(authored_tail,authored_tokens,100,balanced,flow::Wrap::readable,3)==flow::Error::none);
+    assert(balanced.lines==3 && balanced.bytes==authored_tail);
+    assert(flow::plan(authored_tail,authored_tokens,100,balanced,flow::Wrap::readable,2)==flow::Error::lines);
+    assert(!flow::description_excerpt(phrase,grouped,40,1,ellipsis,mark,balanced,flow::Wrap::readable));
+    assert(flow::description_excerpt(phrase,grouped,53,1,ellipsis,mark,balanced,flow::Wrap::readable));
+    assert((balanced.bytes==Bytes{'A','a',' ',' ','B','b',0x81,0x63,0}));
+    std::cout<<"PASS native text flow: exact words/controls, indexed metrics, atomic bounds, shared role, readable paragraphs and marked excerpt\n";
 }

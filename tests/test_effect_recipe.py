@@ -45,7 +45,7 @@ def test_mode5_recipe(tmp_path):
 
 
 def test_mode5_projection_reuse_boundary(tmp_path):
-    """Only the authenticated vertical-band frame may reuse native arithmetic."""
+    """Only authenticated band/surface frames reuse their exact native inputs."""
     binary = tmp_path / 'effect-projection-reuse'
     subprocess.run([os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')),
                     '-std=c++20', '-O2', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',

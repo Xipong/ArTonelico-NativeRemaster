@@ -18,7 +18,7 @@ def test_effect_renderer_warmup(tmp_path):
     library = (sdk / 'lib' / 'libwgpu_native.so').resolve(strict=True)
     binary = tmp_path / 'effect-renderer'
     subprocess.run([
-        os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
+        os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-UNDEBUG', '-Wall', '-Wextra', '-Werror',
         '-I', ENGINE / 'include', '-I', sdk / 'include', ROOT / 'tests' / 'effect_renderer_wgpu.cpp',
         *(ENGINE / name for name in ('wgpu_effect.cpp', 'scene_renderer.cpp', 'wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'hse_geometry.cpp')),
         *(f'-Wl,--wrap=wgpu{name}' for name in ('DeviceCreateRenderPipeline', 'DeviceCreateTexture', 'QueueWriteTexture',

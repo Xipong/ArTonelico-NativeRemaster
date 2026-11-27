@@ -20,6 +20,9 @@ MAGIC = b'AT1UI01\0'
 ROW = struct.Struct('<4I')
 MAX_PACKAGE = 32 << 20
 MAX_STATIC_ROWS = 8192
+# UI-only authoring hint; normalize to the owned ASCII blank on package load.
+# This is not a new font glyph or a guest/story control.
+JOIN_SPACE_PAIR = b'\xf0\xa2'
 # A legacy inline font command owns its complete ASCII payload, even if the
 # payload looks like a CR/IM tag. The next alternate-font prefix or non-ASCII
 # glyph ends the run; ## is the original zero-width explicit terminator.
@@ -67,14 +70,24 @@ def tokens(text):
 
 
 def lower(text, pairs):
+    if '\u00a0' in text:
+        if JOIN_SPACE_PAIR in pairs:
+            raise ValueError('UI nonbreaking space collides with original FontList')
+        if any(token != 'CR' for token in tokens(text)):
+            raise ValueError('UI nonbreaking space requires plain static text')
     if len(PROTECTED.sub('', text)) > 255:
         raise ValueError('native glyph counter exceeds 255')
     out = bytearray()
     at = 0
     for match in list(PROTECTED.finditer(text)) + [None]:
         end = match.start() if match else len(text)
-        for ch in text[at:end]:
-            if ch in VIRTUAL_ASCII:
+        segment = text[at:end]
+        for index, ch in enumerate(segment):
+            if ch == '\u00a0':
+                if index == 0 or index+1 == len(segment) or segment[index-1].isspace() or segment[index+1].isspace():
+                    raise ValueError('UI nonbreaking space must join two plain text tokens')
+                out += JOIN_SPACE_PAIR
+            elif ch in VIRTUAL_ASCII:
                 out += VIRTUAL_ASCII[ch]
             elif ch in VIRTUAL_PUNCTUATION:
                 out += VIRTUAL_PUNCTUATION[ch]

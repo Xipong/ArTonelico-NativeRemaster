@@ -95,6 +95,7 @@ struct Continuation {
     bool reported_wave_refusal{};
     ::at1::effect_projection::ProjectionBatch projection{};
     std::size_t projection_wave{};
+    std::size_t projection_surface{};
     Route route{};
     std::uint32_t return_pc{};
 };
@@ -219,45 +220,72 @@ public:
 [[nodiscard]] inline bool reuse_projected_vertex(Cpu &c) noexcept {
     auto &p=detail::continuation;
     const auto &batch=p.projection;
-    if (p.route!=detail::Route::horizontal && p.route!=detail::Route::vertical &&
-        p.route!=detail::Route::mode5) return false;
-    const bool composite=p.route==detail::Route::mode5;
-    const auto calls=detail::wave_calls(p.route!=detail::Route::horizontal);
-    if (batch.waves.empty() || c.r[31].d[0]!=0x158038 || detail::saved(c,104)!=calls.projected_return) return false;
-    const auto wave=detail::saved(c,112+168);
-    // Mode 5 owns the same vertical-band leaf through its own 3248-byte
-    // composite frame. Its separate plain surface sprite (0x17b62c) has no
-    // retained band result and must execute the original arithmetic.
-    if ((wave!=calls.wrapper_return && (composite || wave!=calls.middle_return)) ||
-        !detail::resuming(c,112+208,wave==calls.middle_return)) return false;
-    const auto band=detail::saved(c,calls.saved_band); // author's band, not the projector's lane counter
+    if (p.route==detail::Route::none || c.r[31].d[0]!=0x158038) return false;
+    const auto caller=detail::saved(c,104);
     const auto lane=c.r[12].d[0];
     auto &v=c.vu0;
-    if (lane<2 && band<8192 && c.r[6].d[0]==2 && v.vf[0].w[3]==0x3f800000 &&
-        std::memcmp(v.vf+20,&batch.matrix,sizeof batch.matrix)==0) {
-        const auto lookup=[&](std::size_t i) -> const ::at1::effect_projection::LaneState * {
-            const auto &candidate=batch.waves[i];
-            if (band>=candidate.size()) return nullptr;
-            const auto &state=candidate[band][lane];
-            return std::memcmp(&v.vf[4],&state.local,sizeof(Reg128))==0 ? &state : nullptr;
-        };
-        auto i=p.projection_wave;
-        auto *state=lookup(i);
-        if (!state) for (i=0;i<batch.waves.size();++i) {
-            if (i!=p.projection_wave && (state=lookup(i))) break;
+    const bool pair=lane<2 && c.r[6].d[0]==2 && v.vf[0].w[3]==0x3f800000;
+    const ::at1::effect_projection::LaneState *state=nullptr;
+    if (caller==0x17b62c && (p.route==detail::Route::plain || p.route==detail::Route::layered ||
+                            p.route==detail::Route::mode5)) {
+        if (batch.surfaces.empty()) return false;
+        const auto paint=detail::saved(c,112+96);
+        const bool middle=paint==0x179d14;
+        // The plain surface composer has a 112-byte frame, distinct from
+        // the 208-byte band builders. Mode 5 only owns its outer wrapper;
+        // direct plain calls only own the middle. Prove this even before yield.
+        if ((middle ? p.route==detail::Route::mode5 : paint!=0x17af74 || p.route==detail::Route::plain) ||
+            !detail::resuming(c,112+112,middle)) return false;
+        if (pair) {
+            const auto lookup=[&](std::size_t i) -> const ::at1::effect_projection::LaneState * {
+                const auto &candidate=batch.surfaces[i];
+                const auto &value=candidate.corners[lane];
+                return std::memcmp(v.vf+20,&candidate.matrix,sizeof candidate.matrix)==0 &&
+                    std::memcmp(&v.vf[4],&value.local,sizeof(Reg128))==0 ? &value : nullptr;
+            };
+            auto i=p.projection_surface;
+            state=lookup(i);
+            if (!state) for (i=0;i<batch.surfaces.size();++i) {
+                if (i!=p.projection_surface && (state=lookup(i))) break;
+            }
+            if (state) p.projection_surface=i;
         }
-        if (state) {
-            p.projection_wave=i;
-            v.acc=std::bit_cast<Reg128>(state->acc);
-            v.vf[5]=std::bit_cast<Reg128>(state->divided);
-            v.vf[6]=std::bit_cast<Reg128>(state->fixed);
-            v.q=state->q;
-            v.mac=state->mac;
-            // The block overwrites low status and only ORs the six sticky bits.
-            v.status=(v.status&0xfc0u)|state->status;
-            detail::record(&detail::WriterCounts::projected_vertices);
-            return true;
+    } else {
+        if (p.route!=detail::Route::horizontal && p.route!=detail::Route::vertical &&
+            p.route!=detail::Route::mode5) return false;
+        const bool composite=p.route==detail::Route::mode5;
+        const auto calls=detail::wave_calls(p.route!=detail::Route::horizontal);
+        if (batch.waves.empty() || caller!=calls.projected_return) return false;
+        const auto wave=detail::saved(c,112+168);
+        if ((wave!=calls.wrapper_return && (composite || wave!=calls.middle_return)) ||
+            !detail::resuming(c,112+208,wave==calls.middle_return)) return false;
+        const auto band=detail::saved(c,calls.saved_band); // author's band, not the projector's lane counter
+        if (pair && band < ::at1::effect_projection::ProjectionBatch::max_retained_strips &&
+            std::memcmp(v.vf+20,&batch.matrix,sizeof batch.matrix)==0) {
+            const auto lookup=[&](std::size_t i) -> const ::at1::effect_projection::LaneState * {
+                const auto &candidate=batch.waves[i];
+                if (band>=candidate.size()) return nullptr;
+                const auto &value=candidate[band][lane];
+                return std::memcmp(&v.vf[4],&value.local,sizeof(Reg128))==0 ? &value : nullptr;
+            };
+            auto i=p.projection_wave;
+            state=lookup(i);
+            if (!state) for (i=0;i<batch.waves.size();++i) {
+                if (i!=p.projection_wave && (state=lookup(i))) break;
+            }
+            if (state) p.projection_wave=i;
         }
+    }
+    if (state) {
+        v.acc=std::bit_cast<Reg128>(state->acc);
+        v.vf[5]=std::bit_cast<Reg128>(state->divided);
+        v.vf[6]=std::bit_cast<Reg128>(state->fixed);
+        v.q=state->q;
+        v.mac=state->mac;
+        // The block overwrites low status and only ORs the six sticky bits.
+        v.status=(v.status&0xfc0u)|state->status;
+        detail::record(&detail::WriterCounts::projected_vertices);
+        return true;
     }
     detail::record(&detail::WriterCounts::projection_misses);
     return false;

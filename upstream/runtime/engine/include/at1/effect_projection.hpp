@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -8,7 +9,7 @@
 
 namespace at1::effect_projection {
 
-// The active source transform for one wave call of retail 2f0a3fe2.
+// The active source transform for one authored call of retail 2f0a3fe2.
 // Columns x, y, z, w are the binary32 values consumed by 0x15873c
 // (vf20..vf23), including the source viewport bias. These are live input
 // state, not the actor's scale/pose and not a matrix fitted to output pixels.
@@ -78,10 +79,26 @@ public:
 // 0x127b4c composes the context matrix with an authored scale matrix using
 // VU operations, then leaves both the context and active camera changed.
 std::optional<Matrix> scale_hse_matrix(const Matrix &,float x,float y) noexcept;
+struct SurfaceProjection {
+    Matrix matrix;
+    StripState corners;
+    bool operator==(const SurfaceProjection &) const = default;
+};
 struct ProjectionBatch {
+    static constexpr std::size_t max_retained_strips=8192;
+    // Wave authors keep one matrix. A plain/layered author may change the
+    // active matrix through direct HSE before its next surface consumer.
     Matrix matrix{};
     std::vector<std::vector<StripState>> waves;
+    std::vector<SurfaceProjection> surfaces;
     std::size_t retained_strips{};
+
+    StripState *retain_surface(const Matrix &source) {
+        if (retained_strips>=max_retained_strips) return nullptr;
+        auto &entry=surfaces.emplace_back(SurfaceProjection{source,{}});
+        ++retained_strips;
+        return &entry.corners;
+    }
 };
 
 // Project two authored corners, not a four-corner world quad. Preserve the

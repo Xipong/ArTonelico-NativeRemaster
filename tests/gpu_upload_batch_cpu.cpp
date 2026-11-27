@@ -46,6 +46,10 @@ unsigned observed_fence_budget = 2;
 WGPUSubmissionIndex retired = 0;
 std::vector<WGPUSubmissionIndex> oldest_waits;
 std::function<void()> finish_hook;
+std::function<void()> gpu_boundary_hook;
+std::function<void(tiles::Job &)> tile_release_hook;
+bool deferred_tiles = false;
+std::unique_ptr<tiles::Job> pending_tile;
 std::size_t tile_backlog = 0;
 WGPUMapAsyncStatus next_map_status = WGPUMapAsyncStatus_Success;
 struct MapRequest { WGPUBuffer buffer; WGPUBufferMapCallbackInfo callback; WGPUMapAsyncStatus status; };
@@ -66,8 +70,12 @@ std::vector<Picture> pictures;
 std::vector<std::pair<std::uint64_t, bool>> acknowledgements;
 std::vector<std::unique_ptr<WGPUBufferImpl>> owned_buffers;
 std::vector<std::unique_ptr<WGPUBindGroupImpl>> owned_groups;
-void check(bool ok, const char *why) { ++checks; if (!ok) throw std::runtime_error(why); }
+void check(bool ok, const char *why) {
+    std::atomic_ref(checks).fetch_add(1,std::memory_order_relaxed); // read only after post::drain()
+    if (!ok) throw std::runtime_error(why);
+}
 void forbidden() { throw std::runtime_error("unrelated hardware/worker route was executed"); }
+void gpu_boundary() { if (gpu_boundary_hook) gpu_boundary_hook(); }
 WGPUBuffer buffer(std::size_t bytes) {
     auto b = std::make_unique<WGPUBufferImpl>(); b->bytes.resize(bytes);
     const auto ptr = b.get(); owned_buffers.push_back(std::move(b)); return ptr;
@@ -1213,6 +1221,141 @@ void scene_post() {
     g_pc_scene=false;
     finish_hook={};
 }
+void tile_submit_overlap() {
+    // A real post job stops at the WebGPU Finish boundary. The next source
+    // must finish its CPU tile records before waiting for that job, while
+    // every GPU operation still waits for the previous owner to retire.
+    const auto owner=std::this_thread::get_id();
+    const bool posting=post::enabled();
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool entered=false, placed=false, release=false, overlapped=false;
+    std::thread observer;
+    struct Cleanup {
+        std::mutex &mutex; std::condition_variable &cv; bool &release; std::thread &observer;
+        ~Cleanup() {
+            { std::lock_guard lock(mutex); release=true; }
+            cv.notify_all();
+            if(observer.joinable())observer.join();
+            post::drain();
+            finish_hook={}; gpu_boundary_hook={}; tile_release_hook={};
+            deferred_tiles=false;
+        }
+    } cleanup{mutex,cv,release,observer};
+    const DisplaySource source{0,10,0,0,0,640,448,false,{}};
+    // Keep one earlier fence outstanding. The blocked job fills the second
+    // credit, so admitting the next source too soon also breaks this bound.
+    hold_fences=true;
+    push_display(source,display_params(source,0)); submit(); post::drain();
+    check(submits==1 && g_live_submissions.size==1,"overlap fixture needs an outstanding fence");
+    g_surface=reinterpret_cast<WGPUSurface>(1);
+    g_surface_width=1280; g_surface_height=720;
+    palette_consumer=true; g_decode=false; deferred_tiles=true;
+    unsigned render_gpu_calls=0;
+    gpu_boundary_hook=[&] {
+        if(std::this_thread::get_id()!=owner)return;
+        ++render_gpu_calls;
+        if(auto *state=post::g_state) {
+            std::lock_guard lock(state->mutex);
+            check(!state->busy,"current source mutated GPU state before draining the previous post job");
+        }
+    };
+    if(posting)finish_hook=[&] {
+        std::unique_lock lock(mutex);
+        if(entered)return;
+        entered=true; cv.notify_all();
+        cv.wait(lock,[&]{return release;});
+    };
+    const auto points=[&](unsigned count,unsigned marker) {
+        auto &batch=g_batch;
+        std::uint32_t point[kPrimWords]{}; point[1]=3; point[27]=marker;
+        for(unsigned i=0;i<count;++i)batch.prims.append(point,kPrimWords);
+        batch.setups.assign(kSetupWords,0);
+        batch.fbp=1024; batch.fbw=1; batch.fpsm=PSMCT32;
+        batch.minx=batch.maxx=batch.miny=batch.maxy=0;
+        flush_all();
+        check(g_commands.back().pipeline==kRaster,"overlap fixture lost its raster command");
+        return g_commands.back().param;
+    };
+    const auto payload=bytes(512,47);
+    feed(state(PSMCT32,128,1,0,0,64,2),payload);
+    const auto old_param=points(1,0x12345678);
+    unsigned next_param=0, raster_seen=0;
+    raster_observer=[&] {
+        const auto param=(raster_seen++?next_param:old_param)*kParamStride/4;
+        const auto shape=word(g_params,param+1);
+        check(word(g_data,shape+27)==(raster_seen==1?0x12345678u:0x87654321u),
+              "CPU finalization changed the previous job's shapes or relocated the next ones twice");
+        check(word(g_params,param+3)==1,"submitted raster lost its tile count");
+        if(raster_seen==2) {
+            const auto list=word(g_params,param+4);
+            for(unsigned i=0;i<tiles::kMinJob/2;++i)
+                check(word(g_data,list+i)==(2*i | ((2*i+1)<<16)),"submitted tile list differs from its completed helper job");
+        }
+    };
+    check(present(source,201,0),"previous source was not handled");
+    if(posting) {
+        std::unique_lock lock(mutex);
+        check(cv.wait_for(lock,std::chrono::seconds(5),[&]{return entered;}),"post job never reached its controlled Finish boundary");
+    }
+    const auto previous_data=g_data->bytes, previous_params=g_params->bytes;
+    std::vector<std::uint32_t> previous_arena,previous_shapes;
+    decltype(g_param_records) previous_records;
+    if(post::mode()==1) {
+        auto &job=post::g_state->job;
+        check(job.writes && job.shape_words,"mode 1 fixture did not hand CPU containers to the post job");
+        previous_arena.assign(job.arena.data(),job.arena.data()+job.arena.size());
+        previous_shapes.assign(job.shapes.data(),job.shapes.data()+job.shape_words);
+        previous_records=job.records;
+    }
+    const auto before_gpu=render_gpu_calls;
+    const auto before_submits=submits;
+    const auto before_blit=blit_writes;
+    // Repeated immutable bytes go through the real deferred cache uploader.
+    feed(state(PSMCT32,256,1,0,0,64,2),payload);
+    next_param=points(tiles::kMinJob,0x87654321);
+    check(pending_tile && !pending_tile->done.load(),"next source did not leave a helper job to finalize");
+    tile_release_hook=[&](tiles::Job &job) {
+        check(g_commands[job.command].x==1 && g_commands[job.command].y==1 &&
+              g_param_records[job.param][3]==1,"completed tiles did not patch their current command and parameters");
+        check(std::equal(job.lists.data(),job.lists.data()+job.result.words,
+                         g_arena.data()+g_param_records[job.param][0]),"completed tiles did not reach the current arena");
+        check(render_gpu_calls==before_gpu && submits==before_submits && blit_writes==before_blit &&
+              cache_writes==0 && oldest_waits.empty(),"GPU work preceded current CPU tile finalization");
+        check(g_data->bytes==previous_data && g_params->bytes==previous_params,"CPU finalization overwrote prior GPU uploads");
+        if(post::mode()==1) {
+            auto &old=post::g_state->job;
+            check(old.arena.data()!=g_arena.data() && old.records.data()!=g_param_records.data() &&
+                  old.shapes.data()!=g_shapes.words.data(),"current source aliases the previous job's CPU containers");
+            check(old.records==previous_records && old.arena.size()==previous_arena.size() &&
+                  std::equal(previous_arena.begin(),previous_arena.end(),old.arena.data()) &&
+                  std::equal(previous_shapes.begin(),previous_shapes.end(),old.shapes.data()),
+                  "current tile finalization modified the previous job's CPU payload");
+        }
+        { std::lock_guard lock(mutex); placed=true; }
+        cv.notify_all();
+    };
+    if(posting)observer=std::thread([&] {
+        std::unique_lock lock(mutex);
+        // Timeout only breaks a regressed drain-before-tiles deadlock; this
+        // fixture measures causality, not a wall-clock performance claim.
+        overlapped=cv.wait_for(lock,std::chrono::seconds(5),[&]{return placed || release;}) && placed;
+        release=true; cv.notify_all();
+    });
+    submit(); post::drain();
+    if(observer.joinable())observer.join();
+    check(placed && (!posting || overlapped),"current CPU tiles waited for the previous post job instead of overlapping it");
+    check(raster_seen==2 && uploads==2 && cache_writes==1 && submits==3 && oldest_waits==std::vector<WGPUSubmissionIndex>{1},
+          "overlap changed uploads, fence admission, or command multiplicity");
+    check(acknowledgements==decltype(acknowledgements){{201,true}},"intermediate source submit changed the previous presentation acknowledgement");
+    check(present(source,202,0),"next source was not handled"); post::drain();
+    check(acknowledgements==decltype(acknowledgements){{201,true},{202,true}},"source acknowledgements were lost or reordered");
+    check(executed==std::vector<Pipeline>{kDisplay,kUpload,kRaster,kDisplay,kUpload,kRaster,kDisplay},
+          "CPU overlap changed encoded command order");
+    raster_observer={};
+    std::printf("tile-submit-overlap: mode=%d overlap=%s, GPU writes/fences and source ACK order preserved\n",
+                post::mode(),posting?"observed":"inline");
+}
 void hazards() {
     const auto a = bytes(256, 500), b = bytes(256, 501);
     const auto pair = [&](const State &first, const State &second) {
@@ -1305,13 +1448,38 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t after,
 void memlog_report(void *, void *, std::uint64_t) { fake::forbidden(); }
 }
 namespace ps2::gs::gpu::tiles {
-bool threaded() { return false; } std::size_t backlog() { return fake::tile_backlog; } bool logging() { return false; }
-Job *start(const std::uint32_t *, std::uint32_t) { fake::forbidden(); return nullptr; }
+bool threaded() { return fake::deferred_tiles; }
+std::size_t backlog() { return fake::tile_backlog+bool(fake::pending_tile); }
+bool logging() { return false; }
+Job *start(const std::uint32_t *prims, std::uint32_t count) {
+    fake::check(fake::deferred_tiles && !fake::pending_tile && count==kMinJob,"unexpected deferred tile job");
+    fake::pending_tile=std::make_unique<Job>();
+    fake::pending_tile->prims=prims; fake::pending_tile->count=count;
+    return fake::pending_tile.get();
+}
 Job *open(const std::uint32_t *, std::uint32_t) { fake::forbidden(); return nullptr; }
 void feed(Job *, const std::uint32_t *, std::uint32_t) { fake::forbidden(); }
 void close(Job *, const std::uint32_t *, std::uint32_t) { fake::forbidden(); }
-void cancel(Job *) { fake::forbidden(); } void release(Job *) { fake::forbidden(); }
-void build_waiting() {} Job *next_finished(bool) { return nullptr; }
+void cancel(Job *) { fake::forbidden(); }
+void release(Job *job) {
+    fake::check(job==fake::pending_tile.get(),"released another tile job");
+    if(fake::tile_release_hook)fake::tile_release_hook(*job);
+    fake::pending_tile.reset();
+}
+void build_waiting() {
+    if(!fake::pending_tile)return;
+    auto &job=*fake::pending_tile;
+    const auto count=job.count.load();
+    const auto *prims=job.prims.load();
+    for(unsigned i=0;i<count;++i)
+        fake::check(prims[i*kPrimWords+1]==3 && !prims[i*kPrimWords+2] && !prims[i*kPrimWords+3],"expected points in one tile");
+    job.result={1,count,4+(count+1)/2};
+    auto *list=job.lists.discard_and_reserve(job.result.words);
+    list[0]=list[1]=list[2]=0; list[3]=count;
+    for(unsigned i=0;i<count/2;++i)list[4+i]=2*i | ((2*i+1)<<16);
+    job.done=1;
+}
+Job *next_finished(bool) { return fake::pending_tile && fake::pending_tile->done.load()?fake::pending_tile.get():nullptr; }
 void note_lists(const std::uint32_t *, const Lists &) { fake::forbidden(); }
 Lists build_now(const std::uint32_t *prims, std::uint32_t count, Room room, void *ctx) {
     fake::check(fake::palette_consumer && count == 1 && prims[1] == 3, "unexpected tile-list fixture");
@@ -1321,17 +1489,19 @@ Lists build_now(const std::uint32_t *prims, std::uint32_t count, Room room, void
 }
 }
 extern "C" {
-WGPUBuffer wgpuDeviceCreateBuffer(WGPUDevice, const WGPUBufferDescriptor *d) { return fake::buffer(d->size); }
+WGPUBuffer wgpuDeviceCreateBuffer(WGPUDevice, const WGPUBufferDescriptor *d) { fake::gpu_boundary(); return fake::buffer(d->size); }
 void wgpuBufferRelease(WGPUBuffer b) {
+    fake::gpu_boundary();
     fake::check(b->map != WGPUBufferImpl::pending && b->map != WGPUBufferImpl::mapped, "released an in-flight readback buffer");
 } // retired references stay alive until this short-lived process exits
 WGPUBindGroup wgpuDeviceCreateBindGroup(WGPUDevice, const WGPUBindGroupDescriptor *d) {
+    fake::gpu_boundary();
     auto owner = std::make_unique<WGPUBindGroupImpl>(); const auto g = owner.get();
     for (std::size_t i = 0; i < d->entryCount; ++i) g->buffers[d->entries[i].binding] = d->entries[i].buffer;
     fake::owned_groups.push_back(std::move(owner));
     return g;
 }
-void wgpuBindGroupRelease(WGPUBindGroup) {}
+void wgpuBindGroupRelease(WGPUBindGroup) { fake::gpu_boundary(); }
 void wgpuBindGroupLayoutRelease(WGPUBindGroupLayout) { fake::forbidden(); }
 void wgpuComputePipelineRelease(WGPUComputePipeline) { fake::forbidden(); }
 void wgpuRenderPipelineRelease(WGPURenderPipeline) { fake::forbidden(); }
@@ -1340,12 +1510,13 @@ std::uint64_t wgpuBufferGetSize(WGPUBuffer) { fake::forbidden(); return 0; }
 WGPUBindGroupLayout wgpuComputePipelineGetBindGroupLayout(WGPUComputePipeline,std::uint32_t) { fake::forbidden(); return nullptr; }
 WGPUBindGroupLayout wgpuRenderPipelineGetBindGroupLayout(WGPURenderPipeline,std::uint32_t) { fake::forbidden(); return nullptr; }
 void wgpuQueueWriteBuffer(WGPUQueue, WGPUBuffer b, std::uint64_t offset, const void *data, std::size_t size) {
+    fake::gpu_boundary();
     if (b == ps2::gs::gpu::g_blit_params) ++fake::blit_writes;
     if (b == ps2::gs::gpu::g_cache) { ++fake::cache_writes; fake::cache_bytes += size; }
     if (b == ps2::gs::gpu::g_data) fake::arena_upload_bytes += size;
     if (size) std::memcpy(b->data() + offset, data, size);
 }
-WGPUCommandEncoder wgpuDeviceCreateCommandEncoder(WGPUDevice, const WGPUCommandEncoderDescriptor *) { return new WGPUCommandEncoderImpl; }
+WGPUCommandEncoder wgpuDeviceCreateCommandEncoder(WGPUDevice, const WGPUCommandEncoderDescriptor *) { fake::gpu_boundary(); return new WGPUCommandEncoderImpl; }
 WGPUComputePassEncoder wgpuCommandEncoderBeginComputePass(WGPUCommandEncoder e, const WGPUComputePassDescriptor *) {
     fake::check(!e->compute_open, "nested compute pass"); e->compute_open = true;
     return new WGPUComputePassEncoderImpl{e};
@@ -1361,11 +1532,13 @@ void wgpuComputePassEncoderDispatchWorkgroups(WGPUComputePassEncoder p, std::uin
 void wgpuComputePassEncoderEnd(WGPUComputePassEncoder p) { p->encoder->compute_open = false; }
 void wgpuComputePassEncoderRelease(WGPUComputePassEncoder p) { delete p; }
 WGPUCommandBuffer wgpuCommandEncoderFinish(WGPUCommandEncoder e, const WGPUCommandBufferDescriptor *) {
+    fake::gpu_boundary();
     if (fake::finish_hook) fake::finish_hook();
     fake::check(!e->compute_open, "finish before compute pass ended");
     return new WGPUCommandBufferImpl{std::move(e->ops)};
 }
 void wgpuQueueSubmit(WGPUQueue, std::size_t count, const WGPUCommandBuffer *cmd) {
+    fake::gpu_boundary();
     if (fake::hold_fences)
         fake::check(WGPUSubmissionIndex(fake::submits + 1) - fake::retired <= fake::observed_fence_budget, "submitted past the live fence bound");
     ++fake::submits;
@@ -1421,6 +1594,7 @@ WGPUFuture wgpuQueueOnSubmittedWorkDone(WGPUQueue, WGPUQueueWorkDoneCallbackInfo
     cb.callback(WGPUQueueWorkDoneStatus_Success, {}, cb.userdata1, cb.userdata2); return {};
 }
 WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool wait, const WGPUSubmissionIndex *index) {
+    fake::gpu_boundary();
     if (index && fake::hold_fences) {
         fake::check(wait && *index == fake::retired + 1, "expected a blocking wait on the next outstanding fence");
         fake::oldest_waits.push_back(*index);
@@ -1433,10 +1607,12 @@ WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool wait, const WGPUSubmissionIndex *in
 void wgpuInstanceProcessEvents(WGPUInstance) { fake::complete_maps(); }
 namespace fake { void (*before_surface_present)() = nullptr; }
 WGPUStatus wgpuSurfacePresent(WGPUSurface) {
+    fake::gpu_boundary();
     if (fake::before_surface_present) fake::before_surface_present();
     return WGPUStatus_Success;
 }
 void wgpuSurfaceGetCurrentTexture(WGPUSurface, WGPUSurfaceTexture *s) {
+    fake::gpu_boundary();
     if (fake::hold_fences)
         fake::check(WGPUSubmissionIndex(fake::submits) - fake::retired < fake::observed_fence_budget, "acquired a surface image before freeing a submission slot");
     s->status = WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal; s->texture = reinterpret_cast<WGPUTexture>(2);
@@ -1501,6 +1677,7 @@ int main(int argc, char **argv) {
         else if (test == "submission-pressure") fake::submission_pressure();
         else if (test == "repeat-pending-work") fake::repeat_pending_work();
         else if (test == "scene-post") fake::scene_post();
+        else if (test == "tile-submit-overlap") fake::tile_submit_overlap();
         else if (test == "live-trace") {
             fake::finish_hook = [] { std::this_thread::sleep_for(std::chrono::milliseconds(4)); };
             fake::feed(fake::state(ps2::gs::PSMCT32, 128, 1, 0, 0, 1, 1), fake::bytes(4, 1));

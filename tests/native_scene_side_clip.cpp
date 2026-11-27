@@ -408,6 +408,32 @@ int main(int argc,char **argv) {
               !std::memcmp(repaired.scratch.data()+next,roomy.scratch.data()+prefix,repaired.size),
               "original bank transfer, accounting, EE time, and wide packet bytes");
     }
+    // Fully classic-culled fans (no stock projection continuation) used
+    // to vanish only when material work or bank reservation was pending.
+    // Exercise both source materials, both sides and both scratch banks.
+    for(const auto &p:{quad(-410,-350),quad(350,410)})
+    for(unsigned slot:{floor_slot,unsigned(grass)})
+    for(unsigned kind:{1u,2u}) {
+        const auto classic_empty=draw(p,true,0,0,0,kind,slot);
+        const auto roomy=draw(p,false,0,0,0,kind,slot);
+        check(!classic_empty.size && roomy.count==4,"fully clipped fringe witness");
+        for(unsigned bank:{0u,1u}) for(unsigned unresolved:{1u,2u}) {
+            const auto stock=draw(p,true,bank,19,19,kind,slot,false,false,1.f,false,false,false,false,0,unresolved);
+            const auto recovered=draw(p,false,bank,19,19,kind,slot,false,false,1.f,false,false,false,false,0,unresolved);
+            const auto reference=draw(p,false,bank,19,19,kind,slot);
+            check(!stock.size && !stock.material_calls && recovered.material_calls==1 &&
+                  recovered.count==roomy.count && recovered.scratch==reference.scratch &&
+                  extents(recovered)==extents(roomy),"fully clipped fan survives pending material");
+        }
+        for(unsigned bank:{0u,1u}) {
+            const auto rotated=draw(p,false,bank,500,502,kind,slot,false,false,1.f,false,false,false,true);
+            const auto next=8192u*(bank^1u),prefix=kind>=2?32u:0u;
+            check(rotated.count==roomy.count && extents(rotated)==extents(roomy) &&
+                  rotated.final_bank==kScratchpadBase+next && rotated.flush_steps==4 &&
+                  !std::memcmp(rotated.scratch.data()+next,roomy.scratch.data()+prefix,rotated.size),
+                  "fully clipped fan survives original bank rotation");
+        }
+    }
     const auto pending=[&](const Quad &p,bool stock,unsigned unresolved) {
         return draw(p,stock,0,19,19,1,grass,false,false,1.f,false,false,false,false,0,unresolved);
     };
@@ -424,31 +450,6 @@ int main(int argc,char **argv) {
               grow_wide.scratch==grow_resolved.scratch &&
               grow_stock.end.budget-grow_wide.end.budget==45,
               "pending texture or palette retains a growing wide fan through the original material call");
-    }
-    // A wholly classic-culled layer has no stock projection continuation.
-    // It must still reach the original writer when only material or packet
-    // room is unavailable. Exercise both sides, both source lists and both
-    // banks; the same clipped fan must survive the real writer rollover.
-    for (const auto &fringe : {quad(-500,-360),quad(360,500)})
-    for (const auto slot : {floor_slot,unsigned(grass)})
-    for (unsigned bank=0;bank<2;++bank) for (unsigned kind : {1u,2u}) {
-        const auto stock=draw(fringe,true,bank,0,0,kind,slot);
-        const auto wide_roomy=draw(fringe,false,0,0,0,kind,slot);
-        check(!stock.size && wide_roomy.count==4,"wide-only source has no classic fan to defer");
-        const auto rotated=bank_limited(fringe,false,bank,slot,kind);
-        const unsigned next=8192u*(bank^1u), prefix=kind>=2 ? 32u : 0u;
-        check(rotated.count==wide_roomy.count && extents(rotated)==extents(wide_roomy) &&
-              rotated.final_bank==kScratchpadBase+next && rotated.flush_steps==4 &&
-              !std::memcmp(rotated.scratch.data()+next,wide_roomy.scratch.data()+prefix,rotated.size),
-              "classic-culled fan keeps authored positions/ST through the original bank refill");
-        for (unsigned unresolved : {1u,2u}) {
-            const auto resolved=draw(fringe,false,bank,19,19,kind,slot);
-            const auto actual=draw(fringe,false,bank,19,19,kind,slot,false,false,1.f,false,false,
-                                   false,false,0,unresolved);
-            check(actual.count==resolved.count && actual.material_calls==1 &&
-                  actual.scratch==resolved.scratch && extents(actual)==extents(resolved),
-                  "classic-culled fan reaches the writer with pending texture or CLUT");
-        }
     }
     const auto reserved=100000-classic.end.budget-141+1;
     for (const auto budget : {-1, 190, reserved}) {

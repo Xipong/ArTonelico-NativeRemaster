@@ -77,8 +77,27 @@ bool angle(SourceMath &m, Trig trig, int units, Bits &sine, Bits &cosine) noexce
     return true;
 }
 
+struct Angles {
+    struct Sample {
+        int units{};
+        Bits sine{}, cosine{};
+        bool ready{};
+
+        bool get(SourceMath &m, Trig trig, int requested, Bits &sn, Bits &cs) noexcept {
+            if (!ready || units != requested) {
+                if (!angle(m, trig, requested, sine, cosine)) return false;
+                units = requested;
+                ready = true;
+            }
+            sn = sine;
+            cs = cosine;
+            return true;
+        }
+    } actor, part;
+};
+
 bool part_quad(SourceMath &m, const hse_source::Pose &pose, const hse_source::Part &part,
-               const Transform &tr, Trig trig, Quad &out) noexcept {
+               const Transform &tr, Trig trig, Angles &angles, Quad &out) noexcept {
     if (!part.width || !part.height || part.u + part.width > atlas_size ||
         part.v + part.height > atlas_size || part.image > 32767) return false;
     Axis x{}, y{};
@@ -113,7 +132,7 @@ bool part_quad(SourceMath &m, const hse_source::Pose &pose, const hse_source::Pa
     if (!std::in_range<Word>(x.center) || !std::in_range<Word>(-x.center) ||
         !std::in_range<Word>(y.center)) return false;
     Bits sine{}, cosine{};
-    if (!angle(m, trig, tr.rotation, sine, cosine)) return false;
+    if (!angles.actor.get(m, trig, tr.rotation, sine, cosine)) return false;
     const auto yc = m.from_int(static_cast<Word>(y.center));
     Word rx{}, ry{};
     if (!m.to_int(m.madd(m.mul(m.from_int(static_cast<Word>(x.center)), sine), yc, cosine), rx) ||
@@ -121,7 +140,8 @@ bool part_quad(SourceMath &m, const hse_source::Pose &pose, const hse_source::Pa
     const Wide cx = Wide{tr.origin.x16} + rx, cy = Wide{tr.origin.y16} + ry;
     if (!std::in_range<Word>(cx) || !std::in_range<Word>(cy)) return false;
     const int rotation = tr.rotation + (tr.flip_x != tr.flip_y ? -int(part.rotation) : int(part.rotation));
-    if (!angle(m, trig, rotation, sine, cosine)) return false;
+    auto &local = rotation == tr.rotation ? angles.actor : angles.part;
+    if (!local.get(m, trig, rotation, sine, cosine)) return false;
     if (tr.flip_x) x.half = -x.half;
     if (tr.flip_y) y.half = -y.half;
 
@@ -149,9 +169,14 @@ bool build(const hse_source::Pose &pose, const Transform &transform,
     if (output.size() != pose.parts.size() || output.size() > max_parts ||
         !std::isnormal(transform.x_scale) || !std::isnormal(transform.y_scale)) return false;
     SourceMath math;
+    // All parts share one actor angle, and adjacent parts often share their
+    // local angle. Keep only this build's exact source samples; reducing the
+    // key modulo a turn would change the rounded radians passed to the kernel.
+    // Axis-only cels never sample trig, and a refused build publishes nothing.
+    Angles angles;
     std::array<Quad, max_parts> staging;
     for (unsigned i = 0; i < output.size(); ++i)
-        if (!part_quad(math, pose, pose.parts[i], transform, trig, staging[i])) return false;
+        if (!part_quad(math, pose, pose.parts[i], transform, trig, angles, staging[i])) return false;
     std::copy_n(staging.begin(), output.size(), output.begin());
     return true;
 }

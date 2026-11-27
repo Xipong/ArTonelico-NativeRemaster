@@ -146,6 +146,36 @@ unsigned compare(const recipe::Actor &actor,const hse::Pose &pose,bool sprites,M
     }
     return group.passes.size();
 }
+
+unsigned compare_2d(const recipe::Actor &actor,const hse::Pose &pose) {
+    install(actor,pose,false);
+    Cpu c{};
+    set32(c.r[4],actor_address);set32(c.r[29],stack);set32(c.r[31],returned);
+    c.budget=1000000;
+    gen::packets.clear();
+    gen::unit_0009(c,146,0); // pinned 0x126328 2D author, including original sin/cos
+    assert(c.pc==returned && c.r[29].w[0]==stack && gen::packets.size()==pose.parts.size());
+
+    const geom::Transform transform{
+        actor.flags&16 ? geom::Origin{actor.x,actor.y} : geom::origin_2d(actor.x,actor.y),
+        actor.sx,actor.sy,actor.rotation,bool(actor.flags&2),bool(actor.flags&4)};
+    std::vector<geom::Quad> quads(pose.parts.size());
+    assert(geom::build(pose,transform,quads,at1::effect_trig::source));
+    for (unsigned i=0;i<quads.size();++i) {
+        const auto [packet,count]=gen::packets[i];
+        const auto &quad=quads[i];
+        assert(quad.part_offset==pose.parts[i].offset && quad.image==pose.parts[i].image);
+        assert(packet>=sink && packet+176<sink+8192);
+        for (unsigned j=0;j<4;++j) {
+            const unsigned x=count==2 ? j&1 : j,y=count==2 ? j/2 : j;
+            const auto &v=quad.vertices[j];
+            assert(v.x16==static_cast<std::int32_t>(ld32(packet+64+32*x)));
+            assert(v.y16==static_cast<std::int32_t>(ld32(packet+68+32*y)));
+            assert(v.u16==ld32(packet+48+32*x) && v.v16==ld32(packet+52+32*y));
+        }
+    }
+    return quads.size();
+}
 }
 
 int main(int argc,char **argv) {
@@ -205,7 +235,29 @@ int main(int argc,char **argv) {
     // production compilation supplies the verified value-only implementation.
     pose.parts[0].rotation=327;
     assert(!recipe::detail::projected_hse_part(pose,pose.parts[0],actor,false));
+
+    // Exercise the 2D build-local angle reuse with authored RAM records in
+    // this existing raw-AOT fixture. No archive, retained run or image data
+    // is needed: the original writer supplies the exact XYUV oracle.
+    hse::Pose geometry{1,0,1,3,-5,{}};
+    constexpr std::array<unsigned,12> rotations{0,513,513,0,513,4609,513,4095,4096,32767,32768,65535};
+    for (unsigned i=0;i<rotations.size();++i) {
+        auto part=pose.parts.front();
+        part.offset=28+28*i;part.flags=i%4;part.rotation=rotations[i];
+        part.x_scale=i%3 ? 4096 : -2048;part.y_scale=3072;
+        geometry.parts.push_back(part);
+    }
+    unsigned geometry_cases=0,geometry_quads=0;
+    for (const std::int16_t turn:{-32768,-4097,-4096,-1,0,17,4095,4096,32767})
+    for (unsigned flips=0;flips<4;++flips)
+    for (const bool direct:{false,true})
+    for (auto scale:std::array<std::array<float,2>,3>{{{1,1},{.625f,1.25f},{-.625f,1.25f}}}) {
+        actor.flags=flips*2+(direct ? 16 : 0);actor.rotation=turn;
+        actor.sx=scale[0];actor.sy=scale[1];
+        geometry_quads+=compare_2d(actor,geometry);++geometry_cases;
+    }
     std::cout<<"projected HSE retail: "<<cases<<" source calls, "<<quads
              <<" matching float corners/XYZ/UV/fades and active/context matrices; "
-             <<"200001 native sin/cos pairs match retail bits\n";
+             <<"200001 native sin/cos pairs match retail bits; "
+             <<geometry_cases<<" 2D source calls, "<<geometry_quads<<" matching XYUV quads\n";
 }
