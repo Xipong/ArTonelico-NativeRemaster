@@ -47,6 +47,8 @@ def presentation_scopes(source: str) -> str:
     const bool card_work = false;
     post::g_presented_async = false;
     const bool measure = false, post_writes = post::mode() == 1;
+    // No native prefix is recorded, so only the final owner can upload.
+    const struct { bool deferred_upload; } chunk_state{post_writes};
     const bool post_blit = post::g_blit_pending && post_writes && present_view;
     // Controlled raster boundary; real immutable picture selection and receipt
     // handover/completion remain below. No test treats submit as presentation.

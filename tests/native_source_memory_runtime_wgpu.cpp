@@ -86,6 +86,53 @@ void fixture_bridge_plane_order() {
         check(g_vram,(zbp*256u+tables[2048])*g_scale*g_scale+i*4u,exact_z,"packed Z32 lost exact bits");
     }
 }
+
+void fixture_packed_texture_import() {
+    constexpr unsigned base=320*32, mip=base+32;
+    constexpr unsigned data=0xa3019b6eu, smaller=0x87313824u;
+    constexpr unsigned palette_bias=0x9fbc7031u;
+    const auto write=[&](unsigned bp,unsigned value) {
+        const std::array<std::uint32_t,4> samples{value,~value,~value,~value};
+        wgpuQueueWriteBuffer(g_queue,g_vram,bp*256u*g_scale*g_scale,samples.data(),g_scale*g_scale*4u);
+    };
+    write(base,data);write(mip,smaller);write(base+64,0);
+    std::vector<std::uint32_t> tables;
+    swizzle_tables(tables);
+    hw::TextureDecoder decoder;
+    if(!decoder.init(g_device,g_vram,g_tables,g_clut,g_scale,tables))
+        throw std::runtime_error("packed texture decoder init failed");
+    auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    const auto first_pass=compute_passes;
+    const auto decode=[&](unsigned psm,unsigned bp,bool levels=false) {
+        std::array<std::uint32_t,60> s{};
+        s[0]=32768u; // AEM
+        s[12]=bp;s[13]=1;s[14]=psm;s[15]=levels?0x101u:0;
+        s[17]=2; // CSA only for 4-bit index formats
+        s[20]=0x721bu;s[22]=g_clut_slot;
+        if(levels) {s[52]=3;s[53]=mip|(1u<<14);}
+        fmt_words(psm,bp,1,s.data()+25);
+        return decoder.decode(enc,s.data(),hw::texture_import::epoch);
+    };
+    const auto ct32=decode(PSMCT32,base,true), ct24=decode(PSMCT24,base), aem=decode(PSMCT24,base+64);
+    const auto indexed=decode(PSMT8H,base), low=decode(PSMT4HL,base), high=decode(PSMT4HH,base);
+    const auto passes=compute_passes-first_pass;
+    const auto commands=wgpuCommandEncoderFinish(enc,nullptr);
+    wgpuQueueSubmit(g_queue,1,&commands);wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(enc);
+    const auto check=[](WGPUBuffer pixels,unsigned at,std::uint32_t want) {
+        std::uint32_t got{};
+        if(!read_back(pixels,4,&got,at*4u) || got!=want) {
+            std::fprintf(stderr,"native texture texel %u: got %#010x, expected %#010x\n",at,got,want);
+            throw std::runtime_error("packed native texture value changed");
+        }
+    };
+    check(ct32->pixels,0,data);check(ct32->pixels,4,smaller);
+    check(ct24->pixels,0,0x1b019b6eu);check(aem->pixels,0,0);
+    check(indexed->pixels,0,palette_bias+0xa3u*0x10203u);
+    check(low->pixels,0,palette_bias+(32+3)*0x10203u);
+    check(high->pixels,0,palette_bias+(32+10)*0x10203u);
+    std::printf("six packed texture imports used %u compute passes\n",passes);
+    if(passes!=6) throw std::runtime_error("packed texture import performed a separate RGBA conversion pass");
+}
 } // namespace ps2::gs::gpu
 
 namespace {
@@ -330,6 +377,7 @@ int main(int argc, char **argv) {
         else if (name == "native-copy-upload") native_copy_upload();
         else if (name == "restore") restore_state();
         else if (name == "bridge-plane-order") fixture_bridge_plane_order();
+        else if (name == "packed-texture-import") fixture_packed_texture_import();
         else need(false, "unknown case");
         wait_idle();
         std::printf("PASS %s\n", argv[1]);

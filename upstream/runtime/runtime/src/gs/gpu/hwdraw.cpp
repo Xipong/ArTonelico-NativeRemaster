@@ -4096,11 +4096,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
     std::uint32_t frozen_boundary=~0u;
     const auto decode_source=[&](const std::uint32_t *setup) {
         const auto planes=native_texture_sources(setup);
-        return native_texture_decoder.decode(enc,setup,texture_import::epoch,planes,[&] {
-            // Base decode + finish, then one overlay per plane (and its
-            // palette overlay when using an unlatched palette).
-            charge(2+std::uint64_t(planes.size())*((setup[41]&128u) ? 2u : 1u));
-        });
+        return native_texture_decoder.decode(enc,setup,texture_import::epoch,planes,charge);
     };
 #ifdef AT1_NATIVE_MODEL_SHADOW
     const bool keep_authored_suffix=model_motion_enabled();

@@ -121,7 +121,7 @@ public:
     // retain them even when a later source-memory generation evicts the cache.
     std::shared_ptr<DecodedTexture> decode(WGPUCommandEncoder enc,const std::uint32_t *setup,std::uint64_t epoch,
                                          std::span<const native_memory::NativePlane> native_sources={}) {
-        return decode(enc,setup,epoch,native_sources,[] {});
+        return decode(enc,setup,epoch,native_sources,[](std::uint64_t) {});
     }
     template<class BeforeImport>
     std::shared_ptr<DecodedTexture> decode(WGPUCommandEncoder &enc,const std::uint32_t *setup,std::uint64_t epoch,
@@ -141,10 +141,13 @@ public:
         if(auto found=cache_.find(key);found!=cache_.end()) {found->second->used=++clock_;return found->second;}
         // Only a miss allocates and encodes new GPU work. The owner may finish
         // the previous chunk and replace the encoder before these operations.
-        before_import();
+        const bool direct_palette=(setup[41]&128u)!=0;
+        const bool finish_inline=native_sources.empty() && !direct_palette;
+        before_import(finish_inline ? 1u : 2u+std::uint64_t(native_sources.size())*(direct_palette ? 2u : 1u));
         std::array<std::uint32_t,64> state{};std::copy_n(setup,60,state.data());state[60]=samples_;
         const auto mip=state[52];
         state[61]=mip?std::min(7u,1u+((mip>>1)&7u)):1u;
+        state[62]=finish_inline;
         const auto dimension=[&](unsigned exponent,unsigned mode,std::uint32_t region) {
             auto size=1u<<std::min(exponent,11u);
             if(mode>=2u) {
@@ -185,19 +188,22 @@ public:
         auto pass=wgpuCommandEncoderBeginComputePass(enc,nullptr);
         wgpuComputePassEncoderSetPipeline(pass,pipeline_);wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
         wgpuComputePassEncoderDispatchWorkgroups(pass,(width+7u)/8u,(height+7u)/8u,state[61]);
-        if(setup[41]&128u) {
+        if(direct_palette) {
             wgpuComputePassEncoderSetPipeline(pass,palette_pipeline_);
             wgpuComputePassEncoderDispatchWorkgroups(pass,4,1,1);
         }
         wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);
-        for(const auto &plane:native_sources) {
-            overlay_.overlay(enc,value->source,value->levels,value->pixels,plane,width,height,state[61]);
-            if(setup[41]&128u) overlay_.overlay_palette(enc,value->source,value->palette,plane);
+        if(!finish_inline) {
+            for(const auto &plane:native_sources) {
+                overlay_.overlay(enc,value->source,value->levels,value->pixels,plane,width,height,state[61]);
+                if(direct_palette) overlay_.overlay_palette(enc,value->source,value->palette,plane);
+            }
+            pass=wgpuCommandEncoderBeginComputePass(enc,nullptr);
+            wgpuComputePassEncoderSetPipeline(pass,finish_pipeline_);wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
+            wgpuComputePassEncoderDispatchWorkgroups(pass,(width+7u)/8u,(height+7u)/8u,state[61]);
+            wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);
         }
-        pass=wgpuCommandEncoderBeginComputePass(enc,nullptr);
-        wgpuComputePassEncoderSetPipeline(pass,finish_pipeline_);wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
-        wgpuComputePassEncoderDispatchWorkgroups(pass,(width+7u)/8u,(height+7u)/8u,state[61]);
-        wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);wgpuBindGroupRelease(group);
+        wgpuBindGroupRelease(group);
         bytes_+=bytes;cache_.emplace(key,value);return value;
     }
     static const char *shader() {return R"AT1_TEX(
@@ -351,7 +357,12 @@ fn import_source_texels(@builtin(global_invocation_id) p:vec3<u32>) {
         texture.tf.base=(level&0x3fffu)*256u;
         texture.tf.per_row=max(1u,(((level>>14u)&63u)*64u)>>(texture.tf.bits&15u));
     }
-    pixels[l.x+p.y*l.y+p.x]=raw_axes(texture,axis_x(texture,p.x),axis_y(texture,p.y));
+    let raw=raw_axes(texture,axis_x(texture,p.x),axis_y(texture,p.y));
+    var texel=raw;
+    // With no native overlay and no unlatched palette to import, this is
+    // already the authoritative source. Use the same RGBA conversion here.
+    if(setups[62u]!=0u) {texel=convert(texture,raw);}
+    pixels[l.x+p.y*l.y+p.x]=texel;
 }
 @compute @workgroup_size(64)
 fn import_source_palette(@builtin(global_invocation_id) p:vec3<u32>) {
