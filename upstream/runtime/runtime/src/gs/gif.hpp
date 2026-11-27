@@ -24,6 +24,8 @@ void state(ps2::state::Stream &s);
 void reset();
 void stats();
 void transfer(int path, const std::uint8_t *data, std::uint32_t qwc);
+[[nodiscard]] bool transfer_wrapped_path1(const std::uint8_t *head, std::uint32_t head_qwc,
+                                          const std::uint8_t *tail, std::uint32_t tail_qwc);
 void transfer_native_capture(const std::uint8_t *data, std::uint32_t qwc, const gs::at1_new_game_transition::ReadbackSlice &);
 void transfer_hse(const std::uint8_t *data, std::uint32_t qwc, std::span<const at1_scene_capture::hse_gif::Claim>);
 void transfer_q38(const std::uint8_t *data, std::uint32_t qwc, const q38_source::Receipt &);

@@ -3947,11 +3947,11 @@ void audit_native_effect(const LOp &op) {
 }
 
 WGPUBindGroup render_group_of(Gen &g, WGPUBuffer view_buf, WGPUTextureView source = nullptr,
-                             const DecodedTexture *texture = nullptr) {
+                             const DecodedTexture *texture = nullptr, bool destination_read = true) {
     Context &c = *g_gpu.ctx;
-    const bool transient = view_buf || source || texture;
+    const bool transient = view_buf || source || texture || !destination_read;
     if (!transient && g.render_group && g.render_gen == LV.render_gen) return g.render_group;
-    make_shadow(g);
+    if (destination_read) make_shadow(g);
     WGPUBindGroupEntry re[9] = {};
     for (int i = 0; i < 9; ++i) re[i] = WGPU_BIND_GROUP_ENTRY_INIT, re[i].binding = static_cast<std::uint32_t>(i), re[i].size = WGPU_WHOLE_SIZE;
     re[0].buffer = LV.sbuf;
@@ -3960,7 +3960,7 @@ WGPUBindGroup render_group_of(Gen &g, WGPUBuffer view_buf, WGPUTextureView sourc
     re[3].buffer = texture ? texture->pixels : LV.dummy_buf;
     re[4].buffer = texture ? texture->levels : LV.dummy_buf;
     re[6].textureView = source ? source : LV.dummy_view;
-    re[7].textureView = g.shadow_view;
+    re[7].textureView = destination_read ? g.shadow_view : LV.dummy_view;
     re[8].textureView = g.depth_owner->snapshot_view;
     WGPUBindGroupDescriptor d = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
     d.layout = g_gpu.render_layout;
@@ -3974,6 +3974,33 @@ WGPUBindGroup render_group_of(Gen &g, WGPUBuffer view_buf, WGPUTextureView sourc
     g.render_gen = LV.render_gen;
     return grp;
 }
+
+// One group per encoder invocation, for repeated single-run descriptors.
+struct SceneBindingKey {
+    WGPUBuffer setup{}, arena{}, view{}, pixels{}, levels{};
+    WGPUTextureView source{}, destination{}, depth{};
+    bool operator==(const SceneBindingKey &) const = default;
+};
+
+class LastSceneBinding {
+    SceneBindingKey key_{};
+    WGPUBindGroup group_{};
+public:
+    LastSceneBinding() = default;
+    LastSceneBinding(const LastSceneBinding &) = delete;
+    ~LastSceneBinding() { if (group_) memlog::del_group(group_); }
+
+    template<class Create>
+    WGPUBindGroup get(const SceneBindingKey &key, Create create, bool &hit) {
+        hit = group_ && key_ == key;
+        if (!hit) {
+            if (group_) memlog::del_group(std::exchange(group_,nullptr));
+            group_ = create();
+            key_ = key;
+        }
+        return group_;
+    }
+};
 
 WGPUBindGroup src_group_of(Gen &g, Gen &src, bool frozen = false, const DecodedTexture *texture = nullptr) {
     if(texture) return render_group_of(g,g.view_buf,
@@ -4115,12 +4142,20 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
     const bool trace_copies = tail_trace::includes(trace_frame);
     const auto trace_start = trace_copies ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
     std::uint64_t copy_count[3]{}, copy_bytes[3]{};
+    std::uint64_t binding_creates=0, binding_hits=0;
+    std::uint64_t import_hits=0, import_misses=0;
+    LastSceneBinding last_binding;
     const auto decode_source=[&](const std::uint32_t *setup) {
         const auto planes=native_texture_sources(setup);
-        // Charge a potential miss: base decode + finish, and one overlay per
-        // plane (plus its palette overlay when using an unlatched palette).
-        charge(2+std::uint64_t(planes.size())*((setup[41]&128u) ? 2u : 1u));
-        return native_texture_decoder.decode(enc,setup,texture_import::epoch,planes);
+        bool miss = false;
+        auto texture=native_texture_decoder.decode(enc,setup,texture_import::epoch,planes,[&] {
+            // Only a real miss encodes base, finish and overlay work. A
+            // resident hit must not cause an indexed-fence wait by itself.
+            miss = true;
+            charge(2+std::uint64_t(planes.size())*((setup[41]&128u) ? 2u : 1u));
+        });
+        if (trace_copies) { import_hits+=!miss; import_misses+=miss; }
+        return texture;
     };
 #ifdef AT1_NATIVE_MODEL_SHADOW
     const bool keep_authored_suffix=model_motion_enabled();
@@ -4306,30 +4341,51 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
         case LOp::Draw: {
             close();
             Gen &g = *op.g;
-            std::vector<std::shared_ptr<DecodedTexture>> textures(op.run_count);
-            std::vector<WGPUBindGroup> material_groups(op.run_count);
+            std::vector<WGPUBindGroup> material_groups;
+            if (op.run_count>1) material_groups.resize(op.run_count);
+            WGPUBindGroup single_group{};
+            bool release_single = false;
             for(std::uint32_t n=0;n<op.run_count;++n) {
                 const auto &run=LV.runs[op.run_first+n];
                 if(run.first_vertex>=LV.vertices.size()) throw std::runtime_error("Native draw has no resource source");
                 const auto si=LV.vertices[run.first_vertex].si&0x3fffffffu;
                 if(std::size_t(si)*kHwSetup+kHwSetup>LV.setups.size()) throw std::runtime_error("Native material descriptor is out of range");
                 const auto *setup=LV.setups.data()+std::size_t(si)*kHwSetup;
+                std::shared_ptr<DecodedTexture> texture;
                 if(source_needs_decode(setup,run.look.scene_rgba8)) {
-                    if(frozen_boundary==op.after && frozen_batch.contains(si)) textures[n]=frozen_batch.at(si);
+                    if(frozen_boundary==op.after && frozen_batch.contains(si)) texture=frozen_batch.at(si);
                     else if(op.src && op.src_frozen) {
                         const auto source=frozen_sources.find(op.src->id);
                         if(source==frozen_sources.end() || !source->second.contains(si))
                             throw std::runtime_error("Native feedback has no frozen decoded source");
-                        textures[n]=source->second.at(si);
+                        texture=source->second.at(si);
                     } else {
-                        textures[n]=decode_source(setup);
+                        texture=decode_source(setup);
                     }
                 }
                 const auto source=op.src ? op.src_frozen ? op.src->source_snapshot_view :
                     op.src==op.g ? g.shadow_view : op.src->color_view : op.native_effect.view;
                 // The descriptor and decoded image are immutable for this
                 // run. No fragment reads the source-memory addressing ABI.
-                material_groups[n]=render_group_of(g,g.view_buf,source,textures[n].get());
+                const bool destination_read = run.look.native_compose || run.look.gs_source_over;
+                if (destination_read) make_shadow(g);
+                const auto create=[&] { return render_group_of(g,g.view_buf,source,texture.get(),destination_read); };
+                // Bind groups retain their buffers/views. Key by the exact
+                // bound handles, not a source register or a decoded object
+                // address that might be reused after an import epoch change.
+                bool hit=false;
+                if (op.run_count!=1) material_groups[n]=create();
+                else if (texture && texture->bytes>(1ull<<20)) {
+                    single_group=create();
+                    release_single=true; // do not retain large decoded resources
+                } else {
+                    const SceneBindingKey key{LV.sbuf,LV.scene_arena,g.view_buf,
+                        texture ? texture->pixels : LV.dummy_buf,texture ? texture->levels : LV.dummy_buf,
+                        source ? source : LV.dummy_view,destination_read ? g.shadow_view : LV.dummy_view,
+                        g.depth_owner->snapshot_view};
+                    single_group=last_binding.get(key,create,hit);
+                }
+                if (trace_copies) { binding_hits+=hit; binding_creates+=!hit; }
             }
             charge(3+std::uint64_t(op.run_count)); // attachments and per-run material groups
             WGPURenderPassColorAttachment colors[2] = {
@@ -4362,7 +4418,8 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             for (;;) {
             for (std::uint32_t ri = cur_op->run_first; ri < cur_op->run_first + cur_op->run_count; ++ri) {
                 Run &r = LV.runs[ri];
-                wgpuRenderPassEncoderSetBindGroup(rp,0,material_groups[ri-op.run_first],0,nullptr);
+                const auto group = op.run_count==1 ? single_group : material_groups[ri-op.run_first];
+                wgpuRenderPassEncoderSetBindGroup(rp,0,group,0,nullptr);
                 if (std::memcmp(cur_sc, r.scissor, sizeof cur_sc) != 0) {
                     wgpuRenderPassEncoderSetScissorRect(rp, r.scissor[0], r.scissor[1], r.scissor[2], r.scissor[3]);
                     std::memcpy(cur_sc, r.scissor, sizeof cur_sc);
@@ -4438,6 +4495,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             }
             wgpuRenderPassEncoderEnd(rp);
             wgpuRenderPassEncoderRelease(rp);
+            if (release_single) memlog::del_group(single_group);
             for(auto group:material_groups) memlog::del_group(group);
             break;
         }
@@ -4474,6 +4532,10 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
         constexpr const char *names[]{"scene-source-copy","scene-destination-copy","scene-exact-z-copy"};
         for (unsigned i=0;i<3;++i)
             if (copy_count[i]) tail_trace::event(names[i],trace_frame,copy_count[i],copy_bytes[i],trace_start,end);
+        if (binding_creates || binding_hits)
+            tail_trace::event("scene-bind-groups",trace_frame,binding_creates,binding_hits,trace_start,end);
+        if (import_misses || import_hits)
+            tail_trace::event("scene-texture-import",trace_frame,import_misses,import_hits,trace_start,end);
     }
     return cp;
 }

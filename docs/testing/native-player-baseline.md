@@ -107,6 +107,9 @@ indexed-fence wait, encode, submit, acquire and present.
   across encoder calls for the same render marker. The shared interval is
   CPU recording context, not GPU copy time or an interval to sum across
   planes. Transfer, authored and presentation copies are not counted here.
+- `scene-bind-groups` and `scene-texture-import`: creations/misses in `a`,
+  reuse/hits in `b`. An import cache hit does not consume a physical
+  submit-budget charge; no CPU duration here is a GPU timing.
 
 Correlate these spans on the monotonic timestamp, not by assuming that an EE
 tick, marker and displayed frame are equivalent. Report source intervals and

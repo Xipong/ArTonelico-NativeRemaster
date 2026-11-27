@@ -83,7 +83,8 @@ def native_runtime(tmp_path_factory):
 
 @pytest.mark.parametrize('scale', (1, 2))
 @pytest.mark.parametrize('case', ('sync', 'async', 'authored-sync', 'authored-async',
-                                 'upload-copy', 'native-copy-upload', 'restore', 'bridge-plane-order'))
+                                 'upload-copy', 'native-copy-upload', 'restore', 'bridge-plane-order',
+                                 'wide-after-offscreen', 'classic-after-offscreen', 'binding-reuse'))
 def test_public_source_memory(native_runtime, tmp_path, scale, case):
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)
@@ -91,7 +92,11 @@ def test_public_source_memory(native_runtime, tmp_path, scale, case):
     env.update(PS2_GPU_BACKEND='vulkan', PS2_GPU_FALLBACK='1', PS2_SCALE=str(scale),
                PS2_GPU_SUBMIT_THREAD='0', PS2_TILE_THREAD='0', XDG_RUNTIME_DIR=str(runtime),
                XDG_CACHE_HOME=str(tmp_path / 'cache'))
+    if case == 'binding-reuse':
+        env['AT1_RENDER_TAIL_TRACE'] = '1:1'
     result = subprocess.run([native_runtime, case], env=env, capture_output=True, text=True, timeout=120)
     log = result.stdout + result.stderr
     assert result.returncode == 0, log
     assert 'on Vulkan' in log and f'PASS {case}' in log and 'Validation Error' not in log, log
+    if case == 'binding-reuse':
+        assert 'kind=scene-bind-groups frame=1 a=1 b=31 ' in log, log

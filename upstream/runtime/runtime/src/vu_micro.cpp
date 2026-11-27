@@ -511,9 +511,10 @@ void note_runaway(std::uint32_t first) {
     vif::describe_vu1();
 }
 
-// A packet that runs past the end of the data memory goes on at its start; the queue wants it in one piece.
-__attribute__((noinline)) void xgkick_wrapped(Unit &u, std::uint32_t first, std::uint32_t count) {
-    std::uint8_t buffer[16 * 1024 + 16];
+// The non-worker route still requires a contiguous buffer for synchronous
+// SIGNAL scan or direct rendering. Keep this stack frame off the VU worker.
+__attribute__((noinline)) void xgkick_stage_wrap(Unit &u, std::uint32_t first, std::uint32_t count) {
+    std::uint8_t buffer[16 * 1024];
     const std::uint32_t head = u.data_qwords - first;
     std::memcpy(buffer, u.data + first * 16, head * 16);
     std::memcpy(buffer + head * 16, u.data, (count - head) * 16);
@@ -552,7 +553,11 @@ void xgkick(Unit &u, std::uint32_t address) {
     g_kicks[g_kick_count++ & 7u] = KickNote{first, count, g_trace_vu1_pc & 16383u, cut || !done};
     if (count) {
         if (first + count <= qwords) gif::transfer(1, u.data + first * 16, count);
-        else xgkick_wrapped(u, first, count);
+        else {
+            const std::uint32_t head = qwords - first;
+            if (qwords != 1024 || !gif::transfer_wrapped_path1(u.data + first * 16, head, u.data, count - head))
+                xgkick_stage_wrap(u, first, count);
+        }
     }
     // More than the whole memory is never a real packet: the GIF met a "tag" that is not one. The packet ends with this kick, as the
     // console's next XGKICK starts a packet of its own (gif::end_runaway_kick).

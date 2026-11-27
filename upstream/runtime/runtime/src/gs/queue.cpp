@@ -112,6 +112,22 @@ void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *d
     note_post(type,bytes);
 }
 
+bool Ring::post_split(Type type, std::uint32_t arg0, std::uint32_t arg1,
+                      const void *first, std::uint32_t first_bytes,
+                      const void *second, std::uint32_t second_bytes) {
+    const auto total = std::uint64_t(first_bytes) + second_bytes;
+    if (!active() || type == kWrap || (type & kSpilled) ||
+        !first || !second || !first_bytes || !second_bytes || total > UINT32_MAX)
+        return false;
+    const auto bytes = static_cast<std::uint32_t>(total);
+    if (sizeof(Header) + align16(bytes) > spill_above_) [[unlikely]]
+        post_spilled(type, arg0, arg1, first, first_bytes, second, second_bytes);
+    else
+        put<true>(Header{type, bytes, arg0, arg1}, first, first_bytes, second, second_bytes);
+    note_post(type, bytes);
+    return true;
+}
+
 bool Ring::try_post(Type type, std::uint32_t arg0, std::uint32_t arg1,
                     const void *data, std::uint32_t bytes) noexcept {
     if (type == kWrap || (type & kSpilled) || (bytes && !data) ||
@@ -171,14 +187,17 @@ bool Ring::put(const Header &header, const void *data, std::uint32_t ring_bytes,
 
 // A message too big for the ring: its data goes to a heap copy, the ring carries the header (type marked kSpilled, the real size) and the
 // pointer. Never seen in the games measured; it is here so no size can hang or overwrite the ring.
-void Ring::post_spilled(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes) {
-    auto *copy = static_cast<std::uint8_t *>(std::malloc(bytes));
+void Ring::post_spilled(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes,
+                        const void *second, std::uint32_t second_bytes) {
+    const std::uint32_t total = bytes + second_bytes;
+    auto *copy = static_cast<std::uint8_t *>(std::malloc(total));
     if (!copy) {
-        std::fprintf(stderr, "[queue] out of memory for a message of %u bytes\n", bytes);
+        std::fprintf(stderr, "[queue] out of memory for a message of %u bytes\n", total);
         std::abort();
     }
     std::memcpy(copy, data, bytes);
-    put(Header{static_cast<std::uint32_t>(type) | kSpilled, bytes, arg0, arg1}, &copy, sizeof copy);
+    if (second_bytes) std::memcpy(copy + bytes, second, second_bytes);
+    put(Header{static_cast<std::uint32_t>(type) | kSpilled, total, arg0, arg1}, &copy, sizeof copy);
 }
 
 // Makes everything written visible to the consumer and wakes it if it sleeps. The head store and the flag load are seq_cst, and so are
