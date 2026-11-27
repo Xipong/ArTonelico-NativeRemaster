@@ -4,6 +4,7 @@
 #include "at1_backdrop.hpp"
 #include "at1_camera_projection.hpp"
 #include "at1_widescreen.hpp"
+#include "ps2/at1_motion_ingress.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/scratch_revision.hpp"
 #include <algorithm>
@@ -652,6 +653,7 @@ inline void clip_edge(const Cpu &c,bool intersection) noexcept {
 }
 
 inline void mark(unsigned display,unsigned record,unsigned corners,Layer layer,std::uint64_t life,float scale) {
+    motion_ingress::ee.hit(motion_ingress::Family::field,motion_ingress::Step::owned);
     if(!life || corners<3 || corners>max_corners || !std::isfinite(scale) || scale<=0 || scale>1) return;
     const auto end=ld32(display),bank=ld32(display+4), bytes=tag_bytes+corners*corner_bytes;
     if((bank!=kScratchpadBase && bank!=kScratchpadBase+8192) || (end&15u) ||
@@ -677,8 +679,10 @@ inline void mark(unsigned display,unsigned record,unsigned corners,Layer layer,s
         st128(at,rgba);
     }
     st64(fan,lo|flag);
+    motion_ingress::ee.hit(motion_ingress::Family::field,motion_ingress::Step::stamped);
 }
 inline void finish_floor(const Cpu &c) {
+    motion_ingress::ee.hit(motion_ingress::Family::field,motion_ingress::Step::writer);
     const unsigned sp=c.r[29].w[0];
     if(!owns_clip(c,sp) || clip.finished!=clip.planes) return;
     const auto ended=clip;
@@ -697,6 +701,7 @@ inline void finish_floor(const Cpu &c) {
     mark(c.r[21].w[0],ended.record,c.r[20].w[0],Layer::floor,birth->floor_life,ended.scale);
 }
 inline void finish_direct(const Cpu &c,unsigned writer) {
+    motion_ingress::ee.hit(motion_ingress::Family::field,motion_ingress::Step::writer);
     const bool backdrop=writer==0x157614;
     const unsigned sp=c.r[29].w[0], poly=c.r[backdrop?16:18].w[0],display=c.r[backdrop?17:16].w[0];
     if(!ram(sp,656) || !ram(poly-16,368) || !ram(display,52) ||

@@ -47,6 +47,8 @@ inline std::optional<at1_geometry::Draw> sprite_draw(const std::uint8_t *p,unsig
 // writer's authenticated stack owns attributes and projected corners; the
 // texture load, palette, cursor, QWC charge and budget have already run.
 inline void written_sprite(const Cpu &c) noexcept {
+    constexpr auto family=motion_ingress::Family::qmap_sprite;
+    motion_ingress::ee.hit(family,motion_ingress::Step::writer);
     if(!at1_geometry::consumer || g_watch_on)return;
     using atlas_dma::word;
     const auto *ram=PS2_RAM;
@@ -58,6 +60,7 @@ inline void written_sprite(const Cpu &c) noexcept {
     const auto slot=get(sp+160);
     const auto owner=source(slot,data,true);
     if(!owner || !source_cell(*owner))return;
+    motion_ingress::ee.hit(family,motion_ingress::Step::owned);
     const auto table=0xadeae0u+owner->handle*320u;
     const auto ctx=ram[data+35];
     if(ctx>1 || !range(table,320))return;
@@ -83,6 +86,7 @@ inline void written_sprite(const Cpu &c) noexcept {
     st64(at+56,part);
     st64(at+88,life);
     st64(at+40,std::uint64_t(sprite_marker)|(std::uint64_t(std::bit_cast<std::uint32_t>(scale))<<32));
+    motion_ingress::ee.hit(family,motion_ingress::Step::stamped);
 }
 
 }

@@ -5,7 +5,7 @@
 #include "at1_hud_packets.hpp"
 #include "at1_new_game_transition.hpp"
 #include "at1_backdrop.hpp"
-#include "at1_qmap_atlas.hpp"
+#include "at1_qmap_motion.hpp"
 #include "gs/gs.hpp"
 #include "gs/queue.hpp"
 #include <cassert>
@@ -19,6 +19,8 @@ namespace at1_geometry=ps2::at1_geometry;
 namespace at1_scene_capture=ps2::at1_scene_capture;
 namespace at1_backdrop=ps2::at1_backdrop;
 namespace at1_qmap_atlas=ps2::at1_qmap_atlas;
+namespace atlas_dma=ps2::atlas_dma;
+namespace motion_ingress=ps2::motion_ingress;
 namespace gs=ps2::gs;
 at1_geometry::Pending g_native_geometry[4];
 std::uint64_t g_last_tag[4][2]{};
@@ -143,6 +145,10 @@ int main(){
  gs::g_state={};gs::g_state.fog=79ull<<56;gs::g_state.prmodecont=1;
  const auto initial=gs::g_state;
  const auto *stamped=reinterpret_cast<const std::uint8_t *>(packet.data());
+ const auto census=motion_ingress::Range::parse("24:24");
+ assert(!motion_ingress::Range::parse("24:88").first && !motion_ingress::Range::parse("24:24oops").first);
+ motion_ingress::gs.turn(census,24,"gs");
+ motion_ingress::gs.seal(25); // actual closing marker, intentionally different from the work tick
  gs::draws.clear();Sink typed;Path typed_path{};accepted=true;
  walk(typed_path,stamped,7,typed);assert(candidate_count==1&&gs::draws.empty());
  const auto typed_end=gs::g_state;
@@ -154,6 +160,9 @@ int main(){
   walk(split_path,stamped,cut,split);walk(split_path,stamped+cut*16,7-cut,split);
   assert(candidate_count==2&&gs::draws.size()==1&&!std::memcmp(&typed_end,&gs::g_state,sizeof typed_end));
  }
+ motion_ingress::gs.turn(census,25,"gs");
+ motion_ingress::gs.turn(census,24,"gs"); // rewind must not print this range again
+ motion_ingress::gs.turn(census,25,"gs");
  at1_geometry::consumer=nullptr;
  std::cout<<"PASS actual two-ring owned transport, GIF walker/packed GS vertex/kick, exact primitive binding, identical state/draws, fragments and duplicate envelope; NOT interpolation\n";
 }

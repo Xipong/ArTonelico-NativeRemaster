@@ -14,6 +14,7 @@
 #include "../vu_micro.hpp"
 
 #include "ps2/state.hpp"
+#include "ps2/at1_motion_ingress.hpp"
 #include "at1_native_ui.hpp"
 #include "at1_scene_capture.hpp"
 #ifdef AT1_SCENE_GEOMETRY_DIAG
@@ -187,6 +188,20 @@ struct GsSink {
     }
     unsigned native_packet(const std::uint8_t *data,std::uint32_t remaining,const Reg128 &tag) {
         hud.begin_tag(data,remaining,tag.d[0],tag.d[1]);
+        const auto census=[&](motion_ingress::Family family,unsigned complete,bool marked) {
+            motion_ingress::gs.hit(family,motion_ingress::Step::stock);
+            if (remaining<complete) motion_ingress::gs.hit(family,motion_ingress::Step::split);
+            if (marked) motion_ingress::gs.hit(family,motion_ingress::Step::marked);
+        };
+        const bool trace=path==3 && motion_ingress::gs.active();
+        if (trace) [[unlikely]] {
+            namespace qmap=at1_qmap_atlas;
+            const auto ctx=unsigned((tag.d[0]>>56)&1u);
+            if (tag.d[0]==qmap::sprite_header(ctx) && tag.d[1]==qmap::sprite_registers(ctx))
+                census(motion_ingress::Family::qmap_sprite,7,remaining>=3 && load<unsigned>(data+40)==qmap::sprite_marker);
+            if (tag.d[0]==(0xa0ba400000008001ull|(std::uint64_t(ctx)<<56)) && tag.d[1]==0xffffff4343434361ull+16u*ctx)
+                census(motion_ingress::Family::qmap_quad,atlas_dma::quad_words,false); // atlas cells have no motion stamp
+        }
         // A field actor stamp can be read only at this real, complete PATH3
         // tag. Split/unmarked packets remain stock; their stamped bits are
         // already ignored by PACKED RGBAQ and UV. PRE has executed once in
@@ -194,10 +209,13 @@ struct GsSink {
         namespace actor=at1_scene_capture::actor_motion;
         const auto actor_qwc=tag.d[0]==actor::sprite_tag && tag.d[1]==actor::sprite_regs ? 7u :
             tag.d[0]==actor::strip_tag && tag.d[1]==actor::strip_regs ? 11u : 0u;
-        if(path==3 && !scene_claim && actor_qwc && remaining>=actor_qwc &&
-           (load<unsigned>(data+32)>>8)==actor::magic) {
+        const auto actor_family=actor_qwc==7 ? motion_ingress::Family::actor_sprite : motion_ingress::Family::actor_strip;
+        if (trace && actor_qwc)
+            census(actor_family,actor_qwc,remaining>=3 && (load<unsigned>(data+32)>>8)==actor::magic);
+        if(path==3 && !scene_claim && actor_qwc && remaining>=actor_qwc && (load<unsigned>(data+32)>>8)==actor::magic) {
             at1_geometry::Draw draw;
             if(actor::decode({data,actor_qwc*16u},draw)) {
+                motion_ingress::gs.hit(actor_family,motion_ingress::Step::decoded);
                 hud.clear();
                 const auto fog=static_cast<std::uint8_t>(gs::g_state.fog>>56);
                 for(unsigned i=0;i<draw.header.count;++i) draw.vertices[i].fog=fog;
@@ -225,6 +243,8 @@ struct GsSink {
             const auto original=tag.d[0]&~field::flag;
             const bool reflect=corners==4 && original==(stock|at1_backdrop::extend_left);
             const bool motion=(tag.d[0]&field::flag)==field::flag && !scene_claim && (reflect || original==stock);
+            if (trace && (reflect || original==stock) && corners>=3 && corners<=field::max_corners)
+                census(motion_ingress::Family::field,qwc,(tag.d[0]&field::flag)==field::flag);
             if ((reflect || motion) && corners>=3 && corners<=field::max_corners && remaining>=qwc) {
                 // Validate the entire fan before offering any triangle. Split
                 // packets and ADC changes keep their ordinary GS assembler.
@@ -234,6 +254,7 @@ struct GsSink {
                     const auto id=field::decode({data,qwc*16u});
                     if(id.life && (id.layer==field::Layer::floor || corners==4) &&
                        (!reflect || id.layer==field::Layer::backdrop)) {
+                        motion_ingress::gs.hit(motion_ingress::Family::field,motion_ingress::Step::decoded);
                         gs::write_field_fan(data+16u,corners,reflect,id);
                         return qwc;
                     }
@@ -323,6 +344,7 @@ struct GsSink {
             const auto ctx=unsigned((tag>>56)&1u);
             if(tag==qmap::sprite_header(ctx) && regs==qmap::sprite_registers(ctx)) {
                 if(const auto d=qmap::sprite_draw(data,ctx)) {
+                    motion_ingress::gs.hit(motion_ingress::Family::qmap_sprite,motion_ingress::Step::decoded);
                     const at1_geometry::KickScope scope(*d);
                     gs::write_packed_run(data,count,regs,nreg,reg);
                     return;
@@ -456,6 +478,7 @@ struct AtlasSink : GsSink {
             GsSink::packed_run(data,count,regs,nreg,reg);return;
         }
         const auto ctx=atlas_dma::context(data-16);
+        motion_ingress::gs.hit(motion_ingress::Family::qmap_quad,motion_ingress::Step::decoded); // cell receipt only
         const atlas_dma::Kick kick{owned->cell,atlas_dma::word<std::uint64_t>(data+16),0x174u|(ctx<<9)};
         gs::write_packed_run(data,7,regs,nreg,0);
         { const atlas_dma::Scope scope(kick);gs::write_packed_run(data+7*16,1,regs,nreg,7); }

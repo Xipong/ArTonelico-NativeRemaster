@@ -3,6 +3,7 @@
 #include "at1_atlas_dma.hpp"
 #include "at1_scene_epoch.hpp"
 #include "at1_scene_visibility.hpp"
+#include "ps2/at1_motion_ingress.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
 #include <array>
@@ -55,6 +56,7 @@ inline std::optional<atlas_dma::Cell> source_cell(const Source &owner) noexcept 
 // Only invoked after the last original store of the authenticated 15c33c
 // PACKED writer, not on its common (also reachable by culling) epilogue label.
 inline void written_quad(const Cpu &c) noexcept {
+    motion_ingress::ee.hit(motion_ingress::Family::qmap_quad,motion_ingress::Step::writer);
     if(!atlas_dma::consumer)return;
     const auto *ram=PS2_RAM;
     using atlas_dma::word;
@@ -65,6 +67,7 @@ inline void written_quad(const Cpu &c) noexcept {
     if(!owner)return;
     const auto cell=source_cell(*owner);
     if(!cell)return;
+    motion_ingress::ee.hit(motion_ingress::Family::qmap_quad,motion_ingress::Step::owned);
     const auto end=word<std::uint32_t>(ram+display), begin=word<std::uint32_t>(ram+display+4);
     if((begin&15) || end<begin || end-begin<atlas_dma::quad_bytes ||
        end-begin>atlas_dma::bank_bytes)return;

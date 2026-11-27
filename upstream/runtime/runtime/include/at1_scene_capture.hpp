@@ -2,6 +2,7 @@
 // Motion source and opt-in evidence at the real scene draw wrapper. Neither
 // observes a whole scene or replays a guest draw. Moving parts carry values,
 // not dereferenceable guest pointers, into the ordered render stream.
+#include "ps2/at1_motion_ingress.hpp"
 #include "ps2/memory.hpp"
 #include "at1_battle_pointer.hpp"
 #include "at1_camera_projection.hpp"
@@ -158,6 +159,8 @@ inline bool stock(std::span<const std::uint8_t> packet,unsigned vertices) noexce
 
 inline void reserve(const Cpu &c,unsigned vertices) noexcept {
     pending={};
+    const auto family=vertices==2 ? motion_ingress::Family::actor_sprite : motion_ingress::Family::actor_strip;
+    motion_ingress::ee.hit(family,motion_ingress::Step::writer);
     // A diagnostic run owns the unannotated packet byte-for-byte.
     if(!frame_number || g_watch_on || enabled.load(std::memory_order_relaxed) || c.r[30].w[0]!=context) return;
     const auto sp=c.r[29].w[0], actor=c.r[20].w[0]-64u, part=c.r[19].w[0], packet=c.r[13].w[0];
@@ -182,6 +185,7 @@ inline void reserve(const Cpu &c,unsigned vertices) noexcept {
     const auto scratch=scratch_revision::snapshot80(offset).epoch;
     if(!scratch) return;
     pending={sp,actor,part,ordinal,slot,packet,writer,vertices,frame,scratch,registration};
+    motion_ingress::ee.hit(family,motion_ingress::Step::owned);
 }
 
 inline void finish(const Cpu &c) noexcept {
@@ -222,6 +226,8 @@ inline void finish(const Cpu &c) noexcept {
     write_ignored(80,14,unsigned(entry.lifetime>>60));
     write_ignored(84,14,guard);
     write_ignored(32,8,magic); // publish last
+    motion_ingress::ee.hit(p.vertices==2 ? motion_ingress::Family::actor_sprite : motion_ingress::Family::actor_strip,
+                           motion_ingress::Step::stamped);
 }
 
 // Render owner. This is called only for a complete original PACKED run at

@@ -20,6 +20,9 @@ def test_scene_queue_actual_owners(tmp_path):
     command=['g++','-std=c++20','-DPS2_GPU','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(runtime/'include'),'-I'+str(runtime/'src'),str(unit),str(runtime/'src/gs/queue.cpp'),'-pthread','-o',str(binary)]
     build=subprocess.run(command,text=True,capture_output=True);assert build.returncode==0,build.stdout+build.stderr
     run=subprocess.run([str(binary)],text=True,capture_output=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'));assert run.returncode==0,run.stdout+run.stderr
+    census=[line for line in run.stderr.splitlines() if line.startswith('[at1-motion-ingress]')]
+    assert census==['[at1-motion-ingress] owner=gs tick=24 seal=25 actor_sprite.stock=8 actor_sprite.marked=6 '
+                    'actor_sprite.split=6 actor_sprite.decoded=2 actor_sprite.kick=2 actor_sprite.matched=2 actor_sprite.admitted=1']
     print(run.stdout)
 
 

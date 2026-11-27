@@ -9,6 +9,7 @@
 #include "gs.hpp"
 #include "clut_comparators.hpp"
 #include "ps2/at1_tail_trace.hpp"
+#include "ps2/at1_motion_ingress.hpp"
 #if defined(PS2_GPU) && defined(AT1_HSE_SHADOW)
 #include "gpu/hwdraw.hpp"
 #endif
@@ -1870,9 +1871,16 @@ void finish(const Cpu &c) {
 // execute every PACKED write, including the assembler's rollover below.
 static bool try_source_geometry(const State &s,const Vertex *v,int count) {
     auto *claim=at1_geometry::active_kick;
-    if(!claim || std::exchange(claim->consumed,true) || !at1_geometry::consumer)return false;
+    if(!claim || std::exchange(claim->consumed,true))return false;
     const auto &d=claim->draw;
     const auto &h=d.header;
+    namespace ingress=motion_ingress;
+    const auto family=static_cast<at1_geometry::Family>(h.family);
+    const auto observed=family==at1_geometry::Family::actor ? (claim->assembled_kind==6 ? ingress::Family::actor_sprite : ingress::Family::actor_strip) :
+        family==at1_geometry::Family::qmap ? ingress::Family::qmap_sprite : ingress::Family::field;
+    const bool observe=d.motion_part && ingress::gs.active();
+    if(observe) ingress::gs.hit(observed,ingress::Step::kick);
+    if(!at1_geometry::consumer)return false;
     const auto kind=unsigned(s.prim)&7u;
     const auto prim=(s.prmodecont&1u)?s.prim:(kind|(s.prmode&~7ull));
     if(kind!=claim->assembled_kind || (prim&~7ull)!=(h.prim&~7u) ||
@@ -1887,7 +1895,10 @@ static bool try_source_geometry(const State &s,const Vertex *v,int count) {
         if((prim&0x100u) ? (p.u!=float(v[i].u) || p.v!=float(v[i].v)) :
                            (p.u!=v[i].s || p.v!=v[i].t || p.q!=v[i].q))return false;
     }
-    return at1_geometry::consumer(s,d);
+    if(observe) ingress::gs.hit(observed,ingress::Step::matched);
+    const bool accepted=at1_geometry::consumer(s,d);
+    if (observe && accepted) ingress::gs.hit(observed,ingress::Step::admitted);
+    return accepted;
 }
 #endif
 
@@ -2564,8 +2575,11 @@ void vblank(bool start) {
     if (start) {
         g_odd_field = !g_odd_field;
         raise(8);
-        if (queue::active()) queue::post(queue::kVblank, static_cast<std::uint32_t>(frame_count()), 0, nullptr, 0);
+        const auto frame=frame_count();
+        motion_ingress::ee.turn(motion_ingress::range(),frame,"ee");
+        if (queue::active()) queue::post(queue::kVblank, static_cast<std::uint32_t>(frame), 0, nullptr, 0);
         else {
+            motion_ingress::gs.turn(motion_ingress::range(),frame,"gs");
             rb::render_boundary(frame_count());
             trace::frame_start(frame_count());
 #ifdef PS2_GPU
@@ -3103,6 +3117,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         case queue::kSoftReset: soft_reset(); break;
         case queue::kVblank:
             tail_trace::source_frame = h.arg0;
+            motion_ingress::gs.turn(motion_ingress::range(),h.arg0,"gs");
 #if defined(PS2_GPU) && defined(AT1_NATIVE_MODEL_SHADOW)
             // kPresent, if any, already chose the scanout. Never allow the
             // closing interval to supply evidence to the next picture.
@@ -3117,6 +3132,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             break;
         case queue::kPresent: {
             tail_trace::source_frame = h.arg0;
+            motion_ingress::gs.seal(h.arg0);
             const tail_trace::Scope seal("gs-seal", h.arg0, g_presented.load(std::memory_order_relaxed)+1);
             at1::model_transport::receiver.present(h.arg0);
             QueuedPicture picture;
