@@ -6143,11 +6143,15 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
         ++g_clut_reused;
     };
     if (current_clut_reusable(rec)) { reuse_current(); return; }
+    // Unlike legacy slot reuse, both mirror-aware paths can publish a new
+    // catalogue. At the cap, hand off the old epoch before binding it; a
+    // native latch certified for that epoch cannot cross this boundary.
+    const bool full_budget = g_clut_loads >= clut_submit_load_limit();
     const auto mirrors_unchanged = [] {
         return g_current_clut.hd == g_hd.palette_observation() &&
                g_current_clut.battle == g_battle_probe.palette_observation();
     };
-    if (locale_reuse && !g_current_clut.legacy && current_clut_source_unchanged(rec) && mirrors_unchanged()) {
+    if (!full_budget && locale_reuse && !g_current_clut.legacy && current_clut_source_unchanged(rec) && mirrors_unchanged()) {
         // The catalog can be published between palette requests. Bind it just
         // as on the physical load path, then recheck both CPU shadow owners.
         hd_bind_sources();
@@ -6155,7 +6159,7 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
     }
     const bool native_latch = cpsm == PSMCT32 && !csm && rec[6] && !observe &&
                               !clut_batch_reference() && clut_source_trackable(rec);
-    if (native_latch) {
+    if (native_latch && !full_budget) {
         const auto &l = native_clut_latch(cbp);
         // Pending palette records are encoded by one parallel dispatch. A
         // historical parent in its middle would split the chain at the next
@@ -6197,7 +6201,7 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
     // Reused requests returned above. Before the next real load, submit the
     // older slot's dependent draws and any staged native scene work in order.
     // The slot itself survives; the triggering load inherits it on the queue.
-    if (g_clut_loads >= clut_submit_load_limit()) {
+    if (full_budget) {
         full = true;
         if (auto *work=GifWork::active) ++work->clut_full;
         const bool time_full = observe && GifWork::active;

@@ -53,8 +53,8 @@ class GPUUploadBatchCPU(unittest.TestCase):
         struct.pack_into('<7I', header, 4, 124, 0x100F, 1, 1, 4, 0, 0)
         struct.pack_into('<8I', header, 76, 32, 0x41, 0, 32, 0xFF, 0xFF00, 0xFF0000, 0xFF000000)
         struct.pack_into('<I', header, 108, 0x1000)
-        for key in (1, 2):
-            (cls.locale / f'{key:016x}-0000000000000000-00001dd3.dds').write_bytes(header + b'\x03\x05\x07\x80')
+        for name in ('0000000000000001-0000000000000000-00001dd3.dds', 'asset-' + 'a' * 64 + '.dds'):
+            (cls.locale / name).write_bytes(header + b'\x03\x05\x07\x80')
 
     def run_case(self, case, mode=0, *, clut_budget=None):
         env = os.environ.copy()
@@ -143,6 +143,20 @@ class GPUUploadBatchCPU(unittest.TestCase):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):
                 self.run_case('clut-budget', mode)
+
+    def test_full_clut_budget_records_old_epoch_before_binding_new_catalogue(self):
+        base = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_CLUT_'))}
+        for mode in (0, 1, 2):
+            for branch in ('locale', 'native'):
+                for budget in (None, '96'):
+                    with self.subTest(submit_thread=mode, branch=branch, budget=budget):
+                        env = base | {'AT1_CLUT_LOCALE': str(self.locale), 'PS2_GPU_SUBMIT_THREAD': str(mode)}
+                        if budget:
+                            env['AT1_CLUT_SUBMIT_LOADS_QA'] = budget
+                        proc = subprocess.run([str(self.binary), f'clut-bind-budget-{branch}'], env=env,
+                                              capture_output=True, text=True, timeout=40)
+                        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                        self.assertIn('old catalogue at recording, new catalogue after handoff', proc.stdout)
 
     def test_diagnostic_early_palette_cut_preserves_alias_reads_and_source_ack(self):
         for mode in (0, 1, 2):
