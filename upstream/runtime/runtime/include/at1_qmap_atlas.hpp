@@ -167,13 +167,16 @@ inline void before_material_upload(const Cpu &c) {
 }
 
 namespace field_side {
+// Source projection is independent of the diagnostic DMA record.
+struct ProjectedVertex { std::uint32_t x16,y16,z,u16,v16; };
 struct Geometry {
     Source owner;
-    atlas_dma::SideQuad quad;
-    std::uint32_t display, bank, table;
-    bool convex_strip{}, nondegenerate{};
+    std::array<ProjectedVertex,4> strip;
+    std::uint32_t display,table,context;
+    bool nondegenerate{};
     at1_scene_visibility::Bounds bounds{};
 };
+struct WriterFrontier { std::uint32_t bank,offset; };
 struct Capture {
     atlas_dma::SideQuad quad;
     std::uint32_t display, bank;
@@ -190,7 +193,34 @@ inline ::at1::qmap_material::Texture material_extent(std::uint64_t tex0, unsigne
     return extent.disjoint_vram(tex0&0x3fffu,(tex0>>37)&0x3fffu) ? extent : ::at1::qmap_material::Texture{};
 }
 
-// Authenticate the completed projection and real writer independently
+// Validate the real source writer's ABI, not available room or material readiness.
+inline std::optional<WriterFrontier> writer_frontier(unsigned display) noexcept {
+    using atlas_dma::word;
+    if (!display || display>kRamSize-104) return {};
+    const auto *ram=PS2_RAM;
+    const auto get=[ram](unsigned at){return word<unsigned>(ram+at);};
+    const auto span=[](unsigned p,unsigned n){return p && p<=kRamSize-n;};
+    const auto bank_index = get(display+64), bank = get(display+4), cursor = get(display);
+    const auto qwc = get(display+48);
+    // A culled first tile owns offset zero without emitting guest bytes.
+    // It remains inert until an authenticated DMA or empty final frontier
+    // submits this same bank.
+    const bool scratch=bank_index<2 && bank==kScratchpadBase+bank_index*atlas_dma::bank_bytes;
+    const bool ram_bank=span(bank,atlas_dma::bank_bytes) && !(bank&15u);
+    if ((!scratch && !ram_bank) ||
+        qwc >= atlas_dma::bank_bytes/16 || cursor<bank || cursor-bank>atlas_dma::bank_bytes ||
+        (cursor&15u) || word<std::int32_t>(ram+display+100)<0) return {};
+    const auto used=(cursor-bank)/16;
+    // The original 10E194 material prefix charges three QW but stores
+    // two. A preceding material can leave a legitimate charge surplus.
+    // The actual byte cursor owns the side-tag position; arm/seal and
+    // the GIF walker still authenticate the real submitted packet.
+    if(used>qwc || (!used)!=(!qwc))return {};
+
+    return WriterFrontier{bank,cursor-bank};
+}
+
+// Authenticate the completed projection independently
 // of the *result* of the original horizontal tests. Vertical/W/Z and
 // source/packet ownership remain unchanged for this source family.
 inline std::optional<Geometry> projected_geometry(const Cpu &c, bool wide16x9) noexcept {
@@ -212,25 +242,9 @@ inline std::optional<Geometry> projected_geometry(const Cpu &c, bool wide16x9) n
     if (context > 1 || get(0xa77cfc) != 0x44200000 || get(0xa77d00) != 0x43e00000)
         return {};
 
-    const auto bank_index = get(display+64), bank = get(display+4), cursor = get(display);
-    const auto qwc = get(display+48);
-    // A culled first tile owns offset zero without emitting guest bytes.
-    // It remains inert until an authenticated DMA or empty final frontier
-    // submits this same bank.
-    const bool scratch=bank_index<2 && bank==kScratchpadBase+bank_index*atlas_dma::bank_bytes;
-    const bool ram_bank=span(bank,atlas_dma::bank_bytes) && !(bank&15u);
-    if ((!scratch && !ram_bank) ||
-        qwc >= atlas_dma::bank_bytes/16 || cursor<bank || cursor-bank>atlas_dma::bank_bytes ||
-        (cursor&15u) || word<std::int32_t>(ram+display+100)<0) return {};
-    const auto used=(cursor-bank)/16;
-    // The original 10E194 material prefix charges three QW but stores
-    // two. A preceding material can leave a legitimate charge surplus.
-    // The actual byte cursor owns the side-tag position; arm/seal and
-    // the GIF walker still authenticate the real submitted packet.
-    if(used>qwc || (!used)!=(!qwc))return {};
 
-    Geometry result{*owner,{{},0,cursor-bank,context},display,bank,table};
-    auto &vertices = result.quad.strip;
+    Geometry result{*owner,{},display,table,context};
+    auto &vertices = result.strip;
     std::uint32_t xmin = 65535, xmax = 0, ymin = 65535, ymax = 0;
     for (unsigned i=0; i<vertices.size(); ++i) {
         const auto at = sp+160+16*i;
@@ -257,9 +271,6 @@ inline std::optional<Geometry> projected_geometry(const Cpu &c, bool wide16x9) n
     const auto a=cross(vertices[0],vertices[1],vertices[2]);
     const auto b=cross(vertices[1],vertices[3],vertices[2]);
     result.nondegenerate=a||b;
-    const auto c0=cross(vertices[0],vertices[1],vertices[3]);
-    const auto c2=cross(vertices[3],vertices[2],vertices[0]);
-    result.convex_strip=(a>0 && b>0 && c0>0 && c2>0) || (a<0 && b<0 && c0<0 && c2<0);
     return result;
 }
 
@@ -283,16 +294,25 @@ inline std::optional<Capture> capture(const Cpu &c, const Geometry &g) noexcept 
     const auto *ram=PS2_RAM;
     // The private transfer attaches to a scratch GIF frontier. The original
     // writer also supports RAM packets and consumes the live UV values.
-    if (g.bank<kRamSize || !g.convex_strip) return {};
+    const auto frontier=writer_frontier(g.display);
+    if (!frontier || frontier->bank<kRamSize) return {};
+    const auto &v=g.strip;
+    const auto cross=[](const auto &a,const auto &b,const auto &p) {
+        return (std::int64_t(b.x16)-a.x16)*(std::int64_t(p.y16)-a.y16) -
+               (std::int64_t(b.y16)-a.y16)*(std::int64_t(p.x16)-a.x16);
+    };
+    const auto a=cross(v[0],v[1],v[2]), b=cross(v[1],v[3],v[2]);
+    const auto c0=cross(v[0],v[1],v[3]), c2=cross(v[3],v[2],v[0]);
+    if (!((a>0 && b>0 && c0>0 && c2>0) || (a<0 && b<0 && c0<0 && c2<0))) return {};
     const auto kind=g.owner.kind;
     const auto *row=g.owner.row;
-    for (unsigned i=0;i<g.quad.strip.size();++i) {
+    for (unsigned i=0;i<g.strip.size();++i) {
         // Type 50 is a rectangular cell; the right/bottom corner includes
         // the terminal texel. Type 51 supplies each corner as a packed byte.
         constexpr unsigned u_slot[]{3,2,7,6}, v_slot[]{5,4,9,8};
         const auto u = kind == 50 ? int(word<std::int16_t>(row+(i&1 ? 6 : 2)))+int(i&1) : int(row[u_slot[i]]);
         const auto v = kind == 50 ? int(word<std::int16_t>(row+(i&2 ? 8 : 4)))+int((i>>1)&1) : int(row[v_slot[i]]);
-        const auto &point=g.quad.strip[i];
+        const auto &point=g.strip[i];
         if (u<0 || v<0 || u>1023 || v>1023 ||
             point.u16!=unsigned(u)*16 || point.v16!=unsigned(v)*16) return {};
     }
@@ -300,12 +320,16 @@ inline std::optional<Capture> capture(const Cpu &c, const Geometry &g) noexcept 
     if (word<std::uint16_t>(ram+table+16)!=1) return {};
     const auto tex0=word<std::uint64_t>(ram+table+32);
     const auto extent=material_extent(tex0,g.owner.kind);
-    if (!extent || std::any_of(g.quad.strip.begin(),g.quad.strip.end(),[&](const auto &v) {
+    if (!extent || std::any_of(g.strip.begin(),g.strip.end(),[&](const auto &v) {
         return v.u16>extent.width*16u || v.v16>extent.height*16u;
     })) return {};
     const auto shading=source_shading(c.r[29].w[0],c.r[16].w[0],c.r[28].w[0]);
     if (!shading) return {};
-    Capture result{g.quad,g.display,g.bank};
+    Capture result{{{},0,frontier->offset,static_cast<std::uint8_t>(g.context)},g.display,frontier->bank};
+    for(unsigned i=0;i<g.strip.size();++i) {
+        const auto &p=g.strip[i];
+        result.quad.strip[i]={p.x16,p.y16,p.z,p.u16,p.v16};
+    }
     result.quad.tex0=tex0;
     result.quad.rgba=shading->rgba;
     result.quad.fog_color=shading->fog_color;
@@ -337,7 +361,8 @@ inline at1_scene_visibility::Decision visibility(const Cpu &cpu,bool wide16x9) n
        !gs::authored_scene::wide_geometry_owner.load(std::memory_order_acquire))
         return Decision::unavailable;
     const auto g=field_side::projected_geometry(cpu,wide16x9);
-    if(!g || !g->nondegenerate || !g->bounds.has_area())return Decision::unavailable;
+    if(!g || !g->nondegenerate || !g->bounds.has_area() ||
+       !field_side::writer_frontier(g->display))return Decision::unavailable;
     return g->bounds.visible()?Decision::visible:Decision::outside;
 }
 inline bool reject_visibility(const Cpu &cpu,bool wide16x9,unsigned reg) noexcept {
@@ -358,8 +383,9 @@ inline bool reject_visibility(const Cpu &cpu,bool wide16x9,unsigned reg) noexcep
 // published by its renderer, independently of the private transport probe.
 // This route does not submit private side metadata.
 inline bool route_side(const Cpu &cpu,bool wide16x9) noexcept {
-    return gs::authored_scene::wide_geometry_owner.load(std::memory_order_acquire) && !g_watch_on &&
-           field_side::geometry(cpu,wide16x9).has_value();
+    if(!gs::authored_scene::wide_geometry_owner.load(std::memory_order_acquire) || g_watch_on)return false;
+    const auto g=field_side::geometry(cpu,wide16x9);
+    return g && field_side::writer_frontier(g->display).has_value();
 }
 
 // These two final flushes have completed the original SDK waits and are about

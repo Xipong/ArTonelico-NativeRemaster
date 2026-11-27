@@ -68,7 +68,7 @@ inline constexpr bool overlaps(std::int32_t left_x16, std::int32_t right_x16,
 // horizontal component; only it shrinks. Normalize afterwards for epsilon
 // tests in the original clipper. 480 is the width of 4:3 within 640 at 16:9.
 inline constexpr double side_mix =
-    (1.0 - (0.75 * logical_width) / (logical_width + 2 * side_apron)) / 2;
+    (1.0 - (double(at1_scene_visibility::horizontal_scale) * logical_width) / (logical_width + 2 * side_apron)) / 2;
 inline std::array<double, 3> widened_normal(const std::array<double, 3> &side,
                                             const std::array<double, 3> &opposite) noexcept {
     std::array<double, 3> result{};
@@ -139,7 +139,6 @@ public:
     bool enabled() const noexcept { return enabled_; }
     bool native_ui_active() const noexcept { return compose_ui(); }
     bool try_scene_side_clip(Cpu &, bool (*replay)(Cpu &, SceneClipStage &) noexcept) noexcept;
-    void finish_scene_side_clip(Cpu &) noexcept;
     // 157394 has already projected the four original vertices. Only its
     // decorative-list aperture rejection may proceed to the unchanged GIF writer.
     bool native_decor_quad_visible(const Cpu &) noexcept;

@@ -160,11 +160,11 @@ def test_retail_scene_polygon_side_clip(tmp_path):
     base = selected[wide.SCENE_CLIP_OWNER].decode()
     native = (result / wide.SCENE_CLIP_OWNER).read_text()
     assert emitted['files'][wide.SCENE_CLIP_OWNER] == wide.sha(native.encode())
-    assert native.count(wide.SCENE_CLIP_FINISH) == 1
+    assert 'finish_scene_side_clip' not in native
     assert native.count(wide.SCENE_CLIP_BUDGET_YIELD) == 1
     _, projection_entry = wide.scene_clip_projection_entry(native)
     assert emitted['hooks']['00157A30']['budget_resume_entry'] == projection_entry
-    projection = body(native, 0x157aa8, 0x157d28).replace(wide.SCENE_CLIP_FINISH, '')
+    projection = body(native, 0x157aa8, 0x157d28)
     assert (body(base, 0x154e90, 0x155170) == body(native, 0x154e90, 0x155170) and
             body(base, 0x157aa8, 0x157d28) == projection)
     assert hashlib.sha256(body(base, 0x157960, 0x157d28).encode()).hexdigest() == (

@@ -436,9 +436,6 @@ def decor_quad_transform(files, emit=None):
                      'original_packet_writer': '001573F0'}}
 
 
-SCENE_CLIP_FINISH = f'    {SESSION}.finish_scene_side_clip(c);\n'
-
-
 # The bounded clip may consume the last EE cycles. Its authentic original
 # projection label is a valid machine continuation; register that label in
 # the pinned AOT dispatch table if the stock generator did not need an entry.
@@ -488,7 +485,7 @@ def scene_clip_projection_entry(source, register=False):
 
 
 def scene_clip_transform(files):
-    """Compose the two authenticated visibility seams in the same AOT owner."""
+    """Compose the authenticated pre-clip owner and decor visibility seam."""
     for unit, digest in SCENE_CLIP_UNITS.items():
         if unit not in files or sha(files[unit]) != digest:
             raise ValueError('pinned scene side clip unit drift: ' + unit)
@@ -553,9 +550,10 @@ def scene_clip_transform(files):
     finish = label(hi)
     if result.count(finish) != 1:
         raise ValueError('scene clip projection seam drift')
-    result = result.replace(finish, finish + SCENE_CLIP_FINISH, 1)
+    # A successful bounded clip owns the final operands before preempt.
+    # The original projection label is a continuation, not a second owner.
     decor_emitted, decor_hooks = decor_quad_transform(files, result.encode())
-    return decor_emitted, {'00157A30': {'unit': SCENE_CLIP_OWNER, 'kind': 'bounded original scene side clip',
+    return decor_emitted, {'00157A30': {'unit': SCENE_CLIP_OWNER, 'kind': 'single bounded native-aperture clip',
                                         'units': SCENE_CLIP_UNITS, 'resume_on_accept': '00157AA8',
                                         'budget_resume_entry': projection_entry},
                            **decor_hooks}

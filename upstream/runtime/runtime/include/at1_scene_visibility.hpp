@@ -6,6 +6,11 @@
 namespace ps2::at1_scene_visibility {
 inline constexpr int logical_width=640, logical_height=448, subpixels=64;
 inline constexpr int source_origin_x16=1728*16, source_origin_y16=1824*16;
+inline constexpr float horizontal_scale=3.f/4.f;
+inline constexpr float horizontal_offset=(1.f-horizontal_scale)/2.f;
+inline constexpr float project_x(float source_x,float logical_extent) noexcept {
+    return horizontal_scale*source_x+horizontal_offset*logical_extent;
+}
 inline constexpr std::int64_t x64(std::int32_t projected_x16) noexcept {
     return 3*(std::int64_t{projected_x16}-source_origin_x16)+80*subpixels;
 }

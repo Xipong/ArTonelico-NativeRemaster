@@ -206,6 +206,27 @@ int main() {
         reject(s.display,s.bank-16);
         reject(s.display+48,512u);
 
+        // Geometric evidence is independent of the diagnostic DMA frontier.
+        // An invalid writer ABI must still prevent unsafe guest emission.
+        put(s.display+48,512u);
+        assert(field::geometry(s.cpu,true) && !field::capture(s.cpu,true));
+        assert(at1_qmap_atlas::visibility(s.cpu,true)==Decision::unavailable);
+        assert(!at1_qmap_atlas::route_side(s.cpu,true));
+        // A consistent almost-full bank, material upload and EE debt
+        // are ordinary writer work, not a reason to hide the quad.
+        sides::discard();
+        const auto saved_budget=s.cpu.budget;
+        s.cpu.budget=-100;
+        put(s.display+48,511u);put(s.display,s.bank+510*16);
+        const auto saved_clut=atlas_dma::word<std::uint16_t>(g_ram+s.table+306);
+        put(s.table+306,std::uint16_t{1});
+        assert(field::geometry(s.cpu,true) && at1_qmap_atlas::route_side(s.cpu,true));
+        assert(at1_qmap_atlas::visibility(s.cpu,true)==Decision::visible);
+        assert(!sides::pending.count && s.cpu.budget==-100);
+        put(s.table+306,saved_clut);
+        s.cpu.budget=saved_budget;
+        put(s.display+48,s.qwc);put(s.display,s.bank+64);
+
         // A legitimate side-only first tile writes no original QW. An
         // inconsistent cursor still fails. An empty bank is never a DMA send;
         // only the separately authenticated final frontier may publish it.
