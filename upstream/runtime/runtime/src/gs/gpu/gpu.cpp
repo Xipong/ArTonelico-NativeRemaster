@@ -820,6 +820,7 @@ struct RasterSeal {
     // and track token continuity separately while its exact RGB stays intact.
     std::uint64_t last_source_frame = 0;
     std::uint64_t texture_generation = 0;
+    ::at1::camera::AspectRatio aspect = ::at1::camera::classic_aspect;
 } g_raster_seal;
 
 void fmv_written(const Range &r) {
@@ -7077,6 +7078,17 @@ static void audit_scene(std::uint64_t frame, bool sealed, bool non_movie_source,
 }
 
 
+void advance_blank_source(::at1::camera::AspectRatio next_aspect) {
+    if (!g_pc_scene || g_hardware_scene_aspect == next_aspect) return;
+    // Finish preceding work in its old chart even if a blank scanout has no
+    // picture to seal. The next source must agree with the EE producer.
+    flush_all();
+    const auto view = native_video::fit(int(g_surface_width),int(g_surface_height),next_aspect);
+    auto hardware = native_video::scene_extent(view.width,view.height,g_render_percent);
+    if (!scene_extent_fits(hardware)) hardware = {};
+    native_scene_extent(0,0,g_dense_logical_w,g_dense_logical_h,g_scene_target_wide,hardware,g_options.widescreen,next_aspect);
+}
+
 bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint32_t (&blit)[8],
                    std::uint64_t source_frame, bool non_movie_source, bool &target_wide, bool classic_stamp = false,
                    std::optional<::at1::camera::AspectRatio> next_scene_aspect = std::nullopt) {
@@ -7170,6 +7182,7 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
         }
         if ((texture || g_scene_group) && (!movie || queue_fmv_seal(*movie_bank,produced,static_cast<std::uint32_t>(pitch/4)))) {
             if (movie_hold) {
+                g_picture.aspect = prior.aspect;
                 target_wide = true;
                 blit[5] = static_cast<std::uint32_t>(rect.width);
                 blit[6] = static_cast<std::uint32_t>(rect.height);
@@ -7201,7 +7214,7 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
                 ((target_wide && non_movie_source) || (!target_wide && !g_options.widescreen && !classic_stamp)))
                 g_raster_seal = {source_frame,texture ? nullptr : g_scene_pixels,pages(src.fbp,src.fbw,src.psm,0,0,src.width-1,src.height-1),
                     src.fbp,src.psm,g_surface_width,g_surface_height,g_render_percent,rect,produced,target_wide,classic_raster,source_frame,
-                    texture ? g_scene_texture.texture.generation : 0};
+                    texture ? g_scene_texture.texture.generation : 0,g_picture.aspect};
             blit[0] = produced.width; blit[1] = produced.height; blit[2] = 0;
             blit[3] = static_cast<std::uint32_t>(pitch / 4); blit[4] = 0; blit[7] |= kBlitScene;
             if (texture) blit[7] |= kBlitTexture;
@@ -7287,6 +7300,7 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
                                   static_cast<std::uint32_t>(rect.width), static_cast<std::uint32_t>(rect.height),
                                   native_video::presentation_options(ps2::video_options(), g_render_percent != 0)};
     bool resolved_wide = requested_wide;
+    g_picture.aspect = source_aspect;
 #ifdef AT1_NATIVE_MODEL_SHADOW
     g_picture.model_interval.reset();
     g_picture.author_suffix={};
@@ -7298,7 +7312,7 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
     // The canonical source is still original 4:3. Only a complete native
     // scene may fill the wide view; a refused/unsupported frame is pillarboxed.
     const bool widescreen = resolved_wide && g_picture.pc_scene;
-    g_picture.aspect = widescreen ? world_aspect : ::at1::camera::classic_aspect;
+    if (!widescreen) g_picture.aspect = ::at1::camera::classic_aspect;
     g_picture.source_viewport_matches = requested_wide == widescreen &&
         (!widescreen || !next_scene_aspect || g_picture.aspect == ::at1::camera::requested_aspect());
     if (!g_picture.pc_scene) {

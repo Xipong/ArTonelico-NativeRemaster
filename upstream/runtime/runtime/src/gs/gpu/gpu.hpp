@@ -91,6 +91,7 @@ void resize_surface(std::uint32_t width, std::uint32_t height);
 const char *configure_window_video(std::uint32_t width, std::uint32_t height,
                                    int render_percent, int present_mode, int frame_latency);
 bool has_surface();
+void advance_blank_source(::at1::camera::AspectRatio next_aspect);
 // The bool remains "handled by GPU", not "shown" (an acquire can be dropped).
 // Nonzero frame: acknowledge the exact submitted snapshot after native present.
 // aspect_override: -1 uses the host preference, 0 uses the original media

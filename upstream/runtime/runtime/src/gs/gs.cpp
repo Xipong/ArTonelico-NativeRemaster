@@ -2554,11 +2554,14 @@ bool present(const DisplayRegs &r) {
 #ifdef PS2_GPU
     if (!gpu::has_surface()) return false;
     const int circuit = (r.pmode & 2u) ? 1 : (r.pmode & 1u) ? 0 : -1;
-    if (circuit < 0) return true;
+    if (circuit < 0) { gpu::advance_blank_source(g_next_scene_aspect); return true; }
     const std::uint64_t fb = r.dispfb[circuit], disp = r.display[circuit];
     const std::uint32_t magh = (static_cast<std::uint32_t>(disp >> 23) & 0xFu) + 1;
     const std::uint32_t width = ((static_cast<std::uint32_t>(disp >> 32) & 0xFFFu) + 1) / magh, height = display_height(disp, r.smode2);
-    if (!width || !height || width > 2048 || height > 2048) return true;
+    if (!width || !height || width > 2048 || height > 2048) {
+        gpu::advance_blank_source(g_next_scene_aspect);
+        return true;
+    }
     const gpu::DisplaySource src{(static_cast<std::uint32_t>(fb) & 0x1FFu) * 32, static_cast<std::uint32_t>(fb >> 9) & 0x3Fu, static_cast<std::uint32_t>(fb >> 15) & 0x1Fu,
                                  static_cast<std::uint32_t>(fb >> 32) & 0x7FFu, static_cast<std::uint32_t>(fb >> 43) & 0x7FFu, width, height,
                                  (r.smode2 & 3u) == 3u, display_overlay(r.pmode, r.smode2, r.dispfb[0], r.display[0], r.display[1]), g_present_movie, true};

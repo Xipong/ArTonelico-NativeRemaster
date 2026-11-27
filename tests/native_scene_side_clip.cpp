@@ -172,7 +172,7 @@ using Quad = std::array<Reg128,4>;
 Quad quad(float left,float right,float y=0,float z=1024) {
     return {vec(left,y-40,z,1),vec(right,y-40,z,1),vec(right,y+40,z,1),vec(left,y+40,z,1)};
 }
-Result draw(const Quad &pos, bool use_original=false, unsigned bank_index=0, unsigned cursor_qwc=0,
+Result draw(std::span<const Reg128> pos, bool use_original=false, unsigned bank_index=0, unsigned cursor_qwc=0,
             unsigned written_qwc=0, unsigned kind=1, unsigned slot=floor_slot, bool yield=false,
             bool wrong_owner=false, float projection_scale=1.f, bool refill=false, bool drift=false,
             bool in_place=false, bool rotate=false, int entry_budget=0, unsigned unresolved=0,
@@ -195,8 +195,8 @@ Result draw(const Quad &pos, bool use_original=false, unsigned bank_index=0, uns
     st32(display+64,bank_index);st32(display+100,0);
     st32(gp-17172,1);
     st32(list,0x1940000);st32(list+368,0);
-    st8(poly+336,4);st8(poly+338,0);st16(poly+340,slot);
-    for (unsigned i=0;i<4;++i) {
+    st8(poly+336,std::uint8_t(pos.size()));st8(poly+338,0);st16(poly+340,slot);
+    for (unsigned i=0;i<pos.size();++i) {
         st128(poly+176+i*16,pos[i]);
         const float x=std::bit_cast<float>(pos[i].w[0]), y=std::bit_cast<float>(pos[i].w[1]);
         st128(poly+16+i*16,vec((x+700)/1400.f,(y+40)/80.f,1,0));
@@ -327,10 +327,16 @@ int main(int argc,char **argv) {
     // pixels extend it to -192..832. Projector quantizes to 1/16.
     check(std::abs(wl+3072)<=2 && std::abs(wr-13312)<=2,
           "PLAYER preserves 64 logical pixels of geometry past each visible edge");
+    const auto fringe=quad(-590,-550);
+    const auto fringe_triangle=std::span(fringe).first<3>();
+    check(!draw(fringe_triangle).size,"floor triangle outside the 16:9 apron");
     ::at1::camera::publish_x_scale(.625f);
     const auto [al,ar]=extents(draw(crossing));
     check(std::abs(al+4710)<=2 && std::abs(ar-14950)<=2,
           "the authenticated clip writer uses the active 32:15 chart on both planes");
+    const auto expanded_triangle=draw(fringe_triangle);
+    check(expanded_triangle.count==3 && expanded_triangle.draws.size()==1,
+          "authenticated three-vertex floor reaches the unchanged GIF writer on the wider chart");
     ::at1::camera::publish_x_scale(1.f);
     same(classic,draw(crossing)); // same bound source, identity chart
     ::at1::camera::publish_x_scale(.75f);

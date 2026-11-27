@@ -64,6 +64,7 @@ constexpr unsigned clip_x=639u<<16, clip_y=447u<<16;
 constexpr std::uint64_t tex0=0x7755;
 struct Triangle { std::array<gs::Vertex,3> v; bool classic, scene; };
 std::vector<Triangle> triangles;
+float output_x_scale=.75f;
 void check(bool result, const char *msg) { if (!result) throw std::runtime_error(msg); }
 unsigned bits(float v) { return std::bit_cast<unsigned>(v); }
 Reg128 vec(float x,float y,float z,float w) { Reg128 r{};r.w[0]=bits(x);r.w[1]=bits(y);r.w[2]=bits(z);r.w[3]=bits(w);return r; }
@@ -82,7 +83,7 @@ void draw(const State &s,const Vertex *v,int count) {
     check(prim_setup::triangle(rec,box,v,1728*16,1824*16,1,clip_x,clip_y,false,false), "nondegenerate projected triangle");
     std::uint32_t setup[12]{};setup[2]=10;setup[3]=1;setup[10]=clip_x;setup[11]=clip_y;
     auto &view=scene_witness::live::scene_output;
-    view={1920,1080,640,448,true,0.75f};
+    view={1920,1080,640,448,true,output_x_scale};
     const bool wide=scene_witness::scene_unclipped_visible(setup,rec,0,nullptr);
     view.x_scale=1.f;
     check(!scene_witness::scene_unclipped_visible(setup,rec,0,nullptr),"native SC off in 4:3 fallback");
@@ -321,6 +322,16 @@ int main(int argc,char **argv) {
           "padded culling keeps the real packet without widening raster visibility");
     check(run({left},{.shift=margin_shift-16.f}).packet.empty(),
           "a quad beyond the bounded apron remains culled");
+    ::at1::camera::publish_x_scale(.5f);
+    output_x_scale=.5f;
+    const auto expanded=run({left},{.shift=margin_shift-16.f});
+    check(expanded.draws.size()==2 && std::all_of(expanded.draws.begin(),expanded.draws.end(),
+          [](const Triangle &t){return !t.classic && t.scene;}),
+          "the same authenticated fan reaches both the expanded producer and the wider visible chart");
+    ::at1::camera::publish_x_scale(1.f);
+    check(run({left}).packet.empty(),"identity chart retains the source cull in an authenticated frame");
+    ::at1::camera::publish_x_scale(.75f);
+    output_x_scale=.75f;
     check(run({left},{.source_result=0}).packet==run({left}).packet &&
           run({center},{.source_result=-1}).packet==run({center}).packet,
           "completed native aperture does not depend on either legacy return");

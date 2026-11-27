@@ -146,6 +146,7 @@ def test_floor_camera_aperture_accepts_triangles_without_reading_a_fourth_vertex
     proof = text[text.index('std::uint32_t Patch::scene_clip_aperture('):
                  text.index('bool Patch::native_decor_quad_visible(')]
     code = r'''
+#include "at1_camera_projection.hpp"
 #include <array>
 #include <bit>
 #include <cassert>
@@ -162,7 +163,7 @@ struct Patch {
     bool wide=true;
     unsigned frame_scene_{};
     bool compose_ui() const { return wide; }
-    std::uint32_t scene_clip_aperture(const Cpu &) noexcept;
+    std::uint32_t scene_clip_aperture(const Cpu &, float x_scale=::at1::camera::wide_x_scale) noexcept;
 };
 static bool g_watch_on=false, writer_ok=true;
 bool scene_writer_context(const Cpu &){ return writer_ok; }
@@ -189,6 +190,7 @@ int main(){
     for(unsigned i=0;i<3;++i) vector(sp+32+16*i,float(345+i),float(i),1024,1);
     vector(sp+80,std::numeric_limits<float>::infinity(),0,0,1);
     ram[poly+336]=3;
+    assert(patch.scene_clip_aperture(c,::at1::camera::classic_x_scale)==0);
     const auto triangle=patch.scene_clip_aperture(c);
     assert(triangle==3 && patch.frame_scene_==1);
     ram[poly+336]=4;
@@ -213,5 +215,6 @@ int main(){
     source.write_text(code)
     binary = tmp_path / 'floor-aperture'
     subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-Wall', '-Wextra',
-                    '-Werror', str(source), '-o', str(binary)], check=True, timeout=45)
+                    '-Werror', '-I'+str(root/'upstream/runtime/runtime/include'), str(source), '-o', str(binary)],
+                   check=True, timeout=45)
     subprocess.run([str(binary)], check=True, timeout=10)

@@ -56,6 +56,7 @@ DisplayRegs display_regs(){return {0x123456789abcdef0ull};}
 std::uint32_t g_posted_presents=0;
 /*PRODUCTION_SOURCE_STATE*/
 bool g_present_movie=false;
+at1::camera::AspectRatio g_next_scene_aspect=at1::camera::classic_aspect;
 std::atomic<std::uint32_t> g_presented{0};
 std::uint64_t g_pmode{},g_smode1{},g_smode2{},g_srfsh{},g_synch1{},g_synch2{},g_syncv{},
     g_dispfb[2]{},g_display[2]{},g_extbuf{},g_extdata{},g_extwrite{},g_bgcolor{},
@@ -69,11 +70,11 @@ namespace queue {
 constexpr unsigned kPresent=7, kSoftReset=8;
 bool active() { return false; }
 bool vu_active() { return false; }  // controlled immediate publish; tracing must not change ownership
-struct Message {unsigned kind,frame,aspect;DisplayRegs regs;std::uint32_t timeline;};
+struct Message {unsigned kind,frame,aspect;DisplayRegs regs;std::uint32_t timeline;::at1::camera::AspectRatio next_scene_aspect;};
 std::vector<Message> messages;
 void post(unsigned kind,unsigned frame,unsigned aspect,const void *bytes,std::size_t size) {
     assert(size==sizeof(QueuedPicture));QueuedPicture picture;std::memcpy(&picture,bytes,size);
-    messages.push_back({kind,frame,aspect,picture.regs,picture.timeline});g_presented.store(g_posted_presents+1);
+    messages.push_back({kind,frame,aspect,picture.regs,picture.timeline,picture.next_scene_aspect});g_presented.store(g_posted_presents+1);
 }
 void wait(std::atomic<std::uint32_t> &,std::uint32_t){assert(false);}
 }
@@ -147,15 +148,20 @@ int main(int argc,char **argv) {
     } else if(scenario=="source-queue") {
         bind();
         stamp(50,DisplayAspect::native_4_3,0,4);
+        constexpr ::at1::camera::AspectRatio deck{1280,800}, odd{1601,991};
+        ::at1::camera::request_aspect(deck);
         ps2::current_frame=50;ps2::gs::post_present();
         assert(ps2::gs::queue::messages.size()==1);
         auto message=ps2::gs::queue::messages.back();
         assert(message.kind==ps2::gs::queue::kPresent && message.frame==50 && message.aspect==1);
         assert(message.regs.marker==0x123456789abcdef0ull);
+        assert(message.next_scene_aspect==deck && ::at1::camera::active_x_scale()==::at1::camera::x_scale(deck));
+        ::at1::camera::request_aspect(odd);
         stamp(51,DisplayAspect::hor_plus_16_9,0,0,1);
         ps2::current_frame=51;ps2::gs::post_present();
         message=ps2::gs::queue::messages.back();
-        assert(message.frame==51 && message.aspect==2);
+        assert(message.frame==51 && message.aspect==2 && message.next_scene_aspect==odd);
+        assert(ps2::gs::queue::messages.front().next_scene_aspect==deck);
         assert(ps2::gs::g_posted_presents==2 && source::seals==2 && source::begins==2);
     } else if(scenario=="direct-present") {
         bind();

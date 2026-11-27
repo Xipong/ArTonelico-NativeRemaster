@@ -264,7 +264,14 @@ int main(int argc,char **argv){try{
     check(rect[0][3]==2288 && rect[1][3]==4096 && rect[0][4]==0 && rect[1][4]==1648);
     check(run(sprite_wide,side,false)==0 && run(sprite_wide,side,true,false)==0 &&
           run(sprite_wide,side,true,true,false)==0 && run(sprite_wide,side,true,true,true,0x15f7b0)==0);
-    check(run(sprite_wide,right?19000:-100,true)==0);
+    const int farther=right?19000:-100;
+    check(run(sprite_wide,farther,true)==0);
+    ::at1::camera::publish_x_scale(.5f);
+    check(run(sprite_wide,farther,true)==112 && ld32(display+48)==7);
+    check(run(sprite_wide,farther,true,false)==0);
+    ::at1::camera::publish_x_scale(1.f);
+    check(run(sprite_wide,side,true)==0);
+    ::at1::camera::publish_x_scale(.75f);
  }
  std::cout<<"PASS retail two-vertex Qmap sprite emits ordered GIF in the native side aperture\n";
  // Compare original and production alternate empty flush continuations.

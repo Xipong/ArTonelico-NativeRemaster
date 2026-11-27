@@ -94,7 +94,8 @@ jobs:
             --suite test_native_disc_transfer.py --suite test_native_text_bootstrap.py \
             --suite test_state_stream.py \
             --suite test_native_clock_compat.py --suite test_simulation_clock.py \
-            --suite test_native_source_presentation.py \
+            --suite test_native_source_presentation.py --suite test_video_options.py \
+            --suite test_gpu_present_ack.py \
             --suite test_native_action_queue.py --suite test_native_action_state_receipts.py \
             --suite test_system_settings_host.py \
             --suite test_system_advanced_settings.py --suite test_system_audio_settings.py \

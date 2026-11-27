@@ -4495,7 +4495,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             };
             const auto same_planes=[](const auto &x,const auto &y) {
                 return x.key()==y.key() && x.logical_w==y.logical_w && x.logical_h==y.logical_h &&
-                    x.width==y.width && x.height==y.height && x.scale==y.scale && x.widescreen==y.widescreen &&
+                    x.width==y.width && x.height==y.height && x.scale==y.scale && x.x_projection==y.x_projection &&
                     x.color==y.color && x.depth==y.depth && !x.partial && !y.partial;
             };
             if (ordinary(op) && op.memory_layout.valid() && !op.memory_layout.partial) {
