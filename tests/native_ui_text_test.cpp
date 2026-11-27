@@ -1238,6 +1238,20 @@ int main(int argc,char **argv) {try {
         const auto retail=ui::address(0x8a3600,63);
         const Bytes original(g_ram+retail,g_ram+retail+63);
         check(original.back()==0 && ui::flow::stock_plain_rows(original,9)==4,"retail Impulse source envelope");
+        // The authoring hint must be normalized before any guest/font
+        // publication, without inventing a glyph or changing its advance.
+        {
+            ui::Target marked;marked.original=original;
+            const auto a=translated_glyph_cp932(U'А'),b=translated_glyph_cp932(U'Б');
+            marked.target={std::uint8_t(a>>8),std::uint8_t(a),0xf0,0xa2,
+                           std::uint8_t(b>>8),std::uint8_t(b),0};
+            ui::parse(marked,false);ui::parse(marked,true);
+            check(marked.join_offsets==std::vector<std::uint32_t>{2} &&
+                  marked.target[2]==0xf0 && marked.target[3]==0x40,"UI semantic hint leaked into guest glyph bytes");
+            const auto measured=ui::plain_tokens(marked,288,false,ui::flow::Wrap::readable);
+            check(measured && measured->size()==3 && (*measured)[1].space && (*measured)[1].join_space &&
+                  (*measured)[1].advance>0 && !(*measured)[1].ink,"UI semantic hint lost during tokenization");
+        }
         const auto add=[&](unsigned source,unsigned target,std::u32string_view text) {
             ui::Target t;t.source=source;t.pointer=target;t.original=original;t.skill_description=true;
             for(char32_t ch:text) {
@@ -1269,7 +1283,8 @@ int main(int argc,char **argv) {try {
                   ld16(object_address+28)==48 && ld8(object_address+30)==9 && ui::state.scopes.empty(),
                   "skill role lost localized measure or original geometry");
             const auto &plan=ui::state.flow_cache.at({unsigned(row),9*352,4*400,352,352,48,1});
-            check(bool(plan) && plan->cell_y==352 && plan->gap==48,"skill role changed vertical pitch");
+            check(bool(plan) && plan->cell_x==plan->cell_y && plan->cell_y+plan->gap==400,
+                  "skill role distorted glyphs or changed vertical pitch");
             return plan;
         };
         fresh(c,ui::state.targets[second].source,9);st8(object_address+31,255);st16(object_address+28,48);
@@ -1328,15 +1343,47 @@ int main(int argc,char **argv) {try {
             for(unsigned turn=0;c.pc!=0x117640 && turn<10000;++turn)ps2::dispatch(c,0,0);
             const auto &card=ui::state.flow_cache.at({unsigned(row),9*18*16,4*24*16,18*16,18*16,6*16,2});
             check(card && c.pc==0x117640 && ui::stats.draws==draws+1 && ld32(packet_context)>packets &&
-                  ld32(object_address)==target.source && ui::state.scopes.empty(),
+                  ld32(object_address)==target.source && ld32(object_address+12)==1824*16+83*16 &&
+                  ld16(object_address+22)==18*16 && ld16(object_address+24)==18*16 &&
+                  ld16(object_address+28)==6*16 && ui::state.scopes.empty(),
                   "Skill card should draw within four rows and restore the guest widget");
             return card;
         };
         const auto full_card=draw_card(short_row);
+        // The production adapter must keep the one-letter conjunction
+        // attached to the following word, with no orphan final word.
+        const auto readable=ui::plain_tokens(ui::state.targets[short_row],full_card->cell_x,false,ui::flow::Wrap::readable);
+        check(bool(readable),"Skill readable token adapter");
+        const auto &body=ui::state.targets[short_row].target;
+        const auto conjunction=translated_glyph_cp932(U'и');
+        const auto blank=translated_glyph_cp932(U' ');
+        const auto has_pair=[&](std::size_t at,unsigned pair) {
+            return at+1<body.size() && body[at]==std::uint8_t(pair>>8) && body[at+1]==std::uint8_t(pair);
+        };
+        unsigned linked=0;
+        for(const auto &token:*readable)
+            if(token.offset>=2 && has_pair(token.offset-2,blank) && has_pair(token.offset,conjunction) &&
+               has_pair(token.offset+2,blank)) {
+                check(token.glue_right,"Skill adapter lost Russian linking-word glue");++linked;
+            }
+        check(linked==1,"Impulse linking-word witness");
+        unsigned words=0;bool in_word=false;
+        const auto &laid=full_card->layout.bytes;
+        for(std::size_t at=0;at+1<laid.size();at+=2) {
+            if(laid[at]=='C' && laid[at+1]=='R') {
+                check(words>=2,"avoidable single-word Skill row");words=0;in_word=false;continue;
+            }
+            const bool space=laid[at]==std::uint8_t(blank>>8) && laid[at+1]==std::uint8_t(blank);
+            if(!space && !in_word)++words;
+            in_word=!space;
+        }
+        check(words>=2,"avoidable orphan word in last Skill row");
         const auto overflow=draw_card(second);
         const auto pair=translated_glyph_cp932(U'…');
         const auto &bytes=overflow->layout.bytes;
         check(!full_card->excerpt && overflow->excerpt && overflow->cell_x==full_card->cell_x &&
+              full_card->cell_x==full_card->cell_y && overflow->cell_x==overflow->cell_y &&
+              full_card->cell_y+full_card->gap==24*16 && overflow->cell_y+overflow->gap==24*16 &&
               bytes.size()>=3 && bytes[bytes.size()-3]==std::uint8_t(pair>>8) && bytes[bytes.size()-2]==std::uint8_t(pair),
               "Skill card lost the full description or the marked, same-profile excerpt");
         std::cout<<"SKILL_CARD_APERTURE owner=PASS foreign_caller=PASS full_draw=PASS marked_excerpt=PASS\n";

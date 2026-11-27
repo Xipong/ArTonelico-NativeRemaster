@@ -95,7 +95,7 @@ def test_visible_source_copies_have_their_own_translations(authored):
 def test_battle_skill_description_and_hp_label_source_rows(authored, retail):
     expected = {
         0x8a3600: ('高速で剣を振り下ろし、衝撃波で対象に物理＋風属性の中ダメージ。',
-                   'Резко опускает меч. Ударная волна наносит цели средний физический урон и урон ветром.'),
+                   'Резко опускает меч. Ударной волной наносит цели средний урон: физический и ветровой.'),
         0x84e7a8: ('消費ＨＰ', 'Расход HP'),
         0x9622c0: ('自動発動スキル', 'Автонавык'),
         0x9622d0: ('回復スキル', 'Лечение'),
@@ -154,6 +154,66 @@ def test_battle_skill_description_and_hp_label_source_rows(authored, retail):
         row=authored['targets'][key(off)]
         end=data.index(b'\0',off,off+4096)
         assert row['source_sha256']==hashlib.sha256(data[off:end+1]).hexdigest()
+
+
+def test_skill_semantic_groups(authored, retail, tmp_path):
+    # Verify the actual bundled, source-bound text and the UI-only marker.
+    # All visible text is still compiled by the common package builder.
+    data, _, _ = retail
+    pairs = ui.font_pairs(data)
+    assert ui.lower('А\u00a0Б', pairs) == ui.lower('А', pairs)[:-1] + ui.JOIN_SPACE_PAIR + ui.lower('Б', pairs)
+    for bad in ('\u00a0А', 'А\u00a0', 'А\u00a0 Б', 'А\u00a0\u00a0Б', 'А\u00a0CRБ', 'А\u00a0БIM01'):
+        with pytest.raises(ValueError, match='nonbreaking space'):
+            ui.lower(bad, pairs)
+    with pytest.raises(ValueError, match='collides'):
+        ui.lower('А\u00a0Б', set(pairs) | {ui.JOIN_SPACE_PAIR})
+    import re
+    runtime = (PROJECT/'native/at1_ui_text.cpp').read_text(encoding='utf-8')
+    roster = runtime.split('skill_description_offsets[]={', 1)[1].split('};', 1)[0]
+    offsets = [int(value,16) for value in re.findall(r'0x[0-9a-f]+',roster)]
+    selected = {**authored, 'targets': {key(off): authored['targets'][key(off)] for off in offsets}}
+    compiled, report = ui.compile_package(data, campaign.ui_catalog(data, selected))
+    assert report['count'] == 35
+    assert compiled.count(ui.JOIN_SPACE_PAIR) >= 30
+    assert '\u00a0' not in authored['targets'][key(0x8a35f0)]['parts'][0]
+    assert len(authored['targets'][key(0x8a3b30)]['parts']) == 2  # preserve stock CR/control partition
+
+    # Measure the entire actual default-face corpus using the production
+    # planner and integer per-glyph FreeType estimates. No screenshots or
+    # hand-picked fake widths stand in for the installed catalogue.
+    import shlex
+    import subprocess
+    ImageFont = pytest.importorskip('PIL.ImageFont')
+    profiles = json.loads((PROJECT/'assets/fonts/profiles.json').read_bytes())
+    profile = next(p for p in profiles['profiles'] if p['id']==profiles['default_profile'])
+    font_path = PROJECT/profile['file']
+    assert hashlib.sha256(font_path.read_bytes()).hexdigest()==profile['sha256']
+    face = ImageFont.truetype(str(font_path),profile['em_height_px'])
+    owned = {pair:ch for ch,pair in (ui.VIRTUAL_ASCII | ui.VIRTUAL_PUNCTUATION).items()}
+    owned.update({ch.encode('cp932'):ch for ch in ui.RUSSIAN})
+    owned[ui.JOIN_SPACE_PAIR]=' '
+    inputs = [str(len(offsets))]
+    for row in campaign.ui_catalog(data, selected)['records']:
+        off=int(row['offset_hex'],16)
+        raw=ui.lower(row['ru'],pairs)
+        assert len(raw)%2==1 and len(raw)<=511
+        inputs.extend((str(off),str((len(raw)-1)//2)))
+        for at in range(0,len(raw)-1,2):
+            pair=raw[at:at+2]
+            ch=owned.get(pair)
+            if pair==b'CR':
+                advance=ink=0
+            elif ch is None:
+                advance,ink=24,0 if pair==b'\x81\x40' else 24
+            else:
+                advance=max(1,math.floor(face.getlength(ch)+0.5))
+                ink=0 if ch==' ' else min(24,max(0,face.getbbox(ch,anchor='ls')[2]+1))
+            inputs.extend(map(str,(int.from_bytes(pair,'big'),ord(ch) if ch else 0,advance,ink)))
+    binary=tmp_path/'skill-readability'
+    subprocess.run([*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O2',
+                    str(PROJECT/'tests/skill_readability_cpu.cpp'),'-o',str(binary)],check=True,timeout=90)
+    result=subprocess.run([str(binary)],input=' '.join(inputs),capture_output=True,text=True,timeout=20)
+    assert result.returncode==0, result.stdout+result.stderr
 
 
 def test_retail_producers_and_package_keep_exact_sources_and_back_icon(authored, retail):
