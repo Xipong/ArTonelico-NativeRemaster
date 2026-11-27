@@ -169,6 +169,7 @@ struct Geometry {
     Source owner;
     atlas_dma::SideQuad quad;
     std::uint32_t display, bank, table;
+    bool convex_strip{};
 };
 struct Capture {
     atlas_dma::SideQuad quad;
@@ -257,21 +258,21 @@ inline std::optional<Geometry> geometry(const Cpu &c, bool wide16x9) noexcept {
         return (std::int64_t(b.x16)-a.x16)*(std::int64_t(v.y16)-a.y16) -
                (std::int64_t(b.y16)-a.y16)*(std::int64_t(v.x16)-a.x16);
     };
-    // Adjacent strip triangles may have equal winding while the outer
-    // perimeter still has a reflex corner. Validate all four turns.
-    constexpr std::array<unsigned,4> perimeter{0,1,3,2};
-    const auto first=cross(vertices[0],vertices[1],vertices[3]);
-    if(!first) return {};
-    for(unsigned i=1;i<perimeter.size();++i) {
-        const auto turn=cross(vertices[perimeter[i]],vertices[perimeter[(i+1)%4]],vertices[perimeter[(i+2)%4]]);
-        if(!turn || (turn>0)!=(first>0))return {};
-    }
+    // The source emits (0,1,2) and (1,3,2). Either can cover pixels
+    // independently. Only the private single-snapshot draw needs a convex quad.
+    const auto a=cross(vertices[0],vertices[1],vertices[2]);
+    const auto b=cross(vertices[1],vertices[3],vertices[2]);
+    if (!a && !b) return {};
+    const auto c0=cross(vertices[0],vertices[1],vertices[3]);
+    const auto c2=cross(vertices[3],vertices[2],vertices[0]);
+    result.convex_strip=(a>0 && b>0 && c0>0 && c2>0) || (a<0 && b<0 && c0<0 && c2<0);
     return result;
 }
 
 inline std::optional<Capture> capture(const Cpu &c, const Geometry &g) noexcept {
     using atlas_dma::word;
     const auto *ram=PS2_RAM;
+    if (!g.convex_strip) return {};
     const auto table=g.table;
     if (word<std::uint16_t>(ram+table+16)!=1) return {};
     const auto tex0=word<std::uint64_t>(ram+table+32);

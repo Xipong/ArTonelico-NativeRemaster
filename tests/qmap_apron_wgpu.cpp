@@ -614,6 +614,69 @@ void triangle_alpha_edge() {
     std::cout<<"Central cutout: GS and PC agree on color and depth around the alpha threshold\n";
 }
 
+// Render the same source strips inside 4:3 and outside both clip planes.
+// Non-convex strips take this ordinary triangle writer, which loads the CLUT
+// and blends each triangle in order, including two that cover the same pixels.
+void projected_field_strips() {
+    constexpr unsigned w=1280,h=720;
+    auto state=apron_state(0);
+    hw::scene_reset();
+    hw::scene_extent(w,h,640,448,true);
+    apron_solid(state,0,0,640,448,0,bg_rgb,true);
+    flush_all();
+    state.prim=0x174;
+    state.ctx[0].tex0=original.tex0;
+    state.ctx[0].tex1=0x260;
+    std::vector<std::uint8_t> indices(256*256,141);
+    const auto palette=apron_palette(0x60755028u,early_low);
+    apron_upload(texbp,4,PSMT8H,256,256,indices.data(),indices.size());
+    apron_upload(palbp,1,PSMCT32,16,16,palette.data(),sizeof palette);
+    load_clut(state.ctx[0].tex0,0);
+    const std::array<std::array<int,4>,4> xs{{{8,32,8,0},{8,32,8,32},{8,32,20,32},{8,32,8,8}}};
+    const std::array<std::array<int,4>,4> ys{{{0,0,24,40},{0,0,24,0},{0,0,0,24},{0,0,24,0}}};
+    for (int origin : {-64,128,656}) {
+        for (unsigned row=0;row<xs.size();++row) {
+            std::array<Vertex,4> strip{};
+            for (unsigned i=0;i<4;++i) {
+                auto &v=strip[i];
+                v.x=27648+16*(origin+xs[row][i]);
+                v.y=29184+16*(32+64*row+ys[row][i]);
+                v.z=1200;
+                v.r=v.g=v.b=v.a=128;
+                v.u=v.v=128;
+                v.f=255;
+            }
+            ++g_setup_generation;
+            draw(state,strip.data(),3);
+            draw(state,strip.data()+1,3);
+        }
+    }
+    flush_all();
+    const auto attachment=hw::scene_attachment();
+    const auto picture=hw::scene_picture({0,10,1,0,0,640,448,0,false,false,43412,false,true,true},true,true);
+    need(picture.width==w && picture.height==h,"ordinary side triangles lost the field");
+    const auto output=make_buffer(std::uint64_t(w)*h*4,WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst);
+    hw::scene_position(static_cast<unsigned>(g_commands.size()));hw::scene_seal(output,w*4);submit();
+    std::vector<unsigned> color(w*h);
+    need(read_replay_buffer(output,color.size()*4,color.data()),"ordinary field strip color");
+    wgpuBufferRelease(output);
+    ApronDepthProbe probe;
+    const auto depth=probe.read(attachment.depth,w,h);
+    for (unsigned row=0;row<xs.size();++row) {
+        unsigned covered=0;
+        for(unsigned y=(32+64*row)*h/448;y<(80+64*row)*h/448;++y) for(unsigned x=0;x<60;++x) {
+            const unsigned center=y*w+352+x; // 160 + 128 * 1.5
+            for(unsigned edge : {center-288,center+792}) {
+                need(depth[edge]==depth[center],"ordinary field strip side coverage or depth");
+                if(depth[center]) need(color[edge]==color[center],"ordinary field strip side blending");
+            }
+            covered+=depth[center]!=0;
+        }
+        need(covered>100,"empty reference field strip");
+    }
+    std::cout<<"Ordinary field strips: both wide edges match center color and depth for concave, collapsed and overlapping triangles\n";
+}
+
 // A one-unit Z slope stays in the same integer bin as the flat layer.
 // Probe well inside the triangle, away from coverage and rounding boundaries.
 void triangle_depth_layers() {
@@ -663,7 +726,7 @@ int apron_run(unsigned aw, unsigned ah, std::string_view test={}) {
     hw::Context ctx{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kGsShader};
     need(hw::scene_init(ctx),"production scene pipelines"); g_pc_scene=true;
     if (test=="pipeline-refusal") { apron_pipeline_refusal(aw,ah); return 0; }
-    if (test=="depth-layers") { triangle_depth_layers(); return 0; }
+    if (test=="depth-layers") { triangle_depth_layers(); projected_field_strips(); return 0; }
     if (test=="alpha-edge") { triangle_alpha_edge(); return 0; }
     if (test=="center-clip") { center_clip_regression(); wide_clear_scanout(); return 0; }
     std::array<unsigned,512> canon_clut; canon_clut.fill(0x807a0d55u);

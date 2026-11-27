@@ -284,15 +284,26 @@ int main() {
         assert(!field::capture(rect.cpu,true)); // mismatched stride
     }
 
-    for(bool left:{false,true}) {
-        Owner folded(50,0x1b,128,left);
-        const unsigned x=folded.x_origin+(left?-1280:10560), y=folded.y_origin;
-        const std::array<unsigned,4> xs{x,x+100,x,x-100}, ys{y,y,y+100,y+300};
-        for(unsigned i=0;i<4;++i) {
-            put(folded.sp+160+16*i,xs[i]);put(folded.sp+164+16*i,ys[i]);
-        }
-        assert(!field::geometry(folded.cpu,true)); // same-winding triangles, concave perimeter
-        assert(!at1_qmap_atlas::route_side(folded.cpu,true));
+    // Only a private quad needs four convex corners. Route the remaining
+    // projected area through the ordered writer, including overlapping faces.
+    for (bool left : {false,true}) for (unsigned kind : {50u,51u}) {
+        Owner shape(kind,0x1b,128,left);
+        const int x=int(shape.x_origin)+(left?-1200:10900), y=shape.y_origin;
+        const auto check=[&](std::array<int,4> xs,std::array<int,4> ys,bool visible) {
+            for(unsigned i=0;i<4;++i) {
+                put(shape.sp+160+16*i,unsigned(x+(left ? xs[i] : -xs[i])));
+                put(shape.sp+164+16*i,unsigned(y+ys[i]));
+            }
+            sides::discard();
+            assert(!field::capture(shape.cpu,true));
+            assert(at1_qmap_atlas::route_side(shape.cpu,true)==visible);
+            assert(!sides::pending.count);
+        };
+        check({0,100,0,-100},{0,0,100,300},true); // concave contour
+        check({0,100,0,100},{0,0,100,0},true);    // only first triangle
+        check({0,100,50,100},{0,0,0,100},true);   // only second triangle
+        check({0,100,0,0},{0,0,100,0},true);      // overlapping triangles
+        check({0,50,100,150},{0,50,100,150},false); // zero area, nonempty bounds
     }
 
     Owner s(50,0x1b,128,true);
