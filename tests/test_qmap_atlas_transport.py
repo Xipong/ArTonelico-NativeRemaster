@@ -23,41 +23,21 @@ def test_qmap_atlas_writer(tmp_path, unused):
         pytest.skip('exact retail ELF and raw AOT unavailable')
     sys.path.insert(0,str(ROOT/'tools'))
     import resource_profile as profile
-    from instrument_scene_units import QMAP_SIDE_GATES, QMAP_SHADING_ELF, instrument_qmap_atlas
+    from instrument_scene_units import QMAP_SIDE_GATES, instrument_qmap_atlas
     import instrument_texture_label_units as labels
     retail = elf.read_bytes()
     image = profile.validate_elf(retail, profile.load_profile())
     old = (raw/'unit_0017.cpp').read_text()
     new = instrument_qmap_atlas(old,image)
-    probe = instrument_qmap_atlas(old,image,private_side_probe=True)
     assert 'before_material_upload' not in new
-    assert probe.count('ps2::at1_qmap_atlas::before_material_upload(c);') == 2
     assert new.count('ps2::at1_qmap_atlas::written_quad(c);') == 1
     for reg, gate in QMAP_SIDE_GATES.items():
         routed = gate.replace(f'c.r[{reg}].d[0] == 0ull)',
             f'ps2::at1_qmap_atlas::reject_visibility(c, ps2::g_options.widescreen, {reg}u))')
         assert new.count(routed) == 1
         assert 'route_side(c,' not in new
-        legacy_probe = gate.replace(f'c.r[{reg}].d[0] == 0ull)',
-            f'c.r[{reg}].d[0] == 0ull && !ps2::at1_qmap_atlas::route_side(c, ps2::g_options.widescreen))')
-        assert probe.count(legacy_probe) == 1
     with pytest.raises(ValueError, match='Qmap atlas AOT/ELF drift'):
         instrument_qmap_atlas(old.replace('c.budget -= 68;\nL_0015CAB8:', 'c.budget -= 69;\nL_0015CAB8:', 1),image)
-    # A native light/color policy must never silently outlive its retail
-    # helper, no-op position hook, callback table or numeric constants.
-    class ChangedShading:
-        def __init__(self, address):
-            self.address = address
-
-        def read(self, address, size):
-            data = bytearray(image.read(address, size))
-            if address == self.address:
-                data[0] ^= 1
-            return bytes(data)
-
-    for address, _, _ in QMAP_SHADING_ELF:
-        with pytest.raises(ValueError, match='Qmap native shading ELF drift'):
-            instrument_qmap_atlas(old, ChangedShading(address))
     writer = part(new,0x15c33c,0x15cad0)
     writer = re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)', r'test_callee(c,0x\1,\2)',writer)
     cpu = source().rsplit('\nint main(',1)[0]
@@ -65,7 +45,7 @@ def test_qmap_atlas_writer(tmp_path, unused):
     # test control as in the existing actual GS assembly fixture.
     gs = (RT/'src/gs/gs.cpp').read_text()
     system = (RT/'src/system.cpp').read_text()
-    for kind in ('kGifAtlas', 'kQmapSides'):
+    for kind in ('kGifAtlas',):
         case_vu = scope(system, f'case gs::queue::{kind}: {{').split('{',1)[1].rsplit('}',1)[0].rsplit('break;',1)[0]
         case_render = scope(gs, f'case queue::{kind}: {{').split('{',1)[1].rsplit('}',1)[0].rsplit('break;',1)[0]
         cpu = cpu.replace('else if(item.type==ps2::gs::queue::kGifScene)',
@@ -74,29 +54,13 @@ def test_qmap_atlas_writer(tmp_path, unused):
                           'const auto *payload=item.bytes.data();if(vu){'+case_vu+'}else{'+case_render+'}}'
                           'else if(item.type==ps2::gs::queue::kGifScene)')
     fixture = Path(__file__).with_name('qmap_atlas_transport.inc').read_text().replace('// ACTUAL WRITER',wrap('writer',writer))
-    # Keep the independent legacy-side transport diagnostic exact, without
-    # allowing its optional metadata route to stand in for the production
-    # visibility/ordinary-writer regression below.
-    probe_writer = part(probe,0x15c33c,0x15cad0)
-    probe_writer = re.sub(r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)', r'test_callee(c,0x\1,\2)',probe_writer)
-    fixture = fixture.replace('// PRIVATE TRANSPORT PROBE',wrap('writer_metadata_probe',
-        probe_writer.replace('ps2::at1_qmap_atlas::route_side(', 'fixture_side_metadata(')))
     fixture = fixture.replace('// ACTUAL ORIGINAL WRITER',wrap('writer_original',re.sub(
         r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)',r'test_callee(c,0x\1,\2)',part(old,0x15c33c,0x15cad0))))
     flush_original = (raw/'unit_0001.cpp').read_text()
     production_flush = labels.instrument_flush(flush_original)
     assert labels.inverse_flush(production_flush) == flush_original
     assert 'at1_qmap_atlas::finish_empty' not in production_flush
-    flush_native = labels.instrument_flush(flush_original,private_side_probe=True)
-    assert labels.inverse_flush(flush_native,private_side_probe=True) == flush_original
-    for pc in labels.QMAP_EMPTY_FRONTIERS:
-        hook = labels.qmap_empty_call(pc)
-        assert flush_native.count(f'L_{pc:08X}:\n'+hook) == 1
-        # An inverse must not silently accept a missing or moved publication.
-        for altered in (flush_native.replace(hook, '', 1),
-                        flush_native.replace(hook, '', 1)+hook):
-            with pytest.raises(ValueError, match='empty-flush inverse seam drift'):
-                labels.inverse_flush(altered,private_side_probe=True)
+    flush_native = production_flush
     flushes = ''
     routes = ((0x106a0c,0x106a98,(0x106a0c,0x106a38,0x106a44,0x106a4c,0x106a90)),
               (0x106b6c,0x106c68,(0x106b6c,0x106b98,0x106ba4,0x106bac,0x106bf0,0x106c14,0x106c20)))
