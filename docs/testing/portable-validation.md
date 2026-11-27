@@ -10,6 +10,17 @@ python3 tests/run_portable.py --compiler clang++ --aot --output "$results"
 
 `$results` — **новый** каталог; без `--output` runner создаст временный. `--suite` можно повторять. Нужны Python 3.12+, Git, CMake, Make, Clang с C++20 (`std::format` для использующих его тестов), `pytest Pillow numpy fonttools openpyxl`. В общем workspace используй существующий `scripts/agent-python` и `agent-storage run`; передай `--keep out/portable/summary.json`, а `--output "$AGENT_OUT_DIR/portable"` раскрывай **внутри** дочерней команды.
 
+<a id="local-qa"></a>
+### Проверки на общем рабочем ПК
+
+В WSL ставь `tools/local-qa` перед **всей** тяжёлой командой. Например, из корня проекта:
+
+```sh
+tools/local-qa ../../scripts/agent-storage run --task at1-source-check -- ../../scripts/agent-python -m pytest -q tests/test_native_source_memory_runtime.py
+```
+
+Для этого теста задай `AT1_LINUX_WGPU_ROOT` — путь к установленному Linux SDK. Так же запускай `tools/build_windows.py` и `tests/benchmark_native_qhd_draw.py`: сборка, линковка и замер не пересекутся с другими заданиями этой очереди. Замок общий для рабочих деревьев одного пользователя, а ожидание происходит **до** создания временных файлов. Оборачивай только внешний запуск, не вложенные команды. Не задавай `--jobs` выше бюджета: по умолчанию сборщику и двум тяжёлым Linux-стендам доступны два компилятора, одному программному растеризатору Mesa — два рабочих потока; явно меньший лимит `1` сохраняется. Частота, CPU affinity, приоритет Windows и аппаратный GPU не меняются. Обычные сборки вне этой очереди и CI работают как прежде.
+
 ## Как читать результат
 
 - `--list` показывает реальный выбор и драйвер. По умолчанию новый `test_*.py` запускает pytest. `test_pointer_aspect_gate.py` запускается отдельно через `STANDALONE`, поэтому одного `python -m pytest tests` недостаточно. `test_wide_list_packets.py` запускается через pytest с `--aot`; наличие `main()` не определяет драйвер. `test_embedded_player_startup.py` — отдельная проверка Windows с `--layout` или `--player`, а не тест Linux.

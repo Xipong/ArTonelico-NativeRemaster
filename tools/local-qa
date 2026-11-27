@@ -1,0 +1,11 @@
+#!/bin/sh
+# Outermost launcher for heavy local WSL builds, headless suites and benchmarks.
+set -eu
+if [ "$#" -eq 0 ]; then printf 'usage: %s command [args ...]\n' "$0" >&2; exit 2; fi
+# HOME is shared by checkouts and runs; TMPDIR and XDG_RUNTIME_DIR may be private per fixture.
+lockdir="$HOME/.cache/ar-tonelico-qa"
+mkdir -p -m 700 -- "$lockdir"
+# Bound build workers and the software Vulkan rasterizer, not the game's or hardware benchmark's affinity.
+case ${CMAKE_BUILD_PARALLEL_LEVEL:-} in 1) ;; *) export CMAKE_BUILD_PARALLEL_LEVEL=2 ;; esac
+case ${LP_NUM_THREADS:-} in 1) ;; *) export LP_NUM_THREADS=2 ;; esac
+exec flock --no-fork -- "$lockdir/heavy.lock" env -- "$@"

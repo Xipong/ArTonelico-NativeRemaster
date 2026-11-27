@@ -74,7 +74,7 @@ def native_runtime(tmp_path_factory):
         subprocess.run([cxx, *flags, '-c', src, '-o', target], check=True, timeout=150)
         return target
 
-    with ThreadPoolExecutor(4) as pool:
+    with ThreadPoolExecutor(min(4, int(os.environ.get('CMAKE_BUILD_PARALLEL_LEVEL') or 4))) as pool:
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'source-memory-runtime'
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', '-Wl,--wrap=wgpuCommandEncoderBeginComputePass',

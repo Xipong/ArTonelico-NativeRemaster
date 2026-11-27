@@ -120,7 +120,7 @@ def build(ref, data, args, work, bench, boundary):
         if result.returncode:
             raise RuntimeError(f'compile {name} failed:\n{result.stderr.decode(errors="replace")}')
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with ThreadPoolExecutor(max_workers=min(2, int(os.environ.get('CMAKE_BUILD_PARALLEL_LEVEL') or 2))) as pool:
         list(pool.map(compile_one, commands))
     binary = work / ('native-qhd-draw-bench.exe' if windows else 'native-qhd-draw-bench')
     link_flags = ['-luser32', '-lsynchronization'] if windows else ['-pthread', '-Wl,-rpath,' + path(lib.parent)]
