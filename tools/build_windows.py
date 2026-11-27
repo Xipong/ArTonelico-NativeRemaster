@@ -1297,6 +1297,8 @@ def patch_game_archive(admitted: dict, objects: dict, delta: Path, staged: Path,
 # stage owns generated/, so no partially instrumented executable is produced.
 FMV_PRODUCER_HEADERS = ('runtime/include/at1_fmv_hooks.hpp', 'runtime/include/at1_fmv_frame.hpp',
                         'runtime/include/at1_fmv_subtitles.hpp')
+NATIVE_API_TRANSFORMS = frozenset(('fastboot', 'pointer', 'dialogue_pointer', 'recipe_pointer',
+                                   'menu_keyboard', 'battle_pointer', 'save_backgrounds'))
 NATIVE_TRANSFORMS = (
     ('text', 'at1-text-instrumentation.json'),
     ('fastboot', 'fastboot-hooks-receipt.json'),
@@ -1509,7 +1511,7 @@ def main() -> int:
             # transform in place or mutate a stage after the next snapshot.
             result = generated if index == len(transforms) - 1 else Path(os.environ['AGENT_OBJ_DIR']) / (mode + '-generated')
             raw_inputs = game_inputs(stage, runtime)
-            if mode in ('fastboot', 'pointer', 'dialogue_pointer', 'recipe_pointer', 'menu_keyboard', 'battle_pointer', 'save_backgrounds'):
+            if mode in NATIVE_API_TRANSFORMS:
                 # This helper owns its exact source/ELF binding and fresh-output
                 # checks. Preserve its returned receipt without guessing a CLI.
                 options = {'desktop_modal': True} if mode in ('pointer', 'recipe_pointer') else {}
