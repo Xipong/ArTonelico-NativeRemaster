@@ -184,6 +184,39 @@ auto authored_route(at1_text::Mode mode) {
     return result;
 }
 
+void prove_generic_centering() {
+    // The same retail 1325d0/1326a0 consumer used by a full-reveal card
+    // label. Only the widget descriptor is controlled; its actual centering
+    // body and every proportional advance execute from the staged source.
+    target(U"Белые доспехи");
+    auto c=pass(1,128,false);
+    constexpr unsigned card_descriptor=plate+0x100;
+    c.r[21].w[0]=card_descriptor;
+    st16(card_descriptor+4,width/2);st16(card_descriptor+12,16);st32(card_descriptor+24,source);
+    st8(object+31,255);
+    const auto anchor=ld32(object+8);
+    ui::observe(c,0x13233c);
+    check(ld32(object)==translated && ld32(object+8)>anchor,"generic proportional title was not centered");
+    auto measure=c;
+    measure.r[4].w[0]=object;measure.r[5].w[0]=ctx+88;measure.r[6].w[0]=ctx+92;
+    measure.r[31].w[0]=0x132458;
+    gen::unit_000C(measure,200,0);
+    check(measure.pc==0x132458,"generic title centering did not return");
+    const auto left=ld32(ctx+88);unsigned right=left+cell;
+    for(std::size_t i=0;i+1<ui::state.targets.front().ordinary.size();++i) {
+        st32(ctx+36,translated+unsigned(2*i));st16(ctx+60,100);
+        measure.r[16].w[0]=ctx;measure.r[17].w[0]=object;measure.r[15].w[0]=cell;
+        ui::observe(measure,0x1321d4);right+=measure.r[15].w[0];
+    }
+    check((left+right)/2==anchor,"real retail centering did not consume the compensated title anchor");
+    finish(c,anchor);
+    c=pass(1,128,false);c.r[21].w[0]=card_descriptor;st8(object+31,255);st16(object+48,1);
+    ui::observe(c,0x13233c);
+    check(ld32(object)==translated && ld32(object+8)==anchor,"premeasured title was shifted twice");
+    finish(c,anchor);
+    std::cout<<"PASS generic source-bound centered label: real retail centering, measured exclusion and unwind\n";
+}
+
 void prove_original_chain() {
     target(U"Рубящий выпад");
     std::array<std::uint8_t,144> stock_template;
@@ -248,5 +281,8 @@ int main(int argc,char **argv) try {
     c=pass(1,128,false);ui::observe(c,0x13233c);
     check(ld32(object)==translated && ld32(object+8)==x && ld16(object+22)==cell,"foreign type-16 owner changed");
     finish(c,x);
+#ifdef CAPTION_AOT
+    prove_generic_centering();
+#endif
     std::cout<<"PASS source-bound attack caption placement, fade/shadow, long-name bound, JP and foreign owner\n";
 } catch(const std::exception &e) {std::cerr<<e.what()<<'\n';return 1;}

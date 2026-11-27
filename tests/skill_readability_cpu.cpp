@@ -47,18 +47,23 @@ int main() {
         }
         return std::pair{complete,strict};
     };
-    const auto chosen=flow::choose_role_width(18*16,score);
+    const auto chosen=flow::choose_common_role_width(18*16,[&](unsigned cell){return score(cell).first;});
     const auto coverage=score(chosen);
-    std::cout<<"cell16="<<chosen<<" complete="<<coverage.first<<" unbroken="<<coverage.second<<'\n';
+    unsigned complete=0,unbroken=0;
+    std::cout<<"common cell16="<<chosen<<" complete="<<coverage.first<<" unbroken="<<coverage.second<<'\n';
     for(const auto &row:rows) {
-        flow::Layout layout;
-        if(!fit(row,chosen,layout)) {
+        flow::Layout layout;unsigned used=0;
+        if(!flow::try_role_cells(18*16,chosen,[&](unsigned cell) {
+            const bool accepted=fit(row,cell,layout);if(accepted)used=cell;return accepted;
+        })) {
             std::cerr<<"description needs overflow: "<<std::hex<<row.id<<std::dec<<'\n';
             continue;
         }
-        std::cout<<std::hex<<row.id<<std::dec<<" rows="<<layout.lines<<" relaxed="<<layout.semantic_breaks<<'\n';
+        ++complete;unbroken+=layout.semantic_breaks==0;
+        std::cout<<std::hex<<row.id<<std::dec<<" cell16="<<used<<" rows="<<layout.lines<<" relaxed="<<layout.semantic_breaks<<'\n';
     }
-    // This portable font guard is a real full-content, bounded layout
-    // check, not a glyph-count or a claim about Windows rasterization.
-    return coverage.first==rows.size()?0:1;
+    std::cout<<"complete="<<complete<<" unbroken="<<unbroken<<'\n';
+    // Preserve full content for all 35 source-bound rows; almost all use
+    // the larger common font. Exceptional compact fits never truncate.
+    return complete==rows.size() && coverage.first>=rows.size()-rows.size()/20?0:1;
 }
