@@ -126,6 +126,21 @@ int main() {
         reject(s.table+32,(s.tex0&~std::uint64_t{0x3fff})|0x2500); // aliases its CLUT
         reject(s.data+48,std::uint16_t{0x7000});
         reject(s.display+48,s.qwc-1);
+        // A preceding 10E194 material reservation can charge more QWs
+        // than the physical tag prefix. Keep the original counters and
+        // attach to the byte frontier, never the charged counter.
+        sides::discard();
+        put(s.display+48,s.qwc+1);
+        const auto padded=field::capture(s.cpu,true);
+        assert(padded && padded->quad.offset==64);
+        assert(!at1_qmap_atlas::route_side(s.cpu,true) && sides::pending.count==1);
+        assert(sides::pending.quads[0].offset==64);
+        assert(atlas_dma::word<unsigned>(g_ram+s.display+48)==s.qwc+1);
+        assert(atlas_dma::word<unsigned>(g_ram+s.display)==s.bank+64);
+        sides::discard();put(s.display+48,s.qwc);
+        reject(s.display,s.bank+65);
+        reject(s.display,s.bank-16);
+        reject(s.display+48,512u);
 
         // A legitimate side-only first tile writes no original QW. An
         // inconsistent cursor still fails. An empty bank is never a DMA send;

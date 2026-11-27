@@ -408,6 +408,32 @@ int main(int argc,char **argv) {
               !std::memcmp(repaired.scratch.data()+next,roomy.scratch.data()+prefix,repaired.size),
               "original bank transfer, accounting, EE time, and wide packet bytes");
     }
+    // Fully classic-culled fans (no stock projection continuation) used
+    // to vanish only when material work or bank reservation was pending.
+    // Exercise both source materials, both sides and both scratch banks.
+    for(const auto &p:{quad(-410,-350),quad(350,410)})
+    for(unsigned slot:{floor_slot,unsigned(grass)})
+    for(unsigned kind:{1u,2u}) {
+        const auto classic_empty=draw(p,true,0,0,0,kind,slot);
+        const auto roomy=draw(p,false,0,0,0,kind,slot);
+        check(!classic_empty.size && roomy.count==4,"fully clipped fringe witness");
+        for(unsigned unresolved:{1u,2u}) {
+            const auto stock=draw(p,true,0,19,19,kind,slot,false,false,1.f,false,false,false,false,0,unresolved);
+            const auto recovered=draw(p,false,0,19,19,kind,slot,false,false,1.f,false,false,false,false,0,unresolved);
+            const auto reference=draw(p,false,0,19,19,kind,slot);
+            check(!stock.size && !stock.material_calls && recovered.material_calls==1 &&
+                  recovered.count==roomy.count && recovered.scratch==reference.scratch &&
+                  extents(recovered)==extents(roomy),"fully clipped fan survives pending material");
+        }
+        for(unsigned bank:{0u,1u}) {
+            const auto rotated=draw(p,false,bank,500,502,kind,slot,false,false,1.f,false,false,false,true);
+            const auto next=8192u*(bank^1u),prefix=kind>=2?32u:0u;
+            check(rotated.count==roomy.count && extents(rotated)==extents(roomy) &&
+                  rotated.final_bank==kScratchpadBase+next && rotated.flush_steps==4 &&
+                  !std::memcmp(rotated.scratch.data()+next,roomy.scratch.data()+prefix,rotated.size),
+                  "fully clipped fan survives original bank rotation");
+        }
+    }
     const auto pending=[&](const Quad &p,bool stock,unsigned unresolved) {
         return draw(p,stock,0,19,19,1,grass,false,false,1.f,false,false,false,false,0,unresolved);
     };

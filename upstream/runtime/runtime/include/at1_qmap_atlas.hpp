@@ -214,8 +214,14 @@ inline std::optional<Geometry> geometry(const Cpu &c, bool wide16x9) noexcept {
     // It remains inert until an authenticated DMA or empty final frontier
     // submits this same bank.
     if (bank_index > 1 || bank != kScratchpadBase+bank_index*atlas_dma::bank_bytes ||
-        qwc >= atlas_dma::bank_bytes/16 || cursor != bank+qwc*16 ||
-        word<std::int32_t>(ram+display+100) < 0) return {};
+        qwc >= atlas_dma::bank_bytes/16 || cursor<bank || cursor-bank>atlas_dma::bank_bytes ||
+        (cursor&15u) || word<std::int32_t>(ram+display+100)<0) return {};
+    const auto used=(cursor-bank)/16;
+    // The original 10E194 material prefix charges three QW but stores
+    // two. A preceding material can leave a legitimate charge surplus.
+    // The actual byte cursor owns the side-tag position; arm/seal and
+    // the GIF walker still authenticate the real submitted packet.
+    if(used>qwc || (!used)!=(!qwc))return {};
 
     Geometry result{*owner,{{},0,cursor-bank,context},display,bank,table};
     auto &vertices = result.quad.strip;
