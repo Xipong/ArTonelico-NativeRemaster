@@ -1676,7 +1676,7 @@ void Patch::finish_prepared_encounter(const Cpu &c) noexcept {
     // GS XYZ3 (queue the same second vertex without rasterizing it).
     for(unsigned i=0;i<pending.count;++i)
         st64(kScratchpadBase+pending.packets[i].offset+8,encounter_no_raster_regs);
-    if(qa::armed(input.frame)) {
+    {
         unsigned marked=0;
         for(unsigned i=0;i<pending.count;++i) {
             const auto stamp=scratch_revision::snapshot80(pending.packets[i].offset);
@@ -1688,7 +1688,8 @@ void Patch::finish_prepared_encounter(const Cpu &c) noexcept {
             v.offset+=16;v.original=v.actual=ld64(kScratchpadBase+v.offset);
             if(hud::stage(v,stamp) && first)++marked;
         }
-        qa::admitted(input.frame,input.epoch,input.caller_stack,pending.count,marked);
+        if(qa::armed(input.frame))
+            qa::admitted(input.frame,input.epoch,input.caller_stack,pending.count,marked);
     }
 }
 

@@ -1,6 +1,7 @@
 #pragma once
 // Native window layout and owned draw payload. Original GS canvases are a
-// separate source adapter; no framebuffer/scissor or game aspect enters here.
+// separate source adapter; only an actual source-side RGB-bank receipt may
+// select the authored field HUD for retained scanout.
 #include "at1_ui_coordinates.hpp"
 #include "at1_ui_layout_data.hpp"
 #include "at1_native_ui.hpp"
@@ -12,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace at1::window_ui {
@@ -187,12 +189,14 @@ struct Packet {
     std::vector<Draw> draws;
     std::vector<std::uint32_t> atlas;
     Layer layer=Layer::modal;
+    bool authored_hud_base=false;
 };
 // Copies even the high-detail tile bytes: no catalog pointer survives a draw
 // admission. Exact identity/content deduplication is local to this packet.
 inline bool encode(const Canvas &c,Packet &out) {
     if(!valid(c))return false;
     Packet next;next.space=c.space;next.frame=c.frame;next.owner_epoch=c.owner_epoch;next.layer=c.layer;
+    next.authored_hud_base=c.authored_hud_base;
     next.draws.reserve(c.fills.size()+c.images.size()+c.glyphs.size());
     for(const auto &f:c.fills)next.draws.push_back({float(f.bounds.left),float(f.bounds.top),
         float(f.bounds.right),float(f.bounds.bottom),f.rgba,0,0,0});
@@ -239,8 +243,22 @@ inline bool encode(const Canvas &c,Packet &out) {
     out=std::move(next);return true;
 }
 
-// Render-owner state. A new source picture consumes only its own pending draw;
-// a source without a draw clears the prior page. Repeats never sample pending.
+// The real GIF draw and display circuit use the same GS RGB owner units.
+// CT24 and CT32 share the visible RGB, but unrelated formats and strides
+// cannot certify that the authored field layer belongs on this picture.
+struct ColorBank {
+    std::uint32_t bp{}, bw{}, psm{};
+    static ColorBank from_frame(std::uint64_t frame) noexcept {
+        return {std::uint32_t(frame&0x1ffu)*32u,std::uint32_t(frame>>16&63u),std::uint32_t(frame>>24&63u)};
+    }
+    bool valid() const noexcept {return bw && bw<=63 && psm<=1;}
+    bool same_rgb(const ColorBank &other) const noexcept {
+        return valid() && other.valid() && bp==other.bp && bw==other.bw;
+    }
+};
+// Render-owner state. Modal and unclassified HUD use exact source frames.
+// An authenticated field handoff can retain the displayed bank's HUD while
+// fresh field work builds the other bank. Repeats never sample pending draws.
 template<class Image> class Pictures {
 public:
     bool can_stage(Layer layer,std::uint64_t frame) const {
@@ -250,7 +268,14 @@ public:
     }
     bool stage(std::shared_ptr<Image> layer) {
         if(!layer || !can_stage(layer->packet.layer,layer->packet.frame))return false;
-        pending_[layer->packet.layer==Layer::hud?0:1]=std::move(layer);return true;
+        const unsigned index=layer->packet.layer==Layer::hud?0:1;
+        // A same-picture extension of the staged base retains its actual GIF
+        // proof. A different source, epoch or base must attest again.
+        if(!index && (!pending_[0] || pending_[0]->packet.frame!=layer->packet.frame ||
+           pending_[0]->packet.owner_epoch!=layer->packet.owner_epoch ||
+           pending_[0]->packet.space!=layer->packet.space ||
+           pending_[0]->packet.authored_hud_base!=layer->packet.authored_hud_base)) hud_bank_={};
+        pending_[index]=std::move(layer);return true;
     }
     // Only the unsealed HUD candidate may be extended. Shown layers are
     // deliberately inaccessible here: GPU jobs can still own their buffers.
@@ -258,22 +283,97 @@ public:
         const auto &slot=pending_[0];
         if(next.layer!=Layer::hud || !slot || next.frame<=last_frame_)return nullptr;
         const auto &old=slot->packet;
-        if(old.frame!=next.frame || old.owner_epoch!=next.owner_epoch || old.space!=next.space)return nullptr;
+        if(old.frame!=next.frame || old.owner_epoch!=next.owner_epoch || old.space!=next.space ||
+           old.authored_hud_base!=next.authored_hud_base)return nullptr;
         if(old.draws.size()>=next.draws.size() || old.atlas.size()>next.atlas.size() ||
            !std::equal(old.draws.begin(),old.draws.end(),next.draws.begin()) ||
            !std::equal(old.atlas.begin(),old.atlas.end(),next.atlas.begin()))return nullptr;
         return slot.get();
     }
-    void seal(std::uint64_t frame) {
+    // Only the render-side receipt of an authenticated, retired XYZ3 can
+    // supply its FRAME target. Do not guess from the producer's live scene.
+    void observe_authored_hud_bank(std::uint64_t frame,std::uint64_t epoch,ui_coordinates::DisplayMetrics display,ColorBank bank) noexcept {
+        const auto &p=pending_[0];
+        if(!p || !p->packet.authored_hud_base || p->packet.frame!=frame ||
+           p->packet.owner_epoch!=epoch || !same_display(p->packet.space.display,display) || !bank.valid() || hud_bank_.conflict)return;
+        if(hud_bank_.target.valid() && !hud_bank_.target.same_rgb(bank)) hud_bank_.conflict=true;
+        else hud_bank_.target=bank;
+    }
+    // A real original field draw can preserve the other bank's retired
+    // canvas. Its own bank is overwritten by that draw and cannot keep an
+    // older native layer. Source adjacency concerns seals, not canvas age:
+    // scanout may hold one unchanged bank across several fresh field sources.
+    bool keep_encounter_fallback_ordered(std::uint64_t frame,std::uint64_t epoch,
+                                         ui_coordinates::DisplayMetrics display,ColorBank bank) noexcept {
+        if(!adjacent(frame) || !field_epoch_ || field_epoch_!=epoch ||
+           !same_display(field_display_,display))return false;
+        if(!fallback_.frame)fallback_.frame=frame,fallback_.epoch=epoch,fallback_.display=display;
+        if(fallback_.frame!=frame || fallback_.epoch!=epoch ||
+           !same_display(fallback_.display,display) || !bank.valid() ||
+           (fallback_.bank.target.valid() && !fallback_.bank.target.same_rgb(bank)))
+            fallback_.bank.conflict=true;
+        else fallback_.bank.target=bank;
+        return true;
+    }
+    void seal(std::uint64_t frame,ColorBank scanout={}) {
         if(frame && frame==last_frame_)return; // same retained source
-        // Caller has drained the preceding presentation. A new source cannot
-        // keep interaction proof for a page absent from this picture.
         reset_presented();
-        shown_={};
-        for(unsigned i=0;i<2;++i) {
-            if(frame && pending_[i] && pending_[i]->packet.frame==frame)shown_[i]=std::move(pending_[i]);
-            if(pending_[i] && (!frame || pending_[i]->packet.frame<=frame))pending_[i].reset();
+        std::array<HeldHud,3> candidates{{
+            {std::move(shown_[0]),std::exchange(shown_hud_bank_,ColorBank{})},
+            {std::move(deferred_hud_),std::exchange(deferred_bank_,ColorBank{})},
+            {}}};
+        shown_={};field_epoch_=0;field_display_={};
+        const auto fallback=std::exchange(fallback_,Fallback{});
+        const bool exact_hud=frame && pending_[0] && pending_[0]->packet.frame==frame;
+        const bool native=exact_hud && pending_[0]->packet.authored_hud_base &&
+            !hud_bank_.conflict && hud_bank_.target.valid() && scanout.valid();
+        const bool original=adjacent(frame) && fallback.frame==frame &&
+            !fallback.bank.conflict && fallback.bank.target.valid() && scanout.valid();
+        if(exact_hud && !native) {
+            // Generic HUD and an accepted canvas without a usable target
+            // receipt retain their established exact-frame behavior. They
+            // do not certify a retained field-bank lifetime.
+            shown_[0]=std::move(pending_[0]);
+        } else if(native || original) {
+            const auto epoch=native ? pending_[0]->packet.owner_epoch : fallback.epoch;
+            const auto display=native ? pending_[0]->packet.space.display : fallback.display;
+            // Preserve the authenticated field owner even after original
+            // writes replace both cached native canvases. Otherwise the
+            // next original sprite could be promoted to an unbanked layer.
+            field_epoch_=epoch;field_display_=display;
+            const bool same_fallback=fallback.frame==frame && fallback.epoch==epoch &&
+                same_display(fallback.display,display);
+            for(unsigned i=0;i<2;++i) {
+                auto &old=candidates[i];
+                if(!adjacent(frame) || !retained_owner(old.layer,old.bank,epoch,display) ||
+                   (same_fallback && (fallback.bank.conflict || old.bank.same_rgb(fallback.bank.target))) ||
+                   (native && old.bank.same_rgb(hud_bank_.target)))old={};
+            }
+            if(native)candidates[2]={std::move(pending_[0]),hud_bank_.target};
+            // This is bounded source handoff, not a framebuffer cache. Keep
+            // the newest certified payload for scanout and the newest other
+            // candidate only. Never infer content for an unobserved bank.
+            const auto newest=[&](bool selected)->const HeldHud* {
+                const HeldHud *result=nullptr;
+                for(const auto &candidate:candidates) {
+                    if(!candidate.layer || candidate.bank.same_rgb(scanout)!=selected)continue;
+                    if(!result || candidate.layer->packet.frame>result->layer->packet.frame)result=&candidate;
+                }
+                return result;
+            };
+            if(const auto *selected=newest(true)) {
+                shown_[0]=selected->layer;shown_hud_bank_=selected->bank;
+            }
+            if(const auto *other=newest(false)) {
+                deferred_hud_=other->layer;deferred_bank_=other->bank;
+            }
         }
+        if(!pending_[0] || !frame || pending_[0]->packet.frame<=frame) {
+            pending_[0].reset();
+            hud_bank_={};
+        }
+        if(frame && pending_[1] && pending_[1]->packet.frame==frame)shown_[1]=std::move(pending_[1]);
+        if(pending_[1] && (!frame || pending_[1]->packet.frame<=frame))pending_[1].reset();
         last_frame_=frame;
     }
     std::array<std::shared_ptr<const Image>,2> shown(ui_coordinates::DisplayMetrics current) const {
@@ -283,6 +383,8 @@ public:
     }
     void reset() {
         pending_={};shown_={};last_frame_=0;
+        hud_bank_={};fallback_={};field_epoch_=0;field_display_={};
+        deferred_hud_.reset();deferred_bank_={};shown_hud_bank_={};
         // Surface format changes can discard the retained layers without a
         // resize or a new source frame. Their click proofs expire here too.
         reset_presented();
@@ -290,5 +392,24 @@ public:
 private:
     std::uint64_t last_frame_{};
     std::array<std::shared_ptr<Image>,2> pending_{},shown_{};
+    struct BankProof {ColorBank target{};bool conflict=false;} hud_bank_;
+    struct Fallback {
+        std::uint64_t frame{},epoch{};
+        ui_coordinates::DisplayMetrics display{};
+        BankProof bank{};
+    } fallback_;
+    struct HeldHud {std::shared_ptr<Image> layer;ColorBank bank;};
+    std::shared_ptr<Image> deferred_hud_;
+    ColorBank deferred_bank_{},shown_hud_bank_{};
+    std::uint64_t field_epoch_{};
+    ui_coordinates::DisplayMetrics field_display_{};
+    bool adjacent(std::uint64_t frame) const noexcept {
+        return last_frame_ && frame>last_frame_ && frame-last_frame_==1;
+    }
+    static bool retained_owner(const std::shared_ptr<Image> &layer,ColorBank bank,
+                                std::uint64_t epoch,ui_coordinates::DisplayMetrics display) noexcept {
+        return layer && layer->packet.authored_hud_base && bank.valid() &&
+            layer->packet.owner_epoch==epoch && same_display(layer->packet.space.display,display);
+    }
 };
 } // namespace at1::window_ui

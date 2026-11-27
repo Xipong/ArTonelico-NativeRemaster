@@ -112,5 +112,134 @@ int main() {
     // format change). The previously presented modal can no longer take input.
     pictures.reset();
     assert(!pictures.shown(metrics)[1] && !ui::presented(1,10,7));
+    // The EE's next field HUD can retire into the back bank before the
+    // display flips away from the menu. Real RGB-bank proof must select
+    // the layer, without treating all 4:3 scanout as non-field.
+    const auto a=ui::ColorBank::from_frame(0x010a0000u);
+    const auto b=ui::ColorBank::from_frame(0x010a008cu);
+    assert(a.valid() && b.valid() && a.bp==0 && b.bp==0x1180 && !a.same_rgb(b));
+    assert(a.same_rgb({0,10,0}) && !a.same_rgb({0,11,1}) && !a.same_rgb({0,10,2}));
+    const auto authored=[&](std::uint64_t f,std::uint64_t epoch=7){
+        auto layer=std::make_shared<Image>();
+        layer->packet=packet;layer->packet.space=ui::space();
+        layer->packet.frame=f;layer->packet.owner_epoch=epoch;
+        layer->packet.layer=ui::Layer::hud;layer->packet.authored_hud_base=true;
+        return layer;
+    };
+    const auto f10=authored(10);
+    assert(pictures.stage(f10));
+    pictures.observe_authored_hud_bank(10,7,metrics,b);
+    pictures.seal(10,a);assert(!pictures.shown(metrics)[0]); // old menu A, already-authored field B
+    pictures.seal(10,a);assert(!pictures.shown(metrics)[0]); // a timer repeat cannot consume B
+    const auto f11=authored(11);
+    assert(pictures.stage(f11));
+    pictures.observe_authored_hud_bank(11,7,metrics,a);
+    pictures.seal(11,b);assert(pictures.shown(metrics)[0]==f10); // flip to matching field B
+    const auto f12=authored(12);
+    assert(pictures.stage(f12));pictures.observe_authored_hud_bank(12,7,metrics,b);
+    auto expanded=std::make_shared<Image>(*f12);assert(pictures.stage(expanded));
+    pictures.seal(12,a);assert(pictures.shown(metrics)[0]==f11); // another normal double-buffered field picture
+    pictures.seal(13,b);assert(!pictures.shown(metrics)[0]); // no fresh field author, never replay onto a new menu
+    auto f14=authored(14);
+    assert(pictures.stage(f14));pictures.observe_authored_hud_bank(14,7,metrics,a);
+    pictures.seal(14,a);assert(pictures.shown(metrics)[0]==f14); // immediate present, including classic 4:3
+    auto f15=authored(15);
+    assert(pictures.stage(f15));pictures.observe_authored_hud_bank(15,8,metrics,b); // foreign owner cannot attest
+    pictures.seal(15,a);assert(pictures.shown(metrics)[0]==f15); // unknown metadata preserves established behavior
+    const auto f16=authored(16);
+    assert(pictures.stage(f16));pictures.observe_authored_hud_bank(16,7,metrics,b);
+    pictures.seal(16,a);
+    const auto f17=authored(17,8);
+    assert(pictures.stage(f17));pictures.observe_authored_hud_bank(17,8,metrics,a);
+    pictures.seal(17,b);assert(!pictures.shown(metrics)[0]); // epoch change revokes adjacent candidate
+    pictures.reset();
+    const auto f18=authored(18);
+    assert(pictures.stage(f18));pictures.observe_authored_hud_bank(18,7,metrics,b);
+    pictures.observe_authored_hud_bank(18,7,metrics,a); // conflicting receipts cannot authorize deferral
+    pictures.seal(18,a);assert(pictures.shown(metrics)[0]==f18);
+    // Alternate between authored and ordinary field draws in two banks.
+    // The fallback is on the next bank; the scanned bank's old XYZs were
+    // retired, so without its deferred canvas the meter vanishes.
+    for(unsigned variant=0;variant<6;++variant) {
+        pictures.reset();
+        const auto first=authored(20);
+        assert(pictures.stage(first));
+        pictures.observe_authored_hud_bank(20,7,metrics,b);
+        pictures.seal(20,a);assert(!pictures.shown(metrics)[0]);
+        if(variant==0 || variant==1 || variant==3 || variant==4)
+            assert(pictures.keep_encounter_fallback_ordered(21,7,metrics,variant==1?b:a));
+        if(variant==2)
+            assert(!pictures.keep_encounter_fallback_ordered(21,8,metrics,a));
+        if(variant==3)
+            assert(pictures.keep_encounter_fallback_ordered(21,7,metrics,b));
+        if(variant==5)
+            assert(!pictures.keep_encounter_fallback_ordered(22,7,metrics,a));
+        const auto scanout=variant==4?a:b;
+        pictures.seal(21,scanout);
+        assert(pictures.shown(metrics)[0]==(variant==0?first:nullptr));
+        pictures.seal(22,b);
+        assert(!pictures.shown(metrics)[0]);
+    }
+    // A source seal may hold the same older HUD while the other bank is
+    // rebuilt repeatedly. Age of that HUD is not age of the source witness.
+    pictures.reset();
+    auto keep=authored(100);
+    assert(pictures.stage(keep));pictures.observe_authored_hud_bank(100,7,metrics,a);
+    pictures.seal(100,a);
+    for(std::uint64_t frame=101;frame<=104;++frame) {
+        auto other=authored(frame);
+        assert(pictures.stage(other));pictures.observe_authored_hud_bank(frame,7,metrics,b);
+        pictures.seal(frame,a);assert(pictures.shown(metrics)[0]==keep);
+    }
+    assert(!pictures.keep_encounter_fallback_ordered(106,7,metrics,b)); // future receipt
+    assert(!pictures.keep_encounter_fallback_ordered(104,7,metrics,b)); // already sealed
+    assert(!pictures.keep_encounter_fallback_ordered(105,8,metrics,b)); // foreign epoch
+    auto changed=metrics;++changed.revision;
+    assert(!pictures.keep_encounter_fallback_ordered(105,7,changed,b)); // stale dimensions
+    assert(pictures.keep_encounter_fallback_ordered(105,7,metrics,b));
+    pictures.seal(105,a);assert(pictures.shown(metrics)[0]==keep);
+    assert(pictures.keep_encounter_fallback_ordered(106,7,metrics,a)); // real same-bank overwrite
+    pictures.seal(106,a);assert(!pictures.shown(metrics)[0]);
+    assert(pictures.keep_encounter_fallback_ordered(107,7,metrics,b)); // field survives without canvases
+    pictures.seal(107,a);assert(!pictures.shown(metrics)[0]);
+    pictures.seal(108,a); // no fresh field evidence retires even owner-only state
+    assert(!pictures.keep_encounter_fallback_ordered(109,7,metrics,b));
+
+    // Missing, conflicting, or unsupported target receipts must not turn
+    // an already accepted/suppressed native canvas into a new omission.
+    for(unsigned variant=0;variant<4;++variant) {
+        pictures.reset();auto accepted=authored(200);
+        assert(pictures.stage(accepted));
+        if(variant==1)pictures.observe_authored_hud_bank(200,7,metrics,{0,0,0});
+        if(variant==2)pictures.observe_authored_hud_bank(200,7,metrics,{0,10,2});
+        if(variant==3) {
+            pictures.observe_authored_hud_bank(200,7,metrics,a);
+            pictures.observe_authored_hud_bank(200,7,metrics,b);
+        }
+        pictures.seal(200,a);assert(pictures.shown(metrics)[0]==accepted);
+        assert(!pictures.keep_encounter_fallback_ordered(201,7,metrics,b));
+    }
+    // A skipped source, new epoch, or generic HUD is never evidence that
+    // the displayed field bank from the previous owner is still alive.
+    for(unsigned variant=0;variant<5;++variant) {
+        pictures.reset();auto old=authored(300);
+        assert(pictures.stage(old));pictures.observe_authored_hud_bank(300,7,metrics,a);
+        pictures.seal(300,a);
+        if(variant<2) {
+            const auto frame=variant==0?302u:301u;
+            auto next=authored(frame,variant==1?8:7);
+            assert(pictures.stage(next));pictures.observe_authored_hud_bank(frame,next->packet.owner_epoch,metrics,b);
+            pictures.seal(frame,a);assert(!pictures.shown(metrics)[0]);
+        } else if(variant==2) {
+            auto generic=authored(301);generic->packet.authored_hud_base=false;
+            assert(pictures.stage(generic));pictures.seal(301,a);
+            assert(pictures.shown(metrics)[0]==generic);
+            assert(!pictures.keep_encounter_fallback_ordered(302,7,metrics,b));
+        } else {
+            assert(pictures.keep_encounter_fallback_ordered(301,7,metrics,b));
+            assert(pictures.keep_encounter_fallback_ordered(301,7,metrics,variant==3?a:ui::ColorBank{}));
+            pictures.seal(301,a);assert(!pictures.shown(metrics)[0]);
+        }
+    }
     std::cout<<"window UI owned atlas, images, geometry, source-frame sealing and exact present receipts PASS\n";
 }

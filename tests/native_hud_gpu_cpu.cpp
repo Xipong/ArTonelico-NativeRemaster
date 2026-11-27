@@ -44,6 +44,8 @@ void *g_device=reinterpret_cast<void *>(1),*g_surface=reinterpret_cast<void *>(2
 constexpr unsigned kNativeUi=0;
 bool g_pipelines[1]={true};
 std::uint32_t g_clut_slot=1;
+struct FixtureWindowLayer {at1::window_ui::Packet packet;};
+at1::window_ui::Pictures<FixtureWindowLayer> g_window_pictures;
 bool source_material_trace(){return false;}
 bool battle_material_trace(){return false;}
 std::uint64_t frame_count(){return 1;}
@@ -130,6 +132,7 @@ State state(bool textured=true) {
 }
 void reset() {
     g_hud_builder.reset();g_hud_accepted=g_hud_refused=0;
+    g_window_pictures.reset();
     boundary::accepted={};boundary::accepting=true;boundary::invalidate_on_flush=false;
     boundary::submits=boundary::flushes=boundary::fallbacks=boundary::source_captions=0;
     g_mode=Mode::primary;g_device=reinterpret_cast<void *>(1);g_surface=reinterpret_cast<void *>(2);g_pipelines[0]=true;
@@ -167,6 +170,109 @@ bool draw(const State &s,const std::array<Vertex,2> &v,const Pair &p) {
     if(!result)++boundary::fallbacks;
     return result;
 }
+void encounter_bank_handoff() {
+    reset();begin("ordinary encounter bank handoff");
+    auto old=std::make_shared<FixtureWindowLayer>();
+    old->packet.layer=ui::Layer::hud;old->packet.authored_hud_base=true;
+    old->packet.frame=10;old->packet.owner_epoch=7;old->packet.space=ui::space();
+    const auto source=state();
+    const auto a=ui::ColorBank::from_frame(source.ctx[0].frame);
+    const auto b=ui::ColorBank::from_frame(source.ctx[0].frame|0x8cu);
+    check(g_window_pictures.stage(old),"could not stage authored candidate");
+    g_window_pictures.observe_authored_hud_bank(10,7,display,b);
+    g_window_pictures.seal(10,a);
+    check(!g_window_pictures.shown(display)[0],"next-bank field HUD appeared before bank flip");
+    const auto p=pair();
+    // Deliberately invalid window material: source proof must still survive.
+    auto fallback=source;fallback.ctx[0].tex1=0x60;
+    check(!draw(fallback,vertices(p),p),"ordinary fallback was promoted into a window draw");
+    check(!boundary::submits && !boundary::flushes,"bank routing submitted an extra window job");
+    g_window_pictures.seal(11,b);
+    check(g_window_pictures.shown(display)[0]==old,"matched bank lost its only encounter HUD");
+}
+void encounter_original_continuity() {
+    reset();begin("original encounter after native bank overwrite");upload_original();
+    auto old=std::make_shared<FixtureWindowLayer>();
+    old->packet.layer=ui::Layer::hud;old->packet.authored_hud_base=true;
+    old->packet.frame=10;old->packet.owner_epoch=7;old->packet.space=ui::space();
+    auto source=state();const auto a=ui::ColorBank::from_frame(source.ctx[0].frame);
+    check(g_window_pictures.stage(old),"could not stage original continuity seed");
+    g_window_pictures.observe_authored_hud_bank(10,7,display,a);
+    g_window_pictures.seal(10,a);
+    auto p=pair();
+    check(!draw(source,vertices(p),p),"same-bank original must remain ordered");
+    g_window_pictures.seal(11,a);
+    check(!g_window_pictures.shown(display)[0],"original overwrite retained native double draw");
+    p.first.frame=p.second.frame=12;source.ctx[0].frame|=0x8cu;
+    check(!draw(source,vertices(p),p),"empty native slots lost field ownership and promoted other-bank original");
+    check(!boundary::submits,"ordered fallback posted an unbanked canvas");
+    g_window_pictures.seal(12,a);
+    check(!g_window_pictures.shown(display)[0],"other-bank original overlaid shown original bank");
+}
+
+void encounter_bank_reference() {
+    reset();begin("mixed encounter per-bank reference");
+    struct Bank {std::uint32_t color{};bool exists=false,original=false;};
+    std::array<Bank,2> reference{};
+    const auto base=state();
+    const ui::ColorBank banks[]{ui::ColorBank::from_frame(base.ctx[0].frame),
+                               ui::ColorBank::from_frame(base.ctx[0].frame|0x8cu)};
+    // Independent framebuffer model. Source writes replace only their bank;
+    // original writes leave visible pixels there, native writes retire them.
+    const auto blend=[](std::uint32_t front,std::uint32_t back) {
+        const unsigned alpha=front>>24;
+        std::uint32_t out=0xff000000u;
+        for(unsigned shift:{0u,8u,16u})
+            out|=((unsigned(front>>shift&255u)*alpha+unsigned(back>>shift&255u)*(255-alpha)+127)/255)<<shift;
+        return out;
+    };
+    constexpr std::uint32_t background=0xff183048u;
+    struct Step {bool native;unsigned writer,scanout;};
+    constexpr std::array<Step,16> steps{{
+        {true,1,0},{false,0,1},{false,0,1},{true,0,0},
+        {false,1,0},{false,0,0},{false,1,0},{true,1,0},
+        {true,0,1},{false,1,0},{true,1,1},{false,0,1},
+        {false,1,0},{false,0,1},{true,0,1},{true,1,0}}};
+    for(unsigned index=0;index<steps.size();++index) {
+        const auto step=steps[index];const std::uint64_t frame=50+index;
+        const std::uint32_t rgb=((index+1)*0x030709u)&0x00ffffffu;
+        const std::uint32_t color=0x80000000u|rgb;
+        reference[step.writer]={color,true,!step.native};
+        if(step.native) {
+            ui::Canvas c;c.layer=ui::Layer::hud;c.authored_hud_base=true;
+            c.frame=frame;c.owner_epoch=7;c.space=ui::space();
+            ui::ImageQuad q;q.bounds={0,0,1,1};q.width=q.height=1;q.pixels={color};
+            c.images.push_back(q);
+            auto layer=std::make_shared<FixtureWindowLayer>();
+            check(ui::encode(c,layer->packet),"reference native payload failed encoding");
+            check(g_window_pictures.stage(layer),"reference native payload rejected");
+            g_window_pictures.observe_authored_hud_bank(frame,7,display,banks[step.writer]);
+        } else {
+            // This texture/material is accepted by the ordinary window
+            // adapter. Only actual source handoff must keep it on its bank.
+            upload_original(Pixels(32,0x40000000u|rgb));
+            auto source=state();if(step.writer)source.ctx[0].frame|=0x8cu;
+            auto p=pair();p.first.frame=p.second.frame=frame;
+            check(!draw(source,vertices(p),p),"original bank write escaped into an unbanked canvas");
+        }
+        g_window_pictures.seal(frame,banks[step.scanout]);
+        const auto &expected=reference[step.scanout];
+        const auto layer=g_window_pictures.shown(display)[0];
+        auto actual=expected.exists && expected.original ? blend(expected.color,background) : background;
+        if(layer) {
+            check(!layer->packet.atlas.empty(),"retained native bank has no immutable pixels");
+            actual=blend(layer->packet.atlas[0],actual);
+        }
+        const auto wanted=expected.exists ? blend(expected.color,background) : background;
+        check(actual==wanted,"scanout differs from source bank: missing, wrong-age, or double-alpha HUD");
+        g_window_pictures.seal(frame,banks[step.scanout]);
+        check(g_window_pictures.shown(display)[0]==layer,"repeat consumed a fresh field witness");
+    }
+    check(!boundary::submits,"source-ordered originals submitted native windows");
+    g_window_pictures.seal(66,banks[0]);
+    check(!g_window_pictures.shown(display)[0],"no-field source retained bank payload");
+}
+
 bool caption(const State &s,const at1::native_ui::Canvas &canvas,const Pair &p,const char **reason=nullptr) {
     const char *local=nullptr;
     provenance::Scope owner(&p);
@@ -601,7 +707,7 @@ int main(int argc,char **argv) {
             return 0;
         }
         if(argc!=1)throw std::runtime_error("unknown native HUD fixture mode");
-        fixture::party_status_shared_owner();fixture::original_material();fixture::atomicity();fixture::encounter_fallback();fixture::gate_refusals();fixture::clipping();fixture::modern_anchors();fixture::atlas_region();
+        fixture::party_status_shared_owner();fixture::original_material();fixture::atomicity();fixture::encounter_fallback();fixture::encounter_bank_handoff();fixture::encounter_original_continuity();fixture::encounter_bank_reference();fixture::gate_refusals();fixture::clipping();fixture::modern_anchors();fixture::atlas_region();
         fixture::localized_material();fixture::dense_caption();
         std::cout<<"NATIVE_HUD_GPU PASS checks="<<fixture::checks<<" scenarios="<<fixture::scenarios
             <<" actual_adapter=1 real_consumer=1 gs_tables=1 controlled_flush=1 controlled_canvas_submit=1"
