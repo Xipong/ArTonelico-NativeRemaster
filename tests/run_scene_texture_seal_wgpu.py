@@ -25,7 +25,7 @@ def main():
         subprocess.run([cxx, *flags, '-c', source, '-o', target], check=True, timeout=240)
         return target
 
-    with ThreadPoolExecutor(min(3, int(os.environ.get('CMAKE_BUILD_PARALLEL_LEVEL') or 3))) as pool:
+    with ThreadPoolExecutor(3) as pool:
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'scene-texture-seal'
     wraps = ('wgpuCommandEncoderBeginRenderPass', 'wgpuRenderPassEncoderDraw', 'wgpuQueueSubmit', 'wgpuQueueSubmitForIndex',
