@@ -1,5 +1,6 @@
 """Check the exact destination Z decision used by both production snapshot emitters."""
 import os
+import re
 from pathlib import Path
 import shlex
 import subprocess
@@ -15,9 +16,12 @@ def test_exact_z_snapshot_is_needed_only_for_shader_depth_reads(tmp_path):
     # shader must not sample dst_depth on ZTST=ALWAYS, and reject NEVER.
     exact = shader[shader.index("if (BMODE==5u) {"):shader.index("    if (STORAGE_DEPTH)")]
     assert exact.index("if (test==0u) { discard; }") < exact.index("if (test>=2u)") < exact.index("textureLoad(dst_depth")
-    assert "copy.copy_exact_depth=scene_copy_exact_depth(look);" in draw
-    assert "copy.copy_exact_depth = scene_copy_exact_depth(l);" in draw
-    assert "if (copy_destination) {" in draw
+    # Check every destination snapshot producer, including the one emitted
+    # after native geometry clipping. Each must use the same depth decision.
+    producers = draw.split("push_op(LOp::Copy,")[1:]
+    assert producers
+    for producer in producers:
+        assert re.match(r"[^;]+;\s*copy\.copy_exact_depth\s*=\s*scene_copy_exact_depth\(\w+\);", producer)
     assert "if(op.copy_exact_depth) {\n                from.texture" in draw
     source = tmp_path / "snapshot-planes.cpp"
     source.write_text("""
