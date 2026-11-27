@@ -856,7 +856,7 @@ void complete_motion_regression() {
         return std::make_shared<const a::RgbaImage>(a::RgbaImage{1,1,{rgba}});
     };
     const auto red=image({255,0,0,255}), blue=image({0,0,255,255});
-    const auto append=[&](int x,bool valid=true) {
+    const auto append=[&](int x,bool valid=true,bool flush=true) {
         const auto make_v=[](int x,int y,float u,float v) {
             return a::MeshVertex{{2.f*x/w-1.f,1.f-2.f*y/h,0.25f,1.f},{u,v}};
         };
@@ -865,23 +865,30 @@ void complete_motion_regression() {
         a::Material depth; depth.depth_write=true;
         const a::MeshDraw mesh{0,7,geom,0,6,depth,{},valid ? 31u : 0u,19};
         auto group=a::Group{{{{0,0,w,h}}},{{7,red,11,false}},{mesh}};
+#ifndef AT1_NATIVE_MODEL_SHADOW
+        const auto held=geom.use_count();
+#endif
         need(hw::append_authored_scene(hw::scene_attachment(),group),"canonical authored mesh");
-        submit();
+#ifndef AT1_NATIVE_MODEL_SHADOW
+        need(geom.use_count()-held==int(valid),"identity-less mesh retained a motion Group copy");
+#endif
+        if (flush) submit();
 
         // A second producer reuses the local ordinal with another version,
         // its own origin and different scissor. It occludes the moving mesh.
         const auto v=[](int x,int y,int u,int v){return a::SpriteVertex{16*x+16,16*y+32,8388608,u,v};};
         const a::ImageQuad hud{0,7,{v(0,0,0,0),v(w,0,16,0),v(0,h,0,16),v(w,h,16,16)},
-            depth,a::Scissor{28,16,33,21},62,23};
+            depth,a::Scissor{28,16,33,21},62,valid ? 23u : 0u};
         group={{{{16,32,w,h}}},{{7,blue,12,false}},{hud}};
         need(hw::append_authored_scene(hw::scene_attachment(),group),"canonical authored HUD");
-        submit();
+        if (flush) submit();
     };
-    const auto seal=[&](std::uint64_t token,bool expect,bool movie=false) {
+    const auto seal=[&](std::uint64_t token,bool expect,bool movie=false,bool maybe=false) {
         const auto scene=hw::scene_picture({0,1,PSMCT32,0,0,w,h,0,false,false,token},!movie,true);
         need(scene.width==w && scene.height==h,"production display lost mixed-source scene");
         auto canonical=hw::scene_seal_texture();
         need(bool(canonical),"canonical texture seal failed");
+        need(canonical.motion_candidate==(expect || maybe ? token : 0),"incorrect typed draw preflight for exact scanout");
         need(!hw::take_scene_motion(token,layout),"motion recipe escaped before the seal encoder");
         submit();
         need(!hw::take_scene_motion(token+1000,layout),"recipe offered for a different source token");
@@ -919,7 +926,7 @@ void complete_motion_regression() {
     seed(); append(12); const auto left=seal(first,true);
     const auto frozen=read_color(left->target->color());
     need(frozen[0]==clear_rgba,"ordinary CT32 clear color/alpha not reproduced");
-    seed(); append(36); const auto right=seal(first+1,true);
+    seed(); append(36,true,false); const auto right=seal(first+1,true); // only pending typed draws
     need(left->continuity==right->continuity && left->target->disjoint(*right->target),"source continuity or immutable banks");
     need(read_color(left->target->color())==frozen,"future canonical color overwrote the retained source");
     ApronDepthProbe probe;
@@ -972,8 +979,9 @@ void complete_motion_regression() {
 
     // Ordinary valid canonical raster after the clear still paints, but an
     // authored suffix cannot claim it or revive that expired proof.
-    seed(); queue_state(gs,make_sprite({40,4,6,6},0x20a0c0),0); submit(); append(12); seal(first+2,false);
-    seed(); append(12,false); seal(first+3,false); // source part without identity
+    seed(); queue_state(gs,make_sprite({40,4,6,6},0x20a0c0),0); submit();
+    append(12,true,false); seal(first+2,false,false,true); // pending typed draw isn't coverage
+    seed(); append(12,false,false); seal(first+3,false); // no IDs; old tape ordinals may be reused
     seed(); append(12); seal(first+4,false,true); // movie/transition ownership
     seed(); append(12); const auto restarted=seal(first+5,true);
     need(restarted->continuity!=left->continuity,"producer paired across refused sources");

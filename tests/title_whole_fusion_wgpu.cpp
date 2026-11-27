@@ -66,20 +66,26 @@ void test_title_whole() {
         hw::scene_position(static_cast<unsigned>(g_commands.size())); hw::scene_seal(dst,pitch);
         submit(); observe=false;
         std::vector<std::uint32_t> result(pitch/4*h);
-        need(read_replay_buffer(dst,result.size()*4,result.data()),"read authored title color");
+        need(read_back(dst,result.size()*4,result.data()),"read authored title color");
         wgpuBufferRelease(dst);
         need((result[(24*h/logical_h)*pitch/4+24*w/logical_w]&0xffffffu)==0x397ce1u,"later HUD was not preserved");
         return std::pair{std::move(result),rgb_only_passes};
     };
-    for (const bool linear:{false,true}) {
-        const unsigned w=1280,h=896;
+    for (const auto extent : {std::array<unsigned,2>{997,701},{640,448}}) for (const bool linear:{false,true}) {
+        const auto [w,h]=extent;
         const auto [reference,ordinary]=render(w,h,linear,true,42);
         const auto [candidate,fused]=render(w,h,linear,false,43);
         std::cout<<"title texture filter="<<linear<<" RGB-only passes control="<<ordinary<<" fused="<<fused<<'\n';
-        need(ordinary==0 && fused==1,"title did not encode one real fused RGB-only pass");
+        need(ordinary==0 && fused==unsigned(!linear),"point fusion or bilinear fallback took the wrong route");
         const unsigned stride=(w*4+255)/256*64;
-        for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x)
-            need(candidate[y*stride+x]==reference[y*stride+x],"fused title RGBA differs from ordinary ordered draws");
+        unsigned different=0;
+        for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
+            const auto actual=candidate[y*stride+x], expected=reference[y*stride+x];
+            if (actual==expected) continue;
+            if (!different++) std::cout<<"first at "<<x<<','<<y<<": "<<std::hex<<expected<<" -> "<<actual<<std::dec<<'\n';
+        }
+        std::cout<<"RGBA differences="<<different<<'\n';
+        need(!different,"fused title RGBA differs from ordinary ordered draws");
     }
     wgpuDevicePoll(g_device,true,nullptr);
     std::cout<<"PASS real title two-kick fusion, full RGBA and later HUD parity\n";

@@ -3320,6 +3320,7 @@ struct Blit {
     WGPUBindGroup binding() const { return group.get(); }
 } left, right;
 std::uint64_t admitted{}, refused{}, shown{}, expired_acquire{};
+std::uint64_t offered{}, no_candidate{}, seal_refused{};
 
 bool trace(std::uint64_t before) {
     // Observability only: never decides whether a pose may render/present.
@@ -3778,7 +3779,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     if (const auto requested=std::exchange(motion::request,0)) {
         if (card_work) motion::recipe=hw::take_scene_motion(requested,motion::layout);
         if (motion::recipe) motion_seal=requested;
-        else { ++motion::refused; motion::clear(); }
+        else { ++motion::refused; ++motion::seal_refused; motion::clear(); }
     }
 #ifdef AT1_NATIVE_MODEL_SHADOW
     if (card_work && g_picture.pc_scene && g_picture.frame && hw::model_motion_enabled()) {
@@ -7595,8 +7596,11 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
         // separate window layer later would not be a complete scene proof.
         const auto layers=g_window_pictures.shown(at1::window_ui::display());
         if (!layers[0] && !layers[1]) {
-            motion::request=frame;
-            motion::layout=ps2::gs::authored_scene::layout.load(std::memory_order_acquire);
+            ++motion::offered;
+            if (g_scene_texture.texture.motion_candidate==frame) {
+                motion::request=frame;
+                motion::layout=ps2::gs::authored_scene::layout.load(std::memory_order_acquire);
+            } else ++motion::no_candidate;
         }
     }
     if (!motion::request && motion::right.binding()) motion::clear();
@@ -8176,10 +8180,11 @@ PictureAdmission present_scheduled_picture(bool allow_idle_repeat,bool redraw,co
 
 void finish_motion_output() {
     const auto originals=g_motion_native_shown.load(std::memory_order_relaxed);
-    if (originals || motion::admitted || motion::refused)
-        std::fprintf(stderr,"[motion-output] source=%llu admitted=%llu refused=%llu interior=%llu acquire_fallback=%llu\n",
+    if (originals || motion::offered || motion::admitted || motion::refused)
+        std::fprintf(stderr,"[motion-output] source=%llu admitted=%llu refused=%llu interior=%llu acquire_fallback=%llu offered=%llu no_candidate=%llu seal_refused=%llu\n",
             (unsigned long long)originals,(unsigned long long)motion::admitted,(unsigned long long)motion::refused,
-            (unsigned long long)motion::shown,(unsigned long long)motion::expired_acquire);
+            (unsigned long long)motion::shown,(unsigned long long)motion::expired_acquire,
+            (unsigned long long)motion::offered,(unsigned long long)motion::no_candidate,(unsigned long long)motion::seal_refused);
 }
 
 bool present_overlay_change() {

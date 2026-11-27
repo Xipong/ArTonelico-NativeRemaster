@@ -51,6 +51,7 @@ def presentation_scopes(source: str) -> str:
     const bool post_blit = post::g_blit_pending && post_writes && present_view;
     // Controlled raster boundary; real immutable picture selection and receipt
     // handover/completion remain below. No test treats submit as presentation.
+    if (std::exchange(motion::request,0)) motion::clear(); // no complete recipe for this fixture
     const std::uint64_t resident_skipped = 0; // no resident texture work encoded
     const std::uint64_t hse_submission = 0; // no raster owner in this stand-in
     const std::uint64_t motion_seal = 0; // no ordered native seal in this stand-in
@@ -95,6 +96,10 @@ def presentation_scopes(source: str) -> str:
             (void)src; (void)rect; (void)blit; (void)source_frame; (void)non_movie_source; (void)target_wide; (void)classic_stamp; (void)next_scene_aspect;
             // Scene resources are consumed only by the recording bodies omitted here.
             (void)g_scene_group; (void)g_scene_pixels; (void)g_scene_capacity;
+            if (fake::native_texture_without_motion) {
+                g_picture.texture_scene=true; // exact texture seal, no candidate token
+                return true;
+            }
             return fake::scene_promoted;
         }'''),
         ('std::uint32_t display_params(const DisplaySource &src, std::uint32_t scratch_at) {', '{ (void)src; (void)scratch_at; return 0; }'),
@@ -153,6 +158,11 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn('GPU presentation acknowledgement CPU: PASS', proc.stdout)
                 print(proc.stdout.strip())
+
+    def test_motion_without_typed_author_keeps_fused_source(self):
+        proc = self.run_case(self.binary, 2, 'motion-no-candidate')
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('source operations: submits=1 acquired=1 presents=1 acks=1', proc.stdout)
 
     def test_returned_device_loss_retires_exact_source_negatively(self):
         for mode in (0, 1, 2):

@@ -218,6 +218,9 @@ struct SceneTexture {
     std::uint64_t generation{};
     std::uint32_t width{}, height{};
     WGPUTexture color{}; // same pinned image, for explicit ordered capture
+    // Exact source token with a possible typed draw in this seal. Zero proves
+    // no candidate; nonzero is not coverage or permission to interpolate.
+    std::uint64_t motion_candidate{};
     explicit operator bool() const { return view && owner && generation; }
 };
 // A refused destination must not publish a seal or consume one-shot layers.

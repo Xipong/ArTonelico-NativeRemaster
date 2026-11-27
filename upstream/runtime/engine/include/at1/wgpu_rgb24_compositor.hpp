@@ -170,24 +170,11 @@ fn whole_tap(plane: u32, xy: vec2<i32>) -> vec3<i32> {
     let at = vec2<u32>(clamp(xy, vec2<i32>(0), vec2<i32>(size) - 1));
     return rgb(source[(plane * size.y + at.y) * size.x + at.x]);
 }
-fn whole_sample(plane: u32, uv: vec2<f32>) -> vec3<i32> {
-    if (job[16] == 0u) { return whole_tap(plane, vec2<i32>(floor(uv))); }
-    let center = uv - vec2<f32>(0.5);
-    let xy = vec2<i32>(floor(center));
-    let f = center - vec2<f32>(xy);
-    let a = vec3<f32>(whole_tap(plane, xy));
-    let b = vec3<f32>(whole_tap(plane, xy + vec2<i32>(1, 0)));
-    let c = vec3<f32>(whole_tap(plane, xy + vec2<i32>(0, 1)));
-    let d = vec3<f32>(whole_tap(plane, xy + vec2<i32>(1, 1)));
-    let top = a + (b - a) * f.x;
-    let bottom = c + (d - c) * f.x;
-    return vec3<i32>(floor(clamp(top + (bottom - top) * f.y + 0.5, vec3<f32>(0.0), vec3<f32>(255.0))));
-}
 @fragment
 fn whole_fragment(in: WholeVertex) -> @location(0) vec4<f32> {
-    let old = whole_sample(0u, in.uv);
+    let old = whole_tap(0u, vec2<i32>(floor(in.uv)));
     let tint = job[11];
-    let current = min((whole_sample(1u, in.uv) * rgb(tint)) >> vec3<u32>(7u), vec3<i32>(255));
+    let current = min((whole_tap(1u, vec2<i32>(floor(in.uv))) * rgb(tint)) >> vec3<u32>(7u), vec3<i32>(255));
     // CT24 BMODE4: apply the authored 1/128 modulation to the live layer,
     // not to the output of an earlier tick. The first coat is an overwrite.
     let output_rgb = old + (((current - old) * i32(tint >> 24u)) >> vec3<u32>(7u));
@@ -497,14 +484,14 @@ public:
     // Record the very same native prefix at an original tick. The owner has
     // already attested the complete, consecutive RGB-only title transaction.
     std::unique_ptr<SceneRecording> prepare_whole_endpoint(const WholeFade &entry, WGPUTextureView target) const try {
-        if (!whole_pipeline_ || !target || !entry.images || !entry.tick || !entry.continuity || !entry.layout ||
+        if (!whole_pipeline_ || !target || entry.linear || !entry.images || !entry.tick || !entry.continuity || !entry.layout ||
             !entry.width || !entry.height || entry.width>16384 || entry.height>16384) return {};
         const auto &source=*entry.images;
         const auto alpha=entry.coats[1].rgba>>24u;
         if (source.epoch_.lock()!=epoch_ || source.planes_!=2 || source.width_!=640 || source.height_!=448 ||
             !opaque_old(entry.coats[0]) || !pc_source_over(entry.coats[0]) || !pc_source_over(entry.coats[1]) || alpha>=128) return {};
         return prepare_scene_work(source,entry.coats,target,{0,0,entry.width,entry.height},
-                                  {std::uint32_t(entry.linear)},whole_pipeline_,6,1);
+                                  {},whole_pipeline_,6,1);
     } catch (const std::bad_alloc &) { return {}; }
 
     // Assign this prefix only to a separately initialized attachment. This

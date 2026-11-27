@@ -881,6 +881,7 @@ struct Gen {
         std::size_t bytes{};
     };
     std::optional<MotionHistory> motion;
+    std::size_t last_motion_op{}; // one-based index of the latest typed draw on the live tape
 #ifdef AT1_NATIVE_MODEL_SHADOW
     SceneAuthoredHistory authors;
 #endif
@@ -1416,6 +1417,23 @@ void motion_begin(Gen &g,const ::at1::effect_author::ClipTransform &clip,
     h.group.passes.emplace_back(clear);
 }
 
+bool motion_draw_identity(const auto &draw) noexcept {
+    return draw.motion_part && draw.motion_lifetime;
+}
+
+bool maybe_motion_draw(const Gen &gen,const LOp &seal) noexcept {
+    if (!seal.picture || !seal.picture_layout || !seal.motion_epoch) return false;
+    if (gen.motion && gen.motion->epoch==seal.motion_epoch && !gen.motion->parts.empty()) return true;
+    // A generation can outlive its tape. Recheck the exact owner and payload
+    // at the saved ordinal, so a reused slot cannot carry a stale maybe bit.
+    const auto at=gen.last_motion_op;
+    if (at<=LV.cursor || at>LV.ops.size()) return false;
+    const auto &op=LV.ops[at-1];
+    if (op.kind!=LOp::Authored || op.g!=&gen || op.motion_epoch!=seal.motion_epoch) return false;
+    const auto &group=LV.authored[op.param].motion;
+    return group && !std::holds_alternative<::at1::effect_author::Clear>(group->passes.back());
+}
+
 void seal_motion(WGPUCommandEncoder encoder,const LOp &op,bool spare_copy) noexcept try {
     namespace scene=::at1::wgpu_scene;
     LV.sealed_motion.reset();
@@ -1509,7 +1527,7 @@ void record_motion_authored(const LOp &op,const SceneWork::AuthoredWork &work) n
         if (h.parts.size()==127) return fail();
         const auto append=[&](auto draw) {
             using Draw=decltype(draw);
-            if (draw.target || !draw.motion_part || !draw.motion_lifetime || draw.material.uses_surface_coverage() ||
+            if (draw.target || !motion_draw_identity(draw) || draw.material.uses_surface_coverage() ||
                 std::ranges::any_of(h.parts,[&](const auto &p) {
                     return p.part==draw.motion_part && p.lifetime==draw.motion_lifetime;
                 })) return false;
@@ -3284,9 +3302,10 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         o.run_first = static_cast<std::uint32_t>(pending);
         o.run_count = static_cast<std::uint32_t>(LV.runs.size() - pending);
         if (b.title_coat && b.prim_count==1 && (b.title_layer==TitleLayer::begin || b.title_layer==TitleLayer::end) &&
-            !snapshot && !bank && !o.destination_snapshot && !o.clear && !o.strip_mirror && !o.native_effect.view &&
+            !snapshot && !bank && o.destination_snapshot && !o.clear && !o.strip_mirror && !o.native_effect.view &&
             o.run_count==1 && LV.runs[pending].vertices==6 && LV.runs[pending].look.scene_rgba8 &&
-            LV.runs[pending].look.gs_source_over && !LV.runs[pending].look.zwrite && !LV.runs[pending].look.ztest)
+            LV.runs[pending].look.native_compose && LV.runs[pending].look.blend &&
+            !LV.runs[pending].look.zwrite && !LV.runs[pending].look.ztest)
             title_draw_at=LV.ops.size()-1;
         pending = LV.runs.size(); opened = false; pending_native_effect = false; pending_backdrop = false;
     };
@@ -3970,11 +3989,13 @@ SceneTexture scene_seal_texture(SceneTextureDestination destination, void *conte
     LV.sealed_colors.reserve(LV.sealed_colors.size()+1);
     if (destination && !destination(selected->color_view, context)) return {};
     scene_seal(nullptr,0);
-    LV.ops.back().texture_seal = true;
+    auto &seal=LV.ops.back();
+    seal.texture_seal = true;
+    const auto candidate=maybe_motion_draw(*selected,seal) ? seal.picture : 0;
     LV.sealed_colors.push_back(owner);
     selected->sealed_color = owner;
     return {selected->color_view,std::move(owner),selected->id,
-        static_cast<std::uint32_t>(selected->w),static_cast<std::uint32_t>(selected->h),selected->color};
+        static_cast<std::uint32_t>(selected->w),static_cast<std::uint32_t>(selected->h),selected->color,candidate};
 } catch (const std::bad_alloc &) { return {}; }
 
 void scene_position(std::uint32_t commands) { live::LV.at = commands; }
@@ -4124,15 +4145,20 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
     SceneWork::AuthoredWork entry{std::move(owned),record};
     // Retain only real source groups that the already prepared canonical
     // recording consumes. Allocation failure cannot refuse canonical work.
+    bool motion_draw=false;
     if (LV.motion_capture && recipe && recipe->surfaces.size()==1 && recipe->images.size()<=64 &&
-        recipe->passes.size()<=128) try {
+        !recipe->passes.empty() && recipe->passes.size()<=128) try {
         namespace author=::at1::effect_author;
-        if (std::ranges::all_of(recipe->passes,[](const auto &p) {
-            return std::holds_alternative<author::Clear>(p) || std::holds_alternative<author::MeshDraw>(p) ||
-                   std::holds_alternative<author::ImageQuad>(p);
+        const auto clear=std::holds_alternative<author::Clear>(recipe->passes.front());
+        const auto draws=std::span(recipe->passes).subspan(clear ? 1 : 0);
+        if (std::ranges::all_of(draws,[](const auto &p) {
+            if (const auto *mesh=std::get_if<author::MeshDraw>(&p)) return motion_draw_identity(*mesh);
+            if (const auto *quad=std::get_if<author::ImageQuad>(&p)) return motion_draw_identity(*quad);
+            return false;
         })) {
             entry.motion=std::make_shared<const author::Group>(*recipe);
             entry.motion_layout=authored_scene::layout.load(std::memory_order_acquire);
+            motion_draw=!draws.empty(); // a source-only clear can open history but isn't a draw
         }
     } catch (const std::bad_alloc &) {}
 #ifdef AT1_NATIVE_MODEL_SHADOW
@@ -4147,6 +4173,7 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
         auto &op=push_op(LOp::Authored,SC.gen.get());
         op.param=static_cast<std::uint32_t>(index);
         op.memory_layout.depth=depth==SceneDepthAccess::may_write;
+        if (motion_draw) op.g->last_motion_op=LV.ops.size();
     } catch (const std::bad_alloc &) {
         if (LV.authored.size()!=index) LV.authored.pop_back();
         return false;
@@ -4414,7 +4441,8 @@ static void scene_commit_title_pairs() {
         };
         if (g.x_scale!=1.f || g.logical_w!=640 || g.logical_h!=448 || !full(old) || !full(next)) continue;
         const auto &a=LV.title_coats[old.title_coat],&b=LV.title_coats[next.title_coat];
-        if (a.linear!=b.linear) continue;
+        // The fused shader is exact for point taps only; bilinear keeps the two ordered draws.
+        if (a.linear || b.linear) continue;
         try {
             // Nothing has been discarded yet. Source/pipeline failure leaves
             // both original copies and draws precisely where they were.

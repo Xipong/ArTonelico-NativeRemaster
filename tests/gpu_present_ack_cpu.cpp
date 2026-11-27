@@ -1,6 +1,6 @@
 // CPU fake C API; draw recording alone is stubbed by test_gpu_present_ack.py.
 // Real present(), post job/worker/drain and async capture block are compiled.
-namespace fake { int display_calls = 0,drain_calls = 0; bool window_layer_encoded=false,scene_promoted=false; }
+namespace fake { int display_calls = 0,drain_calls = 0; bool window_layer_encoded=false,scene_promoted=false,native_texture_without_motion=false; }
 #include "gpu_present_scopes.cpp"
 #include <stdexcept>
 
@@ -195,6 +195,34 @@ int main(int argc, char **argv) {
         g_video_limits.maxTextureDimension2D = 16384;
         DisplaySource src{0, 640, 0, 0, 0, 640, 448, false, {}};
         if (argc > 1) {
+            if (std::string_view(argv[1]) == "motion-no-candidate") {
+                constexpr std::uint64_t frame=41;
+                check(post::mode()==2,"expected finish/submit/present worker");
+                g_shader_backend="dx12";
+                set_scheduled_presentation(true);
+                set_scheduled_surface_visible(true);
+                host_presentation::set_interpolation_hz(240);
+                auto &edge=host_presentation::source_edge;
+                edge.configure_motion(240);
+                edge.time_motion_source(edge.motion_epoch(),frame,PresentationClock::now(),std::chrono::milliseconds(16));
+                fake::native_texture_without_motion=true;
+                const auto submitted=fake::submissions;
+                check(present(src,frame),"opt-in canonical scene was not ingested");
+                post::drain();
+                // Run the actual fallback lane too so the count distinguishes
+                // one fused submit from stage + an otherwise successful blit.
+                if (scheduled_picture_needs_present()) {
+                    (void)present_scheduled_picture(false,false);
+                    post::drain();
+                }
+                fake::expect_ack(1,frame,true);
+                std::printf("source operations: submits=%d acquired=%d presents=%d acks=%zu\n",
+                    fake::submissions-submitted,fake::acquisitions,fake::presents,fake::events().size());
+                finish_motion_output();
+                check(fake::submissions==submitted+1 && fake::acquisitions==1 && fake::presents==1,
+                      "no-candidate seal split source and display submission");
+                return 0;
+            }
             if (std::string_view(argv[1]) == "fatal-callback") {
                 std::atexit([] { std::fputs("ran live-thread shutdown handlers\n",stderr); std::_Exit(37); });
                 on_error(nullptr, WGPUErrorType_Validation, {}, nullptr, nullptr);
