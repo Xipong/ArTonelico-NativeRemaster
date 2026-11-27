@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Snapshot/apply exact JP-retail inline AOT seams into a FRESH owned directory.
 
-Source observations and scene side clipping stay disabled until cold-boot bind.
-Projection instructions run unchanged; the native renderer owns aspect correction. The pinned encounter
-draw preparation is native in both aspects, independent of the frame session.
+Native scene collection, sorting, model projection and field geometry replace
+their complete authenticated source bodies in both aspects. The native renderer
+owns aspect correction; the frame session selects its early visibility aperture.
+The pinned encounter draw preparation is also native in both aspects.
 Compose AFTER instrument_text_units.py; every unrelated byte/guard is preserved.
 No ELF, runtime, SDK or input source is ever written. Review the snapshot first.
 """
 from __future__ import annotations
 import argparse
+import base64
 import hashlib
 import json
 from pathlib import Path
@@ -146,53 +148,24 @@ BATTLE_HUD_TILES = ((0x120590, '00120570', '00120620', 13, 15, 72),
 FALLBACK_SITES = ((0x1329b4, 18), (0x1329c8, 19))
 MOVIE_ANCHOR = 'L_0014D554:\n    c.budget -= 2;\n'
 MOVIE_CALL = f'    {SESSION}.movie_packet();\n'
-MODEL_VISIBILITY_OLD = ('    if (c.r[2].d[0] != 0ull) { c.r[16].d[0] = '
-                        'ld64((c.r[29].w[0]));  goto L_0014FD20; }\n')
-MODEL_VISIBILITY_NEW = MODEL_VISIBILITY_OLD.replace(
-    'c.r[2].d[0] != 0ull)', f'!{SESSION}.native_model_visible(c, 0x0014FCECu))')
+SCENE_LIST_INCLUDE = '#include "at1_scene_lists.hpp"\n'
 SORTED_MODEL_UNIT = 'unit_0014.cpp'
-SORTED_MODEL_TAG = 'ps2::at1_widescreen::Patch::sorted_model_tag'
-SORTED_MODEL_INSERT = (
-    '    set32(c.r[15], ld32((c.r[14].w[0] + 108u)));\n'
-    '    c.budget -= 3;\n'
-    '    if (c.r[15].d[0] != 0ull) { set32(c.r[17], c.r[17].w[0] + 1u);  goto L_001503A0; }\n'
-    '    set32(c.r[15], ld32((c.r[14].w[0] + 512u)));\n'
-    '    c.budget -= 3;\n'
-    '    if (c.r[15].d[0] == 0ull) { set32(c.r[17], c.r[17].w[0] + 1u);  goto L_001503A0; }\n'
-    '    set32(c.r[15], c.r[17].w[0] << 3);\n'
-    '    set32(c.r[15], c.r[15].w[0] + c.r[23].w[0]);\n'
-    '    set32(c.r[14], c.r[17].w[0] + 1u);\n'
-    '    st32((c.r[15].w[0] + 4u), c.r[14].w[0]);\n'
-    '    set32(c.r[15], ld32((c.r[13].w[0])));\n'
-    '    c.f[0] = ld32((c.r[15].w[0] + 124u));\n')
-SORTED_MODEL_INSERT_NATIVE = (
-    '    {\n' + SORTED_MODEL_INSERT
-    .replace('    c.budget -= 3;\n', '    c.budget -= 3;\n'
-             f'    const auto native_admission = {SESSION}.sorted_model_admission(c);\n'
-             '    const auto native_depth = native_admission.native_depth;\n', 1)
-    .replace('if (c.r[15].d[0] != 0ull)', 'if (native_admission.reject)')
-    .replace('c.r[14].w[0]);\n', f'c.r[14].w[0] | (native_depth ? {SORTED_MODEL_TAG} : 0u));\n')
-    .replace('c.f[0] = ld32', 'c.f[0] = native_depth ? native_depth : ld32')
-    + '    }\n')
-SORTED_MODEL_DRAW = ('    c.budget -= 2;\n'
-                     '    if (c.r[15].d[0] == 0ull) { set32(c.r[16], ld32((c.r[16].w[0])));'
-                     '  goto L_00150410; }\n')
-SORTED_MODEL_CHANGES = {
-    '00150118': ('    c.r[17].d[0] = 0ull + 0ull;\n',
-                 f'    {SESSION}.begin_sorted_models(c);\n    c.r[17].d[0] = 0ull + 0ull;\n'),
-    '00150194': ('    c.budget -= 2;\n',
-                 f'    {SESSION}.observe_sorted_model(c);\n    c.budget -= 2;\n'),
-    '001502B0': ('    c.r[15].d[0] = 0ull | 32768ull;\n',
-                 f'    {SESSION}.seal_sorted_models(c);\n    c.r[15].d[0] = 0ull | 32768ull;\n'),
-    '00150304': (SORTED_MODEL_INSERT, SORTED_MODEL_INSERT_NATIVE),
-    '001503B8': (SORTED_MODEL_DRAW, SORTED_MODEL_DRAW.replace(
-        'c.r[15].d[0] == 0ull', f'c.r[15].d[0] == 0ull || ((c.r[15].w[0] & {SORTED_MODEL_TAG}) && '
-        f'!{SESSION}.draw_sorted_model(c))')),
+# Whole native owners, including every guest continuation label. Archived source
+# is inert base64 used solely to authenticate the inverse composition; it cannot
+# be dispatched or compiled as a legacy fallback.
+SCENE_LIST_SPANS = {
+    'unit_0013.cpp': ((0x14f4bc,0x14f7c4,'project_model'),
+                      (0x14fe1c,0x150000,'render_models')),
+    'unit_0014.cpp': ((0x150000,0x1500b8,'render_models'),
+                      (0x1500b8,0x1505e8,'sort_models'),
+                      (0x1505e8,0x150680,'collect_models')),
+    'unit_0016.cpp': ((0x159fb4,0x159fc4,'init_field_record'),
+                      (0x159fc4,0x15aaa8,'author_fields'),
+                      (0x15aaa8,0x15aaf8,'field_list,decor'),
+                      (0x15b640,0x15b690,'field_list,backdrop'),
+                      (0x15b730,0x15b780,'field_list,floor'),
+                      (0x15b7f8,0x15bb08,'field_quad')),
 }
-for start, skip in (('00150438', '00150488'), ('001504F4', '00150544')):
-    old = SORTED_MODEL_DRAW.replace('00150410', skip)
-    SORTED_MODEL_CHANGES[start] = (old, old.replace(
-        'c.r[15].d[0] == 0ull', f'c.r[15].d[0] == 0ull || (c.r[15].w[0] & {SORTED_MODEL_TAG})'))
 GAUGE_UNIT = 'unit_0032.cpp'
 GAUGE_TINT_LABEL = 'L_0011660C:\n'
 GAUGE_TINT_CALL = f'    if ({SESSION}.prepare_encounter_tint(c)) goto L_00116668;\n'
@@ -215,8 +188,7 @@ GAUGE_PREPARED_SOURCE = (
 )
 GAUGE_FINISH_SOURCE = f'    {SESSION}.finish_prepared_encounter(c);\n'
 ADAPTER_SOURCES = ('native/at1_ui_coordinates.hpp', 'native/at1_widescreen.hpp', 'native/at1_widescreen.cpp',
-                   'native/at1_ui_layout_data.hpp', 'native/at1_hud_layout.hpp',
-                   'native/at1_model_visibility.hpp', 'native/at1_model_visibility_sources.hpp',
+                   'native/at1_ui_layout_data.hpp', 'native/at1_hud_layout.hpp', 'native/at1_scene_lists.hpp',
                    'native/at1_hud_packets.hpp', 'native/at1_window_ui.hpp', 'native/at1_native_ui.hpp',
                    'native/at1_battle_hud.hpp',
                    'native/at1_encounter_gauge.hpp', 'native/at1_encounter_gauge.cpp',
@@ -385,7 +357,7 @@ def battle_burst_original(current):
 
 
 def q38_transform(files):
-    """Observe original kind0 inputs and exit; no control-flow or guest-write replacement."""
+    """Bind native field owners and retain the kind0 projection observations."""
     transformed, hooks = {}, {}
     for owner, steps in Q38_STEPS.items():
         if owner not in files or sha(files[owner]) != Q38_UNIT_PINS[owner]:
@@ -407,6 +379,11 @@ def q38_transform(files):
             source = source[:at] + emit + source[at:]
             hooks[f'{pc:08X}'] = {'unit': owner, 'kind': 'read-only Q38 source ' + step,
                                   'original_instructions_preserved': True}
+        if owner in SCENE_LIST_SPANS:
+            source=scene_list_stage(source,owner)
+            for lo,hi,method in SCENE_LIST_SPANS[owner]:
+                hooks[f'{lo:08X}']={'unit':owner,'kind':'native scene collection '+method,
+                                   'end':f'{hi:08X}','legacy_body_executable':False}
         transformed[owner] = (INCLUDE + source).encode()
     return transformed, hooks
 
@@ -790,29 +767,64 @@ def encounter_type0_stage(source, inverse=False):
     return source[:a]+body+source[b:]
 
 
+def _native_scene_span(original, lo, hi, owner):
+    begin = f'// AT1_NATIVE_SCENE_BEGIN {lo:08X} {hi:08X} {owner}\n'
+    end = f'// AT1_NATIVE_SCENE_END {lo:08X} {hi:08X}\n'
+    archive = base64.b64encode(original.encode()).decode()
+    body = begin + ''.join('// AT1_SOURCE ' + archive[i:i+120] + '\n'
+                           for i in range(0,len(archive),120))
+    method, _, family = owner.partition(',')
+    for pc in re.findall(r'^L_([0-9A-F]{8}):$',original,re.MULTILINE):
+        extra = ', ps2::at1_scene_lists::' + family if family else ''
+        body += (f'L_{pc}:\n    ps2::at1_scene_lists::{method}(c, 0x{pc}u, depth{extra});\n'
+                 '    return;\n')
+    return body + end
+
+
+def scene_list_stage(source, name, inverse=False):
+    spans = SCENE_LIST_SPANS[name]
+    if inverse:
+        if not source.startswith(SCENE_LIST_INCLUDE):
+            raise ValueError('missing native scene list owner include')
+        source = source[len(SCENE_LIST_INCLUDE):]
+        for lo, hi, owner in spans:
+            begin = f'// AT1_NATIVE_SCENE_BEGIN {lo:08X} {hi:08X} {owner}\n'
+            end = f'// AT1_NATIVE_SCENE_END {lo:08X} {hi:08X}\n'
+            if source.count(begin)!=1 or source.count(end)!=1:
+                raise ValueError('native scene owner inverse boundary drift')
+            a,b=source.index(begin),source.index(end)+len(end)
+            replacement=source[a:b]
+            encoded=''.join(re.findall(r'^// AT1_SOURCE ([A-Za-z0-9+/=]+)$',replacement,re.MULTILINE))
+            original=base64.b64decode(encoded,validate=True).decode()
+            if _native_scene_span(original,lo,hi,owner)!=replacement:
+                raise ValueError('native scene owner inverse body drift')
+            source=source[:a]+original+source[b:]
+        return source
+    if 'AT1_NATIVE_SCENE_BEGIN' in source or SCENE_LIST_INCLUDE in source:
+        raise ValueError('native scene owners already installed')
+    for lo,hi,owner in reversed(spans):
+        label=f'L_{lo:08X}:\n'
+        if source.count(label)!=1:
+            raise ValueError(f'native scene owner entry drift: {lo:08X}')
+        a=source.index(label)
+        b=next((m.start() for m in re.finditer(r'^L_([0-9A-F]{8}):$',source,re.MULTILINE)
+                if int(m.group(1),16)>=hi),None)
+        if b is None:
+            b=source.rfind('}\n\n}')
+        if b<=a:
+            raise ValueError('native scene owner exit drift')
+        original=source[a:b]
+        source=source[:a]+_native_scene_span(original,lo,hi,owner)+source[b:]
+    return SCENE_LIST_INCLUDE+source
+
+
 def model_visibility_stage(source, inverse=False):
-    a, b = source.index('L_0014FCCC:\n'), source.index('L_0014FD2C:\n')
-    body = source[a:b]
-    old, new = (MODEL_VISIBILITY_NEW, MODEL_VISIBILITY_OLD) if inverse else (MODEL_VISIBILITY_OLD, MODEL_VISIBILITY_NEW)
-    if body.count(old) != 1 or (not inverse and 'native_model_visible' in source):
-        raise ValueError('model visibility branch drift')
-    return source[:a] + body.replace(old, new, 1) + source[b:]
+    # Kept as the composition API used by the following FMV instrumenter.
+    return scene_list_stage(source,'unit_0013.cpp',inverse)
 
 
 def sorted_model_stage(source, inverse=False):
-    for pc, (old, new) in SORTED_MODEL_CHANGES.items():
-        label = f'L_{pc}:\n'
-        if source.count(label) != 1:
-            raise ValueError('sorted model label drift: ' + pc)
-        start = source.index(label) + len(label)
-        end = source.find('\nL_', start)
-        body = source[start:] if end == -1 else source[start:end + 1]
-        before, after = (new, old) if inverse else (old, new)
-        if body.count(before) != 1:
-            raise ValueError('sorted model statement drift: ' + pc)
-        offset = start + body.index(before)
-        source = source[:offset] + after + source[offset + len(before):]
-    return source
+    return scene_list_stage(source,'unit_0014.cpp',inverse)
 
 
 def composition_transform(files, apply):
@@ -908,15 +920,12 @@ def composition_transform(files, apply):
     if apply:
         label, first = MOVIE_ANCHOR.splitlines(keepends=True)
         texts['unit_0013.cpp'] = texts['unit_0013.cpp'].replace(MOVIE_ANCHOR, label + MOVIE_CALL + first, 1)
-    model = model_visibility_stage(texts['unit_0013.cpp'])
-    hooks['0014FCEC'] = {'unit': 'unit_0013.cpp', 'kind': 'native static model horizontal visibility',
-                          'statement_sha256': sha(MODEL_VISIBILITY_OLD.encode())}
-    if apply: texts['unit_0013.cpp'] = model
-    sorted_models = sorted_model_stage(texts[SORTED_MODEL_UNIT])
-    for pc, (old, _) in SORTED_MODEL_CHANGES.items():
-        hooks[pc] = {'unit': SORTED_MODEL_UNIT, 'kind': 'native sorted model horizontal visibility',
-                     'statement_sha256': sha(old.encode())}
-    if apply: texts[SORTED_MODEL_UNIT] = sorted_models
+    for owner in ('unit_0013.cpp','unit_0014.cpp'):
+        replacement=scene_list_stage(texts[owner],owner)
+        for lo,hi,method in SCENE_LIST_SPANS[owner]:
+            hooks[f'{lo:08X}']={'unit':owner,'kind':'native scene collection '+method,
+                               'end':f'{hi:08X}','legacy_body_executable':False}
+        if apply: texts[owner]=replacement
     original_arrow=texts['unit_0005.cpp']
     changed_arrow=category_arrow_stage(original_arrow)
     for pc in ('00114490','001146EC','0011471C'):

@@ -1,6 +1,6 @@
 #pragma once
 
-// The set-up of one triangle for the drawing program: the words of its shape record that come from the three corners (gs.wgsl reads them, see
+// The set-up of one triangle for the drawing program: the words of its shape record that come from the three corners (the native scene recorder reads them, see
 // draw() in gpu.cpp) and its box on the screen. Two versions that give the same bits:
 //
 // - triangle_scalar: the arithmetic as draw() always did it, one corner and one edge after the other. It is the reference for the test

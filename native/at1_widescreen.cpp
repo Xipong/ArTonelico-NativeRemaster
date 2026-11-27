@@ -10,8 +10,6 @@
 #include "ps2/memory.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/mmi.hpp"
-#include "at1_model_visibility.hpp"
-#include "at1_model_visibility_sources.hpp"
 #include "at1_q38_source.hpp"
 #include "at1_backdrop.hpp"
 #include <algorithm>
@@ -22,6 +20,11 @@
 
 namespace ps2::at1_widescreen {
 namespace {
+bool match_model_source(unsigned address, unsigned size, unsigned expected) noexcept {
+    unsigned hash=2166136261u;
+    for(unsigned i=0;i<size;++i) hash=(hash^PS2_RAM[address+i])*16777619u;
+    return hash==expected;
+}
 // Independent SHA-256: no GDI/text adapter, platform crypto or SDK dependency.
 using Hash = std::array<std::uint8_t, 32>;
 Hash sha256(std::span<const std::uint8_t> bytes) {
@@ -612,217 +615,8 @@ bool Patch::native_sprite_visible(const Cpu &c, std::uint32_t continuation) noex
     return visible;
 }
 
-namespace {
-bool match_model_source(unsigned address, unsigned size, unsigned expected) noexcept {
-    unsigned hash = 2166136261u;
-    for (unsigned i = 0; i < size; ++i) hash = (hash ^ PS2_RAM[address + i]) * 16777619u;
-    return hash == expected;
-}
-
-bool model_ready(unsigned object, unsigned type) noexcept {
-    if (object < 0x100000 || (object & 15) || object > kRamSize - 608 ||
-        ld32(object + 88) != type ||
-        ld32(object + 596) != 1 || !ld32(object + 512) || ld32(object + 96) ||
-        ld32(object + 288) || ld32(object + 304) || ld32(object + 568) ||
-        !(ld32(object + 520) & 0x80000000u) || ld32(object + 592)) return false;
-    const auto material = ld32(object + 44);
-    return material <= 10 && material != 7 && material != 8 && material != 10;
-}
-
-bool finite_model_float(std::uint32_t value) noexcept {
-    return (value & 0x7f800000u) != 0x7f800000u;
-}
-
-bool completed_model_projection(const Cpu &c, unsigned continuation) noexcept {
-    return c.pc == continuation && c.r[31].w[0] == continuation &&
-        c.r[2].d[0] <= 1 && c.r[13].d[0] == 2 && c.r[11].d[0] <= 2;
-}
-
-at1_scene_visibility::Decision model_aperture(const Cpu &c, unsigned object, unsigned continuation) noexcept {
-    using at1_scene_visibility::Decision;
-    const auto sp = c.r[29].w[0];
-    if (sp < 0x100000 + 208 || (sp & 15) || sp > kRamSize - 16) return Decision::unavailable;
-    const auto local = sp - 208;
-    if (ld32(local + 192) != continuation || ld32(local + 160) != c.r[16].w[0] ||
-        c.r[7].w[0] != local + 128 || c.r[9].w[0] != 0x592da0 || c.r[10].w[0] != 0x592da0)
-        return Decision::unavailable;
-    // A completed axis loop is distinct from the all-far/all-behind exits.
-    // Custom clip records and billboard matrices retain their original path.
-    constexpr std::uint32_t viewport[8] = {27648,29184,1,0,37888,36352,65000,0};
-    if (std::memcmp(PS2_RAM + 0x592da0, viewport, sizeof viewport) ||
-        !match_model_source(0x14f4bc,0x308,0x4443d8d3) ||
-        !match_model_source(0x151898,0x1a4,0xb868a1b5)) return Decision::unavailable;
-    for (const auto address : {0xc26930u, object + 320})
-        for (unsigned i = 0; i < 16; ++i)
-            if (!finite_model_float(ld32(address + 4 * i))) return Decision::unavailable;
-    for (unsigned i = 0; i < 32; ++i)
-        if (!finite_model_float(ld32(object + 144 + 4 * i))) return Decision::unavailable;
-    const auto far = ld32(0xc26870 + 456);
-    if (!finite_model_float(far) || (far & 0x80000000u) || !(far & 0x7fffffff)) return Decision::unavailable;
-    std::array<std::int32_t,4> minimum{}, maximum{};
-    bool before_far = false;
-    for (unsigned i = 0; i < 8; ++i) {
-        const auto vertex = local + 16 * i;
-        const auto x = ld32(vertex), y = ld32(vertex + 4), w = ld32(vertex + 12);
-        if (x > 65535 || y > 65535 || !w || (w & 0x80000000u)) return Decision::unavailable;
-        before_far |= fp::key(fp::cvt_s_w(w)) <= fp::key(far);
-        for (unsigned lane = 0; lane < 4; ++lane) {
-            const auto value = std::bit_cast<std::int32_t>(ld32(vertex + 4 * lane));
-            if (!i) minimum[lane] = maximum[lane] = value;
-            else { minimum[lane] = std::min(minimum[lane], value); maximum[lane] = std::max(maximum[lane], value); }
-        }
-    }
-    if (!before_far || std::memcmp(PS2_RAM + local + 128, minimum.data(), 16) ||
-        std::memcmp(PS2_RAM + local + 144, maximum.data(), 16)) return Decision::unavailable;
-    const auto intersects = [](std::int64_t lo, std::int64_t hi, std::int64_t first, std::int64_t last) {
-        if (lo < first) return first < hi;
-        if (last < hi) return lo < last;
-        return true;
-    };
-    const unsigned axes = unsigned(intersects(minimum[0],maximum[0],viewport[0],viewport[4])) +
-                          unsigned(intersects(minimum[1],maximum[1],viewport[1],viewport[5]));
-    if (axes != c.r[11].d[0]) return Decision::unavailable;
-    return at1_scene_visibility::Bounds{minimum[0],maximum[0],minimum[1],maximum[1]}.early_decision();
-}
-
-bool model_packet_capacity(unsigned object, unsigned list, unsigned count, unsigned sp,
-                           unsigned sorted_entries = 0) noexcept {
-    for (const auto &span : ::at1::model_visibility::detail::source_spans)
-        if (!match_model_source(span.begin, span.size, span.fnv)) return false;
-    return ::at1::model_visibility::render_graph({PS2_RAM,kRamSize},object,list,count,sp,sorted_entries);
-}
-constexpr unsigned sorted_stack_size = 32896;
-constexpr unsigned sorted_parent_return = 0x150084;
-} // namespace
-
-bool Patch::native_model_visible(const Cpu &c, std::uint32_t continuation) noexcept {
-    const bool source_visible=c.r[2].d[0]==0;
-    if (!compose_ui() || continuation != 0x14fcec || !completed_model_projection(c,continuation))
-        return source_visible;
-    const auto sp = c.r[29].w[0], object = c.r[16].w[0];
-    if (sp < 0x100000 + 208 || (sp & 15) || sp > kRamSize - 16) return source_visible;
-    const auto list = c.r[17].w[0], count = c.r[18].w[0];
-    const auto index = ld32(sp), parent = ld32(sp + 8);
-    if (!count || count > 4096 || index >= count || list < 0x100000 ||
-        (list & 3) || list > kRamSize - 4 * count || ld32(list + 4 * index) != object ||
-        (parent != 0x14ff18 && parent != 0x150018)) return source_visible;
-    if (!model_ready(object, parent == 0x14ff18 ? 5u : 0u) ||
-        !match_model_source(0x14fccc,0x60,0x826fe48a) ||
-        !match_model_source(0x14fe1c,0x29c,0x1d83ab9c)) return source_visible;
-    const auto aperture=model_aperture(c,object,continuation);
-    const bool visible=!at1_scene_visibility::reject(aperture,!source_visible);
-    if (visible==source_visible) return visible;
-    // The full bounded render graph is necessary only to alter the original
-    // decision; unknown callbacks and unsafe allocators retain that decision.
-    if (!model_packet_capacity(object,list,count,sp)) return source_visible;
-    if (visible) ++frame_scene_;
-    return visible;
-}
-
-void Patch::begin_sorted_models(const Cpu &c) noexcept {
-    sorted_models_ = {};
-    if (!compose_ui() || c.pc != 0x150118 || c.r[31].w[0] != 0x150118) return;
-    const auto sp = c.r[29].w[0], list = c.r[18].w[0], count = c.r[19].w[0], entries = c.r[23].w[0];
-    if (!count || count > sorted_candidates_.size() || c.r[19].d[0] != count ||
-        sp < 0x100000 + 208 || (sp & 15) || sp > kRamSize - sorted_stack_size ||
-        ld32(sp + sorted_stack_size - 8) != sorted_parent_return ||
-        list < 0x100000 || (list & 3) || list > kRamSize - 4 * count ||
-        entries < 0x100000 || (entries & 15) || entries > kRamSize - 8 * count ||
-        !match_model_source(0x1500b8,0x530,0x211e688c) ||
-        !match_model_source(0x12ec28,0x74,0xc1c955f5) ||
-        !match_model_source(0x14fe1c,0x29c,0x1d83ab9c)) return;
-    std::fill_n(sorted_candidates_.begin(), count, SortedModel{});
-    sorted_models_ = {&c, sp, list, count, entries, false};
-}
-
-bool Patch::owns_sorted_models(const Cpu &c) const noexcept {
-    return compose_ui() && sorted_models_.cpu == &c &&
-        c.r[29].w[0] == sorted_models_.stack && c.r[18].w[0] == sorted_models_.list &&
-        c.r[23].w[0] == sorted_models_.entries;
-}
-
-void Patch::observe_sorted_model(const Cpu &c) noexcept {
-    using at1_scene_visibility::Decision;
-    if (!owns_sorted_models(c)) return;
-    const auto index = c.r[17].w[0];
-    if (index >= sorted_models_.count) return;
-    auto &candidate=sorted_candidates_[index];
-    candidate={};
-    if (!completed_model_projection(c,0x150194)) return;
-    const auto slot = sorted_models_.list + 4 * index;
-    const auto object = ld32(slot);
-    if (c.r[16].w[0] != slot || !model_ready(object,3)) return;
-    const auto aperture=model_aperture(c,object,0x150194);
-    if (aperture==Decision::unavailable) return;
-    const bool source_rejected=c.r[2].d[0]!=0;
-    candidate={object,0,aperture,source_rejected};
-    if (aperture!=Decision::visible || !source_rejected) return;
-
-    // A native-only entry needs the exact source sort depth, not a projected
-    // bound or guessed distance. The source-owned accepted entries keep their
-    // normal depth computation and all original object updates.
-    auto depth = fp::mul(c.vu0.vf[16].w[3], ld32(object + 144));
-    for (unsigned axis = 1; axis < 4; ++axis)
-        depth = fp::add(depth, fp::mul(c.vu0.vf[16 + axis].w[3], ld32(object + 144 + 4 * axis)));
-    if (depth && !(depth & 0x80000000u) && finite_model_float(depth))
-        candidate.depth=depth;
-}
-
-void Patch::seal_sorted_models(const Cpu &c) noexcept {
-    if (owns_sorted_models(c)) sorted_models_.source_depths = c.r[21].d[0] == 1;
-}
-
-Patch::SortedAdmission Patch::sorted_model_admission(const Cpu &c) const noexcept {
-    const bool source_reject=c.r[15].d[0]!=0;
-    const SortedAdmission stock{source_reject,0};
-    if (!owns_sorted_models(c) || !sorted_models_.source_depths) return stock;
-    const auto index = c.r[17].w[0];
-    if (index >= sorted_models_.count) return stock;
-    const auto &candidate = sorted_candidates_[index];
-    const auto object = c.r[14].w[0];
-    // The later source list can still reject an object for another reason.
-    // Only the visibility result belonging to this exact slot may change.
-    if (candidate.object != object || candidate.source_rejected != source_reject ||
-        c.r[15].d[0] != unsigned(source_reject) ||
-        ld32(sorted_models_.list + 4 * index) != object) return stock;
-    const bool reject=at1_scene_visibility::reject(candidate.aperture,source_reject);
-    if (reject==source_reject) return stock;
-    if (!model_ready(object,3)) return stock;
-    if (!reject) {
-        // Keep the existing final draw/graph guard for newly visible entries.
-        return candidate.depth ? SortedAdmission{false,candidate.depth} : stock;
-    }
-    // Suppress a source-accepted but native-outside candidate only for the
-    // same supported resource graph. Unknown/stateful callbacks stay stock.
-    if (!model_packet_capacity(object,sorted_models_.list,sorted_models_.count,
-                               sorted_models_.stack,sorted_models_.entries)) return stock;
-    return {true,0};
-}
-
-bool Patch::draw_sorted_model(const Cpu &c) noexcept {
-    if (!owns_sorted_models(c) || c.r[21].d[0] != 1) return false;
-    const auto ordinal = c.r[15].w[0] & ~sorted_model_tag;
-    if (!ordinal || ordinal > sorted_models_.count ||
-        c.r[16].w[0] != sorted_models_.entries + 8 * (ordinal - 1)) return false;
-    const auto &candidate = sorted_candidates_[ordinal - 1];
-    const auto object = ld32(sorted_models_.list + 4 * (ordinal - 1));
-    // Join only an already-open type 2/3 batch with the current source
-    // material. An extra draw must not change the manager's material cache.
-    if (!candidate.depth || !candidate.source_rejected ||
-        candidate.aperture!=at1_scene_visibility::Decision::visible ||
-        object != candidate.object || !model_ready(object,3) ||
-        ld32(object + 108) != 1 || c.r[20].d[0] != ld32(object + 308) ||
-        c.r[20].d[0] != ld32(object + 44) ||
-        !match_model_source(0x1500b8,0x530,0x211e688c) ||
-        !model_packet_capacity(object,sorted_models_.list,sorted_models_.count,
-                               sorted_models_.stack,sorted_models_.entries)) return false;
-    ++frame_scene_;
-    return true;
-}
-
 bool Patch::begin_frame(std::uint64_t id) noexcept {
     active_frame_ = frame_ui_ = frame_movies_ = frame_scene_ = 0;
-    sorted_models_ = {};
     begin_party_capture(0);
     begin_shop_capture(0);
     begin_list_capture();
@@ -833,7 +627,6 @@ bool Patch::begin_frame(std::uint64_t id) noexcept {
 }
 
 FramePresentation Patch::finish_frame(std::uint64_t id) noexcept {
-    sorted_models_ = {};
     if (!active_frame_ || id != active_frame_) {
         active_frame_ = 0; // an invalid seal cannot leak an old movie tag
         return {};

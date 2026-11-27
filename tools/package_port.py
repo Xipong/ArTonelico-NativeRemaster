@@ -89,7 +89,6 @@ SLICE_NATIVE_FILES = ('at1_native_resources.hpp', 'at1_native_resources.cpp', 'a
                       'at1_hse_owner_epoch.hpp', 'at1_hse_actor_session.hpp', 'at1_hse_owner_layout.hpp', 'at1_hse_source_signatures.hpp', 'at1_hse_hook_contexts.hpp', 'at1_hse_register_bridge.hpp', 'at1_hse_source_calls.hpp', 'at1_hse_owner_hooks.hpp', 'at1_hse_source_adapter.hpp', 'at1_hse_owner_observation.hpp',
                       'at1_hse_provisional_ranges.hpp', 'at1_hse_dma_hooks.hpp',
                       'at1_model_resource.hpp', 'at1_model_sha256.hpp', 'at1_model_resource_hooks.hpp',
-                      'at1_model_visibility.hpp', 'at1_model_visibility_sources.hpp',
                       'at1_resource_manifest.hpp', 'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_resource_package.hpp', 'at1_resource_package.cpp', 'at1_resource_file.hpp', 'at1_resource_file.cpp', 'at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp','at1_audio_codec.hpp', 'at1_audio_trace.hpp','at1_audio_loop_contract.hpp',
                       'at1_audio_guest_read.inc', 'at1_audio_trace.inc', 'at1_audio_replacement.inc', 'at1_audio_loop.inc', 'at1_audio_adx.inc',
                       *(name for group in SLICE_OPTIONAL_GROUPS for name in group))
@@ -774,7 +773,7 @@ def validate_native_sources(args, runtime: dict) -> dict:
         contained(args.project, name)
     fragment = contained(args.project, HD_SAMPLING_SOURCE)
     code = fragment.read_bytes().strip()
-    if not code or contained(args.runtime_source, 'runtime/src/gs/gpu/gs.wgsl').read_bytes().count(code) != 1:
+    if not code or contained(args.runtime_source, 'runtime/src/gs/gpu/hwdraw.wgsl').read_bytes().count(code) != 1:
         fail('canonical native HD sampling/runtime shader mismatch')
     result[HD_SAMPLING_SOURCE] = digest(fragment)
     return result
@@ -1691,8 +1690,7 @@ def archive_slice_adapters(mode, canonical, tools, resource_inputs):
                    'at1_hse_register_bridge.hpp', 'at1_hse_source_calls.hpp', 'at1_hse_owner_hooks.hpp',
                    'at1_hse_source_adapter.hpp', 'at1_hse_owner_observation.hpp',
                    'at1_hse_provisional_ranges.hpp', 'at1_hse_dma_hooks.hpp', 'at1_model_resource.hpp',
-                   'at1_model_sha256.hpp', 'at1_model_resource_hooks.hpp', 'at1_model_visibility.hpp',
-                   'at1_model_visibility_sources.hpp',
+                   'at1_model_sha256.hpp', 'at1_model_resource_hooks.hpp',
                    *(stem + ext for stem in ('at1_native_resources', 'at1_native_lzr',
                                              'at1_native_strings', 'at1_native_memory')
                      for ext in ('.hpp', '.cpp')))
@@ -2487,7 +2485,7 @@ def verify_archive(path: Path) -> dict:
             required.add(notice)
             if manifest['kind'] == 'source':
                 required |= hd_public | {'upstream/runtime/' + n for n in HD_NATIVE_SOURCES.values()}
-                shader = 'upstream/runtime/runtime/src/gs/gpu/gs.wgsl'
+                shader = 'upstream/runtime/runtime/src/gs/gpu/hwdraw.wgsl'
                 required.add(shader)
                 for public, staged in HD_NATIVE_SOURCES.items():
                     for member in (public, 'upstream/runtime/' + staged):

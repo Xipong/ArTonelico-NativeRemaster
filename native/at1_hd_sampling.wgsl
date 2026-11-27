@@ -1,14 +1,7 @@
-// Compressed DDS base level in the immutable per-submit data arena; no BC device
-// feature, texture binding, decoded full-pack allocation, or native CLUT lookup.
-// Metadata: payload word, width, height, origin x/y, source width/height, BC format.
-override HAS_HD: bool = false;
-fn hd_rgb565(v: u32) -> vec3<u32> {
-    let r = (v >> 11u) & 31u;
-    let g = (v >> 5u) & 63u;
-    let b = v & 31u;
-    return vec3<u32>((r << 3u) | (r >> 2u), (g << 2u) | (g >> 4u), (b << 3u) | (b >> 2u));
-}
-fn hd_wrap(p: i32, scale: i32, size: i32, m: u32, mn: u32, mx: u32) -> i32 {
+// Native DDS sampling owns RGBA8/BGRA8 and BC1/2/3 through one immutable
+// eight-word image descriptor. The host validates all payload ranges before
+// the image reaches this material stage.
+fn pc_hd_wrap(p: i32, scale: i32, size: i32, m: u32, mn: u32, mx: u32) -> i32 {
     switch m {
         case 0u { return ((p % (size * scale)) + size * scale) % (size * scale); }
         case 1u { return clamp(p, 0, size * scale - 1); }
@@ -19,37 +12,42 @@ fn hd_wrap(p: i32, scale: i32, size: i32, m: u32, mn: u32, mx: u32) -> i32 {
         }
     }
 }
-fn hd_tap(s: Setup, hx: i32, hy: i32) -> u32 {
-    let h = s.hd;
-    let width = data[h + 1u];
-    let height = data[h + 2u];
-    let ox = i32(data[h + 3u]);
-    let oy = i32(data[h + 4u]);
-    let xs = i32(width / data[h + 5u]);
-    let ys = i32(height / data[h + 6u]);
-    let x = u32(clamp(hd_wrap(hx + ox * xs, xs, 1 << s.tw, mode(s, 24u, 2u), s.minu, s.maxu) - ox * xs, 0, i32(width) - 1));
-    let y = u32(clamp(hd_wrap(hy + oy * ys, ys, 1 << s.th, mode(s, 26u, 2u), s.minv, s.maxv) - oy * ys, 0, i32(height) - 1));
-    let fmt = data[h + 7u] & 255u; // high bits are replacement sampling policy
+
+struct SceneTexture {
+    at: u32,
+    format: u32,
+    size: vec2<u32>,
+    source: vec2<i32>,
+    origin: vec2<i32>,
+    scale: vec2<i32>,
+    mode: vec2<u32>,
+    mn: vec2<u32>,
+    mx: vec2<u32>,
+}
+
+fn pc_hd_rgb565(v: u32) -> vec3<u32> {
+    let r = (v >> 11u) & 31u;
+    let g = (v >> 5u) & 63u;
+    let b = v & 31u;
+    return vec3<u32>((r << 3u) | (r >> 2u), (g << 2u) | (g >> 4u), (b << 3u) | (b >> 2u));
+}
+fn pc_hd_decode(base: u32, width: u32, fmt: u32, x: u32, y: u32) -> u32 {
     if (fmt == 4u || fmt == 5u) {
-        let base = data[h];
-        let pixel = y * width + x;
-        let size = arrayLength(&data);
-        if (base >= size || pixel >= size - base) { return 0u; }
-        let v = data[base + pixel];
-        if (fmt == 4u) { return v; }
-        return (v & 0xff00ff00u) | ((v & 255u) << 16u) | ((v >> 16u) & 255u);
+        let pixel=scene_arena[base+y*width+x];
+        if(fmt==5u) { return (pixel&0xff00ff00u)|((pixel&255u)<<16u)|((pixel>>16u)&255u); }
+        return pixel;
     }
     if (fmt < 1u || fmt > 3u) { return 0u; }
     let words = select(4u, 2u, fmt == 1u);
-    let at = data[h] + ((y / 4u) * ((width + 3u) / 4u) + x / 4u) * words;
-    if (at + words > arrayLength(&data)) { return 0u; }
+    let at = base + ((y / 4u) * ((width + 3u) / 4u) + x / 4u) * words;
+    if (at > arrayLength(&scene_arena) || words > arrayLength(&scene_arena) - at) { return 0u; }
     let c = at + select(2u, 0u, fmt == 1u);
-    let a = data[c] & 65535u;
-    let b = data[c] >> 16u;
+    let a = scene_arena[c] & 65535u;
+    let b = scene_arena[c] >> 16u;
     let p = (y & 3u) * 4u + (x & 3u);
-    let n = (data[c + 1u] >> (p * 2u)) & 3u;
-    let ca = hd_rgb565(a);
-    let cb = hd_rgb565(b);
+    let n = (scene_arena[c + 1u] >> (p * 2u)) & 3u;
+    let ca = pc_hd_rgb565(a);
+    let cb = pc_hd_rgb565(b);
     var rgb = ca;
     var alpha = 255u;
     if (n == 1u) { rgb = cb; }
@@ -61,17 +59,17 @@ fn hd_tap(s: Setup, hx: i32, hy: i32) -> u32 {
             rgb = (ca * select(1u, 2u, n == 2u) + cb * select(2u, 1u, n == 2u)) / 3u;
         }
     }
-    if (fmt == 2u) { alpha = ((data[at + p / 8u] >> ((p % 8u) * 4u)) & 15u) * 17u; }
+    if (fmt == 2u) { alpha = ((scene_arena[at + p / 8u] >> ((p % 8u) * 4u)) & 15u) * 17u; }
     if (fmt == 3u) {
-        let a0 = data[at] & 255u;
-        let a1 = (data[at] >> 8u) & 255u;
+        let a0 = scene_arena[at] & 255u;
+        let a1 = (scene_arena[at] >> 8u) & 255u;
         let bit = p * 3u;
         // Alpha indices start at bit 16; support the tap crossing the 32-bit boundary.
         var ai = 0u;
         if (bit < 16u) {
-            ai = data[at] >> (16u + bit);
-            if (bit > 13u) { ai = ai | (data[at + 1u] << (16u - bit)); }
-        } else { ai = data[at + 1u] >> (bit - 16u); }
+            ai = scene_arena[at] >> (16u + bit);
+            if (bit > 13u) { ai = ai | (scene_arena[at + 1u] << (16u - bit)); }
+        } else { ai = scene_arena[at + 1u] >> (bit - 16u); }
         ai = ai & 7u;
         alpha = a0;
         if (ai == 1u) { alpha = a1; }
@@ -84,14 +82,113 @@ fn hd_tap(s: Setup, hx: i32, hy: i32) -> u32 {
     // PCSX2 replacement files already carry raw GS alpha (opaque 0x80 in this pack).
     return rgb.x | (rgb.y << 8u) | (rgb.z << 16u) | (alpha << 24u);
 }
-fn sample_hd(s: Setup, uin: f32, vin: f32) -> u32 {
-    let h = s.hd;
-    let sx = f32(data[h + 1u]) / f32(data[h + 5u]);
-    let sy = f32(data[h + 2u]) / f32(data[h + 6u]);
-    var u = (uin - f32(data[h + 3u])) * sx;
-    var v = (vin - f32(data[h + 4u])) * sy;
-    if (!has(s, F_BILINEAR) || (data[h + 7u] & 256u) != 0u) { return hd_tap(s, i32(floor(u)), i32(floor(v))); }
-    u = u - 0.5; v = v - 0.5;
-    let x = i32(floor(u)); let y = i32(floor(v));
-    return blend4(hd_tap(s,x,y), hd_tap(s,x+1,y), hd_tap(s,x,y+1), hd_tap(s,x+1,y+1), u-f32(x), v-f32(y));
+
+fn pc_hd_tap(t: SceneTexture, p: vec2<i32>) -> vec4<f32> {
+    let offset = t.origin * t.scale;
+    let x = pc_hd_wrap(p.x + offset.x, t.scale.x, t.source.x, t.mode.x, t.mn.x, t.mx.x) - offset.x;
+    let y = pc_hd_wrap(p.y + offset.y, t.scale.y, t.source.y, t.mode.y, t.mn.y, t.mx.y) - offset.y;
+    let xy = vec2<u32>(clamp(vec2<i32>(x,y), vec2<i32>(0), vec2<i32>(t.size) - 1));
+    return unpack(pc_hd_decode(t.at, t.size.x, t.format, xy.x, xy.y));
+}
+
+fn pc_hd_texture(b: u32) -> SceneTexture {
+    let h = setups[b + 42u];
+    let size = vec2<u32>(scene_arena[h + 1u], scene_arena[h + 2u]);
+    let origin = vec2<i32>(i32(scene_arena[h + 3u]), i32(scene_arena[h + 4u]));
+    let base = vec2<u32>(scene_arena[h + 5u], scene_arena[h + 6u]);
+    let scale = vec2<i32>(size / base);
+    let exp = vec2<u32>(setups[b + 15u] & 255u, setups[b + 15u] >> 8u);
+    let modes = setups[b + 7u];
+    let mode = vec2<u32>((modes >> 24u) & 3u, (modes >> 26u) & 3u);
+    let bounds = vec2<u32>(setups[b + 18u], setups[b + 19u]);
+    return SceneTexture(scene_arena[h], scene_arena[h + 7u] & ~256u, size, vec2<i32>(vec2<u32>(1u) << exp), origin, scale,
+                        mode, bounds & vec2<u32>(65535u), bounds >> vec2<u32>(16u));
+}
+
+fn pc_hd_linear(t: SceneTexture, p: vec2<f32>) -> vec4<f32> {
+    let center = p - vec2<f32>(0.5);
+    let a = vec2<i32>(floor(center));
+    let f = center - vec2<f32>(a);
+    let c00 = pc_hd_tap(t,a);
+    let c10 = pc_hd_tap(t,a+vec2<i32>(1,0));
+    let c01 = pc_hd_tap(t,a+vec2<i32>(0,1));
+    let c11 = pc_hd_tap(t,a+vec2<i32>(1,1));
+    let top = c00 + (c10-c00)*f.x;
+    let bottom = c01 + (c11-c01)*f.x;
+    return top + (bottom-top)*f.y;
+}
+
+fn pc_round_sample(c: vec4<f32>) -> vec4<f32> {
+    return floor(clamp(c + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+}
+
+struct Footprint {
+    count: u32,
+    step: vec2<f32>,
+}
+
+fn pc_material_footprint(dx: vec2<f32>, dy: vec2<f32>) -> Footprint {
+    // dx,dy are columns of the screen-to-texel Jacobian. The eigenvectors
+    // of J*transpose(J) are in texture space, unlike a max(dx,dy) estimate
+    // which misses foreshortening when both screen axes have similar lengths.
+    let single = Footprint(1u, vec2<f32>(0.0));
+    if (!(all(abs(dx) <= vec2<f32>(1e8)) && all(abs(dy) <= vec2<f32>(1e8)))) { return single; }
+    let xx = dx.x*dx.x + dy.x*dy.x;
+    let yy = dx.y*dx.y + dy.y*dy.y;
+    let xy2 = 2.0 * (dx.x*dx.y + dy.x*dy.y);
+    let d = xx - yy;
+    let gap = length(vec2<f32>(d, xy2));
+    let major = sqrt(0.5 * (xx + yy + gap));
+    if (major < 1.5) { return single; }
+    // det(J) = major * minor; avoid cancellation in the smaller eigenvalue.
+    let minor = abs(dx.x*dy.y - dx.y*dy.x) / major;
+    // Only this base level exists: bound the span as well as the number of
+    // bilinear samples, and leave near-isotropic footprints on the old path.
+    let span = min(major, f32(AF_MAX_TAPS));
+    let ratio = span / max(1.0, minor);
+    if (!(ratio >= 1.5)) { return single; }
+    let axis = normalize(select(vec2<f32>(xy2, gap-d), vec2<f32>(gap+d, xy2), d >= 0.0));
+    // The ratio decides whether to filter, not how often to sample this
+    // base level. With no coarser mip, e.g. an 8x2 footprint at 4 taps
+    // steps by two texels and can read only one phase of a repeating pattern.
+    let count = u32(ceil(span));
+    return Footprint(count, axis * (span / f32(count)));
+}
+
+fn pc_material_offset(f: Footprint, i: u32) -> vec2<f32> {
+    // Midpoints of equal intervals; the furthest possible centre is 3.5
+    // texels away. The stock path's host proof includes the bilinear fringe.
+    return clamp((f32(i) - f32(f.count - 1u)*0.5) * f.step, vec2<f32>(-3.5), vec2<f32>(3.5));
+}
+
+fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool) -> vec4<f32> {
+    let t = pc_hd_texture(b);
+    let p = (uv - vec2<f32>(t.origin)) * vec2<f32>(t.scale);
+    if (!linear || (scene_arena[setups[b + 42u] + 7u] & 256u) != 0u) {
+        var tap = vec2<i32>(floor(p));
+        if ((setups[b + 41u] & 4u) != 0u) {
+            // Keep subtexel detail inside the guest footprint, then apply
+            // addressing. A guest span intentionally crossing the page edge
+            // must still repeat; only extra native coverage is excluded.
+            let bounds = vec2<u32>(setups[b + 43u], setups[b + 44u]);
+            let lo = vec2<i32>(bounds & vec2<u32>(65535u)) * t.scale;
+            let hi = (vec2<i32>(bounds >> vec2<u32>(16u)) + 1) * t.scale - 1;
+            tap = clamp(tap, lo, hi);
+        }
+        return pc_hd_tap(t, tap);
+    }
+    return pc_round_sample(pc_hd_linear(t, p));
+}
+
+fn pc_hd_material(b: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+    let t = pc_hd_texture(b);
+    let scale = vec2<f32>(t.scale);
+    let p = (uv - vec2<f32>(t.origin)) * scale;
+    let footprint = pc_material_footprint(dx * scale, dy * scale);
+    if (footprint.count == 1u) { return pc_round_sample(pc_hd_linear(t, p)); }
+    var sum = vec4<f32>(0.0);
+    for (var i = 0u; i < footprint.count; i++) {
+        sum += pc_hd_linear(t, p + pc_material_offset(footprint, i));
+    }
+    return pc_round_sample(sum / f32(footprint.count));
 }

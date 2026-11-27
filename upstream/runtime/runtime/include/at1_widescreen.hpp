@@ -153,20 +153,6 @@ public:
     // No guest projection, W/Y tests, material or packet data are rewritten.
     bool native_sprite_visible(const Cpu &, std::uint32_t continuation) noexcept;
 
-    // Resolve the unsorted model manager's completed eight-corner bounds
-    // using the shared early aperture; retain r2 and all source data.
-    bool native_model_visible(const Cpu &, std::uint32_t continuation) noexcept;
-
-    // Transient admission for the retail sorted draw list. The high bit of a
-    // temporary sort entry identifies a native-only draw even after a yield.
-    static constexpr std::uint32_t sorted_model_tag = 1u << 31;
-    void begin_sorted_models(const Cpu &) noexcept;
-    void observe_sorted_model(const Cpu &) noexcept;
-    void seal_sorted_models(const Cpu &) noexcept;
-    struct SortedAdmission { bool reject; std::uint32_t native_depth; };
-    SortedAdmission sorted_model_admission(const Cpu &) const noexcept;
-    bool draw_sorted_model(const Cpu &) noexcept;
-
     // EE owner ONLY, once around the packets belonging to one host frame.
     // No active frame => all NEW composition hooks are inert. IDs are positive
     // and strictly increasing; a bad begin retires the previous open frame.
@@ -283,19 +269,6 @@ private:
     const at1_encounter_gauge::PreparedSprite *encounter_type0_source(const Cpu &) const noexcept;
     bool prepared_encounter_xyz(std::uint32_t stack,std::uint32_t sprite,
                                 std::uint64_t &xyz) const noexcept;
-    struct SortedModel {
-        std::uint32_t object{}, depth{};
-        at1_scene_visibility::Decision aperture{at1_scene_visibility::Decision::unavailable};
-        bool source_rejected{};
-    };
-    struct SortedModels {
-        const Cpu *cpu{};
-        std::uint32_t stack{}, list{}, count{}, entries{};
-        bool source_depths{};
-    };
-    bool owns_sorted_models(const Cpu &) const noexcept;
-    SortedModels sorted_models_{};
-    std::array<SortedModel,4096> sorted_candidates_{};
     struct EndpointPair { std::uint32_t first{}, second{}; unsigned count{}; };
     std::array<EndpointPair,9> shop_endpoints_{};
     std::uint32_t shop_owner_{},shop_recording_{},shop_rows_{};

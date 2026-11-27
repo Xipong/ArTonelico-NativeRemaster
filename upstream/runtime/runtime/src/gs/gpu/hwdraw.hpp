@@ -23,7 +23,7 @@ struct Context {
     WGPUBuffer vram, tables, clut;
     WGPUBindGroupLayout layout;
     std::uint32_t scale;
-    const char *gs_shader;
+    const char *source_memory_shader;
     bool parallel_material_startup = false; // opt in only on the known Vulkan C-ABI path
     bool localized_title_rgba8 = false;
     void (*drain_pending_submit)() = nullptr; // synchronous callers have no worker to drain
@@ -125,6 +125,7 @@ struct SceneBatch {
     std::span<const ScenePartySprite> party{};
     bool party_ordinals_valid = true;
     bool audit_wide = false; // actual ingress frame is in the existing scene-audit window
+    std::span<const std::uint32_t> mipmaps{}; // eight immutable TEX1/level words per setup
 };
 inline constexpr std::uint32_t kSceneStaticTexture = 0x800u; // whole stock texture has no rendered subpixels
 inline constexpr std::uint32_t kSceneStaticSprite = 0x1000u; // authored unit sprite samples are certified host uploads
@@ -159,34 +160,10 @@ FringePosition scene_fringe_position(const FringeMaterial &material, const std::
 void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table = ~0u,
                  std::span<const std::uint32_t> arena = {});
 
-// Authoritative ordered draw into a bounded scratch target. Unlike the
-// speculative scene mirror, publishes the covered RGB(A) to the original
-// target before any following command can read it. One material per list.
-inline constexpr unsigned kOwnedSpriteLimit = 64;
-inline constexpr unsigned kOwnedSpriteWidth = 640, kOwnedSpriteHeight = 448;
-bool owned_sprites_init(Context &ctx);
-bool owned_sprites_ready();
-bool owned_sprites(const SceneBatch &batch, std::uint32_t image,
-                   std::uint32_t transfer_params, std::array<std::uint32_t,4> rect,
-                   bool load_color);
-
-// A list of fractional strips reading an already produced, disjoint GPU
-// surface. Like owned_sprites, this uses the existing scene painter and
-// publishes only color; unlike FMV it tests the ordered read-only Z surface.
-struct SurfaceStrip { const std::uint32_t *prim, *setup; };
-inline constexpr unsigned kSurfaceStripLimit = 1024;
-bool owned_surface_strips(std::span<const SurfaceStrip> strips, std::uint32_t first, std::uint32_t after,
-                          std::uint32_t transfer_params, std::array<std::uint32_t,4> rect);
-bool surface_strip_barrier(std::uint32_t command);
-// Only canonical pixel uploads/copies may supply their exact destination PSM.
-// Untyped writes retain whole-word invalidation.
-// An upload record's first eight words describe its exact destination. With
-// a parameter writer, it also supplies the three words identifying the source
-// in the current upload arena/cache. The writer returns a dynamic byte offset.
-// Invoke after queuing the canonical write.
+// Exact source-memory writes are imported at their ordered command boundary.
+// The first eight upload words describe the destination; formats preserve
+// physical halfword, byte and nibble lanes in every aliased native target.
 using SceneUploadParams = std::uint32_t (*)(const std::initializer_list<std::uint32_t> &);
-// One canonical disjoint-upload dispatch. Mirror its exact dirty rectangles
-// after that dispatch, before the next command; never batch across a draw.
 void scene_begin_uploads();
 void scene_end_uploads();
 void scene_writer(std::uint64_t lo, std::uint64_t hi, std::uint32_t psm = ~0u,
@@ -317,6 +294,11 @@ inline void scene_prepare(WGPUBuffer scene_arena, SceneCommandAt command_at,
 }
 // Encode scene work before the specified canonical command; return the open
 // compute pass, if any, so submission keeps both operations in source order.
+// Close any open pass, encode the preceding native work, then call at a
+// source-memory read/write boundary. Packed bytes are an export of native
+// attachments and never an independent raster result.
+void export_dirty_surfaces(WGPUCommandEncoder enc);
+void source_memory_written();
 WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto,
                                     WGPUComputePassEncoder pass, WGPUBindGroup scene_data);
 void scene_submitted();
