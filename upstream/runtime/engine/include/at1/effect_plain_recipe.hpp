@@ -155,7 +155,7 @@ namespace detail {
 // truncate before half-layout scaling, and rotation projects four count=1
 // calls in strip order. The scene matrix is captured at the source boundary.
 inline std::optional<model::SurfaceDraw> projected_plain(const PlainDraw &entry,bool half,
-        const Source &source,model::SurfaceId surface) {
+        const Source &source,model::SurfaceId surface,ProjectionBatch *batch=nullptr) {
     const auto &a=entry.actor;
     if (entry.direct_hse || (entry.texa_alpha && a.material.blend!=1) ||
         (!entry.texa_alpha && a.material.rgba[3]>128) ||
@@ -195,7 +195,8 @@ inline std::optional<model::SurfaceDraw> projected_plain(const PlainDraw &entry,
     // The source adds 360 in a 32-bit register before signed remainder.
     const auto phase=std::bit_cast<std::int32_t>(std::bit_cast<std::uint32_t>(entry.phase)+360u)%360;
     if (!phase) {
-        const auto projected=projector->project({{{x,y,a.z},{x+width,y+height,a.z}}});
+        const auto projected=projector->project({{{x,y,a.z},{x+width,y+height,a.z}}},
+            batch ? batch->retain_surface(*source.projection) : nullptr);
         if (!projected) return {};
         const auto &p=projected->diagonal;
         draw.sprites.push_back({{{{p[0].x16,p[0].y16,p[0].z,8,8},
@@ -260,6 +261,8 @@ inline std::optional<model::Group> compile_plain_plan(const PlainRecipe &plan,co
     if (!source.scene_output || !source.scene.width || !source.scene.height) return {};
     model::Group group;
     group.surfaces.push_back({source.scene});
+    ProjectionBatch projection;
+    if (replay && source.projection) projection.matrix=*source.projection;
     auto cursor=source;
     for (const auto *gen:{&plan.leading,&plan.middle,&plan.trailing}) {
         model::SurfaceId id{};
@@ -276,15 +279,13 @@ inline std::optional<model::Group> compile_plain_plan(const PlainRecipe &plan,co
                 continue;
             }
             if (!id) return {};
-            auto draw=projected_plain(entry,plan.layout==WaveRecipe::SurfaceLayout::half_scale,cursor,id);
+            auto draw=projected_plain(entry,plan.layout==WaveRecipe::SurfaceLayout::half_scale,cursor,id,
+                                      replay ? &projection : nullptr);
             if (!draw) return {};
             group.passes.emplace_back(std::move(*draw));
         }
     }
-    if (replay) {
-        *replay={};
-        if (source.projection) replay->matrix=*source.projection;
-    }
+    if (replay) *replay=std::move(projection);
     return group;
 }
 }

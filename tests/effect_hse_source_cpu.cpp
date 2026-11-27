@@ -12,7 +12,46 @@ static Bytes read(const char *file) {
     return {std::istreambuf_iterator<char>(input),{}};
 }
 
+static void palette_encoding() {
+    src::IndexedImage source;
+    source.indices.resize(source.width*source.height);
+    for (unsigned i=0;i<source.palette.size();++i)
+        source.palette[i]=(i&31)|(((i*7)&31)<<5)|(((i*13)&31)<<10)|((i&32)?0x8000:0);
+    source.palette[0]=0;
+    source.palette[1]=0x8000;
+    source.palette[2]=0xffff;
+    for (unsigned i=0;i<source.indices.size();++i) source.indices[i]=i%256;
+    const auto original=source;
+    std::vector<src::Pixel> straight(source.indices.size()), premultiplied(straight.size());
+    // Every 5-bit channel and every material alpha, including flagged black.
+    // Compare against the previous straight expansion + upload conversion.
+    for (unsigned alpha=0;alpha<256;++alpha) {
+        const src::Opacity opacity{static_cast<std::uint8_t>(alpha),
+            static_cast<std::uint8_t>(alpha+85),static_cast<std::uint8_t>(alpha+171)};
+        assert(src::expand(source,opacity,straight));
+        assert(src::expand(source,opacity,premultiplied,src::AlphaEncoding::premultiplied));
+        for (unsigned i=0;i<straight.size();++i) {
+            auto expected=straight[i];
+            for (unsigned c=0;c<3;++c) expected[c]=(unsigned(expected[c])*expected[3]+127)/255;
+            assert(premultiplied[i]==expected);
+        }
+        assert(straight[0][3]==opacity.zero && straight[1][3]==opacity.flagged);
+    }
+    assert(source.palette==original.palette && source.indices==original.indices);
+    const auto sentinel=premultiplied;
+    assert(!src::expand(source,{0,0,0},premultiplied,static_cast<src::AlphaEncoding>(255)));
+    assert(premultiplied==sentinel);
+    assert(!src::expand(source,{0,0,0},std::span(premultiplied).first(1),src::AlphaEncoding::premultiplied));
+    assert(premultiplied==sentinel);
+    source.indices.pop_back();
+    assert(!src::expand(source,{0,0,0},premultiplied,src::AlphaEncoding::premultiplied));
+    assert(premultiplied==sentinel);
+    std::cout<<"TIM8: palette premultiplication matches straight expansion + upload for all channel/alpha values\n";
+}
+
 int main(int count,char **args) {
+    palette_encoding();
+    if (count==1) return 0;
     assert(count==7);
     const auto init=read(args[1]), special=read(args[2]), slots_file=read(args[3]);
     assert(slots_file.size()==64);

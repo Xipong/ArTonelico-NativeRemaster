@@ -2,7 +2,7 @@
 
 No GPU library, game, shader compiler or window is linked/launched. The fixture
 includes the production software GS address/pixel helpers for the VRAM oracle;
-only unrelated hardware-route/tile-worker hooks are disabled. Run via
+only unrelated hardware routes and tile-worker completion are controlled. Run via
 scripts/agent-storage; AT1_RUNTIME_ROOT/AT1_WGPU_ROOT override shared discovery.
 """
 from __future__ import annotations
@@ -160,6 +160,11 @@ class GPUUploadBatchCPU(unittest.TestCase):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):
                 self.run_case('scene-post', mode)
+
+    def test_cpu_tiles_overlap_previous_post_but_gpu_state_keeps_order(self):
+        for mode in (0, 1, 2):
+            with self.subTest(submit_thread=mode):
+                self.run_case('tile-submit-overlap', mode)
 
     def test_alias_clut_partial_image_copy_and_readback_order(self):
         for mode in (0, 1, 2):

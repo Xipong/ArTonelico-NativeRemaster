@@ -1,5 +1,8 @@
 #include "at1/hse_geometry.hpp"
+#include "at1/effect_trig.hpp"
 
+#include <algorithm>
+#include <bit>
 #include <cassert>
 #include <limits>
 
@@ -12,6 +15,114 @@ namespace hse = at1::hse_source;
 
 static void check(const geom::Vertex &v, int x, int y, unsigned u, unsigned t) {
     assert(v.x16 == x && v.y16 == y && v.u16 == u && v.v16 == t);
+}
+
+static void same(const geom::Quad &a, const geom::Quad &b) {
+    assert(a.part_offset == b.part_offset && a.image == b.image);
+    for (unsigned i = 0; i < a.vertices.size(); ++i)
+        check(a.vertices[i], b.vertices[i].x16, b.vertices[i].y16, b.vertices[i].u16, b.vertices[i].v16);
+}
+
+struct TrigProbe {
+    unsigned calls{}, refuse_at{~0u};
+    std::array<std::uint32_t, 255> radians{};
+
+    geom::Trig feed() noexcept {
+        return {this, +[](void *context, float radians) noexcept -> std::optional<geom::SinCos> {
+            auto &self = *static_cast<TrigProbe *>(context);
+            assert(self.calls < self.radians.size());
+            self.radians[self.calls] = std::bit_cast<std::uint32_t>(radians);
+            if (self.calls++ == self.refuse_at) return {};
+            return at1::effect_trig::sample(nullptr, radians);
+        }};
+    }
+};
+
+static hse::Pose repeated_pose() {
+    hse::Pose pose{1, 0, 1, 3, -5, {}};
+    for (unsigned i = 0; i < 127; ++i)
+        pose.parts.push_back({23+28*i, 1, 0, 44, 17, 19, 11, 13, 0, -20, 151, -2048, 3072});
+    return pose;
+}
+
+static void angle_reuse_and_exact_keys() {
+    auto pose = repeated_pose();
+    geom::Transform tr{{32768, 31600}, .625f, 1.25f, 17, true, false};
+    std::array<geom::Quad, 127> quads{};
+    TrigProbe probe;
+    assert(geom::build(pose, tr, quads, probe.feed()));
+    assert(probe.calls == 1); // actor and all 127 local angles coincide
+    for (auto &part : pose.parts) part.rotation = 513;
+    probe = {};
+    assert(geom::build(pose, tr, quads, probe.feed()));
+    assert(probe.calls == 2); // one actor and one mirrored local angle
+    const auto mirrored = probe.radians[1];
+    tr.flip_x = false;
+    probe = {};
+    assert(geom::build(pose, tr, quads, probe.feed()));
+    assert(probe.calls == 2 && probe.radians[1] != mirrored); // no reuse across builds
+
+    pose.parts.resize(4);
+    const auto output = std::span(quads).first(pose.parts.size());
+    pose.parts[2].rotation = 0;
+    probe = {};
+    assert(geom::build(pose, tr, output, probe.feed()));
+    assert(probe.calls == 2); // an actor-angle part does not evict the local sample
+    pose.parts[1].rotation = 4609;
+    pose.parts[2].rotation = 513;
+    probe = {};
+    assert(geom::build(pose, tr, output, probe.feed()));
+    assert(probe.calls == 4); // distinct full-turn inputs keep distinct source rounding
+    assert(probe.radians[1] != probe.radians[2] && probe.radians[1] == probe.radians[3]);
+
+    tr.rotation = -4097;
+    for (unsigned i = 0; i < pose.parts.size(); ++i) pose.parts[i].rotation = i%2 ? 8192 : 4097;
+    probe = {};
+    assert(geom::build(pose, tr, output, probe.feed()));
+    assert(probe.calls == 0); // source fast paths at combined 0 and positive 4095
+    assert(geom::build(pose, tr, output));
+    tr.rotation = -4096;
+    for (auto &part : pose.parts) part.rotation = 4095;
+    probe = {};
+    assert(geom::build(pose, tr, output, probe.feed()));
+    assert(probe.calls == 2); // negative -1 is rotated, unlike positive 4095
+
+    tr.rotation = 17;
+    for (auto &part : pose.parts) part.rotation = 513;
+    pose.parts.back().rotation = 514;
+    const auto before = quads;
+    probe = {};
+    probe.refuse_at = 2;
+    assert(!geom::build(pose, tr, output, probe.feed()));
+    assert(probe.calls == 3); // refusal after repeated angles still publishes nothing
+    for (unsigned i = 0; i < quads.size(); ++i) same(quads[i], before[i]);
+    pose.parts.back().u = 250;
+    probe = {};
+    assert(!geom::build(pose, tr, output, probe.feed()));
+    assert(probe.calls == 2);
+    for (unsigned i = 0; i < quads.size(); ++i) same(quads[i], before[i]);
+}
+
+static void independent_part_equivalence() {
+    auto pose = repeated_pose();
+    constexpr std::array<unsigned, 12> rotations{0, 1, 513, 513, 4094, 4095, 4096, 4097, 32767, 32768, 65534, 65535};
+    for (unsigned i = 0; i < pose.parts.size(); ++i) {
+        pose.parts[i].rotation = rotations[i%rotations.size()];
+        pose.parts[i].flags = i%4;
+    }
+    std::array<geom::Quad, 127> together{};
+    for (const std::int16_t turn : {-32768, -4097, -4096, -1, 0, 1, 4095, 4096, 32767}) {
+        for (unsigned flips = 0; flips < 4; ++flips) {
+            const geom::Transform tr{{32768, 31600}, .625f, 1.25f, turn, bool(flips&1), bool(flips&2)};
+            assert(geom::build(pose, tr, together, at1::effect_trig::source));
+            for (unsigned i = 0; i < pose.parts.size(); ++i) {
+                const hse::Pose one{pose.cel_count, pose.group, pose.duration, pose.x, pose.y, {pose.parts[i]}};
+                std::array<geom::Quad, 1> independent{};
+                assert(geom::build(one, tr, independent, at1::effect_trig::source));
+                same(together[i], independent.front());
+            }
+        }
+    }
 }
 
 static void axis_and_rejection() {
@@ -143,6 +254,8 @@ unsigned compare(const Bytes &bytes, unsigned cel, const std::array<std::int16_t
 
 int main(int argc, char **argv) {
     axis_and_rejection();
+    angle_reuse_and_exact_keys();
+    independent_part_equivalence();
 #ifdef AT1_HSE_GEOMETRY_AOT
     assert(argc == 5);
     const auto elf = read(argv[1]);
@@ -162,7 +275,10 @@ int main(int argc, char **argv) {
     // signed turn, non-uniform scales, and the already-converted origin.
     assert(compare(walk, 22, slots, 300, 180, 1, 1, 0, true) == 16);
     assert(compare(effect, 31, slots, 32700, 31600, .625f, 1.25f, -213, false, true, true) == 3);
-    std::cout << "retail HSE author XYUV: four 19-part cels and one 3-part cel, plus two controlled placements\n";
+    for (const std::int16_t turn : {-32768, -4097, -4096, -1, 4095, 4096, 32767})
+        for (unsigned flips = 0; flips < 4; ++flips)
+            compare(walk, 22, slots, 32700, 31600, .625f, 1.25f, turn, bool(flips&1), bool(flips&2), true);
+    std::cout << "retail HSE author XYUV: four 19-part cels and one 3-part cel, plus controlled and turn-boundary placements\n";
 #else
     (void) argc;
     (void) argv;

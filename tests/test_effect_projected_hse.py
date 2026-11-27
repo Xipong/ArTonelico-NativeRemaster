@@ -1,4 +1,4 @@
-"""Direct HSE native author against pinned retail float/UV/XYZ writers."""
+"""Direct and 2D HSE geometry against pinned retail writers; no RPK inputs."""
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -65,7 +65,8 @@ def test_projected_hse_retail(tmp_path):
             label = f'L_{pc:08X}:\n'
             if label in blocks:
                 blocks = blocks.replace(label, label + f'    local_geometry(c,{count});\n')
-        for pc, count in ((0x127f08, 2), (0x128210, 4), (0x1285c0, 4)):
+        for pc, count in ((0x126790, 2), (0x126abc, 4),
+                          (0x127f08, 2), (0x128210, 4), (0x1285c0, 4)):
             label = f'L_{pc:08X}:\n'
             if label in blocks:
                 blocks = blocks.replace(label, label + f'    packets.push_back({{c.r[13].w[0],{count}}});\n')
@@ -74,7 +75,8 @@ def test_projected_hse_retail(tmp_path):
             'default:throw std::runtime_error("unexpected projected HSE entry");}\n' + blocks + \
             'throw std::runtime_error("projected HSE fallthrough");}\n'
 
-    author = unit(9, ((0x127abc, None),)) + unit(10, ((0x128000, 0x1287d8), (0x128f2c, 0x12903c)))
+    author = unit(9, ((0x126328, 0x126f18), (0x127abc, None))) + \
+        unit(10, ((0x128000, 0x1287d8), (0x128f2c, 0x12903c)))
     prefix = (ROOT / 'tests/native_animation_timing.cpp').read_text().split('#include "animation_consumers.hpp"')[0]
     (tmp_path / 'effect_projected_hse_retail.inc').write_text(prefix + '''
 #include "ps2/vu.hpp"

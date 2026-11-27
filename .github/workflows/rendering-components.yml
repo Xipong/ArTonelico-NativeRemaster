@@ -47,6 +47,7 @@ jobs:
           python -B tests/run_portable.py --compiler g++ \
             --suite test_gpu_upload_batch.py --suite test_native_ui.py --suite test_native_ui_owners.py \
             --suite test_engine_scene_motion.py --suite test_gpu_idle_present.py \
+            --suite test_effect_hse_geometry.py --suite test_effect_hse_source.py \
             --suite test_model_picture_evidence.py \
             --suite test_native_dialogue_ink.py --suite test_native_label_edits.py \
             --suite test_native_text_flow.py --suite test_native_utf8.py \

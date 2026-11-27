@@ -17,13 +17,14 @@ struct TextureExtent { std::uint32_t width{}, height{}; };
 // allocating or compiling geometry that may retire the original producer.
 std::optional<TextureExtent> texture_extent(const effect_author::Image &) noexcept;
 
-// Owns one decoded, immutable image on the device. Upload takes straight
-// RGBA8; the encoding determines what the fragment shader samples.
+// Owns one decoded, immutable image on the device. Upload normally takes
+// straight RGBA8; already-premultiplied sources explicitly skip conversion.
+// The encoding determines what the fragment shader samples.
 // Share group() between passes and poses. A new image revision gets a new
 // object, never a write to a texture referenced by prior queued work.
 class ImageMaterial {
 public:
-    enum class Encoding { premultiply, preserve_straight };
+    enum class Encoding { premultiply, preserve_straight, already_premultiplied };
     ImageMaterial() = default;
     ~ImageMaterial();
     ImageMaterial(const ImageMaterial &) = delete;
