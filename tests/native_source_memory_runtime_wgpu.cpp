@@ -91,6 +91,16 @@ void fixture_bridge_plane_order(bool custom_chart=false) {
         fmt_words(psm,base,1,setup.data()+25);
         return decoder.decode(encoder,setup.data(),epoch,bridge.sources(),before_import);
     };
+    // T8H/T4HL/T4HH indices live exclusively above a CT24 owner's bits.
+    // CT32 and Z32 owners still matter; a direct palette can read CT24 RGB.
+    std::bitset<512> all_pages; all_pages.set();
+    for(auto psm:{PSMT8H,PSMT4HL,PSMT4HH}) {
+        auto planes=bridge.sources(&all_pages,Bridge::high_lane_only(psm,false));
+        if(planes.size()!=2 || planes[0].layout.fpsm!=PSMCT32 || !planes[1].depth)
+            throw std::runtime_error("indexed high lane included an irrelevant plane or lost a real alias");
+        if(bridge.sources(&all_pages,Bridge::high_lane_only(psm,true)).size()!=3)
+            throw std::runtime_error("unlatched palette lost its CT24 RGB producer");
+    }
     const auto aliases_begin=compute_passes, aliases_dispatch=dispatches;
     const auto color=decode(bp,PSMCT32), depth=decode(zbp,PSMZ32);
     if (admitted_imports != 2 || decode(bp,PSMCT32) != color || decode(zbp,PSMZ32) != depth ||

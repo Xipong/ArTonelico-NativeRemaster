@@ -5395,8 +5395,9 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             else measured.set(); // unknown contract: depend on all packed pages
         }
         const auto &reads=known ? *known : measured;
-        const auto planes=native_memory_bridge.sources(&reads);
         const auto psm=setup[14];
+        const auto planes=native_memory_bridge.sources(&reads,
+            native_memory::Bridge::high_lane_only(psm,(setup[41]&128u)!=0));
         const bool latched=!(setup[41]&128u) &&
             (psm==0x13u || psm==0x14u || psm==0x1bu || psm==0x24u || psm==0x2cu);
         const auto revision=texture_import::versions.revision(reads);
