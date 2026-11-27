@@ -295,13 +295,15 @@ inline void scene_prepare(WGPUBuffer scene_arena, SceneCommandAt command_at,
     detail::scene_params = params;
     scene_prepare(scene_arena);
 }
-// Encode scene work before the specified canonical command; return the open
-// compute pass, if any, so submission keeps both operations in source order.
+// Query after encoding preceding native work, even while a pass is open.
+bool has_dirty_surfaces();
 // Close any open pass, encode the preceding native work, then call at a
 // source-memory read/write boundary. Packed bytes are an export of native
 // attachments and never an independent raster result.
 void export_dirty_surfaces(WGPUCommandEncoder enc);
 void source_memory_written();
+// Encode scene work before the specified canonical command; return the open
+// compute pass, if any, so submission keeps both operations in source order.
 WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto,
                                     WGPUComputePassEncoder pass, WGPUBindGroup scene_data);
 // One budget per logical submit. split submits the closed prefix and replaces

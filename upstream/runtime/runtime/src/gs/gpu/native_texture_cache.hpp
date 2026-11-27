@@ -121,6 +121,11 @@ public:
     // retain them even when a later source-memory generation evicts the cache.
     std::shared_ptr<DecodedTexture> decode(WGPUCommandEncoder enc,const std::uint32_t *setup,std::uint64_t epoch,
                                          std::span<const native_memory::NativePlane> native_sources={}) {
+        return decode(enc,setup,epoch,native_sources,[] {});
+    }
+    template<class BeforeImport>
+    std::shared_ptr<DecodedTexture> decode(WGPUCommandEncoder &enc,const std::uint32_t *setup,std::uint64_t epoch,
+                                         std::span<const native_memory::NativePlane> native_sources,BeforeImport before_import) {
         if(!pipeline_ || !setup)throw std::runtime_error("Native texture importer is not initialized");
         if(epoch_!=epoch) {cache_.clear();bytes_=0;epoch_=epoch;}
         Key key;unsigned next=0;
@@ -134,6 +139,9 @@ public:
         for(const auto &plane:native_sources) {version^=plane.revision;version*=1099511628211ull;}
         key.words[next++]=std::uint32_t(version);key.words[next++]=std::uint32_t(version>>32u);
         if(auto found=cache_.find(key);found!=cache_.end()) {found->second->used=++clock_;return found->second;}
+        // Only a miss allocates and encodes new GPU work. The owner may finish
+        // the previous chunk and replace the encoder before these operations.
+        before_import();
         std::array<std::uint32_t,64> state{};std::copy_n(setup,60,state.data());state[60]=samples_;
         const auto mip=state[52];
         state[61]=mip?std::min(7u,1u+((mip>>1)&7u)):1u;

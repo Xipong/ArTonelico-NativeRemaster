@@ -12,6 +12,16 @@
 
 namespace ps2::gs { void fixture_build_tables(); }
 
+namespace { unsigned compute_passes; } // headless fixture submits synchronously
+
+extern "C" WGPUComputePassEncoder __real_wgpuCommandEncoderBeginComputePass(
+    WGPUCommandEncoder, const WGPUComputePassDescriptor *);
+extern "C" WGPUComputePassEncoder __wrap_wgpuCommandEncoderBeginComputePass(
+    WGPUCommandEncoder encoder, const WGPUComputePassDescriptor *desc) {
+    ++compute_passes;
+    return __real_wgpuCommandEncoderBeginComputePass(encoder, desc);
+}
+
 namespace ps2::gs::gpu {
 void fixture_bridge_plane_order() {
     using namespace hw::native_memory;
@@ -234,28 +244,38 @@ void cache_after_native_author(bool async) {
 
 void upload_copy() {
     Mirror mirror;
+    const auto passes_before = compute_passes;
+    const auto uploads_before = g_dispatches[kUpload];
+    const auto reads_before = g_dispatches[kCopyRead], writes_before = g_dispatches[kCopyWrite];
     upload(target, first);
     copy(target, dest);
     upload(target, second);
     download(mirror.bytes.data(), dest, 8);
+    const auto transfer_passes = compute_passes - passes_before;
     mirror.check(dest, first, "local copy must see older upload, not the later overwrite");
     mirror.check_range(dest, 8);
     download(mirror.bytes.data(), target, 8);
     mirror.check(target, second, "source must contain the later upload");
+    need(g_dispatches[kUpload] - uploads_before == 2 && g_dispatches[kCopyRead] - reads_before == 1 &&
+         g_dispatches[kCopyWrite] - writes_before == 1, "ordered transfer dispatches changed");
+    std::printf("four ordered transfer dispatches used %u compute pass(es)\n", transfer_passes);
+    need(transfer_passes == 1, "clean packed-memory transfers should share one compute pass");
 }
 
 void native_copy_upload() {
     Mirror mirror;
-    sprite(ink);
+    constexpr U green_mask = 0x0000ff00;
+    constexpr U drawn = (sentinel & (0xff000000u | green_mask)) | (ink & (0x00ffffffu & ~green_mask));
+    sprite(ink, PSMCT24, green_mask);
     copy(target, dest);
     // Update just one of the two cells in the same native attachment. The
     // sibling and the earlier local copy must still have the render's value.
     upload(target, second, 1);
     download(mirror.bytes.data(), dest, 8);
-    mirror.check(dest, ink, "local copy failed to export earlier native draw");
+    mirror.check(dest, drawn, "local copy missed the dirty native draw or lost masked channels");
     download(mirror.bytes.data(), target, 8);
     equal(mirror.word(target), second, "one-cell host write was lost");
-    equal(mirror.word(target + 4), ink, "one-cell host write damaged sibling");
+    equal(mirror.word(target + 4), drawn, "one-cell host write damaged sibling");
 }
 
 void restore_state() {

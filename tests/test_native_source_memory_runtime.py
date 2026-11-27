@@ -76,7 +76,8 @@ def native_runtime(tmp_path_factory):
     with ThreadPoolExecutor(4) as pool:
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'source-memory-runtime'
-    subprocess.run([cxx, *objects, '-Wl,--gc-sections', '-pthread', lib, '-Wl,-rpath,' + str(lib.parent), '-o', binary],
+    subprocess.run([cxx, *objects, '-Wl,--gc-sections', '-Wl,--wrap=wgpuCommandEncoderBeginComputePass',
+                    '-pthread', lib, '-Wl,-rpath,' + str(lib.parent), '-o', binary],
                    check=True, timeout=90)
     return binary
 

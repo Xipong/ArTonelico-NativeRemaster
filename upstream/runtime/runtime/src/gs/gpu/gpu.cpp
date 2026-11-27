@@ -3454,7 +3454,11 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
             upload_data();
             wt::write(g_queue,g_params,0,g_param_records.data(),g_param_records.size()*kParamStride);
         }
-        const auto command = wgpuCommandEncoderFinish(encoder,nullptr);
+        WGPUCommandBuffer command;
+        {
+            const LiveStep step{LiveStep::finish,"native-scene-chunk",state.frame,g_commands.size(),g_live_submissions.size};
+            command = wgpuCommandEncoderFinish(encoder,nullptr);
+        }
         require_live_device();
         g_live_submissions.submit(command,"native-scene-chunk",state.frame,g_commands.size());
         wgpuCommandBufferRelease(command);
@@ -3535,13 +3539,17 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         ++command_index;
         if (native_command(c.pipeline)) continue;
         if (c.covered_clut) continue; // still service native operations at this index
-        if (pass) {
-            wgpuComputePassEncoderEnd(pass);
-            wgpuComputePassEncoderRelease(pass);
-            pass=nullptr;
+        // Ordered dispatches in a compute pass preserve storage dependencies.
+        // Only an actual native-plane export requires leaving the transfer pass.
+        if (hw::has_dirty_surfaces()) {
+            if (pass) {
+                wgpuComputePassEncoderEnd(pass);
+                wgpuComputePassEncoderRelease(pass);
+                pass=nullptr;
+            }
+            hw::export_dirty_surfaces(enc);
+            current=kPipelines;
         }
-        hw::export_dirty_surfaces(enc);
-        current=kPipelines;
         ++g_dispatches[c.pipeline];
         const std::uint32_t offset = c.param * kParamStride;
         {
