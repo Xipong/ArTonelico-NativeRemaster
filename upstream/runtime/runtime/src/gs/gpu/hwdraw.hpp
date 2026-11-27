@@ -304,6 +304,16 @@ void export_dirty_surfaces(WGPUCommandEncoder enc);
 void source_memory_written();
 WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto,
                                     WGPUComputePassEncoder pass, WGPUBindGroup scene_data);
+// One budget per logical submit. split submits the closed prefix and replaces
+// enc, without consuming or resetting pending scene work or source state.
+struct SceneEncodeChunks {
+    void *context{};
+    void (*split)(void *, WGPUCommandEncoder &){};
+    unsigned work{};
+};
+WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
+                                    WGPUComputePassEncoder pass, WGPUBindGroup scene_data,
+                                    SceneEncodeChunks *chunks);
 void scene_submitted();
 
 extern bool g_memlog;

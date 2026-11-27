@@ -4056,6 +4056,11 @@ static std::vector<native_memory::NativePlane> native_texture_sources(const std:
 
 WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, WGPUComputePassEncoder pass,
                                        WGPUBindGroup scene_data) {
+    return scene_encode(enc,upto,pass,scene_data,nullptr);
+}
+
+WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto, WGPUComputePassEncoder pass,
+                                       WGPUBindGroup scene_data, SceneEncodeChunks *chunks) {
     using namespace live;
     WGPUComputePassEncoder cp = pass;
     const auto open = [&] {
@@ -4068,6 +4073,18 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
             cp = nullptr;
         }
     };
+    const auto charge = [&](std::uint64_t steps) {
+        if (!chunks || !chunks->split) return;
+        constexpr unsigned limit = 512;
+        if (chunks->work && (chunks->work>=limit || steps>limit-chunks->work)) {
+            close();
+            chunks->split(chunks->context,enc);
+            chunks->work=0;
+        }
+        // An indivisible op may be heavier than a fresh chunk. Execute it in
+        // order, then require a new encoder before recording more work.
+        chunks->work+=static_cast<unsigned>(std::min<std::uint64_t>(steps,limit-chunks->work));
+    };
     if (scene_before(upto)) scene_portrait_close(false); // direct encode cannot admit an unprepared edit
     if (scene_before(upto)) scene_commit_party(false);
     // The native-density snapshot and its decoded alias/mip continuation
@@ -4077,6 +4094,9 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
     std::uint32_t frozen_boundary=~0u;
     const auto decode_source=[&](const std::uint32_t *setup) {
         const auto planes=native_texture_sources(setup);
+        // Charge a potential miss: base decode + finish, and one overlay per
+        // plane (plus its palette overlay when using an unlatched palette).
+        charge(2+std::uint64_t(planes.size())*((setup[41]&128u) ? 2u : 1u));
         return native_texture_decoder.decode(enc,setup,texture_import::epoch,planes);
     };
 #ifdef AT1_NATIVE_MODEL_SHADOW
@@ -4113,6 +4133,8 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
         }
         case LOp::MemoryImport: {
             close();
+            charge(2+unsigned(op.memory_layout.depth)+
+                   (op.memory_coverage ? unsigned(op.memory_layout.color)+unsigned(op.memory_layout.depth) : 0u));
             export_dirty_surfaces(enc);
             const auto &z=*op.g->depth_owner;
             make_shadow(*op.g);
@@ -4136,6 +4158,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
         }
         case LOp::Authored: {
             close();
+            charge(4);
             // The authored engine's public depth contract is normalized
             // 24-bit. Preserve the exact old plane for unchanged samples.
             auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT,to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
@@ -4169,6 +4192,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
         case LOp::SourceCopy:
         case LOp::Copy: {  // source and destination reads own independent ordered snapshots
             close();
+            charge(op.kind==LOp::Copy ? 2 : 1);
             WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
             from.texture = op.g->color;
             from.origin = {op.rect[0], op.rect[1], 0};
@@ -4203,6 +4227,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
         }
         case LOp::SceneCanvas: {
             close();
+            charge(2);
             open();
             wgpuComputePassEncoderSetPipeline(cp, g_gpu.scene_canvas);
             wgpuComputePassEncoderSetBindGroup(cp, 0, scene_data, 1, &op.param);
@@ -4220,6 +4245,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
         }
         case LOp::SceneFork: {
             close();
+            charge(1);
             auto from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
             auto to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
             from.texture = op.src->color;
@@ -4235,6 +4261,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
                 LV.sealed_authors=op.g->authors.take(op.picture,op.g->id,op.picture_layout);
 #endif
             if (op.texture_seal) break;
+            charge(1);
             WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
             from.texture = op.g->color;
             WGPUTexelCopyBufferInfo to = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
@@ -4273,6 +4300,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
                 // run. No fragment reads the source-memory addressing ABI.
                 material_groups[n]=render_group_of(g,g.view_buf,source,textures[n].get());
             }
+            charge(3+std::uint64_t(op.run_count)); // attachments and per-run material groups
             WGPURenderPassColorAttachment colors[2] = {
                 WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT,WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT};
             colors[0].view = g.color_view;
@@ -4397,6 +4425,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
         constexpr std::uint64_t alias_limit=192ull<<20;
         if (native_memory_bridge.retained_bytes()>alias_limit) {
             close();
+            charge(2);
             // Aliased reads use the first source-grid sample, matching this
             // export. Fold dirty planes in order before dropping the overlay
             // epoch: an older retained alias could otherwise override newer

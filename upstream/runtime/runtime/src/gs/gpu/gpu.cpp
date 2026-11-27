@@ -3443,6 +3443,30 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     post::g_presented_async = false;
     const bool post_writes = async && post::mode() == 1;
     const bool post_blit = post::g_blit_pending && post_writes && present_view;
+    struct ChunkState { bool deferred_upload; std::uint64_t frame; unsigned submitted{}; };
+    ChunkState chunk_state{post_writes, trace_frame};
+    hw::SceneEncodeChunks chunks{&chunk_state, [](void *opaque, WGPUCommandEncoder &encoder) {
+        auto &state = *static_cast<ChunkState *>(opaque);
+        // An early encoder consumes the same complete ordered arena as the
+        // original final encoder. Upload it once on the active queue owner,
+        // never on the final post worker after a prefix has already run.
+        if (std::exchange(state.deferred_upload,false)) {
+            upload_data();
+            wt::write(g_queue,g_params,0,g_param_records.data(),g_param_records.size()*kParamStride);
+        }
+        const auto command = wgpuCommandEncoderFinish(encoder,nullptr);
+        require_live_device();
+        g_live_submissions.submit(command,"native-scene-chunk",state.frame,g_commands.size());
+        wgpuCommandBufferRelease(command);
+        wgpuCommandEncoderRelease(encoder);
+        ++state.submitted;
+        ++g_submits;
+        if (wt::g_on) ++wt::g_submits;
+        // Queue order preserves dependencies; the ordinary indexed-fence
+        // budget still applies to each physical submission.
+        g_live_submissions.admit("native-scene-chunk",state.frame);
+        encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    }};
     if (!post_blit) write_blit();  // first, as present() did before
     if (!post_writes) {
         const GifWork::Scope detail(GifWork::buffer);
@@ -3504,7 +3528,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     };
     for (const Command &c : g_commands) {
         if (card_work && hw::scene_before(command_index)) {  // the card's work that goes before this command (the order of the command stream)
-            pass = hw::scene_encode(enc, command_index, pass, g_group);  // may go on in this compute pass or end it
+            pass = hw::scene_encode(enc, command_index, pass, g_group, &chunks);
             current = kPipelines;
         }
         record_rgb24();
@@ -3538,7 +3562,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
                 hw::source_memory_written();
         }
     }
-    if (card_work) pass = hw::scene_encode(enc, ~0u, pass, g_group);
+    if (card_work) pass = hw::scene_encode(enc, ~0u, pass, g_group, &chunks);
 #ifdef AT1_NATIVE_MODEL_SHADOW
     if (card_work && g_picture.pc_scene && g_picture.frame && hw::model_motion_enabled()) {
         auto suffix=hw::take_scene_authored_suffix(g_picture.frame,g_picture.author_layout);
@@ -3571,6 +3595,9 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     }
     g_encoded_window_receipts = {};
     if (present_view) encode_picture(enc, present_view);
+    if (chunk_state.submitted && scene_audit_includes(frame_count()))
+        std::fprintf(stderr,"[at1-native-submit] frame=%llu physical_submits=%u\n",
+            static_cast<unsigned long long>(frame_count()),chunk_state.submitted+1);
     if (tail_encode_from != tail_trace::Clock::time_point{})
         tail_trace::event("host-encode",trace_frame,g_commands.size(),card_work,tail_encode_from,tail_trace::Clock::now());
     encoding.reset();
@@ -3590,10 +3617,10 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         j.data = g_data;
         j.params = g_params;
         fill_post_picture(j, present_view, present_frame);
-        j.writes = post_writes;
+        j.writes = chunk_state.deferred_upload;
         j.blit = post_blit;
         if (post_blit) std::memcpy(j.blit_words, post::g_blit, sizeof post::g_blit), post::g_blit_pending = false;
-        if (post_writes) {
+        if (chunk_state.deferred_upload) {
         if (wt::g_on) wt::g_bytes += (g_arena.size() + g_shapes.begin) * 4 - resident_skipped +
             g_param_records.size() * kParamStride;
         // the frame's words go with the job and the drawing thread goes on with the job's emptied ones from last time

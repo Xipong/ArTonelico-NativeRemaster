@@ -155,6 +155,11 @@ class GPUUploadBatchCPU(unittest.TestCase):
             with self.subTest(submit_thread=mode):
                 self.run_case('scene-post', mode)
 
+    def test_native_chunk_keeps_queue_order_and_uploads_shared_arena_once(self):
+        for mode in (0, 1, 2):
+            with self.subTest(submit_thread=mode):
+                self.run_case('scene-chunk', mode)
+
     def test_alias_clut_partial_image_copy_and_readback_order(self):
         for mode in (0, 1, 2):
             with self.subTest(submit_thread=mode):

@@ -86,6 +86,64 @@ void seal_expect(const hw::SceneTexture &image,unsigned expected) {
     for (unsigned y=0;y<image.height;++y) for (unsigned x=0;x<image.width;++x)
         need((actual[y*stride+x]&0xffffffu)==expected,"immutable source pixels changed");
 }
+void chunked_scene_order() {
+    constexpr unsigned draws=583;
+    const auto run=[&](bool split) {
+        hw::scene_reset();hw::scene_extent(pw,ph,width,height);
+        auto s=state(0,PSMCT24);
+        s.ctx[0].zbuf=0x01000180;
+        s.ctx[0].test=0x30000;
+        queue_state(s,make_sprite({0,0,width,height},red),0);
+        s.ctx[0].test=0x50000;
+        for(unsigned i=0;i<draws;++i) {
+            auto shape=make_sprite({double(i%32*2),double(i/32*2),2,2},0x200000u+i);
+            for(auto &vertex:shape) vertex.z=i+1;
+            queue_state(s,shape,i<64 ? 0 : 1);
+        }
+        queue_state(s,make_sprite({0,0,width,height},green),2); // late Z=0 must reject over the earlier cells
+        const auto output=seal_selected(210);
+        hw::scene_prepare(nullptr);
+        struct Progress { unsigned splits{},start{},last{}; } progress{0,render_passes,render_passes};
+        const auto finish=[](WGPUCommandEncoder encoder) {
+            const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
+            wgpuQueueSubmitForIndex(g_queue,1,&commands);
+            wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(encoder);
+        };
+        hw::SceneEncodeChunks chunks{&progress,[](void *data,WGPUCommandEncoder &encoder) {
+            auto &p=*static_cast<Progress *>(data);
+            const auto passes=render_passes-p.last;
+            need(passes>0 && passes<=128,"chunk exceeded the closed render-pass budget");
+            if(!p.splits) need(render_passes-p.start>64,"budget did not carry across scene_encode calls");
+            ++p.splits;p.last=render_passes;
+            const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
+            const auto fence=wgpuQueueSubmitForIndex(g_queue,1,&commands);
+            wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(encoder);
+            wgpuDevicePoll(g_device,true,&fence);
+            encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        }};
+        auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        if(split) {
+            need(!hw::scene_encode(encoder,0,nullptr,nullptr,&chunks) && !progress.splits && chunks.work,
+                 "first ordered slice lost its accumulated work");
+            need(!hw::scene_encode(encoder,1,nullptr,nullptr,&chunks) && progress.splits>=4,
+                 "583 native draws were not bounded");
+            need(!hw::scene_encode(encoder,~0u,nullptr,nullptr,&chunks),"split scene left a compute pass open");
+        } else {
+            need(!hw::scene_encode(encoder,~0u,nullptr,nullptr),"reference scene left a compute pass open");
+        }
+        finish(encoder);hw::scene_submitted();
+        if(split) need(render_passes-progress.last<=128,"final chunk exceeded the render-pass budget");
+        return seal_read(output);
+    };
+    const auto plain=run(false),chunked=run(true);
+    need(plain==chunked,"chunk boundaries changed native color/depth/order");
+    constexpr auto stride=(pw+63)&~63u;
+    for(unsigned i=0;i<draws;++i) {
+        const auto x=(i%32*2+1)*pw/width,y=(i/32*2+1)*ph/height;
+        need((chunked[y*stride+x]&0xffffffu)==(0x200000u+i),"chunked native draw pixel missing");
+    }
+    std::cout<<"PASS 583 ordered draws: shared chunk budget, bounded passes and exact color/depth\n";
+}
 int seal_run() {
     build_tables(); need(init(Mode::primary)&&g_scale==1,"headless initialization");
     need(g_pc_scene,"production headless scene initialization");
@@ -268,6 +326,7 @@ int seal_run() {
     }
     std::cout<<"PASS immutable native color: no source copy; partial-write fork, depth, resize, delayed capture; 120 clears / "
              <<warm_allocations<<" color allocations; queued sources, refused destination, allocation refusal and ordered CT24 import\n";
+    chunked_scene_order();
     return 0;
 }
 }

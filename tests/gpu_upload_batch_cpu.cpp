@@ -69,7 +69,7 @@ std::vector<SceneOp> scene_ops;
 std::size_t scene_cursor = 0;
 unsigned scene_at = 0;
 bool observe_scene_palettes = false;
-bool scene_prepared = false, scene_closed = false;
+bool scene_prepared = false, scene_closed = false, force_scene_chunk = false;
 int scene_draws = 0;
 struct Picture { ps2::native_video::Rect rect; std::uint32_t width, height; };
 std::vector<Picture> pictures;
@@ -1193,7 +1193,7 @@ void repeat_pending_work() {
           word(g_blit_params, 7) == ps2::native_video::presentation_options(look, g_render_percent != 0),
           "live target/host look did not invalidate the identical-blit certificate");
 }
-void scene_post() {
+void scene_post(bool chunk = false) {
     g_pc_scene = true;
     constexpr auto before_pixel = 0x32547698u, after_pixel = 0x76543210u;
     const auto image = state(PSMCT32, 128, 1, 0, 0, 1, 1);
@@ -1212,15 +1212,21 @@ void scene_post() {
     flush_batch();
     feed(image, {0x10, 0x32, 0x54, 0x76});
     flush_all();
+    const auto staged_before = arena_upload_bytes;
+    const auto staging_bytes = (g_arena.size() + g_shapes.begin) * sizeof(std::uint32_t);
+    check(staging_bytes > 0, "mix must stage the shared arena");
     const auto owner = std::this_thread::get_id();
     const bool posting = post::enabled();
+    force_scene_chunk = chunk;
     finish_hook = [=] {
-        check((std::this_thread::get_id() != owner) == posting, "mixed scene used the wrong submit owner");
-        check(scene_closed == posting, "native scene recording lifetime crossed handoff");
+        const bool worker = posting && (!chunk || submits != 0);
+        check((std::this_thread::get_id() != owner) == worker, "mixed scene used the wrong submit owner");
+        check(scene_closed == worker, "native scene recording lifetime crossed handoff");
     };
     submit(); post::drain();
-    check(scene_closed && scene_draws == 1 && uploads == 2 && submits == 1,
+    check(scene_closed && scene_draws == 1 && uploads == 2 && submits == (chunk ? 2 : 1),
           "mixed source work was lost or replayed");
+    check(arena_upload_bytes == staged_before + staging_bytes, "mixed submit staged the shared arena twice");
     check(executed == std::vector<Pipeline>{kUpload,kSceneDraw,kUpload} &&
           read_pixel(PSMCT32,128,1,0,0) == after_pixel,
           "mixed source submission order or final bytes changed");
@@ -1331,7 +1337,8 @@ void export_dirty_surfaces(WGPUCommandEncoder enc) {
     fake::check(!enc->compute_open, "native memory export was encoded inside a transfer pass");
 }
 void source_memory_written() {}
-WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t after, WGPUComputePassEncoder pass, WGPUBindGroup) {
+WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t after, WGPUComputePassEncoder pass,
+                                   WGPUBindGroup, SceneEncodeChunks *chunks) {
     fake::check(fake::scene_prepared, "native scene work encoded before preparation");
     if (scene_before(after) && pass) {
         wgpuComputePassEncoderEnd(pass);
@@ -1351,6 +1358,10 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t after,
                 fake::scene_palettes.push_back(std::move(raw));
             }
         });
+        if (fake::force_scene_chunk) {
+            fake::check(chunks && chunks->split && !pass, "no closed native prefix boundary");
+            chunks->split(chunks->context,enc);
+        }
     }
     return pass;
 }
@@ -1545,6 +1556,7 @@ int main(int argc, char **argv) {
         else if (test == "submission-pressure") fake::submission_pressure();
         else if (test == "repeat-pending-work") fake::repeat_pending_work();
         else if (test == "scene-post") fake::scene_post();
+        else if (test == "scene-chunk") fake::scene_post(true);
         else if (test == "live-trace") {
             fake::finish_hook = [] { std::this_thread::sleep_for(std::chrono::milliseconds(4)); };
             fake::feed(fake::state(ps2::gs::PSMCT32, 128, 1, 0, 0, 1, 1), fake::bytes(4, 1));
