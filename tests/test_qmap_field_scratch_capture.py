@@ -141,6 +141,14 @@ int main() {
                 assert(at1_qmap_atlas::reject_visibility(s.cpu,true,reg)==(s.cpu.r[reg].d[0]==0));
         };
         assert(decision()==Decision::visible);
+        // Nearly full valid bank, pending texture/CLUT, negative EE budget:
+        // these belong to the unchanged writer, not the aperture.
+        put(s.display,s.bank+510*16);put(s.display+48,511u);
+        put(s.table,0xffffffffu);put(s.table+304,std::uint16_t(0));put(s.table+306,std::uint16_t(1));
+        s.cpu.budget=-100;
+        assert(decision()==Decision::visible);
+        put(s.display,s.bank+64);put(s.display+48,s.qwc);
+        s.cpu.budget=100000;
         const auto invalid=[&]<class T>(unsigned addr,T bad) {
             const auto old=atlas_dma::word<T>(g_ram+addr);
             put(addr,bad);fallback();put(addr,old);

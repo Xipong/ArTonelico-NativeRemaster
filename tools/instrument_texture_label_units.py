@@ -245,28 +245,15 @@ FLUSH_INSERTION = ('    at1::native_packets::discard_pending();\n'
                    '    ps2::at1_qmap_atlas::discard_pending();\n')
 QMAP_DMA_ARM = '    ps2::at1_qmap_atlas::arm(c.r[16].w[0], c.r[6].w[0]);\n'
 QMAP_DMA_RETURNS = (0x1069cc, 0x106a90, 0x106bf0)
-QMAP_EMPTY_FRONTIERS = (0x106a4c, 0x106bac)
-
-def qmap_empty_call(pc):
-    return f'    ps2::at1_qmap_atlas::finish_empty(c, 0x{pc:08X}u, ps2::g_options.widescreen);\n'
-
 def qmap_dma_call(return_pc):
     return f'    {{ c.r[31].sd[0] = static_cast<std::int32_t>(0x{return_pc:08X}u); set32(c.r[5], ld32((c.r[14].w[0])));'
 
-def inverse_flush(source, *, private_side_probe=False):
-    source = source.removeprefix(FLUSH_PREFIX).replace(FLUSH_INSERTION, '').replace(QMAP_DMA_ARM, '')
-    for pc in QMAP_EMPTY_FRONTIERS:
-        call = qmap_empty_call(pc)
-        seam = f'L_{pc:08X}:\n' + call
-        if private_side_probe:
-            if source.count(call)!=1 or source.count(seam)!=1:
-                raise ValueError('Qmap empty-flush inverse seam drift')
-            source = source.replace(seam, f'L_{pc:08X}:\n', 1)
-        elif call in source:
-            raise ValueError('private Qmap empty-flush hook in production writer')
-    return source
+def inverse_flush(source):
+    if 'at1_qmap_atlas::finish_empty' in source:
+        raise ValueError('retired private Qmap empty-flush hook in production writer')
+    return source.removeprefix(FLUSH_PREFIX).replace(FLUSH_INSERTION, '').replace(QMAP_DMA_ARM, '')
 
-def instrument_flush(source, *, private_side_probe=False):
+def instrument_flush(source):
     begin,end='L_0010694C:\n','L_00106A0C:\n'
     if source.count(begin)!=1 or source.count(end)!=1 or FLUSH_INSERTION in source:
         raise ValueError('caption flush owner missing/already instrumented')
@@ -291,15 +278,6 @@ def instrument_flush(source, *, private_side_probe=False):
         if source.count(seam)!=1:
             raise ValueError('Qmap scratch DMA call drift')
         source=source.replace(seam,QMAP_DMA_ARM+seam,1)
-    # A production wide quad emits real bytes; zero-count tails have no
-    # separate geometry to publish. Preserve the historical zero-prefix
-    # route only in the independent retail transport fixture.
-    if private_side_probe:
-        for pc in QMAP_EMPTY_FRONTIERS:
-            label=f'L_{pc:08X}:\n'
-            if source.count(label)!=1:
-                raise ValueError('Qmap empty-flush frontier drift')
-            source=source.replace(label,label+qmap_empty_call(pc),1)
     return FLUSH_PREFIX+source
 
 def instrument(folder, output, elf, binding, binding_path=PROFILE):

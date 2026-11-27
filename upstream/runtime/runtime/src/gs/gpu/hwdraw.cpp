@@ -16,6 +16,7 @@
 #include "../gs.hpp"
 #include "at1_scene_geometry_cut.hpp"
 #include "at1_scene_epoch.hpp"
+#include "at1_scene_visibility.hpp"
 #ifdef AT1_SCENE_GEOMETRY_DIAG
 #include "../scene_geometry_diag.hpp"
 #endif
@@ -1849,7 +1850,7 @@ bool scene_disjoint_effect(const std::uint32_t *s, const std::uint32_t *r, bool 
 // Native projection is applied only to owned PC vertices. Original GS
 // coordinates, packet bytes, raster scissors and framebuffer pitch stay intact.
 float scene_project_x(float x) {
-    return SC.widescreen ? 0.75f*x + 0.125f*SC.logical_w : x;
+    return SC.widescreen ? at1_scene_visibility::project_x(x,float(SC.logical_w)) : x;
 }
 std::uint32_t scene_projected_edge(float edge, std::uint32_t size, std::uint32_t logical) {
     const double sample = std::ceil(double(edge)*size/logical - 0.5);

@@ -236,7 +236,7 @@ Result draw(const Quad &pos, bool use_original=false, unsigned bank_index=0, uns
             }
         }
         check(c.pc==0x100000 && c.r[29].w[0]==sp, "actual continuation chain completed");
-    } else if (yield) check((c.pc & kUnwind) && c.r[29].w[0]!=sp,"original AOT can suspend after staged refusal");
+    } else if (yield) check((c.pc & kUnwind) && c.r[29].w[0]!=sp,"clip can suspend before projection");
     else check(c.pc==0x100000 && c.r[29].w[0]==sp,"original list emitter did not return");
     const unsigned final_bank=ld32(display+4), end=ld32(display);
     const unsigned packet_start=rotate ? final_bank : start, size=end-packet_start;
@@ -385,7 +385,11 @@ int main(int argc,char **argv) {
     check(draw(crossing,false,1,0,0,1,floor_slot+1).size==wide.size,"same path on second bank and foreign texture ID");
     for (const auto &p : {quad(-150,150),quad(-700,700,350),quad(-700,700,0,1),quad(-700,700,0,-1024)})
         same(draw(p,true),draw(p));
-    same(draw(crossing,true,0,0,0,1,floor_slot,true),draw(crossing,false,0,0,0,1,floor_slot,true));
+    const auto suspended_crossing=draw(crossing,false,0,0,0,1,floor_slot,true);
+    check((suspended_crossing.end.pc & ~kUnwind)==0x157aa8 && !suspended_crossing.size &&
+          suspended_crossing.preempts==1 && suspended_crossing.preempt_debt<0 &&
+          !suspended_crossing.preempt_touched_packet,
+          "accepted crossing fan suspends at its sole projection continuation");
     same(draw(crossing,true,0,0,0,1,floor_slot,false,true),draw(crossing,false,0,0,0,1,floor_slot,false,true));
 
     Quad grows{vec(-400,-40,1024,1),vec(100,-40,1024,1),vec(100,40,1024,1),vec(-560,40,1024,1)};
@@ -393,18 +397,23 @@ int main(int argc,char **argv) {
     check(original_grows.count==4 && draw(grows).count==5,"growth of original fan under side clipping");
     const auto low=[&](bool stock,bool drift=false) { return draw(grows,stock,0,0,0,1,floor_slot,false,false,1.f,true,drift); };
     const auto low_stock=low(true), low_wide=low(false);
-    check(low_stock.resume_pc==low_wide.resume_pc && low_stock.count==4 && low_wide.count==5,
-          "low-budget widened fan uses the same original suspension and remaining continuation");
-    check(low_stock.end.budget-low_wide.end.budget==45, "only the original projection/emission of the fifth vertex costs EE cycles");
     const auto normal_wide=draw(grows);
-    check(low_wide.scratch==normal_wide.scratch && low_wide.qwc==normal_wide.qwc,
-          "resumed fan matches the normal widened producer including ST and Z");
-    same(low(true,true),low(false,true));
+    check(low_stock.count==4 && low_wide.count==5 &&
+          low_wide.resume_pc==0x157aa8 && low_wide.preempts==1 &&
+          !low_wide.preempt_touched_packet,
+          "low-budget crossing fan commits once before projection, not after a second stock clip");
+    check(low_wide.scratch==normal_wide.scratch && low_wide.qwc==normal_wide.qwc &&
+          low_wide.charged_cycles==normal_wide.charged_cycles,
+          "resumed fan matches the normal widened producer and its actual EE charge");
+    const auto drifted=low(false,true);
+    check(drifted.scratch==normal_wide.scratch && drifted.qwc==normal_wide.qwc &&
+          drifted.charged_cycles==normal_wide.charged_cycles,
+          "already accepted clip operands survive source-list edits during projection suspension");
     const auto refill=[&](bool stock) { return draw(grows,stock,0,0,0,1,floor_slot,false,false,1.f,true,false,true); };
     const auto refill_stock=refill(true), refill_wide=refill(false);
     check(refill_stock.count==4 && refill_wide.scratch==normal_wide.scratch &&
-          refill_stock.end.budget-refill_wide.end.budget==45,
-          "an in-place normal refill also keeps stock clip timing and emits the same wide fan");
+          refill_wide.charged_cycles==normal_wide.charged_cycles,
+          "an in-place refill preserves the same wide clip, packet and cycle charge");
     // Two independent quad/material inputs, each with an admitting stock
     // fan. Cross the real writer bank limit; do not synthesize a rollover.
     const auto viola_list=ld32(0x887bf0+13*352+12);
@@ -422,10 +431,11 @@ int main(int argc,char **argv) {
         check(stock.count==4 && repaired.count==4 && roomy.count==4 &&
               extents(stock)!=extents(repaired) && extents(repaired)==extents(roomy),
               "same-size fan keeps both wide fringes after original rollover");
+        const auto same_bank_roomy_budget=bank_limited(p,false,arm,slot,kind);
         const auto old=8192*arm, next=8192*(arm^1u), prefix=16*2*arm;
         check(repaired.flushed_qwc==500+2*arm && repaired.flushed_qwc==stock.flushed_qwc &&
               repaired.flush_steps==stock.flush_steps && repaired.final_bank==stock.final_bank &&
-              repaired.qwc==stock.qwc && repaired.end.budget==stock.end.budget &&
+              repaired.qwc==stock.qwc && repaired.charged_cycles==same_bank_roomy_budget.charged_cycles &&
               !std::memcmp(stock.scratch.data()+old,repaired.scratch.data()+old,8192) &&
               !std::memcmp(repaired.scratch.data()+next,roomy.scratch.data()+prefix,repaired.size),
               "original bank transfer, accounting, EE time, and wide packet bytes");
@@ -479,14 +489,13 @@ int main(int argc,char **argv) {
     for (unsigned unresolved : {1u,2u}) {
         const auto stock=pending(crossing,true,unresolved), wide=pending(crossing,false,unresolved);
         check(stock.material_calls==1 && wide.material_calls==1 && stock.count==4 && wide.count==4 &&
-              wide.qwc==stock.qwc && wide.end.budget==stock.end.budget &&
+              wide.qwc==stock.qwc &&
               extents(stock)!=extents(wide) && wide.scratch==resolved.scratch,
               "unresolved material preserves original call and equal-count footprint, while widening the fan");
         const auto grow_stock=pending(grows,true,unresolved), grow_wide=pending(grows,false,unresolved);
         const auto grow_resolved=pending(grows,false,0);
         check(grow_stock.count==4 && grow_wide.count==5 && grow_wide.material_calls==1 &&
-              grow_wide.scratch==grow_resolved.scratch &&
-              grow_stock.end.budget-grow_wide.end.budget==45,
+              grow_wide.scratch==grow_resolved.scratch,
               "pending texture or palette retains a growing wide fan through the original material call");
     }
     const auto reserved=100000-classic.end.budget-141+1;
@@ -496,8 +505,8 @@ int main(int argc,char **argv) {
         };
         const auto stock=bounded(true), repaired=bounded(false);
         check(stock.count==4 && repaired.scratch==wide.scratch && stock.qwc==repaired.qwc &&
-              stock.end.budget==repaired.end.budget && !repaired.flush_steps,
-              "entry or downstream budget limit changes positions/ST, not original cycle accounting");
+              repaired.charged_cycles==wide.charged_cycles && !repaired.flush_steps,
+              "entry or downstream budget limit cannot change the accepted clip or its actual charge");
     }
     // Both source battle lists must keep their two fringes when the bank,
     // scheduler or live material changes between consecutive invocations.

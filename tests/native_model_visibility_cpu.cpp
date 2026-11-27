@@ -371,6 +371,21 @@ int main(int argc,char**argv) { try {
             check(decision(c),"native model fringe refused");
         }
     }
+    // The original axis-loop witness still authenticates the real bounds;
+    // stale return values alone do not own admission on the unsorted path.
+    setup(-80,96);auto stale=projected();
+    check(stale.r[2].d[0]==1 && decision(stale),"native fringe");
+    stale.r[2].d[0]=0;
+    check(decision(stale),"native fringe with stock acceptance");
+    setup(-230,96);stale=projected();
+    check(stale.r[2].d[0]==1 && !decision(stale),"native outside");
+    stale.r[2].d[0]=0;
+    check(!decision(stale),"native outside with stale stock acceptance");
+    // A failed source witness must not suppress a stock-accepted model.
+    stale.r[13].d[0]=0;
+    check(decision(stale),"unknown source preserves original acceptance");
+    setup(80,96);stale=projected();
+    check(stale.r[2].d[0]==0 && decision(stale),"original acceptance preserved");
     for (float x : {80.f,-80.f}) {
         for (const auto xy : std::array<std::array<float,2>,2>{{{x,-48.f-1274.f/16.f},{x,448.f+1274.f/16.f}}}) {
             setup(xy[0],xy[1]);auto c=projected();

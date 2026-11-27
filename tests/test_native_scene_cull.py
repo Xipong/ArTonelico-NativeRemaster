@@ -27,6 +27,21 @@ int main() {
     static_assert(!visibility::horizontal(origin-1800,origin-1707));
     static_assert(visibility::horizontal(right+1706,right+1800));
     static_assert(!visibility::horizontal(right+1707,right+1800));
+    constexpr auto y0=visibility::source_origin_y16;
+    constexpr visibility::Bounds core{origin,origin+32,y0,y0+32};
+    constexpr visibility::Bounds fringe{origin-3000,origin-2800,y0,y0+32};
+    constexpr visibility::Bounds outside{origin-3600,origin-3200,y0,y0+32};
+    constexpr visibility::Bounds inverted{origin+1,origin,y0,y0+32};
+    static_assert(core.visible() && core.early_decision()==visibility::Decision::visible);
+    static_assert(!fringe.visible() && fringe.early_decision()==visibility::Decision::visible);
+    static_assert(outside.early_decision()==visibility::Decision::outside);
+    static_assert(inverted.early_decision()==visibility::Decision::unavailable);
+    for (bool source_reject:{false,true}) {
+        assert(!visibility::reject(core.early_decision(),source_reject));
+        assert(!visibility::reject(fringe.early_decision(),source_reject));
+        assert(visibility::reject(outside.early_decision(),source_reject));
+        assert(visibility::reject(inverted.early_decision(),source_reject)==source_reject);
+    }
     std::int32_t charged = 123;
     const auto cap = cull::clip_replay_cycle_limit;
     for (std::int32_t initial : {-7,0,1,29,30,31,1000}) {
@@ -50,6 +65,22 @@ int main() {
     assert(!cull::overlaps(project(300), project(200)));
     assert(cull::x64(project(0)) == 80 * 64);
     assert(cull::x64(project(640)) == 560 * 64);
+
+    // Compare the actual renderer transform and the integer pre-writer
+    // transform at every source subpixel. No separate Qmap projection.
+    namespace aperture=ps2::at1_scene_visibility;
+    for (int x=0;x<=65535;++x) {
+        const float local=float(x-aperture::source_origin_x16)/16.f;
+        assert(aperture::project_x(local,float(aperture::logical_width)) ==
+               float(cull::x64(x))/64.f);
+    }
+    constexpr int x0=aperture::source_origin_x16, y0=aperture::source_origin_y16;
+    static_assert(!aperture::Bounds(x0-1800,x0-1707,y0,y0+16).visible());
+    static_assert(aperture::Bounds(x0-1800,x0-1706,y0,y0+16).visible());
+    static_assert(aperture::Bounds(x0+10240+1706,x0+10240+1800,y0,y0+16).visible());
+    static_assert(!aperture::Bounds(x0+10240+1707,x0+10240+1800,y0,y0+16).visible());
+    static_assert(!aperture::Bounds(x0-16,x0,y0-16,y0).visible());
+    static_assert(!aperture::Bounds(x0-16,x0,y0+448*16,y0+448*16+16).visible());
 
     constexpr auto y = cull::source_origin_y16;
     constexpr auto height = cull::logical_height * 16;

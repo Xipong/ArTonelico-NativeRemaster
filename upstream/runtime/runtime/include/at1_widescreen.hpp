@@ -36,10 +36,9 @@ using at1_scene_visibility::subpixels;
 using at1_scene_visibility::source_origin_x16;
 using at1_scene_visibility::source_origin_y16;
 using at1_scene_visibility::x64;
-inline constexpr int side_apron = 64;
-// At 16:9, 10% of drawable width is 8/45 of drawable height.
-inline constexpr int vertical_apron_numerator = logical_height * 8;
-inline constexpr int vertical_apron_denominator = 45;
+using at1_scene_visibility::side_apron;
+using at1_scene_visibility::vertical_apron_numerator;
+using at1_scene_visibility::vertical_apron_denominator;
 // Private clip replay is pure on its bounded stage/CPU copy. Keep its
 // work limit separate from the real scheduler budget. On adoption the full
 // original charge (including any debt) is restored to the live Cpu.
@@ -53,22 +52,17 @@ inline constexpr bool charged_clip_budget(std::int32_t actual, std::int32_t rema
     return true;
 }
 inline constexpr bool overlaps(std::int32_t left_x16, std::int32_t right_x16) noexcept {
-    return right_x16 >= left_x16 && x64(right_x16) > -side_apron * subpixels &&
-           x64(left_x16) < (logical_width + side_apron) * subpixels;
+    return at1_scene_visibility::horizontal_apron(left_x16,right_x16);
 }
 inline constexpr bool overlaps(std::int32_t left_x16, std::int32_t right_x16,
                                std::int32_t top_y16, std::int32_t bottom_y16) noexcept {
-    constexpr auto apron_y16 = vertical_apron_numerator * 16;
-    const auto top = (std::int64_t{top_y16} - source_origin_y16) * vertical_apron_denominator;
-    const auto bottom = (std::int64_t{bottom_y16} - source_origin_y16) * vertical_apron_denominator;
-    return overlaps(left_x16, right_x16) && bottom_y16 >= top_y16 && bottom > -apron_y16 &&
-           top < logical_height * 16 * vertical_apron_denominator + apron_y16;
+    return at1_scene_visibility::overlaps_apron(left_x16,right_x16,top_y16,bottom_y16);
 }
 // Mix two symmetric unit side normals. Their difference is the camera's
 // horizontal component; only it shrinks. Normalize afterwards for epsilon
 // tests in the original clipper. 480 is the width of 4:3 within 640 at 16:9.
 inline constexpr double side_mix =
-    (1.0 - (0.75 * logical_width) / (logical_width + 2 * side_apron)) / 2;
+    (1.0 - (double(at1_scene_visibility::horizontal_scale) * logical_width) / (logical_width + 2 * side_apron)) / 2;
 inline std::array<double, 3> widened_normal(const std::array<double, 3> &side,
                                             const std::array<double, 3> &opposite) noexcept {
     std::array<double, 3> result{};
@@ -139,9 +133,8 @@ public:
     bool enabled() const noexcept { return enabled_; }
     bool native_ui_active() const noexcept { return compose_ui(); }
     bool try_scene_side_clip(Cpu &, bool (*replay)(Cpu &, SceneClipStage &) noexcept) noexcept;
-    void finish_scene_side_clip(Cpu &) noexcept;
-    // 157394 has already projected the four original vertices. Only its
-    // decorative-list aperture rejection may proceed to the unchanged GIF writer.
+    // Resolve both outcomes of the authenticated decorative-list aperture
+    // before the unchanged GIF writer. Unavailable proof preserves stock.
     bool native_decor_quad_visible(const Cpu &) noexcept;
     Reg128 native_backdrop_tag(const Cpu &, Reg128) noexcept;
     std::uint64_t observation_3d_hits() const noexcept { return hits_3d_; }
@@ -160,8 +153,8 @@ public:
     // No guest projection, W/Y tests, material or packet data are rewritten.
     bool native_sprite_visible(const Cpu &, std::uint32_t continuation) noexcept;
 
-    // The model manager has a separate eight-corner viewport test. Inspect its
-    // completed bounds after the original return; keep r2 and all source data.
+    // Resolve the unsorted model manager's completed eight-corner bounds
+    // using the shared early aperture; retain r2 and all source data.
     bool native_model_visible(const Cpu &, std::uint32_t continuation) noexcept;
 
     // Transient admission for the retail sorted draw list. The high bit of a

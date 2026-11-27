@@ -238,6 +238,7 @@ jobs:
             --suite test_native_system_menu.py --suite test_native_item_effects.py \
             --suite test_native_slice_pipeline.py --suite test_resource_archive_hook_count.py \
             --suite test_native_decor_quad.py --suite test_native_scene_side_clip.py \
+            --suite test_native_model_visibility.py --suite test_native_actor_visibility.py \
             --suite test_new_game_readback_source.py --suite test_qmap_atlas_transport.py \
             --suite test_native_help_layout.py \
             --suite test_native_fog_callbacks.py \
