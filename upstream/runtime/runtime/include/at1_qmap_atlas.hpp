@@ -2,6 +2,7 @@
 
 #include "at1_qmap_material.hpp"
 #include "at1_atlas_dma.hpp"
+#include "at1_scene_epoch.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/fpu.hpp"
 #include "at1_native_fog.hpp"
@@ -323,11 +324,11 @@ inline std::optional<Capture> capture(const Cpu &c,bool wide16x9) noexcept {
 // Never retire a real quad merely because optional side metadata could be
 // staged. The later GIF queue and painter may decline that metadata for a
 // different effective material, target, pipeline or boundary. Such a refusal
-// cannot reconstruct the omitted source packet. The installed side consumer
-// flag is retained as proof that the PC wide-scene renderer is available;
-// this route does not submit private side metadata.
+// cannot reconstruct the omitted source packet. Native scene capability is
+// published by its renderer, independently of the private transport probe.
+// This route does not submit private side metadata.
 inline bool route_side(const Cpu &cpu,bool wide16x9) noexcept {
-    return atlas_dma::side_consumer && !g_watch_on &&
+    return gs::authored_scene::wide_geometry_owner.load(std::memory_order_acquire) && !g_watch_on &&
            field_side::geometry(cpu,wide16x9).has_value();
 }
 

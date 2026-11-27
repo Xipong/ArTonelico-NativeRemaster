@@ -104,11 +104,17 @@ int main() {
         }
 
         sides::discard();
+        gs::authored_scene::wide_geometry_owner.store(false);
         atlas_dma::side_consumer=nullptr;
         assert(!at1_qmap_atlas::route_side(s.cpu,true));
         assert(sides::pending.count==0);
         // A renderer may accept the transport callback but decline its later
         // draw. Ready material must still enter the ordinary source writer.
+        atlas_dma::side_consumer=[](const gs::State &,std::span<const atlas_dma::SideQuad>){};
+        assert(!at1_qmap_atlas::route_side(s.cpu,true)); // private sink cannot grant scene authority
+        gs::authored_scene::wide_geometry_owner.store(true);
+        atlas_dma::side_consumer=nullptr;
+        assert(at1_qmap_atlas::route_side(s.cpu,true)); // primary scene owns visibility without a private sink
         atlas_dma::side_consumer=[](const gs::State &,std::span<const atlas_dma::SideQuad>){};
         atlas_dma::side_only_publisher=[](std::uint64_t,std::span<const atlas_dma::SideQuad>){return false;};
         const auto before_route=s.cpu;

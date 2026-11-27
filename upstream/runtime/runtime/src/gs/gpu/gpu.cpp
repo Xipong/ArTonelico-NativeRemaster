@@ -6375,7 +6375,8 @@ private:
 };
 
 static void draw_atlas_cell_u(const State &, const Vertex *, int, atlas_dma::Cell);
-static void draw_qmap_apron(const State &, std::span<const atlas_dma::SideQuad>);
+// Kept only for the independently invoked offscreen legacy-side comparison.
+[[maybe_unused]] static void draw_qmap_apron(const State &, std::span<const atlas_dma::SideQuad>);
 
 static bool prepare_rgb24_band_pipelines(bool startup) {
     auto &painter=g_ordered_rgb24.painter;
@@ -6404,6 +6405,7 @@ static bool prepare_rgb24_band_pipelines(bool startup) {
 bool init(Mode m, const SurfaceTarget *target) {
     atlas_dma::consumer = nullptr;
     atlas_dma::side_consumer = nullptr;
+    authored_scene::wide_geometry_owner.store(false,std::memory_order_release);
     if (m == Mode::off) return false;
     g_dense_classic = {};
     g_dense_classic_pool.reset(); // new renderer/device lifetime, not a DAR change
@@ -6808,7 +6810,9 @@ bool init(Mode m, const SurfaceTarget *target) {
     g_current_mode = m;
     if (m == Mode::primary) {
         atlas_dma::consumer = draw_atlas_cell_u;
-        if (g_pc_scene) atlas_dma::side_consumer = draw_qmap_apron;
+        // Production geometry uses the ordinary source writer and scene_batch.
+        // Never install the former private side painter as a second owner.
+        authored_scene::wide_geometry_owner.store(g_pc_scene,std::memory_order_release);
     }
     startup.completed = true;
     return true;

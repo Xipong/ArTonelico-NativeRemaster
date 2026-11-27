@@ -1209,7 +1209,7 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     if (!gpu::init(gpu::Mode::primary, target ? &surface_target : nullptr))
         throw std::runtime_error("native GPU initialization failed; no alternate renderer is installed");
     at1::native_ui::install(submit_native_ui, at1_system_menu::rasterize_pc_glyph);
-    atlas_dma::side_only_publisher = gif::publish_side_only;
+    // Private side publication is exercised by explicit QA probes only.
     at1::battle_numbers::submitter.store(submit_battle_numbers,std::memory_order_release);
     at1::hud_packets::frame_provider.store(+[]()->std::uint64_t {
         const auto frame=frame_count();return frame==UINT64_MAX?0:frame+1;

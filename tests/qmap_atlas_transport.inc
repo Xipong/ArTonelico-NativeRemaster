@@ -235,6 +235,7 @@ int main(int argc,char **argv){try{
  // resident/pending textures and CLUT, RAM/scratch packets and live half-texel
  // UVs, including a legitimate charge surplus.
  static unsigned private_calls=0;
+ gs::authored_scene::wide_geometry_owner.store(true);
  atlas_dma::side_consumer=[](const gs::State &,std::span<const atlas_dma::SideQuad>){++private_calls;};
  atlas_dma::side_only_publisher=[](std::uint64_t,std::span<const atlas_dma::SideQuad>){return false;};
  for(unsigned mode=0;mode<3;++mode)for(bool left:{false,true})for(unsigned bank_index:{0u,1u})
@@ -321,7 +322,7 @@ int main(int argc,char **argv){try{
     gs::g_state.rgbaq=0x69;
     auto a=source_quad(1);writer_metadata_probe(a,15,0);
     check(atlas_dma::sides::pending.count==1 && !ld32(display+48));
-    auto b=source_quad(2);emulate_palette_upload=true;writer(b,15,0);emulate_palette_upload=false;
+    auto b=source_quad(2);emulate_palette_upload=true;writer_metadata_probe(b,15,0);emulate_palette_upload=false;
     check(ld32(display+48)==11 && !atlas_dma::sides::pending.count);
     at1_qmap_atlas::arm(display,11);
     flush();
