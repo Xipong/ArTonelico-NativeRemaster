@@ -39,18 +39,6 @@ using at1_scene_visibility::x64;
 using at1_scene_visibility::side_apron;
 using at1_scene_visibility::vertical_apron_numerator;
 using at1_scene_visibility::vertical_apron_denominator;
-// Private clip replay is pure on its bounded stage/CPU copy. Keep its
-// work limit separate from the real scheduler budget. On adoption the full
-// original charge (including any debt) is restored to the live Cpu.
-inline constexpr std::int32_t clip_replay_cycle_limit = 16384;
-inline constexpr bool charged_clip_budget(std::int32_t actual, std::int32_t remaining,
-                                           std::int32_t &charged) noexcept {
-    if (remaining < 0 || remaining >= clip_replay_cycle_limit) return false;
-    const auto debt = std::int64_t(actual) - (clip_replay_cycle_limit - remaining);
-    if (debt < INT32_MIN) return false;
-    charged = static_cast<std::int32_t>(debt);
-    return true;
-}
 inline constexpr bool overlaps(std::int32_t left_x16, std::int32_t right_x16) noexcept {
     return at1_scene_visibility::horizontal_apron(left_x16,right_x16);
 }
@@ -95,31 +83,6 @@ struct FramePresentation {
     std::uint64_t ui_vertices{}, movie_draws{}, scene_observations{};
 };
 
-// Private memory for a bounded replay of the authenticated original clip loop.
-// The adopted result goes to the producer's ordinary position/ST workspace;
-// camera planes, constants and the GIF writer are never patched in guest RAM.
-class SceneClipStage {
-public:
-    static constexpr unsigned capacity = 10;
-    std::uint32_t ld32(std::uint32_t address) noexcept;
-    std::uint64_t ld64(std::uint32_t address) noexcept;
-    void ld128(std::uint32_t address, Reg128 &out) noexcept;
-    void st32(std::uint32_t address, std::uint32_t value) noexcept;
-    void st64(std::uint32_t address, std::uint64_t value) noexcept;
-    void st128(std::uint32_t address, const Reg128 &value) noexcept;
-    bool mark_culled() noexcept { culled_=true; return true; }
-
-private:
-    friend class Patch;
-    template<class T> void read(std::uint32_t address, T &value) noexcept;
-    template<class T> void write(std::uint32_t address, const T &value) noexcept;
-    std::array<std::uint8_t, 1024> workspace_; // [emit SP - 176, emit SP + 848)
-    std::array<Reg128, 8> planes_; // original origins, then normals
-    std::uint32_t base_, origin_;
-    bool valid_ = true;
-    bool culled_ = false;
-};
-
 class Patch {
 public:
     enum class Q38Step { Begin, Item, W, Gate, Exit, End };
@@ -132,7 +95,9 @@ public:
     bool bind_encounter_cold_boot(std::span<const std::uint8_t> elf, std::string &error);
     bool enabled() const noexcept { return enabled_; }
     bool native_ui_active() const noexcept { return compose_ui(); }
-    bool try_scene_side_clip(Cpu &, bool (*replay)(Cpu &, SceneClipStage &) noexcept) noexcept;
+    // Aperture choice only. The native cutter owns both ordinary and wide
+    // geometry, including its real-budget continuation; there is no replay.
+    std::uint32_t scene_clip_aperture(const Cpu &) noexcept;
     // Resolve both outcomes of the authenticated decorative-list aperture
     // before the unchanged GIF writer. Unavailable proof preserves stock.
     bool native_decor_quad_visible(const Cpu &) noexcept;
@@ -152,20 +117,6 @@ public:
     // Unknown/incomplete source projections retain the stock decision.
     // No guest projection, W/Y tests, material or packet data are rewritten.
     bool native_sprite_visible(const Cpu &, std::uint32_t continuation) noexcept;
-
-    // Resolve the unsorted model manager's completed eight-corner bounds
-    // using the shared early aperture; retain r2 and all source data.
-    bool native_model_visible(const Cpu &, std::uint32_t continuation) noexcept;
-
-    // Transient admission for the retail sorted draw list. The high bit of a
-    // temporary sort entry identifies a native-only draw even after a yield.
-    static constexpr std::uint32_t sorted_model_tag = 1u << 31;
-    void begin_sorted_models(const Cpu &) noexcept;
-    void observe_sorted_model(const Cpu &) noexcept;
-    void seal_sorted_models(const Cpu &) noexcept;
-    struct SortedAdmission { bool reject; std::uint32_t native_depth; };
-    SortedAdmission sorted_model_admission(const Cpu &) const noexcept;
-    bool draw_sorted_model(const Cpu &) noexcept;
 
     // EE owner ONLY, once around the packets belonging to one host frame.
     // No active frame => all NEW composition hooks are inert. IDs are positive
@@ -283,19 +234,6 @@ private:
     const at1_encounter_gauge::PreparedSprite *encounter_type0_source(const Cpu &) const noexcept;
     bool prepared_encounter_xyz(std::uint32_t stack,std::uint32_t sprite,
                                 std::uint64_t &xyz) const noexcept;
-    struct SortedModel {
-        std::uint32_t object{}, depth{};
-        at1_scene_visibility::Decision aperture{at1_scene_visibility::Decision::unavailable};
-        bool source_rejected{};
-    };
-    struct SortedModels {
-        const Cpu *cpu{};
-        std::uint32_t stack{}, list{}, count{}, entries{};
-        bool source_depths{};
-    };
-    bool owns_sorted_models(const Cpu &) const noexcept;
-    SortedModels sorted_models_{};
-    std::array<SortedModel,4096> sorted_candidates_{};
     struct EndpointPair { std::uint32_t first{}, second{}; unsigned count{}; };
     std::array<EndpointPair,9> shop_endpoints_{};
     std::uint32_t shop_owner_{},shop_recording_{},shop_rows_{};

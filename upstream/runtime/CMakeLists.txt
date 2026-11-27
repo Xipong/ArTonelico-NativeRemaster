@@ -199,10 +199,10 @@ if(PS2_GENERATED AND NOT EXISTS "${PS2_WGPU_DIR}/lib/libwgpu_native.a")
     message(FATAL_ERROR "The native player requires wgpu-native; software rendering is retired")
 endif()
 if(EXISTS "${PS2_WGPU_DIR}/lib/libwgpu_native.a")
-    set(PS2_GS_WGSL "${CMAKE_BINARY_DIR}/gs_wgsl.cpp")
-    add_custom_command(OUTPUT "${PS2_GS_WGSL}"
-        COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/gs.wgsl -DOUT=${PS2_GS_WGSL} -DNAME=kGsShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
-        DEPENDS runtime/src/gs/gpu/gs.wgsl cmake/embed.cmake)
+    set(PS2_SOURCE_MEMORY_WGSL "${CMAKE_BINARY_DIR}/source_memory_wgsl.cpp")
+    add_custom_command(OUTPUT "${PS2_SOURCE_MEMORY_WGSL}"
+        COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/source_memory.wgsl -DOUT=${PS2_SOURCE_MEMORY_WGSL} -DNAME=kSourceMemoryShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
+        DEPENDS runtime/src/gs/gpu/source_memory.wgsl cmake/embed.cmake)
     set(PS2_BLIT_WGSL "${CMAKE_BINARY_DIR}/blit_wgsl.cpp")
     add_custom_command(OUTPUT "${PS2_BLIT_WGSL}"
         COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/blit.wgsl -DOUT=${PS2_BLIT_WGSL} -DNAME=kBlitShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
@@ -219,7 +219,7 @@ if(EXISTS "${PS2_WGPU_DIR}/lib/libwgpu_native.a")
         DEPENDS runtime/src/gs/gpu/hwdraw.wgsl cmake/embed.cmake)
     list(APPEND PS2_HW_SOURCES "${PS2_HW_WGSL}" engine/wgpu_scene_playback.cpp engine/motion_presenter.cpp)
     if(NOT PS2_PREBUILT)
-        target_sources(ps2runtime PRIVATE engine/wgpu_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp engine/scene_renderer.cpp engine/wgpu_effect.cpp runtime/src/gs/gpu/authored_painter.cpp runtime/src/gs/gpu/at1_hd_textures.cpp runtime/src/gs/gpu/gpu.cpp runtime/src/gs/gpu/tiles.cpp "${PS2_GS_WGSL}" "${PS2_BLIT_WGSL}" "${PS2_WINDOW_UI_WGSL}" ${PS2_HW_SOURCES})
+        target_sources(ps2runtime PRIVATE engine/wgpu_scene.cpp engine/material_pipeline.cpp engine/texture_resource_manager.cpp engine/scene_renderer.cpp engine/wgpu_effect.cpp runtime/src/gs/gpu/authored_painter.cpp runtime/src/gs/gpu/at1_hd_textures.cpp runtime/src/gs/gpu/gpu.cpp "${PS2_SOURCE_MEMORY_WGSL}" "${PS2_BLIT_WGSL}" "${PS2_WINDOW_UI_WGSL}" ${PS2_HW_SOURCES})
     endif()
     target_compile_definitions(ps2runtime ${PS2_API} PS2_GPU)
     if(NOT PS2_PREBUILT)

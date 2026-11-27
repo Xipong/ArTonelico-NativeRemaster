@@ -260,7 +260,7 @@ SLICE_NATIVE_SOURCES = native_mirrors(
     'at1_hse_source_calls.hpp', 'at1_hse_owner_hooks.hpp', 'at1_hse_source_adapter.hpp',
     'at1_hse_owner_observation.hpp', 'at1_hse_provisional_ranges.hpp', 'at1_hse_dma_hooks.hpp',
     'at1_model_resource.hpp', 'at1_model_sha256.hpp', 'at1_model_resource_hooks.hpp',
-    'at1_model_visibility.hpp', 'at1_model_visibility_sources.hpp', 'at1_scene_provenance.hpp',
+    'at1_scene_provenance.hpp',
 )
 
 SLICE_RECEIPTS = {'resource': 'at1-resource-instrumentation.json', 'audio': 'at1-audio-instrumentation.json'}
@@ -340,7 +340,7 @@ def native_profile_sources() -> dict:
         **NAME_NATIVE_SOURCES, **HD_NATIVE_SOURCES, **TEXTURE_LABEL_NATIVE_SOURCES,
         **BATTLE_NATIVE_SOURCES, **GAME_DATA_NATIVE_SOURCES, **SLICE_NATIVE_SOURCES,
         **native_mirrors('at1_fmv_subtitles.hpp', 'at1_save_phase_art.hpp'),
-        **native_mirrors('at1_widescreen.cpp', 'at1_widescreen.hpp'),
+        **native_mirrors('at1_widescreen.cpp', 'at1_widescreen.hpp', 'at1_scene_lists.hpp'),
         **{'native/' + name: 'runtime/include/' + name for name in HOST_SUPPORT_HEADERS},
         'native/at1_player_settings.hpp': 'host/at1_player_settings.hpp',
     }
@@ -430,7 +430,7 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
         if not fragment.is_file() or any(p.is_symlink() for p in (fragment, *fragment.parents)):
             raise ValueError('canonical native HD sampling source missing or symlink')
         code = fragment.read_bytes().strip()
-        shader = runtime / 'runtime/src/gs/gpu/gs.wgsl'
+        shader = runtime / 'runtime/src/gs/gpu/hwdraw.wgsl'
         if not code or not shader.is_file() or shader.is_symlink() or shader.read_bytes().count(code) != 1:
             raise ValueError('canonical native HD sampling/runtime shader mismatch')
         if 'runtime/src/gs/gpu/at1_hd_textures.cpp' not in cmake_source:

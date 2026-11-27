@@ -1,0 +1,363 @@
+#pragma once
+// Native texture resources. Packed source memory is an import ABI; no material
+// or fragment shader needs its addressing, CLUT or lifetime rules.
+#include <webgpu/webgpu.h>
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <stdexcept>
+#include <unordered_map>
+#include <span>
+#include "native_texture_overlay.hpp"
+
+namespace ps2::gs::gpu::hw {
+namespace texture_import {
+inline std::uint64_t epoch=1;
+inline void invalidate() { if(!++epoch) ++epoch; }
+}
+
+struct DecodedTexture {
+    WGPUBuffer pixels{},levels{},source{},palette{};
+    std::uint64_t bytes{},used{};
+    std::uint32_t width{},height{},level_count{};
+    ~DecodedTexture() {
+        if(pixels)wgpuBufferRelease(pixels);
+        if(levels)wgpuBufferRelease(levels);
+        if(source)wgpuBufferRelease(source);
+        if(palette)wgpuBufferRelease(palette);
+    }
+};
+
+class TextureDecoder {
+    struct Key {
+        std::array<std::uint32_t,25> words{};
+        bool operator==(const Key &)const=default;
+    };
+    struct Hash {
+        std::size_t operator()(const Key &key)const {
+            std::uint64_t h=1469598103934665603ull;
+            for(auto word:key.words) {h^=word;h*=1099511628211ull;}
+            return static_cast<std::size_t>(h);
+        }
+    };
+    WGPUDevice device_{};
+    WGPUBuffer memory_{},tables_{},clut_{};
+    WGPUBindGroupLayout layout_{};
+    WGPUPipelineLayout pipeline_layout_{};
+    WGPUComputePipeline pipeline_{},palette_pipeline_{},finish_pipeline_{};
+    NativeTextureOverlay overlay_;
+    std::uint32_t samples_=1;
+    std::uint64_t epoch_{},clock_{},bytes_{};
+    std::unordered_map<Key,std::shared_ptr<DecodedTexture>,Hash> cache_;
+    static constexpr std::uint64_t budget_=96ull<<20;
+
+    static WGPUStringView text(const char *value) { return {value,std::strlen(value)}; }
+    WGPUBuffer buffer(std::uint64_t bytes,WGPUBufferUsage usage,const void *initial=nullptr) {
+        auto desc=WGPU_BUFFER_DESCRIPTOR_INIT;
+        desc.label=text("native decoded texture");
+        desc.size=bytes;desc.usage=usage;desc.mappedAtCreation=initial!=nullptr;
+        auto value=wgpuDeviceCreateBuffer(device_,&desc);
+        if(!value)throw std::runtime_error("Cannot allocate native decoded texture");
+        if(initial) {
+            auto dst=wgpuBufferGetMappedRange(value,0,bytes);
+            if(!dst) {wgpuBufferRelease(value);throw std::runtime_error("Cannot initialize native texture descriptor");}
+            std::memcpy(dst,initial,bytes);wgpuBufferUnmap(value);
+        }
+        return value;
+    }
+public:
+    TextureDecoder()=default;
+    TextureDecoder(const TextureDecoder &)=delete;
+    TextureDecoder &operator=(const TextureDecoder &)=delete;
+    ~TextureDecoder() {reset();}
+    void reset() {
+        cache_.clear();bytes_=0;epoch_=0;
+        overlay_.reset();
+        if(pipeline_)wgpuComputePipelineRelease(pipeline_);
+        if(palette_pipeline_)wgpuComputePipelineRelease(palette_pipeline_);
+        if(finish_pipeline_)wgpuComputePipelineRelease(finish_pipeline_);
+        if(pipeline_layout_)wgpuPipelineLayoutRelease(pipeline_layout_);
+        if(layout_)wgpuBindGroupLayoutRelease(layout_);
+        pipeline_={};palette_pipeline_={};finish_pipeline_={};pipeline_layout_={};layout_={};device_={};
+    }
+    bool init(WGPUDevice device,WGPUBuffer memory,WGPUBuffer tables,WGPUBuffer clut,std::uint32_t scale,
+              std::span<const std::uint32_t> source_tables) {
+        if(device_==device && pipeline_) {
+            const auto samples=std::max(1u,scale*scale);
+            if(memory_!=memory || tables_!=tables || clut_!=clut || samples_!=samples) {
+                cache_.clear();bytes_=0;epoch_=0;
+            }
+            memory_=memory;tables_=tables;clut_=clut;samples_=samples;return true;
+        }
+        reset();device_=device;memory_=memory;tables_=tables;clut_=clut;samples_=std::max(1u,scale*scale);
+        if(!overlay_.init(device,source_tables))return false;
+        std::array<WGPUBindGroupLayoutEntry,7> entries{};
+        for(unsigned i=0;i<entries.size();++i) {
+            entries[i]=WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;entries[i].binding=i;
+            entries[i].visibility=WGPUShaderStage_Compute;
+            entries[i].buffer.type=(i==4 || i==6)?WGPUBufferBindingType_Storage:WGPUBufferBindingType_ReadOnlyStorage;
+        }
+        auto ld=WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+        ld.entries=entries.data();ld.entryCount=entries.size();layout_=wgpuDeviceCreateBindGroupLayout(device_,&ld);
+        auto pd=WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pd.bindGroupLayoutCount=1;pd.bindGroupLayouts=&layout_;
+        pipeline_layout_=wgpuDeviceCreatePipelineLayout(device_,&pd);
+        auto source=WGPU_SHADER_SOURCE_WGSL_INIT;source.code=text(shader());
+        auto md=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;md.nextInChain=&source.chain;
+        auto module=wgpuDeviceCreateShaderModule(device_,&md);
+        if(!module)return false;
+        auto cd=WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+        cd.label=text("native texture import");cd.layout=pipeline_layout_;
+        cd.compute.module=module;cd.compute.entryPoint=text("import_source_texels");
+        pipeline_=wgpuDeviceCreateComputePipeline(device_,&cd);
+        cd.compute.entryPoint=text("import_source_palette");palette_pipeline_=wgpuDeviceCreateComputePipeline(device_,&cd);
+        cd.compute.entryPoint=text("finish_native_texture");finish_pipeline_=wgpuDeviceCreateComputePipeline(device_,&cd);
+        wgpuShaderModuleRelease(module);
+        return pipeline_ && palette_pipeline_ && finish_pipeline_;
+    }
+    // The ordered renderer calls this outside a pass. Returned buffers are
+    // immutable until their last native draw has completed; WGPU command refs
+    // retain them even when a later source-memory generation evicts the cache.
+    std::shared_ptr<DecodedTexture> decode(WGPUCommandEncoder enc,const std::uint32_t *setup,std::uint64_t epoch,
+                                         std::span<const native_memory::NativePlane> native_sources={}) {
+        if(!pipeline_ || !setup)throw std::runtime_error("Native texture importer is not initialized");
+        if(epoch_!=epoch) {cache_.clear();bytes_=0;epoch_=epoch;}
+        Key key;unsigned next=0;
+        key.words[next++]=(setup[0]&32768u)|(setup[7]&0x0f000000u);
+        for(unsigned i=12;i<=22;++i)key.words[next++]=setup[i];
+        key.words[next++]=setup[41]&128u;
+        key.words[next++]=(setup[41]&128u)?setup[44]:0;
+        for(unsigned i=52;i<60;++i)key.words[next++]=setup[i];
+        key.words[next++]=samples_;
+        std::uint64_t version=1469598103934665603ull;
+        for(const auto &plane:native_sources) {version^=plane.revision;version*=1099511628211ull;}
+        key.words[next++]=std::uint32_t(version);key.words[next++]=std::uint32_t(version>>32u);
+        if(auto found=cache_.find(key);found!=cache_.end()) {found->second->used=++clock_;return found->second;}
+        std::array<std::uint32_t,64> state{};std::copy_n(setup,60,state.data());state[60]=samples_;
+        const auto mip=state[52];
+        state[61]=mip?std::min(7u,1u+((mip>>1)&7u)):1u;
+        const auto dimension=[&](unsigned exponent,unsigned mode,std::uint32_t region) {
+            auto size=1u<<std::min(exponent,11u);
+            if(mode>=2u) {
+                const auto lo=region&1023u,hi=(region>>16)&1023u;
+                size=std::max(size,(mode==3u?(lo|hi):std::max(lo,hi))+1u);
+            }
+            return size;
+        };
+        const auto width=dimension(state[15]&255u,(state[7]>>24)&3u,state[18]);
+        const auto height=dimension(state[15]>>8,(state[7]>>26)&3u,state[19]);
+        std::array<std::uint32_t,32> levels{};
+        std::uint32_t words=0;
+        for(unsigned level=0;level<8;++level) {
+            if(level>=state[61]) {std::copy_n(levels.data(),4,levels.data()+level*4);continue;}
+            const auto divisor=1u<<level;
+            const auto w=std::max(1u,(width+divisor-1u)>>level),h=std::max(1u,(height+divisor-1u)>>level);
+            levels[level*4]=words;levels[level*4+1]=w;levels[level*4+2]=h;levels[level*4+3]=level;
+            words+=w*h;
+        }
+        const std::uint64_t pixels_bytes=std::uint64_t(words)*4;
+        const std::uint64_t bytes=pixels_bytes+1024;
+        while(!cache_.empty() && bytes_+bytes>budget_) {
+            auto victim=std::min_element(cache_.begin(),cache_.end(),[](const auto&a,const auto&b){return a.second->used<b.second->used;});
+            bytes_-=victim->second->bytes;cache_.erase(victim);
+        }
+        auto value=std::make_shared<DecodedTexture>();value->bytes=bytes;value->used=++clock_;
+        value->width=width;value->height=height;value->level_count=state[61];
+        value->source=buffer(sizeof(state),WGPUBufferUsage_Storage,state.data());
+        value->levels=buffer(sizeof(levels),WGPUBufferUsage_Storage,levels.data());
+        value->pixels=buffer(pixels_bytes,WGPUBufferUsage_Storage|WGPUBufferUsage_CopySrc);
+        value->palette=buffer(1024,WGPUBufferUsage_Storage);
+        const std::array<WGPUBuffer,7> buffers{memory_,tables_,clut_,value->source,value->pixels,value->levels,value->palette};
+        std::array<WGPUBindGroupEntry,7> entries{};
+        for(unsigned i=0;i<entries.size();++i) {entries[i]=WGPU_BIND_GROUP_ENTRY_INIT;entries[i].binding=i;entries[i].buffer=buffers[i];entries[i].size=WGPU_WHOLE_SIZE;}
+        auto gd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;gd.layout=layout_;gd.entries=entries.data();gd.entryCount=entries.size();
+        auto group=wgpuDeviceCreateBindGroup(device_,&gd);
+        if(!group)throw std::runtime_error("Cannot bind native texture import");
+        auto pass=wgpuCommandEncoderBeginComputePass(enc,nullptr);
+        wgpuComputePassEncoderSetPipeline(pass,pipeline_);wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
+        wgpuComputePassEncoderDispatchWorkgroups(pass,(width+7u)/8u,(height+7u)/8u,state[61]);
+        if(setup[41]&128u) {
+            wgpuComputePassEncoderSetPipeline(pass,palette_pipeline_);
+            wgpuComputePassEncoderDispatchWorkgroups(pass,4,1,1);
+        }
+        wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);
+        for(const auto &plane:native_sources) {
+            overlay_.overlay(enc,value->source,value->levels,value->pixels,plane,width,height,state[61]);
+            if(setup[41]&128u) overlay_.overlay_palette(enc,value->source,value->palette,plane);
+        }
+        pass=wgpuCommandEncoderBeginComputePass(enc,nullptr);
+        wgpuComputePassEncoderSetPipeline(pass,finish_pipeline_);wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
+        wgpuComputePassEncoderDispatchWorkgroups(pass,(width+7u)/8u,(height+7u)/8u,state[61]);
+        wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);wgpuBindGroupRelease(group);
+        bytes_+=bytes;cache_.emplace(key,value);return value;
+    }
+    static const char *shader() {return R"AT1_TEX(
+// Resource import only: source addressing and palette expansion terminate here.
+@group(0) @binding(0) var<storage,read> vram:array<u32>;
+@group(0) @binding(1) var<storage,read> tables:array<u32>;
+@group(0) @binding(2) var<storage,read> clut:array<u32>;
+@group(0) @binding(3) var<storage,read> setups:array<u32>;
+@group(0) @binding(4) var<storage,read_write> pixels:array<u32>;
+@group(0) @binding(5) var<storage,read> levels:array<vec4<u32>>;
+@group(0) @binding(6) var<storage,read_write> palette:array<u32>;
+const CLUT_ENTRIES:u32=512u;
+const F_AEM:u32=32768u;
+struct Fmt {
+    base: u32,
+    per_row: u32,
+    table: u32,
+    bits: u32,
+    mask: u32,
+}
+struct Loc {
+    word: u32,
+    shift: u32,
+    mask: u32,
+}
+struct Tex {
+    tf: Fmt,
+    tpsm: u32,
+    cpsm: u32,
+    csa: u32,
+    cbase: u32,  // first palette entry of this texture: 512 per slot, plus 16 per palette offset for 4-bit textures
+    direct_cbp: u32,
+    ta0: u32,
+    ta1: u32,
+    aem: bool,
+}
+struct Axis {
+    lo: u32,    // x: position inside the page (column); y: the table row, already shifted by the page width
+    page: u32,  // x: byte offset of the page column; y: the memory base plus the byte offset of the page row
+}
+fn load_tex(b: u32) -> Tex {
+    var t: Tex;
+    t.tf = Fmt(setups[b + 25u], setups[b + 26u], setups[b + 27u], setups[b + 28u], setups[b + 29u]);
+    t.tpsm = setups[b + 14u];
+    t.cpsm = setups[b + 16u];
+    t.csa = setups[b + 17u];
+    t.cbase = setups[b + 22u] * CLUT_ENTRIES;
+    t.direct_cbp = select(0xffffffffu, setups[b + 44u], (setups[b + 41u] & 128u) != 0u);
+    if (t.tpsm == 0x14u || t.tpsm == 0x24u || t.tpsm == 0x2Cu) {
+        t.cbase += (t.csa & 15u) * 16u;
+    }
+    t.ta0 = setups[b + 20u] & 0xFFu;
+    t.ta1 = (setups[b + 20u] >> 8u) & 0xFFu;
+    t.aem = (setups[b] & F_AEM) != 0u;
+    return t;
+}
+fn axis_x(t: Tex, x: u32) -> Axis {
+    let pws = t.tf.bits & 15u;
+    return Axis(x & ((1u << pws) - 1u), (x >> pws) * 8192u);
+}
+fn axis_y(t: Tex, y: u32) -> Axis {
+    let pws = t.tf.bits & 15u;
+    let phs = (t.tf.bits >> 4u) & 15u;
+    return Axis((y & ((1u << phs) - 1u)) << pws, t.tf.base + (y >> phs) * t.tf.per_row * 8192u);
+}
+fn raw_sub_location(t: Tex, ax: Axis, ay: Axis) -> vec2<u32> {
+    let f = t.tf;
+    let n = tables[f.table + ay.lo + ax.lo];
+    let nbit = (f.bits >> 10u) & 1u;
+    let a = ax.page + ay.page + (n >> nbit);
+    let shift = (f.bits >> 11u) + (a & ((f.bits >> 8u) & 3u)) * 8u + (n & nbit) * 4u;
+    return vec2<u32>(((a & 0x3FFFFFu) >> 2u) * max(1u, setups[60u]), shift);
+}
+fn raw_sub_load(t: Tex, addr: vec2<u32>, sub: u32) -> u32 {
+    return (vram[addr.x + sub] >> addr.y) & t.tf.mask;
+}
+fn raw_sub_axes(t: Tex, ax: Axis, ay: Axis, sub: u32) -> u32 {
+    return raw_sub_load(t,raw_sub_location(t,ax,ay),sub);
+}
+fn raw_axes(t: Tex, ax: Axis, ay: Axis) -> u32 {
+    return raw_sub_axes(t, ax, ay, 0u);
+}
+fn source_palette(t: Tex, raw: u32) -> u32 {
+    var x = raw & 7u;
+    var y = (raw & 15u) >> 3u;
+    if (t.tpsm == 0x13u || t.tpsm == 0x1bu) {
+        let k = raw & 255u;
+        let j = (k & ~0x18u) | ((k & 8u) << 1u) | ((k & 16u) >> 1u);
+        x = j & 15u;
+        y = j >> 4u;
+    }
+    let a = (t.direct_cbp * 256u + tables[y * 64u + x]) & 0x3fffffu;
+    return vram[(a >> 2u) * max(1u, setups[60u])];
+}
+fn expand16(c: u32, t: Tex) -> u32 {
+    let r = (c & 0x1Fu) << 3u;
+    let g = ((c >> 5u) & 0x1Fu) << 3u;
+    let b = ((c >> 10u) & 0x1Fu) << 3u;
+    var a = t.ta0;
+    if ((c & 0x8000u) != 0u) {
+        a = t.ta1;
+    } else if (t.aem && (c & 0x7FFFu) == 0u) {
+        a = 0u;
+    }
+    return r | (g << 8u) | (b << 16u) | (a << 24u);
+}
+fn convert(t: Tex, raw: u32) -> u32 {
+    if (t.direct_cbp != 0xffffffffu) { return palette[raw&255u]; }
+    switch t.tpsm {
+        case 0x00u, 0x30u {
+            return raw;
+        }
+        case 0x01u, 0x31u {
+            var a = t.ta0;
+            if (t.aem && (raw & 0xFFFFFFu) == 0u) {
+                a = 0u;
+            }
+            return (raw & 0xFFFFFFu) | (a << 24u);
+        }
+        case 0x02u, 0x0Au, 0x32u, 0x3Au {
+            return expand16(raw, t);
+        }
+        case 0x13u, 0x1Bu {
+            let e = clut[t.cbase + (raw & 255u)];
+            if (t.cpsm == 0u || t.cpsm == 1u) {
+                return e;
+            }
+            return expand16(e, t);
+        }
+        case 0x14u, 0x24u, 0x2Cu {
+            let e = clut[t.cbase + (raw & 15u)];
+            if (t.cpsm == 0u || t.cpsm == 1u) {
+                return e;
+            }
+            return expand16(e, t);
+        }
+        default {
+            return raw;
+        }
+    }
+}
+
+@compute @workgroup_size(8,8,1)
+fn import_source_texels(@builtin(global_invocation_id) p:vec3<u32>) {
+    if(p.z>=setups[61u]) {return;}
+    let l=levels[p.z];
+    if(p.x>=l.y || p.y>=l.z) {return;}
+    var texture=load_tex(0u);
+    if(p.z!=0u) {
+        let level=setups[52u+p.z];
+        texture.tf.base=(level&0x3fffu)*256u;
+        texture.tf.per_row=max(1u,(((level>>14u)&63u)*64u)>>(texture.tf.bits&15u));
+    }
+    pixels[l.x+p.y*l.y+p.x]=raw_axes(texture,axis_x(texture,p.x),axis_y(texture,p.y));
+}
+@compute @workgroup_size(64)
+fn import_source_palette(@builtin(global_invocation_id) p:vec3<u32>) {
+    if(p.x>=256u) {return;}
+    palette[p.x]=source_palette(load_tex(0u),p.x);
+}
+@compute @workgroup_size(8,8,1)
+fn finish_native_texture(@builtin(global_invocation_id) p:vec3<u32>) {
+    if(p.z>=setups[61u]) {return;}
+    let l=levels[p.z];
+    if(p.x>=l.y || p.y>=l.z) {return;}
+    let at=l.x+p.y*l.y+p.x;
+    pixels[at]=convert(load_tex(0u),pixels[at]);
+}
+)AT1_TEX";}
+};
+}

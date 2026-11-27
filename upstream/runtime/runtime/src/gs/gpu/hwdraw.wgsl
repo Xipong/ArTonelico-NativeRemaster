@@ -1,7 +1,7 @@
 // Native PC raster: continuous geometry and exact source texture semantics.
 // Depth, alpha tests, blend factors and color masks follow the ordered scene
-// commands. Texture inputs are canonical VRAM, authenticated RGBA8 assets,
-// or an owned framebuffer snapshot for proven identity feedback.
+// commands. Texture inputs are decoded native images, authenticated DDS
+// assets, or explicit immutable views of rendered native attachments.
 
 struct VIn {
     @location(0) pos: vec2<f32>,
@@ -23,24 +23,24 @@ struct VOut {
 
 @group(0) @binding(0) var<storage, read> setups: array<u32>;
 @group(0) @binding(1) var<storage, read> scene_arena: array<u32>;
-@group(0) @binding(2) var<uniform> view: vec4<f32>;  // logical width/height, physical height, canonical VRAM sample stride
-@group(0) @binding(3) var<storage, read> vram: array<u32>;  // read-only GS texture inputs
-@group(0) @binding(4) var<storage, read> tables: array<u32>;  // the swizzle tables of gs.wgsl
-@group(0) @binding(5) var<storage, read> clut: array<u32>;  // the palettes, 512 entries per slot
-@group(0) @binding(6) var src_tex: texture_2d<f32>;  // source feedback, retained bank, or native CT16
-@group(0) @binding(7) var dst_tex: texture_2d<f32>;  // independent ordered RGBA destination snapshot
+@group(0) @binding(2) var<uniform> view: vec4<f32>;  // logical width/height, physical height, source image sample count
+@group(0) @binding(3) var<storage, read> texture_pixels: array<u32>; // immutable decoded native RGBA
+@group(0) @binding(4) var<storage, read> texture_levels: array<vec4u>; // offset,width,height,source level
+@group(0) @binding(6) var src_tex: texture_2d<f32>;  // independent native source image or frozen source snapshot
+@group(0) @binding(7) var dst_tex: texture_2d<f32>;  // immutable destination at this primitive's ordered frontier
+@group(0) @binding(8) var dst_depth: texture_2d<u32>; // exact integer Z at the same frontier
 
 override ALPHA_ONLY: bool = false;  // the draw that writes only the alpha channel (raw alpha), for shapes that blend with their alpha as the factor
 override PABE_PASS: u32 = 0u; // 0 unchanged, 1 alpha bit7 set, 2 clear
 override PC_SCENE_RGBA8: bool = false; // on this pipeline binding 1 is the current submit arena
-override BMODE: u32 = 0u;  // 0 fixed function, 1 rounding offset, 2/3 floor/ceil(Cs * C), 4 exact GS source-over, 5 general exact material
+override BMODE: u32 = 0u;  // 0 fixed function, 1 rounding offset, 2/3 products, 4 source-over, 5 native integer composition
 override BFAC: u32 = 0u;  // the chip's factor C: 0 the shape's alpha, 1 FIX (setup word 9); both count 0x80 as 1.0 and may be larger
 override BINV: bool = false;  // BMODE 1: the card's factor for the colour is one minus the blend factor
 override RND: f32 = 0.0;  // BMODE 1: the exact blend rounding offset, in channel levels
 override DEPTH_ONLY: bool = false;  // the second draw of a shape whose depth write depends on its alpha test: depth only, discards what failed
 override STORAGE_DEPTH: bool = false; // ordered read-only depth for authoritative sprite lists
 
-const STRIDE: u32 = 48u;
+const STRIDE: u32 = 60u;
 const F_TME: u32 = 2u;
 const F_FGE: u32 = 4u;
 const F_FST: u32 = 16u;
@@ -55,7 +55,7 @@ const F_DATE: u32 = 128u;
 const F_DATM: u32 = 256u;
 const F_PABE: u32 = 1024u;
 const F_COLCLAMP: u32 = 2048u;
-const CLUT_ENTRIES: u32 = 512u;
+const F_DTHE: u32 = 65536u;
 const OWNED_IMAGE_LATTICE: u32 = 2048u; // setup[41], matches kOwnedImageLattice
 // The host opts in per primitive, not per GS setup (which sprites can share).
 const MATERIAL_AF: u32 = 0x80000000u;
@@ -122,90 +122,16 @@ fn unpack(c: u32) -> vec4<f32> {
 }
 
 
-// ---- Reading a texel straight from graphics memory (the rules of gs.wgsl: addr, convert, expand16). Everything about a texture sits in the
-// setup: the format words of the texture at [25..29] (base, pages per row, table, bits, mask), PSM [14], palette format [16], palette offset
-// [17], alpha values [20], palette slot [22].
-struct Fmt {
-    base: u32,
-    per_row: u32,
-    table: u32,
-    bits: u32,
-    mask: u32,
-}
-
-struct Loc {
-    word: u32,
-    shift: u32,
-    mask: u32,
-}
-
+// Packed source formats are decoded once by the resource importer. Only
+// direct native attachment reads need TEXA expansion here.
 struct Tex {
-    tf: Fmt,
     tpsm: u32,
-    cpsm: u32,
-    csa: u32,
-    cbase: u32,  // first palette entry of this texture: 512 per slot, plus 16 per palette offset for 4-bit textures
-    direct_cbp: u32,
     ta0: u32,
     ta1: u32,
     aem: bool,
 }
-
 fn load_tex(b: u32) -> Tex {
-    var t: Tex;
-    t.tf = Fmt(setups[b + 25u], setups[b + 26u], setups[b + 27u], setups[b + 28u], setups[b + 29u]);
-    t.tpsm = setups[b + 14u];
-    t.cpsm = setups[b + 16u];
-    t.csa = setups[b + 17u];
-    t.cbase = setups[b + 22u] * CLUT_ENTRIES;
-    t.direct_cbp = select(0xffffffffu, setups[b + 44u], (setups[b + 41u] & 128u) != 0u);
-    if (t.tpsm == 0x14u || t.tpsm == 0x24u || t.tpsm == 0x2Cu) {
-        t.cbase += (t.csa & 15u) * 16u;
-    }
-    t.ta0 = setups[b + 20u] & 0xFFu;
-    t.ta1 = (setups[b + 20u] >> 8u) & 0xFFu;
-    t.aem = (setups[b] & F_AEM) != 0u;
-    return t;
-}
-
-// The chip's address of a texel is a sum of three parts: the page of the x part, the page of the y part, and the position inside the page from a
-// table (gs.wgsl, addr()). The two page parts and the table row depend on x or y alone, so a bilinear sample works them out twice, not four times.
-struct Axis {
-    lo: u32,    // x: position inside the page (column); y: the table row, already shifted by the page width
-    page: u32,  // x: byte offset of the page column; y: the memory base plus the byte offset of the page row
-}
-
-fn axis_x(t: Tex, x: u32) -> Axis {
-    let pws = t.tf.bits & 15u;
-    return Axis(x & ((1u << pws) - 1u), (x >> pws) * 8192u);
-}
-
-fn axis_y(t: Tex, y: u32) -> Axis {
-    let pws = t.tf.bits & 15u;
-    let phs = (t.tf.bits >> 4u) & 15u;
-    return Axis((y & ((1u << phs) - 1u)) << pws, t.tf.base + (y >> phs) * t.tf.per_row * 8192u);
-}
-
-// Word base and packed-lane shift are shared by all subsamples of a guest texel.
-fn raw_sub_location(t: Tex, ax: Axis, ay: Axis) -> vec2<u32> {
-    let f = t.tf;
-    let n = tables[f.table + ay.lo + ax.lo];
-    let nbit = (f.bits >> 10u) & 1u;
-    let a = ax.page + ay.page + (n >> nbit);
-    let shift = (f.bits >> 11u) + (a & ((f.bits >> 8u) & 3u)) * 8u + (n & nbit) * 4u;
-    return vec2<u32>(((a & 0x3FFFFFu) >> 2u) * max(1u, u32(view.w)), shift);
-}
-
-fn raw_sub_load(t: Tex, addr: vec2<u32>, sub: u32) -> u32 {
-    return (vram[addr.x + sub] >> addr.y) & t.tf.mask;
-}
-
-fn raw_sub_axes(t: Tex, ax: Axis, ay: Axis, sub: u32) -> u32 {
-    return raw_sub_load(t,raw_sub_location(t,ax,ay),sub);
-}
-
-fn raw_axes(t: Tex, ax: Axis, ay: Axis) -> u32 {
-    return raw_sub_axes(t, ax, ay, 0u);
+    return Tex(setups[b+14u],setups[b+20u]&255u,(setups[b+20u]>>8u)&255u,(setups[b]&F_AEM)!=0u);
 }
 
 // Identity feedback reads the same physical sample from the owned snapshot.
@@ -239,49 +165,6 @@ fn feedback_apron_gain(pos: vec2<f32>, b: u32) -> f32 {
     return 1.0 - loss * smoothstep(0.0, 1.0, u) * matte;
 }
 
-fn texel_axes(t: Tex, ax: Axis, ay: Axis) -> vec4<f32> {
-    return unpack(convert(t, raw_axes(t, ax, ay)));
-}
-
-// Native-only indexed draws have no GS palette load. Read their own live
-// CSM1 CT32 palette with the permutation of gs.wgsl::clut_read, sample zero.
-fn direct_palette(t: Tex, raw: u32) -> u32 {
-    var x = raw & 7u;
-    var y = (raw & 15u) >> 3u;
-    if (t.tpsm == 0x13u || t.tpsm == 0x1bu) {
-        let k = raw & 255u;
-        let j = (k & ~0x18u) | ((k & 8u) << 1u) | ((k & 16u) >> 1u);
-        x = j & 15u;
-        y = j >> 4u;
-    }
-    let a = (t.direct_cbp * 256u + tables[y * 64u + x]) & 0x3fffffu;
-    return vram[(a >> 2u) * max(1u, u32(view.w))];
-}
-
-// convert() for four raw texels at once: issue the four palette reads together.
-fn convert4(t: Tex, r: vec4<u32>) -> vec4<u32> {
-    if (t.direct_cbp != 0xffffffffu) {
-        return vec4<u32>(direct_palette(t, r.x), direct_palette(t, r.y), direct_palette(t, r.z), direct_palette(t, r.w));
-    }
-    switch t.tpsm {
-        case 0x13u, 0x1Bu, 0x14u, 0x24u, 0x2Cu {
-            var m = 255u;
-            if (t.tpsm == 0x14u || t.tpsm == 0x24u || t.tpsm == 0x2Cu) {
-                m = 15u;
-            }
-            let i = vec4<u32>(t.cbase) + (r & vec4<u32>(m));
-            var e = vec4<u32>(clut[i.x], clut[i.y], clut[i.z], clut[i.w]);
-            if (t.cpsm != 0u && t.cpsm != 1u) {
-                e = vec4<u32>(expand16(e.x, t), expand16(e.y, t), expand16(e.z, t), expand16(e.w, t));
-            }
-            return e;
-        }
-        default {
-            return vec4<u32>(convert(t, r.x), convert(t, r.y), convert(t, r.z), convert(t, r.w));
-        }
-    }
-}
-
 fn expand16(c: u32, t: Tex) -> u32 {
     let r = (c & 0x1Fu) << 3u;
     let g = ((c >> 5u) & 0x1Fu) << 3u;
@@ -296,7 +179,6 @@ fn expand16(c: u32, t: Tex) -> u32 {
 }
 
 fn convert(t: Tex, raw: u32) -> u32 {
-    if (t.direct_cbp != 0xffffffffu) { return direct_palette(t, raw); }
     switch t.tpsm {
         case 0x00u, 0x30u {
             return raw;
@@ -310,20 +192,6 @@ fn convert(t: Tex, raw: u32) -> u32 {
         }
         case 0x02u, 0x0Au, 0x32u, 0x3Au {
             return expand16(raw, t);
-        }
-        case 0x13u, 0x1Bu {
-            let e = clut[t.cbase + (raw & 255u)];
-            if (t.cpsm == 0u || t.cpsm == 1u) {
-                return e;
-            }
-            return expand16(e, t);
-        }
-        case 0x14u, 0x24u, 0x2Cu {
-            let e = clut[t.cbase + (raw & 15u)];
-            if (t.cpsm == 0u || t.cpsm == 1u) {
-                return e;
-            }
-            return expand16(e, t);
         }
         default {
             return raw;
@@ -340,9 +208,9 @@ struct Shaded {
     awrite: f32,
 }
 
-// Use the native HD sampler's address and filter rules on the same
-// packed 8-word descriptor. The host admits only its lossless RGBA8 format
-// and proves that all payload words belong to the current immutable arena.
+// Native DDS sampling owns RGBA8/BGRA8 and BC1/2/3 through one immutable
+// eight-word image descriptor. The host validates all payload ranges before
+// the image reaches this material stage.
 fn pc_hd_wrap(p: i32, scale: i32, size: i32, m: u32, mn: u32, mx: u32) -> i32 {
     switch m {
         case 0u { return ((p % (size * scale)) + size * scale) % (size * scale); }
@@ -374,7 +242,11 @@ fn pc_hd_rgb565(v: u32) -> vec3<u32> {
     return vec3<u32>((r << 3u) | (r >> 2u), (g << 2u) | (g >> 4u), (b << 3u) | (b >> 2u));
 }
 fn pc_hd_decode(base: u32, width: u32, fmt: u32, x: u32, y: u32) -> u32 {
-    if (fmt == 4u) { return scene_arena[base + y * width + x]; }
+    if (fmt == 4u || fmt == 5u) {
+        let pixel=scene_arena[base+y*width+x];
+        if(fmt==5u) { return (pixel&0xff00ff00u)|((pixel&255u)<<16u)|((pixel>>16u)&255u); }
+        return pixel;
+    }
     if (fmt < 1u || fmt > 3u) { return 0u; }
     let words = select(4u, 2u, fmt == 1u);
     let at = base + ((y / 4u) * ((width + 3u) / 4u) + x / 4u) * words;
@@ -531,59 +403,60 @@ fn pc_hd_material(b: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f
     return pc_round_sample(sum / f32(footprint.count));
 }
 
-fn pc_vram_linear(t: Tex, uv: vec2<f32>, size: vec2<i32>, mode: vec2<u32>, mn: vec2<u32>, mx: vec2<u32>) -> vec4<f32> {
-    let center = uv - vec2<f32>(0.5);
-    let a = vec2<i32>(floor(center));
-    let xa = axis_x(t, u32(wrap_coord(a.x, size.x, mode.x, mn.x, mx.x)));
-    let xb = axis_x(t, u32(wrap_coord(a.x + 1, size.x, mode.x, mn.x, mx.x)));
-    let ya = axis_y(t, u32(wrap_coord(a.y, size.y, mode.y, mn.y, mx.y)));
-    let yb = axis_y(t, u32(wrap_coord(a.y + 1, size.y, mode.y, mn.y, mx.y)));
-    let f = center - vec2<f32>(a);
-    let c = convert4(t, vec4<u32>(raw_axes(t, xa, ya), raw_axes(t, xb, ya), raw_axes(t, xa, yb), raw_axes(t, xb, yb)));
-    let top = mix(unpack(c.x), unpack(c.y), f.x);
-    let bottom = mix(unpack(c.z), unpack(c.w), f.x);
-    return mix(top, bottom, f.y);
+fn native_decoded_tap(level: u32, xy: vec2i) -> vec4f {
+    let desc=texture_levels[min(level,7u)];
+    let size=vec2i(max(desc.yz,vec2u(1u)));
+    let p=vec2u(clamp(xy,vec2i(0),size-vec2i(1)));
+    return unpack(texture_pixels[desc.x+p.y*desc.y+p.x]);
 }
-
-fn pc_effect_sample(t: Tex, uv: vec2<f32>, size: vec2<i32>, mode: vec2<u32>, mn: vec2<u32>, mx: vec2<u32>) -> vec4<f32> {
-    let n = max(1,i32(sqrt(view.w)));
-    let p = uv*f32(n)-vec2<f32>(0.5);
-    let a = vec2<i32>(floor(p));
-    let f = p-vec2<f32>(a);
-    // Floor-divide once per axis, then carry only at the last subsample.
-    // Wrap/clamp applies to the guest texel, not the physical subsample.
-    let q = (a - select(vec2<i32>(0),vec2<i32>(n-1),a < vec2<i32>(0))) / n;
-    let sub = a-q*n;
-    let carry = select(vec2<i32>(0),vec2<i32>(1),sub+1 == vec2<i32>(n));
-    let sub1 = sub+1-carry*n;
-    let x0 = u32(wrap_coord(q.x,size.x,mode.x,mn.x,mx.x));
-    let y0 = u32(wrap_coord(q.y,size.y,mode.y,mn.y,mx.y));
-    let x1 = u32(wrap_coord(q.x+carry.x,size.x,mode.x,mn.x,mx.x));
-    let y1 = u32(wrap_coord(q.y+carry.y,size.y,mode.y,mn.y,mx.y));
-    let ax = axis_x(t,x0);
-    let ay = axis_y(t,y0);
-    let loc = raw_sub_location(t,ax,ay);
-    var lx = loc;
-    var ly = loc;
-    var ay1 = ay;
-    if (y1 != y0) {
-        ay1 = axis_y(t,y1);
-        ly = raw_sub_location(t,ax,ay1);
+fn native_decoded_linear(level: u32,uv: vec2f,size: vec2i,mode: vec2u,mn: vec2u,mx: vec2u) -> vec4f {
+    let center=uv-vec2f(0.5);
+    let cell=vec2i(floor(center));
+    let f=center-vec2f(cell);
+    let xa=wrap_coord(cell.x,size.x,mode.x,mn.x,mx.x);
+    let xb=wrap_coord(cell.x+1,size.x,mode.x,mn.x,mx.x);
+    let ya=wrap_coord(cell.y,size.y,mode.y,mn.y,mx.y);
+    let yb=wrap_coord(cell.y+1,size.y,mode.y,mn.y,mx.y);
+    let a=native_decoded_tap(level,vec2i(xa,ya));
+    let c=native_decoded_tap(level,vec2i(xa,yb));
+    let top=a+(native_decoded_tap(level,vec2i(xb,ya))-a)*f.x;
+    let bottom=c+(native_decoded_tap(level,vec2i(xb,yb))-c)*f.x;
+    return top+(bottom-top)*f.y;
+}
+struct NativeMip {
+    level: u32,
+    fraction: f32,
+    linear: bool,
+}
+fn native_mip_pick(b: u32,q: f32,linear: bool) -> NativeMip {
+    let mip=setups[b+52u];
+    if(mip==0u) { return NativeMip(0u,0.0,linear); }
+    let bias=f32(bitcast<i32>(((mip>>16u)&4095u)<<20u)>>20u)/16.0;
+    var lod=bias;
+    if((mip&1u)==0u) {
+        let effective_q=select(q,1.0,q==0.0);
+        lod=log2(1.0/max(abs(effective_q),1e-30))*f32(1u<<((mip>>8u)&3u))+bias;
     }
-    var lxy = ly;
-    if (x1 != x0) {
-        let ax1 = axis_x(t,x1);
-        lx = raw_sub_location(t,ax1,ay);
-        lxy = lx;
-        if (y0 != y1) { lxy = raw_sub_location(t,ax1,ay1); }
-    }
-    let c00 = unpack(convert(t,raw_sub_load(t,loc,u32(sub.y*n+sub.x))));
-    let c10 = unpack(convert(t,raw_sub_load(t,lx,u32(sub.y*n+sub1.x))));
-    let c01 = unpack(convert(t,raw_sub_load(t,ly,u32(sub1.y*n+sub.x))));
-    let c11 = unpack(convert(t,raw_sub_load(t,lxy,u32(sub1.y*n+sub1.x))));
-    let top = c00+(c10-c00)*f.x;
-    let bottom = c01+(c11-c01)*f.x;
-    return pc_round_sample(top+(bottom-top)*f.y);
+    let highest=min((mip>>1u)&7u,6u);
+    let minification=(mip>>5u)&7u;
+    if(!(lod>0.0)) { return NativeMip(0u,0.0,((mip>>4u)&1u)!=0u); }
+    if(minification<2u) { return NativeMip(0u,0.0,(minification&1u)!=0u); }
+    if(highest==0u) { return NativeMip(0u,0.0,minification>=4u); }
+    if((minification&1u)==0u) { return NativeMip(u32(min(floor(lod+0.5),f32(highest))),0.0,minification>=4u); }
+    let whole=floor(lod);
+    if(whole>=f32(highest)) { return NativeMip(highest,0.0,minification>=4u); }
+    return NativeMip(u32(whole),lod-whole,minification>=4u);
+}
+fn native_mip_sample(level: u32,uv: vec2f,size: vec2i,mode: vec2u,mn: vec2u,mx: vec2u,linear: bool,fixed_uv: bool) -> vec4f {
+    let extent=max(size>>vec2u(level),vec2i(1));
+    let lo=mn>>vec2u(level);
+    let hi=mx>>vec2u(level);
+    // STQ remains normalized after an axis has reached one texel. FST
+    // coordinates retain their explicit level divisor on both axes.
+    let p=select(uv*vec2f(extent)/vec2f(size),uv/f32(1u<<level),fixed_uv);
+    if(linear) { return pc_round_sample(native_decoded_linear(level,p,extent,mode,lo,hi)); }
+    let cell=vec2i(floor(p));
+    return native_decoded_tap(level,vec2i(wrap_coord(cell.x,extent.x,mode.x,lo.x,hi.x),wrap_coord(cell.y,extent.y,mode.y,lo.y,hi.y)));
 }
 
 fn effect_floor_div(n: i32, d: i32) -> i32 {
@@ -644,35 +517,112 @@ fn pc_owned_sample(tex: Tex, at: u32, size: vec2<u32>, uv: vec2<f32>, linear: bo
     return pc_round_sample(top + (bottom-top)*f.y);
 }
 
-// Same signed integer equation as the canonical material semantics. The
-// native attachment is authoritative: no conversion through packed VRAM.
-fn material_operand(selector: u32, cs: vec3<i32>, cd: vec3<i32>) -> vec3<i32> {
-    if (selector == 0u) { return cs; }
-    if (selector == 1u) { return cd; }
-    return vec3<i32>(0);
-}
-fn material_color(src: vec4<i32>, dst: vec4<i32>, flags: u32, modes: u32,
-                  fix: u32, mask: u32, keep_alpha: bool, ct24: bool) -> vec4<f32> {
-    var rgb = src.rgb;
-    if ((flags & F_ABE) != 0u && ((flags & F_PABE) == 0u || (src.a & 128) != 0)) {
-        let factor = (modes >> 16u) & 3u;
-        var c = i32(fix);
-        if (factor == 0u) { c = src.a; }
-        if (factor == 1u) { c = select(dst.a, 128, ct24); }
-        let a = material_operand((modes >> 12u) & 3u,src.rgb,dst.rgb);
-        let b = material_operand((modes >> 14u) & 3u,src.rgb,dst.rgb);
-        let d = material_operand((modes >> 18u) & 3u,src.rgb,dst.rgb);
-        rgb = (((a-b)*c) >> vec3<u32>(7u)) + d;
-        if ((flags & F_COLCLAMP) != 0u) {
-            rgb = clamp(rgb,vec3<i32>(0),vec3<i32>(255));
+// The integer origin is transported separately from interpolated deltas. No
+// float conversion of the 32-bit origin is permitted before the comparison.
+fn source_depth(in: VOut) -> u32 {
+    let setup=(in.si & ~VERTEX_SETUP_FLAGS)*STRIDE;
+    let origin=setups[setup+48u];
+    var z=origin;
+    if (setups[setup+49u]!=0u) {
+        let step=floor(in.depth_delta);
+        if (step>=0.0) {
+            if (step>=4294967296.0) { z=0xffffffffu; }
+            else {
+                let delta=u32(step);
+                z=select(origin+delta,0xffffffffu,delta>0xffffffffu-origin);
+            }
+        } else {
+            if (-step>=4294967296.0) { z=0u; }
+            else { z=origin-min(origin,u32(-step)); }
         }
     }
-    let alpha = (src.a & 255) | select(0,128,(flags & F_FBA) != 0u);
-    let preserve = mask | select(0u,0xff000000u,keep_alpha || ct24);
-    let lanes = (vec4<u32>(preserve) >> vec4<u32>(0u,8u,16u,24u)) & vec4<u32>(255u);
-    let incoming = vec4<u32>(vec4<i32>(rgb,alpha) & vec4<i32>(255));
-    let packed_color = (incoming & ~lanes) | (vec4<u32>(dst) & lanes);
-    return vec4<f32>(packed_color) / 255.0;
+    return min(z,setups[setup+23u]);
+}
+
+fn native_destination(in: VOut) -> vec4u {
+    return vec4u(round(clamp(textureLoad(dst_tex,vec2i(in.pos.xy),0),vec4f(0.0),vec4f(1.0))*255.0));
+}
+
+fn native_rgb_operand(selector: u32, source: vec3i, destination: vec3i) -> vec3i {
+    if (selector==0u) { return source; }
+    if (selector==1u) { return destination; }
+    return vec3i(0);
+}
+
+fn native_pack16(value: vec4u) -> u32 {
+    return (value.r>>3u) | ((value.g>>3u)<<5u) | ((value.b>>3u)<<10u) | ((value.a>>7u)<<15u);
+}
+
+fn native_dither(in: VOut,b: u32) -> i32 {
+    let physical=vec2f(textureDimensions(dst_tex));
+    var logical=in.pos.xy*view.xy/physical;
+    if (setups[b+50u]!=0u) { logical.x=(logical.x-view.x*0.125)/0.75; }
+    let cell=vec2i(floor(logical))&vec2i(3);
+    let index=u32(cell.y*4+cell.x);
+    // Native intake packs the exact sixteen signed DIMX cells beside the
+    // low-byte AREF/FIX values, preserving the original 40-word source ABI.
+    let packed=setups[b+8u+(index>>3u)];
+    let value=(packed>>(8u+3u*(index&7u)))&7u;
+    return bitcast<i32>(value<<29u)>>29u;
+}
+
+fn native_frame_merge(value: vec4u, previous: vec4u, mask: u32, format: u32) -> vec4u {
+    if (format==2u || format==10u) {
+        let masks=vec4u(mask&255u,(mask>>8u)&255u,(mask>>16u)&255u,mask>>24u);
+        let packed_mask=native_pack16(masks);
+        let packed=(native_pack16(value)&~packed_mask)|(native_pack16(previous)&packed_mask);
+        return vec4u((packed&31u)<<3u,((packed>>5u)&31u)<<3u,((packed>>10u)&31u)<<3u,((packed>>15u)&1u)<<7u);
+    }
+    let effective=mask|select(0u,0xff000000u,format==1u);
+    let lanes=vec4u(effective&255u,(effective>>8u)&255u,(effective>>16u)&255u,effective>>24u);
+    return (value&~lanes)|(previous&lanes);
+}
+
+// A rendered texture is a normal native image with an explicit chart. Its
+// point/bilinear addressing is independent of the destination projection.
+fn native_surface_tap(tex: Tex, b: u32, uv: vec2f) -> vec4f {
+    let dimensions=vec2i(textureDimensions(src_tex));
+    let logical=vec2f(f32(setups[b+44u]),f32(setups[b+45u]));
+    if(any(uv<vec2f(0.0)) || any(uv>=logical)) {
+        return native_decoded_tap(0u,vec2i(floor(uv)));
+    }
+    var position=uv/logical;
+    if (setups[b+46u]!=0u) { position.x=position.x*0.75+0.125; }
+    let pixel=clamp(vec2i(floor(position*vec2f(dimensions))),vec2i(0),dimensions-vec2i(1));
+    let value=vec4u(round(textureLoad(src_tex,pixel,0)*255.0));
+    let format=setups[b+47u]&15u;
+    var raw=value.r|(value.g<<8u)|(value.b<<16u)|(value.a<<24u);
+    if (format==2u || format==10u) { raw=native_pack16(value); }
+    return unpack(convert(tex,raw));
+}
+
+fn native_surface_wrapped_tap(tex: Tex,b: u32,pixel: vec2i,size: vec2i,mode: vec2u,mn: vec2u,mx: vec2u) -> vec4f {
+    let dimensions=vec2f(textureDimensions(src_tex));
+    let logical=vec2f(f32(setups[b+44u]),f32(setups[b+45u]));
+    var normalized=(vec2f(pixel)+vec2f(0.5))/dimensions;
+    if(setups[b+46u]!=0u) { normalized.x=(normalized.x-0.125)/0.75; }
+    let uv=normalized*logical;
+    let cell=vec2i(floor(uv));
+    let addressed=vec2i(wrap_coord(cell.x,size.x,mode.x,mn.x,mx.x),wrap_coord(cell.y,size.y,mode.y,mn.y,mx.y));
+    return native_surface_tap(tex,b,vec2f(addressed)+fract(uv));
+}
+fn native_surface_sample(tex: Tex,b: u32,uv: vec2f,size: vec2i,mode: vec2u,mn: vec2u,mx: vec2u,linear: bool) -> vec4f {
+    if(!linear) {
+        let cell=vec2i(floor(uv));
+        let addressed=vec2i(wrap_coord(cell.x,size.x,mode.x,mn.x,mx.x),wrap_coord(cell.y,size.y,mode.y,mn.y,mx.y));
+        return native_surface_tap(tex,b,vec2f(addressed)+fract(uv));
+    }
+    let logical=vec2f(f32(setups[b+44u]),f32(setups[b+45u]));
+    var position=uv/logical;
+    if(setups[b+46u]!=0u) { position.x=position.x*0.75+0.125; }
+    let center=position*vec2f(textureDimensions(src_tex))-vec2f(0.5);
+    let cell=vec2i(floor(center));
+    let f=center-vec2f(cell);
+    let a=native_surface_wrapped_tap(tex,b,cell,size,mode,mn,mx);
+    let c=native_surface_wrapped_tap(tex,b,cell+vec2i(0,1),size,mode,mn,mx);
+    let top=a+(native_surface_wrapped_tap(tex,b,cell+vec2i(1,0),size,mode,mn,mx)-a)*f.x;
+    let bottom=c+(native_surface_wrapped_tap(tex,b,cell+vec2i(1,1),size,mode,mn,mx)-c)*f.x;
+    return pc_round_sample(top+(bottom-top)*f.y);
 }
 
 fn shade(in: VOut) -> Shaded {
@@ -683,21 +633,19 @@ fn shade(in: VOut) -> Shaded {
     let b = (in.si & ~VERTEX_SETUP_FLAGS) * STRIDE;
     let flags = setups[b];
     let modes = setups[b + 7u];
-    var material_dst = vec4<i32>(0);
-    if (BMODE == 5u) {
-        material_dst = vec4<i32>(round(textureLoad(dst_tex,vec2<i32>(in.pos.xy),0)*255.0));
-        if ((flags & F_DATE) != 0u &&
-            (setups[b+3u] == 1u || ((material_dst.a & 128) != 0) != ((flags & F_DATM) != 0u))) { discard; }
+    if (BMODE==5u) {
+        let previous=native_destination(in);
+        if ((flags&F_DATE)!=0u && (((previous.a&128u)!=0u)!=((flags&F_DATM)!=0u))) { discard; }
+        if ((flags&F_ZTE)!=0u) {
+            let test=(modes>>8u)&3u;
+            let z=source_depth(in);
+            let old=textureLoad(dst_depth,vec2i(in.pos.xy),0).r & setups[b+23u];
+            if (test==0u || (test==2u && z<old) || (test==3u && z<=old)) { discard; }
+        }
     }
     if (STORAGE_DEPTH) {
-        // The target has no native depth ownership. These strips only
-        // test it; source and destination survive the shared raster pass.
-        let p = vec2<u32>(in.pos.xy);
-        let n = max(1u,u32(sqrt(view.w)));
-        var z = load_tex(b);
-        z.tf = Fmt(setups[b+35u],setups[b+36u],setups[b+37u],setups[b+38u],setups[b+39u]);
-        let old = raw_sub_axes(z,axis_x(z,p.x/n),axis_y(z,p.y/n),(p.y%n)*n+p.x%n);
-        if (setups[b+42u] < old) { discard; }
+        let old=textureLoad(dst_depth,vec2i(in.pos.xy),0).r;
+        if(source_depth(in)<old) { discard; }
     }
     let scan_mask = (modes >> 28u) & 3u;
     if (scan_mask >= 2u) {
@@ -771,7 +719,21 @@ fn shade(in: VOut) -> Shaded {
             }
         }
         var t: vec4<f32>;
-        if ((source & 8u) != 0u) {
+        let mip=native_mip_pick(b,select(in.st.z,1.0,(flags&F_FST)!=0u),linear);
+        if (!PC_SCENE_RGBA8 && setups[b+52u]!=0u && (mip.level!=0u || mip.fraction!=0.0 || (source&4096u)==0u)) {
+            let uv=vec2f(u,vv);
+            let size=vec2i(sw,sh);
+            let mode=vec2u(mu,mv);
+            let mn=vec2u(minu,minv);
+            let mx=vec2u(maxu,maxv);
+            t=native_mip_sample(mip.level,uv,size,mode,mn,mx,mip.linear,(flags&F_FST)!=0u);
+            if(mip.fraction>0.0) {
+                let next=native_mip_sample(mip.level+1u,uv,size,mode,mn,mx,mip.linear,(flags&F_FST)!=0u);
+                t=pc_round_sample(t+(next-t)*mip.fraction);
+            }
+        } else if ((source & 4096u) != 0u) {
+            t=native_surface_sample(tex,b,vec2f(u,vv),vec2i(sw,sh),vec2u(mu,mv),vec2u(minu,minv),vec2u(maxu,maxv),mip.linear);
+        } else if ((source & 8u) != 0u) {
             // CPU admission proves point UVs with only an exact translation.
             // The snapshot has the exact target extent: keep its native sample,
             // rather than quantizing through a logical GS texel coordinate.
@@ -806,7 +768,7 @@ fn shade(in: VOut) -> Shaded {
             if ((source & 256u) != 0u) {
                 t = pc_native_effect_sample(tex,uv,size,mode,mn,mx);
             } else {
-                t = pc_effect_sample(tex,uv,size,mode,mn,mx);
+                t = pc_round_sample(native_decoded_linear(0u,uv,size,mode,mn,mx));
             }
         } else if (PC_SCENE_RGBA8) {
             let image = setups[b + 42u];
@@ -837,7 +799,7 @@ fn shade(in: VOut) -> Shaded {
             }
             let x = u32(wrap_coord(xy.x, sw, mu, minu, maxu));
             let y = u32(wrap_coord(xy.y, sh, mv, minv, maxv));
-            t = texel_axes(tex, axis_x(tex, x), axis_y(tex, y));
+            t = native_decoded_tap(0u,vec2i(i32(x),i32(y)));
         } else {
             let uv = vec2<f32>(u, vv);
             let size = vec2<i32>(sw, sh);
@@ -847,11 +809,11 @@ fn shade(in: VOut) -> Shaded {
             var footprint = Footprint(1u, vec2<f32>(0.0));
             if (material) { footprint = pc_material_footprint(dx, dy); }
             if (footprint.count == 1u) {
-                t = pc_round_sample(pc_vram_linear(tex, uv, size, mode, mn, mx));
+                t = pc_round_sample(native_decoded_linear(0u, uv, size, mode, mn, mx));
             } else {
                 var sum = vec4<f32>(0.0);
                 for (var i = 0u; i < footprint.count; i++) {
-                    sum += pc_vram_linear(tex, uv + pc_material_offset(footprint, i), size, mode, mn, mx);
+                    sum += native_decoded_linear(0u, uv + pc_material_offset(footprint, i), size, mode, mn, mx);
                 }
                 t = pc_round_sample(sum / f32(footprint.count));
             }
@@ -911,7 +873,7 @@ fn shade(in: VOut) -> Shaded {
     var keep_alpha = false;
     if ((flags & F_ATE) != 0u) {
         let av = u32(a);
-        let aref = setups[b + 8u];
+        let aref = setups[b + 8u]&255u;
         var ok = false;
         switch (modes & 7u) {
             case 0u {
@@ -963,20 +925,41 @@ fn shade(in: VOut) -> Shaded {
     var levels = vec3<f32>(f32(r & 255), f32(g & 255), f32(bl & 255));
     s.factor = f32(min(a, 128)) / 128.0;
     if (BMODE == 5u) {
-        let color = material_color(vec4<i32>(r,g,bl,a),material_dst,flags,modes,
-            setups[b+9u],setups[b+4u],keep_alpha,setups[b+3u] == 1u);
-        s.rgb = color.rgb;
-        s.alpha = color.a;
-        s.awrite = 1.0;
+        let previous=native_destination(in);
+        let dst=vec3i(previous.rgb);
+        let src=vec3i(r,g,bl);
+        var rgb=src;
+        if ((flags&F_ABE)!=0u && ((flags&F_PABE)==0u || (a&128)!=0)) {
+            let source_a=native_rgb_operand((modes>>12u)&3u,src,dst);
+            let source_b=native_rgb_operand((modes>>14u)&3u,src,dst);
+            let source_d=native_rgb_operand((modes>>18u)&3u,src,dst);
+            let factor=(modes>>16u)&3u;
+            var c=i32(setups[b+9u]&255u);
+            if (factor==0u) { c=a; }
+            if (factor==1u) { c=select(i32(previous.a),128,(setups[b+3u]&15u)==1u); }
+            rgb=(((source_a-source_b)*c)>>vec3u(7u))+source_d;
+        }
+        let frame_format=setups[b+3u]&15u;
+        if ((flags&F_DTHE)!=0u && (frame_format==2u || frame_format==10u)) {
+            rgb+=vec3i(native_dither(in,b));
+        }
+        if ((flags&F_COLCLAMP)!=0u) { rgb=clamp(rgb,vec3i(0),vec3i(255)); }
+        else { rgb=rgb&vec3i(255); }
+        let alpha=u32(a&255)|select(0u,128u,(flags&F_FBA)!=0u);
+        let mask=setups[b+4u]|select(0u,0xff000000u,keep_alpha);
+        let output=native_frame_merge(vec4u(vec3u(rgb),alpha),previous,mask,frame_format);
+        s.rgb=vec3f(output.rgb)/255.0;
+        s.alpha=f32(output.a)/255.0;
+        s.awrite=1.0;
         return s;
     } else if (BMODE == 4u) {
-        let dst = vec3<i32>(round(textureLoad(src_tex, vec2<i32>(in.pos.xy), 0).rgb * 255.0));
+        let dst = vec3<i32>(round(textureLoad(dst_tex, vec2<i32>(in.pos.xy), 0).rgb * 255.0));
         let src = vec3<i32>(r, g, bl);
         // As is the shaded GS value, not the clamped WebGPU blend factor.
         // Shift the signed difference before clamping the final RGB.
         levels = vec3<f32>(clamp(dst + (((src - dst) * a) >> vec3<u32>(7u)), vec3<i32>(0), vec3<i32>(255)));
     } else if (BMODE != 0u) {
-        let cf = select(a, i32(setups[b + 9u]), BFAC == 1u);  // the chip's factor, 0x80 = 1.0
+        let cf = select(a, i32(setups[b + 9u]&255u), BFAC == 1u);  // the chip's factor, 0x80 = 1.0
         if (BMODE >= 2u) {
             // The forms Cs * C added to or taken from the target: the product is computed here as the chip does ((Cs * C) >> 7, taken from below or above) and the card only
             // adds it (its factors are one), so nothing is rounded by the card. A product over 255 saturates the same way in the card.
@@ -1008,53 +991,26 @@ fn color(in: VOut) -> vec4<f32> {
     return vec4<f32>(s.rgb, out_a);
 }
 
+struct NativeOut {
+    @location(0) color: vec4f,
+    @location(1) integer_depth: u32,
+}
+
 @fragment
-fn fs(in: VOut) -> @location(0) vec4<f32> { return color(in); }
+fn fs(in: VOut) -> NativeOut { return NativeOut(color(in),source_depth(in)); }
 
 fn sample_depth(in: VOut) -> f32 {
-    let setup = (in.si & ~VERTEX_SETUP_FLAGS) * STRIDE;
-    // Same integer comparison and storage as z_at() in gs.wgsl. Keeping
-    // the origin out of interpolation preserves sub-unit negative slopes.
-    let z = i32(setups[setup + 47u]) + i32(floor(in.depth_delta));
-    return f32(z) / 16777216.0;
+    // Float depth is only the hardware specialization and authored-effect
+    // interoperability view. Its 24-bit contract matches native memory
+    // import and authored-depth reconciliation even when integer Z is Z32.
+    return f32(min(source_depth(in),0xffffffu))/16777216.0;
 }
 
 struct DepthOut {
     @location(0) c: vec4<f32>,
+    @location(1) integer_depth: u32,
     @builtin(frag_depth) z: f32,
 }
 
 @fragment
-fn fs_depth(in: VOut) -> DepthOut { return DepthOut(color(in), sample_depth(in)); }
-
-//DUAL_BEGIN
-// Dual-source blending: output 0 is colour and the RAW alpha, output 1 is the card's blend factor in its three colour channels and the
-// "alpha is written" factor in its alpha channel (1 = new alpha, 0 = keep the old one: a pixel that failed an alpha test whose failure mode keeps the alpha).
-// The pipeline blends colour with Src1 / OneMinusSrc1 and alpha with Src1Alpha / OneMinusSrc1Alpha, so one draw does what the fallback needs two for.
-struct DualOut {
-    @location(0) @blend_src(0) c: vec4<f32>,
-    @location(0) @blend_src(1) f: vec4<f32>,
-}
-
-fn dual_color(in: VOut) -> DualOut {
-    let s = shade(in);
-    var o: DualOut;
-    o.c = vec4<f32>(s.rgb, s.alpha);
-    o.f = vec4<f32>(s.factor, s.factor, s.factor, s.awrite);
-    return o;
-}
-@fragment
-fn fs_dual(in: VOut) -> DualOut { return dual_color(in); }
-
-struct DualDepthOut {
-    @location(0) @blend_src(0) c: vec4<f32>,
-    @location(0) @blend_src(1) f: vec4<f32>,
-    @builtin(frag_depth) z: f32,
-}
-
-@fragment
-fn fs_dual_depth(in: VOut) -> DualDepthOut {
-    let s = dual_color(in);
-    return DualDepthOut(s.c, s.f, sample_depth(in));
-}
-//DUAL_END
+fn fs_depth(in: VOut) -> DepthOut { return DepthOut(color(in), source_depth(in), sample_depth(in)); }
