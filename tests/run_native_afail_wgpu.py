@@ -37,7 +37,8 @@ def main():
 
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
     env.update(XDG_RUNTIME_DIR=str(obj), XDG_CACHE_HOME=str(obj / 'cache'), PS2_GPU_BACKEND='vulkan',
-               PS2_GPU_FALLBACK='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', PS2_DECODE_CACHE='0')
+               PS2_GPU_FALLBACK='1', PS2_TILE_THREAD='0', PS2_GPU_SUBMIT_THREAD='0', PS2_DECODE_CACHE='0',
+               AT1_NATIVE_SNAPSHOT_COMPARE_QA='1')  # compare the two snapshot pipelines, not attachment depth
     reference, optimized = out / 'split.rgba-z32-f32', out / 'fused.rgba-z32-f32'
     for image, draws, settings in ((reference, '2', {'AT1_NATIVE_SPLIT_AFAIL_QA': '1'}), (optimized, '1', {})):
         result = subprocess.run([binary, image, draws], env=env | settings, capture_output=True, text=True, timeout=120)

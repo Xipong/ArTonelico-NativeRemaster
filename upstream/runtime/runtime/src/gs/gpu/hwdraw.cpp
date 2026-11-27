@@ -278,6 +278,7 @@ struct Look {
     bool storage_depth = false;
     bool sloped_depth = false;
     bool fused_afail = false; // pipeline variant selected only while encoding a proven snapshot pair
+    bool hardware_z = false; // exact Z32 compare via the certified Depth32Float view
     unsigned pabe_pass = 0; // 1: blended alpha-bit7, 2: unblended complement; exact scene only
     bool operator==(const Look &o) const {
         return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant && scene_rgba8 == o.scene_rgba8 && pabe_pass == o.pabe_pass && gs_source_over == o.gs_source_over && native_compose == o.native_compose && storage_depth == o.storage_depth && sloped_depth == o.sloped_depth;
@@ -538,6 +539,7 @@ struct Run {
     std::uint32_t first_vertex = 0, vertices = 0, shapes = 0;
     Look look;
     unsigned snapshot_afail = 0; // one shape and both previous planes copied at its raster frontier
+    unsigned flat_z_compare_mask = 0; // exact Z32, or Z16S with separately certified raw destination range
     bool native_effect = false;
     std::uint32_t scissor[4] = {};
     // Split fixed-shape draws use vertices / shapes. Only the general
@@ -551,6 +553,22 @@ bool scene_copy_exact_depth(const Look &look) {
 }
 
 bool split_draws(const Look &l) { return l.pabe_pass || l.two_pass || l.alpha_two; }
+
+bool force_snapshot_z() {
+    static const bool force = [] {
+        const char *v=std::getenv("AT1_NATIVE_SNAPSHOT_COMPARE_QA");
+        return v && std::string_view(v)=="1";
+    }();
+    return force;
+}
+
+bool force_split_afail() {
+    static const bool force = [] {
+        const char *v=std::getenv("AT1_NATIVE_SPLIT_AFAIL_QA");
+        return v && std::string_view(v)=="1";
+    }();
+    return force;
+}
 
 void corner(std::vector<Vtx> &out, float x, float y, double z, std::uint32_t colour, float s, float t, float q, float fog, std::uint32_t si) {
     Vtx v;
@@ -591,7 +609,7 @@ WGPUBlendFactor factor_of(std::uint32_t f) {
 }
 
 std::uint32_t pipe_key(const Look &l, bool depth_only, bool alpha_only) {
-    return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22) | ((l.scene_rgba8 ? 1u : 0u) << 23) | (l.pabe_pass << 24) | ((l.gs_source_over ? 1u : 0u) << 26) | (std::uint32_t(l.storage_depth) << 27) | (std::uint32_t(l.sloped_depth) << 28) | (std::uint32_t(l.native_compose)<<29) | (std::uint32_t(l.fused_afail)<<30);
+    return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22) | ((l.scene_rgba8 ? 1u : 0u) << 23) | (l.pabe_pass << 24) | ((l.gs_source_over ? 1u : 0u) << 26) | (std::uint32_t(l.storage_depth) << 27) | (std::uint32_t(l.sloped_depth) << 28) | (std::uint32_t(l.native_compose)<<29) | (std::uint32_t(l.fused_afail)<<30) | (std::uint32_t(l.hardware_z)<<31);
 }
 
 bool writes_depth(const Look &l, bool depth_only, bool alpha_only) {
@@ -706,8 +724,8 @@ WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_onl
     WGPUDepthStencilState ds = WGPU_DEPTH_STENCIL_STATE_INIT;
     ds.format = WGPUTextureFormat_Depth32Float;
     ds.depthWriteEnabled = write_depth ? WGPUOptionalBool_True : WGPUOptionalBool_False;
-    ds.depthCompare = l.native_compose || l.ztest == 0 ? WGPUCompareFunction_Always : l.ztest == 1 ? WGPUCompareFunction_GreaterEqual : WGPUCompareFunction_Greater;
-    WGPUConstantEntry k[10];
+    ds.depthCompare = (l.native_compose && !l.hardware_z) || l.ztest == 0 ? WGPUCompareFunction_Always : l.ztest == 1 ? WGPUCompareFunction_GreaterEqual : WGPUCompareFunction_Greater;
+    WGPUConstantEntry k[11];
     for (auto &e : k) e = WGPU_CONSTANT_ENTRY_INIT;
     k[0].key = sv("DEPTH_ONLY");
     k[0].value = depth_only ? 1.0 : 0.0;
@@ -736,9 +754,11 @@ WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_onl
     k[8].value = l.storage_depth;
     k[9].key = sv("FUSED_AFAIL");
     k[9].value = l.fused_afail;
+    k[10].key = sv("HARDWARE_Z");
+    k[10].value = l.hardware_z;
     WGPUFragmentState fs = WGPU_FRAGMENT_STATE_INIT;
     fs.module = g_gpu.render_module;
-    const char *fragment = l.sloped_depth ? "fs_depth" : "fs";
+    const char *fragment = l.sloped_depth || l.hardware_z ? "fs_depth" : "fs";
     fs.entryPoint = sv(fragment);
     fs.constantCount = std::size(k);
     fs.constants = k;
@@ -873,6 +893,7 @@ struct SceneDepth {
     // Set only by a complete paired import/clear. Reconciliation from an
     // authored float or fixed-pipeline raster depth does not prove this map.
     bool exact_float_view = false;
+    bool z16_range = false; // no raw depth bits above bit 15, independent of the float view
     WGPUTexture texture{};
     WGPUTextureView view{};
     WGPUTexture integer{}, snapshot{};
@@ -2471,7 +2492,10 @@ static bool warm_pipeline_key(std::uint32_t key, Look &l, bool &depth_only, bool
     l.gs_source_over=(key&(1u<<26))!=0; l.storage_depth=(key&(1u<<27))!=0;
     l.sloped_depth=(key&(1u<<28))!=0; l.native_compose=(key&(1u<<29))!=0;
     l.fused_afail=(key&(1u<<30))!=0;
+    l.hardware_z=(key&(1u<<31))!=0;
     return l.src<=kInvConst && l.dst<=kInvConst && l.op<=2 && l.ztest<=2 && l.premul<=2 &&
+        (!l.hardware_z || (l.native_compose && (l.sloped_depth || !l.zwrite) && l.ztest && !l.storage_depth &&
+                          !l.pabe_pass && !l.gs_source_over && !alpha_only)) &&
         (!l.fused_afail || (l.native_compose && l.zwrite && l.ztest && !l.two_pass && !l.storage_depth &&
                            !l.pabe_pass && !l.gs_source_over && !depth_only && !alpha_only)) &&
         l.pabe_pass<=2 && !(depth_only && alpha_only) && pipe_key(l,depth_only,alpha_only)==key;
@@ -3571,10 +3595,35 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         // when textured. Keep special samplers and every alpha/blend gate on
         // the original path. Coverage and color LoadOp are unchanged.
         constexpr auto color_dependency_flags=8u|64u|128u|1024u|4096u|65536u; // ABE/ATE/DATE/PABE/FBA/DTHE
-        const bool depth_snapshot_only=ordinary && triangle && !b.wide_only && !b.frozen_snapshot &&
+        const bool plain_material=ordinary && !b.wide_only && !b.frozen_snapshot && !b.surface_strips &&
+            !feedback && !bank_copy && !disjoint_effect && !l.scene_rgba8;
+        const bool flat_source_z=(triangle && f(r[25])==0.f && f(r[26])==0.f) || primitive_kind==1;
+        const bool compare_candidate=plain_material && l.native_compose && l.ztest && flat_source_z;
+        const bool flat_z32=compare_candidate && s[6]==0x30u && s[23]==~0u && r[24]<0xffffffu;
+        // A depth writer must already output sample_depth explicitly. A
+        // read-only compare may use it without altering any stored Z.
+        const bool flat_z16s=compare_candidate && s[6]==0x3au && s[23]==0xffffu && (l.sloped_depth || !l.zwrite);
+        bool depth_snapshot_only=ordinary && triangle && !b.wide_only && !b.frozen_snapshot &&
             !feedback && !bank_copy && !disjoint_effect && !l.scene_rgba8 &&
             l.native_compose && l.ztest==1 && l.mask==15u && s[3]==0u && s[4]==0u && s[6]==0x30u &&
             !(s[0]&color_dependency_flags);
+        const auto modes=s[7];
+        const auto a=(modes>>12)&3u,b_op=(modes>>14)&3u,c=(modes>>16)&3u,d=(modes>>18)&3u;
+        const bool source_rgb=!(s[0]&8u) || (a<3u && b_op<3u && c<3u && d==0u &&
+            (a==b_op || (c==2u && (s[9]&255u)==0u)));
+        if (plain_material && l.native_compose && s[3]==1u && !(s[0]&128u) && source_rgb && !force_snapshot_z()) {
+            // No destination-dependent blend or DATE. Hardware preserves
+            // complete masked bytes and the physical alpha lane, including
+            // RGB_ONLY and FBA. This proof is independent of Z format.
+            unsigned rgb=0;
+            bool whole_bytes=true;
+            for (unsigned i=0;i<3;++i) {
+                const auto lane=(s[4]>>(i*8))&255u;
+                whole_bytes &= lane==0u || lane==255u;
+                if (!lane) rgb|=1u<<i;
+            }
+            if (whole_bytes) { l.mask &= rgb; depth_snapshot_only=true; }
+        }
         const bool copy_destination = l.gs_source_over || (l.native_compose && !backdrop_draw);
         const bool snapshot = feedback || copy_destination;
         if (bank_copy) emit(false); // unlike self feedback, no copy needed
@@ -3864,6 +3913,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             auto &copy = push_op(LOp::Copy, SC.gen.get());
             copy.copy_exact_depth = scene_copy_exact_depth(l);
             copy.copy_color = !depth_snapshot_only;
+            LV.runs.back().flat_z_compare_mask=finite ? flat_z32 ? ~0u : flat_z16s ? 0xffffu : 0u : 0u;
             // Re-emitting a previous plane from this copy is legal only
             // with one physical sample owner per shape, not discrete cells
             // or effect geometry expanded into an arbitrary triangle list.
@@ -5215,6 +5265,9 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
     };
     constexpr unsigned max_group_ops=32;
     std::size_t snapshot_group_end=0;
+    enum class ZCompare { snapshot, attachment, attachment_fused };
+    const LOp *compare_group=nullptr;
+    std::array<ZCompare,max_group_ops> z_compare{};
 #ifdef AT1_NATIVE_MODEL_SHADOW
     const bool keep_authored_suffix=model_motion_enabled();
 #endif
@@ -5284,6 +5337,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                 native_memory_bridge.import_complete(enc,LV.ctx.queue,LV.ctx.vram,LV.ctx.tables,
                     layout,op.g->color_view,z.integer_view,z.view);
                 z.exact_float_view=true;
+                z.z16_range=layout.zpsm==0x32u || layout.zpsm==0x3au;
                 native_memory_bridge.record(layout,op.g->color,op.g->color_view,z.integer,z.integer_view,false);
                 break;
             }
@@ -5326,7 +5380,9 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             if(area(depth_rect)) {
                 native_memory_bridge.import_float_depth(enc,LV.ctx.queue,LV.ctx.tables,
                     z_layout,z.integer_view,op.g->depth_view,coverage,depth_rect);
-                if (!coverage && !layout.partial) z.exact_float_view=true;
+                const bool full_import=!coverage && !layout.partial;
+                if (full_import) z.exact_float_view=true;
+                z.z16_range=(full_import || z.z16_range) && (layout.zpsm==0x32u || layout.zpsm==0x3au);
                 if (trace_copies && coverage) {
                     ++partial_z_passes;
                     partial_z_pixels+=area(depth_rect);
@@ -5454,16 +5510,55 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                     }
                 }
             }
+            compare_group=nullptr;
+            z_compare.fill(ZCompare::snapshot);
+            if (op.kind==LOp::Copy && op.copy_exact_depth && op.g->depth_owner->exact_float_view &&
+                !force_snapshot_z()) {
+                bool z16_range=op.g->depth_owner->z16_range;
+                for (unsigned i=0;i<count && begin+2*i+1<LV.ops.size();++i) {
+                    const auto &copy=LV.ops[begin+2*i], &draw=LV.ops[begin+2*i+1];
+                    if (draw.kind!=LOp::Draw || draw.g!=op.g || draw.after!=op.after ||
+                        !draw.destination_snapshot || draw.clear || draw.clear_color || draw.storage_depth ||
+                        draw.run_count!=1) break;
+                    const auto &run=LV.runs[draw.run_first];
+                    if (copy.copy_exact_depth && run.shapes==1 &&
+                        (run.flat_z_compare_mask==~0u || (run.flat_z_compare_mask==0xffffu && z16_range))) {
+                        // f32(min(Z,0xffffff))/2^24 is exact and strictly
+                        // increasing below its ceiling. Every saturated old
+                        // value is still greater than this flat candidate.
+                        Look candidate=run.look;
+                        candidate.hardware_z=true;
+                        if (run.snapshot_afail==2 && !force_split_afail()) {
+                            candidate.fused_afail=true;
+                            candidate.two_pass=false;
+                            if (pipeline_for(candidate,false,false)) z_compare[i]=ZCompare::attachment_fused;
+                            candidate.fused_afail=false;
+                            candidate.two_pass=true;
+                        }
+                        if (z_compare[i]==ZCompare::snapshot && pipeline_for(candidate,false,false) &&
+                            (!candidate.two_pass || pipeline_for(candidate,true,false)))
+                            z_compare[i]=ZCompare::attachment;
+                        if (z_compare[i]!=ZCompare::snapshot) compare_group=&LV.ops[begin+1];
+                    }
+                    // A preceding grouped member may revoke the proof. Do
+                    // not elide later copies in that group in that case.
+                    if (run.look.zwrite && !run.look.sloped_depth) break;
+                    if (z16_range && run.look.zwrite && texture_setup(run).second[23]>0xffffu) z16_range=false;
+                }
+            }
+            const auto needed=[&](std::size_t at,unsigned plane) {
+                const auto &copy=LV.ops[at];
+                return plane==1 ? copy.copy_color : copy.copy_exact_depth && z_compare[(at-begin)/2]==ZCompare::snapshot;
+            };
             if (count>1) {
                 if (trace_copies) { ++snapshot_groups; snapshot_triangles+=count; }
                 snapshot_group_end=begin+2*count;
                 for (unsigned plane=1;plane<=2;++plane) {
-                    const auto needed=[&](const LOp &copy) { return plane==1 ? copy.copy_color : copy.copy_exact_depth; };
                     batch::Rect combined{};
                     std::uint64_t pixels=0;
                     for (auto at=begin;at<snapshot_group_end;at+=2) {
                         const auto &copy=LV.ops[at];
-                        if (!needed(copy)) continue;
+                        if (!needed(at,plane)) continue;
                         combined=batch::unite(combined,rect(copy));
                         pixels+=rect(copy).area();
                     }
@@ -5474,16 +5569,17 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                         charge(1);
                         emit_copy(combined,plane);
                     } else for (auto at=begin;at<snapshot_group_end;at+=2) {
-                        if (!needed(LV.ops[at])) continue;
+                        if (!needed(at,plane)) continue;
                         charge(1);
                         emit_copy(rect(LV.ops[at]),plane);
                     }
                 }
             } else {
                 const bool color=op.kind==LOp::SourceCopy || op.copy_color;
-                charge(unsigned(color)+unsigned(op.copy_exact_depth));
+                const bool exact=needed(begin,2);
+                charge(unsigned(color)+unsigned(exact));
                 if (color) emit_copy(rect(op),op.kind==LOp::SourceCopy ? 0u : 1u);
-                if (op.copy_exact_depth) emit_copy(rect(op),2u);
+                if (exact) emit_copy(rect(op),2u);
             }
             if (trace_copies) for (unsigned i=0;i<count;++i) {
                 const auto &copy=LV.ops[begin+2*i];
@@ -5621,6 +5717,8 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                 const LOp *op{};
                 const Run *run{};
                 WGPUBindGroup group{};
+                ZCompare compare=ZCompare::snapshot;
+                bool z16_write{};
                 std::shared_ptr<DecodedTexture> motion_texture;
                 bool owned{};
                 ~DrawItem() {
@@ -5663,6 +5761,8 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                     auto &binding=items[prepared++];
                     binding.op=&draw;
                     binding.run=&run;
+                    if (compare_group==&op) binding.compare=z_compare[oi];
+                    binding.z16_write=setup[23]<=0xffffu;
                     if (LV.motion_capture) binding.motion_texture=texture;
                     bool hit=false;
                     if (texture && texture->bytes>(1ull<<20)) {
@@ -5700,7 +5800,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             rd.colorAttachmentCount = 2;
             rd.colorAttachments = colors;
             rd.depthStencilAttachment = op.storage_depth ? nullptr : &depth;
-            if (op.clear && !op.storage_depth) g.depth_owner->exact_float_view=true;
+            if (op.clear && !op.storage_depth) g.depth_owner->exact_float_view=g.depth_owner->z16_range=true;
             WGPURenderPassEncoder rp = memlog::begin_render(enc, &rd);
             wgpuRenderPassEncoderSetVertexBuffer(rp, 0, LV.vbuf, 0, WGPU_WHOLE_SIZE);
             if (trace_copies) { ++render_passes; batched_ops+=op_count; }
@@ -5741,37 +5841,36 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                             audit_native_effect(*item.op);
                             audited_effect=item.op;
                         }
-                        if (!look.sloped_depth && writes_depth(look,depth_only,alpha_only))
-                            g.depth_owner->exact_float_view=false;
+                        if (writes_depth(look,depth_only,alpha_only)) {
+                            if (!look.sloped_depth) g.depth_owner->exact_float_view=false;
+                            if (!item.z16_write) g.depth_owner->z16_range=false;
+                        }
                         return true;
                     }
                     return false;
                 };
-                if (r.snapshot_afail && r.shapes==1 && !item.op->clear && !item.op->clear_color &&
-                    (r.snapshot_afail==2u || (r.look.sloped_depth && g.depth_owner->exact_float_view))) {
-                    static const bool force_split = [] {
-                        const char *v=std::getenv("AT1_NATIVE_SPLIT_AFAIL_QA");
-                        return v && std::string_view(v)=="1";
-                    }();
-                    if (!force_split) {
-                        Look fused=r.look;
-                        fused.fused_afail=true;
-                        fused.two_pass=false;
-                        if (draw(fused,false,false,r.first_vertex,r.vertices)) continue;
-                    }
+                Look look=r.look;
+                look.hardware_z=item.compare!=ZCompare::snapshot;
+                if (item.compare==ZCompare::attachment_fused ||
+                    (!look.hardware_z && r.snapshot_afail && r.shapes==1 && !item.op->clear && !item.op->clear_color &&
+                     !force_split_afail() && (r.snapshot_afail==2u || (look.sloped_depth && g.depth_owner->exact_float_view)))) {
+                    Look fused=look;
+                    fused.fused_afail=true;
+                    fused.two_pass=false;
+                    if (draw(fused,false,false,r.first_vertex,r.vertices)) continue;
                 }
-                if (split_draws(r.look)) {
+                if (split_draws(look)) {
                     if (!r.shapes) continue;
                     const bool fixed = r.counts.empty();
                     const auto stride = fixed ? r.vertices / r.shapes : 0;
                     std::uint32_t at = r.first_vertex;
                     for (std::uint32_t sh = 0; sh < r.shapes; ++sh) {
                         const auto vertices = fixed ? stride : r.counts[sh];
-                        if (r.look.alpha_two) draw(r.look, false, true, at, vertices);
-                        draw(r.look, false, false, at, vertices);
+                        if (look.alpha_two) draw(look, false, true, at, vertices);
+                        draw(look, false, false, at, vertices);
                         // Finish this shape's gates before the next sees its color/Z.
-                        if (r.look.pabe_pass == 1) draw(pabe_unblended(r.look), false, false, at, vertices);
-                        if (r.look.two_pass) draw(r.look, true, false, at, vertices);
+                        if (look.pabe_pass == 1) draw(pabe_unblended(look), false, false, at, vertices);
+                        if (look.two_pass) draw(look, true, false, at, vertices);
                         at += vertices;
                     }
                     continue;
@@ -5792,7 +5891,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                     ++i;
                     if (trace_copies) ++joined_runs;
                 }
-                draw(r.look, false, false, r.first_vertex, vertices);
+                draw(look, false, false, r.first_vertex, vertices);
             }
             wgpuRenderPassEncoderEnd(rp);
             wgpuRenderPassEncoderRelease(rp);

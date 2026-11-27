@@ -183,6 +183,7 @@ void run_afail(const char *output, unsigned expected_draws) {
 }
 }
 
+#ifndef AT1_NATIVE_AFAIL_HELPERS
 int main(int argc, char **argv) try {
     if (argc != 3) throw std::runtime_error("usage: native-afail OUTPUT DRAW_CALLS_PER_SHAPE");
     ps2::gs::gpu::run_afail(argv[1], std::stoul(argv[2]));
@@ -191,3 +192,4 @@ int main(int argc, char **argv) try {
     std::cerr << error.what() << '\n';
     return 1;
 }
+#endif

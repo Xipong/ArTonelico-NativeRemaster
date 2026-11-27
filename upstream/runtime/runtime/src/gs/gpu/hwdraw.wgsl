@@ -40,6 +40,7 @@ override RND: f32 = 0.0;  // BMODE 1: the exact blend rounding offset, in channe
 override DEPTH_ONLY: bool = false;  // the second draw of a shape whose depth write depends on its alpha test: depth only, discards what failed
 override STORAGE_DEPTH: bool = false; // ordered read-only depth for authoritative sprite lists
 override FUSED_AFAIL: bool = false; // one native MRT draw, with previous planes at this primitive's frontier
+override HARDWARE_Z: bool = false; // use the ordered attachment compare instead of sampling a previous R32Uint snapshot
 
 const STRIDE: u32 = 60u;
 const F_TME: u32 = 2u;
@@ -683,7 +684,7 @@ fn shade(in: VOut) -> Shaded {
         // depth test (if enabled) still reads the separate Z snapshot.
         if (setups[b+51u]==0u) { previous=native_destination(in); }
         if ((flags&F_DATE)!=0u && (((previous.a&128u)!=0u)!=((flags&F_DATM)!=0u))) { discard; }
-        if ((flags&F_ZTE)!=0u) {
+        if (!HARDWARE_Z && (flags&F_ZTE)!=0u) {
             let test=(modes>>8u)&3u;
             if (test==0u) { discard; }
             if (test>=2u) {
@@ -1070,7 +1071,7 @@ struct DepthOut {
 fn fs_depth(in: VOut) -> DepthOut {
     let s = shade(in);
     var z = source_depth(in);
-    if (FUSED_AFAIL && s.keep_depth) {
+    if (FUSED_AFAIL && !HARDWARE_Z && s.keep_depth) {
         // Re-emit all 32 previous bits, not the mask used for comparison.
         z = textureLoad(dst_depth,vec2i(in.pos.xy),0).r;
     }
