@@ -159,11 +159,13 @@ def instrument_qmap_atlas(source, image=None, *, private_side_probe=False):
     for reg, gate in QMAP_SIDE_GATES.items():
         if writer.count(gate) != 1 or source.count(gate) != 1:
             raise ValueError('Qmap atlas side gate drift')
-        # The original branch's delay-slot restore still executes on every
-        # rejection. A proven visible side quad continues through the
-        # unchanged ordinary writer, regardless of private metadata readiness.
-        routed = gate.replace(f'c.r[{reg}].d[0] == 0ull)',
-            f'c.r[{reg}].d[0] == 0ull && !ps2::at1_qmap_atlas::route_side(c, ps2::g_options.widescreen))')
+        # Replace the horizontal decision, not just its rejected arm.
+        # The delay-slot restore still executes on every actual rejection.
+        # The independent historical QA probe retains its original gate.
+        predicate = (f'c.r[{reg}].d[0] == 0ull && !ps2::at1_qmap_atlas::route_side(c, ps2::g_options.widescreen)'
+                     if private_side_probe else
+                     f'ps2::at1_qmap_atlas::reject_visibility(c, ps2::g_options.widescreen, {reg}u)')
+        routed = gate.replace(f'c.r[{reg}].d[0] == 0ull)', predicate + ')')
         source = source.replace(gate, routed, 1)
     # The production writer no longer omits packets in favor of side
     # records; there is nothing to publish before texture/CLUT uploads.

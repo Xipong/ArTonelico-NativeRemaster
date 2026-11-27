@@ -28,7 +28,7 @@ def test_original_actor_visibility_and_packets(tmp_path):
         assert wide.visibility_original(modified[owner], owner) == source
         with pytest.raises(ValueError):
             wide.visibility_transform(modified[owner], owner)
-        for change in (modified[owner].replace('!= 0ull && !', '== 0ull && !', 1),
+        for change in (modified[owner].replace('!ps2::at1_widescreen::session().native_sprite_visible(', 'ps2::at1_widescreen::session().native_sprite_visible(', 1),
                        modified[owner].replace('native_sprite_visible(c,', 'native_sprite_visible(c /*drift*/,', 1),
                        modified[owner].replace('c.budget -=', 'c.budget +=', 1)):
             with pytest.raises(ValueError):

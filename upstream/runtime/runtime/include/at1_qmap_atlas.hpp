@@ -3,6 +3,7 @@
 #include "at1_qmap_material.hpp"
 #include "at1_atlas_dma.hpp"
 #include "at1_scene_epoch.hpp"
+#include "at1_scene_visibility.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/fpu.hpp"
 #include "at1_native_fog.hpp"
@@ -170,7 +171,8 @@ struct Geometry {
     Source owner;
     atlas_dma::SideQuad quad;
     std::uint32_t display, bank, table;
-    bool convex_strip{};
+    bool convex_strip{}, nondegenerate{};
+    at1_scene_visibility::Bounds bounds{};
 };
 struct Capture {
     atlas_dma::SideQuad quad;
@@ -188,9 +190,11 @@ inline ::at1::qmap_material::Texture material_extent(std::uint64_t tex0, unsigne
     return extent.disjoint_vram(tex0&0x3fffu,(tex0>>37)&0x3fffu) ? extent : ::at1::qmap_material::Texture{};
 }
 
-inline std::optional<Geometry> geometry(const Cpu &c, bool wide16x9) noexcept {
-    const auto left = c.r[11].d[0], right = c.r[10].d[0];
-    if (!wide16x9 || left > 1 || right > 1 || left == right ||
+// Authenticate the completed projection and real writer independently
+// of the *result* of the original horizontal tests. Vertical/W/Z and
+// source/packet ownership remain unchanged for this source family.
+inline std::optional<Geometry> projected_geometry(const Cpu &c, bool wide16x9) noexcept {
+    if (!wide16x9 || c.r[11].d[0]>1 || c.r[10].d[0]>1 ||
         c.r[9].d[0] != 1 || c.r[8].d[0] != 1) return {};
     using atlas_dma::word;
     const auto *ram = PS2_RAM;
@@ -243,15 +247,7 @@ inline std::optional<Geometry> geometry(const Cpu &c, bool wide16x9) noexcept {
         ymax = std::max(ymax,point.y16);
     }
 
-    constexpr int origin_x16 = 1728*16, origin_y16 = 1824*16;
-    const auto wide_x64 = [](int x16) { return 3*(x16-origin_x16)+80*64; };
-    // The leftmost canonical pixel begins at x=0; a completed float
-    // rejection can quantize its terminal edge to exactly zero GS subpixels.
-    // Such a quad has no classic raster coverage (ceil(xmax)-1 == -1)
-    // but is visible in the wider view, just like x_min == 640 on the right.
-    if (xmin >= xmax || ymin >= ymax || ymax <= origin_y16 || ymin >= (1824+448)*16 ||
-        (!left ? xmax > origin_x16 || wide_x64(int(xmax)) <= 0 :
-                 xmin < (1728+640)*16 || wide_x64(int(xmin)) >= 640*64)) return {};
+    result.bounds={int(xmin),int(xmax),int(ymin),int(ymax)};
     const auto cross = [](const auto &a,const auto &b,const auto &v) {
         return (std::int64_t(b.x16)-a.x16)*(std::int64_t(v.y16)-a.y16) -
                (std::int64_t(b.y16)-a.y16)*(std::int64_t(v.x16)-a.x16);
@@ -260,11 +256,26 @@ inline std::optional<Geometry> geometry(const Cpu &c, bool wide16x9) noexcept {
     // independently. Only the private single-snapshot draw needs a convex quad.
     const auto a=cross(vertices[0],vertices[1],vertices[2]);
     const auto b=cross(vertices[1],vertices[3],vertices[2]);
-    if (!a && !b) return {};
+    result.nondegenerate=a||b;
     const auto c0=cross(vertices[0],vertices[1],vertices[3]);
     const auto c2=cross(vertices[3],vertices[2],vertices[0]);
     result.convex_strip=(a>0 && b>0 && c0>0 && c2>0) || (a<0 && b<0 && c0<0 && c2<0);
     return result;
+}
+
+// Only the historical QA transport needs a proven classic-culled quad.
+// Production uses the native decision below for BOTH branch outcomes.
+inline std::optional<Geometry> geometry(const Cpu &c, bool wide16x9) noexcept {
+    const auto left=c.r[11].d[0],right=c.r[10].d[0];
+    if(left==right)return {};
+    const auto g=projected_geometry(c,wide16x9);
+    if(!g || !g->nondegenerate || !g->bounds.visible())return {};
+    // Preserve the probe's original no-classic-pixel proof, including
+    // quantized equality on the left. It is not production visibility.
+    constexpr auto origin=at1_scene_visibility::source_origin_x16;
+    constexpr auto far=origin+at1_scene_visibility::logical_width*16;
+    if(!left ? g->bounds.xmax>origin : g->bounds.xmin<far)return {};
+    return g;
 }
 
 inline std::optional<Capture> capture(const Cpu &c, const Geometry &g) noexcept {
@@ -315,8 +326,27 @@ inline std::optional<Capture> capture(const Cpu &c,bool wide16x9) noexcept {
 }
 } // namespace field_side
 
-// The authenticated writer is the owner of real field geometry. A
-// validated 16:9-visible, classic-culled source must continue that writer:
+// The native scene owner decides horizontal visibility before the ordinary
+// writer, for both accepted and rejected classic candidates. Refusal to
+// authenticate is not a cull: preserve the original decision (including
+// state-bearing degenerate packets). No material residency, private
+// transport, or later GPU acknowledgement participates in this decision.
+inline at1_scene_visibility::Decision visibility(const Cpu &cpu,bool wide16x9) noexcept {
+    using at1_scene_visibility::Decision;
+    if(!wide16x9 || g_watch_on ||
+       !gs::authored_scene::wide_geometry_owner.load(std::memory_order_acquire))
+        return Decision::unavailable;
+    const auto g=field_side::projected_geometry(cpu,wide16x9);
+    if(!g || !g->nondegenerate || !g->bounds.has_area())return Decision::unavailable;
+    return g->bounds.visible()?Decision::visible:Decision::outside;
+}
+inline bool reject_visibility(const Cpu &cpu,bool wide16x9,unsigned reg) noexcept {
+    return at1_scene_visibility::reject(visibility(cpu,wide16x9),cpu.r[reg].d[0]==0);
+}
+
+// Compatibility predicate for the explicitly constructed QA transport
+// and its historical classic-culled test. The authenticated writer is the
+// owner of real field geometry. A validated wide candidate must continue:
 // only it has the actual TEX/CLUT residency, light callback, GS state,
 // scratch reservation and ordering. The native renderer consumes its real
 // off-scissor triangles via draw_native_unclipped.

@@ -584,7 +584,7 @@ def visibility_transform(source, owner, inverse=False):
             raise ValueError('native visibility continuation boundary drift')
         block = source[start:end]
         before = 'const bool t = c.r[2].d[0] != 0ull;'
-        after = f'const bool t = c.r[2].d[0] != 0ull && !{SESSION}.native_sprite_visible(c, 0x{pc:08X}u);'
+        after = f'const bool t = !{SESSION}.native_sprite_visible(c, 0x{pc:08X}u);'
         if inverse:
             before, after = after, before
         if block.count(before) != 1:

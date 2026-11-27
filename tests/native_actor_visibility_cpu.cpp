@@ -182,6 +182,14 @@ int main(int argc,char **argv) { try {
             auto c=projected(pc,-80,96,32,48,w);
             check(c.r[2].sd[0]==-1&&!decision(c,pc),"W rejection lost");
         }
+        // Both horizontal branch outcomes are now derived from the same
+        // projected source, rather than conditioning native on a stock reject.
+        auto inward=projected(pc,80,96);
+        inward.r[2].sd[0]=-1;inward.r[8].d[0]=0;inward.r[10].d[0]=0;
+        check(decision(inward,pc),"native visible actor depends on stale X flags");
+        auto outward=projected(pc,750,96);
+        outward.r[2].d[0]=0;outward.r[8].d[0]=1;outward.r[10].d[0]=1;
+        check(!decision(outward,pc),"stock acceptance overrides native aperture");
         auto c=projected(pc,-80,96);
         const auto valid=c;
         c.r[12].w[0]=0;check(!decision(c,pc),"incomplete projection rescued");c=valid;

@@ -35,8 +35,12 @@ def test_qmap_atlas_writer(tmp_path, unused):
     assert new.count('ps2::at1_qmap_atlas::written_quad(c);') == 1
     for reg, gate in QMAP_SIDE_GATES.items():
         routed = gate.replace(f'c.r[{reg}].d[0] == 0ull)',
-            f'c.r[{reg}].d[0] == 0ull && !ps2::at1_qmap_atlas::route_side(c, ps2::g_options.widescreen))')
+            f'ps2::at1_qmap_atlas::reject_visibility(c, ps2::g_options.widescreen, {reg}u))')
         assert new.count(routed) == 1
+        assert 'route_side(c,' not in new
+        legacy_probe = gate.replace(f'c.r[{reg}].d[0] == 0ull)',
+            f'c.r[{reg}].d[0] == 0ull && !ps2::at1_qmap_atlas::route_side(c, ps2::g_options.widescreen))')
+        assert probe.count(legacy_probe) == 1
     with pytest.raises(ValueError, match='Qmap atlas AOT/ELF drift'):
         instrument_qmap_atlas(old.replace('c.budget -= 68;\nL_0015CAB8:', 'c.budget -= 69;\nL_0015CAB8:', 1),image)
     # A native light/color policy must never silently outlive its retail

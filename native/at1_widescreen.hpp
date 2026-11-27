@@ -3,6 +3,7 @@
 #include "ps2/cpu.hpp"
 #include "ps2/scratch_revision.hpp"
 #include "at1_ui_coordinates.hpp"
+#include "at1_scene_visibility.hpp"
 #include "at1_encounter_gauge.hpp"
 #include "at1_window_ui.hpp"
 #include <cstdint>
@@ -29,12 +30,13 @@ inline constexpr double screen_to_native_ui_x(double x) noexcept { return ::at1:
 // or the UI transform. Coordinates below are the GS 1/16-pixel projection
 // domain; x64 is the native logical position expressed in 1/64 pixels.
 namespace scene_cull {
-inline constexpr int logical_width = 640;
-inline constexpr int logical_height = 448;
+using at1_scene_visibility::logical_width;
+using at1_scene_visibility::logical_height;
+using at1_scene_visibility::subpixels;
+using at1_scene_visibility::source_origin_x16;
+using at1_scene_visibility::source_origin_y16;
+using at1_scene_visibility::x64;
 inline constexpr int side_apron = 64;
-inline constexpr int subpixels = 64;
-inline constexpr int source_origin_x16 = 1728 * 16;
-inline constexpr int source_origin_y16 = 1824 * 16;
 // At 16:9, 10% of drawable width is 8/45 of drawable height.
 inline constexpr int vertical_apron_numerator = logical_height * 8;
 inline constexpr int vertical_apron_denominator = 45;
@@ -49,9 +51,6 @@ inline constexpr bool charged_clip_budget(std::int32_t actual, std::int32_t rema
     if (debt < INT32_MIN) return false;
     charged = static_cast<std::int32_t>(debt);
     return true;
-}
-inline constexpr std::int64_t x64(std::int32_t projected_x16) noexcept {
-    return 3 * (std::int64_t{projected_x16} - source_origin_x16) + 80 * subpixels;
 }
 inline constexpr bool overlaps(std::int32_t left_x16, std::int32_t right_x16) noexcept {
     return right_x16 >= left_x16 && x64(right_x16) > -side_apron * subpixels &&
@@ -156,11 +155,9 @@ public:
     void observe_projection_3d(const Cpu &cpu) noexcept;
     void observe_projection_2d(const Cpu &cpu) noexcept;
 
-    // Host visibility for the three source-bound scene-actor sprite arms.
-    // Called only after the original projector rejected a component. This
-    // replaces its horizontal viewport decision, never its projection, W/Y
-    // tests, source registers or XYZ operands. Successful admission lets the
-    // original material setup and packet writer run once for the native view.
+    // Native horizontal admission for all three authenticated actor arms.
+    // Unknown/incomplete source projections retain the stock decision.
+    // No guest projection, W/Y tests, material or packet data are rewritten.
     bool native_sprite_visible(const Cpu &, std::uint32_t continuation) noexcept;
 
     // The model manager has a separate eight-corner viewport test. Inspect its
