@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import struct
 
 import artonelico_resources as resources
 import compile_native_text_overlay as story
@@ -18,6 +19,9 @@ HEX64 = re.compile(r'[0-9a-f]{64}')
 STORY_ID = re.compile(r'Event/(?:0|[1-9][0-9]*)\.evd:(?:dialogue/(?:0|[1-9][0-9]*)|choice/(?:0|[1-9][0-9]*)/(?:0|[1-9][0-9]*))')
 UI_ID = re.compile(r'SLPS_256\.04:ui/cstr/([0-9a-f]{8})')
 PART = re.compile(r'0|[1-9][0-9]{0,3}')
+LITERAL_ID = re.compile(r'[a-z][a-z0-9_.-]{0,63}')
+MAX_OBSERVED_LITERALS = 32
+MAX_LITERAL_CANDIDATES = 64
 
 
 def sha(data):
@@ -49,7 +53,7 @@ def validate_authored_targets(story_doc, ui_doc):
                 any(not PART.fullmatch(index) or not _text(value) for index, value in parts.items())):
             raise ValueError(f'{key}: invalid story text parts')
 
-    story.exact_keys(ui_doc, ('format', 'elf_sha256', 'targets'), 'UI targets')
+    check_ui_keys(ui_doc)
     if ui_doc['format'] != UI_FORMAT or ui_doc['elf_sha256'] != story.BINDING['elf_sha256']:
         raise ValueError('UI target format or retail ELF binding drift')
     if not isinstance(ui_doc['targets'], dict) or not 0 < len(ui_doc['targets']) <= ui.MAX_STATIC_ROWS:
@@ -59,6 +63,118 @@ def validate_authored_targets(story_doc, ui_doc):
         if (not UI_ID.fullmatch(key) or not isinstance(parts, list) or not parts or
                 any(not _text(value) or ui.tokens(value) for value in parts)):
             raise ValueError(f'{key}: invalid authored UI parts or duplicate source controls')
+    validate_observed_literals(ui_doc.get('observed_literals', {}))
+
+
+def check_ui_keys(authored):
+    keys = ('format', 'elf_sha256', 'targets')
+    if 'observed_literals' in authored:
+        keys += ('observed_literals',)
+    story.exact_keys(authored, keys, 'UI targets')
+
+
+def validate_observed_literals(labels):
+    """Bounded, source-only observations of complete visible UI literals.
+
+    These are not replacement rules at runtime: only uniquely identified
+    C-string offsets in the pinned retail data may become ordinary target rows.
+    No original Japanese text or guessed offsets belong in the authored file.
+    """
+    if not isinstance(labels, dict) or len(labels) > MAX_OBSERVED_LITERALS:
+        raise ValueError('invalid observed UI literal map')
+    seen = set()
+    for key, row in labels.items():
+        story.exact_keys(row, ('candidates', 'parts'), key)
+        if (not LITERAL_ID.fullmatch(key) or not isinstance(row['parts'], list)
+                or not 0 < len(row['parts']) <= 8
+                or any(not _text(value) or ui.tokens(value) for value in row['parts'])
+                or not any(row['parts']) or not isinstance(row['candidates'], list)
+                or not 0 < len(row['candidates']) <= MAX_LITERAL_CANDIDATES):
+            raise ValueError(f'{key}: invalid observed literal or target parts')
+        for candidate in row['candidates']:
+            story.exact_keys(candidate, ('source_sha256', 'source_size'), key)
+            digest, size = candidate['source_sha256'], candidate['source_size']
+            if (not isinstance(digest, str) or not HEX64.fullmatch(digest)
+                    or type(size) is not int or not 3 <= size <= 512 or digest in seen):
+                raise ValueError(f'{key}: invalid/duplicate observed literal identity')
+            seen.add(digest)
+
+
+def static_string_sections(elf):
+    """Mapped, allocated non-executable PROGBITS only; never search MIPS code.
+
+    Source discovery is optional: a stripped or otherwise unmapped section
+    cannot justify a new row but does not invalidate the explicit catalogue.
+    """
+    segments = ui.load_segments(elf)
+    if len(elf) < 52:
+        return
+    shoff, = struct.unpack_from('<I', elf, 32)
+    entsize, count = struct.unpack_from('<HH', elf, 46)
+    if not shoff or entsize != 40 or not count or shoff + entsize * count > len(elf):
+        return
+    for i in range(count):
+        _, kind, flags, va, off, size, _, _, _, _ = struct.unpack_from('<10I', elf, shoff + entsize * i)
+        if kind == 1 and flags & 2 and not flags & 4 and size:
+            if off + size > len(elf):
+                continue
+            try:
+                if ui.guest_address(segments, off, size) != va:
+                    continue
+            except ValueError:
+                continue
+            yield off, off + size
+
+
+def discover_observed_literals(data, sections, labels, existing):
+    """Discover whole, aligned NUL-terminated standalone literal candidates.
+
+    Refuse missing, interior/suffix, ambiguous or control-incompatible
+    observations. Existing independently authored offsets are authoritative;
+    they are never overwritten by discovery. A unique extra copy is eligible.
+    """
+    validate_observed_literals(labels)
+    by_size = {}
+    found = {name: set() for name in labels}
+    for name, row in labels.items():
+        for candidate in row['candidates']:
+            by_size.setdefault(candidate['source_size'], {})[candidate['source_sha256']] = name
+    whole_string = re.compile(rb'[^\x00]+\x00')
+    for begin, end in sections:
+        if not 0 <= begin <= end <= len(data):
+            raise ValueError('observed UI literal section bounds')
+        for match in whole_string.finditer(data, begin, end):
+            offset, size = match.start(), match.end() - match.start()
+            if offset & 3 or size not in by_size:
+                continue
+            name = by_size[size].get(sha(match[0]))
+            if name is not None:
+                found[name].add(offset)
+    additions, report = {}, []
+    for name, offsets in found.items():
+        bound = sorted(off for off in offsets if f'SLPS_256.04:ui/cstr/{off:08x}' in existing)
+        unknown = sorted(offsets.difference(bound))
+        evidence = {'id': name, 'found': [f'{off:08x}' for off in sorted(offsets)]}
+        if not unknown:
+            evidence['status'] = 'already_bound' if bound else 'missing'
+        elif len(unknown) != 1:
+            evidence['status'] = 'ambiguous'
+        else:
+            offset = unknown[0]
+            source = data[offset:data.index(b'\0', offset) + 1]
+            parts = labels[name]['parts']
+            try:
+                controls = ui.tokens(source[:-1].decode('cp932'))
+            except UnicodeError:
+                controls = None
+            if controls is None or len(parts) != len(controls) + 1 or any(not t.startswith('IM') for t in controls):
+                evidence['status'] = 'control_mismatch'
+            else:
+                key = f'SLPS_256.04:ui/cstr/{offset:08x}'
+                additions[key] = {'source_sha256': sha(source), 'parts': list(parts)}
+                evidence.update(status='bound', offset=f'{offset:08x}')
+        report.append(evidence)
+    return additions, report
 
 
 def story_overlay(catalog, authored):
@@ -83,13 +199,30 @@ def story_overlay(catalog, authored):
     return {'format': resources.OVERLAY_FORMAT, 'binding': authored['binding'], 'targets': result}
 
 
-def ui_catalog(elf, authored):
-    story.exact_keys(authored, ('format', 'elf_sha256', 'targets'), 'UI targets')
+def ui_catalog(elf, authored, *, observed_report=None):
+    check_ui_keys(authored)
     elf_hash = sha(elf)
     if authored['format'] != UI_FORMAT or authored['elf_sha256'] != elf_hash or elf_hash != story.BINDING['elf_sha256']:
         raise ValueError('UI target format or retail ELF binding drift')
+    targets = authored['targets']
+    # Narrow tests may compile only selected authored offsets. The full
+    # campaign compile requests the observation report, including any labels
+    # still requiring author inspection on this exact ELF.
+    if observed_report is not None and authored.get('observed_literals'):
+        labels = authored['observed_literals']
+        sections = list(static_string_sections(elf))
+        if sections:
+            additions, resolved = discover_observed_literals(elf, sections, labels, targets)
+        else:
+            validate_observed_literals(labels)
+            additions = {}
+            resolved = [{'id': name, 'found': [], 'status': 'unavailable'} for name in labels]
+        targets = {**targets, **additions}
+        observed_report.extend(resolved)
+        if len(targets) > ui.MAX_STATIC_ROWS:
+            raise ValueError('observed literal/UI target map count bound')
     records = []
-    for key, row in authored['targets'].items():
+    for key, row in targets.items():
         match = UI_ID.fullmatch(key)
         if not match:
             raise ValueError(f'{key}: invalid UI source ID')
@@ -132,7 +265,8 @@ def main():
         catalog = source.catalog()
         overlay = story_overlay(catalog, story_doc)
         elf = source.executable.read_bytes()
-        ui_input = ui_catalog(elf, ui_doc)
+        observed_report = []
+        ui_input = ui_catalog(elf, ui_doc, observed_report=observed_report)
         story_payload = story.compile_package(source, catalog, overlay, 4)
         ui_payload, report = ui.compile_package(elf, ui_input)
         for path, payload in ((story_path, story_payload), (ui_path, ui_payload)):
@@ -141,7 +275,8 @@ def main():
     except (OSError, ValueError, UnicodeError, KeyError) as exc:
         p.error(str(exc))
     print(json.dumps({'story_records': len(overlay['targets']), 'story_sha256': sha(story_payload),
-                      'ui_rows': report['count'], 'ui_sha256': sha(ui_payload)}, sort_keys=True))
+                      'ui_rows': report['count'], 'ui_sha256': sha(ui_payload),
+                      'observed_ui_literals': observed_report}, sort_keys=True))
 
 
 if __name__ == '__main__':

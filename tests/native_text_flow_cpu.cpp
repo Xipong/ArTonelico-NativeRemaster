@@ -124,6 +124,13 @@ int main() {
            nonsquare.cell_y+nonsquare.gap==320);
     assert(!flow::scale_role_cell(normal,289).cell_x);
     assert(!flow::scale_role_cell(normal,0).cell_x);
+    // An authored static body otherwise fell back to its Japanese source
+    // despite having a complete compact Russian fit in the same aperture.
+    assert(flow::fit_static_panel({400,160,128,128,32},short_measure,96,fitted));
+    assert(fitted.cell_x==96 && fitted.cell_y==96 && fitted.gap==64 && fitted.layout.lines==1);
+    assert(!flow::fit_static_panel({400,160,128,128,32},short_measure,110,fitted));
+    assert(fitted.cell_x==96 && fitted.cell_y==96 && fitted.gap==64 && fitted.layout.lines==1);
+
     assert(flow::choose_role_width(320,[](unsigned){return 4;})==320);
     assert(flow::choose_role_width(320,[](unsigned d){return d<=272?3u:d<=304?2u:1u;})==272);
     assert(flow::choose_role_width(320,[](unsigned d){return d<=240?4u:3u;})==240);

@@ -446,4 +446,19 @@ bool fit_box(const Box &box,Measure measure,Fit &out) {
     out={std::move(candidate),box.cell_x,box.cell_y,box.gap};
     return true;
 }
+// Only full-reveal, bounded static bodies may select the largest compact
+// square font after refusing the authored style. The shared scale helper
+// preserves both axes and the original row pitch; no truncation or added rows.
+template<class Measure>
+bool fit_static_panel(const Box &box,Measure measure,std::uint32_t min_cell,Fit &out) {
+    if(fit_box(box,measure,out))return true;
+    if(!box.cell_x || box.cell_x!=box.cell_y || box.cell_x>65535)return false;
+    for(unsigned percent:{95u,90u,85u,80u,75u}) {
+        const auto cell=(box.cell_x*percent+99u)/100u;
+        if(cell<min_cell)break;
+        const auto compact=scale_role_cell(box,cell);
+        if(fit_box(compact,measure,out))return true;
+    }
+    return false;
+}
 }

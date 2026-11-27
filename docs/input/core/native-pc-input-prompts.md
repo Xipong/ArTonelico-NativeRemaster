@@ -8,6 +8,17 @@ A prompt answers “which binding performs this action?” The cursor answers �
 
 [at1_input_prompts.cpp](../../../native/at1_input_prompts.cpp) owns `sources[]`: **eleven** pinned retail string identities with producer instructions, NUL-inclusive bytes and token sequences. These are not global replacements for IM tokens.
 
+For other campaign UI footers, the AT1UI01 owner can provide a static, exact ELF
+row with its original bytes. Only a complete inline-glyph/IM layout is eligible:
+`決定IM00` means confirm and `戻るIM01` means back. Repeated ambiguous labels,
+unknown controls, external dialogue choices, unmatched source bytes and changed
+control order are refused. Other IM tokens (selection, page, direction) stay
+stock. The proof and actual bindings are frozen for the invocation; the original
+interpreter/descriptors and source bytes are checked again at the glyph leaf.
+This covers newly translated menus as a class without a per-location icon patch.
+The eleven producer-pinned contexts still have their original stricter contract.
+
+
 | Game screen | Eligible source VA(s) | Meaning |
 | --- | --- | --- |
 | Help and System | `a368e0`, `a36928`, `a36970` | First has confirm/back; the other two have back/exit only. |

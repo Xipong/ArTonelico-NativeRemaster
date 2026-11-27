@@ -1,7 +1,9 @@
 #pragma once
 #include "at1_text_overlay.hpp"
+#include "at1_input_prompts.hpp"
 #include <vector>
 #include <array>
+#include <optional>
 #include <string_view>
 
 namespace at1::native_ui { struct Canvas; }
@@ -53,6 +55,10 @@ bool wants_buffer(const Cpu &, std::uint32_t pc);
 // The source-bound Help producer can measure a cold immutable direct target
 // before the original widget constructs/scopes its guest drawing object.
 std::span<const std::uint8_t> direct_layout_target(std::uint32_t source);
+// Measured illustrated Help plan prepared in the cold immutable UI pool.
+// Only the authenticated Help producer may install the returned local style.
+struct IllustratedHelpStyle { unsigned cell,gap; };
+std::optional<IllustratedHelpStyle> illustrated_help_style(std::uint32_t source);
 // Invoke at pinned AOT labels; false ALWAYS falls through. UI never handles a
 // glyph leaf itself, so this implementation always returns false. Fatal drift of
 // published/scoped buffers throws and must terminate the session.
@@ -65,7 +71,7 @@ struct Counters {
 };
 // Resolve only the active authenticated UI scope, otherwise the original pointer.
 // Called at entry AFTER observe(), before the native prologue.
-std::uint32_t prompt_source_identity(const Cpu &, std::uint32_t pc);
+at1_input_prompts::SourceIdentity prompt_source_identity(const Cpu &, std::uint32_t pc);
 Counters counters();
 void report();
 // Optional source-owner bridge for EVD choices. The caller authenticates the

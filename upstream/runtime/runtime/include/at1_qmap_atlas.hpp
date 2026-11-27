@@ -251,8 +251,12 @@ inline std::optional<Geometry> geometry(const Cpu &c, bool wide16x9) noexcept {
 
     constexpr int origin_x16 = 1728*16, origin_y16 = 1824*16;
     const auto wide_x64 = [](int x16) { return 3*(x16-origin_x16)+80*64; };
+    // The leftmost canonical pixel begins at x=0; a completed float
+    // rejection can quantize its terminal edge to exactly zero GS subpixels.
+    // Such a quad has no classic raster coverage (ceil(xmax)-1 == -1)
+    // but is visible in the wider view, just like x_min == 640 on the right.
     if (xmin >= xmax || ymin >= ymax || ymax <= origin_y16 || ymin >= (1824+448)*16 ||
-        (!left ? xmax >= origin_x16 || wide_x64(int(xmax)) <= 0 :
+        (!left ? xmax > origin_x16 || wide_x64(int(xmax)) <= 0 :
                  xmin < (1728+640)*16 || wide_x64(int(xmin)) >= 640*64)) return {};
     const auto cross = [](const auto &a,const auto &b,const auto &v) {
         return (std::int64_t(b.x16)-a.x16)*(std::int64_t(v.y16)-a.y16) -

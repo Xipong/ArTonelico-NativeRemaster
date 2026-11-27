@@ -417,10 +417,10 @@ int main(int argc,char **argv) {
         const auto classic_empty=draw(p,true,0,0,0,kind,slot);
         const auto roomy=draw(p,false,0,0,0,kind,slot);
         check(!classic_empty.size && roomy.count==4,"fully clipped fringe witness");
-        for(unsigned unresolved:{1u,2u}) {
-            const auto stock=draw(p,true,0,19,19,kind,slot,false,false,1.f,false,false,false,false,0,unresolved);
-            const auto recovered=draw(p,false,0,19,19,kind,slot,false,false,1.f,false,false,false,false,0,unresolved);
-            const auto reference=draw(p,false,0,19,19,kind,slot);
+        for(unsigned bank:{0u,1u}) for(unsigned unresolved:{1u,2u}) {
+            const auto stock=draw(p,true,bank,19,19,kind,slot,false,false,1.f,false,false,false,false,0,unresolved);
+            const auto recovered=draw(p,false,bank,19,19,kind,slot,false,false,1.f,false,false,false,false,0,unresolved);
+            const auto reference=draw(p,false,bank,19,19,kind,slot);
             check(!stock.size && !stock.material_calls && recovered.material_calls==1 &&
                   recovered.count==roomy.count && recovered.scratch==reference.scratch &&
                   extents(recovered)==extents(roomy),"fully clipped fan survives pending material");

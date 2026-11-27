@@ -38,7 +38,7 @@ unsigned help_yields{};
 }
 namespace gen {
 void help_draw_begin(Cpu &c) {
-    if(c.r[21].w[0]!=plain+864 || c.r[31].w[0]!=0x117640 ||
+    if((c.r[21].w[0]!=plain+864 && c.r[21].w[0]!=illustrated+480) || c.r[31].w[0]!=0x117640 ||
        ui::find_source(ld32(c.r[5].w[0]))==ui::state.targets.size())return;
     help_entry=c;
     std::copy_n(g_ram+c.r[5].w[0],help_object.size(),help_object.begin());
@@ -75,11 +75,14 @@ int main(int argc,char **argv) {try {
           "derived Help pages were not cold-reserved in the shared immutable pool");
     std::copy(ui::state.blob.begin(),ui::state.blob.end(),g_ram+0xe00000);
     check(ui::publish(0xe00000,why),why.c_str());
-    std::cout<<"cold plain Help layouts="<<ui::state.help_pages.size()<<"/90 ordinary+CR pages"
+    const auto plain_layouts=std::count_if(ui::state.help_pages.begin(),ui::state.help_pages.end(),[](const auto &p){return !p.illustrated;});
+    const auto illustrated_layouts=ui::state.help_pages.size()-plain_layouts;
+    std::cout<<"cold plain Help layouts="<<plain_layouts<<"/90 ordinary+CR pages; illustrated="<<illustrated_layouts
              <<" (controlled "<<at1_text::font_backend::controlled_advance<<"/24 advance)\n";
     for(const auto &t:ui::state.targets)if(t.help_page<ui::state.help_pages.size()) {
         const auto &p=ui::state.help_pages[t.help_page];
-        check(p.layout.lines<=14 && p.layout.offsets.size()==t.ordinary.size() &&
+        const unsigned height=p.illustrated?136:314;
+        check(p.layout.lines*(p.cell+p.gap)<=height && p.layout.offsets.size()==t.ordinary.size() &&
               p.layout.offsets.size()<=255 && p.layout.bytes.size()<=4096 && ui::equal(p.pointer,p.layout.bytes),
               "cold Help row/operation/byte bound");
         for(unsigned i=0;i<t.ordinary.size();++i)
@@ -132,9 +135,10 @@ int main(int argc,char **argv) {try {
         const auto before=ui::stats.draws, measured=ui::stats.measurements;
         render(c,w,0x117164,help);
         check(ui::stats.draws==before+unsigned(russian),"Help draw unexpectedly fell back to Japanese");
-        check((ui::stats.measurements!=measured)==(help && russian && w==illustrated+480),"scoped Help measure called for wrong owner or language");
+        const bool derived=ui::state.proportional && t.help_page<ui::state.help_pages.size();
+        check((ui::stats.measurements!=measured)==(help && russian && w==illustrated+480 && !derived),"scoped Help measure called for wrong owner or language");
         check(ui::state.scopes.empty() && ld32(w+24)==t.source,"Help draw scope/source restoration");
-        if(russian && help && w==plain+864 && ui::state.proportional) {
+        if(russian && help && derived) {
             const auto object=help_entry.r[5].w[0];
             check(ld32(object)==t.source && ld8(object+30)==help_object[30] &&
                   std::equal(help_object.begin()+48,help_object.begin()+174,g_ram+object+48),
@@ -174,7 +178,8 @@ int main(int argc,char **argv) {try {
         std::cout<<"oversize metrics: two recorded long pages retained exact Japanese fallback\n";
         return 0;
     }
-    check(ui::state.help_pages.size()==90,"ordinary+CR plain Help cold-plan census");
+    check(plain_layouts==90,"ordinary+CR plain Help cold-plan census");
+    check(illustrated_layouts>0,"ordinary+CR illustrated Help cold-plan census");
     ui::state.proportional=false; // retain the existing fixed-advance illustrated census
     Cpu c{};unsigned tested=0,oversize=0,compacted=0,inline_icons=0;
     for(auto [table,topics] : {std::pair{0x891280u,16u},std::pair{0x891780u,73u}})
@@ -228,6 +233,45 @@ int main(int argc,char **argv) {try {
     std::cout<<"stock_overlap="<<oversize<<'/'<<tested<<" fitted_overlap=0/"<<tested<<" rearranged="<<compacted
              <<" authored_inline_icons="<<inline_icons<<" (CPU packet rectangles, fixed advance)\n";
     ui::state.proportional=true;
+    // Every ordinary+CR illustrated page now takes the same measured word
+    // path. Verify actual packet boundaries and full glyph order, not just
+    // a synthetic fit score; include the four pages shown in the recording.
+    unsigned planned=0;std::set<unsigned> shown;
+    for(auto [table,topics] : {std::pair{0x891280u,16u},std::pair{0x891780u,73u}})
+        for(unsigned topic=0;topic<topics;++topic)for(unsigned page=0;page<9;++page) {
+            const auto record=table+80*topic+8+8*page,src=ld32(record);
+            if(!src)break;
+            if(ld16(record+4)==65535u)continue;
+            const auto &t=ui::state.targets.at(ui::find_source(src));
+            if(!ui::plain_controls(t))continue; // existing icon owner tested above
+            check(t.help_page<ui::state.help_pages.size(),"plain illustrated Help missing whole-word plan");
+            check(select(c,topic,page,table)==illustrated,"illustrated Help selected wrong widget");
+            const auto &plan=ui::state.help_pages.at(t.help_page);
+            check(plan.illustrated && plan.cell>=12,"illustrated Help profile too small or wrong aperture");
+            const auto [rect,rows]=draw(c,t,true,illustrated+480,true);
+            check(rows<=plan.layout.lines && rect.x1<=int(x)+(24+252)*16 && rect.y1<=int(y)+(178-3)*16,
+                  "illustrated measured Help crossed paper or art boundary");
+            // Each inserted CR follows a blank or an existing compound
+            // hyphen rather than an interior Russian letter. The cold byte provenance test
+            // above separately proves no glyph or authored control was lost.
+            const auto blank=at1_text::translated_glyph_cp932(U' ');
+            unsigned source_at=0;
+            for(unsigned at=0;at+1<plan.layout.bytes.size();at+=2) {
+                const auto pair=std::uint16_t(plan.layout.bytes[at]*256u+plan.layout.bytes[at+1]);
+                const auto expected=std::uint16_t(t.target[source_at]*256u+t.target[source_at+1]);
+                if(pair==0x4352 && pair!=expected) {
+                    check(at>=2,"unexpected leading Help line break");
+                    const auto previous=std::uint16_t(plan.layout.bytes[at-2]*256u+plan.layout.bytes[at-1]);
+                    const auto scalar=ui::scalar(previous);
+                    check(previous==blank || previous==0x8140 || scalar==U'-' || scalar==U'‐',
+                          "illustrated Help automatic wrap split a word");
+                } else {check(pair==expected,"illustrated Help changed authored bytes");source_at+=2;}
+            }
+            if(src==0xa30da8 || src==0xa30f18 || src==0xa31510 || src==0xa31668)shown.insert(src);
+            ++planned;
+        }
+    check(planned==illustrated_layouts && shown.size()==4,"video Help regression rows missing or unplanned");
+    std::cout<<"illustrated word-wrapped="<<planned<<" recorded=4\n";
     for(auto [topic,page,source] : {std::array{1u,0u,0xa306f8u},std::array{6u,0u,0xa312e8u},std::array{7u,1u,0xa314c8u}}) {
         check(select(c,topic,page,0x891780)==plain && ld32(plain+888)==source,"recorded plain Help source drift");
         const auto at=ui::find_source(source);check(at<ui::state.targets.size(),"recorded plain Help translation missing");

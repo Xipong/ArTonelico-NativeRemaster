@@ -49,7 +49,9 @@ class TextFontValidationTests(unittest.TestCase):
         import compile_native_ui_text as ui
         elf = elf_path.read_bytes()
         authored = story.load_json(PROJECT/'localization/ru-campaign/ui.targets.json')
-        payload, report = ui.compile_package(elf, campaign.ui_catalog(elf, authored))
+        observed_report = []
+        catalog = campaign.ui_catalog(elf, authored, observed_report=observed_report)
+        payload, report = ui.compile_package(elf, catalog)
         package = Path(self.folder.name)/'campaign.at1ui'
         package.write_bytes(payload)
         result = self.run_fixture(elf_path, package)

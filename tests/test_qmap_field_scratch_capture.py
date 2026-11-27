@@ -220,7 +220,16 @@ int main() {
         }
         put(s.display,s.bank+s.qwc*16);
         put(s.display+48,s.qwc);
-        reject(s.sp+160,left?s.x_origin:s.x_origin+10239); // no longer entirely classic-outside
+        reject(s.sp+160,left?s.x_origin+1:s.x_origin+10239); // no longer entirely classic-outside
+        // Exact classic boundary has no canonical samples. Quantization of
+        // the last projected coordinate must not create a one-tick hole.
+        const unsigned edge=left?s.x_origin:s.x_origin+10240;
+        const unsigned v=left?1u:0u;
+        const unsigned at=s.sp+160+16*v;
+        const unsigned previous=atlas_dma::word<unsigned>(g_ram+at);
+        put(at,edge);
+        assert(field::capture(s.cpu,true));
+        put(at,previous);
         reject(s.sp+172,0);
         // The original PACKED RGBA lanes consume one low byte apiece. Flat
         // tint and translucency are valid source data, not a reason to lose
