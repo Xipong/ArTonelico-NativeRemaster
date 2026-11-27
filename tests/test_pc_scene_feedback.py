@@ -49,7 +49,7 @@ struct Gen{std::uint64_t id=0;int w=0,h=0;void *shadow=nullptr,*shadow_view=null
     std::abort();
 }
 '''+scope(s,'struct PortraitIntake {')+';\n'
- c+=scope(s,'struct LOp {')+';\n'+scope(s,'struct Run {')+';\n'+'''struct Vtx{float x=0,y=0;unsigned si=0;};
+ c+=scope(s,'struct LOp {')+';\n'+scope(s,'struct Run {')+';\n'+'''struct Vtx{float x=0,y=0;unsigned si=0;float z=0;};
 struct {std::vector<Vtx>vertices;std::vector<unsigned>setups;std::vector<Run>runs;std::vector<LOp>ops;unsigned at=0;std::uint64_t bytes=0,cap_bytes=1ull<<30,fringe_lifetime=1; struct { unsigned scale=1; } ctx;} LV;
 '''+ '\n'.join(scope(s,x) for x in ('LOp &push_op(','void scene_refuse(','std::uint32_t scene_edge(',
  'float scene_project_x(','std::uint32_t scene_projected_edge(','std::uint32_t scene_x_edge(','bool scene_full_x_scissor('))+'\n'

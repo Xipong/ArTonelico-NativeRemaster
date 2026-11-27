@@ -196,9 +196,10 @@ void apron_group_regression() {
             }
         }
         if(test==Reverse)std::reverse(quads.begin(),quads.end());
-        const auto render=[&](bool batched) {
+        const auto render=[&](bool batched, std::uint64_t tex1=0x60) {
             hw::scene_reset();hw::scene_extent(w,h,640,448,true);
-            const auto live=apron_state(0);
+            auto live=apron_state(0);
+            live.ctx[0].tex1=tex1;
             apron_upload(texbp,4,PSMT8H,256,256,indices.data(),indices.size());
             apron_upload(palbp,1,PSMCT32,16,16,palette.data(),sizeof palette);
             apron_upload(palbp+32,1,PSMCT32,16,16,alternate.data(),sizeof alternate);
@@ -248,6 +249,26 @@ void apron_group_regression() {
         need(reference.draws>=quads.size()*2 && reference.draws==grouped.draws,"grouping lost a color/depth draw");
         need(reference.pixels==grouped.pixels,"grouping copied pixels outside the exact scissor union");
         need(reference.copies>=16,"singleton reference did not snapshot each side quad");
+        if(test==BothSides) {
+            // The TIM2 headers in the Viola field use 0x260. Changing MTBA
+            // with level zero and the same min/mag filters cannot hide art.
+            const auto missing=render(true,0x164u); // requests a mip level
+            std::array<unsigned,3> changed{};
+            for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
+                const auto i=std::size_t(y)*w+x;
+                if (reference.color[i]!=missing.color[i])
+                    ++changed[x<w/8 ? 0 : x>=w-w/8 ? 2 : 1];
+            }
+            need(changed[0] && !changed[1] && changed[2],
+                 "filter control must remove visible pixels from both edges only");
+            std::cout<<"Qmap base filter control: left="<<changed[0]<<" center="<<changed[1]
+                     <<" right="<<changed[2]<<'\n';
+            for (const auto tex1 : {0x260ull,0x260ull | 1u | (2ull<<19) | (16ull<<32)}) {
+                const auto field=render(true,tex1);
+                need(field.color==reference.color && field.depth==reference.depth,
+                     "base-level TEX1 changed visible Qmap layers on the widescreen edges");
+            }
+        }
         if(test==Overlap)need(grouped.passes==reference.passes && grouped.copies==reference.copies,"overlap lost its ordered snapshot barrier");
         else if(test!=OddExtent) {
             const unsigned groups=test==OverlapBoundary || test==PaletteBoundary || test==DrawBoundary?2:1;
@@ -593,21 +614,128 @@ void triangle_alpha_edge() {
     std::cout<<"Central cutout: GS and PC agree on color and depth around the alpha threshold\n";
 }
 
-int apron_run(unsigned aw, unsigned ah, bool pipeline_failure_only=false,bool center_clip_only=false,bool alpha_edge_only=false) {
+// Render the same source strips inside 4:3 and outside both clip planes.
+// Non-convex strips take this ordinary triangle writer, which loads the CLUT
+// and blends each triangle in order, including two that cover the same pixels.
+void projected_field_strips() {
+    constexpr unsigned w=1280,h=720;
+    auto state=apron_state(0);
+    hw::scene_reset();
+    hw::scene_extent(w,h,640,448,true);
+    apron_solid(state,0,0,640,448,0,bg_rgb,true);
+    flush_all();
+    state.prim=0x174;
+    state.ctx[0].tex0=original.tex0;
+    state.ctx[0].tex1=0x260;
+    std::vector<std::uint8_t> indices(256*256,141);
+    const auto palette=apron_palette(0x60755028u,early_low);
+    apron_upload(texbp,4,PSMT8H,256,256,indices.data(),indices.size());
+    apron_upload(palbp,1,PSMCT32,16,16,palette.data(),sizeof palette);
+    load_clut(state.ctx[0].tex0,0);
+    const std::array<std::array<int,4>,4> xs{{{8,32,8,0},{8,32,8,32},{8,32,20,32},{8,32,8,8}}};
+    const std::array<std::array<int,4>,4> ys{{{0,0,24,40},{0,0,24,0},{0,0,0,24},{0,0,24,0}}};
+    for (int origin : {-64,128,656}) {
+        for (unsigned row=0;row<xs.size();++row) {
+            std::array<Vertex,4> strip{};
+            for (unsigned i=0;i<4;++i) {
+                auto &v=strip[i];
+                v.x=27648+16*(origin+xs[row][i]);
+                v.y=29184+16*(32+64*row+ys[row][i]);
+                v.z=1200;
+                v.r=v.g=v.b=v.a=128;
+                v.u=v.v=128;
+                v.f=255;
+            }
+            ++g_setup_generation;
+            draw(state,strip.data(),3);
+            draw(state,strip.data()+1,3);
+        }
+    }
+    flush_all();
+    const auto attachment=hw::scene_attachment();
+    const auto picture=hw::scene_picture({0,10,1,0,0,640,448,0,false,false,43412,false,true,true},true,true);
+    need(picture.width==w && picture.height==h,"ordinary side triangles lost the field");
+    const auto output=make_buffer(std::uint64_t(w)*h*4,WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst);
+    hw::scene_position(static_cast<unsigned>(g_commands.size()));hw::scene_seal(output,w*4);submit();
+    std::vector<unsigned> color(w*h);
+    need(read_replay_buffer(output,color.size()*4,color.data()),"ordinary field strip color");
+    wgpuBufferRelease(output);
+    ApronDepthProbe probe;
+    const auto depth=probe.read(attachment.depth,w,h);
+    for (unsigned row=0;row<xs.size();++row) {
+        unsigned covered=0;
+        for(unsigned y=(32+64*row)*h/448;y<(80+64*row)*h/448;++y) for(unsigned x=0;x<60;++x) {
+            const unsigned center=y*w+352+x; // 160 + 128 * 1.5
+            for(unsigned edge : {center-288,center+792}) {
+                need(depth[edge]==depth[center],"ordinary field strip side coverage or depth");
+                if(depth[center]) need(color[edge]==color[center],"ordinary field strip side blending");
+            }
+            covered+=depth[center]!=0;
+        }
+        need(covered>100,"empty reference field strip");
+    }
+    std::cout<<"Ordinary field strips: both wide edges match center color and depth for concave, collapsed and overlapping triangles\n";
+}
+
+// A one-unit Z slope stays in the same integer bin as the flat layer.
+// Probe well inside the triangle, away from coverage and rounding boundaries.
+void triangle_depth_layers() {
+    constexpr unsigned w=1280,h=720;
+    const auto state=apron_state(0);
+    for (bool descending : {false,true}) for (bool strict : {true,false}) {
+        hw::scene_reset(); hw::scene_extent(w,h,640,448,true);
+        apron_solid(state,0,0,640,448,0,bg_rgb,true);
+        apron_solid(state,64,64,320,160,1800,front_rgb);
+        auto tri=state;
+        tri.prim=3;
+        tri.ctx[0].test=strict ? 0x70000 : 0x50000;
+        Vertex v[3]{};
+        for (unsigned i=0;i<3;++i) {
+            v[i].x=27648+16*(i==1 ? 384 : 64);
+            v[i].y=29184+16*(i==2 ? 224 : 64);
+            v[i].z=1800+unsigned(descending ? i==0 : i!=0);
+            v[i].r=tail_rgb&255; v[i].g=(tail_rgb>>8)&255; v[i].b=tail_rgb>>16; v[i].a=128;
+        }
+        ++g_setup_generation; draw(tri,v,3); flush_all();
+        const auto attachment=hw::scene_attachment();
+        const auto picture=hw::scene_picture({0,10,1,0,0,640,448,0,false,false,43411,false,true,true},true,true);
+        need(picture.width==w && picture.height==h,"depth layers missing native scene");
+        const auto output=make_buffer(std::uint64_t(w)*h*4,WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst);
+        hw::scene_position(static_cast<unsigned>(g_commands.size()));
+        hw::scene_seal(output,w*4); submit();
+        std::vector<unsigned> color(w*h),vram(kMemorySize/4);
+        need(read_replay_buffer(output,color.size()*4,color.data()),"depth layers color readback");
+        wgpuBufferRelease(output);
+        need(read_back(g_vram,vram.size()*4,vram.data()),"depth layers canonical readback");
+        ApronDepthProbe probe;
+        const auto depth=probe.read(attachment.depth,w,h);
+        unsigned fmt[5]; fmt_words(1,0,10,fmt);
+        const unsigned expected=strict ? front_rgb : tail_rgb;
+        need((vram[word_at(fmt,160,96)]&0xffffffu)==expected,"canonical integer Z comparison");
+        // The 4:3 viewport covers physical x=[160,1120) on this 16:9 target.
+        const unsigned pixel=(96*h/448)*w+160+160*960/640;
+        need((color[pixel]&0xffffffu)==expected,"fractional native Z changed overlapping layer order");
+        need(depth[pixel]==std::bit_cast<unsigned>(1800.f/16777216.f),"fractional native Z stored in scene");
+    }
+    std::cout<<"Overlapping layers: native and canonical integer Z agree on both slopes, GEQUAL and GREATER\n";
+}
+
+int apron_run(unsigned aw, unsigned ah, std::string_view test={}) {
     build_tables(); need(init(Mode::primary)&&g_scale==1,"offscreen GPU");
     need(wgpuGetVersion()==0x1d000101,"pinned WGPU");
     hw::Context ctx{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kGsShader};
     need(hw::scene_init(ctx),"production scene pipelines"); g_pc_scene=true;
-    if (pipeline_failure_only) { apron_pipeline_refusal(aw,ah); return 0; }
-    if (alpha_edge_only) { triangle_alpha_edge(); return 0; }
-    if (center_clip_only) { center_clip_regression(); wide_clear_scanout(); return 0; }
+    if (test=="pipeline-refusal") { apron_pipeline_refusal(aw,ah); return 0; }
+    if (test=="depth-layers") { triangle_depth_layers(); projected_field_strips(); return 0; }
+    if (test=="alpha-edge") { triangle_alpha_edge(); return 0; }
+    if (test=="center-clip") { center_clip_regression(); wide_clear_scanout(); return 0; }
     std::array<unsigned,512> canon_clut; canon_clut.fill(0x807a0d55u);
     wgpuQueueWriteBuffer(g_queue,g_clut,0,canon_clut.data(),sizeof canon_clut);
     const auto late=apron_palette(0x800060feu,0x80e03008u), early=apron_palette(early_high,early_low);
     std::vector<std::uint8_t> indices(256*256), old_indices(256*256,27);
     for(unsigned i=0;i<indices.size();++i) indices[i]=i%256>=227?141:27;
     enum Variant {Off, On, BadTexFirst, BadTexLast, WrongFrameFirst, WrongFrameLast,
-                  WrongDepthFirst, WrongDepthLast, Tint, TintFog, TintLowAlpha, AlphaKeep,
+                  WrongDepthFirst, WrongDepthLast, Tint, TintFog, TintLowAlpha, AlphaKeep, SlopedDepth,
                   OffBank1, OnBank1, WrongPair, PaletteAlias, DepthAlias,
                   Left, LeftT8H128, LeftT4HL, LeftT4HH, LeftTallT8H, LeftWideT8H, LeftWrongStride, LeftT8, LeftT8ColorAlias,
                   LeftTallT8, LeftWideT8, LeftT4HL128, LeftTallT4HH, LeftPackedT4, LeftPackedT4ColorAlias,
@@ -621,7 +749,7 @@ int apron_run(unsigned aw, unsigned ah, bool pipeline_failure_only=false,bool ce
     // PATH3 refusal are covered by the production transport fixture.
     for(const bool side_only:{false,true})
     for(auto variant:{Off,On,BadTexFirst,BadTexLast,WrongFrameFirst,WrongFrameLast,
-                      WrongDepthFirst,WrongDepthLast,Tint,TintFog,TintLowAlpha,AlphaKeep,
+                      WrongDepthFirst,WrongDepthLast,Tint,TintFog,TintLowAlpha,AlphaKeep,SlopedDepth,
                       OffBank1,OnBank1,WrongPair,PaletteAlias,DepthAlias,
                       Left,LeftT8H128,LeftT4HL,LeftT4HH,LeftTallT8H,LeftWideT8H,LeftWrongStride,LeftT8,LeftT8ColorAlias,
                       LeftTallT8,LeftWideT8,LeftT4HL128,LeftTallT4HH,LeftPackedT4,LeftPackedT4ColorAlias,
@@ -631,7 +759,7 @@ int apron_run(unsigned aw, unsigned ah, bool pipeline_failure_only=false,bool ce
         const bool tinted = variant>=Tint && variant<=TintLowAlpha;
         const unsigned bank=(variant==OffBank1 || variant==OnBank1)?0x8c:0;
         const bool keep=variant==AlphaKeep;
-        const bool enabled=variant==On || variant==OnBank1 || mixed || tinted || keep;
+        const bool enabled=variant==On || variant==OnBank1 || mixed || tinted || keep || variant==SlopedDepth;
         const unsigned tint=tinted ? (variant==TintLowAlpha ? 0x20d040b0u : 0x40d040b0u) : 0x80808080u;
         const unsigned fog=variant==TintFog ? left_fog : 255u;
         const unsigned fog_color=variant==TintFog ? left_fog_color : 0u;
@@ -672,6 +800,9 @@ int apron_run(unsigned aw, unsigned ah, bool pipeline_failure_only=false,bool ce
                 q.rgba=tint;
                 q.fog=fog;
                 q.fog_color=fog_color;
+            }
+            if(variant==SlopedDepth) {
+                for(unsigned i=0;i<4;++i) q.strip[i].z=1200+(i&1);
             }
             if(keep) state.ctx[0].test&=~0x3000u; // AFAIL=KEEP: discard color and depth together
             if(variant==WrongPair) state.ctx[0].zbuf^=1u;
@@ -751,7 +882,7 @@ int apron_run(unsigned aw, unsigned ah, bool pipeline_failure_only=false,bool ce
                 // refused neighbor must neither hide this valid draw nor paint
                 // a second copy of it, regardless of source list order.
                 state.ctx[1]=state.ctx[0];
-                if(variant==BadTexFirst || variant==BadTexLast) state.ctx[1].tex1=0x61u;
+                if(variant==BadTexFirst || variant==BadTexLast) state.ctx[1].tex1=0x164u; // MXL=1, mipmapped minification
                 if(variant==WrongFrameFirst || variant==WrongFrameLast) state.ctx[1].frame^=0x8cu;
                 if(variant==WrongDepthFirst || variant==WrongDepthLast) state.ctx[1].zbuf^=1u;
                 auto neighbor=q;
@@ -806,7 +937,7 @@ int apron_run(unsigned aw, unsigned ah, bool pipeline_failure_only=false,bool ce
             const auto high=apron_modulate(early_high,tint), low=apron_modulate(early_low,tint);
             pixel(655,185,enabled?apron_blend(bg_rgb,high,fog,fog_color):bg_rgb,"source RGBA, latest T8H/CSM1 palette+index and blend");
             pixel(730,185,enabled&&!keep?apron_blend(bg_rgb,low,fog,fog_color):bg_rgb,"AFAIL must preserve its own color policy");
-            pixel(655,240,enabled && (high>>24)>=64 ? apron_blend(bg_rgb,high,fog,fog_color) : tail_rgb,
+            pixel(655,240,enabled && variant!=SlopedDepth && (high>>24)>=64 ? apron_blend(bg_rgb,high,fog,fog_color) : tail_rgb,
                   "following draw must test depth after modulated alpha / FB_ONLY");
             pixel(730,240,tail_rgb,"FB_ONLY incorrectly wrote native Z");
             if(enabled) {
@@ -870,12 +1001,11 @@ int apron_run(unsigned aw, unsigned ah, bool pipeline_failure_only=false,bool ce
 }
 
 int main(int argc,char **argv) try {
-    if(argc==2 && std::string_view(argv[1])=="alpha-edge")
-        return ps2::gs::gpu::apron_run(1280,720,false,false,true);
-    if(argc==2 && std::string_view(argv[1])=="center-clip")
-        return ps2::gs::gpu::apron_run(1281,721,false,true);
-    if(argc==2 && std::string_view(argv[1])=="pipeline-refusal")
-        return ps2::gs::gpu::apron_run(1281,721,true);
+    const std::string_view test=argc==2 ? argv[1] : "";
+    if(test=="alpha-edge" || test=="depth-layers")
+        return ps2::gs::gpu::apron_run(1280,720,test);
+    if(test=="center-clip" || test=="pipeline-refusal")
+        return ps2::gs::gpu::apron_run(1281,721,test);
     if(argc==1 || (argc==2 && std::string_view(argv[1])=="1281x721"))
         return ps2::gs::gpu::apron_run(1281,721);
     if(argc==2 && std::string_view(argv[1])=="1280x720")

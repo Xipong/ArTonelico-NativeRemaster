@@ -267,9 +267,10 @@ struct Look {
     bool scene_rgba8 = false;
     bool gs_source_over = false;
     bool storage_depth = false;
+    bool sloped_depth = false;
     unsigned pabe_pass = 0; // 1: blended alpha-bit7, 2: unblended complement; exact scene only
     bool operator==(const Look &o) const {
-        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant && scene_rgba8 == o.scene_rgba8 && pabe_pass == o.pabe_pass && gs_source_over == o.gs_source_over && storage_depth == o.storage_depth;
+        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant && scene_rgba8 == o.scene_rgba8 && pabe_pass == o.pabe_pass && gs_source_over == o.gs_source_over && storage_depth == o.storage_depth && sloped_depth == o.sloped_depth;
     }
 };
 
@@ -505,7 +506,7 @@ WGPUBlendFactor factor_of(std::uint32_t f) {
 
 std::uint32_t pipe_key(const Look &l, bool depth_only, bool alpha_only) {
     const bool dual = g_dual && l.alpha_two && !depth_only && !alpha_only;
-    return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | ((dual ? 1u : 0u) << 19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22) | ((l.scene_rgba8 ? 1u : 0u) << 23) | (l.pabe_pass << 24) | ((l.gs_source_over ? 1u : 0u) << 26) | (std::uint32_t(l.storage_depth) << 27);
+    return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | ((dual ? 1u : 0u) << 19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22) | ((l.scene_rgba8 ? 1u : 0u) << 23) | (l.pabe_pass << 24) | ((l.gs_source_over ? 1u : 0u) << 26) | (std::uint32_t(l.storage_depth) << 27) | (std::uint32_t(l.sloped_depth) << 28);
 }
 
 void use_gs_source_over(Look &l) {
@@ -649,7 +650,9 @@ WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_onl
     k[8].value = l.storage_depth;
     WGPUFragmentState fs = WGPU_FRAGMENT_STATE_INIT;
     fs.module = g_gpu.render_module;
-    fs.entryPoint = sv(dual ? "fs_dual" : "fs");
+    const char *fragment = dual ? (l.sloped_depth ? "fs_dual_depth" : "fs_dual") :
+                                  (l.sloped_depth ? "fs_depth" : "fs");
+    fs.entryPoint = sv(fragment);
     fs.constantCount = std::size(k);
     fs.constants = k;
     fs.targetCount = 1;
@@ -657,7 +660,7 @@ WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_onl
     WGPURenderPipelineDescriptor d = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
     d.layout = g_gpu.render_pl;
     d.vertex.module = g_gpu.render_module;
-    d.vertex.entryPoint = sv("vs");
+    d.vertex.entryPoint = sv(l.sloped_depth ? "vs_depth" : "vs");
     d.vertex.bufferCount = 1;
     d.vertex.buffers = &vbl;
     d.primitive.topology = WGPUPrimitiveTopology_TriangleList;
@@ -692,7 +695,7 @@ WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_onl
                      "entry=%s depth=%u alpha=%u bmode=%.0f rgba8=%u pabe=%u "
                      "create_ms=%.3f pop_ms=%.3f poll_ms=%.3f polls=%u result=%s\n",
                      phase, static_cast<unsigned long long>(s.frame), s.command, s.primitive, s.setup, s.fbp, key,
-                     dual ? "fs_dual" : "fs", unsigned(depth_only), unsigned(alpha_only), k[2].value,
+                     fragment, unsigned(depth_only), unsigned(alpha_only), k[2].value,
                      unsigned(l.scene_rgba8), l.pabe_pass, ms(created - start), ms(popped - created), ms(validated - popped),
                      polls, p ? (use == PipelineUse::StartupBatch ? "pending_batch_validation" : "ok") : "failed");
     }
@@ -2688,6 +2691,7 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
         // A live CT32 palette can contain alpha > 0x80. Do not assume the
         // archive's alpha bound or clamp the native GS blend to UNORM factors.
         use_gs_source_over(look);
+        look.sloped_depth = std::any_of(v.begin()+1,v.end(),[&](const auto &p) { return p.z != v[0].z; });
         // Admission owns the whole shape (including both passes for
         // FB_ONLY), not other materials in this same source-order batch.
         if (!pipelines_ok(look,{frame,command,count,0,s[1]})) continue;
@@ -2739,6 +2743,7 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
             w[22] = 0; // the only palette source is the ordered CT32 VRAM view
             w[41] = 128u;
             w[44] = p.quad->cbp;
+            w[47] = p.quad->strip[0].z;
             if(p.quad->atlas_u[0]) {
                 // The adapter authenticated the source rectangle and both
                 // triangles. Do not change the canonical state or CLUT.
@@ -2748,6 +2753,7 @@ unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t co
             for (const auto i : {0u,1u,2u,1u,2u,3u}) {
                 const auto &v = p.quad->strip[i];
                 corner(LV.vertices,scene_project_x(v.x),v.y,v.z,p.quad->rgba,float(v.u16),float(v.v16),1.f,float(p.quad->fog),si);
+                if (p.run.look.sloped_depth) LV.vertices.back().z = float(int(v.z) - int(w[47]));
             }
             LV.runs.push_back(std::move(p.run));
         }
@@ -3212,6 +3218,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         }
         if (!scene_discrete_shape_ok(s,r)) return fail("unsupported discrete line/point sampling");
         const bool triangle = (r[1] & 3u) == 0;
+        l.sloped_depth = triangle && (l.ztest || l.zwrite) && (f(r[25]) != 0 || f(r[26]) != 0);
         if ((l.ztest || l.zwrite) && (!SC.depth || SC.zbp != b.zbp || SC.zpsm != b.zpsm)) return fail("unowned depth");
         if ((l.ztest || l.zwrite) && (r[24] > s[23] || (triangle && (r[24] + double(f(r[25])) > s[23] || r[24] + double(f(r[26])) > s[23])))) return fail("clamped depth");
         std::int32_t feedback_offset[2]{};
@@ -3348,7 +3355,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         const bool indexed_cells = atlas_bounds && !full_surface &&
             native_sprite_sampling::indexed_composite_cells(s,r,sprite_bounds,cell_offset,cell_mirror_u);
         std::uint32_t si = base + r[0];
-        if (atlas_bounds || replacement_bounds || snapshot || bank_copy || disjoint_effect || unit_sprite) {
+        if (l.sloped_depth || atlas_bounds || replacement_bounds || snapshot || bank_copy || disjoint_effect || unit_sprite) {
             // Shape-local texture phase, bounds and source-over output alpha
             // do not belong to the shared GS setup.
             si = static_cast<std::uint32_t>(LV.setups.size() / kHwSetup);
@@ -3413,6 +3420,14 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             constexpr auto kMaterialAf = 0x80000000u;
             scene_shape_vertices(r, si | (varying_test_alpha ? kTruncateTestAlpha : 0u) |
                 (!feedback && scene_material_af(s,r,rgba8,material_writes) ? kMaterialAf : 0u));
+        }
+        if (l.sloped_depth) {
+            // Triangles carry signed GS Z deltas from vertex zero. Keep their
+            // integer origin separate until the sample has been quantized.
+            w[47] = r[24];
+            LV.vertices[vertex_begin].z = 0;
+            LV.vertices[vertex_begin+1].z = f(r[25]);
+            LV.vertices[vertex_begin+2].z = f(r[26]);
         }
         if (SC.widescreen && !full_surface && !projected_strip) {
             for (auto at=vertex_begin; at<LV.vertices.size(); ++at) LV.vertices[at].x=scene_project_x(LV.vertices[at].x);

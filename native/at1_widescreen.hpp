@@ -102,6 +102,7 @@ public:
     void st32(std::uint32_t address, std::uint32_t value) noexcept;
     void st64(std::uint32_t address, std::uint64_t value) noexcept;
     void st128(std::uint32_t address, const Reg128 &value) noexcept;
+    bool mark_culled() noexcept { culled_=true; return true; }
 
 private:
     friend class Patch;
@@ -111,6 +112,7 @@ private:
     std::array<Reg128, 8> planes_; // original origins, then normals
     std::uint32_t base_, origin_;
     bool valid_ = true;
+    bool culled_ = false;
 };
 
 class Patch {

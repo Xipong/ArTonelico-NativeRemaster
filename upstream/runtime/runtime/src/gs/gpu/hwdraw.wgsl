@@ -18,6 +18,7 @@ struct VOut {
     @location(1) st: vec3<f32>,
     @location(2) fog: f32,
     @location(3) @interpolate(flat) si: u32,
+    @location(4) depth_delta: f32,
 }
 
 @group(0) @binding(0) var<storage, read> setups: array<u32>;
@@ -56,17 +57,23 @@ const TRUNCATE_TEST_ALPHA: u32 = 0x40000000u;
 const VERTEX_SETUP_FLAGS: u32 = MATERIAL_AF | TRUNCATE_TEST_ALPHA;
 const AF_MAX_TAPS: u32 = 8u;
 
-@vertex
-fn vs(v: VIn) -> VOut {
+fn vertex(v: VIn, clip_z: f32) -> VOut {
     var o: VOut;
     let p = v.pos / view.xy;
-    o.pos = vec4<f32>(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, v.z, 1.0);
+    o.pos = vec4<f32>(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, clip_z, 1.0);
     o.col = v.col;
     o.st = v.st;
     o.fog = v.fog;
     o.si = v.si;
+    o.depth_delta = v.z;
     return o;
 }
+
+@vertex
+fn vs(v: VIn) -> VOut { return vertex(v, v.z); }
+
+@vertex
+fn vs_depth(v: VIn) -> VOut { return vertex(v, 0.5); }
 
 fn wrap_coord(v: i32, size: i32, m: u32, mn: u32, mx: u32) -> i32 {
     switch m {
@@ -941,8 +948,7 @@ fn shade(in: VOut) -> Shaded {
     return s;
 }
 
-@fragment
-fn fs(in: VOut) -> @location(0) vec4<f32> {
+fn color(in: VOut) -> vec4<f32> {
     // the output alpha: the card's blend factor when the draw blends with the shape's alpha (the chip counts 0x80 as 1.0), else the alpha itself
     let s = shade(in);
     var out_a = s.alpha;
@@ -951,6 +957,25 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
     return vec4<f32>(s.rgb, out_a);
 }
+
+@fragment
+fn fs(in: VOut) -> @location(0) vec4<f32> { return color(in); }
+
+fn sample_depth(in: VOut) -> f32 {
+    let setup = (in.si & ~VERTEX_SETUP_FLAGS) * STRIDE;
+    // Same integer comparison and storage as z_at() in gs.wgsl. Keeping
+    // the origin out of interpolation preserves sub-unit negative slopes.
+    let z = i32(setups[setup + 47u]) + i32(floor(in.depth_delta));
+    return f32(z) / 16777216.0;
+}
+
+struct DepthOut {
+    @location(0) c: vec4<f32>,
+    @builtin(frag_depth) z: f32,
+}
+
+@fragment
+fn fs_depth(in: VOut) -> DepthOut { return DepthOut(color(in), sample_depth(in)); }
 
 //DUAL_BEGIN
 // Dual-source blending: output 0 is colour and the RAW alpha, output 1 is the card's blend factor in its three colour channels and the
@@ -961,12 +986,25 @@ struct DualOut {
     @location(0) @blend_src(1) f: vec4<f32>,
 }
 
-@fragment
-fn fs_dual(in: VOut) -> DualOut {
+fn dual_color(in: VOut) -> DualOut {
     let s = shade(in);
     var o: DualOut;
     o.c = vec4<f32>(s.rgb, s.alpha);
     o.f = vec4<f32>(s.factor, s.factor, s.factor, s.awrite);
     return o;
+}
+@fragment
+fn fs_dual(in: VOut) -> DualOut { return dual_color(in); }
+
+struct DualDepthOut {
+    @location(0) @blend_src(0) c: vec4<f32>,
+    @location(0) @blend_src(1) f: vec4<f32>,
+    @builtin(frag_depth) z: f32,
+}
+
+@fragment
+fn fs_dual_depth(in: VOut) -> DualDepthOut {
+    let s = dual_color(in);
+    return DualDepthOut(s.c, s.f, sample_depth(in));
 }
 //DUAL_END
