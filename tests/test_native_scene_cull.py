@@ -74,7 +74,7 @@ int main() {
         assert(aperture::project_x(local,float(aperture::logical_width)) ==
                float(cull::x64(x))/64.f);
     }
-    constexpr int x0=aperture::source_origin_x16, y0=aperture::source_origin_y16;
+    constexpr int x0=aperture::source_origin_x16;
     static_assert(!aperture::Bounds(x0-1800,x0-1707,y0,y0+16).visible());
     static_assert(aperture::Bounds(x0-1800,x0-1706,y0,y0+16).visible());
     static_assert(aperture::Bounds(x0+10240+1706,x0+10240+1800,y0,y0+16).visible());
