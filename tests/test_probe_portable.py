@@ -30,8 +30,33 @@ def test_wsl_retry_is_confined_to_interop_failure_at_dry_run(monkeypatch,stdout,
     launcher=Path('/qa/PC player/ArTonelico.exe')
     result=module.launcher_dry_run(launcher,['--game-data',r'C:\可移植版\game-data'])
     assert calls[0]==[str(launcher),'--game-data',r'C:\可移植版\game-data','--dry-run']
-    assert calls[1:]==([['/init',*calls[0]]] if retried else [])
+    assert calls[1:]==([['/init',str(launcher),*calls[0]]] if retried else [])
     assert result.returncode==(0 if retried else 1)
+
+
+@pytest.mark.parametrize('interop', [True, False])
+def test_packaged_pe_without_posix_exec_bit_keeps_dry_run(monkeypatch, interop):
+    monkeypatch.delenv('WSL_INTEROP', raising=False)
+    monkeypatch.setattr(module.os, 'uname', lambda: type('Uname', (), {
+        'release': '6.6.114-microsoft-standard-WSL2' if interop else '6.6.114'})())
+    monkeypatch.setattr(Path, 'is_file', lambda p: p == Path('/init'))
+    calls = []
+    launcher = Path('/qa/PC player/ArTonelico.exe')
+
+    def run(argv, **options):
+        calls.append(argv)
+        if len(calls) == 1:
+            raise PermissionError('no POSIX execute bit')
+        return subprocess.CompletedProcess(argv, 0, '{"ok":true,"launched":false}', '')
+
+    monkeypatch.setattr(module.subprocess, 'run', run)
+    if interop:
+        assert json.loads(module.launcher_dry_run(launcher, []).stdout)['launched'] is False
+        assert calls == [[str(launcher), '--dry-run'], ['/init', str(launcher), str(launcher), '--dry-run']]
+    else:
+        with pytest.raises(PermissionError):
+            module.launcher_dry_run(launcher, [])
+        assert calls == [[str(launcher), '--dry-run']]
 
 
 def test_receipt_keeps_device_loss_separate_from_capture_failure():

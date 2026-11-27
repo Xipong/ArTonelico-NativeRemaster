@@ -16,11 +16,11 @@ struct Source {
     const std::uint8_t *row;
     unsigned kind, handle;
 };
-inline std::optional<Source> source(unsigned slot, unsigned data) noexcept {
+inline std::optional<Source> source(unsigned slot, unsigned data, bool sprite=false) noexcept {
     using atlas_dma::word;
     const auto *ram=PS2_RAM;
     const auto span=[](unsigned p,unsigned n){return p && p<=kRamSize-n;};
-    if (!span(slot,40) || !span(data,80) || ram[slot+32]!=1 || word<unsigned>(ram+slot+36)!=data)
+    if (!span(slot,40) || !span(data,sprite?45u:80u) || ram[slot+32]!=(sprite?0:1) || word<unsigned>(ram+slot+36)!=data)
         return {};
     const auto descriptor=word<unsigned>(ram+slot);
     if (!span(descriptor,16)) return {};
@@ -32,7 +32,7 @@ inline std::optional<Source> source(unsigned slot, unsigned data) noexcept {
     const auto record=records+unsigned(index)*20;
     if (!span(record,20)) return {};
     const auto *row=ram+record;
-    const auto handle=word<std::uint16_t>(ram+data+64);
+    const auto handle=word<std::uint16_t>(ram+data+(sprite?32:64));
     if (handle>0x7fffu || handle!=word<std::uint16_t>(row)) return {};
     return Source{row,kind,handle};
 }
@@ -184,6 +184,28 @@ inline at1_scene_visibility::Decision visibility(const Cpu &cpu,bool wide16x9) n
 }
 inline bool reject_visibility(const Cpu &cpu,bool wide16x9,unsigned reg) noexcept {
     return at1_scene_visibility::reject(visibility(cpu,wide16x9),cpu.r[reg].d[0]==0);
+}
+
+// 15bcb0's two-vertex writer continues at 15c000 with projected positions
+// already rounded. Rescue horizontal rejects only; the original UVs, Z,
+// vertical gates, material calls, packet reservation and rollover stay live.
+inline bool sprite_visible(const Cpu &c,bool wide16x9) noexcept {
+    if(!wide16x9 || g_watch_on || c.r[9].d[0]!=1 || c.r[8].d[0]!=1 ||
+       !gs::authored_scene::wide_geometry_owner.load(std::memory_order_acquire)) return false;
+    using atlas_dma::word;
+    const auto *ram=PS2_RAM;
+    const auto get=[ram](unsigned address){return word<unsigned>(ram+address);};
+    const auto sp=c.r[29].w[0], data=c.r[16].w[0], root=c.r[17].w[0], display=c.r[18].w[0];
+    if(!sp || (sp&15u) || sp>kRamSize-192 || !root || root>kRamSize-4 || get(root)!=display ||
+       get(sp+184)!=0x15f79cu || get(0xa77cfc)!=0x44200000u || get(0xa77d00)!=0x43e00000u)
+        return false;
+    const auto owner=source(get(sp+160),data,true);
+    if(!owner || ram[data+35]>1 || 0xadeae0u+owner->handle*320u>kRamSize-320 ||
+       !field_visibility::writer_context(display)) return false;
+    const auto x0=get(sp+96),y0=get(sp+100),x1=get(sp+112),y1=get(sp+116);
+    if(std::max({x0,y0,x1,y1})>65535u) return false;
+    return at1_scene_visibility::Bounds{int(std::min(x0,x1)),int(std::max(x0,x1)),
+        int(std::min(y0,y1)),int(std::max(y0,y1))}.visible();
 }
 
 }

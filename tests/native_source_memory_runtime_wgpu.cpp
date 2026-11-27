@@ -139,6 +139,77 @@ void fixture_bridge_plane_order() {
     std::puts("ordered aliases use one pass per import/export; 130 live parameter slices cross arena pages");
 }
 
+void fixture_partial_alias_import() {
+    using namespace hw::native_memory;
+    constexpr unsigned bp=44*32u, zbp=350*32u;
+    constexpr std::array<std::uint32_t,2> old{0x00765432,0x00abcdef};
+    constexpr std::array<std::uint32_t,2> later{0xb9123456,0xe9654321};
+    constexpr std::uint32_t updated=0xb9fecda8;
+    auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;
+    td.dimension=WGPUTextureDimension_2D;td.size={2,1,1};td.mipLevelCount=td.sampleCount=1;
+    td.usage=WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst|WGPUTextureUsage_StorageBinding;
+    const auto make=[&](WGPUTextureFormat format,const auto &data) {
+        td.format=format;
+        const auto t=wgpuDeviceCreateTexture(g_device,&td);
+        auto dest=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;dest.texture=t;
+        auto bytes=WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;bytes.bytesPerRow=sizeof(data);bytes.rowsPerImage=1;
+        wgpuQueueWriteTexture(g_queue,&dest,data.data(),sizeof(data),&bytes,&td.size);
+        return std::pair{t,wgpuTextureCreateView(t,nullptr)};
+    };
+    const auto a=make(WGPUTextureFormat_RGBA8Unorm,old);
+    const auto b=make(WGPUTextureFormat_RGBA8Unorm,later);
+    const auto refreshed=make(WGPUTextureFormat_RGBA8Unorm,old);
+    const auto z=make(WGPUTextureFormat_R32Uint,old);
+    const auto before_z=make(WGPUTextureFormat_R32Uint,old);
+    Bridge bridge;
+    if(!bridge.initialize(g_device)) throw std::runtime_error("native bridge init failed");
+    Layout l{bp,1,PSMCT24,zbp,PSMZ32,2,1,2,1,g_scale,false,true,false};
+    bridge.record(l,a.first,a.second,z.first,z.second);
+    l.fpsm=PSMCT32;
+    bridge.record(l,b.first,b.second,z.first,z.second);
+
+    const auto submit=[](WGPUCommandEncoder enc) {
+        const auto commands=wgpuCommandEncoderFinish(enc,nullptr);
+        wgpuQueueSubmit(g_queue,1,&commands);
+        wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(enc);
+    };
+    auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    if(!bridge.export_dirty(enc,g_queue,g_vram,g_tables))
+        throw std::runtime_error("missing native export before packed transfer");
+    submit(enc);
+    // Transfer updates only the first RGB, leaving its high byte and the
+    // adjacent texel to the later CT32 view. CT24's physical view is refreshed
+    // by the same masked import as a retained native target after a transfer.
+    const std::array<std::uint32_t,4> samples{updated,updated,updated,updated};
+    wgpuQueueWriteBuffer(g_queue,g_vram,bp*256u*g_scale*g_scale,samples.data(),g_scale*g_scale*4u);
+    Coverage coverage;
+    coverage.mark(bp*64u,0x00ffffffu);
+    bridge.source_write(coverage);
+    enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    l.fpsm=PSMCT24;l.partial=true;
+    bridge.import_surface(enc,g_queue,g_vram,g_tables,l,refreshed.second,z.second,a.second,before_z.second,&coverage);
+    bridge.record(l,refreshed.first,refreshed.second,z.first,z.second,false);
+    std::vector<std::uint32_t> tables;
+    swizzle_tables(tables);
+    hw::TextureDecoder decoder;
+    if(!decoder.init(g_device,g_vram,g_tables,g_clut,g_scale,tables))
+        throw std::runtime_error("native decoder init failed");
+    std::array<std::uint32_t,60> setup{};
+    setup[12]=bp;setup[13]=1;setup[14]=PSMCT32;setup[15]=1;
+    fmt_words(PSMCT32,bp,1,setup.data()+25);
+    const auto decoded=decoder.decode(enc,setup.data(),hw::texture_import::epoch,bridge.sources());
+    submit(enc);
+    for(const auto &tex:{a,b,refreshed,z,before_z}) {wgpuTextureViewRelease(tex.second);wgpuTextureRelease(tex.first);}
+    for(unsigned x=0;x<2;++x) {
+        std::uint32_t got{};
+        const auto want=x ? later[x] : updated;
+        if(!read_back(decoded->pixels,4,&got,x*4u) || got!=want) {
+            std::fprintf(stderr,"CT32 texel %u: got %#010x, expected %#010x\n",x,got,want);
+            throw std::runtime_error("partial import republished stale alias bits");
+        }
+    }
+}
+
 void fixture_packed_texture_import() {
     constexpr unsigned base=320*32, mip=base+32;
     constexpr unsigned data=0xa3019b6eu, smaller=0x87313824u;
@@ -446,6 +517,7 @@ void upload_copy() {
     mirror.check_range(dest, 8);
     download(mirror.bytes.data(), target, 8);
     mirror.check(target, second, "source must contain the later upload");
+    std::printf("four ordered transfer dispatches used %u compute pass(es)\n", transfer_passes);
 }
 
 void native_copy_upload() {
@@ -579,6 +651,7 @@ int main(int argc, char **argv) {
         else if (name == "exact-blend") exact_blend();
         else if (name == "packed-texture-import") fixture_packed_texture_import();
         else if (name == "bridge-plane-order") fixture_bridge_plane_order();
+        else if (name == "partial-alias-import") fixture_partial_alias_import();
         else if (name == "wide-after-offscreen") side_after_offscreen(true);
         else if (name == "classic-after-offscreen") side_after_offscreen(false);
         else if (name == "wide-textured-after-offscreen") side_after_offscreen(true,true);

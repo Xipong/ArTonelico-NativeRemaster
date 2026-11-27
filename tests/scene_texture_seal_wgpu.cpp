@@ -144,6 +144,46 @@ void chunked_scene_order() {
     }
     std::cout<<"PASS 583 ordered draws: shared chunk budget, bounded passes and exact color/depth\n";
 }
+void cached_texture_uses_no_import_budget() {
+    hw::scene_reset();hw::scene_extent(pw,ph,width,height);
+    constexpr unsigned count=100,tbp=0x2000,texel=0x8039d45b;
+    // This source is disjoint from color and depth. All draws need the same
+    // immutable import, but each still needs an ordered render pass.
+    wgpuQueueWriteBuffer(g_queue,g_vram,tbp*256,&texel,sizeof texel);
+    hw::source_memory_written();
+    seal_solid(0,0,width,height,0,red,true);
+    auto s=state(0,PSMCT24);
+    s.prim=0x116;
+    s.ctx[0].tex0=tbp|(1ull<<14)|(1ull<<34)|(1ull<<35); // 1x1 CT32, DECAL
+    for (unsigned i=0;i<count;++i)
+        queue_state(s,make_sprite({double(i%10*2),double(i/10*2),2,2},0),i+1);
+    const auto output=seal_selected(211);
+    hw::scene_prepare(nullptr);
+    unsigned splits=0;
+    const auto finish=[](WGPUCommandEncoder enc) {
+        const auto cmd=wgpuCommandEncoderFinish(enc,nullptr);
+        wgpuQueueSubmit(g_queue,1,&cmd);
+        wgpuCommandBufferRelease(cmd);wgpuCommandEncoderRelease(enc);
+    };
+    hw::SceneEncodeChunks chunks{&splits,[](void *ctx,WGPUCommandEncoder &enc) {
+        ++*static_cast<unsigned *>(ctx);
+        const auto cmd=wgpuCommandEncoderFinish(enc,nullptr);
+        wgpuQueueSubmit(g_queue,1,&cmd);
+        wgpuCommandBufferRelease(cmd);wgpuCommandEncoderRelease(enc);
+        enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    }};
+    auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    need(!hw::scene_encode(enc,~0u,nullptr,nullptr,&chunks),"texture reuse left a pass open");
+    finish(enc);hw::scene_submitted();
+    const auto pixels=seal_read(output);
+    constexpr auto stride=(pw+63)&~63u;
+    for (unsigned i=0;i<count;++i) {
+        const auto x=(i%10*2+1)*pw/width,y=(i/10*2+1)*ph/height;
+        need((pixels[y*stride+x]&0xffffffu)==(texel&0xffffffu),"cached texture did not reach the draw");
+    }
+    need(!splits,"cache hits consumed chunk budget as if they had recorded a new texture import");
+    std::cout<<"PASS 100 ordered textured draws share one immutable import without a redundant submit\n";
+}
 int seal_run() {
     build_tables(); need(init(Mode::primary)&&g_scale==1,"headless initialization");
     need(g_pc_scene,"production headless scene initialization");
@@ -327,6 +367,7 @@ int seal_run() {
     std::cout<<"PASS immutable native color: no source copy; partial-write fork, depth, resize, delayed capture; 120 clears / "
              <<warm_allocations<<" color allocations; queued sources, refused destination, allocation refusal and ordered CT24 import\n";
     chunked_scene_order();
+    cached_texture_uses_no_import_budget();
     return 0;
 }
 }

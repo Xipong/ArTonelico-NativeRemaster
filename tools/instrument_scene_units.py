@@ -124,7 +124,14 @@ QMAP_SIDE_GATES = {
           '  goto L_0015CABC; }\n')
     for reg in (11, 10)
 }
+QMAP_SPRITE_GATES = {
+    reg: (f'    if (c.r[{reg}].d[0] == 0ull) {{ c.r[16].d[0] = ld64((c.r[29].w[0] + 160u));'
+          '  goto L_0015C328; }\n')
+    for reg in (11, 10)
+}
 QMAP_SPANS = (
+    (0x15c000, 0x15c33c, 1, '8918ea41c7bbbb27752aeacd0c6f7b23c342aceb50ee4798e95ab74dedb7ab24',
+     '13528b89f6f8e77fb947ec77bea1616145d654f3b8d507c373ed9a3ecb47c63c'),
     (0x15c33c, 0x15cad0, 15, '733d8145fe9f51f201159f4f8b696367d8a60c5824761b8756f15ff17b43c633',
      '5600c4a4a4c9d9728bd3edb650d80204e3c7dd1fd917e717e61fba66f1e7bfa5'),
     (0x15f730, 0x15f840, 132, '664288cb1b57fcfc274a48c4f86ac051078c928fd4f45c7e6adcecb037aa8837',
@@ -135,8 +142,12 @@ QMAP_SPANS = (
 def instrument_qmap_atlas(source, image=None):
     if 'at1_qmap_atlas' in source:
         raise ValueError('already Qmap atlas instrumented')
+    pinned = source
+    if '.observe_q38(' in source:
+        from instrument_widescreen_units import q38_sprite_original
+        pinned = q38_sprite_original(source)
     for lo, hi, entry, aot, elf in QMAP_SPANS:
-        if (sha(block(source, lo, hi).encode()) != aot or
+        if (sha(block(pinned, lo, hi).encode()) != aot or
                 (image is not None and sha(image.read(lo, hi-lo)) != elf) or
                 source.count(f'case {entry}u: goto L_{lo:08X};') != 1):
             raise ValueError(f'Qmap atlas AOT/ELF drift at {lo:08X}')
@@ -148,6 +159,13 @@ def instrument_qmap_atlas(source, image=None):
         # The delay-slot restore still executes on every actual rejection.
         predicate = f'ps2::at1_qmap_atlas::reject_visibility(c, ps2::g_options.widescreen, {reg}u)'
         routed = gate.replace(f'c.r[{reg}].d[0] == 0ull)', predicate + ')')
+        source = source.replace(gate, routed, 1)
+    sprite = block(source, 0x15c000, 0x15c33c)
+    for reg, gate in QMAP_SPRITE_GATES.items():
+        if sprite.count(gate) != 1 or source.count(gate) != 1:
+            raise ValueError('Qmap sprite side gate drift')
+        routed = gate.replace(f'c.r[{reg}].d[0] == 0ull)',
+                              f'c.r[{reg}].d[0] == 0ull && !ps2::at1_qmap_atlas::sprite_visible(c, ps2::g_options.widescreen))')
         source = source.replace(gate, routed, 1)
     return '#include "at1_qmap_atlas.hpp"\n#include "ps2/system.hpp"\n' + source.replace(
         '    c.budget -= 68;\nL_0015CAB8:\n',

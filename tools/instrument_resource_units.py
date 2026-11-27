@@ -414,6 +414,8 @@ def instrument(folder, output, elf, binding=None):
                **{f'{pc:08X}':'native live scene actor registry query; original lifecycle and resumed loops retained' for pc in SCENE_QUERIES},
                '00127F08':'opt-in actor packed sprite producer ownership begin; no guest mutation',
                '00128728':'opt-in owned sprite packet/transform evidence; not GPU identity',
+               '0015C000':'left-side Qmap sprite admission at the original two-vertex writer',
+               '0015C008':'right-side Qmap sprite admission at the original two-vertex writer',
                '0015C724':'left-side Qmap viewport admission; proven visible quad continues original writer',
                '0015C72C':'right-side Qmap viewport admission; proven visible quad continues original writer',
                '0015CAB8':'after last Qmap PACKED write on emitting fallthrough only; no guest mutation',
