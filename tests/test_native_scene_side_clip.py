@@ -211,7 +211,6 @@ def test_wide_refusal_audit_keeps_ingress_and_target_distinct(tmp_path):
     ingress = batch[batch.index('    bool same = SC.valid'):batch.index('    Rect view, bounds;')]
     owner = batch[batch.index('    if (b.wide_only && (!SC.widescreen || !same || !SC.gen))'):
                   batch.index('    Look fringe_look;')]
-    refusal = batch[batch.index('    const auto refuse = '):batch.index('    const auto setup = ')]
     # For the audit-only fixture use the same reporting/refusal branch,
     # not the live ownership state machine exercised by other tests.
     ingress += owner + '\n    const auto refuse = [&](const char *reason) { audit_wide(WideRefusal::scene,reason); scene_refuse(reason); };\n'
@@ -340,11 +339,14 @@ int main() {
     shapes[28]=1;setups[3]=setups[43]=1;
     setups[4]=setups[44]=0xffffffu;
     SceneBatch batch{shapes.data(),2,setups.data(),2};
-    assert(!scene_batch_writes(batch).any());
+    assert(!scene_batch_writes(batch).any() && !scene_batch_uses_depth(batch));
     setups[40]=zte;setups[47]=0x200; // real Z writer
     assert(!scene_batch_writes(batch).color && scene_batch_writes(batch).depth);
-    setups[40]=zte|zmsk;assert(!scene_batch_writes(batch).any());
-    shapes[28]=2;assert(scene_batch_writes(batch).any()); // malformed setup is not certified no-op
+    assert(scene_batch_uses_depth(batch));
+    setups[40]=zte|zmsk;assert(!scene_batch_writes(batch).any() && !scene_batch_uses_depth(batch));
+    setups[44]=0;assert(scene_batch_writes(batch).color && scene_batch_uses_depth(batch));
+    setups[47]=0x100;assert(!scene_batch_uses_depth(batch));
+    shapes[28]=2;assert(scene_batch_writes(batch).any() && scene_batch_uses_depth(batch)); // malformed setup is not certified no-op
     shapes={};s={};s[0]=zte;s[3]=1;s[4]=0xffffffu;s[6]=0x3a;
     s[7]=0x100u;s[10]=639u<<16;s[11]=447u<<16;s[23]=65535u;
     shapes[1]=1;shapes[6]=std::bit_cast<unsigned>(640.f);

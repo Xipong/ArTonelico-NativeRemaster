@@ -2966,9 +2966,12 @@ static bool scene_no_attachment_write(const std::uint32_t *s) noexcept {
 // proof and are not elided by this ordinary-raster rule.
 static SceneWrites scene_batch_writes(const SceneBatch &b) noexcept {
     SceneWrites result;
+    std::uint32_t last=~0u;
     for (std::uint32_t i=0;i<b.prim_count && !(result.color&&result.depth);++i) {
         const auto *r=b.prims+i*kPrimWords;
         if (r[0]>=b.setup_count) return {true,true};
+        if (r[0]==last) continue;
+        last=r[0];
         const auto access=scene_attachment_writes(b.setups+r[0]*kSetupWords);
         result.color|=access.color;
         result.depth|=access.depth;
@@ -3075,8 +3078,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     };
     bool opened = false, switched_bank = false;
     std::uint32_t first = 0;
-    if (!same && b.wide_only) first=b.prim_count;
-    if (visible && table_fits && !same && !b.wide_only) {
+    if (!same && (b.wide_only || !visible || !table_fits || mipmapped)) first=b.prim_count;
+    if (visible && table_fits && !mipmapped && !same && !b.wide_only) {
         for (; first < b.prim_count; ++first) {
             const auto *r = b.prims + first * kPrimWords;
             const auto *s = setup(r);
@@ -3192,9 +3195,12 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         }
         if (!any_samples) { SC.feedback_apron = {}; return; }
     }
+    // A foreign target which did not open or resume its own native bank
+    // has already been checked for actual physical aliases above. Do not
+    // refuse the unrelated working RGB because its material is unsupported.
+    if (!same && first==b.prim_count) return;
     if (!table_fits) { refuse("replacement table bounds"); return; }
     if (!same) {
-        if (first == b.prim_count) return;
         const auto *s = setup(b.prims + first * kPrimWords);
         SC.fbp = b.fbp; SC.fbw = b.fbw; SC.fpsm = b.fpsm;
         SC.zbp = b.zbp; SC.zpsm = b.zpsm;
