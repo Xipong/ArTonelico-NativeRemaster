@@ -90,7 +90,7 @@ def native_runtime(tmp_path_factory):
                                  'wide-after-offscreen', 'classic-after-offscreen',
                                  'wide-textured-after-offscreen', 'classic-textured-after-offscreen',
                                  'fitted-16x10-after-offscreen', 'wide-qhd-after-offscreen', 'custom-after-offscreen',
-                                 'packed-texture-import', 'scoped-texture-reuse', 'partial-alias-import', 'bounded-dma-import', 'sparse-import', 'authored-mixed-depth', 'binding-reuse',
+                                 'packed-texture-import', 'mip-chain', 'scoped-texture-reuse', 'partial-alias-import', 'bounded-dma-import', 'sparse-import', 'authored-mixed-depth', 'binding-reuse',
                                  'render-pass-materials', 'render-pass-alias', 'exact-blend',
                                  'exact-blend-clipped', 'exact-blend-depth'))
 def test_public_source_memory(native_runtime, tmp_path, scale, case):

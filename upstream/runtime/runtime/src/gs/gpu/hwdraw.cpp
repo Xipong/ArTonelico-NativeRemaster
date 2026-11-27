@@ -241,10 +241,11 @@ void pages_of(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, int x0, int
     case 0x14: pw = 128, ph = 128; break;
     default: break;
     }
-    const std::uint64_t per_row = std::max<std::uint32_t>(1, bw * 64 / pw);
-    for (int py = std::max(y0, 0) / static_cast<int>(ph); py <= std::max(y1, 0) / static_cast<int>(ph); ++py)
-        for (int px = std::max(x0, 0) / static_cast<int>(pw); px <= std::max(x1, 0) / static_cast<int>(pw); ++px)
-            out.set(((static_cast<std::uint64_t>(bp) * 256 + (static_cast<std::uint64_t>(px) + static_cast<std::uint64_t>(py) * per_row) * 8192) >> 13) & 511u);
+    const unsigned stride=std::max(1u,bw*64/pw);
+    const unsigned left=std::max(x0,0)/pw, right=std::max(x1,0)/pw;
+    const unsigned top=std::max(y0,0)/ph, bottom=std::max(y1,0)/ph;
+    if(left>right || top>bottom) return;
+    texture_import::add_page_rows(out,bp,stride,left,right,top,bottom);
 }
 
 WGPUStringView sv(const char *s) { return WGPUStringView{s, WGPU_STRLEN}; }
@@ -1575,7 +1576,6 @@ void scene_refuse(const char *reason) {
 Pg scene_pages(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, const Rect &r) {
     Pg p;
     pages_of(bp, bw, psm, r.x0, r.y0, r.x1, r.y1, p);
-    if (bp & 31u) p |= (p << 1) | (p >> 511); // a non-page-aligned base straddles pages
     return p;
 }
 
@@ -4261,10 +4261,12 @@ static std::pair<unsigned,unsigned> source_texture_extent(const std::uint32_t *s
 static bool source_needs_decode(const std::uint32_t *setup,bool replacement) {
     if(!(setup[0]&2u) || replacement) return false;
     const auto mode=setup[41];
-    const auto extent=source_texture_extent(setup);
-    const bool chart_complete=(mode&4096u) && !((setup[52]>>1)&7u) &&
-        extent.first<=setup[44] && extent.second<=setup[45];
-    return !chart_complete && !((mode&(8u|256u)) && !setup[52]);
+    if((mode&(8u|256u)) && !setup[52]) return false;
+    if((mode&4096u) && !((setup[52]>>1)&7u)) {
+        const auto extent=source_texture_extent(setup);
+        return extent.first>setup[44] || extent.second>setup[45];
+    }
+    return true;
 }
 
 static std::optional<live::Pg> native_texture_pages(const std::uint32_t *s) {
@@ -4297,13 +4299,6 @@ static live::Pg native_attachment_pages(const native_memory::Layout &l) {
     return color|depth;
 }
 
-static std::vector<native_memory::NativePlane> native_texture_sources(const std::uint32_t *s, const live::Pg *known) {
-    using namespace live;
-    const auto reads=known ? std::optional<live::Pg>(*known) : native_texture_pages(s);
-    if (!reads) return native_memory_bridge.sources();
-    if (reads->none()) return {};
-    return native_memory_bridge.sources(&*reads);
-}
 
 WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, WGPUComputePassEncoder pass,
                                        WGPUBindGroup scene_data) {
@@ -4359,7 +4354,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             else measured.set(); // unknown contract: depend on all packed pages
         }
         const auto &reads=known ? *known : measured;
-        const auto planes=native_texture_sources(setup,&reads);
+        const auto planes=native_memory_bridge.sources(&reads);
         const auto psm=setup[14];
         const bool latched=!(setup[41]&128u) &&
             (psm==0x13u || psm==0x14u || psm==0x1bu || psm==0x24u || psm==0x2cu);
