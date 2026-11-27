@@ -2544,7 +2544,8 @@ void emit_pre() {
                     fmv_written(pages(write.rec[0],write.rec[1],write.rec[2],write.x0,write.y0,write.x1,write.y1));
                 else fmv_written({0,kMemorySize});
                 hw::scene_writer(g_pre[k].range.lo, g_pre[k].range.hi, g_pre[k].rec[2], g_pre[k].rec,
-                    [](const std::initializer_list<std::uint32_t> &p) { return push_params(p) * kParamStride; });
+                    [](const std::initializer_list<std::uint32_t> &p) { return push_params(p) * kParamStride; },
+                    hw::SceneUploadOrigin::host_bytes);
             }
             hw::scene_end_uploads();
         }

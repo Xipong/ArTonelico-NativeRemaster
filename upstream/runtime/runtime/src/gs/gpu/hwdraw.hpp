@@ -184,10 +184,12 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table = ~
 // The first eight upload words describe the destination; formats preserve
 // physical halfword, byte and nibble lanes in every aliased native target.
 using SceneUploadParams = std::uint32_t (*)(const std::initializer_list<std::uint32_t> &);
+enum class SceneUploadOrigin { unproved, host_bytes };
 void scene_begin_uploads();
 void scene_end_uploads();
 void scene_writer(std::uint64_t lo, std::uint64_t hi, std::uint32_t psm = ~0u,
-                  const std::uint32_t *upload = nullptr, SceneUploadParams params = nullptr);
+                  const std::uint32_t *upload = nullptr, SceneUploadParams params = nullptr,
+                  SceneUploadOrigin origin = SceneUploadOrigin::unproved);
 // Output clip in physical samples and the logical viewport that maps to them.
 struct SceneCanvas {
     std::uint32_t x = 0, y = 0, width = 0, height = 0, logical_w = 0, logical_h = 0;

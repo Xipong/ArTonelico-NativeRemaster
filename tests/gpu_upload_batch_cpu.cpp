@@ -1385,7 +1385,7 @@ void scene_batch(const SceneBatch &b, bool, std::uint32_t, std::span<const std::
     fake::scene_ops.push_back({fake::scene_at, b.setups[22], fake::scene_draw_observer});
 }
 FringePosition scene_fringe_position(const FringeMaterial &, const std::uint32_t *) { fake::forbidden(); return {}; }
-void scene_writer(std::uint64_t, std::uint64_t, std::uint32_t, const std::uint32_t *, SceneUploadParams) {
+void scene_writer(std::uint64_t, std::uint64_t, std::uint32_t, const std::uint32_t *, SceneUploadParams, SceneUploadOrigin) {
     // This boundary does not simulate native texture updates.
 
 }

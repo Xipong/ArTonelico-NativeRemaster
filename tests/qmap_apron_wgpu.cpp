@@ -949,7 +949,7 @@ void complete_motion_regression() {
     need(bool(left_draw) && bool(publish(*right,time+step)),"consumer refused complete producer frames");
     auto td=WGPU_TEXTURE_DESCRIPTOR_INIT; td.dimension=WGPUTextureDimension_2D;
     td.size={w,h,1}; td.format=s::Painter::color_format;
-    td.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc|WGPUTextureUsage_CopyDst;
+    td.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc|WGPUTextureUsage_CopyDst|WGPUTextureUsage_StorageBinding;
     const auto out=wgpuDeviceCreateTexture(g_device,&td);
     td.format=s::Painter::depth_format; td.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst;
     const auto depth=wgpuDeviceCreateTexture(g_device,&td);
@@ -998,6 +998,22 @@ void complete_motion_regression() {
         flush_all(); submit();
     };
     upload_motion_material();
+    const auto transfer=[](unsigned bp,unsigned psm,unsigned x,unsigned y,unsigned w,unsigned h,
+                           const void *pixels,std::size_t bytes) {
+        State dma{};
+        dma.bitbltbuf=(std::uint64_t(bp)<<32)|(1ull<<48)|(std::uint64_t(psm)<<56);
+        dma.trxpos=(std::uint64_t(x)<<32)|(std::uint64_t(y)<<48);
+        dma.trxreg=w|(std::uint64_t(h)<<32);
+        image_begin(dma);
+        image_data(static_cast<const std::uint8_t *>(pixels),bytes);
+        flush_all(); submit();
+    };
+    const auto source_edits=[&](std::uint8_t alpha,std::uint16_t z) {
+        std::array<std::uint8_t,8> nibbles; nibbles.fill(alpha);
+        std::array<std::uint16_t,16> z16; z16.fill(z);
+        transfer(0,0x24,26,14,4,4,nibbles.data(),sizeof nibbles); // CT24 neighbouring alpha nibble
+        transfer(0x1000,PSMZ16S,25,12,4,4,z16.data(),sizeof z16);
+    };
     std::vector<unsigned> control_depth;
     const auto native_frame=[&](std::uint64_t token, int x, bool mark, std::uint64_t life=77, bool newer=false) {
         namespace geometry=::ps2::at1_geometry;
@@ -1040,6 +1056,7 @@ void complete_motion_regression() {
         else neighbor(2,0x8010e010,2); // disappearing: still exactly visible during this interior
         neighbor(25,newer ? 0x8010f0f0 : 0x80f010a0,3); // fixed XY, changed authored tint
         flush_all(); submit();
+        source_edits(0x99,2100);
         const auto V=[](int x,int y,int u,int v) { return a::SpriteVertex{16*x,16*y,8388608,u,v}; };
         a::Material depth; depth.depth_write=true;
         const a::ImageQuad foreground{0,1,{V(0,0,0,0),V(w,0,16,0),V(0,h,0,16),V(w,h,16,16)},
@@ -1071,10 +1088,14 @@ void complete_motion_regression() {
     need((reference[4*w+4]&0xffffffu)==(clear_rgba&0xffffffu) && (reference[4*w+14]&0xffffffu)==0xa09870u,
         "Z16S exact GEQUAL witness did not distinguish Z=899 from the seeded Z=900");
     need(control_depth[4*w+4]==std::bit_cast<unsigned>(900.f/16777216.f),"Z16S seed lost the independent float-depth value");
+    need(((reference[14*w+26]>>24)&15u)==9 && (reference[14*w+26]&0xffffffu)!=(clear_rgba&0xffffffu),
+        "covered high alpha nibble did not leave the midpoint geometry RGB independent");
+    need(control_depth[12*w+25]==std::bit_cast<unsigned>(2100.f/16777216.f),"ordered Z16S upload did not reach the control");
     // Rewrite the source texture before submitting the retained midpoint. It
     // must still consume the texture version used by the two real endpoints.
     material_pixels.fill(0x8000e010);
     upload_motion_material();
+    source_edits(0x55,7000); // change the same physical packed source after both endpoint seals
     encode([&](auto encoder){return a_pose->replay->record_to(*b_pose->replay,{1,2},encoder,*target);});
     need(read_color(out)==reference,"production mixed native midpoint did not equal the independent raster");
     need(probe.read(target->views().depth,w,h)==control_depth,"mixed midpoint lost ordered float Z");

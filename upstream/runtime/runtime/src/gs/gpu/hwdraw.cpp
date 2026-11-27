@@ -48,6 +48,7 @@ extern const char kHwShader[];
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <bitset>
 #include <charconv>
 #include <cmath>
@@ -924,7 +925,15 @@ struct NativeMotionReplay final : ::at1::wgpu_scene::MotionReplay {
         std::shared_ptr<const ::at1::effect_author::Group> group;
         bool depth{};
     };
-    using Action=std::variant<Draw,Copy,Authored>;
+    using Buffer=std::shared_ptr<std::remove_pointer_t<WGPUBuffer>>;
+    struct Import {
+        native_memory::Layout layout;
+        native_memory::ImportRect color,depth,extent;
+        std::shared_ptr<const native_memory::Coverage> coverage;
+        Buffer packed;
+        bool copy_color{},copy_depth{};
+    };
+    using Action=std::variant<Draw,Copy,Authored,Import>;
     WGPUDevice device{}; // render owner's device; reset retires this tape first
     std::uint64_t continuity{}, picture{};
     bool trace{};
@@ -942,7 +951,7 @@ struct NativeMotionReplay final : ::at1::wgpu_scene::MotionReplay {
     using PartKey=std::pair<std::uint64_t,std::uint32_t>;
     std::map<PartKey,std::size_t> moving;
     std::unordered_set<const DecodedTexture *> texture_keys;
-    std::size_t bytes{}, texture_bytes{};
+    std::size_t bytes{}, texture_bytes{},import_bytes{};
     const Draw *corresponding(const Draw &,const char *&,bool &) const noexcept;
     bool moves_to(const MotionReplay &) const noexcept override;
     bool record_to(const MotionReplay &,::at1::scene_motion::Sample,WGPUCommandEncoder,
@@ -960,6 +969,7 @@ struct Gen {
     std::optional<MotionHistory> motion;
     std::size_t last_motion_op{}; // one-based index of the latest typed draw on the live tape
     const char *motion_refusal="no-complete-clear";
+    std::array<unsigned,3> motion_seen{}; // independent of complete tape retention
 #ifdef AT1_NATIVE_MODEL_SHADOW
     SceneAuthoredHistory authors;
 #endif
@@ -1016,6 +1026,7 @@ struct LOp {
     std::uint32_t param = 0, x = 0, run_first = 0, run_count = 0;
     bool motion_marked = false;
     bool motion_seed = false;
+    bool motion_host_import = false; // source DMA, not local feedback or address-only coverage
     std::uint32_t rect[4] = {};
     bool clear = false;
     bool src_frozen = false;
@@ -1445,8 +1456,8 @@ void scene_portrait_close(bool prepare) {
 
 struct SceneTransferBatch {
     std::shared_ptr<native_memory::Coverage> coverage;
-    bool active = false;
-    void clear() {active=false;coverage.reset();}
+    bool active = false,host_bytes=true;
+    void clear() {active=false;host_bytes=true;coverage.reset();}
 } scene_transfers;
 
 LOp &push_op(LOp::Kind kind, Gen *g) {
@@ -1566,6 +1577,7 @@ void seal_motion(WGPUCommandEncoder encoder,const LOp &op,bool spare_copy) noexc
     // Selection is one-shot even on refusal. A source token that shows the
     // same bank again must not acquire an earlier frame's recipe.
     auto history=std::exchange(g.motion,std::nullopt);
+    const auto seen=std::exchange(g.motion_seen,{});
     const auto previous=std::exchange(LV.motion_picture,0);
     const auto audit=[&](const char *result) {
         if (op.picture && LV.motion_audit==op.picture) {
@@ -1576,9 +1588,9 @@ void seal_motion(WGPUCommandEncoder encoder,const LOp &op,bool spare_copy) noexc
                 else if (part>>56==0x51) ++qmap;
                 else ++ground;
             }
-            std::fprintf(stderr,"[motion-seal] frame=%llu result=%s qmap=%u actor=%u ground_or_other=%u actions=%zu\n",
+            std::fprintf(stderr,"[motion-seal] frame=%llu result=%s qmap=%u actor=%u ground_or_other=%u actions=%zu seen_qmap=%u seen_actor=%u seen_other=%u\n",
                 static_cast<unsigned long long>(op.picture),result,qmap,actor,ground,
-                history && history->native ? history->native->actions.size() : 0);
+                history && history->native ? history->native->actions.size() : 0,seen[0],seen[1],seen[2]);
         }
     };
     if (!op.texture_seal || !op.picture || !op.picture_layout || !spare_copy ||
@@ -2842,7 +2854,7 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
 }
 
 namespace live {
-void scene_import_transfer(const std::shared_ptr<const native_memory::Coverage> &coverage) {
+void scene_import_transfer(const std::shared_ptr<const native_memory::Coverage> &coverage,bool host_bytes) {
     if(!coverage || coverage->empty()) return;
     push_op(LOp::SourceWrite,nullptr).memory_coverage=coverage;
     const Pg &writes=coverage->pages();
@@ -2854,6 +2866,7 @@ void scene_import_transfer(const std::shared_ptr<const native_memory::Coverage> 
         auto &op=push_op(LOp::MemoryImport,g);
         op.memory_layout.color=color_write;op.memory_layout.depth=depth_write;
         op.memory_layout.partial=true;op.memory_coverage=coverage;
+        op.motion_host_import=host_bytes;
     };
     if(SC.valid) import(SC.gen.get(),SC.color_pages,SC.depth_pages);
     for(auto *bank:retained_scenes()) if(bank->owned()) import(bank->gen.get(),bank->color_pages,bank->depth_pages);
@@ -2861,7 +2874,7 @@ void scene_import_transfer(const std::shared_ptr<const native_memory::Coverage> 
 } // namespace live
 
 void scene_writer(std::uint64_t lo, std::uint64_t hi, std::uint32_t psm, const std::uint32_t *upload,
-                  SceneUploadParams params) {
+                  SceneUploadParams params,SceneUploadOrigin origin) {
     using namespace live;
     (void)params;
     if(hi<=lo) return;
@@ -2873,8 +2886,11 @@ void scene_writer(std::uint64_t lo, std::uint64_t hi, std::uint32_t psm, const s
         static const auto tables=[] {std::vector<std::uint32_t> values;ps2::gs::swizzle_tables(values);return values;}();
         coverage->upload(upload,tables);
     } else coverage->range(lo,hi,psm);
-    if(scene_transfers.active) scene_transfers.coverage=std::move(coverage);
-    else scene_import_transfer(coverage);
+    const bool host=upload && origin==SceneUploadOrigin::host_bytes;
+    if(scene_transfers.active) {
+        scene_transfers.coverage=std::move(coverage);
+        scene_transfers.host_bytes &= host;
+    } else scene_import_transfer(coverage,host);
 }
 
 void scene_audit_wide_refusal(WideRefusal stage, const char *reason, std::uint64_t ingress_frame,
@@ -3112,7 +3128,7 @@ void scene_begin_uploads() {
 void scene_end_uploads() {
     using namespace live;
     scene_transfers.active = false;
-    scene_import_transfer(scene_transfers.coverage);
+    scene_import_transfer(scene_transfers.coverage,scene_transfers.host_bytes);
     scene_transfers.clear();
 }
 
@@ -4941,6 +4957,28 @@ bool NativeMotionReplay::record_to(const MotionReplay &other,::at1::scene_motion
     bool storage=false;
     std::size_t n=0;
     for (const auto &action:actions) {
+        if (const auto i=std::get_if<Import>(&action)) {
+            end_pass(rp);
+            using native_memory::ImportRect;
+            const auto box=[](ImportRect r) { return Box{r.x,r.y,r.width,r.height}; };
+            auto &z=*target.depth_owner;
+            if (i->copy_color) {
+                make_shadow(target);
+                if (!target.shadow_view) return false;
+                copy_box(output.color(),target.shadow,box(i->color),WGPUTextureAspect_All);
+            }
+            if (i->copy_depth) copy_box(z.integer,z.snapshot,box(i->depth),WGPUTextureAspect_All);
+            native_memory_bridge.import_surface(encoder,LV.ctx.queue,i->packed.get(),LV.ctx.tables,
+                i->layout,actual.color,z.integer_view,i->copy_color ? target.shadow_view : LV.dummy_view,
+                z.snapshot_view,i->coverage.get(),i->extent);
+            if (i->depth.width && i->depth.height) {
+                auto depth_layout=i->layout;
+                depth_layout.color=false;
+                native_memory_bridge.import_float_depth(encoder,LV.ctx.queue,LV.ctx.tables,
+                    depth_layout,z.integer_view,actual.depth,i->coverage.get(),i->depth);
+            }
+            continue;
+        }
         if (const auto c=std::get_if<Copy>(&action)) {
             end_pass(rp);
             if (*c==Copy::source) {
@@ -5176,6 +5214,53 @@ static live::Pg native_attachment_pages(const native_memory::Layout &l) {
     return color|depth;
 }
 
+static void retain_motion_import(WGPUCommandEncoder encoder,const live::LOp &op,
+        bool spare,native_memory::ImportRect color,native_memory::ImportRect depth,native_memory::ImportRect extent,
+        bool copy_color,bool copy_depth) noexcept try {
+    using namespace live;
+    if (!LV.motion_capture || !motion_write(op,depth.width && depth.height)) return;
+    auto &g=*op.g;
+    if (!g.motion) return;
+    // An existing-target load or local feedback can contain pixels from an
+    // earlier mover. Only bytes owned by the actual H2L producer may replace
+    // destination bits on the optional tape without replaying its source.
+    if (!op.motion_host_import || !op.memory_coverage || !g.motion->native || op.memory_layout.scale!=1) {
+        g.motion_refusal="memory-import-source-unproved";
+        g.motion.reset();
+        return;
+    }
+    auto &replay=*g.motion->native;
+    const auto count=kMemorySize+op.memory_coverage->bytes();
+    constexpr std::uint64_t budget=64ull<<20;
+    if (!spare || replay.actions.size()>=2048 || count>budget-replay.import_bytes ||
+        wgpuBufferGetSize(LV.ctx.vram)!=kMemorySize) {
+        g.motion_refusal="memory-import-budget";
+        g.motion.reset();
+        return;
+    }
+    auto d=WGPU_BUFFER_DESCRIPTOR_INIT;
+    d.usage=WGPUBufferUsage_Storage|WGPUBufferUsage_CopyDst;
+    d.size=kMemorySize;
+    const auto buffer=wgpuDeviceCreateBuffer(LV.ctx.device,&d);
+    if (!buffer) { g.motion_refusal="memory-import-allocation"; g.motion.reset(); return; }
+    NativeMotionReplay::Buffer packed(buffer,wgpuBufferRelease);
+    // Keep the physical addresses for the existing swizzle and sparse bit
+    // masks. Only words in this covered target can contribute to its import.
+    const auto pages=op.memory_coverage->pages()&native_attachment_pages(op.memory_layout);
+    for (unsigned p=0;p<pages.size();) {
+        if (!pages[p]) { ++p; continue; }
+        const unsigned first=p++;
+        while (p<pages.size() && pages[p]) ++p;
+        wgpuCommandEncoderCopyBufferToBuffer(encoder,LV.ctx.vram,first*8192ull,buffer,first*8192ull,(p-first)*8192ull);
+    }
+    g.motion->parts.clear(); // the typed-only group cannot reproduce a transfer
+    replay.import_bytes+=count;
+    replay.actions.emplace_back(NativeMotionReplay::Import{op.memory_layout,color,depth,extent,
+        op.memory_coverage,std::move(packed),copy_color,copy_depth});
+} catch (const std::bad_alloc &) {
+    op.g->motion_refusal="memory-import-allocation";
+    op.g->motion.reset();
+}
 
 namespace {
 // Diagnostic only. Aggregate effective scene setups, not individual pixels,
@@ -5354,11 +5439,6 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             op.g->authors.barrier(); // native/legacy writes not in our typed suffix
 #endif
         if (LV.motion_capture && op.g) switch (op.kind) {
-        case LOp::MemoryImport:
-            motion_write(op,op.memory_layout.depth);
-            if (op.g->motion) op.g->motion_refusal="unretained-memory-import";
-            op.g->motion.reset();
-            break;
         case LOp::SceneCanvas:
         case LOp::TitleWhole:
             if (op.g->motion) op.g->motion_refusal="unretained-canvas-or-title";
@@ -5367,6 +5447,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
         case LOp::SceneFork:
             op.g->motion=std::move(op.src->motion); // color cloned; this is the same physical Z owner
             op.g->motion_refusal=op.src->motion_refusal;
+            op.g->motion_seen=std::exchange(op.src->motion_seen,{});
             op.src->motion.reset();
             break;
         default: break;
@@ -5406,6 +5487,8 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             close();
             const auto &layout=op.memory_layout;
             const auto *coverage=op.memory_coverage.get();
+            using native_memory::ImportRect;
+            const ImportRect full{0,0,layout.width,layout.height};
             if(!coverage && !layout.partial && layout.valid() && layout.color && layout.depth) {
                 charge(2);
                 export_dirty_surfaces(enc);
@@ -5415,10 +5498,9 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                 z.exact_float_view=true;
                 z.z16_range=layout.zpsm==0x32u || layout.zpsm==0x3au;
                 native_memory_bridge.record(layout,op.g->color,op.g->color_view,z.integer,z.integer_view,false);
+                retain_motion_import(enc,op,false,full,full,full,false,false);
                 break;
             }
-            using native_memory::ImportRect;
-            const ImportRect full{0,0,layout.width,layout.height};
             auto color_layout=layout,z_layout=layout;
             color_layout.depth=false;z_layout.color=false;
             const auto color_rect=layout.color?(coverage?coverage->import_rect(color_layout):full):ImportRect{};
@@ -5465,6 +5547,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                 }
             }
             native_memory_bridge.record(op.memory_layout,op.g->color,op.g->color_view,z.integer,z.integer_view,false);
+            retain_motion_import(enc,op,!chunks || !chunks->split || chunks->work<512,color_rect,depth_rect,rect,copy_color,copy_depth);
             break;
         }
         case LOp::Authored: {
@@ -5992,6 +6075,13 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                 for (unsigned i=0;i<op_count;++i) {
                     const auto &draw=*ordered[i];
                     const auto start=std::exchange(slot,slot+draw.run_count);
+                    if (LV.motion_audit && draw.motion_marked) for (auto j=start;j<slot;++j) {
+                        if (const auto mark=LV.motion_runs.find(items[j].run->first_vertex);mark!=LV.motion_runs.end()) {
+                            const auto part=mark->second.part;
+                            auto &seen=g.motion_seen[part>>56==0x51 ? 0 : part>>32==0x41435452 ? 1 : 2];
+                            if (seen!=UINT32_MAX) ++seen;
+                        }
+                    }
                     if (!motion_write(draw,draw.memory_layout.depth || draw.clear)) continue;
                     try {
                         if (draw.motion_clear) { motion_begin_native(g,draw); continue; }
