@@ -271,6 +271,30 @@ int main() {
         assert(!at1_qmap_atlas::route_side(s.cpu,true));
     }
 
+    // Cross either 4:3 boundary with an ordinary RAM packet or a live UV
+    // adjusted by half a texel. Neither case needs private side metadata.
+    for (bool left : {false,true}) for (unsigned kind : {50u,51u})
+    for (bool ram : {false,true}) for (bool adjust_uv : {false,true}) {
+        Owner tile(kind,0x1b,128,left);
+        const unsigned base=ram ? 0x1000000u : tile.bank;
+        put(tile.display+4,base);put(tile.display,base+64);
+        const auto uv=atlas_dma::word<std::uint16_t>(g_ram+tile.data+48);
+        if (adjust_uv) put(tile.data+48,std::uint16_t(uv+8));
+        const int width=800, edge=int(tile.x_origin)+(left ? 0 : 640*16);
+        for (int outside : {-8,0,1,16,400,1024,1800}) {
+            const int x=left ? edge-outside-width : edge+outside;
+            for (unsigned i=0;i<4;++i) put(tile.sp+160+16*i,unsigned(x+(i&1)*width));
+            tile.cpu.r[left?11:10].d[0]=outside<0;
+            sides::discard();
+            const bool within_side=outside>=0 && outside<1707;
+            const bool ordinary=at1_qmap_atlas::route_side(tile.cpu,true);
+            assert(ordinary==(within_side && (ram || adjust_uv)));
+            assert(sides::pending.count==unsigned(within_side && !ram && !adjust_uv));
+            assert(atlas_dma::word<std::uint16_t>(g_ram+tile.data+48)==uv+8u*adjust_uv);
+            assert(atlas_dma::word<unsigned>(g_ram+tile.display)==base+64);
+        }
+    }
+
     // Width and height are independent. Touch the long edge on both
     // orientations, including the exact inclusive terminal writer corner.
     for (bool left : {false,true}) for (bool tall : {false,true}) {

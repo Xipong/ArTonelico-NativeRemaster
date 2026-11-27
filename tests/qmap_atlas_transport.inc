@@ -220,14 +220,15 @@ int main(int argc,char **argv){try{
  // The ordinary writer must still receive the side quad if the private
  // material is unavailable. Run the actual two culling continuations with
  // the same retail descriptor and material inputs as the ordinary witness.
- for(bool left:{false,true}) {
+ for(bool left:{false,true}) for(unsigned destination:{kScratchpadBase,bank}) {
     g_options.widescreen=true;
     atlas_dma::sides::discard();
-    constexpr unsigned scratch=kScratchpadBase;
     auto ordinary=[&](int delta) {
-        auto c=seed();st32(display,scratch);st32(display+4,scratch);st32(display+48,0);
+        auto c=seed();st32(display,destination);st32(display+4,destination);st32(display+48,0);
         st32(display+64,0);st32(display+100,0);
         st32(0x58eba8,0);st8(0xd10de0+19,0);st8(0xd10de0+51,0);
+        // The writer owns the live subtexel coordinate on either backing.
+        st16(data+48,ld16(data+48)+8u);
         for(unsigned i=0;i<4;++i) {
             st32(data+12*i,std::bit_cast<unsigned>((int(xs[i])+delta)/16.f));
             st32(0xc265d0+4*i,128u);
@@ -236,13 +237,15 @@ int main(int argc,char **argv){try{
         return c;
     };
     auto center=ordinary(0);writer_original(center,15,0);
-    const auto bytes_written=ld32(display)-scratch;
+    const auto bytes_written=ld32(display)-destination;
     check(bytes_written>=176 && bytes_written<=8192);
     auto rejected=ordinary(left?-8500:4000);writer_original(rejected,15,0);
-    check(ld32(display)==scratch);
+    check(ld32(display)==destination);
     auto recovered=ordinary(left?-8500:4000);writer(recovered,15,0);
-    check(ld32(display)==scratch+bytes_written && !atlas_dma::sides::pending.count);
+    check(ld32(display)==destination+bytes_written && !atlas_dma::sides::pending.count);
     check(recovered.pc==center.pc);
+    const auto packet=ld32(display)-atlas_dma::quad_bytes;
+    check(ld32(packet+48)==ld16(data+48) && ld16(data+48)==96*16+8);
  }
  std::cout<<"PASS exact side writer continuations retain non-private material geometry\n";
  // A resident side-only quad A has no guest packet yet. When the next
