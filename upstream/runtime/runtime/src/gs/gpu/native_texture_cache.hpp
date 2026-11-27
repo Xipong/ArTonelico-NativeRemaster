@@ -196,7 +196,8 @@ public:
         // Charge only new dispatches. The caller may submit a closed prefix
         // and replace the encoder before this miss records any new work.
         const bool direct_palette=(setup[41]&128u)!=0;
-        const bool finish_inline=native_sources.empty() && !direct_palette;
+        const bool finish_inline=native_sources.empty();
+        const bool overlay_palette=direct_palette && !finish_inline;
         before_import(finish_inline ? 1u : 2u+unsigned(direct_palette)+
             std::uint64_t(native_sources.size())*(direct_palette ? 2u : 1u));
         std::array<std::uint32_t,64> state{};std::copy_n(setup,60,state.data());state[60]=samples_;
@@ -214,16 +215,19 @@ public:
         const auto width=dimension(state[15]&255u,(state[7]>>24)&3u,state[18]);
         const auto height=dimension(state[15]>>8,(state[7]>>26)&3u,state[19]);
         std::array<std::uint32_t,32> levels{};
-        std::uint32_t words=0;
+        std::uint32_t words=0,tiles=0;
         for(unsigned level=0;level<8;++level) {
             if(level>=state[61]) {std::copy_n(levels.data(),4,levels.data()+level*4);continue;}
             const auto divisor=1u<<level;
             const auto w=std::max(1u,(width+divisor-1u)>>level),h=std::max(1u,(height+divisor-1u)>>level);
-            levels[level*4]=words;levels[level*4+1]=w;levels[level*4+2]=h;levels[level*4+3]=level;
+            tiles+=((w+7u)/8u)*((h+7u)/8u);
+            levels[level*4]=words;levels[level*4+1]=w;levels[level*4+2]=h;levels[level*4+3]=tiles;
             words+=w*h;
         }
+        const auto columns=(width+7u)/8u;
+        const WGPUExtent3D grid{columns,(tiles+columns-1u)/columns,1};
         const std::uint64_t pixels_bytes=std::uint64_t(words)*4;
-        const std::uint64_t bytes=pixels_bytes+(direct_palette?1024u:0u)+sizeof(levels);
+        const std::uint64_t bytes=pixels_bytes+(overlay_palette?1024u:0u)+sizeof(levels);
         while(!cache_.empty() && bytes_+bytes>budget_) {
             const auto victim=cache_.find(recent_.back());
             bytes_-=victim->second.texture->bytes;cache_.erase(victim);recent_.pop_back();
@@ -233,9 +237,9 @@ public:
         const auto descriptor=setups_.upload(device_,queue_,state);
         value->levels=retain_levels(levels);
         value->pixels=buffer(pixels_bytes,WGPUBufferUsage_Storage|WGPUBufferUsage_CopySrc);
-        if(direct_palette)value->palette=buffer(1024,WGPUBufferUsage_Storage);
+        if(overlay_palette)value->palette=buffer(1024,WGPUBufferUsage_Storage);
         const std::array<WGPUBuffer,7> buffers{memory_,tables_,clut_,nullptr,value->pixels,value->levels,
-            direct_palette?value->palette:unused_palette_};
+            overlay_palette?value->palette:unused_palette_};
         std::array<WGPUBindGroupEntry,7> entries{};
         for(unsigned i=0;i<entries.size();++i) {entries[i]=WGPU_BIND_GROUP_ENTRY_INIT;entries[i].binding=i;entries[i].buffer=buffers[i];entries[i].size=WGPU_WHOLE_SIZE;}
         descriptor.bind(entries[3]);
@@ -244,8 +248,8 @@ public:
         if(!group)throw std::runtime_error("Cannot bind native texture import");
         auto pass=wgpuCommandEncoderBeginComputePass(enc,nullptr);
         wgpuComputePassEncoderSetPipeline(pass,pipeline_);wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
-        wgpuComputePassEncoderDispatchWorkgroups(pass,(width+7u)/8u,(height+7u)/8u,state[61]);
-        if(direct_palette) {
+        wgpuComputePassEncoderDispatchWorkgroups(pass,grid.width,grid.height,1);
+        if(overlay_palette) {
             wgpuComputePassEncoderSetPipeline(pass,palette_pipeline_);
             wgpuComputePassEncoderDispatchWorkgroups(pass,4,1,1);
         }
@@ -254,12 +258,12 @@ public:
             // fixed source generation. WGPU orders dependent compute dispatches
             // inside a pass; no draw/transfer may interleave with this import.
             for(const auto &plane:native_sources) {
-                overlay_.overlay(pass,descriptor,value->levels,value->pixels,plane,width,height,state[61]);
+                overlay_.overlay(pass,descriptor,value->levels,value->pixels,plane,grid);
                 if(direct_palette)overlay_.overlay_palette(pass,descriptor,value->palette,plane);
             }
             wgpuComputePassEncoderSetPipeline(pass,finish_pipeline_);
             wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
-            wgpuComputePassEncoderDispatchWorkgroups(pass,(width+7u)/8u,(height+7u)/8u,state[61]);
+            wgpuComputePassEncoderDispatchWorkgroups(pass,grid.width,grid.height,1);
         }
         wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);wgpuBindGroupRelease(group);
         const auto recent=recent_.insert(recent_.begin(),key);
@@ -267,7 +271,8 @@ public:
         catch(...) {recent_.erase(recent);throw;}
         bytes_+=bytes;return value;
     }
-    static const char *shader() {return R"AT1_TEX(
+    static const char *shader() {
+        static const std::string source=std::string{R"AT1_TEX(
 // Resource import only: source addressing and palette expansion terminate here.
 @group(0) @binding(0) var<storage,read> vram:array<u32>;
 @group(0) @binding(1) var<storage,read> tables:array<u32>;
@@ -407,8 +412,10 @@ fn convert(t: Tex, raw: u32) -> u32 {
     }
 }
 
+)AT1_TEX"} + native_mip_coordinates + R"AT1_TEX(
 @compute @workgroup_size(8,8,1)
-fn import_source_texels(@builtin(global_invocation_id) p:vec3<u32>) {
+fn import_source_texels(@builtin(global_invocation_id) id:vec3<u32>,@builtin(num_workgroups) groups:vec3<u32>) {
+    let p=mip_texel(id,groups.x);
     if(p.z>=setups[61u]) {return;}
     let l=levels[p.z];
     if(p.x>=l.y || p.y>=l.z) {return;}
@@ -420,9 +427,11 @@ fn import_source_texels(@builtin(global_invocation_id) p:vec3<u32>) {
     }
     let raw=raw_axes(texture,axis_x(texture,p.x),axis_y(texture,p.y));
     var texel=raw;
-    // With no native overlay and no unlatched palette to import, this is
-    // already the authoritative source. Use the same RGBA conversion here.
-    if(setups[62u]!=0u) {texel=convert(texture,raw);}
+    // The packed palette is authoritative when no attachment overlays it.
+    if(setups[62u]!=0u) {
+        if(texture.direct_cbp!=0xffffffffu) {texel=source_palette(texture,raw);}
+        else {texel=convert(texture,raw);}
+    }
     pixels[l.x+p.y*l.y+p.x]=texel;
 }
 @compute @workgroup_size(64)
@@ -431,13 +440,16 @@ fn import_source_palette(@builtin(global_invocation_id) p:vec3<u32>) {
     palette[p.x]=source_palette(load_tex(0u),p.x);
 }
 @compute @workgroup_size(8,8,1)
-fn finish_native_texture(@builtin(global_invocation_id) p:vec3<u32>) {
+fn finish_native_texture(@builtin(global_invocation_id) id:vec3<u32>,@builtin(num_workgroups) groups:vec3<u32>) {
+    let p=mip_texel(id,groups.x);
     if(p.z>=setups[61u]) {return;}
     let l=levels[p.z];
     if(p.x>=l.y || p.y>=l.z) {return;}
     let at=l.x+p.y*l.y+p.x;
     pixels[at]=convert(load_tex(0u),pixels[at]);
 }
-)AT1_TEX";}
+)AT1_TEX";
+        return source.c_str();
+    }
 };
 }

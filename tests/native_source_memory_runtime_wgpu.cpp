@@ -12,7 +12,7 @@
 
 namespace ps2::gs { void fixture_build_tables(); }
 
-namespace { unsigned compute_passes, dispatches, exact_depth_copies; } // headless fixture submits synchronously
+namespace { unsigned compute_passes, dispatches, workgroups, exact_depth_copies; } // headless fixture submits synchronously
 
 extern "C" WGPUComputePassEncoder __real_wgpuCommandEncoderBeginComputePass(
     WGPUCommandEncoder, const WGPUComputePassDescriptor *);
@@ -24,7 +24,7 @@ extern "C" WGPUComputePassEncoder __wrap_wgpuCommandEncoderBeginComputePass(
 
 extern "C" void __real_wgpuComputePassEncoderDispatchWorkgroups(WGPUComputePassEncoder,unsigned,unsigned,unsigned);
 extern "C" void __wrap_wgpuComputePassEncoderDispatchWorkgroups(WGPUComputePassEncoder pass,unsigned x,unsigned y,unsigned z) {
-    ++dispatches;
+    ++dispatches;workgroups+=x*y*z;
     __real_wgpuComputePassEncoderDispatchWorkgroups(pass,x,y,z);
 }
 extern "C" void __real_wgpuCommandEncoderCopyTextureToTexture(
@@ -402,6 +402,128 @@ void fixture_bounded_dma_import() {
     std::printf("bounded color/Z DMA snapshot bytes=%llu versus %u, import workgroups=%u versus %u\n",
         static_cast<unsigned long long>(4*(area(color_region)+area(depth_region))),w*h*8,
         ((region.width+7)/8)*((region.height+7)/8),(w/8)*(h/8));
+}
+
+void fixture_complete_import() {
+    using namespace hw::native_memory;
+    constexpr unsigned width=192,height=77,count=width*height;
+    const unsigned samples=g_scale*g_scale;
+    std::vector<std::uint32_t> memory(kMemorySize/4*samples);
+    for(unsigned i=0;i<memory.size();++i) memory[i]=i*2654435761u+(i>>4u);
+    wgpuQueueWriteBuffer(g_queue,g_vram,0,memory.data(),memory.size()*4);
+
+    Bridge bridge;
+    if(!bridge.initialize(g_device)) throw std::runtime_error("complete import init failed");
+    std::array<WGPUTexture,6> textures;
+    std::array<WGPUTextureView,6> views;
+    std::array<WGPUBuffer,6> buffers;
+    auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;td.dimension=WGPUTextureDimension_2D;td.size={width,height,1};
+    td.sampleCount=td.mipLevelCount=1;
+    auto bd=WGPU_BUFFER_DESCRIPTOR_INIT;bd.size=count*4;bd.usage=WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst;
+    for(unsigned i=0;i<6;++i) {
+        constexpr WGPUTextureFormat formats[]{WGPUTextureFormat_RGBA8Unorm,WGPUTextureFormat_R32Uint,WGPUTextureFormat_Depth32Float};
+        td.format=formats[i%3];td.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopySrc;
+        if(i%3!=2) td.usage|=WGPUTextureUsage_StorageBinding;
+        textures[i]=wgpuDeviceCreateTexture(g_device,&td);
+        views[i]=wgpuTextureCreateView(textures[i],nullptr);buffers[i]=wgpuDeviceCreateBuffer(g_device,&bd);
+    }
+    for(const auto color:{PSMCT32,PSMCT24,PSMCT16,PSMCT16S}) {
+        for(const auto z:{PSMZ32,PSMZ24,PSMZ16,PSMZ16S}) {
+            const float chart=(color==PSMCT32 ? 1.f : color==PSMCT24 ? .75f : .625f);
+            const Layout l{511u*32u+27u,2,color,130u*32u+9u,z,101,67,width,height,g_scale,
+                           hw::scene_x_projection(chart),true,true};
+            auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+            const ImportRect full{0,0,width,height};
+            bridge.import_complete(enc,g_queue,g_vram,g_tables,l,views[0],views[1],views[2]);
+            bridge.import_surface(enc,g_queue,g_vram,g_tables,l,views[3],views[4],views[0],views[1],nullptr,full);
+            bridge.import_float_depth(enc,g_queue,g_tables,l,views[4],views[5],nullptr,full);
+            for(unsigned i=0;i<6;++i) {
+                auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;from.texture=textures[i];
+                if(i%3==2) from.aspect=WGPUTextureAspect_DepthOnly;
+                auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;to.buffer=buffers[i];to.layout.bytesPerRow=width*4;
+                wgpuCommandEncoderCopyTextureToBuffer(enc,&from,&to,&td.size);
+            }
+            auto cmd=wgpuCommandEncoderFinish(enc,nullptr);wgpuQueueSubmit(g_queue,1,&cmd);
+            wgpuCommandBufferRelease(cmd);wgpuCommandEncoderRelease(enc);
+            std::vector<std::uint32_t> fused(count),reference(count);
+            for(unsigned plane=0;plane<3;++plane) {
+                if(!read_back(buffers[plane],count*4,fused.data()) || !read_back(buffers[3+plane],count*4,reference.data()) ||
+                   fused!=reference || std::none_of(fused.begin(),fused.end(),[](auto v){return v!=0;}))
+                    throw std::runtime_error("full render import differs from compute plus depth restore");
+            }
+        }
+    }
+    for(unsigned i=0;i<6;++i) {
+        wgpuBufferRelease(buffers[i]);wgpuTextureViewRelease(views[i]);wgpuTextureRelease(textures[i]);
+    }
+}
+
+void fixture_mip_chain() {
+    constexpr unsigned width=137,height=67,bw=3,base=0x100,palette_base=0x1800,overlay_level=3;
+    const unsigned samples=g_scale*g_scale;
+    std::array<std::uint32_t,60> setup{};
+    setup[7]=0x0a000000; // region clamp expands both axes beyond their nominal powers of two
+    setup[12]=base;setup[13]=bw;setup[14]=PSMT8H;setup[15]=0x0607;
+    setup[18]=(width-1)<<16;setup[19]=(height-1)<<16;
+    setup[41]=128;setup[44]=palette_base;setup[52]=13;
+    fmt_words(PSMT8H,base,bw,setup.data()+25);
+    std::vector<std::uint32_t> packed((palette_base+32)*64*samples,0xdeadbeefu),expected;
+    const auto color=[](unsigned index){return 0x9317ee06u+index*0x10203u;};
+    for(unsigned i=0;i<256;++i) {
+        const auto entry=(i&~0x18u)|((i&8u)<<1)|((i&16u)>>1);
+        packed[address32(palette_base,1,entry%16,entry/16)/4*samples]=color(i);
+    }
+    unsigned overlay_pixel=0;
+    for(unsigned level=0;level<7;++level) {
+        const unsigned bp=base+level*0x300;
+        if(level) setup[52+level]=bp|(bw<<14);
+        if(level==overlay_level) overlay_pixel=expected.size();
+        const unsigned w=(width+(1u<<level)-1)>>level,h=(height+(1u<<level)-1)>>level;
+        for(unsigned y=0;y<h;++y) for(unsigned x=0;x<w;++x) {
+            const auto index=(x+17*y+23*level)&255u;
+            packed[address32(bp,bw,x,y)/4*samples]=index<<24;
+            expected.push_back(color(index));
+        }
+    }
+    wgpuQueueWriteBuffer(g_queue,g_vram,0,packed.data(),packed.size()*4);
+    auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;td.dimension=WGPUTextureDimension_2D;
+    td.size={1,1,1};td.mipLevelCount=td.sampleCount=1;
+    td.usage=WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst;
+    td.format=WGPUTextureFormat_RGBA8Unorm;
+    const auto color_texture=wgpuDeviceCreateTexture(g_device,&td);
+    td.format=WGPUTextureFormat_R32Uint;
+    const auto depth_texture=wgpuDeviceCreateTexture(g_device,&td);
+    hw::native_memory::NativePlane plane;
+    plane.layout={base+overlay_level*0x300,bw,PSMCT32,0,PSMZ32,1,1,1,1,g_scale,0,true,false};
+    plane.color_view=wgpuTextureCreateView(color_texture,nullptr);
+    plane.depth_view=wgpuTextureCreateView(depth_texture,nullptr);
+    plane.revision=1;
+    auto dst=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;dst.texture=color_texture;
+    auto bytes=WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+    const unsigned replacement=0xab341567;
+    wgpuQueueWriteTexture(g_queue,&dst,&replacement,4,&bytes,&td.size);
+
+    std::vector<std::uint32_t> tables;swizzle_tables(tables);
+    hw::TextureDecoder decoder;
+    if(!decoder.init(g_device,g_vram,g_tables,g_clut,g_scale,tables))
+        throw std::runtime_error("mip decoder init failed");
+    auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    const auto start=dispatches,tiles=workgroups;
+    auto plain=decoder.decode(enc,setup.data(),1);
+    // 162, 45, 15, 6, 2, 1, 1 tiles, padded to the 18-column dispatch.
+    if(dispatches-start!=1 || workgroups-tiles!=234u)
+        throw std::runtime_error("packed mip levels or direct palette overdispatched");
+    auto alias=decoder.decode(enc,setup.data(),1,std::span(&plane,1));
+    auto cmd=wgpuCommandEncoderFinish(enc,nullptr);wgpuQueueSubmit(g_queue,1,&cmd);
+    wgpuCommandBufferRelease(cmd);wgpuCommandEncoderRelease(enc);
+    std::vector<std::uint32_t> actual(expected.size());
+    const auto check=[&](const auto &texture) {
+        if(!read_back(texture->pixels,actual.size()*4,actual.data()) || actual!=expected)
+            throw std::runtime_error("decoded mip pixels differ from CPU address/palette reference");
+    };
+    check(plain);expected[overlay_pixel]=color(replacement>>24);check(alias);
+    wgpuTextureViewRelease(plane.color_view);wgpuTextureViewRelease(plane.depth_view);
+    wgpuTextureRelease(color_texture);wgpuTextureRelease(depth_texture);
 }
 
 void fixture_packed_texture_import() {
@@ -956,6 +1078,8 @@ int main(int argc, char **argv) {
         else if (name == "exact-blend") exact_blend();
         else if (name == "exact-blend-clipped") exact_blend_clipped();
         else if (name == "exact-blend-depth") exact_blend_depth();
+        else if (name == "complete-import") fixture_complete_import();
+        else if (name == "mip-chain") fixture_mip_chain();
         else if (name == "sparse-import") fixture_sparse_import();
         else if (name == "authored-mixed-depth") cache_after_native_author(false,true);
         else if (name == "packed-texture-import") fixture_packed_texture_import();

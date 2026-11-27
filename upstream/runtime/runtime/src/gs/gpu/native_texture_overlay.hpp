@@ -9,9 +9,33 @@
 #include <cstring>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace ps2::gs::gpu::hw {
+
+// All mip levels share one dispatch. Level zero keeps its natural 2D grid;
+// smaller levels follow in tile order with padding only at the very end.
+// levels[].w is the exclusive end tile in this grid.
+inline constexpr char native_mip_coordinates[] = R"WGSL(
+fn mip_texel(id:vec3<u32>, pitch:u32)->vec3<u32> {
+    let count=setups[61u];
+    if(count==1u || id.y/8u < (levels[0].z+7u)/8u) {return vec3<u32>(id.xy,0u);}
+    let tile=(id.y/8u)*pitch+id.x/8u;
+    var start=levels[0].w;
+    for(var level=1u;level<count;level++) {
+        let desc=levels[level];
+        if(tile<desc.w) {
+            let columns=(desc.y+7u)/8u;
+            let index=tile-start;
+            let xy=vec2<u32>(index%columns,index/columns)*8u+(id.xy&vec2<u32>(7u));
+            return vec3<u32>(xy,level);
+        }
+        start=desc.w;
+    }
+    return vec3<u32>(0u,0u,count);
+}
+)WGSL";
 
 class NativeTextureOverlay {
     WGPUDevice device_{};
@@ -36,13 +60,12 @@ class NativeTextureOverlay {
         std::memcpy(mapped,initial,bytes);wgpuBufferUnmap(value);return value;
     }
     void run(WGPUComputePassEncoder pass,NativeBufferSlice setup,WGPUBuffer levels,WGPUBuffer raw,
-             const native_memory::NativePlane &plane,std::uint32_t width,std::uint32_t height,
-             std::uint32_t count,bool palette) {
+             const native_memory::NativePlane &plane,WGPUExtent3D grid,bool palette) {
         if(!pipeline_ || !setup.buffer || !levels || !raw) throw std::runtime_error("Native texture view is not initialized");
         const auto &l=plane.layout;
         const auto format=plane.depth ? l.zpsm : l.fpsm;
         const auto found=std::find(formats_.begin(),formats_.end(),format);
-        if(found==formats_.end() || !l.valid() || !width || !height || !count) return;
+        if(found==formats_.end() || !l.valid()) return;
         const auto type=std::uint32_t(found-formats_.begin());
         const auto half=(format&15u)==2u || (format&15u)==10u;
         const std::array<std::uint32_t,16> values{
@@ -67,7 +90,7 @@ class NativeTextureOverlay {
         if(!group) throw std::runtime_error("Cannot bind native aliased texture view");
         wgpuComputePassEncoderSetPipeline(pass,pipeline_);
         wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
-        wgpuComputePassEncoderDispatchWorkgroups(pass,(width+7u)/8u,(height+7u)/8u,count);
+        wgpuComputePassEncoderDispatchWorkgroups(pass,grid.width,grid.height,1);
         wgpuBindGroupRelease(group);
     }
 public:
@@ -133,14 +156,15 @@ public:
         return pipeline_!=nullptr;
     }
     void overlay(WGPUComputePassEncoder pass,NativeBufferSlice setup64,WGPUBuffer levels,WGPUBuffer raw_pixels,
-                 const native_memory::NativePlane &plane,std::uint32_t width,std::uint32_t height,std::uint32_t count) {
-        run(pass,setup64,levels,raw_pixels,plane,width,height,count,false);
+                 const native_memory::NativePlane &plane,WGPUExtent3D grid) {
+        run(pass,setup64,levels,raw_pixels,plane,grid,false);
     }
     void overlay_palette(WGPUComputePassEncoder pass,NativeBufferSlice setup64,WGPUBuffer raw_palette,
                          const native_memory::NativePlane &plane) {
-        run(pass,setup64,dummy_levels_,raw_palette,plane,256,1,1,true);
+        run(pass,setup64,dummy_levels_,raw_palette,plane,{32,1,1},true);
     }
-    static const char *shader() {return R"AT1_OVERLAY(
+    static const char *shader() {
+        static const std::string source=std::string{R"AT1_OVERLAY(
 // Conversion between a physical texture view and typed native attachments.
 @group(0) @binding(0) var<storage,read> setups:array<u32>;
 @group(0) @binding(1) var<storage,read> levels:array<vec4<u32>>;
@@ -225,18 +249,23 @@ fn replace_native(address:Address,original:u32)->u32 {
     }
     return (value>>address.shift)&address.mask;
 }
+)AT1_OVERLAY"} + native_mip_coordinates + R"AT1_OVERLAY(
 @compute @workgroup_size(8,8,1)
-fn overlay_native_texture(@builtin(global_invocation_id) id:vec3<u32>) {
+fn overlay_native_texture(@builtin(global_invocation_id) invocation:vec3<u32>,@builtin(num_workgroups) groups:vec3<u32>) {
     if(p(11u)!=0u) {
+        let id=invocation;
         if(id.x>=256u || id.y!=0u || id.z!=0u) {return;}
         raw_pixels[id.x]=replace_native(palette_address(id.x),raw_pixels[id.x]);return;
     }
+    let id=mip_texel(invocation,groups.x);
     if(id.z>=setups[61u]) {return;}
     let l=levels[id.z];if(id.x>=l.y || id.y>=l.z) {return;}
     let at=l.x+id.y*l.y+id.x;
     raw_pixels[at]=replace_native(source_address(id.x,id.y,id.z),raw_pixels[at]);
 }
-)AT1_OVERLAY";}
+)AT1_OVERLAY";
+        return source.c_str();
+    }
 };
 
 } // namespace ps2::gs::gpu::hw

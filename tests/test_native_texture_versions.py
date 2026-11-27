@@ -72,6 +72,38 @@ int main() {
             oracle(want,bp,bw,pw,ph,x+k%w,y+k/w);
         assert(got == want);
     }
+    // Compare dense rows, wrapped ranges and combinations of sparse/dense
+    // 64-page blocks with the exact per-page last writer.
+    std::array<std::uint64_t,512> writers{};
+    Versions mixed;
+    for(unsigned sequence=1;sequence<=2000;++sequence) {
+        const auto pattern=[&]() {
+            Pages selected;
+            for(unsigned base=0;base<512;base+=64) {
+                const auto mode=rng()%4;
+                for(unsigned p=base;p<base+64;++p)
+                    if(mode==1 || (mode==2 && rng()%8==0)) selected.set(p);
+            }
+            return selected;
+        };
+        auto changed=pattern();changed.set(rng()%512);
+        mixed.write(changed);
+        const auto reads=pattern();
+        std::uint64_t expected=0;
+        for(unsigned p=0;p<512;++p) {
+            if(changed[p]) writers[p]=sequence;
+            if(reads[p]) expected=std::max(expected,writers[p]);
+        }
+        assert(mixed.revision(reads)==expected);
+    }
+    for(unsigned i=0;i<128;++i) {
+        const unsigned bp=rng()%16384,bw=rng()%64,width=600+rng()%1449,height=450+rng()%1599;
+        Pages got,want;
+        write_rectangle(got,bp,bw,64,32,0,0,width,height);
+        for(unsigned y=0;y<height;y+=32) for(unsigned x=0;x<width;x+=64)
+            oracle(want,bp,bw,64,32,x,y);
+        assert(got==want);
+    }
     Pages wrap;
     write_rectangle(wrap,511*32+1,1,64,32,0,0,1,1);
     assert(wrap.count()==2 && wrap[511] && wrap[0]);
