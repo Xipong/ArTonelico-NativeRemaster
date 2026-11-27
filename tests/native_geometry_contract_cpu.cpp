@@ -1,5 +1,6 @@
 #include "at1_geometry.hpp"
 #include "native_viewport_clip.hpp"
+#include "native_shape_record.hpp"
 #include <cassert>
 #include <limits>
 #include <vector>
@@ -41,6 +42,20 @@ int main(){
         assert(lo==r.left && hi==r.right);
     }
     Shape s{3,3,{{{-1,1,1,0,0,0,1,0},{1,1,3,0,2,0,3,2},{1,3,5,0xff123456,2,2,5,4}}}};
+    // The raster ABI receives signed fractional positions and UV/STQ
+    // directly, without 16-bit wrapping or subpixel integer conversion.
+    Shape signed_tri{0x0b,3,{{{-106.125f,20.25f,900,0x80604020,1.25f,2.5f,.5f,63},
+        {25.0625f,20.25f,1200,0x80706050,3.75f,5.25f,.75f,127},
+        {0.25f,80.5f,500,0x80908070,7.5f,9.25f,1.25f,255}}}};
+    std::uint32_t rec[28]{};int box[4]{};
+    assert(raster::make_record(signed_tri,rec,box,1,639u<<16,447u<<16,false,true));
+    assert(std::bit_cast<float>(rec[4])==-106.125f && std::bit_cast<float>(rec[5])==20.25f);
+    assert(std::bit_cast<float>(rec[15])==1.25f && std::bit_cast<float>(rec[17])==.5f);
+    assert(rec[12]==0x80604020 && rec[11]==0xff7f3f && rec[24]==900);
+    assert(std::bit_cast<float>(rec[25])==300 && std::bit_cast<float>(rec[26])==-400);
+    assert(box[0]==0 && box[1]==21 && box[2]==25 && box[3]==80);
+    signed_tri.vertices[0].x=-3.8e11f;
+    assert(!raster::make_record(signed_tri,rec,box,1,639u<<16,447u<<16,false,true));
     auto p2=viewport::triangle(s,{0,0,2,4});assert(p2.count==4);
     for(unsigned i=0;i<p2.count;++i)assert(p2.vertices[i].r==0x56 && p2.vertices[i].a==255);
 }

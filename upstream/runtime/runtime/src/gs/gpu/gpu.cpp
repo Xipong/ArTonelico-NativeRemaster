@@ -4854,16 +4854,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         return true;
     };
     g_current_mode = m;
-    if(g_pc_scene)at1_geometry::consumer=[](const at1_geometry::Draw &draw){
-        // PRIM and TEX0/CLUT still belong to the ordered material state.
-        auto command=draw;
-        gs::write(0x00,command.header.prim);
-        if(command.header.flags&at1_geometry::texture_write){
-            gs::write(0x06+((command.header.prim>>9)&1u),command.header.tex0);
-            command.header.flags&=~at1_geometry::texture_write;
-        }
-        return draw_native_geometry(gs::g_state,command);
-    };
+    if(g_pc_scene)at1_geometry::consumer=draw_native_geometry;
     if (m == Mode::primary) {
         atlas_dma::consumer = draw_atlas_cell_u;
         // Production geometry uses the ordinary source writer and scene_batch.

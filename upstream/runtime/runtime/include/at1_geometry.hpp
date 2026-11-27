@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <span>
 
+namespace ps2::gs { struct State; }
 namespace ps2::at1_geometry {
 enum class Family : unsigned { floor, decor, backdrop, qmap, hip, actor, vfx, hud, offscreen };
 inline constexpr unsigned world=1u, texture_write=2u, source_plane=4u, atlas_cell=8u;
@@ -29,7 +30,7 @@ struct Vertex {
 struct Draw { Header header{}; std::array<Vertex,max_vertices> vertices{}; };
 // Bound only by the native render owner during initialization. No source
 // author may publish commands without a consumer that understands this ABI.
-using Consumer=bool (*)(const Draw &);
+using Consumer=bool (*)(const gs::State &,const Draw &);
 inline Consumer consumer=nullptr;
 
 constexpr unsigned payload_qwords(unsigned n) noexcept {return 3+2*n;}

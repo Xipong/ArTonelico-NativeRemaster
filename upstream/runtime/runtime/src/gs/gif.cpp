@@ -255,7 +255,19 @@ struct GsSink {
                 const auto next=geometry.next,total=geometry.total;
                 const bool complete=at1_geometry::append(geometry,next,total,{data+16*i,16});
                 if(next+1==total){
-                    if(!complete || !at1_geometry::consumer || !at1_geometry::consumer(geometry.draw))
+                    if(!complete || !at1_geometry::consumer)
+                        throw std::runtime_error("native geometry command has no owner");
+                    auto &command=geometry.draw;
+                    // The ordered GS command owner, not the standalone GPU
+                    // recorder, owns material register writes and CLUT loads.
+                    gs::write(0x00,command.header.prim);
+                    if(!(gs::g_state.prmodecont&1))
+                        command.header.prim=(command.header.prim&7u)|(gs::g_state.prmode&~7ull);
+                    if(command.header.flags&at1_geometry::texture_write){
+                        gs::write(0x06+((command.header.prim>>9)&1u),command.header.tex0);
+                        command.header.flags&=~at1_geometry::texture_write;
+                    }
+                    if(!at1_geometry::consumer(gs::g_state,command))
                         throw std::runtime_error("native geometry command rejected");
                     geometry.reset();
                 } else if(complete || geometry.next!=next+1)
