@@ -50,6 +50,7 @@ class Coverage {
     std::vector<std::uint32_t> words_=std::vector<std::uint32_t>(512,~0u);
     mutable WGPUBuffer buffer_{};
     std::bitset<512> pages_;
+    bool partial_words_{}; // conservative across overlapping writes
 
     std::uint32_t *page_words(unsigned page) {
         if(words_[page]==~0u) {
@@ -67,10 +68,12 @@ public:
     ~Coverage() {if(buffer_) wgpuBufferRelease(buffer_);}
     bool empty() const noexcept {return words_.size()==512;}
     const std::bitset<512> &pages() const noexcept {return pages_;}
+    bool partial_words() const noexcept {return partial_words_;}
     bool page(unsigned page) const noexcept {return page<512 && pages_[page];}
     std::uint64_t bytes() const { return words_.size()*sizeof(std::uint32_t); }
     void merge(const Coverage &other,const std::bitset<512> &pages) {
         if(buffer_) {wgpuBufferRelease(buffer_);buffer_=nullptr;}
+        partial_words_|=other.partial_words_;
         const auto shared=pages & other.pages_;
         for(unsigned page=0;page<512;++page) if(shared[page]) {
             const auto *src=other.words_.data()+other.words_[page];
@@ -79,7 +82,9 @@ public:
         }
     }
     void mark(std::uint32_t word,std::uint32_t bits) {
-        if(bits) page_words((word>>11)&511u)[word&2047u]|=bits;
+        if(!bits) return;
+        partial_words_|=bits!=~0u;
+        page_words((word>>11)&511u)[word&2047u]|=bits;
     }
     // Bound the inverse mapping used by import_surface. An unaligned GS
     // base can straddle two physical pages, including page 511 -> 0.
@@ -155,6 +160,7 @@ public:
                 pos+=texels_per_strip*strips;remaining-=texels_per_strip*strips;
                 continue;
             }
+            partial_words_|=mask!=~0u;
             const auto row_count=std::min(remaining,u[5]-col);
             for(auto left=row_count;left;) {
                 const auto count=std::min(left,pw-x%pw);
@@ -164,7 +170,8 @@ public:
                     const auto n=indices[i],a=base+(n>>unsigned(nibble));
                     const auto shift=high ? high : mask==65535u ? (a&2u)*8u :
                         mask==255u ? (a&3u)*8u : nibble ? (a&3u)*8u+(n&1u)*4u : 0u;
-                    mark(a/4u,mask<<shift);
+                    const auto word=(a&0x3fffffu)/4u;
+                    page_words(word/2048u)[word&2047u]|=mask<<shift;
                 }
                 x=(x+count)&2047u;left-=count;
             }
@@ -185,6 +192,7 @@ public:
         }
         auto word=static_cast<std::uint32_t>(first/4);
         const auto end=static_cast<std::uint32_t>(last/4);
+        if(word<end) partial_words_|=bits!=~0u;
         while(word<end) {
             const auto offset=word&2047u,count=std::min(end-word,2048u-offset);
             auto *dst=page_words(word/2048)+offset;

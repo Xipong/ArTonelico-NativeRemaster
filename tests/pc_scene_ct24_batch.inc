@@ -122,6 +122,8 @@ void complete_pages(std::span<const std::uint32_t> tables) {
         upload(contiguous,tables,bp,0,0,2*pw,0,2*pw*ph,psm);
         for(unsigned row=0;row<ph;++row)
             upload(fragmented,tables,bp,0,0,2*pw,row*2*pw,2*pw,psm);
+        assert(contiguous.partial_words()==(bits!=~0u));
+        if(!fragmented.partial_words()) assert(bits==~0u);
         verify(contiguous,expected);
         verify(fragmented,expected);
     }

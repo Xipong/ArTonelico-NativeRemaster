@@ -4326,34 +4326,39 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
         }
         case LOp::MemoryImport: {
             close();
-            charge(2+unsigned(op.memory_layout.depth)+
-                   (op.memory_coverage ? unsigned(op.memory_layout.color)+unsigned(op.memory_layout.depth) : 0u));
+            const auto &layout=op.memory_layout;
+            const auto *coverage=op.memory_coverage.get();
+            const auto rect=coverage ? coverage->import_rect(layout) :
+                native_memory::ImportRect{0,0,layout.width,layout.height};
+            // Full packed words supply every color lane. Sub-word Z formats
+            // still preserve the upper bits of the exact native depth plane.
+            const bool covered=coverage && rect.width && rect.height;
+            const bool copy_color=covered && layout.color && coverage->partial_words();
+            const bool copy_depth=covered && layout.depth && (coverage->partial_words() || layout.zpsm!=0x30u);
+            charge(2+unsigned(layout.depth)+unsigned(copy_color)+unsigned(copy_depth));
             export_dirty_surfaces(enc);
             const auto &z=*op.g->depth_owner;
-            make_shadow(*op.g);
-            const auto &layout=op.memory_layout;
-            const auto rect=op.memory_coverage ? op.memory_coverage->import_rect(layout) :
-                native_memory::ImportRect{0,0,layout.width,layout.height};
-            if(op.memory_coverage && rect.width && rect.height) {
+            if(copy_color) make_shadow(*op.g);
+            if(copy_color || copy_depth) {
                 auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT,to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
                 from.origin=to.origin={rect.x,rect.y,0};
                 const WGPUExtent3D size{rect.width,rect.height,1};
                 if(trace_copies) {
-                    const unsigned planes=unsigned(layout.color)+unsigned(layout.depth);
+                    const unsigned planes=unsigned(copy_color)+unsigned(copy_depth);
                     copy_count[3]+=planes;
                     copy_bytes[3]+=std::uint64_t(rect.width)*rect.height*4*planes;
                 }
-                if(op.memory_layout.color) {
+                if(copy_color) {
                     from.texture=op.g->color;to.texture=op.g->shadow;
                     wgpuCommandEncoderCopyTextureToTexture(enc,&from,&to,&size);
                 }
-                if(op.memory_layout.depth) {
+                if(copy_depth) {
                     from.texture=z.integer;to.texture=z.snapshot;
                     wgpuCommandEncoderCopyTextureToTexture(enc,&from,&to,&size);
                 }
             }
             native_memory_bridge.import_surface(enc,LV.ctx.queue,LV.ctx.vram,LV.ctx.tables,
-                op.memory_layout,op.g->color_view,z.integer_view,op.g->shadow_view,z.snapshot_view,op.memory_coverage.get(),rect);
+                op.memory_layout,op.g->color_view,z.integer_view,copy_color ? op.g->shadow_view : LV.dummy_view,z.snapshot_view,coverage,rect);
             if(op.memory_layout.depth) native_memory_bridge.import_float_depth(enc,z.integer_view,op.g->depth_view);
             native_memory_bridge.record(op.memory_layout,op.g->color,op.g->color_view,z.integer,z.integer_view,false);
             break;
