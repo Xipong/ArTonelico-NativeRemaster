@@ -9,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <fstream>
@@ -25,12 +26,24 @@ namespace {
 thread_local bool refuse_next_allocation{};
 thread_local bool measure_source_allocations{};
 thread_local std::size_t source_allocated{};
+thread_local bool observe_motion_validation{};
+thread_local unsigned motion_buffer_queries{};
 }
 extern "C" void *__real__Znwm(std::size_t);
 extern "C" void *__wrap__Znwm(std::size_t bytes) {
     if(refuse_next_allocation) { refuse_next_allocation=false; throw std::bad_alloc(); }
     if (measure_source_allocations && bytes>=4096) source_allocated+=bytes;
     return __real__Znwm(bytes);
+}
+extern "C" std::uint64_t __real_wgpuBufferGetSize(WGPUBuffer);
+extern "C" WGPUBufferUsage __real_wgpuBufferGetUsage(WGPUBuffer);
+extern "C" std::uint64_t __wrap_wgpuBufferGetSize(WGPUBuffer buffer) {
+    if (observe_motion_validation) ++motion_buffer_queries;
+    return __real_wgpuBufferGetSize(buffer);
+}
+extern "C" WGPUBufferUsage __wrap_wgpuBufferGetUsage(WGPUBuffer buffer) {
+    if (observe_motion_validation) ++motion_buffer_queries;
+    return __real_wgpuBufferGetUsage(buffer);
 }
 #endif
 
@@ -543,6 +556,9 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
     auto completed=b.sealed;
     gpu::MotionRecording previous;
     const auto plan=motion.plan_deadlines(240,t0);
+#if defined(AT1_MOTION_TEST_WRAP_NEW)
+    motion_buffer_queries=0;
+#endif
     for (unsigned i=0;i<plan.size();++i) {
         const auto [deadline,expires,ordinal]=plan[i];
         assert(deadline==t0+offsets[i] && expires==t0+offsets[i+1] && ordinal==i+1);
@@ -563,7 +579,13 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
             assert(!motion.try_record(bad,renderer,enc,banks[i]));
         }
         if(i==1)assert(!motion.try_record(slot,renderer,enc,shared_depth));
+#if defined(AT1_MOTION_TEST_WRAP_NEW)
+        observe_motion_validation=true;
+#endif
         const auto rec=motion.try_record(slot,renderer,enc,banks[i]);
+#if defined(AT1_MOTION_TEST_WRAP_NEW)
+        observe_motion_validation=false;
+#endif
         assert(rec && rec!=previous && !motion.try_record(slot,renderer,enc,banks[i]));
         const auto fence=submit(enc);
         assert(!motion.submitted(previous,fence));
@@ -600,6 +622,10 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
         }
         previous=rec;
     }
+#if defined(AT1_MOTION_TEST_WRAP_NEW)
+    std::cout<<"Motion buffer size/usage queries across three pixel-checked slots: "<<motion_buffer_queries<<std::endl;
+    assert(motion_buffer_queries==0); // the source ticket owns both validated streams
+#endif
     motion.reset();
     assert(!motion.submitted(previous,completed));
     // At 240/60 the next slot needs GPU work *before* its deadline, without
@@ -1038,6 +1064,7 @@ void retail_effect(WGPUDevice device,WGPUQueue queue,char **paths) {
     }
     wgpuBindGroupRelease(retained);
 }
+#include "qhd_motion_bench.inc"
 } // namespace
 
 int main(int argc,char **argv) {
@@ -1076,7 +1103,8 @@ int main(int argc,char **argv) {
     wgpuAdapterRequestDevice(adapter,&desc,dcb);
     while (!device) wgpuInstanceProcessEvents(instance);
     auto q=wgpuDeviceGetQueue(device); assert(q);
-    if (argc==2) authored_model_motion(device,q,argv[1]);
+    if (argc==2 && std::string_view(argv[1])=="--bench-qhd") benchmark_qhd_motion(device,q);
+    else if (argc==2) authored_model_motion(device,q,argv[1]);
     else {
         exercise(device,q);
         authored_motion_slots(device,q);

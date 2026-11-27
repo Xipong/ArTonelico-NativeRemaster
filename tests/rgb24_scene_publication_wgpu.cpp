@@ -1,4 +1,4 @@
-// Standalone Vulkan replay: link upstream/runtime/engine/wgpu_scene.cpp and libwgpu_native.
+// One immutable RGB24 band publishes to packed memory and the native scene.
 #include "at1/wgpu_rgb24_compositor.hpp"
 #include "at1/wgpu_scene.hpp"
 #include <webgpu/wgpu.h>
@@ -16,7 +16,7 @@ namespace {
 using Color = std::array<std::uint8_t,4>;
 constexpr unsigned w=9, h=7, width=29, height=23, pitch=256;
 constexpr Color seed{23,67,131,191}, probe{0,255,0,255};
-constexpr native::RGB24SceneProjection projection{width,height,width,4,7*width,8*height-12};
+constexpr native::RGB24SceneBand projection{width,height,w,h,0,0,3,width-6};
 constexpr WGPUExtent3D extent{width,height,1};
 
 WGPUTexture texture(WGPUDevice device,WGPUTextureFormat format,WGPUTextureUsage usage) {
@@ -58,24 +58,36 @@ void exercise(WGPUDevice device,WGPUQueue queue) {
         pixels[0][n]=std::uint8_t((29*n+31)%256);
         pixels[1][n]=std::uint8_t((53*n+7)%256);
     }
-    const auto source=compositor.prepare_source({pixels[0],pixels[1]},w,h);
+    const auto source=compositor.prepare_band_source(pixels[0],w,h);
     assert(source);
-    constexpr unsigned alpha=57;
-    constexpr std::array<unsigned,3> tint{110,89,155};
-    const std::array<native::RGB24Coat,2> mats{{
-        {0x80808080u,0x80000044u,0x30000u,0},
-        {tint[0]|tint[1]<<8|tint[2]<<16|alpha<<24,0x80000044u,0x30000u,0}
-    }};
-    auto opt=mats;
-    opt[0].mask=255u;
-    assert(!compositor.prepare_scene(*source,opt,color_view,projection));
-    opt=mats; opt[0].test|=0x4000u;
-    assert(!compositor.prepare_scene(*source,opt,color_view,projection));
-    auto job=compositor.prepare_scene(*source,mats,color_view,projection);
-    auto stale=compositor.prepare_scene(*source,mats,color_view,projection);
-    assert(job && stale && compositor.record_scene(enc,*job) && !compositor.record_scene(enc,*job));
+    const native::RGB24Coat neutral{0x80808080u,0x80000044u,0x30000u,0};
+    auto opt=neutral; opt.mask=255u;
+    assert(!compositor.prepare_scene_band(*source,opt,color_view,projection));
+    opt=neutral; opt.test|=0x4000u;
+    assert(!compositor.prepare_scene_band(*source,opt,color_view,projection));
+    std::array<std::uint32_t,w*h> addresses{}, initial{};
+    for(unsigned i=0;i<w*h;++i) { addresses[i]=w*h-1-i; initial[i]=0xedcba9u|(i<<24); }
+    auto layout=buffer(device,sizeof addresses,WGPUBufferUsage_Storage|WGPUBufferUsage_CopyDst);
+    auto packed=buffer(device,sizeof initial,WGPUBufferUsage_Storage|WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
+    wgpuQueueWriteBuffer(queue,layout,0,addresses.data(),sizeof addresses);
+    wgpuQueueWriteBuffer(queue,packed,0,initial.data(),sizeof initial);
+    assert(!compositor.prepare(*source,{neutral,neutral},packed,layout,0,h,2));
+    auto job=compositor.prepare_band_publication(*source,neutral,packed,layout,color_view,projection);
+    auto stale=compositor.prepare_scene_band(*source,neutral,color_view,projection);
+    assert(job && stale && compositor.band_ready(*job,packed,color_view));
+    assert(compositor.record_committed_band(enc,*job) && !compositor.record_committed_band(enc,*job));
 
-    auto read=buffer(device,2*pitch*height,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst);
+    constexpr auto read_bytes=2*pitch*height+2*sizeof initial;
+    auto read=buffer(device,read_bytes,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst);
+    wgpuCommandEncoderCopyBufferToBuffer(enc,packed,0,read,2*pitch*height,sizeof initial);
+    // A real two-image source still addresses its second plane and honors a
+    // partial RGB write mask. It must not enter the neutral overwrite path.
+    auto pair=compositor.prepare_source({pixels[0],pixels[1]},w,h);
+    auto masked=neutral; masked.mask=0xffu;
+    assert(pair);
+    auto second=compositor.prepare(*pair,{neutral,masked},packed,layout,0,h,2);
+    assert(second && compositor.record(enc,*second));
+    wgpuCommandEncoderCopyBufferToBuffer(enc,packed,0,read,2*pitch*height+sizeof initial,sizeof initial);
     auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
     from.texture=color;
     auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
@@ -107,7 +119,7 @@ void exercise(WGPUDevice device,WGPUQueue queue) {
     wgpuCommandEncoderCopyTextureToBuffer(enc,&from,&to,&extent);
     compositor.reset();
     assert(compositor.init(device) && compositor.init_scene_pipeline());
-    assert(!compositor.prepare_scene(*source,mats,color_view,projection) && !compositor.record_scene(enc,*stale));
+    assert(!compositor.prepare_scene_band(*source,neutral,color_view,projection) && !compositor.record_scene(enc,*stale));
 
     auto commands=wgpuCommandEncoderFinish(enc,nullptr);
     assert(commands);
@@ -118,14 +130,20 @@ void exercise(WGPUDevice device,WGPUQueue queue) {
     map.callback=[](WGPUMapAsyncStatus s,WGPUStringView,void *p,void *) {
         *static_cast<std::atomic_int*>(p)=s==WGPUMapAsyncStatus_Success ? 1 : -1;
     };
-    wgpuBufferMapAsync(read,WGPUMapMode_Read,0,2*pitch*height,map);
+    wgpuBufferMapAsync(read,WGPUMapMode_Read,0,read_bytes,map);
     while (!ready) wgpuDevicePoll(device,true,nullptr);
     assert(ready==1);
-    const auto *actual=static_cast<const Color *>(wgpuBufferGetConstMappedRange(read,0,2*pitch*height));
+    const auto *actual=static_cast<const Color *>(wgpuBufferGetConstMappedRange(read,0,read_bytes));
     assert(actual);
+    const auto *raw=reinterpret_cast<const std::uint32_t *>(actual+2*pitch*height/4);
+    for(unsigned i=0;i<w*h;++i) {
+        const auto *rgb=&pixels[0][i*3];
+        assert(raw[addresses[i]]==((initial[addresses[i]]&0xff000000u)|rgb[0]|(unsigned(rgb[1])<<8)|(unsigned(rgb[2])<<16)));
+        assert(raw[w*h+addresses[i]]==((raw[addresses[i]]&0xff0000ffu)|(unsigned(pixels[1][3*i+1])<<8)|(unsigned(pixels[1][3*i+2])<<16)));
+    }
     unsigned phase_controls=0;
     for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
-        const double u=(x+.5-width/8.0)/(3*width/4.0), v=(y+.5-.5)/(height-2.0);
+        const double u=(x+.5-projection.viewport_x)/projection.viewport_width, v=(y+.5)/height;
         Color expected=seed;
         if (0<=u && u<1 && 0<=v && v<1) {
             const auto sx=std::min(unsigned(std::floor(u*w+.5)),w-1);
@@ -133,8 +151,7 @@ void exercise(WGPUDevice device,WGPUQueue queue) {
             phase_controls+=(sx!=unsigned(u*w) || sy!=unsigned(v*h));
             for (unsigned i=0;i<3;++i) {
                 const auto p=(sy*w+sx)*3+i;
-                const int old=pixels[0][p], tint_current=std::min(255,int(pixels[1][p]*tint[i]/128));
-                expected[i]=std::uint8_t(std::floor(((128-alpha)*old+alpha*tint_current)/128.0));
+                expected[i]=pixels[0][p];
             }
         }
         const auto offset=y*pitch/4+x;
@@ -144,7 +161,7 @@ void exercise(WGPUDevice device,WGPUQueue queue) {
     assert(phase_controls>0);
     wgpuBufferUnmap(read);
     wgpuCommandBufferRelease(commands); wgpuCommandEncoderRelease(enc);
-    wgpuBufferRelease(vb); wgpuBufferRelease(read);
+    wgpuBufferRelease(vb); wgpuBufferRelease(read); wgpuBufferRelease(layout); wgpuBufferRelease(packed);
     wgpuTextureViewRelease(depth_view); wgpuTextureViewRelease(color_view);
     wgpuTextureRelease(depth); wgpuTextureRelease(color);
     std::printf("PASS %ux%u cut into %ux%u, exact RGBA and preserved depth, %u samples distinguish UV phase\n",w,h,width,height,phase_controls);

@@ -49,7 +49,7 @@ def prepare_dependencies(source_root, tmp_path):
     # Keep the literal production entry gate, including ordering relative to
     # native_ui_bridge. The unrelated game-buffer raster tail is out of scope.
     admission = scope(gpu_source, 'bool draw_native_ui(const State &state,')
-    admission = admission[:admission.index('    at1::native_ui::PixelStream stream;')]
+    admission = admission[:admission.index('    std::vector<std::uint32_t> glyph_words;')]
     assert 'draw_hud_caption(state,canvas,reason)' in admission
     admission = admission.replace('bool draw_native_ui(', 'bool fixture_native_ui(', 1)
     (tmp_path / 'hud_caption_admission.inc').write_text(

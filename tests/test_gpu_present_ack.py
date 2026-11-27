@@ -69,6 +69,7 @@ def presentation_scopes(source: str) -> str:
     source = source.replace(scope(source, 'void hse_submitted('),
                             'void hse_submitted(std::uint64_t serial) { if(serial) std::abort(); }', 1)
     for marker, body in [
+        ('void drain() {', '{ ++fake::drain_calls; ' + scope(source, 'void drain() {').split('{', 1)[1]),
         ('void flush_all() {', '{}'),
         ('void encode_picture(WGPUCommandEncoder enc, WGPUTextureView present_view) {', '''{
             (void)enc; (void)present_view;

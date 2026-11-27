@@ -41,8 +41,7 @@ namespace battle=at1::battle_materials;
 namespace battle_numbers=at1::battle_numbers;
 Mode g_mode=Mode::primary;
 void *g_device=reinterpret_cast<void *>(1),*g_surface=reinterpret_cast<void *>(2);
-constexpr unsigned kNativeUi=0;
-bool g_pipelines[1]={true};
+bool g_pc_scene=true;
 std::uint32_t g_clut_slot=1;
 bool source_material_trace(){return false;}
 bool battle_material_trace(){return false;}
@@ -132,7 +131,7 @@ void reset() {
     g_hud_builder.reset();g_hud_accepted=g_hud_refused=0;
     boundary::accepted={};boundary::accepting=true;boundary::invalidate_on_flush=false;
     boundary::submits=boundary::flushes=boundary::fallbacks=boundary::source_captions=0;
-    g_mode=Mode::primary;g_device=reinterpret_cast<void *>(1);g_surface=reinterpret_cast<void *>(2);g_pipelines[0]=true;
+    g_mode=Mode::primary;g_device=reinterpret_cast<void *>(1);g_surface=reinterpret_cast<void *>(2);g_pc_scene=true;
     g_clut_slot=1;
     battle::active=false;battle::battle_resource_served=false;
     std::atomic_store(&battle::materials,std::shared_ptr<const battle::Materials>{});

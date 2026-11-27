@@ -88,7 +88,7 @@ int main() {
         check(draw_native_ui(clip,partial));
         check(rendered==std::vector<Range>{{0,0x2000},{0x14000,0x16000}});
         events.clear(); rendered.clear(); g_arena.clear(); g_commands.clear(); g_param_records.clear();
-        hw::next_scene = {5, 6, 7, 8, 640, 448, true,62,30};
+        hw::next_scene = {5, 6, 7, 8, 640, 448, true,62,30,0.75f};
         auto scene_input = native_ui_samples::grid(1, 3);
         check(draw_native_ui(state, scene_input));
         const auto &scene_params = g_param_records.back();
@@ -123,6 +123,18 @@ int main() {
               g_param_records.back()[25] == 0 && g_param_records.back()[26] == 0 && g_param_records.back()[27] == 1);
         const std::vector<std::string> written_events{"flush", "scene-pos", "scene-canvas", "hd", "rendered", "decode", "hd", "rendered", "decode"};
         check(events == written_events);
+        // A sparse producer with a nonempty projection still publishes the
+        // complete dense grid, including the last (lowest-alpha) texel.
+        auto projected = at1::native_ui::Canvas{62, 30, 3, 3, std::vector<std::uint32_t>(9 * 16, 0x00123456), 4};
+        projected.rgba.back() = 0x0177bb11;
+        hw::next_scene = {5, 6, 7, 8, 640, 448, true,62,30,0.75f};
+        events.clear();
+        check(draw_native_ui(state, projected));
+        check(events == written_events);
+        const auto &dense = g_param_records.back();
+        check(dense[13] == 0 && dense[14] == 9 && dense[21] == 7 && dense[22] == 8);
+        check(std::equal(projected.rgba.begin(), projected.rgba.end(), g_arena.data() + dense[6]));
+        hw::next_scene = {0,0,0,0,128,64,false,0,0};
         g_arena.clear(); g_commands.clear(); g_param_records.clear();
         for (unsigned scale : {1u, 2u, 3u, 4u, 5u, 6u}) for (unsigned density : {1u, 2u, 4u}) {
             g_scale = scale;
@@ -188,7 +200,7 @@ int main() {
             const auto record = 1 + density * density;
             check(p[13] == 1 && p[14] == 2 && p[12] == density && p[6] == words);
             check(g_arena.size() == words + 2 * record + 1);
-            check(g_arena[p[6]] == 4 && g_arena[p[6] + record] == 8);
+            check(g_arena[p[6]] == 4 && g_arena[p[6] + record] == 8 && g_arena[p[6] + 2 * record] == 0);
             check(g_commands.size() == commands + 1 && g_commands.back().x == (2 * scale * scale + 63) / 64);
             for (unsigned n = 0; n < 2; ++n) for (unsigned y = 0; y < density; ++y)
             for (unsigned x = 0; x < density; ++x) {
@@ -202,10 +214,17 @@ int main() {
         }
         // A transparent native page is accepted without invalidating caches
         // or flushing unrelated preceding draws.
-        c = {62, 30, 3, 3, std::vector<std::uint32_t>(9, 0x00ffffff)};
+        c = {62, 30, 3, 3, std::vector<std::uint32_t>(9 * 16, 0x00ffffff), 4};
         const auto words = g_arena.size(), commands = g_commands.size(), params = g_param_records.size();
-        events.clear(); check(draw_native_ui(state, c));
-        check(events.empty() && words == g_arena.size() && commands == g_commands.size() && params == g_param_records.size());
+        for (auto scene : {hw::SceneCanvas{}, hw::next_scene, hw::SceneCanvas{5,6,7,8,640,448}}) {
+            hw::next_scene = scene;
+            for (unsigned psm : {PSMCT24, PSMCT32}) {
+                auto transparent = state; transparent.ctx[0].frame |= std::uint64_t(psm) << 24;
+                events.clear(); check(draw_native_ui(transparent, c));
+                check(events.empty() && words == g_arena.size() && commands == g_commands.size() && params == g_param_records.size());
+            }
+        }
+        hw::next_scene = {0,0,0,0,128,64,false,0,0};
         // Native atlas commands always own their immutable glyph payload.
         c = native_ui_samples::glyph_grid(2,3);
         const auto glyph_old = g_arena.size();

@@ -1,6 +1,6 @@
 // CPU fake C API; draw recording alone is stubbed by test_gpu_present_ack.py.
 // Real present(), post job/worker/drain and async capture block are compiled.
-namespace fake { int display_calls = 0; bool window_layer_encoded=false,scene_promoted=false; }
+namespace fake { int display_calls = 0,drain_calls = 0; bool window_layer_encoded=false,scene_promoted=false; }
 #include "gpu_present_scopes.cpp"
 #include <stdexcept>
 
@@ -430,7 +430,29 @@ int main(int argc, char **argv) {
               "native progressive scene issued packed display or retained field history");
         fake::scene_promoted = false;
         ui::publish_display({1280,720,1280,720,10});
-        check(!ui::presented(900,9,77),"viewport change retained native proof");
+        check(!ui::presented(900,9,77), "viewport change retained native proof");
+        set_scheduled_presentation(true);
+        check(present(src,1060),"scheduled source wasn't retained");
+        post::drain();
+        auto drains = fake::drain_calls;
+        const auto scheduled = [&](bool repeat) {
+            const auto result = present_scheduled_picture(repeat,false);
+            check(result==(post::enabled() ? PictureAdmission::pending : PictureAdmission::completed),
+                  "scheduled picture did not reach the original present lane");
+        };
+        scheduled(false);
+        check(fake::drain_calls==drains+1,"scheduled source repeatedly recovered the same worker handoff");
+        post::drain();
+        fake::expect_ack(++expected,1060,true);
+        drains = fake::drain_calls;
+        const auto steady_field = g_field;
+        const auto steady_submits = fake::submissions;
+        scheduled(true);
+        check(fake::drain_calls==drains,"idle repeat relocked an already idle worker handoff");
+        post::drain();
+        check(g_field==steady_field && fake::submissions==steady_submits+1 && fake::events().size()==expected,
+              "idle repeat consumed source state or changed the number of GPU submissions");
+        set_scheduled_presentation(false);
         g_surface = nullptr;
         check(!present(src, 600), "no-surface must preserve handled=false");
         check(fake::events().size() == expected, "unhandled source stole fallback ACK ownership");

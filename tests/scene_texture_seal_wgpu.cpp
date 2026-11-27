@@ -86,6 +86,11 @@ void seal_expect(const hw::SceneTexture &image,unsigned expected) {
     for (unsigned y=0;y<image.height;++y) for (unsigned x=0;x<image.width;++x)
         need((actual[y*stride+x]&0xffffffu)==expected,"immutable source pixels changed");
 }
+}
+}
+#include "native_draw_join_wgpu.inc"
+namespace ps2::gs::gpu {
+namespace {
 void chunked_scene_order() {
     constexpr unsigned draws=583;
     const auto run=[&](bool split) {
@@ -369,6 +374,7 @@ int seal_run() {
              <<warm_allocations<<" color allocations; queued sources, refused destination, allocation refusal and ordered CT24 import\n";
     chunked_scene_order();
     cached_texture_uses_no_import_budget();
+    native_draw_join_order();
     return 0;
 }
 }

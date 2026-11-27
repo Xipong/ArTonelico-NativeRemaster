@@ -76,8 +76,10 @@ void fixture_bridge_plane_order(bool custom_chart=false) {
         throw std::runtime_error("native decoder init failed");
     auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
     unsigned admitted_imports=0;
-    const auto before_import=[&](std::uint64_t) {
+    std::uint64_t charged_dispatches=0;
+    const auto before_import=[&](std::uint64_t cost) {
         ++admitted_imports;
+        charged_dispatches+=cost;
         const auto done=wgpuCommandEncoderFinish(encoder,nullptr);
         wgpuQueueSubmit(g_queue,1,&done);
         wgpuCommandBufferRelease(done);wgpuCommandEncoderRelease(encoder);
@@ -89,7 +91,7 @@ void fixture_bridge_plane_order(bool custom_chart=false) {
         fmt_words(psm,base,1,setup.data()+25);
         return decoder.decode(encoder,setup.data(),epoch,bridge.sources(),before_import);
     };
-    const auto aliases_begin=compute_passes;
+    const auto aliases_begin=compute_passes, aliases_dispatch=dispatches;
     const auto color=decode(bp,PSMCT32), depth=decode(zbp,PSMZ32);
     if (admitted_imports != 2 || decode(bp,PSMCT32) != color || decode(zbp,PSMZ32) != depth ||
         admitted_imports != 2)
@@ -108,7 +110,7 @@ void fixture_bridge_plane_order(bool custom_chart=false) {
     indexed_setup[12]=palette_source;indexed_setup[13]=1;indexed_setup[14]=PSMT8H;
     indexed_setup[41]=128u;indexed_setup[44]=bp;
     fmt_words(PSMT8H,palette_source,1,indexed_setup.data()+25);
-    const auto palette_begin=compute_passes;
+    const auto palette_begin=compute_passes, palette_dispatch=dispatches;
     const auto indexed=decoder.decode(encoder,indexed_setup.data(),hw::texture_import::epoch+1,bridge.sources());
     if(compute_passes-palette_begin!=1)
         throw std::runtime_error("texture and unlatched alias palette should run in one ordered compute pass");
@@ -134,6 +136,10 @@ void fixture_bridge_plane_order(bool custom_chart=false) {
     check(next->pixels,0,new_rgba,"after split, replacement encoder lost later CT32 owner");
     check(depth->pixels,0,exact_z,"texture alias lost exact Z32 bits");
     check(indexed->pixels,0,new_rgba,"unlatched palette missed the newest native color owner");
+    // CT32/Z32 are already in their final representation after ordered
+    // overlays: one packed read plus three overlay dispatches per miss.
+    if(charged_dispatches!=12 || palette_dispatch-aliases_dispatch!=charged_dispatches)
+        throw std::runtime_error("full-word aliases dispatch a redundant identity conversion");
     for(unsigned i=0;i<g_scale*g_scale;++i) {
         check(g_vram,(bp*256u)*g_scale*g_scale+i*4u,new_rgba,"older CT24 dirt overwrote newer CT32 RGB");
         check(g_vram,(zbp*256u+tables[2048])*g_scale*g_scale+i*4u,exact_z,"packed Z32 lost exact bits");
@@ -231,6 +237,24 @@ void fixture_partial_alias_import() {
     fmt_words(PSMCT32,bp,1,setup.data()+25);
     const auto decoded=decoder.decode(enc,setup.data(),hw::texture_import::epoch,bridge.sources());
     submit(enc);
+
+    // Start with a clean native view so the next exclusion stays inline
+    // rather than merging into the previous test's dense page.
+    bridge.forget_sources();
+    l.fpsm=PSMCT32;l.partial=false;
+    bridge.record(l,b.first,b.second,z.first,z.second,false);
+    Coverage nibble;
+    nibble.range(bp*256u,bp*256u+8192u,36);
+    const auto word=address32(bp,1,1,0);
+    const std::array<std::uint32_t,4> patched{0xb3001234u,0,0,0};
+    wgpuQueueWriteBuffer(g_queue,g_vram,word*g_scale*g_scale,patched.data(),g_scale*g_scale*4u);
+    bridge.source_write(nibble);
+    const auto sources=bridge.sources();
+    if(sources.size()!=1 || !sources[0].excluded || sources[0].excluded->bytes()!=2048u)
+        throw std::runtime_error("texture overlay did not receive a compact exclusion page");
+    enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    const auto masked=decoder.decode(enc,setup.data(),hw::texture_import::epoch,sources);
+    submit(enc);
     for(const auto &tex:{a,b,refreshed,z,before_z}) {wgpuTextureViewRelease(tex.second);wgpuTextureRelease(tex.first);}
     for(unsigned x=0;x<2;++x) {
         std::uint32_t got{};
@@ -239,6 +263,9 @@ void fixture_partial_alias_import() {
             std::fprintf(stderr,"CT32 texel %u: got %#010x, expected %#010x\n",x,got,want);
             throw std::runtime_error("partial import republished stale alias bits");
         }
+        const auto want_masked=(later[x]&~0x0f000000u)|((x ? patched[0] : updated)&0x0f000000u);
+        if(!read_back(masked->pixels,4,&got,x*4u) || got!=want_masked)
+            throw std::runtime_error("uniform exclusion replaced the wrong native texture lanes");
     }
 }
 
@@ -249,38 +276,47 @@ void fixture_sparse_import() {
     constexpr unsigned w=512,h=271,pixels=w*h;
     Layout layout{490*32+7,10,PSMCT32,490*32+7,PSMZ24,640,448,w,h,g_scale,
                   hw::scene_x_projection(.625f),true,true};
-    Coverage coverage;
+    Coverage coverage, dense_reference;
     const unsigned page=(490+4+7*10)&511u;
-    coverage.range(page*8192u,(page+1)*8192u,36); // low nibble of the high byte
-    coverage.range(page*8192u+16,page*8192u+48,1); // distinct RGB lanes
+    coverage.range(page*8192u,(page+1)*8192u,1); // RGB and Z24 without the high byte
+    coverage.range((page+1)*8192u+16,(page+1)*8192u+48,36); // dense-page fallback
+    for(unsigned word=0;word<2048;++word) dense_reference.mark(page*2048u+word,0x00ffffffu);
+    for(unsigned word=4;word<12;++word) dense_reference.mark((page+1)*2048u+word,0x0f000000u);
+    if(coverage.bytes()!=2048u+8192u || dense_reference.bytes()!=2048u+2*8192u)
+        throw std::runtime_error("uniform physical page was expanded into per-word coverage");
     const auto region=coverage.import_rect(layout);
     if(!region.x || !region.y || !region.width || !region.height ||
        region.width*region.height>=pixels/8) throw std::runtime_error("sparse import not bounded");
 
     Bridge bridge;
     if(!bridge.initialize(g_device)) throw std::runtime_error("bridge init failed");
-    std::array<WGPUTexture,6> textures{};
-    std::array<WGPUTextureView,6> views{};
+    std::array<WGPUTexture,8> textures{};
+    std::array<WGPUTextureView,8> views{};
     std::vector<std::uint32_t> initial(pixels,0x793bb480);
     for(unsigned i=0;i<textures.size();++i) {
         auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;
         td.dimension=WGPUTextureDimension_2D;td.size={w,h,1};td.mipLevelCount=td.sampleCount=1;
-        td.format=i%2 ? WGPUTextureFormat_R32Uint : WGPUTextureFormat_RGBA8Unorm;
-        td.usage=WGPUTextureUsage_StorageBinding|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopySrc|WGPUTextureUsage_CopyDst;
+        td.format=i>=6 ? WGPUTextureFormat_Depth32Float : i%2 ? WGPUTextureFormat_R32Uint : WGPUTextureFormat_RGBA8Unorm;
+        td.usage=i>=6 ? (WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc) :
+            (WGPUTextureUsage_StorageBinding|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopySrc|WGPUTextureUsage_CopyDst);
         textures[i]=wgpuDeviceCreateTexture(g_device,&td);views[i]=wgpuTextureCreateView(textures[i],nullptr);
+        if(i>=6) continue;
         auto dst=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;dst.texture=textures[i];
         auto bytes=WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;bytes.bytesPerRow=w*4;bytes.rowsPerImage=h;
         wgpuQueueWriteTexture(g_queue,&dst,initial.data(),pixels*4, &bytes,&td.size);
     }
     auto bd=WGPU_BUFFER_DESCRIPTOR_INIT;
     bd.size=pixels*4;bd.usage=WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc;
-    std::array<WGPUBuffer,4> results{};
+    std::array<WGPUBuffer,6> results{};
     auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
     bridge.import_surface(enc,g_queue,g_vram,g_tables,layout,views[0],views[1],views[4],views[5],&coverage,region);
-    bridge.import_surface(enc,g_queue,g_vram,g_tables,layout,views[2],views[3],views[4],views[5],&coverage,{0,0,w,h});
+    bridge.import_surface(enc,g_queue,g_vram,g_tables,layout,views[2],views[3],views[4],views[5],&dense_reference,{0,0,w,h});
+    bridge.import_float_depth(enc,g_queue,g_tables,layout,views[1],views[6],&coverage,region);
+    bridge.import_float_depth(enc,g_queue,g_tables,layout,views[3],views[7],&dense_reference,{0,0,w,h});
     for(unsigned i=0;i<results.size();++i) {
         results[i]=wgpuDeviceCreateBuffer(g_device,&bd);
-        auto src=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=textures[i];
+        auto src=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=textures[i<4 ? i : i+2];
+        if(i>=4) src.aspect=WGPUTextureAspect_DepthOnly;
         auto dst=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=results[i];dst.layout.bytesPerRow=w*4;
         const WGPUExtent3D extent{w,h,1};
         wgpuCommandEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
@@ -288,9 +324,11 @@ void fixture_sparse_import() {
     auto cmd=wgpuCommandEncoderFinish(enc,nullptr);
     wgpuQueueSubmit(g_queue,1,&cmd);wgpuCommandBufferRelease(cmd);wgpuCommandEncoderRelease(enc);
     std::vector<std::uint32_t> bounded(pixels),full(pixels);
-    for(unsigned plane=0;plane<2;++plane) {
-        if(!read_back(results[plane],pixels*4,bounded.data()) || !read_back(results[plane+2],pixels*4,full.data()) ||
-           bounded!=full || full==initial) throw std::runtime_error("bounded import lost or skipped native samples");
+    for(unsigned plane=0;plane<3;++plane) {
+        const unsigned offset=plane==2 ? 4 : plane;
+        if(!read_back(results[offset],pixels*4,bounded.data()) || !read_back(results[offset+(plane==2 ? 1 : 2)],pixels*4,full.data()) ||
+           bounded!=full || (plane==2 ? std::none_of(full.begin(),full.end(),[](auto bits){return bits!=0;}) : full==initial))
+            throw std::runtime_error("bounded import lost or skipped native samples");
     }
     for(auto result:results) wgpuBufferRelease(result);
     for(auto view:views) wgpuTextureViewRelease(view);
@@ -513,7 +551,27 @@ void fixture_mip_chain() {
     // 162, 45, 15, 6, 2, 1, 1 tiles, padded to the 18-column dispatch.
     if(dispatches-start!=1 || workgroups-tiles!=234u)
         throw std::runtime_error("packed mip levels or direct palette overdispatched");
+    const auto alias_start=dispatches, alias_tiles=workgroups;
     auto alias=decoder.decode(enc,setup.data(),1,std::span(&plane,1));
+    if(dispatches-alias_start!=5 || workgroups-alias_tiles!=3*234u+8u)
+        throw std::runtime_error("direct palette overlay dispatched unused workgroups");
+
+    // Move the alias to the palette itself; every 8x8 workgroup must now
+    // replace distinct entries in this real CSM1-swizzled table.
+    constexpr unsigned changed=0x31de3771u;
+    std::array<unsigned,256> native_palette{};
+    for(unsigned i=0;i<native_palette.size();++i) {
+        const auto entry=(i&~0x18u)|((i&8u)<<1)|((i&16u)>>1);
+        native_palette[entry]=color(i)^changed;
+    }
+    td.size={16,16,1};td.format=WGPUTextureFormat_RGBA8Unorm;
+    const auto palette_texture=wgpuDeviceCreateTexture(g_device,&td);
+    dst.texture=palette_texture;bytes.bytesPerRow=16*4;bytes.rowsPerImage=16;
+    wgpuQueueWriteTexture(g_queue,&dst,native_palette.data(),sizeof(native_palette),&bytes,&td.size);
+    auto palette_plane=plane;
+    palette_plane.layout={palette_base,1,PSMCT32,0,PSMZ32,16,16,16,16,g_scale,0,true,false};
+    palette_plane.color_view=wgpuTextureCreateView(palette_texture,nullptr);palette_plane.revision=2;
+    auto remapped=decoder.decode(enc,setup.data(),1,std::span(&palette_plane,1));
     auto cmd=wgpuCommandEncoderFinish(enc,nullptr);wgpuQueueSubmit(g_queue,1,&cmd);
     wgpuCommandBufferRelease(cmd);wgpuCommandEncoderRelease(enc);
     std::vector<std::uint32_t> actual(expected.size());
@@ -521,7 +579,12 @@ void fixture_mip_chain() {
         if(!read_back(texture->pixels,actual.size()*4,actual.data()) || actual!=expected)
             throw std::runtime_error("decoded mip pixels differ from CPU address/palette reference");
     };
-    check(plain);expected[overlay_pixel]=color(replacement>>24);check(alias);
+    check(plain);
+    for(auto &texel:expected) texel^=changed;
+    check(remapped);
+    for(auto &texel:expected) texel^=changed;
+    expected[overlay_pixel]=color(replacement>>24);check(alias);
+    wgpuTextureViewRelease(palette_plane.color_view);wgpuTextureRelease(palette_texture);
     wgpuTextureViewRelease(plane.color_view);wgpuTextureViewRelease(plane.depth_view);
     wgpuTextureRelease(color_texture);wgpuTextureRelease(depth_texture);
 }

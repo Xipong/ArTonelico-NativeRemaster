@@ -62,15 +62,17 @@ void verify(const Coverage &coverage, std::span<const std::uint32_t> expected) {
     for (unsigned page = 0; page < kPages; ++page) {
         const auto want = expected.subspan(page * kWordsPerPage, kWordsPerPage);
         const bool present = std::any_of(want.begin(), want.end(), [](auto bits) { return bits != 0; });
-        const auto offset = words[page];
+        const auto entry = words[page];
         assert(coverage.page(page) == present);
-        assert((offset != 0xffffffffu) == present);
+        assert((entry != 0u) == present);
         if (!present) continue;
-        assert(offset >= kPages && std::size_t(offset) + kWordsPerPage <= words.size());
+        const auto uniform = entry >= 0x00800000u;
+        assert(uniform || (entry >= kPages && std::size_t(entry) + kWordsPerPage <= words.size()));
         for (unsigned word = 0; word < kWordsPerPage; ++word) {
-            if (words[offset + word] == want[word]) continue;
+            const auto got = uniform ? entry : words[entry + word];
+            if (got == want[word]) continue;
             std::fprintf(stderr, "coverage page %u word %u: got %08x, expected %08x\n",
-                         page, word, words[offset + word], want[word]);
+                         page, word, got, want[word]);
             std::abort();
         }
     }
@@ -126,7 +128,37 @@ void complete_pages(std::span<const std::uint32_t> tables) {
         if(!fragmented.partial_words()) assert(bits==~0u);
         verify(contiguous,expected);
         verify(fragmented,expected);
+        // Across the wrap, the middle physical page is uniform; the two
+        // edge pages still need exact per-word masks.
+        assert(contiguous.bytes()==(kPages+2*kWordsPerPage)*4u);
     }
+}
+void compact_merges() {
+    constexpr auto page_bytes = kWordsPerPage * 4u;
+    std::vector<std::uint32_t> expected(kPages * kWordsPerPage, kRgb);
+    Coverage rgb, alpha, accumulated;
+    rgb.range(0, kPages * page_bytes, gs::PSMCT24);
+    assert(rgb.bytes()==kPages*4u && rgb.partial_words());
+    verify(rgb,expected);
+
+    alpha.range(0, page_bytes, gs::PSMT8H);
+    accumulated.merge(rgb, rgb.pages());
+    accumulated.merge(alpha, alpha.pages());
+    std::fill_n(expected.begin(), kWordsPerPage, ~0u);
+    assert(accumulated.bytes()==kPages*4u);
+    verify(accumulated, expected);
+
+    // Promote an inline page only for new bits; preserve all previous RGB
+    // coverage, even after the old compact buffer was already sealed.
+    accumulated.mark(12, kAlpha);
+    assert(accumulated.bytes()==kPages*4u);
+    accumulated.mark(kWordsPerPage+12, 0x01000000u);
+    expected[kWordsPerPage+12]|=0x01000000u;
+    assert(accumulated.bytes()==(kPages+kWordsPerPage)*4u);
+    verify(accumulated, expected);
+    accumulated.range(page_bytes, 2*page_bytes, gs::PSMT8H);
+    std::fill_n(expected.begin()+kWordsPerPage, kWordsPerPage, ~0u);
+    verify(accumulated, expected);
 }
 }  // namespace
 
@@ -141,6 +173,7 @@ int main(int argc, char **argv) {
     if (scenario == "tiled-banks") tiled_banks(coverage, tables, expected);
     else if (scenario == "sparse-partial") sparse_partial(coverage, tables, expected);
     else if (scenario == "complete-pages") { complete_pages(tables);return 0; }
+    else if (scenario == "compact-merges") { compact_merges();return 0; }
     else return 2;
     verify(coverage, expected);
 }
