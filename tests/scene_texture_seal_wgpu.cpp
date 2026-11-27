@@ -7,6 +7,8 @@ namespace {
 bool count_seal_work{}, fail_color_allocation{}, fail_fork_validation{};
 unsigned seal_buffer_copies{}, seal_texture_copies{}, seal_color_allocations{};
 std::uint64_t seal_buffer_bytes{}, seal_texture_copy_bytes{};
+std::array<unsigned,2> seal_copy_planes{}; // RGBA8, exact R32Uint Z
+std::array<std::uint64_t,2> seal_copy_plane_bytes{};
 }
 extern "C" void __real_wgpuCommandEncoderCopyTextureToBuffer(WGPUCommandEncoder,const WGPUTexelCopyTextureInfo *,const WGPUTexelCopyBufferInfo *,const WGPUExtent3D *);
 extern "C" void __wrap_wgpuCommandEncoderCopyTextureToBuffer(WGPUCommandEncoder e,const WGPUTexelCopyTextureInfo *a,const WGPUTexelCopyBufferInfo *b,const WGPUExtent3D *n) {
@@ -17,7 +19,14 @@ extern "C" void __real_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder
 extern "C" void __wrap_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder e,const WGPUTexelCopyTextureInfo *a,const WGPUTexelCopyTextureInfo *b,const WGPUExtent3D *n) {
     if (count_seal_work) {
         ++seal_texture_copies;
-        seal_texture_copy_bytes+=std::uint64_t(n->width)*n->height*4;
+        const auto bytes=std::uint64_t(n->width)*n->height*4;
+        seal_texture_copy_bytes+=bytes;
+        const auto format=wgpuTextureGetFormat(a->texture);
+        if (format==WGPUTextureFormat_RGBA8Unorm || format==WGPUTextureFormat_R32Uint) {
+            const auto plane=unsigned(format==WGPUTextureFormat_R32Uint);
+            ++seal_copy_planes[plane];
+            seal_copy_plane_bytes[plane]+=bytes;
+        }
     }
     __real_wgpuCommandEncoderCopyTextureToTexture(e,a,b,n);
 }
@@ -93,6 +102,7 @@ void seal_expect(const hw::SceneTexture &image,unsigned expected) {
 }
 #include "native_draw_join_wgpu.inc"
 #include "native_backdrop_wgpu.inc"
+#include "native_z_snapshot_planes_wgpu.inc"
 namespace ps2::gs::gpu {
 namespace {
 void chunked_scene_order() {
@@ -380,6 +390,7 @@ int seal_run() {
     cached_texture_uses_no_import_budget();
     native_draw_join_order();
     native_backdrop_no_copies();
+    native_z_only_snapshot_order();
     return 0;
 }
 }
