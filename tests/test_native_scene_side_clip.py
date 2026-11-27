@@ -211,7 +211,10 @@ def test_wide_refusal_audit_keeps_ingress_and_target_distinct(tmp_path):
     ingress = batch[batch.index('    bool same = SC.valid'):batch.index('    Rect view, bounds;')]
     owner = batch[batch.index('    if (b.wide_only && (!SC.widescreen || !same || !SC.gen))'):
                   batch.index('    Look fringe_look;')]
-    ingress += owner
+    refusal = batch[batch.index('    const auto refuse = '):batch.index('    const auto setup = ')]
+    # For the audit-only fixture use the same reporting/refusal branch,
+    # not the live ownership state machine exercised by other tests.
+    ingress += owner + '\n    const auto refuse = [&](const char *reason) { audit_wide(WideRefusal::scene,reason); scene_refuse(reason); };\n'
     reporter = hw[hw.index('void scene_audit_wide_refusal('):
                   hw.index('static std::array<std::uint32_t,5> fringe_target_of(')]
     source = tmp_path / 'wide-audit.cpp'
@@ -292,12 +295,14 @@ int main() { ps2::gs::gpu::hw::witness(); }
 def test_native_attachment_nonwriters_are_classified_before_material(tmp_path):
     """Compile the real admission functions without WGPU or retail data."""
     hw = (RT / 'src/gs/gpu/hwdraw.cpp').read_text()
-    start = hw.index('static bool scene_no_attachment_write(')
+    start = hw.index('struct SceneWrites {')
     end = hw.index('\nvoid scene_batch(', start)
     code = r'''
 #include <cassert>
 #include <cstdint>
 #include <array>
+#include <bit>
+#include <cmath>
 constexpr unsigned kPrimWords=28,kSetupWords=40;
 struct SceneBatch {
     const std::uint32_t *prims;
@@ -318,6 +323,8 @@ int main() {
         const auto color_mask=fmt || alpha==3 ? 0xffffffu : ~0u;
         const bool color_changes=rgb_or_fb && (mask&color_mask)!=color_mask;
         const bool z_changes=alpha==2 && z==zte;
+        const auto access=scene_attachment_writes(s.data());
+        assert(access.color==color_changes && access.depth==z_changes);
         assert(scene_no_attachment_write(s.data())==(!color_changes&&!z_changes));
         s[0]=z;s[7]=0x200u; // ordinary alpha pass
         const auto full=fmt?0xffffffu:~0u;
@@ -333,11 +340,27 @@ int main() {
     shapes[28]=1;setups[3]=setups[43]=1;
     setups[4]=setups[44]=0xffffffu;
     SceneBatch batch{shapes.data(),2,setups.data(),2};
-    assert(!scene_batch_has_writer(batch));
+    assert(!scene_batch_writes(batch).any());
     setups[40]=zte;setups[47]=0x200; // real Z writer
-    assert(scene_batch_has_writer(batch));
-    setups[40]=zte|zmsk;assert(!scene_batch_has_writer(batch));
-    shapes[28]=2;assert(scene_batch_has_writer(batch)); // malformed setup is not certified no-op
+    assert(!scene_batch_writes(batch).color && scene_batch_writes(batch).depth);
+    setups[40]=zte|zmsk;assert(!scene_batch_writes(batch).any());
+    shapes[28]=2;assert(scene_batch_writes(batch).any()); // malformed setup is not certified no-op
+    shapes={};s={};s[0]=zte;s[3]=1;s[4]=0xffffffu;s[6]=0x3a;
+    s[7]=0x100u;s[10]=639u<<16;s[11]=447u<<16;s[23]=65535u;
+    shapes[1]=1;shapes[6]=std::bit_cast<unsigned>(640.f);
+    shapes[7]=std::bit_cast<unsigned>(448.f);
+    const auto seed=[&]{return scene_full_depth_seed(shapes.data(),s.data(),640,448);};
+    assert(seed());
+    for(unsigned forbidden:{2u,4u,8u,32u,64u,128u,1024u}) {
+        s[0]=zte|forbidden;assert(!seed());
+    }
+    s[0]=zte;
+    s[7]=0x200u;assert(!seed());s[7]=0x100u;
+    s[7]|=2u<<28;assert(!seed());s[7]=0x100u;
+    s[6]=0x30;assert(!seed());s[6]=0x3a;
+    s[11]=446u<<16;assert(!seed());s[11]=447u<<16;
+    shapes[24]=65536;assert(!seed());shapes[24]=0;
+    shapes[6]=std::bit_cast<unsigned>(639.f);assert(!seed());
 }
 '''
     source=tmp_path/'attachment-writes.cpp'
@@ -348,7 +371,7 @@ int main() {
                     '-fno-sanitize-recover=all',str(source),'-o',str(binary)],check=True,timeout=45)
     subprocess.run([str(binary)],check=True,timeout=5)
     body=hw[hw.index('void scene_batch('):hw.index('ScenePicture scene_picture(')]
-    assert body.index('!scene_batch_has_writer(b)') < body.index('bool same = SC.valid')
+    assert body.index('!effects.any()') < body.index('bool same = SC.valid')
     assert body.index('ordinary && scene_no_attachment_write(s)') < body.index('Look l = classify(s, decodable_of(s))')
 
 

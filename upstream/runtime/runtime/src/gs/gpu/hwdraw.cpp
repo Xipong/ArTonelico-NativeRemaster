@@ -2541,8 +2541,12 @@ void scene_writer(std::uint64_t lo, std::uint64_t hi, std::uint32_t psm, const s
         scene_portrait_forget_retained(*scene);
         if (!mirror(scene->gen.get(), scene->fbp, scene->fbw, scene->fpsm)) scene->invalidate();
     }
-    if (SC.valid && ((writes & SC.depth_pages).any() ||
-        (colour_conflict(SC.fpsm,SC.color_pages) && !mirror(SC.gen.get(), SC.fbp, SC.fbw, SC.fpsm)))) {
+    if (SC.valid && (writes & SC.depth_pages).any()) {
+        SC.depth=false;
+        if (LV.fringe_lifetime!=UINT64_MAX) ++LV.fringe_lifetime;
+    }
+    if (SC.valid && colour_conflict(SC.fpsm,SC.color_pages) &&
+        !mirror(SC.gen.get(), SC.fbp, SC.fbw, SC.fpsm)) {
         SC.culprit[0] = static_cast<std::uint32_t>(lo);
         SC.culprit[1] = static_cast<std::uint32_t>(hi);
         SC.culprit[2] = psm;
@@ -2617,7 +2621,7 @@ static std::array<std::uint32_t,5> fringe_target_of(const std::uint32_t *s) {
 FringePosition scene_fringe_position(const FringeMaterial &material, const std::uint32_t *prefix_setup) {
     using namespace live;
     if (!material.ready || !material.owner || !material.revision || !SC.on || !SC.gen || !SC.widescreen ||
-        (!SC.valid && !prefix_setup) || !SC.gen->color || !SC.gen->depth || !SC.gen->color_view || !SC.gen->depth_view ||
+        (SC.valid && !SC.depth) || (!SC.valid && !prefix_setup) || !SC.gen->color || !SC.gen->depth || !SC.gen->color_view || !SC.gen->depth_view ||
         LV.fringe_lifetime == UINT64_MAX || LV.fringe_prepared || LV.cursor || SC.selection ||
         (!LV.ops.empty() && LV.ops.back().after > LV.at)) return {};
     if (!writable_scene(SC.gen.get(),!SC.valid)) return {};
@@ -2931,35 +2935,45 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
 // Tests that reject every fragment, or mask both attachments, do not
 // require a native material. The canonical owner still processes registers,
 // texture residency, CLUT and command order as usual.
-static bool scene_no_attachment_write(const std::uint32_t *s) noexcept {
+struct SceneWrites {
+    bool color{},depth{};
+    bool any() const noexcept { return color||depth; }
+};
+static SceneWrites scene_attachment_writes(const std::uint32_t *s) noexcept {
     const auto flags=s[0], modes=s[7];
-    if (s[3] > 1) return false; // only the proven CT32/CT24 contract
-    if ((flags & 128u) && s[3] == 1) return true; // CT24 DATE
-    if ((flags & 512u) && !(modes & (3u << 8))) return true; // ZTST NEVER
+    if (s[3] > 1) return {true,(flags&(512u|32u))==512u}; // unproved color format
+    if ((flags & 128u) && s[3] == 1) return {}; // CT24 DATE
+    if ((flags & 512u) && !(modes & (3u << 8))) return {}; // ZTST NEVER
     bool color=true;
     bool depth=(flags & (512u | 32u)) == 512u;
     std::uint32_t mask=s[3] ? 0xffffffu : ~0u;
     if ((flags & 64u) && !(modes & 7u)) { // ATST NEVER
         switch ((modes >> 4) & 3u) {
-        case 0: return true; // KEEP
+        case 0: return {}; // KEEP
         case 1: depth=false; break; // FB_ONLY
         case 2: color=false; break; // ZB_ONLY
         case 3: depth=false; mask=0xffffffu; break; // RGB_ONLY, alpha preserved
         }
     }
-    return !depth && (!color || (s[4] & mask)==mask);
+    return {color&&(s[4]&mask)!=mask,depth};
+}
+static bool scene_no_attachment_write(const std::uint32_t *s) noexcept {
+    return !scene_attachment_writes(s).any();
 }
 
-// Return before target selection or material planning if the whole ordinary
-// batch is provably a non-writer. A no-op on bank A must not invalidate an
-// already prepared A merely because the working bank is B.
-static bool scene_batch_has_writer(const SceneBatch &b) noexcept {
-    for (std::uint32_t i=0;i<b.prim_count;++i) {
+// Classify the actual source roster, not the broad physical address range
+// of a target that might be masked. Special typed owners use their separate
+// proof and are not elided by this ordinary-raster rule.
+static SceneWrites scene_batch_writes(const SceneBatch &b) noexcept {
+    SceneWrites result;
+    for (std::uint32_t i=0;i<b.prim_count && !(result.color&&result.depth);++i) {
         const auto *r=b.prims+i*kPrimWords;
-        if (r[0]>=b.setup_count || !scene_no_attachment_write(b.setups+r[0]*kSetupWords))
-            return true;
+        if (r[0]>=b.setup_count) return {true,true};
+        const auto access=scene_attachment_writes(b.setups+r[0]*kSetupWords);
+        result.color|=access.color;
+        result.depth|=access.depth;
     }
-    return false;
+    return result;
 }
 
 static bool scene_batch_uses_depth(const SceneBatch &b) noexcept {
@@ -2973,6 +2987,22 @@ static bool scene_batch_uses_depth(const SceneBatch &b) noexcept {
     return false;
 }
 
+static bool scene_full_depth_seed(const std::uint32_t *r,const std::uint32_t *s,
+                                  unsigned width,unsigned height) noexcept {
+    // Every native sample must be overwritten independent of prior Z,
+    // texture contents, alpha tests, destination alpha or color blending.
+    if (!width || !height || s[3]>1 || (r[1]&255u)!=1 ||
+        (s[6]!=0x31 && s[6]!=0x32 && s[6]!=0x3a) ||
+        (s[0]&(2u|4u|8u|32u|64u|128u|512u|1024u))!=512u ||
+        ((s[7]>>8)&3u)!=1u || (s[7]&(2u<<28)) ||
+        (s[10]&65535u) || (s[11]&65535u) ||
+        (s[10]>>16)<width-1 || (s[11]>>16)<height-1 || r[24]>s[23]) return false;
+    const auto x=std::bit_cast<float>(r[4]),y=std::bit_cast<float>(r[5]);
+    const auto w=std::bit_cast<float>(r[6]),h=std::bit_cast<float>(r[7]);
+    return std::isfinite(x)&&std::isfinite(y)&&std::isfinite(w)&&std::isfinite(h) &&
+        x<=0 && y<=0 && x+w>=width && y+h>=height;
+}
+
 void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                  std::span<const std::uint32_t> arena) {
     using namespace live;
@@ -2981,7 +3011,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     if (!SC.width || !SC.height || !SC.logical_w || !SC.logical_h || !b.prim_count) return;
     const bool ordinary = !b.fringe && b.portraits.empty() && b.party.empty() &&
         b.title_layer == TitleLayer::none;
-    if (ordinary && !scene_batch_has_writer(b)) {
+    const auto effects=ordinary ? scene_batch_writes(b) : SceneWrites{true,b.zwrite};
+    if (!effects.any()) {
         SC.feedback_apron = {}; // conservative boundary for optional neighbor pairing
         return;
     }
@@ -2992,13 +3023,20 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         if (b.wide_only && b.audit_wide)
             scene_audit_wide_refusal(stage,reason,b.frame,LV.at,{b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm});
     };
-    const auto refuse = [&](const char *reason) {
-        audit_wide(WideRefusal::scene,reason);
-        scene_refuse(reason);
-    };
     Rect view, bounds;
     view.add(0, 0, SC.logical_w - 1, SC.logical_h - 1);
     bounds.add(b.minx, b.miny, b.maxx, b.maxy);
+    const auto refuse = [&](const char *reason) {
+        audit_wide(WideRefusal::scene,reason);
+        // Missing Z cannot change already completed RGB. Never publish a
+        // new depth proof after this refusal; the next reader must reseed.
+        if (same && SC.valid && !effects.color &&
+            !(scene_pages(b.zbp,b.fbw,b.zpsm,view)&SC.color_pages).any()) {
+            SC.depth=false;
+            SC.feedback_apron={};
+            if (LV.fringe_lifetime!=UINT64_MAX) ++LV.fringe_lifetime;
+        } else scene_refuse(reason);
+    };
     const auto setup = [&](const std::uint32_t *r) { return b.setups + r[0] * kSetupWords; };
     const auto physical_scissor = [&](const std::uint32_t *s,std::uint32_t (&sc)[4]) {
         const auto axis = [&](std::uint32_t a, std::uint32_t n, std::uint32_t target, std::uint32_t *xy, std::uint32_t *wh) {
@@ -3047,20 +3085,32 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         }
     }
     const auto retained_banks=retained_scenes();
+    const bool depth_seed=ordinary && !b.wide_only && visible && table_fits && !mipmapped &&
+        b.prims[0]<b.setup_count && scene_full_depth_seed(b.prims,setup(b.prims),SC.logical_w,SC.logical_h);
     // Prefer a complete new seed when one is present. Otherwise continue
     // the exact bank that already owns the source, including wide-only work.
-    if (!same && visible && table_fits && !mipmapped && first==b.prim_count &&
-        scene_resume_retained({b.fbp,b.fbw,b.fpsm},b.zbp,b.zpsm,scene_batch_uses_depth(b))) {
-        same=true; first=0;
+    if (!same && visible && table_fits && !mipmapped && first==b.prim_count) {
+        const SceneColorTarget color{b.fbp,b.fbw,b.fpsm};
+        bool needs_depth=scene_batch_uses_depth(b);
+        if (needs_depth && depth_seed) {
+            const auto *bank=scene_retained_target(color,b.zbp,b.zpsm,false);
+            if (bank && same_depth_layout(*bank,b.fbw,b.zbp,b.zpsm)) needs_depth=false;
+        }
+        if (scene_resume_retained(color,b.zbp,b.zpsm,needs_depth)) {
+            same=true; first=0;
+        }
     }
     // A real wide-only writer which cannot resume its exact destination
     // must not leave that destination eligible as a complete picture.
     if (b.wide_only && SC.widescreen && visible && !same) {
         for (auto *bank:retained_banks)
             if (bank->owned() && SceneColorTarget{bank->fbp,bank->fbw,bank->fpsm}==SceneColorTarget{b.fbp,b.fbw,b.fpsm}) {
-                scene_portrait_forget_retained(*bank);
-                bank->invalidate();
+                if (effects.color) {
+                    scene_portrait_forget_retained(*bank);
+                    bank->invalidate();
+                } else bank->depth=false;
             }
+        if (effects.depth) invalidate_retained_depth(scene_pages(b.zbp,b.fbw,b.zpsm,view));
     }
     if (b.wide_only && (!SC.widescreen || !same || !SC.gen)) {
         audit_wide(WideRefusal::owner,!SC.widescreen ? "not widescreen" : !SC.valid || !SC.gen ? "target not open" : "color target mismatch");
@@ -3089,8 +3139,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     }
     Pg writes;
     if (!b.wide_only && ((SC.valid && !same) || SD.owned() || SD2.owned())) {
-        writes=scene_pages(b.fbp,b.fbw,b.fpsm,bounds);
-        if (b.zwrite) writes |= scene_pages(b.zbp,b.fbw,b.zpsm,bounds);
+        if (effects.color) writes=scene_pages(b.fbp,b.fbw,b.fpsm,bounds);
+        if (effects.depth) writes |= scene_pages(b.zbp,b.fbw,b.zpsm,bounds);
         for (auto *scene : retained_banks)
             if (scene->owned() && (writes & scene->color_pages).any()) scene->invalidate();
         if (SC.valid && !same) {
@@ -3113,15 +3163,20 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                 scene_portrait_discard(PortraitDiscard::Current);
                 SC.valid = false;
                 switched_bank = true;
-            } else if ((writes & (SC.color_pages | SC.depth_pages)).any()) {
+            } else if ((writes & SC.color_pages).any()) {
                 scene_refuse("aliased draw target");
+            } else if ((writes & SC.depth_pages).any()) {
+                // A disjoint canonical writer changed only working Z.
+                // Keep the color generation, but spend the old depth proof.
+                SC.depth=false;
+                if (LV.fringe_lifetime!=UINT64_MAX) ++LV.fringe_lifetime;
             }
         }
     }
     // A bank just retained by the switch also observes these physical
     // writes. Invalidate depth before admission; only a committed native
     // writer on the same lease can publish it again.
-    if (b.wide_only && b.zwrite) writes|=scene_pages(b.zbp,b.fbw,b.zpsm,view);
+    if (b.wide_only && effects.depth) writes|=scene_pages(b.zbp,b.fbw,b.zpsm,view);
     invalidate_retained_depth(writes);
     if (!visible) return;
     // An empty *native* scissor is not a proof against canonical aliases.
@@ -3157,6 +3212,16 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         SC.valid = opened = true;
     }
     if (mipmapped) { refuse("mipmaps"); return; }
+    // A real complete Z overwrite can re-establish the existing physical
+    // plane while preserving RGB. Never pretend a partial Z write is a seed.
+    if (same && !SC.depth && depth_seed && SC.gen && SC.gen->depth_owner &&
+        same_depth_layout(SC,b.fbw,b.zbp,b.zpsm)) {
+        const auto zpages=scene_pages(b.zbp,b.fbw,b.zpsm,view);
+        if (!(zpages&SC.color_pages).any()) {
+            SC.depth_pages=zpages;
+            SC.depth=true;
+        }
+    }
     if ((SC.color_pages & SC.depth_pages).any()) { refuse("color/depth alias"); return; }
     if (opened && SC.widescreen) {
         // Use the authoritative same-layout Z texture when opening another
@@ -3518,12 +3583,14 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             SC.triangles = SC.sprites = SC.canvases = SC.rgba8_draws = SC.ct16_effects = 0;
             rgba8_draws = ct16_effects = 0;
             SC.sprites += title_direct(r,s);
-        } else {
+        } else if (!ordinary || scene_attachment_writes(s).color) {
             SC.triangles += triangle;
             SC.sprites += !triangle;
         }
-        rgba8_draws += l.scene_rgba8;
-        ct16_effects += disjoint_effect && s[14] == 2u;
+        if (!ordinary || scene_attachment_writes(s).color) {
+            rgba8_draws += l.scene_rgba8;
+            ct16_effects += disjoint_effect && s[14] == 2u;
+        }
         if (dx && LV.vertices.size() - vertex_begin == shifted.x.size()) {
             // Require an interior sample in both variants. Moving into or
             // out of total culling is not a reversible edit of this roster.

@@ -311,6 +311,53 @@ void retained_bank_writes() {
     std::cout<<"Retained native banks: ordered A/B/A/B partial draws and shared depth with or without submit\n";
 }
 
+void depth_reseed_keeps_rgb() {
+    constexpr unsigned w=1280,h=720;
+    const auto target=apron_state(0);
+    constexpr unsigned zpage=0x2300u*256;
+    for(bool reseed:{false,true}) {
+        hw::scene_reset();hw::scene_extent(w,h,640,448,true);
+        apron_solid(target,0,0,640,448,0,bg_rgb,true);
+        apron_solid(target,16,16,32,32,1000,front_rgb);
+        flush_all();
+        const auto before=hw::scene_attachment();
+        need(before.generation,"depth reseed needs an initial full clear");
+        // Exercise the real invalidation boundary (actual packed upload
+        // order is tested separately). An unknown Z update cannot change RGB.
+        hw::scene_writer(zpage,zpage+8192,0x3a);
+        need(!hw::scene_attachment().generation,"old depth proof survived a foreign write");
+        if(reseed) {
+            auto masked=target;
+            masked.ctx[0].frame|=0xffffffull<<32;
+            apron_solid(masked,0,0,640,448,1500,tail_rgb,true);
+            flush_all();
+            need(hw::scene_attachment().generation==before.generation,"complete depth-only seed lost RGB owner");
+            apron_solid(target,64,64,32,32,1000,tail_rgb); // rejects
+            apron_solid(target,128,64,32,32,2000,tail_rgb); // passes
+            flush_all();
+        }
+        const auto attachment=hw::scene_attachment();
+        const auto pic=hw::scene_picture({0,10,1,0,0,640,448,0,false,false,43422,false,true,true},true,true);
+        need(pic.width==w && pic.height==h,"depth-only write dropped valid RGB");
+        const auto output=make_buffer(std::uint64_t(w)*h*4,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
+        hw::scene_position(static_cast<unsigned>(g_commands.size()));hw::scene_seal(output,w*4);submit();
+        std::vector<unsigned> color(w*h);
+        need(read_replay_buffer(output,color.size()*4,color.data()),"depth reseed color readback");
+        wgpuBufferRelease(output);
+        const auto at=[](unsigned x,unsigned y){return unsigned(y*h/448.f)*w+unsigned(160+1.5f*x);};
+        need((color[at(32,32)]&0xffffffu)==front_rgb,"depth-only seed changed previous RGB");
+        need((color[at(80,80)]&0xffffffu)==bg_rgb,"depth test read unowned or stale Z");
+        need((color[at(144,80)]&0xffffffu)==(reseed?tail_rgb:bg_rgb),"later color draw did not read reseeded depth");
+        if(reseed) {
+            ApronDepthProbe probe;
+            const auto depth=probe.read(attachment.depth,w,h);
+            need(depth[10]==std::bit_cast<unsigned>(1500.f/16777216.f) &&
+                 depth[w-11]==depth[10],"depth-only seed did not initialize both side apertures");
+        }
+    }
+    std::cout<<"Depth-only writes: keep RGB, revoke/reseed the exact Z plane\n";
+}
+
 void center_clip_regression() {
     constexpr unsigned w=1281,h=721,pitch=(w*4+255)&~255u,token=43402;
     const auto live=apron_state(0);
@@ -634,7 +681,7 @@ int field_regression(std::string_view test) {
     need(hw::scene_init(ctx),"production scene pipelines"); g_pc_scene=true;
     if (test=="depth-layers") { triangle_depth_layers(); projected_field_strips(); static_material_at_native_edge(); return 0; }
     if (test=="alpha-edge") { triangle_alpha_edge(); return 0; }
-    if (test=="center-clip") { center_clip_regression(); wide_clear_scanout(); retained_bank_writes(); return 0; }
+    if (test=="center-clip") { center_clip_regression(); wide_clear_scanout(); retained_bank_writes(); depth_reseed_keeps_rgb(); return 0; }
 #ifdef AT1_NATIVE_MODEL_SHADOW
     if (test=="authored-suffix") {
         need(hw::model_motion_enabled(),"authored-suffix requires model motion");
