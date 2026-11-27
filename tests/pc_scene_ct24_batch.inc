@@ -108,6 +108,26 @@ void sparse_partial(Coverage &coverage, std::span<const std::uint32_t> tables,
     upload(coverage, tables, kSecondBank, 63, 31, 3, 0, 3, gs::PSMT8H);
     expect_rect(expected, kSecondBank, 63, 31, 3, 1, kAlpha);
 }
+void complete_pages(std::span<const std::uint32_t> tables) {
+    constexpr unsigned bp=16373; // unaligned, near the 4 MiB wrap
+    for(unsigned psm:{0u,1u,2u,10u,19u,20u,27u,36u,44u,48u,49u,50u,58u}) {
+        const unsigned pw=(psm==19 || psm==20) ? 128 : 64;
+        const unsigned ph=psm==20 ? 128 : (psm==19 || (psm&15u)==2 || (psm&15u)==10) ? 64 : 32;
+        const unsigned bits=(psm==1 || psm==49) ? kRgb : psm==27 ? kAlpha :
+            psm==36 ? 0x0f000000u : psm==44 ? 0xf0000000u : ~0u;
+        std::vector<std::uint32_t> expected(gs::kMemorySize/4);
+        for(unsigned word=0;word<2*kWordsPerPage;++word)
+            expected[(bp*64+word)%expected.size()]=bits;
+        Coverage contiguous,fragmented;
+        upload(contiguous,tables,bp,0,0,2*pw,0,2*pw*ph,psm);
+        for(unsigned row=0;row<ph;++row)
+            upload(fragmented,tables,bp,0,0,2*pw,row*2*pw,2*pw,psm);
+        assert(contiguous.partial_words()==(bits!=~0u));
+        if(!fragmented.partial_words()) assert(bits==~0u);
+        verify(contiguous,expected);
+        verify(fragmented,expected);
+    }
+}
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -120,6 +140,7 @@ int main(int argc, char **argv) {
     const std::string_view scenario = argv[1];
     if (scenario == "tiled-banks") tiled_banks(coverage, tables, expected);
     else if (scenario == "sparse-partial") sparse_partial(coverage, tables, expected);
+    else if (scenario == "complete-pages") { complete_pages(tables);return 0; }
     else return 2;
     verify(coverage, expected);
 }

@@ -257,6 +257,7 @@ bool draw_authored_shadow(const ::at1::effect_author::Group &, std::uint64_t sou
 // target generation and canonical command position. The callback owns pass
 // compatibility; it must close any render pass before returning.
 inline constexpr std::size_t kSceneAuthoredLimit = 32;
+enum class SceneDepthAccess { read_only, may_write };
 using RecordSceneWork = void (*)(WGPUCommandEncoder, std::span<const void *const>) noexcept;
 struct SceneRGB24Kick {
     std::uint32_t command, rgba;
@@ -269,7 +270,8 @@ bool scene_replace_rgb24_pair(SceneColorTarget, std::span<const SceneRGB24Kick>,
 // Optional authored work must not force a flush just to find a free slot.
 // This is a render-owner preflight only; scene_append still authorizes the target.
 bool scene_authored_room();
-bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record
+bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record,
+                  SceneDepthAccess depth=SceneDepthAccess::may_write
 #ifdef AT1_NATIVE_MODEL_SHADOW
                   , const ::at1::effect_author::Group *recipe=nullptr
 #endif

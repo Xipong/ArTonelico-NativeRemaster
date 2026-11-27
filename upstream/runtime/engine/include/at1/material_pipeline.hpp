@@ -43,6 +43,9 @@ struct MaterialPolicy {
     // Strength of the RGB-only blend on straight color, in 1/256 units.
     // 256 is neutral. It does not change alpha or the destination write mask.
     std::uint16_t rgb_weight = 256;
+    constexpr bool writes_depth(Paint paint) const noexcept {
+        return depth_write==DepthWrite::enabled || (depth_write==DepthWrite::paint_default && paint==Paint::solid);
+    }
     constexpr bool valid() const noexcept {
         return alpha.compare <= AlphaCompare::not_equal && depth_write <= DepthWrite::enabled && rgb_weight<=256;
     }

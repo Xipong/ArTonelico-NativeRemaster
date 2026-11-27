@@ -303,11 +303,8 @@ WGPUBindGroup MaterialPipeline::create_material(WGPUDevice device,WGPUTextureVie
 WGPURenderPipeline MaterialPipeline::select(Paint paint, const MaterialPolicy &policy,
                                             bool interpolated) const noexcept {
     if (paint >= Paint::count || !policy.valid()) return nullptr;
-    const auto write = policy.depth_write;
-    const bool depth_write = write == DepthWrite::enabled ||
-        (write == DepthWrite::paint_default && paint == Paint::solid);
     const auto &set = interpolated ? interpolated_ : pipelines_;
-    return set[static_cast<unsigned>(paint)][depth_write];
+    return set[static_cast<unsigned>(paint)][policy.writes_depth(paint)];
 }
 
 } // namespace at1::wgpu_scene
