@@ -909,6 +909,13 @@ struct NativeMotionReplay final : ::at1::wgpu_scene::MotionReplay {
     std::uint32_t width{},height{},logical_w{},logical_h{},scale{};
     float projection{};
     std::array<std::uint8_t,4> clear{};
+    struct Seed {
+        WGPUTexture color{},depth{},exact{};
+        ~Seed() {
+            for (auto t:{color,depth,exact}) if(t) wgpuTextureRelease(t);
+        }
+    };
+    std::unique_ptr<Seed> seed;
     std::vector<Action> actions;
     std::vector<std::size_t> moving;
     std::unordered_set<const DecodedTexture *> texture_keys;
@@ -984,6 +991,7 @@ struct LOp {
     std::uint64_t native_effect_frame = 0;
     std::uint32_t param = 0, x = 0, run_first = 0, run_count = 0;
     bool motion_marked = false;
+    bool motion_seed = false;
     std::uint32_t rect[4] = {};
     bool clear = false;
     bool src_frozen = false;
@@ -1468,7 +1476,7 @@ void motion_begin(Gen &g,const ::at1::effect_author::ClipTransform &clip,
 }
 
 void motion_begin_native(Gen &g,const LOp &draw) {
-    const auto rgba=*draw.motion_clear;
+    const auto rgba=draw.motion_clear.value_or(std::array<std::uint8_t,4>{});
     motion_begin(g,{0,0,static_cast<std::uint16_t>(g.logical_w),static_cast<std::uint16_t>(g.logical_h)},
         ::at1::effect_author::Clear{0,rgba,true},draw.picture_layout);
     auto &native=g.motion->native=std::make_unique<NativeMotionReplay>();
@@ -1478,6 +1486,35 @@ void motion_begin_native(Gen &g,const LOp &draw) {
     native->scale=g.scale; native->projection=g.x_scale;
     native->clear=rgba;
     g.motion_refusal="no-trackable-draw";
+}
+
+bool motion_snapshot_seed(WGPUCommandEncoder enc,Gen &g) {
+    auto &replay=*g.motion->native;
+    constexpr std::uint64_t seed_limit=96ull<<20;
+    if (std::uint64_t(g.w)*g.h>seed_limit/12) return false;
+    auto seed=std::make_unique<NativeMotionReplay::Seed>();
+    auto desc=WGPU_TEXTURE_DESCRIPTOR_INIT;
+    desc.dimension=WGPUTextureDimension_2D;
+    desc.size={replay.width,replay.height,1};
+    desc.usage=WGPUTextureUsage_CopySrc|WGPUTextureUsage_CopyDst;
+    desc.format=WGPUTextureFormat_RGBA8Unorm;
+    seed->color=wgpuDeviceCreateTexture(replay.device,&desc);
+    desc.format=WGPUTextureFormat_R32Uint;
+    seed->exact=wgpuDeviceCreateTexture(replay.device,&desc);
+    desc.format=WGPUTextureFormat_Depth32Float;
+    // Depth-only texture-to-texture copies require the entire subresource.
+    seed->depth=wgpuDeviceCreateTexture(replay.device,&desc);
+    if (!seed->color || !seed->exact || !seed->depth) return false;
+    const auto copy=[&](WGPUTexture src,WGPUTexture dst,WGPUTextureAspect aspect) {
+        auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT,to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        from.texture=src; to.texture=dst; from.aspect=to.aspect=aspect;
+        wgpuCommandEncoderCopyTextureToTexture(enc,&from,&to,&desc.size);
+    };
+    copy(g.color,seed->color,WGPUTextureAspect_All);
+    copy(g.depth_owner->integer,seed->exact,WGPUTextureAspect_All);
+    copy(g.depth,seed->depth,WGPUTextureAspect_DepthOnly);
+    replay.seed=std::move(seed);
+    return true;
 }
 
 bool motion_draw_identity(const auto &draw) noexcept {
@@ -1585,7 +1622,7 @@ void record_motion_authored(const LOp &op,const SceneWork::AuthoredWork &work) n
     if (g.motion && g.motion->native && g.motion->layout==work.motion_layout) {
         auto &native=*g.motion->native;
         if (native.actions.size()>=2048) return fail();
-        const auto only_authored=std::ranges::all_of(native.actions,[](const auto &op) {
+        const auto only_authored=!native.seed && std::ranges::all_of(native.actions,[](const auto &op) {
             return std::holds_alternative<NativeMotionReplay::Authored>(op);
         });
         native.actions.emplace_back(NativeMotionReplay::Authored{in,op.memory_layout.depth});
@@ -3925,9 +3962,19 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             }
         }
         pending_backdrop |= backdrop_draw;
+        const bool motion_seed=LV.motion_capture && !backdrop_draw && full_surface && primitive_kind==1 &&
+            !feedback && !disjoint_effect && !bank_copy && !native_effect && !l.storage_depth &&
+            (s[3]==0u || s[3]==1u) && !s[4] && s[6]==SC.zpsm && s[5]==SC.zbp && SC.depth &&
+            s[0]==(512u|2048u) && (s[7]&((3u<<28)|(3u<<8)))==(1u<<8) && l.zwrite && !l.ztest &&
+            (SC.color_pages&SC.depth_pages).none();
         if (snapshot) emit(feedback,bank_copy); // source and destination bindings have independent ownership
         else if (bank_copy) emit(false,bank_copy);
         else emit(false); // each immutable texture descriptor owns its draw binding
+        if (motion_seed && !LV.ops.empty() && LV.ops.back().kind==LOp::Draw && LV.ops.back().run_count==1) {
+            auto &seed=LV.ops.back();
+            seed.motion_seed=true;
+            seed.picture_layout=authored_scene::layout.load(std::memory_order_acquire);
+        }
         if (apron_batch) {
             namespace apron = scene_feedback_apron;
             auto &pair = SC.feedback_apron;
@@ -4780,15 +4827,23 @@ bool NativeMotionReplay::record_to(const MotionReplay &other,::at1::scene_motion
     const auto end_pass=[](WGPURenderPassEncoder &rp) {
         if (rp) { wgpuRenderPassEncoderEnd(rp); wgpuRenderPassEncoderRelease(rp); rp=nullptr; }
     };
-    auto rp=pass(true,false);
-    if (!rp) return false;
-    end_pass(rp);
-    const auto copy=[&](WGPUTexture src,WGPUTexture dst) {
+    const auto copy=[&](WGPUTexture src,WGPUTexture dst,WGPUTextureAspect aspect=WGPUTextureAspect_All) {
         auto a=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT,b=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
         a.texture=src;b.texture=dst;
+        a.aspect=b.aspect=aspect;
         const WGPUExtent3D extent{width,height,1};
         wgpuCommandEncoderCopyTextureToTexture(encoder,&a,&b,&extent);
     };
+    WGPURenderPassEncoder rp{};
+    if (seed) {
+        copy(seed->color,output.color());
+        copy(seed->exact,target.depth_owner->integer);
+        copy(seed->depth,output.depth(),WGPUTextureAspect_DepthOnly);
+    } else {
+        rp=pass(true,false);
+        if (!rp) return false;
+        end_pass(rp);
+    }
     bool storage=false;
     std::size_t n=0;
     for (const auto &action:actions) {
@@ -5462,14 +5517,14 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                 for (;LV.cursor<snapshot_group_end;LV.cursor+=2)
                     ordered[op_count++]=&LV.ops[LV.cursor+1];
                 run_count=op_count; // one run per admitted pair
-            } else if (ordinary(op) && op.memory_layout.valid() && !op.memory_layout.partial) {
+            } else if (!op.motion_seed && ordinary(op) && op.memory_layout.valid() && !op.memory_layout.partial) {
                 // Compute target pages lazily; untextured/replacement runs do
                 // not need a page walk at all.
                 std::optional<Pg> written;
                 while (op_count<ordered.size() && LV.cursor<LV.ops.size()) {
                     const auto &next=LV.ops[LV.cursor];
                     if (next.kind!=LOp::Draw || next.after!=op.after || next.g!=op.g ||
-                        next.clear || next.clear_color || !ordinary(next) || next.storage_depth!=op.storage_depth ||
+                        next.clear || next.clear_color || next.motion_seed || !ordinary(next) || next.storage_depth!=op.storage_depth ||
                         !same_planes(next.memory_layout,op.memory_layout) || run_count>=max_group_ops || next.run_count>max_group_ops-run_count)
                         break;
                     bool independent=true;
@@ -5677,6 +5732,11 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                     if (!motion_write(draw,draw.memory_layout.depth || draw.clear)) continue;
                     try {
                         if (draw.motion_clear) { motion_begin_native(g,draw); continue; }
+                        if (draw.motion_seed && op_count==1 && (!chunks || !chunks->split || chunks->work<512)) {
+                            motion_begin_native(g,draw);
+                            if (!motion_snapshot_seed(enc,g)) { g.motion.reset(); g.motion_refusal="seed-resource-budget"; }
+                            continue;
+                        }
                         if (!g.motion || !g.motion->native || draw.clear || draw.clear_color ||
                             (draw.src && (draw.src!=draw.g || !draw.src_frozen)) || draw.native_effect.view) {
                             if (g.motion) g.motion_refusal="unretained-draw-source-or-load";

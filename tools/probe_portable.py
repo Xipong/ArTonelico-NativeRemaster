@@ -291,6 +291,8 @@ def parse_args():
     p.add_argument('--no-hd', action='store_true', help='exercise launcher HD disable override against configured INI')
     p.add_argument('--require-nemo-arrival', action='store_true', help='require publication of the first translated arrival line; no map/menu approximation')
     p.add_argument('--fps-limit', type=int, help='explicit native presentation-cap consumer smoke')
+    p.add_argument('--interpolation-hz', type=int, choices=(0,120,144,165,200,240),
+                   help='one-run source-motion rate; 0 explicitly disables interpolation')
     p.add_argument('--present-mode', choices=('auto','fifo','mailbox','immediate','relaxed'), help='request an exact mode from the public player')
     p.add_argument('--gpu-backend', choices=('vulkan','dx12'), help='request an exact native backend for this run')
     p.add_argument('--frame-latency', type=int, choices=range(9), help='driver frame-latency hint; 0 is automatic')
@@ -389,6 +391,8 @@ def main() -> int:
         native += ['--no-hd']
     if a.fps_limit is not None:
         native += ['--fps-limit', str(a.fps_limit)]
+    if a.interpolation_hz is not None:
+        native += ['--interpolation-hz', str(a.interpolation_hz)]
     if a.present_mode is not None:
         native += ['--present-mode', a.present_mode]
     if a.gpu_backend is not None:
@@ -419,6 +423,8 @@ def main() -> int:
         raise RuntimeError('public dry-run failed: ' + planned.stdout[-2000:])
     if not planned_files_match(plan, winpath(source)):
         raise RuntimeError('public dry-run chose a different boot source: ' + planned.stdout[-2000:])
+    if a.interpolation_hz is not None and plan.get('interpolation_hz') != a.interpolation_hz:
+        raise RuntimeError('public dry-run did not apply the requested interpolation rate')
     plan_text = plan.get('environment', {}).get('PS2_AT1_TEXT_PACKAGE')
     # The installed INI can select a translation without a CLI override or a
     # manifest. Infer that default from the actual plan; explicit requests still
@@ -561,6 +567,7 @@ def main() -> int:
               'hd_disabled': a.no_hd,
               'presentation_statistics': presentation_statistics(text),
               'presentation_deadline': presentation_deadline(text),
+              'interpolation_hz': {'requested': a.interpolation_hz, 'planned': plan.get('interpolation_hz')},
               'surface_presentation': {'requested_mode': a.present_mode, 'actual_mode': surface_mode,
                                        'requested_latency_hint': a.frame_latency, 'actual_latency_hint': surface_latency},
               'root': str(root), 'launcher_sha256': executable_sha,

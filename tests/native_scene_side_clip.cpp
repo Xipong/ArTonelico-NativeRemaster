@@ -609,6 +609,15 @@ int main(int argc,char **argv) {
     }
     check(capacity_refused && std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0x5a;}),
           "workspace overflow cannot fall back or reach the packet writer");
+    player.movie_packet();
+    same(classic,draw(crossing));
+    same(bank_limited(crossing,true,0,grass,1),bank_limited(crossing,false,0,grass,1));
+    check(!std::memcmp(planes.data(),g_ram+camera+1024,planes.size()),"camera clip planes unchanged");
+    check(ld32(0xa77b74)==0x44800000 && ld32(0xa77b7c)==0xc4800000,"retail constants unchanged");
+
+    // The authored case initializes a real record, including its RGBA. Keep
+    // earlier handwritten controls on their unchanged record initialization.
+    player.finish_frame(1);check(player.begin_frame(2),"ordinary authored field frame");
     const unsigned viola=viola_list+96, grass_descriptor=textures+320*grass;
     check(viola==0x4ba2b0 && ld16(ld32(viola))==grass,"retail Viola field floor descriptor");
     register_units(gen::native_units,std::size(gen::native_units));
@@ -622,11 +631,7 @@ int main(int argc,char **argv) {
         return draw({},stock,0,0,0,1,grass,false,false,1.f,false,false,false,false,0,0,false,&pan);
     };
     const auto lhs=pose(0);
-    if(lhs.count!=4 || field_draws.size()!=2)
-        std::cerr<<"Viola floor fixture fan="<<lhs.count<<" accepted="<<field_draws.size()
-                 <<" Birth="<<bool(at1_scene_lists::field_motion::find(list))
-                 <<" record="<<std::hex<<ld32(list)<<" size="<<ld32(poly+336)<<" slot="<<ld16(poly+340)
-                 <<" tag="<<ld64(kScratchpadBase+32)<<std::dec<<'\n';
+
     check(lhs.count==4 && field_draws.size()==2 && field_draws[0].header.family==unsigned(at1_geometry::Family::floor),
           "normal Viola floor yields exactly two typed ordered sources");
     const auto a=field_draws[0];
@@ -645,11 +650,6 @@ int main(int argc,char **argv) {
           field_draws[0].motion_lifetime!=before.motion_lifetime,
           "equal vertex counts with different clipped edges cannot pair");
     at1_geometry::consumer=nullptr;
-    player.movie_packet();
-    same(classic,draw(crossing));
-    same(bank_limited(crossing,true,0,grass,1),bank_limited(crossing,false,0,grass,1));
-    check(!std::memcmp(planes.data(),g_ram+camera+1024,planes.size()),"camera clip planes unchanged");
-    check(ld32(0xa77b74)==0x44800000 && ld32(0xa77b7c)==0xc4800000,"retail constants unchanged");
     std::cout << "native GS X16 retail ["<<cl<<','<<cr<<"], PLAYER ["<<wl<<','<<wr
               << "]; 5-vertex reservation, 10/11-slot limit, two banks and exact refusals passed\n";
 }

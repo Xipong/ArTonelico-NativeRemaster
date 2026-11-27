@@ -59,10 +59,10 @@ public:
             desc.size={layout.width,layout.height,1};
             desc.mipLevelCount=desc.sampleCount=1;
             desc.format=::at1::wgpu_scene::Painter::color_format;
-            desc.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopySrc;
+            desc.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopySrc|WGPUTextureUsage_CopyDst;
             const auto color=wgpuDeviceCreateTexture(device_,&desc);
             desc.format=::at1::wgpu_scene::Painter::depth_format;
-            desc.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding;
+            desc.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst;
             const auto depth=wgpuDeviceCreateTexture(device_,&desc);
             if (color && depth && next_generation_) {
                 bank.target=Target::retain(layout,next_generation_--,color,depth,views.depth_max,views.x_scale);
