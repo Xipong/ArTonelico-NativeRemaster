@@ -113,6 +113,17 @@ int main() {
     assert(flow::fit_box({400,320,128,128,32},short_measure,fitted));
     assert(fitted.cell_x==128 && fitted.cell_y==128 && fitted.gap==32 && fitted.layout.lines==2);
     assert(!flow::fit_box({400,159,128,128,32},short_measure,fitted));
+    // 18px square glyphs at 24px pitch: a 75% fit stays square,
+    // and does not change either the available width or the next rule.
+    const auto normal=flow::Box{9*288,4*384,288,288,96};
+    const auto compact=flow::scale_role_cell(normal,216);
+    assert(compact.width==normal.width && compact.height==normal.height &&
+           compact.cell_x==216 && compact.cell_y==216 && compact.gap==168);
+    const auto nonsquare=flow::scale_role_cell({640,512,320,288,32},256);
+    assert(nonsquare.cell_x==256 && nonsquare.cell_y==230 &&
+           nonsquare.cell_y+nonsquare.gap==320);
+    assert(!flow::scale_role_cell(normal,289).cell_x);
+    assert(!flow::scale_role_cell(normal,0).cell_x);
     assert(flow::choose_role_width(320,[](unsigned){return 4;})==320);
     assert(flow::choose_role_width(320,[](unsigned d){return d<=272?3u:d<=304?2u:1u;})==272);
     assert(flow::choose_role_width(320,[](unsigned d){return d<=240?4u:3u;})==240);

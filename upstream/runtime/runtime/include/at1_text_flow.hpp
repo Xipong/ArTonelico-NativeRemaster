@@ -202,9 +202,23 @@ inline Error plan(std::span<const std::uint8_t> source, std::span<const Token> t
     out = std::move(next);
     return Error::none;
 }
-// Choose one horizontal style for the entire static description family.
-// Equal coverage keeps the widest profile. An impossible outlier must not
-// shrink other entries without improving the number of complete runs.
+// Scale the original glyph cell as a whole, retaining its aspect ratio
+// and the authored row pitch. The surrounding card owns its width/height;
+// a shorter glyph never makes the next row move toward it.
+inline Box scale_role_cell(Box box,std::uint32_t cell_x) noexcept {
+    if(!box.cell_x || !box.cell_y || !cell_x || cell_x>box.cell_x ||
+       box.cell_x>65535 || box.cell_y>65535 ||
+       std::uint64_t(box.cell_y)+box.gap>65535)return {};
+    const auto cell_y=std::uint32_t((std::uint64_t(box.cell_y)*cell_x+box.cell_x/2)/box.cell_x);
+    if(!cell_y)return {};
+    box.gap+=box.cell_y-cell_y;
+    box.cell_x=cell_x;box.cell_y=cell_y;
+    return box;
+}
+
+// Choose one scale for the entire static description family.
+// Equal coverage keeps the largest profile. An impossible outlier must
+// not shrink other entries without improving complete-run coverage.
 template<class Score>
 std::uint32_t choose_role_width(std::uint32_t authored,Score score) {
     if(!authored || authored>65535)return 0;

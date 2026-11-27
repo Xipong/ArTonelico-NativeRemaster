@@ -83,7 +83,7 @@ namespace flow=::at1::text_flow;
 constexpr unsigned flow_slots=8,flow_stride=4096;
 struct FlowScope {
     std::shared_ptr<const flow::Fit> fit;
-    unsigned slot{},d{},h{},gap{},columns{};
+    unsigned slot{},d{},h{},gap{},columns{},y{};
 };
 struct Scope {
     std::uint32_t sp,object,original,pointer,frame;
@@ -741,9 +741,9 @@ std::optional<flow::Box> direct_flow_box(const Target &t,unsigned o,unsigned fix
     return flow::Box{d*n,(h+gap)*rows,d,h,gap};
 }
 
-// Derive one common condensed width from every installed member, without
-// enlarging any member's proved occupied-row envelope or changing height,
-// baseline or pitch. Cache by the widget's geometry, not selected text.
+// Derive one isotropic glyph scale for the entire installed family.
+// Preserve the proved occupied-row envelope and the row pitch. The
+// selected description must not distort its glyphs or move other rows.
 unsigned skill_flow_width(const flow::Box &box,unsigned columns,unsigned fixed_rows) {
     const std::array<unsigned,5> key{box.cell_x,box.cell_y,box.gap,columns,fixed_rows};
     if(const auto it=state.skill_flow_profiles.find(key);it!=state.skill_flow_profiles.end())return it->second;
@@ -756,7 +756,8 @@ unsigned skill_flow_width(const flow::Box &box,unsigned columns,unsigned fixed_r
             const auto height=std::uint64_t(fixed_rows?fixed_rows:stock_rows)*(box.cell_y+box.gap);
             if(!stock_rows || height>448*16)continue;
             flow::Fit fit;
-            const flow::Box candidate{box.width,unsigned(height),cell,box.cell_y,box.gap};
+            auto candidate=flow::scale_role_cell(box,cell);
+            candidate.height=unsigned(height);
             if(flow::fit_box(candidate,[&](unsigned d,flow::Layout &out){return plain_plan(member,d,box.width,out);},fit))
                 ++complete;
         }
@@ -790,7 +791,7 @@ bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsign
         if(state.flow_cache.size()>=128)state.flow_cache.clear();
         flow::Fit fit;
         auto profile=box;
-        if(skill)profile.cell_x=skill_flow_width(box,ld8(o+30),fixed_rows);
+        if(skill)profile=flow::scale_role_cell(box,skill_flow_width(box,ld8(o+30),fixed_rows));
         const auto measured=[&](unsigned cell,flow::Layout &layout){return plain_plan(t,cell,box.width,layout);};
         std::shared_ptr<const flow::Fit> result;
         if(flow::fit_box(profile,measured,fit) || (fixed_rows && skill_excerpt(t,profile,fit))) {
@@ -809,8 +810,11 @@ bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsign
     require(bytes.size()<=flow_stride && span(pointer,flow_stride) &&
             std::all_of(g_ram+pointer,g_ram+pointer+bytes.size(),[](auto b){return b==0;}),
             "UI derived flow scratch drift; terminate session");
+    const auto y=ld32(o+12);
+    const auto inset=(box.cell_y-it->second->cell_y)/2;
+    if(scope.frame==2160 && y>UINT32_MAX-inset)return false;
     scope.pointer=pointer;
-    scope.flow=FlowScope{it->second,slot,box.cell_x,box.cell_y,box.gap,ld8(o+30)};
+    scope.flow=FlowScope{it->second,slot,box.cell_x,box.cell_y,box.gap,ld8(o+30),y};
     if(scope.frame==2160)
         for(unsigned at=0;at<scope.help_layout.size();++at)scope.help_layout[at]=ld8(o+48+at);
     return true;
@@ -820,6 +824,10 @@ void begin_flow_scope(const Scope &scope) {
     const auto o=scope.object;
     for(unsigned i=0;i<fit.layout.bytes.size();++i)st8(scope.pointer+i,fit.layout.bytes[i]);
     st16(o+22,fit.cell_x);st16(o+24,fit.cell_y);st16(o+28,fit.gap);
+    // The four horizontal rules still own their original row spacing.
+    // Center the uniformly scaled glyph cell within each authored row.
+    if(scope.frame==2160 && fit.cell_y!=scope.flow->h)
+        st32(o+12,scope.flow->y+(scope.flow->h-fit.cell_y)/2);
     st8(o+30,255); // the measured plan, never the guest column count, owns CR
     // Left-aligned direct draw: never use stale arrays from another source,
     // scale or plan. The scoped draw restores every original layout byte.
@@ -984,6 +992,7 @@ void end(Cpu &c,std::uint32_t pc) {
                     "UI derived flow end drift; terminate session");
             st32(s.object,s.original);st16(s.object+22,run.d);st16(s.object+24,run.h);
             st16(s.object+28,run.gap);st8(s.object+30,run.columns);
+            if(frame==2160 && fit.cell_y!=run.h)st32(s.object+12,run.y);
             if(frame==2160)
                 for(unsigned at=0;at<s.help_layout.size();++at)st8(s.object+48+at,s.help_layout[at]);
             for(unsigned at=0;at<fit.layout.bytes.size();++at)st8(s.pointer+at,0);

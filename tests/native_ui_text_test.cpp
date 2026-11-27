@@ -1269,7 +1269,8 @@ int main(int argc,char **argv) {try {
                   ld16(object_address+28)==48 && ld8(object_address+30)==9 && ui::state.scopes.empty(),
                   "skill role lost localized measure or original geometry");
             const auto &plan=ui::state.flow_cache.at({unsigned(row),9*352,4*400,352,352,48,1});
-            check(bool(plan) && plan->cell_y==352 && plan->gap==48,"skill role changed vertical pitch");
+            check(bool(plan) && plan->cell_x==plan->cell_y && plan->cell_y+plan->gap==400,
+                  "skill role distorted glyphs or changed vertical pitch");
             return plan;
         };
         fresh(c,ui::state.targets[second].source,9);st8(object_address+31,255);st16(object_address+28,48);
@@ -1328,7 +1329,9 @@ int main(int argc,char **argv) {try {
             for(unsigned turn=0;c.pc!=0x117640 && turn<10000;++turn)ps2::dispatch(c,0,0);
             const auto &card=ui::state.flow_cache.at({unsigned(row),9*18*16,4*24*16,18*16,18*16,6*16,2});
             check(card && c.pc==0x117640 && ui::stats.draws==draws+1 && ld32(packet_context)>packets &&
-                  ld32(object_address)==target.source && ui::state.scopes.empty(),
+                  ld32(object_address)==target.source && ld32(object_address+12)==1824*16+83*16 &&
+                  ld16(object_address+22)==18*16 && ld16(object_address+24)==18*16 &&
+                  ld16(object_address+28)==6*16 && ui::state.scopes.empty(),
                   "Skill card should draw within four rows and restore the guest widget");
             return card;
         };
@@ -1337,6 +1340,8 @@ int main(int argc,char **argv) {try {
         const auto pair=translated_glyph_cp932(U'…');
         const auto &bytes=overflow->layout.bytes;
         check(!full_card->excerpt && overflow->excerpt && overflow->cell_x==full_card->cell_x &&
+              full_card->cell_x==full_card->cell_y && overflow->cell_x==overflow->cell_y &&
+              full_card->cell_y+full_card->gap==24*16 && overflow->cell_y+overflow->gap==24*16 &&
               bytes.size()>=3 && bytes[bytes.size()-3]==std::uint8_t(pair>>8) && bytes[bytes.size()-2]==std::uint8_t(pair),
               "Skill card lost the full description or the marked, same-profile excerpt");
         std::cout<<"SKILL_CARD_APERTURE owner=PASS foreign_caller=PASS full_draw=PASS marked_excerpt=PASS\n";
