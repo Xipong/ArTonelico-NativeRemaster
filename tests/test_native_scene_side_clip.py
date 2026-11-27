@@ -283,3 +283,67 @@ int main() { ps2::gs::gpu::hw::witness(); }
     assert 'working=1180/10/01,200/31 valid=1 wide=1 depth=1 gen=9 boundary=71' in lines[1]
     assert 'ingress=73 command=401 stage=owner reason=color target mismatch' in lines[2]
     assert 'stage=visibility reason=non-full horizontal scissor' in lines[3]
+
+
+
+def test_native_attachment_nonwriters_are_classified_before_material(tmp_path):
+    """Compile the real admission functions without WGPU or retail data."""
+    hw = (RT / 'src/gs/gpu/hwdraw.cpp').read_text()
+    start = hw.index('static bool scene_no_attachment_write(')
+    end = hw.index('\nvoid scene_batch(', start)
+    code = r'''
+#include <cassert>
+#include <cstdint>
+#include <array>
+constexpr unsigned kPrimWords=28,kSetupWords=40;
+struct SceneBatch {
+    const std::uint32_t *prims;
+    std::uint32_t prim_count;
+    const std::uint32_t *setups;
+    std::uint32_t setup_count;
+};
+''' + hw[start:end] + r'''
+int main() {
+    constexpr unsigned zte=512,zmsk=32,ate=64,date=128;
+    std::array<std::uint32_t,40> s{};
+    for(unsigned fmt:{0u,1u})
+    for(unsigned mask:{0u,0x00ffffffu,0xff000000u,~0u})
+    for(unsigned z:{0u,zte,zte|zmsk})
+    for(unsigned alpha=0;alpha<4;++alpha) {
+        s[3]=fmt;s[4]=mask;s[0]=z|ate;s[7]=0x200u|(alpha<<4); // ZTST GEQUAL, ATST NEVER
+        const bool rgb_or_fb=alpha==1 || alpha==3;
+        const auto color_mask=fmt || alpha==3 ? 0xffffffu : ~0u;
+        const bool color_changes=rgb_or_fb && (mask&color_mask)!=color_mask;
+        const bool z_changes=alpha==2 && z==zte;
+        assert(scene_no_attachment_write(s.data())==(!color_changes&&!z_changes));
+        s[0]=z;s[7]=0x200u; // ordinary alpha pass
+        const auto full=fmt?0xffffffu:~0u;
+        assert(scene_no_attachment_write(s.data())==(z!=zte&&(mask&full)==full));
+    }
+    s={};s[3]=1;s[0]=date|zte;
+    assert(scene_no_attachment_write(s.data()));
+    s[3]=0;assert(scene_no_attachment_write(s.data())); // ZTST NEVER
+    s[7]=0x200;assert(!scene_no_attachment_write(s.data()));
+    s[3]=2;assert(!scene_no_attachment_write(s.data())); // unproved format
+    std::array<std::uint32_t,80> setups{};
+    std::array<std::uint32_t,56> shapes{};
+    shapes[28]=1;setups[3]=setups[43]=1;
+    setups[4]=setups[44]=0xffffffu;
+    SceneBatch batch{shapes.data(),2,setups.data(),2};
+    assert(!scene_batch_has_writer(batch));
+    setups[40]=zte;setups[47]=0x200; // real Z writer
+    assert(scene_batch_has_writer(batch));
+    setups[40]=zte|zmsk;assert(!scene_batch_has_writer(batch));
+    shapes[28]=2;assert(scene_batch_has_writer(batch)); // malformed setup is not certified no-op
+}
+'''
+    source=tmp_path/'attachment-writes.cpp'
+    binary=tmp_path/'attachment-writes'
+    source.write_text(code)
+    subprocess.run([*shlex.split(os.environ.get('CXX','g++')), '-std=c++20',
+                    '-Wall','-Wextra','-Werror','-fsanitize=undefined',
+                    '-fno-sanitize-recover=all',str(source),'-o',str(binary)],check=True,timeout=45)
+    subprocess.run([str(binary)],check=True,timeout=5)
+    body=hw[hw.index('void scene_batch('):hw.index('ScenePicture scene_picture(')]
+    assert body.index('!scene_batch_has_writer(b)') < body.index('const bool same = SC.valid')
+    assert body.index('ordinary && scene_no_attachment_write(s)') < body.index('Look l = classify(s, decodable_of(s))')
