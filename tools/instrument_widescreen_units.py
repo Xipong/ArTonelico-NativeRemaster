@@ -437,6 +437,9 @@ def decor_quad_transform(files, emit=None):
 
 
 SCENE_CLIP_FINISH = f'    {SESSION}.finish_scene_side_clip(c);\n'
+SCENE_CLIP_CULL = 'if (t) { goto L_00157CF8; }'
+SCENE_CLIP_CULL_FINISH = (f'if (t) {{ {SESSION}.finish_scene_side_clip(c); '
+                          'if (c.r[20].sd[0] >= 3ll) goto L_00157AA8; goto L_00157CF8; }')
 
 
 def scene_clip_transform(files):
@@ -499,6 +502,12 @@ def scene_clip_transform(files):
     at = 'void unit_0015(Cpu &c, std::uint32_t entry, std::uint32_t depth) {\n'
     if emit.count(at) != 1 or emit.count(anchor) != 1:
         raise ValueError('scene clip producer seam drift')
+    # On the original early-out, r20 already contains the rejected count.
+    # Only an authenticated deferred handoff can change it to a valid fan.
+    terminal = body(emit, 0x157a70, hi)
+    if terminal.count(SCENE_CLIP_CULL) != 1 or emit.count(terminal) != 1:
+        raise ValueError('scene clip cull continuation drift')
+    emit = emit.replace(terminal, terminal.replace(SCENE_CLIP_CULL, SCENE_CLIP_CULL_FINISH), 1)
     result = INCLUDE + emit.replace(anchor, anchor + hook, 1).replace(at, helpers + '\n' + at, 1)
     finish = label(hi)
     if result.count(finish) != 1:

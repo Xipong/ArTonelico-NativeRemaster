@@ -115,6 +115,46 @@ def test_recorded_items_have_complete_source_bound_russian_bodies(authored):
         assert authored['targets'][key(offset)]['parts'] == [text]
 
 
+def test_pr56_footers_and_enemy_copies_are_explicit_retail_rows(authored, retail):
+    data, segments, read = retail
+    footers = {0x92de00: 0x2c2b68, 0x92e508: 0x2c8440, 0x92e598: 0x2c880c,
+               0x942580: 0x30deb0, 0x9425b0: 0x30e644, 0x9426d0: 0x30f2c0,
+               0x942720: 0x30fa64, 0x942758: 0x30fca0, 0x9616b8: 0x328000}
+    names = {0x8a8a50: 0x6ebac0, 0x8b47f0: 0x6f3de0}
+    expected = {0x960dc8: ('装備を外す', 'Снять снаряжение'),
+                0x960dd8: ('装備を外す', 'Снять снаряжение')}
+    for off, pc in footers.items():
+        high, setter, low = read(pc, '<3I')
+        assert high >> 16 == 0x3c05 and setter == 0x0c0b1555 and low >> 16 == 0x24a5
+        addr = ((high & 0xffff) << 16) + (low & 0x7fff) - (low & 0x8000)
+        assert addr == ui.guest_address(segments, off, 1)
+        source = data[off:data.index(b'\0', off)].decode('cp932')
+        controls = ui.tokens(source)
+        assert controls[-2:] == ['IM00', 'IM01']
+        parts = authored['targets'][key(off)]['parts']
+        assert parts[-3:] == ['　Подтвердить', '　Назад', '']
+        expected[off] = source, ''.join(p+t for p, t in zip(parts, [*controls, ''], strict=True))
+    for off, field in names.items():
+        assert read(field, '<I') == (ui.guest_address(segments, off, 7),)
+        expected[off] = 'にょ？', 'Нё?'
+    selected = {**authored, 'targets': {key(off): authored['targets'][key(off)] for off in expected}}
+    payload, report = ui.compile_package(data, campaign.ui_catalog(data, selected))
+    assert report['count'] == len(expected)
+    pairs = ui.font_pairs(data)
+    cursor = 44
+    seen = set()
+    for _ in expected:
+        off, ns, nt, flags = ui.ROW.unpack_from(payload, cursor)
+        cursor += ui.ROW.size
+        source, target = expected[off]
+        assert flags == 0 and payload[cursor:cursor+ns] == source.encode('cp932') + b'\0'
+        cursor += ns
+        assert payload[cursor:cursor+nt] == ui.lower(target, pairs)
+        cursor += nt
+        seen.add(off)
+    assert seen == expected.keys() and cursor == len(payload)
+
+
 def test_battle_skill_description_and_hp_label_source_rows(authored, retail):
     expected = {
         0x8a3600: ('高速で剣を振り下ろし、衝撃波で対象に物理＋風属性の中ダメージ。',

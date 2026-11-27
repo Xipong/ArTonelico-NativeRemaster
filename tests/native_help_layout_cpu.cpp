@@ -38,7 +38,7 @@ unsigned help_yields{};
 }
 namespace gen {
 void help_draw_begin(Cpu &c) {
-    if((c.r[21].w[0]!=plain+864 && c.r[21].w[0]!=illustrated+480) || c.r[31].w[0]!=0x117640 ||
+    if(c.r[31].w[0]!=0x117640 ||
        ui::find_source(ld32(c.r[5].w[0]))==ui::state.targets.size())return;
     help_entry=c;
     std::copy_n(g_ram+c.r[5].w[0],help_object.size(),help_object.begin());
@@ -53,9 +53,11 @@ void help_flush(Cpu &c,unsigned e) {
 }
 
 int main(int argc,char **argv) {try {
-    check(argc==3 || (argc==4 && std::string_view(argv[3])=="wide"),"ELF AT1UI01 [wide]");
-    const bool wide=argc==4;
+    const auto arg=argc==4?std::string_view(argv[3]):std::string_view{};
+    const bool wide=arg=="wide",descriptions=arg=="descriptions";
+    check(argc==3 || wide || descriptions,"ELF AT1UI01 [wide|descriptions]");
     if(wide)at1_text::font_backend::controlled_advance=24;
+    if(descriptions)at1_text::font_backend::controlled_advance=16;
     auto elf=at1_text::read_file(argv[1],16u<<20);
     auto ph=at1_text::word(elf,28);auto ph_count=elf[44]|(unsigned(elf[45])<<8);
     for(unsigned i=0;i<ph_count;++i) {
@@ -68,6 +70,91 @@ int main(int argc,char **argv) {try {
     at1_text::attempted=true;at1_text::config.mode=at1_text::Mode::present;
     at1_text::config.targets.emplace_back(); // already configured parent story pool
     check(ui::configure(argv[2],elf,at1_text::Mode::present,font,why),why.c_str());
+    if(descriptions) {
+        std::copy(ui::state.blob.begin(),ui::state.blob.end(),g_ram+0xe00000);
+        check(ui::publish(0xe00000,why) && ui::state.targets.size()==3,"description fixture package");
+        constexpr unsigned items=0x1900000, detail=items+25484, items_widgets=0x421920;
+        constexpr unsigned item_body=0x421ec0, skill_body=0x436110;
+        st32(0xc265dc,128);
+        st32(detail,items_widgets);st32(detail+112,items_widgets);st32(detail+96,1);
+        const auto render=[&](Cpu &c,const ui::Target &t,unsigned widget,bool japanese,bool foreign) {
+            auto cached=t;
+            if(japanese){cached.target=t.original;cached.ordinary.clear();ui::parse(cached,true);}
+            prepare_cache(cached);text_packets.clear();help_entry={};
+            baseline(c);const auto sp=c.r[29].w[0];
+            st64(sp+2216,0x1163f4);st64(sp+2256,0x11907c);
+            if(widget==item_body) {
+                st64(sp+2224,detail);st64(sp+2272,0x11e4e8);st64(sp+2304,0x11e430);
+                st64(sp+2336,0x2c6368);st64(sp+2368,items);st64(sp+2440,foreign?0x2c49a0:0x2c4988);
+            } else {
+                st64(sp+2272,0x32a198);st64(sp+2328,foreign?0x1cf528:0x1cf524);
+            }
+            c.r[21].w[0]=widget;c.r[22].w[0]=x;c.r[30].w[0]=y;c.r[23].w[0]=packet_context;
+            const auto before=ui::stats.draws;
+            c.r[31].w[0]=0x1163f4;c.pc=0x117164;c.budget=5000000;
+            for(unsigned i=0;i<10000 && c.pc!=0x1163f4;++i) {
+                c.pc&=~kUnwind;ps2::dispatch(c,0,0);
+            }
+            check(c.pc==0x1163f4,"description did not reach its widget continuation");
+            const auto o=help_entry.r[5].w[0];
+            check(o==sp+464 && ld32(o)==t.source && ld32(widget+24)==t.source && ui::state.scopes.empty(),
+                  "description constructor, publication or unwind");
+            check(ld16(o+22)==18*16 && ld16(o+24)==18*16 && ld16(o+28)==(widget==item_body?4:6)*16 &&
+                  ld8(o+30)==(widget==item_body?13:9),"description stock style changed");
+            check(ui::stats.draws==before+unsigned(!japanese),"description translation or JP fallback changed");
+            Rect rect;unsigned glyph=0;std::set<unsigned> rows;
+            for(auto p:text_packets)for(unsigned g=0;g<p.count;++g) {
+                const auto a=ld32(p.begin+72+32*g),b=ld32(p.begin+88+32*g);
+                const auto offset=cached.ordinary.at(glyph++);
+                if(cached.target[offset]!=0xf0 || cached.target[offset+1]!=0x40) {
+                    const auto cell=(b&65535)-(a&65535);
+                    check(cell==(b>>16)-(a>>16),"description glyph quad lost aspect");
+                    const auto m=ui::glyph_metric(cached.target[offset]*256u+cached.target[offset+1]);
+                    const auto ink=japanese || m==ui::state.metrics.end()?cell:(cell*m->second.ink_right+23)/24;
+                    rect.add(a,(b&0xffff0000)|((a&65535)+ink));rows.insert(a>>16);
+                }
+            }
+            check(glyph==cached.ordinary.size(),"description dropped or duplicated text");
+            if(!japanese && !foreign) {
+                const auto right=widget==item_body?24+234:13+162;
+                const auto bottom=widget==item_body?151+88:83+96;
+                if(rows.size()>4 || rect.x1>int(x)+right*16 || rect.y1>int(y)+bottom*16) {
+                    std::cerr<<"description "<<std::hex<<t.source<<std::dec<<" rows="<<rows.size()
+                             <<" relative ink right="<<(rect.x1-int(x))/16.0<<" bottom="<<(rect.y1-int(y))/16.0<<'\n';
+                    throw std::runtime_error("description ink exceeded its four-row aperture");
+                }
+            }
+            return std::pair{rect,rows.size()};
+        };
+        Cpu c{};
+        for(const auto [id,source]:{std::pair{63u,0x9c42d8u},std::pair{49u,0x9c4f98u}}) {
+            baseline(c);st16(detail+100,id);c.r[21].w[0]=detail;c.r[16].w[0]=items_widgets;
+            call_native(c,0x2c5d60); // real item class/table resolver and descriptor store
+            check(ld32(item_body+24)==source && ld32(item_body+16)==0x040d,"retail Items descriptor producer drift");
+            const auto &t=ui::state.targets.at(ui::find_source(source));
+            const auto fitted=render(c,t,item_body,false,false);
+            check(ui::items_card_draw(help_entry,help_entry.r[5].w[0]),"real Items constructor did not match card aperture");
+            check(id!=49 || fitted.second==4,"Brooch did not exercise the fourth authored row");
+            ui::state.mode=Mode::observe_only;
+            check(render(c,t,item_body,true,true)==render(c,t,item_body,true,false),"Items changed Japanese stock geometry");
+            ui::state.mode=Mode::present;
+        }
+        // Capture the complete current campaign translation, not the synthetic
+        // oversized edit used by the excerpt/refusal test.
+        ui::state.metrics.clear();
+        for(auto ch:ui::state.glyphs)
+            ui::state.metrics.emplace_back(translated_glyph_cp932(ch),at1_text::NativeGlyphMetrics{ch==U' '?5:11,ch==U' '?0:11});
+        const auto &skill=ui::state.targets.at(ui::find_source(0x9a2600));
+        constexpr unsigned skill_record=0x1904000;
+        st32(skill_record+20,skill.source);st32(skill_body+16,0x0609);
+        baseline(c);c.r[2].w[0]=skill_record;c.r[16].w[0]=0x435f90;
+        call_native(c,0x32a090);
+        check(ld32(skill_body+24)==skill.source,"retail Skill descriptor producer drift");
+        render(c,skill,skill_body,false,false);
+        check(ui::skill_card_draw(help_entry,help_entry.r[5].w[0]),"real Skill constructor did not match card aperture");
+        std::cout<<"descriptions: real lookup/store and type-15 draw; Items=2 (Brooch=4 rows), Skill=1; full RU, square cells, exact unwind and JP control\n";
+        return 0;
+    }
     check(ui::state.targets.size()==201,"complete source-bound Help package");
     check(!ui::state.help_pages.empty() && at1_text::config.external_ranges.size()==1 &&
           at1_text::config.external_ranges[0]==std::pair{ui::state.pool_offset,unsigned(ui::state.blob.size())} &&
@@ -141,13 +228,21 @@ int main(int argc,char **argv) {try {
         if(russian && help && derived) {
             const auto object=help_entry.r[5].w[0];
             check(ld32(object)==t.source && ld8(object+30)==help_object[30] &&
+                  ld16(object+22)==18*16 && ld16(object+24)==18*16 && ld16(object+28)==4*16 &&
                   std::equal(help_object.begin()+48,help_object.begin()+174,g_ram+object+48),
-                  "Help did not restore original pointer, N and all 126 layout bytes");
+                  "Help did not restore original pointer, cell, gap, N and all 126 layout bytes");
         }
-        unsigned count=0;Rect rect;std::set<unsigned> rows;
+        unsigned count=0,ordinary=0;Rect rect;std::set<unsigned> rows;
+        const auto key=[&](unsigned i) {const auto at=cache.ordinary.at(i);return cache.target[at]*256u+cache.target[at+1];};
         for(auto p:text_packets) for(unsigned g=0;g<p.count;++g) {
             const auto a=ld32(p.begin+72+32*g),b=ld32(p.begin+88+32*g);
-            rect.add(a,b);rows.insert(a>>16);++count;
+            while(key(ordinary)==0x8140)++ordinary; // stock blank emits no packet
+            // F040 retains its glyph operation/quad at the row edge, but its
+            // tile is inkless. The paper bound is for visible text.
+            if(!derived || !russian || !help || key(ordinary)!=ui::flow::ui_plain_space) {
+                rect.add(a,b);rows.insert(a>>16);
+            }
+            ++count;++ordinary;
         }
         unsigned blanks=0;
         for(auto at:cache.ordinary)blanks+=cache.target[at]==0x81 && cache.target[at+1]==0x40;

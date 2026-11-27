@@ -127,8 +127,18 @@ int main(int argc,char**argv){try{
         c.r[29].w[0]=stack-2160;c.r[16].w[0]=object;check(!ip::observe(c,0x1324fc));
     }
     check(submissions==0&&ip::counters().staged_draws==2*cases);
-    // The character-selection footer is not one of the eleven producer-pinned
-    // contexts. Its exact original is authenticated by the campaign UI row.
+    // The recorded Equipment and Formation footers must also adapt in JP,
+    // when the UI text owner supplies only the original pointer (no RU pack).
+    for(unsigned address:{0xa41580u,0xa415b0u,0xa416d0u,0xa2d508u,0xa2d598u,0xa606b8u}) {
+        st32(object,address);Cpu jp{};
+        jp.r[28].w[0]=0xa7ea70;jp.r[29].w[0]=stack;jp.r[5].w[0]=object;
+        const auto before=ip::counters().layouts;
+        check(!ip::observe(jp,0x13233c,address)&&ip::counters().layouts==before+1);
+        jp.r[29].w[0]=stack-2160;jp.r[16].w[0]=object;
+        check(!ip::observe(jp,0x1324fc));
+    }
+    // The item-menu character-selection footer is not producer-pinned. Its
+    // exact original is authenticated by the campaign UI row instead.
     constexpr unsigned character_guide=0xa2ce00, translated=0x1650000;
     constexpr unsigned char original_guide[]={0x83,0x4c,0x83,0x83,0x83,0x89,0x83,0x4e,0x83,0x5e,0x81,0x5b,0x91,0x49,0x91,0xf0,0x49,0x4d,0x30,0x36,0x81,0x40,0x8c,0x88,0x92,0xe8,0x49,0x4d,0x30,0x30,0x81,0x40,0x96,0xdf,0x82,0xe9,0x49,0x4d,0x30,0x31,0x00};
     const std::span<const unsigned char> guide(original_guide);

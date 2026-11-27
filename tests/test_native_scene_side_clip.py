@@ -70,6 +70,7 @@ def test_retail_scene_polygon_side_clip(tmp_path):
     native = (result / wide.SCENE_CLIP_OWNER).read_text()
     assert emitted['files'][wide.SCENE_CLIP_OWNER] == wide.sha(native.encode())
     assert native.count(wide.SCENE_CLIP_FINISH) == 1
+    assert native.count(wide.SCENE_CLIP_CULL_FINISH) == 1
     projection = body(native, 0x157aa8, 0x157d28).replace(wide.SCENE_CLIP_FINISH, '')
     assert (body(base, 0x154e90, 0x155170) == body(native, 0x154e90, 0x155170) and
             body(base, 0x157aa8, 0x157d28) == projection)
@@ -80,6 +81,8 @@ def test_retail_scene_polygon_side_clip(tmp_path):
     # Do not mistake the emitted private replay labels for original labels
     # when extracting the unchanged dispatcher and original emitter.
     native = native[:starts] + native[starts+len(helpers):]
+    assert (body(native, 0x157a70, 0x157aa8).replace(wide.SCENE_CLIP_CULL_FINISH, wide.SCENE_CLIP_CULL) ==
+            body(base, 0x157a70, 0x157aa8))
     out = [helpers]
     out += [generate_slice('0015', native, [(0x154e90,0x155170), (0x157960,0x157d28)],
                            stubs=['case 0x10000u: return original_unit_0015(c,230u,depth);\n'])]

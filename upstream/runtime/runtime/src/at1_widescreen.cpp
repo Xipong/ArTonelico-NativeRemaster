@@ -260,6 +260,11 @@ ScenePacketRoom scene_packet_room(const Cpu &c, unsigned vertices) noexcept {
     const auto poly = c.r[22].w[0];
     return scene_packet_room(c, c.r[21].d[0], ld16(poly+340), ld8(poly+338), vertices);
 }
+unsigned scene_clip_output_pos(unsigned sp, unsigned plane) noexcept {
+    // Each completed plane alternates banks. A cull can leave its last
+    // output in either bank; the four-plane projector always reads bank 0.
+    return sp + (plane < 4 && !(plane & 1u) ? 192u : 32u);
+}
 // A low-budget caller continues through the original EE clipping path. This
 // holds only alternative operands; material work, packet reservation and
 // suspension remain owned by the original projection/emission continuation.
@@ -267,7 +272,7 @@ struct DeferredSceneClip {
     const Patch *owner{};
     const Cpu *cpu{};
     std::uint64_t frame{};
-    unsigned sp{}, poly{}, origin{}, stock_n{}, wide_n{};
+    unsigned sp{}, poly{}, origin{}, stock_plane{}, stock_n{}, wide_n{};
     std::array<Reg128,8> planes{};
     std::array<Reg128,8> matrices{};
     std::array<Reg128,4> source_pos{}, source_st{};
@@ -379,46 +384,48 @@ bool Patch::try_scene_side_clip(Cpu &c, bool (*replay)(Cpu &, SceneClipStage &) 
             if (room == ScenePacketRoom::ready) return adopt(candidate,n);
         }
     }
-    // Bounds for the fast path are not a reason to change the stock clip,
-    // scheduler or bank rollover. Keep alternate operands for its projection
-    // continuation. The extra counter bounds private work only.
-    bool stock_culled=false;
+    // Keep alternate operands until the stock clip finishes (including a
+    // terminal cull). The extra counter bounds only the private replay.
+    auto &d = deferred_clip;
     const auto read_stage = [&](bool wide, auto &pos, auto &st) {
         reset_stage(wide);
         Cpu local = c;
         local.budget = 16384;
-        if (!replay(local, stage) || !stage.valid_ || local.budget < 0) return 0u;
-        if(stage.culled_) {
-            if(!wide)stock_culled=true;
-            return 0u;
-        }
-        const unsigned n = count(local);
+        if (!replay(local, stage) || !stage.valid_ || local.budget < 0) return false;
+        const auto plane = local.r[16].d[0];
+        const unsigned n = stage.culled_ ? local.r[20].w[0] : count(local);
+        if (stage.culled_ ? wide || plane >= 4 || local.r[20].d[0] >= 3 : plane != 4 || !n)
+            return false;
+        const unsigned output = scene_clip_output_pos(sp, unsigned(plane));
+        if (local.r[2].d[0] != n || local.r[19].d[0] != output || local.r[23].d[0] != output+320u)
+            return false;
         for (unsigned i = 0; i < n; ++i) {
-            stage.ld128(sp+32+16*i, pos[i]);
-            stage.ld128(sp+352+16*i, st[i]);
-            if (wide && !scene_projection_ok(c.vu0, pos[i], true)) return 0u;
+            stage.ld128(output+16*i, pos[i]);
+            stage.ld128(output+320+16*i, st[i]);
+            if (wide && !scene_projection_ok(c.vu0, pos[i], true)) return false;
         }
-        return n;
+        if (wide) d.wide_n = n;
+        else { d.stock_plane = unsigned(plane); d.stock_n = n; }
+        return true;
     };
-    auto &d = deferred_clip;
-    d.stock_n = read_stage(false, d.stock_pos, d.stock_st);
-    // A wholly classic-culled fan never reaches the ordinary projection
-    // continuation used by finish_scene_side_clip. Material residency and
-    // space in the current bank must not determine its visibility.
-    // Adopt a complete widened replay only within the actual current EE
-    // budget. The original writer handles pending uploads/CLUT/rotation.
-    // If the clip itself needs a yield, retain the original early-out;
-    // do not mint cycles or jump over an SDK wait.
-    if(stock_culled) {
+    if (!read_stage(false, d.stock_pos, d.stock_st)) return false;
+    if (d.stock_plane < 4) {
+        // Keep the immediate path for completed wide replays, even when
+        // material work or a bank rollover is pending. If the budget is
+        // exhausted, let the original clip reach its authenticated cull
+        // branch with normal preemption before applying any alternatives.
         reset_stage(true);
-        Cpu candidate=c;
-        if(!replay(candidate,stage) || !stage.valid_ || stage.culled_ || candidate.budget<0)return false;
-        const unsigned n=count(candidate);
-        if(!n || scene_packet_room(candidate,n)==ScenePacketRoom::invalid)return false;
-        return adopt(candidate,n);
+        Cpu candidate = c;
+        const bool replayed = replay(candidate, stage);
+        if (!stage.valid_) return false;
+        if (candidate.budget >= 0) {
+            const unsigned n = count(candidate);
+            if (!replayed || stage.culled_ || !n || scene_packet_room(candidate,n)==ScenePacketRoom::invalid)
+                return false;
+            return adopt(candidate,n);
+        }
     }
-    d.wide_n = d.stock_n ? read_stage(true, d.wide_pos, d.wide_st) : 0;
-    if (d.wide_n) {
+    if (read_stage(true, d.wide_pos, d.wide_st)) {
         d.cpu = &c; d.frame = active_frame_; d.sp = sp; d.poly = poly; d.origin = stage.origin_;
         std::memcpy(d.planes.data(), PS2_RAM+d.origin, sizeof(d.planes));
         std::memcpy(d.matrices.data(), c.vu0.vf+16, sizeof(d.matrices));
@@ -433,17 +440,18 @@ void Patch::finish_scene_side_clip(Cpu &c) noexcept {
     auto &d = deferred_clip;
     if (d.owner != this || d.cpu != &c || c.r[29].d[0] != d.sp || c.r[22].d[0] != d.poly) return;
     d.owner = nullptr;
+    const auto stock_pos = scene_clip_output_pos(d.sp, d.stock_plane);
     if (!compose_ui() || active_frame_ != d.frame || g_watch_on ||
         c.r[31].d[0] != 0x157a70u || ld64(d.sp+920) != 0x15b7d4u ||
-        c.r[2].d[0] != d.stock_n || c.r[20].d[0] != d.stock_n ||
-        c.r[19].d[0] != d.sp+32 || c.r[23].d[0] != d.sp+352 ||
+        c.r[16].d[0] != d.stock_plane || c.r[2].d[0] != d.stock_n || c.r[20].d[0] != d.stock_n ||
+        c.r[19].d[0] != stock_pos || c.r[23].d[0] != stock_pos+320u ||
         ld32(d.sp+832) != d.origin || c.r[30].d[0] != d.origin+64 || ld32(d.sp+836) != 4 ||
         std::memcmp(d.planes.data(), PS2_RAM+d.origin, sizeof(d.planes)) ||
         std::memcmp(d.matrices.data(), c.vu0.vf+16, sizeof(d.matrices)) ||
         std::memcmp(d.source_pos.data(), PS2_RAM+d.poly+176, sizeof(d.source_pos)) ||
         std::memcmp(d.source_st.data(), PS2_RAM+d.poly+16, sizeof(d.source_st)) ||
-        std::memcmp(d.stock_pos.data(), PS2_RAM+d.sp+32, 16u*d.stock_n) ||
-        std::memcmp(d.stock_st.data(), PS2_RAM+d.sp+352, 16u*d.stock_n)) return;
+        std::memcmp(d.stock_pos.data(), PS2_RAM+stock_pos, 16u*d.stock_n) ||
+        std::memcmp(d.stock_st.data(), PS2_RAM+stock_pos+320, 16u*d.stock_n)) return;
     const auto room = scene_packet_room(c, d.wide_n);
     // The retained writer computes its packet charge from this count, then
     // resolves the material and rotates the scratch bank when required. A
@@ -454,6 +462,8 @@ void Patch::finish_scene_side_clip(Cpu &c) noexcept {
     // dispatch has already happened. Only the live projection operands change.
     std::memcpy(PS2_RAM+d.sp+32, d.wide_pos.data(), 16u*d.wide_n);
     std::memcpy(PS2_RAM+d.sp+352, d.wide_st.data(), 16u*d.wide_n);
+    c.r[19].d[0] = d.sp+32;
+    c.r[23].d[0] = d.sp+352;
     c.r[2].d[0] = c.r[20].d[0] = d.wide_n;
     ++frame_scene_;
 }

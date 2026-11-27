@@ -434,6 +434,22 @@ int main(int argc,char **argv) {
                   "fully clipped fan survives original bank rotation");
         }
     }
+    // The original cull reaches either output bank after an actual unwind.
+    // There is no stock 157AA8 continuation to recover the wide-only fan.
+    for (const auto &p : {quad(350,410), quad(-410,-350)}) {
+        const auto after_yield=[&](bool stock, bool drift=false) {
+            return draw(p,stock,0,0,0,1,grass,false,false,1.f,true,drift,false,false,190);
+        };
+        const auto stock=after_yield(true), resumed=after_yield(false);
+        const auto roomy=draw(p,false,0,0,0,1,grass);
+        check(!stock.size && stock.resume_pc && roomy.count==4,
+              "retail wholly clipped control really yields, with a visible wide reference");
+        check(resumed.resume_pc==stock.resume_pc && resumed.scratch==roomy.scratch && resumed.qwc==roomy.qwc,
+              "wholly clipped side fan survives the original generated clip unwind");
+        same(after_yield(true,true),after_yield(false,true));
+        std::cout << "wholly clipped fringe: original resume 0x" << std::hex << stock.resume_pc << std::dec
+                  << ", stock/current QWC " << stock.qwc << '/' << resumed.qwc << '\n';
+    }
     const auto pending=[&](const Quad &p,bool stock,unsigned unresolved) {
         return draw(p,stock,0,19,19,1,grass,false,false,1.f,false,false,false,false,0,unresolved);
     };
