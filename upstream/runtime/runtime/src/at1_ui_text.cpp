@@ -1,4 +1,5 @@
 #include "at1_ui_text.hpp"
+#include "at1_help_layout.hpp"
 #include "at1_native_ui.hpp"
 #include "at1_text_renderer.hpp"
 #include "at1_story_controls.hpp"
@@ -78,6 +79,7 @@ bool skill_description_offset(unsigned offset) {
 struct HelpPage {
     ::at1::text_flow::Layout layout;
     std::uint32_t blob_offset{},pointer{};
+    unsigned cell{},gap{};bool illustrated{};
 };
 namespace flow=::at1::text_flow;
 constexpr unsigned flow_slots=8,flow_stride=4096;
@@ -611,6 +613,8 @@ constexpr unsigned cell=18, gap=4, columns=13;
 // The real type-13 paper is 288x365. Its type-15 text starts at (24,39).
 // Keep twelve pixels inside the paper's right and bottom edges.
 constexpr unsigned width=252*16, height=314*16;
+// Illustrated paper shares the width but the 256px artwork starts at y=178.
+constexpr unsigned illustrated_height=(178-39-3)*16;
 }
 
 // Same ordinary-glyph adapter for all plain measured UI runs. Preserve
@@ -640,9 +644,9 @@ std::optional<std::vector<flow::Token>> plain_tokens(const Target &t,unsigned ce
 }
 
 flow::Error plain_plan(const Target &t,unsigned cell,unsigned width,flow::Layout &out,
-                       bool reserve_cell=false) {
+                       bool reserve_cell=false,flow::Wrap wrap=flow::Wrap::greedy) {
     const auto tokens=plain_tokens(t,cell,reserve_cell);
-    return tokens?flow::plan(t.target,*tokens,width,out):flow::Error::input;
+    return tokens?flow::plan(t.target,*tokens,width,out,wrap):flow::Error::input;
 }
 
 void prepare_help_pages(std::span<const std::uint8_t> elf) {
@@ -661,12 +665,28 @@ void prepare_help_pages(std::span<const std::uint8_t> elf) {
         const auto index=indexed_row(state.static_sources,source);
         if(index==state.targets.size())continue;
         auto &t=state.targets[index];t.help_source=true;
-        if((read(row+4)&65535u)!=65535u)continue; // illustrated pages keep their existing owner
+        const bool illustrated=(read(row+4)&65535u)!=65535u;
         if(t.help_page!=~0u || t.format || t.external ||
            std::any_of(t.controls.begin(),t.controls.end(),[](const auto &tag){return tag!="CR";}))continue;
-        HelpPage result;
-        if(plain_plan(t,plain_help::cell*16,plain_help::width,result.layout,true)!=flow::Error::none ||
-           result.layout.lines*(plain_help::cell+plain_help::gap)*16>plain_help::height)continue;
+        HelpPage result;result.illustrated=illustrated;
+        const auto try_style=[&](unsigned cell,unsigned gap) {
+            const auto height=illustrated?plain_help::illustrated_height:plain_help::height;
+            flow::Layout layout;
+            if(plain_plan(t,cell*16,plain_help::width,layout,true,
+                          illustrated?flow::Wrap::balanced_words:flow::Wrap::greedy)!=flow::Error::none ||
+               layout.lines*(cell+gap)*16>height)return false;
+            result.cell=cell;result.gap=gap;result.layout=std::move(layout);return true;
+        };
+        if(illustrated) {
+            // Same finite square-font roles and physical aperture used by the
+            // illustrated producer; choose the largest complete measured run.
+            // Compact control/inline-image pages retain their established path.
+            for(const auto style:at1_help_layout::styles) {
+                if(style.columns==13 || style.columns>=24)
+                    if(try_style(style.cell,style.gap))break;
+            }
+        } else try_style(plain_help::cell,plain_help::gap);
+        if(!result.cell)continue;
         result.blob_offset=unsigned(state.blob.size());
         state.blob.insert(state.blob.end(),result.layout.bytes.begin(),result.layout.bytes.end());
         state.blob.resize((state.blob.size()+31)&~std::size_t(15),0);
@@ -695,6 +715,11 @@ bool plain_help_owner(const Cpu &c,unsigned object) {
         !ld16(object+26) && ld16(object+28)==gap*16 && ld8(object+30)==columns && ld8(object+31)==255 &&
         !ld16(object+48) && ld16(object+174)==100 && ld16(object+176)==100 &&
         ld32(object+8)==c.r[22].w[0]+24*16 && ld32(object+12)==c.r[30].w[0]+39*16;
+}
+
+bool illustrated_help_owner(const Cpu &c,unsigned object,const HelpPage &page) {
+    return page.illustrated && at1_help_layout::illustrated_owner(c,0x117640) &&
+        at1_help_layout::illustrated_geometry(c,object,page.cell,page.gap);
 }
 
 // The recorded Skill panel is full-reveal, left-aligned, nine-column.
@@ -757,7 +782,7 @@ unsigned skill_flow_width(const flow::Box &box,unsigned columns,unsigned fixed_r
             if(!stock_rows || height>448*16)continue;
             flow::Fit fit;
             const flow::Box candidate{box.width,unsigned(height),cell,box.cell_y,box.gap};
-            if(flow::fit_box(candidate,[&](unsigned d,flow::Layout &out){return plain_plan(member,d,box.width,out);},fit))
+            if(flow::fit_box(candidate,[&](unsigned d,flow::Layout &out){return plain_plan(member,d,box.width,out,false,flow::Wrap::balanced_words);},fit))
                 ++complete;
         }
         return complete;
@@ -775,7 +800,7 @@ bool skill_excerpt(const Target &t,const flow::Box &box,flow::Fit &out) {
     const auto mark=flow::glyph(0,pair,U'…',unsigned(metric->second.advance)*box.cell_x/24,
         unsigned((std::uint64_t(metric->second.ink_right)*box.cell_x+23)/24));
     flow::Layout layout;
-    if(!flow::description_excerpt(t.target,*tokens,box.width,box.height/(box.cell_y+box.gap),bytes,mark,layout))return false;
+    if(!flow::description_excerpt(t.target,*tokens,box.width,box.height/(box.cell_y+box.gap),bytes,mark,layout,flow::Wrap::balanced_words))return false;
     out={std::move(layout),box.cell_x,box.cell_y,box.gap,true};
     return true;
 }
@@ -783,7 +808,8 @@ bool skill_excerpt(const Target &t,const flow::Box &box,flow::Fit &out) {
 bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsigned fixed_rows=0) {
     const auto o=scope.object;
     const bool skill=skill_panel(t,o);
-    const unsigned role=fixed_rows?2u:unsigned(skill);
+    const bool static_plain=!skill && ld8(o+31)==255;
+    const unsigned role=fixed_rows?2u:skill?1u:static_plain?3u:0u;
     const std::array<unsigned,7> key{unsigned(scope.target),box.width,box.height,box.cell_x,box.cell_y,box.gap,role};
     auto it=state.flow_cache.find(key);
     if(it==state.flow_cache.end()) {
@@ -791,9 +817,17 @@ bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsign
         flow::Fit fit;
         auto profile=box;
         if(skill)profile.cell_x=skill_flow_width(box,ld8(o+30),fixed_rows);
-        const auto measured=[&](unsigned cell,flow::Layout &layout){return plain_plan(t,cell,box.width,layout);};
+        if(fixed_rows) {
+            // Preserve the etched 24px rows and the common font's aspect ratio.
+            // Compressing only X produces the tall narrow glyphs in the video.
+            profile.cell_y=profile.cell_x;profile.gap=box.cell_y+box.gap-profile.cell_y;
+        }
+        const auto measured=[&](unsigned cell,flow::Layout &layout){
+            return plain_plan(t,cell,box.width,layout,false,(skill || static_plain)?flow::Wrap::balanced_words:flow::Wrap::greedy);
+        };
         std::shared_ptr<const flow::Fit> result;
-        if(flow::fit_box(profile,measured,fit) || (fixed_rows && skill_excerpt(t,profile,fit))) {
+        const auto fitted=static_plain?flow::fit_static_panel(profile,measured,12*16,fit):flow::fit_box(profile,measured,fit);
+        if(fitted || (fixed_rows && skill_excerpt(t,profile,fit))) {
             if(fit.excerpt)std::fprintf(stderr,"[at1-ui] skill description %08x exceeds shared profile; bounded Russian excerpt\n",t.source);
             result=std::make_shared<const flow::Fit>(std::move(fit));
         }
@@ -933,10 +967,10 @@ void metric(Cpu &c,std::uint32_t pc) {
     for(const auto &scope:state.scopes)if(scope.object==text && scope.help_page!=~0u) {
         const auto &page=state.help_pages.at(scope.help_page);
         require(pc!=0x132c0c && start==page.pointer && equal(start,page.layout.bytes) &&
-                ld16(text+22)==plain_help::cell*16 && ld16(text+24)==plain_help::cell*16 && !ld16(text+26) &&
-                ld16(text+28)==plain_help::gap*16 && ld8(text+30)==255 &&
+                ld16(text+22)==page.cell*16 && ld16(text+24)==page.cell*16 && !ld16(text+26) &&
+                ld16(text+28)==page.gap*16 && ld8(text+30)==255 &&
                 ld16(text+174)==100 && ld16(text+176)==100 && ld16(context+60)==100 &&
-                c.r[15].w[0]==plain_help::cell*16,"Help derived metric scope/geometry drift; terminate session");
+                c.r[15].w[0]==page.cell*16,"Help derived metric scope/geometry drift; terminate session");
         const auto offset=current-start;
         const auto at=std::lower_bound(page.layout.offsets.begin(),page.layout.offsets.end(),offset);
         require(current>=start && at!=page.layout.offsets.end() && *at==offset,
@@ -1803,6 +1837,14 @@ std::span<const std::uint8_t> direct_layout_target(std::uint32_t source) {
     const auto &t=state.targets[i];
     return !t.format && !t.external?std::span<const std::uint8_t>(t.target):std::span<const std::uint8_t>{};
 }
+std::optional<IllustratedHelpStyle> illustrated_help_style(std::uint32_t source) {
+    if(!state.proportional || direct_layout_target(source).empty())return {};
+    const auto index=find_source(source);
+    if(index==state.targets.size())return {};
+    const auto page=state.targets[index].help_page;
+    if(page>=state.help_pages.size() || !state.help_pages[page].illustrated)return {};
+    const auto &layout=state.help_pages[page];return IllustratedHelpStyle{layout.cell,layout.gap};
+}
 bool observe(Cpu &c,std::uint32_t pc) {
     if(!state.configured)return false;
     switch(pc) {
@@ -1840,7 +1882,8 @@ bool observe(Cpu &c,std::uint32_t pc) {
     auto i=find_source(ld32(o));if(i==state.targets.size())return false;auto &t=state.targets[i];
     ++stats.matched;t.seen=true;
     if(state.mode!=at1_text::Mode::present || t.format)return false;
-    const bool help=state.proportional && pc==0x13233c && t.help_page<state.help_pages.size() && plain_help_owner(c,o);
+    const bool help=state.proportional && pc==0x13233c && t.help_page<state.help_pages.size() &&
+        (state.help_pages[t.help_page].illustrated?illustrated_help_owner(c,o,state.help_pages[t.help_page]):plain_help_owner(c,o));
     const auto fixed_rows=pc==0x13233c && skill_panel(t,o) && skill_card_draw(c,o)?skill_card_rows:0u;
     const auto box=help?std::optional<flow::Box>{}:direct_flow_box(t,o,fixed_rows);
     if(!binding() || c.r[28].w[0]!=0xa7ea70 || (!help && !box && !admission(t,o)) || state.scopes.size()>=64) {++stats.refusals;return false;}
@@ -1900,12 +1943,21 @@ void unbind_external(std::uint64_t generation) {
         auto &t=state.targets[i];if(t.external && t.generation==generation)t.live=false;
     }
 }
-std::uint32_t prompt_source_identity(const Cpu &c,std::uint32_t pc) {
-    if(pc!=0x132af0 && pc!=0x13233c)return 0;
-    const auto o=object(c,pc);if(!span(o,180))return 0;
+at1_input_prompts::SourceIdentity prompt_source_identity(const Cpu &c,std::uint32_t pc) {
+    if(pc!=0x132af0 && pc!=0x13233c)return {};
+    const auto o=object(c,pc);if(!span(o,180))return {};
+    const auto certified=[](const Target &t) -> at1_input_prompts::SourceIdentity {
+        // External dialogue choices and copied/formatted text never prove a
+        // static menu action. Only the ELF-authenticated package row can.
+        if(!t.external && !t.format && t.live && equal(t.source,t.original))return {t.source,t.original};
+        return t.source;
+    };
     for(auto i=state.scopes.rbegin();i!=state.scopes.rend();++i)
-        if(i->sp==c.r[29].w[0] && i->object==o && i->pointer==ld32(o))return state.targets[i->target].source;
-    return ld32(o); // direct JP consumer, still authenticated by prompt owner
+        if(i->sp==c.r[29].w[0] && i->object==o && i->pointer==ld32(o))return certified(state.targets[i->target]);
+    const auto p=ld32(o);
+    const auto row=indexed_row(state.static_sources,p);
+    if(row!=state.targets.size())return certified(state.targets[row]);
+    return p; // direct JP consumer, still authenticated by pinned prompt owner
 }
 Counters counters(){return stats;}
 void report() {

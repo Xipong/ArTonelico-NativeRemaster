@@ -425,6 +425,31 @@ int main(int argc,char **argv) {
               grow_stock.end.budget-grow_wide.end.budget==45,
               "pending texture or palette retains a growing wide fan through the original material call");
     }
+    // A wholly classic-culled layer has no stock projection continuation.
+    // It must still reach the original writer when only material or packet
+    // room is unavailable. Exercise both sides, both source lists and both
+    // banks; the same clipped fan must survive the real writer rollover.
+    for (const auto &fringe : {quad(-500,-360),quad(360,500)})
+    for (const auto slot : {floor_slot,unsigned(grass)})
+    for (unsigned bank=0;bank<2;++bank) for (unsigned kind : {1u,2u}) {
+        const auto stock=draw(fringe,true,bank,0,0,kind,slot);
+        const auto wide_roomy=draw(fringe,false,0,0,0,kind,slot);
+        check(!stock.size && wide_roomy.count==4,"wide-only source has no classic fan to defer");
+        const auto rotated=bank_limited(fringe,false,bank,slot,kind);
+        const unsigned next=8192u*(bank^1u), prefix=kind>=2 ? 32u : 0u;
+        check(rotated.count==wide_roomy.count && extents(rotated)==extents(wide_roomy) &&
+              rotated.final_bank==kScratchpadBase+next && rotated.flush_steps==4 &&
+              !std::memcmp(rotated.scratch.data()+next,wide_roomy.scratch.data()+prefix,rotated.size),
+              "classic-culled fan keeps authored positions/ST through the original bank refill");
+        for (unsigned unresolved : {1u,2u}) {
+            const auto resolved=draw(fringe,false,bank,19,19,kind,slot);
+            const auto actual=draw(fringe,false,bank,19,19,kind,slot,false,false,1.f,false,false,
+                                   false,false,0,unresolved);
+            check(actual.count==resolved.count && actual.material_calls==1 &&
+                  actual.scratch==resolved.scratch && extents(actual)==extents(resolved),
+                  "classic-culled fan reaches the writer with pending texture or CLUT");
+        }
+    }
     const auto reserved=100000-classic.end.budget-141+1;
     for (const auto budget : {-1, 190, reserved}) {
         const auto bounded=[&](bool stock) {

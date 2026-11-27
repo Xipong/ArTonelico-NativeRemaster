@@ -71,6 +71,11 @@ struct Scope {
     std::uint32_t sp, object, pointer, frame;
     Snapshot mode;
     std::vector<unsigned char> bytes;
+    // Package-certified sources are independent of the older pinned producers.
+    // Own the witness for the frame; never retain a package vector reference.
+    std::uint32_t certified_pointer{};
+    std::vector<unsigned char> certified_original;
+    unsigned certified_actions{};
 };
 std::vector<Scope> scopes;
 struct Pending { Cpu cpu{}; std::uint32_t context{}; };
@@ -203,37 +208,79 @@ bool native_canvas(std::span<const Rect> rects, int x, int y, int w, int h,
     }
     out=std::move(canvas); return true;
 }
-bool binding(const Source &s) {
-    return span(s.pointer,s.original.size()) && std::equal(s.original.begin(),s.original.end(),g_ram+s.pointer) &&
-        ld32(s.producer)==s.high && ld32(s.producer+4)==0x0c0b1555 && ld32(s.producer+8)==s.low &&
-        ld32(0x132af0)==0x27bdf780 && ld32(0x13233c)==0x27bdf790 &&
+bool common_binding() {
+    return ld32(0x132af0)==0x27bdf780 && ld32(0x13233c)==0x27bdf790 &&
         ld32(0x133400)==0x3c0f0080 && ld32(0x58dfc8)==0x413430 && ld32(0x58dfcc)==0x413458 &&
         ld16(0x413430+10)==20 && ld16(0x413430+12)==22 && ld16(0x413458+10)==20 && ld16(0x413458+12)==22;
+}
+bool binding(const Source &s) {
+    return span(s.pointer,s.original.size()) && std::equal(s.original.begin(),s.original.end(),g_ram+s.pointer) &&
+        ld32(s.producer)==s.high && ld32(s.producer+4)==0x0c0b1555 && ld32(s.producer+8)==s.low && common_binding();
+}
+bool certified_binding(std::uint32_t pointer,std::span<const unsigned char> original) {
+    return !original.empty() && span(pointer,original.size()) &&
+        std::equal(original.begin(),original.end(),g_ram+pointer) && common_binding();
 }
 std::vector<unsigned char> read_string(std::uint32_t p) {
     std::vector<unsigned char> b;
     for(unsigned i=0;i<4096 && span(p+i,1);++i){auto v=ld8(p+i);b.push_back(v);if(!v)return b;}
     return {};
 }
-bool legal_layout(const std::vector<unsigned char> &b, const Source &s) {
+bool legal_layout(const std::vector<unsigned char> &b, std::string_view controls) {
     std::size_t control=0;
     for(std::size_t i=0;i+1<b.size();) {
         if(b[i]>=0x80){if(i+2>=b.size())return false;i+=2;continue;}
-        if(i+4>=b.size() || control+4>s.controls.size() ||
-            std::string_view(reinterpret_cast<const char*>(b.data()+i),4)!=s.controls.substr(control,4))return false;
+        if(i+4>=b.size() || control+4>controls.size() ||
+            std::string_view(reinterpret_cast<const char*>(b.data()+i),4)!=controls.substr(control,4))return false;
         control+=4;i+=4;
     }
-    return !b.empty() && control==s.controls.size();
+    return !b.empty() && control==controls.size();
 }
-void begin(Cpu &c,std::uint32_t pc,std::uint32_t identity) {
-    const auto s=std::find_if(std::begin(sources),std::end(sources),[&](auto &s){return s.pointer==identity;});
-    if(s==std::end(sources))return;
+// The same stock text/IM interpreter is shared by menus across the game.
+// Certify only complete original UI C-strings with explicit Japanese action
+// labels immediately before their native IM00/IM01. This is not a global
+// icon-ID substitution; script tutorial glyphs and ambiguous labels stay native.
+struct CertifiedActions { unsigned mask{};std::string controls; };
+CertifiedActions certify_actions(std::span<const unsigned char> source) {
+    CertifiedActions result;
+    if(source.empty() || source.size()>4096 || source.back()!=0)return {};
+    constexpr unsigned char confirm[]={0x8c,0x88,0x92,0xe8}; // 決定
+    constexpr unsigned char back[]={0x96,0xdf,0x82,0xe9}; // 戻る
+    unsigned refused=0;
+    std::size_t start=0;
+    for(std::size_t i=0;i+1<source.size();) {
+        if(source[i]>=0x80) {
+            if(i+2>=source.size())return {};
+            i+=2;continue;
+        }
+        if(i+4>=source.size() || source[i]!='I' || source[i+1]!='M' ||
+           source[i+2]!='0' || source[i+3]<'0' || source[i+3]>'9')return {};
+        const unsigned id=source[i+3]-'0';
+        if(id<2) {
+            const auto &suffix=id?back:confirm;
+            if(i-start>=sizeof suffix && std::equal(std::begin(suffix),std::end(suffix),source.begin()+i-sizeof suffix))
+                result.mask|=1u<<id;
+            else refused|=1u<<id;
+        }
+        result.controls.append(reinterpret_cast<const char *>(source.data()+i),4);
+        i+=4;start=i;
+    }
+    result.mask&=~refused; // an ambiguous repeated action never gets replaced
+    return result;
+}
+void begin(Cpu &c,std::uint32_t pc,SourceIdentity identity) {
+    const auto s=std::find_if(std::begin(sources),std::end(sources),[&](auto &s){return s.pointer==identity.pointer;});
+    const bool pinned=s!=std::end(sources);
+    if(!pinned && identity.original.empty())return;
     const auto object=c.r[pc==0x132af0?4:5].w[0];
-    if(!span(object,180)||c.r[28].w[0]!=0xa7ea70||!binding(*s)||scopes.size()>=32){++stats.refused;return;}
+    if(!span(object,180)||c.r[28].w[0]!=0xa7ea70||scopes.size()>=32 ||
+       !(pinned?binding(*s):certified_binding(identity.pointer,identity.original))){++stats.refused;return;}
     const auto pointer=ld32(object);auto bytes=read_string(pointer);
-    if(!legal_layout(bytes,*s)){++stats.refused;return;}
-    // Copied/translated bytes require the source owner's explicit identity.
-    scopes.push_back({s,c.r[29].w[0],object,pointer,pc==0x132af0?2176u:2160u,snapshot(),std::move(bytes)});++stats.layouts;
+    const auto certified=pinned?CertifiedActions{}:certify_actions(identity.original);
+    if((!pinned&&!certified.mask) || !legal_layout(bytes,pinned?s->controls:std::string_view(certified.controls))){++stats.refused;return;}
+    Scope scope{pinned?s:nullptr,c.r[29].w[0],object,pointer,pc==0x132af0?2176u:2160u,snapshot(),std::move(bytes),0,{},0};
+    if(!pinned){scope.certified_pointer=identity.pointer;scope.certified_original.assign(identity.original.begin(),identity.original.end());scope.certified_actions=certified.mask;}
+    scopes.push_back(std::move(scope));++stats.layouts;
 }
 void end(Cpu &c,std::uint32_t pc) {
     const auto frame=pc==0x132e34?2176u:2160u;
@@ -256,7 +303,7 @@ Label label(const Snapshot &s,unsigned id) {
     }
 }
 Counters counters(){return stats;}
-bool observe(Cpu &c,std::uint32_t pc,std::uint32_t identity) {
+bool observe(Cpu &c,std::uint32_t pc,SourceIdentity identity) {
     if(pc==0x132af0||pc==0x13233c){begin(c,pc,identity);return false;}
     if(pc==0x132e34||pc==0x1324fc){end(c,pc);return false;}
     if(pc!=0x133400)return false;
@@ -273,7 +320,9 @@ bool observe(Cpu &c,std::uint32_t pc,std::uint32_t identity) {
     require(ld32(object)==it->pointer && std::equal(it->bytes.begin(),it->bytes.end(),g_ram+it->pointer),"native prompt immutable layout drift");
     if(token<it->pointer || token+4>it->pointer+it->bytes.size() || ld8(token)!='I'||ld8(token+1)!='M'||ld8(token+2)!='0')return false;
     unsigned id=ld8(token+3)-'0';if(id>1)return false;
-    if(c.r[23].w[0]!=(id?0x413458u:0x413430u)||!binding(*it->source))return false;
+    if(c.r[23].w[0]!=(id?0x413458u:0x413430u))return false;
+    if(it->source ? !binding(*it->source) :
+        (!(it->certified_actions&(1u<<id)) || !certified_binding(it->certified_pointer,it->certified_original)))return false;
     auto legend=label(it->mode,id);if(!drawable(legend)){++stats.refused;return false;}
     auto rects=rectangles(legend);
     // One REGLIST packet with explicit PRIM/RGBAQ/XYZ2/XYZ2 per span.

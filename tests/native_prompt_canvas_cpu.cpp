@@ -127,6 +127,53 @@ int main(int argc,char**argv){try{
         c.r[29].w[0]=stack-2160;c.r[16].w[0]=object;check(!ip::observe(c,0x1324fc));
     }
     check(submissions==0&&ip::counters().staged_draws==2*cases);
+    // The character-selection footer is not one of the eleven producer-pinned
+    // contexts. Its exact original is authenticated by the campaign UI row.
+    constexpr unsigned character_guide=0xa2ce00, translated=0x1650000;
+    constexpr unsigned char original_guide[]={0x83,0x4c,0x83,0x83,0x83,0x89,0x83,0x4e,0x83,0x5e,0x81,0x5b,0x91,0x49,0x91,0xf0,0x49,0x4d,0x30,0x36,0x81,0x40,0x8c,0x88,0x92,0xe8,0x49,0x4d,0x30,0x30,0x81,0x40,0x96,0xdf,0x82,0xe9,0x49,0x4d,0x30,0x31,0x00};
+    const std::span<const unsigned char> guide(original_guide);
+    if(std::string_view(argv[1])=="--pinned-witnesses")
+        std::copy(guide.begin(),guide.end(),g_ram+character_guide);
+    check(std::equal(guide.begin(),guide.end(),g_ram+character_guide));
+    auto semantics=ip::certify_actions(guide);
+    check(semantics.mask==3 && semantics.controls=="IM06IM00IM01");
+    // A valid icon ID is not sufficient when its source label is ambiguous.
+    std::vector<unsigned char> ambiguous(guide.begin(),guide.end());
+    constexpr std::string_view confirm_token="IM00", back_token="IM01";
+    auto confirm=std::search(ambiguous.begin(),ambiguous.end(),confirm_token.begin(),confirm_token.end());
+    *(confirm-4)=0x81;*(confirm-3)=0x40;
+    check(ip::certify_actions(ambiguous).mask==2);
+    std::copy(guide.begin(),guide.end(),g_ram+translated);
+    // Simulate the owner-supplied translated pointer. Two-byte glyphs and
+    // all structural tokens remain valid, not a raw content-only match.
+    st8(translated,0x81);st8(translated+1,0x40);
+    ip::accepted_input(ip::Device::keyboard_mouse);
+    st32(object,translated);Cpu prompts{};
+    prompts.r[28].w[0]=0xa7ea70;prompts.r[29].w[0]=stack;prompts.r[5].w[0]=object;
+    const auto layouts=ip::counters().layouts;
+    check(!ip::observe(prompts,0x13233c,character_guide)&&ip::counters().layouts==layouts);
+    check(!ip::observe(prompts,0x13233c,ip::SourceIdentity{character_guide,ambiguous})&&ip::counters().layouts==layouts);
+    check(!ip::observe(prompts,0x13233c,ip::SourceIdentity{character_guide,guide})&&ip::counters().layouts==layouts+1);
+    prompts.r[29].w[0]-=2496;prompts.r[20].w[0]=object;prompts.r[17].w[0]=context;prompts.r[22].w[0]=queue;
+    prompts.r[19].w[0]=1824*16+30*16;prompts.r[21].w[0]=320;prompts.r[18].w[0]=352;prompts.r[2].d[0]=0x80000000;
+    for(unsigned id:{0u,1u,6u}){
+        const std::string token="IM0"+std::to_string(id);
+        auto found=std::search(guide.begin(),guide.end(),token.begin(),token.end());
+        check(found!=guide.end());
+        st32(context+36,translated+unsigned(found-guide.begin()));st32(context+16,1728*16+62*16);
+        st32(queue,packet);st32(queue+4,packet);st32(queue+48,0);
+        prompts.r[23].w[0]=id==1?0x413458:0x413430;
+        const auto replaced=ip::counters().replacements;
+        check(ip::observe(prompts,0x133400)==(id<2));
+        check(ip::counters().replacements==replaced+(id<2));
+    }
+    // Source drift while the scope is open cannot produce a replacement.
+    st8(character_guide,0x81);
+    st32(context+36,translated+unsigned(std::search(guide.begin(),guide.end(),back_token.begin(),back_token.end())-guide.begin()));
+    prompts.r[23].w[0]=0x413458;
+    check(!ip::observe(prompts,0x133400));st8(character_guide,guide.front());
+    prompts.r[29].w[0]=stack-2160;prompts.r[16].w[0]=object;check(!ip::observe(prompts,0x1324fc));
+    check(!ip::observe(prompts,0x133400));
     using namespace ps2::gs;namespace bridge=ps2::gs::gpu::native_ui_bridge;
     State state{};state.prmodecont=1;state.ctx[0].frame=2ull<<16;state.ctx[0].xyoffset=1728*16ull|(1824*16ull<<32);state.ctx[0].scissor=127ull<<16|63ull<<48;
     state.ctx[0].alpha=0x44;state.ctx[0].zbuf=1ull<<32;bridge::Target target;

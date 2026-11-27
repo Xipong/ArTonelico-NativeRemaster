@@ -92,10 +92,33 @@ def test_visible_source_copies_have_their_own_translations(authored):
         assert authored['targets'][key(offset)]['parts'] == [short]
 
 
+def test_recorded_items_have_complete_source_bound_russian_bodies(authored):
+    # 00:28 / 00:29: these Japanese bodies were visible despite the matching
+    # target rows being present. Keep the exact source and compact, complete
+    # meaning; the runtime flow test separately exercises their admission.
+    expected = {
+        0x8c52d8: (
+            '真っ赤な色をした石。綺麗に見えるけど、使い方によっては爆弾になってしまうのだから恐ろしい。',
+            'Ярко-красный камень. Красивый, но из него можно сделать бомбу — страшновато.'),
+        0x8c5f98: (
+            'シュレリア様からの借り物。中にパージャの立体図面が記録されてる。',
+            'Госпожа Шурелия дала брошь на время. Внутри — объёмная схема «Парджи».'),
+    }
+    for offset, (source, target) in expected.items():
+        row = authored['targets'][key(offset)]
+        assert row['source_sha256'] == hashlib.sha256(source.encode('cp932') + b'\0').hexdigest()
+        assert row['parts'] == [target]
+    # Item-card categories are not menu descriptions: the subtype alone
+    # identifies equipment and the material qualifier retains its meaning.
+    for offset, text in ((0x92e108, 'Сырьё: сбор'), (0x92e118, 'Сырьё: синтез'),
+                         (0x92e0d0, 'Аксессуар'), (0x92e0e8, 'Броня'), (0x92e138, 'Оружие')):
+        assert authored['targets'][key(offset)]['parts'] == [text]
+
+
 def test_battle_skill_description_and_hp_label_source_rows(authored, retail):
     expected = {
         0x8a3600: ('高速で剣を振り下ろし、衝撃波で対象に物理＋風属性の中ダメージ。',
-                   'Резко опускает меч. Ударная волна наносит цели средний физический урон и урон ветром.'),
+                   'Быстро опускает меч: ударная волна наносит средний физический урон и урон ветром.'),
         0x84e7a8: ('消費ＨＰ', 'Расход HP'),
         0x9622c0: ('自動発動スキル', 'Автонавык'),
         0x9622d0: ('回復スキル', 'Лечение'),

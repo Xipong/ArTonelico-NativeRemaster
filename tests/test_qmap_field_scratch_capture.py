@@ -205,7 +205,16 @@ int main() {
         }
         put(s.display,s.bank+s.qwc*16);
         put(s.display+48,s.qwc);
-        reject(s.sp+160,left?s.x_origin:s.x_origin+10239); // no longer entirely classic-outside
+        reject(s.sp+160,left?s.x_origin+1:s.x_origin+10239); // no longer entirely classic-outside
+        // Exact classic boundary has no canonical samples. Quantization of
+        // the last projected coordinate must not create a one-tick hole.
+        const unsigned edge=left?s.x_origin:s.x_origin+10240;
+        const unsigned v=left?1u:0u;
+        const unsigned at=s.sp+160+16*v;
+        const unsigned previous=atlas_dma::word<unsigned>(g_ram+at);
+        put(at,edge);
+        assert(field::capture(s.cpu,true));
+        put(at,previous);
         reject(s.sp+172,0);
         // The original PACKED RGBA lanes consume one low byte apiece. Flat
         // tint and translucency are valid source data, not a reason to lose
@@ -276,7 +285,26 @@ int main() {
         for(unsigned i=0;i<4;++i) {
             put(folded.sp+160+16*i,xs[i]);put(folded.sp+164+16*i,ys[i]);
         }
-        assert(!field::geometry(folded.cpu,true)); // same-winding triangles, concave perimeter
+        // Concave perimeter and folded strip are valid original triangles,
+        // but cannot safely share the native quad's destination snapshot.
+        for (unsigned variant=0;variant<3;++variant) {
+            constexpr unsigned delta[]{0,100,200};
+            put(folded.sp+160+16*3,x-100+delta[variant]);
+            if(variant==1) put(folded.sp+164+16*3,y-50); // folded, opposite winding
+            if(variant==2) put(folded.sp+164+16*3,y); // one degenerate triangle
+            const auto g=field::geometry(folded.cpu,true);
+            assert(g && !g->private_strip);
+            assert(!field::capture(folded.cpu,true));
+            sides::discard();
+            const auto before=folded.cpu;
+            assert(at1_qmap_atlas::route_side(folded.cpu,true));
+            assert(!std::memcmp(&before,&folded.cpu,sizeof before) && !sides::pending.count);
+            assert(!at1_qmap_atlas::route_side(folded.cpu,false));
+        }
+        // Both triangles have zero area: there is no geometry to recover.
+        for(unsigned i=0;i<4;++i) put(folded.sp+164+16*i,y+i*16);
+        for(unsigned i=0;i<4;++i) put(folded.sp+160+16*i,x+i*16);
+        assert(!field::geometry(folded.cpu,true));
         assert(!at1_qmap_atlas::route_side(folded.cpu,true));
     }
 

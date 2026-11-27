@@ -102,6 +102,9 @@ public:
     void st32(std::uint32_t address, std::uint32_t value) noexcept;
     void st64(std::uint32_t address, std::uint64_t value) noexcept;
     void st128(std::uint32_t address, const Reg128 &value) noexcept;
+    // Only the authenticated replay's original fully clipped branch sets
+    // this receipt. Failure to replay is not evidence of an empty stock fan.
+    bool discard_clipped_polygon() noexcept { fully_clipped_ = true; return false; }
 
 private:
     friend class Patch;
@@ -111,6 +114,7 @@ private:
     std::array<Reg128, 8> planes_; // original origins, then normals
     std::uint32_t base_, origin_;
     bool valid_ = true;
+    bool fully_clipped_ = false;
 };
 
 class Patch {

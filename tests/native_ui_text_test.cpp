@@ -1229,6 +1229,40 @@ int main(int argc,char **argv) {try {
         // The width cannot be inferred from a foreign centered style.
         st8(object_address+4,1);check(!ui::direct_flow_box(body,object_address),"foreign centered style admitted");
         std::cout<<"DIRECT_UI_FLOW measure_draw=PASS source_envelope=PASS scratch_retirement=PASS\n";
+        // A plain, fully revealed description (e.g. an item card body)
+        // can use a compact square cell without enlarging the two stock rows.
+        ui::Target longer;longer.source=0x1750800;longer.pointer=0x1770800;
+        longer.original.assign(body.original.begin(),body.original.begin()+32);longer.original.push_back(0);
+        for(const auto ch:std::u32string(U"Слово слово слово слово слово слово слово слово")) {
+            const auto pair=translated_glyph_cp932(ch);longer.ordinary.push_back(unsigned(longer.target.size()));
+            longer.target.insert(longer.target.end(),{std::uint8_t(pair>>8),std::uint8_t(pair)});
+        }
+        longer.target.push_back(0);
+        std::copy(longer.original.begin(),longer.original.end(),g_ram+longer.source);
+        std::copy(longer.target.begin(),longer.target.end(),g_ram+longer.pointer);
+        const auto compact_row=ui::state.static_sources.size();
+        ui::state.targets.insert(ui::state.targets.begin()+compact_row,longer);
+        ui::state.static_sources.emplace_back(longer.source,compact_row);
+        std::sort(ui::state.static_sources.begin(),ui::state.static_sources.end());
+        fresh(c,longer.source,8);st16(object_address+28,48);st8(object_address+31,255);
+        const auto original_box=ui::direct_flow_box(longer,object_address);
+        check(original_box && original_box->height==2*400,"static body original aperture");
+        ui::flow::Fit impossible; // authored style cannot fit the complete translated run
+        check(!ui::flow::fit_box(*original_box,[&](unsigned cell,ui::flow::Layout &out) {
+            return ui::plain_plan(longer,cell,original_box->width,out,false,ui::flow::Wrap::balanced_words);
+        },impossible),"static compact body fixture does not overflow authored style");
+        const auto measured=ui::stats.measurements;
+        c.r[4].w[0]=object_address;call_native(c,0x132af0);
+        const auto &compact=ui::state.flow_cache.at({unsigned(compact_row),8*352,2*400,352,352,48,3});
+        check(ui::stats.measurements==measured+1 && compact && !compact->excerpt && compact->cell_x==compact->cell_y &&
+              compact->cell_x<352 && compact->cell_y+compact->gap==400 && compact->layout.lines==2 &&
+              compact->layout.offsets.size()==longer.ordinary.size(),"static body failed complete compact fit");
+        prepare_cache(longer);c.r[4].w[0]=packet_context;c.r[5].w[0]=object_address;
+        const auto draws=ui::stats.draws;call_native(c,0x13233c);
+        check(ui::stats.draws==draws+1 && ld32(object_address)==longer.source && ld16(object_address+22)==352 &&
+              ld16(object_address+24)==352 && ld16(object_address+28)==48 && ui::state.scopes.empty(),
+              "static body draw diverged from measure or left compact guest style behind");
+        std::cout<<"STATIC_UI_FLOW authored_overflow=PASS complete_compact=PASS exact_restoration=PASS\n";
     }
     // Exact Impulse source from the authenticated ELF, full canonical RU
     // translation and an oversized edit at the same nine-column widget.
@@ -1254,7 +1288,7 @@ int main(int argc,char **argv) {try {
             std::sort(ui::state.static_sources.begin(),ui::state.static_sources.end());
             return index;
         };
-        const auto first=add(0x1751000,0x1771000,U"Резко опускает меч. Ударная волна наносит цели средний физический урон и урон ветром.");
+        const auto first=add(0x1751000,0x1771000,U"Быстро опускает меч: ударная волна наносит средний физический урон и урон ветром.");
         std::u32string excessive;
         for(unsigned i=0;i<36;++i)excessive+=U"Слово ";
         const auto second=add(0x1752000,0x1772000,excessive);
@@ -1297,7 +1331,7 @@ int main(int argc,char **argv) {try {
         std::cout<<"SKILL_DESCRIPTION_FLOW real_source=PASS full_russian=PASS common_profile=PASS\n";
         // The real card owns four rows even if the Japanese description
         // happened to occupy fewer. Do not apply that capacity elsewhere.
-        const auto short_row=add(0x1753000,0x1773000,U"Резко опускает меч. Ударная волна наносит цели средний физический урон и урон ветром.");
+        const auto short_row=add(0x1753000,0x1773000,U"Быстро опускает меч: ударная волна наносит средний физический урон и урон ветром.");
         auto &short_text=ui::state.targets[short_row];
         short_text.original.resize(35);
         short_text.original.back()=0;
@@ -1337,6 +1371,8 @@ int main(int argc,char **argv) {try {
         const auto pair=translated_glyph_cp932(U'…');
         const auto &bytes=overflow->layout.bytes;
         check(!full_card->excerpt && overflow->excerpt && overflow->cell_x==full_card->cell_x &&
+              full_card->cell_x==full_card->cell_y && overflow->cell_x==overflow->cell_y &&
+              full_card->cell_y+full_card->gap==24*16 && overflow->cell_y+overflow->gap==24*16 &&
               bytes.size()>=3 && bytes[bytes.size()-3]==std::uint8_t(pair>>8) && bytes[bytes.size()-2]==std::uint8_t(pair),
               "Skill card lost the full description or the marked, same-profile excerpt");
         std::cout<<"SKILL_CARD_APERTURE owner=PASS foreign_caller=PASS full_draw=PASS marked_excerpt=PASS\n";

@@ -345,12 +345,26 @@ bool Patch::try_scene_side_clip(Cpu &c, bool (*replay)(Cpu &, SceneClipStage &) 
         std::memcpy(stage.planes_.data(), PS2_RAM+stage.origin_, sizeof(stage.planes_));
         std::memcpy(stage.workspace_.data(), PS2_RAM+stage.base_, stage.workspace_.size());
         stage.valid_ = true;
+        stage.fully_clipped_ = false;
         if (wide) widen();
     };
     const auto count = [&](const Cpu &result) {
         const unsigned n = result.r[20].w[0];
         return n >= 3 && n <= SceneClipStage::capacity && result.r[2].d[0] == n &&
                result.r[19].d[0] == sp+32 && result.r[23].d[0] == sp+352 ? n : 0u;
+    };
+    const auto commit = [&](const Cpu &candidate, unsigned n) {
+        for (unsigned i = 0; i < n; ++i) {
+            Reg128 p;
+            stage.ld128(sp+32+16*i, p);
+            if (!scene_projection_ok(c.vu0, p, true)) return false;
+        }
+        // The original projector reads only the final position/ST pair.
+        std::memcpy(PS2_RAM+sp+32, stage.workspace_.data()+176+32, 16u*n);
+        std::memcpy(PS2_RAM+sp+352, stage.workspace_.data()+176+352, 16u*n);
+        c = candidate;
+        ++frame_scene_;
+        return true;
     };
     if (entry_room == ScenePacketRoom::ready) {
         reset_stage(true);
@@ -362,19 +376,7 @@ bool Patch::try_scene_side_clip(Cpu &c, bool (*replay)(Cpu &, SceneClipStage &) 
             if (!replayed || !n) return false;
             const auto room = scene_packet_room(candidate, n);
             if (room == ScenePacketRoom::invalid) return false;
-            if (room == ScenePacketRoom::ready) {
-                for (unsigned i = 0; i < n; ++i) {
-                    Reg128 p;
-                    stage.ld128(sp+32+16*i, p);
-                    if (!scene_projection_ok(c.vu0, p, true)) return false;
-                }
-                // The original projector reads only the final position/ST pair.
-                std::memcpy(PS2_RAM+sp+32, stage.workspace_.data()+176+32, 16u*n);
-                std::memcpy(PS2_RAM+sp+352, stage.workspace_.data()+176+352, 16u*n);
-                c = candidate;
-                ++frame_scene_;
-                return true;
-            }
+            if (room == ScenePacketRoom::ready) return commit(candidate, n);
         }
     }
     // Bounds for the fast path are not a reason to change the stock clip,
@@ -395,6 +397,20 @@ bool Patch::try_scene_side_clip(Cpu &c, bool (*replay)(Cpu &, SceneClipStage &) 
     };
     auto &d = deferred_clip;
     d.stock_n = read_stage(false, d.stock_pos, d.stock_st);
+    if (!d.stock_n && stage.valid_ && stage.fully_clipped_) {
+        // A completely classic-culled polygon never reaches the stock
+        // projection continuation. Deferring this case used to erase the
+        // wide-only layer whenever texture/CLUT work or a bank refill was
+        // pending. Re-run the widened clip against the actual EE budget and
+        // only accept a finished replay; the original writer still owns
+        // material preparation, bank rotation and any subsequent suspension.
+        reset_stage(true);
+        Cpu candidate = c;
+        if (!replay(candidate, stage) || !stage.valid_ || candidate.budget < 0) return false;
+        const auto n = count(candidate);
+        if (!n || scene_packet_room(candidate, n) == ScenePacketRoom::invalid) return false;
+        return commit(candidate, n);
+    }
     d.wide_n = d.stock_n ? read_stage(true, d.wide_pos, d.wide_st) : 0;
     if (d.wide_n) {
         d.cpu = &c; d.frame = active_frame_; d.sp = sp; d.poly = poly; d.origin = stage.origin_;
@@ -1649,7 +1665,7 @@ void Patch::finish_prepared_encounter(const Cpu &c) noexcept {
     // GS XYZ3 (queue the same second vertex without rasterizing it).
     for(unsigned i=0;i<pending.count;++i)
         st64(kScratchpadBase+pending.packets[i].offset+8,encounter_no_raster_regs);
-    if(qa::armed(input.frame)) {
+    {
         unsigned marked=0;
         for(unsigned i=0;i<pending.count;++i) {
             const auto stamp=scratch_revision::snapshot80(pending.packets[i].offset);
@@ -1661,7 +1677,8 @@ void Patch::finish_prepared_encounter(const Cpu &c) noexcept {
             v.offset+=16;v.original=v.actual=ld64(kScratchpadBase+v.offset);
             if(hud::stage(v,stamp) && first)++marked;
         }
-        qa::admitted(input.frame,input.epoch,input.caller_stack,pending.count,marked);
+        if(qa::armed(input.frame))
+            qa::admitted(input.frame,input.epoch,input.caller_stack,pending.count,marked);
     }
 }
 

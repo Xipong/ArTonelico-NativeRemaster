@@ -113,6 +113,13 @@ int main() {
     assert(flow::fit_box({400,320,128,128,32},short_measure,fitted));
     assert(fitted.cell_x==128 && fitted.cell_y==128 && fitted.gap==32 && fitted.layout.lines==2);
     assert(!flow::fit_box({400,159,128,128,32},short_measure,fitted));
+    // An authored static body otherwise fell back to its Japanese source
+    // despite having a complete compact Russian fit in the same aperture.
+    assert(flow::fit_static_panel({400,160,128,128,32},short_measure,96,fitted));
+    assert(fitted.cell_x==96 && fitted.cell_y==96 && fitted.gap==64 && fitted.layout.lines==1);
+    assert(!flow::fit_static_panel({400,160,128,128,32},short_measure,110,fitted));
+    assert(fitted.cell_x==96 && fitted.cell_y==96 && fitted.gap==64 && fitted.layout.lines==1);
+
     assert(flow::choose_role_width(320,[](unsigned){return 4;})==320);
     assert(flow::choose_role_width(320,[](unsigned d){return d<=272?3u:d<=304?2u:1u;})==272);
     assert(flow::choose_role_width(320,[](unsigned d){return d<=240?4u:3u;})==240);
@@ -146,5 +153,39 @@ int main() {
     assert(flow::description_excerpt(amount,amount_tokens,88,1,ellipsis,mark,excerpt));
     assert((excerpt.bytes==Bytes{0x84,0x40,0x81,0x40,0x82,0x51,0x82,0x54,0x82,0x4f,
                                 0x81,0x40,0x82,0x4f,0x82,0x4f,0x82,0x4f,0x81,0x63,0}));
-    std::cout<<"PASS native text flow: exact words/controls, indexed metrics, atomic bounds, shared role and marked excerpt\n";
+    // The Skill card had three packed lines followed by a lone short word.
+    // Full-reveal panels balance word boundaries without increasing row
+    // count, dropping bytes or modifying authored CR.
+    Bytes paragraph;std::vector<flow::Token> words;
+    auto add=[&](std::string_view phrase) {
+        for(const auto ch:phrase) {
+            const auto at=unsigned(paragraph.size());
+            if(ch=='\n') {
+                paragraph.insert(paragraph.end(),{'C','R'});
+                words.push_back({at,2,0,0,0,0,false,false,true});
+            } else {
+                paragraph.push_back(ch);paragraph.push_back(ch);
+                const auto blank=ch==' ';
+                words.push_back({at,2,blank?3u:10u,blank?0u:10u,1,1,true,blank,false,blank});
+            }
+        }
+    };
+    add("aa bb cc dd ee\nff gg");paragraph.push_back(0);
+    auto balanced=flow::Wrap::balanced_words;
+    flow::Layout greedy,organically;
+    assert(flow::plan(paragraph,words,70,greedy)==flow::Error::none);
+    assert(flow::plan(paragraph,words,70,organically,balanced)==flow::Error::none);
+    assert(organically.lines==greedy.lines && organically.lines==3);
+    const Bytes balanced_bytes{'a','a','a','a',' ',' ','b','b','b','b',' ',' ','C','R',
+        'c','c','c','c',' ',' ','d','d','d','d',' ',' ','e','e','e','e','C','R','f','f','f','f',' ',' ','g','g','g','g',0};
+    assert(organically.bytes==balanced_bytes);
+    const auto old=organically;
+    assert(flow::plan(paragraph,words,19,organically,balanced)==flow::Error::width);
+    assert(organically.bytes==old.bytes);
+    // Quantities remain atomic at both automatic wrapping and excerpts.
+    assert(flow::plan(amount,amount_tokens,66,organically,balanced)==flow::Error::none);
+    const Bytes quantity{0x82,0x51,0x82,0x54,0x82,0x4f,0x81,0x40,0x82,0x4f,0x82,0x4f,0x82,0x4f};
+    assert(std::search(organically.bytes.begin(),organically.bytes.end(),quantity.begin(),quantity.end())!=organically.bytes.end());
+    assert(flow::plan(amount,amount_tokens,63,organically,balanced)==flow::Error::width);
+    std::cout<<"PASS native text flow: exact words/controls, indexed metrics, atomic bounds, shared role, balanced words and marked excerpt\n";
 }

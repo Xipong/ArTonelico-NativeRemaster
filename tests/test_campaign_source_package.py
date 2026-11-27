@@ -24,7 +24,10 @@ def test_source_accepts_only_the_paired_authored_campaign_targets():
         story_doc = {'format': 'at1-campaign-story-targets-v1', 'binding': story.BINDING,
                      'targets': {story_id: {'source_sha256': 'a' * 64, 'parts': {'0': 'Пример'}}}}
         ui_doc = {'format': 'at1-campaign-ui-targets-v1', 'elf_sha256': story.BINDING['elf_sha256'],
-                  'targets': {'SLPS_256.04:ui/cstr/00000004': {'source_sha256': 'b' * 64, 'parts': ['Меню']}}}
+                  'targets': {'SLPS_256.04:ui/cstr/00000004': {'source_sha256': 'b' * 64, 'parts': ['Меню']}},
+                  'observed_literals': {'equipment.remove': {
+                      'candidates': [{'source_sha256': 'c' * 64, 'source_size': 11}],
+                      'parts': ['Снять']}}}
         for name in (compiler, 'tools/compile_native_text_overlay.py', 'tools/compile_native_ui_text.py'):
             target = case.project / name
             if not target.exists():

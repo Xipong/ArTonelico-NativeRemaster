@@ -13,10 +13,10 @@ inline constexpr std::array styles{
     Style{14,0,16}, Style{12,0,20}, Style{11,1,21}, // fixed-width controls / fonts
 };
 
-inline bool illustrated_owner(const Cpu &c) {
+inline bool illustrated_owner(const Cpu &c, unsigned continuation=0x1171bc) {
     constexpr unsigned box=0x435990, art=0x4359c0;
     const auto sp=c.r[29].w[0];
-    if (c.r[21].w[0]!=box || c.r[28].w[0]!=0xa7ea70 || c.r[31].w[0]!=0x1171bc ||
+    if (c.r[21].w[0]!=box || c.r[28].w[0]!=0xa7ea70 || c.r[31].w[0]!=continuation ||
         (sp&15) || sp<0x100000 || sp>kRamSize-2352 ||
         ld32(sp+2216)!=0x1163f4 || ld32(sp+2256)!=0x11907c || ld32(sp+2272)!=0x11e4e8 ||
         ld32(sp+2304)!=0x11e430 || ld32(sp+2336)!=0x2ccdf0) return false;
@@ -36,6 +36,16 @@ inline bool illustrated_owner(const Cpu &c) {
            source!=0 && ld32(box+24)==source && ld32(sp+464)==source;
 }
 
+// Shared producer/draw geometry: never install the derived style if the
+// exact original rectangle or scale would reject that layout at draw time.
+inline bool illustrated_geometry(const Cpu &c,unsigned o,unsigned cell,unsigned gap) {
+    return o==c.r[29].w[0]+464 && ld32(0x56e288)==0x3f800000 && ld32(0x56e28c)==0x3f800000 &&
+        ld8(o+4)==16 && !ld16(o+20) && ld16(o+22)==cell*16 && ld16(o+24)==cell*16 &&
+        !ld16(o+26) && ld16(o+28)==gap*16 && ld8(o+30)==13 && ld8(o+31)==255 && !ld16(o+48) &&
+        ld16(o+174)==100 && ld16(o+176)==100 &&
+        ld32(o+8)==c.r[22].w[0]+24*16 && ld32(o+12)==c.r[30].w[0]+39*16;
+}
+
 // The generated caller uses the real 0x132af0 and resumes at its existing
 // post-constructor label. Style fields in the *local* text object identify
 // the attempt after a yielded call; there is no sidecar state to unwind.
@@ -51,6 +61,13 @@ inline bool prepare(Cpu &c) {
         st16(o+22,s.cell*16);st16(o+24,s.cell*16);
         st16(o+28,s.gap*16);st8(o+30,s.columns);
     };
+    // The regular illustrated corpus has a cold, measured word layout.
+    // Use the chosen square font and leave row breaks to that immutable
+    // buffer's scoped draw. No native per-character measuring retries.
+    if(const auto style=at1_ui_text::illustrated_help_style(ld32(o));style &&
+       c.r[16].w[0]==18 && c.r[17].w[0]==18 && c.r[18].w[0]==18 && illustrated_geometry(c,o,18,4)) {
+        install({style->cell,style->gap,13});return false;
+    }
     if (ld16(o+48)==0) {
         if (c.r[16].w[0]!=18 || c.r[17].w[0]!=18 || c.r[18].w[0]!=18 ||
             ld16(o+22)!=288 || ld16(o+24)!=288 || ld16(o+28)!=64 || ld8(o+30)!=13) return false;

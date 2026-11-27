@@ -71,6 +71,9 @@ struct Layout {
 struct Box { std::uint32_t width{},height{},cell_x{},cell_y{},gap{}; };
 struct Fit { Layout layout; std::uint32_t cell_x{},cell_y{},gap{}; bool excerpt{}; };
 enum class Error { none, input, width, lines, glyphs, bytes };
+// Full-reveal static panels can balance whole words within the minimum row
+// count; story/typewriter and unspaced scripts retain the greedy consumer.
+enum class Wrap { greedy, balanced_words };
 inline const char *message(Error error) noexcept {
     switch (error) {
     case Error::none: return "";
@@ -86,7 +89,7 @@ inline const char *message(Error error) noexcept {
 // the final NUL) is retained, with only whole CR tokens inserted at legal token boundaries.
 // Metrics index the resulting immutable byte stream, not the input token list.
 inline Error plan(std::span<const std::uint8_t> source, std::span<const Token> tokens,
-                  std::uint32_t width, Layout &out) {
+                  std::uint32_t width, Layout &out, Wrap wrap=Wrap::greedy) {
     if (!width || width > 65535 || source.empty() || source.size() > 4096 ||
         source.back() || std::find(source.begin(), source.end()-1, 0) != source.end()-1)
         return Error::input;
@@ -111,7 +114,8 @@ inline Error plan(std::span<const std::uint8_t> source, std::span<const Token> t
         const auto &t=tokens[i];
         if(t.newline){previous=tokens.size();continue;}
         if(t.space || !(t.metric || t.advance || t.ink || t.columns))continue;
-        if(previous!=tokens.size() && (tokens[previous].glue_right || t.glue_left))
+        if(previous!=tokens.size() && (tokens[previous].glue_right || t.glue_left ||
+             (tokens[previous].decimal && t.decimal)))
             std::fill(breakable.begin()+previous+1,breakable.begin()+i+1,false);
         previous=i;
     }
@@ -186,6 +190,50 @@ inline Error plan(std::span<const std::uint8_t> source, std::span<const Token> t
         }
         return Error::none;
     };
+    // Balance each authored paragraph independently. The primary objective
+    // is the fewest complete rows, then total squared unused width (including
+    // the final row, avoiding the trailing one-word fragments seen in cards).
+    // Never manufacture hyphenation or split a word/numeric group. The caller
+    // may choose a smaller authored style when a word cannot fit its panel.
+    auto balanced = [&](std::size_t first,std::size_t last) {
+        if(first==last)return Error::none;
+        std::vector<std::size_t> cuts{first};
+        for(auto i=first;i+1<last;++i)
+            if(tokens[i].break_after && breakable[i+1] && !tokens[i+1].space)cuts.push_back(i+1);
+        cuts.push_back(last);
+        struct Choice { unsigned rows=~0u;std::uint64_t cost{};std::size_t next{};bool trim{}; };
+        std::vector<Choice> best(cuts.size());best.back().rows=0;
+        for(auto i=cuts.size()-1;i-->0;) {
+            for(auto j=i+1;j<cuts.size();++j) {
+                const auto e=measure(cuts[i],cuts[j],0);
+                if(!fits(e,0,0))break; // widths/columns are monotonic
+                if(best[j].rows==~0u)continue;
+                const auto rows=best[j].rows+1;
+                const auto remainder=width-std::max(e.pen,e.right);
+                const auto cost=best[j].cost+remainder*remainder;
+                if(rows<best[i].rows || (rows==best[i].rows && cost<best[i].cost))
+                    best[i]={rows,cost,j,e.trim};
+            }
+        }
+        if(best[0].rows==~0u)return Error::width;
+        for(std::size_t i=0;i+1<cuts.size();) {
+            const auto &choice=best[i];
+            auto error=append(cuts[i],cuts[choice.next],choice.trim);
+            if(error!=Error::none)return error;
+            i=choice.next;
+            if(i+1<cuts.size()){error=newline();if(error!=Error::none)return error;}
+        }
+        return Error::none;
+    };
+    if(wrap==Wrap::balanced_words) {
+        std::size_t first=0;
+        for(std::size_t i=0;i<tokens.size();++i)if(tokens[i].newline) {
+            auto error=balanced(first,i);if(error!=Error::none)return error;
+            error=newline();if(error!=Error::none)return error;first=i+1;
+        }
+        const auto error=balanced(first,tokens.size());if(error!=Error::none)return error;
+        next.bytes.push_back(0);out=std::move(next);return Error::none;
+    }
     std::size_t first = 0;
     for (std::size_t i = 0; i < tokens.size(); ++i) {
         if (tokens[i].newline) {
@@ -223,7 +271,7 @@ std::uint32_t choose_role_width(std::uint32_t authored,Score score) {
 inline bool description_excerpt(std::span<const std::uint8_t> source,
                                 std::span<const Token> tokens,std::uint32_t width,
                                 unsigned rows,std::span<const std::uint8_t> mark_bytes,
-                                Token mark,Layout &out) {
+                                Token mark,Layout &out,Wrap wrap=Wrap::greedy) {
     if(!rows || rows>20 || mark_bytes.size()!=2 || mark.size!=2 ||
        !mark.metric || mark.operations!=1 || mark.columns!=1 || mark.space ||
        mark.newline || !mark.advance || !mark.ink ||
@@ -231,7 +279,7 @@ inline bool description_excerpt(std::span<const std::uint8_t> source,
            return !t.newline && (!t.metric || t.size!=2 || t.operations!=1 || t.columns!=1);
        }))return false;
     Layout complete;
-    const auto error=plan(source,tokens,width,complete);
+    const auto error=plan(source,tokens,width,complete,wrap);
     if(error==Error::none && complete.lines<=rows){out=std::move(complete);return true;}
     if(error==Error::input || error==Error::glyphs || error==Error::bytes)return false;
     for(auto end=tokens.size();end>1;) {
@@ -253,7 +301,7 @@ inline bool description_excerpt(std::span<const std::uint8_t> source,
         mark.offset=bytes;mark.glue_left=true;mark.break_after=false;
         measured.push_back(mark);
         Layout candidate;
-        if(plan(prefix,measured,width,candidate)==Error::none && candidate.lines<=rows) {
+        if(plan(prefix,measured,width,candidate,wrap)==Error::none && candidate.lines<=rows) {
             out=std::move(candidate);return true;
         }
     }
@@ -273,5 +321,22 @@ bool fit_box(const Box &box,Measure measure,Fit &out) {
        std::uint64_t(candidate.lines)*pitch>box.height)return false;
     out={std::move(candidate),box.cell_x,box.cell_y,box.gap};
     return true;
+}
+// Only bounded, full-reveal static text may choose a compact square style
+// after refusing the authored size. Preserve its row capacity/spacing;
+// never enlarge the panel or publish an incomplete description.
+template<class Measure>
+bool fit_static_panel(const Box &box,Measure measure,std::uint32_t min_cell,Fit &out) {
+    if(fit_box(box,measure,out))return true;
+    const auto pitch=std::uint64_t(box.cell_y)+box.gap;
+    if(!box.cell_x || box.cell_x!=box.cell_y || box.cell_x>65535 || pitch>65535)return false;
+    for(unsigned percent:{95u,90u,85u,80u,75u}) {
+        auto compact=box;
+        compact.cell_x=compact.cell_y=(box.cell_x*percent+99u)/100u;
+        if(compact.cell_x<min_cell)break;
+        compact.gap=unsigned(pitch-compact.cell_y);
+        if(fit_box(compact,measure,out))return true;
+    }
+    return false;
 }
 }

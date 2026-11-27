@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <span>
 
 namespace ps2::at1_input_prompts {
 enum class Device : std::uint8_t { keyboard_mouse, xbox, playstation, nintendo_labels, nintendo_position, unknown_pad };
@@ -24,9 +25,16 @@ Snapshot snapshot();
 Label label(const Snapshot &, unsigned im_id);
 struct Counters { std::uint64_t layouts{}, replacements{}, refused{}, flushes{}, staged_draws{}; };
 Counters counters();
-// EE owner. UI source_identity is supplied ONLY at begin; all other calls use 0.
-// Known source 00a368e0 is the actual help/settings bottom-row prompt. Native
-// IM04 selection and every unknown icon/control remain the original consumer.
-bool observe(Cpu &, std::uint32_t pc, std::uint32_t source_identity = 0);
+// Supplied only by the UI owner at begin. A nonempty original is an exact,
+// authenticated static AT1UI01 row (never an external/dynamic text buffer).
+// Bare pointers retain the existing producer-pinned source contract.
+struct SourceIdentity {
+    std::uint32_t pointer{};
+    std::span<const std::uint8_t> original{};
+    constexpr SourceIdentity(std::uint32_t p=0):pointer(p) {}
+    constexpr SourceIdentity(std::uint32_t p,std::span<const std::uint8_t> b):pointer(p),original(b) {}
+    constexpr operator std::uint32_t() const { return pointer; }
+};
+bool observe(Cpu &, std::uint32_t pc, SourceIdentity source_identity = {});
 }
 

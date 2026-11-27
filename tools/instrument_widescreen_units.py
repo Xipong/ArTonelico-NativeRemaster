@@ -476,7 +476,7 @@ def scene_clip_transform(files):
                 '(Cpu &c, ps2::at1_widescreen::SceneClipStage &stage) noexcept {\n' + source + '}\n')
 
     lo, hi = 0x157a30, 0x157aa8
-    loop = (body(emit, lo, hi).replace('goto L_00157CF8;', 'return false;')
+    loop = (body(emit, lo, hi).replace('goto L_00157CF8;', 'return stage.discard_clipped_polygon();')
             .replace('goto L_00157AA8;', 'return true;'))
     clip_body = body(clip, 0x15884c, 0x158b58)
     # One gate before each physical append path, including the second store
