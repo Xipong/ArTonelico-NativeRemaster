@@ -157,5 +157,66 @@ int main() {
     assert(flow::description_excerpt(amount,amount_tokens,88,1,ellipsis,mark,excerpt));
     assert((excerpt.bytes==Bytes{0x84,0x40,0x81,0x40,0x82,0x51,0x82,0x54,0x82,0x4f,
                                 0x81,0x40,0x82,0x4f,0x82,0x4f,0x82,0x4f,0x81,0x63,0}));
-    std::cout<<"PASS native text flow: exact words/controls, indexed metrics, atomic bounds, shared role and marked excerpt\n";
+    // Static descriptions are balanced over all occupied rows rather than
+    // greedily filled, including the exact reported Impulse translation.
+    // These are controlled 10-unit glyphs, not Windows font measurements.
+    const auto readable=[&](std::u32string_view value,unsigned width,flow::Layout &result,
+                            flow::Wrap wrap=flow::Wrap::readable) {
+        Bytes bytes;std::vector<flow::Token> measured;
+        for(unsigned i=0;i<value.size();++i) {
+            const auto offset=unsigned(bytes.size());
+            if(value[i]==U'\n') {
+                bytes.insert(bytes.end(),{'C','R'});
+                measured.push_back({offset,2,0,0,0,0,false,false,true});continue;
+            }
+            const auto ch=value[i];
+            const bool blank=ch==U' ';
+            bytes.insert(bytes.end(),{0x84,std::uint8_t(0x40+i)});
+            auto token=flow::glyph(offset,0x8440,ch,blank?5u:10u,blank?0u:10u);
+            if(ch==U'и' && i && i+1<value.size() && value[i-1]==U' ' && value[i+1]==U' ')
+                token.glue_right=true;
+            measured.push_back(token);
+        }
+        bytes.push_back(0);
+        return flow::plan(bytes,measured,width,result,wrap);
+    };
+    const auto decode=[](std::u32string_view value,const flow::Layout &layout) {
+        std::vector<std::u32string> lines(1);
+        for(std::size_t at=0;at+1<layout.bytes.size();at+=2) {
+            if(layout.bytes[at]=='C' && layout.bytes[at+1]=='R') {
+                while(!lines.back().empty() && lines.back().back()==U' ')lines.back().pop_back();
+                lines.emplace_back();
+            } else lines.back().push_back(value[layout.bytes[at+1]-0x40]);
+        }
+        while(!lines.back().empty() && lines.back().back()==U' ')lines.back().pop_back();
+        return lines;
+    };
+    constexpr std::u32string_view impulse=U"Резко опускает меч. Ударная волна наносит цели средний физический урон и урон ветром.";
+    flow::Layout balanced;
+    assert(readable(impulse,260,balanced)==flow::Error::none && balanced.lines==4);
+    assert((decode(impulse,balanced)==std::vector<std::u32string>{U"Резко опускает меч.",
+        U"Ударная волна наносит",U"цели средний физический",U"урон и урон ветром."}));
+    assert(balanced.offsets.size()==impulse.size());
+    for(std::size_t i=0;i<balanced.offsets.size();++i) {
+        const auto offset=balanced.offsets[i];
+        assert(balanced.bytes[offset]==0x84 && balanced.bytes[offset+1]==0x40+i);
+        if(impulse[i]==U' ' && offset+3<balanced.bytes.size() &&
+           balanced.bytes[offset+2]=='C' && balanced.bytes[offset+3]=='R')
+            assert(balanced.advances[i]==0);
+    }
+    constexpr std::u32string_view quantity=U"А 250 000 Б";
+    assert(readable(quantity,65,balanced)==flow::Error::none);
+    const auto numeric=decode(quantity,balanced);
+    assert(numeric.size()==3 && numeric[1]==U"250 000");
+    const auto preserved=balanced;
+    assert(readable(quantity,60,balanced)==flow::Error::width && balanced.bytes==preserved.bytes);
+    assert(readable(U"альфа-бета",60,balanced)==flow::Error::none);
+    assert((decode(U"альфа-бета",balanced)==std::vector<std::u32string>{U"альфа-",U"бета"}));
+    assert(readable(U"альфабета",60,balanced)==flow::Error::width);
+    assert(readable(U"тест\n\nстрока",120,balanced)==flow::Error::none && balanced.lines==3);
+    assert((decode(U"тест\n\nстрока",balanced)==std::vector<std::u32string>{U"тест",U"",U"строка"}));
+    constexpr auto linked=U"слово и удар";
+    assert(readable(linked,65,balanced)==flow::Error::none);
+    assert((decode(linked,balanced)==std::vector<std::u32string>{U"слово",U"и удар"}));
+    std::cout<<"PASS native text flow: exact words/controls, indexed metrics, atomic bounds, shared role, readable paragraphs and marked excerpt\n";
 }

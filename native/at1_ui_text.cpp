@@ -617,7 +617,7 @@ constexpr unsigned width=252*16, height=314*16;
 // authored CR and every pair, reserve the last complete glyph quad, and
 // leave inline images, alternate fonts and other controls to their owners.
 std::optional<std::vector<flow::Token>> plain_tokens(const Target &t,unsigned cell,
-                                                    bool reserve_cell=false) {
+                                                    bool reserve_cell=false,flow::Wrap wrap=flow::Wrap::greedy) {
     std::vector<flow::Token> tokens;
     for(std::size_t at=0;at+1<t.target.size();) {
         if(t.target[at]=='C' && t.target[at+1]=='R') {
@@ -636,13 +636,37 @@ std::optional<std::vector<flow::Token>> plain_tokens(const Target &t,unsigned ce
         tokens.push_back(flow::glyph(unsigned(at),pair,ch,advance,ink));
         at+=2;
     }
+    if(wrap==flow::Wrap::readable) {
+        // A short Russian linking word belongs to the word that follows
+        // it, not to the right margin. This is presentation metadata only.
+        constexpr std::u32string_view links[]={U"а",U"и",U"в",U"к",U"с",U"у",U"о",
+            U"на",U"за",U"по",U"до",U"от",U"из",U"об",U"не",U"ни",U"но",
+            U"без",U"для",U"при",U"над",U"под",U"или"};
+        for(std::size_t first=0;first<tokens.size();) {
+            if(tokens[first].space || tokens[first].newline){++first;continue;}
+            auto end=first+1;
+            while(end<tokens.size() && !tokens[end].space && !tokens[end].newline)++end;
+            if(end<tokens.size() && tokens[end].space && end-first<=3) {
+                std::array<char32_t,3> word{};
+                for(auto i=first;i<end;++i) {
+                    const auto at=tokens[i].offset;
+                    auto ch=scalar(std::uint16_t(t.target[at]*256u+t.target[at+1]));
+                    if(ch>=U'А' && ch<=U'Я')ch+=U'а'-U'А';
+                    word[i-first]=ch;
+                }
+                if(std::find(std::begin(links),std::end(links),std::u32string_view(word.data(),end-first))!=std::end(links))
+                    tokens[end-1].glue_right=true;
+            }
+            first=end;
+        }
+    }
     return tokens;
 }
 
 flow::Error plain_plan(const Target &t,unsigned cell,unsigned width,flow::Layout &out,
-                       bool reserve_cell=false) {
-    const auto tokens=plain_tokens(t,cell,reserve_cell);
-    return tokens?flow::plan(t.target,*tokens,width,out):flow::Error::input;
+                       bool reserve_cell=false,flow::Wrap wrap=flow::Wrap::greedy) {
+    const auto tokens=plain_tokens(t,cell,reserve_cell,wrap);
+    return tokens?flow::plan(t.target,*tokens,width,out,wrap):flow::Error::input;
 }
 
 void prepare_help_pages(std::span<const std::uint8_t> elf) {
@@ -758,7 +782,9 @@ unsigned skill_flow_width(const flow::Box &box,unsigned columns,unsigned fixed_r
             flow::Fit fit;
             auto candidate=flow::scale_role_cell(box,cell);
             candidate.height=unsigned(height);
-            if(flow::fit_box(candidate,[&](unsigned d,flow::Layout &out){return plain_plan(member,d,box.width,out);},fit))
+            if(flow::fit_box(candidate,[&](unsigned d,flow::Layout &out){
+                return plain_plan(member,d,box.width,out,false,flow::Wrap::readable);
+            },fit))
                 ++complete;
         }
         return complete;
@@ -768,7 +794,7 @@ unsigned skill_flow_width(const flow::Box &box,unsigned columns,unsigned fixed_r
     return cell;
 }
 bool skill_excerpt(const Target &t,const flow::Box &box,flow::Fit &out) {
-    const auto tokens=plain_tokens(t,box.cell_x);
+    const auto tokens=plain_tokens(t,box.cell_x,false,flow::Wrap::readable);
     const auto pair=at1_text::translated_glyph_cp932(U'…');
     const auto metric=glyph_metric(pair);
     if(!tokens || !pair || metric==state.metrics.end())return false;
@@ -776,7 +802,8 @@ bool skill_excerpt(const Target &t,const flow::Box &box,flow::Fit &out) {
     const auto mark=flow::glyph(0,pair,U'…',unsigned(metric->second.advance)*box.cell_x/24,
         unsigned((std::uint64_t(metric->second.ink_right)*box.cell_x+23)/24));
     flow::Layout layout;
-    if(!flow::description_excerpt(t.target,*tokens,box.width,box.height/(box.cell_y+box.gap),bytes,mark,layout))return false;
+    if(!flow::description_excerpt(t.target,*tokens,box.width,box.height/(box.cell_y+box.gap),bytes,mark,layout,
+                                  flow::Wrap::readable))return false;
     out={std::move(layout),box.cell_x,box.cell_y,box.gap,true};
     return true;
 }
@@ -792,7 +819,9 @@ bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsign
         flow::Fit fit;
         auto profile=box;
         if(skill)profile=flow::scale_role_cell(box,skill_flow_width(box,ld8(o+30),fixed_rows));
-        const auto measured=[&](unsigned cell,flow::Layout &layout){return plain_plan(t,cell,box.width,layout);};
+        const auto measured=[&](unsigned cell,flow::Layout &layout){
+            return plain_plan(t,cell,box.width,layout,false,skill?flow::Wrap::readable:flow::Wrap::greedy);
+        };
         std::shared_ptr<const flow::Fit> result;
         if(flow::fit_box(profile,measured,fit) || (fixed_rows && skill_excerpt(t,profile,fit))) {
             if(fit.excerpt)std::fprintf(stderr,"[at1-ui] skill description %08x exceeds shared profile; bounded Russian excerpt\n",t.source);

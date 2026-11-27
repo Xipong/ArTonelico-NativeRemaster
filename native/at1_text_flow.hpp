@@ -17,6 +17,7 @@ struct Token {
     // Blank ink may lose its advance only at an automatic right-edge wrap;
     // its bytes, glyph operation and metric slot are still retained.
     bool space{}, glue_left{}, glue_right{}, decimal{};
+    bool sentence_end{}, hyphen{};
 };
 // The stock column counter admits closing punctuation at the edge. Keep its
 // exact table shared with the source-bound story adapter, and extend only
@@ -37,7 +38,10 @@ inline Token glyph(std::uint32_t offset,std::uint16_t pair,char32_t scalar,
     const bool open=std::find(std::begin(openings),std::end(openings),pair)!=std::end(openings) ||
         (scalar && std::u32string_view(U"([{<«").find(scalar)!=std::u32string_view::npos);
     const bool decimal=(scalar>=U'0' && scalar<=U'9') || (pair>=0x824f && pair<=0x8258);
-    return {offset,2,advance,ink,1,1,true,space,false,space,close,open,decimal};
+    const bool sentence=scalar==U'.' || scalar==U'!' || scalar==U'?' ||
+        pair==0x8142 || pair==0x8148 || pair==0x8149;
+    const bool hyphen=scalar==U'-' || scalar==U'‐';
+    return {offset,2,advance,ink,1,1,true,space,false,space,close,open,decimal,sentence,hyphen};
 }
 // Conservative occupied row envelope of a plain, stock full-cell run.
 // Only ordinary CP932 pairs and authored CR are accepted. The final
@@ -71,6 +75,7 @@ struct Layout {
 struct Box { std::uint32_t width{},height{},cell_x{},cell_y{},gap{}; };
 struct Fit { Layout layout; std::uint32_t cell_x{},cell_y{},gap{}; bool excerpt{}; };
 enum class Error { none, input, width, lines, glyphs, bytes };
+enum class Wrap { greedy, readable };
 inline const char *message(Error error) noexcept {
     switch (error) {
     case Error::none: return "";
@@ -86,7 +91,7 @@ inline const char *message(Error error) noexcept {
 // the final NUL) is retained, with only whole CR tokens inserted at legal token boundaries.
 // Metrics index the resulting immutable byte stream, not the input token list.
 inline Error plan(std::span<const std::uint8_t> source, std::span<const Token> tokens,
-                  std::uint32_t width, Layout &out) {
+                  std::uint32_t width, Layout &out, Wrap wrap=Wrap::greedy) {
     if (!width || width > 65535 || source.empty() || source.size() > 4096 ||
         source.back() || std::find(source.begin(), source.end()-1, 0) != source.end()-1)
         return Error::input;
@@ -111,7 +116,8 @@ inline Error plan(std::span<const std::uint8_t> source, std::span<const Token> t
         const auto &t=tokens[i];
         if(t.newline){previous=tokens.size();continue;}
         if(t.space || !(t.metric || t.advance || t.ink || t.columns))continue;
-        if(previous!=tokens.size() && (tokens[previous].glue_right || t.glue_left))
+        if(previous!=tokens.size() && (tokens[previous].glue_right || t.glue_left ||
+            (wrap==Wrap::readable && tokens[previous].decimal && t.decimal)))
             std::fill(breakable.begin()+previous+1,breakable.begin()+i+1,false);
         previous=i;
     }
@@ -140,12 +146,14 @@ inline Error plan(std::span<const std::uint8_t> source, std::span<const Token> t
         }
         return e;
     };
-    auto append = [&](std::size_t first, std::size_t last, bool trim) {
+    auto append = [&](std::size_t first, std::size_t last, bool trim,bool trim_tail=false) {
+        auto trim_at=last;
+        if(trim_tail)while(trim_at>first && tokens[trim_at-1].space && !tokens[trim_at-1].ink)--trim_at;
         for (std::size_t i = first; i < last; ++i) {
             const auto &t = tokens[i];
             if (total+t.operations > 255) return Error::glyphs;
             if (t.size > 4095-next.bytes.size()) return Error::bytes;
-            const auto advance=trim && i+1==last ? 0u : t.advance;
+            const auto advance=i>=trim_at || (trim && i+1==last) ? 0u : t.advance;
             if (t.metric) {
                 next.offsets.push_back(std::uint32_t(next.bytes.size()));
                 next.advances.push_back(advance);
@@ -155,6 +163,92 @@ inline Error plan(std::span<const std::uint8_t> source, std::span<const Token> t
         }
         return Error::none;
     };
+    if(wrap==Wrap::readable) {
+        // Static full-reveal prose only. No control/reveal semantics are
+        // reinterpreted. Use the same byte/metric publication and limits.
+        unsigned operations=0;
+        for(const auto &t:tokens)if(!t.newline) {
+            if(!t.metric || t.operations!=1 || t.columns!=1)return Error::input;
+            if(++operations>255)return Error::glyphs;
+        }
+        // For each authored paragraph, find the fewest legal rows, then
+        // minimize raggedness over ALL rows, including the last one.
+        // Prefer sentence boundaries and avoid short isolated words when
+        // alternatives fit. Existing visible hyphens are legal, but costly
+        // breaks; arbitrary splits inside a word or a number are not.
+        const auto paragraph=[&](std::size_t lo,std::size_t hi) {
+            if(lo==hi)return Error::none;
+            const auto n=hi-lo;
+            std::vector<bool> allowed(n+1,false);
+            allowed[0]=allowed[n]=true;
+            for(std::size_t i=1;i<n;++i) {
+                if(!breakable[lo+i])continue;
+                const auto &a=tokens[lo+i-1],&b=tokens[lo+i];
+                const bool compound=a.hyphen && i>=2 && !tokens[lo+i-2].space &&
+                    !tokens[lo+i-2].decimal && !b.decimal && !b.space;
+                allowed[i]=(a.space && a.break_after && !b.space) || compound;
+            }
+            struct Node { unsigned lines=~0u; std::uint64_t cost=UINT64_MAX; std::size_t next{}; };
+            std::vector<Node> best(n+1);
+            best[n]={0,0,n};
+            const auto unit=std::uint64_t(width)*width;
+            for(auto i=n;i-->0;) {
+                if(!allowed[i])continue;
+                std::uint64_t pen=0,right=0,used=0,count=0;
+                unsigned words=0;
+                bool previous_blank=true,sentence=false;
+                for(auto j=i;j<n;++j) {
+                    const auto &t=tokens[lo+j];
+                    count+=t.columns;
+                    if(!t.space || t.ink) {
+                        if(previous_blank)++words;
+                        right=std::max(right,pen+t.ink);
+                        used=std::max(right,pen+t.advance);
+                        if(t.sentence_end)sentence=true;
+                        else if(!t.glue_left)sentence=false;
+                    }
+                    pen+=t.advance;previous_blank=t.space;
+                    if(used>width || count>254)break;
+                    const auto end=j+1;
+                    if(!allowed[end] || (!words && end!=n) || best[end].lines==~0u)continue;
+                    const auto slack=std::uint64_t(width)-used;
+                    auto cost=slack*slack+best[end].cost;
+                    if(end!=n && !sentence)cost+=unit/16;
+                    if(end!=n && t.hyphen)cost+=unit/4;
+                    if(words==1 && used*2<width && (i || end!=n))cost+=unit/2;
+                    const auto lines=best[end].lines+1;
+                    if(lines<best[i].lines || (lines==best[i].lines &&
+                        (cost<best[i].cost || (cost==best[i].cost && end>best[i].next))))
+                        best[i]={lines,cost,end};
+                }
+            }
+            if(best[0].lines==~0u)return Error::width;
+            if(best[0].lines>21-next.lines)return Error::lines;
+            for(std::size_t i=0;i<n;) {
+                const auto end=best[i].next;
+                const auto error=append(lo+i,lo+end,false,true);
+                if(error!=Error::none)return error;
+                i=end;
+                if(i<n) {
+                    const auto e=newline();
+                    if(e!=Error::none)return e;
+                }
+            }
+            return Error::none;
+        };
+        std::size_t first=0;
+        for(std::size_t i=0;i<tokens.size();++i)if(tokens[i].newline) {
+            auto error=paragraph(first,i);
+            if(error!=Error::none)return error;
+            error=newline();
+            if(error!=Error::none)return error;
+            first=i+1;
+        }
+        const auto error=paragraph(first,tokens.size());
+        if(error!=Error::none)return error;
+        next.bytes.push_back(0);out=std::move(next);
+        return Error::none;
+    }
     auto flush = [&](std::size_t first, std::size_t last) {
         auto extent=measure(first,last,x);
         if (fits(extent,x,columns)) return append(first,last,extent.trim);
@@ -237,7 +331,7 @@ std::uint32_t choose_role_width(std::uint32_t authored,Score score) {
 inline bool description_excerpt(std::span<const std::uint8_t> source,
                                 std::span<const Token> tokens,std::uint32_t width,
                                 unsigned rows,std::span<const std::uint8_t> mark_bytes,
-                                Token mark,Layout &out) {
+                                Token mark,Layout &out,Wrap wrap=Wrap::greedy) {
     if(!rows || rows>20 || mark_bytes.size()!=2 || mark.size!=2 ||
        !mark.metric || mark.operations!=1 || mark.columns!=1 || mark.space ||
        mark.newline || !mark.advance || !mark.ink ||
@@ -245,7 +339,7 @@ inline bool description_excerpt(std::span<const std::uint8_t> source,
            return !t.newline && (!t.metric || t.size!=2 || t.operations!=1 || t.columns!=1);
        }))return false;
     Layout complete;
-    const auto error=plan(source,tokens,width,complete);
+    const auto error=plan(source,tokens,width,complete,wrap);
     if(error==Error::none && complete.lines<=rows){out=std::move(complete);return true;}
     if(error==Error::input || error==Error::glyphs || error==Error::bytes)return false;
     for(auto end=tokens.size();end>1;) {
@@ -254,10 +348,11 @@ inline bool description_excerpt(std::span<const std::uint8_t> source,
         auto cut=end;
         while(cut && (tokens[cut-1].space || tokens[cut-1].newline))--cut;
         if(!cut || tokens[cut-1].glue_right)continue;
-        if(tokens[cut-1].decimal && tokens[cut].space) {
+        if(tokens[cut].space) {
             auto next=cut;
             while(next<tokens.size() && tokens[next].space)++next;
-            if(next<tokens.size() && tokens[next].decimal)continue; // e.g. 250 000 is one quantity
+            if(next<tokens.size() && ((tokens[cut-1].decimal && tokens[next].decimal) ||
+                (wrap==Wrap::readable && tokens[next].glue_left)))continue;
         }
         const auto bytes=tokens[cut-1].offset+tokens[cut-1].size;
         if(bytes>=source.size() || bytes+mark_bytes.size()+1>4096)continue;
@@ -267,7 +362,7 @@ inline bool description_excerpt(std::span<const std::uint8_t> source,
         mark.offset=bytes;mark.glue_left=true;mark.break_after=false;
         measured.push_back(mark);
         Layout candidate;
-        if(plan(prefix,measured,width,candidate)==Error::none && candidate.lines<=rows) {
+        if(plan(prefix,measured,width,candidate,wrap)==Error::none && candidate.lines<=rows) {
             out=std::move(candidate);return true;
         }
     }

@@ -1336,6 +1336,34 @@ int main(int argc,char **argv) {try {
             return card;
         };
         const auto full_card=draw_card(short_row);
+        // The production adapter must keep the one-letter conjunction
+        // attached to the following word, with no orphan final word.
+        const auto readable=ui::plain_tokens(ui::state.targets[short_row],full_card->cell_x,false,ui::flow::Wrap::readable);
+        check(bool(readable),"Skill readable token adapter");
+        const auto &body=ui::state.targets[short_row].target;
+        const auto conjunction=translated_glyph_cp932(U'и');
+        const auto blank=translated_glyph_cp932(U' ');
+        const auto has_pair=[&](std::size_t at,unsigned pair) {
+            return at+1<body.size() && body[at]==std::uint8_t(pair>>8) && body[at+1]==std::uint8_t(pair);
+        };
+        unsigned linked=0;
+        for(const auto &token:*readable)
+            if(token.offset>=2 && has_pair(token.offset-2,blank) && has_pair(token.offset,conjunction) &&
+               has_pair(token.offset+2,blank)) {
+                check(token.glue_right,"Skill adapter lost Russian linking-word glue");++linked;
+            }
+        check(linked==1,"Impulse linking-word witness");
+        unsigned words=0;bool in_word=false;
+        const auto &laid=full_card->layout.bytes;
+        for(std::size_t at=0;at+1<laid.size();at+=2) {
+            if(laid[at]=='C' && laid[at+1]=='R') {
+                check(words>=2,"avoidable single-word Skill row");words=0;in_word=false;continue;
+            }
+            const bool space=laid[at]==std::uint8_t(blank>>8) && laid[at+1]==std::uint8_t(blank);
+            if(!space && !in_word)++words;
+            in_word=!space;
+        }
+        check(words>=2,"avoidable orphan word in last Skill row");
         const auto overflow=draw_card(second);
         const auto pair=translated_glyph_cp932(U'…');
         const auto &bytes=overflow->layout.bytes;
