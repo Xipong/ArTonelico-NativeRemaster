@@ -2,7 +2,9 @@
 
 The shared vector code generator can compile recorded VU0 entries into the generated C++ of any game project. Selection uses reachable microcode bytes and entry addresses, with separate per-unit registries and code-generation caches. No game identity, executable address list or title-specific program key is used.
 
-VU0 uses the reference interpreter's truncating arithmetic, 4 KiB code/data masks and final MAC/status flags visible to the EE. VU1 retains its existing vector arithmetic. VU0 checks host-stop requests every 256 instructions and has the same one-million-instruction budget as the reference interpreter. Unknown entries and entries with unsupported lower instructions, register jumps, XGKICK or unsupported pipeline plans execute entirely in the exact interpreter.
+VU0 uses the reference interpreter's truncating arithmetic, 4 KiB code/data masks and final MAC/status flags visible to the EE. VU1 retains its existing vector arithmetic. VU0 checks host-stop requests every 256 instructions and has the same one-million-instruction budget as the reference interpreter. Unknown entries and entries with unsupported lower instructions, unresolved register jumps, XGKICK or unsupported pipeline plans execute in the exact interpreter. A compiled register-call program can restart on a target or code mismatch: it restores registers and the data qwords its compiled instructions could write. Read-only programs copy no data memory; fixed addresses save only the touched runs; an unknown write address keeps the full 4 KiB rollback. VI0 is the architectural zero register.
+
+VIF MPG compares contiguous chunks (at most two, if the upload wraps) then invalidates the changed code pages. Each cached entry records the 512-byte pages of its reachable program. Uploads that cannot touch that entry's reachable code keep its AOT key/function; overlapping uploads retain exact byte/key resolution. Unbounded writes and state restores invalidate the entire unit.
 
 VU0 `XTOP` returns zero and `XITOP` reads the current VIF0 ITOP, matching the reference interpreter. VU1 continues to read its own latched TOP/ITOP; its no-argument helper functions and live-library ABI are retained.
 
@@ -23,7 +25,7 @@ The original `vurecomp <vu1-directory> <generated-directory>` invocation remains
 
 - `PS2_VU0_INTERPRET=1`: force reference interpretation for comparison runs.
 - `PS2_VU0_VERIFY=1`: execute each compiled call and reference interpretation from identical initial state. Compare every architectural register field, including TPC, and all 4096 data bytes, excluding ABI padding. Keep the reference result and blacklist a mismatching key for the rest of the process.
-- `PS2_VU0_STATS=1`: report compiled/interpreted counts every million calls. The final atexit report is available to hosts that exit normally; the window host uses `_Exit`.
+- `PS2_VU0_STATS=1`: report compiled/interpreted dispatch counts plus reference restarts every million calls. A restart is included in the compiled dispatch count, not a second entry. The final atexit report is available to hosts that exit normally; the window host uses `_Exit`.
 
 Run `python3 scripts/test_vu0_codegen.py` with a C++20 compiler supporting `std::format` (`CXX` selects it). No disc, recorded game code, graphics device or game configuration is required. It reuses the synthetic instruction fixtures from `scripts/test_vu_codegen.py`: 150 random programs, pipeline cases, code/data wrapping, externally visible flags, zero destination masks, per-unit key isolation, code replacement, unknown-entry fallback, host stop and nonterminating code budgets. A negative control injects a wrong function and checks blacklisting, while padding-only changes must not reject a correct result. It also exercises recording/deduplication and the CLI with synthetic VU0-only, VU1-only, mixed-unit and malformed inputs.
 

@@ -1,7 +1,7 @@
 """Machine-state layout preflight and isolated QA copies, NOT native load validation.
 
 Source contract: runtime/src/system.cpp::machine_state, ps2/state.hpp and
-ps2/cpu.hpp; v12 prefix: native/at1_native_resources.cpp::Session::state.
+ps2/cpu.hpp; v12+ prefix: native/at1_native_resources.cpp::Session::state.
 The pinned nine-font metadata below comes from the exact kBlobSha256 package.
 No tag search, unknown-version fallback, package IO, or source-state mutation.
 The native reader still owns package readiness and all later subsystem checks.
@@ -101,9 +101,9 @@ def read_layout(stream: BinaryIO) -> Layout:
     if header[:8] != b'PS2STATE':
         raise ValueError('not production PS2STATE')
     version = struct.unpack_from('<I', header, 8)[0]
-    if version not in (11, 12):
-        raise ValueError('only production state versions 11 and 12 supported')
-    active, pending = _resource_prefix(stream) if version == 12 else (False, 0)
+    if version not in (11, 12, 13):
+        raise ValueError('only production state versions 11 through 13 supported')
+    active, pending = _resource_prefix(stream) if version >= 12 else (False, 0)
     if _exact(stream, 8) != b'ee\0\0\0\0\0\0':
         raise ValueError('production state section mismatch at ee')
     cpu_offset = stream.tell()

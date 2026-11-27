@@ -13,5 +13,7 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
 // The last picture of the game once more, with the picture look of now and the overlay: for a game that waits (the menu is open) and
 // sends no new pictures. False when there is no window surface or no picture yet.
 bool present_again();
+// Retry a changed menu overlay until its exact generation is presented.
+bool present_overlay_change();
 
 }  // namespace ps2::gs::gpu

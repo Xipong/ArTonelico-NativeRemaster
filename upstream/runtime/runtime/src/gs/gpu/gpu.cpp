@@ -95,6 +95,7 @@ struct RetainedPicture {
     bool pc_scene = false, texture_scene = false, source_viewport_matches = true;
     std::uint64_t frame = 0;
     std::uint64_t revision = 0;
+    std::uint64_t pointer_source = 0;
     std::uint64_t capture_frame = 0; // inline vblank has no queued pointer ACK token
     host_presentation::Clock::time_point capture_deadline{};
     host_presentation::Clock::time_point repeat_after{};
@@ -109,24 +110,27 @@ bool g_scheduled_presentation = false;
 bool g_scheduled_window_visible = false;
 bool g_scheduled_surface_visible = false;
 // Atomic only for terminal device-loss retirement from the submit worker.
-std::atomic<std::uint64_t> g_pending_present_frame{0}, g_inflight_present_frame{0};
+std::atomic<std::uint64_t> g_pending_present_source{0}, g_inflight_present_source{0};
 std::atomic<bool> g_present_inflight{false};
 std::uint64_t g_inflight_retained_revision = 0;
+std::uint64_t g_overlay_revision = 0, g_inflight_overlay_revision = 0;
+std::atomic<std::uint64_t> g_presented_overlay_revision{0};
 std::atomic<std::uint64_t> g_retained_revision{0}, g_retained_presented{0}, g_retained_unique{0}, g_unseen_retired{0};
 
 void retire_pending_picture(std::uint64_t replacing = 0) {
-    if (const auto frame = g_pending_present_frame.exchange(0)) {
+    if (const auto source = g_pending_present_source.exchange(0)) {
         ++g_unseen_retired;
         if (tail_trace::defer_slow_steps()) {
             const auto now=tail_trace::Clock::now();
-            tail_trace::slow_journal().add("source-retire","retained",frame,replacing,0,now,now);
+            tail_trace::slow_journal().add("source-retire","retained",native_pointer_source_frame(source),replacing,0,now,now);
         }
-        native_pointer_presented(frame, false);
+        native_pointer_presented(source, false);
     }
 }
-void start_present(std::uint64_t frame, bool retained_source = false) {
+void start_present(std::uint64_t source, bool retained_source = false) {
     g_inflight_retained_revision = retained_source ? g_picture.revision : 0;
-    g_inflight_present_frame.store(frame);
+    g_inflight_overlay_revision = g_overlay_revision;
+    g_inflight_present_source.store(source);
     g_present_inflight.store(true);
 }
 // Presentation owner only: never read the EE's latest frame or mutable draw.
@@ -134,20 +138,21 @@ void start_present(std::uint64_t frame, bool retained_source = false) {
 using WindowReceipts=std::array<at1::window_ui::PresentTicket,2>;
 void acknowledge_present(std::uint64_t frame, bool success, WindowReceipts receipts={}, bool source_viewport_matches=true) {
     if (!g_present_inflight.exchange(false)) return; // terminal loss and completion cannot both retire it
-    g_inflight_present_frame.store(0);
+    const auto source=g_inflight_present_source.exchange(0);
     if (g_inflight_retained_revision) {
         const auto prior = g_retained_presented.exchange(success ? g_inflight_retained_revision : 0);
         if (success && prior != g_inflight_retained_revision) ++g_retained_unique;
     }
+    if (success) g_presented_overlay_revision.store(g_inflight_overlay_revision,std::memory_order_release);
     host_presentation::completed(success,frame);
     for(const auto &ticket:receipts)at1::window_ui::record_presented(ticket,success);
-    if (frame) native_pointer_presented(frame, success, source_viewport_matches);
+    if (source) native_pointer_presented(source, success, source_viewport_matches);
 }
 void fail_lost_presentation() {
     if (g_present_inflight.exchange(false)) {
-        const auto frame = g_inflight_present_frame.exchange(0);
+        const auto source = g_inflight_present_source.exchange(0);
         host_presentation::completed(false);
-        if (frame) native_pointer_presented(frame, false);
+        if (source) native_pointer_presented(source, false);
     }
     retire_pending_picture();
 }
@@ -265,6 +270,7 @@ std::uint64_t g_scene_capacity = 0;
 // sit in a storage buffer like everything else here (no texture: the same code on every native backend).
 struct Overlay {
     WGPURenderPipeline pipeline = nullptr;
+    WGPUTextureFormat format = WGPUTextureFormat_Undefined;
     WGPUBindGroupLayout layout = nullptr;
     WGPUBindGroup group = nullptr;
     WGPUBuffer pixels = nullptr, rect = nullptr;
@@ -7229,11 +7235,12 @@ bool seal_pc_scene(const DisplaySource &src, native_video::Rect rect, std::uint3
     return sealed;
 }
 
-bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override) {
+bool present(const DisplaySource &src, std::uint64_t source, int aspect_override) {
+    const auto frame=std::uint64_t(native_pointer_source_frame(source));
     require_live_device();
     if (!g_surface) return false; // unhandled: the fallback caller still owns this source token
     post::drain(); // complete the old blit and surface attempt before reusing its fields
-    const bool same_picture = g_scheduled_presentation && g_picture.available && frame && g_picture.frame == frame;
+    const bool same_picture = g_scheduled_presentation && g_picture.available && source && g_picture.pointer_source == source;
     if (!same_picture) {
         // The scheduled queue barrier normally completes a requested capture
         // first. Direct/non-scheduled callers may still supersede a source.
@@ -7250,6 +7257,7 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     const auto prior_frame = g_picture.frame;
     const bool adjacent = (!frame && !prior_frame) || (frame > prior_frame && prior_frame && frame - prior_frame == 1);
     const bool blend = src.halved && g_have_previous && adjacent &&
+                       native_pointer_source_timeline(source)==native_pointer_source_timeline(g_picture.pointer_source) &&
                        g_last_width == src.width && g_last_height == src.height && !weave_off;
     // An admitted native progressive picture owns a sealed color texture or
     // the packed scene buffer. Keep the original dispatch for field scanout
@@ -7286,6 +7294,7 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     post::g_blit_pending = true;
     g_picture.available = true;
     g_picture.frame = frame;
+    g_picture.pointer_source = source;
     g_picture.revision = g_retained_revision.fetch_add(1,std::memory_order_relaxed)+1;
     // The compositor already has these pixels after the first successful
     // present. Give the next two nominal 60 Hz sources room before spending
@@ -7322,7 +7331,7 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     g_last_height = src.height;
     if (log.on) log.lap(log.flush);
     if (g_scheduled_presentation) {
-        if (!same_picture) g_pending_present_frame.store(frame);
+        if (!same_picture) g_pending_present_source.store(source);
         // An open slot can show the scene in the same ordered GPU submit. Do
         // not drain that job on the host just to create a blit-only submit.
         // A captured source still owns its bounded deadline and exact token;
@@ -7346,12 +7355,13 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     // capped sources still submit all compute/field work and retire their token.
     if (!host_presentation::begin()) {
         submit();
-        if (!g_scheduled_presentation && frame) native_pointer_presented(frame, false);
+        if (!g_scheduled_presentation && source) native_pointer_presented(source, false);
         return true;
     }
     g_live_submissions.admit("source-surface", frame); // don't hold a swapchain image across a backlog wait
-    const auto token = g_scheduled_presentation ? g_pending_present_frame.exchange(0) : frame;
-    start_present(token, g_scheduled_presentation);
+    const auto pending = g_scheduled_presentation ? g_pending_present_source.exchange(0) : source;
+    const auto token = std::uint64_t(native_pointer_source_frame(pending));
+    start_present(pending, g_scheduled_presentation);
     static FakeStatus fake;
     WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
     const auto acquire_from = PresentLog::Clock::now();
@@ -7459,12 +7469,39 @@ fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
 }
 )";
 
-bool make_overlay_pipeline() {
+// Optional presentation resources: a rejected allocation is not a failure
+// to initialize the machine. This scope owns everything until commit.
+struct OverlayAllocation {
+    WGPUShaderModule module{};
+    WGPUPipelineLayout pipeline_layout{};
+    WGPURenderPipeline pipeline{};
+    WGPUBindGroupLayout layout{};
+    WGPUBindGroup group{};
+    WGPUBuffer rect{},pixels{};
+    ~OverlayAllocation() {
+        if (group) wgpuBindGroupRelease(group);
+        if (pixels) wgpuBufferRelease(pixels);
+        if (rect) wgpuBufferRelease(rect);
+        if (pipeline) wgpuRenderPipelineRelease(pipeline);
+        if (pipeline_layout) wgpuPipelineLayoutRelease(pipeline_layout);
+        if (layout) wgpuBindGroupLayoutRelease(layout);
+        if (module) wgpuShaderModuleRelease(module);
+    }
+};
+
+WGPUBuffer make_optional_overlay_buffer(std::uint64_t size,WGPUBufferUsage usage) {
+    auto desc=WGPU_BUFFER_DESCRIPTOR_INIT;
+    desc.size=size;desc.usage=usage;
+    return wgpuDeviceCreateBuffer(g_device,&desc);
+}
+
+bool make_overlay_pipeline(OverlayAllocation &pending) {
     WGPUShaderSourceWGSL source = WGPU_SHADER_SOURCE_WGSL_INIT;
     source.code = view(kOverlayShader);
     WGPUShaderModuleDescriptor md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
     md.nextInChain = &source.chain;
-    WGPUShaderModule module = wgpuDeviceCreateShaderModule(g_device, &md);
+    pending.module = wgpuDeviceCreateShaderModule(g_device, &md);
+    if (!pending.module) return false;
     WGPUBindGroupLayoutEntry le[2] = {WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
     le[0].binding = 0;
     le[0].visibility = WGPUShaderStage_Fragment;
@@ -7475,11 +7512,13 @@ bool make_overlay_pipeline() {
     WGPUBindGroupLayoutDescriptor ld = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
     ld.entryCount = 2;
     ld.entries = le;
-    g_overlay.layout = wgpuDeviceCreateBindGroupLayout(g_device, &ld);
+    pending.layout = wgpuDeviceCreateBindGroupLayout(g_device, &ld);
+    if (!pending.layout) return false;
     WGPUPipelineLayoutDescriptor pld = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
     pld.bindGroupLayoutCount = 1;
-    pld.bindGroupLayouts = &g_overlay.layout;
-    WGPUPipelineLayout pipeline_layout = wgpuDeviceCreatePipelineLayout(g_device, &pld);
+    pld.bindGroupLayouts = &pending.layout;
+    pending.pipeline_layout = wgpuDeviceCreatePipelineLayout(g_device, &pld);
+    if (!pending.pipeline_layout) return false;
     WGPUBlendState blend = WGPU_BLEND_STATE_INIT;
     blend.color.operation = WGPUBlendOperation_Add;
     blend.color.srcFactor = WGPUBlendFactor_SrcAlpha;
@@ -7491,60 +7530,68 @@ bool make_overlay_pipeline() {
     color.format = g_surface_format;
     color.blend = &blend;
     WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
-    fragment.module = module;
+    fragment.module = pending.module;
     fragment.entryPoint = view("fs");
     fragment.targetCount = 1;
     fragment.targets = &color;
     WGPURenderPipelineDescriptor rd = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
-    rd.layout = pipeline_layout;
-    rd.vertex.module = module;
+    rd.layout = pending.pipeline_layout;
+    rd.vertex.module = pending.module;
     rd.vertex.entryPoint = view("vs");
     rd.fragment = &fragment;
-    g_overlay.pipeline = wgpuDeviceCreateRenderPipeline(g_device, &rd);
-    wgpuShaderModuleRelease(module);
-    wgpuPipelineLayoutRelease(pipeline_layout);
-    g_overlay.rect = make_buffer(16, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
-    if (!g_overlay.pipeline) std::fprintf(stderr, "[gpu] cannot make the overlay's pipeline: the quick menu is not shown\n");
-    return g_overlay.pipeline != nullptr;
+    pending.pipeline = wgpuDeviceCreateRenderPipeline(g_device, &rd);
+    if (!pending.pipeline) return false;
+    pending.rect = make_optional_overlay_buffer(16,WGPUBufferUsage_Uniform|WGPUBufferUsage_CopyDst);
+    return pending.rect != nullptr;
 }
 
 }  // namespace
 
 void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height, std::uint32_t x, std::uint32_t y) {
+    // Do not rewrite buffers or commit a new generation while the worker
+    // owns a present for the previous overlay.
     post::drain();
-    g_retained_presented.store(false, std::memory_order_relaxed); // current pixels need the new overlay/clear
-    if (!rgba || !width || !height || !g_surface) {
-        g_overlay.on = false;
-        return;
-    }
-    if (!g_overlay.pipeline && !make_overlay_pipeline()) return;
-    const std::uint64_t bytes = static_cast<std::uint64_t>(width) * height * 4;
-    if (bytes > g_overlay.capacity) {
-        if (g_overlay.group) wgpuBindGroupRelease(g_overlay.group);
-        if (g_overlay.pixels) wgpuBufferRelease(g_overlay.pixels);
-        g_overlay.capacity = std::max<std::uint64_t>(bytes, 1u << 20);
-        g_overlay.pixels = make_buffer(g_overlay.capacity, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
+    const auto hide = [] {
+        if (std::exchange(g_overlay.on,false)) ++g_overlay_revision;
+    };
+    if (!rgba || !width || !height || !g_surface) { hide(); return; }
+    const auto limit=std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize);
+    const auto texels=std::uint64_t(width)*height;
+    if (texels>limit/4) { hide(); return; }
+    const std::uint64_t bytes=texels*4;
+    const bool new_pipeline=!g_overlay.pipeline || g_overlay.format!=g_surface_format;
+    if (new_pipeline || bytes>g_overlay.capacity || !g_overlay.group) {
+        // WGPU can return non-null error objects. No partial transaction is
+        // published until validation/OOM scopes and every handle are checked.
+        ShaderStartupScopes errors;
+        OverlayAllocation pending;
+        if (new_pipeline && !make_overlay_pipeline(pending)) { hide(); return; }
+        const auto capacity=std::min(limit,std::max<std::uint64_t>(bytes,1u<<20));
+        pending.pixels=make_optional_overlay_buffer(capacity,WGPUBufferUsage_Storage|WGPUBufferUsage_CopyDst);
+        if (!pending.pixels) { hide(); return; }
         WGPUBindGroupEntry be[2] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
-        be[0].binding = 0;
-        be[0].buffer = g_overlay.pixels;
-        be[0].size = WGPU_WHOLE_SIZE;
-        be[1].binding = 1;
-        be[1].buffer = g_overlay.rect;
-        be[1].size = 16;
-        WGPUBindGroupDescriptor bd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-        bd.layout = g_overlay.layout;
-        bd.entryCount = 2;
-        bd.entries = be;
-        g_overlay.group = wgpuDeviceCreateBindGroup(g_device, &bd);
+        be[0].binding=0;be[0].buffer=pending.pixels;be[0].size=WGPU_WHOLE_SIZE;
+        be[1].binding=1;be[1].buffer=new_pipeline?pending.rect:g_overlay.rect;be[1].size=16;
+        auto bd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+        bd.layout=new_pipeline?pending.layout:g_overlay.layout;bd.entryCount=2;bd.entries=be;
+        pending.group=wgpuDeviceCreateBindGroup(g_device,&bd);
+        if (!errors.finish() || !pending.group) { hide(); return; }
+        std::swap(g_overlay.group,pending.group);
+        std::swap(g_overlay.pixels,pending.pixels);
+        g_overlay.capacity=capacity;
+        if (new_pipeline) {
+            std::swap(g_overlay.pipeline,pending.pipeline);
+            std::swap(g_overlay.layout,pending.layout);
+            std::swap(g_overlay.rect,pending.rect);
+            g_overlay.format=g_surface_format;
+        }
     }
-    wgpuQueueWriteBuffer(g_queue, g_overlay.pixels, 0, rgba, bytes);
-    const std::uint32_t rect[4] = {x, y, width, height};
-    wgpuQueueWriteBuffer(g_queue, g_overlay.rect, 0, rect, sizeof rect);
-    g_overlay.x = x;
-    g_overlay.y = y;
-    g_overlay.width = width;
-    g_overlay.height = height;
-    g_overlay.on = g_overlay.group != nullptr;
+    wgpuQueueWriteBuffer(g_queue,g_overlay.pixels,0,rgba,bytes);
+    const std::uint32_t rect[4]={x,y,width,height};
+    wgpuQueueWriteBuffer(g_queue,g_overlay.rect,0,rect,sizeof rect);
+    g_overlay.x=x;g_overlay.y=y;g_overlay.width=width;g_overlay.height=height;
+    g_overlay.on=true;
+    ++g_overlay_revision;
 }
 
 void suspend_presentation() {
@@ -7588,7 +7635,7 @@ bool pending_source_precedes(std::uint64_t next_source) {
     if (!g_scheduled_presentation || !g_scheduled_window_visible || next_source <= 1 ||
         host_presentation::source_edge.eligible(next_source) ||
         g_present_inflight.load(std::memory_order_acquire)) return false;
-    const auto pending = g_pending_present_frame.load(std::memory_order_acquire);
+    const auto pending = native_pointer_source_frame(g_pending_present_source.load(std::memory_order_acquire));
     return pending == next_source - 1 && g_picture.frame == pending && scheduled_picture_available();
 }
 
@@ -7602,6 +7649,7 @@ bool scheduled_picture_needs_present() {
     // Skipping a repeat must not suppress the first present, an acquire retry,
     // or a distinct synthetic picture. No drain, WGPU call or clock read here.
     return !g_picture.revision || g_retained_presented.load(std::memory_order_acquire) != g_picture.revision ||
+           g_presented_overlay_revision.load(std::memory_order_acquire)!=g_overlay_revision ||
            g_picture.capture_deadline != host_presentation::Clock::time_point{};
 }
 
@@ -7610,28 +7658,31 @@ bool scheduled_repeat_due() {
            host_presentation::Clock::now() >= g_picture.repeat_after;
 }
 
-bool present_scheduled_picture(bool allow_idle_repeat, bool redraw) {
-    if (!scheduled_picture_available() ||
-        (g_scheduled_surface_visible && g_present_inflight.load(std::memory_order_acquire))) return false;
+namespace {
+PictureAdmission present_retained();
+}
+PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw) {
+    if (!scheduled_picture_available()) return PictureAdmission::no_work;
+    if (g_present_inflight.load(std::memory_order_acquire)) return PictureAdmission::pending;
     if (redraw || scheduled_picture_needs_present()) {
         post::drain();
         // A worker can finish the source while the window is waiting for
         // ownership. Reclassify it before spending a slot on old pixels.
-        if (redraw || scheduled_picture_needs_present()) return present_again();
+        if (redraw || scheduled_picture_needs_present()) return present_retained();
     }
-    if (!allow_idle_repeat || !scheduled_repeat_due()) return false;
+    if (!allow_idle_repeat || !scheduled_repeat_due()) return PictureAdmission::no_work;
     // CPU handoff is separate from GPU completion. Do not inspect the GPU
     // tracker until the post worker has stopped using it.
-    if (!post::try_idle() || g_pending_present_frame.load(std::memory_order_acquire) ||
+    if (!post::try_idle() || g_pending_present_source.load(std::memory_order_acquire) ||
         !g_live_submissions.try_spare()) {
         // Let the host sleep on source work rather than spinning on an
         // already-due cap. Canonical attempts/redraws ignore this retry time.
         g_picture.repeat_after=host_presentation::Clock::now()+std::chrono::milliseconds(1);
-        return false;
+        return PictureAdmission::deferred;
     }
     // The sole window/render owner hasn't handed off new work: the ordinary
     // path's drain and fence admission have nothing to wait for.
-    return present_again();
+    return present_retained();
 }
 
 bool capture_source_pending() {
@@ -7652,14 +7703,15 @@ bool capture_source_pending() {
     return false;
 }
 
-bool present_again() {
+namespace {
+PictureAdmission present_retained() {
     require_live_device();
-    if (!g_surface || !g_picture.available || !g_surface_width || !g_surface_height) return false;
-    if (g_scheduled_presentation && (!host_presentation::source_edge.eligible(g_picture.frame) ||
-        (g_scheduled_surface_visible && g_present_inflight.load(std::memory_order_acquire)))) return false;
+    if (!g_surface || !g_picture.available || !g_surface_width || !g_surface_height) return PictureAdmission::no_work;
+    if (g_scheduled_presentation && !host_presentation::source_edge.eligible(g_picture.frame)) return PictureAdmission::deferred;
+    if (g_scheduled_presentation && g_present_inflight.load(std::memory_order_acquire)) return PictureAdmission::pending;
     post::drain();
     // Admission is before acquire (a capped acquired DX12 image would be stranded).
-    if (!host_presentation::begin()) return false;
+    if (!host_presentation::begin()) return PictureAdmission::deferred;
     // A timer may arrive between GS packets. Pending guest recording is not
     // part of the already submitted source, even on its first scheduled present.
     g_live_submissions.admit("retained", g_picture.frame); // before taking a source token or surface image
@@ -7670,8 +7722,9 @@ bool present_again() {
     post::g_blit[5] = static_cast<std::uint32_t>(rect.width);
     post::g_blit[6] = static_cast<std::uint32_t>(rect.height);
     post::g_blit[7] = native_video::presentation_options(ps2::video_options(), g_render_percent != 0) | (g_picture.pc_scene ? kBlitScene : 0u) | (g_picture.texture_scene ? kBlitTexture : 0u); // live look on enlargement
-    const auto frame = g_pending_present_frame.exchange(0);
-    start_present(frame, true);
+    const auto pending = g_pending_present_source.exchange(0);
+    const auto frame = std::uint64_t(native_pointer_source_frame(pending));
+    start_present(pending, true);
     static FakeStatus fake;
     WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
     const auto acquire_from = PresentLog::Clock::now();
@@ -7691,14 +7744,14 @@ bool present_again() {
         if (st.texture) wgpuTextureRelease(st.texture);
         if (reconfigure) configure_surface();
         acknowledge_present(frame, false);
-        return false;
+        return PictureAdmission::rejected;
     }
     WGPUTextureView target = wgpuTextureCreateView(st.texture, nullptr);
     require_live_device();
     if (!target) {
         wgpuTextureRelease(st.texture);
         acknowledge_present(frame, false);
-        return false;
+        return PictureAdmission::rejected;
     }
     // The existing async job carries the exact token, words and surface handles;
     // enqueue is not completion. drain() precedes replacement/reset/next acquire.
@@ -7706,7 +7759,7 @@ bool present_again() {
     post::g_present_texture = st.texture;
     submit_retained_picture(target, frame);
     post::g_present_texture = nullptr;
-    if (post::g_presented_async) return false; // not yet a known native success
+    if (post::g_presented_async) return PictureAdmission::pending;
     WGPUStatus status;
     require_live_device();
     {
@@ -7719,7 +7772,28 @@ bool present_again() {
     if (g_present_capture.pending()) g_present_capture.complete(g_device, true);
     wgpuTextureViewRelease(target);
     wgpuTextureRelease(st.texture);
-    return true;
+    return PictureAdmission::completed;
+}
+} // namespace
+
+bool present_overlay_change() {
+    // An asynchronous present can finish after the caller returns. Check
+    // its exact overlay revision instead of submitting the same redraw again.
+    const auto target=g_overlay_revision;
+    const auto displayed=[target] {
+        return g_presented_overlay_revision.load(std::memory_order_acquire)==target;
+    };
+    if (displayed()) return true;
+    if (g_present_inflight.load(std::memory_order_acquire)) return false;
+    post::drain();
+    if (displayed()) return true;
+    return present_retained()==PictureAdmission::completed && displayed();
+}
+
+bool present_again() {
+    // Legacy callers ask whether this invocation saw native success, not
+    // whether a worker acquired the picture.
+    return present_retained()==PictureAdmission::completed;
 }
 
 double busy_ms() {

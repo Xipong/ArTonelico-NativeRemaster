@@ -63,5 +63,19 @@ int main(){
  assert(!pictures[2].success && pictures[2].viewport_matches);
  assert(pictures[3].success && pictures[3].viewport_matches);
  assert(!pointer.acknowledge(301,true,true));
+ // A GUI completion from another timeline is not equivalent, even if a
+ // rewind reuses precisely the same guest frame and slot.
+ pointer.reset_timeline(1);
+ assert(pointer.submit({301,false,false,true}));
+ std::thread stale_success([&]{assert(!pointer.acknowledge(301,true,true,0));});
+ stale_success.join();
+ assert(pointer.drain_acknowledged()[0].frame==0);
+ assert(pointer.acknowledge(301,true,true,1));
+ assert(pointer.drain_acknowledged()[0].success);
+ pointer.reset_timeline(2); // rollback or repeated successful load
+ assert(pointer.submit({301,false,false,true}));
+ assert(!pointer.acknowledge(301,false,false,1));
+ assert(pointer.acknowledge(301,true,true,2));
+ assert(pointer.drain_acknowledged()[0].viewport_matches);
  std::cout<<"presentation exchange: old policy, EE/render transport and independent viewport verdict PASS\n";
 }

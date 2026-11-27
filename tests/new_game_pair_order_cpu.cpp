@@ -364,7 +364,7 @@ namespace kernel { bool in_handler() { return false; } int current_thread() { re
 Incarnation current_incarnation() noexcept { return {1,incarnation}; } }
 namespace hw { void dmac_raise(unsigned ch) { require(ch==2,"foreign DMA"); ++dma_finished; } unsigned read32(unsigned a) { unexpected("hw read32",a); }
 void intc_raise(unsigned) { require(false,"unexpected interrupt"); } }
-namespace vu { void code_changed(int) { require(false,"VU code upload"); } std::uint32_t g_trace_vu1_pc; void trace_dump(const char *) {} }
+namespace vu { void code_changed(int) { require(false,"VU code upload"); } void code_changed(int unit,std::uint32_t) { code_changed(unit); } std::uint32_t g_trace_vu1_pc; void trace_dump(const char *) {} }
 namespace ipu { void dma_started(int) { require(false,"IPU"); } }
 namespace vif { void transfer_words(int,const unsigned *,unsigned) { require(false,"VIF words"); }
 void transfer(int,const std::uint8_t *,unsigned) { require(false,"VIF transfer"); } bool stalled(int) { return false; } void flush(int) {}

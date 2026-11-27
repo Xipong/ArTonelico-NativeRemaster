@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -54,11 +55,27 @@ struct Unit {
 };
 
 Vu0Regs g_vu1;
-std::uint32_t g_generation[2] = {1, 1};
+std::uint64_t g_generation[2] = {1, 1};
+std::uint64_t g_code_pages[2][32]{};
+std::uint64_t g_full_code_change[2]{};
+
+// Reachability can only change if an instruction already reachable
+// changes (including its edge and delay slot). Reference hazard scans
+// still use the full unit generation; this only avoids key/cache rescans.
+bool unchanged_code(int unit, std::uint64_t generation, std::uint32_t pages) {
+    if (!generation || g_full_code_change[unit] > generation) return false;
+    while (pages) {
+        const unsigned page = std::countr_zero(pages);
+        if (g_code_pages[unit][page] > generation) return false;
+        pages &= pages - 1;
+    }
+    return true;
+}
 std::uint32_t g_top = 0, g_itop = 0;
 
 struct QDelay {
-    std::uint32_t generation = 0, value = 0;
+    std::uint64_t generation = 0;
+    std::uint32_t value = 0;
 };
 
 QDelay g_q_kind[2][2048];
@@ -494,9 +511,10 @@ void note_runaway(std::uint32_t first) {
     vif::describe_vu1();
 }
 
-// A packet that runs past the end of the data memory goes on at its start; the queue wants it in one piece.
-__attribute__((noinline)) void xgkick_wrapped(Unit &u, std::uint32_t first, std::uint32_t count) {
-    std::uint8_t buffer[16 * 1024 + 16];
+// The non-worker route still requires a contiguous buffer for synchronous
+// SIGNAL scan or direct rendering. Keep this stack frame off the VU worker.
+__attribute__((noinline)) void xgkick_stage_wrap(Unit &u, std::uint32_t first, std::uint32_t count) {
+    std::uint8_t buffer[16 * 1024];
     const std::uint32_t head = u.data_qwords - first;
     std::memcpy(buffer, u.data + first * 16, head * 16);
     std::memcpy(buffer + head * 16, u.data, (count - head) * 16);
@@ -535,7 +553,11 @@ void xgkick(Unit &u, std::uint32_t address) {
     g_kicks[g_kick_count++ & 7u] = KickNote{first, count, g_trace_vu1_pc & 16383u, cut || !done};
     if (count) {
         if (first + count <= qwords) gif::transfer(1, u.data + first * 16, count);
-        else xgkick_wrapped(u, first, count);
+        else {
+            const std::uint32_t head = qwords - first;
+            if (qwords != 1024 || !gif::transfer_wrapped_path1(u.data + first * 16, head, u.data, count - head))
+                xgkick_stage_wrap(u, first, count);
+        }
     }
     // More than the whole memory is never a real packet: the GIF met a "tag" that is not one. The packet ends with this kick, as the
     // console's next XGKICK starts a packet of its own (gif::end_runaway_kick).
@@ -803,7 +825,7 @@ struct Candidate {
     std::vector<std::uint32_t> runs;
     std::vector<std::uint8_t> code;
     std::uint64_t key = 0;
-    ProgramFn function = nullptr;
+    std::uint32_t pages = 0;
 };
 
 bool candidate_matches(const Candidate &c, const std::uint8_t *unit_code) {
@@ -819,6 +841,7 @@ Candidate make_candidate(std::vector<std::uint32_t> pcs, const std::uint8_t *uni
     std::sort(pcs.begin(), pcs.end());
     Candidate c;
     for (std::uint32_t pc : pcs) {
+        c.pages |= code_page_mask(pc, 8);
         if (!c.runs.empty() && c.runs[c.runs.size() - 2] + c.runs.back() == pc) c.runs.back() += 8;
         else {
             c.runs.push_back(pc);
@@ -830,8 +853,8 @@ Candidate make_candidate(std::vector<std::uint32_t> pcs, const std::uint8_t *uni
 }
 
 struct Vu0Entry {
-    std::uint32_t generation = 0;
-    std::uint64_t key = 0;
+    std::uint64_t generation = 0, key = 0;
+    std::uint32_t pages = 0;
     ProgramFn function = nullptr;
     std::vector<Candidate> candidates;  // the programs seen at this entry (only their keys are used: the function is looked up again)
     std::uint32_t next = 0;
@@ -844,7 +867,9 @@ ProgramFn lookup_vu0(std::uint32_t address) {
     address &= 4095u;
     Vu0Entry &e = g_vu0_entries[address >> 3];
     if (e.generation == g_generation[0]) return e.function;
+    const auto previous = e.generation;
     e.generation = g_generation[0];
+    if (unchanged_code(0, previous, e.pages)) return e.function;
     // A game that uploads its VU0 code again and again (Silent Hill 2, several times a frame) finds the key of a program it ran before
     // by comparing the code of that program's pairs instead of walking the code and hashing it again (with two allocations).
     const Candidate *known = nullptr;
@@ -855,11 +880,13 @@ ProgramFn lookup_vu0(std::uint32_t address) {
         }
     if (known) {
         e.key = known->key;
+        e.pages = known->pages;
     } else {
         std::vector<std::uint32_t> pcs = reachable(g_vu0_code, 4095u, address);
         e.key = program_key(g_vu0_code, pcs, address);
         Candidate c = make_candidate(std::move(pcs), g_vu0_code);
         c.key = e.key;
+        e.pages = c.pages;
         if (e.candidates.size() < 4) e.candidates.push_back(std::move(c));
         else e.candidates[e.next++ % 4] = std::move(c);
     }
@@ -952,8 +979,8 @@ bool run_compiled_vu0(std::uint32_t address) {
 
 
 struct EntryCache {
-    std::uint32_t generation = 0;
-    std::uint64_t key = 0;
+    std::uint64_t generation = 0, key = 0;
+    std::uint32_t pages = 0;
     ProgramFn function = nullptr;
     std::vector<Candidate> candidates;
     std::uint32_t next = 0;
@@ -963,15 +990,33 @@ std::int64_t *g_capture = nullptr;
 
 EntryCache g_entries[2048];
 
-void code_changed(int unit) {
-    g_scan[unit & 1] = true;
-    ++g_generation[unit & 1];
+void code_changed(int unit) { code_changed(unit, UINT32_MAX); }
+
+void code_changed(int unit, std::uint32_t pages) {
+    if (!pages) return;
+    unit &= 1;
+    g_scan[unit] = true;
+    const auto generation = ++g_generation[unit];
+    if (pages == UINT32_MAX) {
+        g_full_code_change[unit] = generation;
+        return;
+    }
+    while (pages) {
+        g_code_pages[unit][std::countr_zero(pages)] = generation;
+        pages &= pages - 1;
+    }
 }
 
 void register_programs(const Program *programs, std::uint32_t count) {
-    for (std::uint32_t i = 0; i < count; ++i)
-        if (programs[i].function) (programs[i].unit == 0 ? g_vu0_programs : g_programs)[programs[i].key] = programs[i].function;
-    for (Vu0Entry &entry : g_vu0_entries) entry.generation = 0;
+    bool updated[2]{};
+    for (std::uint32_t i = 0; i < count; ++i) {
+        if (!programs[i].function) continue;
+        const bool vu1 = programs[i].unit != 0;
+        (vu1 ? g_programs : g_vu0_programs)[programs[i].key] = programs[i].function;
+        updated[vu1] = true;
+    }
+    if (updated[0]) for (Vu0Entry &entry : g_vu0_entries) entry.generation = 0;
+    if (updated[1]) for (EntryCache &entry : g_entries) entry.generation = 0;
     if (count > 0) std::fprintf(stderr, "[vu1] Statically registered %u compiled vector programs\n", count);
 }
 
@@ -1234,11 +1279,15 @@ ProgramFn lookup(std::uint32_t address) {
     EntryCache &e = g_entries[(address & 16383u) >> 3];
     g_last_key = 0;
     if (e.generation == g_generation[1]) return e.function;
+    const auto previous = e.generation;
     e.generation = g_generation[1];
+    if (unchanged_code(1, previous, e.pages)) return e.function;
     for (const Candidate &c : e.candidates)
         if (candidate_matches(c, g_vu1_code)) {
-            e.function = c.function;
             e.key = c.key;
+            e.pages = c.pages;
+            const auto it = g_programs.find(e.key);
+            e.function = it == g_programs.end() ? nullptr : it->second;
             return e.function;
         }
     const std::vector<std::uint32_t> pcs = reachable(g_vu1_code, 16383u, address);
@@ -1249,7 +1298,7 @@ ProgramFn lookup(std::uint32_t address) {
     e.function = it == g_programs.end() ? nullptr : it->second;
     Candidate c = make_candidate(pcs, g_vu1_code);
     c.key = key;
-    c.function = e.function;
+    e.pages = c.pages;
     if (e.candidates.size() < 8) e.candidates.push_back(std::move(c));
     else e.candidates[e.next++ % 8] = std::move(c);
     static const std::string record = ps2::os::env("PS2_VU_RECORD");
@@ -1373,9 +1422,10 @@ void run(int n, std::uint32_t address) {
     if (n == 0) {
         static const bool report = [] {
             if (std::getenv("PS2_VU0_STATS") || std::getenv("PS2_VU0_VERIFY")) std::atexit([] {
-                std::fprintf(stderr, "[vu0] compiled %llu interpreted %llu checked %llu mismatches %llu\n",
+                std::fprintf(stderr, "[vu0] compiled %llu interpreted %llu checked %llu mismatches %llu restarts %llu\n",
                     static_cast<unsigned long long>(g_vu0_compiled), static_cast<unsigned long long>(g_vu0_interpreted),
-                    static_cast<unsigned long long>(g_vu0_checked), static_cast<unsigned long long>(g_vu0_mismatches));
+                    static_cast<unsigned long long>(g_vu0_checked), static_cast<unsigned long long>(g_vu0_mismatches),
+                    static_cast<unsigned long long>(g_vu0_restarts));
             });
             return true;
         }();
@@ -1384,7 +1434,9 @@ void run(int n, std::uint32_t address) {
         if (compiled) ++g_vu0_compiled; else ++g_vu0_interpreted;
         static const bool stats = std::getenv("PS2_VU0_STATS") != nullptr;
         if (stats && (g_vu0_compiled + g_vu0_interpreted) % 1000000 == 0)
-            std::fprintf(stderr, "[vu0] compiled %llu interpreted %llu\n", static_cast<unsigned long long>(g_vu0_compiled), static_cast<unsigned long long>(g_vu0_interpreted));
+            std::fprintf(stderr, "[vu0] compiled %llu interpreted %llu restarts %llu\n",
+                         static_cast<unsigned long long>(g_vu0_compiled), static_cast<unsigned long long>(g_vu0_interpreted),
+                         static_cast<unsigned long long>(g_vu0_restarts));
         if (compiled) return;
     }
     static const bool exact = std::getenv("PS2_VU_EXACT") != nullptr;

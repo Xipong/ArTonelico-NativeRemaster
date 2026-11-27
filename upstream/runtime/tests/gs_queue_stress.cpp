@@ -7,6 +7,7 @@
 // published without waking it (the third thread's wake() every 250 ms only shortens such a sleep).
 #include "gs/queue.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -92,10 +93,40 @@ int run(std::size_t capacity, std::uint32_t messages, std::uint32_t seed) {
     return errors.load() || lost.load() ? 1 : 0;
 }
 
+int check_split() {
+    Ring ring;
+    ring.start(64u << 10);
+    Header h{};
+    const std::uint8_t *payload = nullptr;
+    std::vector<std::uint8_t> first(17, 0x05), second(16u << 10, 0xA7);
+    if (ring.post_split(kGif, 1, 0, first.data(), 17, nullptr, 7) ||
+        ring.post_split(kGif, 1, 0, first.data(), UINT32_MAX, second.data(), 1) ||
+        ring.peek(h, payload)) return 1;
+    // The full-size message spills. A smaller one follows inline; both
+    // must be separately owned, in order, even when posted as a batch.
+    ring.hold();
+    if (!ring.post_split(kGif, 1, 1024, first.data(), 17, second.data(), 16367) ||
+        !ring.post_split(kGif, 1, 2, second.data(), 15, first.data(), 17) ||
+        ring.peek(h, payload)) return 1;
+    std::fill(first.begin(), first.end(), 0);
+    std::fill(second.begin(), second.end(), 0);
+    ring.flush();
+    for (unsigned i = 0; i < 2; ++i) {
+        if (!ring.peek(h, payload) || h.type != kGif || h.arg0 != 1 ||
+            h.arg1 != (i ? 2u : 1024u) || h.bytes != (i ? 32u : 16384u)) return 1;
+        for (unsigned n = 0; n < h.bytes; ++n)
+            if (payload[n] != (i ? (n < 15 ? 0xA7 : 0x05) : (n < 17 ? 0x05 : 0xA7))) return 1;
+        ring.pop(h);
+    }
+    if (!ring.empty()) return 1;
+    std::puts("split queue: inline and spilled payloads stay whole, owned and ordered");
+    return 0;
+}
+
 }  // namespace
 
 int main() {
-    int failed = 0;
+    int failed = check_split();
     failed |= run(64u << 10, 2000000, 1);
     failed |= run(256u << 10, 2000000, 2);
     failed |= run(1u << 20, 1000000, 3);

@@ -4,6 +4,7 @@
 int main() {
     using namespace quickmenu;
     const std::string broken=std::string("\xe2(\xa1")+"ABCЯ";
+    const auto unicode=[](std::string_view text) { std::u32string out;visit_text(text,[&](char32_t ch){out+=ch;});return out; };
     assert(unicode(broken)==U"?(?ABCЯ");
     assert(unicode("\xc2!")==U"?!");
     assert(unicode(std::string("\xe2")+"Ж")==U"?Ж");
@@ -31,5 +32,53 @@ int main() {
             assert(picture.x>=0 && picture.y>=0 && picture.x+picture.width<=size.first && picture.y+picture.height<=size.second);
         }
     }
+    const auto fits=[](const Picture &p,int w,int h) {
+        return p.width>0 && p.height>0 && p.x>=0 && p.y>=0 &&
+            p.width+p.x<=w && p.height+p.y<=h &&
+            p.rgba.size()==std::size_t(p.width)*p.height;
+    };
+    const auto empty=[](const Picture &p) {return !p.width && !p.height && p.rgba.empty();};
+    Menu menu; menu.open();
+    Values values; Picture ui;
+    values.key_rows.push_back({"Action","Key"});
+    for(bool keys:{false,true}) {
+        if(keys) {
+            menu.open();menu.move(6);
+            assert(menu.choose()==Command::change_keys);
+        }
+        menu.draw(1280,720,values,ui);
+        assert(fits(ui,1280,720));
+        for(auto size:{std::pair{0,0},std::pair{1,1},std::pair{1280,10},
+                       std::pair{25,720},std::pair{-1,720}}) {
+            menu.draw(size.first,size.second,values,ui);
+            assert(empty(ui));
+            assert(!menu.select_at(640,360) && !menu.select_at(0,0));
+        }
+        menu.draw(1280,720,values,ui);
+        assert(fits(ui,1280,720));
+        const int x=ui.x+ui.width/2;
+        bool clickable=false;
+        for(int y=ui.y;y<ui.y+ui.height && !clickable;++y) clickable=menu.select_at(x,y);
+        assert(clickable);
+    }
+    for(auto size:{std::pair{0,0},std::pair{25,720},std::pair{1000,10}}) {
+        Menu::draw_note(size.first,size.second,"Saved",ui);
+        assert(empty(ui));
+    }
+    Menu::draw_note(800,480,"Saved",ui);
+    assert(fits(ui,800,480));
+    assert(entry_text(1,values,false,true)=="Быстрое сохранение");
+    Menu compact;compact.open();
+    compact.draw(500,240,values,ui);
+    assert(fits(ui,500,240));
+    Picture cyrillic,unknown;
+    Menu::draw_note(800,480,"Ж",cyrillic);
+    Menu::draw_note(800,480,"😀",unknown);
+    assert(fits(cyrillic,800,480) && fits(unknown,800,480));
+    assert(cyrillic.width!=unknown.width || cyrillic.rgba!=unknown.rgba);
+    assert(!configure_font([](char32_t,Glyph &){return false;}));
+    Menu::draw_note(800,480,"Ж",cyrillic);
+    Menu::draw_note(800,480,"?",unknown);
+    assert(cyrillic.rgba==unknown.rgba);
     std::cout<<"PASS actual native quickmenu: malformed UTF-8 recovery, exact fitted boundaries, bilingual controls page\n";
 }

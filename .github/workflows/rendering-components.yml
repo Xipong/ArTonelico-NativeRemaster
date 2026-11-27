@@ -55,6 +55,7 @@ jobs:
             --suite test_text_font_validation.py --suite test_visible_campaign_ui.py \
             --suite test_native_battle_numbers_renderer.py \
             --suite test_native_scene_cull.py --suite test_pc_scene_feedback.py \
+            --suite test_native_wide_ingress.py --suite test_native_snapshot_planes.py \
             --suite test_pc_scene_sprite_owner.py \
             --suite test_pc_scene_ct24_batch.py --suite test_moe_encounter_atlas.py \
             --suite test_native_prompt_canvas.py --suite test_native_prompt_icons.py \

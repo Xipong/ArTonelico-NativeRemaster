@@ -11,6 +11,15 @@ struct Ack { std::uint64_t frame; bool success; bool source_viewport_matches=tru
 std::mutex mutex;
 std::condition_variable cv;
 std::vector<Ack> acks;
+unsigned overlay_allocated=0, overlay_released=0;
+bool fail_overlay_group=false, fail_overlay_validation=false;
+template<class Handle> Handle overlay_resource() {
+    return reinterpret_cast<Handle>(std::uintptr_t(1000+ ++overlay_allocated));
+}
+template<class Handle> void release_overlay(Handle handle) {
+    check(reinterpret_cast<std::uintptr_t>(handle)>1000,"released an invalid overlay resource");
+    ++overlay_released;
+}
 bool block = false, inside_present = false, release = false;
 int presents = 0, texture_releases = 0, view_releases = 0, acquisitions = 0, submissions = 0;
 bool queue_empty = true;
@@ -98,10 +107,10 @@ WGPUStatus wgpuSurfacePresent(WGPUSurface) {
 }
 void wgpuSurfaceConfigure(WGPUSurface, const WGPUSurfaceConfiguration *) {}
 void wgpuTextureViewRelease(WGPUTextureView) { ++fake::view_releases; }
-void wgpuBindGroupRelease(WGPUBindGroup) {}
-void wgpuBindGroupLayoutRelease(WGPUBindGroupLayout) { std::abort(); }
+void wgpuBindGroupRelease(WGPUBindGroup handle) { if (reinterpret_cast<std::uintptr_t>(handle)>1000) fake::release_overlay(handle); }
+void wgpuBindGroupLayoutRelease(WGPUBindGroupLayout handle) { fake::release_overlay(handle); }
 void wgpuComputePipelineRelease(WGPUComputePipeline) { std::abort(); }
-void wgpuRenderPipelineRelease(WGPURenderPipeline) { std::abort(); }
+void wgpuRenderPipelineRelease(WGPURenderPipeline handle) { fake::release_overlay(handle); }
 void wgpuTextureRelease(WGPUTexture) {
     fake::check(!fake::lose_on_view && fake::present_status!=WGPUStatus_Error, "invalid post-error discard crossed the C ABI");
     // A failed view is an explicit discard in this fixture; a successful view
@@ -135,10 +144,30 @@ const void *wgpuBufferGetConstMappedRange(WGPUBuffer, std::size_t, std::size_t) 
 void wgpuBufferUnmap(WGPUBuffer) { std::abort(); }
 // The static isolated-replay owner's destructor is linked even when the fixture
 // never allocates replay resources.
-void wgpuBufferRelease(WGPUBuffer) { std::abort(); }
+void wgpuBufferRelease(WGPUBuffer handle) { fake::release_overlay(handle); }
 // GCC sanitizer metadata may retain the unused mip compiler worker thunk.
 WGPUComputePipeline wgpuDeviceCreateComputePipeline(WGPUDevice, const WGPUComputePipelineDescriptor *) { std::abort(); }
-void wgpuShaderModuleRelease(WGPUShaderModule) { std::abort(); }
+void wgpuShaderModuleRelease(WGPUShaderModule handle) { fake::release_overlay(handle); }
+WGPUBuffer wgpuDeviceCreateBuffer(WGPUDevice,const WGPUBufferDescriptor *) { return fake::overlay_resource<WGPUBuffer>(); }
+WGPUShaderModule wgpuDeviceCreateShaderModule(WGPUDevice,const WGPUShaderModuleDescriptor *) { return fake::overlay_resource<WGPUShaderModule>(); }
+WGPURenderPipeline wgpuDeviceCreateRenderPipeline(WGPUDevice,const WGPURenderPipelineDescriptor *) {
+    return fake::overlay_resource<WGPURenderPipeline>();
+}
+WGPUBindGroupLayout wgpuDeviceCreateBindGroupLayout(WGPUDevice,const WGPUBindGroupLayoutDescriptor *) { return fake::overlay_resource<WGPUBindGroupLayout>(); }
+WGPUPipelineLayout wgpuDeviceCreatePipelineLayout(WGPUDevice,const WGPUPipelineLayoutDescriptor *) { return fake::overlay_resource<WGPUPipelineLayout>(); }
+void wgpuPipelineLayoutRelease(WGPUPipelineLayout handle) { fake::release_overlay(handle); }
+WGPUBindGroup wgpuDeviceCreateBindGroup(WGPUDevice,const WGPUBindGroupDescriptor *) {
+    return fake::fail_overlay_group ? nullptr : fake::overlay_resource<WGPUBindGroup>();
+}
+void wgpuDevicePushErrorScope(WGPUDevice,WGPUErrorFilter) {}
+WGPUFuture wgpuDevicePopErrorScope(WGPUDevice,WGPUPopErrorScopeCallbackInfo info) {
+    const auto fail=std::exchange(fake::fail_overlay_validation,false);
+    info.callback(WGPUPopErrorScopeStatus_Success,fail ? WGPUErrorType_Validation : WGPUErrorType_NoError,{},info.userdata1,info.userdata2);
+    return {};
+}
+void wgpuDeviceDestroy(WGPUDevice) { std::abort(); }
+void wgpuInstanceProcessEvents(WGPUInstance) {}
+
 }
 
 int main(int argc, char **argv) {
@@ -197,7 +226,7 @@ int main(int argc, char **argv) {
                 std::unique_lock lock(fake::mutex);
                 check(fake::cv.wait_for(lock, std::chrono::seconds(3), [] { return fake::inside_present; }), "submit worker did not reach surface present");
                 check(fake::acks.empty(), "async submission is not presentation");
-                token_ok = post::g_state->job.present_frame == frame_a;
+                token_ok = post::g_state->job.present_frame == ps2::native_pointer_source_frame(frame_a);
                 fake::latest_ee_frame = frame_b; // callback must not read this newer clock
                 fake::release = true;
                 fake::cv.notify_all();
@@ -394,6 +423,59 @@ int main(int argc, char **argv) {
             fake::expect_ack(++expected, 700, false);
             check(job.present_frame == 0, "no-view job retained token");
         }
+        g_surface = reinterpret_cast<WGPUSurface>(1);
+        g_surface_format=WGPUTextureFormat_RGBA8Unorm;
+        g_video_limits.maxBufferSize=g_video_limits.maxStorageBufferBindingSize=8u<<20;
+        std::vector<std::uint32_t> panel(800*800,0xff123456);
+        fake::fail_overlay_validation=true;
+        set_overlay(panel.data(),16,16,0,0);
+        check(!g_overlay.on && !g_overlay.pipeline && !g_overlay.capacity &&
+              fake::overlay_allocated==fake::overlay_released,"overlay error object partially committed");
+        set_overlay(panel.data(),16,16,0,0);
+        check(g_overlay.on && g_overlay.group && g_overlay.capacity,"same-size overlay retry failed");
+        const auto old_group=g_overlay.group;
+        const auto old_capacity=g_overlay.capacity;
+        fake::fail_overlay_group=true;
+        set_overlay(panel.data(),800,800,0,0);
+        check(!g_overlay.on && g_overlay.group==old_group && g_overlay.capacity==old_capacity,
+              "failed resize published new capacity or stale clickable pixels");
+        fake::fail_overlay_group=false;
+        set_overlay(panel.data(),800,800,0,0);
+        check(g_overlay.on && g_overlay.group!=old_group && g_overlay.capacity>old_capacity,
+              "same-size resize retry did not make new binding");
+        set_scheduled_presentation(true);
+        const auto source=ps2::native_pointer_source(2,1200);
+        check(present(src,source), "scheduled source not staged");
+        post::drain();
+        const auto overlay_revision=g_overlay_revision;
+        const auto admission=present_scheduled_picture(false,false);
+        check(admission==(post::enabled()?PictureAdmission::pending:PictureAdmission::completed),
+              "native admission confused pending and completion");
+        post::drain();
+        fake::expect_ack(++expected,source,true);
+        check(g_presented_overlay_revision.load()==overlay_revision &&
+              !scheduled_picture_needs_present(),"completed overlay still dirty");
+        // Simulate an update crossing an older receipt. Completion may retire
+        // its encoded revision but must never claim the newer one.
+        start_present(0,true);
+        ++g_overlay_revision;
+        acknowledge_present(0,true);
+        check(scheduled_picture_needs_present(),"older completion retired newer overlay");
+        fake::acquire=WGPUSurfaceGetCurrentTextureStatus_Timeout;
+        check(present_scheduled_picture(false,false)==PictureAdmission::rejected &&
+              scheduled_picture_needs_present(),"failed admission retired dirty overlay");
+        set_scheduled_presentation(false);
+        fake::acquire=WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
+        check(present(src,1201),"legacy source not staged");
+        post::drain();
+        fake::expect_ack(++expected,1201,true);
+        set_overlay(panel.data(),16,16,0,0);
+        const auto legacy_presents_before=fake::presents;
+        const bool settled=present_overlay_change();
+        check(settled==!post::enabled(),"legacy menu confused async handoff with overlay completion");
+        post::drain();
+        check(present_overlay_change() && fake::presents==legacy_presents_before+1,
+              "legacy menu submitted the same overlay again after completion");
         check(fake::texture_releases >= fake::view_releases, "surface texture ownership mismatch");
         std::printf("GPU presentation acknowledgement CPU: PASS (mode=%d; %d assertions; %zu acks)\n", post::mode(), fake::checks, expected);
         return 0;

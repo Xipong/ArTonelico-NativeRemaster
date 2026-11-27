@@ -11,10 +11,11 @@ class Runtime {
 public:
     explicit Runtime(desktop_input::PointerBridge &transport);
     // Independently COMPUTED hash of the actually loaded ELF, not a literal ID.
-    // Once per cold boot; cancel before state-load/reset/replay/ELF replacement.
+    // Once per cold boot; cancel on ELF replacement or an unsupported session.
     // A cancelled session cannot be rebound. Start a fresh process instead.
     bool bind_cold_boot(std::string_view computed_boot_elf_sha256);
     void cancel();
+    void reset_timeline(std::uint32_t timeline);
     // Parent's modal arbiter: release BEFORE another publisher acquires transport.
     // Acquisition requires a NEW draw; it never resurrects an older publication.
     void set_modal_owner(bool owns_choice);
@@ -35,7 +36,7 @@ public:
     // Render owner: AFTER actual surface present; false on acquire/skip/failure.
     // Never pass success just because on_present returned (GPU can skip acquire).
     // Only immutable submitted copies + thread-safe host transport are touched.
-    bool on_frame_presented(std::uint64_t frame, bool success);
+    bool on_frame_presented(std::uint64_t frame, bool success, std::uint32_t timeline=0);
 private:
     struct Submitted { std::uint64_t frame{}; Snapshot snapshot{}; bool valid{}; };
     void invalidate_choice();
@@ -54,6 +55,7 @@ private:
     Snapshot presented_{};
     bool presented_valid_{}, owns_{};
     std::uint64_t epoch_{}, last_submitted_{}, last_presented_{};
+    std::uint32_t timeline_{};
 };
 Runtime &session();
 } // namespace ps2::at1_pointer

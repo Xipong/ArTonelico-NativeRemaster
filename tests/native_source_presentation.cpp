@@ -53,8 +53,8 @@ Patch &session() noexcept {static Patch value;return value;}
 namespace gs {
 struct DisplayRegs {std::uint64_t marker;};
 DisplayRegs display_regs(){return {0x123456789abcdef0ull};}
-std::uint32_t g_present_frame=0,g_posted_presents=0;
-int g_present_aspect=-1;
+std::uint32_t g_posted_presents=0;
+/*PRODUCTION_SOURCE_STATE*/
 bool g_present_movie=false;
 std::atomic<std::uint32_t> g_presented{0};
 std::uint64_t g_pmode{},g_smode1{},g_smode2{},g_srfsh{},g_synch1{},g_synch2{},g_syncv{},
@@ -69,11 +69,11 @@ namespace queue {
 constexpr unsigned kPresent=7, kSoftReset=8;
 bool active() { return false; }
 bool vu_active() { return false; }  // controlled immediate publish; tracing must not change ownership
-struct Message {unsigned kind,frame,aspect;DisplayRegs regs;};
+struct Message {unsigned kind,frame,aspect;DisplayRegs regs;std::uint32_t timeline;};
 std::vector<Message> messages;
 void post(unsigned kind,unsigned frame,unsigned aspect,const void *bytes,std::size_t size) {
-    assert(size==sizeof(DisplayRegs));DisplayRegs regs;std::memcpy(&regs,bytes,size);
-    messages.push_back({kind,frame,aspect,regs});g_presented.store(g_posted_presents+1);
+    assert(size==sizeof(QueuedPicture));QueuedPicture picture;std::memcpy(&picture,bytes,size);
+    messages.push_back({kind,frame,aspect,picture.regs,picture.timeline});g_presented.store(g_posted_presents+1);
 }
 void wait(std::atomic<std::uint32_t> &,std::uint32_t){assert(false);}
 }
@@ -192,6 +192,21 @@ int main(int argc,char **argv) {
         source::observed={};submit(2,1,false);
         stamp(3,DisplayAspect::hor_plus_16_9);submit(3,1,false);
         stamp(4,DisplayAspect::hor_plus_16_9,1);submit(4,2,true);
+    } else if(scenario=="timeline-rewind") {
+        bind();
+        stamp(99,DisplayAspect::native_4_3,0,2);
+        ps2::current_frame=99;ps2::gs::post_present();
+        assert(ps2::gs::queue::messages.back().timeline==0);
+        source::session().movie_packet();
+        assert(ps2::gs::reset_source_timeline(1)==1 && source::opened_frame==1);
+        stamp(1,DisplayAspect::hor_plus_16_9); // no prior 4:3 movie in this timeline
+        ps2::current_frame=1;ps2::gs::post_present();
+        assert(ps2::gs::queue::messages.back().aspect==2);
+        assert(ps2::gs::queue::messages.back().timeline==1);
+        assert(ps2::gs::queue::messages.front().timeline==0);
+        assert(ps2::gs::reset_source_timeline(1)==2);
+        ps2::gs::stamp_direct_present();
+        assert(ps2::gs::present_pointer_source()==ps2::native_pointer_source(2,1));
     } else if(scenario=="frame-open-failure") {
         bind();stamp(1,DisplayAspect::hor_plus_16_9,0,0,1);source::accept_begin=false;
         bool threw=false;

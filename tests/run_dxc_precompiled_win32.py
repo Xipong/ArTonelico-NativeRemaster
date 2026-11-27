@@ -15,7 +15,7 @@ import sys
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / 'tools'))
-from windows_toolchain import DEFAULT_CXX, windows_env, winpath  # type: ignore[import-not-found]
+from windows_toolchain import DEFAULT_CXX, SDK_ROOT, windows_env, winpath  # type: ignore[import-not-found]
 
 SOURCE = b'RWByteAddressBuffer dest : register(u0);\n[numthreads(1, 1, 1)] void main() { dest.Store(0, 1); }\n'
 ARGS = ('-E', 'main', '-T', 'cs_6_7', '-HV', '2018', '-no-warnings', '-Ges')
@@ -72,7 +72,7 @@ def pack(root: Path, compiler: bytes, validator: bytes, bad_vendor: str = '') ->
 def main() -> None:
     root = Path(os.environ['AGENT_OUT_DIR']).resolve() / 'at1-dxc-precompiled'
     root.mkdir()
-    sdk = Path(os.environ.get('AT1_DXC_TEST_SDK') or DEFAULT_CXX.parents[3] / 'dxc-v1.9.2609')
+    sdk = Path(os.environ.get('AT1_DXC_TEST_SDK') or SDK_ROOT / 'dxc-v1.9.2609')
     cxx = Path(os.environ.get('AT1_WIN_TEST_CXX') or DEFAULT_CXX)
     env = windows_env(root)
     flags = ['-std=c++20', '-O2', '-static', '-Wall', '-Wextra', '-Werror', '-D_WIN32_WINNT=0x0A00']

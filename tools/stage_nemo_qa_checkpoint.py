@@ -12,9 +12,6 @@ import zipfile
 
 from probe_portable import read_qa_card
 
-WORKSPACE = Path(__file__).resolve().parents[3]
-ARCHIVE = (WORKSPACE / 'logs/agent-runs/at-v14-save-slot01-9caa9bd3d3e14bf898dbcbf184e2ed22'
-           / 'kept/out/card-evidence.zip')
 CARD_SHA256 = '7c39b9ee880572b71e46bd848b019101a910aaa427f0b5d95a4e60ff6e93e30e'
 PACK_SHA256 = '9228a1c25d1b9adcf929d88595ecbedb386e7f5ffb2a7a5f4d1c0985e6d166b7'
 PACK = Path(__file__).resolve().parents[1] / 'localization/ru-opening/opening.at1ru'
@@ -35,8 +32,8 @@ def stage(owned_run: Path, archive: Path, pack: Path) -> Path:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--archive', type=Path, default=ARCHIVE,
-                        help='same immutable QA evidence ZIP if relocated')
+    parser.add_argument('--archive', type=Path, required=True,
+                        help='immutable QA evidence ZIP (verified against the pinned card hash)')
     args = parser.parse_args()
     if not os.environ.get('AGENT_RUN_DIR'):
         parser.error('run inside agent-storage')

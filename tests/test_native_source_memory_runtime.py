@@ -5,6 +5,7 @@ Set AT1_LINUX_WGPU_ROOT to the pinned SDK; run pytest via agent-storage.
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -85,15 +86,35 @@ def native_runtime(tmp_path_factory):
 @pytest.mark.parametrize('scale', (1, 2))
 @pytest.mark.parametrize('case', ('sync', 'async', 'authored-sync', 'authored-async',
                                  'upload-copy', 'native-copy-upload', 'restore', 'bridge-plane-order',
-                                 'packed-texture-import', 'partial-alias-import'))
+                                 'wide-after-offscreen', 'classic-after-offscreen',
+                                 'wide-textured-after-offscreen', 'classic-textured-after-offscreen',
+                                 'fitted-16x10-after-offscreen', 'wide-qhd-after-offscreen',
+                                 'packed-texture-import', 'partial-alias-import', 'binding-reuse',
+                                 'render-pass-materials', 'render-pass-alias', 'exact-blend'))
 def test_public_source_memory(native_runtime, tmp_path, scale, case):
     runtime = tmp_path / 'runtime'
     runtime.mkdir(mode=0o700)
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PS2_', 'AT1_'))}
     env.update(PS2_GPU_BACKEND='vulkan', PS2_GPU_FALLBACK='1', PS2_SCALE=str(scale),
                PS2_GPU_SUBMIT_THREAD='0', PS2_TILE_THREAD='0', XDG_RUNTIME_DIR=str(runtime),
-               XDG_CACHE_HOME=str(tmp_path / 'cache'))
+               XDG_CACHE_HOME=str(tmp_path / 'cache'), AT1_RENDER_TAIL_TRACE='1:2')
     result = subprocess.run([native_runtime, case], env=env, capture_output=True, text=True, timeout=120)
     log = result.stdout + result.stderr
     assert result.returncode == 0, log
     assert 'on Vulkan' in log and f'PASS {case}' in log and 'Validation Error' not in log, log
+    def events(kind, frame):
+        return [(int(a), int(b)) for a, b in re.findall(
+            rf'kind={kind} frame={frame} a=(\d+) b=(\d+)', log)]
+
+    if case == 'binding-reuse':
+        assert events('scene-render-passes', 1) == [(1, 32)], log
+        assert events('scene-bind-groups', 1) == [(1, 31)], log
+    if case == 'render-pass-materials':
+        assert events('scene-render-passes', 1) == [(1, 8)], log
+    if case == 'render-pass-alias':
+        assert sum(passes for passes, _ in events('scene-render-passes', 1)) == 2, log
+    if case == 'exact-blend':
+        assert events('scene-render-passes', 1) == [(1, 2)], log
+        assert not events('scene-destination-copy', 1), log
+        copies = events('scene-destination-copy', 2)
+        assert len(copies) == 1 and copies[0][0] == 2 and 0 < copies[0][1] <= 192, log

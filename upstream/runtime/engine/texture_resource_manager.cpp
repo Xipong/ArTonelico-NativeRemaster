@@ -31,6 +31,13 @@ ImageMaterial::~ImageMaterial() {
 bool ImageMaterial::upload(const MaterialPipeline &materials, WGPUDevice device, WGPUQueue queue,
                            std::uint32_t width, std::uint32_t height,
                            std::span<const std::byte> rgba, bool linear,Encoding encoding) {
+    std::vector<std::byte> scratch;
+    return upload_reusing(materials,device,queue,width,height,rgba,linear,encoding,scratch);
+}
+
+bool ImageMaterial::upload_reusing(const MaterialPipeline &materials,WGPUDevice device,WGPUQueue queue,
+        std::uint32_t width,std::uint32_t height,std::span<const std::byte> rgba,
+        bool linear,Encoding encoding,std::vector<std::byte> &prepared) {
     if (texture_ || !device || !queue || !width || !height ||
         (encoding!=Encoding::premultiply && encoding!=Encoding::preserve_straight &&
          encoding!=Encoding::already_premultiplied)) return false;
@@ -39,7 +46,7 @@ bool ImageMaterial::upload(const MaterialPipeline &materials, WGPUDevice device,
         width>limits.maxTextureDimension2D || height>limits.maxTextureDimension2D ||
         width>UINT32_MAX/4 || rgba.size()!=std::uint64_t(width)*4*height) return false;
 
-    std::vector<std::byte> prepared;
+    prepared.clear();
     for (std::size_t i=0;encoding==Encoding::premultiply && i<rgba.size();i+=4) {
         const unsigned alpha=std::to_integer<unsigned>(rgba[i+3]);
         if (alpha==255 || (rgba[i]|rgba[i+1]|rgba[i+2])==std::byte{}) continue;
@@ -83,10 +90,13 @@ TextureResourceManager::TextureResourceManager(const MaterialPipeline &materials
 }
 
 void TextureResourceManager::reset() noexcept {
-    for (auto &entry : cache_) entry = {};
+    image_index_.clear();
+    cache_.clear();
+    std::vector<hse_source::Pixel>().swap(expanded_scratch_);
+    std::vector<std::byte>().swap(premultiply_scratch_);
     for (auto &surface : surfaces_) surface.reset();
     for (auto &snapshot : snapshots_) snapshot.reset();
-    cached_bytes_ = age_ = 0;
+    cached_bytes_ = 0;
 }
 
 TextureSurface::~TextureSurface() {
@@ -171,17 +181,16 @@ std::shared_ptr<ImageMaterial> TextureResourceManager::material(const Image &ima
     const auto indexed = std::get_if<Image::Indexed>(&image.pixels);
     // RGBA already owns its alpha; only indexed TIM decoding uses opacity.
     if (!indexed) alpha = {};
-    for (auto &entry : cache_) {
-        if (entry.gpu && entry.source.pixels == image.pixels && entry.source.generation == image.generation &&
-            entry.source.linear == image.linear && entry.source.sampling == image.sampling &&
-            entry.opacity.zero == alpha.zero && entry.opacity.unflagged == alpha.unflagged &&
-            entry.opacity.flagged == alpha.flagged) {
-            entry.last = ++age_;
-            return entry.gpu;
-        }
+    const auto id=std::visit([](const auto &p)->const void * { return p.get(); },image.pixels);
+    const ImageKey key{id,image.generation,
+        unsigned(image.pixels.index())|unsigned(image.linear)<<2|unsigned(image.sampling)<<3,
+        unsigned(alpha.zero)|(unsigned(alpha.unflagged)<<8)|(unsigned(alpha.flagged)<<16)};
+    if (const auto found=image_index_.find(key);found!=image_index_.end()) {
+        cache_.splice(cache_.begin(),cache_,found->second);
+        return found->second->gpu;
     }
     auto replacement = std::make_shared<ImageMaterial>();
-    std::vector<hse_source::Pixel> expanded;
+    auto &expanded=expanded_scratch_;
     std::span<const hse_source::Pixel> rgba;
     if (indexed) {
         expanded.resize(std::size_t(size.width)*size.height);
@@ -193,19 +202,19 @@ std::shared_ptr<ImageMaterial> TextureResourceManager::material(const Image &ima
     const auto encoding = indexed ? ImageMaterial::Encoding::already_premultiplied :
         image.sampling == Image::Sampling::straight_alpha128 ?
         ImageMaterial::Encoding::preserve_straight : ImageMaterial::Encoding::premultiply;
-    if (!replacement->upload(materials_, device_, queue_, size.width, size.height,
-                             std::as_bytes(rgba), image.linear, encoding)) return {};
+    if (!replacement->upload_reusing(materials_, device_, queue_, size.width, size.height,
+                             std::as_bytes(rgba), image.linear, encoding,premultiply_scratch_)) return {};
     const auto bytes = rgba.size_bytes();
-    while (cached_bytes_ + bytes > image_budget) {
-        auto entry = std::ranges::min_element(cache_, {}, [](const CachedImage &candidate) {
-            return candidate.gpu ? candidate.last : UINT64_MAX;
-        });
-        cached_bytes_ -= entry->bytes;
-        *entry = {};
+    while (cached_bytes_+bytes>image_budget || cache_.size()>=max_images) {
+        const auto &oldest=cache_.back();
+        image_index_.erase(oldest.key);
+        cached_bytes_-=oldest.bytes;
+        cache_.pop_back();
     }
-    auto &slot = *std::ranges::min_element(cache_, {}, &CachedImage::last);
-    cached_bytes_ = cached_bytes_ - slot.bytes + bytes;
-    slot = {image, replacement, alpha, bytes, ++age_};
+    cache_.push_front({key,image,replacement,bytes});
+    try { image_index_.emplace(key,cache_.begin()); }
+    catch (...) { cache_.pop_front(); throw; }
+    cached_bytes_+=bytes;
     return replacement;
 }
 

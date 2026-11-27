@@ -144,7 +144,7 @@ bool Painter::encode_recordings(WGPUCommandEncoder encoder, std::span<const Reco
         // Exact view identity fixes subresource, dimensions and usages. Do
         // not fold a clear, a produced-surface read or a scissor transition.
         const bool shares=previous && !previous->samples_surface && !entry.samples_surface &&
-            previous->target.load==WGPULoadOp_Load && target.load==WGPULoadOp_Load &&
+            target.load==WGPULoadOp_Load &&
             previous->target.color==target.color && previous->target.depth==target.depth &&
             previous->target.scissor==target.scissor;
         if (!shares) {

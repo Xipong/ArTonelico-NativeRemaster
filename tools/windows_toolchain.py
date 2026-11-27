@@ -5,11 +5,27 @@ This module does not build or publish a second player executable.
 from __future__ import annotations
 import hashlib
 import os
+import shutil
 from pathlib import Path
 import struct
 import subprocess
 
-DEFAULT_CXX = Path('/home/xipong/agent-work-main/toolchains/llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe')
+SDK_ROOT = Path(os.environ.get('AT1_SDK_ROOT') or
+                (Path(os.environ.get('AT1_WORKSPACE', Path(__file__).resolve().parents[1])) / 'toolchains'))
+
+
+def find_compiler() -> Path:
+    configured = os.environ.get('AT1_WINDOWS_CXX')
+    if configured:
+        return Path(configured).expanduser().resolve()
+    discovered = shutil.which('clang++.exe')
+    if discovered:
+        return Path(discovered).resolve()
+    # Deterministic checkout-relative fallback for the pinned SDK layout.
+    return SDK_ROOT / 'llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'
+
+
+DEFAULT_CXX = find_compiler()
 FLAGS = ['-std=c++20', '-O2', '-g0', '-static', '-mwindows', '-Wall', '-Wextra', '-Werror',
          '-DUNICODE', '-D_UNICODE', '-DWINVER=0x0A00', '-D_WIN32_WINNT=0x0A00', '-Wl,--no-insert-timestamp']
 

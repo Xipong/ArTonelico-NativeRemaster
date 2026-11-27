@@ -215,9 +215,11 @@ void Coordinator::handoff(Owner next) {
     if (!serial(epoch_)) return;
     dialogue_slot_=0; dialogue_generation_=0;
 }
-void Coordinator::cancel() {
-    enabled_=field_enabled_=false; revoke(); item_target_.reset(); owner_=Owner::none;
-    choice_.cancel(); dialogue_.bind_boot({});
+void Coordinator::reset_lifetimes() {
+    revoke(); item_target_.reset(); owner_=Owner::none;
+    // No host input/geometry from the abandoned guest RAM timeline survives.
+    transport_.clear(); desktop_input::keyboard_navigation().revoke();
+    at1_system_menu::reset_pointer_timeline();
     shop_.bind({});shop_identity_={};
     items_.reset(); items_identity_={};
     menus_={}; menu_depth_=0; recipe_.reset(); recipe_identity_={};
@@ -226,6 +228,20 @@ void Coordinator::cancel() {
     extra_session_.reset();extra_parent_scope_=cards_extra_scope_=0;music_object_=music_entry_stack_=0;music_parent_scope_=0;music_ready_=music_mapped_=false;movie_session_.reset();movie_parent_scope_=0;movie_mapped_=false;gallery_object_=gallery_entry_stack_=0;gallery_parent_scope_=0;gallery_ready_=gallery_mapped_=false;grathnode_object_=grathnode_entry_stack_=0;grathnode_parent_scope_=0;grathnode_ready_=false;reyvateil_object_=reyvateil_entry_stack_=0;reyvateil_parent_scope_=0;reyvateil_detail_scope_=0;reyvateil_ready_=false;
     framework_={};framework_depth_=0;equipment_object_=equipment_entry_stack_=0;equipment_ready_=false;
     battle_identity_={}; battle_setup_sp_=battle_setup_owner_=battle_turn_=0;
+}
+void Coordinator::cancel() {
+    enabled_=field_enabled_=false;
+    reset_lifetimes();
+    choice_.cancel(); dialogue_.bind_boot({});
+}
+void Coordinator::reset_timeline(std::uint32_t timeline) {
+    reset_lifetimes();
+    presentation_.reset_timeline(timeline);
+    choice_.reset_timeline(timeline);
+    dialogue_.bind_boot(enabled_ ? at1_pointer::retail_sha256 : std::string_view{});
+    frame_=collection_token_=last_submitted_=0;
+    dialogue_slot_=0; dialogue_generation_=0;
+    serial(epoch_);
 }
 void Coordinator::set_environment(bool focus, bool wide, std::uint64_t revision) {
     const auto next=::at1::input::InteractionEnvironment::capture(focus,wide,revision);
@@ -2608,8 +2624,8 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
     collection_token_=frame+1; dialogue_.begin_frame(collection_token_);
     if (!presentation_.submit(s)) revoke(); // bounded refusal, never latest-draw fallback
 }
-bool Coordinator::on_frame_presented(std::uint64_t frame, bool success, bool source_viewport_matches) {
-    return presentation_.acknowledge(frame,success,source_viewport_matches); // retired/unsubmitted ACK cannot clear the next owner
+bool Coordinator::on_frame_presented(std::uint64_t frame, bool success, bool source_viewport_matches, std::uint32_t timeline) {
+    return presentation_.acknowledge(frame,success,source_viewport_matches,timeline); // retired/unsubmitted ACK cannot clear the next owner
 }
 Coordinator &session() {
     static Coordinator coordinator(desktop_input::pointer_bridge(),at1_pointer::session(),at1_dialogue_pointer::session());

@@ -92,7 +92,7 @@ bool has_surface();
 // The bool remains "handled by GPU", not "shown" (an acquire can be dropped).
 // Nonzero frame: acknowledge the exact submitted snapshot after native present.
 // aspect_override: -1 uses the host preference, 0 fits 4:3, 1 fits 16:9.
-bool present(const DisplaySource &src, std::uint64_t frame = 0, int aspect_override = -1);
+bool present(const DisplaySource &src, std::uint64_t source = 0, int aspect_override = -1);
 // Render owner only. An open deadline can present with the source submission;
 // otherwise ingest and let the independent host deadline pump the retained one.
 void set_scheduled_presentation(bool enabled);
@@ -104,7 +104,8 @@ bool scheduled_picture_available();
 // With an available retained picture, can a busy source queue defer its repeat?
 bool scheduled_picture_needs_present();
 bool scheduled_repeat_due(); // identical pixels only; first attempts/redraws do not wait
-bool present_scheduled_picture(bool allow_idle_repeat, bool redraw);
+enum class PictureAdmission { no_work, deferred, pending, completed, rejected };
+PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw);
 // Render owner: an explicitly requested source is held for its next normal
 // capped present (at most two seconds). Pump host events/presentation before
 // consuming more GS messages; normal gameplay never takes this barrier.

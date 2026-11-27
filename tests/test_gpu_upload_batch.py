@@ -16,7 +16,6 @@ import tempfile
 import unittest
 
 PROJECT = Path(__file__).resolve().parents[1]
-WORK = Path('/home/xipong/agent-work-main')
 RUNTIME = Path(os.environ.get('AT1_RUNTIME_ROOT', PROJECT / 'upstream/runtime'))
 WGPU = Path(os.environ.get('AT1_WGPU_ROOT', PROJECT / 'tests/vendor/wgpu-native'))
 
@@ -36,6 +35,7 @@ class GPUUploadBatchCPU(unittest.TestCase):
             flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
         cmd = [*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
                '-I' + str(RUNTIME / 'runtime/src'), '-I' + str(RUNTIME / 'runtime/include'),
+               '-I' + str(RUNTIME / 'engine/include'), '-I' + str(PROJECT / 'native'),
                '-I' + str(WGPU / 'include'), str(PROJECT / 'tests/gpu_upload_batch_cpu.cpp'),
                str(RUNTIME / 'runtime/src/gs/gpu/at1_hd_textures.cpp'),
                '-o', str(cls.binary)]

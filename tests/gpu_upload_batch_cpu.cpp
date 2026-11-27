@@ -1041,7 +1041,7 @@ void clut_budget(unsigned limit) {
           "actual load beyond the budget did not start a new submission epoch");
     check(observed_cluts == expected && scene_palettes == decltype(scene_palettes){raw},
           "early submit changed CLUT/IMAGE/native draw order or inherited entries");
-    check(g_field == field && g_picture.frame == 90 && g_pending_present_frame.load() == 90 &&
+    check(g_field == field && g_picture.frame == 90 && ps2::native_pointer_source_frame(g_pending_present_source.load()) == 90 &&
           acknowledgements.empty() && pictures.empty(), "compute-only cut changed retained source ownership");
 
     for (unsigned k = 0; k < 16; ++k)

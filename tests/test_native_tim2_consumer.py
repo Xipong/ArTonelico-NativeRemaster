@@ -74,3 +74,17 @@ def run_consumer(exe,*args):
     assert result.returncode==0,result.stdout+result.stderr
     assert 'ACTUAL_TIM2_CONSUMER PASS' in result.stdout
     return result.stdout
+
+
+def test_source_index_keeps_exact_content_and_latched_palette(tmp_path):
+    import shlex
+    runtime = ROOT / 'upstream/runtime/runtime'
+    gpu = runtime / 'src/gs/gpu'
+    exe = tmp_path / 'native-tim2-source-index'
+    compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or 'c++')
+    subprocess.run([*compiler, '-std=c++20', '-O1', '-I'+str(gpu),
+                    '-I'+str(runtime/'include'), '-I'+str(ROOT/'native'),
+                    str(ROOT/'tests/native_tim2_source_index_cpu.cpp'),
+                    str(gpu/'at1_hd_textures.cpp'), '-o', str(exe)],
+                   check=True, timeout=120)
+    subprocess.run([exe], check=True, timeout=20)

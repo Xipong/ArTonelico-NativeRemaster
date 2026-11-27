@@ -1408,5 +1408,6 @@ bool pointer_present(const PointerSnapshot &p,std::uint64_t surface,bool source_
 }
 void pointer_revoke(){pointer_shown={};pointer_surface=0;}
 void navigation_revoke(){navigation_reset();}
+void reset_pointer_timeline(){pointer_reset();}
 
 }

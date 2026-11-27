@@ -3,6 +3,7 @@
 // not exist are counted (public issue #69). Build and run: ninja ps2gifrunawaytest && build/<dir>/ps2gifrunawaytest
 #include "gs/gif.hpp"
 #include "gs/gs.hpp"
+#include "gs/queue.hpp"
 #include "hw.hpp"
 #include "ps2/vu_ops.hpp"
 #include "vu_micro.hpp"
@@ -103,6 +104,53 @@ int main() {
     put(0x42, 0, 0);
     ps2::vu::kick(1, 0x40);
     ps2::gif::stats();
+
+    // The production VU producer must publish one owned message for a
+    // wrap, not two independent PATH1 operations. Check rank, QWC, and the
+    // renderer after source VU memory has already been reused.
+    namespace queue = ps2::gs::queue;
+    auto &ring = queue::render();
+    ring.start(64u << 10);
+    queue::role() = queue::Role::Vu;
+    const std::uint64_t held_path3[] = {
+        tag(1, true, 1), 0xE, 0x5500, 0x4C,
+        tag(1, true, 1), 0xE, 0x5501, 0x4C,
+    };
+    ps2::gif::set_path3_masked(true);
+    ps2::gif::transfer(3, reinterpret_cast<const std::uint8_t *>(held_path3), 4);
+    // Unmask releases one packet. The other must precede the new Path1
+    // kick via the same release-before-transfer step as normal Path1.
+    ps2::gif::set_path3_masked(false);
+    put(1023, tag(1, false, 1), 0xE);
+    put(0, 0x6666, 0x4C);
+    put(1, tag(0x7FFF, true, 1), 0xE);
+    const auto before_wrap = ps2::vu::runaway_kicks();
+    ps2::vu::kick(1, 1023);
+    check(ps2::vu::runaway_kicks() == before_wrap + 1, "wrapped partial packet counts one runaway");
+    frame_packet(102, 0xBBBB);
+    ps2::vu::kick(1, 102);
+    std::memset(ps2::g_vu1_mem, 0, sizeof ps2::g_vu1_mem);
+    queue::role() = queue::Role::Render;
+    const auto consume = [&](unsigned qwc, unsigned bytes, unsigned path) {
+        queue::Header h{};
+        const std::uint8_t *data = nullptr;
+        if (!ring.peek(h, data)) { check(false, "expected GIF queue item"); return; }
+        check(h.type == queue::kGif && (h.arg0 & 3u) == path && h.arg1 == qwc && h.bytes == bytes,
+              "ordinary GIF queue item, ordering and exact QWC");
+        ps2::gif::render_queued(h.arg0, data, h.arg1, h.bytes);
+        ring.pop(h);
+    };
+    consume(2, 32, 3);
+    check(ps2::gs::g_state.ctx[0].frame == 0x5500, "unmask releases the first held PATH3 packet");
+    consume(2, 32, 3);
+    check(ps2::gs::g_state.ctx[0].frame == 0x5501, "the second held PATH3 packet precedes the wrap");
+    consume(2, 32, 1);
+    check(ps2::gs::g_state.ctx[0].frame == 0x6666, "wrapped valid prefix rendered once from owned bytes");
+    consume(1023, 0, 1);  // ordered runaway terminator
+    consume(2, 32, 1);
+    check(ps2::gs::g_state.ctx[0].frame == 0xBBBB, "next PATH1 packet rendered after wrapped runaway");
+    check(ring.empty(), "wrap emits no extra packets");
+    queue::role() = queue::Role::Emulation;
 
     if (failed) { std::fprintf(stderr, "%d checks failed\n", failed); return 1; }
     std::puts("gif runaway: all checks passed");

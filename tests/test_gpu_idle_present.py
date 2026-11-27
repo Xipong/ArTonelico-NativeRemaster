@@ -48,10 +48,11 @@ struct { host_presentation::Clock::time_point repeat_after{}; } g_picture;
 void retry() {host_presentation::Clock::time+=std::chrono::milliseconds(1);}
 bool g_scheduled_surface_visible=false;
 std::atomic<bool> g_present_inflight{false};
-std::atomic<std::uint64_t> g_pending_present_frame{0};
+std::atomic<std::uint64_t> g_pending_present_source{0};
 bool scheduled_picture_available(){return available;}
 bool scheduled_picture_needs_present(){return needed;}
-bool present_again(){++presents;return true;}
+enum class PictureAdmission { no_work, deferred, pending, completed, rejected };
+namespace { PictureAdmission present_retained() { ++presents;return PictureAdmission::completed; } }
 '''
     cpp += tracker + r'''
 namespace post {
@@ -67,40 +68,44 @@ void drain() {
 '''
     cpp += admit + r'''
 int main() {
+    using Result=PictureAdmission;
+    g_present_inflight=true;
+    assert(present_scheduled_picture(true,false)==Result::pending && !presents && !drains);
+    g_present_inflight=false;
     post::state.busy=true;
-    assert(!present_scheduled_picture(true,false));
+    assert(present_scheduled_picture(true,false)==Result::deferred);
     assert(!drains && !presents && !polls); // don't wait for an optional CPU handoff
     post::state.busy=false;
     assert(!scheduled_repeat_due());
-    assert(!present_scheduled_picture(true,false) && !polls);
+    assert(present_scheduled_picture(true,false)==Result::no_work && !polls);
     retry();
     g_live_submissions.submit(1);
-    assert(!present_scheduled_picture(true,false));
+    assert(present_scheduled_picture(true,false)==Result::deferred);
     assert(polls==1 && !blocking_polls && !presents && !drains); // preserve a source credit
     empty=true;
     retry();
-    assert(present_scheduled_picture(true,false));
+    assert(present_scheduled_picture(true,false)==Result::completed);
     assert(polls==2 && !blocking_polls && presents==1 && !drains);
-    assert(present_scheduled_picture(true,false)); // empty queue: no extra poll
+    assert(present_scheduled_picture(true,false)==Result::completed); // empty queue: no extra poll
     assert(polls==2 && presents==2);
     g_present_capture.pending=true;
-    assert(!present_scheduled_picture(true,false));
+    assert(present_scheduled_picture(true,false)==Result::deferred);
     retry();
-    g_pending_present_frame=15;
+    g_pending_present_source=15;
     g_present_capture.pending=false;
-    assert(!present_scheduled_picture(true,false));
-    assert(g_pending_present_frame==15);
+    assert(present_scheduled_picture(true,false)==Result::deferred);
+    assert(g_pending_present_source==15);
     // Never shed canonical first attempts, acquire retries or forced redraw.
     needed=true;
     post::state.busy=true;
-    assert(present_scheduled_picture(false,false) && drains==1 && presents==3);
+    assert(present_scheduled_picture(false,false)==Result::completed && drains==1 && presents==3);
     needed=false;
-    assert(present_scheduled_picture(false,true) && drains==2 && presents==4);
+    assert(present_scheduled_picture(false,true)==Result::completed && drains==2 && presents==4);
     // Source became redundant while waiting: reclassify without claiming
     // spare credit or the exact pending token.
     needed=true; finish_on_drain=true;
-    assert(!present_scheduled_picture(true,false) && drains==3 && presents==4);
-    assert(!present_scheduled_picture(false,false) && drains==3 && presents==4);
+    assert(present_scheduled_picture(true,false)==Result::no_work && drains==3 && presents==4 && g_pending_present_source==15);
+    assert(present_scheduled_picture(false,false)==Result::no_work && drains==3 && presents==4);
     assert(!blocking_polls);
 }
 '''

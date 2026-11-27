@@ -27,6 +27,11 @@ public:
     bool active() const { return capacity_ != 0; }
     bool empty() const { return head_.load(std::memory_order_acquire) == tail_.load(std::memory_order_acquire); }  // everything published is done (a message is popped after its work)
     void post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes);
+    // Two required ranges become one owned payload, including on the spill
+    // path. Unlike a diagnostic trailer the second range cannot be dropped.
+    [[nodiscard]] bool post_split(Type type, std::uint32_t arg0, std::uint32_t arg1,
+                                  const void *first, std::uint32_t first_bytes,
+                                  const void *second, std::uint32_t second_bytes);
     // Optional inline work: never spill or wait for space. Refusal leaves the
     // current batch unpublished and does not reserve a message.
     [[nodiscard]] bool try_post(Type type, std::uint32_t arg0, std::uint32_t arg1,
@@ -62,7 +67,8 @@ private:
     bool put(const Header &header, const void *data, std::uint32_t ring_bytes,
              const void *trailer=nullptr, std::uint32_t trailer_bytes=0);
     void note_post(Type type, std::uint32_t bytes);
-    void post_spilled(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes);
+    void post_spilled(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes,
+                      const void *second = nullptr, std::uint32_t second_bytes = 0);
     void publish();
     void wait_for_space(std::uint64_t until_tail);
     void wake_producer();

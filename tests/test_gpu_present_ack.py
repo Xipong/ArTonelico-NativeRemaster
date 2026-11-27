@@ -15,7 +15,6 @@ import subprocess
 import unittest
 
 PROJECT = Path(__file__).resolve().parents[1]
-WORK = Path('/home/xipong/agent-work-main')
 RUNTIME = Path(os.environ.get('AT1_RUNTIME_ROOT', PROJECT / 'upstream/runtime'))
 WGPU = Path(os.environ.get('AT1_WGPU_ROOT', PROJECT / 'tests/vendor/wgpu-native'))
 
@@ -119,6 +118,7 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         cmd = [*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
                '-I' + str(cls.out), '-I' + str(RUNTIME / 'runtime/src/gs/gpu'),
                '-I' + str(RUNTIME / 'runtime/src'), '-I' + str(RUNTIME / 'runtime/include'),
+               '-I' + str(RUNTIME / 'engine/include'), '-I' + str(PROJECT / 'native'),
                '-I' + str(WGPU / 'include'), str(PROJECT / 'tests/gpu_present_ack_cpu.cpp'),
                str(RUNTIME / 'runtime/src/gs/gpu/at1_hd_textures.cpp'),
                '-o', str(binary)]

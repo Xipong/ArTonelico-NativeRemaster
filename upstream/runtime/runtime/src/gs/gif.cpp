@@ -779,6 +779,26 @@ void end_runaway_kick(std::uint32_t address) {
     gs::queue::post(gs::queue::kGif, static_cast<std::uint32_t>(1 | kEndPacket), address, nullptr, 0);
 }
 
+static void release_before_transfer(Held &h) {
+    // Once the mask is down, whatever is still held goes ahead of anything new.
+    if (h.flowing && !h.masked) {
+        h.flowing = false;
+        release(false);
+    }
+}
+
+bool transfer_wrapped_path1(const std::uint8_t *head, std::uint32_t head_qwc,
+                            const std::uint8_t *tail, std::uint32_t tail_qwc) {
+    // Only the VU producer has no synchronous SIGNAL scan. Other roles
+    // retain the original contiguous transfer and its existing semantics.
+    if (!gs::queue::active() || gs::queue::role() != gs::queue::Role::Vu ||
+        !head || !tail || !head_qwc || !tail_qwc || std::uint64_t(head_qwc) + tail_qwc > 1024)
+        return false;
+    release_before_transfer(g_held);
+    return gs::queue::render().post_split(gs::queue::kGif, 1, head_qwc + tail_qwc,
+                                         head, head_qwc * 16, tail, tail_qwc * 16);
+}
+
 static void transfer_impl(int path,const std::uint8_t *data,std::uint32_t qwc,std::span<const hse::Claim> claims,
                           const q38::Receipt *fringe=nullptr) {
     if (path & kEndPacket) [[unlikely]] {  // the message above, should it come through the vector thread's queue
@@ -791,11 +811,7 @@ static void transfer_impl(int path,const std::uint8_t *data,std::uint32_t qwc,st
         return;
     }
     if (h.masked || h.mid_packet || h.left || h.flowing || !h.data.empty()) fringe=nullptr;
-    // Once the mask is down, whatever is still held goes ahead of anything new.
-    if (h.flowing && !h.masked) {
-        h.flowing = false;
-        release(false);
-    }
+    release_before_transfer(h);
     if (path != 3) {
         out(path, data, qwc);
         return;
