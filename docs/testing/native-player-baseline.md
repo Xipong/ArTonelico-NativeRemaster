@@ -86,6 +86,32 @@ and a warm revisit separately, checking that stock artwork shows while a
 replacement is pending. Do not attribute a different path or a different
 scene to frame pacing.
 
+### EE/VU/render handoff and snapshot attribution
+
+Use a separate bounded diagnostic run with `AT1_RENDER_TAIL_TRACE=8000:8120`
+in the player's process environment (choose markers on the matched route).
+Keep normal pacing; do not combine with `PS2_HITCH_LOG`, which can switch the
+submit path, or VU verification, which runs the reference interpreter too.
+Use the existing tail trace for the render message, worker drain,
+indexed-fence wait, encode, submit, acquire and present.
+
+- `ee-vu-fence`: EE tick; `a` is the fence sequence observed before posting.
+  This span includes enqueue and waiting for the VU to **publish** earlier
+  output, not GPU completion.
+- `vu-message`: next expected present marker, not a presented ID; `a` is queue
+  message type, `b` is payload bytes. VIF1 intake, writes and PATH3-idle entries
+  are recorded only at 100 μs or more; fence entries are always recorded in
+  range. A deferred MSCAL may execute during PATH3 idle.
+- `scene-source-copy`, `scene-destination-copy`, `scene-exact-z-copy`:
+  recorded scene-encoder copy counts in `a` and logical bytes in `b`. Sum
+  across encoder calls for the same render marker. The shared interval is
+  CPU recording context, not GPU copy time or an interval to sum across
+  planes. Transfer, authored and presentation copies are not counted here.
+
+Correlate these spans on the monotonic timestamp, not by assuming that an EE
+tick, marker and displayed frame are equivalent. Report source intervals and
+physical display timing from the separate uninstrumented run.
+
 For an audio change, use a separate normal-audio run; record the selected cue,
 one pause/resume and stop, and retain continuity and reset evidence. An
 isolated mixer fixture or a shared ADMA counter alone does not establish

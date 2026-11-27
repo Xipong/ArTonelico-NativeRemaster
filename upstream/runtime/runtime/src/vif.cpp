@@ -516,14 +516,34 @@ void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &
         std::uint8_t *code = unit ? g_vu1_code : g_vu0_code;
         const std::uint32_t size = unit ? 16384u : 4096u;
         const std::uint32_t count = num ? num : 256u;
-        bool changed = false;
-        for (std::uint32_t i = 0; i < count; ++i) {
-            std::uint8_t *at = code + ((imm * 8u + i * 8u) & (size - 1));
-            if (std::memcmp(at, data + i * 2, 8) == 0) continue;
-            std::memcpy(at, data + i * 2, 8);
-            changed = true;
+        const std::uint32_t at = (imm * 8u) & (size - 1);
+        const std::uint32_t bytes = count * 8u;
+        const std::uint32_t head = std::min(bytes, size - at);
+        const auto *src = reinterpret_cast<const std::uint8_t *>(data);
+        // A MPG upload spans at most one wrap. Compare and copy whole
+        // contiguous runs, avoiding a branch per instruction pair.
+        const auto upload = [](std::uint8_t *dst, const std::uint8_t *in, std::uint32_t n) {
+            if (std::memcmp(dst, in, n) == 0) return false;
+            std::memcpy(dst, in, n);
+            return true;
+        };
+        std::uint32_t pages = 0;
+        const auto src_address = reinterpret_cast<std::uintptr_t>(src);
+        const auto code_address = reinterpret_cast<std::uintptr_t>(code);
+        if (src_address < code_address + size && code_address < src_address + bytes) [[unlikely]] {
+            // Keep instruction order when an unusual DMA source aliases code.
+            for (std::uint32_t i = 0; i < bytes; i += 8) {
+                const auto dst = (at + i) & (size - 1);
+                if (std::memcmp(code + dst, src + i, 8) == 0) continue;
+                std::memmove(code + dst, src + i, 8);
+                pages |= vu::code_page_mask(dst, 8);
+            }
+        } else {
+            if (upload(code + at, src, head)) pages |= vu::code_page_mask(at, head);
+            if (bytes != head && upload(code, src + head, bytes - head))
+                pages |= vu::code_page_mask(0, bytes - head);
         }
-        if (changed) vu::code_changed(unit);
+        if (pages) vu::code_changed(unit, pages);
         break;
     }
     case 0x50: case 0x51:

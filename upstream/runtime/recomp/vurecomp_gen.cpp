@@ -340,6 +340,8 @@ struct Lower {
     // FSAND with a mask inside the low four bits: reads only the flags of one result, which FlagPipeV keeps (status_low()).
     bool reads_status_low = false;
     bool branch = false, jump = false;
+    // VU0 rollback: -2 = unknown data address, -1 = no write, else fixed qword.
+    int data_write = -1;
     std::uint32_t target = 0;
     bool supported = true;
     // Registers and lanes whose bits the instruction reads as they are (see Upper::raw_reads).
@@ -392,6 +394,7 @@ Lower lower(std::uint32_t w, std::uint32_t pc, std::uint32_t code_mask = kMask, 
             c += std::format("set_vi(r, {}, r.vi[{}] + 1u); }} ", is, is);
             break;
         case 0x35:
+            if (dest) l.data_write = it ? -2 : 0;
             reads(fs, dest);
             c = std::format("{{ std::uint8_t *q = qword(mem, r.vi[{}]); ", it) + lanes_store(dest, "q", std::format("r.vf[{}]", fs)) +
                 std::format("set_vi(r, {}, r.vi[{}] + 1u); }} ", it, it);
@@ -403,6 +406,7 @@ Lower lower(std::uint32_t w, std::uint32_t pc, std::uint32_t code_mask = kMask, 
             c += "} ";
             break;
         case 0x37:
+            if (dest) l.data_write = it ? -2 : 0;
             reads(fs, dest);
             c = std::format("{{ set_vi(r, {}, r.vi[{}] - 1u); std::uint8_t *q = qword(mem, r.vi[{}]); ", it, it, it) +
                 lanes_store(dest, "q", std::format("r.vf[{}]", fs)) + "} ";
@@ -428,6 +432,7 @@ Lower lower(std::uint32_t w, std::uint32_t pc, std::uint32_t code_mask = kMask, 
                 }
             break;
         case 0x3F:
+            if (dest) l.data_write = is ? -2 : 0;
             c = std::format("{{ std::uint8_t *q = qword(mem, r.vi[{}]); const std::uint32_t v = r.vi[{}]; ", is, it);
             for (int i = 0; i < 4; ++i) if (lane(dest, i)) c += std::format("std::memcpy(q + {}, &v, 4); ", i * 4);
             c += "} ";
@@ -471,6 +476,7 @@ Lower lower(std::uint32_t w, std::uint32_t pc, std::uint32_t code_mask = kMask, 
         c += "} ";
         break;
     case 0x01:
+        if (dest) l.data_write = it ? -2 : (imm11 & 255);
         reads(fs, dest);
         c = std::format("{{ std::uint8_t *q = qword(mem, r.vi[{}] + {}u); ", it, static_cast<std::uint32_t>(imm11)) + lanes_store(dest, "q", std::format("r.vf[{}]", fs)) + "} ";
         break;
@@ -482,6 +488,7 @@ Lower lower(std::uint32_t w, std::uint32_t pc, std::uint32_t code_mask = kMask, 
             }
         break;
     case 0x05:
+        if (dest) l.data_write = is ? -2 : (imm11 & 255);
         c = std::format("{{ std::uint8_t *q = qword(mem, r.vi[{}] + {}u); const std::uint32_t v = r.vi[{}]; ", is, static_cast<std::uint32_t>(imm11), it);
         for (int i = 0; i < 4; ++i) if (lane(dest, i)) c += std::format("std::memcpy(q + {}, &v, 4); ", i * 4);
         c += "} ";
@@ -679,6 +686,7 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
     std::set<std::uint32_t> in(pcs.begin(), pcs.end());
     std::map<std::uint32_t, Lower> lowers;
     bool any_status = p.unit == 0, any_flags = false, any_q = false, any_status_low = false;
+    std::array<bool, 256> rollback_qwords{};
     for (std::uint32_t pc : pcs) {
         const std::uint32_t lo = word(p.code, pc), hi = word(p.code, pc + 4);
         Lower l;
@@ -689,6 +697,13 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
         any_flags = any_flags || l.reads_flags;
         any_q = any_q || l.code.find("fl.end_q(") != std::string::npos;
         if (p.unit == 0 && (!l.supported || (l.jump && !dyn) || l.code.find("vu::kick(") != std::string::npos)) return {};
+        // Include all emitted instructions, across both the caller and the
+        // analyzed callees. An unrecognized target is not executed before
+        // rollback, and unknown write addresses retain the full snapshot.
+        if (dyn) {
+            if (l.data_write == -2) rollback_qwords.fill(true);
+            else if (l.data_write >= 0) rollback_qwords[l.data_write] = true;
+        }
         lowers[pc] = l;
     }
     std::map<std::uint32_t, bool> live_in;
@@ -965,7 +980,23 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
     // games every call starts so).
     std::string o = head + std::string(late_flags ? "    FlagPipeV fl;\n" : "    FlagPipe fl;\n") + std::string("    fl.start(r);\n    bool pend = false, pendj = false, ending = false;\n    std::uint32_t jpc = 0;\n    (void)pend;\n    (void)pendj;\n    (void)ending;\n    (void)jpc;\n");
     if (p.unit == 0) o += "    std::uint32_t steps = 0;\n";
-    if (dyn) o += "    const Vu0Regs saved = r;\n    std::uint8_t saved_mem[4096];\n    std::memcpy(saved_mem, mem, sizeof saved_mem);\n";
+    std::string restore;
+    if (dyn) {
+        o += "    const Vu0Regs saved = r;\n";
+        unsigned bytes = 0;
+        std::string save;
+        for (unsigned first = 0; first < rollback_qwords.size();) {
+            if (!rollback_qwords[first]) { ++first; continue; }
+            unsigned end = first + 1;
+            while (end < rollback_qwords.size() && rollback_qwords[end]) ++end;
+            const unsigned extent = 16 * (end - first);
+            save += std::format("    std::memcpy(saved_mem + {}, mem + {}, {});\n", bytes, 16 * first, extent);
+            restore += std::format("    std::memcpy(mem + {}, saved_mem + {}, {});\n", 16 * first, bytes, extent);
+            bytes += extent;
+            first = end;
+        }
+        if (bytes) o += std::format("    std::uint8_t saved_mem[{}];\n", bytes) + save;
+    }
     if (!delay.empty()) o += "    std::uint16_t bk = 0, next_bk = 0;\n    unsigned bi = 0;\n    (void)bk;\n    (void)next_bk;\n    (void)bi;\n";
     // An instruction whose stall depends on the path that led to it reads the pipeline state index `st` the edges set.
     const auto list = [](const std::vector<std::uint8_t> &v) {
@@ -1070,7 +1101,7 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
         if (!in.count(next)) o += std::format("    {}vu::interpret(1, {}u);\n    return;\n", leave(pc), next);
         else if (const std::string e = meet(pc, next) + edge(next); !e.empty()) o += "    " + e + "\n";
     }
-    if (dyn) o += std::format("bail:\n    r = saved;\n    std::memcpy(mem, saved_mem, sizeof saved_mem);\n    vu::vu0_restart({}u);\n    return;\n", p.entry & kMask);
+    if (dyn) o += std::format("bail:\n    r = saved;\n{}    vu::vu0_restart({}u);\n    return;\n", restore, p.entry & kMask);
     o += "dispatch:\n    vu::interpret(1, jpc);\n    return;\n}\n\n";
     // A FlagPipeV program with a flag site: its body becomes a template on kSticky (see above), the copy with kSticky true is called
     // through a cold function of its own (_c), so the copy that runs stays as small as the body was without the sticky work.
@@ -1246,5 +1277,3 @@ Result generate_files(std::vector<Input> inputs, const fs::path &out_dir, std::s
 }
 
 }  // namespace ps2::vurecomp
-
-

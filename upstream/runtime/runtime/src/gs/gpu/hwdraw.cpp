@@ -12,6 +12,7 @@
 #include "at1_window_ui.hpp"
 #include "sprite_texture_bounds.hpp"
 
+#include "ps2/at1_tail_trace.hpp"
 #include "ps2/hitch.hpp"
 #include "ps2/os.hpp"
 #include "../gs.hpp"
@@ -505,6 +506,11 @@ struct Run {
     std::vector<std::uint8_t> counts;
 };
 
+// Fixed-function Z uses the depth attachment, not the R32Uint shadow.
+bool scene_copy_exact_depth(const Look &look) {
+    return look.storage_depth || (look.native_compose && look.ztest != 0);
+}
+
 bool split_draws(const Look &l) { return l.pabe_pass || l.two_pass || l.alpha_two; }
 
 void corner(std::vector<Vtx> &out, float x, float y, double z, std::uint32_t colour, float s, float t, float q, float fog, std::uint32_t si) {
@@ -880,6 +886,7 @@ struct LOp {
     bool clear = false;
     bool src_frozen = false;
     bool destination_snapshot = false;
+    bool copy_exact_depth = false; // Copy only; color/depth have independent readers
     bool storage_depth = false, strip_mirror = false, native_effect_only = false, texture_seal = false;
     // Nonzero pitch certifies a full CT16 texture disjoint from this op's
     // associated canonical raster writes. Zero after any prior relocation.
@@ -1931,8 +1938,8 @@ std::uint32_t scene_x_edge(float edge) {
 }
 // A whole source viewport is the native world viewport. A smaller explicit
 // scissor remains a source-space UI/scene clip and follows the same projection.
-bool scene_full_x_scissor(std::uint32_t word) {
-    return !(word & 65535u) && (word >> 16) >= SC.logical_w - 1;
+bool scene_full_x_scissor(std::uint32_t word, std::uint32_t logical_w = SC.logical_w) {
+    return !(word & 65535u) && (word >> 16) >= logical_w - 1;
 }
 
 // Feedback is a copy of the already rendered picture, not new continuous
@@ -2387,10 +2394,14 @@ bool scene_unclipped_visible(const std::uint32_t *s, const std::uint32_t *r, int
         if (refusal) *refusal = reason;
         return false;
     };
-    if (!SC.on || !SC.widescreen || !SC.width || !SC.height || !SC.logical_w || !SC.logical_h)
-        return reject("no wide extent");
-    if (s[2]*64u != SC.logical_w || s[3] > 1) return reject("target layout");
-    if (!scene_full_x_scissor(s[10])) return reject("non-full horizontal scissor");
+    // Ingress sees source geometry, not an attachment lease. The current
+    // working target may be a narrow offscreen pass while this draw belongs
+    // to the wide display chart. Resolve attachment ownership in scene_batch.
+    const auto &output = scene_output;
+    if (!SC.on || !output.widescreen || !output.width || !output.height ||
+        !output.logical_w || !output.logical_h) return reject("no wide extent");
+    if (s[2]*64u != output.logical_w || s[3] > 1) return reject("target layout");
+    if (!scene_full_x_scissor(s[10],output.logical_w)) return reject("non-full horizontal scissor");
     const auto kind = r[1] & 3u;
     float left, right, top, bottom;
     if (kind == 0) {
@@ -2403,8 +2414,11 @@ bool scene_unclipped_visible(const std::uint32_t *s, const std::uint32_t *r, int
     const float clip_top = float(s[11] & 65535u), clip_bottom = float((s[11] >> 16) + 1u);
     if (!std::isfinite(left) || !std::isfinite(right) || !std::isfinite(top) || !std::isfinite(bottom) ||
         !(left < right && top < bottom)) return reject("invalid projected bounds");
-    if (!(scene_project_x(right)+portrait_dx > 0 && scene_project_x(left)+portrait_dx < SC.logical_w &&
-          bottom > std::max(0.0f,clip_top) && top < std::min(float(SC.logical_h),clip_bottom)))
+    const auto project = [&](float x) {
+        return at1_scene_visibility::project_x(x,float(output.logical_w))+portrait_dx;
+    };
+    if (!(project(right) > 0 && project(left) < output.logical_w &&
+          bottom > std::max(0.0f,clip_top) && top < std::min(float(output.logical_h),clip_bottom)))
         return reject("outside native aperture");
     return true;
 }
@@ -2517,6 +2531,7 @@ static bool append_fringe(const FringeCandidate &c, Look look) {
     LV.runs.push_back(std::move(run));
     if (snapshot) {
         auto &copy=push_op(LOp::Copy,SC.gen.get());
+        copy.copy_exact_depth=scene_copy_exact_depth(look);
         std::copy_n(destination,4,copy.rect);
     }
     auto &draw=push_op(LOp::Draw,SC.gen.get());
@@ -2996,7 +3011,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         const bool title_blend = !rgba8.empty() && rgba8[7] == kOwnedRgba && l.blend && l.mask &&
                                  s[3] == 1 && !l.pabe_pass && ((s[7] >> 12) & 0x3ffu) == 0x44u;
         if (title_blend || scene_overbright_source_over(s, r, l)) use_gs_source_over(l);
-        const bool snapshot = feedback || l.gs_source_over || l.native_compose;
+        const bool copy_destination = l.gs_source_over || l.native_compose;
+        const bool snapshot = feedback || copy_destination;
         if (bank_copy) emit(false); // unlike self feedback, no copy needed
 
         // Binding 6 is the feedback/overbright destination snapshot when
@@ -3067,14 +3083,14 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                 if (f(r[6]) <= 0 || f(r[7]) <= 0 || !scene_sprite_destination(r,false,sc,moved,dx)) dx = 0;
                 else std::copy_n(moved, 4, shifted.copy_rect.begin());
             }
-            if (!SC.gen->shadow) {
+            if (copy_destination && !SC.gen->shadow) {
                 const auto bytes = std::uint64_t(SC.width) * SC.height * 4;
                 if (g_scene_shadow_bytes > LV.cap_bytes ||
                     bytes > LV.cap_bytes - g_scene_shadow_bytes)
                     return fail("scene snapshot memory budget");
                 make_shadow(*SC.gen);
             }
-            if (!SC.gen->shadow || !SC.gen->shadow_view) return fail("scene snapshot allocation");
+            if (copy_destination && (!SC.gen->shadow || !SC.gen->shadow_view)) return fail("scene snapshot allocation");
             emit(false); // all earlier draws must execute before the snapshot
             if(feedback && (!b.frozen_snapshot || !frozen_source_copied)) {
                 make_source_snapshot(*SC.gen);
@@ -3084,12 +3100,15 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                 source_copy.rect[2]=SC.width;source_copy.rect[3]=SC.height;
                 frozen_source_copied=true;
             }
-            shifted.copy = LV.ops.size();
-            LOp &copy = push_op(LOp::Copy, SC.gen.get());
-            if(l.native_compose) destination_copy=LV.ops.size()-1;
-            // Texture feedback has an independent source snapshot. Copy only
-            // this primitive's native destination and exact Z for composition.
-            std::memcpy(copy.rect,destination,sizeof destination);
+            if (copy_destination) {
+                shifted.copy = LV.ops.size();
+                LOp &copy = push_op(LOp::Copy, SC.gen.get());
+                copy.copy_exact_depth = scene_copy_exact_depth(l);
+                if(l.native_compose) destination_copy=LV.ops.size()-1;
+                std::memcpy(copy.rect,destination,sizeof destination);
+            }
+            // Pure feedback binds the frozen source and reads live hardware Z;
+            // it does not need either of the separate destination planes.
         }
         const bool indexed_sprite = scene_indexed_point_sprite(s, r, false);
         const bool atlas_bounds = indexed_sprite && !l.scene_rgba8;
@@ -4092,6 +4111,10 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
     std::unordered_map<std::uint64_t,std::unordered_map<std::uint32_t,std::shared_ptr<DecodedTexture>>> frozen_sources;
     std::unordered_map<std::uint32_t,std::shared_ptr<DecodedTexture>> frozen_batch;
     std::uint32_t frozen_boundary=~0u;
+    const auto trace_frame = tail_trace::source_frame;
+    const bool trace_copies = tail_trace::includes(trace_frame);
+    const auto trace_start = trace_copies ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
+    std::uint64_t copy_count[3]{}, copy_bytes[3]{};
     const auto decode_source=[&](const std::uint32_t *setup) {
         const auto planes=native_texture_sources(setup);
         // Charge a potential miss: base decode + finish, and one overlay per
@@ -4192,7 +4215,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
         case LOp::SourceCopy:
         case LOp::Copy: {  // source and destination reads own independent ordered snapshots
             close();
-            charge(op.kind==LOp::Copy ? 2 : 1);
+            charge(1 + unsigned(op.copy_exact_depth));
             WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
             from.texture = op.g->color;
             from.origin = {op.rect[0], op.rect[1], 0};
@@ -4200,11 +4223,19 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             to.origin = from.origin;
             const WGPUExtent3D size = {op.rect[2], op.rect[3], 1};
             wgpuCommandEncoderCopyTextureToTexture(enc, &from, &to, &size);
-            if(op.kind==LOp::Copy) {
+            if (trace_copies) {
+                const auto plane = op.kind==LOp::SourceCopy ? 0u : 1u;
+                const auto bytes = std::uint64_t(size.width) * size.height * 4;
+                ++copy_count[plane];
+                copy_bytes[plane] += bytes;
+                if (op.copy_exact_depth) { ++copy_count[2]; copy_bytes[2] += bytes; }
+            }
+            if(op.copy_exact_depth) {
                 from.texture = op.g->depth_owner->integer;
                 to.texture = op.g->depth_owner->snapshot;
                 wgpuCommandEncoderCopyTextureToTexture(enc, &from, &to, &size);
-            } else {
+            }
+            if (op.kind==LOp::SourceCopy) {
                 auto &frozen=frozen_sources[op.g->id];
                 frozen.clear();
                 for(auto at=LV.cursor;at<LV.ops.size() && LV.ops[at].after==op.after;++at) {
@@ -4438,6 +4469,12 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
     }
     // The caller resets its GS pipeline/bindings before dispatching again,
     // and ends any pass still open at the end of the source command stream.
+    if (trace_copies) {
+        const auto end=tail_trace::Clock::now();
+        constexpr const char *names[]{"scene-source-copy","scene-destination-copy","scene-exact-z-copy"};
+        for (unsigned i=0;i<3;++i)
+            if (copy_count[i]) tail_trace::event(names[i],trace_frame,copy_count[i],copy_bytes[i],trace_start,end);
+    }
     return cp;
 }
 

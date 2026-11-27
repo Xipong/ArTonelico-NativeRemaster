@@ -604,6 +604,7 @@ std::atomic<std::uint32_t> g_vu_fence{0};
 void sync_vu_thread() {
     if (!gs::queue::vu_active()) return;
     const std::uint32_t seen = g_vu_fence.load();
+    const tail_trace::Scope wait("ee-vu-fence",g_frames,seen);
     gs::queue::vu().post(gs::queue::kVuFence, 0, 0, nullptr, 0);
     while (g_vu_fence.load() == seen) gs::queue::wait(g_vu_fence, seen);
 }
@@ -1126,6 +1127,8 @@ void run_vu_thread() {
     // (present, download, state, reset, ...) at once with what came before it. The order of the messages stays as it was.
     gs::queue::Ring &out = gs::queue::render();
     static const int batch = [] { const std::string v = os::env("PS2_HANDOVER_BATCH"); return v.empty() ? 2 : std::atoi(v.c_str()); }();
+    const bool trace_vu = tail_trace::range().first != 0;
+    std::uint64_t last_present = 0;
     for (;;) {
         gs::queue::Header h;
         const std::uint8_t *payload = nullptr;
@@ -1137,6 +1140,14 @@ void run_vu_thread() {
             // VU's unpublished output batch. The render ring becomes visible
             // only once this present and its preceding GIF data are published.
             const tail_trace::Scope handoff("vu-present-publish", h.type == gs::queue::kPresent ? h.arg0 : 0);
+            if (h.type == gs::queue::kPresent) last_present = h.arg0;
+            // Queue commands have no source identity. Like the render message
+            // trace, tag them with the next expected marker, not a display ID.
+            const auto next_marker = last_present + 1;
+            const bool instrument = trace_vu && last_present && tail_trace::includes(next_marker) &&
+                (h.type == gs::queue::kVif1 || h.type == gs::queue::kVif1Write ||
+                 h.type == gs::queue::kPath3Idle || h.type == gs::queue::kVuFence);
+            const auto work_begin = instrument ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
             switch (h.type) {
             case gs::queue::kModelOwnership: {
                 at1::model_transport::Marker m{};
@@ -1197,6 +1208,11 @@ void run_vu_thread() {
                 gs::queue::notify(g_vu_fence);
                 break;
             default: gs::queue::render().post(static_cast<gs::queue::Type>(h.type), h.arg0, h.arg1, payload, h.bytes); break;
+            }
+            if (instrument) {
+                const auto end=tail_trace::Clock::now();
+                if (h.type == gs::queue::kVuFence || end-work_begin >= std::chrono::microseconds(100))
+                    tail_trace::event("vu-message",next_marker,h.type,h.bytes,work_begin,end);
             }
             in.pop(h);
             if (batch == 1 || (h.type != gs::queue::kVif1 && h.type != gs::queue::kVif1Write && h.type != gs::queue::kGif && h.type != gs::queue::kPath3Idle)) {

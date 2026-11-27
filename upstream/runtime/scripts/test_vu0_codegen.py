@@ -48,6 +48,7 @@ using namespace tc;
 inline std::vector<Pair> program(unsigned seed, unsigned bad, unsigned &poke) {
     std::mt19937 g(seed * 2246822519u + 99u);
     const auto R = [&](unsigned n) { return static_cast<unsigned>(g() % n); };
+    const unsigned stores = seed % 3; // read-only, fixed addresses, or unknown addresses
     // nothing here writes vi12 (the loop counter), vi14 or vi15 (the links), or uses the divide unit
     const auto up = [&]() -> Word {
         const unsigned c = R(10), dest = 1 + R(15), fd = 1 + R(6), fs = R(7), ft = R(7);
@@ -62,7 +63,7 @@ inline std::vector<Pair> program(unsigned seed, unsigned bad, unsigned &poke) {
         switch (c) {
         case 0: case 1: return kLnop;
         case 2: return lq(dest, 1 + R(6), 0, R(40));
-        case 3: return sq(dest, f, 0, R(40));
+        case 3: return stores ? sq(dest, f, stores == 2 ? 2 : 0, R(40)) : kLnop;
         case 4: return ialu(R(2) ? 0x30 : 0x31, res, v, w);
         case 5: return iaddi(v, w, static_cast<int>(R(16)) - 8);
         case 6: return fmflag(0x1A, res, v);
@@ -79,6 +80,9 @@ inline std::vector<Pair> program(unsigned seed, unsigned bad, unsigned &poke) {
     std::vector<Pair> p;
     for (unsigned v = 2; v <= 6; ++v) p.push_back({iaddiu(v, 0, R(4)), up()});
     p.push_back({iaddiu(12, 0, 2 + R(3)), up()});
+    // The store precedes the potentially unresolved branch in every
+    // loop. Exercise wrapped data addresses and overlapping qwords.
+    if (stores) p.push_back({sq(15, 1, stores == 2 ? 2 : 0, 511), kUnop});
     const unsigned top = static_cast<unsigned>(p.size());
     for (unsigned i = 0, n = 1 + R(3); i < n; ++i) p.push_back(pair());
     const unsigned set_a = static_cast<unsigned>(p.size());
@@ -152,6 +156,11 @@ int main(int argc, char **argv) {
         const std::string text = generate(p, cname);
         if (text.empty()) { std::fprintf(stderr, "call program %u was not compiled\n", i); return 8; }
         if (text.find("vu::vu0_key(") == std::string::npos || text.find("goto bail;") == std::string::npos) { std::fprintf(stderr, "call program %u has no checked call\n", i); return 8; }
+        const auto has = [&](const char *part) { return text.find(part) != std::string::npos; };
+        const bool snapshot_ok = i % 3 == 0 ? !has("saved_mem[") :
+                                 i % 3 == 1 ? has("saved_mem[") && has("mem + 4080, 16);") && !has("saved_mem[4096]") :
+                                              has("saved_mem[4096]");
+        if (!snapshot_ok) { std::fprintf(stderr, "unexpected rollback write set for call program %u\n", i); return 8; }
     }
     // Code wrap and 4 KiB data wrap, plus final flags with no microcode reader.
     add({{tc::sq(15, 1, 0, 256), tc::add(3, 1, 2) | tc::kEnd}, {tc::lq(15, 4, 0, 256), tc::kUnop}}, 4088);
@@ -309,8 +318,32 @@ static int check_calls() {
                 (unsigned long long)clean, (unsigned long long)restarted, (unsigned long long)changed);
     return 0;
 }
+static unsigned late_vu1_hits = 0;
+static void late_vu1(Vu0Regs &, std::uint8_t *) { ++late_vu1_hits; }
+static bool check_vu1_cache() {
+    const auto pairs = tc::finish({{tc::iaddiu(7, 0, 1234), tc::kUnop}});
+    std::memset(g_vu1_code, 0, sizeof g_vu1_code);
+    for (unsigned i = 0; i < pairs.size(); ++i) std::memcpy(g_vu1_code + i * 8, pairs[i].data(), 8);
+    vu::code_changed(1);
+    vu::run(1, 0);  // memoizes a miss before registering the thunk
+    const auto key = vu::program_key(g_vu1_code, vu::reachable(g_vu1_code, 16383u, 0), 0);
+    const vu::Program late{key, late_vu1, 1};
+    vu::register_programs(&late, 1);
+    vu::run(1, 0);
+    g_vu1_code[0x2000] = 1;
+    vu::code_changed(1, vu::code_page_mask(0x2000, 8));
+    vu::run(1, 0);  // unrelated page, same entry
+    g_vu1_code[0] ^= 1;
+    vu::code_changed(1, vu::code_page_mask(0, 8));
+    vu::run(1, 0);  // touched reachable instruction, old code cannot run
+    g_vu1_code[0] ^= 1;
+    vu::code_changed(1);
+    vu::run(1, 0);
+    return late_vu1_hits == 3;
+}
 int main(int argc, char **argv) {
     register_generated_vu();
+    if (argc > 1 && std::string(argv[1]) == "late-vu1") return check_vu1_cache() ? 0 : 10;
     if (argc > 1 && std::string(argv[1]) == "calls") return check_calls();
     check_tops();
     for (unsigned i = 0; i < 150; ++i) compare(tc::random_program(i), i);
@@ -385,6 +418,8 @@ with tempfile.TemporaryDirectory(prefix='vu0-codegen-') as tmp:
     call_record = tmp / 'recorded-calls'
     called = run([str(tmp / 'check'), 'calls'], env={**environment, 'PS2_VU0_RECORD': str(call_record)})
     print(called.stdout, end='')
+    run([str(tmp / 'check'), 'late-vu1'], env=environment)
+    print('VU1 cache sees late AOT registration and invalidates reachable changes')
     assert all(not p.stem.endswith('_0000') for p in call_record.glob('*.bin')), 'a compiled call program was recorded'
     assert any(call_record.glob('*.bin')), 'the targets of calls are recorded'
     forced = run([str(tmp / 'check'), 'force-interpret'], env={**environment, 'PS2_VU0_INTERPRET': '1', 'PS2_VU0_RECORD': str(tmp / 'forced-recordings')})

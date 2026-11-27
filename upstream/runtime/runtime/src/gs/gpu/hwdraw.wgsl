@@ -641,9 +641,12 @@ fn shade(in: VOut) -> Shaded {
         if ((flags&F_DATE)!=0u && (((previous.a&128u)!=0u)!=((flags&F_DATM)!=0u))) { discard; }
         if ((flags&F_ZTE)!=0u) {
             let test=(modes>>8u)&3u;
-            let z=source_depth(in);
-            let old=textureLoad(dst_depth,vec2i(in.pos.xy),0).r & setups[b+23u];
-            if (test==0u || (test==2u && z<old) || (test==3u && z<=old)) { discard; }
+            if (test==0u) { discard; }
+            if (test>=2u) {
+                let z=source_depth(in);
+                let old=textureLoad(dst_depth,vec2i(in.pos.xy),0).r & setups[b+23u];
+                if ((test==2u && z<old) || (test==3u && z<=old)) { discard; }
+            }
         }
     }
     if (STORAGE_DEPTH) {
