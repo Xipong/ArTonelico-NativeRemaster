@@ -27,6 +27,10 @@ struct Vertex {
     unsigned fog=255;
 };
 struct Draw { Header header{}; std::array<Vertex,max_vertices> vertices{}; };
+// Bound only by the native render owner during initialization. No source
+// author may publish commands without a consumer that understands this ABI.
+using Consumer=bool (*)(const Draw &);
+inline Consumer consumer=nullptr;
 
 constexpr unsigned payload_qwords(unsigned n) noexcept {return 3+2*n;}
 constexpr unsigned qwords(unsigned n) noexcept {return 1+payload_qwords(n);}

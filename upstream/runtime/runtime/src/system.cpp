@@ -591,7 +591,7 @@ std::uint32_t video_options() { return g_video_options.load(std::memory_order_re
 namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
-constexpr std::uint32_t kStateVersion = 13;
+constexpr std::uint32_t kStateVersion = 14;
 
 std::function<void()> event_action(int id, std::uint64_t at) {
     if (id == hw::kEventVblank) return vblank;
@@ -633,6 +633,7 @@ void machine_state(state::Stream &s) {
     // 11 adds a resumable asynchronous IPU IDEC event; older readers must reject it.
     // 12 adds source-bound native resource activity and pending guest allocator frames.
     // 13 saves the GS CLUT's two load-comparison registers.
+    // 14 saves the bounded in-flight native geometry payload on its GIF path.
     if (version != kStateVersion && !(s.loading() && (version >= 4 && version < kStateVersion))) throw std::runtime_error("state file from another version");
     s.set_version(version);
     // Authenticate the optional package / pending allocator continuations BEFORE

@@ -4513,6 +4513,7 @@ static bool prepare_rgb24_band_pipelines(bool startup) {
 
 bool init(Mode m, const SurfaceTarget *target) {
     atlas_dma::consumer = nullptr;
+    at1_geometry::consumer = nullptr;
     authored_scene::wide_geometry_owner.store(false,std::memory_order_release);
     if (m == Mode::off) return false;
     scene_rgb_reset();
@@ -4853,6 +4854,16 @@ bool init(Mode m, const SurfaceTarget *target) {
         return true;
     };
     g_current_mode = m;
+    if(g_pc_scene)at1_geometry::consumer=[](const at1_geometry::Draw &draw){
+        // PRIM and TEX0/CLUT still belong to the ordered material state.
+        auto command=draw;
+        gs::write(0x00,command.header.prim);
+        if(command.header.flags&at1_geometry::texture_write){
+            gs::write(0x06+((command.header.prim>>9)&1u),command.header.tex0);
+            command.header.flags&=~at1_geometry::texture_write;
+        }
+        return draw_native_geometry(gs::g_state,command);
+    };
     if (m == Mode::primary) {
         atlas_dma::consumer = draw_atlas_cell_u;
         // Production geometry uses the ordinary source writer and scene_batch.
@@ -5731,7 +5742,7 @@ void draw(const State &st, const Vertex *v, int count) {
 // native producer must provide additional material/target ownership.
 bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
     using namespace at1_geometry;
-    if(!g_pc_scene || !valid(d) || (d.header.flags&(texture_write|atlas_cell|source_plane)))return false;
+    if(!g_pc_scene || !valid(d) || (d.header.flags&(texture_write|atlas_cell)))return false;
     const auto attr=d.header.prim;
     const auto &ctx=st.ctx[(attr>>9)&1u];
     if((attr&16u) && ctx.tex0!=d.header.tex0)return false; // actual CLUT/TEX0 write belongs to ordered caller
@@ -5751,6 +5762,10 @@ bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
     std::vector<Shape> ready;
     bool supported=true;
     shapes(d,[&](Shape s){
+        if(d.header.flags&source_plane)for(unsigned i=0;i<s.count;++i){
+            s.vertices[i].x-=float(ctx.xyoffset&65535u)/16.f;
+            s.vertices[i].y-=float((ctx.xyoffset>>32)&65535u)/16.f;
+        }
         bool large=false;
         for(unsigned i=0;i<s.count;++i)
             large|=std::abs(s.vertices[i].x)>65536||std::abs(s.vertices[i].y)>65536;

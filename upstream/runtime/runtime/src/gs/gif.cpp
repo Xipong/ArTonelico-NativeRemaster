@@ -1,5 +1,7 @@
 #include "at1_new_game_transition.hpp"
 #include "gif.hpp"
+#include "at1_geometry.hpp"
+#include <stdexcept>
 #include "at1_q38_source.hpp"
 #include "at1_encounter_hud_qa.hpp"
 #include "battle_particle_ordered.hpp"
@@ -36,6 +38,8 @@ struct Path {
 };
 
 Path g_paths[4];
+// Ordered render-path ownership, independent of temporary GsSink instances.
+at1_geometry::Pending g_native_geometry[4];
 std::uint32_t g_stat = 0;
 std::uint64_t g_tags[4][4];
 
@@ -216,6 +220,9 @@ struct GsSink {
     }
     void tag(const Path &p, const Reg128 &q) {
         hud.clear(); // a HUD pair never spans a new tag or an intervening PRE
+        auto &geometry=g_native_geometry[path];
+        geometry.reset();
+        if(path==3 && at1_geometry::envelope(q.d[0],q.d[1]))geometry.total=p.nloop;
         ++g_tags[path][p.flg];
         g_last_tag[path][0] = q.d[0];
         g_last_tag[path][1] = q.d[1];
@@ -240,6 +247,22 @@ struct GsSink {
     }
     void packed_run(const std::uint8_t *data, std::uint32_t count, std::uint64_t regs, std::uint32_t nreg, std::uint32_t reg) {
         hud.clear();
+        auto &geometry=g_native_geometry[path];
+        if(geometry.total) {
+            if(regs!=at1_geometry::tag_regs || nreg!=1 || reg || count>geometry.total-geometry.next)
+                throw std::runtime_error("invalid native geometry fragment");
+            for(unsigned i=0;i<count;++i){
+                const auto next=geometry.next,total=geometry.total;
+                const bool complete=at1_geometry::append(geometry,next,total,{data+16*i,16});
+                if(next+1==total){
+                    if(!complete || !at1_geometry::consumer || !at1_geometry::consumer(geometry.draw))
+                        throw std::runtime_error("native geometry command rejected");
+                    geometry.reset();
+                } else if(complete || geometry.next!=next+1)
+                    throw std::runtime_error("invalid native geometry payload");
+            }
+            return;
+        }
         if(!scene||!scene_claim){gs::write_packed_run(data,count,regs,nreg,reg);return;}
         const auto *claim=scene_claim;
         const bool owned=scene&&claim&&data==scene->stream.data()+claim->offset+16&&
@@ -589,6 +612,7 @@ void reset() {
 void render_reset() {
     at1::native_ui::packet_consumer::invalidate();
     for (Path &p : g_paths) p = Path{};
+    for(auto &geometry:g_native_geometry)geometry.reset();
 }
 
 void render(int path, const std::uint8_t *data, std::uint32_t qwc) {
@@ -596,6 +620,7 @@ void render(int path, const std::uint8_t *data, std::uint32_t qwc) {
         path &= 3;
         note(g_runaway[path], path, 0, 0, qwc);  // qwc carries the kick address here
         g_paths[path].active = false;
+        g_native_geometry[path].reset();
         return;
     }
 
@@ -1084,6 +1109,24 @@ void state(ps2::state::Stream &s) {
     s.pod(g_stat);
     s.pod(g_tags);
     s.pod(g_scan);
+    // Previous state versions never carried typed geometry. A fragmented
+    // render command owns only its received bytes; no pointers or render
+    // objects are saved and completed commands are never replayed.
+    for(unsigned path=0;path<4;++path){
+        auto &geometry=g_native_geometry[path];
+        if(s.loading())geometry.reset();
+        if(s.version()<14)continue;
+        s.pod(geometry.total);s.pod(geometry.next);
+        const auto &p=g_paths[path];
+        if(geometry.total){
+            if(path!=3 || !p.active || p.flg!=0 || p.nreg!=1 || p.reg || !p.eop ||
+               p.regs!=at1_geometry::tag_regs || p.nloop!=geometry.total ||
+               p.loop!=geometry.next || geometry.total>at1_geometry::max_payload ||
+               geometry.total<5 || !(geometry.total&1) || geometry.next>=geometry.total)
+                throw std::runtime_error("invalid native geometry continuation in state");
+            s.bytes(geometry.bytes.data(),geometry.next*16);
+        } else if(geometry.next)throw std::runtime_error("invalid empty native geometry continuation");
+    }
 }
 
 }
