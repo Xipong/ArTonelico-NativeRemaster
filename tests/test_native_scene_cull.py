@@ -16,6 +16,18 @@ def test_scene_cull_has_a_bounded_apron_without_changing_visible_projection(tmp_
 
 int main() {
     namespace cull = ps2::at1_widescreen::scene_cull;
+    std::int32_t charged = 123;
+    const auto cap = cull::clip_replay_cycle_limit;
+    for (std::int32_t initial : {-7,0,1,29,30,31,1000}) {
+        assert(cull::charged_clip_budget(initial,cap-30,charged));
+        assert(charged == initial-30);
+    }
+    charged=123;
+    assert(!cull::charged_clip_budget(1,cap+1,charged) && charged==123);
+    assert(!cull::charged_clip_budget(1,cap,charged) && charged==123);
+    assert(!cull::charged_clip_budget(1,-1,charged) && charged==123);
+    assert(!cull::charged_clip_budget(INT32_MIN,cap-1,charged) && charged==123);
+    assert(cull::charged_clip_budget(0,0,charged) && charged==-cap);
     const auto project = [](int source_x) { return (1728 + source_x) * 16; };
     // Left/right objects wholly outside the visible aperture but inside the
     // early guard. The renderer still clips them at the same visible edge.

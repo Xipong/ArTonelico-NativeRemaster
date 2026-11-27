@@ -33,8 +33,17 @@ void slow_st64(unsigned, std::uint64_t) { unexpected(); }
 void slow_st128(unsigned, const Reg128&) { unexpected(); }
 bool allow_yield = false;
 bool refill_in_place = false;
+unsigned preempt_count = 0;
+std::int32_t first_preempt_debt = 0;
+bool first_preempt_touched_packet = false;
+std::int64_t refill_cycles = 0;
 bool preempt(Cpu &c) {
-    if (refill_in_place) { c.budget=9007; return false; }
+    if (!preempt_count++) {
+        first_preempt_debt = c.budget;
+        first_preempt_touched_packet = std::any_of(g_spr,g_spr+kScratchpadSize,
+                                                  [](auto b){return b!=0x5a;});
+    }
+    if (refill_in_place) { refill_cycles += 9007 - std::int64_t(c.budget); c.budget=9007; return false; }
     if (allow_yield) return true;
     unexpected();
 }
@@ -151,6 +160,10 @@ struct Result {
     Cpu end;
     unsigned resume_pc{};
     unsigned flush_steps{}, flushed_qwc{}, final_bank{}, material_calls{};
+    unsigned preempts{};
+    std::int32_t preempt_debt{};
+    bool preempt_touched_packet{};
+    std::int64_t charged_cycles{};
 };
 using Quad = std::array<Reg128,4>;
 Quad quad(float left,float right,float y=0,float z=1024) {
@@ -159,13 +172,16 @@ Quad quad(float left,float right,float y=0,float z=1024) {
 Result draw(const Quad &pos, bool use_original=false, unsigned bank_index=0, unsigned cursor_qwc=0,
             unsigned written_qwc=0, unsigned kind=1, unsigned slot=floor_slot, bool yield=false,
             bool wrong_owner=false, float projection_scale=1.f, bool refill=false, bool drift=false,
-            bool in_place=false, bool rotate=false, int entry_budget=0, unsigned unresolved=0) {
+            bool in_place=false, bool rotate=false, int entry_budget=0, unsigned unresolved=0,
+            bool explicit_entry_budget=false) {
     auto c=cpu(); gen::use_original=use_original;
     allow_yield=yield || refill;
     refill_in_place=in_place;
     if (yield) c.budget=190;
     if (refill) c.budget=627; // 486 at the authenticated clip seam after retail setup
-    if (entry_budget) c.budget=entry_budget+141; // actual charged retail setup before 157A30
+    if (entry_budget || explicit_entry_budget) c.budget=entry_budget+141; // actual charged retail setup before 157A30
+    const auto given=c.budget;
+    preempt_count=0;first_preempt_debt=0;first_preempt_touched_packet=false;refill_cycles=0;
     gen::allow_rollover=rotate;
     gen::flush_step=gen::flushed_index=gen::flushed_qwc=gen::material_calls=0;
     const unsigned bank=kScratchpadBase+8192*bank_index, start=bank+16*cursor_qwc;
@@ -202,7 +218,8 @@ Result draw(const Quad &pos, bool use_original=false, unsigned bank_index=0, uns
         check((c.pc & kUnwind) && c.r[29].w[0]!=sp, "real original generated clip suspended");
         c.pc &= ~kUnwind;
         resume_pc=c.pc;
-        c.budget=9007; // mock the scheduler at the actual original yield, equally for both arms
+        refill_cycles += 9007 - std::int64_t(c.budget);
+        c.budget=9007; // mock the scheduler at the actual yield, account for all budget debt
         allow_yield=false;
         if (drift) st32(poly+176, bits(-701.f));
         for (unsigned i=0; c.pc!=0x100000 && i<5; ++i) {
@@ -211,6 +228,8 @@ Result draw(const Quad &pos, bool use_original=false, unsigned bank_index=0, uns
             case 0x1588bc: gen::unit_0016(c,28u,0); break;
             case 0x157a48: owner(c,234u,0); break;
             case 0x157a70: owner(c,235u,0); break;
+            case 0x157aa8: check(!use_original,"native projection-only resume");
+                owner(c,gen::scene_projection_entry,0); break;
             case 0x15b7d4: gen::unit_0016(c,169u,0); break;
             case 0x15b75c: gen::unit_0016(c,165u,0); break;
             default: unexpected();
@@ -249,6 +268,9 @@ Result draw(const Quad &pos, bool use_original=false, unsigned bank_index=0, uns
     result.qwc=ld32(display+48);result.size=size;result.count=count;result.draws=triangles;result.end=c;result.resume_pc=resume_pc;
     result.flush_steps=gen::flush_step; result.flushed_qwc=gen::flushed_qwc; result.final_bank=final_bank;
     result.material_calls=gen::material_calls;
+    result.preempts=preempt_count;result.preempt_debt=first_preempt_debt;
+    result.preempt_touched_packet=first_preempt_touched_packet;
+    result.charged_cycles=given+refill_cycles-c.budget;
     return result;
 }
 std::pair<int,int> extents(const Result &r) {
@@ -417,6 +439,22 @@ int main(int argc,char **argv) {
         const auto classic_empty=draw(p,true,0,0,0,kind,slot);
         const auto roomy=draw(p,false,0,0,0,kind,slot);
         check(!classic_empty.size && roomy.count==4,"fully clipped fringe witness");
+        // Full classical rejection has no stock projection continuation. The
+        // native complete replay must charge all its original clip cycles,
+        // service negative budget before the first packet store, and resume
+        // the precise original projection in either scheduler outcome.
+        for(int budget:{-1,0,1,190}) {
+            const auto suspended=draw(p,false,0,0,0,kind,slot,false,false,1.f,true,false,false,false,budget,0,true);
+            const auto refilled=draw(p,false,0,0,0,kind,slot,false,false,1.f,true,false,true,false,budget,0,true);
+            check(suspended.resume_pc==0x157aa8 && suspended.preempts==1 && suspended.preempt_debt<0 &&
+                  !suspended.preempt_touched_packet && refilled.preempts==1 && refilled.preempt_debt==suspended.preempt_debt &&
+                  !refilled.preempt_touched_packet,
+                  "fully clipped native fan services real budget debt before writing any packet");
+            check(suspended.count==roomy.count && refilled.count==roomy.count &&
+                  suspended.scratch==roomy.scratch && refilled.scratch==roomy.scratch &&
+                  suspended.charged_cycles==roomy.charged_cycles && refilled.charged_cycles==roomy.charged_cycles,
+                  "yield/resume and in-place refill preserve wide fan and exact original EE charge");
+        }
         for(unsigned bank:{0u,1u}) for(unsigned unresolved:{1u,2u}) {
             const auto stock=draw(p,true,bank,19,19,kind,slot,false,false,1.f,false,false,false,false,0,unresolved);
             const auto recovered=draw(p,false,bank,19,19,kind,slot,false,false,1.f,false,false,false,false,0,unresolved);

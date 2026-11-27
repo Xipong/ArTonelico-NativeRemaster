@@ -7118,10 +7118,6 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
     } catch(const std::bad_alloc &) {return refuse("window-payload-allocation");}
 }
 
-void note_retired_hud_bank(const at1::hud_packets::Vertex &v,std::uint64_t frame) {
-    g_window_pictures.observe_authored_hud_bank(v.frame,v.epoch,v.display,at1::window_ui::ColorBank::from_frame(frame));
-}
-
 #include "at1_hud_gpu.inc"
 
 namespace native_rt_nearest = ::ps2::gs::compat::rt_nearest;
@@ -9521,7 +9517,7 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     static const bool delay_repeats = [] { const char *v=std::getenv("AT1_DX12_REPEAT_GRACE"); return !v || std::strcmp(v,"0")!=0; }();
     g_picture.repeat_after = delay_repeats && g_scheduled_window_visible && !g_midpoint_repeat_enabled
         ? host_presentation::Clock::now() + std::chrono::milliseconds(34) : host_presentation::Clock::time_point{};
-    g_window_pictures.seal(frame,{src.fbp,src.fbw,src.psm});
+    g_window_pictures.seal(frame);
     // Seal diagnostic provenance at ingest. Never sample the EE clock in a
     // scheduled repeat or from the submit worker. Inline vblank owns the EE.
     g_picture.capture_frame = g_present_capture.armed() ? (frame ? frame : (g_scheduled_presentation ? 0 : frame_count())) : 0;

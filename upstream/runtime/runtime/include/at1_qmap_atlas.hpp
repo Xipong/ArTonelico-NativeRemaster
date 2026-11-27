@@ -201,8 +201,6 @@ inline std::optional<Geometry> geometry(const Cpu &c, bool wide16x9) noexcept {
         !span(display,104) || !span(data,80)) return {};
     const auto owner=source(get(sp+256),data);
     if (!owner) return {};
-    const auto kind=owner->kind;
-    const auto *row=owner->row;
     const auto table=0xadeae0u+owner->handle*320u;
     if (!span(table,320)) return {};
     const auto context = ram[data+67];
@@ -214,7 +212,9 @@ inline std::optional<Geometry> geometry(const Cpu &c, bool wide16x9) noexcept {
     // A culled first tile owns offset zero without emitting guest bytes.
     // It remains inert until an authenticated DMA or empty final frontier
     // submits this same bank.
-    if (bank_index > 1 || bank != kScratchpadBase+bank_index*atlas_dma::bank_bytes ||
+    const bool scratch=bank_index<2 && bank==kScratchpadBase+bank_index*atlas_dma::bank_bytes;
+    const bool ram_bank=span(bank,atlas_dma::bank_bytes) && !(bank&15u);
+    if ((!scratch && !ram_bank) ||
         qwc >= atlas_dma::bank_bytes/16 || cursor<bank || cursor-bank>atlas_dma::bank_bytes ||
         (cursor&15u) || word<std::int32_t>(ram+display+100)<0) return {};
     const auto used=(cursor-bank)/16;
@@ -229,20 +229,13 @@ inline std::optional<Geometry> geometry(const Cpu &c, bool wide16x9) noexcept {
     std::uint32_t xmin = 65535, xmax = 0, ymin = 65535, ymax = 0;
     for (unsigned i=0; i<vertices.size(); ++i) {
         const auto at = sp+160+16*i;
-        // Type 50 is a rectangular cell; the right/bottom corner includes
-        // the terminal texel. Type 51 supplies each corner as a packed byte.
-        constexpr unsigned u_slot[]{3,2,7,6}, v_slot[]{5,4,9,8};
-        const auto u = kind == 50 ? int(word<std::int16_t>(row+(i&1 ? 6 : 2)))+int(i&1) : int(row[u_slot[i]]);
-        const auto v = kind == 50 ? int(word<std::int16_t>(row+(i&2 ? 8 : 4)))+int((i>>1)&1) : int(row[v_slot[i]]);
         auto &point = vertices[i];
         point = {get(at),get(at+4),get(at+8),word<std::uint16_t>(ram+data+48+4*i),
                  word<std::uint16_t>(ram+data+50+4*i)};
         // The writer packs Z by shifting left four, and the GS XYZF decoder
         // shifts it back. Keep the already clamped pre-rejection Z.
         if (point.x16 > 65535 || point.y16 > 65535 || point.z > 0xffffff ||
-            word<std::int32_t>(ram+at+12) <= 0 || u < 0 || v < 0 ||
-            u > 1023 || v > 1023 ||
-            point.u16 != unsigned(u)*16 || point.v16 != unsigned(v)*16) return {};
+            word<std::int32_t>(ram+at+12) <= 0 || point.u16 > 0x3fffu || point.v16 > 0x3fffu) return {};
         xmin = std::min(xmin,point.x16);
         xmax = std::max(xmax,point.x16);
         ymin = std::min(ymin,point.y16);
@@ -276,7 +269,21 @@ inline std::optional<Geometry> geometry(const Cpu &c, bool wide16x9) noexcept {
 inline std::optional<Capture> capture(const Cpu &c, const Geometry &g) noexcept {
     using atlas_dma::word;
     const auto *ram=PS2_RAM;
-    if (!g.convex_strip) return {};
+    // The private transfer attaches to a scratch GIF frontier. The original
+    // writer also supports RAM packets and consumes the live UV values.
+    if (g.bank<kRamSize || !g.convex_strip) return {};
+    const auto kind=g.owner.kind;
+    const auto *row=g.owner.row;
+    for (unsigned i=0;i<g.quad.strip.size();++i) {
+        // Type 50 is a rectangular cell; the right/bottom corner includes
+        // the terminal texel. Type 51 supplies each corner as a packed byte.
+        constexpr unsigned u_slot[]{3,2,7,6}, v_slot[]{5,4,9,8};
+        const auto u = kind == 50 ? int(word<std::int16_t>(row+(i&1 ? 6 : 2)))+int(i&1) : int(row[u_slot[i]]);
+        const auto v = kind == 50 ? int(word<std::int16_t>(row+(i&2 ? 8 : 4)))+int((i>>1)&1) : int(row[v_slot[i]]);
+        const auto &point=g.quad.strip[i];
+        if (u<0 || v<0 || u>1023 || v>1023 ||
+            point.u16!=unsigned(u)*16 || point.v16!=unsigned(v)*16) return {};
+    }
     const auto table=g.table;
     if (word<std::uint16_t>(ram+table+16)!=1) return {};
     const auto tex0=word<std::uint64_t>(ram+table+32);
@@ -307,20 +314,21 @@ inline std::optional<Capture> capture(const Cpu &c,bool wide16x9) noexcept {
 }
 } // namespace field_side
 
-// Return true only to continue the *existing* source writer after an exact
-// horizontal-only cull. Native side metadata is used when the material and
-// shading are already proved ready. Otherwise the ordinary writer must own
-// allocation, upload, CLUT, lighting, budget and scratch-bank rollover, and
-// the same PC scene consumer accepts the emitted off-scissor geometry.
-// No broad bypass of the guest visibility tests or source material guards.
+// The authenticated writer is the owner of real field geometry. A
+// validated 16:9-visible, classic-culled source must continue that writer:
+// only it has the actual TEX/CLUT residency, light callback, GS state,
+// scratch reservation and ordering. The native renderer consumes its real
+// off-scissor triangles via draw_native_unclipped.
+//
+// Never retire a real quad merely because optional side metadata could be
+// staged. The later GIF queue and painter may decline that metadata for a
+// different effective material, target, pipeline or boundary. Such a refusal
+// cannot reconstruct the omitted source packet. The installed side consumer
+// flag is retained as proof that the PC wide-scene renderer is available;
+// this route does not submit private side metadata.
 inline bool route_side(const Cpu &cpu,bool wide16x9) noexcept {
-    if(!atlas_dma::side_consumer || g_watch_on)return false;
-    const auto g=field_side::geometry(cpu,wide16x9);
-    if(!g)return false;
-    if(const auto field=field_side::capture(cpu,*g);field && field->material_ready) {
-        if(atlas_dma::sides::stage(field->display,field->bank,field->quad))return false;
-    }
-    return true;
+    return atlas_dma::side_consumer && !g_watch_on &&
+           field_side::geometry(cpu,wide16x9).has_value();
 }
 
 // These two final flushes have completed the original SDK waits and are about

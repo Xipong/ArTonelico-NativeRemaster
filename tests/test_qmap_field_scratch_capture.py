@@ -73,6 +73,15 @@ struct Owner {
     }
 };
 
+// Test the separately available side metadata transport, independently
+// of production visibility admission. Do not use a successful stage to
+// suppress the ordinary writer.
+static bool stage_capture_for_transport(const Cpu &cpu,bool wide) {
+    if(!atlas_dma::side_consumer || g_watch_on)return false;
+    const auto capture=field::capture(cpu,wide);
+    return capture && capture->material_ready &&
+        sides::stage(capture->display,capture->bank,capture->quad);
+}
 int main() {
     static_assert(atlas_dma::SideQuad{}.rgba==0x80808080u);
     static constexpr std::array<std::array<unsigned,3>,12> materials{
@@ -96,10 +105,18 @@ int main() {
 
         sides::discard();
         atlas_dma::side_consumer=nullptr;
-        at1_qmap_atlas::route_side(s.cpu,true);
+        assert(!at1_qmap_atlas::route_side(s.cpu,true));
         assert(sides::pending.count==0);
+        // A renderer may accept the transport callback but decline its later
+        // draw. Ready material must still enter the ordinary source writer.
         atlas_dma::side_consumer=[](const gs::State &,std::span<const atlas_dma::SideQuad>){};
-        at1_qmap_atlas::route_side(s.cpu,true);
+        atlas_dma::side_only_publisher=[](std::uint64_t,std::span<const atlas_dma::SideQuad>){return false;};
+        const auto before_route=s.cpu;
+        const auto original_qwc=atlas_dma::word<unsigned>(g_ram+s.display+48);
+        assert(at1_qmap_atlas::route_side(s.cpu,true) && !sides::pending.count);
+        assert(!std::memcmp(&s.cpu,&before_route,sizeof before_route));
+        assert(atlas_dma::word<unsigned>(g_ram+s.display+48)==original_qwc);
+        assert(stage_capture_for_transport(s.cpu,true));
         assert(sides::pending.count==1 && sides::pending.quads[0].fog==0x78);
         assert(atlas_dma::word<unsigned>(g_ram+s.display)==s.bank+64);
         assert(atlas_dma::word<unsigned>(g_ram+s.display+48)==s.qwc);
@@ -133,7 +150,8 @@ int main() {
         put(s.display+48,s.qwc+1);
         const auto padded=field::capture(s.cpu,true);
         assert(padded && padded->quad.offset==64);
-        assert(!at1_qmap_atlas::route_side(s.cpu,true) && sides::pending.count==1);
+        assert(at1_qmap_atlas::route_side(s.cpu,true) && !sides::pending.count);
+        assert(stage_capture_for_transport(s.cpu,true) && sides::pending.count==1);
         assert(sides::pending.quads[0].offset==64);
         assert(atlas_dma::word<unsigned>(g_ram+s.display+48)==s.qwc+1);
         assert(atlas_dma::word<unsigned>(g_ram+s.display)==s.bank+64);
@@ -151,7 +169,8 @@ int main() {
         const auto first=field::capture(s.cpu,true);
         assert(first && first->quad.offset==0);
         sides::discard();
-        at1_qmap_atlas::route_side(s.cpu,true);
+        assert(at1_qmap_atlas::route_side(s.cpu,true) && !sides::pending.count);
+        assert(stage_capture_for_transport(s.cpu,true));
         at1_qmap_atlas::arm(s.display,0);
         assert(sides::pending.count==1 && !sides::armed());
         // Arm only after an ordinary tag actually exists in the same bank.
@@ -168,7 +187,7 @@ int main() {
             ++empty_publications;return true;
         };
         for(const auto pc:{0x106a4cu,0x106bacu}) {
-            sides::discard();at1_qmap_atlas::route_side(s.cpu,true);
+            sides::discard();assert(stage_capture_for_transport(s.cpu,true));
             auto flush=s.cpu;flush.r[16].d[0]=s.display;flush.r[17].d[0]=0xade670;
             flush.r[31].d[0]=pc;
             const auto before=empty_publications;
@@ -241,7 +260,8 @@ int main() {
                 assert(tinted && tinted->quad.rgba==rgba);
                 assert(tinted->quad.fog==q->quad.fog && tinted->quad.fog_color==q->quad.fog_color);
                 sides::discard();
-                at1_qmap_atlas::route_side(s.cpu,true);
+                assert(at1_qmap_atlas::route_side(s.cpu,true) && !sides::pending.count);
+                assert(stage_capture_for_transport(s.cpu,true));
                 assert(sides::pending.count==1 && sides::pending.quads[0].rgba==rgba);
             }
         }
@@ -269,6 +289,64 @@ int main() {
         s.cpu.r[11].d[0]=1;
         assert(!field::capture(s.cpu,true));
         assert(!at1_qmap_atlas::route_side(s.cpu,true));
+    }
+
+    // As the source's projected edge crosses the old aperture, the
+    // original writer must continue in every visible tick. For quantized
+    // equality test either possible completed float-cull receipt: the
+    // ordinary path or the recovered native-visible path must own it.
+    for(bool left:{false,true}) for(unsigned kind:{50u,51u})
+    for(bool ram:{false,true}) for(bool adjust_uv:{false,true}) {
+        Owner shape(kind,0x1b,128,left);
+        const unsigned bank=ram?0x1000000u:shape.bank;
+        put(shape.display+4,bank);put(shape.display,bank+64);
+        const auto uv=atlas_dma::word<std::uint16_t>(g_ram+shape.data+48);
+        if(adjust_uv)put(shape.data+48,std::uint16_t(uv+8));
+        for(int shift=-64;shift<=64;++shift) {
+            const int boundary=int(shape.x_origin)+(left?0:10240);
+            const int terminal=boundary+shift;
+            for(unsigned i=0;i<4;++i) {
+                const int x=left?terminal-256+int(i&1)*256:terminal+int(i&1)*256;
+                put(shape.sp+160+16*i,unsigned(x));
+            }
+            const bool stock_visible=left?shift>=0:shift<0;
+            shape.cpu.r[11].d[0]=left?stock_visible:1;
+            shape.cpu.r[10].d[0]=left?1:stock_visible;
+            sides::discard();
+            assert(stock_visible || at1_qmap_atlas::route_side(shape.cpu,true));
+            assert(!sides::pending.count);
+            assert(atlas_dma::word<std::uint16_t>(g_ram+shape.data+48)==uv+8u*adjust_uv);
+            assert(atlas_dma::word<unsigned>(g_ram+shape.display)==bank+64);
+            assert(!at1_qmap_atlas::route_side(shape.cpu,false));
+            if(shift==0) {
+                shape.cpu.r[left?11:10].d[0]=0;
+                assert(at1_qmap_atlas::route_side(shape.cpu,true) && !sides::pending.count);
+            }
+        }
+    }
+
+    // Geometry admission and writer ownership must agree for live UVs and
+    // both packet backings. Scratch staging success cannot suppress a draw,
+    // while RAM or half-texel UVs must not make a visible quad disappear.
+    for(bool left:{false,true}) for(unsigned kind:{50u,51u})
+    for(bool ram:{false,true}) for(bool adjust_uv:{false,true}) {
+        Owner tile(kind,0x1b,128,left);
+        const unsigned bank=ram?0x1000000u:tile.bank;
+        put(tile.display+4,bank);put(tile.display,bank+64);
+        const auto uv=atlas_dma::word<std::uint16_t>(g_ram+tile.data+48);
+        if(adjust_uv)put(tile.data+48,std::uint16_t(uv+8));
+        const int width=800,edge=int(tile.x_origin)+(left?0:640*16);
+        for(int outside:{-8,0,1,16,400,1024,1800}) {
+            const int x=left?edge-outside-width:edge+outside;
+            for(unsigned i=0;i<4;++i)put(tile.sp+160+16*i,unsigned(x+(i&1)*width));
+            tile.cpu.r[left?11:10].d[0]=outside<0;
+            sides::discard();
+            const auto before=tile.cpu;
+            assert(at1_qmap_atlas::route_side(tile.cpu,true)==(outside>=0 && outside<1707));
+            assert(!sides::pending.count && !std::memcmp(&tile.cpu,&before,sizeof before));
+            assert(atlas_dma::word<std::uint16_t>(g_ram+tile.data+48)==uv+8u*adjust_uv);
+            assert(atlas_dma::word<unsigned>(g_ram+tile.display)==bank+64);
+        }
     }
 
     // Width and height are independent. Touch the long edge on both
@@ -344,7 +422,8 @@ int main() {
         const auto shaded=field::capture(d.cpu,true);
         assert(shaded && shaded->quad.fog_color==0x402010 && shaded->quad.fog!=0x78);
         sides::discard();
-        at1_qmap_atlas::route_side(d.cpu,true);
+        assert(at1_qmap_atlas::route_side(d.cpu,true) && !sides::pending.count);
+        assert(stage_capture_for_transport(d.cpu,true));
         assert(sides::pending.count==1 && sides::pending.quads[0].fog==shaded->quad.fog);
         assert(sides::pending.quads[0].fog_color==shaded->quad.fog_color);
         assert(sides::pending.quads[0].rgba==0x80808080u);

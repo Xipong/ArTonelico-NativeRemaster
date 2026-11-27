@@ -233,41 +233,6 @@ void caption_coexistence() {
         expect(hud::active==nullptr,"caption scope escaped its callback");
     }
 }
-std::vector<std::pair<Vertex,std::uint64_t>> retired_observations;
-void note_retired(const Vertex &v,std::uint64_t frame) {retired_observations.emplace_back(v,frame);}
-void retired_encounter_target() {
-    // The production field path turns its final XYZ2 into XYZ3 only after
-    // staging the native canvas. Its complete packet proof survives a yield
-    // and carries the GS FRAME of the actual GIF consumer (not live EE state).
-    hud::retired_observer.store(note_retired);
-    for(unsigned mode=0;mode<3;++mode)for(unsigned variant=0;variant<3;++variant) {
-        fresh_hud(mode);retired_observations.clear();
-        auto bytes=packet(0);// original reglist with the terminal XYZ3
-        std::uint64_t retired=0xfd353160u;std::memcpy(bytes.data()+8,&retired,8);
-        copy_source(0,bytes);
-        const auto revision=ps2::scratch_revision::snapshot80(0);
-        for(unsigned offset:{48u,64u}) {
-            auto v=witness(offset,get(bytes,offset),0,hud::Family::encounter_retired);
-            v.original=v.actual;v.reserved=1;
-            expect(hud::stage(v,revision),"retired encounter witness refused");
-        }
-        hud::on_kernel_yield();
-        if(variant==2)ps2::scratch_revision::written(56,1); // identical write invalidates whole packet
-        ps2::gs::g_state.prmodecont=variant==1?0:1;
-        ps2::gs::g_state.prmode=0x200;
-        ps2::gs::g_state.ctx[0].frame=0x010a0000u;
-        ps2::gs::g_state.ctx[1].frame=0x010a008cu;
-        ps2::dma_fixture::deliver(2,0x80000000u,5);flush();
-        expect(retired_observations.size()==(variant==2?0u:1u),"retired witness lost or forged through yield/DMA");
-        if(variant!=2) {
-            const auto &[v,frame]=retired_observations.front();
-            expect(v.frame==77 && v.reserved==1 && frame==(variant==1?0x010a008cu:0x010a0000u),
-                   "receipt used a different source or GS context");
-        }
-        expect(ps2::gs::g_state.count==0 && ps2::gs::writes.back().first==15,"retirement changed GS state");
-    }
-    hud::retired_observer.store(nullptr);
-}
 void packed_primitive_barrier() {
     fresh_hud(0);
     auto stream=reglist(0x510,{0x146,0x80808080,xyz(20,30)}); // authentic A, count=1
@@ -344,7 +309,7 @@ int main(){try{
     at1::native_ui::packet_consumer::invalidate_claims.store(at1::native_packets::reset);
     hud_test::immutable_and_short_packets();hud_test::coherence_and_lane_revisions();hud_test::sparse_bank_boundaries();
     hud_test::terminal_fallback();hud_test::reset_replay_and_rejected_envelopes();
-    hud_test::caption_coexistence();hud_test::retired_encounter_target();hud_test::packed_primitive_barrier();hud_test::portrait_rollover();
+    hud_test::caption_coexistence();hud_test::packed_primitive_barrier();hud_test::portrait_rollover();
     std::cout<<"NATIVE_HUD_TRANSPORT PASS "<<hud_test::assertions<<" checks / "<<hud_test::scenarios
              <<" scenarios; actual DMA/GIF/GsSink; immutable EE-VU-render; GS PRIM/count/XYZ2 boundary; no GPU/game claim\n";
 }catch(const std::exception &e){std::cerr<<"NATIVE_HUD_TRANSPORT FAIL "<<e.what()<<'\n';return 1;}}

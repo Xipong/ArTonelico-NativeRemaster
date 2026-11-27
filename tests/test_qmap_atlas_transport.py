@@ -67,6 +67,11 @@ def test_qmap_atlas_writer(tmp_path, unused):
                           'const auto *payload=item.bytes.data();if(vu){'+case_vu+'}else{'+case_render+'}}'
                           'else if(item.type==ps2::gs::queue::kGifScene)')
     fixture = Path(__file__).with_name('qmap_atlas_transport.inc').read_text().replace('// ACTUAL WRITER',wrap('writer',writer))
+    # Keep the independent legacy-side transport diagnostic exact, without
+    # allowing its optional metadata route to stand in for the production
+    # visibility/ordinary-writer regression below.
+    fixture = fixture.replace('// PRIVATE TRANSPORT PROBE',wrap('writer_metadata_probe',
+        writer.replace('ps2::at1_qmap_atlas::route_side(', 'fixture_side_metadata(')))
     fixture = fixture.replace('// ACTUAL ORIGINAL WRITER',wrap('writer_original',re.sub(
         r'unit_(\w+)\(c, (\d+)u, depth \+ 1u\)',r'test_callee(c,0x\1,\2)',part(old,0x15c33c,0x15cad0))))
     flush_original = (raw/'unit_0001.cpp').read_text()

@@ -386,7 +386,7 @@ bool Patch::try_scene_side_clip(Cpu &c, bool (*replay)(Cpu &, SceneClipStage &) 
     const auto read_stage = [&](bool wide, auto &pos, auto &st) {
         reset_stage(wide);
         Cpu local = c;
-        local.budget = 16384;
+        local.budget = scene_cull::clip_replay_cycle_limit;
         if (!replay(local, stage) || !stage.valid_ || local.budget < 0) return 0u;
         if(stage.culled_) {
             if(!wide)stock_culled=true;
@@ -405,14 +405,19 @@ bool Patch::try_scene_side_clip(Cpu &c, bool (*replay)(Cpu &, SceneClipStage &) 
     // A wholly classic-culled fan never reaches the ordinary projection
     // continuation used by finish_scene_side_clip. Material residency and
     // space in the current bank must not determine its visibility.
-    // Adopt a complete widened replay only within the actual current EE
-    // budget. The original writer handles pending uploads/CLUT/rotation.
-    // If the clip itself needs a yield, retain the original early-out;
-    // do not mint cycles or jump over an SDK wait.
+    // Complete the bounded, memory-isolated wide clip as one native step.
+    // A temporary budget guards the replay; it is never a scheduler refill.
+    // Debit exactly the replay's original EE charge, including negative debt.
+    // The generated hook services preempt at the authenticated original
+    // projection entry BEFORE any projected vertex/material/GIF store.
+    // Thus a budget boundary cannot selectively erase a wholly classic-
+    // culled layer, and the ordinary writer still owns all real I/O/waits.
     if(stock_culled) {
         reset_stage(true);
         Cpu candidate=c;
-        if(!replay(candidate,stage) || !stage.valid_ || stage.culled_ || candidate.budget<0)return false;
+        candidate.budget=scene_cull::clip_replay_cycle_limit;
+        if(!replay(candidate,stage) || !stage.valid_ || stage.culled_ ||
+           !scene_cull::charged_clip_budget(c.budget,candidate.budget,candidate.budget))return false;
         const unsigned n=count(candidate);
         if(!n || scene_packet_room(candidate,n)==ScenePacketRoom::invalid)return false;
         return adopt(candidate,n);
@@ -1671,7 +1676,7 @@ void Patch::finish_prepared_encounter(const Cpu &c) noexcept {
     // GS XYZ3 (queue the same second vertex without rasterizing it).
     for(unsigned i=0;i<pending.count;++i)
         st64(kScratchpadBase+pending.packets[i].offset+8,encounter_no_raster_regs);
-    {
+    if(qa::armed(input.frame)) {
         unsigned marked=0;
         for(unsigned i=0;i<pending.count;++i) {
             const auto stamp=scratch_revision::snapshot80(pending.packets[i].offset);
@@ -1683,8 +1688,7 @@ void Patch::finish_prepared_encounter(const Cpu &c) noexcept {
             v.offset+=16;v.original=v.actual=ld64(kScratchpadBase+v.offset);
             if(hud::stage(v,stamp) && first)++marked;
         }
-        if(qa::armed(input.frame))
-            qa::admitted(input.frame,input.epoch,input.caller_stack,pending.count,marked);
+        qa::admitted(input.frame,input.epoch,input.caller_stack,pending.count,marked);
     }
 }
 

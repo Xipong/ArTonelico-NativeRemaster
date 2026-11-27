@@ -13,7 +13,6 @@
 namespace at1::hd { struct Image; }
 namespace at1::effect_author { struct Group; }
 namespace at1::battle_numbers { struct Draw; }
-namespace at1::hud_packets { struct Vertex; }
 
 namespace ps2::gs::gpu {
 
@@ -61,7 +60,6 @@ bool draw_battle_numbers(const State &, const at1::battle_numbers::Draw &, const
 // Render owner: owned full-window layer, sealed only with its exact source frame.
 bool draw_window_ui(const at1::window_ui::Canvas &, const char **reason = nullptr);
 bool prepend_authored_hud(const at1::window_ui::Canvas &);
-void note_retired_hud_bank(const at1::hud_packets::Vertex &,std::uint64_t frame);
 void image_begin(const State &s);
 void image_data(const std::uint8_t *data, std::size_t bytes);
 // The complete, source-certified CT24 image may enter the existing upload cache

@@ -627,14 +627,15 @@ void projected_field_strips() {
     state.prim=0x174;
     state.ctx[0].tex0=original.tex0;
     state.ctx[0].tex1=0x260;
-    std::vector<std::uint8_t> indices(256*256,141);
-    const auto palette=apron_palette(0x60755028u,early_low);
+    std::vector<std::uint8_t> indices(256*256);
+    for (unsigned i=0;i<indices.size();++i) indices[i]=(i&1) ? 27 : 141;
+    const auto palette=apron_palette(0x60755028u,0x608be52cu);
     apron_upload(texbp,4,PSMT8H,256,256,indices.data(),indices.size());
     apron_upload(palbp,1,PSMCT32,16,16,palette.data(),sizeof palette);
     load_clut(state.ctx[0].tex0,0);
     const std::array<std::array<int,4>,4> xs{{{8,32,8,0},{8,32,8,32},{8,32,20,32},{8,32,8,8}}};
     const std::array<std::array<int,4>,4> ys{{{0,0,24,40},{0,0,24,0},{0,0,0,24},{0,0,24,0}}};
-    for (int origin : {-64,128,656}) {
+    for (int origin : {-64,-16,128,256,624,688}) {
         for (unsigned row=0;row<xs.size();++row) {
             std::array<Vertex,4> strip{};
             for (unsigned i=0;i<4;++i) {
@@ -643,7 +644,8 @@ void projected_field_strips() {
                 v.y=29184+16*(32+64*row+ys[row][i]);
                 v.z=1200;
                 v.r=v.g=v.b=v.a=128;
-                v.u=v.v=128;
+                v.u=origin==256 ? 128 : 136; // integer-UV control vs live half texel
+                v.v=136;
                 v.f=255;
             }
             ++g_setup_generation;
@@ -663,16 +665,18 @@ void projected_field_strips() {
     ApronDepthProbe probe;
     const auto depth=probe.read(attachment.depth,w,h);
     for (unsigned row=0;row<xs.size();++row) {
-        unsigned covered=0;
+        unsigned covered=0, different_uv=0;
         for(unsigned y=(32+64*row)*h/448;y<(80+64*row)*h/448;++y) for(unsigned x=0;x<60;++x) {
             const unsigned center=y*w+352+x; // 160 + 128 * 1.5
-            for(unsigned edge : {center-288,center+792}) {
+            for(unsigned edge : {center-288,center-216,center+744,center+840}) {
                 need(depth[edge]==depth[center],"ordinary field strip side coverage or depth");
                 if(depth[center]) need(color[edge]==color[center],"ordinary field strip side blending");
             }
             covered+=depth[center]!=0;
+            different_uv+=depth[center] && color[center]!=color[center+192];
         }
         need(covered>100,"empty reference field strip");
+        need(different_uv>100,"live and integer UV controls sampled the same color");
     }
     std::cout<<"Ordinary field strips: both wide edges match center color and depth for concave, collapsed and overlapping triangles\n";
 }

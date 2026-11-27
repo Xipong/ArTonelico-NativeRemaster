@@ -85,6 +85,7 @@ jobs:
         run: |
           python -B tests/run_portable.py --compiler clang++ \
             --suite test_static_dispatch.py --suite test_native_packet_transport.py \
+            --suite test_native_hud_transport.py --suite test_window_ui.py \
             --suite test_build_optimization.py \
             --suite test_qmap_side_transport.py --suite test_qmap_field_scratch_capture.py \
             --suite test_component_disc_reader.py --suite test_native_file_io.py \
