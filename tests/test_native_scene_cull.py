@@ -16,6 +16,17 @@ def test_scene_cull_has_a_bounded_apron_without_changing_visible_projection(tmp_
 
 int main() {
     namespace cull = ps2::at1_widescreen::scene_cull;
+    namespace visibility = ps2::at1_scene_visibility;
+    static_assert(visibility::reject(visibility::Decision::unavailable,true));
+    static_assert(!visibility::reject(visibility::Decision::unavailable,false));
+    static_assert(visibility::reject(visibility::Decision::outside,false));
+    static_assert(!visibility::reject(visibility::Decision::visible,true));
+    constexpr auto origin=visibility::source_origin_x16;
+    constexpr auto right=origin+visibility::logical_width*16;
+    static_assert(visibility::horizontal(origin-1800,origin-1706));
+    static_assert(!visibility::horizontal(origin-1800,origin-1707));
+    static_assert(visibility::horizontal(right+1706,right+1800));
+    static_assert(!visibility::horizontal(right+1707,right+1800));
     std::int32_t charged = 123;
     const auto cap = cull::clip_replay_cycle_limit;
     for (std::int32_t initial : {-7,0,1,29,30,31,1000}) {

@@ -83,6 +83,46 @@ static bool stage_capture_for_transport(const Cpu &cpu,bool wide) {
         sides::stage(capture->display,capture->bank,capture->quad);
 }
 int main() {
+    // Every combination of the two old horizontal results must produce
+    // the same native decision for the same authenticated projected quad.
+    // Unknown ownership, invalid W, 4:3 and absent capability stay stock.
+    using at1_scene_visibility::Decision;
+    gs::authored_scene::wide_geometry_owner.store(true);
+    for(bool left:{false,true})for(unsigned kind:{50u,51u}) {
+        Owner shape(kind,0x1b,128,left);
+        for(int outside:{-256,-1,0,1,1706,1707,1900}) {
+            const int edge=int(shape.x_origin)+(left?0:640*16);
+            const int x=left?edge-outside-256:edge+outside;
+            for(unsigned i=0;i<4;++i)put(shape.sp+160+16*i,unsigned(x+int(i&1)*256));
+            const bool visible=outside<1707;
+            for(unsigned flags=0;flags<4;++flags) {
+                shape.cpu.r[11].d[0]=flags&1u;
+                shape.cpu.r[10].d[0]=(flags>>1)&1u;
+                const auto before=shape.cpu;
+                const auto cursor=atlas_dma::word<unsigned>(g_ram+shape.display);
+                assert(at1_qmap_atlas::visibility(shape.cpu,true)==(visible?Decision::visible:Decision::outside));
+                for(unsigned reg:{10u,11u}) {
+                    assert(at1_qmap_atlas::reject_visibility(shape.cpu,true,reg)==!visible);
+                    assert(at1_qmap_atlas::reject_visibility(shape.cpu,false,reg)==(shape.cpu.r[reg].d[0]==0));
+                }
+                assert(!std::memcmp(&before,&shape.cpu,sizeof before));
+                assert(atlas_dma::word<unsigned>(g_ram+shape.display)==cursor && !sides::pending.count);
+            }
+        }
+        shape.cpu.r[10].d[0]=0;shape.cpu.r[11].d[0]=1;
+        put(shape.sp+172,0u);
+        assert(at1_qmap_atlas::visibility(shape.cpu,true)==Decision::unavailable);
+        assert(at1_qmap_atlas::reject_visibility(shape.cpu,true,10));
+        assert(!at1_qmap_atlas::reject_visibility(shape.cpu,true,11));
+        put(shape.sp+172,1u);
+        put(shape.descriptor+12,40u);
+        assert(at1_qmap_atlas::visibility(shape.cpu,true)==Decision::unavailable);
+        put(shape.descriptor+12,kind);
+        g_watch_on=true;
+        assert(at1_qmap_atlas::visibility(shape.cpu,true)==Decision::unavailable);
+        g_watch_on=false;
+    }
+    gs::authored_scene::wide_geometry_owner.store(false);
     static_assert(atlas_dma::SideQuad{}.rgba==0x80808080u);
     static constexpr std::array<std::array<unsigned,3>,12> materials{
         {{50,0x13,128},{50,0x1b,128},{50,0x1b,256},{51,0x24,256},{51,0x2c,256},

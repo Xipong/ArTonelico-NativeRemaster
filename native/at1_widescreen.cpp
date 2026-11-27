@@ -668,33 +668,34 @@ void Patch::observe_q38(const Cpu &c,Q38Step step) noexcept {
 
 bool Patch::native_sprite_visible(const Cpu &c, std::uint32_t continuation) noexcept {
     // The original 128f2c projector returns early on negative W or a coordinate
-    // outside the 16-bit GS range. Only its completed loop reaches r12=count;
-    // r7/r9 record intersection with the original vertical viewport, r10/r8
-    // with its horizontal viewport. Never rescue another rejection reason.
+    // outside the 16-bit GS range. Only its completed loop reaches r12=count.
+    // Native owns horizontal visibility for authenticated completed projections
+    // on either branch; other source decisions, including W/Y, remain intact.
+    const bool source_visible=c.r[2].d[0]==0;
     const unsigned count = continuation == 0x127e40 ? 2u :
         (continuation == 0x128144 || continuation == 0x1284f8 ? 4u : 0u);
     if (!enabled_ || !active_frame_ || frame_movies_ || !count ||
         c.pc != continuation || c.r[31].w[0] != continuation ||
-        c.r[2].sd[0] != -1 || c.r[6].d[0] != count || c.r[12].d[0] != count ||
+        (!source_visible && c.r[2].sd[0] != -1) ||
+        c.r[6].d[0] != count || c.r[12].d[0] != count ||
         c.r[7].d[0] != 1 || c.r[9].d[0] != 1 ||
-        c.r[8].d[0] > 1 || c.r[10].d[0] > 1 ||
-        (c.r[8].d[0] && c.r[10].d[0])) return false;
+        c.r[8].d[0] > 1 || c.r[10].d[0] > 1) return source_visible;
     constexpr unsigned context = 0xd01850, table = 0xd11e20;
     const auto sp = c.r[29].w[0], sprite = c.r[20].w[0];
     if (sp < 0x100000 || (sp & 15) || sp > kRamSize - 352 ||
         c.r[4].w[0] != sp + 128 || c.r[5].w[0] != sp + 64 ||
         c.r[30].w[0] != context || sprite < 0x100040 ||
         ((sprite - 64) & 15) || sprite - 64 > kRamSize - 432 ||
-        ld32(sp + 296) != 0x1b5294) return false;
+        ld32(sp + 296) != 0x1b5294) return source_visible;
     unsigned owners = 0;
     for (unsigned slot = 1; slot < 30; ++slot)
         owners += ld32(table + slot * 4) == sprite - 64;
     if (owners != 1 || std::memcmp(PS2_RAM + context + 208, &c.vu0.vf[20], 64))
-        return false;
+        return source_visible;
     for (unsigned column = 20; column != 24; ++column)
         for (unsigned lane = 0; lane != 4; ++lane)
             if ((c.vu0.vf[column].w[lane] & 0x7f800000u) == 0x7f800000u)
-                return false;
+                return source_visible;
     // Full source bodies, not a guessed global VU clip override. Build-time
     // SHA-256 binds the same original spans; this bounded live check refuses
     // drift after cold boot. No guest memory is modified by this predicate.
@@ -707,23 +708,20 @@ bool Patch::native_sprite_visible(const Cpu &c, std::uint32_t continuation) noex
         unsigned hash = 2166136261u;
         for (unsigned i = 0; i < span[1]; ++i)
             hash = (hash ^ PS2_RAM[span[0] + i]) * 16777619u;
-        if (hash != span[2]) return false;
+        if (hash != span[2]) return source_visible;
     }
-    bool reaches_left = false, reaches_right = false;
+    std::int32_t xmin=65535,xmax=0;
     for (unsigned i = 0; i < count; ++i) {
         const auto vertex = sp + 128 + i * 16;
         const auto x = ld32(vertex), y = ld32(vertex + 4);
         if (x > 65535 || y > 65535 || (ld32(vertex + 12) & 0x80000000u))
-            return false;
-        // GS has 1/16-pixel coordinates with origin X=1728. Exact native
-        // display X in 1/64 pixels: 3*(GS_X16 - 1728*16) + 80*64.
-        const auto x64 = std::int64_t{3} * x - 77824;
-        reaches_left |= x64 >= 0;
-        reaches_right |= x64 < 640 * 64;
+            return source_visible;
+        xmin=std::min(xmin,static_cast<std::int32_t>(x));
+        xmax=std::max(xmax,static_cast<std::int32_t>(x));
     }
-    if (!reaches_left || !reaches_right) return false;
-    ++frame_scene_;
-    return true;
+    const bool visible=at1_scene_visibility::horizontal(xmin,xmax,true);
+    if(visible && !source_visible)++frame_scene_;
+    return visible;
 }
 
 namespace {
