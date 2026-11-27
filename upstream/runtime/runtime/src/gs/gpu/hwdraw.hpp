@@ -207,7 +207,7 @@ struct SceneTexture {
 // A refused destination must not publish a seal or consume one-shot layers.
 using SceneTextureDestination = bool (*)(WGPUTextureView, void *);
 SceneTexture scene_seal_texture(SceneTextureDestination destination = nullptr, void *context = nullptr);
-void scene_reset();
+void scene_reset(bool source_replaced = false);
 
 void scene_position(std::uint32_t commands);
 // Hardware scene attachments at the current source position, not scanout.

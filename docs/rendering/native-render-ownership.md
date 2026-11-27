@@ -9,12 +9,12 @@
 | Этап | Владелец | Контракт |
 |---|---|---|
 | Списки моделей, сортировка, bounds и ранняя проекция | `native/at1_scene_lists.hpp` | Нативный обход до проекции, настоящие восемь углов bounds, исходные порядок, глубина и игровые побочные эффекты |
-| Описатели и геометрия полевых объектов | `native/at1_scene_lists.hpp` | Все 55 видов описателя, обход decor/backdrop/floor, построение quad в STQ и fixed UV |
+| Описатели и геометрия полевых объектов | `native/at1_scene_lists.hpp` | Все 55 видов описателя, обход decor/backdrop/floor, построение quad, полный floor clip/projector/packet author |
 | Общая широкая видимость и координаты | `native/at1_scene_visibility.hpp`, `native/at1_widescreen.*` | Единая горизонтальная апертура; сохраняются W/Y/Z, специфические ограничения источника и точная принадлежность геометрии |
 | Аутентифицированная установка владельцев | `tools/instrument_widescreen_units.py` | Полная замена тел исходных обходов вместе с продолжениями; проверка исходных хешей и композиции AOT |
 | Очередь графических данных | `runtime/src/gs/gpu/gpu.cpp` | Единый `record_scene_input`, исходный порядок материалов, transfer, CLUT, draw, UI и scanout |
 | Геометрия, материалы и исполнение draw | `runtime/src/gs/gpu/hwdraw.cpp`, `hwdraw.wgsl` | Обычная растеризация WGPU и нативная композиция на выбранных PC attachments |
-| Импорт текстур | `runtime/src/gs/gpu/native_texture_cache.hpp` | Декодирование исходной памяти и палитры в самостоятельные неизменяемые ресурсы до fragment pass |
+| Импорт текстур | `runtime/src/gs/gpu/native_texture_cache.hpp`, `native_texture_overlay.hpp` | Raw source bits, прямое наложение актуальных native color/R32Uint planes, TEXA/CLUT и неизменяемый ресурс до fragment pass |
 | Color/depth и обратная связь | `runtime/src/gs/gpu/hwdraw.cpp`, `native_memory_bridge.hpp` | Произвольные допустимые layouts, точный integer depth, ordered snapshots, импорт/экспорт на границах потребителей памяти |
 | Переносы и преобразования исходной памяти | `runtime/src/gs/gpu/source_memory.wgsl` | Upload, local copy, CLUT, resolve, display и операции нативного canvas; исходного raster entry point нет |
 
@@ -30,6 +30,8 @@
 | `0x14FE1C–0x1500B8` | `render_models` | Проходы type 5 и type 0, состояние камеры, изменения материала, flush и переход к сортируемым моделям |
 | `0x1500B8–0x1505E8` | `sort_models` | Проекция всего списка, запись visibility/depth, подготовка анимации, 4096 корзин и исходный порядок draw по типам |
 | `0x1505E8–0x150680` | `collect_models` | Сбор ссылок из массива 608-байтовых объектов и передача нативному менеджеру |
+| `0x157960–0x157D28` | `render_field_polygon` | Полный world transform, clip всех плоскостей, projection, material/CLUT callbacks, reservation и packet author для обычного и широкого пола |
+| `0x15884C–0x158B58` | `clip_field_plane` | Обход рёбер, исходные epsilon и intersection arithmetic, одновременная интерполяция позиции/ST, возобновление после каждого законченного ребра |
 | `0x159FB4–0x159FC4` | `init_field_record` | Инициализация вида полевого объекта и управляющих полей |
 | `0x159FC4–0x15AAA8` | `author_fields` | Полная таблица 55 описателей, размеры, смещения, отражения UV, масштаб, полосы и tiled expansion, ограничения выхода и терминаторы |
 | `0x15AAA8–0x15AAF8` | `field_list(decor)` | Последовательный обход 368-байтовых decor records с исходным callback |
@@ -44,6 +46,8 @@
 Состояние продолжения находится в исходных регистрах и guest frame. Allocation, transform, animation, resource lookup и per-object callbacks получают прежние аргументы и return PC. При yield нативный владелец возобновляется в том же месте, сохраняя ordinal, материал и уже выполненные побочные эффекты. Нативный код учитывает EE budget; ожидание callback не запускает обход повторно.
 
 Инструментатор заменяет каждую исходную entry/continuation label безусловным вызовом соответствующего C++ owner и `return`. Обычного отказа, который передавал бы управление прежнему телу обхода, нет. Архив удалённого текста в base64-комментариях служит только для точного обратного восстановления и проверки композиции; он не компилируется и не может исполняться. Хеши исходного retail AOT и проверки границ остаются обязательными.
+
+Пол также полностью принадлежит этим владельцам: `try_scene_side_clip`, `SceneClipStage`, копия CPU и ограниченный private replay удалены. Внутренние quad и 4:3 проходят тот же нативный clip/projector/writer, что широкий кадр. `scene_clip_aperture` выбирает исходные либо расширенные боковые плоскости; отсутствие широкого camera proof сохраняет исходные плоскости внутри того же C++ owner. Guest frames 928/176 байт удерживают состояние clip, материал и продолжения, а реальные EE cycles списываются по ходу исполнения. Yield не выбирает другой алгоритм и не повторяет уже выполненные рёбра или записи. Near plane, W/Y/Z, отдельные округления VU и EE и исходный порядок ST сохраняются.
 
 ## Видимость, геометрия и порядок
 
@@ -63,9 +67,9 @@ Point и line сохраняют дискретную семантику ист�
 
 Материальный путь сохраняет TFX/TCC, TEXA/AEM, fog, alpha/depth tests, порядок blend и запись каналов. DTHE/DIMX передаются в native setup: флаг DTHE занимает бит 16 (маска `65536`), DIMX — старшие 24 бита слов 8 и 9; младшие 8 бит остаются AREF и FIX. Это часть effective setup, а не отдельный постэффект всего кадра.
 
-Packed source memory заканчивается в `TextureDecoder`. Он импортирует прямые и индексированные форматы, палитры и mip levels в отдельный GPU resource. Fragment shader читает декодированные texels, а не восстанавливает GS addressing и CLUT при каждом fragment. Исходные mip descriptors, LOD, CLAMP, nearest/bilinear и replacement resources остаются свойствами конкретного материала.
+`TextureDecoder` сначала импортирует raw source bits, затем `native_texture_overlay.hpp` накладывает актуальные native color/R32Uint planes по принадлежащим им битам и ревизиям и только после этого применяет TEXA/CLUT. Это обслуживает также indexed, depth и format aliases без промежуточного экспорта native surfaces в packed memory. Fragment shader читает завершённый декодированный ресурс. Исходные mip descriptors, LOD, CLAMP, nearest/bilinear и replacement resources остаются свойствами конкретного материала.
 
-Ключ cache включает параметры текстуры, палитру, TEXA/AEM, режимы и границы CLAMP, mip descriptors и sample density. Изменение памяти, CLUT, buffers или поколения источника отзывает соответствующий cache. Region clamp/repeat может расширить декодируемую область за номинальный TEX0 extent; размеры mip levels и footprint экспорта учитывают эту область. Результат импорта неизменяем до завершения использующих его draw, поэтому последующее обновление source memory не меняет уже записанную команду.
+Ключ cache включает параметры текстуры, палитру, TEXA/AEM, режимы и границы CLAMP, mip descriptors, sample density и ревизии native planes. Изменение памяти, CLUT, buffers или поколения источника отзывает соответствующий cache. Region clamp/repeat может расширить декодируемую область за номинальный TEX0 extent; размеры mip levels и footprint native overlay учитывают эту область. Результат импорта неизменяем до завершения использующих его draw, поэтому последующее обновление source memory не меняет уже записанную команду.
 
 ## Color/depth, feedback и потребители памяти
 
@@ -75,7 +79,7 @@ Packed source memory заканчивается в `TextureDecoder`. Он имп
 
 Чтение изображения, которое было результатом более ранней draw, видит содержимое на определённой границе очереди. Самочтение и destination-dependent composition используют snapshot до соответствующего draw. Framebuffer source snapshots хранятся в самостоятельных native textures и создаются ordered texture copies. Прежние packed-memory snapshots и их compute dispatch удалены. Запись нового поколения не изменяет ранее записанные чтения.
 
-`native_memory_bridge` обслуживает DMA/local transfers, palette acquisition, texture import, CPU readback и scanout в исходном ABI. Перед таким потребителем он экспортирует требуемые dirty native surfaces; последующая запись source memory импортируется в затронутые native attachments и отзывает texture cache. Маски, CT24 high byte и соседние CT16 lanes сохраняются. Bridge не выполняет растеризацию, blend или depth test.
+`native_memory_bridge` обслуживает DMA/local transfers, palette acquisition, CPU readback/read_state и scanout в исходном ABI. Перед таким потребителем он экспортирует требуемые dirty native surfaces; последующая запись source memory импортируется в затронутые native attachments и отзывает texture cache. Texture decode читает native planes напрямую через overlay и не вызывает `export_dirty_surfaces`. Маски, CT24 high byte и соседние CT16 lanes сохраняются. Bridge не выполняет растеризацию, blend или depth test. Полная загрузка source state вызывает `scene_reset(true)`; обычный presentation reset сохраняет актуальное native содержимое.
 
 `source_memory.wgsl` содержит преобразования и переносы памяти, загрузку палитры, resolve/display и native canvas operations. `kSceneDraw` и `kNativeUi` обозначают позиции нативных операций в общей очереди; для них не создаются и не запускаются старые compute raster pipelines. Старые `kSnapshot` и `kDecode` удалены; текстурные ресурсы импортирует самостоятельный `TextureDecoder`. `hwdraw` инициализируется также для offscreen/headless исполнения. FMV и UI подчиняются этому же порядку записи и жизненному циклу ресурсов.
 
@@ -87,6 +91,6 @@ Packed source memory заканчивается в `TextureDecoder`. Он имп
 
 ## Выполненная проверка и предел результата
 
-В этом переходе использованы точный retail ELF, актуальный translator и production seed/indexed-jump-table параметры. Сгенерированные units `0013`, `0014`, `0016` прошли проверку source hashes и границ замены; обратная композиция восстанавливает исходные тела. Выполнена синтаксическая компиляция C++ owners, их runtime mirrors и затронутых AOT units, а также проверка WGSL модулей интегрированного renderer.
+В этом переходе использованы точный retail ELF, актуальный translator и production seed/indexed-jump-table параметры. Сгенерированные units `0013`, `0014`, `0015`, `0016` прошли проверку source hashes и границ замены; обратная композиция восстанавливает исходные тела. Выполнена синтаксическая компиляция C++ owners, их runtime mirrors и затронутых AOT units, а также проверка WGSL модулей интегрированного renderer.
 
 Тестовые наборы и игровой Windows PLAYER в этом ходе не запускались. Поэтому этот документ подтверждает реализованное владение и перечисленные проверки исходников, но не результат live gameplay, визуальную эквивалентность всей кампании или измеренное frame pacing. Для последующей игровой приёмки нужны совпадающие source frames и маршруты в обычном PLAYER: поле и оба края, бой и VFX, порядок прозрачных слоёв, HUD, переходы меню/поле, титул и ролики. Source frame, render frame, GPU completion и фактический present должны учитываться отдельно.

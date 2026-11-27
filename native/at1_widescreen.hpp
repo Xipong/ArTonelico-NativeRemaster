@@ -39,18 +39,6 @@ using at1_scene_visibility::x64;
 using at1_scene_visibility::side_apron;
 using at1_scene_visibility::vertical_apron_numerator;
 using at1_scene_visibility::vertical_apron_denominator;
-// Private clip replay is pure on its bounded stage/CPU copy. Keep its
-// work limit separate from the real scheduler budget. On adoption the full
-// original charge (including any debt) is restored to the live Cpu.
-inline constexpr std::int32_t clip_replay_cycle_limit = 16384;
-inline constexpr bool charged_clip_budget(std::int32_t actual, std::int32_t remaining,
-                                           std::int32_t &charged) noexcept {
-    if (remaining < 0 || remaining >= clip_replay_cycle_limit) return false;
-    const auto debt = std::int64_t(actual) - (clip_replay_cycle_limit - remaining);
-    if (debt < INT32_MIN) return false;
-    charged = static_cast<std::int32_t>(debt);
-    return true;
-}
 inline constexpr bool overlaps(std::int32_t left_x16, std::int32_t right_x16) noexcept {
     return at1_scene_visibility::horizontal_apron(left_x16,right_x16);
 }
@@ -95,31 +83,6 @@ struct FramePresentation {
     std::uint64_t ui_vertices{}, movie_draws{}, scene_observations{};
 };
 
-// Private memory for a bounded replay of the authenticated original clip loop.
-// The adopted result goes to the producer's ordinary position/ST workspace;
-// camera planes, constants and the GIF writer are never patched in guest RAM.
-class SceneClipStage {
-public:
-    static constexpr unsigned capacity = 10;
-    std::uint32_t ld32(std::uint32_t address) noexcept;
-    std::uint64_t ld64(std::uint32_t address) noexcept;
-    void ld128(std::uint32_t address, Reg128 &out) noexcept;
-    void st32(std::uint32_t address, std::uint32_t value) noexcept;
-    void st64(std::uint32_t address, std::uint64_t value) noexcept;
-    void st128(std::uint32_t address, const Reg128 &value) noexcept;
-    bool mark_culled() noexcept { culled_=true; return true; }
-
-private:
-    friend class Patch;
-    template<class T> void read(std::uint32_t address, T &value) noexcept;
-    template<class T> void write(std::uint32_t address, const T &value) noexcept;
-    std::array<std::uint8_t, 1024> workspace_; // [emit SP - 176, emit SP + 848)
-    std::array<Reg128, 8> planes_; // original origins, then normals
-    std::uint32_t base_, origin_;
-    bool valid_ = true;
-    bool culled_ = false;
-};
-
 class Patch {
 public:
     enum class Q38Step { Begin, Item, W, Gate, Exit, End };
@@ -132,7 +95,9 @@ public:
     bool bind_encounter_cold_boot(std::span<const std::uint8_t> elf, std::string &error);
     bool enabled() const noexcept { return enabled_; }
     bool native_ui_active() const noexcept { return compose_ui(); }
-    bool try_scene_side_clip(Cpu &, bool (*replay)(Cpu &, SceneClipStage &) noexcept) noexcept;
+    // Aperture choice only. The native cutter owns both ordinary and wide
+    // geometry, including its real-budget continuation; there is no replay.
+    std::uint32_t scene_clip_aperture(const Cpu &) noexcept;
     // Resolve both outcomes of the authenticated decorative-list aperture
     // before the unchanged GIF writer. Unavailable proof preserves stock.
     bool native_decor_quad_visible(const Cpu &) noexcept;

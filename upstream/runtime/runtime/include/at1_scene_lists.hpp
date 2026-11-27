@@ -7,6 +7,7 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <stdexcept>
 
 // Native owners of the retail scene collections. The guest frame is the
 // continuation record: a yielding game callback can unwind the host stack and
@@ -897,5 +898,295 @@ inline void field_list(Cpu &c,unsigned pc,unsigned depth,FieldList list) {
     }
     if(pc==list.finish) { c.budget-=5; detail::restore(c,32,0,saved); return; }
     bad_entry(c,pc);
+}
+namespace detail {
+inline void clip_delta(Cpu &c,unsigned a,unsigned b,unsigned out) {
+    ld128(a&~15u,c.vu0.vf[4]);ld128(b&~15u,c.vu0.vf[5]);
+    vu::sub4<1>(c.vu0,14,4,4,5);st128(out&~15u,c.vu0.vf[4]);
+}
+inline void clip_dot(Cpu &c,unsigned a,unsigned b,unsigned resume) {
+    set32(c.r[4],a);set32(c.r[5],b);set32(c.r[31],resume);
+    ld128(a&~15u,c.vu0.vf[4]);ld128(b&~15u,c.vu0.vf[5]);
+    vu::mul4<0>(c.vu0,14,5,4,5);
+    vu::addbc4<0>(c.vu0,8,5,5,c.vu0.vf[5].w[1]);
+    vu::addbc4<1>(c.vu0,8,5,5,c.vu0.vf[5].w[2]);
+    c.r[2]=c.vu0.vf[5];c.f[0]=c.r[2].w[0];c.budget-=9;c.pc=resume;
+}
+inline void clip_capacity(const Cpu &c) {
+    if(c.r[22].w[0]>=10) throw std::runtime_error("Native field polygon exceeds its source workspace");
+}
+inline void clip_intersection(Cpu &c) {
+    clip_capacity(c);
+    const auto sp=c.r[29].w[0],index=c.r[22].w[0];
+    // Keep the original two rounded VU operations and W lane: delta*t,
+    // then +previous. A host FMA changes the exact source intersection.
+    for(unsigned attribute=0;attribute<2;++attribute) {
+        const auto output=ld32(sp+64+4*attribute)+16*index;
+        ld128(sp+16*attribute,c.vu0.vf[4]);set32(c.r[8],c.f[1]);c.vu0.vf[5]=c.r[8];
+        vu::mulbc4<1>(c.vu0,14,4,4,c.vu0.vf[5].w[0]);st128(output&~15u,c.vu0.vf[4]);
+        ld128(output&~15u,c.vu0.vf[4]);ld128(c.r[16+attribute].w[0]&~15u,c.vu0.vf[5]);
+        vu::add4<1>(c.vu0,14,4,4,5);st128(output&~15u,c.vu0.vf[4]);
+    }
+    set32(c.r[22],index+1);c.budget-=26;
+}
+inline void clip_current(Cpu &c) {
+    clip_capacity(c);
+    const auto sp=c.r[29].w[0],out=c.r[22].w[0],in=c.r[20].w[0];
+    ld128((c.r[21].w[0]+16*in)&~15u,c.r[6]);st128((ld32(sp+64)+16*out)&~15u,c.r[6]);
+    ld128((c.r[23].w[0]+16*in)&~15u,c.r[6]);st128((ld32(sp+68)+16*out)&~15u,c.r[6]);
+    set32(c.r[22],out+1);c.budget-=12;
+}
+inline void clip_normal(Cpu &c,unsigned mode,unsigned plane,unsigned normal) {
+    Reg128 n;ld128(normal&~15u,n);
+    const auto xyz=[](const Reg128 &v) {
+        return std::array<double,3>{std::bit_cast<float>(v.w[0]),std::bit_cast<float>(v.w[1]),std::bit_cast<float>(v.w[2])};
+    };
+    std::array<double,3> result;
+    if((mode&1u) && plane<2) {
+        Reg128 opposite;ld128((plane ? normal-16 : normal+16)&~15u,opposite);
+        result=at1_widescreen::scene_cull::widened_normal(xyz(n),xyz(opposite));
+    } else if((mode&2u) && plane==3) {
+        Reg128 near;ld128((normal-16)&~15u,near);
+        result=at1_widescreen::scene_cull::widened_bottom_normal(xyz(n),xyz(near));
+    } else { set32(c.r[18],normal);return; }
+    for(unsigned i=0;i<3;++i)n.w[i]=std::bit_cast<std::uint32_t>(float(result[i]));
+    // This native frame owns its plane throughout preemption. Camera RAM
+    // and the original near origin/normal remain unchanged.
+    st128(c.r[29].w[0]+48,n);set32(c.r[18],c.r[29].w[0]+48);
+}
+inline unsigned field_texture(Cpu &c,unsigned slot) {
+    mmi::mult(c,0,slot,320);return 0xadeae0u+c.lo.w[0];
+}
+} // namespace detail
+
+// Source polygon/plane clipping, now an ordinary native edge algorithm for
+// every input. Positions and ST advance together; each completed edge is a
+// scheduler boundary. There is no bounded replay, copied Cpu or guest fallback.
+inline void clip_field_plane(Cpu &c,unsigned pc,unsigned /*depth*/) {
+    for(;;) switch(pc) {
+    case 0x15884c: {
+        const auto parent_sp=c.r[29].w[0],plane=c.r[16].w[0],normal=c.r[7].w[0];
+        const auto mode=c.r[31].w[0]==0x157a70 ? ld32(parent_sp+840) : 0u;
+        detail::save(c,176,80,detail::saved_model_regs);
+        const auto sp=c.r[29].w[0];st32(sp+160,c.f[20]);st32(sp+64,c.r[4].w[0]);st32(sp+68,c.r[5].w[0]);
+        c.r[19].d[0]=c.r[6].d[0];c.r[30].d[0]=c.r[8].d[0];
+        c.r[21].d[0]=c.r[9].d[0];c.r[23].d[0]=c.r[10].d[0];
+        set32(c.r[16],c.r[9].w[0]+16*c.r[8].w[0]-16);
+        set32(c.r[17],c.r[10].w[0]+16*c.r[8].w[0]-16);
+        c.r[20].d[0]=c.r[22].d[0]=0;
+        detail::clip_normal(c,mode,plane,normal);c.budget-=27;
+        if(c.r[30].sd[0]<=0) {pc=0x158b20;continue;}
+        if(c.r[30].w[0]>10) throw std::runtime_error("Native field polygon has invalid source vertex count");
+        c.budget-=1;pc=0x1588bc;continue;
+    }
+    case 0x1588bc: {
+        const auto sp=c.r[29].w[0],i=c.r[20].w[0];
+        detail::clip_delta(c,c.r[21].w[0]+16*i,c.r[16].w[0],sp);
+        detail::clip_delta(c,c.r[23].w[0]+16*i,c.r[17].w[0],sp+16);
+        c.budget-=15;detail::clip_dot(c,c.r[18].w[0],sp,0x1588f8);pc=0x1588f8;continue;
+    }
+    case 0x1588f8:
+        c.f[20]=c.f[0];c.f[0]=ld32(0xa77bc4);
+        fpu_compare(c,fp::key(c.f[20])<=fp::key(c.f[0]));c.budget-=7;
+        if(!(c.fcr31&kFpuCondition)) {pc=0x15894c;continue;}
+        c.f[0]=ld32(0xa77bc8);fpu_compare(c,fp::key(c.f[0])<=fp::key(c.f[20]));c.budget-=5;
+        if(!(c.fcr31&kFpuCondition)) {pc=0x158950;continue;}
+        detail::clip_delta(c,c.r[19].w[0],c.r[21].w[0]+16*c.r[20].w[0],c.r[29].w[0]+32);
+        set32(c.r[4],c.r[29].w[0]+32);c.budget-=9;pc=0x1589d8;continue;
+    case 0x15894c: c.budget-=1;pc=0x158950;continue;
+    case 0x158950:
+        c.budget-=2;detail::clip_dot(c,c.r[18].w[0],c.r[16].w[0],0x158958);pc=0x158958;continue;
+    case 0x158958: {
+        const auto n=c.r[18].w[0],origin=c.r[19].w[0];
+        c.f[1]=ld32(n)^fp::kSign;c.f[2]=ld32(origin);c.f[4]=ld32(n+4);c.f[3]=ld32(origin+4);
+        c.facc=fp::ee::mul(c.fcr31,c.f[1],c.f[2]);c.f[2]=ld32(n+8);c.f[1]=ld32(origin+8);
+        c.facc=fp::ee::msub(c.fcr31,c.facc,c.f[4],c.f[3]);
+        c.f[1]=fp::ee::msub(c.fcr31,c.facc,c.f[2],c.f[1]);
+        c.f[0]=fp::ee::add(c.fcr31,c.f[0],c.f[1])^fp::kSign;
+        c.f[1]=fp::ee::div(c.fcr31,c.f[0],c.f[20]);c.f[0]=0;
+        fpu_compare(c,fp::key(c.f[1])<=fp::key(c.f[0]));c.budget-=19;
+        if(c.fcr31&kFpuCondition) {pc=0x1589b8;continue;}
+        c.f[0]=ld32(0xa77bcc);fpu_compare(c,fp::key(c.f[0])<=fp::key(c.f[1]));c.budget-=5;c.f[0]=0;
+        pc=(c.fcr31&kFpuCondition) ? 0x1589b8 : 0x1589f8;continue;
+    }
+    case 0x1589b8:
+        detail::clip_delta(c,c.r[19].w[0],c.r[21].w[0]+16*c.r[20].w[0],c.r[29].w[0]+32);
+        set32(c.r[4],c.r[29].w[0]+32);c.budget-=8;pc=0x1589d8;continue;
+    case 0x1589d8:
+        c.budget-=2;detail::clip_dot(c,c.r[4].w[0],c.r[18].w[0],0x1589e0);pc=0x1589e0;continue;
+    case 0x1589e0:
+        c.f[1]=0;fpu_compare(c,fp::key(c.f[1])<=fp::key(c.f[0]));c.budget-=4;
+        if(!(c.fcr31&kFpuCondition)) {pc=0x158b08;continue;}
+        c.budget-=2;pc=0x158ad4;continue;
+    case 0x1589f8:
+        fpu_compare(c,fp::key(c.f[0])<fp::key(c.f[20]));c.budget-=3;
+        if(!(c.fcr31&kFpuCondition)) {pc=0x158a6c;continue;}
+        detail::clip_intersection(c);pc=0x158b04;continue;
+    case 0x158a6c: detail::clip_intersection(c);pc=0x158ad4;continue;
+    case 0x158ad4: detail::clip_current(c);pc=0x158b04;continue;
+    case 0x158b04: c.budget-=1;pc=0x158b08;continue;
+    case 0x158b08:
+        set32(c.r[16],c.r[21].w[0]+16*c.r[20].w[0]);set32(c.r[17],c.r[23].w[0]+16*c.r[20].w[0]);
+        set32(c.r[20],c.r[20].w[0]+1);set32(c.r[15],16*c.r[20].w[0]);c.budget-=6;
+        if(c.r[20].sd[0]<c.r[30].sd[0]) {
+            if(detail::pause(c,0x1588bc)) return;
+            pc=0x1588bc;continue;
+        }
+        pc=0x158b20;continue;
+    case 0x158b20:
+        c.r[2].d[0]=c.r[22].d[0];c.f[20]=ld32(c.r[29].w[0]+160);c.budget-=14;
+        detail::restore(c,176,80,detail::saved_model_regs);return;
+    default: bad_entry(c,pc);return;
+    }
+}
+
+// Complete floor world-transform -> polygon clip -> projection -> packet
+// author. Only genuine texture/CLUT/allocator services use guest dispatch.
+// All geometry loops retain their original guest continuation and real budget.
+inline void render_field_polygon(Cpu &c,unsigned pc,unsigned depth) {
+    for(;;) switch(pc) {
+    case 0x157960:
+        set32(c.r[29],c.r[29].w[0]-928);
+        for(unsigned i=0;i<7;++i)st64(c.r[29].w[0]+848+8*i,c.r[16+i].d[0]);
+        c.budget-=8;pc=0x157980;continue;
+    case 0x157980:
+        st64(c.r[29].w[0]+904,c.r[23].d[0]);st64(c.r[29].w[0]+912,c.r[30].d[0]);st64(c.r[29].w[0]+920,c.r[31].d[0]);
+        c.r[22].d[0]=c.r[5].d[0];st32(c.r[29].w[0]+832,c.r[6].w[0]);
+        c.r[30].d[0]=c.r[7].d[0];st32(c.r[29].w[0]+836,c.r[8].w[0]);
+        c.budget-=7;pc=0x15799c;continue;
+    case 0x15799c:
+        for(unsigned i=0;i<4;++i)st64(c.r[29].w[0]+8*i,ld64(0x992a00+8*i));
+        set32(c.r[21],ld32(c.r[4].w[0]));
+        c.r[13].sd[0]=static_cast<std::int8_t>(ld8(c.r[22].w[0]+336));c.r[16].d[0]=0;c.budget-=15;
+        if(c.r[13].sd[0]<=0) {pc=0x157a30;continue;}
+        if(c.r[13].w[0]>10) throw std::runtime_error("Native field source exceeds ten vertices");
+        set32(c.r[11],c.r[29].w[0]+32);set32(c.r[12],c.r[29].w[0]+352);
+        c.r[15].d[0]=0;c.budget-=3;pc=0x1579e4;continue;
+    case 0x1579e4: {
+        const auto i=c.r[16].w[0];detail::transform(c,c.r[22].w[0]+176+16*i,5);
+        st128(c.r[29].w[0]+32+16*i,c.vu0.vf[5]);
+        ld128((c.r[22].w[0]+16+16*i)&~15u,c.r[6]);st128(c.r[29].w[0]+352+16*i,c.r[6]);
+        set32(c.r[16],i+1);set32(c.r[15],16*c.r[16].w[0]);c.budget-=19;
+        if(c.r[16].sd[0]<c.r[13].sd[0]) {if(detail::pause(c,0x1579e4)) return;continue;}
+        pc=0x157a30;continue;
+    }
+    case 0x157a30:
+        set32(c.r[18],c.r[29].w[0]+32);set32(c.r[19],c.r[29].w[0]+192);
+        set32(c.r[17],c.r[29].w[0]+352);set32(c.r[23],c.r[29].w[0]+512);
+        c.r[20].sd[0]=static_cast<std::int8_t>(ld8(c.r[22].w[0]+336));c.r[16].d[0]=0;
+        st32(c.r[29].w[0]+840,at1_widescreen::session().scene_clip_aperture(c));
+        c.budget-=6;pc=0x157a48;continue;
+    case 0x157a48:
+        set32(c.r[6],ld32(c.r[29].w[0]+832)+16*c.r[16].w[0]);set32(c.r[7],c.r[30].w[0]+16*c.r[16].w[0]);
+        c.r[4].d[0]=c.r[19].d[0];c.r[5].d[0]=c.r[23].d[0];c.r[8].d[0]=c.r[20].d[0];
+        c.r[9].d[0]=c.r[18].d[0];c.r[10].d[0]=c.r[17].d[0];c.budget-=10;
+        set32(c.r[31],0x157a70);c.pc=0x15884c;clip_field_plane(c,0x15884c,depth);
+        if(c.pc!=0x157a70) return;
+        pc=0x157a70;continue;
+    case 0x157a70:
+        c.r[20].d[0]=c.r[2].d[0];c.budget-=3;
+        if(c.r[2].sd[0]<3) {pc=0x157cf8;continue;}
+        set32(c.r[16],c.r[16].w[0]+1);c.budget-=5;
+        if(c.r[16].sd[0]>=std::int32_t(ld32(c.r[29].w[0]+836))) {pc=0x157aa8;continue;}
+        std::swap(c.r[18].d[0],c.r[19].d[0]);std::swap(c.r[17].d[0],c.r[23].d[0]);c.budget-=6;
+        if(detail::pause(c,0x157a48)) return;
+        pc=0x157a48;continue;
+    case 0x157aa8:
+        c.r[16].d[0]=0;c.budget-=2;
+        if(c.r[2].sd[0]<=0) {pc=0x157afc;continue;}
+        set32(c.r[13],c.r[29].w[0]+672);c.r[15].d[0]=0;c.budget-=2;pc=0x157ab8;continue;
+    case 0x157ab8: {
+        const auto i=c.r[16].w[0];ld128((c.r[19].w[0]+16*i)&~15u,c.vu0.vf[4]);
+        vu::mulabc4<0>(c.vu0,15,20,c.vu0.vf[4].w[0]);vu::maddabc4<0>(c.vu0,15,21,c.vu0.vf[4].w[1]);
+        vu::maddabc4<0>(c.vu0,15,22,c.vu0.vf[4].w[2]);vu::maddbc4<0>(c.vu0,15,5,23,c.vu0.vf[4].w[3]);
+        vu::div(c.vu0,c.vu0.vf[0].w[3],c.vu0.vf[5].w[3]);vu::mulbc4<1>(c.vu0,14,5,5,c.vu0.q);
+        vu::ftoi4(c.vu0,15,6,5,4);vu::ftoi4(c.vu0,3,6,5,0);st128(c.r[29].w[0]+672+16*i,c.vu0.vf[6]);
+        set32(c.r[16],i+1);set32(c.r[15],16*c.r[16].w[0]);c.budget-=17;
+        if(c.r[16].sd[0]<c.r[20].sd[0]) {if(detail::pause(c,0x157ab8)) return;continue;}
+        pc=0x157afc;continue;
+    }
+    case 0x157afc: {
+        const auto slot=static_cast<std::int16_t>(ld16(c.r[22].w[0]+340));
+        const auto texture=detail::field_texture(c,slot);c.r[5].sd[0]=slot;c.budget-=10;
+        if(ld16(texture+16)<2) {pc=0x157b34;continue;}
+        c.r[5].sd[0]=static_cast<std::int8_t>(ld8(c.r[22].w[0]+337));c.r[4].d[0]=c.r[21].d[0];c.budget-=3;
+        if(!detail::invoke(c,0x10e194,0x157b30,depth)) return;
+        pc=0x157b30;continue;
+    }
+    case 0x157b30:
+        c.r[5].sd[0]=static_cast<std::int16_t>(ld16(c.r[22].w[0]+340));c.budget-=1;pc=0x157b34;continue;
+    case 0x157b34: {
+        const auto texture=detail::field_texture(c,c.r[5].w[0]);c.r[4].d[0]=c.r[21].d[0];c.budget-=8;
+        if(std::int32_t(ld32(texture))<0) {pc=0x157b68;continue;}
+        set32(c.r[4],ld16(texture));set32(c.r[5],ld16(texture+26));c.budget-=3;
+        if(!detail::invoke(c,0x10d954,0x157b60,depth)) return;
+        pc=0x157b60;continue;
+    }
+    case 0x157b60: c.r[4].d[0]=c.r[21].d[0];c.budget-=2;pc=0x157b74;continue;
+    case 0x157b68:
+        c.budget-=2;if(!detail::invoke(c,0x10cbd4,0x157b70,depth)) return;pc=0x157b70;continue;
+    case 0x157b70: c.r[4].d[0]=c.r[21].d[0];c.budget-=1;pc=0x157b74;continue;
+    case 0x157b74: {
+        c.r[5].sd[0]=static_cast<std::int16_t>(ld16(c.r[22].w[0]+340));
+        const auto texture=detail::field_texture(c,c.r[5].w[0]);set32(c.r[13],texture);
+        c.r[15].d[0]=c.r[20].d[0]|32768u;c.budget-=9;
+        if(!ld16(texture+16)) {pc=0x157bc0;continue;}
+        c.budget-=3;if(std::int32_t(ld32(texture+4))<0) {pc=0x157bb4;continue;}
+        c.budget-=4;if(ld16(texture+304)==ld16(texture+306)) {pc=0x157bc0;continue;}
+        pc=0x157bb4;continue;
+    }
+    case 0x157bb4:
+        c.budget-=2;if(!detail::invoke(c,0x10cd80,0x157bbc,depth)) return;pc=0x157bbc;continue;
+    case 0x157bbc: c.r[15].d[0]=c.r[20].d[0]|32768u;c.budget-=1;pc=0x157bc0;continue;
+    case 0x157bc0: {
+        st64(0x59b9a0,c.r[15].d[0]|(3ull<<60));set32(c.r[16],3*c.r[20].w[0]+3);
+        const auto used=ld32(c.r[21].w[0]+48)+c.r[16].w[0];st32(c.r[21].w[0]+48,used);c.budget-=14;
+        if(used<512) {c.r[15].sd[0]=static_cast<std::int8_t>(ld8(c.r[22].w[0]+338));pc=0x157c08;continue;}
+        c.r[4].d[0]=c.r[21].d[0];c.budget-=2;
+        if(!detail::invoke(c,0x10694c,0x157c00,depth)) return;
+        pc=0x157c00;continue;
+    }
+    case 0x157c00:
+        st32(c.r[21].w[0]+48,c.r[16].w[0]);c.r[15].sd[0]=static_cast<std::int8_t>(ld8(c.r[22].w[0]+338));
+        c.budget-=2;pc=0x157c08;continue;
+    case 0x157c08: {
+        const auto output=ld32(c.r[21].w[0]);Reg128 context;
+        ld128((c.r[29].w[0]+16*c.r[15].w[0])&~15u,context);st128(output&~15u,context);
+        st32(c.r[21].w[0],output+16);set32(c.r[13],output);
+        const auto slot=static_cast<std::int16_t>(ld16(c.r[22].w[0]+340));
+        detail::field_texture(c,slot);c.r[14].d[0]=c.lo.d[0];c.r[15].sd[0]=0xae0000;
+        c.budget-=12;pc=0x157c38;continue;
+    }
+    case 0x157c38: {
+        const auto texture=c.r[14].w[0]+c.r[15].w[0]-5408;
+        st64(c.r[13].w[0]+16,ld64(texture+32));
+        auto output=ld32(c.r[21].w[0]);st32(c.r[21].w[0],output+8);st64(output+8,0);
+        output=ld32(c.r[21].w[0]);st32(c.r[21].w[0],output+8);
+        Reg128 tag;ld128(0x59b9a0,tag);st128((output+8)&~15u,tag);
+        st32(c.r[21].w[0],ld32(c.r[21].w[0])+16);c.r[16].d[0]=0;c.budget-=19;
+        if(c.r[20].sd[0]<=0) {pc=0x157cf8;continue;}
+        set32(c.r[14],ld32(c.r[21].w[0]));c.budget-=1;pc=0x157c88;continue;
+    }
+    case 0x157c88: {
+        const auto i=c.r[16].w[0],projection=c.r[29].w[0]+672+16*i,output=c.r[14].w[0];
+        c.f[0]=fp::cvt_s_w(ld32(projection+12));ld128((c.r[23].w[0]+16*i)&~15u,c.vu0.vf[4]);
+        set32(c.r[8],c.f[0]);c.vu0.vf[5]=c.r[8];vu::div(c.vu0,c.vu0.vf[0].w[3],c.vu0.vf[5].w[0]);
+        vu::mulbc4<1>(c.vu0,14,4,4,c.vu0.q);st128(output&~15u,c.vu0.vf[4]);
+        st32(c.r[21].w[0],output+16);ld128(c.r[22].w[0]&~15u,c.r[15]);st128((output+16)&~15u,c.r[15]);
+        st32(c.r[21].w[0],output+32);ld128(projection&~15u,c.r[15]);st128((output+32)&~15u,c.r[15]);
+        st32(c.r[21].w[0],output+48);set32(c.r[16],i+1);c.budget-=28;
+        if(c.r[16].sd[0]<c.r[20].sd[0]) {
+            set32(c.r[14],ld32(c.r[21].w[0]));if(detail::pause(c,0x157c88)) return;continue;
+        }
+        pc=0x157cf8;continue;
+    }
+    case 0x157cf8:
+        c.r[16].d[0]=ld64(c.r[29].w[0]+848);c.r[17].d[0]=ld64(c.r[29].w[0]+856);
+        c.budget-=2;pc=0x157d00;continue;
+    case 0x157d00:
+        for(unsigned i=2;i<detail::saved_model_regs.size();++i)c.r[detail::saved_model_regs[i]].d[0]=ld64(c.r[29].w[0]+848+8*i);
+        c.budget-=10;set32(c.r[29],c.r[29].w[0]+928);c.pc=c.r[31].w[0];return;
+    default: bad_entry(c,pc);return;
+    }
 }
 } // namespace ps2::at1_scene_lists

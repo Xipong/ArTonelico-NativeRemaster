@@ -6469,7 +6469,7 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
     if (clut.size() >= kClutEntries) wgpuQueueWriteBuffer(g_queue, g_clut, static_cast<std::uint64_t>(g_clut_slot) * kClutEntries * 4, clut.data(), kClutEntries * 4);
     hw::source_memory_written();
     fmv_written({0,kMemorySize});
-    if (g_pc_scene) hw::scene_reset();
+    if (g_pc_scene) hw::scene_reset(true);
     wait_idle();
 }
 

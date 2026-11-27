@@ -1014,4 +1014,3 @@ struct DepthOut {
 
 @fragment
 fn fs_depth(in: VOut) -> DepthOut { return DepthOut(color(in), source_depth(in), sample_depth(in)); }
-

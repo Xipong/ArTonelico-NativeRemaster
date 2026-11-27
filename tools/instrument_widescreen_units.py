@@ -159,7 +159,9 @@ SCENE_LIST_SPANS = {
     'unit_0014.cpp': ((0x150000,0x1500b8,'render_models'),
                       (0x1500b8,0x1505e8,'sort_models'),
                       (0x1505e8,0x150680,'collect_models')),
-    'unit_0016.cpp': ((0x159fb4,0x159fc4,'init_field_record'),
+    'unit_0015.cpp': ((0x157960,0x157d28,'render_field_polygon'),),
+    'unit_0016.cpp': ((0x15884c,0x158b58,'clip_field_plane'),
+                      (0x159fb4,0x159fc4,'init_field_record'),
                       (0x159fc4,0x15aaa8,'author_fields'),
                       (0x15aaa8,0x15aaf8,'field_list,decor'),
                       (0x15b640,0x15b690,'field_list,backdrop'),
@@ -414,127 +416,40 @@ def decor_quad_transform(files, emit=None):
                      'original_packet_writer': '001573F0'}}
 
 
-# The bounded clip may consume the last EE cycles. Its authentic original
-# projection label is a valid machine continuation; register that label in
-# the pinned AOT dispatch table if the stock generator did not need an entry.
-# This runs only after the complete predecessor unit SHA was checked.
-SCENE_CLIP_PROJECTION_PC = 0x157AA8
-SCENE_CLIP_BUDGET_YIELD = (
-    '        if (c.budget < 0 && preempt(c)) { c.pc = 0x00157AA8u | kUnwind; return; }\n'
-)
-
-
-def scene_clip_projection_entry(source, register=False):
-    """Return (source, entry ID); preserve every original slot and case."""
-    label = f'L_{SCENE_CLIP_PROJECTION_PC:08X}'
-    table = re.search(r'const std::uint16_t entries_0015\[4096\] = \{(.*?)\n\};', source, re.S)
-    cases = re.findall(r'^    case (\d+)u: goto (L_[0-9A-F]+);$', source, re.M)
-    values = list(re.finditer(r'\d+', table.group(1))) if table else []
-    ids = [int(m.group()) for m in values]
-    case_ids = [int(i) for i, _ in cases]
-    # A whole pinned unit supplies the generated table/switch and unique
-    # original projection label. Require a one-to-one table/case mapping.
-    base = 0x100000 + 0x15 * 0x4000
-    slot = (SCENE_CLIP_PROJECTION_PC - base) // 4
-    if (source.count(label + ':\n') != 1 or len(ids) != 4096 or
-            len(case_ids) != len(set(case_ids)) or
-            sorted(i for i in ids if i) != sorted(case_ids) or
-            any(not base <= int(target[2:],16) < base+0x4000 or (int(target[2:],16)-base)%4 or
-                ids[(int(target[2:],16)-base)//4] != int(i) for i, target in cases)):
-        raise ValueError('scene clip projection dispatch drift')
-    entry = ids[slot]
-    target_cases = [int(i) for i, target in cases if target == label]
-    if entry:
-        if target_cases != [entry]:
-            raise ValueError('scene clip projection entry mismatch')
-        return source, entry
-    if target_cases or not register:
-        raise ValueError('scene clip projection entry absent')
-    entry = max(ids) + 1
-    if entry > 65535:
-        raise ValueError('scene clip projection entry overflow')
-    start, end = (table.start(1)+values[slot].start(), table.start(1)+values[slot].end())
-    source = source[:start]+str(entry)+source[end:]
-    anchor = '    default: bad_entry(c, 0x00154000u); return;\n'
-    if source.count(anchor) != 1:
-        raise ValueError('scene clip projection switch drift')
-    source = source.replace(anchor, f'    case {entry}u: goto {label};\n'+anchor, 1)
-    return scene_clip_projection_entry(source)
-
-
 def scene_clip_transform(files):
-    """Compose the authenticated pre-clip owner and decor visibility seam."""
+    """Replace the complete native floor geometry owner and plane cutter.
+
+    Both ordinary and wide inputs use these owners. Source proofs select a
+    camera aperture, never executable legacy geometry. Pure dot arithmetic is
+    native inside clip_field_plane; genuine resource callbacks retain their ABI.
+    """
     for unit, digest in SCENE_CLIP_UNITS.items():
         if unit not in files or sha(files[unit]) != digest:
-            raise ValueError('pinned scene side clip unit drift: ' + unit)
-    emit, clip, dot = (files[n].decode() for n in (SCENE_CLIP_OWNER, 'unit_0016.cpp', 'unit_0090.cpp'))
+            raise ValueError('pinned native field polygon unit drift: ' + unit)
+    decorated, hooks = decor_quad_transform(files)
+    source = scene_list_stage(decorated.decode(), SCENE_CLIP_OWNER)
+    for lo, hi, method in SCENE_LIST_SPANS[SCENE_CLIP_OWNER]:
+        hooks[f'{lo:08X}'] = {'unit': SCENE_CLIP_OWNER, 'kind': 'native field geometry ' + method,
+                              'end': f'{hi:08X}', 'units': SCENE_CLIP_UNITS,
+                              'legacy_body_executable': False, 'ordinary_and_wide': True}
+    return (INCLUDE + source).encode(), hooks
 
-    def label(pc):
-        return f'L_{pc:08X}:\n'
 
-    def body(unit, lo, hi):
-        a, b = unit.index(label(lo)), unit.index(label(hi))
-        return unit[a:b]
-
-    def replay(source, name, callee=None, calls=0):
-        source = re.sub(r'\b([ls][dt](?:32|64|128))\(', r'stage.\1(', source)
-        source = re.sub(r'if \(c\.budget < 0 && preempt\(c\)\) \{ c\.pc = [^;]+; return; \}',
-                        'if (c.budget < 0) return false;', source)
-        if callee:
-            source, found = re.subn(
-                r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = \w+; return; \}',
-                f'if (!{callee}(c, stage)) return false;', source)
-            if found != calls:
-                raise ValueError('scene clip replay call roster drift')
-        source = source.replace('[[unlikely]] return;', '[[unlikely]] return false;')
-        source = source.replace('c.pc = t; return;', 'c.pc = t; return true;')
-        if any(item in source for item in ('depth', 'preempt', 'return;', 'unit_')):
-            raise ValueError('scene clip replay escapes bounded original statements')
-        # Only internal gotos survive. Record the original early-out as a
-        # distinct replay outcome, never as permission to emit a polygon.
-        labels = set(re.findall(r'^(L_[0-9A-F]+):', source, re.M))
-        if set(re.findall(r'goto (L_[0-9A-F]+);', source)) - labels:
-            raise ValueError('scene clip replay escaped original body')
-        return ('[[maybe_unused]] static bool ' + name +
-                '(Cpu &c, ps2::at1_widescreen::SceneClipStage &stage) noexcept {\n' + source + '}\n')
-
-    lo, hi = 0x157a30, 0x157aa8
-    loop = (body(emit, lo, hi).replace('goto L_00157CF8;', 'return stage.mark_culled();')
-            .replace('goto L_00157AA8;', 'return true;'))
-    clip_body = body(clip, 0x15884c, 0x158b58)
-    # One gate before each physical append path, including the second store
-    # in the inside+intersection case. Index 10 would hit the next array.
-    for at in (0x1589f8, 0x158a6c, 0x158ad4):
-        anchor = label(at)
-        if clip_body.count(anchor) != 1:
-            raise ValueError('scene clip append site drift')
-        clip_body = clip_body.replace(anchor, anchor +
-            '    if (c.r[22].w[0] >= ps2::at1_widescreen::SceneClipStage::capacity) return false;\n', 1)
-    helpers = ('// Bounded scene replay, derived from the original 157A30/15884C/341CD8.\n'
-               + replay(body(dot, 0x341cd8, 0x341d00), 'at1_scene_dot')
-               + replay(clip_body, 'at1_scene_clip_plane', 'at1_scene_dot', 3)
-               + replay(loop + '    return true;\n', 'at1_scene_clip_loop', 'at1_scene_clip_plane', 1))
-    # Keep the loop's normal direct-entry/resume and the entire original
-    # fallback byte-for-byte. Only the accepted branch goes to projection.
-    anchor = label(lo)
-    hook = ('    if (depth <= kMaxDepth - 2u && ' + SESSION +
-            '.try_scene_side_clip(c, at1_scene_clip_loop)) {\n' + SCENE_CLIP_BUDGET_YIELD +
-            '        goto L_00157AA8;\n    }\n')
-    at = 'void unit_0015(Cpu &c, std::uint32_t entry, std::uint32_t depth) {\n'
-    if emit.count(at) != 1 or emit.count(anchor) != 1:
-        raise ValueError('scene clip producer seam drift')
-    emit, projection_entry = scene_clip_projection_entry(emit, register=True)
-    result = INCLUDE + emit.replace(anchor, anchor + hook, 1).replace(at, helpers + '\n' + at, 1)
-    finish = label(hi)
-    if result.count(finish) != 1:
-        raise ValueError('scene clip projection seam drift')
-    # A successful bounded clip owns the final operands before preempt.
-    # The original projection label is a continuation, not a second owner.
-    decor_emitted, decor_hooks = decor_quad_transform(files, result.encode())
-    return decor_emitted, {'00157A30': {'unit': SCENE_CLIP_OWNER, 'kind': 'single bounded native-aperture clip',
-                                        'units': SCENE_CLIP_UNITS, 'resume_on_accept': '00157AA8',
-                                        'budget_resume_entry': projection_entry},
-                           **decor_hooks}
+def scene_clip_original(source):
+    """Authenticate exact inverse composition, including the decor seams."""
+    if not source.startswith(INCLUDE):
+        raise ValueError('native field polygon owner prefix drift')
+    source = scene_list_stage(source[len(INCLUDE):], SCENE_CLIP_OWNER, inverse=True)
+    branch = DECOR_QUAD_BRANCH.replace('c.r[2].d[0] != 0ull;', DECOR_QUAD_ADMISSION + ';')
+    store = BACKDROP_TAG_STORE.replace(
+        'st128((c.r[14].w[0] + 8u) & ~15u, c.r[15]);',
+        f'st128((c.r[14].w[0] + 8u) & ~15u, {BACKDROP_TAG_SOURCE});')
+    if source.count(branch) != 1 or source.count(store) != 1:
+        raise ValueError('native field polygon decor inverse drift')
+    source = source.replace(branch, DECOR_QUAD_BRANCH, 1).replace(store, BACKDROP_TAG_STORE, 1)
+    if sha(source.encode()) != SCENE_CLIP_UNITS[SCENE_CLIP_OWNER]:
+        raise ValueError('native field polygon inverse complete source drift')
+    return source
 
 
 def visibility_transform(source, owner, inverse=False):

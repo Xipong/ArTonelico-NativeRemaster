@@ -880,6 +880,7 @@ struct LOp {
     std::uint32_t rect[4] = {};
     bool clear = false;
     bool src_frozen = false;
+    bool destination_snapshot = false;
     bool storage_depth = false, strip_mirror = false, native_effect_only = false, texture_seal = false;
     // Nonzero pitch certifies a full CT16 texture disjoint from this op's
     // associated canonical raster writes. Zero after any prior relocation.
@@ -2146,9 +2147,9 @@ static void scene_reset_work() {
     SC.selection = nullptr;
 }
 
-void scene_reset() {
+void scene_reset(bool source_replaced) {
     authored_scene::invalidate_layout();
-    live::native_memory_bridge.forget_sources();
+    if(source_replaced) live::native_memory_bridge.forget_sources();
 #ifdef AT1_NATIVE_MODEL_SHADOW
     live::LV.sealed_authors={};
     if (live::SC.gen) live::SC.gen->authors.barrier();
@@ -2490,6 +2491,7 @@ static bool append_fringe(const FringeCandidate &c, Look look) {
         std::copy_n(destination,4,copy.rect);
     }
     auto &draw=push_op(LOp::Draw,SC.gen.get());
+    draw.destination_snapshot=look.native_compose;
     draw.run_first=run_index;
     draw.run_count=1;
     return true;
@@ -2825,7 +2827,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     };
     const auto full_clear=[&](const std::uint32_t *r,const std::uint32_t *s,const Look &l) {
         const auto color_mask=b.fpsm==1 ? 7u : 15u;
-        return (r[1]&3u)==1 && (!(s[0]&(2u|4u|8u|64u)) || title_direct(r,s)) && l.ztest==0 &&
+        return !l.native_compose && (r[1]&3u)==1 && (!(s[0]&(2u|4u|8u|64u)) || title_direct(r,s)) && l.ztest==0 &&
             !(s[7]&(2u<<28)) && l.mask==color_mask && !(s[10]&65535u) && !(s[11]&65535u) &&
             (s[10]>>16)>=SC.logical_w-1 && (s[11]>>16)>=SC.logical_h-1 &&
             f(r[4])<=0 && f(r[5])<=0 && f(r[4])+f(r[6])>=SC.logical_w && f(r[5])+f(r[7])>=SC.logical_h;
@@ -2852,7 +2854,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     const auto emit = [&](bool snapshot, Gen *bank = nullptr) {
         if (pending == LV.runs.size()) return;
         LOp &o = push_op(LOp::Draw, SC.gen.get());
-        o.strip_mirror = b.surface_strips && !snapshot;
+        o.destination_snapshot=std::any_of(LV.runs.begin()+pending,LV.runs.end(),
+            [](const Run &run){return run.look.native_compose;});
+        o.strip_mirror = b.surface_strips && !snapshot && !o.destination_snapshot;
         if (o.strip_mirror && !opened) o.strip_source = strip_source;
         o.clear = opened;
         o.src = snapshot ? SC.gen.get() : bank;
@@ -2862,7 +2866,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             o.native_effect_frame = b.frame;
             // Merely binding a native view does not prove all of this op's
             // runs use it. Another run can still sample VRAM or a CLUT slot.
-            o.native_effect_only = !opened && !o.strip_mirror &&
+            o.native_effect_only = !opened && !o.strip_mirror && !o.destination_snapshot &&
                 std::all_of(LV.runs.begin()+pending, LV.runs.end(),
                     [](const Run &r) { return r.native_effect; });
         }
@@ -2941,7 +2945,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                     retained->color_pages != scene_pages(s[12],s[13],s[14],view)) continue;
                 const scene_bank_copy::Source owned{retained->fbp, retained->fbw, retained->fpsm, chart, true,
                     !(retained->color_pages & material_writes).any()};
-                if (!scene_bank_copy::plan(r,s,chart,owned,color_initialized,mipmapped,!rgba8.empty(),LV.ctx.scale,hw::kSceneRenderedTexture).admit) continue;
+                if (!scene_bank_copy::plan(r,s,chart,owned,color_initialized,mipmapped,!rgba8.empty(),LV.ctx.scale,hw::kSceneRenderedTexture,l.native_compose).admit) continue;
                 if (!best || retained->boundary > best->boundary) best = retained;
             }
             // This exact source is read at LV.at, before any later reuse of
@@ -3014,7 +3018,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             (feedback || bank_copy || !(s[0]&(2u|4u)) || title_direct(r,s));
         const bool overwrite = full_clear(r, s, l);
         if (overwrite) { scene_portrait_discard(PortraitDiscard::Current); scene_party.discard_unsealed_picture(); }
-        auto dx = portrait && SC.widescreen && SC.logical_w==640 && !feedback && !disjoint_effect && !full_surface &&
+        auto dx = !l.native_compose && portrait && SC.widescreen && SC.logical_w==640 && !feedback && !disjoint_effect && !full_surface &&
             scene_full_x_scissor(s[10]) && (r[1]&255u)==1 ? at1::hud_packets::portrait_dx(portrait->source.family) : 0;
         PortraitPiece shifted;
         bool fringe_added=false;
@@ -3024,9 +3028,11 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             fringe_added=append_fringe(fringe->candidate,fringe_look);
             pending=LV.runs.size();
         }
+        std::size_t destination_copy=std::size_t(-1);
         if (snapshot) {
             std::uint32_t destination[4];
-            if (!scene_primitive_destination(r,full_surface,sc,destination)) { SC.feedback_apron = {}; continue; }
+            if(l.native_compose) std::copy_n(sc,4,destination);
+            else if (!scene_primitive_destination(r,full_surface,sc,destination)) { SC.feedback_apron = {}; continue; }
             if (dx) {
                 std::uint32_t moved[4];
                 if (f(r[6]) <= 0 || f(r[7]) <= 0 || !scene_sprite_destination(r,false,sc,moved,dx)) dx = 0;
@@ -3051,6 +3057,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             }
             shifted.copy = LV.ops.size();
             LOp &copy = push_op(LOp::Copy, SC.gen.get());
+            if(l.native_compose) destination_copy=LV.ops.size()-1;
             // Texture feedback has an independent source snapshot. Copy only
             // this primitive's native destination and exact Z for composition.
             std::memcpy(copy.rect,destination,sizeof destination);
@@ -3154,6 +3161,26 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         }
         if ((feedback || bank_copy) && primitive_kind==1) scene_feedback_target_edges(vertex_begin,r,full_surface);
         if ((r[1]&255u)>=2) scene_discrete_target_edges(vertex_begin,SC.width,SC.height,SC.logical_w,SC.logical_h);
+        if(destination_copy!=std::size_t(-1)) {
+            // Snapshot the final native coverage after every projection and
+            // cell adjustment. Source feedback owns its separate full image.
+            std::uint32_t rect[4];
+            bool bounded=true;
+            for(unsigned axis=0;axis<2;++axis) {
+                double lo=1e30,hi=-1e30;
+                const auto scale=axis ? double(SC.height)/SC.logical_h : double(SC.width)/SC.logical_w;
+                for(auto v=vertex_begin;v<LV.vertices.size();++v) {
+                    const auto p=(axis ? LV.vertices[v].y : LV.vertices[v].x)*scale;
+                    if(!std::isfinite(p)) {bounded=false;break;}
+                    lo=std::min(lo,p);hi=std::max(hi,p);
+                }
+                lo=std::max(double(sc[axis]),std::floor(lo)-1.0);
+                hi=std::min(double(sc[axis])+sc[axis+2],std::ceil(hi)+1.0);
+                if(!bounded || hi<=lo) {bounded=false;break;}
+                rect[axis]=std::uint32_t(lo);rect[axis+2]=std::uint32_t(hi-lo);
+            }
+            if(bounded) std::copy_n(rect,4,LV.ops[destination_copy].rect);
+        }
         Run &run = LV.runs.back();
         const auto count = triangle ? 3u : 6u;
         const bool split = split_draws(run.look);
@@ -3224,7 +3251,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                 portraits.admit(shifted);
             }
         }
-        if (part && !portrait && !fringe_added && !feedback && !bank_copy && !disjoint_effect && !full_surface &&
+        if (part && !l.native_compose && !portrait && !fringe_added && !feedback && !bank_copy && !disjoint_effect && !full_surface &&
             (r[1]&255u)==1 && !b.wide_only && !b.surface_strips && !l.zwrite &&
             scene_full_x_scissor(s[10]) && LV.vertices.size()-vertex_begin==6) {
             const auto fixed = [](float a) -> std::optional<int> {
@@ -3248,7 +3275,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             namespace apron = scene_feedback_apron;
             auto &pair = SC.feedback_apron;
             const apron::Target target{b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm};
-            if (bank_copy && !pair.generation && full_surface && !fringe_added && rgba8.empty() &&
+            if (bank_copy && !snapshot && !pair.generation && full_surface && !fringe_added && rgba8.empty() &&
                 apron::copy(s,r,target,SC.logical_w,SC.logical_h)) {
                 pair.generation = SC.gen->id;
                 pair.target = target;
@@ -3262,7 +3289,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                 const bool ordered = LV.ops.size() == pair.next_op ||
                     (pair.matched == 1 && LV.ops.size() == pair.next_op+1 &&
                      LV.ops.back().kind == LOp::Draw && LV.ops.back().g == SC.gen.get() &&
-                     !LV.ops.back().clear && !LV.ops.back().src);
+                     !LV.ops.back().clear && !LV.ops.back().src && !LV.ops.back().destination_snapshot);
                 Rect texture;
                 texture.add(0,0,511,255);
                 if (pair.generation != SC.gen->id || target != pair.target || pair.next_vertex != vertex_begin ||
@@ -3594,7 +3621,7 @@ bool scene_replace_rgb24_pair(SceneColorTarget target,std::span<const SceneRGB24
         const auto &kick=kicks[i];
         const auto &op=first[i];
         if (op.after!=kick.command || op.kind!=LOp::Draw || op.g!=SC.gen.get() || op.src || op.clear ||
-            op.strip_mirror || op.storage_depth || op.native_effect.view || op.run_count!=1) return false;
+            op.strip_mirror || op.storage_depth || op.destination_snapshot || op.native_effect.view || op.run_count!=1) return false;
         const auto &run=LV.runs[op.run_first];
         const auto expected=classify(kick.setup,true);
         if (!expected.ok || run.vertices!=6 || run.shapes!=1 || run.native_effect || !(run.look==expected) ||
@@ -3707,7 +3734,7 @@ static void scene_commit_party_group(live::PartyRecording &g,bool prepare) {
             e.width=std::uint32_t(std::ceil(right))-e.x;
             if (e.width>wgpuTextureGetWidth(op.canvas_scratch)) return;
         } else {
-            if (!owns(op,LOp::Draw) || (op.src && op.src!=op.g) ||
+            if (!owns(op,LOp::Draw) || op.destination_snapshot || (op.src && op.src!=op.g) ||
                 member.run<op.run_first || member.run-op.run_first>=op.run_count || member.run>=LV.runs.size() ||
                 member.vertex<last_vertex || member.vertex+6>LV.vertices.size()) return;
             const auto &run=LV.runs[member.run];

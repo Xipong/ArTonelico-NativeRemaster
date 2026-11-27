@@ -157,36 +157,6 @@ void Patch::observe_projection_2d(const Cpu &) noexcept {
     if (active_frame_) ++frame_scene_;
 }
 
-template<class T> void SceneClipStage::read(std::uint32_t at, T &out) noexcept {
-    if (at - base_ <= workspace_.size() - sizeof(T)) {
-        std::memcpy(&out, workspace_.data() + (at - base_), sizeof(T));
-    } else if (at - origin_ <= sizeof(planes_) - sizeof(T)) {
-        std::memcpy(&out, reinterpret_cast<const std::uint8_t *>(planes_.data()) + (at - origin_), sizeof(T));
-    } else {
-        if constexpr (sizeof(T) == 4) {
-            // Parallel-edge tolerance and endpoint clamp from the source clip.
-            if (at == 0xa77bc4 || at == 0xa77bc8 || at == 0xa77bcc) {
-                out = ps2::ld32(at);
-                return;
-            }
-        }
-        valid_ = false;
-        out = {};
-    }
-}
-
-template<class T> void SceneClipStage::write(std::uint32_t at, const T &value) noexcept {
-    if (at - base_ <= workspace_.size() - sizeof(T))
-        std::memcpy(workspace_.data() + (at - base_), &value, sizeof(T));
-    else valid_ = false;
-}
-
-std::uint32_t SceneClipStage::ld32(std::uint32_t at) noexcept { std::uint32_t v; read(at, v); return v; }
-std::uint64_t SceneClipStage::ld64(std::uint32_t at) noexcept { std::uint64_t v; read(at, v); return v; }
-void SceneClipStage::ld128(std::uint32_t at, Reg128 &out) noexcept { read(at, out); }
-void SceneClipStage::st32(std::uint32_t at, std::uint32_t v) noexcept { write(at, v); }
-void SceneClipStage::st64(std::uint32_t at, std::uint64_t v) noexcept { write(at, v); }
-void SceneClipStage::st128(std::uint32_t at, const Reg128 &v) noexcept { write(at, v); }
 
 namespace {
 float clip_float(const Reg128 &r, unsigned k) noexcept { return std::bit_cast<float>(r.w[k]); }
@@ -249,103 +219,39 @@ bool scene_writer_context(const Cpu &c) noexcept {
 }
 } // namespace
 
-bool Patch::try_scene_side_clip(Cpu &c, bool (*replay)(Cpu &, SceneClipStage &) noexcept) noexcept {
-    if (!compose_ui() || g_watch_on || c.r[31].d[0] != 0x15b7d4u) return false;
-    const unsigned sp = c.r[29].w[0], camera = c.r[4].w[0], poly = c.r[22].w[0];
-    if (sp < 0x100000u+176u || sp > kRamSize-928u || (sp & 15u) ||
-        camera < 0x100000u || camera > kRamSize-1156u || (camera & 15u) ||
-        poly < 0x100000u || poly > kRamSize-352u || (poly & 15u) ||
-        ld32(sp+832) != camera+1024 || c.r[30].d[0] != camera+1088 ||
-        ld32(sp+836) != 4 || ld8(poly+336) != 4) return false;
-    if (!scene_writer_context(c)) return false;
-
-    SceneClipStage stage;
-    stage.base_ = sp - 176;
-    stage.origin_ = camera + 1024;
-    if ((stage.origin_ < sp+848 && stage.origin_+128 > stage.base_) ||
-        std::memcmp(PS2_RAM+stage.origin_, PS2_RAM+stage.origin_+16, 16)) return false;
-    std::memcpy(stage.planes_.data(), PS2_RAM+stage.origin_, sizeof(stage.planes_));
-    const auto left = stage.planes_[4], right = stage.planes_[5];
-    const auto depth = stage.planes_[6], bottom = stage.planes_[7];
-    const auto xyz = [](const Reg128 &v) {
-        return std::array<double, 3>{clip_float(v,0), clip_float(v,1), clip_float(v,2)};
-    };
-    const auto dot = [](const Reg128 &a, const Reg128 &b) {
-        return double(clip_float(a,0))*clip_float(b,0) + double(clip_float(a,1))*clip_float(b,1) +
+std::uint32_t Patch::scene_clip_aperture(const Cpu &c) noexcept {
+    // A failed wide-camera proof selects the original planes in the same
+    // native owner. It never selects another clipper, renderer or callback.
+    if (!compose_ui() || g_watch_on || c.r[31].d[0] != 0x15b7d4u) return 0;
+    const unsigned sp=c.r[29].w[0],camera=c.r[4].w[0],poly=c.r[22].w[0];
+    if(sp<0x100000u || sp>kRamSize-928u || (sp&15u) ||
+       camera<0x100000u || camera>kRamSize-1156u || (camera&15u) ||
+       poly<0x100000u || poly>kRamSize-352u || (poly&15u) ||
+       ld32(sp+832)!=camera+1024 || c.r[30].d[0]!=camera+1088 ||
+       ld32(sp+836)!=4 || ld8(poly+336)!=4 || !scene_writer_context(c)) return 0;
+    std::array<Reg128,8> planes;
+    std::memcpy(planes.data(),PS2_RAM+camera+1024,sizeof(planes));
+    if(std::memcmp(&planes[0],&planes[1],sizeof(Reg128))) return 0;
+    const auto dot=[](const Reg128 &a,const Reg128 &b) {
+        return double(clip_float(a,0))*clip_float(b,0)+double(clip_float(a,1))*clip_float(b,1)+
                double(clip_float(a,2))*clip_float(b,2);
     };
-    const auto unit = [&](const Reg128 &v) { const double length_sq = dot(v,v); return length_sq > .99 && length_sq < 1.01; };
-    // 154E90 constructs the opposed side normals and a single bottom
-    // normal sharing their origin. Plane 6 has a displaced near origin.
-    const double lr = dot(left,right);
-    if (!unit(left) || !unit(right) || !(lr > -.84 && lr < -.80)) return false;
-    const bool widen_bottom = !std::memcmp(&stage.planes_[0], &stage.planes_[3], sizeof(Reg128)) &&
-        unit(depth) && unit(bottom) &&
-        std::abs(dot(left,depth) - 320./std::hypot(1024.,320.)) < .005 &&
-        std::abs(dot(right,depth) - 320./std::hypot(1024.,320.)) < .005 &&
-        std::abs(dot(bottom,depth) - 224./std::hypot(1024.,224.)) < .005 &&
-        std::abs(dot(bottom,left) - dot(bottom,right)) < .005;
-    const auto outside = [&](const Reg128 &p, const Reg128 &n) {
-        double distance = 0;
-        for (unsigned k = 0; k < 3; ++k)
-            distance += double(clip_float(n,k)) * (double(clip_float(stage.planes_[0],k))-clip_float(p,k));
-        return distance < -.01;
-    };
-    bool reaches_apron = false;
-    for (unsigned i = 0; i < 4; ++i) {
-        Reg128 p;
-        ld128(sp+32+16*i, p);
-        // 157A30 clips in world space, including the unchanged near plane.
-        // A corner behind the camera is not projected if that plane removes it.
-        if (!scene_position_finite(p)) return false;
-        reaches_apron |= outside(p,left) || outside(p,right) || (widen_bottom && outside(p,bottom));
+    const auto unit=[&](const Reg128 &v) {const auto n=dot(v,v);return n>.99 && n<1.01;};
+    const auto &left=planes[4],&right=planes[5],&depth=planes[6],&bottom=planes[7];
+    const auto lr=dot(left,right);
+    if(!unit(left) || !unit(right) || !(lr>-.84 && lr<-.80)) return 0;
+    for(unsigned i=0;i<4;++i) {
+        Reg128 point;ld128(sp+32+16*i,point);
+        if(!scene_position_finite(point)) return 0;
     }
-    if (!reaches_apron) return false;
-    // The private clip replay changes only the horizontal and authenticated
-    // bottom half-spaces. The original projector and near plane stay fixed.
-    const auto widen = [&] {
-        const auto write_normal = [&](unsigned index, const std::array<double, 3> &normal) {
-            for (unsigned k = 0; k < 3; ++k)
-                stage.planes_[index].w[k] = std::bit_cast<std::uint32_t>(float(normal[k]));
-        };
-        write_normal(4, scene_cull::widened_normal(xyz(left), xyz(right)));
-        write_normal(5, scene_cull::widened_normal(xyz(right), xyz(left)));
-        if (widen_bottom) write_normal(7, scene_cull::widened_bottom_normal(xyz(bottom), xyz(depth)));
-    };
-    // One bounded clip transaction, with one authoritative result. The
-    // snapshot is isolated until all source/projection checks succeed.
-    std::memcpy(stage.workspace_.data(), PS2_RAM+stage.base_, stage.workspace_.size());
-    widen();
-    const auto count = [&](const Cpu &result) {
-        const unsigned n = result.r[20].w[0];
-        return n >= 3 && n <= SceneClipStage::capacity && result.r[2].d[0] == n &&
-               result.r[19].d[0] == sp+32 && result.r[23].d[0] == sp+352 ? n : 0u;
-    };
-    const auto adopt = [&](Cpu &candidate,unsigned n) {
-        for (unsigned i = 0; i < n; ++i) {
-            Reg128 p;
-            stage.ld128(sp+32+16*i, p);
-            if (!scene_projection_ok(c.vu0, p, true)) return false;
-        }
-        // The original projector reads only the final position/ST pair.
-        std::memcpy(PS2_RAM+sp+32, stage.workspace_.data()+176+32, 16u*n);
-        std::memcpy(PS2_RAM+sp+352, stage.workspace_.data()+176+352, 16u*n);
-        c = candidate;
-        ++frame_scene_;
-        return true;
-    };
-    // Do not branch on stock visibility, material readiness or packet room.
-    // Charge precisely this accepted wide clip on every invocation, even if
-    // the real EE budget becomes negative. The AOT hook services preempt
-    // at 157AA8 before projection and any I/O. There is no deferred recipe
-    // or second clip to revalidate after the scheduler runs.
-    Cpu candidate = c;
-    candidate.budget = scene_cull::clip_replay_cycle_limit;
-    if (!replay(candidate, stage) || !stage.valid_ || stage.culled_ ||
-        !scene_cull::charged_clip_budget(c.budget,candidate.budget,candidate.budget)) return false;
-    const unsigned n = count(candidate);
-    if (!n || !scene_writer_context(candidate)) return false;
-    return adopt(candidate,n);
+    const bool widen_bottom=!std::memcmp(&planes[0],&planes[3],sizeof(Reg128)) &&
+        unit(depth) && unit(bottom) &&
+        std::abs(dot(left,depth)-320./std::hypot(1024.,320.))<.005 &&
+        std::abs(dot(right,depth)-320./std::hypot(1024.,320.))<.005 &&
+        std::abs(dot(bottom,depth)-224./std::hypot(1024.,224.))<.005 &&
+        std::abs(dot(bottom,left)-dot(bottom,right))<.005;
+    ++frame_scene_;
+    return 1u | (widen_bottom ? 2u : 0u);
 }
 
 bool Patch::native_decor_quad_visible(const Cpu &c) noexcept {

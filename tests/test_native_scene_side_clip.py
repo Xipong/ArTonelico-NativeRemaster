@@ -384,7 +384,7 @@ int main() {
     assert body.index('!effects.any()') < body.index('bool same = SC.valid')
     assert body.index('!source_access.valid') < body.index('bool same = SC.valid')
     assert 'scene_batch_uses_depth' not in hw
-    assert body.index('ordinary && scene_no_attachment_write(s)') < body.index('Look l = classify(s, decodable_of(s))')
+    assert body.index('ordinary && scene_no_attachment_write(s)') < body.index('Look l = classify_scene(s, decodable_of(s))')
 
 
 def test_retained_bank_depth_authority(tmp_path):
