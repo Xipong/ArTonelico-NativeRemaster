@@ -51,16 +51,17 @@ def presentation_scopes(source: str) -> str:
     const bool post_blit = post::g_blit_pending && post_writes && present_view;
     // Controlled raster boundary; real immutable picture selection and receipt
     // handover/completion remain below. No test treats submit as presentation.
-    if (std::exchange(motion::request,0)) motion::clear(); // no complete recipe for this fixture
+    const auto motion_seal = std::exchange(motion::request,0);
+    if (motion_seal) motion::recipe=fake::take_scene(motion_seal,motion::layout);
     const std::uint64_t resident_skipped = 0; // no resident texture work encoded
     const std::uint64_t hse_submission = 0; // no raster owner in this stand-in
-    const std::uint64_t motion_seal = 0; // no ordered native seal in this stand-in
+
     const std::uint64_t trace_frame = 0;
     WGPUCommandEncoder enc = reinterpret_cast<WGPUCommandEncoder>(11);
     g_encoded_window_receipts=present_view ? encode_picture(enc,present_view,g_picture,post::g_blit) : WindowReceipts{};
     ''' + handover + ''' else {
         WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
-        g_live_submissions.submit(cmd);
+        g_live_submissions.submit(cmd,"source",present_frame,0,motion_seal);
         wgpuCommandBufferRelease(cmd);
         wgpuCommandEncoderRelease(enc);
         g_live_submissions.poll();
@@ -69,16 +70,7 @@ def presentation_scopes(source: str) -> str:
     source = source.replace(submit, standin, 1)
     source = source.replace(scope(source, 'void hse_submitted('),
                             'void hse_submitted(std::uint64_t serial) { if(serial) std::abort(); }', 1)
-    # This CPU fixture has no native geometry or real WGPU resources. Keep the
-    # delayed-original and actual surface ownership code, replacing only
-    # the GPU recipe publisher. The real renderer is covered offscreen.
-    production_motion = scope(source, 'namespace motion {')
-    publisher = scope(production_motion, 'void publish() try {')
-    recovery = scope(production_motion, 'catch (const std::bad_alloc &) {')
-    motion_standin = production_motion.replace('std::unique_ptr<SceneMotionOutput> output;', 'SceneMotionOutput *output{};')
-    motion_standin = motion_standin.replace(publisher + ' ' + recovery, 'void publish() {}')
-    motion_standin = motion_standin.replace('    if (output) output->reset();\n', '')
-    source = source.replace(production_motion, motion_standin, 1)
+
     for marker, body in [
         ('void drain() {', '{ ++fake::drain_calls; ' + scope(source, 'void drain() {').split('{', 1)[1]),
         ('void flush_all() {', '{}'),
@@ -86,6 +78,7 @@ def presentation_scopes(source: str) -> str:
             (void)src; (void)rect; (void)blit; (void)source_frame; (void)non_movie_source; (void)target_wide; (void)classic_stamp; (void)next_scene_aspect;
             // Scene resources are consumed only by the recording bodies omitted here.
             (void)g_scene_group; (void)g_scene_pixels; (void)g_scene_capacity;
+            if (fake::stage_scene(source_frame)) return true;
             if (fake::native_texture_without_motion) {
                 g_picture.texture_scene=true; // exact texture seal, no candidate token
                 return true;
@@ -115,9 +108,12 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
     def compile(cls, source: str, name: str) -> Path:
         generated = cls.out / 'gpu_present_scopes.cpp'
         generated.write_text(source)
+        host = (RUNTIME / 'host/window.cpp').read_text()
+        motion = 'struct WindowMotion' + host.split('struct WindowMotion',1)[1].split('\n#endif',1)[0]
+        (cls.out/'gpu_present_window.hpp').write_text(motion+'\n'+scope(host,'void service_gpu_presentation('))
         binary = cls.out / name
         flags = ['-std=c++20', '-O1', '-g', '-ffp-contract=off', '-DPS2_GPU',
-                 '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                 '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections,--wrap=_ZNSt6chrono3_V212steady_clock3nowEv',
                  '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
                  '-Wno-missing-field-initializers', '-pthread']
         if os.environ.get('AT1_GPU_ACK_SANITIZE') == '1':
@@ -128,6 +124,7 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                '-I' + str(RUNTIME / 'engine/include'), '-I' + str(PROJECT / 'native'),
                '-I' + str(WGPU / 'include'), str(PROJECT / 'tests/gpu_present_ack_cpu.cpp'),
                str(RUNTIME / 'runtime/src/gs/gpu/at1_hd_textures.cpp'),
+               str(RUNTIME / 'runtime/src/os.cpp'), str(RUNTIME / 'engine/motion_presenter.cpp'),
                '-o', str(binary)]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
         if proc.returncode:
@@ -148,6 +145,13 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn('GPU presentation acknowledgement CPU: PASS', proc.stdout)
                 print(proc.stdout.strip())
+
+    def test_measured_slow_sources_follow_real_host_and_submit_owners(self):
+        for mode in (0, 1, 2):
+            with self.subTest(submit_thread=mode):
+                proc = self.run_case(self.binary, mode, 'slow-motion')
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn('40/60/80 ms: idle, stationary, midpoint, recovery, cut and stall PASS', proc.stdout)
 
     def test_motion_without_typed_author_keeps_fused_source(self):
         proc = self.run_case(self.binary, 2, 'motion-no-candidate')

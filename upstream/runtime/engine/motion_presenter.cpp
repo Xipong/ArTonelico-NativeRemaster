@@ -77,6 +77,7 @@ void MotionPresenter::retire() noexcept {
 void MotionPresenter::reset() noexcept {
     retire();
     left_=right_={};
+    left_adaptive_=right_adaptive_=false;
     left_replay_.reset();
     right_replay_.reset();
     playback_.reset();
@@ -84,16 +85,21 @@ void MotionPresenter::reset() noexcept {
 
 bool MotionPresenter::admit_source(const MotionSource &source, bool replay) noexcept {
     if (!owner_ || !source.target || !source.token || !source.sealed.epoch || !source.sealed.index ||
-        source.deadline_ns<0) {
+        source.deadline_ns<0 || source.produced_ns<0) {
         reset();
         return false;
     }
-    if (right_.target && (source.token<=right_.token || source.deadline_ns<=right_.deadline_ns)) {
+    const auto stamp=source.produced_ns ? source.produced_ns : source.deadline_ns;
+    const auto prior=right_.produced_ns ? right_.produced_ns : right_.deadline_ns;
+    const bool measured=source.produced_ns && right_.produced_ns;
+    const bool same_clock=bool(source.produced_ns)==bool(right_.produced_ns);
+    if (right_.target && (source.token<=right_.token || (same_clock && stamp<=prior))) {
         // A duplicate/rewound receipt cannot arm even one side of a pair.
         reset();
         return false;
     }
-    if (right_.target && (source.token-right_.token!=1 || source.deadline_ns-right_.deadline_ns>50'000'000 ||
+    if (right_.target && (source.token-right_.token!=1 || !same_clock ||
+        stamp-prior>(measured ? scene_motion::measured_pair_limit_ns : scene_motion::nominal_pair_limit_ns) ||
         source.sealed.epoch!=right_.sealed.epoch || source.sealed.index<=right_.sealed.index ||
         !source.target->disjoint(*right_.target) || bool(right_replay_)!=replay)) reset();
     return true;
@@ -103,6 +109,7 @@ void MotionPresenter::advance_source(const MotionSource &source) noexcept {
     retire();
     left_=std::move(right_);
     right_=source;
+    left_adaptive_=std::exchange(right_adaptive_,false);
 }
 
 ScenePlayback::SourceTicket MotionPresenter::publish(const MotionSource &source, const EffectRenderer &renderer,
@@ -112,7 +119,9 @@ ScenePlayback::SourceTicket MotionPresenter::publish(const MotionSource &source,
         reset();
         return {};
     }
-    const auto ticket=playback_.publish_authored(renderer,pose,group,source.target->views(),opacity);
+    auto timed_pose=pose;
+    if (source.produced_ns) timed_pose.time_ns=source.produced_ns;
+    const auto ticket=playback_.publish_authored(renderer,timed_pose,group,source.target->views(),opacity,source.produced_ns!=0);
     if (!ticket) {
         reset();
         return {};
@@ -138,6 +147,15 @@ bool MotionPresenter::paired() const noexcept {
     return left_.target && right_.target && (left_replay_ || playback_.pair_);
 }
 
+bool MotionPresenter::defer_right_deadline(std::int64_t deadline) noexcept {
+    if (!paired() || !left_.produced_ns || !right_.produced_ns || last_recorded_ ||
+        right_adaptive_ || deadline<=right_.deadline_ns || deadline<=left_.deadline_ns ||
+        deadline<=right_.produced_ns || deadline-right_.produced_ns>scene_motion::adaptive_max_delay_ns) return false;
+    right_.deadline_ns=deadline;
+    right_adaptive_=true;
+    return true;
+}
+
 scene_motion::DeadlinePlan MotionPresenter::plan_deadlines(int hz, std::int64_t phase_ns) const noexcept {
     if (!paired()) return {};
     return scene_motion::plan_deadlines(hz,phase_ns,left_.deadline_ns,right_.deadline_ns);
@@ -151,6 +169,11 @@ bool MotionPresenter::window_valid(const MotionSlot &slot, bool prepare) const n
         slot.shown_ns>=slot.deadline_ns || slot.now_ns<slot.shown_ns ||
         slot.deadline_ns>=slot.expires_ns || slot.now_ns>=slot.expires_ns ||
         slot.expires_ns>right_.deadline_ns) return false;
+    const auto span=right_.deadline_ns-left_.deadline_ns;
+    if (left_adaptive_ != right_adaptive_ ||
+        span>(right_adaptive_ ? scene_motion::measured_pair_limit_ns : scene_motion::nominal_pair_limit_ns)) return false;
+    if (right_adaptive_ && (slot.ordinal!=1 || slot.deadline_ns!=left_.deadline_ns+span/2 ||
+                           slot.deadline_ns<=right_.produced_ns || (prepare && slot.now_ns>=slot.deadline_ns))) return false;
     if (slot.now_ns>=slot.deadline_ns) return true;
     // Reserve no more than one window of lead, and only after the real source
     // presentation succeeded. Both subtractions are on nonnegative times.

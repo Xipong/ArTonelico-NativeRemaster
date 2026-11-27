@@ -117,6 +117,7 @@ using PresentationClock = std::chrono::steady_clock;
 struct ScheduledMotionPair {
     std::uint64_t before{}, after{};
     PresentationClock::time_point before_deadline{}, after_deadline{}, shown{};
+    PresentationClock::time_point slow_produced{}; // only for two adaptive endpoints
     explicit operator bool() const noexcept { return before && after; }
 };
 struct ScheduledMotionSlot {

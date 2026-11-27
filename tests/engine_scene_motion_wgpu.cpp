@@ -662,6 +662,43 @@ void ordered_replay_slots(WGPUDevice device, WGPUQueue queue) {
     assert(motion.publish(a,make(1,16,49)) && motion.publish(stationary_right,still) && !paired());
     motion.reset();
     assert(!motion.publish(a,gpu::MotionReplay::Lease{}) && !paired());
+
+    // A bounded measured span can be longer than the nominal 50 ms rule.
+    // The same real WGPU replay must render one strict midpoint, not either
+    // original. All endpoint and optional receipts use the actual queue.
+    constexpr std::int64_t produced=1'000'000'000, slow=80'000'000, delay=48'000'000;
+    const auto warm=make(1,8,49), from=make(2,16,49), to=make(3,80,100);
+    auto seed=seal(*warm,spare,1);
+    auto left=seal(*from,l,2);
+    auto right=seal(*to,r,3);
+    seed.produced_ns=produced; seed.deadline_ns=produced-4'000'000;
+    left.produced_ns=produced+slow; left.deadline_ns=left.produced_ns-4'000'000;
+    right.produced_ns=produced+2*slow; right.deadline_ns=right.produced_ns-4'000'000;
+    assert(motion.publish(seed,warm) && motion.publish(left,from) && motion.paired());
+    assert(!motion.defer_right_deadline(left.produced_ns+54'000'000));
+    assert(motion.defer_right_deadline(left.deadline_ns=left.produced_ns+delay));
+    assert(motion.publish(right,to) && motion.paired());
+    assert(motion.defer_right_deadline(right.deadline_ns=right.produced_ns+delay));
+    const auto midpoint=left.deadline_ns+slow/2;
+    wgpuDevicePoll(device,true,&right.sealed.index);
+    gpu::MotionSlot slot{&right,right.sealed,2,left.deadline_ns,midpoint-6'000'000,
+                         midpoint,midpoint+6'000'000,true,1,6'000'000};
+    const auto enc=encoder();
+    auto late=slot;late.now_ns=midpoint;
+    assert(!motion.try_record(late,enc,out)); // do not catch up a missed preparation
+    auto not_midpoint=slot;++not_midpoint.deadline_ns;
+    assert(!motion.try_record(not_midpoint,enc,out));
+    auto unshown=slot;unshown.shown_token=1;
+    assert(!motion.try_record(unshown,enc,out));
+    const auto recording=motion.try_record(slot,enc,out);
+    const auto fence=submit(enc);
+    assert(recording && motion.submitted(recording,fence));
+    assert(!motion.take_ready(late)); // an index is not completion
+    wgpuDevicePoll(device,true,&fence.index);
+    late.completed=fence;
+    assert(motion.take_ready(late)==out && !motion.take_ready(late));
+    const auto rendered=readback(device,queue,oc,[](auto){});
+    assert(rendered[22*width+47]==blue && rendered[22*width+48]==red && rendered[22*width+52]==green);
 }
 
 void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {

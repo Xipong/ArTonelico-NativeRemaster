@@ -131,7 +131,8 @@ ScenePlayback::SourceTicket ScenePlayback::publish(const NativePose &input) try 
     return {}; // no borrowed spans, uploads or history have been committed yet
 }
 
-ScenePlayback::SourceTicket ScenePlayback::publish(const NativePose &input, std::optional<AuthoredState> authored) {
+ScenePlayback::SourceTicket ScenePlayback::publish(const NativePose &input, std::optional<AuthoredState> authored,
+                                                   bool measured) {
     if (!device_ || !input.target.generation || !input.target.width || !input.target.height ||
         input.target.width > max_extent_ || input.target.height > max_extent_ ||
         !input.continuity || input.time_ns < 0 ||
@@ -154,7 +155,7 @@ ScenePlayback::SourceTicket ScenePlayback::publish(const NativePose &input, std:
 
     std::optional<scene_motion::Pair> candidate;
     if (current_ && current_->target_ == source->target_) {
-        candidate = scene_motion::Pair::bind(current_->pose(), source->pose());
+        candidate = scene_motion::Pair::bind(current_->pose(), source->pose(),measured);
         if (candidate && !current_->same_shading(*source)) candidate.reset();
     }
 
@@ -169,7 +170,13 @@ ScenePlayback::SourceTicket ScenePlayback::publish(const NativePose &input, std:
 
 ScenePlayback::SourceTicket ScenePlayback::publish_authored(const EffectRenderer &renderer,
         const AuthoredPose &input, const effect_author::Group &group, EffectTarget scene,
-        hse_source::Opacity opacity) try {
+        hse_source::Opacity opacity) {
+    return publish_authored(renderer,input,group,scene,opacity,false);
+}
+
+ScenePlayback::SourceTicket ScenePlayback::publish_authored(const EffectRenderer &renderer,
+        const AuthoredPose &input, const effect_author::Group &group, EffectTarget scene,
+        hse_source::Opacity opacity, bool measured) try {
     const auto cut=[this]() -> SourceTicket { reset(); return {}; };
     if (input.coverage!=TargetCoverage::complete || !renderer.painter_on(device_) ||
         input.target.width!=scene.width || input.target.height!=scene.height ||
@@ -206,7 +213,7 @@ ScenePlayback::SourceTicket ScenePlayback::publish_authored(const EffectRenderer
             state.topology.insert(state.topology.end(),indices.begin(),indices.end());
         }
     }
-    auto ticket=publish({input.tick,input.continuity,input.time_ns,input.target,parts,plan->vertices},std::move(state));
+    auto ticket=publish({input.tick,input.continuity,input.time_ns,input.target,parts,plan->vertices},std::move(state),measured);
     return ticket ? ticket : cut();
 } catch (const std::bad_alloc &) {
     reset(); // An unretained source is a discontinuity, including exhaustion.

@@ -64,6 +64,7 @@ struct MotionSource {
     std::int64_t deadline_ns{};
     MotionFence sealed;
     HeldSceneTarget::Lease target;
+    std::int64_t produced_ns{}; // indexed source handoff, not fence completion or display
     bool operator==(const MotionSource &) const = default;
 };
 
@@ -100,6 +101,10 @@ public:
     // Admits a source, not necessarily a moving pair. A cut may seed a new
     // pair; authored tickets and renderer replays never pair with each other.
     [[nodiscard]] bool publish(const MotionSource &, MotionReplay::Lease);
+    bool paired() const noexcept;
+    // Called before recording any optional slot. The source pixels and queue
+    // receipt stay immutable; only the presentation edge may move.
+    [[nodiscard]] bool defer_right_deadline(std::int64_t deadline_ns) noexcept;
 
     // Presenter's clock proposes windows on the sealed pair's host deadlines.
     // A plan is not a reservation; the owner still supplies live MotionSlots
@@ -132,7 +137,6 @@ private:
     };
     bool admit_source(const MotionSource &, bool replay) noexcept;
     void advance_source(const MotionSource &) noexcept;
-    bool paired() const noexcept;
     bool window_valid(const MotionSlot &, bool prepare) const noexcept;
     MotionRecording try_record(const MotionSlot &, const EffectRenderer *, WGPUCommandEncoder,
                                HeldSceneTarget::Lease);
@@ -140,6 +144,7 @@ private:
     ScenePlayback playback_;
     const std::uint64_t owner_;
     MotionSource left_, right_;
+    bool left_adaptive_{}, right_adaptive_{};
     MotionReplay::Lease left_replay_, right_replay_; // left exists only for a qualified replay pair
     // Preparation of the next slot may overlap presentation of the previous
     // one. Pin their independent receipts and both attachments until retirement.

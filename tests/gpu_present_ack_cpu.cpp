@@ -1,6 +1,12 @@
 // CPU fake C API; draw recording alone is stubbed by test_gpu_present_ack.py.
 // Real present(), post job/worker/drain and async capture block are compiled.
-namespace fake { int display_calls = 0,drain_calls = 0; bool scene_promoted=false,native_texture_without_motion=false; }
+#include "hwdraw.hpp"
+namespace fake {
+int display_calls = 0,drain_calls = 0;
+bool scene_promoted=false,native_texture_without_motion=false;
+bool stage_scene(std::uint64_t);
+ps2::gs::gpu::hw::SceneMotionFrame take_scene(std::uint64_t,std::uint64_t);
+}
 #include "gpu_present_scopes.cpp"
 #include <stdexcept>
 
@@ -63,6 +69,7 @@ bool g_memlog = false;
 bool scene_pending() { return false; }
 void scene_reset(bool) {} // no native scene state in this presentation-only fixture
 void scene_motion_capture(bool) noexcept {}
+void scene_motion_audit(std::uint64_t) noexcept {}
 void scene_submitted() { std::abort(); }
 void memlog_report(void *, void *, std::uint64_t) { std::abort(); }
 }
@@ -121,7 +128,11 @@ void wgpuBindGroupRelease(WGPUBindGroup handle) { if (reinterpret_cast<std::uint
 void wgpuBindGroupLayoutRelease(WGPUBindGroupLayout handle) { fake::release_overlay(handle); }
 void wgpuComputePipelineRelease(WGPUComputePipeline) { std::abort(); }
 void wgpuRenderPipelineRelease(WGPURenderPipeline handle) { fake::release_overlay(handle); }
-void wgpuTextureRelease(WGPUTexture) {
+void wgpuDeviceAddRef(WGPUDevice) {}
+void wgpuDeviceRelease(WGPUDevice) {}
+bool scene_texture_fixture(WGPUTexture);
+void wgpuTextureRelease(WGPUTexture texture) {
+    if (scene_texture_fixture(texture)) return;
     fake::check(!fake::lose_on_view && fake::present_status!=WGPUStatus_Error, "invalid post-error discard crossed the C ABI");
     // A failed view is an explicit discard in this fixture; a successful view
     // must reach native present, not be abandoned by a late cap veto.
@@ -158,10 +169,7 @@ void wgpuRenderPassEncoderDraw(WGPURenderPassEncoder,std::uint32_t n,std::uint32
 }
 void wgpuRenderPassEncoderEnd(WGPURenderPassEncoder) {}
 void wgpuRenderPassEncoderRelease(WGPURenderPassEncoder) {}
-std::uint32_t wgpuTextureGetWidth(WGPUTexture) { std::abort(); }
-std::uint32_t wgpuTextureGetHeight(WGPUTexture) { std::abort(); }
-WGPUTextureFormat wgpuTextureGetFormat(WGPUTexture) { std::abort(); }
-WGPUTextureUsage wgpuTextureGetUsage(WGPUTexture) { std::abort(); }
+
 void wgpuCommandEncoderCopyTextureToBuffer(WGPUCommandEncoder,const WGPUTexelCopyTextureInfo *,
                                            const WGPUTexelCopyBufferInfo *,const WGPUExtent3D *) { std::abort(); }
 void wgpuQueueSubmit(WGPUQueue, std::size_t, const WGPUCommandBuffer *) { ++fake::submissions; }
@@ -208,6 +216,8 @@ void wgpuInstanceProcessEvents(WGPUInstance) {}
 
 }
 
+#include "gpu_present_slow_fixture.hpp"
+
 int main(int argc, char **argv) {
     using namespace ps2::gs::gpu;
     using fake::check;
@@ -233,6 +243,7 @@ int main(int argc, char **argv) {
         g_video_limits.maxTextureDimension2D = 16384;
         DisplaySource src{0, 640, 0, 0, 0, 640, 448, false, {}};
         if (argc > 1) {
+            if (std::string_view(argv[1]) == "slow-motion") { verify_slow_schedule(src); return 0; }
             if (std::string_view(argv[1]) == "motion-no-candidate") {
                 constexpr std::uint64_t frame=41;
                 check(post::mode()==2,"expected finish/submit/present worker");

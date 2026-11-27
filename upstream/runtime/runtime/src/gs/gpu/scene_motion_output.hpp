@@ -42,8 +42,11 @@ public:
     }
     const Source &left() const noexcept { return left_; }
     const Source &right() const noexcept { return right_; }
-    bool paired() const noexcept {
-        return left_.target && presenter_.plan_deadlines(240,left_.deadline_ns).front().ordinal;
+    bool paired() const noexcept { return presenter_.paired(); }
+    bool defer_right_deadline(std::int64_t deadline) noexcept {
+        if (!presenter_.defer_right_deadline(deadline)) return false;
+        right_.deadline_ns=deadline;
+        return true;
     }
     bool spare_banks(Fence completed, auto &&make_group) {
         if (!right_.target) return false;
