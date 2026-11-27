@@ -12,6 +12,7 @@
 #include "ps2/at1_tail_trace.hpp"
 #include "../readback_profile.hpp"
 #include "hwdraw.hpp"
+#include "native_texture_versions.hpp"
 #include "overlay.hpp"
 #include "setup.hpp"
 #include "native_shape_buffer.hpp"
@@ -163,7 +164,7 @@ const char *const kEntryPoints[kPipelines] = {"upload", "copy_read", "copy_write
 constexpr bool native_command(Pipeline pipeline) { return pipeline==kSceneDraw || pipeline==kNativeUi; }
 
 constexpr std::uint32_t kParamStride = 256;
-constexpr std::uint32_t kClutSlots = 2048;
+constexpr std::uint32_t kClutSlots = hw::texture_import::clut_slots;
 // Bound palette-heavy source submissions without shrinking the GPU slot ring.
 constexpr std::uint32_t kClutSubmitLoads = 512;
 // A rebound slot can be as old as the previous submit's first allocation.
@@ -2706,7 +2707,7 @@ struct OrderedRgb24 {
                 static_cast<std::uint32_t>(g_commands.size())};
     }
 
-    bool append_band(const BandFrontier &expected,std::unique_ptr<Rgb24Compositor::BandPublication> work) const try {
+    bool append_band(const BandFrontier &expected,std::unique_ptr<Rgb24Compositor::BandPublication> work,const Range &written) const try {
         const auto current=band_frontier(expected.owner);
         if (!work || !current.scene.generation || expected.scene.generation!=current.scene.generation ||
             expected.scene.color!=current.scene.color || expected.scene.depth!=current.scene.depth ||
@@ -2715,7 +2716,14 @@ struct OrderedRgb24 {
             expected.scene.logical_w!=current.scene.logical_w || expected.scene.logical_h!=current.scene.logical_h ||
             expected.packed!=current.packed || expected.serial!=current.serial || expected.layout!=current.layout ||
             expected.command!=current.command || !painter.band_ready(*work,current.packed,current.scene.color)) return false;
-        auto owned=std::shared_ptr(std::move(work));
+        struct PackedBand {
+            std::unique_ptr<Rgb24Compositor::BandPublication> job;
+            hw::texture_import::Pages pages;
+        };
+        hw::texture_import::Pages pages;
+        for(auto p=written.lo/8192;p<(written.hi+8191)/8192;++p)
+            pages.set(p&511u);
+        auto owned=std::make_shared<PackedBand>(PackedBand{std::move(work),pages});
         hw::scene_position(current.command);
         // Numeric command index alone cannot order operations within a
         // frontier. Inserting both writes into this tape avoids even a
@@ -2723,11 +2731,12 @@ struct OrderedRgb24 {
         return hw::scene_append(current.scene.generation,std::move(owned),[](WGPUCommandEncoder enc,
             std::span<const void *const> jobs) noexcept {
             for (const auto *job : jobs) {
-                auto &band=*static_cast<const Rgb24Compositor::BandPublication *>(job);
-                if (!Rgb24Compositor::record_committed_band(enc,band)) {
+                const auto &band=*static_cast<const PackedBand *>(job);
+                if (!Rgb24Compositor::record_committed_band(enc,*band.job)) {
                     std::fputs("[gpu] committed native RGB24 band failed to encode\n",stderr);
                     std::abort();
                 }
+                hw::source_memory_written(band.pages);
             }
         },hw::SceneDepthAccess::read_only);
     } catch (const std::bad_alloc &) { return false; }
@@ -3458,6 +3467,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     ChunkState chunk_state{post_writes, trace_frame};
     hw::SceneEncodeChunks chunks{&chunk_state, [](void *opaque, WGPUCommandEncoder &encoder) {
         auto &state = *static_cast<ChunkState *>(opaque);
+        const tail_trace::Scope prefix("native-scene-prefix",state.frame,state.submitted+1,g_live_submissions.size);
         // An early encoder consumes the same complete ordered arena as the
         // original final encoder. Upload it once on the active queue owner,
         // never on the final post worker after a prefix has already run.
@@ -3577,8 +3587,27 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
             }
             wt::Scope s(wt::kDispatch);
             wgpuComputePassEncoderDispatchWorkgroups(pass, c.x, c.y, 1);
-            if(c.pipeline==kUpload || c.pipeline==kCopyWrite || c.pipeline==kLoadClut)
-                hw::source_memory_written();
+            if (c.pipeline==kUpload || c.pipeline==kCopyWrite) {
+                hw::texture_import::Pages writes;
+                const auto &p=g_param_records[c.param];
+                if(c.pipeline==kUpload) {
+                    const auto *record=g_arena.data()+p[0];
+                    for(unsigned i=0;i<p[1];++i,record+=12) {
+                        unsigned pw,ph;
+                        page_size(record[2],pw,ph);
+                        hw::texture_import::write_upload(writes,record,pw,ph);
+                    }
+                } else {
+                    unsigned pw,ph;
+                    page_size(p[2],pw,ph);
+                    hw::texture_import::write_rectangle(writes,p[0],p[1],pw,ph,p[3],p[4],p[5],p[6]);
+                }
+                hw::source_memory_written(writes);
+            } else if (c.pipeline==kLoadClut) {
+                const auto &p=g_param_records[c.param];
+                for(unsigned i=0;i<p[1];++i)
+                    hw::source_palette_written(g_arena.data()[p[0]+i*12+1]);
+            }
         }
     }
     if (card_work) pass = hw::scene_encode(enc, ~0u, pass, g_group, &chunks);
@@ -3617,8 +3646,12 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     if (chunk_state.submitted && scene_audit_includes(frame_count()))
         std::fprintf(stderr,"[at1-native-submit] frame=%llu physical_submits=%u\n",
             static_cast<unsigned long long>(frame_count()),chunk_state.submitted+1);
-    if (tail_encode_from != tail_trace::Clock::time_point{})
-        tail_trace::event("host-encode",trace_frame,g_commands.size(),card_work,tail_encode_from,tail_trace::Clock::now());
+    if (tail_encode_from != tail_trace::Clock::time_point{}) {
+        const auto end=tail_trace::Clock::now();
+        tail_trace::event("host-encode",trace_frame,g_commands.size(),card_work,tail_encode_from,end);
+        if (card_work)
+            tail_trace::event("native-scene-encoder-count",trace_frame,chunk_state.submitted+1,async,end,end);
+    }
     encoding.reset();
     if (async) {
         // All native passes have ended. Their encoder owns the WGPU refs;
@@ -4994,7 +5027,7 @@ bool draw_authored_rgb24_band(const State &s, const Vertex *v, std::span<const s
         auto job=painter.prepare_band_publication(*source,{0x80808080u,0x80000044u,unsigned(c.test),
             unsigned(c.frame>>32),128,false,bool(s.colclamp),bool(s.pabe)},g_vram,map,scene.color,
             {scene.width,scene.height,w,scene.logical_h,0,0,static_cast<std::uint32_t>(left),viewport});
-        if (!g_ordered_rgb24.append_band(frontier,std::move(job))) return false;
+        if (!g_ordered_rgb24.append_band(frontier,std::move(job),written)) return false;
     } catch (const std::bad_alloc &) { return false; }
     hd_written(written,psm);
     mark_rendered(written);

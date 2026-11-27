@@ -297,6 +297,113 @@ void fixture_sparse_import() {
     for(auto texture:textures) wgpuTextureRelease(texture);
 }
 
+void fixture_bounded_dma_import() {
+    using namespace hw::native_memory;
+    constexpr unsigned w=256,h=128,cx=100,cy=46,zx=196,zy=69;
+    constexpr unsigned dst_cx=110,dst_zx=170;
+    constexpr std::uint32_t old_rgba=0xc7123456,old_z=0x00a2bad2;
+    constexpr std::uint32_t dma_rgba=0x12abcdef,dma_z=0x00345566;
+    constexpr auto new_rgba=(old_rgba&0xff000000u)|(dma_rgba&0xffffffu);
+    constexpr auto new_z=(old_z&0xffff0000u)|(dma_z&0xffffu);
+    constexpr float untouched_depth=0.875f;
+    // Color base crosses the 4 MiB boundary; Z displaces its page and tile.
+    Layout l{511u*32u+31u,w/64,PSMCT24,200u*32u+7u,PSMZ32,w,h,w,h,g_scale,
+             std::bit_cast<std::uint32_t>(0.625f),true,true,0,0,true};
+    std::vector<std::uint32_t> tables;
+    swizzle_tables(tables);
+    Coverage coverage;
+    const auto mark=[&](unsigned x,unsigned y,unsigned bp,unsigned table,std::uint32_t bits,std::uint32_t v) {
+        const auto word=((bp*256u+(x/64+(y/32)*l.fbw)*8192u+tables[table+(y%32)*64+x%64])&0x3fffffu)/4;
+        coverage.mark(word,bits);
+        const std::array<std::uint32_t,4> samples{v,v,v,v};
+        wgpuQueueWriteBuffer(g_queue,g_vram,word*4*g_scale*g_scale,samples.data(),g_scale*g_scale*4);
+    };
+    mark(cx,cy,l.fbp,0,0xffffffu,dma_rgba);
+    mark(zx,zy,l.zbp,2048,0xffffu,dma_z);
+    auto color_layout=l,z_layout=l;color_layout.depth=false;z_layout.color=false;
+    const auto color_region=coverage.import_rect(color_layout),depth_region=coverage.import_rect(z_layout);
+    const auto region=coverage.import_rect(l);
+    const auto area=[](ImportRect r) {return std::uint64_t(r.width)*r.height;};
+    if(!area(color_region) || !area(depth_region) || !area(region) || area(region)>=w*h/2)
+        throw std::runtime_error("partial color/Z scanned most of the native target");
+
+    auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;
+    td.dimension=WGPUTextureDimension_2D;td.size={w,h,1};td.mipLevelCount=td.sampleCount=1;
+    const auto make=[&](WGPUTextureFormat format,WGPUTextureUsage usage) {
+        td.format=format;td.usage=usage;
+        const auto t=wgpuDeviceCreateTexture(g_device,&td);
+        return std::pair{t,wgpuTextureCreateView(t,nullptr)};
+    };
+    const auto color=make(WGPUTextureFormat_RGBA8Unorm,
+        WGPUTextureUsage_StorageBinding|WGPUTextureUsage_CopyDst|WGPUTextureUsage_CopySrc);
+    const auto integer=make(WGPUTextureFormat_R32Uint,
+        WGPUTextureUsage_StorageBinding|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst|WGPUTextureUsage_CopySrc);
+    const auto before_color=make(WGPUTextureFormat_RGBA8Unorm,WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst);
+    const auto before_depth=make(WGPUTextureFormat_R32Uint,WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst);
+    const auto depth=make(WGPUTextureFormat_Depth32Float,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc);
+    const auto seed=[&](WGPUTexture tex,std::uint32_t value) {
+        const std::vector<std::uint32_t> initial(w*h,value);
+        auto out=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;out.texture=tex;
+        auto row=WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;row.bytesPerRow=w*4;row.rowsPerImage=h;
+        wgpuQueueWriteTexture(g_queue,&out,initial.data(),w*h*4,&row,&td.size);
+    };
+    seed(color.first,old_rgba);seed(integer.first,old_z);
+    const auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    auto attachment=WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    attachment.view=depth.second;attachment.depthLoadOp=WGPULoadOp_Clear;attachment.depthStoreOp=WGPUStoreOp_Store;
+    attachment.depthClearValue=untouched_depth;
+    auto rd=WGPU_RENDER_PASS_DESCRIPTOR_INIT;rd.depthStencilAttachment=&attachment;
+    const auto clear=wgpuCommandEncoderBeginRenderPass(enc,&rd);
+    wgpuRenderPassEncoderEnd(clear);wgpuRenderPassEncoderRelease(clear);
+    const auto snapshot=[&](WGPUTexture from,WGPUTexture to,ImportRect box) {
+        auto src=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT,dst=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        src.texture=from;dst.texture=to;src.origin=dst.origin={box.x,box.y,0};
+        const WGPUExtent3D size{box.width,box.height,1};wgpuCommandEncoderCopyTextureToTexture(enc,&src,&dst,&size);
+    };
+    snapshot(color.first,before_color.first,color_region);
+    snapshot(integer.first,before_depth.first,depth_region);
+    Bridge bridge;
+    if(!bridge.initialize(g_device)) throw std::runtime_error("native bridge init failed");
+    bridge.import_surface(enc,g_queue,g_vram,g_tables,l,color.second,integer.second,before_color.second,before_depth.second,&coverage,region);
+    bridge.import_float_depth(enc,g_queue,g_tables,l,integer.second,depth.second,&coverage,depth_region);
+    const auto transfer=[&](WGPUTexture tex,bool z_plane) {
+        auto d=WGPU_BUFFER_DESCRIPTOR_INIT;d.size=w*h*4;d.usage=WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc;
+        const auto buffer=wgpuDeviceCreateBuffer(g_device,&d);
+        auto src=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=tex;
+        if(z_plane)src.aspect=WGPUTextureAspect_DepthOnly;
+        auto dst=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=buffer;dst.layout.bytesPerRow=w*4;dst.layout.rowsPerImage=h;
+        const WGPUExtent3D size{w,h,1};wgpuCommandEncoderCopyTextureToBuffer(enc,&src,&dst,&size);
+        return buffer;
+    };
+    const auto read_color=transfer(color.first,false),read_int=transfer(integer.first,false),read_depth=transfer(depth.first,true);
+    const auto commands=wgpuCommandEncoderFinish(enc,nullptr);
+    wgpuQueueSubmit(g_queue,1,&commands);
+    wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(enc);
+    const auto check=[&](WGPUBuffer b,unsigned expected_pixel,std::uint32_t before,std::uint32_t after) {
+        std::vector<std::uint32_t> data(w*h);
+        if(!read_back(b,w*h*4,data.data()))throw std::runtime_error("DMA texture readback failed");
+        for(unsigned i=0;i<data.size();++i) {
+            const auto expected=i==expected_pixel?after:before;
+            if(data[i]!=expected) {
+                std::fprintf(stderr,"DMA pixel (%u,%u), got %08x, want %08x (changed at %u,%u)\n",i%w,i/w,data[i],expected,
+                    expected_pixel%w,expected_pixel/w);
+                throw std::runtime_error("partial transfer changed the wrong native samples");
+            }
+        }
+        wgpuBufferRelease(b);
+    };
+    check(read_color,cy*w+dst_cx,old_rgba,new_rgba);
+    check(read_int,zy*w+dst_zx,old_z,new_z);
+    check(read_depth,zy*w+dst_zx,std::bit_cast<std::uint32_t>(untouched_depth),
+          std::bit_cast<std::uint32_t>(float(new_z)/16777216.0f));
+    for(const auto &tex:{color,integer,depth,before_color,before_depth}) {
+        wgpuTextureViewRelease(tex.second);wgpuTextureRelease(tex.first);
+    }
+    std::printf("bounded color/Z DMA snapshot bytes=%llu versus %u, import workgroups=%u versus %u\n",
+        static_cast<unsigned long long>(4*(area(color_region)+area(depth_region))),w*h*8,
+        ((region.width+7)/8)*((region.height+7)/8),(w/8)*(h/8));
+}
+
 void fixture_packed_texture_import() {
     constexpr unsigned base=320*32, mip=base+32;
     constexpr unsigned data=0xa3019b6eu, smaller=0x87313824u;
@@ -397,7 +504,7 @@ std::vector<U> palette(U bias) {
 }
 
 void sprite(U color, U psm = PSMCT32, U fbmsk = 0, bool open_depth = false,
-            U blend = 0, U fix = 0, U x = 0, U tex_page = 0, U tex_format = PSMCT32) {
+            U blend = 0, U fix = 0, U x = 0, U tex_page = 0, U tex_format = PSMCT32, U z = 0, U ztest = 1) {
     State s{};
     s.prim = 6u | (blend ? 0x40u : 0u) | (tex_page ? 0x110u : 0u);
     s.prmodecont = s.colclamp = 1;
@@ -407,12 +514,13 @@ void sprite(U color, U psm = PSMCT32, U fbmsk = 0, bool open_depth = false,
     c.alpha = (blend & 255u) | (std::uint64_t(fix) << 32);
     if (tex_page)
         c.tex0=tex_page*32u | (1ull<<14) | (std::uint64_t(tex_format)<<20) | (1ull<<26) | (1ull<<34) | (1ull<<35);
-    c.test = open_depth ? 0x30000 : 0; // Z test ALWAYS, seed a real authored depth target
+    c.test = open_depth ? 0x10000u | (ztest << 17) : 0;
     c.scissor = (63ull << 16) | (31ull << 48);
     std::array<Vertex, 2> v{};
     for (auto &p : v) {
         p.r = color; p.g = color >> 8; p.b = color >> 16; p.a = color >> 24; p.q = 1;
         p.u = p.v = 8;
+        p.z = z;
     }
     v[0].x = x * 16;
     v[1].x = (x+2) * 16;
@@ -522,6 +630,43 @@ void copy(U source, U destination) {
     s.bitbltbuf = source / 256 | (1ull << 16) | (std::uint64_t(destination / 256) << 32) | (1ull << 48);
     s.trxreg = 2 | (1ull << 32);
     local_copy(s);
+}
+
+void scoped_texture_reuse() {
+    constexpr U tex = 320 * page, mip = 323 * page;
+    upload(tex,first);upload(mip,second);wait_idle();
+    std::vector<U> tables;
+    swizzle_tables(tables);
+    hw::TextureDecoder decoder;
+    need(decoder.init(g_device,g_vram,g_tables,g_clut,g_scale,tables),"scoped decoder init");
+    std::array<U,60> setup{};
+    setup[0]=2; setup[12]=tex/256; setup[13]=1; setup[14]=PSMCT32;
+    setup[15]=0x101; setup[52]=3; setup[53]=mip/256|(1u<<14);
+    fmt_words(PSMCT32,setup[12],1,setup.data()+25);
+    hw::texture_import::Pages reads;
+    reads.set(tex/page);reads.set(mip/page);
+    unsigned imports{};
+    const auto decode=[&] {
+        auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        auto texture=decoder.decode(enc,setup.data(),hw::texture_import::epoch,{},
+            [&](std::uint64_t) { ++imports; },hw::texture_import::versions.revision(reads));
+        auto commands=wgpuCommandEncoderFinish(enc,nullptr);
+        wgpuQueueSubmit(g_queue,1,&commands);
+        wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(enc);
+        return texture;
+    };
+    const auto a=decode();
+    upload(dest,ink);wait_idle();
+    need(decode()==a,"unrelated upload forced decoded texture eviction");
+    copy(dest,mip);wait_idle();
+    const auto b=decode();
+    need(a!=b,"local copy into a mip reused a stale texture");
+    U got{};
+    need(read_back(b->pixels,4,&got,4*4),"read decoded mip");
+    equal(got,ink,"decoded mip did not observe local copy");
+    need(read_back(a->pixels,4,&got,4*4),"read previous decoded mip");
+    equal(got,second,"a live draw's previous decoded mip changed");
+    need(imports==2,"unexpected scoped import count");
 }
 
 void sync_download() {
@@ -697,6 +842,63 @@ void exact_blend() {
     mirror.check(target,0x12000036u,"cancelled source factor changed the destination RGB or alpha");
 }
 
+void exact_blend_clipped() {
+    ps2::tail_trace::source_frame=1;
+    sprite(0x80404040);
+    Mirror mirror;
+    download(mirror.bytes.data(),target,8);
+    ps2::tail_trace::source_frame=2;
+    // The triangle's bounding box overlaps the scissor, but the triangle
+    // itself ends before the upper-left corner of that scissor.
+    State s{};
+    s.prim = 3u | 0x40u; // alpha-blended triangle
+    s.prmodecont = s.colclamp = 1;
+    auto &c = s.ctx[0];
+    c.frame = (target / page) | (1ull << 16);
+    c.zbuf = 1ull << 32;
+    c.alpha = 0x68u | (64ull << 32); // Cd + Cs * 0.5
+    c.scissor = 16ull | (63ull << 16) | (16ull << 32) | (31ull << 48);
+    std::array<Vertex, 3> v{};
+    v[1].x = v[2].y = 24 * 16;
+    for (auto &p : v) { p.r = 100; p.g = p.b = 20; p.a = 255; p.q = 1; }
+    const auto corner = ps2::gs::address32(target/256,1,16,16);
+    const auto triangle = [&] {
+        ++g_setup_generation;
+        draw(s, v.data(), v.size());
+        download(mirror.bytes.data(),target,page);
+    };
+    triangle();
+    equal(mirror.word(corner),sentinel,"a clipped exact compose changed scissor pixels");
+    // Exercise the SAT test in the opposite winding as well.
+    std::swap(v[1],v[2]);
+    triangle();
+    equal(mirror.word(corner),sentinel,"a reverse-wound clipped compose changed scissor pixels");
+    mirror.check(target,0x80404040u,"a clipped exact compose changed pixels outside the scissor");
+    ps2::tail_trace::source_frame=3;
+    v[2].x = v[1].y = 38*16;
+    triangle();
+    equal(mirror.word(corner),0xff623e44u,"a genuine scissor intersection lost destination RGB");
+    mirror.check(target,0x80404040u,"exact compose escaped its scissor");
+}
+
+void exact_blend_depth() {
+    constexpr U seed = 0x80404040, ink = 0xffc08020;
+    ps2::tail_trace::source_frame = 1;
+    sprite(seed,PSMCT32,0,true,0,0,0,0,PSMCT32,0x00345678u);
+    Mirror mirror;
+    download(mirror.bytes.data(),target,8);
+    mirror.check(target,seed,"exact compose test failed to seed color");
+    ps2::tail_trace::source_frame = 2;
+    // Depth tests must use the primitive's exact integer Z at retained
+    // destination coordinates, not the color shadow or hardware normalization.
+    sprite(ink,PSMCT32,0,true,0x68,64,0,0,PSMCT32,0x00345677u,2);
+    download(mirror.bytes.data(),target,8);
+    mirror.check(target,seed,"one-bit-smaller depth passed exact compose");
+    sprite(ink,PSMCT32,0,true,0x68,64,0,0,PSMCT32,0x00345679u,2);
+    download(mirror.bytes.data(),target,8);
+    mirror.check(target,0xffa08050u,"ordered destination RGB or one-bit-larger depth was lost");
+}
+
 void restore_state() {
 
     auto expected = state_words(first);
@@ -752,11 +954,15 @@ int main(int argc, char **argv) {
         else if (name == "render-pass-materials") render_pass_materials();
         else if (name == "render-pass-alias") render_pass_alias();
         else if (name == "exact-blend") exact_blend();
+        else if (name == "exact-blend-clipped") exact_blend_clipped();
+        else if (name == "exact-blend-depth") exact_blend_depth();
         else if (name == "sparse-import") fixture_sparse_import();
         else if (name == "authored-mixed-depth") cache_after_native_author(false,true);
         else if (name == "packed-texture-import") fixture_packed_texture_import();
+        else if (name == "scoped-texture-reuse") scoped_texture_reuse();
         else if (name == "bridge-plane-order") fixture_bridge_plane_order();
         else if (name == "bridge-custom-chart") fixture_bridge_plane_order(true);
+        else if (name == "bounded-dma-import") fixture_bounded_dma_import();
         else if (name == "partial-alias-import") fixture_partial_alias_import();
         else if (name == "wide-after-offscreen") side_after_offscreen(true);
         else if (name == "classic-after-offscreen") side_after_offscreen(false);

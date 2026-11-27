@@ -28,3 +28,18 @@ The component tests exercise real Vulkan/WGPU pixels, CPU state layout, and the 
 | Four ordered packed-memory transfer dispatches | 4 dispatches | 4 dispatches in 1 compute pass |
 
 The workloads validate pixel order and color/depth/palette values independently. These are component counts, not a measured retail FPS gain. WGPU software Vulkan cannot stand in for Windows DX12, production GPU timing or the reported retail flicker.
+
+## Follow-up: diagnosing the render tail after the drawable-aspect change
+
+Keep the ordinary A/B run free of diagnostic logging. If the runs stop at different points, compare only the common source range and keep skipped source IDs in the ACK gaps. Use a bounded `AT1_RENDER_TAIL_TRACE` replay around those source IDs, on both revisions, at the same resolution and render density. For a density comparison, 100% and 125% need the same fixed route and window size. A scaling difference alone does not identify which GPU stage stalled.
+
+| Event | Field a | Field b |
+| --- | --- | --- |
+| `scene-fork-copy` | Copies made to preserve leased scene color | Bytes copied |
+| `scene-masked-import-copy` | Ordered partial import plane copies | Bytes copied |
+| `scene-masked-import-z` | Partial hardware depth refreshes | Total scissored pixels before per-word masking |
+| `scene-alias-reclaim` | Retained native alias bytes at the 192 MiB boundary | Dirty planes before reclamation (zero means no GPU export) |
+| `native-scene-prefix` | One-based prefix ordinal for this encode | Indexed submissions in flight before the prefix |
+| `native-scene-encoder-count` | Physical prefixes plus the final encoder for this source job | Whether the final encoder is handed to the worker |
+
+The prefix span can contain `finish`, `queue`, and `oldest-fence` spans; do not add nested spans as if they were independent GPU time. The in-flight limit and capture credit are unchanged. A dirty eviction still exports in producer order; a clean eviction does not force an encoder split. Decoded resources remain keyed by native overlay revisions and the packed page/mip/CLUT data they actually read. Whole-cache invalidation is retained for resets and unclassified packed writes. Do not treat an alias-limit crossing or a cache miss as a measured gameplay stall without a paired timing trace.

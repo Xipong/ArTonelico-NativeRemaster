@@ -13,12 +13,9 @@
 #include <unordered_map>
 #include <span>
 #include "native_texture_overlay.hpp"
+#include "native_texture_versions.hpp"
 
 namespace ps2::gs::gpu::hw {
-namespace texture_import {
-inline std::uint64_t epoch=1;
-inline void invalidate() { if(!++epoch) ++epoch; }
-}
 
 struct DecodedTexture {
     WGPUBuffer pixels{},levels{},palette{};
@@ -57,6 +54,7 @@ class TextureDecoder {
     struct Entry {
         std::shared_ptr<DecodedTexture> texture;
         std::list<Key>::iterator recent;
+        std::uint64_t packed_revision;
     };
     std::list<Key> recent_;
     std::unordered_map<Key,Entry,Hash> cache_;
@@ -170,7 +168,8 @@ public:
     // import. The reference then names the *new* encoder for the actual work.
     template<class BeforeImport>
     std::shared_ptr<DecodedTexture> decode(WGPUCommandEncoder &enc,const std::uint32_t *setup,std::uint64_t epoch,
-                                         std::span<const native_memory::NativePlane> native_sources,BeforeImport before_import) {
+                                         std::span<const native_memory::NativePlane> native_sources,BeforeImport before_import,
+                                         std::uint64_t packed_revision=0) {
         if(!pipeline_ || !setup)throw std::runtime_error("Native texture importer is not initialized");
         if(epoch_!=epoch) {clear_cache();epoch_=epoch;}
         Key key;unsigned next=0;
@@ -184,8 +183,15 @@ public:
         for(const auto &plane:native_sources) {version^=plane.revision;version*=1099511628211ull;}
         key.words[next++]=std::uint32_t(version);key.words[next++]=std::uint32_t(version>>32u);
         if(auto found=cache_.find(key);found!=cache_.end()) {
-            recent_.splice(recent_.begin(),recent_,found->second.recent);
-            return found->second.texture;
+            if(found->second.packed_revision==packed_revision) {
+                recent_.splice(recent_.begin(),recent_,found->second.recent);
+                return found->second.texture;
+            }
+            // Future lookups cannot recover the old range revision. Keep
+            // only the new import in the LRU; recorded draws own their refs.
+            bytes_-=found->second.texture->bytes;
+            recent_.erase(found->second.recent);
+            cache_.erase(found);
         }
         // Charge only new dispatches. The caller may submit a closed prefix
         // and replace the encoder before this miss records any new work.
@@ -257,7 +263,7 @@ public:
         }
         wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);wgpuBindGroupRelease(group);
         const auto recent=recent_.insert(recent_.begin(),key);
-        try {cache_.emplace(key,Entry{value,recent});}
+        try {cache_.emplace(key,Entry{value,recent,packed_revision});}
         catch(...) {recent_.erase(recent);throw;}
         bytes_+=bytes;return value;
     }

@@ -1,4 +1,5 @@
 #pragma once
+#include <bitset>
 #ifdef AT1_NATIVE_MODEL_SHADOW
 #include "scene_authored_history.hpp"
 #endif
@@ -313,6 +314,8 @@ bool has_dirty_surfaces();
 // attachments and never an independent raster result.
 void export_dirty_surfaces(WGPUCommandEncoder enc);
 void source_memory_written();
+void source_memory_written(const std::bitset<512> &pages);
+void source_palette_written(unsigned slot);
 // Encode scene work before the specified canonical command; return the open
 // compute pass, if any, so submission keeps both operations in source order.
 WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto,
