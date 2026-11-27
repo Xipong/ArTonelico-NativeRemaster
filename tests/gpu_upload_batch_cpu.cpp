@@ -1420,7 +1420,12 @@ void scene_end_uploads() { fake::forbidden(); }
 SceneCanvas scene_canvas(const native_ui_bridge::Target &, const at1::native_ui::Canvas &,
                          std::uint32_t) { fake::forbidden(); return {}; }
 void scene_extent(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, bool) { fake::forbidden(); }
-bool scene_unclipped_visible(const std::uint32_t *, const std::uint32_t *, int) { return false; }
+bool scene_unclipped_visible(const std::uint32_t *, const std::uint32_t *, int, const char **reason) {
+    if (reason) *reason = "fixture";
+    return false;
+}
+void scene_audit_wide_refusal(WideRefusal, const char *, std::uint64_t, std::uint32_t,
+                              const std::array<std::uint32_t,5> &) { fake::forbidden(); }
 ScenePicture scene_picture(const SceneDisplay &, bool, bool) { fake::forbidden(); return {}; }
 void scene_party_finish_source(std::uint64_t,bool) {}
 void scene_seal(WGPUBuffer, std::uint32_t) { fake::forbidden(); }

@@ -2474,10 +2474,35 @@ void scene_writer(std::uint64_t lo, std::uint64_t hi, std::uint32_t psm, const s
     }
 }
 
-bool scene_unclipped_visible(const std::uint32_t *s, const std::uint32_t *r, int portrait_dx) {
+void scene_audit_wide_refusal(WideRefusal stage, const char *reason, std::uint64_t ingress_frame,
+                              std::uint32_t command, const std::array<std::uint32_t,5> &requested) {
     using namespace live;
-    if (!SC.on || !SC.widescreen || !SC.width || !SC.height || !SC.logical_w || !SC.logical_h ||
-        s[2]*64u != SC.logical_w || s[3] > 1 || !scene_full_x_scissor(s[10])) return false;
+    // At most the first refusal at each stage per audited ingress frame.
+    // A projected draw can be processed before the display source is sealed.
+    // Neither the ingress frame nor this queue cursor identifies a present.
+    static std::array<std::uint64_t,3> last{};
+    const auto i = static_cast<std::size_t>(stage);
+    if (last[i] == ingress_frame) return;
+    last[i] = ingress_frame;
+    constexpr const char *stages[] = {"visibility", "owner", "scene"};
+    std::fprintf(stderr,"[at1-wide-refusal] ingress=%llu command=%u stage=%s reason=%s requested=%x/%u/%02x,%x/%02x working=%x/%u/%02x,%x/%02x valid=%u wide=%u depth=%u gen=%llu boundary=%llu\n",
+        static_cast<unsigned long long>(ingress_frame),command,stages[i],reason,
+        requested[0],requested[1],requested[2],requested[3],requested[4],
+        SC.fbp,SC.fbw,SC.fpsm,SC.zbp,SC.zpsm,unsigned(SC.valid),unsigned(SC.widescreen),unsigned(SC.depth),
+        static_cast<unsigned long long>(SC.gen ? SC.gen->id : 0),static_cast<unsigned long long>(SC.boundary));
+}
+
+bool scene_unclipped_visible(const std::uint32_t *s, const std::uint32_t *r, int portrait_dx,
+                             const char **refusal) {
+    using namespace live;
+    const auto reject = [&](const char *reason) {
+        if (refusal) *refusal = reason;
+        return false;
+    };
+    if (!SC.on || !SC.widescreen || !SC.width || !SC.height || !SC.logical_w || !SC.logical_h)
+        return reject("no wide extent");
+    if (s[2]*64u != SC.logical_w || s[3] > 1) return reject("target layout");
+    if (!scene_full_x_scissor(s[10])) return reject("non-full horizontal scissor");
     const auto kind = r[1] & 3u;
     float left, right, top, bottom;
     if (kind == 0) {
@@ -2486,11 +2511,14 @@ bool scene_unclipped_visible(const std::uint32_t *s, const std::uint32_t *r, int
     } else if (kind == 1) {
         left = std::min(f(r[4]),f(r[4])+f(r[6])); right = std::max(f(r[4]),f(r[4])+f(r[6]));
         top = std::min(f(r[5]),f(r[5])+f(r[7])); bottom = std::max(f(r[5]),f(r[5])+f(r[7]));
-    } else return false; // offscreen discrete cells need no world-frustum extension
+    } else return reject("unsupported primitive"); // discrete cells need no world-frustum extension
     const float clip_top = float(s[11] & 65535u), clip_bottom = float((s[11] >> 16) + 1u);
-    return std::isfinite(left) && std::isfinite(right) && std::isfinite(top) && std::isfinite(bottom) &&
-        left < right && top < bottom && scene_project_x(right)+portrait_dx > 0 && scene_project_x(left)+portrait_dx < SC.logical_w &&
-        bottom > std::max(0.0f,clip_top) && top < std::min(float(SC.logical_h),clip_bottom);
+    if (!std::isfinite(left) || !std::isfinite(right) || !std::isfinite(top) || !std::isfinite(bottom) ||
+        !(left < right && top < bottom)) return reject("invalid projected bounds");
+    if (!(scene_project_x(right)+portrait_dx > 0 && scene_project_x(left)+portrait_dx < SC.logical_w &&
+          bottom > std::max(0.0f,clip_top) && top < std::min(float(SC.logical_h),clip_bottom)))
+        return reject("outside native aperture");
+    return true;
 }
 
 static std::array<std::uint32_t,5> fringe_target_of(const std::uint32_t *s) {
@@ -3007,7 +3035,18 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     const bool same = SC.valid && b.fbp == SC.fbp && b.fbw == SC.fbw && b.fpsm == SC.fpsm;
     // The standalone wide apron is an addition to an existing picture, not
     // evidence of a GS writer or a clear that can open/revoke another target.
-    if (b.wide_only && (!SC.widescreen || !same || !SC.gen)) return;
+    const auto audit_wide = [&](WideRefusal stage, const char *reason) {
+        if (b.wide_only && b.audit_wide)
+            scene_audit_wide_refusal(stage,reason,b.frame,LV.at,{b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm});
+    };
+    if (b.wide_only && (!SC.widescreen || !same || !SC.gen)) {
+        audit_wide(WideRefusal::owner,!SC.widescreen ? "not widescreen" : !SC.valid || !SC.gen ? "target not open" : "color target mismatch");
+        return;
+    }
+    const auto refuse = [&](const char *reason) {
+        audit_wide(WideRefusal::scene,reason);
+        scene_refuse(reason);
+    };
     Rect view, bounds;
     view.add(0, 0, SC.logical_w - 1, SC.logical_h - 1);
     bounds.add(b.minx, b.miny, b.maxx, b.maxy);
@@ -3117,7 +3156,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         }
         if (!any_samples) { SC.feedback_apron = {}; return; }
     }
-    if (!table_fits) { scene_refuse("replacement table bounds"); return; }
+    if (!table_fits) { refuse("replacement table bounds"); return; }
     if (!same) {
         if (first == b.prim_count) return;
         const auto *s = setup(b.prims + first * kPrimWords);
@@ -3136,10 +3175,10 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         SC.prepared_back_bank = switched_bank;
         SC.valid = opened = true;
     }
-    if (mipmapped) { scene_refuse("mipmaps"); return; }
-    if ((SC.color_pages & SC.depth_pages).any()) { scene_refuse("color/depth alias"); return; }
+    if (mipmapped) { refuse("mipmaps"); return; }
+    if ((SC.color_pages & SC.depth_pages).any()) { refuse("color/depth alias"); return; }
     if (!SC.gen) SC.gen = make_gen(SC.width, SC.height, SC.logical_w, SC.logical_h);
-    if (!writable_scene(SC.gen.get(),opened)) { scene_refuse("sealed color allocation"); return; }
+    if (!writable_scene(SC.gen.get(),opened)) { refuse("sealed color allocation"); return; }
     auto material_writes = SC.color_pages | SC.depth_pages | scene_pages(b.fbp,b.fbw,b.fpsm,bounds);
     if (b.zwrite) material_writes |= scene_pages(b.zbp,b.fbw,b.zpsm,bounds);
 
@@ -3159,7 +3198,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     const auto fail = [&](const char *why) {
         LV.vertices.resize(v0); LV.setups.resize(s0); LV.runs.resize(r0); LV.ops.resize(o0);
         SC.completed_aprons.resize(apron0);
-        scene_refuse(why);
+        refuse(why);
     };
     std::size_t pending = r0;
     bool pending_native_effect = false;

@@ -203,3 +203,83 @@ def test_retail_scene_polygon_side_clip(tmp_path):
                    check=True, timeout=120)
     subprocess.run([str(binary), str(elf)], check=True, timeout=30,
                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+
+
+def test_wide_refusal_audit_keeps_ingress_and_target_distinct(tmp_path):
+    hw = (RT / 'src/gs/gpu/hwdraw.cpp').read_text()
+    ingress = hw[hw.index('const bool same = SC.valid', hw.index('void scene_batch(')):
+                 hw.index('    Rect view, bounds;', hw.index('void scene_batch('))]
+    reporter = hw[hw.index('void scene_audit_wide_refusal('):
+                  hw.index('static std::array<std::uint32_t,5> fringe_target_of(')]
+    source = tmp_path / 'wide-audit.cpp'
+    source.write_text(r'''
+#include "hwdraw.hpp"
+#include <cassert>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <bit>
+namespace ps2::gs::gpu::hw {
+namespace live {
+struct Gen { std::uint64_t id = 9; };
+struct State {
+    bool on = true, valid = false, depth = true, widescreen = true;
+    std::uint32_t width = 2560, height = 1440, logical_w = 640, logical_h = 448;
+    std::uint32_t fbp = 0, fbw = 10, fpsm = 1, zbp = 0x200, zpsm = 0x31;
+    std::uint64_t boundary = 71;
+    Gen *gen = nullptr;
+} SC;
+struct { std::uint32_t at = 400; } LV;
+}
+float f(std::uint32_t word) { return std::bit_cast<float>(word); }
+bool scene_full_x_scissor(std::uint32_t sc) { return sc == 639u << 16; }
+float scene_project_x(float px) { return 80 + px * .75f; }
+void scene_refuse(const char *) { live::SC.valid = false; }
+''' + reporter + '\nvoid intake(const SceneBatch &b,bool material_refused) {\nusing namespace live;\n' +
+        ingress + r'''
+    if (material_refused) refuse("mipmaps");
+}
+void witness() {
+    using namespace live;
+    SceneBatch b{};
+    b.wide_only = true;
+    b.fbp=0x1180; b.fbw=10; b.fpsm=1; b.zbp=0x200; b.zpsm=0x31; b.frame=72;
+    intake(b,false); // ordinary mode does not log
+    b.audit_wide=true;
+    intake(b,false); // before the working target opens
+    intake(b,false); // same ingress and same stage must not flood the audit
+    Gen g;
+    SC.gen=&g; SC.valid=true; SC.fbp=b.fbp; ++LV.at;
+    intake(b,false); // accepted after clear; not a refusal
+    assert(SC.valid);
+    intake(b,true); // same attached target, different rejection stage
+    assert(!SC.valid);
+    ++b.frame;
+    SC.valid=true; SC.fbp=0;
+    intake(b,false); // a different bank must leave the working target alone
+    assert(SC.valid && SC.fbp==0);
+    std::uint32_t s[40]{}, r[28]{};
+    s[2]=10; s[3]=1;
+    const char *why=nullptr;
+    assert(!scene_unclipped_visible(s,r,0,&why));
+    scene_audit_wide_refusal(WideRefusal::visibility,why,b.frame,LV.at,{0,10,1,0x200,0x31});
+}
+}
+int main() { ps2::gs::gpu::hw::witness(); }
+''')
+    binary = tmp_path / 'wide-audit'
+    wgpu = Path(os.environ.get('AT1_WGPU_ROOT', ROOT / 'tests/vendor/wgpu-native')) / 'include'
+    subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20',
+                    '-I' + str(wgpu), '-I' + str(RT / 'include'),
+                    '-I' + str(RT / 'src/gs/gpu'), str(source), '-o', str(binary)],
+                   check=True, timeout=45)
+    result = subprocess.run([str(binary)], capture_output=True, text=True, check=True, timeout=10)
+    lines = result.stderr.splitlines()
+    assert len(lines) == 4, lines
+    assert 'ingress=72 command=400 stage=owner reason=target not open' in lines[0]
+    assert 'requested=1180/10/01,200/31 working=0/10/01,200/31' in lines[0]
+    assert 'valid=0 wide=1 depth=1 gen=0 boundary=71' in lines[0]
+    assert 'ingress=72 command=401 stage=scene reason=mipmaps' in lines[1]
+    assert 'working=1180/10/01,200/31 valid=1 wide=1 depth=1 gen=9 boundary=71' in lines[1]
+    assert 'ingress=73 command=401 stage=owner reason=color target mismatch' in lines[2]
+    assert 'stage=visibility reason=non-full horizontal scissor' in lines[3]

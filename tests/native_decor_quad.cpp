@@ -83,12 +83,12 @@ void draw(const State &s,const Vertex *v,int count) {
     std::uint32_t setup[12]{};setup[2]=10;setup[3]=1;setup[10]=clip_x;setup[11]=clip_y;
     auto &view=scene_witness::live::SC;
     view={true,true,1920,1080,640,448};
-    const bool wide=scene_witness::scene_unclipped_visible(setup,rec,0);
+    const bool wide=scene_witness::scene_unclipped_visible(setup,rec,0,nullptr);
     view.widescreen=false;
-    check(!scene_witness::scene_unclipped_visible(setup,rec,0),"native SC off in 4:3 fallback");
+    check(!scene_witness::scene_unclipped_visible(setup,rec,0,nullptr),"native SC off in 4:3 fallback");
     view.widescreen=true;
     setup[10]|=1;
-    check(!scene_witness::scene_unclipped_visible(setup,rec,0),"explicit scissor ownership retained");
+    check(!scene_witness::scene_unclipped_visible(setup,rec,0,nullptr),"explicit scissor ownership retained");
     triangles.push_back({{v[0],v[1],v[2]},box[0]<=box[2] && box[1]<=box[3],wide});
 }
 bool draw_title_sprite(const State &, const Vertex *, int) { unexpected(); }

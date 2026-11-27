@@ -7160,7 +7160,15 @@ struct Window {
 void draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache &cache,
                            std::uint32_t (&record)[kPrimWords],const hse::RasterKey *hse_key,
                            const std::uint32_t *s) {
-    if (!g_pc_scene || !hw::scene_unclipped_visible(cache.setup,record)) return;
+    if (!g_pc_scene) return;
+    const char *refusal = nullptr;
+    if (!hw::scene_unclipped_visible(cache.setup,record,0,&refusal)) {
+        const auto frame = frame_count();
+        if (scene_audit_includes(frame))
+            hw::scene_audit_wide_refusal(hw::WideRefusal::visibility,refusal,frame,
+                static_cast<std::uint32_t>(g_commands.size()),{s[1],s[2],s[3],s[5],s[6]});
+        return;
+    }
     hse::raster_decline(hse_key,hse::RasterStage::hw_only);
     auto &b=g_batch;
     const auto count=static_cast<unsigned>(b.prims.size()/kPrimWords);
@@ -7202,6 +7210,7 @@ void draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache
     hw::SceneBatch batch{b.prims.data(),1,b.setups.data(),1,b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,b.zte,b.zwrite,
                          b.minx,b.miny,b.maxx,b.maxy,nullptr,0,frame_count()};
     batch.wide_only = true;
+    batch.audit_wide = scene_audit_includes(batch.frame);
     const bool mip_selection=b.any_mip && scene_requires_mip_selection(b.setups,b.mips);
     hw::scene_batch(batch,mip_selection,material,{g_arena.data(),g_arena.size()});
     reset_batch(); // discard the temporary shape; canonical queue is unchanged
