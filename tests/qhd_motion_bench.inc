@@ -3,7 +3,7 @@
 #ifdef NDEBUG
 #error "The motion fixture must run with its assertion oracles enabled."
 #endif
-void benchmark_qhd_motion(WGPUDevice device, WGPUQueue queue) {
+void benchmark_qhd_motion(WGPUDevice device, WGPUQueue queue, bool gpu_timestamps) {
     constexpr unsigned W=3200,H=1800,columns=20,rows=12;
     constexpr gpu::PoseTarget layout{1,W,H};
     constexpr std::int64_t tick=16'666'667;
@@ -34,7 +34,14 @@ void benchmark_qhd_motion(WGPUDevice device, WGPUQueue queue) {
         }
     }
     using Clock=std::chrono::steady_clock;
-    std::vector<double> host,completed;
+    std::vector<double> host,completed,gpu_time;
+    constexpr unsigned reps=48, warmup=8, slots=3, samples=(reps-warmup)*slots;
+    WGPUQuerySet queries{};
+    if (gpu_timestamps) {
+        auto q=WGPU_QUERY_SET_DESCRIPTOR_INIT;
+        q.type=WGPUQueryType_Timestamp; q.count=samples*2;
+        queries=wgpuDeviceCreateQuerySet(device,&q); assert(queries);
+    }
     auto check=[&](unsigned slot) {
         constexpr auto bytes=std::uint64_t(W)*H*4;
         auto rb=buffer(device,bytes,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst);
@@ -60,33 +67,60 @@ void benchmark_qhd_motion(WGPUDevice device, WGPUQueue queue) {
         }
         wgpuBufferUnmap(rb); wgpuBufferRelease(rb); wgpuCommandBufferRelease(cmd); wgpuCommandEncoderRelease(encoder);
     };
-    for(unsigned rep=0;rep<48;++rep) {
+    for(unsigned rep=0;rep<reps;++rep) {
         gpu::ScenePlayback playback(device,tick);
         assert(playback.configure(240));
         assert(playback.publish({1,1,0,layout,parts,poses[0]}));
         assert(playback.publish({2,1,tick,layout,parts,poses[1]}));
         wgpuDevicePoll(device,true,nullptr);
-        for(unsigned slot=1;slot<=3;++slot) {
+        for(unsigned slot=1;slot<=slots;++slot) {
             const auto begin=Clock::now();
             auto encoder=wgpuDeviceCreateCommandEncoder(device,nullptr); assert(encoder);
+            const auto index=static_cast<unsigned>(host.size())*2;
+            if (queries && rep>=warmup) wgpuCommandEncoderWriteTimestamp(encoder,queries,index);
             assert(playback.record_intermediate(((4+slot)*1'000'000'000ll+239)/240,painter,encoder,layout,pass));
+            if (queries && rep>=warmup) wgpuCommandEncoderWriteTimestamp(encoder,queries,index+1);
             auto cmd=wgpuCommandEncoderFinish(encoder,nullptr); assert(cmd);
             const auto fence=wgpuQueueSubmitForIndex(queue,1,&cmd);
             const auto submitted=Clock::now();
             wgpuDevicePoll(device,true,&fence);
             const auto end=Clock::now();
-            if(rep>=8) {
+            if(rep>=warmup) {
                 host.push_back(std::chrono::duration<double,std::milli>(submitted-begin).count());
                 completed.push_back(std::chrono::duration<double,std::milli>(end-begin).count());
             }
             wgpuCommandBufferRelease(cmd); wgpuCommandEncoderRelease(encoder);
-            if(!rep || rep==47) check(slot);
+            if(!rep || rep+1==reps) check(slot);
         }
     }
-    for(auto [name,times]:{std::pair{"encode-submit",&host},std::pair{"through-fence",&completed}}) {
+    if (queries) {
+        constexpr auto bytes=samples*2*sizeof(std::uint64_t);
+        auto resolved=buffer(device,bytes,WGPUBufferUsage_QueryResolve|WGPUBufferUsage_CopySrc);
+        auto rb=buffer(device,bytes,WGPUBufferUsage_CopyDst|WGPUBufferUsage_MapRead);
+        auto enc=wgpuDeviceCreateCommandEncoder(device,nullptr); assert(enc);
+        wgpuCommandEncoderResolveQuerySet(enc,queries,0,samples*2,resolved,0);
+        wgpuCommandEncoderCopyBufferToBuffer(enc,resolved,0,rb,0,bytes);
+        auto cmd=wgpuCommandEncoderFinish(enc,nullptr); assert(cmd); wgpuQueueSubmit(queue,1,&cmd);
+        std::atomic_int mapped{};
+        auto cb=WGPU_BUFFER_MAP_CALLBACK_INFO_INIT; cb.mode=WGPUCallbackMode_AllowSpontaneous; cb.userdata1=&mapped;
+        cb.callback=[](WGPUMapAsyncStatus s,WGPUStringView,void *p,void*) { *static_cast<std::atomic_int*>(p)=s==WGPUMapAsyncStatus_Success?1:-1; };
+        wgpuBufferMapAsync(rb,WGPUMapMode_Read,0,bytes,cb);
+        while (!mapped.load()) wgpuDevicePoll(device,true,nullptr);
+        assert(mapped.load()==1);
+        const auto *ts=static_cast<const std::uint64_t*>(wgpuBufferGetConstMappedRange(rb,0,bytes)); assert(ts);
+        const auto ns=wgpuQueueGetTimestampPeriod(queue); assert(ns>0);
+        for (unsigned i=0;i<samples*2;i+=2) {
+            assert(ts[i+1]>ts[i]); gpu_time.push_back(double(ts[i+1]-ts[i])*ns/1e6);
+        }
+        wgpuBufferUnmap(rb); wgpuBufferRelease(rb); wgpuBufferRelease(resolved);
+        wgpuCommandBufferRelease(cmd); wgpuCommandEncoderRelease(enc); wgpuQuerySetRelease(queries);
+    }
+    for(auto [name,times]:{std::pair{"encode-submit",&host},std::pair{"through-fence",&completed},std::pair{"GPU",&gpu_time}}) {
+        if (times->empty()) continue;
         std::sort(times->begin(),times->end()); const auto n=times->size();
         const auto percentile=[&](unsigned p){ return (*times)[(n*p+99)/100-1]; };
         std::cout<<"QHD125 motion "<<name<<" n="<<n<<" p50="<<percentile(50)<<" p95="<<percentile(95)
-                 <<" p99="<<percentile(99)<<" max="<<times->back()<<" ms\n";
+                 <<" p99="<<percentile(99)<<" max="<<times->back()<<" ms over4="
+                 <<(times->end()-std::upper_bound(times->begin(),times->end(),4.0))<<'\n';
     }
 }

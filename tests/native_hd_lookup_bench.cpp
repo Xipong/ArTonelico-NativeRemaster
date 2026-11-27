@@ -7,6 +7,7 @@
 #include <fstream>
 #include <new>
 #include <stdexcept>
+#include <string_view>
 
 namespace {
 bool count_allocations=false;
@@ -43,31 +44,51 @@ void save(const std::filesystem::path &path) {
 }
 int main(int argc,char **argv) {
     try {
-        if (argc!=3) throw std::runtime_error("usage: hd-lookup-bench FRESH_DIRECTORY ITERATIONS");
+        const bool indexed=argc==4 && std::string_view(argv[3])=="--indexed-churn";
+        if (argc!=3 && !indexed)
+            throw std::runtime_error("usage: hd-lookup-bench FRESH_DIRECTORY ITERATIONS [--indexed-churn]");
         const std::filesystem::path root=std::filesystem::absolute(argv[1]);
         const auto iterations=std::stoull(argv[2]);
         if (!iterations || iterations>100000000 || !std::filesystem::create_directory(root))
             throw std::runtime_error("fresh directory and 1..100000000 iterations required");
         save(root/"1-00000000.dds");
-        at1::hd::Consumer consumer([](auto,auto bp,auto,auto x,auto y) {
+        at1::hd::Consumer consumer([](auto psm,auto bp,auto,auto x,auto y) {
+            if (psm==0x1b) return at1::hd::Location{bp*64+y*16+x,24,0xffu};
             return at1::hd::Location{bp*64+y*16+x,0,~0u};
         });
-        const std::uint32_t rec[11]={256,1,0,0,0,4,0,16,0,0,32};
+        const unsigned psm=indexed?0x1b:0, side=indexed?8:4, exp=indexed?3:2;
+        const std::uint32_t rec[11]={256,1,psm,0,0,side,0,side*side,0,0,indexed?8u:32u};
+        const std::uint32_t clut[11]={512,1,0,0,0,16,0,256,0,0,32};
+        const std::uint32_t load[10]={0,1,512,0,0,0,1,0,0,0};
+        const std::uint32_t foreign[10]={2,2,512,0,0,0,0,0,0,0};
         Bytes source(64);
         for (unsigned i=0;i<source.size();++i) source[i]=std::uint8_t(i+17);
-        const at1::hd::Request request{256u|(1ull<<14)|(2ull<<26)|(2ull<<30),0x1280000011ull,0,1,false};
-        consumer.configure(root.string()); consumer.upload(rec,source);
+        Bytes colors(1024);
+        for (unsigned i=0;i<colors.size();++i) colors[i]=std::uint8_t(i/256+i*17);
+        const at1::hd::Request request{256u|(1ull<<14)|(std::uint64_t(psm)<<20)|(std::uint64_t(exp)<<26)|
+                                     (std::uint64_t(exp)<<30),0x1280000011ull,0,1,false};
+        const auto feed=[&] {
+            consumer.configure(root.string()); consumer.upload(rec,source);
+            if (indexed) { consumer.upload(clut,colors); consumer.palette_load(load); }
+        };
+        feed();
         std::string key; consumer.lookup(request,&key);
         if (key.empty()) throw std::runtime_error("missing coherent benchmark key");
         save(root/(key+".dds"));
-        consumer.configure(root.string()); consumer.upload(rec,source);
+        feed();
         if (!consumer.lookup(request)) throw std::runtime_error("missing benchmark replacement");
-        for (unsigned i=0;i<10000;++i) consumer.lookup(request);
+        const auto lookup=[&] {
+            // An unrelated palette load advances the shadow revision without
+            // changing this indexed texture. The lookup must rebuild its key.
+            if (indexed) consumer.palette_load(foreign);
+            return consumer.lookup(request);
+        };
+        for (unsigned i=0;i<10000;++i) lookup();
         allocations=0; count_allocations=true;
         const auto started=std::chrono::steady_clock::now();
         std::uint64_t checksum=0;
         for (std::uint64_t i=0;i<iterations;++i) {
-            const auto image=consumer.lookup(request);
+            const auto image=lookup();
             if (image) checksum+=image->blocks[0];
         }
         const auto elapsed=std::chrono::steady_clock::now()-started;
@@ -75,7 +96,8 @@ int main(int argc,char **argv) {
         const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
         if (checksum!=iterations*std::uint64_t(0x12345678) || consumer.stats().load!=1)
             throw std::runtime_error("benchmark lost replacement or reloaded cached bytes");
-        std::printf("{\"iterations\":%llu,\"elapsed_ns\":%lld,\"ns_per_lookup\":%.3f,\"allocations\":%zu,\"checksum\":%llu,\"key\":\"%s\"}\n",
+        std::printf("{\"scenario\":\"%s\",\"iterations\":%llu,\"elapsed_ns\":%lld,\"ns_per_lookup\":%.3f,\"allocations\":%zu,\"checksum\":%llu,\"key\":\"%s\"}\n",
+            indexed?"T8H_256_CLUT_with_unrelated_CLUT_load":"CT32_warm_hit",
             static_cast<unsigned long long>(iterations),static_cast<long long>(ns),
             double(ns)/double(iterations),allocations,static_cast<unsigned long long>(checksum),key.c_str());
         return 0;

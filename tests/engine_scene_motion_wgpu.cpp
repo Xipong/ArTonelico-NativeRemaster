@@ -1095,6 +1095,13 @@ int main(int argc,char **argv) {
         assert(s==WGPURequestDeviceStatus_Success); *static_cast<WGPUDevice*>(p)=d;
     };
     auto desc=WGPU_DEVICE_DESCRIPTOR_INIT;
+    const bool gpu_timestamps=argc==2 && std::string_view(argv[1])=="--bench-qhd-gpu";
+    const WGPUFeatureName features[]={WGPUFeatureName_TimestampQuery,
+        static_cast<WGPUFeatureName>(WGPUNativeFeature_TimestampQueryInsideEncoders)};
+    if (gpu_timestamps) {
+        for (const auto f:features) assert(wgpuAdapterHasFeature(adapter,f));
+        desc.requiredFeatures=features; desc.requiredFeatureCount=std::size(features);
+    }
     std::atomic_uint errors{};
     desc.uncapturedErrorCallbackInfo.userdata1=&errors;
     desc.uncapturedErrorCallbackInfo.callback=[](const WGPUDevice*,WGPUErrorType,WGPUStringView v,void *p,void*) {
@@ -1103,7 +1110,7 @@ int main(int argc,char **argv) {
     wgpuAdapterRequestDevice(adapter,&desc,dcb);
     while (!device) wgpuInstanceProcessEvents(instance);
     auto q=wgpuDeviceGetQueue(device); assert(q);
-    if (argc==2 && std::string_view(argv[1])=="--bench-qhd") benchmark_qhd_motion(device,q);
+    if (gpu_timestamps || (argc==2 && std::string_view(argv[1])=="--bench-qhd")) benchmark_qhd_motion(device,q,gpu_timestamps);
     else if (argc==2) authored_model_motion(device,q,argv[1]);
     else {
         exercise(device,q);

@@ -115,7 +115,7 @@ void consumer(const std::filesystem::path &root) {
         ++cases;
     }
     // Historical slot, CSM1 CSA, CSM2 and 16-bit TEXA expansion.
-    for(unsigned cpsm:{0u,2u,10u})for(unsigned csm:{0u,1u}) {
+    for(unsigned cpsm:{0u,1u,2u,10u})for(unsigned csm:{0u,1u}) {
         auto s=source(PSMT4,5,4,0,cpsm,3,csm);g_hd.configure(root.string());feed_source(s);
         std::string k;g_hd.lookup(s.request,&k);check(k==expected(s),"CSA/CSM/TEXA palette mismatch");save(root/(k+".dds"),dds(128,64));
         g_hd.configure(root.string());feed_source(s);const auto saved=s.request;check(bool(g_hd.lookup(saved)),"historical palette fixture miss");
@@ -317,6 +317,32 @@ void planner(const std::filesystem::path &root, bool background = false) {
     check(data[at+1]==128 && data[at+2]==64 && data[at+5]==32 && data[at+6]==16,"wrong arena source/HD dimensions");
     check(data[payload]==0x68880080 && g_hd.stats().draw==1,"DDS payload/draw witness missing");
     const auto before=g_hd_submit_bytes;auto twice=plan_hd(1);check(g_arena.data()[twice]==payload && before==g_hd_submit_bytes,"same-submit payload duplicated");
+    std::array<std::uint32_t,8> reference_row;
+    std::copy_n(g_arena.data()+twice,reference_row.size(),reference_row.begin());
+    for (const unsigned setups:{8u,9u}) {
+        reset_batch();queue();
+        for (unsigned i=1;i<setups;++i) {
+            auto request=s.request;
+            request.mipmapped=i+1!=setups;
+            g_batch.hd.push_back(request);
+            g_batch.setups.insert(g_batch.setups.end(),w,w+kSetupWords);
+            prim[0]=i;g_batch.prims.append(prim,kPrimWords);
+        }
+        prim[0]=0;
+        const auto draws=g_hd.stats().draw, unresolved=g_source_draws[0];
+        const auto offset=plan_hd(setups);
+        check(offset!=~0u && g_hd_submit_bytes==before,"mixed batch lost or duplicated replacement");
+        const auto *rows=g_arena.data()+offset;
+        for (unsigned i=0;i<setups;++i) {
+            const auto row=std::span(rows+i*8,8);
+            if (!i || i+1==setups)
+                check(std::equal(row.begin(),row.end(),reference_row.begin()),"mixed batch changed descriptor bytes");
+            else
+                check(row[0]==~0u && std::all_of(row.begin()+1,row.end(),[](auto v){return v==0;}),
+                      "mipmapped setup did not keep its exact fallback descriptor");
+        }
+        check(g_hd.stats().draw==draws+2 && g_source_draws[0]==unresolved+setups,"mixed batch draw statistics differ");
+    }
     // Immutable arena lifetime: source/cache invalidation cannot rewrite a queued payload.
     g_hd.reset();check(g_arena.data()[payload]==0x68880080,"cache retirement changed in-flight payload");
     reset_batch();feed_source(s);

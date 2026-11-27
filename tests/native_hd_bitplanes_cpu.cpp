@@ -31,7 +31,6 @@ Source prepared(const std::filesystem::path &root,unsigned psm) {
 }
 void run(const std::filesystem::path &root,bool writes) {
     save(root/"1-2-00000893.dds",dds(16,16));
-    g_decode=false;palette_consumer=true;
     for(unsigned psm:{PSMT4HH,PSMT8H,PSMT4HL}) {
         auto s=prepared(root,psm);const auto original=expected(s);
         queue(s.request);

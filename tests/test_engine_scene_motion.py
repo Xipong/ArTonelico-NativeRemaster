@@ -49,9 +49,10 @@ def test_engine_scene_motion_wgpu(tmp_path):
     _run_scene_wgpu(tmp_path)
 
 
-@pytest.mark.skipif(os.environ.get('AT1_BENCH_QHD_MOTION') != '1', reason='optional QHD/125% timing run')
+@pytest.mark.skipif(os.environ.get('AT1_BENCH_QHD_MOTION') not in ('1', 'gpu'), reason='optional QHD/125% timing run')
 def test_qhd_motion_benchmark(tmp_path):
-    _run_scene_wgpu(tmp_path, ('--bench-qhd',))
+    flag = '--bench-qhd-gpu' if os.environ['AT1_BENCH_QHD_MOTION'] == 'gpu' else '--bench-qhd'
+    _run_scene_wgpu(tmp_path, (flag,))
 
 
 def test_engine_scene_retail_hse_wgpu(tmp_path):
