@@ -218,9 +218,9 @@ int main(int argc,char **argv){try{
  for(unsigned mode=0;mode<3;++mode)for(unsigned route=0;route<2;++route)
  for(unsigned bank_index=0;bank_index<2;++bank_index)
  for(unsigned stop=0;stop<=4;++stop) {
+    ++empty_cases;
     fresh(mode);atlas_dma::reset_epoch();
     g_options.widescreen=true;
-    constexpr unsigned texture_row=0xadeae0+2025*320;
     const unsigned scratch=kScratchpadBase+bank_index*8192;
     auto c=seed();
     st32(display,scratch);st32(display+4,scratch);st32(display+48,0);
@@ -234,9 +234,9 @@ int main(int argc,char **argv){try{
     std::array<std::uint8_t,32> initial_stack;
     std::copy_n(g_ram+sp-32,initial_stack.size(),initial_stack.begin());
     constexpr unsigned timer=0xa7ea70-32392;
-    st32(timer,0);
     const auto run=[&](Flush f) {
         Cpu current=initial;flush_helper_count=flush_dma_count=0;flush_yield=stop;flush_helpers.clear();
+        st32(timer,0);
         std::copy(initial_display.begin(),initial_display.end(),g_ram+display);
         std::copy(initial_stack.begin(),initial_stack.end(),g_ram+sp-32);
         unsigned entry=route?0x106b6c:0x106a0c;

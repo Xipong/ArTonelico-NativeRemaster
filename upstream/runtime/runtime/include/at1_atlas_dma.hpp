@@ -26,45 +26,19 @@ struct Cell { std::uint16_t left,top,right,bottom; };
 using Consumer = void (*)(const gs::State &,const gs::Vertex *,int,Cell);
 inline Consumer consumer;
 struct Claim { std::uint32_t offset; Cell cell; };
-// A draw created by the native scene owner, not a replacement GIF packet.
-// offset is the byte position BEFORE the next original tag (or at stream end).
-struct SideQuad {
-    struct Vertex { std::uint32_t x16, y16, z, u16, v16; };
-    std::array<Vertex,4> strip;
-    std::uint64_t tex0;
-    std::uint32_t offset;
-    std::uint8_t context;
-    std::uint32_t fog_color{0x1000000u}; // sentinel preserves the inherited GS fog color
-    std::uint8_t fog{255};
-    std::uint32_t rgba{0x80808080u};
-    // Optional exact type-50 cell. Reversed bounds mean no cell ownership.
-    // Keep plain integer fields: queued bytes never decode to a C++ bool.
-    Cell cell{1,1,0,0};
-};
-inline void (*side_consumer)(const gs::State &,std::span<const SideQuad>){};
-// The source's final empty flush has no guest DMA to carry its admitted
-// side draws. Bind its publisher to the ordinary ordered GIF transport,
-// never directly to the render-thread consumer above.
-inline bool (*side_only_publisher)(std::uint64_t,std::span<const SideQuad>){};
-// A render working set, not a limit on geometry in an original bank. Culled
-// side quads consume no guest QW, so one tag boundary can own any list length.
-inline constexpr unsigned side_batch_size=16;
+// Only cells of actual emitted GIF quads cross this boundary. The reserved
+// word keeps the prefix layout stable and rejects obsolete mixed envelopes.
 struct Message {
     std::uint64_t epoch;
-    std::uint32_t qwc, count, side_count;
+    std::uint32_t qwc, count;
     std::array<Claim,capacity> claims;
-    std::vector<SideQuad> sides;
     std::array<std::uint8_t,bank_bytes> stream;
 };
 struct WireHeader {
     std::uint64_t epoch;
-    std::uint32_t count, side_count;
+    std::uint32_t count, reserved;
 };
-static_assert(sizeof(WireHeader)==16 && std::is_trivially_copyable_v<Claim> &&
-              std::is_trivially_copyable_v<SideQuad> && std::is_standard_layout_v<SideQuad>);
-// Ring::post has a 32-bit byte length. Refuse only an unrepresentable envelope
-// or allocation failure, never a scene-dependent fixed quad count.
-inline constexpr auto max_side_count=(UINT32_MAX-bank_bytes-sizeof(WireHeader)-capacity*sizeof(Claim))/sizeof(SideQuad);
+static_assert(sizeof(WireHeader)==16 && std::is_trivially_copyable_v<Claim>);
 using WireBuffer=std::vector<std::uint8_t>;
 inline std::atomic<std::uint64_t> epoch{1};
 inline bool current(std::uint64_t id) noexcept { return id && id==epoch.load(std::memory_order_relaxed); }
@@ -95,31 +69,6 @@ inline bool quad(std::span<const std::uint8_t,quad_bytes> packet,Cell cell) noex
     }
     return true;
 }
-// A byte offset alone does not establish ordering: it may point into the
-// data of a tag (including IMAGE). Prove all offsets against the complete
-// original stream before making ANY side draw visible to the consumer.
-template<class ReadSide>
-inline bool valid_side_records(std::span<const std::uint8_t> stream, unsigned count, ReadSide read) noexcept {
-    const auto qwc=stream.size()/16;
-    unsigned at=0;
-    const auto advance=[&] {
-        const auto tag=word<std::uint64_t>(stream.data()+at*16);
-        const auto loops=unsigned(tag)&0x7fffu, mode=unsigned(tag>>58)&3u, regs=unsigned(tag>>60)&15u;
-        const auto data=loops*(regs ? regs : 16u);
-        const auto payload=mode==0 ? data : mode==1 ? (data+1)/2 : loops;
-        if(payload>=qwc-at) return false;
-        at+=payload+1;
-        return true;
-    };
-    for(unsigned i=0;i<count;++i) {
-        const auto [offset, ctx]=read(i);
-        if(ctx>1 || offset>stream.size()) return false;
-        while(at*16<offset) if(!advance()) return false;
-        if(at*16!=offset) return false;
-    }
-    while(at<qwc) if(!advance()) return false;
-    return true;
-}
 template<class ReadClaim>
 inline bool valid_claim_records(std::span<const std::uint8_t> stream, unsigned count, ReadClaim read) noexcept {
     if(stream.size()<quad_bytes || !count || count>capacity) return false;
@@ -132,18 +81,10 @@ inline bool valid_claim_records(std::span<const std::uint8_t> stream, unsigned c
     }
     return true;
 }
-struct SidePosition { std::uint32_t offset; std::uint8_t context; };
 inline bool valid(const Message &m) noexcept {
     if(!m.qwc || m.qwc>bank_bytes/16) return false;
-    const auto stream=std::span(m.stream).first(m.qwc*16);
-    // Both metadata families can belong to one original scratch bank.
-    // They describe different draws at the same ordered GIF frontier.
-    return (m.count || m.side_count) && m.side_count==m.sides.size() &&
-        m.side_count<=max_side_count &&
-        (!m.count || valid_claim_records(stream,m.count,[&](unsigned i) { return m.claims[i]; })) &&
-        (!m.side_count || valid_side_records(stream,m.side_count,[&](unsigned i) {
-            return SidePosition{m.sides[i].offset,m.sides[i].context};
-        }));
+    return valid_claim_records(std::span(m.stream).first(m.qwc*16),m.count,
+        [&](unsigned i) { return m.claims[i]; });
 }
 
 // The original stream is the first bounded prefix of every queue item. Even
@@ -154,8 +95,8 @@ inline std::span<const std::uint8_t> original_bytes(unsigned qwc,std::span<const
 }
 inline std::span<const std::uint8_t> encode(const Message &m,WireBuffer &storage) noexcept {
     if(!valid(m))return {};
-    const WireHeader header{m.epoch,m.count,m.side_count};
-    const auto bytes=std::size_t(m.qwc)*16+sizeof header+m.count*sizeof(Claim)+m.sides.size()*sizeof(SideQuad);
+    const WireHeader header{m.epoch,m.count,0};
+    const auto bytes=std::size_t(m.qwc)*16+sizeof header+m.count*sizeof(Claim);
     if(bytes>UINT32_MAX)return {};
     try { storage.resize(bytes); } catch(const std::bad_alloc &) { return {}; }
     auto *dst=storage.data();
@@ -163,7 +104,6 @@ inline std::span<const std::uint8_t> encode(const Message &m,WireBuffer &storage
     append(m.stream.data(),m.qwc*16);
     append(&header,sizeof header);
     append(m.claims.data(),m.count*sizeof(Claim));
-    append(m.sides.data(),m.sides.size()*sizeof(SideQuad));
     return storage;
 }
 struct WireView {
@@ -172,19 +112,12 @@ struct WireView {
     std::span<const std::uint8_t> claim_bytes() const noexcept {
         return records.first(std::size_t(header.count)*sizeof(Claim));
     }
-    std::span<const std::uint8_t> side_bytes() const noexcept {
-        return records.subspan(std::size_t(header.count)*sizeof(Claim));
-    }
     bool valid() const noexcept {
-        if(records.empty() || header.count>capacity || header.side_count>max_side_count ||
-           records.size()!=std::size_t(header.count)*sizeof(Claim)+std::size_t(header.side_count)*sizeof(SideQuad))
-            return false;
-        return (!header.count || valid_claim_records(stream,header.count,[&](unsigned i) {
-            return word<Claim>(claim_bytes().data()+std::size_t(i)*sizeof(Claim));
-        })) && (!header.side_count || valid_side_records(stream,header.side_count,[&](unsigned i) {
-            const auto *p=side_bytes().data()+std::size_t(i)*sizeof(SideQuad);
-            return SidePosition{word<std::uint32_t>(p+offsetof(SideQuad,offset)),p[offsetof(SideQuad,context)]};
-        }));
+        if(header.reserved || !header.count || header.count>capacity ||
+           records.size()!=std::size_t(header.count)*sizeof(Claim))return false;
+        return valid_claim_records(stream,header.count,[&](unsigned i) {
+            return word<Claim>(records.data()+std::size_t(i)*sizeof(Claim));
+        });
     }
 };
 // Borrow from the queue item only for the duration of its consumer. The next
@@ -195,10 +128,9 @@ inline WireView view_wire(unsigned qwc,std::span<const std::uint8_t> wire) noexc
     const auto suffix=wire.subspan(original.size());
     if(suffix.size()<sizeof(WireHeader))return {};
     const auto header=word<WireHeader>(suffix.data());
-    if(header.count>capacity || header.side_count>max_side_count ||
-       (!header.count && !header.side_count)) return {};
+    if(header.reserved || !header.count || header.count>capacity)return {};
     const auto records=suffix.subspan(sizeof header);
-    const auto bytes=std::size_t(header.count)*sizeof(Claim)+std::size_t(header.side_count)*sizeof(SideQuad);
+    const auto bytes=std::size_t(header.count)*sizeof(Claim);
     if(records.size()!=bytes)return {};
     return {header,original,records};
 }
@@ -206,73 +138,11 @@ inline bool decode(unsigned qwc,std::span<const std::uint8_t> wire,Message &m) n
     const auto view=view_wire(qwc,wire);
     if(!current(view.header.epoch) || !view.valid())return false;
     const auto &header=view.header;
-    try { m.sides.resize(header.side_count); } catch(const std::bad_alloc &) { return false; }
-    m.epoch=header.epoch;m.qwc=qwc;m.count=header.count;m.side_count=header.side_count;
+    m.epoch=header.epoch;m.qwc=qwc;m.count=header.count;
     std::memcpy(m.stream.data(),view.stream.data(),view.stream.size());
-    if(header.count)std::memcpy(m.claims.data(),view.claim_bytes().data(),view.claim_bytes().size());
-    if(header.side_count)std::memcpy(m.sides.data(),view.side_bytes().data(),view.side_bytes().size());
+    std::memcpy(m.claims.data(),view.claim_bytes().data(),view.claim_bytes().size());
     return true;
 }
-
-// A separate envelope for a proven final zero-QWC frontier. It contains no
-// original GIF prefix and has no legacy replay path: malformed or stale
-// metadata is discarded, never reinterpreted as a guest packet.
-namespace side_only {
-inline constexpr std::uint32_t signature=0x31534d51u; // QMS1
-struct Header {
-    std::uint64_t epoch;
-    std::uint32_t count, format;
-};
-static_assert(sizeof(Header)==16 && std::is_trivially_copyable_v<Header>);
-
-inline bool valid_quads(std::span<const SideQuad> quads) noexcept {
-    if(quads.empty() || quads.size()>max_side_count)return false;
-    for(const auto &q:quads)if(q.offset || q.context>1)return false;
-    return true;
-}
-struct View {
-    Header header{};
-    std::span<const std::uint8_t> records;
-    bool valid() const noexcept {
-        if(!current(header.epoch) || header.format!=signature || !header.count ||
-           header.count>max_side_count || records.size()!=std::size_t(header.count)*sizeof(SideQuad))return false;
-        // Authenticate every record before delivering even the first batch.
-        for(unsigned i=0;i<header.count;++i) {
-            const auto *p=records.data()+std::size_t(i)*sizeof(SideQuad);
-            if(word<std::uint32_t>(p+offsetof(SideQuad,offset)) || p[offsetof(SideQuad,context)]>1)return false;
-        }
-        return true;
-    }
-};
-inline View view_wire(std::span<const std::uint8_t> wire) noexcept {
-    if(wire.size()<sizeof(Header) || wire.size()>UINT32_MAX)return {};
-    return {word<Header>(wire.data()),wire.subspan(sizeof(Header))};
-}
-inline std::span<const std::uint8_t> encode(std::uint64_t id,std::span<const SideQuad> quads,
-                                          WireBuffer &storage) noexcept {
-    if(!current(id) || !valid_quads(quads))return {};
-    const Header header{id,static_cast<std::uint32_t>(quads.size()),signature};
-    const auto bytes=sizeof header+quads.size_bytes();
-    if(bytes>UINT32_MAX)return {};
-    try { storage.resize(bytes); } catch(const std::bad_alloc &) { return {}; }
-    std::memcpy(storage.data(),&header,sizeof header);
-    std::memcpy(storage.data()+sizeof header,quads.data(),quads.size_bytes());
-    return storage;
-}
-template<class Consumer>
-inline bool consume(std::span<const std::uint8_t> wire,Consumer &&emit) {
-    const auto view=view_wire(wire);
-    if(!view.valid())return false;
-    std::array<SideQuad,side_batch_size> batch;
-    for(unsigned first=0;first<view.header.count;) {
-        const auto count=std::min(side_batch_size,view.header.count-first);
-        std::memcpy(batch.data(),view.records.data()+std::size_t(first)*sizeof(SideQuad),count*sizeof(SideQuad));
-        emit(std::span<const SideQuad>(batch).first(count));
-        first+=count;
-    }
-    return true; // transport delivery, not a claim of successful rasterization
-}
-} // namespace side_only
 
 // EE thread only. Observe physical RAM writes after reservation, even if they
 // restore the same bytes. Two display banks may be alive before DMA. The cheap
@@ -326,7 +196,7 @@ inline bool seal(std::uint32_t address,std::span<const std::uint8_t> bytes,bool 
     // The writer normally appends in order even across bank flips. Stable
     // sort here rather than requiring chronological addresses across callers.
     for(unsigned i=1;i<count;++i){auto c=out.claims[i];unsigned j=i;while(j && out.claims[j-1].offset>c.offset){out.claims[j]=out.claims[j-1];--j;}out.claims[j]=c;}
-    out.epoch=producer_epoch;out.count=count;out.side_count=0;out.sides.clear();out.qwc=static_cast<unsigned>(bytes.size()/16);
+    out.epoch=producer_epoch;out.count=count;out.qwc=static_cast<unsigned>(bytes.size()/16);
     std::memcpy(out.stream.data(),bytes.data(),bytes.size());
     return valid(out);
 }
@@ -418,106 +288,6 @@ inline bool append(unsigned address,std::span<const std::uint8_t> bytes,bool nor
     return valid(out);
 }
 } // namespace scratch_cells
-
-// EE-owner only. An admitted pre-cull quad shares the lifetime of this
-// original bank. The authenticated flush arms only its exact normal channel-2
-// DMA. No counter increments, scratch writes or additional DMA are needed.
-namespace sides {
-inline constexpr std::uint32_t scratch_base=0x70000000u, dma_base=0x80000000u;
-struct Pending {
-    std::vector<SideQuad> quads;
-    std::vector<scratch_revision::LaneSnapshot> prefix;
-    std::uint64_t epoch{};
-    std::uint32_t display{}, bank{}, count{}, transfer_bytes{};
-    bool refused{}, empty_frontier{};
-};
-inline Pending pending;
-
-inline void discard() noexcept {
-    pending.count=0;
-    pending.transfer_bytes=0;
-    pending.refused=false;
-    pending.empty_frontier=false;
-}
-
-// Only the EE calls this, when later graphics or a present is submitted.
-// It revokes an unpublished zero-prefix interpretation, not the ordinary
-// bank/DMA proof or an envelope already owned by the ordered queues.
-inline void invalidate_empty_frontier() noexcept {
-    if(pending.count)pending.empty_frontier=false;
-}
-
-inline bool stage(std::uint32_t display,std::uint32_t bank,const SideQuad &q) noexcept {
-    const auto id=epoch.load(std::memory_order_relaxed);
-    if(id!=pending.epoch) { discard(); pending.epoch=id; }
-    if(!id || pending.refused || (bank!=scratch_base && bank!=scratch_base+bank_bytes) ||
-       q.offset>bank_bytes || (q.offset&15u)) return false;
-    if(!pending.count) { pending.display=display; pending.bank=bank; pending.empty_frontier=true; }
-    if(display!=pending.display || bank!=pending.bank || pending.count==max_side_count || pending.transfer_bytes ||
-       (pending.count && q.offset<pending.quads[pending.count-1].offset)) {
-        discard(); pending.refused=true; return false;
-    }
-    try {
-        if(pending.count==pending.quads.size())pending.quads.push_back(q);
-        if(pending.count==pending.prefix.size())pending.prefix.emplace_back();
-    } catch(const std::bad_alloc &) { discard();pending.refused=true;return false; }
-    pending.quads[pending.count]=q;
-    if(q.offset) pending.prefix[pending.count]=scratch_revision::snapshot64(bank-scratch_base+q.offset-8);
-    ++pending.count;
-    return true;
-}
-
-inline void arm(std::uint32_t display,std::uint32_t bank,std::uint32_t dma_qwc) noexcept {
-    if(!pending.count) return;
-    pending.transfer_bytes=0;
-    if(!current(pending.epoch) || pending.display!=display || pending.bank!=bank ||
-       !dma_qwc || dma_qwc>bank_bytes/16) return;
-    pending.transfer_bytes=dma_qwc*16;
-}
-
-inline bool armed() noexcept { return pending.transfer_bytes!=0; }
-
-inline bool seal(std::uint32_t address,std::span<const std::uint8_t> bytes,bool normal,Message &out) noexcept {
-    if(!armed()) return false;
-    const auto count=pending.count;
-    const auto size=pending.transfer_bytes;
-    discard(); // single use, even if a competing consumer or boundary refuses
-    if(!normal || !current(pending.epoch) || address!=dma_base+(pending.bank-scratch_base) || bytes.size()!=size) return false;
-    out.sides.clear();
-    try {
-        for(unsigned i=0;i<count;++i) {
-            const auto &q=pending.quads[i];
-            // Each side record witnesses its own original frontier. A
-            // rewritten tail revokes these quads, not every earlier/later
-            // independent native draw in the same authenticated DMA.
-            if(q.offset>size || (q.offset && !scratch_revision::matches64(pending.prefix[i]))) continue;
-            if(out.sides.empty())out.sides.reserve(count);
-            out.sides.push_back(q);
-        }
-    } catch(const std::bad_alloc &) { out.sides.clear();return false; }
-    if(out.sides.empty())return false;
-    out.epoch=pending.epoch; out.count=0; out.side_count=unsigned(out.sides.size()); out.qwc=size/16;
-    std::memcpy(out.stream.data(),bytes.data(),size);
-    return valid(out);
-}
-
-// Called only by the authenticated final empty-flush source wrapper. It
-// retires this bank once even if a boundary, allocation or consumer refuses.
-// The vector remains owned here until the publisher has copied the envelope.
-inline bool finish_empty(std::uint32_t display,std::uint32_t bank) {
-    const auto count=pending.count;
-    const auto id=pending.epoch;
-    const bool admissible=current(id) && !pending.refused && pending.empty_frontier && !pending.transfer_bytes &&
-        pending.display==display && pending.bank==bank &&
-        (bank==scratch_base || bank==scratch_base+bank_bytes) &&
-        count && count<=pending.quads.size() && side_only_publisher && side_consumer;
-    discard();
-    if(!admissible)return false;
-    const auto quads=std::span<const SideQuad>(pending.quads).first(count);
-    if(!side_only::valid_quads(quads))return false;
-    return side_only_publisher(id,quads);
-}
-}
 
 // Render-thread stack scope around one actual XYZF2 descriptor. Only an
 // ordinary completed GS kick with this matching effective state can consume it.

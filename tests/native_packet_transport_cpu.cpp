@@ -64,19 +64,13 @@ struct Ring {static constexpr std::uint32_t kSpilled=0x80000000u;};
 struct Item {Type type;unsigned arg0,arg1;std::vector<std::uint8_t> bytes;};
 std::deque<Item> vu_messages,render_messages;bool on=false,vu_on=false;Role who=Role::Emulation;
 bool active(){return on;}bool vu_active(){return vu_on;}Role &role(){return who;}
-/* ACTUAL_SOURCE_GRAPHICS_SUBMISSION */
-/* ACTUAL_GRAPHICS_SUBMISSION */
 void post(Type type,unsigned a,unsigned b,const void*data,unsigned bytes){
  const auto*p=static_cast<const std::uint8_t*>(data);Item item{type,a,b,{}};
  if(bytes)item.bytes.assign(p,p+bytes);
  (who==Role::Emulation&&vu_on?vu_messages:render_messages).push_back(std::move(item));
- if(graphics_submission(type))source_graphics_submission();
  }
  struct Outbox {
  void post(Type type,unsigned a,unsigned b,const void *data,unsigned bytes) { queue::post(type,a,b,data,bytes); }
- bool post_optional(Type type,unsigned a,unsigned b,const void *data,unsigned bytes) noexcept {
-  try { post(type,a,b,data,bytes);return true; } catch(const std::bad_alloc &) { return false; }
- }
  bool try_post(Type type,unsigned a,unsigned b,const void *data,unsigned bytes) { post(type,a,b,data,bytes); return true; }
  void post_with_trailer(Type type,unsigned a,unsigned b,const void *data,unsigned bytes,const void *trailer,unsigned n) {
   const auto *suffix=static_cast<const std::uint8_t*>(trailer);
@@ -91,7 +85,6 @@ bool native_sprite_ready(){return !trace;}
 struct CaptureFlag {unsigned id{};bool image{};};
 CaptureFlag g_title_capture,g_new_game_scratch,g_new_game_band,g_new_game_capture,g_fmv_capture;
 bool g_new_game_pair_capture{};
-/* ACTUAL_QMAP_READY */
 namespace gpu {bool draw_native_ui(State&,const at1::native_ui::Canvas&c,const char ** = nullptr){if(reject_gpu||!at1::native_ui::valid(c))return false;if(at1::hud_packets::active)caption_hud.push_back(*at1::hud_packets::active);native_positions.push_back(writes.size());++native_draws;return true;}}
 void retire_native_texture(const at1::native_ui::Canvas&c){
  // Production retires with XYZ3 (draw=false), then accounts these as the two

@@ -1,5 +1,4 @@
 #include "queue.hpp"
-#include "at1_atlas_dma.hpp"
 
 #include <algorithm>
 #include <climits>
@@ -89,20 +88,6 @@ Ring &render() { return g_render; }
 Ring &vu() { return g_vu; }
 Role &role() { return g_role; }
 
-void source_graphics_submission() noexcept {
-    if(role()==Role::Emulation)atlas_dma::sides::invalidate_empty_frontier();
-}
-
-static bool graphics_submission(std::uint32_t type) {
-    switch(type & ~Ring::kSpilled) {
-    case kGif: case kGifNative: case kGifScene: case kGifAtlas:
-    case kVif1: case kVif1Write: case kNativeUi: case kAuthoredScene: case kAuthoredBand:
-    case kModelOwnership: case kPresent: case kReset: case kSoftReset: case kGifReset:
-    case kVuReset: case kState: return true;
-    default: return false; // no work from side-only metadata, waits or fences
-    }
-}
-
 Ring &outbox() {
     if (g_role == Role::Emulation && g_vu.active()) return g_vu;
     return g_render;
@@ -125,20 +110,6 @@ void Ring::post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *d
     if (sizeof(Header) + align16(bytes) > spill_above_) [[unlikely]] post_spilled(type, arg0, arg1, data, bytes);
     else put(Header{type, bytes, arg0, arg1}, data, bytes);
     note_post(type,bytes);
-}
-
-bool Ring::post_optional(Type type, std::uint32_t arg0, std::uint32_t arg1,
-                         const void *data, std::uint32_t bytes) noexcept {
-    if (type == kWrap || (type & kSpilled) || (bytes && !data) || !active() ||
-        sizeof(Header) + align16(sizeof(void *)) > spill_above_) return false;
-    if (sizeof(Header) + align16(bytes) > spill_above_) {
-        auto *copy = static_cast<std::uint8_t *>(std::malloc(bytes));
-        if (!copy) return false;
-        std::memcpy(copy, data, bytes);
-        put(Header{static_cast<std::uint32_t>(type) | kSpilled, bytes, arg0, arg1}, &copy, sizeof copy);
-    } else put(Header{type, bytes, arg0, arg1}, data, bytes);
-    note_post(type, bytes);
-    return true;
 }
 
 bool Ring::try_post(Type type, std::uint32_t arg0, std::uint32_t arg1,
@@ -193,7 +164,6 @@ bool Ring::put(const Header &header, const void *data, std::uint32_t ring_bytes,
     std::memcpy(at, &header, sizeof header);
     if (ring_bytes) std::memcpy(at + sizeof header, data, ring_bytes);
     if constexpr (WithTrailer) std::memcpy(at + sizeof header + ring_bytes, trailer, trailer_bytes);
-    if(graphics_submission(header.type))source_graphics_submission();
     write_ = head + need;
     if (!holding_ || write_ - published_ >= kBatchBytes) publish();
     return true;

@@ -71,7 +71,54 @@ struct Owner {
     }
 };
 
+// The only remaining atlas wire describes the bytes of a real Qmap packet.
+// Stale or malformed metadata may not discard the original GIF prefix.
+static void cell_wire() {
+    using namespace atlas_dma;
+    Message m{};
+    m.epoch=epoch.load();m.qwc=quad_words;m.count=1;
+    const Cell cell{8,16,15,31};
+    m.claims[0]={0,cell};
+    const auto store=[&]<class T>(unsigned offset,T value) {
+        std::memcpy(m.stream.data()+offset,&value,sizeof value);
+    };
+    store(0,0xa0ba400000008001ull);
+    store(8,0xffffff4343434361ull);
+    store(32,(0x13ull<<20)|(7ull<<26)|(7ull<<30));
+    for(unsigned i=0;i<4;++i) {
+        store((3+2*i)*16,16u*((i&1)?cell.right+1u:cell.left));
+        store((3+2*i)*16+4,16u*((i&2)?cell.bottom+1u:cell.top));
+    }
+    WireBuffer storage;
+    const auto wire=encode(m,storage);
+    assert(wire.size()==quad_bytes+sizeof(WireHeader)+sizeof(Claim));
+    assert(view_wire(m.qwc,wire).valid());
+    Message received{};
+    assert(decode(m.qwc,wire,received) && received.count==1 && received.qwc==m.qwc);
+    assert(!std::memcmp(received.stream.data(),m.stream.data(),quad_bytes));
+    assert(!std::memcmp(&received.claims[0],&m.claims[0],sizeof(Claim)));
+    // A front queue item can be unaligned: validation uses copied values.
+    WireBuffer unaligned(1);
+    unaligned.insert(unaligned.end(),wire.begin(),wire.end());
+    assert(view_wire(m.qwc,std::span(unaligned).subspan(1)).valid());
+    const auto preserved=[&] {
+        assert(original_bytes(m.qwc,storage).size()==quad_bytes);
+        assert(!std::memcmp(original_bytes(m.qwc,storage).data(),m.stream.data(),quad_bytes));
+    };
+    const auto original=storage;
+    auto header=word<WireHeader>(storage.data()+quad_bytes);
+    header.reserved=1;
+    std::memcpy(storage.data()+quad_bytes,&header,sizeof header);
+    assert(!decode(m.qwc,storage,received));preserved();
+    storage=original;
+    storage.pop_back();
+    assert(!decode(m.qwc,storage,received));preserved();
+    storage=original;
+    reset_epoch();
+    assert(!decode(m.qwc,storage,received));preserved();
+}
 int main() {
+    cell_wire();
     // Every combination of the two old horizontal results must produce
     // the same native decision for the same authenticated projected quad.
     // Unknown ownership, invalid W, 4:3 and absent capability stay stock.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay the ordered Qmap side-quad consumer in the pinned offscreen WGPU renderer."""
+"""Check ordinary field raster, depth, clear/scanout and authored source ownership on WGPU."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import os
@@ -11,10 +11,8 @@ from run_pc_scene_wgpu import G, R, ROOT, painter_sources
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--resolution', choices=('1280x720', '1281x721', '2560x1440'), default='1281x721',
-                        help='physical render extent for the material tests; default exercises odd fractional edges')
     parser.add_argument('--authored-suffix', action='store_true',
-                        help='also exercise the private author history across real WGPU submissions')
+                        help='also exercise authored source history across real WGPU submissions')
     args = parser.parse_args()
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     sdk = Path(os.environ.get('AT1_LINUX_WGPU_ROOT', str(
@@ -40,8 +38,6 @@ def main():
     binary = obj / 'qmap-apron'
     subprocess.run([cxx, *objects, '-Wl,--gc-sections,--wrap=wgpuCommandEncoderBeginRenderPass',
                     '-Wl,--wrap=wgpuQueueSubmit,--wrap=wgpuQueueSubmitForIndex',
-                    '-Wl,--wrap=wgpuCommandEncoderCopyTextureToTexture,--wrap=wgpuRenderPassEncoderDraw,--wrap=_Znwm',
-                    '-Wl,--wrap=wgpuDeviceCreateRenderPipeline',
                     '-pthread',
                     str(lib), '-Wl,-rpath,' + str(lib.parent), '-o', binary], check=True, timeout=120)
     env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
@@ -50,10 +46,13 @@ def main():
     env.pop('AT1_MODEL_MOTION_SHADOW', None)
     if args.authored_suffix:
         env['AT1_MODEL_MOTION_SHADOW'] = '1'
-    for case in (args.resolution, 'pipeline-refusal', 'center-clip', 'alpha-edge', 'depth-layers'):
+    cases = ['center-clip', 'alpha-edge', 'depth-layers']
+    if args.authored_suffix:
+        cases.append('authored-suffix')
+    for case in cases:
         run = subprocess.run([binary, case], env=env, capture_output=True, text=True, timeout=120)
         if run.returncode or 'Validation Error' in run.stderr:
-            raise RuntimeError(f'offscreen Qmap apron {case} exit {run.returncode}\n{run.stdout}{run.stderr}')
+            raise RuntimeError(f'offscreen ordinary field {case} exit {run.returncode}\n{run.stdout}{run.stderr}')
         print(run.stdout, end='', flush=True)
 
 

@@ -6375,8 +6375,6 @@ private:
 };
 
 static void draw_atlas_cell_u(const State &, const Vertex *, int, atlas_dma::Cell);
-// Kept only for the independently invoked offscreen legacy-side comparison.
-[[maybe_unused]] static void draw_qmap_apron(const State &, std::span<const atlas_dma::SideQuad>);
 
 static bool prepare_rgb24_band_pipelines(bool startup) {
     auto &painter=g_ordered_rgb24.painter;
@@ -6404,7 +6402,6 @@ static bool prepare_rgb24_band_pipelines(bool startup) {
 
 bool init(Mode m, const SurfaceTarget *target) {
     atlas_dma::consumer = nullptr;
-    atlas_dma::side_consumer = nullptr;
     authored_scene::wide_geometry_owner.store(false,std::memory_order_release);
     if (m == Mode::off) return false;
     g_dense_classic = {};
@@ -7668,67 +7665,6 @@ void draw(const State &st, const Vertex *v, int count) {
 
 static void draw_atlas_cell_u(const State &st, const Vertex *v, int count, atlas_dma::Cell cell) {
     draw_impl(st,v,count,&cell);
-}
-
-static void draw_qmap_apron(const State &st, std::span<const atlas_dma::SideQuad> source) {
-    if (source.empty() || source.size() > hw::kSceneSideQuadLimit || !g_pc_scene || g_mode != Mode::primary ||
-        g_scale != 1 || !(st.prmodecont & 1u) || g_bench.configured || g_profile_out ||
-        g_device_lost.load(std::memory_order_acquire)) return;
-    std::array<hw::SceneSideQuad, hw::kSceneSideQuadLimit> quads;
-    const std::uint32_t offset = source.front().offset;
-    if (std::any_of(source.begin(),source.end(),[offset](const auto &q) { return q.offset != offset; })) return;
-    unsigned count = 0;
-    for (const auto &q : source) {
-        // Each source quad owns its material and context. An unsupported
-        // neighbour at the same GIF boundary must not erase admitted work.
-        if (q.context > 1u || q.fog_color > 0x1000000u ||
-            std::any_of(q.strip.begin(),q.strip.end(),[](const auto &v) {
-                return v.x16 > 65535u || v.y16 > 65535u;
-            })) continue;
-        State state = st;
-        if (q.fog_color <= 0xffffffu) state.fogcol = q.fog_color;
-        state.prim = 0x174u | (std::uint64_t(q.context)<<9);
-        auto &c = state.ctx[q.context];
-        c.tex0 = q.tex0; // private material; never call load_clut or update the GS descriptor
-        // MXL=0 and bilinear MMAG/MMIN use only TEX0. MTBA describes
-        // later mip addresses, and the LOD controls cannot select them.
-        if ((c.tex1 & 0x1fcu) != 0x60u || (c.tex0 >> 51) != (1u<<10)) continue; // CSM1, CT32, CSA0, CLD1
-        auto &dst = quads[count++];
-        make_setup(state,state.prim,dst.setup.data());
-        dst.cbp = (q.tex0 >> 37) & 0x3fffu;
-        dst.fog = q.fog;
-        dst.rgba = q.rgba;
-        dst.atlas_u={};
-        if(atlas_cell_sampling_enabled() && q.cell.left<=q.cell.right && q.cell.top<=q.cell.bottom) {
-            // Both strip triangles must own the same complete source cell.
-            // Use the normal triangle sampler validator, not an independent
-            // side-only heuristic or UV extrema guessed from a texture ID.
-            std::array<Vertex,4> uv{};
-            for(unsigned i=0;i<uv.size();++i){uv[i].u=q.strip[i].u16;uv[i].v=q.strip[i].v16;}
-            std::array<std::uint32_t,2> first{},last{};
-            if(native_sprite_sampling::atlas_cell_u(dst.setup.data(),q.cell,uv.data(),first) &&
-               native_sprite_sampling::atlas_cell_u(dst.setup.data(),q.cell,uv.data()+1,last) && first==last)
-                dst.atlas_u=first;
-        }
-        const int ofx = c.xyoffset & 65535u, ofy = (c.xyoffset >> 32) & 65535u;
-        for (unsigned i = 0; i < q.strip.size(); ++i) {
-            const auto &v = q.strip[i];
-            dst.strip[i] = {(int(v.x16)-ofx)/16.f,(int(v.y16)-ofy)/16.f,v.z,v.u16,v.v16};
-        }
-    }
-    if (!count) return;
-    // Materialize the original prefix, including transfers, before recording
-    // the native read. The next GIF tag cannot enter this batch; subsequent
-    // uploads/copies therefore remain after the native op on the command tape.
-    flush_all();
-    const auto command = static_cast<std::uint32_t>(g_commands.size());
-    if (std::any_of(g_ordered_rgb24.items.begin(),g_ordered_rgb24.items.begin()+g_ordered_rgb24.size,
-                    [command](const auto &op) { return op.before == command; })) return;
-    const auto frame = frame_count();
-    const auto added = hw::scene_qmap_apron(std::span(quads).first(count),command,frame);
-    if (scene_audit_includes(frame))
-        std::fprintf(stderr,"[at1-qmap-apron] frame=%llu command=%u offset=%u quads=%u/%u\n",
-            static_cast<unsigned long long>(frame),command,offset,added,count);
 }
 
 namespace {

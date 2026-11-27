@@ -102,7 +102,6 @@ void model_marker(std::optional<at1::model_transport::Marker> m);
 
 void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     if (!qwc) return;
-    if(ch>=0 && ch<=2)gs::queue::source_graphics_submission();
     static std::vector<std::uint8_t> buffer;
     const std::size_t bytes = static_cast<std::size_t>(qwc) * 16;
     const std::size_t room = (address & 0x80000000u) ? kScratchpadSize - (address & (kScratchpadSize - 1)) : kRamSize - (address & (kRamSize - 16));
@@ -173,14 +172,10 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
             else if ((g_ch[2].chcr&0xdu)!=1u || !gif::authored_path3_boundary() ||
                 !at1_battle_particle_ingress::deliver_ordered(address,{data,bytes},
                     [](const std::uint8_t *chunk,std::uint32_t count) { gif::transfer(3,chunk,count); })) {
-                if (atlas_dma::sides::armed() || ((address&0x80000000u) && atlas_dma::scratch_cells::has_pending())) [[unlikely]] {
+                if ((address&0x80000000u) && atlas_dma::scratch_cells::has_pending()) [[unlikely]] {
                     atlas_dma::Message atlas{};
                     const bool normal=(g_ch[2].chcr&0xdu)==1u;
-                    const bool sides=atlas_dma::sides::seal(address,{data,bytes},normal,atlas);
-                    if(!sides){atlas.side_count=0;atlas.sides.clear();}
-                    const bool cells=atlas_dma::scratch_cells::append(address,{data,bytes},normal,atlas);
-                    if(!cells)atlas.count=0;
-                    if((sides || cells) && atlas_dma::valid(atlas)) {
+                    if(atlas_dma::scratch_cells::append(address,{data,bytes},normal,atlas)) {
                         gif::transfer_atlas(atlas);
                         return;
                     }
