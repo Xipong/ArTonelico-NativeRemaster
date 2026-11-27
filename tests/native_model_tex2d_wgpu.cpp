@@ -152,23 +152,28 @@ void render_motion(WGPUDevice device,WGPUQueue queue,const Sample &left,const Sa
     assert(left.group.images.front().pixels==right.group.images.front().pixels);
     const FixtureLayers layers;
     const auto a_group=layers.scene(left,ordered), b_group=layers.scene(right,ordered);
-    const auto seal=[&](const Sample &sample) {
+    const auto seal=[&](const Sample &sample,std::uint64_t picture,std::uint64_t bank) {
+        shadow.reset(); // next ordered draw interval starts at VBlank
         assert(shadow.stage(sample.stamp,sample.witness,sample.time_ns,sample.group));
-        shadow.seal(sample.stamp);
-        assert(!shadow.take({sample.stamp.scene,sample.stamp.layout+1}));
-        auto result=shadow.take(sample.stamp);
-        assert(result && !shadow.take(sample.stamp));
-        return *result;
+        shadow.seal(sample.stamp,picture);
+        assert(!shadow.take(picture,sample.stamp.layout+1,bank));
+        assert(!shadow.take(picture+1,sample.stamp.layout,bank));
+        assert(!shadow.take(picture,sample.stamp.layout,0));
+        auto result=shadow.take(picture,sample.stamp.layout,bank);
+        assert(result && result->bank==bank && !shadow.take(picture,sample.stamp.layout,bank));
+        return result->interval;
     };
-    auto a=seal(left), b=seal(right);
+    auto a=seal(left,751,101), b=seal(right,752,102);
+    shadow.reset();
     assert(shadow.stage(right.stamp,right.witness,right.time_ns,right.group));
     assert(!shadow.stage(right.stamp,right.witness,right.time_ns,right.group));
-    shadow.seal(right.stamp);
-    assert(!shadow.take(right.stamp));
+    shadow.seal(right.stamp,752);
+    assert(!shadow.take(752,right.stamp.layout,102));
+    shadow.reset();
     assert(shadow.stage(right.stamp,right.witness,right.time_ns,right.group));
     shadow.reset();
-    shadow.seal(right.stamp);
-    assert(!shadow.take(right.stamp));
+    shadow.seal(right.stamp,752);
+    assert(!shadow.take(752,right.stamp.layout,102));
 
     const auto submit=[&](WGPUCommandEncoder enc) {
         const auto cmd=wgpuCommandEncoderFinish(enc,nullptr);
@@ -204,7 +209,7 @@ void render_motion(WGPUDevice device,WGPUQueue queue,const Sample &left,const Sa
     const gpu::MotionSource older{751,100'000'000,seal_picture(a_group,a_target),a_target};
     const gpu::MotionSource newer{752,116'000'000,seal_picture(b_group,b_target),b_target};
     const std::array parts{gpu::AuthoredPart{11,1},gpu::AuthoredPart{12,1},
-                           gpu::AuthoredPart{20,a.witness.generation},gpu::AuthoredPart{13,1}};
+                           gpu::AuthoredPart{a.draw.motion_part,a.draw.motion_lifetime},gpu::AuthoredPart{13,1}};
     const std::span<const gpu::AuthoredPart> all_parts=parts;
     const auto order=ordered ? all_parts : all_parts.subspan(2,1);
     const std::size_t model_pass=ordered?3:1;

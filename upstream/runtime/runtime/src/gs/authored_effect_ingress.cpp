@@ -9,6 +9,7 @@ namespace ps2::at1_authored_effect_ingress {
 
 namespace {
 using at1_effect_graph_cut::Author;
+at1_effect_recipe_binding::detail::HseMotionActors hse_motion_actors;
 
 template<Author SourceAuthor> bool stage(const Cpu &cpu) noexcept {
     using namespace at1_effect_recipe_binding;
@@ -23,10 +24,11 @@ template<Author SourceAuthor> bool stage(const Cpu &cpu) noexcept {
     // raster dimensions independently. Never infer them from GS VRAM.
     const SceneClip chart{{1728*16,1824*16,640,448},model::Scissor{0,0,639,447}};
     recipe::ProjectionBatch projection{};
+    hse_motion_actors.synchronize(kernel::current_incarnation().machine);
     auto bound=[&] {
         if constexpr (SourceAuthor==Author::mode5) return bind_mode5(cpu,chart,assets::session(),&projection);
-        else if constexpr (SourceAuthor==Author::plain) return bind_plain(cpu,chart,assets::session(),&projection);
-        else if constexpr (SourceAuthor==Author::layered) return bind_layered(cpu,chart,assets::session(),&projection);
+        else if constexpr (SourceAuthor==Author::plain) return bind_plain(cpu,chart,assets::session(),&projection,&hse_motion_actors);
+        else if constexpr (SourceAuthor==Author::layered) return bind_layered(cpu,chart,assets::session(),&projection,&hse_motion_actors);
         else return bind_wave(cpu,chart,assets::session(),&projection);
     }();
     if (!bound.value) return false;
@@ -34,6 +36,10 @@ template<Author SourceAuthor> bool stage(const Cpu &cpu) noexcept {
     at1_effect_graph_cut::stage_guest(guest,frame,std::move(projection));
     return true;
 }
+}
+
+void hse_motion(const Cpu &cpu,HseMotionEvent event) noexcept {
+    if (hse_motion_actors.synchronize(kernel::current_incarnation().machine)) hse_motion_actors.observe(cpu,event);
 }
 
 bool stage_wave(const Cpu &cpu) noexcept { return stage<Author::wave>(cpu); }

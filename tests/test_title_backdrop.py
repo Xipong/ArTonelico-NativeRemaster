@@ -51,7 +51,7 @@ def test_title_source_and_gpu_producer(tmp_path, elf):
     gpu = ROOT / 'upstream/runtime/runtime/src/gs/gpu'
     src = (gpu / 'gpu.cpp').read_text()
 
-    hw = (gpu / 'hwdraw.hpp').read_text()
+
     # Feed original descriptor initializer results into production admission.
     # Bytes are synthetic; they are never taken from or written to the media.
     stores = []
@@ -63,6 +63,7 @@ def test_title_source_and_gpu_producer(tmp_path, elf):
         stores.append(f'put({d+80},1);')
     header = r'''
 #include "gpu.hpp"
+#include "hwdraw.hpp"
 #include "at1_hd_textures.hpp"
 #include <algorithm>
 #include <atomic>
@@ -71,7 +72,6 @@ def test_title_source_and_gpu_producer(tmp_path, elf):
 #include <string>
 #include <vector>
 namespace ps2::gs::gpu {
-namespace hw { '''+scope(hw, 'enum class TitleLayer')+r'''; }
 Mode g_mode=Mode::primary;
 void* g_device=reinterpret_cast<void*>(1);
 struct { bool configured; } g_bench{};
@@ -83,12 +83,14 @@ unsigned emissions{};
 void emit_all(){}
 '''
     test = (header + scope(src, 'struct TitleBackdrop {') + ' g_title_backdrop;\n'
+            + scope(src, 'static std::optional<::at1::wgpu_scene::RGB24WholeLayer> title_whole_coat()') + '\n'
             + r'''
-struct Dispatch { State s; std::array<Vertex,2> v; std::shared_ptr<const at1::hd::Image> image; };
+struct Dispatch { State s; std::array<Vertex,2> v; std::shared_ptr<const at1::hd::Image> image;
+                  std::optional<::at1::wgpu_scene::RGB24WholeLayer> coat; };
 std::vector<Dispatch> draws;
 void draw(const State &s,const Vertex *v,int n) {
     assert(n==2 && g_title_backdrop.batch); ++emissions;
-    draws.push_back({s,{v[0],v[1]},g_title_backdrop.batch});
+    draws.push_back({s,{v[0],v[1]},g_title_backdrop.batch,title_whole_coat()});
 }
 '''+ scope(src, 'void emit_title(') + '\n'
             + src[src.index('bool prepare_title('):src.index('void image_begin(const State &s)')]
@@ -144,7 +146,9 @@ void run() {
     put(0xadec40,std::uint32_t(tex));
     State s{}; s.prim=0x156; s.prmodecont=1; s.texa=55;
     s.ctx[0].tex0=tex; s.ctx[0].tex1=32; s.ctx[0].alpha=0x44; s.ctx[0].test=0x30000;
+    s.colclamp=1; s.ctx[0].zbuf=1ull<<32;
     s.ctx[0].frame=0x010a008c; s.ctx[0].scissor=(447ull<<48)|(639ull<<16);
+    s.ctx[0].xyoffset=p.x|(std::uint64_t(p.y)<<32);
     assert(prepare_title(s,p));
     Vertex v[2]{};
     v[0].x=p.x; v[1].x=p.x+640*16; v[0].y=p.y; v[1].y=p.y+32*16;
@@ -159,6 +163,10 @@ void run() {
     assert(draws[0].image->blocks[0]==9 && draws[1].image->blocks[0]==17 && draws[1].image->blocks.back()==31u<<16);
     assert(draws[0].v[1].y==p.y+448*16 && draws[1].v[1].v==448*16+8 && draws[1].v[1].a==64);
     assert(draws[1].s.ctx[0].frame==s.ctx[0].frame && draws[1].s.ctx[0].alpha==s.ctx[0].alpha && draws[1].s.texa==s.texa);
+    assert(draws[0].coat && draws[1].coat && draws[0].coat->coat.rgba==p.layers[0].rgba &&
+           draws[1].coat->coat.rgba==p.layers[1].rgba && draws[1].coat->linear);
+    assert(draws[0].coat->pixels.data.get()==draws[0].image->blocks.data() &&
+           draws[1].coat->pixels.data.get()==draws[1].image->blocks.data());
     auto one=p; one.count=1; one.layers[0]={p.layers[1].rgb,0x80604020};
     assert(prepare_title(s,one) && submit(one.layers[0].rgba));
     assert(draws[2].image==draws[1].image); // tint/alpha did not replace pixels
@@ -180,6 +188,15 @@ void run() {
     const auto &copy=draws.back();
     assert(copy.s.ctx[0].frame==0x010a008c && copy.s.prim==0x116 && copy.v[0].u==0 && copy.v[1].v==448*16);
     assert(copy.image==draws[3].image && emissions==5);
+    assert(!copy.coat && !draws[2].coat);
+    // The canonical two title kicks survive a qualification refusal intact.
+    const auto depth=s.ctx[0].zbuf;
+    s.ctx[0].test=0x50000;
+    assert(prepare_title(s,p) && submit(p.layers[0].rgba) && submit(p.layers[1].rgba));
+    assert(emissions==7 && !draws[5].coat && !draws[6].coat && s.ctx[0].zbuf==depth);
+    s.ctx[0].test=0x30000; ++s.ctx[0].xyoffset;
+    assert(prepare_title(s,p) && submit(p.layers[0].rgba) && submit(p.layers[1].rgba));
+    assert(emissions==9 && !draws[7].coat && !draws[8].coat);
 }
 }
 int main(){ps2::gs::gpu::run();}
@@ -188,8 +205,10 @@ int main(){ps2::gs::gpu::run();}
     cpp.write_text(test)
     inc = ROOT / 'upstream/runtime/runtime/include'
     sdk = ROOT / 'tests/vendor/wgpu-native/include'
+    engine = ROOT / 'upstream/runtime/engine/include'
     binary = tmp_path / 'title'
-    subprocess.run([os.environ.get('CXX', 'g++'), '-std=c++20', '-O1', '-I'+str(inc), '-I'+str(sdk), '-I'+str(gpu), str(cpp), '-o', str(binary)], check=True)
+    subprocess.run([os.environ.get('CXX', 'g++'), '-std=c++20', '-O1', '-I'+str(inc), '-I'+str(sdk),
+                    '-I'+str(gpu), '-I'+str(engine), str(cpp), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
 
 

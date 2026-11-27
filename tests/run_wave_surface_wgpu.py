@@ -28,7 +28,7 @@ def main():
     sources = [ROOT/'tests/wave_surface_wgpu.cpp', *painter_sources(obj)[1:]]
     cxx = os.environ.get('CXX','clang++')
     flags = ['-std=c++20','-O1','-ffp-contract=off','-DPS2_GPU','-ffunction-sections','-fdata-sections','-pthread',
-             *['-I'+str(p) for p in (obj,G,R/'src',R/'include',ROOT/'native',sdk/'include')]]
+             *['-I'+str(p) for p in (obj,G,R/'src',R/'include',R.parent/'engine/include',ROOT/'native',sdk/'include')]]
 
     def build(src):
         dst = obj/(src.name+'.o')

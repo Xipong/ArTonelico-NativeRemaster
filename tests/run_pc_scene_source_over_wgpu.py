@@ -50,7 +50,7 @@ def build(folder, sdk):
                     ROOT / 'tests/pc_scene_source_over_wgpu.cpp', GPU / 'authored_painter.cpp',
                     *(engine / name for name in ('wgpu_scene.cpp', 'material_pipeline.cpp',
                                                  'texture_resource_manager.cpp', 'wgpu_effect.cpp',
-                                                 'scene_renderer.cpp', 'hse_geometry.cpp')),
+                                                 'scene_renderer.cpp', 'hse_geometry.cpp', 'scene_motion.cpp', 'wgpu_scene_playback.cpp', 'motion_presenter.cpp')),
                     library, '-Wl,-rpath,' + str(library.parent), '-o', binary], check=True, timeout=180)
     bound = dict(zip(('hwdraw.cpp', 'hwdraw.wgsl', 'source_memory.wgsl', 'gpu.cpp', 'gs.cpp'),
                      ((GPU / 'hwdraw.cpp').read_text(), hw, source_memory, gpu, gs)))

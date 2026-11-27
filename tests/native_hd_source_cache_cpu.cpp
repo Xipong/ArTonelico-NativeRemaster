@@ -209,7 +209,6 @@ int main(int argc,char **argv) {
         fake::check(argc==2,"owned fixture directory required");fake::init();
         std::filesystem::path root(argv[1]);std::filesystem::create_directories(root);
         hdtest::save(root/"1-2-00000893.dds",hdtest::dds(16,16));
-        ps2::gs::gpu::g_decode=false;fake::palette_consumer=true;
         sourcecache::churn(root);
         for(unsigned psm:{ps2::gs::PSMT4HH,ps2::gs::PSMT4HL,ps2::gs::PSMT8H,ps2::gs::PSMT4,ps2::gs::PSMT8,ps2::gs::PSMCT32})
             sourcecache::lifetime(root,psm);

@@ -52,7 +52,7 @@ std::atomic<std::uint64_t> g_pending_present_source{0};
 bool scheduled_picture_available(){return available;}
 bool scheduled_picture_needs_present(){return needed;}
 enum class PictureAdmission { no_work, deferred, pending, completed, rejected };
-namespace { PictureAdmission present_retained() { ++presents;return PictureAdmission::completed; } }
+namespace { PictureAdmission present_retained(bool handoff_idle) { assert(handoff_idle);++presents;return PictureAdmission::completed; } }
 '''
     cpp += tracker + r'''
 namespace post {

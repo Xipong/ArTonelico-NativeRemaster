@@ -313,9 +313,12 @@ static std::optional<EffectPlan> compile_scene_impl(const effect_author::Group &
         if (const auto *clear=std::get_if<Clear>(&entry)) {
             if (ready[index]) return std::nullopt;
             const auto &c=clear->rgba;
-            const double alpha=std::min(c[3]/128.0,1.0);
-            push(index,{},WGPULoadOp_Clear,{std::min(c[0]/128.0,1.0)*alpha,
-                std::min(c[1]/128.0,1.0)*alpha,std::min(c[2]/128.0,1.0)*alpha,alpha});
+            if (clear->rgba8_exact) push(index,{},WGPULoadOp_Clear,{c[0]/255.0,c[1]/255.0,c[2]/255.0,c[3]/255.0});
+            else {
+                const double alpha=std::min(c[3]/128.0,1.0);
+                push(index,{},WGPULoadOp_Clear,{std::min(c[0]/128.0,1.0)*alpha,
+                    std::min(c[1]/128.0,1.0)*alpha,std::min(c[2]/128.0,1.0)*alpha,alpha});
+            }
             ready[index]=true;
             continue;
         }

@@ -18,7 +18,8 @@ constexpr unsigned tim_address=0x1200000, table=0xadeae0+320*binding::eff1_id;
 constexpr std::uint64_t material=0x20059705dd30b740;
 constexpr assets::ImageId image_id{binding::eff1_id};
 bool render_admits=true, wrong_layout=false, handler=false;
-std::uint64_t frame_count() { return 42; }
+std::uint64_t frame_number=42;
+std::uint64_t frame_count() { return frame_number; }
 namespace kernel { int current_thread() {return 1;} bool in_handler() {return handler;} }
 #ifndef AT1_ORDERED_PARTICLE_FIXTURE
 bool batch_author=false;
@@ -62,6 +63,11 @@ bool Ring::try_post(Type type,std::uint32_t a,std::uint32_t b,const void *data,s
 void unit_0018(Cpu &,unsigned);
 void unit_0018(Cpu &c,unsigned entry,unsigned depth) { assert(entry==128); unit_0018(c,depth); }
 void run_particle_list(Cpu &,unsigned);
+void run_sorter_rotated(Cpu &,unsigned);
+void spawn_particle(Cpu &);
+void advance_particle(Cpu &);
+void link_particle(Cpu &);
+void clear_particles(Cpu &);
 void unit_00B2(Cpu &,unsigned,unsigned);
 void unit_00B3(Cpu &,unsigned,unsigned);
 void unit_0001(Cpu &,unsigned,unsigned) { assert(false && "unexpected scratch flush"); }
@@ -258,6 +264,7 @@ int main(int argc,char **argv) {
     assert(!source::author(chart,{},current->material,invalid));
     invalid.back()=particles.back(); invalid.back().particle.uv16[2]=2049;
     assert(!source::author(chart,{},current->material,invalid));
+    assert(posted==particles.size()+3);
     set32(loader.r[4],image_id.value); assets::retire(loader);
     assert(!assets::session().lookup_rgba(image_id));
     assert(staged && std::get<model::Image::Rgba>(staged->images[0].pixels)==atlas);
@@ -265,7 +272,94 @@ int main(int argc,char **argv) {
     const auto live=assets::session().lookup_rgba(image_id);
     assets::session().reset();
     assert(!assets::session().lookup_rgba(image_id) && live && live->material.generation>current->material.generation);
-    assert(posted==particles.size()+3);
-    std::cout<<"21 staged AOT calls: 84 XYZ/UV vertices, 84 RGBA lanes match; TIM2 lease and receipt controls passed\n";
+
+    std::copy(tim2.begin(),tim2.end(),g_ram+tim_address);
+    assets::foreign_tim(named); loaded(0x10cafc);
+    constexpr unsigned pool=0x1300000, metadata=pool+0x10000, counter=0x1320000, buckets=0x1330000;
+    constexpr unsigned recipe=0x1340000, emitter=pool;
+    st32(metadata,counter); st32(metadata+4,actor); st32(metadata+8,1); st32(metadata+12,0);
+    st32(metadata+48,buckets); st8(metadata+52,0);
+    st8(recipe,255); st32(recipe+8,0); st16(emitter+6,5);
+    const auto birth=[&] {
+        Cpu c{}; c.budget=10000;
+        set32(c.r[29],stack); set32(c.r[14],metadata); set32(c.r[22],recipe);
+        st32(stack+20,1); st32(stack+32,emitter); st32(stack+48,metadata);
+        spawn_particle(c); // actual 0x162b60 write and 0x162b64 age reset
+        assert(ld32(counter)==ld16(emitter+6) && !ld16(actor+10) && ld32(actor+4)==11);
+    };
+    const auto update=[&](bool link=true) {
+        ++frame_number;
+        Cpu c{}; c.budget=10000;
+        set32(c.r[14],counter); set32(c.r[21],metadata); set32(c.r[29],stack);
+        advance_particle(c); // actual original indexed countdown and age increments
+        if (link) {
+            assert(c.r[16].w[0]==actor);
+            st32(stack+192,metadata); st32(buckets,0); set32(c.r[13],0);
+            link_particle(c); // actual insertion into the depth-sort list
+            assert(ld32(buckets)==actor);
+        }
+    };
+    struct Outcome { std::uint64_t part{},life{}; std::vector<std::uint8_t> packet; };
+    const auto draw_sample=[&](float x=2085.f, bool admit=true) {
+        setf(0x10,.29f); setf(0xb0,x); setf(0xb4,2030.f);
+        st32(context,packet); st32(context+48,0);
+        Cpu c{}; c.vu0.vf[0].f[3]=1.f; c.budget=10000;
+        set32(c.r[4],context); set32(c.r[5],actor); set32(c.r[16],actor); set32(c.r[17],context);
+        set32(c.r[29],stack); set32(c.r[31],0x12f230);
+        run_sorter_rotated(c,0); // original wrapper saves the sorter return PC
+        assert(c.pc==0x12f230 && c.r[29].w[0]==stack);
+        Outcome out{0,0,{g_spr,g_spr+176}};
+        order.clear(); delivered.clear(); staged.reset(); batch_author=true; render_admits=admit;
+        assert(ingress::deliver_ordered(dma,{g_spr,176},legacy));
+        ingress::retire_transfer(dma,176);
+        assert((order==std::vector<unsigned>{0,11}));
+        if (admit) {
+            assert(staged && staged->passes.size()==1);
+            const auto &quad=std::get<model::ImageQuad>(staged->passes.front());
+            out.part=quad.motion_part; out.life=quad.motion_lifetime;
+            auto only_state=out.packet;
+            std::memcpy(only_state.data()+8,&no_kick,8);
+            assert(delivered==only_state);
+        } else assert(!staged && delivered==out.packet);
+        return out;
+    };
+    // Identical image, source slot, coordinates and even exact packet bytes
+    // after reuse do not match the original birth. An admitted old packet
+    // has its own immutable motion token; an unaccepted cut keeps its kicks.
+    birth(); update();
+    const auto one=draw_sample(2084.f);
+    assert(one.part>>32==0x505254 && one.life);
+    update();
+    const auto two=draw_sample();
+    assert(one.part==two.part && one.life==two.life && one.packet!=two.packet);
+    birth(); // overwrite still-live occupant without clearing pool or changing TIM2
+    update();
+    const auto reused=draw_sample();
+    assert(reused.part && reused.life && reused.part!=two.part && reused.life!=two.life && reused.packet==two.packet);
+    assert(draw_sample(2085.f,false).packet==reused.packet);
+    update(false); // real simulation advanced, but no source visibility/link on this tick
+    assert(!draw_sample().life);
+    update();
+    assert(draw_sample().life==reused.life);
+    update(); // last admitted original tick, before countdown reaches zero
+    assert(draw_sample().life==reused.life);
+    update();
+    assert(ld32(counter)==0 && !draw_sample().life);
+    birth(); update();
+    assert(draw_sample().life);
+    Cpu clear{}; clear.budget=10000; set32(clear.r[4],pool);
+    clear_particles(clear); // real pool clear, valid even with the same backing addresses
+    st32(counter,4); // restoring identical bytes alone cannot recreate a birth
+    assert(!draw_sample().life);
+    birth(); update();
+    assert(draw_sample().life);
+    handler=true; birth(); handler=false; // an unwitnessed birth must still revoke the old occupant
+    update();
+    assert(!draw_sample().life);
+    birth(); update();
+    assert(draw_sample().life);
+    scratch_revision::invalidate(); // machine load before RAM is replaced
+    assert(!draw_sample().life);
+    std::cout<<"21 AOT poses matched; particle lifecycle, same-byte reuse, TIM2 lease and cut refusal passed\n";
 #endif
 }

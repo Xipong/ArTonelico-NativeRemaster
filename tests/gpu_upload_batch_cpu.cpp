@@ -993,6 +993,83 @@ void clut_locale_observe() {
     check(!g_clut_reused && observed_cluts.size() == records + 514,
           "observation changed the number of executed CLUT records across the full epoch");
 }
+void clut_bind_budget(bool native) {
+    const auto *locale = std::getenv("AT1_CLUT_LOCALE");
+    check(locale != nullptr, "synthetic locale fixture root not supplied");
+    g_hd.configure("", locale);
+    check(g_hd.locale_only_palette_tracking() && g_hd.source_keys() && !clut_batch_reference() && !observe_locale_clut(),
+          "source-key locale fast paths are not enabled");
+    constexpr unsigned a = 128, b = 256;
+    const auto tex = [](unsigned cbp, unsigned csa, bool eight = false) {
+        return std::uint64_t(eight ? PSMT8 : PSMT4) << 20 | std::uint64_t(cbp) << 37 | std::uint64_t(csa) << 56;
+    };
+    for (const auto bp : {a, b}) feed(state(PSMCT32, bp, 1, 0, 0, 16, 16), bytes(1024, bp));
+    finish();
+
+    const auto budget = clut_submit_load_limit();
+    const auto prior_binding = g_hd.palette_observation().source_binding;
+    const auto epoch = g_serial;
+    const auto before = submits;
+    const auto hits = g_clut_reused, rebounds = g_clut_native_rebound;
+    const auto base_slot = g_clut_slot;
+    std::vector<std::uint32_t> raw(kClutEntries);
+    for (unsigned k = 0; k < raw.size(); ++k) put(g_clut, base_slot * kClutEntries + k, raw[k] = 0x81800000u + k);
+    const auto load_expected = [&](unsigned bp, unsigned csa, bool eight) {
+        for (unsigned k = 0; k < (eight ? 256u : 16u); ++k) {
+            const auto j = eight ? (k & ~0x18u) | ((k & 8u) << 1) | ((k & 16u) >> 1) : k;
+            raw[(eight ? 0 : csa * 16) + k] = read_pixel(PSMCT32, bp, 1, j % (eight ? 16 : 8), j / (eight ? 16 : 8));
+        }
+    };
+    for (unsigned i = 0; i < budget; ++i) {
+        const bool first_latch = native && i == 0;
+        const unsigned bp = first_latch || !native ? a : b, csa = i & 1u;
+        load_clut(tex(bp, csa, first_latch), 0);
+        load_expected(bp, csa, first_latch);
+        emit_pre(); // historical latch must not be blocked by an open CLUT run
+    }
+    const auto csa = (budget - 1) & 1u;
+    const auto slot = g_clut_slot;
+    check(g_clut_loads == budget && g_serial == epoch && slot == (base_slot + budget) % kClutSlots,
+          "test did not fill one real palette epoch");
+    if (native) {
+        const auto &latch = native_clut_latch(a);
+        check(latch.cbp == a && latch.slot != slot && latch.serial == epoch && latch.inheritance == g_clut_inheritance &&
+              latch.hd == latch.shadow(g_hd) && latch.battle == latch.shadow(g_battle_probe) &&
+              clut_pages_unchanged(latch.source_pages(), latch.seq), "historical native latch would not be eligible");
+    } else {
+        const std::uint32_t rec[10] = {slot, (slot+1)%kClutSlots, a, PSMCT32, 0, csa, 0, 0, 0, 0};
+        check(!g_current_clut.legacy && current_clut_source_unchanged(rec) && g_current_clut.hd == g_hd.palette_observation() &&
+              g_current_clut.battle == g_battle_probe.palette_observation(), "current locale slot would not be eligible");
+    }
+
+    std::shared_ptr<const at1::resources::SourceCatalog> catalog = std::make_shared<at1::resources::SourceCatalog>();
+    std::atomic_store(&at1::resources::source_catalog, catalog);
+    check(g_hd.palette_observation().source_binding == prior_binding, "publication bypassed render-owner binding");
+    const auto owner = std::this_thread::get_id();
+    bool saw_old_recording = false;
+    // The old witness checks Finish synchronously. Posted jobs can finish
+    // after the catalogue changes, so also observe the producer-side WGPU
+    // recording boundary (the worker must not inspect the live shadow).
+    gpu_boundary_hook = [&] {
+        if (std::this_thread::get_id() != owner) return;
+        check(g_hd.palette_observation().source_binding == prior_binding,
+              "new catalogue was bound before the previous epoch recorded");
+        saw_old_recording = true;
+    };
+    load_clut(tex(a, native ? 0u : csa, native), 0);
+    post::drain();
+    gpu_boundary_hook = {};
+    check(saw_old_recording && submits == before + 1 && g_serial == epoch + 1 && g_clut_loads == 1 &&
+          g_clut_slot == (slot + 1) % kClutSlots && g_hd.palette_observation().source_binding != prior_binding &&
+          g_clut_reused == hits && g_clut_native_rebound == rebounds,
+          "full epoch must submit before binding, then allocate exactly one new load");
+    check(observed_cluts.size() == budget && observed_cluts.back() == raw, "old epoch palette changed");
+    load_expected(a, native ? 0u : csa, native);
+    finish();
+    check(observed_cluts.size() == budget + 1 && observed_cluts.back() == raw, "triggering load lost palette inheritance");
+    std::printf("clut-bind-budget: %s mode=%d budget=%u old catalogue at recording, new catalogue after handoff\n",
+                native ? "native-latch" : "locale-slot", post::mode(), budget);
+}
 void clut_budget(unsigned limit) {
     g_surface = reinterpret_cast<WGPUSurface>(1);
     g_surface_width = 1280; g_surface_height = 720;
@@ -1555,6 +1632,8 @@ int main(int argc, char **argv) {
         else if (test == "readback-profile") fake::readback(true);
         else if (test == "clut-reuse") fake::clut_reuse();
         else if (test == "clut-locale-observe") fake::clut_locale_observe();
+        else if (test == "clut-bind-budget-locale") fake::clut_bind_budget(false);
+        else if (test == "clut-bind-budget-native") fake::clut_bind_budget(true);
         else if (test == "clut-budget") fake::clut_budget(512);
         else if (test == "clut-budget-96") fake::clut_budget(96);
         else if (test == "aspect") fake::aspect();

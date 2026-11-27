@@ -62,7 +62,18 @@ bool Painter::encode_interpolated(WGPUCommandEncoder encoder, const Pass &pass, 
     // Real endpoints always go through the unquantized single-stream path.
     const auto step = std::clamp(static_cast<unsigned>(fraction * fraction_scale + 0.5),
                                  1u, fraction_scale - 1);
-    return encode_clipped(encoder,pass,{current,previous,step << fraction_shift},vertex_count,draws,clips);
+    // Only ScenePlayback can supply these inputs. Its source tickets own the
+    // two complete vertex ranges, ordered materials and resolved scissors.
+    // Revalidating immutable streams and draw ranges at every interior slot
+    // would redo both WebGPU buffer queries and a full CPU walk of the scene.
+    const auto render=begin_pass(encoder,pass);
+    if (!render) return false;
+    DrawState state;
+    record_draws(render,{current,previous,step << fraction_shift},
+                 std::uint64_t{vertex_count}*sizeof(Vertex),draws,state,clips);
+    wgpuRenderPassEncoderEnd(render);
+    wgpuRenderPassEncoderRelease(render);
+    return true;
 }
 
 bool Painter::encode_clipped(WGPUCommandEncoder encoder, const Pass &pass, Streams streams,
@@ -202,7 +213,18 @@ void Painter::record_draws(WGPURenderPassEncoder render, Streams streams, std::u
         // firstInstance to carry the material policy and optional sample
         // fraction without uploads or device extensions.
         const auto alpha_test = MaterialPipeline::packed_policy(draw.policy);
-        wgpuRenderPassEncoderDraw(render, draw.count, 1, draw.first, alpha_test | streams.fraction_bits);
+        // Validated triangle lists in the same immutable streams. Keep primitive
+        // order; never bridge a gap, a clip boundary or a material/snapshot change.
+        auto end = draw.first + draw.count;
+        while (i + 1 < ordered_draws.size()) {
+            const auto &next = ordered_draws[i + 1];
+            if (next.first != end || next.material != draw.material || next.paint != draw.paint ||
+                next.policy != draw.policy || next.backdrop != draw.backdrop ||
+                (!clips.empty() && clips[i + 1] != active)) break;
+            end += next.count;
+            ++i;
+        }
+        wgpuRenderPassEncoderDraw(render, end - draw.first, 1, draw.first, alpha_test | streams.fraction_bits);
     }
 }
 

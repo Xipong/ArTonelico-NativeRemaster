@@ -108,15 +108,24 @@ class NativeHD(unittest.TestCase):
     def test_production_wgsl_bc_and_fractional_sampling_arithmetic(self):
         # Literal mechanical lowering of this bounded snippet, not a WGSL parser
         # or proof of backend acceptance. No hand-copied BC decoder under test.
-        wgsl = (P/'native/at1_hd_sampling.wgsl').read_text()
-        text = re.sub(r'//[^\n]*', '', wgsl)
-        text = re.sub(r'override HAS_HD: bool = false;', '', text)
-        text = text.replace('vec3<u32>', 'U3')
+        text = re.sub(r'//[^\n]*', '', (G/'hwdraw.wgsl').read_text())
+        names = ('unpack', 'pc_hd_wrap', 'pc_hd_rgb565', 'pc_hd_decode', 'pc_hd_tap',
+                 'pc_hd_texture', 'pc_hd_linear', 'pc_round_sample', 'pc_hd_sample')
+        # Top-level closing braces own their own line in the shipped shader.
+        def definition(start):
+            found = re.search(rf'^{start}.*?^\}}', text, re.M | re.S)
+            if found is None:
+                self.fail(f'No shader definition for {start}')
+            return found[0]
+        definitions = [definition(r'struct SceneTexture \{')+';']
+        definitions += [definition(rf'fn {name}\(') for name in names]
+        text = '\n'.join(definitions).replace('vec3<u32>', 'U3')
+        text = re.sub(r'(?m)^(\s+)(\w+): ([\w<>]+),$', r'\1\3 \2;', text)
         def function(m):
-            params = re.sub(r'(\w+): (\w+)', r'\2 \1', m[2])
+            params = re.sub(r'(\w+): ([\w<>]+)', r'\2 \1', m[2])
             return m[3]+' '+m[1]+'('+params+') {'
-        text = re.sub(r'fn (\w+)\(([^)]*)\) -> (\w+) \{', function, text)
-        text = re.sub(r'\b(?:let|var) (\w+) =', r'auto \1 =', text)
+        text = re.sub(r'fn (\w+)\(([^)]*)\) -> ([\w<>]+) \{', function, text)
+        text = re.sub(r'\b(?:let|var) (\w+)\s*=', r'auto \1 =', text)
         text = re.sub(r'case (\d+u) \{', r'case \1: {', text)
         text = text.replace('default {', 'default: {').replace('switch m {', 'switch (m) {')
         self.assertNotRegex(text, r'\b(fn|let|var|override)\b')
@@ -144,33 +153,40 @@ class NativeHD(unittest.TestCase):
         for name in ('at1_hd_textures.cpp','at1_hd_textures.hpp','at1_hd_gpu.inc','at1_hd_xxhash.h','at1_dds.hpp','at1_dds_file.hpp'):
             self.assertEqual((P/'native'/name).read_bytes(), (G/name).read_bytes(), name)
         self.assertEqual((P/'src/pcsx2_replacement_key.hpp').read_bytes(), (G/'pcsx2_replacement_key.hpp').read_bytes())
-        shader = (G/'gs.wgsl').read_text()
-        self.assertIn((P/'native/at1_hd_sampling.wgsl').read_text().strip(), shader)
-        raster = shader[shader.index('fn raster_pixel_span('):shader.index('fn raster_pixel(')]
-        self.assertRegex(raster, r'if \(HAS_HD && prm\(10u\) != 0xFFFFFFFFu\) \{\s*'
-                                 r'let hp = prm\(10u\) \+ si \* 8u;\s*'
-                                 r'if \(hp \+ 8u <= arrayLength\(&data\) && data\[hp\] != 0xFFFFFFFFu\) \{ s\.hd = hp; \}')
-        sample = shader[shader.index('fn sample(s: Setup'):shader.index('// Mip level n')]
-        self.assertRegex(sample[:sample.index('floor(uin)')],
-                         r'if \(HAS_HD && s\.hd != 0xFFFFFFFFu\) \{\s*'
-                         r'if \(data\[s\.hd \+ 7u\] == 0x204u\) \{ return title_sample\(s, uin, vin\); \}\s*'
-                         r'return sample_hd\(s, uin, vin\);\s*\}',
-                         'the live sampler must gate title/HD on a valid descriptor before stock sampling')
-        self.assertIn('(!HAS_HD || s.hd == 0xFFFFFFFFu)',shader)
-        self.assertIn('s.hd = 0xFFFFFFFFu;',shader)
+        shader = (G/'hwdraw.wgsl').read_text()
+        self.assertEqual(shader.count((P/'native/at1_hd_sampling.wgsl').read_text().strip()), 1)
+        hwdraw = (G/'hwdraw.cpp').read_text()
+        # The native draw owner now bounds the eight-word table and validates
+        # the selected row before enabling the replacement pipeline constant.
+        self.assertRegex(hwdraw, r'constexpr std::size_t hd_words=8;\s*'
+                                 r'const bool table_fits=hd_table==~0u \|\| '
+                                 r'\(hd_table<=arena.size\(\) && b.setup_count<=\(arena.size\(\)-hd_table\)/hd_words\);\s*'
+                                 r'if\(!table_fits\) \{refuse\("replacement table bounds"\);return;\}')
+        self.assertRegex(hwdraw, r'if \(hd_table != ~0u\) \{\s*record = hd_table \+ r\[0\]\*hd_words;\s*'
+                                 r'const auto h = arena.subspan\(record, hd_words\);\s*if \(h\[0\] != ~0u\) \{\s*'
+                                 r'if \(\(s\[0\] & 2u\) == 0 \|\| !scene_replacement_payload\(h, hd_table\)\)\s*'
+                                 r'return fail\("replacement image bounds or format"\);\s*rgba8 = h;\s*l.scene_rgba8 = true;')
+        self.assertIn('w[42] = record;', hwdraw)
+        self.assertIn('bool scene_rgba8 = false;', hwdraw)
+        self.assertIn('override PC_SCENE_RGBA8: bool = false;', shader)
+        self.assertRegex(hwdraw, r'k\[6\].key = sv\("PC_SCENE_RGBA8"\);\s*k\[6\].value = l.scene_rgba8 \? 1.0 : 0.0;')
+        sample = shader[shader.index('} else if (PC_SCENE_RGBA8) {'):]
+        self.assertRegex(sample, r'let image = setups\[b \+ 42u\];\s*let format = scene_arena\[image\+7u\];\s*'
+                                 r'if \(format == 0x204u \|\| format == 0x404u\) \{[\s\S]+?t = pc_owned_sample\('
+                                 r'[\s\S]+?\} else if \(material[^\n]+\{\s*t = pc_hd_material\('
+                                 r'[^\n]+\s*\} else \{\s*t = pc_hd_sample\([^\n]+\s*\}\s*'
+                                 r'\} else if \(\(flags & F_BILINEAR\) == 0u\)')
+        self.assertIn('if (!PC_SCENE_RGBA8 && setups[b+52u]!=0u', shader)
         gpu = (G/'gpu.cpp').read_text()
-        startup = gpu[gpu.index('bool init(Mode m, const SurfaceTarget *target) {'):gpu.index('bool draw_native_ui(')]
-        self.assertIn('source.code = view(kGsShader);', startup)
-        # Startup snapshots feature policy before the worker lanes compile with it.
-        self.assertRegex(startup, r'const bool hd_enabled = g_hd\.enabled\(\);[\s\S]*?'
-                                  r'const bool has_hd = hd_enabled \|\| battle::active;[\s\S]*?'
-                                  r'set\("HAS_HD", has_hd \? 1\.0 : 0\.0\);')
-        self.assertIn('os::env("PS2_NATIVE_TEXTURES")',gpu)
+        self.assertIn('record_scene_input(b,lb,hd_offset);', gpu)
+        self.assertIn('hw::scene_batch(batch,mip_selection,material,{g_arena.data(),g_arena.size()});', gpu)
+        self.assertIn('rs.code = sv(kHwShader);', hwdraw)
+        self.assertIn('g_hd.configure(os::env("PS2_NATIVE_TEXTURES"),', gpu)
         self.assertNotIn('gs::memory()', (P/'native/at1_hd_textures.cpp').read_text())
         # The slot-independent byte stream and hash library are source-pinned.
         cmake = (R/'CMakeLists.txt').read_text()
         self.assertIn('runtime/src/gs/gpu/at1_hd_textures.cpp', cmake)
-        self.assertRegex(cmake, r'-DSRC=\S*/runtime/src/gs/gpu/gs\.wgsl\s+\S+\s+-DNAME=kGsShader\b')
+        self.assertRegex(cmake, r'-DSRC=\S*/runtime/src/gs/gpu/hwdraw\.wgsl\s+\S+\s+-DNAME=kHwShader\b')
 
 if __name__ == '__main__':
     unittest.main()

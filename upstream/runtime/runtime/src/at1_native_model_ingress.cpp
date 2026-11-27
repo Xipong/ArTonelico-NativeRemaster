@@ -141,6 +141,8 @@ void pre_vif(const Cpu &c) noexcept {
         author::Material policy; policy.depth_write=true; // private native comparison, not source blend equivalence
         auto draw=model::build_textured_shape_draw(*b->source,*clip,0,1,b->generation,policy,false);
         if (!draw) return;
+        draw->draw.motion_part=(std::uint64_t{0x484950}<<32)|b->source->part_id;
+        draw->draw.motion_lifetime=b->generation;
         author::Group group{{{{1728*16,1824*16,640,448}}},{std::move(draw->image)},{std::move(draw->draw)}};
         emitted=true;
         publish(pose,std::move(group));

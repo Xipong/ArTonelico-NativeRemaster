@@ -294,7 +294,7 @@ def run(args):
         'std::uint64_t frame_count(){return ::ct16::frame;}'))
     fixture = ROOT/'tests/ct16_effect_replay.cpp'
     flags = ['-std=c++20','-O1','-ffp-contract=off','-DPS2_GPU','-ffunction-sections','-fdata-sections',
-             *['-I'+patharg(p) for p in (GPU,R/'src',R/'include',ROOT/'native',sdk/'include')]]
+             *['-I'+patharg(p) for p in (GPU,R/'src',R/'include',R.parent/'engine/include',ROOT/'native',sdk/'include')]]
     objects = []
     for src in sources:
         target = obj/(src.name+'.o')

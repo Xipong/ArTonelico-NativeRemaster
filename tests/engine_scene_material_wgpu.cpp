@@ -18,6 +18,16 @@ using scene::DepthWrite;
 using scene::NearDepth;
 using scene::Paint;
 
+#ifdef AT1_COUNT_NATIVE_DRAWS
+static unsigned native_draws;
+extern "C" void __real_wgpuRenderPassEncoderDraw(WGPURenderPassEncoder,std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t);
+extern "C" void __wrap_wgpuRenderPassEncoderDraw(WGPURenderPassEncoder pass,std::uint32_t count,std::uint32_t instances,
+                                                  std::uint32_t first,std::uint32_t base) {
+    ++native_draws;
+    __real_wgpuRenderPassEncoderDraw(pass,count,instances,first,base);
+}
+#endif
+
 namespace {
 constexpr unsigned width=24, height=12, pitch=256;
 constexpr Color blue{0,0,255,255}, green{0,255,0,255}, yellow{255,255,0,255};
@@ -84,13 +94,21 @@ void exercise(WGPUDevice device, WGPUQueue queue, NearDepth near, bool perspecti
     const auto run=[&](Paint paint, scene::MaterialPolicy policy, unsigned accepted, bool writes_depth,
                        bool refusal_control=false) {
         const scene::Draw draw{subject.group(),12,6,paint,policy};
-        const std::array effect{draw,after};
+        auto one=draw, two=draw;
+        one.count=two.count=3; two.first+=3;
+        const std::array effect{one,two,after};
         const std::array<scene::ScenePass,2> passes{{
             {{target.view,depth.view},seed},
             {{target.view,depth.view,WGPULoadOp_Load},effect},
         }};
         const auto encoder=wgpuDeviceCreateCommandEncoder(device,nullptr); assert(encoder);
+#ifdef AT1_COUNT_NATIVE_DRAWS
+        native_draws=0;
+#endif
         assert(painter.encode_ordered(encoder,vb,vertices.size(),passes));
+#ifdef AT1_COUNT_NATIVE_DRAWS
+        assert(native_draws==4); // Two seed materials, the joined subject triangles, then probe.
+#endif
         if (refusal_control) {
             auto invalid=draw;
             auto late=passes;

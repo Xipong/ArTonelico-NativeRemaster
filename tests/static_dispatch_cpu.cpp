@@ -4,8 +4,11 @@
 
 #include <array>
 #include <cassert>
+#include <chrono>
 #include <cstdio>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{};
@@ -47,10 +50,122 @@ void enter(unsigned pc, unsigned depth, unsigned value) {
     dispatch(c, 0, depth);
     assert(c.r[2].d[0] == value && c.pc == pc && halts == 0);
 }
+
+void main_entry(Cpu &c, unsigned entry, unsigned depth) {
+    c.r[2].d[0] += entry * 32u + depth;
+    c.budget -= entry;
+    c.pc = c.r[31].w[0] | kUnwind;
 }
 
-int main() {
+void check_main_units() {
+    constexpr unsigned base = 0x30000, stride = 1u << 14;
+    std::array<std::uint16_t, stride / 4> a{}, b{};
+    a.front() = 1;
+    a.back() = 2;
+    b.front() = 3;
+    // Input order is immaterial. Slot 1 is empty; slot 2 contains a real
+    // entry at its lower boundary.
+    const UnitInfo units[]{
+        {base + 2 * stride, stride, main_entry, b.data()},
+        {base, stride, main_entry, a.data()},
+    };
+    register_units(units, 2);
+    assert(has_code(base) && has_code(base + stride - 4) && has_code(base + 2 * stride));
+    assert(!has_code(base - 4) && !has_code(base + 4));
+    assert(!has_code(base + stride) && !has_code(base + 3 * stride));
+
+    Cpu c{};
+    c.base = 99;
+    c.r[31].w[0] = base;
+    c.budget = 10;
+    call(c, base + stride - 4, 7);
+    assert(c.r[2].d[0] == 71 && c.budget == 8 && c.base == 99 && c.pc == (base | kUnwind));
+    dispatch(c, 0, 7);
+    assert(c.r[2].d[0] == 71 && c.budget == 8 && c.pc == (base | kUnwind));
+    call(c, base + 2 * stride, kMaxDepth);
+    assert(c.r[2].d[0] == 71 && c.budget == 8 && c.pc == base + 2 * stride);
+    dispatch(c, 0, 0);
+    assert(c.r[2].d[0] == 167 && c.budget == 5 && c.base == 99 && c.pc == (base | kUnwind));
+    for (unsigned pc : {kHandlerReturn, kIdle}) {
+        call(c, pc, 0);
+        assert(c.pc == pc && c.budget == 5 && c.r[2].d[0] == 167 && halts == 0);
+    }
+
+    constexpr std::array<std::uint16_t, 3> compact{4, 0, 5};
+    const UnitInfo other[]{
+        {base + 24, 12, main_entry, compact.data()},
+        {base + 12, 12, main_entry, compact.data()},
+    };
+    register_units(other, 2);
+    assert(!has_code(base) && !has_code(base + 2 * stride));
+    assert(has_code(base + 20) && has_code(base + 24) && !has_code(base + 36));
+    call(c, base + 20, 0);
+    assert(c.r[2].d[0] == 327 && c.budget == 0 && c.pc == (base | kUnwind));
+    register_units(other, 0);
+    assert(!has_code(base + 20) && !has_code(base + 24));
+}
+
+// A synthetic entry stream with the production directory dimensions, not a
+// gameplay trace. All inputs and checks are outside the timed lookup loop.
+template <bool IndirectCall>
+void benchmark() {
+    constexpr unsigned base = 0x100000, stride = 1u << 14, slots = 184;
+    constexpr unsigned trace_size = 32768, rounds = 256, depth = 7;
+    std::vector<std::array<std::uint16_t, stride / 4>> entries(slots);
+    std::vector<UnitInfo> units;
+    for (unsigned slot = 0; slot < slots; ++slot) {
+        if (slot % 25 != 24)
+            units.push_back({base + slot * stride, stride, main_entry, entries[slot].data()});
+    }
+    std::array<unsigned, trace_size> trace;
+    std::uint32_t rng = 1;
+    std::uint64_t id_sum = 0;
+    for (auto &pc : trace) {
+        rng = rng * 1664525u + 1013904223u;
+        const unsigned slot = (units[(rng >> 16) % units.size()].base - base) / stride;
+        rng = rng * 1664525u + 1013904223u;
+        const unsigned word = (rng >> 16) % (stride / 4);
+        const auto id = static_cast<std::uint16_t>(1 + (word + slot) % 128);
+        pc = base + slot * stride + word * 4u;
+        entries[slot][word] = id;
+        id_sum += id;
+    }
+    register_units(units.data(), static_cast<unsigned>(units.size()));
+    auto run = [&](unsigned n) {
+        Cpu c{};
+        c.base = 99;
+        c.r[31].w[0] = base;
+        for (unsigned i = 0; i < n; ++i) {
+            for (unsigned pc : trace) {
+                if constexpr (IndirectCall) call(c, pc, depth);
+                else { c.pc = pc; dispatch(c, 0, depth); }
+            }
+        }
+        return c;
+    };
+    run(2);
+    const auto start = std::chrono::steady_clock::now();
+    const Cpu c = run(rounds);
+    const auto stop = std::chrono::steady_clock::now();
+    assert(c.r[2].d[0] == (id_sum * 32 + trace_size * depth) * rounds);
+    assert(c.budget == -static_cast<std::int32_t>(id_sum * rounds));
+    assert(c.base == 99 && c.pc == (base | kUnwind) && halts == 0);
+    std::printf("%.5f\n", std::chrono::duration<double, std::nano>(stop - start).count() / (rounds * trace_size));
+}
+}
+
+int main(int argc, char **argv) {
     using namespace ps2;
+    if (argc == 2 && std::string_view(argv[1]) == "bench-dispatch") {
+        benchmark<false>();
+        return 0;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "bench-call") {
+        benchmark<true>();
+        return 0;
+    }
+    assert(argc == 1);
+    check_main_units();
     const std::array<std::uint16_t, 4> entries{1, 0, 0, 0};
     const UnitInfo main_unit{direct_base, 16, direct, entries.data()};
     register_units(&main_unit, 1);

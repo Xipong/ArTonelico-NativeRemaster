@@ -1,27 +1,16 @@
 #pragma once
 
+#include "rgb24_title_layer.hpp"
 #include <webgpu/webgpu.h>
 #include <array>
+#include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <span>
 
 namespace at1::wgpu_scene {
 
-// Point, aligned RGB24 image layers; arithmetic matches the 7-bit fixed point
-// legacy material. Coordinates of a partial dispatch are in the source grid.
-// Destination layout is independent of source ownership and palette state.
-struct RGB24Coat {
-    std::uint32_t rgba{}, alpha{}, test{}, mask{};
-    std::uint8_t texture_alpha{128};
-    bool alpha_nonzero{}, color_clamp{true}, per_pixel_blend{};
-    bool supported() const noexcept {
-        // With the depth lane out of scope, ZTE=ALWAYS is admitted only by
-        // the caller's masked-depth proof. Other depth tests stay original.
-        return !(test & ~0x7ffffu) && (!(test & (1u<<16)) || (test >> 17) == 1u) &&
-               !(alpha & ~0xff0000ffu);
-    }
-};
 
 // Half-open physical projection of the complete 640x448 pair: either the
 // full target or the centered 3/4-width PC aperture. Edges are in eighths.
@@ -96,6 +85,10 @@ fn composite(@builtin(global_invocation_id) id: vec3<u32>) {
     let at = address[n];
     let coats = job[4];
     var dst = output_words[at];
+    if (coats == 4u) { // Certified neutral CT24 overwrite; preserve the physical high byte.
+        output_words[at] = (dst & 0xff000000u) | source[n];
+        return;
+    }
     if ((coats & 1u) != 0u) { dst = layer(source[n], dst, 6u); }
     if ((coats & 2u) != 0u) { dst = layer(source[w * h + n], dst, 11u); }
     output_words[at] = dst;
@@ -116,8 +109,8 @@ fn scene_fragment(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let uv = ((at * 2u + 1u) * logical + physical) / (2u * physical) - origin;
     let tap = min(uv, dims - 1u);
     let n = tap.y * dims.x + tap.x;
-    let old = layer(source[n], 0u, 6u); // CPU admits only a complete RGB overwrite
-    return vec4<f32>(vec3<f32>(rgb(old)) / 255.0, 0.0); // pipeline writes RGB only
+    // prepare_scene_band admits only a neutral, unconditional RGB overwrite.
+    return vec4<f32>(vec3<f32>(rgb(source[n])) / 255.0, 0.0); // pipeline writes RGB only
 }
 
 struct PairVertex {
@@ -158,6 +151,34 @@ fn pair_fragment(in: PairVertex) -> @location(0) vec4<f32> {
         levels = clamp(floor(levels - 0.496 / fq + 0.5), vec3<f32>(0.0), vec3<f32>(255.0));
     }
     return vec4<f32>(levels / 255.0, a / 128.0);
+}
+
+struct WholeVertex {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+@vertex
+fn whole_vertex(@builtin(vertex_index) vertex: u32) -> WholeVertex {
+    let right = vertex == 1u || vertex == 3u || vertex == 4u;
+    let bottom = vertex == 2u || vertex == 4u || vertex == 5u;
+    let p = vec2<f32>(f32(u32(right)), f32(u32(bottom)));
+    return WholeVertex(vec4<f32>(2.0 * p.x - 1.0, 1.0 - 2.0 * p.y, 0.0, 1.0),
+                       p * vec2<f32>(f32(job[0]), f32(job[1])) + vec2<f32>(0.5));
+}
+fn whole_tap(plane: u32, xy: vec2<i32>) -> vec3<i32> {
+    let size = vec2<u32>(job[0], job[1]);
+    let at = vec2<u32>(clamp(xy, vec2<i32>(0), vec2<i32>(size) - 1));
+    return rgb(source[(plane * size.y + at.y) * size.x + at.x]);
+}
+@fragment
+fn whole_fragment(in: WholeVertex) -> @location(0) vec4<f32> {
+    let old = whole_tap(0u, vec2<i32>(floor(in.uv)));
+    let tint = job[11];
+    let current = min((whole_tap(1u, vec2<i32>(floor(in.uv))) * rgb(tint)) >> vec3<u32>(7u), vec3<i32>(255));
+    // CT24 BMODE4: apply the authored 1/128 modulation to the live layer,
+    // not to the output of an earlier tick. The first coat is an overwrite.
+    let output_rgb = old + (((current - old) * i32(tint >> 24u)) >> vec3<u32>(7u));
+    return vec4<f32>(vec3<f32>(output_rgb) / 255.0, 0.0);
 })WGSL";
 public:
     class Source {
@@ -165,11 +186,22 @@ public:
         Source() = default;
         std::weak_ptr<const bool> epoch_;
         WGPUBuffer images_{};
-        std::uint32_t width_{}, height_{};
+        std::uint32_t width_{}, height_{}, planes_{};
     public:
         Source(const Source &) = delete;
         Source &operator=(const Source &) = delete;
         ~Source() { if (images_) wgpuBufferRelease(images_); }
+    };
+    // Author-owned two-image backdrop. Owners must capture these immutable
+    // planes at the existing draw's position, never from scene scanout.
+    // Same Source means both ordered planes are the same allocations;
+    // same continuity includes the exact author, UV phase and projection.
+    struct WholeFade {
+        std::shared_ptr<const Source> images;
+        std::array<RGB24Coat,2> coats;
+        std::uint64_t tick{}, continuity{}, layout{};
+        std::uint32_t width{}, height{};
+        bool linear{};
     };
     class Recording {
         friend class RGB24Compositor;
@@ -236,10 +268,14 @@ public:
     }
     void reset() noexcept {
         epoch_.reset();
+        whole_images_.reset();
+        whole_pixels_={};
         if (scene_pipeline_) wgpuRenderPipelineRelease(scene_pipeline_);
         scene_pipeline_ = nullptr;
         if (pair_pipeline_) wgpuRenderPipelineRelease(pair_pipeline_);
         pair_pipeline_ = nullptr;
+        if (whole_pipeline_) wgpuRenderPipelineRelease(whole_pipeline_);
+        whole_pipeline_ = nullptr;
         if (pipeline_) wgpuComputePipelineRelease(pipeline_);
         pipeline_ = nullptr;
         device_ = nullptr;
@@ -274,38 +310,75 @@ public:
     // Complete row bands, alternating old/current. Read directly from the
     // caller's sealed upload sources into the immutable GPU allocation.
     std::unique_ptr<Source> prepare_source_bands(std::span<const std::span<const std::uint8_t>> bands,
-        std::uint32_t w,std::uint32_t h) const try {
-        if (!pipeline_ || !w || !h || w>2048 || h>2048 || bands.empty() || bands.size()%2 || h%(bands.size()/2)) return {};
-        const std::size_t pixels=std::size_t(w)*h, band_pixels=pixels/(bands.size()/2);
+        std::uint32_t w,std::uint32_t h) const {
+        return upload(bands,w,h,2);
+    }
+    std::unique_ptr<Source> prepare_band_source(std::span<const std::uint8_t> rgb,
+        std::uint32_t w,std::uint32_t h) const {
+        return upload(std::span(&rgb,1),w,h,1);
+    }
+    std::shared_ptr<const Source> whole_source(std::array<RGB24WholePixels,2> pixels) try {
+        constexpr std::size_t count=640u*448u;
+        if (!whole_pipeline_) return {};
+        bool recent=bool(whole_images_);
+        for (unsigned i=0;i<2;++i) {
+            if (!pixels[i].data || pixels[i].size!=count) return {};
+            const auto &next=pixels[i].data;
+            const auto &cached=whole_pixels_[i].data;
+            recent &= next==cached && !next.owner_before(cached) && !cached.owner_before(next);
+        }
+        if (recent) return whole_images_;
+        auto source=std::shared_ptr<Source>(new Source);
+        auto db=WGPU_BUFFER_DESCRIPTOR_INIT;
+        db.size=2*count*sizeof(std::uint32_t);
+        db.usage=WGPUBufferUsage_Storage;
+        db.mappedAtCreation=true;
+        source->images_=wgpuDeviceCreateBuffer(device_,&db);
+        if (!source->images_) return {};
+        auto *dst=static_cast<std::uint32_t *>(wgpuBufferGetMappedRange(source->images_,0,db.size));
+        if (!dst) return {};
+        for (unsigned i=0;i<2;++i) std::memcpy(dst+i*count,pixels[i].data.get(),count*sizeof(std::uint32_t));
+        wgpuBufferUnmap(source->images_);
+        source->width_=640; source->height_=448; source->planes_=2; source->epoch_=epoch_;
+        whole_pixels_=std::move(pixels);
+        whole_images_=std::move(source);
+        return whole_images_;
+    } catch (const std::bad_alloc &) { return {}; }
+private:
+    std::unique_ptr<Source> upload(std::span<const std::span<const std::uint8_t>> bands,
+        std::uint32_t w,std::uint32_t h,unsigned planes) const try {
+        if (!pipeline_ || !w || !h || w>2048 || h>2048 || bands.empty() || bands.size()%planes || h%(bands.size()/planes)) return {};
+        const std::size_t pixels=std::size_t(w)*h, band_pixels=pixels/(bands.size()/planes);
         for (const auto band:bands) if (band.size()!=3*band_pixels) return {};
         std::unique_ptr<Source> source(new Source);
         auto bd=WGPU_BUFFER_DESCRIPTOR_INIT;
         bd.usage=WGPUBufferUsage_Storage;
-        bd.size=2*pixels*sizeof(std::uint32_t);
+        bd.size=planes*pixels*sizeof(std::uint32_t);
         bd.mappedAtCreation=true;
         source->images_=wgpuDeviceCreateBuffer(device_, &bd);
         if (!source->images_) return {};
         auto *p=static_cast<std::uint32_t *>(wgpuBufferGetMappedRange(source->images_,0,bd.size));
         if (!p) return {};
         for (std::size_t i=0; i<bands.size(); ++i) {
-            auto *dst=p+(i%2)*pixels+(i/2)*band_pixels;
+            auto *dst=p+(i%planes)*pixels+(i/planes)*band_pixels;
             for (std::size_t n=0; n<band_pixels; ++n) {
                 const auto *rgb=bands[i].data()+3*n;
                 dst[n]=rgb[0]|(unsigned(rgb[1])<<8)|(unsigned(rgb[2])<<16);
             }
         }
         wgpuBufferUnmap(source->images_);
-        source->width_=w; source->height_=h; source->epoch_=epoch_;
+        source->width_=w; source->height_=h; source->planes_=planes; source->epoch_=epoch_;
         return source;
     } catch (const std::bad_alloc &) { return {}; }
 
+public:
     // layout must be an immutable, injective u32 destination-word map of
     // width*height in-bounds elements, certified by the attachment owner.
     std::unique_ptr<Recording> prepare(const Source &source, std::array<RGB24Coat, 2> material,
         WGPUBuffer target, WGPUBuffer layout, unsigned first, unsigned rows, unsigned layers = 3) const try {
         const auto w=source.width_, h=source.height_;
         if (!pipeline_ || source.epoch_.lock()!=epoch_ || !target || !layout || target==layout ||
-            !rows || first>=h || rows>h-first || !layers || layers>3 ||
+            !rows || first>=h || rows>h-first || !layers || layers>3 || ((layers&2u) && source.planes_<2) ||
             !material[0].supported() || !material[1].supported()) return {};
         const std::size_t pixels=std::size_t(w)*h;
         if (wgpuBufferGetSize(layout)<pixels*sizeof(std::uint32_t)) return {};
@@ -318,7 +391,7 @@ public:
         if (!r->parameters_) return {};
         auto *p=static_cast<std::uint32_t *>(wgpuBufferGetMappedRange(r->parameters_,0,bd.size));
         if (!p) return {};
-        p[0]=w; p[1]=h; p[2]=first; p[3]=rows; p[4]=layers; p[5]=0;
+        p[0]=w; p[1]=h; p[2]=first; p[3]=rows; p[4]=layers==1 && opaque_old(material[0]) ? 4u : layers; p[5]=0;
         for (unsigned i=0; i<2; ++i) {
             const auto &m=material[i];
             auto *row=p+6+i*5;
@@ -330,7 +403,7 @@ public:
         for (auto &entry:e) entry=WGPU_BIND_GROUP_ENTRY_INIT;
         // The bind group keeps the immutable images alive for recorded work.
         const auto layout_bytes=pixels*sizeof(std::uint32_t);
-        e[0].buffer=source.images_; e[0].size=2*layout_bytes;
+        e[0].buffer=source.images_; e[0].size=source.planes_*layout_bytes;
         e[1].binding=1; e[1].buffer=target; e[1].size=WGPU_WHOLE_SIZE;
         e[2].binding=2; e[2].buffer=layout; e[2].size=layout_bytes;
         e[3].binding=3; e[3].buffer=r->parameters_; e[3].size=bd.size;
@@ -367,6 +440,9 @@ public:
     // The owner may prewarm this pipeline before a latency-sensitive frame.
     bool init_scene_pipeline() {
         return init_color_pipeline(scene_pipeline_, "scene_vertex", "scene_fragment", false);
+    }
+    bool init_whole_fade_pipeline() {
+        return init_color_pipeline(whole_pipeline_, "whole_vertex", "whole_fragment", false);
     }
     bool init_scene_pair_pipeline() {
         return init_color_pipeline(pair_pipeline_, "pair_vertex", "pair_fragment", true);
@@ -405,6 +481,40 @@ private:
     }
 
 public:
+    // Record the very same native prefix at an original tick. The owner has
+    // already attested the complete, consecutive RGB-only title transaction.
+    std::unique_ptr<SceneRecording> prepare_whole_endpoint(const WholeFade &entry, WGPUTextureView target) const try {
+        if (!whole_pipeline_ || !target || entry.linear || !entry.images || !entry.tick || !entry.continuity || !entry.layout ||
+            !entry.width || !entry.height || entry.width>16384 || entry.height>16384) return {};
+        const auto &source=*entry.images;
+        const auto alpha=entry.coats[1].rgba>>24u;
+        if (source.epoch_.lock()!=epoch_ || source.planes_!=2 || source.width_!=640 || source.height_!=448 ||
+            !opaque_old(entry.coats[0]) || !pc_source_over(entry.coats[0]) || !pc_source_over(entry.coats[1]) || alpha>=128) return {};
+        return prepare_scene_work(source,entry.coats,target,{0,0,entry.width,entry.height},
+                                  {},whole_pipeline_,6,1);
+    } catch (const std::bad_alloc &) { return {}; }
+
+    // Assign this prefix only to a separately initialized attachment. This
+    // draw does not attest completeness, initialize depth or touch alpha.
+    // Texture identity, state and placement must match at both endpoints;
+    // only current-coat alpha may change, in the original 1/128 domain.
+    std::unique_ptr<SceneRecording> prepare_whole_fade(const WholeFade &a, const WholeFade &b,
+            double fraction, WGPUTextureView target) const try {
+        if (!whole_pipeline_ || !target || !(fraction>0.0 && fraction<1.0) ||
+            !a.images || a.images!=b.images || a.images.owner_before(b.images) || b.images.owner_before(a.images) ||
+            !a.continuity || a.continuity!=b.continuity || !a.layout || a.layout!=b.layout ||
+            !a.tick || b.tick<=a.tick || b.tick-a.tick!=1 || a.linear!=b.linear ||
+            !a.width || !a.height || a.width>16384 || a.height>16384 || a.width!=b.width || a.height!=b.height) return {};
+        const unsigned begin=a.coats[1].rgba>>24u, end=b.coats[1].rgba>>24u;
+        auto same=b.coats[1];
+        same.rgba=(same.rgba&0xffffffu) | (begin<<24u);
+        if (a.coats[0]!=b.coats[0] || same!=a.coats[1] || begin>=128 || end>=128 || end!=begin+4) return {};
+        auto midpoint=a;
+        const auto alpha=static_cast<std::uint32_t>(std::lround(begin+(end-begin)*fraction));
+        midpoint.coats[1].rgba=(midpoint.coats[1].rgba&0xffffffu) | (alpha<<24u);
+        return prepare_whole_endpoint(midpoint,target);
+    } catch (const std::bad_alloc &) { return {}; }
+
     // Publish the authenticated 14-band pair to the owner's matching RGBA8
     // attachment. The caller must attest the original half-texel point UVs,
     // source-over CT24 MODULATE/RGBA setup, masked depth, and no intermediate
@@ -412,7 +522,7 @@ public:
     std::unique_ptr<SceneRecording> prepare_scene(const Source &source, std::array<RGB24Coat,2> material,
         WGPUTextureView target, RGB24SceneProjection p, unsigned strips=14) const try {
         constexpr unsigned width=640, height=448;
-        if (!strips || strips>14 || !pair_pipeline_ || source.epoch_.lock()!=epoch_ || !target || source.width_!=width || source.height_!=height ||
+        if (!strips || strips>14 || !pair_pipeline_ || source.epoch_.lock()!=epoch_ || !target || source.planes_!=2 || source.width_!=width || source.height_!=height ||
             !p.width || !p.height || p.width>16384 || p.height>16384 || p.top8 || p.bottom8!=8*p.height ||
             !opaque_old(material[0]) || !pc_source_over(material[0]) || !pc_source_over(material[1])) return {};
         const bool wide=p.left8==p.width && p.right8==7*p.width;
@@ -569,8 +679,11 @@ private:
     WGPUDevice device_{};
     WGPUComputePipeline pipeline_{};
     WGPURenderPipeline scene_pipeline_{};
+    WGPURenderPipeline whole_pipeline_{};
     WGPURenderPipeline pair_pipeline_{};
     std::shared_ptr<const bool> epoch_;
+    std::array<RGB24WholePixels,2> whole_pixels_;
+    std::shared_ptr<const Source> whole_images_;
 };
 
 } // namespace at1::wgpu_scene

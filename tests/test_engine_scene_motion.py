@@ -35,6 +35,7 @@ def _run_scene_wgpu(tmp_path, assets=()):
         os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
         '-I', ENGINE / 'include', '-I', sdk / 'include',
         '-DAT1_MOTION_TEST_WRAP_NEW', '-Wl,--wrap=_Znwm',
+        '-Wl,--wrap=wgpuBufferGetSize,--wrap=wgpuBufferGetUsage',
         ROOT / 'tests' / 'engine_scene_motion_wgpu.cpp', ENGINE / 'scene_motion.cpp',
         ENGINE / 'wgpu_scene.cpp', ENGINE / 'material_pipeline.cpp', ENGINE / 'texture_resource_manager.cpp', ENGINE / 'wgpu_scene_playback.cpp', ENGINE / 'motion_presenter.cpp', ENGINE / 'wgpu_effect.cpp', ENGINE / 'scene_renderer.cpp',
         ENGINE / 'effect_wave.cpp', ENGINE / 'hse_geometry.cpp', library,
@@ -46,6 +47,12 @@ def _run_scene_wgpu(tmp_path, assets=()):
 
 def test_engine_scene_motion_wgpu(tmp_path):
     _run_scene_wgpu(tmp_path)
+
+
+@pytest.mark.skipif(os.environ.get('AT1_BENCH_QHD_MOTION') not in ('1', 'gpu'), reason='optional QHD/125% timing run')
+def test_qhd_motion_benchmark(tmp_path):
+    flag = '--bench-qhd-gpu' if os.environ['AT1_BENCH_QHD_MOTION'] == 'gpu' else '--bench-qhd'
+    _run_scene_wgpu(tmp_path, (flag,))
 
 
 def test_engine_scene_retail_hse_wgpu(tmp_path):

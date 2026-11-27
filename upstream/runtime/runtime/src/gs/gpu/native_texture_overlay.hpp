@@ -129,7 +129,7 @@ public:
         }
         forward_=buffer(forward_tables.size_bytes(),WGPUBufferUsage_Storage,forward_tables.data());
         inverse_=buffer(inverse.size()*sizeof(std::uint32_t),WGPUBufferUsage_Storage,inverse.data());
-        std::array<std::uint32_t,512> empty;empty.fill(~0u);
+        const std::array<std::uint32_t,512> empty{};
         empty_=buffer(sizeof(empty),WGPUBufferUsage_Storage,empty.data());
         const std::array<std::uint32_t,32> dummy{};
         dummy_levels_=buffer(sizeof(dummy),WGPUBufferUsage_Storage,dummy.data());
@@ -161,7 +161,7 @@ public:
     }
     void overlay_palette(WGPUComputePassEncoder pass,NativeBufferSlice setup64,WGPUBuffer raw_palette,
                          const native_memory::NativePlane &plane) {
-        run(pass,setup64,dummy_levels_,raw_palette,plane,{32,1,1},true);
+        run(pass,setup64,dummy_levels_,raw_palette,plane,{4,1,1},true);
     }
     static const char *shader() {
         static const std::string source=std::string{R"AT1_OVERLAY(
@@ -175,7 +175,7 @@ struct Params { v:array<vec4<u32>,4>, }
 @group(0) @binding(5) var<uniform> params:Params;
 @group(0) @binding(6) var native_color:texture_2d<f32>;
 @group(0) @binding(7) var native_depth:texture_2d<u32>;
-@group(0) @binding(8) var<storage,read> excluded:array<u32>;
+@group(0) @binding(8) var<storage,read> coverage:array<u32>;
 fn p(i:u32)->u32 {return params.v[i/4u][i%4u];}
 struct Address {word:u32,shift:u32,mask:u32,}
 fn source_address(x:u32,y:u32,level:u32)->Address {
@@ -200,11 +200,6 @@ fn palette_address(entry:u32)->Address {
     }
     let byte=setups[44u]*256u+forward_table[y*64u+x];
     return Address((byte&0x3fffffu)>>2u,0u,0xffffffffu);
-}
-fn excluded_bits(word:u32)->u32 {
-    let page=excluded[word/2048u];
-    if(page==0xffffffffu) {return 0u;}
-    return excluded[page+word%2048u];
 }
 fn native_raw(cell:vec2<u32>)->u32 {
     let logical=vec2<f32>(f32(p(4u)),f32(p(5u)));
@@ -234,28 +229,31 @@ fn replace_native(address:Address,original:u32)->u32 {
     let format=p(2u)&15u;
     let half=format==2u || format==10u;
     var value=(original&address.mask)<<address.shift;
-    let requested=(address.mask<<address.shift)&~excluded_bits(address.word);
+    let requested=(address.mask<<address.shift)&~covered_word(address.word);
+    if(requested==0u) {return original&address.mask;}
     for(var part=0u;part<2u;part++) {
         if(part==1u && !half) {break;}
+        var mask=select(0xffffffffu,0xffffffu,format==1u);
+        if(half) {mask=65535u<<(part*16u);}
+        let changed=mask&requested;
+        if(changed==0u) {continue;}
         let xy=inverse_table[p(10u)+lane+part];
         if(xy==0xffffffffu) {continue;}
         let cell=page_cell+vec2<u32>(xy&65535u,xy>>16u);
         if(cell.x>=p(4u) || cell.y>=p(5u)) {continue;}
-        var mask=select(0xffffffffu,0xffffffu,format==1u);
         var source=native_raw(cell);
-        if(half) {mask=65535u<<(part*16u);source=(source&65535u)<<(part*16u);}
-        let changed=mask&requested;
+        if(half) {source=(source&65535u)<<(part*16u);}
         value=(value&~changed)|(source&changed);
     }
     return (value>>address.shift)&address.mask;
 }
-)AT1_OVERLAY"} + native_mip_coordinates + R"AT1_OVERLAY(
+)AT1_OVERLAY"} + native_memory::coverage_lookup + native_mip_coordinates + R"AT1_OVERLAY(
 @compute @workgroup_size(8,8,1)
 fn overlay_native_texture(@builtin(global_invocation_id) invocation:vec3<u32>,@builtin(num_workgroups) groups:vec3<u32>) {
     if(p(11u)!=0u) {
-        let id=invocation;
-        if(id.x>=256u || id.y!=0u || id.z!=0u) {return;}
-        raw_pixels[id.x]=replace_native(palette_address(id.x),raw_pixels[id.x]);return;
+        // Each 8x8 tile covers 64 consecutive palette entries.
+        let entry=(invocation.x/8u)*64u+invocation.y*8u+(invocation.x&7u);
+        raw_pixels[entry]=replace_native(palette_address(entry),raw_pixels[entry]);return;
     }
     let id=mip_texel(invocation,groups.x);
     if(id.z>=setups[61u]) {return;}

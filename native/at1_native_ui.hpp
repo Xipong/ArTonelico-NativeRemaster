@@ -150,11 +150,12 @@ struct PixelStream {
     std::vector<std::uint32_t> words;
     std::uint32_t count = 0;
 };
-// Use the stream only when it is strictly smaller than the dense canvas. False
-// preserves out and selects the ordinary dense path; allocation failure also
-// leaves out untouched and is handled before renderer publication by the caller.
-inline bool make_pixel_stream(const Canvas &c, PixelStream &out) {
-    if (!valid(c) || c.glyph_mode) return false;
+// Select a strictly smaller stream before asking the sink for storage. A
+// nonempty result can be written directly into the submit arena, without a
+// second allocation/copy. nullopt selects dense; zero means no source ink.
+template<class Prepare, class Append>
+inline std::optional<std::uint32_t> encode_pixel_stream(const Canvas &c, Prepare prepare, Append append) {
+    if (!valid(c) || c.glyph_mode) return std::nullopt;
     const auto density = c.raster_scale, stride = c.width * density;
     const auto record_words = 1u + density * density;
     // Bounded scratch occupancy avoids a second scan of the dense RGBA image.
@@ -166,7 +167,7 @@ inline bool make_pixel_stream(const Canvas &c, PixelStream &out) {
         bool visible = false;
         for (unsigned sy = 0; sy < density; ++sy) for (unsigned sx = 0; sx < density; ++sx) {
             const auto alpha = c.rgba[(y * density + sy) * stride + x * density + sx] >> 24;
-            if (alpha > 128) return false;
+            if (alpha > 128) return std::nullopt;
             visible |= alpha != 0;
         }
         if (visible) {
@@ -175,23 +176,34 @@ inline bool make_pixel_stream(const Canvas &c, PixelStream &out) {
             ++count;
         }
     }
-    if (std::size_t(count) * record_words >= c.rgba.size()) return false;
-    PixelStream next;
-    next.count = count;
-    next.words.reserve(std::size_t(count) * record_words);
+    if (!count) return 0;
+    const auto words = std::size_t(count) * record_words;
+    if (words >= c.rgba.size()) return std::nullopt;
+    prepare(words);
     for (unsigned bucket = 0; bucket < (c.width * c.height + 63) / 64; ++bucket) {
         auto bits = occupied[bucket];
         while (bits) {
             const auto pixel = bucket * 64 + std::countr_zero(bits);
             bits &= bits - 1;
             const auto x = pixel % c.width, y = pixel / c.width;
-            next.words.push_back(pixel);
+            append(std::span{&pixel, std::size_t{1}});
             for (unsigned sy = 0; sy < density; ++sy) {
-                const auto first = c.rgba.begin() + (y * density + sy) * stride + x * density;
-                next.words.insert(next.words.end(), first, first + density);
+                const auto first = c.rgba.data() + (y * density + sy) * stride + x * density;
+                append(std::span{first, density});
             }
         }
     }
+    return count;
+}
+// Standalone owned stream; dense selection or allocation failure leaves out
+// untouched.
+inline bool make_pixel_stream(const Canvas &c, PixelStream &out) {
+    PixelStream next;
+    const auto count = encode_pixel_stream(c,
+        [&](std::size_t words) { next.words.reserve(words); },
+        [&](std::span<const std::uint32_t> words) { next.words.insert(next.words.end(), words.begin(), words.end()); });
+    if (!count) return false;
+    next.count = *count;
     out = std::move(next);
     return true;
 }

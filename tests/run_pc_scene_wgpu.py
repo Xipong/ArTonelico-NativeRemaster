@@ -132,6 +132,7 @@ def painter_sources(obj):
     shaders.write_text('\n'.join(f'extern const char {sym}[]=R"PCSCENE({(G/name).read_text()})PCSCENE";' for sym,name in symbols))
     sources = [ROOT/'tests/pc_scene_wgpu.cpp', bounds, shaders, memory]
     sources += [G/(name+'.cpp') for name in ('hwdraw','hwstat','at1_hd_textures')]
+    sources += [R.parent/'engine'/name for name in ('scene_motion.cpp', 'wgpu_scene_playback.cpp', 'motion_presenter.cpp')]
     return sources
 
 
@@ -160,7 +161,7 @@ def main():
     env['TMP'] = env['TEMP'] = winpath(obj)
     env['WSLENV'] = ':'.join([k for k in env.get('WSLENV','').split(':') if k and k.split('/')[0] not in {'TMP','TEMP'}] + ['TMP','TEMP'])
     flags = [str(COMPILER), '-DPS2_GPU', '-std=c++20', '-O0', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections',
-             *['-I'+winpath(p) for p in (R/'src',R/'include',ROOT/'native',obj,WGPU/'include')]]
+             *['-I'+winpath(p) for p in (R/'src',R/'include',R.parent/'engine/include',ROOT/'native',obj,WGPU/'include')]]
     def compile_one(src):
         target = obj/(src.stem+'.o')
         subprocess.run([*flags,'-c',winpath(src),'-o',winpath(target)],check=True,env=env,timeout=180)

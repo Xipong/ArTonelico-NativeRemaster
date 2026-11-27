@@ -64,7 +64,8 @@ def main():
             receipt['native']=json.loads((out/'pc-native.json').read_text())
         present=out/'host-presentation.exe'
         source=(R/'host/window.cpp').read_text()
-        slices=[]
+        from test_host_presentation import motion_slice
+        slices=[motion_slice(source)]
         for name in ['refresh_title','menu_show_again','service_gpu_presentation','capture_holds_source','presentation_wait_timeout','queued_ms','process_cpu_seconds','resident_mb','show_speed']:
             match=re.search(r'^(?:void|bool|double|int) '+name+r'\([^\n]*\) \{',source,re.M)
             if not match:raise RuntimeError('missing exact window boundary function: '+name)
@@ -80,7 +81,7 @@ def main():
         generated='\n\n'.join(slices)+'\n'
         (out/'window_boundary_slice.hpp').write_text(generated)
         receipt['window_boundary_slice_sha256']=hashlib.sha256(generated.encode()).hexdigest()
-        run([compiler,*flags,'-DPS2_GPU','-I'+win(out),win(P/'tests/host_presentation_win32.cpp'),win(R/'host/keymap.cpp'),'-L'+win(sdk/'lib'),'-lSDL2.dll','-luser32','-lpsapi','-Wl,--gc-sections','-o',win(present)],env=env)
+        run([compiler,*flags,'-DPS2_GPU','-I'+win(out),'-I'+win(R/'runtime/src'),win(P/'tests/host_presentation_win32.cpp'),win(R/'host/keymap.cpp'),'-L'+win(sdk/'lib'),'-lSDL2.dll','-luser32','-lpsapi','-Wl,--gc-sections','-o',win(present)],env=env)
         present.chmod(0o755);run([present,win(out/'host-presentation.json')],env=env)
         receipt['presentation']=json.loads((out/'host-presentation.json').read_text())
         # The shipping window has a single WGPU presentation owner.

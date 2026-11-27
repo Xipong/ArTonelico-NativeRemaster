@@ -82,6 +82,11 @@ public:
         std::lock_guard lock(mutex_);
         return period_.count() && armed_ ? next_ : Clock::time_point{};
     }
+    bool allows_motion_rate(int hz) const {
+        if (hz != 120 && hz != 144 && hz != 165 && hz != 200 && hz != 240) return false;
+        std::lock_guard lock(mutex_);
+        return period_.count() <= (1'000'000'000ll + hz - 1) / hz;
+    }
     // Only a faster presenter can spend a recovery slot without competing
     // with the next nominal simulation picture. This does not reserve it.
     Clock::time_point nearby_source_slot(unsigned source_hz, Clock::time_point now) const {
@@ -220,10 +225,71 @@ public:
     bool release(std::uint64_t source) noexcept {
         return source && held_.compare_exchange_strong(source,0,std::memory_order_acq_rel);
     }
+    // One presentation-only source period lets the next actual pose finish
+    // before the oldest pose's interior windows. This does NOT extend `held_`,
+    // calculate a token, or command the simulation to wait any longer.
+    void configure_motion(int hz) {
+        if (motion_hz() == hz) return;
+        std::lock_guard lock(motion_mutex_);
+        if (motion_hz() == hz) return;
+        ++motion_epoch_;
+        timings_ = {};
+        motion_hz_.store(hz, std::memory_order_relaxed);
+    }
+    int motion_hz() const noexcept { return motion_hz_.load(std::memory_order_relaxed); }
+    std::uint64_t motion_epoch() const {
+        std::lock_guard lock(motion_mutex_);
+        return motion_hz() ? motion_epoch_ : 0;
+    }
+    void time_motion_source(std::uint64_t epoch, std::uint64_t source, Clock::time_point natural,
+                            Clock::duration nominal_source_period) {
+        if (!epoch || !source || natural <= Clock::time_point{} || nominal_source_period <= Clock::duration::zero() ||
+            natural > Clock::time_point::max() - nominal_source_period) return;
+        std::lock_guard lock(motion_mutex_);
+        if (motion_hz() && epoch == motion_epoch_)
+            timings_[source % timings_.size()] = {source, natural + nominal_source_period};
+    }
+    Clock::time_point motion_deadline(std::uint64_t source) const {
+        if (!source || !motion_hz()) return {};
+        std::lock_guard lock(motion_mutex_);
+        const auto &entry = timings_[source % timings_.size()];
+        return entry.source == source ? entry.deadline : Clock::time_point{};
+    }
 private:
+    struct Timing { std::uint64_t source{}; Clock::time_point deadline{}; };
     std::atomic<std::uint64_t> held_{0};
+    std::atomic<int> motion_hz_{0};
+    mutable std::mutex motion_mutex_;
+    std::uint64_t motion_epoch_{};
+    std::array<Timing, 8> timings_{}; // timing evidence, never source pixels or an ACK
 };
 inline SourceEdge source_edge;
+
+inline constexpr auto motion_record_lead = std::chrono::milliseconds(1);
+
+struct MotionWindow {
+    Clock::time_point deadline{}, expires{};
+    unsigned ordinal{};
+};
+// Anchor to the first exact display deadline, not the end of rendering or a
+// late host poll. Select a still-live window directly, never a catch-up burst.
+inline MotionWindow motion_window(int hz, Clock::time_point first, Clock::time_point next,
+                                  Clock::time_point shown, Clock::time_point now,
+                                  unsigned consumed = 0) {
+    if (hz != 120 && hz != 144 && hz != 165 && hz != 200 && hz != 240) return {};
+    if (first <= Clock::time_point{} || next <= first || next - first > std::chrono::milliseconds(50) ||
+        shown < first || shown > now || now >= next || consumed >= 3) return {};
+    const auto offset = [hz](unsigned step) {
+        return std::chrono::ceil<Clock::duration>(std::chrono::nanoseconds((step * 1'000'000'000ll + hz - 1) / hz));
+    };
+    for (unsigned ordinal = consumed + 1; ordinal <= 3; ++ordinal) {
+        if (offset(ordinal) >= next - first) break;
+        const auto due = first + offset(ordinal);
+        const auto expires = first + std::min(offset(ordinal + 1), next - first);
+        if (shown < due && now < expires) return {due, expires, ordinal};
+    }
+    return {};
+}
 
 // The render ring keeps one already queued marker in place, not another
 // retained picture. Never re-arm an expired turn for that same marker.

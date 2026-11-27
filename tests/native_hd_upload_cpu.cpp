@@ -14,9 +14,9 @@ void equivalent() {
     std::vector<std::uint32_t> expected(Consumer::memory_words), valid(Consumer::memory_words);
     std::uint32_t seed=0x71559a;
     unsigned transfers=0;
-    const auto exercise=[&](unsigned psm,unsigned bpp,unsigned lead,unsigned count) {
+    const auto exercise=[&](unsigned psm,unsigned bpp,unsigned lead,unsigned count,unsigned start=5) {
         const auto data=bytes((std::size_t(lead)+std::size_t(count)*bpp+7)/8,++seed);
-        const std::uint32_t rec[11]={16383,10,psm,2043,2046,13,5,count,0,lead,bpp};
+        const std::uint32_t rec[11]={16383,10,psm,2043,2046,13,start,count,0,lead,bpp};
         consumer.upload(rec,data);
         for(unsigned pixel=0;pixel<count;++pixel) {
             // Independent bit-at-a-time oracle, including exact payload tails.
@@ -50,6 +50,10 @@ void equivalent() {
     // conventional GS widths; exercise a leading whole byte as well.
     for(unsigned bpp=1;bpp<=32;++bpp)
         for(unsigned lead=0;lead<8;++lead)exercise(0,bpp,64+lead,17);
+    // Crossing the 32-bit transfer cursor must restart at logical (0,0),
+    // even when the stride doesn't divide 2^32 and the byte cursor is unaligned.
+    exercise(1,24,8,27,~0u-4);
+    exercise(0x14,4,3,19,~0u);
     check(consumer.memory_==expected&&consumer.valid_==valid,"full upload shadow mismatch");
     for(unsigned page=0;page<Consumer::memory_words/Consumer::page_words;++page) {
         unsigned known=0,bits=0;

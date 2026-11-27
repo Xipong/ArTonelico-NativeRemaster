@@ -92,6 +92,7 @@ public:
         std::vector<scene_motion::Draw> identities_;
         std::vector<std::shared_ptr<const ImageMaterial>> materials_;
         std::vector<Draw> draws_;
+        bool needs_backdrop_{}; // NativePose supplies immutable images, not destination snapshots.
         std::optional<AuthoredState> authored_;
         WGPUBuffer buffer_{};
     };

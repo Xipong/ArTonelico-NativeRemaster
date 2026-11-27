@@ -3,12 +3,14 @@
 #include "at1/wgpu_hse.hpp"
 #include "at1/motion_presenter.hpp"
 #include "at1/wgpu_wave.hpp"
+#include "../upstream/runtime/runtime/src/gs/gpu/scene_motion_output.hpp"
 #include <webgpu/wgpu.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <fstream>
@@ -25,12 +27,24 @@ namespace {
 thread_local bool refuse_next_allocation{};
 thread_local bool measure_source_allocations{};
 thread_local std::size_t source_allocated{};
+thread_local bool observe_motion_validation{};
+thread_local unsigned motion_buffer_queries{};
 }
 extern "C" void *__real__Znwm(std::size_t);
 extern "C" void *__wrap__Znwm(std::size_t bytes) {
     if(refuse_next_allocation) { refuse_next_allocation=false; throw std::bad_alloc(); }
     if (measure_source_allocations && bytes>=4096) source_allocated+=bytes;
     return __real__Znwm(bytes);
+}
+extern "C" std::uint64_t __real_wgpuBufferGetSize(WGPUBuffer);
+extern "C" WGPUBufferUsage __real_wgpuBufferGetUsage(WGPUBuffer);
+extern "C" std::uint64_t __wrap_wgpuBufferGetSize(WGPUBuffer buffer) {
+    if (observe_motion_validation) ++motion_buffer_queries;
+    return __real_wgpuBufferGetSize(buffer);
+}
+extern "C" WGPUBufferUsage __wrap_wgpuBufferGetUsage(WGPUBuffer buffer) {
+    if (observe_motion_validation) ++motion_buffer_queries;
+    return __real_wgpuBufferGetUsage(buffer);
 }
 #endif
 
@@ -503,7 +517,7 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
                              {author::Clear{0,{0,0,128,128}},hidden,clipped,rectangle(1,x,x+24,500)}};
     };
     const auto make_color=[&] { return Texture(device,gpu::Painter::color_format,
-        WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc); };
+        WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc|WGPUTextureUsage_CopyDst); };
     const auto make_depth=[&] { return Texture(device,gpu::Painter::depth_format,WGPUTextureUsage_RenderAttachment); };
     const auto c0=make_color(),c1=make_color(),ca=make_color(),cb=make_color(),cc=make_color();
     const auto z0=make_depth(),z1=make_depth(),za=make_depth(),zb=make_depth(),zc=make_depth();
@@ -543,6 +557,81 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
     auto completed=b.sealed;
     gpu::MotionRecording previous;
     const auto plan=motion.plan_deadlines(240,t0);
+    // Run the actual PLAYER output bank owner, not a second MotionPresenter
+    // wrapper in the fixture. Every submission below goes to real WebGPU.
+    {
+        ps2::gs::gpu::SceneMotionOutput live(device);
+        const auto publish=[&] {
+            assert(live.publish(a,renderer,{1,1,t0,layout,ids,gpu::TargetCoverage::complete},l,opacity));
+            assert(live.publish(b,renderer,{2,1,t0+span,layout,ids,gpu::TargetCoverage::complete},r,opacity));
+            assert(live.paired());
+        };
+        publish();
+        auto entry=WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+        entry.visibility=WGPUShaderStage_Fragment;
+        entry.texture.sampleType=WGPUTextureSampleType_Float;
+        entry.texture.viewDimension=WGPUTextureViewDimension_2D;
+        auto descriptor=WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+        descriptor.entryCount=1; descriptor.entries=&entry;
+        const auto bindings=wgpuDeviceCreateBindGroupLayout(device,&descriptor);
+        unsigned groups=0;
+        const auto make_group=[&](WGPUTextureView view) {
+            auto texture=WGPU_BIND_GROUP_ENTRY_INIT;
+            texture.textureView=view;
+            auto desc=WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+            desc.layout=bindings; desc.entryCount=1; desc.entries=&texture;
+            ++groups;
+            return wgpuDeviceCreateBindGroup(device,&desc);
+        };
+        assert(live.spare_banks(completed,make_group) && groups==3);
+        auto queue_exact=[&](WGPUCommandBuffer command) {
+            return gpu::MotionFence{b.sealed.epoch,wgpuQueueSubmitForIndex(queue,1,&command)};
+        };
+        auto done=completed;
+        gpu::MotionFence last_reader;
+        for (unsigned i=0;i<plan.size();++i) {
+            const auto [deadline,expires,ordinal]=plan[i];
+            gpu::MotionSlot slot{&live.right(),done,1,t0,deadline-1'000'000,deadline,expires,true,ordinal,1'000'000};
+            auto unsupported=slot; unsupported.shown_token=0;
+            assert(!live.can_record(unsupported)); // queued source isn't the first native ACK
+            gpu::MotionFence drawing;
+            assert(live.record(slot,renderer,[&](WGPUCommandBuffer cmd){ return drawing=queue_exact(cmd); }));
+            assert(!live.record(slot,renderer,queue_exact)); // one encoder per ordinal
+            slot.now_ns=deadline;
+            assert(!live.claim(slot)); // index returned, completion not observed
+            wgpuDevicePoll(device,true,&drawing.index);
+            slot.completed=drawing;
+            const auto output=live.claim(slot);
+            assert(output && live.eligible(slot) && !live.claim(slot) && live.group(ordinal));
+            const auto consumer=wgpuDeviceCreateCommandEncoder(device,nullptr);
+            auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+            from.texture=output->color(); to.texture=pixels[i]->image;
+            const WGPUExtent3D extent{width,height,1};
+            wgpuCommandEncoderCopyTextureToTexture(consumer,&from,&to,&extent);
+            last_reader=submit(consumer);
+            live.consumed(ordinal,last_reader);
+            slot.now_ns=expires;
+            assert(!live.eligible(slot)); // acquisition would now select the original
+            const auto result=readback(device,queue,*pixels[i],[](auto){});
+            const auto x=16+16*int(i+1);
+            assert(result[30*width+std::size_t(x)]==red);
+            assert(result[30*width+std::size_t(x-1)]==blue);
+            assert(result[30*width+52]==green);
+            done=last_reader;
+        }
+        live.reset();
+        publish();
+        assert(live.spare_banks(done,make_group) && groups==3);
+        const auto [deadline,expires,ordinal]=plan.back();
+        gpu::MotionSlot next{&live.right(),{done.epoch,last_reader.index-1},1,t0,deadline,deadline,expires,true,ordinal};
+        assert(!live.can_record(next)); // reset didn't retire the previously submitted reader
+        next.completed=done;
+        assert(live.can_record(next));
+        wgpuBindGroupLayoutRelease(bindings);
+    }
+#if defined(AT1_MOTION_TEST_WRAP_NEW)
+    motion_buffer_queries=0;
+#endif
     for (unsigned i=0;i<plan.size();++i) {
         const auto [deadline,expires,ordinal]=plan[i];
         assert(deadline==t0+offsets[i] && expires==t0+offsets[i+1] && ordinal==i+1);
@@ -563,7 +652,13 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
             assert(!motion.try_record(bad,renderer,enc,banks[i]));
         }
         if(i==1)assert(!motion.try_record(slot,renderer,enc,shared_depth));
+#if defined(AT1_MOTION_TEST_WRAP_NEW)
+        observe_motion_validation=true;
+#endif
         const auto rec=motion.try_record(slot,renderer,enc,banks[i]);
+#if defined(AT1_MOTION_TEST_WRAP_NEW)
+        observe_motion_validation=false;
+#endif
         assert(rec && rec!=previous && !motion.try_record(slot,renderer,enc,banks[i]));
         const auto fence=submit(enc);
         assert(!motion.submitted(previous,fence));
@@ -600,6 +695,10 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
         }
         previous=rec;
     }
+#if defined(AT1_MOTION_TEST_WRAP_NEW)
+    std::cout<<"Motion buffer size/usage queries across three pixel-checked slots: "<<motion_buffer_queries<<std::endl;
+    assert(motion_buffer_queries==0); // the source ticket owns both validated streams
+#endif
     motion.reset();
     assert(!motion.submitted(previous,completed));
     // At 240/60 the next slot needs GPU work *before* its deadline, without
@@ -749,7 +848,7 @@ void authored_model_motion(WGPUDevice device,WGPUQueue queue,const char *path) {
                              {author::Clear{0,{0,0,128,128}},cover,corner,draw->draw}};
     };
     const auto l=group(-0.5625f), r=group(0.5625f), m=group(0);
-    constexpr std::array ids{gpu::AuthoredPart{4,12},gpu::AuthoredPart{5,12},gpu::AuthoredPart{9,33}};
+    constexpr std::array ids{gpu::AuthoredPart{4,12},gpu::AuthoredPart{5,12},gpu::AuthoredPart{4,33}};
     constexpr gpu::PoseTarget layout{5,width,height}, retired{6,width,height};
     constexpr std::int64_t span=20'000'000, due=30'000'000;
     constexpr at1::hse_source::Opacity opacity{0,255,255};
@@ -1038,6 +1137,7 @@ void retail_effect(WGPUDevice device,WGPUQueue queue,char **paths) {
     }
     wgpuBindGroupRelease(retained);
 }
+#include "qhd_motion_bench.inc"
 } // namespace
 
 int main(int argc,char **argv) {
@@ -1068,6 +1168,13 @@ int main(int argc,char **argv) {
         assert(s==WGPURequestDeviceStatus_Success); *static_cast<WGPUDevice*>(p)=d;
     };
     auto desc=WGPU_DEVICE_DESCRIPTOR_INIT;
+    const bool gpu_timestamps=argc==2 && std::string_view(argv[1])=="--bench-qhd-gpu";
+    const WGPUFeatureName features[]={WGPUFeatureName_TimestampQuery,
+        static_cast<WGPUFeatureName>(WGPUNativeFeature_TimestampQueryInsideEncoders)};
+    if (gpu_timestamps) {
+        for (const auto f:features) assert(wgpuAdapterHasFeature(adapter,f));
+        desc.requiredFeatures=features; desc.requiredFeatureCount=std::size(features);
+    }
     std::atomic_uint errors{};
     desc.uncapturedErrorCallbackInfo.userdata1=&errors;
     desc.uncapturedErrorCallbackInfo.callback=[](const WGPUDevice*,WGPUErrorType,WGPUStringView v,void *p,void*) {
@@ -1076,7 +1183,8 @@ int main(int argc,char **argv) {
     wgpuAdapterRequestDevice(adapter,&desc,dcb);
     while (!device) wgpuInstanceProcessEvents(instance);
     auto q=wgpuDeviceGetQueue(device); assert(q);
-    if (argc==2) authored_model_motion(device,q,argv[1]);
+    if (gpu_timestamps || (argc==2 && std::string_view(argv[1])=="--bench-qhd")) benchmark_qhd_motion(device,q,gpu_timestamps);
+    else if (argc==2) authored_model_motion(device,q,argv[1]);
     else {
         exercise(device,q);
         authored_motion_slots(device,q);

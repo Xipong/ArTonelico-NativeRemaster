@@ -28,7 +28,7 @@ def main():
     with ThreadPoolExecutor(3) as pool:
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'scene-texture-seal'
-    wraps = ('wgpuCommandEncoderBeginRenderPass', 'wgpuQueueSubmit', 'wgpuQueueSubmitForIndex',
+    wraps = ('wgpuCommandEncoderBeginRenderPass', 'wgpuRenderPassEncoderDraw', 'wgpuQueueSubmit', 'wgpuQueueSubmitForIndex',
              'wgpuCommandEncoderCopyTextureToTexture', 'wgpuCommandEncoderCopyTextureToBuffer', 'wgpuDeviceCreateTexture')
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', *['-Wl,--wrap='+name for name in wraps],
                     '-pthread', str(library), '-Wl,-rpath,'+str(library.parent), '-o', binary], check=True, timeout=120)

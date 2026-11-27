@@ -6,6 +6,12 @@
 
 namespace ps2::at1_battle_particle_ingress {
 
+// Exact retail simulation writer/clear seams, before their original stores.
+void spawn(const Cpu &) noexcept;
+void advance(const Cpu &) noexcept;
+void link_sorted(const Cpu &) noexcept;
+void clear_pool(const Cpu &) noexcept;
+
 // Collect the game author's typed primitives. The mixed legacy caller still
 // owns ordering until every producer uses native scene submission.
 void record_rotated(const Cpu &) noexcept;

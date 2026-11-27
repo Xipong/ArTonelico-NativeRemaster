@@ -27,6 +27,6 @@ def coverage_probe(tmp_path_factory):
     return binary
 
 
-@pytest.mark.parametrize('case', ('tiled-banks', 'sparse-partial', 'complete-pages'))
+@pytest.mark.parametrize('case', ('tiled-banks', 'sparse-partial', 'complete-pages', 'compact-merges'))
 def test_exact_ct24_coverage(coverage_probe, case):
     subprocess.run([coverage_probe, case], check=True, timeout=30)

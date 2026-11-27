@@ -94,8 +94,7 @@ std::array<unsigned,256> apron_palette(unsigned high,unsigned low) {
     colors[0x95]=high; colors[0x1b]=low;
     return colors;
 }
-// Test-only read of every native depth sample. Production depth attachments
-// need no CopySrc usage or readback to batch the original ordered draws.
+// Test-only read of every native depth sample through the real WGPU queue.
 struct ApronDepthProbe {
     WGPUComputePipeline pipeline{};
     WGPUBindGroupLayout layout{};
@@ -837,6 +836,162 @@ void retained_target_pressure() {
     record_textures=false;
 }
 
+void complete_motion_regression() {
+    namespace a=::at1::effect_author;
+    namespace s=::at1::wgpu_scene;
+    constexpr unsigned w=64,h=48;
+    constexpr std::uint64_t first=52401;
+    constexpr unsigned clear_rgba=0x80603040u;
+    hw::scene_reset(); hw::scene_extent(w,h,w,h);
+    hw::scene_motion_capture(true);
+    const auto layout=authored_scene::layout.load();
+    auto gs=state(0,PSMCT32);
+    gs.ctx[0].zbuf=0x80; // independent, fully writable Z32 plane
+    gs.ctx[0].test=0x30000; // unconditionally initialize both planes
+    const auto seed=[&](unsigned rgb=clear_rgba) {
+        queue_state(gs,make_sprite({0,0,w,h},rgb),0);
+        submit(); // consume actual clear on an earlier submit
+    };
+    const auto image=[](std::array<std::uint8_t,4> rgba) {
+        return std::make_shared<const a::RgbaImage>(a::RgbaImage{1,1,{rgba}});
+    };
+    const auto red=image({255,0,0,255}), blue=image({0,0,255,255});
+    const auto append=[&](int x,bool valid=true,bool flush=true) {
+        const auto make_v=[](int x,int y,float u,float v) {
+            return a::MeshVertex{{2.f*x/w-1.f,1.f-2.f*y/h,0.25f,1.f},{u,v}};
+        };
+        const auto geom=std::make_shared<const a::MeshGeometry>(a::MeshGeometry{{
+            make_v(x,12,0,0),make_v(x+8,12,1,0),make_v(x,24,0,1),make_v(x+8,24,1,1)},{0,1,2,1,3,2}});
+        a::Material depth; depth.depth_write=true;
+        const a::MeshDraw mesh{0,7,geom,0,6,depth,{},valid ? 31u : 0u,19};
+        auto group=a::Group{{{{0,0,w,h}}},{{7,red,11,false}},{mesh}};
+#ifndef AT1_NATIVE_MODEL_SHADOW
+        const auto held=geom.use_count();
+#endif
+        need(hw::append_authored_scene(hw::scene_attachment(),group),"canonical authored mesh");
+#ifndef AT1_NATIVE_MODEL_SHADOW
+        need(geom.use_count()-held==int(valid),"identity-less mesh retained a motion Group copy");
+#endif
+        if (flush) submit();
+
+        // A second producer reuses the local ordinal with another version,
+        // its own origin and different scissor. It occludes the moving mesh.
+        const auto v=[](int x,int y,int u,int v){return a::SpriteVertex{16*x+16,16*y+32,8388608,u,v};};
+        const a::ImageQuad hud{0,7,{v(0,0,0,0),v(w,0,16,0),v(0,h,0,16),v(w,h,16,16)},
+            depth,a::Scissor{28,16,33,21},62,valid ? 23u : 0u};
+        group={{{{16,32,w,h}}},{{7,blue,12,false}},{hud}};
+        need(hw::append_authored_scene(hw::scene_attachment(),group),"canonical authored HUD");
+        if (flush) submit();
+    };
+    const auto seal=[&](std::uint64_t token,bool expect,bool movie=false,bool maybe=false) {
+        const auto scene=hw::scene_picture({0,1,PSMCT32,0,0,w,h,0,false,false,token},!movie,true);
+        need(scene.width==w && scene.height==h,"production display lost mixed-source scene");
+        auto canonical=hw::scene_seal_texture();
+        need(bool(canonical),"canonical texture seal failed");
+        need(canonical.motion_candidate==(expect || maybe ? token : 0),"incorrect typed draw preflight for exact scanout");
+        need(!hw::take_scene_motion(token,layout),"motion recipe escaped before the seal encoder");
+        submit();
+        need(!hw::take_scene_motion(token+1000,layout),"recipe offered for a different source token");
+        auto motion=hw::take_scene_motion(token,layout);
+        need(bool(motion)==expect,"complete recipe admission/refusal mismatch");
+        need(!hw::take_scene_motion(token,layout),"recipe reused after consumption");
+        if (motion) {
+            need(motion->target->color()==canonical.color && motion->parts.size()==2 &&
+                 motion->group.passes.size()==3 && motion->group.images.size()==2,
+                 "recipe does not cover the exact sealed color and all ordered contributors");
+            need(motion->parts[0].part==31 && motion->parts[1].part==62 &&
+                 motion->group.images[0].generation==11 && motion->group.images[1].generation==12,
+                 "mixed producer identity, order or image remap changed");
+        }
+        // Selecting next source starts a new draw interval but cannot
+        // release the tested seal's shared motion lease.
+        hw::scene_extent(w,h,w,h);
+        return motion;
+    };
+    const auto read_color=[&](WGPUTexture tex) {
+        const auto buffer=make_buffer(w*h*4,WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc);
+        const auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT; from.texture=tex;
+        auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT; to.buffer=buffer; to.layout.bytesPerRow=w*4;
+        const WGPUExtent3D size{w,h,1};
+        wgpuCommandEncoderCopyTextureToBuffer(encoder,&from,&to,&size);
+        const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
+        wgpuQueueSubmit(g_queue,1,&commands);
+        wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(encoder);
+        std::array<unsigned,w*h> out{};
+        need(read_replay_buffer(buffer,sizeof out,out.data()),"motion color readback");
+        wgpuBufferRelease(buffer);
+        return out;
+    };
+    seed(); append(12); const auto left=seal(first,true);
+    const auto frozen=read_color(left->target->color());
+    need(frozen[0]==clear_rgba,"ordinary CT32 clear color/alpha not reproduced");
+    seed(); append(36,true,false); const auto right=seal(first+1,true); // only pending typed draws
+    need(left->continuity==right->continuity && left->target->disjoint(*right->target),"source continuity or immutable banks");
+    need(read_color(left->target->color())==frozen,"future canonical color overwrote the retained source");
+    ApronDepthProbe probe;
+    const auto z=probe.read(left->target->views().depth,w,h);
+    need(z[14*w+14]==std::bit_cast<unsigned>(.25f) && z[14*w+38]==0,"later Z writer modified a held endpoint");
+
+    const auto &renderer=hw::scene_motion_renderer();
+    s::ScenePlayback playback(g_device,16'666'667); // two 120 Hz cadence periods, rounded up
+    need(playback.configure(120),"configure mixed-source interpolation");
+    const auto publish=[&](const hw::SceneMotionFrame &frame,std::int64_t ns) {
+        const auto target=frame.target->layout();
+        return playback.publish_authored(renderer,{frame.picture,frame.continuity,ns,target,frame.parts,s::TargetCoverage::complete},
+            frame.group,frame.target->views(),{0,255,255});
+    };
+    // Use an exact 60 Hz interval aligned to this fixture's cadence.
+    constexpr std::int64_t time=50'000'000,step=16'666'666;
+    const auto left_draw=publish(*left,time);
+    need(bool(left_draw) && bool(publish(*right,time+step)),"consumer refused complete producer frames");
+    auto td=WGPU_TEXTURE_DESCRIPTOR_INIT; td.dimension=WGPUTextureDimension_2D;
+    td.size={w,h,1}; td.format=s::Painter::color_format;
+    td.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc;
+    const auto out=wgpuDeviceCreateTexture(g_device,&td);
+    td.format=s::Painter::depth_format; td.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding;
+    const auto depth=wgpuDeviceCreateTexture(g_device,&td);
+    const auto target=s::HeldSceneTarget::retain(left->target->layout(),UINT64_MAX,out,depth,0xffffff);
+    need(bool(target),"independent intermediate target");
+    const auto encode=[&](auto record) {
+        const auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        need(record(encoder),"actual producer replay refused");
+        const auto cmd=wgpuCommandEncoderFinish(encoder,nullptr);
+        wgpuQueueSubmit(g_queue,1,&cmd);
+        wgpuCommandBufferRelease(cmd); wgpuCommandEncoderRelease(encoder);
+    };
+    encode([&](auto encoder){return left_draw->record(renderer,encoder,target->layout(),target->views());});
+    need(read_color(out)==frozen,"left source replay does not match exact producer pixels");
+    encode([&](auto encoder){return playback.record_intermediate(time+25'000'000,
+         renderer,encoder,target->layout(),target->views());});
+    const auto result=read_color(out);
+    const auto expected=[&](unsigned x,unsigned y){
+        if (x>=28 && x<=33 && y>=16 && y<=21) return 0xffff0000u;
+        if (x>=24 && x<32 && y>=12 && y<24) return 0xff0000ffu;
+        return clear_rgba;
+    };
+    for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) if (result[y*w+x]!=expected(x,y)) {
+        std::cerr<<"midpoint pixel "<<x<<','<<y<<": actual="<<std::hex<<result[y*w+x]
+                 <<" expected="<<expected(x,y)<<std::dec<<'\n';
+        throw std::runtime_error("midpoint pixels differ from independent geometry, clear or foreground occlusion");
+    }
+    wgpuTextureRelease(depth); wgpuTextureRelease(out);
+
+    // Ordinary valid canonical raster after the clear still paints, but an
+    // authored suffix cannot claim it or revive that expired proof.
+    seed(); queue_state(gs,make_sprite({40,4,6,6},0x20a0c0),0); submit();
+    append(12,true,false); seal(first+2,false,false,true); // pending typed draw isn't coverage
+    seed(); append(12,false,false); seal(first+3,false); // no IDs; old tape ordinals may be reused
+    seed(); append(12); seal(first+4,false,true); // movie/transition ownership
+    seed(); append(12); const auto restarted=seal(first+5,true);
+    need(restarted->continuity!=left->continuity,"producer paired across refused sources");
+    seal(first+6,false); // repeat bank without a new clear
+    hw::scene_motion_capture(false);
+    wgpuDevicePoll(g_device,true,nullptr);
+    std::cout<<"Complete mixed-source motion: ordered CT32 clear, native mesh and HUD across submits; "
+        "exact held endpoints, midpoint pixels and four refusal controls\n";
+}
+
 int field_regression(std::string_view test) {
     build_tables(); need(init(Mode::primary)&&g_scale==1,"offscreen GPU");
     need(wgpuGetVersion()==0x1d000101,"pinned WGPU");
@@ -845,6 +1000,7 @@ int field_regression(std::string_view test) {
     if (test=="alpha-edge") { triangle_alpha_edge(); return 0; }
     if (test=="center-clip") { center_clip_regression(); wide_clear_scanout(); retained_bank_writes(); depth_reseed_keeps_rgb(); return 0; }
     if (test=="target-pressure") { retained_target_pressure(); return 0; }
+    if (test=="complete-motion") { complete_motion_regression(); return 0; }
 #ifdef AT1_NATIVE_MODEL_SHADOW
     if (test=="authored-suffix") {
         need(hw::model_motion_enabled(),"authored-suffix requires model motion");
@@ -852,7 +1008,7 @@ int field_regression(std::string_view test) {
         return 0;
     }
 #endif
-    throw std::runtime_error("expected center-clip, alpha-edge, depth-layers, target-pressure or authored-suffix");
+    throw std::runtime_error("expected center-clip, alpha-edge, depth-layers, target-pressure, complete-motion or authored-suffix");
 }
 }
 }

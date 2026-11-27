@@ -27,6 +27,7 @@ using Image = std::shared_ptr<const ::at1::hse_source::IndexedImage>;
 struct Lease {
     Key key;
     Image image;
+    std::uint64_t generation{}; // immutable indexed pixels + palette; zero is not a lease
 };
 struct RgbaLease {
     Key key;

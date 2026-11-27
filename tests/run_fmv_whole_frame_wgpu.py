@@ -107,7 +107,7 @@ def build(args):
                  G.parent/'at1_fmv_whole_frame.hpp',G.parent/'at1_fmv_transaction.hpp']
     native_sources=[G/(name+'.cpp') for name in ('hwdraw','hwstat','at1_hd_textures','authored_painter')]
     engine=R.parent/'engine'
-    native_sources += [engine/name for name in ('wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp','wgpu_effect.cpp', 'scene_renderer.cpp','hse_geometry.cpp')]
+    native_sources += [engine/name for name in ('wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp','wgpu_effect.cpp', 'scene_renderer.cpp','hse_geometry.cpp', 'scene_motion.cpp', 'wgpu_scene_playback.cpp', 'motion_presenter.cpp')]
     shaders=(('kHwShader','hwdraw.wgsl'),('kSourceMemoryShader','source_memory.wgsl'),('kBlitShader','blit.wgsl'),('kWindowUiShader','window_ui.wgsl'))
     headers=[G/name for name in ('gpu.hpp','hwdraw.hpp','sprite_texture_bounds.hpp','native_memory_bridge.hpp',
                                 'native_texture_cache.hpp','native_texture_overlay.hpp')]

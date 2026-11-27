@@ -21,7 +21,7 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     elf,generated=Path(elf),Path(generated)
     source=tmp_path/'predecessor'
     source.mkdir()
-    for name in sorted(set(SITES)|set(SCOPES)|set(SOURCE_HELPERS)|{MODE5_READ_ONLY}):
+    for name in sorted(set(SITES)|set(SCOPES)|set(SOURCE_HELPERS)|{MODE5_READ_ONLY,'unit_000B.cpp'}):
         shutil.copyfile(generated/name,source/name)
     unrelated=source/'unit_00A0.cpp'
     unrelated.write_text('// unrelated producer must stay intact\n',encoding='ascii')
@@ -46,6 +46,10 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     assert actual['unit_0016.cpp'].count(b'::projected_wave_tag(')==1
     assert actual['unit_0016.cpp'].count(b'::reuse_projected_vertex(')==1
     assert actual['unit_0018.cpp'].count(b'::record_rotated(c)')==1
+    for hook in (b'::spawn(c)', b'::advance(c)', b'::link_sorted(c)'):
+        assert actual['unit_0018.cpp'].count(hook)==1
+    assert actual['unit_0018.cpp'].count(b'::clear_pool(c)')==2
+    assert (output/'unit_000B.cpp').read_bytes()==(source/'unit_000B.cpp').read_bytes()
     assert actual['unit_0009.cpp'].count(b'::hse_regs(')==2
     assert actual['unit_0009.cpp'].count(b'::projected_hse_regs(')==1
     assert actual['unit_000A.cpp'].count(b'::projected_hse_regs(')==2
@@ -69,6 +73,19 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     assert not refused.exists()
     with pytest.raises(ValueError,match='AOT body drift'):
         plan(output,elf)
+
+    # Two exact source-owned admissions: mutation of the simulation store
+    # or of the previously unchanged sorter is not a valid author graph.
+    for name, old, new in (
+            ('unit_0018.cpp',b'L_001633FC:\n',b'L_001633FC:\n    /* changed age */\n'),
+            ('unit_000B.cpp',b'L_0012F228:\n',b'L_0012F228:\n    /* changed sorter */\n')):
+        path=source/name
+        clean=path.read_bytes()
+        assert clean.count(old)==1
+        path.write_bytes(clean.replace(old,new,1))
+        with pytest.raises(ValueError,match='authored particle.*AOT body drift'):
+            plan(source,elf,profile=QUALIFICATION)
+        path.write_bytes(clean)
 
     # Match the HSE lifetime hooks enabled in the real Windows translator.
     dispatch.write_bytes(original)

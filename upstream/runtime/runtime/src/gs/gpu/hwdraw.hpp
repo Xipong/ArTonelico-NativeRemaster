@@ -12,6 +12,8 @@
 #include <initializer_list>
 #include <memory>
 #include <span>
+#include "at1/motion_presenter.hpp"
+#include "at1/rgb24_title_layer.hpp"
 #include "at1_hud_packets.hpp"
 
 namespace at1::native_ui { struct Canvas; }
@@ -131,6 +133,7 @@ struct SceneBatch {
     bool party_ordinals_valid = true;
     bool audit_wide = false; // actual ingress frame is in the existing scene-audit window
     std::span<const std::uint32_t> mipmaps{}; // eight immutable TEX1/level words per setup
+    std::optional<::at1::wgpu_scene::RGB24WholeLayer> title_coat;
 };
 inline constexpr std::uint32_t kSceneStaticTexture = 0x800u; // whole stock texture has no rendered subpixels
 inline constexpr std::uint32_t kSceneStaticSprite = 0x1000u; // authored unit sprite samples are certified host uploads
@@ -215,6 +218,9 @@ struct SceneTexture {
     std::uint64_t generation{};
     std::uint32_t width{}, height{};
     WGPUTexture color{}; // same pinned image, for explicit ordered capture
+    // Exact source token with a possible typed draw in this seal. Zero proves
+    // no candidate; nonzero is not coverage or permission to interpolate.
+    std::uint64_t motion_candidate{};
     explicit operator bool() const { return view && owner && generation; }
 };
 // A refused destination must not publish a seal or consume one-shot layers.
@@ -247,7 +253,19 @@ bool scene_color_write_isolated(SceneColorTarget, std::uint64_t lo, std::uint64_
 bool scene_scratch_write_isolated(std::uint64_t lo, std::uint64_t hi);
 bool authored_scene_init(WGPUDevice device,WGPUQueue queue);
 void authored_scene_device_reset();
+void scene_title_device_reset() noexcept;
 bool append_authored_scene(const SceneAttachment &target,const ::at1::effect_author::Group &group);
+const ::at1::wgpu_scene::EffectRenderer &scene_motion_renderer() noexcept;
+struct SceneMotionFrame {
+    std::uint64_t picture{}, layout{}, continuity{};
+    ::at1::wgpu_scene::HeldSceneTarget::Lease target;
+    ::at1::effect_author::Group group;
+    std::vector<::at1::wgpu_scene::AuthoredPart> parts;
+};
+// Render owner only. Capture never changes canonical draw admission, and
+// defaults to off. A seal is consumable once, after its command is recorded.
+void scene_motion_capture(bool enabled) noexcept;
+[[nodiscard]] std::optional<SceneMotionFrame> take_scene_motion(std::uint64_t picture,std::uint64_t layout) noexcept;
 #ifdef AT1_HSE_SHADOW
 enum class ShadowDepth { gs, preview };
 bool draw_authored_shadow(const ::at1::effect_author::Group &, std::uint64_t source, std::uint64_t layout,
@@ -272,11 +290,8 @@ bool scene_replace_rgb24_pair(SceneColorTarget, std::span<const SceneRGB24Kick>,
 // This is a render-owner preflight only; scene_append still authorizes the target.
 bool scene_authored_room();
 bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record,
-                  SceneDepthAccess depth=SceneDepthAccess::may_write
-#ifdef AT1_NATIVE_MODEL_SHADOW
-                  , const ::at1::effect_author::Group *recipe=nullptr
-#endif
-);
+                  SceneDepthAccess depth=SceneDepthAccess::may_write,
+                  const ::at1::effect_author::Group *recipe=nullptr);
 #ifdef AT1_NATIVE_MODEL_SHADOW
 [[nodiscard]] SceneAuthoredHistory::SealedSuffix take_scene_authored_suffix(std::uint64_t picture,std::uint64_t layout) noexcept;
 #endif

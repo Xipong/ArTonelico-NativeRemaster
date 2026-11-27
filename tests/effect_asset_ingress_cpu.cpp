@@ -130,6 +130,7 @@ int main(int argc,char **argv) {
     assert(std::equal(first->image->indices.begin(),first->image->indices.end(),tim.begin()+544));
     for (unsigned i=0; i<256; ++i)
         assert(first->image->palette[i] == (tim[20+2*i] | (tim[21+2*i]<<8)));
+    assert(first->generation && first->generation!=second->generation);
     const auto version = first->key.version;
     constexpr assets::ContentVersion expected{
         0xe0,0xa7,0x73,0xc1,0x51,0x56,0xea,0x3d,0x2a,0x01,0x13,0xfe,0xbf,0x42,0x3c,0xd6,
@@ -138,6 +139,7 @@ int main(int argc,char **argv) {
 
     acquire(a,"anm/M21B/m21b_09.tim",tim,true);
     assert(s.lookup(first->key) == first->image);
+    assert(s.lookup(a)->generation==first->generation);
     const auto io_at_draw = resource_calls;
     for (unsigned frame=0; frame<240; ++frame) {
         assert(assets::author_image(&s,a.value) == first->image);
@@ -162,7 +164,7 @@ int main(int argc,char **argv) {
     changed[16] = changed[18] = 16; changed[17] = 0;
     acquire(a,"anm/M21B/m21b_09.tim",changed,true);
     const auto replacement = s.lookup(a);
-    assert(replacement && replacement->key.version != version && !s.lookup(first->key));
+    assert(replacement && replacement->generation!=first->generation && replacement->key.version != version && !s.lookup(first->key));
     assert(replacement->image->indices[0] == changed[544] && first->image->indices[0] == tim[544]);
     assert(replacement->image->palette == first->image->palette);
     changed[540] = 127; // Foreign width via the same valid entry must unbind rather than fall back.
@@ -180,6 +182,7 @@ int main(int argc,char **argv) {
 
     acquire(a,"anm/M21B/m21b_09.tim",tim,true);
     acquire(b,"anm/M21B/m21b_12.tim",other,false);
+    assert(s.lookup(a)->generation!=first->generation && s.lookup(b)->generation!=second->generation);
     const std::weak_ptr<const ::at1::hse_source::IndexedImage> cache_only = s.lookup(b)->image;
     assert(!cache_only.expired());
     auto clear = cpu(0);

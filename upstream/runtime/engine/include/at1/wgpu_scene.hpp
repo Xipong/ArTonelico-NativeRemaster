@@ -92,6 +92,8 @@ private:
     };
     bool supports_interpolation() const noexcept { return materials_.supports_interpolation(); }
     using Clip = std::array<std::uint32_t,4>;
+    // ScenePlayback has already validated the owned source streams and the
+    // exact output pass. Unlike encode_clipped, this is not a general encoder.
     bool encode_interpolated(WGPUCommandEncoder, const Pass &, WGPUBuffer previous, WGPUBuffer current,
                              std::uint32_t vertex_count, double fraction, std::span<const Draw>,
                              std::span<const Clip>) const;

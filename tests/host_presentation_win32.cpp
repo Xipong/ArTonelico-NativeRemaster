@@ -8,6 +8,7 @@
 #include "stretch.hpp"
 #include "ps2/at1_tail_trace.hpp"
 #include "ps2/system.hpp"
+#include "gs/gpu/gpu.hpp"
 #include <psapi.h>
 #include <thread>
 
@@ -35,8 +36,12 @@ bool present_again(){
     host_presentation::boundary.completed(surface_ok);
     return surface_ok;
 }
-bool present_scheduled_picture(bool allow_idle_repeat,bool redraw){
-    return (redraw || needs_present || (allow_idle_repeat && repeat_due)) && present_again();
+bool present_overlay_change(){return present_again();}
+ScheduledMotionPair scheduled_motion_pair(){return {};}
+PresentationClock::time_point scheduled_source_deadline(){return {};}
+PictureAdmission present_scheduled_picture(bool allow_idle_repeat,bool redraw,const ScheduledMotionSlot *slot){
+    if (slot || !(redraw || needs_present || (allow_idle_repeat && repeat_due))) return PictureAdmission::no_work;
+    return present_again() ? PictureAdmission::completed : PictureAdmission::rejected;
 }
 }
 }

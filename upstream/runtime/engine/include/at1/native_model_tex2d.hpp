@@ -79,6 +79,7 @@ struct TexturedShapeDraw {
 struct TexturedShape {
     TriangleList triangles;
     effect_author::Image::Rgba pixels;
+    std::uint32_t part_id{}; // original Shape child, not its position in a submission
 };
 
 // One direct textured TriangleList: resolve original Shape and Tex2d resource
@@ -123,7 +124,7 @@ inline std::optional<TexturedShape> decode_textured_shape(std::span<const std::u
     if (!triangles) return {};
     auto pixels=decode_hip_tex2d4(*texture);
     if (!pixels) return {};
-    return TexturedShape{std::move(*triangles),std::make_shared<const effect_author::RgbaImage>(std::move(*pixels))};
+    return TexturedShape{std::move(*triangles),std::make_shared<const effect_author::RgbaImage>(std::move(*pixels)),read_u32(*mesh,4)};
 }
 
 // Matrix and material policy come from the native scene. This is not a

@@ -1,0 +1,117 @@
+// The shared offscreen harness wraps the real per-plane WGPU copy calls.
+namespace ps2::gs::gpu {
+namespace {
+void native_z_only_snapshot_order() {
+    constexpr unsigned w=2560,h=1440,zbp=0x80u*32,depth_bytes=2u*8192;
+    constexpr unsigned count=96, tex_a=0x2000u, tex_b=0x2100u;
+    constexpr unsigned sources[]{0x983c2840u,0xc0d86529u};
+    constexpr unsigned bg=0x712f1b0d, date_bg=0xf21f2719, base=0xa0000123u;
+    struct Result {
+        std::vector<unsigned> rgba;
+        std::array<unsigned,depth_bytes/4> depth;
+        std::array<unsigned,2> copies;
+        std::array<std::uint64_t,2> bytes;
+    };
+    const auto run=[&](bool control) {
+        hw::scene_reset(true);
+        hw::scene_extent(w,h,width,height);
+        wgpuQueueWriteBuffer(g_queue,g_vram,tex_a*256,&sources[0],4);
+        wgpuQueueWriteBuffer(g_queue,g_vram,tex_b*256,&sources[1],4);
+        hw::source_memory_written();
+        auto seed=state(0,PSMCT32);
+        seed.ctx[0].zbuf=0x80u; // separate packed Z32, not the hardware float approximation
+        seed.ctx[0].test=0x30000;
+        const auto stamp=[&](Quad shape,unsigned rgba) {
+            auto v=make_sprite(shape,rgba);
+            for (auto &p:v) {p.z=base;p.a=rgba>>24;}
+            queue_state(seed,v,0);
+        };
+        stamp({0,0,width,height},bg);
+        stamp({12,2,5,5},date_bg);
+        seal_submit();
+
+        auto text=seed;
+        text.prim=0x113; // textured triangle, fixed UV
+        text.ctx[0].test=0x50000; // Z32 GEQUAL and depth write
+        text.dthe=control; // CT32 ignores DIMX; this refuses only the optimization's proof
+        const auto emit=[&](State s,unsigned x,unsigned y,unsigned z,unsigned bank) {
+            s.ctx[0].tex0=(bank?tex_b:tex_a)|(1ull<<14)|(1ull<<34)|(1ull<<35); // CT32 1x1, DECAL RGBA
+            std::array<Vertex,3> v{};
+            for (unsigned i=0;i<v.size();++i) {
+                v[i].x=16*(x+(i==1?5:0));v[i].y=16*(y+(i==2?4:0));
+                v[i].u=v[i].v=8;v[i].z=z;v[i].q=1.0f;
+            }
+            ++g_setup_generation;
+            draw(s,v.data(),v.size());
+            auto &b=g_batch;
+            need(b.prims.size()==kPrimWords && b.setups.size()==kSetupWords,"one source triangle expected");
+            hw::scene_position(1);
+            hw::scene_batch({b.prims.data(),1,b.setups.data(),1,b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,b.zte,b.zwrite,
+                b.minx,b.miny,b.maxx,b.maxy,nullptr,0,1},false);
+            reset_batch();
+        };
+        for (unsigned i=0;i<count;++i) {
+            const auto cell=i==1 ? 0 : i;
+            // Triangle 1 would pass against the initial Z (equal), but must
+            // fail after triangle 0 has written base+1. Triangle 2 must fail
+            // against unmodified base-1/0; all these Z values saturate float Z.
+            const auto z=i==1 ? base : i==2 ? base-1 : base+1;
+            emit(text,2+cell%12*5,11+cell/12*4,z,i%2);
+        }
+        auto masked=text;
+        masked.ctx[0].frame|=0xff000000ull<<32;
+        emit(masked,2,2,base+1,0);
+        auto date=text;
+        date.ctx[0].test|=0xc000u; // DATE/DATM require the old high alpha bit
+        emit(date,12,2,base+1,1);
+        auto blend=text;
+        blend.prim|=0x40u;
+        blend.ctx[0].alpha=0x68u|(64ull<<32); // Cd + floor(Cs/2)
+        emit(blend,24,2,base+1,0);
+
+        hw::scene_position(2);
+        need(hw::scene_picture({0,1,PSMCT32,0,0,width,height,0,false,false,651},true).width==w,
+             "ordered triangles must reach the QHD attachment");
+        const auto image=hw::scene_seal_texture();
+        need(bool(image),"ordered triangles failed to seal");
+        hw::scene_prepare(nullptr);
+        const auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        const auto before_copies=seal_copy_planes;
+        const auto before_bytes=seal_copy_plane_bytes;
+        count_seal_work=true;
+        need(!hw::scene_encode(encoder,~0u,nullptr,nullptr),"ordered triangles left an open compute pass");
+        count_seal_work=false;
+        hw::export_dirty_surfaces(encoder);
+        const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
+        wgpuQueueSubmit(g_queue,1,&commands);
+        wgpuCommandBufferRelease(commands);
+        wgpuCommandEncoderRelease(encoder);
+        hw::scene_submitted();
+        Result result;
+        result.rgba=seal_read(image);
+        need(read_back(g_vram,depth_bytes,result.depth.data(),zbp*256),"ordered triangle Z32 readback");
+        for (unsigned i=0;i<2;++i) {
+            result.copies[i]=seal_copy_planes[i]-before_copies[i];
+            result.bytes[i]=seal_copy_plane_bytes[i]-before_bytes[i];
+        }
+        return result;
+    };
+    const auto joined=run(false), reference=run(true);
+    need(joined.rgba==reference.rgba && joined.depth==reference.depth,"Z-only snapshots changed RGBA or packed Z32");
+    need(joined.copies==std::array{3u,99u} && reference.copies==std::array{99u,99u} &&
+         joined.bytes[1]==reference.bytes[1] && joined.bytes[0]<reference.bytes[0],
+         "only masked/DATE/blend RGB copies may remain; all ordered Z copies must remain");
+    const auto rgb=[&](unsigned x,unsigned y) {
+        return joined.rgba[(2*y+1)*h/(2*height)*w+(2*x+1)*w/(2*width)];
+    };
+    const auto z=[&](unsigned x,unsigned y) {return joined.depth[((y/32)*8192+g_offz32[y%32][x])/4];};
+    need(rgb(3,12)==sources[0] && z(3,12)==base+1 && rgb(13,12)==bg && z(13,12)==base,
+         "exact Z oracle missed a newly written depth or the one-ULP rejection");
+    need(rgb(3,3)==(bg&0xff000000u)+(sources[0]&0xffffffu) && rgb(13,3)==sources[1] && rgb(25,3)==0x984d2f2d,
+         "masked alpha, DATE and blend must read the actual destination RGBA");
+    std::cout<<"PASS QHD exact-Z snapshots: RGB calls "<<reference.copies[0]<<" -> "<<joined.copies[0]
+             <<", Z calls "<<joined.copies[1]<<", "<<reference.bytes[0]-joined.bytes[0]
+             <<" RGB bytes skipped, exact RGBA and packed Z32\n";
+}
+}
+}

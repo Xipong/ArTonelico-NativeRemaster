@@ -86,9 +86,10 @@ bool Session::acquire(ImageId id, std::span<const std::uint8_t> source) noexcept
         if (source.size() == tim_size) {
             const Key key{id, ::at1::model_resource::detail::sha256(source)};
             if (lookup(key)) return true; // Same revision, preserve its storage.
-            if (auto decoded = decode(source)) {
+            if (auto decoded = next_revision_ ? decode(source) : std::nullopt) {
                 auto image = std::make_shared<const ::at1::hse_source::IndexedImage>(std::move(*decoded));
-                active_.insert_or_assign(id.value, Lease{key, std::move(image)});
+                active_.insert_or_assign(id.value, Lease{key, std::move(image), next_revision_});
+                ++next_revision_;
                 return true;
             }
         }
@@ -105,7 +106,7 @@ bool Session::acquire_tim2(ImageId id, std::span<const std::uint8_t> source) noe
         try {
             const Key key{id, ::at1::model_resource::detail::sha256(source)};
             if (auto old=lookup_rgba(id); old && old->key==key) return true;
-            if (key.version==tim2_versions[id.value-eff1_id]) {
+            if (next_revision_ && key.version==tim2_versions[id.value-eff1_id]) {
                 if (auto image=::at1::textured_effect_source::decode_tim2_bilinear_material(source,id.value,next_revision_)) {
                     rgba_.insert_or_assign(id.value,Tim2Binding{{key,std::move(*image)}});
                     ++next_revision_;

@@ -248,6 +248,19 @@ struct Source {
     };
     std::optional<HseProjection> hse_projection{};
     std::optional<model::Scissor> inherited_scissor{}; // direct HSE bypasses the helper's scissor setup
+    struct HseMotion {
+        std::uint64_t lifetime{};
+        std::uint16_t resource{};
+        // Part records are word-aligned (including HSE padding), and the
+        // retail limits of 127*127 records at 28 bytes fit below 512 KiB.
+        std::uint64_t part_id(int animation,std::uint32_t offset) const noexcept {
+            if (!lifetime || resource>=414 || animation<0 || animation>=49 ||
+                offset<12 || (offset&3) || offset>=(1u<<19)) return 0;
+            return (0x485345ull<<32) | (std::uint64_t(resource)<<23) |
+                (std::uint64_t(animation)<<17) | (offset>>2);
+        }
+    };
+    HseMotion hse_motion{};
 };
 
 using effect_projection::ProjectionBatch;

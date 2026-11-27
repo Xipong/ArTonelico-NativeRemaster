@@ -16,8 +16,10 @@ def test_simulation_clock(tmp_path):
 
 def test_real_pace_boundary():
     text = (HOST / 'window.cpp').read_text()
-    pace = text.split('void pace() {', 1)[1].split('\ndouble process_cpu_seconds()', 1)[0]
-    assert pace.count('wait_until(g_simulation_clock.deadline(now, period));') == 2
+    pace = text.split('void pace(const TimedSourcePost *staged = nullptr) {', 1)[1].split('\ndouble process_cpu_seconds()', 1)[0]
+    assert pace.count('wait_clock(period, frequency);') == 2
+    assert 'g_simulation_clock.deadline(SDL_GetPerformanceCounter(), period)' in pace
+    assert 'if (staged) staged->post(target, frequency);\n        wait_until(target);' in pace
     assert 'g_last' not in '\n'.join(line.split('//')[0] for line in pace.splitlines())
     assert 'presentation' not in pace
     assert 'host_simulation::Clock::steered_period(' in pace

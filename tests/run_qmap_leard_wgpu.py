@@ -110,7 +110,7 @@ def run_gpu(obj, draws, seed):
     lib = (sdk/'lib/libwgpu_native.so').resolve(strict=True)
     cxx = os.environ.get('CXX', 'g++')
     flags = ['-std=c++20','-O0','-ffp-contract=off','-DPS2_GPU','-ffunction-sections','-fdata-sections','-pthread',
-             *['-I'+str(p) for p in (obj,G,R/'src',R/'include',ROOT/'native',sdk/'include')]]
+             *['-I'+str(p) for p in (obj,G,R/'src',R/'include',R.parent/'engine/include',ROOT/'native',sdk/'include')]]
     fixture = ROOT/'tests/qmap_leard_wgpu.cpp'
     bound_sources = [G/'gpu.cpp', G/'gs.wgsl', G/'sprite_texture_bounds.hpp', fixture]
 

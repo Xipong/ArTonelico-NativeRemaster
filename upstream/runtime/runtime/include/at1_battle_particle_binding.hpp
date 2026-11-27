@@ -10,6 +10,43 @@ namespace model = source::model;
 namespace assets = at1_native_effect_assets;
 using assets::eff1_id;
 
+// Retail pool layout, independent of GIF and the draw index. Slot addresses
+// are lookup keys only; none is ever exported as a motion ID.
+inline constexpr std::uint32_t pool_offset=0x10000, record_bytes=192;
+struct PoolSlot {
+    std::uint32_t pool, record, countdown;
+};
+inline bool ram_span(std::uint64_t address, std::uint32_t bytes, std::uint32_t alignment) noexcept {
+    return address && !(address&(alignment-1)) && address<=kRamSize-bytes;
+}
+inline std::optional<PoolSlot> pool_slot(std::uint64_t pool, std::uint64_t index) noexcept {
+    if (!ram_span(pool,56,4) || index>=ld32(pool+8)) return {};
+    const auto counters=ld32(pool), records=ld32(pool+4);
+    if (!ram_span(counters,4,4) || !ram_span(records,record_bytes,16)) return {};
+    const auto countdown=counters+4*index, record=records+record_bytes*index;
+    if (!ram_span(countdown,4,4) || !ram_span(record,record_bytes,16)) return {};
+    return PoolSlot{static_cast<std::uint32_t>(pool),static_cast<std::uint32_t>(record),
+                    static_cast<std::uint32_t>(countdown)};
+}
+// 0x162b60 writes the source emitter's duration into this ring slot, then
+// 0x162b64 unconditionally resets age, even on an occupied slot.
+inline std::optional<PoolSlot> spawning_slot(const Cpu &c) noexcept {
+    const auto sp=c.r[29].d[0];
+    if (!ram_span(sp,52,16)) return {};
+    const auto pool=ld32(sp+48);
+    if (!ram_span(pool,56,4)) return {};
+    auto slot=pool_slot(pool,ld32(pool+12));
+    if (!slot || slot->record!=c.r[20].d[0] || slot->countdown!=c.r[15].d[0]) return {};
+    return slot;
+}
+// 0x163400 visits one active source particle and increments its age; s5 is
+// the pool metadata, s2 the source update index, s0 its actual record.
+inline std::optional<PoolSlot> updating_slot(const Cpu &c) noexcept {
+    auto slot=pool_slot(c.r[21].d[0],c.r[18].d[0]);
+    if (!slot || slot->record!=c.r[16].d[0]) return {};
+    return slot;
+}
+
 // Hook only at the pinned 0x1622bc entry from 0x12f948. This does not use
 // Cpu::pc (not authoritative in generated code), a packet cursor, or DMA.
 // Bind on the author thread; scene clip and target order come from its owner.
