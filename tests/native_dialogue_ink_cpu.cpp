@@ -91,7 +91,54 @@ int main(int argc,char **argv) { try {
     const std::string_view scenario=argv[1];
     ui::install(submit,nullptr);labels::label_font=glyph;
     auto cpu=prepare();
-    if(scenario=="wide" || scenario=="tall" || scenario=="full-source") {
+    if(scenario=="centered-widget") {
+        // A source-bound style-1 card title uses retail fixed-count centering
+        // whereas the translated glyph hook uses measured proportional steps.
+        constexpr unsigned widget=0x1760000,base=0x1770000,jp=0x1780000,ru=0x1790000;
+        constexpr unsigned count=13,d=18*16,advance=d/2,origin=(1728+40)*16,anchor=origin+80*16;
+        labels::state.proportional=true;
+        labels::Target row;row.source=jp;row.pointer=ru;row.original={0x82,0xa0,0x82,0xa2,0};
+        for(unsigned i=0;i<count;++i) {
+            row.ordinary.push_back(unsigned(row.target.size()));row.target.insert(row.target.end(),{0x84,0x46});
+        }
+        row.target.push_back(0);labels::state.metrics.push_back({0x8446,{12,12}});
+        std::copy(row.original.begin(),row.original.end(),g_ram+jp);
+        std::copy(row.target.begin(),row.target.end(),g_ram+ru);
+        labels::state.targets.push_back(row);labels::state.static_sources.emplace_back(jp,0);
+        labels::state.base=ru;labels::state.static_blob_offsets.emplace_back(0,0);
+        for(unsigned type:{15u,16u}) {
+            const auto o=base+(type==15?464u:656u);
+            std::fill_n(g_ram+o,180,0);
+            st16(widget+4,80);st16(widget+12,type);st32(widget+24,jp);
+            st32(o,jp);st32(o+8,anchor);st8(o+4,17);st8(o+30,100);st8(o+31,255);
+            st16(o+22,d);st16(o+24,d);st16(o+174,100);st16(o+176,100);
+            Cpu card{};card.r[29].w[0]=base;card.r[31].w[0]=0x117640;
+            card.r[21].w[0]=widget;card.r[22].w[0]=origin;
+            labels::Scope scope{base,o,jp,ru,2160,0};
+            // At 1325d0 the fixed count would center an oversized cell run;
+            // actual width is the last full quad plus previous advances.
+            const unsigned measured=d+(count-1)*advance;
+            const auto left_before=anchor-count*d/2;
+            check(left_before+measured/2<anchor-3*16,"fixture did not reproduce left title drift");
+            check(labels::fit_centered_widget(card,row,scope),"authenticated centered widget not fitted");
+            const auto left=ld32(o+8)-count*d/2;
+            check(left+measured/2==anchor && ld16(o+22)==d && scope.caption_anchor==anchor,
+                  "translated title did not center its measured glyph span");
+            st32(o,ru);labels::state.scopes.push_back(scope);
+            card.r[29].w[0]=base-2160;card.r[16].w[0]=o;
+            labels::end(card,0x1324fc);
+            check(ld32(o)==jp && ld32(o+8)==anchor && ld16(o+22)==d && labels::state.scopes.empty(),
+                  "centered title left a shifted anchor behind after draw");
+            card.r[29].w[0]=base;scope={base,o,jp,ru,2160,0};
+            // Measured widths and partial reveal already have separate
+            // semantics. Never compensate twice or disturb a foreign object.
+            st16(o+48,1);check(!labels::fit_centered_widget(card,row,scope),"measured layout compensated twice");st16(o+48,0);
+            st8(o+31,4);check(!labels::fit_centered_widget(card,row,scope),"partial-reveal title compensated");st8(o+31,255);
+            st32(widget+24,jp+2);check(!labels::fit_centered_widget(card,row,scope),"foreign source admitted");st32(widget+24,jp);
+            check(ld32(o+8)==anchor && !scope.caption_cell,"refusal shifted source anchor");
+        }
+        check(submitted==0,"centered stock glyph path must not claim native canvas receipt");
+    } else if(scenario=="wide" || scenario=="tall" || scenario=="full-source") {
         unsigned x=590,y=0;
         if(scenario=="tall") { x=0;y=300; }
         if(scenario=="full-source") { x=618;y=426; }

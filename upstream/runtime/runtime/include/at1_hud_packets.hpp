@@ -164,13 +164,11 @@ inline void discard_range(unsigned offset,std::size_t bytes) {
 inline void discard_pending() {discard_range(0,2*bank_bytes);}
 inline void on_kernel_yield() {
     std::lock_guard lock(mutex);
-    // Completed scene parts and retired encounter receipts are bound to
-    // all 80 original packet bytes, not
+    // Completed scene parts are bound to all 80 original packet bytes, not
     // a suspended writer stack. The DMA seal still verifies every lane.
     for (auto &bank : pending)
         std::erase_if(bank, [](const Pending &item) {
-            return !portrait_dx(item.vertex.family) && !scene_party(item.vertex.family) &&
-                   item.vertex.family!=Family::encounter_retired;
+            return !portrait_dx(item.vertex.family) && !scene_party(item.vertex.family);
         });
 }
 inline bool has_staged(unsigned bank) {std::lock_guard lock(mutex);return !pending[bank].empty();}
@@ -268,13 +266,6 @@ inline bool accept(const Claims &c,unsigned bytes) {
 inline const Vertex *find(const Claims &c,unsigned offset) {
     for(unsigned i=0;i<c.count;++i){const auto &v=c.vertices[i];if(v.offset==offset)return &v;if(v.offset>offset)break;}
     return nullptr;
-}
-// Optional render-only observer of an authenticated field XYZ3 receipt.
-// The FRAME register is sampled at the actual GIF consumer, not EE submit.
-using RetiredObserver=void (*)(const Vertex &,std::uint64_t);
-inline std::atomic<RetiredObserver> retired_observer{nullptr};
-inline void observe_retired(const Vertex &v,std::uint64_t frame) {
-    if(const auto observer=retired_observer.load(std::memory_order_acquire))observer(v,frame);
 }
 struct Pair {Vertex first,second;};
 inline bool current(const Pair &p) {

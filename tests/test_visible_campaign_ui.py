@@ -115,10 +115,30 @@ def test_recorded_items_have_complete_source_bound_russian_bodies(authored):
         assert authored['targets'][key(offset)]['parts'] == [text]
 
 
+def test_skill_editorial_groups_are_short_and_mechanics_read_naturally(authored):
+    import re
+    rows = authored['targets']
+    runtime = (PROJECT/'native/at1_ui_text.cpp').read_text(encoding='utf-8')
+    roster = runtime.split('skill_description_offsets[]={', 1)[1].split('};', 1)[0]
+    offsets = [int(value,16) for value in re.findall(r'0x[0-9a-f]+',roster)]
+    assert len(offsets) == 35
+    for off in offsets:
+        for part in rows[key(off)]['parts']:
+            # Keep narrow two-word damage terms and number groups. A long,
+            # indivisible clause can force an unnecessarily tiny common font.
+            assert not re.search(r'[^\s]+(?:\u00a0[^\s]+){2,}', part), (key(off), part)
+            assert '\u00a0' not in part or not (part.startswith('\u00a0') or part.endswith('\u00a0'))
+    assert rows[key(0x8a3600)]['parts'] == [
+        'Резкий удар мечом сверху. Ударная волна: средний физический урон и урон ветром.'
+    ]
+    assert '250\u00a0000' in rows[key(0x8a3b30)]['parts'][0]
+    assert len(rows[key(0x8a3b30)]['parts']) == 2
+
+
 def test_battle_skill_description_and_hp_label_source_rows(authored, retail):
     expected = {
         0x8a3600: ('高速で剣を振り下ろし、衝撃波で対象に物理＋風属性の中ダメージ。',
-                   'Резко опускает меч. Ударной волной наносит цели средний урон: физический и ветровой.'),
+                   'Резкий удар мечом сверху. Ударная волна: средний физический урон и урон ветром.'),
         0x84e7a8: ('消費ＨＰ', 'Расход HP'),
         0x9622c0: ('自動発動スキル', 'Автонавык'),
         0x9622d0: ('回復スキル', 'Лечение'),

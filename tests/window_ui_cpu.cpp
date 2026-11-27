@@ -112,50 +112,5 @@ int main() {
     // format change). The previously presented modal can no longer take input.
     pictures.reset();
     assert(!pictures.shown(metrics)[1] && !ui::presented(1,10,7));
-    // The EE's next field HUD can retire into the back bank before the
-    // display flips away from the menu. Real RGB-bank proof must select
-    // the layer, without treating all 4:3 scanout as non-field.
-    const auto a=ui::ColorBank::from_frame(0x010a0000u);
-    const auto b=ui::ColorBank::from_frame(0x010a008cu);
-    assert(a.valid() && b.valid() && a.bp==0 && b.bp==0x1180 && !a.same_rgb(b));
-    assert(a.same_rgb({0,10,0}) && !a.same_rgb({0,11,1}) && !a.same_rgb({0,10,2}));
-    const auto authored=[&](std::uint64_t f,std::uint64_t epoch=7){
-        auto layer=std::make_shared<Image>();
-        layer->packet=packet;layer->packet.space=ui::space();
-        layer->packet.frame=f;layer->packet.owner_epoch=epoch;
-        layer->packet.layer=ui::Layer::hud;layer->packet.authored_hud_base=true;
-        return layer;
-    };
-    const auto f10=authored(10);
-    assert(pictures.stage(f10));
-    pictures.observe_authored_hud_bank(10,7,metrics,b);
-    pictures.seal(10,a);assert(!pictures.shown(metrics)[0]); // old menu A, already-authored field B
-    pictures.seal(10,a);assert(!pictures.shown(metrics)[0]); // a timer repeat cannot consume B
-    const auto f11=authored(11);
-    assert(pictures.stage(f11));
-    pictures.observe_authored_hud_bank(11,7,metrics,a);
-    pictures.seal(11,b);assert(pictures.shown(metrics)[0]==f10); // flip to matching field B
-    const auto f12=authored(12);
-    assert(pictures.stage(f12));pictures.observe_authored_hud_bank(12,7,metrics,b);
-    auto expanded=std::make_shared<Image>(*f12);assert(pictures.stage(expanded));
-    pictures.seal(12,a);assert(pictures.shown(metrics)[0]==f11); // another normal double-buffered field picture
-    pictures.seal(13,b);assert(!pictures.shown(metrics)[0]); // no fresh field author, never replay onto a new menu
-    auto f14=authored(14);
-    assert(pictures.stage(f14));pictures.observe_authored_hud_bank(14,7,metrics,a);
-    pictures.seal(14,a);assert(pictures.shown(metrics)[0]==f14); // immediate present, including classic 4:3
-    auto f15=authored(15);
-    assert(pictures.stage(f15));pictures.observe_authored_hud_bank(15,8,metrics,b); // foreign owner cannot attest
-    pictures.seal(15,a);assert(pictures.shown(metrics)[0]==f15); // unknown metadata preserves established behavior
-    const auto f16=authored(16);
-    assert(pictures.stage(f16));pictures.observe_authored_hud_bank(16,7,metrics,b);
-    pictures.seal(16,a);
-    const auto f17=authored(17,8);
-    assert(pictures.stage(f17));pictures.observe_authored_hud_bank(17,8,metrics,a);
-    pictures.seal(17,b);assert(!pictures.shown(metrics)[0]); // epoch change revokes adjacent candidate
-    pictures.reset();
-    const auto f18=authored(18);
-    assert(pictures.stage(f18));pictures.observe_authored_hud_bank(18,7,metrics,b);
-    pictures.observe_authored_hud_bank(18,7,metrics,a); // conflicting receipts cannot authorize deferral
-    pictures.seal(18,a);assert(pictures.shown(metrics)[0]==f18);
     std::cout<<"window UI owned atlas, images, geometry, source-frame sealing and exact present receipts PASS\n";
 }

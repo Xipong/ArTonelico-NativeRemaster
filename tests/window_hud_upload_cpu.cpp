@@ -41,6 +41,27 @@ WGPURenderPipeline g_window_pipeline=nullptr;
 }
 #include "window_hud_upload_functions.inc"
 
+struct DisplaySource {std::uint32_t fbp,fbw,psm;};
+static void seal_source(std::uint64_t frame,const DisplaySource &src) {
+    (void)src;
+#include "window_hud_present_seal.inc"
+}
+
+// Historical regression witness: on #56 the retired sprite bank could
+// disagree with scanout during ordinary double-buffered field play.
+// The compatibility branch makes the *same* test fail on that old owner,
+// but does not add a bank-selection API to the production compositor.
+template<class Pictures>
+static void retired_writer_receipt(Pictures &pictures,const ui::Canvas &c,const DisplaySource &writer) {
+    if constexpr(requires {
+        pictures.observe_authored_hud_bank(c.frame,c.owner_epoch,c.space.display,
+                                           {writer.fbp,writer.fbw,writer.psm});
+    }) {
+        pictures.observe_authored_hud_bank(c.frame,c.owner_epoch,c.space.display,
+                                          {writer.fbp,writer.fbw,writer.psm});
+    }
+}
+
 int main() {
     ui::publish_display({1920,1080,1920,1080,11});
     auto canvas=[](std::uint64_t frame,ui::Layer mode=ui::Layer::hud) {
@@ -147,5 +168,29 @@ int main() {
     auto resized=ui::display();++resized.revision;ui::publish_display(resized);
     assert(!g_window_pictures.shown(resized)[0]);
     g_window_pictures.reset();assert(!g_window_pictures.shown(resized)[1]);
+
+    // Two seconds of authored 60-Hz field HUD. Scanout banks may repeat
+    // while the next draw targets the other physical bank. Every valid
+    // exact-frame payload has to survive, including bank mismatches, and
+    // presentation repeats must not consume another frame.
+    const DisplaySource banks[]={{0,10,0},{0x1180,10,0}};
+    for(std::uint64_t i=0;i<120;++i) {
+        auto field=canvas(1000+i);field.authored_hud_base=true;
+        append(field);field.images[0].pixels[0]=0xffabcdefu+std::uint32_t(i);
+        ui::Packet wanted;assert(ui::encode(field,wanted));
+        assert(draw_window_ui(field,nullptr));
+        const unsigned displayed=(i/2)%2, writer=displayed^(i%2);
+        retired_writer_receipt(g_window_pictures,field,banks[writer]);
+        seal_source(field.frame,banks[displayed]);
+        const auto current=g_window_pictures.shown(resized)[0];
+        assert(current && current->packet.frame==field.frame &&
+               current->packet.owner_epoch==field.owner_epoch);
+        check_payload(*current,wanted);
+        seal_source(field.frame,banks[displayed^1]); // retained source, not a new tick
+        assert(g_window_pictures.shown(resized)[0]==current);
+    }
+    seal_source(1120,banks[0]); // no fresh HUD: must not leak onto later menu
+    assert(!g_window_pictures.shown(resized)[0]);
+    std::cout<<"120 authored 60-Hz HUD frames including 60 writer/display bank mismatches PASS\n";
     std::cout<<"HUD uploads PASS: exact bytes, immutable shown frames, failure, limit, resize and reset\n";
 }

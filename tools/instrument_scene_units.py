@@ -160,8 +160,8 @@ def instrument_qmap_atlas(source, image=None):
         if writer.count(gate) != 1 or source.count(gate) != 1:
             raise ValueError('Qmap atlas side gate drift')
         # The original branch's delay-slot restore still executes on every
-        # rejection. Only a proven side quad with no usable native material
-        # continues through the unchanged ordinary writer.
+        # rejection. A proven visible side quad continues through the
+        # unchanged ordinary writer, regardless of private metadata readiness.
         routed = gate.replace(f'c.r[{reg}].d[0] == 0ull)',
             f'c.r[{reg}].d[0] == 0ull && !ps2::at1_qmap_atlas::route_side(c, ps2::g_options.widescreen))')
         source = source.replace(gate, routed, 1)

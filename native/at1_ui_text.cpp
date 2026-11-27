@@ -806,15 +806,16 @@ bool fit_skill_description(const Target &t,const flow::Box &box,flow::Fit &fit) 
     },fit);
 }
 
-// Derive one isotropic glyph scale for the entire installed family.
-// Preserve the proved occupied-row envelope and the row pitch. The
-// selected description must not distort its glyphs or move other rows.
+// Derive the largest common isotropic font for the installed family.
+// Do not make all 35 bodies tiny because one exceptional paragraph needs
+// more space. Compact only a run that cannot fit this shared font, with
+// unchanged panel aperture/pitch and no lost content.
 unsigned skill_flow_width(const flow::Box &box,unsigned columns,unsigned fixed_rows) {
     const std::array<unsigned,5> key{box.cell_x,box.cell_y,box.gap,columns,fixed_rows};
     if(const auto it=state.skill_flow_profiles.find(key);it!=state.skill_flow_profiles.end())return it->second;
     if(state.skill_flow_profiles.size()>=16)state.skill_flow_profiles.clear();
     const auto score=[&](unsigned cell) {
-        unsigned complete=0,strict=0;
+        unsigned complete=0;
         for(const auto &member:state.targets) {
             if(!member.live || member.external || member.format || !member.skill_description || !plain_controls(member))continue;
             const auto stock_rows=flow::stock_plain_rows(member.original,columns);
@@ -823,14 +824,11 @@ unsigned skill_flow_width(const flow::Box &box,unsigned columns,unsigned fixed_r
             flow::Fit fit;
             auto candidate=flow::scale_role_cell(box,cell);
             candidate.height=unsigned(height);
-            if(fit_skill_description(member,candidate,fit)) {
-                ++complete;
-                strict+=fit.layout.semantic_breaks==0;
-            }
+            if(fit_skill_description(member,candidate,fit))++complete;
         }
-        return std::pair{complete,strict};
+        return complete;
     };
-    const auto cell=flow::choose_role_width(box.cell_x,score);
+    const auto cell=flow::choose_common_role_width(box.cell_x,score);
     state.skill_flow_profiles.emplace(key,cell);
     return cell;
 }
@@ -866,8 +864,9 @@ bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsign
             return static_plain?readable_plan(t,cell,box.width,layout,false,rows):plain_plan(t,cell,box.width,layout);
         };
         std::shared_ptr<const flow::Fit> result;
-        const bool complete=skill?fit_skill_description(t,profile,fit):static_plain?
-            flow::fit_static_panel(profile,measured,12*16,fit):flow::fit_box(profile,measured,fit);
+        const bool complete=skill?flow::try_role_cells(box.cell_x,profile.cell_x,[&](unsigned cell) {
+            return fit_skill_description(t,flow::scale_role_cell(box,cell),fit);
+        }):static_plain?flow::fit_static_panel(profile,measured,12*16,fit):flow::fit_box(profile,measured,fit);
         if(complete || (fixed_rows && skill_excerpt(t,profile,fit))) {
             if(fit.excerpt)std::fprintf(stderr,"[at1-ui] skill description %08x exceeds shared profile; bounded Russian excerpt\n",t.source);
             result=std::make_shared<const flow::Fit>(std::move(fit));
@@ -977,6 +976,45 @@ bool fit_attack_caption(const Cpu &c,const Target &t,Scope &s) {
     // Keep stock centering/renderer; compensate its fixed-width estimate.
     st32(o+8,x+unsigned(t.ordinary.size())*plan.cell/2-plan.ink_width/2);
     st16(o+22,std::uint16_t(plan.cell));
+    return true;
+}
+
+// The unmeasured style-1 retail path subtracts count*D/2 (1325d0),
+// but 1321d4 advances the translated glyphs proportionally. Correct its
+// anchor for any bound, fully revealed single-line widget, not just
+// attack names. A measured row already owns its width and must NOT shift.
+// Attack passes retain their stricter plate/width owner and cannot reach
+// this general adjustment through a failed/mismatched attack descriptor.
+bool fit_centered_widget(const Cpu &c,const Target &t,Scope &s) {
+    if(!state.proportional || t.external || t.format || !t.controls.empty() || s.flow ||
+       c.r[31].w[0]!=0x117640)return false;
+    const auto o=s.object,sp=s.sp,w=c.r[21].w[0];
+    if(!span(o,180) || !span(w,48) || !span(sp,2224) || (sp&15u) ||
+       w==attack_template+attack_widget_stride || w==attack_template+2*attack_widget_stride ||
+       ld32(w+24)!=t.source || ld32(o)!=t.source ||
+       ld8(o+4)!=17 || ld8(o+31)!=255 || ld16(o+48) || ld16(o+26) ||
+       ld16(o+174)!=100 || ld16(o+176)!=100)return false;
+    const unsigned type=ld16(w+12);
+    if((type!=15 && type!=16) || o!=sp+(type==15?464u:656u))return false;
+    const unsigned cell=ld16(o+22),columns=ld8(o+30);
+    const auto count=t.ordinary.size();
+    if(!cell || cell>512 || !count || count>=columns || t.target.size()!=2*count+1 ||
+       flow::stock_plain_rows(t.original,columns)!=1)return false;
+    const auto anchor=ld32(o+8);
+    const auto expected=std::int64_t(c.r[22].w[0])+std::int64_t(std::int16_t(ld16(w+4)))*16;
+    if(expected<0 || expected>UINT32_MAX || anchor!=unsigned(expected))return false;
+    std::uint64_t width=cell;
+    for(std::size_t i=0;i<count;++i) {
+        if(t.ordinary[i]!=2*i)return false;
+        const auto pair=std::uint16_t(t.target[2*i]*256u+t.target[2*i+1]);
+        const auto m=glyph_metric(pair);
+        if(scalar(pair) && m==state.metrics.end())return false;
+        if(i+1<count)width+=m==state.metrics.end()?cell:proportional_advance(cell,100,unsigned(m->second.advance));
+    }
+    const auto stock=std::uint64_t(count)*cell;
+    if(width>stock || anchor>UINT32_MAX-(stock/2-width/2))return false;
+    s.caption_anchor=anchor;s.caption_cell=cell;
+    st32(o+8,unsigned(anchor+stock/2-width/2));
     return true;
 }
 
@@ -1959,7 +1997,11 @@ bool observe(Cpu &c,std::uint32_t pc) {
         }
         ++stats.refusals;return false;
     }
-    if(pc==0x13233c && attack_caption_pass(c,o) && !fit_attack_caption(c,t,scope)) {++stats.refusals;return false;}
+    if(pc==0x13233c) {
+        if(attack_caption_pass(c,o)) {
+            if(!fit_attack_caption(c,t,scope)){++stats.refusals;return false;}
+        } else (void)fit_centered_widget(c,t,scope); // optional, no guessed geometry or extra rejection
+    }
     state.scopes.push_back(scope);
     if(help)st8(o+30,255); // explicit derived CR owns every row boundary
     if(scope.flow)begin_flow_scope(state.scopes.back());

@@ -307,20 +307,21 @@ inline std::optional<Capture> capture(const Cpu &c,bool wide16x9) noexcept {
 }
 } // namespace field_side
 
-// Return true only to continue the *existing* source writer after an exact
-// horizontal-only cull. Native side metadata is used when the material and
-// shading are already proved ready. Otherwise the ordinary writer must own
-// allocation, upload, CLUT, lighting, budget and scratch-bank rollover, and
-// the same PC scene consumer accepts the emitted off-scissor geometry.
-// No broad bypass of the guest visibility tests or source material guards.
+// The authenticated writer is the owner of real field geometry. A
+// validated 16:9-visible, classic-culled source must continue that writer:
+// only it has the actual TEX/CLUT residency, light callback, GS state,
+// scratch reservation and ordering. The native renderer consumes its real
+// off-scissor triangles via draw_native_unclipped.
+//
+// Never retire a real quad merely because optional side metadata could be
+// staged. The later GIF queue and painter may decline that metadata for a
+// different effective material, target, pipeline or boundary. Such a refusal
+// cannot reconstruct the omitted source packet. The installed side consumer
+// flag is retained as proof that the PC wide-scene renderer is available;
+// this route does not submit private side metadata.
 inline bool route_side(const Cpu &cpu,bool wide16x9) noexcept {
-    if(!atlas_dma::side_consumer || g_watch_on)return false;
-    const auto g=field_side::geometry(cpu,wide16x9);
-    if(!g)return false;
-    if(const auto field=field_side::capture(cpu,*g);field && field->material_ready) {
-        if(atlas_dma::sides::stage(field->display,field->bank,field->quad))return false;
-    }
-    return true;
+    return atlas_dma::side_consumer && !g_watch_on &&
+           field_side::geometry(cpu,wide16x9).has_value();
 }
 
 // These two final flushes have completed the original SDK waits and are about

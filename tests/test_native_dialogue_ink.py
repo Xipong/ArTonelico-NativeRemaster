@@ -28,6 +28,10 @@ class NativeDialogueInk(unittest.TestCase):
             "-o", str(cls.executable),
         ], check=True, timeout=90)
 
+    def test_centered_card_compensates_fixed_count_once(self):
+        subprocess.run([str(self.executable), "centered-widget"], check=True, timeout=30,
+                       env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+
     def test_full_source_dialogue_canvas(self):
         for scenario in ("wide", "tall", "full-source"):
             with self.subTest(scenario=scenario):
