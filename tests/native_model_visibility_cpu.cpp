@@ -31,6 +31,7 @@ void model_call(Cpu&, unsigned);
 unsigned draws{}, auxiliary{}, materials{}, render_v0{};
 std::array<unsigned, 8> draw_order{};
 void (*after_draw)() = nullptr;
+bool stale_sorted_accept=false;
 unsigned g_vi24{};
 void drain_vu_thread() { throw std::runtime_error("unexpected VU1 drain"); }
 void start_vu1(unsigned) { throw std::runtime_error("unexpected VU1 start"); }
@@ -40,7 +41,14 @@ namespace vu { Vu0Regs &regs(int) { throw std::runtime_error("unexpected VU1 reg
 namespace ps2 {
 void model_call(Cpu &c, unsigned address) {
     if (address == 0x151898) return original_matrix::run(c);
-    if (address == 0x14f4bc) return original_cull::run(c);
+    if (address == 0x14f4bc) {
+        original_cull::run(c);
+        // Test-only stale result at the actual sorted caller continuation.
+        // Leave the projected vertices, axis count and all other data intact.
+        if (stale_sorted_accept && c.pc==0x150194 && c.r[17].w[0]==0 &&
+            c.r[2].d[0]==1 && c.r[13].d[0]==2) c.r[2].d[0]=0;
+        return;
+    }
     if (address == 0x12ec28) return original_sort::run(c);
     if (address == 0x341c70) return original_clip_matrix::run(c);
     if (address == 0x342898) return original_clip_bounds::run(c);
@@ -212,6 +220,37 @@ void paired_sorted(float x, float y, unsigned type, bool admitted,
     }
 }
 
+void sorted_outside_acceptance(bool authenticated) {
+    setup(-240,96,32,48,1,3);
+    store(g_ram + object + 308,1u);
+    std::memcpy(g_ram + interior,g_ram + object,608);
+    for(unsigned i=0;i<8;++i) {
+        store(g_ram + interior + 144 + 16*i,bits(i&1 ? 112.f : 80.f));
+        store(g_ram + interior + 148 + 16*i,bits(i&2 ? 144.f : 96.f));
+    }
+    store(g_ram+list+4,interior);
+    if(!authenticated)store(g_ram+graph_shape+8,0x339e90u); // unsupported callback
+    const std::vector<std::uint8_t> before(g_ram,g_ram+kRamSize);
+    auto stock=sorted_caller(2),native=stock;
+    stale_sorted_accept=true;
+    original_sorted::run(stock);
+    check(draws==2 && ld32(object+108)==0,"stale stock accept control");
+    const std::vector<std::uint8_t> expected(g_ram,g_ram+kRamSize);
+    std::memcpy(g_ram,before.data(),kRamSize);
+    draws=auxiliary=materials=0;
+    native_sorted::run(native);
+    stale_sorted_accept=false;
+    if(authenticated) {
+        check(draws==1 && draw_order[0]==interior,"native outside candidate entered the sort list");
+        check(ld32(object+108)==0,"native cull changed gameplay visibility flag");
+        check(!std::memcmp(expected.data()+object,g_ram+object,608),"native cull changed source object");
+    } else {
+        check(draws==2,"unknown graph lost original sorted acceptance");
+        check(!std::memcmp(expected.data(),g_ram,kRamSize),"unknown graph changed source RAM");
+        check(!std::memcmp(&stock,&native,sizeof native),"unknown graph changed source CPU");
+    }
+}
+
 template<class Mutation> void refused(const char*name,Mutation mutate) {
     setup(-80,96);auto native=projected();mutate(native);
     if(decision(native)) { std::cerr<<"admitted negative: "<<name<<'\n';check(false,"guard negative admitted"); }
@@ -371,6 +410,21 @@ int main(int argc,char**argv) { try {
             check(decision(c),"native model fringe refused");
         }
     }
+    // The original axis-loop witness still authenticates the real bounds;
+    // stale return values alone do not own admission on the unsorted path.
+    setup(-80,96);auto stale=projected();
+    check(stale.r[2].d[0]==1 && decision(stale),"native fringe");
+    stale.r[2].d[0]=0;
+    check(decision(stale),"native fringe with stock acceptance");
+    setup(-230,96);stale=projected();
+    check(stale.r[2].d[0]==1 && !decision(stale),"native outside");
+    stale.r[2].d[0]=0;
+    check(!decision(stale),"native outside with stale stock acceptance");
+    // A failed source witness must not suppress a stock-accepted model.
+    stale.r[13].d[0]=0;
+    check(decision(stale),"unknown source preserves original acceptance");
+    setup(80,96);stale=projected();
+    check(stale.r[2].d[0]==0 && decision(stale),"original acceptance preserved");
     for (float x : {80.f,-80.f}) {
         for (const auto xy : std::array<std::array<float,2>,2>{{{x,-48.f-1274.f/16.f},{x,448.f+1274.f/16.f}}}) {
             setup(xy[0],xy[1]);auto c=projected();
@@ -398,6 +452,8 @@ int main(int argc,char**argv) { try {
     paired_sorted(680,96,3,true);
     paired_sorted(-180,96,3,true);
     paired_sorted(-240,96,3,false);
+    sorted_outside_acceptance(true);
+    sorted_outside_acceptance(false);
     paired_sorted(80,-96,3,true);
     paired_sorted(-80,-96,3,true);
     paired_sorted(680,460,3,true);

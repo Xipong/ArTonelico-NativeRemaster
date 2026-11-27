@@ -154,23 +154,6 @@ void scene_audit_wide_refusal(WideRefusal stage, const char *reason, std::uint64
 
 FringePosition scene_fringe_position(const FringeMaterial &material, const std::uint32_t *prefix_setup = nullptr);
 
-// Read-only VRAM material and two triangles of an authenticated GS strip,
-// expressed in source pixels with original fixed-point UV and raw depth.
-struct SceneSideQuad {
-    struct Vertex { float x, y; std::uint32_t z, u16, v16; };
-    std::array<Vertex, 4> strip;
-    std::array<std::uint32_t, 40> setup;
-    std::uint32_t cbp;
-    std::uint8_t fog{255};
-    std::uint32_t rgba{0x80808080u};
-    // Fully validated setup[7],setup[18] for the same exact atlas-cell
-    // sampling policy as ordinary Qmap triangles; zero means unchanged.
-    std::array<std::uint32_t,2> atlas_u{};
-};
-inline constexpr unsigned kSceneSideQuadLimit = 16;
-// Append only to the currently open wide color/depth pair at this command
-// boundary. No canonical raster, palette load, or native target admission.
-unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t command, std::uint64_t frame);
 // hd_table is a word offset into this submit's immutable arena. The normal
 // planner has already authenticated the uploaded source and chosen the DDS.
 void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table = ~0u,
@@ -267,6 +250,9 @@ struct SceneColorTarget {
 // attachment of the expected size. This does not authorize any write.
 SceneAttachment scene_attachment_for_color(SceneColorTarget);
 SceneAttachment scene_attachment_for_buffers(SceneColorTarget, std::uint32_t zbp, std::uint32_t zpsm);
+// Render owner only, after pending raster and uploads are ordered.
+SceneAttachment scene_resume_attachment_for_buffers(SceneColorTarget, std::uint32_t zbp, std::uint32_t zpsm);
+bool scene_has_attachment_for_buffers(SceneColorTarget,std::uint32_t zbp,std::uint32_t zpsm);
 bool scene_color_write_isolated(SceneColorTarget, std::uint64_t lo, std::uint64_t hi);
 bool scene_scratch_write_isolated(std::uint64_t lo, std::uint64_t hi);
 bool authored_scene_init(WGPUDevice device,WGPUQueue queue);

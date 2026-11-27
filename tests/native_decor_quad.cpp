@@ -109,6 +109,10 @@ bool download_async(std::uint8_t *,unsigned,unsigned,unsigned) { unexpected(); }
 namespace gen {
 using namespace ps2;
 bool use_original;
+int source_result=-2;
+void decor_branch_probe(Cpu &c) {
+    if (source_result!=-2) c.r[2].sd[0]=source_result;
+}
 void unit_0015(Cpu&,unsigned,unsigned);
 void original_unit_0015(Cpu&,unsigned,unsigned);
 void unit_0016(Cpu&,unsigned,unsigned);
@@ -177,6 +181,7 @@ struct Options {
     unsigned group=5;
     bool rollover=false,refill=false;
     unsigned unresolved=0;
+    int source_result=-2; // test-only override of the completed projection return
 };
 void set_record(unsigned at,unsigned record) {
     const unsigned material=ld32(record), slot=ld16(material);
@@ -193,7 +198,7 @@ void set_record(unsigned at,unsigned record) {
     st8(poly+336,4);st8(poly+338,0);st16(poly+340,slot);
 }
 Result run(std::vector<unsigned> records,Options o={}) {
-    Cpu c{};gen::use_original=o.stock;
+    Cpu c{};gen::use_original=o.stock;gen::source_result=o.source_result;
     gen::allow_rollover=o.rollover;
     gen::flush_steps=gen::flushed_qwc=gen::material_calls=0;
     refill_in_place=o.refill;refills=0;
@@ -316,6 +321,11 @@ int main(int argc,char **argv) {
           "padded culling keeps the real packet without widening raster visibility");
     check(run({left},{.shift=margin_shift-16.f}).packet.empty(),
           "a quad beyond the bounded apron remains culled");
+    check(run({left},{.source_result=0}).packet==run({left}).packet &&
+          run({center},{.source_result=-1}).packet==run({center}).packet,
+          "completed native aperture does not depend on either legacy return");
+    check(run({left},{.shift=margin_shift-16.f,.source_result=0}).packet.empty(),
+          "authenticated outside bounds veto a stale source acceptance");
     check(run({left},{.shift=-350}).packet.empty() && run({right},{.shift=350}).packet.empty(),"wholly beyond wide horizontal viewport");
     unsigned center_min_y = 65535, center_max_y = 0;
     for (const auto &t : stock.draws) for (const auto &v : t.v) {

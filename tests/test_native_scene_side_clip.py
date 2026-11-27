@@ -160,11 +160,11 @@ def test_retail_scene_polygon_side_clip(tmp_path):
     base = selected[wide.SCENE_CLIP_OWNER].decode()
     native = (result / wide.SCENE_CLIP_OWNER).read_text()
     assert emitted['files'][wide.SCENE_CLIP_OWNER] == wide.sha(native.encode())
-    assert native.count(wide.SCENE_CLIP_FINISH) == 1
+    assert 'finish_scene_side_clip' not in native
     assert native.count(wide.SCENE_CLIP_BUDGET_YIELD) == 1
     _, projection_entry = wide.scene_clip_projection_entry(native)
     assert emitted['hooks']['00157A30']['budget_resume_entry'] == projection_entry
-    projection = body(native, 0x157aa8, 0x157d28).replace(wide.SCENE_CLIP_FINISH, '')
+    projection = body(native, 0x157aa8, 0x157d28)
     assert (body(base, 0x154e90, 0x155170) == body(native, 0x154e90, 0x155170) and
             body(base, 0x157aa8, 0x157d28) == projection)
     assert hashlib.sha256(body(base, 0x157960, 0x157d28).encode()).hexdigest() == (
@@ -207,8 +207,13 @@ def test_retail_scene_polygon_side_clip(tmp_path):
 
 def test_wide_refusal_audit_keeps_ingress_and_target_distinct(tmp_path):
     hw = (RT / 'src/gs/gpu/hwdraw.cpp').read_text()
-    ingress = hw[hw.index('const bool same = SC.valid', hw.index('void scene_batch(')):
-                 hw.index('    Rect view, bounds;', hw.index('void scene_batch('))]
+    batch = hw[hw.index('void scene_batch('):hw.index('ScenePicture scene_picture(')]
+    ingress = batch[batch.index('    bool same = SC.valid'):batch.index('    Rect view, bounds;')]
+    owner = batch[batch.index('    if (b.wide_only && (!SC.widescreen || !same || !SC.gen))'):
+                  batch.index('    Look fringe_look;')]
+    # For the audit-only fixture use the same reporting/refusal branch,
+    # not the live ownership state machine exercised by other tests.
+    ingress += owner + '\n    const auto refuse = [&](const char *reason) { audit_wide(WideRefusal::scene,reason); scene_refuse(reason); };\n'
     reporter = hw[hw.index('void scene_audit_wide_refusal('):
                   hw.index('static std::array<std::uint32_t,5> fringe_target_of(')]
     source = tmp_path / 'wide-audit.cpp'
@@ -283,3 +288,193 @@ int main() { ps2::gs::gpu::hw::witness(); }
     assert 'working=1180/10/01,200/31 valid=1 wide=1 depth=1 gen=9 boundary=71' in lines[1]
     assert 'ingress=73 command=401 stage=owner reason=color target mismatch' in lines[2]
     assert 'stage=visibility reason=non-full horizontal scissor' in lines[3]
+
+
+
+def test_native_attachment_nonwriters_are_classified_before_material(tmp_path):
+    """Compile the real admission functions without WGPU or retail data."""
+    hw = (RT / 'src/gs/gpu/hwdraw.cpp').read_text()
+    start = hw.index('struct SceneWrites {')
+    end = hw.index('\nvoid scene_batch(', start)
+    code = r'''
+#include <cassert>
+#include <cstdint>
+#include <array>
+#include <bit>
+#include <cmath>
+constexpr unsigned kPrimWords=28,kSetupWords=40;
+struct SceneBatch {
+    const std::uint32_t *prims;
+    std::uint32_t prim_count;
+    const std::uint32_t *setups;
+    std::uint32_t setup_count;
+};
+''' + hw[start:end] + r'''
+int main() {
+    constexpr unsigned zte=512,zmsk=32,ate=64,date=128;
+    std::array<std::uint32_t,40> s{};
+    for(unsigned fmt:{0u,1u})
+    for(unsigned mask:{0u,0x00ffffffu,0xff000000u,~0u})
+    for(unsigned z:{0u,zte,zte|zmsk})
+    for(unsigned alpha=0;alpha<4;++alpha) {
+        s[3]=fmt;s[4]=mask;s[0]=z|ate;s[7]=0x200u|(alpha<<4); // ZTST GEQUAL, ATST NEVER
+        const bool rgb_or_fb=alpha==1 || alpha==3;
+        const auto color_mask=fmt || alpha==3 ? 0xffffffu : ~0u;
+        const bool color_changes=rgb_or_fb && (mask&color_mask)!=color_mask;
+        const bool z_changes=alpha==2 && z==zte;
+        const auto access=scene_attachment_writes(s.data());
+        assert(access.color==color_changes && access.depth==z_changes);
+        assert(scene_no_attachment_write(s.data())==(!color_changes&&!z_changes));
+        s[0]=z;s[7]=0x200u; // ordinary alpha pass
+        const auto full=fmt?0xffffffu:~0u;
+        assert(scene_no_attachment_write(s.data())==(z!=zte&&(mask&full)==full));
+    }
+    s={};s[3]=1;s[0]=date|zte;
+    assert(scene_no_attachment_write(s.data()));
+    s[3]=0;assert(scene_no_attachment_write(s.data())); // ZTST NEVER
+    s[7]=0x200;assert(!scene_no_attachment_write(s.data()));
+    s[3]=2;assert(!scene_no_attachment_write(s.data())); // unproved format
+    std::array<std::uint32_t,80> setups{};
+    std::array<std::uint32_t,56> shapes{};
+    shapes[28]=1;setups[3]=setups[43]=1;
+    setups[4]=setups[44]=0xffffffu;
+    SceneBatch batch{shapes.data(),2,setups.data(),2};
+    assert(!scene_batch_writes(batch).any() && !scene_batch_uses_depth(batch));
+    setups[40]=zte;setups[47]=0x200; // real Z writer
+    assert(!scene_batch_writes(batch).color && scene_batch_writes(batch).depth);
+    assert(scene_batch_uses_depth(batch));
+    setups[40]=zte|zmsk;assert(!scene_batch_writes(batch).any() && !scene_batch_uses_depth(batch));
+    setups[44]=0;assert(scene_batch_writes(batch).color && scene_batch_uses_depth(batch));
+    setups[47]=0x100;assert(!scene_batch_uses_depth(batch));
+    shapes[28]=2;assert(scene_batch_writes(batch).any() && scene_batch_uses_depth(batch)); // malformed setup is not certified no-op
+    shapes={};s={};s[0]=zte;s[3]=1;s[4]=0xffffffu;s[6]=0x3a;
+    s[7]=0x100u;s[10]=639u<<16;s[11]=447u<<16;s[23]=65535u;
+    shapes[1]=1;shapes[6]=std::bit_cast<unsigned>(640.f);
+    shapes[7]=std::bit_cast<unsigned>(448.f);
+    const auto seed=[&]{return scene_full_depth_seed(shapes.data(),s.data(),640,448);};
+    assert(seed());
+    for(unsigned forbidden:{2u,4u,8u,32u,64u,128u,1024u}) {
+        s[0]=zte|forbidden;assert(!seed());
+    }
+    s[0]=zte;
+    s[7]=0x200u;assert(!seed());s[7]=0x100u;
+    s[7]|=2u<<28;assert(!seed());s[7]=0x100u;
+    s[6]=0x30;assert(!seed());s[6]=0x3a;
+    s[11]=446u<<16;assert(!seed());s[11]=447u<<16;
+    shapes[24]=65536;assert(!seed());shapes[24]=0;
+    shapes[6]=std::bit_cast<unsigned>(639.f);assert(!seed());
+}
+'''
+    source=tmp_path/'attachment-writes.cpp'
+    binary=tmp_path/'attachment-writes'
+    source.write_text(code)
+    subprocess.run([*shlex.split(os.environ.get('CXX','g++')), '-std=c++20',
+                    '-Wall','-Wextra','-Werror','-fsanitize=undefined',
+                    '-fno-sanitize-recover=all',str(source),'-o',str(binary)],check=True,timeout=45)
+    subprocess.run([str(binary)],check=True,timeout=5)
+    body=hw[hw.index('void scene_batch('):hw.index('ScenePicture scene_picture(')]
+    assert body.index('!effects.any()') < body.index('bool same = SC.valid')
+    assert body.index('ordinary && scene_no_attachment_write(s)') < body.index('Look l = classify(s, decodable_of(s))')
+
+
+def test_retained_bank_depth_authority(tmp_path):
+    """Compile the real native bank eligibility/depth publication policy."""
+    hw = (RT / 'src/gs/gpu/hwdraw.cpp').read_text()
+    depth = hw[hw.index('template<class Owner>\nbool same_depth_layout('):
+               hw.index('// Handles index the still-mutable scene recording')]
+    target = hw[hw.index('static live::DeferredScene *scene_retained_target('):
+                hw.index('static bool scene_resume_retained(')]
+    code = r'''
+#include <cassert>
+#include <cstdint>
+#include <array>
+#include <bitset>
+#include <memory>
+using Pg=std::bitset<512>;
+struct SceneColorTarget {
+    std::uint32_t bp,bw,psm;
+    bool operator==(const SceneColorTarget &) const=default;
+};
+namespace live {
+struct Gen {
+    int w=1280,h=720;
+    unsigned logical_w=640,logical_h=448,scale=1;
+    std::shared_ptr<int> depth_owner;
+    void *depth_view=reinterpret_cast<void *>(1);
+};
+struct DeferredScene {
+    std::unique_ptr<Gen> gen;
+    Pg color_pages,depth_pages;
+    bool depth=false,awaiting_source=false;
+    std::uint64_t boundary=0;
+    unsigned fbp=0,fbw=10,fpsm=1,zbp=0x2300,zpsm=0x3a;
+    bool owned() const { return boundary||awaiting_source; }
+} SD,SD2;
+struct Scene {
+    std::unique_ptr<Gen> gen;
+    Pg color_pages,depth_pages;
+    bool valid=true,depth=true,widescreen=true;
+    unsigned width=1280,height=720,logical_w=640,logical_h=448;
+    unsigned fbp=0x1180,fbw=10,fpsm=1,zbp=0x2300,zpsm=0x3a;
+    Gen *selection=nullptr;
+} SC;
+struct {
+    struct { unsigned scale=1; } ctx;
+    bool fringe_prepared=false;
+    unsigned cursor=0;
+} LV;
+auto retained_scenes(){return std::array{&SD,&SD2};}
+''' + depth + '\n} // namespace live\n' + target + r'''
+int main(){
+    using namespace live;
+    auto z=std::make_shared<int>(1);
+    SC.gen=std::make_unique<Gen>();SC.gen->depth_owner=z;
+    SC.color_pages.set(100);SC.depth_pages.set(280);
+    SD.gen=std::make_unique<Gen>();SD.gen->depth_owner=z;
+    SD.color_pages.set(0);SD.depth_pages=SC.depth_pages;
+    SD.awaiting_source=true;
+    const SceneColorTarget a{0,10,1};
+    assert(scene_retained_target(a,0x2300,0x3a,false)==&SD);
+    assert(!scene_retained_target(a,0x2300,0x3a,true));
+    publish_shared_depth();
+    assert(SD.depth && scene_retained_target(a,0x2300,0x3a,true)==&SD);
+    Pg write;write.set(280);invalidate_retained_depth(write);
+    assert(!SD.depth && SD.owned());
+    assert(!scene_retained_target(a,0x2300,0x3a,true));
+    assert(scene_retained_target(a,0x2300,0x3a,false)==&SD);
+    SC.valid=false;publish_shared_depth();assert(!SD.depth);
+    SC.valid=true;SC.depth=false;publish_shared_depth();assert(!SD.depth);
+    SC.depth=true;
+    SD.gen->depth_owner=std::make_shared<int>(1);
+    publish_shared_depth();assert(!SD.depth);
+    SD.gen->depth_owner=z;SD.zbp=0x2400;
+    publish_shared_depth();assert(!SD.depth);
+    SD.zbp=0x2300;SD.depth_pages.set(281);
+    publish_shared_depth();assert(!SD.depth);
+    SD.depth_pages=SC.depth_pages;publish_shared_depth();
+    assert(SD.depth);
+    assert(!scene_retained_target(a,0x2400,0x3a,true));
+    assert(!scene_retained_target(a,0x2300,0x31,true));
+    assert(!scene_retained_target({0,9,1},0x2300,0x3a,true));
+    assert(!scene_retained_target({0,10,0},0x2300,0x3a,true));
+    SD.gen->w=1281;assert(!scene_retained_target(a,0x2300,0x3a,true));SD.gen->w=1280;
+    LV.ctx.scale=2;assert(!scene_retained_target(a,0x2300,0x3a,true));LV.ctx.scale=1;
+    SD.color_pages.set(100);assert(!scene_retained_target(a,0x2300,0x3a,true));SD.color_pages.reset(100);
+    SC.color_pages.set(280);assert(!scene_retained_target(a,0x2300,0x3a,true));SC.color_pages.reset(280);
+    SC.selection=SC.gen.get();assert(!scene_retained_target(a,0x2300,0x3a,true));SC.selection=nullptr;
+    LV.cursor=1;assert(!scene_retained_target(a,0x2300,0x3a,true));LV.cursor=0;
+    LV.fringe_prepared=true;assert(!scene_retained_target(a,0x2300,0x3a,true));LV.fringe_prepared=false;
+    SC.widescreen=false;assert(!scene_retained_target(a,0x2300,0x3a,true));SC.widescreen=true;
+    SD.awaiting_source=false;assert(!scene_retained_target(a,0x2300,0x3a,true));
+    SD.boundary=7;assert(scene_retained_target(a,0x2300,0x3a,true)==&SD);
+    write.reset();write.set(1);invalidate_retained_depth(write);assert(SD.depth);
+    write.set(280);invalidate_retained_depth(write);assert(!SD.depth&&SD.owned());
+}
+'''
+    source=tmp_path/'retained-bank.cpp'
+    binary=tmp_path/'retained-bank'
+    source.write_text(code)
+    subprocess.run([*shlex.split(os.environ.get('CXX','g++')), '-std=c++20',
+                    '-Wall','-Wextra','-Werror','-fsanitize=undefined',
+                    '-fno-sanitize-recover=all',str(source),'-o',str(binary)],check=True,timeout=45)
+    subprocess.run([str(binary)],check=True,timeout=5)

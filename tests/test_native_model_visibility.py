@@ -42,7 +42,12 @@ def test_original_model_cull_and_callers(tmp_path):
     assert wide.composition_original('unit_0013.cpp', changed) == raw['0013']
     assert wide.composition_original(wide.SORTED_MODEL_UNIT, sorted_changed) == raw['0014']
     assert {'0014FCEC', *wide.SORTED_MODEL_CHANGES} <= hooks.keys()
-    for drift in (changed.replace('!= 0ull && !', '== 0ull && !', 1),
+    assert wide.MODEL_VISIBILITY_NEW in changed and wide.MODEL_VISIBILITY_OLD not in changed
+    assert sorted_changed.count(wide.SORTED_MODEL_INSERT_NATIVE) == 1
+    assert 'sorted_model_depth(' not in sorted_changed
+    with pytest.raises(ValueError):
+        wide.composition_original(wide.SORTED_MODEL_UNIT, sorted_changed.replace('if (native_admission.reject)', 'if (!native_admission.reject)', 1))
+    for drift in (changed.replace('!ps2::at1_widescreen::session().native_model_visible(', 'ps2::at1_widescreen::session().native_model_visible(', 1),
                   changed.replace('native_model_visible(c,', 'native_model_visible(c /*drift*/,', 1),
                   changed.replace('c.budget -=', 'c.budget +=', 1)):
         with pytest.raises(ValueError): wide.composition_original('unit_0013.cpp', drift)

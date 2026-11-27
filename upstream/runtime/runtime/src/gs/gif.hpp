@@ -31,10 +31,6 @@ void transfer_atlas(const atlas_dma::Message &message);
 void render_atlas(const atlas_dma::Message &message);
 void transfer_atlas_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uint32_t bytes);
 void render_atlas_queued(const std::uint8_t *payload,std::uint32_t qwc,std::uint32_t bytes);
-// Final source list with no original GIF bytes: ordered metadata only.
-bool publish_side_only(std::uint64_t epoch,std::span<const atlas_dma::SideQuad>);
-void transfer_side_only_queued(const std::uint8_t *payload,std::uint32_t bytes);
-void render_side_only_queued(const std::uint8_t *payload,std::uint32_t bytes);
 void transfer_queued(int path, const std::uint8_t *data, std::uint32_t qwc, std::uint32_t bytes);
 void render_queued(int path, const std::uint8_t *data, std::uint32_t qwc, std::uint32_t bytes);
 // Title/FMV see only the original bytes. If either stages this item, HSE metadata is retired.

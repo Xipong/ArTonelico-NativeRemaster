@@ -639,7 +639,6 @@ void describe_vu1() {
 // `count` words, not quadwords: the 64 bits of a DMA tag that a chain with the tag transfer enabled sends ahead of its data are two
 // words, and a command waiting for data (an UNPACK that spans several tags) takes exactly those two.
 static void transfer_words_impl(int unit, const std::uint32_t *words, std::uint32_t count, const ReadbackSlice *capture) {
-    if(count)gs::queue::source_graphics_submission();
     if (shadow(unit)) {
         auto &out = gs::queue::vu();
         if (capture) out.post_with_trailer(gs::queue::kVif1, count, 0, words, count * 4, capture, sizeof *capture);
@@ -723,7 +722,6 @@ std::uint32_t read(int unit, std::uint32_t reg) {
 }
 
 void write(int unit, std::uint32_t reg, std::uint32_t value) {
-    gs::queue::source_graphics_submission();
     if (shadow(unit)) gs::queue::vu().post(gs::queue::kVif1Write, reg, value, nullptr, 0);
     Unit &u = state(unit);
     switch (reg) {

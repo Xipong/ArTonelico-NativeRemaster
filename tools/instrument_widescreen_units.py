@@ -103,7 +103,7 @@ DECOR_QUAD_BRANCH = ('L_001573E8:\n    c.budget -= 2;\n'
 # Since fastboot refuses widescreen's new 0013, order text -> fastboot -> wide.
 FASTBOOT_0013_SHA256 = '959f371e560fb8feb4b1bbd700c65dcc567cef3686c0b1ce259551d5ac5467bb'
 SESSION = 'ps2::at1_widescreen::session()'
-DECOR_QUAD_ADMISSION = f' && (depth > kMaxDepth - 2u || !{SESSION}.native_decor_quad_visible(c))'
+DECOR_QUAD_ADMISSION = f'(depth > kMaxDepth - 2u ? c.r[2].d[0] != 0ull : !{SESSION}.native_decor_quad_visible(c))'
 BACKDROP_TAG_STORE = ('    ld128((c.r[15].w[0] - 18048u) & ~15u, c.r[15]);\n'
                       '    st128((c.r[14].w[0] + 8u) & ~15u, c.r[15]);\n')
 BACKDROP_TAG_SOURCE = f'{SESSION}.native_backdrop_tag(c, c.r[15])'
@@ -149,7 +149,7 @@ MOVIE_CALL = f'    {SESSION}.movie_packet();\n'
 MODEL_VISIBILITY_OLD = ('    if (c.r[2].d[0] != 0ull) { c.r[16].d[0] = '
                         'ld64((c.r[29].w[0]));  goto L_0014FD20; }\n')
 MODEL_VISIBILITY_NEW = MODEL_VISIBILITY_OLD.replace(
-    '!= 0ull)', f'!= 0ull && !{SESSION}.native_model_visible(c, 0x0014FCECu))')
+    'c.r[2].d[0] != 0ull)', f'!{SESSION}.native_model_visible(c, 0x0014FCECu))')
 SORTED_MODEL_UNIT = 'unit_0014.cpp'
 SORTED_MODEL_TAG = 'ps2::at1_widescreen::Patch::sorted_model_tag'
 SORTED_MODEL_INSERT = (
@@ -168,8 +168,9 @@ SORTED_MODEL_INSERT = (
 SORTED_MODEL_INSERT_NATIVE = (
     '    {\n' + SORTED_MODEL_INSERT
     .replace('    c.budget -= 3;\n', '    c.budget -= 3;\n'
-             f'    const auto native_depth = c.r[15].d[0] ? {SESSION}.sorted_model_depth(c) : 0u;\n', 1)
-    .replace('if (c.r[15].d[0] != 0ull)', 'if (c.r[15].d[0] != 0ull && !native_depth)')
+             f'    const auto native_admission = {SESSION}.sorted_model_admission(c);\n'
+             '    const auto native_depth = native_admission.native_depth;\n', 1)
+    .replace('if (c.r[15].d[0] != 0ull)', 'if (native_admission.reject)')
     .replace('c.r[14].w[0]);\n', f'c.r[14].w[0] | (native_depth ? {SORTED_MODEL_TAG} : 0u));\n')
     .replace('c.f[0] = ld32', 'c.f[0] = native_depth ? native_depth : ld32')
     + '    }\n')
@@ -411,7 +412,7 @@ def q38_transform(files):
 
 
 def decor_quad_transform(files, emit=None):
-    """Widen just the original writer branch after successful projection."""
+    """Resolve the original writer branch using the shared early aperture."""
     for unit, digest in DECOR_QUAD_UNITS.items():
         if unit not in files or sha(files[unit]) != digest:
             raise ValueError('pinned scene decor quad unit drift: ' + unit)
@@ -419,7 +420,7 @@ def decor_quad_transform(files, emit=None):
     source = emit.decode()
     if source.count(DECOR_QUAD_BRANCH) != 1:
         raise ValueError('scene decor quad branch drift')
-    replacement = DECOR_QUAD_BRANCH.replace('!= 0ull;', '!= 0ull' + DECOR_QUAD_ADMISSION + ';')
+    replacement = DECOR_QUAD_BRANCH.replace('c.r[2].d[0] != 0ull;', DECOR_QUAD_ADMISSION + ';')
     lo, hi = (source.index(f'L_{pc:08X}:\n') for pc in (0x157500, 0x157584))
     writer = source[lo:hi]
     if writer.count(BACKDROP_TAG_STORE) != 1:
@@ -434,9 +435,6 @@ def decor_quad_transform(files, emit=None):
         '001573E8': {'unit': SCENE_CLIP_OWNER, 'kind': 'native decorative quad horizontal visibility',
                      'units': DECOR_QUAD_UNITS, 'source_projector_unchanged': True,
                      'original_packet_writer': '001573F0'}}
-
-
-SCENE_CLIP_FINISH = f'    {SESSION}.finish_scene_side_clip(c);\n'
 
 
 # The bounded clip may consume the last EE cycles. Its authentic original
@@ -488,7 +486,7 @@ def scene_clip_projection_entry(source, register=False):
 
 
 def scene_clip_transform(files):
-    """Compose the two authenticated visibility seams in the same AOT owner."""
+    """Compose the authenticated pre-clip owner and decor visibility seam."""
     for unit, digest in SCENE_CLIP_UNITS.items():
         if unit not in files or sha(files[unit]) != digest:
             raise ValueError('pinned scene side clip unit drift: ' + unit)
@@ -553,9 +551,10 @@ def scene_clip_transform(files):
     finish = label(hi)
     if result.count(finish) != 1:
         raise ValueError('scene clip projection seam drift')
-    result = result.replace(finish, finish + SCENE_CLIP_FINISH, 1)
+    # A successful bounded clip owns the final operands before preempt.
+    # The original projection label is a continuation, not a second owner.
     decor_emitted, decor_hooks = decor_quad_transform(files, result.encode())
-    return decor_emitted, {'00157A30': {'unit': SCENE_CLIP_OWNER, 'kind': 'bounded original scene side clip',
+    return decor_emitted, {'00157A30': {'unit': SCENE_CLIP_OWNER, 'kind': 'single bounded native-aperture clip',
                                         'units': SCENE_CLIP_UNITS, 'resume_on_accept': '00157AA8',
                                         'budget_resume_entry': projection_entry},
                            **decor_hooks}

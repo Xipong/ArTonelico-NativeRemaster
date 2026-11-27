@@ -214,70 +214,39 @@ bool scene_projection_ok(const Vu0Regs &vu0, const Reg128 &p, bool output) noexc
     return true;
 }
 
-enum class ScenePacketRoom { invalid, limited, ready };
-ScenePacketRoom scene_packet_room(const Cpu &c, std::uint64_t owner, unsigned slot,
-                                 unsigned context, unsigned vertices) noexcept {
-    // 1068C0/1069D0 select the active 512-qword scratchpad bank. Both original
-    // STQ writers charge 3 + 3*N before writing, separately from any prefix.
+// Authenticate the original writer's ABI and address ranges. This is not a
+// reservation: occupancy, a pending TEX/CLUT, and the remaining EE budget
+// are deliberately not admission tiers. The retained writer alone owns
+// reservation, material resolution and SDK bank rotation.
+bool scene_writer_context(const Cpu &c, std::uint64_t owner, unsigned slot,
+                          unsigned context) noexcept {
     constexpr unsigned display = 0xade9c0, bank_table = 0xa76bd8;
     if (owner != display || c.r[28].d[0] != bank_table + 32408u ||
         ld32(bank_table) != kScratchpadBase || ld32(bank_table+4) != kScratchpadBase+8192u ||
-        (ld32(display+100) & 0x80000000u) || context > 1) return ScenePacketRoom::invalid;
+        (ld32(display+100) & 0x80000000u) || context > 1) return false;
     const unsigned index = ld32(display+64);
-    if (index > 1) return ScenePacketRoom::invalid;
+    if (index > 1) return false;
     const unsigned bank = kScratchpadBase + 8192u*index, cursor = ld32(display);
-    if (ld32(display+4) != bank || cursor < bank || (cursor & 15u)) return ScenePacketRoom::invalid;
+    if (ld32(display+4) != bank || cursor < bank || (cursor & 15u)) return false;
 
     constexpr unsigned textures = 0xadeae0;
-    if (slot >= 0x8000 || slot > (kRamSize-textures-320u)/320u) return ScenePacketRoom::invalid;
+    if (slot >= 0x8000 || slot > (kRamSize-textures-320u)/320u) return false;
     const unsigned texture = textures + 320u*slot;
-    const unsigned kind = ld16(texture+16);
     const unsigned used = (cursor - bank) >> 4, prior = ld32(display+48);
-    if (used > prior || prior >= 512u) return ScenePacketRoom::invalid;
+    if (used > prior || prior >= 512u) return false; // malformed writer state
     const unsigned page = ld32(texture);
     const unsigned slots = (ld16(texture+26) + 31u) >> 5;
-    if (!kind || slots > 512u || (!(page & 0x80000000u) &&
-        ((page & 0xffffu) >> 5) + slots > 512u)) return ScenePacketRoom::invalid;
-    // Pending texture/CLUT work and a full scratch bank are ordinary source
-    // writer continuations. They must not decide whether a visible side
-    // layer exists. The original preparation/reservation still runs after
-    // accepting the bounded native clip, using its actual vertex count.
-    if ((page & 0x80000000u) || (ld32(texture+4) & 0x80000000u) ||
-        ld16(texture+304) != ld16(texture+306)) return ScenePacketRoom::limited;
-    // Keep the room proof live until all writes finish. The retained path
-    // charges 17+28 per projected/emitted vertex and 7 per marked slot;
-    // 256 bounds the fixed blocks, including the optional material prefix.
-
-    const unsigned fan_qwc = 3u + 3u*vertices;
-    const unsigned stored = fan_qwc + (kind >= 2 ? 2u : 0u);
-    const unsigned charged = fan_qwc + (kind >= 2 ? 3u : 0u);
-    if (c.budget < int(256u + 45u*vertices + 7u*slots) ||
-        used > 512u - stored || prior >= 512u - charged) return ScenePacketRoom::limited;
-    return ScenePacketRoom::ready;
+    return ld16(texture+16) && slots <= 512u &&
+           ((page & 0x80000000u) || ((page & 0xffffu) >> 5) + slots <= 512u);
 }
 
-ScenePacketRoom scene_packet_room(const Cpu &c, unsigned vertices) noexcept {
+bool scene_writer_context(const Cpu &c) noexcept {
     const auto poly = c.r[22].w[0];
-    return scene_packet_room(c, c.r[21].d[0], ld16(poly+340), ld8(poly+338), vertices);
+    return scene_writer_context(c, c.r[21].d[0], ld16(poly+340), ld8(poly+338));
 }
-// A low-budget caller continues through the original EE clipping path. This
-// holds only alternative operands; material work, packet reservation and
-// suspension remain owned by the original projection/emission continuation.
-struct DeferredSceneClip {
-    const Patch *owner{};
-    const Cpu *cpu{};
-    std::uint64_t frame{};
-    unsigned sp{}, poly{}, origin{}, stock_n{}, wide_n{};
-    std::array<Reg128,8> planes{};
-    std::array<Reg128,8> matrices{};
-    std::array<Reg128,4> source_pos{}, source_st{};
-    std::array<Reg128,SceneClipStage::capacity> stock_pos{}, stock_st{}, wide_pos{}, wide_st{};
-};
-thread_local DeferredSceneClip deferred_clip;
 } // namespace
 
 bool Patch::try_scene_side_clip(Cpu &c, bool (*replay)(Cpu &, SceneClipStage &) noexcept) noexcept {
-    deferred_clip.owner = nullptr;
     if (!compose_ui() || g_watch_on || c.r[31].d[0] != 0x15b7d4u) return false;
     const unsigned sp = c.r[29].w[0], camera = c.r[4].w[0], poly = c.r[22].w[0];
     if (sp < 0x100000u+176u || sp > kRamSize-928u || (sp & 15u) ||
@@ -285,8 +254,7 @@ bool Patch::try_scene_side_clip(Cpu &c, bool (*replay)(Cpu &, SceneClipStage &) 
         poly < 0x100000u || poly > kRamSize-352u || (poly & 15u) ||
         ld32(sp+832) != camera+1024 || c.r[30].d[0] != camera+1088 ||
         ld32(sp+836) != 4 || ld8(poly+336) != 4) return false;
-    const auto entry_room = scene_packet_room(c, 3);
-    if (entry_room == ScenePacketRoom::invalid) return false;
+    if (!scene_writer_context(c)) return false;
 
     SceneClipStage stage;
     stage.base_ = sp - 176;
@@ -341,13 +309,10 @@ bool Patch::try_scene_side_clip(Cpu &c, bool (*replay)(Cpu &, SceneClipStage &) 
         write_normal(5, scene_cull::widened_normal(xyz(right), xyz(left)));
         if (widen_bottom) write_normal(7, scene_cull::widened_bottom_normal(xyz(bottom), xyz(depth)));
     };
-    const auto reset_stage = [&](bool wide) {
-        std::memcpy(stage.planes_.data(), PS2_RAM+stage.origin_, sizeof(stage.planes_));
-        std::memcpy(stage.workspace_.data(), PS2_RAM+stage.base_, stage.workspace_.size());
-        stage.valid_ = true;
-        stage.culled_ = false;
-        if (wide) widen();
-    };
+    // One bounded clip transaction, with one authoritative result. The
+    // snapshot is isolated until all source/projection checks succeed.
+    std::memcpy(stage.workspace_.data(), PS2_RAM+stage.base_, stage.workspace_.size());
+    widen();
     const auto count = [&](const Cpu &result) {
         const unsigned n = result.r[20].w[0];
         return n >= 3 && n <= SceneClipStage::capacity && result.r[2].d[0] == n &&
@@ -366,110 +331,28 @@ bool Patch::try_scene_side_clip(Cpu &c, bool (*replay)(Cpu &, SceneClipStage &) 
         ++frame_scene_;
         return true;
     };
-    if (entry_room == ScenePacketRoom::ready) {
-        reset_stage(true);
-        Cpu candidate = c;
-        const bool replayed = replay(candidate, stage);
-        if (!stage.valid_) return false;
-        if (candidate.budget >= 0) {
-            const unsigned n = count(candidate);
-            if (!replayed || stage.culled_ || !n) return false;
-            const auto room = scene_packet_room(candidate, n);
-            if (room == ScenePacketRoom::invalid) return false;
-            if (room == ScenePacketRoom::ready) return adopt(candidate,n);
-        }
-    }
-    // Bounds for the fast path are not a reason to change the stock clip,
-    // scheduler or bank rollover. Keep alternate operands for its projection
-    // continuation. The extra counter bounds private work only.
-    bool stock_culled=false;
-    const auto read_stage = [&](bool wide, auto &pos, auto &st) {
-        reset_stage(wide);
-        Cpu local = c;
-        local.budget = scene_cull::clip_replay_cycle_limit;
-        if (!replay(local, stage) || !stage.valid_ || local.budget < 0) return 0u;
-        if(stage.culled_) {
-            if(!wide)stock_culled=true;
-            return 0u;
-        }
-        const unsigned n = count(local);
-        for (unsigned i = 0; i < n; ++i) {
-            stage.ld128(sp+32+16*i, pos[i]);
-            stage.ld128(sp+352+16*i, st[i]);
-            if (wide && !scene_projection_ok(c.vu0, pos[i], true)) return 0u;
-        }
-        return n;
-    };
-    auto &d = deferred_clip;
-    d.stock_n = read_stage(false, d.stock_pos, d.stock_st);
-    // A wholly classic-culled fan never reaches the ordinary projection
-    // continuation used by finish_scene_side_clip. Material residency and
-    // space in the current bank must not determine its visibility.
-    // Complete the bounded, memory-isolated wide clip as one native step.
-    // A temporary budget guards the replay; it is never a scheduler refill.
-    // Debit exactly the replay's original EE charge, including negative debt.
-    // The generated hook services preempt at the authenticated original
-    // projection entry BEFORE any projected vertex/material/GIF store.
-    // Thus a budget boundary cannot selectively erase a wholly classic-
-    // culled layer, and the ordinary writer still owns all real I/O/waits.
-    if(stock_culled) {
-        reset_stage(true);
-        Cpu candidate=c;
-        candidate.budget=scene_cull::clip_replay_cycle_limit;
-        if(!replay(candidate,stage) || !stage.valid_ || stage.culled_ ||
-           !scene_cull::charged_clip_budget(c.budget,candidate.budget,candidate.budget))return false;
-        const unsigned n=count(candidate);
-        if(!n || scene_packet_room(candidate,n)==ScenePacketRoom::invalid)return false;
-        return adopt(candidate,n);
-    }
-    d.wide_n = d.stock_n ? read_stage(true, d.wide_pos, d.wide_st) : 0;
-    if (d.wide_n) {
-        d.cpu = &c; d.frame = active_frame_; d.sp = sp; d.poly = poly; d.origin = stage.origin_;
-        std::memcpy(d.planes.data(), PS2_RAM+d.origin, sizeof(d.planes));
-        std::memcpy(d.matrices.data(), c.vu0.vf+16, sizeof(d.matrices));
-        std::memcpy(d.source_pos.data(), PS2_RAM+poly+176, sizeof(d.source_pos));
-        std::memcpy(d.source_st.data(), PS2_RAM+poly+16, sizeof(d.source_st));
-        d.owner = this;
-    }
-    return false;
-}
-
-void Patch::finish_scene_side_clip(Cpu &c) noexcept {
-    auto &d = deferred_clip;
-    if (d.owner != this || d.cpu != &c || c.r[29].d[0] != d.sp || c.r[22].d[0] != d.poly) return;
-    d.owner = nullptr;
-    if (!compose_ui() || active_frame_ != d.frame || g_watch_on ||
-        c.r[31].d[0] != 0x157a70u || ld64(d.sp+920) != 0x15b7d4u ||
-        c.r[2].d[0] != d.stock_n || c.r[20].d[0] != d.stock_n ||
-        c.r[19].d[0] != d.sp+32 || c.r[23].d[0] != d.sp+352 ||
-        ld32(d.sp+832) != d.origin || c.r[30].d[0] != d.origin+64 || ld32(d.sp+836) != 4 ||
-        std::memcmp(d.planes.data(), PS2_RAM+d.origin, sizeof(d.planes)) ||
-        std::memcmp(d.matrices.data(), c.vu0.vf+16, sizeof(d.matrices)) ||
-        std::memcmp(d.source_pos.data(), PS2_RAM+d.poly+176, sizeof(d.source_pos)) ||
-        std::memcmp(d.source_st.data(), PS2_RAM+d.poly+16, sizeof(d.source_st)) ||
-        std::memcmp(d.stock_pos.data(), PS2_RAM+d.sp+32, 16u*d.stock_n) ||
-        std::memcmp(d.stock_st.data(), PS2_RAM+d.sp+352, 16u*d.stock_n)) return;
-    const auto room = scene_packet_room(c, d.wide_n);
-    // The retained writer computes its packet charge from this count, then
-    // resolves the material and rotates the scratch bank when required. A
-    // larger fan is therefore just as resumable as an equal-size fan; asking
-    // for immediate room here made clipping depend on unrelated prior draws.
-    if (room == ScenePacketRoom::invalid) return;
-    // The actual original clip has completed and any normal budget refill /
-    // dispatch has already happened. Only the live projection operands change.
-    std::memcpy(PS2_RAM+d.sp+32, d.wide_pos.data(), 16u*d.wide_n);
-    std::memcpy(PS2_RAM+d.sp+352, d.wide_st.data(), 16u*d.wide_n);
-    c.r[2].d[0] = c.r[20].d[0] = d.wide_n;
-    ++frame_scene_;
+    // Do not branch on stock visibility, material readiness or packet room.
+    // Charge precisely this accepted wide clip on every invocation, even if
+    // the real EE budget becomes negative. The AOT hook services preempt
+    // at 157AA8 before projection and any I/O. There is no deferred recipe
+    // or second clip to revalidate after the scheduler runs.
+    Cpu candidate = c;
+    candidate.budget = scene_cull::clip_replay_cycle_limit;
+    if (!replay(candidate, stage) || !stage.valid_ || stage.culled_ ||
+        !scene_cull::charged_clip_budget(c.budget,candidate.budget,candidate.budget)) return false;
+    const unsigned n = count(candidate);
+    if (!n || !scene_writer_context(candidate)) return false;
+    return adopt(candidate,n);
 }
 
 bool Patch::native_decor_quad_visible(const Cpu &c) noexcept {
-    // At 158820 all four vertices passed the source projection checks.
-    // A completed aperture rejection leaves the original GS XY available.
-    // Do not change r2 or rerun projection (especially not for an ordinary
-    // accepted/translucent quad, whose packet must still be emitted once).
+    // Only the completed original projector supplies authoritative XY.
+    // Native chooses the early aperture on either outcome; the source
+    // projection, delay slot and ordered writer are untouched.
+    const bool source_visible=c.r[2].d[0]==0;
     if (!compose_ui() || g_watch_on || c.pc != 0x1573e8u || c.r[31].d[0] != 0x1573e8u ||
-        c.r[2].sd[0] != -1 || c.r[6].d[0] != 4 || c.r[12].d[0] != 4) return false;
+        (!source_visible && c.r[2].sd[0] != -1) || c.r[6].d[0] != 4 || c.r[12].d[0] != 4)
+        return source_visible;
 
     // Stack ownership (writer 224, list item 400, iterator 32); authenticate
     // the specific stage-caller path, never a texture, stage ID or list address.
@@ -480,7 +363,7 @@ bool Patch::native_decor_quad_visible(const Cpu &c) noexcept {
         c.r[4].d[0] != sp+32u || c.r[5].d[0] != poly+176u ||
         ld64(sp+216) != 0x15ab60u || ld64(sp+224+384) != 0x15aad4u ||
         ld64(sp+224+400+16) != 0x1ddaacu || ld32(camera) != c.r[16].d[0] ||
-        ld8(poly+336) != 4u) return false;
+        ld8(poly+336) != 4u) return source_visible;
 
     constexpr int x_origin = scene_cull::source_origin_x16;
     constexpr int y_origin = scene_cull::source_origin_y16;
@@ -488,10 +371,10 @@ bool Patch::native_decor_quad_visible(const Cpu &c) noexcept {
     for (unsigned i = 0; i < 4; ++i) {
         Reg128 p;
         ld128(poly+176+16*i, p);
-        if (!scene_projection_ok(c.vu0, p, false)) return false;
+        if (!scene_projection_ok(c.vu0, p, false)) return source_visible;
         const unsigned out = sp+32+16*i;
         const auto x = ld32(out), y = ld32(out+4);
-        if (x > 65535u || y > 65535u || (ld32(out+12) & 0x80000000u)) return false;
+        if (x > 65535u || y > 65535u || (ld32(out+12) & 0x80000000u)) return source_visible;
         xmin = std::min(xmin, int(x)); xmax = std::max(xmax, int(x));
         ymin = std::min(ymin, int(y)); ymax = std::max(ymax, int(y));
     }
@@ -499,11 +382,16 @@ bool Patch::native_decor_quad_visible(const Cpu &c) noexcept {
     const bool reaches_top = ymax >= y_origin, reaches_bottom = ymin < y_origin + scene_cull::logical_height*16;
     if (c.r[7].d[0] != reaches_top || c.r[8].d[0] != reaches_right ||
         c.r[9].d[0] != reaches_bottom || c.r[10].d[0] != reaches_left ||
-        (reaches_left && reaches_right && reaches_top && reaches_bottom) ||
-        xmin >= xmax || ymin >= ymax || !scene_cull::overlaps(xmin, xmax, ymin, ymax) ||
-        scene_packet_room(c, c.r[16].d[0], ld16(poly+340), ld8(poly+338), 4) == ScenePacketRoom::invalid) return false;
-    ++frame_scene_;
-    return true;
+        xmin >= xmax || ymin >= ymax) return source_visible;
+    const at1_scene_visibility::Bounds bounds{xmin,xmax,ymin,ymax};
+    const bool visible=!at1_scene_visibility::reject(bounds.early_decision(),!source_visible);
+    // Expensive writer checks are required only if the decision changes.
+    // In particular a stock-accepted state-bearing/unknown packet is not
+    // suppressed by a failed safety witness.
+    if (visible==source_visible) return visible;
+    if (!scene_writer_context(c, c.r[16].d[0], ld16(poly+340), ld8(poly+338))) return source_visible;
+    if (visible) ++frame_scene_;
+    return visible;
 }
 
 Reg128 Patch::native_backdrop_tag(const Cpu &c, Reg128 tag) noexcept {
@@ -745,37 +633,38 @@ bool finite_model_float(std::uint32_t value) noexcept {
     return (value & 0x7f800000u) != 0x7f800000u;
 }
 
-bool completed_model_reject(const Cpu &c, unsigned continuation) noexcept {
+bool completed_model_projection(const Cpu &c, unsigned continuation) noexcept {
     return c.pc == continuation && c.r[31].w[0] == continuation &&
-        c.r[2].d[0] == 1 && c.r[13].d[0] == 2 && c.r[11].d[0] < 2;
+        c.r[2].d[0] <= 1 && c.r[13].d[0] == 2 && c.r[11].d[0] <= 2;
 }
 
-bool model_in_wide_fringe(const Cpu &c, unsigned object, unsigned continuation) noexcept {
+at1_scene_visibility::Decision model_aperture(const Cpu &c, unsigned object, unsigned continuation) noexcept {
+    using at1_scene_visibility::Decision;
     const auto sp = c.r[29].w[0];
-    if (sp < 0x100000 + 208 || (sp & 15) || sp > kRamSize - 16) return false;
+    if (sp < 0x100000 + 208 || (sp & 15) || sp > kRamSize - 16) return Decision::unavailable;
     const auto local = sp - 208;
     if (ld32(local + 192) != continuation || ld32(local + 160) != c.r[16].w[0] ||
         c.r[7].w[0] != local + 128 || c.r[9].w[0] != 0x592da0 || c.r[10].w[0] != 0x592da0)
-        return false;
+        return Decision::unavailable;
     // A completed axis loop is distinct from the all-far/all-behind exits.
     // Custom clip records and billboard matrices retain their original path.
     constexpr std::uint32_t viewport[8] = {27648,29184,1,0,37888,36352,65000,0};
     if (std::memcmp(PS2_RAM + 0x592da0, viewport, sizeof viewport) ||
         !match_model_source(0x14f4bc,0x308,0x4443d8d3) ||
-        !match_model_source(0x151898,0x1a4,0xb868a1b5)) return false;
+        !match_model_source(0x151898,0x1a4,0xb868a1b5)) return Decision::unavailable;
     for (const auto address : {0xc26930u, object + 320})
         for (unsigned i = 0; i < 16; ++i)
-            if (!finite_model_float(ld32(address + 4 * i))) return false;
+            if (!finite_model_float(ld32(address + 4 * i))) return Decision::unavailable;
     for (unsigned i = 0; i < 32; ++i)
-        if (!finite_model_float(ld32(object + 144 + 4 * i))) return false;
+        if (!finite_model_float(ld32(object + 144 + 4 * i))) return Decision::unavailable;
     const auto far = ld32(0xc26870 + 456);
-    if (!finite_model_float(far) || (far & 0x80000000u) || !(far & 0x7fffffff)) return false;
+    if (!finite_model_float(far) || (far & 0x80000000u) || !(far & 0x7fffffff)) return Decision::unavailable;
     std::array<std::int32_t,4> minimum{}, maximum{};
     bool before_far = false;
     for (unsigned i = 0; i < 8; ++i) {
         const auto vertex = local + 16 * i;
         const auto x = ld32(vertex), y = ld32(vertex + 4), w = ld32(vertex + 12);
-        if (x > 65535 || y > 65535 || !w || (w & 0x80000000u)) return false;
+        if (x > 65535 || y > 65535 || !w || (w & 0x80000000u)) return Decision::unavailable;
         before_far |= fp::key(fp::cvt_s_w(w)) <= fp::key(far);
         for (unsigned lane = 0; lane < 4; ++lane) {
             const auto value = std::bit_cast<std::int32_t>(ld32(vertex + 4 * lane));
@@ -784,7 +673,7 @@ bool model_in_wide_fringe(const Cpu &c, unsigned object, unsigned continuation) 
         }
     }
     if (!before_far || std::memcmp(PS2_RAM + local + 128, minimum.data(), 16) ||
-        std::memcmp(PS2_RAM + local + 144, maximum.data(), 16)) return false;
+        std::memcmp(PS2_RAM + local + 144, maximum.data(), 16)) return Decision::unavailable;
     const auto intersects = [](std::int64_t lo, std::int64_t hi, std::int64_t first, std::int64_t last) {
         if (lo < first) return first < hi;
         if (last < hi) return lo < last;
@@ -792,8 +681,8 @@ bool model_in_wide_fringe(const Cpu &c, unsigned object, unsigned continuation) 
     };
     const unsigned axes = unsigned(intersects(minimum[0],maximum[0],viewport[0],viewport[4])) +
                           unsigned(intersects(minimum[1],maximum[1],viewport[1],viewport[5]));
-    return axes == c.r[11].d[0] &&
-        scene_cull::overlaps(minimum[0],maximum[0],minimum[1],maximum[1]);
+    if (axes != c.r[11].d[0]) return Decision::unavailable;
+    return at1_scene_visibility::Bounds{minimum[0],maximum[0],minimum[1],maximum[1]}.early_decision();
 }
 
 bool model_packet_capacity(unsigned object, unsigned list, unsigned count, unsigned sp,
@@ -807,22 +696,27 @@ constexpr unsigned sorted_parent_return = 0x150084;
 } // namespace
 
 bool Patch::native_model_visible(const Cpu &c, std::uint32_t continuation) noexcept {
-    if (!compose_ui() || continuation != 0x14fcec || !completed_model_reject(c,continuation))
-        return false;
+    const bool source_visible=c.r[2].d[0]==0;
+    if (!compose_ui() || continuation != 0x14fcec || !completed_model_projection(c,continuation))
+        return source_visible;
     const auto sp = c.r[29].w[0], object = c.r[16].w[0];
-    if (sp < 0x100000 + 208 || (sp & 15) || sp > kRamSize - 16) return false;
+    if (sp < 0x100000 + 208 || (sp & 15) || sp > kRamSize - 16) return source_visible;
     const auto list = c.r[17].w[0], count = c.r[18].w[0];
     const auto index = ld32(sp), parent = ld32(sp + 8);
     if (!count || count > 4096 || index >= count || list < 0x100000 ||
         (list & 3) || list > kRamSize - 4 * count || ld32(list + 4 * index) != object ||
-        (parent != 0x14ff18 && parent != 0x150018)) return false;
+        (parent != 0x14ff18 && parent != 0x150018)) return source_visible;
     if (!model_ready(object, parent == 0x14ff18 ? 5u : 0u) ||
         !match_model_source(0x14fccc,0x60,0x826fe48a) ||
-        !match_model_source(0x14fe1c,0x29c,0x1d83ab9c) ||
-        !model_in_wide_fringe(c,object,continuation) ||
-        !model_packet_capacity(object,list,count,sp)) return false;
-    ++frame_scene_;
-    return true;
+        !match_model_source(0x14fe1c,0x29c,0x1d83ab9c)) return source_visible;
+    const auto aperture=model_aperture(c,object,continuation);
+    const bool visible=!at1_scene_visibility::reject(aperture,!source_visible);
+    if (visible==source_visible) return visible;
+    // The full bounded render graph is necessary only to alter the original
+    // decision; unknown callbacks and unsafe allocators retain that decision.
+    if (!model_packet_capacity(object,list,count,sp)) return source_visible;
+    if (visible) ++frame_scene_;
+    return visible;
 }
 
 void Patch::begin_sorted_models(const Cpu &c) noexcept {
@@ -848,35 +742,61 @@ bool Patch::owns_sorted_models(const Cpu &c) const noexcept {
 }
 
 void Patch::observe_sorted_model(const Cpu &c) noexcept {
-    if (!completed_model_reject(c,0x150194) || !owns_sorted_models(c)) return;
+    using at1_scene_visibility::Decision;
+    if (!owns_sorted_models(c)) return;
     const auto index = c.r[17].w[0];
     if (index >= sorted_models_.count) return;
+    auto &candidate=sorted_candidates_[index];
+    candidate={};
+    if (!completed_model_projection(c,0x150194)) return;
     const auto slot = sorted_models_.list + 4 * index;
     const auto object = ld32(slot);
-    if (c.r[16].w[0] != slot || !model_ready(object,3) ||
-        !model_in_wide_fringe(c,object,0x150194)) return;
+    if (c.r[16].w[0] != slot || !model_ready(object,3)) return;
+    const auto aperture=model_aperture(c,object,0x150194);
+    if (aperture==Decision::unavailable) return;
+    const bool source_rejected=c.r[2].d[0]!=0;
+    candidate={object,0,aperture,source_rejected};
+    if (aperture!=Decision::visible || !source_rejected) return;
 
-    // Evaluate the W lane of the original sort transform with the same
-    // PS2 arithmetic as the VU helpers, preserving registers and object data.
+    // A native-only entry needs the exact source sort depth, not a projected
+    // bound or guessed distance. The source-owned accepted entries keep their
+    // normal depth computation and all original object updates.
     auto depth = fp::mul(c.vu0.vf[16].w[3], ld32(object + 144));
     for (unsigned axis = 1; axis < 4; ++axis)
         depth = fp::add(depth, fp::mul(c.vu0.vf[16 + axis].w[3], ld32(object + 144 + 4 * axis)));
     if (depth && !(depth & 0x80000000u) && finite_model_float(depth))
-        sorted_candidates_[index] = {object, depth};
+        candidate.depth=depth;
 }
 
 void Patch::seal_sorted_models(const Cpu &c) noexcept {
     if (owns_sorted_models(c)) sorted_models_.source_depths = c.r[21].d[0] == 1;
 }
 
-std::uint32_t Patch::sorted_model_depth(const Cpu &c) const noexcept {
-    if (!owns_sorted_models(c) || !sorted_models_.source_depths) return 0;
+Patch::SortedAdmission Patch::sorted_model_admission(const Cpu &c) const noexcept {
+    const bool source_reject=c.r[15].d[0]!=0;
+    const SortedAdmission stock{source_reject,0};
+    if (!owns_sorted_models(c) || !sorted_models_.source_depths) return stock;
     const auto index = c.r[17].w[0];
-    if (index >= sorted_models_.count) return 0;
+    if (index >= sorted_models_.count) return stock;
     const auto &candidate = sorted_candidates_[index];
     const auto object = c.r[14].w[0];
-    return candidate.object == object && c.r[15].d[0] == 1 &&
-        ld32(sorted_models_.list + 4 * index) == object ? candidate.depth : 0;
+    // The later source list can still reject an object for another reason.
+    // Only the visibility result belonging to this exact slot may change.
+    if (candidate.object != object || candidate.source_rejected != source_reject ||
+        c.r[15].d[0] != unsigned(source_reject) ||
+        ld32(sorted_models_.list + 4 * index) != object) return stock;
+    const bool reject=at1_scene_visibility::reject(candidate.aperture,source_reject);
+    if (reject==source_reject) return stock;
+    if (!model_ready(object,3)) return stock;
+    if (!reject) {
+        // Keep the existing final draw/graph guard for newly visible entries.
+        return candidate.depth ? SortedAdmission{false,candidate.depth} : stock;
+    }
+    // Suppress a source-accepted but native-outside candidate only for the
+    // same supported resource graph. Unknown/stateful callbacks stay stock.
+    if (!model_packet_capacity(object,sorted_models_.list,sorted_models_.count,
+                               sorted_models_.stack,sorted_models_.entries)) return stock;
+    return {true,0};
 }
 
 bool Patch::draw_sorted_model(const Cpu &c) noexcept {
@@ -888,7 +808,9 @@ bool Patch::draw_sorted_model(const Cpu &c) noexcept {
     const auto object = ld32(sorted_models_.list + 4 * (ordinal - 1));
     // Join only an already-open type 2/3 batch with the current source
     // material. An extra draw must not change the manager's material cache.
-    if (!candidate.depth || object != candidate.object || !model_ready(object,3) ||
+    if (!candidate.depth || !candidate.source_rejected ||
+        candidate.aperture!=at1_scene_visibility::Decision::visible ||
+        object != candidate.object || !model_ready(object,3) ||
         ld32(object + 108) != 1 || c.r[20].d[0] != ld32(object + 308) ||
         c.r[20].d[0] != ld32(object + 44) ||
         !match_model_source(0x1500b8,0x530,0x211e688c) ||
@@ -899,7 +821,6 @@ bool Patch::draw_sorted_model(const Cpu &c) noexcept {
 }
 
 bool Patch::begin_frame(std::uint64_t id) noexcept {
-    if (deferred_clip.owner == this) deferred_clip.owner = nullptr;
     active_frame_ = frame_ui_ = frame_movies_ = frame_scene_ = 0;
     sorted_models_ = {};
     begin_party_capture(0);
@@ -912,7 +833,6 @@ bool Patch::begin_frame(std::uint64_t id) noexcept {
 }
 
 FramePresentation Patch::finish_frame(std::uint64_t id) noexcept {
-    if (deferred_clip.owner == this) deferred_clip.owner = nullptr;
     sorted_models_ = {};
     if (!active_frame_ || id != active_frame_) {
         active_frame_ = 0; // an invalid seal cannot leak an old movie tag

@@ -49,7 +49,6 @@ std::uint8_t *memory();
 
 void init();
 // Render-owner admission for ordered, GIF-free field side metadata.
-bool qmap_side_only_ready();
 void state(ps2::state::Stream &s);
 void reset();
 void write(std::uint32_t reg, std::uint64_t value);

@@ -36,7 +36,12 @@ def test_real_decor_quad_packets(composed, tmp_path):
     retail, player = src(raw,'0015'), src(final,'0015')
     old = body(retail, 0x157394, 0x157614)
     assert body(player, 0x157394, 0x157614).replace(
-        wide.DECOR_QUAD_ADMISSION, '').replace(wide.BACKDROP_TAG_SOURCE, 'c.r[15]') == old
+        wide.DECOR_QUAD_ADMISSION, 'c.r[2].d[0] != 0ull').replace(wide.BACKDROP_TAG_SOURCE, 'c.r[15]') == old
+    assert body(player, 0x157394, 0x157614).count(wide.DECOR_QUAD_ADMISSION) == 1
+    # Test-only override at the real completed projector seam, never part of PLAYER.
+    probe = 'L_001573E8:\n'
+    assert player.count(probe) == 1
+    player = player.replace(probe, probe + '    decor_branch_probe(c);\n', 1)
     selector = src(final, '0016')
     entries = re.search(r'const std::uint16_t entries_0016\[4096\] = \{.*?\n\};', selector, re.S)
     assert entries

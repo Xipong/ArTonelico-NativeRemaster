@@ -673,7 +673,7 @@ bool render_battle_numbers(const at1::battle_numbers::Draw &draw) {
 }
 bool submit_battle_numbers(const at1::battle_numbers::Draw &draw) {
     if (!queue::vu_active() && !gif::native_ui_transfer_ready()) return false;
-    if (!queue::active()) {queue::source_graphics_submission();return render_battle_numbers(draw);}
+    if (!queue::active()) {return render_battle_numbers(draw);}
     if (queue::role()!=queue::Role::Emulation) return false;
     auto request=std::make_shared<NativeUiRequest>();
     request->numbers=&draw;
@@ -749,7 +749,7 @@ bool consume_native_packet(std::uint64_t token,std::span<const std::uint8_t> pac
 bool submit_native_ui(const at1::native_ui::Canvas &canvas) {
     if (!at1::native_ui::valid(canvas)) return false;
     if (!queue::vu_active() && !gif::native_ui_transfer_ready()) return false;
-    if (!queue::active()) {queue::source_graphics_submission();return render_native_ui(canvas);}
+    if (!queue::active()) {return render_native_ui(canvas);}
     if (queue::role() != queue::Role::Emulation) return false;
     auto request = std::make_shared<NativeUiRequest>();
     request->canvas = &canvas;
@@ -775,7 +775,7 @@ bool render_window_ui(const at1::window_ui::Canvas &canvas) {
 }
 bool submit_window_ui(const at1::window_ui::Canvas &canvas) {
     if(!at1::window_ui::valid(canvas))return false;
-    if(!queue::active()){queue::source_graphics_submission();return render_window_ui(canvas);}
+    if(!queue::active()){return render_window_ui(canvas);}
     if(queue::role()!=queue::Role::Emulation)return false;
     auto request=std::make_shared<NativeUiRequest>();request->window=&canvas;
     const auto pointer=reinterpret_cast<std::uintptr_t>(request.get());
@@ -1209,7 +1209,6 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     if (!gpu::init(gpu::Mode::primary, target ? &surface_target : nullptr))
         throw std::runtime_error("native GPU initialization failed; no alternate renderer is installed");
     at1::native_ui::install(submit_native_ui, at1_system_menu::rasterize_pc_glyph);
-    // Private side publication is exercised by explicit QA probes only.
     at1::battle_numbers::submitter.store(submit_battle_numbers,std::memory_order_release);
     at1::hud_packets::frame_provider.store(+[]()->std::uint64_t {
         const auto frame=frame_count();return frame==UINT64_MAX?0:frame+1;
@@ -1227,15 +1226,6 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
 
 // Headless and lazy callers retain the original no-window initialization API.
 void init() { init_for_window(nullptr); }
-
-bool qmap_side_only_ready() {
-    return native_sprite_ready() && !g_title_capture.id && !at1::model_transport::receiver.active()
-#ifdef PS2_GPU
-        && !g_new_game_scratch.image && !g_new_game_band.id && !g_new_game_pair_capture &&
-        !g_new_game_capture.id && !g_fmv_capture.id
-#endif
-        ;
-}
 
 void render_reset() {
     at1::model_transport::receiver.reset();
@@ -2430,7 +2420,6 @@ void write_privileged(std::uint32_t address, std::uint64_t value) {
     const auto slot=address&0x1ff0u;
     // Status acknowledgements used by SDK waits are not graphics work.
     if(slot<=0xe0u || slot==0x1040u || (slot==0x1000u && (value&0x200u)))
-        queue::source_graphics_submission();
     switch (address & 0x1FF0u) {
     case 0x0000:
         if (trace_display() && value != g_pmode) std::fprintf(stderr, "[gs] pmode 0x%llX\n", static_cast<unsigned long long>(value));
@@ -2715,7 +2704,6 @@ static std::uint32_t submit_source_aspect(std::uint64_t frame) {
 }
 
 static void stamp_direct_present() {
-    queue::source_graphics_submission();
     const auto frame = frame_count();
     const auto aspect = submit_source_aspect(frame);
     g_present_frame = static_cast<std::uint32_t>(frame);
@@ -2724,7 +2712,6 @@ static void stamp_direct_present() {
 }
 
 void post_present() {
-    queue::source_graphics_submission();
     const DisplayRegs regs = display_regs();
     const auto frame = frame_count();
     const auto queued_aspect = submit_source_aspect(frame);
@@ -2820,12 +2807,6 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             step_cpu = hitch::thread_cpu_ms();
             if (!cpu_at_start) cpu_at_start = step_cpu;
         }
-        // Metadata without a guest packet must not disturb or terminate a
-        // protected capture. Refuse it before any original-stream observer.
-        if (h.type == queue::kQmapSides && !qmap_side_only_ready()) {
-            queue::render().pop(h);
-            continue;
-        }
 #ifdef PS2_GPU
         if (g_new_game_scratch.image && stage_new_game_scratch(h, payload)) {
             queue::render().pop(h);
@@ -2919,10 +2900,6 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         case queue::kGifAtlas: {
             if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
             gif::render_atlas_queued(payload,h.arg1,h.bytes);
-            break;
-        }
-        case queue::kQmapSides: {
-            if(!h.arg0 && !h.arg1) gif::render_side_only_queued(payload,h.bytes);
             break;
         }
         case queue::kGifNative: {

@@ -1,6 +1,5 @@
 // Native PC scene rendering, ordered with canonical GPU graphics commands.
 #include "hwdraw.hpp"
-#include "at1_qmap_material.hpp"
 #ifdef AT1_NATIVE_MODEL_SHADOW
 #include "model_picture_evidence.hpp"
 #endif
@@ -16,6 +15,7 @@
 #include "../gs.hpp"
 #include "at1_scene_geometry_cut.hpp"
 #include "at1_scene_epoch.hpp"
+#include "at1_scene_visibility.hpp"
 #ifdef AT1_SCENE_GEOMETRY_DIAG
 #include "../scene_geometry_diag.hpp"
 #endif
@@ -932,7 +932,8 @@ struct Scene {
 
 struct DeferredScene {
     std::unique_ptr<Gen> gen;
-    Pg color_pages;
+    Pg color_pages, depth_pages;
+    bool depth = false; // current contents of this exact Z plane, independent of RGB
     std::uint64_t boundary = 0;
     std::uint32_t fbp = 0, fbw = 0, fpsm = 0, zbp = 0, zpsm = 0, triangles = 0, rgba8_draws = 0;
     std::uint32_t sprites = 0, canvases = 0, ct16_effects = 0;
@@ -944,10 +945,32 @@ struct DeferredScene {
     bool owned() const { return boundary || awaiting_source; }
     void invalidate() {
         boundary = 0;
+        depth = false;
         awaiting_source = classic_title = title_fresh = title_unshown = classic_gameplay = classic_overwrite = prepared_color = wide_clear = false;
     }
 } SD, SD2;
 auto retained_scenes() { return std::array{&SD, &SD2}; }
+
+template<class Owner>
+bool same_depth_layout(const Owner &owner,std::uint32_t bw,std::uint32_t zbp,std::uint32_t zpsm) {
+    return owner.fbw==bw && owner.zbp==zbp && owner.zpsm==zpsm;
+}
+
+void invalidate_retained_depth(const Pg &writes) {
+    for (auto *bank:retained_scenes())
+        if (bank->owned() && (writes & bank->depth_pages).any()) bank->depth=false;
+}
+
+// A committed batch on a shared physical Z owner updates all its color
+// banks, including those not currently selected for draws. This restores
+// only the exact same texture lease and layout, never a coincidental address.
+void publish_shared_depth() {
+    if (!SC.valid || !SC.depth || !SC.gen || !SC.gen->depth_owner) return;
+    for (auto *bank:retained_scenes())
+        if (bank->owned() && bank->gen && bank->gen->depth_owner==SC.gen->depth_owner &&
+            same_depth_layout(*bank,SC.fbw,SC.zbp,SC.zpsm) && bank->depth_pages==SC.depth_pages)
+            bank->depth=true;
+}
 
 // Handles index the still-mutable scene recording; the original values stay
 // in LV. Each handle describes only the compatible shifted alternative.
@@ -1849,7 +1872,7 @@ bool scene_disjoint_effect(const std::uint32_t *s, const std::uint32_t *r, bool 
 // Native projection is applied only to owned PC vertices. Original GS
 // coordinates, packet bytes, raster scissors and framebuffer pitch stay intact.
 float scene_project_x(float x) {
-    return SC.widescreen ? 0.75f*x + 0.125f*SC.logical_w : x;
+    return SC.widescreen ? at1_scene_visibility::project_x(x,float(SC.logical_w)) : x;
 }
 std::uint32_t scene_projected_edge(float edge, std::uint32_t size, std::uint32_t logical) {
     const double sample = std::ceil(double(edge)*size/logical - 0.5);
@@ -2304,10 +2327,11 @@ static bool scene_has_content() {
         ((SC.non_movie_source || SC.classic_title) && (SC.sprites || SC.canvases));
 }
 
-static void scene_retain_work(bool reusable, bool awaiting_source = false, bool classic_gameplay = false) {
+static void scene_retain_work(bool reusable, bool awaiting_source = false, bool classic_gameplay = false,
+                              live::DeferredScene *preferred = nullptr) {
     using namespace live;
-    auto *slot = &SD;
-    if (reusable) {
+    auto *slot = preferred ? preferred : &SD;
+    if (reusable && !preferred) {
         // Keep work recorded awaiting this source ahead of older saved color.
         const auto rank = [](const DeferredScene &s) { return std::pair{s.awaiting_source, s.boundary}; };
         slot = rank(SD) <= rank(SD2) ? &SD : &SD2;
@@ -2333,6 +2357,8 @@ static void scene_retain_work(bool reusable, bool awaiting_source = false, bool 
     // clears/writes are encoded after those copies, in command order.
     SC.gen.swap(slot->gen);
     slot->color_pages = SC.color_pages;
+    slot->depth = SC.depth;
+    slot->depth_pages = SC.depth_pages;
     slot->boundary = SC.boundary;
     slot->awaiting_source = awaiting_source;
     slot->fbp = SC.fbp; slot->fbw = SC.fbw; slot->fpsm = SC.fpsm;
@@ -2348,6 +2374,68 @@ static void scene_retain_work(bool reusable, bool awaiting_source = false, bool 
     slot->classic_overwrite = SC.classic_raster_source && SC.classic_overwrite;
     slot->prepared_color = SC.prepared_color();
     slot->wide_clear = SC.wide_clear;
+}
+
+// Reactivate the actual still-owned color bank at the writer's ordered
+// frontier. No screen copy, temporal hold or extra draw. Depth-dependent
+// work may resume only with a current exact depth lease. Old seal commands
+// retain their Gen; writable_scene will fork RGB if a present leases it.
+static live::DeferredScene *scene_retained_target(SceneColorTarget color,std::uint32_t zbp,std::uint32_t zpsm,
+                                                  bool needs_depth) {
+    using namespace live;
+    if (!SC.widescreen || SC.selection || LV.fringe_prepared || LV.cursor) return nullptr;
+    DeferredScene *target=nullptr;
+    for (auto *bank:retained_scenes()) {
+        if (!bank->owned() || !bank->gen ||
+            color!=SceneColorTarget{bank->fbp,bank->fbw,bank->fpsm} ||
+            bank->gen->w!=int(SC.width) || bank->gen->h!=int(SC.height) ||
+            bank->gen->logical_w!=SC.logical_w || bank->gen->logical_h!=SC.logical_h ||
+            bank->gen->scale!=LV.ctx.scale) continue;
+        // A live pair is always disjoint; arbitrary overlaps are not a
+        // bank flip. The ordinary compatibility alias handling remains.
+        if (SC.valid && (SC.color_pages & bank->color_pages).any()) continue;
+        if (needs_depth && (!bank->depth || !same_depth_layout(*bank,color.bw,zbp,zpsm) ||
+                            !bank->gen->depth_owner || !bank->gen->depth_view ||
+                            (bank->color_pages & bank->depth_pages).any() ||
+                            (SC.valid && (SC.color_pages & bank->depth_pages).any()))) continue;
+        if (!target || target->boundary<bank->boundary) target=bank;
+    }
+    return target;
+}
+static bool scene_resume_retained(SceneColorTarget color,std::uint32_t zbp,std::uint32_t zpsm,bool needs_depth) {
+    using namespace live;
+    auto *target=scene_retained_target(color,zbp,zpsm,needs_depth);
+    if (!target) return false;
+    // Allocate before moving any owners in the invalid-current case.
+    if (!SC.valid && SC.gen) LV.retired.reserve(LV.retired.size()+1);
+    auto next=std::move(*target);
+    target->invalidate();
+    if (SC.valid && SC.gen) {
+        scene_retain_work(true,true,false,target);
+        scene_portrait_discard(PortraitDiscard::Current);
+        scene_party.discard_unsealed_picture();
+    } else if (SC.gen) {
+        LV.retired.push_back(std::move(SC.gen));
+    }
+    SC.gen=std::move(next.gen);
+    SC.fbp=next.fbp; SC.fbw=next.fbw; SC.fpsm=next.fpsm;
+    SC.zbp=next.zbp; SC.zpsm=next.zpsm;
+    SC.color_pages=next.color_pages; SC.depth_pages=next.depth_pages;
+    SC.depth=next.depth; SC.valid=true;
+    SC.triangles=next.triangles; SC.sprites=next.sprites; SC.canvases=next.canvases;
+    SC.rgba8_draws=next.rgba8_draws; SC.ct16_effects=next.ct16_effects;
+    SC.non_movie_source=next.non_movie_source; SC.boundary=next.boundary;
+    SC.wide_clear=next.wide_clear; SC.prepared_back_bank=true;
+    SC.title_open=SC.classic_title=SC.title_fresh=SC.title_unshown=SC.classic_overwrite=false;
+    SC.feedback_apron={};
+    if (LV.fringe_lifetime!=UINT64_MAX) ++LV.fringe_lifetime;
+    for (auto &group:scene_portraits.groups)
+        if (group.count && group.retained && group.gen==SC.gen->id &&
+            group.target==portrait_target()) group.retained=false;
+    for (auto &group:scene_party.groups)
+        if (group.count && group.retained && group.gen==SC.gen->id &&
+            group.target==portrait_target()) group.retained=false;
+    return true;
 }
 
 void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h, bool widescreen) {
@@ -2437,6 +2525,7 @@ void scene_writer(std::uint64_t lo, std::uint64_t hi, std::uint32_t psm, const s
     const auto colour_conflict = [&](std::uint32_t colour_psm, const Pg &colour) {
         return !(upper && colour_psm == 1) && (writes & colour).any();
     };
+    invalidate_retained_depth(writes);
     bool mirror_exhausted = false;
     const auto mirror = [&](Gen *g, std::uint32_t bp, std::uint32_t bw, std::uint32_t fmt) {
         if (rect.empty() || !g || fmt != 1) return false;
@@ -2452,8 +2541,12 @@ void scene_writer(std::uint64_t lo, std::uint64_t hi, std::uint32_t psm, const s
         scene_portrait_forget_retained(*scene);
         if (!mirror(scene->gen.get(), scene->fbp, scene->fbw, scene->fpsm)) scene->invalidate();
     }
-    if (SC.valid && ((writes & SC.depth_pages).any() ||
-        (colour_conflict(SC.fpsm,SC.color_pages) && !mirror(SC.gen.get(), SC.fbp, SC.fbw, SC.fpsm)))) {
+    if (SC.valid && (writes & SC.depth_pages).any()) {
+        SC.depth=false;
+        if (LV.fringe_lifetime!=UINT64_MAX) ++LV.fringe_lifetime;
+    }
+    if (SC.valid && colour_conflict(SC.fpsm,SC.color_pages) &&
+        !mirror(SC.gen.get(), SC.fbp, SC.fbw, SC.fpsm)) {
         SC.culprit[0] = static_cast<std::uint32_t>(lo);
         SC.culprit[1] = static_cast<std::uint32_t>(hi);
         SC.culprit[2] = psm;
@@ -2528,7 +2621,7 @@ static std::array<std::uint32_t,5> fringe_target_of(const std::uint32_t *s) {
 FringePosition scene_fringe_position(const FringeMaterial &material, const std::uint32_t *prefix_setup) {
     using namespace live;
     if (!material.ready || !material.owner || !material.revision || !SC.on || !SC.gen || !SC.widescreen ||
-        (!SC.valid && !prefix_setup) || !SC.gen->color || !SC.gen->depth || !SC.gen->color_view || !SC.gen->depth_view ||
+        (SC.valid && !SC.depth) || (!SC.valid && !prefix_setup) || !SC.gen->color || !SC.gen->depth || !SC.gen->color_view || !SC.gen->depth_view ||
         LV.fringe_lifetime == UINT64_MAX || LV.fringe_prepared || LV.cursor || SC.selection ||
         (!LV.ops.empty() && LV.ops.back().after > LV.at)) return {};
     if (!writable_scene(SC.gen.get(),!SC.valid)) return {};
@@ -2625,180 +2718,6 @@ static bool append_fringe(const FringeCandidate &c, const Look &look) {
     run.shapes = 1;
     LV.runs.push_back(std::move(run));
     return true;
-}
-
-template<class T>
-static void reserve_apron_tape(std::vector<T> &tape, std::size_t needed) {
-    const auto cap = tape.capacity();
-    if (cap >= needed) return;
-    // Each original GIF boundary must be recorded separately. Keep reserve
-    // atomic for admission, but don't recopy the whole tape for each tag.
-    const auto grown = cap + std::min(cap/2, tape.max_size()-cap);
-    if (grown > needed) {
-        try { tape.reserve(grown); return; }
-        catch (const std::bad_alloc &) { /* retry only the required space */ }
-    }
-    tape.reserve(needed);
-}
-
-unsigned scene_qmap_apron(std::span<const SceneSideQuad> quads, std::uint32_t command, std::uint64_t frame) {
-    using namespace live;
-    if (quads.empty() || quads.size() > kSceneSideQuadLimit || !SC.widescreen ||
-        SC.logical_w != 640 || SC.logical_h != 448 || LV.ctx.scale != 1 ||
-        (!LV.ops.empty() && LV.ops.back().after > command) || !scene_attachment().generation) return 0;
-
-    auto &gen = *SC.gen;
-    struct Paint { const SceneSideQuad *quad; Run run; Rect bounds; };
-    std::array<Paint, kSceneSideQuadLimit> paints;
-    unsigned count = 0;
-    const auto left = scene_x_edge(0.0f);
-    const auto right = scene_x_edge(float(SC.logical_w));
-    for (const auto &q : quads) {
-        const auto &s = q.setup;
-        // Bilinear FST MODULATE/RGBA, fog, A>=64 with KEEP/FB_ONLY, GEQUAL + Z write,
-        // (Cs-Cd)*As+Cd and COLCLAMP, with a private base-level CLUT.
-        const auto tex=::at1::qmap_material::texture_view(s[14],s[13],s[15]&255u,s[15]>>8);
-        const unsigned alpha_fail=(s[7]>>4)&3u;
-        constexpr unsigned flags = 2u|4u|8u|16u|64u|512u|2048u|8192u|16384u|32768u;
-        // The open color/depth pair is authoritative, not the first source
-        // record: either GS context may contain an unrelated offscreen draw.
-        if (s[3] != 1u || s[6] != 0x3au ||
-            !scene_attachment_for_buffers({s[1],s[2],s[3]},s[5],s[6]).generation ||
-            s[0] != flags || s[4] ||
-            // KEEP is a cutout: a failed alpha sample must affect neither
-            // color nor depth. FB_ONLY needs the original split passes.
-            alpha_fail>1 || (s[7]&~(3u<<4)) != (5u | 2u<<8 | 0x44u<<12 | 5u<<24) ||
-            s[8] != 64u || s[10] != (639u<<16) ||
-            s[11] != (447u<<16) || !tex.disjoint_vram(s[12],q.cbp) ||
-            s[16] || s[17]) continue;
-
-        // The high-lane formats can share CT24 color. Packed T8/T4 and every
-        // CT32 palette need separate pages. Depth is excluded for all reads.
-        // Other writes are ordered by gpu.cpp.
-        Rect texture, palette;
-        texture.add(0,0,tex.width-1,tex.height-1);
-        const bool small_palette=tex.palette_blocks==1;
-        palette.add(0,0,small_palette ? 7u : 15u,small_palette ? 1u : 15u);
-        const auto texture_pages = scene_pages(s[12],s[13],s[14],texture);
-        if ((texture_pages & SC.depth_pages).any() || (!tex.shares_color_high_lane && (texture_pages & SC.color_pages).any()) ||
-            (scene_pages(q.cbp,1,0,palette) & (SC.color_pages|SC.depth_pages)).any()) continue;
-
-        const auto &v = q.strip;
-        if (std::any_of(v.begin(),v.end(),[&](const auto &p) {
-            return !std::isfinite(p.x) || !std::isfinite(p.y) || p.z > s[23] || p.u16 > 0x3fffu || p.v16 > 0x3fffu;
-        })) continue;
-        const auto cross = [](const auto &a, const auto &b, const auto &c) {
-            return (b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
-        };
-        const float a = cross(v[0],v[1],v[2]), b = cross(v[1],v[3],v[2]);
-        if (!a || !b || (a > 0) != (b > 0)) continue; // folded strips would read stale destination RGB
-
-        float xl = v[0].x, xr = xl, yt = v[0].y, yb = yt;
-        for (const auto &p : v) {
-            xl = std::min(xl,p.x); xr = std::max(xr,p.x);
-            yt = std::min(yt,p.y); yb = std::max(yb,p.y);
-        }
-        const auto edge = [](double pixel, unsigned n, bool upper) {
-            return static_cast<unsigned>(std::clamp(upper ? std::ceil(pixel) : std::floor(pixel),0.0,double(n)));
-        };
-        // A command owns just one side. Trim it at the classic pixel edge
-        // even when a projected vertex lies a fraction inside that aperture.
-        const bool on_left = xl < 0.0f, on_right = xr > float(SC.logical_w);
-        if (on_left == on_right) continue;
-        const auto projected_left = edge(double(scene_project_x(xl))*SC.width/SC.logical_w,SC.width,false);
-        const auto projected_right = edge(double(scene_project_x(xr))*SC.width/SC.logical_w,SC.width,true);
-        const auto x0 = on_right ? std::max(right,projected_left) : projected_left;
-        const auto x1 = on_left ? std::min(left,projected_right) : projected_right;
-        const auto y0 = edge(double(yt)*SC.height/SC.logical_h,SC.height,false);
-        const auto y1 = edge(double(yb)*SC.height/SC.logical_h,SC.height,true);
-        if (x0 >= x1 || y0 >= y1) continue;
-
-        auto look = classify(s.data(),decodable_of(s.data()));
-        if (!look.ok || !look.blend || !look.zwrite || look.ztest != 1 ||
-            look.two_pass!=(alpha_fail==1)) continue;
-        // A live CT32 palette can contain alpha > 0x80. Do not assume the
-        // archive's alpha bound or clamp the native GS blend to UNORM factors.
-        use_gs_source_over(look);
-        look.sloped_depth = std::any_of(v.begin()+1,v.end(),[&](const auto &p) { return p.z != v[0].z; });
-        // Admission owns the whole shape (including both passes for
-        // FB_ONLY), not other materials in this same source-order batch.
-        if (!pipelines_ok(look,{frame,command,count,0,s[1]})) continue;
-        auto &p = paints[count++];
-        p.quad = &q;
-        p.run.look = look;
-        p.run.scissor[0] = x0; p.run.scissor[1] = y0;
-        p.run.scissor[2] = x1-x0; p.run.scissor[3] = y1-y0;
-        p.run.vertices = 6;
-        p.run.shapes = 1;
-        p.bounds = {int(x0),int(y0),int(x1)-1,int(y1)-1};
-    }
-    if (!count || LV.setups.size()/kHwSetup > 0x7fffffffu-count || LV.vertices.size() > UINT32_MAX-6u*count ||
-        LV.runs.size() > UINT32_MAX-count) return 0;
-    if (!gen.shadow) {
-        const auto bytes = std::uint64_t(SC.width)*SC.height*4;
-        if (g_scene_shadow_bytes > LV.cap_bytes || bytes > LV.cap_bytes-g_scene_shadow_bytes) return 0;
-        make_shadow(gen);
-    }
-    if (!gen.shadow || !gen.shadow_view) return 0;
-    try {
-        reserve_apron_tape(LV.setups,LV.setups.size()+count*kHwSetup);
-        reserve_apron_tape(LV.vertices,LV.vertices.size()+count*6);
-        reserve_apron_tape(LV.runs,LV.runs.size()+count);
-        reserve_apron_tape(LV.ops,LV.ops.size()+count*2);
-    } catch (const std::bad_alloc &) { return 0; }
-
-    scene_position(command);
-    SC.feedback_apron = {}; // the native draw is a color/depth ordering barrier
-    for (unsigned first=0; first<count;) {
-        unsigned end=first+1;
-        while (end<count && std::none_of(paints.begin()+first,paints.begin()+end,
-                [&](const Paint &p) { return inter(p.bounds,paints[end].bounds); })) ++end;
-
-        // BMODE4 reads only the destination pixel at fragment XY. Disjoint
-        // physical scissors bound both color and depth, so these snapshots
-        // may precede the whole group without borrowing an earlier quad's
-        // writes. Keep every draw/material in order; any overlap starts a
-        // fresh group. Original uploads/commands cannot enter this invocation.
-        std::array<Rect,kSceneSideQuadLimit> regions;
-        const auto run_first = static_cast<std::uint32_t>(LV.runs.size());
-        for (unsigned at=first; at<end; ++at) {
-            auto &p = paints[at];
-            regions[at-first] = p.bounds;
-            const auto si = static_cast<std::uint32_t>(LV.setups.size()/kHwSetup);
-            LV.setups.resize(LV.setups.size()+kHwSetup,0);
-            auto *w = LV.setups.data()+std::size_t(si)*kHwSetup;
-            std::copy(p.quad->setup.begin(),p.quad->setup.end(),w);
-            w[22] = 0; // the only palette source is the ordered CT32 VRAM view
-            w[41] = 128u;
-            w[44] = p.quad->cbp;
-            w[47] = p.quad->strip[0].z;
-            if(p.quad->atlas_u[0]) {
-                // The adapter authenticated the source rectangle and both
-                // triangles. Do not change the canonical state or CLUT.
-                w[7]=p.quad->atlas_u[0];w[18]=p.quad->atlas_u[1];
-            }
-            p.run.first_vertex = static_cast<std::uint32_t>(LV.vertices.size());
-            for (const auto i : {0u,1u,2u,1u,2u,3u}) {
-                const auto &v = p.quad->strip[i];
-                corner(LV.vertices,scene_project_x(v.x),v.y,v.z,p.quad->rgba,float(v.u16),float(v.v16),1.f,float(p.quad->fog),si);
-                if (p.run.look.sloped_depth) LV.vertices.back().z = float(int(v.z) - int(w[47]));
-            }
-            LV.runs.push_back(std::move(p.run));
-        }
-        // Exact unions only: fewer copy commands, the same copied pixels.
-        const auto copies = scene_merge_regions(std::span(regions).first(end-first));
-        for (const auto &r : std::span(regions).first(copies)) {
-            auto &copy = push_op(LOp::Copy,&gen);
-            copy.rect[0]=r.x0; copy.rect[1]=r.y0;
-            copy.rect[2]=r.x1-r.x0+1; copy.rect[3]=r.y1-r.y0+1;
-        }
-        auto &draw = push_op(LOp::Draw,&gen);
-        draw.src = &gen;
-        draw.run_first = run_first;
-        draw.run_count = end-first;
-        first=end;
-    }
-    return count;
 }
 
 namespace live {
@@ -3016,14 +2935,75 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
 // Tests that reject every fragment, or mask both attachments, do not
 // require a native material. The canonical owner still processes registers,
 // texture residency, CLUT and command order as usual.
-static bool scene_no_attachment_write(const std::uint32_t *s) {
+struct SceneWrites {
+    bool color{},depth{};
+    bool any() const noexcept { return color||depth; }
+};
+static SceneWrites scene_attachment_writes(const std::uint32_t *s) noexcept {
     const auto flags=s[0], modes=s[7];
-    if (s[3] > 1) return false;
-    if ((flags & 128u) && s[3] == 1) return true; // CT24 DATE
-    if ((flags & 512u) && !(modes & (3u << 8))) return true; // ZTST NEVER
-    if ((flags & 64u) && !(modes & 7u) && !(modes & (3u << 4))) return true; // ATST NEVER + KEEP
-    const auto mask=s[3] ? 0xffffffu : ~0u;
-    return (flags & (512u | 32u)) != 512u && (s[4] & mask) == mask;
+    if (s[3] > 1) return {true,(flags&(512u|32u))==512u}; // unproved color format
+    if ((flags & 128u) && s[3] == 1) return {}; // CT24 DATE
+    if ((flags & 512u) && !(modes & (3u << 8))) return {}; // ZTST NEVER
+    bool color=true;
+    bool depth=(flags & (512u | 32u)) == 512u;
+    std::uint32_t mask=s[3] ? 0xffffffu : ~0u;
+    if ((flags & 64u) && !(modes & 7u)) { // ATST NEVER
+        switch ((modes >> 4) & 3u) {
+        case 0: return {}; // KEEP
+        case 1: depth=false; break; // FB_ONLY
+        case 2: color=false; break; // ZB_ONLY
+        case 3: depth=false; mask=0xffffffu; break; // RGB_ONLY, alpha preserved
+        }
+    }
+    return {color&&(s[4]&mask)!=mask,depth};
+}
+static bool scene_no_attachment_write(const std::uint32_t *s) noexcept {
+    return !scene_attachment_writes(s).any();
+}
+
+// Classify the actual source roster, not the broad physical address range
+// of a target that might be masked. Special typed owners use their separate
+// proof and are not elided by this ordinary-raster rule.
+static SceneWrites scene_batch_writes(const SceneBatch &b) noexcept {
+    SceneWrites result;
+    std::uint32_t last=~0u;
+    for (std::uint32_t i=0;i<b.prim_count && !(result.color&&result.depth);++i) {
+        const auto *r=b.prims+i*kPrimWords;
+        if (r[0]>=b.setup_count) return {true,true};
+        if (r[0]==last) continue;
+        last=r[0];
+        const auto access=scene_attachment_writes(b.setups+r[0]*kSetupWords);
+        result.color|=access.color;
+        result.depth|=access.depth;
+    }
+    return result;
+}
+
+static bool scene_batch_uses_depth(const SceneBatch &b) noexcept {
+    for (std::uint32_t i=0;i<b.prim_count;++i) {
+        const auto *r=b.prims+i*kPrimWords;
+        if (r[0]>=b.setup_count) return true;
+        const auto *s=b.setups+r[0]*kSetupWords;
+        if (!scene_no_attachment_write(s) && (s[0]&512u) &&
+            (!(s[0]&32u) || ((s[7]>>8)&3u)>1u)) return true;
+    }
+    return false;
+}
+
+static bool scene_full_depth_seed(const std::uint32_t *r,const std::uint32_t *s,
+                                  unsigned width,unsigned height) noexcept {
+    // Every native sample must be overwritten independent of prior Z,
+    // texture contents, alpha tests, destination alpha or color blending.
+    if (!width || !height || s[3]>1 || (r[1]&255u)!=1 ||
+        (s[6]!=0x31 && s[6]!=0x32 && s[6]!=0x3a) ||
+        (s[0]&(2u|4u|8u|32u|64u|128u|512u|1024u))!=512u ||
+        ((s[7]>>8)&3u)!=1u || (s[7]&(2u<<28)) ||
+        (s[10]&65535u) || (s[11]&65535u) ||
+        (s[10]>>16)<width-1 || (s[11]>>16)<height-1 || r[24]>s[23]) return false;
+    const auto x=std::bit_cast<float>(r[4]),y=std::bit_cast<float>(r[5]);
+    const auto w=std::bit_cast<float>(r[6]),h=std::bit_cast<float>(r[7]);
+    return std::isfinite(x)&&std::isfinite(y)&&std::isfinite(w)&&std::isfinite(h) &&
+        x<=0 && y<=0 && x+w>=width && y+h>=height;
 }
 
 void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
@@ -3032,24 +3012,34 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     PortraitIntake portraits{b.portraits, 0, b.portrait_ordinals_valid};
     PartyIntake party{b.party,b.party_ordinals_valid};
     if (!SC.width || !SC.height || !SC.logical_w || !SC.logical_h || !b.prim_count) return;
-    const bool same = SC.valid && b.fbp == SC.fbp && b.fbw == SC.fbw && b.fpsm == SC.fpsm;
-    // The standalone wide apron is an addition to an existing picture, not
-    // evidence of a GS writer or a clear that can open/revoke another target.
+    const bool ordinary = !b.fringe && b.portraits.empty() && b.party.empty() &&
+        b.title_layer == TitleLayer::none;
+    const auto effects=ordinary ? scene_batch_writes(b) : SceneWrites{true,b.zwrite};
+    if (!effects.any()) {
+        SC.feedback_apron = {}; // conservative boundary for optional neighbor pairing
+        return;
+    }
+    bool same = SC.valid && b.fbp == SC.fbp && b.fbw == SC.fbw && b.fpsm == SC.fpsm;
+    // The native-only primitive can resume an owned bank, but it never
+    // manufactures a missing attachment or seeds a new picture.
     const auto audit_wide = [&](WideRefusal stage, const char *reason) {
         if (b.wide_only && b.audit_wide)
             scene_audit_wide_refusal(stage,reason,b.frame,LV.at,{b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm});
     };
-    if (b.wide_only && (!SC.widescreen || !same || !SC.gen)) {
-        audit_wide(WideRefusal::owner,!SC.widescreen ? "not widescreen" : !SC.valid || !SC.gen ? "target not open" : "color target mismatch");
-        return;
-    }
-    const auto refuse = [&](const char *reason) {
-        audit_wide(WideRefusal::scene,reason);
-        scene_refuse(reason);
-    };
     Rect view, bounds;
     view.add(0, 0, SC.logical_w - 1, SC.logical_h - 1);
     bounds.add(b.minx, b.miny, b.maxx, b.maxy);
+    const auto refuse = [&](const char *reason) {
+        audit_wide(WideRefusal::scene,reason);
+        // Missing Z cannot change already completed RGB. Never publish a
+        // new depth proof after this refusal; the next reader must reseed.
+        if (same && SC.valid && !effects.color &&
+            !(scene_pages(b.zbp,b.fbw,b.zpsm,view)&SC.color_pages).any()) {
+            SC.depth=false;
+            SC.feedback_apron={};
+            if (LV.fringe_lifetime!=UINT64_MAX) ++LV.fringe_lifetime;
+        } else scene_refuse(reason);
+    };
     const auto setup = [&](const std::uint32_t *r) { return b.setups + r[0] * kSetupWords; };
     const auto physical_scissor = [&](const std::uint32_t *s,std::uint32_t (&sc)[4]) {
         const auto axis = [&](std::uint32_t a, std::uint32_t n, std::uint32_t target, std::uint32_t *xy, std::uint32_t *wh) {
@@ -3066,14 +3056,6 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         }
         axis(s[11], SC.logical_h, SC.height, sc + 1, sc + 3);
     };
-    Look fringe_look;
-    const auto *fringe = b.fringe;
-    const bool fringe_position_ok = fringe && !mipmapped && hd_table == ~0u && !b.frozen_snapshot &&
-        fringe->neighbour < b.prim_count && fringe->candidate.position.lifetime &&
-        fringe->candidate.position.target == std::array{b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm} &&
-        fringe->candidate.position == scene_fringe_position(fringe->candidate.current,setup(b.prims));
-    const bool fringe_waiting = fringe_position_ok && fringe->candidate.position.awaiting_clear;
-    bool fringe_ready = fringe_position_ok && !fringe_waiting && preflight_fringe(b,bounds,fringe_look);
     const bool visible = b.fbw * 64u == SC.logical_w && b.fpsm <= 1 && inter(bounds, view);
     const bool apron_batch = SC.widescreen && LV.ctx.scale == 1 && visible &&
         !mipmapped && !b.surface_strips && !b.fringe && b.portraits.empty() &&
@@ -3088,14 +3070,6 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         const auto h = arena.subspan(hd_table + r[0]*hd_words, hd_words);
         return h[7] == 0x204u && scene_replacement_payload(h, hd_table);
     };
-    const bool ordinary = !b.fringe && b.portraits.empty() && b.party.empty() &&
-        b.title_layer == TitleLayer::none;
-    if (ordinary && (!table_fits || mipmapped)) {
-        bool has_writer=false;
-        for (std::uint32_t i=0; i<b.prim_count && !has_writer; ++i)
-            has_writer=!scene_no_attachment_write(setup(b.prims+i*kPrimWords));
-        if (!has_writer) return;
-    }
     const auto full_clear = [&](const std::uint32_t *r, const std::uint32_t *s, const Look &l) {
         return (r[1] & 3u) == 1 && (!(s[0] & (2u | 4u | 8u | 64u)) || title_direct(r,s)) && l.ztest == 0 &&
                !(s[7] & (2u << 28)) && l.mask == (b.fpsm ? 7u : 15u) && !(s[10] & 65535u) && !(s[11] & 65535u) &&
@@ -3104,7 +3078,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     };
     bool opened = false, switched_bank = false;
     std::uint32_t first = 0;
-    if (visible && table_fits && !same) {
+    if (!same && (b.wide_only || !visible || !table_fits || mipmapped)) first=b.prim_count;
+    if (visible && table_fits && !mipmapped && !same && !b.wide_only) {
         for (; first < b.prim_count; ++first) {
             const auto *r = b.prims + first * kPrimWords;
             const auto *s = setup(r);
@@ -3112,10 +3087,64 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             if (l.ok && !l.skip && full_clear(r, s, l)) break;
         }
     }
+    const auto retained_banks=retained_scenes();
+    const bool depth_seed=ordinary && !b.wide_only && visible && table_fits && !mipmapped &&
+        b.prims[0]<b.setup_count && scene_full_depth_seed(b.prims,setup(b.prims),SC.logical_w,SC.logical_h);
+    // Prefer a complete new seed when one is present. Otherwise continue
+    // the exact bank that already owns the source, including wide-only work.
+    if (!same && visible && table_fits && !mipmapped && first==b.prim_count) {
+        const SceneColorTarget color{b.fbp,b.fbw,b.fpsm};
+        bool needs_depth=scene_batch_uses_depth(b);
+        if (needs_depth && depth_seed) {
+            const auto *bank=scene_retained_target(color,b.zbp,b.zpsm,false);
+            if (bank && same_depth_layout(*bank,b.fbw,b.zbp,b.zpsm)) needs_depth=false;
+        }
+        if (scene_resume_retained(color,b.zbp,b.zpsm,needs_depth)) {
+            same=true; first=0;
+        }
+    }
+    // A real wide-only writer which cannot resume its exact destination
+    // must not leave that destination eligible as a complete picture.
+    if (b.wide_only && SC.widescreen && visible && !same) {
+        for (auto *bank:retained_banks)
+            if (bank->owned() && SceneColorTarget{bank->fbp,bank->fbw,bank->fpsm}==SceneColorTarget{b.fbp,b.fbw,b.fpsm}) {
+                if (effects.color) {
+                    scene_portrait_forget_retained(*bank);
+                    bank->invalidate();
+                } else bank->depth=false;
+            }
+        if (effects.depth) invalidate_retained_depth(scene_pages(b.zbp,b.fbw,b.zpsm,view));
+    }
+    if (b.wide_only && (!SC.widescreen || !same || !SC.gen)) {
+        audit_wide(WideRefusal::owner,!SC.widescreen ? "not widescreen" : !SC.valid || !SC.gen ? "target not open" : "color target mismatch");
+        return;
+    }
+    Look fringe_look;
+    const auto *fringe = b.fringe;
+    const bool fringe_position_ok = fringe && !mipmapped && hd_table == ~0u && !b.frozen_snapshot &&
+        fringe->neighbour < b.prim_count && fringe->candidate.position.lifetime &&
+        fringe->candidate.position.target == std::array{b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm} &&
+        fringe->candidate.position == scene_fringe_position(fringe->candidate.current,setup(b.prims));
+    const bool fringe_waiting = fringe_position_ok && fringe->candidate.position.awaiting_clear;
+    bool fringe_ready = fringe_position_ok && !fringe_waiting && preflight_fringe(b,bounds,fringe_look);
+
+    std::shared_ptr<SceneDepth> opening_depth;
+    if (!same && visible && table_fits && !mipmapped && first<b.prim_count && SC.widescreen) {
+        const auto *s=setup(b.prims+first*kPrimWords);
+        if ((s[0]&(512u|32u))==512u) {
+            if (SC.valid && SC.depth && SC.gen && same_depth_layout(SC,b.fbw,b.zbp,b.zpsm))
+                opening_depth=SC.gen->depth_owner;
+            else for (const auto *bank:retained_banks)
+                if (bank->owned() && bank->depth && bank->gen && same_depth_layout(*bank,b.fbw,b.zbp,b.zpsm)) {
+                    opening_depth=bank->gen->depth_owner; break;
+                }
+        }
+    }
+    Pg writes;
     if (!b.wide_only && ((SC.valid && !same) || SD.owned() || SD2.owned())) {
-        Pg writes = scene_pages(b.fbp,b.fbw,b.fpsm,bounds);
-        if (b.zwrite) writes |= scene_pages(b.zbp,b.fbw,b.zpsm,bounds);
-        for (auto *scene : retained_scenes())
+        if (effects.color) writes=scene_pages(b.fbp,b.fbw,b.fpsm,bounds);
+        if (effects.depth) writes |= scene_pages(b.zbp,b.fbw,b.zpsm,bounds);
+        for (auto *scene : retained_banks)
             if (scene->owned() && (writes & scene->color_pages).any()) scene->invalidate();
         if (SC.valid && !same) {
             // Two complete draw sequences can precede one scanout. When a
@@ -3137,11 +3166,21 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                 scene_portrait_discard(PortraitDiscard::Current);
                 SC.valid = false;
                 switched_bank = true;
-            } else if ((writes & (SC.color_pages | SC.depth_pages)).any()) {
+            } else if ((writes & SC.color_pages).any()) {
                 scene_refuse("aliased draw target");
+            } else if ((writes & SC.depth_pages).any()) {
+                // A disjoint canonical writer changed only working Z.
+                // Keep the color generation, but spend the old depth proof.
+                SC.depth=false;
+                if (LV.fringe_lifetime!=UINT64_MAX) ++LV.fringe_lifetime;
             }
         }
     }
+    // A bank just retained by the switch also observes these physical
+    // writes. Invalidate depth before admission; only a committed native
+    // writer on the same lease can publish it again.
+    if (b.wide_only && effects.depth) writes|=scene_pages(b.zbp,b.fbw,b.zpsm,view);
+    invalidate_retained_depth(writes);
     if (!visible) return;
     // An empty *native* scissor is not a proof against canonical aliases.
     // Keep cross-bank writer invalidation above this existing same-bank check.
@@ -3156,9 +3195,12 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         }
         if (!any_samples) { SC.feedback_apron = {}; return; }
     }
+    // A foreign target which did not open or resume its own native bank
+    // has already been checked for actual physical aliases above. Do not
+    // refuse the unrelated working RGB because its material is unsupported.
+    if (!same && first==b.prim_count) return;
     if (!table_fits) { refuse("replacement table bounds"); return; }
     if (!same) {
-        if (first == b.prim_count) return;
         const auto *s = setup(b.prims + first * kPrimWords);
         SC.fbp = b.fbp; SC.fbw = b.fbw; SC.fpsm = b.fpsm;
         SC.zbp = b.zbp; SC.zpsm = b.zpsm;
@@ -3176,9 +3218,40 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         SC.valid = opened = true;
     }
     if (mipmapped) { refuse("mipmaps"); return; }
+    // A real complete Z overwrite can re-establish the existing physical
+    // plane while preserving RGB. Never pretend a partial Z write is a seed.
+    if (same && !SC.depth && depth_seed && SC.gen && SC.gen->depth_owner &&
+        same_depth_layout(SC,b.fbw,b.zbp,b.zpsm)) {
+        const auto zpages=scene_pages(b.zbp,b.fbw,b.zpsm,view);
+        if (!(zpages&SC.color_pages).any()) {
+            SC.depth_pages=zpages;
+            SC.depth=true;
+        }
+    }
     if ((SC.color_pages & SC.depth_pages).any()) { refuse("color/depth alias"); return; }
-    if (!SC.gen) SC.gen = make_gen(SC.width, SC.height, SC.logical_w, SC.logical_h);
-    if (!writable_scene(SC.gen.get(),opened)) { refuse("sealed color allocation"); return; }
+    if (opened && SC.widescreen) {
+        // Use the authoritative same-layout Z texture when opening another
+        // color bank with a complete depth clear. A Gen already on the tape
+        // cannot be rebound: detach it instead of changing its depth view.
+        const bool shared_elsewhere=SC.gen && std::any_of(retained_banks.begin(),retained_banks.end(),
+            [&](const auto *bank) {
+                return bank->owned() && bank->gen && bank->gen->depth_owner==SC.gen->depth_owner;
+            });
+        if (SC.gen && ((opening_depth && SC.gen->depth_owner!=opening_depth) ||
+                       (!opening_depth && shared_elsewhere))) {
+            LV.retired.push_back(std::move(SC.gen));
+        }
+    }
+    if (!SC.gen) {
+        SC.gen=make_gen(SC.width,SC.height,SC.logical_w,SC.logical_h,!opening_depth,bool(opening_depth));
+        if (SC.gen && opening_depth) {
+            SC.gen->depth_owner=std::move(opening_depth);
+            SC.gen->depth=SC.gen->depth_owner->texture;
+            SC.gen->depth_view=SC.gen->depth_owner->view;
+        }
+    }
+    if (!SC.gen || !SC.gen->color_view || !SC.gen->depth_view ||
+        !writable_scene(SC.gen.get(),opened)) { refuse("sealed color allocation"); return; }
     auto material_writes = SC.color_pages | SC.depth_pages | scene_pages(b.fbp,b.fbw,b.fpsm,bounds);
     if (b.zwrite) material_writes |= scene_pages(b.zbp,b.fbw,b.zpsm,bounds);
 
@@ -3239,8 +3312,10 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         if (!sc[2] || !sc[3]) { SC.feedback_apron = {}; continue; }
         SC.culprit[0] = r[1]; SC.culprit[1] = s[0]; SC.culprit[2] = s[7];
         SC.culprit[3] = s[12]; SC.culprit[4] = s[14]; SC.culprit[5] = b.prim_count;
+        // A proven non-writer needs no texture, depth attachment, pipeline or
+        // replacement table even when its effective material is supported.
+        if (ordinary && scene_no_attachment_write(s)) { SC.feedback_apron = {}; continue; }
         Look l = classify(s, decodable_of(s));
-        if (!l.ok && ordinary && scene_no_attachment_write(s)) { SC.feedback_apron = {}; continue; }
         if (!l.ok) return fail(l.why);
         if (l.skip) { SC.feedback_apron = {}; continue; }
         std::span<const std::uint32_t> rgba8;
@@ -3514,12 +3589,14 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             SC.triangles = SC.sprites = SC.canvases = SC.rgba8_draws = SC.ct16_effects = 0;
             rgba8_draws = ct16_effects = 0;
             SC.sprites += title_direct(r,s);
-        } else {
+        } else if (!ordinary || scene_attachment_writes(s).color) {
             SC.triangles += triangle;
             SC.sprites += !triangle;
         }
-        rgba8_draws += l.scene_rgba8;
-        ct16_effects += disjoint_effect && s[14] == 2u;
+        if (!ordinary || scene_attachment_writes(s).color) {
+            rgba8_draws += l.scene_rgba8;
+            ct16_effects += disjoint_effect && s[14] == 2u;
+        }
         if (dx && LV.vertices.size() - vertex_begin == shifted.x.size()) {
             // Require an interior sample in both variants. Moving into or
             // out of total culling is not a reversible edit of this roster.
@@ -3604,6 +3681,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         SC.ct16_effects += ct16_effects;
         emit(false);
     }
+    // A successful recording, not an empty or refused submission, can
+    // restore depth authority revoked by the corresponding packed writes.
+    if (LV.runs.size()!=r0) publish_shared_depth();
     portraits.accepted = true;
     party.accepted = true;
     // Only committed title material passes can qualify a classic sprite
@@ -3853,6 +3933,18 @@ SceneAttachment scene_attachment_for_buffers(SceneColorTarget target, std::uint3
     using namespace live;
     if (zbp!=SC.zbp || zpsm!=SC.zpsm) return {};
     return scene_attachment_for_color(target);
+}
+
+bool scene_has_attachment_for_buffers(SceneColorTarget target,std::uint32_t zbp,std::uint32_t zpsm) {
+    using namespace live;
+    if (SC.valid && SC.depth && SC.gen && target==SceneColorTarget{SC.fbp,SC.fbw,SC.fpsm} &&
+        same_depth_layout(SC,target.bw,zbp,zpsm)) return true;
+    return scene_retained_target(target,zbp,zpsm,true)!=nullptr;
+}
+SceneAttachment scene_resume_attachment_for_buffers(SceneColorTarget target,std::uint32_t zbp,std::uint32_t zpsm) {
+    if (auto current=scene_attachment_for_buffers(target,zbp,zpsm);current.generation) return current;
+    if (!scene_resume_retained(target,zbp,zpsm,true)) return {};
+    return scene_attachment_for_buffers(target,zbp,zpsm);
 }
 
 bool scene_color_write_isolated(SceneColorTarget target, std::uint64_t lo, std::uint64_t hi) {
