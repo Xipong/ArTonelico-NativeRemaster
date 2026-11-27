@@ -30,7 +30,12 @@ def integration_source() -> str:
     def between(source, start, end):
         return start + source.split(start, 1)[1].split(end, 1)[0]
 
-    init = between(gs, 'static void init_for_window(', 'void render_reset() {')
+    from run_isolated_replay_linux import scope
+
+    # Include the two startup entries, not unrelated Qmap readiness helpers
+    # between init and render_reset in the full GS translation unit.
+    init = '\n'.join(scope(gs, signature) for signature in
+                     ('static void init_for_window(', '\nvoid init() {'))
     attach = between(gs, 'bool attach_window(int kind,', 'void resize_window(')
     host_attach = between(host, 'bool attach_gpu() {', 'std::uint8_t axis(')
     prefix = host.split('int run_window(const std::function<int()> &emulate) {', 1)[1].split('    const bool threads =', 1)[0]
