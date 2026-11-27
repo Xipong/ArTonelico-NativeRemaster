@@ -773,7 +773,6 @@ void Patch::seal_sorted_models(const Cpu &c) noexcept {
 }
 
 Patch::SortedAdmission Patch::sorted_model_admission(const Cpu &c) const noexcept {
-    using at1_scene_visibility::Decision;
     const bool source_reject=c.r[15].d[0]!=0;
     const SortedAdmission stock{source_reject,0};
     if (!owns_sorted_models(c) || !sorted_models_.source_depths) return stock;
