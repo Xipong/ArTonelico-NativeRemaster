@@ -2439,8 +2439,7 @@ namespace live {
 void scene_import_transfer(const std::shared_ptr<const native_memory::Coverage> &coverage) {
     if(!coverage || coverage->empty()) return;
     push_op(LOp::SourceWrite,nullptr).memory_coverage=coverage;
-    Pg writes;
-    for(unsigned page=0;page<512;++page) if(coverage->page(page)) writes.set(page);
+    const Pg &writes=coverage->pages();
     const auto import=[&](Gen *original,const Pg &color,const Pg &depth) {
         const bool color_write=(writes&color).any(),depth_write=(writes&depth).any();
         if(!original || (!color_write && !depth_write)) return;
@@ -3746,7 +3745,8 @@ SceneAuthoredHistory::SealedSuffix take_scene_authored_suffix(std::uint64_t pict
 }
 #endif
 
-bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record
+bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, RecordSceneWork record,
+                  SceneDepthAccess depth
 #ifdef AT1_NATIVE_MODEL_SHADOW
                   , const ::at1::effect_author::Group *recipe
 #endif
@@ -3772,7 +3772,9 @@ bool scene_append(std::uint64_t generation, std::shared_ptr<const void> owned, R
 #endif
     try {
         LV.authored.push_back(std::move(entry));
-        push_op(LOp::Authored,SC.gen.get()).param=static_cast<std::uint32_t>(index);
+        auto &op=push_op(LOp::Authored,SC.gen.get());
+        op.param=static_cast<std::uint32_t>(index);
+        op.memory_layout.depth=depth==SceneDepthAccess::may_write;
     } catch (const std::bad_alloc &) {
         if (LV.authored.size()!=index) LV.authored.pop_back();
         return false;
@@ -3837,6 +3839,7 @@ bool scene_replace_rgb24_pair(SceneColorTarget target,std::span<const SceneRGB24
     }
     auto &last=*(end-1);
     last.kind=LOp::Authored;
+    last.memory_layout.depth=true; // opaque recording callback
     last.param=index;
     return true;
 } catch (const std::bad_alloc &) { return false; }
@@ -4229,9 +4232,7 @@ static std::vector<native_memory::NativePlane> native_texture_sources(const std:
     const auto reads=known ? std::optional<live::Pg>(*known) : native_texture_pages(s);
     if (!reads) return native_memory_bridge.sources();
     if (reads->none()) return {};
-    return native_memory_bridge.sources([&](const native_memory::Layout &l) {
-        return (*reads & native_attachment_pages(l)).any();
-    });
+    return native_memory_bridge.sources(&*reads);
 }
 
 WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, WGPUComputePassEncoder pass,
@@ -4275,7 +4276,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
     const auto trace_frame = tail_trace::source_frame;
     const bool trace_copies = tail_trace::includes(trace_frame);
     const auto trace_start = trace_copies ? tail_trace::Clock::now() : tail_trace::Clock::time_point{};
-    std::uint64_t copy_count[3]{}, copy_bytes[3]{};
+    std::uint64_t copy_count[5]{}, copy_bytes[5]{};
     std::uint64_t binding_creates=0, binding_hits=0, render_passes=0, batched_ops=0;
     std::uint64_t import_hits=0, import_misses=0;
     LastSceneBinding last_binding;
@@ -4299,6 +4300,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
         if (keep_authored_suffix && op.g && op.kind!=LOp::Authored && op.kind!=LOp::SceneSeal && op.kind!=LOp::Absorbed)
             op.g->authors.barrier(); // native/legacy writes not in our typed suffix
 #endif
+        bool authored_depth=op.memory_layout.depth;
         switch (op.kind) {
         case LOp::Absorbed: break;
         case LOp::SourceWrite:
@@ -4329,9 +4331,18 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             export_dirty_surfaces(enc);
             const auto &z=*op.g->depth_owner;
             make_shadow(*op.g);
-            if(op.memory_coverage) {
+            const auto &layout=op.memory_layout;
+            const auto rect=op.memory_coverage ? op.memory_coverage->import_rect(layout) :
+                native_memory::ImportRect{0,0,layout.width,layout.height};
+            if(op.memory_coverage && rect.width && rect.height) {
                 auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT,to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-                const WGPUExtent3D size{std::uint32_t(op.g->w),std::uint32_t(op.g->h),1};
+                from.origin=to.origin={rect.x,rect.y,0};
+                const WGPUExtent3D size{rect.width,rect.height,1};
+                if(trace_copies) {
+                    const unsigned planes=unsigned(layout.color)+unsigned(layout.depth);
+                    copy_count[3]+=planes;
+                    copy_bytes[3]+=std::uint64_t(rect.width)*rect.height*4*planes;
+                }
                 if(op.memory_layout.color) {
                     from.texture=op.g->color;to.texture=op.g->shadow;
                     wgpuCommandEncoderCopyTextureToTexture(enc,&from,&to,&size);
@@ -4342,20 +4353,13 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
                 }
             }
             native_memory_bridge.import_surface(enc,LV.ctx.queue,LV.ctx.vram,LV.ctx.tables,
-                op.memory_layout,op.g->color_view,z.integer_view,op.g->shadow_view,z.snapshot_view,op.memory_coverage.get());
+                op.memory_layout,op.g->color_view,z.integer_view,op.g->shadow_view,z.snapshot_view,op.memory_coverage.get(),rect);
             if(op.memory_layout.depth) native_memory_bridge.import_float_depth(enc,z.integer_view,op.g->depth_view);
             native_memory_bridge.record(op.memory_layout,op.g->color,op.g->color_view,z.integer,z.integer_view,false);
             break;
         }
         case LOp::Authored: {
             close();
-            charge(4);
-            // The authored engine's public depth contract is normalized
-            // 24-bit. Preserve the exact old plane for unchanged samples.
-            auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT,to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-            from.texture=op.g->depth_owner->integer;to.texture=op.g->depth_owner->snapshot;
-            const WGPUExtent3D exact_size{static_cast<std::uint32_t>(op.g->w),static_cast<std::uint32_t>(op.g->h),1};
-            wgpuCommandEncoderCopyTextureToTexture(enc,&from,&to,&exact_size);
             const auto &work=LV.authored[op.param];
             const auto record=work.record;
             std::array<const void *,kSceneAuthoredLimit> ordered;
@@ -4372,12 +4376,25 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
 #ifdef AT1_NATIVE_MODEL_SHADOW
                 if (keep_authored_suffix) op.g->authors.append(next_work.recipe,LV.author_submit,next_work.recipe_layout);
 #endif
+                authored_depth|=next.memory_layout.depth;
                 ordered[count++]=next_work.owned.get();
                 ++LV.cursor;
             }
+            // Only passes that can change the scene depth need the exact-Z
+            // round trip. Auxiliary targets have independent depth owners.
+            charge(authored_depth ? 4 : 2);
+            if(authored_depth) {
+                auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT,to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+                from.texture=op.g->depth_owner->integer;to.texture=op.g->depth_owner->snapshot;
+                const WGPUExtent3D size{std::uint32_t(op.g->w),std::uint32_t(op.g->h),1};
+                wgpuCommandEncoderCopyTextureToTexture(enc,&from,&to,&size);
+                if(trace_copies) {
+                    ++copy_count[4];copy_bytes[4]+=std::uint64_t(size.width)*size.height*4;
+                }
+            }
             record(enc,std::span(ordered).first(count));
-            native_memory_bridge.sync_authored_depth(enc,op.g->depth_view,op.g->depth_owner->snapshot_view,
-                op.g->depth_owner->integer_view,op.g->w,op.g->h);
+            if(authored_depth) native_memory_bridge.sync_authored_depth(enc,op.g->depth_view,
+                op.g->depth_owner->snapshot_view,op.g->depth_owner->integer_view,op.g->w,op.g->h);
             break;
         }
         case LOp::SourceCopy:
@@ -4690,7 +4707,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             auto layout=op.memory_layout;
             // Every published attachment began with an ordered source import;
             // publishing a complete plane preserves unmodified native cells.
-            if(op.kind==LOp::Authored) layout.color=layout.depth=true;
+            if(op.kind==LOp::Authored) {layout.color=true;layout.depth=authored_depth;}
             if(op.kind==LOp::SceneCanvas) {layout.color=true;layout.depth=false;}
             native_memory_bridge.record(layout,op.g->color,op.g->color_view,
                 op.g->depth_owner->integer,op.g->depth_owner->integer_view);
@@ -4715,8 +4732,9 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
     // and ends any pass still open at the end of the source command stream.
     if (trace_copies) {
         const auto end=tail_trace::Clock::now();
-        constexpr const char *names[]{"scene-source-copy","scene-destination-copy","scene-exact-z-copy"};
-        for (unsigned i=0;i<3;++i)
+        constexpr const char *names[]{"scene-source-copy","scene-destination-copy","scene-exact-z-copy",
+                                      "scene-masked-import-copy","scene-authored-z-copy"};
+        for (unsigned i=0;i<std::size(names);++i)
             if (copy_count[i]) tail_trace::event(names[i],trace_frame,copy_count[i],copy_bytes[i],trace_start,end);
         if (render_passes)
             tail_trace::event("scene-render-passes",trace_frame,render_passes,batched_ops,trace_start,end);

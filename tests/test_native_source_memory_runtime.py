@@ -78,7 +78,7 @@ def native_runtime(tmp_path_factory):
         objects = list(pool.map(compile_one, sources))
     binary = obj / 'source-memory-runtime'
     subprocess.run([cxx, *objects, '-Wl,--gc-sections', '-Wl,--wrap=wgpuCommandEncoderBeginComputePass',
-                    '-pthread', lib, '-Wl,-rpath,' + str(lib.parent), '-o', binary],
+                    '-Wl,--wrap=wgpuComputePassEncoderDispatchWorkgroups', '-Wl,--wrap=wgpuCommandEncoderCopyTextureToTexture', '-pthread', lib, '-Wl,-rpath,' + str(lib.parent), '-o', binary],
                    check=True, timeout=90)
     return binary
 
@@ -90,7 +90,7 @@ def native_runtime(tmp_path_factory):
                                  'wide-after-offscreen', 'classic-after-offscreen',
                                  'wide-textured-after-offscreen', 'classic-textured-after-offscreen',
                                  'fitted-16x10-after-offscreen', 'wide-qhd-after-offscreen', 'custom-after-offscreen',
-                                 'packed-texture-import', 'partial-alias-import', 'binding-reuse',
+                                 'packed-texture-import', 'partial-alias-import', 'sparse-import', 'authored-mixed-depth', 'binding-reuse',
                                  'render-pass-materials', 'render-pass-alias', 'exact-blend'))
 def test_public_source_memory(native_runtime, tmp_path, scale, case):
     runtime = tmp_path / 'runtime'

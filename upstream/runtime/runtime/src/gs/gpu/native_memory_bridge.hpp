@@ -4,7 +4,9 @@
 #include <webgpu/webgpu.h>
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <bitset>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -36,6 +38,10 @@ struct Layout {
     auto key() const noexcept { return std::array{fbp,fbw,fpsm,zbp,zpsm}; }
 };
 
+struct ImportRect {
+    std::uint32_t x{}, y{}, width{}, height{};
+};
+
 // Exact source bits changed by one ordered DMA/local-transfer batch. A page
 // directory keeps small edits small, while a whole-frame tile producer shares
 // one coverage buffer and one import per native target. Holes, CT24 alpha and
@@ -43,33 +49,68 @@ struct Layout {
 class Coverage {
     std::vector<std::uint32_t> words_=std::vector<std::uint32_t>(512,~0u);
     mutable WGPUBuffer buffer_{};
+    std::bitset<512> pages_;
+
+    std::uint32_t *page_words(unsigned page) {
+        if(words_[page]==~0u) {
+            const auto offset=static_cast<std::uint32_t>(words_.size());
+            words_.resize(words_.size()+2048,0);
+            words_[page]=offset;
+            pages_.set(page);
+        }
+        return words_.data()+words_[page];
+    }
 public:
     Coverage()=default;
     Coverage(const Coverage &)=delete;
     Coverage &operator=(const Coverage &)=delete;
     ~Coverage() {if(buffer_) wgpuBufferRelease(buffer_);}
     bool empty() const noexcept {return words_.size()==512;}
-    bool page(unsigned page) const noexcept {return page<512 && words_[page]!=~0u;}
-    bool intersects(const std::bitset<512> &pages) const {
-        for(unsigned page=0;page<512;++page) if(pages[page] && this->page(page)) return true;
-        return false;
-    }
+    const std::bitset<512> &pages() const noexcept {return pages_;}
+    bool page(unsigned page) const noexcept {return page<512 && pages_[page];}
     std::uint64_t bytes() const { return words_.size()*sizeof(std::uint32_t); }
     void merge(const Coverage &other,const std::bitset<512> &pages) {
         if(buffer_) {wgpuBufferRelease(buffer_);buffer_=nullptr;}
-        for(unsigned page=0;page<512;++page) if(pages[page] && other.page(page))
-            for(unsigned word=0;word<2048;++word) mark(page*2048u+word,other.words_[other.words_[page]+word]);
+        const auto shared=pages & other.pages_;
+        for(unsigned page=0;page<512;++page) if(shared[page]) {
+            const auto *src=other.words_.data()+other.words_[page];
+            auto *dst=page_words(page);
+            for(unsigned i=0;i<2048;++i) dst[i]|=src[i];
+        }
     }
     void mark(std::uint32_t word,std::uint32_t bits) {
-        if(!bits) return;
-        word&=0xfffffu;
-        const auto page=word/2048u;
-        if(words_[page]==~0u) {
-            const auto offset=std::uint32_t(words_.size());
-            words_.resize(words_.size()+2048,0);
-            words_[page]=offset;
-        }
-        words_[words_[page]+word%2048u]|=bits;
+        if(bits) page_words((word>>11)&511u)[word&2047u]|=bits;
+    }
+    // Bound the inverse mapping used by import_surface. An unaligned GS
+    // base can straddle two physical pages, including page 511 -> 0.
+    // The shader still resolves every lane and untouched hole exactly.
+    ImportRect import_rect(const Layout &l) const {
+        const ImportRect full{0,0,l.width,l.height};
+        const float xs=l.x_projection==0 ? 1.f : l.x_projection==1 ? .75f : std::bit_cast<float>(l.x_projection);
+        if(!l.valid() || !(xs>0 && xs<=1) || pages_.all()) return full;
+        unsigned left=l.logical_w,right=0,top=l.logical_h,bottom=0;
+        const auto include=[&](unsigned bp,unsigned psm) {
+            const unsigned ph=(psm&15u)==2 || (psm&15u)==10 ? 64u : 32u;
+            for(unsigned y=0;y<l.logical_h;y+=ph) {
+                const auto row=bp/32+(y/ph)*l.fbw;
+                for(unsigned x=0;x<l.logical_w;x+=64) {
+                    const auto p=(row+x/64)&511u;
+                    if(!pages_[p] && (!(bp&31u) || !pages_[(p+1)&511u])) continue;
+                    left=std::min(left,x);right=std::max(right,std::min(x+64,l.logical_w));
+                    top=std::min(top,y);bottom=std::max(bottom,std::min(y+ph,l.logical_h));
+                }
+            }
+        };
+        if(l.color) include(l.fbp,l.fpsm);
+        if(l.depth) include(l.zbp,l.zpsm);
+        if(left>=right || top>=bottom) return {};
+        const auto x_edge=[&](unsigned x) {return ((double(x)/l.logical_w-.5)*xs+.5)*l.width;};
+        const auto y_edge=[&](unsigned y) {return double(y)*l.height/l.logical_h;};
+        // Round outward by one extra sample for the shader's f32 transform.
+        const auto lo=[](double edge) {return static_cast<unsigned>(std::max(0.,std::floor(edge)-1));};
+        const auto hi=[](double edge,unsigned max) {return static_cast<unsigned>(std::min(double(max),std::ceil(edge)+1));};
+        const auto x=lo(x_edge(left)),y=lo(y_edge(top));
+        return {x,y,hi(x_edge(right),l.width)-x,hi(y_edge(bottom),l.height)-y};
     }
     void upload(const std::uint32_t *u,std::span<const std::uint32_t> tables) {
         if(!u || !u[5] || !u[7]) return;
@@ -91,30 +132,67 @@ public:
         default:break;
         }
         const auto pitch=std::max(1u,u[1]*64u/pw);
-        for(std::uint32_t i=0;i<u[7];++i) {
-            const auto p=u[6]+i;
-            const auto x=(u[3]+p%u[5])&2047u,y=(u[4]+p/u[5])&2047u;
-            const auto n=tables[table+(y%ph)*pw+x%pw];
-            const auto a=u[0]*256u+((x/pw)+(y/ph)*pitch)*8192u+(n>>unsigned(nibble));
-            const auto shift=high ? high : mask==65535u ? (a&2u)*8u :
-                mask==255u ? (a&3u)*8u : nibble ? (a&3u)*8u+(n&1u)*4u : 0u;
-            mark(a/4u,mask<<shift);
+        // Split at row and swizzle-page boundaries. All texels in a run
+        // share one base address and a contiguous run of table entries.
+        auto pos=u[6],remaining=u[7];
+        while(remaining) {
+            const auto col=pos%u[5],y=(u[4]+pos/u[5])&2047u;
+            auto x=(u[3]+col)&2047u;
+            // The GS swizzle permutes all lanes of a complete logical page
+            // into 8192 contiguous bytes. CT24 and high index formats still
+            // touch only their channel bits. Group adjacent physical pages.
+            if(!col && !(y%ph) && !(x%pw) && u[5]<=2048u-x && !(u[5]%pw) && remaining>=u[5]*ph) {
+                const auto byte=(u[0]*256u+(x/pw+(y/ph)*pitch)*8192u)&0x3fffffu;
+                const auto texels_per_strip=u[5]*ph; // texels in one page-high strip
+                const auto strips=u[5]/pw==pitch ? std::min(remaining/texels_per_strip,(2048u-y)/ph) : 1u;
+                const auto size=u[5]/pw*8192u*strips;
+                const auto first=std::min(size,0x400000u-byte);
+                if(size>=0x400000u) range(0,0x400000u,u[2]);
+                else {
+                    range(byte,byte+first,u[2]);
+                    if(first<size) range(0,size-first,u[2]);
+                }
+                pos+=texels_per_strip*strips;remaining-=texels_per_strip*strips;
+                continue;
+            }
+            const auto row_count=std::min(remaining,u[5]-col);
+            for(auto left=row_count;left;) {
+                const auto count=std::min(left,pw-x%pw);
+                const auto base=u[0]*256u+(x/pw+(y/ph)*pitch)*8192u;
+                const auto *indices=tables.data()+table+(y%ph)*pw+x%pw;
+                for(unsigned i=0;i<count;++i) {
+                    const auto n=indices[i],a=base+(n>>unsigned(nibble));
+                    const auto shift=high ? high : mask==65535u ? (a&2u)*8u :
+                        mask==255u ? (a&3u)*8u : nibble ? (a&3u)*8u+(n&1u)*4u : 0u;
+                    mark(a/4u,mask<<shift);
+                }
+                x=(x+count)&2047u;left-=count;
+            }
+            pos+=row_count;remaining-=row_count;
         }
     }
     void range(std::uint64_t first,std::uint64_t last,std::uint32_t psm) {
         last=std::min(last,std::uint64_t(4u<<20));
-        for(auto at=first;at<last;) {
-            const auto word=std::uint32_t(at/4u);
-            auto bits=~0u;
-            if(psm==1 || psm==49) bits=0xffffffu;
-            else if(psm==27) bits=0xff000000u;
-            else if(psm==36) bits=0x0f000000u;
-            else if(psm==44) bits=0xf0000000u;
-            const auto begin=unsigned(at%4u),end=unsigned(std::min(last,std::uint64_t(word+1u)*4u)-std::uint64_t(word)*4u);
-            const auto low=begin ? ~0u<<(begin*8u) : ~0u;
-            const auto high=end<4 ? (1u<<(end*8u))-1u : ~0u;
-            mark(word,bits&low&high);at=std::uint64_t(word+1u)*4u;
+        if(first>=last) return;
+        const std::uint32_t bits=psm==1 || psm==49 ? 0xffffffu : psm==27 ? 0xff000000u :
+            psm==36 ? 0x0f000000u : psm==44 ? 0xf0000000u : ~0u;
+        if(empty() && last-first>=8192u) {
+            const auto pages=(last-1)/8192u-first/8192u+1;
+            words_.reserve(words_.size()+pages*2048u);
         }
+        while(first<last && (first&3u)) {
+            mark(first/4,bits&(255u<<((first&3u)*8)));++first;
+        }
+        auto word=static_cast<std::uint32_t>(first/4);
+        const auto end=static_cast<std::uint32_t>(last/4);
+        while(word<end) {
+            const auto offset=word&2047u,count=std::min(end-word,2048u-offset);
+            auto *dst=page_words(word/2048)+offset;
+            if(bits==~0u) std::fill_n(dst,count,bits);
+            else for(unsigned i=0;i<count;++i) dst[i]|=bits;
+            word+=count;
+        }
+        if(first<last && (last&3u)) mark(end,bits&((1u<<((last&3u)*8))-1u));
     }
     WGPUBuffer buffer(WGPUDevice device,WGPUQueue queue) const {
         if(!buffer_) {
@@ -329,7 +407,9 @@ fn packed_color(rgba:vec4<u32>)->u32 {
     return rgba.x|(rgba.y<<8u)|(rgba.z<<16u)|(rgba.w<<24u);
 }
 @compute @workgroup_size(8,8)
-fn import_surface(@builtin(global_invocation_id) id:vec3<u32>) {
+fn import_surface(@builtin(global_invocation_id) local:vec3<u32>) {
+    let origin=select(vec2<u32>(0u),vec2<u32>(p(13u),p(14u)),p(15u)==2u);
+    let id=local+vec3<u32>(origin,0u);
     let size=vec2<u32>(p(7u),p(8u));if(any(id.xy>=size)) {return;}
     let logical=vec2<f32>(f32(p(5u)),f32(p(6u)));
     var source=(vec2<f32>(id.xy)+vec2<f32>(0.5))*logical/vec2<f32>(size);
@@ -353,21 +433,29 @@ fn import_surface(@builtin(global_invocation_id) id:vec3<u32>) {
             write_color=write_color && ca<p(14u) && ca+cb>p(13u);
             write_depth=write_depth && za<p(14u) && za+zb>p(13u);
         }
-        var value=load_source(color_address,sample);
-        let color_bits=coverage_bits(color_address);
-        let depth_bits=coverage_bits(depth_address);
-        write_color=write_color && color_bits!=0u;
-        write_depth=write_depth && depth_bits!=0u;
-        if(p(15u)==2u && write_color) {
-            let old=packed_color(vec4<u32>(round(textureLoad(before_color,vec2<i32>(id.xy),0)*255.0)));
-            value=(old&~color_bits)|(value&color_bits);
+        if(write_color) {
+            let bits=coverage_bits(color_address);
+            write_color=bits!=0u;
+            if(write_color) {
+                var value=load_source(color_address,sample);
+                if(p(15u)==2u && bits!=color_address.mask) {
+                    let old=packed_color(vec4<u32>(round(textureLoad(before_color,vec2<i32>(id.xy),0)*255.0)));
+                    value=(old&~bits)|(value&bits);
+                }
+                rgba=(vec4<u32>(value)>>vec4<u32>(0u,8u,16u,24u))&vec4<u32>(255u);
+                if((p(2u)&15u)==2u || (p(2u)&15u)==10u) {rgba=vec4<u32>((value&31u)<<3u,((value>>5u)&31u)<<3u,((value>>10u)&31u)<<3u,(value>>15u)<<7u);}
+            }
         }
-        rgba=(vec4<u32>(value)>>vec4<u32>(0u,8u,16u,24u))&vec4<u32>(255u);
-        if((p(2u)&15u)==2u || (p(2u)&15u)==10u) {rgba=vec4<u32>((value&31u)<<3u,((value>>5u)&31u)<<3u,((value>>10u)&31u)<<3u,(value>>15u)<<7u);}
-        z=load_source(depth_address,sample);
-        if(p(15u)==2u && write_depth) {
-            let old=textureLoad(before_depth,vec2<i32>(id.xy),0).x;
-            z=(old&~depth_bits)|(z&depth_bits);
+        if(write_depth) {
+            let bits=coverage_bits(depth_address);
+            write_depth=bits!=0u;
+            if(write_depth) {
+                z=load_source(depth_address,sample);
+                if(p(15u)==2u && bits!=0xffffffffu) {
+                    let old=textureLoad(before_depth,vec2<i32>(id.xy),0).x;
+                    z=(old&~bits)|(z&bits);
+                }
+            }
         }
     } else if(p(15u)!=0u) {
         return;
@@ -456,23 +544,23 @@ fn import_surface(@builtin(global_invocation_id) id:vec3<u32>) {
     }
     void source_write(const Coverage &coverage) {
         for(auto &[key,s]:surfaces_) {
-            if(s.layout.color && coverage.intersects(s.color_pages)) {
+            if(s.layout.color && (coverage.pages() & s.color_pages).any()) {
                 if(!s.color_excluded)s.color_excluded=std::make_shared<Coverage>();
                 s.color_excluded->merge(coverage,s.color_pages);s.color_revision=++serial_;
             }
-            if(s.layout.depth && coverage.intersects(s.depth_pages)) {
+            if(s.layout.depth && (coverage.pages() & s.depth_pages).any()) {
                 if(!s.depth_excluded)s.depth_excluded=std::make_shared<Coverage>();
                 s.depth_excluded->merge(coverage,s.depth_pages);s.depth_revision=++serial_;
             }
         }
     }
-    std::vector<NativePlane> sources(const std::function<bool(const Layout &)> &select={}) const {
+    std::vector<NativePlane> sources(const std::bitset<512> *reads=nullptr) const {
         std::vector<NativePlane> result;
         for(const auto &[key,s]:surfaces_) {
             for(unsigned depth=0;depth<2;++depth) {
                 if(!(depth?s.layout.depth:s.layout.color)) continue;
                 auto layout=s.layout;layout.color=!depth;layout.depth=depth;
-                if(select && !select(layout))continue;
+                if(reads && (*reads & (depth?s.depth_pages:s.color_pages)).none()) continue;
                 result.push_back({layout,s.color_view,s.depth_view,bool(depth),
                     depth?s.depth_revision:s.color_revision,depth?s.depth_excluded:s.color_excluded,
                     depth?s.depth_order:s.color_order});
@@ -502,9 +590,17 @@ fn import_surface(@builtin(global_invocation_id) id:vec3<u32>) {
         if(ordered.empty())return false;
         const auto pass=wgpuCommandEncoderBeginComputePass(encoder,nullptr);
         wgpuComputePassEncoderSetPipeline(pass,pipeline_);
-        for(auto &item:ordered) {
+        for(std::size_t i=0;i<ordered.size();++i) {
+            const auto &item=ordered[i];
             auto &s=*item.surface;
-            const auto &l=item.layout;
+            auto l=item.layout;
+            // Consecutive planes of the same surface use one source grid.
+            // A shared page needs two ordered dispatches even if the texture
+            // views differ: two invocations could address the same GS word.
+            if(i+1<ordered.size() && ordered[i+1].surface==&s && (s.color_pages & s.depth_pages).none()) {
+                l.color=l.depth=true;
+                ++i;
+            }
             const std::array<std::uint32_t,16> values{l.fbp,l.fbw,l.fpsm,l.zbp,l.zpsm,
                 l.logical_w,l.logical_h,l.width,l.height,l.scale,l.x_projection,unsigned(l.color),unsigned(l.depth)};
             WGPUBindGroupEntry e[5];
@@ -516,17 +612,18 @@ fn import_surface(@builtin(global_invocation_id) id:vec3<u32>) {
             wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
             wgpuComputePassEncoderDispatchWorkgroups(pass,(l.logical_w*l.scale+7)/8,(l.logical_h*l.scale+7)/8,1);
             wgpuBindGroupRelease(group);
-            set_dirty(l.depth ? s.depth_dirty : s.color_dirty,false);
+            if(l.color) set_dirty(s.color_dirty,false);
+            if(l.depth) set_dirty(s.depth_dirty,false);
         }
         wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);
         return true;
     }
     void import_surface(WGPUCommandEncoder encoder,WGPUQueue queue,WGPUBuffer memory,WGPUBuffer tables,
                         const Layout &l,WGPUTextureView color,WGPUTextureView depth,
-                        WGPUTextureView before_color,WGPUTextureView before_depth,const Coverage *coverage=nullptr) {
-        if(!l.valid() || !import_pipeline_ || !color || !depth) return;
+                        WGPUTextureView before_color,WGPUTextureView before_depth,const Coverage *coverage,ImportRect rect) {
+        if(!l.valid() || !import_pipeline_ || !color || !depth || !rect.width || !rect.height) return;
         const std::array<std::uint32_t,16> values{l.fbp,l.fbw,l.fpsm,l.zbp,l.zpsm,l.logical_w,l.logical_h,
-            l.width,l.height,l.scale,l.x_projection,unsigned(l.color),unsigned(l.depth),l.first_byte,l.last_byte,
+            l.width,l.height,l.scale,l.x_projection,unsigned(l.color),unsigned(l.depth),coverage?rect.x:l.first_byte,coverage?rect.y:l.last_byte,
             coverage?2u:unsigned(l.partial)};
         WGPUBindGroupEntry e[8];
         for(unsigned i=0;i<8;++i){e[i]=WGPU_BIND_GROUP_ENTRY_INIT;e[i].binding=i;e[i].size=WGPU_WHOLE_SIZE;}
@@ -536,7 +633,7 @@ fn import_surface(@builtin(global_invocation_id) id:vec3<u32>) {
         const auto group=wgpuDeviceCreateBindGroup(device_,&gd);
         const auto pass=wgpuCommandEncoderBeginComputePass(encoder,nullptr);
         wgpuComputePassEncoderSetPipeline(pass,import_pipeline_);wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
-        wgpuComputePassEncoderDispatchWorkgroups(pass,(l.width+7)/8,(l.height+7)/8,1);
+        wgpuComputePassEncoderDispatchWorkgroups(pass,(rect.width+7)/8,(rect.height+7)/8,1);
         wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);
         wgpuBindGroupRelease(group);
     }

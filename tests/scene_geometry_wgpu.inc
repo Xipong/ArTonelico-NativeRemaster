@@ -12,7 +12,7 @@ std::uint64_t fixture_generation{};
 }
 // Supply the tiny fixture's already ordered encoder in place of the game
 // command queue. Preparation and recording use the production scene appender.
-bool scene_append(std::uint64_t generation,std::shared_ptr<const void> owned,RecordSceneWork record) {
+bool scene_append(std::uint64_t generation,std::shared_ptr<const void> owned,RecordSceneWork record,SceneDepthAccess) {
     if (!fixture_encoder || generation!=fixture_generation || !owned || !record) return false;
     const auto *work=owned.get();
     record(fixture_encoder,std::span(&work,1));

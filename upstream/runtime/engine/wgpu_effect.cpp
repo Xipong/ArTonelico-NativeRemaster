@@ -182,9 +182,12 @@ std::unique_ptr<EffectRenderer::Recording> EffectRenderer::prepare(const Group &
     out->vertices_=s.geometry.upload(plan->vertices,limits.maxBufferSize,out->vertex_offset_);
     if (!out->vertices_) return {};
     for (const auto &batch:out->batches_) {
+        const bool scene_depth=batch.target.depth==scene.depth;
+        if(scene_depth && batch.target.load==WGPULoadOp_Clear) out->writes_scene_depth_=true;
         wgpuTextureViewAddRef(batch.target.color);
         wgpuTextureViewAddRef(batch.target.depth);
         for (const auto &d:batch.draws) {
+            if(scene_depth && d.policy.writes_depth(d.paint)) out->writes_scene_depth_=true;
             wgpuBindGroupAddRef(d.material);
             if (d.backdrop) wgpuBindGroupAddRef(d.backdrop);
         }

@@ -2729,7 +2729,7 @@ struct OrderedRgb24 {
                     std::abort();
                 }
             }
-        });
+        },hw::SceneDepthAccess::read_only);
     } catch (const std::bad_alloc &) { return false; }
 
     bool append(std::unique_ptr<Rgb24Compositor::Recording> work) {

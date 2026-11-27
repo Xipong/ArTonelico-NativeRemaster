@@ -12,7 +12,7 @@
 
 namespace ps2::gs { void fixture_build_tables(); }
 
-namespace { unsigned compute_passes; } // headless fixture submits synchronously
+namespace { unsigned compute_passes, dispatches, exact_depth_copies; } // headless fixture submits synchronously
 
 extern "C" WGPUComputePassEncoder __real_wgpuCommandEncoderBeginComputePass(
     WGPUCommandEncoder, const WGPUComputePassDescriptor *);
@@ -20,6 +20,19 @@ extern "C" WGPUComputePassEncoder __wrap_wgpuCommandEncoderBeginComputePass(
     WGPUCommandEncoder encoder, const WGPUComputePassDescriptor *desc) {
     ++compute_passes;
     return __real_wgpuCommandEncoderBeginComputePass(encoder, desc);
+}
+
+extern "C" void __real_wgpuComputePassEncoderDispatchWorkgroups(WGPUComputePassEncoder,unsigned,unsigned,unsigned);
+extern "C" void __wrap_wgpuComputePassEncoderDispatchWorkgroups(WGPUComputePassEncoder pass,unsigned x,unsigned y,unsigned z) {
+    ++dispatches;
+    __real_wgpuComputePassEncoderDispatchWorkgroups(pass,x,y,z);
+}
+extern "C" void __real_wgpuCommandEncoderCopyTextureToTexture(
+    WGPUCommandEncoder,const WGPUTexelCopyTextureInfo *,const WGPUTexelCopyTextureInfo *,const WGPUExtent3D *);
+extern "C" void __wrap_wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder enc,
+    const WGPUTexelCopyTextureInfo *src,const WGPUTexelCopyTextureInfo *dst,const WGPUExtent3D *size) {
+    if(wgpuTextureGetFormat(src->texture)==WGPUTextureFormat_R32Uint) ++exact_depth_copies;
+    __real_wgpuCommandEncoderCopyTextureToTexture(enc,src,dst,size);
 }
 
 namespace ps2::gs::gpu {
@@ -126,6 +139,19 @@ void fixture_bridge_plane_order(bool custom_chart=false) {
         check(g_vram,(zbp*256u+tables[2048])*g_scale*g_scale+i*4u,exact_z,"packed Z32 lost exact bits");
     }
 
+    for(bool alias:{false,true}) {
+        bridge.forget_sources();
+        l.fpsm=PSMCT32;l.color=l.depth=true;l.zbp=alias ? l.fbp : zbp;
+        bridge.record(l,b.first,b.second,z.first,z.second);
+        const auto pair=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        const auto begin=dispatches;
+        if(!bridge.export_dirty(pair,g_queue,g_vram,g_tables) || bridge.has_dirty_planes() ||
+           dispatches-begin!=(alias ? 2u : 1u)) throw std::runtime_error("incorrect color/Z export dispatches");
+        const auto cmd=wgpuCommandEncoderFinish(pair,nullptr);
+        wgpuQueueSubmit(g_queue,1,&cmd);wgpuCommandBufferRelease(cmd);wgpuCommandEncoderRelease(pair);
+        check(g_vram,bp*256u*g_scale*g_scale,new_rgba,"paired export lost color");
+        check(g_vram,(l.zbp*256u+tables[2048])*g_scale*g_scale,exact_z,"paired export lost depth");
+    }
     // Reuse these views across enough independent dispatches to roll the
     // aligned parameter page before any of this work is submitted.
     const auto rollover=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
@@ -193,7 +219,7 @@ void fixture_partial_alias_import() {
     bridge.source_write(coverage);
     enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
     l.fpsm=PSMCT24;l.partial=true;
-    bridge.import_surface(enc,g_queue,g_vram,g_tables,l,refreshed.second,z.second,a.second,before_z.second,&coverage);
+    bridge.import_surface(enc,g_queue,g_vram,g_tables,l,refreshed.second,z.second,a.second,before_z.second,&coverage,coverage.import_rect(l));
     bridge.record(l,refreshed.first,refreshed.second,z.first,z.second,false);
     std::vector<std::uint32_t> tables;
     swizzle_tables(tables);
@@ -214,6 +240,61 @@ void fixture_partial_alias_import() {
             throw std::runtime_error("partial import republished stale alias bits");
         }
     }
+}
+
+// Compare every physical color/Z sample with a full-grid import. The page
+// wraps past the end of VRAM and starts inside an unaligned CT32/Z24 chart.
+void fixture_sparse_import() {
+    using namespace hw::native_memory;
+    constexpr unsigned w=512,h=271,pixels=w*h;
+    Layout layout{490*32+7,10,PSMCT32,490*32+7,PSMZ24,640,448,w,h,g_scale,
+                  hw::scene_x_projection(.625f),true,true};
+    Coverage coverage;
+    const unsigned page=(490+4+7*10)&511u;
+    coverage.range(page*8192u,(page+1)*8192u,36); // low nibble of the high byte
+    coverage.range(page*8192u+16,page*8192u+48,1); // distinct RGB lanes
+    const auto region=coverage.import_rect(layout);
+    if(!region.x || !region.y || !region.width || !region.height ||
+       region.width*region.height>=pixels/8) throw std::runtime_error("sparse import not bounded");
+
+    Bridge bridge;
+    if(!bridge.initialize(g_device)) throw std::runtime_error("bridge init failed");
+    std::array<WGPUTexture,6> textures{};
+    std::array<WGPUTextureView,6> views{};
+    std::vector<std::uint32_t> initial(pixels,0x793bb480);
+    for(unsigned i=0;i<textures.size();++i) {
+        auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;
+        td.dimension=WGPUTextureDimension_2D;td.size={w,h,1};td.mipLevelCount=td.sampleCount=1;
+        td.format=i%2 ? WGPUTextureFormat_R32Uint : WGPUTextureFormat_RGBA8Unorm;
+        td.usage=WGPUTextureUsage_StorageBinding|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopySrc|WGPUTextureUsage_CopyDst;
+        textures[i]=wgpuDeviceCreateTexture(g_device,&td);views[i]=wgpuTextureCreateView(textures[i],nullptr);
+        auto dst=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;dst.texture=textures[i];
+        auto bytes=WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;bytes.bytesPerRow=w*4;bytes.rowsPerImage=h;
+        wgpuQueueWriteTexture(g_queue,&dst,initial.data(),pixels*4, &bytes,&td.size);
+    }
+    auto bd=WGPU_BUFFER_DESCRIPTOR_INIT;
+    bd.size=pixels*4;bd.usage=WGPUBufferUsage_CopyDst|WGPUBufferUsage_CopySrc;
+    std::array<WGPUBuffer,4> results{};
+    auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    bridge.import_surface(enc,g_queue,g_vram,g_tables,layout,views[0],views[1],views[4],views[5],&coverage,region);
+    bridge.import_surface(enc,g_queue,g_vram,g_tables,layout,views[2],views[3],views[4],views[5],&coverage,{0,0,w,h});
+    for(unsigned i=0;i<results.size();++i) {
+        results[i]=wgpuDeviceCreateBuffer(g_device,&bd);
+        auto src=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=textures[i];
+        auto dst=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=results[i];dst.layout.bytesPerRow=w*4;
+        const WGPUExtent3D extent{w,h,1};
+        wgpuCommandEncoderCopyTextureToBuffer(enc,&src,&dst,&extent);
+    }
+    auto cmd=wgpuCommandEncoderFinish(enc,nullptr);
+    wgpuQueueSubmit(g_queue,1,&cmd);wgpuCommandBufferRelease(cmd);wgpuCommandEncoderRelease(enc);
+    std::vector<std::uint32_t> bounded(pixels),full(pixels);
+    for(unsigned plane=0;plane<2;++plane) {
+        if(!read_back(results[plane],pixels*4,bounded.data()) || !read_back(results[plane+2],pixels*4,full.data()) ||
+           bounded!=full || full==initial) throw std::runtime_error("bounded import lost or skipped native samples");
+    }
+    for(auto result:results) wgpuBufferRelease(result);
+    for(auto view:views) wgpuTextureViewRelease(view);
+    for(auto texture:textures) wgpuTextureRelease(texture);
 }
 
 void fixture_packed_texture_import() {
@@ -480,7 +561,7 @@ void async_download() {
     latest.check_range(target, page);
 }
 
-void cache_after_native_author(bool async) {
+void cache_after_native_author(bool async,bool mixed_depth=false) {
     namespace author = ::at1::effect_author;
     Mirror mirror;
     sprite(ink, PSMCT32, 0, true);
@@ -495,7 +576,12 @@ void cache_after_native_author(bool async) {
     const auto v = [](int x, int y, int u, int v) { return author::SpriteVertex{16*x, 16*y, 200, u, v}; };
     group.passes.emplace_back(author::ImageQuad{0, 1, {v(0,0,0,0), v(2,0,16,0), v(0,1,0,16), v(2,1,16,16)},
         {{0,1,0,1}, author::Material::Blend::source_over, {}, false}, {}});
+    const auto copies_before=exact_depth_copies;
     need(draw_authored_scene(group), "native-only writer refused");
+    if(mixed_depth) {
+        std::get<author::ImageQuad>(group.passes.front()).material.depth_write=true;
+        need(draw_authored_scene(group), "depth-writing member refused");
+    }
     if (async) {
         need(download_async(mirror.bytes.data(), target, page, 501), "native-only async readback refused");
         need(finish_download(501), "native-only async readback did not finish");
@@ -509,6 +595,12 @@ void cache_after_native_author(bool async) {
     equal(control.word(target) & 0xffffffu, 0x00ff00u, "native-only writer did not draw the first green cell");
     equal(control.word(target + 4) & 0xffffffu, 0x00ff00u, "native-only writer did not draw the second green cell");
     mirror.check(target, control.word(target), "page readback ignored pending native-only writer");
+    equal(exact_depth_copies-copies_before,unsigned(mixed_depth),"authored exact-Z snapshot count");
+    std::vector<std::uint32_t> tables;
+    swizzle_tables(tables);
+    const unsigned za=350*page+tables[2048]; // first Z24 word
+    download(control.bytes.data(),za,4);
+    equal(control.word(za)&0xffffffu,mixed_depth ? 200u : 0u,"authored Z24 after a grouped submission");
 }
 
 void upload_copy() {
@@ -660,6 +752,8 @@ int main(int argc, char **argv) {
         else if (name == "render-pass-materials") render_pass_materials();
         else if (name == "render-pass-alias") render_pass_alias();
         else if (name == "exact-blend") exact_blend();
+        else if (name == "sparse-import") fixture_sparse_import();
+        else if (name == "authored-mixed-depth") cache_after_native_author(false,true);
         else if (name == "packed-texture-import") fixture_packed_texture_import();
         else if (name == "bridge-plane-order") fixture_bridge_plane_order();
         else if (name == "bridge-custom-chart") fixture_bridge_plane_order(true);

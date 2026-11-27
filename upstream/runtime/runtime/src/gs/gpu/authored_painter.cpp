@@ -171,12 +171,13 @@ bool append_authored_scene(const SceneAttachment &target,const ::at1::effect_aut
             {target.color,target.depth,nullptr,target.width,target.height,0xffffffu,target.x_scale},{0,255,255},
             ::at1::effect_trig::source);
         if (!work) return false;
+        const auto depth=work->writes_scene_depth() ? SceneDepthAccess::may_write : SceneDepthAccess::read_only;
         return scene_append(target.generation,std::move(work),[](WGPUCommandEncoder enc,std::span<const void *const> ordered) noexcept {
             static_assert(kSceneAuthoredLimit<=painter::EffectRenderer::max_recordings);
             std::array<const Recording *,kSceneAuthoredLimit> recordings;
             for (std::size_t i=0;i<ordered.size();++i) recordings[i]=static_cast<const Recording *>(ordered[i]);
             if (!authored_renderer.record_batch(enc,std::span(recordings).first(ordered.size()))) std::terminate();
-        }
+        },depth
 #ifdef AT1_NATIVE_MODEL_SHADOW
         ,&group
 #endif

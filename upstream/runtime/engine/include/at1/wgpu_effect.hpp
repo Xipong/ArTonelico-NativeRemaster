@@ -15,6 +15,7 @@ public:
     class Recording {
     public:
         ~Recording();
+        bool writes_scene_depth() const noexcept { return writes_scene_depth_; }
         Recording(const Recording &) = delete;
         Recording &operator=(const Recording &) = delete;
     private:
@@ -24,6 +25,7 @@ public:
         WGPUBuffer vertices_{};
         std::uint64_t vertex_offset_{};
         std::uint32_t vertex_count_{};
+        bool writes_scene_depth_{};
         std::vector<EffectPlan::Batch> batches_;
         std::vector<ScenePass> passes_;
     };
