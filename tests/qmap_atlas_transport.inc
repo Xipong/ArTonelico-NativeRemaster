@@ -157,7 +157,7 @@ int main(int argc,char **argv){try{
     g_options.widescreen=true;
     constexpr unsigned texture_row=0xadeae0+2025*320;
     const unsigned destination=ram?bank:kScratchpadBase+8192*bank_index;
-    auto *packet=ram?g_ram+destination:g_spr+destination-kScratchpadBase;
+    auto *packet=ram ? g_ram+destination : g_spr+(destination-kScratchpadBase);
     const unsigned charge=qwc?1u:0u;
     const int delta=left?-8500:4000;
     auto ordinary=[&](int dx) {

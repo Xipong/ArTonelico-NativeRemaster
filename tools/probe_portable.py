@@ -35,12 +35,27 @@ def launcher_dry_run(launcher: Path, argv: list[str]) -> subprocess.CompletedPro
         return subprocess.run(command, capture_output=True, text=True,
                               encoding='utf-8', errors='replace', timeout=30)
 
-    result = request(cmd)
+    def interop_available() -> bool:
+        return Path('/init').is_file() and (bool(os.environ.get('WSL_INTEROP')) or
+                                            'microsoft' in os.uname().release.lower())
+
+    def request_native() -> subprocess.CompletedProcess[str]:
+        # /init needs the executable selector followed by Windows argv[0].
+        # Otherwise the first argument (possibly --dry-run) can be consumed.
+        return request(['/init', cmd[0], *cmd])
+
+    try:
+        result = request(cmd)
+    except PermissionError:
+        # The packaged PE can be readable from Windows without a POSIX exec bit.
+        if not interop_available():
+            raise
+        return request_native()
     # WSL did not deliver the native launch on this connection. Repeating a
     # dry-run is safe; never retry the actual GUI, which might already exist.
     if (result.returncode and not result.stdout and 'UtilAcceptVsock:' in result.stderr and
-            os.environ.get('WSL_INTEROP') and Path('/init').is_file()):
-        result = request(['/init', *cmd])
+            interop_available()):
+        result = request_native()
     return result
 
 
