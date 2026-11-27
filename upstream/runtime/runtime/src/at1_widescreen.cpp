@@ -638,10 +638,6 @@ bool completed_model_projection(const Cpu &c, unsigned continuation) noexcept {
         c.r[2].d[0] <= 1 && c.r[13].d[0] == 2 && c.r[11].d[0] <= 2;
 }
 
-bool completed_model_reject(const Cpu &c, unsigned continuation) noexcept {
-    return completed_model_projection(c,continuation) && c.r[2].d[0] == 1 && c.r[11].d[0] < 2;
-}
-
 at1_scene_visibility::Decision model_aperture(const Cpu &c, unsigned object, unsigned continuation) noexcept {
     using at1_scene_visibility::Decision;
     const auto sp = c.r[29].w[0];
@@ -746,35 +742,62 @@ bool Patch::owns_sorted_models(const Cpu &c) const noexcept {
 }
 
 void Patch::observe_sorted_model(const Cpu &c) noexcept {
-    if (!completed_model_reject(c,0x150194) || !owns_sorted_models(c)) return;
+    using at1_scene_visibility::Decision;
+    if (!owns_sorted_models(c)) return;
     const auto index = c.r[17].w[0];
     if (index >= sorted_models_.count) return;
+    auto &candidate=sorted_candidates_[index];
+    candidate={};
+    if (!completed_model_projection(c,0x150194)) return;
     const auto slot = sorted_models_.list + 4 * index;
     const auto object = ld32(slot);
-    if (c.r[16].w[0] != slot || !model_ready(object,3) ||
-        model_aperture(c,object,0x150194)!=at1_scene_visibility::Decision::visible) return;
+    if (c.r[16].w[0] != slot || !model_ready(object,3)) return;
+    const auto aperture=model_aperture(c,object,0x150194);
+    if (aperture==Decision::unavailable) return;
+    const bool source_rejected=c.r[2].d[0]!=0;
+    candidate={object,0,aperture,source_rejected};
+    if (aperture!=Decision::visible || !source_rejected) return;
 
-    // Evaluate the W lane of the original sort transform with the same
-    // PS2 arithmetic as the VU helpers, preserving registers and object data.
+    // A native-only entry needs the exact source sort depth, not a projected
+    // bound or guessed distance. The source-owned accepted entries keep their
+    // normal depth computation and all original object updates.
     auto depth = fp::mul(c.vu0.vf[16].w[3], ld32(object + 144));
     for (unsigned axis = 1; axis < 4; ++axis)
         depth = fp::add(depth, fp::mul(c.vu0.vf[16 + axis].w[3], ld32(object + 144 + 4 * axis)));
     if (depth && !(depth & 0x80000000u) && finite_model_float(depth))
-        sorted_candidates_[index] = {object, depth};
+        candidate.depth=depth;
 }
 
 void Patch::seal_sorted_models(const Cpu &c) noexcept {
     if (owns_sorted_models(c)) sorted_models_.source_depths = c.r[21].d[0] == 1;
 }
 
-std::uint32_t Patch::sorted_model_depth(const Cpu &c) const noexcept {
-    if (!owns_sorted_models(c) || !sorted_models_.source_depths) return 0;
+Patch::SortedAdmission Patch::sorted_model_admission(const Cpu &c) const noexcept {
+    using at1_scene_visibility::Decision;
+    const bool source_reject=c.r[15].d[0]!=0;
+    const SortedAdmission stock{source_reject,0};
+    if (!owns_sorted_models(c) || !sorted_models_.source_depths) return stock;
     const auto index = c.r[17].w[0];
-    if (index >= sorted_models_.count) return 0;
+    if (index >= sorted_models_.count) return stock;
     const auto &candidate = sorted_candidates_[index];
     const auto object = c.r[14].w[0];
-    return candidate.object == object && c.r[15].d[0] == 1 &&
-        ld32(sorted_models_.list + 4 * index) == object ? candidate.depth : 0;
+    // The later source list can still reject an object for another reason.
+    // Only the visibility result belonging to this exact slot may change.
+    if (candidate.object != object || candidate.source_rejected != source_reject ||
+        c.r[15].d[0] != unsigned(source_reject) ||
+        ld32(sorted_models_.list + 4 * index) != object) return stock;
+    const bool reject=at1_scene_visibility::reject(candidate.aperture,source_reject);
+    if (reject==source_reject) return stock;
+    if (!model_ready(object,3)) return stock;
+    if (!reject) {
+        // Keep the existing final draw/graph guard for newly visible entries.
+        return candidate.depth ? SortedAdmission{false,candidate.depth} : stock;
+    }
+    // Suppress a source-accepted but native-outside candidate only for the
+    // same supported resource graph. Unknown/stateful callbacks stay stock.
+    if (!model_packet_capacity(object,sorted_models_.list,sorted_models_.count,
+                               sorted_models_.stack,sorted_models_.entries)) return stock;
+    return {true,0};
 }
 
 bool Patch::draw_sorted_model(const Cpu &c) noexcept {
@@ -786,7 +809,9 @@ bool Patch::draw_sorted_model(const Cpu &c) noexcept {
     const auto object = ld32(sorted_models_.list + 4 * (ordinal - 1));
     // Join only an already-open type 2/3 batch with the current source
     // material. An extra draw must not change the manager's material cache.
-    if (!candidate.depth || object != candidate.object || !model_ready(object,3) ||
+    if (!candidate.depth || !candidate.source_rejected ||
+        candidate.aperture!=at1_scene_visibility::Decision::visible ||
+        object != candidate.object || !model_ready(object,3) ||
         ld32(object + 108) != 1 || c.r[20].d[0] != ld32(object + 308) ||
         c.r[20].d[0] != ld32(object + 44) ||
         !match_model_source(0x1500b8,0x530,0x211e688c) ||

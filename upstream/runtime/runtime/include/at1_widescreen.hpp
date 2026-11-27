@@ -163,7 +163,8 @@ public:
     void begin_sorted_models(const Cpu &) noexcept;
     void observe_sorted_model(const Cpu &) noexcept;
     void seal_sorted_models(const Cpu &) noexcept;
-    std::uint32_t sorted_model_depth(const Cpu &) const noexcept;
+    struct SortedAdmission { bool reject; std::uint32_t native_depth; };
+    SortedAdmission sorted_model_admission(const Cpu &) const noexcept;
     bool draw_sorted_model(const Cpu &) noexcept;
 
     // EE owner ONLY, once around the packets belonging to one host frame.
@@ -282,7 +283,11 @@ private:
     const at1_encounter_gauge::PreparedSprite *encounter_type0_source(const Cpu &) const noexcept;
     bool prepared_encounter_xyz(std::uint32_t stack,std::uint32_t sprite,
                                 std::uint64_t &xyz) const noexcept;
-    struct SortedModel { std::uint32_t object{}, depth{}; };
+    struct SortedModel {
+        std::uint32_t object{}, depth{};
+        at1_scene_visibility::Decision aperture{at1_scene_visibility::Decision::unavailable};
+        bool source_rejected{};
+    };
     struct SortedModels {
         const Cpu *cpu{};
         std::uint32_t stack{}, list{}, count{}, entries{};

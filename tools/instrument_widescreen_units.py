@@ -168,8 +168,9 @@ SORTED_MODEL_INSERT = (
 SORTED_MODEL_INSERT_NATIVE = (
     '    {\n' + SORTED_MODEL_INSERT
     .replace('    c.budget -= 3;\n', '    c.budget -= 3;\n'
-             f'    const auto native_depth = c.r[15].d[0] ? {SESSION}.sorted_model_depth(c) : 0u;\n', 1)
-    .replace('if (c.r[15].d[0] != 0ull)', 'if (c.r[15].d[0] != 0ull && !native_depth)')
+             f'    const auto native_admission = {SESSION}.sorted_model_admission(c);\n'
+             '    const auto native_depth = native_admission.native_depth;\n', 1)
+    .replace('if (c.r[15].d[0] != 0ull)', 'if (native_admission.reject)')
     .replace('c.r[14].w[0]);\n', f'c.r[14].w[0] | (native_depth ? {SORTED_MODEL_TAG} : 0u));\n')
     .replace('c.f[0] = ld32', 'c.f[0] = native_depth ? native_depth : ld32')
     + '    }\n')
