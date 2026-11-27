@@ -671,8 +671,8 @@ fn material_color(src: vec4<i32>, dst: vec4<i32>, flags: u32, modes: u32,
     let preserve = mask | select(0u,0xff000000u,keep_alpha || ct24);
     let lanes = (vec4<u32>(preserve) >> vec4<u32>(0u,8u,16u,24u)) & vec4<u32>(255u);
     let incoming = vec4<u32>(vec4<i32>(rgb,alpha) & vec4<i32>(255));
-    let out = (incoming & ~lanes) | (vec4<u32>(dst) & lanes);
-    return vec4<f32>(out) / 255.0;
+    let packed_color = (incoming & ~lanes) | (vec4<u32>(dst) & lanes);
+    return vec4<f32>(packed_color) / 255.0;
 }
 
 fn shade(in: VOut) -> Shaded {

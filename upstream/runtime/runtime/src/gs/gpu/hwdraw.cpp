@@ -3392,7 +3392,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                     retained->color_pages != scene_pages(s[12],s[13],s[14],view)) continue;
                 const scene_bank_copy::Source owned{retained->fbp, retained->fbw, retained->fpsm, chart, true,
                     !(retained->color_pages & material_writes).any()};
-                if (!scene_bank_copy::plan(r,s,chart,owned,color_initialized,mipmapped,!rgba8.empty(),LV.ctx.scale,hw::kSceneRenderedTexture).admit) continue;
+                if (!scene_bank_copy::plan(r,s,chart,owned,color_initialized,mipmapped,!rgba8.empty(),LV.ctx.scale,hw::kSceneRenderedTexture,l.exact_material).admit) continue;
                 if (!best || retained->boundary > best->boundary) best = retained;
             }
             // This exact source is read at LV.at, before any later reuse of
@@ -3471,7 +3471,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         PortraitPiece shifted;
         const bool fringe_added = fringe_ready && i == fringe->neighbour && fringe_neighbour_sprite(r[1],s[14]) &&
             !snapshot && !disjoint_effect && !full_surface && append_fringe(fringe->candidate,fringe_look);
-        std::size_t exact_copy = SIZE_MAX;
+        std::size_t exact_copy = std::size_t(-1);
         if (snapshot) {
             std::uint32_t destination[4], source_copy[4];
             // Start with a conservative complete scissor. The exact material
@@ -3605,7 +3605,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         }
         if (feedback || bank_copy) scene_feedback_target_edges(vertex_begin,r,full_surface);
         if ((r[1]&255u)>=2) scene_discrete_target_edges(vertex_begin,SC.width,SC.height,SC.logical_w,SC.logical_h);
-        if (exact_copy != SIZE_MAX && !feedback && vertex_begin < LV.vertices.size()) {
+        if (exact_copy != std::size_t(-1) && !feedback && vertex_begin < LV.vertices.size()) {
             // Derive the destination copy footprint from the exact vertices
             // that will be submitted, after all projection/cell transforms.
             // One pixel of slack covers the hardware subpixel grid.

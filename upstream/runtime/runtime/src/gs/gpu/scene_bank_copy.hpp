@@ -26,7 +26,8 @@ struct Plan {
 
 inline Plan plan(const std::uint32_t *r, const std::uint32_t *s, Chart target,
                  const Source &source, bool existing_color, bool mip_selection,
-                 bool replacement, unsigned compatibility_scale, std::uint32_t native_rendered_tag = 0) noexcept {
+                 bool replacement, unsigned compatibility_scale, std::uint32_t native_rendered_tag = 0,
+                 bool exact_material = false) noexcept {
     using U = std::uint32_t;
     const auto f = [](U bits) { return std::bit_cast<float>(bits); };
     constexpr U textured = 2u, fog = 4u, alpha_blend = 8u, fst = 16u;
@@ -37,9 +38,10 @@ inline Plan plan(const std::uint32_t *r, const std::uint32_t *s, Chart target,
         !(source.chart == target) || !source.color_owned || !source.write_disjoint ||
         !target.logical_w || !target.logical_h || !target.raster_w || !target.raster_h ||
         target.logical_w > 1023 || target.logical_h > 1023 ||
-        (flags & (textured | fst)) != (textured | fst) || (flags & conflicting) ||
-        (modes >> 28) || ((modes >> 20) & 3u) != 0u || // scan mask, MODULATE only
-        (s[4] & 0x00ffffffu) || s[24] != ~0u ||
+        (flags & (textured | fst)) != (textured | fst) ||
+        (!exact_material && ((flags & conflicting) || (modes >> 28) ||
+         ((modes >> 20) & 3u) != 0u || (s[4] & 0x00ffffffu))) ||
+        s[24] != ~0u ||
         s[3] != 1 || s[14] != 1 || source.psm != 1 || source.bp != s[12] || source.bw != s[13] ||
         source.bp == s[1] || (source.bp & 31u) || (s[1] & 31u) ||
         s[2] != source.bw || source.bw * 64u != target.logical_w) return {};
@@ -55,6 +57,10 @@ inline Plan plan(const std::uint32_t *r, const std::uint32_t *s, Chart target,
         const U mode=(modes>>(24+2*axis))&3u;
         if (lg>10 || (1u<<lg)<length || mode>1) return {};
     }
+    // With separate native source and destination bindings, material state
+    // does not change the source address proof. Require a fully initialized
+    // destination for any newly admitted material, including masked writes.
+    if (exact_material) return {existing_color, true};
     bool reads_old_color = false;
     if (flags & alpha_blend) {
         if (!(flags & 2048u) || ((modes >> 12) & 255u) != 0x44u) return {}; // saturated GS source-over
