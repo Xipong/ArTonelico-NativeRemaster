@@ -677,8 +677,8 @@ fn shade(in: VOut) -> Shaded {
     let modes = setups[b + 7u];
     var previous = vec4u(0u);
     if (BMODE==5u) {
-        // The certified solid CT32 backdrop writes every lane and never
-        // reads destination color. It has no snapshot bound in this case.
+        // Certified CT32 overwrites have no old color bound; their exact
+        // depth test (if enabled) still reads the separate Z snapshot.
         if (setups[b+51u]==0u) { previous=native_destination(in); }
         if ((flags&F_DATE)!=0u && (((previous.a&128u)!=0u)!=((flags&F_DATM)!=0u))) { discard; }
         if ((flags&F_ZTE)!=0u) {

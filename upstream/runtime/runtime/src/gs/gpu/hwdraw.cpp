@@ -927,7 +927,7 @@ struct LOp {
     bool clear = false;
     bool src_frozen = false;
     bool destination_snapshot = false;
-    bool copy_exact_depth = false; // Copy only; color/depth have independent readers
+    bool copy_color = true, copy_exact_depth = false; // Copy only; independent destination planes
     bool backdrop = false, clear_color = false;
     bool storage_depth = false, strip_mirror = false, native_effect_only = false, texture_seal = false;
     // Nonzero pitch certifies a full CT16 texture disjoint from this op's
@@ -3174,6 +3174,15 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         const bool title_blend = !rgba8.empty() && rgba8[7] == kOwnedRgba && l.blend && l.mask &&
                                  s[3] == 1 && !l.pabe_pass && ((s[7] >> 12) & 0x3ffu) == 0x44u;
         if (title_blend || scene_overbright_source_over(s, r, l)) use_gs_source_over(l);
+        // Exact GEQUAL still reads primitive-local Z. Ordinary unmasked CT32
+        // overwrites all RGBA lanes and never reads the old color, including
+        // when textured. Keep special samplers and every alpha/blend gate on
+        // the original path. Coverage and color LoadOp are unchanged.
+        constexpr auto color_dependency_flags=8u|64u|128u|1024u|4096u|65536u; // ABE/ATE/DATE/PABE/FBA/DTHE
+        const bool depth_snapshot_only=ordinary && triangle && !b.wide_only && !b.frozen_snapshot &&
+            !feedback && !bank_copy && !disjoint_effect && !l.scene_rgba8 &&
+            l.native_compose && l.ztest==1 && l.mask==15u && s[3]==0u && s[4]==0u && s[6]==0x30u &&
+            !(s[0]&color_dependency_flags);
         const bool copy_destination = l.gs_source_over || (l.native_compose && !backdrop_draw);
         const bool snapshot = feedback || copy_destination;
         if (bank_copy) emit(false); // unlike self feedback, no copy needed
@@ -3301,7 +3310,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         w[48]=r[24];
         w[49]=l.sloped_depth;
         w[50]=scene_x_projection(SC.x_scale);
-        w[51]=backdrop_draw; // CT32 full overwrite: native compose needs no old RGBA
+        w[51]=backdrop_draw || depth_snapshot_only; // native compose needs no old RGBA
         if(b.mipmaps.size()>=std::size_t(b.setup_count)*8)
             std::copy_n(b.mipmaps.data()+std::size_t(r[0])*8,8,w+52);
         if (charted_source) {
@@ -3456,11 +3465,13 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                 continue;
             }
             // Publication follows the preceding ordered draws and optional
-            // frozen source, but precedes this draw. RGB and exact Z use the
-            // same physical rectangle at the unchanged destination origin.
-            if (const auto why = destination_snapshot_failure()) return fail(why);
+            // frozen source, but precedes this draw. Each required plane uses
+            // the same physical rectangle at the unchanged destination origin.
+            if (!depth_snapshot_only)
+                if (const auto why = destination_snapshot_failure()) return fail(why);
             auto &copy = push_op(LOp::Copy, SC.gen.get());
             copy.copy_exact_depth = scene_copy_exact_depth(l);
+            copy.copy_color = !depth_snapshot_only;
             std::copy_n(rect,4,copy.rect);
         }
         Run &run = LV.runs.back();
@@ -4396,6 +4407,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
     std::uint64_t binding_creates=0, binding_hits=0, render_passes=0, batched_ops=0, draw_calls=0, joined_runs=0;
     std::uint64_t import_hits=0, import_misses=0, partial_z_passes=0, partial_z_pixels=0;
     std::uint64_t backdrop_copies=0, backdrop_bytes=0;
+    std::uint64_t depth_only_copies=0, skipped_color_bytes=0;
     LastSceneBinding last_binding;
     const auto decode_source=[&](const std::uint32_t *setup,const Pg *known=nullptr) {
         // Reuse the same full import footprint used to select native
@@ -4555,19 +4567,20 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
         case LOp::SourceCopy:
         case LOp::Copy: {  // source and destination reads own independent ordered snapshots
             close();
-            charge(1 + unsigned(op.copy_exact_depth));
+            const bool copy_color=op.kind==LOp::SourceCopy || op.copy_color;
+            charge(unsigned(copy_color) + unsigned(op.copy_exact_depth));
             WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
             from.texture = op.g->color;
             from.origin = {op.rect[0], op.rect[1], 0};
             to.texture = op.kind==LOp::SourceCopy ? op.g->source_snapshot : op.g->shadow;
             to.origin = from.origin;
             const WGPUExtent3D size = {op.rect[2], op.rect[3], 1};
-            wgpuCommandEncoderCopyTextureToTexture(enc, &from, &to, &size);
+            if (copy_color) wgpuCommandEncoderCopyTextureToTexture(enc, &from, &to, &size);
             if (trace_copies) {
                 const auto plane = op.kind==LOp::SourceCopy ? 0u : 1u;
                 const auto bytes = std::uint64_t(size.width) * size.height * 4;
-                ++copy_count[plane];
-                copy_bytes[plane] += bytes;
+                if (copy_color) { ++copy_count[plane]; copy_bytes[plane] += bytes; }
+                else { ++depth_only_copies; skipped_color_bytes+=bytes; }
                 if (op.copy_exact_depth) { ++copy_count[2]; copy_bytes[2] += bytes; }
             }
             if(op.copy_exact_depth) {
@@ -4911,6 +4924,8 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto,
             tail_trace::event("scene-draw-calls",trace_frame,draw_calls,joined_runs,trace_start,end);
         if (backdrop_copies)
             tail_trace::event("scene-backdrop-copies-skipped",trace_frame,backdrop_copies,backdrop_bytes,trace_start,end);
+        if (depth_only_copies)
+            tail_trace::event("scene-destination-rgb-skipped",trace_frame,depth_only_copies,skipped_color_bytes,trace_start,end);
         if (binding_creates || binding_hits)
             tail_trace::event("scene-bind-groups",trace_frame,binding_creates,binding_hits,trace_start,end);
         if (import_misses || import_hits)
