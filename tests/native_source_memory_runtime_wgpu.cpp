@@ -343,14 +343,16 @@ void sprite(U color, U psm = PSMCT32, U fbmsk = 0, bool open_depth = false,
 
 void upload(U address, U color, U width);
 
-void side_after_offscreen(bool wide, bool textured=false, unsigned client_w=0, unsigned client_h=0) {
+void side_after_offscreen(bool wide, bool textured=false, unsigned client_w=0, unsigned client_h=0,
+                          std::optional<::at1::camera::AspectRatio> aspect={}) {
     constexpr U display_w=640, display_h=448, other_page=420;
     constexpr U background=0xff180c04, marker_l=0xff887f19, marker_r=0xff427ce1;
     constexpr U tex_left=421, tex_right=422;
-    const auto fitted=ps2::native_video::fit(client_w,client_h,wide);
+    const auto fitted=ps2::native_video::fit(client_w,client_h,aspect.value_or(
+        wide ? ::at1::camera::wide_aspect : ::at1::camera::classic_aspect));
     const U physical_w=client_w ? fitted.width : display_w;
     const U physical_h=client_h ? fitted.height : wide ? 360 : 480;
-    native_scene_extent(physical_w,physical_h,display_w,display_h,wide);
+    native_scene_extent(physical_w,physical_h,display_w,display_h,wide,{},false,aspect);
     if (textured) {
         upload(tex_left*page,marker_l,2);
         upload(tex_right*page,marker_r,2);
@@ -386,8 +388,11 @@ void side_after_offscreen(bool wide, bool textured=false, unsigned client_w=0, u
 
     // The side markers must come from their native texture resources,
     // not from vertex color or a late overlay after the scene is sealed.
-    primitive(0,10,640,448,3,textured?0xffffffffu:marker_l,std::array{std::array{-96,40},std::array{-64,40},std::array{-96,72}},textured?tex_left:0);
-    primitive(0,10,640,448,6,textured?0xffffffffu:marker_r,std::array{std::array{704,40},std::array{736,72}},textured?tex_right:0);
+    // These custom markers are outside the old 16:9 aperture. For the
+    // 0.625 chart the probes map to source X near -160 and 800, respectively.
+    const int left=aspect ? -180 : -96, right=aspect ? 790 : 704;
+    primitive(0,10,640,448,3,textured?0xffffffffu:marker_l,std::array{std::array{left,40},std::array{left+32,40},std::array{left,72}},textured?tex_left:0);
+    primitive(0,10,640,448,6,textured?0xffffffffu:marker_r,std::array{std::array{right,40},std::array{right+32,72}},textured?tex_right:0);
     flush();
     const auto picture=hw::scene_picture({0,10,PSMCT32,0,0,640,448,0,false,false});
     need(picture.width==physical_w && picture.height==physical_h,"display owner unavailable");
@@ -665,6 +670,7 @@ int main(int argc, char **argv) {
         else if (name == "classic-textured-after-offscreen") side_after_offscreen(false,true);
         else if (name == "fitted-16x10-after-offscreen") side_after_offscreen(true,true,768,480);
         else if (name == "wide-qhd-after-offscreen") side_after_offscreen(true,true,2560,1440);
+        else if (name == "custom-after-offscreen") side_after_offscreen(true,true,640,300,::at1::camera::AspectRatio{32,15});
         else need(false, "unknown case");
         wait_idle();
         std::printf("PASS %s\n", argv[1]);

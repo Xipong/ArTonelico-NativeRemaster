@@ -89,7 +89,7 @@ def native_runtime(tmp_path_factory):
                                  'bridge-custom-chart',
                                  'wide-after-offscreen', 'classic-after-offscreen',
                                  'wide-textured-after-offscreen', 'classic-textured-after-offscreen',
-                                 'fitted-16x10-after-offscreen', 'wide-qhd-after-offscreen',
+                                 'fitted-16x10-after-offscreen', 'wide-qhd-after-offscreen', 'custom-after-offscreen',
                                  'packed-texture-import', 'partial-alias-import', 'binding-reuse',
                                  'render-pass-materials', 'render-pass-alias', 'exact-blend'))
 def test_public_source_memory(native_runtime, tmp_path, scale, case):

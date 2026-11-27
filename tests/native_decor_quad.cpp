@@ -1,5 +1,6 @@
 #include "ps2/generated.hpp"
 #include "at1_widescreen.hpp"
+#include "at1_scene_lists.hpp"
 #include "at1_effect_graph_cut.hpp"
 #include "at1_backdrop.hpp"
 #include "gs/gif.hpp"
@@ -48,9 +49,7 @@ std::uint64_t frame_count() { return 0; }
 std::uint64_t scheduled_at(int) { unexpected(); }
 void schedule(int,std::uint64_t,std::function<void()>) { unexpected(); }
 void breakpoint(Cpu&,std::uint32_t) { unexpected(); }
-void dispatch(Cpu &c,std::uint32_t,std::uint32_t) {
-    std::cerr<<"unexpected generated dispatch "<<std::hex<<c.pc<<'\n';unexpected();
-}
+void bad_entry(Cpu&,std::uint32_t) { unexpected(); }
 }
 namespace ps2::hw { void intc_raise(unsigned) { unexpected(); } }
 namespace ps2::vu { unsigned g_trace_vu1_pc; void trace_dump(const char *) { unexpected(); } }
@@ -165,6 +164,16 @@ void resolve_material(Cpu &c,unsigned entry) {
     c.pc=c.r[31].w[0];
 }
 #include "native_decor_aot.inc"
+}
+
+void ps2::dispatch(Cpu &c,std::uint32_t,std::uint32_t depth) {
+    // The native decor list dispatches to the same original per-item setup
+    // in both legs. The fixture switches only the original vs. hooked writer.
+    if (c.pc==at1_scene_lists::decor.callback) {
+        gen::unit_0016(c,gen::decor_callback_entry,depth);
+        return;
+    }
+    std::cerr<<"unexpected generated dispatch "<<std::hex<<c.pc<<'\n';unexpected();
 }
 
 namespace {

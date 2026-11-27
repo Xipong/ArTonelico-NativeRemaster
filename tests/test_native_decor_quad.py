@@ -45,7 +45,8 @@ def test_real_decor_quad_packets(composed, tmp_path):
     player = player.replace(probe, probe + '    decor_branch_probe(c);\n', 1)
     selector = src(final, '0016')
     entries = re.search(r'const std::uint16_t entries_0016\[4096\] = \{.*?\n\};', selector, re.S)
-    assert entries
+    callback = re.search(r'^    case (\d+u): goto L_0015AAF8;$', selector, re.M)
+    assert entries and callback
     hwdraw = (RT/'src/gs/gpu/hwdraw.cpp').read_text()
     helpers = []
     for signature in ('float f(std::uint32_t u)', 'float scene_project_x(',
@@ -58,7 +59,8 @@ def test_real_decor_quad_packets(composed, tmp_path):
         'struct View { bool on=true; unsigned logical_w=64; float x_scale=1.f; }; View SC;\n'
         +scope(hwdraw,'struct SceneOutput {')+' scene_output;\n'
         +'\n'.join(helpers[1:3])+'\n}\n'+helpers[3]+'\n}\n')
-    (tmp_path/'native_decor_aot.inc').write_text(entries[0]+'\n'+''.join([
+    (tmp_path/'native_decor_aot.inc').write_text(
+        entries[0]+f'\nconstexpr unsigned decor_callback_entry={callback[1]};\n'+''.join([
         compile_slice(player, '0015', [(0x157394, 0x157614)], cases='case 0x10000: return original_unit_0015(c,208u,depth);'),
         compile_slice(retail, '0015', [(0x157394, 0x157614)], name='original_unit_0015'),
         compile_slice(selector.replace('unit_0015(c, 208u, depth + 1u)', 'unit_0015(c, use_original?0x10000u:208u, depth + 1u)'), '0016', [
