@@ -675,8 +675,11 @@ fn shade(in: VOut) -> Shaded {
     let b = (in.si & ~VERTEX_SETUP_FLAGS) * STRIDE;
     let flags = setups[b];
     let modes = setups[b + 7u];
+    var previous = vec4u(0u);
     if (BMODE==5u) {
-        let previous=native_destination(in);
+        // The certified solid CT32 backdrop writes every lane and never
+        // reads destination color. It has no snapshot bound in this case.
+        if (setups[b+51u]==0u) { previous=native_destination(in); }
         if ((flags&F_DATE)!=0u && (((previous.a&128u)!=0u)!=((flags&F_DATM)!=0u))) { discard; }
         if ((flags&F_ZTE)!=0u) {
             let test=(modes>>8u)&3u;
@@ -967,7 +970,6 @@ fn shade(in: VOut) -> Shaded {
     var levels = vec3<f32>(f32(r & 255), f32(g & 255), f32(bl & 255));
     s.factor = f32(min(a, 128)) / 128.0;
     if (BMODE == 5u) {
-        let previous=native_destination(in);
         let dst=vec3i(previous.rgb);
         let src=vec3i(r,g,bl);
         var rgb=src;
