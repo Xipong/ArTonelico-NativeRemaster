@@ -55,10 +55,9 @@ bool wants_buffer(const Cpu &, std::uint32_t pc);
 // The source-bound Help producer can measure a cold immutable direct target
 // before the original widget constructs/scopes its guest drawing object.
 std::span<const std::uint8_t> direct_layout_target(std::uint32_t source);
-// Measured illustrated Help plan prepared in the cold immutable UI pool.
-// Only the authenticated Help producer may install the returned local style.
-struct IllustratedHelpStyle { unsigned cell,gap; };
-std::optional<IllustratedHelpStyle> illustrated_help_style(std::uint32_t source);
+// The authenticated illustrated Help constructor skips stock metric retries
+// when the draw can take a cold measured plan. It never installs its style.
+bool has_illustrated_help_plan(std::uint32_t source);
 // Invoke at pinned AOT labels; false ALWAYS falls through. UI never handles a
 // glyph leaf itself, so this implementation always returns false. Fatal drift of
 // published/scoped buffers throws and must terminate the session.

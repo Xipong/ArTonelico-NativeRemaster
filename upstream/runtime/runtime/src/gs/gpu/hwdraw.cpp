@@ -222,7 +222,6 @@ Split split_mb() {
 
 namespace {
 constexpr std::uint32_t kPrimWords = 28, kSetupWords = 40, kHwSetup = 60;
-// setup[41]: this is an owned RGBA image, not a direct CLUT read (128u).
 constexpr float g_round = 0.496f;
 
 float f(std::uint32_t u) {
@@ -1314,6 +1313,33 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
     static std::uint64_t ids = 0;
     g->w = w, g->h = h, g->id = ++ids;
     g->logical_w = logical_w; g->logical_h = logical_h; g->scale = c.scale;
+    // The pool contains only generations whose commands were encoded and
+    // handed off. Even then, a detached plane may still supply source imports
+    // or texture aliases through the bridge (including after a readback).
+    // Transfer only unleased backing storage; all picture IDs, cached groups,
+    // attachment layout and author history belong to the old generation.
+    std::optional<std::vector<native_memory::NativePlane>> sources;
+    for (auto &entry : LV.recycled) {
+        if (!entry || !entry->sealed_color.expired() || entry->w != w || entry->h != h ||
+            entry->logical_w != logical_w || entry->logical_h != logical_h || entry->scale != c.scale) continue;
+        if (!sources) sources = native_memory_bridge.sources();
+        if (std::any_of(sources->begin(), sources->end(), [&](const auto &source) {
+            return source.color_view == entry->color_view;
+        })) continue;
+        auto spare = std::move(entry);
+        g->color = std::exchange(spare->color, nullptr);
+        g->color_view = std::exchange(spare->color_view, nullptr);
+        g->view_buf = std::exchange(spare->view_buf, nullptr);
+        if (depth && spare->depth_owner && spare->depth_owner.use_count() == 1 &&
+            std::none_of(sources->begin(), sources->end(), [&](const auto &source) {
+                return source.depth_view == spare->depth_owner->integer_view;
+            })) {
+            g->depth_owner = std::move(spare->depth_owner);
+            g->depth = g->depth_owner->texture;
+            g->depth_view = g->depth_owner->view;
+        }
+        break;
+    }
     WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
     td.dimension = WGPUTextureDimension_2D;
     td.size = {static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h), 1};
@@ -1323,12 +1349,21 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
     td.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_StorageBinding | WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopySrc;
     if (logical_w) td.usage |= WGPUTextureUsage_CopyDst;
     const auto create = [&] {
-        g->color = memlog::new_texture(c.device, &td);
-        if (g->color) g->color_view = wgpuTextureCreateView(g->color, nullptr);
+        if (!g->color) {
+            g->color = memlog::new_texture(c.device, &td);
+            if (g->color) g->color_view = wgpuTextureCreateView(g->color, nullptr);
+        }
         if (!g->color_view) return false;
-        if (depth) make_depth(*g);
+        if (depth && !g->depth_owner) make_depth(*g);
         if (depth && (!g->depth || !g->depth_view)) return false;
-        g->view_buf = make_buffer(c, 16, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+        if (!g->view_buf) {
+            g->view_buf = make_buffer(c, 16, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+            if (g->view_buf) {
+                const float wh[4] = {static_cast<float>(logical_w ? logical_w : w), static_cast<float>(logical_h ? logical_h : h),
+                                     logical_w ? static_cast<float>(h) : 0.0f, logical_w ? static_cast<float>(c.scale * c.scale) : 0.0f};
+                wgpuQueueWriteBuffer(c.queue, g->view_buf, 0, wh, sizeof wh);
+            }
+        }
         return g->view_buf != nullptr;
     };
     if (optional_color) {
@@ -1336,9 +1371,6 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
         const bool ready = create();
         if (!errors.finish() || !ready) return {};
     } else if (!create()) return {};
-    const float wh[4] = {static_cast<float>(logical_w ? logical_w : w), static_cast<float>(logical_h ? logical_h : h),
-                         logical_w ? static_cast<float>(h) : 0.0f, logical_w ? static_cast<float>(c.scale * c.scale) : 0.0f};
-    wgpuQueueWriteBuffer(c.queue, g->view_buf, 0, wh, sizeof wh);
     return g;
 }
 
@@ -1353,15 +1385,7 @@ Gen *writable_scene(Gen *old, bool discard_color = false) try {
     if (!owner) return nullptr;
     LV.retired.reserve(LV.retired.size()+1);
     if (!discard_color) LV.ops.reserve(LV.ops.size()+1);
-    std::unique_ptr<Gen> next;
-    for (auto &spare : LV.recycled) {
-        if (spare && spare->sealed_color.expired() && spare->w==old->w && spare->h==old->h &&
-            spare->logical_w==old->logical_w && spare->logical_h==old->logical_h && spare->scale==old->scale) {
-            next = std::move(spare);
-            break;
-        }
-    }
-    if (!next) next = make_gen(old->w,old->h,old->logical_w,old->logical_h,false,true);
+    auto next = make_gen(old->w,old->h,old->logical_w,old->logical_h,false,true);
     if (!next || !next->color || !next->color_view || !next->view_buf) return nullptr;
     // Source presentation never samples depth. Sharing this still-working
     // plane preserves partial writes without another full-frame transfer.
@@ -1493,13 +1517,15 @@ bool scene_indexed_point_sprite(const std::uint32_t *s, const std::uint32_t *r, 
     }
 }
 
-bool scene_static_sprite_bounds(const std::uint32_t *s, const std::uint32_t *r, bool replacement,
-                                const Pg &writes, std::array<std::uint32_t,2> &bounds) {
-    if (replacement || !(r[1]&hw::kSceneStaticSprite) ||
-        !native_sprite_sampling::unit_texel_centers(s,r,bounds)) return false;
+unsigned scene_static_sprite_scale(const std::uint32_t *s, const std::uint32_t *r, bool replacement,
+                                   const Pg &writes, std::array<std::uint32_t,2> &bounds) {
+    if (replacement || !(r[1]&hw::kSceneStaticSprite)) return 0;
+    const unsigned scale=native_sprite_sampling::unit_texel_centers(s,r,bounds) ? 1u :
+        native_sprite_sampling::doubled_point_texel_centers(s,r,bounds) ? 2u : 0u;
+    if (!scale) return 0;
     Rect footprint;
     footprint.add(bounds[0]&65535u,bounds[1]&65535u,bounds[0]>>16,bounds[1]>>16);
-    return !(scene_pages(s[12],s[13],s[14],footprint)&writes).any();
+    return (scene_pages(s[12],s[13],s[14],footprint)&writes).any() ? 0u : scale;
 }
 
 std::uint32_t scene_point_span(float origin, float size, float uv0, float uv1) {
@@ -1603,9 +1629,12 @@ void scene_shape_vertices(const std::uint32_t *r, std::uint32_t si, bool raw_dep
 
 bool scene_replacement_payload(std::span<const std::uint32_t> h, std::uint32_t end) {
     if (h.size() != 8) return false;
-    if (h[7] == 0x204u)
-        return h[1] == 640 && h[2] == 448 && !h[3] && !h[4] && h[5] == 640 && h[6] == 448 &&
-               h[0] <= end && 640u*448 <= end-h[0];
+    if (h[7] == kOwnedRgba || h[7] == kOwnedFmvRgba) {
+        const bool full=h[1]==640 && h[2]==448;
+        const bool half=h[7]==kOwnedFmvRgba && h[1]==320 && h[2]==224;
+        return (full || half) && !h[3] && !h[4] && h[5]==h[1] && h[6]==h[2] &&
+               h[0]<=end && h[1]*h[2]<=end-h[0];
+    }
     const auto format = h[7] & ~256u;
     if (format < 1 || format > 5 || !h[1] || !h[2] ||
         h[1]>8192 || h[2]>8192 || !h[5] || !h[6] ||
@@ -2590,7 +2619,7 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
             if (scene->owned() && (writes & scene->color_pages).any()) scene->invalidate();
     }
     // Pages below the owned color extent can alias depth or another target.
-    if (!SC.valid || !SC.gen || !g_gpu.scene_canvas || SC.width < SC.logical_w || SC.height < SC.logical_h ||
+    if (!SC.valid || !SC.gen || !g_gpu.scene_canvas ||
         std::uint32_t(canvas.y) + canvas.height > SC.logical_h ||
         target.bp != SC.fbp || target.bw != SC.fbw || target.psm != SC.fpsm) return {};
 
@@ -2823,7 +2852,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         if(hd_table==~0u || s[14]!=1 || (s[0]&(2u|4u|8u|16u|64u|8192u))!=(2u|16u) ||
            ((s[7]>>20)&3u)!=1u) return false;
         const auto h=arena.subspan(hd_table+r[0]*hd_words,hd_words);
-        return h[7]==0x204u && scene_replacement_payload(h,hd_table);
+        return h[7]==kOwnedRgba && scene_replacement_payload(h,hd_table);
     };
     const auto full_clear=[&](const std::uint32_t *r,const std::uint32_t *s,const Look &l) {
         const auto color_mask=b.fpsm==1 ? 7u : 15u;
@@ -2954,8 +2983,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         }
         const bool disjoint_effect = !feedback && !bank_copy && scene_disjoint_effect(s,r,!rgba8.empty(),b.frozen_snapshot,material_writes,effect,&effect_refusal);
         std::array<std::uint32_t,2> sprite_bounds{};
-        const bool unit_sprite = !feedback && !disjoint_effect &&
-            scene_static_sprite_bounds(s,r,l.scene_rgba8,material_writes,sprite_bounds);
+        const unsigned static_sprite_scale = feedback || disjoint_effect ? 0u :
+            scene_static_sprite_scale(s,r,l.scene_rgba8,material_writes,sprite_bounds);
         // Canonical non-identity reads snapshot at the batch boundary. Small
         // cached self-reads may deliberately share that snapshot, so a fresh
         // per-primitive copy is only equivalent for a single-primitive batch.
@@ -2964,7 +2993,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         // The resource importer resolves arbitrary physical aliases into an
         // immutable decoded image before this draw. Texture provenance no
         // longer decides whether valid geometry is allowed to be rendered.
-        const bool title_blend = !rgba8.empty() && rgba8[7] == 0x204u && l.blend && l.mask &&
+        const bool title_blend = !rgba8.empty() && rgba8[7] == kOwnedRgba && l.blend && l.mask &&
                                  s[3] == 1 && !l.pabe_pass && ((s[7] >> 12) & 0x3ffu) == 0x44u;
         if (title_blend || scene_overbright_source_over(s, r, l)) use_gs_source_over(l);
         const bool snapshot = feedback || l.gs_source_over || l.native_compose;
@@ -3115,10 +3144,26 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
                 w[42] = scene_point_span(f(r[4]), f(r[6]), f(r[15]), f(r[18]));
                 w[43] = scene_point_span(f(r[5]), f(r[7]), f(r[16]), f(r[19]));
             }
-        } else if (unit_sprite) {
-            w[41] = 32u; // authored direct-color texel centers, before original wrapping/filtering
+        } else if (static_sprite_scale && (static_sprite_scale==1 || !mipmapped)) {
+            // Linear art retains the continuous phase between bounded
+            // centers. Point art selects the texel of the owning source
+            // cell, not the next half-texel (e.g. the 16-wide film strips).
+            w[41] = 32u;
             w[42] = sprite_bounds[0];
             w[43] = sprite_bounds[1];
+            if (!(s[0]&16384u) && !mipmapped) {
+                w[41] = 4u | 64u | (static_sprite_scale==2 ? 16384u : 0u);
+                for (unsigned axis=0;axis<2;++axis) {
+                    const auto start=f(r[4+axis]),end=start+f(r[6+axis]);
+                    const bool reverse=(f(r[18+axis])<f(r[15+axis]))!=(end<start);
+                    if (reverse) w[41] |= axis==0 ? native_sprite_sampling::kSceneIndexedMirrorU : 8192u;
+                    const auto origin=static_cast<std::int32_t>(std::min(start,end));
+                    const auto bound=static_cast<std::int32_t>((reverse ? sprite_bounds[axis]>>16 : sprite_bounds[axis]&65535u)*static_sprite_scale);
+                    w[44+axis]=std::bit_cast<std::uint32_t>(reverse ? bound+origin : bound-origin);
+                }
+                w[46]=SC.width;
+                w[47]=std::uint32_t(SC.widescreen);
+            }
         } else if (replacement_bounds) {
             w[41] = 4u;
             w[42] = record;
@@ -4011,6 +4056,11 @@ static std::vector<native_memory::NativePlane> native_texture_sources(const std:
 
 WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, WGPUComputePassEncoder pass,
                                        WGPUBindGroup scene_data) {
+    return scene_encode(enc,upto,pass,scene_data,nullptr);
+}
+
+WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t upto, WGPUComputePassEncoder pass,
+                                       WGPUBindGroup scene_data, SceneEncodeChunks *chunks) {
     using namespace live;
     WGPUComputePassEncoder cp = pass;
     const auto open = [&] {
@@ -4023,6 +4073,18 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
             cp = nullptr;
         }
     };
+    const auto charge = [&](std::uint64_t steps) {
+        if (!chunks || !chunks->split) return;
+        constexpr unsigned limit = 512;
+        if (chunks->work && (chunks->work>=limit || steps>limit-chunks->work)) {
+            close();
+            chunks->split(chunks->context,enc);
+            chunks->work=0;
+        }
+        // An indivisible op may be heavier than a fresh chunk. Execute it in
+        // order, then require a new encoder before recording more work.
+        chunks->work+=static_cast<unsigned>(std::min<std::uint64_t>(steps,limit-chunks->work));
+    };
     if (scene_before(upto)) scene_portrait_close(false); // direct encode cannot admit an unprepared edit
     if (scene_before(upto)) scene_commit_party(false);
     // The native-density snapshot and its decoded alias/mip continuation
@@ -4032,6 +4094,9 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
     std::uint32_t frozen_boundary=~0u;
     const auto decode_source=[&](const std::uint32_t *setup) {
         const auto planes=native_texture_sources(setup);
+        // Charge a potential miss: base decode + finish, and one overlay per
+        // plane (plus its palette overlay when using an unlatched palette).
+        charge(2+std::uint64_t(planes.size())*((setup[41]&128u) ? 2u : 1u));
         return native_texture_decoder.decode(enc,setup,texture_import::epoch,planes);
     };
 #ifdef AT1_NATIVE_MODEL_SHADOW
@@ -4068,6 +4133,8 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
         }
         case LOp::MemoryImport: {
             close();
+            charge(2+unsigned(op.memory_layout.depth)+
+                   (op.memory_coverage ? unsigned(op.memory_layout.color)+unsigned(op.memory_layout.depth) : 0u));
             export_dirty_surfaces(enc);
             const auto &z=*op.g->depth_owner;
             make_shadow(*op.g);
@@ -4091,6 +4158,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
         }
         case LOp::Authored: {
             close();
+            charge(4);
             // The authored engine's public depth contract is normalized
             // 24-bit. Preserve the exact old plane for unchanged samples.
             auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT,to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
@@ -4124,6 +4192,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
         case LOp::SourceCopy:
         case LOp::Copy: {  // source and destination reads own independent ordered snapshots
             close();
+            charge(op.kind==LOp::Copy ? 2 : 1);
             WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
             from.texture = op.g->color;
             from.origin = {op.rect[0], op.rect[1], 0};
@@ -4158,6 +4227,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
         }
         case LOp::SceneCanvas: {
             close();
+            charge(2);
             open();
             wgpuComputePassEncoderSetPipeline(cp, g_gpu.scene_canvas);
             wgpuComputePassEncoderSetBindGroup(cp, 0, scene_data, 1, &op.param);
@@ -4175,6 +4245,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
         }
         case LOp::SceneFork: {
             close();
+            charge(1);
             auto from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
             auto to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
             from.texture = op.src->color;
@@ -4190,6 +4261,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
                 LV.sealed_authors=op.g->authors.take(op.picture,op.g->id,op.picture_layout);
 #endif
             if (op.texture_seal) break;
+            charge(1);
             WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
             from.texture = op.g->color;
             WGPUTexelCopyBufferInfo to = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
@@ -4228,6 +4300,7 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
                 // run. No fragment reads the source-memory addressing ABI.
                 material_groups[n]=render_group_of(g,g.view_buf,source,textures[n].get());
             }
+            charge(3+std::uint64_t(op.run_count)); // attachments and per-run material groups
             WGPURenderPassColorAttachment colors[2] = {
                 WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT,WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT};
             colors[0].view = g.color_view;
@@ -4348,6 +4421,21 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
                 op.g->depth_owner->integer,op.g->depth_owner->integer_view);
         }
     }
+    if (upto==~0u && LV.cursor==LV.ops.size()) {
+        constexpr std::uint64_t alias_limit=192ull<<20;
+        if (native_memory_bridge.retained_bytes()>alias_limit) {
+            close();
+            charge(2);
+            // Aliased reads use the first source-grid sample, matching this
+            // export. Fold dirty planes in order before dropping the overlay
+            // epoch: an older retained alias could otherwise override newer
+            // packed bits. Live dense attachments and presentation leases
+            // are independent and keep their exact pixels, including Hor+.
+            export_dirty_surfaces(enc);
+            native_memory_bridge.forget_sources();
+            texture_import::invalidate();
+        }
+    }
     // The caller resets its GS pipeline/bindings before dispatching again,
     // and ends any pass still open at the end of the source command stream.
     return cp;
@@ -4381,12 +4469,35 @@ void scene_submitted() {
     LV.vertices.clear();
     LV.setups.clear();
     LV.runs.clear();
+    // Invalid targets have no remaining draw or scanout proof. Previously
+    // encoded work and the alias bridge own independent WGPU references.
+    std::vector<std::uint64_t> invalid;
+    for (auto it=native_targets.begin();it!=native_targets.end();) {
+        const auto &bank=it->second;
+        if (bank.owned() || (bank.gen && bank.gen.get()==SC.selection)) { ++it; continue; }
+        if (bank.gen) invalid.push_back(bank.gen->id);
+        it=native_targets.erase(it);
+    }
+    if (!invalid.empty()) {
+        std::sort(invalid.begin(),invalid.end());
+        const auto release_sources=[&](Gen *g) {
+            if (!g) return;
+            for (auto &s:g->src_groups)
+                if (s.group && std::binary_search(invalid.begin(),invalid.end(),s.src/2)) {
+                    memlog::del_group(s.group);s={};
+                }
+        };
+        release_sources(SC.gen.get());
+        for (auto *bank:retained_scenes()) release_sources(bank->gen.get());
+    }
     // Reuse detached attachments only after all commands referring to their
     // Gen have been recorded and every presentation lease has expired. Queue
     // ordering protects already-submitted draws; no host GPU wait is needed.
     // Bound the pool independently of resolution and slow presentation.
     constexpr std::uint64_t pool_limit = 128ull<<20;
-    const auto bytes = [](const Gen &g) { return std::uint64_t(g.w)*g.h*(4u+(g.depth?4u:0u)+(g.shadow?4u:0u)); };
+    const auto bytes = [](const Gen &g) {
+        return std::uint64_t(g.w)*g.h*(4u+(g.depth_owner?12u:0u))+g.scene_shadow_bytes;
+    };
     for (auto &retired : LV.retired) {
         if (!retired || bytes(*retired)>pool_limit) continue;
         auto *slot = &LV.recycled.front();

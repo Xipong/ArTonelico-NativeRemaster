@@ -465,10 +465,10 @@ class UITests(unittest.TestCase):
                                  capture_output=True, text=True, timeout=180)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn('Event/377.evd:choice/0/0: unsupported target glyph', refused.stderr)
-        # The UI loader has the same closed extension; F0A2 remains unowned.
+        # F0A2 is UI-only metadata, not a glyph; the next private key is still unknown.
         bad_ui = bytearray(ui_payload)
         ns = struct.unpack_from('<I', bad_ui, 48)[0]
-        bad_ui[60+ns:62+ns] = b'\xf0\xa2'
+        bad_ui[60+ns:62+ns] = b'\xf0\xa3'
         bad_ui_package = out/'unknown-glyph.at1ui'
         bad_ui_package.write_bytes(bad_ui)
         refused_ui = subprocess.run(list(map(str, [exe, ELF, bad_ui_package, package, source.rpk])),
@@ -578,7 +578,8 @@ class UITests(unittest.TestCase):
         bad=bytearray(self.payload);struct.pack_into('<I',bad,56,2);bad_cases.append((bad,'UI unbound printf template slots'))
         bad=bytearray(self.payload);bad[60]^=1;bad_cases.append((bad,'UI actual ELF C-string drift'))
         ns=struct.unpack_from('<I',self.payload,48)[0]
-        bad=bytearray(self.payload);bad[60+ns:62+ns]=bytes.fromhex('f0a2');bad_cases.append((bad,'UI glyph absent'))
+        bad=bytearray(self.payload);bad[60+ns:62+ns]=bytes.fromhex('f0a3');bad_cases.append((bad,'UI glyph absent'))
+        bad=bytearray(self.payload);bad[60+ns:62+ns]=bytes.fromhex('f0a2');bad_cases.append((bad,'UI nonbreaking space must join two plain text tokens'))
         bad_cases.append((self.payload[:-1],'truncated UI package'))
         bad_cases.append((self.payload+b'X','UI package EOF'))
         for i,(payload,reason) in enumerate(bad_cases):

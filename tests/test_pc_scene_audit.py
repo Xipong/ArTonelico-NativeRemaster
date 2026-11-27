@@ -92,6 +92,17 @@ class SceneAuditTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "disagree"):
             AUDIT.summarize([line(1), bank(1, "gs", 9)], (1, 1))
 
+    def test_native_draw_and_source_memory_import_are_separate_routes(self):
+        import_bank = ("[at1-scene-bank] frame=2 owner=source-import fbp=0 fbw=10 psm=01 "
+                       "candidate=0 triangles=0 rgba8=0 sprites=0 canvases=0")
+        trace = [line(1, 'native'), line(2, 'source-import', 'movie upload', wide=0), import_bank]
+        report = AUDIT.summarize(trace, (1, 2))
+        self.assertEqual((report['native'], report['source_import'], report['gs']), (1, 1, 0))
+        self.assertEqual(report['fallbacks'], [])
+        self.assertEqual(report['source_imports'][0]['examples'][0]['bank']['owner'], 'source-import')
+        with self.assertRaisesRegex(ValueError, 'disagree'):
+            AUDIT.summarize([line(2, 'native'), import_bank], (2, 2))
+
     def test_invalid_duplicate_utf16(self):
         with self.assertRaises(ValueError):
             AUDIT.summarize([line(3), line(3)], (1, 8))
@@ -142,7 +153,8 @@ int main() {
                             '-I', str(runtime / 'include'), '-o', str(exe), str(src)], check=True)
             proc = subprocess.run([str(exe)], check=True, capture_output=True, text=True)
         summary = AUDIT.summarize(proc.stderr.splitlines(), (1, 2))
-        self.assertEqual(summary['fitted_rects'], {'pc': {'2558x1439+0,0': 1}, 'gs': {'1918x1439+320,0': 1}})
+        self.assertEqual(summary['fitted_rects'], {'pc': {}, 'gs': {}, 'native': {'2558x1439+0,0': 1},
+                                                   'source-import': {'1918x1439+320,0': 1}})
 
     def test_production_window_guard(self):
         path = ROOT / "upstream/runtime/runtime/src/gs/gpu/gpu.cpp"

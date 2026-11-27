@@ -141,19 +141,19 @@ void writers() {
     feed(state(PSMCT32, 1024, 1, 0, 0, 1, 1), bytes(4, 144)); finish(); miss();
     State copy{}; copy.bitbltbuf = 1024u | std::uint64_t(1) << 16 | std::uint64_t(at / 256) << 32 | std::uint64_t(1) << 48;
     copy.trxreg = 1u | std::uint64_t(1) << 32; local_copy(copy); miss();
-    dec_reset(); load_clut(std::uint64_t(PSMT4) << 20 | std::uint64_t(128) << 37, 0); miss();
-    // Open production batch flushes to a raster command; boundary interpreter only records it.
-    palette_consumer = true; g_decode = false;
+    reset_source_identities(); load_clut(std::uint64_t(PSMT4) << 20 | std::uint64_t(128) << 37, 0); miss();
+    // The production batch is emitted to the native scene owner at submit.
+    g_pc_scene = true;
     std::uint32_t shape[kPrimWords] = {}; shape[1] = 3;
     auto &b = g_batch;
     b.prims.append(shape, kPrimWords); b.setups.assign(kSetupWords, 0); b.setups[22] = g_clut_slot;
     b.fbp = at / 256; b.fbw = 1; b.fpsm = PSMZ32; b.minx = b.miny = b.maxx = b.maxy = 0;
-    miss(); check(!raster_palettes.empty(), "pending draw did not execute");
+    miss(); check(scene_draws == 1, "pending native draw did not execute");
+    g_pc_scene = false;
     // Incomplete IMAGE bytes/lead bits cannot certify a hit after flush_all.
     image_begin(state(PSMCT32, 128, 1, 0, 0, 1, 1));
     const std::uint8_t one = 0xFF; image_data(&one, 1); miss();
     g_image.pending.clear(); g_image.lead_bits = 3; miss(); g_image = {};
-    tile_backlog = 1; miss(); tile_backlog = 0;
     post::g_blit_pending = true; miss(); check(!post::g_blit_pending, "baseline lost pending blit boundary");
 }
 void lifecycle() {
@@ -204,15 +204,7 @@ void refusals() {
     sync_exact();
     const auto refused = [&] { auto n = maps; sync_exact(); check(maps == n + 1, "unsupported backend/owner route hit cache"); };
     g_mode = Mode::off; refused(); g_mode = Mode::primary;
-    g_bench.configured = true; refused(); g_bench.configured = false;
     g_download_page.owner = {}; refused(); g_download_page.owner = std::this_thread::get_id();
-    // Real profile diversion does not increment g_submits; separate admission still must.
-    sync_exact();
-    const auto path = std::string(std::getenv("AGENT_OUT_DIR")) + "/page-profile.txt";
-    g_profile_out = std::fopen(path.c_str(), "w"); g_profile_from = 0; g_profile_to = 2; g_timestamps = true;
-    const auto revision = g_download_page.revision, submits_before = g_submits;
-    refused(); check(g_download_page.revision != revision && g_submits == submits_before, "profile route escaped owner admission revision");
-    std::fclose(g_profile_out); g_profile_out = nullptr; g_timestamps = false;
 }
 #ifdef AT1_PAGE_GS_HOOKS
 void gs_lifecycle() {

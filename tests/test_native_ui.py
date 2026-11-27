@@ -75,6 +75,7 @@ def test_native_ui_owned_dense_submission():
     def slices(source):
         types = source[source.index('enum Pipeline {'):source.index('\n', source.index('enum Pipeline {'))] + '\n'
         types += source[source.index('constexpr std::uint32_t kParamStride ='):source.index('\n', source.index('constexpr std::uint32_t kParamStride ='))] + '\n'
+        types += next(line for line in source.splitlines() if line.startswith('constexpr bool g_source_identity =')) + '\n'
         types += scope(source, 'struct Command {') + ';\n'
         types += scope(source, 'struct Arena {') + ' g_arena;\n'
         types += 'std::vector<Command> g_commands;\nstd::vector<std::array<std::uint32_t, kParamStride / 4>> g_param_records;\n'

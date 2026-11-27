@@ -1,6 +1,6 @@
 """Asset-free canonical film output, native seals and immutable bank holds on Vulkan.
 
-Uses deterministic YUV and the checked-in record-35 source contract, not
+Uses deterministic YUV and the checked-in record-35/85 source contracts, not
 retail playback or ELF/SFD provenance.
 """
 import hashlib
@@ -14,7 +14,8 @@ from types import SimpleNamespace
 import pytest
 
 
-def test_native_film_seals_and_bank_holds(tmp_path):
+@pytest.mark.parametrize('movie_scale', [1, 2])
+def test_native_film_seals_and_bank_holds(tmp_path, movie_scale):
     sdk_name = os.environ.get('AT1_LINUX_WGPU_ROOT')
     if not sdk_name:
         pytest.skip('set AT1_LINUX_WGPU_ROOT to the pinned WGPU SDK for native Vulkan readback')
@@ -24,18 +25,22 @@ def test_native_film_seals_and_bank_holds(tmp_path):
 
     # Populate the existing harness's input format, not a captured retail
     # movie. The real capture/replay predicates still validate every field.
-    width, height = 640, 448
-    record, path = 35, 0x00990910
-    words = struct.pack('<6I', record, path, 0, 0x3F800000, 0x3F800000, 0)
-    name = b'movie/AT_OP01.sfd'.ljust(24, b'\0')
+    width, height = 640 // movie_scale, 448 // movie_scale
+    phase = 8 // movie_scale
+    if movie_scale == 1:
+        record, path, name, scale_word = 35, 0x00990910, b'movie/AT_OP01.sfd', 0x3F800000
+    else:
+        record, path, name, scale_word = 85, 0x00990e80, b'movie/op/OP_roll1.sfd', 0x40000000
+    words = struct.pack('<6I', record, path, 0, scale_word, scale_word, 0)
+    name = name.ljust(24, b'\0')
     strips = []
-    for index in range(40):
+    for index in range(width // 16):
         descriptor = [0] * 21
         descriptor[:4] = [128] * 4
-        descriptor[4:6] = [8, 8]
-        descriptor[8:10] = [1728 * 16 + index * 256, 1824 * 16]
-        descriptor[12:14] = [264, height * 16 + 8]
-        descriptor[16:18] = [1728 * 16 + (index + 1) * 256, (1824 + height) * 16]
+        descriptor[4:6] = [phase, phase]
+        descriptor[8:10] = [1728 * 16 + index * 256 * movie_scale, 1824 * 16]
+        descriptor[12:14] = [256 + phase, height * 16 + phase]
+        descriptor[16:18] = [1728 * 16 + (index + 1) * 256 * movie_scale, (1824 + 448) * 16]
         descriptor[20] = 6
         strips.append(struct.pack('<21I', *descriptor))
     y, x = np.indices((height, width))
@@ -58,24 +63,31 @@ def test_native_film_seals_and_bank_holds(tmp_path):
     (tmp_path / 'native-film.stdout').write_text(result.stdout)
     (tmp_path / 'native-film.stderr').write_text(result.stderr)
     assert result.returncode == 0 and 'Validation Error' not in result.stderr, result.stdout + result.stderr
-    assert 'PASS FMV entry repeated exact prior wide RGBA' in result.stdout
-    assert 'PASS exact classic hold across unrelated writes' in result.stdout
+    if movie_scale == 1:
+        assert 'PASS FMV entry repeated exact prior wide RGBA' in result.stdout
+        assert 'PASS exact classic hold across unrelated writes' in result.stdout
+    assert 'PASS native UI at reduced target density' in result.stdout
 
-    # The packed scanout still reads canonical VRAM when the native bank
-    # cannot be shown. Check that the ordered whole-image draw published the
-    # same pixels as the original strips, not just that the native seal did.
+    # Packed display is a subsequent reader of the native draw, not a raster
+    # fallback. Both producers must match the independent YUV/CSC oracle.
+    decoded = ipu_rgb(planes, width, height)
+    expected = decoded.repeat(movie_scale, axis=0).repeat(movie_scale, axis=1)
+    for kind in ('legacy', 'whole'):
+        pixels = np.fromfile(tmp_path / f'point-{kind}.rgba', np.uint8).reshape(448, 640, 4)
+        wrong = np.any(pixels[..., :3] != expected, axis=-1)
+        assert not np.any(wrong), (kind, int(wrong.sum()), np.argwhere(wrong)[:12].tolist())
     for suffix in ('.rgba', '-blit.rgba'):
         strips = (tmp_path / f'point-legacy{suffix}').read_bytes()
         whole = (tmp_path / f'point-whole{suffix}').read_bytes()
         assert strips and whole == strips, f'whole-frame point scanout differs from strips: {suffix}'
 
-    # This independent oracle checks all eight native targets, both banks,
+    # This independent oracle checks native targets, both banks,
     # source holds and the final 4:3 resolve. The C++ fixture additionally
     # requires texture-backed non-film holds and checks their revocation.
-    native = verify_native(tmp_path, ipu_rgb(planes, width, height))
-    assert len(native) == 8
+    native = verify_native(tmp_path, decoded)
+    assert len(native) == (8 if movie_scale == 1 else 7)
     report = {'scope': 'native film seals and bank holds; deterministic synthetic source, not retail playback',
               'source_sha256': hashlib.sha256(source).hexdigest(), 'source_binding': binding,
               'native_pixel_oracles': native}
     (tmp_path / 'native-film-holds.json').write_text(json.dumps(report, indent=2) + '\n')
-    print('Native film seals: 8 pixel oracles; exact wide/classic texture holds and refusal controls passed')
+    print(f'Native film seals ({movie_scale}x decoded): {len(native)} pixel oracles; bank holds and refusal controls passed')

@@ -84,8 +84,7 @@ def test_authored_effect_binds_and_composes_without_owning_other_writers(tmp_pat
     plain_condition=b'const bool t = c.r[2].d[0] != 0ull;'
 
     def visibility_condition(pc):
-        return (f'const bool t = c.r[2].d[0] != 0ull && '
-            f'!ps2::at1_widescreen::session().native_sprite_visible(c, 0x{pc:08X}u);').encode()
+        return f'const bool t = !ps2::at1_widescreen::session().native_sprite_visible(c, 0x{pc:08X}u);'.encode()
 
     def add_visibility(text, pc):
         label=f'\nL_{pc:08X}:\n'.encode()

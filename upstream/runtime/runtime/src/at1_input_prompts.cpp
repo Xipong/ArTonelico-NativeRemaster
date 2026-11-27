@@ -32,6 +32,22 @@ constexpr unsigned char shop_sell[] = {
 0x94,0x84,0x8b,0x70,0x82,0xb7,0x82,0xe9,0x83,0x41,0x83,0x43,0x83,0x65,0x83,0x80,0x82,0xf0,0x91,0x49,0x91,0xf0,0x82,0xb5,0x82,0xc4,0x82,0xad,0x82,0xbe,0x82,0xb3,0x82,0xa2,0x81,0x40,0x81,0x40,0x81,0x40,0x81,0x40,0x81,0x40,0x81,0x40,0x81,0x40,0x81,0x40,0x81,0x40,0x8c,0x88,0x92,0xe8,0x49,0x4d,0x30,0x30,0x81,0x40,0x96,0xdf,0x82,0xe9,0x49,0x4d,0x30,0x31,0x00};
 constexpr unsigned char equipment_select[] = {
 0x91,0x49,0x91,0xf0,0x49,0x4d,0x30,0x34,0x81,0x40,0x8c,0x88,0x92,0xe8,0x49,0x4d,0x30,0x30,0x81,0x40,0x96,0xdf,0x82,0xe9,0x49,0x4d,0x30,0x31,0x00};
+constexpr unsigned char character_select[] =
+    "\x83\x4c\x83\x83\x83\x89\x83\x4e\x83\x5e\x81\x5b\x91\x49\x91\xf0"
+    "IM06\x81\x40\x8c\x88\x92\xe8" "IM00\x81\x40\x96\xdf\x82\xe9" "IM01";
+constexpr unsigned char equipment_slot[] =
+    "\x91\x95\x94\xf5\x95\x69\x91\x49\x91\xf0" "IM04\x81\x40\x83\x4c\x83\x83\x83\x89\x90\xd8\x91\xd6"
+    "IM05\x81\x40\x8c\x88\x92\xe8" "IM00\x81\x40\x96\xdf\x82\xe9" "IM01";
+constexpr unsigned char equipment_item[] =
+    "\x91\x95\x94\xf5\x91\x49\x91\xf0" "IM06\x81\x40\x8c\x88\x92\xe8" "IM00\x81\x40\x96\xdf\x82\xe9" "IM01";
+constexpr unsigned char formation_character[] =
+    "\x83\x4c\x83\x83\x83\x89\x82\xf0\x91\x49\x91\xf0\x82\xb5\x82\xc4\x82\xad\x82\xbe\x82\xb3\x82\xa2"
+    "\x81\x40\x81\x40\x81\x40\x81\x40\x81\x40\x81\x40\x81\x40\x81\x40\x81\x40\x91\x49\x91\xf0"
+    "IM06\x81\x40\x8c\x88\x92\xe8" "IM00\x81\x40\x96\xdf\x82\xe9" "IM01";
+constexpr unsigned char formation_reyvateil[] =
+    "\x83\x8c\x81\x5b\x83\x94\x83\x40\x83\x65\x83\x43\x83\x8b\x82\xf0\x91\x49\x91\xf0\x82\xb5\x82\xc4\x82\xad\x82\xbe\x82\xb3\x82\xa2"
+    "\x81\x40\x81\x40\x81\x40\x81\x40\x81\x40\x91\x49\x91\xf0"
+    "IM06\x81\x40\x8c\x88\x92\xe8" "IM00\x81\x40\x96\xdf\x82\xe9" "IM01";
 constexpr unsigned char formation_swap[] =
     "\x93\xfc\x82\xea\x91\xd6\x82\xa6\x82\xe9\x83\x4c\x83\x83\x83\x89\x82\xf0\x91\x49\x91\xf0\x82\xb5\x82\xc4\x82\xad\x82\xbe\x82\xb3\x82\xa2"
     "\x81\x40\x81\x40\x81\x40\x81\x40\x91\x49\x91\xf0" "IM06\x81\x40\x8c\x88\x92\xe8" "IM00\x81\x40\x96\xdf\x82\xe9" "IM01";
@@ -65,6 +81,13 @@ constexpr Source sources[] = {
     {0xa3b8d0,album_movie,"IM04IM00IM01",0x2d6ef4,0x3c0500a4,0x24a5b8d0},
     {0xa5f980,craft_recipe,"IM06IM00IM01",0x312ef0,0x3c0500a6,0x24a5f980},
     {0xa5fa18,craft_quantity,"IM05IM00IM01",0x31438c,0x3c0500a6,0x24a5fa18},
+    // JP needs these identities even when no translation package is loaded.
+    {0xa41580,character_select,"IM06IM00IM01",0x30deb0,0x3c0500a4,0x24a51580},
+    {0xa415b0,equipment_slot,"IM04IM05IM00IM01",0x30e644,0x3c0500a4,0x24a515b0},
+    {0xa416d0,equipment_item,"IM06IM00IM01",0x30f2c0,0x3c0500a4,0x24a516d0},
+    {0xa2d508,formation_character,"IM06IM00IM01",0x2c8440,0x3c0500a3,0x24a5d508},
+    {0xa2d598,formation_reyvateil,"IM06IM00IM01",0x2c880c,0x3c0500a3,0x24a5d598},
+    {0xa606b8,character_select,"IM06IM00IM01",0x328000,0x3c0500a6,0x24a506b8},
 };
 struct Scope {
     const Source *source;

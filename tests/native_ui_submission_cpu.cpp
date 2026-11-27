@@ -18,8 +18,7 @@ namespace ps2::gs::gpu {
 struct DenseEffectTarget; // outside the extracted slice; Command only carries an empty shared_ptr here
 #include "native_ui_submit_types.inc"
 Mode g_mode = Mode::primary;
-bool g_device = true, g_pc_scene = false, g_dec_on = true;
-std::array<bool, kPipelines> g_pipelines;
+bool g_device = true, g_pc_scene = true;
 unsigned g_scale = 1;
 std::vector<std::string> events;
 struct Range { std::uint64_t lo,hi; bool operator==(const Range &) const = default; };
@@ -35,7 +34,7 @@ bool draw_hud_caption(const State &, const at1::native_ui::Canvas &, const char 
 }
 
 namespace hw {
-SceneCanvas next_scene{};
+SceneCanvas next_scene{0,0,0,0,640,448,false,0,0};
 void scene_position(unsigned pos) {
     if (pos != g_commands.size()) throw std::runtime_error("scene command ordering");
     events.push_back("scene-pos");
@@ -47,9 +46,6 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &, const at1::native_ui:
     events.push_back("scene-canvas");
     return next_scene;
 }
-void scene_writer(std::uint64_t, std::uint64_t, std::uint32_t, const std::uint32_t *, SceneUploadParams) {
-    events.push_back("scene-writer");
-}
 }
 #include "native_ui_submit_functions.inc"
 }
@@ -59,7 +55,6 @@ int main() {
     unsigned checks = 0;
     const auto check = [&](bool ok) { ++checks; if (!ok) throw std::runtime_error("native submission " + std::to_string(checks)); };
     try {
-        g_pipelines.fill(true);
         State state{}; state.prmodecont = 1;
         state.ctx[0].frame = 2ull << 16;
         state.ctx[0].xyoffset = (1728 * 16ull) | ((1824 * 16ull) << 32);
@@ -113,11 +108,21 @@ int main() {
         scene_input.wide_origin.reset();
         events.clear();
         hw::next_scene = {};
+        const auto queued = g_commands.size(), parameters = g_param_records.size(), words_before_refusal = g_arena.size();
+        const char *unavailable = nullptr;
+        check(!draw_native_ui(state, scene_input, &unavailable));
+        check(unavailable && !std::strcmp(unavailable, "native-canvas-target-unavailable"));
+        check(g_commands.size() == queued && g_param_records.size() == parameters &&
+              g_arena.size() == words_before_refusal &&
+              events == std::vector<std::string>({"flush", "scene-pos", "scene-canvas"}));
+        // Empty projected bounds do not revoke the canonical source write.
+        hw::next_scene = {0,0,0,0,128,64,false,0,0};
+        events.clear();
         check(draw_native_ui(state, scene_input));
         check(g_param_records.back()[23] == 0 && g_param_records.back()[24] == 0 &&
-              g_param_records.back()[25] == 0 && g_param_records.back()[26] == 0 && g_param_records.back()[27] == 0);
-        check(events == std::vector<std::string>({"flush", "scene-pos", "scene-canvas", "scene-writer", "scene-writer", "hd", "rendered", "decode", "hd", "rendered", "decode"}));
-        g_pc_scene = false;
+              g_param_records.back()[25] == 0 && g_param_records.back()[26] == 0 && g_param_records.back()[27] == 1);
+        const std::vector<std::string> written_events{"flush", "scene-pos", "scene-canvas", "hd", "rendered", "decode", "hd", "rendered", "decode"};
+        check(events == written_events);
         g_arena.clear(); g_commands.clear(); g_param_records.clear();
         for (unsigned scale : {1u, 2u, 3u, 4u, 5u, 6u}) for (unsigned density : {1u, 2u, 4u}) {
             g_scale = scale;
@@ -125,7 +130,7 @@ int main() {
             const auto old_words = g_arena.size(), old_commands = g_commands.size();
             events.clear();
             check(draw_native_ui(state, c));
-            check(events == std::vector<std::string>({"flush", "hd", "rendered", "decode", "hd", "rendered", "decode"}));
+            check(events == written_events);
             check(g_commands.size() == old_commands + 1 && g_param_records.size() == g_commands.size());
             const auto &p = g_param_records.back();
             check(p[2] == 62 && p[3] == 30 && p[4] == 3 && p[5] == 3 && p[6] == old_words && p[12] == density);
@@ -144,7 +149,7 @@ int main() {
             events.clear(); auto bad = c;
             if (kind == 0) g_mode = Mode::off;
             if (kind == 1) g_device = false;
-            if (kind == 2) g_pipelines[kNativeUi] = false;
+            if (kind == 2) g_pc_scene = false;
             if (kind == 3) bad.raster_scale = 3;
             if (kind == 4) bad.rgba.back() = 0x81000000;
             if (kind == 5) bad.rgba.pop_back();
@@ -153,7 +158,7 @@ int main() {
             const char *expected[]={"non-primary-renderer","native-ui-pipeline-unavailable","native-ui-pipeline-unavailable","invalid-canvas","opacity-domain","invalid-canvas"};
             check(reason && !std::strcmp(reason,expected[kind]));
             check(events.empty() && g_arena.size() == words && g_commands.size() == commands && g_param_records.size() == params);
-            g_mode = Mode::primary; g_device = true; g_pipelines[kNativeUi] = true;
+            g_mode = Mode::primary; g_device = true; g_pc_scene = true;
         }
         // Force the real Arena growth path at the admitted maximum, preserving
         // previously published payloads. Never store caller pointers in queue.
@@ -178,7 +183,7 @@ int main() {
             c.rgba.back() = 0x0177bb11; // low-alpha coverage on the last logical pixel
             const auto words = g_arena.size(), commands = g_commands.size();
             events.clear(); check(draw_native_ui(state, c));
-            check(events == std::vector<std::string>({"flush", "hd", "rendered", "decode", "hd", "rendered", "decode"}));
+            check(events == written_events);
             const auto &p = g_param_records.back();
             const auto record = 1 + density * density;
             check(p[13] == 1 && p[14] == 2 && p[12] == density && p[6] == words);

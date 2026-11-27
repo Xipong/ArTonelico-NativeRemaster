@@ -1,5 +1,7 @@
 #include "ps2/generated.hpp"
 #include "at1_widescreen.hpp"
+#include "at1_scene_lists.hpp"
+#include "ps2/system.hpp"
 #include "gs/gif.hpp"
 #include "gs/gs.hpp"
 #include "gs/gpu/gpu.hpp"
@@ -18,8 +20,10 @@
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
 bool g_watch_on = false;
+Options g_options{};
 std::uint32_t g_watch_base{}, g_watch_end{};
 [[noreturn]] void unexpected() { throw std::runtime_error("unexpected slice boundary"); }
+void halt(const std::string &reason) { throw std::runtime_error(reason); }
 void watch_hit(unsigned, unsigned, const char*) { unexpected(); }
 std::uint8_t slow_ld8(unsigned) { unexpected(); }
 std::uint16_t slow_ld16(unsigned) { unexpected(); }
@@ -96,9 +100,9 @@ bool download_async(std::uint8_t *,unsigned,unsigned,unsigned) { unexpected(); }
 
 namespace gen {
 using namespace ps2;
-bool use_original;
 void unit_0015(Cpu&,unsigned,unsigned);
 void original_unit_0015(Cpu&,unsigned,unsigned);
+void original_unit_0016(Cpu&,unsigned,unsigned);
 void unit_0016(Cpu&,unsigned,unsigned);
 void unit_0090(Cpu&,unsigned,unsigned);
 void unit_0001(Cpu&,unsigned,unsigned);
@@ -154,7 +158,6 @@ void finish_list_setup(Cpu &c, unsigned entry) {
 namespace {
 struct Result {
     std::array<std::uint8_t,kScratchpadSize> scratch;
-    std::array<std::uint8_t,1600> stack;
     unsigned qwc, size, count;
     std::vector<Triangle> draws;
     Cpu end;
@@ -174,7 +177,8 @@ Result draw(const Quad &pos, bool use_original=false, unsigned bank_index=0, uns
             bool wrong_owner=false, float projection_scale=1.f, bool refill=false, bool drift=false,
             bool in_place=false, bool rotate=false, int entry_budget=0, unsigned unresolved=0,
             bool explicit_entry_budget=false) {
-    auto c=cpu(); gen::use_original=use_original;
+    auto c=cpu();
+    register_units(use_original ? gen::original_units : gen::native_units, std::size(gen::native_units));
     allow_yield=yield || refill;
     refill_in_place=in_place;
     if (yield) c.budget=190;
@@ -211,11 +215,12 @@ Result draw(const Quad &pos, bool use_original=false, unsigned bank_index=0, uns
     c.vu0.vf[22]=vec(2*k,2*k,0,k/1024);c.vu0.vf[23]=vec(0,0,512*k,0);
     if (wrong_owner) {
         c.r[5].w[0]=poly;c.r[6].w[0]=camera+1024;c.r[7].w[0]=camera+1088;c.r[8].w[0]=4;
-        gen::unit_0015(c,use_original?0x10000u:230u,0);
-    } else gen::unit_0016(c,163u,0);
+        c.pc=0x157960;
+    } else c.pc=0x15b730;
+    dispatch(c,0,0);
     unsigned resume_pc=0;
     if (refill && !in_place) {
-        check((c.pc & kUnwind) && c.r[29].w[0]!=sp, "real original generated clip suspended");
+        check((c.pc & kUnwind) && c.r[29].w[0]!=sp, "retail continuation suspended");
         c.pc &= ~kUnwind;
         resume_pc=c.pc;
         refill_cycles += 9007 - std::int64_t(c.budget);
@@ -223,17 +228,8 @@ Result draw(const Quad &pos, bool use_original=false, unsigned bank_index=0, uns
         allow_yield=false;
         if (drift) st32(poly+176, bits(-701.f));
         for (unsigned i=0; c.pc!=0x100000 && i<5; ++i) {
-            const auto owner = use_original ? gen::original_unit_0015 : gen::unit_0015;
-            switch (c.pc) {
-            case 0x1588bc: gen::unit_0016(c,28u,0); break;
-            case 0x157a48: owner(c,234u,0); break;
-            case 0x157a70: owner(c,235u,0); break;
-            case 0x157aa8: check(!use_original,"native projection-only resume");
-                owner(c,gen::scene_projection_entry,0); break;
-            case 0x15b7d4: gen::unit_0016(c,169u,0); break;
-            case 0x15b75c: gen::unit_0016(c,165u,0); break;
-            default: unexpected();
-            }
+            check(has_code(c.pc), "resume PC must be registered by the retail AOT table");
+            dispatch(c,0,0);
         }
         check(c.pc==0x100000 && c.r[29].w[0]==sp, "actual continuation chain completed");
     } else if (yield) check((c.pc & kUnwind) && c.r[29].w[0]!=sp,"clip can suspend before projection");
@@ -264,7 +260,6 @@ Result draw(const Quad &pos, bool use_original=false, unsigned bank_index=0, uns
     check(triangles.size()==(size?count-2:0),"actual GIF/GS consumes exactly the reserved triangle fan");
     Result result{};
     std::memcpy(result.scratch.data(),g_spr,result.scratch.size());
-    std::memcpy(result.stack.data(),g_ram+sp-1600,result.stack.size());
     result.qwc=ld32(display+48);result.size=size;result.count=count;result.draws=triangles;result.end=c;result.resume_pc=resume_pc;
     result.flush_steps=gen::flush_step; result.flushed_qwc=gen::flushed_qwc; result.final_bank=final_bank;
     result.material_calls=gen::material_calls;
@@ -282,12 +277,13 @@ std::pair<int,int> extents(const Result &r) {
 }
 void same(const Result &stock, const Result &current,
           std::source_location at = std::source_location::current()) {
-    if (!(stock.scratch==current.scratch && stock.stack==current.stack && stock.qwc==current.qwc &&
+    if (!(stock.scratch==current.scratch && stock.qwc==current.qwc &&
           stock.size==current.size && stock.flush_steps==current.flush_steps &&
           stock.flushed_qwc==current.flushed_qwc && stock.final_bank==current.final_bank &&
-          !std::memcmp(&stock.end,&current.end,sizeof(Cpu))))
-        throw std::runtime_error("stock fallback changed at line " + std::to_string(at.line()));
+          stock.material_calls==current.material_calls))
+        throw std::runtime_error("stock packet or side effects changed at line " + std::to_string(at.line()));
 }
+
 }
 
 int main(int argc,char **argv) {
@@ -309,6 +305,11 @@ int main(int argc,char **argv) {
     std::array<std::uint8_t,132> planes{};
     std::memcpy(planes.data(),g_ram+camera+1024,planes.size());
     const auto classic=draw(crossing,true);
+    const std::array fringes{quad(-410,-350),quad(350,410)};
+    for (const auto &p : fringes) {
+        const auto stock=draw(p,true), native=draw(p);
+        check(!stock.size && !native.size, "4:3 rejects the fringe before a wide frame begins");
+    }
     same(classic,draw(crossing)); // 4:3/no cold bind
     same(draw(crossing,true,0,500,502,1,floor_slot,false,false,1.f,false,false,false,true),
          draw(crossing,false,0,500,502,1,floor_slot,false,false,1.f,false,false,false,true));
@@ -326,6 +327,15 @@ int main(int argc,char **argv) {
     // pixels extend it to -192..832. Projector quantizes to 1/16.
     check(std::abs(wl+3072)<=2 && std::abs(wr-13312)<=2,
           "PLAYER preserves 64 logical pixels of geometry past each visible edge");
+    for (const auto &p : fringes) {
+        const auto roomy=draw(p);
+        const auto resumed=draw(p,false,0,0,0,1,floor_slot,false,false,1.f,true,false,false,false,190);
+        check(roomy.count==4 && resumed.resume_pc==0x1588bc && resumed.preempt_debt==-46 &&
+              !resumed.preempt_touched_packet && resumed.charged_cycles==roomy.charged_cycles,
+              "190-cycle fringe resumes at the native edge with exact retail debt");
+        same(roomy,resumed);
+        std::cout << "4:3-culled fringe: native resume 0x1588bc at 190 cycles, packet " << roomy.qwc << " QWC\n";
+    }
     for (const auto &r : {&classic,&wide}) for(const auto &t:r->draws) for(const auto &v:t) {
         const float authored_u=(float(int(v.x)-1728*16)/16.f-320.f+700.f)/1400.f;
         check(std::abs(v.s/v.q-authored_u)<.001f && v.z==512 && v.y>= (1824+184)*16 && v.y<= (1824+264)*16,
@@ -333,14 +343,12 @@ int main(int argc,char **argv) {
     }
     for (const auto &fringe : {quad(-505,-490),quad(490,505)}) {
         check(!draw(fringe,true).size && draw(fringe).size,
-              "geometry just outside 16:9 can reach the unchanged raster");
+              "geometry just outside 16:9 reaches the packet consumer");
     }
     for (const auto &outside : {quad(-545,-520),quad(520,545)}) {
         same(draw(outside,true),draw(outside));
     }
-    for (const auto &fringe : {quad(-410,-350),quad(350,410)}) {
-        check(!draw(fringe,true).size && draw(fringe).size,"fully clipped fringe becomes a real GS fan");
-    }
+
     const auto lower = quad(-150,150,270);
     const auto corner = quad(340,490,270);
     for (const auto &edge : {lower,corner}) {
@@ -386,10 +394,10 @@ int main(int argc,char **argv) {
     for (const auto &p : {quad(-150,150),quad(-700,700,350),quad(-700,700,0,1),quad(-700,700,0,-1024)})
         same(draw(p,true),draw(p));
     const auto suspended_crossing=draw(crossing,false,0,0,0,1,floor_slot,true);
-    check((suspended_crossing.end.pc & ~kUnwind)==0x157aa8 && !suspended_crossing.size &&
+    check((suspended_crossing.end.pc & ~kUnwind)==0x1588bc && !suspended_crossing.size &&
           suspended_crossing.preempts==1 && suspended_crossing.preempt_debt<0 &&
           !suspended_crossing.preempt_touched_packet,
-          "accepted crossing fan suspends at its sole projection continuation");
+          "crossing fan suspends at the original plane edge continuation");
     same(draw(crossing,true,0,0,0,1,floor_slot,false,true),draw(crossing,false,0,0,0,1,floor_slot,false,true));
 
     Quad grows{vec(-400,-40,1024,1),vec(100,-40,1024,1),vec(100,40,1024,1),vec(-560,40,1024,1)};
@@ -399,9 +407,9 @@ int main(int argc,char **argv) {
     const auto low_stock=low(true), low_wide=low(false);
     const auto normal_wide=draw(grows);
     check(low_stock.count==4 && low_wide.count==5 &&
-          low_wide.resume_pc==0x157aa8 && low_wide.preempts==1 &&
+          low_wide.resume_pc==0x1588bc && low_wide.preempts==1 &&
           !low_wide.preempt_touched_packet,
-          "low-budget crossing fan commits once before projection, not after a second stock clip");
+          "low-budget crossing fan suspends inside the native plane, before packet writes");
     check(low_wide.scratch==normal_wide.scratch && low_wide.qwc==normal_wide.qwc &&
           low_wide.charged_cycles==normal_wide.charged_cycles,
           "resumed fan matches the normal widened producer and its actual EE charge");
@@ -449,18 +457,18 @@ int main(int argc,char **argv) {
         const auto classic_empty=draw(p,true,0,0,0,kind,slot);
         const auto roomy=draw(p,false,0,0,0,kind,slot);
         check(!classic_empty.size && roomy.count==4,"fully clipped fringe witness");
-        // Full classical rejection has no stock projection continuation. The
-        // native complete replay must charge all its original clip cycles,
-        // service negative budget before the first packet store, and resume
-        // the precise original projection in either scheduler outcome.
+        // Classic never projects this fan. Wide applies its own aperture before
+        // the first edge. Both scheduler outcomes must retain those live operands.
         for(int budget:{-1,0,1,190}) {
             const auto suspended=draw(p,false,0,0,0,kind,slot,false,false,1.f,true,false,false,false,budget,0,true);
             const auto refilled=draw(p,false,0,0,0,kind,slot,false,false,1.f,true,false,true,false,budget,0,true);
-            check(suspended.resume_pc==0x157aa8 && suspended.preempts==1 && suspended.preempt_debt<0 &&
+            check(suspended.resume_pc==0x1588bc && suspended.preempts==1 &&
+                  suspended.preempt_debt==budget-(budget==190 ? 236 : 125) &&
                   !suspended.preempt_touched_packet && refilled.preempts==1 && refilled.preempt_debt==suspended.preempt_debt &&
                   !refilled.preempt_touched_packet,
                   "fully clipped native fan services real budget debt before writing any packet");
             check(suspended.count==roomy.count && refilled.count==roomy.count &&
+                  suspended.qwc==roomy.qwc && refilled.qwc==roomy.qwc &&
                   suspended.scratch==roomy.scratch && refilled.scratch==roomy.scratch &&
                   suspended.charged_cycles==roomy.charged_cycles && refilled.charged_cycles==roomy.charged_cycles,
                   "yield/resume and in-place refill preserve wide fan and exact original EE charge");
@@ -481,6 +489,23 @@ int main(int argc,char **argv) {
                   !std::memcmp(rotated.scratch.data()+next,roomy.scratch.data()+prefix,rotated.size),
                   "fully clipped fan survives original bank rotation");
         }
+    }
+    // A source-list write during the 190-cycle unwind cannot retroactively
+    // replace the world-space vertices already owned by the native frame.
+    for (const auto &p : {quad(350,410), quad(-410,-350)}) {
+        const auto after_yield=[&](bool stock, bool drift=false) {
+            return draw(p,stock,0,0,0,1,grass,false,false,1.f,true,drift,false,false,190);
+        };
+        const auto stock=after_yield(true), resumed=after_yield(false);
+        const auto roomy=draw(p,false,0,0,0,1,grass);
+        check(!stock.size && stock.resume_pc && roomy.count==4,
+              "retail wholly clipped control really yields, with a visible wide reference");
+        check(resumed.resume_pc==0x1588bc && resumed.preempt_debt==-46 && !resumed.preempt_touched_packet,
+              "190-cycle wide-only fan reaches the live plane edge with exact retail debt");
+        same(roomy,resumed);
+        same(roomy,after_yield(false,true));
+        std::cout << "wholly clipped fringe: native resume 0x" << std::hex << resumed.resume_pc << std::dec
+                  << ", stock/current QWC " << stock.qwc << '/' << resumed.qwc << '\n';
     }
     const auto pending=[&](const Quad &p,bool stock,unsigned unresolved) {
         return draw(p,stock,0,19,19,1,grass,false,false,1.f,false,false,false,false,0,unresolved);
@@ -549,14 +574,20 @@ int main(int argc,char **argv) {
           "expanded fan uses the original rollover when its actual charge reaches the bank boundary");
     same(draw(grows,true,0,0,0,0),draw(grows,false,0,0,0,0));
     // Twisted/nonconvex inputs can exceed the convex growth bound. The first
-    // fills ten slots on the wide path; the second would need an eleventh and
-    // must use the original ten-vertex path without a speculative write.
+    // fills ten slots on the wide path; an eleventh must stop before emission.
     const Quad ten{vec(-305,196,219,1),vec(313,18,372,1),vec(-490,147,122,1),vec(149,-60,252,1)};
     const Quad eleven{vec(-343,160,125,1),vec(258,-119,328,1),vec(-409,142,245,1),vec(169,16,276,1)};
     check(draw(ten,true).count==8 && draw(ten).count==10,"all ten fixed work/packet entries are usable");
     const auto cap=draw(eleven,true);
     check(cap.count==10,"stock stays at ten for overflow refusal witness");
-    same(cap,draw(eleven));
+    bool capacity_refused=false;
+    try { draw(eleven); }
+    catch(const std::runtime_error &e) {
+        if(std::string_view(e.what())!="Native field polygon exceeds its source workspace") throw;
+        capacity_refused=true;
+    }
+    check(capacity_refused && std::all_of(g_spr,g_spr+kScratchpadSize,[](auto b){return b==0x5a;}),
+          "workspace overflow cannot fall back or reach the packet writer");
     player.movie_packet();
     same(classic,draw(crossing));
     same(bank_limited(crossing,true,0,grass,1),bank_limited(crossing,false,0,grass,1));

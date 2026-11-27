@@ -14,7 +14,7 @@ class LosslessDDS(unittest.TestCase):
         for name in ('at1_hd_textures.cpp', 'at1_hd_textures.hpp', 'at1_dds.hpp', 'at1_dds_file.hpp'):
             self.assertEqual((ROOT/'native'/name).read_bytes(), (GPU/name).read_bytes(), name)
         shader = (ROOT/'native/at1_hd_sampling.wgsl').read_text().strip()
-        self.assertIn(shader, (GPU/'gs.wgsl').read_text())
+        self.assertEqual((GPU/'hwdraw.wgsl').read_text().count(shader), 1)
         self.assertIn('if (fmt == 4u || fmt == 5u)', shader)
 
     def test_formats_and_envelope(self):

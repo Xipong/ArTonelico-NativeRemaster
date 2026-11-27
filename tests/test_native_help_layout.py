@@ -13,6 +13,9 @@ from compile_campaign_targets import ui_catalog
 
 CAMPAIGN = ui.PROJECT / 'localization/ru-campaign'
 OWNER = (0x2ccc60, 0x2ccde4)
+ITEM_SOURCE = (0x2c5d60, 0x2c5d80)
+SKILL_SOURCE = (0x32a090, 0x32a0ac)
+INTERNAL_ENTRIES = {'0073': OWNER[0], '0071': ITEM_SOURCE[0], '008A': SKILL_SOURCE[0]}
 SPANS = {
     '0073': [OWNER],
     '0003': [(0x10e5ec, 0x10e79c), (0x10ecbc, 0x10ed04)],
@@ -20,6 +23,11 @@ SPANS = {
     '0005': [(0x1147e8, 0x114a90), (0x114ccc, 0x114f44), (0x116510, 0x116588), (0x117164, 0x11724c), (0x117638, 0x117648)],
     '0006': [(0x118b58, 0x118b98), (0x118fe4, 0x119060)],
     '000C': [(0x130adc, 0x132e54), (0x132fec, 0x133ad0)],
+    '0020': [(0x183e3c, 0x183e44)],
+    '0071': [ITEM_SOURCE],
+    '0075': [(0x2d7768, 0x2d77cc)],
+    '0076': [(0x2d8b70, 0x2d8c94), (0x2d9204, 0x2d924c)],
+    '008A': [SKILL_SOURCE],
     '00B5': [(0x3d6f50, 0x3d71a0), (0x3d7350, 0x3d7508)],
 }
 
@@ -38,9 +46,19 @@ def make_slices(folder, output):
             raw = ui.ins.instrument_help(raw)
         body = ''
         for begin, end in spans:
-            suffix = (f'{c_label(end)} c.pc = c.r[31].w[0]; return;\n' if (begin, end) == OWNER else
+            suffix = (f'{c_label(end)} c.pc = 0x1fff000u; return;\n' if (begin, end) in (OWNER, ITEM_SOURCE, SKILL_SOURCE) else
                       f'{c_label(end)} throw std::runtime_error("Help slice fallthrough {end:08x}");\n')
-            body += raw[raw.index(c_label(begin) + '\n'):raw.index(c_label(end) + '\n')] + suffix
+            start = raw.index(c_label(begin) + '\n')
+            if (begin, end) == ITEM_SOURCE:
+                # End after the config store, before the unrelated ability query.
+                stop = raw.index('    c.budget -= 5;', raw.index(c_label(0x2c5d74), start))
+            else:
+                stop = raw.index(c_label(end) + '\n', start)
+            fragment = raw[start:stop]
+            if (begin, end) == SKILL_SOURCE:
+                assert fragment.count('goto L_0032A0D0;') == 1
+                fragment = fragment.replace('goto L_0032A0D0;', 'goto L_0032A0AC;', 1)
+            body += fragment + suffix
         if unit == '000C':
             body = ui.ins.instrument_text_layout(body)
             for pc in ui.ins.HOOKS:
@@ -57,10 +75,9 @@ def make_slices(folder, output):
             body = body.replace('L_00114E00:\n', 'L_00114E00:\n    help_icon_packet(c);\n', 1)
         labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
         cases = [(entry, label) for entry, label in re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);', raw) if label in labels]
-        if unit == '0073':
-            # Internal owner continuation: enter after unrelated Help tabs,
-            # selectors and chrome setup, with their live caller inputs.
-            cases.append(('65534', c_label(OWNER[0])[:-1]))
+        if unit in INTERNAL_ENTRIES:
+            # Enter the producer continuation after unrelated selector/chrome setup.
+            cases.append(('65534', c_label(INTERNAL_ENTRIES[unit])[:-1]))
         if unit == '0003':
             # VRAM texture residency is not the measured geometry boundary.
             cases += [('92', 'cache_texture'), ('175', 'cache_texture')]
@@ -83,14 +100,14 @@ def make_slices(folder, output):
     for unit in SPANS:
         base = 0x100000 + int(unit, 16) * 0x4000
         entry = f'gen::entries_{unit}[(c.pc-0x{base:x})>>2]'
-        if unit == '0073':
-            entry = f'c.pc==0x{OWNER[0]:x}?65534u:{entry}'
+        if unit in INTERNAL_ENTRIES:
+            entry = f'c.pc==0x{INTERNAL_ENTRIES[unit]:x}?65534u:{entry}'
         parts.append(f'case 0x{base:x}: gen::unit_{unit}(c,{entry},depth);return;\n')
     parts += ['default: throw std::runtime_error("unexecuted Help dispatch " + std::to_string(c.pc));}}}\n']
     output.write_text(''.join(parts))
 
 
-def compile_fixture(elf, output):
+def compile_fixture(elf, output, *, descriptions=False):
     art = {
         ptr - 0xff000 for rr in range(0x792280, 0x793e50, 80) for n in range(9)
         for ptr, im in [struct.unpack_from('<Ih', elf, rr + 8 + n * 8)] if ptr and im >= 0
@@ -103,6 +120,8 @@ def compile_fixture(elf, output):
     }
     if len(pages) != 201:
         raise AssertionError('retail complete Help page census')
+    if descriptions:
+        pages = {0x8c52d8, 0x8c5f98, 0x8a3600}
     targets = json.loads((CAMPAIGN / 'ui.targets.json').read_bytes())
     targets['targets'] = {key: row for key, row in targets['targets'].items()
                           if int(key.rsplit('/', 1)[1], 16) in pages}
@@ -142,8 +161,10 @@ class HelpGeometryTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Help inverse seam drift'):
                 ui.ins.native_list_original(changed)
             slices, package, executable = out/'help.cpp', out/'help.at1ui', out/'help-cpu'
+            descriptions = out/'descriptions.at1ui'
             make_slices(generated, slices)
             compile_fixture(elf, package)
+            compile_fixture(elf, descriptions, descriptions=True)
             heap = ['-DUI_TEST_CORE_HAS_SHARED_HEAP'] if 'bool reserve_external_text_blob(' in (ui.PROJECT/'native/at1_text_overlay.cpp').read_text() else []
             ui.command([*shlex.split(os.environ.get('CXX', 'clang++')), '-std=c++20', '-O1', '-w', '-ffunction-sections', '-fdata-sections', *heap,
                         '-I', ui.PROJECT/'native', '-I', ui.RUNTIME, '-I', generated,
@@ -152,6 +173,7 @@ class HelpGeometryTest(unittest.TestCase):
                         ui.PROJECT/'native/at1_input_prompts.cpp', slices, '-Wl,--gc-sections', '-o', executable])
             print(ui.command([executable, ui.ELF, package]).stdout, end='')
             print(ui.command([executable, ui.ELF, package, 'wide']).stdout, end='')
+            print(ui.command([executable, ui.ELF, descriptions, 'descriptions']).stdout, end='')
 
 
 if __name__ == '__main__':

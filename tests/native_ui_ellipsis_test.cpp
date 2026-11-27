@@ -131,8 +131,12 @@ int main(int argc,char **argv) {try {
     check(ui::bind_external(1000,0x1750000,original,0x1770000,original,why),why.c_str());
     const auto &jp=*std::find_if(ui::state.targets.begin(),ui::state.targets.end(),[](auto &t){return t.external && t.live;});
     native_label(c,jp,jp.source,1,false);ui::unbind_external(1000);
-    const Bytes unknown={0xf0,0xa2,0};std::copy(unknown.begin(),unknown.end(),g_ram+0x1770000);
+    const Bytes unknown={0xf0,0xa3,0};std::copy(unknown.begin(),unknown.end(),g_ram+0x1770000);
     check(!ui::bind_external(1001,0x1750000,original,0x1770000,unknown,why) && why.find("UI glyph absent")!=std::string::npos,"unknown private glyph admitted");
+    const Bytes join={0x81,0x63,0xf0,0xa2,0x81,0x63,0};
+    std::copy(join.begin(),join.end(),g_ram+0x1770000);
+    check(!ui::bind_external(1002,0x1750000,original,0x1770000,join,why) && why.find("UI nonbreaking space")!=std::string::npos,
+          "external choice accepted static-only authoring metadata");
     std::cout<<"PASS UI_start_middle_end=3 EVD_choices=8 protected_literal_choices=5 production_prewarm=PASS native_measure_draw_count_fastforward_completion=PASS IM_CR_printf=PASS original8163=PASS unknown_refusal=PASS generation_expiry=PASS observe_inert=PASS; controlled font/cache/heap, no game/GDI/GS\n";
     return 0;
 } catch(const std::exception &e){std::cerr<<"ELLIPSIS FAIL: "<<e.what()<<"\n";return 1;}}

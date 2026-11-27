@@ -60,6 +60,27 @@ inline bool unit_texel_centers(const std::uint32_t *s, const std::uint32_t *r,
     return s[14]<=1 && detail::unit_texel_centers(s,r,bounds);
 }
 
+// A 2x point-sampled film strip places its first tap .25 texel after an
+// integer texel boundary. Both logical destination cells belong to that
+// texel; shifting to the hardware sample centre must not advance the second.
+inline bool doubled_point_texel_centers(const std::uint32_t *s, const std::uint32_t *r,
+                                       std::array<std::uint32_t,2> &bounds) noexcept {
+    if (s[14]>1 || (r[1]&0x6ffu)!=1 || (s[0]&(2u|16u|16384u))!=(2u|16u)) return false;
+    auto result=std::array<std::uint32_t,2>{};
+    for (unsigned axis=0;axis<2;++axis) {
+        const auto x=std::bit_cast<float>(r[4+axis]),d=std::bit_cast<float>(r[6+axis]);
+        const auto u0=std::bit_cast<float>(r[15+axis])/16, u1=std::bit_cast<float>(r[18+axis])/16;
+        const auto exp=(s[15]>>(8*axis))&255u;
+        const auto mode=(s[7]>>(24+axis*2))&3u;
+        if (!(x>=-8192 && x<=8192 && std::floor(x)==x && d>0 && d<=4096 &&
+              std::floor(d/2)==d/2 && u0>=.25f && u1-u0==d/2 &&
+              std::floor(u0)==u0-.25f && exp<=11 && u1<=(1u<<exp)+.25f && mode<2)) return false;
+        result[axis]=std::uint32_t(u0) | ((std::uint32_t(u1)-1u)<<16);
+    }
+    bounds=result;
+    return true;
+}
+
 // In a source-over pair such as Lyner's cutout and expression, the opaque
 // GS cell ends where the next starts. Continuous v+0.5 reads the transparent
 // texel early, before the adjacent expression quad begins. Type-3 portraits

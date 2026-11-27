@@ -46,7 +46,7 @@ HD_SOURCES = {
     'native/at1_hd_replacement_stream.hpp': 'runtime/src/gs/gpu/replacement_stream.hpp',
 }
 HD_SAMPLING = 'native/at1_hd_sampling.wgsl'
-HD_SHADER = 'runtime/src/gs/gpu/gs.wgsl'
+HD_SHADER = 'runtime/src/gs/gpu/hwdraw.wgsl'
 HD_NOTICE = 'licenses/runtime/xxhash-LICENSE.txt'
 
 

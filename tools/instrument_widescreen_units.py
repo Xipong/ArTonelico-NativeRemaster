@@ -452,6 +452,10 @@ def scene_clip_original(source):
     return source
 
 
+def sprite_visibility_rejection(pc):
+    return f'const bool t = !{SESSION}.native_sprite_visible(c, 0x{pc:08X}u);'
+
+
 def visibility_transform(source, owner, inverse=False):
     """Visibility predicates plus the two invocation boundaries in shared 0009."""
     if owner not in VISIBILITY_UNITS:
@@ -475,7 +479,7 @@ def visibility_transform(source, owner, inverse=False):
             raise ValueError('native visibility continuation boundary drift')
         block = source[start:end]
         before = 'const bool t = c.r[2].d[0] != 0ull;'
-        after = f'const bool t = !{SESSION}.native_sprite_visible(c, 0x{pc:08X}u);'
+        after = sprite_visibility_rejection(pc)
         if inverse:
             before, after = after, before
         if block.count(before) != 1:
@@ -685,13 +689,20 @@ def encounter_type0_stage(source, inverse=False):
 def _native_scene_span(original, lo, hi, owner):
     begin = f'// AT1_NATIVE_SCENE_BEGIN {lo:08X} {hi:08X} {owner}\n'
     end = f'// AT1_NATIVE_SCENE_END {lo:08X} {hi:08X}\n'
+    # Place metadata inside the replacement, after its entry label. A pin on
+    # the preceding source body stops exactly at that label.
+    entry = f'L_{lo:08X}:\n'
+    if not original.startswith(entry):
+        raise ValueError('native scene owner source entry drift')
     archive = base64.b64encode(original.encode()).decode()
-    body = begin + ''.join('// AT1_SOURCE ' + archive[i:i+120] + '\n'
-                           for i in range(0,len(archive),120))
+    metadata = begin + ''.join('// AT1_SOURCE ' + archive[i:i+120] + '\n'
+                               for i in range(0,len(archive),120))
+    body = ''
     method, _, family = owner.partition(',')
     for pc in re.findall(r'^L_([0-9A-F]{8}):$',original,re.MULTILINE):
         extra = ', ps2::at1_scene_lists::' + family if family else ''
-        body += (f'L_{pc}:\n    ps2::at1_scene_lists::{method}(c, 0x{pc}u, depth{extra});\n'
+        body += (f'L_{pc}:\n' + (metadata if int(pc,16)==lo else '') +
+                 f'    ps2::at1_scene_lists::{method}(c, 0x{pc}u, depth{extra});\n'
                  '    return;\n')
     return body + end
 
@@ -703,7 +714,7 @@ def scene_list_stage(source, name, inverse=False):
             raise ValueError('missing native scene list owner include')
         source = source[len(SCENE_LIST_INCLUDE):]
         for lo, hi, owner in spans:
-            begin = f'// AT1_NATIVE_SCENE_BEGIN {lo:08X} {hi:08X} {owner}\n'
+            begin = f'L_{lo:08X}:\n// AT1_NATIVE_SCENE_BEGIN {lo:08X} {hi:08X} {owner}\n'
             end = f'// AT1_NATIVE_SCENE_END {lo:08X} {hi:08X}\n'
             if source.count(begin)!=1 or source.count(end)!=1:
                 raise ValueError('native scene owner inverse boundary drift')

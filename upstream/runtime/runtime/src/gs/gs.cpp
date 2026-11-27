@@ -2417,9 +2417,6 @@ std::uint64_t read_privileged(std::uint32_t address) {
 }
 
 void write_privileged(std::uint32_t address, std::uint64_t value) {
-    const auto slot=address&0x1ff0u;
-    // Status acknowledgements used by SDK waits are not graphics work.
-    if(slot<=0xe0u || slot==0x1040u || (slot==0x1000u && (value&0x200u)))
     switch (address & 0x1FF0u) {
     case 0x0000:
         if (trace_display() && value != g_pmode) std::fprintf(stderr, "[gs] pmode 0x%llX\n", static_cast<unsigned long long>(value));

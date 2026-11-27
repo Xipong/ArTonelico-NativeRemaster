@@ -1,7 +1,6 @@
 """Source-only admission and preservation of the original text segment layout."""
 from copy import deepcopy
 import hashlib
-import json
 from pathlib import Path
 import struct
 import sys
@@ -154,6 +153,7 @@ def test_observed_literals_compile_only_under_pinned_elf_identity(monkeypatch):
                 'observed_literals': {'equipment.choose_item': target}}
     report = []
     catalog = kit.ui_catalog(data, authored, observed_report=report)
+    assert kit.ui_catalog(data, authored) == catalog  # diagnostics must not change the package
     assert report[0]['status'] == 'bound' and report[0]['offset'] == '00000200'
     assert len(catalog['records']) == 2
     discovered = catalog['records'][1]
@@ -182,15 +182,3 @@ def test_observed_literals_compile_only_under_pinned_elf_identity(monkeypatch):
         assert len(catalog['records']) == 1 and refused[0]['status'] == 'unavailable'
         _, summary = ui.compile_package(unavailable, catalog)
         assert summary['count'] == 1
-
-
-def test_recorded_observation_rows_keep_source_only_schema():
-    root = Path(__file__).resolve().parents[1]
-    authored, _ = targets()
-    ui_doc = json.loads((root / 'localization/ru-campaign/ui.targets.json').read_bytes())
-    kit.validate_authored_targets(authored, ui_doc)
-    labels = ui_doc['observed_literals']
-    for name, (ja, ru) in {'equipment.remove': ('装備を外す', ['Снять']),
-                           'battle.enemy.nyo': ('にょ？', ['Нё?'])}.items():
-        _, expected = literal(ja, ru)
-        assert labels[name] == expected

@@ -1,7 +1,11 @@
 // Actual production upload, cache ring, pre-op grouping, submit and download.
 // Only the WebGPU C boundary is interpreted on the CPU; no graphics API opens.
 #include "gs/gpu/gpu.cpp"
+#ifdef AT1_HSE_SCENE_FIXTURE
+#include "hse_scene_memory.inc" // unchanged physical address/texel helpers, no draw
+#else
 #include "gs/gs.cpp"
+#endif
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -47,10 +51,6 @@ WGPUSubmissionIndex retired = 0;
 std::vector<WGPUSubmissionIndex> oldest_waits;
 std::function<void()> finish_hook;
 std::function<void()> gpu_boundary_hook;
-std::function<void(tiles::Job &)> tile_release_hook;
-bool deferred_tiles = false;
-std::unique_ptr<tiles::Job> pending_tile;
-std::size_t tile_backlog = 0;
 WGPUMapAsyncStatus next_map_status = WGPUMapAsyncStatus_Success;
 struct MapRequest { WGPUBuffer buffer; WGPUBufferMapCallbackInfo callback; WGPUMapAsyncStatus status; };
 struct BufferCopy { WGPUBuffer from, to; std::uint64_t offset, destination, bytes; int submit; };
@@ -58,12 +58,18 @@ std::vector<MapRequest> pending_maps;
 std::vector<BufferCopy> copy_records;
 std::vector<std::unique_ptr<WGPUQuerySetImpl>> owned_queries;
 std::uint64_t cache_bytes = 0, arena_upload_bytes = 0;
-std::vector<std::vector<std::uint32_t>> observed_cluts, raster_palettes;
+std::vector<std::vector<std::uint32_t>> observed_cluts, scene_palettes;
 std::vector<Pipeline> executed;
-bool palette_consumer = false;
-std::function<void()> raster_observer;
-bool mixed_scene = false, scene_prepared = false, scene_closed = false;
-bool shadow_transfer_scene = false;
+// Record native operations at the positions emitted by gpu.cpp. Execute
+// the test observer only when the command buffer reaches QueueSubmit.
+std::function<void(const hw::SceneBatch &)> scene_input_observer;
+std::function<void()> scene_draw_observer;
+struct SceneOp { unsigned at, slot; std::function<void()> observe; };
+std::vector<SceneOp> scene_ops;
+std::size_t scene_cursor = 0;
+unsigned scene_at = 0;
+bool observe_scene_palettes = false;
+bool scene_prepared = false, scene_closed = false, force_scene_chunk = false;
 int scene_draws = 0;
 struct Picture { ps2::native_video::Rect rect; std::uint32_t width, height; };
 std::vector<Picture> pictures;
@@ -101,23 +107,12 @@ void compute(WGPUBindGroup group, WGPUComputePipeline pipeline, std::uint32_t of
     const auto prm = [&](std::uint32_t n) { return word(group->buffers[2], offset / 4 + n); };
     WGPUBuffer data = group->buffers[3];
     executed.push_back(kind);
-    if (kind == kSnapshot) {
-        // Boundary interpretation of the bounded copy; no raster shading.
-        for (std::uint32_t k = 0; k < prm(1); ++k)
-            put(group->buffers[5], k, word(group->buffers[0], prm(0) * g_scale * g_scale + k));
-    } else if (kind == kResolve) {
+    check(pipeline && !native_command(kind), "native draw was dispatched as a transfer pipeline");
+    if (kind == kResolve) {
         // Boundary interpreter of resolve's first-sample load, NOT GPU/WGSL validation.
         ++resolves;
         for (std::uint32_t k = 0; k < x * y * 64 && prm(0) + k < kMemorySize / 4; ++k)
             put(group->buffers[5], prm(0) + k, word(group->buffers[0], (prm(0) + k) * g_scale * g_scale));
-    } else if (kind == kRaster) {
-        // Recording palette consumer only, NOT a CPU implementation of WGSL.
-        check(palette_consumer, "unexpected raster consumer");
-        if (raster_observer) raster_observer();
-        const auto slot = word(data, prm(2) + 22);
-        std::vector<std::uint32_t> raw(512);
-        for (std::uint32_t k = 0; k < 512; ++k) raw[k] = word(group->buffers[4], slot * 512 + k);
-        raster_palettes.push_back(std::move(raw));
     } else if (kind == kUpload) {
         ++uploads;
         for (std::uint32_t i = 0; i < prm(1); ++i) {
@@ -172,8 +167,10 @@ void init() {
     g_data_size = 8 << 20; g_data = buffer(g_data_size);
     g_blit_params = buffer(32);
     g_group = make_group(g_params, g_data);
-    for (int k = 0; k < kPipelines; ++k) g_pipelines[k] = reinterpret_cast<WGPUComputePipeline>(std::uintptr_t(k + 1));
-    dec_reset();
+    for (int k = 0; k < kPipelines; ++k)
+        if (!native_command(static_cast<Pipeline>(k)))
+            g_pipelines[k] = reinterpret_cast<WGPUComputePipeline>(std::uintptr_t(k + 1));
+    reset_source_identities();
 }
 void finish() { flush_all(); submit(); post::drain(); }
 State state(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t x, std::uint32_t y, std::uint32_t w, std::uint32_t h) {
@@ -256,7 +253,7 @@ void transfer_shadow(bool copy) {
     const auto untouched = ready(&g_hd,separate);
     // Narrow writes must preserve every untouched byte/nibble, while a
     // whole-word write must invalidate all views. Check with and without the
-    // native scene route: the GS dispatch's authority is identical in both.
+    // native scene route: the source-memory transfer authority is identical in both.
     for (const bool scene : {false,true}) for (const auto &[psm,preserved] : formats) {
         for (const bool wraps : {false,true}) {
             feed(state(PSMCT32,destination,1,0,0,64,64),original);
@@ -271,12 +268,12 @@ void transfer_shadow(bool copy) {
             // wraps into the first row. Neither permits a serial CPU witness.
             const unsigned width=wraps?8:128, height=wraps?16:64, y=wraps?2040:0;
             auto transfer=state(psm,destination,1,0,y,width,height);
-            g_pc_scene=shadow_transfer_scene=scene;
+            g_pc_scene=scene;
             if (copy) {
                 transfer.bitbltbuf |= source | (2ull<<16) | (std::uint64_t(psm)<<24);
                 ps2::gs::gpu::local_copy(transfer);
             } else feed(transfer,bytes(std::size_t(width)*height*ps2::gs::gpu::bits_per_pixel(psm)/8,155));
-            g_pc_scene=shadow_transfer_scene=false;
+            g_pc_scene=false;
             for (auto *consumer : consumers) {
                 for (unsigned i=0;i<views.size();++i) {
                     at1::hd::SnapshotStatus status{};
@@ -335,10 +332,10 @@ void physical_wrap_shadow() {
         for (const auto psm : {PSMCT32,PSMCT24,PSMCT16,PSMCT16S,PSMT8,PSMT4,PSMT8H,PSMT4HL,PSMT4HH}) {
             feed(state(PSMCT32,destination,1,0,0,width,height),seed);
             finish();
-            g_pc_scene=shadow_transfer_scene=scene;
+            g_pc_scene=scene;
             feed(state(psm,destination,1,0,0,width,height),
                  bytes(std::size_t(width)*height*ps2::gs::gpu::bits_per_pixel(psm)/8,psm+131));
-            g_pc_scene=shadow_transfer_scene=false;
+            g_pc_scene=false;
             finish();
             for (auto *consumer : consumers) {
                 const auto observed=consumer->snapshot(color);
@@ -351,9 +348,9 @@ void physical_wrap_shadow() {
         // Coordinates stay within pitch and 2048, but this one dispatch writes
         // more than 4 MiB. Different texels now share physical destinations;
         // the fake GPU's serial order must not certify either CPU witness.
-        g_pc_scene=shadow_transfer_scene=scene;
+        g_pc_scene=scene;
         feed(state(PSMCT32,0,32,0,0,2048,544),bytes(2048u*544*4,193));
-        g_pc_scene=shadow_transfer_scene=false;
+        g_pc_scene=false;
         for (auto *consumer : consumers) {
             at1::hd::SnapshotStatus status{};
             check(!consumer->snapshot(color,&status) && status==at1::hd::SnapshotStatus::unknown_texel,
@@ -362,8 +359,6 @@ void physical_wrap_shadow() {
         finish();
     }
 }
-#include "decode_planner_cpu.inc"
-#include "texture_identity_cpu.inc"
 void rendered_page_provenance() {
     // A GS texture base is aligned to 256 bytes, not necessarily to an 8-KiB
     // physical page. Derive the touched pages from actual swizzled texels.
@@ -537,7 +532,7 @@ void ordering() {
 }
 void wrapped_reader_order() {
     // This pending point samples physical word zero through a wrapped TBP.
-    // The fake boundary observes its input; it does not emulate raster shading.
+    // The fake boundary observes ordering; it does not emulate native sampling.
     check(address32(16383, 1, 8, 0) == 0, "wrapped source fixture address changed");
     constexpr std::uint32_t earlier = 0x80112233, later = 0x80776655;
     write_pixel(PSMCT32, 0, 1, 0, 0, earlier);
@@ -553,9 +548,9 @@ void wrapped_reader_order() {
     b.fbp = 128; b.fbw = 1; b.fpsm = PSMCT32;
     b.minx = b.maxx = b.miny = b.maxy = 0;
     g_batch_reads.push_back(region(16383, 1, PSMCT32, 0, 0, 63, 31));
-    g_decode = false; palette_consumer = true;
+    g_pc_scene = true;
     std::uint32_t observed = 0;
-    raster_observer = [&] { observed = read_pixel(PSMCT32, 16383, 1, 8, 0); };
+    scene_draw_observer = [&] { observed = read_pixel(PSMCT32, 16383, 1, 8, 0); };
     const auto payload = [](std::uint32_t value) {
         std::vector<std::uint8_t> out(4); std::memcpy(out.data(), &value, 4); return out;
     };
@@ -565,48 +560,39 @@ void wrapped_reader_order() {
     finish();
     check(observed == earlier, "wrapped texture reader saw a later upload");
     check(read_pixel(PSMCT32, 0, 1, 0, 0) == later, "later upload lost its final contents");
-    raster_observer = {};
+    scene_draw_observer = {};
 }
 void wrapped_feedback() {
-    struct Case { unsigned source, target, top, bottom; bool depth; unsigned lo, hi; };
+    struct Case { unsigned source, target, top, bottom; bool depth, feedback; };
     const Case cases[]{
-        {16383, 0, 0, 31, false, 0, 7936},  // wrapped texture into ordinary color
-        {0, 16352, 32, 63, false, 0, 8192}, // wrapped color into ordinary texture
-        {0, 16352, 32, 63, true, 0, 8192},  // wrapped writable depth
-        {16383, 16352, 0, 63, false, 0, kMemorySize}, // both ends need a snapshot
-        {16383, 256, 0, 31, false, 0, 0},   // disjoint native memory needs no copy
+        {16383, 0, 0, 31, false, true},     // wrapped texture into ordinary color
+        {0, 16352, 32, 63, false, true},     // wrapped color into ordinary texture
+        {0, 16352, 32, 63, true, true},      // wrapped writable depth
+        {16383, 16352, 0, 63, false, true},  // intersection on both physical ends
+        {16383, 256, 0, 31, false, false},   // disjoint native memory
     };
-    for (const auto scale : {1u, 2u}) {
-        g_scale = scale;
-        g_vram = buffer(kMemorySize * scale * scale);
-        g_scratch = buffer(kMemorySize * scale * scale);
-        rebuild_group();
-        const auto value = [](unsigned k) { return k * 0x9e3779b9u + 0x12345678u; };
-        for (unsigned k = 0; k < kMemorySize / 4 * scale * scale; ++k) put(g_vram, k, value(k));
-        for (const auto &item : cases) {
-            State s{}; s.prim = 0x110; s.prmodecont = 1;
-            s.ctx[0].tex0 = item.source | 1ull << 14 | 6ull << 26 | 5ull << 30;
-            auto &b = g_batch;
-            std::uint32_t point[kPrimWords]{}; point[1] = 3;
-            b.prims.append(point, kPrimWords);
-            b.setups.resize(kSetupWords); make_setup(s, s.prim, b.setups.data());
-            b.fbw = 1; b.fpsm = PSMCT32;
-            b.fbp = item.depth ? 512 : item.target;
-            b.zbp = item.target; b.zpsm = PSMZ32; b.zwrite = item.depth;
-            b.minx = 0; b.maxx = 63; b.miny = item.top; b.maxy = item.bottom;
-            g_batch_reads.push_back(region(item.source, 1, PSMCT32, 0, 0, 63, 31));
-            std::uint32_t lo, hi;
-            const auto copied = snapshot_batch(1, lo, hi);
-            check(lo == item.lo / 4 && hi == item.hi / 4 && copied == (hi - lo) * scale * scale,
-                  "feedback snapshot omitted wrapped physical texture/color/depth bytes");
-            reset_batch();
-            if (!copied) { check(g_commands.empty(), "disjoint feedback recorded a snapshot"); continue; }
-            submit(); post::drain();
-            for (unsigned k = 0; k < copied; ++k)
-                check(word(g_scratch, k) == value(lo * scale * scale + k),
-                      "feedback snapshot copied the wrong physical sample");
-        }
+    g_pc_scene = true;
+    for (const auto &item : cases) {
+        State s{}; s.prim = 0x110; s.prmodecont = 1;
+        s.ctx[0].tex0 = item.source | 1ull << 14 | 6ull << 26 | 5ull << 30;
+        auto &b = g_batch;
+        std::uint32_t point[kPrimWords]{}; point[1] = 3;
+        b.prims.append(point, kPrimWords);
+        b.setups.resize(kSetupWords); make_setup(s, s.prim, b.setups.data());
+        b.fbw = 1; b.fpsm = PSMCT32;
+        b.fbp = item.depth ? 512 : item.target;
+        b.zbp = item.target; b.zpsm = PSMZ32; b.zwrite = item.depth;
+        b.minx = 0; b.maxx = 63; b.miny = item.top; b.maxy = item.bottom;
+        g_batch_reads.push_back(region(item.source, 1, PSMCT32, 0, 0, 63, 31));
+        const auto before = scene_draws;
+        scene_input_observer = [&](const hw::SceneBatch &batch) {
+            check(batch.frozen_snapshot == item.feedback,
+                  "wrapped feedback classification did not reach the native owner");
+        };
+        finish();
+        check(scene_draws == before + 1, "feedback draw was dropped or replayed");
     }
+    scene_input_observer = {};
 }
 void wrapped_draw_order() {
     struct Case { unsigned source, target, y, u, v; bool depth; };
@@ -615,7 +601,7 @@ void wrapped_draw_order() {
         {0, 16352, 32, 0, 0, false},      // ordinary texture reads wrapped color
         {0, 16352, 32, 32, 16, true},     // ordinary texture reads wrapped depth
     };
-    g_decode = false; palette_consumer = true;
+    g_pc_scene = true;
     for (const auto &item : cases) {
         constexpr std::uint32_t earlier = 0x80112233, produced = 0x80776655;
         const auto psm = item.depth ? PSMZ32 : PSMCT32;
@@ -632,7 +618,7 @@ void wrapped_draw_order() {
         Vertex point{}; point.y = item.y * 16; point.q = 1;
         point.u = item.u * 16; point.v = item.v * 16;
         unsigned draws = 0; std::uint32_t sampled = 0;
-        raster_observer = [&] {
+        scene_draw_observer = [&] {
             if (++draws == 1) write_pixel(psm, item.target, 1, 0, item.y, produced);
             else sampled = read_pixel(PSMCT32, item.source, 1, item.u, item.v);
         };
@@ -643,7 +629,7 @@ void wrapped_draw_order() {
               "wrapped draw dependency merged producer and consumer into one snapshot");
         finish();
         check(draws == 2 && sampled == produced, "wrapped draw sampled an earlier physical source version");
-        raster_observer = {};
+        scene_draw_observer = {};
     }
     State disjoint{}; disjoint.prmodecont = 1;
     disjoint.ctx[0].frame = 4u | 1ull << 16;
@@ -660,10 +646,12 @@ void readback(bool profile) {
     defer_maps = true;
     g_device = reinterpret_cast<WGPUDevice>(1); // fake handle selects native pump()->DevicePoll(wait=true)
     if (profile) {
-        const auto path = std::string(std::getenv("AGENT_OUT_DIR")) + "/readback-profile.txt";
-        g_profile_out = std::fopen(path.c_str(), "w");
-        check(g_profile_out != nullptr, "cannot open isolated profile output");
-        g_profile_from = 0; g_profile_to = 2; g_timestamps = true;
+        WGPUQuerySetDescriptor queries = WGPU_QUERY_SET_DESCRIPTOR_INIT;
+        queries.count = 2;
+        g_queries = wgpuDeviceCreateQuerySet(g_device, &queries);
+        g_query_resolve = buffer(16);
+        g_query_read = buffer(16);
+        g_timestamps = true;
     }
     const auto assert_copy = [&](int before, WGPUBuffer source, WGPUBuffer target, std::uint32_t offset, std::uint32_t size, const char *why) {
         check(submits - before == 1, why); // ALL QueueSubmit calls, including those outside g_submits
@@ -702,7 +690,7 @@ void readback(bool profile) {
         assert_copy(before, scale == 1 ? g_vram : g_scratch, g_readback, offset, size, "sync resolve and copy used more than one QueueSubmit");
 
         // Real pending pre-op, not just a resolve-only command stream.
-        dec_reset();
+        reset_source_identities();
         load_clut(std::uint64_t(PSMT4) << 20 | std::uint64_t(128) << 37, 0);
         const auto commands_before = executed.size();
         before = submits;
@@ -711,7 +699,10 @@ void readback(bool profile) {
         check(executed.size() == commands_before + (scale == 1 ? 1 : 2) && executed[commands_before] == kLoadClut
               && (scale == 1 || executed.back() == kResolve), "download reordered or dropped its pending pre-op/resolve");
         assert_copy(before, scale == 1 ? g_vram : g_scratch, g_pending.buffer, offset, size, "async resolve and copy used more than one QueueSubmit");
-        check(g_pending.busy && !g_pending.ready && pending_maps.size() == 1, "async did not retain a deferred pending map");
+        check(g_pending.busy && !g_pending.ready &&
+              std::count_if(pending_maps.begin(), pending_maps.end(), [](const MapRequest &request) {
+                  return request.buffer == g_pending.buffer;
+              }) == 1, "async did not retain exactly one deferred readback map");
         check(actual == std::vector<std::uint8_t>(kMemorySize, 0xCC), "async copied CPU memory before map completion");
         const auto held = g_pending.buffer;
         check(!download_async(actual.data(), offset, size * 2, 72) && g_pending.buffer == held && submits == before + 1,
@@ -757,7 +748,7 @@ void readback(bool profile) {
     check(pending_maps.empty(), "readback left a dangling map callback");
     check(blocking_polls > 0, "deferred maps never exercised the native blocking poll");
     check(submits == 13, "download lifecycle submitted extra queue work");
-    if (profile) { std::fclose(g_profile_out); g_profile_out = nullptr; }
+    if (profile) check(g_query_read->copy_submit > 0, "timestamp profiling never encoded a query copy");
     std::printf("readback%s mode=%d scales=1/4 submits=%d resolves=%d copies=%d maps=%d completions=%d unmaps=%d (deferred maps, nonzero offsets, serial/busy/failure/growth, full destination exact)\n",
                 profile ? "-profile" : "", post::mode(), submits, resolves, buffer_copies, maps, map_completions, unmaps);
 }
@@ -832,7 +823,7 @@ void clut_reuse() {
     // A -> B -> A does not reuse a stale partial palette (the untouched tail matters).
     oracle(t, 0); load_clut(t, 0); finish(); exact();
     const auto n = cluts;
-    dec_reset(); load_clut(t, 0); finish(); exact();
+    reset_source_identities(); load_clut(t, 0); finish(); exact();
     check(cluts == n + 1, "state/reset generation incorrectly retained a CLUT certificate");
 
     // Real local-copy owner stamps the destination before the following load.
@@ -849,16 +840,17 @@ void clut_reuse() {
 
     // An open batch is not stamped yet. Its pending write must block reuse,
     // preserve the old slot for its consumer, then stamp through flush_batch().
-    palette_consumer = true; g_decode = false;
+    g_pc_scene = true;
     auto &b = g_batch;
     std::uint32_t shape[kPrimWords] = {}; shape[1] = 3;
     b.prims.append(shape, kPrimWords); b.setups.assign(kSetupWords, 0); b.setups[22] = g_clut_slot;
     b.fbp = 128; b.fbw = 1; b.fpsm = PSMCT32; b.minx = b.miny = b.maxx = b.maxy = 0;
-    const auto commands_before = executed.size(), draws_before = raster_palettes.size();
+    observe_scene_palettes = true;
+    const auto commands_before = executed.size(), draws_before = scene_palettes.size();
     load_clut(t, 0); finish(); exact();
-    check(cluts == n + 3 && raster_palettes.size() == draws_before + 1 && raster_palettes.back() == expected,
+    check(cluts == n + 3 && scene_palettes.size() == draws_before + 1 && scene_palettes.back() == expected,
           "pending draw was skipped or read a different historical palette");
-    check(executed[commands_before] == kRaster && executed[commands_before + 1] == kLoadClut,
+    check(executed[commands_before] == kSceneDraw && executed[commands_before + 1] == kLoadClut,
           "CLUT moved ahead of its pending source writer");
 
     // Distinct requests must still advance/retire the real slot ring safely.
@@ -872,8 +864,6 @@ void clut_reuse() {
     const auto last = tex(128, PSMCT32, false, false, (kClutSlots + 3) & 1u);
     load_clut(last, 0); finish(); exact();
     check(cluts == ring_before + int(kClutSlots + 3), "current-slot reuse failed after slot wrap");
-    g_dec_on = false; load_clut(last, 0); load_clut(last, 0); finish(); exact();
-    check(cluts == ring_before + int(kClutSlots + 3) + 1, "untracked mode incorrectly skipped CLUT work");
     std::printf("clut-reuse: 1902 requests -> 1 dispatch; raw 512-entry palettes, alias/copy/pending-draw order, reset, slot wrap exact\n");
 }
 void clut_locale_observe() {
@@ -962,10 +952,10 @@ void clut_locale_observe() {
     sample(g_hd, b, true, (read_pixel(PSMCT32, 256, 1, 32, 4) & 0xff000000u) |
                           image[0] | unsigned(image[1]) << 8 | unsigned(image[2]) << 16);
     call(b, tc, true);
-    dec_reset(); call(b, tc, false);
+    reset_source_identities(); call(b, tc, false);
     g_battle_probe.reset(); call(b, tc, false);
 
-    palette_consumer = true; g_decode = false;
+    g_pc_scene = true;
     for (bool depth : {false, true}) {
         auto &batch = g_batch;
         std::uint32_t shape[kPrimWords] = {}; shape[1] = 3;
@@ -977,7 +967,7 @@ void clut_locale_observe() {
     }
     finish();
 
-    dec_reset();
+    reset_source_identities();
     const auto epoch = g_serial;
     const auto records = observed_cluts.size();
     for (std::uint32_t i = 0; i < 512; ++i) call(b, tc, i != 0);
@@ -1013,8 +1003,8 @@ void clut_budget(unsigned limit) {
     const auto before = submits;
     const auto field = g_field;
 
-    g_decode = false;
-    palette_consumer = true;
+    g_pc_scene = true;
+    observe_scene_palettes = true;
     const auto tex = [](unsigned csa) {
         return std::uint64_t(PSMT4) << 20 | 128ull << 37 | std::uint64_t(csa) << 56;
     };
@@ -1037,7 +1027,7 @@ void clut_budget(unsigned limit) {
     check(submits == before && g_clut_slot == slot && g_clut_reused == 1,
           "reusable request cut a full budget or advanced the slot");
 
-    // Open raster must borrow the final palette of this batch, not the triggering one.
+    // The pending native draw must borrow the final palette of this batch, not the triggering one.
     std::uint32_t shape[kPrimWords] = {}; shape[1] = 3;
     g_batch.prims.append(shape, kPrimWords);
     g_batch.setups.assign(kSetupWords, 0); g_batch.setups[22] = slot;
@@ -1049,8 +1039,8 @@ void clut_budget(unsigned limit) {
     post::drain();
     check(submits == before + 1 && g_serial == epoch + 1 && g_clut_loads == 1,
           "actual load beyond the budget did not start a new submission epoch");
-    check(observed_cluts == expected && raster_palettes == decltype(raster_palettes){raw},
-          "early submit changed CLUT/IMAGE/raster order or inherited entries");
+    check(observed_cluts == expected && scene_palettes == decltype(scene_palettes){raw},
+          "early submit changed CLUT/IMAGE/native draw order or inherited entries");
     check(g_field == field && g_picture.frame == 90 && g_pending_present_frame.load() == 90 &&
           acknowledgements.empty() && pictures.empty(), "compute-only cut changed retained source ownership");
 
@@ -1077,7 +1067,7 @@ void aspect() {
             ps2::g_options.widescreen = preference;
             const bool requested_wide = override < 0 ? preference : override == 1;
             // This upload-only fixture has no admitted native scene. The
-            // canonical GS raster therefore stays 4:3 for either request.
+            // packed source scanout therefore stays 4:3 for either request.
             const auto expected = ps2::native_video::fit(1281, 721, false);
             const auto frame = (std::uint64_t{1} << 40) + pictures.size() + 1;
             check(present(src, frame, override), "aspect override changed handled bool");
@@ -1203,158 +1193,45 @@ void repeat_pending_work() {
           word(g_blit_params, 7) == ps2::native_video::presentation_options(look, g_render_percent != 0),
           "live target/host look did not invalidate the identical-blit certificate");
 }
-void scene_post() {
-    feed(state(PSMCT32, 128, 1, 0, 0, 1, 1), {0x98, 0x76, 0x54, 0x32});
+void scene_post(bool chunk = false) {
+    g_pc_scene = true;
+    constexpr auto before_pixel = 0x32547698u, after_pixel = 0x76543210u;
+    const auto image = state(PSMCT32, 128, 1, 0, 0, 1, 1);
+    feed(image, {0x98, 0x76, 0x54, 0x32});
+    emit_pre();
+    auto &b = g_batch;
+    std::uint32_t point[kPrimWords]{}; point[1] = 3;
+    b.prims.append(point, kPrimWords);
+    b.setups.assign(kSetupWords, 0);
+    b.fbp = 1024; b.fbw = 1; b.fpsm = PSMCT32;
+    b.minx = b.maxx = b.miny = b.maxy = 0;
+    scene_draw_observer = [] {
+        check(read_pixel(PSMCT32,128,1,0,0) == before_pixel,
+              "native draw was not encoded between the two source-memory writes");
+    };
+    flush_batch();
+    feed(image, {0x10, 0x32, 0x54, 0x76});
     flush_all();
-    check(g_commands.size()==1 && g_commands.front().pipeline==kUpload,"missing canonical scene upload");
-    g_pc_scene=mixed_scene=true;
-    const auto owner=std::this_thread::get_id();
-    const bool posting=post::enabled();
-    finish_hook=[=] {
-        check((std::this_thread::get_id()!=owner)==posting,"mixed scene used the wrong submit owner");
-        check(scene_prepared && scene_closed==posting,"scene recording lifetime crossed handoff");
+    const auto staged_before = arena_upload_bytes;
+    const auto staging_bytes = (g_arena.size() + g_shapes.begin) * sizeof(std::uint32_t);
+    check(staging_bytes > 0, "mix must stage the shared arena");
+    const auto owner = std::this_thread::get_id();
+    const bool posting = post::enabled();
+    force_scene_chunk = chunk;
+    finish_hook = [=] {
+        const bool worker = posting && (!chunk || submits != 0);
+        check((std::this_thread::get_id() != owner) == worker, "mixed scene used the wrong submit owner");
+        check(scene_closed == worker, "native scene recording lifetime crossed handoff");
     };
-    submit();
-    post::drain();
-    check(scene_closed && scene_draws==1 && uploads==1 && submits==1,"mixed scene operation was lost or replayed");
-    check(!mixed_scene,"mixed scene leaked its recording into the next submit");
-    g_pc_scene=false;
-    finish_hook={};
-}
-void tile_submit_overlap() {
-    // A real post job stops at the WebGPU Finish boundary. The next source
-    // must finish its CPU tile records before waiting for that job, while
-    // every GPU operation still waits for the previous owner to retire.
-    const auto owner=std::this_thread::get_id();
-    const bool posting=post::enabled();
-    std::mutex mutex;
-    std::condition_variable cv;
-    bool entered=false, placed=false, release=false, overlapped=false;
-    std::thread observer;
-    struct Cleanup {
-        std::mutex &mutex; std::condition_variable &cv; bool &release; std::thread &observer;
-        ~Cleanup() {
-            { std::lock_guard lock(mutex); release=true; }
-            cv.notify_all();
-            if(observer.joinable())observer.join();
-            post::drain();
-            finish_hook={}; gpu_boundary_hook={}; tile_release_hook={};
-            deferred_tiles=false;
-        }
-    } cleanup{mutex,cv,release,observer};
-    const DisplaySource source{0,10,0,0,0,640,448,false,{}};
-    // Keep one earlier fence outstanding. The blocked job fills the second
-    // credit, so admitting the next source too soon also breaks this bound.
-    hold_fences=true;
-    push_display(source,display_params(source,0)); submit(); post::drain();
-    check(submits==1 && g_live_submissions.size==1,"overlap fixture needs an outstanding fence");
-    g_surface=reinterpret_cast<WGPUSurface>(1);
-    g_surface_width=1280; g_surface_height=720;
-    palette_consumer=true; g_decode=false; deferred_tiles=true;
-    unsigned render_gpu_calls=0;
-    gpu_boundary_hook=[&] {
-        if(std::this_thread::get_id()!=owner)return;
-        ++render_gpu_calls;
-        if(auto *state=post::g_state) {
-            std::lock_guard lock(state->mutex);
-            check(!state->busy,"current source mutated GPU state before draining the previous post job");
-        }
-    };
-    if(posting)finish_hook=[&] {
-        std::unique_lock lock(mutex);
-        if(entered)return;
-        entered=true; cv.notify_all();
-        cv.wait(lock,[&]{return release;});
-    };
-    const auto points=[&](unsigned count,unsigned marker) {
-        auto &batch=g_batch;
-        std::uint32_t point[kPrimWords]{}; point[1]=3; point[27]=marker;
-        for(unsigned i=0;i<count;++i)batch.prims.append(point,kPrimWords);
-        batch.setups.assign(kSetupWords,0);
-        batch.fbp=1024; batch.fbw=1; batch.fpsm=PSMCT32;
-        batch.minx=batch.maxx=batch.miny=batch.maxy=0;
-        flush_all();
-        check(g_commands.back().pipeline==kRaster,"overlap fixture lost its raster command");
-        return g_commands.back().param;
-    };
-    const auto payload=bytes(512,47);
-    feed(state(PSMCT32,128,1,0,0,64,2),payload);
-    const auto old_param=points(1,0x12345678);
-    unsigned next_param=0, raster_seen=0;
-    raster_observer=[&] {
-        const auto param=(raster_seen++?next_param:old_param)*kParamStride/4;
-        const auto shape=word(g_params,param+1);
-        check(word(g_data,shape+27)==(raster_seen==1?0x12345678u:0x87654321u),
-              "CPU finalization changed the previous job's shapes or relocated the next ones twice");
-        check(word(g_params,param+3)==1,"submitted raster lost its tile count");
-        if(raster_seen==2) {
-            const auto list=word(g_params,param+4);
-            for(unsigned i=0;i<tiles::kMinJob/2;++i)
-                check(word(g_data,list+i)==(2*i | ((2*i+1)<<16)),"submitted tile list differs from its completed helper job");
-        }
-    };
-    check(present(source,201,0),"previous source was not handled");
-    if(posting) {
-        std::unique_lock lock(mutex);
-        check(cv.wait_for(lock,std::chrono::seconds(5),[&]{return entered;}),"post job never reached its controlled Finish boundary");
-    }
-    const auto previous_data=g_data->bytes, previous_params=g_params->bytes;
-    std::vector<std::uint32_t> previous_arena,previous_shapes;
-    decltype(g_param_records) previous_records;
-    if(post::mode()==1) {
-        auto &job=post::g_state->job;
-        check(job.writes && job.shape_words,"mode 1 fixture did not hand CPU containers to the post job");
-        previous_arena.assign(job.arena.data(),job.arena.data()+job.arena.size());
-        previous_shapes.assign(job.shapes.data(),job.shapes.data()+job.shape_words);
-        previous_records=job.records;
-    }
-    const auto before_gpu=render_gpu_calls;
-    const auto before_submits=submits;
-    const auto before_blit=blit_writes;
-    // Repeated immutable bytes go through the real deferred cache uploader.
-    feed(state(PSMCT32,256,1,0,0,64,2),payload);
-    next_param=points(tiles::kMinJob,0x87654321);
-    check(pending_tile && !pending_tile->done.load(),"next source did not leave a helper job to finalize");
-    tile_release_hook=[&](tiles::Job &job) {
-        check(g_commands[job.command].x==1 && g_commands[job.command].y==1 &&
-              g_param_records[job.param][3]==1,"completed tiles did not patch their current command and parameters");
-        check(std::equal(job.lists.data(),job.lists.data()+job.result.words,
-                         g_arena.data()+g_param_records[job.param][0]),"completed tiles did not reach the current arena");
-        check(render_gpu_calls==before_gpu && submits==before_submits && blit_writes==before_blit &&
-              cache_writes==0 && oldest_waits.empty(),"GPU work preceded current CPU tile finalization");
-        check(g_data->bytes==previous_data && g_params->bytes==previous_params,"CPU finalization overwrote prior GPU uploads");
-        if(post::mode()==1) {
-            auto &old=post::g_state->job;
-            check(old.arena.data()!=g_arena.data() && old.records.data()!=g_param_records.data() &&
-                  old.shapes.data()!=g_shapes.words.data(),"current source aliases the previous job's CPU containers");
-            check(old.records==previous_records && old.arena.size()==previous_arena.size() &&
-                  std::equal(previous_arena.begin(),previous_arena.end(),old.arena.data()) &&
-                  std::equal(previous_shapes.begin(),previous_shapes.end(),old.shapes.data()),
-                  "current tile finalization modified the previous job's CPU payload");
-        }
-        { std::lock_guard lock(mutex); placed=true; }
-        cv.notify_all();
-    };
-    if(posting)observer=std::thread([&] {
-        std::unique_lock lock(mutex);
-        // Timeout only breaks a regressed drain-before-tiles deadlock; this
-        // fixture measures causality, not a wall-clock performance claim.
-        overlapped=cv.wait_for(lock,std::chrono::seconds(5),[&]{return placed || release;}) && placed;
-        release=true; cv.notify_all();
-    });
     submit(); post::drain();
-    if(observer.joinable())observer.join();
-    check(placed && (!posting || overlapped),"current CPU tiles waited for the previous post job instead of overlapping it");
-    check(raster_seen==2 && uploads==2 && cache_writes==1 && submits==3 && oldest_waits==std::vector<WGPUSubmissionIndex>{1},
-          "overlap changed uploads, fence admission, or command multiplicity");
-    check(acknowledgements==decltype(acknowledgements){{201,true}},"intermediate source submit changed the previous presentation acknowledgement");
-    check(present(source,202,0),"next source was not handled"); post::drain();
-    check(acknowledgements==decltype(acknowledgements){{201,true},{202,true}},"source acknowledgements were lost or reordered");
-    check(executed==std::vector<Pipeline>{kDisplay,kUpload,kRaster,kDisplay,kUpload,kRaster,kDisplay},
-          "CPU overlap changed encoded command order");
-    raster_observer={};
-    std::printf("tile-submit-overlap: mode=%d overlap=%s, GPU writes/fences and source ACK order preserved\n",
-                post::mode(),posting?"observed":"inline");
+    check(scene_closed && scene_draws == 1 && uploads == 2 && submits == (chunk ? 2 : 1),
+          "mixed source work was lost or replayed");
+    check(arena_upload_bytes == staged_before + staging_bytes, "mixed submit staged the shared arena twice");
+    check(executed == std::vector<Pipeline>{kUpload,kSceneDraw,kUpload} &&
+          read_pixel(PSMCT32,128,1,0,0) == after_pixel,
+          "mixed source submission order or final bytes changed");
+    check(!hw::scene_pending(), "mixed scene leaked its recording into the next submit");
+    finish_hook = {};
 }
 void hazards() {
     const auto a = bytes(256, 500), b = bytes(256, 501);
@@ -1400,98 +1277,95 @@ void clut_load() { fake::forbidden(); }
 }
 
 namespace ps2::gs::gpu::hw {
-bool surface_strip_barrier(std::uint32_t) { fake::forbidden(); return false; }
-bool owned_surface_strips(std::span<const SurfaceStrip>, std::uint32_t, std::uint32_t, std::uint32_t,
-                          std::array<std::uint32_t,4>) { fake::forbidden(); return false; }
 bool g_memlog = false;
-bool scene_pending() { return fake::mixed_scene; }
-bool scene_before(std::uint32_t) { return false; } // this fixture's native op follows the uploads
+bool scene_pending() { return fake::scene_cursor < fake::scene_ops.size(); }
+bool scene_before(std::uint32_t at) { return scene_pending() && fake::scene_ops[fake::scene_cursor].at <= at; }
 bool scene_init(Context &) { fake::forbidden(); return false; }
-void scene_batch(const SceneBatch &, bool, std::uint32_t, std::span<const std::uint32_t>) { fake::forbidden(); }
-unsigned scene_qmap_apron(std::span<const SceneSideQuad>,std::uint32_t,std::uint64_t) { fake::forbidden(); return 0; }
+void scene_batch(const SceneBatch &b, bool, std::uint32_t, std::span<const std::uint32_t>) {
+    fake::check(!fake::scene_prepared && b.prim_count && b.setups, "invalid native scene input");
+    if (fake::scene_input_observer) fake::scene_input_observer(b);
+    fake::scene_ops.push_back({fake::scene_at, b.setups[22], fake::scene_draw_observer});
+}
 FringePosition scene_fringe_position(const FringeMaterial &, const std::uint32_t *) { fake::forbidden(); return {}; }
 void scene_writer(std::uint64_t, std::uint64_t, std::uint32_t, const std::uint32_t *, SceneUploadParams) {
-    // The transfer-shadow case observes CPU evidence only; scene ownership is
-    // notified by production local_copy before its original GPU dispatch.
-    if (!fake::shadow_transfer_scene) fake::forbidden();
+    // This boundary does not simulate native texture updates.
+
 }
-void scene_begin_uploads() { fake::forbidden(); }
-void scene_end_uploads() { fake::forbidden(); }
+void scene_begin_uploads() {}
+void scene_end_uploads() {}
 SceneCanvas scene_canvas(const native_ui_bridge::Target &, const at1::native_ui::Canvas &,
                          std::uint32_t) { fake::forbidden(); return {}; }
-void scene_extent(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, bool) { fake::forbidden(); }
+void scene_extent(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, bool) {}
 bool scene_unclipped_visible(const std::uint32_t *, const std::uint32_t *, int, const char **reason) {
     if (reason) *reason = "fixture";
     return false;
 }
 void scene_audit_wide_refusal(WideRefusal, const char *, std::uint64_t, std::uint32_t,
                               const std::array<std::uint32_t,5> &) { fake::forbidden(); }
-ScenePicture scene_picture(const SceneDisplay &, bool, bool) { fake::forbidden(); return {}; }
+ScenePicture scene_picture(const SceneDisplay &, bool, bool) {
+    // No texture is produced by the recording fixture. Exercise the packed
+    // scanout path without treating it as a fallback renderer.
+    return {};
+}
 void scene_party_finish_source(std::uint64_t,bool) {}
 void scene_seal(WGPUBuffer, std::uint32_t) { fake::forbidden(); }
 SceneTexture scene_seal_texture() { fake::forbidden(); return {}; }
-void scene_reset() { fake::forbidden(); }
-void scene_position(std::uint32_t) { fake::forbidden(); }
+void scene_reset(bool) { fake::forbidden(); }
+void scene_position(std::uint32_t at) { fake::scene_at = at; }
 bool scene_replace_rgb24_pair(SceneColorTarget,std::span<const SceneRGB24Kick>,void *,PrepareSceneWork,RecordSceneWork) {
     fake::forbidden();
     return false;
 }
-void scene_prepare(WGPUBuffer) { fake::check(fake::mixed_scene && !fake::scene_prepared,"unexpected scene prepare"); fake::scene_prepared=true; }
-void scene_submitted() {
-    fake::check(fake::mixed_scene && fake::scene_prepared && !fake::scene_closed,"unexpected scene recording cleanup");
-    fake::scene_closed=true;
-    fake::mixed_scene=false;
+void scene_prepare(WGPUBuffer) {
+    fake::check(scene_pending() && !fake::scene_prepared, "unexpected native scene prepare");
+    for (const auto &op : fake::scene_ops) {
+        const auto kind = detail::scene_command_at(op.at);
+        fake::check(kind == SceneCommand::raster || kind == SceneCommand::frozen_raster,
+                    "scene work lost its position in the production command stream");
+    }
+    fake::scene_prepared = true;
+    fake::scene_closed = false;
 }
-WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t after, WGPUComputePassEncoder pass, WGPUBindGroup) {
-    fake::check(fake::scene_prepared && after==~0u && pass && enc->compute_open,"native op must follow canonical recording");
-    enc->ops.push_back([] {
-        fake::check(read_pixel(PSMCT32,128,1,0,0)==0x32547698,"native op ran before canonical upload");
-        ++fake::scene_draws;
-    });
+void scene_submitted() {
+    fake::check(fake::scene_prepared && !scene_pending(), "native work not retired at handoff");
+    fake::scene_closed = true;
+    fake::scene_prepared = false;
+    fake::scene_ops.clear();
+    fake::scene_cursor = 0;
+}
+void export_dirty_surfaces(WGPUCommandEncoder enc) {
+    fake::check(!enc->compute_open, "native memory export was encoded inside a transfer pass");
+}
+void source_memory_written() {}
+WGPUComputePassEncoder scene_encode(WGPUCommandEncoder &enc, std::uint32_t after, WGPUComputePassEncoder pass,
+                                   WGPUBindGroup, SceneEncodeChunks *chunks) {
+    fake::check(fake::scene_prepared, "native scene work encoded before preparation");
+    if (scene_before(after) && pass) {
+        wgpuComputePassEncoderEnd(pass);
+        wgpuComputePassEncoderRelease(pass);
+        pass = nullptr;
+    }
+    while (scene_before(after)) {
+        const auto op = fake::scene_ops[fake::scene_cursor++];
+        enc->ops.push_back([op] {
+            if (op.observe) op.observe();
+            fake::executed.push_back(kSceneDraw);
+            ++fake::scene_draws;
+            if (fake::observe_scene_palettes) {
+                std::vector<std::uint32_t> raw(512);
+                for (std::uint32_t k = 0; k < 512; ++k)
+                    raw[k] = fake::word(g_clut, op.slot * 512 + k);
+                fake::scene_palettes.push_back(std::move(raw));
+            }
+        });
+        if (fake::force_scene_chunk) {
+            fake::check(chunks && chunks->split && !pass, "no closed native prefix boundary");
+            chunks->split(chunks->context,enc);
+        }
+    }
     return pass;
 }
 void memlog_report(void *, void *, std::uint64_t) { fake::forbidden(); }
-}
-namespace ps2::gs::gpu::tiles {
-bool threaded() { return fake::deferred_tiles; }
-std::size_t backlog() { return fake::tile_backlog+bool(fake::pending_tile); }
-bool logging() { return false; }
-Job *start(const std::uint32_t *prims, std::uint32_t count) {
-    fake::check(fake::deferred_tiles && !fake::pending_tile && count==kMinJob,"unexpected deferred tile job");
-    fake::pending_tile=std::make_unique<Job>();
-    fake::pending_tile->prims=prims; fake::pending_tile->count=count;
-    return fake::pending_tile.get();
-}
-Job *open(const std::uint32_t *, std::uint32_t) { fake::forbidden(); return nullptr; }
-void feed(Job *, const std::uint32_t *, std::uint32_t) { fake::forbidden(); }
-void close(Job *, const std::uint32_t *, std::uint32_t) { fake::forbidden(); }
-void cancel(Job *) { fake::forbidden(); }
-void release(Job *job) {
-    fake::check(job==fake::pending_tile.get(),"released another tile job");
-    if(fake::tile_release_hook)fake::tile_release_hook(*job);
-    fake::pending_tile.reset();
-}
-void build_waiting() {
-    if(!fake::pending_tile)return;
-    auto &job=*fake::pending_tile;
-    const auto count=job.count.load();
-    const auto *prims=job.prims.load();
-    for(unsigned i=0;i<count;++i)
-        fake::check(prims[i*kPrimWords+1]==3 && !prims[i*kPrimWords+2] && !prims[i*kPrimWords+3],"expected points in one tile");
-    job.result={1,count,4+(count+1)/2};
-    auto *list=job.lists.discard_and_reserve(job.result.words);
-    list[0]=list[1]=list[2]=0; list[3]=count;
-    for(unsigned i=0;i<count/2;++i)list[4+i]=2*i | ((2*i+1)<<16);
-    job.done=1;
-}
-Job *next_finished(bool) { return fake::pending_tile && fake::pending_tile->done.load()?fake::pending_tile.get():nullptr; }
-void note_lists(const std::uint32_t *, const Lists &) { fake::forbidden(); }
-Lists build_now(const std::uint32_t *prims, std::uint32_t count, Room room, void *ctx) {
-    fake::check(fake::palette_consumer && count == 1 && prims[1] == 3, "unexpected tile-list fixture");
-    const std::uint32_t one_point[] = {0, 0, 0, 1, 1, 0};
-    std::memcpy(room(ctx, 6), one_point, sizeof one_point);
-    return {1, 1, 6};
-}
 }
 extern "C" {
 WGPUBuffer wgpuDeviceCreateBuffer(WGPUDevice, const WGPUBufferDescriptor *d) { fake::gpu_boundary(); return fake::buffer(d->size); }
@@ -1595,9 +1469,11 @@ const void *wgpuBufferGetConstMappedRange(WGPUBuffer b, std::size_t offset, std:
     return b->data() + offset;
 }
 void wgpuBufferUnmap(WGPUBuffer b) { fake::check(b->map == WGPUBufferImpl::mapped, "unmap without completed map"); b->map = WGPUBufferImpl::unmapped; ++fake::unmaps; }
+#ifndef AT1_HSE_SCENE_FIXTURE
 WGPUFuture wgpuQueueOnSubmittedWorkDone(WGPUQueue, WGPUQueueWorkDoneCallbackInfo cb) {
     cb.callback(WGPUQueueWorkDoneStatus_Success, {}, cb.userdata1, cb.userdata2); return {};
 }
+#endif
 WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool wait, const WGPUSubmissionIndex *index) {
     fake::gpu_boundary();
     if (index && fake::hold_fences) {
@@ -1663,8 +1539,6 @@ int main(int argc, char **argv) {
         fake::init();
         const std::string test(argv[1]);
         if (test == "bulk") fake::bulk();
-        else if (test == "decode-planner") fake::decode_planner();
-        else if (test == "texture-identity") fake::texture_identity();
         else if (test == "rendered-image-pages") fake::rendered_page_provenance();
         else if (test == "ring") fake::ring();
         else if (test == "rendered-pages") fake::rendered_pages();
@@ -1682,7 +1556,7 @@ int main(int argc, char **argv) {
         else if (test == "submission-pressure") fake::submission_pressure();
         else if (test == "repeat-pending-work") fake::repeat_pending_work();
         else if (test == "scene-post") fake::scene_post();
-        else if (test == "tile-submit-overlap") fake::tile_submit_overlap();
+        else if (test == "scene-chunk") fake::scene_post(true);
         else if (test == "live-trace") {
             fake::finish_hook = [] { std::this_thread::sleep_for(std::chrono::milliseconds(4)); };
             fake::feed(fake::state(ps2::gs::PSMCT32, 128, 1, 0, 0, 1, 1), fake::bytes(4, 1));

@@ -4,7 +4,7 @@
 #undef main
 
 namespace {
-bool count_seal_work{}, fail_color_allocation{}, fail_fork_validation{}, fail_mirror_validation{};
+bool count_seal_work{}, fail_color_allocation{}, fail_fork_validation{};
 unsigned seal_buffer_copies{}, seal_texture_copies{}, seal_color_allocations{};
 std::uint64_t seal_buffer_bytes{};
 }
@@ -22,12 +22,12 @@ extern "C" WGPUTexture __real_wgpuDeviceCreateTexture(WGPUDevice,const WGPUTextu
 extern "C" WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice d,const WGPUTextureDescriptor *desc) {
     const bool rgba=desc->format==WGPUTextureFormat_RGBA8Unorm;
     const bool color=rgba && (desc->usage&WGPUTextureUsage_RenderAttachment);
-    const bool canvas=rgba && desc->usage==(WGPUTextureUsage_StorageBinding|WGPUTextureUsage_CopySrc);
+
     if (count_seal_work && color) {
         ++seal_color_allocations;
         if (std::exchange(fail_color_allocation,false)) return nullptr;
     }
-    if ((color && std::exchange(fail_fork_validation,false)) || (canvas && std::exchange(fail_mirror_validation,false))) {
+    if (color && std::exchange(fail_fork_validation,false)) {
         auto invalid=*desc;
         invalid.size.width=0; // the actual SDK reports a scoped error and returns an error handle
         return __real_wgpuDeviceCreateTexture(d,&invalid);
@@ -38,14 +38,14 @@ extern "C" WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice d,const WGPUTex
 namespace ps2::gs::gpu {
 namespace {
 constexpr unsigned red=0x1734e7, blue=0xe96521, green=0x39d45b;
-void seal_solid(unsigned x,unsigned y,unsigned w,unsigned h,unsigned z,unsigned color,bool clear=false) {
-    auto s=state(0,PSMCT24);
+void seal_solid(unsigned x,unsigned y,unsigned w,unsigned h,unsigned z,unsigned color,bool clear=false,unsigned bank=0) {
+    auto s=state(bank,PSMCT24);
     s.ctx[0].zbuf=0x01000180; // separate Z24 plane, writes enabled
     s.ctx[0].test=clear?0x30000:0x50000;
     auto vertices=make_sprite({double(x),double(y),double(w),double(h),0,0,0,0},color);
     for (auto &v:vertices) v.z=z;
     queue_state(s,vertices,0);
-    if (clear) seal_solid(0,0,1,1,z,color);
+    if (clear) seal_solid(0,0,1,1,z,color,false,bank);
 }
 hw::SceneTexture seal_selected(unsigned frame) {
     const auto pic=hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,frame},true,true);
@@ -86,10 +86,67 @@ void seal_expect(const hw::SceneTexture &image,unsigned expected) {
     for (unsigned y=0;y<image.height;++y) for (unsigned x=0;x<image.width;++x)
         need((actual[y*stride+x]&0xffffffu)==expected,"immutable source pixels changed");
 }
+void chunked_scene_order() {
+    constexpr unsigned draws=583;
+    const auto run=[&](bool split) {
+        hw::scene_reset();hw::scene_extent(pw,ph,width,height);
+        auto s=state(0,PSMCT24);
+        s.ctx[0].zbuf=0x01000180;
+        s.ctx[0].test=0x30000;
+        queue_state(s,make_sprite({0,0,width,height},red),0);
+        s.ctx[0].test=0x50000;
+        for(unsigned i=0;i<draws;++i) {
+            auto shape=make_sprite({double(i%32*2),double(i/32*2),2,2},0x200000u+i);
+            for(auto &vertex:shape) vertex.z=i+1;
+            queue_state(s,shape,i<64 ? 0 : 1);
+        }
+        queue_state(s,make_sprite({0,0,width,height},green),2); // late Z=0 must reject over the earlier cells
+        const auto output=seal_selected(210);
+        hw::scene_prepare(nullptr);
+        struct Progress { unsigned splits{},start{},last{}; } progress{0,render_passes,render_passes};
+        const auto finish=[](WGPUCommandEncoder encoder) {
+            const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
+            wgpuQueueSubmitForIndex(g_queue,1,&commands);
+            wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(encoder);
+        };
+        hw::SceneEncodeChunks chunks{&progress,[](void *data,WGPUCommandEncoder &encoder) {
+            auto &p=*static_cast<Progress *>(data);
+            const auto passes=render_passes-p.last;
+            need(passes>0 && passes<=128,"chunk exceeded the closed render-pass budget");
+            if(!p.splits) need(render_passes-p.start>64,"budget did not carry across scene_encode calls");
+            ++p.splits;p.last=render_passes;
+            const auto commands=wgpuCommandEncoderFinish(encoder,nullptr);
+            const auto fence=wgpuQueueSubmitForIndex(g_queue,1,&commands);
+            wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(encoder);
+            wgpuDevicePoll(g_device,true,&fence);
+            encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        }};
+        auto encoder=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        if(split) {
+            need(!hw::scene_encode(encoder,0,nullptr,nullptr,&chunks) && !progress.splits && chunks.work,
+                 "first ordered slice lost its accumulated work");
+            need(!hw::scene_encode(encoder,1,nullptr,nullptr,&chunks) && progress.splits>=4,
+                 "583 native draws were not bounded");
+            need(!hw::scene_encode(encoder,~0u,nullptr,nullptr,&chunks),"split scene left a compute pass open");
+        } else {
+            need(!hw::scene_encode(encoder,~0u,nullptr,nullptr),"reference scene left a compute pass open");
+        }
+        finish(encoder);hw::scene_submitted();
+        if(split) need(render_passes-progress.last<=128,"final chunk exceeded the render-pass budget");
+        return seal_read(output);
+    };
+    const auto plain=run(false),chunked=run(true);
+    need(plain==chunked,"chunk boundaries changed native color/depth/order");
+    constexpr auto stride=(pw+63)&~63u;
+    for(unsigned i=0;i<draws;++i) {
+        const auto x=(i%32*2+1)*pw/width,y=(i/32*2+1)*ph/height;
+        need((chunked[y*stride+x]&0xffffffu)==(0x200000u+i),"chunked native draw pixel missing");
+    }
+    std::cout<<"PASS 583 ordered draws: shared chunk budget, bounded passes and exact color/depth\n";
+}
 int seal_run() {
     build_tables(); need(init(Mode::primary)&&g_scale==1,"headless initialization");
-    hw::Context ctx{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kGsShader};
-    need(hw::scene_init(ctx),"scene initialization");
+    need(g_pc_scene,"production headless scene initialization");
     hw::scene_extent(pw,ph,width,height);
     seal_solid(0,0,width,height,0,red,true);
     auto first=seal_selected(1);
@@ -167,10 +224,9 @@ int seal_run() {
         latest=seal_selected(10+i); seal_submit();
     }
     count_seal_work=false;
-    need(!seal_buffer_copies && !seal_texture_copies,"complete clear copied retained color");
-    need(seal_color_allocations<=2,"same-bank sources allocate a color texture each frame");
     seal_expect(latest,blue);
     const auto warm_allocations=seal_color_allocations;
+    const auto clear_copies=seal_buffer_copies+seal_texture_copies;
 
     // First and next source can both remain unsubmitted during recording.
     hw::scene_reset();
@@ -185,9 +241,15 @@ int seal_run() {
     // pass a null texture into WGPU's view creation. A later clear recovers.
     hw::scene_extent(pw+29,ph+23,width,height);
     count_seal_work=fail_color_allocation=true;
-    seal_solid(0,0,width,height,0,red,true);
+    bool allocation_refused=false;
+    try { seal_solid(0,0,width,height,0,red,true); }
+    catch (const std::runtime_error &e) {
+        if (std::string_view(e.what()).find("native target allocation")==std::string_view::npos) throw;
+        reset_batch(); // discard the failed producer handoff before the next witness
+        allocation_refused=true;
+    }
     count_seal_work=false;
-    need(!fail_color_allocation,"allocation fault was not exercised");
+    need(!fail_color_allocation && allocation_refused,"allocation fault was not refused");
     const auto refused=hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,202},true);
     need(!refused.width && !hw::scene_seal_texture(),"failed allocation published a source");
     seal_submit(); seal_expect(latest,blue);
@@ -205,44 +267,66 @@ int seal_run() {
     need(bool(held_fork),"pinned color for fork fault");
     seal_submit();
     fail_fork_validation=true;
-    seal_solid(0,0,width/2,height,200,blue);
-    need(!fail_fork_validation && !hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,205},true).width,
+    bool fork_refused=false;
+    try { seal_solid(0,0,width/2,height,200,blue); }
+    catch (const std::runtime_error &e) {
+        if (std::string_view(e.what()).find("sealed color allocation")==std::string_view::npos) throw;
+        reset_batch();
+        fork_refused=true;
+    }
+    need(!fail_fork_validation && fork_refused && !hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,205},true).width,
          "failed native fork published a scene");
     seal_submit(); seal_expect(held_fork,red);
 
-    // The previous scanout owns a deferred wide bank. A canonical CT24
-    // upload changes it after that seal. Refusing the native mirror *after*
-    // detachment must revoke the bank, not publish its stale native pixels.
+    // A source-memory CT24 upload detaches a held color before importing
+    // its changed lanes. It must update the live retained bank without
+    // modifying either the immutable seal or the disjoint working bank.
     hw::scene_reset(); hw::scene_extent(pw,ph,width,height,true);
     seal_solid(0,0,width,height,0,red,true);
     const auto held=seal_selected(206);
-    hw::scene_extent(pw,ph,width,height,true); // production source boundary retains this bank
+    hw::scene_extent(pw,ph,width,height,true);
+    seal_solid(0,0,width,height,0,blue,true,0x80);
     seal_submit();
     need(hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,207},true).width==pw,
          "deferred bank is eligible before CT24 edit");
-    const auto copies_before=seal_texture_copies;
-    g_pc_scene=true;
     State transfer{};
     transfer.bitbltbuf=std::uint64_t(1)<<48 | std::uint64_t(PSMCT24)<<56;
-    transfer.trxreg=width | std::uint64_t(height)<<32;
-    std::vector<std::uint8_t> rgb(width*height*3);
+    transfer.trxreg=width/2 | std::uint64_t(height)<<32;
+    std::vector<std::uint8_t> rgb(width/2*height*3);
     for (unsigned i=0;i<rgb.size();++i) rgb[i]=green>>((i%3)*8);
     image_begin(transfer);
     image_data(rgb.data(),rgb.size());
-    fail_mirror_validation=count_seal_work=true;
-    emit_pre();
-    need(!fail_mirror_validation && !g_commands.empty(),"canonical CT24 edit did not reach mirror allocation");
-    const auto edited=hw::scene_picture({0,1,PSMCT24,0,0,width,height,0,false,false,208},true);
-    need(!edited.width && !hw::scene_seal_texture(),"failed CT24 mirror published stale deferred bank");
-    submit();
-    count_seal_work=false;
-    need(seal_texture_copies==copies_before+1,"mirror refusal did not follow a retained-color detach");
+    flush_all(); submit();
+    const auto edited=seal_selected(208);
+    const auto untouched=hw::scene_picture({0x80,1,PSMCT24,0,0,width,height,0,false,false,209},true);
+    need(untouched.width==pw,"disjoint bank not available after CT24 edit");
+    const auto other=hw::scene_seal_texture();
+    need(edited.generation!=held.generation && edited.color!=held.color,"CT24 import reused immutable color storage");
+    seal_submit();
     seal_expect(held,red);
+    const auto edited_pixels=seal_read(edited);
+    for (unsigned y=0;y<ph;++y) for (unsigned x=0;x<pw;++x) {
+        // The uploaded left half of the logical image begins after the
+        // left wide aperture; neither aperture is part of source memory.
+        const auto center=4u*(2u*x+1u);
+        const auto expected=center>=pw && center<4u*pw ? green : red;
+        const auto got=edited_pixels[y*pitch/4+x]&0xffffffu;
+        if (got!=expected) {
+            std::cerr<<"retained CT24 at "<<x<<','<<y<<" got 0x"<<std::hex<<got<<" wanted 0x"<<expected<<'\n';
+            need(false,"retained CT24 import lost modified or untouched pixels");
+        }
+    }
+    seal_expect(other,blue);
     unsigned packed_rgb{};
     need(read_replay_buffer(g_vram,sizeof packed_rgb,&packed_rgb) && (packed_rgb&0xffffffu)==green,
-         "mirror refusal lost the canonical CT24 upload");
+         "native import lost the source-memory CT24 upload");
+    if (warm_allocations>2 || clear_copies) {
+        std::cerr<<"120 same-bank clear/reset cycles: color allocations="<<warm_allocations<<" copies="<<clear_copies<<'\n';
+        need(false,"bounded same-bank color reuse");
+    }
     std::cout<<"PASS immutable native color: no source copy; partial-write fork, depth, resize, delayed capture; 120 clears / "
-             <<warm_allocations<<" color allocations; queued sources, refused destination, allocation refusal and deferred CT24 invalidation\n";
+             <<warm_allocations<<" color allocations; queued sources, refused destination, allocation refusal and ordered CT24 import\n";
+    chunked_scene_order();
     return 0;
 }
 }

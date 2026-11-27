@@ -192,6 +192,11 @@ int run(const std::string &dir,unsigned scale) {
     }
     build_tables(); require(init(Mode::primary),"production headless GS");
     require(wgpuGetVersion()==0x1d000101 && g_scale==scale,"pinned WGPU / GS scale");
+    require(g_pc_scene && !g_pipelines[kSceneDraw] && !g_pipelines[kNativeUi],
+            "production headless graphics owner without compute draw pipelines");
+    // The compatibility pixel oracle observes the same logical grid as the
+    // producer, independent of the default 4:3 fitted presentation extent.
+    native_scene_extent(width*scale,height*scale,width,height,false);
     const DisplaySource source{0,10,1,0,0,width,height,false,{}};
     const auto snapshot=[&](const std::string &name) {
         std::vector<U> rgba;U w=0,h=0;
@@ -230,7 +235,6 @@ int run(const std::string &dir,unsigned scale) {
             replay=prepare(stream,*picture,s,materials);
             require(replay && replay->image,"immutable packet/whole-frame material refused");
         }
-        const auto raster_before=g_dispatches[kRaster];
         solid(s,0,0,width,height,background,4096);
         for (U i=0;i<g.strips();++i) {
             image_begin(s);image_data(ram.data()+decoded+i*g.strip_size(),g.strip_size());
@@ -248,26 +252,22 @@ int run(const std::string &dir,unsigned scale) {
             solid(s,147,341,19,8,caption); // control, not in the clean retail crop
         }
         flush_all(); submit();
-        return g_dispatches[kRaster]-raster_before;
     };
     for (const auto [filter,rgba] : {std::pair{false,tint},std::pair{true,0x40547880u}}) {
         if (filter && g.scale==2) continue; // the 2x profile admits only point sampling
         const std::string test=filter?"blend":"point";
-        const auto old_count=strips(state(g,filter),false,rgba);
+        strips(state(g,filter),false,rgba);
         snapshot(test+"-legacy");
-        const auto new_count=strips(state(g,filter),true,rgba);
+        strips(state(g,filter),true,rgba);
         const auto replaced=snapshot(test+"-whole");
         const auto repeated=snapshot(test+"-repeat");
-        require(old_count>=g.strips() && new_count==(filter ? 2u : 1u),"native list did not remove the movie GS raster");
         require(repeated==replaced,"readback repeat changed the held frame");
         if (filter) require((replaced[(341*width*scale+147)*scale]&0xffffffu)==(caption&0xffffffu),"later overlay order");
-        std::cout<<test<<" legacy_rasters="<<old_count<<" whole_rasters="<<new_count<<'\n';
     }
     // Reuse the genuine scanout selector, submit encoder and final shader
     // without opening any OS window. An initial 16:9 working target must not
     // force the first certified 4:3 picture back through GS.
-    hw::Context ctx{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kGsShader};
-    require((g_pc_scene=hw::scene_init(ctx)),"native scene fixture");
+
     g_surface_width=out_w; g_surface_height=out_h;
     g_blit_params=make_buffer(32,WGPUBufferUsage_Uniform|WGPUBufferUsage_CopyDst);
     WGPUBindGroupLayoutEntry entries[]{WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
@@ -284,14 +284,27 @@ int run(const std::string &dir,unsigned scale) {
     const auto fit=native_video::fit(out_w,out_h,false);
     native_scene_extent(out_w,out_h,width,height,true);
     std::uint64_t frame=0;
-    const auto seal=[&](const DisplaySource &d,bool wide,bool expect,const std::string &name="") {
+    const auto seal=[&](const DisplaySource &d,bool wide,bool expect_movie,const std::string &name="") {
         const auto rect=native_video::fit(out_w,out_h,wide);
         U blit[8]{d.width*g_scale,d.height*g_scale,0,0,0,U(rect.width),U(rect.height),0x80000000u};
         flush_all();
         const bool selected=seal_pc_scene(d,rect,blit,++frame,wide,wide);
-        require(selected==expect && bool(g_fmv_seal.group)==expect,"certified FMV scanout selection");
+        if (bool(g_fmv_seal.group)!=expect_movie || (expect_movie && !selected)) {
+            std::cerr << "FMV seal frame=" << frame << " selected=" << selected << " expected_movie=" << expect_movie << '\n';
+            require(false,"certified FMV scanout selection");
+        }
         submit();
-        if (!expect || name.empty()) return;
+        if (name.empty()) return;
+        if (!expect_movie) {
+            // Fade+caption revokes the special FMV image seal, not the
+            // composed native attachment. Read the published texture itself.
+            const native_video::SceneExtent extent{blit[0],blit[1]};
+            require(selected && g_picture.texture_scene && (blit[7]&kBlitTexture), "composed native film scanout");
+            const auto rgba=read_native_pixels(extent);
+            const auto pixel=rgba[std::size_t(345*extent.height/448)*scene_copy_pitch(extent)/4+155*extent.width/640];
+            require((pixel&0xffffffu)==(caption&0xffffffu),"caption missing from composed native film seal");
+            return;
+        }
         const auto extent=native_video::scene_extent(fit.width,fit.height,g_render_percent);
         require(blit[0]==extent.width && blit[1]==extent.height && (blit[7]&kBlitScene) &&
                 blit[5]==U(fit.width) && blit[6]==U(fit.height),"native FMV target/viewport");
@@ -309,7 +322,7 @@ int run(const std::string &dir,unsigned scale) {
         strips(state(g,true),true,tint);
         seal(source,false,true,"native-linear-125");
         strips(state(g,true),true,0x40547880u); // destination-dependent fade + ordered caption
-        seal(source,false,false);
+        seal(source,false,false,"native-composed-caption");
     }
     strips(point,true,tint);
     auto with_overlay=source;
@@ -486,6 +499,23 @@ int run(const std::string &dir,unsigned scale) {
     }
     std::cout<<"PASS certified native FMV 100%/125%, producer/two-bank/overlay/aspect/clip/write/reset ownership\n";
     std::cout<<"PASS FMV whole image, held source scanout, 4:3 production blit"<<(g.scale==1 ? " and overlay" : "")<<'\n';
+    if (scale==1) {
+        // The selected native attachment can be smaller than the source UI
+        // grid. A dense uniform canvas has an exact area-filtered answer.
+        reset_presentation();
+        native_scene_extent(width/2,height/2,width,height,false);
+        solid(point,0,0,width,height,background);
+        flush_all(); submit();
+        at1::native_ui::Canvas canvas{32,40,16,16,std::vector<U>(16*16,0x40f08225u)};
+        const char *why=nullptr;
+        const bool drawn=draw_native_ui(point,canvas,&why);
+        require(drawn,why ? why : "native UI after reduced native target draw");
+        std::vector<U> rgba; U w=0,h=0;
+        require(display(source,rgba,w,h) && w==width && h==height,"canvas source-memory scanout");
+        require((rgba[44*width+36]&0xffffffu)==0x9e5a1f && (rgba[44*width+25]&0xffffffu)==(background&0xffffffu),
+                "native UI dirtied and published the reduced native target");
+        std::cout<<"PASS native UI at reduced target density via source-memory display\n";
+    }
     return 0;
 }
 }

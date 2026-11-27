@@ -22,7 +22,7 @@ builder, exporter, tree = map(load_tool, ('build_windows', 'package_port', 'sour
 RUNTIME = ROOT / 'upstream/runtime'
 HD = 'native/at1_hd_textures.cpp'
 MIRROR = builder.HD_NATIVE_SOURCES[HD]
-SHADER = 'runtime/src/gs/gpu/gs.wgsl'
+SHADER = 'runtime/src/gs/gpu/hwdraw.wgsl'
 
 @pytest.fixture(scope='module')
 def source_identity():

@@ -42,18 +42,6 @@ int main() {
         assert(visibility::reject(outside.early_decision(),source_reject));
         assert(visibility::reject(inverted.early_decision(),source_reject)==source_reject);
     }
-    std::int32_t charged = 123;
-    const auto cap = cull::clip_replay_cycle_limit;
-    for (std::int32_t initial : {-7,0,1,29,30,31,1000}) {
-        assert(cull::charged_clip_budget(initial,cap-30,charged));
-        assert(charged == initial-30);
-    }
-    charged=123;
-    assert(!cull::charged_clip_budget(1,cap+1,charged) && charged==123);
-    assert(!cull::charged_clip_budget(1,cap,charged) && charged==123);
-    assert(!cull::charged_clip_budget(1,-1,charged) && charged==123);
-    assert(!cull::charged_clip_budget(INT32_MIN,cap-1,charged) && charged==123);
-    assert(cull::charged_clip_budget(0,0,charged) && charged==-cap);
     const auto project = [](int source_x) { return (1728 + source_x) * 16; };
     // Left/right objects wholly outside the visible aperture but inside the
     // early guard. The renderer still clips them at the same visible edge.

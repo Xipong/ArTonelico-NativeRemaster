@@ -97,6 +97,7 @@ struct Scope {
     std::uint16_t caption_cell{};
     unsigned help_page=~0u;
     std::uint8_t help_columns{};
+    std::uint16_t help_cell{},help_gap{};
     std::array<std::uint8_t,126> help_layout{};
     std::optional<FlowScope> flow;
 };
@@ -745,7 +746,8 @@ bool plain_help_owner(const Cpu &c,unsigned object) {
 
 bool illustrated_help_owner(const Cpu &c,unsigned object,const HelpPage &page) {
     return page.illustrated && at1_help_layout::illustrated_owner(c,0x117640) &&
-        at1_help_layout::illustrated_geometry(c,object,page.cell,page.gap);
+        at1_help_layout::illustrated_style(c,object) &&
+        ld32(object+8)==c.r[22].w[0]+24*16 && ld32(object+12)==c.r[30].w[0]+39*16;
 }
 
 // The recorded Skill panel is full-reveal, left-aligned, nine-column.
@@ -757,6 +759,11 @@ bool skill_panel(const Target &t,unsigned object) {
 // pitch starting at y=83. Match its real descriptor and draw ancestry;
 // another use of the same text must not acquire the extra space.
 constexpr unsigned skill_card_rows=4;
+bool stock_description_style(unsigned o,unsigned cell,unsigned gap,unsigned columns) {
+    return ld8(o+4)==16 && !ld16(o+20) && ld16(o+22)==cell*16 && ld16(o+24)==cell*16 &&
+        !ld16(o+26) && ld16(o+28)==gap*16 && ld8(o+30)==columns && ld8(o+31)==255 && !ld16(o+48) &&
+        ld16(o+174)==100 && ld16(o+176)==100;
+}
 bool skill_card_draw(const Cpu &c,unsigned object) {
     constexpr unsigned descriptor=0x436110;
     const auto sp=c.r[29].w[0];
@@ -765,10 +772,27 @@ bool skill_card_draw(const Cpu &c,unsigned object) {
         ld32(sp+2216)==0x1163f4 && ld32(sp+2256)==0x11907c &&
         ld32(sp+2272)==0x32a198 && ld32(sp+2328)==0x1cf524 &&
         ld32(descriptor)==0xc265b0 && ld16(descriptor+4)==13 && ld16(descriptor+6)==83 &&
-        ld32(descriptor+12)==15 && ld32(descriptor+16)==0x609 &&
+        ld32(descriptor+12)==15 && ld32(descriptor+16)==0x609 && !ld32(descriptor+20) &&
         ld32(descriptor+24)==ld32(object) && ld32(object+8)==c.r[22].w[0]+13*16 &&
         ld32(object+12)==c.r[30].w[0]+83*16 &&
-        ld16(object+22)==18*16 && ld16(object+24)==18*16 && ld16(object+28)==6*16;
+        stock_description_style(object,18,6,9);
+}
+// Field Items mode 0, not the neighboring item preview, list name or
+// category. Four authored 22px rows before the next text field at y=243.
+constexpr unsigned items_card_rows=4;
+bool items_card_draw(const Cpu &c,unsigned object) {
+    constexpr unsigned descriptor=0x421ec0,widgets=0x421920;
+    const auto sp=c.r[29].w[0];
+    if((sp&15u) || !span(sp,2448) || object!=sp+464 || c.r[31].w[0]!=0x117640 || c.r[21].w[0]!=descriptor ||
+       ld32(sp+2216)!=0x1163f4 || ld32(sp+2256)!=0x11907c || ld32(sp+2272)!=0x11e4e8 ||
+       ld32(sp+2304)!=0x11e430 || ld32(sp+2336)!=0x2c6368 || ld32(sp+2440)!=0x2c4988)return false;
+    const auto detail=ld32(sp+2224),items=ld32(sp+2368);
+    return !(detail&3) && span(detail,116) && span(items,25484+116) && detail==items+25484 &&
+        ld32(detail)==widgets && ld32(detail+112)==widgets && ld32(detail+96)==1 && !ld32(detail+104) &&
+        ld32(descriptor)==0xc265b0 && ld16(descriptor+4)==24 && ld16(descriptor+6)==151 &&
+        ld32(descriptor+12)==15 && ld32(descriptor+16)==0x40d && !ld32(descriptor+20) &&
+        ld32(descriptor+24)==ld32(object) && ld32(object+8)==c.r[22].w[0]+24*16 &&
+        ld32(object+12)==c.r[30].w[0]+151*16 && stock_description_style(object,18,4,13);
 }
 bool plain_controls(const Target &t) {
     return std::none_of(t.controls.begin(),t.controls.end(),[](const auto &tag){return tag!="CR";});
@@ -787,7 +811,7 @@ std::optional<flow::Box> direct_flow_box(const Target &t,unsigned o,unsigned fix
     const unsigned d=ld16(o+22),h=ld16(o+24),gap=ld16(o+28),n=ld8(o+30);
     const auto stock_rows=flow::stock_plain_rows(t.original,n);
     const auto rows=fixed_rows?fixed_rows:stock_rows;
-    if(d<16 || h<16 || n<2 || stock_rows<(skill_panel(t,o)?1u:2u) || std::uint64_t(d)*n>640*16 ||
+    if(d<16 || h<16 || n<2 || stock_rows<((fixed_rows || skill_panel(t,o))?1u:2u) || std::uint64_t(d)*n>640*16 ||
        std::uint64_t(h+gap)*rows>448*16)return {};
     return flow::Box{d*n,(h+gap)*rows,d,h,gap};
 }
@@ -851,7 +875,7 @@ bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsign
     const auto o=scope.object;
     const bool skill=skill_panel(t,o);
     const bool static_plain=!skill && ld8(o+31)==255;
-    const unsigned role=fixed_rows?2u:skill?1u:static_plain?3u:0u;
+    const unsigned role=skill?(fixed_rows?2u:1u):(fixed_rows?4u:static_plain?3u:0u);
     const std::array<unsigned,7> key{unsigned(scope.target),box.width,box.height,box.cell_x,box.cell_y,box.gap,role};
     auto it=state.flow_cache.find(key);
     if(it==state.flow_cache.end()) {
@@ -867,7 +891,7 @@ bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsign
         const bool complete=skill?flow::try_role_cells(box.cell_x,profile.cell_x,[&](unsigned cell) {
             return fit_skill_description(t,flow::scale_role_cell(box,cell),fit);
         }):static_plain?flow::fit_static_panel(profile,measured,12*16,fit):flow::fit_box(profile,measured,fit);
-        if(complete || (fixed_rows && skill_excerpt(t,profile,fit))) {
+        if(complete || (skill && fixed_rows && skill_excerpt(t,profile,fit))) {
             if(fit.excerpt)std::fprintf(stderr,"[at1-ui] skill description %08x exceeds shared profile; bounded Russian excerpt\n",t.source);
             result=std::make_shared<const flow::Fit>(std::move(fit));
         }
@@ -1113,6 +1137,7 @@ void end(Cpu &c,std::uint32_t pc) {
             require(equal(s.pointer,page.layout.bytes) && equal(s.original,state.targets[s.target].original) &&
                     ld8(s.object+30)==255,"Help derived scope buffer drift; terminate session");
             st32(s.object,s.original);st8(s.object+30,s.help_columns);
+            st16(s.object+22,s.help_cell);st16(s.object+24,s.help_cell);st16(s.object+28,s.help_gap);
             for(unsigned at=0;at<s.help_layout.size();++at)st8(s.object+48+at,s.help_layout[at]);
         } else if(s.copy_generation) {
             auto *b=find_copy(s.object);
@@ -1924,13 +1949,12 @@ std::span<const std::uint8_t> direct_layout_target(std::uint32_t source) {
     const auto &t=state.targets[i];
     return !t.format && !t.external?std::span<const std::uint8_t>(t.target):std::span<const std::uint8_t>{};
 }
-std::optional<IllustratedHelpStyle> illustrated_help_style(std::uint32_t source) {
-    if(!state.proportional || direct_layout_target(source).empty())return {};
+bool has_illustrated_help_plan(std::uint32_t source) {
+    if(!state.proportional || !state.configured || state.mode!=at1_text::Mode::present || !binding())return false;
     const auto index=find_source(source);
-    if(index==state.targets.size())return {};
+    if(index==state.targets.size())return false;
     const auto page=state.targets[index].help_page;
-    if(page>=state.help_pages.size() || !state.help_pages[page].illustrated)return {};
-    const auto &layout=state.help_pages[page];return IllustratedHelpStyle{layout.cell,layout.gap};
+    return page<state.help_pages.size() && state.help_pages[page].illustrated;
 }
 bool observe(Cpu &c,std::uint32_t pc) {
     if(!state.configured)return false;
@@ -1971,7 +1995,8 @@ bool observe(Cpu &c,std::uint32_t pc) {
     if(state.mode!=at1_text::Mode::present || t.format)return false;
     const bool help=state.proportional && pc==0x13233c && t.help_page<state.help_pages.size() &&
         (state.help_pages[t.help_page].illustrated?illustrated_help_owner(c,o,state.help_pages[t.help_page]):plain_help_owner(c,o));
-    const auto fixed_rows=pc==0x13233c && skill_panel(t,o) && skill_card_draw(c,o)?skill_card_rows:0u;
+    const auto fixed_rows=pc!=0x13233c?0u:
+        skill_panel(t,o) && skill_card_draw(c,o)?skill_card_rows:items_card_draw(c,o)?items_card_rows:0u;
     const auto box=help?std::optional<flow::Box>{}:direct_flow_box(t,o,fixed_rows);
     if(!binding() || c.r[28].w[0]!=0xa7ea70 || (!help && !box && !admission(t,o)) || state.scopes.size()>=64) {++stats.refusals;return false;}
     if(!t.pointer && !t.external) {
@@ -1987,6 +2012,7 @@ bool observe(Cpu &c,std::uint32_t pc) {
         const auto &page=state.help_pages[t.help_page];
         require(page.pointer && equal(page.pointer,page.layout.bytes),"published Help layout drift; terminate session");
         scope.pointer=page.pointer;scope.help_page=t.help_page;scope.help_columns=ld8(o+30);
+        scope.help_cell=ld16(o+22);scope.help_gap=ld16(o+28);
         for(unsigned at=0;at<scope.help_layout.size();++at)scope.help_layout[at]=ld8(o+48+at);
     }
     if(box && !prepare_flow_scope(t,*box,scope,fixed_rows)) {
@@ -2003,7 +2029,11 @@ bool observe(Cpu &c,std::uint32_t pc) {
         } else (void)fit_centered_widget(c,t,scope); // optional, no guessed geometry or extra rejection
     }
     state.scopes.push_back(scope);
-    if(help)st8(o+30,255); // explicit derived CR owns every row boundary
+    if(help) {
+        const auto &page=state.help_pages[t.help_page];
+        st16(o+22,page.cell*16);st16(o+24,page.cell*16);st16(o+28,page.gap*16);
+        st8(o+30,255); // explicit derived CR owns every row boundary
+    }
     if(scope.flow)begin_flow_scope(state.scopes.back());
     st32(o,scope.pointer);if(pc==0x132af0)++stats.measurements;else ++stats.draws;
     return false;
