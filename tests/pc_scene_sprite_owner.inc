@@ -96,8 +96,33 @@ static void test_pool_releases_cached_groups() {
     assert(released_groups.size() == expected.size());
 }
 
+static void test_pruned_bank_releases_source_group() {
+    native_targets.clear();
+    SC.gen = std::make_unique<Gen>(Gen{99});
+    unsigned handles[2]{};
+    const auto stale = reinterpret_cast<WGPUBindGroup>(handles);
+    const auto live = reinterpret_cast<WGPUBindGroup>(handles + 1);
+    auto &dead = native_targets[{32,1,0}];
+    dead.gen = std::make_unique<Gen>(Gen{11});
+    auto &kept = native_targets[{64,1,0}];
+    kept.gen = std::make_unique<Gen>(Gen{12});
+    kept.awaiting_source = true;
+    SC.gen->src_groups[0] = {2*dead.gen->id+1, 9, stale};
+    SC.gen->src_groups[1] = {2*kept.gen->id, 9, live};
+    SC.selection = dead.gen.get();
+    released_groups.clear();
+    scene_submitted();
+    assert(native_targets.size() == 2 && released_groups.empty());
+    SC.selection = nullptr;
+    scene_submitted();
+    assert(native_targets.size() == 1 && native_targets.begin()->second.gen->id == 12);
+    assert(!SC.gen->src_groups[0].group && SC.gen->src_groups[1].group == live);
+    assert(released_groups == std::vector<WGPUBindGroup>{stale});
+}
+
 int main() {
     test_wrapped_copy_to_retained_scene();
     test_pool_releases_cached_groups();
+    test_pruned_bank_releases_source_group();
     std::puts("PASS wrapped local copy, retained scene and attachment pool");
 }

@@ -2,7 +2,9 @@
 #define main ct16_fixture_main
 #include "native_ct16_consumer_wgpu.cpp"
 #undef main
+#include "gs/gpu/native_texture_cache.hpp"
 #include <string_view>
+#include <unordered_map>
 #ifdef AT1_NATIVE_MODEL_SHADOW
 #include "../upstream/runtime/runtime/src/gs/gpu/model_picture_evidence.hpp"
 #endif
@@ -19,7 +21,40 @@ extern "C" WGPUBindGroup __wrap_wgpuDeviceCreateBindGroup(WGPUDevice device,cons
 }
 #endif
 
+// Count actual distinct native texture handles and nominal texel storage, not
+// draw activations or Bridge entries that can share one depth texture.
+namespace {
+struct LiveTexture { std::uint64_t bytes; unsigned refs; };
+std::unordered_map<WGPUTexture,LiveTexture> live_textures;
+std::uint64_t live_texture_bytes{};
+bool record_textures{};
+}
+extern "C" WGPUTexture __real_wgpuDeviceCreateTexture(WGPUDevice,const WGPUTextureDescriptor *);
+extern "C" void __real_wgpuTextureAddRef(WGPUTexture);
+extern "C" void __real_wgpuTextureRelease(WGPUTexture);
+extern "C" WGPUTexture __wrap_wgpuDeviceCreateTexture(WGPUDevice dev,const WGPUTextureDescriptor *d) {
+    const auto t=__real_wgpuDeviceCreateTexture(dev,d);
+    if(record_textures && t && d->mipLevelCount==1 && d->sampleCount==1 &&
+       (d->format==WGPUTextureFormat_RGBA8Unorm || d->format==WGPUTextureFormat_R32Uint ||
+        d->format==WGPUTextureFormat_Depth32Float)) {
+        const auto bytes=std::uint64_t(d->size.width)*d->size.height*d->size.depthOrArrayLayers*4;
+        live_textures.emplace(t,LiveTexture{bytes,1});live_texture_bytes+=bytes;
+    }
+    return t;
+}
+extern "C" void __wrap_wgpuTextureAddRef(WGPUTexture t) {
+    if(record_textures) if(auto it=live_textures.find(t);it!=live_textures.end()) ++it->second.refs;
+    __real_wgpuTextureAddRef(t);
+}
+extern "C" void __wrap_wgpuTextureRelease(WGPUTexture t) {
+    if(record_textures) if(auto it=live_textures.find(t);it!=live_textures.end() && !--it->second.refs) {
+        live_texture_bytes-=it->second.bytes;live_textures.erase(it);
+    }
+    __real_wgpuTextureRelease(t);
+}
+
 namespace ps2::gs::gpu {
+namespace hw::live { extern native_memory::Bridge native_memory_bridge; }
 namespace {
 constexpr unsigned texbp=0x1000, palbp=0x2c50, bg_rgb=0x603040, front_rgb=0x2797d7, tail_rgb=0x7d3282;
 constexpr std::uint64_t field_tex0=0x20058a0621b11000ull;
@@ -712,6 +747,96 @@ void triangle_depth_layers() {
     std::cout<<"Overlapping layers: native and canonical integer Z agree on both slopes, GEQUAL and GREATER\n";
 }
 
+void retained_target_pressure() {
+    constexpr unsigned w=1280,h=720;
+    constexpr auto mib=1ull<<20;
+    const auto stat=[] {
+        WGPUGlobalReport report{};
+        wgpuGenerateReport(g_instance,&report);
+        return report.hub.textures.numKeptFromUser;
+    };
+    record_textures=true;
+    hw::scene_reset(); hw::scene_extent(w,h,640,448,true);
+    for (const auto &[bp,base,edge]:{std::array{0u,bg_rgb,front_rgb},std::array{0x1180u,front_rgb,tail_rgb}}) {
+        apron_solid(apron_state(bp/32),0,0,640,448,0,base,true);
+        apron_solid(apron_state(bp/32),unsigned(-100),64,48,64,100,edge);
+        flush_all();
+        if(!bp) {
+            const auto front=hw::scene_picture({0,10,1,0,0,640,448,0,false,false,1,false,true,true},true,true);
+            need(front.width==w && front.height==h,"pressure fixture never published the front bank");
+        }
+        submit();
+    }
+    const auto baseline_handles=stat();
+    std::vector<std::uint32_t> tables;
+    swizzle_tables(tables);
+    hw::TextureDecoder decoder;
+    need(decoder.init(g_device,g_vram,g_tables,g_clut,g_scale,tables),"pressure alias decoder");
+    const auto check_alias=[&](unsigned bp,unsigned bw,unsigned pixel) {
+        // The latest scratch target wrote CT24 after a CT32 upload. Read it
+        // through the shared texture decoder as CT32 after the overlay folded.
+        const auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+        std::array<unsigned,60> setup{};
+        setup[12]=bp*32;setup[13]=bw;setup[14]=PSMCT32;
+        fmt_words(PSMCT32,setup[12],setup[13],setup.data()+25);
+        const auto texture=decoder.decode(enc,setup.data(),hw::texture_import::epoch,hw::live::native_memory_bridge.sources());
+        need(bool(texture),"pressure alias decode");
+        const auto commands=wgpuCommandEncoderFinish(enc,nullptr);
+        wgpuQueueSubmit(g_queue,1,&commands);
+        wgpuCommandBufferRelease(commands);wgpuCommandEncoderRelease(enc);
+        unsigned got{};
+        if(!read_back(texture->pixels,4,&got) || got!=pixel) {
+            std::fprintf(stderr,"pressure alias FBP %u: %#010x expected %#010x\n",bp,got,pixel);
+            throw std::runtime_error("pressure export lost CT24 RGB or CT32 alpha");
+        }
+    };
+    check_alias(0,10,bg_rgb);
+    std::uint64_t peak{};
+    std::size_t max_handles=baseline_handles;
+    unsigned folds{};
+    // Overlapping ordinary targets are neither wide nor displayable. Their
+    // invalid draw proofs must not retain all three depth planes forever.
+    for(unsigned i=0;i<200;++i) {
+        const auto bp=355+i%65,bw=9-i/65;
+        const unsigned alpha=0x6d000000, color=0x130000|i;
+        apron_upload(bp*32,bw,PSMCT32,1,1,&alpha,sizeof alpha);
+        auto s=apron_state(0);s.ctx[0].frame=bp|(bw<<16)|(1u<<24);
+        s.ctx[0].zbuf=(1ull<<32)|(0xaull<<24)|bp;  // independent, masked Z16S in the scratch range
+        s.ctx[0].scissor=(299ull<<48)|(std::uint64_t(bw*64-1)<<16);
+        apron_solid(s,0,0,4,4,1,color,true);
+        flush_all(); submit();
+        wgpuDevicePoll(g_device,true,nullptr);
+        const auto bytes=live_texture_bytes;
+        peak=std::max(peak,bytes);max_handles=std::max(max_handles,stat());
+        if(hw::live::native_memory_bridge.empty()) {
+            ++folds;
+            check_alias(bp,bw,alpha|color);  // last dirty draw at the fold
+            check_alias(0,10,bg_rgb);        // older source, disjoint from the churn
+        }
+        if(peak>256*mib || max_handles>baseline_handles+180) {
+            std::cerr<<"ordinary target pressure: "<<peak<<" texel bytes, "<<max_handles<<" live WGPU textures after "<<i+1<<" submissions\n";
+            throw std::runtime_error("ordinary invalid targets retain unbounded native attachments");
+        }
+    }
+    if(folds<2) {
+        std::cerr<<"pressure folds="<<folds<<" peak="<<peak<<" live handles="<<max_handles<<'\n';
+        throw std::runtime_error("ordinary target churn did not exercise two ordered pressure folds");
+    }
+    for(const auto &[bp,edge]:{std::array{0u,front_rgb},std::array{0x1180u,tail_rgb}}) {
+        const auto picture=hw::scene_picture({bp,10,1,0,0,640,448,0,false,false,bp+2,false,true,true},true,true);
+        need(picture.width==w && picture.height==h,"pressure evicted a display bank");
+        const auto buf=make_buffer(std::uint64_t(w)*h*4,WGPUBufferUsage_CopySrc|WGPUBufferUsage_CopyDst);
+        hw::scene_position(static_cast<unsigned>(g_commands.size()));hw::scene_seal(buf,w*4);submit();
+        std::vector<unsigned> color(w*h);
+        need(read_replay_buffer(buf,color.size()*4,color.data()),"pressure display readback");
+        wgpuBufferRelease(buf);
+        need((color[(96*h/448)*w+40]&0xffffffu)==edge,"pressure lost exact nonreconstructible Hor+ pixels");
+    }
+    std::cout<<"Ordinary target pressure: "<<folds<<" ordered folds, peak "<<peak<<" unique native texel bytes; "
+             <<max_handles<<" live WGPU textures, CT32 alias and both Hor+ banks exact\n";
+    record_textures=false;
+}
+
 int field_regression(std::string_view test) {
     build_tables(); need(init(Mode::primary)&&g_scale==1,"offscreen GPU");
     need(wgpuGetVersion()==0x1d000101,"pinned WGPU");
@@ -719,6 +844,7 @@ int field_regression(std::string_view test) {
     if (test=="depth-layers") { triangle_depth_layers(); projected_field_strips(); static_material_at_native_edge(); return 0; }
     if (test=="alpha-edge") { triangle_alpha_edge(); return 0; }
     if (test=="center-clip") { center_clip_regression(); wide_clear_scanout(); retained_bank_writes(); depth_reseed_keeps_rgb(); return 0; }
+    if (test=="target-pressure") { retained_target_pressure(); return 0; }
 #ifdef AT1_NATIVE_MODEL_SHADOW
     if (test=="authored-suffix") {
         need(hw::model_motion_enabled(),"authored-suffix requires model motion");
@@ -726,7 +852,7 @@ int field_regression(std::string_view test) {
         return 0;
     }
 #endif
-    throw std::runtime_error("expected center-clip, alpha-edge, depth-layers or authored-suffix");
+    throw std::runtime_error("expected center-clip, alpha-edge, depth-layers, target-pressure or authored-suffix");
 }
 }
 }

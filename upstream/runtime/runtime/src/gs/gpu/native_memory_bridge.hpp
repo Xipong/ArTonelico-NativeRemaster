@@ -3,6 +3,7 @@
 #include <webgpu/webgpu.h>
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -10,6 +11,7 @@
 #include <span>
 #include <string>
 #include <utility>
+#include <unordered_set>
 #include <vector>
 
 namespace ps2::gs::gpu::hw::native_memory {
@@ -46,9 +48,14 @@ public:
     ~Coverage() {if(buffer_) wgpuBufferRelease(buffer_);}
     bool empty() const noexcept {return words_.size()==512;}
     bool page(unsigned page) const noexcept {return page<512 && words_[page]!=~0u;}
-    void merge(const Coverage &other) {
+    bool intersects(const std::bitset<512> &pages) const {
+        for(unsigned page=0;page<512;++page) if(pages[page] && this->page(page)) return true;
+        return false;
+    }
+    std::uint64_t bytes() const { return words_.size()*sizeof(std::uint32_t); }
+    void merge(const Coverage &other,const std::bitset<512> &pages) {
         if(buffer_) {wgpuBufferRelease(buffer_);buffer_=nullptr;}
-        for(unsigned page=0;page<512;++page) if(other.page(page))
+        for(unsigned page=0;page<512;++page) if(pages[page] && other.page(page))
             for(unsigned word=0;word<2048;++word) mark(page*2048u+word,other.words_[other.words_[page]+word]);
     }
     void mark(std::uint32_t word,std::uint32_t bits) {
@@ -195,6 +202,7 @@ fn export_surface(@builtin(global_invocation_id) id:vec3<u32>) {
 class Bridge {
     struct Surface {
         Layout layout;
+        std::bitset<512> color_pages,depth_pages;
         WGPUTexture color{}, depth{};
         WGPUTextureView color_view{}, depth_view{};
         bool color_dirty{},depth_dirty{};
@@ -213,6 +221,18 @@ class Bridge {
             color=nullptr;depth=nullptr;color_view=nullptr;depth_view=nullptr;
         }
     };
+    static std::bitset<512> plane_pages(const Layout &l,bool depth) {
+        const auto bp=depth ? l.zbp : l.fbp, format=(depth ? l.zpsm : l.fpsm)&15u;
+        const unsigned ph=format==2 || format==10 ? 64u : 32u;
+        std::bitset<512> pages;
+        for(unsigned y=0;y<(l.logical_h+ph-1)/ph;++y)
+            for(unsigned x=0;x<(l.logical_w+63)/64;++x) {
+                const auto page=bp/32+x+y*l.fbw;
+                pages.set(page&511u);
+                if(bp%32) pages.set((page+1)&511u);
+            }
+        return pages;
+    }
     WGPUDevice device_{};
     WGPUBindGroupLayout layout_{};
     WGPUBindGroupLayout import_layout_{}, depth_sync_layout_{}, depth_import_layout_{};
@@ -374,6 +394,10 @@ fn import_surface(@builtin(global_invocation_id) id:vec3<u32>) {
         }
         if(layout.color) {s.color_dirty|=written;s.color_revision=s.color_order=++serial_;s.color_excluded.reset();}
         if(layout.depth) {s.depth_dirty|=written;s.depth_revision=s.depth_order=++serial_;s.depth_excluded.reset();}
+        if(s.layout.logical_w!=layout.logical_w || s.layout.logical_h!=layout.logical_h) {
+            s.color_pages=plane_pages(layout,false);
+            s.depth_pages=plane_pages(layout,true);
+        }
         layout.color|=s.layout.color;layout.depth|=s.layout.depth;s.layout=layout;
         // A new exact native view supersedes the old view of that same plane,
         // including a target whose Z binding changed while RGB stayed live.
@@ -391,15 +415,28 @@ fn import_surface(@builtin(global_invocation_id) id:vec3<u32>) {
     }
     bool empty() const noexcept {return surfaces_.empty();}
     void forget_sources() {surfaces_.clear();}
+    std::uint64_t retained_bytes() const {
+        std::unordered_set<WGPUTexture> unique;
+        std::uint64_t bytes=0;
+        for(const auto &[key,s]:surfaces_) {
+            const auto plane_bytes=std::uint64_t(s.layout.width)*s.layout.height*4;
+            // A Surface binds both textures even when only one is a source.
+            if(unique.insert(s.color).second) bytes+=plane_bytes;
+            if(unique.insert(s.depth).second) bytes+=plane_bytes;
+            if(s.color_excluded) bytes+=s.color_excluded->bytes();
+            if(s.depth_excluded) bytes+=s.depth_excluded->bytes();
+        }
+        return bytes;
+    }
     void source_write(const Coverage &coverage) {
         for(auto &[key,s]:surfaces_) {
-            if(s.layout.color) {
+            if(s.layout.color && coverage.intersects(s.color_pages)) {
                 if(!s.color_excluded)s.color_excluded=std::make_shared<Coverage>();
-                s.color_excluded->merge(coverage);s.color_revision=++serial_;
+                s.color_excluded->merge(coverage,s.color_pages);s.color_revision=++serial_;
             }
-            if(s.layout.depth) {
+            if(s.layout.depth && coverage.intersects(s.depth_pages)) {
                 if(!s.depth_excluded)s.depth_excluded=std::make_shared<Coverage>();
-                s.depth_excluded->merge(coverage);s.depth_revision=++serial_;
+                s.depth_excluded->merge(coverage,s.depth_pages);s.depth_revision=++serial_;
             }
         }
     }

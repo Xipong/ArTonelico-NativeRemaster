@@ -56,6 +56,8 @@ struct Gen {
     bool widescreen = false;
     WGPUTextureView color_view = nullptr;
     WGPUTexture depth = nullptr, shadow = nullptr;
+    bool depth_owner = false;
+    std::uint64_t scene_shadow_bytes = 0;
     std::weak_ptr<const void> sealed_color{};
     WGPUBindGroup render_group = nullptr;
     std::uint64_t render_gen = 0;

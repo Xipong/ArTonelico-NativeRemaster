@@ -39,6 +39,7 @@ def main():
     wrap_material = ['-Wl,--wrap=wgpuDeviceCreateBindGroup'] if args.authored_suffix else []
     subprocess.run([cxx, *objects, '-Wl,--gc-sections,--wrap=wgpuCommandEncoderBeginRenderPass',
                     '-Wl,--wrap=wgpuQueueSubmit,--wrap=wgpuQueueSubmitForIndex',
+                    '-Wl,--wrap=wgpuDeviceCreateTexture,--wrap=wgpuTextureAddRef,--wrap=wgpuTextureRelease',
                     *wrap_material,
                     '-pthread',
                     str(lib), '-Wl,-rpath,' + str(lib.parent), '-o', binary], check=True, timeout=120)
@@ -48,7 +49,7 @@ def main():
     env.pop('AT1_MODEL_MOTION_SHADOW', None)
     if args.authored_suffix:
         env['AT1_MODEL_MOTION_SHADOW'] = '1'
-    cases = ['center-clip', 'alpha-edge', 'depth-layers']
+    cases = ['center-clip', 'alpha-edge', 'depth-layers', 'target-pressure']
     if args.authored_suffix:
         cases.append('authored-suffix')
     failures = []

@@ -4393,6 +4393,20 @@ WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, 
                 op.g->depth_owner->integer,op.g->depth_owner->integer_view);
         }
     }
+    if (upto==~0u && LV.cursor==LV.ops.size()) {
+        constexpr std::uint64_t alias_limit=192ull<<20;
+        if (native_memory_bridge.retained_bytes()>alias_limit) {
+            close();
+            // Aliased reads use the first source-grid sample, matching this
+            // export. Fold dirty planes in order before dropping the overlay
+            // epoch: an older retained alias could otherwise override newer
+            // packed bits. Live dense attachments and presentation leases
+            // are independent and keep their exact pixels, including Hor+.
+            export_dirty_surfaces(enc);
+            native_memory_bridge.forget_sources();
+            texture_import::invalidate();
+        }
+    }
     // The caller resets its GS pipeline/bindings before dispatching again,
     // and ends any pass still open at the end of the source command stream.
     return cp;
@@ -4426,12 +4440,35 @@ void scene_submitted() {
     LV.vertices.clear();
     LV.setups.clear();
     LV.runs.clear();
+    // Invalid targets have no remaining draw or scanout proof. Previously
+    // encoded work and the alias bridge own independent WGPU references.
+    std::vector<std::uint64_t> invalid;
+    for (auto it=native_targets.begin();it!=native_targets.end();) {
+        const auto &bank=it->second;
+        if (bank.owned() || (bank.gen && bank.gen.get()==SC.selection)) { ++it; continue; }
+        if (bank.gen) invalid.push_back(bank.gen->id);
+        it=native_targets.erase(it);
+    }
+    if (!invalid.empty()) {
+        std::sort(invalid.begin(),invalid.end());
+        const auto release_sources=[&](Gen *g) {
+            if (!g) return;
+            for (auto &s:g->src_groups)
+                if (s.group && std::binary_search(invalid.begin(),invalid.end(),s.src/2)) {
+                    memlog::del_group(s.group);s={};
+                }
+        };
+        release_sources(SC.gen.get());
+        for (auto *bank:retained_scenes()) release_sources(bank->gen.get());
+    }
     // Reuse detached attachments only after all commands referring to their
     // Gen have been recorded and every presentation lease has expired. Queue
     // ordering protects already-submitted draws; no host GPU wait is needed.
     // Bound the pool independently of resolution and slow presentation.
     constexpr std::uint64_t pool_limit = 128ull<<20;
-    const auto bytes = [](const Gen &g) { return std::uint64_t(g.w)*g.h*(4u+(g.depth?4u:0u)+(g.shadow?4u:0u)); };
+    const auto bytes = [](const Gen &g) {
+        return std::uint64_t(g.w)*g.h*(4u+(g.depth_owner?12u:0u))+g.scene_shadow_bytes;
+    };
     for (auto &retired : LV.retired) {
         if (!retired || bytes(*retired)>pool_limit) continue;
         auto *slot = &LV.recycled.front();
