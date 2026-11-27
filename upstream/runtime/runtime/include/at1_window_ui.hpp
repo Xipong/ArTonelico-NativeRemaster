@@ -298,6 +298,21 @@ public:
         if(hud_bank_.target.valid() && !hud_bank_.target.same_rgb(bank)) hud_bank_.conflict=true;
         else hud_bank_.target=bank;
     }
+    // An authenticated original encounter sprite is positive evidence that
+    // the next source is still the field. Keep those sprites on their own GS
+    // bank during the handoff; moving them to the window would lose the
+    // bank distinction while the previous authored group is still in flight.
+    bool keep_encounter_fallback_ordered(std::uint64_t frame,std::uint64_t epoch,
+                                         ui_coordinates::DisplayMetrics display,ColorBank bank) noexcept {
+        const auto &old=deferred_hud_;
+        if(!old || frame<=last_frame_ || old->packet.frame+1!=frame ||
+           old->packet.owner_epoch!=epoch || !same_display(old->packet.space.display,display))
+            return false;
+        if(!bank.valid() || (fallback_bank_.target.valid() && !fallback_bank_.target.same_rgb(bank)))
+            fallback_bank_.conflict=true;
+        else fallback_bank_.target=bank;
+        return true;
+    }
     void seal(std::uint64_t frame,ColorBank scanout={}) {
         if(frame && frame==last_frame_)return; // same retained source
         // Caller has drained the preceding presentation. A new source cannot
@@ -311,6 +326,7 @@ public:
         const bool exact_hud=frame && pending_[0] && pending_[0]->packet.frame==frame;
         auto previous=std::move(deferred_hud_);
         const auto previous_bank=std::exchange(deferred_bank_,ColorBank{});
+        const auto fallback=std::exchange(fallback_bank_,BankProof{});
         if(exact_hud && pending_[0]->packet.authored_hud_base && !hud_bank_.conflict &&
            hud_bank_.target.valid() && scanout.valid() && !hud_bank_.target.same_rgb(scanout)) {
             if(previous && previous->packet.frame+1==frame &&
@@ -320,6 +336,15 @@ public:
             deferred_hud_=std::move(pending_[0]);
             deferred_bank_=hud_bank_.target;
         } else if(exact_hud) shown_[0]=std::move(pending_[0]);
+        else if(frame && previous && previous->packet.frame+1==frame &&
+                !fallback.conflict && fallback.target.valid() &&
+                previous_bank.same_rgb(scanout) && !fallback.target.same_rgb(scanout)) {
+            // No authored submission this source: the original field draw
+            // went to the other bank. The displayed bank still needs its
+            // preceding retired group once; do not carry it into a menu,
+            // through an unobserved frame, or over new same-bank sprites.
+            shown_[0]=std::move(previous);
+        }
         if(!pending_[0] || !frame || pending_[0]->packet.frame<=frame) {
             pending_[0].reset();
             hud_bank_={};
@@ -334,7 +359,7 @@ public:
         return result;
     }
     void reset() {
-        pending_={};shown_={};last_frame_=0;hud_bank_={};
+        pending_={};shown_={};last_frame_=0;hud_bank_={};fallback_bank_={};
         deferred_hud_.reset();deferred_bank_={};
         // Surface format changes can discard the retained layers without a
         // resize or a new source frame. Their click proofs expire here too.
@@ -343,7 +368,7 @@ public:
 private:
     std::uint64_t last_frame_{};
     std::array<std::shared_ptr<Image>,2> pending_{},shown_{};
-    struct BankProof {ColorBank target{};bool conflict=false;} hud_bank_;
+    struct BankProof {ColorBank target{};bool conflict=false;} hud_bank_,fallback_bank_;
     std::shared_ptr<Image> deferred_hud_;
     ColorBank deferred_bank_{};
 };

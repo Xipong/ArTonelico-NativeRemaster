@@ -157,5 +157,28 @@ int main() {
     assert(pictures.stage(f18));pictures.observe_authored_hud_bank(18,7,metrics,b);
     pictures.observe_authored_hud_bank(18,7,metrics,a); // conflicting receipts cannot authorize deferral
     pictures.seal(18,a);assert(pictures.shown(metrics)[0]==f18);
+    // Alternate between authored and ordinary field draws in two banks.
+    // The fallback is on the next bank; the scanned bank's old XYZs were
+    // retired, so without its deferred canvas the meter vanishes.
+    for(unsigned variant=0;variant<6;++variant) {
+        pictures.reset();
+        const auto first=authored(20);
+        assert(pictures.stage(first));
+        pictures.observe_authored_hud_bank(20,7,metrics,b);
+        pictures.seal(20,a);assert(!pictures.shown(metrics)[0]);
+        if(variant==0 || variant==1 || variant==3 || variant==4)
+            assert(pictures.keep_encounter_fallback_ordered(21,7,metrics,variant==1?b:a));
+        if(variant==2)
+            assert(!pictures.keep_encounter_fallback_ordered(21,8,metrics,a));
+        if(variant==3)
+            assert(pictures.keep_encounter_fallback_ordered(21,7,metrics,b));
+        if(variant==5)
+            assert(!pictures.keep_encounter_fallback_ordered(22,7,metrics,a));
+        const auto scanout=variant==4?a:b;
+        pictures.seal(21,scanout);
+        assert(pictures.shown(metrics)[0]==(variant==0?first:nullptr));
+        pictures.seal(22,b);
+        assert(!pictures.shown(metrics)[0]);
+    }
     std::cout<<"window UI owned atlas, images, geometry, source-frame sealing and exact present receipts PASS\n";
 }

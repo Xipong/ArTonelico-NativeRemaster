@@ -44,6 +44,8 @@ void *g_device=reinterpret_cast<void *>(1),*g_surface=reinterpret_cast<void *>(2
 constexpr unsigned kNativeUi=0;
 bool g_pipelines[1]={true};
 std::uint32_t g_clut_slot=1;
+struct FixtureWindowLayer {at1::window_ui::Packet packet;};
+at1::window_ui::Pictures<FixtureWindowLayer> g_window_pictures;
 bool source_material_trace(){return false;}
 bool battle_material_trace(){return false;}
 std::uint64_t frame_count(){return 1;}
@@ -130,6 +132,7 @@ State state(bool textured=true) {
 }
 void reset() {
     g_hud_builder.reset();g_hud_accepted=g_hud_refused=0;
+    g_window_pictures.reset();
     boundary::accepted={};boundary::accepting=true;boundary::invalidate_on_flush=false;
     boundary::submits=boundary::flushes=boundary::fallbacks=boundary::source_captions=0;
     g_mode=Mode::primary;g_device=reinterpret_cast<void *>(1);g_surface=reinterpret_cast<void *>(2);g_pipelines[0]=true;
@@ -166,6 +169,26 @@ bool draw(const State &s,const std::array<Vertex,2> &v,const Pair &p) {
     const bool result=draw_original_hud(s,v.data(),int(v.size()));
     if(!result)++boundary::fallbacks;
     return result;
+}
+void encounter_bank_handoff() {
+    reset();begin("ordinary encounter bank handoff");
+    auto old=std::make_shared<FixtureWindowLayer>();
+    old->packet.layer=ui::Layer::hud;old->packet.authored_hud_base=true;
+    old->packet.frame=10;old->packet.owner_epoch=7;old->packet.space=ui::space();
+    const auto source=state();
+    const auto a=ui::ColorBank::from_frame(source.ctx[0].frame);
+    const auto b=ui::ColorBank::from_frame(source.ctx[0].frame|0x8cu);
+    check(g_window_pictures.stage(old),"could not stage authored candidate");
+    g_window_pictures.observe_authored_hud_bank(10,7,display,b);
+    g_window_pictures.seal(10,a);
+    check(!g_window_pictures.shown(display)[0],"next-bank field HUD appeared before bank flip");
+    const auto p=pair();
+    // Deliberately invalid window material: source proof must still survive.
+    auto fallback=source;fallback.ctx[0].tex1=0x60;
+    check(!draw(fallback,vertices(p),p),"ordinary fallback was promoted into a window draw");
+    check(!boundary::submits && !boundary::flushes,"bank routing submitted an extra window job");
+    g_window_pictures.seal(11,b);
+    check(g_window_pictures.shown(display)[0]==old,"matched bank lost its only encounter HUD");
 }
 bool caption(const State &s,const at1::native_ui::Canvas &canvas,const Pair &p,const char **reason=nullptr) {
     const char *local=nullptr;
@@ -601,7 +624,7 @@ int main(int argc,char **argv) {
             return 0;
         }
         if(argc!=1)throw std::runtime_error("unknown native HUD fixture mode");
-        fixture::party_status_shared_owner();fixture::original_material();fixture::atomicity();fixture::encounter_fallback();fixture::gate_refusals();fixture::clipping();fixture::modern_anchors();fixture::atlas_region();
+        fixture::party_status_shared_owner();fixture::original_material();fixture::atomicity();fixture::encounter_fallback();fixture::encounter_bank_handoff();fixture::gate_refusals();fixture::clipping();fixture::modern_anchors();fixture::atlas_region();
         fixture::localized_material();fixture::dense_caption();
         std::cout<<"NATIVE_HUD_GPU PASS checks="<<fixture::checks<<" scenarios="<<fixture::scenarios
             <<" actual_adapter=1 real_consumer=1 gs_tables=1 controlled_flush=1 controlled_canvas_submit=1"

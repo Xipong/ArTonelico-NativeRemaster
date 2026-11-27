@@ -15,8 +15,20 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count) {
     const auto &pair=*proof;
     at1::hud_bridge::Draw draw;
     const auto refused=[](){g_hud_refused.fetch_add(1,std::memory_order_relaxed);return false;};
-    if(g_mode!=Mode::primary || !g_device || !g_surface ||
-       !at1::hud_bridge::admit(state,vertices,count,pair,draw))return refused();
+    if(g_mode!=Mode::primary || !g_device || !g_surface)return refused();
+    // The real paired XYZ2 and the source-owned field mode are required.
+    // Material/texture admission is deliberately separate: a refused
+    // window sampler still leaves this original draw on its own GS bank.
+    if(count==2 && vertices && pair.first.family==at1::hud_packets::Family::encounter &&
+       at1::hud_packets::current(pair) && (state.prmodecont&1u) && (state.prim&0x7ffu)==0x156u) {
+        const auto xyz=[](const Vertex &v){return std::uint64_t(v.x)|(std::uint64_t(v.y)<<16)|(std::uint64_t(v.z)<<32);};
+        const auto bank=at1::window_ui::ColorBank::from_frame(state.ctx[0].frame);
+        if(xyz(vertices[0])==pair.first.actual && xyz(vertices[1])==pair.second.actual &&
+           g_window_pictures.keep_encounter_fallback_ordered(
+               pair.first.frame,pair.first.epoch,pair.first.display,bank))
+            return false; // ordinary ordered GS draw; no window promotion
+    }
+    if(!at1::hud_bridge::admit(state,vertices,count,pair,draw))return refused();
 
     // Previous queued GS writes must invalidate uploaded CPU shadow pages
     // before this material can be admitted. Snapshot never trusts stale VRAM.
