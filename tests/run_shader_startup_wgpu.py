@@ -135,16 +135,17 @@ def validate(backend: str, require_dual_source: bool, scope: str = 'all') -> dic
             target['blend'] = {'color': {'src_factor': 'src1', 'dst_factor': 'one-minus-src1', 'operation': 'add'},
                                'alpha': {'src_factor': 'src1-alpha', 'dst_factor': 'one-minus-src1-alpha', 'operation': 'add'}}
         for material, rgba8 in [('original', False), ('hd', True)]:
-            check('hw/' + label + '/' + material, lambda rgba8=rgba8: device.create_render_pipeline(
-                layout=render_layout,
-                vertex={'module': module, 'entry_point': 'vs', 'buffers': [
-                    {'array_stride': 48, 'step_mode': 'vertex', 'attributes': attributes}]},
-                fragment={'module': module, 'entry_point': 'fs_dual' if label == 'dual' else 'fs',
-                          'targets': [target], 'constants': {
-                              'DEPTH_ONLY': False, 'ALPHA_ONLY': False, 'BMODE': 0,
-                              'BFAC': 0, 'BINV': False, 'RND': 0, 'PC_SCENE_RGBA8': rgba8, 'PABE_PASS': 0}},
-                primitive={'topology': 'triangle-list', 'cull_mode': 'none'},
-                depth_stencil={'format': 'depth32float', 'depth_write_enabled': True, 'depth_compare': 'greater-equal'}))
+            for suffix in ('', '_depth'):
+                check('hw/' + label + '/' + material + suffix, lambda rgba8=rgba8: device.create_render_pipeline(
+                    layout=render_layout,
+                    vertex={'module': module, 'entry_point': 'vs' + suffix, 'buffers': [
+                        {'array_stride': 48, 'step_mode': 'vertex', 'attributes': attributes}]},
+                    fragment={'module': module, 'entry_point': ('fs_dual' if label == 'dual' else 'fs') + suffix,
+                              'targets': [target], 'constants': {
+                                  'DEPTH_ONLY': False, 'ALPHA_ONLY': False, 'BMODE': 0,
+                                  'BFAC': 0, 'BINV': False, 'RND': 0, 'PC_SCENE_RGBA8': rgba8, 'PABE_PASS': 0}},
+                    primitive={'topology': 'triangle-list', 'cull_mode': 'none'},
+                    depth_stencil={'format': 'depth32float', 'depth_write_enabled': True, 'depth_compare': 'greater-equal'}))
 
     if scope == 'all':
         present_entries = [
