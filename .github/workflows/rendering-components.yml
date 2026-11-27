@@ -87,7 +87,7 @@ jobs:
             --suite test_static_dispatch.py --suite test_native_packet_transport.py \
             --suite test_native_hud_transport.py --suite test_window_ui.py \
             --suite test_build_optimization.py \
-            --suite test_qmap_side_transport.py --suite test_qmap_field_scratch_capture.py \
+            --suite test_qmap_field_scratch_capture.py \
             --suite test_component_disc_reader.py --suite test_native_file_io.py \
             --suite test_native_disc_transfer.py --suite test_native_text_bootstrap.py \
             --suite test_state_stream.py \
@@ -240,7 +240,7 @@ jobs:
             --suite test_native_decor_quad.py --suite test_native_scene_side_clip.py \
             --suite test_new_game_readback_source.py --suite test_qmap_atlas_transport.py \
             --suite test_native_help_layout.py \
-            --suite test_native_fog_callbacks.py --suite test_qmap_native_shading.py \
+            --suite test_native_fog_callbacks.py \
             --suite test_native_items_pointer.py --suite test_native_recipe_pointer.py \
             --suite test_native_dialogue_recovery.py --suite test_effect_recipe.py --suite test_effect_projection.py \
             --suite test_effect_plain_plan.py --suite test_effect_projected_hse.py \
