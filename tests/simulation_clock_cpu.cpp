@@ -56,8 +56,67 @@ static void verify_deadline_wait() {
     assert(now >= period && now < period + 100);
 }
 
+static void verify_causal_motion_clock() {
+    using namespace std::chrono;
+    namespace hp = host_presentation;
+    constexpr auto frequency = 1'000'000'000ull;
+    const auto clock_now = hp::Clock::now;
+    const auto steady_counter = [&] {
+        return std::uint64_t(duration_cast<nanoseconds>(clock_now().time_since_epoch()).count());
+    };
+    hp::Boundary cap;
+    cap.configure(60);
+    assert(!cap.allows_motion_rate(240));
+    cap.configure(240);
+    assert(cap.allows_motion_rate(240));
+    hp::SourceEdge edge;
+    for (const unsigned source_hz : {50, 60}) {
+        edge.configure_motion(0);
+        edge.configure_motion(240);
+        const auto epoch = edge.motion_epoch();
+        Clock simulation, control;
+        const auto period = nanoseconds(frequency / source_hz);
+        const auto observation = steady_counter();
+        const auto a = simulation.deadline(observation, period.count());
+        assert(control.deadline(observation, period.count()) == a);
+        const auto b = simulation.deadline(observation, period.count());
+        assert(control.deadline(observation, period.count()) == b);
+        // Use a real monotonic clock origin, then drive explicit phase offsets
+        // so the 240-Hz window assertions do not depend on OS timer resolution.
+        auto phase = host_simulation::observe_deadline(a, frequency, steady_counter, clock_now);
+        for (unsigned retry = 0; phase == hp::Clock::time_point{} && retry < 8; ++retry)
+            phase = host_simulation::observe_deadline(a, frequency, steady_counter, clock_now);
+        assert(phase != hp::Clock::time_point{});
+        constexpr std::uint64_t left = 4'294'967'295ull, right = left + 1;
+        edge.defer(left);
+        edge.time_motion_source(epoch,left,phase,period);
+        assert(!edge.eligible(left) && edge.motion_deadline(left) == phase + period);
+        assert(edge.release(left) && edge.eligible(left)); // EE gates only the natural edge
+        assert(edge.motion_deadline(left - 8) == hp::Clock::time_point{}); // storage slot is not identity
+        assert(edge.motion_deadline(right) == hp::Clock::time_point{});
+        edge.time_motion_source(epoch,right,phase + nanoseconds(b-a),period);
+        const auto first = edge.motion_deadline(left), next = edge.motion_deadline(right);
+        const auto shown = first + 1us;
+        auto slot = hp::motion_window(240, first, next, shown, shown);
+        assert(slot.ordinal == 1 && slot.deadline == first + 4'166'667ns);
+        assert(slot.expires == first + 8'333'334ns);
+        slot = hp::motion_window(240, first, next, shown, first + 13ms);
+        assert(slot.ordinal == 3 && slot.deadline == first + 12'500'000ns && slot.expires <= next);
+        assert(!hp::motion_window(240, first, next, shown, next).ordinal);
+        assert(!hp::motion_window(240, first, next, {}, first + 6ms).ordinal); // no successful source
+        assert(!hp::motion_window(240, first, first + 51ms, shown, first + 6ms).ordinal); // hitch
+        assert(!hp::motion_window(240, first, next, shown, first + 13ms, 3).ordinal); // no replay
+        assert(simulation.deadline(b, period.count()) == control.deadline(b, period.count()));
+        edge.configure_motion(0);
+        edge.configure_motion(240);
+        edge.time_motion_source(epoch,42,clock_now(),17ms);
+        assert(edge.motion_deadline(42) == hp::Clock::time_point{}); // stale producer after transition
+    }
+}
+
 int main() {
     verify_deadline_wait();
+    verify_causal_motion_clock();
     // The simulation owner, not a host/presentation branch, selects all
     // source periods and audio recovery transitions.
     using Pacing=Clock::Pacing;

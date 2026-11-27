@@ -70,6 +70,8 @@ namespace at1_native_model_ingress {
 std::uint64_t lifetime() noexcept { return bus::source_stamp(source_frame).layout; }
 void publish(const PoseWitness &pose,author::Group &&group) noexcept {
     assert(group.images.size()==1 && group.passes.size()==1 && group.images[0].generation==pose.generation);
+    const auto &mesh=std::get<author::MeshDraw>(group.passes.front());
+    assert(mesh.motion_part==((std::uint64_t{0x484950}<<32)|0x1000001) && mesh.motion_lifetime==pose.generation);
     assert(bus::offer_model_shadow(bus::source_stamp(source_frame),pose,source_frame==51?1'000'000:17'000'000,std::move(group)));
 }
 }

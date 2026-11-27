@@ -11,6 +11,10 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def motion_slice(host):
+    return 'struct WindowMotion' + host.split('struct WindowMotion', 1)[1].split('\n#endif', 1)[0]
+
+
 class HostPresentation(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -133,18 +137,23 @@ int main(){
     def test_window_tail_observes_real_service_order_without_owning_the_slot(self):
         from run_isolated_replay_linux import scope
         host = (ROOT/'upstream/runtime/host/window.cpp').read_text()
-        service = scope(host, 'void service_gpu_presentation(')
+        service = motion_slice(host) + '\n' + scope(host, 'void service_gpu_presentation(')
+        service += '\n' + scope(host, 'int presentation_wait_timeout(')
         cpp = r'''
 #include "presentation.hpp"
 #include "ps2/at1_tail_trace.hpp"
+#include "gs/gpu/gpu.hpp"
 #include <cassert>
+#include <chrono>
 namespace hp = host_presentation;
 namespace tail = ps2::tail_trace;
+using namespace std::chrono;
 bool g_scheduled_gpu = true, g_menu_redraw = false;
 bool g_window = true, available = false, needs_present = true, busy = false;
+bool repeat_due = false;
 constexpr unsigned SDL_WINDOW_MINIMIZED=1, SDL_WINDOW_HIDDEN=2;
 unsigned SDL_GetWindowFlags(bool){return 0;}
-unsigned calls = 0;
+unsigned calls = 0, interior_attempts = 0;
 std::uint32_t marker = 11;
 namespace ps2 {
 std::uint32_t picture_frame(){return marker;}
@@ -152,14 +161,23 @@ namespace gs::gpu {
 void suspend_presentation(){assert(false);}
 bool scheduled_picture_available(){return available;}
 bool scheduled_picture_needs_present(){return needs_present;}
-bool scheduled_repeat_due(){return false;}
-bool present_scheduled_picture(bool repeat,bool redraw){
-    assert(!repeat && !redraw);
+bool scheduled_repeat_due(){return repeat_due;}
+ScheduledMotionPair pair;
+ScheduledMotionPair scheduled_motion_pair(){return pair;}
+hp::Clock::time_point scheduled_source_deadline(){return pair.after_deadline;}
+PictureAdmission present_scheduled_picture(bool repeat,bool redraw,const ScheduledMotionSlot *slot){
+    assert(!repeat);
+    if (slot) {
+        assert(!needs_present && !redraw && slot->before == pair.before && slot->after == pair.after);
+        assert(slot->hz == 240 && slot->ordinal && slot->expires <= pair.after_deadline);
+        ++interior_attempts;
+        return PictureAdmission::rejected; // a refusal must not become an old-picture repeat
+    }
     ++calls;
-    if (busy) return false;
+    if (busy) return PictureAdmission::rejected;
     assert(hp::begin());
-    hp::completed(true,marker);
-    return true;
+    hp::completed(true,calls<=2 ? marker : 0);
+    return PictureAdmission::completed;
 }
 }
 }
@@ -189,6 +207,42 @@ int main(){
     for (unsigned n=0;n<4092;++n) trace.record("window-test",20,0,0,now,now);
     std::fputs("[finished work]\n",stderr);
     trace.finish(stderr);
+
+    namespace gpu=ps2::gs::gpu;
+    hp::boundary.configure(0);
+    hp::source_edge.configure_motion(240);
+    const auto epoch=hp::source_edge.motion_epoch();
+    constexpr auto left=1001ull, right=1002ull;
+    const auto first=hp::Clock::now()-5ms;
+    const auto next=first+16ms;
+    hp::source_edge.time_motion_source(epoch,left,first-16ms,16ms);
+    hp::source_edge.time_motion_source(epoch,right,next-16ms,16ms);
+    gpu::pair={left,right,first,next,first+100us};
+    repeat_due=true;
+    needs_present=true;
+    service_gpu_presentation(true); // always source first, even with a published interior
+    assert(calls==3 && interior_attempts==0);
+    g_menu_redraw=true;
+    service_gpu_presentation(true);
+    assert(calls==4 && interior_attempts==0 && !g_menu_redraw);
+    needs_present=false;
+    service_gpu_presentation(false); // source queue busy, no optional GPU work
+    assert(calls==4 && interior_attempts==0);
+    // Run one live-clock attempt. If preempted long enough for the 60-Hz pair
+    // to expire, construct a fresh pair; no assertion depends on a sleep.
+    for (int retry=0; retry<8 && !interior_attempts; ++retry) {
+        const auto anchor=hp::Clock::now()-5ms;
+        hp::source_edge.time_motion_source(epoch,left,anchor-16ms,16ms);
+        hp::source_edge.time_motion_source(epoch,right,anchor,16ms);
+        gpu::pair={left,right,anchor,anchor+16ms,anchor+100us};
+        service_gpu_presentation(true);
+    }
+    assert(calls==4 && interior_attempts==1);
+    service_gpu_presentation(true);
+    assert(calls==4 && interior_attempts==1);
+    hp::source_edge.configure_motion(0); // resize/capture invalidates stale timing
+    service_gpu_presentation(true);
+    assert(calls==4 && interior_attempts==1);
 }
 '''
         unit, binary = self.out/'host-tail.cpp', self.out/'host-tail'
@@ -196,7 +250,8 @@ int main(){
         compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
         subprocess.run(compiler+['-std=c++20','-DPS2_GPU','-Wall','-Wextra','-Werror','-pthread',
                                  '-I'+str(ROOT/'upstream/runtime/host'),
-                                 '-I'+str(ROOT/'upstream/runtime/runtime/include'),str(unit),'-o',str(binary)],
+                                 '-I'+str(ROOT/'upstream/runtime/runtime/include'), '-I'+str(ROOT/'upstream/runtime/runtime/src'),
+                                 str(unit),'-o',str(binary)],
                        check=True,timeout=90)
         result=subprocess.run([str(binary)],capture_output=True,text=True,timeout=10,
                               env={**os.environ,'AT1_RENDER_TAIL_TRACE':'11:11',
@@ -228,27 +283,27 @@ namespace ps2::gs {
 Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn) {
     queue::Header h{};
     const std::uint8_t *payload=nullptr;
-    const auto start=now;
+    const auto start=::now;
     constexpr double budget_ms=8.0;
 '''
         marker = r'''
         const bool presented = h.type==queue::kPresent;
         if (presented) gpu::seal(h.arg0);
 '''
-        gpu_owner = 'namespace ps2::gs::gpu {\n' + '\n'.join(
-            scope(gpu,sig) for sig in ('bool scheduled_picture_available(', 'bool pending_source_precedes(')) + '\n}\n'
-        host_owner = scope(host,'void service_gpu_presentation(').replace('boundary.ready()', 'boundary.ready(now)')
+        gpu_owner = 'namespace ps2::gs::gpu {\n' + scope(gpu,'bool pending_source_precedes(') + '\n}\n'
+        host_owner = motion_slice(host) + '\n' + scope(host,'void service_gpu_presentation(').replace('boundary.ready()', 'boundary.ready(now)')
         slice_file = self.out/'source_turn_slice.hpp'
         compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
         old_ingress, removed = re.subn(r'#ifdef PS2_GPU\n.*?\n#endif\n', '', ingress, flags=re.S)
         self.assertEqual(removed,1)  # original peek → dispatch path, no presentation guard
         for guarded, expected in ((False,1),(True,0)):
             with self.subTest(guarded=guarded):
-                observed = (ingress if guarded else old_ingress).replace('std::chrono::steady_clock::now()', 'now')
+                observed = (ingress if guarded else old_ingress).replace('std::chrono::steady_clock::now()', '::now')
                 slice_file.write_text(gpu_owner + shim + observed + marker + egress + '\n}\n' + host_owner)
                 binary = self.out/'source-turn'
                 subprocess.run(compiler+['-std=c++20','-DPS2_GPU','-Wall','-Wextra','-Werror','-pthread',
                                          '-I'+str(runtime/'host'),'-I'+str(runtime/'runtime/include'),
+                                         '-I'+str(runtime/'runtime/src'),
                                          '-I'+str(self.out),str(ROOT/'tests/source_turn_cpu.cpp'),'-o',str(binary)],
                                check=True,timeout=90)
                 result=subprocess.run([str(binary)],capture_output=True,text=True,timeout=10)
@@ -266,14 +321,15 @@ Rendered render_turn([[maybe_unused]] hp::SourceTurn &source_turn) {
 #include <cassert>
 #include <chrono>
 #include <cstdio>
+#include <cstdint>
 #include <string>
 std::string steps;
 int elapsed=0;
 bool unlimited,device_clock;
 bool no_limit(){return unlimited;}
 bool audio_paced(){return device_clock;}
-void pace(){steps+='c';elapsed+=5;}
 namespace ps2 {
+    namespace os { std::string env(const char *){return {};} }
     void post_present(){steps+='p';elapsed+=2;}
     unsigned frames_run(){return 40;}
     void wake_render_thread(){steps+='w';elapsed+=3;}
@@ -298,6 +354,8 @@ namespace host_presentation {
     struct { void ee_vblank(){steps+='v';} } boundary;
     struct {
         unsigned held=0;
+        std::uint64_t motion_hz(){return 0;}
+        std::uint64_t motion_epoch(){return 0;}
         void defer(unsigned source){assert(held==0 && source==40); held=source;steps+='h';}
         bool release(unsigned source){
             if (!source) {assert(held==0);return false;}
@@ -312,6 +370,16 @@ struct WaitLog {
     };
     static double ms(std::chrono::milliseconds t){return (Clock::now()-t).count();}
 };
+struct TimedSourcePost {
+    std::uint64_t source, epoch;
+    std::chrono::milliseconds &begin, &end;
+    void post() const {
+        begin=WaitLog::Clock::now();
+        ps2::post_present();
+        end=WaitLog::Clock::now();
+    }
+};
+void pace(const TimedSourcePost *staged=nullptr){assert(!staged);steps+='c';elapsed+=5;}
 void frame(bool g_scheduled_gpu,bool drain_diagnostic_sources){
     const bool align_source_clock = ''' + clock + '    const bool stage_on_edge=prepare_source_early;\n' + sample + r'''
     assert(sound_ms==5 && WaitLog::ms(t1)==(stage_on_edge ? 8 : align_source_clock ? 0 : 5));
@@ -467,7 +535,9 @@ int main(int argc,char **argv){
         self.assertLess(worker.index('require_presented(status, j.trace_route, j.present_frame);'),
                         worker.index('acknowledge_present(j.present_frame, true, j.window_receipts, j.source_viewport_matches);'))
         self.assertIn('fail_lost_presentation();', source)
-        self.assertIn('static_cast<int>(post::g_blit[5])', source)  # viewport and shader agree
+        from run_isolated_replay_linux import scope
+        viewport = scope(source, 'void encode_picture(')
+        self.assertIn('words[5]', viewport)  # viewport follows the selected immutable words
         self.assertIn('g_picture.widescreen', source)
 
     def test_native_settings_share_refresh_aware_preset_owner(self):

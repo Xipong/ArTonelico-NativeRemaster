@@ -75,7 +75,14 @@ inline std::optional<std::array<model::SpriteVertex,4>> vertices(const Particle 
 // by 255/256, then the color write is saturating Cd + floor(Cs * As / 128).
 // Alpha-test FB_ONLY must not discard color, and RGB24 preserves dest alpha.
 // Depth compare is GEQUAL, read-only.
-struct Evaluation { Particle particle; float cosine; };
+struct Evaluation {
+    Particle particle;
+    float cosine;
+    // Allocated only by the authenticated source birth. The rotated writer
+    // emits exactly one quad for this particle, so the same unique token also
+    // names that sole primitive (not its order in the sorted output).
+    std::uint64_t motion_birth{};
+};
 struct BoundEvaluation { const Evaluation *geometry; const model::Image *image; };
 
 namespace detail {
@@ -107,12 +114,13 @@ inline std::optional<model::Group> author_sequence(model::ClipTransform chart, s
             previous=image;
             atlas=rgba->get();
         }
-        const auto &[p,cosine]=*geometry;
+        const auto &[p,cosine,motion_birth]=*geometry;
         const auto quad=vertices(p,cosine);
         if (!quad || std::uint32_t(p.uv16[2])>16ull*atlas->width ||
             std::uint32_t(p.uv16[3])>16ull*atlas->height) return {};
         const auto material=model::Material::from_alpha128_tint(p.tint,model::Material::Blend::modulated_add_rgb,255);
-        batch.passes.emplace_back(model::ImageQuad{0,image->ordinal,*quad,material,scissor});
+        const auto part=motion_birth ? (std::uint64_t{0x505254}<<32)|motion_birth : 0;
+        batch.passes.emplace_back(model::ImageQuad{0,image->ordinal,*quad,material,scissor,part,motion_birth});
     }
     return batch;
 }

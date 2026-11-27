@@ -176,8 +176,9 @@ ScenePlayback::SourceTicket ScenePlayback::publish_authored(const EffectRenderer
         input.parts.size()>127 || group.passes.size()!=input.parts.size()+1) return cut();
     for (std::size_t i=0;i<input.parts.size();++i) {
         const auto &p=input.parts[i];
-        if (!p.part || !p.lifetime || std::ranges::find(input.parts.first(i),p.part,&AuthoredPart::part)
-                !=input.parts.first(i).end()) return cut();
+        if (!p.part || !p.lifetime || std::ranges::any_of(input.parts.first(i),[&](const auto &previous) {
+            return previous.part==p.part && previous.lifetime==p.lifetime;
+        })) return cut();
     }
     auto plan=renderer.prepare_direct(group,scene,opacity);
     if (!plan) return cut();

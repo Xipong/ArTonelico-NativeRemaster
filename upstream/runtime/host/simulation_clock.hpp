@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <limits>
 
@@ -8,6 +9,27 @@
 // The host supplies observations and waits until the returned deadline; it
 // does not select a source period. No SDL, sleeping or presentation state here.
 namespace host_simulation {
+// Observe the same SDL performance-counter target already chosen for the EE
+// wait on a steady-clock timeline. A preempted or stale sample is not timing
+// evidence. This function does not change the SDL deadline or perform a wait.
+template<class Counter, class ReadSteady>
+std::chrono::steady_clock::time_point observe_deadline(std::uint64_t target, std::uint64_t frequency,
+                                                       Counter read_counter, ReadSteady read_steady) {
+    using namespace std::chrono;
+    if (!frequency) return {};
+    const auto before = read_steady();
+    const std::uint64_t counter = read_counter();
+    const auto after = read_steady();
+    if (after < before || after - before > microseconds(50)) return {};
+    const auto ticks = target < counter ? counter - target : target - counter;
+    const auto ns = static_cast<double>(ticks) / static_cast<double>(frequency) * 1'000'000'000.;
+    if (ns > 50'000'000.) return {};
+    const auto delta = ceil<steady_clock::duration>(nanoseconds(static_cast<std::int64_t>(ns)));
+    // Take the late end of the observation bracket so a deadline is never
+    // assigned earlier solely because of the cross-counter sampling gap.
+    return target < counter ? after - delta : after + delta;
+}
+
 class Clock {
 public:
     enum class Pacing { steered_clock, audio_device, source_clock };

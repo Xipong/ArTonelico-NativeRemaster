@@ -13,6 +13,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--authored-suffix', action='store_true',
                         help='also exercise authored source history across real WGPU submissions')
+    parser.add_argument('--complete-motion-only', action='store_true',
+                        help='exercise only the exact seal, mixed-source midpoint and refusal cases')
     args = parser.parse_args()
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     sdk = Path(os.environ.get('AT1_LINUX_WGPU_ROOT', str(
@@ -20,7 +22,8 @@ def main():
     lib = (sdk / 'lib/libwgpu_native.so').resolve(strict=True)
     engine = ROOT / 'upstream/runtime/engine'
     sources = [ROOT / 'tests/qmap_apron_wgpu.cpp', *painter_sources(obj)[1:], G / 'authored_painter.cpp',
-               *(engine / name for name in ('wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp', 'wgpu_effect.cpp', 'scene_renderer.cpp', 'hse_geometry.cpp'))]
+               *(engine / name for name in ('wgpu_scene.cpp', 'material_pipeline.cpp', 'texture_resource_manager.cpp',
+                   'wgpu_effect.cpp', 'scene_renderer.cpp', 'hse_geometry.cpp'))]
     cxx = os.environ.get('CXX', 'clang++')
     flags = ['-std=c++20', '-O1', '-ffp-contract=off', '-DPS2_GPU', '-ffunction-sections', '-fdata-sections', '-pthread',
              *['-I' + str(p) for p in (obj, G, R/'src', R/'include', ROOT/'native', engine/'include', sdk/'include')]]
@@ -49,7 +52,8 @@ def main():
     env.pop('AT1_MODEL_MOTION_SHADOW', None)
     if args.authored_suffix:
         env['AT1_MODEL_MOTION_SHADOW'] = '1'
-    cases = ['center-clip', 'alpha-edge', 'depth-layers', 'target-pressure']
+    cases = ['complete-motion'] if args.complete_motion_only else [
+        'complete-motion', 'center-clip', 'alpha-edge', 'depth-layers', 'target-pressure']
     if args.authored_suffix:
         cases.append('authored-suffix')
     failures = []

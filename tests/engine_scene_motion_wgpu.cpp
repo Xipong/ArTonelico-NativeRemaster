@@ -3,6 +3,7 @@
 #include "at1/wgpu_hse.hpp"
 #include "at1/motion_presenter.hpp"
 #include "at1/wgpu_wave.hpp"
+#include "../upstream/runtime/runtime/src/gs/gpu/scene_motion_output.hpp"
 #include <webgpu/wgpu.h>
 
 #include <algorithm>
@@ -516,7 +517,7 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
                              {author::Clear{0,{0,0,128,128}},hidden,clipped,rectangle(1,x,x+24,500)}};
     };
     const auto make_color=[&] { return Texture(device,gpu::Painter::color_format,
-        WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc); };
+        WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc|WGPUTextureUsage_CopyDst); };
     const auto make_depth=[&] { return Texture(device,gpu::Painter::depth_format,WGPUTextureUsage_RenderAttachment); };
     const auto c0=make_color(),c1=make_color(),ca=make_color(),cb=make_color(),cc=make_color();
     const auto z0=make_depth(),z1=make_depth(),za=make_depth(),zb=make_depth(),zc=make_depth();
@@ -556,6 +557,78 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
     auto completed=b.sealed;
     gpu::MotionRecording previous;
     const auto plan=motion.plan_deadlines(240,t0);
+    // Run the actual PLAYER output bank owner, not a second MotionPresenter
+    // wrapper in the fixture. Every submission below goes to real WebGPU.
+    {
+        ps2::gs::gpu::SceneMotionOutput live(device);
+        const auto publish=[&] {
+            assert(live.publish(a,renderer,{1,1,t0,layout,ids,gpu::TargetCoverage::complete},l,opacity));
+            assert(live.publish(b,renderer,{2,1,t0+span,layout,ids,gpu::TargetCoverage::complete},r,opacity));
+            assert(live.paired());
+        };
+        publish();
+        auto entry=WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+        entry.visibility=WGPUShaderStage_Fragment;
+        entry.texture.sampleType=WGPUTextureSampleType_Float;
+        entry.texture.viewDimension=WGPUTextureViewDimension_2D;
+        auto descriptor=WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+        descriptor.entryCount=1; descriptor.entries=&entry;
+        const auto bindings=wgpuDeviceCreateBindGroupLayout(device,&descriptor);
+        unsigned groups=0;
+        const auto make_group=[&](WGPUTextureView view) {
+            auto texture=WGPU_BIND_GROUP_ENTRY_INIT;
+            texture.textureView=view;
+            auto desc=WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+            desc.layout=bindings; desc.entryCount=1; desc.entries=&texture;
+            ++groups;
+            return wgpuDeviceCreateBindGroup(device,&desc);
+        };
+        assert(live.spare_banks(completed,make_group) && groups==3);
+        auto queue_exact=[&](WGPUCommandBuffer command) {
+            return gpu::MotionFence{b.sealed.epoch,wgpuQueueSubmitForIndex(queue,1,&command)};
+        };
+        auto done=completed;
+        gpu::MotionFence last_reader;
+        for (unsigned i=0;i<plan.size();++i) {
+            const auto [deadline,expires,ordinal]=plan[i];
+            gpu::MotionSlot slot{&live.right(),done,1,t0,deadline-1'000'000,deadline,expires,true,ordinal,1'000'000};
+            auto unsupported=slot; unsupported.shown_token=0;
+            assert(!live.can_record(unsupported)); // queued source isn't the first native ACK
+            gpu::MotionFence drawing;
+            assert(live.record(slot,renderer,[&](WGPUCommandBuffer cmd){ return drawing=queue_exact(cmd); }));
+            assert(!live.record(slot,renderer,queue_exact)); // one encoder per ordinal
+            slot.now_ns=deadline;
+            assert(!live.claim(slot)); // index returned, completion not observed
+            wgpuDevicePoll(device,true,&drawing.index);
+            slot.completed=drawing;
+            const auto output=live.claim(slot);
+            assert(output && live.eligible(slot) && !live.claim(slot) && live.group(ordinal));
+            const auto consumer=wgpuDeviceCreateCommandEncoder(device,nullptr);
+            auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, to=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+            from.texture=output->color(); to.texture=pixels[i]->image;
+            const WGPUExtent3D extent{width,height,1};
+            wgpuCommandEncoderCopyTextureToTexture(consumer,&from,&to,&extent);
+            last_reader=submit(consumer);
+            live.consumed(ordinal,last_reader);
+            slot.now_ns=expires;
+            assert(!live.eligible(slot)); // acquisition would now select the original
+            const auto result=readback(device,queue,*pixels[i],[](auto){});
+            const auto x=16+16*int(i+1);
+            assert(result[30*width+std::size_t(x)]==red);
+            assert(result[30*width+std::size_t(x-1)]==blue);
+            assert(result[30*width+52]==green);
+            done=last_reader;
+        }
+        live.reset();
+        publish();
+        assert(live.spare_banks(done,make_group) && groups==3);
+        const auto [deadline,expires,ordinal]=plan.back();
+        gpu::MotionSlot next{&live.right(),{done.epoch,last_reader.index-1},1,t0,deadline,deadline,expires,true,ordinal};
+        assert(!live.can_record(next)); // reset didn't retire the previously submitted reader
+        next.completed=done;
+        assert(live.can_record(next));
+        wgpuBindGroupLayoutRelease(bindings);
+    }
 #if defined(AT1_MOTION_TEST_WRAP_NEW)
     motion_buffer_queries=0;
 #endif
@@ -775,7 +848,7 @@ void authored_model_motion(WGPUDevice device,WGPUQueue queue,const char *path) {
                              {author::Clear{0,{0,0,128,128}},cover,corner,draw->draw}};
     };
     const auto l=group(-0.5625f), r=group(0.5625f), m=group(0);
-    constexpr std::array ids{gpu::AuthoredPart{4,12},gpu::AuthoredPart{5,12},gpu::AuthoredPart{9,33}};
+    constexpr std::array ids{gpu::AuthoredPart{4,12},gpu::AuthoredPart{5,12},gpu::AuthoredPart{4,33}};
     constexpr gpu::PoseTarget layout{5,width,height}, retired{6,width,height};
     constexpr std::int64_t span=20'000'000, due=30'000'000;
     constexpr at1::hse_source::Opacity opacity{0,255,255};

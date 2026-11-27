@@ -128,6 +128,9 @@ struct HseDraw {
 struct Clear {
     SurfaceId target{};
     std::array<std::uint8_t,4> rgba{};
+    // Full linear RGBA8 attachment bytes, with already resolved alpha.
+    // Ordinary effect clears retain the original straight alpha128 encoding.
+    bool rgba8_exact{};
 };
 struct SpriteVertex {
     std::int32_t x16{}, y16{}, z{}, u16{}, v16{};
@@ -138,6 +141,9 @@ struct ImageQuad {
     std::array<SpriteVertex,4> vertices{}; // four authored corners, strip order; UV in 1/16 texels
     Material material;
     std::optional<Scissor> scissor;
+    // Stable authored primitive and instance lifetime, never queue position or texture ID.
+    // Unwitnessed identities remain zero and cannot qualify cross-tick motion.
+    std::uint64_t motion_part{}, motion_lifetime{};
 };
 // The scene camera transforms authored mesh positions without a perspective
 // divide. WGPU owns clipping and interpolation; resource IDs remain local to
@@ -158,6 +164,7 @@ struct MeshDraw {
     std::uint32_t first{}, count{}; // in indices; a complete triangle subset
     Material material;
     std::optional<Scissor> scissor;
+    std::uint64_t motion_part{}, motion_lifetime{};
 };
 struct Sprite {
     // The author writes the two diagonal corners of an axis-aligned sprite.

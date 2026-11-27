@@ -2,6 +2,7 @@
 
 #include "../gs.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -110,7 +111,23 @@ bool scheduled_picture_available();
 bool scheduled_picture_needs_present();
 bool scheduled_repeat_due(); // identical pixels only; first attempts/redraws do not wait
 enum class PictureAdmission { no_work, deferred, pending, completed, rejected };
+using PresentationClock = std::chrono::steady_clock;
+struct ScheduledMotionPair {
+    std::uint64_t before{}, after{};
+    PresentationClock::time_point before_deadline{}, after_deadline{}, shown{};
+    explicit operator bool() const noexcept { return before && after; }
+};
+struct ScheduledMotionSlot {
+    std::uint64_t before{}, after{};
+    PresentationClock::time_point deadline{}, expires{};
+    unsigned hz{}, ordinal{};
+};
+ScheduledMotionPair scheduled_motion_pair();
+PresentationClock::time_point scheduled_source_deadline();
 PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw);
+PictureAdmission present_scheduled_picture(bool allow_idle_repeat, bool redraw,
+                                            const ScheduledMotionSlot *motion);
+void finish_motion_output();
 // Render owner: an explicitly requested source is held for its next normal
 // capped present (at most two seconds). Pump host events/presentation before
 // consuming more GS messages; normal gameplay never takes this barrier.

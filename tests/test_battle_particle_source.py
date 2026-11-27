@@ -118,16 +118,41 @@ def source_fixture(tmp_path):
     direct = span('unit_0018.cpp', 'f2ccf6590ec6eee1fbdaeafbf409add7e93518990d2cc64007bc2558c4bc5def',
                   0x1635e4, 0x16369c)
     assert sha256(direct.encode()).hexdigest() == '792cbb0c937205ce6f9401b3dedfe9e74e6b9e42f3ac94bf1dc348aa74cdb011'
+    sorter = span('unit_000B.cpp', 'b0e6a28749830c236883a1c58ee27d0d05a161338bd8b0cb74bc99532aba1aa6',
+                  0x12f940, 0x12f95c)
     cosf = span('unit_00B2.cpp', '7be5e4f0af48c0b6ef4662fd2a19899558e6ca45e598233737b358910fafe67e',
                 0x3cae98, 0x3caf48)
     kernel = span('unit_00B3.cpp', '8f37e86dfe21f70054cca053e59cf824c8a0eb4465d092b60b13e12c987451c8',
                   0x3cf198, 0x3cf2e8)
+    from instrument_authored_effect_units import graph_unit, body
+    name = 'unit_0018.cpp'
+    hooked = graph_unit(name, (Path(generated) / name).read_text(encoding='ascii'))
+    # Start at the real slot/recipe choice, keep publication and the actual
+    # age/type stores. Trap the other recipe and unrelated simulation branches.
+    spawn = body(hooked, 0x162b24, 0x1631c4)
+    type_store = '    st32((c.r[20].w[0] + 4u), c.r[15].w[0]);\n'
+    assert spawn.count(type_store) == 1
+    spawn = spawn[:spawn.index(type_store)+len(type_store)] + 'return;\nL_001630DC: std::abort();\n'
+    advance = body(hooked, 0x16328c, 0x1633fc)
+    descriptor = '    set32(c.r[13], ld32((c.r[16].w[0] + 28u)));\n'
+    assert advance.count(descriptor) == 1
+    advance = advance[:advance.index(descriptor)] + 'std::abort();\n'
+    age = body(hooked, 0x1633fc, 0x163428)
+    attachment = '    set32(c.r[15], ld32((c.r[16].w[0] + 24u)));\n'
+    assert age.count(attachment) == 1
+    advance += age[:age.index(attachment)] + 'return;\nL_00163574: return;\n'
+    linked = body(hooked, 0x163540, 0x163568)
+    clear = body(hooked, 0x161e5c, 0x161ec8)
     prefix = HARNESS[:HARNESS.index('namespace bp=')].replace(
         'if(reg!=16)', 'if(reg==22)return c.vu0.q;if(reg!=16)', 1)
     source = tmp_path / 'battle-particle.cpp'
     source.write_text(prefix + '#include "battle_particle_source_cpu.inc"\nnamespace ps2 {\n' +
                       f'void unit_0018(Cpu &c,unsigned depth) {{{leaf}}}\n' +
                       f'void run_particle_list(Cpu &c,unsigned depth) {{{direct}}}\n' +
+                      f'void run_sorter_rotated(Cpu &c,unsigned depth) {{{sorter}}}\n' +
+                      ''.join(f'void {fn}(Cpu &c) {{{code}}}\n' for fn, code in (
+                          ('spawn_particle', spawn), ('advance_particle', advance),
+                          ('link_particle', linked), ('clear_particles', clear))) +
                       f'void unit_00B2(Cpu &c,unsigned entry,unsigned depth) {{assert(entry==278);{cosf}}}\n' +
                       f'void unit_00B3(Cpu &c,unsigned entry,unsigned) {{assert(entry==327);{kernel}}}\n}}\n')
     return source, elf, texture

@@ -166,6 +166,96 @@ void exercise(WGPUDevice device,WGPUQueue queue) {
     wgpuTextureRelease(depth); wgpuTextureRelease(color);
     std::printf("PASS %ux%u cut into %ux%u, exact RGBA and preserved depth, %u samples distinguish UV phase\n",w,h,width,height,phase_controls);
 }
+
+void whole_fade(WGPUDevice device,WGPUQueue queue) {
+    constexpr unsigned tw=640, th=448;
+    std::array<native::RGB24WholePixels,2> pixels;
+    for (unsigned j=0;j<2;++j) {
+        auto rows=std::make_shared<std::vector<std::uint32_t>>(tw*th);
+        for (unsigned y=0;y<th;++y) for (unsigned x=0;x<tw;++x)
+            (*rows)[y*tw+x]=((x*(13u+j)+y*(5u+j*9u)+37u*j)&255u)|
+                (((y*9u+x*(7u+j)+93u*j)&255u)<<8)|(((y*(11u+j)+x*3u+217u*j)&255u)<<16);
+        pixels[j]={{rows,rows->data()},rows->size()};
+    }
+    native::RGB24Compositor compositor;
+    assert(compositor.init(device) && compositor.init_whole_fade_pipeline());
+    const auto resource=compositor.whole_source(pixels);
+    assert(resource && compositor.whole_source(pixels)==resource);
+    constexpr native::RGB24Coat old{0x80808080u,0x44u,0x30000u,0}, current{0x206080b0u,0x44u,0x30000u,0};
+    const native::RGB24Compositor::WholeFade a{resource,{old,current},11,1,9,width,height,false};
+    auto b=a;
+    ++b.tick;
+    b.coats[1].rgba+=4u<<24u;
+    const auto color=texture(device,native::Painter::color_format,WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc);
+    const auto color_view=wgpuTextureCreateView(color,nullptr);
+    const auto enc=wgpuDeviceCreateCommandEncoder(device,nullptr);
+    assert(enc && color_view);
+    auto ca=WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    ca.view=color_view; ca.loadOp=WGPULoadOp_Clear; ca.storeOp=WGPUStoreOp_Store;
+    ca.clearValue={0,0,0,seed[3]/255.0};
+    auto d=WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+    d.colorAttachmentCount=1; d.colorAttachments=&ca;
+    auto pass=wgpuCommandEncoderBeginRenderPass(enc,&d);
+    assert(pass); wgpuRenderPassEncoderEnd(pass); wgpuRenderPassEncoderRelease(pass);
+    auto mismatch=b; ++mismatch.layout;
+    assert(!compositor.prepare_whole_fade(a,mismatch,.5,color_view));
+    mismatch=b; mismatch.coats[1].rgba^=1u;
+    assert(!compositor.prepare_whole_fade(a,mismatch,.5,color_view));
+    mismatch=b; mismatch.linear=true;
+    assert(!compositor.prepare_whole_fade(a,mismatch,.5,color_view));
+    mismatch=b; mismatch.coats[1].rgba=0x006080b0u; // loop wrap
+    assert(!compositor.prepare_whole_fade(a,mismatch,.5,color_view));
+    mismatch=b; mismatch.images=compositor.whole_source({pixels[1],pixels[0]});
+    assert(mismatch.images && !compositor.prepare_whole_fade(a,mismatch,.5,color_view));
+    const auto out=buffer(device,2*pitch*height,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst);
+    auto from=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    from.texture=color;
+    auto to=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+    to.buffer=out; to.layout.bytesPerRow=pitch; to.layout.rowsPerImage=height;
+    for (unsigned i=0;i<2;++i) {
+        auto layer=i ? compositor.prepare_whole_fade(a,b,.5,color_view) : compositor.prepare_whole_endpoint(a,color_view);
+        assert(layer && compositor.record_scene(enc,*layer) && !compositor.record_scene(enc,*layer));
+        to.layout.offset=i*pitch*height;
+        wgpuCommandEncoderCopyTextureToBuffer(enc,&from,&to,&extent);
+    }
+    compositor.reset();
+    assert(compositor.init(device) && compositor.init_whole_fade_pipeline() && !compositor.prepare_whole_endpoint(a,color_view));
+    const auto cmd=wgpuCommandEncoderFinish(enc,nullptr);
+    assert(cmd);
+    wgpuQueueSubmit(queue,1,&cmd);
+    std::atomic_int ready{};
+    auto map=WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+    map.mode=WGPUCallbackMode_AllowSpontaneous; map.userdata1=&ready;
+    map.callback=[](WGPUMapAsyncStatus s,WGPUStringView,void *p,void *) {
+        *static_cast<std::atomic_int*>(p)=s==WGPUMapAsyncStatus_Success ? 1 : -1;
+    };
+    wgpuBufferMapAsync(out,WGPUMapMode_Read,0,2*pitch*height,map);
+    while (!ready) wgpuDevicePoll(device,true,nullptr);
+    assert(ready==1);
+    const auto *actual=static_cast<const Color *>(wgpuBufferGetConstMappedRange(out,0,2*pitch*height));
+    unsigned changed=0;
+    for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+        const auto sx=std::min(((2*x+1)*tw+width)/(2*width),tw-1);
+        const auto sy=std::min(((2*y+1)*th+height)/(2*height),th-1);
+        const auto at=y*pitch/4+x;
+        changed+=actual[at]!=actual[at+pitch*height/4];
+        for (unsigned i=0;i<2;++i) {
+            Color expected{0,0,0,seed[3]};
+            for (unsigned c=0;c<3;++c) {
+                const auto bg=int((pixels[0].data.get()[sy*tw+sx]>>(c*8))&255u);
+                const auto fg=int((pixels[1].data.get()[sy*tw+sx]>>(c*8))&255u);
+                const auto tint=int((current.rgba>>(c*8))&255u);
+                expected[c]=std::uint8_t(bg+((std::min(fg*tint/128,255)-bg)*int(32+i*2)>>7));
+            }
+            assert(actual[at+i*pitch*height/4]==expected);
+        }
+    }
+    assert(changed>width*height/2);
+    wgpuBufferUnmap(out); wgpuBufferRelease(out);
+    wgpuCommandBufferRelease(cmd); wgpuCommandEncoderRelease(enc);
+    wgpuTextureViewRelease(color_view); wgpuTextureRelease(color);
+    std::printf("PASS exact RGB24 full title source and interior author modulation (%u distinct pixels); preserved alpha\n",changed);
+}
 }
 
 int main() {
@@ -196,5 +286,6 @@ int main() {
     auto queue=wgpuDeviceGetQueue(device);
     assert(queue);
     exercise(device,queue);
+    whole_fade(device,queue);
     wgpuQueueRelease(queue); wgpuDeviceRelease(device); wgpuAdapterRelease(adapter); wgpuInstanceRelease(instance);
 }

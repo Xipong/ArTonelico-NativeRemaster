@@ -1,0 +1,135 @@
+#include "at1_effect_recipe_binding.hpp"
+#include "ps2/generated.hpp"
+#include "ps2/mmi.hpp"
+#include <cassert>
+
+namespace ps2 {
+alignas(16) std::uint8_t g_ram[kRamSize],g_spr[kScratchpadSize];
+bool g_watch_on=false;
+std::uint32_t g_watch_base{},g_watch_end{};
+void watch_hit(std::uint32_t,std::uint32_t,const char *) { std::abort(); }
+std::uint8_t slow_ld8(std::uint32_t) { std::abort(); }
+std::uint32_t slow_ld32(std::uint32_t) { std::abort(); }
+std::uint64_t slow_ld64(std::uint32_t) { std::abort(); }
+void slow_st8(std::uint32_t,std::uint8_t) { std::abort(); }
+void slow_st16(std::uint32_t,std::uint16_t) { std::abort(); }
+void slow_st32(std::uint32_t,std::uint32_t) { std::abort(); }
+void slow_st64(std::uint32_t,std::uint64_t) { std::abort(); }
+void slow_st128(std::uint32_t,const Reg128 &) { std::abort(); }
+bool preempt(Cpu &) { std::abort(); }
+}
+namespace binding=ps2::at1_effect_recipe_binding;
+namespace ingress=ps2::at1_authored_effect_ingress;
+namespace assets=ps2::at1_native_effect_assets;
+namespace model=at1::effect_author;
+using namespace ps2;
+static constexpr std::uint32_t pool=0x1100000, owner=pool, actor=owner+32, effect=pool+0x6fb90;
+static constexpr std::uint32_t table=0x13000, rows=0x14000, allocations=0x15000, hse=0x16000;
+static constexpr std::uint32_t registry=0xc265e0, gp=0x40000, sp=0x1000000, ret=0x130448;
+static binding::detail::HseMotionActors session;
+
+namespace ps2::at1_authored_effect_ingress {
+void hse_motion(const Cpu &c,HseMotionEvent event) noexcept { session.observe(c,event); }
+}
+namespace ps2::at1_hse_owner_hooks {
+inline void reset_begin(const Cpu &) noexcept {}
+inline void reset_complete(const Cpu &) noexcept {}
+}
+
+static unsigned setup_steps;
+static void unit_001F(Cpu &c,unsigned entry,unsigned) {
+    // The pool owner itself runs verbatim. Stand-ins are only for the three
+    // synchronous child calls which initialize, link and configure a slot.
+    assert(c.r[4].d[0]==effect);
+    if (entry==18) { ingress::hse_motion(c,ingress::HseMotionEvent::effect_reset); st64(effect+256,0x400); }
+    else if (entry==24) { assert(c.r[5].d[0]==actor); st32(effect+8,actor); }
+    else { assert(entry==27 && c.r[5].d[0]==0); st32(effect+20,c.r[5].w[0]); }
+    ++setup_steps;
+    c.pc=c.r[31].w[0];
+}
+#include "effect_hse_motion_aot.inc"
+
+static void source_asset() {
+    st16(registry,2); st32(registry+4,table); st32(registry+8,rows);
+    st32(registry+12,allocations); st16(registry+16,1);
+    st8(table,2); st32(table+4,hse+12); st8(table+8,2);
+    st32(table+12,rows+516); st32(table+16,rows+4); st32(allocations,hse);
+    st8(rows+516,1); st8(rows+517,1); st32(rows+4,hse+36); st32(rows+8,hse+64);
+    std::memcpy(g_ram+hse,"HSE",3); st8(hse+3,2); st8(hse+4,2); st16(hse+8,2);
+    st16(hse+22,1); st8(hse+32,1); st8(hse+33,1);
+    for (unsigned p:{hse+36,hse+64}) {
+        st16(p+4,128); st16(p+6,128); st16(p+12,8); st16(p+14,8);
+        st16(p+24,4096); st16(p+26,4096);
+    }
+    st32(actor+8,table); st32(actor+16,2048); st16(actor+52,21);
+    st32(actor+116,0x80808080); st16(actor+122,2); st16(actor+124,0); st16(actor+126,0);
+    st8(actor+131,1); st32(actor+140,0x3f800000); st32(actor+144,0x3f800000); st32(actor+148,0x21);
+}
+
+int main() {
+    constexpr model::ClipTransform chart{1728*16,1824*16,640,448};
+    at1::effect_projection::Matrix projection{{{1,0,0,0},{0,1,0,0},{0,0,1,0},{2048,2048,0,1}}};
+    st32(0x60bba0,pool); st8(owner+26,1); st64(owner+4208,1ull<<40);
+    st32(0xc26520,128); st32(0xc26524,128); st32(0xc26528,1);
+    st8(gp-26616,1); st16(gp-26614,256); st16(gp-26612,256); st8(gp-26610,8); st8(gp-26609,8);
+    st64(sp+8,ret);
+    std::memcpy(g_ram+0xd01850+208,&projection,sizeof(projection));
+    st32(0xd01850+1156,1);
+    source_asset();
+    assets::Session images;
+    std::vector<std::uint8_t> tim(66080);
+    const std::uint8_t pal[]{16,0,0,0,9,0,0,0,12,2,0,0,0,0,0,0,0,1,1,0};
+    const std::uint8_t img[]{12,0,1,0,0,0,0,0,128,0,0,1};
+    std::memcpy(tim.data(),pal,sizeof(pal)); std::memcpy(tim.data()+532,img,sizeof(img));
+    assert(images.acquire({21},tim));
+    assert(session.synchronize(1));
+    const auto lifecycle=[](std::uint32_t address){
+        Cpu c{}; set32(c.r[4],address); set32(c.r[29],sp); set32(c.r[31],ret);
+        c.budget=1000;
+        return c;
+    };
+    auto c=lifecycle(owner);
+    // A full pool is a real branch to the same return label, not an issue.
+    for (unsigned i=0;i<20;++i) st64(effect+264*i+256,256);
+    spawn(c,0);
+    assert(c.pc==ret && !setup_steps && !ld32(owner+3812));
+    st64(effect+256,0);
+    c=lifecycle(owner); spawn(c,0);
+    assert(c.pc==ret && setup_steps==3 && ld32(owner+3812)==effect);
+    const auto draw=[&] {
+        auto call=lifecycle(actor);
+        set32(call.r[5],1); set32(call.r[16],effect); set32(call.r[28],gp);
+        std::memcpy(call.vu0.vf+20,&projection,sizeof(projection));
+        const auto bound=binding::bind_plain(call,{chart,{}},images,nullptr,&session);
+        assert(bound.value && bound.value->group.passes.size()==1);
+        return std::get<model::ImageQuad>(bound.value->group.passes[0]);
+    };
+    const auto a=draw();
+    const std::uint64_t first=(0x485345ull<<32)|(2ull<<23)|9;
+    assert(a.motion_part==first && a.motion_lifetime);
+    projection[3][0]+=24.f;
+    std::memcpy(g_ram+0xd01850+208,&projection,sizeof(projection));
+    const auto b=draw();
+    assert(a.motion_part==b.motion_part && a.motion_lifetime==b.motion_lifetime);
+    assert(b.vertices[0].x16-a.vertices[0].x16==24*16);
+    st16(actor+126,1);
+    const auto other_cel=draw();
+    assert(other_cel.motion_part==first+7 && other_cel.motion_lifetime==a.motion_lifetime);
+    st16(actor+126,0);
+    c=lifecycle(owner); retire(c);
+    // Bytes/address alone must not revive the old incarnation.
+    st32(owner+3812,effect); st64(effect+256,0x500);
+    assert(!draw().motion_lifetime && !draw().motion_part);
+    st32(owner+3812,0); st64(effect+256,0);
+    c=lifecycle(owner); spawn(c,0);
+    const auto reused=draw();
+    assert(reused.motion_part==a.motion_part && reused.motion_lifetime!=a.motion_lifetime);
+    c=lifecycle(actor); actor_reset(c); source_asset();
+    assert(!draw().motion_lifetime);
+    c=lifecycle(owner); spawn(c,0); assert(draw().motion_lifetime);
+    c=lifecycle(registry); resource_reset(c); source_asset();
+    assert(!draw().motion_lifetime);
+    c=lifecycle(owner); spawn(c,0); assert(draw().motion_lifetime);
+    assert(session.synchronize(2));
+    assert(!draw().motion_lifetime);
+}

@@ -54,6 +54,7 @@ bool g_memlog = false;
 // The fixture only supplies sealed pictures; it queues no native scene work.
 bool scene_pending() { return false; }
 void scene_reset(bool) {} // no native scene state in this presentation-only fixture
+void scene_motion_capture(bool) noexcept {}
 void scene_submitted() { std::abort(); }
 void memlog_report(void *, void *, std::uint64_t) { std::abort(); }
 }
@@ -107,6 +108,7 @@ WGPUStatus wgpuSurfacePresent(WGPUSurface) {
 }
 void wgpuSurfaceConfigure(WGPUSurface, const WGPUSurfaceConfiguration *) {}
 void wgpuTextureViewRelease(WGPUTextureView) { ++fake::view_releases; }
+void wgpuBindGroupAddRef(WGPUBindGroup) {}
 void wgpuBindGroupRelease(WGPUBindGroup handle) { if (reinterpret_cast<std::uintptr_t>(handle)>1000) fake::release_overlay(handle); }
 void wgpuBindGroupLayoutRelease(WGPUBindGroupLayout handle) { fake::release_overlay(handle); }
 void wgpuComputePipelineRelease(WGPUComputePipeline) { std::abort(); }
@@ -452,6 +454,34 @@ int main(int argc, char **argv) {
         post::drain();
         check(g_field==steady_field && fake::submissions==steady_submits+1 && fake::events().size()==expected,
               "idle repeat consumed source state or changed the number of GPU submissions");
+        // Feed the same delayed-original receipt that a qualified geometry
+        // publisher yields. Source A must survive staging B before A's first
+        // attempt; only an actual native completion may ACK either option.
+        auto &edge=host_presentation::source_edge;
+        edge.configure_motion(240);
+        set_scheduled_surface_visible(true);
+        const auto stamp=PresentationClock::now()+std::chrono::seconds(1);
+        edge.time_motion_source(edge.motion_epoch(),1080,stamp,std::chrono::milliseconds(16));
+        check(present(src,1080),"motion endpoint A not ingested");
+        post::drain();
+        g_picture.motion_deadline=edge.motion_deadline(1080);
+        g_picture.texture_scene=true;
+        g_scene_texture.group=reinterpret_cast<WGPUBindGroup>(81);
+        check(!scheduled_picture_available() && fake::events().size()==expected,"qualified A escaped before its presentation edge");
+        edge.defer(1081);
+        check(present(src,1081),"motion endpoint B not ingested");
+        post::drain();
+        check(g_older_present_source.load()==1080 && g_pending_present_source.load()==1081 && fake::events().size()==expected,
+              "staging B retired or acknowledged original A");
+        edge.configure_motion(0); // normal disable removes A's playout delay, not the original
+        scheduled(false);
+        post::drain();
+        fake::expect_ack(++expected,1080,true);
+        check(g_pending_present_source.load()==1081 && !scheduled_picture_available(),"A's present stole the held B token");
+        check(edge.release(1081),"B's natural edge was modified by presentation");
+        scheduled(false);
+        post::drain();
+        fake::expect_ack(++expected,1081,true);
         set_scheduled_presentation(false);
         g_surface = nullptr;
         check(!present(src, 600), "no-surface must preserve handled=false");

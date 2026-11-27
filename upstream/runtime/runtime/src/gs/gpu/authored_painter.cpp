@@ -56,9 +56,13 @@ bool authored_scene_init(WGPUDevice device,WGPUQueue queue) {
         shadow->queue=queue;
     }
 #endif
-    return authored_renderer.init(device,queue,::at1::wgpu_scene::NearDepth::large);
+    return authored_renderer.init(device,queue,::at1::wgpu_scene::NearDepth::large,
+        ::at1::wgpu_scene::Interpolation::enabled);
 }
+const ::at1::wgpu_scene::EffectRenderer &scene_motion_renderer() noexcept { return authored_renderer; }
 void authored_scene_device_reset() {
+    scene_motion_capture(false);
+    scene_title_device_reset();
 #ifdef AT1_NATIVE_MODEL_SHADOW
     model_shadow.reset();
 #endif
@@ -90,7 +94,7 @@ bool draw_authored_shadow(const ::at1::effect_author::Group &group,std::uint64_t
         // next source/layout boundary. Do not flush or borrow the main scene.
         // The diagnostic model uses small-near clip Z, unlike the GS target.
         // Initialize that pipeline lazily and never reinterpret live depth.
-        if (!renderer.init(shadow.device,shadow.queue,near_small ? NearDepth::small : NearDepth::large)) return false;
+        if (near_small && !renderer.init(shadow.device,shadow.queue,NearDepth::small)) return false;
         const auto work=renderer.prepare(group,{shadow.cv,shadow.dv,nullptr,shadow.w,shadow.h,0xffffffu,1.f},{0,255,255});
         if (!work) return false;
         const auto encoder=wgpuDeviceCreateCommandEncoder(shadow.device,nullptr);
@@ -177,11 +181,7 @@ bool append_authored_scene(const SceneAttachment &target,const ::at1::effect_aut
             std::array<const Recording *,kSceneAuthoredLimit> recordings;
             for (std::size_t i=0;i<ordered.size();++i) recordings[i]=static_cast<const Recording *>(ordered[i]);
             if (!authored_renderer.record_batch(enc,std::span(recordings).first(ordered.size()))) std::terminate();
-        },depth
-#ifdef AT1_NATIVE_MODEL_SHADOW
-        ,&group
-#endif
-        );
+        },depth,&group);
     } catch (const std::bad_alloc &) { return false; }
 }
 } // namespace ps2::gs::gpu::hw

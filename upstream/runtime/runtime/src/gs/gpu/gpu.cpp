@@ -12,6 +12,7 @@
 #include "ps2/at1_tail_trace.hpp"
 #include "../readback_profile.hpp"
 #include "hwdraw.hpp"
+#include "scene_motion_output.hpp"
 #include "native_texture_versions.hpp"
 #include "overlay.hpp"
 #include "setup.hpp"
@@ -101,6 +102,7 @@ struct RetainedPicture {
     std::uint64_t capture_frame = 0; // inline vblank has no queued pointer ACK token
     host_presentation::Clock::time_point capture_deadline{};
     host_presentation::Clock::time_point repeat_after{};
+    PresentationClock::time_point motion_deadline{};
     std::uint32_t blit[8] = {};
 #ifdef AT1_NATIVE_MODEL_SHADOW
     std::optional<hw::PictureModelPose> model_interval;
@@ -108,16 +110,22 @@ struct RetainedPicture {
     hw::SceneAuthoredHistory::SealedSuffix author_suffix; // deliberately not full scene coverage
 #endif
 } g_picture;
+RetainedPicture g_older_picture;
 bool g_scheduled_presentation = false;
 bool g_scheduled_window_visible = false;
 bool g_scheduled_surface_visible = false;
 // Atomic only for terminal device-loss retirement from the submit worker.
 std::atomic<std::uint64_t> g_pending_present_source{0}, g_inflight_present_source{0};
+std::atomic<std::uint64_t> g_older_present_source{0};
 std::atomic<bool> g_present_inflight{false};
 std::uint64_t g_inflight_retained_revision = 0;
 std::uint64_t g_overlay_revision = 0, g_inflight_overlay_revision = 0;
 std::atomic<std::uint64_t> g_presented_overlay_revision{0};
 std::atomic<std::uint64_t> g_retained_revision{0}, g_retained_presented{0}, g_retained_unique{0}, g_unseen_retired{0};
+// Read by the render owner only after observing an idle post worker.
+std::uint64_t g_last_native_source{};
+PresentationClock::time_point g_last_native_shown{};
+std::atomic<std::uint64_t> g_motion_native_shown{};
 
 void retire_pending_picture(std::uint64_t replacing = 0) {
     if (const auto source = g_pending_present_source.exchange(0)) {
@@ -129,8 +137,8 @@ void retire_pending_picture(std::uint64_t replacing = 0) {
         native_pointer_presented(source, false);
     }
 }
-void start_present(std::uint64_t source, bool retained_source = false) {
-    g_inflight_retained_revision = retained_source ? g_picture.revision : 0;
+void start_present(std::uint64_t source, bool retained_source = false, std::uint64_t older_revision = 0) {
+    g_inflight_retained_revision = older_revision ? older_revision : retained_source ? g_picture.revision : 0;
     g_inflight_overlay_revision = g_overlay_revision;
     g_inflight_present_source.store(source);
     g_present_inflight.store(true);
@@ -145,7 +153,14 @@ void acknowledge_present(std::uint64_t frame, bool success, WindowReceipts recei
         const auto prior = g_retained_presented.exchange(success ? g_inflight_retained_revision : 0);
         if (success && prior != g_inflight_retained_revision) ++g_retained_unique;
     }
-    if (success) g_presented_overlay_revision.store(g_inflight_overlay_revision,std::memory_order_release);
+    if (success) {
+        g_presented_overlay_revision.store(g_inflight_overlay_revision,std::memory_order_release);
+        if (frame && source && host_presentation::interpolation_hz()) {
+            g_last_native_source = frame;
+            g_last_native_shown = PresentationClock::now();
+            ++g_motion_native_shown;
+        }
+    }
     host_presentation::completed(success,frame);
     for(const auto &ticket:receipts)at1::window_ui::record_presented(ticket,success);
     if (source) native_pointer_presented(source, success, source_viewport_matches);
@@ -157,6 +172,7 @@ void fail_lost_presentation() {
         if (source) native_pointer_presented(source, false);
     }
     retire_pending_picture();
+    if (const auto older = g_older_present_source.exchange(0)) native_pointer_presented(older,false);
 }
 
 enum Pipeline { kUpload, kCopyRead, kCopyWrite, kLoadClut, kDisplay, kSceneDraw, kResolve, kNativeUi, kPipelines };
@@ -262,9 +278,19 @@ struct RetainedSceneTexture {
     hw::SceneTexture texture;
     WGPUBindGroup group{};
 } g_scene_texture;
+RetainedSceneTexture g_older_texture;
 void retire_scene_texture() {
     if (g_scene_texture.group) wgpuBindGroupRelease(g_scene_texture.group);
     g_scene_texture = {};
+}
+void retire_older_picture() {
+    if (const auto source=g_older_present_source.exchange(0)) {
+        ++g_unseen_retired;
+        native_pointer_presented(source,false);
+    }
+    if (g_older_texture.group) wgpuBindGroupRelease(g_older_texture.group);
+    g_older_texture={};
+    g_older_picture={};
 }
 WGPUBuffer g_scene_pixels = nullptr;
 std::uint64_t g_scene_capacity = 0;
@@ -655,6 +681,8 @@ struct TitleBackdrop {
     std::array<std::uint32_t, 2> rgba{};
     std::array<std::shared_ptr<const at1::hd::Image>, 2> images;
     std::shared_ptr<const at1::hd::Image> batch;
+    const State *batch_state{}; // valid only inside synchronous emit_title/flush_batch
+    const Vertex *batch_vertices{};
     hw::TitleLayer batch_layer{};
     std::uint32_t batch_material = hw::kOwnedRgba;
     bool title_lease = false; // excludes the generic strip producer, which uses the same material path
@@ -918,6 +946,7 @@ struct Job {
     WGPUTextureView view = nullptr;
     std::uint64_t present_frame = 0;  // travels with this encoder/texture, never a later global frame
     std::uint64_t hse_submission = 0; // only qualified raster commands, never a present acknowledgement
+    std::uint64_t motion_seal = 0;   // exact SceneSeal in this encoder, not a worker or display receipt
     std::uint64_t trace_frame = 0, trace_commands = 0;
     const char *trace_route = "source-post";
     WindowReceipts window_receipts{};
@@ -2249,6 +2278,39 @@ static bool wave_batch(const Batch &b, unsigned count, unsigned hd) {
     return true;
 }
 
+static std::optional<::at1::wgpu_scene::RGB24WholeLayer> title_whole_coat() {
+    const auto &title=g_title_backdrop;
+    if ((title.batch_layer!=hw::TitleLayer::begin && title.batch_layer!=hw::TitleLayer::end) ||
+        !title.batch_state || !title.batch_vertices || !title.batch || title.batch_material!=hw::kOwnedRgba ||
+        title.batch->format!=4 || title.batch->width!=640 || title.batch->height!=448 ||
+        title.batch->blocks.size()!=640u*448u) return {};
+    const auto &s=*title.batch_state;
+    const auto &c=s.ctx[0];
+    const auto *v=title.batch_vertices;
+    const auto a=c.test;
+    const auto fbp=c.frame&511u;
+    const bool tcc=(c.tex0>>34)&1u;
+    const bool linear=(c.tex1>>5)&1u;
+    // Authenticate the effective state of the original whole-image kick,
+    // not just the title input transaction. Adjacent LOp/reader proof belongs
+    // to hwdraw. Unsupported sampler, target or gamma/tint tests stay there.
+    if (!(s.prmodecont&1u) || (s.prim&0x7ffu)!=0x156u || s.dthe || s.pabe || s.scanmsk || !(s.colclamp&1u) ||
+        (fbp!=0 && fbp!=140) || c.frame!=(fbp|(10ull<<16)|(1ull<<24)) ||
+        (c.alpha&255u)!=0x44u || c.fba || (a&0x4001u) || ((a&0x10000u) && ((a>>17)&3u)!=1u) ||
+        !((c.zbuf>>32)&1u) || (c.clamp&0xau) || ((c.tex1>>2)&7u) ||
+        ((c.tex0>>20)&63u)!=PSMCT24 || ((c.tex0>>35)&3u)!=0u ||
+        (tcc && ((s.texa&255u)!=128u || (s.texa&0x8000u))) ||
+        (c.scissor&0x07ff07ff07ff07ffull)!=((639ull<<16)|(447ull<<48)) ||
+        v[0].x!=(c.xyoffset&0xffffu) || v[0].y!=((c.xyoffset>>32)&0xffffu) ||
+        v[1].x!=v[0].x+640*16 || v[1].y!=v[0].y+448*16 ||
+        v[0].u!=8 || v[0].v!=8 || v[1].u!=640*16+8 || v[1].v!=448*16+8) return {};
+    const auto rgba=[](const auto &p) { return p.r|(std::uint32_t(p.g)<<8)|(std::uint32_t(p.b)<<16)|(std::uint32_t(p.a)<<24); };
+    if (rgba(v[0])!=rgba(v[1]) || (title.batch_layer==hw::TitleLayer::begin ? rgba(v[0])!=0x80808080u : v[0].a>=128u)) return {};
+    return ::at1::wgpu_scene::RGB24WholeLayer{
+        {{title.batch,title.batch->blocks.data()},title.batch->blocks.size()},
+        {rgba(v[0]),static_cast<std::uint32_t>(c.alpha),static_cast<std::uint32_t>(a),0},linear};
+}
+
 static hw::SceneBatch scene_input(const Batch &b,const std::uint32_t *shapes,std::uint32_t count) {
     hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
     return {shapes,count,b.setups.data(),static_cast<std::uint32_t>(b.setups.size()/kSetupWords),
@@ -2312,6 +2374,7 @@ void flush_batch() {
         lb.portrait_ordinals_valid=!b.portrait_overflow && same_ordinals;
         lb.fringe=same_ordinals ? planned_batch_fringe(b,original_prims,original_setup_words,prims,hd_offset) : nullptr;
         lb.title_layer=g_title_backdrop.batch_layer;
+        if (same_ordinals && scene_count==1 && !lb.frozen_snapshot) lb.title_coat=title_whole_coat();
         lb.party={b.party.data(),b.party_count};
         lb.party_ordinals_valid=!b.party_overflow && same_ordinals;
         record_scene_input(b,lb,hd_offset);
@@ -2922,8 +2985,16 @@ struct LiveStep {
 struct LiveSubmissions {
     static constexpr unsigned limit = 2, capture_limit = 1;
     std::array<WGPUSubmissionIndex, limit> fences{};
+    WGPUSubmissionIndex last{}, completed{}, seal_index{};
+    std::uint64_t epoch{}, seal_frame{};
     unsigned size = 0, next = 0;
     std::atomic<std::uint64_t> waits{0};
+
+    void bind_queue() {
+        ++epoch;
+        size=next=0;
+        last=completed=seal_index=seal_frame=0;
+    }
 
     void admit(const char *route = "gpu", std::uint64_t frame = 0) {
         require_live_device();
@@ -2938,6 +3009,7 @@ struct LiveSubmissions {
             // particular blocking wait failed.
             const bool empty = wgpuDevicePoll(g_device, true, &fences[oldest]);
             require_live_device();
+            if (empty) completed=last;
             size = empty ? 0 : size - 1;
             waits.fetch_add(1, std::memory_order_relaxed);
         }
@@ -2950,20 +3022,24 @@ struct LiveSubmissions {
         return size < limit-1;
     }
 
-    void submit(WGPUCommandBuffer cmd, const char *route = "gpu", std::uint64_t frame = 0, std::uint64_t commands = 0) {
+    WGPUSubmissionIndex submit(WGPUCommandBuffer cmd, const char *route = "gpu", std::uint64_t frame = 0,
+                              std::uint64_t commands = 0, std::uint64_t motion_seal = 0) {
         // Pinned wgpu-native aborts inside either submit API on queue-submit
         // errors. Do not try to catch/retry after commands may have run.
         const LiveStep step{LiveStep::queue, route, frame, commands, size};
         const auto fence = wgpuQueueSubmitForIndex(g_queue, 1, &cmd);
         require_live_device(); // a returned submit may have reported terminal loss via its callback
+        last=fence;
+        if (motion_seal) { seal_frame=motion_seal; seal_index=fence; }
         fences[next] = fence;
         next = (next + 1) % limit;
         ++size;
+        return fence;
     }
     void poll() {
         const bool empty = wgpuDevicePoll(g_device, false, nullptr);
         require_live_device();
-        if (empty) size = 0;
+        if (empty) { size=0; completed=last; }
     }
 } g_live_submissions;
 
@@ -3028,7 +3104,8 @@ void run(Job &j) {
         cmd = wgpuCommandEncoderFinish(j.enc, nullptr);
     }
     require_live_device();
-    g_live_submissions.submit(cmd, j.trace_route, j.trace_frame, j.trace_commands);
+    g_live_submissions.submit(cmd, j.trace_route, j.trace_frame, j.trace_commands, j.motion_seal);
+    j.motion_seal=0;
     hse_submitted(j.hse_submission);
     j.hse_submission=0;
     rb::add(profile, rb::queue_submit);
@@ -3229,7 +3306,86 @@ WGPUBindGroup make_blit_group(WGPUBuffer pixels, std::uint64_t offset = 0,
     return wgpuDeviceCreateBindGroup(g_device,&desc);
 }
 
-void encode_picture(WGPUCommandEncoder enc, WGPUTextureView present_view) {
+using MotionFence = ::at1::wgpu_scene::MotionFence;
+namespace motion {
+// The recipe stays with the render owner. Only the command buffer that
+// recorded its exact SceneSeal is allowed to return an indexed receipt.
+std::optional<hw::SceneMotionFrame> recipe;
+std::uint64_t request{}, layout{};
+std::unique_ptr<SceneMotionOutput> output;
+WGPUDevice owner{};
+struct Blit {
+    RetainedPicture picture{};
+    std::unique_ptr<std::remove_pointer_t<WGPUBindGroup>,decltype(&wgpuBindGroupRelease)> group{nullptr,wgpuBindGroupRelease};
+    WGPUBindGroup binding() const { return group.get(); }
+} left, right;
+std::uint64_t admitted{}, refused{}, shown{}, expired_acquire{};
+
+bool trace(std::uint64_t before) {
+    // Observability only: never decides whether a pose may render/present.
+    static const auto selection=[] {
+        const auto *value=std::getenv("AT1_MOTION_PRESENT_TRACE");
+        return value ? host_presentation::SourceAckSelection::parse(value) : host_presentation::SourceAckSelection{};
+    }();
+    return selection.includes(before);
+}
+
+std::int64_t ns(PresentationClock::time_point t) {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();
+}
+MotionFence completed() { return {g_live_submissions.epoch,g_live_submissions.completed}; }
+void clear() noexcept {
+    if (output) output->reset();
+    recipe.reset();
+    request=layout=0;
+    left={}; right={};
+    g_picture.motion_deadline={};
+    g_older_picture.motion_deadline={};
+}
+bool enabled() {
+    return g_scheduled_presentation && g_scheduled_window_visible && !g_overlay.on &&
+           host_presentation::source_edge.motion_hz() && !g_present_capture.armed();
+}
+bool held(const RetainedPicture &picture, PresentationClock::time_point now) {
+    return picture.motion_deadline!=PresentationClock::time_point{} && now<picture.motion_deadline && enabled() &&
+           host_presentation::source_edge.motion_deadline(picture.frame)==picture.motion_deadline;
+}
+// Caller has proven the worker isn't using the submission ledger, queue or
+// native renderer. Binding an endpoint does not wait for GPU execution.
+void publish() try {
+    if (!recipe) return;
+    auto sealed=std::exchange(recipe,std::nullopt);
+    const auto deadline=host_presentation::source_edge.motion_deadline(sealed->picture);
+    const auto refuse=[] { ++refused; if (output) output->reset(); left={}; right={}; };
+    if (!enabled() || deadline==PresentationClock::time_point{} || !sealed->target || !sealed->continuity ||
+        sealed->picture!=g_picture.frame || sealed->picture!=g_live_submissions.seal_frame ||
+        !g_scene_texture.group || sealed->target->color()!=g_scene_texture.texture.color ||
+        sealed->layout!=sealed->target->layout().generation) { refuse(); return; }
+    if (!output || owner!=g_device) {
+        output=std::make_unique<SceneMotionOutput>(g_device);
+        owner=g_device;
+    }
+    const auto stamp=ns(deadline);
+    const ::at1::wgpu_scene::MotionSource source{sealed->picture,stamp,
+        {g_live_submissions.epoch,g_live_submissions.seal_index},sealed->target};
+    const ::at1::wgpu_scene::AuthoredPose pose{source.token,sealed->continuity,stamp,source.target->layout(),
+        sealed->parts,::at1::wgpu_scene::TargetCoverage::complete};
+    if (!output->publish(source,hw::scene_motion_renderer(),pose,sealed->group,{0,255,255})) { refuse(); return; }
+    if (!output->spare_banks(completed(),[](WGPUTextureView view) { return make_blit_group(g_scratch,0,WGPU_WHOLE_SIZE,view); })) {
+        refuse();
+        return;
+    }
+    left=std::move(right);
+    g_picture.motion_deadline=deadline;
+    right.picture=g_picture;
+    wgpuBindGroupAddRef(g_scene_texture.group);
+    right.group.reset(g_scene_texture.group);
+    ++admitted;
+} catch (const std::bad_alloc &) { ++refused; clear(); }
+} // namespace motion
+
+void encode_picture(WGPUCommandEncoder enc, WGPUTextureView present_view, WGPUBindGroup retained_group = nullptr,
+                    bool scene_only = false, const std::uint32_t *words = post::g_blit) {
     wt::Scope s(wt::kRenderPass);
     WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     color.view = present_view;
@@ -3242,15 +3398,16 @@ void encode_picture(WGPUCommandEncoder enc, WGPUTextureView present_view) {
     WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rd);
     // present() sealed these dimensions with this picture's blit parameters.
     // Never re-read a mutable display preference when encoding its viewport.
-    const native_video::Rect rect{static_cast<int>((g_surface_width - post::g_blit[5]) / 2),
-                                  static_cast<int>((g_surface_height - post::g_blit[6]) / 2),
-                                  static_cast<int>(post::g_blit[5]), static_cast<int>(post::g_blit[6])};
+    const native_video::Rect rect{static_cast<int>((g_surface_width - words[5]) / 2),
+                                  static_cast<int>((g_surface_height - words[6]) / 2),
+                                  static_cast<int>(words[5]), static_cast<int>(words[6])};
     wgpuRenderPassEncoderSetViewport(rp, static_cast<float>(rect.x), static_cast<float>(rect.y),
                                     static_cast<float>(rect.width), static_cast<float>(rect.height), 0.0f, 1.0f);
     wgpuRenderPassEncoderSetPipeline(rp, g_blit);
-    wgpuRenderPassEncoderSetBindGroup(rp, 0, g_picture.texture_scene ? g_scene_texture.group : g_picture.pc_scene ? g_scene_group : g_blit_group, 0, nullptr);
+    wgpuRenderPassEncoderSetBindGroup(rp, 0, retained_group ? retained_group :
+        g_picture.texture_scene ? g_scene_texture.group : g_picture.pc_scene ? g_scene_group : g_blit_group, 0, nullptr);
     wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
-    g_encoded_window_receipts = encode_window_ui(rp,{rect.x,rect.y,rect.width,rect.height});
+    if (!scene_only) g_encoded_window_receipts = encode_window_ui(rp,{rect.x,rect.y,rect.width,rect.height});
     if (g_overlay.on && g_overlay.group && g_surface_width && g_surface_height) {
         // the panel's own rectangle, cut to the window (a window made smaller than the panel shows its top left part)
         const std::uint32_t ox = std::min(g_overlay.x, g_surface_width - 1), oy = std::min(g_overlay.y, g_surface_height - 1);
@@ -3262,7 +3419,7 @@ void encode_picture(WGPUCommandEncoder enc, WGPUTextureView present_view) {
     }
     wgpuRenderPassEncoderEnd(rp);
     wgpuRenderPassEncoderRelease(rp);
-    if (g_present_capture.armed())
+    if (!scene_only && g_present_capture.armed())
         g_present_capture.encode(g_device, enc, post::g_present_texture, g_picture.capture_frame, post::g_blit, g_video_limits.maxBufferSize);
 }
 
@@ -3287,7 +3444,8 @@ void write_blit() {
 // precedes this submit on the same queue; pending GS/native recording belongs
 // to the next source. Do not stage it or make it share the swapchain command
 // buffer, or retire its arena, CLUT or decode epoch here.
-void submit_retained_picture(WGPUTextureView view, std::uint64_t frame) {
+void submit_retained_picture(WGPUTextureView view, std::uint64_t frame, WGPUBindGroup older_group = nullptr,
+                             bool older_viewport_matches = true) {
     // The caller owns the last handoff and admitted this slot before
     // acquire. Never wait on a GPU submission while holding its surface image.
     require_live_device();
@@ -3301,7 +3459,8 @@ void submit_retained_picture(WGPUTextureView view, std::uint64_t frame) {
         wt::Scope s(wt::kEncoder);
         enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
     }
-    encode_picture(enc, view);
+    g_encoded_window_receipts={};
+    encode_picture(enc, view, older_group, older_group!=nullptr);
     if (wt::g_on) ++wt::g_submits;
     ++g_submits;
     post::g_presented_async = async;
@@ -3310,6 +3469,7 @@ void submit_retained_picture(WGPUTextureView view, std::uint64_t frame) {
         j.enc = enc;
         j.readback_profile = {};
         j.hse_submission = 0;
+        j.motion_seal = 0;
         j.trace_route = "retained-post";
         j.trace_frame = g_picture.frame;
         j.trace_commands = 0;
@@ -3317,6 +3477,7 @@ void submit_retained_picture(WGPUTextureView view, std::uint64_t frame) {
         j.blit = post_blit && post::g_blit_pending;
         if (j.blit) std::memcpy(j.blit_words, post::g_blit, sizeof post::g_blit), post::g_blit_pending = false;
         fill_post_picture(j, view, frame);
+        if (older_group) j.source_viewport_matches=older_viewport_matches;
         post::go();
         return;
     }
@@ -3424,7 +3585,9 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
             // Cross an ordinary canonical dispatch only at the exact index
             // of a mirror certified by the scene owner. Replaced commands and
             // aliased snapshots can have their own native side effects.
-            if (index >= g_commands.size()) return hw::SceneCommand::barrier;
+            if (index >= g_commands.size() || std::ranges::any_of(
+                    std::span(g_ordered_rgb24.items).first(g_ordered_rgb24.size),
+                    [index](const auto &item) { return item.before==index; })) return hw::SceneCommand::barrier;
             const auto &cmd = g_commands[index];
             if (cmd.pipeline == kLoadClut) return hw::SceneCommand::palette;
             if (cmd.pipeline != kSceneDraw || cmd.mip) return hw::SceneCommand::barrier;
@@ -3611,6 +3774,12 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         }
     }
     if (card_work) pass = hw::scene_encode(enc, ~0u, pass, g_group, &chunks);
+    std::uint64_t motion_seal{};
+    if (const auto requested=std::exchange(motion::request,0)) {
+        if (card_work) motion::recipe=hw::take_scene_motion(requested,motion::layout);
+        if (motion::recipe) motion_seal=requested;
+        else { ++motion::refused; motion::clear(); }
+    }
 #ifdef AT1_NATIVE_MODEL_SHADOW
     if (card_work && g_picture.pc_scene && g_picture.frame && hw::model_motion_enabled()) {
         auto suffix=hw::take_scene_authored_suffix(g_picture.frame,g_picture.author_layout);
@@ -3664,6 +3833,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         j.trace_frame = trace_frame;
         j.trace_commands = g_commands.size();
         j.hse_submission=hse_submission;
+        j.motion_seal=motion_seal;
         j.readback_profile = rb::post_token(profile);
         j.measure = measure;
         j.data = g_data;
@@ -3704,7 +3874,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         const GifWork::Scope detail(GifWork::queue);
         wt::Scope s(wt::kSubmit);
         require_live_device();
-        g_live_submissions.submit(cmd, "source", trace_frame, g_commands.size());
+        g_live_submissions.submit(cmd, "source", trace_frame, g_commands.size(), motion_seal);
         hse_submitted(hse_submission);
         rb::add(profile, rb::queue_submit);
     }
@@ -4579,6 +4749,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         return false;
     }
     g_queue = wgpuDeviceGetQueue(g_device);
+    g_live_submissions.bind_queue();
 
     // Packed raster replay/profiling had its own renderer. Native scenes use
     // the ordinary ordered submission in both windowed and offscreen runs.
@@ -5737,6 +5908,8 @@ void emit_title(const State &s, const Vertex (&v)[2], std::shared_ptr<const at1:
                 hw::TitleLayer layer = hw::TitleLayer::none, std::uint32_t material = hw::kOwnedRgba) {
     emit_all();
     g_title_backdrop.batch = std::move(image);
+    g_title_backdrop.batch_state = &s;
+    g_title_backdrop.batch_vertices = v;
     g_title_backdrop.batch_layer = layer;
     g_title_backdrop.batch_material = material;
     ++g_setup_generation;
@@ -5744,6 +5917,8 @@ void emit_title(const State &s, const Vertex (&v)[2], std::shared_ptr<const at1:
     emit_all();
     ++g_setup_generation;
     g_title_backdrop.batch.reset();
+    g_title_backdrop.batch_state = nullptr;
+    g_title_backdrop.batch_vertices = nullptr;
     g_title_backdrop.batch_layer = hw::TitleLayer::none;
     g_title_backdrop.batch_material = hw::kOwnedRgba;
 }
@@ -6633,6 +6808,7 @@ void configure_surface() {
     page_cache_resource_changed(); // surface-only: invalidate reuse, do NOT cancel transfers
     require_live_device();
     post::drain();  // no present of the old swap chain may be in flight
+    motion::clear();
     g_raster_seal = {};
     g_retained_presented.store(false, std::memory_order_relaxed);
     if (g_surface_width > g_video_limits.maxTextureDimension2D || g_surface_height > g_video_limits.maxTextureDimension2D) {
@@ -6935,6 +7111,7 @@ const char *configure_window_video(std::uint32_t width, std::uint32_t height,
     const auto latency=static_cast<std::uint32_t>(frame_latency);
     const bool reconfigure=width!=g_surface_width || height!=g_surface_height || mode!=g_present_mode || latency!=g_frame_latency;
     if (!reconfigure && checked==g_render_percent) return nullptr;
+    motion::clear();
     g_raster_seal = {};
     // Retire the old submission before configuring the swapchain. A scale-only
     // edit never reallocates swapchain images or touches the current picture.
@@ -7306,12 +7483,26 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
     require_live_device();
     if (!g_surface) return false; // unhandled: the fallback caller still owns this source token
     post::drain(); // complete the old blit and surface attempt before reusing its fields
+    motion::publish();
     const bool same_picture = g_scheduled_presentation && g_picture.available && source && g_picture.pointer_source == source;
     if (!same_picture) {
         // The scheduled queue barrier normally completes a requested capture
         // first. Direct/non-scheduled callers may still supersede a source.
         g_present_capture.discard(g_picture.capture_frame, "source replaced before capture");
-        retire_pending_picture(frame); // supersession is not a failed native attempt
+        // Only the exact certified native texture can be held across source
+        // ingestion. No second queue of mutable GS scratch, or delayed ACK.
+        if ((!g_older_picture.available || g_retained_presented.load(std::memory_order_acquire)==g_older_picture.revision) &&
+            g_picture.motion_deadline!=PresentationClock::time_point{} && g_scene_texture.group &&
+            g_pending_present_source.load() && motion::enabled() &&
+            host_presentation::source_edge.motion_deadline(g_picture.frame)==g_picture.motion_deadline &&
+            g_picture.frame && frame>g_picture.frame && frame-g_picture.frame==1 &&
+            native_pointer_source_timeline(source)==native_pointer_source_timeline(g_picture.pointer_source)) {
+            retire_older_picture();
+            g_older_picture=g_picture;
+            g_older_texture=g_scene_texture;
+            wgpuBindGroupAddRef(g_older_texture.group);
+            g_older_present_source.store(g_pending_present_source.exchange(0));
+        } else retire_pending_picture(frame); // supersession is not a failed native attempt
     }
     static PresentLog log;
     const double flush0 = log.flush, acquire0 = log.acquire, submit0 = log.submit, present0 = log.present;
@@ -7369,6 +7560,7 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
     g_picture.frame = frame;
     g_picture.pointer_source = source;
     g_picture.revision = g_retained_revision.fetch_add(1,std::memory_order_relaxed)+1;
+    g_picture.motion_deadline={};
     // The compositor already has these pixels after the first successful
     // present. Give the next two nominal 60 Hz sources room before spending
     // swapchain credit on an idle duplicate. Long idle periods still repeat.
@@ -7396,6 +7588,18 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
         g_picture.capture_deadline = host_presentation::Clock::now() + std::chrono::seconds(2);
     g_picture.widescreen = widescreen;
     std::memcpy(g_picture.blit, blit, sizeof blit);
+    if (!same_picture && frame && g_picture.texture_scene && !src.halved && !src.movie_observed &&
+        g_picture.source_viewport_matches && motion::enabled() &&
+        host_presentation::source_edge.motion_deadline(frame)!=PresentationClock::time_point{}) {
+        // The full recipe must also account for HUD. Compositing an unknown
+        // separate window layer later would not be a complete scene proof.
+        const auto layers=g_window_pictures.shown(at1::window_ui::display());
+        if (!layers[0] && !layers[1]) {
+            motion::request=frame;
+            motion::layout=ps2::gs::authored_scene::layout.load(std::memory_order_acquire);
+        }
+    }
+    if (!motion::request && motion::right.binding()) motion::clear();
     ++g_field;
     // A progressive fallback or diagnostic display also writes scratch, but
     // does not provide an interlaced field for the next picture to blend.
@@ -7409,7 +7613,7 @@ bool present(const DisplaySource &src, std::uint64_t source, int aspect_override
         // not drain that job on the host just to create a blit-only submit.
         // A captured source still owns its bounded deadline and exact token;
         // only the independently scheduled midpoint requires a separate slot.
-        if (!g_scheduled_surface_visible || !g_surface_width || !g_surface_height ||
+        if (motion::request || g_older_picture.available || !g_scheduled_surface_visible || !g_surface_width || !g_surface_height ||
             !host_presentation::source_edge.eligible(frame) || !can_post()) {
             if (tail_trace::includes(frame)) {
                 const auto now=tail_trace::Clock::now();
@@ -7674,6 +7878,10 @@ void suspend_presentation() {
     g_present_capture.discard(g_picture.capture_frame, "presentation suspended");
     g_picture.capture_deadline = {};
     retire_pending_picture();
+    retire_older_picture();
+    motion::clear();
+    hw::scene_motion_capture(false);
+    g_last_native_source=0;
 }
 
 void reset_presentation() {
@@ -7702,6 +7910,8 @@ void set_scheduled_surface_visible(bool visible) {
     static const bool fuse = [] { const char *v=std::getenv("AT1_FUSE_DX12_SOURCE"); return !v || std::strcmp(v,"0")!=0; }();
     g_scheduled_window_visible = visible;
     g_scheduled_surface_visible = fuse && visible && post::mode()==2 && std::strcmp(g_shader_backend,"dx12")==0;
+    hw::scene_motion_capture(motion::enabled());
+    if (!motion::enabled() && (motion::recipe || g_picture.motion_deadline!=PresentationClock::time_point{})) motion::clear();
 }
 
 bool pending_source_precedes(std::uint64_t next_source) {
@@ -7712,16 +7922,31 @@ bool pending_source_precedes(std::uint64_t next_source) {
     return pending == next_source - 1 && g_picture.frame == pending && scheduled_picture_available();
 }
 
+namespace {
+bool older_first() {
+    return g_older_picture.available && g_retained_presented.load(std::memory_order_acquire)!=g_older_picture.revision;
+}
+const RetainedPicture &scheduled_picture() { return older_first() ? g_older_picture : g_picture; }
+void refresh_motion_receipt() {
+    if ((motion::recipe || (g_older_picture.available && !older_first())) && post::try_idle()) {
+        if (g_older_picture.available && !older_first()) retire_older_picture();
+        motion::publish();
+    }
+}
+}
 bool scheduled_picture_available() {
-    return g_scheduled_presentation && g_picture.available && g_surface &&
-           g_surface_width && g_surface_height && !g_device_lost.load(std::memory_order_acquire) &&
-           host_presentation::source_edge.eligible(g_picture.frame);
+    if (!g_scheduled_presentation || !g_picture.available || !g_surface || !g_surface_width || !g_surface_height ||
+        g_device_lost.load(std::memory_order_acquire)) return false;
+    refresh_motion_receipt();
+    const auto &picture=scheduled_picture();
+    return host_presentation::source_edge.eligible(picture.frame) &&
+           (&picture==&g_older_picture || !motion::recipe) && !motion::held(picture,PresentationClock::now());
 }
 
 bool scheduled_picture_needs_present() {
     // Skipping a repeat must not suppress the first present, an acquire retry,
     // or a distinct synthetic picture. No drain, WGPU call or clock read here.
-    return !g_picture.revision || g_retained_presented.load(std::memory_order_acquire) != g_picture.revision ||
+    return older_first() || !g_picture.revision || g_retained_presented.load(std::memory_order_acquire) != g_picture.revision ||
            g_presented_overlay_revision.load(std::memory_order_acquire)!=g_overlay_revision ||
            g_picture.capture_deadline != host_presentation::Clock::time_point{};
 }
@@ -7777,29 +8002,35 @@ bool capture_source_pending() {
 }
 
 namespace {
+void retained_blit_words(const RetainedPicture &picture,std::uint32_t (&words)[8]) {
+    const auto rect=native_video::fit(int(g_surface_width),int(g_surface_height),picture.aspect);
+    std::memcpy(words,picture.blit,sizeof words);
+    words[5]=static_cast<std::uint32_t>(rect.width);
+    words[6]=static_cast<std::uint32_t>(rect.height);
+    words[7]=native_video::presentation_options(ps2::video_options(),g_render_percent!=0) |
+        (picture.pc_scene ? kBlitScene : 0u) | (picture.texture_scene ? kBlitTexture : 0u);
+}
 PictureAdmission present_retained(bool handoff_idle) {
     require_live_device();
     if (!g_surface || !g_picture.available || !g_surface_width || !g_surface_height) return PictureAdmission::no_work;
-    if (g_scheduled_presentation && !host_presentation::source_edge.eligible(g_picture.frame)) return PictureAdmission::deferred;
     if (g_scheduled_presentation && g_present_inflight.load(std::memory_order_acquire)) return PictureAdmission::pending;
     if (!handoff_idle) post::drain();
+    if (g_scheduled_presentation && !scheduled_picture_available()) return PictureAdmission::deferred;
+    const bool older=g_scheduled_presentation && older_first();
+    auto &picture=older ? g_older_picture : g_picture;
     // Admission is before acquire (a capped acquired DX12 image would be stranded).
     if (!host_presentation::begin()) return PictureAdmission::deferred;
     // A timer may arrive between GS packets. Pending guest recording is not
     // part of the already submitted source, even on its first scheduled present.
-    g_live_submissions.admit("retained", g_picture.frame); // before taking a source token or surface image
+    g_live_submissions.admit("retained", picture.frame); // before taking a source token or surface image
     // Fields, deinterlace selection and resolved DAR belong to the source.
     // Destination dimensions and host-only postfilter follow live settings.
-    const auto rect = native_video::fit(int(g_surface_width), int(g_surface_height), g_picture.aspect);
-    if (g_picture.widescreen && !(g_picture.aspect == ::at1::camera::requested_aspect()))
-        g_picture.source_viewport_matches = false;
-    std::memcpy(post::g_blit, g_picture.blit, sizeof post::g_blit);
-    post::g_blit[5] = static_cast<std::uint32_t>(rect.width);
-    post::g_blit[6] = static_cast<std::uint32_t>(rect.height);
-    post::g_blit[7] = native_video::presentation_options(ps2::video_options(), g_render_percent != 0) | (g_picture.pc_scene ? kBlitScene : 0u) | (g_picture.texture_scene ? kBlitTexture : 0u); // live look on enlargement
-    const auto pending = g_pending_present_source.exchange(0);
+    if (picture.widescreen && !(picture.aspect == ::at1::camera::requested_aspect()))
+        picture.source_viewport_matches = false;
+    retained_blit_words(picture,post::g_blit);
+    const auto pending = (older ? g_older_present_source : g_pending_present_source).exchange(0);
     const auto frame = std::uint64_t(native_pointer_source_frame(pending));
-    start_present(pending, true);
+    start_present(pending, true,older ? picture.revision : 0);
     static FakeStatus fake;
     WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
     const auto acquire_from = PresentLog::Clock::now();
@@ -7809,7 +8040,7 @@ PictureAdmission present_retained(bool handoff_idle) {
     else {
         wt::Scope s(wt::kAcquire);
         require_live_device();
-        const LiveStep step{LiveStep::acquire, "retained", g_picture.frame, 0, g_live_submissions.size};
+        const LiveStep step{LiveStep::acquire, "retained", picture.frame, 0, g_live_submissions.size};
         wgpuSurfaceGetCurrentTexture(g_surface, &st);
     }
     require_live_device();
@@ -7832,24 +8063,124 @@ PictureAdmission present_retained(bool handoff_idle) {
     // enqueue is not completion. drain() precedes replacement/reset/next acquire.
     post::g_blit_pending = true;
     post::g_present_texture = st.texture;
-    submit_retained_picture(target, frame);
+    submit_retained_picture(target, frame,older ? g_older_texture.group : nullptr,picture.source_viewport_matches);
     post::g_present_texture = nullptr;
     if (post::g_presented_async) return PictureAdmission::pending;
     WGPUStatus status;
     require_live_device();
     {
-        const LiveStep step{LiveStep::present, "retained", g_picture.frame, 0, g_live_submissions.size};
+        const LiveStep step{LiveStep::present, "retained", picture.frame, 0, g_live_submissions.size};
         wt::Scope s(wt::kPresent);
         status = wgpuSurfacePresent(g_surface);
     }
-    require_presented(status, "retained", g_picture.frame);
-    acknowledge_present(frame, true, g_encoded_window_receipts, g_picture.source_viewport_matches);
+    require_presented(status, "retained", picture.frame);
+    acknowledge_present(frame, true, g_encoded_window_receipts, picture.source_viewport_matches);
     if (g_present_capture.pending()) g_present_capture.complete(g_device, true);
     wgpuTextureViewRelease(target);
     wgpuTextureRelease(st.texture);
     return PictureAdmission::completed;
 }
+
+PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
+    if (!motion::enabled() || !requested.ordinal || requested.ordinal>3 ||
+        requested.hz!=unsigned(host_presentation::source_edge.motion_hz()) || !post::try_idle())
+        return PictureAdmission::no_work;
+    const auto pair=scheduled_motion_pair();
+    if (!pair || pair.before!=requested.before || pair.after!=requested.after ||
+        requested.deadline<=pair.before_deadline || requested.expires>pair.after_deadline ||
+        requested.expires<=requested.deadline || !motion::left.binding()) return PictureAdmission::no_work;
+    auto now=PresentationClock::now();
+    if (now>=requested.expires) return PictureAdmission::no_work;
+    if (!g_live_submissions.try_spare()) return PictureAdmission::deferred;
+    ::at1::wgpu_scene::MotionSlot slot{&motion::output->right(),motion::completed(),pair.before,motion::ns(pair.shown),
+        motion::ns(now),motion::ns(requested.deadline),motion::ns(requested.expires),true,requested.ordinal,1'000'000};
+    if (motion::output->record(slot,hw::scene_motion_renderer(),[&](WGPUCommandBuffer cmd) {
+        return MotionFence{g_live_submissions.epoch,g_live_submissions.submit(cmd,"motion-draw",pair.after)};
+    })) return PictureAdmission::deferred; // no wait on the just-submitted slot
+    if (now<requested.deadline || !host_presentation::boundary.ready(now)) return PictureAdmission::deferred;
+    auto bank=motion::output->claim(slot);
+    if (!bank) return PictureAdmission::deferred;
+    // No source reservation, pointer token, upload or guest render work here.
+    WGPUSurfaceTexture drawable=WGPU_SURFACE_TEXTURE_INIT;
+    wgpuSurfaceGetCurrentTexture(g_surface,&drawable);
+    require_live_device();
+    if (!drawable.texture || (drawable.status!=WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal &&
+                              drawable.status!=WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal)) {
+        if (drawable.texture) wgpuTextureRelease(drawable.texture);
+        return PictureAdmission::rejected;
+    }
+    const auto view=wgpuTextureCreateView(drawable.texture,nullptr);
+    require_live_device();
+    if (!view) { wgpuTextureRelease(drawable.texture); return PictureAdmission::rejected; }
+    now=PresentationClock::now();
+    slot.now_ns=motion::ns(now);
+    slot.spare=motion::held(g_picture,now) && host_presentation::boundary.ready(now) && !scheduled_picture_available();
+    const bool fresh=motion::output->eligible(slot);
+    // A successful acquisition has to complete its swapchain lifecycle.
+    // After expiry close it with the last shown original, not stale motion
+    // and not an early first ACK of the held successor.
+    auto group=fresh ? motion::output->group(requested.ordinal) : motion::left.binding();
+    std::uint32_t words[8];
+    retained_blit_words(motion::left.picture,words);
+    post::write_picture_uniform(words,false);
+    const auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    encode_picture(enc,view,group,true,words);
+    const auto cmd=wgpuCommandEncoderFinish(enc,nullptr);
+    require_live_device();
+    const auto index=g_live_submissions.submit(cmd,"motion-blit",pair.after);
+    if (fresh) motion::output->consumed(requested.ordinal,{g_live_submissions.epoch,index});
+    wgpuCommandBufferRelease(cmd);
+    wgpuCommandEncoderRelease(enc);
+    const auto result=wgpuSurfacePresent(g_surface);
+    require_presented(result,"motion-blit",pair.after);
+    host_presentation::completed(true,0); // host present count only, never a source receipt
+    wgpuTextureViewRelease(view);
+    wgpuTextureRelease(drawable.texture);
+    if (fresh) {
+        if (++motion::shown<=8 || motion::trace(pair.before))
+            std::fprintf(stderr,"[motion-output] hz=%u before=%llu after=%llu slot=%u deadline_ns=%lld shown_ns=%lld\n",
+                requested.hz,(unsigned long long)pair.before,(unsigned long long)pair.after,requested.ordinal,
+                (long long)motion::ns(requested.deadline),(long long)motion::ns(PresentationClock::now()));
+    } else ++motion::expired_acquire;
+    return PictureAdmission::completed;
+}
 } // namespace
+
+ScheduledMotionPair scheduled_motion_pair() {
+    if (!motion::enabled() || !g_surface || !g_surface_width || !g_surface_height ||
+        g_device_lost.load(std::memory_order_acquire) || g_present_inflight.load(std::memory_order_acquire) ||
+        !post::try_idle()) return {};
+    refresh_motion_receipt();
+    if (!motion::output || !motion::output->paired() || older_first() || !motion::held(g_picture,PresentationClock::now())) return {};
+    const auto &a=motion::output->left(), &b=motion::output->right();
+    if (g_last_native_source!=a.token || b.token!=g_picture.frame ||
+        native_pointer_source_frame(g_pending_present_source.load())!=b.token ||
+        host_presentation::source_edge.motion_deadline(a.token)!=motion::left.picture.motion_deadline) return {};
+    return {a.token,b.token,motion::left.picture.motion_deadline,g_picture.motion_deadline,g_last_native_shown};
+}
+
+PresentationClock::time_point scheduled_source_deadline() {
+    refresh_motion_receipt();
+    const auto &picture=scheduled_picture();
+    if (!motion::enabled() || !scheduled_picture_needs_present()) return {};
+    const auto deadline=host_presentation::source_edge.motion_deadline(picture.frame);
+    if (deadline==picture.motion_deadline || (motion::recipe && motion::recipe->picture==picture.frame)) return deadline;
+    return {};
+}
+
+PictureAdmission present_scheduled_picture(bool allow_idle_repeat,bool redraw,const ScheduledMotionSlot *slot) {
+    if (!slot || redraw || scheduled_picture_available())
+        return present_scheduled_picture(allow_idle_repeat,redraw);
+    return present_motion(*slot);
+}
+
+void finish_motion_output() {
+    const auto originals=g_motion_native_shown.load(std::memory_order_relaxed);
+    if (originals || motion::admitted || motion::refused)
+        std::fprintf(stderr,"[motion-output] source=%llu admitted=%llu refused=%llu interior=%llu acquire_fallback=%llu\n",
+            (unsigned long long)originals,(unsigned long long)motion::admitted,(unsigned long long)motion::refused,
+            (unsigned long long)motion::shown,(unsigned long long)motion::expired_acquire);
+}
 
 bool present_overlay_change() {
     // An asynchronous present can finish after the caller returns. Check

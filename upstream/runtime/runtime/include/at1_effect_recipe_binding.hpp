@@ -1,6 +1,9 @@
 #pragma once
 
 #include "../../engine/include/at1/effect_recipe_compiler.hpp"
+#include "at1_authored_effect_ingress.hpp"
+#include "at1_hse_actor_session.hpp"
+#include "at1_hse_source_calls.hpp"
 #include "at1_native_effect_assets.hpp"
 #include "ps2/memory.hpp"
 
@@ -69,6 +72,114 @@ template<std::size_t N> inline bool copy(std::uint64_t address, std::array<std::
     return true;
 }
 
+inline constexpr std::uint32_t hse_registry=0x00c265e0;
+inline std::uint32_t hse_owner(std::uint32_t table,std::uint16_t resource) noexcept {
+    if (!table || (table&15) || resource>=414) return 0;
+    std::uint32_t owner=0;
+    for (unsigned i=0;i<32;++i) {
+        const auto slot=hse_registry+20*i;
+        if (read<std::uint32_t>(slot+4)!=table) continue;
+        if (owner || read<std::uint16_t>(slot)!=resource) return 0;
+        owner=slot;
+    }
+    return owner;
+}
+
+// EE-only ledger for the 20 effect descriptors published by 0x175168. A
+// ticket is for one live link from a pool owner to its HSE component and
+// resident resource, not an address or a count of dispatches/frames.
+class HseMotionActors {
+    using Event=at1_authored_effect_ingress::HseMotionEvent;
+    static constexpr std::uint32_t pool_slot=0x0060bba0, effect_offset=0x6fb90;
+    static constexpr unsigned count=20, effect_size=264, owner_size=4224;
+    struct Binding {
+        std::uint32_t effect{},owner{},actor{},table{},registry{};
+        std::uint16_t resource{};
+        friend bool operator==(const Binding &,const Binding &)=default;
+    };
+    struct NoDrawReceipt { ::at1::hse_owner_epoch::Ticket actor{}; std::uint64_t draw_sequence{}; };
+    ::at1::hse_actor_session::Session<NoDrawReceipt,count> lifetime_;
+    std::array<Binding,count> active_{};
+    std::uint64_t machine_{};
+
+    void clear() noexcept { lifetime_.clear_ownership(); active_={}; }
+    void retire(unsigned i) noexcept { lifetime_.retire(i+1); active_[i]={}; }
+    static std::optional<unsigned> index(std::uint64_t effect) noexcept {
+        const auto pool=read<std::uint32_t>(pool_slot);
+        const auto start=std::uint64_t(pool)+effect_offset;
+        if (!pool || effect<start || effect>=start+count*effect_size ||
+            (effect-start)%effect_size || ram(effect,effect_size).empty()) return {};
+        return static_cast<unsigned>((effect-start)/effect_size);
+    }
+    static Binding binding(std::uint32_t effect,std::uint32_t owner) noexcept {
+        const auto pool=read<std::uint32_t>(pool_slot);
+        if (!pool || owner<pool || (owner-pool)%owner_size || (owner-pool)/owner_size>=100 ||
+            ram(owner,owner_size).empty() || read<std::uint8_t>(owner+26)!=1 ||
+            !(read<std::uint64_t>(owner+4208)&(1ull<<40)) || read<std::uint32_t>(owner+3812)!=effect ||
+            !(read<std::uint64_t>(effect+256)&256)) return {};
+        const auto actor=owner+32;
+        if (read<std::uint32_t>(effect+8)!=actor) return {};
+        const auto table=read<std::uint32_t>(actor+8);
+        const auto resource=read<std::uint16_t>(actor+122);
+        const auto registry=hse_owner(table,resource);
+        if (!registry) return {};
+        return {effect,owner,actor,table,registry,resource};
+    }
+public:
+    bool synchronize(std::uint64_t machine) noexcept {
+        if (machine!=machine_) { clear(); machine_=machine; }
+        return machine!=0;
+    }
+    void observe(const Cpu &c,Event event) noexcept {
+        if (!machine_) return;
+        const auto arg=c.r[4].d[0];
+        switch (event) {
+        case Event::commit: {
+            // 0x17522c, after the active-bit store. The inactive and full
+            // pool branches jump past this point, not to this callback.
+            const auto effect=c.r[14].d[0], owner=c.r[16].d[0];
+            const auto i=index(effect);
+            if (!i) return;
+            retire(*i);
+            if (owner>=kRamSize) return;
+            const auto b=binding(static_cast<std::uint32_t>(effect),static_cast<std::uint32_t>(owner));
+            if (b.registry && lifetime_.complete_reset(lifetime_.begin_reset(*i+1))) active_[*i]=b;
+            return;
+        }
+        case Event::effect_reset:
+            if (const auto i=index(arg)) retire(*i);
+            return;
+        case Event::owner_retire:
+            for (unsigned i=0;i<count;++i) if (arg && active_[i].owner==arg) retire(i);
+            return;
+        case Event::pool_reset: clear(); return;
+        case Event::actor_reset: {
+            if (arg>=kRamSize || !::at1::hse_source_calls::reset_entry({PS2_RAM,kRamSize},
+                {c.r[4].w[0],c.r[29].w[0],c.r[31].d[0]})) return;
+            for (unsigned i=0;i<count;++i) if (active_[i].actor==arg) retire(i);
+            return;
+        }
+        case Event::resource_release:
+            // 0x12a528 only frees the backing spans for non-positive refs.
+            if (arg<hse_registry || arg>=hse_registry+20*32 || read<std::int16_t>(arg+2)>0) return;
+            [[fallthrough]];
+        case Event::resource_reset:
+            for (unsigned i=0;i<count;++i) if (arg && active_[i].registry==arg) retire(i);
+            return;
+        }
+    }
+    recipe::Source::HseMotion current(std::uint32_t effect,std::uint32_t actor,std::uint32_t table,
+                                      std::uint16_t resource) noexcept {
+        if (!machine_) return {};
+        const auto i=index(effect);
+        if (!i || !active_[*i].registry) return {};
+        const auto &b=active_[*i];
+        if (b.effect!=effect || b.actor!=actor || b.table!=table || b.resource!=resource ||
+            binding(effect,b.owner)!=b) { retire(*i); return {}; }
+        return {lifetime_.current(*i+1).epoch,resource};
+    }
+};
+
 struct Resources {
     const assets::Session &session;
     std::uint32_t table;
@@ -83,15 +194,8 @@ struct Resources {
         // separate spans of n*20, n*648, n*4 bytes under the same owner.
         // 0x12ae30 writes counts and per-group pointers into the selected
         // 648-byte row and roots the HSE allocation in owner+12.
-        constexpr std::uint32_t registry=0x00c265e0;
-        std::uint32_t owner=0;
-        for (unsigned i=0;i<32;++i) {
-            const auto slot=registry+20*i;
-            if (read<std::uint32_t>(slot+4)!=table) continue;
-            if (owner || read<std::uint16_t>(slot)!=resource_id) return false;
-            owner=slot;
-        }
-        if (!owner || !table || resource_id>=414 || (table&15)) return false;
+        const auto owner=hse_owner(table,resource_id);
+        if (!owner) return false;
         const auto n=read<std::uint16_t>(owner+16);
         const auto arena=read<std::uint32_t>(owner+8), allocations=read<std::uint32_t>(owner+12);
         if (animation<0 || animation>=n || n>49 || (arena&15) || (allocations&15) ||
@@ -150,7 +254,7 @@ struct Resources {
 // dispatch (0x1db8b8 / 0x130414); other paths have not established their source.
 enum class Author { wave, mode5, plain, layered };
 template<Author Kind> inline auto bind_author(const Cpu &c, SceneClip scene, const assets::Session &session,
-                                             recipe::ProjectionBatch *replay) noexcept {
+                                             recipe::ProjectionBatch *replay,HseMotionActors *motion=nullptr) noexcept {
     using Input = std::conditional_t<Kind==Author::mode5,recipe::Mode5Input,
         std::conditional_t<Kind==Author::plain,recipe::PlainInput,
         std::conditional_t<Kind==Author::layered,recipe::LayeredInput,recipe::WaveInput>>>;
@@ -245,6 +349,7 @@ template<Author Kind> inline auto bind_author(const Cpu &c, SceneClip scene, con
         recipe::Source source{scene.chart,true,clip,matrix,&res,detail::Resources::pose,detail::Resources::image};
         source.inherited_scissor=scene.inherited;
         if (direct_hse) {
+            if (motion) source.hse_motion=motion->current(effect,actor,input->actor.animation_table,resource_id);
             constexpr auto context=0x00d01850u;
             std::array<std::uint8_t,64> stored{};
             if (!detail::copy(context+208,stored) || detail::ram(context+1156,4).empty())
@@ -260,6 +365,14 @@ template<Author Kind> inline auto bind_author(const Cpu &c, SceneClip scene, con
         }
         auto group=recipe::Compiler::compile(*plan,source,replay);
         if (!group) return reject(res.refusal==Refusal::none ? Refusal::recipe : res.refusal);
+        // A recipe may deduplicate the atlas across several surfaces. Bind its immutable
+        // revision once per distinct image, not once per painted part or output slot.
+        for (auto &image : group->images) {
+            const auto lease=session.lookup(assets::ImageId{image.ordinal});
+            const auto *indexed=std::get_if<model::Image::Indexed>(&image.pixels);
+            if (!lease || !indexed || *indexed!=lease->image || !lease->generation) return reject(Refusal::image);
+            image.generation=lease->generation;
+        }
         return Output{BoundInput<Input>{std::move(*group),*input,matrix,effect,le<std::uint16_t>(actor_bytes,120),resource_id},Refusal::none};
     } catch (...) {
         return reject(Refusal::allocation);
@@ -294,11 +407,11 @@ inline Mode5Result bind_mode5(const Cpu &c, SceneClip scene, const assets::Sessi
 }
 
 inline PlainResult bind_plain(const Cpu &c, SceneClip scene, const assets::Session &session,
-                             recipe::ProjectionBatch *replay=nullptr) noexcept {
-    return detail::bind_author<detail::Author::plain>(c,scene,session,replay);
+                             recipe::ProjectionBatch *replay=nullptr,detail::HseMotionActors *motion=nullptr) noexcept {
+    return detail::bind_author<detail::Author::plain>(c,scene,session,replay,motion);
 }
 inline LayeredResult bind_layered(const Cpu &c, SceneClip scene, const assets::Session &session,
-                                 recipe::ProjectionBatch *replay=nullptr) noexcept {
-    return detail::bind_author<detail::Author::layered>(c,scene,session,replay);
+                                 recipe::ProjectionBatch *replay=nullptr,detail::HseMotionActors *motion=nullptr) noexcept {
+    return detail::bind_author<detail::Author::layered>(c,scene,session,replay,motion);
 }
 } // namespace ps2::at1_effect_recipe_binding

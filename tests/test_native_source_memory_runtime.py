@@ -64,7 +64,7 @@ def native_runtime(tmp_path_factory):
     sources = [bound / inputs[0], bounds, shaders, memory,
                *(bound / GPU / f'{name}.cpp' for name in ('hwdraw', 'hwstat', 'at1_hd_textures', 'authored_painter')),
                *(engine / f'{name}.cpp' for name in ('wgpu_scene', 'material_pipeline', 'texture_resource_manager',
-                                                     'wgpu_effect', 'scene_renderer', 'hse_geometry'))]
+                                                     'wgpu_effect', 'scene_renderer', 'hse_geometry', 'scene_motion', 'wgpu_scene_playback', 'motion_presenter'))]
     cxx = os.environ.get('CXX', 'clang++')
     flags = ['-std=c++20', '-DPS2_GPU', '-O0', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections', '-pthread',
              *['-I' + str(p) for p in (runtime / 'src', runtime / 'include', engine / 'include', bound / 'native', sdk / 'include')]]

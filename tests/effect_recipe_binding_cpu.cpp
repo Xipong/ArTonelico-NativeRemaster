@@ -120,7 +120,8 @@ int main(int argc,char **argv) {
     assert(bound.hse_texture_word==255 && bound.hse_resource_id==309);
     assert(group.surfaces.size()==4 && group.passes.size()==9 && group.images.size()==1);
     const auto &owned_image=std::get<model::Image::Indexed>(group.images[0].pixels);
-    assert(group.images[0].ordinal==id.value && owned_image==atlas->image);
+    assert(group.images[0].ordinal==id.value && owned_image==atlas->image &&
+           atlas->generation && group.images[0].generation==atlas->generation);
     assert(group.surfaces[0].clip.width==640 && group.surfaces[0].clip.y16==1824*16);
     for (unsigned i=0;i<3;++i) {
         assert(std::get<model::Clear>(group.passes[3*i]).target==i+1);

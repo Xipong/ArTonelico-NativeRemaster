@@ -53,6 +53,7 @@ def presentation_scopes(source: str) -> str:
     // handover/completion remain below. No test treats submit as presentation.
     const std::uint64_t resident_skipped = 0; // no resident texture work encoded
     const std::uint64_t hse_submission = 0; // no raster owner in this stand-in
+    const std::uint64_t motion_seal = 0; // no ordered native seal in this stand-in
     const std::uint64_t trace_frame = 0;
     WGPUCommandEncoder enc = reinterpret_cast<WGPUCommandEncoder>(11);
     g_encoded_window_receipts={};
@@ -68,13 +69,23 @@ def presentation_scopes(source: str) -> str:
     source = source.replace(submit, standin, 1)
     source = source.replace(scope(source, 'void hse_submitted('),
                             'void hse_submitted(std::uint64_t serial) { if(serial) std::abort(); }', 1)
+    # This CPU fixture has no native geometry or real WGPU resources. Keep the
+    # delayed-original and actual surface ownership code, replacing only
+    # the GPU recipe publisher. The real renderer is covered offscreen.
+    production_motion = scope(source, 'namespace motion {')
+    publisher = scope(production_motion, 'void publish() try {')
+    recovery = scope(production_motion, 'catch (const std::bad_alloc &) {')
+    motion_standin = production_motion.replace('std::unique_ptr<SceneMotionOutput> output;', 'SceneMotionOutput *output{};')
+    motion_standin = motion_standin.replace(publisher + ' ' + recovery, 'void publish() {}')
+    motion_standin = motion_standin.replace('    if (output) output->reset();\n', '')
+    source = source.replace(production_motion, motion_standin, 1)
     for marker, body in [
         ('void drain() {', '{ ++fake::drain_calls; ' + scope(source, 'void drain() {').split('{', 1)[1]),
         ('void flush_all() {', '{}'),
-        ('void encode_picture(WGPUCommandEncoder enc, WGPUTextureView present_view) {', '''{
-            (void)enc; (void)present_view;
+        ('void encode_picture(WGPUCommandEncoder enc, WGPUTextureView present_view,', '''{
+            (void)enc; (void)present_view; (void)retained_group; (void)words;
             g_encoded_window_receipts={};
-            if(fake::window_layer_encoded) {
+            if(!scene_only && fake::window_layer_encoded) {
                 const auto layers=g_window_pictures.shown(at1::window_ui::display());
                 for(unsigned i=0;i<layers.size();++i)if(layers[i])
                     g_encoded_window_receipts[i]={layers[i]->packet.frame,layers[i]->packet.space.display.revision,layers[i]->packet.owner_epoch,layers[i]->packet.layer};

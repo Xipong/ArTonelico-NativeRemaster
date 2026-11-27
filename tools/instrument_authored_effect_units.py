@@ -20,6 +20,7 @@ from instrument_widescreen_units import VISIBILITY_SITES, sprite_visibility_reje
 
 SCOPES = {
     'unit_0001.cpp': (), # terminal ordinary HSE writer DMA (see shadow_flush)
+    'unit_001D.cpp': (), # ordinary pooled HSE actor/descriptor lifecycle
     'unit_001F.cpp': (
         (0x17f244,0x17f24c,'dab810980ad223bdc886d125042cbe44f0d3c0e233819f05341e9820b91abba4'),
         (0x17f1a0,0x17f1a8,'0730db8a7c495e1765d5d21cde94788fa087eb2d83ba13352a6a5baf29985bf4'),
@@ -58,6 +59,30 @@ PLAIN_ABI = {
     'unit_001F.cpp': ((0x17e110,0x17e5f0,'d234c8947863c8a61dc67881adaf7323e6d5de849857892311806237e35b36fa'),),
     'unit_001E.cpp': ((0x1799b0,0x179ea0,'3b7299689779685dbb4f5c4faa74ff783a94a7ccdb19c418844c948878ca7185'),),
 }
+# Complete JP source scopes for the 20-slot 264-byte HSE effect pool.
+# authenticate_elf binds the ELF; these hashes bind generated control flow.
+HSE_MOTION_ABI = {
+    'unit_0009.cpp': (
+        (0x125c00,0x125d38,'bee5db6ad4ec96cff2ac2698ca5ed30ccc61514a9d7a054aa4b13be7749a94b7','actor_reset'),
+        (0x125db4,0x125e80,'6d2bc90b2b5769833661b3973c3219979ce2a7b1dbe060d771a0d833cd18481b','actor_reset'),
+    ),
+    'unit_000A.cpp': (
+        (0x12a508,0x12a528,'5ee93f756622ecd01823df153383bd0ff0f808eb0b23bea05314beacd9cbcb71','resource_reset'),
+        (0x12a528,0x12a5d8,'038ce860ad43c528c08f42041b871969af1665febdca89ccbb195b73075cf320','resource_release'),
+    ),
+    'unit_001D.cpp': (
+        (0x174dc8,0x174e80,'8ed1a85f79104d2816b86554fc5d549ca6b6a5cfdf9b138ef0ac85c32ebdb968','owner_retire'),
+        (0x174fcc,0x174fd4,'c5d993f4ec527da4c70c3937f4f10bc7b37efad9180bea3668699ee3c3d962d2','pool_reset'),
+        (0x175168,0x175250,'1101a24954d7d444243d7efe21d7d65b20683a792379a3b9b4ad77fa2cd24aa2','commit'),
+        (0x175250,0x175274,'5186db4abe79228f51fb6adbf3dffc9100a11baccec96a284d875ed7a2b9447f','owner_retire'),
+        (0x175304,0x17533c,'990c4d58f0a358fa4bafb066de312bad2f84a06dda7882f804b2e1fb717f2384','pool_reset'),
+    ),
+    'unit_001F.cpp': (
+        (0x17c694,0x17c73c,'d3d775647d9c23f10fcdb0ac94a17c15a5dacacb665f61695ab402c38dbee265','effect_reset'),
+        (0x17c73c,0x17c788,'336541741dfdab897edc34b53cb80a757f8c828673582faf8b0dcc50333aca47','effect_reset'),
+        (0x17c788,0x17c7b8,'742c54a775bd2791ff1d3e3913a77e5721520a430b77174528066260e84c0ba5','effect_reset'),
+    ),
+}
 SOURCE_HELPERS = {
     'unit_0090.cpp': ((0x341f68,0x341f90,'e9ce926a9773f0e8b1129de8af006178aacf51d2309ab6f4b04881bea620a395'),),
     'unit_00B2.cpp': ((0x3cae98,0x3cb018,'dcbacf097e97fb52f2211cbcd77d1ffaf64bb8d24fb1cff0ca69c394f7710914'),),
@@ -71,10 +96,23 @@ PARTICLE_ABI = (
     (0x1622bc,0x162878,'37f4c9f9d6aed9be71fbb271a0693ab5728c7706a3364f5682e15b49e92f0f22'),
     (0x1635e4,0x16369c,'792cbb0c937205ce6f9401b3dedfe9e74e6b9e42f3ac94bf1dc348aa74cdb011'),
 )
+PARTICLE_LIFECYCLE_ABI = (
+    (0x161da8,0x161e5c,'8b2b13b9d3bf7c14b0ef4dfe1890b73c9b016ac41604a36f650cad31e65471b5'),
+    (0x161e5c,0x161ec8,'ee98dddf99a1257394e8748370faa642e722b99d21ec20d85af4719a3d6d0600'),
+    (0x161ec8,0x161f7c,'4156d1044a329f69410dd4c816208ff6e07ef697ad223647e3e8065f4e498a4c'),
+    (0x162954,0x1631c4,'363484b546dcd702cb33d78dae825d7c61aa25decad7843fcb5edcd68bc9840d'),
+    (0x1631c4,0x1635bc,'c67df7b12b3458bd7a5829f1b41d53189d9f66749fb589578e8cf1c3d60b4101'),
+)
+PARTICLE_SORTER_ABI = (
+    (0x12ed1c,0x12f940,'793630a77241fc859081bca30931eb41a0c1b89bdf0caf684d38d58f8099b291'),
+    (0x12f940,0x12f95c,'12a87214ecf5eafad4855b01186f7a086031319c9c86cc4d22346e53c1b3230b'),
+)
 PARTICLE_ELF_WORDS = {
     0x12f948:0x0c0588af, 0x163650:0x0c0588af,
     0x1625fc:0x0c043655, 0x162674:0x0c041a53,
     0x1626bc:0xddcf0020, 0x1626c0:0xfdaf0010, 0x1626e8:0x46000146,
+    0x161e5c:0x3c0f0001, 0x161ec8:0x27bdffe0, 0x162b60:0xadee0000, 0x162b64:0xa680000a,
+    0x1632a8:0xadcf0000, 0x163400:0xa60f000a, 0x163564:0xadd00000,
 }
 # The Windows translator emits these HSE lifecycle hooks before this
 # transform. Preserve the predecessor; do not strip arbitrary instrumentation.
@@ -90,7 +128,7 @@ FORMAT = 'at1-authored-effect-source-v1'
 PRODUCTION = 'effect-families'
 QUALIFICATION = 'qualification'
 # Shadow and battle particles have independent (unqualified) consumers.
-EFFECT_UNITS = {'unit_001F.cpp', 'unit_0016.cpp', 'unit_0009.cpp', 'unit_000A.cpp', 'unit_008F.cpp'}
+EFFECT_UNITS = {'unit_001F.cpp', 'unit_001D.cpp', 'unit_0016.cpp', 'unit_0009.cpp', 'unit_000A.cpp', 'unit_008F.cpp'}
 MODE5_READ_ONLY = 'unit_001E.cpp'
 
 
@@ -116,6 +154,26 @@ def known_optional(text, old, new=''):
     if text.count(old)>1:
         raise ValueError('HSE Shadow AOT body drift: duplicate predecessor edit')
     return text.replace(old,new,1)
+
+
+def hse_motion_unit(name,text):
+    for lo,hi,pin,event in HSE_MOTION_ABI.get(name,()):
+        block=body(text,lo,hi)
+        verified={pin}
+        if lo==0x125c00:
+            # Exact predecessor with the dormant receipt observer.
+            verified.add('98497ac744422b842cc9cc987f16b70b64b25a807ecc41dd0937ab837767c975')
+        if digest(block.encode('ascii')) not in verified:
+            raise ValueError(f'authored HSE motion AOT body drift at {lo:#x}')
+        if event=='commit':
+            # 0x17523c is also the target of failure jumps. Publish only
+            # immediately after the successful active-bit write.
+            anchor='    st64((c.r[14].w[0] + 256u), c.r[15].d[0]);\n'
+        else:
+            anchor=f'\nL_{lo:08X}:\n'
+        call=f'    ps2::at1_authored_effect_ingress::hse_motion(c, ps2::at1_authored_effect_ingress::HseMotionEvent::{event});\n'
+        text=exact(text,block,exact(block,anchor,anchor+call))
+    return text
 
 
 def original_hse(block):
@@ -194,10 +252,12 @@ def graph_unit(name, text, profile=PRODUCTION):
             raise ValueError(f'authored plain-effect AOT body drift at {lo:#x}')
     if name==MODE5_READ_ONLY:
         return text
+    if name=='unit_001D.cpp':
+        return INGRESS+hse_motion_unit(name,text)
     if name=='unit_0001.cpp':
         return shadow_flush(text)
     if name=='unit_0018.cpp':
-        for lo,hi,pin in PARTICLE_ABI:
+        for lo,hi,pin in (*PARTICLE_ABI,*PARTICLE_LIFECYCLE_ABI):
             if digest(body(text,lo,hi).encode('ascii'))!=pin:
                 raise ValueError(f'authored particle AOT body drift at {lo:#x}')
     if name=='unit_0009.cpp':
@@ -280,13 +340,24 @@ def graph_unit(name, text, profile=PRODUCTION):
         text=exact(text,'\nL_0017F1A8:\n    c.budget -= 2;\n',
                    '\nL_0017F1A8:\n    ps2::at1_effect_graph_cut::finish(c, ps2::at1_effect_graph_cut::Author::mode5);\n    c.budget -= 2;\n')
     if name=='unit_0018.cpp':
+        for pc in (0x161e5c,0x161ec8):
+            anchor=f'\nL_{pc:08X}:\n'
+            text=exact(text,anchor,anchor+'    ps2::at1_battle_particle_ingress::clear_pool(c);\n')
+        for start,end,store,hook in (
+            (0x162b24,0x162b88,'st32((c.r[15].w[0]), c.r[14].w[0]);','spawn'),
+            (0x1633fc,0x163428,'st16((c.r[16].w[0] + 10u), static_cast<std::uint16_t>(c.r[15].w[0]));','advance'),
+            (0x163540,0x163568,'st32((c.r[14].w[0]), c.r[16].w[0]);','link_sorted'),
+        ):
+            block=body(text,start,end)
+            anchor='    '+store+'\n'
+            text=text.replace(block,exact(block,anchor,'    ps2::at1_battle_particle_ingress::'+hook+'(c);\n'+anchor),1)
         return PARTICLE_INGRESS+text
     if name=='unit_0009.cpp' and profile==QUALIFICATION:
         for pc, call in ((0x126328,'entry'),(0x126ea0,'appended'),(0x126ee4,'completion')):
             anchor=f'\nL_{pc:08X}:\n'
             text=exact(text,anchor,anchor+f'    ps2::at1_hse_pose_cut::{call}(c);\n')
         text='#include "at1_hse_pose_cut.hpp"\n'+text
-    return OWNER+(INGRESS if name=='unit_001F.cpp' else '')+text
+    return OWNER+(INGRESS if name in HSE_MOTION_ABI else '')+hse_motion_unit(name,text)
 
 
 def plan(source, elf, *, profile=PRODUCTION):
@@ -296,6 +367,13 @@ def plan(source, elf, *, profile=PRODUCTION):
         for pc, word in PARTICLE_ELF_WORDS.items():
             if unpack('<I',image.read(pc,4))[0] != word:
                 raise ValueError(f'authored particle ELF word drift at {pc:#x}')
+        sorter=source/'unit_000B.cpp'
+        if sorter.is_symlink() or not sorter.is_file():
+            raise ValueError('authored particle sorter AOT unit missing or symlinked')
+        text=sorter.read_bytes().decode('ascii')
+        for lo,hi,pin in PARTICLE_SORTER_ABI:
+            if digest(body(text,lo,hi).encode('ascii'))!=pin:
+                raise ValueError(f'authored particle sorter AOT body drift at {lo:#x}')
     # Authenticate the source authors and arithmetic helpers without
     # advertising unchanged files as transitions. The predecessor inventory
     # retains their complete content identities.

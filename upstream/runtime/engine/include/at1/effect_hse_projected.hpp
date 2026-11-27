@@ -126,6 +126,10 @@ inline bool append_projected_hse(model::Group &group,const Actor &actor,Source &
         paint.tint[3]=(unsigned(actor.material.rgba[3])*(128-((part.flags&1023)>>3))/128)/128.f;
         if (!paint.valid()) return false;
         model::ImageQuad draw{0,part.image,{},paint,scissor};
+        // This is the original record offset, never the visible draw's
+        // index (the preceding parts may have been clipped or filtered).
+        draw.motion_part=source.hse_motion.part_id(actor.animation,part.offset);
+        if (draw.motion_part) draw.motion_lifetime=source.hse_motion.lifetime;
         for (unsigned i=0;i<4;++i) {
             const auto &p=projected->corners[i];
             draw.vertices[i]={p.x16,p.y16,p.z,local->uv[i][0],local->uv[i][1]};

@@ -40,7 +40,7 @@ def main():
     sources += [G / (name+'.cpp') for name in ('hwdraw', 'hwstat', 'tiles', 'at1_hd_textures', 'authored_painter')]
     sources += [ENGINE / (name+'.cpp') for name in (
         'wgpu_scene', 'material_pipeline', 'texture_resource_manager',
-        'wgpu_effect', 'scene_renderer', 'effect_wave', 'hse_geometry')]
+        'wgpu_effect', 'scene_renderer', 'effect_wave', 'hse_geometry', 'scene_motion', 'wgpu_scene_playback', 'motion_presenter')]
     flags = [compiler, '-DPS2_GPU', '-std=c++20', '-O0', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections',
              *['-I'+str(p) for p in (R/'src', R/'include', ENGINE/'include', ROOT/'native',
                                     ROOT/'tests/vendor/wgpu-native/include')]]

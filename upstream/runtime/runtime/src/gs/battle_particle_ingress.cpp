@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <unordered_map>
 
 namespace ps2::at1_battle_particle_ingress {
 namespace {
@@ -56,6 +57,46 @@ bool ee_author() noexcept {
     return kernel::current_thread()>=0 && !kernel::in_handler() && gs::queue::active() &&
            gs::queue::role()==gs::queue::Role::Emulation;
 }
+struct Lifetime {
+    std::uint64_t birth;
+    std::uint32_t pool, countdown;
+    std::int32_t remaining;
+    std::uint16_t age{};
+    Stamp linked{};
+};
+struct Lifetimes {
+    std::uint64_t machine{};
+    std::unordered_map<std::uint32_t,Lifetime> records;
+};
+thread_local Lifetimes lifetimes;
+std::atomic<std::uint64_t> next_birth{1};
+std::uint64_t new_birth() noexcept {
+    auto next=next_birth.load(std::memory_order_relaxed);
+    do {
+        if (next>UINT32_MAX) return 0; // high 32 bits of the part are its author namespace
+    } while (!next_birth.compare_exchange_weak(next,next+1,std::memory_order_relaxed));
+    return next;
+}
+bool current_lifetimes() noexcept {
+    // The existing EE scratch ownership epoch is revoked before machine RAM
+    // is restored/reset. No guest clock or serialized state can resurrect a
+    // prior birth, even if all pool/record bytes and addresses are identical.
+    const auto machine=scratch_revision::snapshot64(0).epoch;
+    if (machine!=lifetimes.machine) {
+        lifetimes.records.clear();
+        lifetimes.machine=machine;
+    }
+    return machine!=0;
+}
+std::uint64_t birth_for(std::uint32_t record, Stamp stamp) noexcept {
+    if (!current_lifetimes()) return 0;
+    const auto it=lifetimes.records.find(record);
+    if (it==lifetimes.records.end()) return 0;
+    const auto &life=it->second;
+    if (!stamp || life.linked!=stamp || ld16(record+10)!=life.age ||
+        ld32(life.countdown)!=std::bit_cast<std::uint32_t>(life.remaining)) return 0;
+    return life.birth;
+}
 enum class Route { synchronous, ordered, mixed, original };
 Route route() noexcept {
     static const auto value=[] {
@@ -67,6 +108,63 @@ Route route() noexcept {
     }();
     return value;
 }
+}
+
+void spawn(const Cpu &cpu) noexcept {
+    if (route()==Route::original || !current_lifetimes()) return;
+    const auto slot=binding::spawning_slot(cpu);
+    if (!slot) { lifetimes.records.clear(); return; }
+    // Every spawn first revokes the old occupant, even if the guest duration
+    // and recipe are identical or the new particle takes the unsorted route.
+    lifetimes.records.erase(slot->record);
+    const auto remaining=std::bit_cast<std::int32_t>(cpu.r[14].w[0]);
+    if (!ee_author() || !remaining || !ld32(cpu.r[29].w[0]+20) || lifetimes.records.size()>=8192) return;
+    if (const auto id=new_birth()) {
+        try { lifetimes.records.emplace(slot->record,Lifetime{id,slot->pool,slot->countdown,remaining}); }
+        catch (const std::bad_alloc &) {} // draw normally, without motion
+    }
+}
+
+void advance(const Cpu &cpu) noexcept {
+    if (lifetimes.records.empty() || !current_lifetimes()) return;
+    const auto slot=binding::updating_slot(cpu);
+    if (!slot) { lifetimes.records.clear(); return; }
+    const auto it=lifetimes.records.find(slot->record);
+    if (it==lifetimes.records.end()) return;
+    auto &life=it->second;
+    const auto remaining=std::bit_cast<std::int32_t>(ld32(slot->countdown));
+    const auto age=cpu.r[15].w[0];
+    if (!ee_author() || life.pool!=slot->pool || life.countdown!=slot->countdown || !remaining ||
+        remaining!=(life.remaining>0 ? life.remaining-1 : life.remaining) ||
+        ld16(slot->record+10)!=life.age || age!=unsigned(life.age)+1 || age>UINT16_MAX) {
+        lifetimes.records.erase(it);
+        return;
+    }
+    life.remaining=remaining;
+    life.age=static_cast<std::uint16_t>(age);
+    life.linked={}; // the source may cull this update before the sorted list
+}
+
+void link_sorted(const Cpu &cpu) noexcept {
+    if (lifetimes.records.empty() || !ee_author() || !current_lifetimes()) return;
+    const auto slot=binding::updating_slot(cpu);
+    if (!slot) return;
+    const auto it=lifetimes.records.find(slot->record);
+    if (it==lifetimes.records.end()) return;
+    const auto buckets=ld32(slot->pool+48);
+    const auto head=cpu.r[14].d[0];
+    auto &life=it->second;
+    if (!binding::ram_span(buckets,4096*8,16) || head<buckets || head>=buckets+4096*8 || ((head-buckets)&7) ||
+        life.pool!=slot->pool || life.countdown!=slot->countdown || !life.age || ld8(slot->pool+52) ||
+        ld32(slot->record+4)!=11 || ld16(slot->record+10)!=life.age ||
+        ld32(slot->countdown)!=std::bit_cast<std::uint32_t>(life.remaining)) return;
+    life.linked=scene::source_stamp(frame_count());
+}
+
+void clear_pool(const Cpu &cpu) noexcept {
+    if (lifetimes.records.empty() || !current_lifetimes()) return;
+    const auto pool=cpu.r[4].d[0]+binding::pool_offset;
+    std::erase_if(lifetimes.records,[pool](const auto &item) {return item.second.pool==pool;});
 }
 
 void record_rotated(const Cpu &cpu) noexcept {
@@ -102,7 +200,8 @@ void record_rotated(const Cpu &cpu) noexcept {
         const auto record=cpu.r[17].w[0];
         link={ld32(cpu.r[29].w[0]+80),record,ld32(record)};
     }
-    bank.entries[slot]={stamp,lease->material,{call->input.particle,call->cosine},ld64(packet+16),
+    const auto birth=mixed ? 0 : birth_for(cpu.r[17].w[0],stamp);
+    bank.entries[slot]={stamp,lease->material,{call->input.particle,call->cosine,birth},ld64(packet+16),
         scratch_revision::snapshot64(offset),scratch_revision::snapshot64(offset+8),scratch_revision::snapshot64(offset+16),link};
     bank.begin=std::min(bank.begin,slot);
     bank.end=std::max(bank.end,slot+1);

@@ -76,6 +76,36 @@ def test_plain_cut_ownership(tmp_path):
     subprocess.run([binary], check=True, timeout=20)
 
 
+def test_pooled_hse_motion_retail(tmp_path):
+    elf, units = os.getenv('AT1_ELF'), os.getenv('AT1_SYSTEM_MENU_GENERATED')
+    if not elf or not units:
+        if os.getenv('GITHUB_ACTIONS') or os.getenv('AT1_REQUIRE_AOT'):
+            pytest.fail('HSE motion lifecycle requires pinned retail ELF/AOT')
+        return pytest.skip('requires pinned retail ELF/AOT')
+    sys.path.insert(0, str(ROOT/'tools'))
+    from instrument_authored_effect_units import PRODUCTION, body, plan
+    _, transformed = plan(Path(units), Path(elf), profile=PRODUCTION)
+    cases = (
+        ('spawn', '001D', 0x175168, 0x175250, 'unsigned depth'),
+        ('retire', '001D', 0x175250, 0x175274, ''),
+        ('actor_reset', '0009', 0x125c00, 0x125d38, ''),
+        ('resource_reset', '000A', 0x12a508, 0x12a528, ''),
+    )
+    (tmp_path/'effect_hse_motion_aot.inc').write_text(''.join(
+        f'static void {name}(Cpu &c{", " + extra if extra else ""}) {{\n' +
+        body(transformed[f'unit_{unit}.cpp'][1].decode('ascii'), first, last) + '\n}\n'
+        for name, unit, first, last, extra in cases), encoding='ascii')
+    binary = tmp_path/'pooled-hse-motion'
+    subprocess.run([
+        os.environ.get('AT1_EFFECT_TRACE_CXX', os.environ.get('CXX', 'clang++')), '-std=c++20', '-O1', '-UNDEBUG',
+        '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-ffp-contract=off', '-fsanitize=address,undefined',
+        '-fno-sanitize-recover=all', '-I', RUNTIME, '-I', ENGINE/'include', '-I', tmp_path,
+        ROOT/'tests/effect_hse_motion_cpu.cpp', ENGINE/'effect_projection.cpp', ENGINE/'effect_wave.cpp',
+        ENGINE/'hse_geometry.cpp', ENGINE.parent/'runtime/src/at1_native_effect_assets.cpp', '-o', binary,
+    ], check=True, timeout=90)
+    subprocess.run([binary], check=True, timeout=20)
+
+
 def test_plain_continuation_retail(tmp_path):
     from effect_plain_continuation_slices import add_plain_state_slices, replay_plain_gs
     elf = prepare_mode17_retail(tmp_path, add_plain_state_slices, plain=True, plain_continuation=True)
