@@ -134,6 +134,21 @@ int main() {
     assert(flow::choose_role_width(320,[](unsigned){return 4;})==320);
     assert(flow::choose_role_width(320,[](unsigned d){return d<=272?3u:d<=304?2u:1u;})==272);
     assert(flow::choose_role_width(320,[](unsigned d){return d<=240?4u:3u;})==240);
+    // One exceptional long description previously reduced every selection
+    // to the 75% font. Prefer the largest shared style that covers at least
+    // 95% of feasible rows; only a genuinely overflowing row compacts.
+    const auto coverage=[](unsigned d) {return d<=240?35u:d<=272?34u:d<=288?28u:d<=304?25u:18u;};
+    assert(flow::choose_role_width(320,coverage)==240);
+    const auto common=flow::choose_common_role_width(320,coverage);
+    assert(common==272);
+    std::vector<unsigned> attempted;
+    assert(flow::try_role_cells(320,common,[&](unsigned cell){attempted.push_back(cell);return cell<=common;}));
+    assert((attempted==std::vector<unsigned>{272}));
+    attempted.clear();
+    assert(flow::try_role_cells(320,common,[&](unsigned cell){attempted.push_back(cell);return cell<=240;}));
+    assert((attempted==std::vector<unsigned>{272,256,240}));
+    assert(flow::choose_common_role_width(320,[](unsigned d){return d==320?4u:5u;})==304);
+    assert(!flow::try_role_cells(320,common,[](unsigned){return false;}));
     const Bytes body{'A','a','B','b',' ',' ', 'C','c','D','d',' ',' ', 'E','e','F','f',0};
     std::vector<flow::Token> body_tokens;
     for(unsigned i=0;i+1<body.size();i+=2) {

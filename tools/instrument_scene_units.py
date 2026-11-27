@@ -143,7 +143,7 @@ QMAP_SHADING_ELF = (
     (0x1c26e8, 0x1c26f0, '6d64edf91449c1b17746c1ef18afa2eb25c70bdf1322ab3df5a2630993b7e2f1'),
 )
 
-def instrument_qmap_atlas(source, image=None):
+def instrument_qmap_atlas(source, image=None, *, private_side_probe=False):
     if 'at1_qmap_atlas' in source:
         raise ValueError('already Qmap atlas instrumented')
     for lo, hi, entry, aot, elf in QMAP_SPANS:
@@ -160,20 +160,20 @@ def instrument_qmap_atlas(source, image=None):
         if writer.count(gate) != 1 or source.count(gate) != 1:
             raise ValueError('Qmap atlas side gate drift')
         # The original branch's delay-slot restore still executes on every
-        # rejection. Only a proven side quad with no usable native material
-        # continues through the unchanged ordinary writer.
+        # rejection. A proven visible side quad continues through the
+        # unchanged ordinary writer, regardless of private metadata readiness.
         routed = gate.replace(f'c.r[{reg}].d[0] == 0ull)',
             f'c.r[{reg}].d[0] == 0ull && !ps2::at1_qmap_atlas::route_side(c, ps2::g_options.widescreen))')
         source = source.replace(gate, routed, 1)
-    # The real texture/CLUT loaders skip the stock bank flush if QWC is
-    # zero. Commit older native-only draws before those uploads can reuse
-    # their texture or palette allocation. Both call sites are part of
-    # the authenticated writer above.
-    hook = '    ps2::at1_qmap_atlas::before_material_upload(c);\n'
-    for seam in ('L_0015C928:\n', 'L_0015C974:\n'):
-        if writer.count(seam)!=1 or source.count(seam)!=1:
-            raise ValueError('Qmap material upload seam drift')
-        source = source.replace(seam, seam+hook, 1)
+    # The production writer no longer omits packets in favor of side
+    # records; there is nothing to publish before texture/CLUT uploads.
+    # Keep the historical seam in the explicitly constructed QA writer only.
+    if private_side_probe:
+        hook = '    ps2::at1_qmap_atlas::before_material_upload(c);\n'
+        for seam in ('L_0015C928:\n', 'L_0015C974:\n'):
+            if writer.count(seam)!=1 or source.count(seam)!=1:
+                raise ValueError('Qmap material upload seam drift')
+            source = source.replace(seam, seam+hook, 1)
     return '#include "at1_qmap_atlas.hpp"\n#include "ps2/system.hpp"\n' + source.replace(
         '    c.budget -= 68;\nL_0015CAB8:\n',
         '    ps2::at1_qmap_atlas::written_quad(c);\n    c.budget -= 68;\nL_0015CAB8:\n', 1)

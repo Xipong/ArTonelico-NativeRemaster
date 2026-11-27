@@ -483,13 +483,20 @@ inline bool seal(std::uint32_t address,std::span<const std::uint8_t> bytes,bool 
     const auto size=pending.transfer_bytes;
     discard(); // single use, even if a competing consumer or boundary refuses
     if(!normal || !current(pending.epoch) || address!=dma_base+(pending.bank-scratch_base) || bytes.size()!=size) return false;
-    for(unsigned i=0;i<count;++i) {
-        const auto &q=pending.quads[i];
-        if(q.offset>size || (q.offset && !scratch_revision::matches64(pending.prefix[i]))) return false;
-    }
-    try { out.sides.assign(pending.quads.begin(),pending.quads.begin()+count); }
-    catch(const std::bad_alloc &) { return false; }
-    out.epoch=pending.epoch; out.count=0; out.side_count=count; out.qwc=size/16;
+    out.sides.clear();
+    try {
+        for(unsigned i=0;i<count;++i) {
+            const auto &q=pending.quads[i];
+            // Each side record witnesses its own original frontier. A
+            // rewritten tail revokes these quads, not every earlier/later
+            // independent native draw in the same authenticated DMA.
+            if(q.offset>size || (q.offset && !scratch_revision::matches64(pending.prefix[i]))) continue;
+            if(out.sides.empty())out.sides.reserve(count);
+            out.sides.push_back(q);
+        }
+    } catch(const std::bad_alloc &) { out.sides.clear();return false; }
+    if(out.sides.empty())return false;
+    out.epoch=pending.epoch; out.count=0; out.side_count=unsigned(out.sides.size()); out.qwc=size/16;
     std::memcpy(out.stream.data(),bytes.data(),size);
     return valid(out);
 }

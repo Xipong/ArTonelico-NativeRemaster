@@ -124,6 +124,7 @@ struct SceneBatch {
     bool wide_only = false; // GS clipped the entire draw; its PC-only work never writes canonical VRAM
     std::span<const ScenePartySprite> party{};
     bool party_ordinals_valid = true;
+    bool audit_wide = false; // actual ingress frame is in the existing scene-audit window
 };
 inline constexpr std::uint32_t kSceneStaticTexture = 0x800u; // whole stock texture has no rendered subpixels
 inline constexpr std::uint32_t kSceneStaticSprite = 0x1000u; // authored unit sprite samples are certified host uploads
@@ -145,7 +146,11 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
                   bool widescreen = false);
 // Raw projected geometry may be visible in the native view even when the
 // canonical GS scissor rejects it. No GS command or guest state is modified.
-bool scene_unclipped_visible(const std::uint32_t *setup, const std::uint32_t *primitive, int portrait_dx = 0);
+bool scene_unclipped_visible(const std::uint32_t *setup, const std::uint32_t *primitive, int portrait_dx = 0,
+                             const char **refusal = nullptr);
+enum class WideRefusal { visibility, owner, scene };
+void scene_audit_wide_refusal(WideRefusal stage, const char *reason, std::uint64_t ingress_frame,
+                              std::uint32_t command, const std::array<std::uint32_t,5> &requested);
 
 FringePosition scene_fringe_position(const FringeMaterial &material, const std::uint32_t *prefix_setup = nullptr);
 

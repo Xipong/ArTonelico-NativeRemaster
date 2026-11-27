@@ -38,6 +38,18 @@ inline constexpr int source_origin_y16 = 1824 * 16;
 // At 16:9, 10% of drawable width is 8/45 of drawable height.
 inline constexpr int vertical_apron_numerator = logical_height * 8;
 inline constexpr int vertical_apron_denominator = 45;
+// Private clip replay is pure on its bounded stage/CPU copy. Keep its
+// work limit separate from the real scheduler budget. On adoption the full
+// original charge (including any debt) is restored to the live Cpu.
+inline constexpr std::int32_t clip_replay_cycle_limit = 16384;
+inline constexpr bool charged_clip_budget(std::int32_t actual, std::int32_t remaining,
+                                           std::int32_t &charged) noexcept {
+    if (remaining < 0 || remaining >= clip_replay_cycle_limit) return false;
+    const auto debt = std::int64_t(actual) - (clip_replay_cycle_limit - remaining);
+    if (debt < INT32_MIN) return false;
+    charged = static_cast<std::int32_t>(debt);
+    return true;
+}
 inline constexpr std::int64_t x64(std::int32_t projected_x16) noexcept {
     return 3 * (std::int64_t{projected_x16} - source_origin_x16) + 80 * subpixels;
 }

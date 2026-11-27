@@ -127,7 +127,12 @@ bool authored_scene_init(WGPUDevice device,WGPUQueue queue) {
 }
 void authored_scene_device_reset() { ++fake::authored_resets; }
 void scene_extent(std::uint32_t w, std::uint32_t h, std::uint32_t, std::uint32_t, bool) { fake::scene_target = {w, h}; }
-bool scene_unclipped_visible(const std::uint32_t *, const std::uint32_t *, int) { return false; }
+bool scene_unclipped_visible(const std::uint32_t *, const std::uint32_t *, int, const char **reason) {
+    if (reason) *reason = "fixture";
+    return false;
+}
+void scene_audit_wide_refusal(WideRefusal, const char *, std::uint64_t, std::uint32_t,
+                              const std::array<std::uint32_t,5> &) { fake::check(false,"unexpected wide audit in shader startup"); }
 void scene_reset() {}
 }
 namespace at1::hd {

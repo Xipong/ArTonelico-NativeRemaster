@@ -3,6 +3,7 @@
 // The source adapter owns decoding and supplies exact, contiguous token spans;
 // this planner owns CR insertion and the bounded native line/glyph arrays.
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -385,6 +386,39 @@ std::uint32_t choose_role_width(std::uint32_t authored,Score score) {
         if(count>coverage){best=candidate;coverage=count;}
     }
     return best;
+}
+
+// Common profile should be good typography for almost the whole family,
+// not the worst outlier's cell on every selection. Keep at least 95% of
+// all feasible complete runs at the largest shared style; only individually
+// overflowing runs may try the remaining compact styles before an excerpt.
+template<class Score>
+std::uint32_t choose_common_role_width(std::uint32_t authored,Score score) {
+    if(!authored || authored>65535)return 0;
+    const std::array<unsigned,6> percentages{100,95,90,85,80,75};
+    std::array<unsigned,6> cells{},coverage{};
+    unsigned feasible=0;
+    for(std::size_t i=0;i<cells.size();++i) {
+        cells[i]=(authored*percentages[i]+99u)/100u;
+        coverage[i]=score(cells[i]);feasible=std::max(feasible,coverage[i]);
+    }
+    const auto common=feasible-feasible/20; // never lose any rows for a small family
+    for(std::size_t i=0;i<cells.size();++i)if(coverage[i]>=common)return cells[i];
+    return authored;
+}
+
+template<class Attempt>
+bool try_role_cells(std::uint32_t authored,std::uint32_t common,Attempt attempt) {
+    if(!authored || !common || common>authored || authored>65535)return false;
+    if(attempt(common))return true;
+    auto previous=common;
+    for(unsigned percent:{95u,90u,85u,80u,75u}) {
+        const auto cell=(authored*percent+99u)/100u;
+        if(cell>=previous)continue;
+        previous=cell;
+        if(attempt(cell))return true;
+    }
+    return false;
 }
 
 // Explicitly opt-in for full-reveal static descriptions only. The source

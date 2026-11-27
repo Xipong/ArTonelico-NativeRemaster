@@ -6375,7 +6375,8 @@ private:
 };
 
 static void draw_atlas_cell_u(const State &, const Vertex *, int, atlas_dma::Cell);
-static void draw_qmap_apron(const State &, std::span<const atlas_dma::SideQuad>);
+// Kept only for the independently invoked offscreen legacy-side comparison.
+[[maybe_unused]] static void draw_qmap_apron(const State &, std::span<const atlas_dma::SideQuad>);
 
 static bool prepare_rgb24_band_pipelines(bool startup) {
     auto &painter=g_ordered_rgb24.painter;
@@ -6404,6 +6405,7 @@ static bool prepare_rgb24_band_pipelines(bool startup) {
 bool init(Mode m, const SurfaceTarget *target) {
     atlas_dma::consumer = nullptr;
     atlas_dma::side_consumer = nullptr;
+    authored_scene::wide_geometry_owner.store(false,std::memory_order_release);
     if (m == Mode::off) return false;
     g_dense_classic = {};
     g_dense_classic_pool.reset(); // new renderer/device lifetime, not a DAR change
@@ -6808,7 +6810,9 @@ bool init(Mode m, const SurfaceTarget *target) {
     g_current_mode = m;
     if (m == Mode::primary) {
         atlas_dma::consumer = draw_atlas_cell_u;
-        if (g_pc_scene) atlas_dma::side_consumer = draw_qmap_apron;
+        // Production geometry uses the ordinary source writer and scene_batch.
+        // Never install the former private side painter as a second owner.
+        authored_scene::wide_geometry_owner.store(g_pc_scene,std::memory_order_release);
     }
     startup.completed = true;
     return true;
@@ -7118,10 +7122,6 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
     } catch(const std::bad_alloc &) {return refuse("window-payload-allocation");}
 }
 
-void note_retired_hud_bank(const at1::hud_packets::Vertex &v,std::uint64_t frame) {
-    g_window_pictures.observe_authored_hud_bank(v.frame,v.epoch,v.display,at1::window_ui::ColorBank::from_frame(frame));
-}
-
 #include "at1_hud_gpu.inc"
 
 namespace native_rt_nearest = ::ps2::gs::compat::rt_nearest;
@@ -7160,7 +7160,15 @@ struct Window {
 void draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache &cache,
                            std::uint32_t (&record)[kPrimWords],const hse::RasterKey *hse_key,
                            const std::uint32_t *s) {
-    if (!g_pc_scene || !hw::scene_unclipped_visible(cache.setup,record)) return;
+    if (!g_pc_scene) return;
+    const char *refusal = nullptr;
+    if (!hw::scene_unclipped_visible(cache.setup,record,0,&refusal)) {
+        const auto frame = frame_count();
+        if (scene_audit_includes(frame))
+            hw::scene_audit_wide_refusal(hw::WideRefusal::visibility,refusal,frame,
+                static_cast<std::uint32_t>(g_commands.size()),{s[1],s[2],s[3],s[5],s[6]});
+        return;
+    }
     hse::raster_decline(hse_key,hse::RasterStage::hw_only);
     auto &b=g_batch;
     const auto count=static_cast<unsigned>(b.prims.size()/kPrimWords);
@@ -7202,6 +7210,7 @@ void draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache
     hw::SceneBatch batch{b.prims.data(),1,b.setups.data(),1,b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,b.zte,b.zwrite,
                          b.minx,b.miny,b.maxx,b.maxy,nullptr,0,frame_count()};
     batch.wide_only = true;
+    batch.audit_wide = scene_audit_includes(batch.frame);
     const bool mip_selection=b.any_mip && scene_requires_mip_selection(b.setups,b.mips);
     hw::scene_batch(batch,mip_selection,material,{g_arena.data(),g_arena.size()});
     reset_batch(); // discard the temporary shape; canonical queue is unchanged
@@ -9521,7 +9530,15 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     static const bool delay_repeats = [] { const char *v=std::getenv("AT1_DX12_REPEAT_GRACE"); return !v || std::strcmp(v,"0")!=0; }();
     g_picture.repeat_after = delay_repeats && g_scheduled_window_visible && !g_midpoint_repeat_enabled
         ? host_presentation::Clock::now() + std::chrono::milliseconds(34) : host_presentation::Clock::time_point{};
-    g_window_pictures.seal(frame,{src.fbp,src.fbw,src.psm});
+    g_window_pictures.seal(frame);
+    if (!same_picture && scene_audit_includes(frame)) {
+        const auto hud=g_window_pictures.shown(at1::window_ui::display())[0];
+        std::fprintf(stderr,"[at1-native-hud-seal] frame=%llu scanout=%x/%u/%u scene=%u wide=%u hud_frame=%llu hud_epoch=%llu\n",
+            static_cast<unsigned long long>(frame),src.fbp,src.fbw,src.psm,
+            unsigned(g_picture.pc_scene),unsigned(widescreen),
+            static_cast<unsigned long long>(hud?hud->packet.frame:0),
+            static_cast<unsigned long long>(hud?hud->packet.owner_epoch:0));
+    }
     // Seal diagnostic provenance at ingest. Never sample the EE clock in a
     // scheduled repeat or from the submit worker. Inline vblank owns the EE.
     g_picture.capture_frame = g_present_capture.armed() ? (frame ? frame : (g_scheduled_presentation ? 0 : frame_count())) : 0;

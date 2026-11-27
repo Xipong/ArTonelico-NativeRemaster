@@ -37,6 +37,97 @@ def generate_slice(number, text, ranges, stubs=(), name=None):
             + switches + ''.join(stubs) + 'default: std::abort();}\n' + source + '\nstd::abort();\n}\n')
 
 
+def test_budget_projection_resume_registration_is_exact():
+    # Generated table fixture: authentic existing labels, direct case IDs,
+    # one unserviced projection continuation. No retail data required.
+    base = 0x154000
+    pc = wide.SCENE_CLIP_PROJECTION_PC
+    idx = (pc - base) // 4
+    values = [0] * 4096
+    values[0] = 1
+    values[0x123] = 2
+    def fixture(values, existing=False):
+        return ('const std::uint16_t entries_0015[4096] = {\n    ' + ','.join(map(str, values)) + ',\n};\n'
+                'void unit_0015(Cpu &c, std::uint32_t entry, std::uint32_t depth) {\n'
+                'dispatch_entry:\n    switch (entry) {\n'
+                '    case 1u: goto L_00154000;\n'
+                '    case 2u: goto L_0015448C;\n' +
+                ('    case 3u: goto L_00157AA8;\n' if existing else '') +
+                '    default: bad_entry(c, 0x00154000u); return;\n    }\n'
+                'L_00154000:\nL_0015448C:\nL_00157AA8:\n}')
+    original = fixture(values)
+    with pytest.raises(ValueError, match='entry absent'):
+        wide.scene_clip_projection_entry(original)
+    bound, entry = wide.scene_clip_projection_entry(original, register=True)
+    values[idx] = 3
+    assert entry == 3 and bound == fixture(values, True)
+    assert wide.scene_clip_projection_entry(bound, register=True) == (bound, 3)
+    with pytest.raises(ValueError, match='dispatch drift'):
+        wide.scene_clip_projection_entry(bound.replace('case 3u: goto L_00157AA8;',
+                                                        'case 3u: goto L_0015448C;'), register=True)
+    with pytest.raises(ValueError, match='dispatch drift'):
+        wide.scene_clip_projection_entry(bound.replace('L_00157AA8:\n', ''), register=True)
+    with pytest.raises(ValueError, match='dispatch drift'):
+        wide.scene_clip_projection_entry(bound.replace('L_0015448C','L_0015448D'), register=True)
+
+
+def test_budget_projection_hook_services_scheduler_before_writer(tmp_path):
+    # Compile the exact generated yield expression, not a rewritten branch.
+    # Its caller has already completed the memory-isolated clip and charged
+    # the real Cpu. No packet may precede the scheduler; ordinary dispatch
+    # at the newly bound projection label must not charge the clip twice.
+    code = r"""
+#include <cassert>
+#include <cstdint>
+#include "at1_widescreen.hpp"
+using namespace ps2;
+unsigned writes=0, preempts=0;
+bool unwind=false;
+bool preempt(Cpu &c) {
+    assert(c.budget<0 && writes==0);
+    ++preempts;
+    if(unwind)return true;
+    c.budget=200;
+    return false;
+}
+void execute(Cpu &c, unsigned pc) {
+    if(pc!=0x00157AA8u) {
+        // Charge an already completed private replay once.
+        std::int32_t charged=0;
+        namespace sc=at1_widescreen::scene_cull;
+        assert(sc::charged_clip_budget(c.budget,sc::clip_replay_cycle_limit-64,charged));
+        c.budget=charged;
+""" + wide.SCENE_CLIP_BUDGET_YIELD + r"""
+    }
+    ++writes; c.budget-=8;
+}
+int main() {
+    for(int initial:{-1,0,1,63,64,65}) for(bool suspend:{false,true}) {
+        Cpu c{}; c.budget=initial; unwind=suspend; writes=preempts=0;
+        execute(c,0x00157A30u);
+        if(initial<64 && suspend) {
+            assert(writes==0 && preempts==1 && c.budget==initial-64 &&
+                   c.pc==(0x00157AA8u|kUnwind));
+            c.budget=200; // scheduler refill; real dispatcher consumes kUnwind
+            execute(c,c.pc&~kUnwind);
+            assert(writes==1 && preempts==1 && c.budget==192);
+        } else if(initial<64) {
+            assert(writes==1 && preempts==1 && c.budget==192);
+        } else {
+            assert(writes==1 && !preempts && c.budget==initial-72);
+        }
+    }
+}
+"""
+    source=tmp_path/'projection-budget.cpp'
+    binary=tmp_path/'projection-budget'
+    source.write_text(code)
+    subprocess.run([*shlex.split(os.environ.get('CXX','g++')), '-std=c++20', '-mavx2',
+                    '-Wall', '-Wextra', '-Werror', '-fsanitize=undefined', '-fno-sanitize-recover=all',
+                    '-I'+str(RT/'include'), str(source), '-o', str(binary)],check=True,timeout=45)
+    subprocess.run([str(binary)],check=True,timeout=5)
+
+
 def test_retail_scene_polygon_side_clip(tmp_path):
     seed = os.environ.get('AT1_WIDE_GENERATED')
     raw = os.environ.get('AT1_GENERATED')
@@ -70,6 +161,9 @@ def test_retail_scene_polygon_side_clip(tmp_path):
     native = (result / wide.SCENE_CLIP_OWNER).read_text()
     assert emitted['files'][wide.SCENE_CLIP_OWNER] == wide.sha(native.encode())
     assert native.count(wide.SCENE_CLIP_FINISH) == 1
+    assert native.count(wide.SCENE_CLIP_BUDGET_YIELD) == 1
+    _, projection_entry = wide.scene_clip_projection_entry(native)
+    assert emitted['hooks']['00157A30']['budget_resume_entry'] == projection_entry
     projection = body(native, 0x157aa8, 0x157d28).replace(wide.SCENE_CLIP_FINISH, '')
     assert (body(base, 0x154e90, 0x155170) == body(native, 0x154e90, 0x155170) and
             body(base, 0x157aa8, 0x157d28) == projection)
@@ -80,7 +174,7 @@ def test_retail_scene_polygon_side_clip(tmp_path):
     # Do not mistake the emitted private replay labels for original labels
     # when extracting the unchanged dispatcher and original emitter.
     native = native[:starts] + native[starts+len(helpers):]
-    out = [helpers]
+    out = [f'constexpr unsigned scene_projection_entry = {projection_entry}u;\n', helpers]
     out += [generate_slice('0015', native, [(0x154e90,0x155170), (0x157960,0x157d28)],
                            stubs=['case 0x10000u: return original_unit_0015(c,230u,depth);\n'])]
     out += [generate_slice('0015', base, [(0x157960,0x157d28)], name='original_unit_0015')]
@@ -109,3 +203,83 @@ def test_retail_scene_polygon_side_clip(tmp_path):
                    check=True, timeout=120)
     subprocess.run([str(binary), str(elf)], check=True, timeout=30,
                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+
+
+def test_wide_refusal_audit_keeps_ingress_and_target_distinct(tmp_path):
+    hw = (RT / 'src/gs/gpu/hwdraw.cpp').read_text()
+    ingress = hw[hw.index('const bool same = SC.valid', hw.index('void scene_batch(')):
+                 hw.index('    Rect view, bounds;', hw.index('void scene_batch('))]
+    reporter = hw[hw.index('void scene_audit_wide_refusal('):
+                  hw.index('static std::array<std::uint32_t,5> fringe_target_of(')]
+    source = tmp_path / 'wide-audit.cpp'
+    source.write_text(r'''
+#include "hwdraw.hpp"
+#include <cassert>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <bit>
+namespace ps2::gs::gpu::hw {
+namespace live {
+struct Gen { std::uint64_t id = 9; };
+struct State {
+    bool on = true, valid = false, depth = true, widescreen = true;
+    std::uint32_t width = 2560, height = 1440, logical_w = 640, logical_h = 448;
+    std::uint32_t fbp = 0, fbw = 10, fpsm = 1, zbp = 0x200, zpsm = 0x31;
+    std::uint64_t boundary = 71;
+    Gen *gen = nullptr;
+} SC;
+struct { std::uint32_t at = 400; } LV;
+}
+float f(std::uint32_t word) { return std::bit_cast<float>(word); }
+bool scene_full_x_scissor(std::uint32_t sc) { return sc == 639u << 16; }
+float scene_project_x(float px) { return 80 + px * .75f; }
+void scene_refuse(const char *) { live::SC.valid = false; }
+''' + reporter + '\nvoid intake(const SceneBatch &b,bool material_refused) {\nusing namespace live;\n' +
+        ingress + r'''
+    if (material_refused) refuse("mipmaps");
+}
+void witness() {
+    using namespace live;
+    SceneBatch b{};
+    b.wide_only = true;
+    b.fbp=0x1180; b.fbw=10; b.fpsm=1; b.zbp=0x200; b.zpsm=0x31; b.frame=72;
+    intake(b,false); // ordinary mode does not log
+    b.audit_wide=true;
+    intake(b,false); // before the working target opens
+    intake(b,false); // same ingress and same stage must not flood the audit
+    Gen g;
+    SC.gen=&g; SC.valid=true; SC.fbp=b.fbp; ++LV.at;
+    intake(b,false); // accepted after clear; not a refusal
+    assert(SC.valid);
+    intake(b,true); // same attached target, different rejection stage
+    assert(!SC.valid);
+    ++b.frame;
+    SC.valid=true; SC.fbp=0;
+    intake(b,false); // a different bank must leave the working target alone
+    assert(SC.valid && SC.fbp==0);
+    std::uint32_t s[40]{}, r[28]{};
+    s[2]=10; s[3]=1;
+    const char *why=nullptr;
+    assert(!scene_unclipped_visible(s,r,0,&why));
+    scene_audit_wide_refusal(WideRefusal::visibility,why,b.frame,LV.at,{0,10,1,0x200,0x31});
+}
+}
+int main() { ps2::gs::gpu::hw::witness(); }
+''')
+    binary = tmp_path / 'wide-audit'
+    wgpu = Path(os.environ.get('AT1_WGPU_ROOT', ROOT / 'tests/vendor/wgpu-native')) / 'include'
+    subprocess.run([*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20',
+                    '-I' + str(wgpu), '-I' + str(RT / 'include'),
+                    '-I' + str(RT / 'src/gs/gpu'), str(source), '-o', str(binary)],
+                   check=True, timeout=45)
+    result = subprocess.run([str(binary)], capture_output=True, text=True, check=True, timeout=10)
+    lines = result.stderr.splitlines()
+    assert len(lines) == 4, lines
+    assert 'ingress=72 command=400 stage=owner reason=target not open' in lines[0]
+    assert 'requested=1180/10/01,200/31 working=0/10/01,200/31' in lines[0]
+    assert 'valid=0 wide=1 depth=1 gen=0 boundary=71' in lines[0]
+    assert 'ingress=72 command=401 stage=scene reason=mipmaps' in lines[1]
+    assert 'working=1180/10/01,200/31 valid=1 wide=1 depth=1 gen=9 boundary=71' in lines[1]
+    assert 'ingress=73 command=401 stage=owner reason=color target mismatch' in lines[2]
+    assert 'stage=visibility reason=non-full horizontal scissor' in lines[3]

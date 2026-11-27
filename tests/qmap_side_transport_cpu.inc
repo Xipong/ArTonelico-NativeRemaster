@@ -368,6 +368,20 @@ int main(){try{
             check(side_events[i]==SideEvent{i+1,rgba(i+1),position*32,position});
         }
     }
+    // An identical-byte write revokes only the side records whose original
+    // frontier used that lane. Both other authorities survive in order.
+    for(unsigned mode=0;mode<3;++mode)for(unsigned bank:{0u,8192u})for(unsigned stale:{32u,64u}) {
+        fresh_sides(mode);write_side_stream(bank);
+        stage_sides(bank,0,1,101);stage_sides(bank,32,2,201);stage_sides(bank,64,1,301);
+        ps2::scratch_revision::written(bank+stale-8,8);
+        submit_sides(bank);flush();check_original();
+        std::vector<SideEvent> expected{{101,rgba(101),0,0}};
+        if(stale==64) {
+            expected.emplace_back(201,rgba(201),32,1);
+            expected.emplace_back(202,rgba(202),32,1);
+        } else expected.emplace_back(301,rgba(301),64,2);
+        check(side_events==expected);
+    }
     // Framing, whole-tag offsets and epoch refusals retire all metadata while
     // the complete original prefix goes through its ordinary owner exactly once.
     for(unsigned mode=0;mode<3;++mode)for(unsigned bad=0;bad<10;++bad) {

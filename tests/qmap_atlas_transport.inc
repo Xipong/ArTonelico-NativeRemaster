@@ -39,7 +39,18 @@ void call(Cpu&,std::uint32_t,unsigned){throw std::runtime_error("unexpected indi
 void dispatch(Cpu&,std::uint32_t,unsigned){throw std::runtime_error("unexpected cached setup dispatch");}
 }
 using namespace ps2;
+// Diagnostic transport probe only. The production writer uses route_side,
+// which never suppresses a visible source quad in favor of this metadata.
+static bool fixture_side_metadata(const Cpu &cpu,bool wide) {
+    if(!atlas_dma::side_consumer || g_watch_on)return false;
+    const auto g=at1_qmap_atlas::field_side::geometry(cpu,wide);
+    if(!g)return false;
+    const auto capture=at1_qmap_atlas::field_side::capture(cpu,*g);
+    return !(capture && capture->material_ready &&
+             atlas_dma::sides::stage(capture->display,capture->bank,capture->quad));
+}
 // ACTUAL WRITER
+// PRIVATE TRANSPORT PROBE
 // ACTUAL ORIGINAL WRITER
 // ACTUAL EMPTY FLUSHES
 // ACTUAL CACHED SETUP
@@ -93,7 +104,7 @@ int main(int argc,char **argv){try{
  };
  auto original=seed();writer_original(original,15,0);check(ld32(display)==bank+176);
  std::array<std::uint8_t,176> bytes;std::memcpy(bytes.data(),g_ram+bank,176);
- auto expected=[](const gs::gpu::Triangle &t,unsigned i){check(t[0][0]==xs[i?1:0] && t[0][1]==ys[i?1:0]);
+ auto expected=[&](const gs::gpu::Triangle &t,unsigned i){check(t[0][0]==xs[i?1:0] && t[0][1]==ys[i?1:0]);
     check(t[2][0]==xs[i?3:2] && t[2][1]==ys[i?3:2]);
     check(t[2][3]==(i?2192u:1536u)&&t[2][4]==1024u);};
  for(unsigned mode=0;mode<3;++mode)for(unsigned variant=0;variant<8;++variant){
@@ -164,8 +175,9 @@ int main(int argc,char **argv){try{
     check(!atlas_dma::scratch_cells::has_pending());
  }
  std::cout<<"PASS exact scratch atlas-cell claims and mixed side metadata through both banks/queues\n";
- // Exercise both original rejection branches with the bound producer. The
- // original writer and the instrumented writer must leave identical guest state.
+ // Independent diagnostic of the private metadata transport: prove the
+ // side receipt captures the same pre-rejection source as the old culling
+ // branch. The production writer is separately exercised afterwards.
  atlas_dma::side_consumer=[](const gs::State &,std::span<const atlas_dma::SideQuad>){};
  for (bool wide : {false,true}) for (bool left : {false,true})
  for (const unsigned rgba : {0x80808080u,0x6090c040u,0x20ff0080u})
@@ -200,7 +212,7 @@ int main(int argc,char **argv){try{
     const auto fill=std::uint8_t{0xa5};
     std::memset(g_spr,fill,kScratchpadSize);
     auto expected=side_seed();writer_original(expected,15,0);
-    auto observed=side_seed();atlas_dma::sides::discard();writer(observed,15,0);
+    auto observed=side_seed();atlas_dma::sides::discard();writer_metadata_probe(observed,15,0);
     check(std::memcmp(&expected,&observed,sizeof observed)==0);
     check(ld32(display)==scratch+qwc*16 && ld32(display+48)==qwc+charge_pad);
     for (const auto b:g_spr) check(b==fill);
@@ -217,34 +229,74 @@ int main(int argc,char **argv){try{
         }
     }
  }
- // The ordinary writer must still receive the side quad if the private
- // material is unavailable. Run the actual two culling continuations with
- // the same retail descriptor and material inputs as the ordinary witness.
- for(bool left:{false,true}) {
+ // Real production route: every authenticated wide-only quad emits its
+ // original ordered packet. A private painter that refuses its work cannot
+ // cause the source geometry to disappear. Exercise both sides and banks,
+ // resident/pending textures and CLUT, RAM/scratch packets and live half-texel
+ // UVs, including a legitimate charge surplus.
+ static unsigned private_calls=0;
+ gs::authored_scene::wide_geometry_owner.store(true);
+ atlas_dma::side_consumer=[](const gs::State &,std::span<const atlas_dma::SideQuad>){++private_calls;};
+ atlas_dma::side_only_publisher=[](std::uint64_t,std::span<const atlas_dma::SideQuad>){return false;};
+ for(unsigned mode=0;mode<3;++mode)for(bool left:{false,true})for(unsigned bank_index:{0u,1u})
+ for(unsigned material:{0u,1u,2u})for(unsigned qwc:{0u,2u})
+ for(bool ram:{false,true})for(bool adjust_uv:{false,true}) {
     g_options.widescreen=true;
-    atlas_dma::sides::discard();
-    constexpr unsigned scratch=kScratchpadBase;
-    auto ordinary=[&](int delta) {
-        auto c=seed();st32(display,scratch);st32(display+4,scratch);st32(display+48,0);
-        st32(display+64,0);st32(display+100,0);
+    constexpr unsigned texture_row=0xadeae0+2025*320;
+    const unsigned destination=ram?bank:kScratchpadBase+8192*bank_index;
+    auto *packet=ram?g_ram+destination:g_spr+destination-kScratchpadBase;
+    const unsigned charge=qwc?1u:0u;
+    const int delta=left?-8500:4000;
+    auto ordinary=[&](int dx) {
+        std::memset(g_ram+texture_row,0,320);
+        auto c=seed();st32(display,destination+qwc*16);st32(display+4,destination);st32(display+48,qwc+charge);
+        st32(display+64,bank_index);st32(display+100,0);
+        if(adjust_uv)st16(data+48,ld16(data+48)+8u);
+        if(material!=0) {
+            st16(texture_row+16,1);st64(texture_row+32,tex0);
+            st32(texture_row,tex0&0x3fff);st32(texture_row+4,(tex0>>37)&0x3fff);
+            st16(texture_row+304,1);st16(texture_row+306,material==1?1:2);
+        }
         st32(0x58eba8,0);st8(0xd10de0+19,0);st8(0xd10de0+51,0);
         for(unsigned i=0;i<4;++i) {
-            st32(data+12*i,std::bit_cast<unsigned>((int(xs[i])+delta)/16.f));
+            st32(data+12*i,std::bit_cast<unsigned>((int(xs[i])+dx)/16.f));
             st32(0xc265d0+4*i,128u);
         }
         std::memset(g_spr,0x75,kScratchpadSize);
+        if(ram)std::memset(packet,0x75,atlas_dma::bank_bytes);
+        if(qwc) {
+            const std::array<std::uint64_t,4> prefix{0x1000000000008001,1,0x1234,0};
+            std::memcpy(packet,prefix.data(),sizeof prefix);
+        }
         return c;
     };
+    fresh(mode);atlas_dma::reset_epoch();atlas_dma::sides::discard();private_calls=0;admitted.clear();
     auto center=ordinary(0);writer_original(center,15,0);
-    const auto bytes_written=ld32(display)-scratch;
-    check(bytes_written>=176 && bytes_written<=8192);
-    auto rejected=ordinary(left?-8500:4000);writer_original(rejected,15,0);
-    check(ld32(display)==scratch);
-    auto recovered=ordinary(left?-8500:4000);writer(recovered,15,0);
-    check(ld32(display)==scratch+bytes_written && !atlas_dma::sides::pending.count);
-    check(recovered.pc==center.pc);
+    const auto bytes_written=ld32(display)-destination;
+    const auto charged=ld32(display+48);
+    check(bytes_written>=176+16*qwc && bytes_written<=8192);
+    gs::gpu::triangles.clear();
+    gs::g_state.prmodecont=1;
+    gif::render(3,packet,bytes_written/16);
+    check(gs::gpu::triangles.size()==2);
+    auto reference=gs::gpu::triangles;
+    for(auto &triangle:reference)for(auto &v:triangle)v[0]=unsigned(int(v[0])+delta);
+
+    auto rejected=ordinary(delta);writer_original(rejected,15,0);
+    check(ld32(display)==destination+qwc*16 && ld32(display+48)==qwc+charge);
+    fresh(mode);atlas_dma::reset_epoch();atlas_dma::sides::discard();private_calls=0;admitted.clear();
+    gs::gpu::triangles.clear();gs::g_state.prmodecont=1;
+    auto recovered=ordinary(delta);writer(recovered,15,0);
+    check(ld32(display)==destination+bytes_written && ld32(display+48)==charged &&
+          !atlas_dma::sides::pending.count && recovered.pc==center.pc);
+    check(ld16(data+48)==96*16+8u*adjust_uv);
+    at1_qmap_atlas::arm(display,bytes_written/16);
+    ps2::dma_fixture::g_ch[2].chcr=1;
+    ps2::dma_fixture::deliver(2,ram?destination:0x80000000u+destination-kScratchpadBase,bytes_written/16);
+    flush();
+    check(!private_calls && gs::gpu::triangles==reference);
  }
- std::cout<<"PASS exact side writer continuations retain non-private material geometry\n";
+ std::cout<<"PASS production wide Qmap writer retains ordered source triangles, independent of private transport acceptance\n";
  // A resident side-only quad A has no guest packet yet. When the next
  // real writer B sees a changed CLUT generation, it takes the stock upload
  // branch. A must observe the earlier material state in all queue modes.
@@ -268,9 +320,9 @@ int main(int argc,char **argv){try{
         return c;
     };
     gs::g_state.rgbaq=0x69;
-    auto a=source_quad(1);writer(a,15,0);
+    auto a=source_quad(1);writer_metadata_probe(a,15,0);
     check(atlas_dma::sides::pending.count==1 && !ld32(display+48));
-    auto b=source_quad(2);emulate_palette_upload=true;writer(b,15,0);emulate_palette_upload=false;
+    auto b=source_quad(2);emulate_palette_upload=true;writer_metadata_probe(b,15,0);emulate_palette_upload=false;
     check(ld32(display+48)==11 && !atlas_dma::sides::pending.count);
     at1_qmap_atlas::arm(display,11);
     flush();
@@ -312,7 +364,7 @@ int main(int argc,char **argv){try{
         st32(0xc265d0+4*i,(0x4090c0d0u>>(8*i))&255u);
     }
     std::memset(g_spr,0x75,kScratchpadSize);
-    writer(c,15,0);
+    writer_metadata_probe(c,15,0);
     check(atlas_dma::sides::pending.count==1 && atlas_dma::sides::pending.quads[0].offset==0);
     check(ld32(display)==scratch && ld32(display+48)==0);
     for(const auto b:g_spr)check(b==0x75);
