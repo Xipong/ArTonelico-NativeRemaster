@@ -4,6 +4,9 @@
 #include "at1/motion_presenter.hpp"
 #include "at1/wgpu_wave.hpp"
 #include "../upstream/runtime/runtime/src/gs/gpu/scene_motion_output.hpp"
+#ifdef AT1_MOTION_WITNESS_TEST
+#include "../upstream/runtime/runtime/src/gs/gpu/scene_motion_witness.hpp"
+#endif
 #include <webgpu/wgpu.h>
 
 #include <algorithm>
@@ -780,8 +783,22 @@ void authored_motion_slots(WGPUDevice device,WGPUQueue queue) {
             from.texture=output->color(); to.texture=pixels[i]->image;
             const WGPUExtent3D extent{width,height,1};
             wgpuCommandEncoderCopyTextureToTexture(consumer,&from,&to,&extent);
+#ifdef AT1_MOTION_WITNESS_TEST
+            ps2::gs::gpu::SceneMotionWitness witness(i==0 && std::getenv("AT1_TEST_MOTION_WITNESS") ? "1,2" : "");
+            const bool sampled=witness.requested(a.token,b.token);
+            if (sampled) assert(witness.encode(device,consumer,{a.target->color(),output->color(),b.target->color()},
+                1u<<20,a.token,b.token,ordinal,deadline-a.deadline_ns,b.deadline_ns-a.deadline_ns,true));
+#endif
             last_reader=submit(consumer);
             live.consumed(ordinal,last_reader);
+#ifdef AT1_MOTION_WITNESS_TEST
+            if (sampled) {
+                // Offscreen: mock only the presentation receipt, not the
+                // real rendered targets or GPU copies.
+                witness.presented(WGPUStatus_Success);
+                witness.finish(device);
+            }
+#endif
             slot.now_ns=expires;
             assert(!live.eligible(slot)); // acquisition would now select the original
             const auto result=readback(device,queue,*pixels[i],[](auto){});

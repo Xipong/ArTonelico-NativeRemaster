@@ -888,6 +888,8 @@ void complete_motion_regression() {
         need(scene.width==w && scene.height==h,"production display lost mixed-source scene");
         auto canonical=hw::scene_seal_texture();
         need(bool(canonical),"canonical texture seal failed");
+        if(canonical.motion_candidate!=(expect || maybe ? token : 0))
+            std::cerr<<"source "<<token<<" candidate="<<canonical.motion_candidate<<" expect="<<(expect||maybe)<<'\n';
         need(canonical.motion_candidate==(expect || maybe ? token : 0),"incorrect typed draw preflight for exact scanout");
         need(!hw::take_scene_motion(token,layout),"motion recipe escaped before the seal encoder");
         submit();
@@ -947,9 +949,9 @@ void complete_motion_regression() {
     need(bool(left_draw) && bool(publish(*right,time+step)),"consumer refused complete producer frames");
     auto td=WGPU_TEXTURE_DESCRIPTOR_INIT; td.dimension=WGPUTextureDimension_2D;
     td.size={w,h,1}; td.format=s::Painter::color_format;
-    td.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc;
+    td.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_CopySrc|WGPUTextureUsage_CopyDst;
     const auto out=wgpuDeviceCreateTexture(g_device,&td);
-    td.format=s::Painter::depth_format; td.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding;
+    td.format=s::Painter::depth_format; td.usage=WGPUTextureUsage_RenderAttachment|WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst;
     const auto depth=wgpuDeviceCreateTexture(g_device,&td);
     const auto target=s::HeldSceneTarget::retain(left->target->layout(),UINT64_MAX,out,depth,0xffffff);
     need(bool(target),"independent intermediate target");
@@ -988,19 +990,55 @@ void complete_motion_regression() {
     // Use the production typed geometry intake and material planner, with
     // an ordinary GS background and a native authored foreground at real Z.
     // The control paints independently, directly at the intermediate input.
-    const auto native_frame=[&](std::uint64_t token, int x, bool mark, std::uint64_t life=77) {
+    constexpr unsigned motion_tbp=0x3000; // disjoint from color and the ZBUF at 0x1000
+    std::array<std::uint32_t,8*8> material_pixels{};
+    for (unsigned i=0;i<material_pixels.size();++i) material_pixels[i]=0x805040d0u+(i%8)*5;
+    const auto upload_motion_material=[&] {
+        apron_upload(motion_tbp,1,PSMCT32,8,8,material_pixels.data(),sizeof material_pixels);
+        flush_all(); submit();
+    };
+    upload_motion_material();
+    std::vector<unsigned> control_depth;
+    const auto native_frame=[&](std::uint64_t token, int x, bool mark, std::uint64_t life=77, bool newer=false) {
         namespace geometry=::ps2::at1_geometry;
-        seed();
         auto state=gs;
+        state.ctx[0].frame|=1ull<<24; // ordinary field CT24 path, preserving the high byte
+        state.ctx[0].zbuf|=0x0aull<<24; // retail field Z16S (0x3a), not Z32
+        auto clear=make_sprite({0,0,w,h},clear_rgba);
+        clear[0].z=clear[1].z=900;
+        queue_state(state,clear,0); submit();
         state.ctx[0].test=0x50000; // GEQUAL
-        auto background=make_sprite({0,0,w,10},0xa09870);
-        queue_state(state,background,0);
+        // Non-byte-aligned FBMSK uses the production integer composition
+        // shader and its ordered R32Uint depth snapshot, not just float Z.
+        auto masked=state;
+        masked.ctx[0].frame|=0x0full<<32;
+        const auto depth_gate=[&](double x,unsigned z) {
+            auto sprite=make_sprite({x,2,6,6},0xa09870);
+            sprite[0].z=sprite[1].z=z;
+            queue_state(masked,sprite,0);
+        };
+        depth_gate(2,899);  // must fail against the retained seed's exact 900
+        depth_gate(12,900); // must pass GEQUAL and preserve the masked red nibble
+        state.prim=0x116; // actual direct-color fixed-UV material, TFX decal
+        state.ctx[0].tex0=motion_tbp|(1ull<<14)|(3ull<<26)|(3ull<<30)|(1ull<<34)|(1ull<<35);
         geometry::Draw draw;
-        draw.header={6,0,1,geometry::world,2,unsigned(geometry::Family::qmap)};
-        draw.vertices[0]={float(x),12.f,3456,0x805060f0};
-        draw.vertices[1]={float(x+8),24.f,3456,0x805060f0};
+        draw.header={unsigned(state.prim),state.ctx[0].tex0,1,geometry::world,2,unsigned(geometry::Family::qmap)};
+        draw.vertices[0]={float(x),12.f,3456,0x80808080,0,0};
+        draw.vertices[1]={float(x+8),24.f,3456,0x80808080,128,128};
         if (mark) { draw.motion_part=0x5100000000000001ull; draw.motion_lifetime=life; }
         need(draw_native_geometry(state,draw),"production native sprite intake");
+        const auto neighbor=[&](float x,unsigned rgba,unsigned part) {
+            auto solid=state;
+            solid.prim=6;
+            geometry::Draw q;
+            q.header={6,0,1,geometry::world,2,unsigned(geometry::Family::qmap)};
+            q.vertices[0]={x,30.f,4000,rgba}; q.vertices[1]={x+6,38.f,4000,rgba};
+            if (mark) { q.motion_part=0x5100000000000000ull|part; q.motion_lifetime=900; }
+            need(draw_native_geometry(solid,q),"neighbor through production typed intake");
+        };
+        if (newer) neighbor(48,0x80f01010,4); // new contributor: not visible on the held left tape
+        else neighbor(2,0x8010e010,2); // disappearing: still exactly visible during this interior
+        neighbor(25,newer ? 0x8010f0f0 : 0x80f010a0,3); // fixed XY, changed authored tint
         flush_all(); submit();
         const auto V=[](int x,int y,int u,int v) { return a::SpriteVertex{16*x,16*y,8388608,u,v}; };
         a::Material depth; depth.depth_write=true;
@@ -1008,32 +1046,45 @@ void complete_motion_regression() {
             depth,a::Scissor{28,16,33,21}};
         need(hw::append_authored_scene(hw::scene_attachment(),{{{{0,0,w,h}}},{{1,blue,12,false}},{foreground}}),
             "ordered foreground over native sprite");
-        hw::scene_picture({0,1,PSMCT32,0,0,w,h,0,false,false,token},true,true);
+        const auto depth_view=hw::scene_attachment().depth;
+        hw::scene_motion_audit(token);
+        hw::scene_picture({0,1,PSMCT24,0,0,w,h,0,false,false,token,false,true,true},true,true);
         auto texture=hw::scene_seal_texture();
         need(bool(texture) && texture.motion_candidate==(mark ? token : 0),"wrong production native candidate");
         submit();
         auto motion=hw::take_scene_motion(token,layout);
         need(bool(motion)==mark && (!motion || motion->replay),"incorrect mixed ordered tape certification");
+        if (!mark) control_depth=probe.read(depth_view,w,h);
         hw::scene_extent(w,h,w,h);
         return std::pair{std::move(texture),std::move(motion)};
     };
     const auto [original_a,a_pose]=native_frame(first+7,12,true);
-    const auto [original_b,b_pose]=native_frame(first+8,36,true);
+    const auto [original_b,b_pose]=native_frame(first+8,36,true,77,true);
     need(a_pose->replay->moves_to(*b_pose->replay),"exact native scene pair refused");
     const auto [control,no_motion]=native_frame(first+9,24,false);
     const auto before=read_color(original_a.color), after=read_color(original_b.color), reference=read_color(control.color);
     need(before[14*w+13]!=reference[14*w+13] && after[14*w+39]!=reference[14*w+39] &&
          reference[14*w+25]!=before[14*w+25] && reference[14*w+25]!=after[14*w+25],
          "control does not exercise vacated and newly covered pixels");
+    for (unsigned x:{4u,27u,50u}) need(reference[32*w+x]==before[32*w+x] && reference[32*w+x]!=after[32*w+x],
+        "control does not exercise left hold against disappeared/spawned/retinted parts");
+    need((reference[4*w+4]&0xffffffu)==(clear_rgba&0xffffffu) && (reference[4*w+14]&0xffffffu)==0xa09870u,
+        "Z16S exact GEQUAL witness did not distinguish Z=899 from the seeded Z=900");
+    need(control_depth[4*w+4]==std::bit_cast<unsigned>(900.f/16777216.f),"Z16S seed lost the independent float-depth value");
+    // Rewrite the source texture before submitting the retained midpoint. It
+    // must still consume the texture version used by the two real endpoints.
+    material_pixels.fill(0x8000e010);
+    upload_motion_material();
     encode([&](auto encoder){return a_pose->replay->record_to(*b_pose->replay,{1,2},encoder,*target);});
     need(read_color(out)==reference,"production mixed native midpoint did not equal the independent raster");
+    need(probe.read(target->views().depth,w,h)==control_depth,"mixed midpoint lost ordered float Z");
     need(read_color(original_a.color)==before && read_color(original_b.color)==after,"midpoint mutated the endpoint colors");
-    const auto [rebound,rebound_pose]=native_frame(first+10,36,true,78);
+    const auto [rebound,rebound_pose]=native_frame(first+10,36,true,78,true);
     need(!b_pose->replay->moves_to(*rebound_pose->replay),"sprite rebound despite its changed lifetime");
     wgpuTextureRelease(depth); wgpuTextureRelease(out);
     hw::scene_motion_capture(false);
     wgpuDevicePoll(g_device,true,nullptr);
-    std::cout<<"Complete mixed-source motion: ordered CT32 clear, production marked sprite and authored Z foreground; "
+    std::cout<<"Complete mixed-source motion: ordered CT24 RGB/nonzero Z16S seed, production marked sprite and authored Z foreground; "
         "exact held endpoint colors and independent midpoint raster across submits\n";
 }
 

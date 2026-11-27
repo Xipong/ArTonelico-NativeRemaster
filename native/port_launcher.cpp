@@ -247,7 +247,7 @@ int number(const W &s, int lo, int hi, const char *name) { return int(decimal(s,
 using MusicPackCheck = bool (*)(const fs::path &);
 struct Diagnostics {
     W frames, snapshot, scene_capture, scene_audit, present_dir, frame_timing;
-    W qa_original_music_cue, qa_midpoint_output;
+    W qa_original_music_cue, qa_midpoint_output, qa_motion_witness;
     uint64_t scene_audit_last = 0, qa_scene_replay = 0;
     int hitch_ms = 0;
     bool qa_clut_observe = false;
@@ -262,13 +262,14 @@ struct Diagnostics {
     bool music_pack_override = false;
     MusicPackCheck check_music_pack = nullptr;
 };
-uint64_t validate_scene_audit(const W &s) {
+uint64_t validate_source_range(const W &s, const char *option, unsigned minimum) {
     const auto comma = s.find(L',');
     require(comma != W::npos && comma > 0 && comma <= 20 && s.size() - comma - 1 <= 20,
-            "invalid --scene-audit: expected FIRST,LAST");
-    const auto first = decimal(s.substr(0, comma), 1, UINT64_MAX, "--scene-audit FIRST");
-    const auto last = decimal(s.substr(comma + 1), 1, UINT64_MAX, "--scene-audit LAST");
-    require(last >= first && last - first < 4096, "--scene-audit requires 1..4096 consecutive source frames");
+            std::string("invalid ") + option + ": expected FIRST,LAST");
+    const auto first = decimal(s.substr(0, comma), 1, UINT64_MAX, option);
+    const auto last = decimal(s.substr(comma + 1), 1, UINT64_MAX, option);
+    require(last >= first && last - first >= minimum - 1 && last - first < 4096,
+            std::string(option) + " requires " + std::to_string(minimum) + "..4096 consecutive source frames");
     return last;
 }
 void validate_press(const W &s) {
@@ -300,6 +301,17 @@ struct Plan {
     int width = 1920, height = 1080, render_percent = 100, fullscreen = 0;
     int fps_limit = 60, interpolation_hz = 0; W cursor_scale = L"auto"; bool no_limit = false;
 };
+void motion_witness_targets(const Plan &p) {
+    if (!p.environment.count(L"PS2_QA_MOTION_WITNESS")) return;
+    no_reparse(p.data);
+    require(directory(p.data), "--qa-motion-witness requires an existing --user-data directory");
+    for (const auto *name:{L"motion-left.ppm",L"motion-middle.ppm",L"motion-right.ppm",L"motion-witness.json"}) {
+        const auto target=join(p.data,name);
+        const auto attr=GetFileAttributesW(target.c_str());
+        require(attr==INVALID_FILE_ATTRIBUTES && GetLastError()==ERROR_FILE_NOT_FOUND,
+                "refusing to overwrite existing/inaccessible motion witness target");
+    }
+}
 void snapshot_target(const Plan &p) {
     if (p.snapshot.empty()) return;
     require(p.snapshot != p.data && within(p.snapshot, p.data), "--snapshot must be inside user-data");
@@ -703,6 +715,11 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     if (p.widescreen) p.args.push_back(L"--widescreen");
     if (p.skip_opening) p.args.push_back(L"--skip-title-opening");
     if (!diagnostics.frames.empty()) { p.args.push_back(L"--frames"); p.args.push_back(diagnostics.frames); }
+    if (!diagnostics.qa_motion_witness.empty()) {
+        require(p.interpolation_hz != 0, "--qa-motion-witness requires enabled --interpolation-hz");
+        p.environment[L"PS2_QA_MOTION_WITNESS"]=diagnostics.qa_motion_witness;
+        motion_witness_targets(p);
+    }
     for (auto &press : diagnostics.presses) { p.args.push_back(L"--press"); p.args.push_back(press); }
     if (!diagnostics.snapshot.empty()) {
         p.snapshot = join(root, diagnostics.snapshot); snapshot_target(p);
@@ -885,6 +902,7 @@ DWORD launch_embedded(const Plan &p, GameMain run_game) {
     for (const auto &path : {p.data, p.logs, p.temp}) mkdir_owned(path);
     Handle lock(CreateFileW(join(p.data, L"launcher.lock").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
     require(lock.h != INVALID_HANDLE_VALUE, "user-data already in use or not writable");
+    motion_witness_targets(p);
     const auto logpath = join(p.logs, L"launcher-" + std::to_wstring(GetCurrentProcessId()) +
                               L"-" + std::to_wstring(GetTickCount64()) + L".log");
     Handle log(CreateFileW(logpath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
@@ -1005,6 +1023,7 @@ const char *help = "ArTonelico (Windows x64 native player)\n"
     "Optional diagnostics: --frames 1..18446744073709551615 --press frame:button[+button][:frames] (repeatable)\n"
     "--scene-capture PATH : opt-in scene evidence .json inside user-data; NO interpolation; no overwrite\n"
     "--scene-audit FIRST,LAST : log sealed PC or GS route for up to 4096 source frames\n"
+    "--qa-motion-witness FIRST,LAST : one shown native interior + endpoints (before window HUD); --frames, motion and an explicit existing --user-data directory required\n"
     "--qa-scene-replay VBLANK : isolated GPU replay; requires --scene-capture, --no-hd and a later --frames stop\n"
     "--qa-midpoint-present : experimental isolated midpoint on one eligible scheduled repeat\n"
     "--qa-midpoint-output PATH : optional isolated replay comparison .ppm inside user-data\n"
@@ -1055,7 +1074,7 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
         else if (arg == L"--frames" || arg == L"--press" || arg == L"--snapshot" || arg == L"--scene-capture" || arg == L"--scene-audit" ||
                  arg == L"--present-frame" || arg == L"--present-dir" || arg == L"--frame-timing" || arg == L"--hitch-ms" ||
                  arg == L"--qa-original-music-cue" || arg == L"--qa-require-native-adx" || arg == L"--qa-scene-replay" ||
-                 arg == L"--qa-midpoint-output") {
+                 arg == L"--qa-midpoint-output" || arg == L"--qa-motion-witness") {
             require(i + 1 < args.size(), "missing value: " + utf8(arg));
             W value = args[++i];
             if (arg == L"--frames") { decimal(value, 1, UINT64_MAX, "--frames"); diagnostics.frames = value; }
@@ -1069,8 +1088,11 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
                 diagnostics.qa_original_music_cue = std::to_wstring(decimal(value, 0, INT32_MAX,
                     diagnostics.qa_require_native_adx ? "--qa-require-native-adx" : "--qa-original-music-cue"));
             } else if (arg == L"--scene-audit") {
-                diagnostics.scene_audit_last = validate_scene_audit(value);
+                diagnostics.scene_audit_last = validate_source_range(value,"--scene-audit",1);
                 diagnostics.scene_audit = value;
+            } else if (arg == L"--qa-motion-witness") {
+                require(validate_source_range(value,"--qa-motion-witness",2)>0,"invalid --qa-motion-witness");
+                diagnostics.qa_motion_witness=value;
             } else if (arg == L"--present-frame") {
                 require(diagnostics.present_frames.size() < 64, "--present-frame supports up to 64 distinct frames");
                 require(diagnostics.present_frames.insert(decimal(value, 1, UINT64_MAX, "--present-frame")).second,
@@ -1093,6 +1115,15 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
     }
     require(!(dry && validate), "choose either --validate or --dry-run");
     require(!no_hd || !cli.count(L"textures"), "--no-hd conflicts with --textures");
+    if (!diagnostics.qa_motion_witness.empty()) {
+        require(cli.count(L"user_data") && !cli.at(L"user_data").empty() && !diagnostics.frames.empty(),
+                "--qa-motion-witness requires --frames and explicit existing --user-data");
+        require(validate_source_range(diagnostics.qa_motion_witness,"--qa-motion-witness",2) <=
+                decimal(diagnostics.frames,1,UINT64_MAX,"--frames"),"--qa-motion-witness must be within --frames");
+        require(diagnostics.present_frames.empty() && diagnostics.snapshot.empty() && diagnostics.frame_timing.empty() &&
+                !diagnostics.qa_scene_replay && diagnostics.scene_capture.empty(),
+                "--qa-motion-witness is separate from timing, replay and original-frame captures");
+    }
     require(diagnostics.qa_midpoint_output.empty() || diagnostics.qa_scene_replay,
             "--qa-midpoint-output requires --qa-scene-replay");
     require(!diagnostics.qa_midpoint_present || diagnostics.qa_scene_replay,

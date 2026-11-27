@@ -13,6 +13,7 @@
 #include "../readback_profile.hpp"
 #include "hwdraw.hpp"
 #include "scene_motion_output.hpp"
+#include "scene_motion_witness.hpp"
 #include "native_texture_versions.hpp"
 #include "overlay.hpp"
 #include "setup.hpp"
@@ -6027,6 +6028,7 @@ bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
     // Preflight the complete command before touching render state.
     std::vector<Shape> ready;
     bool supported=true;
+    bool motion_topology=true;
     shapes(d,[&](Shape s){
         if(d.header.flags&source_plane)for(unsigned i=0;i<s.count;++i){
             s.vertices[i].x-=float(ctx.xyoffset&65535u)/16.f;
@@ -6036,6 +6038,7 @@ bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
         for(unsigned i=0;i<s.count;++i)
             large|=std::abs(s.vertices[i].x)>65536||std::abs(s.vertices[i].y)>65536;
         if(!large){ready.push_back(s);return;}
+        motion_topology=false; // clipped fan has no source-proven vertex correspondence
         if((s.prim&7)!=3){supported=false;return;}
         const auto clipped=viewport::triangle(s,bounds);
         const auto pack=[](const viewport::Point &p)->at1_geometry::Vertex{
@@ -6064,9 +6067,8 @@ bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
             v.z=p.z;v.r=p.rgba&255;v.g=p.rgba>>8&255;v.b=p.rgba>>16&255;v.a=p.rgba>>24;
             v.s=p.u;v.t=p.v;v.q=p.q;v.u=safe(p.u);v.v=safe(p.v);v.f=p.fog;
         }
-        const bool authored_topology=ready.size()==d.header.count/(attr%8==6 ? 2u : 3u);
         draw_impl(effective,aux,int(s.count),nullptr,&s,
-            {0,shape++,authored_topology ? d.motion_part : 0,d.motion_lifetime});
+            {0,shape++,motion_topology ? d.motion_part : 0,d.motion_lifetime});
     }
     ++g_setup_generation;
     return true;
@@ -8273,6 +8275,14 @@ PictureAdmission present_retained(bool handoff_idle) {
     return PictureAdmission::completed;
 }
 
+SceneMotionWitness &motion_witness() {
+    static SceneMotionWitness witness([] {
+        const auto *range=std::getenv("PS2_QA_MOTION_WITNESS");
+        return range ? std::string_view(range) : std::string_view{};
+    }());
+    return witness;
+}
+
 PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
     if (!motion::enabled() || !requested.ordinal || requested.ordinal>3 ||
         requested.hz!=unsigned(host_presentation::source_edge.motion_hz()) || !post::try_idle())
@@ -8318,6 +8328,13 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
     post::write_picture_uniform(left.blit,false);
     const auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
     const bool fresh=encode_motion_picture(enc,view,left,motion::right.picture,motion::left.binding(),interior);
+    bool sampled=false;
+    if (fresh && motion_witness().requested(pair.before,pair.after)) [[unlikely]] {
+        const auto &a=motion::output->left(), &b=motion::output->right();
+        sampled=motion_witness().encode(g_device,enc,{a.target->color(),bank->color(),b.target->color()},
+            g_video_limits.maxBufferSize,a.token,b.token,requested.ordinal,
+            slot.deadline_ns-a.deadline_ns,b.deadline_ns-a.deadline_ns,bool(left.window.layers[0]));
+    }
     const auto cmd=wgpuCommandEncoderFinish(enc,nullptr);
     require_live_device();
     const auto index=g_live_submissions.submit(cmd,"motion-blit",pair.after);
@@ -8327,6 +8344,7 @@ PictureAdmission present_motion(const ScheduledMotionSlot &requested) {
     const auto result=wgpuSurfacePresent(g_surface);
     require_presented(result,"motion-blit",pair.after);
     host_presentation::completed(true,0); // host present count only, never a source receipt
+    if (sampled) motion_witness().presented(result);
     wgpuTextureViewRelease(view);
     wgpuTextureRelease(drawable.texture);
     if (fresh) {
@@ -8369,6 +8387,7 @@ PictureAdmission present_scheduled_picture(bool allow_idle_repeat,bool redraw,co
 }
 
 void finish_motion_output() {
+    motion_witness().finish(g_device);
     const auto originals=g_motion_native_shown.load(std::memory_order_relaxed);
     if (originals || motion::offered || motion::admitted || motion::refused)
         std::fprintf(stderr,"[motion-output] source=%llu admitted=%llu refused=%llu interior=%llu acquire_fallback=%llu offered=%llu no_candidate=%llu seal_refused=%llu\n",

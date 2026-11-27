@@ -116,6 +116,8 @@ def test_public_source_memory(native_runtime, tmp_path, scale, case):
         assert (sum(m for m, _ in imports), sum(h for _, h in imports)) == (4, 1), log
     if case == 'render-pass-materials':
         assert events('scene-render-passes', 1) == [(1, 8)], log
+        # The two alternating real texture handles need only two descriptors.
+        assert events('scene-bind-groups', 1) == [(2, 6)], log
     if case == 'render-pass-alias':
         assert sum(passes for passes, _ in events('scene-render-passes', 1)) == 2, log
     if case == 'exact-blend':

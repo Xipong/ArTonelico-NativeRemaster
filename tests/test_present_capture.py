@@ -18,7 +18,7 @@ class PresentCapture(unittest.TestCase):
             command=[*shlex.split(os.environ.get('CXX','c++')),'-std=c++20','-Wall','-Wextra','-Werror',
                      '-I'+str(runtime/'src'),'-I'+str(runtime/'include'),
                      '-I'+str(ROOT/'tests/vendor/wgpu-native/include'),
-                     str(ROOT/'tests/present_capture_cpu.cpp'),'-o',str(binary)]
+                     str(ROOT/'tests/present_capture_cpu.cpp'),str(runtime/'src/os.cpp'),'-o',str(binary)]
             compile_result=subprocess.run(command,capture_output=True,text=True,timeout=90)
             self.assertEqual(compile_result.returncode,0,compile_result.stdout+compile_result.stderr)
             run=subprocess.run([str(binary),str(output)],capture_output=True,text=True,timeout=20)

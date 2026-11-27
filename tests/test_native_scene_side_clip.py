@@ -247,6 +247,8 @@ namespace live {
 struct Gen {
     int w=1280,h=720;
     unsigned logical_w=640,logical_h=448,scale=1;
+    bool widescreen=true;
+    float x_scale=.75f;
     std::shared_ptr<int> depth_owner;
     void *depth_view=reinterpret_cast<void *>(1);
 };
@@ -263,6 +265,7 @@ struct Scene {
     Pg color_pages,depth_pages;
     bool valid=true,depth=true,widescreen=true;
     unsigned width=1280,height=720,logical_w=640,logical_h=448;
+    float x_scale=.75f;
     unsigned fbp=0x1180,fbw=10,fpsm=1,zbp=0x2300,zpsm=0x3a;
     Gen *selection=nullptr;
 } SC;
@@ -306,6 +309,8 @@ int main(){
     assert(!scene_retained_target({0,9,1},0x2300,0x3a,true));
     assert(!scene_retained_target({0,10,0},0x2300,0x3a,true));
     SD.gen->w=1281;assert(!scene_retained_target(a,0x2300,0x3a,true));SD.gen->w=1280;
+    SD.gen->logical_h=447;assert(!scene_retained_target(a,0x2300,0x3a,true));SD.gen->logical_h=448;
+    SD.gen->x_scale=.8f;assert(!scene_retained_target(a,0x2300,0x3a,true));SD.gen->x_scale=.75f;
     LV.ctx.scale=2;assert(!scene_retained_target(a,0x2300,0x3a,true));LV.ctx.scale=1;
     SD.color_pages.set(100);assert(!scene_retained_target(a,0x2300,0x3a,true));SD.color_pages.reset(100);
     SC.color_pages.set(280);assert(!scene_retained_target(a,0x2300,0x3a,true));SC.color_pages.reset(280);
@@ -313,6 +318,11 @@ int main(){
     LV.cursor=1;assert(!scene_retained_target(a,0x2300,0x3a,true));LV.cursor=0;
     LV.fringe_prepared=true;assert(!scene_retained_target(a,0x2300,0x3a,true));LV.fringe_prepared=false;
     SC.widescreen=false;assert(!scene_retained_target(a,0x2300,0x3a,true));SC.widescreen=true;
+    // An ordinary draw qualifies the retained bank against its requested
+    // chart, even when its current bank is from a different render target.
+    SC.widescreen=false;SC.width=256;
+    assert(scene_retained_target(a,0x2300,0x3a,true,false)==&SD);
+    SC.widescreen=true;SC.width=1280;
     SD.awaiting_source=false;assert(!scene_retained_target(a,0x2300,0x3a,true));
     SD.boundary=7;assert(scene_retained_target(a,0x2300,0x3a,true)==&SD);
     write.reset();write.set(1);invalidate_retained_depth(write);assert(SD.depth);
