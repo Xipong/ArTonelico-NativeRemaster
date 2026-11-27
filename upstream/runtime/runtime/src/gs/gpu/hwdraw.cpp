@@ -2975,12 +2975,16 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
 // require a native material. The canonical owner still processes registers,
 // texture residency, CLUT and command order as usual.
 struct SceneWrites {
-    bool color{},depth{};
+    bool color{},depth{},needs_depth{},valid=true;
     bool any() const noexcept { return color||depth; }
 };
 static SceneWrites scene_attachment_writes(const std::uint32_t *s) noexcept {
     const auto flags=s[0], modes=s[7];
-    if (s[3] > 1) return {true,(flags&(512u|32u))==512u}; // unproved color format
+    const bool depth_test=(flags&512u) && ((modes>>8)&3u)>1u;
+    if (s[3] > 1) {
+        const bool depth_write=(flags&(512u|32u))==512u;
+        return {true,depth_write,depth_write||depth_test}; // unproved color format
+    }
     if ((flags & 128u) && s[3] == 1) return {}; // CT24 DATE
     if ((flags & 512u) && !(modes & (3u << 8))) return {}; // ZTST NEVER
     bool color=true;
@@ -2994,7 +2998,8 @@ static SceneWrites scene_attachment_writes(const std::uint32_t *s) noexcept {
         case 3: depth=false; mask=0xffffffu; break; // RGB_ONLY, alpha preserved
         }
     }
-    return {color&&(s[4]&mask)!=mask,depth};
+    const bool color_write=color&&(s[4]&mask)!=mask;
+    return {color_write,depth,depth || (color_write && depth_test)};
 }
 static bool scene_no_attachment_write(const std::uint32_t *s) noexcept {
     return !scene_attachment_writes(s).any();
@@ -3005,28 +3010,21 @@ static bool scene_no_attachment_write(const std::uint32_t *s) noexcept {
 // proof and are not elided by this ordinary-raster rule.
 static SceneWrites scene_batch_writes(const SceneBatch &b) noexcept {
     SceneWrites result;
+    if (!b.prims || !b.setups) return {true,true,true,false};
     std::uint32_t last=~0u;
-    for (std::uint32_t i=0;i<b.prim_count && !(result.color&&result.depth);++i) {
+    for (std::uint32_t i=0;i<b.prim_count;++i) {
         const auto *r=b.prims+i*kPrimWords;
-        if (r[0]>=b.setup_count) return {true,true};
-        if (r[0]==last) continue;
+        // Never allow an invalid setup index through to material intake,
+        // even after both attachment writes have already been established.
+        if (r[0]>=b.setup_count) return {true,true,true,false};
+        if ((result.color && result.depth) || r[0]==last) continue;
         last=r[0];
         const auto access=scene_attachment_writes(b.setups+r[0]*kSetupWords);
         result.color|=access.color;
         result.depth|=access.depth;
+        result.needs_depth|=access.needs_depth;
     }
     return result;
-}
-
-static bool scene_batch_uses_depth(const SceneBatch &b) noexcept {
-    for (std::uint32_t i=0;i<b.prim_count;++i) {
-        const auto *r=b.prims+i*kPrimWords;
-        if (r[0]>=b.setup_count) return true;
-        const auto *s=b.setups+r[0]*kSetupWords;
-        if (!scene_no_attachment_write(s) && (s[0]&512u) &&
-            (!(s[0]&32u) || ((s[7]>>8)&3u)>1u)) return true;
-    }
-    return false;
 }
 
 static bool scene_full_depth_seed(const std::uint32_t *r,const std::uint32_t *s,
@@ -3053,7 +3051,12 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     if (!SC.width || !SC.height || !SC.logical_w || !SC.logical_h || !b.prim_count) return;
     const bool ordinary = !b.fringe && b.portraits.empty() && b.party.empty() &&
         b.title_layer == TitleLayer::none;
-    const auto effects=ordinary ? scene_batch_writes(b) : SceneWrites{true,b.zwrite};
+    const auto source_access=scene_batch_writes(b);
+    if (!source_access.valid) {
+        scene_refuse("invalid primitive setup");
+        return;
+    }
+    const auto effects=ordinary ? source_access : SceneWrites{true,b.zwrite,source_access.needs_depth};
     if (!effects.any()) {
         SC.feedback_apron = {}; // conservative boundary for optional neighbor pairing
         return;
@@ -3133,7 +3136,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     // the exact bank that already owns the source, including wide-only work.
     if (!same && visible && table_fits && !mipmapped && first==b.prim_count) {
         const SceneColorTarget color{b.fbp,b.fbw,b.fpsm};
-        bool needs_depth=scene_batch_uses_depth(b);
+        bool needs_depth=effects.needs_depth;
         if (needs_depth && depth_seed) {
             const auto *bank=scene_retained_target(color,b.zbp,b.zpsm,false);
             if (bank && same_depth_layout(*bank,b.fbw,b.zbp,b.zpsm)) needs_depth=false;
