@@ -15,6 +15,8 @@
 #include "native_texture_versions.hpp"
 #include "overlay.hpp"
 #include "setup.hpp"
+#include "native_shape_record.hpp"
+#include "native_viewport_clip.hpp"
 #include "native_shape_buffer.hpp"
 #include "at1_hd_textures.hpp"
 #include "at1_fmv_frame.hpp"
@@ -5347,12 +5349,13 @@ static bool atlas_cell_sampling_enabled() {
     return !g_hd.source_keys() && (!g_hd.enabled() || g_hd.locale_only_palette_tracking());
 }
 
-static void draw_impl(const State &st, const Vertex *v, int count, const atlas_dma::Cell *cell) {
-    const auto *q38_neighbour=q38_source::neighbour(st,v,count);
+static void draw_impl(const State &st, const Vertex *v, int count, const atlas_dma::Cell *cell,
+                      const at1_geometry::Shape *native = nullptr) {
+    const auto *q38_neighbour=native?nullptr:q38_source::neighbour(st,v,count);
     auto fringe_proof = q38_neighbour ? std::exchange(g_fringe_at_tag,{}) : std::nullopt;
-    const auto *const hse_key=hse::raster_scope?hse::take_raster(&st,v,count):nullptr;
+    const auto *const hse_key=!native && hse::raster_scope?hse::take_raster(&st,v,count):nullptr;
     if (g_image.active && !g_image.pending.empty()) flush_image();
-    if (draw_original_hud(st,v,count))return;
+    if (!native && draw_original_hud(st,v,count))return;
     std::uint64_t attr = st.prim;
     if (!(st.prmodecont & 1u)) attr = (st.prim & 7u) | (st.prmode & ~7ull);
     const std::uint32_t prim = static_cast<std::uint32_t>(st.prim) & 7u;
@@ -5403,7 +5406,11 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
 
     std::uint32_t rec[kPrimWords] = {};
     int minx, miny, maxx, maxy;
-    switch (prim) {
+    if(native) {
+        int box[4];
+        if(!at1_geometry::raster::make_record(*native,rec,box,samples,setup[10],setup[11],fst,iip))return;
+        minx=box[0];miny=box[1];maxx=box[2];maxy=box[3];
+    } else switch (prim) {
     case 3: case 4: case 5: {
         if (count < 3) return;
         // the corners, the edge rule and the box as vectors (setup.hpp; tests/draw_setup.cpp checks it against the scalar arithmetic)
@@ -5529,12 +5536,12 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
             } else if (written(tex)) {
                 // The tests below are page and box tests. A sprite that reads the memory of the frame in another layout (indices of 8 bits read as the pixels of 32 bits, a
                 // texture window with wrap mode 3) is cut off by them although it often touches no word that an earlier shape wrote: exact_clear looks at the words.
-                const bool exact_ok = prim == 6 && !shares_frame(setup, b);
+                const bool exact_ok = !native && prim == 6 && !shares_frame(setup, b);
                 const auto exact_join = [&]() {
                     Range reads;
                     return exact_clear(rec, setup, minx, miny, maxx, maxy, reads) && !(b.zwrite && !z_untouched && vram_overlaps(reads, b.z_range));
                 };
-                if (!texel_rect(setup, v, count, prim, fst, rect)) {
+                if (native || !texel_rect(setup, v, count, prim, fst, rect)) {
                     if (!exact_ok || !exact_join()) {
                         g_why = kWhyTexel;
                         emit_all();
@@ -5628,7 +5635,7 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
     static rt_trace::Window rt_window(std::getenv("PS2_GPU_RT_TRACE"));
     // This is deliberately not a general nearest-texture replacement. The
     // experimental sprite must reuse the original tracked read footprint.
-    const bool exact_candidate = g_mode==Mode::primary &&
+    const bool exact_candidate = !native && g_mode==Mode::primary &&
         !g_hd.enabled() &&
         prim==6 && count==2 && fst && g_scale>1 && (flags&2u) && !(flags&16384u) &&
         cache.mip[0]==0 && (setup[15]&255u)<=11 && (setup[15]>>8)<=11 && setup[14]==PSMCT32 && setup[3]==PSMCT32 && !(setup[12]&31u);
@@ -5636,7 +5643,7 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
         rt_window.scan(frame_count());
     const bool native_rendered = g_scale == 1 && g_pc_scene && prim == 6 && count == 2 && fst &&
         (flags & 16384u) && setup[3] <= PSMCT24 && (setup[14] <= PSMCT16 || setup[14] == PSMCT16S);
-    if (!g_title_backdrop.batch && (flags & 2u) &&
+    if (!native && !g_title_backdrop.batch && (flags & 2u) &&
         ((g_scale > 1 && ((flags & 16384u) || nearest_probe || exact_candidate)) || native_rendered)) {
         int rect[4];
         if (texel_rect(setup, v, count, prim, fst, rect)) {
@@ -5679,7 +5686,7 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
     rec[0] = setup_index;
     rec[2] = static_cast<std::uint32_t>(minx) | (static_cast<std::uint32_t>(miny) << 16);
     rec[3] = static_cast<std::uint32_t>(maxx) | (static_cast<std::uint32_t>(maxy) << 16);
-    if (g_pc_scene && prim==6 && count==2) {
+    if (!native && g_pc_scene && prim==6 && count==2) {
         if (const auto *p=at1::hud_packets::active_portrait; p && p->first.portrait.invocation &&
             at1::hud_packets::current(*p)) {
             const auto xyz=[](const Vertex &a) {return std::uint64_t(a.x)|(std::uint64_t(a.y)<<16)|(std::uint64_t(a.z)<<32);};
@@ -5689,7 +5696,7 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
             }
         }
     }
-    if (at1::hud_packets::active_scene_party && g_pc_scene && prim==6 && count==2 && !cell && !q38_neighbour) {
+    if (!native && at1::hud_packets::active_scene_party && g_pc_scene && prim==6 && count==2 && !cell && !q38_neighbour) {
         if (const auto part=scene_party_sprite(v,unsigned(b.prims.size()/kPrimWords))) {
             // One stock member, not a complete-party finish. Draw unchanged.
             if (b.party_count==b.party.size()) b.party_overflow=true;
@@ -5699,7 +5706,7 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
     if (g_pc_scene && !cell && q38_neighbour) append_fringe_neighbour(b,rec,q38_neighbour,std::move(fringe_proof),st);
     else append_batch_shape(b,rec);
     static_assert(kPrimWords==28&&kSetupWords==40);
-    if(at1_scene_provenance::active.claim&&!g_hd.enabled())
+    if(!native && at1_scene_provenance::active.claim&&!g_hd.enabled())
         at1_scene_provenance::gpu_shape(g_serial,b.prims.begin+b.prims.size()-kPrimWords,rec[1]&kKindMask);
     if(hse_key)
         hse::raster_append(*hse_key,g_serial,b.prims.begin+b.prims.size()-kPrimWords,rec[1]&kKindMask);
@@ -5717,6 +5724,70 @@ static void draw_impl(const State &st, const Vertex *v, int count, const atlas_d
 void draw(const State &st, const Vertex *v, int count) {
     draw_impl(st,v,count,nullptr);
 }
+
+// Typed entry point for source-authored geometry. It shares the one ordered
+// material planner and native scene recorder, not the GS vertex assembler.
+// Until source families are bound and validated, refuse modes for which the
+// native producer must provide additional material/target ownership.
+bool draw_native_geometry(const State &st,const at1_geometry::Draw &d) {
+    using namespace at1_geometry;
+    if(!g_pc_scene || !valid(d) || (d.header.flags&(texture_write|atlas_cell|source_plane)))return false;
+    const auto attr=d.header.prim;
+    const auto &ctx=st.ctx[(attr>>9)&1u];
+    if((attr&16u) && ctx.tex0!=d.header.tex0)return false; // actual CLUT/TEX0 write belongs to ordered caller
+    const auto width=std::min(2048u,unsigned((ctx.frame>>16)&63u)*64u);
+    const auto height=std::min(2048u,unsigned((ctx.scissor>>48)&65535u)+1u);
+    if(!width||!height)return false;
+    const bool display_chart=width==g_dense_logical_w && height<=g_dense_logical_h &&
+        ((ctx.frame>>24)&63u)<=1;
+    const float scale=display_chart?::at1::camera::x_scale(g_hardware_scene_aspect):1.f;
+    if((d.header.flags&world) && scale!=d.header.x_scale)return false;
+    const bool full_clear=(attr&7u)==6 && !(attr&16u) && d.header.count==2 &&
+        d.vertices[0].x<=0 && d.vertices[0].y<=0 && d.vertices[1].x>=width && d.vertices[1].y>=height;
+    if(display_chart && scale!=1 && !(d.header.flags&world) && !full_clear)return false;
+    auto bounds=viewport::aperture(width,display_chart?g_dense_logical_h:height,scale);
+    if(!viewport::valid(bounds))return false;
+    // Preflight the complete command before touching render state.
+    std::vector<Shape> ready;
+    bool supported=true;
+    shapes(d,[&](Shape s){
+        bool large=false;
+        for(unsigned i=0;i<s.count;++i)
+            large|=std::abs(s.vertices[i].x)>65536||std::abs(s.vertices[i].y)>65536;
+        if(!large){ready.push_back(s);return;}
+        if((s.prim&7)!=3){supported=false;return;}
+        const auto clipped=viewport::triangle(s,bounds);
+        const auto pack=[](const viewport::Point &p)->at1_geometry::Vertex{
+            const auto byte=[](double v){return unsigned(std::clamp(std::round(v),0.,255.));};
+            return {float(p.x),float(p.y),std::uint32_t(std::clamp(std::round(p.z),0.,4294967295.)),
+                byte(p.r)|(byte(p.g)<<8)|(byte(p.b)<<16)|(byte(p.a)<<24),float(p.u),float(p.v),float(p.q),byte(p.fog)};
+        };
+        for(unsigned i=2;i<clipped.count;++i)
+            ready.push_back({s.prim,3,{pack(clipped.vertices[0]),pack(clipped.vertices[i-1]),pack(clipped.vertices[i])}});
+    });
+    if(!supported)return false;
+    State effective=st;
+    effective.prmodecont=1;
+    // Setup cache uses the ordered state generation, and all emitted shapes
+    // use the actual material. Auxiliary Vertex values are only texture
+    // footprint/diagnostic data; native XY/STQ/depth go into the record above.
+    ++g_setup_generation;
+    for(const auto &s:ready){
+        effective.prim=s.prim;
+        Vertex aux[3]{};
+        const auto safe=[](double v){return std::uint32_t(std::clamp(v,0.,4294967295.));};
+        for(unsigned i=0;i<s.count;++i){
+            const auto &p=s.vertices[i];auto &v=aux[i];
+            v.x=safe(double(p.x)*16+(ctx.xyoffset&65535u));v.y=safe(double(p.y)*16+((ctx.xyoffset>>32)&65535u));
+            v.z=p.z;v.r=p.rgba&255;v.g=p.rgba>>8&255;v.b=p.rgba>>16&255;v.a=p.rgba>>24;
+            v.s=p.u;v.t=p.v;v.q=p.q;v.u=safe(p.u);v.v=safe(p.v);v.f=p.fog;
+        }
+        draw_impl(effective,aux,int(s.count),nullptr,&s);
+    }
+    ++g_setup_generation;
+    return true;
+}
+
 
 static void draw_atlas_cell_u(const State &st, const Vertex *v, int count, atlas_dma::Cell cell) {
     draw_impl(st,v,count,&cell);

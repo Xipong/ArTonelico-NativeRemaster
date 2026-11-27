@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include "at1_camera_projection.hpp"
+#include "at1_geometry.hpp"
 #include <span>
 #include <vector>
 #include "at1_native_ui.hpp"
@@ -40,6 +41,7 @@ extern Mode g_current_mode;  // set by init(); read through mode() on every shap
 inline Mode mode() { return g_current_mode; }
 bool init(Mode m, const SurfaceTarget *target = nullptr);
 void draw(const State &s, const Vertex *v, int count);
+bool draw_native_geometry(const State &,const at1_geometry::Draw &);
 // Caller proves the authored RGB bytes and exact position of this sprite in
 // the original stream. False means the caller must draw the original sprite.
 bool draw_authored_rgb24_band(const State &, const Vertex *, std::span<const std::uint8_t> rgb);
