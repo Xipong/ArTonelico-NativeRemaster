@@ -650,37 +650,15 @@ std::optional<std::vector<flow::Token>> plain_tokens(const Target &t,unsigned ce
         tokens.push_back(token);
         at+=2;
     }
-    if(wrap==flow::Wrap::readable) {
-        // A short Russian linking word belongs to the word that follows
-        // it, not to the right margin. This is presentation metadata only.
-        constexpr std::u32string_view links[]={U"а",U"и",U"в",U"к",U"с",U"у",U"о",
-            U"на",U"за",U"по",U"до",U"от",U"из",U"об",U"не",U"ни",U"но",
-            U"без",U"для",U"при",U"над",U"под",U"или"};
-        for(std::size_t first=0;first<tokens.size();) {
-            if(tokens[first].space || tokens[first].newline){++first;continue;}
-            auto end=first+1;
-            while(end<tokens.size() && !tokens[end].space && !tokens[end].newline)++end;
-            if(end<tokens.size() && tokens[end].space && end-first<=3) {
-                std::array<char32_t,3> word{};
-                for(auto i=first;i<end;++i) {
-                    const auto at=tokens[i].offset;
-                    auto ch=scalar(std::uint16_t(t.target[at]*256u+t.target[at+1]));
-                    if(ch>=U'А' && ch<=U'Я')ch+=U'а'-U'А';
-                    word[i-first]=ch;
-                }
-                if(std::find(std::begin(links),std::end(links),std::u32string_view(word.data(),end-first))!=std::end(links))
-                    tokens[end-1].glue_right=true;
-            }
-            first=end;
-        }
-    }
+    if(flow::readable_wrap(wrap))
+        flow::mark_russian_links(tokens,[&](unsigned at){return scalar(std::uint16_t(t.target[at]*256u+t.target[at+1]));});
     return tokens;
 }
 
 flow::Error plain_plan(const Target &t,unsigned cell,unsigned width,flow::Layout &out,
-                       bool reserve_cell=false,flow::Wrap wrap=flow::Wrap::greedy) {
+                       bool reserve_cell=false,flow::Wrap wrap=flow::Wrap::greedy,unsigned rows=20) {
     const auto tokens=plain_tokens(t,cell,reserve_cell,wrap);
-    return tokens?flow::plan(t.target,*tokens,width,out,wrap):flow::Error::input;
+    return tokens?flow::plan(t.target,*tokens,width,out,wrap,rows):flow::Error::input;
 }
 
 void prepare_help_pages(std::span<const std::uint8_t> elf) {
@@ -779,6 +757,24 @@ std::optional<flow::Box> direct_flow_box(const Target &t,unsigned o,unsigned fix
     return flow::Box{d*n,(h+gap)*rows,d,h,gap};
 }
 
+// The strict phrase layout always gets the first attempt. If no complete
+// layout fits the actual card, soften ONLY author-supplied group joins,
+// not words, punctuation, linking words or grouped decimal numbers.
+// Prefer this complete text to a truncated description. Do not change size
+// per selection or discard all semantic information in the fallback.
+bool fit_skill_description(const Target &t,const flow::Box &box,flow::Fit &fit) {
+    const auto pitch=std::uint64_t(box.cell_y)+box.gap;
+    if(!pitch)return false;
+    const auto rows=unsigned(std::min<std::uint64_t>(20,box.height/pitch));
+    const auto measured=[&](flow::Wrap wrap) {
+        return flow::fit_box(box,[&](unsigned cell,flow::Layout &out){
+            return plain_plan(t,cell,box.width,out,false,wrap,rows);
+        },fit);
+    };
+    return measured(flow::Wrap::readable) ||
+        (!t.join_offsets.empty() && measured(flow::Wrap::readable_flexible));
+}
+
 // Derive one isotropic glyph scale for the entire installed family.
 // Preserve the proved occupied-row envelope and the row pitch. The
 // selected description must not distort its glyphs or move other rows.
@@ -787,7 +783,7 @@ unsigned skill_flow_width(const flow::Box &box,unsigned columns,unsigned fixed_r
     if(const auto it=state.skill_flow_profiles.find(key);it!=state.skill_flow_profiles.end())return it->second;
     if(state.skill_flow_profiles.size()>=16)state.skill_flow_profiles.clear();
     const auto score=[&](unsigned cell) {
-        unsigned complete=0;
+        unsigned complete=0,strict=0;
         for(const auto &member:state.targets) {
             if(!member.live || member.external || member.format || !member.skill_description || !plain_controls(member))continue;
             const auto stock_rows=flow::stock_plain_rows(member.original,columns);
@@ -796,12 +792,12 @@ unsigned skill_flow_width(const flow::Box &box,unsigned columns,unsigned fixed_r
             flow::Fit fit;
             auto candidate=flow::scale_role_cell(box,cell);
             candidate.height=unsigned(height);
-            if(flow::fit_box(candidate,[&](unsigned d,flow::Layout &out){
-                return plain_plan(member,d,box.width,out,false,flow::Wrap::readable);
-            },fit))
+            if(fit_skill_description(member,candidate,fit)) {
                 ++complete;
+                strict+=fit.layout.semantic_breaks==0;
+            }
         }
-        return complete;
+        return std::pair{complete,strict};
     };
     const auto cell=flow::choose_role_width(box.cell_x,score);
     state.skill_flow_profiles.emplace(key,cell);
@@ -833,11 +829,10 @@ bool prepare_flow_scope(const Target &t,const flow::Box &box,Scope &scope,unsign
         flow::Fit fit;
         auto profile=box;
         if(skill)profile=flow::scale_role_cell(box,skill_flow_width(box,ld8(o+30),fixed_rows));
-        const auto measured=[&](unsigned cell,flow::Layout &layout){
-            return plain_plan(t,cell,box.width,layout,false,skill?flow::Wrap::readable:flow::Wrap::greedy);
-        };
+        const auto measured=[&](unsigned cell,flow::Layout &layout){return plain_plan(t,cell,box.width,layout);};
         std::shared_ptr<const flow::Fit> result;
-        if(flow::fit_box(profile,measured,fit) || (fixed_rows && skill_excerpt(t,profile,fit))) {
+        const bool complete=skill?fit_skill_description(t,profile,fit):flow::fit_box(profile,measured,fit);
+        if(complete || (fixed_rows && skill_excerpt(t,profile,fit))) {
             if(fit.excerpt)std::fprintf(stderr,"[at1-ui] skill description %08x exceeds shared profile; bounded Russian excerpt\n",t.source);
             result=std::make_shared<const flow::Fit>(std::move(fit));
         }

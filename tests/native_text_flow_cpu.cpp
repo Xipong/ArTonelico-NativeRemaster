@@ -232,6 +232,18 @@ int main() {
     const auto full_group=balanced;
     assert(flow::plan(phrase,grouped,40,balanced,flow::Wrap::readable)==flow::Error::width);
     assert(balanced.bytes==full_group.bytes);
+    // A narrow static card may prefer to break one optional phrase group
+    // rather than lose the full description. Numeric/link glue remains hard.
+    assert(flow::plan(phrase,grouped,40,balanced,flow::Wrap::readable_flexible,3)==flow::Error::none);
+    assert(balanced.semantic_breaks==1 && balanced.lines==3);
+    assert(flow::plan(phrase,grouped,40,balanced,flow::Wrap::readable_flexible,2)==flow::Error::lines);
+    assert(flow::plan(phrase,grouped,45,balanced,flow::Wrap::readable_flexible,3)==flow::Error::none);
+    assert(balanced.semantic_breaks==0 && balanced.lines==2);
+    const Bytes authored_tail{'A','a','C','R','C','R',0};
+    const std::vector<flow::Token> authored_tokens{{0,2,10,10,1,1,true},{2,2,0,0,0,0,false,false,true},{4,2,0,0,0,0,false,false,true}};
+    assert(flow::plan(authored_tail,authored_tokens,100,balanced,flow::Wrap::readable,3)==flow::Error::none);
+    assert(balanced.lines==3 && balanced.bytes==authored_tail);
+    assert(flow::plan(authored_tail,authored_tokens,100,balanced,flow::Wrap::readable,2)==flow::Error::lines);
     assert(!flow::description_excerpt(phrase,grouped,40,1,ellipsis,mark,balanced,flow::Wrap::readable));
     assert(flow::description_excerpt(phrase,grouped,53,1,ellipsis,mark,balanced,flow::Wrap::readable));
     assert((balanced.bytes==Bytes{'A','a',' ',' ','B','b',0x81,0x63,0}));
