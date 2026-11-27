@@ -7675,7 +7675,9 @@ static void draw_qmap_apron(const State &st, std::span<const atlas_dma::SideQuad
         state.prim = 0x174u | (std::uint64_t(q.context)<<9);
         auto &c = state.ctx[q.context];
         c.tex0 = q.tex0; // private material; never call load_clut or update the GS descriptor
-        if (c.tex1 != 0x60u || (c.tex0 >> 51) != (1u<<10)) continue; // CSM1, CT32, CSA0, CLD1
+        // MXL=0 and bilinear MMAG/MMIN use only TEX0. MTBA describes
+        // later mip addresses, and the LOD controls cannot select them.
+        if ((c.tex1 & 0x1fcu) != 0x60u || (c.tex0 >> 51) != (1u<<10)) continue; // CSM1, CT32, CSA0, CLD1
         auto &dst = quads[count++];
         make_setup(state,state.prim,dst.setup.data());
         dst.cbp = (q.tex0 >> 37) & 0x3fffu;

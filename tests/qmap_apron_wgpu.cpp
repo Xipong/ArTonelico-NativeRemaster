@@ -196,9 +196,10 @@ void apron_group_regression() {
             }
         }
         if(test==Reverse)std::reverse(quads.begin(),quads.end());
-        const auto render=[&](bool batched) {
+        const auto render=[&](bool batched, std::uint64_t tex1=0x60) {
             hw::scene_reset();hw::scene_extent(w,h,640,448,true);
-            const auto live=apron_state(0);
+            auto live=apron_state(0);
+            live.ctx[0].tex1=tex1;
             apron_upload(texbp,4,PSMT8H,256,256,indices.data(),indices.size());
             apron_upload(palbp,1,PSMCT32,16,16,palette.data(),sizeof palette);
             apron_upload(palbp+32,1,PSMCT32,16,16,alternate.data(),sizeof alternate);
@@ -248,6 +249,26 @@ void apron_group_regression() {
         need(reference.draws>=quads.size()*2 && reference.draws==grouped.draws,"grouping lost a color/depth draw");
         need(reference.pixels==grouped.pixels,"grouping copied pixels outside the exact scissor union");
         need(reference.copies>=16,"singleton reference did not snapshot each side quad");
+        if(test==BothSides) {
+            // The TIM2 headers in the Viola field use 0x260. Changing MTBA
+            // with level zero and the same min/mag filters cannot hide art.
+            const auto missing=render(true,0x164u); // requests a mip level
+            std::array<unsigned,3> changed{};
+            for (unsigned y=0;y<h;++y) for (unsigned x=0;x<w;++x) {
+                const auto i=std::size_t(y)*w+x;
+                if (reference.color[i]!=missing.color[i])
+                    ++changed[x<w/8 ? 0 : x>=w-w/8 ? 2 : 1];
+            }
+            need(changed[0] && !changed[1] && changed[2],
+                 "filter control must remove visible pixels from both edges only");
+            std::cout<<"Qmap base filter control: left="<<changed[0]<<" center="<<changed[1]
+                     <<" right="<<changed[2]<<'\n';
+            for (const auto tex1 : {0x260ull,0x260ull | 1u | (2ull<<19) | (16ull<<32)}) {
+                const auto field=render(true,tex1);
+                need(field.color==reference.color && field.depth==reference.depth,
+                     "base-level TEX1 changed visible Qmap layers on the widescreen edges");
+            }
+        }
         if(test==Overlap)need(grouped.passes==reference.passes && grouped.copies==reference.copies,"overlap lost its ordered snapshot barrier");
         else if(test!=OddExtent) {
             const unsigned groups=test==OverlapBoundary || test==PaletteBoundary || test==DrawBoundary?2:1;
@@ -798,7 +819,7 @@ int apron_run(unsigned aw, unsigned ah, std::string_view test={}) {
                 // refused neighbor must neither hide this valid draw nor paint
                 // a second copy of it, regardless of source list order.
                 state.ctx[1]=state.ctx[0];
-                if(variant==BadTexFirst || variant==BadTexLast) state.ctx[1].tex1=0x61u;
+                if(variant==BadTexFirst || variant==BadTexLast) state.ctx[1].tex1=0x164u; // MXL=1, mipmapped minification
                 if(variant==WrongFrameFirst || variant==WrongFrameLast) state.ctx[1].frame^=0x8cu;
                 if(variant==WrongDepthFirst || variant==WrongDepthLast) state.ctx[1].zbuf^=1u;
                 auto neighbor=q;
